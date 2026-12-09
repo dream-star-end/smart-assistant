@@ -16,6 +16,10 @@ import {
   type ContainerIdentityRepo,
   verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
+import {
+  bindLegacyCodexTurnKeyInTx,
+  inspectLeaseRenewFinalizeJournalInTx,
+} from '../billing/requestFinalizeJournal.js'
 import { lockTurnBillingKeys } from '../billing/turnLock.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
@@ -226,31 +230,13 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
         // First-bind compatibility only: bounded time window, scalar existence
         // checks, and at most two Codex candidate ids. Never load the complete
         // request history or derive a total task deadline from journal age.
-        const evidence = await client.query<{
-          conflicting: boolean
-          matching: boolean
-          bindable: string[]
-        }>(
-          `SELECT
-             EXISTS(SELECT 1 FROM request_finalize_journal
-               WHERE user_id=$1 AND container_id=$2 AND ctx->>'authorityTurnId'=$3
-                 AND created_at >= to_timestamp($5::double precision / 1000)
-                 AND ctx->>'turnKey' IS NOT NULL AND ctx->>'turnKey'<>$4
-               LIMIT 1) AS conflicting,
-             EXISTS(SELECT 1 FROM request_finalize_journal
-               WHERE user_id=$1 AND container_id=$2 AND ctx->>'authorityTurnId'=$3
-                 AND created_at >= to_timestamp($5::double precision / 1000)
-                 AND ctx->>'turnKey'=$4 LIMIT 1) AS matching,
-             ARRAY(SELECT request_id FROM request_finalize_journal
-               WHERE user_id=$1 AND container_id=$2 AND ctx->>'authorityTurnId'=$3
-                 AND created_at >= to_timestamp($5::double precision / 1000)
-                 AND ctx->>'turnKey' IS NULL AND ctx->>'source'='codex_bridge'
-                 AND state='inflight'
-               ORDER BY request_id LIMIT 2 FOR UPDATE) AS bindable`,
-          [identity.userId, identity.containerId, lease.authorityTurnId,
-            raw.turnKey, now - 13 * 60 * 60_000],
-        )
-        const proof = evidence.rows[0]
+        const proof = await inspectLeaseRenewFinalizeJournalInTx(client, {
+          userId: identity.userId,
+          containerId: identity.containerId,
+          authorityTurnId: lease.authorityTurnId,
+          turnKey: raw.turnKey,
+          sinceMs: now - 13 * 60 * 60_000,
+        })
         if (!proof || proof.conflicting) {
           await client.query('ROLLBACK')
           sendJson(res, 409, { error: { code: 'TURN_KEY_MISMATCH', message: 'turn key conflicts with active evidence' } })
@@ -264,14 +250,11 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
             sendJson(res, 409, { error: { code: 'TURN_NOT_ACTIVE', message: 'active turn evidence not found' } })
             return
           }
-          const bound = await client.query(
-            `UPDATE request_finalize_journal
-                SET ctx=jsonb_set(ctx,'{turnKey}',to_jsonb($2::text),true), updated_at=NOW()
-              WHERE request_id=$1 AND state='inflight'
-                AND ctx->>'source'='codex_bridge' AND ctx->>'turnKey' IS NULL`,
-            [proof.bindable[0], raw.turnKey],
-          )
-          if (bound.rowCount !== 1) {
+          const bound = await bindLegacyCodexTurnKeyInTx(client, {
+            requestId: proof.bindable[0]!,
+            turnKey: raw.turnKey,
+          })
+          if (!bound) {
             await client.query('ROLLBACK')
             sendJson(res, 409, { error: { code: 'TURN_NOT_ACTIVE', message: 'active turn key binding lost' } })
             return

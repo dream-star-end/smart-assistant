@@ -14,7 +14,7 @@ const ddl = `
 CREATE TEMP TABLE client_sessions (id text,user_id text,deleted_at bigint,messages jsonb);
 CREATE TEMP TABLE client_session_archive_chunks (session_id text,user_id text,first_seq bigint,messages jsonb);
 CREATE TEMP TABLE client_session_turn_tapes (tape_id text,session_id text,user_id text,agent_id text,tape_sha256 text,physical_record_count integer,logical_record_count integer,record_payload_bytes bigint,client_message_id text,turn_index integer,created_at bigint,status text,turn_key text,finalized_at bigint,materialization_status text,billing_anchor_id text,dispatch_id uuid,attempt_no integer,waive_reason text);
-CREATE TEMP TABLE client_session_turn_tape_records (tape_id text,session_id text,user_id text,msg_id text,ordinal integer,role text,content_sha256 text,payload bytea);
+CREATE TEMP TABLE client_session_turn_tape_records (tape_id text,session_id text,user_id text,msg_id text,ordinal integer,role text,content_sha256 text,payload bytea,payload_encoding text not null default 'raw',cold_blob_ref text);
 CREATE TEMP TABLE turn_dispatches (dispatch_id uuid,user_id integer,session_id text,agent_id text,client_message_id text,status text,outcome text);
 CREATE TEMP TABLE turn_tape_recovery_links (session_id text,user_id text,source_tape_id text,recovery_tape_id text,source_tape_sha256 text,recovery_tape_sha256 text,source_turn_key text,recovery_turn_key text);
 CREATE TEMP TABLE client_session_user_payloads (session_id text,user_id text,msg_id text,payload bytea,content_sha256 text,payload_bytes bigint);`

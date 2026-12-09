@@ -338,6 +338,7 @@ test('Live ExecEnvHandle.openChannel("tool-broker") streams output, enforces sin
   const workDir = await mkdtemp(join(tmpdir(), 'oc-p32-handle-'))
   const runtime = new GatewayToolBrokerRuntime({ homeDir: workDir })
   let aborted = false
+  let hangStarted = false
   runtime.registerTool({
     canonicalName: 'p32_stream',
     readOnly: true,
@@ -354,6 +355,7 @@ test('Live ExecEnvHandle.openChannel("tool-broker") streams output, enforces sin
       await new Promise<void>((res, rej) => {
         const t = setTimeout(res, 10_000)
         ctx.signal.addEventListener('abort', () => { aborted = true; clearTimeout(t); rej(new Error('cancelled')) }, { once: true })
+        hangStarted = true
       })
       return 'never'
     },
@@ -419,7 +421,9 @@ test('Live ExecEnvHandle.openChannel("tool-broker") streams output, enforces sin
     const hangCall = makeCall({ leaseId: lease.leaseId, turnId: 't-s2', callId: 'c-hang', canonicalName: 'p32_hang', arguments: {} })
     const hangTok = runtime.issueSingleUseCapabilityToken({ sessionKey, callId: 'c-hang', toolName: 'p32_hang' })
     const pending = channel.invoke(hangCall, { capabilityToken: hangTok.token }).catch(() => null)
-    await new Promise<void>((res) => setTimeout(res, 40))
+    // OCV5-1153 P1-5a: WAL attempt write is async fs; wait until the handler is actually in flight.
+    for (let i = 0; i < 2000 && !hangStarted; i += 1) await new Promise<void>((res) => setTimeout(res, 5))
+    assert.equal(hangStarted, true, 'p32_hang handler must start before cancel')
     await channel.cancel('c-hang', 'test_cancel')
     await pending
     assert.equal(aborted, true)

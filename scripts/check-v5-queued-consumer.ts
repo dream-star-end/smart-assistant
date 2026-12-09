@@ -154,6 +154,8 @@ async function runWorker(): Promise<void> {
   const { makeContainerDispatchClient } = await import('../packages/commercial/src/dispatch/containerDispatchClient.js')
   const { computeInboundNonce } = await import('../packages/commercial/src/bridgeSecret.js')
   const { runReconcileTick } = await import('../packages/commercial/src/dispatch/turnDispatchReconciler.js')
+  const { installPgSessionsRuntimeDeps } = await import('../packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.js')
+  installPgSessionsRuntimeDeps()
   const { createPgSessionsBackend } = await import('../packages/commercial/src/db/pgSessionsBackend.js')
   const { makeTurnTapeStateHandler } = await import('../packages/commercial/src/http/internalServerAuthored.js')
   const { installQueuedConsumerProofFixture } =

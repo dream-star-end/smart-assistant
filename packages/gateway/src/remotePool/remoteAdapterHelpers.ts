@@ -191,6 +191,7 @@ export interface AdapterTurnStreamState {
   readonly toolStartPerf: Map<string, number>
   readonly emittedToolResultIds: Set<string>
   readonly runtimeEvents: DurableRuntimeEvent[]
+  readonly pendingPresentationThinkingDeltas: string[]
   pendingToolCalls: number
   presentationErrorText?: string
   presentationErrorCode?: string
@@ -217,6 +218,7 @@ export function createAdapterTurnStreamState(
     toolStartPerf: new Map(),
     emittedToolResultIds: new Set(),
     runtimeEvents: [],
+    pendingPresentationThinkingDeltas: [],
     pendingToolCalls: 0,
     latestUsageByScope: new Map(),
     turnStartBaseline: { ...initialBaseline },
@@ -421,6 +423,7 @@ export function applyToolCallObservedStarted(input: {
   const inputPreview = formatInputPreview(input.arguments)
   const nowMs = Date.now()
   params.toolUseIdToName.set(callId, toolName)
+  state.pendingPresentationThinkingDeltas.length = 0
   if (state.assistantSegments.length > 0) state.pendingTextBump = true
   if (state.thinkingSegments.length > 0) state.pendingThinkingBump = true
   state.pendingToolCalls += 1
@@ -462,15 +465,19 @@ export function applyToolCallObservedStarted(input: {
   params.onEvent({ kind: 'block', block })
 }
 
+const MAX_PENDING_PRESENTATION_THINKING_DELTAS = 256
+
 export function applyTextDeltaEvent(input: {
   readonly channel: 'answer' | 'reasoning'
   readonly delta: string
+  readonly source?: 'security' | 'presentation'
   readonly state: AdapterTurnStreamState
   readonly params: TurnParams
   readonly nextOrdinal: () => number
 }): void {
   const { channel, delta, state, params } = input
   if (channel === 'answer') {
+    state.pendingPresentationThinkingDeltas.length = 0
     if (state.pendingTextBump) {
       state.currentTextSegmentIndex += 1
       state.pendingTextBump = false
@@ -496,6 +503,21 @@ export function applyTextDeltaEvent(input: {
     }
     params.onEvent({ kind: 'block', block })
     return
+  }
+  if (input.source === 'presentation') {
+    if (state.pendingPresentationThinkingDeltas.length >= MAX_PENDING_PRESENTATION_THINKING_DELTAS) {
+      state.pendingPresentationThinkingDeltas.shift()
+    }
+    state.pendingPresentationThinkingDeltas.push(delta)
+  } else {
+    const matchedIdx = state.pendingPresentationThinkingDeltas.indexOf(delta)
+    if (matchedIdx >= 0) {
+      state.pendingPresentationThinkingDeltas.splice(0, matchedIdx + 1)
+      return
+    }
+    if (state.pendingPresentationThinkingDeltas.length > 0) {
+      state.pendingPresentationThinkingDeltas.length = 0
+    }
   }
   if (state.pendingThinkingBump) {
     state.currentThinkingSegmentIndex += 1
@@ -529,10 +551,30 @@ export function applyPresentationItemEvent(input: {
   readonly nativeId: string | null
   readonly requestId: string | undefined
   readonly state: AdapterTurnStreamState
+  readonly params?: TurnParams
+  readonly nextOrdinal?: () => number
   readonly onEvent: TurnParams['onEvent']
 }): void {
   const { item, state } = input
-  if (item.kind === 'status' && item.code === 'compacting') {
+  if (item.kind === 'thinking_delta' && typeof item.text === 'string' && item.text.length > 0) {
+    if (input.params && input.nextOrdinal) {
+      applyTextDeltaEvent({
+        channel: 'reasoning',
+        delta: item.text,
+        source: 'presentation',
+        state,
+        params: input.params,
+        nextOrdinal: input.nextOrdinal,
+      })
+    } else {
+      if (state.pendingPresentationThinkingDeltas.length >= MAX_PENDING_PRESENTATION_THINKING_DELTAS) {
+        state.pendingPresentationThinkingDeltas.shift()
+      }
+      state.pendingPresentationThinkingDeltas.push(item.text)
+      state.thinkingBuf += item.text
+      input.onEvent({ kind: 'block', block: { kind: 'thinking', text: item.text } })
+    }
+  } else if (item.kind === 'status' && item.code === 'compacting') {
     input.onEvent({ kind: 'turn_status', status: 'compacting' })
   } else if (item.kind === 'compaction') {
     const compaction: ContextCompaction = {

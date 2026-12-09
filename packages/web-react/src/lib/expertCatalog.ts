@@ -1,11 +1,5 @@
-import {
-  type ExpertTeamExecutionMode,
-  type ExpertTeamPayload,
-  SWARM_PLAYBOOK_CATALOG,
-  type SwarmPlaybookCatalogEntry,
-  type SwarmPlaybookId,
-  sanitizeExpertTeamPayload,
-} from "@openclaude/protocol/browser";
+import { type ExpertTeamExecutionMode, SWARM_PLAYBOOK_CATALOG, type SwarmPlaybookCatalogEntry, type SwarmPlaybookId } from "@openclaude/protocol/swarmPlaybookCatalog";
+import { type ExpertTeamPayload, sanitizeExpertTeamPayload } from "@openclaude/protocol/expertTeamTypes";
 
 export type { ExpertTeamExecutionMode, SwarmPlaybookId };
 

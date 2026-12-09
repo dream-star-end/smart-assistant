@@ -58,6 +58,7 @@ import {
   handleAdminBoxClaudeProfilesSelect,
 } from '../../admin/boxClaudeProfiles.js'
 import { handleCodexCommissioning } from '../../admin/codexCommissioning.js'
+import { handleAdminListConfigRegistry } from '../../admin/configRegistry.js'
 import {
   handleAdminDeletePlatformOauthApp,
   handleAdminListPlatformOauthApps,
@@ -162,6 +163,7 @@ import { handleAdminGetSession, handleAdminSignSessionMedia } from '../../admin/
 import {
   handleAdminGetSetting,
   handleAdminListSettings,
+  handleAdminPostSettingAction,
   handleAdminPutSetting,
 } from '../../admin/settings.js'
 import {
@@ -479,10 +481,12 @@ export function buildAdminRoutes(): Route[] {
       handler: handleAdminStatsAlertEvents7d,
     },
     { method: 'GET', path: '/api/admin/stats/lifetime', handler: handleAdminStatsLifetime },
-    // Runtime settings
+    // Runtime settings & config registry catalog
+    { method: 'GET', path: '/api/admin/config-registry', handler: handleAdminListConfigRegistry },
     { method: 'GET', path: '/api/admin/settings', handler: handleAdminListSettings },
     { method: 'GET', pathPrefix: '/api/admin/settings/', handler: handleAdminGetSetting },
     { method: 'PUT', pathPrefix: '/api/admin/settings/', handler: handleAdminPutSetting },
+    { method: 'POST', pathPrefix: '/api/admin/settings/', handler: handleAdminPostSettingAction },
     // Alerts & notification channels
     { method: 'GET', path: '/api/admin/alerts/events', handler: handleAdminAlertsListEvents },
     { method: 'GET', path: '/api/admin/alerts/events/coverage', handler: handleListEventCoverage },

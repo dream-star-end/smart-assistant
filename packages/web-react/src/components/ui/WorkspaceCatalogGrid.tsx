@@ -37,7 +37,7 @@ export interface WorkspaceCatalogGridProps<T> {
 
 const GRID_COLUMNS_CLASS: Record<"two" | "four", string> = {
   two: "grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-3.5",
-  four: "grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4",
+  four: "grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 lg:grid-cols-3 xl:grid-cols-4",
 };
 
 /**

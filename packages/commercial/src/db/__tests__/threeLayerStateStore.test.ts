@@ -973,7 +973,8 @@ describe('OCV5-890 Wave 1B: PgSessionAuthorityStateStore', () => {
     assert.equal(staleAfterCommit.currentEpoch, 2)
     assert.equal(staleAfterCommit.reason, 'epoch_mismatch')
 
-    // B01: Commit with omitted nativeSessionId/capsuleId/promptCacheMeta/usageBaseline MUST preserve existing values.
+    // B01 + OCV5-1156: Cross-pool cold_degraded/tape_rebuilt commit with omitted nativeSessionId
+    // clears incompatible pre-migration nativeSessionId to NULL while preserving capsuleId/promptCacheMeta/usageBaseline.
     const began3 = await store.beginPlacementMigration({
       userId: 99,
       sessionKey: 'sess-mig',
@@ -989,7 +990,7 @@ describe('OCV5-890 Wave 1B: PgSessionAuthorityStateStore', () => {
     if (!committed3.applied) assert.fail('expected third commitPlacementMigration to apply')
     assert.equal(committed3.pointer.placementEpoch, 3)
     assert.equal(committed3.pointer.poolKind, 'local_container')
-    assert.equal(committed3.pointer.nativeSessionId, 'codex-thread-2')
+    assert.equal(committed3.pointer.nativeSessionId, null)
     assert.equal(committed3.pointer.capsuleId, sha256Hex('cap-2'))
     assert.equal(committed3.pointer.promptCacheMeta?.affinityKey, 's-0123456789abcdef')
     assert.equal(
@@ -1004,6 +1005,96 @@ describe('OCV5-890 Wave 1B: PgSessionAuthorityStateStore', () => {
       affinityKey: 's-0123456789abcdef',
     })
     assert.deepEqual(committed3.pointer.usageBaseline, { inputTokens: 1200, outputTokens: 300 })
+
+    // OCV5-1156: Verify cross-pool tape_rebuilt clears old local UUID, whereas warm_capsule/hot_native
+    // and same-pool migrations preserve omitted nativeSessionId, and explicit nativeSessionId wins.
+    await store.upsertEnginePointer({
+      userId: 99,
+      sessionKey: 'sess-mig',
+      poolKind: 'local_container',
+      engine: 'ccb',
+      nativeSessionId: '5cb83340-1111-4222-8333-444444444444',
+      expectedPlacementEpoch: 3,
+    })
+    // Same-pool cold_degraded preserves nativeSessionId when omitted
+    const beganSamePool = await store.beginPlacementMigration({
+      userId: 99,
+      sessionKey: 'sess-mig',
+      expectedPlacementEpoch: 3,
+      fromPlacement: { ...LOCAL_PLACEMENT, placementEpoch: 3 },
+      toPlacement: { ...LOCAL_PLACEMENT, placementEpoch: 4, containerId: 'ctr-43' },
+    })
+    if (!beganSamePool.applied) assert.fail('expected same-pool begin to apply')
+    const committedSamePool = await store.commitPlacementMigration({
+      migrationId: beganSamePool.migration.migrationId,
+      continuityTier: 'cold_degraded',
+    })
+    if (!committedSamePool.applied) assert.fail('expected same-pool commit to apply')
+    assert.equal(
+      committedSamePool.pointer.nativeSessionId,
+      '5cb83340-1111-4222-8333-444444444444',
+      'same-pool migration with omitted nativeSessionId must preserve existing head',
+    )
+
+    // Cross-pool warm_capsule with omitted nativeSessionId preserves existing head
+    const beganWarm = await store.beginPlacementMigration({
+      userId: 99,
+      sessionKey: 'sess-mig',
+      expectedPlacementEpoch: 4,
+      fromPlacement: { ...LOCAL_PLACEMENT, placementEpoch: 4 },
+      toPlacement: { ...REMOTE_PLACEMENT, placementEpoch: 5 },
+    })
+    if (!beganWarm.applied) assert.fail('expected warm_capsule begin to apply')
+    const committedWarm = await store.commitPlacementMigration({
+      migrationId: beganWarm.migration.migrationId,
+      continuityTier: 'warm_capsule',
+    })
+    if (!committedWarm.applied) assert.fail('expected warm_capsule commit to apply')
+    assert.equal(
+      committedWarm.pointer.nativeSessionId,
+      '5cb83340-1111-4222-8333-444444444444',
+      'warm_capsule migration with omitted nativeSessionId must preserve existing head',
+    )
+
+    // Cross-pool tape_rebuilt with omitted nativeSessionId clears old pool head to NULL
+    const beganTapeRebuilt = await store.beginPlacementMigration({
+      userId: 99,
+      sessionKey: 'sess-mig',
+      expectedPlacementEpoch: 5,
+      fromPlacement: { ...REMOTE_PLACEMENT, placementEpoch: 5 },
+      toPlacement: { ...LOCAL_PLACEMENT, placementEpoch: 6 },
+    })
+    if (!beganTapeRebuilt.applied) assert.fail('expected tape_rebuilt begin to apply')
+    const committedTapeRebuilt = await store.commitPlacementMigration({
+      migrationId: beganTapeRebuilt.migration.migrationId,
+      continuityTier: 'tape_rebuilt',
+    })
+    if (!committedTapeRebuilt.applied) assert.fail('expected tape_rebuilt commit to apply')
+    assert.equal(
+      committedTapeRebuilt.pointer.nativeSessionId,
+      null,
+      'cross-pool tape_rebuilt with omitted nativeSessionId must clear incompatible old head to NULL',
+    )
+
+    // Explicit nativeSessionId on cross-pool tape_rebuilt is honored verbatim
+    const beganExplicit = await store.beginPlacementMigration({
+      userId: 99,
+      sessionKey: 'sess-mig',
+      expectedPlacementEpoch: 6,
+      fromPlacement: { ...LOCAL_PLACEMENT, placementEpoch: 6 },
+      toPlacement: { ...REMOTE_PLACEMENT, placementEpoch: 7 },
+    })
+    if (!beganExplicit.applied) assert.fail('expected explicit begin to apply')
+    const committedExplicit = await store.commitPlacementMigration({
+      migrationId: beganExplicit.migration.migrationId,
+      continuityTier: 'tape_rebuilt',
+      nativeSessionId: 'remotev4:b93af97c-0000-4000-8000-000000000001:nat-explicit',
+    })
+    if (!committedExplicit.applied) assert.fail('expected explicit commit to apply')
+    assert.equal(
+      committedExplicit.pointer.nativeSessionId,
+      'remotev4:b93af97c-0000-4000-8000-000000000001:nat-explicit',
+    )
   })
 
   it('serializes empty-row first upsertEnginePointer with beginPlacementMigration via shared advisory lock and enforces ON CONFLICT WHERE guard (Warning #4)', async () => {

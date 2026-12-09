@@ -74,7 +74,11 @@ case "$CHANNEL" in
     INTERNAL_PROXY_PORT="18892"
     V3_HOST_GUARD_CHAIN="V5_EGRESS_IN"
     CCB_HTTPS_PROXY_PORT="18991"
-    CURSOR_HTTPS_PROXY_PORT="18992"
+    # OCV5-1148: cursor-proxy (18992) retired; keep optional opt-in only for breakglass.
+    CURSOR_HTTPS_PROXY_PORT=""
+    if [ "${OC_ENABLE_LEGACY_CURSOR_PROXY:-0}" = "1" ]; then
+      CURSOR_HTTPS_PROXY_PORT="18992"
+    fi
     if type assert_flavor_identity >/dev/null 2>&1; then
       if ! assert_flavor_identity --effector "$SETUP_HOST_NET_DIR"; then
         echo "[ABORT] flavor identity refused setup-host-net.sh"
@@ -87,7 +91,7 @@ case "$CHANNEL" in
         fi
         CURSOR_HTTPS_PROXY_PORT=""
       elif [ "${FLAVOR_RESOLVED:-}" = "selfhost" ]; then
-        if [ "${SELFHOST_CURSOR_EGRESS:-}" = "1" ] || [ "${OC_SELFHOST_CURSOR_EGRESS:-}" = "1" ]; then
+        if [ -n "$CURSOR_HTTPS_PROXY_PORT" ] && { [ "${SELFHOST_CURSOR_EGRESS:-}" = "1" ] || [ "${OC_SELFHOST_CURSOR_EGRESS:-}" = "1" ]; }; then
           if ! assert_allows selfhost-cursor-egress; then
             echo "[ABORT] selfhost-cursor-egress refused"
             exit 1

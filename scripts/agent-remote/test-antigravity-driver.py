@@ -153,14 +153,17 @@ class AntigravityDriverTests(unittest.TestCase):
         self.assertEqual(entry["driverId"], "antigravity")
         self.assertEqual(entry["engineId"], "antigravity")
         self.assertEqual(entry["authorityEngine"], "antigravity")
-        self.assertEqual(entry["profileMaxLanes"], 8)
+        self.assertEqual(entry["profileMaxLanes"], 20)
         self.assertEqual(entry["sliceMemoryMiB"], 24576)
-        self.assertEqual(entry["sliceTasksMax"], 2560)
+        self.assertEqual(entry["sliceTasksMax"], 6144)
         self.assertEqual(entry["appMemoryMiB"], 2048)
+        self.assertEqual(entry["appReserveMiB"], 512)
+        self.assertEqual(entry["socketMemoryMiB"], 128)
+        self.assertEqual(entry["socketReserveMiB"], 64)
         self.assertEqual(entry["probeMemoryMiB"], 1024)
-        per_lane_mib = entry["appMemoryMiB"] + entry["socketMemoryMiB"]
+        per_lane_reserve_mib = entry["appReserveMiB"] + entry["socketReserveMiB"]
         self.assertLessEqual(
-            entry["profileMaxLanes"] * per_lane_mib + entry["headroomMiB"] + entry["probeMemoryMiB"],
+            entry["profileMaxLanes"] * per_lane_reserve_mib + entry["headroomMiB"] + entry["probeMemoryMiB"],
             entry["sliceMemoryMiB"],
         )
         self.assertLessEqual(
@@ -1497,6 +1500,217 @@ for raw in sys.stdin:
             p4 = run_generation("g4", "hello-4", "PLAT_V2_UPDATED", is_resume=True)
             self.assertIn("PLAT_V2_UPDATED", p4, "compaction step_type=23 must trigger automatic full context re-injection")
             self.assertIn("hello-4", p4)
+
+    def test_15_thinking_stream_direct_and_sqlite_sideband(self) -> None:
+        """OCV5-1133 Wave 3: decode direct thinking_delta/agent_thought and live SQLite cli_thinking into presentation without leaking to textDelta."""
+        mod, _, _ = load_driver("antigravity")
+        conv_id = str(uuid.uuid4())
+        state: dict = {
+            "initialized": True,
+            "sessionId": conv_id,
+            "activeTurn": True,
+            "activeTurnSeq": 1,
+            "activeTurnCommandId": "turn-think-1",
+            "firstOwnStepIndex": 1,
+            "turnInput": 0,
+            "turnOutput": 0,
+            "turnCacheRead": 0,
+            "turnSawUsage": False,
+            "seenUsageSteps": [],
+            "observedToolCalls": [],
+        }
+
+        # 1. Direct thinking_delta + cumulative thinking dedup on agent_response + agent_thought
+        b1 = json.dumps({
+            "ev": "cli",
+            "turnSeq": 1,
+            "raw": {
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": 2,
+                    "step_type": "agent_response",
+                    "state": "ACTIVE",
+                    "thinking_delta": "Analyzing ",
+                },
+            },
+        }).encode()
+        r1 = validate_decode_batch(mod.decode("native", b1, state), channel="native", raw_frame_bytes=b1, frame_seq=1)
+        self.assertEqual(r1["presentation"], [{"kind": "thinking_delta", "text": "Analyzing "}])
+        self.assertEqual(r1["securityEvents"], [])
+        state = r1["nextNativeState"]
+
+        b2 = json.dumps({
+            "ev": "cli",
+            "turnSeq": 1,
+            "raw": {
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": 2,
+                    "step_type": "agent_response",
+                    "state": "DONE",
+                    "thinking": "Analyzing complete.",
+                    "text_delta": "Answer text.",
+                    "usage": {"input_tokens": 50, "output_tokens": 12, "thinking_tokens": 6, "cache_read_tokens": 0},
+                },
+            },
+        }).encode()
+        r2 = validate_decode_batch(mod.decode("native", b2, state), channel="native", raw_frame_bytes=b2, frame_seq=2)
+        self.assertEqual(
+            r2["presentation"],
+            [{"kind": "thinking_delta", "text": "complete."}, {"kind": "text_delta", "text": "Answer text."}],
+        )
+        text_sec = [ev for ev in r2["securityEvents"] if ev["kind"] == "textDelta"]
+        self.assertEqual(text_sec, [{"kind": "textDelta", "channel": "answer", "delta": "Answer text."}])
+        state = r2["nextNativeState"]
+
+        # 2. Dedicated agent_thought step + sideband cli_thinking frame
+        b3 = json.dumps({
+            "ev": "cli",
+            "turnSeq": 1,
+            "raw": {
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": 3,
+                    "step_type": "agent_thought",
+                    "state": "DONE",
+                    "thought_delta": "Follow-up thought.",
+                },
+            },
+        }).encode()
+        r3 = validate_decode_batch(mod.decode("native", b3, state), channel="native", raw_frame_bytes=b3, frame_seq=3)
+        self.assertEqual(r3["presentation"], [{"kind": "thinking_delta", "text": "Follow-up thought."}])
+        state = r3["nextNativeState"]
+
+        b4 = json.dumps({"ev": "cli_thinking", "turnSeq": 1, "stepIndex": 4, "delta": "Live SQLite thought."}).encode()
+        r4 = validate_decode_batch(mod.decode("native", b4, state), channel="native", raw_frame_bytes=b4, frame_seq=4)
+        self.assertEqual(r4["presentation"], [{"kind": "thinking_delta", "text": "Live SQLite thought."}])
+        self.assertEqual(r4["securityEvents"], [])
+
+        # 3. Subprocess E2E: agy_host.py extracts live protobuf thinking from SQLite conversations/<uuid>.db
+        import sqlite3
+        def encode_pb_step_thinking(text: str) -> bytes:
+            # Hand-encoded wire bytes: field 20 (tag 0xa2 0x01) -> field 3 (tag 0x1a) string
+            tb = text.encode("utf-8")
+            def varint(n: int) -> bytes:
+                out = bytearray()
+                while True:
+                    b = n & 0x7F
+                    n >>= 7
+                    if n:
+                        out.append(b | 0x80)
+                    else:
+                        out.append(b)
+                        return bytes(out)
+            inner = b"\x1a" + varint(len(tb)) + tb
+            return b"\xa2\x01" + varint(len(inner)) + inner
+
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-think-") as td:
+            tdp = Path(td)
+            acct_home = tdp / "acct-home"
+            conv_dir = acct_home / ".gemini" / "antigravity-cli" / "conversations"
+            conv_dir.mkdir(parents=True, exist_ok=True)
+            fake_cli = tdp / "fake-think-agy"
+            fake_cli.write_text(
+                f"""#!/usr/bin/env python3
+import json, os, pathlib, sqlite3, sys, time
+conv_id = {conv_id!r}
+pb1 = {encode_pb_step_thinking("Remote live thought 1. ")!r}
+pb2 = {encode_pb_step_thinking("Remote live thought 1. Part 2.")!r}
+sys.stdout.write(json.dumps({{"event": "init", "conversation_id": conv_id, "init": {{"model": "gemini-4-carbon-medium"}}}}) + "\\n")
+sys.stdout.flush()
+for ln in sys.stdin:
+    if not ln.strip(): continue
+    dbp = pathlib.Path(os.environ["HOME"]) / ".gemini" / "antigravity-cli" / "conversations" / (conv_id + ".db")
+    conn = sqlite3.connect(str(dbp))
+    conn.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, step_payload BLOB)")
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": conv_id, "step_index": 0, "step_type": "user_input", "state": "DONE"}}}}) + "\\n")
+    sys.stdout.flush()
+    conn.execute("INSERT OR REPLACE INTO steps VALUES (1, 15, 8, ?)", (pb1,))
+    conn.commit()
+    time.sleep(0.18)
+    conn.execute("INSERT OR REPLACE INTO steps VALUES (1, 15, 3, ?)", (pb2,))
+    conn.commit()
+    conn.close()
+    time.sleep(0.05)
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": conv_id, "step_index": 1, "step_type": "agent_response", "state": "DONE", "text_delta": "Remote final.", "usage": {{"input_tokens": 20, "output_tokens": 10, "thinking_tokens": 8, "cache_read_tokens": 0}}}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "result", "result": {{"conversation_id": conv_id, "status": "SUCCESS"}}}}) + "\\n")
+    sys.stdout.flush()
+""",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            verified_probe = {
+                "cliSha256": file_sha256(fake_cli),
+                "models": [{"upstreamModelId": "gemini-4-carbon-medium"}],
+            }
+            root = tdp / "run-root"
+            root.mkdir(parents=True, exist_ok=True)
+            spec = mod.launch_spec(
+                {
+                    "root": str(root),
+                    "model": "gemini-4-carbon-medium",
+                    "effort": "medium",
+                    "cliPath": str(fake_cli),
+                    "accountHome": str(acct_home),
+                    "mcpClientPath": str(tdp / "mcp_client.py"),
+                    "tools": SAMPLE_TOOLS,
+                },
+                verified_probe,
+            )
+            for rel, meta in spec["files"].items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(meta["content"], encoding="utf-8")
+                os.chmod(p, meta["mode"])
+            for d in spec["dirs"]:
+                (root / d).mkdir(parents=True, exist_ok=True)
+            Path(spec["cwd"]).mkdir(parents=True, exist_ok=True)
+            proc = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+            try:
+                st: dict = {}
+                e_init = mod.encode({"kind": "initialize", "commandId": "init-t15", "model": "gemini-4-carbon-medium"}, st)
+                st = e_init["nextNativeState"]
+                for ln in e_init["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+                st = mod.decode("native", proc.stdout.readline().encode(), st)["nextNativeState"]
+
+                e_turn = mod.encode({"kind": "newTurn", "commandId": "turn-t15", "prompt": "think remotely"}, st)
+                st = e_turn["nextNativeState"]
+                for ln in e_turn["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+
+                pres: list[dict] = []
+                terminals = []
+                fseq = 0
+                while not terminals:
+                    out_ln = proc.stdout.readline()
+                    self.assertTrue(out_ln, "unexpected EOF waiting for remote thinking turn")
+                    fseq += 1
+                    raw_b = out_ln.encode()
+                    dec = validate_decode_batch(mod.decode("native", raw_b, st), channel="native", raw_frame_bytes=raw_b, frame_seq=fseq)
+                    st = dec["nextNativeState"]
+                    pres.extend(dec["presentation"])
+                    for sev in dec["securityEvents"]:
+                        if sev["kind"] == "turnTerminal":
+                            terminals.append(sev)
+                self.assertEqual(terminals[0]["status"], "success")
+                thinking_text = "".join(p["text"] for p in pres if p["kind"] == "thinking_delta")
+                answer_text = "".join(p["text"] for p in pres if p["kind"] == "text_delta")
+                self.assertEqual(thinking_text, "Remote live thought 1. Part 2.")
+                self.assertEqual(answer_text, "Remote final.")
+                first_think = next(i for i, p in enumerate(pres) if p["kind"] == "thinking_delta")
+                first_text = next(i for i, p in enumerate(pres) if p["kind"] == "text_delta")
+                self.assertLess(first_think, first_text, "thinking_delta must arrive before text_delta")
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

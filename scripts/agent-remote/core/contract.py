@@ -290,7 +290,10 @@ def validate_driver_contract(raw: Any) -> Dict[str, Any]:
             and type(cap.get("emitsCallUsage")) is bool
             and type(cap.get("emitsToolInputDeltas")) is bool
             and type(cap.get("supportsNativeCompact")) is bool
-            and type(cap.get("supportsDisconnectedAskUserDetach")) is bool,
+            and cap.get("nativeCompactMode") in ("slash_compact", "rpc_handoff", "none")
+            and type(cap.get("supportsDisconnectedAskUserDetach")) is bool
+            and type(cap.get("supportsAdvisor")) is bool
+            and cap.get("promptSlotProfile") in ("ccb", "codex", "antigravity", "grok", "zcode"),
             "REMOTE_DRIVER_CONTRACT_CAPABILITIES_INVALID",
         )
         validated_auth_caps[eng] = dict(cap)
@@ -565,6 +568,16 @@ def load_registry(
         ):
             val = entry.get(num_field)
             need(type(val) is int and val > 0, "REMOTE_REGISTRY_RESOURCE_INVALID")
+        for reserve_field, ceiling_field in (
+            ("appReserveMiB", "appMemoryMiB"),
+            ("socketReserveMiB", "socketMemoryMiB"),
+        ):
+            rval = entry.get(reserve_field)
+            if rval is not None:
+                need(
+                    type(rval) is int and 0 < rval <= entry[ceiling_field],
+                    "REMOTE_REGISTRY_RESOURCE_INVALID",
+                )
         validated[driver_id] = dict(entry)
     return validated
 

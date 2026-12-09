@@ -50,7 +50,7 @@ const BASE_SITE: UserSiteItem = {
   lastPublishedAt: "2026-10-21T00:00:00.000Z",
 };
 
-function makeWebpResponse(label = "cover", status = 200) {
+function makeWebpResponse(label = "cover", status = 200, revalidating = false) {
   const bytes = new Blob([`WEBP-${label}`], { type: "image/webp" });
   return {
     ok: status >= 200 && status < 300,
@@ -60,6 +60,7 @@ function makeWebpResponse(label = "cover", status = 200) {
         const lower = name.toLowerCase();
         if (lower === "content-type") return "image/webp";
         if (lower === "etag") return `"etag-${label}"`;
+        if (lower === "x-thumbnail-revalidating") return revalidating ? "1" : null;
         return null;
       },
     },
@@ -112,11 +113,10 @@ describe("SitePreviewThumb", () => {
     expect(resolveSitePreviewKind({ hasServerApi: false, spaMode: false })).toBe("static");
   });
 
-  test("hides quick actions on touch devices so covers are unobstructed, omits technical kind badges, and fires callbacks", () => {
+  test("hides quick actions on touch devices so covers are unobstructed, omits manual refresh and technical kind badges, and fires callbacks", () => {
     const onVisit = vi.fn();
     const onCopyUrl = vi.fn();
     const onManage = vi.fn();
-    const onRefresh = vi.fn();
 
     render(
       <SitePreviewThumb
@@ -125,7 +125,6 @@ describe("SitePreviewThumb", () => {
         onVisit={onVisit}
         onCopyUrl={onCopyUrl}
         onManage={onManage}
-        onRefresh={onRefresh}
       />,
     );
 
@@ -136,10 +135,8 @@ describe("SitePreviewThumb", () => {
     const actions = screen.getByTestId("site-thumb-actions");
     expect(actions.className).not.toContain("[@media(hover:none)]:opacity-100");
     expect(actions.className).toContain("[@media(hover:none)]:hidden");
-
-    const refreshBtn = screen.getByTestId("refresh-site-thumbnail-btn");
-    expect(refreshBtn.className).not.toContain("[@media(hover:none)]:opacity-100");
-    expect(refreshBtn.className).toContain("[@media(hover:none)]:hidden");
+    expect(screen.queryByTestId("refresh-site-thumbnail-btn")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "刷新封面" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "访问网站" }));
     expect(onVisit).toHaveBeenCalledTimes(1);
@@ -330,29 +327,51 @@ describe("SitePreviewThumb", () => {
     expect(screen.queryByTestId("site-thumb-actions")).not.toBeInTheDocument();
   });
 
-  test("SiteDetailView refresh cover button calls POST /thumbnail/refresh and reloads cover image", async () => {
-    let thumbFetchCount = 0;
+  test("auto-revalidates stale cover in background when X-Thumbnail-Revalidating=1 and swaps seamlessly", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return makeWebpResponse("stale-cover", 200, true);
+      }
+      return makeWebpResponse("fresh-cover", 200, false);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<SitePreviewThumb site={BASE_SITE} baseDomain="example.com" auth={AUTH} />);
+
+    // First response renders stale cover immediately without blocking
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("site-preview-image")).toHaveAttribute("src", "blob:thumb-1");
+
+    // Background revalidation fires after 2s backoff and replaces with fresh cover
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("site-preview-image")).toHaveAttribute("src", "blob:thumb-2");
+    expect(revokedObjectUrls).toContain("blob:thumb-1");
+  });
+
+  test("SiteDetailView loads cover automatically without exposing manual refresh button", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
       if (url === "/api/sites/demo-static" && method === "GET") {
         return makeJsonResponse({ site: BASE_SITE, envVars: [] }, 200);
       }
-      if (url.startsWith("/api/sites/demo-static/thumbnail/refresh") && method === "POST") {
-        return makeJsonResponse(
-          { ok: true, capturedAt: "2026-12-03T12:10:00.000Z", revision: 1, sha256: "c".repeat(64) },
-          200,
-        );
-      }
       if (url.startsWith("/api/sites/demo-static/thumbnail") && method === "GET") {
-        thumbFetchCount += 1;
-        return makeWebpResponse(`detail-${thumbFetchCount}`);
+        return makeWebpResponse("detail-auto");
       }
       return makeJsonResponse({ error: { message: "not found" } }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const onSiteUpdated = vi.fn();
     render(
       <ToastProvider>
         <SiteDetailView
@@ -362,7 +381,7 @@ describe("SitePreviewThumb", () => {
           baseDomain="example.com"
           onBack={vi.fn()}
           onEditSite={vi.fn()}
-          onSiteUpdated={onSiteUpdated}
+          onSiteUpdated={vi.fn()}
           onSiteRenamed={vi.fn()}
           onSiteDeleted={vi.fn()}
         />
@@ -373,31 +392,7 @@ describe("SitePreviewThumb", () => {
       expect(screen.getByTestId("site-preview-image")).toHaveAttribute("src", "blob:thumb-1");
     });
 
-    const refreshBtn = await screen.findByTestId("refresh-site-thumbnail-btn");
-    expect(refreshBtn).toHaveAttribute("aria-label", "刷新封面");
-    expect(refreshBtn.className).toContain("right-2");
-    expect(refreshBtn.className).toContain("top-2");
-    await waitFor(() => {
-      expect(refreshBtn).not.toBeDisabled();
-    });
-    fireEvent.click(refreshBtn);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("site-preview-image")).toHaveAttribute("src", "blob:thumb-2");
-    });
-    expect(onSiteUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({
-        slug: "demo-static",
-        hasThumbnail: true,
-        thumbnailUpdatedAt: "2026-12-03T12:10:00.000Z",
-      }),
-    );
-    expect(
-      fetchMock.mock.calls.some(
-        ([url, init]) =>
-          String(url) === "/api/sites/demo-static/thumbnail/refresh" &&
-          String((init as RequestInit | undefined)?.method).toUpperCase() === "POST",
-      ),
-    ).toBe(true);
+    expect(screen.queryByTestId("refresh-site-thumbnail-btn")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /刷新封面/ })).not.toBeInTheDocument();
   });
 });

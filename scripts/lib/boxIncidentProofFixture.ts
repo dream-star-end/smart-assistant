@@ -195,6 +195,8 @@ async function load(): Promise<Api> {
   sink.setV3MasterSinkSingleton({ persistOrQueue: async () => fail("GATEWAY_SINK_USED"),
     attemptOnce: async () => fail("GATEWAY_SINK_USED") });
   const protocol = await import(pathToFileURL(join(CANDIDATE, "packages/protocol/src/index.ts")).href);
+  const pgSessionsDeps = await import(pathToFileURL(join(CANDIDATE, "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts")).href);
+  pgSessionsDeps.installPgSessionsRuntimeDeps();
   const sessionsBackend = await import(pathToFileURL(join(CANDIDATE, "packages/commercial/src/db/pgSessionsBackend.ts")).href);
   const refusedCards = await import(pathToFileURL(join(CANDIDATE, "packages/commercial/src/db/refusedRecoveryCards.ts")).href);
   const mapper = await import(pathToFileURL(join(PROXY, "boxMessagesMapper.ts")).href);

@@ -69,14 +69,14 @@ const DECLARE_UPLOAD_REFERENCE_CURSOR_SQL = `DECLARE upload_reference_rows NO SC
     FROM client_session_archive_chunks c JOIN client_sessions s ON s.id = c.session_id AND s.user_id = c.user_id
    WHERE s.last_at >= $1 AND s.deleted_at IS NULL AND ($2::text IS NULL OR s.user_id = $2)`;
 
-const READ_UPLOAD_TAPE_BYTES_SQL = `SELECT SUM(octet_length(r.payload))::text AS bytes, COUNT(*)::text AS records
+const READ_UPLOAD_TAPE_BYTES_SQL = `SELECT SUM(COALESCE(r.payload_bytes, octet_length(r.payload)))::text AS bytes, COUNT(*)::text AS records
   FROM client_session_turn_tapes t JOIN client_session_turn_tape_records r
     ON r.session_id=t.session_id AND r.user_id=t.user_id AND r.tape_id=t.tape_id
  WHERE t.session_id=$1 AND t.user_id=$2 AND t.tape_id=ANY($3::text[])
    AND t.materialization_status='complete' AND t.finalized_at IS NOT NULL
    AND t.record_payload_bytes>0 AND t.physical_record_count>0 AND t.logical_record_count>0
  GROUP BY t.tape_id,t.record_payload_bytes,t.physical_record_count
-HAVING SUM(octet_length(r.payload))=t.record_payload_bytes AND COUNT(*)=t.physical_record_count`;
+HAVING SUM(COALESCE(r.payload_bytes, octet_length(r.payload)))=t.record_payload_bytes AND COUNT(*)=t.physical_record_count`;
 
 async function setStatementTimeoutForDeadline(client: PoolClient, deadline: number): Promise<void> {
   const ms = deadline - Date.now();

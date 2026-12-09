@@ -415,9 +415,9 @@ export function AccountTab({
         {/* 本期套餐积分进度（仅订阅有月度额度时显示） */}
         {sub && showQuota && (
           <div className="mt-4 border-t border-border/70 pt-3.5">
-            <div className="flex items-center justify-between pb-1.5 text-meta">
-              <span className="text-muted">本期套餐积分</span>
-              <span className="font-mono font-medium tabular-nums text-fg">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 pb-1.5 text-meta">
+              <span className="whitespace-nowrap text-muted">本期套餐积分</span>
+              <span className="whitespace-nowrap font-mono font-medium tabular-nums text-fg">
                 本期剩余 {formatCredits(sub.balance.period)} / {formatCredits(sub.monthlyCredits)}
               </span>
             </div>
@@ -598,6 +598,7 @@ export function AccountTab({
             value={acctWindow}
             onValueChange={setAcctWindow}
             options={ACCT_WINDOWS}
+            className="[@media(hover:none)]:[&_button]:min-w-11"
           />
         </div>
         <div className="pb-2 text-caption font-medium uppercase tracking-wide text-faint">

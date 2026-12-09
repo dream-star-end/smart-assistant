@@ -8,6 +8,7 @@
  *   (accounting for in-flight journal reservations + worst-case per-turn overrun), and daily credit cap.
  */
 import type { Pool } from 'pg'
+import { remoteDriverVerificationPolicySchema } from '../../configRegistry/index.js'
 
 export const REMOTE_DRIVER_VERIFICATION_POLICY_KEY = 'remote_driver_verification_policy'
 const ADVISORY_LOCK_KEY = 'remote-driver-verify-budget'
@@ -228,6 +229,13 @@ export async function loadVerificationPolicy(pool: Pool): Promise<RemoteDriverVe
   return normalizeVerificationPolicy(res.rows[0]!.value)
 }
 
+function isUndefinedTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { code?: unknown; message?: unknown }
+  if (e.code === '42P01') return true
+  return typeof e.message === 'string' && /relation\s+.+\s+does\s+not\s+exist/i.test(e.message)
+}
+
 export async function upsertVerificationPolicy(
   pool: Pool,
   patch: Partial<Omit<RemoteDriverVerificationPolicy, 'version' | 'uid'>>,
@@ -241,9 +249,10 @@ export async function upsertVerificationPolicy(
       'SELECT value FROM system_settings WHERE key = $1 FOR UPDATE',
       [REMOTE_DRIVER_VERIFICATION_POLICY_KEY],
     )
+    const beforeValue = existingRes.rows.length > 0 ? existingRes.rows[0]!.value : null
     const current =
       existingRes.rows.length > 0
-        ? normalizeVerificationPolicy(existingRes.rows[0]!.value)
+        ? normalizeVerificationPolicy(beforeValue)
         : DEFAULT_VERIFICATION_POLICY
     const merged = normalizeVerificationPolicy({
       ...current,
@@ -257,6 +266,9 @@ export async function upsertVerificationPolicy(
         ...(patch.authorizedProfiles ?? {}),
       },
     })
+    remoteDriverVerificationPolicySchema.parse(merged)
+    const description =
+      'OCV5-749 R12 remote driver commissioning & drift verification budget/authorization policy'
     await client.query(
       `INSERT INTO system_settings (key, value, description, updated_at, updated_by)
        VALUES ($1, $2::jsonb, $3, NOW(), $4)
@@ -268,10 +280,75 @@ export async function upsertVerificationPolicy(
       [
         REMOTE_DRIVER_VERIFICATION_POLICY_KEY,
         JSON.stringify(merged),
-        'OCV5-749 R12 remote driver commissioning & drift verification budget/authorization policy',
+        description,
         updatedByUid,
       ],
     )
+
+    let epoch = '0'
+    try {
+      await client.query('SAVEPOINT sp_verify_policy_epoch')
+      const epRes = await client.query<{ epoch?: string }>(
+        `INSERT INTO config_sync_epoch (id, epoch, updated_at, last_key)
+         VALUES (1, 1, NOW(), $1)
+         ON CONFLICT (id) DO UPDATE
+           SET epoch = config_sync_epoch.epoch + 1,
+               updated_at = NOW(),
+               last_key = EXCLUDED.last_key
+         RETURNING epoch::text AS epoch`,
+        [REMOTE_DRIVER_VERIFICATION_POLICY_KEY],
+      )
+      await client.query('RELEASE SAVEPOINT sp_verify_policy_epoch')
+      epoch = epRes.rows[0]?.epoch ?? '1'
+    } catch (err) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_verify_policy_epoch').catch(() => {})
+      if (!isUndefinedTableError(err)) throw err
+    }
+
+    try {
+      await client.query('SAVEPOINT sp_verify_policy_history')
+      await client.query(
+        `INSERT INTO public.system_settings_history
+           (key, version, value, previous_value, action, description, changed_by, changed_at)
+         VALUES ($1, $2::bigint, $3::jsonb, $4::jsonb, 'set', $5, $6::bigint, NOW())`,
+        [
+          REMOTE_DRIVER_VERIFICATION_POLICY_KEY,
+          epoch,
+          JSON.stringify(merged),
+          beforeValue === null ? null : JSON.stringify(beforeValue),
+          description,
+          String(updatedByUid),
+        ],
+      )
+      await client.query('RELEASE SAVEPOINT sp_verify_policy_history')
+    } catch (err) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_verify_policy_history').catch(() => {})
+      if (!isUndefinedTableError(err)) throw err
+    }
+
+    try {
+      await client.query('SAVEPOINT sp_verify_policy_audit')
+      await client.query(
+        `INSERT INTO admin_audit (admin_id, action, target, before, after, ip, user_agent)
+         VALUES ($1::bigint, $2, $3, $4::jsonb, $5::jsonb, NULL, NULL)`,
+        [
+          String(updatedByUid),
+          'system_settings.set',
+          `setting:${REMOTE_DRIVER_VERIFICATION_POLICY_KEY}`,
+          JSON.stringify({ value: beforeValue }),
+          JSON.stringify({ value: merged, epoch }),
+        ],
+      )
+      await client.query('RELEASE SAVEPOINT sp_verify_policy_audit')
+    } catch (err) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_verify_policy_audit').catch(() => {})
+      if (!isUndefinedTableError(err)) throw err
+    }
+
+    await client.query(`SELECT pg_notify('system_config_changed', $1)`, [
+      JSON.stringify({ epoch, key: REMOTE_DRIVER_VERIFICATION_POLICY_KEY }),
+    ])
+
     await client.query('COMMIT')
     return merged
   } catch (err) {

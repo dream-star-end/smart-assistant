@@ -115,6 +115,7 @@ export interface GatewayLifecycleHost {
   _runTurnDispatchRecoverySweep: Gateway['_runTurnDispatchRecoverySweep']
   _shutdownPromise: Gateway['_shutdownPromise']
   _shuttingDown: Gateway['_shuttingDown']
+  _runtimeConfigClient: Gateway['_runtimeConfigClient']
   _skillShadowReporter: Gateway['_skillShadowReporter']
   _startTurnDispatchRecoveryLoop: Gateway['_startTurnDispatchRecoveryLoop']
   _stopEviction: Gateway['_stopEviction']
@@ -434,6 +435,15 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }).catch((err) => {
     this.log.warn('upload .tmp orphan cleanup background task failed', undefined, err)
   })
+  // OCV5-1155 Wave 3: Non-blocking L2 runtime config client startup (container/standalone mode).
+  if (!this.deps.commercial) {
+    try {
+      this._runtimeConfigClient.start()
+    } catch (err) {
+      this.log.warn('runtime config client start failed', undefined, err)
+    }
+  }
+
   try {
     startUploadRetention({
       info: (msg, ctx) => {
@@ -1094,6 +1104,11 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   if (this._taskSchedulerTimer !== null) {
     clearInterval(this._taskSchedulerTimer)
     this._taskSchedulerTimer = null
+  }
+  try {
+    this._runtimeConfigClient.stop()
+  } catch {
+    /* best-effort shutdown: runtimeConfigClient stops timers idempotently */
   }
   try {
     stopUploadRetention()

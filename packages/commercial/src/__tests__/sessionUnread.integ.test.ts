@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { before, beforeEach, describe, test } from "node:test";
 import type { Pool } from "pg";
 import type { ClientSession } from "@openclaude/storage";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import { createPgSessionsBackend, type PgSessionsBackend } from "../db/pgSessionsBackend.js";
 import { getPool } from "../db/index.js";
 import { useDedicatedTestDatabase } from "./helpers/db.js";

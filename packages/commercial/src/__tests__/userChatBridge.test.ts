@@ -713,6 +713,166 @@ describe("userChatBridge — durable outbound frame ordering", () => {
     assert.deepEqual(queues.snapshotForTest(), { queues: 0, consumerKeys: 0, consumers: 0 });
   });
 
+  test("OCV5-1146 P0-2a: tracks pendingCount by dispatchId and cleans up to zero after drain", async () => {
+    const queues = new _OutboundPersistQueueCoordinator();
+    const key = "706:82:agent:main:webchat:dm:sess-dispatch-backlog";
+    const dispatchId = "disp-backlog-pending-1";
+    let releaseWork!: () => void;
+    const workStarted = new Promise<void>((resolve) => {
+      queues.retain(key);
+      queues.enqueue(
+        key,
+        1,
+        async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseWork = done;
+          });
+        },
+        () => {},
+        undefined,
+        { dispatchId, clientMessageId: "cm-backlog-1" },
+      );
+      queues.enqueue(
+        key,
+        2,
+        async () => {},
+        () => {},
+        undefined,
+        { dispatchId, clientMessageId: "cm-backlog-1" },
+      );
+    });
+    await workStarted;
+    assert.equal(queues.hasPendingOrBlockedForDispatch(dispatchId), true);
+    assert.deepEqual(queues.getDispatchBacklogSnapshot(dispatchId), {
+      pendingCount: 2,
+      blocked: false,
+    });
+    assert.equal(queues.hasPendingOrBlockedForDispatch("disp-other"), false);
+    assert.deepEqual(queues.getDispatchBacklogSnapshot("disp-other"), {
+      pendingCount: 0,
+      blocked: false,
+    });
+
+    releaseWork();
+    await queues.drain();
+    queues.release(key);
+
+    assert.equal(queues.hasPendingOrBlockedForDispatch(dispatchId), false);
+    assert.deepEqual(queues.getDispatchBacklogSnapshot(dispatchId), {
+      pendingCount: 0,
+      blocked: false,
+    });
+    assert.deepEqual(queues.dispatchBacklogStatsForTest(), {
+      trackedDispatches: 0,
+      blockedStoreKeys: 0,
+    });
+  });
+
+  test("OCV5-1146 P0-2a: marks blockedStoreKeys on transient failure and clears without leak on release or recovery", async () => {
+    const queues = new _OutboundPersistQueueCoordinator();
+    const key = "706:82:agent:main:webchat:dm:sess-dispatch-blocked";
+    const d1 = "disp-blocked-1";
+    const d2 = "disp-blocked-2";
+    queues.retain(key);
+
+    queues.enqueue(
+      key,
+      10,
+      async () => {
+        throw new Error("transient pg timeout");
+      },
+      () => {},
+      undefined,
+      { dispatchId: d1 },
+    );
+    queues.enqueue(
+      key,
+      11,
+      async () => {},
+      () => {},
+      undefined,
+      { dispatchId: d2 },
+    );
+    await queues.drain();
+
+    assert.equal(queues.hasPendingOrBlockedForDispatch(d1), true);
+    assert.deepEqual(queues.getDispatchBacklogSnapshot(d1), { pendingCount: 0, blocked: true });
+    assert.equal(queues.hasPendingOrBlockedForDispatch(d2), true);
+    assert.deepEqual(queues.getDispatchBacklogSnapshot(d2), { pendingCount: 0, blocked: true });
+
+    // Releasing the final consumer retires the queue barrier and cleans up blockedStoreKeys with zero leak.
+    queues.release(key);
+    await Promise.resolve();
+    assert.equal(queues.hasPendingOrBlockedForDispatch(d1), false);
+    assert.equal(queues.hasPendingOrBlockedForDispatch(d2), false);
+    assert.deepEqual(queues.dispatchBacklogStatsForTest(), {
+      trackedDispatches: 0,
+      blockedStoreKeys: 0,
+    });
+
+    // Retry of the failed frame seq also clears blocked status while consumer is still retained.
+    queues.retain(key);
+    queues.enqueue(
+      key,
+      20,
+      async () => {
+        throw new Error("transient failure 2");
+      },
+      () => {},
+      undefined,
+      { dispatchId: d1 },
+    );
+    await queues.drain();
+    assert.equal(queues.hasPendingOrBlockedForDispatch(d1), true);
+    queues.enqueue(
+      key,
+      20,
+      async () => {},
+      () => {},
+      undefined,
+      { dispatchId: d1 },
+    );
+    await queues.drain();
+    assert.equal(queues.hasPendingOrBlockedForDispatch(d1), false);
+    assert.deepEqual(queues.dispatchBacklogStatsForTest(), {
+      trackedDispatches: 0,
+      blockedStoreKeys: 0,
+    });
+    queues.release(key);
+  });
+
+  test("OCV5-1146 P0-2a: permanent live-frame conflict does not leak or keep dispatch blocked", async () => {
+    const queues = new _OutboundPersistQueueCoordinator();
+    const key = "706:82:agent:main:webchat:dm:sess-dispatch-perm";
+    const dispatchId = "disp-perm-conflict-1";
+    queues.retain(key);
+
+    queues.enqueue(
+      key,
+      30,
+      async () => {
+        const err = new Error("permanent conflict") as Error & { liveFramePermanentConflict: boolean };
+        err.liveFramePermanentConflict = true;
+        throw err;
+      },
+      () => {},
+      () => {},
+      { dispatchId },
+    );
+    await queues.drain();
+    assert.equal(queues.hasPendingOrBlockedForDispatch(dispatchId), false);
+    assert.deepEqual(queues.getDispatchBacklogSnapshot(dispatchId), {
+      pendingCount: 0,
+      blocked: false,
+    });
+    assert.deepEqual(queues.dispatchBacklogStatsForTest(), {
+      trackedDispatches: 0,
+      blockedStoreKeys: 0,
+    });
+    queues.release(key);
+  });
+
   test("a permanent live-frame conflict skips one frame without closing or poisoning later seqs", async () => {
     const persisted: number[] = [];
     const portRef = { value: 0 };

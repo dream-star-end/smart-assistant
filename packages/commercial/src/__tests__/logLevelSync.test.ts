@@ -6,9 +6,10 @@ import { registeredLogLevels } from '@openclaude/kernel'
 // the master loads the gateway logger through gateway; load it here the same way it registers
 import { gatewayLogLevel } from '../../../gateway/src/logger.js'
 import {
+  type LogLevelConfigRegistryLike,
   type LogLevelSetting,
   applyLogLevelSetting,
-  startLogLevelSyncPoller,
+  attachLogLevelSyncToRegistry,
 } from '../logging/logLevelSync.js'
 import { type Logger, commercialLogLevel, createLogger } from '../logging/logger.js'
 
@@ -53,29 +54,41 @@ describe('log level hot setting', () => {
     )
   })
 
-  test('poller: applies at start and on change, keeps levels when the read fails', async () => {
+  test('registry sync: applies at start and on change, keeps levels when the read fails', async () => {
     let value: LogLevelSetting = 'warn'
     let fail = false
-    const p = startLogLevelSyncPoller({
-      read: async () => {
+    const listeners: Array<(ev: { readonly after: { readonly value: LogLevelSetting } }) => void> =
+      []
+    const fakeRegistry: LogLevelConfigRegistryLike = {
+      get: <T = unknown>() => {
         if (fail) throw new Error('pg down')
-        return value
+        return value as unknown as T
       },
-      intervalMs: 60_000,
-      log: quiet,
-    })
+      onChange: <T = unknown>(
+        _id: string,
+        listener: (ev: { readonly after: { readonly value: T } }) => void,
+      ) => {
+        listeners.push(
+          listener as unknown as (ev: { readonly after: { readonly value: LogLevelSetting } }) => void,
+        )
+        return () => {
+          listeners.length = 0
+        }
+      },
+    }
+    const p = attachLogLevelSyncToRegistry(fakeRegistry, { log: quiet })
     try {
       await p.tick()
       assert.equal(commercialLogLevel.get(), 'warn')
       value = 'trace'
-      await p.tick()
+      for (const l of listeners) l({ after: { value } })
       assert.equal(gatewayLogLevel.get(), 'trace')
       fail = true
       await assert.doesNotReject(p.tick())
       assert.equal(commercialLogLevel.get(), 'trace', 'a failed read changes nothing')
       fail = false
       value = 'env'
-      await p.tick()
+      for (const l of listeners) l({ after: { value } })
       assert.notEqual(commercialLogLevel.get(), 'trace')
     } finally {
       p.stop()
@@ -83,9 +96,13 @@ describe('log level hot setting', () => {
     }
   })
 
-  test('Codex r1: a PUT-applied level is re-synced when the DB goes back to the value the poller last read', async () => {
+  test('Codex r1: a PUT-applied level is re-synced when the registry goes back to the previous value', async () => {
     let value: LogLevelSetting = 'info'
-    const p = startLogLevelSyncPoller({ read: async () => value, intervalMs: 60_000, log: quiet })
+    const fakeRegistry: LogLevelConfigRegistryLike = {
+      get: <T = unknown>() => value as unknown as T,
+      onChange: () => () => {},
+    }
+    const p = attachLogLevelSyncToRegistry(fakeRegistry, { log: quiet })
     try {
       await p.tick()
       assert.equal(commercialLogLevel.get(), 'info')

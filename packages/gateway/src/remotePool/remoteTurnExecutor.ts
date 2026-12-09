@@ -29,8 +29,13 @@ import {
   verifyTurnAuthorityAndLease,
   type RemoteAdmittedIdentity,
 } from './remoteLeaseManager.js'
-import { pauseRemoteTransport, type RemotePoolRelayClient } from './remotePoolTransport.js'
 import {
+  RemoteStreamUnsupportedError,
+  pauseRemoteTransport,
+  type RemotePoolRelayClient,
+} from './remotePoolTransport.js'
+import {
+  buildWireCatalogTools,
   extractRemoteTurnContent,
   extractRemoteTurnPrompt,
   normalizeRemoteServiceTier,
@@ -43,7 +48,9 @@ import {
 } from './remoteToolHostLifecycle.js'
 import { isConcurrentReadOnlyToolCall } from './swarmReadOnlyLeasePolicy.js'
 import {
+  REMOTE_V4_PROMPT_MAX_BYTES,
   REMOTE_V4_TOOL_INPUT_MAX_BYTES,
+  cc5RemotePrompt,
   toHostSessionUuid,
   validateCc5NativeToolInput,
   type Cc5ToolCatalog,
@@ -60,6 +67,114 @@ import { remotePoolNeed, type RemotePoolBinding } from './types.js'
 
 const POLL_IDLE_MS = 15
 const TOOL_IDLE_MS = 20
+const STREAM_RECONNECT_BACKOFF_MS: readonly number[] = [10, 25, 50]
+const STREAM_TOOL_SAFETY_WAIT_MS = 2_000
+
+export interface LaneToolCatalogFingerprintInput {
+  readonly supportsVision?: boolean
+  readonly swarmMcpKey: string
+  readonly agentToolsets?: readonly string[]
+}
+
+/** Deterministic cache key for container-side ToolHost + compiled `Cc5ToolCatalog` reuse. */
+export function computeLaneToolCatalogFingerprint(
+  input: LaneToolCatalogFingerprintInput,
+): string {
+  const visionFlag =
+    input.supportsVision === true ? '1' : input.supportsVision === false ? '0' : 'u'
+  const toolsetsKey =
+    Array.isArray(input.agentToolsets) && input.agentToolsets.length > 0
+      ? [...input.agentToolsets].sort().join(',')
+      : ''
+  return `v:${visionFlag}|s:${input.swarmMcpKey}|t:${toolsetsKey}`
+}
+
+export interface LaneWirePromptCache {
+  catalogRef?: Cc5ToolCatalog
+  wireTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
+  instructionsCatalogRef?: Cc5ToolCatalog
+  instructionsBasePrompt?: string
+  instructionsPromptCwd?: string
+  instructions?: string
+}
+
+/**
+ * Reuse compiled wire tool declarations & composed remote prompt across continuation turns
+ * when catalog, base prompt, and workspace CWD are unchanged.
+ */
+export function resolveCachedWireToolsAndInstructions(
+  cache: LaneWirePromptCache,
+  input: {
+    readonly catalog: Cc5ToolCatalog
+    readonly basePrompt: string
+    readonly promptCwd: string
+    readonly maxPromptBytes?: number
+  },
+): {
+  readonly wireTools: Array<{
+    name: string
+    description: string
+    inputSchema: Record<string, unknown>
+  }>
+  readonly instructions: string
+  readonly wireToolsHit: boolean
+  readonly instructionsHit: boolean
+} {
+  let wireToolsHit = false
+  let wireTools = cache.wireTools
+  if (cache.catalogRef === input.catalog && wireTools !== undefined) {
+    wireToolsHit = true
+  } else {
+    wireTools = buildWireCatalogTools(input.catalog)
+    cache.catalogRef = input.catalog
+    cache.wireTools = wireTools
+  }
+
+  let instructionsHit = false
+  let instructions = cache.instructions
+  if (
+    cache.instructionsCatalogRef === input.catalog &&
+    cache.instructionsBasePrompt === input.basePrompt &&
+    cache.instructionsPromptCwd === input.promptCwd &&
+    instructions !== undefined
+  ) {
+    instructionsHit = true
+  } else {
+    instructions = cc5RemotePrompt(
+      input.basePrompt,
+      input.catalog,
+      input.promptCwd,
+      input.maxPromptBytes ?? REMOTE_V4_PROMPT_MAX_BYTES,
+    )
+    cache.instructionsCatalogRef = input.catalog
+    cache.instructionsBasePrompt = input.basePrompt
+    cache.instructionsPromptCwd = input.promptCwd
+    cache.instructions = instructions
+  }
+
+  return { wireTools, instructions, wireToolsHit, instructionsHit }
+}
+
+/**
+ * Non-destructive helper to prewarm container-side ToolHost & compiled tool catalog
+ * without touching active turns or tearing down the lane.
+ */
+export async function preheatLaneToolCatalog(input: {
+  readonly isStopped: () => boolean
+  readonly isFenced: () => boolean
+  readonly hasActiveTurn: () => boolean
+  readonly isCatalogWarm: () => boolean
+  readonly ensureTools: () => Promise<Cc5ToolCatalog>
+}): Promise<boolean> {
+  if (input.isStopped() || input.isFenced() || input.hasActiveTurn()) {
+    return false
+  }
+  if (input.isCatalogWarm()) {
+    return true
+  }
+  await input.ensureTools()
+  return !input.isStopped() && !input.isFenced()
+}
 
 export interface ValidatedLaneTurnSubmission {
   readonly authority: string
@@ -314,6 +429,7 @@ export interface ActiveTurnLoopContext {
   readonly getFailure: () => Error | undefined
   readonly fence: (reason: string | Error) => void
   readonly propagateToolCancel: (callId: string, reason: string) => void
+  readonly streamHeartbeatMs?: number
   readonly serveDelivery: (
     delivery: ServeToolDeliveryContext['delivery'],
     scheduler: RemoteToolScheduler,
@@ -358,6 +474,20 @@ function applyPolledRelayFrame(
   return null
 }
 
+function isFatalControlError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  return (
+    err.message === 'REMOTE_SCOPE_REJECTED' ||
+    err.message === 'REMOTE_RELAY_FENCED' ||
+    err.message === 'REMOTE_POLL_SEQ_INVALID' ||
+    err.message === 'REMOTE_POLL_INVALID' ||
+    err.message === 'REMOTE_LANE_CLOSED' ||
+    err.message === 'REMOTE_LEASE_EXPIRED' ||
+    err.message === 'REMOTE_CONTROL_RESPONSE_LIMIT' ||
+    err.message === 'REMOTE_STREAM_FRAME_INVALID'
+  )
+}
+
 export async function runActiveTurnPollAndToolPump(
   ctx: ActiveTurnLoopContext,
 ): Promise<RemoteContainerTurnOutcome> {
@@ -370,18 +500,70 @@ export async function runActiveTurnPollAndToolPump(
   const onTurnAbort = () => loopAbort.abort(ctx.turn.abort.signal.reason)
   ctx.turn.abort.signal.addEventListener('abort', onTurnAbort, { once: true })
 
+  let streamActive = false
+  let streamDegraded = !ctx.client.supportsEventStream
+  let toolWakePending = false
+  let toolWakeResolvers: Array<() => void> = []
+
+  const wakeToolPump = (): void => {
+    toolWakePending = true
+    if (toolWakeResolvers.length === 0) return
+    const waiters = toolWakeResolvers
+    toolWakeResolvers = []
+    for (const resolve of waiters) resolve()
+  }
+
+  const waitForToolWakeup = (): Promise<void> => {
+    if (loopAbort.signal.aborted || settledOutcome !== null) return Promise.resolve()
+    if (toolWakePending) {
+      toolWakePending = false
+      return Promise.resolve()
+    }
+    if (streamDegraded) {
+      return pauseRemoteTransport(TOOL_IDLE_MS)
+    }
+    return new Promise<void>((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(safetyTimer)
+        loopAbort.signal.removeEventListener('abort', finish)
+        const idx = toolWakeResolvers.indexOf(finish)
+        if (idx >= 0) toolWakeResolvers.splice(idx, 1)
+        toolWakePending = false
+        resolve()
+      }
+      const safetyTimer = setTimeout(finish, STREAM_TOOL_SAFETY_WAIT_MS)
+      safetyTimer.unref()
+      loopAbort.signal.addEventListener('abort', finish, { once: true })
+      toolWakeResolvers.push(finish)
+    })
+  }
+
+  const applySeqFrame = (
+    seq: number,
+    frame: Awaited<ReturnType<RemotePoolRelayClient['poll']>>[number]['frame'],
+  ): RemoteContainerTurnOutcome | null => {
+    if (seq <= afterSeq) return null
+    afterSeq = seq
+    const out = applyPolledRelayFrame(ctx, frame, scheduler)
+    if (out) {
+      settledOutcome = out
+      loopAbort.abort()
+      wakeToolPump()
+      return settledOutcome
+    }
+    return null
+  }
+
   const pollOnce = (): Promise<RemoteContainerTurnOutcome | null> => {
     if (settledOutcome) return Promise.resolve(settledOutcome)
     return (pollInFlight ??= (async () => {
       try {
         for (const row of await ctx.client.poll(afterSeq)) {
-          afterSeq = row.seq
-          const out = applyPolledRelayFrame(ctx, row.frame, scheduler)
-          if (out) {
-            settledOutcome = out
-            loopAbort.abort()
-            return settledOutcome
-          }
+          const out = applySeqFrame(row.seq, row.frame)
+          if (out) return out
         }
         return null
       } finally {
@@ -390,7 +572,10 @@ export async function runActiveTurnPollAndToolPump(
     })())
   }
 
-  const pollLoop = async (): Promise<RemoteContainerTurnOutcome> => {
+  const runPollingFallbackLoop = async (): Promise<RemoteContainerTurnOutcome> => {
+    streamActive = false
+    streamDegraded = true
+    wakeToolPump()
     while (!loopAbort.signal.aborted) {
       const out = await pollOnce()
       if (out) return out
@@ -402,26 +587,116 @@ export async function runActiveTurnPollAndToolPump(
     throw ctx.getFailure() ?? pumpFatalError ?? new Error('REMOTE_TURN_ABORTED')
   }
 
+  const eventLoop = async (): Promise<RemoteContainerTurnOutcome> => {
+    if (streamDegraded) {
+      return await runPollingFallbackLoop()
+    }
+
+    let consecutiveReconnectFailures = 0
+    while (!loopAbort.signal.aborted && !settledOutcome) {
+      const failure = ctx.getFailure()
+      if (failure) throw failure
+
+      let streamFrameError: Error | undefined
+      let receivedAnyEvent = false
+      const streamAbort = new AbortController()
+      const forwardLoopAbort = () => streamAbort.abort(loopAbort.signal.reason)
+      if (loopAbort.signal.aborted) streamAbort.abort(loopAbort.signal.reason)
+      else loopAbort.signal.addEventListener('abort', forwardLoopAbort, { once: true })
+
+      try {
+        await ctx.client.streamEvents(afterSeq, {
+          signal: streamAbort.signal,
+          ...(ctx.streamHeartbeatMs !== undefined ? { heartbeatMs: ctx.streamHeartbeatMs } : {}),
+          onOpen: () => {
+            streamActive = true
+          },
+          onEvent: (ev) => {
+            if (settledOutcome || streamAbort.signal.aborted) return
+            receivedAnyEvent = true
+            consecutiveReconnectFailures = 0
+            try {
+              if (ev.kind === 'frame') {
+                applySeqFrame(ev.seq, ev.frame)
+              } else if (ev.kind === 'tool_ready') {
+                wakeToolPump()
+              } else if (ev.kind === 'error') {
+                streamFrameError = new Error(ev.code)
+                streamAbort.abort(streamFrameError)
+              }
+            } catch (err) {
+              streamFrameError = err instanceof Error ? err : new Error('REMOTE_STREAM_APPLY_FAILED')
+              streamAbort.abort(streamFrameError)
+            }
+          },
+        })
+      } catch (err) {
+        streamActive = false
+        if (settledOutcome) return settledOutcome
+        if (streamFrameError) throw streamFrameError
+        if (err instanceof RemoteStreamUnsupportedError) {
+          ctx.client.markStreamUnsupported()
+          return await runPollingFallbackLoop()
+        }
+        if (isFatalControlError(err)) {
+          throw err
+        }
+        if (loopAbort.signal.aborted) break
+        const backoff = STREAM_RECONNECT_BACKOFF_MS[consecutiveReconnectFailures]
+        consecutiveReconnectFailures += 1
+        wakeToolPump()
+        if (backoff === undefined) {
+          return await runPollingFallbackLoop()
+        }
+        await pauseRemoteTransport(backoff)
+        continue
+      } finally {
+        streamActive = false
+        loopAbort.signal.removeEventListener('abort', forwardLoopAbort)
+      }
+
+      if (settledOutcome) return settledOutcome
+      if (streamFrameError) throw streamFrameError
+      if (loopAbort.signal.aborted) break
+
+      // Stream ended cleanly before `turn_settled` (e.g., server restart / socket EOF):
+      // reconnect from `afterSeq` without dropping frames, degrading to poll if repeated.
+      wakeToolPump()
+      if (!receivedAnyEvent) {
+        const backoff = STREAM_RECONNECT_BACKOFF_MS[consecutiveReconnectFailures]
+        consecutiveReconnectFailures += 1
+        if (backoff === undefined) {
+          return await runPollingFallbackLoop()
+        }
+        await pauseRemoteTransport(backoff)
+      }
+    }
+
+    if (settledOutcome) return settledOutcome
+    throw ctx.getFailure() ?? pumpFatalError ?? new Error('REMOTE_TURN_ABORTED')
+  }
+
   const toolPump = () =>
     runConcurrentToolPump({
       signal: loopAbort.signal,
       isSettled: () => settledOutcome !== null,
       isStopping: ctx.isStopping,
       toolNext: () => ctx.client.toolNext(),
-      pollOnce,
-      pauseIdle: () => pauseRemoteTransport(TOOL_IDLE_MS),
+      pollOnce: () => (streamActive && !streamDegraded ? Promise.resolve(null) : pollOnce()),
+      pauseIdle: waitForToolWakeup,
       serveDelivery: (d) =>
         ctx.serveDelivery(d as ServeToolDeliveryContext['delivery'], scheduler, loopAbort.signal),
       onFatalError: (err) => {
         pumpFatalError = err
         ctx.fence(err.message)
         loopAbort.abort(err)
+        wakeToolPump()
       },
     })
 
   try {
     const [outcome] = await Promise.all([
-      pollLoop().catch((err) => {
+      eventLoop().catch((err) => {
         if (settledOutcome) return settledOutcome
         if (!ctx.turn.cancelRequested) {
           ctx.fence(err instanceof Error ? err.message : 'REMOTE_POLL_FAILED')
@@ -437,6 +712,7 @@ export async function runActiveTurnPollAndToolPump(
     return outcome
   } finally {
     loopAbort.abort()
+    wakeToolPump()
     ctx.turn.abort.signal.removeEventListener('abort', onTurnAbort)
   }
 }
@@ -630,6 +906,7 @@ export async function executePreparedRemoteTurn(
     getFailure: ctx.getFailure,
     fence: ctx.fence,
     propagateToolCancel: ctx.propagateToolCancel,
+    streamHeartbeatMs: ctx.laneOptions.streamHeartbeatMs,
     serveDelivery: makeServeDeliveryHandler(ctx),
   })
 }

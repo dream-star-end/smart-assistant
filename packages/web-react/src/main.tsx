@@ -2,7 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { LazyBoundary } from './components/ChunkErrorBoundary'
-import { ToastProvider, TooltipProvider } from './components/ui'
+import { ToastProvider } from "./components/ui/Toast";
 import { createRetryableLazy } from './components/ui/retryableLazy'
 import { registerServiceWorker } from './registerSW'
 import { installGlobalClientFrictionHandlers } from './lib/clientFriction'
@@ -28,15 +28,13 @@ void waitForEntryStyles().then(() => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ToastProvider>
-        <TooltipProvider>
-          {legalKind ? (
-            <LazyBoundary fallback={null}>
-              <LegalPage kind={legalKind} />
-            </LazyBoundary>
-          ) : (
-            <App />
-          )}
-        </TooltipProvider>
+        {legalKind ? (
+          <LazyBoundary fallback={null}>
+            <LegalPage kind={legalKind} />
+          </LazyBoundary>
+        ) : (
+          <App />
+        )}
       </ToastProvider>
     </StrictMode>,
   )

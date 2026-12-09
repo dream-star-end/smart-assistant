@@ -54,6 +54,14 @@ function makeRegistry(opts?: ConstructorParameters<typeof ExecEnvJobRegistry>[0]
   return reg
 }
 
+async function waitUntil(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitUntil: condition not met before timeout')
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
 function makeCallEnvelope(params: {
   leaseId: string
   turnId: string
@@ -817,7 +825,7 @@ describe('Layer 3 Unified ToolBrokerServer (7 Gates: R8/R9/R10/R11, WAL, Concurr
       arguments: { hang: true },
     })
     const hangingPromise = broker.invoke(callHang)
-    await new Promise((r) => setTimeout(r, 15))
+    await waitUntil(() => sideEffectRuns === 2)
     const interruptedCount = broker.markLeaseDisconnected('lease-wal', 'ws_dropped')
     assert.equal(interruptedCount, 1)
     const hangResult = await hangingPromise
@@ -1159,7 +1167,9 @@ describe('Layer 3 ContainerLinkBrokerTransport (Multiplexed End-to-End Invoke, S
       fencingToken: 'ft-b12-gen-1',
       brainGen: 1,
     })
-    await new Promise((r) => setTimeout(r, 15))
+    // OCV5-1153 P1-5a: WAL attempt writes are async fs now; wait deterministically until the
+    // blocker handler actually holds the single semaphore slot instead of a fixed 15ms sleep.
+    await waitUntil(() => hooks.releaseBlocker !== null && hooks.releaseApproval !== null)
 
     const semaphoreQueuedCall = broker.invoke({
       ...makeCallEnvelope({
@@ -1227,7 +1237,7 @@ describe('Layer 3 ContainerLinkBrokerTransport (Multiplexed End-to-End Invoke, S
         inputSchema: workSchema,
       }),
     )
-    await new Promise((r) => setTimeout(r, 15))
+    await waitUntil(() => hooks.releaseBlocker !== null)
 
     await assert.rejects(
       () => staleClient.cancel('call-gen2-active', 'stale_brain_late_cancel'),
@@ -1350,7 +1360,7 @@ describe('Layer 3 B13 — Cross-Process Persistent Disk WAL in ToolBrokerServer'
 
       // Fire callCrash on brokerCrash1; wait briefly until attempt file is on disk and handler entered (count=2), then abandon brokerCrash1
       void brokerCrash1.invoke(callCrash)
-      await new Promise((r) => setTimeout(r, 20))
+      await waitUntil(() => effectCounter === 2)
       assert.equal(effectCounter, 2)
       assert.equal(existsSync(join(walDir, `${callCrash.idempotencyKey}.attempt.json`)), true)
       assert.equal(existsSync(join(walDir, `${callCrash.idempotencyKey}.result.json`)), false)

@@ -45,6 +45,7 @@ import {
 } from './resumedEnvelopeDedup.js'
 import { renderCcbGoalPrompt } from '../goalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
+import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import {
   cleanupZcodePlatformArtifacts,
   createZcodePlatformArtifacts,
@@ -128,6 +129,7 @@ interface ZcodeTurnContext {
   hookCarry: string
   hookTimer: NodeJS.Timeout | null
   contentTimer: NodeJS.Timeout | null
+  modelProgress: ModelProgressEmitter
   relayTimer: NodeJS.Timeout | null
   /** Ends this turn's route-token trace binding for the container relay (OCV5-595). */
   releaseRelayTrace: (() => void) | null
@@ -441,7 +443,11 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: false,
     emitsToolInputDeltas: false,
     supportsNativeCompact: false,
+    nativeCompactMode: 'none',
     multimodalInput: 'text-only',
+    supportsAdvisor: false,
+    promptSlotProfile: 'zcode',
+    supportsLiteratureSlot: true,
   }
 
   private readonly opts: EngineCreateOpts
@@ -554,7 +560,12 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       elidedPlatformContext: false,
       contentParts: new Map(),
       pendingHookRecords: new Map(),
+      modelProgress: null as unknown as ModelProgressEmitter,
     }
+    ctx.modelProgress = new ModelProgressEmitter(
+      (phase) => this.emit('model_progress', phase),
+      { isFinalized: () => ctx.terminal || ctx.abandoned || this.active !== ctx },
+    )
     ctx.creditGuard = new CreditBudgetGuard({
       budgetFen: params.creditBudgetFen,
       modelId: () => this.currentModel,
@@ -852,6 +863,11 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     if (!delta) return
     this.lastActivityAt = Date.now()
     this.emit('activity')
+    if (part.kind === 'reasoning') {
+      ctx.modelProgress.markThinkingStart()
+    } else {
+      ctx.modelProgress.markContentOrTool()
+    }
     const kind = part.kind === 'reasoning' ? 'thinking' : 'text'
     const messageIdBase = part.kind === 'reasoning'
       ? ctx.params.thinkingMessageId
@@ -966,6 +982,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private ensureToolStart(ctx: ZcodeTurnContext, record: ZcodeHookRecord): void {
     if (ctx.tools.has(record.toolCallId)) return
+    ctx.modelProgress.markContentOrTool()
     ctx.relayLastKind = null
     const input = inputObject(record.toolInput)
     const arrivedAt = eventTimestamp(record.timestamp)
@@ -1325,6 +1342,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       const delta = response.slice(overlap)
       const last = ctx.assistantSegments.at(-1)
       if (delta && last && overlap > 0) {
+        ctx.modelProgress.markContentOrTool()
         last.text += delta
         ctx.params.onEvent({
           kind: 'block',
@@ -1337,6 +1355,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
           },
         })
       } else if (delta) {
+        ctx.modelProgress.markContentOrTool()
         const index = ctx.assistantSegments.length
         ctx.assistantSegments.push({
           index,
@@ -1409,6 +1428,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private finalize(ctx: ZcodeTurnContext, isError: boolean): void {
     if (ctx.terminal) return
+    ctx.modelProgress.finalize()
     ctx.terminal = true
     ctx.params.sessionTotals.turns += 1
     const creditExhausted = ctx.creditGuard.isExhausted
@@ -1515,6 +1535,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private forceEnd(ctx: ZcodeTurnContext): void {
     if (ctx.terminal) return
+    ctx.modelProgress.finalize()
     ctx.terminal = true
     ctx.resolveSummary(null)
   }

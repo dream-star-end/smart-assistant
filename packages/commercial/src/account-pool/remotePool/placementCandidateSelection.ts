@@ -67,6 +67,7 @@ export interface ReadyProfileEntry {
 export interface CollectedV4Candidates {
   readonly eligible: Array<Record<string, unknown>>
   readonly readyMap: Map<string, ReadyProfileEntry>
+  readonly sameGroupProfiles: Set<string>
   readonly fullProfiles: Set<string>
   readonly reverifyProfiles: Set<string>
   readonly staleProfiles: Set<string>
@@ -89,6 +90,8 @@ export async function collectEligibleV4Candidates(params: {
   readonly reg: RemoteDriverRegistryEntry
   readonly canonicalModel: string
   readonly requiredCapabilities?: RequiredTurnCapabilities
+  readonly slotGroupId?: string
+  readonly maxLanesPerSlotGroup?: number
   readonly nowMs: number
   readonly maxProbeAgeMs: number
   readonly testFaultSandboxMode?: 'account_mutex' | 'shared_node_cap_5'
@@ -96,6 +99,7 @@ export async function collectEligibleV4Candidates(params: {
   await assertLogicalModelBindingInTx(params.client, params.canonicalModel, params.reg.driverId)
   const readyMap = new Map<string, ReadyProfileEntry>()
   const eligible: Array<Record<string, unknown>> = []
+  const sameGroupProfiles = new Set<string>()
   const fullProfiles = new Set<string>()
   const reverifyProfiles = new Set<string>()
   const staleProfiles = new Set<string>()
@@ -138,27 +142,64 @@ export async function collectEligibleV4Candidates(params: {
     readyCandidates.push({ row, pid, check })
   }
   const isSharedCap = params.testFaultSandboxMode === 'shared_node_cap_5'
+  const useSlotGroupSharing = !isSharedCap && params.testFaultSandboxMode === undefined && Boolean(params.slotGroupId)
   const countSql = isSharedCap
     ? `SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings WHERE node_id = $1 AND state <> 'released'`
-    : `SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings WHERE profile_id = $1 AND state <> 'released'`
-  const usedCounts = await Promise.all(
+    : useSlotGroupSharing
+      ? `SELECT COUNT(DISTINCT COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key))::int AS profile_used,
+                COUNT(*) FILTER (WHERE COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key) = $2)::int AS group_lanes
+           FROM remote_agent_bindings
+          WHERE profile_id = $1 AND state <> 'released'`
+      : `SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings WHERE profile_id = $1 AND state <> 'released'`
+  const usageRows = await Promise.all(
     readyCandidates.map(({ row }) =>
       params.client
-        .query<{ profile_used: number }>(countSql, [isSharedCap ? row.node_id : row.profile_id])
-        .then((res) => Number(res.rows[0]?.profile_used ?? 0)),
+        .query<{ profile_used: number; group_lanes?: number }>(
+          countSql,
+          isSharedCap
+            ? [row.node_id]
+            : useSlotGroupSharing
+              ? [row.profile_id, params.slotGroupId]
+              : [row.profile_id],
+        )
+        .then((res) => ({
+          profileUsed: Number(res.rows[0]?.profile_used ?? 0),
+          groupLanes: Number(res.rows[0]?.group_lanes ?? 0),
+        })),
     ),
   )
+  const configuredGroupCap = params.maxLanesPerSlotGroup ?? 24
   for (let i = 0; i < readyCandidates.length; i += 1) {
     const { row, pid, check } = readyCandidates[i]!
     const cap = effectiveProfileCap(row, params.reg, params.testFaultSandboxMode)
-    if (usedCounts[i]! >= cap) {
+    const usage = usageRows[i]!
+    if (useSlotGroupSharing && usage.groupLanes > 0) {
+      const groupCap = Math.max(cap, configuredGroupCap)
+      if (usage.groupLanes >= groupCap) {
+        fullProfiles.add(pid)
+        continue
+      }
+      sameGroupProfiles.add(pid)
+      readyMap.set(pid, { snapshot: check.snapshot, fingerprint: check.fingerprint, effectiveCap: cap })
+      eligible.push(row)
+      continue
+    }
+    if (usage.profileUsed >= cap) {
       fullProfiles.add(pid)
       continue
     }
     readyMap.set(pid, { snapshot: check.snapshot, fingerprint: check.fingerprint, effectiveCap: cap })
     eligible.push(row)
   }
-  return { eligible, readyMap, fullProfiles, reverifyProfiles, staleProfiles, capabilityUnsatisfiedProfiles }
+  return {
+    eligible,
+    readyMap,
+    sameGroupProfiles,
+    fullProfiles,
+    reverifyProfiles,
+    staleProfiles,
+    capabilityUnsatisfiedProfiles,
+  }
 }
 
 function findPreferredOrRankedRow(params: {
@@ -276,16 +317,21 @@ export async function selectEligibleV4ProfileOrThrow(params: {
     }
   }
   if (!effectiveSticky) {
+    const sameGroupEligible =
+      collected.sameGroupProfiles.size > 0
+        ? collected.eligible.filter((r) => collected.sameGroupProfiles.has(String(r.profile_id)))
+        : []
+    const selectionPool = sameGroupEligible.length > 0 ? sameGroupEligible : collected.eligible
     selectedRow =
       findPreferredOrRankedRow({
-        eligible: collected.eligible,
+        eligible: selectionPool,
         driverId: params.reg.driverId,
         preferredProfileId: params.preferredProfileId,
         preferredNodeId: params.preferredNodeId,
         rankedCandidateKeys: params.rankedCandidateKeys,
       }) ??
       rankFallbackRow({
-        eligible: collected.eligible,
+        eligible: selectionPool,
         readyMap: collected.readyMap,
         reg: params.reg,
         legacyProfileEngine: params.legacyProfileEngine,

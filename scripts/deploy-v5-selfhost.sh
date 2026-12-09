@@ -69,7 +69,6 @@ V5_EGRESS_SLOT_A_PORT="18898"
 V5_EGRESS_SLOT_B_PORT="18899"
 V5_HOSTNET_UNIT="openclaude-v5-selfhost-hostnet.service"
 V5_CCB_PROXY_UNIT="openclaude-v5-selfhost-ccb-proxy.service"
-V5_CURSOR_PROXY_UNIT="openclaude-v5-selfhost-cursor-proxy.service"
 V5_SSHGATE_UNIT="openclaude-v5-selfhost-sshgate.service"
 V5_TUNNEL_UNIT="cloudflared-v5-selfhost.service"
 V5_PORT="18790"
@@ -799,7 +798,9 @@ run_migrations() {
   [[ -d "$REPO_ROOT/node_modules" ]] || die "worktree 无 node_modules,无法跑 migration runner。补救: 先 npm ci。"
   # 0210 的生产 users 1/4 grant 契约不适用于独立 selfhost 用户 ID 空间。
   # 只把 exact profile 绑到本 migration 子进程；不得 export 到 deploy 的其它步骤。
-  migration_pgoptions="${PGOPTIONS:+${PGOPTIONS} }-c openclaude.migration_profile=v5-selfhost"
+  # 0210 的生产 users 1/4 grant 契约不适用于独立 selfhost/dogfood 用户 ID 空间，
+  # 必须保持 openclaude.migration_profile=v5-selfhost；同时注入有界锁等待与语句超时。
+  migration_pgoptions="${PGOPTIONS:+${PGOPTIONS} }-c openclaude.migration_profile=v5-selfhost -c lock_timeout=15s -c statement_timeout=300s"
   env PGOPTIONS="$migration_pgoptions" DATABASE_URL="$url" REDIS_URL="$REDIS_URL" \
     COMMERCIAL_ENABLED=1 COMMERCIAL_AUTO_MIGRATE=1 \
     npx --no-install tsx packages/commercial/src/db/migrate.ts \
@@ -1274,7 +1275,7 @@ sync_boot_scripts_best_effort() {
 assert_aux_execstart_not_worktree() {
   local u line
   [[ "$DRY" == 1 ]] && return 0
-  for u in "$V5_HOSTNET_UNIT" "$V5_CCB_PROXY_UNIT" "$V5_CURSOR_PROXY_UNIT" "$V5_SSHGATE_UNIT"; do
+  for u in "$V5_HOSTNET_UNIT" "$V5_CCB_PROXY_UNIT" "$V5_SSHGATE_UNIT"; do
     line="$(grep -E '^ExecStart=' "/etc/systemd/system/$u" || true)"
     [[ -n "$line" ]] || die "aux unit $u 缺 ExecStart"
     if [[ "$line" == *"/opt/openclaude/openclaude-v5-selfhost/"* && "$line" != *"-live"* ]]; then
@@ -1292,15 +1293,14 @@ install_aux_units() {
   sync_boot_scripts_best_effort
   install_unit "$UNIT_DIR/$V5_HOSTNET_UNIT"
   local u
-  for u in "$V5_CCB_PROXY_UNIT" "$V5_CURSOR_PROXY_UNIT"; do
+  for u in "$V5_CCB_PROXY_UNIT"; do
     cmp -s -- "$UNIT_DIR/$u" "/etc/systemd/system/$u" || AUX_PROXY_UNITS_CHANGED+=("$u")
   done
   install_unit "$UNIT_DIR/$V5_CCB_PROXY_UNIT"
-  install_unit "$UNIT_DIR/$V5_CURSOR_PROXY_UNIT"
   install_unit "$UNIT_DIR/$V5_SSHGATE_UNIT"
   install_unit "$UNIT_DIR/$V5_TUNNEL_UNIT"
   run "systemctl daemon-reload"
-  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_CURSOR_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
+  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
   assert_aux_execstart_not_worktree
 }
 
@@ -1310,7 +1310,6 @@ install_units() {
   sync_boot_scripts_best_effort
   install_unit "$UNIT_DIR/$V5_HOSTNET_UNIT"
   install_unit "$UNIT_DIR/$V5_CCB_PROXY_UNIT"
-  install_unit "$UNIT_DIR/$V5_CURSOR_PROXY_UNIT"
   install_unit "$UNIT_DIR/$V5_SSHGATE_UNIT"
   install_unit "$UNIT_DIR/$V5_EGRESS_UNIT"
   install_egress_slot_units_from "$UNIT_DIR" || [[ $? == 2 ]] || die "安装双槽 egress unit 失败"
@@ -1318,7 +1317,7 @@ install_units() {
   install_unit "$UNIT_DIR/$V5_UNIT"
   install_unit "$UNIT_DIR/$V5_TUNNEL_UNIT"
   run "systemctl daemon-reload"
-  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_CURSOR_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
+  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
   assert_aux_execstart_not_worktree
 }
 
@@ -1338,11 +1337,11 @@ refresh_ccb_proxy_path() {
   # pre-cutover step installs the committed HEAD script so port 18991 exists
   # before any new runtime container can receive the proxy env.
   sync_boot_scripts_from "$REPO_ROOT"
-  # OCV5-306 (#2ee979cd): never `systemctl restart` hostnet here. ccb-proxy,
-  # cursor-proxy (the Box exec egress) and sshgate Require= it, so a restart
-  # also bounces both HTTPS proxies and cuts every in-flight Box/CCB stream
-  # mid-turn ("任务执行失败" right after a tool succeeded). setup-host-net.sh is
-  # idempotent, so re-apply it in place and only start what is not running.
+  # OCV5-306 (#2ee979cd): never `systemctl restart` hostnet here. ccb-proxy
+  # and sshgate Require= it, so a restart also bounces the HTTPS proxy and
+  # cuts every in-flight Box/CCB stream mid-turn ("任务执行失败" right after a
+  # tool succeeded). setup-host-net.sh is idempotent, so re-apply it in place
+  # and only start what is not running.
   bash "$BOOT_SCRIPT_DIR/setup-host-net.sh" v5 \
     || die "setup-host-net.sh v5 failed while enabling CCB proxy path"
   systemctl start "$V5_HOSTNET_UNIT" \
@@ -1361,17 +1360,6 @@ refresh_ccb_proxy_path() {
     || die "V5_EGRESS_IN missing 172.31.0.1:18991 RETURN"
   timeout 10 bash -c 'exec 3<>/dev/tcp/172.31.0.1/18991' \
     || die "CCB HTTPS proxy listener 172.31.0.1:18991 is unreachable"
-  if [[ -f /etc/sing-box/openclaude-cursor-egress-proxy.json ]]; then
-    assert_allows selfhost-unit-install \
-      || die "flavor identity refused $V5_CURSOR_PROXY_UNIT"
-    systemctl enable --now "$V5_CURSOR_PROXY_UNIT" \
-      || die "$V5_CURSOR_PROXY_UNIT failed to start"
-    iptables -C V5_EGRESS_IN -d 172.31.0.1 -p tcp --dport 18992 \
-      -m comment --comment "v5 Cursor -> dedicated HTTPS proxy" -j RETURN \
-      || die "V5_EGRESS_IN missing 172.31.0.1:18992 RETURN"
-    timeout 10 bash -c 'exec 3<>/dev/tcp/172.31.0.1/18992' \
-      || die "Cursor HTTPS proxy listener 172.31.0.1:18992 is unreachable"
-  fi
   log "  ✓ CCB HTTPS proxy listener + firewall ready"
 }
 
@@ -2287,6 +2275,26 @@ cutover_disarm_survivor() {
   CUTOVER_SURVIVOR_ARMED=0
 }
 
+cutover_disarm_for_rollback() {
+  local script
+  script="$(cutover_survivor_script)"
+  release_policy_guard_owner || return 86
+  if [[ "${CUTOVER_SURVIVOR_ARMED:-0}" == 1 && -x "$script" ]]; then
+    bash "$script" --disarm-for-rollback || return 1
+  fi
+  CUTOVER_SURVIVOR_ARMED=0
+}
+
+cutover_disarm_compensate_failed() {
+  local script
+  script="$(cutover_survivor_script)"
+  release_policy_guard_owner || return 86
+  if [[ "${CUTOVER_SURVIVOR_ARMED:-0}" == 1 && -x "$script" ]]; then
+    bash "$script" --disarm-compensate-failed || return 1
+  fi
+  CUTOVER_SURVIVOR_ARMED=0
+}
+
 cutover_backup_units_are_live_wd() { # <backup-dir>
   local backup="$1" wd_m wd_e
   [[ -d "$backup" && -f "$backup/$V5_UNIT" && -f "$backup/$V5_EGRESS_UNIT" ]] || return 1
@@ -2375,12 +2383,22 @@ cutover_compensate() { # <reason>
   local rb_rc=0
   cutover_rollback_inplace "${CUTOVER_REL:-}" "${CUTOVER_BACKUP:-missing}" || rb_rc=$?
   # 无论补偿成败都必须解除幸存者布防,否则 timeout 会在健康 live 上再装陈旧备份。
-  cutover_disarm_survivor || cutover_clog "补偿后 disarm 失败(不掩盖补偿结果 rc=$rb_rc)"
-  if [[ "$rb_rc" != 0 ]]; then
-    # disarm 已把 phase 写成 committed;改落 compensate-failed,worker 才不会把现网当 committed 去结算搭车。
+  if [[ "$rb_rc" == 0 ]]; then
+    cutover_disarm_survivor || cutover_clog "补偿后 disarm 失败(不掩盖补偿结果 rc=$rb_rc)"
+  else
+    # 禁止先写 committed marker: 先落盘 .manual-recovery-required 与 phase=compensate-failed,
+    # 再调用 --disarm-compensate-failed 停 watch/timeout(绝不写 SURVIVOR_COMMITTED)。
+    if [[ ! -f "$MASTER_RELEASES_ROOT/.manual-recovery-required" ]]; then
+      mkdir -p -- "$MASTER_RELEASES_ROOT" 2>/dev/null || true
+      printf 'reason=cutover-compensate-failed\nwritten=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        >"$MASTER_RELEASES_ROOT/.manual-recovery-required" \
+        || cutover_clog "  ⚠ 无法落盘 $MASTER_RELEASES_ROOT/.manual-recovery-required"
+    fi
     CUTOVER_RECOVERY_REQUIRED=1
     cutover_persist_phase compensate-failed \
       || cutover_clog "  ⚠ 无法落盘 phase=compensate-failed(列车仍记 recovery_required)"
+    cutover_disarm_compensate_failed \
+      || cutover_clog "补偿失败后 disarm-compensate-failed 失败(不掩盖补偿结果 rc=$rb_rc)"
   fi
   if release_policy_enabled; then
     [[ "$rb_rc" == 0 ]] || return 79
@@ -3003,6 +3021,7 @@ cmd_cutover() {
       cutover_clog "  [dry-run] smoke 含 healthz + GET / oc-build == $expected_build + egress-health"
     else
       local joint_rc=0
+      HOTCFG_SAGA_ROLLING_BACK=0
       activate_tuple_joint "$rel" "$prev_val" || joint_rc=$?
       if [[ "$joint_rc" != 0 ]]; then
         if release_policy_enabled; then
@@ -3016,8 +3035,10 @@ cmd_cutover() {
           esac
         fi
         if [[ "$joint_rc" == 79 ]]; then cutover_clog "  ✗ dual-slot recovery_required(rc=79);禁止外层补偿覆写"; return 79; fi
-        cutover_compensate "joint-activate"
-        return $?
+        local comp_rc=0
+        cutover_compensate "joint-activate" || comp_rc=$?
+        [[ "${CUTOVER_RECOVERY_REQUIRED:-0}" == 1 ]] && return 79
+        return "$comp_rc"
       fi
       if [[ -n "$CUTOVER_GATE_FAILED" ]]; then
         cutover_keep_failed "$rel"

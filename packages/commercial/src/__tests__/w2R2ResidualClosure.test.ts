@@ -435,8 +435,8 @@ function createWebFramePlacementPool(opts: { nowMs: number; allowUltrafastOnB: b
     if (norm.includes('FROM model_logical_pool_bindings')) {
       throw Object.assign(new Error('missing table'), { code: '42P01' })
     }
-    if (norm.includes('SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings')) {
-      return { rows: [{ profile_used: 0 }], rowCount: 1 }
+    if (norm.includes('AS profile_used') && norm.includes('FROM remote_agent_bindings')) {
+      return { rows: [{ profile_used: 0, group_lanes: 0 }], rowCount: 1 }
     }
     if (norm.includes('FROM request_finalize_journal')) return { rows: [], rowCount: 0 }
     if (norm.startsWith('INSERT INTO remote_agent_bindings')) {

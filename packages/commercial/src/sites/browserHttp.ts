@@ -8,6 +8,7 @@ import {
   tryDispatchSitesOverhaulBrowserRoute,
   tryDispatchSitesPublicAndOauthRoute,
 } from '../http/sitesPublicAndOauthRoutes.js'
+import { enforceRequestContract } from '../http/contractValidator.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import type { SitesService } from './service.js'
 import { SitesError } from './types.js'
@@ -218,10 +219,13 @@ export async function dispatchSitesBrowserRoute(
         const ifNoneMatch =
           typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined
         res.setHeader('ETag', result.etag)
-        res.setHeader('Cache-Control', 'private, max-age=300')
+        res.setHeader('Cache-Control', result.revalidating ? 'no-store' : 'private, max-age=300')
         res.setHeader('X-Content-Type-Options', 'nosniff')
         res.setHeader('X-Thumbnail-Status', 'ready')
-        if (matchesIfNoneMatch(ifNoneMatch, result.etag)) {
+        if (result.revalidating) {
+          res.setHeader('X-Thumbnail-Revalidating', '1')
+        }
+        if (!result.revalidating && matchesIfNoneMatch(ifNoneMatch, result.etag)) {
           res.statusCode = 304
           res.end()
           return
@@ -519,7 +523,10 @@ export async function dispatchSitesBrowserRoute(
       return
     }
     if (method === 'PATCH') {
-      const patch = parseSitesBrowserPatchBody(await readJsonObject(req))
+      const patchBody = await readJsonObject(req)
+      // OCV5-1151: boundary contract check (observe-only unless OC_CONTRACT_STRICT_REQ=1).
+      enforceRequestContract('PATCH /api/sites/:slug', patchBody)
+      const patch = parseSitesBrowserPatchBody(patchBody)
       const site = await deps.sites.updateSite(userId, slug, patch)
       sendJson(res, 200, { site })
       return

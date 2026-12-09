@@ -13,6 +13,12 @@ import {
   userVisiblePhysicalPayload,
 } from "./pgTapeSanitizeAndEncode.js";
 import { bigIntNum } from "./sqlHelpers.js";
+import {
+  decodeTapePayloadAsync,
+  decodeTapeRecordFieldsAsync,
+  encodeTapePayload,
+  normalizeTapePayloadEncoding,
+} from "../tapePayloadCodec.js";
 import type {
   DirectTapePageHead,
   TapeRecordPayload,
@@ -35,6 +41,9 @@ type VisiblePayloadHead = {
   content_sha256: string;
   visible_content_sha256: string | null;
   visible_bytes: string | null;
+  payload_encoding?: string | null;
+  visible_payload_encoding?: string | null;
+  cold_blob_ref?: string | null;
 };
 
 const READ_TAPE_LIST_HEADER_SQL = `SELECT t.tape_sha256, t.billing_anchor_id, t.continuation_of_turn_key,
@@ -71,6 +80,7 @@ const READ_TAPE_HEADS_FORWARD_SQL = `SELECT msg_id, ordinal, role, ts::text, con
 
 const READ_VISIBLE_PAYLOAD_HEAD_SQL = `SELECT t.tape_sha256, t.billing_anchor_id, r.msg_id, r.role, r.content_sha256,
         r.visible_content_sha256,
+        r.payload_encoding, r.visible_payload_encoding, r.cold_blob_ref,
         ${precomputedTapeVisibleBytesSql("r")}::text AS visible_bytes
    FROM client_session_turn_tapes t
    JOIN client_session_turn_tape_records r
@@ -258,13 +268,17 @@ async function backfillLegacyVisiblePayload(
   row: VisiblePayloadHead,
 ): Promise<{ head: VisiblePayloadHead; bytes: Buffer } | null> {
   const legacy = (
-    await pool.query<{ payload: Buffer }>(
-      `SELECT payload FROM client_session_turn_tape_records
+    await pool.query<{ payload: Buffer; payload_encoding?: string | null; cold_blob_ref?: string | null }>(
+      `SELECT payload, payload_encoding, cold_blob_ref FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
       [sessionId, userId, tapeId, recordOrdinal],
     )
   ).rows[0];
   if (!legacy) return null;
+  const decodedPayload = await decodeTapePayloadAsync(legacy.payload, legacy.payload_encoding, {
+    coldBlobRef: legacy.cold_blob_ref,
+    field: "payload",
+  });
   const visible = userVisiblePhysicalPayload({
     tape_id: tapeId,
     tape_sha256: row.tape_sha256,
@@ -274,19 +288,26 @@ async function backfillLegacyVisiblePayload(
     ordinal: recordOrdinal,
     role: row.role,
     content_sha256: row.content_sha256,
-    payload: Buffer.from(legacy.payload),
+    payload: decodedPayload,
     cost_credits: "0",
     delegate_costs: [],
   }, row.tape_sha256, row.billing_anchor_id);
   if (!visible) return null;
-  await pool.query(
-    `UPDATE client_session_turn_tape_records
-        SET visible_payload=COALESCE(visible_payload,$5),
-            visible_content_sha256=COALESCE(visible_content_sha256,$6),
-            visible_payload_bytes=COALESCE(visible_payload_bytes,$7)
-      WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
-    [sessionId, userId, tapeId, recordOrdinal, visible.bytes, visible.contentSha256, visible.bytes.length],
-  );
+  if (normalizeTapePayloadEncoding(legacy.payload_encoding) !== "cold_cas") {
+    const encodedVisible = encodeTapePayload(visible.bytes);
+    await pool.query(
+      `UPDATE client_session_turn_tape_records
+          SET visible_payload=COALESCE(visible_payload,$5),
+              visible_payload_encoding=CASE WHEN visible_payload IS NULL THEN $8 ELSE visible_payload_encoding END,
+              visible_content_sha256=COALESCE(visible_content_sha256,$6),
+              visible_payload_bytes=COALESCE(visible_payload_bytes,$7)
+        WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
+      [
+        sessionId, userId, tapeId, recordOrdinal,
+        encodedVisible.bytes, visible.contentSha256, visible.bytes.length, encodedVisible.encoding,
+      ],
+    );
+  }
   return {
     bytes: visible.bytes,
     head: {
@@ -348,16 +369,56 @@ export async function readTapeRecordPayloadImpl(
   } else if (freshlyMaterialized !== null) {
     chunk = freshlyMaterialized.subarray(requestedOffset, requestedOffset + length);
   } else {
-    const chunkRow = (
-      await pool.query<{ chunk: Buffer }>(
-        `SELECT substring(visible_payload FROM $5::integer + 1 FOR $6::integer) AS chunk
-           FROM client_session_turn_tape_records
-          WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
-        [sessionId, userId, tapeId, recordOrdinal, requestedOffset, length],
-      )
-    ).rows[0];
-    if (!chunkRow) return null;
-    chunk = Buffer.from(chunkRow.chunk ?? Buffer.alloc(0));
+    const visibleEnc = normalizeTapePayloadEncoding(visibleHead.visible_payload_encoding);
+    const payloadEnc = normalizeTapePayloadEncoding(visibleHead.payload_encoding);
+    if (visibleEnc === "raw" && payloadEnc !== "cold_cas") {
+      const chunkRow = (
+        await pool.query<{ chunk: Buffer }>(
+          `SELECT substring(visible_payload FROM $5::integer + 1 FOR $6::integer) AS chunk
+             FROM client_session_turn_tape_records
+            WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
+          [sessionId, userId, tapeId, recordOrdinal, requestedOffset, length],
+        )
+      ).rows[0];
+      if (!chunkRow) return null;
+      chunk = Buffer.from(chunkRow.chunk ?? Buffer.alloc(0));
+    } else {
+      const fullRow = (
+        await pool.query<{
+          payload: Buffer;
+          payload_encoding?: string | null;
+          visible_payload: Buffer | null;
+          visible_payload_encoding?: string | null;
+          cold_blob_ref?: string | null;
+        }>(
+          `SELECT payload, payload_encoding, visible_payload, visible_payload_encoding, cold_blob_ref
+             FROM client_session_turn_tape_records
+            WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
+          [sessionId, userId, tapeId, recordOrdinal],
+        )
+      ).rows[0];
+      if (!fullRow) return null;
+      const decoded = await decodeTapeRecordFieldsAsync(fullRow);
+      let fullVisible = decoded.visiblePayload;
+      if (fullVisible === null) {
+        const derived = userVisiblePhysicalPayload({
+          tape_id: tapeId,
+          tape_sha256: row.tape_sha256,
+          waive_reason: null,
+          waiver_applied: false,
+          msg_id: row.msg_id,
+          ordinal: recordOrdinal,
+          role: row.role,
+          content_sha256: row.content_sha256,
+          payload: decoded.payload,
+          cost_credits: "0",
+          delegate_costs: [],
+        }, row.tape_sha256, row.billing_anchor_id);
+        if (!derived) return null;
+        fullVisible = derived.bytes;
+      }
+      chunk = fullVisible.subarray(requestedOffset, requestedOffset + length);
+    }
   }
   return {
     payload: chunk,

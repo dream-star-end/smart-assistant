@@ -487,3 +487,187 @@ describe("post-cutover retention rollback survivor handoff", () => {
     }
   });
 });
+
+describe("OCV5-1120 cutover compensate-failed & arm_via_systemd pre-cleanup", () => {
+  test("arm_via_systemd cleans up residual transient units before systemd-run", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "v5-surv-arm-clean-"));
+    try {
+      const bin = path.join(dir, "bin");
+      const trace = path.join(dir, "calls.log");
+      const state = path.join(dir, "survivor.state");
+      const committed = path.join(dir, "survivor.committed");
+      mkdirSync(bin, { recursive: true });
+      writeExec(
+        path.join(bin, "systemctl"),
+        `#!/usr/bin/env bash
+printf 'systemctl:%s\\n' "$*" >> ${JSON.stringify(trace)}
+if [[ "$1" == "show" ]]; then
+  printf 'not-found\\n'
+fi
+exit 0
+`,
+      );
+      writeExec(
+        path.join(bin, "systemd-run"),
+        `#!/usr/bin/env bash
+printf 'systemd-run:%s\\n' "$*" >> ${JSON.stringify(trace)}
+exit 0
+`,
+      );
+      const script = path.join(root, "scripts/v5-selfhost-cutover-survivor.sh");
+      const res = spawnSync("bash", [script, "--arm", "999999", path.join(dir, "backup")], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          SURVIVOR_STATE: state,
+          SURVIVOR_COMMITTED: committed,
+        },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const lines = readFileSync(trace, "utf8").trim().split("\n");
+      const stopIdx = lines.findIndex((l) => l.startsWith("systemctl:stop openclaude-v5-selfhost-cutover-watch.service"));
+      const resetIdx = lines.findIndex((l) => l.startsWith("systemctl:reset-failed openclaude-v5-selfhost-cutover-watch.service"));
+      const runIdx = lines.findIndex((l) => l.startsWith("systemd-run:--unit=openclaude-v5-selfhost-cutover-watch"));
+      assert.ok(stopIdx >= 0, "must stop residual watch unit before arm");
+      assert.ok(resetIdx > stopIdx, "must reset-failed residual units before arm");
+      assert.ok(runIdx > resetIdx, "systemd-run must happen after cleanup");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cutover-survivor.sh --disarm-compensate-failed refuses non-compensate-failed and never writes committed marker", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "v5-surv-comp-fail-"));
+    try {
+      const state = path.join(dir, "cutover-survivor.state");
+      const committed = path.join(dir, "cutover-survivor.committed");
+      const bin = path.join(dir, "bin");
+      const scLog = path.join(dir, "systemctl.log");
+      mkdirSync(bin, { recursive: true });
+      writeExec(
+        path.join(bin, "systemctl"),
+        `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> ${JSON.stringify(scLog)}
+if [[ "$1" == "show" ]]; then printf 'not-found\\n'; fi
+exit 0
+`,
+      );
+      const script = path.join(root, "scripts/v5-selfhost-cutover-survivor.sh");
+      const env = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        SURVIVOR_STATE: state,
+        SURVIVOR_COMMITTED: committed,
+      };
+      writeFileSync(state, "phase=armed\nexecutor_pid=999999\nbackup_dir=/tmp/b\narmed_at=now\n");
+      const denied = spawnSync("bash", [script, "--disarm-compensate-failed"], { env, encoding: "utf8" });
+      assert.notEqual(denied.status, 0);
+      assert.equal(existsSync(committed), false);
+
+      writeFileSync(state, "phase=compensate-failed\nexecutor_pid=999999\nbackup_dir=/tmp/b\narmed_at=now\n");
+      const ok = spawnSync("bash", [script, "--disarm-compensate-failed"], { env, encoding: "utf8" });
+      assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+      assert.equal(existsSync(committed), false, "--disarm-compensate-failed must NEVER write committed marker");
+      const calls = readFileSync(scLog, "utf8");
+      assert.match(calls, /stop openclaude-v5-selfhost-cutover-watch\.service/);
+      assert.match(calls, /stop openclaude-v5-selfhost-cutover-timeout\.timer/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cutover_compensate on rb_rc!=0 writes manual-recovery-required and phase=compensate-failed before --disarm-compensate-failed (never --disarm)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "v5-comp-order-"));
+    try {
+      const deploySrc = deploy();
+      const fnDisarm = extractBashFunction(deploySrc, "cutover_disarm_survivor");
+      const fnDisarmComp = extractBashFunction(deploySrc, "cutover_disarm_compensate_failed");
+      const fnPersist = extractBashFunction(deploySrc, "cutover_persist_phase");
+      const fnComp = extractBashFunction(deploySrc, "cutover_compensate");
+
+      const trace = path.join(dir, "trace.log");
+      const surv = path.join(dir, "survivor.sh");
+      const state = path.join(dir, "survivor.state");
+      const committed = path.join(dir, "survivor.committed");
+      const relRoot = path.join(dir, "releases");
+      mkdirSync(relRoot, { recursive: true });
+      writeFileSync(state, "phase=symlink-flipped\nexecutor_pid=999\nbackup_dir=/tmp/b\narmed_at=now\n");
+      writeExec(
+        surv,
+        `#!/usr/bin/env bash
+printf 'survivor:%s:marker=%s:state_phase=%s\\n' "$*" "$( [[ -e ${JSON.stringify(path.join(relRoot, ".manual-recovery-required"))} ]] && echo 1 || echo 0 )" "$(sed -n 's/^phase=//p' ${JSON.stringify(state)})" >> ${JSON.stringify(trace)}
+if [[ "$1" == "--set-phase" ]]; then
+  sed -i "s/^phase=.*/phase=$2/" ${JSON.stringify(state)}
+fi
+exit 0
+`,
+      );
+      const res = runBash(
+        [
+          `MASTER_RELEASES_ROOT=${JSON.stringify(relRoot)}`,
+          `SURVIVOR_STATE=${JSON.stringify(state)}`,
+          `SURVIVOR_COMMITTED=${JSON.stringify(committed)}`,
+          "CUTOVER_SURVIVOR_ARMED=1",
+          "CUTOVER_MUTATED=1",
+          "CUTOVER_REL=rel-new",
+          "CUTOVER_BACKUP=/tmp/backup",
+          "CUTOVER_PHASE=symlink-flipped",
+          "CUTOVER_RECOVERY_REQUIRED=0",
+          "cutover_clog() { :; }",
+          "tsum_mark() { :; }",
+          "release_policy_enabled() { return 1; }",
+          "release_policy_guard_owner() { return 0; }",
+          `cutover_survivor_script() { printf '%s\\n' ${JSON.stringify(surv)}; }`,
+          "cutover_rollback_inplace() { return 1; }",
+          fnDisarm,
+          fnDisarmComp,
+          fnPersist,
+          fnComp,
+          'cutover_compensate "joint-activate" || true',
+        ].join("\n"),
+        {},
+      );
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      assert.equal(existsSync(committed), false, "must NOT write committed marker on failed compensation");
+      assert.equal(existsSync(path.join(relRoot, ".manual-recovery-required")), true, "must write .manual-recovery-required");
+      const events = readFileSync(trace, "utf8").trim().split("\n");
+      assert.equal(events.some((e) => e.includes("--disarm:")), false, "must NEVER call --disarm when rb_rc != 0");
+      const compDisarm = events.find((e) => e.includes("--disarm-compensate-failed:"));
+      assert.ok(compDisarm, "must call --disarm-compensate-failed");
+      assert.match(compDisarm, /marker=1:state_phase=compensate-failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cc5_activation_extra_revert in legacy mode atomically flips MASTER_LIVE_LINK back to previous", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "v5-cc5-legacy-rev-"));
+    try {
+      const trace = path.join(dir, "trace.log");
+      const cc5Lib = path.join(root, "scripts/lib/v5-selfhost-cc5-activation.sh");
+      const res = runBash(
+        [
+          `SCRIPT_DIR=${JSON.stringify(path.join(root, "scripts"))}`,
+          `MASTER_LIVE_LINK=${JSON.stringify(path.join(dir, "live"))}`,
+          `source ${JSON.stringify(cc5Lib)}`,
+          "release_policy_enabled() { return 1; }",
+          `cc5_activation_revert() { printf 'cc5_revert\\n' >> ${JSON.stringify(trace)}; }`,
+          `atomic_flip_live_symlink() { printf 'flip:%s\\n' "$1" >> ${JSON.stringify(trace)}; }`,
+          `oc_hotcfg_fsync_path() { printf 'fsync:%s\\n' "$1" >> ${JSON.stringify(trace)}; }`,
+          "cc5_activation_extra_revert /opt/openclaude/releases/rel-prev",
+        ].join("\n"),
+        {},
+      );
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const events = readFileSync(trace, "utf8").trim().split("\n");
+      assert.deepEqual(events, [
+        "cc5_revert",
+        "flip:/opt/openclaude/releases/rel-prev",
+        `fsync:${dir}`,
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

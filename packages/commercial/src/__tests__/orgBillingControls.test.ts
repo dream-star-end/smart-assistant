@@ -32,6 +32,7 @@ import {
   sumMemberOrgMonthSpend,
   mapOrgMonthSpendByMember,
 } from "../org/orgBilling.js";
+import "../billing/orgLedger.js";
 import { spendTwoBucket } from "../billing/spend.js";
 import { settleUsageAndLedger } from "../billing/proxyBilling.js";
 import { sweepOrgLowBalance } from "../org/orgLowBalance.js";

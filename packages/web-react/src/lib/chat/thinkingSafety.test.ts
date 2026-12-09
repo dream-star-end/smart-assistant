@@ -247,14 +247,14 @@ describe("retryMessage：发送失败原地重发", () => {
 
     // 不新增气泡（原地复用同一条）。Submit/retry 立刻进入回复中，避免 admission ACK 前作曲器静默。
     expect(s.messages.filter((m) => m.role === "user").length).toBe(userCountBefore);
-    expect(userMsg.status).toBe("sending");
+    expect(s.messages.find((m) => m.id === userMsg.id)?.status).toBe("sending");
     expect(s._sendingInFlight).toBe(true);
     // 重发帧复用 clientMessageId，只把持久化 attempt 从 0 精确推进到 1。
     const inbound = ws.sent.find((d) => d.includes('"inbound.message"'))!;
     expect(inbound).toBeTruthy();
     const frame = JSON.parse(inbound);
     expect(frame.idempotencyKey).toBe(messageAttemptIdempotencyKey(userMsg.id, 1));
-    expect(userMsg._sendAttempt).toBe(1);
+    expect(s.messages.find((m) => m.id === userMsg.id)?._sendAttempt).toBe(1);
     expect(frame.content.text).toBe("带图问题"); // _modelText（含附件的完整模型可见文本）
     expect(Array.isArray(frame.content.media)).toBe(true);
     ws.onmessage?.({ data: JSON.stringify({
@@ -263,7 +263,7 @@ describe("retryMessage：发送失败原地重发", () => {
       peer: { id: "s1", kind: "dm" },
       clientMessageId: userMsg.id,
     }) });
-    expect(userMsg.status).toBe("sent");
+    expect(s.messages.find((m) => m.id === userMsg.id)?.status).toBe("sent");
     expect(s._sendingInFlight).toBe(true);
   });
 

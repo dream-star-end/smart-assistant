@@ -3,7 +3,7 @@ import {
   type RoundtablePostTag,
   type RoundtableSnapshotMeta,
   isRoundtablePostTag,
-} from './roundtable.js'
+} from './roundtableTypes.js'
 
 export const SWARM_BOARD_TOOL_NAME = 'SwarmBoard'
 export const SWARM_MAX_MEMBERS = 32

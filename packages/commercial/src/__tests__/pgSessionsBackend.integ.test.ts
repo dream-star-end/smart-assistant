@@ -32,6 +32,7 @@ import {
   turnRecoveryIdentity,
 } from "@openclaude/protocol";
 import { createHash, randomUUID } from "node:crypto";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import {
   createPgSessionsBackend,
   startSessionsGcSweeper,
@@ -126,6 +127,7 @@ const MIGRATION_0350 = existsSync(
 )
   ? path.resolve(here, "../db/migrations/0346_commercial_perf_timeline_and_live_snapshot.sql")
   : path.resolve(here, "../db/migrations/0350_perf_timeline_and_live_snapshot.sql");
+const MIGRATION_0367 = path.resolve(here, "../db/migrations/20261208160001_tape_payload_compression_and_tier.sql");
 
 let pool: Pool;
 let backend: PgSessionsBackend;
@@ -328,6 +330,9 @@ before(async () => {
   `);
   await pool.query(await readFile(MIGRATION_0323, { encoding: "utf8" }));
   await pool.query(await readFile(MIGRATION_0350, { encoding: "utf8" }));
+  if (existsSync(MIGRATION_0367)) {
+    await pool.query(await readFile(MIGRATION_0367, { encoding: "utf8" }));
+  }
   migration0176EscapedNulBackfill = (
     await pool.query<NonNullable<typeof migration0176EscapedNulBackfill>>(
       `SELECT physical_record_count, logical_record_count, record_payload_bytes::text
@@ -9823,15 +9828,27 @@ describe("pgSessionsBackend direct turn timeline", () => {
     assert.match(metadata.contentSha256, /^[0-9a-f]{64}$/);
     const decoded = await readDeferredRecord(sessionId, userId, tape.finalize.tapeId, locator!);
     assert.equal(decoded.text, exactText);
-    const stored = await pool.query<{ visible_content_sha256: string | null; bytes: string | null }>(
+    const stored = await pool.query<{
+      visible_content_sha256: string | null;
+      logical_bytes: string | null;
+      stored_bytes: string | null;
+      encoding: string | null;
+    }>(
       `SELECT visible_content_sha256,
-              CASE WHEN visible_payload IS NULL THEN NULL ELSE octet_length(visible_payload)::text END AS bytes
+              visible_payload_bytes::text AS logical_bytes,
+              CASE WHEN visible_payload IS NULL THEN NULL ELSE octet_length(visible_payload)::text END AS stored_bytes,
+              visible_payload_encoding AS encoding
          FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4`,
       [sessionId, userId, tape.finalize.tapeId, ordinal],
     );
     assert.equal(stored.rows[0]?.visible_content_sha256, metadata.contentSha256);
-    assert.equal(Number(stored.rows[0]?.bytes), metadata.totalBytes);
+    assert.equal(Number(stored.rows[0]?.logical_bytes), metadata.totalBytes);
+    if (stored.rows[0]?.encoding === "gzip") {
+      assert.ok(Number(stored.rows[0]?.stored_bytes) > 0 && Number(stored.rows[0]?.stored_bytes) < metadata.totalBytes);
+    } else {
+      assert.equal(Number(stored.rows[0]?.stored_bytes), metadata.totalBytes);
+    }
   });
 
   maybe("corrupt immutable bytes reject the read instead of producing a truncated or synthetic message", async () => {

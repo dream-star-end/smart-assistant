@@ -7,6 +7,7 @@ import {
   assessTurnRecoveryTape,
   hasMeaningfulAutomaticRecoveryProgress,
   allowUnsafeAutomaticCheckpoint,
+  normalizeTurnErrorCode,
   shouldDeclineLiveServiceRestartRecovery,
   shouldPauseSilentAutomaticRecovery,
   shouldResetNativeSessionForRecovery,
@@ -14,6 +15,7 @@ import {
   supportsAutomaticRecoveryWithoutCheckpoint,
   shouldReplayOriginalAfterEmptyExecution,
   supportsAutomaticTurnRecovery,
+  turnErrorSemantics,
   turnRecoveryAttemptIdentity,
   turnRecoveryIdentity,
 } from '../turnErrorTaxonomy.js'
@@ -65,6 +67,7 @@ describe('automatic turn recovery policy', () => {
       'user_cancelled',
       'session_persist_unavailable',
       'session_deleted',
+      'new_session_required',
       'durable_dispatch_unavailable',
       'model_not_available',
       'model_config_changed_retry_turn',
@@ -84,6 +87,26 @@ describe('automatic turn recovery policy', () => {
     ]) {
       assert.equal(supportsAutomaticTurnRecovery(code), true, code)
     }
+  })
+
+  it('normalizes backend new-session-required codes and keeps automatic recovery disabled', () => {
+    for (const raw of [
+      'NEW_SESSION_REQUIRED',
+      'CC5_BACKEND_REQUIRES_NEW_SESSION',
+      'CC5_BACKEND_SCOPE_CHANGED_NEW_CHAT_REQUIRED',
+      'CC5_BACKEND_SCOPE_CHANGED',
+      'CC5_TEST_REMOTE_RESUME_UNSUPPORTED',
+    ]) {
+      assert.equal(normalizeTurnErrorCode(raw), 'new_session_required', raw)
+      assert.equal(supportsAutomaticTurnRecovery(raw), false, raw)
+    }
+    assert.deepEqual(turnErrorSemantics('new_session_required'), {
+      retryable: false,
+      cta: 'new_session',
+      expected: true,
+      reportable: false,
+      allowPublicServerMessage: true,
+    })
   })
 
   it('requires a checkpoint for ambiguous process-loss errors', () => {

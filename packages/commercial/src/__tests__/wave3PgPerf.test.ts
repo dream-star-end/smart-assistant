@@ -12,6 +12,7 @@ import {
 } from '../billing/modelCatalog.js'
 import { projectLockedModels, projectPublicModels } from '../billing/modelPublicProjection.js'
 import type { QueryRunner } from '../db/queries.js'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 import { handleListPublicModels, type CommercialHttpDeps, type RequestContext } from '../http/handlers.js'
 import { MarketplaceError, RetryableInstallConflictError } from '../marketplace/marketplaceDb.js'

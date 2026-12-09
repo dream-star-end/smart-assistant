@@ -2,7 +2,12 @@
  * Per-block dispatch handlers for `outbound.message.blocks` (§7 / §8 / §9).
  */
 import type { OutboundContentBlock, OutboundMessageWire } from "../frames";
-import { addMessage, type ChatMessage, type ChatSession } from "../model";
+import {
+  addMessage,
+  type ChatMessage,
+  type ChatSession,
+  replaceMessageSlice,
+} from "../model";
 import { applyPartialJsonDelta, findOrCreateStreamingRow } from "../pure";
 import { applySwarmSnapshotBlock } from "../swarmReducer";
 import {
@@ -130,7 +135,8 @@ function handleTextBlock(
   }
   sess._streamingThinking = null;
   if (b.messageId && sess._streamingAssistant && sess._streamingAssistant.id !== b.messageId) {
-    sess._streamingAssistant.completedAt = Date.now();
+    const closing = sess._streamingAssistant;
+    replaceMessageSlice(sess, closing, (prev) => ({ ...prev, completedAt: Date.now() }));
     sess._streamingAssistant = null;
   }
   if (!sess._streamingAssistant) {
@@ -157,13 +163,36 @@ function handleTextBlock(
       },
     );
   }
-  if (ctx.frameTurnOwnerId && !sess._streamingAssistant._turnOwnerId) {
-    sess._streamingAssistant._turnOwnerId = ctx.frameTurnOwnerId;
-  }
   if (frameSeqAlreadyApplied(sess._streamingAssistant, ctx.frame.frameSeq)) return;
-  noteAppliedFrameSeq(sess._streamingAssistant, ctx.frame.frameSeq);
-  sess._streamingAssistant.text += blockText;
-  sess._streamingAssistant.completedAt = Date.now();
+  const target = sess._streamingAssistant;
+  const updated =
+    replaceMessageSlice(sess, target, (prev) => {
+      const next: ChatMessage = {
+        ...prev,
+        ...(ctx.frameTurnOwnerId && !prev._turnOwnerId ? { _turnOwnerId: ctx.frameTurnOwnerId } : {}),
+        text: prev.text + blockText,
+        completedAt: Date.now(),
+        ...(prev._appliedFrameSeqs ? { _appliedFrameSeqs: { ...prev._appliedFrameSeqs } } : {}),
+        ...(prev._appliedFrameSeqRanges
+          ? { _appliedFrameSeqRanges: prev._appliedFrameSeqRanges.map(([a, z]) => [a, z] as [number, number]) }
+          : {}),
+      };
+      noteAppliedFrameSeq(next, ctx.frame.frameSeq);
+      return next;
+    }) ?? target;
+  if (updated === target) {
+    if (ctx.frameTurnOwnerId && !target._turnOwnerId) target._turnOwnerId = ctx.frameTurnOwnerId;
+    noteAppliedFrameSeq(target, ctx.frame.frameSeq);
+    target.text += blockText;
+    target.completedAt = Date.now();
+  }
+  if (blockText.trim().length > 0) {
+    const turnKey = ctx.frameTurnOwnerId ?? sess._activeClientMessageId ?? "__live__";
+    if (sess._firstTextFlushedTurnKey !== turnKey) {
+      sess._firstTextFlushedTurnKey = turnKey;
+      ctx.effects.onFirstStreamContent?.(sess, "text");
+    }
+  }
 }
 
 function handleThinkingBlock(
@@ -173,7 +202,8 @@ function handleThinkingBlock(
   ctx: OutboundBlockContext,
 ): void {
   if (b.messageId && sess._streamingThinking && sess._streamingThinking.id !== b.messageId) {
-    sess._streamingThinking.completedAt = Date.now();
+    const closing = sess._streamingThinking;
+    replaceMessageSlice(sess, closing, (prev) => ({ ...prev, completedAt: Date.now() }));
     sess._streamingThinking = null;
   }
   if (!sess._streamingThinking) {
@@ -199,13 +229,36 @@ function handleThinkingBlock(
         }),
     );
   }
-  if (ctx.frameTurnOwnerId && !sess._streamingThinking._turnOwnerId) {
-    sess._streamingThinking._turnOwnerId = ctx.frameTurnOwnerId;
-  }
   if (frameSeqAlreadyApplied(sess._streamingThinking, ctx.frame.frameSeq)) return;
-  noteAppliedFrameSeq(sess._streamingThinking, ctx.frame.frameSeq);
-  sess._streamingThinking.text += blockText;
-  sess._streamingThinking.completedAt = Date.now();
+  const target = sess._streamingThinking;
+  const updated =
+    replaceMessageSlice(sess, target, (prev) => {
+      const next: ChatMessage = {
+        ...prev,
+        ...(ctx.frameTurnOwnerId && !prev._turnOwnerId ? { _turnOwnerId: ctx.frameTurnOwnerId } : {}),
+        text: prev.text + blockText,
+        completedAt: Date.now(),
+        ...(prev._appliedFrameSeqs ? { _appliedFrameSeqs: { ...prev._appliedFrameSeqs } } : {}),
+        ...(prev._appliedFrameSeqRanges
+          ? { _appliedFrameSeqRanges: prev._appliedFrameSeqRanges.map(([a, z]) => [a, z] as [number, number]) }
+          : {}),
+      };
+      noteAppliedFrameSeq(next, ctx.frame.frameSeq);
+      return next;
+    }) ?? target;
+  if (updated === target) {
+    if (ctx.frameTurnOwnerId && !target._turnOwnerId) target._turnOwnerId = ctx.frameTurnOwnerId;
+    noteAppliedFrameSeq(target, ctx.frame.frameSeq);
+    target.text += blockText;
+    target.completedAt = Date.now();
+  }
+  if (!ctx.frame.cronJob && blockText.trim().length > 0) {
+    const turnKey = ctx.frameTurnOwnerId ?? sess._activeClientMessageId ?? "__live__";
+    if (sess._firstThinkingFlushedTurnKey !== turnKey) {
+      sess._firstThinkingFlushedTurnKey = turnKey;
+      ctx.effects.onFirstStreamContent?.(sess, "thinking");
+    }
+  }
 }
 
 function resolveAgentOrDelegateCardSpec(
@@ -368,21 +421,28 @@ function updateExistingTopLevelToolCard(
 ): void {
   const existing = sess.messages.find((m) => m.id === mid);
   if (!existing) return;
-  if (frameTurnOwnerId && !existing._turnOwnerId) existing._turnOwnerId = frameTurnOwnerId;
-  existing.inputPreview = tb.inputPreview || existing.inputPreview;
-  const deltaResult = applyPartialJsonDelta(existing.partialJson, tb);
-  if (deltaResult.action === "set") existing.partialJson = deltaResult.value;
-  else if (deltaResult.action === "drop") Reflect.deleteProperty(existing, "partialJson");
-  if (tb.inputJson !== undefined && tb.inputJson !== null) {
-    existing.inputJson = tb.inputJson;
-    existing._inputRevision = (existing._inputRevision ?? 0) + 1;
-  }
-  existing._partial = !!tb.partial;
-  if (!tb.partial) {
-    Reflect.deleteProperty(existing, "partialJson");
-    existing._partialRafPending = false;
-  }
-  bindDelegateWaitToolRow(sess, existing);
+  const updated =
+    replaceMessageSlice(sess, existing, (prev) => {
+      const next: ChatMessage = {
+        ...prev,
+        ...(frameTurnOwnerId && !prev._turnOwnerId ? { _turnOwnerId: frameTurnOwnerId } : {}),
+        inputPreview: tb.inputPreview || prev.inputPreview,
+        _partial: !!tb.partial,
+      };
+      const deltaResult = applyPartialJsonDelta(prev.partialJson, tb);
+      if (deltaResult.action === "set") next.partialJson = deltaResult.value;
+      else if (deltaResult.action === "drop") Reflect.deleteProperty(next, "partialJson");
+      if (tb.inputJson !== undefined && tb.inputJson !== null) {
+        next.inputJson = tb.inputJson;
+        next._inputRevision = (prev._inputRevision ?? 0) + 1;
+      }
+      if (!tb.partial) {
+        Reflect.deleteProperty(next, "partialJson");
+        next._partialRafPending = false;
+      }
+      return next;
+    }) ?? existing;
+  bindDelegateWaitToolRow(sess, updated);
 }
 
 function createTopLevelToolCard(
@@ -409,8 +469,14 @@ function createTopLevelToolCard(
 }
 
 function closeStreamingRowsBeforeTool(sess: ChatSession): void {
-  if (sess._streamingAssistant) sess._streamingAssistant.completedAt = Date.now();
-  if (sess._streamingThinking) sess._streamingThinking.completedAt = Date.now();
+  if (sess._streamingAssistant) {
+    const prev = sess._streamingAssistant;
+    replaceMessageSlice(sess, prev, (row) => ({ ...row, completedAt: Date.now() }));
+  }
+  if (sess._streamingThinking) {
+    const prev = sess._streamingThinking;
+    replaceMessageSlice(sess, prev, (row) => ({ ...row, completedAt: Date.now() }));
+  }
   sess._streamingAssistant = null;
   sess._streamingThinking = null;
 }
@@ -481,13 +547,16 @@ function applyExistingToolCardResult(
   const existing = sess.messages.find((m) => m.id === mid);
   if (existing) {
     if (existing.role === "agent-group") return true;
-    if (frameTurnOwnerId && !existing._turnOwnerId) existing._turnOwnerId = frameTurnOwnerId;
-    existing._completed = true;
-    existing.completedAt = Date.now();
-    existing.output = rb.output ?? rb.preview ?? "";
-    if (rb.outputJson !== undefined) existing.outputJson = rb.outputJson;
-    existing.error = !!rb.isError;
-    existing._partial = false;
+    replaceMessageSlice(sess, existing, (prev) => ({
+      ...prev,
+      ...(frameTurnOwnerId && !prev._turnOwnerId ? { _turnOwnerId: frameTurnOwnerId } : {}),
+      _completed: true,
+      completedAt: Date.now(),
+      output: rb.output ?? rb.preview ?? "",
+      ...(rb.outputJson !== undefined ? { outputJson: rb.outputJson } : {}),
+      error: !!rb.isError,
+      _partial: false,
+    }));
     return true;
   }
   return sess.messages.some(
@@ -543,7 +612,10 @@ function handleToolOutputTailBlock(sess: ChatSession, b: RichBlock): void {
   const truncatedHead = !!tlb.truncatedHead;
   const prev = existing.bashTail?.totalBytes ?? 0;
   if (totalBytes < prev) return;
-  existing.bashTail = { tail, totalBytes, truncatedHead };
+  replaceMessageSlice(sess, existing, (row) => ({
+    ...row,
+    bashTail: { tail, totalBytes, truncatedHead },
+  }));
 }
 
 function handleSwarmSnapshotBlock(

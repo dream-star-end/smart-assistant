@@ -207,11 +207,16 @@ export function resolveMappedResumeForCreate(args: {
   storedResumeProvider: string | undefined
   parseRemoteV4ResumeId: (id: string | null | undefined) => { bindingId: string } | null | undefined
   forgetResumeEntry: (sessionKey: string) => void
+  forgetLocalResumeForMigration?: (sessionKey: string) => void
+  adoptAuthorizedMigrationEpoch?: (sessionKey: string, placementEpoch: number) => void
   saveResumeMap: () => void
   resumeIdFor: (sessionKey: string, wantProvider: string, workspacePath?: string) => string | undefined
   cursorWorkspacePath: (agentBaseDir: string, repoSessionId?: string, projectBound?: boolean) => string
 }): { mappedResumeId: string | undefined; hadSameProviderResume: boolean } {
   const { opts, targetEngine, executionBackend } = args
+  const authorizedMigrationEpoch = args.hasAuthorizedMigration
+    ? opts.poolMigration?.placementEpoch
+    : undefined
   const { effectiveStoredResumeId: storedResumeForCreate, clearStaleResume } =
     resolveMigrationAwareStoredResume({
       storedResumeId: args.storedResumeId,
@@ -219,8 +224,20 @@ export function resolveMappedResumeForCreate(args: {
       hasAuthorizedMigration: args.hasAuthorizedMigration,
     })
   if (clearStaleResume) {
-    args.forgetResumeEntry(opts.sessionKey)
-    args.saveResumeMap()
+    if (authorizedMigrationEpoch !== undefined) {
+      if (args.forgetLocalResumeForMigration) {
+        args.forgetLocalResumeForMigration(opts.sessionKey)
+      } else {
+        args.forgetResumeEntry(opts.sessionKey)
+      }
+      args.adoptAuthorizedMigrationEpoch?.(opts.sessionKey, authorizedMigrationEpoch)
+      args.saveResumeMap()
+    } else {
+      args.forgetResumeEntry(opts.sessionKey)
+      args.saveResumeMap()
+    }
+  } else if (authorizedMigrationEpoch !== undefined && !storedResumeForCreate) {
+    args.adoptAuthorizedMigrationEpoch?.(opts.sessionKey, authorizedMigrationEpoch)
   }
   const normalizedStoredProvider = normalizeEngineTag(args.storedResumeProvider)
   const hadSameProviderResume =
@@ -232,12 +249,18 @@ export function resolveMappedResumeForCreate(args: {
     const match =
       storedResumeForCreate &&
       parseCc5ResumeId(storedResumeForCreate)?.bindingId === executionBackend.operationId
+    if (match && authorizedMigrationEpoch !== undefined) {
+      args.adoptAuthorizedMigrationEpoch?.(opts.sessionKey, authorizedMigrationEpoch)
+    }
     return { mappedResumeId: match ? storedResumeForCreate : undefined, hadSameProviderResume }
   }
   if (executionBackend?.kind === 'remote-driver-v4') {
     const match =
       storedResumeForCreate &&
       args.parseRemoteV4ResumeId(storedResumeForCreate)?.bindingId === executionBackend.operationId
+    if (match && authorizedMigrationEpoch !== undefined) {
+      args.adoptAuthorizedMigrationEpoch?.(opts.sessionKey, authorizedMigrationEpoch)
+    }
     return { mappedResumeId: match ? storedResumeForCreate : undefined, hadSameProviderResume }
   }
   if (executionBackend) {

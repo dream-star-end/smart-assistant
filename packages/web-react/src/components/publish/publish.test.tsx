@@ -525,6 +525,40 @@ describe("MyPublishesSection 状态区块", () => {
     fireEvent.click(screen.getByRole("button", { name: "撤回" }));
     expect(onWithdraw).toHaveBeenCalledWith(items[1]);
   });
+
+  test("名称与 slug 相同时不重复渲染 slug 副标题，技能复用 SkillAppIcon，不渲染冗余刷新按钮（方案 A）", () => {
+    const items: MarketplaceMyPublish[] = [
+      row({
+        versionId: "v-skill-same-slug",
+        kind: "skill",
+        slug: "browser-automation",
+        name: "browser-automation",
+        version: "1.0.0",
+        status: "approved",
+        isCurrent: true,
+        listingState: "active",
+        createdAt: "2026-12-07T10:00:00Z",
+      }),
+    ];
+
+    render(
+      <MyPublishesSection
+        kind="skill"
+        items={items}
+        onRefresh={() => {}}
+        onPublishNew={() => {}}
+      />,
+    );
+
+    const card = screen.getByTestId("my-publish-group-browser-automation");
+    expect(card.className).toContain("oc-skill-store-card");
+    // 技能卡片复用彩色 SkillAppIcon，而不是灰底线框图标
+    expect(card.querySelector('[data-skill-icon-badge="md"]')).not.toBeNull();
+    // 标题与 slug 相同，只出现 1 次 browser-automation，不再两行重复
+    expect(screen.getAllByText("browser-automation")).toHaveLength(1);
+    // 顶栏不再渲染冗余「刷新」按钮
+    expect(screen.queryByRole("button", { name: "刷新发布记录" })).not.toBeInTheDocument();
+  });
 });
 
 describe("CommunityPublishModal 统一发布面板", () => {

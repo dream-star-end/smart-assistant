@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   countSubstantiveHistoryMessages,
+  deriveHistoryLoadPhase,
   HISTORY_SKELETON_CAP_MS,
   HISTORY_SKELETON_GRACE_MS,
   HISTORY_SKELETON_SLOW_MS,
@@ -198,5 +199,18 @@ describe("useHistorySkeleton", () => {
       }),
     );
     expect(result.current).toEqual({ loadingHistory: false, historySurface: "messages", slowHistory: false });
+  });
+
+  test("命中预取缓存或显式 loadPhase=settled 时跳过 800ms 定时器防闪烁（OCV5-1150）", () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    expect(deriveHistoryLoadPhase(base({ prefetched: true }))).toBe("settled");
+    expect(deriveHistoryLoadPhase(base({ historyLoading: true }))).toBe("fetching");
+    expect(deriveHistoryLoadPhase(base())).toBe("cold");
+
+    const { result } = renderHook(() => useHistorySkeleton(base({ prefetched: true })));
+    expect(result.current).toEqual({ loadingHistory: false, historySurface: "empty", slowHistory: false });
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+    setTimeoutSpy.mockRestore();
   });
 });

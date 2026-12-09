@@ -96,8 +96,12 @@ export function parseLevel(raw: string | undefined): LogLevel {
   return parseLogLevel(raw);
 }
 
-/** 进程级共享级别:LOG_LEVEL 启动值,运行中可改(热生效接配置在 P1 后续步骤)。 */
-export const commercialLogLevel: LevelRef = createLevelRef(parseLevel(process.env.LOG_LEVEL));
+function resolveInitialCommercialLogLevel(): LogLevel {
+  return parseLevel(process.env.LOG_LEVEL);
+}
+
+/** 进程级共享级别:按需读 LOG_LEVEL 启动初值，运行态由 ConfigRegistry + ConfigSyncBus 驱动热改。 */
+export const commercialLogLevel: LevelRef = createLevelRef(resolveInitialCommercialLogLevel());
 registerLevelRef("commercial", commercialLogLevel);
 
 const stdoutLine = (line: string) => {

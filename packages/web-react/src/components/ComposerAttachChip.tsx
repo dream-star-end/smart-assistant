@@ -1,4 +1,4 @@
-import { uploadFailureCanContinue } from "@openclaude/protocol/browser";
+import { uploadFailureCanContinue } from "@openclaude/protocol/uploadLimits";
 import { FileText, Loader2, Pencil, RotateCcw, X } from "lucide-react";
 import type { Attach } from "./Composer";
 import { cn } from "../lib/utils";

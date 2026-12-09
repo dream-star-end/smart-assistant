@@ -1,7 +1,7 @@
 /**
  * Live token/byte usage estimator + turn_status / turn_usage / call_usage / context_pressure reducers.
  */
-import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
 import {
   buildContextPressureState,
   contextCompactedRow,

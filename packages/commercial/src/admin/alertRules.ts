@@ -23,10 +23,10 @@
  * health.5xx_spike / health.ttft_high 依赖 Prometheus histogram,放 Phase 3。
  */
 
+import { configRegistry } from "../configRegistry/index.js";
 import { query } from "../db/queries.js";
 import { EVENTS } from "./alertEvents.js";
 import { enqueueAlert, listRuleStates, transitionRuleState } from "./alertOutbox.js";
-import { getSystemSetting } from "./systemSettings.js";
 import { listPoolAdapters } from "../account-pool/policy/registry.js";
 import { BOX_HOLD_STUCK_SQL, boxHoldStuckRows, type BoxHoldStuckRow } from "../http/proxy/boxHoldStuck.js";
 
@@ -69,9 +69,9 @@ export interface SnapshotDeps {
  * 便于测试 + 一次 tick DB 压力可控。
  */
 export async function collectRuleSnapshot(deps: SnapshotDeps = {}): Promise<RuleSnapshot> {
-  const signupWindowMin = await readSettingNumber("alerts_signup_window_min", 10);
-  const rateLimitWindowMin = await readSettingNumber("alerts_rate_limit_window_min", 10);
-  const loginFailureWindowMin = await readSettingNumber("alerts_login_failure_window_min", 10);
+  const signupWindowMin = readSettingNumber("alerts_signup_window_min", 10);
+  const rateLimitWindowMin = readSettingNumber("alerts_rate_limit_window_min", 10);
+  const loginFailureWindowMin = readSettingNumber("alerts_login_failure_window_min", 10);
 
   let accountHealth: RuleSnapshot["accountHealth"] = [];
   let signupCountLastWindowMin = 0;
@@ -199,31 +199,18 @@ export async function collectRuleSnapshot(deps: SnapshotDeps = {}): Promise<Rule
   };
 }
 
-async function readSettingNumber(key: string, fallback: number): Promise<number> {
+function readSettingNumber(key: string, fallback: number): number {
   try {
-    // 动态读以避免 allowlist 变更时测试打挂;下方 systemSettings 会在 T-63 补 allowlist。
-    const r = await query<{ value: unknown }>(
-      `SELECT value FROM system_settings WHERE key = $1`,
-      [key],
-    );
-    if (r.rows.length === 0) return fallback;
-    const v = r.rows[0].value;
-    if (typeof v === "number" && Number.isFinite(v)) return v;
-    if (typeof v === "string") {
-      const n = Number(v);
-      return Number.isFinite(n) ? n : fallback;
-    }
-    return fallback;
+    const v = configRegistry.get<number>(key);
+    return typeof v === "number" && Number.isFinite(v) ? v : fallback;
   } catch {
     return fallback;
   }
 }
 
-async function readSettingBool(key: string, fallback: boolean): Promise<boolean> {
+function readSettingBool(key: string, fallback: boolean): boolean {
   try {
-    const r = await query<{ value: unknown }>(`SELECT value FROM system_settings WHERE key = $1`, [key]);
-    if (r.rows.length === 0) return fallback;
-    const v = r.rows[0].value;
+    const v = configRegistry.get<boolean>(key);
     return typeof v === "boolean" ? v : fallback;
   } catch {
     return fallback;
@@ -586,7 +573,7 @@ export async function runRulesOnce(deps: RunRulesDeps = {}): Promise<RunRulesRes
   const result: RunRulesResult = { evaluated: [], firings: [], resolutions: [], errors: [] };
 
   // 总开关
-  const enabled = deps.alertsEnabledOverride ?? (await readSettingBool("alerts_enabled", true));
+  const enabled = deps.alertsEnabledOverride ?? readSettingBool("alerts_enabled", true);
   if (!enabled) return result;
 
   let snap: RuleSnapshot;
@@ -598,13 +585,13 @@ export async function runRulesOnce(deps: RunRulesDeps = {}): Promise<RunRulesRes
   }
   // 把阈值贴上 snapshot(规则从这里读,测试可通过 deps.thresholds 覆盖)
   const signupThreshold =
-    deps.thresholds?.signup ?? (await readSettingNumber("alerts_signup_spike_threshold", 20));
+    deps.thresholds?.signup ?? readSettingNumber("alerts_signup_spike_threshold", 20);
   const rateLimitThreshold =
-    deps.thresholds?.rateLimit ?? (await readSettingNumber("alerts_rate_limit_spike_threshold", 200));
+    deps.thresholds?.rateLimit ?? readSettingNumber("alerts_rate_limit_spike_threshold", 200);
   const loginFailureThreshold =
-    deps.thresholds?.loginFailure ?? (await readSettingNumber("alerts_login_failure_spike_threshold", 30));
+    deps.thresholds?.loginFailure ?? readSettingNumber("alerts_login_failure_spike_threshold", 30);
   const silentNewUserThreshold =
-    deps.thresholds?.silentNewUser ?? (await readSettingNumber("alerts_silent_new_user_threshold", 5));
+    deps.thresholds?.silentNewUser ?? readSettingNumber("alerts_silent_new_user_threshold", 5);
   (snap as unknown as Record<string, number>)._signupThreshold = signupThreshold;
   (snap as unknown as Record<string, number>)._rateLimitThreshold = rateLimitThreshold;
   (snap as unknown as Record<string, number>)._loginFailureThreshold = loginFailureThreshold;

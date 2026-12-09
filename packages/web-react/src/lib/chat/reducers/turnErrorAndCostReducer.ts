@@ -1,10 +1,7 @@
 /**
  * Terminal turn error, deferred recovery soft-state, `resume_failed`, `cost_charged`, and `cost_waived` reducers.
  */
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  supportsAutomaticTurnRecovery,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, supportsAutomaticTurnRecovery } from "@openclaude/protocol/turnErrorTaxonomy";
 import type {
   CostChargedWire,
   CostWaivedWire,
@@ -30,6 +27,11 @@ import {
   safeBridgeErrorDetail,
 } from "../pure";
 import { commitErrorCardSnapshot, errorLabel } from "../render";
+import {
+  isTurnPhaseInFlight,
+  syncSessionTurnPhase,
+  turnPhaseClientMessageId,
+} from "../turnLifecycle";
 import { readUserError } from "../../userErrorView";
 import {
   acceptFrameSeq,
@@ -156,13 +158,27 @@ function teardownFailedActiveTurn(
   userCancelled: boolean,
   silent: boolean,
 ): void {
+  const phaseCmid = turnPhaseClientMessageId(sess._turnPhase);
   const ownsActiveTurn = paint.clientMessageId
-    ? sess._activeClientMessageId === paint.clientMessageId
+    ? sess._activeClientMessageId === paint.clientMessageId ||
+      (isTurnPhaseInFlight(sess._turnPhase) && phaseCmid === paint.clientMessageId)
     : true;
   if (!ownsActiveTurn) return;
-  settleOrphanProcesses(sess, paint.clientMessageId ?? sess._activeClientMessageId);
+  const activeCmid = paint.clientMessageId ?? sess._activeClientMessageId;
+  settleOrphanProcesses(sess, activeCmid);
   sess._sendingInFlight = false;
   sess._activeClientMessageId = undefined;
+  syncSessionTurnPhase(
+    sess,
+    activeCmid
+      ? {
+          type: "finish",
+          clientMessageId: activeCmid,
+          outcome: userCancelled ? "interrupted" : "error",
+          settledAt: Date.now(),
+        }
+      : { type: "reset" },
+  );
   clearTurnTiming(sess);
   resetReplyTracker(sess);
   sess._localTeardownAt = sess._trackerResetAt;
@@ -338,6 +354,17 @@ function settleCancelFencedTerminalError(
   ) {
     sess._sendingInFlight = false;
     sess._activeClientMessageId = undefined;
+    syncSessionTurnPhase(
+      sess,
+      targetCmid
+        ? {
+            type: "finish",
+            clientMessageId: targetCmid,
+            outcome: "interrupted",
+            settledAt: Date.now(),
+          }
+        : { type: "reset" },
+    );
     clearTurnTiming(sess);
     resetReplyTracker(sess);
     sess._localTeardownAt = sess._trackerResetAt;

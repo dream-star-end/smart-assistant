@@ -36,6 +36,7 @@ function isLegacyRemoteEngine(value: string): value is 'ccb' | 'codex' {
 export interface SharedLaneSelectionRequest {
   readonly uid: number | string
   readonly sessionKey: string
+  readonly slotGroupSessionKey?: string
   readonly canonicalModel: string
   readonly engine?: RemoteDriverAuthorityEngine
   readonly allowStickyFailover?: boolean
@@ -91,6 +92,7 @@ export async function resolveSelfhostDriverV4Selection(
       selfhost: true,
       uid: request.uid,
       sessionKey: request.sessionKey,
+      ...(request.slotGroupSessionKey ? { slotGroupSessionKey: request.slotGroupSessionKey } : {}),
       canonicalModel: request.canonicalModel,
       engine: request.engine,
       ...(request.requiredCapabilities
@@ -140,6 +142,7 @@ export async function placeSelfhostRemoteLaneOnce(
         containerDbId: request.containerDbId,
         dockerId: request.dockerId,
         sessionKey: request.sessionKey,
+        ...(request.slotGroupSessionKey ? { slotGroupSessionKey: request.slotGroupSessionKey } : {}),
         canonicalModel: request.canonicalModel,
         driverId: selected.driverId,
         ...(selected.selectedProfileId ? { preferredProfileId: selected.selectedProfileId } : {}),

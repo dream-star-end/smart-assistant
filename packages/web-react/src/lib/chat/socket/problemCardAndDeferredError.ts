@@ -1,8 +1,5 @@
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  isClientMessageId,
-  normalizeTurnErrorCode,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import type { AckWire, OutboundMessageWire, RecoveryDecisionWire } from "../frames";
 import type { ChatSession } from "../model";
 import {
@@ -18,6 +15,7 @@ import {
   type ProblemCardReport,
 } from "../reducer";
 import { rememberRetryStatus } from "../retryStatus";
+import { canEmitTerminalErrorCard, syncSessionTurnPhase } from "../turnLifecycle";
 import {
   RECOVERY_ADOPTION_GRACE_MS,
   type PendingRecoveryErrorEntry,
@@ -238,7 +236,17 @@ export function settlePendingRecoveryErrorInSocket(
   clearTimeout(pending.timer);
   ctx.pendingRecoveryErrors.delete(sessId);
   const sess = ctx.sessions.get(sessId);
-  if (sess) sess._deferredTerminalErrorClientMessageId = undefined;
+  if (sess) {
+    sess._deferredTerminalErrorClientMessageId = undefined;
+    const adoptedCmid = sourceClientMessageId ?? pending.clientMessageId;
+    if (adoptedCmid) {
+      syncSessionTurnPhase(sess, {
+        type: "recovery_adopted",
+        clientMessageId: adoptedCmid,
+        startedAt: typeof sess._turnStartedAt === "number" ? sess._turnStartedAt : Date.now(),
+      });
+    }
+  }
 }
 
 export function discardDeferredTerminalErrorInSocket(
@@ -299,6 +307,12 @@ function materializeStopFencedRecovery(
     sess._sendingInFlight = false;
     sess._activeClientMessageId = undefined;
     sess._turnStatus = null;
+    syncSessionTurnPhase(sess, {
+      type: "finish",
+      clientMessageId: pending.clientMessageId,
+      outcome: "interrupted",
+      settledAt: Date.now(),
+    });
     ctx.kickQueuedDrainIfIdle();
   }
   ctx.deps.persistSession?.(sessId);
@@ -336,25 +350,36 @@ export function materializePendingRecoveryErrorInSocket(
     materializeStopFencedRecovery(ctx, sessId, sess, pending, wasActive);
     return;
   }
+  if (!canEmitTerminalErrorCard(sess._turnPhase, pending.clientMessageId)) {
+    return;
+  }
   const painted = paintDeferredTerminalError(sess, pending.paint, ctx.effects());
+  const code = pending.paint.normalized;
+  const rootCmid = problemCardRootCmid(sess, pending.clientMessageId);
+  const errorReport: ProblemCardReport | undefined = rootCmid
+    ? {
+        rootCmid,
+        code,
+        outcome: "failed",
+        path: cause,
+        presentation: problemCardPresentation(code, false),
+        ...(reason ? { reason } : {}),
+        traceId: pending.paint.traceId,
+      }
+    : undefined;
+  syncSessionTurnPhase(sess, {
+    type: "recovery_settled_error",
+    clientMessageId: pending.clientMessageId,
+    settledAt: Date.now(),
+    ...(errorReport ? { error: errorReport } : {}),
+  });
   if (wasActive && !sess._sendingInFlight) {
     ctx.kickQueuedDrainIfIdle();
   }
   ctx.deps.persistSession?.(sessId);
   ctx.scheduleNotify();
-  if (!painted) return;
-  const code = pending.paint.normalized;
-  const rootCmid = problemCardRootCmid(sess, pending.clientMessageId);
-  if (!rootCmid) return;
-  reportProblemCardInSocket(ctx, sessId, {
-    rootCmid,
-    code,
-    outcome: "failed",
-    path: cause,
-    presentation: problemCardPresentation(code, false),
-    ...(reason ? { reason } : {}),
-    traceId: pending.paint.traceId,
-  });
+  if (!painted || !errorReport) return;
+  reportProblemCardInSocket(ctx, sessId, errorReport);
 }
 
 function restoreFailedSourceAfterSkippedRecovery(

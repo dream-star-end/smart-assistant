@@ -166,6 +166,8 @@ export type ComposerProps = {
   onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   onOpenExperts?: () => void;
   onOpenPluginAuth?: (agent: Agent) => void;
+  onInputFocus?: () => void;
+  onInputFirstChar?: () => void;
 };
 
 function renderSlashMenu(slash: ComposerSlashMenuState, selectedSkillNames: ReadonlySet<string>) {
@@ -256,7 +258,7 @@ export function Composer(props: ComposerProps) {
     swarmMode = false, onCompactCommand, onOpenContextHealth, recentSessions, auth, websiteMode,
     onToggleWebsiteMode, activeExpert, onClickExpertPill, onClearExpert, activePlugins,
     onOpenPluginsManage, knownAgents, currentAgentId, activeExpertTeamId, onSelectExpert,
-    onSelectExpertTeam, onOpenExperts, onOpenPluginAuth,
+    onSelectExpertTeam, onOpenExperts, onOpenPluginAuth, onInputFocus, onInputFirstChar,
   } = props;
 
   const toast = useToast();
@@ -701,7 +703,7 @@ export function Composer(props: ComposerProps) {
         valueLength={value.length}
       />
       <div
-        className="px-3 pb-2.5 pt-3 sm:px-4 sm:pt-3.5"
+        className="px-2.5 pb-2.5 pt-3 min-[380px]:px-3 sm:px-4 sm:pt-3.5"
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
@@ -732,13 +734,17 @@ export function Composer(props: ComposerProps) {
             aria-controls={slashOpen ? slashMenuId : undefined}
             aria-activedescendant={slashOpen ? `${slashMenuId}-opt-${slashActiveIndex}` : undefined}
             aria-describedby={predGhostRest ? predHintId : undefined}
+            onFocus={() => onInputFocus?.()}
             onChange={(e) => {
-              setValue(e.target.value);
+              const wasEmpty = value.trim().length === 0;
+              const nextValue = e.target.value;
+              if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
+              setValue(nextValue);
               setSlashIndex(0);
               setSlashDismissedFor(null);
-              setPredCaretAtEnd(e.target.selectionEnd === e.target.value.length);
+              setPredCaretAtEnd(e.target.selectionEnd === nextValue.length);
               const inputType = (e.nativeEvent as InputEvent).inputType ?? "";
-              setPredDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: e.target.value } : null);
+              setPredDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: nextValue } : null);
             }}
             onScroll={(e) => setPredScrollTop(e.currentTarget.scrollTop)}
             onSelect={(e) => {
@@ -763,7 +769,7 @@ export function Composer(props: ComposerProps) {
             enterKeyHint={coarsePointer ? "enter" : "send"}
             placeholder={value === "" && predGhostRest ? "" : effectivePlaceholder}
             className={cn(
-              "max-h-[min(140px,28dvh)] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[240px]",
+              "max-h-[min(140px,28dvh,calc(var(--oc-visual-height,100dvh)*0.28))] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[min(240px,34dvh,calc(var(--oc-visual-height,100dvh)*0.34))]",
               fontSize === "large" ? "text-lg" : "text-base md:text-sm",
             )}
           />

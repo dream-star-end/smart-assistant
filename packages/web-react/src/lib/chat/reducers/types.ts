@@ -76,6 +76,8 @@ export type FrameEffects = {
   settleCancelFencedStop?: (sess: ChatSession, clientMessageId?: string) => void;
   /** 非 final 且 in-flight：socket 重置 thinking-safety（证明后端活着）。*/
   onLiveFrame?: (sess: ChatSession) => void;
+  /** 本轮首次非空 thinking / text 增量到达：socket 绕过流式节流立即 flush 上屏。*/
+  onFirstStreamContent?: (sess: ChatSession, kind: "thinking" | "text") => void;
   /** 空轮 end_turn → deferred(setTimeout 0) 自动续写。*/
   scheduleAutoContinue?: (sessId: string, targetMsgId: string, cls: EmptyTurnDecision) => void;
   /** 商业版余额刷新（cost_charged / insufficient_credits）。*/

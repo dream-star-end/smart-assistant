@@ -10,11 +10,18 @@ import { parseCapabilityProfile } from '../billing/modelCatalog.js'
 import { projectCodexRemoteCapabilities } from '../account-pool/codexRemoteProfile.js'
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { Pool } from 'pg'
-import { createRemoteLaneRuntime } from '@openclaude/gateway/cc5-container-runtime'
+import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from '@openclaude/gateway'
+import { createRemoteLaneRuntime, defaultRemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import { setPoolOverride, closePool } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
 import { resetAndMigrateBefore } from './helpers/db.js'
-import { placeRemoteLane, recordRemoteLaneState, recordRemoteStartAttempt, applyRemoteNodeProbeResult, publishRemoteModelOffers } from '../account-pool/remoteBrainPool.js'
+import { placeRemoteLane, recordRemoteLaneState, recordRemoteStartAttempt, applyRemoteNodeProbeResult, publishRemoteModelOffers, configureRemoteCcGatewayPort } from '../account-pool/remoteBrainPool.js'
+
+configureRemoteCcGatewayPort({
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
+  defaultRemoteCcTarget,
+})
 import {
   claimDriverVerificationRun,
   completeDriverVerificationRun,
@@ -103,6 +110,8 @@ const expectedSuffix = [
         '20261207095950_developer_api_indexes',
         '20261207095951_gemini_oauth_egress_fk_not_valid',
         '20261207095952_gemini_oauth_egress_fk_validate',
+        '20261208160000_config_sync_bus',
+        '20261208160001_tape_payload_compression_and_tier',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

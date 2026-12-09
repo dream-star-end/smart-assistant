@@ -1495,4 +1495,24 @@ describe("LibraryWorkspaceView", () => {
     const listRow = screen.getAllByTestId("library-list-row")[0]!;
     expect(listRow.className).toContain("min-w-0");
   });
+
+  test("OCV5-1135: list quick actions stay visible on touch devices and grid defers 3-col layout to lg", async () => {
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    const quickActions = screen.getAllByTestId("library-row-quick-actions")[0]!;
+    expect(quickActions.className).toContain("[@media(hover:none)]:opacity-100");
+    expect(quickActions.className).toContain("sm:flex");
+
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    const gridView = screen.getByTestId("library-grid-view");
+    expect(gridView.className).toContain("lg:grid-cols-3");
+    expect(gridView.className).not.toContain("md:grid-cols-3");
+    expect(gridView.className).toContain("max-[379px]:gap-2");
+  });
 });

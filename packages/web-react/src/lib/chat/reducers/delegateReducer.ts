@@ -9,7 +9,9 @@ import {
   type ChatSession,
   type ChildBlock,
   isServerAuthoredRow,
+  moveMessageSlice,
   rebuildIndexes,
+  removeMessageAtSlice,
 } from "../model";
 import { repairPostFinalProcessOrder } from "../order";
 import { applyPartialJsonDelta } from "../pure";
@@ -239,7 +241,7 @@ function mergeDelegateProgressIntoGroup(
   }
   standalone._adoptedInto = groupMsg.id;
   const idx = sess.messages.findIndex((m) => m === standalone);
-  if (idx >= 0) sess.messages.splice(idx, 1);
+  if (idx >= 0) removeMessageAtSlice(sess, idx);
   return true;
 }
 
@@ -337,7 +339,7 @@ export function bindDelegateWaitToolRow(sess: ChatSession, msg: ChatMessage): bo
     sess._blockIdToMsgId?.set(msg.blockId, group.id);
   }
   const idx = sess.messages.indexOf(msg);
-  if (idx >= 0) sess.messages.splice(idx, 1);
+  if (idx >= 0) removeMessageAtSlice(sess, idx);
   return true;
 }
 
@@ -359,7 +361,7 @@ function mergeToolRowIntoExistingDelegateGroup(
   if (msg.error) existingGroup._isError = true;
   if (msg._completed && !existingGroup._completed) existingGroup._completed = true;
   const idx = sess.messages.indexOf(msg);
-  if (idx >= 0) sess.messages.splice(idx, 1);
+  if (idx >= 0) removeMessageAtSlice(sess, idx);
   return true;
 }
 
@@ -425,7 +427,7 @@ function foldServerAuthoredAgentGroups(sess: ChatSession): boolean {
     if (localRichRunIds.has(rid) || seenServerRunIds.has(rid)) {
       const idx = sess.messages.indexOf(m);
       if (idx >= 0) {
-        sess.messages.splice(idx, 1);
+        removeMessageAtSlice(sess, idx);
         changed = true;
       }
       continue;
@@ -520,8 +522,7 @@ function placeProcessCardAtCallSite(sess: ChatSession, card: ChatMessage): void 
     }
   }
   if (insertAt < 0 || insertAt >= idx) return;
-  sess.messages.splice(idx, 1);
-  sess.messages.splice(insertAt, 0, card);
+  moveMessageSlice(sess, idx, insertAt);
 }
 
 function hasFrozenDelegateCard(sess: ChatSession, runId: string): boolean {

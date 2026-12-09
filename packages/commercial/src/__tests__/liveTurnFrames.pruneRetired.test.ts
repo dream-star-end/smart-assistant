@@ -8,10 +8,16 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Pool } from "pg";
 import {
+  DEFAULT_EMPTY_TAPE_FALLBACK_OLDER_THAN_DAYS,
+  DEFAULT_LEGACY_DEAD_SESSION_INACTIVE_DAYS,
+  DEFAULT_LEGACY_DEAD_STREAM_FALLBACK_DAYS,
+  DEFAULT_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS,
   DEFAULT_RETIRED_PRUNE_OLDER_THAN_DAYS,
   extractSafeLiveStreamFactPointers,
   parseStrictRetiredAtMs,
   persistGatewayLiveFrame,
+  pruneLegacyRetiredLiveFrames,
+  pruneProjectedLiveFrames,
   pruneRetiredLiveFrames,
 } from "../db/liveTurnFrames.js";
 
@@ -342,5 +348,217 @@ describe("extractSafeLiveStreamFactPointers & monotonic seq/pointer writes (B5)"
     assert.equal(streamParams[13], 42);
     assert.equal(streamParams[14], false);
     assert.equal(streamParams[15], true);
+  });
+});
+
+describe("pruneLegacyRetiredLiveFrames (OCV5-1145 1.1 blind spot A)", () => {
+  test("prunes eligible legacy retired streams with advisory xact lock, retains ineligible/recent streams, and skips invalid retired_at", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const nowMs = Date.UTC(2026, 11, 8, 0, 0, 0);
+    const oldRetiredAt = "2026-11-01T00:00:00Z"; // 37d old (>14d)
+    const recentRetiredAt = "2026-12-01T00:00:00Z"; // 7d old (<14d)
+
+    const handleQuery = async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (sql.includes("pg_advisory_xact_lock")) return { rowCount: 1, rows: [{ pg_advisory_xact_lock: "" }] };
+      if (sql.includes("FOR UPDATE")) {
+        return {
+          rowCount: 1,
+          rows: [{ stream_key: "legacy:1:sess-old", retired_at_raw: oldRetiredAt, legacy_eligible: true }],
+        };
+      }
+      if (sql.includes("AS legacy_eligible")) {
+        return {
+          rowCount: 4,
+          rows: [
+            {
+              stream_key: "legacy:1:sess-old",
+              user_id: "c:42",
+              session_id: "sess-old",
+              retired_at_raw: oldRetiredAt,
+              legacy_eligible: true,
+            },
+            {
+              stream_key: "legacy:1:sess-active",
+              user_id: "c:42",
+              session_id: "sess-active",
+              retired_at_raw: oldRetiredAt,
+              legacy_eligible: false,
+            },
+            {
+              stream_key: "legacy:1:sess-recent",
+              user_id: "c:42",
+              session_id: "sess-recent",
+              retired_at_raw: recentRetiredAt,
+              legacy_eligible: true,
+            },
+            {
+              stream_key: "legacy:1:sess-bad-ts",
+              user_id: "c:42",
+              session_id: "sess-bad-ts",
+              retired_at_raw: "2026-02-30 00:00:00+00",
+              legacy_eligible: true,
+            },
+          ],
+        };
+      }
+      if (sql.includes("DELETE FROM client_session_live_frames")) {
+        return {
+          rowCount: 3,
+          rows: [
+            { stream_key: "legacy:1:sess-old" },
+            { stream_key: "legacy:1:sess-old" },
+            { stream_key: "legacy:1:sess-old" },
+          ],
+        };
+      }
+      if (sql.includes("DELETE FROM client_session_live_unit_checkpoints")) {
+        return { rowCount: 1, rows: [] };
+      }
+      if (sql.includes("DELETE FROM client_session_live_streams")) {
+        return { rowCount: 1, rows: [{ stream_key: "legacy:1:sess-old" }] };
+      }
+      throw new Error(`unexpected sql: ${sql}`);
+    };
+    const pool = {
+      query: handleQuery,
+      async connect() {
+        return { query: handleQuery, release() {} };
+      },
+    } as unknown as Pool;
+
+    const out = await pruneLegacyRetiredLiveFrames(pool, { batchSize: 5000, nowMs });
+    assert.deepEqual(out, {
+      deletedFrames: 3,
+      prunedStreams: 1,
+      deletedStreams: 1,
+      retainedStreams: 1,
+      skippedInvalidRetiredAt: 1,
+    });
+
+    const scanSql = queries.find((q) => q.sql.includes("AS legacy_eligible"));
+    assert.ok(scanSql);
+    assert.match(scanSql.sql, /s\.source='gateway'/);
+    assert.match(scanSql.sql, /s\.projection_source='live'/);
+    assert.match(scanSql.sql, /s\.dispatch_id IS NULL/);
+    assert.match(scanSql.sql, /s\.provenance \? 'retired_at'/);
+    assert.match(scanSql.sql, /client_session_turn_tapes/);
+    assert.match(scanSql.sql, /client_sessions/);
+    assert.equal(scanSql.params[2], DEFAULT_LEGACY_DEAD_STREAM_FALLBACK_DAYS);
+    assert.equal(scanSql.params[3], DEFAULT_LEGACY_DEAD_SESSION_INACTIVE_DAYS);
+
+    const lockSql = queries.find((q) => q.sql.includes("pg_advisory_xact_lock"));
+    assert.ok(lockSql);
+    assert.deepEqual(lockSql.params, ["42", "sess-old"]);
+  });
+
+  test("releases advisory xact lock between 5000-row batches on large legacy streams", async () => {
+    let txCount = 0;
+    let frameDeletes = 0;
+    const handleQuery = async (sql: string) => {
+      if (sql === "BEGIN") {
+        txCount += 1;
+        return { rowCount: 0, rows: [] };
+      }
+      if (sql === "COMMIT" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (sql.includes("pg_advisory_xact_lock")) return { rowCount: 1, rows: [] };
+      if (sql.includes("FOR UPDATE")) {
+        return {
+          rowCount: 1,
+          rows: [{ stream_key: "legacy:1:huge", retired_at_raw: "2026-08-14T00:00:00Z", legacy_eligible: true }],
+        };
+      }
+      if (sql.includes("AS legacy_eligible")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            stream_key: "legacy:1:huge",
+            user_id: "c:9",
+            session_id: "sess-huge",
+            retired_at_raw: "2026-08-14T00:00:00Z",
+            legacy_eligible: true,
+          }],
+        };
+      }
+      if (sql.includes("DELETE FROM client_session_live_frames")) {
+        frameDeletes += 1;
+        if (frameDeletes === 1) {
+          return {
+            rowCount: 2,
+            rows: [{ stream_key: "legacy:1:huge" }, { stream_key: "legacy:1:huge" }],
+          };
+        }
+        return { rowCount: 1, rows: [{ stream_key: "legacy:1:huge" }] };
+      }
+      if (sql.includes("DELETE FROM client_session_live_unit_checkpoints")) return { rowCount: 1, rows: [] };
+      if (sql.includes("DELETE FROM client_session_live_streams")) {
+        return { rowCount: 1, rows: [{ stream_key: "legacy:1:huge" }] };
+      }
+      return { rowCount: 0, rows: [] };
+    };
+    const pool = {
+      query: handleQuery,
+      async connect() {
+        return { query: handleQuery, release() {} };
+      },
+    } as unknown as Pool;
+
+    const out = await pruneLegacyRetiredLiveFrames(pool, {
+      olderThanDays: DEFAULT_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS,
+      batchSize: 2,
+      maxBatches: 5,
+      nowMs: Date.UTC(2026, 11, 8, 0, 0, 0),
+    });
+    assert.equal(txCount, 2, "must open a fresh short transaction per batch");
+    assert.equal(frameDeletes, 2);
+    assert.equal(out.deletedFrames, 3);
+    assert.equal(out.deletedStreams, 1);
+  });
+});
+
+describe("pruneProjectedLiveFrames empty-tape fallback (OCV5-1145 1.1 blind spot B)", () => {
+  test("includes >14d stale empty tape-projected fallback and cleans empty stream rows", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    let deleteCall = 0;
+    const pool = {
+      async query(sql: string, params: unknown[] = []) {
+        queries.push({ sql, params });
+        if (sql.includes("DELETE FROM client_session_live_frames")) {
+          deleteCall += 1;
+          if (deleteCall === 1) {
+            return {
+              rowCount: 2,
+              rows: [
+                { stream_key: "dispatch:empty-old:1" },
+                { stream_key: "dispatch:empty-old:1" },
+              ],
+            };
+          }
+          return { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("DELETE FROM client_session_live_unit_checkpoints")) return { rowCount: 1, rows: [] };
+        if (sql.includes("DELETE FROM client_session_live_streams")) {
+          return { rowCount: 1, rows: [{ stream_key: "dispatch:empty-old:1" }] };
+        }
+        throw new Error(`unexpected sql: ${sql}`);
+      },
+    } as unknown as Pool;
+
+    const out = await pruneProjectedLiveFrames(pool, { batchSize: 5000, maxBatches: 5 });
+    assert.deepEqual(out, { deletedFrames: 2, prunedStreams: 1 });
+
+    const frameDel = queries.find((q) => q.sql.includes("DELETE FROM client_session_live_frames"));
+    assert.ok(frameDel);
+    assert.equal(frameDel.params[1], DEFAULT_EMPTY_TAPE_FALLBACK_OLDER_THAN_DAYS);
+    assert.match(frameDel.sql, /d\.status='terminal'/);
+    assert.match(frameDel.sql, /turn_recovery_jobs/);
+
+    const streamDel = queries.find((q) => q.sql.includes("DELETE FROM client_session_live_streams"));
+    assert.ok(streamDel);
+    assert.deepEqual(streamDel.params[0], ["dispatch:empty-old:1"]);
+    assert.equal(streamDel.params[1], DEFAULT_EMPTY_TAPE_FALLBACK_OLDER_THAN_DAYS);
+    assert.match(streamDel.sql, /NOT EXISTS \(\s*SELECT 1 FROM client_session_turn_tape_records/);
+    assert.match(streamDel.sql, /NOT EXISTS \(\s*SELECT 1 FROM client_session_live_frames/);
   });
 });

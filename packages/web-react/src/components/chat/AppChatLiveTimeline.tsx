@@ -7,9 +7,8 @@ import { ResponseRatingProvider } from "./ResponseRating";
 import { extractLatestTodos } from "./todoExtract";
 import { deriveActivePlanStep, type TurnActivityInfo } from "./TurnActivity";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
-import { type ChatMessage, type ChatSession, isTurnDetached } from "../../lib/chat/model";
-import { isPlatedAssistantMessage } from "../../lib/chat/pure";
-import { activeTurnStatus } from "../../lib/chat/retryStatus";
+import type { ChatMessage, ChatSession } from "../../lib/chat/model";
+import { selectTurnActivitySnapshot } from "../../lib/chat/turnLifecycle";
 
 export type AppChatLiveTimelineProps = {
   demo: boolean;
@@ -50,38 +49,27 @@ function deriveTurnActivity(input: {
   void chatVersion;
   if (demo || !activeSess) return null;
   const dispatch = dispatchStatus(activeSess.id);
-  if (!activeSess._sendingInFlight && !dispatch) return null;
-  const activeClientId = activeSess._activeClientMessageId;
-  const hasPlated = wsMessages.some(
-    (m) => !m.cronPush && isPlatedAssistantMessage(m) && (!activeClientId || m._clientMessageId === activeClientId),
-  );
-  const hasVisibleProcess =
-    activeSess._liveUnitsPackApplied === true ||
-    wsMessages.some(
-      (m) =>
-        m._liveUnit === true ||
-        m.role === "thinking" ||
-        m.role === "tool" ||
-        m.role === "agent-group" ||
-        m.role === "plan",
-    );
+  const snap = selectTurnActivitySnapshot(activeSess, {
+    messages: wsMessages,
+    hasPendingDispatch: Boolean(dispatch),
+  });
+  if (!snap.active) return null;
   return {
+    phase: snap.phase,
+    settledAt: snap.settledAt,
     dispatch,
-    startedAt: activeSess._turnStartedAt ?? null,
-    statusSince: activeSess._turnStatusSince,
-    lastFrameAt: activeSess._lastFrameAt,
+    startedAt: snap.startedAt,
+    statusSince: snap.statusSince,
+    lastFrameAt: snap.lastFrameAt,
     transport,
-    detached: isTurnDetached(activeSess),
-    progressHint: activeSess._turnProgressHint,
-    hasPlated,
-    turnStatus: activeTurnStatus(activeSess),
-    recoveryStatus: activeSess._recoveryStatus ?? null,
-    hasVisibleProcess,
-    coldStart: !!activeSess._isFirstTurnAfterReady,
-    settledCredits:
-      activeSess._sendingInFlight && activeSess._turnCredits?.clientMessageId === activeClientId
-        ? activeSess._turnCredits?.settled
-        : undefined,
+    detached: snap.detached,
+    progressHint: snap.progressHint,
+    hasPlated: snap.hasPlated,
+    turnStatus: snap.turnStatus,
+    recoveryStatus: snap.recoveryStatus,
+    hasVisibleProcess: snap.hasVisibleProcess,
+    coldStart: snap.coldStart,
+    settledCredits: snap.settledCredits,
     agentName: agentName || "助手",
     leaderStep: teamLeaderActive ? deriveActivePlanStep(extractLatestTodos(wsMessages)) : null,
   };

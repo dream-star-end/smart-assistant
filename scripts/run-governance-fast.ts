@@ -38,6 +38,7 @@ const RAW_CORE_GATES: readonly RawGateSpec[] = [
   ['no-weak-downgrade', 'scripts/check-no-silent-model-downgrade.ts'],
   ['context-static', 'scripts/check-context-static.ts', ['--skip-sub-evals']],
   ['incremental-hygiene', 'scripts/check-incremental-hygiene.ts', [], true],
+  ['config-registry', 'scripts/check-config-registry.ts', ['--enforce']],
 ]
 
 // Legacy heavy/advisory governance gates (excluded from default fast gate; opt-in via `--legacy-all`).

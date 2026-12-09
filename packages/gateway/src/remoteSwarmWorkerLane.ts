@@ -193,6 +193,7 @@ export async function acquireContinuableOrRotatedWorkerLane(opts: {
       delegateAgentId: `swarm:${input.workerName}`,
       ...(parent?._currentTurnKey ? { parentTurnKey: parent._currentTurnKey } : {}),
       ...(parent?.peerId ? { parentSessionId: parent.peerId } : {}),
+      ...(input.coordinatorSessionKey ? { slotGroupSessionKey: input.coordinatorSessionKey } : {}),
       log,
     })
 

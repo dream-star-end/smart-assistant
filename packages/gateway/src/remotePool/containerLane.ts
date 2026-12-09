@@ -40,10 +40,10 @@ import {
   RemotePoolRelayClient,
   proveLocalToolStop,
   remotePoolControlRequest,
+  remotePoolStreamRequest,
 } from './remotePoolTransport.js'
 import {
   buildLanePlatformContext,
-  buildWireCatalogTools,
   cancelLaneInflightTools,
   extractCatalogSchemas,
   handleLaneHostPermission,
@@ -57,11 +57,15 @@ import {
   type RemoteTurnHandlers,
 } from './remoteToolHostLifecycle.js'
 import {
+  computeLaneToolCatalogFingerprint,
   executePreparedRemoteTurn,
+  preheatLaneToolCatalog,
+  resolveCachedWireToolsAndInstructions,
   validateLaneTurnSubmission,
+  type LaneWirePromptCache,
   type ValidatedLaneTurnSubmission,
 } from './remoteTurnExecutor.js'
-import { REMOTE_V4_PROMPT_MAX_BYTES, cc5RemotePrompt, type Cc5ToolCatalog } from './toolCatalog.js'
+import type { Cc5ToolCatalog } from './toolCatalog.js'
 import { remotePoolBackendOf, remotePoolNeed, type RemotePoolBinding } from './types.js'
 
 export { toHostSessionUuid } from './toolCatalog.js'
@@ -72,7 +76,22 @@ export {
   remotePoolMount,
   type RemoteAdmittedIdentity,
 } from './remoteLeaseManager.js'
-export { RemotePoolRelayClient, remotePoolControlRequest } from './remotePoolTransport.js'
+export {
+  RemotePoolRelayClient,
+  RemoteStreamUnsupportedError,
+  remotePoolControlRequest,
+  remotePoolStreamRequest,
+  type RemotePoolStreamEvent,
+  type RemotePoolStreamOpener,
+  type RemotePoolStreamOptions,
+} from './remotePoolTransport.js'
+export {
+  computeLaneToolCatalogFingerprint,
+  preheatLaneToolCatalog,
+  resolveCachedWireToolsAndInstructions,
+  type LaneToolCatalogFingerprintInput,
+  type LaneWirePromptCache,
+} from './remoteTurnExecutor.js'
 export type {
   LaneToolHost,
   RemoteContainerLaneOptions,
@@ -127,7 +146,9 @@ export class RemoteContainerLane {
   private catalog?: Cc5ToolCatalog
   private clientNameByRemoteName: Readonly<Record<string, string>> = {}
   private toolsInit?: Promise<Cc5ToolCatalog>
-  private appliedRemoteSwarmMcpKey?: string
+  private appliedToolCatalogFingerprint?: string
+  private readonly wirePromptCache: LaneWirePromptCache = {}
+  private lastAdmittedWarmSessionReused = false
 
   private stagedPromptPrivacy?: PromptPrivacyPolicy
   private appliedPromptPolicyFingerprint?: string
@@ -174,6 +195,11 @@ export class RemoteContainerLane {
       this.socketPath && !laneOptions.binding
         ? () => refreshRemotePoolBinding(this.binding, this.socketPath!)
         : () => this.binding,
+      laneOptions.openStream ??
+        (this.socketPath
+          ? (path, body, streamOpts) =>
+              remotePoolStreamRequest(path, body, this.socketPath!, streamOpts)
+          : undefined),
     )
     if (laneOptions.observationOptions?.toolInputSchemas) {
       for (const [alias, schema] of laneOptions.observationOptions.toolInputSchemas) {
@@ -207,6 +233,55 @@ export class RemoteContainerLane {
   }
   get promptIntelligentUi(): IntelligentUiApplied | undefined {
     return this.appliedPromptIntelligentUi
+  }
+  get toolCatalogWarm(): boolean {
+    return this.catalog !== undefined && this.host !== undefined && !this.failure && this.stopRun === undefined
+  }
+  get lastTurnReusedWarmSession(): boolean {
+    return this.lastAdmittedWarmSessionReused
+  }
+  get hasWarmRemoteSession(): boolean {
+    return (
+      this.remoteAdmissionAttempted &&
+      !this.remoteAppStoppedProven &&
+      !this.laneStopCompleted &&
+      this.stopRun === undefined &&
+      this.failure === undefined &&
+      !this.promptRefreshRequired &&
+      this.boundNativeSessionId !== undefined
+    )
+  }
+
+  /**
+   * Non-destructive container-side preheat: warms ToolHost + compiled `Cc5ToolCatalog`
+   * without tearing down the lane or touching any active turn.
+   */
+  async preheatTools(opts?: { readonly supportsVision?: boolean }): Promise<boolean> {
+    const desiredFp = this.computeCurrentToolCatalogFingerprint(opts?.supportsVision)
+    return await preheatLaneToolCatalog({
+      isStopped: () => this.stopRun !== undefined,
+      isFenced: () => this.failure !== undefined,
+      hasActiveTurn: () => this.activeTurn !== undefined,
+      isCatalogWarm: () =>
+        this.catalog !== undefined &&
+        this.host !== undefined &&
+        this.appliedToolCatalogFingerprint === desiredFp,
+      ensureTools: async () => {
+        if (this.catalog !== undefined && this.appliedToolCatalogFingerprint !== desiredFp) {
+          await this.resetToolsInternal()
+        }
+        return await this.ensureTools(opts?.supportsVision, this.stagedPromptPrivacy)
+      },
+    })
+  }
+
+  setToolsets(toolsets: string[] | undefined): void {
+    const prev = this.opts.agentToolsets ? [...this.opts.agentToolsets].sort().join(',') : ''
+    const next = toolsets ? [...toolsets].sort().join(',') : ''
+    if (prev !== next) {
+      this.opts.agentToolsets = toolsets ? [...toolsets] : undefined
+      if (this.promptInitialized) this.promptRefreshRequired = true
+    }
   }
 
   resolveClientToolName(remoteAlias: string): string {
@@ -342,6 +417,23 @@ export class RemoteContainerLane {
     return ctx ? `${ctx.coordinatorSessionKey}:${ctx.memberName}:${ctx.callerToken}` : ''
   }
 
+  private computeCurrentToolCatalogFingerprint(supportsVision?: boolean): string {
+    return computeLaneToolCatalogFingerprint({
+      supportsVision,
+      swarmMcpKey: this.currentRemoteSwarmMcpKey(),
+      agentToolsets: this.opts.agentToolsets,
+    })
+  }
+
+  private clearWirePromptCache(): void {
+    this.wirePromptCache.catalogRef = undefined
+    this.wirePromptCache.wireTools = undefined
+    this.wirePromptCache.instructionsCatalogRef = undefined
+    this.wirePromptCache.instructionsBasePrompt = undefined
+    this.wirePromptCache.instructionsPromptCwd = undefined
+    this.wirePromptCache.instructions = undefined
+  }
+
   private async resetToolsInternal(): Promise<void> {
     await this.toolsInit?.catch((err) => {
       void err
@@ -359,7 +451,8 @@ export class RemoteContainerLane {
     this.clientNameByRemoteName = {}
     this.allowedAliases.clear()
     this.toolInputSchemas.clear()
-    this.appliedRemoteSwarmMcpKey = undefined
+    this.appliedToolCatalogFingerprint = undefined
+    this.clearWirePromptCache()
   }
 
   private async ensureTools(
@@ -367,7 +460,7 @@ export class RemoteContainerLane {
     frozenPolicy?: PromptPrivacyPolicy,
   ): Promise<Cc5ToolCatalog> {
     return (this.toolsInit ??= (async () => {
-      const swarmMcpKeyAtBuild = this.currentRemoteSwarmMcpKey()
+      const fingerprintAtBuild = this.computeCurrentToolCatalogFingerprint(supportsVision)
       try {
         const init = await initializeLaneToolHostAndCatalog({
           opts: this.opts,
@@ -392,6 +485,7 @@ export class RemoteContainerLane {
             if (this.host === abortedHost) {
               this.host = undefined
               this.toolsInit = undefined
+              this.appliedToolCatalogFingerprint = undefined
             }
           },
           getPermissionHandler: () => this.activeTurn?.onPermission,
@@ -411,10 +505,10 @@ export class RemoteContainerLane {
         for (const alias of aliases) this.allowedAliases.add(alias)
         this.toolInputSchemas.clear()
         for (const [name, schema] of schemas) this.toolInputSchemas.set(name, schema)
-        this.appliedRemoteSwarmMcpKey = swarmMcpKeyAtBuild
+        this.appliedToolCatalogFingerprint = fingerprintAtBuild
         return init.compiled
       } catch (err) {
-        this.appliedRemoteSwarmMcpKey = undefined
+        this.appliedToolCatalogFingerprint = undefined
         throw err
       }
     })().catch((err) => {
@@ -549,9 +643,9 @@ export class RemoteContainerLane {
       : undefined
     const policyChanged =
       frozenPolicy !== undefined && desiredFingerprint !== this.appliedPromptPolicyFingerprint
-    const desiredSwarmMcpKey = this.currentRemoteSwarmMcpKey()
+    const desiredToolCatalogFp = this.computeCurrentToolCatalogFingerprint(supportsVision)
     const toolsRefreshRequired =
-      this.catalog !== undefined && desiredSwarmMcpKey !== this.appliedRemoteSwarmMcpKey
+      this.catalog !== undefined && desiredToolCatalogFp !== this.appliedToolCatalogFingerprint
 
     if (
       this.remoteAdmissionAttempted &&
@@ -580,10 +674,13 @@ export class RemoteContainerLane {
     admittedReply: Awaited<ReturnType<RemotePoolRelayClient['admit']>>
     instructions: string
   }> {
-    const wireTools = buildWireCatalogTools(catalog)
     const basePrompt = this.laneOptions.platformPrompt ?? this.resolvedPlatformPrompt
     const promptCwd = this.resolvedPromptCwd ?? this.opts.agentBaseDir
-    const instructions = cc5RemotePrompt(basePrompt, catalog, promptCwd, REMOTE_V4_PROMPT_MAX_BYTES)
+    const { wireTools, instructions } = resolveCachedWireToolsAndInstructions(this.wirePromptCache, {
+      catalog,
+      basePrompt,
+      promptCwd,
+    })
     const lease = turn.lease.leaseEnvelope
     this.admitted = {
       authority: turn.authority,
@@ -608,6 +705,7 @@ export class RemoteContainerLane {
       this.fence(err instanceof Error ? err : 'REMOTE_ADMIT_FAILED')
       throw err
     }
+    this.lastAdmittedWarmSessionReused = admittedReply.warmSessionReused === true
     this.appliedPromptPolicyFingerprint = this.lastBuiltFingerprint
     this.appliedPromptIntelligentUi = this.lastBuiltIntelligentUi
     this.promptRefreshRequired = false
@@ -687,7 +785,8 @@ export class RemoteContainerLane {
   private markLaneTeardownComplete(): void {
     this.laneStopCompleted = true
     this.resetAppliedPromptState()
-    this.appliedRemoteSwarmMcpKey = undefined
+    this.appliedToolCatalogFingerprint = undefined
+    this.clearWirePromptCache()
   }
 
   stopLane(): Promise<void> {

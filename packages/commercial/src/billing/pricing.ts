@@ -22,6 +22,12 @@ import { Client } from "pg";
 import { isModelAvailable } from "./modelAvailability.js";
 import { COST_INDEX_BASELINE_MODEL_ID, isCc5TestModel, costXVsBaseline, isBoxGptWebModel, modelReasoningPolicy, STATIC_KEY_PROVIDERS } from "@openclaude/protocol";
 import { isBoxGptWebAllowedUser } from "../cursor/access.js";
+import {
+  getSharedPgListenHub,
+  isSharedPgListenHubDisabled,
+  type PgListenHub,
+  type PgListenSubscriptionHandle,
+} from "../db/pgListenHub.js";
 import { query } from "../db/queries.js";
 import { loadConfig } from "../config.js";
 import { CATALOG_CHANNEL } from "./modelCatalog.js";
@@ -243,6 +249,7 @@ export function canonicalizeModelId(modelId: string): string {
 export class PricingCache {
   private map: Map<string, ModelPricing> = new Map();
   private listener: Client | null = null;
+  private listenSubscriptions: PgListenSubscriptionHandle[] = [];
   private reloadInFlight: Promise<void> | null = null;
   /** 外部可注入 log hook(不注入时落 stderr)。 */
   onError: (err: unknown) => void = (e) => {
@@ -303,9 +310,39 @@ export class PricingCache {
    *
    * @param connectionString 可选,默认 loadConfig().DATABASE_URL
    */
-  async startListener(connectionString?: string): Promise<void> {
-    if (this.listener) return; // 幂等
+  async startListener(
+    connectionString?: string,
+    opts?: { useSharedHub?: boolean; hub?: PgListenHub },
+  ): Promise<void> {
+    if (this.listener || this.listenSubscriptions.length > 0) return; // 幂等
     const cs = connectionString ?? loadConfig().DATABASE_URL;
+    const useSharedHub = opts?.useSharedHub ?? !isSharedPgListenHubDisabled();
+    if (useSharedHub) {
+      const hub = opts?.hub ?? getSharedPgListenHub(cs);
+      const handles: PgListenSubscriptionHandle[] = [];
+      try {
+        handles.push(
+          await hub.subscribeChannel({
+            channel: "pricing_changed",
+            onNotification: () => this.scheduleReload(),
+            onReconnect: () => this.scheduleReload(),
+            onError: (err) => this.onError(err),
+          }),
+        );
+        handles.push(
+          await hub.subscribeChannel({
+            channel: CATALOG_CHANNEL,
+            onNotification: () => this.scheduleReload(),
+            onError: (err) => this.onError(err),
+          }),
+        );
+      } catch (err) {
+        await Promise.all(handles.map((h) => h.unsubscribe().catch(() => {})));
+        throw err;
+      }
+      this.listenSubscriptions = handles;
+      return;
+    }
     const c = new Client({ connectionString: cs, application_name: "openclaude-commercial-pricing" });
     c.on("notification", (msg) => {
       if (msg.channel === "pricing_changed" || msg.channel === CATALOG_CHANNEL) {
@@ -320,6 +357,11 @@ export class PricingCache {
   }
 
   async stopListener(): Promise<void> {
+    if (this.listenSubscriptions.length > 0) {
+      const subs = this.listenSubscriptions;
+      this.listenSubscriptions = [];
+      await Promise.all(subs.map((s) => s.unsubscribe().catch(() => {})));
+    }
     if (!this.listener) return;
     const c = this.listener;
     this.listener = null;

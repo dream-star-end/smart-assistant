@@ -8,15 +8,14 @@ import {
   History,
   PencilLine,
   Plug,
-  RefreshCw,
   RotateCcw,
-  Sparkles,
   Upload,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import type { MarketplaceKind, MarketplaceMyPublish } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import { SkillAppIcon } from "../manage/skillDetail/SkillIcons";
 import { Alert, Button, EmptyState, Spinner, formatDate } from "../ui";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
 import {
@@ -41,8 +40,21 @@ export interface MyPublishesSectionProps {
   onWithdraw?: (row: MarketplaceMyPublish) => void;
   onUnlist?: (row: MarketplaceMyPublish) => void;
   onViewAll?: () => void;
+  /** 可选自定义图标渲染器（如插件域传入 PluginBrandIcon，严守 F4 模块边界）。 */
+  renderItemIcon?: (row: MarketplaceMyPublish, size: "sm" | "md") => ReactNode;
   variant?: "default" | "compact";
   className?: string;
+}
+
+/** 按作品 slug 建立发布分组索引，供「我的技能 / 我的专家 / 我的插件」卡片展示轻量社区发布状态徽章。 */
+export function buildPublishGroupMap(
+  items: readonly MarketplaceMyPublish[],
+): Map<string, PublishSlugGroup> {
+  const map = new Map<string, PublishSlugGroup>();
+  for (const group of groupPublishesBySlug(items)) {
+    map.set(group.slug, group);
+  }
+  return map;
 }
 
 type StatusFilterId = "all" | "active" | "pending" | "rejected" | "other";
@@ -68,17 +80,20 @@ function isUrgentReviewNote(row: MarketplaceMyPublish, meta: PublishStatusMeta):
 function StatusPill({
   tone,
   label,
-  size = "sm",
+  size = "xs",
+  testId,
 }: {
   tone: PublishStatusTone;
   label: string;
   size?: "sm" | "xs";
+  testId?: string;
 }) {
   const style = STATUS_PILL_STYLES[tone];
   return (
     <span
+      data-testid={testId}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full font-medium tabular-nums",
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full font-medium tabular-nums",
         size === "xs" ? "px-2 py-0.5 text-micro" : "px-2.5 py-0.5 text-caption",
         style.pill,
       )}
@@ -89,30 +104,63 @@ function StatusPill({
   );
 }
 
+/**
+ * 轻量社区发布状态徽章：嵌入「我的技能 / 我的专家 / 我的插件」普通卡片标签行，
+ * 替代旧版「全部」Tab 顶部的厚重卡套卡大面板。纯 span 渲染，确保零嵌套 button。
+ */
+export function PublishStatusBadge({
+  group,
+  slug,
+}: {
+  group: PublishSlugGroup;
+  slug?: string;
+}) {
+  const primary = group.primary;
+  const meta = resolvePublishStatusMeta(primary);
+  const label =
+    meta.canUnlist && primary.version ? `${meta.label} v${primary.version}` : meta.label;
+  return (
+    <StatusPill
+      tone={meta.tone}
+      label={label}
+      size="xs"
+      testId={slug ? `my-publish-status-badge-${slug}` : undefined}
+    />
+  );
+}
+
 function PublishItemIcon({
   kind,
-  slug,
-  name,
+  row,
   compact,
+  renderItemIcon,
 }: {
   kind: MarketplaceKind;
-  slug: string;
-  name: string;
+  row: MarketplaceMyPublish;
   compact: boolean;
+  renderItemIcon?: (row: MarketplaceMyPublish, size: "sm" | "md") => ReactNode;
 }) {
-  if (kind === "agent") {
-    return <ExpertAvatar slug={slug} name={name} size={compact ? 36 : 44} shape="circle" />;
+  const size = compact ? "sm" : "md";
+  if (renderItemIcon) {
+    return <>{renderItemIcon(row, size)}</>;
   }
-  const Icon = kind === "skill" ? Sparkles : Plug;
+  if (kind === "agent") {
+    return <ExpertAvatar slug={row.slug} name={row.name} size={compact ? 36 : 44} shape="circle" />;
+  }
+  if (kind === "skill") {
+    return <SkillAppIcon skill={{ name: row.slug, description: row.name }} size={size} />;
+  }
   return (
     <span
       aria-hidden="true"
+      data-publish-connector-icon={size}
+      style={{ "--skill-hue": "var(--accent)" } as CSSProperties}
       className={cn(
-        "oc-skill-mine-icon-box inline-flex shrink-0 items-center justify-center",
-        compact ? "size-9 rounded-xl" : "size-11 rounded-2xl",
+        "oc-skill-badge inline-flex shrink-0 select-none items-center justify-center",
+        compact ? "size-9 rounded-lg" : "size-11 rounded-xl",
       )}
     >
-      <Icon size={compact ? 16 : 19} strokeWidth={1.8} />
+      <Plug size={compact ? 16 : 19} strokeWidth={1.8} />
     </span>
   );
 }
@@ -162,11 +210,11 @@ function PublishRowActions({
           disabled={anyBusy}
           onClick={() => onWithdraw(row)}
           className={cn(
-            "text-caption text-muted hover:text-fg",
-            compact ? "h-7 px-2.5" : "h-8 px-3",
+            "text-caption font-medium text-muted hover:text-fg",
+            compact ? "h-7 px-2" : "h-7 px-2.5",
           )}
         >
-          <RotateCcw size={12.5} aria-hidden="true" />
+          <RotateCcw size={12} aria-hidden="true" />
           <span>撤回</span>
         </Button>
       )}
@@ -174,14 +222,17 @@ function PublishRowActions({
       {meta.canPublishNewVersion && onEditAndResubmit && (
         <Button
           type="button"
-          variant="secondary"
+          variant="ghost"
           size="sm"
           shape="pill"
           disabled={anyBusy}
           onClick={() => onEditAndResubmit(row)}
-          className={cn("text-caption", compact ? "h-7 px-3" : "h-8 px-3.5")}
+          className={cn(
+            "bg-hover/85 text-caption font-medium text-fg hover:bg-active",
+            compact ? "h-7 px-2.5" : "h-7 px-3",
+          )}
         >
-          <Upload size={12.5} aria-hidden="true" />
+          <Upload size={12} aria-hidden="true" />
           <span>发布新版本</span>
         </Button>
       )}
@@ -196,11 +247,11 @@ function PublishRowActions({
           disabled={anyBusy}
           onClick={() => onUnlist(row)}
           className={cn(
-            "text-caption text-muted hover:bg-danger-soft/60 hover:text-danger",
-            compact ? "h-7 px-2.5" : "h-8 px-3",
+            "text-caption font-medium text-muted hover:bg-danger-soft/60 hover:text-danger",
+            compact ? "h-7 px-2" : "h-7 px-2.5",
           )}
         >
-          <ArrowDownToLine size={12.5} aria-hidden="true" />
+          <ArrowDownToLine size={12} aria-hidden="true" />
           <span>下架</span>
         </Button>
       )}
@@ -208,14 +259,18 @@ function PublishRowActions({
       {meta.canResubmit && onEditAndResubmit && (
         <Button
           type="button"
-          variant={meta.isRejected ? "primary" : "secondary"}
+          variant={meta.isRejected ? "primary" : "ghost"}
           size="sm"
           shape="pill"
           disabled={anyBusy}
           onClick={() => onEditAndResubmit(row)}
-          className={cn("text-caption", compact ? "h-7 px-3" : "h-8 px-3.5")}
+          className={cn(
+            "text-caption font-medium",
+            !meta.isRejected && "bg-hover/85 text-fg hover:bg-active",
+            compact ? "h-7 px-2.5" : "h-7 px-3",
+          )}
         >
-          <PencilLine size={12.5} aria-hidden="true" />
+          <PencilLine size={12} aria-hidden="true" />
           <span>修改重发</span>
         </Button>
       )}
@@ -284,6 +339,7 @@ interface PublishGroupCardProps {
   onWithdraw?: (row: MarketplaceMyPublish) => void;
   onEditAndResubmit?: (row: MarketplaceMyPublish) => void;
   onUnlist?: (row: MarketplaceMyPublish) => void;
+  renderItemIcon?: (row: MarketplaceMyPublish, size: "sm" | "md") => ReactNode;
 }
 
 function PublishGroupCard({
@@ -296,6 +352,7 @@ function PublishGroupCard({
   onWithdraw,
   onEditAndResubmit,
   onUnlist,
+  renderItemIcon,
 }: PublishGroupCardProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -307,51 +364,63 @@ function PublishGroupCard({
   const hasQuietPrimaryNote = Boolean(primaryNote) && !primaryNoteUrgent;
   const hasFooter = group.history.length > 0 || hasQuietPrimaryNote;
   const dateVerb = primaryMeta.canUnlist ? "更新于" : "提交于";
+  const showSlug = Boolean(
+    primary.slug && primary.slug.trim().toLowerCase() !== primary.name.trim().toLowerCase(),
+  );
+  const hasPrimaryActions =
+    (primaryMeta.canWithdraw && Boolean(onWithdraw)) ||
+    (primaryMeta.canPublishNewVersion && Boolean(onEditAndResubmit)) ||
+    (primaryMeta.canUnlist && Boolean(onUnlist)) ||
+    (primaryMeta.canResubmit && Boolean(onEditAndResubmit));
 
   return (
     <article
       data-testid={`my-publish-group-${group.slug}`}
       className={cn(
-        compact
-          ? "overflow-hidden rounded-xl border border-border/60 bg-surface"
+        kind === "connector"
+          ? "oc-plugin-card overflow-hidden rounded-xl"
           : "oc-skill-store-card overflow-hidden",
       )}
     >
-      {/* 主版本行 */}
+      {/* 主版本行：与普通技能 / 专家 / 插件卡片保持统一单层浮卡与图标语言 */}
       <div
         data-testid={`my-publish-row-${primary.versionId}`}
-        className={cn(compact ? "px-3.5 py-3" : "px-4 py-3.5 sm:px-5 sm:py-4")}
+        className={cn(compact ? "px-3.5 py-3" : "px-4 py-3.5")}
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3.5">
           <div className="flex min-w-0 flex-1 items-center gap-3.5">
             <PublishItemIcon
               kind={kind}
-              slug={primary.slug}
-              name={primary.name}
+              row={primary}
               compact={compact}
+              renderItemIcon={renderItemIcon}
             />
 
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   className={cn(
-                    "truncate font-semibold tracking-tight text-fg",
-                    compact ? "text-body" : "text-title leading-snug",
+                    "truncate font-semibold leading-snug tracking-tight text-fg",
+                    compact ? "text-body" : "text-title",
                   )}
                 >
                   {primary.name}
                 </span>
-                <StatusPill tone={primaryMeta.tone} label={primaryMeta.label} />
-                <span className="rounded-md bg-hover/85 px-1.5 py-0.5 font-mono text-micro font-medium text-muted">
+                <StatusPill tone={primaryMeta.tone} label={primaryMeta.label} size="xs" />
+                <span className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-micro font-medium text-muted">
                   v{primary.version}
                 </span>
               </div>
 
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted">
-                <span className="font-mono text-muted/85">{primary.slug}</span>
-                <span aria-hidden="true" className="text-border-strong">
-                  ·
-                </span>
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta leading-relaxed text-muted">
+                {showSlug && (
+                  <>
+                    <span className="font-mono text-caption text-muted/85">{primary.slug}</span>
+                    <span aria-hidden="true" className="text-border-strong">
+                      ·
+                    </span>
+                  </>
+                )}
                 <span>
                   {dateVerb} {formatSubmittedDate(primary.createdAt)}
                 </span>
@@ -367,17 +436,21 @@ function PublishGroupCard({
             </div>
           </div>
 
-          <PublishRowActions
-            row={primary}
-            meta={primaryMeta}
-            anyBusy={anyBusy}
-            busyVersionId={busyVersionId}
-            busySlug={busySlug}
-            onWithdraw={onWithdraw}
-            onEditAndResubmit={onEditAndResubmit}
-            onUnlist={onUnlist}
-            compact={compact}
-          />
+          {hasPrimaryActions && (
+            <div className="border-t border-border/40 pt-2 sm:border-t-0 sm:pt-0">
+              <PublishRowActions
+                row={primary}
+                meta={primaryMeta}
+                anyBusy={anyBusy}
+                busyVersionId={busyVersionId}
+                busySlug={busySlug}
+                onWithdraw={onWithdraw}
+                onEditAndResubmit={onEditAndResubmit}
+                onUnlist={onUnlist}
+                compact={compact}
+              />
+            </div>
+          )}
         </div>
 
         {primaryNoteUrgent && (
@@ -561,6 +634,7 @@ export function MyPublishesSection({
   onWithdraw,
   onUnlist,
   onViewAll,
+  renderItemIcon,
   variant = "default",
   className,
 }: MyPublishesSectionProps) {
@@ -705,71 +779,53 @@ export function MyPublishesSection({
     );
   }
 
+  const isEmptyState = !loading && !error && items.length === 0;
+  const showToolbar = compact || groups.length > 0 || Boolean(error) || loading;
+
   return (
     <section
       data-testid={`my-publishes-section-${kind}`}
       aria-label={`我的社区${kindMeta.noun}发布`}
-      className={cn(
-        compact
-          ? "oc-skill-store-card flex flex-col gap-3 p-3.5"
-          : "flex flex-col gap-3.5",
-        className,
-      )}
+      className={cn(compact ? "flex flex-col gap-3" : "flex flex-col gap-3.5", className)}
     >
-      {/* 顶栏：轻量标题 + 精准状态摘要 + 主次清晰的动作 */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h3
-            className={cn(
-              "font-semibold tracking-tight text-fg",
-              compact ? "text-body" : "text-section",
+      {/* 轻量顶栏：去掉外层大卡套卡与显眼刷新按钮，聚焦状态计数与轻胶囊发布入口 */}
+      {showToolbar && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {compact && (
+              <h3 className="text-body font-semibold tracking-tight text-fg">我的社区发布</h3>
             )}
-          >
-            我的社区发布
-          </h3>
-          {groups.length > 0 && (
-            <span className="text-caption tabular-nums text-muted">{groups.length} 个作品</span>
-          )}
-          {pendingCount > 0 && <StatusPill tone="warning" label={`审核中 ${pendingCount}`} />}
-          {activeCount > 0 && <StatusPill tone="success" label={`已上架 ${activeCount}`} />}
-          {rejectedCount > 0 && <StatusPill tone="danger" label={`已驳回 ${rejectedCount}`} />}
-        </div>
+            {groups.length > 0 && (
+              <span className="text-caption font-medium tabular-nums text-muted">
+                共 {groups.length} 个作品
+              </span>
+            )}
+            {pendingCount > 0 && (
+              <StatusPill tone="warning" label={`审核中 ${pendingCount}`} size="xs" />
+            )}
+            {activeCount > 0 && (
+              <StatusPill tone="success" label={`已上架 ${activeCount}`} size="xs" />
+            )}
+            {rejectedCount > 0 && (
+              <StatusPill tone="danger" label={`已驳回 ${rejectedCount}`} size="xs" />
+            )}
+          </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onRefresh && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              shape="pill"
-              disabled={loading}
-              onClick={onRefresh}
-              aria-label="刷新发布记录"
-              className="h-8 px-3 text-caption text-muted hover:text-fg"
-            >
-              <RefreshCw
-                size={12.5}
-                aria-hidden="true"
-                className={cn(loading && "animate-spin")}
-              />
-              <span>刷新</span>
-            </Button>
-          )}
           {onPublishNew && (
             <Button
               type="button"
-              variant={compact ? "secondary" : "primary"}
+              variant="secondary"
               size="sm"
               shape="pill"
               onClick={onPublishNew}
-              className="h-8 px-3.5 text-caption"
+              className="h-7 gap-1.5 px-3 text-caption font-medium shadow-none"
             >
-              <Upload size={12.5} aria-hidden="true" />
+              <Upload size={12} aria-hidden="true" />
               <span>{kindMeta.publishActionLabel}</span>
             </Button>
           )}
         </div>
-      </div>
+      )}
 
       {/* 多状态时按需提供轻量化状态筛选胶囊 */}
       {!compact && statusFilterPills.length > 0 && (
@@ -832,13 +888,14 @@ export function MyPublishesSection({
         <div
           className={cn(
             "flex items-center justify-center gap-2 py-8 text-meta text-muted",
-            !compact && "oc-skill-store-card",
+            !compact &&
+              (kind === "connector" ? "oc-plugin-card rounded-xl" : "oc-skill-store-card"),
           )}
         >
           <Spinner size={14} />
           <span>正在加载发布记录…</span>
         </div>
-      ) : !error && items.length === 0 ? (
+      ) : isEmptyState ? (
         compact ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border/80 bg-hover/30 px-3.5 py-3 text-meta text-muted">
             <span>{kindMeta.emptyText}，提交审核通过后即可分享给社区用户。</span>
@@ -849,7 +906,12 @@ export function MyPublishesSection({
             )}
           </div>
         ) : (
-          <div className="oc-skill-store-card py-10">
+          <div
+            className={cn(
+              "py-10",
+              kind === "connector" ? "oc-plugin-card rounded-xl" : "oc-skill-store-card",
+            )}
+          >
             <EmptyState
               icon={Globe}
               title={kindMeta.emptyText}
@@ -879,6 +941,7 @@ export function MyPublishesSection({
               onWithdraw={onWithdraw}
               onEditAndResubmit={onEditAndResubmit}
               onUnlist={onUnlist}
+              renderItemIcon={renderItemIcon}
             />
           ))}
         </div>

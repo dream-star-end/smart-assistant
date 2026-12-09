@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Badge, Button, Tabs, useToast } from "../../../components/ui";
 import { PageHeader, SectionCard, TimeAgo } from "../../components";
 import { adminGet, adminSend } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { ChannelsTab } from "./ChannelsTab";
 import { OutboxTab } from "./OutboxTab";
 import { RulesCoverageTab } from "./RulesCoverageTab";

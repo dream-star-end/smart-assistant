@@ -6,7 +6,12 @@
  */
 import { request as httpRequest } from 'node:http'
 import type { RemotePendingToolRequest } from '@openclaude/protocol'
-import { isRemoteResourceCode, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import {
+  REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED,
+  isRemoteResourceCode,
+  nodeMemoryError,
+  nodeProfileCapacityError,
+} from '../execEnv/remoteNodeMemory.js'
 import {
   readRemotePoolBinding,
   remotePoolLanePaths,
@@ -22,6 +27,39 @@ import {
 export { remotePoolLanePaths, remotePoolMount } from './remoteLeaseManager.js'
 
 const MAX_FRAME_BYTES = 32 * 1024 * 1024
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000
+
+export class RemoteStreamUnsupportedError extends Error {
+  readonly code = 'REMOTE_STREAM_UNSUPPORTED'
+  readonly statusCode?: number
+
+  constructor(statusCode?: number, detail?: string) {
+    super(detail ?? 'REMOTE_STREAM_UNSUPPORTED')
+    this.name = 'RemoteStreamUnsupportedError'
+    this.statusCode = statusCode
+  }
+}
+
+export type RemotePoolStreamEvent =
+  | { readonly kind: 'frame'; readonly seq: number; readonly frame: RemoteRelayedFrame }
+  | { readonly kind: 'tool_ready'; readonly callId?: string; readonly pending: number }
+  | { readonly kind: 'heartbeat'; readonly seq: number }
+  | { readonly kind: 'end'; readonly seq: number }
+  | { readonly kind: 'error'; readonly code: string }
+
+export interface RemotePoolStreamOptions {
+  readonly signal: AbortSignal
+  readonly onEvent: (event: RemotePoolStreamEvent) => void
+  readonly onOpen?: () => void
+  readonly heartbeatMs?: number
+  readonly idleTimeoutMs?: number
+}
+
+export type RemotePoolStreamOpener = (
+  path: string,
+  body: Readonly<Record<string, unknown>>,
+  options: RemotePoolStreamOptions,
+) => Promise<void>
 
 export function pauseRemoteTransport(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref())
@@ -29,12 +67,20 @@ export function pauseRemoteTransport(ms: number): Promise<void> {
 
 function parseControlErrorBody(text: string): Error | null {
   try {
-    const parsedErr = JSON.parse(text) as { error?: unknown; activeSessions?: unknown }
+    const parsedErr = JSON.parse(text) as {
+      error?: unknown
+      activeSessions?: unknown
+      cap?: unknown
+      capDrift?: unknown
+    }
     if (isRemoteResourceCode(parsedErr.error)) {
       return nodeMemoryError(
         typeof parsedErr.activeSessions === 'number' ? parsedErr.activeSessions : 0,
         parsedErr.error,
       )
+    }
+    if (parsedErr.error === REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED) {
+      return nodeProfileCapacityError(parsedErr.cap, parsedErr.capDrift)
     }
     if (typeof parsedErr.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(parsedErr.error)) {
       return new Error(parsedErr.error)
@@ -105,6 +151,249 @@ export function remotePoolControlRequest(
   })
 }
 
+function parseSseEventBlock(block: string): RemotePoolStreamEvent | null {
+  let eventName = 'message'
+  const dataLines: string[] = []
+  for (const rawLine of block.split(/\r?\n/)) {
+    if (rawLine.length === 0 || rawLine.startsWith(':')) continue
+    const sep = rawLine.indexOf(':')
+    const field = sep >= 0 ? rawLine.slice(0, sep) : rawLine
+    let value = sep >= 0 ? rawLine.slice(sep + 1) : ''
+    if (value.startsWith(' ')) value = value.slice(1)
+    if (field === 'event') eventName = value
+    else if (field === 'data') dataLines.push(value)
+  }
+  if (dataLines.length === 0) return null
+  const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+  if (eventName === 'frame') {
+    remotePoolNeed(
+      typeof parsed.seq === 'number' &&
+        Number.isSafeInteger(parsed.seq) &&
+        parsed.seq > 0 &&
+        parsed.frame !== undefined,
+      'REMOTE_POLL_INVALID',
+    )
+    return {
+      kind: 'frame',
+      seq: parsed.seq,
+      frame: parsed.frame as RemoteRelayedFrame,
+    }
+  }
+  if (eventName === 'tool_ready') {
+    const pending =
+      typeof parsed.pending === 'number' && Number.isFinite(parsed.pending)
+        ? Math.max(0, Math.trunc(parsed.pending))
+        : 1
+    return {
+      kind: 'tool_ready',
+      pending,
+      ...(typeof parsed.callId === 'string' && parsed.callId.length > 0
+        ? { callId: parsed.callId }
+        : {}),
+    }
+  }
+  if (eventName === 'heartbeat') {
+    const seq =
+      typeof parsed.seq === 'number' && Number.isSafeInteger(parsed.seq) && parsed.seq >= 0
+        ? parsed.seq
+        : 0
+    return { kind: 'heartbeat', seq }
+  }
+  if (eventName === 'end') {
+    const seq =
+      typeof parsed.seq === 'number' && Number.isSafeInteger(parsed.seq) && parsed.seq >= 0
+        ? parsed.seq
+        : 0
+    return { kind: 'end', seq }
+  }
+  if (eventName === 'error') {
+    const code =
+      typeof parsed.code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(parsed.code)
+        ? parsed.code
+        : 'REMOTE_RELAY_FENCED'
+    return { kind: 'error', code }
+  }
+  return null
+}
+
+/** Long-lived SSE event stream over AF_UNIX `relay.sock` with idle watchdog and graceful abort. */
+export function remotePoolStreamRequest(
+  path: string,
+  body: Readonly<Record<string, unknown>>,
+  socketPath: string,
+  options: RemotePoolStreamOptions,
+): Promise<void> {
+  if (options.signal.aborted) return Promise.resolve()
+  const payload = JSON.stringify(body)
+  const idleTimeoutMs = Math.max(
+    1_000,
+    options.idleTimeoutMs ??
+      (options.heartbeatMs ? options.heartbeatMs * 3 : DEFAULT_STREAM_IDLE_TIMEOUT_MS),
+  )
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    let reqRef: ReturnType<typeof httpRequest> | undefined
+
+    const finishResolve = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }
+
+    const finishReject = (err: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (options.signal.aborted) resolve()
+      else reject(err)
+    }
+
+    const resetIdleTimer = (): void => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        reqRef?.destroy(new Error('REMOTE_STREAM_IDLE_TIMEOUT'))
+      }, idleTimeoutMs)
+      idleTimer.unref()
+    }
+
+    const onAbort = (): void => {
+      reqRef?.destroy()
+      finishResolve()
+    }
+
+    const cleanup = (): void => {
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+      }
+      options.signal.removeEventListener('abort', onAbort)
+    }
+
+    options.signal.addEventListener('abort', onAbort, { once: true })
+
+    const req = httpRequest(
+      {
+        socketPath,
+        agent: false,
+        path,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'text/event-stream',
+          'content-length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0
+        if (status === 404 || status === 405 || status === 501) {
+          res.resume()
+          finishReject(new RemoteStreamUnsupportedError(status))
+          return
+        }
+        if (status !== 200) {
+          const errChunks: Buffer[] = []
+          let errSize = 0
+          res.on('data', (chunk: Buffer) => {
+            errSize += chunk.length
+            if (errSize <= 64 * 1024) errChunks.push(chunk)
+          })
+          res.on('end', () => {
+            const text = Buffer.concat(errChunks).toString('utf8')
+            const parsed = parseControlErrorBody(text)
+            if (parsed?.message === 'REMOTE_CONTROL_PATH_UNKNOWN') {
+              finishReject(new RemoteStreamUnsupportedError(status, parsed.message))
+              return
+            }
+            finishReject(parsed ?? new Error('REMOTE_CONTROL_REJECTED'))
+          })
+          res.on('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
+          return
+        }
+
+        const contentType = String(res.headers['content-type'] ?? '').toLowerCase()
+        if (!contentType.includes('text/event-stream')) {
+          res.resume()
+          finishReject(new RemoteStreamUnsupportedError(status, 'REMOTE_STREAM_CONTENT_TYPE_UNSUPPORTED'))
+          return
+        }
+
+        options.onOpen?.()
+        resetIdleTimer()
+
+        const decoder = new TextDecoder('utf-8')
+        let buffer = ''
+
+        const processBuffer = (): void => {
+          while (true) {
+            const lfIdx = buffer.indexOf('\n\n')
+            const crlfIdx = buffer.indexOf('\r\n\r\n')
+            let splitIdx = -1
+            let sepLen = 0
+            if (lfIdx >= 0 && (crlfIdx < 0 || lfIdx < crlfIdx)) {
+              splitIdx = lfIdx
+              sepLen = 2
+            } else if (crlfIdx >= 0) {
+              splitIdx = crlfIdx
+              sepLen = 4
+            }
+            if (splitIdx < 0) break
+            const block = buffer.slice(0, splitIdx)
+            buffer = buffer.slice(splitIdx + sepLen)
+            if (block.trim().length === 0) continue
+            const ev = parseSseEventBlock(block)
+            if (ev) options.onEvent(ev)
+          }
+        }
+
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return
+          resetIdleTimer()
+          try {
+            buffer += decoder.decode(chunk, { stream: true })
+            if (Buffer.byteLength(buffer, 'utf8') > MAX_FRAME_BYTES) {
+              req.destroy(new Error('REMOTE_CONTROL_RESPONSE_LIMIT'))
+              return
+            }
+            processBuffer()
+          } catch (err) {
+            req.destroy(err instanceof Error ? err : new Error('REMOTE_STREAM_FRAME_INVALID'))
+          }
+        })
+
+        res.on('error', (err) => {
+          finishReject(err instanceof Error ? err : new Error(String(err)))
+        })
+        res.on('aborted', () => {
+          finishReject(new Error('REMOTE_STREAM_DISCONNECTED'))
+        })
+        res.on('end', () => {
+          try {
+            buffer += decoder.decode()
+            if (buffer.trim().length > 0) {
+              const ev = parseSseEventBlock(buffer)
+              if (ev) options.onEvent(ev)
+            }
+          } catch (err) {
+            finishReject(err instanceof Error ? err : new Error('REMOTE_STREAM_FRAME_INVALID'))
+            return
+          }
+          finishResolve()
+        })
+      },
+    )
+
+    reqRef = req
+    resetIdleTimer()
+    req.once('error', (err) => {
+      finishReject(err instanceof Error ? err : new Error(String(err)))
+    })
+    req.end(payload)
+  })
+}
+
 function parseAdmittedCountersBaseline(
   rawBaseline: unknown,
 ): Readonly<Record<string, number>> | undefined {
@@ -126,6 +415,10 @@ export class RemotePoolRelayClient {
   private stopped = false
   private stopping?: Promise<void>
   private startSeq = 0
+  private relayStreamSupported?: boolean
+  private streamFallbackForced = false
+  private readonly openStreamFn?: RemotePoolStreamOpener
+  private readonly explicitStreamOpener: boolean
 
   constructor(
     private binding: Readonly<RemotePoolBinding>,
@@ -136,8 +429,21 @@ export class RemotePoolRelayClient {
       remotePoolControlRequest(path, body, remotePoolLanePaths(binding.operationId).socket),
     private readonly reload: () => Readonly<RemotePoolBinding> = () =>
       readRemotePoolBinding(remotePoolLanePaths(binding.operationId).binding),
+    openStream?: RemotePoolStreamOpener,
   ) {
     assertRemotePoolBinding(binding)
+    this.explicitStreamOpener = openStream !== undefined
+    this.openStreamFn =
+      openStream ??
+      (arguments.length <= 1
+        ? (path, body, streamOpts) =>
+            remotePoolStreamRequest(
+              path,
+              body,
+              remotePoolLanePaths(binding.operationId).socket,
+              streamOpts,
+            )
+        : undefined)
   }
 
   get currentBinding(): Readonly<RemotePoolBinding> {
@@ -150,6 +456,19 @@ export class RemotePoolRelayClient {
 
   get admittedBaseline(): number {
     return this.startSeq
+  }
+
+  get supportsEventStream(): boolean {
+    return (
+      !this.stopped &&
+      !this.streamFallbackForced &&
+      this.openStreamFn !== undefined &&
+      (this.relayStreamSupported === true || this.explicitStreamOpener)
+    )
+  }
+
+  markStreamUnsupported(): void {
+    this.streamFallbackForced = true
   }
 
   private scope(): Record<string, unknown> {
@@ -187,6 +506,8 @@ export class RemotePoolRelayClient {
   }): Promise<{
     seq: number
     nativeSessionId: string
+    streamSupported?: boolean
+    warmSessionReused?: boolean
     countersBaseline?: Readonly<Record<string, number>>
   }> {
     this.adopt()
@@ -208,6 +529,9 @@ export class RemotePoolRelayClient {
         reply.nativeSessionId.length > 0,
       'REMOTE_ADMIT_UNKNOWN',
     )
+    if (reply.streamSupported === true) {
+      this.relayStreamSupported = true
+    }
     const countersBaseline = parseAdmittedCountersBaseline(
       reply.countersBaseline ?? reply.threadUsageBaseline ?? reply.baselineUsage,
     )
@@ -215,6 +539,8 @@ export class RemotePoolRelayClient {
     return {
       seq: reply.seq,
       nativeSessionId: reply.nativeSessionId,
+      ...(reply.streamSupported === true ? { streamSupported: true } : {}),
+      ...(reply.warmSessionReused === true ? { warmSessionReused: true } : {}),
       ...(countersBaseline !== undefined ? { countersBaseline } : {}),
     }
   }
@@ -246,6 +572,35 @@ export class RemotePoolRelayClient {
     return frames as Array<{ seq: number; frame: RemoteRelayedFrame }>
   }
 
+  async streamEvents(
+    afterSeq: number,
+    options: RemotePoolStreamOptions,
+  ): Promise<void> {
+    remotePoolNeed(
+      !this.stopped && Number.isSafeInteger(afterSeq) && afterSeq >= 0,
+      'REMOTE_POLL_INVALID',
+    )
+    if (!this.openStreamFn || this.streamFallbackForced) {
+      throw new RemoteStreamUnsupportedError(undefined, 'REMOTE_STREAM_UNSUPPORTED')
+    }
+    try {
+      await this.openStreamFn(
+        '/stream',
+        {
+          ...this.scope(),
+          afterSeq,
+          ...(options.heartbeatMs !== undefined ? { heartbeatMs: options.heartbeatMs } : {}),
+        },
+        options,
+      )
+    } catch (err) {
+      if (err instanceof RemoteStreamUnsupportedError) {
+        this.streamFallbackForced = true
+      }
+      throw err
+    }
+  }
+
   async baseline(): Promise<number> {
     remotePoolNeed(!this.stopped, 'REMOTE_LANE_CLOSED')
     const reply = await this.call('/baseline', this.scope())
@@ -253,6 +608,9 @@ export class RemotePoolRelayClient {
       typeof reply.seq === 'number' && Number.isSafeInteger(reply.seq) && reply.seq >= 0,
       'REMOTE_BASELINE_INVALID',
     )
+    if (reply.streamSupported === true) {
+      this.relayStreamSupported = true
+    }
     this.startSeq = Math.max(this.startSeq, reply.seq)
     return this.startSeq
   }

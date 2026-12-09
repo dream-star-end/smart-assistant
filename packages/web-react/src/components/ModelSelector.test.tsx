@@ -2083,4 +2083,142 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     )
     expect(screen.getByTestId('model-trigger-loading')).toHaveClass('hidden', 'sm:inline')
   })
+
+  it('OCV5-1135: 折叠屏展开态 747×680 空态居中（上下空间均 <380px）自动升格为宽屏居中双栏 BottomSheet 且不裁切', async () => {
+    const restore = stubViewport({ width: 747, height: 680 })
+    const origInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const origVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 680 })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: { height: 680, addEventListener: () => {}, removeEventListener: () => {} },
+    })
+    try {
+      const onSelect = vi.fn()
+      const onSelectEffort = vi.fn()
+      render(
+        <ModelSelector
+          placement="composer"
+          models={[
+            { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', cost_x: 0.5 },
+            { id: 'deepseek-v4', display_name: 'DeepSeek-V4', cost_x: 0.3 },
+          ]}
+          selectedId="gpt-6.2-sol"
+          onSelect={onSelect}
+          effortSupported={['low', 'medium', 'high']}
+          effortActive="high"
+          onSelectEffort={onSelectEffort}
+        />,
+      )
+      const trigger = screen.getByRole('button', { name: '选择对话模型' })
+      expect(trigger.className).toContain('[@media(hover:none)]:before:-inset-1')
+      // 模拟折叠屏空态居中：rect.top=340 -> spaceAbove=284<380, spaceBelow=680-376-12=292<380
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+        x: 480,
+        y: 340,
+        top: 340,
+        bottom: 376,
+        left: 480,
+        right: 620,
+        width: 140,
+        height: 36,
+        toJSON: () => ({}),
+      })
+
+      openMenu(trigger)
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog.className).toContain('model-picker-sheet')
+      expect(dialog.className).toContain('model-picker-sheet-wide')
+      expect(dialog.className).toContain('max-w-[min(680px,calc(100vw-24px))]')
+      expect(dialog.className).toContain('mx-auto')
+      expect(dialog.className).toContain('rounded-t-2xl')
+      expect(dialog.className).not.toContain('model-picker-sheet-short')
+
+      const twoColSheet = screen.getByTestId('model-picker-sheet-two-col')
+      expect(twoColSheet).toBeInTheDocument()
+      expect(screen.getByTestId('model-picker-list-col').className).toContain('flex-[55_1_0%]')
+      expect(screen.getByTestId('model-picker-extras-col').className).toContain('flex-[45_1_0%]')
+
+      // 左栏模型与右栏执行参数均可直接交互（选档关闭后再次打开选模型）
+      fireEvent.click(screen.getByTestId('model-picker-extras-col').querySelector('[data-effort="low"]')!)
+      expect(onSelectEffort).toHaveBeenCalledWith('low')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+      openMenu(trigger)
+      await screen.findByRole('dialog')
+      fireEvent.click(screen.getByRole('menuitem', { name: /DeepSeek-V4/ }))
+      expect(onSelect).toHaveBeenCalledWith('deepseek-v4')
+    } finally {
+      if (origInnerHeight) Object.defineProperty(window, 'innerHeight', origInnerHeight)
+      if (origVisualViewport) Object.defineProperty(window, 'visualViewport', origVisualViewport)
+      else Reflect.deleteProperty(window, 'visualViewport')
+      restore()
+    }
+  })
+
+  it('OCV5-1135: 矮顶足底空间（spaceAbove<380 && spaceBelow>spaceAbove+40）动态翻面 side="bottom"；活跃底部聊天态保持 side="top" 且 medium 居中对齐', async () => {
+    const restore = stubViewport({ width: 747, height: 820 })
+    const origInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const origVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 820 })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: { height: 820, addEventListener: () => {}, removeEventListener: () => {} },
+    })
+    try {
+      const { unmount } = render(
+        <ModelSelector
+          placement="composer"
+          models={[
+            { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', cost_x: 0.5 },
+            { id: 'deepseek-v4', display_name: 'DeepSeek-V4', cost_x: 0.3 },
+          ]}
+          selectedId="gpt-6.2-sol"
+          onSelect={() => {}}
+          effortSupported={['low', 'medium', 'high']}
+          effortActive="high"
+          onSelectEffort={() => {}}
+        />,
+      )
+      const trigger = screen.getByRole('button', { name: '选择对话模型' })
+      // 上方 260-56=204 < 380，下方 820-296-12=512 > 380 且 > 204+40 -> 翻面 bottom
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+        x: 480, y: 260, top: 260, bottom: 296, left: 480, right: 620, width: 140, height: 36, toJSON: () => ({}),
+      })
+      openMenu(trigger)
+      const bottomPopover = await screen.findByTestId('model-picker-two-col')
+      expect(bottomPopover).toHaveAttribute('data-side', 'bottom')
+      expect(bottomPopover).toHaveAttribute('data-align', 'center')
+      unmount()
+
+      // 活跃聊天态（Composer 在底部）：上方 740-56=684 >= 380 -> 保持 side="top" + align="center"
+      render(
+        <ModelSelector
+          placement="composer"
+          models={[
+            { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', cost_x: 0.5 },
+            { id: 'deepseek-v4', display_name: 'DeepSeek-V4', cost_x: 0.3 },
+          ]}
+          selectedId="gpt-6.2-sol"
+          onSelect={() => {}}
+          effortSupported={['low', 'medium', 'high']}
+          effortActive="high"
+          onSelectEffort={() => {}}
+        />,
+      )
+      const triggerBottom = screen.getByRole('button', { name: '选择对话模型' })
+      vi.spyOn(triggerBottom, 'getBoundingClientRect').mockReturnValue({
+        x: 480, y: 740, top: 740, bottom: 776, left: 480, right: 620, width: 140, height: 36, toJSON: () => ({}),
+      })
+      openMenu(triggerBottom)
+      const topPopover = await screen.findByTestId('model-picker-two-col')
+      expect(topPopover).toHaveAttribute('data-side', 'top')
+      expect(topPopover).toHaveAttribute('data-align', 'center')
+    } finally {
+      if (origInnerHeight) Object.defineProperty(window, 'innerHeight', origInnerHeight)
+      if (origVisualViewport) Object.defineProperty(window, 'visualViewport', origVisualViewport)
+      else Reflect.deleteProperty(window, 'visualViewport')
+      restore()
+    }
+  })
 })

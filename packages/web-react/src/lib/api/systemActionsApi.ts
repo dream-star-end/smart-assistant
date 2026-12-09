@@ -1,8 +1,4 @@
-import {
-  SYSTEM_ACTION_RISK_TIERS,
-  type SystemActionDetail,
-  type SystemActionSummary,
-} from "@openclaude/protocol/browser";
+import { SYSTEM_ACTION_RISK_TIERS, type SystemActionDetail, type SystemActionSummary } from "@openclaude/protocol/systemActions";
 import type { Theme } from "../../hooks/useTheme";
 import { applyIntelligentUiSnapshot } from "../intelligentUi";
 import { extractPrefs, type PrefsView } from "../modelPreferences";
@@ -100,6 +96,20 @@ function fields(value: unknown): boolean {
     value.every((v) => object(v) && typeof v.label === "string" && typeof v.value === "string")
   );
 }
+function receiptChanges(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= 16 &&
+      value.every(
+        (v) =>
+          object(v) &&
+          typeof v.label === "string" &&
+          typeof v.after === "string" &&
+          (v.before === undefined || typeof v.before === "string"),
+      ))
+  );
+}
 function optionalRiskTier(value: unknown): boolean {
   return value === undefined || (typeof value === "string" && RISK_TIERS.has(value));
 }
@@ -133,7 +143,8 @@ function summary(value: unknown, id: string): SystemActionSummary {
       typeof result.summary !== "string" ||
       !["done", "accepted", "awaiting_user"].includes(String(result.completion)) ||
       (result.effectReference !== undefined && typeof result.effectReference !== "string") ||
-      (result.code !== undefined && typeof result.code !== "string"))
+      (result.code !== undefined && typeof result.code !== "string") ||
+      !receiptChanges(result.changes))
   )
     invalidResponse();
   return value as unknown as SystemActionSummary;

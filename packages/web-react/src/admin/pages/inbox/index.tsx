@@ -1,7 +1,7 @@
 import { Mail } from "lucide-react";
 import { useState } from "react";
 import { PageHeader } from "../../components";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { ComposeCard } from "./ComposeCard";
 import { HistoryTable } from "./HistoryTable";
 

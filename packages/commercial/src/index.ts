@@ -18,6 +18,8 @@ import { createServer as createHttpsServer } from "node:https";
 import { isIPv4 } from "node:net";
 import {
   ALLOWED_INBOUND_MODELS,
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
   setContentReviewAlerter,
   setContentReviewPrefilter,
   setHostStaticProviderKeys,
@@ -30,7 +32,7 @@ import {
   hasActiveOfficialOAuthAccountInGroup,
   listEnabledGroupsForModel,
 } from "./account-pool/groups.js";
-import { getSystemSetting } from "./admin/systemSettings.js";
+import { configRegistry } from "./configRegistry/index.js";
 import { V3_CONTAINER_PORT } from "./agent-sandbox/v3supervisor.js";
 import { cursorExternalApiOutboxDirForFlavor } from "./billing/cursorExternalApiOutbox.js";
 import { configureModelAvailability } from "./billing/modelAvailability.js";
@@ -65,7 +67,7 @@ import { createBoxReplayRecoveryWriter } from "./egress/boxReplaySetup.js";
 import { assertFlavorIdentity } from "./flavor/assertFlavor.js";
 import { makeGrokRelayHandler, makeGrokRelayHealthRecorder } from "./http/internalGrokRelay.js";
 import { rootLogger } from "./logging/logger.js";
-import { startLogLevelSyncPoller } from "./logging/logLevelSync.js";
+import { attachLogLevelSyncToRegistry } from "./logging/logLevelSync.js";
 import { configurePluginCatalog } from "./plugins/catalogPolicy.js";
 import { assertModelAuthorityCutoverFloor } from "./runtimeCapabilities.js";
 
@@ -90,7 +92,10 @@ export function resolveControlPlaneLeader(
   if (explicit === "1") return true;
   if (explicit === "0") return false;
   if (runtimeChannel === "v5") return false;
-  return env.COMMERCIAL_CONTROL_PLANE_DISABLED !== "1";
+  if (env !== process.env) {
+    return env.COMMERCIAL_CONTROL_PLANE_DISABLED !== "1";
+  }
+  return !configRegistry.get<boolean>("commercial_control_plane_disabled");
 }
 
 /**
@@ -157,6 +162,8 @@ export async function registerCommercial(
     options,
     gatewayHooks: {
       allowedInboundModels: ALLOWED_INBOUND_MODELS,
+      assertRemoteCcInteractiveRunner,
+      loadBoxBridgeMod,
       setModelHintProvider,
       setHostStaticProviderKeys,
       setLiteratureSkillProvider,
@@ -171,8 +178,8 @@ export async function registerCommercial(
     autoMigrateEffective,
   });
 
-  // 第三阶段 P1(OCV5-559):日志级别热改。纯进程内(只读一行)→ local。
-  ctx.logLevelSync = ctx.trackScheduler("logLevelSync", "local", startLogLevelSyncPoller({ read: async () => (await getSystemSetting("log_level")).value }));
+  // Wave 2 (OCV5-1155): 日志级别由 ConfigRegistry + ConfigSyncBus 毫秒级事件驱动，替换旧 5s 轮询。
+  ctx.logLevelSync = ctx.trackScheduler("logLevelSync", "local", attachLogLevelSyncToRegistry(configRegistry));
 
   const { commercialCodexRouteRef } = ctx;
   const createCommercialCodexRoute = async ({
@@ -267,7 +274,7 @@ export async function registerCommercial(
         const leaderBundle = bootCtx.leaderBundle!;
         if (
           runtimeChannel === "v5" &&
-          process.env.COMMERCIAL_IMAGE_USAGE_SWEEP_DISABLED !== "1"
+          !configRegistry.get<boolean>("commercial_image_usage_sweep_disabled")
         ) {
           leaderBundle.add({
             name: "imageUsageSweep",
@@ -278,7 +285,7 @@ export async function registerCommercial(
         if (
           runtimeChannel === "v5" &&
           bootCtx.pluginsRuntime?.knowledgePlanetAutomation &&
-          process.env.OC_KNOWLEDGE_PLANET_AUTOMATION_DISABLED !== "1"
+          !configRegistry.get<boolean>("knowledge_planet_automation_disabled")
         ) {
           leaderBundle.add({
             name: "knowledgePlanetAutomation",
@@ -288,7 +295,7 @@ export async function registerCommercial(
         }
         if (
           runtimeChannel === "v5" &&
-          process.env.OC_GITHUB_WORKSPACE_SWEEPER_DISABLED !== "1"
+          !configRegistry.get<boolean>("github_workspace_sweeper_disabled")
         ) {
           leaderBundle.add({
             name: "githubWorkspaceSweeper",

@@ -1,4 +1,5 @@
-import {cursorModelSupportsContextTier,normalizeServiceTierForModel,type ServiceTier} from '@openclaude/protocol/browser';
+import { cursorModelSupportsContextTier } from "@openclaude/protocol/engineModels";
+import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 import {SWITCH_COST_WARNING,type AuthorizeSwitch} from './useModelSwitchCost';
 import {mintMsgId} from '../lib/chat/model';
 import type {ModelSwitchCostRequest} from '@openclaude/protocol/browser';

@@ -775,3 +775,40 @@ describe('native model switch control schema', () => {
     }), true)
   })
 })
+
+describe('OCV5-1154 clientDeviceClass on inbound.message', () => {
+  it('is optional (legacy clients) and strictly enumerated', () => {
+    assert.equal(Value.Check(InboundMessage, baseInbound()), true)
+    for (const clientDeviceClass of ['desktop', 'tablet', 'mobile']) {
+      assert.equal(
+        Value.Check(InboundMessage, { ...(baseInbound() as Record<string, unknown>), clientDeviceClass }),
+        true,
+      )
+    }
+    for (const bad of ['phone', 'unknown', '', 1, null]) {
+      assert.equal(
+        Value.Check(InboundMessage, {
+          ...(baseInbound() as Record<string, unknown>),
+          clientDeviceClass: bad,
+        }),
+        false,
+      )
+    }
+  })
+})
+
+describe('OCV5-1151 outbound.message runtime meta markers', () => {
+  it('accepts interrupted / reconcile / reconcileSource and stays backward compatible', () => {
+    const base = baseOutboundMsg() as Record<string, unknown>
+    assert.equal(Value.Check(OutboundMessage, base), true)
+    assert.equal(
+      Value.Check(OutboundMessage, {
+        ...base,
+        meta: { interrupted: 'service_restart', reconcile: 'turn_completed', reconcileSource: 'tape_commit' },
+      }),
+      true,
+    )
+    assert.equal(Value.Check(OutboundMessage, { ...base, meta: { reconcile: 1 } }), false)
+  })
+})
+

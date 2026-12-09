@@ -17,10 +17,55 @@
  */
 import { format } from 'node:util'
 
-const writeErr = (line: string): void => {
+const isBrokenPipeError = (err: unknown): boolean => {
+  const code = (err as NodeJS.ErrnoException | null | undefined)?.code
+  return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'EOF'
+}
+
+let _stderrBroken = false
+const _shutdownHooks: Array<() => void> = []
+let _shutdownHooksRan = false
+
+export function registerMcpStdioShutdownHook(hook: () => void): void {
+  _shutdownHooks.push(hook)
+}
+
+function runShutdownHooksOnce(): void {
+  if (_shutdownHooksRan) return
+  _shutdownHooksRan = true
+  for (const hook of _shutdownHooks) {
+    try {
+      hook()
+    } catch {
+      /* best-effort during fatal stdio exit */
+    }
+  }
+}
+
+// 必须挂载 stderr error 监听:管道断开时 process.stderr.write() 触发异步 EPIPE,
+// try/catch 接不住;不吞会升级成 uncaughtException -> writeErr -> EPIPE 循环或误触熔断。
+process.stderr.on('error', () => {
+  _stderrBroken = true
+})
+
+// stdout 断管说明父进程 JSON-RPC 读端已关闭,清理后干净退出,避免孤儿进程残留。
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (isBrokenPipeError(err)) {
+    runShutdownHooksOnce()
+    process.exit(0)
+  }
+  writeErr(`[mcp-guard] stdout error: ${format(err)}`)
+})
+
+export const writeErr = (line: string): void => {
+  if (_stderrBroken || process.stderr.destroyed || !process.stderr.writable) return
   try {
-    process.stderr.write(line.endsWith('\n') ? line : `${line}\n`)
+    const payload = line.endsWith('\n') ? line : `${line}\n`
+    process.stderr.write(payload, (err) => {
+      if (err) _stderrBroken = true
+    })
   } catch {
+    _stderrBroken = true
     /* best-effort:stderr 不可写时静默,绝不回落 stdout */
   }
 }
@@ -42,18 +87,29 @@ const UNCAUGHT_EXIT_THRESHOLD = 5
 const UNCAUGHT_WINDOW_MS = 60_000
 let _uncaughtStreak = 0
 let _lastUncaughtAt = 0
+let _handlingUncaught = false
 
 process.on('uncaughtException', (err) => {
-  const now = Date.now()
-  _uncaughtStreak = now - _lastUncaughtAt <= UNCAUGHT_WINDOW_MS ? _uncaughtStreak + 1 : 1
-  _lastUncaughtAt = now
-  writeErr(
-    `[mcp-guard] uncaughtException (kept alive, streak ${_uncaughtStreak}/${UNCAUGHT_EXIT_THRESHOLD}): ${format(err)}`,
-  )
-  if (_uncaughtStreak >= UNCAUGHT_EXIT_THRESHOLD) {
-    writeErr(
-      `[mcp-guard] ${UNCAUGHT_EXIT_THRESHOLD} consecutive uncaughtExceptions within ${UNCAUGHT_WINDOW_MS}ms — exiting 1 for supervisor restart`,
-    )
+  if (_handlingUncaught) {
+    runShutdownHooksOnce()
     process.exit(1)
+  }
+  _handlingUncaught = true
+  try {
+    const now = Date.now()
+    _uncaughtStreak = now - _lastUncaughtAt <= UNCAUGHT_WINDOW_MS ? _uncaughtStreak + 1 : 1
+    _lastUncaughtAt = now
+    writeErr(
+      `[mcp-guard] uncaughtException (kept alive, streak ${_uncaughtStreak}/${UNCAUGHT_EXIT_THRESHOLD}): ${format(err)}`,
+    )
+    if (_uncaughtStreak >= UNCAUGHT_EXIT_THRESHOLD) {
+      writeErr(
+        `[mcp-guard] ${UNCAUGHT_EXIT_THRESHOLD} consecutive uncaughtExceptions within ${UNCAUGHT_WINDOW_MS}ms — exiting 1 for supervisor restart`,
+      )
+      runShutdownHooksOnce()
+      process.exit(1)
+    }
+  } finally {
+    _handlingUncaught = false
   }
 })

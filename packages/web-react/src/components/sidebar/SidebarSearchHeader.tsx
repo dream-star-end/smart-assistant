@@ -45,7 +45,7 @@ function SidebarBrandTopRow({
   collapseLabel: string;
 }) {
   return (
-    <div className="mb-2 flex h-9 items-center justify-between pl-1.5 pr-0.5">
+    <div className="mb-2 flex h-9 items-center justify-between pl-1.5 pr-0.5 [@media(hover:none)]:min-h-11">
       <div className="flex min-w-0 items-center gap-2.5">
         <BrandMark className="size-[26px]" rounded="rounded-md" fontSize="text-section" flat />
         <span className="truncate text-title font-semibold tracking-tight text-fg">{BRAND.name}</span>
@@ -61,7 +61,7 @@ function SidebarBrandTopRow({
           aria-expanded={isSearchVisible}
           onClick={onToggleSearch}
           className={cn(
-            "oc-btn-tactile flex size-8 items-center justify-center rounded-lg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-10",
+            "oc-btn-tactile flex size-8 items-center justify-center rounded-lg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11",
             isSearchVisible ? "bg-hover/85 text-fg" : "text-muted hover:bg-hover/75 hover:text-fg",
           )}
         >

@@ -1,5 +1,6 @@
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from 'react'
-import { normalizeServiceTierForModel, type CursorContextTier, type ServiceTier } from '@openclaude/protocol/browser'
+import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
+import type { CursorContextTier } from "@openclaude/protocol/engineModels";
 import type { Session } from '../lib/types'
 import type { UseChatSocket } from './useChatSocket'
 import type { PreferenceEffort } from '../lib/modelPreferences'

@@ -1,9 +1,4 @@
-import {
-  SWARM_BOARD_TOOL_NAME,
-  isSwarmSnapshot,
-  type SwarmPhase,
-  type SwarmSnapshot,
-} from "@openclaude/protocol/browser";
+import { SWARM_BOARD_TOOL_NAME, isSwarmSnapshot, type SwarmPhase, type SwarmSnapshot } from "@openclaude/protocol/swarmTypes";
 import type { ChatMessage } from "./model";
 
 /** Extract a SwarmSnapshot from either a live WS-updated message or a persisted

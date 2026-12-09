@@ -548,11 +548,65 @@ async function checkPreDispatchAbandonZeroSettled(
   }
 }
 
+async function collectStreamSummary(stream: AsyncIterable<NormalizedInferenceEvent>): Promise<{
+  readonly receipt: TurnReceiptV5 | null
+  readonly kinds: readonly string[]
+  readonly seqsMonotonic: boolean
+}> {
+  let receipt: TurnReceiptV5 | null = null
+  const kinds: string[] = []
+  let prevSeq = 0
+  let seqsMonotonic = true
+  for await (const ev of stream) {
+    kinds.push(ev.kind)
+    if (ev.seq <= prevSeq) seqsMonotonic = false
+    prevSeq = ev.seq
+    if (ev.kind === 'billing_receipt') {
+      receipt = validateTurnReceiptV5(ev.receipt)
+    }
+  }
+  return { receipt, kinds, seqsMonotonic }
+}
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/
+
+function isBudgetStreamParityValid(params: {
+  readonly lStream: { readonly receipt: TurnReceiptV5 | null; readonly kinds: readonly string[]; readonly seqsMonotonic: boolean }
+  readonly rStream: { readonly receipt: TurnReceiptV5 | null; readonly kinds: readonly string[]; readonly seqsMonotonic: boolean }
+  readonly localInterrupts: number
+  readonly remoteInterrupts: number
+  readonly budgetParity: DualPoolReceiptParityResult | null
+}): boolean {
+  const { lStream, rStream, budgetParity } = params
+  const lRec = lStream.receipt
+  const rRec = rStream.receipt
+  if (!budgetParity?.ok || !lRec || !rRec) return false
+  if (params.localInterrupts < 1 || params.remoteInterrupts < 1) return false
+  if (!lStream.seqsMonotonic || !rStream.seqsMonotonic) return false
+  if (lStream.kinds.join(',') !== rStream.kinds.join(',')) return false
+  if (lStream.kinds[0] !== 'turn_admitted' || lStream.kinds[1] !== 'turn_dispatched') return false
+  if (
+    lStream.kinds[lStream.kinds.length - 2] !== 'billing_receipt' ||
+    lStream.kinds[lStream.kinds.length - 1] !== 'turn_terminal'
+  ) {
+    return false
+  }
+  if (!SHA256_HEX_RE.test(lRec.rawEvidenceDigest) || !SHA256_HEX_RE.test(rRec.rawEvidenceDigest)) {
+    return false
+  }
+  return (
+    lRec.status === 'interrupted' &&
+    lRec.errorCode === 'budget_exceeded' &&
+    rRec.status === 'interrupted' &&
+    rRec.errorCode === 'budget_exceeded'
+  )
+}
+
 async function checkCreditBudgetGuardParity(
   ctx: ConformanceContext,
 ): Promise<DualPoolParityCheckResult> {
   try {
-    const { router } = ctx.createRouterPair('budget_exhaust')
+    const { router, localAdapter, remoteAdapter } = ctx.createRouterPair('budget_exhaust')
     const budgetReq: DriverTurnRequest = {
       schemaVersion: 5,
       turnId: 'turn-conformance-budget-1',
@@ -567,26 +621,27 @@ async function checkCreditBudgetGuardParity(
       placementHint: { poolPreference: 'auto', placementEpoch: 1 },
     }
     const lAdm = await router.admit('local_pool', budgetReq)
-    const lRec = await collectReceiptFromStream(
+    const lStream = await collectStreamSummary(
       router.dispatch('local_pool', lAdm.admission.admissionId),
     )
     const rAdm = await router.admit('remote_pool', budgetReq)
-    const rRec = await collectReceiptFromStream(
+    const rStream = await collectStreamSummary(
       router.dispatch('remote_pool', rAdm.admission.admissionId),
     )
     const budgetParity =
-      lRec && rRec
-        ? verifyDualPoolReceiptParity(lRec, rRec, {
+      lStream.receipt && rStream.receipt
+        ? verifyDualPoolReceiptParity(lStream.receipt, rStream.receipt, {
             expectedLocalPoolKind: 'local_pool',
             expectedRemotePoolKind: 'remote_pool',
           })
         : null
-    const ok =
-      Boolean(budgetParity?.ok) &&
-      lRec?.status === 'interrupted' &&
-      lRec.errorCode === 'budget_exceeded' &&
-      rRec?.status === 'interrupted' &&
-      rRec.errorCode === 'budget_exceeded'
+    const ok = isBudgetStreamParityValid({
+      lStream,
+      rStream,
+      localInterrupts: localAdapter.interruptCount,
+      remoteInterrupts: remoteAdapter.interruptCount,
+      budgetParity,
+    })
     return {
       checkId: 'credit_budget_guard_parity',
       ok,

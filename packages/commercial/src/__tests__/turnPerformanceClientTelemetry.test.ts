@@ -14,7 +14,9 @@ import { signAccess } from "../auth/jwt.js";
 import {
   parseClientTelemetryFromUserAgent,
   recordTurnResponseMilestone,
+  sanitizeDeviceClass,
   TurnResponseMilestoneTracker,
+  type TurnMilestoneRedisClient,
 } from "../ws/turnPerformance.js";
 import {
   BRIDGE_WS_PATH,
@@ -603,5 +605,263 @@ describe("userChatBridge end-to-end WS upgrade User-Agent -> FIRST_*_FRAME telem
       await new Promise<void>((r) => containerWss.close(() => r()));
       if (gateway) await new Promise<void>((r) => gateway!.close(() => r()));
     }
+  });
+});
+
+function makeInMemoryMilestoneRedis(): {
+  redis: TurnMilestoneRedisClient;
+  kv: Map<string, { value: string; ttl: number }>;
+} {
+  const kv = new Map<string, { value: string; ttl: number }>();
+  const hashes = new Map<string, Map<string, string>>();
+  const redis: TurnMilestoneRedisClient = {
+    async get(key: string) {
+      return kv.get(key)?.value ?? null;
+    },
+    async set(key: string, value: string, _mode: "EX", ttlSeconds: number) {
+      kv.set(key, { value, ttl: ttlSeconds });
+      return "OK";
+    },
+    async hsetnx(key: string, field: string, value: string) {
+      let h = hashes.get(key);
+      if (!h) {
+        h = new Map();
+        hashes.set(key, h);
+      }
+      if (h.has(field)) return 0;
+      h.set(field, value);
+      return 1;
+    },
+    async expire(_key: string, _ttlSeconds: number) {
+      return 1;
+    },
+  };
+  return { redis, kv };
+}
+
+describe("OCV5-1154 TurnResponseMilestoneTracker Redis reconnect & clientDeviceClass", () => {
+  test("sanitizeDeviceClass enforces strict desktop | tablet | mobile allowlist", () => {
+    assert.equal(sanitizeDeviceClass("desktop"), "desktop");
+    assert.equal(sanitizeDeviceClass("tablet"), "tablet");
+    assert.equal(sanitizeDeviceClass("mobile"), "mobile");
+    assert.equal(sanitizeDeviceClass("unknown"), null);
+    assert.equal(sanitizeDeviceClass("tv"), null);
+    assert.equal(sanitizeDeviceClass(""), null);
+    assert.equal(sanitizeDeviceClass(null), null);
+    assert.equal(sanitizeDeviceClass(123), null);
+  });
+
+  test("prioritizes clientDeviceClass over UA-derived deviceClass and falls back to UA when absent/invalid", async () => {
+    const { pool, frictionInserts } = makeRecordingPool();
+    const tracker = new TurnResponseMilestoneTracker(2048, {
+      browserFamily: "safari",
+      deviceClass: "desktop", // UA fallback
+      clientDeviceClass: "tablet", // client matchMedia override
+    });
+
+    const t1 = "c".repeat(32);
+    tracker.begin({
+      traceId: t1,
+      sessionId: "sess_dc1",
+      model: "gpt-6-astra",
+      userId: 21n,
+      startedAtMs: 1_000,
+    });
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId: t1,
+        peer: { id: "sess_dc1" },
+        blocks: [{ kind: "text", text: "from tablet" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      1_200,
+    );
+
+    const t2 = "d".repeat(32);
+    tracker.begin({
+      traceId: t2,
+      sessionId: "sess_dc2",
+      model: "gpt-6-astra",
+      userId: 21n,
+      startedAtMs: 2_000,
+      clientDeviceClass: "invalid_bucket",
+    });
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId: t2,
+        peer: { id: "sess_dc2" },
+        blocks: [{ kind: "text", text: "invalid clientDeviceClass falls back" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      2_300,
+    );
+
+    const t3 = "e".repeat(32);
+    tracker.begin({
+      traceId: t3,
+      sessionId: "sess_dc3",
+      model: "gpt-6-astra",
+      userId: 21n,
+      startedAtMs: 3_000,
+      clientDeviceClass: "mobile",
+    });
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId: t3,
+        peer: { id: "sess_dc3" },
+        blocks: [{ kind: "text", text: "per-turn mobile" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      3_400,
+    );
+
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(
+      frictionInserts.map((r) => [r.code, r.deviceClass]),
+      [
+        ["FIRST_TEXT_FRAME", "tablet"],
+        ["FIRST_TEXT_FRAME", "tablet"],
+        ["FIRST_TEXT_FRAME", "mobile"],
+      ],
+    );
+  });
+
+  test("recovers turn start from Redis after WS reconnect and dedupes via HSETNX", async () => {
+    const { pool, frictionInserts } = makeRecordingPool();
+    const { redis, kv } = makeInMemoryMilestoneRedis();
+    const traceId = "f".repeat(32);
+
+    const conn1 = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "chrome", deviceClass: "desktop", clientDeviceClass: "tablet" },
+      redis,
+    );
+    conn1.begin({
+      traceId,
+      sessionId: "sess_reconnect",
+      model: "gpt-6-astra",
+      userId: 77n,
+      startedAtMs: 10_000,
+    });
+    // First connection receives thinking before WS drops.
+    conn1.observe(
+      {
+        type: "outbound.message",
+        traceId,
+        peer: { id: "sess_reconnect" },
+        blocks: [{ kind: "thinking", text: "step 1" }],
+        isFinal: false,
+      },
+      pool,
+      undefined,
+      10_250,
+    );
+
+    await waitFor(() => (kv.has(`oc:turn:milestone:${traceId}`) ? true : undefined));
+    assert.equal(kv.get(`oc:turn:milestone:${traceId}`)?.ttl, 1800);
+
+    // Reconnected WS creates a brand new tracker with empty L1 Map.
+    const conn2 = new TurnResponseMilestoneTracker(2048, undefined, redis);
+    // Replay of thinking frame must be deduped by Redis HSETNX.
+    conn2.observe(
+      {
+        type: "outbound.message",
+        traceId,
+        peer: { id: "sess_reconnect" },
+        blocks: [{ kind: "thinking", text: "step 1 replay" }],
+        isFinal: false,
+      },
+      pool,
+      undefined,
+      10_500,
+    );
+    // Text frame arrives on new connection and must be recorded with original startedAtMs.
+    conn2.observe(
+      {
+        type: "outbound.message",
+        traceId,
+        peer: { id: "sess_reconnect" },
+        blocks: [{ kind: "text", text: "final answer" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      11_200,
+    );
+
+    await waitFor(() => (frictionInserts.length === 2 ? true : undefined));
+    assert.deepEqual(
+      frictionInserts.map((r) => [r.code, r.browserFamily, r.deviceClass, r.params[7]]),
+      [
+        ["FIRST_THINKING_FRAME", "chrome", "tablet", 250],
+        ["FIRST_TEXT_FRAME", "chrome", "tablet", 1200],
+      ],
+    );
+  });
+
+  test("degrades silently without blocking when Redis times out or throws", async () => {
+    const { pool, frictionInserts } = makeRecordingPool();
+    const slowOrFailingRedis: TurnMilestoneRedisClient = {
+      async get() {
+        return new Promise<string | null>(() => {}); // never resolves -> 50ms timeout
+      },
+      async set() {
+        throw new Error("redis down");
+      },
+      async hsetnx() {
+        throw new Error("redis down");
+      },
+    };
+    const tracker = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "firefox", deviceClass: "desktop" },
+      slowOrFailingRedis,
+    );
+    const traceId = "1".repeat(32);
+    tracker.begin({
+      traceId,
+      sessionId: "sess_degrade",
+      model: "gpt-6-astra",
+      userId: 88n,
+      startedAtMs: 5_000,
+    });
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId,
+        peer: { id: "sess_degrade" },
+        blocks: [{ kind: "text", text: "still works" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      5_150,
+    );
+    // L1 miss with hanging Redis must also not throw.
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId: "2".repeat(32),
+        peer: { id: "sess_missing" },
+        blocks: [{ kind: "text", text: "orphan" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      5_200,
+    );
+
+    await waitFor(() => (frictionInserts.length === 1 ? true : undefined));
+    assert.equal(frictionInserts[0]?.code, "FIRST_TEXT_FRAME");
+    assert.equal(frictionInserts[0]?.deviceClass, "desktop");
   });
 });

@@ -245,4 +245,25 @@ describe("assert-flavor.sh matches TS fixtures", () => {
     assert.match(`${got.stderr}${got.stdout}`, /probe failed/);
     assert.doesNotMatch(`${got.stderr}${got.stdout}`, /commercial cutover ok/);
   });
+
+  test("OCV5-1163: sourced-shell wrong root with valid host fails closed and does not export FLAVOR_RESOLVED", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "flavor-wrong-root-"));
+    const manifestPath = path.join(dir, "flavor.manifest.json");
+    writeFileSync(manifestPath, readFileSync(path.join(fixtures, "valid-selfhost.json")));
+    const script = `
+      set -euo pipefail
+      source ${JSON.stringify(shLib)}
+      rc=0
+      assert_flavor_identity --manifest ${JSON.stringify(manifestPath)} --hostname v3-dev-sg --root /tmp/untrusted-root --dockerenv 0 || rc=$?
+      echo "IDENT_RC=$rc FLAVOR_RESOLVED=\${FLAVOR_RESOLVED:-} DEPLOY_ENV_RESOLVED=\${DEPLOY_ENV_RESOLVED:-}"
+      rc2=0
+      assert_allows dogfood-host-channel --manifest ${JSON.stringify(manifestPath)} --hostname v3-dev-sg --root /tmp/untrusted-root --dockerenv 0 || rc2=$?
+      echo "ALLOWS_RC=$rc2 FLAVOR_RESOLVED=\${FLAVOR_RESOLVED:-}"
+    `;
+    const res = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    assert.equal(res.status, 0, `${res.stderr}${res.stdout}`);
+    assert.match(res.stdout, /IDENT_RC=1 FLAVOR_RESOLVED= DEPLOY_ENV_RESOLVED=/);
+    assert.match(res.stdout, /ALLOWS_RC=1 FLAVOR_RESOLVED=/);
+    assert.doesNotMatch(`${res.stderr}${res.stdout}`, /ok flavor=/);
+  });
 });

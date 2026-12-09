@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { Badge, Button, EmptyState, Input, Spinner, useToast } from "../../../components/ui";
 import { type Column, DataTable, FilterBar, PageHeader } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 type PricingRow = {
   model_id: string;

@@ -66,7 +66,7 @@ from core.contract import (  # noqa: E402
 # Unified TS/Python single-source contract revision pinned into controller bundle SHA256.
 _CONTRACT_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 # Bump when core/* sibling modules change so nodes install a side-by-side controller bundle dir.
-_CORE_BUNDLE_REV = 3
+_CORE_BUNDLE_REV = 4
 
 
 def sha(data: bytes) -> str:
@@ -228,6 +228,11 @@ def read_manifest(root: Path) -> Dict[str, Any]:
     if m.get("stickyHomeKey") is not None:
         need(
             isinstance(m["stickyHomeKey"], str) and bool(re.fullmatch(r"s-[a-f0-9]{16}", m["stickyHomeKey"])),
+            "REMOTE_MANIFEST_INVALID",
+        )
+    if m.get("slotGroupId") is not None:
+        need(
+            isinstance(m["slotGroupId"], str) and bool(PROFILE_ID_RE.fullmatch(m["slotGroupId"])),
             "REMOTE_MANIFEST_INVALID",
         )
     return m
@@ -436,8 +441,8 @@ def lane_admission(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
         bypass_admit = isinstance(fcfg, dict) and fcfg.get("testFaultBypassAdmit") is True
     c = resources.config(m["engineId"], registry_path=m.get("registryPath"), allow_sandbox_override=sandbox)
     scopes = {
-        scope_name(root, m, "app"): c["app"],
-        scope_name(root, m, "socket"): c["socket"],
+        scope_name(root, m, "app"): c["appReserve"],
+        scope_name(root, m, "socket"): c["socketReserve"],
     }
     return resources.admit(
         str(root),
@@ -445,6 +450,7 @@ def lane_admission(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
         m["profileId"],
         scopes,
         kind="lane",
+        slot_group_id=m.get("slotGroupId"),
         master_max_lanes=m.get("maxConcurrentLanes"),
         master_max_memory_bytes=m.get("maxSliceMemoryBytes"),
         registry_path=m.get("registryPath"),
@@ -1120,9 +1126,11 @@ def launch_role(root: Path, m: Dict[str, Any]) -> None:
             sel.close()
     except resources.MemoryExhausted as exc:
         emit("error", code=str(exc), activeSessions=exc.status["activeSessions"], admission=exc.status)
+        setattr(exc, "_oc_error_frame_emitted", True)
         raise
     except resources.ProfileCapacityExhausted as exc:
         emit("error", code=str(exc), cap=exc.cap, capDrift=exc.cap_drift)
+        setattr(exc, "_oc_error_frame_emitted", True)
         raise
     except Exception as exc:  # noqa: BLE001
         code = str(exc).split(":", 1)[0]
@@ -1714,6 +1722,38 @@ def main() -> int:
             rc = p.wait()
             need(rc == 0, "REMOTE_SOCKET_EXIT_UNKNOWN")
             return 0
+        except resources.MemoryExhausted as exc:
+            print(
+                json.dumps(
+                    {
+                        "version": PROTOCOL_VERSION,
+                        "kind": "error",
+                        "code": str(exc),
+                        "activeSessions": exc.status["activeSessions"],
+                        "admission": exc.status,
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
+            setattr(exc, "_oc_error_frame_emitted", True)
+            raise
+        except resources.ProfileCapacityExhausted as exc:
+            print(
+                json.dumps(
+                    {
+                        "version": PROTOCOL_VERSION,
+                        "kind": "error",
+                        "code": str(exc),
+                        "cap": exc.cap,
+                        "capDrift": exc.cap_drift,
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
+            setattr(exc, "_oc_error_frame_emitted", True)
+            raise
         finally:
             os.close(wfd)
 
@@ -1741,19 +1781,37 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except resources.MemoryExhausted as exc:
-        print(
-            json.dumps(
-                {
-                    "version": PROTOCOL_VERSION,
-                    "kind": "error",
-                    "code": str(exc),
-                    "activeSessions": exc.status["activeSessions"],
-                    "admission": exc.status,
-                },
-                separators=(",", ":"),
-            ),
-            flush=True,
-        )
+        if not getattr(exc, "_oc_error_frame_emitted", False):
+            print(
+                json.dumps(
+                    {
+                        "version": PROTOCOL_VERSION,
+                        "kind": "error",
+                        "code": str(exc),
+                        "activeSessions": exc.status["activeSessions"],
+                        "admission": exc.status,
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
+        sys.stderr.write("REMOTE_NODE_REJECTED_OR_STOP_UNKNOWN\n")
+        sys.exit(126)
+    except resources.ProfileCapacityExhausted as exc:
+        if not getattr(exc, "_oc_error_frame_emitted", False):
+            print(
+                json.dumps(
+                    {
+                        "version": PROTOCOL_VERSION,
+                        "kind": "error",
+                        "code": str(exc),
+                        "cap": exc.cap,
+                        "capDrift": exc.cap_drift,
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
         sys.stderr.write("REMOTE_NODE_REJECTED_OR_STOP_UNKNOWN\n")
         sys.exit(126)
     except Exception:  # noqa: BLE001

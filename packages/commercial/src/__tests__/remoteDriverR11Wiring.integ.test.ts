@@ -22,7 +22,8 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { loadBoxBridgeMod } from '@openclaude/gateway'
+import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from '@openclaude/gateway'
+import { defaultRemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import {
   CC5_TEST_UID_ENV,
   REMOTE_DRIVER_PROTOCOL_VERSION,
@@ -32,9 +33,16 @@ import {
 import { Pool } from 'pg'
 import {
   applyRemoteNodeProbeResult,
+  configureRemoteCcGatewayPort,
   countEligibleEnabledRemoteOffers,
   remoteNodeExecKeyDir,
 } from '../account-pool/remoteBrainPool.js'
+
+configureRemoteCcGatewayPort({
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
+  defaultRemoteCcTarget,
+})
 import {
   REMOTE_DRIVER_VERIFICATION_CASE_LANES,
   REMOTE_DRIVER_VERIFICATION_SESSION_PREFIX,

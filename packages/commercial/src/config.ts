@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { configRegistry } from "./configRegistry/index.js";
 
 /**
  * 商业化模块的环境变量 schema。
@@ -1110,15 +1111,22 @@ function assertNoProductionDangerSwitches(env: Record<string, string | undefined
  * harnesses flip them at runtime. llm-proxy reads them here, through the env authority
  * (P3 pilot S1b), instead of from process.env.
  */
-export function proxyRuntimeFlags(env: Record<string, string | undefined> = process.env): {
+export function proxyRuntimeFlags(env?: Record<string, string | undefined>): {
   providerHealthEnforce: boolean;
   boxModelApi: boolean;
   boxToolBridge: boolean;
 } {
+  if (env !== undefined && env !== process.env) {
+    return {
+      providerHealthEnforce: env.OC_PROVIDER_HEALTH_ENFORCE === "1",
+      boxModelApi: env.OC_BOX_MODEL_API === "1",
+      boxToolBridge: env.OC_BOX_TOOL_BRIDGE === "1",
+    };
+  }
   return {
-    providerHealthEnforce: env.OC_PROVIDER_HEALTH_ENFORCE === "1",
-    boxModelApi: env.OC_BOX_MODEL_API === "1",
-    boxToolBridge: env.OC_BOX_TOOL_BRIDGE === "1",
+    providerHealthEnforce: configRegistry.get<boolean>("provider_health_enforce"),
+    boxModelApi: configRegistry.get<boolean>("box_model_api"),
+    boxToolBridge: configRegistry.get<boolean>("box_tool_bridge"),
   };
 }
 

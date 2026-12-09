@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { reconcileStaleZcodeAudits } from "../../billing/zcodeExternalAudit.js";
+import { registerDispatchPersistBacklogProbe } from "../../dispatch/persistBacklogProbe.js";
 import { DISPATCH_LEASE_HEARTBEAT_MS } from "../../dispatch/turnDispatchStore.js";
 import { OutboundBrowserHandoffFrameObserver } from "../../pendingDecisions/pgBrowserHandoffStore.js";
 import { resolveBridgeMaxFrameBytes } from "../bridgeFrameBudget.js";
@@ -273,6 +274,8 @@ function buildSharedStateMethods(
   };
 }
 
+const probeUnregisterByCoordinator = new WeakMap<_OutboundPersistQueueCoordinator, () => void>();
+
 export function createBridgeSharedState(
   deps: UserChatBridgeDeps,
   adapters: BridgePlatformAdapters,
@@ -281,6 +284,12 @@ export function createBridgeSharedState(
 ): BridgeSharedState {
   const outboundPersistQueues = new _OutboundPersistQueueCoordinator(
     adapters.isPermanentLiveFrameConflict,
+  );
+  probeUnregisterByCoordinator.set(
+    outboundPersistQueues,
+    registerDispatchPersistBacklogProbe((dispatchId) =>
+      outboundPersistQueues.hasPendingOrBlockedForDispatch(dispatchId),
+    ),
   );
   const uidToContainerWs = new Map<string, Set<WebSocket>>();
   const sharedRef: { current: BridgeSharedState | null } = { current: null };
@@ -346,6 +355,11 @@ export async function shutdownBridge(
   await shared.recovery?.drain();
   await controlsStopped;
   await shared.outboundPersistQueues.drain();
+  const unregisterProbe = probeUnregisterByCoordinator.get(shared.outboundPersistQueues);
+  if (unregisterProbe) {
+    unregisterProbe();
+    probeUnregisterByCoordinator.delete(shared.outboundPersistQueues);
+  }
   await new Promise<void>((resolve) => {
     try {
       shared.wss.close(() => resolve());

@@ -196,41 +196,55 @@ export function extractImageEditJobId(frame: OutboundMessageWire): string | unde
 }
 
 export function resolveGenPlaceholders(sess: ChatSession, jobId?: string): void {
-  for (let i = sess.messages.length - 1; i >= 0; i--) {
-    const gp = sess.messages[i]._genPlaceholder;
-    if (!gp) continue;
-    if (jobId) {
-      if (gp.jobId === jobId) sess.messages.splice(i, 1);
-    } else if (gp.status === "running") {
-      sess.messages.splice(i, 1);
-    }
-  }
+  const hasMatch = sess.messages.some((m) => {
+    const gp = m._genPlaceholder;
+    if (!gp) return false;
+    return jobId ? gp.jobId === jobId : gp.status === "running";
+  });
+  if (!hasMatch) return;
+  sess.messages = sess.messages.filter((m) => {
+    const gp = m._genPlaceholder;
+    if (!gp) return true;
+    return jobId ? gp.jobId !== jobId : gp.status !== "running";
+  });
 }
 
 export function failGenPlaceholders(sess: ChatSession, reason?: string): void {
-  for (const m of sess.messages) {
+  let changed = false;
+  const next = sess.messages.map((m) => {
     const gp = m._genPlaceholder;
-    if (gp && gp.status === "running") {
-      gp.status = "failed";
-      if (reason && !gp.reason) gp.reason = reason;
-    }
-  }
+    if (!gp || gp.status !== "running") return m;
+    changed = true;
+    return {
+      ...m,
+      _genPlaceholder: {
+        ...gp,
+        status: "failed" as const,
+        ...(reason && !gp.reason ? { reason } : {}),
+      },
+    };
+  });
+  if (changed) sess.messages = next;
 }
 
 export function expireGenPlaceholdersAgainstServerRows(sess: ChatSession): void {
-  for (let i = sess.messages.length - 1; i >= 0; i--) {
-    const gp = sess.messages[i]._genPlaceholder;
+  const drop = new Set<ChatMessage>();
+  for (const m of sess.messages) {
+    const gp = m._genPlaceholder;
     if (!gp || gp.status !== "running" || !gp.afterUserMsgId) continue;
-    const anchor = sess.messages.find((m) => m.id === gp.afterUserMsgId);
+    const anchor = sess.messages.find((row) => row.id === gp.afterUserMsgId);
     if (!anchor || typeof anchor._seq !== "number") continue;
     const anchorSeq = anchor._seq;
     const answered = sess.messages.some(
-      (m) =>
-        m.role === "assistant" &&
-        isServerAuthoredRow(m) &&
-        typeof m._seq === "number" &&
-        m._seq > anchorSeq,
+      (row) =>
+        row.role === "assistant" &&
+        isServerAuthoredRow(row) &&
+        typeof row._seq === "number" &&
+        row._seq > anchorSeq,
     );
-    if (answered) sess.messages.splice(i, 1);
+    if (answered) drop.add(m);
+  }
+  if (drop.size > 0) {
+    sess.messages = sess.messages.filter((m) => !drop.has(m));
   }
 }

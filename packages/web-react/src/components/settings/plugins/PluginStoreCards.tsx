@@ -1,4 +1,6 @@
+import "../../../styles/plugin-store.css";
 import { ChevronRight, Loader2, MoreHorizontal, Plus } from "lucide-react";
+import type { ReactNode } from "react";
 import type { PluginStoreMeta } from "../../../lib/pluginStoreCatalog";
 import { cn } from "../../../lib/utils";
 import {
@@ -39,6 +41,8 @@ export interface StoreHomeItem {
   canToggle?: boolean;
   /** True for community marketplace connectors not yet installed locally. */
   isCommunity?: boolean;
+  /** 对应的社区发布 slug（自定义 MCP 使用 server.slug，其余缺省取 key）。 */
+  publishSlug?: string;
   /** True while silent install / instant preset enable is in flight for this item. */
   installing?: boolean;
 }
@@ -51,10 +55,12 @@ const SOURCE_KIND_LABEL: Record<PluginSourceKind, string> = {
 
 export function MyPluginCard({
   item,
+  publishBadge,
   onOpenDetail,
   onToggleEnabled,
 }: {
   item: StoreHomeItem;
+  publishBadge?: ReactNode;
   onOpenDetail: (key: string) => void;
   onToggleEnabled?: (item: StoreHomeItem, enabled: boolean) => void;
 }) {
@@ -93,6 +99,7 @@ export function MyPluginCard({
             >
               {sourceLabel}
             </span>
+            {publishBadge}
             {item.broken && (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
                 <StatusDot tone="warning" />

@@ -2,13 +2,23 @@
  * Bootstrap Module 1: V5 startup guards, PG migrations, PG sessions authority,
  * dual-master leadership, Redis/JWT/Pricing/Hupijiao/PreCheck wiring.
  */
-import { setClientSessionsBackend } from "@openclaude/storage";
+import { setClawhubRegistryResolver, setClientSessionsBackend } from "@openclaude/storage";
+import { RUNTIME_CONFIG_INVALIDATE_PATH } from "@openclaude/protocol";
+import { randomBytes } from "node:crypto";
 import IORedis from "ioredis";
+import {
+  ConfigSyncBus,
+  setConfigSyncBus,
+} from "../../admin/configSyncBus.js";
+import { computeInboundNonce } from "../../bridgeSecret.js";
+import { configRegistry } from "../../configRegistry/index.js";
+import { makeNodeHttpContainerTransport } from "../../wechat/nodeHttpContainerTransport.js";
 import {
   ocGatewayIpForChannel,
   ocInternalProxyPortForChannel,
 } from "../../agent-sandbox/v3supervisor.js";
 import { warmupLoginDummyHash } from "../../auth/login.js";
+import { installOrgLedgerPort } from "../../billing/orgLedger.js";
 import { releasePreCheck, wrapIoredisForPreCheck } from "../../billing/preCheck.js";
 import { createModelHintProvider, PricingCache } from "../../billing/pricing.js";
 import { configureZcodeRelayKv, createIoredisZcodeRelayKv } from "../../billing/zcodeRouteContext.js";
@@ -28,6 +38,7 @@ import {
 } from "../../payment/hupijiao/client.js";
 import { createDualMasterLeadership } from "../leaderBundleBootstrap.js";
 import type { CommercialBootstrapModule } from "../moduleRegistry.js";
+import { installPgSessionsRuntimeDeps } from "../pgSessionsRuntimeDeps.js";
 import {
   recordRecoveryJobTerminalFriction,
   resolveConfirmedContainerRebuildAutoResumeEnabled,
@@ -99,6 +110,8 @@ export function createStorageAndBillingModule(): CommercialBootstrapModule<Comme
     name: "storageAndBilling",
     async register(ctx) {
       const { cfg, env, runtimeChannel, flavorIdentity, trackScheduler } = ctx;
+      installOrgLedgerPort();
+      installPgSessionsRuntimeDeps();
 
       if (runtimeChannel === "v5") {
         const decision = await resolveSessionsStoreAuthority({ pool: getPool() });
@@ -212,6 +225,91 @@ export function createStorageAndBillingModule(): CommercialBootstrapModule<Comme
       }
       ctx.pricing = pricing;
 
+      // OCV5-1155 Wave 2/3: Unified L1/L2 ConfigSyncBus (epoch + PG LISTEN/NOTIFY).
+      setClawhubRegistryResolver(() => configRegistry.get<string>("clawhub_registry"));
+      const configSyncBus = new ConfigSyncBus({
+        target: configRegistry,
+        pool: getPool(),
+        connectionString: cfg.DATABASE_URL,
+        validateRow: (key, value) => {
+          const spec = configRegistry.getSpecBySettingKey(key);
+          if (!spec) return true;
+          return spec.schema.safeParse(value).success;
+        },
+        onError: (err, context) => {
+          rootLogger.warn("config_sync_bus_error", {
+            subsys: "configSyncBus",
+            context,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        },
+        onWarn: (message, details) => {
+          rootLogger.warn(message, { subsys: "configSyncBus", ...details });
+        },
+      });
+      setConfigSyncBus(configSyncBus);
+      ctx.configSyncBus = configSyncBus;
+      try {
+        await configSyncBus.start();
+      } catch (err) {
+        rootLogger.warn("config_sync_bus_start_failed", {
+          subsys: "configSyncBus",
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      // Wave 3 optional acceleration: best-effort fire-and-forget invalidation push to online
+      // local containers whenever an L2 key changes (15s polling remains authoritative fallback).
+      const invalidateTransport = makeNodeHttpContainerTransport();
+      ctx.configSyncEpochUnsub = configSyncBus.onEpochAdvanced(async (ev) => {
+        const l2ChangedKeys = ev.changedKeys.filter(
+          (k) => configRegistry.getSpecBySettingKey(k)?.tier === "L2",
+        );
+        if (l2ChangedKeys.length === 0) return;
+        const bridgeSecret = ctx.mailerBridgeAuthority?.bridgeSecret;
+        if (!bridgeSecret) return;
+        try {
+          const rows = (
+            await getPool().query<{ id: string; bound_ip: string; port: number }>(
+              `SELECT ac.id::text AS id, host(ac.bound_ip) AS bound_ip, ac.port
+                 FROM agent_containers ac
+                 LEFT JOIN compute_hosts ch ON ch.id = ac.host_uuid
+                WHERE ac.state = 'active'
+                  AND ac.runtime_channel = $1
+                  AND ac.runtime_kind = 'docker'
+                  AND ac.bound_ip IS NOT NULL
+                  AND ac.port IS NOT NULL
+                  AND (ch.name IS NULL OR ch.name = 'self')
+                LIMIT 256`,
+              [runtimeChannel],
+            )
+          ).rows;
+          if (rows.length === 0) return;
+          const bodyJson = JSON.stringify({
+            epoch: ev.epoch.toString(),
+            changed_keys: l2ChangedKeys,
+          });
+          await Promise.allSettled(
+            rows.map((row) =>
+              invalidateTransport.post(
+                { host: row.bound_ip, port: Number(row.port) },
+                RUNTIME_CONFIG_INVALIDATE_PATH,
+                {
+                  "content-type": "application/json",
+                  "x-openclaude-container-id": row.id,
+                  "x-openclaude-inbound-nonce": computeInboundNonce(bridgeSecret, row.id),
+                  "x-request-id": `cfg-inv-${randomBytes(6).toString("hex")}`,
+                },
+                bodyJson,
+                1_500,
+              ),
+            ),
+          );
+        } catch {
+          // Best-effort acceleration only; containers converge via 15s polling fallback.
+        }
+      });
+
       ctx.gatewayHooks.setModelHintProvider(createModelHintProvider(pricing));
       ctx.gatewayHooks.setHostStaticProviderKeys(staticProviderKeysFromConfig(cfg));
       setPlatformFlashFallbackKey(cfg.DEEPSEEK_API_KEY);
@@ -244,6 +342,16 @@ export function createStorageAndBillingModule(): CommercialBootstrapModule<Comme
         ctx.gatewayHooks.setHostStaticProviderKeys(null);
       } catch {
         /* ignore: best-effort gateway provider cleanup */
+      }
+      try {
+        setClawhubRegistryResolver(null);
+      } catch {
+        /* ignore */
+      }
+      try {
+        ctx.configSyncEpochUnsub?.();
+      } catch {
+        /* ignore */
       }
       try {
         ctx.gatewayHooks.setLiteratureSkillProvider(null);

@@ -6,7 +6,8 @@
  * 冻结的旧快照正文)由调用方作为 fixedBody 传入。动作按目录建议,执行入口由调用方给。
  */
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { parseAttachmentTotalExceeded, parseIdleRecoveryPending } from "@openclaude/protocol/browser";
+import { parseAttachmentTotalExceeded } from "@openclaude/protocol/uploadLimits";
+import { parseIdleRecoveryPending } from "@openclaude/protocol/idleRecoveryError";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
   isModelSwitchConfirmationNotice,
@@ -36,6 +37,8 @@ const RATE_LIMIT_OR_MODEL_UNAVAILABLE_CODES = new Set([
   "rate_limited",
   "rate_limit",
   "model_capacity",
+  "remote_node_profile_capacity_exhausted",
+  "remote_lane_capacity_exhausted",
   "model_not_available",
   "model_unavailable",
   "unresolved_agent_model",

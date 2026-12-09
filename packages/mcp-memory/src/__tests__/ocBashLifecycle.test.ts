@@ -290,7 +290,7 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       registryDir: regDir,
       sessionKey: 'agent:main:webchat:dm:sess_w03',
       idleJobTtlMs: 120,
-      maxJobLifetimeMs: 1500,
+      maxJobLifetimeMs: 2500,
       killGraceMs: 50,
     })
     const pidsToClean: number[] = []
@@ -325,8 +325,15 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       ) as OcBashJobSnapshot
       pidsToClean.push(longSnap.pid, daemonSnap.pid)
 
-      // At +750ms: shortManaged exited & its unread buffer was promoted to tombstone; longManaged & daemon STILL alive!
-      await new Promise((r) => setTimeout(r, 750))
+      // Wait deterministically for shortManaged to exit (snapshot removed on close), then wait
+      // past idleJobTtlMs (120ms) for tombstone promotion (immune to loaded CI runner fork latency)
+      // while longManaged & daemon remain alive.
+      const shortSnapPath = join(regDir, `${process.pid}-${shortManaged.jobId}.json`)
+      const exitDeadline = Date.now() + 2_000
+      while (existsSync(shortSnapPath) && Date.now() < exitDeadline) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      await new Promise((r) => setTimeout(r, 350))
       const afterShort = await mgr.continueJob({
         jobId: shortManaged.jobId,
         action: 'status',
@@ -336,8 +343,8 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       assert.equal(isPidAlive(longSnap.pid), true, 'running managed_job must ignore idleJobTtlMs')
       assert.equal(isPidAlive(daemonSnap.pid), true, 'running daemon_service must ignore idleJobTtlMs')
 
-      // Past maxJobLifetimeMs (650ms): longManaged terminated, daemon STILL alive
-      const deadline = Date.now() + 1_500
+      // Past maxJobLifetimeMs (2500ms): longManaged terminated, daemon STILL alive
+      const deadline = Date.now() + 3_500
       while (isPidAlive(longSnap.pid) && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 30))
       }

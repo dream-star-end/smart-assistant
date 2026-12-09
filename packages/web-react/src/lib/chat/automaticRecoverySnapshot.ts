@@ -1,5 +1,4 @@
-import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode, supportsAutomaticTurnRecovery,
-  type AutomaticTurnRecoverySnapshot } from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode, supportsAutomaticTurnRecovery, type AutomaticTurnRecoverySnapshot } from "@openclaude/protocol/turnErrorTaxonomy";
 import { detectServerTerminalTurns } from "../persist";
 import { isServerAuthoredRow, type ChatMessage, type ChatSession } from "./model";
 import { enterDeferredRecoverySoftState, type DeferredTerminalErrorPaint } from "./reducer";

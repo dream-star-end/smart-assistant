@@ -2,7 +2,12 @@ import { AlertTriangle, ArrowUpCircle, SearchX, Sparkles, Trash2 } from "lucide-
 import { useMemo } from "react";
 import type { MarketplaceMyPublish } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { MyPublishesSection, type ScopedPublishesState } from "../publish";
+import {
+  MyPublishesSection,
+  PublishStatusBadge,
+  buildPublishGroupMap,
+  type ScopedPublishesState,
+} from "../publish";
 import { Button, Spinner, Switch, Tooltip } from "../ui";
 import { WorkspaceCatalogGrid } from "../ui/WorkspaceCatalogGrid";
 import { WorkspaceCategoryPills, type WorkspaceFilterPill } from "../ui/WorkspaceFilterBar";
@@ -53,6 +58,10 @@ export function MySkillsView({
   onEditAndResubmit,
 }: MySkillsViewProps) {
   const needle = searchQuery.trim();
+  const publishBySlug = useMemo(
+    () => buildPublishGroupMap(publishes.items),
+    [publishes.items],
+  );
 
   const filterPills = useMemo<WorkspaceFilterPill<MineSkillFilter>[]>(
     () =>
@@ -60,10 +69,11 @@ export function MySkillsView({
         id: pill.id,
         label: pill.label,
         count: pill.id === "published" ? publishes.publishedCount : undefined,
+        countHighlight: pill.id === "published" && publishes.pendingCount > 0,
         countTestId: pill.id === "published" ? "my-skills-published-count" : undefined,
         testId: pill.id === "published" ? "my-skills-published-filter-pill" : undefined,
       })),
-    [publishes.publishedCount],
+    [publishes.publishedCount, publishes.pendingCount],
   );
 
   return (
@@ -92,29 +102,11 @@ export function MySkillsView({
           onUnlist={(row) => void publishes.unlist(row)}
         />
       ) : (
-        <>
-          {mineFilter === "all" && publishes.items.length > 0 && !needle && (
-            <MyPublishesSection
-              kind="skill"
-              variant="compact"
-              items={publishes.items}
-              loading={publishes.loading}
-              error={publishes.error}
-              busyVersionId={publishes.busyVersionId}
-              busySlug={publishes.busySlug}
-              onRefresh={() => void publishes.refresh()}
-              onPublishNew={onPublishNew}
-              onEditAndResubmit={onEditAndResubmit}
-              onWithdraw={(row) => void publishes.withdraw(row)}
-              onUnlist={(row) => void publishes.unlist(row)}
-            />
-          )}
-
-          <WorkspaceCatalogGrid
-            items={items}
-            getKey={(item) => item.id}
-            gridTestId="my-skills-list"
-            columns="two"
+        <WorkspaceCatalogGrid
+          items={items}
+          getKey={(item) => item.id}
+          gridTestId="my-skills-list"
+          columns="two"
             empty={{
               icon: needle || mineFilter !== "all" ? SearchX : Sparkles,
               wrapperClassName: "oc-skill-store-card py-8",
@@ -155,6 +147,7 @@ export function MySkillsView({
               const busy = busySlugs.has(item.id);
               const isWritableLocal = item.writable && !item.isHub;
               const sourceLabel = item.isHub ? "社区" : item.writable ? "自建" : "内置";
+              const publishGroup = isWritableLocal ? publishBySlug.get(item.slug) : undefined;
               return (
                 <li
                   data-my-skill-card={item.slug}
@@ -185,6 +178,9 @@ export function MySkillsView({
                           >
                             {sourceLabel}
                           </span>
+                          {publishGroup && (
+                            <PublishStatusBadge group={publishGroup} slug={item.slug} />
+                          )}
                           {item.hasUpdate && (
                             <span
                               data-testid={`skill-update-badge-${item.slug}`}
@@ -308,7 +304,6 @@ export function MySkillsView({
               );
             }}
           />
-        </>
       )}
     </>
   );

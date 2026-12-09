@@ -17,8 +17,11 @@ const emptyUsage = (alias: string) => `${alias}.usage='{}'::jsonb`
 const sameModelPair = (a: string, b: string) =>
   `(${a}=${b} OR ${a}=(${b}) || '-remote' OR ${b}=(${a}) || '-remote')`
 
+const sameDispatchRoute = (alias: string) =>
+  `((${alias}.model=f.model AND ${alias}.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND ${alias}.model IN (f.model,$6::text,$7::text) AND ${alias}.agent_id=f.agent_id))`
+
 const verifiedEmptyUsageTape = (tapeAlias: string, dispatchAlias: string) =>
-  `${emptyUsage(tapeAlias)} AND ${tapeAlias}.dispatch_id IS NOT NULL AND ${tapeAlias}.attempt_no IS NOT NULL AND ${tapeAlias}.client_message_id IS NOT NULL AND ${tapeAlias}.agent_id=f.agent_id AND EXISTS (SELECT 1 FROM turn_dispatches ${dispatchAlias} WHERE ${dispatchAlias}.dispatch_id=${tapeAlias}.dispatch_id AND ${dispatchAlias}.attempt_no=${tapeAlias}.attempt_no AND ${dispatchAlias}.client_message_id=${tapeAlias}.client_message_id AND ${dispatchAlias}.user_id=$4::bigint AND ${dispatchAlias}.session_id=$1 AND ${dispatchAlias}.status='terminal' AND ${dispatchAlias}.outcome IN ('crashed','interrupted') AND ${dispatchAlias}.accepted_at IS NOT NULL AND ${dispatchAlias}.model=f.model AND ${dispatchAlias}.agent_id=f.agent_id)`
+  `${emptyUsage(tapeAlias)} AND ${tapeAlias}.dispatch_id IS NOT NULL AND ${tapeAlias}.attempt_no IS NOT NULL AND ${tapeAlias}.client_message_id IS NOT NULL AND ${tapeAlias}.agent_id=f.agent_id AND EXISTS (SELECT 1 FROM turn_dispatches ${dispatchAlias} WHERE ${dispatchAlias}.dispatch_id=${tapeAlias}.dispatch_id AND ${dispatchAlias}.attempt_no=${tapeAlias}.attempt_no AND ${dispatchAlias}.client_message_id=${tapeAlias}.client_message_id AND ${dispatchAlias}.user_id=$4::bigint AND ${dispatchAlias}.session_id=$1 AND ${dispatchAlias}.status='terminal' AND ${dispatchAlias}.outcome IN ('crashed','interrupted') AND ${dispatchAlias}.accepted_at IS NOT NULL AND ${sameDispatchRoute(dispatchAlias)})`
 
 const eligiblePriorUnfinishedTape = (tapeAlias: string, dispatchAlias: string) =>
   `${tapeAlias}.status IN ('crashed','interrupted') AND ${tapeAlias}.finalized_at IS NOT NULL AND (((${zeroUsage(tapeAlias)}) AND ${sameModelPair('f.model', `${tapeAlias}.usage->>'model'`)}) OR (${verifiedEmptyUsageTape(tapeAlias, dispatchAlias)}))`
@@ -48,7 +51,11 @@ export async function readFailedStartSource(
   uid: string,
   sessionId: string,
   requestId: string,
-  tape: { tapeId: string; clientMessageId: string | null },
+  tape: {
+    tapeId: string
+    clientMessageId: string | null
+    equivalentModels?: readonly [string, string] | null
+  },
 ): Promise<FailedStartSource | null> {
   if (!tape.clientMessageId) return null
   const row = (
@@ -94,7 +101,7 @@ export async function readFailedStartSource(
                    AND d3.dispatch_id<>f.dispatch_id
                    AND d3.status='terminal'
                    AND d3.outcome IN ('crashed','interrupted','executed_error','not_accepted')
-                   AND d3.model=f.model AND d3.agent_id=f.agent_id
+                   AND ${sameDispatchRoute('d3')}
               ), ARRAY[]::text[]) AS prior_failed_client_message_ids,
               COALESCE((
                 SELECT jsonb_agg(jsonb_build_object('tapeId', t5.tape_id, 'tapeSha256', t5.tape_sha256))
@@ -140,7 +147,7 @@ export async function readFailedStartSource(
                         AND d_u.status='terminal'
                         AND d_u.outcome IN ('crashed','interrupted','executed_error')
                         AND d_u.accepted_at IS NOT NULL
-                        AND d_u.model=f.model AND d_u.agent_id=f.agent_id
+                        AND ${sameDispatchRoute('d_u')}
                    )
                  )
                ) IS NOT TRUE)
@@ -153,8 +160,16 @@ export async function readFailedStartSource(
                  OR (d2.client_message_id=$5 AND d2.status='admitted' AND d2.accepted_at IS NULL)
                  OR (d2.status='terminal'
                      AND d2.outcome IN ('crashed','interrupted','executed_error','not_accepted')
-                     AND d2.model=f.model AND d2.agent_id=f.agent_id)) IS NOT TRUE)`,
-      [sessionId, `c:${uid}`, tape.tapeId, uid, requestId],
+                     AND ${sameDispatchRoute('d2')})) IS NOT TRUE)`,
+      [
+        sessionId,
+        `c:${uid}`,
+        tape.tapeId,
+        uid,
+        requestId,
+        tape.equivalentModels?.[0] ?? null,
+        tape.equivalentModels?.[1] ?? null,
+      ],
     )
   ).rows[0]
   if (!row || !row.messages) return null

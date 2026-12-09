@@ -12,9 +12,7 @@ test('plugin direct connect selects GitHub OAuth, preserves PAT fallback and fen
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL('./plugin-connect-harness.tsx', import.meta.url))],
     bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
-    alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)),
-      '@openclaude/protocol/browser': fileURLToPath(new URL('../../protocol/src/browser.ts', import.meta.url)),
-      '@openclaude/protocol': fileURLToPath(new URL('../../protocol/src/index.ts', import.meta.url)) },
+    alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)) },
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.MODE': '"production"' },
   })
   const server = createServer((req, res) => {
@@ -62,9 +60,7 @@ test('Knowledge Planet setup distinguishes QR failure from capacity, stops polli
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL('./knowledge-planet-setup-harness.tsx', import.meta.url))],
     bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
-    alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)),
-      '@openclaude/protocol/browser': fileURLToPath(new URL('../../protocol/src/browser.ts', import.meta.url)),
-      '@openclaude/protocol': fileURLToPath(new URL('../../protocol/src/index.ts', import.meta.url)) },
+    alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)) },
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.MODE': '"production"' },
   })
   const server = createServer((req, res) => {
@@ -117,9 +113,7 @@ test('Knowledge Planet setup shows login success after WeChat scan while QR is v
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL('./knowledge-planet-setup-harness.tsx', import.meta.url))],
     bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
-    alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)),
-      '@openclaude/protocol/browser': fileURLToPath(new URL('../../protocol/src/browser.ts', import.meta.url)),
-      '@openclaude/protocol': fileURLToPath(new URL('../../protocol/src/index.ts', import.meta.url)) },
+    alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)) },
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.MODE': '"production"' },
   })
   const server = createServer((req, res) => {

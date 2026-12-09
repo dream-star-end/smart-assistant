@@ -525,6 +525,7 @@ export function handleNotification(
     // turn-retry 台账:assistant 正文 delta 是对外可观测输出边界 → 置位。
     this.attemptHadObservableOutput = true
     this.currentAssistantBuf += delta
+    this.emit('model_progress', 'call_start')
     this.emit('message', {
       type: 'stream_event',
       session_id: this.threadId,
@@ -592,6 +593,7 @@ export function handleNotification(
       st.sawContent = true
       this.reasoningItemState.set(itemId, st)
     }
+    this.emit('model_progress', 'thinking_start')
     this.emit('message', {
       type: 'stream_event',
       session_id: this.threadId,
@@ -617,6 +619,7 @@ export function handleNotification(
     }
     // turn-retry 台账:summary part boundary(💭 段落分隔)也是对外输出 → 置位。
     this.attemptHadObservableOutput = true
+    this.emit('model_progress', 'thinking_start')
     this.emit('message', {
       type: 'stream_event',
       session_id: this.threadId,
@@ -759,6 +762,7 @@ export function handleNotification(
     if (completedTurnId) {
       this.settlePendingUserInputsForTurn(completedTurnId, 'turn completed')
     }
+    this.emit('model_progress', 'thinking_stop')
     if (this.currentTurnCompleter) {
       this.currentTurnCompleter.resolve(
         turn as Parameters<typeof this.currentTurnCompleter.resolve>[0],
@@ -1112,6 +1116,7 @@ export async function handleItemCompleted(
         // line → render attachment" recognizer matches each path.
         const text = `\n\n${newEmits.join('\n')}\n`
         this.currentAssistantBuf += text
+        this.emit('model_progress', 'call_start')
         this.emit('message', {
           type: 'stream_event',
           session_id: this.threadId,
@@ -1178,7 +1183,8 @@ export async function handleItemCompleted(
     return
   }
   if (itemType === 'reasoning') {
-    // Already streamed via deltas; no separate tool_result needed.
+    // Already streamed via deltas; close thinking heartbeat edge on item completion.
+    this.emit('model_progress', 'thinking_stop')
     return
   }
   if (itemType === 'contextCompaction') {
@@ -1230,6 +1236,7 @@ export function emitAssistantToolUse(
   this.attemptHadToolOrPermission = true
   // 登记本 turn 已发 tool_use 的 item id —— emitToolResult 据此判断是否孤儿。
   this.emittedToolUseIds.add(id)
+  this.emit('model_progress', 'call_start')
   this.emit('message', {
     type: 'assistant',
     session_id: this.threadId,

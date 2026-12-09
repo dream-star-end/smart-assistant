@@ -1,20 +1,8 @@
-import {
-  COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL,
-  type ContextTierFamily,
-  type CursorContextTier,
-  type CursorEngineFamilyId,
-  DEFAULT_CURSOR_CONTEXT_TIER,
-  type PlatformReasoningEffort,
-  type ServiceTier,
-  contextFamilyByModelId,
-  cursorFamilySupportsContextTier,
-  cursorFamilySupportsFast,
-  normalizeServiceTierForModel,
-  serviceTierBillingMultiplierNumber,
-  supportedServiceTiers,
-} from '@openclaude/protocol/browser'
+import { COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL, type ContextTierFamily, type CursorContextTier, type CursorEngineFamilyId, DEFAULT_CURSOR_CONTEXT_TIER, type PlatformReasoningEffort, contextFamilyByModelId, cursorFamilySupportsContextTier, cursorFamilySupportsFast } from "@openclaude/protocol/engineModels";
+import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber, supportedServiceTiers } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
+import type { ViewportClass } from '../hooks/useMdViewport'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
   GROK_BUILD_FAST_MODEL_ID,
@@ -41,7 +29,7 @@ import {
   LONG_CONTEXT_CONFIRM_TITLE,
   LongContextCostWarning,
 } from './LongContextCostWarning'
-import { isDegraded, modelLabel, type LockedSelectInfo } from './ModelSelector'
+import { isDegraded, modelLabel, type LockedSelectInfo } from "./modelSelectorMeta"
 import {
   CostMark,
   ModelNameWithTags,
@@ -117,11 +105,12 @@ export type ModelSelectorPanelProps = {
   label: string
   tierLabel: string | null
   shortViewport?: boolean
+  viewportClass?: ViewportClass
   effectiveMultiplier?: number
   /** 桌面端下拉展开方向（顶栏向下 bottom / 输入坞底栏向上 top）。 */
   side?: 'top' | 'bottom'
-  /** 桌面端下拉水平对齐（顶栏左对齐 start / 输入坞右侧右对齐 end）。 */
-  align?: 'start' | 'end'
+  /** 桌面端下拉水平对齐（顶栏左对齐 start / 中屏居中 center / 输入坞右侧右对齐 end）。 */
+  align?: 'start' | 'center' | 'end'
 }
 
 function PickerItem({
@@ -323,6 +312,7 @@ export function ModelSelectorPanel({
   label,
   tierLabel,
   shortViewport = false,
+  viewportClass = 'compact',
   effectiveMultiplier = 1,
   side = 'bottom',
   align = 'start',
@@ -898,6 +888,8 @@ export function ModelSelectorPanel({
 
   if (mode === 'sheet') {
     const useShortTabs = shortViewport && hasExtras
+    const useWideSheetShell = !shortViewport && viewportClass !== 'compact'
+    const useWideTwoColSheet = useWideSheetShell && hasExtras
     return (
       <>
         <Sheet
@@ -910,6 +902,13 @@ export function ModelSelectorPanel({
           className={cn(
             'model-picker-sheet overflow-hidden',
             shortViewport && 'model-picker-sheet-short',
+            useWideSheetShell &&
+              cn(
+                'model-picker-sheet-wide mx-auto rounded-t-2xl border-x border-border',
+                useWideTwoColSheet
+                  ? 'max-w-[min(680px,calc(100vw-24px))]'
+                  : 'max-w-[min(460px,calc(100vw-24px))]',
+              ),
           )}
         >
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="model-picker-sheet">
@@ -1051,6 +1050,37 @@ export function ModelSelectorPanel({
                   </div>
                 )}
               </>
+            ) : useWideTwoColSheet ? (
+              <div
+                data-testid="model-picker-sheet-two-col"
+                className="flex min-h-0 flex-1 flex-row divide-x divide-border/80"
+              >
+                <div
+                  data-testid="model-picker-list-col"
+                  className="flex min-h-[14rem] min-w-0 flex-[55_1_0%] flex-col"
+                >
+                  <PickerLabel
+                    mode="sheet"
+                    className="shrink-0 border-b border-border/70 px-3.5 py-2 text-caption font-semibold uppercase tracking-wider text-faint"
+                  >
+                    对话模型
+                  </PickerLabel>
+                  {notes}
+                  <div
+                    role="menu"
+                    data-testid="model-picker-sheet-scroll"
+                    className="model-picker-sheet-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2.5 py-2"
+                  >
+                    {list}
+                  </div>
+                </div>
+                <div
+                  data-testid="model-picker-extras-col"
+                  className="flex min-h-[14rem] min-w-0 flex-[45_1_0%] flex-col bg-bg/45"
+                >
+                  <ModelSelectorExtras layout="column" {...sharedExtrasProps} />
+                </div>
+              </div>
             ) : (
               <>
                 <div
@@ -1087,6 +1117,7 @@ export function ModelSelectorPanel({
           side={side}
           align={align}
           sideOffset={side === 'top' ? 8 : undefined}
+          collisionPadding={viewportClass === 'medium' ? 12 : 8}
           data-testid="model-picker-two-col"
           className="model-picker-popover oc-surface-popover flex w-[min(620px,calc(100vw-24px))] flex-col overflow-hidden p-0"
         >
@@ -1128,6 +1159,7 @@ export function ModelSelectorPanel({
         side={side}
         align={align}
         sideOffset={side === 'top' ? 8 : undefined}
+        collisionPadding={viewportClass === 'medium' ? 12 : 8}
         data-testid="model-picker-single-col"
         className="model-picker-popover oc-surface-popover flex w-[min(340px,calc(100vw-24px))] min-w-[15.5rem] flex-col overflow-hidden p-1.5"
       >

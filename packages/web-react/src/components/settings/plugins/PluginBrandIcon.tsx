@@ -1,3 +1,4 @@
+import "../../../styles/plugin-store.css";
 import type { CSSProperties, JSX } from "react";
 import { type PluginBrandKey, resolvePluginBrandKey } from "../../../lib/pluginStoreCatalog";
 import { cn } from "../../../lib/utils";

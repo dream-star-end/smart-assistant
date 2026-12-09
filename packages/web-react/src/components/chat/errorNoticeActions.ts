@@ -53,6 +53,18 @@ export function errorNoticeActions(input: ErrorNoticeActionsInput): ErrorNoticeA
       return contextActions.slice(0, 2);
     }
   }
+  if (input.userError.code === "new_session_required") {
+    const newSessionActions: ErrorNoticeAction[] = [];
+    if (cb.onStartNewSession) {
+      newSessionActions.push({ label: "开启新会话", onClick: cb.onStartNewSession });
+    }
+    if (isLastTurn && !waived && cb.onOpenModelPicker) {
+      newSessionActions.push({ label: "切换模型", onClick: cb.onOpenModelPicker });
+    }
+    if (newSessionActions.length > 0) {
+      return newSessionActions.slice(0, 2);
+    }
+  }
   const h: ErrorActionHandlers = {};
   if (isLastTurn) {
     if (input.continueInterrupted) {

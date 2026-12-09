@@ -77,6 +77,8 @@ test('preferences.update dynamically splits low-risk UI/notification fields from
 
   const low = await service.applyDirect(actor, 'preferences.update', { theme: 'dark' }, randomUUID())
   assert.equal(low.state, 'succeeded')
+  assert.equal(low.result?.summary, '已将「界面主题」设为 dark。')
+  assert.deepEqual(low.result?.changes, [{ label: '界面主题', before: 'light', after: 'dark' }])
   assert.equal(writes.length, 1)
 
   await assert.rejects(
@@ -110,6 +112,11 @@ test('session write operations enforce low/medium/high tiers and emit session ef
   // Low-risk archive direct apply
   const archived = await service.applyDirect(actor, 'sessions.archive.update', { sessionId: 'sess-owned-01', archived: true }, randomUUID())
   assert.equal(archived.state, 'succeeded')
+  assert.equal(archived.result?.summary, '已归档会话「研究讨论」。')
+  assert.deepEqual(archived.result?.changes, [
+    { label: '会话', after: '研究讨论' },
+    { label: '归档状态', before: '未归档', after: '已归档' },
+  ])
   assert.equal(archived.result?.effectReference, 'session:sess-owned-01')
 
   // Low-risk project move direct apply + missing project NOT_FOUND
@@ -119,6 +126,11 @@ test('session write operations enforce low/medium/high tiers and emit session ef
   )
   const moved = await service.applyDirect(actor, 'sessions.project.move', { sessionId: 'sess-owned-01', projectId: 'proj-12345678' }, randomUUID())
   assert.equal(moved.state, 'succeeded')
+  assert.equal(moved.result?.summary, '已将会话「研究讨论」移入项目「AI 调研」。')
+  assert.deepEqual(moved.result?.changes, [
+    { label: '会话', after: '研究讨论' },
+    { label: '所属项目', before: '未分组', after: 'AI 调研' },
+  ])
   assert.equal(moved.result?.effectReference, 'session:sess-owned-01')
 
   // Medium-risk model update rejected for applyDirect, succeeds via prepare+confirm
@@ -178,7 +190,20 @@ test('project write operations handle create/update/restore (low) and soft-delet
 
   const updated = await service.applyDirect(actor, 'projects.update', { projectId: 'proj-12345678', patch: { pinned: true, name: '改名项目' } }, randomUUID())
   assert.equal(updated.state, 'succeeded')
+  assert.equal(updated.result?.summary, '已更新项目「我的项目」：更名为「改名项目」、已置顶。')
+  assert.deepEqual(updated.result?.changes, [
+    { label: '项目名称', before: '我的项目', after: '改名项目' },
+    { label: '置顶', before: '否', after: '是' },
+  ])
   assert.equal(updated.result?.effectReference, 'project:proj-12345678')
+
+  const archivedProj = await service.applyDirect(actor, 'projects.update', { projectId: 'proj-12345678', patch: { archived: true } }, randomUUID())
+  assert.equal(archivedProj.state, 'succeeded')
+  assert.equal(archivedProj.result?.summary, '已归档项目「我的项目」。')
+  assert.deepEqual(archivedProj.result?.changes, [
+    { label: '项目名称', after: '我的项目' },
+    { label: '归档', before: '否', after: '是' },
+  ])
 
   const restored = await service.applyDirect(actor, 'projects.restore', { projectId: 'proj-deleted1' }, randomUUID())
   assert.equal(restored.state, 'succeeded')

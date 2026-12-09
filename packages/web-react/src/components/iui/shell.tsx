@@ -19,10 +19,10 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../lib/utils";
-import { Markdown } from "../Markdown";
 import { useSignedSrc } from "../chat/media";
 import { useToast } from "../ui";
 import { iconFor, kindIcon } from "./icons";
+import { useIuiMarkdownRenderer } from "./markdownContext";
 
 const INLINE_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
 
@@ -67,12 +67,13 @@ const NEEDS_RICH_MD_RE = /(?:```|\$\$|\\\(|\\\[|\$[^$\n]+\$)/;
 
 /** 较长的正文(提示框、分段标签内容、交付物 .md 速览):完整 GFM + 公式与代码高亮,无原始 HTML,无图片。 */
 export function BodyMarkdown({ text }: { text: string }) {
+  const MarkdownRenderer = useIuiMarkdownRenderer();
   if (NEEDS_RICH_MD_RE.test(text)) {
     return (
       <div className="oc-iui-body">
-        <Markdown bare readOnly blockImages>
+        <MarkdownRenderer bare readOnly blockImages>
           {text}
-        </Markdown>
+        </MarkdownRenderer>
       </div>
     );
   }

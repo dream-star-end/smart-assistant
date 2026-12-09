@@ -302,6 +302,8 @@ function clearPendingStateOnFinalCleanup(
     );
   }
   admittedDispatches.clear();
+  // OCV5-1146 (P0-2b): Migration install convergence is PG CAS authoritative;
+  // clearing here only drains rollback-mode (`OC_V5_PG_ONLY_MIGRATION_INSTALL=0`) entries.
   ctx.pendingMigrationInstalls.clear();
 }
 

@@ -3,6 +3,8 @@ import { USER_ERROR_CATALOG } from "@openclaude/protocol/browser";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
+import { problemCardPresentation } from "../../lib/chat/pure";
+import { MessageList } from "../MessageRenderer";
 import { AssistantCard, type CardCallbacks, type RenderCtx, TurnStatusCard } from "./cards";
 
 vi.mock("../../lib/clientFriction", () => ({
@@ -178,5 +180,161 @@ describe("派发失败状态卡", () => {
     expect(card).toHaveTextContent("附件合计 2200MB，超过 2048MB 上限，请分两条发送");
     expect(card).not.toHaveTextContent("请重试");
     expect(within(card).queryByRole("button", { name: "继续" })).toBeNull();
+  });
+});
+
+describe("OCV5-1132 远端并发满槽文案与 webmxe3y84gt372ga 端到端渲染", () => {
+  test.each([
+    "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED",
+    "REMOTE_LANE_CAPACITY_EXHAUSTED",
+  ] as const)("%s: 温和提醒色调 + 中文人话 + 继续/切换模型按钮，原始码只在技术详情", (code) => {
+    expect(problemCardPresentation(code, false)).toBe("yellow");
+    const onContinueInterrupted = vi.fn();
+    const onOpenModelPicker = vi.fn();
+    const source = { id: "m-client-1", role: "user", text: "执行任务", ts: 0, status: "error" } as ChatMessage;
+    const card = renderCard(
+      errorRow({
+        _errorCode: code,
+        _errorDetail: `${code} cap=4`,
+        // Even if server fell back to unexpected_error before protocol catalog update,
+        // frontend must render the dedicated remote capacity copy & actions.
+        _userError: USER_ERROR_CATALOG.unexpected_error,
+      }),
+      {
+        onContinueInterrupted,
+        onOpenModelPicker,
+        resolveInterruptedContinuation: () => source,
+        resolveRetryTarget: () => source,
+      },
+    );
+
+    expect(card).toHaveAttribute("data-notice-tone", "attention");
+    expect(card).toHaveTextContent("远端执行并发已满");
+    expect(card).toHaveTextContent("当前远端执行节点并发槽位已满，请稍后重试或切换其他模型。");
+    expect(visibleText(card)).not.toContain(code);
+    expect(visibleText(card)).not.toContain(TRACE);
+
+    const buttons = within(card).getAllByRole("button").map((b) => b.textContent);
+    expect(buttons.slice(0, 2)).toEqual(["继续", "切换模型"]);
+    fireEvent.click(within(card).getByRole("button", { name: "继续" }));
+    expect(onContinueInterrupted).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(card).getByRole("button", { name: "切换模型" }));
+    expect(onOpenModelPicker).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(card).getByRole("button", { name: /技术详情/ }));
+    const details = within(card).getByTestId("error-tech-details");
+    expect(details).toBeVisible();
+    expect(details).toHaveTextContent(`错误码：${code}`);
+    expect(details).toHaveTextContent(`请求 ID：${TRACE}`);
+  });
+
+  test("真实 webmxe3y84gt372ga 7 消息拓扑在 MessageList 中仅渲染 0 条分隔线 + 1 张整合黄卡且保留底层错误码与请求 ID", () => {
+    const traceId = "7fdcb6a90123456789abcdef01234567";
+    const onContinueInterrupted = vi.fn();
+    const onOpenModelPicker = vi.fn();
+    const rootUser: ChatMessage = {
+      id: "m-mxe3zar6-4n-6osu",
+      role: "user",
+      text: "帮我检查远端节点",
+      ts: 1000,
+      status: "error",
+    };
+    const messages: ChatMessage[] = [
+      rootUser,
+      {
+        id: "m-recover-3sbfz0u520jbl",
+        role: "user",
+        text: "continue",
+        ts: 2000,
+        _automaticRecovery: true,
+        _recoveryOfClientMessageId: "m-mxe3zar6-4n-6osu",
+        _automaticRecoveryRootClientMessageId: "m-mxe3zar6-4n-6osu",
+        _automaticRecoveryAttempt: 1,
+      },
+      {
+        id: "sys-ctxrebuild-webmxe3y84gt372ga-nm-recover-3sbfz0u520jbl:main",
+        role: "system",
+        text: "原会话没能直接续上，已用最近 1 条对话重建上下文。更早的细节助手可能记不全，如需引用旧内容可直接粘贴。",
+        ts: 2010,
+        _source: "local",
+      },
+      {
+        id: "m-recover-2t9gvxy3jsnhf",
+        role: "user",
+        text: "continue",
+        ts: 3000,
+        _automaticRecovery: true,
+        _recoveryOfClientMessageId: "m-recover-3sbfz0u520jbl",
+        _automaticRecoveryRootClientMessageId: "m-mxe3zar6-4n-6osu",
+        _automaticRecoveryAttempt: 2,
+      },
+      {
+        id: "sys-ctxrebuild-webmxe3y84gt372ga-nm-recover-2t9gvxy3jsnhf:main",
+        role: "system",
+        text: "原会话没能直接续上，已用最近 2 条对话重建上下文。更早的细节助手可能记不全，如需引用旧内容可直接粘贴。",
+        ts: 3010,
+        _source: "local",
+      },
+      {
+        id: "srv-webmxe3y84gt372ga-main-t3",
+        role: "assistant",
+        text: "",
+        ts: 3100,
+        _source: "server",
+        _clientMessageId: "m-recover-2t9gvxy3jsnhf",
+        _errorCode: "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED",
+        usage: { traceId },
+      },
+      {
+        id: "m-recovery-giveup-m-mxe3zar6-4n-6osu",
+        role: "assistant",
+        text: "自动恢复已停止：连续多次从断点恢复都没有取得进展，为避免重复执行已暂停。请直接再发一条消息继续，或新开一个会话。",
+        ts: 3200,
+        _source: "server",
+        _clientMessageId: "m-mxe3zar6-4n-6osu",
+        _userError: USER_ERROR_CATALOG.automatic_retry_paused,
+      },
+    ];
+
+    render(
+      <MessageList
+        sessionId="webmxe3y84gt372ga"
+        messages={messages}
+        sending={false}
+        cb={{
+          onContinueInterrupted,
+          onOpenModelPicker,
+          resolveInterruptedContinuation: () => rootUser,
+          resolveRetryTarget: () => rootUser,
+        }}
+        onRespondPermission={() => {}}
+      />,
+    );
+
+    expect(screen.queryAllByTestId("context-rebuilt-divider")).toHaveLength(0);
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    const card = alerts[0]!;
+    expect(card).toHaveAttribute("data-notice-tone", "attention");
+    expect(card).toHaveTextContent("自动重试已停止");
+    expect(card).toHaveTextContent("最近一次失败原因：远端执行并发已满，可稍后重试或切换其他模型。");
+    expect(visibleText(card)).not.toContain("REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED");
+    expect(visibleText(card)).not.toContain("automatic_retry_paused");
+    expect(visibleText(card)).not.toContain(traceId);
+
+    expect(within(card).getAllByRole("button").slice(0, 2).map((b) => b.textContent)).toEqual([
+      "继续",
+      "切换模型",
+    ]);
+    expect(screen.getAllByTestId("assistant-footer")).toHaveLength(1);
+
+    fireEvent.click(within(card).getByRole("button", { name: /技术详情/ }));
+    const details = within(card).getByTestId("error-tech-details");
+    expect(details).toBeVisible();
+    expect(details).toHaveTextContent("错误码：automatic_retry_paused");
+    expect(details).toHaveTextContent(`请求 ID：${traceId}`);
+    expect(details).toHaveTextContent("消息 ID：m-mxe3zar6-4n-6osu");
+    expect(details).toHaveTextContent("底层错误码：REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED");
+    expect(details).toHaveTextContent("末次重试消息 ID：m-recover-2t9gvxy3jsnhf");
   });
 });

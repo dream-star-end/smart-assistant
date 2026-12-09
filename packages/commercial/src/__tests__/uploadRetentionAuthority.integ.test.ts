@@ -11,6 +11,7 @@ import { setClientSessionsBackend, scanRecentClientSessionMessages } from '@open
 import { sweepUploadDir, scanRefsForUploads } from '../../../gateway/src/uploadRetention.js'
 import { getTestDatabaseUrlForTempTables } from './helpers/db.js'
 import { materializeLosslessTurn } from '../http/losslessTurnTape.js'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 
 const fixtureRoots: string[] = []
@@ -33,7 +34,7 @@ const ddl = `
 CREATE TEMP TABLE client_sessions (id text,user_id text,deleted_at bigint,last_at bigint,messages text);
 CREATE TEMP TABLE client_session_archive_chunks (session_id text,user_id text,first_seq bigint,messages text);
 CREATE TEMP TABLE client_session_turn_tapes (tape_id text,session_id text,user_id text,tape_sha256 text,billing_anchor_id text,status text,turn_key text,client_message_id text,continuation_of_turn_key text,physical_record_count int,logical_record_count int,record_payload_bytes bigint,materialization_status text,finalized_at bigint,visible_at bigint,visible_head jsonb,dispatch_id uuid,waive_reason text,usage jsonb,engine_billings jsonb);
-CREATE TEMP TABLE client_session_turn_tape_records (tape_id text,session_id text,user_id text,msg_id text,ordinal int,role text,content_sha256 text,payload bytea);
+CREATE TEMP TABLE client_session_turn_tape_records (tape_id text,session_id text,user_id text,msg_id text,ordinal int,role text,content_sha256 text,payload bytea,payload_encoding text not null default 'raw',cold_blob_ref text,payload_bytes int);
 CREATE TEMP TABLE client_session_user_payloads (session_id text,user_id text,msg_id text,payload bytea,content_sha256 text,payload_bytes bigint);
 CREATE TEMP TABLE turn_dispatches (dispatch_id uuid,client_message_id text);
 CREATE TEMP TABLE turn_waivers (user_id bigint,turn_key text,status text);

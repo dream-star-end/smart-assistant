@@ -18,7 +18,7 @@ import { cn } from "../../../lib/utils";
 import { PageHeader, SectionCard, StatCard, StatCardRow, TimeAgo } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 // ─── 端点形状（后端 packages/commercial/src/admin/literatureConfig.ts 权威）──────
 interface LiteratureConfig {

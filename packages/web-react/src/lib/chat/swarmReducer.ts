@@ -1,9 +1,4 @@
-import {
-  isSwarmSnapshot,
-  mergeSwarmSnapshotsStrict,
-  SWARM_BOARD_TOOL_NAME,
-  type SwarmSnapshot,
-} from "@openclaude/protocol/browser";
+import { isSwarmSnapshot, mergeSwarmSnapshotsStrict, SWARM_BOARD_TOOL_NAME, type SwarmSnapshot } from "@openclaude/protocol/swarmTypes";
 import { addMessage, type ChatMessage, type ChatSession } from "./model";
 
 export type SwarmSnapshotApplyResult = "applied" | "stale" | "missing_base" | "ignored";

@@ -9,6 +9,7 @@ import {
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
 import { getHealthPoller } from "../compute-pool/nodeHealth.js";
+import { configRegistry } from "../configRegistry/index.js";
 import { getPool } from "../db/index.js";
 import { startDesiredWatch, type DesiredWatch, type Slot } from "../deploy/deployState.js";
 import { createLeaderBundle, type LeaderBundle } from "../deploy/leaderBundle.js";
@@ -140,7 +141,11 @@ function registerContainerSweepAndGcMembers(
   trackScheduler: TrackSchedulerFn,
   v3Deps: V3SupervisorDeps,
 ): void {
-  if (env.OC_IDLE_SWEEP_DISABLED !== "1") {
+  const idleSweepEnabled =
+    env !== process.env
+      ? env.OC_IDLE_SWEEP_DISABLED !== "1"
+      : configRegistry.get<boolean>("idle_sweep_enabled");
+  if (idleSweepEnabled) {
     leaderBundle.add({
       name: "idleSweep",
       domain: "shared",

@@ -8,17 +8,17 @@ import { createHmac } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-runtime";
-import { canUseCc5TestModel, canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
+import { canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
 import { clearContainerCrashFence, clearContainerStopTaint } from "../dispatch/containerStopFence.js";
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
 import {
   buildCodexRelayLocalBaseUrl,
+  isPromptQueueV1Enabled,
   readCodexUpstreamBaseUrl,
-} from "../http/internalCodexRelay.js";
-import { isPromptQueueV1Enabled } from "../http/internalPromptQueue.js";
-import { skillShadowContainerEnv } from "../http/internalSkillShadow.js";
+  skillShadowContainerEnv,
+} from "./containerRuntimeEnvHelpers.js";
 import { selectOpenAiPlatformKey } from "../openai/openAiPlatformKey.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { capsuleRuntimeContainerEnv } from "./artifactCasEnv.js";
@@ -28,14 +28,19 @@ import { taskboardContainerEnv } from "./taskboardEnv.js";
 import { SupervisorError } from "./types.js";
 import type { V3RuntimeTuple } from "./v3RuntimeTupleTypes.js";
 import {
+  HOT_STRIPPABLE_CONTAINER_ENV_KEYS,
+  HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET,
+  STRIP_HOT_CONTAINER_ENV_FLAG,
   advisorOpenEnginesEnv,
   appendModelAuthorityContainerEnv,
   appendPlatformTupleAndOverlayEnv,
   buildCodexRelayContainerEnvWithDeps,
   buildDelegateKnobContainerEnvFromEnv,
   isCodexLocalRelayEnabledFromEnv,
+  isStripHotContainerEnvEnabledFromEnv,
   resolveUserTimeZoneEnv,
   resolveV5LocalCcbTransportEnv,
+  stripHotContainerEnv,
 } from "./v3supervisor/containerEnv.js";
 import {
   parseV3ImageGuardMode,
@@ -137,7 +142,9 @@ export { DEFAULT_V3_CODEX_CONTAINER_DIR };
 export type { V3RuntimeTuple };
 export {
   DEFAULT_V3_CCB_BASELINE_DIR, DEFAULT_V3_CPUS, DEFAULT_V3_MEMORY_MB, DEFAULT_V3_PIDS_LIMIT,
-  DELEGATE_KNOB_CONTAINER_ENV_KEYS, HOST_CAP_LOCK_NS, PROVISION_INFLIGHT_GRACE_MS,
+  DELEGATE_KNOB_CONTAINER_ENV_KEYS, HOT_STRIPPABLE_CONTAINER_ENV_KEYS,
+  HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET, HOST_CAP_LOCK_NS, PROVISION_INFLIGHT_GRACE_MS,
+  STRIP_HOT_CONTAINER_ENV_FLAG,
   USER_LIFECYCLE_LOCK_NS, V3_ADMIN_PIDS_LIMIT, V3_CCB_BASELINE_AGENTS_ADMIN_MD_REL,
   V3_CCB_BASELINE_AGENTS_MD_REL, V3_CCB_BASELINE_CLAUDE_ADMIN_MD_REL, V3_CCB_BASELINE_CLAUDE_MD_REL,
   V3_CCB_BASELINE_SKILLS_DIR_REL, V3_CODEX_AUTH_RO_MOUNT, V3_CODEX_HOME_MOUNT,
@@ -145,9 +152,11 @@ export {
   V3_INTERNAL_PROXY_URL, V3_MANAGED_LABEL_KEY, V3_NETWORK_NAME, V3_PROJECTS_MOUNT, V3_SUBNET_CIDR,
   V3_UID_LABEL_KEY, V3_USER_CONFIG_MOUNT, V3_USER_LOCAL_MOUNT, V3_VOLUME_MOUNT, V3_VOLUME_ROLES,
   V5_CURSOR_AUTH_RO_MOUNT, acquireHostCapLock, acquireUserLifecycleLock, advisorOpenEnginesEnv,
-  beginCc5Release, gatewayIpFromV3Cidr, getV3ContainerStatus, lookupContainerUserRole, markV3ContainerActivity,
+  beginCc5Release, gatewayIpFromV3Cidr, getV3ContainerStatus, isStripHotContainerEnvEnabledFromEnv,
+  lookupContainerUserRole, markV3ContainerActivity,
   ocGatewayIpForChannel, ocInternalProxyPortForChannel, preheatV3Image, removeV3Volume,
-  resolveUserTimeZoneEnv, resolveV5LocalCcbTransportEnv, tryAcquireUserLifecycleLock,
+  resolveUserTimeZoneEnv, resolveV5LocalCcbTransportEnv, stripHotContainerEnv,
+  tryAcquireUserLifecycleLock,
   v3CodexVolumeNameFor, v3ContainerNameFor, v3ProjectsVolumeNameFor, v3UserConfigVolumeNameFor,
   v3UserLocalVolumeNameFor, v3VolumeNameFor, volumeNameForChannel, wrapDockerError,
 };
@@ -398,12 +407,11 @@ async function assembleMasterContainerEnv(opts: {
       promptQueueEnabled,
       cc5Prepared: opts.cc5Prepared,
       cc5KeyringAssignment: opts.cc5KeyringAssignment,
-      legacyCc5TestEnabled: canUseCc5TestModel(opts.uid, procEnv),
       selfhostEngineLocalTurns: procEnv.OC_SELFHOST_ENGINE_LOCAL_TURNS,
       advisorOpenEnginesRaw: procEnv.OC_ADVISOR_OPEN_ENGINES,
     });
   }
-  return env;
+  return stripHotContainerEnv(env, procEnv);
 }
 
 function resolveCursorMountFromEnv(uid: number, useRemote: boolean): string | null {

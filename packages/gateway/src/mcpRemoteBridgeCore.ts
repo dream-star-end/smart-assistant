@@ -738,6 +738,18 @@ export async function startRemoteMcpBridgeServer(deps: RemoteMcpBridgeDeps = {})
   })
   const server = bridge.createServer()
   activeServer = server
-  await server.connect(new StdioServerTransport())
+  const transport = new StdioServerTransport()
+  let orphanExitScheduled = false
+  const onDisconnect = () => {
+    if (orphanExitScheduled) return
+    orphanExitScheduled = true
+    process.exitCode = 0
+    const forceExit = setTimeout(() => process.exit(0), 250)
+    forceExit.unref()
+  }
+  transport.onclose = onDisconnect
+  process.stdin.once('end', onDisconnect)
+  process.stdin.once('close', onDisconnect)
+  await server.connect(transport)
   return server
 }

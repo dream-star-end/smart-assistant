@@ -22,6 +22,8 @@ loadBeforeAll(preloadTimelineCards)
 // 冷加载就不计进某一个用例的 15s / findBy 5s(src/test/moduleLoad.ts)。
 loadBeforeAll(() =>
   Promise.all([
+    import('./AuthenticatedWorkspace'),
+    import('./components/LandingTutorialOverlay'),
     prefetchMarkdownImpl(),
     import('./lib/modelSwitchCostClient'),
     import('./components/composer/ComposerGoalCard'),

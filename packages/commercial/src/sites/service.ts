@@ -1137,6 +1137,9 @@ export class SitesService {
         throw err
       }
     })
+    if (patch.visibility !== undefined && row.visibility !== 'disabled') {
+      this.scheduleThumbnailCapture(row)
+    }
     return toUserSiteDto(row, this.baseDomain)
   }
 
@@ -1800,7 +1803,8 @@ export class SitesService {
     }
     const cached = await this.thumbnails.readThumbnail(row.id)
     if (cached) {
-      if (cached.meta.revision < row.edgeRevision && row.visibility !== 'disabled') {
+      const revalidating = cached.meta.revision < row.edgeRevision && row.visibility !== 'disabled'
+      if (revalidating) {
         this.scheduleThumbnailCapture(row)
       }
       return {
@@ -1809,6 +1813,7 @@ export class SitesService {
         contentType: 'image/webp',
         etag: `"${cached.meta.sha256}"`,
         meta: cached.meta,
+        ...(revalidating ? { revalidating: true } : {}),
       }
     }
     if (row.visibility === 'disabled') {

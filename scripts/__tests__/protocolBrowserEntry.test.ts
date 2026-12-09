@@ -13,14 +13,52 @@ import ts from 'typescript'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const PROTOCOL = path.join(ROOT, 'packages/protocol')
 
+/** Pure zero-TypeBox browser subpaths (must be free of both `node:*` and `@sinclair/typebox`). */
+const PURE_BROWSER_ENTRIES = [
+  './advisorNoWrite',
+  './automaticRetryStatus',
+  './collaboration',
+  './containerPreview',
+  './contextPressureTypes',
+  './delegation',
+  './engineModels',
+  './expertTeamTypes',
+  './framesTypes',
+  './httpContractsTypes',
+  './idleRecoveryError',
+  './liveBrowser',
+  './liveUnits',
+  './marketplaceArtifact',
+  './marketplaceTaxonomy',
+  './messageReplyTypes',
+  './modelCostIndex',
+  './modelHistory',
+  './modelSwitchCost',
+  './promptPrivacy',
+  './roundtableTypes',
+  './runCost',
+  './selfhostGovernance',
+  './serverFeatures',
+  './serviceTiers',
+  './swarmPlaybookCatalog',
+  './swarmTypes',
+  './systemActions',
+  './teamCards',
+  './timelineLifecycle',
+  './turnErrorTaxonomy',
+  './uploadChunkSizing',
+  './uploadLimits',
+  './userErrorCatalog',
+]
+
 /** Protocol subpaths a browser may import. Every one of them must be node:*-free transitively. */
 const BROWSER_ENTRIES = [
   './browser',
-  './containerPreview',
   './frames',
+  './httpContracts',
   './mediaGeneration',
   './research',
-  './teamCards',
+  ...PURE_BROWSER_ENTRIES,
 ]
 
 /** Runtime (non-type) module specifiers of a file: imports, re-exports, side-effect and dynamic imports. */
@@ -107,6 +145,17 @@ describe('protocol browser entries', () => {
         bad.map((b) => `${b.spec} via ${b.chain.join(' → ')}`),
         [],
         `${sub} reaches a node-only module`,
+      )
+    }
+  })
+
+  test('every pure browser entry is free of both node:* and @sinclair/typebox', () => {
+    for (const sub of PURE_BROWSER_ENTRIES) {
+      const bad = reachable(exportFile(sub))
+      assert.deepEqual(
+        bad.map((b) => `${b.spec} via ${b.chain.join(' → ')}`),
+        [],
+        `${sub} reaches an external package (must stay zero-TypeBox and node-free)`,
       )
     }
   })

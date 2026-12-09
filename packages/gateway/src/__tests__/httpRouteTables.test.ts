@@ -133,6 +133,13 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
           /^\/internal\/swarm\/command(?:\/([^/]+))?\/?$/.test(url.pathname) &&
           req.method === 'POST',
       },
+      {
+        id: 'POST /internal/v3/runtime-config-invalidate',
+        line: 0,
+        calls: ['checkInboundBypass', 'refreshRuntimeConfig', 'sendJson'],
+        match: (req: { method?: string }, url: URL) =>
+          url.pathname === '/internal/v3/runtime-config-invalidate' && req.method === 'POST',
+      },
     ],
     samples: [
       ...LEGACY_HTTP_DISPATCH.PLATFORM_ROUTES.samples,
@@ -140,6 +147,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       '/internal/office-preview/page',
       '/internal/swarm/command',
       '/internal/swarm/command/sess-1',
+      '/internal/v3/runtime-config-invalidate',
     ],
   },
   AGENT_ROUTES: (() => {

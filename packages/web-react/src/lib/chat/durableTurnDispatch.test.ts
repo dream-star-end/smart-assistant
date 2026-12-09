@@ -910,18 +910,19 @@ describe("retryMessage clientMessageId 分流 (RFC §5)", () => {
 
     // No open WebSocket: the fresh dispatch cannot create its server sidecar.
     sock.retryMessage({ sessId: "s1", msgId: staleId, agentId: "main", sourceOverride: exact });
-    expect(locator.id).not.toBe(staleId);
-    expect(locator.status).toBe("queued");
-    expect(locator._userPayloadId).toBe(staleId);
+    const retried = s.messages.find((m) => m.role === "user")!;
+    expect(retried.id).not.toBe(staleId);
+    expect(retried.status).toBe("queued");
+    expect(retried._userPayloadId).toBe(staleId);
 
     const stored = sock.toStored("s1")!;
-    const persisted = stored.messages.find((message) => message.id === locator.id)!;
+    const persisted = stored.messages.find((message) => message.id === retried.id)!;
     expect(persisted._userPayloadId).toBe(staleId);
     expect(persisted.text).toBe("");
 
     const reloaded = makeSocket();
     reloaded.loadStored(stored);
-    const restored = reloaded.sessions.get("s1")!.messages.find((message) => message.id === locator.id)!;
+    const restored = reloaded.sessions.get("s1")!.messages.find((message) => message.id === retried.id)!;
     expect(restored._userPayloadDeferred).toBe(true);
     expect(restored._userPayloadId).toBe(staleId);
     expect(restored.text).toBe("");

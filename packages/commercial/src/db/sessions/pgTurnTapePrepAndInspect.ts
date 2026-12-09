@@ -15,6 +15,7 @@ import { foldSyntheticServiceRestartTape } from "../serviceRestartLiveFold.js";
 import type { PgSessionsDeps } from "./deps.js";
 import { userVisiblePhysicalPayload } from "./pgTapeSanitizeAndEncode.js";
 import { bigIntNum, sha256Bytes, withTx } from "./sqlHelpers.js";
+import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type {
   LateDelegateRootDecision,
   LosslessTurnTapeHeaderRow,
@@ -468,12 +469,19 @@ async function loadPublishedAgentGroupRows(
 ): Promise<Map<string, PublishedAgentGroupRow>> {
   try {
     const rows = (
-      await pool.query<PublishedAgentGroupRow>(
-        `SELECT msg_id, role, content_sha256, payload FROM client_session_turn_tape_records
+      await pool.query<PublishedAgentGroupRow & { payload_encoding?: string | null; cold_blob_ref?: string | null }>(
+        `SELECT msg_id, role, content_sha256, payload, payload_encoding, cold_blob_ref
+           FROM client_session_turn_tape_records
           WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND msg_id = ANY($4::text[])`,
         [sessionId, userId, rootTapeId, msgIds],
       )
     ).rows;
+    for (const row of rows) {
+      row.payload = await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+        coldBlobRef: row.cold_blob_ref,
+        field: "payload",
+      });
+    }
     return new Map(rows.map((row) => [row.msg_id, row]));
   } catch (err) {
     throw retryableTapeError("late-delegate root lookup failed", err);

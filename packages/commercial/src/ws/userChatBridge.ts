@@ -10,6 +10,7 @@ import {
 import { getCursorTokenSnapshot } from "../account-pool/store.js";
 import { settleDurableCursorBilling } from "../billing/durableCursorBilling.js";
 import type { PricingCache } from "../billing/pricing.js";
+import { reopenUnprovenAbortedJournal } from "../billing/requestFinalizeJournal.js";
 import type { Logger } from "../logging/logger.js";
 import { isInMaintenance } from "../middleware/maintenanceMode.js";
 import { availableExecutors } from "./bridgeExecutorRegistration.js";
@@ -20,7 +21,11 @@ import {
 } from "./cronOriginInject.js";
 import { resolveBridgeTeamLeaderModel } from "./teamModeForwarding.js";
 import { handleTurnDispatchReceipt } from './turnDispatchReceipt.js';
-import { tryMarkLegacyColdInstallFromReceipt } from "./userChatBridgeRemotePoolSeal.js";
+import { PgSessionAuthorityStateStore } from "../db/threeLayer/sessionAuthorityStateStore.js";
+import {
+  deriveSessionKeyFromReceiptSessionId,
+  tryMarkLegacyColdInstallFromReceipt,
+} from "./userChatBridgeRemotePoolSeal.js";
 import type { ModelCheckerHandle } from "./userChatBridgeTypes.js";
 import {
   createBridgeSharedState,
@@ -149,30 +154,23 @@ function readDispatchDrainMs(): number {
   return Math.min(n, MAX_DISPATCH_DRAIN_MS);
 }
 
-async function reopenUnprovenAbortedJournal(
-  pgPool: Pool,
-  requestId: string,
-  uidStr: string,
-): Promise<boolean> {
-  const reopened = await pgPool.query(
-    `UPDATE request_finalize_journal
-        SET state='inflight', error_msg=NULL, failure_code=NULL,
-            final_credits=NULL, updated_at=NOW()
-      WHERE request_id=$1 AND user_id=$2 AND state='aborted'
-        AND NOT EXISTS (
-          SELECT 1 FROM usage_records ur
-           WHERE ur.user_id=$2 AND ur.request_id=$1
-        )`,
-    [requestId, uidStr],
-  );
-  return reopened.rowCount === 1;
-}
-
 function resolveTeamLeaderModel(
   pricing: PricingCache | undefined,
   checker: ModelCheckerHandle | null,
 ): string {
   return resolveBridgeTeamLeaderModel(pricing, checker);
+}
+
+const authorityStateStoreByPool = new WeakMap<Pool, PgSessionAuthorityStateStore>();
+
+function getAuthorityStateStoreForPool(pool: Pool | undefined): PgSessionAuthorityStateStore | null {
+  if (!pool) return null;
+  let store = authorityStateStoreByPool.get(pool);
+  if (!store) {
+    store = new PgSessionAuthorityStateStore(pool);
+    authorityStateStoreByPool.set(pool, store);
+  }
+  return store;
 }
 
 function handleTurnDispatchReceiptFromBridge(
@@ -184,6 +182,37 @@ function handleTurnDispatchReceiptFromBridge(
     uid, containerId, endpoint, admittedDispatches, enrichmentDispatches,
     cronOriginClaimWaiters, pendingMigrationInstalls, bridgeLog,
   } = ctx;
+  const authorityStore = getAuthorityStateStoreForPool(deps.pgPool);
+  const markLegacyColdInstallFromActiveReceiptIfPending = authorityStore
+    ? (args: { readonly uid: number; readonly sessionKey: string; readonly clientMessageId: string }) =>
+        authorityStore.markLegacyColdInstallFromActiveReceiptIfPending(args)
+    : undefined;
+  const resolveLegacyColdSessionKey = async (receipt: {
+    readonly clientMessageId: string;
+    readonly dispatchId: string;
+    readonly sessionId: string;
+  }): Promise<string | null> => {
+    if (receipt.sessionId.startsWith("agent:")) return receipt.sessionId;
+    const admitted = admittedDispatches.get(receipt.clientMessageId);
+    if (admitted?.pendingMigrationInstall?.sessionKey) return admitted.pendingMigrationInstall.sessionKey;
+    if (admitted?.engineSessionKey) return admitted.engineSessionKey;
+    if (deps.pgPool) {
+      try {
+        const res = await deps.pgPool.query<{ agent_id?: string | null }>(
+          "SELECT agent_id FROM turn_dispatches WHERE dispatch_id = $1 AND user_id = $2 LIMIT 1",
+          [receipt.dispatchId, uid.toString()],
+        );
+        const agentId =
+          typeof res.rows[0]?.agent_id === "string" && res.rows[0].agent_id.trim().length > 0
+            ? res.rows[0].agent_id.trim()
+            : "main";
+        return deriveSessionKeyFromReceiptSessionId(receipt.sessionId, agentId);
+      } catch {
+        return deriveSessionKeyFromReceiptSessionId(receipt.sessionId);
+      }
+    }
+    return deriveSessionKeyFromReceiptSessionId(receipt.sessionId);
+  };
   const claimEnrichmentTerminalization = (state: EnrichmentDispatchState): boolean =>
     claimEnrichmentTerminalizationFn(ctx, state);
   const acceptEnrichmentReceipt = (record: AdmittedDispatch): boolean =>
@@ -212,7 +241,14 @@ function handleTurnDispatchReceiptFromBridge(
     onDispatchAccepted: (rec, state, outcome) => {
       tryMarkLegacyColdInstallFromReceipt(
         { ...rec, state },
-        { uid, pendingMigrationInstalls, markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled, warn: (m, meta) => bridgeLog?.warn(m, meta) },
+        {
+          uid,
+          pendingMigrationInstalls,
+          markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled,
+          markLegacyColdInstallFromActiveReceiptIfPending,
+          resolveSessionKey: resolveLegacyColdSessionKey,
+          warn: (m, meta) => bridgeLog?.warn(m, meta),
+        },
       );
       if (state === "terminal") {
         ctx.remoteUpstreamPerformanceTracker.observeTerminalReceipt(
@@ -225,7 +261,14 @@ function handleTurnDispatchReceiptFromBridge(
     onFollowupActiveReceipt: (r) => {
       tryMarkLegacyColdInstallFromReceipt(
         r,
-        { uid, pendingMigrationInstalls, markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled, warn: (m, meta) => bridgeLog?.warn(m, meta) },
+        {
+          uid,
+          pendingMigrationInstalls,
+          markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled,
+          markLegacyColdInstallFromActiveReceiptIfPending,
+          resolveSessionKey: resolveLegacyColdSessionKey,
+          warn: (m, meta) => bridgeLog?.warn(m, meta),
+        },
       );
       if (r.state === "terminal") {
         ctx.remoteUpstreamPerformanceTracker.observeTerminalReceipt(

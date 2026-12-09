@@ -17,12 +17,19 @@ export type TelemetryBrowserFamily =
 
 export type TelemetryDeviceClass = "desktop" | "mobile" | "tablet" | "unknown";
 
+export type TelemetryClientDeviceClass = "desktop" | "tablet" | "mobile";
+
 export type ClientTelemetryContext = {
   browserFamily: TelemetryBrowserFamily | null;
   deviceClass: TelemetryDeviceClass | null;
+  clientDeviceClass?: TelemetryClientDeviceClass | null;
 };
 
 const MAX_USER_AGENT_PARSE_CHARS = 512;
+const DEFAULT_MILESTONE_MAX_ENTRIES = 2048;
+const MILESTONE_REDIS_KEY_PREFIX = "oc:turn:milestone:";
+const MILESTONE_REDIS_TTL_SEC = 1800;
+const MILESTONE_REDIS_TIMEOUT_MS = 50;
 
 const TELEMETRY_BROWSER_FAMILIES: ReadonlySet<string> = new Set<TelemetryBrowserFamily>([
   "edge",
@@ -31,6 +38,12 @@ const TELEMETRY_BROWSER_FAMILIES: ReadonlySet<string> = new Set<TelemetryBrowser
   "chrome",
   "safari",
   "other",
+]);
+
+const TELEMETRY_CLIENT_DEVICE_CLASSES: ReadonlySet<string> = new Set<TelemetryClientDeviceClass>([
+  "desktop",
+  "tablet",
+  "mobile",
 ]);
 
 const TELEMETRY_DEVICE_CLASSES: ReadonlySet<string> = new Set<TelemetryDeviceClass>([
@@ -46,7 +59,14 @@ function sanitizeBrowserFamily(value: unknown): TelemetryBrowserFamily | null {
     : null;
 }
 
-function sanitizeDeviceClass(value: unknown): TelemetryDeviceClass | null {
+/** Strict allowlist for client-provided `clientDeviceClass` (`desktop | tablet | mobile`). */
+export function sanitizeDeviceClass(raw: unknown): TelemetryClientDeviceClass | null {
+  return typeof raw === "string" && TELEMETRY_CLIENT_DEVICE_CLASSES.has(raw)
+    ? raw as TelemetryClientDeviceClass
+    : null;
+}
+
+function sanitizeStoredDeviceClass(value: unknown): TelemetryDeviceClass | null {
   return typeof value === "string" && TELEMETRY_DEVICE_CLASSES.has(value)
     ? value as TelemetryDeviceClass
     : null;
@@ -180,7 +200,7 @@ export function recordTurnResponseMilestone(
     latencyMs: Math.max(0, Math.trunc(input.latencyMs)),
     model: input.model,
     browserFamily: sanitizeBrowserFamily(input.browserFamily),
-    deviceClass: sanitizeDeviceClass(input.deviceClass),
+    deviceClass: sanitizeStoredDeviceClass(input.deviceClass),
     traceId: input.traceId,
     sessionId: input.sessionId,
   }, pool as unknown as QueryRunner).catch((err) => {
@@ -188,20 +208,176 @@ export function recordTurnResponseMilestone(
   });
 }
 
-/** Connection-local bounded tracker. Starts are created only from trusted
- * inbound turns, so outbound fan-out to other tabs cannot forge a latency. */
+export type TurnMilestoneRedisClient = {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, mode: "EX", ttlSeconds: number): Promise<unknown>;
+  setnx?(key: string, value: string): Promise<number>;
+  expire?(key: string, ttlSeconds: number): Promise<unknown>;
+  hsetnx?(key: string, field: string, value: string): Promise<number>;
+};
+
+type SerializedMilestoneStart = {
+  startedAtMs: number;
+  sessionId: string;
+  model: string | null;
+  userId: string;
+  browserFamily: TelemetryBrowserFamily | null;
+  deviceClass: TelemetryDeviceClass | null;
+};
+
+function milestoneRedisKey(traceId: string): string {
+  return `${MILESTONE_REDIS_KEY_PREFIX}${traceId}`;
+}
+
+function milestoneSeenRedisKey(traceId: string): string {
+  return `${MILESTONE_REDIS_KEY_PREFIX}${traceId}:seen`;
+}
+
+async function withRedisTimeout<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("redis milestone timeout")), MILESTONE_REDIS_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Connection-local bounded tracker with optional Redis L2 fallback across WS reconnects.
+ * Starts are created only from trusted inbound turns, so outbound fan-out cannot forge latency. */
 export class TurnResponseMilestoneTracker {
   private readonly starts = new Map<string, ResponseMilestoneStart>();
   private readonly defaultClientTelemetry: ClientTelemetryContext;
 
   constructor(
-    private readonly maxEntries = 512,
-    defaultClientTelemetry?: Partial<ClientTelemetryContext>,
+    private readonly maxEntries = DEFAULT_MILESTONE_MAX_ENTRIES,
+    defaultClientTelemetry?: Partial<ClientTelemetryContext> & { clientDeviceClass?: unknown },
+    private readonly redis?: TurnMilestoneRedisClient,
   ) {
+    const clientDc = sanitizeDeviceClass(defaultClientTelemetry?.clientDeviceClass);
     this.defaultClientTelemetry = {
       browserFamily: sanitizeBrowserFamily(defaultClientTelemetry?.browserFamily),
-      deviceClass: sanitizeDeviceClass(defaultClientTelemetry?.deviceClass),
+      deviceClass: clientDc ?? sanitizeStoredDeviceClass(defaultClientTelemetry?.deviceClass),
     };
+  }
+
+  private setL1Start(traceId: string, entry: ResponseMilestoneStart): void {
+    if (!this.starts.has(traceId) && this.starts.size >= this.maxEntries) {
+      const oldest = this.starts.keys().next().value as string | undefined;
+      if (oldest) this.starts.delete(oldest);
+    }
+    this.starts.set(traceId, entry);
+  }
+
+  private async persistStartToRedis(traceId: string, entry: ResponseMilestoneStart): Promise<void> {
+    if (!this.redis) return;
+    try {
+      const payload: SerializedMilestoneStart = {
+        startedAtMs: entry.startedAtMs,
+        sessionId: entry.sessionId,
+        model: entry.model,
+        userId: entry.userId.toString(),
+        browserFamily: entry.browserFamily,
+        deviceClass: entry.deviceClass,
+      };
+      await withRedisTimeout(
+        this.redis.set(milestoneRedisKey(traceId), JSON.stringify(payload), "EX", MILESTONE_REDIS_TTL_SEC),
+      );
+    } catch {
+      // Silent degrade: Redis jitter/timeout must never impact WS frame delivery.
+    }
+  }
+
+  /** Returns true if this connection claimed the milestone (or Redis degraded/unavailable). */
+  private async claimMilestoneSeenInRedis(traceId: string, kind: ResponseMilestoneKind): Promise<boolean> {
+    if (!this.redis) return true;
+    try {
+      const seenKey = milestoneSeenRedisKey(traceId);
+      if (typeof this.redis.hsetnx === "function") {
+        const added = await withRedisTimeout(this.redis.hsetnx(seenKey, kind, "1"));
+        if (typeof this.redis.expire === "function") {
+          void withRedisTimeout(this.redis.expire(seenKey, MILESTONE_REDIS_TTL_SEC)).catch(() => {});
+        }
+        return added === 1;
+      }
+      if (typeof this.redis.setnx === "function") {
+        const fieldKey = `${seenKey}:${kind}`;
+        const added = await withRedisTimeout(this.redis.setnx(fieldKey, "1"));
+        if (typeof this.redis.expire === "function") {
+          void withRedisTimeout(this.redis.expire(fieldKey, MILESTONE_REDIS_TTL_SEC)).catch(() => {});
+        }
+        return added === 1;
+      }
+      return true;
+    } catch {
+      // Silent degrade on Redis error/timeout: fall back to local L1 dedupe.
+      return true;
+    }
+  }
+
+  private async observeFromRedis(
+    milestones: ResponseVisibilityMilestones,
+    pool: Pool | undefined,
+    warn: ((message: string, fields?: Record<string, unknown>) => void) | undefined,
+    observedAtMs: number,
+  ): Promise<void> {
+    if (!this.redis) return;
+    try {
+      let start = this.starts.get(milestones.traceId);
+      if (!start) {
+        const rawJson = await withRedisTimeout(this.redis.get(milestoneRedisKey(milestones.traceId)));
+        if (!rawJson) return;
+        const parsed = JSON.parse(rawJson) as Partial<SerializedMilestoneStart>;
+        if (
+          typeof parsed.startedAtMs !== "number" ||
+          !Number.isFinite(parsed.startedAtMs) ||
+          typeof parsed.sessionId !== "string" ||
+          typeof parsed.userId !== "string" ||
+          !/^\d+$/.test(parsed.userId)
+        ) {
+          return;
+        }
+        start = {
+          startedAtMs: parsed.startedAtMs,
+          sessionId: parsed.sessionId,
+          model: typeof parsed.model === "string" ? parsed.model : null,
+          userId: BigInt(parsed.userId),
+          browserFamily: sanitizeBrowserFamily(parsed.browserFamily),
+          deviceClass: sanitizeStoredDeviceClass(parsed.deviceClass),
+          seen: {},
+        };
+        if (!milestones.isFinal) {
+          this.setL1Start(milestones.traceId, start);
+        }
+      }
+      if (milestones.sessionId !== start.sessionId) return;
+      const recordKind = async (kind: ResponseMilestoneKind): Promise<void> => {
+        if (start.seen[kind]) return;
+        start.seen[kind] = true;
+        const claimed = await this.claimMilestoneSeenInRedis(milestones.traceId, kind);
+        if (!claimed) return;
+        recordTurnResponseMilestone(pool, warn, {
+          traceId: milestones.traceId,
+          sessionId: start.sessionId,
+          model: start.model,
+          userId: start.userId,
+          kind,
+          latencyMs: observedAtMs - start.startedAtMs,
+          browserFamily: start.browserFamily,
+          deviceClass: start.deviceClass,
+        });
+      };
+      if (milestones.hasThinking) await recordKind("thinking");
+      if (milestones.hasText) await recordKind("text");
+      if (milestones.isFinal) this.starts.delete(milestones.traceId);
+    } catch {
+      // Silent degrade on Redis/parse failure.
+    }
   }
 
   begin(input: {
@@ -212,23 +388,23 @@ export class TurnResponseMilestoneTracker {
     startedAtMs: number;
     browserFamily?: TelemetryBrowserFamily | null;
     deviceClass?: TelemetryDeviceClass | null;
+    clientDeviceClass?: unknown;
   }): void {
     if (
       !/^[0-9a-f]{32}$/.test(input.traceId) ||
       !/^[A-Za-z0-9_-]{1,96}$/.test(input.sessionId) ||
       !Number.isFinite(input.startedAtMs)
     ) return;
-    if (!this.starts.has(input.traceId) && this.starts.size >= this.maxEntries) {
-      const oldest = this.starts.keys().next().value as string | undefined;
-      if (oldest) this.starts.delete(oldest);
-    }
     const browserFamily = input.browserFamily !== undefined
       ? sanitizeBrowserFamily(input.browserFamily)
       : this.defaultClientTelemetry.browserFamily;
-    const deviceClass = input.deviceClass !== undefined
-      ? sanitizeDeviceClass(input.deviceClass)
-      : this.defaultClientTelemetry.deviceClass;
-    this.starts.set(input.traceId, {
+    const clientDc = sanitizeDeviceClass(input.clientDeviceClass);
+    const deviceClass = clientDc !== null
+      ? clientDc
+      : input.deviceClass !== undefined
+        ? sanitizeStoredDeviceClass(input.deviceClass)
+        : this.defaultClientTelemetry.deviceClass;
+    const entry: ResponseMilestoneStart = {
       startedAtMs: input.startedAtMs,
       sessionId: input.sessionId,
       model: input.model,
@@ -236,7 +412,11 @@ export class TurnResponseMilestoneTracker {
       browserFamily,
       deviceClass,
       seen: {},
-    });
+    };
+    this.setL1Start(input.traceId, entry);
+    if (this.redis) {
+      void this.persistStartToRedis(input.traceId, entry);
+    }
   }
 
   observe(
@@ -247,12 +427,24 @@ export class TurnResponseMilestoneTracker {
   ): void {
     const milestones = extractResponseVisibilityMilestones(raw);
     if (!milestones) return;
+    if (!milestones.hasThinking && !milestones.hasText) {
+      if (milestones.isFinal) this.starts.delete(milestones.traceId);
+      return;
+    }
     const start = this.starts.get(milestones.traceId);
-    if (!start) return;
+    if (!start) {
+      if (this.redis) {
+        void this.observeFromRedis(milestones, pool, warn, observedAtMs);
+      }
+      return;
+    }
     if (milestones.sessionId !== start.sessionId) return;
     const record = (kind: ResponseMilestoneKind): void => {
       if (start.seen[kind]) return;
       start.seen[kind] = true;
+      if (this.redis) {
+        void this.claimMilestoneSeenInRedis(milestones.traceId, kind);
+      }
       recordTurnResponseMilestone(pool, warn, {
         traceId: milestones.traceId,
         sessionId: start.sessionId,

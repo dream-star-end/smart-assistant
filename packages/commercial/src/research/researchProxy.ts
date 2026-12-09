@@ -15,9 +15,8 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import type { Dispatcher } from "undici";
 import {
@@ -74,19 +73,10 @@ import {
   putBlob as storePutBlob,
   putDocument as storePutDocument,
 } from "./store.js";
+import { defaultBlobDir, writeBlobBytesDefault } from "./blobStore.js";
 import { isResearchWorkspaceEnabled } from "./workspaceFlag.js";
 
-/** master-owned blob 暂存目录(ingest 输入字节;仅 master worker 读)。
- *  export:research/library.ts(用户会话向上传入库)与本 proxy 共用同一目录权威。 */
-export function defaultBlobDir(): string {
-  return process.env.OC_RESEARCH_BLOB_DIR?.trim() || path.join(os.tmpdir(), "oc-research-blobs");
-}
-
-/** 默认 blob 落盘实现(0600 + mkdir -p);与 resolveStore 的默认 writeBlobBytes 同一实现。 */
-export async function writeBlobBytesDefault(p: string, bytes: Buffer): Promise<void> {
-  await mkdir(path.dirname(p), { recursive: true });
-  await writeFile(p, bytes, { mode: 0o600 });
-}
+export { defaultBlobDir, writeBlobBytesDefault } from "./blobStore.js";
 
 const MAX_BLOB_BYTES = 25 * 1024 * 1024; // 25 MiB ingest 输入上限
 

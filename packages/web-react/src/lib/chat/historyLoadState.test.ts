@@ -97,8 +97,10 @@ test("App routes GET failure + messageCount through sessionHistorySurface, not E
   const here = dirname(fileURLToPath(import.meta.url));
   const srcRoot = join(here, "../..");
   const appPath = join(srcRoot, "App.tsx");
+  const workspacePath = join(srcRoot, "AuthenticatedWorkspace.tsx");
   const appFiles = [
     { path: appPath, contents: readFileSync(appPath, "utf8") },
+    { path: workspacePath, contents: readFileSync(workspacePath, "utf8") },
     ...collectSourceFiles(join(srcRoot, "hooks")),
     ...collectSourceFiles(join(srcRoot, "components")),
   ];

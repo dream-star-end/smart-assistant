@@ -2,7 +2,15 @@
  * 对话内任务单人工审批卡。展示与操作一律以用户浏览器身份 GET/POST /api/board
  * 为准;agent 工具参数只提供 id / 可选提问,不能伪造单据状态。
  */
-import { ClipboardCheck, AlertTriangle, ChevronDown, RotateCcw } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardCheck,
+  Clock,
+  RotateCcw,
+  XCircle,
+} from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useState } from "react";
 import { ApiError } from "../../lib/api";
 import { recordTicketApprovalPending, syncTicketApprovalFromTicket } from "../../lib/sessionStatus";
@@ -37,6 +45,126 @@ function isApprovable(status: TicketStatus): boolean {
   return status === "backlog" || status === "waiting_human";
 }
 
+function resolveCompactReceiptMeta(
+  settled: TaskApprovalDecisionKind | null,
+  status: TicketStatus,
+  awaitingGroupSend: boolean,
+): {
+  tone: "success" | "danger" | "neutral" | "accent" | "warning";
+  pillClass: string;
+  badgeLabel: string;
+  resultText: string;
+  resultClass: string;
+  kind: "success" | "danger" | "neutral";
+} {
+  if (settled === "approve") {
+    return {
+      tone: "success",
+      pillClass: "bg-success/12 text-success",
+      badgeLabel: "已通过",
+      resultText: awaitingGroupSend ? "已生效 · 待底部汇总发送" : "已在对话中确认",
+      resultClass: "font-medium text-success",
+      kind: "success",
+    };
+  }
+  if (settled === "reject") {
+    return {
+      tone: "danger",
+      pillClass: "bg-status-failed/12 text-danger",
+      badgeLabel: "已退回",
+      resultText: awaitingGroupSend ? "已打回 · 待底部汇总发送" : "已打回",
+      resultClass: "font-medium text-danger",
+      kind: "danger",
+    };
+  }
+  if (settled === "defer") {
+    return {
+      tone: "neutral",
+      pillClass: "bg-surface-2 text-muted",
+      badgeLabel: "已搁置",
+      resultText: awaitingGroupSend ? "已暂不处理 · 待底部汇总发送" : "已暂不处理",
+      resultClass: "text-faint",
+      kind: "neutral",
+    };
+  }
+  const tone = statusTone(status);
+  const isPositive = status === "ready" || status === "running" || status === "done";
+  const isNegative = status === "canceled" || status === "blocked";
+  return {
+    tone,
+    pillClass: isPositive
+      ? "bg-success/12 text-success"
+      : isNegative
+        ? "bg-status-failed/12 text-danger"
+        : "bg-surface-2 text-muted",
+    badgeLabel: TICKET_STATUS_LABEL[status],
+    resultText: `任务单当前已处于「${TICKET_STATUS_LABEL[status]}」状态，无需重复操作`,
+    resultClass: "text-muted",
+    kind: isPositive ? "success" : isNegative ? "danger" : "neutral",
+  };
+}
+
+function CompactTaskReceipt({
+  ticket,
+  fallbackId,
+  settled,
+  status,
+  awaitingGroupSend,
+  manualFollowUp,
+  onOpenTaskboard,
+}: {
+  ticket: Ticket;
+  fallbackId: string;
+  settled: TaskApprovalDecisionKind | null;
+  status: TicketStatus;
+  awaitingGroupSend: boolean;
+  manualFollowUp: string | null;
+  onOpenTaskboard?: (id: string) => void;
+}) {
+  const meta = resolveCompactReceiptMeta(settled, status, awaitingGroupSend);
+  const Icon = meta.kind === "success" ? CheckCircle2 : meta.kind === "danger" ? XCircle : Clock;
+  return (
+    <div
+      data-testid="task-approval-compact-receipt"
+      className="mt-1.5 rounded-xl border border-border bg-surface px-3.5 py-2.5 shadow-xs not-prose"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            className={cn(
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded-full",
+              meta.pillClass,
+            )}
+            aria-hidden
+          >
+            <Icon size={13} strokeWidth={1.75} />
+          </span>
+          <span className="shrink-0 font-mono text-caption text-faint tabular-nums">
+            {ticket.identifier}
+          </span>
+          <span className="truncate text-body font-semibold text-fg">{ticket.title}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge tone={meta.tone} size="sm">
+            {meta.badgeLabel}
+          </Badge>
+          {onOpenTaskboard ? (
+            <button
+              type="button"
+              onClick={() => onOpenTaskboard(ticket.identifier ?? fallbackId)}
+              className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft hover:text-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              在任务面板查看
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <p className={cn("mt-1.5 text-caption", meta.resultClass)}>{meta.resultText}</p>
+      {manualFollowUp ? <p className="mt-1 text-caption text-faint">{manualFollowUp}</p> : null}
+    </div>
+  );
+}
+
 export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }) {
   const { taskApproval, onOpenTaskboard } = useToolCardActions();
   const { sendUserText, busy: chatBusy } = useChatInteraction();
@@ -63,6 +191,7 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
 
   useEffect(() => {
     if (!taskApproval || !id) return;
+    void reloadTick;
     let alive = true;
     setLoading(true);
     setLoadError(null);
@@ -221,6 +350,7 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
     approvable,
     status,
     deciding,
+    settled,
     alreadySettledExternally,
     approveTicket,
   ]);
@@ -231,14 +361,61 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
     !!taskApproval && !loading && !loadError && approvable && !deciding && !chatBusy && !batchApproving;
   const approveLabel = status === "backlog" ? "批准开工" : "通过";
 
+  if (
+    taskApproval &&
+    ticket &&
+    status &&
+    !loading &&
+    !loadError &&
+    !error &&
+    !rejectOpen &&
+    (settled !== null || alreadySettledExternally)
+  ) {
+    return (
+      <CompactTaskReceipt
+        ticket={ticket}
+        fallbackId={id}
+        settled={settled}
+        status={status}
+        awaitingGroupSend={awaitingGroupSend}
+        manualFollowUp={manualFollowUp}
+        onOpenTaskboard={onOpenTaskboard}
+      />
+    );
+  }
+
+  const frameBorder =
+    loadError || error ? "border-status-failed/30" : approvable ? "border-warning/30" : "border-border";
+
   return (
-    <div className="oc-surface-card mt-1.5 overflow-hidden rounded-lg border-accent/35 not-prose">
-      <div className="flex min-h-11 items-center gap-2.5 border-b border-border/75 bg-bg/40 px-3 py-2">
-        <span className="oc-icon-badge oc-icon-badge-accent size-6">
-          <ClipboardCheck size={13} strokeWidth={1.75} />
+    <div
+      className={cn(
+        "mt-1.5 overflow-hidden rounded-xl border bg-surface shadow-xs not-prose",
+        frameBorder,
+      )}
+    >
+      <div className="flex min-h-11 items-center gap-2.5 border-b border-border/60 bg-bg/35 px-3.5 py-2">
+        <span
+          className={cn(
+            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
+            loadError || error
+              ? "bg-status-failed/12 text-danger"
+              : approvable
+                ? "bg-warning/12 text-warning"
+                : "bg-surface-2 text-muted",
+          )}
+          aria-hidden
+        >
+          {loadError ? (
+            <AlertTriangle size={13} strokeWidth={1.75} />
+          ) : (
+            <ClipboardCheck size={13} strokeWidth={1.75} />
+          )}
         </span>
-        <span className="text-body font-semibold tracking-[-0.005em] text-fg">任务待你确认</span>
-        <span className="ml-auto">
+        <span className="truncate text-body font-semibold tracking-[-0.005em] text-fg">
+          任务待你确认
+        </span>
+        <span className="ml-auto shrink-0">
           {loading ? (
             <Spinner />
           ) : loadError ? (
@@ -254,7 +431,7 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
         </span>
       </div>
 
-      <div className="px-3 py-2.5">
+      <div className="px-3.5 py-3">
         {loading ? (
           <div className="flex items-center gap-2 py-1 text-body text-faint">
             <Spinner /> 正在核验任务单…
@@ -287,16 +464,16 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
             <p className="mt-1 text-section font-semibold text-fg">{ticket.title}</p>
             {prompt ? <p className="mt-1 text-body leading-snug text-muted">{prompt}</p> : null}
             {ticket.body ? (
-              <div className="mt-2">
+              <div className="mt-2.5">
                 {bodyExpanded ? (
                   <div
                     data-testid="task-approval-body-expanded"
-                    className="oc-surface-recessed rounded-md px-3 py-2.5 text-meta leading-relaxed text-muted [&_.prose]:text-meta [&_.prose]:leading-relaxed"
+                    className="oc-surface-recessed rounded-lg px-3 py-2.5 text-meta leading-relaxed text-muted [&_.prose]:text-meta [&_.prose]:leading-relaxed"
                   >
                     <Markdown readOnly>{ticket.body}</Markdown>
                   </div>
                 ) : (
-                  <p className="oc-surface-recessed line-clamp-3 whitespace-pre-wrap rounded-md px-3 py-2 text-body leading-snug text-muted">
+                  <p className="oc-surface-recessed line-clamp-3 whitespace-pre-wrap rounded-lg px-3 py-2 text-body leading-snug text-muted">
                     {ticket.body}
                   </p>
                 )}
@@ -320,7 +497,7 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
         )}
 
         {error ? (
-          <p className="oc-callout oc-callout-danger mt-2 rounded-md px-2.5 py-1.5 text-caption text-danger">{error}</p>
+          <p className="oc-callout oc-callout-danger mt-2.5 rounded-md px-2.5 py-1.5 text-caption text-danger">{error}</p>
         ) : null}
         {chatBusy && approvable && !loading && !loadError ? (
           <output data-testid="task-approval-busy-hint" className="mt-2 block text-caption text-faint">
@@ -356,76 +533,79 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
           </div>
         )}
 
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
-          {taskApproval && (loading || approvable) && !loadError ? (
-            <>
+        {(onOpenTaskboard || (taskApproval && (loading || approvable) && !loadError)) ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+            {onOpenTaskboard ? (
               <Button
                 type="button"
-                variant="primary"
+                variant="ghost"
                 size="sm"
-                disabled={!actionable}
-                loading={deciding && !rejectOpen}
-                onClick={onApprove}
+                onClick={() => onOpenTaskboard(ticket?.identifier ?? id)}
               >
-                {approveLabel}
+                打开任务单
               </Button>
-              {status === "waiting_human" ? (
-                rejectOpen ? (
-                  <>
+            ) : (
+              <span />
+            )}
+            {taskApproval && (loading || approvable) && !loadError ? (
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {status === "waiting_human" ? (
+                  rejectOpen ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="task-approval-reject-cancel"
+                        disabled={deciding}
+                        onClick={() => {
+                          setRejectOpen(false);
+                          setRejectReason("");
+                        }}
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        disabled={!actionable || rejectReason.trim().length === 0}
+                        loading={deciding}
+                        onClick={onReject}
+                      >
+                        确认打回
+                      </Button>
+                    </>
+                  ) : (
                     <Button
                       type="button"
                       variant="danger"
                       size="sm"
-                      disabled={!actionable || rejectReason.trim().length === 0}
-                      loading={deciding}
-                      onClick={onReject}
+                      disabled={!actionable}
+                      onClick={() => setRejectOpen(true)}
                     >
-                      确认打回
+                      打回
                     </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="task-approval-reject-cancel"
-                      disabled={deciding}
-                      onClick={() => {
-                        setRejectOpen(false);
-                        setRejectReason("");
-                      }}
-                    >
-                      取消
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="danger"
-                    size="sm"
-                    disabled={!actionable}
-                    onClick={() => setRejectOpen(true)}
-                  >
-                    打回
+                  )
+                ) : status === "backlog" ? (
+                  <Button type="button" variant="ghost" size="sm" disabled={!actionable} onClick={onDefer}>
+                    暂不批准
                   </Button>
-                )
-              ) : status === "backlog" ? (
-                <Button type="button" variant="ghost" size="sm" disabled={!actionable} onClick={onDefer}>
-                  暂不批准
+                ) : null}
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={!actionable}
+                  loading={deciding && !rejectOpen}
+                  onClick={onApprove}
+                >
+                  {approveLabel}
                 </Button>
-              ) : null}
-            </>
-          ) : null}
-          {onOpenTaskboard ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className={cn("ml-auto")}
-              onClick={() => onOpenTaskboard(ticket?.identifier ?? id)}
-            >
-              打开任务单
-            </Button>
-          ) : null}
-        </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );

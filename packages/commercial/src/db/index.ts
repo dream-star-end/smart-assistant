@@ -16,10 +16,27 @@ import { loadConfig } from "../config.js";
 
 let pool: Pool | null = null;
 
+export const DEFAULT_PG_POOL_MAX = 50;
+export const MIN_PG_POOL_MAX = 5;
+export const MAX_PG_POOL_MAX = 50;
+
+export function resolvePgPoolMax(
+  envValue: string | number | undefined = process.env.COMMERCIAL_PG_POOL_MAX,
+): number {
+  if (envValue === undefined || envValue === "") return DEFAULT_PG_POOL_MAX;
+  const raw = typeof envValue === "number" ? envValue : Number(String(envValue).trim());
+  if (!Number.isInteger(raw) || raw < MIN_PG_POOL_MAX || raw > MAX_PG_POOL_MAX) {
+    throw new RangeError(
+      `COMMERCIAL_PG_POOL_MAX must be an integer in [${MIN_PG_POOL_MAX}, ${MAX_PG_POOL_MAX}], got ${String(envValue)}`,
+    );
+  }
+  return raw;
+}
+
 export interface CreatePoolOptions {
   /** 可选 override connection string。默认 loadConfig().DATABASE_URL。 */
   connectionString?: string;
-  /** 最大连接数,默认 50。 */
+  /** 最大连接数,默认 COMMERCIAL_PG_POOL_MAX (5..50, 缺省 50)。 */
   max?: number;
   /** idle 超时,ms。 */
   idleTimeoutMillis?: number;
@@ -48,7 +65,7 @@ export function createPool(opts: CreatePoolOptions = {}): Pool {
   const statementTimeout = positiveInt("statementTimeoutMs", opts.statementTimeoutMs ?? 30_000);
   const cfg: PoolConfig = {
     connectionString: opts.connectionString ?? loadConfig().DATABASE_URL,
-    max: positiveInt("max", opts.max ?? 50),
+    max: opts.max !== undefined ? positiveInt("max", opts.max) : resolvePgPoolMax(),
     idleTimeoutMillis: positiveInt("idleTimeoutMillis", opts.idleTimeoutMillis ?? 30_000),
     connectionTimeoutMillis: positiveInt("connectionTimeoutMillis", opts.connectionTimeoutMillis ?? 5_000),
     statement_timeout: statementTimeout,

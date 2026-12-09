@@ -6,16 +6,35 @@ export function makeEnginePreheatPreparation(deps: {
   resolveAllowedModel: (uid: bigint, model: string) => Promise<{ canonicalModel: string; engine: string } | null>
   listGroups: (model: string) => Promise<Array<{ id: bigint; kind: string }>>
   hasOfficial: (groupId: bigint) => Promise<boolean>
+  preheatRemotePool?: (input: {
+    uid: string
+    sessionKey: string
+    canonicalModelId: string
+  }) => Promise<unknown>
 }): (uid: bigint, args: EnginePreheatRequest) => Promise<EnginePreheatPreparation | null> {
   return async (uid, args) => {
     if (!args.modelId) return null
     try {
       const model = await deps.resolveAllowedModel(uid, args.modelId)
       if (!model) return null
-      if (model.canonicalModel.endsWith('-remote') || boxClaudeRunner(model.canonicalModel) === 'interactive') {
-        return null
+      const isRemote =
+        model.canonicalModel.endsWith('-remote') ||
+        boxClaudeRunner(model.canonicalModel) === 'interactive'
+      if (isRemote) {
+        if (args.codexOnly) return null
+        if (deps.preheatRemotePool && args.sessionId) {
+          const sessionKey = `agent:${args.agentId || 'main'}:webchat:dm:${args.sessionId}`
+          void deps.preheatRemotePool({
+            uid: uid.toString(),
+            sessionKey,
+            canonicalModelId: model.canonicalModel,
+          }).catch(() => {})
+        }
+        return { modelId: model.canonicalModel }
       }
-      if (model.engine !== 'codex') return args.codexOnly ? null : { modelId: model.canonicalModel }
+      if (model.engine !== 'codex') {
+        return args.codexOnly ? null : { modelId: model.canonicalModel }
+      }
       for (const group of await deps.listGroups(model.canonicalModel)) {
         // Never skip a preferred API group or mint a route token for speculation.
         if (group.kind !== 'official_oauth') return null
@@ -42,7 +61,7 @@ export function makeDraftEnginePreparation(deps: {
       userId: 'c:'.concat(uid.toString()), sessionId: hint.sessionId,
       agentId: hint.agentId, modelId: hint.modelId, effortLevel: hint.effortLevel,
       // Same new-row contract as migration 0198. Existing owned rows retain their policy.
-      workspaceMode: mode ?? 'isolated_v1', codexOnly: true, isCurrent,
+      workspaceMode: mode ?? 'isolated_v1', isCurrent,
     })
   }
 }

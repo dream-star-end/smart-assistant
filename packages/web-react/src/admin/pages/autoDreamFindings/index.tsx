@@ -5,7 +5,7 @@ import { Select } from '../../../components/ui/Select'
 import { cn } from '../../../lib/utils'
 import { type Column, DataTable, PageHeader, StatCard, StatCardRow, TimeAgo } from '../../components'
 import { adminGet, adminSend, apiErrorMessage } from '../../lib/adminApi'
-import { getAdminPage } from '../../registry'
+import { getAdminPage } from '../../routesMeta'
 
 type Finding = {
   id: string

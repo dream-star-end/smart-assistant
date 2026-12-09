@@ -1,5 +1,13 @@
 import { WebSocket } from "ws";
-import { isAntigravityEngineModel, type CollaborationMode } from "@openclaude/protocol";
+import {
+  isAntigravityEngineModel,
+  isCollaborationMode,
+  isHiddenSystemAgentId,
+  normalizeCollabMode,
+  parseSwarmSlashCommand,
+  sanitizeExpertTeamPayload,
+  type CollaborationMode,
+} from "@openclaude/protocol";
 import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
 import { releaseInflight } from "../../account-pool/policy/affinity.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";

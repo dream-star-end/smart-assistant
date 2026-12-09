@@ -181,7 +181,8 @@ function parseEnsureLaneRequestBody(body: Record<string, unknown>): RemoteLaneRe
     isNonEmptyStr(body.canonicalModel, 128) &&
     (body.engine === undefined || (typeof body.engine === 'string' && VALID_LANE_ENGINES.has(body.engine))) &&
     (body.allowStickyFailover === undefined || typeof body.allowStickyFailover === 'boolean') &&
-    (body.systemPromptSha256 === undefined || isHex64(body.systemPromptSha256))
+    (body.systemPromptSha256 === undefined || isHex64(body.systemPromptSha256)) &&
+    (body.slotGroupSessionKey === undefined || isNonEmptyStr(body.slotGroupSessionKey, 512))
   if (!validFields) {
     throw new RequestBodyError(400, 'INVALID_REQUEST')
   }
@@ -194,6 +195,7 @@ function parseEnsureLaneRequestBody(body: Record<string, unknown>): RemoteLaneRe
     ...(body.allowStickyFailover === true ? { allowStickyFailover: true } : {}),
     ...(requiredCapabilities !== undefined ? { requiredCapabilities } : {}),
     ...(body.systemPromptSha256 !== undefined ? { systemPromptSha256: body.systemPromptSha256 as string } : {}),
+    ...(body.slotGroupSessionKey !== undefined ? { slotGroupSessionKey: body.slotGroupSessionKey as string } : {}),
   }
 }
 

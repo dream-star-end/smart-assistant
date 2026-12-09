@@ -1,4 +1,5 @@
-import { AUTOMATIC_TURN_RETRY_MAX, isClientMessageId } from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import type { StoredPendingDispatch, StoredSession } from "../../persist";
 import { hydrateStoredControls, stripTransientControlFlags } from "../controlReceipts";
 import { type ChatMessage, type ChatSession, createSession, rebuildIndexes } from "../model";
@@ -222,6 +223,13 @@ function mergeStoredIntoExistingSession(
   existing: ChatSession,
   stored: StoredSession,
 ): void {
+  if (
+    typeof stored._writeEpoch === "number" &&
+    Number.isFinite(stored._writeEpoch) &&
+    stored._writeEpoch > (existing._writeEpoch ?? 0)
+  ) {
+    existing._writeEpoch = stored._writeEpoch;
+  }
   let changed = restoreRejectedNoticeMetadata(existing, stored);
   const referenced = carryLegacySizeRequestReferences(existing.messages, stored.messages ?? []);
   if (referenced !== existing.messages) {
@@ -307,6 +315,9 @@ function applyStoredCursorsAndInFlight(
 ): void {
   s.lastAt = typeof stored.lastAt === "number" ? stored.lastAt : s.lastAt;
   s.updatedAt = stored.updatedAt;
+  if (typeof stored._writeEpoch === "number" && Number.isFinite(stored._writeEpoch) && stored._writeEpoch > 0) {
+    s._writeEpoch = stored._writeEpoch;
+  }
   s._lastFrameSeqByKey = stored._lastFrameSeqByKey ? { ...stored._lastFrameSeqByKey } : {};
   s._lastFrameSeq = stored._lastFrameSeq;
   if (

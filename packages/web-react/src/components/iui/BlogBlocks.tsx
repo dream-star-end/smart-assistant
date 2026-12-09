@@ -12,9 +12,9 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 // 不从 lib/tutorialStudio 取文案：它会把路由模块（连带任务面板）拉进智能 UI 的依赖里。
 import { ApiError, apiErrorMessage } from "../../lib/api";
 import type { CommunityTutorialMine } from "../../lib/types";
-import { Markdown } from "../Markdown";
 import { type CommunityBlogDraftPayload, chatInteractionUnavailableText, useChatInteraction, useToolCardActions } from "../tool/context";
-import { BlogChips, BlogCover } from "../tutorials/blog/BlogArticle";
+import { BlogChips, BlogCover } from "../tutorials/blog/blogPrimitives";
+import { useIuiMarkdownRenderer } from "./markdownContext";
 import { blogCategoryLabel, blogMineStage, blogReadMinutes, compressBlogImage } from "../tutorials/blog/blogLib";
 import { Button, Modal } from "../ui";
 import {
@@ -241,6 +241,7 @@ export function BlogDraftBlock({ spec, notes, streaming, readOnly, nested }: Blo
 }
 
 function DraftPreview({ spec }: { spec: BlogDraftSpec }) {
+  const MarkdownRenderer = useIuiMarkdownRenderer();
   const [expanded, setExpanded] = useState(false);
   const images = useMemo(() => draftImages(spec.body), [spec.body]);
   // 预览：容器图片换成占位 sha，交给经验分享的图片渲染口，再按序号找回原路径走签名显示。
@@ -266,9 +267,9 @@ function DraftPreview({ spec }: { spec: BlogDraftSpec }) {
       <h3 className="oc-blog-chat-title">{spec.title}</h3>
       {spec.summary && <p className="oc-blog-chat-summary">{spec.summary}</p>}
       <div className="oc-blog-chat-body blog-prose">
-        <Markdown readOnly tutorialImage={renderImage}>
+        <MarkdownRenderer readOnly tutorialImage={renderImage}>
           {previewBody}
-        </Markdown>
+        </MarkdownRenderer>
       </div>
       <div className="oc-blog-chat-fold">
         <button type="button" className="oc-iui-text-btn" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>

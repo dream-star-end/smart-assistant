@@ -41,6 +41,85 @@ const LOCAL_RELAY_CODEX_CONTAINER_ENV_KEYS = [
   "OC_CODEX_DISABLE_RESPONSE_STORAGE",
 ] as const;
 
+/**
+ * Phase 3.2 container env stripping switch (OCV5-1155 Wave 3 §4.3).
+ * - Phase 3.1 (default, unset/'0'): dual-compat keeps the 44 hot-syncable keys in Docker Env
+ *   as fallback for older containers while newer containers prefer `RuntimeConfigClient`.
+ * - Phase 3.2 (`OC_V3_STRIP_HOT_CONTAINER_ENV=1`): skips cold-start injection of the 44
+ *   non-secret L2/cross-proc hot keys while permanently preserving all 43 L0 anchors.
+ */
+export const STRIP_HOT_CONTAINER_ENV_FLAG = "OC_V3_STRIP_HOT_CONTAINER_ENV" as const;
+
+/**
+ * Exact 44 non-secret container env keys migrated to `/internal/v3/runtime-config` hot sync
+ * (4 UI features + 18 delegate/engine knobs + 22 workspace/capability/swarm/observability keys).
+ * All 43 L0 boot/identity/secret/path/tuple anchors are strictly excluded and permanently preserved.
+ */
+export const HOT_STRIPPABLE_CONTAINER_ENV_KEYS = [
+  // UI feature flags (4)
+  "OC_P5_CHIPS",
+  "OC_P5_RECIPE_SCHEDULE",
+  "OC_P5_UNFILED_SUGGEST",
+  "OC_TIMELINE_LIFECYCLE_SHADOW",
+  // Delegate / engine policy knobs (18)
+  ...DELEGATE_KNOB_CONTAINER_ENV_KEYS,
+  // Workspace / capability / swarm / observability (22)
+  "OC_TOOL_FAILURE_AUDIT",
+  "OC_PROJECT_CONTEXT",
+  "OC_P5_PROJECT_SEARCH",
+  "OC_RESEARCH_WORKSPACE",
+  "OC_LOCAL_OBSERVABILITY_RETENTION",
+  "OC_LOCAL_EVENT_RETENTION_DAYS",
+  "OC_LOCAL_USAGE_RETENTION_DAYS",
+  "OC_REDACT_TOOL_EVENT_PREVIEWS",
+  "OC_MAX_CONCURRENT_LOCAL_SWARMS",
+  "OC_CAPSULE_RUNTIME_ENABLED",
+  "OC_MARKET_SKILL_USAGE",
+  "OC_SKILL_SHADOW_SAMPLE_RATE",
+  "OC_TASKBOARD_ENABLED",
+  "OC_CONTAINER_PREVIEW_ENABLED",
+  "OC_PROMPT_QUEUE_V1",
+  "OC_ADVISOR_OPEN_ENGINES",
+  "OC_BOX_GPT_WEB_CONTAINER_ALLOWED",
+  "OC_SELFHOST_ENGINE_LOCAL_TURNS",
+  "OC_SELFHOST_REMOTE_POOL_V4_ENABLED",
+  "OPENCLAUDE_SECONDARY_MODEL",
+  "EMBEDDING_BATCH_SIZE",
+  "LOSSLESS_TURN_TAPE_RUNTIME_BATCHING",
+] as const;
+
+export const HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET: ReadonlySet<string> = new Set(
+  HOT_STRIPPABLE_CONTAINER_ENV_KEYS,
+);
+
+export function isStripHotContainerEnvEnabledFromEnv(
+  sourceEnv: NodeJS.ProcessEnv,
+): boolean {
+  const raw = sourceEnv[STRIP_HOT_CONTAINER_ENV_FLAG]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+/**
+ * Phase 3.1/3.2 filter for assembled container Docker `Env` entries (`KEY=VALUE`).
+ * When `sourceEnv` is passed and `OC_V3_STRIP_HOT_CONTAINER_ENV` is not enabled,
+ * returns a shallow copy unchanged (Phase 3.1 dual-compat). When enabled (or when
+ * `sourceEnv` is omitted), removes the 44 hot-strippable keys while keeping all
+ * 43 L0 anchors intact.
+ */
+export function stripHotContainerEnv(
+  env: readonly string[],
+  sourceEnv?: NodeJS.ProcessEnv,
+): string[] {
+  if (sourceEnv !== undefined && !isStripHotContainerEnvEnabledFromEnv(sourceEnv)) {
+    return [...env];
+  }
+  return env.filter((entry) => {
+    const eqIdx = entry.indexOf("=");
+    const key = eqIdx >= 0 ? entry.slice(0, eqIdx) : entry;
+    return !HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET.has(key);
+  });
+}
+
 export function resolveV5LocalCcbTransportEnv(
   input: V5LocalCcbTransportEnvInput,
 ): string[] {
@@ -157,7 +236,6 @@ export interface ModelAuthorityContainerEnvInput {
   promptQueueEnabled: boolean;
   cc5Prepared: Cc5PreparedContainer | null;
   cc5KeyringAssignment: string | undefined;
-  legacyCc5TestEnabled?: boolean;
   selfhostEngineLocalTurns: string | undefined;
   advisorOpenEnginesRaw: string | undefined;
 }
@@ -176,12 +254,6 @@ export function appendModelAuthorityContainerEnv(
       "OC_SELFHOST_REMOTE_POOL_V4_ENABLED=1",
       `OC_SELFHOST_REMOTE_POOL_V4_UID=${input.uid}`,
     );
-    if (input.legacyCc5TestEnabled) {
-      env.push(
-        "OC_SELFHOST_CC5_T1555U_ENABLED=1",
-        `OC_SELFHOST_CC5_T1555U_TEST_UID=${input.uid}`,
-      );
-    }
   }
   if (!input.promptQueueEnabled) {
     env.push(`OC_USER_ID=${String(input.uid)}`);

@@ -13,6 +13,10 @@ import { permanentCodexWaiverReason } from '../billing/codexFinalizer.js'
 import { isProducerFenced, resetProducerFenceForTests } from '../db/liveTurnFrames.js'
 import type { ContainerCallResult } from '../dispatch/containerDispatchClient.js'
 import {
+  _clearDispatchPersistBacklogProbesForTest,
+  registerDispatchPersistBacklogProbe,
+} from '../dispatch/persistBacklogProbe.js'
+import {
   DEFAULT_ACCEPTED_STUCK_FLOOR_MS,
   MAX_ACCEPTED_STUCK_MS,
   _resetVisibleOrphanScanOffset,
@@ -2997,5 +3001,118 @@ describe('OCV5-1016 headless internal sessions skip visible_fallback & friction'
     })
     assert.equal(friction.length, 0)
     assert.equal(nudges.length, 0)
+  })
+})
+
+describe('OCV5-1146 P0-2a: persist backlog watermark probe prevents interrupt_tapeless false kill', () => {
+  const nowMs = 1_700_000_000_000
+
+  function tapelessRunningContainerRow(dispatchId: string): Raw {
+    return {
+      trace_id: '60500000000000000000000000001146',
+      dispatch_id: dispatchId,
+      attempt_no: 1,
+      user_id: '3',
+      session_id: 'sess-backlog-1146',
+      client_message_id: `cm-${dispatchId}`,
+      status: 'accepted',
+      admitted_at: new Date(nowMs - 20 * 60_000),
+      accepted_at: new Date(nowMs - 20 * 60_000),
+      tape_visible_at: null,
+      tape_part_count: null,
+      tape_id: null,
+      tape_parts_rows: '0',
+      last_frame_at: null,
+      first_visible_at: null,
+      container_running: true,
+      agent_container_id: 99,
+      runtime_kind: 'docker',
+    }
+  }
+
+  test('skips interrupt_tapeless without probing container when deps.hasPersistBacklogForDispatch returns true', async () => {
+    _resetVisibleOrphanScanOffset()
+    _clearDispatchPersistBacklogProbesForTest()
+    const dispatchId = 'd-backlog-skip-1'
+    const pool = makeFakePool({
+      visibleOrphans: [tapelessRunningContainerRow(dispatchId)],
+    })
+    let probed = 0
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => nowMs,
+      listCarrierDeadDispatchIds: async () => [],
+      hasPersistBacklogForDispatch: (id) => id === dispatchId,
+      container: {
+        ...noContainer,
+        getDispatchState: async () => {
+          probed++
+          return { kind: 'ok', state: 'absent' }
+        },
+      },
+    })
+    assert.equal(counts.visibleOrphans, 0)
+    assert.equal(probed, 0, 'persist backlog must short-circuit via classifyVisibleOrphan skip')
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+      false,
+    )
+  })
+
+  test('queries registered in-process persist backlog probe and respects OC_V5_PERSIST_BACKLOG_PROBE=0 rollback', async () => {
+    _resetVisibleOrphanScanOffset()
+    _clearDispatchPersistBacklogProbesForTest()
+    const dispatchId = 'd-backlog-registry-1'
+    const unregister = registerDispatchPersistBacklogProbe((id) => id === dispatchId)
+    try {
+      const pool1 = makeFakePool({
+        visibleOrphans: [tapelessRunningContainerRow(dispatchId)],
+      })
+      let probed1 = 0
+      const counts1 = await runReconcileTick({
+        pool: pool1 as unknown as Pool,
+        now: () => nowMs,
+        listCarrierDeadDispatchIds: async () => [],
+        container: {
+          ...noContainer,
+          getDispatchState: async () => {
+            probed1++
+            return { kind: 'ok', state: 'absent' }
+          },
+        },
+      })
+      assert.equal(counts1.visibleOrphans, 0)
+      assert.equal(probed1, 0)
+
+      // Env kill-switch restores legacy behavior (calls getDispatchState on tapeless candidate).
+      const prevEnv = process.env.OC_V5_PERSIST_BACKLOG_PROBE
+      process.env.OC_V5_PERSIST_BACKLOG_PROBE = '0'
+      try {
+        _resetVisibleOrphanScanOffset()
+        const pool2 = makeFakePool({
+          visibleOrphans: [tapelessRunningContainerRow(dispatchId)],
+        })
+        let probed2 = 0
+        await runReconcileTick({
+          pool: pool2 as unknown as Pool,
+          now: () => nowMs,
+          listCarrierDeadDispatchIds: async () => [],
+          container: {
+            ...noContainer,
+            getDispatchState: async () => {
+              probed2++
+              return { kind: 'ok', state: 'absent' }
+            },
+          },
+        })
+        assert.equal(probed2, 1, 'OC_V5_PERSIST_BACKLOG_PROBE=0 disables persist backlog probe')
+      } finally {
+        if (prevEnv === undefined) Reflect.deleteProperty(process.env, 'OC_V5_PERSIST_BACKLOG_PROBE')
+        else process.env.OC_V5_PERSIST_BACKLOG_PROBE = prevEnv
+      }
+    } finally {
+      unregister()
+      _clearDispatchPersistBacklogProbesForTest()
+    }
   })
 })

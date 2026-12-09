@@ -2467,7 +2467,8 @@ run_migrations_from_release() { # <rel>  失败 return 1,不 exit(调用方走�
   url="$(read_env_db_url)" || return 1
   assert_connected_db "$url" || return 1
   [[ -d "$rel/node_modules" ]] || { mlog "release 无 node_modules,无法跑 migration"; return 1; }
-  migration_pgoptions="${PGOPTIONS:+${PGOPTIONS} }-c openclaude.migration_profile=v5-selfhost"
+  # 保持 openclaude.migration_profile=v5-selfhost 以满足历史 0210 跳过 uid 1/4 grant 契约，并设边界锁等待。
+  migration_pgoptions="${PGOPTIONS:+${PGOPTIONS} }-c openclaude.migration_profile=v5-selfhost -c lock_timeout=15s -c statement_timeout=300s"
   if ! ( cd "$rel" && env PGOPTIONS="$migration_pgoptions" DATABASE_URL="$url" REDIS_URL="$REDIS_URL" \
       COMMERCIAL_ENABLED=1 COMMERCIAL_AUTO_MIGRATE=1 \
       npx --no-install tsx packages/commercial/src/db/migrate.ts ); then

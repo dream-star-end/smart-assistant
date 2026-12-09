@@ -330,6 +330,10 @@ export const DURABLE_TABLES: readonly string[] = [
   // OCV5-1008 (20261207095946): user-owned Remote MCP server registry; lifetime follows
   // explicit user deletion or users(id) ON DELETE CASCADE, no time-based sweep.
   "user_remote_mcp_servers",
+  // OCV5-1155 (20261208160000): single-row monotonic L1/L2 config sync epoch counter (id=1).
+  "config_sync_epoch",
+  // OCV5-1155 (20261208160000): low-volume admin system_settings change history for diff/rollback.
+  "system_settings_history",
 ] as const;
 
 /**

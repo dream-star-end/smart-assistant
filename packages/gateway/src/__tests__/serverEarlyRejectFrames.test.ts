@@ -21,7 +21,7 @@ import {
   _turnStatusWireFields,
   GATEWAY_PENDING_PERMISSION_TTL_MS,
 } from '../server.js'
-import { sessionStartFailureMessage } from '../turnFrames.js'
+import { sessionStartFailureErrorCode, sessionStartFailureMessage } from '../turnFrames.js'
 
 const PEER = { id: 'u1', kind: 'dm' as const }
 
@@ -265,5 +265,21 @@ describe('sessionStartFailureMessage', () => {
     const msg = sessionStartFailureMessage('ENGINE_NOT_ENABLED')
     assert.ok(!msg.includes('ENGINE_NOT_ENABLED'))
     assert.ok(msg.includes('这一轮没能开始'))
+  })
+})
+
+describe('sessionStartFailureErrorCode', () => {
+  it('maps new-chat-required start failures to new_session_required and others to engine_error', () => {
+    for (const code of [
+      'CC5_BACKEND_REQUIRES_NEW_SESSION',
+      'CC5_BACKEND_SCOPE_CHANGED_NEW_CHAT_REQUIRED',
+      'CC5_BACKEND_SCOPE_CHANGED',
+      'CC5_TEST_REMOTE_RESUME_UNSUPPORTED',
+    ]) {
+      assert.equal(sessionStartFailureErrorCode(code), 'new_session_required', code)
+    }
+    for (const code of ['SESSION_START_FAILED', 'ENGINE_NOT_ENABLED', 'MODEL_SWITCH_IN_PROGRESS']) {
+      assert.equal(sessionStartFailureErrorCode(code), 'engine_error', code)
+    }
   })
 })

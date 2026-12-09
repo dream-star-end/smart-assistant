@@ -1,4 +1,5 @@
-import { isClientMessageId, normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
+import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import type { ChatMessage, ChatSession } from "./model";
 import type { DeferredTerminalErrorPaint } from "./reducer";
 import type { StoredSession } from "../persist";

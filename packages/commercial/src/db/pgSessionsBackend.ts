@@ -38,28 +38,18 @@ import {
   isLosslessRuntimeBatchingEnabled, materializeLosslessTurn,
   materializeRootDomainAgentGroupRecord, parseLosslessTurnPayload,
   type LosslessTurnPayload,
-} from "../http/losslessTurnTape.js";
-import { bumpGoalUsageSnapshotForTape } from "../goal/goalStateService.js";
-import { ensurePendingTurnWaiverInTransaction } from "../billing/refund.js";
-import {
-  lockTurnBillingKeys, lockTurnPersistenceKeys, numericCommercialUserId,
-} from "../billing/turnLock.js";
-import {
-  recoverAdmissionAfterRestart, reconcileAdmissionRestarts,
-} from "../dispatch/admissionRestartRecovery.js";
-import {
-  admitDispatch, casToManualReconcile, casToTerminal, getDispatch,
-} from "../dispatch/turnDispatchStore.js";
-import {
-  bindRecoveryJobDispatch, enqueueAutomaticRecoveryJob, lockRecoveryRoot,
-  pauseSilentRecoveryLineage, settleRecoveryJobForTape,
-} from "../dispatch/turnRecoveryStore.js";
-import {
-  cancelPendingPermissionPromptsForTurn, readPermissionPromptSnapshot,
-  readPermissionPromptsByRequestIds, serializePermissionPromptEntry, settleStopControlsForTurn,
-} from "../dispatch/turnControlStore.js";
+} from "./sessions/losslessTurnTapeCore.js";
 
-import type { PgSessionsCtx, PgSessionsDeps } from "./sessions/deps.js";
+import {
+  configurePgSessionsRuntimeDeps,
+  createRuntimePgSessionsBillingDeps,
+  createRuntimePgSessionsDispatchDeps,
+  createRuntimePgSessionsGoalDeps,
+  resetPgSessionsRuntimeDepsForTest,
+  type PgSessionsCtx,
+  type PgSessionsDeps,
+  type PgSessionsRuntimeDeps,
+} from "./sessions/deps.js";
 import type {
   DirectTapePageHead, LateDelegateRootDecision, LosslessTurnTapeFinalizeResult,
   LosslessTurnTapeStorageFormat, PgSessionsBackend, PgSessionsBackendOptions,
@@ -161,19 +151,9 @@ const PG_SESSIONS_DEPS: PgSessionsDeps = {
     isLosslessRuntimeBatchingEnabled, materializeLosslessTurn,
     materializeRootDomainAgentGroupRecord, parseLosslessTurnPayload,
   },
-  goal: { bumpGoalUsageSnapshotForTape },
-  billing: {
-    ensurePendingTurnWaiverInTransaction,
-    lockTurnBillingKeys, lockTurnPersistenceKeys, numericCommercialUserId,
-  },
-  dispatch: {
-    recoverAdmissionAfterRestart, reconcileAdmissionRestarts,
-    admitDispatch, casToManualReconcile, casToTerminal, getDispatch,
-    bindRecoveryJobDispatch, enqueueAutomaticRecoveryJob, lockRecoveryRoot,
-    pauseSilentRecoveryLineage, settleRecoveryJobForTape,
-    cancelPendingPermissionPromptsForTurn, readPermissionPromptSnapshot,
-    readPermissionPromptsByRequestIds, serializePermissionPromptEntry, settleStopControlsForTurn,
-  },
+  goal: createRuntimePgSessionsGoalDeps(),
+  billing: createRuntimePgSessionsBillingDeps(),
+  dispatch: createRuntimePgSessionsDispatchDeps(),
   usesNativeFiniteContextEngine,
   continuationOwnerSqlCol: "t.continuation_of_turn_key",
   headerContinuationExtras: directTapeHeaderContinuation,
@@ -289,6 +269,8 @@ export function createPgSessionsBackend(
 export { leftoverFramesToRecoveryRecords } from "./sessionRecoveryEvidence.js";
 export type { HydratedRuntimeBatchDescriptor } from "./runtimeBatch.js";
 export {
+  configurePgSessionsRuntimeDeps,
+  resetPgSessionsRuntimeDepsForTest,
   _resetAutomaticRecoveryReconcileSkipsForTest,
   withTx,
   stageUsageCostLocatorInBillingTransaction,
@@ -333,4 +315,4 @@ export type {
   TapeRecordPayloadChunk,
   SessionsGcSweeperOptions,
 } from "./sessions/types.js";
-export type { MessageLike };
+export type { MessageLike, PgSessionsRuntimeDeps };

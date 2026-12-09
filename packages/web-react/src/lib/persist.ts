@@ -14,7 +14,7 @@
  *    无需真实 IndexedDB 即可单测核心逻辑。
  */
 import { TEAM_CARD_CLIENT_DISPLAY_FIELDS } from "@openclaude/protocol/teamCards";
-import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import type {
   BashTail,
   ChatMessage,
@@ -34,6 +34,7 @@ import {
   dbNameForUser,
   dispatchDbNameForUser,
   SessionStore,
+  type SessionPutResult,
   type StoredPendingControl,
   type StoredPendingDispatch,
   type StoredPendingDispatchRecord,
@@ -46,6 +47,7 @@ export {
   dbNameForUser,
   dispatchDbNameForUser,
   SessionStore,
+  type SessionPutResult,
   type StoredPendingControl,
   type StoredPendingDispatch,
   type StoredPendingDispatchRecord,

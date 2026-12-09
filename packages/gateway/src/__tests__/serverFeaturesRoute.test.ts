@@ -30,16 +30,21 @@ describe('GET /api/features', () => {
     assert.deepEqual(JSON.parse(JSON.stringify(body)), body)
   })
 
-  it('server.ts serves it from process.env, GET only, and /api/config carries the same object', () => {
+  it('routes/appConfig.ts serves GET /api/features with runtimeConfig fallback + ETag/304, and /api/config carries the same features', () => {
     const at = routeSrc.indexOf("url.pathname === '/api/features'")
     assert.ok(at >= 0, "routes/appConfig.ts must dispatch url.pathname === '/api/features'")
-    const block = routeSrc.slice(at, at + 400)
-    assert.match(block, /req\.method !== 'GET'/)
-    assert.match(block, /features: readServerFeatures\(process\.env\)/)
     const cfgAt = routeSrc.indexOf("url.pathname === '/api/config'")
     assert.ok(cfgAt > at)
+    const block = routeSrc.slice(at, cfgAt)
+    assert.match(block, /req\.method !== 'GET'/)
+    assert.match(block, /io\.getServerFeatures/)
+    assert.match(block, /readServerFeatures\(process\.env\)/)
+    assert.match(block, /X-OpenClaude-Config-Epoch/)
+    assert.match(block, /Cache-Control.*no-store/)
+    assert.match(block, /res\.writeHead\(304/)
     const cfgBlock = routeSrc.slice(cfgAt, routeSrc.indexOf('return true\n', cfgAt))
-    assert.match(cfgBlock, /features: readServerFeatures\(process\.env\)/)
+    assert.match(cfgBlock, /io\.getServerFeatures/)
+    assert.match(cfgBlock, /readServerFeatures\(process\.env\)/)
     assert.ok(serverSrc.includes("'/api/features'"), 'KNOWN_ROUTES must list /api/features')
   })
 

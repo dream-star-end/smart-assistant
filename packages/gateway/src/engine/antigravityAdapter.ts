@@ -19,12 +19,12 @@ import { antigravityCliModelId, type GoalStateSnapshot } from '@openclaude/proto
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import type { EngineAdapter, EngineCapabilities, EngineTurnRun, TurnParams } from './engineAdapter.js'
-import type { PartialSnapshot, TurnSummary } from './engineEvents.js'
+import type { EngineEvent, PartialSnapshot, TurnSummary } from './engineEvents.js'
+import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import { SubprocessRunner, recordContextEvalEvent } from '../subprocessRunner.js'
 import { type EngineCreateOpts, registerEngine, registerEngineRemoteContext } from './registry.js'
 import { buildCodexEnv } from './codexShared.js'
 import { createLogger } from '../logger.js'
-import { probeEnvFacts } from '../envProbe.js'
 import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
@@ -43,7 +43,6 @@ import {
 import { awaitLocalAntigravitySwarmSlotIfActive } from './antigravitySwarmConcurrency.js'
 import { awaitPendingNativeRosterWriteAsync } from './antigravitySwarmAsyncCleanup.js'
 import { applyRemoteSwarmMcpEnvToProfile, probeAntigravityRouteHeartbeat } from './antigravityDeadlockGuard.js'
-import { prepareAntigravityNativeTrajectory } from './antigravityNativeTrajectory.js'
 import {
   ANTIGRAVITY_ERROR_STEP, ANTIGRAVITY_MAX_PROMPT_BYTES, ANTIGRAVITY_RELAY_PATH_PREFIX,
   ANTIGRAVITY_RESUMED_PREAMBLE, CONVERSATION_ID_RE, EMPTY_SIGNALS, KEEPALIVE_INTERVAL_MS,
@@ -52,12 +51,35 @@ import {
   type AntigravityDeliveryDependencies, type AntigravityRouteOverride,
   type AntigravityTimingTestHooks, type TurnContext,
 } from './antigravity/types.js'
-import { emitOmittedBinaryNotice, ensureToolBackfiller, finishAntigravityError } from './antigravity/streamProtocol.js'
+import { emitOmittedBinaryNotice, finishAntigravityError } from './antigravity/streamProtocol.js'
 import {
-  cleanupAntigravityTurnLaunch, commitTerminalSwarmBoard, ensureSwarmWatcher,
+  cleanupAntigravityTurnLaunch, commitTerminalSwarmBoard, ensureSwarmWatcher, ensureThinkingWatcher,
   forceEndAntigravityTurn, interruptAntigravityTurn, reapAntigravityTurnProcessGroupBounded,
-  shutdownAntigravityTurn, spawnAntigravityChild, stopAntigravityKeepalive, type AntigravityLifecycleHost,
+  shutdownAntigravityTurn, stopAntigravityKeepalive, type AntigravityLifecycleHost,
 } from './antigravity/turnLifecycle.js'
+import {
+  AntigravityComposeCache,
+  buildComposePlatformFingerprint,
+  sharedAntigravityTrajectoryBaselineCache,
+  type ComposedPlatformContent,
+} from './antigravity/turnPrepCache.js'
+import {
+  type AntigravityPersistentProcess,
+  resolveAntigravityPersistentMode,
+  shutdownAllPersistentAntigravityProcessesForTests,
+} from './antigravity/persistentProcess.js'
+import {
+  buildAntigravityCliArgs,
+  buildAntigravityPlatformInput,
+  buildPersistentLaunchFingerprint,
+  dispatchAntigravityTurnProcess,
+  prepareNativeTrajectoryForTurn,
+  runAntigravityPreheat,
+  type AntigravityDispatchHost,
+  type AntigravityPreheatOptions,
+} from './antigravity/turnDispatch.js'
+
+export type { AntigravityPreheatOptions }
 
 export {
   ANTIGRAVITY_ERROR_STEP,
@@ -99,7 +121,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: false,
     emitsToolInputDeltas: false,
     supportsNativeCompact: false,
+    nativeCompactMode: 'none',
     multimodalInput: 'text-only',
+    supportsAdvisor: true,
+    promptSlotProfile: 'antigravity',
+    supportsLiteratureSlot: true,
+    advisorConsultKind: 'antigravity_lease',
   }
 
   private readonly opts: EngineCreateOpts
@@ -113,7 +140,11 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   private traceId: string | undefined
   private drain: Promise<void> = Promise.resolve()
   private platformGoal: GoalStateSnapshot | null = null
+  private readonly composeCache = new AntigravityComposeCache()
+  private persistentProc: AntigravityPersistentProcess | null = null
+  private preheatInFlight: Promise<void> | null = null
   private readonly lifecycleHost: AntigravityLifecycleHost
+  private readonly dispatchHost: AntigravityDispatchHost
   readonly supportsReadOnly = true; lastActivityAt = 0
 
   constructor(opts: EngineCreateOpts, private readonly deliveryDeps: AntigravityDeliveryDependencies = {}) {
@@ -130,6 +161,34 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       })
     }
     this.lifecycleHost = this.buildLifecycleHost()
+    this.dispatchHost = this.buildDispatchHost()
+  }
+
+  private buildDispatchHost(): AntigravityDispatchHost {
+    return {
+      opts: this.opts,
+      deliveryDeps: this.deliveryDeps,
+      lifecycleHost: this.lifecycleHost,
+      getTimingHooks: () => timingTestHooks,
+      getRoute: () => this.route,
+      getNativeId: () => this.nativeId,
+      getCurrentModel: () => this.currentModel,
+      getCurrentEffort: () => this.currentEffort,
+      getTraceId: () => this.traceId,
+      getActive: () => this.active,
+      getPersistentProc: () => this.persistentProc,
+      setPersistentProc: (proc) => { this.persistentProc = proc },
+      retirePersistentProcess: (reason) => this.retirePersistentProcess(reason),
+      cliBin: () => this.cliBin(),
+      retireIfAborted: (ctx) => this.retireIfAborted(ctx),
+      buildTurnProjection: (ctx, route, readOnly, hermeticNoTools, workspaceCwd) =>
+        this.buildTurnProjection(ctx, route, readOnly, hermeticNoTools, workspaceCwd),
+      buildTurnSpawnEnv: (projection, cloudCodeUrl, readOnly, hermeticNoTools, turnReapTag) =>
+        this.buildTurnSpawnEnv(projection, cloudCodeUrl, readOnly, hermeticNoTools, turnReapTag),
+      composePlatformContent: (repoSnapshot, availableMcpTools, cwdDecision, readOnly, overrides) =>
+        this.composePlatformContent(repoSnapshot, availableMcpTools, cwdDecision, readOnly, overrides),
+      emitSpawnEvent: (payload) => { this.emit('spawn', payload) },
+    }
   }
 
   private buildLifecycleHost(): AntigravityLifecycleHost {
@@ -138,6 +197,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       deliveryDeps: this.deliveryDeps,
       getTimingHooks: () => timingTestHooks,
       ensureSwarmWatcher: (ctx, id) => ensureSwarmWatcher(ctx, id, this.lifecycleHost),
+      ensureThinkingWatcher: (ctx, id) => ensureThinkingWatcher(ctx, id, this.lifecycleHost),
       stopKeepalive: (ctx) => stopAntigravityKeepalive(ctx),
       commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts),
       reapTurnProcessGroupBounded: (ctx, opts) => reapAntigravityTurnProcessGroupBounded(ctx, timingTestHooks, opts),
@@ -160,6 +220,35 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
 
   start(): Promise<void> { return Promise.resolve() }
 
+  /**
+   * Optional session-open / resume preheat (OCV5-1133 Wave 2 + Wave 3):
+   * - Always warms prompt-context composition, CLI binary SHA-256 verification, and
+   *   resumed trajectory baseline caches with zero upstream LLM calls.
+   * - When a valid route is available (via `opts.route` or prior `setAntigravityRoute`)
+   *   and persistent mode is enabled, also spawns the warm persistent CLI process to
+   *   complete CLI + MCP handshake ahead of turn 1.
+   */
+  preheat(opts?: AntigravityPreheatOptions): Promise<void> {
+    if (this.active && !this.active.terminal && !this.active.abandoned) return Promise.resolve()
+    if (this.preheatInFlight) return this.preheatInFlight
+    const work = runAntigravityPreheat(this.dispatchHost, opts).finally(() => {
+      if (this.preheatInFlight === work) this.preheatInFlight = null
+    })
+    this.preheatInFlight = work
+    return work
+  }
+
+  private async retirePersistentProcess(reason: string): Promise<void> {
+    const proc = this.persistentProc
+    if (!proc || proc.isBusy) return
+    this.persistentProc = null
+    await proc.retireAndShutdown(reason)
+  }
+
+  get persistentProcessPid(): number | null {
+    return this.persistentProc?.isAlive ? (this.persistentProc.pid ?? null) : null
+  }
+
   setAntigravityRoute(route: AntigravityRouteOverride | null | undefined): void {
     this.route = route ? { ...route } : null
   }
@@ -174,13 +263,41 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   }
 
   private createTurnContext(params: TurnParams, resolveSummary: (summary: TurnSummary | null) => void): TurnContext {
-    return {
+    let ctxRef: TurnContext | null = null
+    const modelProgress = new ModelProgressEmitter(
+      (phase) => this.emit('model_progress', phase),
+      { isFinalized: () => Boolean(ctxRef && (ctxRef.terminal || ctxRef.abandoned || this.active !== ctxRef)) },
+    )
+    const wrappedParams: TurnParams = {
+      ...params,
+      onEvent: (event: EngineEvent) => {
+        if (event.kind === 'block') {
+          if (event.block.kind === 'thinking') {
+            modelProgress.markThinkingStart()
+          } else if (
+            event.block.kind === 'tool_use' ||
+            (event.block.kind === 'text' && Boolean(ctxRef && (ctxRef.sawOutput || ctxRef.stdoutEvents > 0)))
+          ) {
+            modelProgress.markContentOrTool()
+          }
+        } else if (event.kind === 'tool_use_detected') {
+          modelProgress.markContentOrTool()
+        } else if (event.kind === 'final' || event.kind === 'error') {
+          modelProgress.finalize()
+        }
+        params.onEvent(event)
+      },
+    }
+    const ctx: TurnContext = {
       timing: new PassiveStageTiming(
         { engine: 'antigravity', generation: 1, traceId: params.traceId, sessionKey: this.opts.sessionKey, model: this.currentModel },
         (fields) => log.info('engine_turn_timing', { ...fields }),
       ),
-      params, startedAt: Date.now(), proc: null, projection: null,
+      params: wrappedParams, startedAt: Date.now(), proc: null, projection: null,
       assistantText: '', answerText: '', assistantSegments: [], lastWasText: false,
+      thinkingText: '', thinkingSegments: [], lastWasThinking: false,
+      streamThinkingByStep: new Map(), thinkingWatcher: null, maxObservedStepIndex: null,
+      persistentTurn: false, persistentRelease: null, persistentRetire: null,
       tools: new Map(), toolStartedAt: new Map(), boundedFileToolStartedAt: new Map(), pendingToolIds: new Set(),
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 },
       stderr: '', conversationId: null, initConversationId: null, resultConversationId: null, requestedConversationId: null,
@@ -199,7 +316,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       workerUsageDelta: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 },
       releaseSwarmSlot: null, workspaceCwd: null, toolBackfiller: null, resolveSummary, resolveDrain: null,
     }
+    ctxRef = ctx
+    this.turnProgressByCtx.set(ctx, modelProgress)
+    return ctx
   }
+
+  private readonly turnProgressByCtx = new WeakMap<TurnContext, ModelProgressEmitter>()
 
   submitTurn(params: TurnParams): EngineTurnRun {
     let resolveSummary!: (summary: TurnSummary | null) => void
@@ -212,6 +334,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       void cleanupAntigravityTurnLaunch(ctx, this.opts.sessionKey)
       const alreadySettled = ctx.terminal || ctx.abandoned
       if (!alreadySettled) {
+        this.turnProgressByCtx.get(ctx)?.finalize()
         finishAntigravityError(ctx, String((err as Error)?.message ?? err), this.lifecycleHost)
         if (this.active === ctx) this.active = null
       }
@@ -223,7 +346,10 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     return {
       submitted,
       summary,
-      end: () => forceEndAntigravityTurn(ctx, this.lifecycleHost),
+      end: () => {
+        this.turnProgressByCtx.get(ctx)?.finalize()
+        forceEndAntigravityTurn(ctx, this.lifecycleHost)
+      },
       getPartialSnapshot: () => snapshotOf(ctx),
       getPhantomSignals: () => ({ ...EMPTY_SIGNALS }),
       get finalized() { return ctx.terminal },
@@ -252,40 +378,13 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     hermeticNoTools: boolean,
     workspaceCwd: string,
   ): AntigravityPlatformProjection {
-    const projection = projectAntigravityPlatform({
-      systemHelpContextFile: this.opts.systemHelpContextFile,
-      credential: {
-        accessToken: route.accessToken,
-        accessTokenExpiresAt: route.accessTokenExpiresAt,
-        ...(route.idToken ? { idToken: route.idToken } : {}),
-      },
-      identityCompat: this.opts.identityCompat,
-      agentId: this.opts.agentId,
-      projectId: this.opts.projectId,
-      sessionKey: this.opts.sessionKey,
+    const platformInput = buildAntigravityPlatformInput(this.dispatchHost, route, readOnly, hermeticNoTools, workspaceCwd, {
       traceId: ctx.params.traceId,
-      gatewayPort: this.opts.config.gateway.port,
-      gatewayToken: this.opts.config.gateway.accessToken ?? '',
-      delegationDepth: this.opts.delegationDepth ?? 0,
-      ...(ctx.params.consultTurn && ctx.params.turnKey
-        ? {
-            consultTurn: {
-              turnKey: ctx.params.turnKey,
-              turnIndex: ctx.params.consultTurn.turnIndex,
-              configVersion: ctx.params.consultTurn.configVersion,
-            },
-          }
-        : {}),
-      claudeCodePath: this.opts.config.auth.claudeCodePath,
-      skillEvalMode: this.opts.skillEvalMode,
-      skillEvalExclude: this.opts.skillEvalExclude,
-      skillEvalDraft: this.opts.skillEvalDraft,
-      skillTrainRunId: this.opts.skillTrainRunId,
-      hostBin: readOnly ? null : probeEnvFacts().hostBin,
-      readOnly,
-      hermeticNoTools,
-      workspaceCwd, requestedConversationId: this.nativeId, swarmPlaybookPolicy: ctx.params.antigravitySwarmCompaction?.playbookPolicy,
+      consultTurn: ctx.params.consultTurn,
+      turnKey: ctx.params.turnKey,
+      swarmPlaybookPolicy: ctx.params.antigravitySwarmCompaction?.playbookPolicy,
     })
+    const projection = projectAntigravityPlatform(platformInput)
     ctx.projection = projection
     log.info('antigravity CLI credential projected', {
       sessionKey: this.opts.sessionKey,
@@ -375,26 +474,48 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       repoSnapshot,
       projectBound: Boolean(this.opts.projectId),
     })
-    const projection = this.buildTurnProjection(ctx, route, readOnly, hermeticNoTools, cwdDecision.cwd)
+    const bin = this.cliBin()
+    const persistentEligible =
+      resolveAntigravityPersistentMode() === 'on' &&
+      !readOnly &&
+      !hermeticNoTools &&
+      !ctx.params.consultTurn
+    const platformInput = buildAntigravityPlatformInput(this.dispatchHost, route, readOnly, hermeticNoTools, cwdDecision.cwd, {
+      traceId: ctx.params.traceId,
+      consultTurn: ctx.params.consultTurn,
+      turnKey: ctx.params.turnKey,
+      swarmPlaybookPolicy: ctx.params.antigravitySwarmCompaction?.playbookPolicy,
+    })
+    const persistentFingerprint = persistentEligible
+      ? buildPersistentLaunchFingerprint(bin, cliModel, cwdDecision.cwd, platformInput)
+      : null
+
+    const reusablePersistent =
+      persistentEligible && persistentFingerprint && this.persistentProc?.canServe(persistentFingerprint, this.nativeId)
+        ? this.persistentProc
+        : null
+
+    if (persistentEligible && !reusablePersistent && this.persistentProc && !this.persistentProc.isBusy) {
+      await this.retirePersistentProcess('launch_fingerprint_changed')
+      if (this.retireIfAborted(ctx)) return
+    }
+
+    const projection = reusablePersistent
+      ? reusablePersistent.projection
+      : this.buildTurnProjection(ctx, route, readOnly, hermeticNoTools, cwdDecision.cwd)
+    ctx.projection = projection
     const composed = await this.composePlatformContent(repoSnapshot, projection.advertisedMcpTools, cwdDecision, readOnly)
     if (this.retireIfAborted(ctx)) return
     const line = await this.prepareBoundedTurnLine(ctx, projection, composed, cwdDecision.cwd, hermeticNoTools)
     if (this.retireIfAborted(ctx)) return
 
     const conversationsDir = join(projection.root, 'home', '.gemini', 'antigravity-cli', 'conversations')
-    const bin = this.cliBin()
-    ctx.nativeBinding = await (this.deliveryDeps.nativeTrajectory?.prepare ?? prepareAntigravityNativeTrajectory)({
-      cliPath: bin,
-      conversationsDir,
-      requestedResumeId: ctx.requestedConversationId ?? undefined,
-      message: JSON.parse(line).message as { content: string },
-    })
+    ctx.nativeBinding = await prepareNativeTrajectoryForTurn(this.dispatchHost, ctx, bin, conversationsDir, line)
     if (this.retireIfAborted(ctx)) return
     if (ctx.requestedConversationId && ctx.nativeBinding.baseline === null) {
       throw new Error('ANTIGRAVITY_RESUME_BASELINE_UNKNOWN: native launch boundary unavailable')
     }
-    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--model', cliModel, '--dangerously-skip-permissions', '--disable-slash-commands']
-    if (ctx.requestedConversationId) args.push('--conversation', ctx.requestedConversationId)
+    const args = buildAntigravityCliArgs(cliModel, ctx.requestedConversationId)
     ctx.workspaceCwd = cwdDecision.cwd
     ctx.routeToken = route.routeToken
     ctx.routeRenewAt = Date.now()
@@ -420,12 +541,22 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     if (this.retireIfAborted(ctx)) return
     await awaitPendingNativeRosterWriteAsync(projection.sessionBrainDir, ctx.requestedConversationId)
     if (this.retireIfAborted(ctx)) return
-    if (ctx.requestedConversationId) {
-      ensureSwarmWatcher(ctx, ctx.requestedConversationId, this.lifecycleHost)
-      ensureToolBackfiller(ctx)?.captureStartOffset()
-    }
-    const env = this.buildTurnSpawnEnv(projection, route.baseUrl, readOnly, hermeticNoTools, ctx.turnReapTag)
-    spawnAntigravityChild(ctx, { bin, args, env, cwd: cwdDecision.cwd, line }, this.lifecycleHost)
+
+    await dispatchAntigravityTurnProcess({
+      host: this.dispatchHost,
+      ctx,
+      route,
+      platformInput,
+      bin,
+      args,
+      cwd: cwdDecision.cwd,
+      line,
+      readOnly,
+      hermeticNoTools,
+      persistentEligible,
+      persistentFingerprint,
+      reusablePersistent,
+    })
   }
 
   private buildTurnSpawnEnv(
@@ -467,27 +598,75 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     availableMcpTools: string[],
     cwdDecision: ReturnType<typeof decideEngineCwd>,
     readOnly = false,
-  ): Promise<{
-    content: string
-    inputsKey: string | null
-    slotHashes: Record<string, string> | null
-    contentSha256: string | null
-    totalBytes: number
-  }> {
+    overrides?: { model?: string; effort?: string },
+  ): Promise<ComposedPlatformContent> {
+    const model = overrides?.model ?? this.currentModel
+    const effort = overrides?.effort ?? this.currentEffort
+    const hermeticNoTools = this.opts.hermeticNoTools === true
+    const memFp = memoryInstructionsFingerprint(this.opts.agentId)
+    const openClaudeHome = dirname(antigravityRoot())
+    const cacheFingerprint = buildComposePlatformFingerprint({
+      openClaudeHome,
+      agentId: this.opts.agentId,
+      sessionKey: this.opts.sessionKey,
+      sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
+      projectId: this.opts.projectId,
+      persona: this.opts.persona,
+      model,
+      effort,
+      readOnly,
+      hermeticNoTools,
+      cwd: cwdDecision.cwd,
+      cwdSource: cwdDecision.source,
+      sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
+      availableMcpTools,
+      toolsets: this.currentToolsets,
+      identityCompatFingerprint: this.opts.identityCompat?.fingerprint,
+      repoSnapshot,
+      skillEvalMode: this.opts.skillEvalMode,
+      skillEvalExclude: this.opts.skillEvalExclude,
+      skillEvalDraft: this.opts.skillEvalDraft,
+      memoryInstructionsFingerprint: memFp,
+    })
+    const cached = this.composeCache.get(cacheFingerprint)
+    if (cached) {
+      log.debug('prompt_context_cache_hit', {
+        sessionKey: this.opts.sessionKey,
+        agentId: this.opts.agentId,
+        prompt_bytes: cached.totalBytes,
+        prompt_sha256: cached.contentSha256?.slice(0, 12),
+      })
+      return cached
+    }
     try {
       const platform = await buildPromptContext({
         agentId: this.opts.agentId, sessionKey: this.opts.sessionKey, persona: this.opts.persona,
-        identityCompat: this.opts.identityCompat?.assets, provider: 'antigravity', model: this.currentModel,
+        identityCompat: this.opts.identityCompat?.assets, provider: 'antigravity', model,
         repoSnapshot: repoSnapshot ?? undefined, availableMcpTools,
         skillEvalExclude: this.opts.skillEvalExclude, skillEvalDraft: this.opts.skillEvalDraft,
         sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
         projectId: this.opts.projectId,
       })
-      await persistRunContextSnapshot({
-        descriptor: this.opts.runContext, applied: platform.applied, promptContentSha256: platform.contentSha256,
-        frozen: platform.frozenProjectContext, cwd: cwdDecision.cwd, cwdSource: cwdDecision.source,
-        sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
-      })
+      const runContextKey = createHash('sha256')
+        .update(
+          JSON.stringify([
+            this.opts.runContext ?? null,
+            platform.contentSha256 ?? null,
+            cwdDecision.cwd,
+            cwdDecision.source,
+            cwdDecision.sessionRepoOverlay ?? null,
+          ]),
+          'utf8',
+        )
+        .digest('hex')
+      if (this.composeCache.shouldPersistRunContext(runContextKey)) {
+        await persistRunContextSnapshot({
+          descriptor: this.opts.runContext, applied: platform.applied, promptContentSha256: platform.contentSha256,
+          frozen: platform.frozenProjectContext, cwd: cwdDecision.cwd, cwdSource: cwdDecision.source,
+          sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
+        })
+        this.composeCache.markRunContextPersisted(runContextKey)
+      }
       const content = platform.content || ''
       const inputsKeyArgs = {
         agentId: this.opts.agentId, projectId: this.opts.projectId,
@@ -502,7 +681,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         skillEvalMode: this.opts.skillEvalMode, skillEvalExclude: this.opts.skillEvalExclude,
         skillEvalDraft: this.opts.skillEvalDraft, intelligentUi: platform.intelligentUi,
         promptPolicyFingerprint: platform.promptPolicyFingerprint, frozenProjectContext: platform.frozenProjectContext,
-        applied: platform.applied, memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId),
+        applied: platform.applied, memoryInstructionsFingerprint: memFp,
       }
       const totalBytes = Buffer.byteLength(content, 'utf8')
       const contentSha256 = platform.contentSha256 || createHash('sha256').update(content, 'utf8').digest('hex')
@@ -510,13 +689,15 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         sessionKey: this.opts.sessionKey, agentId: this.opts.agentId, backend: 'antigravity',
         prompt_bytes: totalBytes, prompt_sha256: contentSha256.slice(0, 12),
       })
-      return {
+      const result: ComposedPlatformContent = {
         content,
         inputsKey: buildAntigravityPromptInputsKey(inputsKeyArgs),
         slotHashes: buildAntigravitySlotHashes(inputsKeyArgs),
         contentSha256,
         totalBytes,
       }
+      this.composeCache.set(cacheFingerprint, result)
+      return result
     } catch {
       if (this.opts.identityCompat?.assets) throw new Error('COMPAT_CONFIG_CONFLICT: identity prompt assembly failed')
       let persona = ''
@@ -531,33 +712,55 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     return interruptAntigravityTurn(this.active, reason, this.lifecycleHost)
   }
 
-  shutdown(): Promise<void> {
-    return shutdownAntigravityTurn(this.active, this.lifecycleHost)
+  async shutdown(): Promise<void> {
+    await shutdownAntigravityTurn(this.active, this.lifecycleHost)
+    await this.retirePersistentProcess('adapter_shutdown')
   }
 
   waitForOutputDrain(): Promise<void> { return this.drain }
   get nativeSessionId(): string | null { return this.nativeId }
   isResumeIdCompatible(sessionId: string): boolean { return CONVERSATION_ID_RE.test(sessionId) }
   clearSessionId(): void {
+    const prev = this.nativeId
     this.nativeId = null
+    this.composeCache.invalidate()
+    if (prev) sharedAntigravityTrajectoryBaselineCache.invalidate(prev)
     clearAntigravityPromptState(antigravityRoot(), this.opts.sessionKey)
+    void this.retirePersistentProcess('session_cleared')
   }
   setResumeSessionId(sessionId: string): void {
     const valid = CONVERSATION_ID_RE.test(sessionId) ? sessionId : null
     if (!valid) clearAntigravityPromptState(antigravityRoot(), this.opts.sessionKey)
+    if (valid !== this.nativeId) {
+      if (this.nativeId) sharedAntigravityTrajectoryBaselineCache.invalidate(this.nativeId)
+      this.composeCache.invalidate()
+      void this.retirePersistentProcess('resume_session_changed')
+    }
     this.nativeId = valid
   }
-  setModel(model: string | undefined): void { this.currentModel = model }
+  setModel(model: string | undefined): void {
+    if (model !== this.currentModel) this.composeCache.invalidate()
+    this.currentModel = model
+  }
   get model(): string | undefined { return this.currentModel }
-  setEffortLevel(level: string | undefined): void { this.currentEffort = level }
+  setEffortLevel(level: string | undefined): void {
+    if (level !== this.currentEffort) this.composeCache.invalidate()
+    this.currentEffort = level
+  }
   get effortLevel(): string | undefined { return this.currentEffort }
   setTraceId(traceId: string | undefined): void { this.traceId = traceId }
   setGoalState(goal: GoalStateSnapshot | null): Promise<void> {
     this.platformGoal = goal ? structuredClone(goal) : null
     return Promise.resolve()
   }
-  updateConfig(config: OpenClaudeConfig): void { this.opts.config = config }
-  setToolsets(toolsets: string[] | undefined): void { this.currentToolsets = toolsets }
+  updateConfig(config: OpenClaudeConfig): void {
+    this.opts.config = config
+    this.composeCache.invalidate()
+  }
+  setToolsets(toolsets: string[] | undefined): void {
+    this.currentToolsets = toolsets
+    this.composeCache.invalidate()
+  }
   get toolsets(): string[] | undefined { return this.currentToolsets }
   setExecutionTarget(target: ExecutionTarget): void {
     if (target.kind !== 'local') throw new Error('Antigravity engine supports local execution only')
@@ -576,6 +779,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     return at
   }
   get isRunning(): boolean { return !!this.active?.proc && !this.active.proc.killed && !this.active.terminal }
+  get hasWarmProcess(): boolean { return Boolean(this.persistentProc?.isAlive) }
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null { return null }
 }
 
@@ -585,6 +789,14 @@ export const _internals = {
   setTimingTestHooks(hooks: AntigravityTimingTestHooks | null): void {
     timingTestHooks = hooks
   },
+  resetBaselineCache(): void {
+    sharedAntigravityTrajectoryBaselineCache.invalidate()
+    sharedAntigravityTrajectoryBaselineCache.resetStats()
+  },
+  getBaselineCacheStats() {
+    return sharedAntigravityTrajectoryBaselineCache.stats()
+  },
+  shutdownAllPersistentProcesses: shutdownAllPersistentAntigravityProcessesForTests,
 }
 
 registerEngine('antigravity', (opts) => new AntigravityAdapter(opts))

@@ -168,7 +168,7 @@ export function TicketCard({
                 aria-hidden="true"
               />
             )}
-            <p className="min-w-0 flex-1 line-clamp-2 break-words text-body font-medium leading-snug text-fg">
+            <p className="min-w-0 flex-1 break-words text-body font-medium leading-snug text-fg">
               {onOpen ? (
                 <button
                   type="button"
@@ -176,7 +176,7 @@ export function TicketCard({
                   data-drag-through="true"
                   title={ticket.title}
                   className={cn(
-                    "w-full text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
+                    "flex w-full items-center text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:-mb-2 [@media(hover:none)]:-mt-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-2",
                     titleClass,
                   )}
                   onClick={(e) => {
@@ -184,10 +184,10 @@ export function TicketCard({
                     onOpen(ticket);
                   }}
                 >
-                  {ticket.title}
+                  <span className="line-clamp-2">{ticket.title}</span>
                 </button>
               ) : (
-                <span title={ticket.title} className={titleClass || undefined}>
+                <span title={ticket.title} className={cn("line-clamp-2", titleClass)}>
                   {ticket.title}
                 </span>
               )}
@@ -307,7 +307,7 @@ export function TicketCard({
               <StatusPill status="failed" variant="dot" size="sm" label="上次执行异常" />
             )}
           </div>
-          <p className="mt-1 line-clamp-2 break-words text-body font-medium leading-snug text-fg">
+          <p className="mt-1 break-words text-body font-medium leading-snug text-fg">
             {onOpen ? (
               <button
                 type="button"
@@ -315,7 +315,7 @@ export function TicketCard({
                 data-drag-through="true"
                 title={ticket.title}
                 className={cn(
-                  "text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex w-full items-center text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:-my-1.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-1.5",
                   titleClass,
                 )}
                 onClick={(e) => {
@@ -323,10 +323,10 @@ export function TicketCard({
                   onOpen(ticket);
                 }}
               >
-                {ticket.title}
+                <span className="line-clamp-2">{ticket.title}</span>
               </button>
             ) : (
-              <span title={ticket.title} className={titleClass || undefined}>
+              <span title={ticket.title} className={cn("line-clamp-2", titleClass)}>
                 {ticket.title}
               </span>
             )}

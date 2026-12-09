@@ -840,4 +840,41 @@ describe("SitesWorkspaceView", () => {
     expect(refreshBtn).not.toBeDisabled();
     expect(listCalls).toBe(2);
   });
+
+  test("OCV5-1135: list view aligns header & row xl fixed tracks, avoids sm 3-col crush, and defers inline header search to md", async () => {
+    renderWorkspace();
+    expect(await screen.findByText("知行实验室")).toBeInTheDocument();
+
+    // Header inline search defers to md:block and standalone mobile search stays visible below md
+    const headerSearchWrapper = screen.getByPlaceholderText("搜索网站…").parentElement!;
+    expect(headerSearchWrapper.className).toContain("md:block");
+    expect(headerSearchWrapper.className).not.toContain("sm:block");
+    const mobileSearchWrapper = screen.getByLabelText("移动端搜索网站").parentElement!;
+    expect(mobileSearchWrapper.className).toContain("md:hidden");
+
+    // Switch to list view
+    fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+    const listView = screen.getByTestId("sites-list-view");
+    expect(listView.querySelector("button button")).toBeNull();
+
+    const header = within(listView).getByTestId("sites-list-header");
+    const rows = within(listView).getAllByTestId("site-list-row");
+    expect(rows).toHaveLength(2);
+
+    const expectedTrack = "xl:grid-cols-[minmax(0,1fr)_136px_268px]";
+    expect(header.className).toContain(expectedTrack);
+    expect(header.className).not.toContain("sm:grid-cols-");
+
+    for (const row of rows) {
+      expect(row.className).toContain(expectedTrack);
+      expect(row.className).not.toContain("sm:grid-cols-");
+    }
+
+    // Manual refresh cover button is omitted (thumbnails auto-refresh); core 3 action buttons remain
+    const firstRow = rows[0]!;
+    expect(within(firstRow).queryByRole("button", { name: /刷新封面/ })).not.toBeInTheDocument();
+    expect(within(firstRow).getByRole("button", { name: "访问网站" })).toBeInTheDocument();
+    expect(within(firstRow).getByRole("button", { name: "复制链接" })).toBeInTheDocument();
+    expect(within(firstRow).getByRole("button", { name: "管理" })).toBeInTheDocument();
+  });
 });

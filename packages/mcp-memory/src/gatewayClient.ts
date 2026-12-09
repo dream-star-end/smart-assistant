@@ -22,15 +22,15 @@ export function readGatewayToken(env: NodeJS.ProcessEnv = process.env): string {
   return env.OPENCLAUDE_GATEWAY_TOKEN || ''
 }
 
-export function gatewayBaseUrl(): string {
-  const gatewayPort = process.env.OPENCLAUDE_GATEWAY_PORT || '18789'
+export function gatewayBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const gatewayPort = env.OPENCLAUDE_GATEWAY_PORT || '18789'
   return `http://127.0.0.1:${gatewayPort}`
 }
 
-export function gatewayAuthHeaders(): Record<string, string> {
+export function gatewayAuthHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   return {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${readGatewayToken()}`,
+    Authorization: `Bearer ${readGatewayToken(env)}`,
   }
 }
 
@@ -49,7 +49,7 @@ export function readDelegateContextTokenFromFile(env: NodeJS.ProcessEnv = proces
 }
 
 export function gatewayDelegateHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const headers = gatewayAuthHeaders()
+  const headers = gatewayAuthHeaders(env)
   const token = readDelegateContextTokenFromFile(env)
   if (token) headers[DELEGATE_CONTEXT_HEADER] = token
   return headers

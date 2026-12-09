@@ -4,8 +4,10 @@
  * sshMux remote deps, container helpers/preview, systemActions, commissioning,
  * remoteDriverV4, and pendingDecisions runtime.
  */
+import { defaultRemoteCcTarget } from "@openclaude/gateway/cc5-container-runtime";
 import { CodexCommissioning } from "../../account-pool/codexCommissioning.js";
 import { makeAdminCommissionContainerSource } from "../../account-pool/codexCommissioningContainer.js";
+import { configureRemoteCcGatewayPort } from "../../account-pool/remoteBrainPool.js";
 import { RemoteDriverV4CommissioningService } from "../../account-pool/remotePool/index.js";
 import { getDegradedProviders } from "../../admin/providerHealthGate.js";
 import { createCasMediaChunkMirrorCallbacks } from "../../agent-sandbox/artifactBlobRuntime.js";
@@ -24,6 +26,7 @@ import { getBaselineServer, type BaselineServer } from "../../compute-pool/basel
 import { getImagePromoteScheduler } from "../../compute-pool/imagePromote.js";
 import { initComputePool } from "../../compute-pool/poolInit.js";
 import { createRemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHooks.js";
+import { configRegistry } from "../../configRegistry/index.js";
 import { getPool } from "../../db/index.js";
 import { readPgChatProject } from "../../db/pgSessionsBackend.js";
 import type { FlavorIdentity } from "../../flavor/assertFlavor.js";
@@ -103,6 +106,12 @@ export function createSandboxAndRemotePoolModule(args: {
     name: "sandboxAndRemotePool",
     async register(ctx) {
       const { env, cfg, runtimeChannel, controlPlaneEnabled, flavorIdentity, trackScheduler } = ctx;
+
+      configureRemoteCcGatewayPort({
+        assertRemoteCcInteractiveRunner: ctx.gatewayHooks.assertRemoteCcInteractiveRunner,
+        loadBoxBridgeMod: ctx.gatewayHooks.loadBoxBridgeMod,
+        defaultRemoteCcTarget,
+      });
 
       const authority = await bootstrapMailerBridgeAndAuthority({ env });
       ctx.mailerBridgeAuthority = authority;
@@ -261,7 +270,11 @@ export function createSandboxAndRemotePoolModule(args: {
         ctx.loadUserModelAuthz!,
       );
 
-      if (env.OC_SYSTEM_ACTIONS_ENABLED === "1") {
+      const systemActionsEnabled =
+        env !== process.env
+          ? env.OC_SYSTEM_ACTIONS_ENABLED === "1"
+          : configRegistry.get<boolean>("system_actions_enabled");
+      if (systemActionsEnabled) {
         const stateParent = resolveSystemActionsStateParent({
           runtimeChannel,
           flavorIdentity,

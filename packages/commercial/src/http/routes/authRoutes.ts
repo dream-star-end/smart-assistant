@@ -1,5 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
+import { contractPayload, enforceRequestContract } from "../contractValidator.js";
+import {
+  AuthLoginResponseSchema,
+  AuthLogoutResponseSchema,
+  AuthRefreshResponseSchema,
+} from "@openclaude/protocol";
 import {
   clearRefreshCookie,
   readRefreshCookie,
@@ -173,6 +179,8 @@ export async function handleLogin(
   await enforceRateLimit(deps, cfg, ctx.clientIp);
 
   const body = await readJsonBody(req);
+  // OCV5-1151: boundary contract check (observe-only unless OC_CONTRACT_STRICT_REQ=1).
+  enforceRequestContract("POST /api/auth/login", body, ctx.log);
   const loginEmail = (body as { email?: unknown } | null)?.email;
   if (typeof loginEmail === "string" && loginEmail.length > 0) {
     const emailCfg = deps.rateLimits?.loginEmail ?? DEFAULT_RATE_LIMITS.loginEmail;
@@ -204,14 +212,23 @@ export async function handleLogin(
     const studioAvailable = deps.studio
       ? deps.studio.access.allows({ id: result.user.id, role: result.user.role })
       : false;
-    sendJson(res, 200, {
-      user: { ...result.user, studio_available: studioAvailable },
-      access_token: result.access_token,
-      access_exp: result.access_exp,
-      refresh_exp: result.refresh_exp,
-      remember: result.remember,
-      lane,
-    });
+    sendJson(
+      res,
+      200,
+      contractPayload(
+        AuthLoginResponseSchema,
+        {
+          user: { ...result.user, studio_available: studioAvailable },
+          access_token: result.access_token,
+          access_exp: result.access_exp,
+          refresh_exp: result.refresh_exp,
+          remember: result.remember,
+          lane,
+        },
+        ctx.log,
+        "POST /api/auth/login",
+      ),
+    );
   } catch (err) {
     if (err instanceof LoginError) {
       const map: Record<string, { status: number }> = {
@@ -327,12 +344,21 @@ export async function handleRefresh(
       persistent: r.remember,
     });
     const lane = await resolveLaneAndApply(req, res, r.user_id, deps.refreshCookieSecure);
-    sendJson(res, 200, {
-      access_token: r.access_token,
-      access_exp: r.access_exp,
-      remember: r.remember,
-      lane,
-    });
+    sendJson(
+      res,
+      200,
+      contractPayload(
+        AuthRefreshResponseSchema,
+        {
+          access_token: r.access_token,
+          access_exp: r.access_exp,
+          remember: r.remember,
+          lane,
+        },
+        ctx.log,
+        "POST /api/auth/refresh",
+      ),
+    );
   } catch (err) {
     if (err instanceof RefreshError) {
       const status = err.code === "VALIDATION" ? 400 : 401;
@@ -357,7 +383,11 @@ export async function handleLogout(
   const rawRefresh = (await readRefreshTokenFromRequest(req)) ?? "";
   const r = await logout(rawRefresh);
   clearRefreshCookie(res, { secure: deps.refreshCookieSecure });
-  sendJson(res, 200, { revoked: r.revoked });
+  sendJson(
+    res,
+    200,
+    contractPayload(AuthLogoutResponseSchema, { revoked: r.revoked }, ctx.log, "POST /api/auth/logout"),
+  );
 }
 
 export async function handleVerifyEmail(

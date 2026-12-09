@@ -32,7 +32,7 @@ export { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
  *   同步(有 __tests__/platformPrompts.test.ts 的「文件 === 常量」断言把同步固化成门)。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import {
   type SkillStore,
   MemoryDir,
@@ -81,6 +81,14 @@ import {
   type DelegateModelSectionInput,
 } from './delegateModelCatalogPrompt.js'
 import type { FrozenProjectContextDigests } from './runContextPersist.js'
+import {
+  type EngineCapabilities,
+  type PromptSlotProfile,
+  isMinimaxPromptProvider,
+  matchesPromptEngineBlock,
+  resolvePromptSlotProfile,
+  supportsLiteratureSkillSlot,
+} from './engine/engineAdapter.js'
 import { resolveEngineToolsPromptDialect } from './engine/promptDialect.js'
 
 // ── 平台静态 prompt 文案的个人版 fallback 常量(见文件头「文案通道边界」)──
@@ -269,6 +277,8 @@ export interface PromptSlotContext {
   userRole?: 'user' | 'admin'
   persona?: string // path to CLAUDE.md / SOUL.md
   provider?: string
+  /** Resolved engine capabilities (optional; falls back to capability registry by provider). */
+  capabilities?: Partial<EngineCapabilities>
   model?: string
   /** catalog/签名 descriptor 的视觉能力；存在时覆盖 baked 静态表。 */
   modelSupportsVision?: boolean
@@ -750,10 +760,6 @@ export async function buildProjectSlot(ctx: PromptSlotContext): Promise<PromptSl
   if (raw === undefined && ctx.projectContext) {
     raw = ctx.projectContext.instructions
   }
-  if (raw === undefined && ctx.sessionId) {
-    raw = await lookupSessionProjectInstructions(ctx.sessionId)
-  }
-  const instructionBody = raw ? sanitizeProjectInstructionText(raw).trim() : ''
 
   let assets: ProjectAsset[] | null | undefined = ctx.projectAssets
   if (assets === undefined && ctx.frozenProjectContext) {
@@ -762,9 +768,22 @@ export async function buildProjectSlot(ctx: PromptSlotContext): Promise<PromptSl
   if (assets === undefined && ctx.projectContext) {
     assets = ctx.projectContext.assets
   }
-  if (assets === undefined && ctx.sessionId) {
-    assets = await lookupSessionProjectAssets(ctx.sessionId)
+
+  const needInstructions = raw === undefined && Boolean(ctx.sessionId)
+  const needAssets = assets === undefined && Boolean(ctx.sessionId)
+  if (needInstructions && needAssets) {
+    const [fetchedInstructions, fetchedAssets] = await Promise.all([
+      lookupSessionProjectInstructions(ctx.sessionId!),
+      lookupSessionProjectAssets(ctx.sessionId!),
+    ])
+    raw = fetchedInstructions
+    assets = fetchedAssets
+  } else if (needInstructions) {
+    raw = await lookupSessionProjectInstructions(ctx.sessionId!)
+  } else if (needAssets) {
+    assets = await lookupSessionProjectAssets(ctx.sessionId!)
   }
+  const instructionBody = raw ? sanitizeProjectInstructionText(raw).trim() : ''
   const projectSearch = ctx.projectSearch ?? isProjectSearchEnabled(process.env)
   const assetsSection =
     assets && assets.length > 0
@@ -818,15 +837,14 @@ function renderDelegateModelSectionForCtx(ctx: PromptSlotContext): string | null
   }
 }
 
-type PromptEngine = 'ccb' | 'codex' | 'cursor' | 'other'
+export type PromptEngine = PromptSlotProfile
 
-/** OCV5-382: the engine whose tool rules apply; null keeps every engine's lines. */
-function promptEngineOf(provider: string | undefined): PromptEngine | null {
-  if (provider === 'cursor') return 'cursor'
-  if (provider === 'codex' || provider === 'codex-native') return 'codex'
-  if (provider === 'ccb' || provider === 'claude-subscription') return 'ccb'
-  if (provider === 'antigravity' || provider === 'grok' || provider === 'zcode') return 'other'
-  return null
+/** OCV5-382 / OCV5-1149: capability-driven prompt slot profile; null keeps every engine's lines. */
+function promptEngineOf(
+  provider: string | undefined,
+  capabilities?: Partial<EngineCapabilities>,
+): PromptEngine | null {
+  return resolvePromptSlotProfile(provider, capabilities)
 }
 
 /** OCV5-382: 'webchat' drops the WeChat-only rules; anything else keeps them. */
@@ -842,14 +860,14 @@ function promptChannelOf(sessionKey: string | undefined): 'webchat' | null {
  */
 export function selectPromptBlocks(
   text: string,
-  engine: PromptEngine | null,
+  engine: PromptEngine | string | null,
   channel: 'webchat' | null,
 ): string {
   return text
     .replace(
       /<!-- oc-engine:([a-z,]+):start -->\n([\s\S]*?)<!-- oc-engine:\1:end -->\n/g,
       (_all, engines: string, body: string) =>
-        engine === null || engines.split(',').includes(engine) ? body : '',
+        matchesPromptEngineBlock(engines.split(','), engine) ? body : '',
     )
     .replace(
       /<!-- oc-channel:wechat:start -->\n([\s\S]*?)<!-- oc-channel:wechat:end -->\n\n?/g,
@@ -860,6 +878,47 @@ export function selectPromptBlocks(
 export async function buildAgentsSlot(ctx: PromptSlotContext): Promise<PromptSlot> {
   const parts = await buildAgentsSlotParts(ctx)
   return { name: 'AGENTS', content: [parts.header, ...parts.dynamic, ...parts.tips].join('\n') }
+}
+
+const COLLAB_CAPABILITY_CACHE_MAX = 256
+const collabCapabilityCache = new Map<string, { fingerprint: string; summary: string }>()
+
+/** Test helper: clears the mtime+size cache for collaborator persona capability summaries. */
+export function resetPromptSlotAssetCachesForTests(): void {
+  collabCapabilityCache.clear()
+}
+
+function readCollaboratorCapabilitySummary(personaPath: string): string {
+  let fingerprint: string
+  try {
+    const st = statSync(personaPath, { bigint: true })
+    if (!st.isFile()) return ''
+    fingerprint = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+  } catch {
+    collabCapabilityCache.delete(personaPath)
+    return ''
+  }
+  const cached = collabCapabilityCache.get(personaPath)
+  if (cached && cached.fingerprint === fingerprint) {
+    return cached.summary
+  }
+  let summary = ''
+  try {
+    const raw = readFileSync(personaPath, 'utf-8')
+    const capLines = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'))
+    if (capLines[0]) summary = ` — ${capLines[0].slice(0, 80)}`
+  } catch {
+    return ''
+  }
+  if (collabCapabilityCache.size >= COLLAB_CAPABILITY_CACHE_MAX) {
+    const oldest = collabCapabilityCache.keys().next().value
+    if (oldest !== undefined) collabCapabilityCache.delete(oldest)
+  }
+  collabCapabilityCache.set(personaPath, { fingerprint, summary })
+  return summary
 }
 
 /** AGENTS as static text (platform capabilities header, per-model tips) plus
@@ -876,7 +935,7 @@ async function buildAgentsSlotParts(
     'platform-capabilities',
     PLATFORM_CAPABILITIES_FALLBACK,
   ).replaceAll(WECHAT_VISION_HINT_PLACEHOLDER, WECHAT_VISION_HINT_NATIVE)
-  const lines = [selectPromptBlocks(staticHeader, promptEngineOf(provider), promptChannelOf(ctx.sessionKey))]
+  const lines = [selectPromptBlocks(staticHeader, promptEngineOf(provider, ctx.capabilities), promptChannelOf(ctx.sessionKey))]
   const dynamic: string[] = []
 
   // Dynamically inject available agents list
@@ -902,18 +961,8 @@ async function buildAgentsSlotParts(
             : `${a.model}`
           : '默认模型'
         const provider = a.provider || '继承全局'
-        let capability = ''
-        try {
-          const personaPath = a.persona || paths.agentClaudeMd(a.id)
-          if (existsSync(personaPath)) {
-            const raw = readFileSync(personaPath, 'utf-8')
-            const capLines = raw
-              .split('\n')
-              .map((l) => l.trim())
-              .filter((l) => l && !l.startsWith('#'))
-            if (capLines[0]) capability = ` — ${capLines[0].slice(0, 80)}`
-          }
-        } catch {}
+        const personaPath = a.persona || paths.agentClaudeMd(a.id)
+        const capability = readCollaboratorCapabilitySummary(personaPath)
         dynamic.push(`- **${name}** (\`${a.id}\`) [${model}, ${provider}]${capability}`)
       }
 
@@ -930,7 +979,7 @@ async function buildAgentsSlotParts(
   }
 
   // Provider-specific tips
-  if (provider === 'minimax') {
+  if (isMinimaxPromptProvider(provider)) {
     lines.push('')
     lines.push('## MiniMax MCP 参数提示')
     lines.push('')
@@ -975,9 +1024,6 @@ function truncateSkillDescription(raw: string): string {
 }
 
 export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
-  if (ctx.provider === 'cursor') {
-    return { name: 'SKILLS', content: CURSOR_SKILLS_COMPACT }
-  }
   // A4 identity-compat: explicit opt-in only — the store keeps canonical as the
   // authorization identity and reads/writes private skills from the registered
   // legacy namespace. Structural conflicts throw (fail-closed).
@@ -992,7 +1038,13 @@ export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlo
         ctx.projectId ?? ctx.projectContext?.boardProjectId,
         compat,
       )
-  let skillList = await skillStore.list()
+  const [initialSkillList, usageMap] = await Promise.all([
+    skillStore.list(),
+    ctx.skillUsageMap !== undefined
+      ? Promise.resolve(ctx.skillUsageMap)
+      : getLocalSkillUsageMap().catch(() => null),
+  ])
+  let skillList = initialSkillList
   if (frozenSkills) {
     const overlay = new Set(frozenSkills.map((s) => s.name))
     skillList = skillList.filter((s) => !overlay.has(s.name))
@@ -1031,10 +1083,6 @@ export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlo
   //   2. 当前绑定项目桶 (<=4): 按 priority + 本地热度 Frecency 降序
   //   3. 用户热技能桶 (<=6): 按 priority + 本地热度 Frecency 降序(skillEvalDraft 优先保留)
   const nowMs = Date.now()
-  const usageMap =
-    ctx.skillUsageMap !== undefined
-      ? ctx.skillUsageMap
-      : await getLocalSkillUsageMap().catch(() => null)
   const draftName = ctx.skillEvalDraft?.name
   const priorityOf = (s: (typeof skillList)[number]) => s.priority ?? 0
   const usageOf = (s: (typeof skillList)[number]) => {
@@ -1170,9 +1218,6 @@ async function buildMemorySlotParts(
     memoryMd: paths.agentMemoryMd(ctx.agentId),
     userMd: paths.sharedUserMd,
   })
-  if (ctx.provider === 'cursor') {
-    return { instructions, index: null }
-  }
   let index: string | null = null
   try {
     index = await new MemoryDir(ctx.agentId).renderForInjectionReadonly(
@@ -1197,7 +1242,6 @@ export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<Pr
   if (!isProjectContextEnabled()) return null
   if (ctx.frozenProjectContext) {
     const header = PROJECT_MEMORY_HEADER
-    if (ctx.provider === 'cursor') return { name: 'PROJECT_MEMORY', content: header }
     const index = ctx.frozenProjectContext.officialMemoryIndex
     if (!index) return { name: 'PROJECT_MEMORY', content: header }
     const bounded = trimIndexToUtf8Bytes(index, PROJECT_MEMORY_MAX_BYTES, 'oc-memory project-search')
@@ -1225,7 +1269,6 @@ export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<Pr
     return null
   }
   const header = PROJECT_MEMORY_HEADER
-  if (ctx.provider === 'cursor') return { name: 'PROJECT_MEMORY', content: header }
   if (!index) return { name: 'PROJECT_MEMORY', content: header }
   const bounded = trimIndexToUtf8Bytes(index, PROJECT_MEMORY_MAX_BYTES, 'oc-memory project-search')
   return {
@@ -1245,7 +1288,7 @@ export const _memoryInternals = {
 }
 
 export function buildToolsSlot(
-  ctx: Pick<PromptSlotContext, 'availableMcpTools' | 'provider'> = {},
+  ctx: Pick<PromptSlotContext, 'availableMcpTools' | 'provider' | 'capabilities'> = {},
 ): PromptSlot {
   const lines = [
     '# 学习系统',
@@ -1286,7 +1329,7 @@ export function buildToolsSlot(
       '仅跨任务重复 ≥2 次的通用方法论才用 `skill_save` 沉淀；单次排障/临时脚本/个案记录请写 Archival 或工单，禁止建 Skill。沉淀前先 `skill_search(query)` 查重，过时用同名 `skill_save(...)` 更新、没有再新建，保持泛化不写隐私/token/短期路径。结构与写法见 `skill_view("skill-authoring")`。',
     )
   }
-  if (promptEngineOf(ctx.provider) !== 'ccb') {
+  if (promptEngineOf(ctx.provider, ctx.capabilities) !== 'ccb') {
     const { webSearchTools, fileRecoveryHint } = resolveEngineToolsPromptDialect(ctx.provider)
     lines.push('', '## 联网检索纪律', '',
       `需要外部/实时事实(新闻、行情、政策、网页、文献、统计数字)时**先真的去检索**(${webSearchTools}),不要凭记忆作答。**中文主题优先中文检索**,结果标注来源 URL 与数据时间;一条路径失败就换路径、关键词或语言再试。`,
@@ -2155,17 +2198,26 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     /* 探针异常不能拖垮系统提示构建 */
   }
 
-  // Layer 1: Static identity
+  // Layer 1: Static identity (synchronous; also enforces identityCompat execution guard)
   const soul = buildSoulSlot(ctx)
   if (soul) slots.push(soul)
 
-  const remoteResult = await remotePlatformSlotsPromise
+  // Run independent local slot builders (PROJECT, AGENTS, SKILLS, MEMORY, PROJECT_MEMORY)
+  // concurrently with the master platform-slots HTTP fetch so local disk/SQLite I/O overlaps
+  // network latency. Only USER depends on `remoteResult.promptPolicy`.
+  const [remoteResult, project, agentsParts, skills, memoryParts, projectMemory] = await Promise.all([
+    remotePlatformSlotsPromise,
+    buildProjectSlot(ctx),
+    buildAgentsSlotParts(ctx),
+    buildSkillsSlot(ctx),
+    buildMemorySlotParts(ctx),
+    buildProjectMemorySlot(ctx),
+  ])
   const policy = effectivePromptPrivacy(ctx.promptPolicy ?? remoteResult?.promptPolicy ?? DEFAULT_PROMPT_PRIVACY, ctx.sessionId)
   ctx = { ...ctx, promptPolicy: policy }
   const user = await buildUserSlot(ctx)
   if (user) slots.push(user)
 
-  const project = await buildProjectSlot(ctx)
   if (project) slots.push(project)
 
   // INTELLIGENT_UI 的插入点(OCV5-361):身份 / 项目之后、AGENTS(平台能力,含 htmlpreview 段)之前。
@@ -2174,13 +2226,11 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   const iuiInsertAt = slots.length
 
   // Layer 2: Semi-static capabilities
-  const agentsParts = await buildAgentsSlotParts(ctx)
   slots.push({
     name: 'AGENTS',
     content: [agentsParts.header, ...agentsParts.dynamic, ...agentsParts.tips].join('\n'),
   })
 
-  const skills = await buildSkillsSlot(ctx)
   if (skills) slots.push(skills)
 
   // 等 remote 决策。null = personal 路径,数组 = v3 路径(可空)。
@@ -2220,7 +2270,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   // 模型判定后,任意 provider 的 agent 都可能落到 codex 底座),保证本 gate 对
   // codex 恒命中;与 codexShared.buildCodexEnv 的 env scrub 成对(一个断凭证
   // env,一个断"会用但调不通"的提示注入),任何一侧松动都要过安全评审。
-  if (ctx.provider !== 'codex-native') {
+  if (supportsLiteratureSkillSlot(ctx.provider, ctx.capabilities)) {
     if (remotePlatformSlots === null) {
       const literature = await buildLiteratureSkillSlot()
       if (literature) slots.push(literature)
@@ -2235,7 +2285,6 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   // Layer 3: Dynamic context
   // MEMORY 段常驻(memdir 范式):指令段不依赖存量,故 buildMemorySlot 恒返 slot;
   // 有效索引行才拼接「当前索引」,空库/全被 scan 剔除时不加空壳。
-  const memoryParts = await buildMemorySlotParts(ctx)
   slots.push({
     name: 'MEMORY',
     content: memoryParts.index
@@ -2243,7 +2292,6 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
       : memoryParts.instructions,
   })
 
-  const projectMemory = await buildProjectMemorySlot(ctx)
   if (projectMemory) slots.push(projectMemory)
 
   const tools = buildToolsSlot(ctx)
@@ -2296,26 +2344,30 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     typeof ctx.maxTotalBytes === 'number' && Number.isSafeInteger(ctx.maxTotalBytes) && ctx.maxTotalBytes > 0
       ? ctx.maxTotalBytes
       : PROMPT_TOTAL_MAX_BYTES
-  const beforeBudgetBytes = Buffer.byteLength(
+  const initialContent =
     ordered.staticCount < 0
       ? sanitizedSlots.map((s) => s.content).join(SEPARATOR)
       : [
           ...sanitizedSlots.slice(0, ordered.staticCount).map((s) => s.content),
           PROMPT_SESSION_CONTEXT_MARKER,
           ...sanitizedSlots.slice(ordered.staticCount).map((s) => s.content),
-        ].join(SEPARATOR),
-    'utf8',
-  )
-  const budgeted = enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
+        ].join(SEPARATOR)
+  const beforeBudgetBytes = Buffer.byteLength(initialContent, 'utf8')
+  const budgeted =
+    beforeBudgetBytes <= maxTotalBytes
+      ? { slots: sanitizedSlots, staticCount: ordered.staticCount, degradedSteps: [] as string[] }
+      : enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
   const effectiveSlots = budgeted.slots
   let content =
-    budgeted.staticCount < 0
-      ? effectiveSlots.map((s) => s.content).join(SEPARATOR)
-      : [
-          ...effectiveSlots.slice(0, budgeted.staticCount).map((s) => s.content),
-          PROMPT_SESSION_CONTEXT_MARKER,
-          ...effectiveSlots.slice(budgeted.staticCount).map((s) => s.content),
-        ].join(SEPARATOR)
+    budgeted.degradedSteps.length === 0
+      ? initialContent
+      : budgeted.staticCount < 0
+        ? effectiveSlots.map((s) => s.content).join(SEPARATOR)
+        : [
+            ...effectiveSlots.slice(0, budgeted.staticCount).map((s) => s.content),
+            PROMPT_SESSION_CONTEXT_MARKER,
+            ...effectiveSlots.slice(budgeted.staticCount).map((s) => s.content),
+          ].join(SEPARATOR)
   if (budgeted.degradedSteps.length > 0) {
     slotsLog.warn('prompt_total_budget_degraded', {
       agentId: ctx.agentId,

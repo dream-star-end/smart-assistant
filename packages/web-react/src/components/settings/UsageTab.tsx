@@ -458,6 +458,7 @@ export function UsageTab({
               value={window}
               onValueChange={setWindow}
               options={WINDOWS}
+              className="[@media(hover:none)]:[&_button]:min-w-11"
             />
           </div>
         </div>

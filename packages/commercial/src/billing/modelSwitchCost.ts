@@ -36,6 +36,7 @@ export interface SwitchCostTarget {
   sourcePricing?: (model: string) => ModelPricing | null
   sourceEngine?: (model: string) => string | null
   canonicalize?: (model: string) => string
+  isSourceModelRoutable?: (model: string) => boolean
 }
 export interface ModelSwitchCostDeps {
   pool: Pool
@@ -86,10 +87,17 @@ function isSameModelRoute(
   targetAgent: string,
   canonicalTarget: string,
   canonicalize: (model: string) => string,
+  isSourceModelRoutable?: (model: string) => boolean,
 ): boolean {
   if (sourceModel === null || sourceAgent !== targetAgent) return false
   const canonicalSource = canonicalize(sourceModel)
   if (canonicalSource === canonicalTarget) return true
+  if (
+    isSameLogicalModel(canonicalSource, canonicalTarget) &&
+    isSourceModelRoutable?.(canonicalSource) === false
+  ) {
+    return true
+  }
   if (!sourceRequestedModel) return false
   return (
     canonicalize(sourceRequestedModel) === canonicalTarget &&
@@ -273,7 +281,11 @@ export class ModelSwitchCostService {
       uid,
       input.sessionId,
       input.requestId,
-      { targetModel: canonical, targetAgent: input.agentId },
+      {
+        targetModel: canonical,
+        targetAgent: input.agentId,
+        isSourceModelRoutable: target.isSourceModelRoutable,
+      },
     )
     const base: ModelSwitchCostQuote = {
       mode: 'exempt',
@@ -306,6 +318,7 @@ export class ModelSwitchCostService {
         input.agentId,
         canonical,
         canonicalizeSource,
+        target.isSourceModelRoutable,
       )
     )
       return { quote: base }

@@ -291,7 +291,7 @@ export function NewSessionStarters({
     <div className={cn("mx-auto w-full max-w-3xl px-4", className)}>
       {model.mode === "custom" ? (
         <div
-          className="flex flex-wrap items-center justify-center gap-2"
+          className="flex flex-wrap items-center justify-center gap-1.5 lg:gap-2"
           data-testid="new-session-starter-chips"
         >
           {model.starters.map((s) => (
@@ -299,20 +299,20 @@ export function NewSessionStarters({
               key={s}
               type="button"
               onClick={() => onPrefill(s)}
-              className="oc-starter-chip inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full px-3.5 py-1.5 text-left text-meta font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
+              className="oc-starter-chip inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full px-3 py-1.5 text-left text-meta font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg lg:px-3.5 [@media(hover:none)]:min-h-11"
             >
               <span className="line-clamp-1">{s}</span>
             </button>
           ))}
           {onOpenGoal && (
             <>
-              <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px bg-border-strong/70 sm:inline-block" />
+              <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px bg-border-strong/70 lg:inline-block" />
               <Button
                 variant="ghost"
                 size="sm"
                 shape="pill"
                 onClick={onOpenGoal}
-                className="gap-1.5 px-2.5 text-meta font-medium text-faint hover:text-fg"
+                className="gap-1.5 border border-border/60 px-2.5 text-meta font-medium text-faint hover:border-border-strong hover:text-fg lg:border-transparent lg:hover:border-transparent"
               >
                 <Target size={13} strokeWidth={1.65} aria-hidden="true" />
                 设定长目标
@@ -323,7 +323,7 @@ export function NewSessionStarters({
       ) : (
         <>
           <div
-            className="flex flex-wrap items-center justify-center gap-2"
+            className="flex flex-wrap items-center justify-center gap-1.5 lg:gap-2"
             data-testid="new-session-starter-chips"
           >
             {model.categories.map((category) => {
@@ -336,7 +336,7 @@ export function NewSessionStarters({
                   aria-expanded={isExpanded}
                   data-active={isExpanded ? "true" : undefined}
                   onClick={() => setActiveCategoryId(activeCategoryId === category.id ? null : category.id)}
-                  className="oc-starter-chip inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
+                  className="oc-starter-chip inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-meta font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg lg:px-3 [@media(hover:none)]:min-h-11"
                 >
                   <Icon size={14} strokeWidth={1.65} aria-hidden="true" className="shrink-0 opacity-80" />
                   <span>{category.label}</span>
@@ -348,13 +348,13 @@ export function NewSessionStarters({
             })}
             {onOpenGoal && (
               <>
-                <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px bg-border-strong/70 sm:inline-block" />
+                <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px bg-border-strong/70 lg:inline-block" />
                 <Button
                   variant="ghost"
                   size="sm"
                   shape="pill"
                   onClick={onOpenGoal}
-                  className="gap-1.5 px-2.5 text-meta font-medium text-faint hover:text-fg"
+                  className="gap-1.5 border border-border/60 px-2.5 text-meta font-medium text-faint hover:border-border-strong hover:text-fg lg:border-transparent lg:hover:border-transparent"
                 >
                   <Target size={13} strokeWidth={1.65} aria-hidden="true" />
                   设定长目标

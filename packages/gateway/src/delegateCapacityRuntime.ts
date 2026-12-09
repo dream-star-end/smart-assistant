@@ -2,6 +2,7 @@
 import type { DelegateRuntimeHost, DelegateTaskResult } from './delegateRuntime.js';
 import { DELEGATE_QUEUE_MAX_WAITERS, type DelegateGateBlock, type RunDelegateInput } from './delegatePolicy.js';
 import type { DelegateFailureClass } from '@openclaude/protocol';
+import { runtimeConfigClient } from './runtimeConfigClient.js';
 
 // ── delegate 资源闸有界排队 ──────────────────────────────────────────────────
 /** 资源闸(并发上限/内存水位)命中时的最长排队等待,超时按原闸形状(429/503)拒绝。
@@ -13,6 +14,12 @@ const DELEGATE_QUEUE_WAIT_DEFAULT_MS = 90_000
 const DELEGATE_QUEUE_POLL_DEFAULT_MS = 2_500
 
 export function parseDelegateQueueWaitMs(): number {
+  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS')
+  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 0) return hot
+  if (typeof hot === 'string' && hot.trim() !== '') {
+    const parsedHot = Number(hot.trim())
+    if (Number.isFinite(parsedHot) && parsedHot >= 0) return parsedHot
+  }
   const raw = Number(process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS)
   return Number.isFinite(raw) && raw >= 0 ? raw : DELEGATE_QUEUE_WAIT_DEFAULT_MS
 }

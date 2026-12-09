@@ -8,8 +8,18 @@ import { query, type QueryRunner } from '../db/queries.js'
 import { SystemOperationRejected, type SystemActor } from './operations.js'
 
 const bounded = (max: number) => z.string().min(1).max(max).refine(s => ![...s].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))
+const boundedContent = (max: number) => z.string().max(max).refine(s => ![...s].some(c => {
+  const n = c.charCodeAt(0)
+  return n === 127 || (n < 32 && n !== 9 && n !== 10 && n !== 13)
+}))
+const changeSchema = z.object({
+  label: bounded(200),
+  before: boundedContent(500).optional(),
+  after: boundedContent(500),
+}).strict()
 const resultSchema = z.object({ summary: bounded(4000), completion: z.enum(['done', 'accepted', 'awaiting_user']),
-  effectReference: bounded(512).optional(), code: bounded(200).optional() }).strict()
+  effectReference: bounded(512).optional(), code: bounded(200).optional(),
+  changes: z.array(changeSchema).min(1).max(16).optional() }).strict()
 const hash = /^[a-f0-9]{64}$/
 interface ReceiptRow { action_id: string; user_id: string; session_id: string; agent_id: string; operation_id: string;
   operation_version: number; request_hash: string; input_hash: string; result_json: unknown }

@@ -19,8 +19,25 @@ import { query } from "../db/queries.js";
 import { encrypt, decrypt } from "../crypto/aead.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
 import { writeAdminAuditBestEffort as audit } from "./audit.js";
-import { maskEgressProxy } from "./accounts.js";
 import { SUPPORTED_PROXY_REGIONS, isSupportedProxyRegion } from "../account-pool/persona.js";
+
+/**
+ * 给 audit/UI 使用的代理 URL 脱敏:`http://user:****@host:port`。
+ * 完整密码绝不进 audit 表(legal/合规)。
+ */
+export function maskEgressProxy(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const userInfo = u.username
+      ? `${u.username}${u.password ? ":****" : ""}@`
+      : "";
+    const port = u.port ? `:${u.port}` : "";
+    return `${u.protocol}//${userInfo}${u.hostname}${port}`;
+  } catch {
+    return "<invalid>";
+  }
+}
 
 export type EgressProxyStatus = "active" | "disabled";
 const STATUSES: readonly EgressProxyStatus[] = ["active", "disabled"];

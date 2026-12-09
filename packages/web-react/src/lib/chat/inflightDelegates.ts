@@ -5,12 +5,7 @@
  * it for the composer HUD and merges HTTP snapshots with the live timeline so a
  * refresh that dropped the process tree still shows running background jobs.
  */
-import {
-  DELEGATE_JOB_STATES,
-  isDelegateTerminalState,
-  type DelegateJobState,
-  type InflightDelegateSurface,
-} from "@openclaude/protocol/browser";
+import { DELEGATE_JOB_STATES, isDelegateTerminalState, type DelegateJobState, type InflightDelegateSurface } from "@openclaude/protocol/delegation";
 import { bearerHeaders, callWithRefresh } from "../api";
 import type { AuthSession } from "../types";
 import { agentGroupRunId, type ChatMessage } from "./model";

@@ -61,6 +61,10 @@ import {
   _buildCodexAdmitRouteOverride,
   _buildSafeAntigravityRouteOverride,
 } from './routeOverrides.js'
+import {
+  getEngineCapabilities,
+  resolveAdvisorConsultKind,
+} from './engine/engineAdapter.js'
 import { resolveEngine } from './engine/registry.js'
 import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
@@ -200,7 +204,9 @@ export function _closeStaleConsult(
   const view = record.jobId && jobs ? jobs.get(record.jobId) : undefined
   if (view && (view.status === 'running' || view.status === 'queued')) return record
   const advice = this._adviceFromConsult(record)
-  const ccb = advisorExecutionFromSnapshotJson(record.snapshotJson)?.engine === 'ccb'
+  const ccb =
+    resolveAdvisorConsultKind(advisorExecutionFromSnapshotJson(record.snapshotJson)?.engine) ===
+    'ccb_proxy'
   if (ccb) {
     const failed = view ? this._consultJobFailedState(view) : 'failed'
     const state = failed ?? 'failed'
@@ -220,7 +226,9 @@ export function _presentConsultBody(
   extra: Record<string, unknown> = {},
 ): Record<string, unknown> {
   const advice = this._adviceFromConsult(current)
-  const ccb = advisorExecutionFromSnapshotJson(current.snapshotJson)?.engine === 'ccb'
+  const ccb =
+    resolveAdvisorConsultKind(advisorExecutionFromSnapshotJson(current.snapshotJson)?.engine) ===
+    'ccb_proxy'
   return {
     status: current.state,
     consultId: current.consultId,
@@ -268,7 +276,9 @@ export async function _presentExistingConsult(
     }
   }
   const terminal = new Set(['settled', 'settle_pending', 'completed', 'failed', 'cancelled'])
-  const ccbConsult = advisorExecutionFromSnapshotJson(record.snapshotJson)?.engine === 'ccb'
+  const ccbConsult =
+    resolveAdvisorConsultKind(advisorExecutionFromSnapshotJson(record.snapshotJson)?.engine) ===
+    'ccb_proxy'
   const deadline = Date.now() + this._consultWaitMs()
   let current = record
   while (Date.now() <= deadline) {
@@ -466,7 +476,7 @@ async function acquireAdvisorConsultRoute(args: {
     }
   }
 
-  if (engine === 'codex') {
+  if (resolveAdvisorConsultKind(engine) === 'codex_route') {
     const parsedRoute = parseAdvisorAdmitRoute(admission.route)
     const codexRoute = parsedRoute.ok
       ? host._advisorConsultRouteOverride(parsedRoute.route, modelId)
@@ -786,7 +796,7 @@ export async function handleConsultAdvisor(
     }
     snapshot.execution = resolvedExec.value
     store.update(inserted.record.consultId, { snapshotJson: JSON.stringify(snapshot) })
-    if (resolvedExec.value.engine === 'ccb') {
+    if (resolveAdvisorConsultKind(resolvedExec.value.engine) === 'ccb_proxy') {
       if (!originIntact()) {
         releaseEarly()
         store.update(inserted.record.consultId, { state: 'cancelled' })
@@ -813,6 +823,11 @@ export async function handleConsultAdvisor(
         truncated: snapshot.truncated,
         error: spawned.error,
       })
+    }
+    if (resolvedExec.value.engine === 'ccb') {
+      releaseEarly()
+      store.update(inserted.record.consultId, { state: 'failed' })
+      return this.sendError(res, 500, 'unexpected ccb consult engine after ccb_proxy branch')
     }
     const consultEngine = resolvedExec.value.engine
     const proven = this.advisorConfigStore().read().provenEngines
@@ -1007,19 +1022,15 @@ export async function _resolveAdvisorConsultExecution(
   const store = this.advisorConfigStore().read()
   if (!isModelAuthorityRequired()) {
     const baked = resolveEngine(requested, { id: ADVISOR_AGENT_ID })
-    if (baked === 'codex' && isAdvisorEngineOpen('codex', process.env, store.provenEngines)) {
-      return {
-        ok: true,
-        value: { modelId: requested, engine: 'codex', providerId: 'codex' },
-      }
-    }
+    const bakedKind = resolveAdvisorConsultKind(baked)
     if (
-      baked === 'antigravity' &&
-      isAdvisorEngineOpen('antigravity', process.env, store.provenEngines)
+      (bakedKind === 'codex_route' || bakedKind === 'antigravity_lease') &&
+      isAdvisorEngineOpen(baked as 'codex' | 'antigravity', process.env, store.provenEngines)
     ) {
+      const advisorEngine = baked as 'codex' | 'antigravity'
       return {
         ok: true,
-        value: { modelId: requested, engine: 'antigravity', providerId: 'antigravity' },
+        value: { modelId: requested, engine: advisorEngine, providerId: advisorEngine },
       }
     }
   }
@@ -1036,7 +1047,10 @@ export async function _resolveAdvisorConsultExecution(
         error: `顾问模型 ${row.modelId} 不在允许模型白名单中（仅支持 ${ALLOWED_ADVISOR_MODEL_IDS.join('、')}）`,
       }
     }
-    if (row.engine === 'ccb') {
+    const rowCapabilities = getEngineCapabilities(row.engine)
+    const consultKind =
+      rowCapabilities?.supportsAdvisor === true ? resolveAdvisorConsultKind(row.engine) : null
+    if (consultKind === 'ccb_proxy') {
       const providerId = (row.providerId ?? '').trim()
       if (
         !isCcbAdvisorModelProven({
@@ -1057,29 +1071,17 @@ export async function _resolveAdvisorConsultExecution(
         },
       }
     }
-    if (row.engine === 'codex') {
-      if (!isAdvisorEngineOpen('codex', process.env, store.provenEngines)) {
+    if (consultKind === 'codex_route' || consultKind === 'antigravity_lease') {
+      const advisorEngine = row.engine as 'codex' | 'antigravity'
+      if (!isAdvisorEngineOpen(advisorEngine, process.env, store.provenEngines)) {
         return { ok: false, status: 503, error: '顾问引擎尚未完成无工具证明，不能咨询' }
       }
       return {
         ok: true,
         value: {
           modelId: row.modelId,
-          engine: 'codex',
-          providerId: (row.providerId ?? 'codex').trim() || 'codex',
-        },
-      }
-    }
-    if (row.engine === 'antigravity') {
-      if (!isAdvisorEngineOpen('antigravity', process.env, store.provenEngines)) {
-        return { ok: false, status: 503, error: '顾问引擎尚未完成无工具证明，不能咨询' }
-      }
-      return {
-        ok: true,
-        value: {
-          modelId: row.modelId,
-          engine: 'antigravity',
-          providerId: (row.providerId ?? 'antigravity').trim() || 'antigravity',
+          engine: advisorEngine,
+          providerId: (row.providerId ?? advisorEngine).trim() || advisorEngine,
         },
       }
     }
@@ -1186,7 +1188,10 @@ export async function _spawnCcbAdvisorConsult(
       defaultModel: this.deps.config.defaults.model,
     })
     const engine = execution?.engine ?? 'ccb'
-    if (engine !== 'ccb' || input.execution.engine !== 'ccb') {
+    if (
+      resolveAdvisorConsultKind(engine) !== 'ccb_proxy' ||
+      resolveAdvisorConsultKind(input.execution.engine) !== 'ccb_proxy'
+    ) {
       throw new Error('顾问引擎未开放或型号不是已证明的 CCB 顾问')
     }
     jobs = this._ensureDelegateJobStore()

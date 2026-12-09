@@ -4,7 +4,26 @@ import { describe, it } from 'node:test'
 import { Value } from '@sinclair/typebox/value'
 
 import {
+  AuthLoginRequestSchema,
+  AuthLoginResponseSchema,
+  AuthLogoutResponseSchema,
+  AuthMeResponseSchema,
+  AuthRefreshResponseSchema,
   BillingSubscriptionMeResponseSchema,
+  BillingSubscriptionPlansResponseSchema,
+  BillingUsageResponseSchema,
+  ChatProjectResponseSchema,
+  CreateChatProjectRequestSchema,
+  DeleteChatProjectResponseSchema,
+  DeleteSessionResponseSchema,
+  ListChatProjectsResponseSchema,
+  PatchChatProjectRequestSchema,
+  PatchSessionRequestSchema,
+  PatchSessionResponseSchema,
+  PatchSiteRequestSchema,
+  PatchSiteResponseSchema,
+  RestoreChatProjectResponseSchema,
+  SessionDetailResponseSchema,
   HTTP_REST_CONTRACTS,
   HTTP_REST_CONTRACT_DOMAINS,
   ListPendingDecisionsResponseSchema,
@@ -332,12 +351,174 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     )
   })
 
-  it('registry covers all 5 core domains and snapshot serialization is deterministic', () => {
+  it('registry covers every registered domain and snapshot serialization is deterministic', () => {
     const domainsCovered = new Set(Object.values(HTTP_REST_CONTRACTS).map((c) => c.domain))
     assert.deepEqual([...domainsCovered].sort(), [...HTTP_REST_CONTRACT_DOMAINS].sort())
 
     const s1 = JSON.stringify(serializeRestContractSnapshot())
     const s2 = JSON.stringify(serializeRestContractSnapshot())
     assert.equal(s1, s2)
+  })
+
+  it('registry is ≥7 domains / ≥18 endpoints with unique method+path keys matching their defs', () => {
+    assert.ok(HTTP_REST_CONTRACT_DOMAINS.length >= 7)
+    const entries = Object.entries(HTTP_REST_CONTRACTS)
+    assert.ok(entries.length >= 18, `expected ≥18 endpoints, got ${entries.length}`)
+    for (const [key, def] of entries) {
+      assert.equal(key, `${def.method} ${def.path}`)
+    }
+    for (const domain of ['auth', 'projects', 'sessions', 'sites', 'billing'] as const) {
+      assert.ok(
+        entries.some(([, d]) => d.domain === domain),
+        `domain ${domain} has no endpoint`,
+      )
+    }
+  })
+
+  it('6. auth: login / me / refresh / logout payloads validate and legacy extra fields pass through', () => {
+    const user = {
+      id: '42',
+      email: 'a@b.co',
+      email_verified: true,
+      role: 'user',
+      display_name: null,
+      avatar_url: null,
+      credits: '1000000000000000000000',
+    }
+    assert.equal(
+      Value.Check(AuthLoginRequestSchema, { email: 'a@b.co', password: 'x', turnstile_token: 't' }),
+      true,
+    )
+    // legacy client sending an extra field is NOT rejected (open schema)
+    assert.equal(
+      Value.Check(AuthLoginRequestSchema, {
+        email: 'a@b.co',
+        password: 'x',
+        turnstile_token: 't',
+        remember: false,
+        legacyField: 1,
+      }),
+      true,
+    )
+    assert.equal(Value.Check(AuthLoginRequestSchema, { email: 'a@b.co' }), false)
+    assert.equal(
+      Value.Check(AuthLoginResponseSchema, {
+        user: { ...user, studio_available: false },
+        access_token: 'jwt',
+        access_exp: 1,
+        refresh_exp: 2,
+        remember: true,
+        lane: 'active',
+        futureField: true,
+      }),
+      true,
+    )
+    assert.equal(
+      Value.Check(AuthLoginResponseSchema, {
+        user: { ...user, role: 'root' },
+        access_token: 'jwt',
+        access_exp: 1,
+        refresh_exp: 2,
+        remember: true,
+      }),
+      false,
+    )
+    assert.equal(
+      Value.Check(AuthMeResponseSchema, {
+        lane: 'candidate',
+        user: {
+          ...user,
+          wallet_credits: '1',
+          period_credits: '2',
+          created_at: '2026-01-01T00:00:00.000Z',
+          org: { id: '7', name: 'Org', role: 'owner', status: 'active', billing_enabled: true },
+        },
+      }),
+      true,
+    )
+    assert.equal(
+      Value.Check(AuthRefreshResponseSchema, { access_token: 't', access_exp: 9, remember: true }),
+      true,
+    )
+    assert.equal(Value.Check(AuthRefreshResponseSchema, { access_token: 't' }), false)
+    assert.equal(Value.Check(AuthLogoutResponseSchema, { revoked: false }), true)
+  })
+
+  it('7. projects (/api/chat-projects): CRUD + restore payloads', () => {
+    const project = {
+      id: 'proj_12345678',
+      name: 'P',
+      instructions: null,
+      sortOrder: 0,
+      createdAt: 1,
+      updatedAt: 2,
+      sessionCount: 3,
+      template: 'blank',
+    }
+    assert.equal(Value.Check(ListChatProjectsResponseSchema, { projects: [project] }), true)
+    assert.equal(
+      Value.Check(ListChatProjectsResponseSchema, {
+        projects: [{ id: 'p1', name: 'old', deletedAt: 5, sessionCount: 0 }],
+      }),
+      true,
+    )
+    assert.equal(Value.Check(CreateChatProjectRequestSchema, { name: 'x', color: '#fff' }), true)
+    assert.equal(Value.Check(CreateChatProjectRequestSchema, { name: '' }), false)
+    assert.equal(Value.Check(PatchChatProjectRequestSchema, { pinned: true, archived: false }), true)
+    assert.equal(Value.Check(PatchChatProjectRequestSchema, { sortOrder: 1.5 }), false)
+    assert.equal(Value.Check(ChatProjectResponseSchema, { project }), true)
+    assert.equal(Value.Check(DeleteChatProjectResponseSchema, { ok: true }), true)
+    assert.equal(Value.Check(RestoreChatProjectResponseSchema, { project, relinkedSessionIds: [] }), true)
+  })
+
+  it('1b/2b/4b. sessions detail/patch/delete, billing plans/usage, site patch', () => {
+    assert.equal(
+      Value.Check(SessionDetailResponseSchema, {
+        id: 'sess-0001',
+        messages: [{ _seq: 1 }],
+        isPartial: false,
+        totalMessageCount: 1,
+        maxSeq: 1,
+        timelineCursor: null,
+        storedExtra: 'ok',
+      }),
+      true,
+    )
+    assert.equal(Value.Check(SessionDetailResponseSchema, { messages: 'nope' }), false)
+    assert.equal(Value.Check(PatchSessionRequestSchema, { projectId: null, archived: true }), true)
+    assert.equal(Value.Check(PatchSessionResponseSchema, { ok: true, updatedAt: 1 }), true)
+    assert.equal(Value.Check(DeleteSessionResponseSchema, { ok: true }), true)
+    assert.equal(
+      Value.Check(BillingSubscriptionPlansResponseSchema, {
+        ok: true,
+        data: {
+          plans: [
+            { code: 'pro', name: 'Pro', price_cents: '100', monthly_credits: '5', period_days: 30, tier: 2 },
+            {
+              code: 'team',
+              name: 'Team',
+              price_cents: '1',
+              monthly_credits: '1',
+              period_days: 30,
+              tier: 3,
+              min_seats: 3,
+            },
+          ],
+        },
+      }),
+      true,
+    )
+    assert.equal(
+      Value.Check(BillingUsageResponseSchema, {
+        summary: { requests: '1' },
+        sessions: { rows: [], limit: 20, offset: 0, has_more: false },
+        cache: { hit_rate: null },
+        cutoff_started_at: null,
+      }),
+      true,
+    )
+    assert.equal(Value.Check(PatchSiteRequestSchema, { visibility: 'password', sourceDir: null }), true)
+    assert.equal(Value.Check(PatchSiteRequestSchema, { visibility: 'secret' }), false)
+    assert.equal(Value.Check(PatchSiteResponseSchema, { site: {} }), false)
   })
 })

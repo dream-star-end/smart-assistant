@@ -4,6 +4,7 @@
  * Moved verbatim out of api.ts — FINDINGS §8 (cc2), OCV5-475. api.ts
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
+import type { AuthRefreshResponseContract } from "@openclaude/protocol/httpContractsTypes";
 import type { AuthSession, RefreshOutcome, RefreshResult } from "../types";
 import { reportClientFriction } from "../clientFriction";
 import { withCrossTabRefreshLock } from "../refreshCrossTabLock";
@@ -108,7 +109,8 @@ async function refreshAttempt(signal: AbortSignal): Promise<RawRefreshOutcome> {
 
   if (res.ok) {
     try {
-      const body = (await res.json()) as Record<string, unknown>;
+      // OCV5-1151: wire shape is the shared `POST /api/auth/refresh` contract (every field defensively optional here).
+      const body = (await res.json()) as Partial<AuthRefreshResponseContract>;
       if (
         typeof body?.access_token !== "string" ||
         !body.access_token ||
@@ -517,6 +519,32 @@ export async function throwApi(res: Response): Promise<never> {
   });
 }
 
+// ─── DEV/test-only response contract assertion (OCV5-1151) ────────────
+// The checker (TypeBox + shared REST contracts) is reachable ONLY through the dynamic import below,
+// guarded by a literal `import.meta.env.DEV || import.meta.env.MODE === "test"` so Vite drops the
+// branch — and with it the module and TypeBox — from production chunks (0 B). It only warns.
+type DevResponseAssert = (url: string, status: number, body: unknown) => unknown;
+let devResponseAssert: DevResponseAssert | null = null;
+let devResponseAssertRequested = false;
+
+function devAssertResponseContract(res: Response, body: unknown): void {
+  try {
+    if (import.meta.env.DEV || import.meta.env.MODE === "test") {
+      if (!devResponseAssertRequested) {
+        devResponseAssertRequested = true;
+        void import("./devContractAssert")
+          .then((m) => {
+            devResponseAssert = m.assertResponseContract;
+          })
+          .catch(() => undefined);
+      }
+      devResponseAssert?.(res.url, res.status, body);
+    }
+  } catch {
+    // import.meta.env is absent in node-test esbuild bundles: assertions are simply skipped.
+  }
+}
+
 // export：admin 数据层复用统一 JSON 解包 + 错误抛出。仅加导出。
 export async function jsonOrThrow<T>(p: Promise<Response> | Response): Promise<T> {
   const res = await p;
@@ -524,6 +552,7 @@ export async function jsonOrThrow<T>(p: Promise<Response> | Response): Promise<T
   if (!res.ok) await throwApi(res);
   const body = (await res.json()) as T;
   assertAuthResponseCurrent(res);
+  devAssertResponseContract(res, body);
   return body;
 }
 

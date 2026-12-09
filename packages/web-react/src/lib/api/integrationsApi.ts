@@ -1,5 +1,3 @@
-import type { AuthSession, InboxUnreadByCategory, InboxUnreadSnapshot } from "../types";
-import { callWithRefresh, bearerHeaders, jsonOrThrow } from "./http";
 import { createLazyApiDomain } from "./lazyDomain";
 
 type IntegrationsLazyImpl = typeof import("./integrationsLazyImpl").integrationsLazyImpl;
@@ -25,6 +23,7 @@ const LITERATURE_AND_MARKETPLACE_KEYS: readonly (keyof IntegrationsLazyImpl)[] =
 ];
 
 const INBOX_AND_CONNECTOR_KEYS: readonly (keyof IntegrationsLazyImpl)[] = [
+  "getInboxUnreadCount", "getInboxUnreadSnapshot",
   "listInboxMessages", "markInboxRead", "markInboxUnread", "appealContentStrike", "markAllInboxRead",
   "startGithubOAuth", "getGithubLink", "unlinkGithub", "listGithubRepos",
   "listGithubBranches", "getRepoSelection", "putRepoSelection", "deleteRepoSelection",
@@ -72,43 +71,14 @@ const integrationsConfirmProxy = createLazyApiDomain<IntegrationsConfirmApiImpl>
   ["getConnectorConfirmation", "decideConnectorConfirmation"],
 );
 
-function fetchInboxUnreadSnapshot(a: AuthSession): Promise<InboxUnreadSnapshot> {
-  return jsonOrThrow<{
-    unread_count: number;
-    unread_by_category?: InboxUnreadByCategory;
-  }>(
-    callWithRefresh(a, (t) =>
-      fetch("/api/me/messages/unread_count", {
-        credentials: "include",
-        headers: bearerHeaders(t),
-      }),
-    ),
-  ).then((b) => ({
-    unreadCount: typeof b.unread_count === "number" ? b.unread_count : 0,
-    ...(b.unread_by_category && typeof b.unread_by_category === "object"
-      ? { unreadByCategory: b.unread_by_category }
-      : {}),
-  }));
-}
-
 /**
  * api: marketplace, inbox, GitHub link and repo selection, connectors, local/managed
  * plugins, and Knowledge Planet automation.
  *
- * Only `getInboxUnreadCount` / `getInboxUnreadSnapshot` (boot polling) stay inline;
- * all secondary center domains forward via lazy dynamic imports to keep them out of
- * the first-screen static closure.
+ * All methods forward via lazy dynamic imports to keep them out of the entry static closure.
  */
 export const integrationsApi = {
   ...integrationsLazyProxy,
   ...adminMarketplaceProxy,
   ...integrationsConfirmProxy,
-
-  /** 仅未读数（GET /api/me/messages/unread_count，Bearer）。铃铛红点轮询用，轻量。 */
-  getInboxUnreadCount: (a: AuthSession): Promise<number> =>
-    fetchInboxUnreadSnapshot(a).then((s) => s.unreadCount),
-
-  /** 未读数与按分类计数快照（GET /api/me/messages/unread_count，兼容无 unread_by_category 的旧后端）。 */
-  getInboxUnreadSnapshot: (a: AuthSession): Promise<InboxUnreadSnapshot> =>
-    fetchInboxUnreadSnapshot(a),
 };

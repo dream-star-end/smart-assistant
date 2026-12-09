@@ -3,11 +3,19 @@
  * and session preheat endpoint (`POST /api/sessions/preheat`).
  */
 
+import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { RemoteLaneRuntimePort } from '@openclaude/gateway/cc5-container-runtime'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
 import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
 import {
+  hasActiveOfficialOAuthAccountInGroup,
+  listEnabledGroupsForModel,
+} from '../../account-pool/groups.js'
+import {
   createRemoteAgentNode,
+  createRemoteLanePreheatTransport,
+  getAttachedRemotePoolPreheatTransport,
   getRemoteHostdSha256,
   listRemotePoolOverview,
   preheatRemotePoolSession,
@@ -16,12 +24,26 @@ import {
   revokeRemoteAgentBinding,
   updateRemoteProfileAdminState,
   type RemoteBrainEngine,
+  type RemotePoolPreheatTransport,
 } from '../../account-pool/remoteBrainPool.js'
+import {
+  DEFAULT_REMOTE_RELAY_ACTIVE_SOCKET,
+  createRemoteRelayClient,
+} from '../../agent-sandbox/remoteRelayClient.js'
+import { scopeFromAuthz } from '../../auth/userModelAuthz.js'
 import { peekModelCatalogCache } from '../../billing/modelCatalogRuntime.js'
 import type { LogicalModelBindingReader } from '../../account-pool/remotePool/unifiedPlacementRouter.js'
 import { getPool } from '../../db/index.js'
 import { query } from '../../db/queries.js'
 import { PgLogicalModelBindingStore } from '../../db/threeLayerStateStore.js'
+import { isContainerStopFenced } from '../../dispatch/containerStopFence.js'
+import {
+  makeEnginePreheatClient,
+  type EnginePreheatRequest,
+} from '../../dispatch/enginePreheatClient.js'
+import { makeEnginePreheatPreparation } from '../../dispatch/enginePreheatPreparation.js'
+import { getRuntimeChannel } from '../../runtimeChannel.js'
+import { makeNodeHttpContainerTransport } from '../../wechat/nodeHttpContainerTransport.js'
 import { requireAuth } from '../auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
@@ -320,50 +342,315 @@ export async function resolveSessionPreheatTarget(
     : { isRemote: false, canonicalModelId: trimmed, reason: 'LOCAL_PLACEMENT' }
 }
 
+const SESSION_KEY_WEBCHAT_RE = /^agent:([A-Za-z0-9._:-]{1,64}):webchat:dm:([a-zA-Z0-9_-]{8,50})$/
+const SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,50}$/
+const AGENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
+const EFFORT_LEVEL_RE = /^[a-z]{1,16}$/
+const PREHEAT_REASON_RE = /^[a-zA-Z0-9._:-]{1,64}$/
+
+export interface ParsedSessionPreheatRequest {
+  readonly sessionKey: string
+  readonly sessionId: string | null
+  readonly agentId: string
+  readonly model: string
+  readonly effortLevel?: string | null
+  readonly reason?: string
+}
+
+export function parseSessionPreheatRequest(raw: unknown): ParsedSessionPreheatRequest {
+  const body =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const rawModelId = typeof body.modelId === 'string' ? body.modelId.trim() : ''
+  const rawModelLegacy = typeof body.model === 'string' ? body.model.trim() : ''
+  const model = rawModelId || rawModelLegacy
+
+  const rawSessionKey = typeof body.sessionKey === 'string' ? body.sessionKey.trim() : ''
+  const keyMatch = SESSION_KEY_WEBCHAT_RE.exec(rawSessionKey)
+  const rawAgentId = typeof body.agentId === 'string' ? body.agentId.trim() : ''
+  const agentId = AGENT_ID_RE.test(rawAgentId) ? rawAgentId : (keyMatch?.[1] ?? 'main')
+
+  const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+  const sessionId = SESSION_ID_RE.test(rawSessionId)
+    ? rawSessionId
+    : (keyMatch?.[2] ?? null)
+
+  const sessionKey =
+    rawSessionKey || (sessionId ? `agent:${agentId}:webchat:dm:${sessionId}` : '')
+
+  let effortLevel: string | null | undefined
+  if (body.effortLevel === null) {
+    effortLevel = null
+  } else if (typeof body.effortLevel === 'string' && EFFORT_LEVEL_RE.test(body.effortLevel.trim())) {
+    effortLevel = body.effortLevel.trim()
+  }
+
+  let reason: string | undefined
+  if (typeof body.reason === 'string' && PREHEAT_REASON_RE.test(body.reason.trim())) {
+    reason = body.reason.trim()
+  }
+
+  return {
+    sessionKey,
+    sessionId,
+    agentId,
+    model,
+    ...(effortLevel !== undefined ? { effortLevel } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+export type SessionPreheatHttpDeps = CommercialHttpDeps & {
+  preheatUserContainer?: (args: EnginePreheatRequest) => Promise<void>
+  cc5Runtime?: Pick<RemoteLaneRuntimePort, 'ensureLane'>
+  remotePoolPreheatTransport?: RemotePoolPreheatTransport
+  remoteRelayConfig?: {
+    readonly mode?: string
+    readonly socketPath?: string
+    readonly egressSecret?: string
+  }
+  resolvePreheatTarget?: (model: string) => Promise<SessionPreheatTargetResolution>
+  preheatRemoteSession?: typeof preheatRemotePoolSession
+}
+
+let cachedLazyPreheatClient:
+  | { secret: string; authz: CommercialHttpDeps['loadUserModelAuthz']; fn: (args: EnginePreheatRequest) => Promise<void> }
+  | null = null
+
+let cachedLazyRemoteRelayTransport:
+  | { key: string; transport: RemotePoolPreheatTransport }
+  | null = null
+
+function resolveContainerPreheatClient(
+  deps: SessionPreheatHttpDeps,
+): ((args: EnginePreheatRequest) => Promise<void>) | null {
+  if (typeof deps.preheatUserContainer === 'function') {
+    return deps.preheatUserContainer
+  }
+  if (!deps.bridgeSecret || !deps.loadUserModelAuthz) {
+    return null
+  }
+  if (
+    cachedLazyPreheatClient &&
+    cachedLazyPreheatClient.secret === deps.bridgeSecret &&
+    cachedLazyPreheatClient.authz === deps.loadUserModelAuthz
+  ) {
+    return cachedLazyPreheatClient.fn
+  }
+  const loadAuthz = deps.loadUserModelAuthz
+  const fn = makeEnginePreheatClient({
+    transport: makeNodeHttpContainerTransport(),
+    bridgeSecret: deps.bridgeSecret,
+    resolvePreparation: makeEnginePreheatPreparation({
+      resolveAllowedModel: async (uid, modelId) => {
+        const active = (
+          await getPool().query<{ status: string }>('SELECT status FROM users WHERE id = $1', [
+            uid.toString(),
+          ])
+        ).rows[0]
+        if (active?.status !== 'active') return null
+        const cache = peekModelCatalogCache()
+        if (!cache) return null
+        const snapshot = await cache.assertFresh()
+        const canonical = snapshot.aliasToCanonical(modelId)
+        const authz = await loadAuthz(uid, snapshot.securityEpoch)
+        if (!snapshot.canUseModel(scopeFromAuthz(uid, authz), canonical)) return null
+        const descriptor = snapshot.resolve(canonical)
+        return descriptor
+          ? { engine: descriptor.engine, canonicalModel: descriptor.canonicalModel }
+          : null
+      },
+      listGroups: (modelId) => listEnabledGroupsForModel({ modelId, provider: 'codex' }),
+      hasOfficial: (groupId) => hasActiveOfficialOAuthAccountInGroup(groupId, 'codex'),
+    }),
+    resolveRunningEndpoint: async (uid) => {
+      const r = await getPool().query<{
+        id: string
+        bound_ip: string | null
+        port: number | null
+        host_name: string | null
+      }>(
+        `SELECT ac.id::text AS id, host(ac.bound_ip) AS bound_ip, ac.port,
+                ch.name AS host_name
+           FROM agent_containers ac
+           LEFT JOIN compute_hosts ch ON ch.id = ac.host_uuid
+          WHERE ac.user_id = $1 AND ac.state = 'active' AND ac.runtime_channel = $2
+            AND ac.runtime_kind = 'docker' AND ac.update_required = false
+            AND ac.bound_ip IS NOT NULL AND ac.port IS NOT NULL
+          ORDER BY ac.updated_at DESC LIMIT 1`,
+        [uid.toString(), getRuntimeChannel()],
+      )
+      const row = r.rows[0]
+      if (!row || !row.bound_ip || row.port === null || isContainerStopFenced(Number(row.id))) {
+        return null
+      }
+      const isRemoteHost = row.host_name !== null && row.host_name !== 'self'
+      return {
+        host: row.bound_ip,
+        port: Number(row.port),
+        containerId: Number(row.id),
+        ...(isRemoteHost ? { tunnel: { kind: 'remote-host' as const } } : {}),
+      }
+    },
+  })
+  cachedLazyPreheatClient = { secret: deps.bridgeSecret, authz: loadAuthz, fn }
+  return fn
+}
+
+function resolveRemotePoolTransport(
+  deps: SessionPreheatHttpDeps,
+): RemotePoolPreheatTransport | undefined {
+  if (typeof deps.remotePoolPreheatTransport === 'function') {
+    return deps.remotePoolPreheatTransport
+  }
+  if (deps.cc5Runtime) {
+    return createRemoteLanePreheatTransport({
+      runtime: deps.cc5Runtime,
+      runtimeChannel: getRuntimeChannel(),
+    })
+  }
+  const attached = getAttachedRemotePoolPreheatTransport()
+  if (attached) {
+    return attached
+  }
+  const cfg = deps.remoteRelayConfig
+  if (!cfg) return undefined
+  const rawMode = (cfg.mode ?? '').trim().toLowerCase()
+  if (rawMode === 'in-process') return undefined
+  const socketPath = cfg.socketPath?.trim() || DEFAULT_REMOTE_RELAY_ACTIVE_SOCKET
+  const secret = (cfg.egressSecret ?? '').trim()
+  if (!socketPath || !secret || !existsSync(socketPath)) {
+    return undefined
+  }
+  const cacheKey = `${socketPath}:${secret.length}`
+  if (cachedLazyRemoteRelayTransport?.key === cacheKey) {
+    return cachedLazyRemoteRelayTransport.transport
+  }
+  const relayClient = createRemoteRelayClient({ socketPath, secret })
+  const transport = createRemoteLanePreheatTransport({
+    runtime: relayClient,
+    runtimeChannel: getRuntimeChannel(),
+  })
+  cachedLazyRemoteRelayTransport = { key: cacheKey, transport }
+  return transport
+}
+
 /**
- * Fast preheat endpoint (`POST /api/sessions/preheat`) so picking a `remote_pool` model
- * or focusing the composer pre-establishes the hot_idle binding before the user hits Enter.
+ * Fast preheat endpoint (`POST /api/sessions/preheat`) so picking a model, opening/resuming
+ * an existing session, or focusing/typing in the composer warms either the `remote_pool` lane
+ * or the user's container-local engine (Codex / CCB / Antigravity) before the user hits Enter.
  */
 export async function handleSessionPreheat(
   req: IncomingMessage,
   res: ServerResponse,
   _ctx: RequestContext,
-  deps: CommercialHttpDeps,
+  deps: SessionPreheatHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret)
-  const body = ((await readJsonBody(req).catch(() => ({}))) ?? {}) as {
-    sessionKey?: string
-    model?: string
-  }
-  const model = typeof body.model === 'string' ? body.model.trim() : ''
-  const sessionKey = typeof body.sessionKey === 'string' ? body.sessionKey.trim() : ''
-  const target = await resolveSessionPreheatTarget(model)
+  const rawBody = await readJsonBody(req).catch(() => ({}))
+  const parsed = parseSessionPreheatRequest(rawBody)
+  const target = deps.resolvePreheatTarget
+    ? await deps.resolvePreheatTarget(parsed.model)
+    : await resolveSessionPreheatTarget(parsed.model)
+  const containerPreheat = resolveContainerPreheatClient(deps)
+
   if (!target.isRemote) {
+    if (target.reason === 'MODEL_POOL_BINDING_DISABLED') {
+      sendJson(res, 200, {
+        ok: true,
+        sessionKey: parsed.sessionKey,
+        sessionId: parsed.sessionId,
+        model: parsed.model,
+        canonicalModelId: target.canonicalModelId,
+        placement: 'local' as const,
+        preheated: false,
+        reason: 'MODEL_POOL_BINDING_DISABLED',
+      })
+      return
+    }
+    const canDispatchLocal =
+      Boolean(containerPreheat) &&
+      parsed.sessionId !== null &&
+      (Boolean(target.canonicalModelId) || typeof deps.preheatUserContainer === 'function')
+    if (canDispatchLocal && containerPreheat && parsed.sessionId) {
+      let dispatched = true
+      try {
+        await containerPreheat({
+          userId: `c:${user.id}`,
+          sessionId: parsed.sessionId,
+          agentId: parsed.agentId,
+          ...(target.canonicalModelId ? { modelId: target.canonicalModelId } : {}),
+          ...(parsed.effortLevel !== undefined ? { effortLevel: parsed.effortLevel } : {}),
+        })
+      } catch {
+        dispatched = false
+      }
+      sendJson(res, 200, {
+        ok: true,
+        sessionKey: parsed.sessionKey,
+        sessionId: parsed.sessionId,
+        model: parsed.model,
+        canonicalModelId: target.canonicalModelId,
+        placement: 'local' as const,
+        preheated: dispatched,
+        reason: dispatched ? null : 'LOCAL_PREHEAT_DISPATCH_FAILED',
+      })
+      return
+    }
     sendJson(res, 200, {
       ok: true,
-      sessionKey,
-      model,
+      sessionKey: parsed.sessionKey,
+      sessionId: parsed.sessionId,
+      model: parsed.model,
+      canonicalModelId: target.canonicalModelId,
       placement: 'local' as const,
       preheated: false,
-      reason: target.reason ?? 'LOCAL_PLACEMENT',
+      reason: !parsed.sessionId
+        ? (target.reason ?? 'LOCAL_PLACEMENT')
+        : containerPreheat
+          ? 'MODEL_REQUIRED'
+          : (target.reason ?? 'LOCAL_PLACEMENT'),
     })
     return
   }
-  const outcome = await preheatRemotePoolSession({
-    uid: String(user.id),
-    sessionKey,
-    canonicalModelId: target.canonicalModelId,
-  })
+
+  const transport = resolveRemotePoolTransport(deps)
+  const preheatRemote = deps.preheatRemoteSession ?? preheatRemotePoolSession
+  const outcome = await preheatRemote(
+    {
+      uid: String(user.id),
+      sessionKey: parsed.sessionKey,
+      canonicalModelId: target.canonicalModelId,
+    },
+    undefined,
+    transport ? { transport } : undefined,
+  )
+
+  // Concurrently warm container-side RemoteEngineAdapter / StandbyRemoteToolHostPool (fail-open).
+  if (containerPreheat && parsed.sessionId) {
+    void containerPreheat({
+      userId: `c:${user.id}`,
+      sessionId: parsed.sessionId,
+      agentId: parsed.agentId,
+      modelId: target.canonicalModelId,
+      ...(parsed.effortLevel !== undefined ? { effortLevel: parsed.effortLevel } : {}),
+    }).catch(() => {})
+  }
+
   sendJson(res, 200, {
     ok: true,
-    sessionKey,
-    model,
+    sessionKey: parsed.sessionKey,
+    sessionId: parsed.sessionId,
+    model: parsed.model,
     canonicalModelId: target.canonicalModelId,
     placement: 'remote_pool' as const,
     preheated: outcome.preheated,
     reason: outcome.reason ?? null,
     selectedProfileId: outcome.selectedProfileId ?? null,
     selectedNodeId: outcome.selectedNodeId ?? null,
+    ...(outcome.operationId ? { operationId: outcome.operationId } : {}),
+    ...(outcome.generation ? { generation: outcome.generation } : {}),
     ttftTargetMs: { p50OverNative: 150, p95OverNative: 400 },
   })
 }

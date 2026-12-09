@@ -320,6 +320,7 @@ function buildEnsureLanePayload(request: RemoteLaneRequest): Record<string, unkn
     ...(request.allowStickyFailover === true ? { allowStickyFailover: true } : {}),
     ...(request.requiredCapabilities !== undefined ? { requiredCapabilities: request.requiredCapabilities } : {}),
     ...(request.systemPromptSha256 !== undefined ? { systemPromptSha256: request.systemPromptSha256 } : {}),
+    ...(request.slotGroupSessionKey !== undefined ? { slotGroupSessionKey: request.slotGroupSessionKey } : {}),
   }
 }
 

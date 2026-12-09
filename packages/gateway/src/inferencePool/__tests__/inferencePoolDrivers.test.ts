@@ -1837,4 +1837,122 @@ describe('OCV5-890 Wave 2 — Symmetric Dual-Pool Inference Drivers (LocalPoolDr
       assert.equal(waited?.usage.inputTokens, 999)
     }
   })
+
+  it('OCV5-1149 P1-1a: PoolTurnRunner maintains identical TurnReceiptV5, monotonic seq/preDispatchBuffer ordering, and CreditBudgetGuard interrupt evidence across local and remote pools', async () => {
+    const triplet = makeCapabilityTriplet()
+    const fixedClock = () => Date.parse('2026-12-08T12:00:00.000Z')
+    const sample1 = { inputTokens: 4_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const sample2 = { inputTokens: 80_000, outputTokens: 20_000, cacheReadTokens: 0, cacheWriteTokens: 0 }
+
+    const localAdapter = new MockEngineAdapter(async (params) => {
+      // Emit an event before submitted resolves to verify preDispatchBuffer barrier parity.
+      params.onEvent({ kind: 'block', block: { kind: 'text', text: 'partial-before-budget' } })
+      params.onEvent({
+        kind: 'call_usage',
+        call: {
+          callId: 'sample-a',
+          targetIds: ['main'],
+          usage: { ...sample1, cacheCreationTokens: 0, totalTokens: 5_000 },
+        },
+      })
+      params.onEvent({
+        kind: 'call_usage',
+        call: {
+          callId: 'sample-b',
+          targetIds: ['main'],
+          usage: { ...sample2, cacheCreationTokens: 0, totalTokens: 100_000 },
+        },
+      })
+      // Duplicate sample-b must be deduplicated identically.
+      params.onEvent({
+        kind: 'call_usage',
+        call: {
+          callId: 'sample-b',
+          targetIds: ['main'],
+          usage: { ...sample2, cacheCreationTokens: 0, totalTokens: 100_000 },
+        },
+      })
+      return makeSuccessSummary({
+        inputTokens: 84_000,
+        outputTokens: 21_000,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+      })
+    })
+
+    const localDriver = new LocalPoolDriver({
+      adapter: localAdapter,
+      manifest: buildLocalDriverCapabilityManifest({
+        engineFamily: 'codex',
+        authorityEngine: 'codex',
+        driverId: 'local-codex-v5',
+        driverVersion: '5.0.0',
+        models: [triplet],
+      }),
+      clock: fixedClock,
+    })
+
+    const remoteMock = makeMockRemoteBridge(async function* () {
+      yield { kind: 'dispatched', nativeSessionId: 'mock-native-sess-1', nativeTurnId: 'turn-p1-1a-budget' }
+      yield { kind: 'text_delta', channel: 'answer', delta: 'partial-before-budget' }
+      yield { kind: 'call_usage', sampleId: 'sample-a', scopeId: 'main', usage: sample1 }
+      yield { kind: 'call_usage', sampleId: 'sample-b', scopeId: 'main', usage: sample2 }
+      yield { kind: 'call_usage', sampleId: 'sample-b', scopeId: 'main', usage: sample2 }
+      yield { kind: 'terminal', status: 'interrupted', errorCode: 'budget_exceeded' }
+    })
+
+    const remoteDriver = new RemotePoolV5Driver({
+      bridge: remoteMock.bridge,
+      manifest: buildRemoteDriverCapabilityManifest({
+        engineFamily: 'codex',
+        authorityEngine: 'codex',
+        driverId: 'remote-codex-v5',
+        driverVersion: '5.0.0',
+        models: [triplet],
+      }),
+      clock: fixedClock,
+    })
+
+    const req = makeTurnRequest({
+      turnId: 'turn-p1-1a-budget',
+      requestId: 'req-p1-1a-budget',
+      creditBudgetFen: 20n,
+    })
+
+    const lAdm = await localDriver.admit(req)
+    const lEvents = await collectEvents(localDriver.dispatch(lAdm.admissionId))
+    const rAdm = await remoteDriver.admit(req)
+    const rEvents = await collectEvents(remoteDriver.dispatch(rAdm.admissionId))
+
+    assert.deepEqual(
+      lEvents.map((e) => e.kind),
+      rEvents.map((e) => e.kind),
+      'local and remote pools must emit identical normalized event sequence under CreditBudgetGuard interrupt',
+    )
+    assert.deepEqual(
+      lEvents.map((e) => e.seq),
+      rEvents.map((e) => e.seq),
+      'local and remote pools must assign identical monotonic seq numbers',
+    )
+    assert.equal(lEvents[0]?.kind, 'turn_admitted')
+    assert.equal(lEvents[1]?.kind, 'turn_dispatched')
+    assert.equal(localAdapter.interruptCalls.length, 1)
+    assert.equal(remoteMock.interruptCalls.length, 1)
+    assert.equal(remoteMock.interruptCalls[0]?.reason, 'budget_exceeded')
+
+    const lBilling = lEvents.find((e) => e.kind === 'billing_receipt')
+    const rBilling = rEvents.find((e) => e.kind === 'billing_receipt')
+    assert.ok(lBilling && lBilling.kind === 'billing_receipt')
+    assert.ok(rBilling && rBilling.kind === 'billing_receipt')
+    assert.equal(lBilling.receipt.status, 'interrupted')
+    assert.equal(lBilling.receipt.errorCode, 'budget_exceeded')
+    assert.equal(rBilling.receipt.status, 'interrupted')
+    assert.equal(rBilling.receipt.errorCode, 'budget_exceeded')
+    assert.equal(lBilling.receipt.semanticDigest, rBilling.receipt.semanticDigest)
+    assert.match(lBilling.receipt.rawEvidenceDigest, /^[a-f0-9]{64}$/)
+    assert.match(rBilling.receipt.rawEvidenceDigest, /^[a-f0-9]{64}$/)
+    assert.equal(lBilling.receipt.usage.inputTokens, 84_000)
+    assert.equal(lBilling.receipt.usage.outputTokens, 21_000)
+    assert.deepEqual(lBilling.receipt.usage, rBilling.receipt.usage)
+  })
 })

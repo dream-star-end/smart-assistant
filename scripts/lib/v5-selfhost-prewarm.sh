@@ -94,7 +94,7 @@ prewarm_quiesce() ( # <deploy.lock>; caller already holds that lock. Never sends
 
 prewarm_idle_tick() {
   [[ "${OC_V5_SELFHOST_PREWARM:-1}" == 1 && "${DRY:-0}" != 1 ]] || return 0
-  [[ "${LEASE_BRANCH:-}" == feat/v5-selfhost && -n "${INVOCATION_ID:-}" ]] || return 0
+  [[ ( "${LEASE_BRANCH:-}" == feat/v5-aurora-rewrite || "${LEASE_BRANCH:-}" == feat/v5-selfhost ) && -n "${INVOCATION_ID:-}" ]] || return 0
   prewarm_idle_db "$LEASE_DB" || return 0
   lease_release_policy_held && return 0
   lease_in_cutover_grace && return 0
@@ -283,7 +283,19 @@ cmd_prewarm_artifacts() {
   pid="$(systemctl show --property=MainPID --value "$unit.service")" || return 0
   [[ "$pid" == "$$" ]] || die "prewarm only runs in its own dedicated service"
   prewarm_recipe_matches "$sha" || { log "prewarm: driver differs from tip; wait for canonical alignment"; return 0; }
-  [[ "$(git -C "$REPO_ROOT" rev-parse refs/remotes/origin/feat/v5-selfhost)" == "$sha" ]] \
+  local prewarm_branch="${OC_V5_LEASE_BRANCH:-}"
+  if [[ -z "$prewarm_branch" ]]; then
+    if [[ -n "${LEASE_BRANCH:-}" ]] && git -C "$REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" >/dev/null 2>&1; then
+      prewarm_branch="$LEASE_BRANCH"
+    elif git -C "$REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/feat/v5-aurora-rewrite" >/dev/null 2>&1; then
+      prewarm_branch="feat/v5-aurora-rewrite"
+    elif git -C "$REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/feat/v5-selfhost" >/dev/null 2>&1; then
+      prewarm_branch="feat/v5-selfhost"
+    else
+      prewarm_branch="feat/v5-aurora-rewrite"
+    fi
+  fi
+  [[ "$(git -C "$REPO_ROOT" rev-parse "refs/remotes/origin/${prewarm_branch}")" == "$sha" ]] \
     || { prewarm_skip stale-tip; return 0; }
   db="${OC_V5_LEASE_DB:-/var/lib/openclaude-v5-selfhost/lease.db}"
   prewarm_idle_db "$db" || { prewarm_skip lease-db; return 0; }

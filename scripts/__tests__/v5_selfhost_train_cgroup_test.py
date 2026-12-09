@@ -45,6 +45,7 @@ lease_policy_views_sql() { printf '%s\n' '-- fixture policy views'; }
 lease_policy_bind_sql() { printf '%s\n' '-- fixture policy bind'; }
 lease_inflight_bind_sql() { printf '%s\n' '-- fixture inflight bind'; }
 lease_event_sql() { printf '%s\n' '-- fixture event'; }
+lease_expire_stale_pending_alerts() { :; }
 lease_inflight_train_allowed() { [[ "$SCENARIO" == authorized-inflight ]]; }
 prewarm_quiesce() { [[ "$1" == "$LEASE_DEPLOY_LOCK" ]]; }
 flock() { [[ "$SCENARIO" != held-flock ]]; }

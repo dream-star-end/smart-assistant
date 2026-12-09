@@ -12,14 +12,13 @@
  */
 
 import { createHash } from "node:crypto";
+import { configRegistry } from "../configRegistry/index.js";
 import { query, type QueryRunner } from "../db/queries.js";
 import { effectiveHealth, type ProviderHealthRow } from "./providerHealth.js";
 
-const DEFAULT_TTL_MS = 15_000;
-
 function ttlMs(): number {
-  const raw = Number(process.env.OC_PROVIDER_HEALTH_GATE_TTL_MS);
-  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_TTL_MS;
+  const raw = configRegistry.get<number>("provider_health_gate_ttl_ms");
+  return Number.isFinite(raw) && raw >= 0 ? raw : 15_000;
 }
 
 interface CacheEntry {

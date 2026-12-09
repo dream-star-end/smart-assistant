@@ -3,6 +3,21 @@ type OutboundPersistQueueState = {
   failedSeq: number | null;
 };
 
+export type OutboundPersistEnqueueMeta = {
+  readonly dispatchId?: string | null;
+  readonly clientMessageId?: string | null;
+};
+
+export type DispatchBacklogSnapshot = {
+  readonly pendingCount: number;
+  readonly blocked: boolean;
+};
+
+type DispatchBacklogEntry = {
+  pendingCount: number;
+  blockedStoreKeys: Set<string>;
+};
+
 const defaultPermanentConflict = (error: unknown): boolean =>
   Boolean(
     error &&
@@ -10,6 +25,12 @@ const defaultPermanentConflict = (error: unknown): boolean =>
       "liveFramePermanentConflict" in error &&
       error.liveFramePermanentConflict === true,
   );
+
+function normalizeDispatchId(dispatchId: string | null | undefined): string | null {
+  if (typeof dispatchId !== "string") return null;
+  const trimmed = dispatchId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 /**
  * Serializes durable outbound writes per container/session namespace.
@@ -22,6 +43,8 @@ const defaultPermanentConflict = (error: unknown): boolean =>
 export class _OutboundPersistQueueCoordinator {
   private readonly queues = new Map<string, OutboundPersistQueueState>();
   private readonly consumerCounts = new Map<string, number>();
+  private readonly pendingByDispatchId = new Map<string, DispatchBacklogEntry>();
+  private readonly blockedDispatchesByStoreKey = new Map<string, Set<string>>();
   private readonly isPermanentConflict: (error: unknown) => boolean;
 
   constructor(isPermanentConflict: (error: unknown) => boolean = defaultPermanentConflict) {
@@ -40,7 +63,11 @@ export class _OutboundPersistQueueCoordinator {
     }
     this.consumerCounts.delete(key);
     const state = this.queues.get(key);
-    if (state !== undefined) this.scheduleCleanup(key, state, state.tail);
+    if (state !== undefined) {
+      this.scheduleCleanup(key, state, state.tail);
+    } else {
+      this.clearBlockedStoreKey(key);
+    }
   }
 
   enqueue(
@@ -49,33 +76,74 @@ export class _OutboundPersistQueueCoordinator {
     work: () => Promise<void>,
     onFailure: (error: unknown) => void,
     onPermanentConflict?: (error: unknown) => void,
+    meta?: OutboundPersistEnqueueMeta,
   ): void {
     let state = this.queues.get(key);
     if (!state) {
       state = { tail: Promise.resolve(), failedSeq: null };
       this.queues.set(key, state);
     }
+    const dispatchId = normalizeDispatchId(meta?.dispatchId);
+    if (dispatchId !== null) {
+      this.incrementDispatchPending(dispatchId);
+    }
     const currentState = state;
     const task = currentState.tail.then(async () => {
-      if (currentState.failedSeq !== null && currentState.failedSeq !== frameSeq) {
-        onFailure(new Error(`outbound durability blocked at frame ${currentState.failedSeq}`));
-        return;
-      }
       try {
-        await work();
-        if (currentState.failedSeq === frameSeq) currentState.failedSeq = null;
-      } catch (error) {
-        if (this.isPermanentConflict(error)) {
-          if (currentState.failedSeq === frameSeq) currentState.failedSeq = null;
-          onPermanentConflict?.(error);
+        if (currentState.failedSeq !== null && currentState.failedSeq !== frameSeq) {
+          if (dispatchId !== null) {
+            this.markDispatchBlocked(dispatchId, key);
+          }
+          onFailure(new Error(`outbound durability blocked at frame ${currentState.failedSeq}`));
           return;
         }
-        currentState.failedSeq = frameSeq;
-        onFailure(error);
+        try {
+          await work();
+          if (currentState.failedSeq === frameSeq) {
+            currentState.failedSeq = null;
+            this.clearBlockedStoreKey(key);
+          }
+        } catch (error) {
+          if (this.isPermanentConflict(error)) {
+            if (currentState.failedSeq === frameSeq) {
+              currentState.failedSeq = null;
+              this.clearBlockedStoreKey(key);
+            }
+            onPermanentConflict?.(error);
+            return;
+          }
+          currentState.failedSeq = frameSeq;
+          if (dispatchId !== null) {
+            this.markDispatchBlocked(dispatchId, key);
+          }
+          onFailure(error);
+        }
+      } finally {
+        if (dispatchId !== null) {
+          this.decrementDispatchPending(dispatchId);
+        }
       }
     });
     currentState.tail = task;
     this.scheduleCleanup(key, currentState, task);
+  }
+
+  hasPendingOrBlockedForDispatch(dispatchId: string): boolean {
+    const normalized = normalizeDispatchId(dispatchId);
+    if (normalized === null) return false;
+    const entry = this.pendingByDispatchId.get(normalized);
+    return entry !== undefined && (entry.pendingCount > 0 || entry.blockedStoreKeys.size > 0);
+  }
+
+  getDispatchBacklogSnapshot(dispatchId: string): DispatchBacklogSnapshot {
+    const normalized = normalizeDispatchId(dispatchId);
+    if (normalized === null) return { pendingCount: 0, blocked: false };
+    const entry = this.pendingByDispatchId.get(normalized);
+    if (!entry) return { pendingCount: 0, blocked: false };
+    return {
+      pendingCount: entry.pendingCount,
+      blocked: entry.blockedStoreKeys.size > 0,
+    };
   }
 
   async drain(keys?: Iterable<string>): Promise<void> {
@@ -101,6 +169,60 @@ export class _OutboundPersistQueueCoordinator {
     };
   }
 
+  dispatchBacklogStatsForTest(): { trackedDispatches: number; blockedStoreKeys: number } {
+    return {
+      trackedDispatches: this.pendingByDispatchId.size,
+      blockedStoreKeys: this.blockedDispatchesByStoreKey.size,
+    };
+  }
+
+  private incrementDispatchPending(dispatchId: string): void {
+    let entry = this.pendingByDispatchId.get(dispatchId);
+    if (!entry) {
+      entry = { pendingCount: 0, blockedStoreKeys: new Set() };
+      this.pendingByDispatchId.set(dispatchId, entry);
+    }
+    entry.pendingCount += 1;
+  }
+
+  private decrementDispatchPending(dispatchId: string): void {
+    const entry = this.pendingByDispatchId.get(dispatchId);
+    if (!entry) return;
+    entry.pendingCount = Math.max(0, entry.pendingCount - 1);
+    if (entry.pendingCount === 0 && entry.blockedStoreKeys.size === 0) {
+      this.pendingByDispatchId.delete(dispatchId);
+    }
+  }
+
+  private markDispatchBlocked(dispatchId: string, storeKey: string): void {
+    let entry = this.pendingByDispatchId.get(dispatchId);
+    if (!entry) {
+      entry = { pendingCount: 0, blockedStoreKeys: new Set() };
+      this.pendingByDispatchId.set(dispatchId, entry);
+    }
+    entry.blockedStoreKeys.add(storeKey);
+    let dispatches = this.blockedDispatchesByStoreKey.get(storeKey);
+    if (!dispatches) {
+      dispatches = new Set();
+      this.blockedDispatchesByStoreKey.set(storeKey, dispatches);
+    }
+    dispatches.add(dispatchId);
+  }
+
+  private clearBlockedStoreKey(storeKey: string): void {
+    const dispatches = this.blockedDispatchesByStoreKey.get(storeKey);
+    if (!dispatches) return;
+    this.blockedDispatchesByStoreKey.delete(storeKey);
+    for (const dispatchId of dispatches) {
+      const entry = this.pendingByDispatchId.get(dispatchId);
+      if (!entry) continue;
+      entry.blockedStoreKeys.delete(storeKey);
+      if (entry.pendingCount === 0 && entry.blockedStoreKeys.size === 0) {
+        this.pendingByDispatchId.delete(dispatchId);
+      }
+    }
+  }
+
   private scheduleCleanup(
     key: string,
     state: OutboundPersistQueueState,
@@ -113,6 +235,7 @@ export class _OutboundPersistQueueCoordinator {
         (state.failedSeq === null || !this.consumerCounts.has(key))
       ) {
         this.queues.delete(key);
+        this.clearBlockedStoreKey(key);
       }
     };
     void tail.then(cleanup, cleanup);

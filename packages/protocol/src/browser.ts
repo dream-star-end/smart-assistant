@@ -197,3 +197,20 @@ export { PENDING_DECISION_SOURCES, PENDING_DECISION_STATUSES, PENDING_DECISION_A
 export type { PendingDecisionSource, PendingDecisionStatus, PendingDecisionAction, PendingDecisionRiskLevel, PendingDecisionItem, PendingDecisionWarning, ListPendingDecisionsResponse, ResolvePendingDecisionRequest, ResolvePendingDecisionResponse } from './pendingDecisions.js'
 export { GOVERNANCE_APPROVAL_ID_RE } from './selfhostGovernance.js'
 export type { GovernanceMode, GovernanceEffectiveMode, SafetyLightLevel, GovernanceApprovalKind, GovernanceApprovalMode, GovernanceAgentAuditVerdict, GovernanceAgentAuditResult, GovernanceApprovalPolicy, GovernanceApprovalClassification, GovernanceRiskCategory, GovernanceApprovalRecommendation, GovernanceApprovalStatus, GovernanceSafetyLightKey, GovernanceResumeStatus, GovernanceSafetyLight, GovernanceStewardVerdict, GovernanceApprovalDecision, PendingGovernanceApproval, DecideGovernanceApprovalRequest, AutoAuditGovernanceApprovalRequest, GovernanceCockpitGauge, GovernanceAuditItem, GovernanceModeState, GovernanceBreakerState, GovernanceCockpitSummary, GovernanceOverviewResponse } from './selfhostGovernance.js'
+
+export {
+  RUNTIME_CONFIG_SCHEMA_VERSION,
+  SENSITIVE_KEY_RE,
+} from './configContracts.js'
+export type {
+  ConfigTier,
+  ConfigSensitivity,
+  ConfigRiskTier,
+  ConfigSourceProvenance,
+  ConfigAffectedScope,
+  AdminConfigCatalogItem,
+  ConfigRollbackMode,
+  ConfigRollbackRequest,
+  ConfigPreviewResult,
+  RuntimeConfigWirePayload,
+} from './configContracts.js'

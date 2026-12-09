@@ -20,8 +20,9 @@
  *     生效,不能容忍 30s 延迟。此处 cache 只针对灰度 flag,narrow scope。
  */
 
+import { configRegistry } from "../configRegistry/index.js";
 import type { SystemSettingKey, SystemSettingValue } from "./systemSettings.js";
-import { DEFAULTS, getSystemSetting } from "./systemSettings.js";
+import { DEFAULTS } from "./systemSettings.js";
 
 const TTL_MS = 30_000;
 
@@ -31,34 +32,21 @@ const cache = new Map<SystemSettingKey, CacheEntry>();
 
 /**
  * Internal seam — 测试通过 `__setReaderForTest(fakeReader)` 注入假的 DB 读取器,
- * 不需要 node:test 实验性 module mock。production 永远走 getSystemSetting。
+ * 不需要 node:test 实验性 module mock。production 直接由 ConfigRegistry + ConfigSyncBus
+ * 内存快照同步驱动（Master 与 Egress <200ms 收敛，零 30s TTL 漂移）。
  */
 type Reader = <K extends SystemSettingKey>(
   key: K,
 ) => Promise<{ value: SystemSettingValue<K> }>;
 
-let reader: Reader = (key) => getSystemSetting(key);
+let readerOverride: Reader | null = null;
 
-/**
- * 读 key:命中且未过期 → 返 cache 值;否则查 DB 并刷新 cache。
- *
- * 失败语义:
- *   - `getSystemSetting` 内部已做 schema 兜底:row 不存在 → DEFAULTS,
- *     row 值不通过 zod → 也回 DEFAULTS。这两类不会走到 catch。
- *   - 但 PG 自身瞬时不可用(connection refused / pool exhausted / 网络抖动)会
- *     让底层 `query()` throw,Codex round 2 BLOCK 指出:throw 会跨过 pickUpstream
- *     的 PickError 契约,let preCheck reservation leak。
- *   - 这里 catch:回 DEFAULTS(等同 row 不存在的语义)+ **不写 cache**,
- *     下次 call 重试 → PG 恢复后立即拿到真值。
- *
- * 为什么 fail-open 到 DEFAULTS('off')而不是 fail-closed:
- *   - 项目宗旨"反风控不能以牺牲用户体验为代价";PG 瞬时抖动时让 chat 热路径 500
- *     是用 UX 换微秒级窗口的"防风控更严",得不偿失。
- *   - "off" 与 row 不存在等价,语义对称、不引入第三种状态。
- */
 async function readCached<K extends SystemSettingKey>(
   key: K,
 ): Promise<SystemSettingValue<K>> {
+  if (!readerOverride) {
+    return configRegistry.get<SystemSettingValue<K>>(key);
+  }
   const now = Date.now();
   const entry = cache.get(key);
   if (entry && entry.expiresAt > now) {
@@ -66,9 +54,8 @@ async function readCached<K extends SystemSettingKey>(
   }
   let row: { value: SystemSettingValue<K> };
   try {
-    row = await reader(key);
+    row = await readerOverride(key);
   } catch {
-    // 不 cache:下次 call 重试,避免 30s 内一直 fail-open
     return DEFAULTS[key];
   }
   cache.set(key, { value: row.value, expiresAt: now + TTL_MS });
@@ -85,22 +72,12 @@ export function getPhase6AccountUuidEnforce(): Promise<
   return readCached("phase6_account_uuid_enforce");
 }
 
-/**
- * 清空所有 runtime flag cache,让下次 getXxx() 重新走 DB。
- *
- * 由 `handleAdminPutSetting` 在 setSystemSetting 成功后调用,确保 admin 改完
- * 本机进程后续请求立即看到新值。无视 key 是否相关 — 反正只有 2 个 entry,
- * 清空成本可忽略。
- */
 export function invalidateRuntimeFlagsCache(): void {
   cache.clear();
 }
 
-// ─── 测试用 ─────────────────────────────────────────────────────────────
-// production 代码不应调这些;只给 runtimeFlags.test.ts 注入假 reader / 探针。
-
 export function __setReaderForTest(r: Reader | null): void {
-  reader = r ?? ((key) => getSystemSetting(key));
+  readerOverride = r;
 }
 
 export const __test_only_cache = cache;

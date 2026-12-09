@@ -12,6 +12,7 @@
 import {
   EXPECTED_TURN_ERROR_CODES,
   REPORT_EXEMPT_TURN_ERROR_CODES,
+  supportsAutomaticTurnRecovery,
   TURN_ERROR_TAXONOMY,
   WAIVED_TURN_ERROR_CODES,
 } from "@openclaude/protocol/browser";
@@ -64,9 +65,11 @@ describe("turnErrorTaxonomy 契约:文案表 key 与 protocol 权威表对齐", 
       expect(REPORT_EXEMPT_TURN_ERR_CODES.has(code)).toBe(false);
     }
     // 用户主动 / 纯业务拒绝类:两集合都命中(既是预期态、也豁免遥测)。
-    for (const code of ["stopped", "user_cancelled", "insufficient_credits", "maintenance"]) {
+    for (const code of ["stopped", "user_cancelled", "insufficient_credits", "maintenance", "new_session_required"]) {
+      expect(EXPECTED_TURN_ERR_CODES.has(code)).toBe(true);
       expect(REPORT_EXEMPT_TURN_ERR_CODES.has(code)).toBe(true);
     }
+    expect(supportsAutomaticTurnRecovery("new_session_required")).toBe(false);
     // 基建故障:两集合都不命中(必须上报)。
     expect(REPORT_EXEMPT_TURN_ERR_CODES.has("model_authority_unavailable")).toBe(false);
     expect(REPORT_EXEMPT_TURN_ERR_CODES.has("engine_error")).toBe(false);

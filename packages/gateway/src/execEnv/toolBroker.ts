@@ -15,18 +15,7 @@
  * - R2-same-layer: only imports L0 `@openclaude/protocol` and same-module `gateway-runtime` helpers.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import {
-  closeSync,
-  constants as fsConstants,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from 'node:fs'
+import { lstatSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   DEFAULT_ACTION_POLICY,
@@ -65,12 +54,15 @@ import {
   type GuardMode,
 } from '../agentEfficiencyGuard.js'
 import { ExecEnvLeaseError, type ExecEnvLeaseManager } from './execEnvLease.js'
+import { BrokerWalIo, walSafeKey } from './toolBrokerWalIo.js'
 import {
   ScopedCapabilityTokenError,
   type ScopedCapabilityTokenAuthority,
 } from './scopedCapabilityToken.js'
 import {
   ToolBrokerDiskSpillStore,
+  cooperativeYield,
+  sha256HexYielding,
   type DiskSpillReadResult,
   type VerifiedSpillBlobPayload,
 } from './toolBrokerDiskSpill.js'
@@ -193,15 +185,16 @@ export type ToolReadSpilledBlobFn = (
 
 export interface ToolBrokerDurableWalAdapter {
   readonly durable: true
-  writeAttempt(record: DiskWalAttemptRecord): 'created' | 'exists'
-  writeResult(record: DiskWalResultRecord): void
-  readAttempt(idempotencyKey: string): DiskWalAttemptRecord | null
-  readResult(idempotencyKey: string): DiskWalResultRecord | null
+  // OCV5-1153 P1-5a: hot-path methods may return synchronously or a Promise (awaited by the broker).
+  writeAttempt(record: DiskWalAttemptRecord): 'created' | 'exists' | Promise<'created' | 'exists'>
+  writeResult(record: DiskWalResultRecord): void | Promise<void>
+  readAttempt(idempotencyKey: string): DiskWalAttemptRecord | null | Promise<DiskWalAttemptRecord | null>
+  readResult(idempotencyKey: string): DiskWalResultRecord | null | Promise<DiskWalResultRecord | null>
   writeSpilledBlob?(
     blobId: string,
     bytes: Uint8Array,
     meta: { readonly sha256: string; readonly mimeType: string; readonly byteLength: number },
-  ): void
+  ): void | Promise<void>
   readSpilledBlob?(
     blobId: string,
     expectedSha256?: string,
@@ -248,6 +241,14 @@ export interface ToolBrokerServerOptions {
   readonly walDir?: string
   readonly durableWalAdapter?: ToolBrokerDurableWalAdapter
   /**
+   * OCV5-1153 P1-5a rollback switch: `true` forces the legacy synchronous `node:fs` WAL/DiskSpill
+   * implementation. When unset, falls back to injected `env.OC_TOOL_BROKER_SYNC_WAL === '1'`
+   * (default: async `node:fs/promises` hot path).
+   */
+  readonly syncWal?: boolean
+  /** Injected env map for the `OC_TOOL_BROKER_SYNC_WAL` rollback switch (broker never reads `process.env`). */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  /**
    * B13: By default, non-readOnly (side-effecting) tools require a persistent `walDir` or
    * `durableWalAdapter` so crashes/restarts never re-execute side effects. Explicit opt-in only
    * for ephemeral unit tests.
@@ -288,33 +289,6 @@ export interface DiskWalResultRecord {
   readonly finalizedAtMs: number
 }
 
-const SAFE_WAL_KEY_RE = /^[A-Za-z0-9._-]{1,128}$/
-
-function walSafeKey(idempotencyKey: string): string {
-  if (SAFE_WAL_KEY_RE.test(idempotencyKey)) {
-    return idempotencyKey
-  }
-  return createHash('sha256').update(idempotencyKey, 'utf8').digest('hex')
-}
-
-function fsyncDirSync(dirPath: string): void {
-  let dirFd: number | undefined
-  try {
-    const flags = fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0)
-    dirFd = openSync(dirPath, flags)
-    fsyncSync(dirFd)
-  } finally {
-    if (dirFd !== undefined) closeSync(dirFd)
-  }
-}
-
-function writeAllSync(fd: number, buf: Buffer): void {
-  let offset = 0
-  while (offset < buf.length) {
-    offset += writeSync(fd, buf, offset, buf.length - offset)
-  }
-}
-
 function isWalEntryInterrupted(entry: WalEntry | null): boolean {
   return entry !== null && entry.state === 'interrupted'
 }
@@ -331,27 +305,6 @@ export function extractActionPolicyTarget(
     if (typeof value === 'string' && value.trim()) return value.trim()
   }
   return undefined
-}
-
-function readRegularJsonFileSync<T>(filePath: string): { readonly exists: boolean; readonly data?: T; readonly corrupt?: boolean } {
-  let stat: ReturnType<typeof lstatSync>
-  try {
-    stat = lstatSync(filePath)
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code
-    if (code === 'ENOENT') return { exists: false }
-    throw err
-  }
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    return { exists: true, corrupt: true }
-  }
-  try {
-    const raw = readFileSync(filePath, 'utf8')
-    const parsed = JSON.parse(raw) as T
-    return { exists: true, data: parsed }
-  } catch {
-    return { exists: true, corrupt: true }
-  }
 }
 
 interface InFlightCall {
@@ -501,6 +454,9 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly diskSpillStore?: ToolBrokerDiskSpillStore
   private readonly allowEphemeralSideEffects: boolean
   private readonly clock: () => number
+  private readonly syncWal: boolean
+  /** OCV5-1153 P1-5a: async WAL I/O with per-idempotencyKey serial queue (sync fallback = rollback). */
+  private readonly walIo: BrokerWalIo<DiskWalAttemptRecord, DiskWalResultRecord>
 
   private readonly tools = new Map<string, RegisteredToolDefinition>()
   private readonly policies = new Map<string, ExecutionPolicyEnvelope>()
@@ -559,6 +515,12 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     if (opts.durableWalAdapter?.durable === true) {
       this.durableWalAdapter = opts.durableWalAdapter
     }
+    this.syncWal = opts.syncWal ?? opts.env?.OC_TOOL_BROKER_SYNC_WAL === '1'
+    this.walIo = new BrokerWalIo({
+      walDir: this.walDir,
+      syncWal: this.syncWal,
+      adapter: this.durableWalAdapter,
+    })
     this.allowEphemeralSideEffects = opts.allowEphemeralSideEffects === true
     this.clock = opts.clock ?? (() => Date.now())
     this.semaphore = new AsyncSemaphore(this.maxConcurrentToolCalls)
@@ -734,7 +696,42 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       }
       return this.verifySpillBytesOrThrow(query, stored)
     }
+    if (this.diskSpillStore !== undefined && !this.syncWal) {
+      const diskRes: DiskSpillReadResult = await this.diskSpillStore.readAndVerifyAsync(query)
+      if (!diskRes.ok) {
+        throw new ToolBrokerPolicyError(diskRes.errorCode, diskRes.message)
+      }
+      return {
+        blobId: diskRes.blobId,
+        sha256: diskRes.sha256,
+        mimeType: diskRes.mimeType,
+        bytes: diskRes.bytes,
+        byteLength: diskRes.byteLength,
+      }
+    }
     return this.readSpilledBlobVerified(blobIdOrRef)
+  }
+
+  /** Async (non-blocking) counterpart of {@link getSpilledBlob}. */
+  async getSpilledBlobAsync(
+    blobIdOrSha256: string,
+  ): Promise<{
+    readonly bytes: Uint8Array
+    readonly mimeType: string
+    readonly sha256?: string
+    readonly byteLength?: number
+  } | null> {
+    if (this.diskSpillStore !== undefined && !this.syncWal) {
+      const diskRes = await this.diskSpillStore.readAndVerifyAsync({ blobId: blobIdOrSha256 })
+      if (!diskRes.ok) return null
+      return {
+        bytes: diskRes.bytes,
+        mimeType: diskRes.mimeType,
+        sha256: diskRes.sha256,
+        byteLength: diskRes.byteLength,
+      }
+    }
+    return this.getSpilledBlob(blobIdOrSha256)
   }
 
   private verifySpillBytesOrThrow(
@@ -1080,6 +1077,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         }
       }
 
+      await this.yieldCpuSlice()
       const loadedPolicy = this.actionPolicyLoader ? this.actionPolicyLoader() : this.loadedActionPolicy
       const policyEval = await evaluateActionPolicy(
         { toolName: shellTool ? 'Bash' : call.canonicalName, ...(command === undefined ? {} : { command }), target: extractActionPolicyTarget(call.arguments), args: { ...call.arguments }, mainModel: call.mainModel ?? this.defaultMainModel, sessionKey: activeSessionKey || undefined },
@@ -1188,7 +1186,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
 
       // Persist durable WAL attempt BEFORE running any side-effect handler.
       if (this.hasDurableWal) {
-        const attemptStatus = this.writeDurableWalAttemptSync({
+        const attemptStatus = await this.writeDurableWalAttempt({
           schemaVersion: 1,
           idempotencyKey,
           callId: call.callId,
@@ -1266,9 +1264,12 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       let finalOutput: unknown = rawOutput
       let spilledBlobId: string | undefined
 
+      await this.yieldCpuSlice()
       const serialized = serializeOutputForSpill(rawOutput)
       if (serialized.bytes.byteLength > this.maxInlinePayloadBytes) {
-        const computedSha256 = createHash('sha256').update(serialized.bytes).digest('hex')
+        const computedSha256 = this.syncWal
+          ? createHash('sha256').update(serialized.bytes).digest('hex')
+          : await sha256HexYielding(serialized.bytes)
         if (this.spillBlob) {
           const spilled = await this.spillBlob(serialized.bytes, serialized.mimeType)
           spilledBlobId = spilled.blobId
@@ -1283,7 +1284,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           }
           finalOutput = ref
         } else if (this.diskSpillStore !== undefined) {
-          const persisted = this.diskSpillStore.persistSync(serialized.bytes, serialized.mimeType)
+          const persisted = await this.persistDiskSpill(this.diskSpillStore, serialized.bytes, serialized.mimeType)
           spilledBlobId = persisted.blobId
           const ref: SpilledBlobRefOutput = {
             type: 'blob_ref',
@@ -1297,7 +1298,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         } else if (typeof this.durableWalAdapter?.writeSpilledBlob === 'function') {
           const blobId = `blob_${computedSha256}`
           const byteLength = serialized.bytes.byteLength
-          this.durableWalAdapter.writeSpilledBlob(blobId, serialized.bytes, {
+          await this.durableWalAdapter.writeSpilledBlob(blobId, serialized.bytes, {
             sha256: computedSha256,
             mimeType: serialized.mimeType,
             byteLength,
@@ -1342,7 +1343,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         approvalStatus,
       })
       if (this.hasDurableWal) {
-        this.writeDurableWalResultSync({
+        await this.writeDurableWalResult({
           schemaVersion: 1,
           idempotencyKey,
           callId: call.callId,
@@ -1386,7 +1387,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       })
       if (walEntry !== null) {
         if (this.hasDurableWal) {
-          this.writeDurableWalResultSync({
+          await this.writeDurableWalResult({
             schemaVersion: 1,
             idempotencyKey,
             callId: call.callId,
@@ -1481,7 +1482,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     }
 
     if (this.diskSpillStore !== undefined) {
-      const verified = this.diskSpillStore.readAndVerifySync({
+      const verified = await this.readDiskSpill(this.diskSpillStore, {
         blobId: replayBlobId,
         sha256: expectedSha,
         expectedBytes,
@@ -1565,7 +1566,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     }
 
     if (this.durableWalAdapter !== undefined) {
-      const adapterResult = this.durableWalAdapter.readResult(idempotencyKey)
+      const adapterResult = await this.durableWalAdapter.readResult(idempotencyKey)
       if (adapterResult !== null) {
         if (adapterResult.argsSchemaSha256 !== expectedArgsSha256) {
           throw new ToolBrokerPolicyError(
@@ -1598,7 +1599,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           replayStatus: 'cached_receipt',
         }
       }
-      const adapterAttempt = this.durableWalAdapter.readAttempt(idempotencyKey)
+      const adapterAttempt = await this.durableWalAdapter.readAttempt(idempotencyKey)
       if (adapterAttempt !== null) {
         if (adapterAttempt.argsSchemaSha256 !== expectedArgsSha256) {
           throw new ToolBrokerPolicyError(
@@ -1621,7 +1622,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     if (this.walDir !== undefined) {
       const safeKey = walSafeKey(idempotencyKey)
       const resultPath = join(this.walDir, `${safeKey}.result.json`)
-      const resultFile = readRegularJsonFileSync<DiskWalResultRecord>(resultPath)
+      const resultFile = await this.readDiskWalJson<DiskWalResultRecord>(idempotencyKey, resultPath)
       if (resultFile.exists) {
         if (resultFile.corrupt || !resultFile.data || !resultFile.data.receipt) {
           return makeResult({
@@ -1670,7 +1671,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       }
 
       const attemptPath = join(this.walDir, `${safeKey}.attempt.json`)
-      const attemptFile = readRegularJsonFileSync<DiskWalAttemptRecord>(attemptPath)
+      const attemptFile = await this.readDiskWalJson<DiskWalAttemptRecord>(idempotencyKey, attemptPath)
       if (attemptFile.exists) {
         if (
           !attemptFile.corrupt &&
@@ -1698,83 +1699,55 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     return null
   }
 
-  private writeDurableWalAttemptSync(record: DiskWalAttemptRecord): 'created' | 'exists' {
-    if (this.durableWalAdapter !== undefined) {
-      return this.durableWalAdapter.writeAttempt(record)
-    }
-    return this.writeDiskWalAttemptSync(record)
+  /**
+   * Drains all in-flight WAL/Spill writes (including ops enqueued while draining) so a graceful
+   * exit never leaves an attempt/result half-written. Safe to call multiple times.
+   */
+  async shutdown(): Promise<void> {
+    await this.walIo.shutdown()
   }
 
-  private writeDurableWalResultSync(record: DiskWalResultRecord): void {
-    if (this.durableWalAdapter !== undefined) {
-      this.durableWalAdapter.writeResult(record)
-      return
-    }
-    this.writeDiskWalResultSync(record)
+  /** Number of idempotency keys with pending WAL ops (observability / tests). */
+  get pendingWalKeyCount(): number {
+    return this.walIo.pendingKeyCount
   }
 
-  private writeDiskWalAttemptSync(record: DiskWalAttemptRecord): 'created' | 'exists' {
-    if (this.walDir === undefined) return 'created'
-    const safeKey = walSafeKey(record.idempotencyKey)
-    const attemptPath = join(this.walDir, `${safeKey}.attempt.json`)
-    const flags =
-      fsConstants.O_CREAT |
-      fsConstants.O_EXCL |
-      (fsConstants.O_NOFOLLOW ?? 0) |
-      fsConstants.O_WRONLY
-    let fd: number
-    try {
-      fd = openSync(attemptPath, flags, 0o600)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
-        return 'exists'
-      }
-      throw err
-    }
-    try {
-      writeAllSync(fd, Buffer.from(JSON.stringify(record), 'utf8'))
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    fsyncDirSync(this.walDir)
-    return 'created'
+  /**
+   * Cooperative CPU-slice gate (shared FIFO scheduler, see `cooperativeYield`): keeps a burst of
+   * concurrent calls / >256 KiB outputs from monopolising one event-loop turn. No-op in sync-WAL mode.
+   */
+  private yieldCpuSlice(): Promise<void> {
+    return this.syncWal ? Promise.resolve() : cooperativeYield()
   }
 
-  private writeDiskWalResultSync(record: DiskWalResultRecord): void {
-    if (this.walDir === undefined) return
-    const safeKey = walSafeKey(record.idempotencyKey)
-    const resultPath = join(this.walDir, `${safeKey}.result.json`)
-    const tmpPath = join(this.walDir, `.${safeKey}.${randomUUID()}.tmp`)
-    const flags =
-      fsConstants.O_CREAT |
-      fsConstants.O_EXCL |
-      (fsConstants.O_NOFOLLOW ?? 0) |
-      fsConstants.O_WRONLY
-    let fd: number | undefined
-    try {
-      fd = openSync(tmpPath, flags, 0o600)
-      writeAllSync(fd, Buffer.from(JSON.stringify(record), 'utf8'))
-      fsyncSync(fd)
-      closeSync(fd)
-      fd = undefined
-      renameSync(tmpPath, resultPath)
-      fsyncDirSync(this.walDir)
-    } catch (err) {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd)
-        } catch {
-          // Ignore close failure on cleanup path.
-        }
-      }
-      try {
-        unlinkSync(tmpPath)
-      } catch {
-        // Ignore temp cleanup failure.
-      }
-      throw err
-    }
+  private async persistDiskSpill(
+    store: ToolBrokerDiskSpillStore,
+    bytes: Uint8Array,
+    mimeType: string,
+  ): Promise<ReturnType<ToolBrokerDiskSpillStore['persistSync']>> {
+    return this.syncWal ? store.persistSync(bytes, mimeType) : await store.persistAsync(bytes, mimeType)
+  }
+
+  private async readDiskSpill(
+    store: ToolBrokerDiskSpillStore,
+    query: Parameters<ToolBrokerDiskSpillStore['readAndVerifySync']>[0],
+  ): Promise<DiskSpillReadResult> {
+    return this.syncWal ? store.readAndVerifySync(query) : await store.readAndVerifyAsync(query)
+  }
+
+  private readDiskWalJson<T>(
+    idempotencyKey: string,
+    filePath: string,
+  ): Promise<{ readonly exists: boolean; readonly data?: T; readonly corrupt?: boolean }> {
+    return this.walIo.readJson<T>(idempotencyKey, filePath)
+  }
+
+  private writeDurableWalAttempt(record: DiskWalAttemptRecord): Promise<'created' | 'exists'> {
+    return this.walIo.writeAttempt(record)
+  }
+
+  private writeDurableWalResult(record: DiskWalResultRecord): Promise<void> {
+    return this.walIo.writeResult(record)
   }
 
   private async awaitBlockingThenDetachedApproval(

@@ -227,6 +227,7 @@ describe('four engines hook persistRunContextSnapshot', () => {
   })
 
   const files = [
+    'packages/gateway/src/learningContextBuilder.ts',
     'packages/gateway/src/codexLaunchOverrides.ts',
     'packages/gateway/src/engine/grokAdapter.ts',
     'packages/gateway/src/engine/zcodeAdapter.ts',

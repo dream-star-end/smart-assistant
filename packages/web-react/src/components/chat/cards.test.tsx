@@ -933,6 +933,38 @@ describe("AssistantCard 红卡重试 CTA 硬门(任务④)", () => {
     expect(screen.queryByRole("button", { name: "新建会话继续" })).toBeNull();
   });
 
+  test("new_session_required 渲染「需要新开对话」与「开启新会话」/「切换模型」，不出同会话重试按钮", () => {
+    const onStartNewSession = vi.fn();
+    const onOpenModelPicker = vi.fn();
+    const onContinueInterrupted = vi.fn();
+    renderErr(
+      errMsg({
+        _errorCode: "new_session_required",
+        _clientMessageId: "u1",
+        text: "这个对话的历史没法接到当前模型上继续。这一轮还没有开始，也不会计费。请新开一个对话再发送，或换回原来的模型。",
+      }),
+      {
+        onStartNewSession,
+        onOpenModelPicker,
+        onContinueInterrupted,
+        resolveInterruptedContinuation: () => retryableUser,
+        onRetrySend: vi.fn(),
+        onRegenerate: vi.fn(),
+        resolveRetryTarget: () => retryableUser,
+      },
+    );
+    expect(screen.getByText("需要新开对话")).toBeInTheDocument();
+    expect(screen.getByText(/新开一个对话/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "开启新会话" }));
+    expect(onStartNewSession).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "切换模型" }));
+    expect(onOpenModelPicker).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重新尝试" })).toBeNull();
+    expect(onContinueInterrupted).not.toHaveBeenCalled();
+  });
+
   test("免单码(no_response)有来源时仍显示继续，不借重新生成重放任务", () => {
     // 已免单与否不改变显式继续；来源与上下文必须保留。
     renderErr(errMsg({ _errorCode: "no_response", _clientMessageId: "u1", usage: { waived: true } }), {

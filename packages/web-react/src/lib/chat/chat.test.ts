@@ -1351,10 +1351,11 @@ describe("applyOutboundMessage (§3/§7/§9/§11)", () => {
     expect(row.text).toHaveLength(1025);
 
     applyOutboundMessage(s, msgFrame({ frameSeq: 1026, blocks: [{ kind: "text", text: "B", messageId: "srv-1" }] }));
-    expect(row.text).toBe(`${"A".repeat(1025)}B`);
+    const updatedRow = s.messages.find((m) => m.id === "srv-1")!;
+    expect(updatedRow.text).toBe(`${"A".repeat(1025)}B`);
     // The fence stays compact: older seqs fold into one range instead of 1026 keys.
-    expect(Object.keys(row._appliedFrameSeqs ?? {}).length).toBeLessThanOrEqual(1024);
-    expect(row._appliedFrameSeqRanges?.length).toBe(1);
+    expect(Object.keys(updatedRow._appliedFrameSeqs ?? {}).length).toBeLessThanOrEqual(1024);
+    expect(updatedRow._appliedFrameSeqRanges?.length).toBe(1);
   });
 
   test("the folded frame fence keeps gaps that belong to other rows", () => {
@@ -1363,14 +1364,13 @@ describe("applyOutboundMessage (§3/§7/§9/§11)", () => {
     for (let seq = 1; seq <= 2101; seq += 2) {
       applyOutboundMessage(s, msgFrame({ frameSeq: seq, blocks: [{ kind: "text", text: "a", messageId: "srv-1" }] }));
     }
-    const row = s.messages.find((m) => m.id === "srv-1")!;
-    expect(row.text).toHaveLength(1051);
+    expect(s.messages.find((m) => m.id === "srv-1")!.text).toHaveLength(1051);
     resetFrameSeqCursor(s, { sessionKey: "agent:main:webchat:dm:s1" });
     s._streamingAssistant = null;
     applyOutboundMessage(s, msgFrame({ frameSeq: 3, blocks: [{ kind: "text", text: "a", messageId: "srv-1" }] }));
-    expect(row.text).toHaveLength(1051);
+    expect(s.messages.find((m) => m.id === "srv-1")!.text).toHaveLength(1051);
     applyOutboundMessage(s, msgFrame({ frameSeq: 4, blocks: [{ kind: "text", text: "b", messageId: "srv-1" }] }));
-    expect(row.text).toHaveLength(1052);
+    expect(s.messages.find((m) => m.id === "srv-1")!.text).toHaveLength(1052);
   });
 
   test("incomplete tape row with same messageId still accepts later live frames and does not double replay", () => {

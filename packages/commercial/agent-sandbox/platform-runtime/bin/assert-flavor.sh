@@ -16,6 +16,7 @@ fi
 FLAVOR_MANIFEST_NAME="flavor.manifest.json"
 SELFHOST_DB_NAME="openclaude_v5_selfhost"
 FLAVOR_RESOLVED=""
+DEPLOY_ENV_RESOLVED=""
 FLAVOR_MANIFEST_PATH=""
 FLAVOR_ARG_MANIFEST=""
 FLAVOR_ARG_HOSTNAME=""
@@ -149,6 +150,11 @@ except json.JSONDecodeError:
 if not isinstance(obj, dict):
     sys.stderr.write(f"[flavor-identity] {path} is not a JSON object\n")
     sys.exit(1)
+deploy_env_map = {"dogfood": "selfhost", "prod": "commercial"}
+flavor_to_env = {"selfhost": "dogfood", "commercial": "prod"}
+if "flavor" not in obj and obj.get("deployEnv") in deploy_env_map:
+    obj = dict(obj)
+    obj["flavor"] = deploy_env_map[obj["deployEnv"]]
 need = list(rules["requiredFields"])
 missing = [k for k in need if k not in obj]
 if missing:
@@ -162,6 +168,17 @@ flavor = obj.get("flavor")
 if flavor not in ("commercial", "selfhost"):
     sys.stderr.write(f"[flavor-identity] {path} flavor must be commercial|selfhost\n")
     sys.exit(1)
+if "deployEnv" in obj:
+    de = obj.get("deployEnv")
+    if de not in ("prod", "dogfood"):
+        sys.stderr.write(f"[flavor-identity] {path} deployEnv must be prod|dogfood\n")
+        sys.exit(1)
+    if de != flavor_to_env[flavor]:
+        sys.stderr.write(f"[flavor-identity] {path} deployEnv mismatch: flavor={flavor} requires deployEnv={flavor_to_env[flavor]}, got {de}\n")
+        sys.exit(1)
+else:
+    obj = dict(obj)
+    obj["deployEnv"] = flavor_to_env[flavor]
 commit = obj.get("sourceCommit")
 if not isinstance(commit, str) or not re.match(rules["sourceCommitPattern"], commit):
     sys.stderr.write(f"[flavor-identity] {path} sourceCommit must be a full 40-hex SHA\n")
@@ -257,6 +274,9 @@ PY
 }
 
 assert_flavor_identity() {
+  FLAVOR_RESOLVED=""
+  DEPLOY_ENV_RESOLVED=""
+  FLAVOR_MANIFEST_PATH=""
   flavor_parse_args "$@" || return 1
   local start="${FLAVOR_ARG_EFFECTOR:-${FLAVOR_ARG_ROOT:-$(flavor_here)}}"
   local release_root=""
@@ -288,14 +308,13 @@ assert_flavor_identity() {
     FLAVOR_RESOLVED=""
     return 0
   fi
-  local parsed flavor
+  local parsed flavor deploy_env
   parsed="$(flavor_parse_manifest "$manifest_path")" || return 1
   flavor="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["flavor"])' <<<"$parsed")"
+  deploy_env="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["deployEnv"])' <<<"$parsed")"
   FLAVOR_EXPECTED_HOSTS="$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.stdin.read())["expectedHosts"]))' <<<"$parsed")"
   FLAVOR_EXPECTED_ROOTS="$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.stdin.read())["expectedRoots"]))' <<<"$parsed")"
   FLAVOR_EXPECTED_DBS="$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.stdin.read())["expectedDbNames"]))' <<<"$parsed")"
-  export FLAVOR_RESOLVED="$flavor"
-  export FLAVOR_MANIFEST_PATH="$manifest_path"
   local hostname="${FLAVOR_ARG_HOSTNAME:-$(hostname)}"
   local install_root="${FLAVOR_ARG_ROOT:-${release_root:-$start}}"
   local dockerenv=0
@@ -303,7 +322,7 @@ assert_flavor_identity() {
   elif [[ "${FLAVOR_ARG_DOCKERENV}" == 0 ]]; then dockerenv=0
   elif [[ -e /.dockerenv ]]; then dockerenv=1
   fi
-  flavor_root_ok "$install_root" || flavor_die "install root ${install_root} is not under expectedRoots"
+  flavor_root_ok "$install_root" || { flavor_die "install root ${install_root} is not under expectedRoots"; return 1; }
   local host_ok=0
   if python3 - "$hostname" "${FLAVOR_EXPECTED_HOSTS}" <<'PY'
 import sys
@@ -338,25 +357,28 @@ PY
   if [[ -n "${FLAVOR_ARG_DB}" ]]; then
     flavor_db_ok "$flavor" "$FLAVOR_ARG_DB" || return 1
   fi
-  echo "[flavor-identity] ok flavor=${flavor} manifest=${manifest_path}" >&2
+  export FLAVOR_RESOLVED="$flavor"
+  export DEPLOY_ENV_RESOLVED="$deploy_env"
+  export FLAVOR_MANIFEST_PATH="$manifest_path"
+  echo "[flavor-identity] ok flavor=${flavor} deployEnv=${deploy_env} manifest=${manifest_path}" >&2
   return 0
 }
 
 assert_allows() {
   local effect="${1:-}"
   shift || true
-  [[ -n "$effect" ]] || flavor_die "assert_allows requires an effect"
+  [[ -n "$effect" ]] || { flavor_die "assert_allows requires an effect"; return 1; }
   assert_flavor_identity "$@" || return 1
   if [[ -z "${FLAVOR_RESOLVED:-}" ]]; then
     return 0
   fi
   if [[ "$FLAVOR_RESOLVED" != "selfhost" ]]; then
-    flavor_die "effect ${effect} is forbidden for flavor=${FLAVOR_RESOLVED}"
+    flavor_die "effect ${effect} is forbidden for flavor=${FLAVOR_RESOLVED} (deployEnv=${DEPLOY_ENV_RESOLVED:-prod})"
     return 1
   fi
-  if [[ "$effect" == "selfhost-cursor-egress" ]]; then
+  if [[ "$effect" == "selfhost-cursor-egress" || "$effect" == "dogfood-cursor-egress" ]]; then
     if [[ "${SELFHOST_CURSOR_EGRESS:-}" != 1 && "${OC_SELFHOST_CURSOR_EGRESS:-}" != 1 ]]; then
-      flavor_die "selfhost-cursor-egress requires SELFHOST_CURSOR_EGRESS=1"
+      flavor_die "${effect} requires SELFHOST_CURSOR_EGRESS=1"
       return 1
     fi
   fi
@@ -408,9 +430,15 @@ flavor_writer_caller() {
 }
 
 write_flavor_manifest() {
-  local dest="${1:-}" flavor="${2:-}" commit="${3:-}"
-  [[ -n "$dest" && -n "$flavor" && -n "$commit" ]] \
-    || flavor_die "write_flavor_manifest <dest-dir> <flavor> <sourceCommit>"
+  local dest="${1:-}" raw_flavor="${2:-}" commit="${3:-}"
+  [[ -n "$dest" && -n "$raw_flavor" && -n "$commit" ]] \
+    || { flavor_die "write_flavor_manifest <dest-dir> <flavor|deployEnv> <sourceCommit>"; return 1; }
+  local flavor="" deploy_env=""
+  case "$raw_flavor" in
+    selfhost|dogfood) flavor="selfhost"; deploy_env="dogfood" ;;
+    commercial|prod) flavor="commercial"; deploy_env="prod" ;;
+    *) flavor_die "write_flavor_manifest invalid flavor/deployEnv: ${raw_flavor}"; return 1 ;;
+  esac
   local caller=""
   caller="$(flavor_writer_caller || true)"
   if [[ "$caller" == "deploy-v5.sh" && "$flavor" != "commercial" ]]; then
@@ -444,12 +472,13 @@ write_flavor_manifest() {
     --argjson schema 1 \
     --argjson guardGeneration 1 \
     --arg flavor "$flavor" \
+    --arg deployEnv "$deploy_env" \
     --arg sourceCommit "$commit" \
     --arg builder "$builder" \
     --argjson expectedHosts "$hosts" \
     --argjson expectedRoots "$roots" \
     --argjson expectedDbNames "$dbs" \
-    '{schema:$schema,flavor:$flavor,sourceCommit:$sourceCommit,builder:$builder,
+    '{schema:$schema,flavor:$flavor,deployEnv:$deployEnv,sourceCommit:$sourceCommit,builder:$builder,
       expectedHosts:$expectedHosts,expectedRoots:$expectedRoots,expectedDbNames:$expectedDbNames,
       guardGeneration:$guardGeneration}' \
     >"$tmp"
@@ -457,7 +486,7 @@ write_flavor_manifest() {
     || { rm -f "$tmp"; flavor_die "wrote invalid flavor.manifest.json"; return 1; }
   mv -f "$tmp" "$dest/${FLAVOR_MANIFEST_NAME}"
   chmod 0644 "$dest/${FLAVOR_MANIFEST_NAME}"
-  echo "[flavor-identity] wrote $dest/${FLAVOR_MANIFEST_NAME} flavor=${flavor}" >&2
+  echo "[flavor-identity] wrote $dest/${FLAVOR_MANIFEST_NAME} flavor=${flavor} deployEnv=${deploy_env}" >&2
 }
 
 # Probe execution failure is fail-closed. A command that exists but exits
@@ -568,7 +597,7 @@ assert_commercial_cutover() {
 
 assert_commercial_flavor_activation() {
   local candidate="${1:-}"
-  [[ -n "$candidate" ]] || flavor_die "assert_commercial_flavor_activation requires a candidate path"
+  [[ -n "$candidate" ]] || { flavor_die "assert_commercial_flavor_activation requires a candidate path"; return 1; }
   assert_commercial_cutover --root "$candidate"
 }
 

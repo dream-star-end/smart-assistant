@@ -29,9 +29,9 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ traceId: randomBytes(16).toString('hex') }))
     return
   }
-  if (req.url === '/internal/v3/model-catalog') {
+  if (req.url === '/internal/v3/model-catalog' || req.url === '/internal/v3/model-catalog-epoch') {
     res.writeHead(404, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ error: 'not_implemented_in_fixture' }))
+    res.end(JSON.stringify({ error: 'model catalog disabled in identityCompat fixture' }))
     return
   }
   assert.equal(req.url, '/internal/v3/marketplace/sync')

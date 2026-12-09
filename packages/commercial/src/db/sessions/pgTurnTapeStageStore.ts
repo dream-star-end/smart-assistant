@@ -12,6 +12,13 @@ import {
   yieldLosslessTapeWork,
 } from "./pgTurnTapePrepAndInspect.js";
 import { bigIntNum, sha256Bytes, withTx } from "./sqlHelpers.js";
+import {
+  decodeTapePayload,
+  decodeTapePayloadAsync,
+  decodeTapeRecordFieldsAsync,
+  encodeTapePayload,
+  normalizeTapePayloadEncoding,
+} from "../tapePayloadCodec.js";
 import type {
   LosslessTurnTapeHeaderRow,
   LosslessTurnTapeStageResult,
@@ -78,15 +85,19 @@ export function assertWrittenRecordMatches(
   ordinal: number,
   visible: UserVisiblePhysicalPayload,
 ): void {
+  const decodedPayload = decodeTapePayload(written.payload, written.payload_encoding);
+  const decodedVisible = written.visible_payload === null
+    ? null
+    : decodeTapePayload(written.visible_payload, written.visible_payload_encoding);
   if (
     written.msg_id !== item.id ||
     written.ordinal !== ordinal ||
     written.role !== item.role ||
     bigIntNum(written.ts, "written turn tape record ts") !== item.ts ||
     written.content_sha256 !== item.payloadSha256 ||
-    !written.payload.equals(item.payloadBytes) ||
-    written.visible_payload === null ||
-    !written.visible_payload.equals(visible.bytes) ||
+    !decodedPayload.equals(item.payloadBytes) ||
+    decodedVisible === null ||
+    !decodedVisible.equals(visible.bytes) ||
     written.visible_content_sha256 !== visible.contentSha256
   ) {
     throw new Error("lossless turn tape derived record write changed at database boundary");
@@ -132,15 +143,25 @@ function buildRecordWriteParams(
   userId: string,
   rows: ReadonlyArray<PendingRecordWrite>,
   supersededFlags: ReadonlyArray<boolean>,
+  recordStorageFormat: number,
 ): unknown[] {
+  const encodedPayloads = rows.map((r) =>
+    // Legacy format<3 tapes still fire PG BEFORE INSERT trigger canonicalize_legacy_lossless_agent_group()
+    // (0231/0232), which runs convert_from(NEW.payload, 'UTF8') on agent-group rows. Keep those raw.
+    r.item.role === "agent-group" && recordStorageFormat !== 3
+      ? { bytes: r.item.payloadBytes, encoding: "raw" as const }
+      : encodeTapePayload(r.item.payloadBytes),
+  );
+  const encodedVisibles = rows.map((r) => encodeTapePayload(r.visible.bytes));
   return [
     request.sessionId, userId, request.tapeId,
     rows.map((r) => r.item.id), rows.map((r) => r.ordinal),
     rows.map((r) => r.item.role), rows.map((r) => r.item.ts),
-    rows.map((r) => r.item.payloadSha256), rows.map((r) => r.item.payloadBytes),
-    rows.map((r) => r.visible.bytes), rows.map((r) => r.visible.contentSha256),
+    rows.map((r) => r.item.payloadSha256), encodedPayloads.map((e) => e.bytes),
+    encodedVisibles.map((e) => e.bytes), rows.map((r) => r.visible.contentSha256),
     rows.map((r) => r.item.payloadBytes.length), rows.map((r) => r.visible.bytes.length),
     rows.map((r) => supersededFlags[r.ordinal] ?? false),
+    encodedPayloads.map((e) => e.encoding), encodedVisibles.map((e) => e.encoding),
   ];
 }
 
@@ -150,6 +171,7 @@ async function insertStagedRecordChunk(
   userId: string,
   rows: ReadonlyArray<PendingRecordWrite>,
   supersededFlags: ReadonlyArray<boolean>,
+  recordStorageFormat: number,
 ): Promise<void> {
   await yieldLosslessTapeWork();
   const written = (
@@ -157,20 +179,24 @@ async function insertStagedRecordChunk(
       `INSERT INTO client_session_turn_tape_records
          (session_id,user_id,tape_id,msg_id,ordinal,role,ts,content_sha256,payload,
           visible_payload,visible_content_sha256,model_sidecar_complete,
-          payload_bytes,visible_payload_bytes,is_superseded_api_error)
+          payload_bytes,visible_payload_bytes,is_superseded_api_error,
+          payload_encoding,visible_payload_encoding)
        SELECT $1,$2,$3,t.msg_id,t.ordinal,t.role,t.ts,t.content_sha256,t.payload,
               t.visible_payload,t.visible_content_sha256,FALSE,
-              t.payload_bytes,t.visible_payload_bytes,t.is_superseded_api_error
+              t.payload_bytes,t.visible_payload_bytes,t.is_superseded_api_error,
+              t.payload_encoding,t.visible_payload_encoding
          FROM unnest(
                 $4::text[], $5::int[], $6::text[], $7::bigint[], $8::text[],
                 $9::bytea[], $10::bytea[], $11::text[],
-                $12::int[], $13::int[], $14::boolean[]
+                $12::int[], $13::int[], $14::boolean[],
+                $15::text[], $16::text[]
               ) AS t(msg_id,ordinal,role,ts,content_sha256,payload,
                      visible_payload,visible_content_sha256,
-                     payload_bytes,visible_payload_bytes,is_superseded_api_error)
-       RETURNING msg_id,ordinal,role,ts::text,content_sha256,payload,
-                 visible_payload,visible_content_sha256,model_sidecar_complete`,
-      buildRecordWriteParams(request, userId, rows, supersededFlags),
+                     payload_bytes,visible_payload_bytes,is_superseded_api_error,
+                     payload_encoding,visible_payload_encoding)
+       RETURNING msg_id,ordinal,role,ts::text,content_sha256,payload,payload_encoding,
+                 visible_payload,visible_payload_encoding,visible_content_sha256,model_sidecar_complete`,
+      buildRecordWriteParams(request, userId, rows, supersededFlags, recordStorageFormat),
     )
   ).rows;
   verifyWrittenChunkRows(written, rows);
@@ -182,28 +208,33 @@ async function rewriteStagedRecordChunk(
   userId: string,
   rows: ReadonlyArray<PendingRecordWrite>,
   supersededFlags: ReadonlyArray<boolean>,
+  recordStorageFormat: number,
 ): Promise<void> {
   await yieldLosslessTapeWork();
   const written = (
     await client.query<StagedRecordRow>(
       `UPDATE client_session_turn_tape_records AS r
           SET ordinal=t.ordinal, role=t.role, ts=t.ts, content_sha256=t.content_sha256,
-              payload=t.payload, visible_payload=t.visible_payload,
+              payload=t.payload, payload_encoding=t.payload_encoding,
+              visible_payload=t.visible_payload, visible_payload_encoding=t.visible_payload_encoding,
               visible_content_sha256=t.visible_content_sha256,
               payload_bytes=t.payload_bytes, visible_payload_bytes=t.visible_payload_bytes,
               is_superseded_api_error=t.is_superseded_api_error,
+              cold_blob_ref=NULL,
               model_sidecar_complete=FALSE
          FROM unnest(
                 $4::text[], $5::int[], $6::text[], $7::bigint[], $8::text[],
                 $9::bytea[], $10::bytea[], $11::text[],
-                $12::int[], $13::int[], $14::boolean[]
+                $12::int[], $13::int[], $14::boolean[],
+                $15::text[], $16::text[]
               ) AS t(msg_id,ordinal,role,ts,content_sha256,payload,
                      visible_payload,visible_content_sha256,
-                     payload_bytes,visible_payload_bytes,is_superseded_api_error)
+                     payload_bytes,visible_payload_bytes,is_superseded_api_error,
+                     payload_encoding,visible_payload_encoding)
         WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id=$3 AND r.msg_id=t.msg_id
-        RETURNING r.msg_id,r.ordinal,r.role,r.ts::text,r.content_sha256,r.payload,
-                  r.visible_payload,r.visible_content_sha256,r.model_sidecar_complete`,
-      buildRecordWriteParams(request, userId, rows, supersededFlags),
+        RETURNING r.msg_id,r.ordinal,r.role,r.ts::text,r.content_sha256,r.payload,r.payload_encoding,
+                  r.visible_payload,r.visible_payload_encoding,r.visible_content_sha256,r.model_sidecar_complete`,
+      buildRecordWriteParams(request, userId, rows, supersededFlags, recordStorageFormat),
     )
   ).rows;
   verifyWrittenChunkRows(written, rows);
@@ -217,22 +248,25 @@ async function fillVisibleRecordPayloads(
   supersededFlags: ReadonlyArray<boolean>,
 ): Promise<void> {
   if (fillVisible.length === 0) return;
+  const encodedVisibles = fillVisible.map((r) => encodeTapePayload(r.visible.bytes));
   await client.query(
     `UPDATE client_session_turn_tape_records AS r
         SET visible_payload=COALESCE(r.visible_payload, t.visible_payload),
+            visible_payload_encoding=CASE WHEN r.visible_payload IS NULL THEN t.visible_payload_encoding ELSE r.visible_payload_encoding END,
             visible_content_sha256=COALESCE(r.visible_content_sha256, t.visible_content_sha256),
             payload_bytes=COALESCE(r.payload_bytes, t.payload_bytes),
             visible_payload_bytes=COALESCE(r.visible_payload_bytes, t.visible_payload_bytes),
             is_superseded_api_error=COALESCE(r.is_superseded_api_error, t.is_superseded_api_error)
-       FROM unnest($4::text[], $5::bytea[], $6::text[], $7::int[], $8::int[], $9::boolean[])
-         AS t(msg_id, visible_payload, visible_content_sha256, payload_bytes, visible_payload_bytes, is_superseded_api_error)
+       FROM unnest($4::text[], $5::bytea[], $6::text[], $7::int[], $8::int[], $9::boolean[], $10::text[])
+         AS t(msg_id, visible_payload, visible_content_sha256, payload_bytes, visible_payload_bytes, is_superseded_api_error, visible_payload_encoding)
       WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id=$3 AND r.msg_id=t.msg_id`,
     [
       request.sessionId, userId, request.tapeId,
-      fillVisible.map((r) => r.item.id), fillVisible.map((r) => r.visible.bytes),
+      fillVisible.map((r) => r.item.id), encodedVisibles.map((e) => e.bytes),
       fillVisible.map((r) => r.visible.contentSha256),
       fillVisible.map((r) => r.item.payloadBytes.length), fillVisible.map((r) => r.visible.bytes.length),
       fillVisible.map((r) => supersededFlags[r.ordinal] ?? false),
+      encodedVisibles.map((e) => e.encoding),
     ],
   );
 }
@@ -296,8 +330,9 @@ async function loadBatchExistingState(
   const msgIds = batch.map((ordinal) => prepared.turn.records[ordinal]!.id);
   const identityRows = (
     await client.query<StagedRecordRow>(
-      `SELECT msg_id,ordinal,role,ts::text,content_sha256,payload,
-              visible_payload,visible_content_sha256,model_sidecar_complete
+      `SELECT msg_id,ordinal,role,ts::text,content_sha256,payload,payload_encoding,
+              visible_payload,visible_payload_encoding,visible_content_sha256,
+              cold_blob_ref,model_sidecar_complete
          FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
           AND (msg_id = ANY($4::text[]) OR ordinal = ANY($5::int[]))
@@ -305,6 +340,13 @@ async function loadBatchExistingState(
       [request.sessionId, userId, request.tapeId, msgIds, batch],
     )
   ).rows;
+  for (const row of identityRows) {
+    const decoded = await decodeTapeRecordFieldsAsync(row);
+    row.payload = decoded.payload;
+    row.payload_encoding = "raw";
+    row.visible_payload = decoded.visiblePayload;
+    row.visible_payload_encoding = "raw";
+  }
   const existingByOrdinal = new Map<number, StagedRecordRow>();
   const existingByMsgId = new Map<string, StagedRecordRow>();
   for (const row of identityRows) {
@@ -452,11 +494,11 @@ async function stageSingleBatchTx(
     }));
   for (const chunk of _losslessTurnRecordWriteChunks(toChunkInput("insert"))) {
     const rows = chunk.map((ordinal) => writeByOrdinal.get(ordinal)!);
-    await insertStagedRecordChunk(client, request, userId, rows, supersededFlags);
+    await insertStagedRecordChunk(client, request, userId, rows, supersededFlags, prepared.recordStorageFormat);
   }
   for (const chunk of _losslessTurnRecordWriteChunks(toChunkInput("rewrite"))) {
     const rows = chunk.map((ordinal) => writeByOrdinal.get(ordinal)!);
-    await rewriteStagedRecordChunk(client, request, userId, rows, supersededFlags);
+    await rewriteStagedRecordChunk(client, request, userId, rows, supersededFlags, prepared.recordStorageFormat);
   }
   await fillVisibleRecordPayloads(
     client, request, userId, writes.filter((row) => row.kind === "fill-visible"), supersededFlags,
@@ -502,9 +544,14 @@ type RecordSummaryRow = {
   role: string;
   ts: string;
   content_sha256: string;
-  payload_sha256: string;
+  payload_encoding?: string | null;
+  payload_sha256: string | null;
+  encoded_payload?: Buffer | null;
   visible_content_sha256: string | null;
+  visible_payload_encoding?: string | null;
   visible_payload_sha256: string | null;
+  encoded_visible_payload?: Buffer | null;
+  cold_blob_ref?: string | null;
   model_sidecar_complete: boolean;
 };
 
@@ -562,11 +609,20 @@ export async function readExactPreparedLosslessTurnOrdinals(
   const records = (
     await pool.query<RecordSummaryRow>(
       `SELECT msg_id,ordinal,role,ts::text,content_sha256,
-              encode(public.digest(payload,'sha256'),'hex') AS payload_sha256,
+              payload_encoding,
+              CASE WHEN payload_encoding='raw'
+                   THEN encode(public.digest(payload,'sha256'),'hex')
+                   ELSE NULL END AS payload_sha256,
+              CASE WHEN payload_encoding='raw' THEN NULL ELSE payload END AS encoded_payload,
               visible_content_sha256,
+              visible_payload_encoding,
               CASE WHEN visible_payload IS NULL THEN NULL
-                   ELSE encode(public.digest(visible_payload,'sha256'),'hex') END
-                AS visible_payload_sha256,
+                   WHEN visible_payload_encoding='raw'
+                   THEN encode(public.digest(visible_payload,'sha256'),'hex')
+                   ELSE NULL END AS visible_payload_sha256,
+              CASE WHEN visible_payload IS NULL OR visible_payload_encoding='raw'
+                   THEN NULL ELSE visible_payload END AS encoded_visible_payload,
+              cold_blob_ref,
               model_sidecar_complete
          FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
@@ -574,6 +630,24 @@ export async function readExactPreparedLosslessTurnOrdinals(
       [request.sessionId, userId, request.tapeId],
     )
   ).rows;
+  for (const row of records) {
+    const payloadEnc = normalizeTapePayloadEncoding(row.payload_encoding);
+    if (payloadEnc !== "raw" && row.payload_sha256 === null) {
+      const decoded = await decodeTapePayloadAsync(row.encoded_payload ?? null, payloadEnc, {
+        coldBlobRef: row.cold_blob_ref,
+        field: "payload",
+      });
+      row.payload_sha256 = sha256Bytes(decoded);
+    }
+    const visibleEnc = normalizeTapePayloadEncoding(row.visible_payload_encoding);
+    if (visibleEnc !== "raw" && row.visible_payload_sha256 === null) {
+      const decodedVis = await decodeTapePayloadAsync(row.encoded_visible_payload ?? null, visibleEnc, {
+        coldBlobRef: row.cold_blob_ref,
+        field: "visible_payload",
+      });
+      row.visible_payload_sha256 = sha256Bytes(decodedVis);
+    }
+  }
   const modelRows = (
     await pool.query<ModelSummaryRow>(
       `SELECT physical_ordinal,logical_ordinal,msg_id,role,

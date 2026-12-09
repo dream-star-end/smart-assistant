@@ -3012,6 +3012,304 @@ class RemoteDriverCoreTests(unittest.TestCase):
                 if old_fake is not None:
                     os.environ["OC_REMOTE_TEST_FAKE_SYSTEMD_DIR"] = old_fake
 
+    def test_18_slot_group_shared_capacity_and_tool_socket_structured_error_frame(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-sg-") as tmp:
+            res_root = Path(tmp) / "resources"
+            fake_sys = Path(tmp) / "fake-systemd"
+            old_env = os.environ.copy()
+            os.environ["OC_REMOTE_RESOURCE_ROOT"] = str(res_root)
+            os.environ["OC_REMOTE_TEST_FAKE_SYSTEMD_DIR"] = str(fake_sys)
+            os.environ["OC_REMOTE_NODE_MEMORY_BUDGET"] = str(8192 * 1024 * 1024)
+            os.environ["OC_REMOTE_CC_MEMORY_MAX"] = str(4096 * 1024 * 1024)
+            os.environ["OC_REMOTE_CC_TASKS_MAX"] = "2560"
+            os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(8192 * 1024 * 1024)
+            try:
+                prof_a = "sgprof-0001"
+                swarm_group = "sg-0123456789abcdef"
+
+                # Fill all 5 profile slots: 1 coordinator with swarm_group + 4 independent sessions.
+                coord_row = resources.admit(
+                    "/tmp/oc-drvtest-sg-coord",
+                    "cc",
+                    prof_a,
+                    {"oc-cc-coord.scope": 64 * 1024 * 1024},
+                    slot_group_id=swarm_group,
+                )
+                self.assertEqual(coord_row.get("slotGroupId"), swarm_group)
+                for idx in range(1, 5):
+                    resources.admit(
+                        f"/tmp/oc-drvtest-sg-ind-{idx}",
+                        "cc",
+                        prof_a,
+                        {f"oc-cc-ind-{idx}.scope": 64 * 1024 * 1024},
+                        slot_group_id=f"sg-other00000000000{idx}",
+                    )
+
+                # Independent 6th session MUST still be rejected at effectiveCap=5.
+                with self.assertRaises(resources.ProfileCapacityExhausted):
+                    resources.admit(
+                        "/tmp/oc-drvtest-sg-ind-6",
+                        "cc",
+                        prof_a,
+                        {"oc-cc-ind-6.scope": 64 * 1024 * 1024},
+                        slot_group_id="sg-other000000000006",
+                    )
+
+                # 4 swarm workers sharing swarm_group MUST be admitted even while profile is at 5/5!
+                for w_idx in range(1, 5):
+                    w_row = resources.admit(
+                        f"/tmp/oc-drvtest-sg-worker-{w_idx}",
+                        "cc",
+                        prof_a,
+                        {f"oc-cc-worker-{w_idx}.scope": 64 * 1024 * 1024},
+                        slot_group_id=swarm_group,
+                    )
+                    self.assertEqual(w_row.get("slotGroupId"), swarm_group)
+
+                # Memory gate MUST still enforce per-lane limits even for same slotGroupId!
+                os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(64 * 1024 * 1024)
+                with self.assertRaises(resources.MemoryExhausted):
+                    resources.admit(
+                        "/tmp/oc-drvtest-sg-worker-mem",
+                        "cc",
+                        prof_a,
+                        {"oc-cc-worker-mem.scope": 64 * 1024 * 1024},
+                        slot_group_id=swarm_group,
+                    )
+                os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(8192 * 1024 * 1024)
+
+                # Now verify controller.py tool-socket & launch emit EXACTLY ONE structured JSON error frame
+                # on ProfileCapacityExhausted and MemoryExhausted (no empty stdout, no double frame!).
+                sdir = Path(tmp)
+                ctrl_py = str(SCRIPT_DIR / "core" / "controller.py")
+                cli_path = make_cc_cli_fixture(sdir)
+                probe_ctx = {"cliPath": str(cli_path), "accountHome": str(sdir)}
+                probe_root = sdir / "run-probe-cap01"
+                p_probe = subprocess.run(
+                    [sys.executable, "-I", "-B", ctrl_py, "probe", str(probe_root)],
+                    input=json.dumps({"driverId": "cc", "profileId": prof_a, "context": probe_ctx}) + "\n",
+                    text=True,
+                    capture_output=True,
+                    env=os.environ.copy(),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(p_probe.returncode, 0, p_probe.stderr + p_probe.stdout)
+                probe_out = strict_json(p_probe.stdout.splitlines()[0])
+                driver_ctx: Dict[str, Any] = {
+                    "cliPath": str(cli_path),
+                    "accountHome": str(sdir),
+                    "bridgeMode": "stdio-fixture",
+                    "initialSessionUuid": "11111111-2222-4333-8444-555555555555",
+                    "systemPrompt": "Test system prompt",
+                }
+                run_root = sdir / "run-cap-test0001"
+                manifest = {
+                    "version": 4,
+                    "root": str(run_root),
+                    "driverId": "cc",
+                    "engineId": "cc",
+                    "operationId": "op-cap-test-0001",
+                    "runId": "run-cap-test-0001",
+                    "generation": "1",
+                    "profileId": prof_a,
+                    "authEpoch": "epoch-1",
+                    "model": "claude-sonnet-4-6",
+                    "driverDigest": probe_out["driverDigest"],
+                    "coreDigest": probe_out["coreDigest"],
+                    "maxConcurrentLanes": 5,
+                    "slotGroupId": "sg-rejected00000001",
+                }
+                prov_packet = {
+                    "manifest": manifest,
+                    "tools": SAMPLE_TOOLS,
+                    "driverContext": driver_ctx,
+                    "verifiedProbe": probe_out["snapshot"],
+                }
+                prov_res = subprocess.run(
+                    [sys.executable, "-I", "-B", ctrl_py, "provision", str(run_root)],
+                    input=json.dumps(prov_packet) + "\n",
+                    text=True,
+                    capture_output=True,
+                    env=os.environ.copy(),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(prov_res.returncode, 0, prov_res.stderr + prov_res.stdout)
+
+                # 1) tool-socket hitting ProfileCapacityExhausted -> exactly 1 JSON error frame
+                sock_res = subprocess.run(
+                    [sys.executable, "-I", "-B", ctrl_py, "tool-socket", str(run_root)],
+                    text=True,
+                    capture_output=True,
+                    env=os.environ.copy(),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(sock_res.returncode, 126)
+                sock_lines = [ln for ln in sock_res.stdout.splitlines() if ln.strip()]
+                self.assertEqual(len(sock_lines), 1, f"expected 1 frame, got: {sock_lines}")
+                sock_frame = json.loads(sock_lines[0])
+                self.assertEqual(sock_frame["version"], 4)
+                self.assertEqual(sock_frame["kind"], "error")
+                self.assertEqual(sock_frame["code"], "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED")
+                self.assertEqual(sock_frame["cap"], 5)
+                self.assertIs(sock_frame["capDrift"], False)
+
+                # 2) launch hitting ProfileCapacityExhausted -> exactly 1 JSON error frame (no double frame)
+                launch_res = subprocess.run(
+                    [sys.executable, "-I", "-B", ctrl_py, "launch", str(run_root)],
+                    text=True,
+                    capture_output=True,
+                    env=os.environ.copy(),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(launch_res.returncode, 126)
+                launch_lines = [ln for ln in launch_res.stdout.splitlines() if ln.strip()]
+                self.assertEqual(len(launch_lines), 1, f"expected 1 frame, got: {launch_lines}")
+                launch_frame = json.loads(launch_lines[0])
+                self.assertEqual(launch_frame["kind"], "error")
+                self.assertEqual(launch_frame["code"], "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED")
+                self.assertEqual(launch_frame["cap"], 5)
+
+                # 3) tool-socket & launch hitting MemoryExhausted -> each emits exactly 1 JSON error frame
+                run_root_mem = Path(tmp) / "run-mem-test0001"
+                manifest_mem = {
+                    **manifest,
+                    "root": str(run_root_mem),
+                    "operationId": "op-mem-test-0001",
+                    "runId": "run-mem-test-0001",
+                    "slotGroupId": swarm_group,
+                }
+                prov_mem = subprocess.run(
+                    [sys.executable, "-I", "-B", ctrl_py, "provision", str(run_root_mem)],
+                    input=json.dumps({**prov_packet, "manifest": manifest_mem}) + "\n",
+                    text=True,
+                    capture_output=True,
+                    env=os.environ.copy(),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(prov_mem.returncode, 0, prov_mem.stderr + prov_mem.stdout)
+                mem_env = {**os.environ, "OC_REMOTE_TEST_MEM_AVAILABLE_BYTES": str(64 * 1024 * 1024)}
+                for role_name in ("tool-socket", "launch"):
+                    r_mem = subprocess.run(
+                        [sys.executable, "-I", "-B", ctrl_py, role_name, str(run_root_mem)],
+                        text=True,
+                        capture_output=True,
+                        env=mem_env,
+                        timeout=20,
+                        check=False,
+                    )
+                    self.assertEqual(r_mem.returncode, 126)
+                    r_lines = [ln for ln in r_mem.stdout.splitlines() if ln.strip()]
+                    self.assertEqual(len(r_lines), 1, f"{role_name} expected 1 frame, got: {r_lines}")
+                    r_frame = json.loads(r_lines[0])
+                    self.assertEqual(r_frame["kind"], "error")
+                    self.assertEqual(r_frame["code"], "REMOTE_NODE_MEMORY_EXHAUSTED")
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+    def test_19_decoupled_memory_reserve_and_anti_oom_ceiling(self) -> None:
+        from core import controller as ctrl_mod
+        from core.contract import load_registry
+
+        mib = 1024 * 1024
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-resdecouple-") as tmp:
+            tpath = Path(tmp)
+            res_root = tpath / "resources"
+            fake_sys = tpath / "fake-systemd"
+            old_env = os.environ.copy()
+            os.environ["OC_REMOTE_RESOURCE_ROOT"] = str(res_root)
+            os.environ["OC_REMOTE_TEST_FAKE_SYSTEMD_DIR"] = str(fake_sys)
+            # Simulate a 16 GiB node (cc5-us: 15,985 MiB RAM => node_budget = 15,217 MiB).
+            os.environ["OC_REMOTE_NODE_MEMORY_BUDGET"] = str(15217 * mib)
+            os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(14800 * mib)
+            try:
+                cfg = resources.config("antigravity")
+                self.assertEqual(cfg["app"], 2048 * mib)
+                self.assertEqual(cfg["appReserve"], 512 * mib)
+                self.assertEqual(cfg["socket"], 128 * mib)
+                self.assertEqual(cfg["socketReserve"], 64 * mib)
+                self.assertEqual(cfg["tasks"], 6144)
+                self.assertEqual(cfg["profileMaxLanes"], 20)
+
+                # Preflight must account for reserve (576 MiB), not anti-OOM ceiling (2176 MiB).
+                pre = resources.preflight("antigravity")
+                self.assertTrue(pre["memoryOk"])
+                self.assertEqual(pre["newBudgetBytes"], (512 + 64) * mib)
+
+                # Admit 20 concurrent Antigravity lanes on the 16 GiB node budget via controller.lane_admission.
+                prof_id = "2eba9f14-b00c-4335-b846-20bcc682c6dc"
+                for idx in range(20):
+                    lane_root = tpath / f"lane-{idx:02d}"
+                    lane_root.mkdir(mode=0o700)
+                    manifest = {
+                        "driverId": "antigravity",
+                        "engineId": "antigravity",
+                        "operationId": f"op-{idx:02d}",
+                        "runId": f"run-{idx:02d}",
+                        "generation": f"gen-{idx:02d}",
+                        "profileId": prof_id,
+                        "authEpoch": "epoch-1",
+                        "maxConcurrentLanes": 20,
+                    }
+                    row = ctrl_mod.lane_admission(lane_root, manifest)
+                    self.assertFalse(row["capDrift"])
+                    self.assertEqual(sum(row["scopes"].values()), (512 + 64) * mib)
+
+                # All 20 lanes together commit 11,520 MiB; a 1,024 MiB probe still fits cleanly.
+                probe_row = resources.admit(
+                    "probe:oc-antigravity-probe-fit.scope",
+                    "antigravity",
+                    prof_id,
+                    {"oc-antigravity-probe-fit.scope": cfg["probe"]},
+                    kind="probe",
+                )
+                self.assertEqual(probe_row["kind"], "probe")
+
+                # 21st independent lane is rejected by profileMaxLanes=20.
+                lane_20 = tpath / "lane-20"
+                lane_20.mkdir(mode=0o700)
+                with self.assertRaises(resources.ProfileCapacityExhausted):
+                    ctrl_mod.lane_admission(
+                        lane_20,
+                        {
+                            "driverId": "antigravity",
+                            "engineId": "antigravity",
+                            "operationId": "op-20",
+                            "runId": "run-20",
+                            "generation": "gen-20",
+                            "profileId": prof_id,
+                            "authEpoch": "epoch-1",
+                            "maxConcurrentLanes": 20,
+                        },
+                    )
+
+                # Fake scope registration must still apply full anti-OOM ceiling MemoryMax (2048/128 MiB).
+                scope_app = "oc-antigravity-ceiling-app.scope"
+                resources.register_fake_scope(scope_app, cfg["slice"], cfg["app"], os.getpid(), tpath / "cg-app")
+                self.assertEqual(resources.state(scope_app)["MemoryMax"], str(2048 * mib))
+
+                # Real MemAvailable guard still blocks when physical free RAM drops below reserve + headroom.
+                os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(1000 * mib)
+                pre_low = resources.preflight("antigravity")
+                self.assertFalse(pre_low["memoryOk"])
+                self.assertEqual(pre_low["code"], "REMOTE_NODE_MEMORY_EXHAUSTED")
+
+                # Registry contract must reject reserve > ceiling fail-closed.
+                bad_reg = json.loads((SCRIPT_DIR / "drivers" / "registry.json").read_text(encoding="utf-8"))
+                bad_reg["drivers"]["antigravity"]["appReserveMiB"] = 4096
+                bad_reg_path = tpath / "bad-registry.json"
+                bad_reg_path.write_text(json.dumps(bad_reg), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "REMOTE_REGISTRY_RESOURCE_INVALID"):
+                    load_registry(str(bad_reg_path), allow_sandbox_override=True)
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

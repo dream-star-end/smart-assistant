@@ -20,6 +20,7 @@ import {
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
+import { isStandbyCc5ToolHostEnabled, prewarmStandbyCc5ToolHost } from '../cc5ToolHost.js'
 import { CreditBudgetGuard } from '../creditExhaustion.js'
 import type {
   EngineAdapter,
@@ -27,8 +28,9 @@ import type {
   EngineTurnRun,
   TurnParams,
 } from '../engine/engineAdapter.js'
-import type { PartialSnapshot, PermissionRequest, TurnSummary } from '../engine/engineEvents.js'
+import type { EngineEvent, PartialSnapshot, PermissionRequest, TurnSummary } from '../engine/engineEvents.js'
 import { engineSessionId } from '../engine/engineSessionId.js'
+import { ModelProgressEmitter } from '../engine/modelProgressEmitter.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
@@ -143,9 +145,38 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     // Admission occurs lazily on the first authorized turn (`beginTurn`/`executeTurn`).
   }
 
-  // Deliberately omit the optional preheat hook: admission is lazy, and the legacy
-  // preheat privacy refresh calls shutdown(), which permanently stops this lane.
-  // Normal submits refresh consent through restartForConfigChange/recycle instead.
+  /**
+   * Non-destructive container-side preheat for `remote-driver-v4` lanes:
+   * warms ToolHost + compiled tool catalog cache (or standby ToolHost pool)
+   * without admitting a turn or triggering destructive `shutdown()` / `stopLane()`.
+   * Idempotently no-ops when a turn is active or the lane is stopped/fenced.
+   */
+  async preheat(_opts?: { reason?: string; model?: string; effort?: string }): Promise<void> {
+    if (this._shuttingDown || this.lane.stopped || this.lane.fenceError) {
+      return
+    }
+    if (this._activeRun !== undefined) {
+      return
+    }
+    const preheatableLane = this.lane as RemoteContainerLane & {
+      preheatTools?: (opts?: { readonly supportsVision?: boolean }) => Promise<boolean>
+    }
+    if (typeof preheatableLane.preheatTools === 'function') {
+      const warmed = await preheatableLane.preheatTools({
+        supportsVision: this.capabilities.multimodalInput === 'native',
+      })
+      if (warmed) {
+        this.lastActivityAt = Date.now()
+      }
+      return
+    }
+    if (isStandbyCc5ToolHostEnabled(process.env) && process.env.OPENCLAUDE_V3_CONTAINER_TOKEN) {
+      await prewarmStandbyCc5ToolHost('/home/agent/.openclaude/.cc5-native-tools', process.env).catch(
+        () => false,
+      )
+    }
+    this.lastActivityAt = Date.now()
+  }
 
   submitTurn(params: TurnParams): EngineTurnRun {
     remotePoolNeed(
@@ -206,6 +237,26 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       this.emit('activity')
     }
 
+    const modelProgress = new ModelProgressEmitter(
+      (phase) => this.emit('model_progress', phase),
+      { isFinalized: () => finalized || this._activeRun !== activeHandle },
+    )
+    const emitEvent = (event: EngineEvent): void => {
+      if (event.kind === 'block') {
+        if (event.block.kind === 'thinking') {
+          modelProgress.markThinkingStart()
+        } else if (event.block.kind === 'text' || event.block.kind === 'tool_use') {
+          modelProgress.markContentOrTool()
+        }
+      } else if (event.kind === 'tool_use_detected') {
+        modelProgress.markContentOrTool()
+      } else if (event.kind === 'final' || event.kind === 'error') {
+        modelProgress.finalize()
+      }
+      params.onEvent(event)
+    }
+    const turnParams: TurnParams = { ...params, onEvent: emitEvent }
+
     const swarmBridge = createRemoteSwarmBoardBridge({
       authorityEngine: this.executionBackend.authorityEngine,
       sessionKey: this.executionBackend.sessionKey,
@@ -219,7 +270,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       isFinalized: () => finalized,
       isCancelledOrInterrupted: () => userCancelled || interruptReason !== null,
       onActivity: touchActivity,
-      onEvent: params.onEvent,
+      onEvent: emitEvent,
     })
 
     const getPartialSnapshot = (): PartialSnapshot => {
@@ -231,6 +282,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
     const finalizeWith = (value: TurnSummary | null): void => {
       if (finalized) return
+      modelProgress.finalize()
       swarmBridge.finalizeOnTurnEnd(userCancelled || interruptReason !== null)
       finalized = true
       rejectPendingPermissions('TURN_FINALIZED')
@@ -271,7 +323,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           payload,
           billingMode: this.capabilities.billingMode,
           state,
-          params,
+          params: turnParams,
           creditGuard,
           onThreadBaselineUpdate: (next) => {
             this._threadCumulativeBaseline = next
@@ -287,7 +339,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           toolName,
           arguments: payload.arguments,
           state,
-          params,
+          params: turnParams,
           nextOrdinal,
         })
         return
@@ -297,7 +349,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           channel: payload.channel,
           delta: payload.delta,
           state,
-          params,
+          params: turnParams,
           nextOrdinal,
         })
       }
@@ -314,7 +366,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         engineSessionId: this._engineSessionId,
         currentThreadBaseline: this._threadCumulativeBaseline,
         state,
-        params,
+        params: turnParams,
         creditGuard,
         commitSwarmBoard: (phase) =>
           swarmBridge.commitTerminal(phase, { emitEvent: true, readDisk: true }),
@@ -371,7 +423,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               touchActivity()
               if (!this._spawnEmitted) {
                 this._spawnEmitted = true
-                this.emit('spawn', { resumed: Boolean(this._initialResumeNativeId) })
+                this.emit('spawn', { resumed: Boolean(this._initialResumeNativeId || this._nativeId) })
               }
               if (this._nativeId !== nativeId) {
                 this._nativeId = nativeId
@@ -388,6 +440,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             },
             onSubmitted: () => {
               resolveSubmitted()
+              modelProgress.markCallStart()
             },
             onSecurityEvent: handleSecurityEvent,
             onPermissionRequest: (request: PermissionRequest) => {
@@ -397,7 +450,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               }
               return new Promise<Record<string, unknown>>((resolve, reject) => {
                 pendingPermissions.set(request.requestId, { resolve, reject })
-                params.onEvent({ kind: 'permission_request', request })
+                emitEvent({ kind: 'permission_request', request })
               })
             },
             onPresentationItem: (item) => {
@@ -409,7 +462,9 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
                 nativeId: this._nativeId,
                 requestId: params.requestId,
                 state,
-                onEvent: params.onEvent,
+                params: turnParams,
+                nextOrdinal,
+                onEvent: emitEvent,
               })
             },
             onToolExecuted: ({
@@ -430,7 +485,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
                 state,
                 finalized,
                 nextOrdinal,
-                onEvent: params.onEvent,
+                onEvent: emitEvent,
               })
               swarmBridge.kickIfSwarmTool(clientToolName)
             },
@@ -448,7 +503,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           if (userCancelled || interruptReason !== null) {
             resolveSubmitted()
             if (!finalized) {
-              params.onEvent({
+              emitEvent({
                 kind: 'error',
                 error: userCancelled ? 'Turn cancelled by user' : 'Turn cancelled before dispatch',
                 ...(userCancelled ? { errorCode: 'user_cancelled' as const } : {}),
@@ -565,6 +620,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   clearSessionId(): void {
     this._nativeId = null
+    this._spawnEmitted = false
     this._threadCumulativeBaseline = { ...ZERO_RAW_USAGE }
   }
 
@@ -657,6 +713,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   restartForConfigChange(): Promise<void> {
+    this._spawnEmitted = false
     return this.lane.recycleForConfigChange()
   }
 
@@ -729,6 +786,10 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   get isRunning(): boolean {
     return this._activeRun !== undefined && !this.lane.stopped
+  }
+
+  get hasWarmProcess(): boolean {
+    return !this._shuttingDown && this._spawnEmitted && this.lane.hasWarmRemoteSession === true
   }
 
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null {

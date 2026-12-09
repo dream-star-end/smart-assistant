@@ -292,3 +292,125 @@ describe("adversarial identity", () => {
     assert.equal(pathMatchesExpectedRoot("/opt/openclaude/openclaude-v5-slot-B", ["/opt/openclaude/openclaude-v5-selfhost"]), false);
   });
 });
+
+describe("OCV5-1163 deployEnv dual-compat hard lock (dogfood | prod)", () => {
+  test("accepts dual deployEnv=dogfood manifest and enforces exact v5-selfhost profile for historical 0210 safety", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "flavor-dogfood-"));
+    const manifestPath = path.join(dir, "flavor.manifest.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        flavor: "selfhost",
+        deployEnv: "dogfood",
+        sourceCommit: "a".repeat(40),
+        builder: "deploy-v5-selfhost.sh",
+        expectedHosts: ["v3-dev-sg"],
+        expectedRoots: ["/opt/openclaude/openclaude-v5-selfhost"],
+        expectedDbNames: ["openclaude_v5_selfhost"],
+        guardGeneration: 1,
+      }),
+    );
+    const id = assertFlavorIdentity({
+      manifestPath,
+      hostname: "v3-dev-sg",
+      installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      dbName: "openclaude_v5_selfhost",
+      dockerenv: false,
+      env: {},
+    });
+    assert.equal(id.status, "ok");
+    if (id.status === "ok") {
+      assert.equal(id.deployEnv, "dogfood");
+      assert.equal(id.flavor, "selfhost");
+    }
+    const allowed = assertAllows("dogfood-host-channel", {
+      manifestPath,
+      hostname: "v3-dev-sg",
+      installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      dockerenv: false,
+      env: {},
+    });
+    assert.equal(allowed.status, "ok");
+    await assert.rejects(
+      () =>
+        assertFlavorForMigrate({
+          manifestPath,
+          hostname: "v3-dev-sg",
+          installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+          dbName: "openclaude_v5_selfhost",
+          dbProfile: "",
+          dockerenv: false,
+          env: {},
+        }),
+      /requires exact session profile "v5-selfhost"/,
+    );
+    // Whitespace-padded profile would bypass historical 0210 exact equality check in PG — must reject.
+    await assert.rejects(
+      () =>
+        assertFlavorForMigrate({
+          manifestPath,
+          hostname: "v3-dev-sg",
+          installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+          dbName: "openclaude_v5_selfhost",
+          dbProfile: " v5-selfhost ",
+          dockerenv: false,
+          env: {},
+        }),
+      /requires exact session profile "v5-selfhost"/,
+    );
+    // Commercial prod still conservatively rejects whitespace-padded v5-selfhost profile.
+    await assert.rejects(
+      () =>
+        assertFlavorForMigrate({
+          manifestPath: writeFixture("valid-commercial.json"),
+          hostname: "kl-mirror",
+          installRoot: "/opt/openclaude/openclaude-v5",
+          dbName: "openclaude",
+          dbProfile: " v5-selfhost ",
+          dockerenv: false,
+          env: {},
+        }),
+      /cannot be upgraded|v5-selfhost/,
+    );
+    const mig = await assertFlavorForMigrate({
+      manifestPath,
+      hostname: "v3-dev-sg",
+      installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      dbName: "openclaude_v5_selfhost",
+      dbProfile: "v5-selfhost",
+      dockerenv: false,
+      env: { PGOPTIONS: "-c openclaude.migration_profile=v5-selfhost" },
+    });
+    assert.equal(mig.status, "ok");
+  });
+
+  test("rejects flavor/deployEnv mismatch and keeps prod fail-closed on dogfood effects & selfhost DB", () => {
+    assert.throws(
+      () =>
+        parseFlavorManifest({
+          schema: 1,
+          flavor: "commercial",
+          deployEnv: "dogfood",
+          sourceCommit: "b".repeat(40),
+          builder: "deploy-v5.sh",
+          expectedHosts: ["kl-mirror"],
+          expectedRoots: ["/opt/openclaude/openclaude-v5"],
+          expectedDbNames: ["openclaude"],
+          guardGeneration: 1,
+        }),
+      /deployEnv mismatch/,
+    );
+    assert.throws(
+      () =>
+        assertAllows("dogfood-host-channel", {
+          manifestPath: writeFixture("valid-commercial.json"),
+          hostname: "kl-mirror",
+          installRoot: "/opt/openclaude/openclaude-v5",
+          dockerenv: false,
+          env: {},
+        }),
+      /forbidden/,
+    );
+  });
+});

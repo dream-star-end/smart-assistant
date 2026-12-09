@@ -37,6 +37,22 @@ export type McpMemoryLaunch = {
   entry: string
   /** True when launching the prebuilt CJS bundle (fast path, ~no cold start). */
   bundled: boolean
+  /**
+   * True when `entry` is the zero-dependency stdio proxy (`oc-memory-proxy.cjs`) that
+   * attaches to the container-wide `oc-memory-daemon` instead of hosting a full
+   * per-session MCP server (OCV5-1153 / P1-5b). Absent/false = legacy per-session server.
+   */
+  daemonProxy?: boolean
+}
+
+/**
+ * Daemon kill switch (OCV5-1153): `OC_MCP_MEMORY_DAEMON=0|false|off|no` makes every
+ * launch resolve to the legacy per-session `oc-memory-mcp.cjs` stdio server again —
+ * no restart of anything but the next engine spawn is needed. Default: on.
+ */
+export function isMcpMemoryDaemonEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.OC_MCP_MEMORY_DAEMON ?? '').trim().toLowerCase()
+  return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no')
 }
 
 const BUNDLE_NODE_BIN = '/usr/local/bin/node'
@@ -69,22 +85,29 @@ function readableFile(path: string): boolean {
  */
 export function resolveMcpMemoryLaunch(
   claudeCodePath: string | undefined,
-  opts: { fallback: 'node-tsx' | 'npx-tsx'; nodeBin?: string },
+  opts: { fallback: 'node-tsx' | 'npx-tsx'; nodeBin?: string; env?: NodeJS.ProcessEnv },
 ): McpMemoryLaunch | null {
   const nodeBin = opts.nodeBin ?? BUNDLE_NODE_BIN
   const moduleDir = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
-  const bundleCandidates: string[] = [
-    resolve(moduleDir, '../../mcp-memory/dist/oc-memory-mcp.cjs'),
-    resolve(process.cwd(), 'packages/mcp-memory/dist/oc-memory-mcp.cjs'),
-  ]
+  const bundleCandidates: string[] = []
   if (claudeCodePath) {
     bundleCandidates.push(
       resolve(claudeCodePath, '..', 'openclaude/packages/mcp-memory/dist/oc-memory-mcp.cjs'),
     )
   }
+  bundleCandidates.push(
+    resolve(moduleDir, '../../mcp-memory/dist/oc-memory-mcp.cjs'),
+    resolve(process.cwd(), 'packages/mcp-memory/dist/oc-memory-mcp.cjs'),
+  )
   if (existsSync(nodeBin)) {
     for (const bundle of bundleCandidates) {
       if (readableFile(bundle)) {
+        // The proxy lives next to the server bundle (same dist/) and re-launches it with
+        // `--daemon` / as the legacy fallback, so both must come from one build.
+        const proxy = resolve(dirname(bundle), 'oc-memory-proxy.cjs')
+        if (isMcpMemoryDaemonEnabled(opts.env ?? process.env) && readableFile(proxy)) {
+          return { command: nodeBin, args: [proxy], entry: proxy, bundled: true, daemonProxy: true }
+        }
         return { command: nodeBin, args: [bundle], entry: bundle, bundled: true }
       }
     }

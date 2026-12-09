@@ -51,7 +51,9 @@ export interface RemoteDriverRegistryEntry {
   readonly sliceMemoryMiB: number
   readonly sliceTasksMax: number
   readonly appMemoryMiB: number
+  readonly appReserveMiB: number
   readonly socketMemoryMiB: number
+  readonly socketReserveMiB: number
   readonly probeMemoryMiB: number
   readonly headroomMiB: number
   readonly profileMaxLanes: number
@@ -227,6 +229,19 @@ export function loadRemoteDriverRegistry(
       const val = e[numField]
       need(typeof val === 'number' && Number.isSafeInteger(val) && val > 0, 'REMOTE_REGISTRY_RESOURCE_INVALID')
     }
+    const appReserveMiB = e.appReserveMiB === undefined ? (e.appMemoryMiB as number) : e.appReserveMiB
+    const socketReserveMiB = e.socketReserveMiB === undefined ? (e.socketMemoryMiB as number) : e.socketReserveMiB
+    need(
+      typeof appReserveMiB === 'number' &&
+        Number.isSafeInteger(appReserveMiB) &&
+        appReserveMiB > 0 &&
+        appReserveMiB <= (e.appMemoryMiB as number) &&
+        typeof socketReserveMiB === 'number' &&
+        Number.isSafeInteger(socketReserveMiB) &&
+        socketReserveMiB > 0 &&
+        socketReserveMiB <= (e.socketMemoryMiB as number),
+      'REMOTE_REGISTRY_RESOURCE_INVALID',
+    )
     const helperModules = parseHelperModules(e.helperModules, e.module as string)
     const { driverPath, driverDigest } = computeRemoteDriverDigest(agentRoot, {
       driverId: e.driverId as string, module: e.module as string, helperModules,
@@ -243,7 +258,9 @@ export function loadRemoteDriverRegistry(
       sliceMemoryMiB: e.sliceMemoryMiB as number,
       sliceTasksMax: e.sliceTasksMax as number,
       appMemoryMiB: e.appMemoryMiB as number,
+      appReserveMiB,
       socketMemoryMiB: e.socketMemoryMiB as number,
+      socketReserveMiB,
       probeMemoryMiB: e.probeMemoryMiB as number,
       headroomMiB: e.headroomMiB as number,
       profileMaxLanes: e.profileMaxLanes as number,

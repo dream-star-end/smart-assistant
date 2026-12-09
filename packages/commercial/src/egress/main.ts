@@ -34,6 +34,9 @@ import { join } from "node:path";
 import IORedis from "ioredis";
 
 import { loadConfig } from "../config.js";
+import { configRegistry } from "../configRegistry/index.js";
+import { ConfigSyncBus, setConfigSyncBus } from "../admin/configSyncBus.js";
+import { attachLogLevelSyncToRegistry } from "../logging/logLevelSync.js";
 import { assertFlavorIdentity } from "../flavor/assertFlavor.js";
 import { configureModelAvailability } from "../billing/modelAvailability.js";
 import { getPool } from "../db/index.js";
@@ -220,6 +223,36 @@ export async function startEgress(): Promise<void> {
   } catch (err) {
     log.error("pricing_listener_failed", { err: (err as Error).message });
   }
+
+  // OCV5-1155 Wave 2: Egress subscribes to PG LISTEN/NOTIFY ConfigSyncBus (<200ms convergence).
+  const configSyncBus = new ConfigSyncBus({
+    target: configRegistry,
+    pool: getPool(),
+    connectionString: cfg.DATABASE_URL,
+    validateRow: (key, value) => {
+      const spec = configRegistry.getSpecBySettingKey(key);
+      if (!spec) return true;
+      return spec.schema.safeParse(value).success;
+    },
+    onError: (err, context) => {
+      log.warn("egress_config_sync_bus_error", {
+        context,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    },
+    onWarn: (message, details) => {
+      log.warn(message, details);
+    },
+  });
+  setConfigSyncBus(configSyncBus);
+  try {
+    await configSyncBus.start();
+  } catch (err) {
+    log.warn("egress_config_sync_bus_start_failed", {
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const egressLogLevelSync = attachLogLevelSyncToRegistry(configRegistry, { log });
 
   const preCheckRedis = wrapIoredisForPreCheck(redis);
   const rateLimitRedis = wrapIoredis(redis);
@@ -1029,6 +1062,9 @@ export async function startEgress(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     stopLogTiming();
+    egressLogLevelSync.stop();
+    void configSyncBus.stop().catch(() => {});
+    setConfigSyncBus(null);
     latencyProber?.stop();
     recoveryProber?.stop();
     if (boxCleanupTimer) clearInterval(boxCleanupTimer);

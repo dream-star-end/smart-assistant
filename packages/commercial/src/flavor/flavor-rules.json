@@ -17,6 +17,17 @@
     "selfhost": "deploy-v5-selfhost.sh",
     "commercial": "deploy-v5.sh"
   },
+  "deployEnvs": {
+    "dogfood": "selfhost",
+    "prod": "commercial"
+  },
+  "flavorToDeployEnv": {
+    "selfhost": "dogfood",
+    "commercial": "prod"
+  },
+  "dogfoodProfiles": [
+    "v5-selfhost"
+  ],
   "selfhostDbName": "openclaude_v5_selfhost",
   "selfhostProfile": "v5-selfhost",
   "egressFlagExact": "1"

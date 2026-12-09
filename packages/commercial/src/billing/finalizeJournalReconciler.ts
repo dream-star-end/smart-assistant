@@ -52,6 +52,7 @@ export {
   reconcileDrainedCodexJournal,
   type DrainedCodexJournalOutcome,
 } from './finalizeTerminalNoBilling.js'
+export { abortNeverExecutedJournalForDispatchInTx } from './requestFinalizeJournal.js'
 
 export const DEFAULT_RECONCILE_INTERVAL_MS = 60_000
 export const MIN_INTERVAL_MS = 5_000

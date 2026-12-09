@@ -6,18 +6,7 @@
  * monotonic binary frame sequence filtering (`seq`), FPS/RTT telemetry, exponential
  * backoff reconnects, and automatic graceful fallback to HTTP polling.
  */
-import {
-  LIVE_BROWSER_PUBLIC_WS_PATH,
-  LIVE_BROWSER_TICKET_PROTOCOL,
-  type LiveBrowserClientMessage,
-  type LiveBrowserDecodedFrame,
-  type LiveBrowserHandoffReadyMessage,
-  type LiveBrowserHandoffVetoedMessage,
-  type LiveBrowserServerMessage,
-  type LiveBrowserStatePayload,
-  type LiveBrowserStreamTicketResponse,
-  decodeLiveBrowserFrame,
-} from "@openclaude/protocol/browser";
+import { LIVE_BROWSER_PUBLIC_WS_PATH, LIVE_BROWSER_TICKET_PROTOCOL, type LiveBrowserClientMessage, type LiveBrowserDecodedFrame, type LiveBrowserHandoffReadyMessage, type LiveBrowserHandoffVetoedMessage, type LiveBrowserServerMessage, type LiveBrowserStatePayload, type LiveBrowserStreamTicketResponse, decodeLiveBrowserFrame } from "@openclaude/protocol/liveBrowser";
 import { requestLiveBrowserStreamTicket } from "./liveBrowserApi";
 import type { AuthSession } from "./types";
 

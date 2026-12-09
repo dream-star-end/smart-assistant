@@ -18,6 +18,10 @@
  * - Zero writes to billing tables (only `system_settings` config key).
  * - Zero network I/O, zero forbidden crypto, zero engine/provider literal special cases.
  */
+import {
+  DEFAULT_LEGACY_RETIREMENT_STATE,
+  legacyRemoteTracksRetirementSchema,
+} from '../../configRegistry/index.js'
 import type { PgQueryable } from '../../db/threeLayerStateStore.js'
 import {
   LEGACY_REMOTE_BILLING_RETIRED_READ_ONLY,
@@ -45,14 +49,7 @@ export interface PersistedLegacyRetirementState {
   readonly updatedAt: string | null
 }
 
-const DEFAULT_PERSISTED_STATE: PersistedLegacyRetirementState = Object.freeze({
-  version: 1,
-  revision: 0,
-  enforced: false,
-  sealedAt: null,
-  unsealedAt: null,
-  updatedAt: null,
-})
+const DEFAULT_PERSISTED_STATE: PersistedLegacyRetirementState = DEFAULT_LEGACY_RETIREMENT_STATE
 
 export interface LegacyRetirementGateStatus {
   readonly enforced: boolean
@@ -169,11 +166,22 @@ export async function readPersistedLegacyRetirementState(
   return parsePersistedLegacyRetirementState(res.rows[0]?.value)
 }
 
+function isUndefinedTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { code?: unknown; message?: unknown }
+  if (e.code === '42P01') return true
+  return typeof e.message === 'string' && /relation\s+.+\s+does\s+not\s+exist/i.test(e.message)
+}
+
 async function writePersistedLegacyRetirementStateTx(
   client: PgQueryable,
   state: PersistedLegacyRetirementState,
   updatedByUid = 3,
+  previousState: PersistedLegacyRetirementState | null = null,
 ): Promise<void> {
+  const checked = legacyRemoteTracksRetirementSchema.parse(state)
+  const description =
+    'Authoritative retirement state for legacy remote tracks (codex-app-server-v1 / cc5-interactive-v1)'
   await client.query(
     `INSERT INTO system_settings (key, value, description, updated_at, updated_by)
      VALUES ($1, $2::jsonb, $3, NOW(), $4)
@@ -184,11 +192,75 @@ async function writePersistedLegacyRetirementStateTx(
             updated_by = EXCLUDED.updated_by`,
     [
       LEGACY_RETIREMENT_SETTING_KEY,
-      JSON.stringify(state),
-      'Authoritative retirement state for legacy remote tracks (codex-app-server-v1 / cc5-interactive-v1)',
+      JSON.stringify(checked),
+      description,
       updatedByUid,
     ],
   )
+
+  let epoch = '0'
+  try {
+    await client.query('SAVEPOINT sp_legacy_retire_epoch')
+    const epRes = await client.query<{ epoch?: string }>(
+      `INSERT INTO config_sync_epoch (id, epoch, updated_at, last_key)
+       VALUES (1, 1, NOW(), $1)
+       ON CONFLICT (id) DO UPDATE
+         SET epoch = config_sync_epoch.epoch + 1,
+             updated_at = NOW(),
+             last_key = EXCLUDED.last_key
+       RETURNING epoch::text AS epoch`,
+      [LEGACY_RETIREMENT_SETTING_KEY],
+    )
+    await client.query('RELEASE SAVEPOINT sp_legacy_retire_epoch')
+    epoch = epRes.rows[0]?.epoch ?? '1'
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT sp_legacy_retire_epoch').catch(() => {})
+    if (!isUndefinedTableError(err)) throw err
+  }
+
+  try {
+    await client.query('SAVEPOINT sp_legacy_retire_history')
+    await client.query(
+      `INSERT INTO public.system_settings_history
+         (key, version, value, previous_value, action, description, changed_by, changed_at)
+       VALUES ($1, $2::bigint, $3::jsonb, $4::jsonb, 'set', $5, $6::bigint, NOW())`,
+      [
+        LEGACY_RETIREMENT_SETTING_KEY,
+        epoch,
+        JSON.stringify(checked),
+        previousState ? JSON.stringify(previousState) : null,
+        description,
+        String(updatedByUid),
+      ],
+    )
+    await client.query('RELEASE SAVEPOINT sp_legacy_retire_history')
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT sp_legacy_retire_history').catch(() => {})
+    if (!isUndefinedTableError(err)) throw err
+  }
+
+  try {
+    await client.query('SAVEPOINT sp_legacy_retire_audit')
+    await client.query(
+      `INSERT INTO admin_audit (admin_id, action, target, before, after, ip, user_agent)
+       VALUES ($1::bigint, $2, $3, $4::jsonb, $5::jsonb, NULL, NULL)`,
+      [
+        String(updatedByUid),
+        'system_settings.set',
+        `setting:${LEGACY_RETIREMENT_SETTING_KEY}`,
+        JSON.stringify({ value: previousState }),
+        JSON.stringify({ value: checked, epoch }),
+      ],
+    )
+    await client.query('RELEASE SAVEPOINT sp_legacy_retire_audit')
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT sp_legacy_retire_audit').catch(() => {})
+    if (!isUndefinedTableError(err)) throw err
+  }
+
+  await client.query(`SELECT pg_notify('system_config_changed', $1)`, [
+    JSON.stringify({ epoch, key: LEGACY_RETIREMENT_SETTING_KEY }),
+  ])
 }
 
 /**
@@ -571,7 +643,7 @@ export class LegacyTrackRetirementGate {
           unsealedAt: null,
           updatedAt: r.evaluatedAt,
         })
-        await writePersistedLegacyRetirementStateTx(client, sealed)
+        await writePersistedLegacyRetirementStateTx(client, sealed, 3, current)
         return { nextState: sealed, readiness: r }
       }
       return { nextState: current, readiness: r }
@@ -622,7 +694,7 @@ export class LegacyTrackRetirementGate {
           unsealedAt: null,
           updatedAt: r.evaluatedAt,
         })
-        await writePersistedLegacyRetirementStateTx(client, sealed, adminUid)
+        await writePersistedLegacyRetirementStateTx(client, sealed, adminUid, current)
         return { nextState: sealed, readiness: r }
       })
 
@@ -652,7 +724,7 @@ export class LegacyTrackRetirementGate {
           unsealedAt: nowIso,
           updatedAt: nowIso,
         })
-        await writePersistedLegacyRetirementStateTx(client, unsealed, adminUid)
+        await writePersistedLegacyRetirementStateTx(client, unsealed, adminUid, current)
         const r = await evaluateFullRetirementReadiness(client, this.now)
         return { nextState: unsealed, readiness: r }
       })

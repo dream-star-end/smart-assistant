@@ -38,6 +38,7 @@ export interface SystemRoutesIo {
   readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
   sendJson(res: ServerResponse, code: number, body: unknown): void
   readonly _dispatchAuthority: DispatchAuthorityConsumer
+  getRuntimeConfigHealthz?: () => { version: number; epoch: string }
   readonly _durableTurnDispatchReady: boolean
   readonly _runLog: RunLog
   readonly deps: GatewayDeps
@@ -124,7 +125,11 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
           io._durableTurnDispatchReady,
         ),
       )
+      healthzCaps.push('runtime-config-v1')
       body.capabilities = healthzCaps
+      body.runtimeConfig = io.getRuntimeConfigHealthz
+        ? io.getRuntimeConfigHealthz()
+        : { version: 1, epoch: '0' }
       // v5 灰度可观测 — channel 标签 + commercial 运行时状态(控制面静默 / 运行时隔离 /
       // 灰度归属的只读断言面)。无标签默认 "v3";commercial 未注入 runtimeStatus 时省略。
       body.channel = process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3'
