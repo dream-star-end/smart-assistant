@@ -1,0 +1,12 @@
+{
+  "name": "@openclaude/mobile",
+  "version": "0.1.0",
+  "description": "Clarvy（从简）V5 移动端 Capacitor 一期壳与宿主适配器",
+  "private": true,
+  "type": "module",
+  "main": "src/index.mjs",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check src/index.mjs && node --check src/adapters/mobileAuthCredential.mjs && node --check src/adapters/mobileRuntimeEnv.mjs && node --check src/adapters/mobileKeyValueStorage.mjs && node --check src/adapters/mobileRefreshLock.mjs && node --check src/adapters/mobileCrossTabSync.mjs && npm test"
+  }
+}

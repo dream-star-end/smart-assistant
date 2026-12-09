@@ -14,7 +14,7 @@
 |---|---|---|---|
 | **V5 Selfhost（个人版）** | `feat/v5-selfhost` | Worktree **必须**建在 uid=3 共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>`（宿主映射见宿主机卷路径），播种暖 `dist-types`/`.tsc-cache`；禁建在宿主私有 `/opt/openclaude/wt-*` 或临时目录 | `docs/V5_SELFHOST_PLAYBOOK.md` |
 | **V5 Aurora（商业版）** | `feat/v5-aurora-rewrite` | 独立商业版仓库 `/opt/openclaude/openclaude-v5-aurora`；与个人版物理隔离，严禁跨线操作或借个人版流程绕过商业版门禁 | `docs/V5_DEV_PLAYBOOK.md` |
-| **Windows 桌面端** | `feat/v5-windows-app` | `apps/windows/**`、Electron、NSIS 与 Windows 适配任务分支统一命名为 `<type>/v5-windows-<slug>`；app-only 改动禁入 V5 server 发布队列或 `scripts/deploy-v5.sh`；共享 server/protocol/web 改动先合入 server canonical 再显式同步 | `docs/V5_DEV_PLAYBOOK.md` |
+| **桌面端 / 移动端** | `feat/v5-aurora-rewrite`（单主干 + 独立发布 Tag：`desktop-v*` / `mobile-v*`） | `apps/desktop/**`（Win+macOS Electron 壳）与 `apps/mobile/**`（Capacitor 移动端壳）随单主干演进，但 app-only 改动禁入 V5 server 发布队列或 `scripts/deploy-v5.sh`；发布分别由 `desktop-v*` / `mobile-v*` Tag 触发 `.github/workflows/v5-desktop.yml` 与 `.github/workflows/v5-mobile.yml` | `docs/V5_WINDOWS_DESKTOP.md` |
 
 ---
 

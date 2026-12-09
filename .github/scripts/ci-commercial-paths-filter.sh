@@ -80,10 +80,11 @@ classify_path() {
     docs/*|README.md|CHANGELOG.md|LICENSE|AGENTS.md|.gitignore|.editorconfig|\
     .claude/*|.github/CODEOWNERS|.github/ISSUE_TEMPLATE/*|\
     .github/PULL_REQUEST_TEMPLATE*|.github/pull_request_template*|\
-    evals/*|packages/web/*|apps/windows/*|\
+    evals/*|packages/web/*|apps/windows/*|apps/desktop/*|apps/mobile/*|\
     .github/known-failures/*|.github/workflows/v5-commercial-gate-receipts.yml|\
     .github/workflows/v5-selfhost-*.yml|.github/workflows/v5-integ-nightly.yml|\
-    .github/workflows/v5-windows-desktop.yml|.github/scripts/*.test.*|\
+    .github/workflows/v5-windows-desktop.yml|.github/workflows/v5-desktop.yml|\
+    .github/workflows/v5-mobile.yml|.github/workflows/v5-server-release.yml|.github/scripts/*.test.*|\
     .github/scripts/ci-classify.mjs|.github/scripts/check-known-failures-policy.mjs|\
     .github/scripts/diff-known-failures.sh|.github/scripts/commercial-unit-gate.sh)
       return 0
