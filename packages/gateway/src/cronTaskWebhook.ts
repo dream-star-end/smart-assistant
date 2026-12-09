@@ -13,7 +13,7 @@ import type { JobTerminal } from '@openclaude/protocol'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
 import { appendServerAuthoredMessage } from '@openclaude/storage'
 import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from './agentVisibility.js'
-import type { CronDeliveryContext, CronJob } from './cron.js'
+import { deriveDefaultCronLabel, type CronDeliveryContext, type CronJob } from './cron.js'
 import {
   checkCronOriginModelConflict,
   normalizeCronEffortField,
@@ -682,6 +682,7 @@ export async function handleCronApi(
     const cronAgent = typeof agent === 'string' && agent ? agent : 'main'
     if (isHiddenSystemAgentId(cronAgent)) return this.sendError(res, 404, 'agent not found')
     const id = `remind-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const explicitLabel = typeof label === 'string' ? label.trim() : ''
     const job: CronJob = {
       id,
       schedule,
@@ -690,7 +691,7 @@ export async function handleCronApi(
       deliver: deliver || 'webchat',
       enabled: true,
       oneshot: oneshot ?? true,
-      label: label || prompt.slice(0, 50),
+      label: explicitLabel || deriveDefaultCronLabel(prompt),
       ...(modelCheck.value !== undefined ? { model: modelCheck.value } : {}),
       ...(effortCheck.value !== undefined ? { effort: effortCheck.value } : {}),
       // Stamp creation time so bounded catch-up never "makes up" a missed fire

@@ -31,6 +31,7 @@ const {
   planCronRetry,
   deliveryFailureOutcome,
   cronDeliveryId,
+  deriveDefaultCronLabel,
   deliverCronViaAdapter,
   classifyCronOccurrenceRecovery,
   cronExecutionTapeIsReplaySafe,
@@ -1794,5 +1795,156 @@ describe('CronScheduler.runJob — project fail-closed 用户可见通知与防�
     } as any
     const errOut = await (throwingSched as any).runJob(userJob, { id: 'main', model: 'glm-5.2' }, NOOP_CRON_DURABILITY)
     assert.deepEqual(errOut, { kind: 'terminal_failure', code: 'FOLLOW_PROJECT_ARCHIVED' })
+  })
+})
+
+describe('deriveDefaultCronLabel & POST /api/cron default label derivation', () => {
+  it('avoids slicing filesystem paths in half (exact cron.yaml:118 regression)', () => {
+    const prompt =
+      '[自动续跑-12.5周岁分批转存] 工作目录 /home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive：1) 检查进度'
+    const label = deriveDefaultCronLabel(prompt)
+    assert.equal(label, '[自动续跑-12.5周岁分批转存] 工作目录')
+    assert.doesNotMatch(label, /\/home\/agent\/\.openclaude\/wor/)
+    assert.ok(label.length <= 50)
+  })
+
+  it('compacts long paths/URLs at the start or after a short prefix instead of returning empty or half-paths', () => {
+    assert.equal(
+      deriveDefaultCronLabel(
+        '/home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive 每3小时同步一次照片',
+      ),
+      '…/baidu_to_gdrive 每3小时同步一次照片',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        '工作目录 /home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive：1) 检查状态',
+      ),
+      '工作目录 …/baidu_to_gdrive 1) 检查状态',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        'https://drive.google.com/drive/folders/1nJyFjM6Uhxupkt0Jgcd7Al7XIn2Fbtaj 检查相册同步进度',
+      ),
+      'drive.google.com 检查相册同步进度',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        'packages/gateway/src/very/deep/nested/directory/cronTaskWebhook.ts 检查定时任务',
+      ),
+      '…/cronTaskWebhook.ts 检查定时任务',
+    )
+  })
+
+  it('handles CJK adjacent to paths, CJK path segments, backtick-wrapped paths, and reminder broadcast wrappers', () => {
+    assert.equal(
+      deriveDefaultCronLabel(
+        '[巡检] 检查目录/home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive：汇总',
+      ),
+      '[巡检] 检查目录',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        '[巡检任务] 检查 /home/agent/.openclaude/workspace/相册照片合集目录/2026年备份/report.md 状态',
+      ),
+      '[巡检任务] 检查',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        '定期执行巡检脚本 `/home/agent/.openclaude/workspace/butler/bin/butler-light-check.sh` 并检查结果',
+      ),
+      '定期执行巡检脚本',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        '请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: 查看 /home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive 进度',
+      ),
+      '查看 …/baidu_to_gdrive 进度',
+    )
+  })
+
+  it('keeps intact short paths, avoids mid-word ASCII cuts, flattens whitespace, and preserves emoji surrogate pairs', () => {
+    assert.equal(
+      deriveDefaultCronLabel('检查 /home/agent/.openclaude/cron.yaml 并汇报'),
+      '检查 /home/agent/.openclaude/cron.yaml 并汇报',
+    )
+    assert.equal(
+      deriveDefaultCronLabel(
+        'Check production database replication lag and alert the oncall engineer immediately',
+      ),
+      'Check production database replication lag and',
+    )
+    assert.equal(
+      deriveDefaultCronLabel('第一行\n\n  第二行\t内容'),
+      '第一行 第二行 内容',
+    )
+    const emojiPrompt = `${'a'.repeat(49)}🚀后续文字内容`
+    const emojiLabel = deriveDefaultCronLabel(emojiPrompt)
+    assert.ok(emojiLabel.length <= 50)
+    // Must not end with an unpaired UTF-16 high surrogate (0xD800..0xDBFF).
+    const lastCode = emojiLabel.charCodeAt(emojiLabel.length - 1)
+    assert.ok(!(lastCode >= 0xd800 && lastCode <= 0xdbff), 'must not split surrogate pair')
+  })
+
+  it('POST /api/cron persists path-safe default label when label is omitted or blank, and preserves explicit label', async () => {
+    const { handleCronApi } = await import('../cronTaskWebhook.js')
+    const prevSeed = process.env.OC_SEED_DEFAULT_CRON
+    process.env.OC_SEED_DEFAULT_CRON = '0'
+    if (existsSync(paths.cronYaml)) unlinkSync(paths.cronYaml)
+    try {
+      const sched = new CronScheduler({} as any, {} as any, () => {})
+      const responses: Array<{ status: number; body: any }> = []
+      const post = async (payload: Record<string, unknown>) => {
+        const host = {
+          cron: sched,
+          readBody: async () => JSON.stringify(payload),
+          stampCronProject: async () => ({ projectMode: 'follow_session' as const, boardProjectId: null }),
+          sendJson: (_res: unknown, status: number, body: unknown) => {
+            responses.push({ status, body })
+          },
+          sendError: (_res: unknown, status: number, message: string) => {
+            responses.push({ status, body: { error: message } })
+          },
+        } as any
+        await handleCronApi.call(host, { method: 'POST' } as any, {} as any)
+        return responses[responses.length - 1]!
+      }
+
+      const r1 = await post({
+        schedule: '30 */3 * * *',
+        prompt:
+          '[自动续跑-12.5周岁分批转存] 工作目录 /home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive：1) 检查进度',
+        oneshot: false,
+      })
+      assert.equal(r1.status, 201)
+      assert.equal(r1.body.job.label, '[自动续跑-12.5周岁分批转存] 工作目录')
+
+      const r2 = await post({
+        schedule: '0 9 * * *',
+        prompt:
+          '请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: 查看 /home/agent/.openclaude/workspace/sessions/webmxes9fcuhzrfkb/baidu_to_gdrive 进度',
+        label: '   ',
+      })
+      assert.equal(r2.status, 201)
+      assert.equal(r2.body.job.label, '查看 …/baidu_to_gdrive 进度')
+
+      const r3 = await post({
+        schedule: '0 10 * * *',
+        prompt: '任意提示词',
+        label: '  自定义标题  ',
+      })
+      assert.equal(r3.status, 201)
+      assert.equal(r3.body.job.label, '自定义标题')
+
+      const onDisk = readFileSync(paths.cronYaml, 'utf8')
+      const parsed = parseYaml(onDisk) as { jobs: Array<{ label?: string }> }
+      assert.deepEqual(
+        parsed.jobs.map((j) => j.label),
+        ['[自动续跑-12.5周岁分批转存] 工作目录', '查看 …/baidu_to_gdrive 进度', '自定义标题'],
+      )
+      assert.doesNotMatch(onDisk, /\/home\/agent\/\.openclaude\/wor(?![A-Za-z0-9._/\-])/)
+    } finally {
+      if (prevSeed === undefined) Reflect.deleteProperty(process.env, 'OC_SEED_DEFAULT_CRON')
+      else process.env.OC_SEED_DEFAULT_CRON = prevSeed
+    }
   })
 })

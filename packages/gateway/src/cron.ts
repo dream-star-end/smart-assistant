@@ -16,9 +16,11 @@ export type { CronDeliverValue } from './cronChannels.js'
 export {
   CRON_MAX_ATTEMPTS,
   CronExecutionRejectedError,
+  DEFAULT_CRON_LABEL_MAX_CHARS,
   HEARTBEAT_OK_SILENT_MAX_CHARS,
   catalogRejectOutcome,
   cronDeliveryId,
+  deriveDefaultCronLabel,
   isUserInitiatedCronJob,
   type CronDelegateHeartbeat,
   type CronDeliveryContext,

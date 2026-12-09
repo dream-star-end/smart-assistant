@@ -23,6 +23,7 @@ function gatewayCronBase(s: McpMemorySession): { base: string; headers: Record<s
 export async function handleCreateReminder(s: McpMemorySession, args: {
   schedule: string
   message: string
+  label?: string
   oneshot?: boolean
   kind?: 'reminder' | 'task'
   deliver?: 'webchat' | 'local'
@@ -34,6 +35,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
   if (!resume.ok) return toolError(resume.error)
   const { base, headers } = gatewayCronBase(s)
   const isTask = args.kind === 'task'
+  const explicitLabel = typeof args.label === 'string' ? args.label.trim() : ''
   try {
     const res = await fetch(base, {
       method: 'POST',
@@ -46,7 +48,9 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
           : `请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: ${args.message}`,
         deliver: args.deliver === 'local' ? 'local' : 'webchat',
         oneshot: args.oneshot !== false,
-        label: args.message.slice(0, 50),
+        // 仅在调用方显式指定时透传 label;缺省时交由网关 POST /api/cron 的
+        // deriveDefaultCronLabel 统一生成,避免预截断 slice(0, 50) 把路径/URL 切半。
+        ...(explicitLabel ? { label: explicitLabel } : {}),
         ...(resume.resume === 'origin-session'
           ? { resume: 'origin-session', originSessionKey: resume.originSessionKey }
           : {}),
