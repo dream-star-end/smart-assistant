@@ -12,6 +12,10 @@ import {
 } from "../flavor/assertFlavor.js";
 import { getPool } from "./index.js";
 import {
+  attachMigrationFailureContext,
+  formatMigrationFailureForLog,
+} from "./migrationErrorFormat.js";
+import {
   MIGRATION_VERSION_RE,
   isTimestampMigrationVersion,
   parseLegacyFreezeManifest,
@@ -467,8 +471,7 @@ async function safeRollback(client: SqlQueryExecutor): Promise<void> {
     await client.query("ROLLBACK");
   } catch (rollbackErr) {
     console.error(
-      "[commercial/migrate] rollback failed (ignored to preserve original error):",
-      rollbackErr,
+      `[commercial/migrate] rollback failed (ignored to preserve original error): ${formatMigrationFailureForLog(rollbackErr)}`,
     );
   }
 }
@@ -783,8 +786,7 @@ export async function runMigrations(
         unlockError = err;
         // eslint-disable-next-line no-console
         console.error(
-          "[commercial/migrate] advisory_unlock failed (ignored to preserve original error):",
-          err,
+          `[commercial/migrate] advisory_unlock failed (ignored to preserve original error): ${formatMigrationFailureForLog(err)}`,
         );
       }
     }
@@ -1172,8 +1174,7 @@ export async function applyCommercialManualMigration(
         unlockError = err;
         // eslint-disable-next-line no-console
         console.error(
-          "[commercial/migrate] advisory_unlock failed (ignored to preserve original error):",
-          err,
+          `[commercial/migrate] advisory_unlock failed (ignored to preserve original error): ${formatMigrationFailureForLog(err)}`,
         );
       }
     }
@@ -1493,16 +1494,30 @@ async function applyNoTransactionCommercialMigration(
       await client.query(`SET ROLE ${quotePgIdent(ownerRole)}`);
       roleChanged = true;
     }
-    for (const stmt of splitSqlStatements(sql)) {
-      await client.query(stmt);
+    const stmts = splitSqlStatements(sql);
+    for (let idx = 0; idx < stmts.length; idx += 1) {
+      try {
+        await client.query(stmts[idx]!);
+      } catch (stmtErr) {
+        attachMigrationFailureContext(stmtErr, {
+          version,
+          step: `${idx + 1}/${stmts.length}`,
+        });
+        throw stmtErr;
+      }
     }
-    granted = await commitNoTxPostflightGrantsAndLedger(
-      client,
-      version,
-      directives,
-      ownerRole,
-      shouldApplyDeclaredGrants,
-    );
+    try {
+      granted = await commitNoTxPostflightGrantsAndLedger(
+        client,
+        version,
+        directives,
+        ownerRole,
+        shouldApplyDeclaredGrants,
+      );
+    } catch (ledgerErr) {
+      attachMigrationFailureContext(ledgerErr, { version, step: "postflight-ledger" });
+      throw ledgerErr;
+    }
   } finally {
     const restoreSteps: Array<() => Promise<unknown>> = [
       () => client.query(SET_SESSION_GUC_SQL, ["lock_timeout", prevLockTimeout]),
@@ -1536,10 +1551,24 @@ async function applyNoTransactionUnmanagedMigration(
       await client.query(`SET ROLE ${quotePgIdent(ownerRole)}`);
       roleChanged = true;
     }
-    for (const stmt of splitSqlStatements(sql)) {
-      await client.query(stmt);
+    const stmts = splitSqlStatements(sql);
+    for (let idx = 0; idx < stmts.length; idx += 1) {
+      try {
+        await client.query(stmts[idx]!);
+      } catch (stmtErr) {
+        attachMigrationFailureContext(stmtErr, {
+          version,
+          step: `${idx + 1}/${stmts.length}`,
+        });
+        throw stmtErr;
+      }
     }
-    await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [version]);
+    try {
+      await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [version]);
+    } catch (ledgerErr) {
+      attachMigrationFailureContext(ledgerErr, { version, step: "postflight-ledger" });
+      throw ledgerErr;
+    }
   } finally {
     if (roleChanged) {
       const restoreRoleSql = buildRestoreRoleSql(prevRole, sessionUser);
@@ -1584,6 +1613,7 @@ async function applyTransactionalMigration(
     await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [version]);
     await client.query("COMMIT");
   } catch (err) {
+    attachMigrationFailureContext(err, { version, step: "tx-body" });
     await safeRollback(client);
     throw err;
   }
@@ -1747,7 +1777,7 @@ if (isCliEntry()) {
     })
     .catch(async (err) => {
       // eslint-disable-next-line no-console
-      console.error("[commercial/migrate] failed:", err);
+      console.error(`[commercial/migrate] failed: ${formatMigrationFailureForLog(err)}`);
       try {
         const { closePool } = await import("./index.js");
         await closePool();
@@ -1755,3 +1785,5 @@ if (isCliEntry()) {
       process.exit(1);
     });
 }
+
+export { formatMigrationFailureForLog } from "./migrationErrorFormat.js";
