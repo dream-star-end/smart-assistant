@@ -6,7 +6,7 @@ import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { getPool } from "../db/index.js";
 import type { QueryRunner } from "../db/queries.js";
 import { requireNativeConfirmationPrincipalFromRequest } from "../auth/browserConfirmation.js";
-import { reauthSigningPayload } from "../auth/nativeReauthProof.js";
+import { issueNativeReauthChallenge, reauthSigningPayload } from "../auth/nativeReauthProof.js";
 import { makeReq } from "./helpers/nativeAuthFakes.js";
 import IORedis from "ioredis";
 import { createPool, closePool, setPoolOverride, resetPool } from "../db/index.js";
@@ -279,16 +279,32 @@ describe("OCV5-1168 native auth channel over HTTP", () => {
     const after = await query<{ n: string }>("SELECT count(*)::text AS n FROM oauth_pending_states");
     assert.equal(Number(after.rows[0]?.n) - Number(before.rows[0]?.n), 1);
   });
-  test("N-08 ReauthProof against real PG: accepted once, nonce replay denied, revoked family denied", async (t) => {
+  test("N-08 ReauthProof against real PG: accepted once, serverChallenge/nonce replay denied, revoked family denied", async (t) => {
     if (skip(t)) return;
     await register("n08@example.com");
     const login = await postRaw("/api/auth/login", { email: "n08@example.com", password: PASSWORD, turnstile_token: "tok", device_id: DEVICE_ID, device_public_key: devicePub }, { ...nativeHdr, ...victimNet });
     assert.equal(login.status, 200, JSON.stringify(login.json));
+    const userId = String(login.json.user.id);
     const actionId = "9b2f6f0e-1c3d-4e5f-8a7b-6c5d4e3f2a1b";
     const previewHash = "a".repeat(64);
-    const proofHeader = () => {
+    const runner = getPool() as unknown as QueryRunner;
+    const issue = async (operation: "confirm" | "deny" = "confirm") =>
+      (await issueNativeReauthChallenge({ userId, actionId, previewHash, deviceId: DEVICE_ID, operation }, { runner })).serverChallenge;
+    const proofHeader = (serverChallenge: string, operation: "confirm" | "deny" = "confirm") => {
       const now = Date.now();
-      const p = { v: 1 as const, actionId, previewHash, nonce: randomBytes(24).toString("base64url"), timestamp: now, biometricAt: now - 500, deviceId: DEVICE_ID };
+      const p = {
+        v: 1 as const,
+        operation,
+        actionId,
+        previewHash,
+        serverChallenge,
+        nonce: randomBytes(24).toString("base64url"),
+        timestamp: now,
+        biometricAt: now - 500,
+        userVerified: true as const,
+        userVerification: "biometric" as const,
+        deviceId: DEVICE_ID,
+      };
       const signature = sign(null, Buffer.from(reauthSigningPayload(p)), deviceKey.privateKey).toString("base64url");
       return Buffer.from(JSON.stringify({ ...p, signature })).toString("base64url");
     };
@@ -296,20 +312,25 @@ describe("OCV5-1168 native auth channel over HTTP", () => {
       method: "POST",
       headers: { authorization: `Bearer ${login.json.access_token}`, "content-type": "application/json", "x-openclaude-client-mode": "native", "x-openclaude-reauth-proof": header },
     });
-    const deps = { jwtSecret: JWT_SECRET, runner: getPool() as unknown as QueryRunner };
-    const expected = { actionId, previewHash, deviceId: DEVICE_ID };
-    const h = proofHeader();
+    const deps = { jwtSecret: JWT_SECRET, runner };
+    const expected = { operation: "confirm" as const, actionId, previewHash, deviceId: DEVICE_ID };
+    // Unissued client-invented challenge rejected
+    await assert.rejects(requireNativeConfirmationPrincipalFromRequest(mk(proofHeader(randomBytes(32).toString("base64url"))), expected, deps), (e: unknown) => (e as { status?: number }).status === 403);
+    const sc1 = await issue("confirm");
+    const h = proofHeader(sc1);
     const principal = await requireNativeConfirmationPrincipalFromRequest(mk(h), expected, deps);
     assert.equal(principal.refreshFamilyId.length, 36);
+    // Exact replay and reused serverChallenge both denied
     await assert.rejects(requireNativeConfirmationPrincipalFromRequest(mk(h), expected, deps), (e: unknown) => (e as { status?: number }).status === 403);
+    await assert.rejects(requireNativeConfirmationPrincipalFromRequest(mk(proofHeader(sc1)), expected, deps), (e: unknown) => (e as { status?: number }).status === 403);
     // survives refresh rotation (same family) ...
     const rotated = await postRaw("/api/auth/refresh", undefined, { ...nativeHdr, "X-OpenClaude-Refresh-Token": login.json.refresh_token, ...victimNet });
     assert.equal(rotated.status, 200, JSON.stringify(rotated.json));
-    await requireNativeConfirmationPrincipalFromRequest(mk(proofHeader()), expected, deps);
+    await requireNativeConfirmationPrincipalFromRequest(mk(proofHeader(await issue("confirm"))), expected, deps);
     // ... and dies the moment the family is revoked (logout)
     const out = await postRaw("/api/auth/logout", undefined, { ...nativeHdr, "X-OpenClaude-Refresh-Token": rotated.json.refresh_token, ...victimNet });
     assert.equal(out.status, 200, JSON.stringify(out.json));
     assert.deepEqual(out.setCookies, []);
-    await assert.rejects(requireNativeConfirmationPrincipalFromRequest(mk(proofHeader()), expected, deps), (e: unknown) => (e as { status?: number }).status === 403);
+    await assert.rejects(requireNativeConfirmationPrincipalFromRequest(mk(proofHeader(await issue("confirm"))), expected, deps), (e: unknown) => (e as { status?: number }).status === 403);
   });
 });

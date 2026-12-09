@@ -5,6 +5,7 @@ import {
   verifyCommercialJwtSyncDetailed,
   type CommercialJwtClaims,
 } from "../../auth/jwtSync.js";
+import { isNativeClientMode } from "../../auth/nativeAuth.js";
 import { getHostById as computePoolGetHostById } from "../../compute-pool/queries.js";
 import { dialTunnelSocket as defaultTunnelDial } from "../../compute-pool/nodeAgentClient.js";
 import {
@@ -148,8 +149,22 @@ function resolveMediaSignClaims(
   ctx: RequestContext,
   jwtSecret: string | Uint8Array,
 ): CommercialJwtClaims {
-  const cookieToken = getSessionCookieToken(req);
   const bearerToken = getBearerToken(req);
+  // OCV5-1168 (T2 P1): Native clients authenticate strictly via Bearer; never read or fall back to
+  // oc_session Cookie so a stale/other-account cookie can never hijack the signed media subject.
+  if (isNativeClientMode(req)) {
+    if (!bearerToken) {
+      throw new HttpError(401, "UNAUTHORIZED", "invalid or expired token");
+    }
+    const r = verifyCommercialJwtSyncDetailed(bearerToken, jwtSecret);
+    if (!r.ok) {
+      logMediaSignAuthFail(ctx, req, r, jwtSecret, "bearer");
+      throw new HttpError(401, "UNAUTHORIZED", "invalid or expired token");
+    }
+    return r.claims;
+  }
+
+  const cookieToken = getSessionCookieToken(req);
   let claims: CommercialJwtClaims | null = null;
   let chosenSource: "cookie" | "bearer" | null = null;
 

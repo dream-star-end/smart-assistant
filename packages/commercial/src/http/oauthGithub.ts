@@ -335,9 +335,13 @@ async function handleGithubNativeCallback(
   q: { queryState: string; queryCode: string; queryError: string | null },
 ): Promise<void> {
   const exchanger = overrides.exchanger ?? exchangeGithubOAuth
-  const poolFactory = overrides.poolFactory ?? getPool
   const { queryState: state, queryCode, queryError } = q
-  const fail = (code: string): void => sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state }))
+  let profileHint = ''
+  try {
+    profileHint = profileHintFromConfig(readGithubConfig().redirectUri)
+  } catch { /* config absent → omit hint */ }
+  const fail = (code: string): void =>
+    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint }))
 
   const pending = await consumeOAuthPendingState({
     provider: 'github',
@@ -387,30 +391,9 @@ async function handleGithubNativeCallback(
     }
     throw err
   }
-  try {
-    await saveGithubLink({
-      pool: poolFactory(),
-      userId: Number(userId),
-      profile: {
-        githubUserId: exchanged.githubUser.id,
-        login: exchanged.githubUser.login,
-        avatarUrl: exchanged.githubUser.avatar_url,
-        scopes: exchanged.scopes,
-      },
-      accessToken: exchanged.accessToken,
-    })
-  } catch (err) {
-    if (err instanceof Error && err.message === 'GITHUB_ACCOUNT_ALREADY_LINKED') {
-      fail('account_already_linked')
-      return
-    }
-    ctx.log.error('github_native_callback_save_failed', { err: err instanceof Error ? err.message : String(err) })
-    fail('server_error')
-    return
-  }
-  invalidateReposCacheForUser(userId)
-  // Account linking creates no session: the one-time code only confirms the link to the app that
-  // started it (PKCE-bound); exchange returns `{ linked: 'github' }`, never tokens.
+  // Security (T2 P0): NEVER persist github_links before PKCE verification in /api/auth/oauth/exchange.
+  // Stash the exchanged link payload AEAD-encrypted behind the 60s single-use auth_code; exchange
+  // verifies code_verifier + authenticated caller identity + active account before persisting.
   const code = await issueNativeAuthCode(
     {
       provider: 'github',
@@ -418,9 +401,16 @@ async function handleGithubNativeCallback(
       userId,
       codeChallenge: pending.codeChallenge,
       redirectUri: NATIVE_REDIRECT_URI,
+      linkPayload: {
+        githubUserId: exchanged.githubUser.id,
+        login: exchanged.githubUser.login,
+        avatarUrl: exchanged.githubUser.avatar_url,
+        scopes: exchanged.scopes,
+        accessToken: exchanged.accessToken,
+      },
     },
     { runner: overrides.pendingRunner, key: overrides.pendingKey },
   )
-  ctx.log.info('github_native_callback_success', { sub: userId, ghId: exchanged.githubUser.id })
+  ctx.log.info('github_native_callback_staged', { sub: userId, ghId: exchanged.githubUser.id })
   sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint: profileHintFromConfig(cfg.redirectUri) }))
 }

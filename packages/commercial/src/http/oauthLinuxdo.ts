@@ -352,7 +352,12 @@ async function handleLinuxdoNativeCallback(
   q: { queryState: string; queryCode: string; queryError: string | null },
 ): Promise<void> {
   const { queryState: state, queryCode, queryError } = q
-  const fail = (code: string): void => sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state }))
+  let profileHint = ''
+  try {
+    profileHint = profileHintFromConfig(readLinuxdoConfig().redirectUri)
+  } catch { /* config absent in tests → omit hint */ }
+  const fail = (code: string): void =>
+    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint }))
 
   // Atomic single-use consume: replay / expiry / unknown state → invalid_state. The unguessable
   // 128-bit state is the anti-injection factor; the PKCE challenge is the binding to the app.
@@ -447,10 +452,6 @@ async function handleLinuxdoNativeCallback(
     },
     { runner: overrides.pendingRunner, key: overrides.pendingKey },
   )
-  let profileHint = ''
-  try {
-    profileHint = profileHintFromConfig(readLinuxdoConfig().redirectUri)
-  } catch { /* config absent in tests → no hint */ }
   ctx.log.info('linuxdo_native_callback_success', { sub: result.user.id, isNew: result.isNew })
   sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint }))
 }

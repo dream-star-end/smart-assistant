@@ -32,7 +32,8 @@ export const NATIVE_REDIRECT_URI = "openclaude://auth/callback";
 export const NATIVE_STATE_PREFIX = "nat_";
 export const NATIVE_AUTH_CODE_TTL_MS = 60_000;
 
-const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
+/** RFC 7636 S256: SHA-256 is 32 bytes → canonical unpadded base64url is ALWAYS 43 chars. */
+const CODE_CHALLENGE_S256_RE = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
 const AUTH_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,8 +71,11 @@ export function readNativeRefreshHeader(req: IncomingMessage): string | null {
   return trimmed;
 }
 
+/** Canonical 43-char base64url SHA-256 digest (rejects wrong length AND illegal trailing bits). */
 export function isValidCodeChallenge(v: unknown): v is string {
-  return typeof v === "string" && CODE_CHALLENGE_RE.test(v);
+  if (typeof v !== "string" || !CODE_CHALLENGE_S256_RE.test(v)) return false;
+  const decoded = Buffer.from(v, "base64url");
+  return decoded.length === 32 && decoded.toString("base64url") === v;
 }
 export function isValidCodeVerifier(v: unknown): v is string {
   return typeof v === "string" && CODE_VERIFIER_RE.test(v);
@@ -95,7 +99,7 @@ export function validateNativeStartParams(input: {
     throw new HttpError(400, "INVALID_NATIVE_START", "code_challenge_method must be S256");
   }
   if (!isValidCodeChallenge(input.code_challenge)) {
-    throw new HttpError(400, "INVALID_NATIVE_START", "code_challenge must be base64url of length 43..128");
+    throw new HttpError(400, "INVALID_NATIVE_START", "code_challenge must be a canonical 43-char base64url SHA-256 digest");
   }
   if (input.redirect_uri !== NATIVE_REDIRECT_URI) {
     throw new HttpError(400, "INVALID_NATIVE_START", "redirect_uri is not allowed");
@@ -139,14 +143,24 @@ export interface NativeCodeSession {
   user: Record<string, unknown>;
 }
 
+/** Deferred GitHub link payload: stored AEAD-encrypted behind the 60s auth_code until PKCE exchange. */
+export interface NativeGithubLinkPayload {
+  githubUserId: number;
+  login: string;
+  avatarUrl: string | null;
+  scopes: string;
+  accessToken: string;
+}
+
 export interface NativeAuthCodePayload {
   provider: OAuthProvider;
-  /** "session" → exchange issues tokens; "link" → exchange only confirms an account link. */
+  /** "session" → exchange issues tokens; "link" → exchange verifies PKCE + caller then persists link. */
   kind: "session" | "link";
   userId: string;
   codeChallenge: string;
   redirectUri: string;
   session?: NativeCodeSession;
+  linkPayload?: NativeGithubLinkPayload;
 }
 
 export interface NativeCodeStoreOpts {
@@ -202,7 +216,8 @@ export function buildNativeCallbackUrl(params: { code: string; state: string; pr
 }
 
 /** Deep-link failure URL (no secrets; `error` is a short code from a fixed set). */
-export function buildNativeErrorUrl(params: { error: string; state: string }): string {
+export function buildNativeErrorUrl(params: { error: string; state: string; profileHint?: string }): string {
   const q = new URLSearchParams({ error: params.error, state: params.state });
+  if (params.profileHint) q.set("profile_hint", params.profileHint);
   return `${NATIVE_REDIRECT_URI}?${q.toString()}`;
 }

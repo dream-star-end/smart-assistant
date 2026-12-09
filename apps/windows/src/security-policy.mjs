@@ -152,30 +152,55 @@ export function validateProfileOrigin(value) {
 }
 
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/
+const INSTANCE_UID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+export const BUILTIN_PROD_INSTANCE_UID = 'prod-builtin-v1'
 
 /**
  * Explicit allow-list of server origins this desktop client may treat as "the app" (prod, dogfood,
  * user-added). Nothing is trusted implicitly: an origin is usable only if a profile registered it
  * (built-in `prod` = PINNED_APP_ORIGIN is always present and cannot be removed).
+ *
+ * Security (T2 P1): every profile registration receives an immutable, non-reusable `instanceUid`.
+ * Deleting a profile and re-registering the same `profileId` with a different origin always mints
+ * a new `instanceUid` AND triggers unregister cleanup listeners, so credentials and pending auth
+ * flows from the deleted profile can never leak to the new origin.
  */
 export class ProfileOriginRegistry {
-  #origins = new Map() // profileId -> origin
+  #profiles = new Map() // profileId -> { origin, instanceUid }
+  #usedInstanceUids = new Set()
   #builtin = new Set()
+  #unregisterListeners = new Set()
   #activeId
 
   constructor() {
-    this.#origins.set('prod', PINNED_APP_ORIGIN)
+    this.#profiles.set('prod', {
+      origin: PINNED_APP_ORIGIN,
+      instanceUid: BUILTIN_PROD_INSTANCE_UID,
+    })
+    this.#usedInstanceUids.add(BUILTIN_PROD_INSTANCE_UID)
     this.#builtin.add('prod')
     this.#activeId = 'prod'
   }
 
   static isValidProfileId(id) {
-    // `__` is the storage-key field separator (profileRegistry.mjs) → forbidden inside ids.
     return typeof id === 'string' && PROFILE_ID_PATTERN.test(id) && !id.includes('__')
   }
 
-  /** Register a profile origin. Throws on invalid id/origin or on any id/origin conflict. */
-  register(profileId, origin, { builtin = false } = {}) {
+  static isValidInstanceUid(uid) {
+    return typeof uid === 'string' && INSTANCE_UID_PATTERN.test(uid)
+  }
+
+  /** Subscribe to profile removal (used to purge credentials and pending auth flows). */
+  onUnregister(listener) {
+    if (typeof listener !== 'function') throw new TypeError('listener must be a function')
+    this.#unregisterListeners.add(listener)
+    return () => {
+      this.#unregisterListeners.delete(listener)
+    }
+  }
+
+  /** Register a profile origin. Throws on invalid id/origin or on any id/origin/uid conflict. */
+  register(profileId, origin, { builtin = false, instanceUid } = {}) {
     if (!ProfileOriginRegistry.isValidProfileId(profileId)) {
       throw new TypeError('invalid profile id')
     }
@@ -183,39 +208,83 @@ export class ProfileOriginRegistry {
     if (!canonical) {
       throw new TypeError('profile origin must be https, or http on an explicit loopback host')
     }
-    const existing = this.#origins.get(profileId)
-    if (existing !== undefined && existing !== canonical) {
-      throw new TypeError('profile id is already registered with a different origin')
+    const existing = this.#profiles.get(profileId)
+    if (existing !== undefined) {
+      if (existing.origin !== canonical) {
+        throw new TypeError('profile id is already registered with a different origin')
+      }
+      if (instanceUid !== undefined && instanceUid !== existing.instanceUid) {
+        throw new TypeError('profile id is already registered with a different instanceUid')
+      }
+      if (builtin) this.#builtin.add(profileId)
+      return canonical
     }
-    for (const [id, o] of this.#origins) {
-      if (o === canonical && id !== profileId) {
+    for (const [id, entry] of this.#profiles) {
+      if (entry.origin === canonical && id !== profileId) {
         throw new TypeError('origin is already registered by another profile')
       }
     }
-    this.#origins.set(profileId, canonical)
+    const uid = instanceUid ?? globalThis.crypto.randomUUID()
+    if (!ProfileOriginRegistry.isValidInstanceUid(uid)) {
+      throw new TypeError('invalid profile instanceUid')
+    }
+    if (this.#usedInstanceUids.has(uid)) {
+      throw new TypeError('profile instanceUid cannot be reused')
+    }
+    this.#usedInstanceUids.add(uid)
+    this.#profiles.set(profileId, { origin: canonical, instanceUid: uid })
     if (builtin) this.#builtin.add(profileId)
     return canonical
   }
 
   unregister(profileId) {
-    if (this.#builtin.has(profileId) || !this.#origins.has(profileId)) return false
-    this.#origins.delete(profileId)
+    const existing = this.#profiles.get(profileId)
+    if (this.#builtin.has(profileId) || !existing) return false
+    this.#profiles.delete(profileId)
     if (this.#activeId === profileId) this.#activeId = 'prod'
+    const event = {
+      profileId,
+      origin: existing.origin,
+      instanceUid: existing.instanceUid,
+    }
+    for (const listener of this.#unregisterListeners) {
+      try {
+        listener(event)
+      } catch {
+        /* never let one listener abort cleanup of other listeners */
+      }
+    }
     return true
   }
 
   hasProfile(profileId) {
-    return this.#origins.has(profileId)
+    return this.#profiles.has(profileId)
   }
 
   originOf(profileId) {
-    return this.#origins.get(profileId) ?? null
+    return this.#profiles.get(profileId)?.origin ?? null
+  }
+
+  instanceUidOf(profileId) {
+    return this.#profiles.get(profileId)?.instanceUid ?? null
+  }
+
+  getProfile(profileId) {
+    const entry = this.#profiles.get(profileId)
+    if (!entry) return null
+    return {
+      id: profileId,
+      origin: entry.origin,
+      instanceUid: entry.instanceUid,
+      builtin: this.#builtin.has(profileId),
+      active: profileId === this.#activeId,
+    }
   }
 
   profileIdForOrigin(value) {
     const url = parseUrl(value)
     if (!url || hasCredentials(url)) return null
-    for (const [id, o] of this.#origins) if (o === url.origin) return id
+    for (const [id, entry] of this.#profiles) if (entry.origin === url.origin) return id
     return null
   }
 
@@ -225,7 +294,7 @@ export class ProfileOriginRegistry {
   }
 
   setActive(profileId) {
-    if (!this.#origins.has(profileId)) throw new TypeError('unknown profile id')
+    if (!this.#profiles.has(profileId)) throw new TypeError('unknown profile id')
     this.#activeId = profileId
   }
 
@@ -234,13 +303,18 @@ export class ProfileOriginRegistry {
   }
 
   get activeOrigin() {
-    return this.#origins.get(this.#activeId)
+    return this.#profiles.get(this.#activeId).origin
+  }
+
+  get activeInstanceUid() {
+    return this.#profiles.get(this.#activeId).instanceUid
   }
 
   list() {
-    return [...this.#origins].map(([id, origin]) => ({
+    return [...this.#profiles].map(([id, entry]) => ({
       id,
-      origin,
+      origin: entry.origin,
+      instanceUid: entry.instanceUid,
       builtin: this.#builtin.has(id),
       active: id === this.#activeId,
     }))

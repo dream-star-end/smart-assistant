@@ -1,6 +1,6 @@
 /**
  * Shared fakes for the OCV5-1168 native auth tests (no PG): a faithful in-memory
- * `oauth_pending_states` + minimal `refresh_tokens` / `users` runner, plus req/res doubles.
+ * `oauth_pending_states` + `refresh_tokens` / `users` / `desktop_devices` runner, plus req/res doubles.
  */
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -22,10 +22,18 @@ export interface FakeFamily {
   rawTokenHash?: string
 }
 
+export interface FakeEnrolledDevice {
+  id: string
+  userId: string
+  certFp: string
+  live: boolean
+}
+
 export interface FakeDb {
   runner: QueryRunner
   pending: Map<string, { payload: string; expires_at: Date }>
   families: FakeFamily[]
+  enrolledDevices: FakeEnrolledDevice[]
   users: Map<string, { role: string; status: string }>
   sql: string[]
 }
@@ -33,6 +41,7 @@ export interface FakeDb {
 export function makeFakeDb(): FakeDb {
   const pending = new Map<string, { payload: string; expires_at: Date }>()
   const families: FakeFamily[] = []
+  const enrolledDevices: FakeEnrolledDevice[] = []
   const users = new Map<string, { role: string; status: string }>()
   const sql: string[] = []
   const runner = {
@@ -74,10 +83,27 @@ export function makeFakeDb(): FakeDb {
         const row = pending.get(params[0] as string)
         return row && row.expires_at.getTime() > Date.now() ? { rows: [{ payload: row.payload }], rowCount: 1 } : { rows: [], rowCount: 0 }
       }
+      if (text.includes('FROM desktop_devices')) {
+        const [deviceId, userId, certFp] = params as [string, string, string]
+        const d = enrolledDevices.find((x) => x.live && x.id.toLowerCase() === deviceId.toLowerCase() && x.userId === userId && x.certFp === certFp)
+        return { rows: d ? [{ id: d.id }] : [], rowCount: d ? 1 : 0 }
+      }
+      if (text.includes('SELECT u.role, u.status, rt.family_id::text AS refresh_family_id')) {
+        const [hash, userId] = params as [string, string]
+        const f = families.find((x) => x.live && x.userId === userId && x.rawTokenHash === hash)
+        const u = users.get(userId)
+        if (!f || !u) return { rows: [], rowCount: 0 }
+        return { rows: [{ role: u.role, status: u.status, refresh_family_id: f.familyId }], rowCount: 1 }
+      }
       if (text.includes('SELECT family_id::text AS family_id FROM refresh_tokens')) {
         const [hash, userId] = params as [string, string]
         const f = families.find((x) => x.live && x.userId === userId && x.rawTokenHash === hash)
         return { rows: f ? [{ family_id: f.familyId }] : [], rowCount: f ? 1 : 0 }
+      }
+      if (text.includes('SELECT rt.id::text AS id FROM refresh_tokens rt')) {
+        const [familyId, userId] = params as [string, string]
+        const f = families.find((x) => x.live && x.familyId === familyId && x.userId === userId)
+        return { rows: f ? [{ id: f.sessionId }] : [], rowCount: f ? 1 : 0 }
       }
       if (text.includes('rt.family_id = $1::uuid')) {
         const [familyId, userId] = params as [string, string]
@@ -93,7 +119,7 @@ export function makeFakeDb(): FakeDb {
       throw new Error(`unexpected sql: ${text}`)
     },
   } as unknown as QueryRunner
-  return { runner, pending, families, users, sql }
+  return { runner, pending, families, enrolledDevices, users, sql }
 }
 
 export function makeDeps(overrides: Partial<CommercialHttpDeps> = {}): CommercialHttpDeps {

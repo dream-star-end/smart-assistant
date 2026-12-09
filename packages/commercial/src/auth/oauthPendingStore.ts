@@ -44,11 +44,12 @@ export type OAuthProvider = "github" | "linuxdo";
  * OCV5-1168 native auth channel namespaces. They reuse the same short-TTL, hash-only,
  * AEAD-encrypted table (no new table / retention surface); the namespace is baked into
  * state_hash exactly like `provider`, so records can never cross namespaces:
- *   - native_code   one-time auth_code (60s) → bound code_challenge/userId/redirectUri/provider
- *   - native_device (userId, deviceId) → device public key + refresh family binding
- *   - native_nonce  ReauthProof replay-protection nonces
+ *   - native_code      one-time auth_code (60s) → bound code_challenge/userId/redirectUri/provider
+ *   - native_device    (userId, deviceId) → device public key + trust tier + refresh family binding
+ *   - native_nonce     ReauthProof replay-protection nonces
+ *   - native_challenge ReauthProof single-use server challenges bound to (user, action, preview, device, op)
  */
-export type NativeStoreNamespace = "native_code" | "native_device" | "native_nonce";
+export type NativeStoreNamespace = "native_code" | "native_device" | "native_nonce" | "native_challenge";
 type StoreNamespace = OAuthProvider | NativeStoreNamespace;
 
 /** 默认 TTL:10min,与旧进程内 Map 的 PENDING_TTL_MS 对齐。 */

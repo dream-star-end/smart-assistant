@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Pool } from "pg";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
+import { getBearerToken } from "../authHelpers.js";
+import { invalidateReposCacheForUser } from "../githubApi.js";
+import { getPool } from "../../db/index.js";
+import { saveGithubLink } from "../../github/tokenStore.js";
 import { contractPayload, enforceRequestContract } from "../contractValidator.js";
 import {
   AuthLoginResponseSchema,
@@ -22,8 +27,8 @@ import {
 } from "../../auth/verify.js";
 import { login, LoginError, logout, refresh, RefreshError } from "../../auth/login.js";
 import { recordProductFrictionEvent } from "../../productFriction/events.js";
-import { query, type QueryRunner } from "../../db/queries.js";
-import { signAccess } from "../../auth/jwt.js";
+import { query, tx, type QueryRunner } from "../../db/queries.js";
+import { refreshTokenHash, signAccess, verifyAccess } from "../../auth/jwt.js";
 import {
   NATIVE_REDIRECT_URI,
   consumeNativeAuthCode,
@@ -615,6 +620,7 @@ export async function handleClearSession(
 
 export interface OAuthExchangeOverrides {
   runner?: QueryRunner;
+  poolFactory?: () => Pool;
   key?: Buffer;
   now?: () => number;
 }
@@ -623,9 +629,9 @@ const OAUTH_EXCHANGE_RATE_LIMIT: RateLimitConfig = { scope: "oauth_exchange", wi
 const invalidGrant = (): HttpError => new HttpError(400, "INVALID_GRANT", "authorization code is invalid, expired or already used");
 
 /**
- * Exchange the one-time deep-link `code` (+ PKCE `code_verifier`) for a native session. The code is
- * consumed atomically BEFORE the verifier is checked, so a wrong verifier burns it (no online
- * guessing) and replays always fail. No cookie of any kind is written.
+ * Exchange the one-time deep-link `code` (+ PKCE `code_verifier`) for a native session or deferred
+ * account link. The code is consumed atomically BEFORE the verifier is checked, so a wrong verifier
+ * burns it (no online guessing) and replays always fail. No cookie of any kind is written.
  */
 export async function handleOAuthExchange(
   req: IncomingMessage,
@@ -651,41 +657,125 @@ export async function handleOAuthExchange(
   const device = parseNativeDeviceInput(body);
 
   const grant = await consumeNativeAuthCode(code, { runner: overrides.runner, key: overrides.key });
-  if (!grant || !verifyPkceS256(codeVerifier, grant.codeChallenge)) throw invalidGrant();
+  if (!grant || !verifyPkceS256(codeVerifier, grant.codeChallenge)) {
+    if (grant?.session?.refresh_token) {
+      await logout(grant.session.refresh_token).catch(() => undefined);
+    }
+    throw invalidGrant();
+  }
 
   if (grant.kind === "link") {
+    // T2 P0: Persist deferred GitHub link ONLY after PKCE + authenticated initiating caller + active account.
+    const bearer = getBearerToken(req);
+    if (!bearer) {
+      throw new HttpError(401, "UNAUTHORIZED", "missing or malformed authorization header");
+    }
+    let claims;
+    try {
+      claims = await verifyAccess(bearer, deps.jwtSecret);
+    } catch {
+      throw new HttpError(401, "UNAUTHORIZED", "invalid or expired token");
+    }
+    if (claims.sub !== grant.userId) {
+      throw new HttpError(403, "FORBIDDEN", "link grant belongs to a different user");
+    }
+    const account = await query<{ role: string; status: string }>(
+      `SELECT role, status FROM users WHERE id = $1::bigint AND deleted_at IS NULL`,
+      [grant.userId],
+      overrides.runner,
+    );
+    const acct = account.rows[0];
+    if (!acct || acct.status !== "active" || (acct.role !== "user" && acct.role !== "admin")) {
+      throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
+    }
+    const lp = grant.linkPayload;
+    if (
+      !lp ||
+      typeof lp.githubUserId !== "number" ||
+      typeof lp.login !== "string" ||
+      typeof lp.scopes !== "string" ||
+      typeof lp.accessToken !== "string" ||
+      lp.accessToken.length === 0
+    ) {
+      throw invalidGrant();
+    }
+    const pool = (overrides.poolFactory ?? getPool)();
+    try {
+      await saveGithubLink({
+        pool,
+        userId: Number(grant.userId),
+        profile: {
+          githubUserId: lp.githubUserId,
+          login: lp.login,
+          avatarUrl: lp.avatarUrl ?? null,
+          scopes: lp.scopes,
+        },
+        accessToken: lp.accessToken,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === "GITHUB_ACCOUNT_ALREADY_LINKED") {
+        throw new HttpError(409, "ACCOUNT_ALREADY_LINKED", "GitHub account is already linked");
+      }
+      throw err;
+    }
+    invalidateReposCacheForUser(grant.userId);
     sendJson(res, 200, { linked: grant.provider, user: { id: grant.userId } });
     return;
   }
+
   const session = grant.session;
   if (!session) throw invalidGrant();
-  const account = await query<{ role: string; status: string }>(
-    `SELECT role, status FROM users WHERE id = $1::bigint AND deleted_at IS NULL`,
-    [grant.userId],
-    overrides.runner,
-  );
-  const acct = account.rows[0];
-  if (!acct || acct.status !== "active" || (acct.role !== "user" && acct.role !== "admin")) {
-    await logout(session.refresh_token).catch(() => undefined);
-    throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
-  }
-  if (device) {
-    try {
+  const tokenHash = refreshTokenHash(session.refresh_token);
+
+  const verifyActiveAndBind = async (activeRunner: QueryRunner): Promise<{ role: "user" | "admin" }> => {
+    // T2 P1: Always lock & verify the refresh family is still live before minting an access JWT,
+    // regardless of whether device binding was requested.
+    const rowRes = await query<{ role: string; status: string; refresh_family_id: string }>(
+      `SELECT u.role, u.status, rt.family_id::text AS refresh_family_id
+         FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
+        WHERE rt.token_hash = $1 AND rt.user_id = $2::bigint
+          AND rt.revoked_at IS NULL AND rt.rotated_to_id IS NULL
+          AND rt.expires_at > CURRENT_TIMESTAMP
+          AND u.deleted_at IS NULL
+        FOR UPDATE OF rt
+        LIMIT 1`,
+      [tokenHash, grant.userId],
+      activeRunner,
+    );
+    const row = rowRes.rows[0];
+    if (!row) {
+      throw new HttpError(401, "INVALID_GRANT", "session is no longer valid");
+    }
+    if (row.status !== "active" || (row.role !== "user" && row.role !== "admin")) {
+      throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
+    }
+    if (device) {
       await bindNativeDevice(
         { ...device, userId: grant.userId, rawRefreshToken: session.refresh_token },
-        { runner: overrides.runner, key: overrides.key, now: overrides.now },
+        { runner: activeRunner, key: overrides.key, now: overrides.now },
       );
-    } catch (err) {
-      await logout(session.refresh_token).catch(() => undefined);
-      throw err;
     }
+    return { role: row.role };
+  };
+
+  let verified: { role: "user" | "admin" };
+  try {
+    verified = overrides.runner
+      ? await verifyActiveAndBind(overrides.runner)
+      : await tx((client) => verifyActiveAndBind(client as unknown as QueryRunner));
+  } catch (err) {
+    if (err instanceof HttpError && err.status !== 401) {
+      await logout(session.refresh_token).catch(() => undefined);
+    }
+    throw err;
   }
-  const access = await signAccess({ sub: grant.userId, role: acct.role }, deps.jwtSecret);
+
+  const access = await signAccess({ sub: grant.userId, role: verified.role }, deps.jwtSecret);
   const studioAvailable = deps.studio
-    ? deps.studio.access.allows({ id: grant.userId, role: acct.role })
+    ? deps.studio.access.allows({ id: grant.userId, role: verified.role })
     : false;
   sendJson(res, 200, {
-    user: { ...session.user, role: acct.role, studio_available: studioAvailable },
+    user: { ...session.user, role: verified.role, studio_available: studioAvailable },
     access_token: access.token,
     access_exp: access.exp,
     refresh_token: session.refresh_token,

@@ -156,9 +156,10 @@ function parseEnrollCallback(url) {
 }
 
 /**
- * `openclaude://auth/callback?code=<auth_code>&state=<nat_state>[&profile_hint=<origin>]`
- * (or `?error=<code>&state=<nat_state>`). Strict shape, then routed to the profile that started the
- * login via the AuthFlowRegistry (single use). Anything else is ignored.
+ * `openclaude://auth/callback?code=<auth_code>&state=<nat_state>&profile_hint=<origin>`
+ * (or `?error=<code>&state=<nat_state>[&profile_hint=<origin>]`). Strict shape, then routed to the
+ * exact `(state, profileId, origin, instanceUid)` bound before opening the browser (single use).
+ * Unknown `state` or any triad mismatch is rejected without consuming any pending flow.
  */
 function parseAuthCallback(url, authFlows) {
   if (url.port !== '') return { action: 'ignore', reason: 'port' }
@@ -171,8 +172,8 @@ function parseAuthCallback(url, authFlows) {
   const keys = [...url.searchParams.keys()]
   if (new Set(keys).size !== keys.length) return { action: 'ignore', reason: 'invalid-query' }
   const isError = url.searchParams.has('error')
-  const allowed = isError ? ['error', 'state'] : ['code', 'state', 'profile_hint']
-  const required = isError ? ['error', 'state'] : ['code', 'state']
+  const allowed = isError ? ['error', 'state', 'profile_hint'] : ['code', 'state', 'profile_hint']
+  const required = isError ? ['error', 'state'] : ['code', 'state', 'profile_hint']
   if (!keys.every((key) => allowed.includes(key)) || !required.every((key) => keys.includes(key))) {
     return { action: 'ignore', reason: 'invalid-query' }
   }
@@ -193,22 +194,75 @@ function parseAuthCallback(url, authFlows) {
     if (typeof error !== 'string' || !AUTH_ERROR_PATTERN.test(error)) {
       return { action: 'ignore', reason: 'invalid-error' }
     }
-    const routed = authFlows.resolveCallback({ state, profileHint })
+    const routed = authFlows.resolveCallback({ state, profileHint, requireHint: false })
     if (!routed) return { action: 'ignore', reason: 'unknown-auth-state' }
-    return { action: 'auth-callback-error', profileId: routed.profileId, origin: routed.origin, state, error }
+    return {
+      action: 'auth-callback-error',
+      profileId: routed.profileId,
+      instanceUid: routed.instanceUid,
+      origin: routed.origin,
+      state,
+      error,
+    }
   }
   const code = url.searchParams.get('code')
   if (typeof code !== 'string' || !AUTH_CODE_PATTERN.test(code)) {
     return { action: 'ignore', reason: 'invalid-code' }
   }
-  const routed = authFlows.resolveCallback({ state, profileHint })
+  const routed = authFlows.resolveCallback({ state, profileHint, requireHint: true })
   if (!routed) return { action: 'ignore', reason: 'unknown-auth-state' }
   return {
     action: 'auth-exchange',
     profileId: routed.profileId,
+    instanceUid: routed.instanceUid,
     origin: routed.origin,
     code,
     state,
     codeVerifier: routed.codeVerifier,
   }
+}
+
+/**
+ * Shared deep-link dispatcher used by Electron main (`main.mjs`) and unit tests so auth callbacks,
+ * enrollment callbacks, and profile-scoped `open` links go through one auditable path.
+ */
+export function dispatchOpenClaudeDeepLink(
+  raw,
+  { appOrigin, registry, authFlows, onAuthExchange, onAuthError, onEnroll, onOpen, onIgnore } = {},
+) {
+  const parsed = parseOpenClaudeDeepLink(raw, { appOrigin, registry, authFlows })
+  if (parsed.action === 'auth-exchange') {
+    if (typeof onAuthExchange === 'function') {
+      onAuthExchange(parsed)
+      return { handled: true, parsed }
+    }
+    onIgnore?.('auth-exchange-unhandled')
+    return { handled: false, parsed }
+  }
+  if (parsed.action === 'auth-callback-error') {
+    if (typeof onAuthError === 'function') {
+      onAuthError(parsed)
+      return { handled: true, parsed }
+    }
+    onIgnore?.('auth-error-unhandled')
+    return { handled: false, parsed }
+  }
+  if (parsed.action === 'enroll-callback') {
+    if (typeof onEnroll === 'function') {
+      onEnroll(parsed)
+      return { handled: true, parsed }
+    }
+    onIgnore?.('enroll-not-ready')
+    return { handled: false, parsed }
+  }
+  if (parsed.action === 'open') {
+    if (typeof onOpen === 'function') {
+      onOpen(parsed)
+      return { handled: true, parsed }
+    }
+    onIgnore?.('open-unhandled')
+    return { handled: false, parsed }
+  }
+  onIgnore?.(parsed.reason)
+  return { handled: false, parsed }
 }

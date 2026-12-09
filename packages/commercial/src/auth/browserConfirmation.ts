@@ -5,10 +5,16 @@ import { extractBearer } from '../http/auth.js'
 import { HttpError } from '../http/util.js'
 import { verifyAccess, refreshTokenHash, type AccessClaims } from './jwt.js'
 import { constantTimeEqualUtf8, verifyDeviceSignature } from '../crypto/deviceSignature.js'
-import { loadNativeDeviceBinding } from './nativeDeviceBinding.js'
+import { loadNativeDeviceBinding, verifyEnrolledDeviceCertActive } from './nativeDeviceBinding.js'
 import { NATIVE_CLIENT_MODE_HEADER, NATIVE_REAUTH_PROOF_HEADER, isNativeClientMode, singleHeader } from './nativeAuth.js'
 import {
-  REAUTH_NONCE_TTL_MS, isReauthProofFresh, parseReauthProofHeader, reauthSigningPayload, type ReauthProof,
+  REAUTH_NONCE_TTL_MS,
+  consumeNativeReauthChallenge,
+  isReauthProofFresh,
+  parseReauthProofHeader,
+  reauthSigningPayload,
+  type ReauthOperation,
+  type ReauthProof,
 } from './nativeReauthProof.js'
 import { claimNativeNonce } from './oauthPendingStore.js'
 
@@ -102,12 +108,18 @@ const deniedNative = () => new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在�
 
 export interface NativeConfirmationCaller { claims: AccessClaims; proof: ReauthProof }
 export interface NativeConfirmationExpected {
+  /** Explicit route operation (`challenge` / `confirm` / `deny` / `reconcile`). */
+  operation: ReauthOperation
   /** Path action id. */
   actionId: string
   /** The pending action's preview hash (or the request body's, which the ledger re-checks). */
   previewHash: string
   /** When the request body names a device (challenge/confirm), the proof must be for that device. */
   deviceId?: string
+  /** Optional explicit server challenge (e.g. confirm's ledger `nonce`) that proof.serverChallenge must match. */
+  serverChallenge?: string
+  /** When true, reject software-registered devices and require an active enrolled desktop certificate. */
+  requireEnrolledCert?: boolean
 }
 export interface NativeConfirmationDeps {
   jwtSecret: string | Uint8Array
@@ -135,7 +147,8 @@ export async function authenticateNativeConfirmationCaller(
 
 /**
  * Step 2: bind the proof to the exact pending operation, verify the device signature against the
- * registered key, require the bound refresh family to be live, then atomically burn the nonce.
+ * registered key (and live enrolled desktop cert when applicable), require the bound refresh family
+ * to be live, then atomically burn the server challenge and client nonce.
  * Every failure is the same opaque 403 (no oracle for which check failed).
  */
 export async function requireNativeConfirmationPrincipal(
@@ -143,13 +156,21 @@ export async function requireNativeConfirmationPrincipal(
 ): Promise<BrowserConfirmationPrincipal> {
   const { claims, proof } = caller
   const nowMs = (deps.now ?? Date.now)()
-  if (proof.actionId !== expected.actionId.toLowerCase() ||
+  if (proof.operation !== expected.operation ||
+      proof.actionId !== expected.actionId.toLowerCase() ||
+      proof.userVerified !== true ||
       !constantTimeEqualUtf8(proof.previewHash, expected.previewHash) ||
       (expected.deviceId !== undefined && proof.deviceId !== expected.deviceId.toLowerCase()) ||
+      (expected.serverChallenge !== undefined && !constantTimeEqualUtf8(proof.serverChallenge, expected.serverChallenge)) ||
       !isReauthProofFresh(proof, nowMs)) throw deniedNative()
   const binding = await loadNativeDeviceBinding(claims.sub, proof.deviceId, { runner: deps.runner, key: deps.kmsKey })
   if (!binding || binding.userId !== claims.sub || binding.deviceId !== proof.deviceId) throw deniedNative()
+  if (expected.requireEnrolledCert && binding.trustTier !== 'enrolled_cert') throw deniedNative()
   if (!verifyDeviceSignature(binding.publicKey, reauthSigningPayload(proof), proof.signature)) throw deniedNative()
+  if (binding.trustTier === 'enrolled_cert') {
+    const certLive = await verifyEnrolledDeviceCertActive(claims.sub, binding.deviceId, binding.certFp!, deps.runner)
+    if (!certLive) throw deniedNative()
+  }
   const live = await deps.runner.query<{ id: string; role: string; refresh_session_id: string; refresh_family_id: string }>(
     `SELECT u.id::text AS id, u.role, rt.id::text AS refresh_session_id, rt.family_id::text AS refresh_family_id
        FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
@@ -160,7 +181,13 @@ export async function requireNativeConfirmationPrincipal(
   const row = live.rows[0]
   if (!row || row.id !== claims.sub || row.role !== claims.role || row.refresh_family_id !== binding.familyId ||
       !UUID.test(row.refresh_family_id) || !/^[1-9][0-9]*$/.test(row.refresh_session_id)) throw deniedNative()
-  // Last: only a fully valid proof burns its nonce (garbage cannot exhaust / pre-claim nonces).
+  // Last: only a cryptographically valid proof from a live registered device consumes the server challenge & nonce.
+  const challengeValid = await consumeNativeReauthChallenge(
+    proof.serverChallenge,
+    { userId: claims.sub, actionId: proof.actionId, previewHash: proof.previewHash, deviceId: proof.deviceId, operation: proof.operation },
+    { runner: deps.runner, key: deps.kmsKey },
+  )
+  if (!challengeValid) throw deniedNative()
   const first = await claimNativeNonce({ id: `${proof.deviceId}:${proof.nonce}`, ttlMs: REAUTH_NONCE_TTL_MS, runner: deps.runner, now: deps.now })
   if (!first) throw deniedNative()
   return {

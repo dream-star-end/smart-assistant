@@ -1,6 +1,9 @@
 /**
- * OCV5-1168 native PKCE + Deep Link channel: start validation, one-time auth_code, exchange handler,
- * linuxdo/github native callbacks, and the guarantee that Web flows are unchanged.
+ * OCV5-1168 native PKCE + Deep Link channel:
+ *  - strict canonical 43-char S256 code_challenge validation (Finding #10)
+ *  - deferred GitHub account link persistence ONLY after PKCE + caller auth in /exchange (Finding #1 P0)
+ *  - unconditional active refresh family verification in /exchange even without device binding (Finding #3)
+ *  - linuxdo/github native callbacks, and guarantee that Web flows are unchanged
  */
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
@@ -9,7 +12,7 @@ import type { Pool } from 'pg'
 import type { exchangeGithubOAuth } from '../auth/github.js'
 import type { exchangeLinuxdoOAuth } from '../auth/linuxdo.js'
 import {
-  NATIVE_REDIRECT_URI, consumeNativeAuthCode, isNativeClientMode, issueNativeAuthCode,
+  NATIVE_REDIRECT_URI, consumeNativeAuthCode, isNativeClientMode, isValidCodeChallenge, issueNativeAuthCode,
   nativeStartParamsFromQuery, validateNativeStartParams, verifyPkceS256,
 } from '../auth/nativeAuth.js'
 import { consumeOAuthPendingState } from '../auth/oauthPendingStore.js'
@@ -30,10 +33,24 @@ process.env.GITHUB_OAUTH_REDIRECT_URI = 'https://srv.example/api/auth/github/cal
 
 const verifier = randomBytes(32).toString('base64url') // 43 chars
 const challenge = createHash('sha256').update(verifier).digest('base64url')
+const RAW_RT = 'R'.repeat(43)
+const RAW_RT_HASH = createHash('sha256').update(Buffer.from(RAW_RT, 'base64url')).digest('hex')
 const nativeQuery = (extra = '') =>
   `client_mode=native&code_challenge=${challenge}&code_challenge_method=S256&redirect_uri=${encodeURIComponent(NATIVE_REDIRECT_URI)}${extra}`
 
-describe('PKCE primitives', () => {
+function seedActiveSession(db: ReturnType<typeof makeFakeDb>, userId = '55', role = 'user', status = 'active') {
+  db.users.set(userId, { role, status })
+  db.families.push({
+    userId,
+    familyId: 'ec73b85d-f9ec-4d3b-b878-36c6754e6aa7',
+    sessionId: '91',
+    role,
+    live: true,
+    rawTokenHash: RAW_RT_HASH,
+  })
+}
+
+describe('PKCE primitives & strict S256 challenge validation (Finding #10)', () => {
   test('RFC 7636 appendix B vector verifies; wrong verifier / malformed verifier do not', () => {
     const v = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
     const c = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
@@ -44,16 +61,31 @@ describe('PKCE primitives', () => {
     assert.equal(verifyPkceS256(undefined, c), false)
   })
 
-  test('start params: only S256 + 43..128 base64url challenge + exact deep link', () => {
+  test('S256 code_challenge MUST be canonical 43-char base64url (rejects >43 chars & illegal trailing bits)', () => {
+    assert.equal(isValidCodeChallenge(challenge), true)
+    // 43 chars ending in 'B' (0b000001) has non-zero lower 2 trailing bits → non-canonical for 32 bytes!
+    assert.equal(isValidCodeChallenge(`${'A'.repeat(42)}B`), false)
+    assert.equal(isValidCodeChallenge(`${'A'.repeat(42)}C`), false)
+    assert.equal(isValidCodeChallenge(`${'A'.repeat(42)}D`), false)
+    assert.equal(isValidCodeChallenge(`${'A'.repeat(42)}A`), true)
+    // Wrong lengths (including 44..128 which are not valid SHA-256 base64url)
+    assert.equal(isValidCodeChallenge('A'.repeat(42)), false)
+    assert.equal(isValidCodeChallenge('A'.repeat(44)), false)
+    assert.equal(isValidCodeChallenge('A'.repeat(64)), false)
+    assert.equal(isValidCodeChallenge('A'.repeat(128)), false)
+  })
+
+  test('start params: only S256 + canonical 43-char challenge + exact deep link', () => {
     const ok = validateNativeStartParams({ code_challenge: challenge, code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI })
     assert.equal(ok.redirectUri, NATIVE_REDIRECT_URI)
     const bad = [
       { code_challenge: challenge, code_challenge_method: 'plain', redirect_uri: NATIVE_REDIRECT_URI },
       { code_challenge: challenge, code_challenge_method: 's256', redirect_uri: NATIVE_REDIRECT_URI },
       { code_challenge: challenge, redirect_uri: NATIVE_REDIRECT_URI },
-      { code_challenge: 'a'.repeat(42), code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
-      { code_challenge: 'a'.repeat(129), code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
-      { code_challenge: `${'a'.repeat(42)}=`, code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
+      { code_challenge: 'A'.repeat(42), code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
+      { code_challenge: 'A'.repeat(44), code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
+      { code_challenge: `${'A'.repeat(42)}B`, code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
+      { code_challenge: `${'A'.repeat(42)}=`, code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT_URI },
       ...[
         'openclaude://auth/callback/', 'openclaude://auth/callback?x=1', 'openclaude://auth/callback/../x', 'openclaude://auth/callbackx',
         'OpenClaude://auth/callback', 'https://evil.example/cb', 'https://srv.example/api/auth/callback', 'javascript:alert(1)',
@@ -101,29 +133,41 @@ describe('PKCE primitives', () => {
 function sessionPayload(userId = '55', overrides: Record<string, unknown> = {}) {
   return {
     provider: 'linuxdo' as const, kind: 'session' as const, userId, codeChallenge: challenge, redirectUri: NATIVE_REDIRECT_URI,
-    session: { refresh_token: 'R'.repeat(43), refresh_exp: Math.floor(Date.now() / 1000) + 3600, remember: true, user: { id: userId, email: 'u@x.test' } },
+    session: { refresh_token: RAW_RT, refresh_exp: Math.floor(Date.now() / 1000) + 3600, remember: true, user: { id: userId, email: 'u@x.test' } },
     ...overrides,
   }
 }
-async function exchange(db: ReturnType<typeof makeFakeDb>, body: unknown, headers: Record<string, string> = {}) {
+
+async function exchange(
+  db: ReturnType<typeof makeFakeDb>,
+  body: unknown,
+  headers: Record<string, string> = {},
+  poolFactory?: () => Pool,
+) {
   const res = makeRes()
   let error: { status?: number; code?: string } | null = null
   try {
-    await handleOAuthExchange(makeReq({ method: 'POST', url: '/api/auth/oauth/exchange', headers, body }), res.res, makeCtx(), makeDeps(), { runner: db.runner, key: TEST_KMS_KEY })
+    await handleOAuthExchange(
+      makeReq({ method: 'POST', url: '/api/auth/oauth/exchange', headers, body }),
+      res.res,
+      makeCtx(),
+      makeDeps(),
+      { runner: db.runner, key: TEST_KMS_KEY, ...(poolFactory ? { poolFactory } : {}) },
+    )
   } catch (e) { error = e as { status?: number; code?: string } }
   return { res, error, json: res.body ? (JSON.parse(res.body) as Record<string, any>) : null }
 }
 const setCookies = (r: ReturnType<typeof makeRes>) => [r.headers['Set-Cookie']].flat().filter(Boolean)
 
-describe('POST /api/auth/oauth/exchange', () => {
-  test('valid code+verifier → tokens in JSON, refresh_token present, NO cookie of any kind', async () => {
+describe('POST /api/auth/oauth/exchange (Findings #1 & #3)', () => {
+  test('valid code+verifier with live refresh family → tokens in JSON, NO cookie', async () => {
     const db = makeFakeDb()
-    db.users.set('55', { role: 'user', status: 'active' })
+    seedActiveSession(db)
     const code = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY })
     const r = await exchange(db, { code, code_verifier: verifier, redirect_uri: NATIVE_REDIRECT_URI })
     assert.equal(r.error, null)
     assert.equal(r.res.statusCode, 200)
-    assert.equal(r.json?.refresh_token, 'R'.repeat(43))
+    assert.equal(r.json?.refresh_token, RAW_RT)
     assert.equal(typeof r.json?.refresh_exp, 'number')
     assert.equal(typeof r.json?.access_token, 'string')
     assert.equal(r.json?.user.id, '55')
@@ -131,9 +175,20 @@ describe('POST /api/auth/oauth/exchange', () => {
     assert.equal(r.res.headers['Cache-Control'], 'no-store')
   })
 
+  test('Finding #3: revoked refresh family WITHOUT device params → 401 INVALID_GRANT (never mints access_token)', async () => {
+    const db = makeFakeDb()
+    seedActiveSession(db)
+    db.families[0]!.live = false
+    const code = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY })
+    const r = await exchange(db, { code, code_verifier: verifier })
+    assert.equal(r.error?.status, 401)
+    assert.equal(r.error?.code, 'INVALID_GRANT')
+    assert.equal(r.json, null)
+  })
+
   test('replay of the same code fails', async () => {
     const db = makeFakeDb()
-    db.users.set('55', { role: 'user', status: 'active' })
+    seedActiveSession(db)
     const code = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY })
     assert.equal((await exchange(db, { code, code_verifier: verifier })).error, null)
     const again = await exchange(db, { code, code_verifier: verifier })
@@ -142,7 +197,7 @@ describe('POST /api/auth/oauth/exchange', () => {
 
   test('wrong verifier fails AND burns the code (no online guessing)', async () => {
     const db = makeFakeDb()
-    db.users.set('55', { role: 'user', status: 'active' })
+    seedActiveSession(db)
     const code = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY })
     const wrong = randomBytes(32).toString('base64url')
     assert.equal((await exchange(db, { code, code_verifier: wrong })).error?.code, 'INVALID_GRANT')
@@ -151,7 +206,7 @@ describe('POST /api/auth/oauth/exchange', () => {
 
   test('expired / unknown / malformed code and malformed verifier / redirect are rejected', async () => {
     const db = makeFakeDb()
-    db.users.set('55', { role: 'user', status: 'active' })
+    seedActiveSession(db)
     const expired = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY, now: () => Date.now() - 61_000 - 60_000 })
     assert.equal((await exchange(db, { code: expired, code_verifier: verifier })).error?.code, 'INVALID_GRANT')
     assert.equal((await exchange(db, { code: randomBytes(32).toString('base64url'), code_verifier: verifier })).error?.code, 'INVALID_GRANT')
@@ -169,9 +224,7 @@ describe('POST /api/auth/oauth/exchange', () => {
 
   test('device binding: key is bound to (user, device) + live family; account disabled → 403', async () => {
     const db = makeFakeDb()
-    db.users.set('55', { role: 'user', status: 'active' })
-    const rawHash = createHash('sha256').update(Buffer.from('R'.repeat(43), 'base64url')).digest('hex')
-    db.families.push({ userId: '55', familyId: 'ec73b85d-f9ec-4d3b-b878-36c6754e6aa7', sessionId: '91', role: 'user', live: true, rawTokenHash: rawHash })
+    seedActiveSession(db)
     const dk = makeDeviceKey('ed25519')
     const deviceId = '3f2c1d9e-8a4b-4c6d-9e1f-0a1b2c3d4e5f'
     const code = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY })
@@ -182,14 +235,6 @@ describe('POST /api/auth/oauth/exchange', () => {
     db.users.set('55', { role: 'user', status: 'banned' })
     const code2 = await issueNativeAuthCode(sessionPayload(), { runner: db.runner, key: TEST_KMS_KEY })
     assert.equal((await exchange(db, { code: code2, code_verifier: verifier })).error?.status, 403)
-  })
-
-  test('link-kind code (GitHub) confirms the link only — never mints tokens', async () => {
-    const db = makeFakeDb()
-    const code = await issueNativeAuthCode({ provider: 'github', kind: 'link', userId: '12', codeChallenge: challenge, redirectUri: NATIVE_REDIRECT_URI }, { runner: db.runner, key: TEST_KMS_KEY })
-    const r = await exchange(db, { code, code_verifier: verifier })
-    assert.equal(r.error, null)
-    assert.deepEqual(r.json, { linked: 'github', user: { id: '12' } })
   })
 })
 
@@ -215,6 +260,7 @@ describe('linuxdo native start/callback', () => {
     for (const q of [
       `client_mode=native&code_challenge=${challenge}&code_challenge_method=plain&redirect_uri=${encodeURIComponent(NATIVE_REDIRECT_URI)}`,
       `client_mode=native&code_challenge=${challenge}&code_challenge_method=S256&redirect_uri=${encodeURIComponent('https://evil.example')}`,
+      `client_mode=native&code_challenge=${'A'.repeat(42)}B&code_challenge_method=S256&redirect_uri=${encodeURIComponent(NATIVE_REDIRECT_URI)}`,
       'client_mode=native',
     ]) {
       const db = makeFakeDb()
@@ -240,13 +286,16 @@ describe('linuxdo native start/callback', () => {
     return new URL(res.headers.Location as string).searchParams.get('state') ?? ''
   }
 
-  test('native callback: error / replay / unknown state → deep-link error, never a session', async () => {
+  test('native callback: error / replay / unknown state → deep-link error with profile_hint, never a session', async () => {
     const db = makeFakeDb()
     const state = await startNative(db)
     const res = makeRes()
     await handleLinuxdoCallback(makeReq({ url: `/api/auth/linuxdo/callback?state=${state}&error=access_denied` }), res.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY })
     assert.equal(res.statusCode, 302)
-    assert.equal(res.headers.Location, `openclaude://auth/callback?error=denied&state=${state}`)
+    const loc = new URL(res.headers.Location as string)
+    assert.equal(loc.searchParams.get('error'), 'denied')
+    assert.equal(loc.searchParams.get('state'), state)
+    assert.equal(loc.searchParams.get('profile_hint'), 'https://srv.example')
     assert.deepEqual(setCookies(res), [])
     // replay of the (now consumed) state
     const again = makeRes()
@@ -262,7 +311,6 @@ describe('linuxdo native start/callback', () => {
     const db = makeFakeDb()
     const webRes = makeRes()
     await handleLinuxdoStart(makeReq({ url: '/api/auth/linuxdo/start' }), webRes.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY })
-    // A hex web state can never reach the native branch; the cookie-less callback stays rejected.
     const webState = new URL(webRes.headers.Location as string).searchParams.get('state') ?? ''
     const res = makeRes()
     await handleLinuxdoCallback(makeReq({ url: `/api/auth/linuxdo/callback?state=${webState}&code=abc` }), res.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY })
@@ -283,11 +331,13 @@ describe('linuxdo native start/callback', () => {
     const exchanger = (async () => { throw new LinuxdoOAuthError(502, 'TOKEN_FAILED', 'x') }) as unknown as typeof exchangeLinuxdoOAuth
     const res = makeRes()
     await handleLinuxdoCallback(makeReq({ url: `/api/auth/linuxdo/callback?state=${state}&code=abc` }), res.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY, exchanger })
-    assert.equal(res.headers.Location, `openclaude://auth/callback?error=token_failed&state=${state}`)
+    const loc = new URL(res.headers.Location as string)
+    assert.equal(loc.searchParams.get('error'), 'token_failed')
+    assert.equal(loc.searchParams.get('state'), state)
   })
 })
 
-describe('github native start/callback', () => {
+describe('github native start/callback + deferred PKCE link persistence (Finding #1 P0)', () => {
   async function userToken(id: string): Promise<string> { return (await signAccess({ sub: id, role: 'user' }, JWT_SECRET)).token }
 
   test('native start (header + body): stores challenge+userId, no state cookie, nat_ state in JSON', async () => {
@@ -318,30 +368,91 @@ describe('github native start/callback', () => {
     assert.equal(pendingHashRows(db), 0)
   })
 
-  test('native callback: link saved, one-time PKCE-bound code issued, redirect carries code+state+profile_hint, no cookie', async () => {
-    const db = makeFakeDb()
+  async function runNativeGithubCallback(db: ReturnType<typeof makeFakeDb>, userId = '7') {
     const startRes = makeRes()
     await handleGithubStart(makeReq({
-      method: 'POST', url: `/api/auth/github/start?${nativeQuery()}`, headers: { authorization: `Bearer ${await userToken('7')}` },
+      method: 'POST', url: `/api/auth/github/start?${nativeQuery()}`, headers: { authorization: `Bearer ${await userToken(userId)}` },
     }), startRes.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY })
     const { state } = JSON.parse(startRes.body) as { state: string }
-    let saved: unknown[] = []
-    const fakePool = { query: async (_t: string, p?: unknown[]) => { saved = p ?? []; return { rowCount: 1, rows: [] } } } as unknown as Pool
-    const exchanger = (async () => ({ accessToken: 'ghp_x', scopes: 'repo', githubUser: { id: 1, login: 'octo', avatar_url: null } })) as unknown as typeof exchangeGithubOAuth
-    const res = makeRes()
-    await handleGithubCallback(makeReq({ url: `/api/auth/github/callback?state=${state}&code=good` }), res.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY, exchanger, poolFactory: () => fakePool })
-    assert.equal(saved[0], 7)
-    assert.equal(res.statusCode, 302)
-    assert.deepEqual(setCookies(res), [])
-    const loc = new URL(res.headers.Location as string)
+    let callbackWrites = 0
+    const forbiddenPool = {
+      query: async () => { callbackWrites++; return { rowCount: 1, rows: [] } },
+    } as unknown as Pool
+    const exchanger = (async () => ({
+      accessToken: 'ghp_secret_repo_token', scopes: 'repo read:user', githubUser: { id: 991, login: 'octo', avatar_url: null },
+    })) as unknown as typeof exchangeGithubOAuth
+    const cbRes = makeRes()
+    await handleGithubCallback(
+      makeReq({ url: `/api/auth/github/callback?state=${state}&code=good` }),
+      cbRes.res,
+      makeCtx(),
+      makeDeps(),
+      { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY, exchanger, poolFactory: () => forbiddenPool },
+    )
+    assert.equal(callbackWrites, 0, 'P0: callback MUST NEVER write github_links before PKCE exchange')
+    assert.equal(cbRes.statusCode, 302)
+    assert.deepEqual(setCookies(cbRes), [])
+    const loc = new URL(cbRes.headers.Location as string)
     assert.equal(`${loc.protocol}//${loc.host}${loc.pathname}`, 'openclaude://auth/callback')
     assert.equal(loc.searchParams.get('state'), state)
     assert.equal(loc.searchParams.get('profile_hint'), 'https://srv.example')
-    const grant = await consumeNativeAuthCode(loc.searchParams.get('code'), { runner: db.runner, key: TEST_KMS_KEY })
-    assert.equal(grant?.kind, 'link')
-    assert.equal(grant?.userId, '7')
-    assert.equal(grant?.codeChallenge, challenge)
-    assert.equal(grant?.provider, 'github')
+    return { state, code: loc.searchParams.get('code')! }
+  }
+
+  test('P0: callback stages link AEAD-encrypted; only exchange with valid PKCE + initiating Bearer persists github_links', async () => {
+    const db = makeFakeDb()
+    db.users.set('7', { role: 'user', status: 'active' })
+    const { code } = await runNativeGithubCallback(db, '7')
+    // Ensure raw GitHub accessToken is encrypted at rest in oauth_pending_states
+    for (const row of db.pending.values()) {
+      assert.ok(!row.payload.includes('ghp_secret_repo_token'), 'GitHub token must be AEAD-encrypted')
+    }
+    let savedParams: unknown[] | null = null
+    const fakePool = {
+      query: async (_sql: string, params?: unknown[]) => { savedParams = params ?? []; return { rowCount: 1, rows: [] } },
+    } as unknown as Pool
+    const r = await exchange(
+      db,
+      { code, code_verifier: verifier, redirect_uri: NATIVE_REDIRECT_URI },
+      { authorization: `Bearer ${await userToken('7')}` },
+      () => fakePool,
+    )
+    assert.equal(r.error, null, JSON.stringify(r.error))
+    assert.deepEqual(r.json, { linked: 'github', user: { id: '7' } })
+    assert.deepEqual(setCookies(r.res), [])
+    assert.ok(savedParams, 'github_links persisted ONLY during exchange')
+    assert.equal(savedParams![0], 7)
+    assert.equal(savedParams![1], 991)
+    assert.equal(savedParams![2], 'octo')
+  })
+
+  test('P0: wrong verifier, missing Bearer, or different user Bearer NEVER writes github_links', async () => {
+    // 1. Wrong verifier
+    const db1 = makeFakeDb()
+    db1.users.set('7', { role: 'user', status: 'active' })
+    const { code: c1 } = await runNativeGithubCallback(db1, '7')
+    let writes = 0
+    const spyPool = { query: async () => { writes++; return { rowCount: 1, rows: [] } } } as unknown as Pool
+    const wrongV = await exchange(db1, { code: c1, code_verifier: randomBytes(32).toString('base64url') }, { authorization: `Bearer ${await userToken('7')}` }, () => spyPool)
+    assert.equal(wrongV.error?.code, 'INVALID_GRANT')
+    assert.equal(writes, 0)
+
+    // 2. Missing Bearer
+    const db2 = makeFakeDb()
+    db2.users.set('7', { role: 'user', status: 'active' })
+    const { code: c2 } = await runNativeGithubCallback(db2, '7')
+    const noAuth = await exchange(db2, { code: c2, code_verifier: verifier }, {}, () => spyPool)
+    assert.equal(noAuth.error?.status, 401)
+    assert.equal(writes, 0)
+
+    // 3. Different user's Bearer
+    const db3 = makeFakeDb()
+    db3.users.set('7', { role: 'user', status: 'active' })
+    db3.users.set('8', { role: 'user', status: 'active' })
+    const { code: c3 } = await runNativeGithubCallback(db3, '7')
+    const otherUser = await exchange(db3, { code: c3, code_verifier: verifier }, { authorization: `Bearer ${await userToken('8')}` }, () => spyPool)
+    assert.equal(otherUser.error?.status, 403)
+    assert.equal(writes, 0)
   })
 
   test('web github start keeps cookie + hex state (unchanged)', async () => {
