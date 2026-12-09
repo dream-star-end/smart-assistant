@@ -5,10 +5,10 @@
 所有 Coding Agent 在本仓库开展工作前，请按以下权威地图读取规范：
 
 1. **源码工程总导航（必读，30 秒路由卡）**：`AGENTS.md`
-2. **跨分支流程、Worktree、紧急通道与 `changelog.json` 规则**：`CLAUDE.md`
-3. **V5 Selfhost（`feat/v5-selfhost`）唯一权威总手册**：`docs/V5_SELFHOST_PLAYBOOK.md`
-4. **V5 个人版（从简 AI / Clarvy）UI/UX 设计与硬门禁宪章**：`docs/UI_DESIGN_SYSTEM.md`
-5. **V5 商业版（Aurora，`feat/v5-aurora-rewrite`）权威手册**：`docs/V5_DEV_PLAYBOOK.md`
+2. **单主干双轨路由、Worktree、紧急通道与 `changelog.json` 规则**：`CLAUDE.md`
+3. **`dogfood`（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`）研发与快发权威总手册**：`docs/V5_SELFHOST_PLAYBOOK.md`
+4. **V5 单主干（从简 AI / Clarvy）UI/UX 设计与硬门禁宪章**：`docs/UI_DESIGN_SYSTEM.md`
+5. **`prod`（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）权威发布手册**：`docs/V5_DEV_PLAYBOOK.md`
 
 ## 包级高频红线速查
 

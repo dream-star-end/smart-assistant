@@ -1,6 +1,6 @@
 # Selfhost tip artifact prewarm (P1)
 
-The lease worker's idle tick fetches `origin/feat/v5-selfhost` and starts a dedicated transient
+The lease worker's idle tick fetches `origin/feat/v5-aurora-rewrite` (default `LEASE_BRANCH`, overridable via `OC_V5_LEASE_BRANCH`) and starts a dedicated transient
 `oc-v5-selfhost-prewarm-<lock-path-hash>.service`. It runs `--prewarm-artifacts --target-sha=<tip>`
 with Nice=15, CPUWeight/IOWeight=1, a 20 minute limit and KillMode=control-group. No new timer or
 installed unit is needed. `OC_V5_SELFHOST_PREWARM=0` on the worker disables speculative starts.

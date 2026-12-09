@@ -1,13 +1,13 @@
-# OpenClaude V5 Selfhost 权威开发、架构、门禁与发布总手册
+# OpenClaude V5 Dogfood（原 Selfhost）权威开发、架构、门禁与快发总手册
 
-> **⚠️ 单主干统一（OCV5-1165，U4）**：双分支同步/防漂移工具（promote-selfhost-to-aurora.ts、oc-sync-preflight.ts、check-v5-two-tree-divergence.ts、.github/two-tree/selfhost-only.txt、oc-selfhost-land.sh）与 8 个 v5-selfhost-*.yml workflow（commercial / gates / tests / web-react / release-gates / gate-receipts / host-memory / security-weekly）已删除；CI 统一收口到 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`），dogfood 部署统一经 `scripts/deploy-v5.sh --env=dogfood`（分派到 `scripts/deploy-v5-selfhost.sh`），`--env=prod`/缺省仍为 kl-mirror 生产轨。下文凡提及上述被删文件处均为历史描述，以本提示为准。
+> **⚠️ 单主干统一（2026-12-09，OCV5-1164 / OCV5-1165 U4）**：全系统已收敛为唯一代码主干 **`feat/v5-aurora-rewrite`**（覆盖个人版 `dogfood`、商业版 `prod` 及桌面端/移动端独立 Tag 轨）。原 `feat/v5-selfhost` 分支、双分支同步/防漂移工具（`promote-selfhost-to-aurora.ts`、`oc-sync-preflight.ts`、`check-v5-two-tree-divergence.ts`、`selfhost-only.txt`、`oc-selfhost-land.sh`）与 8 个 `v5-selfhost-*.yml` workflow（`commercial` / `gates` / `tests` / `web-react` / `release-gates` / `gate-receipts` / `host-memory` / `security-weekly`）已归档/删除；CI 统一收口到 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`），`dogfood` 部署统一经 `scripts/deploy-v5.sh --env=dogfood`（分派到 `scripts/deploy-v5-selfhost.sh`）或 `scripts/oc-lease.sh register --mode ride`，`--env=prod`/缺省仍为 `kl-mirror` 商业生产轨。
 
 > **权威定位与规则分工边界**：
-> - **本文是个人版（V5 Selfhost，主干 `feat/v5-selfhost`）仓库工程、门禁、提交与发布规范的唯一权威源**。
+> - **本文是单主干 `feat/v5-aurora-rewrite` 下 `dogfood`（个人版 `v3-dev-sg`，物理目录沿用 `/opt/openclaude/openclaude-v5-selfhost`）研发、门禁与快发轨道的唯一权威手册**。
 > - **运行时助手人格与日常行为红线**：归属共享持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md` 与执行端 `action-policy.yaml`，不在本仓库文档重复双写。
-> - **商业版（V5 Aurora，主干 `feat/v5-aurora-rewrite`）独立规范**：见 `docs/V5_DEV_PLAYBOOK.md`（商业版保留完整企业级治理与独立 `CODEOWNERS`，与个人版物理隔离）。
-> - **薄路由与包级技术不变量**：30 秒极速路由卡见 `AGENTS.md`，跨分支与 Worktree 隔离路由见 `CLAUDE.md`，UI/UX 设计宪章见 `docs/UI_DESIGN_SYSTEM.md`，包级技术红线见 `packages/web-react/AGENTS.md`、`packages/commercial/AGENTS.md`、`packages/gateway/AGENTS.md`。
-> - **门禁清单真实权威（防数字漂移）**：本地默认阻断快门以 `scripts/run-governance-fast.ts` 为准（默认 **6 项 `core` 门**）；PR/push CI 阻断与 advisory 分层以 `.github/workflows/v5-ci.yml` 为准；本地推送前守卫以 `.githooks/pre-push` 为准。
+> - **`prod`（商业版 `kl-mirror`，同属单主干 `feat/v5-aurora-rewrite`）发布权威手册**：见 `docs/V5_DEV_PLAYBOOK.md`（与本文按 `dogfood` vs `prod` 双环境发布轨分工协作；`prod` 严守 `v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0/L1 蓝绿切流、4 条生产红线，且 `kl-mirror` 为个人版自治永久物理禁区）。
+> - **薄路由与包级技术不变量**：30 秒极速路由卡见 `AGENTS.md`，单主干双轨与 Worktree 隔离路由见 `CLAUDE.md`，UI/UX 设计宪章见 `docs/UI_DESIGN_SYSTEM.md`，包级技术红线见 `packages/web-react/AGENTS.md`、`packages/commercial/AGENTS.md`、`packages/gateway/AGENTS.md`。
+> - **门禁清单真实权威（防数字漂移）**：本地默认阻断快门以 `scripts/run-governance-fast.ts` 为准（默认 **6 项 `core` 门**）；PR/push CI 阻断与 advisory 分层以 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）为准；本地推送前守卫以 `.githooks/pre-push` 为准。
 
 ---
 
@@ -33,13 +33,15 @@
 - **文件级循环与子域边界参考**：`arch/file-cycles-baseline.json` 与 `arch/subdomain-violations-baseline.json` 保留为 `scripts/check-architecture.ts` 的 advisory 体检基线，重构时应尽量不新增循环依赖或跨子域直连。
 - **跨包导入与共享工具硬规**：全仓严禁跨包相对路径导入，一律使用 `@openclaude/<pkg>`；跨包通用纯工具（`sha256Hex` / `asRecord` / `isRecord` / `errMsg` / `sleep` / `atomicWriteJson` / `readBoundedJson` / `sendJson`）统一沉淀于 `packages/kernel/src/sharedUtils.ts`；变更 `gateway`/`protocol`/`storage`/`cli` 后必须跑 `node packages/cli/scripts/build-container-gateway.mjs` 验证容器打包。
 
-### 1.2 多产品线与环境物理隔离红线
+### 1.2 单主干双环境发布轨与客户端 Tag 轨隔离红线
 
-| 产品线 / 环境 | Canonical 分支与隔离边界 | 铁律 |
+全系统仅 1 条代码主干 `feat/v5-aurora-rewrite`，通过 `flavor` / `deployEnv` 硬锁、`ConfigRegistry` 与宿主机物理边界实现环境隔离：
+
+| 发布轨道 / 端侧 | Canonical 主干与隔离边界 | 铁律 |
 |---|---|---|
-| **V5 Selfhost（个人版·本文主域）** | `feat/v5-selfhost`（`uid=3` 端口 18790） | Worktree 必须建在共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>` 并播种暖 `dist-types`/`.tsc-cache`（禁放宿主机私有 `/opt/openclaude/wt-*` 或临时目录）；容器内仅 `/home/agent/.openclaude/` 持久；推远端后走发布列车 |
-| **V5 Aurora（商业版·独立域）** | `feat/v5-aurora-rewrite`（独立宿主机 A/B 槽） | 物理隔离，`oc-governor.sh` 永久拒绝跨分支操作；开工必读 `docs/V5_DEV_PLAYBOOK.md`；“看下/查下”仅限只读诊断 |
-| **Windows 桌面端** | `feat/v5-windows-app` | 分支 `<type>/v5-windows-<slug>`，禁入 server 发布列车或 `scripts/deploy-v5.sh` |
+| **`dogfood`（个人版 `v3-dev-sg`·本文主域）** | `feat/v5-aurora-rewrite`（物理目录沿用 `/opt/openclaude/openclaude-v5-selfhost`，`uid=3` 端口 18790，`--env=dogfood`） | Worktree 必须基于 `origin/feat/v5-aurora-rewrite` 建在共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>` 并播种暖 `dist-types`/`.tsc-cache`（禁放宿主机私有 `/opt/openclaude/wt-*` 或临时目录）；容器内仅 `/home/agent/.openclaude/` 持久；合入单主干后走 `oc-lease.sh register --mode ride` 或 `scripts/deploy-v5.sh --env=dogfood` |
+| **`prod`（商业版 `kl-mirror`·生产域）** | `feat/v5-aurora-rewrite`（物理目录 `/opt/openclaude/openclaude-v5-aurora`，独立宿主机 `kl-mirror` A/B 槽，`--env=prod`） | `kl-mirror`（`ser135234097086`）为个人版自治永久物理禁区（`oc-governor.sh` `PROD_HOST_HARD_LOCK` 永久拒绝）；开工与发布必读 `docs/V5_DEV_PLAYBOOK.md`；“看下/查下”仅限只读诊断 |
+| **桌面端 / 移动端** | `feat/v5-aurora-rewrite`（单主干 + 独立发布 Tag：`desktop-v*` / `mobile-v*`） | `apps/desktop/**`（Win+macOS Electron）与 `apps/mobile/**`（Capacitor）随单主干演进，app-only 改动禁入 V5 server 发布队列或 `scripts/deploy-v5.sh`，分别经 `.github/workflows/v5-desktop.yml` / `.github/workflows/v5-mobile.yml` 发布 |
 
 - **诊断前置核验**：查线上代码行为前必核容器 `MANIFEST.json` 的 `sourceCommit` 与宿主 HEAD 一致，严禁把旧快照当当前主干排查；**严禁**执行 `systemctl restart openclaude*` 绕过发布列车。
 
@@ -53,7 +55,7 @@
 - **主开发自写闭环 & 跨家族审查降级为按需 advisory（OCV5-955）**：
   - 个人版由主战模型在共享持久卷 worktree 直接写码、运行本地快门与定向单测完成闭环。
   - 自 2026-12-01（OCV5-955）起，个人版**取消默认强制跨家族审计与 Architecture Steward 硬门**：`scripts/check-cross-family-audit.ts` 在 `.github/workflows/v5-ci.yml` 中已设为非阻断 advisory（`continue-on-error: true`），本地 `npm run check:governance:fast`、`.githooks/pre-push` 及发车列车均不再要求跨家族回执。
-  - 若高风险架构重构主动需要第二视角，可按需调用 `scripts/arch-steward-review.sh` 或 `scripts/codex-review.sh`（纯按需工具，非阻断；商业版 `feat/v5-aurora-rewrite` 仍遵守 `docs/V5_DEV_PLAYBOOK.md` 的独立审查流程）。
+  - 若涉及高危 T2 变更（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）、主动需要第二视角或进入 `prod`（`kl-mirror`）发布轨，按单主干规则上跨家族审计，或按需调用 `scripts/arch-steward-review.sh` / `scripts/codex-review.sh`（`prod` 轨遵守 `docs/V5_DEV_PLAYBOOK.md` 独立审查流程）。
 - **团队模式「一开关两策略」**：*审议（deliberation）* 走多家族并行 panel + 五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）；*执行（execution）* 走领域拆分 + 逐条核对 runId/状态/产物路径，严禁把失败/超时成员包装成功，超长证据显式标截断。
 - **顾问与只读角色执行端硬禁写**：`advisor`、`auditor`、`verifier` 与只读诊断的无写/无执行/无 `skill_save`/无嵌套委派必须在执行端工具白名单物理拦截（`packages/protocol/src/advisorNoWrite.ts`、`packages/gateway/src/actionPolicyEngine.ts`、`packages/protocol/src/actionPolicy.ts`），绝不只靠 prompt 声明；无法证明工具限制生效的引擎禁止开放为顾问。
 
@@ -114,8 +116,8 @@
 |---|---|---|---|---|
 | **T0** | env / 文案 / 配置 / 文档 | `chore/docs(v5):` | `<15s`（相关单测 + `npm run check:docs-links`） | **不上审**；PR 阻断 CI 绿灯即可合入 |
 | **T1** | 单包 UI / 样式 / 组件 / 局部 Bug | `ui/bug/perf/refactor/fix(v5):` | 迭代 `<20s` / 收口 `<60s`（目标单测 + 增量 `tsc` + `npm run check:ui-gates`；改入口/CSS 跑 `npm run build:web-react`） | **不上审**；CI 跑前端单测 / `typecheck:preview` / `test:browser` / 布局不变量与 L1 静态门，阻断绿灯即可合入 |
-| **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `bug/perf/refactor/fix(v5):`（**个人版不强制 `Incident:` trailer**） | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（6 项 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **个人版默认不强制跨家族审**；CI 阻断以 `.github/workflows/v5-ci.yml` 为准（SAST、PG 迁移安全/加法兼容、REST 契约、无状态快门及核心单测）；绿灯即可合入 |
-| **保命底线 / 独立 Agent 自动审计** | 个人版自动执行破坏性 DB 迁移（`migrations/*.sql`）与日成本熔断；商业版 `feat/v5-aurora-rewrite` 永久物理硬锁 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案 | **个人版改走严格全自动独立审计 Agent 裁决**（`oc-governor auto-audit-approval` / `auto-audit-breaker` 调用只读 `agent-audit-approval`，批准即自动签发凭证/解锁继续发版，驳回或异常按 fail-closed 直接落盘 `rejected` 不堆积人工待审批队列；`db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 不误报）；**商业分支 `feat/v5-aurora-rewrite` 永久物理硬锁（exit 21，绝不调用模型、绝不放行）** |
+| **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `bug/perf/refactor/fix(v5):`（**`dogfood` 轨不强制 `Incident:` trailer**） | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（6 项 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **日常/非高危 `dogfood` 改动不强制跨家族审；高危 T2（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）上跨家族审（上限 `1+1`）**；CI 阻断以 `.github/workflows/v5-ci.yml` 为准，绿灯即可合入 |
+| **保命底线 / 独立 Agent 自动审计** | `dogfood` 自动执行破坏性 DB 迁移（`migrations/*.sql`）与日成本熔断；商业生产机 `kl-mirror`（`ser135234097086`）与 `prod` 部署永久物理硬锁 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案 | **`dogfood` 改走严格全自动独立审计 Agent 裁决**（`oc-governor auto-audit-approval` / `auto-audit-breaker` 调用只读 `agent-audit-approval`，批准即自动签发凭证/解锁继续发版，驳回或异常按 fail-closed 直接落盘 `rejected` 不堆积人工待审批队列；`db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 不误报）；**商业生产机 `kl-mirror` 与 `prod` 部署永久物理硬锁（`PROD_HOST_HARD_LOCK`，exit 21，绝不调用模型、绝不放行）** |
 
 - **提交前缀简化（OCV5-955）**：个人版不再强制区分 `fix(v5):` 与 `bug(v5):`，也不再要求 `Incident: INC-YYYYMMDD-SLUG` trailer；`scripts/check-v5-fix-trailers.sh` 已退出默认快门、CI 与 `.githooks/pre-push`（仅在显式 `--legacy-all` 或 `V5_SELFHOST_FULL_PRE_PUSH=1` 时运行）。
 - **多会话并发防踩踏**：并行改码前必须声明触碰面，触碰面有交集时**强制串行**，各自在独立 worktree 开发。
@@ -123,7 +125,7 @@
 
 ### 5.2 按需有界复核、队长三判与止损熔断
 
-- **按需复核 `1+1` 硬上限**：个人版默认不强制走外部审查；若高风险改动主动发起独立复核（或在商业版分支按 `docs/V5_DEV_PLAYBOOK.md` 要求审查），严格执行 **1 轮完整 diff 首审 + 最多 1 轮同会话增量复核**，**绝不进入第 3–4 轮审查乒乓**。
+- **按需复核 `1+1` 硬上限**：日常/非高危 `dogfood` 改动默认不强制外部审查；高危 T2 跨家族审计或主动发起独立复核严格执行 **1 轮完整 diff 首审 + 最多 1 轮同会话增量复核**，**绝不进入第 3–4 轮审查乒乓**（`prod` 商业发布轨另按 `docs/V5_DEV_PLAYBOOK.md` 要求执行）。
 - **队长三判裁决**：复核审出以下三类非真阻断项，队长直接裁决驳回、留痕并另记待办停派：
   1. 范围外老问题（非本次 diff 引入）；
   2. 过度防御或脱离真实入口的极端理论构造（无具体输入 → 错误结果复现）；
@@ -136,7 +138,7 @@
 
 - **Flag 上线即启用（跳过 2h shadow 窗）**：个人版根治件 Feature Flag 上线即直切 `enforce`（无依赖开关同窗合并，拒绝层层开关官僚）。所有活跃 Flag 必须登记在 `deploy/v5/feature-flags-registry.json`（默认 TTL ≤30 天，由 `scripts/check-feature-flags-ttl.ts` / `npm run check:feature-flags-ttl` 巡检）。
 - **判停自动秒回**：上线后若命中任一判停信号（新红卡出现、委派失败率上升、`mismatch > 0`、`healthz` 异常），立即秒回至 `off` 并事后通报；**无明确根因证据禁止二次重试**。
-- **Lease Center 搭车回调（0 轮询等待）**：PR 合入 `feat/v5-selfhost` 后，立即执行：
+- **Lease Center 搭车回调（0 轮询等待）**：PR 合入单主干 `feat/v5-aurora-rewrite` 后，立即执行（或经统一部署入口 `scripts/deploy-v5.sh --env=dogfood`）：
   ```bash
   scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <40hex> --ticket OCV5-xxx
   ```
@@ -144,9 +146,9 @@
 
 ---
 
-## 6. 2026-12-01 个人版脱重甲：3 条物理保命底线与真实门禁矩阵（OCV5-955）
+## 6. 个人版脱重甲与单主干双轨守恒：3 条物理保命底线与真实门禁矩阵（OCV5-955 / OCV5-1164）
 
-自 2026-12-01 起，个人版（`feat/v5-selfhost`）彻底脱掉过度治理重甲（商业版 `feat/v5-aurora-rewrite` 仍在其独立分支保留完整企业级治理），仅守 **3 条物理保命底线**：
+自 2026-12-01 起（并于 2026-12-09 收口至单主干 `feat/v5-aurora-rewrite`，原 `feat/v5-selfhost` 已归档退役），`dogfood` 轨道（个人版 `v3-dev-sg`）彻底脱掉过度治理重甲（`prod` 轨道即商业版 `kl-mirror` 在同一主干下仍独立保留完整企业级发布与 PR/CI 门禁），仅守 **3 条物理保命底线**：
 
 1. **底线 1 · 不丢数据**：
    - `scripts/harness-gate/oc-governor.sh` `check-blast-radius` 仅对自动执行迁移目录（`migrations/*.sql`）机械拦截破坏性 SQL DDL（`DROP TABLE/COLUMN`、`TRUNCATE`、无保护改列类型等，`DESTRUCTIVE_DDL_LOCKED`），不再对 `db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 等手工/回滚脚本误报；命中拦截时默认拉起只读独立审计 Agent（`agent-audit-approval`）全自动裁决（批准自动签发凭证复验放行，驳回或异常严格 fail-closed 落盘 `rejected`，不留人工待审批队列）。
@@ -159,7 +161,7 @@
 3. **底线 3 · 不破产 / 不漏密 / 不越界**：
    - **不漏密**：`scripts/check-security-sast.ts --enforce` 在本地、CI 与发车列车全链路阻断硬编码密钥与高危注入。
    - **不破产**：保留 `oc-governor.sh` `check-cost-breaker` 单日算力预算熔断与 `emergency_stop` 人工急停；日成本熔断触发时发车护栏支持通过 `oc-governor auto-audit-breaker` 由只读独立审计 Agent 全自动裁决解锁或保持 fail-closed 拦截。
-   - **不越界**：`oc-governor.sh` 与 `agent-audit-approval` 第一行均永久物理拒绝商业分支 `feat/v5-aurora-rewrite`（`COMMERCIAL_BRANCH_HARD_LOCK`，exit 21，绝不建单、绝不调用模型）。
+   - **不越界**：`oc-governor.sh` 与 `agent-audit-approval` 永久物理拒绝商业生产机 `kl-mirror`（`ser135234097086`）与 `prod` 部署（`PROD_HOST_HARD_LOCK`，exit 21，绝不建单、绝不调用模型）；非生产 `dogfood` 主机通过 root-owned `control/single-trunk-dogfood.json` 放行单主干 `feat/v5-aurora-rewrite` 的 `dogfood` 轨道发车（未配置该文件时保持 fail-closed 拦截）。
    - **已解除的内耗重甲**：个人版默认移除 `.github/CODEOWNERS` 人工审签、`BILLING_CORE_LOCKED`、人工等待队列与 Arch Steward 回执阻断（计费目录变更改为日志提示放行，仅显式设 `OC_GOVERNOR_STRICT_BILLING_LOCK=1` 时恢复拦截；保留审批单与审计轨迹全量透明展示）。
 
 ### 6.1 真实生效的三层门禁矩阵（以源码为准）
@@ -169,21 +171,21 @@
 | **本地快门** | `scripts/run-governance-fast.ts`（`npm run check:governance:fast`） | **6 项 `core` 门**：`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static` | 原历史治理/棘轮/A0/Steward/trailer/docs/ui 等项均移入 `--legacy-all` 异步体检 |
 | **本地 pre-push** | `.githooks/pre-push` | **3 项守卫**：禁删分支/强推、禁脏工作树、PG 破坏性 DDL 检查（`check-pg-migration-safety.ts`） | `fix-trailers`、`file-size-ratchet`、`a0-monotonic` 仅设 `V5_SELFHOST_FULL_PRE_PUSH=1` 时运行 |
 | **PR / push CI** | `.github/workflows/v5-ci.yml` | `migration-precheck` + `migration-compat`（加法迁移）、`Biome`（增量）、无状态快门（`schedulers`/`agent-containers-sql`/`test-retries`/`integ-tiers`/`e2e-selectors`/`docs-links`/`ui-hard-gates`/`no-weak-downgrade`/`v5-route-sync`/`feature-flags-ttl`/`context-static`）、`security-sast`、`pg-migration-safety`、`rest-contract`、核心单测与 `watch-gate` | `file-size-ratchet`、`incident-ledger`、`monotonic-baselines`、`changelog-guard`、`a0-monotonic`、`ai-smells`/`complexity`/`clones` 棘轮、`debt-ttl`、`arch-steward`、`architecture`、`gate-couplings`、`githubMergedPrEquivalence` 均设 `continue-on-error: true` |
-| **发车列车** | `scripts/lib/v5-selfhost-governance-gates.sh`、`scripts/lib/v5-selfhost-train-guards.sh`、`deploy/v5/selfhost-release-gates.json` | 仅跑 `tier: "core"` 保命门（`security-sast`、`pg-migration-safety`、前端/`oc-memory-mcp` 生产构建、完整性/迁移兼容校验）+ `emergency_stop` / `cost-breaker` / 商业分支硬锁 + 切流后 `/healthz` & retention 自动回滚 | 历史重型静态治理门、旧 proof 队列与 `fix-trailers` 默认跳过；按需全检设 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1` |
+| **发车列车** | `scripts/lib/v5-selfhost-governance-gates.sh`、`scripts/lib/v5-selfhost-train-guards.sh`、`deploy/v5/selfhost-release-gates.json` | 仅跑 `tier: "core"` 保命门（`security-sast`、`pg-migration-safety`、前端/`oc-memory-mcp` 生产构建、完整性/迁移兼容校验）+ `emergency_stop` / `cost-breaker` / `prod` 生产机硬锁 + 切流后 `/healthz` & retention 自动回滚 | 历史重型静态治理门、旧 proof 队列与 `fix-trailers` 默认跳过；按需全检设 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1` |
 
-### 6.1 P1 发布快车道、零中断切流与极速开发底座（OCV5-957）
+### 6.2 P1 发布快车道、零中断切流与极速开发底座（OCV5-957）
 
 1. **Fast / Full 双车道自动分流（`scripts/lib/v5-selfhost-lane-policy.sh`）**：
-   - **Full Lane 触发路径**：`migrations/**`（含 `packages/*/migrations/**`）、`packages/protocol/**`、`package-lock.json`、`bun.lock`、`claude-code-best/package.json`、`runtime-image-pin.json`、`deploy/**`；其余约 85% 日常功能 / UI / Bug / 脚本改动自动走 **Fast Lane**（支持 `--lane auto|fast|full` 或 `OC_V5_SELFHOST_LANE` 覆盖，商业分支 `feat/v5-aurora-rewrite` 硬锁、破坏性 DDL 硬拦截、密钥 SAST、日成本熔断无条件生效）。
+   - **Full Lane 触发路径**：`migrations/**`（含 `packages/*/migrations/**`）、`packages/protocol/**`、`package-lock.json`、`bun.lock`、`claude-code-best/package.json`、`runtime-image-pin.json`、`deploy/**`；其余约 85% 日常功能 / UI / Bug / 脚本改动自动走 **Fast Lane**（支持 `--lane auto|fast|full` 或 `OC_V5_SELFHOST_LANE` 覆盖，`kl-mirror` 生产机硬锁、破坏性 DDL 硬拦截、密钥 SAST、日成本熔断无条件生效）。
    - **Fast Lane**：`v5-lease-worker.sh` 跳过前置 15 分钟 GitHub Actions 阻塞（改为 Post-push 异步巡检），合流防抖缩短至 `V5_TRAIN_FAST_DEBOUNCE_SEC=15s`；`deploy-v5-selfhost.sh` 保持 3 道秒级硬门（SAST + 破坏性 DDL / 迁移零缺口 + 前端/核心构建与 donor 复用），切流后跳过 3.5 分钟外部 LLM 金丝雀 C3，改为本地确定性验收（`/healthz` + `oc-build` + 15s 进程存活 0 5xx，失败 0.1s 自动秒退旧槽）。
    - **Full Lane**：保留前置 CI 绿灯校验与 45s 防抖，默认开启签名门禁回执消费（`V5_SELFHOST_GATE_RECEIPT_CONSUME=1`，该回执 workflow 已随 OCV5-1165 退役，未命中一律安全降级本地执行，绝不静默跳过）。
-2. **受控直通收口（历史：scripts/oc-selfhost-land.sh，OCV5-1165 已删除，改走常规 PR + `scripts/oc-lease.sh register`）**：
-   - 一键完成工作区洁净检查、商业分支硬拦截、`fetch` + 严格 `--ff-only` 校验、车道自动判定、本地 `run-governance-fast.ts` + 触碰面快检、`--ff-only` 推送到 `origin/feat/v5-selfhost` 并自动联动 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <sha> --lane <lane>`（支持 `--dry-run`、`--ticket OCV5-xxx`、`--no-ride`）。
+2. **单主干合入与搭车发车（原 `oc-selfhost-land.sh` 已于 OCV5-1165 删除）**：
+   - 现行收口改为常规 PR 或严格 `--ff-only` 推送合入单主干 `origin/feat/v5-aurora-rewrite`（本地先过 `npm run check:governance:fast` + 触碰面快检），合入后执行 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <sha> --lane <lane>` 搭车发车，或直接调用统一部署入口 `scripts/deploy-v5.sh --env=dogfood`。
 3. **切流零中断底座（优雅排空 + 旧槽保热 + 容器 Runtime 原子软链）**：
    - **网关双槽优雅排空**（`scripts/v5-selfhost-dual-slot-lib.sh`）：默认开启 `SELFHOST_GRACEFUL_DRAIN=1`、`SELFHOST_GRACEFUL_DRAIN_MAX_SEC=600`、`SELFHOST_OLD_SLOT_WARM_SEC=300`；切流后旧槽保持 `cutover-fence` 拒接新流量、轮询真实在飞 turn 等待自然归零（无在飞 0s 跳过 4509，仅超宽限期才发 `POST /internal/v5/drain-ws` 兜底）；排空后旧槽热备保热 5 分钟支持 0.1s 快速回切，下次发车自动安全回收或同版复用（设 `SELFHOST_GRACEFUL_DRAIN=0` 可回退传统立即踢连行为）。
    - **容器 Runtime 原子软链**（`scripts/v5-runtime-release-lib.sh` + `packages/commercial/src/agent-sandbox/runtimeSymlinkMount.ts`）：`v5_runtime_atomic_switch_symlink` 通过同目录临时软链 + `mv -Tf` 原子更新 `runtime-current -> rel-*`（启用 `OC_RUNTIME_SYMLINK_MOUNT=1` 时，`oc_hotcfg_activate_saga` 自动原子切链并在失败时回滚，容器挂载只读父目录 `/run/oc/runtime-releases:ro`，纯 release 更新不再强杀运行中容器，向后兼容旧直接 bind-mount）。
 4. **宿主机/容器极速工作树工具（`scripts/oc-dev-wt.sh`）**：
-   - 基于共享持久卷裸仓对象池 `.git-bare/smart-assistant.git`，支持 `init` / `sync` / `create`（`<3s` 零拷贝建树 + `node_modules` 软链 + `--seed-tsc` 暖态播种 + 宿主机 root 自动 `chown 1000:1000`）/ `list [--json]` / `clean`（默认脏树保护）/ `prune`（仅清扫过期干净僵尸树）/ `seed-tsc`，硬拦截商业分支与 live/donor 保护目录。
+   - 基于共享持久卷裸仓对象池 `.git-bare/smart-assistant.git`（默认基线 `origin/feat/v5-aurora-rewrite`），支持 `init` / `sync` / `create`（`<3s` 零拷贝建树 + `node_modules` 软链 + `--seed-tsc` 暖态播种 + 宿主机 root 自动 `chown 1000:1000`）/ `list [--json]` / `clean`（默认脏树保护）/ `prune`（仅清扫过期干净僵尸树）/ `seed-tsc`，硬拦截受保护目录与 live/donor 保护目录。
 
 ---
 
@@ -197,7 +199,7 @@
 | **CI 失败与异常熔断** | 阻断 CI 第 1、2 轮自主修复重推；本地同错 1 次后换策略排障 | **阻断 CI 连续 2 轮仍失败自动熔断**；连续 2 次同错无法破局；触发 `cost-breaker` 或 `emergency_stop` 后的解除 |
 | **任务单状态流转** | 入口创建 `backlog`（不自批）；有明确授权且具备真实交付证据时按规审计关单并回读 | 无明确关单授权时交人验收；**`cancel`（取消）与 `reopen`（重开）永远仅限人类** |
 | **运行态模式与外部写动作** | `action-policy.yaml` `allow` 动作、经强模型 `ai_review` 通过的低风险动作 | **进入计划模式（`EnterPlanMode`）** 必经用户同意；`human_approval` 档外部写动作；云浏览器登录/2FA/CAPTCHA 人工接管 |
-| **多环境、数据与核心资金** | 商业版生产只读诊断；Selfhost 常规代码、脚本、预算与测试迭代（已取消个人版 `CODEOWNERS` 锁） | **商业版 `feat/v5-aurora-rewrite` 生产变更/发布/切流**；**破坏性/锁表 DB 迁移**；**资金/计费实质口径改动**；**重建仍在跑他会话的容器** |
+| **多环境、数据与核心资金** | 商业版生产只读诊断；`dogfood` 常规代码、脚本、预算与测试迭代（已取消仓库级人工 `CODEOWNERS` 锁） | **商业版 `prod`（`kl-mirror`）生产变更/发布/切流**；**破坏性/锁表 DB 迁移**；**资金/计费实质口径改动**；**重建仍在跑他会话的容器** |
 
 ---
 
@@ -214,7 +216,7 @@ npm run check:ui-gates                                             # 改前端 U
 npm run check:route-sync                                           # 改敏感/memory 路由
 npm run check:rest-contract                                        # 改核心 5 域 REST 契约
 npm run lint:migration-order                                       # 改 PG 迁移编号
-npm run check:pg-migration-safety -- --base origin/feat/v5-selfhost # 改 PG SQL 迁移
+npm run check:pg-migration-safety -- --base origin/feat/v5-aurora-rewrite # 改 PG SQL 迁移
 npm run check:feature-flags-ttl                                    # 改 Feature Flag 注册表
 
 # 3. 核心包单测与构建
