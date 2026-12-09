@@ -2239,18 +2239,41 @@ gate_cutover_migrations() { # <rel>
       die "迁移门: git diff $from_commit..$to_commit 失败。fail-closed,禁止当成无 migration。"
     fi
     if [[ -n "$changed" ]]; then
-      CUTOVER_HAS_MIGRATION=1
-      if [[ -n "$CUTOVER_MIGRATION_FILES" ]]; then
-        CUTOVER_MIGRATION_FILES="${CUTOVER_MIGRATION_FILES}"$'\n'"$changed"
-      else
-        CUTOVER_MIGRATION_FILES="$changed"
+      local applied_versions="" pending_changed=""
+      if ! applied_versions="$(sudo -u postgres psql -X -d "${PG_DB:-openclaude_v5_selfhost}" -tAc \
+        "SELECT version FROM schema_migrations" 2>/dev/null)"; then
+        die "迁移门: 只读查询 schema_migrations 失败(fail-closed)"
       fi
-      mlog "  迁移门: live..候选 git diff 含 **/migrations/**"
-      mlog "$changed"
       while IFS= read -r f; do
         [[ -n "$f" ]] || continue
-        classify_pending_migration_file "$rel" "$f"
+        # Retired/deleted migration files do not exist in candidate release and cannot be applied.
+        [[ -f "$rel/$f" ]] || continue
+        # Commercial migrations already recorded in live schema_migrations will never be re-executed by migrate.ts.
+        if [[ "$f" == packages/commercial/src/db/migrations/*.sql ]]; then
+          local base_v
+          base_v="$(basename "$f" .sql)"
+          if grep -qxF -- "$base_v" <<<"$applied_versions"; then
+            continue
+          fi
+        fi
+        pending_changed="${pending_changed:+${pending_changed}$'\n'}$f"
       done <<<"$changed"
+      if [[ -n "$pending_changed" ]]; then
+        CUTOVER_HAS_MIGRATION=1
+        if [[ -n "$CUTOVER_MIGRATION_FILES" ]]; then
+          CUTOVER_MIGRATION_FILES="${CUTOVER_MIGRATION_FILES}"$'\n'"$pending_changed"
+        else
+          CUTOVER_MIGRATION_FILES="$pending_changed"
+        fi
+        mlog "  迁移门: live..候选 git diff 含未应用 **/migrations/**"
+        mlog "$pending_changed"
+        while IFS= read -r f; do
+          [[ -n "$f" ]] || continue
+          classify_pending_migration_file "$rel" "$f"
+        done <<<"$pending_changed"
+      else
+        mlog "  迁移门: live..候选 git diff 中的迁移文件均已应用或已退役,跳过重扫"
+      fi
     fi
   else
     mlog "  迁移门: 无 live 运行身份,不以工作树 .complete 当 from;HAS_MIGRATION 只由 DB 缺口决定"
