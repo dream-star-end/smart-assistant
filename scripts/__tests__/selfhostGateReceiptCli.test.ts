@@ -20,7 +20,7 @@ function fixture(t: { after(fn: () => void): void }) {
   for (const p of [root, bin, scratch]) mkdirSync(p)
   for (const path of [MANIFEST, POLICY, WORKFLOW]) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
-    writeFileSync(join(root, path), readFileSync(join(ROOT, path)))
+    writeFileSync(join(root, path), readFileSync(join(ROOT, 'scripts/__tests__/fixtures/selfhost-gate-receipts/root', path)))
   }
   // Tiny disposable fixture repository, not a worktree or a checkout of application code.
   const env = { PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir,

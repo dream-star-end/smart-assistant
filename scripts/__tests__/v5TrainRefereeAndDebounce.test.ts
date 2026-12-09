@@ -63,6 +63,8 @@ function makeSandbox(t: { after: (fn: () => void) => void }, prefix = 'ocv5-903-
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     LC_ALL: 'C.UTF-8',
+  // OCV5-1165: default required CI is now v5-ci.yml; these referee fixtures model the legacy three-workflow set.
+    OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
   }
   return { dir, env }
 }
@@ -2586,6 +2588,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           `OC_V5_COST_BREAKER_FILE=${q(costFile)}`,
           'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          'OC_V5_TARGET_BRANCH=feat/v5-selfhost',
           'v5_selfhost_check_cost_breaker',
         ].join('\n'),
         { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
@@ -2957,6 +2960,10 @@ exit 1
       { mode: 0o755 },
     )
 
+    const legacyReqEnv = {
+      ...process.env,
+      OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
+    }
     const rWorker = runBash(
       [
         `source ${q(DEBOUNCE_LIB)}`,
@@ -2964,6 +2971,7 @@ exit 1
         '_worker_oldest_pending_ride_age_sec() { echo 10; }',
         `OC_V5_GH_BIN=${q(fakeGh)} worker_sha_ci_status ${q(targetSha)}`,
       ].join('\n'),
+      legacyReqEnv,
     )
     assert.equal(rWorker.status, 0, rWorker.stderr)
     assert.match(rWorker.stdout, /^success\t/)
@@ -2974,6 +2982,7 @@ exit 1
         '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
         `OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
       ].join('\n'),
+      legacyReqEnv,
     )
     assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
 
@@ -3021,6 +3030,10 @@ exit 1
       { mode: 0o755 },
     )
 
+    const legacyReqEnv = {
+      ...process.env,
+      OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
+    }
     const rWorker = runBash(
       [
         `source ${q(DEBOUNCE_LIB)}`,
@@ -3028,6 +3041,7 @@ exit 1
         '_worker_oldest_pending_ride_age_sec() { echo 10; }',
         `OC_V5_GH_BIN=${q(fakeGh)} worker_sha_ci_status ${q(targetSha)}`,
       ].join('\n'),
+      legacyReqEnv,
     )
     assert.equal(rWorker.status, 0, rWorker.stderr)
     assert.match(rWorker.stdout, /^success\t/)
@@ -3038,6 +3052,7 @@ exit 1
         '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
         `OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
       ].join('\n'),
+      legacyReqEnv,
     )
     assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
 
@@ -3052,6 +3067,7 @@ exit 1
         '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
         `SELFHOST_EFFECTIVE_LANE=full OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
       ].join('\n'),
+      legacyReqEnv,
     )
     assert.equal(rWrapped.status, 0, rWrapped.stderr + rWrapped.stdout)
 

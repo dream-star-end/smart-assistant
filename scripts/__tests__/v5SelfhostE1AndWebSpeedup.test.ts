@@ -54,6 +54,8 @@ function runBash(script: string, env: Record<string, string | undefined> = {}, c
       PATH: process.env.PATH,
       HOME: cwd ?? tmpdir(),
       LC_ALL: 'C.UTF-8',
+      // OCV5-1165: default required CI is now v5-ci.yml; these referee fixtures model the legacy three-workflow set.
+      OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
       ...env,
     },
     cwd,

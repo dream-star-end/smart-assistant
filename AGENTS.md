@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | 换 env / 文案 / Logo / 文档 | **T0**<br>`chore/docs(v5):` | 本文 | 相关单测 + `npm run check:docs-links`（`<15s`）；**不上审** | 增量 Biome + 文档死链；阻断绿灯即可合入 |
 | 单包 UI / 组件 / 局部 Bug（不动协议/迁移） | **T1**<br>`ui/bug/perf/refactor/fix(v5):` | `docs/UI_DESIGN_SYSTEM.md` + 包级 `AGENTS.md` | 目标包单测 + 增量 `tsc` + `npm run check:ui-gates`（改入口/CSS 加 `npm run build:web-react`）；**不上审** | `test:web-react` / `typecheck:preview` / `test:browser` / 布局不变量 + L1 静态门与选择器；**阻断 CI 2 轮熔断转人** |
-| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（个人版已取消 `fix(v5):`+`Incident:` 强制 trailer） | `docs/V5_SELFHOST_PLAYBOOK.md` + 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 6 项 core 保命门）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**个人版默认不上跨家族审**（`[仅商业版 feat/v5-aurora-rewrite]` 仍按 `docs/V5_DEV_PLAYBOOK.md` 走独立审查） | 以 `.github/workflows/v5-selfhost-gates.yml` 阻断面为准（SAST、PG 零停机/加法迁移、REST 契约、无状态快门及核心单测；棘轮/A0/Steward/账本均为 advisory）；**阻断 CI 2 轮熔断转人** |
+| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（个人版已取消 `fix(v5):`+`Incident:` 强制 trailer） | `docs/V5_SELFHOST_PLAYBOOK.md` + 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 6 项 core 保命门）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**个人版默认不上跨家族审**（`[仅商业版 feat/v5-aurora-rewrite]` 仍按 `docs/V5_DEV_PLAYBOOK.md` 走独立审查） | 以 `.github/workflows/v5-ci.yml` 阻断面为准（SAST、PG 零停机/加法迁移、REST 契约、无状态快门及核心单测；棘轮/A0/Steward/账本均为 advisory）；**阻断 CI 2 轮熔断转人** |
 | 破坏性/锁表 DB 迁移、商业生产、资金/计费实质口径 | **保命底线 / 人工拍板** | `docs/V5_SELFHOST_PLAYBOOK.md`（商业版读 `docs/V5_DEV_PLAYBOOK.md`） | 仅候选分支准备 PR + 完整影响与回滚证据；**个人版已取消 A 类 `CODEOWNERS` 强制 `@dream-star-end` 审签**（`[仅商业版 feat/v5-aurora-rewrite]` 保留独立 CODEOWNERS 审签） | 个人版仅守 3 条物理保命底线（不丢数据、不打死网关、不破产/不漏密/不越界），上述高危项**必经人类拍板** |
 
 ## 2. 十大北极星红线（一句话钩子）
@@ -31,7 +31,7 @@
 - **V5 商业版（Aurora）唯一权威手册**：`docs/V5_DEV_PLAYBOOK.md` 与 `docs/V5_ROADMAP_2026H2.md`（`[仅商业版 feat/v5-aurora-rewrite]` 开工必读）
 - **跨分支路由与隔离铁律**：`CLAUDE.md`（产品线隔离、Worktree、只读诊断边界与商业版 dx P0 紧急通道）
 - **包级高频技术不变量**：`packages/web-react/AGENTS.md` | `packages/commercial/AGENTS.md` | `packages/gateway/AGENTS.md`
-- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **6 项 `core` 保命门**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`；权威清单以 `scripts/run-governance-fast.ts` 为准，原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；PR/push CI 阻断与 advisory 权威清单见 `.github/workflows/v5-selfhost-gates.yml`。
+- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **6 项 `core` 保命门**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`；权威清单以 `scripts/run-governance-fast.ts` 为准，原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；PR/push CI 阻断与 advisory 权威清单见 `.github/workflows/v5-ci.yml`。
 
 ## 4. 分支、Worktree 与诊断只读边界（BLOCKING）
 
@@ -43,7 +43,7 @@
 ## 5. 用例卫生（BLOCKING，OCV5-343）
 
 - 改动导致已有用例**过期**（行为有意变化）→ 同 PR 更新断言并写明依据；**无用**（功能删除/重复）→ 删除；断言仍正确 → 修产品，**严禁为凑绿放宽或删有效用例**。
-- `npm run test:web-react` 必须 100% 全绿，「与基线相同、0 新增」不合格（受 `.github/workflows/v5-selfhost-web-react.yml` 守卫）。
+- `npm run test:web-react` 必须 100% 全绿，「与基线相同、0 新增」不合格（受 `.github/workflows/v5-ci.yml` 守卫）。
 
 ## 6. 按需 Codex 审查规则（仅显式触发或 `[仅商业版 feat/v5-aurora-rewrite]` 适用）
 

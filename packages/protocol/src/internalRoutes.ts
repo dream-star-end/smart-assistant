@@ -186,7 +186,9 @@ export interface InternalRouteEntry {
   readonly egressForwardException?: true
   /** split 模式下 egress 进程本地处理,不进 forwarder、不到 master 控制口。 */
   readonly egressLocalIntercept?: true
-  /** 仅 OC_SELFHOST_ENGINE_LOCAL_TURNS=1 的 master 挂载(生产 fail-closed 404)。 */
+  /** 仅 deployEnv=dogfood(OC_SELFHOST_ENGINE_LOCAL_TURNS=1)的 master 挂载(prod fail-closed 404)。 */
+  readonly dogfoodOnly?: true
+  /** @deprecated 旧字段名,等价于 `dogfoodOnly`;新条目一律用 `dogfoodOnly`。 */
   readonly selfhostOnly?: true
   /** 已核实的定义/消费点(审计定位用,非机器语义)。 */
   readonly sources: readonly string[]
@@ -721,14 +723,14 @@ export const INTERNAL_ROUTES = [
     path: DELEGATE_REMOTE_LANE_ENSURE_PATH,
     match: 'exact',
     plane: 'v3',
-    selfhostOnly: true,
+    dogfoodOnly: true,
     sources: ['gateway/src/delegateRemoteLane.ts', 'commercial/src/http/internalDelegateRemoteLane.ts'],
   },
   {
     path: DELEGATE_REMOTE_LANE_RELEASE_PATH,
     match: 'exact',
     plane: 'v3',
-    selfhostOnly: true,
+    dogfoodOnly: true,
     sources: ['gateway/src/delegateRemoteLane.ts', 'commercial/src/http/internalDelegateRemoteLane.ts'],
   },
   {

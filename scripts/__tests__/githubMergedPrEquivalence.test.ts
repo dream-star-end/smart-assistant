@@ -287,7 +287,7 @@ describe('B1: A0 & CODEOWNERS self-protection for trust-core, deploy, permission
     'scripts/lib/v5-selfhost-train-guards.sh',
     'packages/protocol/src/advisorNoWrite.ts',
     'packages/gateway/src/actionPolicyEngine.ts',
-    '.github/workflows/v5-selfhost-gates.yml',
+    '.github/workflows/v5-ci.yml',
     '.github/CODEOWNERS',
   ]
 

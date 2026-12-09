@@ -5,7 +5,8 @@
 OC_V5_TRAIN_DEBOUNCE_SEC="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}"
 V5_TRAIN_FAST_DEBOUNCE_SEC="${V5_TRAIN_FAST_DEBOUNCE_SEC:-}"
 OC_V5_CI_PENDING_GRACE_SEC="${OC_V5_CI_PENDING_GRACE_SEC:-2700}"
-WORKER_CI_REQUIRED_WORKFLOWS_DEFAULT="V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial"
+# OCV5-1165 单主干:唯一主干 CI = v5-ci.yml(旧三件套可经 OC_V5_CI_REQUIRED_WORKFLOWS 显式指定)。
+WORKER_CI_REQUIRED_WORKFLOWS_DEFAULT=".github/workflows/v5-ci.yml"
 
 _worker_governor_mode_file() {
   printf '%s\n' "${OC_V5_GOVERNOR_MODE_FILE:-${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}/control/mode.json}"
@@ -290,6 +291,7 @@ CANONICAL_PATHS = {
     "V5 selfhost gates": ".github/workflows/v5-selfhost-gates.yml",
     "V5 selfhost release gates": ".github/workflows/v5-selfhost-release-gates.yml",
     "V5 selfhost commercial": ".github/workflows/v5-selfhost-commercial.yml",
+    "Aurora v5 CI": ".github/workflows/v5-ci.yml",
 }
 PENDING_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
 

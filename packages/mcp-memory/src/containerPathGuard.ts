@@ -2,7 +2,7 @@
  * Container vs Host repository path guard for `oc_grep` / `oc_glob` (OCV5-911).
  *
  * Inside user/selfhost containers, the repository lives at `/opt/openclaude`, while
- * on the host it lives at `/opt/openclaude/openclaude-v5-selfhost`. When an agent
+ * on the host it lives at `$HOST_REPO_ROOT` (default `/opt/openclaude/openclaude-v5-selfhost`). When an agent
  * passes the host path inside a container (where `/opt/openclaude` exists and
  * `/opt/openclaude/openclaude-v5-selfhost` does not), this guard:
  *   1. Rejects any `..` traversal segments or null bytes before mapping.
@@ -16,6 +16,15 @@ import { posix } from 'node:path'
 
 export const CONTAINER_REPO_ROOT = '/opt/openclaude'
 export const HOST_SELFHOST_REPO_ROOT = '/opt/openclaude/openclaude-v5-selfhost'
+
+/**
+ * Host repo root: `HOST_REPO_ROOT` env override, then the registered `OC_V5_SELFHOST_REPO_ROOT`,
+ * else the legacy selfhost tree (back-compat default). Only absolute paths are honoured.
+ */
+export function resolveHostRepoRoot(env: Record<string, string | undefined> = process.env): string {
+  const raw = env.HOST_REPO_ROOT?.trim() || env.OC_V5_SELFHOST_REPO_ROOT?.trim()
+  return raw?.startsWith('/') ? raw : HOST_SELFHOST_REPO_ROOT
+}
 
 export interface ContainerHostPathOptions {
   readonly containerRoot?: string
@@ -115,7 +124,7 @@ export async function resolveContainerHostRepoPath(
   if (!trimmed) return { kind: 'passthrough', path: trimmed }
 
   const containerRoot = stripTrailingSlashes(opts?.containerRoot ?? CONTAINER_REPO_ROOT)
-  const hostRoot = stripTrailingSlashes(opts?.hostRoot ?? HOST_SELFHOST_REPO_ROOT)
+  const hostRoot = stripTrailingSlashes(opts?.hostRoot ?? resolveHostRepoRoot())
   if (!matchesHostRepoPrefix(trimmed, hostRoot)) return { kind: 'passthrough', path: trimmed }
 
   const exists = opts?.pathExists ?? defaultPathExists

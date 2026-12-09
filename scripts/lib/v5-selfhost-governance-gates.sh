@@ -22,7 +22,7 @@ _master_governance_valid_merge_base() { # <cand-sha> <full-sha> → stdout 40-he
 # 解析本次候选 commit 的只读非自身对比基线（输出核验后的真实 merge-base 40-hex SHA）：
 #   1. 显式 OC_V5_GOVERNANCE_BASE_REF（无效、等于自身或超前于 full_sha 均 fail-closed）
 #   2. 当前 live release 的 .complete sourceCommit（有效且 merge-base != full_sha）
-#   3. origin/feat/v5-selfhost（有效且 merge-base != full_sha）
+#   3. origin/feat/v5-aurora-rewrite（单主干，有效且 merge-base != full_sha；旧 origin/feat/v5-selfhost 仅在其存在时兜底）
 #   4. 目标 commit 的父提交 ${full_sha}^
 #   5. 孤立根提交无父提交时 fail-closed，拒绝空比较静默放行
 master_resolve_governance_base_ref() { # <full-sha>
@@ -60,14 +60,16 @@ master_resolve_governance_base_ref() { # <full-sha>
     fi
   fi
 
-  origin_sha="$("${g[@]}" rev-parse --verify --quiet 'origin/feat/v5-selfhost^{commit}' 2>/dev/null || true)"
-  if [[ -n "$origin_sha" ]]; then
+  local _origin_branch=""
+  for _origin_branch in feat/v5-aurora-rewrite feat/v5-selfhost; do
+    origin_sha="$("${g[@]}" rev-parse --verify --quiet "origin/${_origin_branch}^{commit}" 2>/dev/null || true)"
+    [[ -n "$origin_sha" ]] || continue
     mb="$(_master_governance_valid_merge_base "$origin_sha" "$full_sha" || true)"
     if [[ -n "$mb" ]]; then
       printf '%s\n' "$mb"
       return 0
     fi
-  fi
+  done
 
   parent_sha="$("${g[@]}" rev-parse --verify --quiet "${full_sha}^^{commit}" 2>/dev/null || true)"
   if [[ -n "$parent_sha" ]]; then
@@ -1169,8 +1171,8 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
   fi
 
   # B5/B7: 仅当使用已验证可信外置裁判（ref_root 非空）且未禁用在线查询时才解析 GitHub 仓库与只读凭据，
-  # 并全程关闭 xtrace 防止令牌泄露；同时显式钉住目标发布分支（默认 feat/v5-selfhost）。
-  local gov_gh_repo="" gov_expected_branch="${OC_V5_EXPECTED_BASE_BRANCH:-${BRANCH:-feat/v5-selfhost}}"
+  # 并全程关闭 xtrace 防止令牌泄露；同时显式钉住目标发布分支（默认 feat/v5-aurora-rewrite）。
+  local gov_gh_repo="" gov_expected_branch="${OC_V5_EXPECTED_BASE_BRANCH:-${BRANCH:-feat/v5-aurora-rewrite}}"
   local MASTER_GOV_GH_TOKEN="" gov_gh_enabled=0 a0_script="" origin_url="" _gh_xtrace=0
   local -a a0_args=(--root "$staging" --base "$base_ref" --head "$full_sha")
   if [[ -n "$ref_root" && "${OC_V5_DISABLE_GH_APPROVAL_LOOKUP:-0}" != 1 ]]; then

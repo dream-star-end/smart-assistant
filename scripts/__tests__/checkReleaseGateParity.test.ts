@@ -1,31 +1,46 @@
 // OCV5-582: release gate parity (train ↔ manifest ↔ CI). Each red case is the minimal drift the
 // check exists for; the real repository must be green.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Manifest, check, functionCommands, runsIn, shellCommands, stripShell, workflowRuns } from "../check-release-gate-parity.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
-const realWorkflows = (): Record<string, string> => {
-  const out: Record<string, string> = {};
-  for (const f of readdirSync(join(ROOT, ".github/workflows"))) {
-    if (/^v5-selfhost-.*\.ya?ml$/.test(f)) out[f] = read(`.github/workflows/${f}`);
-  }
-  return out;
-};
-const real = () => ({
+// OCV5-1165: the v5-selfhost-*.yml workflows were retired (single trunk) and every manifest gate now
+// carries a written `ciExempt`. The checker's CI leg stays covered against frozen copies of the two
+// retired workflows (+ the id→workflow map the manifest used), so a CI-parity regression is still caught.
+const FIXTURES = join(ROOT, "scripts/__tests__/fixtures/release-gate-parity");
+const frozenWorkflows = (): Record<string, string> => ({
+  "v5-selfhost-release-gates.yml": readFileSync(join(FIXTURES, "v5-selfhost-release-gates.yml.txt"), "utf8"),
+  "v5-selfhost-gates.yml": readFileSync(join(FIXTURES, "v5-selfhost-gates.yml.txt"), "utf8"),
+});
+const frozenCiMap = (): Record<string, string> =>
+  (JSON.parse(readFileSync(join(FIXTURES, "gate-ci-map.json"), "utf8")) as { map: Record<string, string> }).map;
+const realBase = () => ({
   manifest: JSON.parse(read("deploy/v5/selfhost-release-gates.json")) as Manifest,
   masterLib: read("scripts/v5-selfhost-master-release-lib.sh"),
   deployScript: read("scripts/deploy-v5-selfhost.sh"),
   governanceLib: read("scripts/lib/v5-selfhost-governance-gates.sh"),
-  workflows: realWorkflows(),
   pkgScripts: (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts,
 });
+/** Real train + real manifest, with the frozen CI leg re-attached for gates that used to name a workflow. */
+const real = () => {
+  const base = realBase();
+  const ciMap = frozenCiMap();
+  base.manifest.gates = base.manifest.gates.map((g) => (ciMap[g.id] ? { ...g, ci: ciMap[g.id]! } : g));
+  return { ...base, workflows: frozenWorkflows() };
+};
 const kinds = (p: { kind: string }[]) => p.map((x) => x.kind);
 
-test("the repository is green: every train gate is in the manifest and run by its CI workflow", () => {
+test("the repository is green: every train gate is in the manifest and carries a written ciExempt (no v5-selfhost workflows)", () => {
+  const live = { ...realBase(), workflows: {} as Record<string, string> };
+  assert.deepEqual(check(live), []);
+  assert.ok(live.manifest.gates.every((g) => !g.ci && (g.ciExempt ?? "").trim().length >= 20));
+});
+
+test("the frozen CI leg is green against the frozen workflows (checker CI-leg regression anchor)", () => {
   assert.deepEqual(check(real()), []);
 });
 

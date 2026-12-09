@@ -20,11 +20,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { parse as parseYaml } from 'yaml'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const LANE_POLICY_LIB = join(REPO_ROOT, 'scripts/lib/v5-selfhost-lane-policy.sh')
-const LAND_SCRIPT = join(REPO_ROOT, 'scripts/oc-selfhost-land.sh')
 const LEASE_CLI = join(REPO_ROOT, 'scripts/oc-lease.sh')
 const LEASE_LIB = join(REPO_ROOT, 'scripts/v5-lease-lib.sh')
 const LEASE_WORKER = join(REPO_ROOT, 'scripts/v5-lease-worker.sh')
@@ -136,7 +134,6 @@ describe('1. v5-selfhost-lane-policy.sh classification matrix', () => {
       'deploy/v5/README.md',
       'deploy/v5/guide.mdx',
       'deploy/v5-selfhost/sshgate.test.sh',
-      'scripts/oc-selfhost-land.sh',
       'docs/V5_SELFHOST_PLAYBOOK.md',
       'README.md',
     ]
@@ -240,203 +237,6 @@ describe('1. v5-selfhost-lane-policy.sh classification matrix', () => {
     )
     assert.equal(r.status, 0, r.stderr)
     assert.equal(r.stdout.trim(), 'full')
-  })
-})
-
-// ═════════════════════════════════════════════════════════════════════════════
-// 2. oc-selfhost-land.sh (commercial lock, dirty guard, dry-run, ff push + ride)
-// ═════════════════════════════════════════════════════════════════════════════
-describe('2. oc-selfhost-land.sh controlled land workflow', () => {
-  function setupLandFixture(t: { after: (fn: () => void) => void }) {
-    const sb = makeSandbox(t, 'ocv5-957-land-')
-    const origin = join(sb.dir, 'origin.git')
-    const repo = join(sb.dir, 'wt')
-    const runDir = join(sb.dir, 'run')
-    const db = join(sb.dir, 'lease.db')
-    mkdirSync(runDir, { recursive: true })
-
-    execFileSync('git', ['init', '-q', '--bare', origin], { env: sb.env })
-    execFileSync('git', ['init', '-q', '-b', 'feat/v5-selfhost', repo], { env: sb.env })
-    const g = (...args: string[]) =>
-      execFileSync('git', ['-C', repo, ...args], { env: sb.env, encoding: 'utf8' }).trim()
-    g('config', 'user.name', 'land-test')
-    g('config', 'user.email', 'land-test@example.invalid')
-    g('remote', 'add', 'origin', origin)
-
-    // Minimal repo scaffold with deterministic governance-fast stub & node_modules symlink
-    mkdirSync(join(repo, 'scripts'), { recursive: true })
-    writeFileSync(join(repo, 'package.json'), '{"name":"land-fixture"}\n')
-    writeFileSync(
-      join(repo, 'scripts/run-governance-fast.ts'),
-      'import { writeFileSync } from "node:fs";\n' +
-        'if (process.env.STUB_GOV_LOG) writeFileSync(process.env.STUB_GOV_LOG, process.argv.slice(2).join(" ") + "\\n");\n' +
-        'if (process.env.STUB_GOV_FAIL === "1") process.exit(1);\n' +
-        'process.exit(0);\n',
-    )
-    symlinkSync(join(REPO_ROOT, 'node_modules'), join(repo, 'node_modules'))
-    writeFileSync(join(repo, '.gitignore'), 'node_modules\n')
-    g('add', 'package.json', 'scripts/run-governance-fast.ts', '.gitignore')
-    g('commit', '-qm', 'chore: base')
-    g('push', '-q', 'origin', 'feat/v5-selfhost')
-    const baseSha = g('rev-parse', 'HEAD')
-
-    const landEnv: NodeJS.ProcessEnv = {
-      ...sb.env,
-      OC_V5_LEASE_DB: db,
-      OC_V5_LEASE_LOCK: join(runDir, 'lease-db.lock'),
-      OC_V5_LEASE_REPO_ROOT: repo,
-      OC_V5_LEASE_BRANCH: 'feat/v5-selfhost',
-      OC_V5_LEASE_LIVE_LINK: join(sb.dir, 'no-live'),
-      OC_USER_ID: '7',
-    }
-    return { sb, origin, repo, db, baseSha, g, landEnv }
-  }
-
-  test('blocks commercial branch, dirty tree, and non-ff divergence; dry-run auto-classifies fast & full', (t) => {
-    const f = setupLandFixture(t)
-
-    // 1) Commercial branch hard lock (even on --dry-run --lane fast!)
-    f.g('checkout', '-q', '-b', 'feat/v5-aurora-rewrite')
-    let r = spawnSync('bash', [LAND_SCRIPT, '--repo', f.repo, '--lane', 'fast', '--dry-run'], {
-      env: f.landEnv,
-      encoding: 'utf8',
-    })
-    assert.equal(r.status, 3)
-    assert.match(r.stderr, /商业版分支硬锁/)
-
-    // Target commercial branch lock
-    f.g('checkout', '-q', 'feat/v5-selfhost')
-    r = spawnSync(
-      'bash',
-      [LAND_SCRIPT, '--repo', f.repo, '--branch', 'feat/v5-aurora-rewrite', '--dry-run'],
-      {
-        env: f.landEnv,
-        encoding: 'utf8',
-      },
-    )
-    assert.equal(r.status, 3)
-    assert.match(r.stderr, /商业版分支硬锁/)
-
-    // 2) Dirty worktree rejected
-    writeFileSync(join(f.repo, 'untracked.txt'), 'dirty\n')
-    r = spawnSync('bash', [LAND_SCRIPT, '--repo', f.repo, '--dry-run'], {
-      env: f.landEnv,
-      encoding: 'utf8',
-    })
-    assert.equal(r.status, 3)
-    assert.match(r.stderr, /工作区不干净/)
-    rmSync(join(f.repo, 'untracked.txt'))
-
-    // 3) Clean UI commit -> dry-run auto-classifies fast and does NOT push
-    f.g('checkout', '-q', '-b', 'feat/ui-tweak')
-    mkdirSync(join(f.repo, 'packages/web-react/src'), { recursive: true })
-    writeFileSync(join(f.repo, 'packages/web-react/src/Button.tsx'), 'export const B = 1\n')
-    f.g('add', 'packages/web-react/src/Button.tsx')
-    f.g('commit', '-qm', 'feat(ui): button')
-    const uiSha = f.g('rev-parse', 'HEAD')
-
-    r = spawnSync(
-      'bash',
-      [LAND_SCRIPT, '--repo', f.repo, '--ticket', 'OCV5-957', '--callback', 'none', '--dry-run'],
-      { env: f.landEnv, encoding: 'utf8' },
-    )
-    assert.equal(r.status, 0, r.stderr)
-    assert.match(r.stdout, /lane=fast \(auto=fast\)/)
-    assert.match(r.stdout, /\[dry-run\] 4\) 自动发车登记:.*--lane fast --ticket OCV5-957/)
-    // Origin must remain untouched at baseSha
-    const remoteTip = execFileSync(
-      'git',
-      ['--git-dir', f.origin, 'rev-parse', 'refs/heads/feat/v5-selfhost'],
-      {
-        env: f.sb.env,
-        encoding: 'utf8',
-      },
-    ).trim()
-    assert.equal(remoteTip, f.baseSha)
-    assert.notEqual(remoteTip, uiSha)
-
-    // 4) High-risk protocol commit -> dry-run auto-classifies full
-    mkdirSync(join(f.repo, 'packages/protocol/src'), { recursive: true })
-    writeFileSync(join(f.repo, 'packages/protocol/src/frame.ts'), 'export const F = 1\n')
-    f.g('add', 'packages/protocol/src/frame.ts')
-    f.g('commit', '-qm', 'feat(protocol): new frame')
-
-    r = spawnSync('bash', [LAND_SCRIPT, '--repo', f.repo, '--dry-run'], {
-      env: f.landEnv,
-      encoding: 'utf8',
-    })
-    assert.equal(r.status, 0, r.stderr)
-    assert.match(r.stdout, /lane=full \(auto=full\)/)
-  })
-
-  test('executes governance-fast + ff push + automatic oc-lease ride registration, and aborts push on gate failure', (t) => {
-    const f = setupLandFixture(t)
-    const govLog = join(f.sb.dir, 'gov-args.log')
-
-    f.g('checkout', '-q', '-b', 'feat/fast-fix')
-    writeFileSync(join(f.repo, 'scripts/hello.sh'), '#!/usr/bin/env bash\necho ok\n')
-    f.g('add', 'scripts/hello.sh')
-    f.g('commit', '-qm', 'feat: hello script')
-    const headSha = f.g('rev-parse', 'HEAD')
-
-    // Failing governance-fast MUST abort push and register nothing
-    let r = spawnSync(
-      'bash',
-      [
-        LAND_SCRIPT,
-        '--repo',
-        f.repo,
-        '--ticket',
-        'OCV5-957',
-        '--callback',
-        'none',
-        '--owner',
-        'dev-land',
-      ],
-      { env: { ...f.landEnv, STUB_GOV_FAIL: '1' }, encoding: 'utf8' },
-    )
-    assert.equal(r.status, 3)
-    assert.match(r.stderr, /run-governance-fast\.ts 未通过/)
-    assert.equal(
-      execFileSync('git', ['--git-dir', f.origin, 'rev-parse', 'refs/heads/feat/v5-selfhost'], {
-        env: f.sb.env,
-        encoding: 'utf8',
-      }).trim(),
-      f.baseSha,
-      'failed governance-fast must NOT push to remote',
-    )
-
-    // Passing governance-fast -> pushes ff-only AND registers fast ride lease with ticket
-    r = spawnSync(
-      'bash',
-      [
-        LAND_SCRIPT,
-        '--repo',
-        f.repo,
-        '--ticket',
-        'OCV5-957',
-        '--callback',
-        'none',
-        '--owner',
-        'dev-land',
-      ],
-      { env: { ...f.landEnv, STUB_GOV_LOG: govLog }, encoding: 'utf8' },
-    )
-    assert.equal(r.status, 0, `stdout=${r.stdout}\nstderr=${r.stderr}`)
-    assert.match(readFileSync(govLog, 'utf8'), /--base origin\/feat\/v5-selfhost/)
-    assert.equal(
-      execFileSync('git', ['--git-dir', f.origin, 'rev-parse', 'refs/heads/feat/v5-selfhost'], {
-        env: f.sb.env,
-        encoding: 'utf8',
-      }).trim(),
-      headSha,
-    )
-    const leaseRow = execFileSync(
-      'sqlite3',
-      ['-noheader', f.db, "SELECT want_sha||'|'||lane||'|'||ticket_ref||'|'||status FROM lease;"],
-      { encoding: 'utf8' },
-    ).trim()
-    assert.equal(leaseRow, `${headSha}|fast|OCV5-957|registered`)
   })
 })
 
@@ -901,7 +701,7 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
     assert.doesNotMatch(fullOptOut.stdout, /SHOULD_NOT_FETCH/)
   })
 
-  test('deploy-v5-selfhost.sh defaults graceful drain on, wraps CI gate for Fast Lane, and workflows parse cleanly', () => {
+  test('deploy-v5-selfhost.sh defaults graceful drain on and wraps CI gate for Fast Lane (v5-selfhost-*.yml retired by OCV5-1165)', () => {
     const deploySrc = readFileSync(DEPLOY_SCRIPT, 'utf8')
     assert.match(deploySrc, /export SELFHOST_GRACEFUL_DRAIN="\$\{SELFHOST_GRACEFUL_DRAIN:-1\}"/)
     assert.match(
@@ -910,133 +710,5 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
     )
     assert.match(deploySrc, /--lane=\*\)/)
     assert.match(deploySrc, /fast_lane_deterministic_smoke_gate "\$rel"/)
-
-    // Verify all 6 modified workflows parse cleanly as YAML and gate-receipts is promoted from DRAFT
-    for (const wf of [
-      'v5-selfhost-gate-receipts.yml',
-      'v5-selfhost-gates.yml',
-      'v5-selfhost-tests.yml',
-      'v5-selfhost-web-react.yml',
-      'v5-selfhost-commercial.yml',
-      'v5-selfhost-release-gates.yml',
-    ]) {
-      const raw = readFileSync(join(REPO_ROOT, '.github/workflows', wf), 'utf8')
-      const doc = parseYaml(raw) as Record<string, unknown>
-      assert.ok(
-        doc && typeof doc === 'object' && 'jobs' in doc,
-        `${wf} must parse as valid workflow YAML`,
-      )
-    }
-    const receiptsRaw = readFileSync(
-      join(REPO_ROOT, '.github/workflows/v5-selfhost-gate-receipts.yml'),
-      'utf8',
-    )
-    assert.doesNotMatch(receiptsRaw, /DRAFT gate-policy change/)
-    const receiptsDoc = parseYaml(receiptsRaw) as {
-      on: { push?: { branches?: string[] }; merge_group?: unknown }
-    }
-    assert.deepEqual(receiptsDoc.on.push?.branches, ['feat/v5-selfhost'])
-    assert.ok(receiptsDoc.on.merge_group)
-
-    // Verify v5-selfhost-commercial.yml 4-shard parallel topology & zero-weakening gate contract
-    const commRaw = readFileSync(
-      join(REPO_ROOT, '.github/workflows/v5-selfhost-commercial.yml'),
-      'utf8',
-    )
-    const commDoc = parseYaml(commRaw) as {
-      name: string
-      jobs: Record<
-        string,
-        {
-          name?: string
-          needs?: string | string[]
-          if?: string
-          strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: string[] } }
-          services?: Record<string, unknown>
-          steps?: Array<{
-            name?: string
-            uses?: string
-            run?: string
-            with?: Record<string, unknown>
-          }>
-        }
-      >
-    }
-    assert.equal(commDoc.name, 'V5 selfhost commercial')
-    assert.ok(commDoc.jobs.scope, 'scope job must remain')
-    assert.ok(commDoc.jobs.typecheck, 'typecheck job must remain')
-
-    const shardJob = commDoc.jobs['commercial-unit-shard']
-    assert.ok(shardJob, 'commercial-unit-shard job must exist')
-    assert.equal(shardJob.strategy?.['fail-fast'], false)
-    assert.deepEqual(shardJob.strategy?.matrix?.shard, ['1/4', '2/4', '3/4', '4/4'])
-    assert.ok(shardJob.services?.postgres && shardJob.services?.redis)
-    const shardSteps = shardJob.steps ?? []
-    assert.ok(
-      shardSteps.some(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes('COMMERCIAL_UNIT_SHARD=${{ matrix.shard }}') &&
-          s.run.includes('npm run test:commercial:unit:gate'),
-      ),
-      'commercial-unit-shard must pass COMMERCIAL_UNIT_SHARD=${{ matrix.shard }} to test:commercial:unit:gate',
-    )
-    assert.ok(
-      shardSteps.some(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes('libreoffice-writer') &&
-          s.run.includes('fonts-noto-cjk'),
-      ),
-      'commercial-unit-shard must keep isolated proof runtimes',
-    )
-    const shardUpload = shardSteps.find((s) => s.uses === 'actions/upload-artifact@v4')
-    assert.equal(shardUpload?.with?.['if-no-files-found'], 'error')
-
-    const pgJob = commDoc.jobs['commercial-pg-proofs']
-    assert.ok(pgJob, 'commercial-pg-proofs job must exist')
-    assert.ok(pgJob.services?.postgres && pgJob.services?.redis)
-    const pgSteps = pgJob.steps ?? []
-    for (const needle of [
-      'register.integ.test.ts',
-      'finalizeJournalReconciler.integ.test.ts',
-      'pgSessionsBackend.integ.test.ts',
-      'check-v5-system-pg-receipt-proofs.ts',
-    ]) {
-      assert.ok(
-        pgSteps.some((s) => typeof s.run === 'string' && s.run.includes(needle)),
-        `commercial-pg-proofs must include ${needle}`,
-      )
-    }
-    const pgUpload = pgSteps.find((s) => s.uses === 'actions/upload-artifact@v4')
-    assert.equal(pgUpload?.with?.name, 'system-pg-receipts-tap')
-    assert.equal(pgUpload?.with?.['if-no-files-found'], 'error')
-
-    const gateJob = commDoc.jobs['commercial-unit']
-    assert.ok(gateJob, 'commercial-unit summary gate job must remain')
-    assert.equal(gateJob.name, 'selfhost-commercial-unit (known-failures diff gate)')
-    assert.deepEqual(gateJob.needs, ['scope', 'commercial-unit-shard', 'commercial-pg-proofs'])
-    assert.match(
-      gateJob.if ?? '',
-      /!cancelled\(\)\s*&&\s*\(needs\.scope\.result != 'success' \|\| needs\.scope\.outputs\.run_commercial != 'false'\)/,
-    )
-    const gateSteps = gateJob.steps ?? []
-    assert.ok(
-      gateSteps.some(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes('SHARD_RESULT') &&
-          s.run.includes('PG_PROOFS_RESULT'),
-      ),
-      'commercial-unit must explicitly assert both upstream jobs succeeded',
-    )
-    assert.ok(
-      gateSteps.some(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes('node .github/scripts/check-known-failures-policy.mjs'),
-      ),
-      'commercial-unit must run known-failures admission policy',
-    )
   })
 })
