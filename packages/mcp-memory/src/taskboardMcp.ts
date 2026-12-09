@@ -10,6 +10,7 @@
  */
 import { readFileSync } from 'node:fs'
 import {
+  TASKBOARD_TICKET_TYPES,
   type TaskboardTicketPriority,
   type TaskboardTicketSeverity,
   type TaskboardTicketType,
@@ -80,9 +81,69 @@ export interface TaskCreateArgs {
 }
 
 const CLIENT_FORBIDDEN_CREATE_KEYS = ['identifier', 'id', 'userId', 'version'] as const
+const ID_ALIAS_KEYS = ['identifier', 'ticketId', 'ticket_id', 'taskId', 'task_id', 'key'] as const
+const EXPECTED_VERSION_HINT =
+  'expectedVersion 缺失或非正整数（须传当前单据整数版本号，请先调用 task_get 获取最新 ticket.version）'
 
-function rejectClientAssignedTicketIds(args: object): TaskToolResult | null {
-  const raw = args as Record<string, unknown>
+function asRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return value as Record<string, unknown>
+}
+
+function asNonEmptyString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function findPassedIdAlias(args: unknown): { key: string; value: string } | null {
+  const raw = asRecord(args)
+  for (const key of ID_ALIAS_KEYS) {
+    const value = asNonEmptyString(raw[key])
+    if (value) return { key, value: value.replace(/\s+/g, ' ') }
+  }
+  return null
+}
+
+function describeMissingId(args: unknown): string {
+  const alias = findPassedIdAlias(args)
+  if (alias) {
+    return `id 缺失（检测到你传入了 ${alias.key}="${alias.value}"，请改用参数名 id 传面板单号如 "OCV5-42"）`
+  }
+  return 'id 缺失（请传面板单号如 "OCV5-42" 或任务 UUID）'
+}
+
+function isValidExpectedVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+function validateIdAndExpectedVersion(args: unknown):
+  | { readonly ok: true; readonly id: string; readonly expectedVersion: number }
+  | { readonly ok: false; readonly error: TaskToolResult } {
+  const raw = asRecord(args)
+  const id = asNonEmptyString(raw.id)
+  const hasValidVersion = isValidExpectedVersion(raw.expectedVersion)
+  if (!id && !hasValidVersion) {
+    return {
+      ok: false,
+      error: toolError(`缺少或无效的必填字段: 1) ${describeMissingId(raw)}；2) ${EXPECTED_VERSION_HINT}`),
+    }
+  }
+  if (!id) {
+    return {
+      ok: false,
+      error: toolError(`缺少必填字段: ${describeMissingId(raw)}；已收到: expectedVersion`),
+    }
+  }
+  if (!hasValidVersion) {
+    return {
+      ok: false,
+      error: toolError(`缺少或无效的必填字段: ${EXPECTED_VERSION_HINT}；已收到: id`),
+    }
+  }
+  return { ok: true, id, expectedVersion: raw.expectedVersion as number }
+}
+
+function rejectClientAssignedTicketIds(args: unknown): TaskToolResult | null {
+  const raw = asRecord(args)
   const hit = CLIENT_FORBIDDEN_CREATE_KEYS.filter((key) => key in raw)
   if (hit.length === 0) return null
   return toolError(
@@ -133,23 +194,63 @@ function formatApiError(res: Response, data: any): string {
 function normalizeTaskCreateArgs(args: TaskCreateArgs):
   | { readonly ok: true; readonly args: TaskCreateArgs; readonly type: TaskboardTicketType; readonly normalizedFrom?: string }
   | { readonly ok: false; readonly error: TaskToolResult } {
-  const forbidden = rejectClientAssignedTicketIds(args)
+  const raw = asRecord(args)
+  const forbidden = rejectClientAssignedTicketIds(raw)
   if (forbidden) return { ok: false, error: forbidden }
-  if (!args.projectId?.trim() || !args.type?.trim() || !args.title?.trim()) {
-    return { ok: false, error: toolError('projectId、type、title 必填') }
+
+  const projectId = asNonEmptyString(raw.projectId)
+  const title = asNonEmptyString(raw.title)
+  const rawTypeValue = raw.type
+  const rawType = asNonEmptyString(rawTypeValue)
+  const typeEnumHint = TASKBOARD_TICKET_TYPES.join('|')
+  const typeNorm = rawType ? normalizeTaskboardType(rawType) : null
+
+  const missing: string[] = []
+  const received: string[] = []
+  let invalidTypeMsg: string | null = null
+
+  if (projectId) received.push('projectId')
+  else missing.push('projectId')
+
+  if (rawType) {
+    if (typeNorm?.ok) {
+      received.push('type')
+    } else {
+      invalidTypeMsg = `非法 type="${rawType}" (可选值: ${typeEnumHint}；Allowed values: ${TASKBOARD_TICKET_TYPES.join(', ')}；alias: task -> chore)`
+    }
+  } else if (rawTypeValue !== undefined && rawTypeValue !== null && typeof rawTypeValue !== 'string') {
+    invalidTypeMsg = `非法 type=${JSON.stringify(rawTypeValue)} (可选值: ${typeEnumHint}；Allowed values: ${TASKBOARD_TICKET_TYPES.join(', ')}；alias: task -> chore)`
+  } else {
+    missing.push(`type (可选值: ${typeEnumHint})`)
   }
-  const typeNorm = normalizeTaskboardType(args.type)
-  if (!typeNorm.ok) return { ok: false, error: toolError(typeNorm.message) }
+
+  if (title) received.push('title')
+  else missing.push('title')
+
+  if (missing.length > 0 || invalidTypeMsg || !typeNorm?.ok) {
+    const parts: string[] = []
+    if (missing.length > 0) parts.push(`缺少必填字段: ${missing.join(', ')}`)
+    if (invalidTypeMsg) parts.push(invalidTypeMsg)
+    if (received.length > 0) parts.push(`已收到: ${received.join(', ')}`)
+    return { ok: false, error: toolError(`创建任务单失败: 400 ${parts.join('；')}`) }
+  }
+
   const priorityNorm = args.priority ? normalizeTaskboardPriority(args.priority) : null
-  if (priorityNorm && !priorityNorm.ok) return { ok: false, error: toolError(priorityNorm.message) }
+  if (priorityNorm && !priorityNorm.ok) {
+    return { ok: false, error: toolError(`创建任务单失败: 400 非法 ${priorityNorm.message}`) }
+  }
   const severityNorm = args.severity ? normalizeTaskboardSeverity(args.severity) : null
-  if (severityNorm && !severityNorm.ok) return { ok: false, error: toolError(severityNorm.message) }
+  if (severityNorm && !severityNorm.ok) {
+    return { ok: false, error: toolError(`创建任务单失败: 400 非法 ${severityNorm.message}`) }
+  }
   return {
     ok: true,
     type: typeNorm.value,
     normalizedFrom: typeNorm.normalizedFrom,
     args: {
       ...args,
+      projectId,
+      title,
       type: typeNorm.value,
       ...(priorityNorm ? { priority: priorityNorm.value } : {}),
       ...(severityNorm ? { severity: severityNorm.value } : {}),
@@ -177,7 +278,7 @@ export async function handleTaskCreate(
     const ident = ticket?.identifier ?? '?'
     const version = ticket?.version ?? '?'
     const lines = [
-      `✅ 已建单 \`${ident}\` v${version}: "${args.title}"`,
+      `✅ 已建单 \`${ident}\` v${version}: "${validated.args.title}"`,
       `status=\`${ticket?.status ?? 'backlog'}\` type=\`${validated.type}\``,
     ]
     if (validated.normalizedFrom) {
@@ -204,16 +305,16 @@ export interface TaskUpdateArgs {
 }
 
 function buildTaskUpdatePatch(args: TaskUpdateArgs):
-  | { readonly ok: true; readonly patch: Record<string, unknown> }
+  | { readonly ok: true; readonly id: string; readonly patch: Record<string, unknown> }
   | { readonly ok: false; readonly error: TaskToolResult } {
-  if (!args.id?.trim()) return { ok: false, error: toolError('id 必填(用面板返回的 identifier 或 uuid)') }
-  if (!Number.isInteger(args.expectedVersion)) return { ok: false, error: toolError('expectedVersion 必填(整数)') }
-  const patch: Record<string, unknown> = { expectedVersion: args.expectedVersion }
+  const checked = validateIdAndExpectedVersion(args)
+  if (!checked.ok) return checked
+  const patch: Record<string, unknown> = { expectedVersion: checked.expectedVersion }
   if (args.title !== undefined) patch.title = args.title
   if (args.body !== undefined) patch.body = args.body
   if (args.priority !== undefined) {
     const priorityNorm = normalizeTaskboardPriority(args.priority)
-    if (!priorityNorm.ok) return { ok: false, error: toolError(priorityNorm.message) }
+    if (!priorityNorm.ok) return { ok: false, error: toolError(`更新任务单失败: 400 ${priorityNorm.message}`) }
     patch.priority = priorityNorm.value
   }
   if (args.severity !== undefined) {
@@ -221,7 +322,7 @@ function buildTaskUpdatePatch(args: TaskUpdateArgs):
       patch.severity = null
     } else {
       const severityNorm = normalizeTaskboardSeverity(args.severity)
-      if (!severityNorm.ok) return { ok: false, error: toolError(severityNorm.message) }
+      if (!severityNorm.ok) return { ok: false, error: toolError(`更新任务单失败: 400 ${severityNorm.message}`) }
       patch.severity = severityNorm.value
     }
   }
@@ -229,7 +330,7 @@ function buildTaskUpdatePatch(args: TaskUpdateArgs):
   if (args.assignee !== undefined) patch.assignee = args.assignee
   if (args.blockedReason !== undefined) patch.blockedReason = args.blockedReason
   if (Object.keys(patch).length <= 1) return { ok: false, error: toolError('没有要修改的字段') }
-  return { ok: true, patch }
+  return { ok: true, id: checked.id, patch }
 }
 
 export async function handleTaskUpdate(
@@ -242,7 +343,7 @@ export async function handleTaskUpdate(
   const patch = built.patch
   const { base, headers } = gatewayBoardBase(env)
   try {
-    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(args.id)}`, {
+    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(built.id)}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify(patch),
@@ -255,7 +356,7 @@ export async function handleTaskUpdate(
     }
     if (!res.ok) return toolError(`更新任务单失败: ${formatApiError(res, data)}`)
     const ticket = data.ticket ?? data
-    return toolOk(`✅ 已更新 \`${ticket?.identifier ?? args.id}\` → v${ticket?.version ?? '?'}`)
+    return toolOk(`✅ 已更新 \`${ticket?.identifier ?? built.id}\` → v${ticket?.version ?? '?'}`)
   } catch (err: any) {
     return toolError(`更新任务单失败: ${err?.message ?? String(err)}`)
   }
@@ -272,11 +373,21 @@ export async function handleTaskComment(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  if (!args.id?.trim()) return toolError('id 必填(用面板返回的 identifier 或 uuid)')
-  if (!args.body?.trim()) return toolError('body 必填')
+  const raw = asRecord(args)
+  const id = asNonEmptyString(raw.id)
+  const body = asNonEmptyString(raw.body)
+  if (!id && !body) {
+    return toolError(`缺少必填字段: 1) ${describeMissingId(raw)}；2) body 必填`)
+  }
+  if (!id) {
+    return toolError(`缺少必填字段: ${describeMissingId(raw)}；已收到: body`)
+  }
+  if (!body) {
+    return toolError('缺少必填字段: body 必填（已收到: id）')
+  }
   const { base, headers } = gatewayBoardBase(env)
   try {
-    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(args.id)}/comment`, {
+    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(id)}/comment`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -287,7 +398,7 @@ export async function handleTaskComment(
     })
     const data = await readJson(res)
     if (!res.ok) return toolError(`写评论失败: ${formatApiError(res, data)}`)
-    return toolOk(`✅ 已在 \`${args.id}\` 写下评论`)
+    return toolOk(`✅ 已在 \`${id}\` 写下评论`)
   } catch (err: any) {
     return toolError(`写评论失败: ${err?.message ?? String(err)}`)
   }
@@ -367,9 +478,11 @@ export async function handleTaskGet(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  if (!args.id?.trim()) return toolError('id 必填(用面板返回的 identifier 或 uuid)')
+  const raw = asRecord(args)
+  const rawId = asNonEmptyString(raw.id)
+  if (!rawId) return toolError(`缺少必填字段: ${describeMissingId(raw)}`)
   const { base, headers } = gatewayBoardBase(env)
-  const id = encodeURIComponent(args.id)
+  const id = encodeURIComponent(rawId)
   try {
     const [ticketRes, commentRes] = await Promise.all([
       fetchImpl(`${base}/tickets/${id}`, { headers }),
@@ -422,15 +535,15 @@ export async function handleTaskApprove(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  if (!args.id?.trim()) return toolError('id 必填(用面板返回的 identifier 或 uuid)')
-  if (!Number.isInteger(args.expectedVersion)) return toolError('expectedVersion 必填(整数)')
+  const checked = validateIdAndExpectedVersion(args)
+  if (!checked.ok) return checked.error
   const { base, headers } = gatewayBoardBase(env)
   try {
-    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(args.id)}/approve`, {
+    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(checked.id)}/approve`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        expectedVersion: args.expectedVersion,
+        expectedVersion: checked.expectedVersion,
         owner: currentAgentRef(env),
       }),
     })
@@ -443,7 +556,7 @@ export async function handleTaskApprove(
     if (!res.ok) return toolError(`批准任务单失败: ${formatApiError(res, data)}`)
     const ticket = data.ticket ?? data
     return toolOk(
-      `✅ 已批准 \`${ticket?.identifier ?? args.id}\` → status=\`${ticket?.status ?? 'ready'}\` v${ticket?.version ?? '?'} 批准人=${ticket?.approvedBy ?? currentAgentRef(env)}`,
+      `✅ 已批准 \`${ticket?.identifier ?? checked.id}\` → status=\`${ticket?.status ?? 'ready'}\` v${ticket?.version ?? '?'} 批准人=${ticket?.approvedBy ?? currentAgentRef(env)}`,
     )
   } catch (err: any) {
     return toolError(`批准任务单失败: ${err?.message ?? String(err)}`)
