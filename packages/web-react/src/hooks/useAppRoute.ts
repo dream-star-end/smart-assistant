@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { isOrgSection, type OrgSection } from '../components/org/orgShared'
 import { isStudioPath } from '../lib/studio/path'
 import {
   type ProductFeatureId,
@@ -67,7 +68,7 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -78,6 +79,28 @@ export type WorkspaceView =
   | 'plugins'
   | 'automations'
   | 'memory'
+  | 'org'
+
+export type OrgRoute = { section: OrgSection }
+
+/** `/org` 或 `/org/<section>` → OrgRoute；未知子路径返回 null。 */
+export function parseOrgPath(pathname: string): OrgRoute | null {
+  if (pathname === '/org' || pathname === '/org/overview') return { section: 'overview' }
+  const m = /^\/org\/(members|teams|skills|reports|invoices|audit|settings)$/.exec(pathname)
+  return m ? { section: m[1] as OrgSection } : null
+}
+
+/** 组织工作区路径（默认概览省略子路径 `/org`）。 */
+export function orgPath(section?: OrgSection | null): string {
+  return !section || section === 'overview' ? '/org' : `/org/${section}`
+}
+
+/** 旧 `?panel=org`（及可选 `&section=<sec>`）自动重定向解析。 */
+export function resolveLegacyOrgRedirect(params: URLSearchParams): OrgSection | null {
+  if (parsePanelParam(params) !== 'org') return null
+  const sec = params.get('section')
+  return isOrgSection(sec) ? sec : 'overview'
+}
 
 export type MarketRouteKind = 'skill' | 'agent' | 'connector'
 
@@ -214,6 +237,7 @@ export function workspaceWantPath(
   project?: ProjectRoute | null,
   siteSlug?: string | null,
   pluginsTab?: PluginsSkillsRouteTab | null,
+  orgSection?: OrgSection | null,
 ): string {
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
@@ -222,6 +246,7 @@ export function workspaceWantPath(
   if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
+  if (workspace === 'org') return orgPath(orgSection)
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -528,6 +553,10 @@ export type UseAppRouteOptions = {
   pluginsTab?: PluginsSkillsRouteTab | null
   /** 打开/切换插件与技能工作区（popstate 反灌）。 */
   onOpenPluginsSkills?: (tab: PluginsSkillsRouteTab) => void
+  /** org 工作区当前分区（`/org` vs `/org/<section>`）。 */
+  orgSection?: OrgSection | null
+  /** 打开/切换组织工作区分区（popstate 反灌）。 */
+  onOpenOrg?: (section: OrgSection) => void
   /** popstate 反灌 board 的 view/ticket/ticketType。 */
   onPopBoardParams?: (
     view: BoardViewParam,
@@ -555,9 +584,15 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const query = new URLSearchParams(location.search)
       const poppedPanel = parsePanelParam(query)
       const legacyMarketRedirect = resolveLegacyMarketRedirect(location.pathname, query)
+      const legacyOrgRedirect = resolveLegacyOrgRedirect(query)
       const poppedSettingsSection = parseSettingsSection(query)
       cbRef.current.onPopPanel?.(
-        legacyMarketRedirect || poppedPanel === 'market' ? null : poppedPanel,
+        legacyMarketRedirect ||
+          legacyOrgRedirect ||
+          poppedPanel === 'market' ||
+          poppedPanel === 'org'
+          ? null
+          : poppedPanel,
         parseTutorialTopic(query),
         parseTutorialCase(query),
         parseTutorialCommunity(query),
@@ -572,6 +607,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const poppedProject = parseProjectPath(location.pathname)
       const poppedSites = parseSitesPath(location.pathname)
       const poppedPluginsTab = parsePluginsSkillsPath(location.pathname)
+      const poppedOrg = parseOrgPath(location.pathname)
       if (legacyMarketRedirect) {
         if (legacyMarketRedirect === 'experts') {
           cbRef.current.onPopWorkspace?.('experts')
@@ -589,6 +625,24 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           '',
           legacyMarketRedirectPath(legacyMarketRedirect) + (q ? `?${q}` : '') + location.hash,
         )
+      } else if (legacyOrgRedirect) {
+        cbRef.current.onPopWorkspace?.('org')
+        cbRef.current.onOpenOrg?.(legacyOrgRedirect)
+        const cleaned = new URLSearchParams(query)
+        cleaned.delete('panel')
+        cleaned.delete('section')
+        const q = cleaned.toString()
+        history.replaceState(
+          {},
+          '',
+          orgPath(legacyOrgRedirect) + (q ? `?${q}` : '') + location.hash,
+        )
+      } else if (poppedOrg) {
+        cbRef.current.onPopWorkspace?.('org')
+        cbRef.current.onOpenOrg?.(poppedOrg.section)
+        if (location.pathname !== orgPath(poppedOrg.section)) {
+          history.replaceState({}, '', orgPath(poppedOrg.section) + location.search + location.hash)
+        }
       } else if (id) {
         cbRef.current.onPopWorkspace?.('chat')
         if (cbRef.current.sessions.some((s) => s.id === id)) {
@@ -684,6 +738,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const projectRoute = workspace === 'project' ? (opts.projectRoute ?? null) : null
   const siteSlug = workspace === 'sites' ? (opts.siteSlug ?? null) : null
   const pluginsTab = workspace === 'plugins' ? (opts.pluginsTab ?? 'plugins') : null
+  const orgSection = workspace === 'org' ? (opts.orgSection ?? 'overview') : null
   const wantPath = workspaceWantPath(
     workspace,
     activeId,
@@ -691,6 +746,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     projectRoute,
     siteSlug,
     pluginsTab,
+    orgSection,
   )
   const routeProjectId = projectRoute?.projectId
   const prevIdRef = useRef<string | undefined>(undefined)
@@ -698,6 +754,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const prevProjectIdRef = useRef<string | undefined>(undefined)
   const prevSiteSlugRef = useRef<string | null | undefined>(undefined)
   const prevPluginsTabRef = useRef<PluginsSkillsRouteTab | null | undefined>(undefined)
+  const prevOrgSectionRef = useRef<OrgSection | null | undefined>(undefined)
   useEffect(() => {
     if (!enabled) return
     // 深链恢复未决：不回写（否则把 URL 里的 /s/<id> 或 /p/<id> 冲成当前空态的 /）。
@@ -707,20 +764,37 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     const prevProjectId = prevProjectIdRef.current
     const prevSiteSlug = prevSiteSlugRef.current
     const prevPluginsTab = prevPluginsTabRef.current
+    const prevOrgSection = prevOrgSectionRef.current
     prevIdRef.current = activeId
     prevWorkspaceRef.current = workspace
     prevProjectIdRef.current = routeProjectId
     prevSiteSlugRef.current = siteSlug
     prevPluginsTabRef.current = pluginsTab
-    if (location.pathname === wantPath) return // popstate 反灌/深链恢复:URL 已是权威
-    let suffix = location.search + location.hash
+    prevOrgSectionRef.current = orgSection
     const currentSearch = new URLSearchParams(location.search)
+    const hasLegacyOrgPanel = currentSearch.get('panel') === 'org'
+    if (location.pathname === wantPath && !hasLegacyOrgPanel) return // popstate 反灌/深链恢复:URL 已是权威
+    let suffix = location.search + location.hash
     if (isLegacyMarketPath(location.pathname) || currentSearch.get('panel') === 'market') {
       currentSearch.delete('panel')
       currentSearch.delete('tab')
       currentSearch.delete('kind')
       const q = currentSearch.toString()
       suffix = (q ? `?${q}` : '') + location.hash
+    } else if (hasLegacyOrgPanel) {
+      currentSearch.delete('panel')
+      currentSearch.delete('section')
+      const q = currentSearch.toString()
+      suffix = (q ? `?${q}` : '') + location.hash
+    }
+    // 组织工作区内切换子分区：同一工作台内换视角走 replaceState（进出 /org 走下方跨工作区 pushState）。
+    if (workspace === 'org' && prevWorkspace === 'org' && prevOrgSection !== orgSection) {
+      history.replaceState({}, '', wantPath + suffix)
+      return
+    }
+    if (workspace === 'org' && prevWorkspace === 'org') {
+      history.replaceState({}, '', wantPath + suffix)
+      return
     }
     // A-P1-4：/skills 与 /plugins 已是一级并列工作区，互切走 pushState，确保「专家 → 技能 → 插件」后退完全一致。
     if (
@@ -780,7 +854,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     }
     // 用户会话导航(切会话/新建):pushState —— 后退=上一个会话。
     history.pushState({}, '', wantPath + suffix)
-  }, [enabled, pendingSessionId, pendingProject, wantPath, activeId, workspace, routeProjectId, siteSlug, pluginsTab])
+  }, [enabled, pendingSessionId, pendingProject, wantPath, activeId, workspace, routeProjectId, siteSlug, pluginsTab, orgSection])
 
   // 面板 → ?panel= query（replaceState；关闭时清参数）。不限工作区：未登录携带
   // ?panel= 深链时面板 state 已在 App 初始化为打开（进工作区即呈现），此 effect 恰好
@@ -789,6 +863,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     if (!enabled) return
     const current = new URLSearchParams(location.search)
     const hadLegacyMarket = current.get('panel') === 'market' && activePanel !== 'market'
+    const hadLegacyOrg = current.get('panel') === 'org' && activePanel !== 'org'
     const next = withPanelParams(current, activePanel, activeTopic, activeCase, activeCommunity, {
       tab: activeTutorialTab,
       work: activeTutorialWork,
@@ -796,6 +871,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       settingsSection: activeSettingsSection,
     })
     if (hadLegacyMarket) next.delete('kind')
+    if (hadLegacyOrg) next.delete('section')
     const q = next.toString()
     if (q === current.toString()) return
     history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)

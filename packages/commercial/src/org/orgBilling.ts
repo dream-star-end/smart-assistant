@@ -121,6 +121,7 @@ export async function sumMemberOrgMonthSpend(
  */
 export async function mapOrgMonthSpendByMember(
   orgId: string | bigint,
+  runner?: QueryRunner,
 ): Promise<Map<string, bigint>> {
   const r = await query<{ user_id: string; spent: string }>(
     `SELECT cl.user_id::text AS user_id, COALESCE(SUM(-cl.delta), 0)::text AS spent
@@ -128,6 +129,7 @@ export async function mapOrgMonthSpendByMember(
       WHERE cl.org_id = $1::bigint AND ${ORG_MONTH_SPEND_FILTER}
       GROUP BY cl.user_id`,
     [String(orgId)],
+    runner,
   );
   const m = new Map<string, bigint>();
   for (const row of r.rows) m.set(row.user_id, BigInt(row.spent));

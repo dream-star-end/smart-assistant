@@ -1,28 +1,36 @@
 /**
- * 企业版 (P3.1) org 自助后台 REST 实现。
+ * 企业版 (P3.1 / OCV5-1176) org 独立工作台 REST 实现。
  * 从 api.ts 首屏静态闭包拆出，经 `createLazyApiDomain` 按需动态加载（连同 `orgBilling` 一起离开首屏）。
  */
 import type {
   AuthSession,
-  OrgSummary,
-  OrgMember,
+  OrgAuditEvent,
+  OrgAvatarColor,
+  OrgBatchInviteResult,
+  OrgDirectoryResponse,
   OrgInvitation,
-  OrgRole,
-  OrgUsageReport,
-  OrgUsageWindow,
+  OrgInvitationPreview,
+  OrgInviteLink,
   OrgInvoiceProfile,
   OrgInvoiceProfileInput,
   OrgInvoiceRequest,
-  OrgTopupResult,
-  OrgOrder,
   OrgLedgerRow,
-  OrgSkillsResponse,
-  OrgPlan,
-  OrgSubscriptionInfo,
+  OrgMember,
+  OrgOrder,
   OrgPayResult,
+  OrgPlan,
+  OrgRole,
+  OrgSettingsPatch,
+  OrgSkillsResponse,
+  OrgSubscriptionInfo,
+  OrgSummary,
+  OrgTeam,
+  OrgTopupResult,
+  OrgUsageReport,
+  OrgUsageWindow,
 } from "../types";
 import { normalizeOrgPlan, normalizeOrgSubscription } from "../orgBilling";
-import { callWithRefresh, bearerHeaders, jsonOrThrow , fetchWithExecutionGuard } from "./http";
+import { bearerHeaders, callWithRefresh, fetchWithExecutionGuard, jsonOrThrow } from "./http";
 
 /**
  * 企业席位订单下单响应 → OrgPayResult。与批次 F issueOrderQr 同形：
@@ -55,11 +63,125 @@ export const orgApiImpl = {
       ),
     ).then((b) => b.org),
 
-  // ── 成员(A 批次后端已就绪) ──────────────────────────────────────────
+  /** PATCH /api/org/settings (admin+; default_billing_enabled 仅 owner 可改)。 */
+  updateOrgSettings: (a: AuthSession, patch: OrgSettingsPatch): Promise<OrgSummary> =>
+    jsonOrThrow<{ org: OrgSummary }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/settings", {
+          method: "PATCH",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(patch),
+        }),
+      ),
+    ).then((b) => b.org),
+
+  /** GET /api/org/directory (member+，按 allow_member_directory 控制可见性与邮箱脱敏)。 */
+  getOrgDirectory: (a: AuthSession): Promise<OrgDirectoryResponse> =>
+    jsonOrThrow<OrgDirectoryResponse>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/directory", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => ({
+      directory_enabled: b.directory_enabled !== false,
+      members: Array.isArray(b.members) ? b.members : [],
+      teams: Array.isArray(b.teams) ? b.teams : [],
+    })),
+
+  // ── 部门与团队 ────────────────────────────────────────────────────────
+  listOrgTeams: (a: AuthSession): Promise<OrgTeam[]> =>
+    jsonOrThrow<{ teams: OrgTeam[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/teams", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => (Array.isArray(b.teams) ? b.teams : [])),
+
+  createOrgTeam: (
+    a: AuthSession,
+    input: {
+      name: string;
+      slug?: string;
+      description?: string;
+      color?: OrgAvatarColor;
+      monthly_budget?: string | number | null;
+      member_ids?: string[];
+      lead_ids?: string[];
+    },
+  ): Promise<OrgTeam> =>
+    jsonOrThrow<{ team: OrgTeam }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/teams", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(input),
+        }),
+      ),
+    ).then((b) => b.team),
+
+  updateOrgTeam: (
+    a: AuthSession,
+    teamId: string,
+    patch: {
+      name?: string;
+      slug?: string;
+      description?: string;
+      color?: OrgAvatarColor;
+      monthly_budget?: string | number | null;
+    },
+  ): Promise<OrgTeam> =>
+    jsonOrThrow<{ team: OrgTeam }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/org/teams/${encodeURIComponent(teamId)}`, {
+          method: "PATCH",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(patch),
+        }),
+      ),
+    ).then((b) => b.team),
+
+  deleteOrgTeam: (a: AuthSession, teamId: string): Promise<void> =>
+    jsonOrThrow<unknown>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/org/teams/${encodeURIComponent(teamId)}`, {
+          method: "DELETE",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then(() => undefined),
+
+  setOrgTeamMembers: (
+    a: AuthSession,
+    teamId: string,
+    members: Array<{ user_id: string; team_role?: "lead" | "member" }>,
+  ): Promise<OrgTeam> =>
+    jsonOrThrow<{ team: OrgTeam }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/org/teams/${encodeURIComponent(teamId)}/members`, {
+          method: "PUT",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ members }),
+        }),
+      ),
+    ).then((b) => b.team),
+
+  // ── 成员与邀请 ────────────────────────────────────────────────────────
   listOrgMembers: (a: AuthSession): Promise<OrgMember[]> =>
     jsonOrThrow<{ members: OrgMember[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/members", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/members", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.members),
 
@@ -101,21 +223,55 @@ export const orgApiImpl = {
   listOrgInvitations: (a: AuthSession): Promise<OrgInvitation[]> =>
     jsonOrThrow<{ invitations: OrgInvitation[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/invitations", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/invitations", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.invitations),
 
-  createOrgInvitation: (a: AuthSession, email: string, orgRole: OrgRole): Promise<void> =>
+  createOrgInvitation: (
+    a: AuthSession,
+    email: string,
+    orgRole: OrgRole,
+    teamId?: string | null,
+  ): Promise<void> =>
     jsonOrThrow<unknown>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/org/invitations", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
-          body: JSON.stringify({ email, org_role: orgRole }),
+          body: JSON.stringify({
+            email,
+            org_role: orgRole,
+            ...(teamId != null && teamId !== "" ? { team_id: teamId } : {}),
+          }),
         }),
       ),
     ).then(() => undefined),
+
+  createBatchOrgInvitations: (
+    a: AuthSession,
+    input: {
+      emails: string[];
+      org_role: Exclude<OrgRole, "owner">;
+      team_id?: string | null;
+    },
+  ): Promise<OrgBatchInviteResult> =>
+    jsonOrThrow<OrgBatchInviteResult>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/invitations/batch", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(input),
+        }),
+      ),
+    ).then((b) => ({
+      invited: Array.isArray(b.invited) ? b.invited : [],
+      skipped: Array.isArray(b.skipped) ? b.skipped : [],
+    })),
 
   revokeOrgInvitation: (a: AuthSession, id: string): Promise<void> =>
     jsonOrThrow<unknown>(
@@ -127,6 +283,62 @@ export const orgApiImpl = {
         }),
       ),
     ).then(() => undefined),
+
+  listOrgInviteLinks: (a: AuthSession): Promise<OrgInviteLink[]> =>
+    jsonOrThrow<{ links: OrgInviteLink[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/invite-links", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => (Array.isArray(b.links) ? b.links : [])),
+
+  createOrgInviteLink: (
+    a: AuthSession,
+    input: {
+      label?: string;
+      org_role?: Exclude<OrgRole, "owner">;
+      team_id?: string | null;
+      max_uses?: number | null;
+      expires_in_days?: number;
+    },
+  ): Promise<OrgInviteLink> =>
+    jsonOrThrow<{ link: OrgInviteLink }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/invite-links", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(input),
+        }),
+      ),
+    ).then((b) => b.link),
+
+  revokeOrgInviteLink: (a: AuthSession, id: string): Promise<void> =>
+    jsonOrThrow<unknown>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/org/invite-links/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then(() => undefined),
+
+  /** GET /api/org/invitations/preview?token=...（仅 requireAuth，不消耗 token）。 */
+  previewOrgInvitation: (a: AuthSession, token: string): Promise<OrgInvitationPreview> =>
+    jsonOrThrow<OrgInvitationPreview & { preview?: OrgInvitationPreview }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(
+          `/api/org/invitations/preview?token=${encodeURIComponent(token)}`,
+          {
+            credentials: "include",
+            headers: bearerHeaders(t),
+          },
+        ),
+      ),
+    ).then((b) => (b.preview ? b.preview : b)),
 
   /** POST /api/org/invitations/accept(受邀者尚非成员,仅 requireAuth)。 */
   acceptOrgInvitation: (
@@ -144,6 +356,55 @@ export const orgApiImpl = {
       ),
     ).then((b) => ({ org_id: b.org_id, org_role: b.org_role })),
 
+  // ── 审计日志与治理动作 ────────────────────────────────────────────────
+  listOrgAuditEvents: (
+    a: AuthSession,
+    opts?: { limit?: number; category?: string; q?: string },
+  ): Promise<OrgAuditEvent[]> => {
+    const params = new URLSearchParams();
+    if (opts?.limit != null) params.set("limit", String(opts.limit));
+    if (opts?.category && opts.category !== "all") params.set("category", opts.category);
+    if (opts?.q?.trim()) params.set("q", opts.q.trim());
+    const qs = params.toString();
+    return jsonOrThrow<{ events: OrgAuditEvent[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/org/audit${qs ? `?${qs}` : ""}`, {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => (Array.isArray(b.events) ? b.events : []));
+  },
+
+  /** POST /api/org/leave (admin / member 自主退出当前组织)。 */
+  leaveOrg: (a: AuthSession): Promise<void> =>
+    jsonOrThrow<unknown>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/leave", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({}),
+        }),
+      ),
+    ).then(() => undefined),
+
+  /** POST /api/org/transfer-owner (仅 owner 可将组织所有权转让给现有成员)。 */
+  transferOrgOwner: (a: AuthSession, newOwnerUserId: string): Promise<void> =>
+    jsonOrThrow<unknown>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/org/transfer-owner", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({
+            user_id: newOwnerUserId,
+            new_owner_user_id: newOwnerUserId,
+          }),
+        }),
+      ),
+    ).then(() => undefined),
+
   // ── 报表(D 批次,本文件权威) ────────────────────────────────────────
   getOrgUsage: (a: AuthSession, window: OrgUsageWindow): Promise<OrgUsageReport> =>
     jsonOrThrow<OrgUsageReport>(
@@ -159,7 +420,10 @@ export const orgApiImpl = {
   getOrgInvoiceProfile: (a: AuthSession): Promise<OrgInvoiceProfile | null> =>
     jsonOrThrow<{ profile: OrgInvoiceProfile | null }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/invoice-profile", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/invoice-profile", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.profile),
 
@@ -181,7 +445,10 @@ export const orgApiImpl = {
   listOrgInvoices: (a: AuthSession): Promise<OrgInvoiceRequest[]> =>
     jsonOrThrow<{ invoices: OrgInvoiceRequest[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/invoices", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/invoices", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.invoices),
 
@@ -214,21 +481,30 @@ export const orgApiImpl = {
   getOrgBalance: (a: AuthSession): Promise<string> =>
     jsonOrThrow<{ credits: string }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/balance", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/balance", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.credits),
 
   listOrgOrders: (a: AuthSession): Promise<OrgOrder[]> =>
     jsonOrThrow<{ rows: OrgOrder[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/orders", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/orders", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.rows ?? []),
 
   listOrgLedger: (a: AuthSession): Promise<OrgLedgerRow[]> =>
     jsonOrThrow<{ rows: OrgLedgerRow[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/ledger", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/ledger", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.rows ?? []),
 
@@ -236,7 +512,10 @@ export const orgApiImpl = {
   getOrgSkills: (a: AuthSession): Promise<OrgSkillsResponse> =>
     jsonOrThrow<OrgSkillsResponse>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/skills", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/skills", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => ({ installed: b.installed ?? [], available: b.available ?? [] })),
 
@@ -269,7 +548,10 @@ export const orgApiImpl = {
   getOrgPlans: (a: AuthSession): Promise<OrgPlan[]> =>
     jsonOrThrow<{ plans?: unknown[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/plans", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/plans", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => (Array.isArray(b.plans) ? b.plans : []).map(normalizeOrgPlan)),
 
@@ -297,7 +579,10 @@ export const orgApiImpl = {
   getOrgSubscription: (a: AuthSession): Promise<OrgSubscriptionInfo> =>
     jsonOrThrow<{ subscription?: unknown; plans?: unknown[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/org/subscription", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/org/subscription", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => ({
       subscription: normalizeOrgSubscription(b.subscription),

@@ -2901,4 +2901,32 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     expect(newChatSvg).toHaveClass("oc-sb-solar-icon", "oc-sb-solar-newChat");
     expect(newChatSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
   });
+
+  it("OCV5-1176: 账号菜单对无组织用户显示「组织与团队」，对有组织成员（含 member）显示组织名与角色徽章", () => {
+    const onOpenOrg = vi.fn();
+    const { unmount } = renderSidebar({
+      user: { id: "u1", displayName: "测试用户", roles: ["user"], org: null },
+      onOpenOrg,
+    });
+    openAccountMenu();
+    const noOrgItem = screen.getByTestId("account-menu-org-item");
+    expect(noOrgItem).toHaveTextContent("组织与团队");
+    fireEvent.click(noOrgItem);
+    expect(onOpenOrg).toHaveBeenCalledTimes(1);
+    unmount();
+
+    renderSidebar({
+      user: {
+        id: "u1",
+        displayName: "普通成员",
+        roles: ["user"],
+        org: { id: "o1", name: "启序研究院", role: "member", status: "active", billing_enabled: true },
+      },
+      onOpenOrg,
+    });
+    openAccountMenu();
+    const memberItem = screen.getByTestId("account-menu-org-item");
+    expect(memberItem).toHaveTextContent("启序研究院");
+    expect(memberItem).toHaveTextContent("成员");
+  });
 });

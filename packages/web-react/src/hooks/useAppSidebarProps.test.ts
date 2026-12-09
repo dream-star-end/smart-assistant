@@ -160,4 +160,42 @@ describe("buildAppSidebarProps（A-P1-2 / A-P1-3）", () => {
     expect(setMobileNavOpen).toHaveBeenCalledWith(false);
     expect(setChangelogOpen).toHaveBeenCalledWith(true);
   });
+
+  it("OCV5-1176: 非 demo 已登录态下所有用户（无组织 / member / admin / owner）均可打开 /org 工作台，且 orgOpen 时清空侧栏会话选中态", () => {
+    const openOrg = vi.fn();
+    const setMobileNavOpen = vi.fn();
+
+    // 尚无组织用户
+    const noOrgProps = buildAppSidebarProps(
+      makeInput({
+        user: { id: "u1", displayName: "无组织用户", roles: ["user"], org: null },
+        overlays: { ...makeInput().overlays, setMobileNavOpen },
+        navActions: { ...makeInput().navActions, openOrg },
+      }),
+    );
+    expect(noOrgProps.account.onOpenOrg).toBeTypeOf("function");
+    noOrgProps.account.onOpenOrg?.();
+    expect(setMobileNavOpen).toHaveBeenCalledWith(false);
+    expect(openOrg).toHaveBeenCalledTimes(1);
+
+    // member 普通成员
+    const memberProps = buildAppSidebarProps(
+      makeInput({
+        user: {
+          id: "u1",
+          displayName: "普通成员",
+          roles: ["user"],
+          org: { id: "o1", name: "Acme", role: "member", status: "active", billing_enabled: true },
+        },
+        orgOpen: true,
+        activeId: "s1",
+      }),
+    );
+    expect(memberProps.account.onOpenOrg).toBeTypeOf("function");
+    expect(memberProps.sessionData.activeId).toBeUndefined();
+
+    // demo 态不暴露组织入口
+    const demoProps = buildAppSidebarProps(makeInput({ demo: true }));
+    expect(demoProps.account.onOpenOrg).toBeUndefined();
+  });
 });

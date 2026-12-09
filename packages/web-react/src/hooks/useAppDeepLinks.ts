@@ -34,6 +34,7 @@ export type AppDeepLinksInput = {
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setLockedModels: React.Dispatch<React.SetStateAction<LockedPublicModel[]>>;
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  openOrgWorkspace?: () => void;
   setManageAutoAuthorizePluginSlug?: React.Dispatch<React.SetStateAction<string | null>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setModels: React.Dispatch<React.SetStateAction<PublicModel[]>>;
@@ -64,6 +65,7 @@ export function useAppDeepLinks({
   setComposerPrefill,
   setLockedModels,
   openPluginsSkills,
+  openOrgWorkspace,
   setManageAutoAuthorizePluginSlug,
   setModelPrefs,
   setModels,
@@ -183,8 +185,9 @@ export function useAppDeepLinks({
     if (touched) replaceSearchParams(sp);
   }, [demo, toast, openPluginsSkills, setManageAutoAuthorizePluginSlug]);
 
-  // 组织邀请接受流:URL 带 ?orgInvite=<token>。已登录 → 确认弹层 → accept → 刷新 /api/me;
-  // 未登录 → token 留在 URL(不清),先走 AuthGate 登录/注册,进工作区后本 effect 再触发续接。
+  // 组织邀请接受流:URL 带 ?orgInvite=<token>。
+  // OCV5-1176: 传入 openOrgWorkspace 时直接进入独立组织引导页（OrgOnboardingView 预览组织名片并确认接受，保留 orgInvite 参数供引导页读取）；
+  // 未传 openOrgWorkspace 时保留旧 confirmDialog 兜底。
   const orgInviteTokenRef = useRef<string | null>(
     !demo && routingEnabled ? new URLSearchParams(location.search).get("orgInvite") : null,
   );
@@ -196,6 +199,10 @@ export function useAppDeepLinks({
     // 未进工作区(未登录)→ 保留 token,等登录完成后再处理(effect 依赖变化会重跑)。
     if (!inWorkspace || !auth || !user) return;
     orgInviteHandledRef.current = true;
+    if (openOrgWorkspace) {
+      openOrgWorkspace();
+      return;
+    }
     const a = auth;
     void (async () => {
       const ok = await confirmDialog({
@@ -216,7 +223,7 @@ export function useAppDeepLinks({
         toast(apiErrorMessage(e, "接受组织邀请失败"), "error");
       }
     })();
-  }, [demo, inWorkspace, auth, user, confirmDialog, refreshMe, toast]);
+  }, [demo, inWorkspace, auth, user, confirmDialog, refreshMe, toast, openOrgWorkspace]);
 
   // 进入登录页（view=app 且未认证）时拉公开配置：决定 AuthGate 是否渲染真 Turnstile
   // widget。短暂失败自动重试；停在首页（home）/demo/已登录均不拉。

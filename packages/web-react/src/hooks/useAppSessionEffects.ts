@@ -3,6 +3,7 @@ import { isCodexEngineModel, type CursorContextTier } from "@openclaude/protocol
 import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { ModelSwitchCostRequest } from "@openclaude/protocol/modelSwitchCost";
+import type { OrgSection } from "../components/org/orgShared";
 import { DEFAULT_AGENT, type Agent } from "../lib/agents";
 import { api } from "../lib/api";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
@@ -552,6 +553,7 @@ export function isDraftPreparationEnabled(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  orgOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
@@ -568,7 +570,8 @@ export function isDraftPreparationEnabled(input: {
     input.expertsOpen ||
     input.pluginsSkillsOpen ||
     input.automationsOpen ||
-    input.memoryOpen
+    input.memoryOpen ||
+    input.orgOpen
   )
     return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
@@ -647,6 +650,10 @@ export function useAppRouteSync(input: {
   setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   memoryOpen?: boolean;
   setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  orgOpen?: boolean;
+  setOrgOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  orgSection?: OrgSection;
+  openOrg?: (section?: OrgSection) => void;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -684,9 +691,11 @@ export function useAppRouteSync(input: {
                 ? "automations"
                 : input.memoryOpen
                   ? "memory"
-                  : input.projectHome
-                    ? "project"
-                    : "chat";
+                  : input.orgOpen
+                    ? "org"
+                    : input.projectHome
+                      ? "project"
+                      : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -725,12 +734,15 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(false);
       input.setAutomationsOpenState?.(false);
       input.setMemoryOpenState?.(false);
+      input.setOrgOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
     onOpenSites: (slug) => input.openSites(slug),
     pluginsTab: input.pluginsSkillsTab,
     onOpenPluginsSkills: (tab) => input.openPluginsSkills?.(tab),
+    orgSection: input.orgSection,
+    onOpenOrg: (section) => input.openOrg?.(section),
     onPopWorkspace: (ws) => {
       if (ws === "memory") {
         input.setBoardOpenState(false);
@@ -741,6 +753,7 @@ export function useAppRouteSync(input: {
         input.setPluginsSkillsOpenState?.(false);
         input.setAutomationsOpenState?.(false);
         input.setMemoryOpenState?.(false);
+        input.setOrgOpenState?.(false);
         input.setProjectHome(null);
         overlays.setSubscribeOpenSignal(0);
         overlays.setSettingsMobileLanding("detail");
@@ -758,6 +771,7 @@ export function useAppRouteSync(input: {
         input.setPluginsSkillsOpenState?.(false);
         input.setAutomationsOpenState?.(false);
         input.setMemoryOpenState?.(false);
+        input.setOrgOpenState?.(false);
         input.setProjectHome(null);
         return;
       }
@@ -771,6 +785,7 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
       input.setMemoryOpenState?.(false);
+      input.setOrgOpenState?.(ws === "org");
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { _resetLazyCentersPrefetchForTest, prefetchLazyCentersOnIdle } from "./appLazyViews";
+import {
+  OrgWorkspaceView,
+  _resetLazyCentersPrefetchForTest,
+  prefetchLazyCentersOnIdle,
+} from "./appLazyViews";
 
 const automationsImportSpy = vi.fn();
 const memoryImportSpy = vi.fn();
+const orgWorkspaceImportSpy = vi.fn();
 
 vi.mock("./components/manage/AutomationsWorkspaceView", () => {
   automationsImportSpy();
@@ -14,11 +19,17 @@ vi.mock("./components/manage/MemoryWorkspaceView", () => {
   return { MemoryWorkspaceView: () => null };
 });
 
+vi.mock("./components/org/OrgWorkspaceView", () => {
+  orgWorkspaceImportSpy();
+  return { OrgWorkspaceView: () => null };
+});
+
 describe("prefetchLazyCentersOnIdle (OCV5-870 / OCV5-881)", () => {
   afterEach(() => {
     _resetLazyCentersPrefetchForTest();
     automationsImportSpy.mockClear();
     memoryImportSpy.mockClear();
+    orgWorkspaceImportSpy.mockClear();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -46,5 +57,7 @@ describe("prefetchLazyCentersOnIdle (OCV5-870 / OCV5-881)", () => {
     cancel();
     expect(automationsImportSpy).not.toHaveBeenCalled();
     expect(memoryImportSpy).not.toHaveBeenCalled();
+    expect(orgWorkspaceImportSpy).toHaveBeenCalled();
+    expect(typeof OrgWorkspaceView.preload).toBe("function");
   });
 });

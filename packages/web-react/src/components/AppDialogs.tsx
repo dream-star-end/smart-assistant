@@ -186,6 +186,7 @@ export type AppDialogsNavigationProps = {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  orgOpen?: boolean;
   sites?: readonly PaletteSiteItem[];
   openManage: (tab: ManageTab) => void;
   openRepo: () => void;
@@ -267,7 +268,7 @@ type DialogHostProps = AppDialogsProps & {
 function isInNonChatWorkspace(nav: AppDialogsNavigationProps): boolean {
   return Boolean(
     nav.boardOpen || nav.sitesOpen || nav.libraryOpen || nav.expertsOpen ||
-      nav.pluginsSkillsOpen || nav.automationsOpen || nav.memoryOpen,
+      nav.pluginsSkillsOpen || nav.automationsOpen || nav.memoryOpen || nav.orgOpen,
   );
 }
 

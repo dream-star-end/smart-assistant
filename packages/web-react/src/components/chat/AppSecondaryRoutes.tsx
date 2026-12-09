@@ -418,6 +418,32 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
   const catalog = renderCatalogWorkspacesBranch(props, withBackToChat);
   if (catalog) return catalog;
 
+  if (props.orgOpen && !demo && views.OrgWorkspaceView) {
+    const OrgView = views.OrgWorkspaceView;
+    return withBackToChat(
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <OrgView
+          auth={auth}
+          user={props.user ?? null}
+          section={props.orgSection ?? "overview"}
+          onSectionChange={(sec) => props.onChangeOrgSection?.(sec)}
+          onRefreshMe={props.onRefreshMe}
+          onAskInChat={(text) => {
+            props.setBoardOpen(false);
+            props.handleNew();
+            props.setComposerPrefill({ text, nonce: Date.now() });
+          }}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>,
+    );
+  }
+
   if (props.automationsOpen && !demo && auth) {
     return (
       <LazyBoundary fallback={<views.SplashFallback />}>

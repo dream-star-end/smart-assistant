@@ -12,6 +12,7 @@ import {
   parseLegacyMarketKind,
   parseLibraryPath,
   parseMemoryPath,
+  parseOrgPath,
   parsePanelParam,
   parsePluginsSkillsPath,
   parseProjectPath,
@@ -23,12 +24,14 @@ import {
   parseTutorialTab,
   parseTutorialTopic,
   parseTutorialWork,
+  orgPath,
   pluginsSkillsPath,
   preferredBoardView,
   projectPath,
   readLocationRoute,
   replaceSearchParams,
   resolveLegacyMarketRedirect,
+  resolveLegacyOrgRedirect,
   sitesPath,
   tutorialHref,
   type UseAppRouteOptions,
@@ -1089,5 +1092,93 @@ describe('专家工作区 /experts 与旧 /market/* 兼容重定向（OCV5-1040�
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     expect(onPopWorkspace).toHaveBeenLastCalledWith('experts')
+  })
+
+  it('OCV5-1176: /org 与 /org/<section> 一级工作区路由、子分区 replaceState 及旧 ?panel=org 重定向（完整保留 ?orgInvite=）', () => {
+    expect(parseOrgPath('/org')).toEqual({ section: 'overview' })
+    expect(parseOrgPath('/org/members')).toEqual({ section: 'members' })
+    expect(parseOrgPath('/org/teams')).toEqual({ section: 'teams' })
+    expect(parseOrgPath('/org/audit')).toEqual({ section: 'audit' })
+    expect(parseOrgPath('/org/settings')).toEqual({ section: 'settings' })
+    expect(parseOrgPath('/org/unknown')).toBeNull()
+    expect(orgPath('overview')).toBe('/org')
+    expect(orgPath('teams')).toBe('/org/teams')
+
+    expect(resolveLegacyOrgRedirect(new URLSearchParams('panel=org'))).toBe('overview')
+    expect(resolveLegacyOrgRedirect(new URLSearchParams('panel=org&section=audit'))).toBe('audit')
+    expect(resolveLegacyOrgRedirect(new URLSearchParams('panel=settings'))).toBeNull()
+
+    // 启动带旧 ?panel=org&section=teams&orgInvite=tok_123 自动迁移到 /org/teams 并完整保留 orgInvite
+    window.history.replaceState({}, '', '/?panel=org&section=teams&orgInvite=tok_123')
+    const { unmount } = renderHook(() =>
+      useAppRoute({
+        enabled: true,
+        inWorkspace: true,
+        activeId: undefined,
+        sessions: [],
+        serverListSettled: true,
+        pendingSessionId: null,
+        clearPendingSession: () => {},
+        selectSession: () => {},
+        onPopToRoot: () => {},
+        activePanel: null,
+        workspace: 'org',
+        orgSection: 'teams',
+      }),
+    )
+    expect(window.location.pathname).toBe('/org/teams')
+    expect(window.location.search).toBe('?orgInvite=tok_123')
+    unmount()
+
+    // 对话 ↔ /org 用 pushState，/org 内子分区切换用 replaceState
+    window.history.replaceState({}, '', '/')
+    const push = vi.spyOn(window.history, 'pushState')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const onPopWorkspace = vi.fn()
+    const onOpenOrg = vi.fn()
+    const makeOrgOpts = (
+      workspace: 'chat' | 'org',
+      orgSection: 'overview' | 'members' | 'settings' = 'overview',
+    ): UseAppRouteOptions => ({
+      enabled: true,
+      inWorkspace: true,
+      activeId: undefined,
+      sessions: [],
+      serverListSettled: true,
+      pendingSessionId: null,
+      clearPendingSession: () => {},
+      selectSession: () => {},
+      onPopToRoot: () => {},
+      activePanel: null,
+      workspace,
+      orgSection,
+      onPopWorkspace,
+      onOpenOrg,
+    })
+
+    const { rerender } = renderHook((o: UseAppRouteOptions) => useAppRoute(o), {
+      initialProps: makeOrgOpts('chat'),
+    })
+    push.mockClear()
+    replace.mockClear()
+
+    rerender(makeOrgOpts('org', 'overview'))
+    expect(window.location.pathname).toBe('/org')
+    expect(push).toHaveBeenCalledTimes(1)
+
+    rerender(makeOrgOpts('org', 'settings'))
+    expect(window.location.pathname).toBe('/org/settings')
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(replace).toHaveBeenCalledTimes(1)
+
+    // popstate 访问旧 ?panel=org&orgInvite=abc
+    act(() => {
+      window.history.replaceState({}, '', '/?panel=org&section=members&orgInvite=abc')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('org')
+    expect(onOpenOrg).toHaveBeenLastCalledWith('members')
+    expect(window.location.pathname).toBe('/org/members')
+    expect(window.location.search).toBe('?orgInvite=abc')
   })
 })

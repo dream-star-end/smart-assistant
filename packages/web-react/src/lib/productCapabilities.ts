@@ -23,7 +23,15 @@ export type SettingsDestinationSection =
   | "about";
 export type MarketplaceDestinationTab = "browse" | "installed" | "publish";
 export type MarketplaceDestinationKind = "skill" | "agent" | "connector";
-export type OrgDestinationSection = "overview" | "members" | "skills" | "reports" | "invoices";
+export type OrgDestinationSection =
+  | "overview"
+  | "members"
+  | "teams"
+  | "skills"
+  | "reports"
+  | "invoices"
+  | "audit"
+  | "settings";
 
 export type TutorialDestination =
   | { kind: "new-chat" }

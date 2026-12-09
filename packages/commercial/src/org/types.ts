@@ -1,13 +1,36 @@
 /**
- * 企业版(P3.1)org 子系统共享类型 + 错误 + 角色序。
+ * 企业版(P3.1 / OCV5-1176)org 子系统共享类型 + 错误 + 角色序 + 治理辅助纯函数。
  *
- * 单独抽出避免 orgs/memberships/invitations/requireOrgRole 之间的循环依赖:
- * 它们都依赖 OrgRole / OrgError / 角色比较,但彼此不应互相 import 全部。
+ * 单独抽出避免 orgs/memberships/invitations/orgTeams/orgInviteLinks/orgAudit/requireOrgRole
+ * 之间的循环依赖:它们都依赖 OrgRole / OrgError / 颜色与邮箱脱敏辅助,但彼此不应互相 import 全部。
  */
 
 export type OrgRole = "owner" | "admin" | "member";
 export type OrgStatus = "active" | "suspended" | "deleting" | "deleted";
 export type MembershipStatus = "active" | "suspended";
+export type OrgAvatarColor = "terracotta" | "ink" | "forest" | "ocean" | "amber" | "plum";
+export type OrgTeamRole = "lead" | "member";
+
+export const ORG_AVATAR_COLORS: readonly OrgAvatarColor[] = [
+  "terracotta",
+  "ink",
+  "forest",
+  "ocean",
+  "amber",
+  "plum",
+];
+
+export function isOrgAvatarColor(v: unknown): v is OrgAvatarColor {
+  return typeof v === "string" && (ORG_AVATAR_COLORS as readonly string[]).includes(v);
+}
+
+export interface OrgMemberTeamBadge {
+  id: string;
+  name: string;
+  slug: string;
+  color: OrgAvatarColor;
+  team_role: OrgTeamRole;
+}
 
 /**
  * 路由鉴权门槛(§17.3):真实 org 角色 + 计费伪角色 'billing'。
@@ -46,4 +69,109 @@ export class OrgError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+/** 通讯录非管理员视角 / 邀请预览的邮箱掩码脱敏:user@domain.com → u***@domain.com。 */
+export function maskDirectoryEmail(email: string): string {
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf("@");
+  if (atIdx <= 0 || atIdx === trimmed.length - 1) return "***";
+  const firstChar = trimmed[0]!;
+  const domain = trimmed.slice(atIdx + 1);
+  return `${firstChar}***@${domain}`;
+}
+
+const EMAIL_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * 归一化并校验邮箱域名白名单:去前导 `@`、trim、lowercase、校验合法域名格式、去重。
+ */
+export function normalizeAllowedEmailDomains(domains: readonly string[]): string[] {
+  if (domains.length > 50) {
+    throw new OrgError(400, "VALIDATION", "allowed_email_domains may contain at most 50 domains");
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of domains) {
+    if (typeof raw !== "string") {
+      throw new OrgError(400, "VALIDATION", "allowed_email_domains items must be strings");
+    }
+    const cleaned = raw.trim().replace(/^@+/, "").toLowerCase();
+    if (!cleaned) continue;
+    if (cleaned.length > 253 || !EMAIL_DOMAIN_RE.test(cleaned)) {
+      throw new OrgError(400, "VALIDATION", `invalid email domain: ${raw}`);
+    }
+    if (!seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+/**
+ * 判断受邀/加入者邮箱是否满足组织 `allowed_email_domains`。空数组表示不限制域名。
+ */
+export function isEmailDomainAllowed(email: string, allowedDomains: readonly string[]): boolean {
+  if (!allowedDomains || allowedDomains.length === 0) return true;
+  const trimmed = email.trim().toLowerCase();
+  const atIdx = trimmed.lastIndexOf("@");
+  if (atIdx <= 0 || atIdx === trimmed.length - 1) return false;
+  const domain = trimmed.slice(atIdx + 1);
+  return allowedDomains.some((d) => d.trim().toLowerCase() === domain);
+}
+
+/** PostgreSQL signed 64-bit BIGINT 上限 (`2^63 - 1`)。 */
+export const MAX_PG_BIGINT = 9_223_372_036_854_775_807n;
+
+/**
+ * 安全解析预算/阈值字段为 PG `BIGINT`:
+ * - JSON number 必须通过 `Number.isSafeInteger`（防止超出 `2^53 - 1` 静默舍入写错金额）;
+ * - 十进制字符串必须匹配 `/^[0-9]+$/`;
+ * - 值不得超过 PostgreSQL signed `BIGINT` 上限 `9223372036854775807`。
+ */
+export function parseSafePgBigint(
+  raw: unknown,
+  field: string,
+  opts?: { allowZero?: boolean },
+): bigint {
+  const allowZero = opts?.allowZero === true;
+  let v: bigint;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw)) {
+      throw new OrgError(
+        400,
+        "VALIDATION",
+        `${field} exceeds JS safe integer precision; pass a decimal string within PostgreSQL bigint range`,
+      );
+    }
+    if (raw < 0) {
+      throw new OrgError(
+        400,
+        "VALIDATION",
+        `${field} must be a ${allowZero ? "non-negative" : "positive"} integer`,
+      );
+    }
+    v = BigInt(raw);
+  } else if (typeof raw === "string" && /^[0-9]+$/.test(raw.trim())) {
+    v = BigInt(raw.trim());
+  } else {
+    throw new OrgError(
+      400,
+      "VALIDATION",
+      `${field} must be a ${allowZero ? "non-negative" : "positive"} integer`,
+    );
+  }
+
+  if (!allowZero && v <= 0n) {
+    throw new OrgError(400, "VALIDATION", `${field} must be > 0 (use null to clear)`);
+  }
+  if (v > MAX_PG_BIGINT) {
+    throw new OrgError(
+      400,
+      "VALIDATION",
+      `${field} exceeds PostgreSQL bigint maximum (${MAX_PG_BIGINT.toString()})`,
+    );
+  }
+  return v;
 }
