@@ -179,22 +179,21 @@ CREATE INDEX IF NOT EXISTS idx_org_audit_events_org_time
 -- compat: read-only preflight — NEVER auto-revoke pending invitations (data-loss guard).
 -- Duplicate pending invites for the same (org_id, lower(email)) must be resolved by an operator
 -- before the unique partial index below can be created; abort loudly instead of silently revoking.
+-- Only the number of duplicate groups is reported (never emails/org ids) to avoid leaking PII into logs.
 DO $$
 DECLARE
-  dup_detail TEXT;
+  dup_groups INT;
 BEGIN
-  SELECT string_agg(format('org_id=%s email=%s count=%s', d.org_id, d.email, d.cnt),
-                    '; ' ORDER BY d.org_id, d.email)
-    INTO dup_detail
+  SELECT count(*) INTO dup_groups
     FROM (
-      SELECT org_id, lower(email) AS email, count(*) AS cnt
+      SELECT 1
         FROM org_invitations
        WHERE accepted_at IS NULL AND revoked_at IS NULL
        GROUP BY org_id, lower(email)
       HAVING count(*) > 1
     ) d;
-  IF dup_detail IS NOT NULL THEN
-    RAISE EXCEPTION '20261210002000 fail-loud: duplicate pending invitations require manual resolution before this migration (no auto-revoke). Runbook: revoke all but the intended invite per (org_id, email), then re-run migrate. Duplicates: %', dup_detail;
+  IF dup_groups > 0 THEN
+    RAISE EXCEPTION '20261210002000 fail-loud: % duplicate pending-invitation group(s) require manual resolution (no auto-revoke). Runbook: SELECT org_id, lower(email), count(*) FROM org_invitations WHERE accepted_at IS NULL AND revoked_at IS NULL GROUP BY 1,2 HAVING count(*) > 1; then revoke all but the intended invite per group and re-run migrate.', dup_groups;
   END IF;
 END $$;
 
