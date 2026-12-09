@@ -3,10 +3,11 @@
  * ocSiteDev — zero-config single-port local fullstack simulator for *.congjianai.com.
  * Simulates static/SPA serving, /api/* 404 isolation, robots.txt, Set-Cookie filtering,
  * hot-reloaded server/api.{mjs,ts,js}, SQLite (.oc-site-dev/site.db), SSE,
- * /__oc_event, /__oc_realtime/:room, /__oc_site_auth/login, and /__oc_site_ai.
+ * /__oc_event, /__oc_realtime/:room, /__oc_site_auth/login, /__oc_site_ai, and /__oc_site_pay.
  */
 
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { builtinModules, createRequire } from 'node:module'
@@ -24,6 +25,7 @@ const MAX_EVENT_BODY = 4 * 1024
 const MAX_RT_BODY = 16 * 1024
 const MAX_RT_CLIENTS = 32
 const RT_HEARTBEAT_MS = 20_000
+const SAFE_PAY_ORDER_NO_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 const RESERVED_COOKIE_PREFIXES = ['oc_site_auth', '__oc_site_preview', '__host-oc', 'oc_session']
 const BUILD_OUTPUT_DIR_NAMES = ['dist', 'build', 'out', 'public', '.next']
@@ -62,6 +64,22 @@ interface SseController {
 }
 interface RealtimeClient { res: ServerResponse; hb: ReturnType<typeof setInterval> }
 export interface RecordedEvent { name: string; slot?: string; target?: string; ts: string }
+interface MockSitePayOrder {
+  orderNo: string
+  slug: string
+  sku: string
+  title: string
+  amountCents: string
+  provider: 'dev_mock'
+  status: 'pending' | 'paid' | 'expired' | 'refunded' | 'canceled'
+  earningStatus: 'none' | 'frozen'
+  buyerSub: string | null
+  returnUrl: string | null
+  metadata: Record<string, unknown>
+  createdAt: string
+  paidAt: string | null
+  expiresAt: string
+}
 
 function parseArgs(argv: readonly string[]): Required<SiteDevOptions> {
   const opts: Required<SiteDevOptions> = { target: '.', port: DEFAULT_PORT, host: DEFAULT_HOST, api: null, spaMode: true, allowIndexing: true, quiet: false }
@@ -425,6 +443,218 @@ function createAiHelper(getEnv: () => Record<string, string>) {
   }
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function formatCentsYuan(centsStr: string): string {
+  const n = BigInt(centsStr)
+  const yuan = n / 100n
+  const rem = n % 100n
+  return `¥${yuan.toString()}.${rem.toString().padStart(2, '0')}`
+}
+
+function sanitizePayReturnUrl(raw: unknown, expectedOrigin: string): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 1024 || /[\r\n\0]/.test(trimmed)) return null
+  let baseOrigin = ''
+  try {
+    baseOrigin = new URL(expectedOrigin).origin
+  } catch {
+    return null
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    try {
+      const resolved = new URL(trimmed, baseOrigin)
+      return resolved.origin === baseOrigin ? resolved.toString() : null
+    } catch {
+      return null
+    }
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === baseOrigin) {
+      return parsed.toString()
+    }
+  } catch { /* ignore invalid URL */ }
+  return null
+}
+
+function toVisitorOrderStatus(order: MockSitePayOrder) {
+  return {
+    orderNo: order.orderNo,
+    status: order.status,
+    title: order.title,
+    amountCents: order.amountCents,
+    paidAt: order.paidAt,
+    expiresAt: order.expiresAt,
+  }
+}
+
+function parsePositiveCents(raw: unknown): string | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : null
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return /^[1-9]\d{0,11}$/.test(trimmed) ? trimmed : null
+  }
+  return null
+}
+
+function renderMockCheckoutHtml(order: MockSitePayOrder): string {
+  const isPaid = order.status === 'paid'
+  const amountText = formatCentsYuan(order.amountCents)
+  const returnUrlJson = JSON.stringify(order.returnUrl).replace(/</g, '\\u003c')
+  const orderNoJson = JSON.stringify(order.orderNo).replace(/</g, '\\u003c')
+  const safeReturnHref = order.returnUrl ? escapeHtml(order.returnUrl) : ''
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>本地模拟收银台 · ${escapeHtml(order.title)}</title>
+<style>
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; }
+  .card { width: 100%; max-width: 420px; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.4); }
+  .badge { display: inline-block; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(56,189,248,0.15); color: #7dd3fc; margin-bottom: 14px; }
+  h1 { margin: 0 0 8px; font-size: 20px; line-height: 1.35; }
+  .meta { font-size: 13px; color: #94a3b8; margin-bottom: 18px; word-break: break-all; }
+  .amount { font-size: 36px; font-weight: 700; margin: 16px 0 22px; color: #38bdf8; }
+  .status { font-size: 13px; padding: 10px 12px; border-radius: 10px; background: #0f172a; color: #cbd5e1; margin-bottom: 18px; }
+  .status.paid { background: rgba(16,185,129,0.16); color: #6ee7b7; }
+  button, a.btn { display: block; width: 100%; box-sizing: border-box; text-align: center; text-decoration: none; border: 0; border-radius: 10px; padding: 12px 16px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button.primary { background: #10b981; color: #052e16; }
+  button.primary:disabled { opacity: 0.55; cursor: not-allowed; }
+  a.secondary { margin-top: 10px; background: #334155; color: #f8fafc; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">oc-site dev · 本地 Mock 收银台</div>
+    <h1>${escapeHtml(order.title)}</h1>
+    <div class="meta">站点：${escapeHtml(order.slug)} · 订单号：${escapeHtml(order.orderNo)}</div>
+    <div class="amount">${escapeHtml(amountText)}</div>
+    <div id="status-box" class="status${isPaid ? ' paid' : ''}">${isPaid ? '支付成功（本地模拟）' : '等待支付（点击下方按钮一键模拟支付成功）'}</div>
+    <button id="mock-pay-btn" class="primary" type="button"${isPaid ? ' disabled' : ''}>${isPaid ? '已完成模拟支付' : '模拟支付成功'}</button>
+    ${safeReturnHref ? `<a id="return-link" class="btn secondary" href="${safeReturnHref}" style="${isPaid ? '' : 'display:none'}">返回站点</a>` : ''}
+  </div>
+  <script>
+    const orderNo = ${orderNoJson};
+    const returnUrl = ${returnUrlJson};
+    const btn = document.getElementById('mock-pay-btn');
+    const statusBox = document.getElementById('status-box');
+    const returnLink = document.getElementById('return-link');
+    btn?.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = '模拟支付处理中...';
+      try {
+        const res = await fetch('/__oc_site_pay/checkout/' + encodeURIComponent(orderNo) + '/mock-pay', { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        statusBox.className = 'status paid';
+        statusBox.textContent = returnUrl ? '支付成功！正在返回站点...' : '支付成功（本地模拟）';
+        btn.textContent = '已完成模拟支付';
+        if (returnLink) returnLink.style.display = 'block';
+        if (returnUrl) setTimeout(() => { location.href = returnUrl; }, 600);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '模拟支付成功';
+        statusBox.textContent = '模拟支付失败：' + (err && err.message ? err.message : String(err));
+      }
+    });
+  </script>
+</body>
+</html>`
+}
+
+function createMockPayStore(slug: string) {
+  const orders = new Map<string, MockSitePayOrder>()
+  return {
+    createOrder(input: Record<string, unknown>, origin: string, authHeader?: string) {
+      const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : ''
+      if (!title) throw Object.assign(new Error('INVALID_INPUT: 商品标题 title 不能为空'), { code: 'INVALID_INPUT', status: 400 })
+      const amountCents = parsePositiveCents(input.amountCents)
+      if (!amountCents) throw Object.assign(new Error('INVALID_INPUT: 金额 amountCents 必须为正整数（分）'), { code: 'INVALID_INPUT', status: 400 })
+      const sku = typeof input.sku === 'string' && input.sku.trim() ? input.sku.trim().slice(0, 64) : 'default'
+      const metadata =
+        input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+          ? (input.metadata as Record<string, unknown>)
+          : {}
+      const now = new Date()
+      const ymd = now.toISOString().slice(0, 10).replace(/-/g, '')
+      const orderNo = `DEV-${ymd}-${randomBytes(4).toString('hex')}`
+      const trimmedAuth = typeof authHeader === 'string' ? authHeader.trim() : ''
+      let buyerSub: string | null = null
+      if (trimmedAuth) {
+        if (!/^Bearer\s+\S{6,}$/i.test(trimmedAuth)) {
+          throw Object.assign(new Error('INVALID_VISITOR_TOKEN: 无效的访客身份令牌'), { code: 'INVALID_VISITOR_TOKEN', status: 401 })
+        }
+        buyerSub = 'clv_dev_visitor'
+      }
+      const order: MockSitePayOrder = {
+        orderNo,
+        slug,
+        sku,
+        title,
+        amountCents,
+        provider: 'dev_mock',
+        status: 'pending',
+        earningStatus: 'none',
+        buyerSub,
+        returnUrl: sanitizePayReturnUrl(input.returnUrl, origin),
+        metadata,
+        createdAt: now.toISOString(),
+        paidAt: null,
+        expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(),
+      }
+      if (orders.size >= 500) {
+        const oldest = orders.keys().next().value
+        if (oldest) orders.delete(oldest)
+      }
+      orders.set(orderNo, order)
+      return { order: { ...order }, checkoutUrl: `${origin}/__oc_site_pay/checkout/${orderNo}` }
+    },
+    getOrder(orderNo: string) {
+      const found = orders.get(orderNo)
+      return found ? { order: { ...found } } : null
+    },
+    getVisitorOrder(orderNo: string) {
+      const found = orders.get(orderNo)
+      return found ? { order: toVisitorOrderStatus(found) } : null
+    },
+    listOrders(opts: { buyerSub?: string; sku?: string; status?: string; limit?: number } = {}) {
+      const limit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.max(1, Math.min(100, Math.trunc(opts.limit))) : 50
+      const items = [...orders.values()]
+        .reverse()
+        .filter((o) => {
+          if (opts.buyerSub && o.buyerSub !== opts.buyerSub) return false
+          if (opts.sku && o.sku !== opts.sku) return false
+          if (opts.status && o.status !== opts.status) return false
+          return true
+        })
+        .slice(0, limit)
+        .map((o) => ({ ...o }))
+      return { items }
+    },
+    markPaid(orderNo: string) {
+      const found = orders.get(orderNo)
+      if (!found) return null
+      if (found.status === 'pending') {
+        found.status = 'paid'
+        found.earningStatus = 'frozen'
+        found.paidAt = new Date().toISOString()
+      }
+      return { order: { ...found } }
+    },
+  }
+}
+
 function resolveStaticFile(rootDir: string, isSingleFile: boolean, rel: string): string | null {
   if (isSingleFile) return rel === '' || rel === 'index.html' ? rootDir : null
   const cands = rel === '' ? ['index.html'] : [rel, `${rel}/index.html`, ...(extname(rel) ? [] : [`${rel}.html`])]
@@ -499,6 +729,9 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
 
   const db = await openSiteDevDb(join(devStateDir, 'site.db'))
   const ai = createAiHelper(() => loadProjectEnv(targetReal, isSingleFile))
+  const payStore = createMockPayStore(slug)
+  let boundPort = port
+  const originOf = (req: IncomingMessage) => `http://${req.headers.host ?? `${host}:${boundPort}`}`
   const esbuildBin = findEsbuildBin()
   const cachedApi: { mtimeMs: number; seq: number; mod: Record<string, unknown> | null; bundlePath: string | null } = {
     mtimeMs: -1, seq: 0, mod: null, bundlePath: null,
@@ -561,6 +794,32 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
     const respHelper = (ct: string, raw: boolean) => (data: unknown, status = 200, headers: Record<string, string> = {}) => ({
       status, headers: { 'content-type': ct, ...headers }, body: raw ? String(data ?? '') : JSON.stringify(data),
     })
+    const origin = originOf(req)
+    const rawAuthVal = req.headers.authorization
+    const boundRawAuthorization = Array.isArray(rawAuthVal)
+      ? rawAuthVal.join(', ').trim()
+      : typeof rawAuthVal === 'string'
+        ? rawAuthVal.trim()
+        : undefined
+    const pay = {
+      async createOrder(opts: Record<string, unknown> = {}) {
+        return payStore.createOrder(opts, origin, boundRawAuthorization)
+      },
+      async getOrder(orderNo: string) {
+        const clean = String(orderNo ?? '').trim()
+        if (!SAFE_PAY_ORDER_NO_RE.test(clean)) {
+          throw Object.assign(new Error('INVALID_ORDER_NO: 订单号格式无效'), { code: 'INVALID_ORDER_NO', status: 400 })
+        }
+        const found = payStore.getOrder(clean)
+        if (!found) {
+          throw Object.assign(new Error('ORDER_NOT_FOUND: 订单不存在'), { code: 'ORDER_NOT_FOUND', status: 404 })
+        }
+        return found
+      },
+      async listOrders(opts: { buyerSub?: string; sku?: string; status?: string; limit?: number } = {}) {
+        return payStore.listOrders(opts)
+      },
+    }
     const ctx = {
       req: {
         method: req.method ?? 'GET', url: req.url ?? url.pathname, pathname: url.pathname,
@@ -569,7 +828,7 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
       },
       site: Object.freeze({ slug, revision: cachedApi.seq || 1 }),
       env: Object.freeze({ ...loadProjectEnv(targetReal, isSingleFile) }),
-      db, ai,
+      db, ai, pay,
       json: respHelper('application/json; charset=utf-8', false),
       text: respHelper('text/plain; charset=utf-8', true),
       html: respHelper('text/html; charset=utf-8', true),
@@ -697,7 +956,69 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
       else sendJson(res, 200, out)
       return true
     }
+    const rawReqPath = (req.url ?? '').split('?')[0] ?? ''
+    if (url.pathname === '/__oc_site_pay' || url.pathname.startsWith('/__oc_site_pay/') || rawReqPath.startsWith('/__oc_site_pay/')) {
+      await handleMockSitePayEndpoint(req, res, url, rawReqPath)
+      return true
+    }
     return false
+  }
+
+  async function handleMockSitePayEndpoint(req: IncomingMessage, res: ServerResponse, url: URL, rawReqPath: string): Promise<void> {
+    const method = req.method ?? 'GET'
+    if (
+      (rawReqPath.startsWith('/__oc_site_pay/orders/') || rawReqPath.startsWith('/__oc_site_pay/checkout/')) &&
+      (rawReqPath.includes('..') || rawReqPath.includes('\\') || url.pathname !== rawReqPath)
+    ) {
+      sendJson(res, 400, { error: { code: 'INVALID_ORDER_NO', message: '订单号格式无效' } })
+      return
+    }
+    if (url.pathname === '/__oc_site_pay/orders') {
+      if (method === 'OPTIONS') { res.writeHead(204, { Allow: 'OPTIONS' }).end(); return }
+      if (method === 'POST') {
+        sendJson(res, 403, {
+          error: {
+            code: 'SITE_PAY_SERVER_API_REQUIRED',
+            message: '浏览器直连下单已禁用，请在站点服务端 API (server/api.mjs) 通过 ctx.pay.createOrder 按权威服务端定价创建订单',
+          },
+        })
+        return
+      }
+      res.setHeader('Allow', 'OPTIONS')
+      sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: '不允许的请求方法' } })
+      return
+    }
+    if (url.pathname.startsWith('/__oc_site_pay/orders/')) {
+      const orderNo = url.pathname.slice('/__oc_site_pay/orders/'.length)
+      if (!SAFE_PAY_ORDER_NO_RE.test(orderNo)) { sendJson(res, 400, { error: { code: 'INVALID_ORDER_NO', message: '订单号格式无效' } }); return }
+      if (method === 'OPTIONS') { res.writeHead(204, { Allow: 'GET, OPTIONS' }).end(); return }
+      if (method !== 'GET') { res.setHeader('Allow', 'GET, OPTIONS'); sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET' } }); return }
+      const found = payStore.getVisitorOrder(orderNo)
+      if (!found) { sendJson(res, 404, { error: { code: 'ORDER_NOT_FOUND', message: '订单不存在' } }); return }
+      sendJson(res, 200, found)
+      return
+    }
+    const mockPayMatch = /^\/__oc_site_pay\/checkout\/([^/]+)\/mock-pay$/.exec(url.pathname)
+    if (mockPayMatch) {
+      const orderNo = mockPayMatch[1]!
+      if (!SAFE_PAY_ORDER_NO_RE.test(orderNo)) { sendJson(res, 400, { error: { code: 'INVALID_ORDER_NO', message: '订单号格式无效' } }); return }
+      if (method !== 'POST') { res.setHeader('Allow', 'POST'); sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: '仅支持 POST' } }); return }
+      const updated = payStore.markPaid(orderNo)
+      if (!updated) { sendJson(res, 404, { error: { code: 'ORDER_NOT_FOUND', message: '订单不存在' } }); return }
+      sendJson(res, 200, { order: toVisitorOrderStatus(updated.order) })
+      return
+    }
+    const checkoutMatch = /^\/__oc_site_pay\/checkout\/([^/]+)$/.exec(url.pathname)
+    if (checkoutMatch) {
+      const orderNo = checkoutMatch[1]!
+      if (!SAFE_PAY_ORDER_NO_RE.test(orderNo)) { sendBuffered(res, 400, 'text/plain; charset=utf-8', 'Invalid order number', method); return }
+      if (method !== 'GET' && method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }).end('Method Not Allowed'); return }
+      const found = payStore.getOrder(orderNo)
+      if (!found) { sendBuffered(res, 404, 'text/html; charset=utf-8', '<!doctype html><html><body><h1>404 模拟订单不存在</h1></body></html>', method); return }
+      sendBuffered(res, 200, 'text/html; charset=utf-8', renderMockCheckoutHtml(found.order), method)
+      return
+    }
+    sendJson(res, 404, { error: { code: 'NOT_FOUND', message: '不支持的站点支付路由' } })
   }
 
   const server = createServer((req, res) => {
@@ -747,7 +1068,9 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
       server.listen(port, host, () => {
         server.removeListener('error', rejectListen)
         const addr = server.address()
-        resolveListen({ port: typeof addr === 'object' && addr ? addr.port : port, address: typeof addr === 'object' && addr ? addr.address : host, apiEntryPath, dbDriver: db.driver })
+        const resolvedPort = typeof addr === 'object' && addr ? addr.port : port
+        boundPort = resolvedPort
+        resolveListen({ port: resolvedPort, address: typeof addr === 'object' && addr ? addr.address : host, apiEntryPath, dbDriver: db.driver })
       })
     }),
     close: async () => {

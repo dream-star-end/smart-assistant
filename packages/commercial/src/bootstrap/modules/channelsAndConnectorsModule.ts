@@ -55,6 +55,8 @@ export function createChannelsAndConnectorsModule(args: {
         ...ctx.systemActions?.http,
         mediaGeneration: mediaAndGoal.mediaGenerationService,
         sites: mediaAndGoal.sitesService,
+        sitePayService: ctx.sitePayService,
+        siteEdgeSecret: cfg.OC_SITES_EDGE_SECRET,
         museBridgeHttp: mediaAndGoal.museBridgeHttp,
         museHub: mediaAndGoal.museHub,
         studio: mediaAndGoal.studioHttp,

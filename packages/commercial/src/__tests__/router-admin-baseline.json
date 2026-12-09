@@ -1138,5 +1138,65 @@
     "pathKind": "pathPrefix",
     "pathValue": "/api/admin/sessions/",
     "handler": "handleAdminSignSessionMedia"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/site-pay/applications",
+    "handler": "handleAdminSitePayListApplications"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/site-pay/applications/",
+    "handler": "handleAdminSitePayApplicationAction"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/site-pay/sites/",
+    "handler": "handleAdminSitePaySiteAction"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/site-pay/payouts",
+    "handler": "handleAdminSitePayListPayouts"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/site-pay/payouts/",
+    "handler": "handleAdminSitePayPayoutAction"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/site-pay/alerts",
+    "handler": "handleAdminSitePayListAlerts"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/site-pay/alerts/",
+    "handler": "handleAdminSitePayAlertAction"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/site-pay/orders/",
+    "handler": "handleAdminSitePayOrderAction"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/site-pay/refunds",
+    "handler": "handleAdminSitePayListRefunds"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/site-pay/refunds/",
+    "handler": "handleAdminSitePayRefundAction"
   }
 ]

@@ -167,6 +167,18 @@ import {
   handleAdminPutSetting,
 } from '../../admin/settings.js'
 import {
+  handleAdminSitePayAlertAction,
+  handleAdminSitePayApplicationAction,
+  handleAdminSitePayListAlerts,
+  handleAdminSitePayListApplications,
+  handleAdminSitePayListPayouts,
+  handleAdminSitePayListRefunds,
+  handleAdminSitePayOrderAction,
+  handleAdminSitePayPayoutAction,
+  handleAdminSitePayRefundAction,
+  handleAdminSitePaySiteAction,
+} from '../../admin/sitePay.js'
+import {
   handleAdminAdjustCredits,
   handleAdminGetUser,
   handleAdminListUsers,
@@ -601,5 +613,56 @@ export function buildAdminRoutes(): Route[] {
     { method: 'GET', pathPrefix: '/api/admin/sessions/', handler: handleAdminGetSession },
     { method: 'HEAD', pathPrefix: '/api/admin/sessions/', handler: handleAdminGetSession },
     { method: 'POST', pathPrefix: '/api/admin/sessions/', handler: handleAdminSignSessionMedia },
+    // Site Pay Plan B approvals, payouts & patrol alerts
+    {
+      method: 'GET',
+      path: '/api/admin/site-pay/applications',
+      handler: handleAdminSitePayListApplications,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/site-pay/applications/',
+      handler: handleAdminSitePayApplicationAction,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/site-pay/sites/',
+      handler: handleAdminSitePaySiteAction,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/site-pay/payouts',
+      handler: handleAdminSitePayListPayouts,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/site-pay/payouts/',
+      handler: handleAdminSitePayPayoutAction,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/site-pay/alerts',
+      handler: handleAdminSitePayListAlerts,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/site-pay/alerts/',
+      handler: handleAdminSitePayAlertAction,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/site-pay/orders/',
+      handler: handleAdminSitePayOrderAction,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/site-pay/refunds',
+      handler: handleAdminSitePayListRefunds,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/site-pay/refunds/',
+      handler: handleAdminSitePayRefundAction,
+    },
   ]
 }

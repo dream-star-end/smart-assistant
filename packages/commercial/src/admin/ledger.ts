@@ -18,20 +18,10 @@
  */
 
 import { query } from "../db/queries.js";
+import { LEDGER_REASONS, type LedgerReason } from "../billing/ledger.js";
 import { csvEscapeCell } from "./csvHelper.js";
 
-export const LEDGER_REASONS = [
-  "topup",
-  "chat",
-  "agent_chat",
-  "agent_subscription",
-  "refund",
-  "admin_adjust",
-  "promotion",
-  "minimax_media",
-  "muse_media",
-] as const;
-export type LedgerReason = (typeof LEDGER_REASONS)[number];
+export { LEDGER_REASONS, type LedgerReason };
 
 export const LEDGER_DEFAULT_LIMIT = 50;
 export const LEDGER_MAX_LIMIT = 500;

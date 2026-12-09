@@ -40,11 +40,12 @@ import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
 import { SiteDatabaseTab } from "./SiteDatabaseTab";
 import { SiteLiveEditModal } from "./SiteLiveEditModal";
 import { SiteOverviewTab } from "./SiteOverviewTab";
+import { SitePayTab } from "./SitePayTab";
 import { SitePreviewThumb } from "./SitePreviewThumb";
 import { SiteSettingsTab, sharingLabel } from "./SiteSettingsTab";
 import { SiteShareTab, roleLabel } from "./SiteShareTab";
 
-export type SiteDetailTab = "overview" | "data" | "analytics" | "share" | "settings";
+export type SiteDetailTab = "overview" | "data" | "pay" | "analytics" | "share" | "settings";
 
 function buildDetailTabs(showDataTab: boolean): TabItem[] {
   const tabs: TabItem[] = [{ value: "overview", label: "概览" }];
@@ -52,6 +53,7 @@ function buildDetailTabs(showDataTab: boolean): TabItem[] {
     tabs.push({ value: "data", label: "数据" });
   }
   tabs.push(
+    { value: "pay", label: "支付与收益" },
     { value: "analytics", label: "访问数据" },
     { value: "share", label: "协作者" },
     { value: "settings", label: "设置" },
@@ -143,6 +145,9 @@ function SiteDetailActivePanel({
         onAskAgent={onAskAgent}
       />
     );
+  }
+  if (tab === "pay") {
+    return <SitePayTab key={site.slug} auth={auth} site={site} readOnly={mutationsDisabled} />;
   }
   if (tab === "analytics") {
     return (

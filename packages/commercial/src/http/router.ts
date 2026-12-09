@@ -299,6 +299,8 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
   '/api/media-generation',
   '/api/sites',
   '/api/site-invites/',
+  '/api/site-pay/',
+  '/api/creator/earnings',
   MUSE_BRIDGE_PREFIX,
   '/api/studio/',
   '/api/session-goals/',

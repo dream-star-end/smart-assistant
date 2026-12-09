@@ -33,6 +33,7 @@ import type { KnowledgePlanetAutomationService } from "../../plugins/knowledgePl
 import type { GoalStateService } from "../../goal/goalStateService.js";
 import type { MediaGenerationService } from "../../media-generation/service.js";
 import type { SitesService } from "../../sites/service.js";
+import type { SitePayService } from "../../site-pay/service.js";
 import type { MuseBridgeHttpHandler } from "../../muse/bridgeHttp.js";
 import type { MuseBridgeHub } from "../../muse/hub.js";
 import type { StudioHttpDeps } from "../../media-studio/http.js";
@@ -98,6 +99,8 @@ export interface CommercialHttpDeps {
   jwtSecret: string | Uint8Array;
   mediaGeneration?: MediaGenerationService;
   sites?: SitesService;
+  sitePayService?: SitePayService;
+  siteEdgeSecret?: string;
   museBridgeHttp?: MuseBridgeHttpHandler;
   museHub?: MuseBridgeHub;
   studio?: StudioHttpDeps;

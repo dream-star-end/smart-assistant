@@ -46,6 +46,7 @@ const ADMIN_PAGE_COMPONENTS: Record<string, RetryableLazyComponent<ComponentType
   plans: lz(() => import("./pages/plans")),
   org: lz(() => import("./pages/org")),
   modelGrants: lz(() => import("./pages/modelGrants")),
+  sitePay: lz(() => import("./pages/sitePay")),
   feedback: lz(() => import("./pages/feedback")),
   autoDreamFindings: lz(() => import("./pages/autoDreamFindings")),
   productFriction: lz(() =>
@@ -69,7 +70,7 @@ export const adminPages: AdminPage[] = ADMIN_PAGE_METAS.map((meta) => ({
   Component: ADMIN_PAGE_COMPONENTS[meta.key]!,
 }));
 
-/** 个人版自托管专属页：不进默认 28 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
+/** 个人版自托管专属页：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
 export const SELFHOST_GOVERNANCE_PAGE: AdminPage = {
   ...SELFHOST_GOVERNANCE_META,
   Component: lz(() => import("./pages/governance")),
@@ -90,12 +91,12 @@ export function getVisibleAdminPage(tab: string, opts?: AdminVisibilityOptions):
   return getAdminPage(key);
 }
 
-/** 按 ADMIN_GROUP_ORDER 分组后的页面（默认 28 商业通用页）。 */
+/** 按 ADMIN_GROUP_ORDER 分组后的页面（默认 29 商业通用页）。 */
 export const adminGroups: { group: AdminGroup; pages: AdminPage[] }[] = ADMIN_GROUP_ORDER.map(
   (group) => ({ group, pages: adminPages.filter((p) => p.group === group) }),
 );
 
-/** 按可见性生成侧栏分组（商业版恒为 28 通用页，零功能存在性泄漏）。 */
+/** 按可见性生成侧栏分组（商业版恒为 29 通用页，零功能存在性泄漏）。 */
 export function getVisibleAdminGroups(
   opts?: AdminVisibilityOptions,
 ): { group: AdminGroup; pages: AdminPage[] }[] {

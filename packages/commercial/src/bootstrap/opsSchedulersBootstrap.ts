@@ -65,6 +65,8 @@ import { startInboxEmailScheduler } from "../inbox/email.js";
 import { startOnboardingScheduler } from "../inbox/onboarding.js";
 import { rootLogger } from "../logging/logger.js";
 import { startPendingOrdersExpirer } from "../payment/pendingOrdersExpirer.js";
+import type { SitePayService } from "../site-pay/service.js";
+import { startSitePaySweeper } from "../site-pay/sweeper.js";
 import {
   assertSelfhealConfig,
   selfhealTickMs,
@@ -160,13 +162,24 @@ function registerAlertAndAuditMembers(args: {
 
 function registerPoolAndOrdersMembers(args: {
   env: NodeJS.ProcessEnv;
+  cfg: CommercialConfig;
   runtimeChannel: string;
   flavorIdentity: ReturnType<typeof assertFlavorIdentity>;
   paymentEnabled: boolean;
+  sitePayService?: SitePayService;
   leaderBundle: LeaderBundle;
   trackScheduler: TrackSchedulerFn;
 }): void {
-  const { env, runtimeChannel, flavorIdentity, paymentEnabled, leaderBundle, trackScheduler } = args;
+  const {
+    env,
+    cfg,
+    runtimeChannel,
+    flavorIdentity,
+    paymentEnabled,
+    sitePayService,
+    leaderBundle,
+    trackScheduler,
+  } = args;
   if (env.COMMERCIAL_COOLDOWN_RECOVERY_DISABLED !== "1") {
     leaderBundle.add({
       name: "cooldownRecovery",
@@ -223,6 +236,38 @@ function registerPoolAndOrdersMembers(args: {
       },
     });
   }
+  if (
+    sitePayService &&
+    cfg.SITE_PAY_ENABLED !== false &&
+    shouldStartConfiguredScheduler("sitePaySweeper", {
+      flavorIdentity,
+      runtimeChannel,
+      paymentEnabled: paymentEnabled || Boolean(cfg.SITE_PAY_ENABLED),
+    })
+  ) {
+    leaderBundle.add({
+      name: "sitePaySweeper",
+      domain: "shared",
+      start: () => {
+        const intervalMs =
+          typeof cfg.SITE_PAY_SWEEPER_INTERVAL_MS === "number" && cfg.SITE_PAY_SWEEPER_INTERVAL_MS >= 5_000
+            ? cfg.SITE_PAY_SWEEPER_INTERVAL_MS
+            : 60_000;
+        const h = trackScheduler(
+          "sitePaySweeper",
+          "shared",
+          startSitePaySweeper(sitePayService, {
+            intervalMs,
+            onError: (err) =>
+              rootLogger.warn("[sitePaySweeper] tick failed", {
+                err: err instanceof Error ? err.message : String(err),
+              }),
+          }),
+        );
+        return { stop: () => h.stop() };
+      },
+    });
+  }
 }
 
 export interface CoreOpsLeaderMembersDeps {
@@ -231,6 +276,7 @@ export interface CoreOpsLeaderMembersDeps {
   runtimeChannel: string;
   flavorIdentity: ReturnType<typeof assertFlavorIdentity>;
   paymentEnabled: boolean;
+  sitePayService?: SitePayService;
   leaderBundle: LeaderBundle;
   trackScheduler: TrackSchedulerFn;
   mailer: Mailer;
@@ -585,9 +631,11 @@ export function registerCoreOpsLeaderMembers(deps: CoreOpsLeaderMembersDeps): vo
   });
   registerPoolAndOrdersMembers({
     env: deps.env,
+    cfg: deps.cfg,
     runtimeChannel: deps.runtimeChannel,
     flavorIdentity: deps.flavorIdentity,
     paymentEnabled: deps.paymentEnabled,
+    sitePayService: deps.sitePayService,
     leaderBundle: deps.leaderBundle,
     trackScheduler: deps.trackScheduler,
   });

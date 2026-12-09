@@ -9,6 +9,7 @@ import {
   InsufficientCreditsError,
   LEDGER_REASONS,
 } from "../billing/ledger.js";
+import { LEDGER_REASONS as ADMIN_LEDGER_REASONS } from "../admin/ledger.js";
 
 describe("InsufficientCreditsError", () => {
   test("code is ERR_INSUFFICIENT_CREDITS, shortfall = required - balance", () => {
@@ -46,11 +47,16 @@ describe("LEDGER_REASONS (schema sync check)", () => {
       "image_generation",
       // 0319 Muse 图片/视频按次计费(OCV5-574)
       "muse_media",
+      // 0324 Media Studio 计费
+      "media_studio",
+      // 20261209141000 站点支付创作者收益单向转入算力钱包(OCV5-1172)
+      "site_earnings_transfer",
     ]) {
       assert.ok(LEDGER_REASONS.includes(r as (typeof LEDGER_REASONS)[number]));
     }
-    // 不允许悄悄加东西而忘了同步 0002_init_billing.sql + 后续约束迁移（0077 +1, 0096 +3, 0131 +1, 0319 +1）。
-    assert.equal(LEDGER_REASONS.length, 13);
+    // 与 SQL credit_ledger_reason_check 完整 15 项严格一致，且 admin/ledger.ts 共用同一常量。
+    assert.equal(LEDGER_REASONS.length, 15);
+    assert.deepEqual([...ADMIN_LEDGER_REASONS], [...LEDGER_REASONS]);
   });
 });
 

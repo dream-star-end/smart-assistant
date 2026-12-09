@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import {
   accessSync, chmodSync, closeSync, constants, cpSync, existsSync, fchmodSync, lstatSync,
@@ -22,6 +23,8 @@ import {
 import { SANDBOX_CHILD_SCRIPT } from './edgeSseStream.js'
 import {
   type ControlPlaneAiChatArgs,
+  type ControlPlaneSitePayArgs,
+  SAFE_SITE_PAY_ORDER_NO_RE,
   type SandboxApiResult,
   type SandboxRunMode,
   buildSandboxSpawnSpec,
@@ -41,6 +44,28 @@ const SANDBOX_MAX_PIDS = 24
 const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = 16
 const SANDBOX_MAX_FETCH_BODY_BYTES = 1024 * 1024
 const SANDBOX_MAX_FETCH_RESPONSE_BYTES = 2 * 1024 * 1024
+const SANDBOX_MAX_SITE_PAY_BODY_BYTES = 64 * 1024
+const SANDBOX_MAX_SITE_PAY_RESPONSE_BYTES = 512 * 1024
+
+export interface EdgeRuntimeSecretContext {
+  edgeSecret: string
+  siteId?: string
+  contentSha256?: string
+  edgeRevision?: number
+  forwardedFor?: string
+  rawAuthorization?: string
+}
+
+const edgeRuntimeContext = new AsyncLocalStorage<EdgeRuntimeSecretContext>()
+
+export function runWithEdgeSecret<T>(
+  edgeSecretOrCtx: string | EdgeRuntimeSecretContext,
+  fn: () => T,
+): T {
+  const ctx: EdgeRuntimeSecretContext =
+    typeof edgeSecretOrCtx === 'string' ? { edgeSecret: edgeSecretOrCtx } : edgeSecretOrCtx
+  return edgeRuntimeContext.run(ctx, fn)
+}
 
 const SENSITIVE_HEADER_NAME_RE = /(?:^x-|token|secret|auth|key|session|cookie|credential)/i
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(['accept', 'accept-language', 'user-agent'])
@@ -963,6 +988,164 @@ function executeControlPlaneAiChat(args: ControlPlaneAiChatArgs): void {
   req.end()
 }
 
+function buildControlPlaneSitePayRequest(
+  args: ControlPlaneSitePayArgs,
+): { method: 'GET' | 'POST'; target: URL; bodyBuf: Buffer | null } | { error: string } {
+  const basePath = `/api/sites/${encodeURIComponent(args.slug)}/pay/runtime/orders`
+  if (args.op === 'createOrder') {
+    const bodyBuf = Buffer.from(JSON.stringify(args.payload), 'utf8')
+    if (bodyBuf.length > SANDBOX_MAX_SITE_PAY_BODY_BYTES) {
+      return { error: 'PAY_REQUEST_TOO_LARGE' }
+    }
+    return { method: 'POST', target: new URL(basePath, args.controlPlaneOrigin), bodyBuf }
+  }
+  if (args.op === 'getOrder') {
+    const orderNo = typeof args.payload.orderNo === 'string' ? args.payload.orderNo.trim() : ''
+    if (!SAFE_SITE_PAY_ORDER_NO_RE.test(orderNo)) {
+      return { error: 'INVALID_ORDER_NO' }
+    }
+    return {
+      method: 'GET',
+      target: new URL(`${basePath}/${encodeURIComponent(orderNo)}`, args.controlPlaneOrigin),
+      bodyBuf: null,
+    }
+  }
+  const target = new URL(basePath, args.controlPlaneOrigin)
+  if (typeof args.payload.buyerSub === 'string' && args.payload.buyerSub.trim()) {
+    target.searchParams.set('buyerSub', args.payload.buyerSub.trim().slice(0, 128))
+  }
+  if (typeof args.payload.sku === 'string' && args.payload.sku.trim()) {
+    target.searchParams.set('sku', args.payload.sku.trim().slice(0, 64))
+  }
+  if (typeof args.payload.status === 'string' && args.payload.status.trim()) {
+    target.searchParams.set('status', args.payload.status.trim().slice(0, 32))
+  }
+  if (typeof args.payload.limit === 'number' && Number.isFinite(args.payload.limit)) {
+    target.searchParams.set('limit', String(Math.max(1, Math.min(100, Math.trunc(args.payload.limit)))))
+  }
+  return { method: 'GET', target, bodyBuf: null }
+}
+
+export function executeControlPlaneSitePay(args: ControlPlaneSitePayArgs): void {
+  const spec = buildControlPlaneSitePayRequest(args)
+  if ('error' in spec) {
+    args.onFrame({ type: 'pay_res', id: args.reqId, error: spec.error })
+    return
+  }
+  const { method, target, bodyBuf } = spec
+  const remainingMs = Math.max(200, Math.min(15_000, args.deadlineMs - Date.now()))
+  const mod = target.protocol === 'https:' ? httpsRequest : httpRequest
+  let finished = false
+  let upResRef: IncomingMessage | null = null
+  const finish = () => {
+    if (finished) return
+    finished = true
+    clearTimeout(timer)
+    args.signal.removeEventListener('abort', onAbort)
+  }
+  const onAbort = () => {
+    req.destroy(new Error('PAY_ABORTED'))
+    upResRef?.destroy()
+    finish()
+  }
+  const timer = setTimeout(() => {
+    req.destroy(new Error('PAY_TIMEOUT'))
+    upResRef?.destroy()
+  }, remainingMs)
+  timer.unref()
+  args.signal.addEventListener('abort', onAbort, { once: true })
+
+  const headers: Record<string, string> = {
+    'x-oc-site-edge-secret': args.edgeSecret,
+    'x-oc-site-slug': args.slug,
+    'x-oc-site-id': args.siteId,
+    'x-oc-site-content-sha256': args.contentSha256,
+    'x-oc-site-revision': String(args.edgeRevision),
+    accept: 'application/json',
+    ...(args.forwardedFor ? { 'x-forwarded-for': args.forwardedFor } : {}),
+    ...(args.siteOrigin ? { origin: args.siteOrigin } : {}),
+    ...(args.rawAuthorization ? { authorization: args.rawAuthorization } : {}),
+  }
+  if (bodyBuf) {
+    headers['content-type'] = 'application/json; charset=utf-8'
+    headers['content-length'] = String(bodyBuf.length)
+  }
+
+  const req = mod(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      method,
+      path: target.pathname + target.search,
+      headers,
+      signal: args.signal,
+    },
+    (res) => {
+      upResRef = res
+      const status = res.statusCode ?? 502
+      const chunks: Buffer[] = []
+      let total = 0
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.length
+        if (total > SANDBOX_MAX_SITE_PAY_RESPONSE_BYTES) {
+          req.destroy(new Error('PAY_RESPONSE_TOO_LARGE'))
+          res.destroy()
+          return
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        finish()
+        const safePayload = sanitizeSitePaySandboxPayload(Buffer.concat(chunks), status)
+        args.onFrame({
+          type: 'pay_res',
+          id: args.reqId,
+          status,
+          bodyBase64: safePayload.toString('base64'),
+        })
+      })
+      res.on('error', (err) => {
+        finish()
+        args.onFrame({ type: 'pay_res', id: args.reqId, error: err.message })
+      })
+    },
+  )
+  req.on('error', (err) => {
+    finish()
+    args.onFrame({ type: 'pay_res', id: args.reqId, error: err.message })
+  })
+  if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf)
+  req.end()
+}
+
+function sanitizeSitePaySandboxPayload(rawBuf: Buffer, status: number): Buffer {
+  if (status < 200 || status >= 300 || rawBuf.length === 0) return rawBuf
+  try {
+    const parsed = JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawBuf
+    let changed = false
+    if (parsed.order && typeof parsed.order === 'object' && !Array.isArray(parsed.order)) {
+      const ord = parsed.order as Record<string, unknown>
+      if ('buyerUserId' in ord) {
+        delete ord.buyerUserId
+        changed = true
+      }
+    }
+    if (Array.isArray(parsed.items)) {
+      for (const item of parsed.items) {
+        if (item && typeof item === 'object' && !Array.isArray(item) && 'buyerUserId' in item) {
+          delete (item as Record<string, unknown>).buyerUserId
+          changed = true
+        }
+      }
+    }
+    return changed ? Buffer.from(JSON.stringify(parsed), 'utf8') : rawBuf
+  } catch {
+    return rawBuf
+  }
+}
+
 export function buildBwrapArgs(opts: {
   nodeReal: string
   sqliteMounts: Array<{ hostDir: string; containerDir: string }>
@@ -1109,6 +1292,7 @@ export async function runInSiteSandbox(opts: {
   readOnlyDb?: boolean
   controlPlaneOrigin?: string
   siteOrigin?: string
+  edgeSecret?: string
   sseCallbacks?: EdgeSseStreamCallbacks
   onLog?: EdgeSandboxLogSink
 }): Promise<
@@ -1122,6 +1306,9 @@ export async function runInSiteSandbox(opts: {
   const bwrapBin = resolveBwrapBinary()
   const prlimitBin = resolvePrlimitBinary()
   const sqliteMounts = resolveSqliteSandboxMounts()
+  const runtimeCtx = edgeRuntimeContext.getStore()
+  const resolvedEdgeSecret =
+    opts.edgeSecret ?? runtimeCtx?.edgeSecret ?? (process.env.OC_SITES_EDGE_SECRET?.trim() || undefined)
   if (isDbRequiredMode(opts.mode) && sqliteMounts.length === 0) {
     throw new SitesError('INTERNAL', '内置站点数据库驱动 better-sqlite3 未就绪', 503)
   }
@@ -1239,6 +1426,12 @@ export async function runInSiteSandbox(opts: {
           allowPrivateFetch: Boolean(opts.allowPrivateFetch),
           controlPlaneOrigin: opts.controlPlaneOrigin,
           siteOrigin: opts.siteOrigin,
+          edgeSecret: resolvedEdgeSecret,
+          siteId: runtimeCtx?.siteId,
+          contentSha256: runtimeCtx?.contentSha256,
+          edgeRevision: runtimeCtx?.edgeRevision,
+          forwardedFor: runtimeCtx?.forwardedFor,
+          rawAuthorization: runtimeCtx?.rawAuthorization,
           sseCallbacks: opts.sseCallbacks,
           fetchAbortSignal: runFetchAbort.signal,
           isSettled: () => settled,
@@ -1248,6 +1441,7 @@ export async function runInSiteSandbox(opts: {
           finishReject,
           executeFetch: executeTrustedOutboundFetch,
           executeAiChat: executeControlPlaneAiChat,
+          executeSitePay: executeControlPlaneSitePay,
         })
 
         const onAbort = () => finishReject(new Error('API_ABORTED'))

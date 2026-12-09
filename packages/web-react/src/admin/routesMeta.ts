@@ -22,6 +22,7 @@ import {
   Store,
   Tag,
   Users,
+  Wallet,
   WandSparkles,
   Wrench,
   type LucideIcon,
@@ -97,6 +98,7 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   { key: "plans", title: "充值套餐", group: "财务与商业", desc: "金额、积分和排序", icon: CreditCard },
   { key: "org", title: "组织", group: "财务与商业", desc: "组织账户、成员和开票申请", icon: Building2 },
   { key: "modelGrants", title: "用户模型授权", group: "财务与商业", desc: "按用户放行特殊模型", icon: ShieldCheck },
+  { key: "sitePay", title: "站点支付与结算", group: "财务与商业", desc: "站点收款双关口 AI 审批、提现打款与三层巡检告警", icon: Wallet },
   // ── 用户声音与体验 ──
   { key: "feedback", title: "反馈与评分", group: "用户声音与体验", desc: "用户反馈、响应评分与处理闭环", icon: MessageSquare },
   { key: "autoDreamFindings", title: "平台优化发现", group: "用户声音与体验", desc: "Auto‑Dream 匿名聚合的平台改进建议", icon: WandSparkles },
@@ -119,7 +121,7 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   { key: "audit", title: "审计与安全", group: "审计与安全", desc: "管理操作、安全事件与主机审计", icon: History },
 ];
 
-/** 个人版自托管专属页元数据：不进默认 28 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
+/** 个人版自托管专属页元数据：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
 export const SELFHOST_GOVERNANCE_META: AdminPageMeta = {
   key: "governance",
   title: "自治治理",
@@ -129,7 +131,7 @@ export const SELFHOST_GOVERNANCE_META: AdminPageMeta = {
   dogfoodOnly: true,
 };
 
-/** tab key 白名单（路由回落判定；默认仅含 28 个商业通用页）。 */
+/** tab key 白名单（路由回落判定；默认仅含 29 个商业通用页）。 */
 export const adminTabKeys = new Set(ADMIN_PAGE_METAS.map((p) => p.key));
 
 /** Retired tab keys still reached by old links / bookmarks → their current tab. */

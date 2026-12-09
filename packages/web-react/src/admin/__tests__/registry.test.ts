@@ -15,7 +15,7 @@ const EXPECTED: Record<string, string[]> = {
   经营驾驶舱: ["dashboard", "users"],
   账号与调度: ["pools", "remotePools", "accountGroups", "egressProxies"],
   运行资源: ["containers", "hosts"],
-  财务与商业: ["ledger", "orders", "pricing", "plans", "org", "modelGrants"],
+  财务与商业: ["ledger", "orders", "pricing", "plans", "org", "modelGrants", "sitePay"],
   用户声音与体验: ["feedback", "autoDreamFindings", "productFriction"],
   用户触达: ["inbox"],
   内容运营: ["marketplace", "blog", "tutorials"],
@@ -25,11 +25,11 @@ const EXPECTED: Record<string, string[]> = {
 };
 
 describe("registry 完整性", () => {
-  test("恰好 28 个页面，key 无重复", () => {
-    expect(adminPages).toHaveLength(28);
+  test("恰好 29 个页面，key 无重复", () => {
+    expect(adminPages).toHaveLength(29);
     const keys = adminPages.map((p) => p.key);
-    expect(new Set(keys).size).toBe(28);
-    expect(adminTabKeys.size).toBe(28);
+    expect(new Set(keys).size).toBe(29);
+    expect(adminTabKeys.size).toBe(29);
   });
 
   test("每个 key 都存在且分组正确", () => {
@@ -47,8 +47,8 @@ describe("registry 完整性", () => {
     expect(adminGroups.map((g) => g.group)).toEqual(ADMIN_GROUP_ORDER);
     const flat = adminGroups.flatMap((g) => g.pages.map((p) => p.key));
     expect(flat).toEqual(Object.values(EXPECTED).flat());
-    expect(flat).toHaveLength(28);
-    expect(new Set(flat).size).toBe(28);
+    expect(flat).toHaveLength(29);
+    expect(new Set(flat).size).toBe(29);
   });
 
   test("每页有标题/描述/图标/懒组件", () => {

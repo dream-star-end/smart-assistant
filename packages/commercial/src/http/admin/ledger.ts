@@ -19,12 +19,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson } from "../util.js";
 import { requireAdmin } from "../../admin/requireAdmin.js";
+import { LEDGER_REASONS, type LedgerReason } from "../../billing/ledger.js";
 import {
   listLedger,
   LEDGER_MAX_LIMIT,
-  LEDGER_REASONS,
   type LedgerRowView,
-  type LedgerReason,
 } from "../../admin/ledger.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { parsePositiveInt, translateRangeError } from "./_shared.js";

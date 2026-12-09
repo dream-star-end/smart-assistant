@@ -2478,6 +2478,15 @@ const UNIFY_U5_SPECS: readonly ConfigKeySpec<any>[] = [
     defaultValue: true,
     riskTier: 'T1',
   }),
+  l1BoolSpec({
+    id: 'scheduler_site_pay_sweeper_enabled',
+    envKey: 'OC_SCHEDULER_SITE_PAY_SWEEPER_ENABLED',
+    domain: 'Infra/Boot',
+    owner: 'site-pay',
+    description: 'Run the site-pay T+3 maturation / expiry / periodic patrol sweeper (unset = legacy default)',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
   // C — developer API gate (auth/developerApiPolicy.ts)
   l1BoolSpec({
     id: 'developer_api_public',
@@ -2615,6 +2624,76 @@ const UNIFY_U5_SPECS: readonly ConfigKeySpec<any>[] = [
   } satisfies ConfigKeySpec<IdentityAgentAlias[]>,
 ]
 
+// ─── OCV5-1172: Site Pay Plan B Config Specs ──────────────────────────────────
+
+const ENUM_SITE_PAY_PROVIDERS = ['wechat_v3', 'hupijiao', 'dev_mock'] as const
+
+const SITE_PAY_SPECS: readonly ConfigKeySpec<any>[] = [
+  // Secrets (L0, sensitivity=secret; kept separate from L0_SECRET_SPECS historical 66-key pin)
+  l0SecretSpec('SITE_PAY_WECHAT_API_V3_KEY', 'Auth/Security/Secrets', 'site-pay', 'WeChat Pay V3 APIv3 symmetric decryption key for site payments'),
+  l0SecretSpec('SITE_PAY_WECHAT_PRIVATE_KEY_PEM', 'Auth/Security/Secrets', 'site-pay', 'WeChat Pay V3 merchant RSA private key PEM for site payments'),
+  l0SecretSpec('SITE_PAY_WECHAT_PUBLIC_KEY_PEM', 'Auth/Security/Secrets', 'site-pay', 'WeChat Pay V3 platform/public RSA key PEM for callback signature verification'),
+  // Non-secret anchors
+  l0AnchorSpec('SITE_PAY_WECHAT_MCH_ID', 'Payment/Billing', 'site-pay', 'WeChat Pay V3 merchant ID for site payments', 'T1'),
+  l0AnchorSpec('SITE_PAY_WECHAT_APP_ID', 'Payment/Billing', 'site-pay', 'WeChat Pay V3 app ID for site payments', 'T1'),
+  l0AnchorSpec('SITE_PAY_WECHAT_SERIAL_NO', 'Payment/Billing', 'site-pay', 'WeChat Pay V3 merchant certificate serial number', 'T1'),
+  l0AnchorSpec('SITE_PAY_WECHAT_NOTIFY_URL', 'Payment/Billing', 'site-pay', 'WeChat Pay V3 callback notify URL for site payments', 'T1'),
+  l0AnchorSpec('SITE_PAY_WECHAT_PUBLIC_KEY_ID', 'Payment/Billing', 'site-pay', 'WeChat Pay V3 platform public key ID', 'T1'),
+  l0AnchorSpec('SITE_PAY_HUPIJIAO_CALLBACK_URL', 'Payment/Billing', 'site-pay', 'Hupijiao callback URL for site payments', 'T1'),
+  l0AnchorSpec('SITE_PAY_DEV_MOCK_ENABLED', 'Payment/Billing', 'site-pay', 'Enable dev_mock site payment provider in non-production environments', 'T2'),
+  l0AnchorSpec('SITE_PAY_SWEEPER_DISABLED', 'Payment/Billing', 'site-pay', 'Disable site-pay background sweeper', 'T1'),
+  l1BoolSpec({
+    id: 'site_pay_enabled',
+    envKey: 'SITE_PAY_ENABLED',
+    domain: 'Payment/Billing',
+    owner: 'site-pay',
+    description: 'Enable Site Pay Plan B hosted site payments and creator earnings',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
+  {
+    id: 'site_pay_provider',
+    settingKey: 'site_pay_provider',
+    envKey: 'SITE_PAY_PROVIDER',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'site-pay',
+    domain: 'Payment/Billing',
+    description: 'Explicit site payment provider override (wechat_v3 | hupijiao | dev_mock)',
+    parseEnv: parseEnumEnv(ENUM_SITE_PAY_PROVIDERS),
+    schema: z.enum(ENUM_SITE_PAY_PROVIDERS),
+    defaultValue: 'wechat_v3',
+    uiMeta: { kind: 'enum', enumValues: [...ENUM_SITE_PAY_PROVIDERS] },
+  } satisfies ConfigKeySpec<(typeof ENUM_SITE_PAY_PROVIDERS)[number]>,
+  l1IntSpec({
+    id: 'site_pay_sweeper_interval_ms',
+    envKey: 'SITE_PAY_SWEEPER_INTERVAL_MS',
+    domain: 'Payment/Billing',
+    owner: 'site-pay',
+    description: 'Site-pay sweeper tick interval in milliseconds (T+3 maturation, expiry, L3 patrol)',
+    min: 5_000,
+    max: 3_600_000,
+    defaultValue: 60_000,
+    riskTier: 'T1',
+  }),
+  {
+    id: 'site_pay_ai_review_model',
+    settingKey: 'site_pay_ai_review_model',
+    envKey: 'SITE_PAY_AI_REVIEW_MODEL',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'site-pay',
+    domain: 'Payment/Billing',
+    description: 'AI review model used for site-pay onboarding, publish diff, withdrawal and L3 patrol checks',
+    parseEnv: parseStringEnv,
+    schema: z.string().trim().min(1).max(128),
+    defaultValue: 'antigravity-gemini-4-hydrogen',
+    uiMeta: { kind: 'string' },
+  } satisfies ConfigKeySpec<string>,
+]
+
 // ─── Unified Exports ──────────────────────────────────────────────────────────
 
 export const SYSTEM_SETTING_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
@@ -2629,6 +2708,7 @@ export const ALL_CONFIG_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
   ...WAVE2_L1_SPECS,
   ...WAVE3_L2_SPECS,
   ...UNIFY_U5_SPECS,
+  ...SITE_PAY_SPECS,
 ])
 
 /**

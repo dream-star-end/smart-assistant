@@ -51,6 +51,7 @@ import type { HupijiaoClient, HupijiaoConfig } from "../../payment/hupijiao/clie
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import type { QqBotService } from "../../qqbot/service.js";
 import type { CommercialRuntimeStatus } from "../../runtimeStatus.js";
+import type { SitePayService } from "../../site-pay/service.js";
 import type {
   assembleSystemActions,
   SystemSessionReadBackend,
@@ -207,6 +208,7 @@ export interface CommercialBootstrapContext {
   allocateGrokRelayRoute?: ReturnType<typeof createGrokRelayRouteAllocator>;
   stopStudioOrchestrator?: () => Promise<void>;
   mediaAndGoal?: Awaited<ReturnType<typeof bootstrapMediaAndGoalServices>>;
+  sitePayService?: SitePayService;
   slotRelayClient?: ReturnType<typeof createSlotRelayClient>;
   appendCostCreditsForUser?: NonNullable<
     Parameters<typeof makeAnthropicProxyHandler>[0]["appendCostCredits"]

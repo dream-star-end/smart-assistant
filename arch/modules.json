@@ -690,9 +690,31 @@
     "master"
    ],
    "allow": [
-    "identity"
+    "identity",
+    "site-pay"
    ],
    "note": "Sites hosting domain: service, repo, edge runner/sandbox/server, env crypto; HTTP handlers and wiring are interface-http"
+  },
+  "site-pay": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/site-pay/**"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "billing-sql"
+   ],
+   "allow": [
+    "identity",
+    "billing",
+    "payment",
+    "accounts",
+    "llm-proxy",
+    "admin-ops"
+   ],
+   "note": "Site payment Plan B domain (OCV5-1172): dual-pool creator earnings ledger, payment providers, AI review gates, patrol alerts and sweeper"
   },
   "pending-decisions": {
    "layer": "L3",

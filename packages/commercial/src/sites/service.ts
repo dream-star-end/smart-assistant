@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import dns from 'node:dns'
 import { rootLogger } from '../logging/logger.js'
+import type { SitePayPublishHookInput } from '../site-pay/types.js'
 import type { SitesEdgeClient } from './edgeClient.js'
 const sitesLog = rootLogger.child({ module: 'sites.service' })
 import { computeEnvMapDigest, decryptSiteSecretFromDb, deriveSiteDbEnvKey, encryptSiteSecretForDb, sealEdgeEnvMap } from './envCrypto.js'
@@ -145,6 +146,15 @@ export class SitesService {
   private readonly overhaulRepo?: SitesOverhaulRepo
   private readonly overhaul: SitesOverhaulService
   private readonly thumbnails?: SiteThumbnailService
+  private sitePayBeforePublishHook?: (input: {
+    siteId: string
+    slug: string
+    contentSha256: string
+    serverApiSha256: string
+    edgeRevision: number
+  }) => Promise<void>
+  private sitePayPublishHook?: (input: SitePayPublishHookInput) => Promise<void>
+  private sitePayDeleteGuard?: (siteId: string) => Promise<void>
 
   constructor(cfg: SitesServiceConfig) {
     this.enabled = cfg.enabled
@@ -179,6 +189,101 @@ export class SitesService {
       visitorAiUserPerMin: cfg.visitorAiUserPerMin,
       visitorAiSitePerMin: cfg.visitorAiSitePerMin,
       allowLoopbackRedirect: cfg.allowLoopbackRedirect,
+    })
+  }
+
+  setSitePayBeforePublishHook(
+    hook:
+      | ((input: {
+          siteId: string
+          slug: string
+          contentSha256: string
+          serverApiSha256: string
+          edgeRevision: number
+        }) => Promise<void>)
+      | undefined,
+  ): void {
+    this.sitePayBeforePublishHook = hook
+  }
+
+  setSitePayPublishHook(hook: ((input: SitePayPublishHookInput) => Promise<void>) | undefined): void {
+    this.sitePayPublishHook = hook
+  }
+
+  setSitePayDeleteGuard(guard: ((siteId: string) => Promise<void>) | undefined): void {
+    this.sitePayDeleteGuard = guard
+  }
+
+  private static extractBundleContentSummary(
+    files: ReadonlyArray<{ path: string; content: Buffer }>,
+  ): { contentSummary: string | null; scriptSha256: string } {
+    const parts: string[] = []
+    let remaining = 4000
+    const scriptHash = createHash('sha256')
+    const prioritized = [...files].sort((a, b) => {
+      const rank = (p: string): number => {
+        if (p === 'index.html') return 0
+        if (p.endsWith('.html')) return 1
+        if (p.endsWith('.md') || p.endsWith('.txt')) return 2
+        if (p.endsWith('.js') || p.endsWith('.mjs') || p.endsWith('.json')) return 3
+        return 4
+      }
+      return rank(a.path) - rank(b.path) || a.path.localeCompare(b.path)
+    })
+    for (const file of prioritized) {
+      if (/\.html?$/i.test(file.path)) {
+        const html = file.content.toString('utf8')
+        const inlineScripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
+        for (const m of inlineScripts) {
+          scriptHash.update(`inline:${file.path}\0`)
+          scriptHash.update(m[1] ?? '')
+          scriptHash.update('\0')
+        }
+      } else if (/\.(m?js|cjs|ts|tsx|jsx)$/i.test(file.path)) {
+        scriptHash.update(`file:${file.path}\0`)
+        scriptHash.update(file.content)
+        scriptHash.update('\0')
+      }
+
+      if (remaining <= 0) continue
+      if (!/\.(html?|md|txt|json|m?js|css)$/i.test(file.path)) continue
+      let text = file.content.toString('utf8')
+      if (/\.html?$/i.test(file.path)) {
+        text = text
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+      }
+      const normalized = text.replace(/\s+/g, ' ').trim()
+      if (!normalized) continue
+      const chunk = `[${file.path}] ${normalized.slice(0, Math.min(remaining, 1200))}`
+      parts.push(chunk)
+      remaining -= chunk.length + 1
+    }
+    return {
+      contentSummary: parts.length > 0 ? parts.join('\n').slice(0, 4000) : null,
+      scriptSha256: scriptHash.digest('hex'),
+    }
+  }
+
+  verifyEdgeSecret(provided: string): boolean {
+    if (!this.edgeSecret || !provided) return false
+    const a = Buffer.from(this.edgeSecret, 'utf8')
+    const b = Buffer.from(provided, 'utf8')
+    if (a.length !== b.length) return false
+    return timingSafeEqual(a, b)
+  }
+
+  private triggerSitePayPublishHook(input: SitePayPublishHookInput): void {
+    const hook = this.sitePayPublishHook
+    if (!hook) return
+    void hook(input).catch((err) => {
+      sitesLog.warn('site_pay_publish_hook_failed', {
+        siteId: input.siteId,
+        slug: input.slug,
+        edgeRevision: input.edgeRevision,
+        err: err instanceof Error ? err.message : String(err),
+      })
     })
   }
 
@@ -803,6 +908,36 @@ export class SitesService {
           ...(input.rollbackFromRevision ? { rollbackFromRevision: input.rollbackFromRevision } : {}),
         }
 
+        // OCV5-1172 #05: synchronously close old payment approval BEFORE mounting new bundle on Edge
+        // whenever content or server API hashes change, so unreviewed code never serves live checkout.
+        if (
+          this.sitePayBeforePublishHook &&
+          (!lockedExisting ||
+            decoded.contentSha256 !== lockedExisting.contentSha256 ||
+            decoded.serverApiSha256 !== lockedExisting.serverApiSha256)
+        ) {
+          try {
+            await this.sitePayBeforePublishHook({
+              siteId: reservation.siteId,
+              slug,
+              contentSha256: decoded.contentSha256,
+              serverApiSha256: decoded.serverApiSha256,
+              edgeRevision: reservation.edgeRevision,
+            })
+          } catch (err) {
+            if (reservation.isNewPlaceholder) {
+              await repo
+                .abortPublishPlaceholder(reservation.siteId, ownerId, reservation.leaseId)
+                .catch(() => {})
+            } else {
+              await repo
+                .releaseLease(reservation.siteId, ownerId, reservation.leaseId, true)
+                .catch(() => {})
+            }
+            throw err
+          }
+        }
+
         let committedOnEdge = false
         let pushResult: { needsEnvSync?: boolean; envDigest?: string } = {}
         let overriddenErr: Error | null = null
@@ -919,6 +1054,32 @@ export class SitesService {
           pendingEnvDigest: markEnvPending ? envPayload.digest : null,
           fileCount: decoded.fileCount, sizeBytes: decoded.sizeBytes,
           contentSha256: decoded.contentSha256, edgeRevision: reservation.edgeRevision,
+        })
+        // OCV5-1172 #05/#06: Always trigger post-publish review hook once PG commit succeeds,
+        // even if envSync failed afterwards, carrying extracted static content summary + server snippet.
+        const serverApiFile = decoded.files.find(
+          (f) => f.path === '__oc_server/api.mjs' || f.path === 'server/api.mjs',
+        )
+        const { contentSummary, scriptSha256 } = SitesService.extractBundleContentSummary(
+          decoded.files,
+        )
+        this.triggerSitePayPublishHook({
+          siteId: committed.id,
+          slug: committed.slug,
+          ownerUserId: ownerId,
+          title: committed.title,
+          previousContentSha256: lockedExisting?.contentSha256 ?? null,
+          previousServerApiSha256: lockedExisting?.serverApiSha256 ?? null,
+          contentSha256: decoded.contentSha256,
+          serverApiSha256: committed.serverApiSha256 ?? decoded.serverApiSha256 ?? '',
+          edgeRevision: reservation.edgeRevision,
+          hasServerApi: decoded.hasServerApi,
+          fileSummary: decoded.files.slice(0, 60).map((f) => f.path),
+          contentSummary,
+          scriptSha256,
+          serverApiSnippet: serverApiFile
+            ? serverApiFile.content.toString('utf8').slice(0, 4000)
+            : null,
         })
         if (syncErr) {
           throw new SitesError(
@@ -2158,6 +2319,11 @@ export class SitesService {
         throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
       }
       this.assertOwner(existing, '删除站点')
+      // OCV5-1172 #18: Guard against deleting a site with payment history BEFORE touching Edge
+      // so we never end up with a half-deleted site (gone on Edge, blocked by FK in PG).
+      if (this.sitePayDeleteGuard) {
+        await this.sitePayDeleteGuard(existing.id)
+      }
       const { site, leaseId, deleteRevision } = await repo.prepareDelete(userId, slug)
       let deletedOnEdge = false
       try {

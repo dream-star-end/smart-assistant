@@ -925,6 +925,27 @@ export const commercialConfigSchema = z
       .optional(),
     OC_SITES_MAX_PER_USER: positiveInt(10_000),
     OC_SITES_MAX_SITE_BYTES: positiveInt(256 * 1024 * 1024),
+    /** OCV5-1172: Site Pay Plan B (dual-pool isolated site checkout & creator earnings). */
+    SITE_PAY_ENABLED: z
+      .enum(["0", "1", "true", "false"])
+      .optional()
+      .transform((v) => (v === undefined ? true : v === "1" || v === "true")),
+    SITE_PAY_PROVIDER: z.enum(["wechat_v3", "hupijiao", "dev_mock"]).optional(),
+    SITE_PAY_DEV_MOCK_ENABLED: z
+      .enum(["0", "1", "true", "false"])
+      .optional()
+      .transform((v) => v === "1" || v === "true"),
+    SITE_PAY_WECHAT_MCH_ID: z.string().trim().min(1).max(64).optional(),
+    SITE_PAY_WECHAT_APP_ID: z.string().trim().min(1).max(64).optional(),
+    SITE_PAY_WECHAT_SERIAL_NO: z.string().trim().min(1).max(128).optional(),
+    SITE_PAY_WECHAT_NOTIFY_URL: urlStringWithProtocols(["http:", "https:"], "SITE_PAY_WECHAT_NOTIFY_URL").optional(),
+    SITE_PAY_WECHAT_API_V3_KEY: z.string().trim().min(1).max(256).optional(),
+    SITE_PAY_WECHAT_PRIVATE_KEY_PEM: z.string().trim().min(1).max(16384).optional(),
+    SITE_PAY_WECHAT_PUBLIC_KEY_ID: z.string().trim().min(1).max(128).optional(),
+    SITE_PAY_WECHAT_PUBLIC_KEY_PEM: z.string().trim().min(1).max(16384).optional(),
+    SITE_PAY_HUPIJIAO_CALLBACK_URL: urlStringWithProtocols(["http:", "https:"], "SITE_PAY_HUPIJIAO_CALLBACK_URL").optional(),
+    SITE_PAY_SWEEPER_INTERVAL_MS: positiveInt(3_600_000),
+    SITE_PAY_AI_REVIEW_MODEL: z.string().trim().min(1).max(128).optional(),
     COMMERCIAL_ANTIGRAVITY_RECONCILER_DISABLED: enabledFlag,
     COMMERCIAL_ANTIGRAVITY_RECONCILER_INTERVAL_MS: positiveInt(86_400_000),
   })

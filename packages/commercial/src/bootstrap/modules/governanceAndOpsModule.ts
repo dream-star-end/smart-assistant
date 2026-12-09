@@ -167,6 +167,7 @@ export function createGovernanceAndOpsModule(args: {
         runtimeChannel,
         flavorIdentity,
         paymentEnabled: Boolean(ctx.hupijiao),
+        sitePayService: ctx.sitePayService,
         leaderBundle,
         trackScheduler,
         mailer: ctx.mailerBridgeAuthority!.mailer,
