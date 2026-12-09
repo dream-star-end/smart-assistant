@@ -70,9 +70,12 @@
   --color-primary: #f4f4f6;
   --color-primary-fg: #0c0d10;
   --color-warning-fg: #0a0c10;
-  --shadow-soft-val: 0 1px 2px rgba(0, 0, 0, 0.34), 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --shadow-pop-val: 0 10px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --shadow-float-val: 0 4px 12px rgba(0, 0, 0, 0.42), 0 16px 44px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-soft-val: 0 1px 2px rgba(0, 0, 0, 0.34), 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0
+    rgba(255, 255, 255, 0.05);
+  --shadow-pop-val: 0 10px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36), inset 0 1px 0
+    rgba(255, 255, 255, 0.06);
+  --shadow-float-val: 0 4px 12px rgba(0, 0, 0, 0.42), 0 16px 44px rgba(0, 0, 0, 0.56), inset 0 1px 0
+    rgba(255, 255, 255, 0.06);
   --color-bubble: #1e2129;
   --color-danger: #ff8d80;
   --color-danger-soft: rgba(255, 141, 128, 0.12);
@@ -90,13 +93,58 @@
   --color-code: #0a0b0e;
   background-color: var(--bg);
 }
-.congjian-hero-word{color:var(--accent)}
-.congjian-kicker{display:inline-flex;align-items:center;gap:0.45rem;border:1px solid var(--border);border-radius:999px;background:rgba(255,255,255,0.03);padding:0.38rem 0.78rem;color:var(--muted);font-size:12px;font-weight:500;letter-spacing:0.02em}
-.congjian-shell{position:relative;isolation:isolate}
-.congjian-section{scroll-margin-top:84px}
-.cj-nav[data-scrolled="true"]{border-color:rgba(255,255,255,0.13);background-color:rgba(16,17,21,0.9);box-shadow:0 16px 40px rgba(0,0,0,0.45)}
-.cj-grid-fade{background-image:linear-gradient(rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.03) 1px,transparent 1px);background-size:64px 64px;background-position:center top;mask-image:linear-gradient(to bottom,#000 0%,rgba(0,0,0,0.45) 45%,transparent 82%);-webkit-mask-image:linear-gradient(to bottom,#000 0%,rgba(0,0,0,0.45) 45%,transparent 82%)}
-.cj-prompt{border:1px solid rgba(255,255,255,0.13);background-color:var(--surface);box-shadow:0 20px 56px -12px rgba(0,0,0,0.55),inset 0 1px 0 rgba(255,255,255,0.05);transition:border-color 0.2s var(--ease-standard),box-shadow 0.2s var(--ease-standard)}
-.cj-prompt:focus-within{border-color:rgba(102,176,255,0.5);box-shadow:0 24px 64px -12px rgba(0,0,0,0.6),0 0 0 3px rgba(102,176,255,0.16)}
-.cj-card{border:1px solid var(--border);background-color:var(--surface);box-shadow:inset 0 1px 0 rgba(255,255,255,0.045);transition:border-color 0.2s var(--ease-standard),transform 0.2s var(--ease-standard)}
-.cj-card:hover{border-color:var(--border-strong)}
+.congjian-hero-word {
+  color: var(--accent);
+}
+.congjian-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 0.38rem 0.78rem;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.congjian-shell {
+  position: relative;
+  isolation: isolate;
+}
+.congjian-section {
+  scroll-margin-top: 84px;
+}
+.cj-nav[data-scrolled="true"] {
+  border-color: rgba(255, 255, 255, 0.13);
+  background-color: rgba(16, 17, 21, 0.9);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+.cj-grid-fade {
+  background-image: linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 64px 64px;
+  background-position: center top;
+  mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.45) 45%, transparent 82%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.45) 45%, transparent 82%);
+}
+.cj-prompt {
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background-color: var(--surface);
+  box-shadow: 0 20px 56px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.2s var(--ease-standard), box-shadow 0.2s var(--ease-standard);
+}
+.cj-prompt:focus-within {
+  border-color: rgba(102, 176, 255, 0.5);
+  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(102, 176, 255, 0.16);
+}
+.cj-card {
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  transition: border-color 0.2s var(--ease-standard), transform 0.2s var(--ease-standard);
+}
+.cj-card:hover {
+  border-color: var(--border-strong);
+}

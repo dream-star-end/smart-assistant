@@ -56,7 +56,7 @@ function IframeStage({ artifact }: { artifact: IframeArtifact }) {
         </div>
       </div>
 
-      {/* 沉浸式无边框交互画布：加载前由封面垫底平滑淡出 */}
+      {/* 沉浸式无边框交互画布：桌面/平板端以 ~1010×800 黄金虚拟视口等比内嵌，使 3D 星球控制舱、三体引力参数栏与数据看板首屏完整同屏可点，无需滚轮翻找；窄屏保持 1:1 原生触控尺寸 */}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-code">
         <iframe
           title={artifact.title}
@@ -64,7 +64,7 @@ function IframeStage({ artifact }: { artifact: IframeArtifact }) {
           sandbox={SHOWCASE_IFRAME_SANDBOX}
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
-          className="h-full w-full border-0 bg-code"
+          className="h-full w-full border-0 bg-code sm:h-[138.889%] sm:w-[138.889%] sm:origin-top-left sm:scale-[0.72]"
         />
         {artifact.coverSrc && !coverFailed && (
           <img

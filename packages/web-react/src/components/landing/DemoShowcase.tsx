@@ -257,7 +257,7 @@ export function DemoShowcase({
 
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(310px,35%)_minmax(0,65%)]">
           {/* 左 35% 精简协同轨 */}
-          <div className="flex min-w-0 flex-col bg-surface lg:h-[600px]">
+          <div className="flex min-w-0 flex-col bg-surface lg:h-[620px]">
             {sc.presentation === 'transcript' ? (
               <TranscriptRail scenario={sc} />
             ) : (
@@ -280,7 +280,7 @@ export function DemoShowcase({
           </div>
 
           {/* 右 65% 可交互真成品舞台 */}
-          <div className="h-[440px] min-w-0 border-t border-border bg-code sm:h-[500px] lg:h-[600px] lg:min-h-[500px] lg:border-l lg:border-t-0">
+          <div className="h-[460px] min-w-0 border-t border-border bg-code sm:h-[540px] lg:h-[620px] lg:min-h-[540px] lg:border-l lg:border-t-0">
             <ArtifactPreview artifact={sc.artifact} />
           </div>
         </div>
