@@ -101,14 +101,31 @@ export async function sendKeyWithInput(window, webContents, keyCode, modifiers =
 }
 
 export async function waitForViewLayout(window, shell, product, width, height, mode) {
+  const prevBounds = window.getContentBounds()
   window.setContentSize(width, height)
   await waitForCondition(() => {
     const bounds = window.getContentBounds()
-    if (bounds.width !== width || bounds.height !== height) return false
+    const exactMatch = bounds.width === width && bounds.height === height
+    const growing = width > prevBounds.width || height > prevBounds.height
+    // macOS AppKit clamps NSWindow content size to the visible display workArea
+    // (e.g. headless CI VMs with a 1024x768 virtual display minus menu bar/titlebar).
+    // On darwin, when growing a window, accept a system-clamped size as long as
+    // the window grew toward the requested bounds AND both child views match
+    // calculateViewBounds(bounds, { shellMode: mode }).
+    const darwinClampedMatch =
+      process.platform === 'darwin' &&
+      growing &&
+      bounds.width > 0 &&
+      bounds.height > 0 &&
+      bounds.width <= width &&
+      bounds.height <= height &&
+      (width <= prevBounds.width ? bounds.width === width : bounds.width > prevBounds.width) &&
+      (height <= prevBounds.height ? bounds.height === height : bounds.height > prevBounds.height)
+    if (!exactMatch && !darwinClampedMatch) return false
     const expected = calculateViewBounds(bounds, { shellMode: mode })
     return (
       JSON.stringify(shell.getBounds()) === JSON.stringify(expected.shell) &&
       JSON.stringify(product.getBounds()) === JSON.stringify(expected.product)
     )
-  }, `child view bounds did not match ${width}x${height}`)
+  }, `child view bounds did not match ${width}x${height} (last=${JSON.stringify(window.getContentBounds())})`)
 }
