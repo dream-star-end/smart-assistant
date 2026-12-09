@@ -20,9 +20,13 @@ import {
 } from '../src/host/desktopGatewayProfile.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.resolve(here, '../../..')
 const fakeCcb = path.join(here, 'fixtures/fake-ccb.mjs')
 const entry = path.join(here, '../scripts/desktop-gateway-entry.mjs')
-const skipWin = process.platform === 'win32'
+const hasRepoWorkspaceDeps = fs.existsSync(path.join(repoRoot, 'node_modules', '.bin', 'tsx'))
+const skipE2 = process.platform === 'win32'
+  ? 'Windows CI skips full Linux Gateway E2'
+  : (!hasRepoWorkspaceDeps ? 'Standalone apps/desktop CI has no repo-root workspace node_modules' : false)
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -60,7 +64,7 @@ test('E2 profile + env for full Gateway class is loopback-safe', () => {
 
 test('E2 full Gateway class + Host + fake-ccb one turn (Linux CI)', {
   timeout: 55_000,
-  skip: skipWin,
+  skip: skipE2,
 }, async () => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clarvy-e2-gw-'))
   const port = await freePort()
