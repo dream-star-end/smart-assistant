@@ -190,7 +190,7 @@ export async function reconcileExpiredPendingWechatOrders(
 
   const lastCandidate = candidates[candidates.length - 1];
   const nextCursorId =
-    candidates.length >= batchLimit && lastCandidate ? lastCandidate.id : undefined;
+    candidates.length >= batchLimit && lastCandidate ? lastCandidate.id.toString() : undefined;
 
   return { settled, expired, keptPending, nextCursorId };
 }
