@@ -202,7 +202,7 @@ classify_path() {
     scripts/lib/resolve-browser.mjs)
       AREA_VAL[browser]=true
       ;;
-    scripts/check-v5-incident-regressions.ts|scripts/oc-sync-preflight.ts)
+    scripts/check-v5-incident-regressions.ts)
       AREA_VAL[incidents]=true
       ;;
     scripts/check-v5-e2e-selectors.ts|scripts/check-v5-tutorials.ts|*tutorial-sync-history.jsonl)

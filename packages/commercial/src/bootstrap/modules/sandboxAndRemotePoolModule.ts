@@ -29,7 +29,7 @@ import { createRemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHo
 import { configRegistry } from "../../configRegistry/index.js";
 import { getPool } from "../../db/index.js";
 import { readPgChatProject } from "../../db/pgSessionsBackend.js";
-import type { FlavorIdentity } from "../../flavor/assertFlavor.js";
+import { type FlavorIdentity, isDogfoodEnv, isProdEnv } from "../../flavor/assertFlavor.js";
 import { rootLogger } from "../../logging/logger.js";
 import { assembleSystemActions } from "../../system-assistant/assemble.js";
 import { makeSystemRuntimeStatusRead } from "../../system-assistant/runtimeStatusRead.js";
@@ -82,15 +82,14 @@ export function resolveSystemActionsStateParent(args: {
 }): string {
   if (
     args.runtimeChannel !== "v5" ||
-    args.flavorIdentity.status !== "ok" ||
-    (args.flavorIdentity.flavor !== "selfhost" && args.flavorIdentity.flavor !== "commercial") ||
+    (!isDogfoodEnv(args.flavorIdentity) && !isProdEnv(args.flavorIdentity)) ||
     !args.hasV3Deps
   ) {
     throw new Error("System actions require a verified V5 Docker deployment");
   }
   return (
     args.env.OC_SYSTEM_ACTIONS_STATE_PARENT?.trim() ||
-    (args.flavorIdentity.flavor === "selfhost"
+    (isDogfoodEnv(args.flavorIdentity)
       ? "/var/lib/openclaude-v5-selfhost"
       : "/var/lib/openclaude-v5")
   );
@@ -300,15 +299,14 @@ export function createSandboxAndRemotePoolModule(args: {
             readRuntimeStatus: makeSystemRuntimeStatusRead(ctx.v3Deps),
           },
           pluginRuntime: ctx.pluginsRuntime?.pluginFacade,
-          isSelfhost: flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost",
+          isSelfhost: isDogfoodEnv(flavorIdentity),
           onSessionsDeleted: (owner, ids) => ctx.sessionsDeletedRef.current(owner, ids),
         });
       }
 
       const selfhostAuthorityReady =
         runtimeChannel === "v5" &&
-        flavorIdentity.status === "ok" &&
-        flavorIdentity.flavor === "selfhost" &&
+        isDogfoodEnv(flavorIdentity) &&
         ctx.modelAuthoritySigner &&
         authority.modelAuthorityProvisionRequired &&
         ctx.modelCatalogCache &&

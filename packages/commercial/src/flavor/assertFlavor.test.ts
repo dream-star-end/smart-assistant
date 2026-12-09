@@ -10,6 +10,8 @@ import {
   assertAllows,
   assertFlavorForMigrate,
   assertFlavorIdentity,
+  isDogfoodEnv,
+  isProdEnv,
   parseFlavorManifest,
   pathMatchesExpectedRoot,
 } from "./assertFlavor.js";
@@ -412,5 +414,32 @@ describe("OCV5-1163 deployEnv dual-compat hard lock (dogfood | prod)", () => {
         }),
       /forbidden/,
     );
+  });
+});
+
+describe("isDogfoodEnv / isProdEnv (deployEnv hard-lock helpers)", () => {
+  test("only a proven status=ok identity can be dogfood or prod", () => {
+    for (const id of [null, undefined, { status: "skipped" }, { status: "failed", flavor: "selfhost" }]) {
+      assert.equal(isDogfoodEnv(id), false);
+      assert.equal(isProdEnv(id), false);
+    }
+  });
+
+  test("deployEnv is authoritative; legacy flavor maps selfhost->dogfood, commercial->prod", () => {
+    assert.equal(isDogfoodEnv({ status: "ok", deployEnv: "dogfood" }), true);
+    assert.equal(isProdEnv({ status: "ok", deployEnv: "dogfood" }), false);
+    assert.equal(isProdEnv({ status: "ok", deployEnv: "prod" }), true);
+    assert.equal(isDogfoodEnv({ status: "ok", deployEnv: "prod" }), false);
+    assert.equal(isDogfoodEnv({ status: "ok", flavor: "selfhost" }), true);
+    assert.equal(isProdEnv({ status: "ok", flavor: "commercial" }), true);
+    assert.equal(isDogfoodEnv({ status: "ok", flavor: "commercial" }), false);
+  });
+
+  test("unknown / malformed values fail closed for both helpers", () => {
+    assert.equal(isDogfoodEnv({ status: "ok" }), false);
+    assert.equal(isProdEnv({ status: "ok" }), false);
+    assert.equal(isDogfoodEnv({ status: "ok", flavor: "selfhost", deployEnv: "staging" }), false);
+    assert.equal(isProdEnv({ status: "ok", flavor: "commercial", deployEnv: "staging" }), false);
+    assert.equal(isDogfoodEnv({ status: "ok", flavor: "weird" }), false);
   });
 });

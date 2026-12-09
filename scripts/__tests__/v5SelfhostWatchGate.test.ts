@@ -55,11 +55,6 @@ describe('selfhost watch gate list', () => {
     }
   })
 
-  test('PR CI runs the same runner', () => {
-    const wf = readFileSync(path.join(root, '.github/workflows/v5-selfhost-gates.yml'), 'utf8')
-    assert.match(wf, /run: bash scripts\/v5-selfhost-watch-gate\.sh --log-dir/)
-  })
-
   test('unknown arguments are a usage error (exit 2)', () => {
     const r = spawnSync('bash', [runner, '--bogus'], { encoding: 'utf8' })
     assert.equal(r.status, 2)

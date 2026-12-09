@@ -134,14 +134,6 @@ describe('one breaking-DDL detector for train and PR', () => {
     const shared = readFileSync(path.join(root, 'scripts/lib/v5-migration-ddl.sh'), 'utf8')
     assert.ok(shared.includes('sql_file_has_breaking_ddl() {'))
   })
-
-  test('the gates workflow runs the precheck against the resolved base', () => {
-    const wf = readFileSync(path.join(root, '.github/workflows/v5-selfhost-gates.yml'), 'utf8')
-    assert.match(
-      wf,
-      /bash scripts\/v5-selfhost-migration-precheck\.sh --base "\$\{\{ steps\.base\.outputs\.ref \}\}"/,
-    )
-  })
 })
 
 describe('TRUNCATE command versus a table privilege (OCV5-610)', () => {

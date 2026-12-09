@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
-import { MERGE_STRATEGY_REMINDER, type PreflightReport } from "../oc-sync-preflight.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const V5_CI_YML = join(ROOT, ".github/workflows/v5-ci.yml");
@@ -14,7 +13,6 @@ const RECEIPTS_YML = join(ROOT, ".github/workflows/v5-commercial-gate-receipts.y
 const SAME_TREE_SH = join(ROOT, ".github/scripts/ci-same-tree-evidence.sh");
 const PATHS_FILTER_SH = join(ROOT, ".github/scripts/ci-commercial-paths-filter.sh");
 const E2E_SELECTORS_TS = join(ROOT, "scripts/check-v5-e2e-selectors.ts");
-const SYNC_PREFLIGHT_TS = join(ROOT, "scripts/oc-sync-preflight.ts");
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], {
@@ -53,11 +51,6 @@ test("1. v5-commercial-gate-receipts.yml installs ripgrep and builds mcp-memory 
   const mcpBuildIdx = steps.findIndex((s) => (s.run ?? "").includes("build-oc-memory-mcp.sh"));
   assert.ok(rgIdx >= 0 && rgIdx < firstGateIdx, "ripgrep must be installed before any gate_* step runs");
   assert.ok(mcpBuildIdx >= 0 && mcpBuildIdx < firstGateIdx, "mcp-memory bundle must build before gate_* steps");
-
-  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
-    scripts?: Record<string, string>;
-  };
-  assert.equal(pkg.scripts?.["sync:preflight"], "tsx scripts/oc-sync-preflight.ts");
 });
 
 test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite required checks claim runners first", () => {
@@ -282,7 +275,7 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
   assert.equal(futureAttempt.skipOutput, "skip=false\n");
 });
 
-test("4. ci-commercial-paths-filter.sh scopes incident ledger/waivers and oc-sync-preflight.ts to incidents=true only", (t) => {
+test("4. ci-commercial-paths-filter.sh scopes incident ledger/waivers and incident-regression gate to incidents=true only", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "oc-paths-perf-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   git(repo, "init", "-b", "main");
@@ -290,7 +283,6 @@ test("4. ci-commercial-paths-filter.sh scopes incident ledger/waivers and oc-syn
   writeRel(repo, "e2e/session-display/incidents.json", '{"schema":1,"incidents":[]}\n');
   writeRel(repo, "e2e/session-display/tests/01-smoke.spec.ts", "export const x = 1\n");
   writeRel(repo, "scripts/check-v5-incident-regressions.ts", "export const y = 1\n");
-  writeRel(repo, "scripts/oc-sync-preflight.ts", "export const z = 1\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-m", "base");
   const baseSha = git(repo, "rev-parse", "HEAD");
@@ -322,7 +314,6 @@ test("4. ci-commercial-paths-filter.sh scopes incident ledger/waivers and oc-syn
     "e2e/session-display/incident-waivers.json",
     "e2e/session-display/incidents.json",
     "scripts/check-v5-incident-regressions.ts",
-    "scripts/oc-sync-preflight.ts",
   ]) {
     const out = evalTouch(incidentOnlyFile, "// updated\n");
     assert.equal(out.incidents, true, `${incidentOnlyFile} must trigger incidents=true`);
@@ -382,161 +373,4 @@ test("5. check-v5-e2e-selectors.ts validates v5-e2e-journey-canary.mjs testids a
   assert.notEqual(badRes.status, 0);
   assert.match(badRes.stderr, /composer-goal-card-toggle/);
   assert.match(badRes.stderr, /scripts\/v5-e2e-journey-canary\.mjs/);
-});
-
-test("6. oc-sync-preflight.ts aggregates all topology/migration/incident/gate/T2 findings under --keep-going", (t) => {
-  const repo = mkdtempSync(join(tmpdir(), "oc-sync-preflight-"));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  git(repo, "init", "-b", "feat/v5-aurora-rewrite");
-
-  writeRel(repo, "shared.txt", "line-base\n");
-  writeRel(repo, "scripts/migration-legacy-freeze.json", JSON.stringify({ frozenVersions: ["0001_init"] }));
-  writeRel(
-    repo,
-    "scripts/check-v5-incident-regressions.ts",
-    `const IMPORTED_TRAILER_HISTORY_TIPS = [\n  "${"0".repeat(40)}",\n] as const;\n`,
-  );
-  writeRel(repo, "e2e/session-display/incidents.json", JSON.stringify({ incidents: [] }));
-  writeRel(repo, "e2e/session-display/incident-waivers.json", JSON.stringify({ schema: 1, waivers: [] }));
-  writeRel(repo, "scripts/check-migration-order.ts", "process.exit(0);\n");
-  writeRel(repo, "scripts/check-ci-parity.ts", 'console.error("parity drift"); process.exit(1);\n');
-  writeRel(repo, "scripts/check-v5-e2e-selectors.ts", "process.exit(0);\n");
-  writeRel(repo, "scripts/check-v5-tutorials.ts", "process.exit(0);\n");
-  writeRel(repo, "scripts/check-integ-tiers.ts", "process.exit(0);\n");
-  writeRel(repo, "scripts/check-v5-queued-consumer.ts", 'console.error("slow should skip"); process.exit(1);\n');
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "base");
-  const baseSha = git(repo, "rev-parse", "HEAD");
-
-  // Commercial branch advances with conflicting edit
-  writeRel(repo, "shared.txt", "commercial-edit\n");
-  git(repo, "add", "shared.txt");
-  git(repo, "commit", "-m", "feat(commercial): diverge");
-
-  // Selfhost branch introduces: conflict + 4-digit migration + destructive 14-digit DDL + egress + web-react + unfenced fix(v5) + merge-commit incident lineage
-  git(repo, "checkout", "-b", "side-branch", baseSha);
-  writeRel(repo, "packages/web-react/src/View.tsx", "export const V = 1;\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "feat(web-react): view");
-  const sideSha = git(repo, "rev-parse", "HEAD");
-
-  git(repo, "checkout", "-b", "feat/v5-selfhost", baseSha);
-  writeRel(repo, "shared.txt", "selfhost-edit\n");
-  writeRel(repo, "packages/commercial/src/db/migrations/0366_legacy_bad.sql", "SELECT 1;\n");
-  writeRel(
-    repo,
-    "packages/commercial/src/db/migrations/20261208120000_drop_old.sql",
-    "ALTER TABLE users DROP COLUMN legacy_token;\n",
-  );
-  writeRel(repo, "packages/commercial/src/egress/proxy.ts", "export const e = 1;\n");
-  writeRel(repo, "packages/gateway/src/runner.ts", "export const r = 1;\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "fix(v5): unfenced gateway fix without incident trailer");
-
-  git(repo, "merge", "--no-ff", sideSha, "-m", "Merge side-branch");
-  const mergeSha8 = git(repo, "rev-parse", "HEAD").slice(0, 8);
-  writeRel(
-    repo,
-    "e2e/session-display/incidents.json",
-    JSON.stringify({
-      incidents: [
-        {
-          id: "INC-20261208-MERGE-LINEAGE",
-          rootFixCommit: mergeSha8,
-          regressions: [{ path: "packages/gateway/src/runner.test.ts" }],
-        },
-      ],
-    }),
-  );
-  git(repo, "add", "e2e/session-display/incidents.json");
-  git(repo, "commit", "-m", "test(incidents): register bad merge commit lineage");
-
-  git(repo, "checkout", "feat/v5-aurora-rewrite");
-
-  const res = spawnSync(
-    "npx",
-    ["--no-install", "tsx", SYNC_PREFLIGHT_TS, "--root", repo, "--from", "feat/v5-selfhost", "--to", "HEAD", "--skip-slow", "--json"],
-    { cwd: ROOT, encoding: "utf8" },
-  );
-  assert.equal(res.status, 1, res.stderr);
-  const report = JSON.parse(res.stdout) as PreflightReport;
-  assert.equal(report.ok, false);
-  assert.equal(report.mergeStrategyReminder, MERGE_STRATEGY_REMINDER);
-  assert.deepEqual(report.conflictFiles, ["shared.txt"]);
-
-  const byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
-  assert.equal(byId["git-topology"]?.status, "fail");
-  assert.equal(byId["migration-order-and-format"]?.status, "fail");
-  assert.match((byId["migration-order-and-format"]?.details ?? []).join("\n"), /0366_legacy_bad\.sql/);
-
-  assert.equal(byId["incident-trailers-and-lineage"]?.status, "fail");
-  const incDetails = (byId["incident-trailers-and-lineage"]?.details ?? []).join("\n");
-  assert.match(incDetails, /INC-20261208-MERGE-LINEAGE.*merge commit/);
-  assert.match(incDetails, /unfenced gateway fix without incident trailer/);
-
-  // Proves --keep-going did NOT stop early: gates and T2 assessment still executed!
-  assert.equal(byId["gate:check:ci-parity"]?.status, "fail");
-  assert.equal(byId["gate:check:v5:e2e-selectors"]?.status, "pass");
-  assert.equal(byId["gate:queued-consumer"]?.status, "skipped");
-
-  assert.ok(report.t2.touchedCategories.includes("migrations"));
-  assert.ok(report.t2.touchedCategories.includes("egress"));
-  assert.deepEqual(report.t2.destructiveDdlFiles, ["packages/commercial/src/db/migrations/20261208120000_drop_old.sql"]);
-  assert.deepEqual(report.t2.recommendedDeployFlags, ["--with-dist", "--egress"]);
-  assert.equal(report.t2.requiresManualMigrationDualLock, true);
-  assert.equal(report.t2.requiresCrossFamilyT2Audit, true);
-});
-
-test("7. oc-sync-preflight.ts evaluates clean merges on the frozen merged tree, fails closed on missing gate scripts, and marks --skip-slow as PARTIAL", (t) => {
-  const repo = mkdtempSync(join(tmpdir(), "oc-sync-preflight-merged-"));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  git(repo, "init", "-b", "feat/v5-aurora-rewrite");
-
-  writeRel(repo, "scripts/migration-legacy-freeze.json", JSON.stringify({ frozenVersions: [] }));
-  writeRel(repo, "scripts/check-v5-incident-regressions.ts", `const IMPORTED_TRAILER_HISTORY_TIPS = [] as const;\n`);
-  writeRel(repo, "e2e/session-display/incidents.json", JSON.stringify({ incidents: [] }));
-  writeRel(repo, "e2e/session-display/incident-waivers.json", JSON.stringify({ schema: 1, waivers: [] }));
-  writeRel(repo, "scripts/check-migration-order.ts", "process.exit(0);\n");
-  // Gate checks for a file that ONLY exists on feat/v5-selfhost (proves execution runs on the frozen merged tree!)
-  writeRel(
-    repo,
-    "scripts/check-ci-parity.ts",
-    'import { existsSync } from "node:fs"; if (!existsSync("only-in-selfhost.txt")) { console.error("not on merged tree"); process.exit(1); }\n',
-  );
-  writeRel(repo, "scripts/check-v5-e2e-selectors.ts", "process.exit(0);\n");
-  writeRel(repo, "scripts/check-v5-tutorials.ts", "process.exit(0);\n");
-  writeRel(repo, "scripts/check-integ-tiers.ts", "process.exit(0);\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "base");
-  const baseSha = git(repo, "rev-parse", "HEAD");
-
-  git(repo, "checkout", "-b", "feat/v5-selfhost", baseSha);
-  writeRel(repo, "only-in-selfhost.txt", "incoming\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "feat(v5): add incoming file");
-
-  git(repo, "checkout", "feat/v5-aurora-rewrite");
-  const partialRes = spawnSync(
-    "npx",
-    ["--no-install", "tsx", SYNC_PREFLIGHT_TS, "--root", repo, "--from", "feat/v5-selfhost", "--to", "HEAD", "--skip-slow"],
-    { cwd: ROOT, encoding: "utf8" },
-  );
-  assert.equal(partialRes.status, 0, partialRes.stderr + partialRes.stdout);
-  assert.match(partialRes.stdout, /Result: PARTIAL/, "skipping slow gates must report PARTIAL, never READY");
-  assert.doesNotMatch(partialRes.stdout, /Result: READY/);
-
-  // Removing a required gate script must fail closed (never skipped!)
-  rmSync(join(repo, "scripts/check-integ-tiers.ts"));
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "chore: remove required gate script");
-  const missingGateRes = spawnSync(
-    "npx",
-    ["--no-install", "tsx", SYNC_PREFLIGHT_TS, "--root", repo, "--from", "feat/v5-selfhost", "--to", "HEAD", "--skip-slow", "--json"],
-    { cwd: ROOT, encoding: "utf8" },
-  );
-  assert.equal(missingGateRes.status, 1, "missing required gate script must fail closed");
-  const missingReport = JSON.parse(missingGateRes.stdout) as PreflightReport;
-  assert.equal(missingReport.ok, false);
-  const integCheck = missingReport.checks.find((c) => c.id === "gate:lint:integ-tiers");
-  assert.equal(integCheck?.status, "fail");
 });

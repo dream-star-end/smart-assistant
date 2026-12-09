@@ -8,7 +8,7 @@ const { mockGetGovernanceOverview, mockUseAdminRoute, MOCK_DASHBOARD, MOCK_GOVER
   mockGetGovernanceOverview: vi.fn(),
   mockUseAdminRoute: vi.fn(),
   MOCK_DASHBOARD: { key: 'dashboard', title: '总览', group: '经营驾驶舱', desc: '总览', icon: () => null, Component: () => <div>总览内容</div> },
-  MOCK_GOVERNANCE: { key: 'governance', title: '自治治理', group: '审计与安全', desc: '治理', icon: () => null, selfhostOnly: true, Component: () => <div>自治治理页内容</div> },
+  MOCK_GOVERNANCE: { key: 'governance', title: '自治治理', group: '审计与安全', desc: '治理', icon: () => null, dogfoodOnly: true, Component: () => <div>自治治理页内容</div> },
 }))
 
 vi.mock('../lib/api/governanceApi', () => ({

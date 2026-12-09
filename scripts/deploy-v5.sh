@@ -60,6 +60,8 @@
 #   scripts/deploy-v5.sh --stage=cutover [--keep-old-standby-sec=900] [--drain-ws]
 #                                  # L1 一键切流:旧槽 cutover-fence + cutover-readiness 优雅排空 +
 #                                  # Caddy 原子切流(含 preview-host 端口同步) + refresh-desired + 四门槛 + 热备收口
+#   scripts/deploy-v5.sh --env=dogfood ...  # 分派到 scripts/deploy-v5-selfhost.sh(v3-dev-sg dogfood 轨;不碰 KL_HOST/Caddy)
+#   scripts/deploy-v5.sh --env=prod ...     # 显式 prod(= 缺省,kl-mirror 商业生产轨,零变更)
 #   scripts/deploy-v5.sh --help    # 打印命令行参数说明
 #   scripts/deploy-v5.sh --dry-run     # 只打印将执行的动作
 #
@@ -84,6 +86,43 @@
 #   --enable-runtime-tape-batching # 显式开启 format-3 runtime-event 物理批存储；要求当前及
 #                                  # previous rollback release 都具备 reader capability。
 set -euo pipefail
+
+# ── --env=dogfood|prod 统一入口(OCV5-1165,物理隔离) ──
+# 必须在加载任何 KL_HOST / Caddy / kl-mirror 逻辑之前分派:
+#   --env=dogfood → 立即 exec scripts/deploy-v5-selfhost.sh(透传其余参数;不碰 KL_HOST/Caddy)
+#   --env=prod 或缺省 → 原 kl-mirror 商业生产逻辑(零变更;--env=prod 仅被消费,不下传)
+_oc_deploy_env="prod"
+_oc_deploy_env_seen=0
+_oc_passthru=()
+for _oc_a in "$@"; do
+  case "$_oc_a" in
+    --env=*)
+      if [[ "$_oc_deploy_env_seen" == "1" ]]; then
+        echo "FATAL: --env 只能指定一次" >&2
+        exit 2
+      fi
+      _oc_deploy_env_seen=1
+      _oc_deploy_env="${_oc_a#--env=}"
+      ;;
+    *) _oc_passthru+=("$_oc_a") ;;
+  esac
+done
+case "$_oc_deploy_env" in
+  prod) set -- ${_oc_passthru[@]+"${_oc_passthru[@]}"} ;;
+  dogfood)
+    _oc_dogfood_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy-v5-selfhost.sh"
+    [[ -f "$_oc_dogfood_script" ]] || {
+      echo "FATAL: 缺 dogfood 部署脚本: $_oc_dogfood_script" >&2
+      exit 1
+    }
+    exec bash "$_oc_dogfood_script" ${_oc_passthru[@]+"${_oc_passthru[@]}"}
+    ;;
+  *)
+    echo "FATAL: --env 只接受 dogfood|prod,got: ${_oc_deploy_env}" >&2
+    exit 2
+    ;;
+esac
+unset _oc_deploy_env _oc_deploy_env_seen _oc_passthru _oc_a _oc_dogfood_script
 
 KL_HOST="${KL_HOST:-kl-mirror}"
 REMOTE_SRC="/opt/openclaude/openclaude-v5"

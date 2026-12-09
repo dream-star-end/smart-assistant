@@ -135,11 +135,5 @@ printf 'import sys; sys.exit(3)\n' >"$R/scripts/lib/v5-migration-compat.py"
 [[ "$(run_check)" == 1 ]] && grep -q 'compat detector failed (rc=3)' "$T/out" && ok "check: detector crash fails closed" || bad "check: crash"
 [[ "$(cd "$R" && bash scripts/v5-selfhost-migration-compat-check.sh >/dev/null 2>&1; echo $?)" == 2 ]] && ok "check: missing --base is a usage error" || bad "check: usage"
 
-# The CI job runs it as a blocking step (not continue-on-error).
-WF="$DIR/../.github/workflows/v5-selfhost-gates.yml"
-job="$(awk '/^  migration-compat:/{f=1} f{print} f && /^  [a-z-]+:$/ && !/migration-compat/{exit}' "$WF")"
-grep -q 'bash scripts/v5-selfhost-migration-compat-check.sh --base' <<<"$job" && ! grep -q 'continue-on-error' <<<"$job" \
-  && grep -q 'pr-body-file' <<<"$job" && ok "workflow: migration-compat job runs the check blocking, with the PR body" || bad "workflow job"
-
 echo "migration compat tests: $pass passed, $fail failed"
 [[ "$fail" == 0 ]]

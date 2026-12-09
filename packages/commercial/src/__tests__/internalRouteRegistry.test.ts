@@ -131,10 +131,7 @@ describe('internalRouteRegistry — gateway 字面量扫描', () => {
     assert.deepEqual(
       offenders,
       [],
-      `发现未登记进 protocol internalRoutes.ts 注册表的 /internal/* 字面量:\n` +
-        offenders.map((f) => `  ${f.file}:${f.line} ${f.literal}`).join('\n') +
-        `\n修法:把该路径(含 plane/egress 语义标记与 sources)登记进注册表,` +
-        `不要为了变绿而在本测试里加排除。`,
+      `发现未登记进 protocol internalRoutes.ts 注册表的 /internal/* 字面量:\n${offenders.map((f) => `  ${f.file}:${f.line} ${f.literal}`).join('\n')}\n修法:把该路径(含 plane/egress 语义标记与 sources)登记进注册表,不要为了变绿而在本测试里加排除。`,
     )
   })
 
@@ -299,6 +296,7 @@ describe('internalRouteRegistry — dispatchInternal 挂载', () => {
       DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH,
     ]) {
       const entry = registryEntries.find((e) => e.path === path)
+      assert.equal(entry?.dogfoodOnly, undefined, `${path} 已对商业版开放,注册表不得保留 dogfoodOnly`)
       assert.equal(entry?.selfhostOnly, undefined, `${path} 已对商业版开放,注册表不得保留 selfhostOnly`)
     }
     const agRouteSrc = await readFile(
@@ -331,13 +329,13 @@ describe('internalRouteRegistry — dispatchInternal 挂载', () => {
     assert.match(
       remoteLaneHandler,
       /getRuntimeChannel\(\) === 'v5'[\s\S]{0,160}flavorIdentity\.flavor === 'selfhost'/,
-      'delegate remote-lane 的 selfhost 门控被改动(注册表 selfhostOnly 标记随之失真)',
+      'delegate remote-lane 的 selfhost 门控被改动(注册表 dogfoodOnly 标记随之失真)',
     )
     for (const entry of registryEntries) {
-      if (entry.selfhostOnly) {
+      if (entry.dogfoodOnly || entry.selfhostOnly) {
         assert.ok(
           isDelegateRouteForwardException(entry.path) || isDelegateRemoteLaneInternalPath(entry.path),
-          `${entry.path}:标记了 selfhostOnly 但本测试不知道它的门控在哪 —— 请登记`,
+          `${entry.path}:标记了 dogfoodOnly/selfhostOnly 但本测试不知道它的门控在哪 —— 请登记`,
         )
       }
     }

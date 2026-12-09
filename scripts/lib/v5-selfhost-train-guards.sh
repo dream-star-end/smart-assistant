@@ -9,7 +9,8 @@
 #   7. Incident trailer 物理 break-glass 校验（彻底禁止 OC_V5_SKIP_TRAILER_GATE=1 环境变量逃生口）
 
 V5_SELFHOST_DEFAULT_RUNTIME_IMAGE="openclaude/openclaude-runtime:v5-cli-cc2332-codex01720-grok1092-cur1122-zcode3153-agy1518-chrome-octave-z3-slim"
-V5_CI_REQUIRED_WORKFLOWS_DEFAULT="V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial"
+# OCV5-1165 单主干:v5-selfhost-*.yml 已删除,唯一主干 CI = .github/workflows/v5-ci.yml(旧三件套仍可经 OC_V5_CI_REQUIRED_WORKFLOWS 显式指定)。
+V5_CI_REQUIRED_WORKFLOWS_DEFAULT=".github/workflows/v5-ci.yml"
 RUNTIME_IMAGE_PIN_PREVIOUS="${RUNTIME_IMAGE_PIN_PREVIOUS:-}"
 RUNTIME_IMAGE_PIN_CLI_VERSIONS="${RUNTIME_IMAGE_PIN_CLI_VERSIONS:-{}}"
 RUNTIME_IMAGE_PIN_SHA256="${RUNTIME_IMAGE_PIN_SHA256:-}"
@@ -435,7 +436,7 @@ v5_selfhost_check_cost_breaker() {
     if [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 && -x "$gov_bin" ]]; then
       gov_root_eff="$(v5_selfhost_governor_root)"
       local cb_out="" cb_rc=0
-      cb_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" auto-audit-breaker --branch "${OC_V5_TARGET_BRANCH:-feat/v5-selfhost}" --repo-root "${REPO_ROOT:-.}" 2>&1)" || cb_rc=$?
+      cb_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" auto-audit-breaker --branch "${OC_V5_TARGET_BRANCH:-feat/v5-aurora-rewrite}" --repo-root "${REPO_ROOT:-.}" 2>&1)" || cb_rc=$?
       local -a _cb_fields=()
       mapfile -d '' -t _cb_fields < <(_v5_selfhost_parse_auto_audit_doc "$cb_out")
       local cb_aid="${_cb_fields[0]:-}" cb_status="${_cb_fields[1]:-}" cb_model="${_cb_fields[3]:-}" cb_verdict="${_cb_fields[4]:-}" cb_summary="${_cb_fields[5]:-}" cb_reason="${_cb_fields[6]:-}" cb_err="${_cb_fields[7]:-}"
@@ -732,7 +733,7 @@ _v5_selfhost_detect_gh_repo() {
 
 # 校验目标 SHA 在 GitHub Actions 的全部必需 workflow 均为 completed/success，
 # 且严格只认受信任事件 (push / pull_request / merge_group)，拒绝 workflow_dispatch 绕过！
-# 默认必需清单：V5 selfhost gates, V5 selfhost release gates, V5 selfhost commercial（精确核验权威 workflow 路径）。
+# 默认必需清单（OCV5-1165 单主干）：.github/workflows/v5-ci.yml（精确核验权威 workflow 路径；旧 V5 selfhost * 三件套可经 OC_V5_CI_REQUIRED_WORKFLOWS 显式指定）。
 # 仅 --rollback 模式或宿主机 root 专属 break-glass 文件 (${CONTROL_DIR}/ci-breakglass-<sha>) 可豁免。
 # OCV5-994 helpers kept outside v5_selfhost_verify_ci_green so v5_selfhost_wrap_ci_green_for_fast_lane's
 # `declare -f` + `eval` wrapper never rewrites heredocs inside the wrapped function, and JSON payloads
@@ -817,6 +818,7 @@ CANONICAL_PATHS = {
     "V5 selfhost gates": ".github/workflows/v5-selfhost-gates.yml",
     "V5 selfhost release gates": ".github/workflows/v5-selfhost-release-gates.yml",
     "V5 selfhost commercial": ".github/workflows/v5-selfhost-commercial.yml",
+    "Aurora v5 CI": ".github/workflows/v5-ci.yml",
 }
 
 def matches_req(run: dict, spec: str) -> bool:

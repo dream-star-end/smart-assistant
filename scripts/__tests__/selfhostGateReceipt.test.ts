@@ -12,7 +12,12 @@ import { BASE_REF, MANIFEST, POLICY, QUEUE_REF, WORKFLOW, attestationArgs, extra
 
 const ROOT = join(import.meta.dirname, '../..')
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8')
-const data = inputs(ROOT)
+// OCV5-1165: the v5-selfhost-gate-receipts.yml producer workflow (and the manifest `ci` fields that
+// `inputs()` requires) were retired with the single trunk. The receipt library stays covered against a
+// frozen candidate root: workflow + manifest-with-ci + policy as they were before the retirement.
+const FIX = join(ROOT, 'scripts/__tests__/fixtures/selfhost-gate-receipts/root')
+const readFix = (p: string) => readFileSync(join(FIX, p), 'utf8')
+const data = inputs(FIX)
 const sha = 'a'.repeat(40)
 const repository = 'owner/selfhost'
 const repositoryId = 4321
@@ -149,7 +154,7 @@ function mockGithub(overrides: { receipt?: unknown; signatureFails?: boolean; ru
 test('fetch validates downloaded bytes AND signature identity; leaves no acceptance cache', t => {
   const dir = fixture(t)
   const { gh, calls } = mockGithub()
-  assert.deepEqual(fetchReceipt(ROOT, repository, sha, dir, gh), good())
+  assert.deepEqual(fetchReceipt(FIX, repository, sha, dir, gh), good())
   assert.equal(calls.filter(c => c[0] === 'attestation').length, 1)
   assert.ok(calls[0]!.at(-1)!.includes(`head_sha=${sha}&event=merge_group`))
   assert.deepEqual(readdirSync(dir), [])
@@ -167,7 +172,7 @@ test('certificate run, attempt and event must match even after gh exits successf
     [...verified(), ...verified({ ...certificate(), buildTrigger: 'push' })],
   ]) {
     const { gh, calls } = mockGithub({ attestation })
-    assert.throws(() => fetchReceipt(ROOT, repository, sha, dir, gh))
+    assert.throws(() => fetchReceipt(FIX, repository, sha, dir, gh))
     assert.deepEqual(readdirSync(dir), [])
     assert.equal(calls.at(-1)![0], 'attestation', 'reject before final API recheck')
   }
@@ -184,7 +189,7 @@ test('artifact metadata is tied to the authenticated workflow run before downloa
   ]
   for (const change of changes) {
     const { gh, calls } = mockGithub({ artifacts: { total_count: 1, artifacts: [{ ...artifact(), ...change }] } })
-    assert.throws(() => fetchReceipt(ROOT, repository, sha, dir, gh))
+    assert.throws(() => fetchReceipt(FIX, repository, sha, dir, gh))
     assert.equal(calls.length, 2, 'invalid metadata must not download or invoke verification')
     assert.deepEqual(readdirSync(dir), [])
   }
@@ -199,7 +204,7 @@ test('missing or ambiguous run pages and malformed downloads fail without accept
     { fresh: { ...run(), repository: { id: repositoryId + 1, full_name: repository },
       head_repository: { id: repositoryId + 1, full_name: repository } } },
   ]) {
-    assert.throws(() => fetchReceipt(ROOT, repository, sha, dir, mockGithub(override).gh))
+    assert.throws(() => fetchReceipt(FIX, repository, sha, dir, mockGithub(override).gh))
     assert.deepEqual(readdirSync(dir), [])
   }
   assert.deepEqual(attestationArgs('/tmp/receipt.json', identity).slice(-2), ['--format', 'json'])
@@ -234,10 +239,10 @@ test('missing/malformed evidence, verifier errors and rerun races never return a
     { fresh: { ...run(), run_attempt: 3 } }, { fresh: { ...run(), status: 'in_progress' } },
     { run: { ...run(), conclusion: 'failure' } },
   ]) {
-    assert.throws(() => fetchReceipt(ROOT, repository, sha, dir, mockGithub(override).gh))
+    assert.throws(() => fetchReceipt(FIX, repository, sha, dir, mockGithub(override).gh))
     assert.deepEqual(readdirSync(dir), [])
   }
-  assert.throws(() => fetchReceipt(ROOT, '../untrusted/repo', sha, dir, mockGithub().gh))
+  assert.throws(() => fetchReceipt(FIX, '../untrusted/repo', sha, dir, mockGithub().gh))
 })
 
 const shell = read('scripts/lib/v5-selfhost-gate-receipts.sh')
@@ -347,7 +352,7 @@ test -z "$MASTER_GATE_RECEIPT_IDS"
 })
 
 test('producer, train and policy agree; host gates remain local and parity coverage stays literal', () => {
-  const workflow = parse(read(WORKFLOW))
+  const workflow = parse(readFix(WORKFLOW))
   assert.deepEqual(workflow.on.merge_group, { types: ['checks_requested'] })
   assert.deepEqual(workflow.on.pull_request.branches, ['feat/v5-selfhost'])
   assert.deepEqual(workflow.permissions, { contents: 'read' })
@@ -357,7 +362,8 @@ test('producer, train and policy agree; host gates remain local and parity cover
   assert.equal(job.if, `github.event_name == 'merge_group' && github.event.merge_group.base_ref == '${BASE_REF}'`)
   assert.deepEqual(job.permissions, { contents: 'read' })
   assert.equal(job['continue-on-error'], undefined)
-  const manifest = JSON.parse(read(MANIFEST))
+  const manifest = JSON.parse(readFix(MANIFEST))
+  const liveManifest = JSON.parse(read(MANIFEST))
   const steps = job.steps.filter((s: { id?: string }) => s.id?.startsWith('gate_'))
   assert.deepEqual(steps.map((s: { id: string }) => s.id),
     data.gates.map(id => `gate_${id.replaceAll('-', '_')}`))
@@ -378,7 +384,7 @@ test('producer, train and policy agree; host gates remain local and parity cover
     'cursor-sand-inference', 'host-log-policy', 'model-policy-recovery', 'architecture', 'web-react-production-build',
     'oc-memory-mcp-build', 'oc-memory-cli-build', 'fix-trailers']) assert.ok(!data.gates.includes(host), host)
   const calls = runsIn(functionCommands(master, 'build_master_release'))
-  for (const gate of manifest.gates.filter((g: { stage?: string }) => !g.stage)) {
+  for (const gate of liveManifest.gates.filter((g: { stage?: string }) => !g.stage)) {
     assert.ok(gate.script ? calls.scripts.has(gate.script) : calls.npm.has(gate.command), gate.id)
   }
   const signer = workflow.jobs.attest
@@ -396,5 +402,5 @@ test('producer, train and policy agree; host gates remain local and parity cover
   }
   assert.match(master, /build_master_release\(\) \{\n[^\n]*\n {2}MASTER_GATE_RECEIPT_IDS=""\n {2}MASTER_GATE_RECEIPT_SHA=""/)
   assert.ok(master.indexOf('master_gate_receipt_prepare "$staging" "$full_sha"') > master.indexOf('if ! create_master_gate_tmpdir;'))
-  assert.equal(JSON.parse(read(POLICY)).schema, 'oc.v5.selfhost.gate-receipt-policy/1')
+  assert.equal(JSON.parse(readFix(POLICY)).schema, 'oc.v5.selfhost.gate-receipt-policy/1')
 })

@@ -67,7 +67,9 @@ export type AdminPageMeta = {
   /** 一句话描述（侧栏 tooltip + 页头副标题）。 */
   desc: string;
   icon: LucideIcon;
-  /** 仅在个人版自托管控制面启用时展示于侧栏（商业版自动隐藏防泄漏）。 */
+  /** 仅在 deployEnv=dogfood 治理控制面启用时展示于侧栏（prod 自动隐藏防泄漏）。 */
+  dogfoodOnly?: boolean;
+  /** @deprecated 旧字段名，等价于 `dogfoodOnly`；保留以向后兼容。 */
   selfhostOnly?: boolean;
 };
 
@@ -124,7 +126,7 @@ export const SELFHOST_GOVERNANCE_META: AdminPageMeta = {
   group: "审计与安全",
   desc: "零看码审批台、物理总闸开关、熔断解锁与健康驾驶舱",
   icon: ShieldAlert,
-  selfhostOnly: true,
+  dogfoodOnly: true,
 };
 
 /** tab key 白名单（路由回落判定；默认仅含 28 个商业通用页）。 */

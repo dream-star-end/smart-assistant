@@ -342,3 +342,9 @@ PR 门第一梯队绿 = **能注册、能收到验证信、能登录、refresh �
    `v5 runtime-release lib (hotcfg core)` 一条红(疑与本机 docker/权限环境有关,
    未定性)。因为不能带着红进 CI,本轮只补挂了 `knownFailuresGate.test.ts`,
    其余四个连同"改成递归 `find` 发现"一起留到下一轮。
+
+## 单主干统一：selfhost 双轨 CI 已退役（OCV5-1165）
+
+- 已删除 8 个仅在 `feat/v5-selfhost` 分支触发的冗余 workflow：`v5-selfhost-{commercial,gates,tests,web-react,release-gates,gate-receipts,host-memory,security-weekly}.yml`。CI 以本文所述 `v5-ci.yml`（`paths-filter` 分流）为唯一主干 CI。
+- `deploy/v5/selfhost-release-gates.json` 的每个 gate 改为书面 `ciExempt`（由 dogfood 发布列车 + 主干 CI 守护）；`scripts/check-release-gate-parity.ts` 的 CI 腿仍以冻结 fixture（`scripts/__tests__/fixtures/release-gate-parity/`）回归覆盖。
+- 部署统一入口：`scripts/deploy-v5.sh --env=dogfood|prod`。`--env=dogfood` 在加载任何 `KL_HOST`/Caddy 逻辑之前 `exec` 到 `scripts/deploy-v5-selfhost.sh`（透传其余参数）；`--env=prod` 与缺省等价，仍走 kl-mirror 商业生产轨（零变更）。

@@ -4,7 +4,7 @@
  * Layer: app-container (L4). Zero `process.env`, zero `syncIo`, zero `interface-http` imports.
  */
 import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-runtime";
-import { assertFlavorIdentity, FlavorIdentityError } from "../../flavor/assertFlavor.js";
+import { assertFlavorIdentity, FlavorIdentityError, isProdEnv } from "../../flavor/assertFlavor.js";
 import {
   OPENCLAUDE_DEFAULT_WORKSPACE_VALUE,
   OPENCLAUDE_PLATFORM_PROMPTS_DIR_VALUE,
@@ -263,7 +263,11 @@ export function appendModelAuthorityContainerEnv(
   }
   if (input.selfhostEngineLocalTurns === "1") {
     try {
-      assertFlavorIdentity();
+      const identity = assertFlavorIdentity();
+      // Hard lock: a proven prod identity must never receive engine-local-turn env.
+      if (isProdEnv(identity)) {
+        throw new FlavorIdentityError("engine-local-turn env is forbidden for deployEnv=prod");
+      }
     } catch (err) {
       if (err instanceof FlavorIdentityError) {
         throw new SupervisorError(

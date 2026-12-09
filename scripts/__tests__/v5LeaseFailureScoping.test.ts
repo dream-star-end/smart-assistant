@@ -65,6 +65,8 @@ async function createScopingFixture(t: { after: (fn: () => void) => void }) {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     LC_ALL: 'C.UTF-8',
+  // OCV5-1165: default required CI is now v5-ci.yml; these referee fixtures model the legacy three-workflow set.
+    OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
   }
 
   const g = (cwd: string, ...args: string[]) =>

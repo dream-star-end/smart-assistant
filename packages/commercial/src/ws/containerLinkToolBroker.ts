@@ -27,6 +27,7 @@ import {
   type OpenToolBrokerChannelRequest,
 } from '@openclaude/protocol/exec-env'
 import { getRuntimeChannel } from '../runtimeChannel.js'
+import { isDogfoodEnv } from '../flavor/assertFlavor.js'
 
 export { defaultCapabilitiesForHostKind }
 
@@ -52,6 +53,7 @@ const SUPPORTED_HOST_KINDS: ReadonlySet<ExecEnvHostKind> = new Set([
 export interface ToolBrokerFlavorIdentityLike {
   readonly status: string
   readonly flavor?: string
+  readonly deployEnv?: string
 }
 
 export interface ToolBrokerBridgeGateOptions {
@@ -63,14 +65,14 @@ export interface ToolBrokerBridgeGateOptions {
 /**
  * Strict B05-P32 gate: ToolBroker over ContainerLink is enabled ONLY on proven
  * personal selfhost v5 deployments. Commercial Aurora ALSO runs `runtimeChannel === 'v5'`
- * and MUST remain 100% disabled when `selfhostEnabled !== true` and `flavorIdentity.flavor !== 'selfhost'`.
+ * and MUST remain 100% disabled when `selfhostEnabled !== true` and `deployEnv !== 'dogfood'`.
  */
 export function isToolBrokerBridgeEnabled(opts?: ToolBrokerBridgeGateOptions): boolean {
   const channel = opts?.runtimeChannel ?? getRuntimeChannel()
   if (channel !== 'v5') return false
   if (typeof opts?.selfhostEnabled === 'boolean') return opts.selfhostEnabled
   if (opts?.flavorIdentity) {
-    return opts.flavorIdentity.status === 'ok' && opts.flavorIdentity.flavor === 'selfhost'
+    return isDogfoodEnv(opts.flavorIdentity)
   }
   return false
 }

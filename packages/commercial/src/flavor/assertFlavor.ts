@@ -103,6 +103,29 @@ export function resolveDeployEnv(identity: FlavorIdentity): DeployEnv | null {
   return identity.deployEnv ?? flavorToDeployEnv(identity.flavor);
 }
 
+/** Structural identity accepted by the env-lock helpers (real FlavorIdentity or a loose boot stub). */
+export interface DeployEnvIdentityLike {
+  readonly status: string;
+  readonly flavor?: string;
+  readonly deployEnv?: string;
+}
+
+function deployEnvOfIdentity(identity: DeployEnvIdentityLike | null | undefined): DeployEnv | null {
+  if (!identity || identity.status !== "ok") return null;
+  if (identity.deployEnv !== undefined) return isDeployEnv(identity.deployEnv) ? identity.deployEnv : null;
+  return isFlavor(identity.flavor) ? flavorToDeployEnv(identity.flavor) : null;
+}
+
+/** True only for a proven (status=ok) `deployEnv=dogfood` identity; legacy `flavor=selfhost` maps here. */
+export function isDogfoodEnv(identity: DeployEnvIdentityLike | null | undefined): boolean {
+  return deployEnvOfIdentity(identity) === "dogfood";
+}
+
+/** True only for a proven (status=ok) `deployEnv=prod` identity; legacy `flavor=commercial` maps here. */
+export function isProdEnv(identity: DeployEnvIdentityLike | null | undefined): boolean {
+  return deployEnvOfIdentity(identity) === "prod";
+}
+
 export function isFlavor(value: unknown): value is Flavor {
   return value === "commercial" || value === "selfhost";
 }
@@ -345,7 +368,7 @@ export function resolveFlavorIdentity(signals: FlavorSignals = {}): FlavorIdenti
       );
     }
     if (!pathMatchesExpectedRoot(installRoot, manifest.expectedRoots)) {
-      throw new FlavorIdentityError(`container install root failed host/root proof`);
+      throw new FlavorIdentityError("container install root failed host/root proof");
     }
   } else {
     throw new FlavorIdentityError(
