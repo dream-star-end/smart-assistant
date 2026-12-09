@@ -1,0 +1,133 @@
+{
+  "fixture": "mobile-v0.9",
+  "description": "Mobile client (v0.9.0) wire contract replay fixture: bootstrap without desktop block, native PKCE oauth exchange, native refresh rotation, and mobile WS frames.",
+  "client": {
+    "kind": "mobile",
+    "version": "0.9.0",
+    "protocolVersion": 1
+  },
+  "bootstrapResponse": {
+    "protocolVersion": 1,
+    "minSupportedProtocol": 1,
+    "minClientVersion": {
+      "desktop": "0.5.0",
+      "mobile": "0.9.0"
+    },
+    "upgradePolicy": "none",
+    "deployEnv": "prod",
+    "instanceName": "Clarvy",
+    "features": {
+      "chips": true,
+      "recipeSchedule": false,
+      "unfiledSuggest": false,
+      "timelineShadow": false,
+      "taskboard": true
+    },
+    "capabilities": {
+      "billingEnabled": true,
+      "oauthProviders": ["linuxdo"],
+      "nativePkceEnabled": true,
+      "desktopLocalModeEnabled": false,
+      "mobilePushEnabled": false
+    }
+  },
+  "oauthExchange": {
+    "request": {
+      "code": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      "code_verifier": "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      "redirect_uri": "openclaude://auth/callback",
+      "device_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+      "device_public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "response": {
+      "user": {
+        "id": "20090",
+        "email": "mobile09@example.com",
+        "email_verified": true,
+        "role": "user",
+        "display_name": "Mobile v0.9",
+        "avatar_url": null,
+        "credits": "42000000"
+      },
+      "access_token": "eyJhbGciOiJIUzI1NiJ9.mobile09.sig",
+      "access_exp": 1765300000,
+      "refresh_token": "rt_mobile09_opaque_token",
+      "refresh_exp": 1767892000,
+      "remember": true,
+      "lane": "active"
+    }
+  },
+  "refresh": {
+    "request": {
+      "refresh_token": "rt_mobile09_opaque_token",
+      "client_mode": "native"
+    },
+    "response": {
+      "access_token": "eyJhbGciOiJIUzI1NiJ9.mobile09-rotated.sig",
+      "access_exp": 1765303600,
+      "refresh_token": "rt_mobile09_rotated_token",
+      "refresh_exp": 1767895600,
+      "remember": true,
+      "lane": "active"
+    }
+  },
+  "wsInboundFrames": [
+    {
+      "type": "inbound.message",
+      "idempotencyKey": "idem-m09-001",
+      "channel": "webchat",
+      "peer": { "id": "web-m09-sess-1", "kind": "dm" },
+      "content": { "text": "Check server status" },
+      "clientDeviceClass": "mobile",
+      "clientMessageId": "cm-m09-1",
+      "ts": 1765299800000
+    },
+    {
+      "type": "inbound.permission_response",
+      "controlId": "ctrl-m09-1",
+      "channel": "webchat",
+      "peer": { "id": "web-m09-sess-1", "kind": "dm" },
+      "requestId": "perm-m09-1",
+      "behavior": "deny",
+      "message": "Not now"
+    }
+  ],
+  "wsOutboundFrames": [
+    {
+      "type": "outbound.permission_request",
+      "sessionKey": "sess-m09-1",
+      "channel": "webchat",
+      "peer": { "id": "web-m09-sess-1", "kind": "dm" },
+      "requestId": "perm-m09-1",
+      "toolName": "Bash",
+      "inputPreview": "git status"
+    },
+    {
+      "type": "outbound.message",
+      "sessionKey": "sess-m09-1",
+      "channel": "webchat",
+      "peer": { "id": "web-m09-sess-1", "kind": "dm" },
+      "clientMessageId": "cm-m09-1",
+      "blocks": [{ "kind": "text", "text": "All systems operational." }],
+      "isFinal": true
+    }
+  ],
+  "wsRuntimeFrames": [
+    {
+      "type": "sys.cold_start",
+      "peer": { "id": "web-m09-sess-1", "kind": "dm" }
+    },
+    {
+      "type": "sys.relay_ready",
+      "peer": { "id": "web-m09-sess-1", "kind": "dm" },
+      "automaticRecoveryOwner": "master-v1"
+    },
+    {
+      "type": "error",
+      "code": "RATE_LIMITED",
+      "message": "Slow down",
+      "frameSeq": 5,
+      "ts": 1765299805000
+    }
+  ]
+}

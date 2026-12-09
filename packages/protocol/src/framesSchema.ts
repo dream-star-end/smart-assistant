@@ -24,10 +24,10 @@ import type {
   RepoStatusWire,
   WireRuntimeFields,
 } from './framesTypes.js'
-import { Peer } from './frames.js'
+import { AnyFrame, ClientDeviceClassSchema, ControlFrame, InboundFrame, Peer } from './frames.js'
 import { UserErrorSchema } from './userErrorSchema.js'
 
-export { ClientDeviceClassSchema } from './frames.js'
+export { ClientDeviceClassSchema }
 
 const OptString = () => Type.Optional(Type.String())
 const NullableString = () => Type.Optional(Type.Union([Type.String(), Type.Null()]))
@@ -231,3 +231,161 @@ type _Guards = [
   AssertAssignable<typeof RepoBindErrorFrameSchema, RepoBindErrorWire>,
 ]
 export type FramesSchemaDriftGuards = _Guards
+
+// ─── Canonical WS Frames Snapshot Serializer (OCV5-1169) ─────────────────────────────────
+
+export type WsFrameDirection = 'inbound' | 'outbound' | 'shared'
+
+export interface SerializedWsFrameContract {
+  direction: WsFrameDirection
+  frameType: string
+  source: 'frames.ts' | 'framesSchema.ts'
+  schema: Record<string, unknown>
+}
+
+export interface WsFramesSnapshot {
+  schema: 1
+  frames: Record<string, SerializedWsFrameContract>
+}
+
+function canonicalizeWsJsonValue(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map(canonicalizeWsJsonValue)
+  }
+  if (val !== null && typeof val === 'object') {
+    const src = val as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(src).sort()) {
+      const v = src[key]
+      if (v !== undefined) {
+        out[key] = canonicalizeWsJsonValue(v)
+      }
+    }
+    return out
+  }
+  return val
+}
+
+function flattenUnionSchemas(schema: Record<string, unknown>): Record<string, unknown>[] {
+  if (Array.isArray(schema.anyOf)) {
+    const out: Record<string, unknown>[] = []
+    for (const branch of schema.anyOf) {
+      if (branch !== null && typeof branch === 'object' && !Array.isArray(branch)) {
+        out.push(...flattenUnionSchemas(branch as Record<string, unknown>))
+      }
+    }
+    return out
+  }
+  return [schema]
+}
+
+function extractFrameTypeTag(schema: Record<string, unknown>): string | null {
+  const props = schema.properties
+  if (props !== null && typeof props === 'object' && !Array.isArray(props)) {
+    const typeProp = (props as Record<string, unknown>).type
+    if (
+      typeProp !== null &&
+      typeof typeProp === 'object' &&
+      !Array.isArray(typeProp) &&
+      typeof (typeProp as Record<string, unknown>).const === 'string'
+    ) {
+      return (typeProp as Record<string, unknown>).const as string
+    }
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const part of schema.allOf) {
+      if (part !== null && typeof part === 'object' && !Array.isArray(part)) {
+        const tag = extractFrameTypeTag(part as Record<string, unknown>)
+        if (tag) return tag
+      }
+    }
+  }
+  return null
+}
+
+function groupBranchesByFrameType(
+  rootSchema: TSchema,
+): Map<string, Record<string, unknown>[]> {
+  const canonical = canonicalizeWsJsonValue(rootSchema) as Record<string, unknown>
+  const grouped = new Map<string, Record<string, unknown>[]>()
+  for (const branch of flattenUnionSchemas(canonical)) {
+    const tag = extractFrameTypeTag(branch)
+    if (!tag) continue
+    const list = grouped.get(tag) ?? []
+    list.push(branch)
+    grouped.set(tag, list)
+  }
+  return grouped
+}
+
+function collapseBranches(branches: Record<string, unknown>[]): Record<string, unknown> {
+  return branches.length === 1 ? branches[0]! : { anyOf: branches }
+}
+
+/**
+ * Produce a deterministic JSON Schema snapshot of all canonical WebSocket wire frames
+ * (`frames.ts` inbound/control/outbound frames + `framesSchema.ts` runtime frames & shared fragments).
+ */
+export function serializeWsFramesSnapshot(): WsFramesSnapshot {
+  const entries = new Map<string, SerializedWsFrameContract>()
+  const inboundTypes = new Set<string>()
+
+  // 1. Inbound & Control frames from frames.ts
+  for (const root of [InboundFrame, ControlFrame]) {
+    for (const [frameType, branches] of groupBranchesByFrameType(root)) {
+      inboundTypes.add(frameType)
+      entries.set(`inbound:${frameType}`, {
+        direction: 'inbound',
+        frameType,
+        source: 'frames.ts',
+        schema: collapseBranches(branches),
+      })
+    }
+  }
+
+  // 2. Outbound / system frames from frames.ts (AnyFrame minus already-captured inbound/control)
+  for (const [frameType, branches] of groupBranchesByFrameType(AnyFrame)) {
+    if (inboundTypes.has(frameType)) continue
+    entries.set(`outbound:${frameType}`, {
+      direction: 'outbound',
+      frameType,
+      source: 'frames.ts',
+      schema: collapseBranches(branches),
+    })
+  }
+
+  // 3. Runtime outbound frames from framesSchema.ts
+  for (const [frameType, branches] of groupBranchesByFrameType(OutboundRuntimeFrameSchema)) {
+    entries.set(`runtime:${frameType}`, {
+      direction: 'outbound',
+      frameType,
+      source: 'framesSchema.ts',
+      schema: collapseBranches(branches),
+    })
+  }
+
+  // 4. Shared runtime fragments from framesSchema.ts
+  const sharedSchemas: ReadonlyArray<[string, TSchema]> = [
+    ['WireRuntimeFields', WireRuntimeFieldsSchema],
+    ['CronPushMeta', CronPushMetaSchema],
+    ['OutboundMessageMeta', OutboundMessageMetaSchema],
+    ['ClientDeviceClass', ClientDeviceClassSchema],
+  ]
+  for (const [name, schema] of sharedSchemas) {
+    entries.set(`shared:${name}`, {
+      direction: 'shared',
+      frameType: name,
+      source: 'framesSchema.ts',
+      schema: canonicalizeWsJsonValue(schema) as Record<string, unknown>,
+    })
+  }
+
+  const frames: Record<string, SerializedWsFrameContract> = {}
+  for (const key of [...entries.keys()].sort()) {
+    frames[key] = entries.get(key)!
+  }
+  return {
+    schema: 1,
+    frames,
+  }
+}

@@ -23,6 +23,7 @@ import {
   RepoBindErrorFrameSchema,
   RepoStatusFrameSchema,
   WireRuntimeFieldsSchema,
+  serializeWsFramesSnapshot,
 } from '../framesSchema.js'
 import {
   CLIENT_DEVICE_CLASSES,
@@ -173,8 +174,8 @@ describe('zero-TypeBox runtime in the browser-facing type modules', () => {
   const runtimeImportLines = (src: string) =>
     src.split('\n').filter((l) => /^\s*(import|export)\b[^\n]*from\s/.test(l) && !/^\s*(import|export)\s+type\b/.test(l))
 
-  it('framesTypes.ts / httpContractsTypes.ts have no runtime TypeBox or node:* import', () => {
-    for (const rel of ['../framesTypes.ts', '../httpContractsTypes.ts']) {
+  it('framesTypes.ts / httpContractsTypes.ts / bootstrapTypes.ts have no runtime TypeBox or node:* import', () => {
+    for (const rel of ['../framesTypes.ts', '../httpContractsTypes.ts', '../bootstrapTypes.ts']) {
       const src = read(rel)
       assert.doesNotMatch(src, /from\s+['"]@sinclair\/typebox/, rel)
       assert.doesNotMatch(src, /from\s+['"]node:/, rel)
@@ -183,6 +184,16 @@ describe('zero-TypeBox runtime in the browser-facing type modules', () => {
         assert.doesNotMatch(l, /\.\/(frames|httpContracts)\.js/, `${rel}: ${l.trim()}`)
       }
     }
+  })
+
+  it('ws-frames-snapshot.json is in sync with live serializeWsFramesSnapshot() (CI compat gate)', () => {
+    const diskRaw = read('../../ws-frames-snapshot.json')
+    const expected = `${JSON.stringify(serializeWsFramesSnapshot(), null, 2)}\n`
+    assert.equal(
+      diskRaw,
+      expected,
+      'packages/protocol/ws-frames-snapshot.json drifted from frames.ts/framesSchema.ts; run: npx tsx scripts/check-ws-frames-compat.ts --write-snapshot',
+    )
   })
 
   it('web-react and client-core chat/frames.ts are pure type re-exports (no hand-written wire definitions)', () => {

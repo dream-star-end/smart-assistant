@@ -2,6 +2,7 @@
  * Auth & desktop enrollment route table (`/api/auth/*`, `/api/desktop/*`).
  */
 import { dispatchSystemActionsBrowserRoute } from '../../../system-assistant/browserHttp.js'
+import { handleClientBootstrap } from '../../clientBootstrap.js'
 import { handleDesktopBootstrap, handleDesktopRuntimeManifest } from '../../desktopBootstrap.js'
 import {
   handleDesktopEnrollConfirm,
@@ -56,6 +57,8 @@ export function buildAuthRoutes(): Route[] {
     // GitHub OAuth account linking
     { method: 'POST', path: '/api/auth/github/start', handler: handleGithubStart },
     { method: 'GET', path: '/api/auth/github/callback', handler: handleGithubCallback },
+    // Unified multi-client bootstrap (Web / Desktop / Mobile, anonymous, OCV5-1169)
+    { method: 'GET', path: '/api/client/bootstrap', handler: handleClientBootstrap },
     // Desktop enrollment, bootstrap & mTLS token issuance
     { method: 'POST', path: '/api/desktop/enroll/start', handler: handleDesktopEnrollStart },
     { method: 'POST', path: '/api/desktop/enroll/confirm', handler: handleDesktopEnrollConfirm },

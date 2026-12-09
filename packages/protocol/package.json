@@ -126,6 +126,11 @@
       "openclaude-precompiled": "./dist/httpContracts.js",
       "default": "./src/httpContracts.ts"
     },
+    "./bootstrapTypes": {
+      "types": "./src/bootstrapTypes.ts",
+      "openclaude-precompiled": "./dist/bootstrapTypes.js",
+      "default": "./src/bootstrapTypes.ts"
+    },
     "./turnErrorTaxonomy": {
       "types": "./src/turnErrorTaxonomy.ts",
       "openclaude-precompiled": "./dist/turnErrorTaxonomy.js",

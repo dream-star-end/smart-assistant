@@ -7,7 +7,8 @@
     "sites",
     "models",
     "auth",
-    "projects"
+    "projects",
+    "bootstrap"
   ],
   "routes": {
     "DELETE /api/chat-projects/:id": {
@@ -215,6 +216,187 @@
             "type": "string"
           }
         },
+        "type": "object"
+      }
+    },
+    "GET /api/client/bootstrap": {
+      "domain": "bootstrap",
+      "method": "GET",
+      "path": "/api/client/bootstrap",
+      "response": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "billingEnabled": {
+                "type": "boolean"
+              },
+              "desktopLocalModeEnabled": {
+                "type": "boolean"
+              },
+              "mobilePushEnabled": {
+                "type": "boolean"
+              },
+              "nativePkceEnabled": {
+                "type": "boolean"
+              },
+              "oauthProviders": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "const": "linuxdo",
+                      "type": "string"
+                    },
+                    {
+                      "const": "github",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "billingEnabled",
+              "oauthProviders",
+              "nativePkceEnabled",
+              "desktopLocalModeEnabled",
+              "mobilePushEnabled"
+            ],
+            "type": "object"
+          },
+          "deployEnv": {
+            "anyOf": [
+              {
+                "const": "prod",
+                "type": "string"
+              },
+              {
+                "const": "dogfood",
+                "type": "string"
+              },
+              {
+                "const": "staging",
+                "type": "string"
+              }
+            ]
+          },
+          "desktop": {
+            "properties": {
+              "deviceCaPem": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "egressOrigin": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "keyringFp": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "registerOrigin": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "spkiPin": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "registerOrigin",
+              "egressOrigin",
+              "spkiPin",
+              "deviceCaPem",
+              "keyringFp"
+            ],
+            "type": "object"
+          },
+          "features": {
+            "properties": {
+              "chips": {
+                "type": "boolean"
+              },
+              "filecardSniff": {
+                "type": "boolean"
+              },
+              "recipeSchedule": {
+                "type": "boolean"
+              },
+              "taskboard": {
+                "type": "boolean"
+              },
+              "timelineShadow": {
+                "type": "boolean"
+              },
+              "unfiledSuggest": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "chips",
+              "recipeSchedule",
+              "unfiledSuggest",
+              "timelineShadow"
+            ],
+            "type": "object"
+          },
+          "instanceName": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minClientVersion": {
+            "properties": {
+              "desktop": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "mobile": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "webBuildId": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "minSupportedProtocol": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocolVersion": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "upgradePolicy": {
+            "anyOf": [
+              {
+                "const": "none",
+                "type": "string"
+              },
+              {
+                "const": "recommended",
+                "type": "string"
+              },
+              {
+                "const": "required",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "protocolVersion",
+          "minSupportedProtocol",
+          "minClientVersion",
+          "upgradePolicy",
+          "deployEnv",
+          "instanceName",
+          "features",
+          "capabilities"
+        ],
         "type": "object"
       }
     },
@@ -2554,6 +2736,270 @@
         "type": "object"
       }
     },
+    "POST /api/auth/oauth/exchange": {
+      "domain": "auth",
+      "method": "POST",
+      "path": "/api/auth/oauth/exchange",
+      "response": {
+        "anyOf": [
+          {
+            "properties": {
+              "access_exp": {
+                "type": "number"
+              },
+              "access_token": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lane": {
+                "anyOf": [
+                  {
+                    "const": "active",
+                    "type": "string"
+                  },
+                  {
+                    "const": "candidate",
+                    "type": "string"
+                  }
+                ]
+              },
+              "refresh_exp": {
+                "type": "number"
+              },
+              "refresh_token": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "remember": {
+                "type": "boolean"
+              },
+              "user": {
+                "properties": {
+                  "avatar_url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "created_at": {
+                    "type": "string"
+                  },
+                  "credits": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "email_verified": {
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "org": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "billing_delegate": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "billing_enabled": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          },
+                          "name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "role": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "status": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "period_credits": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "anyOf": [
+                      {
+                        "const": "user",
+                        "type": "string"
+                      },
+                      {
+                        "const": "admin",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "studio_available": {
+                    "type": "boolean"
+                  },
+                  "wallet_credits": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "email",
+                  "email_verified",
+                  "role",
+                  "display_name",
+                  "avatar_url",
+                  "credits"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "user",
+              "access_token",
+              "access_exp",
+              "refresh_token",
+              "refresh_exp",
+              "remember"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "linked": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "user": {
+                "properties": {
+                  "id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "linked",
+              "user"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "request": {
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "code_verifier": {
+            "maxLength": 128,
+            "minLength": 43,
+            "type": "string"
+          },
+          "device_cert_pem": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "device_cert_proof": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "device_cert_proof_at": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "device_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "device_public_key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "redirect_uri": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "code_verifier"
+        ],
+        "type": "object"
+      }
+    },
     "POST /api/auth/refresh": {
       "domain": "auth",
       "method": "POST",
@@ -2579,6 +3025,13 @@
               }
             ]
           },
+          "refresh_exp": {
+            "type": "number"
+          },
+          "refresh_token": {
+            "minLength": 1,
+            "type": "string"
+          },
           "remember": {
             "type": "boolean"
           }
@@ -2592,6 +3045,18 @@
       },
       "request": {
         "properties": {
+          "client_mode": {
+            "anyOf": [
+              {
+                "const": "web",
+                "type": "string"
+              },
+              {
+                "const": "native",
+                "type": "string"
+              }
+            ]
+          },
           "refresh_token": {
             "minLength": 1,
             "type": "string"
