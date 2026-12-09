@@ -4296,3 +4296,150 @@ test("OCV5-1101: 运行中含沙盒预览的中间回复留在折叠壳外时，
   expect(bars).toHaveLength(1);
   expect(screen.getByText(/全部统计已跑完/)).toBeInTheDocument();
 });
+
+describe("OCV5-1170 无后续 assistant 的崩溃/中断回合不误显绿勾「完成」", () => {
+  function runtimeRow(
+    id: string,
+    role: ChatMessage["role"],
+    text: string,
+    extra: Partial<ChatMessage>,
+    runtimeFields: Record<string, unknown> = {},
+  ): ChatMessage {
+    return Object.assign(row(id, role, text, extra), runtimeFields);
+  }
+
+  test("长回合分页仅命中尾部思考/工具且 status/dispatchOutcome 为 crashed 时显示「没完成」而非绿勾", () => {
+    renderList([
+      runtimeRow(
+        "th-1220",
+        "thinking",
+        "继续排查最后一处边界",
+        { _source: "server", _clientMessageId: "u-long", _dispatchOutcome: "crashed", ts: 1_700_000_100_000 },
+        { status: "crashed" },
+      ),
+      runtimeRow(
+        "tool-1319",
+        "tool",
+        "终端",
+        {
+          _source: "server",
+          _clientMessageId: "u-long",
+          _dispatchOutcome: "crashed",
+          toolName: "Bash",
+          inputJson: { command: "pnpm test" },
+          _completed: false,
+          output: "partial output",
+          ts: 1_700_000_200_000,
+        },
+        { status: "crashed" },
+      ),
+    ]);
+
+    const shell = screen.getByTestId("process-disclosure");
+    expect(within(shell).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "failed");
+    expect(within(shell).getByTestId("process-title")).toHaveTextContent(/^没完成 · 运行了 1 条命令$/);
+    expect(within(shell).getByTestId("process-title").textContent ?? "").not.toMatch(/^完成/);
+  });
+
+  test("无后续 assistant 但尾部工具为 stopped / interrupted 或携带停止错误码时显示「已停止」", () => {
+    renderList([
+      row("u-stop", "user", "跑全量检查", { status: "replied", ts: 1_700_000_000_000 }),
+      runtimeRow(
+        "tool-stop-1",
+        "tool",
+        "终端",
+        {
+          _source: "server",
+          _clientMessageId: "u-stop",
+          _dispatchOutcome: "interrupted",
+          toolName: "Bash",
+          inputJson: { command: "npm run check" },
+          _completed: false,
+          output: "",
+          ts: 1_700_000_010_000,
+        },
+        { status: "interrupted" },
+      ),
+    ]);
+
+    const shell = screen.getByTestId("process-disclosure");
+    expect(within(shell).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "stopped");
+    expect(within(shell).getByTestId("process-title")).toHaveTextContent(/^已停止 · 运行了 1 条命令$/);
+    expect(within(shell).getByTestId("process-title").textContent ?? "").not.toMatch(/完成/);
+  });
+
+  test("in-flight 运行中回合与含普通工具未命中的正常完成回合均零回归", () => {
+    // 1) 正在流式运行中的回合保持 live 运行态
+    renderList(
+      [
+        row("u-live", "user", "执行检查", { status: "sent", ts: 1_700_000_000_000 }),
+        row("tool-live", "tool", "终端", {
+          _clientMessageId: "u-live",
+          toolName: "Bash",
+          inputJson: { command: "rg pattern" },
+          _completed: false,
+          output: "",
+          ts: 1_700_000_001_000,
+        }),
+      ],
+      { sending: true },
+    );
+    expect(screen.getByTestId("process-glyph-live")).toBeInTheDocument();
+    expect(screen.queryByTestId("process-glyph-done")).toBeNull();
+    cleanup();
+
+    // 2) 正常完成回合（即使组内单步工具 error: true 未命中、且无后续 assistant）仍显示绿勾「完成」
+    renderList([
+      row("u-ok", "user", "搜一下配置", { status: "replied", ts: 1_700_000_000_000 }),
+      runtimeRow(
+        "tool-miss",
+        "tool",
+        "读取",
+        {
+          _source: "server",
+          _clientMessageId: "u-ok",
+          _dispatchOutcome: "completed",
+          toolName: "Read",
+          inputJson: { file_path: "/w/missing.json" },
+          _completed: true,
+          error: true,
+          output: "File does not exist.",
+          ts: 1_700_000_002_000,
+        },
+        { status: "completed" },
+      ),
+    ]);
+    expect(screen.getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+    expect(screen.getByTestId("process-title")).toHaveTextContent(/^完成 · 读了 1 个文件$/);
+  });
+
+  test("turnOutcome 覆盖空 following 下各类组内终态字段（status / _errorCode / errorCode）与 ccb-tn-* 隔离", () => {
+    for (const status of ["crashed", "error", "failed"] as const) {
+      expect(
+        turnOutcome([], undefined, [runtimeRow("t", "tool", "cmd", {}, { status })]),
+      ).toBe("failed");
+    }
+    for (const status of ["stopped", "interrupted"] as const) {
+      expect(
+        turnOutcome([], undefined, [runtimeRow("t", "tool", "cmd", {}, { status })]),
+      ).toBe("stopped");
+    }
+    expect(
+      turnOutcome([], undefined, [row("t", "tool", "cmd", { _errorCode: "ENGINE_ERROR" })]),
+    ).toBe("failed");
+    expect(
+      turnOutcome([], undefined, [runtimeRow("t", "tool", "cmd", {}, { errorCode: "USER_CANCELLED" })]),
+    ).toBe("stopped");
+    expect(
+      turnOutcome([], undefined, [runtimeRow("t", "tool", "cmd", {}, { errorCode: "RUNNER_CRASHED" })]),
+    ).toBe("failed");
+    // ccb-tn-* 前轮无 assistant 的工具完成组不被后轮错误连坐
+    expect(
+      turnOutcome(
+        [row("err-next", "assistant", "下一轮失败", { _clientMessageId: "ccb-tn-next", _errorCode: "ENGINE_ERROR" })],
+        undefined,
+        [runtimeRow("t-prev", "tool", "cmd", { _clientMessageId: "ccb-tn-prev" }, { status: "completed" })],
+      ),
+    ).toBe("done");
+  });
+});

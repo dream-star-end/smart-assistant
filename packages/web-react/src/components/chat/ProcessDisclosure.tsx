@@ -66,14 +66,7 @@ export {
 export function preloadPhaseTimelineSummary(): Promise<void> {
   return Promise.resolve();
 }
-/**
- * View-only fold for the main chat. Message ids, tape bytes, and scroll
- * ownership stay where they were; this only decides which rows share a
- * disclosure.
- *
- * Duration is never invented. Counts are the only summary when the transcript
- * has no trustworthy elapsed time.
- */
+/** View-only fold for the main chat; never invents duration when elapsed time is untrustworthy. */
 
 const INTERACTIVE_TOOL_RE =
   /ask_user|request_user_input|present_options|present_task_approval|exit_plan_mode|exitplanmode|^swarmboard$/i;
@@ -84,12 +77,7 @@ function goalStatusValue(message: ChatMessage): string {
   return (message.goalStatus ?? "").trim().toLowerCase();
 }
 
-/**
- * A real goal row whose normalized status is cleared. `cleared: true` is the
- * reducer flag; `goalStatus === "cleared"` covers history that only stored the
- * status. This is not a text match — an assistant sentence can still say the
- * words. Errored rows stay visible.
- */
+/** A real goal row whose normalized status is cleared (errored rows stay visible). */
 export function isClearedGoalRecord(message: ChatMessage): boolean {
   if (message.role !== "goal") return false;
   if (message.error || message._isError || message._errorCode) return false;
@@ -97,12 +85,7 @@ export function isClearedGoalRecord(message: ChatMessage): boolean {
   return goalStatusValue(message) === "cleared";
 }
 
-/**
- * Completed goal rows are historical diagnostics. Cleared rows are omitted
- * entirely by the caller. Active, paused, and blocked goals stay on the top
- * level — they are still a current objective. Role is the goal card itself,
- * not a tool or sentence that happens to say "goal".
- */
+/** Completed/cleared goal rows are historical diagnostics; active/paused/blocked goals stay top-level. */
 export function isHistoricalGoalRecord(message: ChatMessage): boolean {
   if (message.role !== "goal") return false;
   if (message.error || message._isError || message._errorCode) return false;
@@ -192,20 +175,7 @@ function artifactOutputKeys(command: string, output: string, outputJson: unknown
   return keys;
 }
 
-/**
- * Media the existing tool card renders from a successful output/outputJson.
- * Request paths are ignored. Office CLI cards guess a download from the
- * command, and Read/imageView only inspect a file — neither is a deliverable.
- * Only oc-report/slides/poster stay up when that card has a returned file it
- * can actually show. Browser steps (oc-browser / MCP browser_*, OCV5-374) and
- * media generation steps (codex:imageGeneration / oc-minimax / mmx, OCV5-1081)
- * never stay outside 处理过程: intermediate or multi-draft media belong in the
- * process disclosure (and remain viewable in the expanded step and detail pane)
- * instead of piling up blank collapsed cards mid-turn.
- * An html/htmlpreview fence in tool output is not media: no tool body mounts
- * HtmlPreview. Bash shows that fence as terminal text. Assistant fences still
- * use artifactEvidenceKeys.
- */
+/** Only oc-report/slides/poster stay up when returning a viewable file; browser and media generation steps fold into 处理过程. */
 function renderedToolMediaKeys(message: ChatMessage): string[] {
   if (!toolSucceeded(message)) return [];
   let name = message.toolName ?? "";
@@ -243,14 +213,7 @@ export function toolShowsUniqueArtifact(
 /** CCB tools whose prompt card (role=permission) fully replaces the tool row. */
 const PROMPT_CARD_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
-/**
- * A tool row the user acts on. AskUserQuestion / ExitPlanMode rows never are:
- * the question / plan is answered on the prompt card, the row only carries the
- * engine echo. That card is local to this browser — another device, a refresh,
- * a durable-replay owner reset (drops answered cards) or a Cursor detached card
- * (no toolUseId) leaves the row unpaired, and it used to stay outside 处理过程.
- * Whether a question still needs the user is the card's call (isAnsweredPrompt).
- */
+/** A tool row the user acts on (excluding AskUserQuestion / ExitPlanMode, which are owned by their permission prompt card). */
 export function isInteractiveToolMessage(message: ChatMessage): boolean {
   if (message.role !== "tool") return false;
   const rawName = message.toolName ?? "";
@@ -268,19 +231,7 @@ function interactiveTool(message: ChatMessage): boolean {
   return isInteractiveToolMessage(message);
 }
 
-/**
- * A CCB question or plan review lands twice: the prompt card (用户问答 /
- * 退出计划模式, role=permission, bound to the engine tool_use by `toolUseId`)
- * and the tool row of that same call (its result is the raw engine echo —
- * "User has answered your questions: …", "User has approved your plan…",
- * "User rejected the plan"). The card already shows the question / plan and
- * the outcome, and owns the pending / answered state, so the tool row is a
- * duplicate.
- *
- * Returns the ids of tool rows to drop. Only an exact pairing counts — same
- * tool name and same tool_use id; a tool row whose card is missing (paged out,
- * lost history) stays, as one step inside 处理过程.
- */
+/** Drop duplicate AskUserQuestion / ExitPlanMode tool rows that have an exact matching permission prompt card (`toolName` + `toolUseId`). */
 export function promptShadowedToolIds(messages: readonly ChatMessage[]): Set<string> {
   const promptKeys = new Set<string>();
   for (const message of messages) {
@@ -300,15 +251,7 @@ export function promptShadowedToolIds(messages: readonly ChatMessage[]): Set<str
   return ids;
 }
 
-/**
- * OCV5-307: a question / approval the user has already answered (allow or
- * skip/deny). It no longer needs the user, so it reads as one more step of the
- * turn and sits on the process rail instead of poking out as a separate card.
- * Unanswered, submitting (`_controlPending`) and expired-unanswered prompts
- * still need attention and stay on the top level. A shell that would hold only
- * answered prompts (no real work) is unwrapped by the caller, so a lone
- * question asked after the final answer keeps its old place.
- */
+/** OCV5-307: already-answered permission prompts fold into the process rail; pending/unanswered prompts stay top-level. */
 export function isAnsweredPrompt(message: ChatMessage): boolean {
   return message.role === "permission" && message._resolved === true && message._controlPending !== true;
 }
@@ -322,21 +265,12 @@ export function isErroredAssistant(message: ChatMessage): boolean {
   return message.role === "assistant" && hasErrorMark(message);
 }
 
-/**
- * OCV5-307: rows that render as a full card *inside* the process rail, always
- * visible while the shell is open: answered prompts, and an errored assistant
- * the turn recovered from (the caller only folds it when later work follows).
- * The narrative renderer hides errored rows, so these must not be narrative.
- */
+/** OCV5-307: full cards on the process rail (answered prompts and recovered errored assistants). */
 export function isProcessCardMessage(message: ChatMessage): boolean {
   return isAnsweredPrompt(message) || isErroredAssistant(message);
 }
 
-/**
- * A delegated child that reached a terminal state — including failed / timed
- * out / errored. Like an ordinary tool miss it is one step of the turn; the
- * failure stays visible on the card inside the process.
- */
+/** A delegated child row (including failed/timed-out subtasks folded inside the process). */
 function finishedSubtask(message: ChatMessage): boolean {
   return message.role === "agent-group" || message.role === "delegate-progress";
 }
@@ -351,22 +285,13 @@ function liveBackgroundSubtask(message: ChatMessage): boolean {
   return message._background === true;
 }
 
-/**
- * A finished tool, thought, or plan that merely missed (missing path, empty
- * probe, nonzero exit). It stays inside the disclosure. The error fact is
- * unchanged; only the standalone card is avoided.
- */
+/** Ordinary tool/thinking/plan miss stays folded inside the disclosure. */
 function ordinaryToolMiss(message: ChatMessage): boolean {
   if (message.role !== "tool" && message.role !== "thinking" && message.role !== "plan") return false;
   return Boolean(message.error || message._isError || message._errorCode);
 }
 
-/**
- * Fold quiet process rows, including an ordinary tool miss. Rows that need
- * the user, a failed or still-running subtask, and a turn-level failure stay
- * outside. `final` means this assistant is the turn's visible answer
- * (including a deferred locator that will become that answer).
- */
+/** Fold quiet process rows; keep interactive prompts, live background subtasks, and turn-level failures outside. */
 export function isProcessMessage(
   message: ChatMessage,
   final: boolean,
@@ -544,17 +469,81 @@ function messageTurnId(message: ChatMessage): string | undefined {
   return undefined;
 }
 
+const STOPPED_OUTCOME_CODES = new Set(["stopped", "user_cancelled", "cancelled", "interrupted"]);
+const FAILED_OUTCOME_STATUSES = new Set(["crashed", "error", "failed", "executed_error", "not_accepted"]);
+
+function normalizedMessageErrorCode(message: ChatMessage): string {
+  if (typeof message._errorCode === "string" && message._errorCode.trim()) {
+    return message._errorCode.trim().toLowerCase();
+  }
+  if ("errorCode" in message) {
+    const raw = (message as { errorCode?: unknown }).errorCode;
+    if (typeof raw === "string" && raw.trim()) return raw.trim().toLowerCase();
+  }
+  return "";
+}
+
+function outcomeFromStatusToken(raw: unknown): "stopped" | "failed" | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const token = raw.trim().toLowerCase();
+  if (STOPPED_OUTCOME_CODES.has(token)) return "stopped";
+  if (FAILED_OUTCOME_STATUSES.has(token)) return "failed";
+  return null;
+}
+
+function abnormalMessageOutcome(
+  message: ChatMessage,
+  allowAssistantErrorFlag: boolean,
+): "stopped" | "failed" | null {
+  if (message.role === "assistant" && isErrorCardHeldWithAnswer(message)) return null;
+  const code = normalizedMessageErrorCode(message);
+  if (code) return STOPPED_OUTCOME_CODES.has(code) ? "stopped" : "failed";
+  const byStatus = outcomeFromStatusToken(message.status) ?? outcomeFromStatusToken(message._dispatchOutcome);
+  if (byStatus) return byStatus;
+  if (message._turnStatusRecord && message._dispatchTerminal) return "failed";
+  if (allowAssistantErrorFlag && message.role === "assistant" && hasErrorMark(message)) return "failed";
+  return null;
+}
+
+function groupFallbackOutcome(groupMessages: readonly ChatMessage[] | undefined): "done" | "stopped" | "failed" {
+  if (!groupMessages || groupMessages.length === 0) return "done";
+  let tailTurnId: string | undefined;
+  for (let i = groupMessages.length - 1; i >= 0; i -= 1) {
+    const message = groupMessages[i]!;
+    const msgTurnId = messageTurnId(message);
+    if (!tailTurnId && msgTurnId) tailTurnId = msgTurnId;
+    if (tailTurnId && msgTurnId && msgTurnId !== tailTurnId) break;
+    if (message.role === "assistant" && i < groupMessages.length - 1) continue;
+    const abnormal = abnormalMessageOutcome(message, message.role === "assistant");
+    if (abnormal) return abnormal;
+    const status = typeof message.status === "string" ? message.status.trim().toLowerCase() : "";
+    const dispatch = typeof message._dispatchOutcome === "string" ? message._dispatchOutcome.trim().toLowerCase() : "";
+    if (status === "completed" || dispatch === "completed") return "done";
+  }
+  return "done";
+}
+
+function groupCcbCallbackTurnId(groupMessages: readonly ChatMessage[] | undefined): string | undefined {
+  if (!groupMessages) return undefined;
+  for (let i = groupMessages.length - 1; i >= 0; i -= 1) {
+    const id = messageTurnId(groupMessages[i]!);
+    if (id?.startsWith("ccb-tn-")) return id;
+  }
+  return undefined;
+}
+
 /**
- * 本轮怎么收的尾。过程外壳之后、下一条用户消息或独立后台回调回合之前,以最后一条同轮助手消息为终态行:
- * 它是停止 / 错误时外壳不能写「完成」。只看外壳正后方第一行会让普通回答盖住同轮稍后的终态错误;
- * 但连续的 `ccb-tn-*` 后台回调中间没有 `user` 行,不能让后一轮报错连坐把前轮已完成的折叠头标成「没完成」。
+ * 本轮怎么收的尾。优先取过程外壳之后、同轮最后一条终态行;若 `following` 为空或未命中终态 `assistant`,
+ * 回退检查当前工具组尾部消息的终态/错误字段,避免中途崩溃长回合误显示绿勾「完成」。
  */
 export function turnOutcome(
   following: readonly ChatMessage[] | undefined,
   ownerId?: string,
+  groupMessages?: readonly ChatMessage[],
 ): "done" | "stopped" | "failed" {
   let terminal: ChatMessage | undefined;
-  let trackedTurnId = ownerId;
+  let terminalAbnormal: "stopped" | "failed" | null = null;
+  let trackedTurnId = ownerId ?? groupCcbCallbackTurnId(groupMessages);
   for (const message of following ?? []) {
     if (message.role === "user") break;
     const msgTurnId = messageTurnId(message);
@@ -569,11 +558,19 @@ export function turnOutcome(
       break;
     }
     if (!trackedTurnId && msgTurnId) trackedTurnId = msgTurnId;
-    if (message.role === "assistant") terminal = message;
+    if (message.role === "assistant") {
+      terminal = message;
+      terminalAbnormal = abnormalMessageOutcome(message, true);
+      continue;
+    }
+    const abnormal = abnormalMessageOutcome(message, false);
+    if (abnormal) {
+      terminal = message;
+      terminalAbnormal = abnormal;
+    }
   }
-  if (!terminal || !hasErrorMark(terminal) || isErrorCardHeldWithAnswer(terminal)) return "done";
-  const code = String(terminal._errorCode ?? "").toLowerCase();
-  return code === "stopped" || code === "user_cancelled" ? "stopped" : "failed";
+  if (terminal) return terminalAbnormal ?? "done";
+  return groupFallbackOutcome(groupMessages);
 }
 
 export type ProcessSection<T> = {
@@ -770,14 +767,7 @@ function runningToolPhrase(message: ChatMessage): string {
 
 const VERB_LEAD = /^(?:读|编|写|搜|查|调|生|创|删|启|进|退|停|委|等|压|抓|识|解|排|导|上|下|发|打|运|执|分|检|更|安|保|提|拉|推|合|比|转|翻|整|浏)/;
 
-/**
- * OCV5-310: the generic live phrase names the kind of action instead of a flat
- * 「工具执行中」. Shell commands read 「正在运行命令」 — their meta label can come
- * from scanning the arguments, so only the reliable head (handled above) may say
- * more. Other tools use their registered Chinese label (a verb label reads
- * 「正在<label>」, a noun label 「正在使用<label>」); an unregistered tool, whose
- * label would just be its raw name, keeps the neutral 「工具执行中」.
- */
+/** OCV5-310: generic live phrase from reliable shell head or registered Chinese tool label. */
 function actionPhrase(message: ChatMessage): string {
   try {
     const display = normalizeToolForDisplay(message);
@@ -1059,7 +1049,7 @@ export function ProcessDisclosure<T>({
   const live = active && !blockedOnPrompt && !keepDistinctActivity(activity) ? shellLivePhrase(currentSection, narrativeSettled, swarm, completedSince) : null;
   const liveInRail = !!live && open && (waiting || (!!currentSection && !currentSection.narrative));
   const title = active ? "处理过程" : "工作过程";
-  const outcome = turnOutcome(bounds?.following);
+  const outcome = turnOutcome(bounds?.following, undefined, messages);
   const tookMs = turnEndedAt !== null && turnStartedAt !== null ? turnEndedAt - turnStartedAt : -1;
   const meta = active ? elapsed : tookMs > 0 && tookMs <= 24 * 3600_000 ? formatElapsed(tookMs) : "";
   const said = active ? "" : workSummary(messages);

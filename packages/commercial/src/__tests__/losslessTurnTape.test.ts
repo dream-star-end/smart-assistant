@@ -1440,3 +1440,158 @@ describe("OCV5-180 B1: agent-group continuation tapes", () => {
     assert.equal(payload.agentGroups, undefined);
   });
 });
+
+describe("OCV5-1170 crashed segmented turns with trailing work", () => {
+  test("appends a standalone trailing error record when >100 thinking/tool events follow the last assistantSegment", () => {
+    const t0 = 1_783_946_000_000;
+    const stepPairs = 65;
+    const thinkingSegments = Array.from({ length: stepPairs }, (_, idx) => ({
+      index: idx,
+      text: `step-${idx}-thinking`,
+      ts: t0 + 2_000 + idx * 2_000,
+      eventOrdinal: 2 + idx * 2,
+    }));
+    const tools = Array.from({ length: stepPairs }, (_, idx) => ({
+      toolUseId: `tool-${idx}`,
+      blockId: `tool-${idx}`,
+      toolName: "Bash",
+      inputJson: { command: `echo ${idx}` },
+      inputPreview: `echo ${idx}`,
+      output: idx === stepPairs - 1 ? "partial" : `ok-${idx}`,
+      completed: idx !== stepPairs - 1,
+      isError: false,
+      durationMs: 500,
+      arrivedAt: t0 + 2_500 + idx * 2_000,
+      ts: t0 + 3_000 + idx * 2_000,
+      eventOrdinal: 3 + idx * 2,
+    }));
+
+    for (const runtimeBatching of [false, true]) {
+      const turn = materializeLosslessTurn({
+        sessionId: "web-ocv5-1170-long",
+        agentId: "main",
+        turnIndex: 3,
+        clientMessageId: "m-ocv5-1170-u1",
+        status: "crashed",
+        turnKey: TURN_KEY,
+        text: "先汇报阶段结论，随后继续执行工具链。",
+        thinkingText: thinkingSegments.map((s) => s.text).join(""),
+        createdAt: t0 + 200_000,
+        usage: { inputTokens: 100, outputTokens: 50 },
+        errorCode: "ENGINE_ERROR",
+        errorDetail: "stream closed after 130 trailing steps",
+        assistantSegments: [{
+          index: 0,
+          text: "先汇报阶段结论，随后继续执行工具链。",
+          ts: t0 + 1_000,
+          eventOrdinal: 1,
+        }],
+        thinkingSegments,
+        tools,
+        runtimeEvents: [
+          {
+            ordinal: 0,
+            observedAt: t0 + 500,
+            source: "gateway",
+            payload: {
+              type: "retry_status",
+              rootClientMessageId: "m-ocv5-1170-root",
+              attempt: 2,
+              max: 10,
+            },
+          },
+          ...Array.from({ length: 5 }, (_, idx) => ({
+            ordinal: 200 + idx,
+            observedAt: t0 + 190_000 + idx,
+            source: "ccb" as const,
+            payload: { type: "progress", step: idx },
+          })),
+        ],
+      }, { runtimeBatching });
+
+      // Canonical billing anchor remains the last assistantSegment.
+      assert.equal(turn.billingAnchorId, "srv-web-ocv5-1170-long-main-t3-s0");
+      const earlySegment = turn.records.find(
+        (rec) => rec.id === "srv-web-ocv5-1170-long-main-t3-s0",
+      );
+      assert.ok(earlySegment, "early assistantSegment stays materialized");
+      assert.equal(earlySegment.payload.text, "先汇报阶段结论，随后继续执行工具链。");
+      assert.equal(earlySegment.payload._errorCode, undefined, "early segment must not carry terminal _errorCode");
+      assert.equal(earlySegment.payload._errorDetail, undefined, "early segment must not carry terminal _errorDetail");
+      assert.equal(earlySegment.payload._isError, undefined);
+      assert.deepEqual(earlySegment.payload.usage, { inputTokens: 100, outputTokens: 50 });
+
+      // Standalone terminal error record is at the physical tail so the latest-100 timeline page hits it.
+      const tail = turn.records.at(-1)!;
+      assert.equal(tail.id, "srv-web-ocv5-1170-long-main-t3");
+      assert.equal(tail.role, "assistant");
+      assert.equal(tail.payload.text, "");
+      assert.equal(tail.payload._isError, true);
+      assert.equal(tail.payload._errorCode, "ENGINE_ERROR");
+      assert.equal(tail.payload._errorDetail, "stream closed after 130 trailing steps");
+      assert.equal(tail.payload._clientMessageId, "m-ocv5-1170-u1");
+      assert.equal(tail.payload._automaticRetryRootClientMessageId, "m-ocv5-1170-root");
+      assert.equal(tail.payload._automaticRetryAttempt, 2);
+
+      const visibleRecords = turn.records.filter((rec) => rec.role !== "runtime-event");
+      assert.ok(visibleRecords.length > 100);
+      const firstPage100 = visibleRecords.slice(-100);
+      const pageErrors = firstPage100.filter((rec) => Boolean(rec.payload._errorCode));
+      assert.equal(pageErrors.length, 1, "initial 100-row page must include exactly one terminal error card");
+      assert.equal(pageErrors[0]!.id, tail.id);
+
+      const allErroredAssistants = turn.records.filter(
+        (rec) => rec.role === "assistant" && Boolean(rec.payload._errorCode),
+      );
+      assert.equal(allErroredAssistants.length, 1, "full tape must never produce duplicate red cards");
+    }
+  });
+
+  test("preserves single-card behavior when the last assistantSegment is already at the end of visible events", () => {
+    const t0 = 1_783_946_500_000;
+    const turn = materializeLosslessTurn({
+      sessionId: "web-ocv5-1170-tail",
+      agentId: "main",
+      turnIndex: 4,
+      clientMessageId: "m-ocv5-1170-u2",
+      status: "crashed",
+      turnKey: TURN_KEY,
+      text: "先调工具再输出最后一段后崩溃",
+      createdAt: t0 + 10_000,
+      errorCode: "ENGINE_ERROR",
+      errorDetail: "failed at end of final segment",
+      tools: [{
+        toolUseId: "tool-before",
+        blockId: "tool-before",
+        toolName: "Read",
+        inputJson: { file_path: "a.ts" },
+        inputPreview: "a.ts",
+        output: "content",
+        completed: true,
+        isError: false,
+        durationMs: 10,
+        arrivedAt: t0 + 2_000,
+        ts: t0 + 2_010,
+        eventOrdinal: 2,
+      }],
+      assistantSegments: [
+        { index: 0, text: "先调工具", ts: t0 + 1_000, eventOrdinal: 1 },
+        { index: 1, text: "再输出最后一段后崩溃", ts: t0 + 3_000, eventOrdinal: 3 },
+      ],
+      // Hidden trailing runtime events after the last assistantSegment must NOT trigger a second assistant card.
+      runtimeEvents: [{
+        ordinal: 4,
+        observedAt: t0 + 3_500,
+        source: "gateway",
+        payload: { type: "terminal_error", code: "ENGINE_ERROR" },
+      }],
+    });
+
+    const assistants = turn.records.filter((rec) => rec.role === "assistant");
+    assert.equal(assistants.length, 2, "must not append a duplicate assistant error record");
+    assert.equal(assistants[0]!.payload._errorCode, undefined);
+    assert.equal(assistants[1]!.id, "srv-web-ocv5-1170-tail-main-t4-s1");
+    assert.equal(assistants[1]!.payload._errorCode, "ENGINE_ERROR");
+    assert.equal(assistants[1]!.payload._errorDetail, "failed at end of final segment");
+  });
+});
