@@ -10,6 +10,7 @@ Type=simple
 User=root
 WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost-live
 EnvironmentFile=/etc/openclaude/commercial-v5-selfhost.env
+EnvironmentFile=-/etc/openclaude/selfheal.env
 Environment="PATH=/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="OPENCLAUDE_HOME=/root/.openclaude-v5-selfhost"
 Environment="NODE_ENV=production"
