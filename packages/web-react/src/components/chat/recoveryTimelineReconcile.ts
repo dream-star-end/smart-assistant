@@ -1,3 +1,4 @@
+import { resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
 import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import { hasVisibleAssistantContent } from "../../lib/assistantVisibleContent";
 import {
@@ -110,6 +111,7 @@ export function reconcileRecoveryGiveUp(
         dispatchOutcome: m._dispatchOutcome,
       },
     );
+    const replacedCard = resolveTurnErrorCard(m).card;
     const requestId =
       (typeof m.usage?.traceId === "string" && m.usage.traceId.trim()) ||
       requestReference(m._errorDetail, m.text);
@@ -119,6 +121,8 @@ export function reconcileRecoveryGiveUp(
       requestId: requestId ?? previous?.requestId,
       attemptClientMessageId: cmid,
       detail: presented.detail ?? previous?.detail,
+      ...(replacedCard?.waived || presented.waived ? { waived: true } : {}),
+      ...(replacedCard?.tone ? { resolvedTone: replacedCard.tone } : {}),
     });
 
     if (isFailedAssistant && Boolean(presented.bodyText)) {

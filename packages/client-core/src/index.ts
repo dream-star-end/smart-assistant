@@ -66,6 +66,15 @@ export type {
   TurnLifecycleOutcome,
   TurnLifecyclePhase,
 } from "./chat/turnLifecycle";
+export { resolveTurnErrorCard } from "./chat/turnErrorCardResolver";
+export type {
+  FrozenErrorCardSnapshot,
+  ResolveTurnErrorCardOptions,
+  ResolvedTurnErrorCard,
+  ResolvedTurnErrorCardModel,
+  TurnErrorCardSource,
+  TurnErrorCardTone,
+} from "./chat/turnErrorCardResolver";
 export {
   createCrossTabSyncCore,
   createInProcessCrossTabHub,

@@ -30,16 +30,14 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
+import { resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
 import { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import type { BlankProbeReport as TimelineBlankReport } from "../../lib/chat/timelineBlankProbe";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
   formatDurationSeconds,
   insufficientCreditsCopy,
-  isSilentTurnErrorCode,
   isSystemCallbackUserTurn,
-  problemCardPresentation,
   speechLangFor,
   summarizeSystemCallbackUserTurn,
 } from "../../lib/chat/pure";
@@ -53,12 +51,7 @@ import { STATUS } from "../../lib/ui/statusTone";
 import {
   CONTINUE_PROMPT,
   defaultCollapsed,
-  errorPresentation,
-  isErrorCardHeld,
-  isLegacyRequestTooLargeDiagnostic,
   isLive,
-  isSealedDispatchFailure,
-  isStaleSoftBoxReplaySnapshot,
   stripMarkdown,
 } from "../../lib/chat/render";
 import { contextRebuiltDividerLabel } from "../../lib/chat/contextRebuilt";
@@ -1114,73 +1107,32 @@ export function AssistantCard({
   const msg = normalizeLegacyVisibleFallback(rawMsg);
   const live = isLive(msg, ctx);
   if (msg._hideUnpublishedFallback === true) return null;
-  const errorCardHeld = isErrorCardHeld(msg);
-  const hasError = !!msg._errorCode;
-  const legacySize = isLegacyRequestTooLargeDiagnostic(msg._errorCode, msg.text);
-  const effectiveCode = legacySize ? "request_too_large" : msg._errorCode;
-  // Display-only compatibility. Keep persisted snapshots monotone for every other error.
-  const effectiveDetail = legacySize
-    ? [msg._errorDetail, msg._errorCardSnapshot?.disposition === "card"
-      ? msg._errorCardSnapshot.detail : undefined].filter((value): value is string =>
-      typeof value === "string" && value.length > 0).join("\n")
-    : msg._errorDetail;
-  const presentedError = hasError
-    ? errorPresentation(effectiveCode, msg.text, effectiveDetail, msg.usage?.waived === true, {
-        turnTapeComplete: msg._turnTapeComplete,
-        dispatchOutcome: msg._dispatchOutcome,
-      })
-    : null;
-  if (errorCardHeld && !presentedError?.bodyText) return null;
-  // 没有错误码、只带 userError 的终态行(服务端「自动重试已停止」卡):正文换成同样的人话提示。
-  const standaloneError = hasError ? undefined : readUserError(msg._userError);
-  const isSyntheticEmptyNotice =
-    !hasError && (msg.text ?? "").trim() === "本轮未能产出可见回复，已结束，可重试或继续";
-
-  // ── 红卡重试 CTA 硬门(任务④)────────────────────────────────────────────────────
-  // 语义(retryable/cta)从 protocol taxonomy 派生,不在组件里手写码判断。
-  const normalizedCode = normalizeTurnErrorCode(effectiveCode);
-  const isEmptyNoReply =
-    normalizedCode === "no_response" || normalizedCode === "phantom_turn";
-  // Same narrow exception as legacy size: a sealed failure must not keep
-  // a frozen「结果正在收尾」title. Every other snapshot stays monotone.
-  const ignoreStaleSoftSnapshot =
-    isSealedDispatchFailure(msg) && isStaleSoftBoxReplaySnapshot(msg._errorCardSnapshot);
-  const frozenCard = !legacySize && !ignoreStaleSoftSnapshot && msg._errorCardSnapshot?.disposition === "card"
-    ? msg._errorCardSnapshot
-    : undefined;
-  const errorTone = frozenCard
-    ? (frozenCard.tone === "yellow" ? "warning" : "danger")
-    : (problemCardPresentation(normalizedCode, presentedError?.waived === true) === "yellow"
-      ? "warning"
-      : "danger");
-  const isUserCancelled = normalizedCode === "stopped" || normalizedCode === "user_cancelled";
-  const suppressErrorAlert =
-    !isUserCancelled &&
-    ((!legacySize && msg._errorCardSnapshot?.disposition === "silent") ||
-      (!frozenCard && isSilentTurnErrorCode(normalizedCode)));
-  const hasDisplayableBody = Boolean(
-    (msg.text && !hasError) || (hasError && presentedError?.bodyText),
-  );
-  const isInsufficient = normalizedCode === "insufficient_credits";
-  const shownTitle = isEmptyNoReply
-    ? "这轮没有回复"
-    : (frozenCard?.title ?? presentedError?.title);
   const creditsCopy = insufficientCreditsCopy(
     cb.subscriptionPaid ?? lastKnownSubscriptionPaid() ?? false,
   );
-  const shownMessage = isEmptyNoReply
-    ? "模型没有生成新回复。可以在当前会话继续，已完成的调用按实际用量计费。"
-    : (frozenCard?.message ?? presentedError?.message);
-  // W3:正文用错误目录的人话 —— 帧带的 userError 优先,否则由懒加载的错误卡按码查目录;免单 /
-  // 未计费 / 收尾 / 开通引导 / 恢复被跳过这类这一轮特有的说法用 fixedBody。冻结快照按提交时的
-  // userError / 目录码;旧快照没有这两项,用它当时的正文。
-  const cardUserError = frozenCard ? frozenCard.userError : readUserError(msg._userError);
-  const cardCode = frozenCard ? frozenCard.catalogCode : presentedError?.code;
-  const cardFixedBody = frozenCard
-    ? (frozenCard.userError || frozenCard.catalogCode ? undefined : frozenCard.message)
-    : msg._recoverySkippedNotice ?? (isInsufficient
-      ? creditsCopy.message
-      : isEmptyNoReply || presentedError?.fixedMessage ? shownMessage : undefined);
+  const resolvedError = resolveTurnErrorCard(msg, {
+    insufficientCreditsCopy: creditsCopy,
+    live,
+    recoveredStep,
+  });
+  const {
+    errorCardHeld,
+    hasError,
+    presented: presentedError,
+    standaloneError,
+    normalizedCode,
+    isEmptyNoReply,
+    isUserCancelled,
+    suppressErrorAlert,
+    isInsufficientCredits: isInsufficient,
+    frozenCard,
+  } = resolvedError;
+  if (errorCardHeld && !presentedError?.bodyText) return null;
+  const isSyntheticEmptyNotice =
+    !hasError && (msg.text ?? "").trim() === "本轮未能产出可见回复，已结束，可重试或继续";
+  const hasDisplayableBody = Boolean(
+    (msg.text && !hasError) || (hasError && presentedError?.bodyText),
+  );
   const shownDetail = frozenCard ? frozenCard.detail : presentedError?.detail;
   // Editing may reuse the exact failed source. Execution is available only for
   // the current unfinished turn, never a historical error from another task.
@@ -1366,8 +1318,8 @@ export function AssistantCard({
           </Alert>
         )}
 
-        {/* 终态错误卡：自动免单用温和提示，不把平台 JSON/英文堆栈甩给用户。 */}
-        {errorCardHeld ? null : isUserCancelled ? (
+        {/* 终态错误卡：统一消费 resolveTurnErrorCard，锁定冻结快照与单调色调。 */}
+        {resolvedError.kind === "stopped" ? (
           // UI-3:已停止是本轮末尾的一条时间线提示(实心停止块)。当前未完成轮的「继续」留在同一条状态上。
           <output className="mt-2.5 block" aria-label="已停止生成">
             <Notice tone="stopped" title={STATUS.stopped.label} />
@@ -1379,51 +1331,38 @@ export function AssistantCard({
               </div>
             )}
           </output>
-        ) : recoveredStep ? (
-          // 本轮已恢复/越过的过程错误不再用黄色安慰横幅打扰用户。
-          null
-        ) : suppressErrorAlert && msg._recoverySkippedNotice ? (
+        ) : resolvedError.kind === "card" && resolvedError.card ? (
           <ErrorNotice
-            role="alert"
-            tone="attention"
+            role={resolvedError.card.role}
+            tone={resolvedError.card.tone}
             className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
-            title="这句没有发出去"
-            actions={() =>
-              retrySwitchConfirm
-                ? [{ label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL, onClick: retrySwitchConfirm }]
-                : showInterruptedContinuation
-                  ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }]
-                  : []
+            title={resolvedError.card.title}
+            userError={resolvedError.card.userError}
+            code={resolvedError.card.code}
+            fixedBody={resolvedError.card.fixedBody}
+            note={
+              resolvedError.card.source === "standalone_user_error" ? (
+                mergedCauseNote ? (
+                  <p data-testid="merged-failure-cause" className="mt-1.5 text-muted">
+                    {mergedCauseNote}
+                  </p>
+                ) : undefined
+              ) : resolvedError.card.recoverySkippedNote ? (
+                <p data-testid="recovery-skipped-notice" className="mt-1.5">
+                  {resolvedError.card.recoverySkippedNote}
+                </p>
+              ) : undefined
             }
-            details={technicalDetails}
-            fixedBody={msg._recoverySkippedNotice}
-          />
-        ) : !suppressErrorAlert && presentedError ? (
-          // 终态错误卡(W3):一句标题 + 人话正文 + 最多两个建议动作 + 收起的技术详情。
-          <ErrorNotice
-            role="alert"
-            tone={errorTone === "danger" ? "failed" : "attention"}
-            className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
-            title={isInsufficient && !frozenCard ? creditsCopy.title : shownTitle}
-            userError={cardUserError}
-            code={cardCode ?? presentedError.code}
-            fixedBody={cardFixedBody}
-            note={frozenCard && msg._recoverySkippedNotice && msg._recoverySkippedNotice !== shownMessage ? (
-              <p data-testid="recovery-skipped-notice" className="mt-1.5">
-                {msg._recoverySkippedNotice}
-              </p>
-            ) : undefined}
-            actions={errorActions}
-            details={technicalDetails}
-          />
-        ) : standaloneError && !live ? (
-          <ErrorNotice
-            role="alert"
-            tone="attention"
-            className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
-            userError={standaloneError}
-            note={mergedCauseNote ? <p data-testid="merged-failure-cause" className="mt-1.5 text-muted">{mergedCauseNote}</p> : undefined}
-            actions={errorActions}
+            actions={
+              resolvedError.card.source === "recovery_skipped_silent"
+                ? () =>
+                    retrySwitchConfirm
+                      ? [{ label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL, onClick: retrySwitchConfirm }]
+                      : showInterruptedContinuation
+                        ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }]
+                        : []
+                : errorActions
+            }
             details={technicalDetails}
           />
         ) : null}

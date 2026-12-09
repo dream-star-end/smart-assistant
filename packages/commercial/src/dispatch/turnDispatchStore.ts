@@ -598,6 +598,37 @@ export async function scanOpenSessionGone(
         AND (d.lease_until IS NULL OR d.lease_until <= $1)
         AND d.admitted_at <= $2
         AND (s.id IS NULL OR s.deleted_at IS NOT NULL)
+        AND NOT (
+          d.anchor_seq IS NULL
+          AND (
+            d.owner_id LIKE 'delegate-remote:%'
+            OR d.owner_id LIKE 'commission-%'
+            OR d.session_id LIKE 'agent:v4verify:%'
+            OR d.session_id LIKE 'remote-driver-verify:%'
+            OR d.session_id LIKE 'agent:main:webchat:dm:commission_%'
+            OR (
+              d.client_message_id LIKE 'drl-%'
+              AND (
+                d.session_id LIKE '%:delegate:%'
+                OR d.session_id LIKE '%:swarm:%'
+                OR d.session_id LIKE '%:cron:%'
+                OR d.session_id LIKE '%:task:%'
+                OR d.session_id LIKE '%:taskboard:%'
+              )
+            )
+            OR (
+              d.client_message_id LIKE 'rdv-%'
+              AND (
+                d.session_id LIKE 'agent:main:v4v:%'
+                OR d.session_id LIKE '%:delegate:%'
+                OR d.session_id LIKE '%:swarm:%'
+                OR d.session_id LIKE '%:cron:%'
+                OR d.session_id LIKE '%:task:%'
+                OR d.session_id LIKE '%:taskboard:%'
+              )
+            )
+          )
+        )
       ORDER BY d.admitted_at ASC
       LIMIT $3`,
     [new Date(now), new Date(now - Math.max(0, input.minAgeMs)), String(Math.max(1, input.limit))],

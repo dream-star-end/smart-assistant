@@ -33,6 +33,8 @@ const TURN_COPY: Record<TurnErrorCode, readonly [UserErrorCategory, string]> = {
   insufficient_credits: ['billing', '可用积分不足，请补充积分或联系管理员后继续。'],
   rate_limited: ['capacity', '请求暂时较多，请稍后重试本条消息。'],
   model_capacity: ['capacity', '当前模型访问量较大，请稍后重试，或切换其他模型继续。'],
+  remote_node_profile_capacity_exhausted: ['capacity', '当前远端执行节点并发槽位已满，请稍后重试或切换其他模型。'],
+  remote_lane_capacity_exhausted: ['capacity', '当前远端执行节点并发槽位已满，请稍后重试或切换其他模型。'],
   upstream_failed: ['model', '模型服务暂时中断，请稍后重试本条消息。'],
   upstream_timeout: ['connection', '模型响应超时，请稍后重试本条消息。'],
   network_error: ['connection', '网络波动导致本轮中断，请检查连接后重试。'],
@@ -155,8 +157,15 @@ const DISPLAY_ALIASES: Record<string, string> = {
   antigravity_route_expired: 'upstream_failed', antigravity_error_step: 'upstream_failed',
   dispatch_not_accepted: 'durable_dispatch_unavailable', codex_unavailable: 'codex_route_unavailable',
 }
+const STANDALONE_RETRY_CATALOG_CODES = new Set([
+  'automatic_retry_exhausted',
+  'automatic_retry_paused',
+  'automatic_retry_refused',
+])
 export function getUserError(rawCode: unknown): UserError {
   if (parseAttachmentTotalExceeded(rawCode)) return USER_ERROR_CATALOG.attachment_total_exceeded!
+  const rawLower = String(rawCode ?? '').trim().toLowerCase()
+  if (STANDALONE_RETRY_CATALOG_CODES.has(rawLower)) return USER_ERROR_CATALOG[rawLower]!
   const code = normalizeTurnErrorCode(rawCode)
   const key = DISPLAY_ALIASES[code] ?? code
   return Object.prototype.hasOwnProperty.call(USER_ERROR_CATALOG, key)

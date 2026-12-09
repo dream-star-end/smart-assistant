@@ -12,13 +12,17 @@
  */
 import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { Value } from '@sinclair/typebox/value'
 import {
   OutboundError,
   isKnownTurnErrorCode,
   normalizeTurnErrorCode,
 } from '@openclaude/protocol'
 import { classifyDelegateOutputError, classifyRunError } from '../errorClassify.js'
+import { _wireTerminalCodeForTape } from '../session/sessionUtils.js'
 import { _tapeErrorCodeForGenericFailure } from '../sessionManager.js'
+import { ALLOWED_TURN_FAILURE_CODES } from '../turnFailureCodeExtractor.js'
+import { _buildEngineErrorFrame } from '../turnFrames.js'
 import { readClassifiedErrorCodes } from './helpers/classifiedErrorCodes.js'
 
 /** 用代表性错误串驱动 classifyRunError,收集所有非 unknown 产出码(行为断言,
@@ -235,10 +239,11 @@ describe('turnErrorTaxonomy 契约 — 免单码不得进 errorClass 细分路�
   })
 })
 
-describe('turnErrorTaxonomy 契约 — legacy 大写控制码归一', () => {
+describe('turnErrorTaxonomy 契约 — legacy 大写控制码与 ALLOWED_TURN_FAILURE_CODES 全集归一 (OCV5-1180)', () => {
   const LEGACY_CODES = [
     'ENGINE_ERROR',
     'AUTH_ERROR',
+    'MODEL_AUTHORITY_EXPIRED',
     'NO_RESPONSE',
     'PHANTOM_TURN',
     'IDLE_TIMEOUT',
@@ -247,13 +252,49 @@ describe('turnErrorTaxonomy 契约 — legacy 大写控制码归一', () => {
     'USER_CANCELLED',
   ]
 
-  it('每个 legacy 大写码 normalizeTurnErrorCode 后 ∈ taxonomy', () => {
+  it('每个 legacy 大写码 normalizeTurnErrorCode 后 ∈ taxonomy 且 _wireTerminalCodeForTape 不退化为 undefined', () => {
+    const routing = {
+      sessionKey: 'agent:main:webchat:dm:tax-contract',
+      channel: 'webchat',
+      peer: { id: 'tax-contract', kind: 'dm' as const },
+    }
     for (const raw of LEGACY_CODES) {
       const norm = normalizeTurnErrorCode(raw)
       assert.ok(
         isKnownTurnErrorCode(norm),
         `legacy ${raw} 归一到 ${norm} 不在 taxonomy`,
       )
+      const wireCode = _wireTerminalCodeForTape(raw)
+      assert.equal(wireCode, norm, `_wireTerminalCodeForTape(${raw}) 必须返回 ${norm}`)
+      const frame = _buildEngineErrorFrame(routing, {
+        kind: 'error',
+        error: '内部诊断详情',
+        errorCode: wireCode,
+      })
+      assert.equal(frame.code, norm)
+      assert.ok(frame.message.trim().length > 0, `${raw} wire error frame 必须有非空中文文案`)
+      assert.equal(Value.Check(OutboundError, frame), true, `OutboundError schema 校验失败: ${raw} -> ${norm}`)
     }
+  })
+
+  it('ALLOWED_TURN_FAILURE_CODES 全集 100% 归一为已知 TurnErrorCode 且保留远端并发满槽独立码', () => {
+    assert.ok(ALLOWED_TURN_FAILURE_CODES.size >= 70)
+    for (const raw of ALLOWED_TURN_FAILURE_CODES) {
+      const norm = normalizeTurnErrorCode(raw)
+      assert.equal(
+        isKnownTurnErrorCode(norm),
+        true,
+        `ALLOWED_TURN_FAILURE_CODES 中的 ${raw} 归一后为 ${norm}，不在 TURN_ERROR_TAXONOMY`,
+      )
+      assert.equal(_wireTerminalCodeForTape(raw), norm)
+    }
+    assert.equal(
+      normalizeTurnErrorCode('REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED'),
+      'remote_node_profile_capacity_exhausted',
+    )
+    assert.equal(
+      normalizeTurnErrorCode('REMOTE_LANE_CAPACITY_EXHAUSTED'),
+      'remote_lane_capacity_exhausted',
+    )
   })
 })

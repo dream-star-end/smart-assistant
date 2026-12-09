@@ -130,6 +130,7 @@ export interface TurnAttemptState {
     status: 'interrupted' | 'crashed'
     reason: string
     errorCode: string
+    waiveReason?: TurnWaiveReason
   } | null
   partialPersistencePromise: Promise<void> | null
   terminalRequestPromise: Promise<void> | null

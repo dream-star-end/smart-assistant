@@ -199,7 +199,7 @@ function hydrateSingleTapeUnit(
         waiverApplied: billing.waiver_applied,
         delegates: parseDelegateCosts(billing.delegate_costs),
       }
-    : { costCredits: "0", waiverApplied: false, delegates: [] };
+    : { costCredits: "0", waiverApplied: billing?.waiver_applied === true, delegates: [] };
   let logicalRecords: MessageLike[];
   if (deferUnifiedTimelinePayload(head.role, payloadBytes)) {
     let deferred = deferredTapeRecord(

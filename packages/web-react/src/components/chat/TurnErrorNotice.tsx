@@ -14,8 +14,8 @@ import {
   isModelSwitchConfirmationReason,
   MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
 } from "../../lib/chat/recoveryNotices";
-import { errorPresentation } from "../../lib/chat/render";
-import { readUserError, type ErrorNoticeAction, type UserError } from "../../lib/userErrorView";
+import { resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
+import type { ErrorNoticeAction, UserError } from "../../lib/userErrorView";
 import type { CardCallbacks } from "./cards";
 import { errorTechnicalDetails, standaloneErrorTitle } from "../../lib/chat/userErrorNotice";
 import { resolveUserError } from "../../lib/chat/userErrorLookup";
@@ -194,9 +194,15 @@ export function TurnStatusCard({
   cb: CardCallbacks;
   currentTurn: boolean;
 }) {
-  const presented = errorPresentation(msg._errorCode, "", msg._errorDetail, true);
+  const resolved = resolveTurnErrorCard(msg);
+  if (resolved.kind === "held" || resolved.kind === "silent" || resolved.kind === "none") {
+    return null;
+  }
+  const card = resolved.card;
+  const presented = resolved.presented;
+  const effectiveCode = card?.code ?? presented?.code ?? msg._errorCode;
   const attachmentTotalBlocked = parseAttachmentTotalExceeded(msg._errorCode) !== null
-    || presented.code === "attachment_total_exceeded";
+    || effectiveCode === "attachment_total_exceeded";
   const source = !attachmentTotalBlocked && !parseIdleRecoveryPending(msg._errorCode) && currentTurn ? cb.resolveInterruptedContinuation?.(msg) : undefined;
   const needsModelSwitchConfirm =
     isModelSwitchConfirmationReason(msg._recoverySkippedReason) ||
@@ -229,21 +235,35 @@ export function TurnStatusCard({
     code: msg._errorCode,
     requestId: msg.usage?.traceId,
     clientMessageId: msg._clientMessageId,
-    detail: presented.detail,
+    detail: card?.detail ?? presented?.detail,
   };
+  if (resolved.kind === "stopped") {
+    const techDetails = errorTechnicalDetails(details);
+    return (
+      <Notice
+        role="status"
+        tone="stopped"
+        className="animate-in"
+        title={presented?.title ?? "已停止本轮生成"}
+        actions={noticeActions(currentTurn && retry ? [retry] : [])}
+        details={techDetails ? <ErrorTechDetails text={techDetails} /> : undefined}
+      />
+    );
+  }
+  if (!card) return null;
   return (
     <TurnErrorNotice
       role="status"
-      tone="attention"
+      tone={card.tone}
       className="animate-in"
-      title={presented.title}
-      userError={readUserError(msg._userError)}
-      code={presented.code}
-      fixedBody={presented.fixedMessage ? presented.message : undefined}
+      title={card.title}
+      userError={card.userError}
+      code={card.code}
+      fixedBody={card.fixedBody}
       note={
-        msg._recoverySkippedNotice ? (
+        card.recoverySkippedNote ? (
           <p data-testid="recovery-skipped-notice" className="mt-1.5">
-            {msg._recoverySkippedNotice}
+            {card.recoverySkippedNote}
           </p>
         ) : undefined
       }

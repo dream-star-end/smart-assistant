@@ -39,11 +39,12 @@ import {
   deriveLosslessTurnKey,
   isCommercialManagedRuntime,
 } from './v3MasterSink.js'
-import type {
-  DurableAgentGroup,
-  GoalStateSnapshot,
-  OutboundContentBlock,
-  SessionWorkspaceMode,
+import {
+  type DurableAgentGroup,
+  type GoalStateSnapshot,
+  type OutboundContentBlock,
+  type SessionWorkspaceMode,
+  normalizeTurnErrorCode,
 } from '@openclaude/protocol'
 import { registerGatewayPort } from './gatewayTypes.js'
 import { resolveExecutionModel } from './localExecution.js'
@@ -70,6 +71,7 @@ import {
   PRE_START_STOP_TTL_MS,
   RESUME_MAP_INACTIVE_TTL_MS,
   _wireTerminalCodeForTape,
+  lookupRecentTerminalEntry,
   recordRecentTerminal,
 } from './session/sessionUtils.js'
 import {
@@ -153,11 +155,13 @@ export {
   applyTurnIdleTimeoutTick,
   assertPromptQueueExecutionAdmission,
   lookupRecentTerminal,
+  lookupRecentTerminalEntry,
   messageSendAttempt,
   nextUserGoal,
   parseVerificationVerdict,
   preStartStopKey,
   recordRecentTerminal,
+  type RecentTerminalEntry,
   scheduleSessionOutputAssetCollection,
   shouldFireTurnIdleTimeout,
   shouldTripIdleWatchdog,
@@ -1036,16 +1040,31 @@ export class SessionManager {
     session: AgentSession,
     outcome: 'completed' | 'errored',
     clientMessageId?: string,
+    errorCode?: string,
   ): void {
     session._activeClientTurnCount = Math.max(0, (session._activeClientTurnCount ?? 0) - 1)
     session._lastClientTurnOutcome = outcome
-    if (clientMessageId) {
-      recordRecentTerminal(
-        session,
-        clientMessageId,
-        outcome === 'completed' ? 'completed' : 'interrupted',
-      )
+    if (!clientMessageId) return
+    if (outcome === 'completed') {
+      recordRecentTerminal(session, clientMessageId, 'completed')
+      return
     }
+    const existing = lookupRecentTerminalEntry(session, clientMessageId)
+    if (existing && (existing.outcome === 'interrupted' || existing.outcome === 'crashed')) {
+      if (!existing.errorCode && errorCode) {
+        recordRecentTerminal(session, clientMessageId, existing.outcome, errorCode)
+      }
+      return
+    }
+    const norm = errorCode ? normalizeTurnErrorCode(errorCode) : undefined
+    const isInterruptCode =
+      norm === 'service_restart' || norm === 'user_cancelled' || norm === 'stopped'
+    recordRecentTerminal(
+      session,
+      clientMessageId,
+      errorCode && !isInterruptCode ? 'crashed' : 'interrupted',
+      errorCode,
+    )
   }
 
   setExecutionTarget(

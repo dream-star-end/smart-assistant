@@ -86,6 +86,19 @@ export const TURN_ERROR_TAXONOMY = {
   // ── 上游模型服务(errorClassify / codex runner 分类产物)────
   /** 新增:模型容量满载("at capacity"/overloaded/model busy 词族)。 */
   model_capacity: { retryable: true, automaticRecovery: true, cta: 'retry_or_switch', expected: true },
+  /** 远端执行节点/通道并发槽位已满(保持独立语义码供前端 isRemoteCapacityExhaustedCode 渲染专属容量黄卡)。 */
+  remote_node_profile_capacity_exhausted: {
+    retryable: true,
+    automaticRecovery: true,
+    cta: 'retry_or_switch',
+    expected: true,
+  },
+  remote_lane_capacity_exhausted: {
+    retryable: true,
+    automaticRecovery: true,
+    cta: 'retry_or_switch',
+    expected: true,
+  },
   upstream_failed: { retryable: true, automaticRecovery: true, cta: 'retry' },
   /** 上游请求超时(errorClassify 词族;历史前端码 upstream_timeout 归并于此)。 */
   upstream_timeout: { retryable: true, automaticRecovery: true, cta: 'retry' },
@@ -222,6 +235,33 @@ const LEGACY_CODE_ALIASES: Record<string, TurnErrorCode> = {
   ERR_BACKPRESSURE: 'conn_kicked',
   RATE_LIMITED: 'rate_limited',
   UPSTREAM_FAILED: 'upstream_failed',
+  SINK_STAGE_FAILED: 'session_persist_unavailable',
+  AUTOMATIC_RETRY_EXHAUSTED: 'engine_error',
+  API_TIMEOUT: 'upstream_timeout',
+  UPSTREAM_401: 'auth_error',
+  UPSTREAM_403: 'forbidden',
+  UPSTREAM_429: 'rate_limited',
+  UPSTREAM_5XX: 'upstream_failed',
+  STALE_RESUME_ID: 'engine_error',
+  ANTIGRAVITY_MODEL_NOT_ALLOWED: 'unauthorized_model',
+  ANTIGRAVITY_BUDGET_EXHAUSTED: 'insufficient_credits',
+  ANTIGRAVITY_ROUTE_EXPIRED: 'upstream_failed',
+  ANTIGRAVITY_ROUTE_BUSY: 'rate_limited',
+  ANTIGRAVITY_AUX_ROUTE_BUSY: 'rate_limited',
+  ANTIGRAVITY_MODEL_COOLING_DOWN: 'model_capacity',
+  ANTIGRAVITY_MODEL_RETIRED: 'model_not_available',
+  ANTIGRAVITY_AUTH_REQUIRED: 'auth_error',
+  ANTIGRAVITY_AUTH_UNAVAILABLE: 'upstream_failed',
+  ANTIGRAVITY_CREDENTIAL_EXPIRED: 'platform_credential_expired',
+  ANTIGRAVITY_UPSTREAM_UNAVAILABLE: 'upstream_failed',
+  ANTIGRAVITY_PRICING_UNAVAILABLE: 'internal_error',
+  ANTIGRAVITY_METERING_UNAVAILABLE: 'internal_error',
+  ANTIGRAVITY_AUTHORITY_UNAVAILABLE: 'model_authority_unavailable',
+  ANTIGRAVITY_NOT_CONFIGURED: 'model_not_available',
+  ANTIGRAVITY_EMPTY_RUN: 'engine_error',
+  ANTIGRAVITY_SWARM_DEADLOCKED: 'engine_error',
+  REMOTE_NODE_MEMORY_EXHAUSTED: 'model_capacity',
+  REMOTE_NODE_TASKS_EXHAUSTED: 'model_capacity',
 }
 
 /**

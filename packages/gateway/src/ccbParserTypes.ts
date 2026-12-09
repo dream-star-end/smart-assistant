@@ -2,7 +2,11 @@
  * Shared types and pure token-usage / synthetic-result helpers for
  * `ccbMessageParser.ts` (`gateway-engines` L2, matching `ccb*.ts`).
  */
-import type { TurnTokenUsageSnapshot, UpstreamRetryHint } from '@openclaude/protocol'
+import type {
+  TurnErrorCode,
+  TurnTokenUsageSnapshot,
+  UpstreamRetryHint,
+} from '@openclaude/protocol'
 import type {
   DurableRuntimeEvent,
   EngineTurnPhase,
@@ -17,13 +21,7 @@ import type { ClassifiedErrorCode } from './errorClassify.js'
  * Gateway 权威终态码(wire OutboundError.code 的预分类子集)。engine 底座只发射
  * user_cancelled;其余由 gateway 编排层在 engine 边界之外盖章。
  */
-export type GatewayTerminalErrorCode =
-  | 'user_cancelled'
-  | 'runner_crashed'
-  | 'service_restart'
-  | 'engine_error'
-  | 'auth_error'
-  | 'session_persist_unavailable'
+export type GatewayTerminalErrorCode = TurnErrorCode
 
 /** error 事件的 gateway 侧加宽形状(errorCode 扩到 GatewayTerminalErrorCode)。 */
 export type GatewayEngineErrorEvent = Omit<

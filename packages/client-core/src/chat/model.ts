@@ -361,6 +361,8 @@ export type ChatMessage = {
     requestId?: string;
     attemptClientMessageId?: string;
     detail?: string;
+    waived?: boolean;
+    resolvedTone?: "failed" | "attention";
   };
   /**
    * 错误卡第一次提交时写死的展示。之后错误码、免单、历史同步都不得改颜色、标题或正文。

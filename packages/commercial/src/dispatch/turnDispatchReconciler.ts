@@ -388,6 +388,9 @@ export async function runReconcileTick(
   // ①CAS 进 rejecting 白耗容器求证轮次。
   const gone = await scanOpenSessionGone(deps.pool, { minAgeMs: rejectMinAge, limit, now: now() })
   for (const row of gone) {
+    if (isHeadlessInternalSession(row.sessionId) || isHeadlessAnchorlessDispatch(row)) {
+      continue
+    }
     const held = await casToManualReconcile(deps.pool, {
       dispatchId: row.dispatchId,
       conflictReason: 'session_deleted',
@@ -1230,15 +1233,55 @@ async function closeVisibleOrphans(
   return { closed, skippedLive, staleEvidence }
 }
 
+/**
+ * OCV5-1182: 无头非用户会话通道(无 `client_sessions` 用户时间线、受理即写 `anchor_seq = NULL`):
+ *   1. `internalDelegateRemoteLane`: `ownerId` 为 `delegate-remote:*`,或无头子会话 `sessionId` 携带 `clientMessageId` `drl-*`
+ *   2. `remotePool/verificationLaneHost`: `sessionId` 为 `agent:v4verify:*` / `remote-driver-verify:*`,或携带 `clientMessageId` `rdv-*` 的验证会话
+ *   3. `codexCommissioningStore`: `ownerId` 为 `commission-*`,或 `sessionId` 为 `agent:main:webchat:dm:commission_*`
+ * 普通用户会话(`anchorSeq === null` 但不匹配上述显式无头身份)严格返回 `false`,fail-closed 进 `missing_anchor_seq`。
+ */
+export function isHeadlessAnchorlessDispatch(
+  row: Pick<TurnDispatchRow, 'anchorSeq' | 'ownerId' | 'clientMessageId' | 'sessionId'>,
+): boolean {
+  if (row.anchorSeq !== null) return false
+  const ownerId = row.ownerId ?? ''
+  const clientMessageId = row.clientMessageId ?? ''
+  const sessionId = row.sessionId ?? ''
+  if (
+    ownerId.startsWith('delegate-remote:') ||
+    (clientMessageId.startsWith('drl-') && isHeadlessInternalSession(sessionId))
+  ) {
+    return true
+  }
+  if (
+    sessionId.startsWith('agent:v4verify:') ||
+    sessionId.startsWith('remote-driver-verify:') ||
+    (clientMessageId.startsWith('rdv-') &&
+      (sessionId.startsWith('agent:main:v4v:') || isHeadlessInternalSession(sessionId)))
+  ) {
+    return true
+  }
+  if (
+    ownerId.startsWith('commission-') ||
+    sessionId.startsWith('agent:main:webchat:dm:commission_')
+  ) {
+    return true
+  }
+  return false
+}
+
 /** A verified user-visible status is a new durable timeline identity attached
  * to an existing user record. Publish the status bit and invalidate every
  * already-issued history cursor in one transaction; otherwise an older loaded
  * page can remain permanently unaware of the new status. */
 async function advanceVisibleTimelineIdentity(
   q: Queryable,
-  row: Pick<TurnDispatchRow, 'sessionId' | 'userId'>,
+  row: Pick<
+    TurnDispatchRow,
+    'sessionId' | 'userId' | 'anchorSeq' | 'ownerId' | 'clientMessageId'
+  >,
 ): Promise<void> {
-  if (isHeadlessInternalSession(row.sessionId)) return
+  if (isHeadlessInternalSession(row.sessionId) || isHeadlessAnchorlessDispatch(row)) return
   await advanceClientTimelineIdentityInTransaction(q, row.sessionId, `c:${row.userId}`)
 }
 
@@ -1259,7 +1302,12 @@ async function settleTerminalUnnotified(
   // commit 之后要做的副作用(告警/计数/nudge/释放 reservation)在 tx 外执行:先攒起来。
   type Post =
     | { kind: 'manual'; reason: string; reservations: AbortedJournalRef[] }
-    | { kind: 'visible'; notified: boolean; reservations: AbortedJournalRef[] }
+    | {
+        kind: 'visible'
+        notified: boolean
+        reservations: AbortedJournalRef[]
+        headlessAnchorless: boolean
+      }
   let post: Post | null = null
   try {
     await client.query('BEGIN')
@@ -1274,7 +1322,8 @@ async function settleTerminalUnnotified(
       await client.query('ROLLBACK')
       return
     }
-    if (row.anchorSeq === null) {
+    const headlessAnchorless = isHeadlessAnchorlessDispatch(row)
+    if (row.anchorSeq === null && !headlessAnchorless) {
       // 没有 anchor 无法把状态排到原用户轮次后;交人工(理论上受理即写 anchor,不该出现)。
       const held = await casToManualReconcile(client, {
         dispatchId: row.dispatchId,
@@ -1294,7 +1343,7 @@ async function settleTerminalUnnotified(
           reason: 'missing anchor_seq — cannot place verified failure status',
           reservations: [],
         }
-      finalizeSettlePost(post, scanned, counts, enqueue, deps)
+      finalizeSettlePost(post, row, counts, enqueue, deps)
       return
     }
     // B-R1-1(钱安全):not_accepted = 容器 durable rejected proof = 从未执行 → 同一 tx 内先把
@@ -1331,16 +1380,16 @@ async function settleTerminalUnnotified(
           reservations,
         }
       }
-      finalizeSettlePost(post, scanned, counts, enqueue, deps)
+      finalizeSettlePost(post, row, counts, enqueue, deps)
       return
     }
-    // 未计费 → 直接把 durable dispatch 标记为用户可见。读侧从本行生成 typed
-    // status record；不再复制/改写为 assistant message。
+    // 未计费 → 直接把 durable dispatch 标记为用户可见(或无头通道结案)。读侧从本行生成 typed
+    // status record；不再复制/改写为 assistant message。无头无 anchor 通道无用户时间线,跳过 timeline advance。
     const notified = await markClientNotified(client, row.dispatchId)
-    if (notified) await advanceVisibleTimelineIdentity(client, row)
+    if (notified && !headlessAnchorless) await advanceVisibleTimelineIdentity(client, row)
     await client.query('COMMIT')
-    post = { kind: 'visible', notified, reservations }
-    finalizeSettlePost(post, scanned, counts, enqueue, deps)
+    post = { kind: 'visible', notified, reservations, headlessAnchorless }
+    finalizeSettlePost(post, row, counts, enqueue, deps)
   } catch {
     try {
       await client.query('ROLLBACK')
@@ -1360,7 +1409,12 @@ let loggedMissingReservationReleaser = false
 function finalizeSettlePost(
   post:
     | { kind: 'manual'; reason: string; reservations: AbortedJournalRef[] }
-    | { kind: 'visible'; notified: boolean; reservations: AbortedJournalRef[] }
+    | {
+        kind: 'visible'
+        notified: boolean
+        reservations: AbortedJournalRef[]
+        headlessAnchorless?: boolean
+      }
     | null,
   row: TurnDispatchRow,
   counts: ReconcileTickCounts,
@@ -1383,8 +1437,8 @@ function finalizeSettlePost(
     counts.notified++
     void clearExitMark(deps, row)
   }
-  // 状态已持久 → 用户在线则推一条轻量 nudge 触发前端 reconcile。
-  if (post.notified) {
+  // 状态已持久 → 用户在线则推一条轻量 nudge 触发前端 reconcile(无头无 anchor 通道不发用户会话 nudge)。
+  if (post.notified && !post.headlessAnchorless && !isHeadlessAnchorlessDispatch(row)) {
     maybeNudgeClient(deps, row.userId, row.sessionId, row.clientMessageId)
   }
 }
