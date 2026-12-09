@@ -77,9 +77,11 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
 
 const runs = (
   head: string,
-  list: Array<{ status: string; conclusion: string | null; created_at: string; id: number; run_attempt?: number }>,
+  list: Array<{ status: string; conclusion: string | null; created_at: string; id: number; run_attempt?: number | null }>,
 ) => ({
-  [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${head}&event=pull_request&per_page=50`]: { workflow_runs: list },
+  [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${head}&event=pull_request&per_page=50`]: {
+    workflow_runs: list.map((r) => ({ ...r, run_attempt: r.run_attempt === undefined ? 1 : r.run_attempt })),
+  },
 })
 const mergeOf = (parents: string[], trees: Record<string, string>) => ({
   [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: parents.map((sha) => ({ sha })) },
@@ -215,6 +217,23 @@ test('mismatched or missing run_id/run_attempt in ci-tested-tree artifact must N
     } finally {
       fx.cleanup()
     }
+  }
+})
+
+test('workflow run missing run_attempt in API response must fail-closed (never default to 1)', () => {
+  const fx = fixture(
+    {
+      ...mergeOf([P1, P2], { [P1]: OTHER, [P2]: TREE }),
+      ...runs(P2, [{ status: 'completed', conclusion: 'success', created_at: '2026-10-08T02:00:00Z', id: 25, run_attempt: null }]),
+    },
+    { '25': { tree: TREE, coverage: 'full', run_id: '25', run_attempt: '1' } },
+  )
+  try {
+    const r = fx.run()
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(fx.output(), 'skip=false\n')
+  } finally {
+    fx.cleanup()
   }
 })
 

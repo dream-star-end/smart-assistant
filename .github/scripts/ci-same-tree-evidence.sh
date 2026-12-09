@@ -24,6 +24,9 @@ sha="${1:-}"
 repo="${GH_REPO:-}"
 workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
 out="${GITHUB_OUTPUT:-/dev/null}"
+# 与 .github/workflows/v5-ci.yml 的 required 6 check 对齐(由单测静态断言防漂移)。
+# 不依赖需 administration:read 的 branches/.../protection/required_status_checks API,兼容默认 GITHUB_TOKEN。
+DEFAULT_REQUIRED_CHECKS=$'typecheck\ngateway\nstorage\nweb-react\ncommercial-unit (known-failures diff gate)\nv5-ops'
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -31,6 +34,27 @@ emit() { # <true|false> <why>
   printf 'skip=%s\n' "$1" >>"$out"
   echo "same-tree-evidence: skip=$1 — $2"
   exit 0
+}
+
+fetch_paginated_jobs() { # <api_path> <dest_json>
+  local api_path="$1" dest="$2"
+  gh api --paginate "$api_path" 2>/dev/null \
+    | jq -s '
+        if length == 0 then error("empty response")
+        elif (all(.[]; type == "object" and (.jobs | type == "array") and (.total_count | type == "number" and . >= 0 and floor == .)) | not) then error("invalid jobs page")
+        else
+          (.[0].total_count) as $tc
+          | if (all(.[]; .total_count == $tc) | not) then error("total_count mismatch across pages")
+            else
+              ([.[].jobs[]]) as $raw
+              | if (all($raw[]; type == "object" and (.id | type == "number" and . > 0 and floor == .)) | not) then error("missing or invalid job id")
+                elif ($raw | length) != $tc then error("incomplete pagination")
+                elif ([$raw[].id] | unique | length) != $tc then error("duplicate job id across pages")
+                else [$raw[] | {id, name, status, conclusion, run_attempt, started_at, completed_at}]
+                end
+            end
+        end
+      ' >"$dest" 2>/dev/null
 }
 
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || emit false "sha 非法:'$sha'"
@@ -42,7 +66,7 @@ tree="$(jq -r '.tree.sha // empty' <<<"$commit" 2>/dev/null)"
 parents="$(jq -r '.parents[]?.sha // empty' <<<"$commit" 2>/dev/null || true)"
 pr_heads="$(gh api "repos/$repo/commits/$sha/pulls" 2>/dev/null \
   | jq -r --arg sha "$sha" '.[]? | select(.merged_at != null and (.merge_commit_sha == null or .merge_commit_sha == "" or .merge_commit_sha == $sha)) | .head.sha // empty' 2>/dev/null || true)"
-candidates="$(printf '%s\n%s\n' "$parents" "$pr_heads" | awk '/^[0-9a-f]{40}$/ && !seen[$0]++')"
+candidates="$(printf '%s\n%s\n' "$parents" "$pr_heads" | awk 'length($0) == 40 && $0 ~ /^[0-9a-f]+$/ && !seen[$0]++')"
 [[ -n "$candidates" ]] || emit false "没有父提交或关联已合并 PR"
 
 while IFS= read -r p; do
@@ -53,10 +77,10 @@ while IFS= read -r p; do
     continue
   fi
   latest="$(gh api "repos/$repo/actions/workflows/$workflow/runs?head_sha=$p&event=pull_request&per_page=50" \
-    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id) \(.run_attempt // 1)" end' 2>/dev/null)" || continue
+    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id) \(.run_attempt // "missing")" end' 2>/dev/null)" || continue
   read -r st concl rid attempt <<<"$latest"
   if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "${attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
-    echo "  · 候选 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿(${latest:-无运行})"
+    echo "  · 候选 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿或缺少合法 run_attempt(${latest:-无运行})"
     continue
   fi
   rm -rf "$work/a"
@@ -76,28 +100,81 @@ while IFS= read -r p; do
     echo "  · 候选 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt:-missing} 非法或缺失,拒绝复用"
     continue
   fi
-  if [[ "$art_attempt" != "$attempt" ]]; then
-    # gh run rerun --failed 不会重跑上一轮已绿的 tested-tree job,因此产物保留首次绿跑的
-    # art_attempt(< attempt),而同一 run_id 的 checkout tree 不可变。仅当 art_rid == rid、
-    # 1 <= art_attempt < attempt,且分页核验 runs/$rid/jobs 证实 tested-tree 的 run_attempt
-    # 严格等于 art_attempt 且除 same-tree-evidence 外全部 job 均为 completed + success/neutral 时放行。
+  if (( attempt > 1 )) || [[ "$art_attempt" != "$attempt" ]]; then
+    # 只要 API 报告 attempt > 1 或 artifact 声明的 run_attempt != attempt,均强制核验 jobs
+    # (绝不凭 artifact 自报 attempt 跳过校验):
+    #   - gh run rerun --failed 不会重跑上一轮已绿的 tested-tree job,产物保留首次绿跑的
+    #     art_attempt(< attempt),而同一 run_id 的 checkout tree 不可变。
+    #   - 实测 GitHub Actions API:/actions/runs/$rid/jobs 返回最新 attempt 的 job 列表,未重跑
+    #     继承的 job 也会被标为 run_attempt=$attempt,但保留原 started_at/completed_at;
+    #     /actions/runs/$rid/attempts/$art_attempt/jobs 返回 art_attempt 的 job 列表(仅需 actions:read)。
+    #   - 不调用需 administration:read 的 branch protection API(默认 GITHUB_TOKEN 会 403),改用脚本内置
+    #     必需核心 checks 清单(CI_REQUIRED_CHECKS 为受信任配置/测试覆盖入口,空值 fail-closed,单测精确对齐 v5-ci.yml)。
     if (( art_attempt > attempt )); then
       echo "  · 候选 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt} > 运行 attempt=$attempt,拒绝复用"
       continue
     fi
-    branch_enc="$(printf '%s' "${CI_PROTECTED_BRANCH:-feat/v5-aurora-rewrite}" | sed 's|/|%2F|g')"
-    req_json="$(gh api "repos/$repo/branches/${branch_enc}/protection/required_status_checks" --jq '.contexts // []' 2>/dev/null || echo '[]')"
-    rerun_jobs_ok="$(gh api --paginate "repos/$repo/actions/runs/$rid/jobs?per_page=100" 2>/dev/null \
-      | jq -s -r --arg art_att "$art_attempt" --argjson req "$req_json" '
-          [.[].jobs[]?] as $jobs
-          | ($jobs | length > 0)
-          and ($req | type == "array" and length > 0)
-          and ([$jobs[] | select(.name == "tested-tree" and .status == "completed" and .conclusion == "success" and (.run_attempt | tostring) == $art_att)] | length > 0)
-          and ([$req[] as $ctx | select([$jobs[] | select(.name == $ctx and .status == "completed" and (.conclusion == "success" or .conclusion == "neutral"))] | length == 0)] | length == 0)
-          and ([$jobs[] | select(.name != "same-tree-evidence") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral"))] | length == 0)
-        ' 2>/dev/null || echo false)"
+    req_raw="${CI_REQUIRED_CHECKS-$DEFAULT_REQUIRED_CHECKS}"
+    req_json="$(printf '%s\n' "$req_raw" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | awk 'NF' | jq -R . | jq -s . 2>/dev/null || echo '[]')"
+    if ! fetch_paginated_jobs "repos/$repo/actions/runs/$rid/jobs?per_page=100" "$work/latest-jobs.json"; then
+      echo "  · 候选 ${p:0:12}:查询或校验 runs/$rid/jobs 分页完整性失败,拒绝复用"
+      continue
+    fi
+    same_attempt="true"
+    if [[ "$art_attempt" != "$attempt" ]]; then
+      same_attempt="false"
+      if ! fetch_paginated_jobs "repos/$repo/actions/runs/$rid/attempts/$art_attempt/jobs?per_page=100" "$work/art-jobs.json"; then
+        echo "  · 候选 ${p:0:12}:查询或校验 runs/$rid/attempts/$art_attempt/jobs 分页完整性失败,拒绝复用"
+        continue
+      fi
+    else
+      printf '[]\n' >"$work/art-jobs.json"
+    fi
+    rerun_jobs_ok="$(jq -n -r \
+      --arg art_att "$art_attempt" \
+      --arg run_att "$attempt" \
+      --arg same_att "$same_attempt" \
+      --argjson req "$req_json" \
+      --slurpfile latest_wrap "$work/latest-jobs.json" \
+      --slurpfile art_wrap "$work/art-jobs.json" '
+        ($latest_wrap[0] // []) as $jobs
+        | ($art_wrap[0] // []) as $art_jobs
+        | ([$jobs[] | select(.name == "tested-tree")]) as $cur_tt_all
+        | ($jobs | type == "array" and length > 0)
+        and ($req | type == "array" and length > 0)
+        and ($cur_tt_all | length == 1)
+        and ($cur_tt_all[0] as $cur_tt |
+          $cur_tt.status == "completed"
+          and $cur_tt.conclusion == "success"
+          and (
+            if $same_att == "true" then
+              ((($cur_tt.run_attempt // "") | tostring) == $run_att)
+            else
+              ($art_jobs | type == "array" and length > 0)
+              and ([$art_jobs[] | select(.name == "tested-tree")] as $art_tt_all |
+                ($art_tt_all | length == 1)
+                and ($art_tt_all[0] as $art_tt |
+                  $art_tt.status == "completed"
+                  and $art_tt.conclusion == "success"
+                  and ((($art_tt.run_attempt // "") | tostring) == $art_att)
+                  and ($art_tt.started_at | type == "string" and length > 0)
+                  and ($art_tt.completed_at | type == "string" and length > 0)
+                  and (
+                    ((($cur_tt.run_attempt // "") | tostring) == $art_att)
+                    or ((($cur_tt.run_attempt // "") | tostring) == $run_att)
+                  )
+                  and $cur_tt.started_at == $art_tt.started_at
+                  and $cur_tt.completed_at == $art_tt.completed_at
+                )
+              )
+            end
+          )
+        )
+        and ([$req[] as $ctx | select([$jobs[] | select(.name == $ctx and .status == "completed" and (.conclusion == "success" or .conclusion == "neutral"))] | length == 0)] | length == 0)
+        and ([$jobs[] | select(.name != "same-tree-evidence") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral"))] | length == 0)
+      ' 2>/dev/null || echo false)"
     if [[ "$rerun_jobs_ok" != "true" ]]; then
-      echo "  · 候选 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt} < attempt=$attempt 且无法核验 rerun --failed tested-tree 与全部非 skip job 绿态,拒绝复用"
+      echo "  · 候选 ${p:0:12}:run $rid(attempt=$attempt art_attempt=$art_attempt) 无法核验唯一 tested-tree 与全部非 skip job 绿态,拒绝复用"
       continue
     fi
   fi

@@ -89,6 +89,7 @@ test("3. ci-same-tree-evidence.sh supports Squash Merge PR heads and verified re
   const runSameTree = (
     responses: Record<string, unknown>,
     artifact: { tree: string; coverage: string; run_id: string; run_attempt: string },
+    extraEnv: Record<string, string> = {},
   ): { status: number | null; skipOutput: string; stdout: string } => {
     const dir = mkdtempSync(join(tmpdir(), "oc-same-tree-perf-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -101,10 +102,12 @@ test("3. ci-same-tree-evidence.sh supports Squash Merge PR heads and verified re
       `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == run && "$2" == download ]]; then
-  dest=""; name=""
+  rid="$3"; dest=""; name=""
   shift 3
   while [[ $# -gt 0 ]]; do case "$1" in -D) dest="$2"; shift 2;; -n) name="$2"; shift 2;; *) shift;; esac; done
   [[ "$name" == ci-tested-tree ]] || exit 1
+  expected_rid="$(jq -r '.expected_download_run_id // .run_id' '${dir}/artifact.json')"
+  [[ "$rid" == "$expected_rid" ]] || exit 1
   mkdir -p "$dest"
   jq -r '.tree' '${dir}/artifact.json' > "$dest/tree"
   jq -r '.coverage' '${dir}/artifact.json' > "$dest/coverage"
@@ -114,16 +117,28 @@ if [[ "$1" == run && "$2" == download ]]; then
 fi
 [[ "$1" == api ]] || exit 1
 shift
-url=""; jqexpr=""
+paginate=0; url=""; jqexpr=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --paginate) shift ;;
+    --paginate) paginate=1; shift ;;
     --jq) jqexpr="$2"; shift 2 ;;
     *) url="$1"; shift ;;
   esac
 done
+if [[ "$url" == *"/protection/required_status_checks"* ]]; then
+  echo "FORBIDDEN_BRANCH_PROTECTION_API: $url" >&2
+  exit 99
+fi
 body="$(jq -c --arg u "$url" '.[$u] // empty' '${dir}/responses.json')"
 [[ -n "$body" ]] || exit 1
+if [[ "$paginate" == 1 ]] && jq -e 'type == "object" and has("__pages")' >/dev/null <<<"$body"; then
+  # Support multi-page NDJSON simulation; optional "__failAfterPage" fails mid-pagination.
+  jq -c '.__pages[]' <<<"$body"
+  if jq -e '.__failAfterPage == true' >/dev/null <<<"$body"; then
+    exit 1
+  fi
+  exit 0
+fi
 if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$body"; fi
 `,
       "utf8",
@@ -133,13 +148,73 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
     writeFileSync(out, "", "utf8");
     const res = spawnSync("bash", [SAME_TREE_SH, SHA], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, GH_REPO: "o/r", GITHUB_OUTPUT: out },
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        GH_REPO: "o/r",
+        GITHUB_OUTPUT: out,
+        ...extraEnv,
+      },
     });
+    assert.ok(
+      !res.stderr.includes("FORBIDDEN_BRANCH_PROTECTION_API"),
+      `must not call branch protection API: ${res.stderr}`,
+    );
     return { status: res.status, skipOutput: readFileSync(out, "utf8"), stdout: res.stdout };
   };
 
-  // Case A + B combined: Squash merge (only P_BASE in .parents[], merged PR head P_SQUASH via /pulls, plus open PR ignored)
-  // AND gh run rerun --failed (run_attempt=2, artifact run_attempt=1, runs/55/jobs all green including tested-tree)
+  const T_START = "2026-12-08T08:39:24Z";
+  const T_END = "2026-12-08T08:39:31Z";
+  const defaultCoreJobs = (attempt: number, idBase = 1000) => [
+    { id: idBase + 1, name: "typecheck", status: "completed", conclusion: "success", run_attempt: attempt },
+    { id: idBase + 2, name: "gateway", status: "completed", conclusion: "success", run_attempt: attempt },
+    { id: idBase + 3, name: "storage", status: "completed", conclusion: "success", run_attempt: attempt },
+    { id: idBase + 4, name: "web-react", status: "completed", conclusion: "success", run_attempt: attempt },
+    { id: idBase + 5, name: "commercial-unit (known-failures diff gate)", status: "completed", conclusion: "success", run_attempt: attempt },
+    { id: idBase + 6, name: "v5-ops", status: "completed", conclusion: "success", run_attempt: attempt },
+  ];
+  const jobsPage = (jobs: Array<Record<string, unknown>>, totalCount = jobs.length, idStart = 1) => ({
+    total_count: totalCount,
+    jobs: jobs.map((j, idx) => (j.id !== undefined ? j : { id: idStart + idx, ...j })),
+  });
+
+  // Static drift guard: expand matrix templates from v5-ci.yml (full template expansion, not raw entry.name or substring)
+  // and verify DEFAULT_REQUIRED_CHECKS has no duplicates and matches the exact authoritative required 6 set.
+  const sameTreeSrc = readFileSync(SAME_TREE_SH, "utf8");
+  const wf = parseYaml(readFileSync(V5_CI_YML, "utf8")) as {
+    jobs: Record<string, { name?: string; strategy?: { matrix?: { include?: Array<{ name?: string }> } } }>;
+  };
+  const workflowJobNames = new Set<string>();
+  for (const [key, job] of Object.entries(wf.jobs)) {
+    const includes = job.strategy?.matrix?.include;
+    if (Array.isArray(includes) && includes.length > 0 && job.name?.includes("${{ matrix.name }}")) {
+      for (const entry of includes) {
+        if (entry.name) {
+          workflowJobNames.add(job.name.replace(/\$\{\{\s*matrix\.name\s*\}\}/g, entry.name));
+        }
+      }
+    } else if (job.name && !job.name.includes("${{")) {
+      workflowJobNames.add(job.name);
+    } else {
+      workflowJobNames.add(key);
+    }
+  }
+  const reqMatch = sameTreeSrc.match(/DEFAULT_REQUIRED_CHECKS=\$'([^']+)'/);
+  assert.ok(reqMatch, "DEFAULT_REQUIRED_CHECKS must be declared in ci-same-tree-evidence.sh");
+  const defaultRequired = reqMatch[1].split("\\n").map((s) => s.trim()).filter(Boolean);
+  assert.equal(new Set(defaultRequired).size, defaultRequired.length, "DEFAULT_REQUIRED_CHECKS must not contain duplicates");
+  assert.deepEqual(
+    [...defaultRequired].sort(),
+    ["commercial-unit (known-failures diff gate)", "gateway", "storage", "typecheck", "v5-ops", "web-react"],
+  );
+  for (const ctx of defaultRequired) {
+    assert.ok(workflowJobNames.has(ctx), `default required check "${ctx}" must be an actual job in v5-ci.yml`);
+  }
+
+  // Case A + B combined: Squash merge + real GitHub Actions gh run rerun --failed across 2 paginated pages
+  // (latest runs/55/jobs marks inherited tested-tree as run_attempt=2 with identical started_at/completed_at as attempts/1/jobs;
+  //  zero dependency on branch protection API).
+  const core55 = defaultCoreJobs(2);
   const squashAndRerun = runSameTree(
     {
       [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_BASE }] },
@@ -152,17 +227,21 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
       [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
         workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 55, run_attempt: 2 }],
       },
-      "repos/o/r/branches/feat%2Fv5-aurora-rewrite/protection/required_status_checks": {
-        contexts: ["typecheck", "storage", "gateway", "web-react"],
-      },
+      "repos/o/r/actions/runs/55/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+        { name: "web-react", status: "completed", conclusion: "failure", run_attempt: 1 },
+      ]),
       "repos/o/r/actions/runs/55/jobs?per_page=100": {
-        jobs: [
-          { name: "same-tree-evidence", status: "completed", conclusion: "skipped", run_attempt: 1 },
-          { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1 },
-          { name: "typecheck", status: "completed", conclusion: "success", run_attempt: 1 },
-          { name: "storage", status: "completed", conclusion: "success", run_attempt: 1 },
-          { name: "web-react", status: "completed", conclusion: "success", run_attempt: 2 },
-          { name: "gateway", status: "completed", conclusion: "success", run_attempt: 1 },
+        __pages: [
+          jobsPage(
+            [
+              { id: 5501, name: "same-tree-evidence", status: "completed", conclusion: "skipped", run_attempt: 2 },
+              { id: 5502, name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+              ...core55.slice(0, 3),
+            ],
+            8,
+          ),
+          jobsPage(core55.slice(3), 8),
         ],
       },
     },
@@ -171,7 +250,27 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
   assert.equal(squashAndRerun.status, 0);
   assert.equal(squashAndRerun.skipOutput, "skip=true\n", squashAndRerun.stdout);
 
-  // Negative 0: Missing required context (storage/typecheck) on rerun --failed -> MUST reject!
+  // Case C: Multi-attempt inheritance across 3 attempts (attempt=3, artifact from attempt=1) -> skip=true
+  const threeAttemptInherit = runSameTree(
+    {
+      [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
+      [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
+      [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
+        workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 63, run_attempt: 3 }],
+      },
+      "repos/o/r/actions/runs/63/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+      ]),
+      "repos/o/r/actions/runs/63/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 3, started_at: T_START, completed_at: T_END },
+        ...defaultCoreJobs(3),
+      ]),
+    },
+    { tree: TREE, coverage: "full", run_id: "63", run_attempt: "1" },
+  );
+  assert.equal(threeAttemptInherit.skipOutput, "skip=true\n", threeAttemptInherit.stdout);
+
+  // Negative 0: Missing one of the default required checks (v5-ops) on rerun --failed -> MUST reject!
   const rerunMissingRequired = runSameTree(
     {
       [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_BASE }] },
@@ -183,20 +282,38 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
       [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
         workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 60, run_attempt: 2 }],
       },
-      "repos/o/r/branches/feat%2Fv5-aurora-rewrite/protection/required_status_checks": {
-        contexts: ["typecheck", "storage", "gateway", "web-react"],
-      },
-      "repos/o/r/actions/runs/60/jobs?per_page=100": {
-        jobs: [
-          { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1 },
-          { name: "web-react", status: "completed", conclusion: "success", run_attempt: 2 },
-          { name: "gateway", status: "completed", conclusion: "success", run_attempt: 1 },
-        ],
-      },
+      "repos/o/r/actions/runs/60/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+      ]),
+      "repos/o/r/actions/runs/60/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+        ...defaultCoreJobs(2).filter((j) => j.name !== "v5-ops"),
+      ]),
     },
     { tree: TREE, coverage: "full", run_id: "60", run_attempt: "1" },
   );
-  assert.equal(rerunMissingRequired.skipOutput, "skip=false\n", "missing required check (typecheck/storage) must reject");
+  assert.equal(rerunMissingRequired.skipOutput, "skip=false\n", "missing default required check (v5-ops) must reject");
+
+  // Negative 0-same-att: attempt=2 AND artifact claims run_attempt=2, but missing required job -> MUST still verify jobs & reject!
+  const sameAttemptMissingRequired = runSameTree(
+    {
+      [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
+      [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
+      [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
+        workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 64, run_attempt: 2 }],
+      },
+      "repos/o/r/actions/runs/64/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+        ...defaultCoreJobs(2).filter((j) => j.name !== "gateway"),
+      ]),
+    },
+    { tree: TREE, coverage: "full", run_id: "64", run_attempt: "2" },
+  );
+  assert.equal(
+    sameAttemptMissingRequired.skipOutput,
+    "skip=false\n",
+    "attempt=2 with artifact run_attempt=2 must still verify required checks",
+  );
 
   // Negative 0a: Required job skipped on rerun --failed -> MUST reject!
   const rerunWithSkippedRequired = runSameTree(
@@ -210,36 +327,169 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
       [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
         workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 58, run_attempt: 2 }],
       },
-      "repos/o/r/actions/runs/58/jobs?per_page=100": {
-        jobs: [
-          { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1 },
-          { name: "web-react", status: "completed", conclusion: "success", run_attempt: 2 },
-          { name: "gateway", status: "completed", conclusion: "skipped", run_attempt: 1 },
-        ],
-      },
+      "repos/o/r/actions/runs/58/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+      ]),
+      "repos/o/r/actions/runs/58/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+        ...defaultCoreJobs(2).map((j) => (j.name === "gateway" ? { ...j, conclusion: "skipped" } : j)),
+      ]),
     },
     { tree: TREE, coverage: "full", run_id: "58", run_attempt: "1" },
   );
   assert.equal(rerunWithSkippedRequired.skipOutput, "skip=false\n", "skipped required job must reject");
 
-  // Negative 0b: tested-tree missing run_attempt or re-ran on attempt 2 -> MUST reject!
-  const missingTestedTreeAttempt = runSameTree(
+  // Negative 0b: tested-tree actually re-ran in attempt 2 (timestamps changed) while artifact stayed attempt 1 -> MUST reject!
+  const rerunTestedTreeChanged = runSameTree(
     {
       [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
       [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
       [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
         workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 59, run_attempt: 2 }],
       },
-      "repos/o/r/actions/runs/59/jobs?per_page=100": {
-        jobs: [
-          { name: "tested-tree", status: "completed", conclusion: "success" },
-          { name: "web-react", status: "completed", conclusion: "success", run_attempt: 2 },
-        ],
-      },
+      "repos/o/r/actions/runs/59/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+      ]),
+      "repos/o/r/actions/runs/59/jobs?per_page=100": jobsPage([
+        {
+          name: "tested-tree",
+          status: "completed",
+          conclusion: "success",
+          run_attempt: 2,
+          started_at: "2026-12-08T09:00:00Z",
+          completed_at: "2026-12-08T09:00:07Z",
+        },
+        ...defaultCoreJobs(2),
+      ]),
     },
     { tree: TREE, coverage: "full", run_id: "59", run_attempt: "1" },
   );
-  assert.equal(missingTestedTreeAttempt.skipOutput, "skip=false\n", "tested-tree without run_attempt must reject");
+  assert.equal(rerunTestedTreeChanged.skipOutput, "skip=false\n", "re-executed tested-tree with mismatched timestamps must reject");
+
+  // Negative 0b2: Duplicate tested-tree jobs (one matching timestamp + one newer timestamp) -> MUST reject!
+  const duplicateTestedTree = runSameTree(
+    {
+      [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
+      [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
+      [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
+        workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 65, run_attempt: 2 }],
+      },
+      "repos/o/r/actions/runs/65/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+      ]),
+      "repos/o/r/actions/runs/65/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: "2026-12-08T09:05:00Z", completed_at: "2026-12-08T09:05:06Z" },
+        ...defaultCoreJobs(2),
+      ]),
+    },
+    { tree: TREE, coverage: "full", run_id: "65", run_attempt: "1" },
+  );
+  assert.equal(duplicateTestedTree.skipOutput, "skip=false\n", "duplicate tested-tree jobs must reject");
+
+  // Negative 0c: attempts/1/jobs API missing/failed -> MUST fail-closed reject!
+  const missingArtAttemptJobs = runSameTree(
+    {
+      [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
+      [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
+      [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
+        workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 61, run_attempt: 2 }],
+      },
+      "repos/o/r/actions/runs/61/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+        ...defaultCoreJobs(2),
+      ]),
+    },
+    { tree: TREE, coverage: "full", run_id: "61", run_attempt: "1" },
+  );
+  assert.equal(missingArtAttemptJobs.skipOutput, "skip=false\n", "missing attempts/1/jobs must fail-closed");
+
+  // Negative 0d: explicitly empty CI_REQUIRED_CHECKS -> MUST fail-closed reject!
+  const emptyRequiredEnv = runSameTree(
+    {
+      [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
+      [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
+      [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
+        workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id: 62, run_attempt: 2 }],
+      },
+      "repos/o/r/actions/runs/62/attempts/1/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+      ]),
+      "repos/o/r/actions/runs/62/jobs?per_page=100": jobsPage([
+        { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+        ...defaultCoreJobs(2),
+      ]),
+    },
+    { tree: TREE, coverage: "full", run_id: "62", run_attempt: "1" },
+    { CI_REQUIRED_CHECKS: "" },
+  );
+  assert.equal(emptyRequiredEnv.skipOutput, "skip=false\n", "empty CI_REQUIRED_CHECKS must fail-closed");
+
+  // Negative 0e: Malformed/truncated pagination (page 2 has jobs: null, total_count mismatch, or later page error) -> MUST reject!
+  for (const [id, pagePayload, label] of [
+    [
+      66,
+      {
+        __pages: [
+          jobsPage([{ name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END }, ...defaultCoreJobs(2)], 8),
+          { total_count: 8, jobs: null },
+        ],
+      },
+      "page 2 jobs=null",
+    ],
+    [
+      67,
+      {
+        __pages: [
+          jobsPage([{ name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END }, ...defaultCoreJobs(2)], 9),
+        ],
+      },
+      "truncated pagination total_count mismatch",
+    ],
+    [
+      68,
+      {
+        __pages: [
+          jobsPage([{ name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END }, ...defaultCoreJobs(2)], 7),
+        ],
+        __failAfterPage: true,
+      },
+      "mid-pagination API error",
+    ],
+    [
+      69,
+      {
+        __pages: [
+          jobsPage(
+            [
+              { id: 6900, name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
+              ...defaultCoreJobs(2, 6900),
+            ],
+            8,
+          ),
+          // Overlapping duplicate job id=6901 makes total items == total_count (8) while hiding a missing job -> MUST reject!
+          jobsPage([defaultCoreJobs(2, 6900)[0]], 8),
+        ],
+      },
+      "overlapping duplicate job id across pages",
+    ],
+  ] as const) {
+    const badPage = runSameTree(
+      {
+        [`repos/o/r/git/commits/${SHA}`]: { tree: { sha: TREE }, parents: [{ sha: P_SQUASH }] },
+        [`repos/o/r/git/commits/${P_SQUASH}`]: { tree: { sha: TREE } },
+        [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${P_SQUASH}&event=pull_request&per_page=50`]: {
+          workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-08T02:00:00Z", id, run_attempt: 2 }],
+        },
+        [`repos/o/r/actions/runs/${id}/attempts/1/jobs?per_page=100`]: jobsPage([
+          { name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 1, started_at: T_START, completed_at: T_END },
+        ]),
+        [`repos/o/r/actions/runs/${id}/jobs?per_page=100`]: pagePayload,
+      },
+      { tree: TREE, coverage: "full", run_id: String(id), run_attempt: "1" },
+    );
+    assert.equal(badPage.skipOutput, "skip=false\n", `${label} must fail-closed`);
+  }
 
   // Negative 1: Squash merge PR had coverage=filtered -> MUST reject
   const squashFiltered = runSameTree(
