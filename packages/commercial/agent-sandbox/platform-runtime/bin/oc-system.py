@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SELF_ROOT = Path(__file__).resolve().parent.parent
 GUIDES = SELF_ROOT / "prompts" / "system-assistant"
-TOPICS = ('index', 'account-privacy', 'preferences', 'models', 'sessions-goals', 'projects-files', 'memory-profile', 'skills-market', 'plugins', 'schedules', 'usage-billing', 'sharing-notices', 'collaboration-media', 'organization-admin', 'tasks', 'ui-system-actions', 'ui', 'ui-preview', 'input-prediction', 'dev-api', 'sites', 'modes-experts')
+TOPICS = ('index', 'account-privacy', 'preferences', 'models', 'sessions-goals', 'projects-files', 'memory-profile', 'skills-market', 'plugins', 'schedules', 'usage-billing', 'sharing-notices', 'collaboration-media', 'organization-admin', 'admin-ops', 'tasks', 'ui-system-actions', 'ui', 'ui-preview', 'input-prediction', 'dev-api', 'sites', 'modes-experts')
 MAX_BYTES = 4 * 1024 * 1024
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 

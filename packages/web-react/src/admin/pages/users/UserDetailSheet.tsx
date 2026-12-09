@@ -20,7 +20,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { Avatar, Badge, Button, Sheet, Switch, useConfirm, useToast } from '../../../components/ui'
 import { KeyValue, LevelBadge, SectionCard, TimeAgo } from '../../components'
 import { adminGet, adminSend, apiErrorMessage } from '../../lib/adminApi'
-import { fmtDateTime, fmtInt, fmtYuan } from './format'
+import { fmtDateTime, fmtInt, fmtYuan, userRoleLabel, userStatusLabel } from './format'
 import { SessionViewerModal } from './SessionViewerModal'
 import type { ModelGrant, UserDetail, UserSessionSummary } from './types'
 import { useLoad } from './useLoad'
@@ -163,8 +163,12 @@ export function UserDetailSheet({
                   <span className="truncate text-section font-semibold tracking-tight text-fg">
                     {u.display_name || u.email}
                   </span>
-                  <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>{u.status}</Badge>
-                  <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>{u.role}</Badge>
+                  <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>
+                    {userStatusLabel(u.status)}
+                  </Badge>
+                  <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>
+                    {userRoleLabel(u.role)}
+                  </Badge>
                 </div>
                 <p className="mt-1 truncate text-caption text-muted">
                   ID <span className="font-mono text-faint">#{u.id}</span> ·{' '}
@@ -196,8 +200,12 @@ export function UserDetailSheet({
                 label="角色 / 状态"
                 value={
                   <span className="inline-flex items-center gap-1.5">
-                    <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>{u.role}</Badge>
-                    <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>{u.status}</Badge>
+                    <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>
+                      {userRoleLabel(u.role)}
+                    </Badge>
+                    <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>
+                      {userStatusLabel(u.status)}
+                    </Badge>
                   </span>
                 }
               />

@@ -316,11 +316,11 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
               {riskMeta.label}
             </Badge>
             {isDefault ? (
-              <Badge tone="neutral" title="继承平台默认值，尚未持久化">
+              <Badge tone="neutral" title="当前使用平台推荐默认值">
                 默认
               </Badge>
             ) : (
-              <Badge tone="info" title="已覆盖并持久化到 system_settings">
+              <Badge tone="info" title="已自定义修改并保存生效">
                 已覆盖
               </Badge>
             )}
@@ -403,12 +403,12 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
             htmlFor={`setting-desc-${row.key}`}
             className="mb-1.5 block text-caption font-medium text-faint"
           >
-            说明 description
+            备注说明（可选）
           </label>
           <Input
             id={`setting-desc-${row.key}`}
             value={desc}
-            placeholder="可选说明（保存时一并持久化）"
+            placeholder="填写改动原因或备注（保存时一并记录）"
             onChange={(e) => setDesc(e.target.value)}
           />
         </div>

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Badge, Button, useToast } from '../../../components/ui'
+import { cn } from '../../../lib/utils'
 import {
   ChartCard,
   type Column,
@@ -25,12 +26,13 @@ import {
   barConfig,
   useChart,
 } from '../../components'
+import { AdvancedDetailsSection } from '../../components/AdvancedDetailsSection'
 import { adminGet, adminText, apiErrorMessage } from '../../lib/adminApi'
 import { getAdminPage } from '../../routesMeta'
 import { useAdminRoute } from '../../router'
 import { AdjustCreditsModal } from './AdjustCreditsModal'
 import { UserDetailSheet } from './UserDetailSheet'
-import { fmtInt, fmtPct, fmtYuan } from './format'
+import { fmtInt, fmtPct, fmtYuan, userRoleLabel, userStatusLabel } from './format'
 import type { FunnelStats, ListUsersResult, UserRow, UsersStats } from './types'
 import { useLoad } from './useLoad'
 
@@ -38,10 +40,10 @@ const PAGE_SIZE = 50
 
 const STATUS_OPTS = [
   { label: '全部状态', value: '' },
-  { label: 'active', value: 'active' },
-  { label: 'banned', value: 'banned' },
-  { label: 'deleting', value: 'deleting' },
-  { label: 'deleted', value: 'deleted' },
+  { label: '正常', value: 'active' },
+  { label: '已封禁', value: 'banned' },
+  { label: '注销中', value: 'deleting' },
+  { label: '已注销', value: 'deleted' },
 ]
 const REG_OPTS = [
   { label: '全部时间', value: '' },
@@ -51,10 +53,10 @@ const REG_OPTS = [
   { label: '30 天内', value: '30d' },
 ]
 const FUNNEL_OPTS = [
-  { label: '全部漏斗', value: '' },
+  { label: '全部激活阶段', value: '' },
   { label: '未验证邮箱', value: 'unverified' },
-  { label: '未充值', value: 'no_topup' },
-  { label: '未请求', value: 'no_request' },
+  { label: '暂未充值', value: 'no_topup' },
+  { label: '未发起对话', value: 'no_request' },
   { label: '注册满 24h 沉默', value: 'silent_24h' },
 ]
 const STATUS_TONE: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> = {
@@ -63,6 +65,22 @@ const STATUS_TONE: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> 
   deleting: 'warning',
   deleted: 'neutral',
 }
+
+type QuickFilterKey = 'all' | 'today' | 'unverified' | 'no_topup' | 'banned'
+
+const QUICK_FILTERS: readonly {
+  key: QuickFilterKey
+  label: string
+  status: string
+  registeredWithin: string
+  funnelState: string
+}[] = [
+  { key: 'all', label: '全部用户', status: '', registeredWithin: '', funnelState: '' },
+  { key: 'today', label: '今日新注册', status: '', registeredWithin: 'today', funnelState: '' },
+  { key: 'unverified', label: '未验证邮箱', status: '', registeredWithin: '', funnelState: 'unverified' },
+  { key: 'no_topup', label: '暂未充值', status: '', registeredWithin: '', funnelState: 'no_topup' },
+  { key: 'banned', label: '已封禁', status: 'banned', registeredWithin: '', funnelState: '' },
+]
 
 function errMsg(e: unknown): string {
   return apiErrorMessage(e, '请求失败')
@@ -77,7 +95,6 @@ function activeTone(iso: string | null): 'danger' | 'warning' | 'success' | 'fai
   return 'success'
 }
 
-// ToastProvider / TooltipProvider 由 admin/main.tsx 在根挂载（全局单例），页面直接消费。
 export default function UsersPage() {
   const meta = getAdminPage('users')
   const { navigate } = useAdminRoute()
@@ -103,6 +120,14 @@ export default function UsersPage() {
     setOffset(0)
   }
 
+  const applyQuickFilter = (preset: (typeof QUICK_FILTERS)[number]) => {
+    resetTo(() => {
+      setStatus(preset.status)
+      setRegisteredWithin(preset.registeredWithin)
+      setFunnelState(preset.funnelState)
+    })
+  }
+
   // KPI（首载 + 手动刷新）
   const stats = useLoad<UsersStats>(() => adminGet<UsersStats>('/users/stats'), [])
   // 漏斗（随 7/30 切换重拉）
@@ -124,7 +149,6 @@ export default function UsersPage() {
       }),
     [q, status, registeredWithin, funnelState, offset],
   )
-  // 注：users 为非轮询 tab（首载 + 手动刷新，对齐旧 vanilla），故不用 useAdminPoll。
 
   const rows = list.data?.rows ?? []
   const totalLoaded = rows.length
@@ -176,7 +200,7 @@ export default function UsersPage() {
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="truncate">{u.email}</span>
           {u.email_verified ? (
-            <Badge tone="success">✓</Badge>
+            <Badge tone="success">已验证</Badge>
           ) : (
             <Badge tone="warning">未验证</Badge>
           )}
@@ -204,12 +228,16 @@ export default function UsersPage() {
     {
       key: 'role',
       title: '角色',
-      render: (u) => <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>{u.role}</Badge>,
+      render: (u) => (
+        <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>{userRoleLabel(u.role)}</Badge>
+      ),
     },
     {
       key: 'status',
       title: '状态',
-      render: (u) => <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>{u.status}</Badge>,
+      render: (u) => (
+        <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>{userStatusLabel(u.status)}</Badge>
+      ),
     },
     {
       key: 'credits',
@@ -258,16 +286,30 @@ export default function UsersPage() {
       title: '操作',
       align: 'right',
       render: (u) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={(e) => {
-            e.stopPropagation()
-            setAdjust({ id: u.id, email: u.email })
-          }}
-        >
-          ± 余额
-        </Button>
+        <div className="inline-flex items-center justify-end gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            className="oc-btn-tactile"
+            onClick={(e) => {
+              e.stopPropagation()
+              setAdjust({ id: u.id, email: u.email })
+            }}
+          >
+            调余额
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="oc-btn-tactile"
+            onClick={(e) => {
+              e.stopPropagation()
+              setSelectedId(u.id)
+            }}
+          >
+            详情
+          </Button>
+        </div>
       ),
     },
   ]
@@ -298,7 +340,7 @@ export default function UsersPage() {
         }
       />
 
-      {/* KPI */}
+      {/* 核心用户规模 KPI */}
       <StatCardRow>
         <StatCard
           icon={Users}
@@ -306,7 +348,7 @@ export default function UsersPage() {
           value={stats.data ? fmtInt(stats.data.total_users) : '—'}
           hint={
             stats.data
-              ? `active ${stats.data.active_users} · banned ${stats.data.banned_users} · 已删 ${stats.data.deleted_users}`
+              ? `正常 ${fmtInt(stats.data.active_users)} · 已封禁 ${fmtInt(stats.data.banned_users)} · 已注销 ${fmtInt(stats.data.deleted_users)}`
               : stats.error
                 ? '加载失败'
                 : undefined
@@ -318,7 +360,7 @@ export default function UsersPage() {
           icon={UserPlus}
           label="7 天新注册"
           value={stats.data ? fmtInt(stats.data.new_7d) : '—'}
-          hint="7d 累计"
+          hint="最近 7 天新增"
           tone={stats.data && stats.data.new_7d > 0 ? 'success' : 'neutral'}
           loading={stats.loading && !stats.data}
         />
@@ -326,7 +368,7 @@ export default function UsersPage() {
           icon={Activity}
           label="7 天活跃"
           value={stats.data ? fmtInt(stats.data.active_7d) : '—'}
-          hint="有 usage_records 的独立用户"
+          hint="最近 7 天发起过对话的用户"
           tone="info"
           loading={stats.loading && !stats.data}
         />
@@ -340,108 +382,66 @@ export default function UsersPage() {
         />
       </StatCardRow>
 
-      {/* 新用户漏斗 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
-            <TrendingUp size={14} strokeWidth={2} />
+      {/* 一键快捷筛选胶囊 + 组合筛选条 */}
+      <div className="flex flex-col gap-2.5">
+        <fieldset
+          aria-label="快捷用户筛选"
+          className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
+        >
+          {QUICK_FILTERS.map((preset) => {
+            const active =
+              status === preset.status &&
+              registeredWithin === preset.registeredWithin &&
+              funnelState === preset.funnelState
+            return (
+              <button
+                key={preset.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => applyQuickFilter(preset)}
+                className={cn(
+                  'oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  '[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4',
+                  active
+                    ? 'oc-surface-card font-semibold text-accent'
+                    : 'oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg',
+                )}
+              >
+                {preset.label}
+              </button>
+            )
+          })}
+        </fieldset>
+
+        <FilterBar>
+          <SearchInput
+            value={q}
+            onChange={(v) => resetTo(() => setQ(v))}
+            placeholder="搜索 邮箱 / ID / 显示名"
+          />
+          <SelectFilter
+            label="状态"
+            value={status}
+            options={STATUS_OPTS}
+            onChange={(v) => resetTo(() => setStatus(v))}
+          />
+          <SelectFilter
+            label="注册"
+            value={registeredWithin}
+            options={REG_OPTS}
+            onChange={(v) => resetTo(() => setRegisteredWithin(v))}
+          />
+          <SelectFilter
+            label="激活阶段"
+            value={funnelState}
+            options={FUNNEL_OPTS}
+            onChange={(v) => resetTo(() => setFunnelState(v))}
+          />
+          <span className="ml-auto text-meta text-faint tabular-nums">
+            {list.data ? `本页 ${totalLoaded}${list.data.next_cursor ? '+' : ''} 人` : ''}
           </span>
-          <h2 className="text-body font-semibold tracking-tight text-fg">
-            新用户漏斗 <span className="font-normal text-faint">· 最近 {funnelDays} 天</span>
-          </h2>
-        </div>
-        <RangePreset value={funnelDays} onChange={setFunnelDays} />
+        </FilterBar>
       </div>
-      <StatCardRow className="grid-cols-2 sm:grid-cols-4 2xl:grid-cols-8">
-        <FunnelKpi
-          label="cohort 总数"
-          value={funnel.data?.cohort_total}
-          loading={funnel.loading && !funnel.data}
-          tone="accent"
-          days={funnelDays}
-        />
-        <FunnelKpi
-          label="已验证邮箱"
-          value={funnel.data?.verified}
-          of={funnel.data?.cohort_total}
-          loading={funnel.loading && !funnel.data}
-        />
-        <FunnelKpi
-          label="首次充值"
-          value={funnel.data?.first_topup}
-          of={funnel.data?.cohort_total}
-          loading={funnel.loading && !funnel.data}
-          tone="success"
-        />
-        <FunnelKpi
-          label="发起尝试"
-          value={funnel.data?.first_attempt}
-          of={funnel.data?.cohort_total}
-          loading={funnel.loading && !funnel.data}
-        />
-        <FunnelKpi
-          label="首次成功"
-          value={funnel.data?.first_success}
-          of={funnel.data?.cohort_total}
-          loading={funnel.loading && !funnel.data}
-          tone="success"
-        />
-        <RetentionKpi
-          label="精确 D1"
-          retained={funnel.data?.d1_retained}
-          eligible={funnel.data?.eligible_for_d1}
-          loading={funnel.loading && !funnel.data}
-        />
-        <RetentionKpi
-          label="精确 D7"
-          retained={funnel.data?.d7_retained}
-          eligible={funnel.data?.eligible_for_d7}
-          loading={funnel.loading && !funnel.data}
-        />
-        <RetentionKpi
-          label="滚动 D1–D7"
-          retained={funnel.data?.rolling_d1_7_retained}
-          eligible={funnel.data?.eligible_for_d7}
-          loading={funnel.loading && !funnel.data}
-        />
-      </StatCardRow>
-
-      <FunnelChart
-        data={funnel.data}
-        days={funnelDays}
-        loading={funnel.loading && !funnel.data}
-        error={!!funnel.error}
-      />
-
-      {/* 过滤 + 表格 */}
-      <FilterBar>
-        <SearchInput
-          value={q}
-          onChange={(v) => resetTo(() => setQ(v))}
-          placeholder="搜索 邮箱 / ID / 显示名"
-        />
-        <SelectFilter
-          label="状态"
-          value={status}
-          options={STATUS_OPTS}
-          onChange={(v) => resetTo(() => setStatus(v))}
-        />
-        <SelectFilter
-          label="注册"
-          value={registeredWithin}
-          options={REG_OPTS}
-          onChange={(v) => resetTo(() => setRegisteredWithin(v))}
-        />
-        <SelectFilter
-          label="漏斗"
-          value={funnelState}
-          options={FUNNEL_OPTS}
-          onChange={(v) => resetTo(() => setFunnelState(v))}
-        />
-        <span className="ml-auto text-meta text-faint tabular-nums">
-          {list.data ? `本页 ${totalLoaded}${list.data.next_cursor ? '+' : ''} 人` : ''}
-        </span>
-      </FilterBar>
 
       {list.error && !list.data ? (
         <div className="oc-callout oc-callout-danger rounded-xl px-4 py-8 text-center text-body text-danger">
@@ -461,6 +461,87 @@ export default function UsersPage() {
           }
         />
       )}
+
+      {/* 渐进式披露：新用户激活与留存转化分析 */}
+      <AdvancedDetailsSection
+        title="新用户激活与留存转化分析"
+        hint="按需展开最近 7/30 天新注册验证、首充与次日/7日留存漏斗"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
+                <TrendingUp size={14} strokeWidth={2} />
+              </span>
+              <h2 className="text-body font-semibold tracking-tight text-fg">
+                新用户激活与留存漏斗 <span className="font-normal text-faint">· 最近 {funnelDays} 天</span>
+              </h2>
+            </div>
+            <RangePreset value={funnelDays} onChange={setFunnelDays} />
+          </div>
+
+          <StatCardRow className="grid-cols-2 sm:grid-cols-4 2xl:grid-cols-8">
+            <FunnelKpi
+              label="新注册人数"
+              value={funnel.data?.cohort_total}
+              loading={funnel.loading && !funnel.data}
+              tone="accent"
+              days={funnelDays}
+            />
+            <FunnelKpi
+              label="已验证邮箱"
+              value={funnel.data?.verified}
+              of={funnel.data?.cohort_total}
+              loading={funnel.loading && !funnel.data}
+            />
+            <FunnelKpi
+              label="首次充值"
+              value={funnel.data?.first_topup}
+              of={funnel.data?.cohort_total}
+              loading={funnel.loading && !funnel.data}
+              tone="success"
+            />
+            <FunnelKpi
+              label="首次发起对话"
+              value={funnel.data?.first_attempt}
+              of={funnel.data?.cohort_total}
+              loading={funnel.loading && !funnel.data}
+            />
+            <FunnelKpi
+              label="首次成功对话"
+              value={funnel.data?.first_success}
+              of={funnel.data?.cohort_total}
+              loading={funnel.loading && !funnel.data}
+              tone="success"
+            />
+            <RetentionKpi
+              label="次日留存"
+              retained={funnel.data?.d1_retained}
+              eligible={funnel.data?.eligible_for_d1}
+              loading={funnel.loading && !funnel.data}
+            />
+            <RetentionKpi
+              label="7 日留存"
+              retained={funnel.data?.d7_retained}
+              eligible={funnel.data?.eligible_for_d7}
+              loading={funnel.loading && !funnel.data}
+            />
+            <RetentionKpi
+              label="首周活跃留存"
+              retained={funnel.data?.rolling_d1_7_retained}
+              eligible={funnel.data?.eligible_for_d7}
+              loading={funnel.loading && !funnel.data}
+            />
+          </StatCardRow>
+
+          <FunnelChart
+            data={funnel.data}
+            days={funnelDays}
+            loading={funnel.loading && !funnel.data}
+            error={!!funnel.error}
+          />
+        </div>
+      </AdvancedDetailsSection>
 
       <UserDetailSheet
         userId={selectedId}
@@ -483,7 +564,7 @@ export default function UsersPage() {
   )
 }
 
-// ── 漏斗 KPI（绝对值 + 占 cohort 比例） ──────────────────────────────────
+// ── 漏斗 KPI（绝对值 + 占新注册比例） ────────────────────────────────────
 function FunnelKpi({
   label,
   value,
@@ -506,7 +587,7 @@ function FunnelKpi({
         ? `最近 ${days} 天注册`
         : `最近 ${days} 天无新注册`
       : of && of > 0
-        ? `占 cohort ${fmtPct(v / of, 1)}`
+        ? `转化率 ${fmtPct(v / of, 1)}`
         : '—'
   return (
     <StatCard
@@ -519,7 +600,7 @@ function FunnelKpi({
   )
 }
 
-// ── 留存 KPI（retained / eligible 比率） ─────────────────────────────────
+// ── 留存 KPI（留存人数 / 满期人数比率） ──────────────────────────────────
 function RetentionKpi({
   label,
   retained,
@@ -537,15 +618,15 @@ function RetentionKpi({
   return (
     <StatCard
       label={label}
-      value={eligible == null ? '—' : el > 0 ? fmtPct(ratio, 1) : '窗口未到'}
-      hint={el > 0 ? `${rt} / ${el} 合格 cohort` : '窗口未到'}
+      value={eligible == null ? '—' : el > 0 ? fmtPct(ratio, 1) : '观察期未满'}
+      hint={el > 0 ? `${rt} / ${el} 位满期用户留存` : '观察期未满'}
       tone={el > 0 && ratio < 0.2 ? 'warning' : 'neutral'}
       loading={loading}
     />
   )
 }
 
-// ── 转化漏斗 bar ─────────────────────────────────────────────────────────
+// ── 转化漏斗柱状图 ───────────────────────────────────────────────────────
 function FunnelChart({
   data,
   days,
@@ -562,7 +643,7 @@ function FunnelChart({
     ref,
     (t) =>
       barConfig(t, {
-        labels: ['cohort 总数', '已验证', '发起尝试', '首次成功'],
+        labels: ['新注册人数', '已验证邮箱', '首次发起对话', '首次成功对话'],
         series: [
           {
             label: `最近 ${days} 天`,
@@ -578,7 +659,11 @@ function FunnelChart({
     [data?.cohort_total, data?.verified, data?.first_attempt, data?.first_success, loading, error],
   )
   return (
-    <ChartCard title="激活漏斗" hint={`最近 ${days} 天 · 仅真实生产用户 · cohort → 验证 → 发起 → 成功结果`} height={220}>
+    <ChartCard
+      title="新用户激活转化漏斗"
+      hint={`最近 ${days} 天 · 仅真实生产用户 · 新注册 → 验证邮箱 → 首次发起对话 → 成功获得回复`}
+      height={220}
+    >
       {loading ? (
         <div className="h-full w-full animate-pulse rounded-lg bg-hover" />
       ) : error ? (

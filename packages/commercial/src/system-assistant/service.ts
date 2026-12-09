@@ -90,31 +90,53 @@ export class SystemActionsService {
     this.inFlight.add(work)
     try { return await work } finally { this.inFlight.delete(work) }
   }
-  detail(userId: string, id: string): SystemActionDetail { return this.ledger.detail(userId, id) }
-  result(userId: string, id: string): SystemActionSummary { return this.ledger.get(userId, id) }
+  private assertActionRole(role: SystemActor['role'], operationId: string): void {
+    if (!this.registry.isRoleAllowedForOperation(role, operationId)) {
+      throw new SystemOperationRejected('FORBIDDEN')
+    }
+  }
+  detail(userId: string, id: string, role: SystemActor['role'] = 'user'): SystemActionDetail {
+    const d = this.ledger.detail(userId, id)
+    this.assertActionRole(role, d.operationId)
+    return d
+  }
+  result(userId: string, id: string, role: SystemActor['role'] = 'user'): SystemActionSummary {
+    const r = this.ledger.get(userId, id)
+    this.assertActionRole(role, r.operationId)
+    return r
+  }
   /** First-party owner gesture only. A missing receipt never permits another business execution. */
-  async reconcile(userId: string, id: string): Promise<SystemActionSummary> {
+  async reconcile(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionSummary> {
     const current = this.ledger.get(userId, id)
+    this.assertActionRole(role, current.operationId)
     if (current.state !== 'unknown' || !this.lookupReceipt) return current
     const binding = this.ledger.unknownReceiptBinding(userId, id)
     if (!binding) return current
     const result = await this.lookupReceipt(binding)
-    if (!result) return this.ledger.get(userId, id)
+    if (!result) return this.result(userId, id, role)
     try { return this.ledger.reconcileUnknownFromReceipt(binding, result) }
     catch (error) {
-      const latest = this.ledger.get(userId, id)
+      const latest = this.result(userId, id, role)
       if (latest.state === 'succeeded') return latest
       throw error
     }
   }
   challenge(principal: BrowserConfirmationPrincipal, id: string, deviceId: string, previewHash: string): { detail: SystemActionDetail; nonce: string } {
+    const existing = this.ledger.get(principal.id, id)
+    this.assertActionRole(principal.role, existing.operationId)
     const nonce = this.ledger.issueChallenge(principal.id, id, boundDevice(principal, deviceId), previewHash)
-    return { detail: this.ledger.detail(principal.id, id), nonce }
+    return { detail: this.detail(principal.id, id, principal.role), nonce }
   }
-  deny(principal: BrowserConfirmationPrincipal, id: string): SystemActionSummary { return this.ledger.deny(principal.id, id) }
+  deny(principal: BrowserConfirmationPrincipal, id: string): SystemActionSummary {
+    const existing = this.ledger.get(principal.id, id)
+    this.assertActionRole(principal.role, existing.operationId)
+    return this.ledger.deny(principal.id, id)
+  }
   /** Call only after the independent browser principal was freshly verified for this actual request. */
   async confirm(principal: BrowserConfirmationPrincipal, id: string, proof: { deviceId: string; previewHash: string; nonce: string }): Promise<SystemActionSummary | { browserGrant: string; action: SystemActionSummary }> {
     if (!this.accepting) throw new SystemOperationRejected('UNAVAILABLE')
+    const existing = this.ledger.get(principal.id, id)
+    this.assertActionRole(principal.role, existing.operationId)
     let claim: ReturnType<SystemActionStore['confirm']>
     try {
       claim = this.ledger.confirm(principal.id, id, { ...proof, deviceId: boundDevice(principal, proof.deviceId) }, this.executorId)

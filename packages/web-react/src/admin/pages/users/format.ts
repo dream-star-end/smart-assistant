@@ -49,3 +49,25 @@ export function parseYuanToCents(raw: string): number | null {
   if (!Number.isFinite(cents) || cents === 0) return null
   return neg ? -cents : cents
 }
+
+const USER_STATUS_LABELS: Record<string, string> = {
+  active: '正常',
+  banned: '已封禁',
+  deleting: '注销中',
+  deleted: '已注销',
+}
+
+const USER_ROLE_LABELS: Record<string, string> = {
+  admin: '管理员',
+  user: '普通用户',
+}
+
+export function userStatusLabel(status: string | null | undefined): string {
+  if (!status) return '—'
+  return USER_STATUS_LABELS[status] ?? status
+}
+
+export function userRoleLabel(role: string | null | undefined): string {
+  if (!role) return '—'
+  return USER_ROLE_LABELS[role] ?? role
+}

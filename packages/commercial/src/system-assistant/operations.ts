@@ -56,6 +56,10 @@ export class SystemOperationRegistry {
       this.entries.set(operation.id, Object.freeze({ ...operation }))
     }
   }
+  isRoleAllowedForOperation(role: SystemActor['role'], id: string): boolean {
+    const operation = this.entries.get(id)
+    return Boolean(operation?.roles.includes(role))
+  }
   private async find(actor: SystemActor, id: string): Promise<SystemOperation> {
     const operation = this.entries.get(id)
     if (!operation || !operation.roles.includes(actor.role) || (operation.visible && !await operation.visible(actor))) throw new SystemOperationRejected('FORBIDDEN')

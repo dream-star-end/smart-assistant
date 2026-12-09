@@ -177,12 +177,33 @@ describe("SettingsPage", () => {
     expect(screen.getByText("风控")).toBeTruthy();
     expect(screen.getByText("计费")).toBeTruthy();
 
-    // 「默认」徽标：顶部说明 1 个 + is_default 行 1 个 ⇒ ≥2
+    // 「默认」徽标：顶部说明 1 个 + is_default 行 1 个 ⇒ ≥2，且不暴露数据库表名黑话
     expect(screen.getAllByText("默认").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/system_settings/)).toBeNull();
+    expect(screen.queryByText(/admin_audit/)).toBeNull();
 
     // GET /settings 只拉一次（配置页无轮询，台账子页签惰性加载）
     expect(adminGet).toHaveBeenCalledTimes(1);
     expect(adminGet).toHaveBeenCalledWith("/settings");
+  });
+
+  test("支持搜索设置项与「仅看已修改项」一键筛选", async () => {
+    renderPage();
+    expect(await screen.findByText("signup_free_credits")).toBeTruthy();
+
+    // 一键仅看已修改项：隐藏 is_default=true 的 signup_free_credits
+    fireEvent.click(screen.getByRole("button", { name: /仅看已修改项/ }));
+    expect(screen.queryByText("signup_free_credits")).toBeNull();
+    expect(screen.getByText("allow_registration")).toBeTruthy();
+
+    // 切回全部设置并按说明/键名快速搜索（SearchInput 内部走 setTimeout 回传）
+    fireEvent.click(screen.getByRole("button", { name: "全部设置" }));
+    expect(screen.getByText("signup_free_credits")).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("搜索设置项名称或说明…"), {
+      target: { value: "免费额度" },
+    });
+    await waitFor(() => expect(screen.queryByText("risk_level")).toBeNull());
+    expect(screen.getByText("signup_free_credits")).toBeTruthy();
   });
 
   test("boolean 项改开关后保存 → PUT 携带布尔 false", async () => {

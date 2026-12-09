@@ -29,12 +29,14 @@ vi.mock('../../../lib/adminApi', () => ({
 }))
 
 import { adminGet } from '../../../lib/adminApi'
+import * as copilotLaunch from '../../../lib/adminCopilotLaunch'
 import DashboardPage from '../index'
 
 const days14 = (fn: (i: number) => Record<string, unknown>) =>
   Array.from({ length: 14 }, (_, i) => fn(i))
 
-function installFixtures() {
+function installFixtures(overrides?: { healthyAll?: boolean }) {
+  const healthyAll = overrides?.healthyAll ?? false
   ;(adminGet as unknown as ReturnType<typeof vi.fn>).mockImplementation((path: string) => {
     switch (path) {
       case '/stats/dau':
@@ -66,8 +68,8 @@ function installFixtures() {
           rows: Array.from({ length: 24 }, (_, i) => ({
             hour: `2026-07-10 ${String(i).padStart(2, '0')}:00`,
             success: 100,
-            error: 2,
-            total: 102,
+            error: healthyAll ? 0 : 2,
+            total: healthyAll ? 100 : 102,
             users: 30,
             tokens: '5000',
           })),
@@ -75,9 +77,9 @@ function installFixtures() {
       case '/stats/account-pool':
         return Promise.resolve({
           total: 10,
-          active: 8,
-          cooldown: 1,
-          disabled: 1,
+          active: healthyAll ? 10 : 8,
+          cooldown: healthyAll ? 0 : 1,
+          disabled: healthyAll ? 0 : 1,
           banned: 0,
           avg_health: 92,
           today_requests: 500,
@@ -99,9 +101,11 @@ function installFixtures() {
       case '/stats/alerts-summary':
         return Promise.resolve({
           rules: {
-            firing: 1,
-            normal: 9,
-            recent_firing: [{ rule_id: 'pg_idle_in_tx', fired_at: '2026-07-10T02:00:00.000Z' }],
+            firing: healthyAll ? 0 : 1,
+            normal: healthyAll ? 10 : 9,
+            recent_firing: healthyAll
+              ? []
+              : [{ rule_id: 'pg_idle_in_tx', fired_at: '2026-07-10T02:00:00.000Z' }],
           },
           outbox: { pending: 2, failed: 0, sent_24h: 5, oldest_pending_age_sec: 30 },
           events_24h_by_severity: { critical: 1, warning: 2, info: 4 },
@@ -129,39 +133,77 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
 describe('DashboardPage', () => {
-  test('渲染 KPI / 累计 / 告警摘要（各端点 fixture）', async () => {
+  test('首屏展示今日系统状态白话结论、高频快捷操作、核心 KPI，且展开高级明细后可见历史累计台账', async () => {
     renderPage(<DashboardPage />)
+    // 首屏结论横幅：1 条告警 + 1 个冷却账号 = 2 项事项建议处理
+    expect(await screen.findByText('当前有 2 项事项建议处理')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '1 条告警待确认 → 去处理' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '1 个模型账号冷却中 → 去恢复' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '一键请 AI 运维专家巡检' })).toBeTruthy()
+
+    // 高频快捷操作 4 卡
+    expect(screen.getByRole('button', { name: /查找用户 \/ 调整余额/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /模型上架与价格/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /订阅账号与冷却恢复/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /群发或定向站内信/ })).toBeTruthy()
+
     // 每日 KPI
-    expect(await screen.findByText('活跃用户 DAU')).toBeTruthy()
-    expect(await screen.findByText('120')).toBeTruthy() // active_users
+    expect(screen.getByText('活跃用户 DAU')).toBeTruthy()
+    expect(screen.getByText('120')).toBeTruthy()
     expect(screen.getByText('7 天营收')).toBeTruthy()
-    // 账号池可用 8 / 10
     expect(screen.getByText('8 / 10')).toBeTruthy()
-    // 累计卡
-    expect(await screen.findByText('累计用户')).toBeTruthy()
-    expect(screen.getByText('5,000')).toBeTruthy()
+
     // 告警摘要
     expect(screen.getByText('告警摘要')).toBeTruthy()
     expect(await screen.findByText('触发中规则')).toBeTruthy()
     expect(screen.getByText('pg_idle_in_tx')).toBeTruthy()
-    expect(screen.getByText('待发 / 失败').closest('.grid')).toHaveClass('grid-cols-1', 'sm:grid-cols-3')
+    expect(screen.getByText('待发 / 失败').closest('.grid')).toHaveClass(
+      'grid-cols-1',
+      'sm:grid-cols-3',
+    )
+
+    // 默认折叠累计运营台账，保持首屏清爽
+    expect(screen.queryByText('累计用户')).toBeNull()
+
+    // 展开高级明细后历史累计卡片与二级图表完整可见，且已去数据库列名黑话
+    fireEvent.click(screen.getByRole('button', { name: /累计运营台账与资源水位明细/ }))
+    expect(await screen.findByText('累计用户')).toBeTruthy()
+    expect(screen.getByText('5,000')).toBeTruthy()
+    expect(screen.getByText('累计对话请求')).toBeTruthy()
+    expect(screen.getByText('累计消耗 Token')).toBeTruthy()
+    expect(screen.getByText('每日新注册')).toBeTruthy()
+    expect(screen.getByText('虚机水位')).toBeTruthy()
+    expect(screen.queryByText('usage_records')).toBeNull()
+    expect(screen.queryByText('in+out+cache')).toBeNull()
   })
 
-  test('点击「订阅账号可用」KPI → 深链 #tab=pools', async () => {
+  test('全部指标健康时展示绿色安心态白话结论，并支持一键唤起 AI 运维专家', async () => {
+    installFixtures({ healthyAll: true })
+    const launchSpy = vi.spyOn(copilotLaunch, 'launchAdminOpsExpert').mockImplementation(() => {})
     renderPage(<DashboardPage />)
-    const card = await screen.findByRole('button', { name: '查看服务池' })
-    fireEvent.click(card)
+    expect(
+      await screen.findByText('系统运行平稳 · 对话服务、模型账号池与主机容量一切正常'),
+    ).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '一键请 AI 运维专家巡检' }))
+    expect(launchSpy).toHaveBeenCalledTimes(1)
+    expect(launchSpy.mock.calls[0]?.[0]).toContain('admin-ops')
+  })
+
+  test('点击快捷操作、待办胶囊与 KPI 卡可直达对应页面深链', async () => {
+    renderPage(<DashboardPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /查找用户 \/ 调整余额/ }))
+    expect(window.location.hash).toBe('#tab=users')
+
+    fireEvent.click(screen.getByRole('button', { name: '查看服务池' }))
     expect(window.location.hash).toBe('#tab=pools')
-  })
 
-  test('点击告警摘要卡 → 深链 #tab=alerts', async () => {
-    renderPage(<DashboardPage />)
-    const card = await screen.findByRole('button', { name: '打开告警中心' })
-    fireEvent.click(card)
+    fireEvent.click(screen.getByRole('button', { name: '打开告警中心' }))
     expect(window.location.hash).toBe('#tab=alerts')
   })
 })

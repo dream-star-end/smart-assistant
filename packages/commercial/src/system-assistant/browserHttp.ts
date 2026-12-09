@@ -55,7 +55,8 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
       if (read) {
         if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET required')
         const user = await authenticateActiveCaller()
-        sendJson(res, 200, read[2] ? deps.service.result(user.id, read[1]!) : deps.service.detail(user.id, read[1]!))
+        const callerRole = user.role === 'admin' ? 'admin' : 'user'
+        sendJson(res, 200, read[2] ? deps.service.result(user.id, read[1]!, callerRole) : deps.service.detail(user.id, read[1]!, callerRole))
         return
       }
       if (reauthChallenge) {
@@ -73,7 +74,8 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
           throw new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在本机重新验证身份后再确认。')
         }
         const actionId = reauthChallenge[1]!
-        const detail = deps.service.detail(user.id, actionId)
+        const callerRole = user.role === 'admin' ? 'admin' : 'user'
+        const detail = deps.service.detail(user.id, actionId, callerRole)
         const issued = await issueNativeReauthChallenge(
           { userId: user.id, actionId, previewHash: detail.previewHash, deviceId: input.deviceId, operation: input.operation },
           { runner: deps.runner },
@@ -97,7 +99,7 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         principal = await requireNativeConfirmationPrincipal(caller, {
           operation: action,
           actionId: id,
-          previewHash: deps.service.detail(caller.claims.sub, id).previewHash,
+          previewHash: deps.service.detail(caller.claims.sub, id, caller.claims.role === 'admin' ? 'admin' : 'user').previewHash,
           ...(typeof bodyDevice === 'string' ? { deviceId: bodyDevice } : {}),
           ...(typeof bodyNonce === 'string' ? { serverChallenge: bodyNonce } : {}),
         }, deps)
@@ -108,7 +110,7 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
       }
       if (action === 'reconcile') {
         parse(z.object({}).strict(), body)
-        sendJson(res, 200, await deps.service.reconcile(principal.id, id))
+        sendJson(res, 200, await deps.service.reconcile(principal.id, id, principal.role))
         return
       }
       if (action === 'deny') {
@@ -117,7 +119,7 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         return
       }
       // Browser/control executors require their own claim and receipt adapters before exposure.
-      if (deps.service.detail(principal.id, id).executor !== 'master') throw new HttpError(503, 'UNAVAILABLE', '此操作尚不能在当前设备执行。')
+      if (deps.service.detail(principal.id, id, principal.role).executor !== 'master') throw new HttpError(503, 'UNAVAILABLE', '此操作尚不能在当前设备执行。')
       if (action === 'challenge') {
         const input = parse(challengeSchema, body)
         const challenged = deps.service.challenge(principal, id, input.deviceId, input.previewHash)
