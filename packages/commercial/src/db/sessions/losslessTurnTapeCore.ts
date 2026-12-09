@@ -192,6 +192,125 @@ function batchRuntimeEventRecords(
   };
 }
 
+type TerminalRetryStamp = {
+  rootClientMessageId: string;
+  attempt: number;
+  max: number;
+};
+
+function retryFields(
+  terminalRetry: TerminalRetryStamp | undefined,
+): Record<string, unknown> {
+  if (!terminalRetry) return {};
+  return {
+    _automaticRetryRootClientMessageId: terminalRetry.rootClientMessageId,
+    _automaticRetryAttempt: terminalRetry.attempt,
+    _automaticRetryMax: terminalRetry.max,
+  };
+}
+
+function shouldDetachTrailingError(
+  body: LosslessTurnPayload,
+  visibleWorkRecords: readonly LosslessTurnRecord[],
+): boolean {
+  const lastSegment = body.assistantSegments?.at(-1);
+  const lastOrdinal = lastSegment?.eventOrdinal;
+  if (typeof lastOrdinal !== "number") return false;
+  const abnormalTerminal =
+    body.status === "crashed" ||
+    body.status === "interrupted" ||
+    Boolean(body.errorCode || body.errorDetail);
+  if (!abnormalTerminal) return false;
+  return visibleWorkRecords.some(
+    (item) => typeof item.eventOrdinal === "number" && item.eventOrdinal > lastOrdinal,
+  );
+}
+
+function buildLosslessAssistantRecords(
+  body: LosslessTurnPayload,
+  prefix: string,
+  baseTs: number,
+  truncatedReason: string | undefined,
+  terminalRetry: TerminalRetryStamp | undefined,
+  detachTrailingError: boolean,
+): LosslessTurnRecord[] {
+  if (body.assistantSegments?.length) {
+    return body.assistantSegments.map((segment, i, list) => {
+      const last = i === list.length - 1;
+      const attachTerminal = last && !detachTrailingError;
+      return record({
+        id: `${prefix}-s${segment.index}`,
+        role: "assistant",
+        text: segment.text,
+        ts: segment.ts,
+        status: body.status,
+        ...(segment._callUsage ? { _callUsage: segment._callUsage } : {}),
+        ...(last ? { _turnKey: body.turnKey } : {}),
+        ...(last && body.usage ? { usage: body.usage } : {}),
+        ...(attachTerminal && truncatedReason ? { _truncated: truncatedReason } : {}),
+        ...(attachTerminal && body.errorCode ? { _errorCode: body.errorCode } : {}),
+        ...(attachTerminal && body.errorDetail ? { _errorDetail: body.errorDetail } : {}),
+        ...(attachTerminal ? retryFields(terminalRetry) : {}),
+      }, segment.eventOrdinal);
+    });
+  }
+  if (body.text.length === 0 && !body.errorDetail && !body.errorCode) return [];
+  const visibleText = body.text.length > 0
+    ? body.text
+    : body.errorDetail ?? body.errorCode ?? "unknown error";
+  return [record({
+    id: prefix,
+    role: "assistant",
+    text: visibleText,
+    ts: baseTs,
+    status: body.status,
+    _turnKey: body.turnKey,
+    ...(body.text.length === 0 ? { _isError: true } : {}),
+    ...(body.usage ? { usage: body.usage } : {}),
+    ...(truncatedReason ? { _truncated: truncatedReason } : {}),
+    ...(body.errorCode ? { _errorCode: body.errorCode } : {}),
+    ...(body.errorDetail ? { _errorDetail: body.errorDetail } : {}),
+    ...retryFields(terminalRetry),
+  })];
+}
+
+function buildTrailingTerminalErrorRecord(
+  body: LosslessTurnPayload,
+  prefix: string,
+  baseTs: number,
+  truncatedReason: string | undefined,
+  terminalRetry: TerminalRetryStamp | undefined,
+  sortedRecords: readonly LosslessTurnRecord[],
+): LosslessTurnRecord {
+  let maxOrdinal = 0;
+  let maxTs = baseTs;
+  for (const item of sortedRecords) {
+    if (typeof item.eventOrdinal === "number" && item.eventOrdinal > maxOrdinal) {
+      maxOrdinal = item.eventOrdinal;
+    }
+    if (item.ts > maxTs) maxTs = item.ts;
+    const completedAt = item.payload.completedAt;
+    if (typeof completedAt === "number" && Number.isSafeInteger(completedAt) && completedAt > maxTs) {
+      maxTs = completedAt;
+    }
+  }
+  const terminalErrorCode =
+    body.errorCode ?? (body.status === "interrupted" ? "USER_CANCELLED" : "ENGINE_ERROR");
+  return record({
+    id: prefix,
+    role: "assistant",
+    text: "",
+    ts: maxTs,
+    status: body.status,
+    _turnKey: body.turnKey,
+    _isError: true,
+    ...(truncatedReason ? { _truncated: truncatedReason } : {}),
+    _errorCode: terminalErrorCode,
+    ...(body.errorDetail ? { _errorDetail: body.errorDetail } : {}),
+    ...retryFields(terminalRetry),
+  }, maxOrdinal + 1);
+}
+
 /** Converts one complete canonical payload into immutable UI message records. */
 export function materializeLosslessTurn(
   raw: unknown,
@@ -403,54 +522,17 @@ export function materializeLosslessTurn(
     }
   }
 
-  const assistantRecords: LosslessTurnRecord[] = [];
-  if (body.assistantSegments?.length) {
-    for (let i = 0; i < body.assistantSegments.length; i++) {
-      const segment = body.assistantSegments[i]!;
-      const last = i === body.assistantSegments.length - 1;
-      assistantRecords.push(record({
-        id: `${prefix}-s${segment.index}`,
-        role: "assistant",
-        text: segment.text,
-        ts: segment.ts,
-        status: body.status,
-        ...(segment._callUsage ? { _callUsage: segment._callUsage } : {}),
-        ...(last ? { _turnKey: body.turnKey } : {}),
-        ...(last && body.usage ? { usage: body.usage } : {}),
-        ...(last && truncatedReason ? { _truncated: truncatedReason } : {}),
-        ...(last && body.errorCode ? { _errorCode: body.errorCode } : {}),
-        ...(last && body.errorDetail ? { _errorDetail: body.errorDetail } : {}),
-        ...(last && terminalRetry ? {
-          _automaticRetryRootClientMessageId: terminalRetry.rootClientMessageId,
-          _automaticRetryAttempt: terminalRetry.attempt,
-          _automaticRetryMax: terminalRetry.max,
-        } : {}),
-      }, segment.eventOrdinal));
-    }
-  } else if (body.text.length > 0 || body.errorDetail || body.errorCode) {
-    const visibleText = body.text.length > 0
-      ? body.text
-      : body.errorDetail ?? body.errorCode ?? "unknown error";
-    assistantRecords.push(record({
-      id: prefix,
-      role: "assistant",
-      text: visibleText,
-      ts: baseTs,
-      status: body.status,
-      _turnKey: body.turnKey,
-      ...(body.text.length === 0 ? { _isError: true } : {}),
-      ...(body.usage ? { usage: body.usage } : {}),
-      ...(truncatedReason ? { _truncated: truncatedReason } : {}),
-      ...(body.errorCode ? { _errorCode: body.errorCode } : {}),
-      ...(body.errorDetail ? { _errorDetail: body.errorDetail } : {}),
-      ...(terminalRetry ? {
-        _automaticRetryRootClientMessageId: terminalRetry.rootClientMessageId,
-        _automaticRetryAttempt: terminalRetry.attempt,
-        _automaticRetryMax: terminalRetry.max,
-      } : {}),
-    }));
-  }
-  records.push(...assistantRecords);
+  const detachTrailingError = shouldDetachTrailingError(body, records);
+  records.push(
+    ...buildLosslessAssistantRecords(
+      body,
+      prefix,
+      baseTs,
+      truncatedReason,
+      terminalRetry,
+      detachTrailingError,
+    ),
+  );
 
   for (const event of body.runtimeEvents ?? []) {
     records.push(record({
@@ -470,6 +552,26 @@ export function materializeLosslessTurn(
   }
   if (records.length === 0) throw new Error("turn tape contains no persistable records");
 
+  records.sort((a, b) => {
+    const ao = a.eventOrdinal ?? Number.MAX_SAFE_INTEGER;
+    const bo = b.eventOrdinal ?? Number.MAX_SAFE_INTEGER;
+    if (ao !== bo) return ao - bo;
+    if (a.ts !== b.ts) return a.ts - b.ts;
+    return a.id.localeCompare(b.id);
+  });
+  if (detachTrailingError) {
+    records.push(
+      buildTrailingTerminalErrorRecord(
+        body,
+        prefix,
+        baseTs,
+        truncatedReason,
+        terminalRetry,
+        records,
+      ),
+    );
+  }
+
   if (body.clientMessageId) {
     for (const item of records) {
       item.payload = { ...item.payload, _clientMessageId: body.clientMessageId };
@@ -483,13 +585,6 @@ export function materializeLosslessTurn(
     if (seen.has(item.id)) throw new Error(`turn tape contains duplicate record id ${item.id}`);
     seen.add(item.id);
   }
-  records.sort((a, b) => {
-    const ao = a.eventOrdinal ?? Number.MAX_SAFE_INTEGER;
-    const bo = b.eventOrdinal ?? Number.MAX_SAFE_INTEGER;
-    if (ao !== bo) return ao - bo;
-    if (a.ts !== b.ts) return a.ts - b.ts;
-    return a.id.localeCompare(b.id);
-  });
   const logicalRecordIds = records.map((item) => item.id);
   const logicalRecordCount = records.length;
   const runtimeBatching = options.runtimeBatching ?? isLosslessRuntimeBatchingEnabled();
