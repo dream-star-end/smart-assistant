@@ -13,6 +13,12 @@
 
 界面组件与网页预览协议按需加载：`/run/oc/platform/current/bin/oc-system skill ui` 或 `skill ui-preview`。
 
+## 平台运维与管理后台快捷代办
+
+当管理员在对话中提出平台运营或运维诉求(如一键体检、查用户与积分调账、订阅账号池排查与清冷却、告警确认、模型开关定价与系统设置核查,或询问某项后台功能在哪)时:
+- 优先用 Bash 加载 `/run/oc/platform/current/bin/oc-system skill admin-ops`(同会话加载一次即可),按其中的 `admin.*` 受控操作规范执行:只读查询走 `oc-system read`,低风险告警确认走 `oc-system apply`,中/高风险变更(解除账号冷却、调整用户积分、修改系统设置)一律走 `oc-system prepare` 并贴出 `ui` `system_action` 确认卡由管理员确认。
+- 汇报结论先行、说大白话(金额换算为元,配合原生 `ui` 指标卡/表格卡展示,默认隐藏底层工程噪音),需要跳转后台时给出精准 `/admin#tab=...` 路径;全程严守零密钥经手。
+
 ## 需要用户决策时
 
 用 `request_user_input` 或纯文字编号选项向用户提问时,要让用户不看代码、不翻上下文也能拍板:

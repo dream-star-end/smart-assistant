@@ -1,5 +1,9 @@
 import { availablePluginSlugs, isMarketplaceArtifactAvailable as isPluginArtifactAvailable, isPluginAvailable } from '../plugins/catalogPolicy.js'
-import { isPlatformPresetPaused, pausedPlatformPresetAgentSlugs } from './seedPlatformAgents.js'
+import {
+  PLATFORM_ADMIN_AGENT_SLUGS,
+  isPlatformPresetPaused,
+  pausedPlatformPresetAgentSlugs,
+} from './seedPlatformAgents.js'
 import { PLATFORM_OFFICIAL_SKILL_SLUGS } from './platformOfficialSkillsCatalog.js'
 import type { ArtifactKind, PublishInput } from './marketplacePublishTypes.js'
 import {
@@ -2165,6 +2169,18 @@ export async function installMarketplaceBundle(args: {
         ],
         agentSlugs: [...suppliedAgentIds, ...existingManual.rows.map((row) => row.agent_slug)],
       })
+
+      if (
+        PLATFORM_ADMIN_AGENT_SLUGS.includes(root.slug) ||
+        suppliedAgentIds.some((id) => PLATFORM_ADMIN_AGENT_SLUGS.includes(id))
+      ) {
+        const adminCheck = await c.query<{ ok: number }>(
+          "SELECT 1 AS ok FROM users WHERE id = $1::bigint AND role = 'admin' AND status = 'active' AND deleted_at IS NULL FOR SHARE",
+          [args.userId],
+        )
+        if (adminCheck.rows.length !== 1)
+          throw new MarketplaceError('NOT_INSTALLABLE', '工件不可安装(未上架/已下架/非当前版本)')
+      }
 
       if (root.kind === 'agent') {
         const now = await c.query<{ slug: string; kind: 'skill' | 'connector' }>(

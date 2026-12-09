@@ -24,6 +24,7 @@ description: 个人版与商业版系统操作、风险分层代办、平台功�
   - `usage-billing`：用量报表、双钱包积分、充值与订阅套餐、订单查询
   - `dev-api`：开发者 API（OpenAI / Anthropic / Gemini 三协议网关）、API Key 查询与吊销
   - `organization-admin`：按本人实时角色的组织管理、成员席位与权限边界
+  - `admin-ops`：平台管理员专属全局体检、用户调账、账号池恢复、告警与系统设置代办（仅 admin 角色可用）
 - **协作、工作流与扩展**：
   - `modes-experts`：单人/顾问/圆桌/蜂群四态协作、`/goal`、计划模式、`/btw` 快问、专家与专家团
   - `sessions-goals`：会话列表/搜索、改名/置顶/归档/移项目/删除与目标管理

@@ -627,7 +627,16 @@ export function AuthenticatedWorkspace({
   repoBindErrorHandlerRef.current = repo.onRepoBindError;
 
   const activeSessAgentId = !demo && activeId ? chat.getSession(activeId)?.agentId : undefined;
-  useActiveSessionAgentSync({ demo, activeId, activeSessAgentId, agent, myAgents, chat, setAgent });
+  useActiveSessionAgentSync({
+    demo,
+    userId: demo ? null : (user?.id ?? null),
+    activeId,
+    activeSessAgentId,
+    agent,
+    myAgents,
+    chat,
+    setAgent,
+  });
 
   const wsMessages = !demo && activeId ? chat.getMessages(activeId) : EMPTY_WS_MESSAGES;
   const swarmSupported = !demo && isAntigravityModelForUi(catalog.modelId, models);

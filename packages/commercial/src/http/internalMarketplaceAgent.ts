@@ -54,9 +54,11 @@ import {
   parseHumanMeta,
 } from '../marketplace/marketplaceMeta.js'
 import {
+  isActiveAdminUser,
   listMarketBrowseCatalog,
   platformPresetAgentSlugs,
 } from '../marketplace/platformPresets.js'
+import { PLATFORM_ADMIN_AGENT_SLUGS } from '../marketplace/seedPlatformAgents.js'
 import { PluginBlueprintError, compilePluginBlueprint } from '../marketplace/pluginBlueprint.js'
 import {
   type ConnectorPublishPrepared,
@@ -87,6 +89,8 @@ export interface MarketplaceAgentDeps {
   identityRepo: ContainerIdentityRepo
   /** v5 public model ids (for agent-manifest model gating); fail-closed if absent. */
   listPublicModels?: () => Array<{ id: string }>
+  /** 实时核验 active admin(默认查 PG users);非管理员容器物理隔离 platform-admin-ops。 */
+  loadIsAdmin?: (userId: number) => Promise<boolean>
   logger?: Logger
 }
 
@@ -251,6 +255,14 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
       if (req.method === 'GET' && op === 'detail') {
         const slug = url.searchParams.get('slug') ?? ''
         if (!SLUG_RE.test(slug)) return send(res, 400, { error: { code: 'BAD_SLUG' } }, requestId)
+        const isAdmin = await (deps.loadIsAdmin ?? isActiveAdminUser)(userId)
+        if (PLATFORM_ADMIN_AGENT_SLUGS.includes(slug) && !isAdmin)
+          return send(
+            res,
+            404,
+            { error: { code: 'NOT_FOUND', message: '未上架或不存在' } },
+            requestId,
+          )
         // org 可见性收口:org-private listing 对非本 org 容器视同不存在(404)。
         const detail = await getListingDetail(slug, callerOrgId)
         // agent 类仅 v5 露出:v3 渠道视同不存在(防 slug→detail→versionId 旁路装坏 agent)。
@@ -266,7 +278,8 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
             requestId,
           )
         const preset =
-          detail.kind === 'agent' && (await platformPresetAgentSlugs()).includes(detail.slug)
+          detail.kind === 'agent' &&
+          (await platformPresetAgentSlugs({ includeAdmin: isAdmin })).includes(detail.slug)
         const capabilityReadiness =
           detail.kind === 'agent'
             ? await getAgentCapabilityReadiness(userId, detail.slug, detail.versionId, { preset })
@@ -290,7 +303,11 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
         return
       }
       if (req.method === 'GET' && op === 'installed') {
-        const installed = await listInstalled(userId)
+        const presetSet = new Set([
+          ...(await platformPresetAgentSlugs()),
+          ...PLATFORM_ADMIN_AGENT_SLUGS,
+        ])
+        const installed = (await listInstalled(userId)).filter((item) => !presetSet.has(item.slug))
         const agentRows = installed.filter((item) => item.kind === 'agent')
         const readinessRows = await getAgentCapabilityReadinessMany(
           userId,
@@ -323,6 +340,14 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
         const slug = asStr(body.slug, 64)
         if (!slug || !SLUG_RE.test(slug))
           return send(res, 400, { error: { code: 'BAD_SLUG' } }, requestId)
+        const isAdmin = await (deps.loadIsAdmin ?? isActiveAdminUser)(userId)
+        if (PLATFORM_ADMIN_AGENT_SLUGS.includes(slug) && !isAdmin)
+          return send(
+            res,
+            404,
+            { error: { code: 'NOT_INSTALLABLE', message: '未上架或不存在' } },
+            requestId,
+          )
         // org 可见性收口:org-private 技能仅本 org 容器可见/可装(非成员 → detail null → 404)。
         const detail = await getListingDetail(slug, callerOrgId)
         if (
@@ -366,6 +391,16 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
         const slug = asStr(body.slug, 64)
         if (!slug || !SLUG_RE.test(slug))
           return send(res, 400, { error: { code: 'BAD_SLUG' } }, requestId)
+        if (
+          (await platformPresetAgentSlugs({ includeAdmin: true })).includes(slug) ||
+          PLATFORM_ADMIN_AGENT_SLUGS.includes(slug)
+        )
+          return send(
+            res,
+            400,
+            { error: { code: 'PRESET_AGENT', message: '平台预设智能体不可卸载' } },
+            requestId,
+          )
         if (!marketplaceConnectorsEnabled()) {
           const installed = await listInstalled(userId)
           if (installed.some((item) => item.slug === slug && item.kind === 'connector'))

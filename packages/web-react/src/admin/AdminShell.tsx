@@ -1,14 +1,18 @@
 import {
+  Bot,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   LogOut,
   Menu,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
   Shield,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { LazyBoundary } from "../components/ChunkErrorBoundary";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { Avatar, Badge, IconButton, Sheet, Skeleton } from "../components/ui";
@@ -18,8 +22,46 @@ import { ApiError } from "../lib/api/http";
 import { cn } from "../lib/utils";
 import type { User } from "../lib/types";
 import { adminSession } from "./auth";
+import { AdminCommandPalette } from "./components/AdminCommandPalette";
+import { AdminCopilotDrawer } from "./components/AdminCopilotDrawer";
+import { AdminHubBar } from "./components/AdminHubBar";
+import { setAdminCopilotLaunchUserId } from "./lib/adminCopilotLaunch";
 import { getVisibleAdminGroups, getVisibleAdminPage } from "./registry";
 import { useAdminRoute } from "./router";
+import {
+  type AdminPageMeta,
+  type AdminSimpleGroup,
+  countAdvancedAdminPages,
+  getSimpleAdminGroupMetas,
+} from "./routesMeta";
+
+/** 侧栏「简洁模式」偏好键：默认 "1"（简洁），"0" 为完整高级菜单。 */
+export const ADMIN_NAV_SIMPLE_STORAGE_KEY = "oc_admin_nav_simple";
+
+function readNavSimple(): boolean {
+  try {
+    return window.localStorage.getItem(ADMIN_NAV_SIMPLE_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** 简洁 / 完整双态侧栏偏好（localStorage 持久化，不可用时退化为内存态，默认简洁）。 */
+function useAdminNavSimple(): [boolean, () => void] {
+  const [simple, setSimple] = useState<boolean>(readNavSimple);
+  const toggle = useCallback(() => {
+    setSimple((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(ADMIN_NAV_SIMPLE_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // 隐私模式等不可写场景：仅保留本次会话内存态
+      }
+      return next;
+    });
+  }, []);
+  return [simple, toggle];
+}
 
 /** 懒块下载期的页面骨架（LazyBoundary fallback）。 */
 function PageSkeleton() {
@@ -123,12 +165,18 @@ function NavItem({
   collapsed,
   pendingBadge,
   onNavigate,
+  transient = false,
+  hubParent = false,
 }: {
-  page: ReturnType<typeof getVisibleAdminGroups>[number]["pages"][number];
+  page: AdminPageMeta;
   active: boolean;
   collapsed: boolean;
   pendingBadge: number;
   onNavigate: (tab: string) => void;
+  /** 简洁模式下临时附带显示的低频页。 */
+  transient?: boolean;
+  /** 当前低频页所属聚合组的主入口（弱高亮）。 */
+  hubParent?: boolean;
 }) {
   const Icon = p.icon;
   const badgeText = pendingBadge > 99 ? "99+" : String(pendingBadge);
@@ -146,7 +194,11 @@ function NavItem({
       className={cn(
         "oc-btn-tactile group relative flex items-center rounded-lg text-left text-body outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring",
         collapsed ? "justify-center p-1.5" : "gap-2.5 px-2 py-1.5",
-        active ? "bg-sidebar-active font-semibold text-fg shadow-sidebar-active" : "font-medium text-muted hover:bg-hover hover:text-fg",
+        active
+          ? "bg-sidebar-active font-semibold text-fg shadow-sidebar-active"
+          : hubParent
+            ? "font-medium text-fg hover:bg-hover"
+            : "font-medium text-muted hover:bg-hover hover:text-fg",
       )}
     >
       {active && !collapsed && (
@@ -161,6 +213,11 @@ function NavItem({
         <Icon size={15} strokeWidth={active ? 2.1 : 1.85} className="shrink-0" />
       </span>
       {!collapsed && <span className="min-w-0 flex-1 truncate">{p.title}</span>}
+      {transient && !collapsed && pendingBadge <= 0 && (
+        <Badge tone="neutral" size="sm" className="ml-auto shrink-0">
+          高级
+        </Badge>
+      )}
       {pendingBadge > 0 &&
         (collapsed ? (
           <span aria-label={`${pendingBadge} 项待拍板`} className="absolute right-1 top-1 size-2 rounded-full bg-danger" />
@@ -173,26 +230,46 @@ function NavItem({
   );
 }
 
-/** 分组导航列表（桌面 sidebar 与移动 Sheet 抽屉共用）。 */
+/** 分组导航列表（桌面 sidebar 与移动 Sheet 抽屉共用）。简洁模式仅渲染 5 个白话分组。 */
 function NavList({
   activeTab,
   onNavigate,
   collapsed = false,
   governanceEnabled = false,
   governancePendingCount = 0,
+  simple = false,
+  onToggleSimple,
 }: {
   activeTab: string;
   onNavigate: (tab: string) => void;
   collapsed?: boolean;
   governanceEnabled?: boolean;
   governancePendingCount?: number;
+  simple?: boolean;
+  onToggleSimple?: () => void;
 }) {
-  const visibleGroups = getVisibleAdminGroups({ selfhostGovernance: governanceEnabled })
-    .filter(({ pages }) => pages.length > 0);
+  type NavGroup = {
+    group: string;
+    pages: AdminPageMeta[];
+    transientKey?: string;
+    transientParentKey?: string;
+  };
+  const visibleGroups: NavGroup[] = (
+    simple
+      ? getSimpleAdminGroupMetas({ selfhostGovernance: governanceEnabled, activeTab })
+      : getVisibleAdminGroups({ selfhostGovernance: governanceEnabled })
+  ).filter(({ pages }) => pages.length > 0);
+  const advancedCount = countAdvancedAdminPages({ selfhostGovernance: governanceEnabled });
+  const toggleLabel = simple ? `展开全部高级菜单（${advancedCount} 项底层运维）` : "切回简洁导航";
+  const ToggleIcon = simple ? ChevronsUpDown : ChevronsDownUp;
 
   return (
-    <nav aria-label="管理导航" className={cn("flex flex-col", collapsed ? "gap-3 px-2 py-3" : "gap-4 px-2.5 py-3.5")}>
-      {visibleGroups.map(({ group, pages }, groupIndex) => (
+    <nav
+      aria-label="管理导航"
+      data-nav-mode={simple ? "simple" : "full"}
+      className={cn("flex flex-col", collapsed ? "gap-3 px-2 py-3" : "gap-4 px-2.5 py-3.5")}
+    >
+      {visibleGroups.map(({ group, pages, transientKey, transientParentKey }, groupIndex) => (
         <div key={group} className="flex flex-col gap-0.5">
           {collapsed ? (
             groupIndex > 0 && <div className="mx-2 my-1 h-px bg-border/80" aria-hidden="true" />
@@ -207,10 +284,32 @@ function NavList({
               collapsed={collapsed}
               pendingBadge={p.key === "governance" ? governancePendingCount : 0}
               onNavigate={onNavigate}
+              transient={p.key === transientKey}
+              hubParent={p.key === transientParentKey}
             />
           ))}
         </div>
       ))}
+      {onToggleSimple && (simple ? advancedCount > 0 : true) && (
+        <div className={cn("border-t border-border/70", collapsed ? "pt-2" : "pt-3")}>
+          <button
+            type="button"
+            onClick={onToggleSimple}
+            aria-pressed={!simple}
+            title={toggleLabel}
+            aria-label={collapsed ? toggleLabel : undefined}
+            className={cn(
+              "oc-btn-tactile flex w-full items-center rounded-lg text-left text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11",
+              collapsed ? "justify-center p-1.5" : "gap-2.5 px-2 py-2",
+            )}
+          >
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-md">
+              <ToggleIcon size={15} strokeWidth={1.85} />
+            </span>
+            {!collapsed && <span className="min-w-0 flex-1 truncate">{toggleLabel}</span>}
+          </button>
+        </div>
+      )}
     </nav>
   );
 }
@@ -304,11 +403,34 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
   const { theme, cycle } = useTheme();
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [navSimple, toggleNavSimple] = useAdminNavSimple();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const page = getVisibleAdminPage(tab, { selfhostGovernance: gov.enabled });
   const PageComponent = page.Component;
   const PageIcon = page.icon;
+  const breadcrumbGroup: AdminSimpleGroup | string | undefined =
+    (navSimple ? (page as Partial<AdminPageMeta>).simpleGroup : undefined) ?? page.group;
 
-  const go = (next: string) => { navigate(next); setNavOpen(false); };
+  const go = useCallback((next: string) => { navigate(next); setNavOpen(false); }, [navigate]);
+
+  // ⌘K / Ctrl+K：全局唤起快捷操作面板（再次按下收起）。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || e.shiftKey) return;
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      setCopilotOpen(false);
+      setPaletteOpen((prev) => !prev);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const openCopilot = useCallback(() => setCopilotOpen(true), []);
+  useEffect(() => {
+    setAdminCopilotLaunchUserId(user?.id ?? null);
+    return () => setAdminCopilotLaunchUserId(null);
+  }, [user?.id]);
 
   return (
     <div className="flex h-dvh overflow-hidden bg-bg text-fg">
@@ -349,7 +471,15 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
           </div>
         )}
         <div className="sidebar-scroll-fade min-h-0 flex-1 overflow-y-auto">
-          <NavList activeTab={tab} onNavigate={go} collapsed={collapsed} governanceEnabled={gov.enabled} governancePendingCount={gov.pendingCount} />
+          <NavList
+            activeTab={tab}
+            onNavigate={go}
+            collapsed={collapsed}
+            governanceEnabled={gov.enabled}
+            governancePendingCount={gov.pendingCount}
+            simple={navSimple}
+            onToggleSimple={toggleNavSimple}
+          />
         </div>
         <SidebarFooter
           user={user}
@@ -376,7 +506,14 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
           }
         />
         <div className="sidebar-scroll-fade min-h-0 flex-1 overflow-y-auto">
-          <NavList activeTab={tab} onNavigate={go} governanceEnabled={gov.enabled} governancePendingCount={gov.pendingCount} />
+          <NavList
+            activeTab={tab}
+            onNavigate={go}
+            governanceEnabled={gov.enabled}
+            governancePendingCount={gov.pendingCount}
+            simple={navSimple}
+            onToggleSimple={toggleNavSimple}
+          />
         </div>
         <SidebarFooter user={user} onLogout={onLogout} theme={theme} onCycleTheme={cycle} />
       </Sheet>
@@ -401,10 +538,10 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
               </span>
             )}
             <div className="flex min-w-0 items-center gap-1.5">
-              {page.group && (
+              {breadcrumbGroup && (
                 <>
                   <span className="hidden text-meta font-medium text-faint lg:inline">
-                    {page.group}
+                    {breadcrumbGroup}
                   </span>
                   <ChevronRight size={13} className="hidden shrink-0 text-faint/70 lg:inline" />
                 </>
@@ -420,7 +557,29 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="搜索功能 / 快捷跳转 (⌘K)"
+              aria-keyshortcuts="Meta+K Control+K"
+              title="搜索功能 / 快捷跳转 (⌘K)"
+              className="oc-btn-tactile oc-btn-secondary-craft inline-flex size-11 items-center justify-center gap-1.5 rounded-lg text-meta font-medium text-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:w-auto sm:px-2.5"
+            >
+              <Search size={14} className="shrink-0" />
+              <span className="hidden lg:inline">搜索功能 / 快捷跳转</span>
+              <kbd className="hidden rounded border border-border px-1 text-caption text-faint sm:inline">⌘K</kbd>
+            </button>
+            <button
+              type="button"
+              onClick={openCopilot}
+              aria-label="AI 运维专家"
+              title="AI 运维专家：一键运维剧本与白话指令"
+              className="oc-btn-tactile oc-btn-accent-craft inline-flex size-11 items-center justify-center gap-1.5 rounded-lg bg-accent text-meta font-semibold text-accent-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:w-auto sm:px-2.5"
+            >
+              <Bot size={14} className="shrink-0" />
+              <span className="hidden sm:inline">AI 运维专家</span>
+            </button>
             <a
               href="/"
               className="oc-btn-tactile oc-btn-secondary-craft hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-meta font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex"
@@ -436,6 +595,8 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
 
         <main className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-8 md:py-7">
+            {/* 聚合子导航条放在错误边界之外：某页崩溃时仍可一键切到同域其它子功能。 */}
+            <AdminHubBar currentTab={tab} onNavigate={go} selfhostGovernance={gov.enabled} />
             {/* key=tab 同时给边界：某页渲染崩溃只拦住该页，切到别的 tab 时边界随之重置。 */}
             <LazyBoundary key={tab} fallback={<PageSkeleton />}>
               {/* key=tab：切页强制重挂载，页面各自的 useAdminPoll/图表得到干净生命周期。 */}
@@ -444,6 +605,15 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
           </div>
         </main>
       </div>
+
+      <AdminCommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        onNavigate={go}
+        selfhostGovernance={gov.enabled}
+        onOpenCopilot={openCopilot}
+      />
+      <AdminCopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />
     </div>
   );
 }

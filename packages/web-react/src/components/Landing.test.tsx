@@ -1,11 +1,12 @@
+// @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../lib/api'
 import { BRAND } from '../lib/brand'
+import { loadBeforeAll } from '../test/moduleLoad'
 import { LANDING_PROMPT_MAX, Landing } from './Landing'
 import { prefetchMarkdownImpl } from './Markdown'
-import { loadBeforeAll } from '../test/moduleLoad'
 
 // 断言渲染后的 Markdown 正文要等懒加载的 MarkdownImpl;先在用例窗口外取好(src/test/moduleLoad.ts)。
 loadBeforeAll(prefetchMarkdownImpl)
@@ -25,31 +26,67 @@ afterEach(() => {
   vi.restoreAllMocks()
   Object.assign(BRAND, brandSnapshot)
   ;(BRAND as BrandWithContact).contactEmail = undefined
+  window.history.replaceState({}, '', '/')
 })
 
-describe('从简 Landing', () => {
-  test('完整呈现品牌主张、产品演示、执行路径、核心能力、场景与 FAQ', () => {
+describe('从简 Landing 两屏核心架构（OCV5-1179）', () => {
+  test('整页收敛为首屏旗舰 Hero、第二屏真成品舞台、轻量团队条与合规页脚，移除 8 大冗余区块', () => {
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
 
+    expect(screen.getByTestId('landing-hero-container')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '让复杂，从简。' })).toBeInTheDocument()
     expect(screen.getAllByLabelText('从简 · Clarvy').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Clarvy').length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/全能 Agent 工作台/).length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText('产品能力演示')).toBeInTheDocument()
-    expect(screen.getByText('你给目标，从简负责过程。')).toBeInTheDocument()
-    expect(screen.getByText('一个人发令，整支团队协作')).toBeInTheDocument()
-    expect(screen.getByText('把真实工作，直接交出去。')).toBeInTheDocument()
-    expect(screen.getByText('一个入口，调动整支 AI 团队。')).toBeInTheDocument()
-    expect(screen.getByText('从简和普通 AI 聊天有什么不同？')).toBeInTheDocument()
+    expect(screen.getByText('全能 Agent 工作台 · 旗舰多模型协同')).toBeInTheDocument()
+    expect(
+      screen.getByText(/把目标像派活一样说出来。从简自动拆解步骤、调度旗舰模型与领域专家持续执行/),
+    ).toBeInTheDocument()
+
+    // 4 项精炼背书与向下引导锚点
+    for (const pillar of [
+      '旗舰多模型自动调度',
+      '长程数十步自主闭环',
+      '执行过程透明可查',
+      '真网页与文件直出',
+    ]) {
+      expect(screen.getByText(pillar)).toBeInTheDocument()
+    }
+    expect(screen.getByRole('link', { name: /直接体验真实交付物/ })).toHaveAttribute(
+      'href',
+      '#demo',
+    )
+
+    // 第二屏真成品舞台眉栏与案例展厅入口
+    const demoSection = document.getElementById('demo')
+    expect(demoSection).not.toBeNull()
+    expect(within(demoSection!).getByText('clarvy · live deliverables')).toBeInTheDocument()
+    expect(within(demoSection!).getByText('可交互真成品舞台 · 即点即试')).toBeInTheDocument()
+    expect(within(demoSection!).getByRole('link', { name: /浏览全部案例展厅/ })).toHaveAttribute(
+      'href',
+      '/?panel=help',
+    )
+
+    // 轻量团队条与页脚存在
+    expect(document.getElementById('enterprise')).not.toBeNull()
+    expect(document.querySelector('footer')).not.toBeNull()
+
+    // 8 大冗余区块与旧玩具文案彻底移除
+    for (const removedId of [
+      'tutorials',
+      'workflow',
+      'capabilities',
+      'scenarios',
+      'agents',
+      'faq',
+    ]) {
+      expect(document.getElementById(removedId)).toBeNull()
+    }
+    expect(screen.queryByRole('region', { name: '从简能交付的成果' })).toBeNull()
+    expect(document.querySelector('.cj-marquee')).toBeNull()
+    expect(document.body.textContent).not.toContain('贪吃蛇')
     expect(document.body.textContent).not.toContain('Aurora')
   })
 
-  test('落地页挂载快速上手教程区', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    expect(screen.getByRole('heading', { name: '三步开始，一分钟上手' })).toBeInTheDocument()
-  })
-
-  test('导航登录与主行动按钮分别触发对应入口', () => {
+  test('导航登录与两处「免费开始」主行动按钮分别触发对应入口，且无虚假承诺文案', () => {
     const onStart = vi.fn()
     const onLogin = vi.fn()
     render(<Landing {...base} onStart={onStart} onLogin={onLogin} />)
@@ -57,97 +94,97 @@ describe('从简 Landing', () => {
     fireEvent.click(screen.getByRole('button', { name: '登录' }))
     expect(onLogin).toHaveBeenCalledTimes(1)
 
-    // L-06:头部 / Hero / 末屏三处主 CTA 统一「免费开始」,同一个动作不再有三种叫法。
+    // 顶栏与 Hero 输入框共两处「免费开始」主 CTA(末屏冗余大横幅 CTA 已移除)
     const primaryCtas = screen.getAllByRole('button', { name: '免费开始' })
-    expect(primaryCtas).toHaveLength(3)
+    expect(primaryCtas).toHaveLength(2)
     for (const cta of primaryCtas) fireEvent.click(cta)
-    expect(onStart).toHaveBeenCalledTimes(3)
-  })
+    expect(onStart).toHaveBeenCalledTimes(2)
 
-  test('CTA 文案不许诺点了到不了的地方', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
     const text = document.body.textContent ?? ''
     expect(text).not.toContain('开始使用从简')
     expect(text).not.toContain('免费开始使用')
-    // onStart 落在开始使用 / 登录,不直达市场
     expect(text).not.toContain('浏览智能体市场')
-    expect(screen.getByRole('button', { name: /开始使用，再去市场安装/ })).toBeInTheDocument()
   })
 
-  test('工作场景卡可以直接进入试用，并把场景任务带过去', () => {
-    const onStart = vi.fn()
-    render(<Landing {...base} onStart={onStart} onLogin={() => {}} />)
-
-    fireEvent.click(screen.getByRole('button', { name: /调研与决策/ }))
-    expect(onStart).toHaveBeenCalledTimes(1)
-    expect(onStart).toHaveBeenCalledWith(expect.stringContaining('调研这个行业过去 30 天'))
-  })
-
-  // L-03:窄屏顶部导航整体隐藏时必须有替代入口;菜单点任一锚点 / Esc 收起。
-  test('折叠菜单:打开后列出五个分区锚点,点锚点或按 Esc 收起', () => {
+  test('折叠菜单：打开后列出三项真实入口，点链接或按 Esc 收起并把焦点归还菜单按钮', () => {
+    window.history.replaceState({}, '', '/?utm_source=atelier')
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
 
     const toggle = screen.getByRole('button', { name: '打开导航' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).not.toHaveAttribute('aria-controls')
     expect(document.getElementById('landing-mobile-nav')).toBeNull()
 
     fireEvent.click(toggle)
     const menu = document.getElementById('landing-mobile-nav')
     expect(menu).not.toBeNull()
-    expect(screen.getByRole('button', { name: '收起导航' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '收起导航' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    expect(screen.getByRole('button', { name: '收起导航' })).toHaveAttribute(
+      'aria-controls',
+      'landing-mobile-nav',
+    )
     const links = Array.from(menu?.querySelectorAll('a') ?? [])
     expect(links.map((a) => a.getAttribute('href'))).toEqual([
       '#demo',
-      '#capabilities',
-      '#scenarios',
-      '#agents',
+      '/?utm_source=atelier&panel=help',
       '#enterprise',
     ])
-    expect(links.map((a) => a.textContent)).toEqual([
-      '产品演示',
-      '核心能力',
-      '工作场景',
-      '专家',
-      '团队版',
-    ])
+    expect(links.map((a) => a.textContent)).toEqual(['作品舞台', '案例展厅', '团队版'])
+    for (const link of links) {
+      expect(link.className).toContain('min-h-11')
+    }
 
     fireEvent.click(links[0])
     expect(document.getElementById('landing-mobile-nav')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '打开导航' }))
     expect(document.getElementById('landing-mobile-nav')).not.toBeNull()
-    // a11y-B landing#1:焦点停在菜单链接上按 Esc,<nav> 卸载后焦点要回到菜单按钮,不能掉到 body。
+    // a11y-B landing#1:焦点停在菜单链接上按 Esc,<nav> 卸载后焦点回到菜单按钮,不掉到 body。
     const firstLink = document.getElementById('landing-mobile-nav')?.querySelector('a')
     firstLink?.focus()
     expect(document.activeElement).toBe(firstLink)
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(document.getElementById('landing-mobile-nav')).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '打开导航' }))
-    // 折叠态 aria-controls 不能指向未渲染的节点(悬空引用),同 manage#2 写法。
     expect(screen.getByRole('button', { name: '打开导航' })).not.toHaveAttribute('aria-controls')
   })
 
-  test('桌面导航与折叠菜单指向同一组锚点', () => {
+  test('桌面导航与折叠菜单共用同一组三项链接', () => {
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
     const desktopNav = screen.getByRole('navigation', { name: '首页导航' })
-    const desktopHrefs = Array.from(desktopNav.querySelectorAll('a')).map((a) => a.getAttribute('href'))
+    const desktopLinks = Array.from(desktopNav.querySelectorAll('a')).map((a) => ({
+      href: a.getAttribute('href'),
+      label: a.textContent,
+    }))
+    expect(desktopLinks).toEqual([
+      { href: '#demo', label: '作品舞台' },
+      { href: '/?panel=help', label: '案例展厅' },
+      { href: '#enterprise', label: '团队版' },
+    ])
+
     fireEvent.click(screen.getByRole('button', { name: '打开导航' }))
-    const mobileHrefs = Array.from(
+    const mobileLinks = Array.from(
       document.getElementById('landing-mobile-nav')?.querySelectorAll('a') ?? [],
-    ).map((a) => a.getAttribute('href'))
-    expect(mobileHrefs).toEqual(desktopHrefs)
+    ).map((a) => ({
+      href: a.getAttribute('href'),
+      label: a.textContent,
+    }))
+    expect(mobileLinks).toEqual(desktopLinks)
   })
 
-  // L-07:首页固定深色,主题切换在窄屏收起(触屏看不到 title 说明),桌面保留。
-  test('主题切换仍在,但包裹层只在 md 起显示', () => {
+  test('主题切换仍在，包裹层只在 md 起显示并提示影响登录后的界面', () => {
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
     const toggle = screen.getByRole('button', { name: /切换主题/ })
     expect(toggle.parentElement?.className).toContain('hidden')
     expect(toggle.parentElement?.className).toContain('md:block')
+    expect(toggle.getAttribute('title')).toContain('影响登录后的界面')
   })
 })
 
-describe('从简 Landing 英雄区输入框(OCV5-342)', () => {
+describe('从简 Landing 英雄区输入框与旗舰示例', () => {
   const heroSubmit = () => {
     const input = screen.getByLabelText('描述你想完成的任务')
     const form = input.closest('form')
@@ -158,14 +195,16 @@ describe('从简 Landing 英雄区输入框(OCV5-342)', () => {
   test('写下任务后「免费开始」把 trim 后的原文交给 onStart', () => {
     const onStart = vi.fn()
     render(<Landing {...base} onStart={onStart} onLogin={() => {}} />)
-    fireEvent.change(screen.getByLabelText('描述你想完成的任务'), {
+    const input = screen.getByLabelText('描述你想完成的任务')
+    expect(input).toHaveAttribute('id', 'landing-prompt')
+    fireEvent.change(input, {
       target: { value: '  帮我做一份竞品分析  ' },
     })
     fireEvent.click(heroSubmit())
     expect(onStart).toHaveBeenCalledWith('帮我做一份竞品分析')
   })
 
-  test('空输入框提交等同普通「免费开始」(不带任务)', () => {
+  test('空输入框提交等同普通「免费开始」（传 undefined，不带空串）', () => {
     const onStart = vi.fn()
     render(<Landing {...base} onStart={onStart} onLogin={() => {}} />)
     fireEvent.change(screen.getByLabelText('描述你想完成的任务'), { target: { value: '   ' } })
@@ -174,30 +213,48 @@ describe('从简 Landing 英雄区输入框(OCV5-342)', () => {
     expect(onStart.mock.calls[0][0]).toBeUndefined()
   })
 
-  test('Enter 提交;Shift+Enter 与输入法组字中的 Enter 不提交', () => {
+  test('Enter 提交；Shift+Enter 与输入法组字中的 Enter 不提交', () => {
     const onStart = vi.fn()
     render(<Landing {...base} onStart={onStart} onLogin={() => {}} />)
     const input = screen.getByLabelText('描述你想完成的任务')
-    fireEvent.change(input, { target: { value: '写一份周报' } })
+    fireEvent.change(input, { target: { value: '写一份季度经营简报' } })
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
     expect(onStart).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onStart).toHaveBeenCalledWith('写一份周报')
+    expect(onStart).toHaveBeenCalledWith('写一份季度经营简报')
   })
 
-  test('示例标签只填进输入框，不直接提交', () => {
+  test('5 枚旗舰高价值示例胶囊只填入输入框并聚焦，不直接提交，且彻底剔除贪吃蛇小游戏', () => {
     const onStart = vi.fn()
     render(<Landing {...base} onStart={onStart} onLogin={() => {}} />)
-    fireEvent.click(screen.getByRole('button', { name: '做小游戏' }))
+
+    const examplesGroup = screen.getByLabelText('任务示例')
+    const buttons = within(examplesGroup).getAllByRole('button')
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      '3D 交互网页',
+      '深度投研简报',
+      '数据诊断看板',
+      '高管汇报 PPT',
+      '工程重构交付',
+    ])
+    expect(screen.queryByRole('button', { name: '做小游戏' })).toBeNull()
+
+    fireEvent.click(within(examplesGroup).getByRole('button', { name: '3D 交互网页' }))
     const input = screen.getByLabelText('描述你想完成的任务') as HTMLTextAreaElement
-    expect(input.value).toContain('贪吃蛇')
+    expect(input.value).toBe(
+      '做一个可拖拽旋转的 3D 外星星球网页，支持调节太阳角度看昼夜海岸线交替、切换地貌并一键生成新大陆。',
+    )
+    expect(document.activeElement).toBe(input)
+
+    fireEvent.click(within(examplesGroup).getByRole('button', { name: '数据诊断看板' }))
+    expect(input.value).toContain('清洗这份多门店经营流水表')
     expect(document.activeElement).toBe(input)
     expect(onStart).not.toHaveBeenCalled()
   })
 
-  test('输入框限长，超长任务不会整篇带走', () => {
+  test('输入框限长，超长任务截断到 LANDING_PROMPT_MAX', () => {
     const onStart = vi.fn()
     render(<Landing {...base} onStart={onStart} onLogin={() => {}} />)
     const input = screen.getByLabelText('描述你想完成的任务')
@@ -206,71 +263,25 @@ describe('从简 Landing 英雄区输入框(OCV5-342)', () => {
     fireEvent.click(heroSubmit())
     expect(onStart.mock.calls[0][0]).toHaveLength(LANDING_PROMPT_MAX)
   })
-
-  test('成果跑马灯是装饰，读屏读到的是同一份清单的文字', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    const region = screen.getByRole('region', { name: '从简能交付的成果' })
-    expect(region.querySelector('.cj-marquee')).toHaveAttribute('aria-hidden', 'true')
-    expect(region.textContent).toContain('可交付的成果包括：研究报告')
-  })
 })
 
-describe('从简 Landing 页脚', () => {
-  // L-02:备案位是法定信息位,占位文案不上页脚;真实备案号按工信部要求外链备案系统。
-  test('备案号未就位时不渲染占位文案', () => {
-    BRAND.icp = '备案信息更新中'
+describe('从简轻量团队版入口条（#enterprise）', () => {
+  test('单行横幅呈现团队与企业主张及 4 枚能力标签，不含虚假折扣字样', () => {
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    expect(document.body.textContent).not.toContain('备案信息更新中')
-    expect(screen.queryByRole('link', { name: /备/ })).toBeNull()
-  })
+    const section = document.getElementById('enterprise')
+    expect(section).not.toBeNull()
 
-  test('真实备案号渲染为工信部备案系统外链', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    const link = screen.getByRole('link', { name: '赣ICP备2026024567号-1' })
-    expect(link).toHaveAttribute('href', 'https://beian.miit.gov.cn/')
-    expect(link).toHaveAttribute('target', '_blank')
-    expect(link).toHaveAttribute('rel', 'noreferrer')
-  })
-
-  // L-02:「联系合作」不再是与链接同样式的纯文本 —— 有邮箱才出现,且出现即可点。
-  test('无联系邮箱时不渲染「联系合作」;有邮箱时渲染 mailto 链接', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    expect(screen.queryByText('联系合作')).toBeNull()
-    cleanup()
-
-    ;(BRAND as BrandWithContact).contactEmail = 'hello@example.com'
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    expect(screen.getByRole('link', { name: '联系合作' })).toHaveAttribute(
-      'href',
-      'mailto:hello@example.com',
-    )
-  })
-
-  test('页脚展示官方微信公众号扫码关注卡片', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    expect(screen.getByTestId('landing-wechat-follow')).toBeInTheDocument()
-    expect(screen.getByText(BRAND.wechatMp.name)).toBeInTheDocument()
-    expect(screen.getByAltText(`${BRAND.wechatMp.name}微信公众号二维码`)).toHaveAttribute(
-      'src',
-      BRAND.wechatMp.qrSrc,
-    )
-  })
-})
-
-describe('从简团队版', () => {
-  test('呈现团队卖点与组织工作台示意', () => {
-    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-
-    expect(screen.getByText('共享积分池')).toBeInTheDocument()
-    expect(screen.getByText('成员与角色')).toBeInTheDocument()
-    expect(screen.getByText('用量与发票')).toBeInTheDocument()
-    expect(screen.getByText('组织级管理')).toBeInTheDocument()
-    expect(screen.getByText('增长项目 · 专家协作')).toBeInTheDocument()
+    expect(within(section!).getByText('团队与企业')).toBeInTheDocument()
+    expect(
+      within(section!).getByRole('heading', { name: '一个人用得顺手，一支团队也管得清楚' }),
+    ).toBeInTheDocument()
+    for (const tag of ['共享积分池', '成员与角色', '用量与发票', '组织级管理']) {
+      expect(within(section!).getByText(tag)).toBeInTheDocument()
+    }
     expect(screen.queryByText(/折扣|优惠|9\s*折/)).toBeNull()
   })
 
-  // L-18:写死的兜底价会在调价后变成错误报价;拿不到公开档位就不报价,只说计费方式。
-  test('公开档位不可用时不展示价格,只保留计费方式说明', async () => {
+  test('公开档位不可用时不写死兜底价，只显示按席位计费说明', async () => {
     vi.spyOn(api, 'listOrgPlansPublic').mockRejectedValue(new Error('offline'))
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
     expect(await screen.findByText('按席位计费，随需加席')).toBeInTheDocument()
@@ -285,7 +296,7 @@ describe('从简团队版', () => {
     expect(screen.queryByText(/¥\s*\d+\/席起/)).toBeNull()
   })
 
-  test('公开档位可用时展示最低每席价', async () => {
+  test('公开档位可用时展示真实最低每席价与随需加席', async () => {
     vi.spyOn(api, 'listOrgPlansPublic').mockResolvedValue([
       {
         code: 'org-pro',
@@ -306,12 +317,77 @@ describe('从简团队版', () => {
     ])
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
     expect(await screen.findByText('¥98/席起')).toBeInTheDocument()
+    expect(screen.getByText('随需加席')).toBeInTheDocument()
   })
 
-  test('创建组织 CTA 触发组织入口', () => {
+  test('创建组织按钮触发 onCreateOrg', () => {
     const onCreateOrg = vi.fn()
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} onCreateOrg={onCreateOrg} />)
     fireEvent.click(screen.getByRole('button', { name: /创建组织/ }))
     expect(onCreateOrg).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('从简 Landing 合规页脚', () => {
+  test('产品列更新为作品舞台、案例展厅、团队版，剔除已删的 #capabilities 死链', () => {
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    const footer = document.querySelector('footer')
+    expect(footer).not.toBeNull()
+
+    expect(within(footer!).getByRole('link', { name: '作品舞台' })).toHaveAttribute('href', '#demo')
+    expect(within(footer!).getByRole('link', { name: '案例展厅' })).toHaveAttribute(
+      'href',
+      '/?panel=help',
+    )
+    expect(within(footer!).getByRole('link', { name: '团队版' })).toHaveAttribute(
+      'href',
+      '#enterprise',
+    )
+    expect(within(footer!).getByRole('link', { name: '用户协议' })).toHaveAttribute(
+      'href',
+      '/terms',
+    )
+    expect(within(footer!).getByRole('link', { name: '隐私政策' })).toHaveAttribute(
+      'href',
+      '/privacy',
+    )
+    expect(footer!.querySelector('a[href="#capabilities"]')).toBeNull()
+  })
+
+  test('备案号未就位时不渲染占位文案', () => {
+    BRAND.icp = '备案信息更新中'
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    expect(document.body.textContent).not.toContain('备案信息更新中')
+    expect(screen.queryByRole('link', { name: /备/ })).toBeNull()
+  })
+
+  test('真实备案号渲染为工信部备案系统外链', () => {
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    const link = screen.getByRole('link', { name: '赣ICP备2026024567号-1' })
+    expect(link).toHaveAttribute('href', 'https://beian.miit.gov.cn/')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noreferrer')
+  })
+
+  test('无联系邮箱时不渲染「联系合作」；有邮箱时渲染 mailto 链接', () => {
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    expect(screen.queryByText('联系合作')).toBeNull()
+    cleanup()
+    ;(BRAND as BrandWithContact).contactEmail = 'hello@example.com'
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    expect(screen.getByRole('link', { name: '联系合作' })).toHaveAttribute(
+      'href',
+      'mailto:hello@example.com',
+    )
+  })
+
+  test('页脚展示官方微信公众号扫码关注卡片', () => {
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    expect(screen.getByTestId('landing-wechat-follow')).toBeInTheDocument()
+    expect(screen.getByText(BRAND.wechatMp.name)).toBeInTheDocument()
+    expect(screen.getByAltText(`${BRAND.wechatMp.name}微信公众号二维码`)).toHaveAttribute(
+      'src',
+      BRAND.wechatMp.qrSrc,
+    )
   })
 })

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastProvider, TooltipProvider } from "../../../../components/ui";
 import { collapseEventTypes } from "../EventPicker";
 import { activationBadge, friendlyTestError } from "../constants";
+import * as copilotLaunch from "../../../lib/adminCopilotLaunch";
 import AlertsPage from "../index";
 import type { AlertChannel, CoverageRow, EventMeta, RuleStateRow } from "../types";
 import { useReloadable } from "../useReloadable";
@@ -79,6 +80,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -119,6 +121,21 @@ describe("AlertsPage 通道区", () => {
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith("DELETE", "/alerts/channels/1"),
     );
+  });
+
+  test("无触发告警时呈现安心白话提示，并支持一键请运维专家解读告警", async () => {
+    const launchSpy = vi.spyOn(copilotLaunch, "launchAdminOpsExpert").mockImplementation(() => {});
+    adminGet.mockImplementation((path: string) => {
+      if (path === "/alerts/rule-states") return Promise.resolve({ rows: [] });
+      return routeGet(path);
+    });
+    renderPage(<AlertsPage />);
+    expect(await screen.findByText("当前一切正常，没有任何触发中或待处理的告警")).toBeTruthy();
+    expect(screen.getByText("运行平稳 · 无触发告警")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "请运维专家解读告警" }));
+    expect(launchSpy).toHaveBeenCalledTimes(1);
+    expect(launchSpy.mock.calls[0]?.[0]).toContain("admin-ops");
   });
 });
 

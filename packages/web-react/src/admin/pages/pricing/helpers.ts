@@ -60,6 +60,14 @@ export function usageLine(
   return `${fmtCompactNum(u.requests)}/${fmtCompactNum(u.attempts ?? u.requests)} 成功/尝试 · ${fmtCompactNum(u.failures ?? 0)} 失败 · ${fmtCompactNum(u.cancellations ?? 0)} 取消 · ${fmtCompactNum(tokens)} tok · ${fmtCompactNum(u.credits)} 积分`;
 }
 
+/** 分/Mtok → 「折合 ¥X.XX / 百万 Token」（100 分 = ¥1.00）。非法输入返回空串。 */
+export function fmtYuanPerMtok(rawCents: string | number | null | undefined): string {
+  const s = typeof rawCents === "number" ? String(rawCents) : String(rawCents ?? "").trim();
+  if (!/^\d{1,12}$/.test(s)) return "";
+  const yuan = Number(s) / 100;
+  return `折合 ¥${yuan.toFixed(2)} / 百万 Token`;
+}
+
 /** 服务商 24h 用量一行(tokens 后端已合计为字符串)。 */
 export function providerUsageLine(u: {
   attempts?: number;
