@@ -152,8 +152,12 @@ export interface OAuthStartResult {
  *
  * 若 env 缺失抛 LinuxdoConfigMissingError,handler 转 503 Service Unavailable。
  */
-export function startLinuxdoOAuth(config: LdcConfig = readLinuxdoConfig()): OAuthStartResult {
-  const state = randomBytes(16).toString('hex')
+export function startLinuxdoOAuth(
+  config: LdcConfig = readLinuxdoConfig(),
+  opts: { statePrefix?: string } = {},
+): OAuthStartResult {
+  // OCV5-1168: native PKCE flow tags its state (`nat_`) so callback can route without peeking pending.
+  const state = `${opts.statePrefix ?? ''}${randomBytes(16).toString('hex')}`
 
   const params = new URLSearchParams({
     client_id: config.clientId,

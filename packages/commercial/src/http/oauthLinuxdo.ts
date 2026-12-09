@@ -31,6 +31,18 @@ import {
 } from '../auth/linuxdo.js'
 import { socialLoginOrCreate, SocialLoginError } from '../auth/socialLogin.js'
 import { consumeOAuthPendingState, putOAuthPendingState } from '../auth/oauthPendingStore.js'
+import {
+  NATIVE_STATE_PREFIX,
+  buildNativeCallbackUrl,
+  buildNativeErrorUrl,
+  isNativeClientMode,
+  isNativeState,
+  isValidCodeChallenge,
+  issueNativeAuthCode,
+  nativeStartParamsFromQuery,
+  NATIVE_REDIRECT_URI,
+  profileHintFromConfig,
+} from '../auth/nativeAuth.js'
 import type { QueryRunner } from '../db/queries.js'
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from './handlers.js'
 import type { RateLimitConfig } from '../middleware/rateLimit.js'
@@ -106,7 +118,7 @@ function loginErrorRedirect(code: string): string {
 // ─── GET /api/auth/linuxdo/start ─────────────────────────────────────
 
 export async function handleLinuxdoStart(
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
@@ -114,10 +126,17 @@ export async function handleLinuxdoStart(
 ): Promise<void> {
   await enforceRateLimit(deps, LINUXDO_START_RATE_LIMIT, ctx.clientIp)
 
+  // OCV5-1168: native PKCE + Deep Link start (`client_mode=native`). Strictly validated; web unchanged.
+  const startQuery = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`).searchParams
+  const nativeStart =
+    startQuery.get('client_mode') === 'native' || isNativeClientMode(req)
+      ? nativeStartParamsFromQuery(startQuery)
+      : null
+
   let result: ReturnType<typeof startLinuxdoOAuth>
   try {
     const cfg = readLinuxdoConfig()
-    result = startLinuxdoOAuth(cfg)
+    result = startLinuxdoOAuth(cfg, nativeStart ? { statePrefix: NATIVE_STATE_PREFIX } : {})
   } catch (err) {
     if (err instanceof LinuxdoConfigMissingError) {
       // 503:服务方未配 LDC client。前端按 unavailable toast 处理
@@ -125,6 +144,21 @@ export async function handleLinuxdoStart(
       throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'linuxdo SSO not configured')
     }
     throw err
+  }
+
+  if (nativeStart) {
+    // No oc_oauth_ld_state cookie: the system browser is not the app, so the CSRF/anti-injection
+    // binding is the PKCE code_challenge stored with the state (exchange needs the verifier).
+    await putOAuthPendingState({
+      provider: 'linuxdo',
+      state: result.state,
+      payload: { clientMode: 'native', codeChallenge: nativeStart.codeChallenge, redirectUri: nativeStart.redirectUri },
+      runner: overrides.pendingRunner,
+      key: overrides.pendingKey,
+    })
+    ctx.log.info('linuxdo_start_native', {})
+    sendRedirect(res, result.authUrl)
+    return
   }
 
   // pending state 迁 PG:LDC 登录无 userId 绑定(登录非关联),payload 空,只靠原子
@@ -155,6 +189,12 @@ export async function handleLinuxdoCallback(
   const queryCode = url.searchParams.get('code') ?? ''
   const queryError = url.searchParams.get('error')
   const cookieState = readOAuthStateCookie(req)
+
+  // OCV5-1168: native states (`nat_<32 hex>`, only minted by native start) never use the cookie path.
+  if (isNativeState(queryState)) {
+    await handleLinuxdoNativeCallback(req, res, ctx, deps, overrides, { queryState, queryCode, queryError })
+    return
+  }
 
   // ── 1) state 双因素校验先于一切分支(包括 provider error)
   // (Codex R6 NON_BLOCKING #1):之前不论走哪条分支都先 clearOAuthStateCookie,
@@ -290,4 +330,127 @@ export async function handleLinuxdoCallback(
     isNew: result.isNew,
   })
   sendRedirect(res, '/?source=linuxdo')
+}
+
+// ─── native callback (OCV5-1168) ─────────────────────────────────────
+
+function sendNativeRedirect(res: ServerResponse, location: string): void {
+  res.statusCode = 302
+  res.setHeader('Location', location)
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.end('Redirecting to OpenClaude\n')
+}
+
+async function handleLinuxdoNativeCallback(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: LinuxdoOverrides,
+  q: { queryState: string; queryCode: string; queryError: string | null },
+): Promise<void> {
+  const { queryState: state, queryCode, queryError } = q
+  const fail = (code: string): void => sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state }))
+
+  // Atomic single-use consume: replay / expiry / unknown state → invalid_state. The unguessable
+  // 128-bit state is the anti-injection factor; the PKCE challenge is the binding to the app.
+  const pending = await consumeOAuthPendingState({
+    provider: 'linuxdo',
+    state,
+    runner: overrides.pendingRunner,
+    key: overrides.pendingKey,
+  })
+  if (
+    !pending ||
+    pending.clientMode !== 'native' ||
+    !isValidCodeChallenge(pending.codeChallenge) ||
+    pending.redirectUri !== NATIVE_REDIRECT_URI
+  ) {
+    ctx.log.warn('linuxdo_native_callback_pending_miss', {})
+    fail('invalid_state')
+    return
+  }
+  if (queryError) {
+    ctx.log.info('linuxdo_native_callback_provider_error', { error: queryError })
+    fail(mapErrorCode(queryError))
+    return
+  }
+  if (!queryCode) {
+    fail('invalid_state')
+    return
+  }
+
+  const exchanger = overrides.exchanger ?? exchangeLinuxdoOAuth
+  let userInfo
+  try {
+    userInfo = await exchanger(queryCode)
+  } catch (err) {
+    if (err instanceof LinuxdoOAuthError) {
+      ctx.log.warn('linuxdo_native_callback_exchange_failed', { code: err.code, status: err.status })
+      fail(mapErrorCode(err.code))
+      return
+    }
+    if (err instanceof LinuxdoConfigMissingError) {
+      fail('unavailable')
+      return
+    }
+    throw err
+  }
+
+  const allowRegSetting = await getSystemSetting('allow_registration')
+  let result
+  try {
+    result = await socialLoginOrCreate(
+      {
+        provider: 'linuxdo',
+        providerUserId: userInfo.providerUserId,
+        username: userInfo.username,
+        email: userInfo.email,
+        trustLevel: userInfo.trustLevel,
+        avatarUrl: userInfo.avatarUrl,
+      },
+      {
+        jwtSecret: deps.jwtSecret,
+        userAgent: ctx.userAgent ?? undefined,
+        bindIp: ctx.authBoundIp,
+        registrationIp: ctx.clientIp,
+        clientIp: refreshClientIpFromRequest(ctx.authBoundIp, req.headers['cf-connecting-ip']),
+        allowCreate: allowRegSetting.value === true,
+        replaceRefreshToken: null,
+      },
+    )
+  } catch (err) {
+    if (err instanceof SocialLoginError) {
+      ctx.log.warn('linuxdo_native_callback_social_login_failed', { code: err.code })
+      fail(mapErrorCode(err.code))
+      return
+    }
+    throw err
+  }
+
+  // The session lives (AEAD-encrypted, 60 s) behind the one-time code; no cookie is ever set.
+  const code = await issueNativeAuthCode(
+    {
+      provider: 'linuxdo',
+      kind: 'session',
+      userId: result.user.id,
+      codeChallenge: pending.codeChallenge,
+      redirectUri: NATIVE_REDIRECT_URI,
+      session: {
+        refresh_token: result.refresh_token,
+        refresh_exp: result.refresh_exp,
+        remember: result.remember,
+        user: { ...result.user },
+      },
+    },
+    { runner: overrides.pendingRunner, key: overrides.pendingKey },
+  )
+  let profileHint = ''
+  try {
+    profileHint = profileHintFromConfig(readLinuxdoConfig().redirectUri)
+  } catch { /* config absent in tests → no hint */ }
+  ctx.log.info('linuxdo_native_callback_success', { sub: result.user.id, isNew: result.isNew })
+  sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint }))
 }

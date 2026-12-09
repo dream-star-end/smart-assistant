@@ -5,7 +5,11 @@ import { SystemActionError } from '@openclaude/storage'
 import type { QueryRunner } from '../db/queries.js'
 import { requireAuth } from '../http/auth.js'
 import { HttpError, sendJson } from '../http/util.js'
-import { requireBrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
+import {
+  authenticateNativeConfirmationCaller, requireBrowserConfirmationPrincipal, requireNativeConfirmationPrincipal,
+  type BrowserConfirmationPrincipal,
+} from '../auth/browserConfirmation.js'
+import { isNativeClientMode } from '../auth/nativeAuth.js'
 import { readSystemActionBody } from './httpLifetime.js'
 import { SystemOperationRejected } from './operations.js'
 import type { SystemActionsService } from './service.js'
@@ -43,11 +47,25 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         return
       }
       if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST required')
-      // Origin / Fetch Metadata / independent HttpOnly refresh proof are checked on every POST.
-      const principal = await requireBrowserConfirmationPrincipal(req, deps)
-      const body = await readSystemActionBody(req, 16 * 1024, signal)
       const id = write![1]!
       const action = write![2]!
+      let principal: BrowserConfirmationPrincipal
+      let body: unknown
+      if (isNativeClientMode(req)) {
+        // OCV5-1168 native path: Bearer + device-key ReauthProof bound to this exact action/preview/device.
+        const caller = await authenticateNativeConfirmationCaller(req, deps)
+        body = await readSystemActionBody(req, 16 * 1024, signal)
+        const bodyDevice = (body as { deviceId?: unknown } | null)?.deviceId
+        principal = await requireNativeConfirmationPrincipal(caller, {
+          actionId: id,
+          previewHash: deps.service.detail(caller.claims.sub, id).previewHash,
+          ...(typeof bodyDevice === 'string' ? { deviceId: bodyDevice } : {}),
+        }, deps)
+      } else {
+        // Web (unchanged): Origin / Fetch Metadata / independent HttpOnly refresh proof on every POST.
+        principal = await requireBrowserConfirmationPrincipal(req, deps)
+        body = await readSystemActionBody(req, 16 * 1024, signal)
+      }
       if (action === 'reconcile') {
         parse(z.object({}).strict(), body)
         sendJson(res, 200, await deps.service.reconcile(principal.id, id))

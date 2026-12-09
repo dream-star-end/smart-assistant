@@ -129,7 +129,146 @@ function hasCredentials(url) {
   return url.username.length > 0 || url.password.length > 0
 }
 
-function normalizeAppOrigin(value = PINNED_APP_ORIGIN) {
+/**
+ * Strict ServerProfile origin validation (OCV5-1168): `https:` for any host, or `http:` only for an
+ * explicit loopback host (localhost / 127.0.0.1 / [::1]). Bare origins only — no credentials, path,
+ * query or hash. Returns the canonical origin or null (fail-closed).
+ */
+export function validateProfileOrigin(value) {
+  const url = parseUrl(value)
+  if (
+    !url ||
+    hasCredentials(url) ||
+    url.pathname !== '/' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.hostname === ''
+  ) {
+    return null
+  }
+  if (url.protocol === 'https:') return url.origin
+  if (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname)) return url.origin
+  return null
+}
+
+const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/
+
+/**
+ * Explicit allow-list of server origins this desktop client may treat as "the app" (prod, dogfood,
+ * user-added). Nothing is trusted implicitly: an origin is usable only if a profile registered it
+ * (built-in `prod` = PINNED_APP_ORIGIN is always present and cannot be removed).
+ */
+export class ProfileOriginRegistry {
+  #origins = new Map() // profileId -> origin
+  #builtin = new Set()
+  #activeId
+
+  constructor() {
+    this.#origins.set('prod', PINNED_APP_ORIGIN)
+    this.#builtin.add('prod')
+    this.#activeId = 'prod'
+  }
+
+  static isValidProfileId(id) {
+    // `__` is the storage-key field separator (profileRegistry.mjs) → forbidden inside ids.
+    return typeof id === 'string' && PROFILE_ID_PATTERN.test(id) && !id.includes('__')
+  }
+
+  /** Register a profile origin. Throws on invalid id/origin or on any id/origin conflict. */
+  register(profileId, origin, { builtin = false } = {}) {
+    if (!ProfileOriginRegistry.isValidProfileId(profileId)) {
+      throw new TypeError('invalid profile id')
+    }
+    const canonical = validateProfileOrigin(origin)
+    if (!canonical) {
+      throw new TypeError('profile origin must be https, or http on an explicit loopback host')
+    }
+    const existing = this.#origins.get(profileId)
+    if (existing !== undefined && existing !== canonical) {
+      throw new TypeError('profile id is already registered with a different origin')
+    }
+    for (const [id, o] of this.#origins) {
+      if (o === canonical && id !== profileId) {
+        throw new TypeError('origin is already registered by another profile')
+      }
+    }
+    this.#origins.set(profileId, canonical)
+    if (builtin) this.#builtin.add(profileId)
+    return canonical
+  }
+
+  unregister(profileId) {
+    if (this.#builtin.has(profileId) || !this.#origins.has(profileId)) return false
+    this.#origins.delete(profileId)
+    if (this.#activeId === profileId) this.#activeId = 'prod'
+    return true
+  }
+
+  hasProfile(profileId) {
+    return this.#origins.has(profileId)
+  }
+
+  originOf(profileId) {
+    return this.#origins.get(profileId) ?? null
+  }
+
+  profileIdForOrigin(value) {
+    const url = parseUrl(value)
+    if (!url || hasCredentials(url)) return null
+    for (const [id, o] of this.#origins) if (o === url.origin) return id
+    return null
+  }
+
+  /** True only for an origin some registered profile owns (exact origin match). */
+  hasOrigin(value) {
+    return this.profileIdForOrigin(value) !== null
+  }
+
+  setActive(profileId) {
+    if (!this.#origins.has(profileId)) throw new TypeError('unknown profile id')
+    this.#activeId = profileId
+  }
+
+  get activeProfileId() {
+    return this.#activeId
+  }
+
+  get activeOrigin() {
+    return this.#origins.get(this.#activeId)
+  }
+
+  list() {
+    return [...this.#origins].map(([id, origin]) => ({
+      id,
+      origin,
+      builtin: this.#builtin.has(id),
+      active: id === this.#activeId,
+    }))
+  }
+}
+
+/** Process-wide registry consulted by the navigation/permission/download classifiers. */
+export const defaultProfileOriginRegistry = new ProfileOriginRegistry()
+
+let consultedRegistry = defaultProfileOriginRegistry
+
+/**
+ * Run a SYNCHRONOUS classification against a specific registry instead of the process-wide one
+ * (e.g. deep-link parsing with an explicitly supplied registry). Always restored, never re-entrant
+ * across awaits.
+ */
+export function withProfileRegistry(registry, fn) {
+  if (!(registry instanceof ProfileOriginRegistry)) return fn()
+  const previous = consultedRegistry
+  consultedRegistry = registry
+  try {
+    return fn()
+  } finally {
+    consultedRegistry = previous
+  }
+}
+
+function normalizeAppOrigin(value = PINNED_APP_ORIGIN, registry = consultedRegistry) {
   const url = parseUrl(value)
   if (
     !url ||
@@ -142,7 +281,10 @@ function normalizeAppOrigin(value = PINNED_APP_ORIGIN) {
     return null
   }
   if (url.origin === PINNED_APP_ORIGIN) return PINNED_APP_ORIGIN
-  return LOOPBACK_HOSTS.has(url.hostname) ? url.origin : null
+  // Legacy dev behaviour: explicit loopback hosts stay accepted without registration.
+  if (LOOPBACK_HOSTS.has(url.hostname)) return url.origin
+  // Any other origin must be an explicitly registered https ServerProfile origin.
+  return url.protocol === 'https:' && registry.hasOrigin(url.origin) ? url.origin : null
 }
 
 function isExactAppOriginValue(value, appOrigin) {

@@ -20,6 +20,7 @@ import {
   handleCreateSession,
   handleLogin,
   handleLogout,
+  handleOAuthExchange,
   handleRefresh,
   handleRegister,
   handleRequestPasswordReset,
@@ -47,6 +48,8 @@ export function buildAuthRoutes(): Route[] {
       path: '/api/auth/confirm-password-reset',
       handler: (req, res) => handleConfirmPasswordReset(req, res),
     },
+    // Native PKCE + Deep Link: one-time auth_code → session (no cookies)
+    { method: 'POST', path: '/api/auth/oauth/exchange', handler: handleOAuthExchange },
     // LINUX DO Connect (LDC) SSO
     { method: 'GET', path: '/api/auth/linuxdo/start', handler: handleLinuxdoStart },
     { method: 'GET', path: '/api/auth/linuxdo/callback', handler: handleLinuxdoCallback },
