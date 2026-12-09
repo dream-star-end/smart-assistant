@@ -87,6 +87,7 @@ export const TOOLS = [
       properties: {
         schedule: { type: 'string', description: '5字段 crontab(本地时区)' },
         message: { type: 'string', description: '提醒内容或任务指令' },
+        label: { type: 'string', description: '可选短标题(不填自动生成)' },
         oneshot: { type: 'boolean', description: '一次性(默认 true)', default: true },
         kind: { type: 'string', enum: ['reminder', 'task'], description: 'reminder(默认) | task' },
         deliver: { type: 'string', enum: ['webchat', 'local'], description: 'webchat(默认) | local(静默记录)' },

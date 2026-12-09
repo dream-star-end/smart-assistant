@@ -21,7 +21,7 @@ import { type AgentDef, paths, getClientSession, healConfigModelPointers, readAg
 import { readV3MasterSinkConfig } from './v3MasterSink.js'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
 import { WebSocketServer } from 'ws'
-import { CronScheduler } from './cron.js'
+import { CronScheduler, deriveDefaultCronLabel } from './cron.js'
 import { deliverCronOutput, type CronDeliverDeps } from './cronDeliver.js'
 import { recoverInterruptedSendToAgentIntents } from './sendToAgentIntentStore.js'
 import { setPatrolExecutionHandler } from './taskboard/http.js'
@@ -683,7 +683,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
         deliver: 'webchat',
         enabled: true,
         oneshot: ev.oneshot ?? true,
-        label: ev.prompt.slice(0, 50),
+        label: deriveDefaultCronLabel(ev.prompt),
         // Same creation stamp as the /api/cron path — every user-facing cron
         // entry point must set createdAt so catch-up can't backfire pre-creation.
         createdAt: Date.now(),
