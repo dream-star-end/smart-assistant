@@ -104,17 +104,21 @@ CREATE TABLE IF NOT EXISTS org_teams (
   created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (org_id, slug)
+  UNIQUE (org_id, slug),
+  -- composite target so org-scoped FKs below can prove team belongs to the same org
+  UNIQUE (org_id, id)
 );
 
 -- compat: new additive table org_team_members with composite FK to org_memberships(org_id, user_id); pre-existing binaries do not read or write this table
 CREATE TABLE IF NOT EXISTS org_team_members (
-  team_id BIGINT NOT NULL REFERENCES org_teams(id) ON DELETE CASCADE,
+  team_id BIGINT NOT NULL,
   org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   team_role TEXT NOT NULL DEFAULT 'member' CHECK (team_role IN ('lead','member')),
   added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (team_id, user_id),
+  -- team must belong to the same org as the membership row (prevents cross-org team attachment)
+  FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE CASCADE,
   FOREIGN KEY (org_id, user_id) REFERENCES org_memberships(org_id, user_id) ON DELETE CASCADE
 );
 
@@ -127,15 +131,12 @@ ALTER TABLE org_invitations
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conname = 'org_invitations_team_id_fkey'
-       AND conrelid = 'org_invitations'::regclass
-  ) THEN
-    ALTER TABLE org_invitations
-      ADD CONSTRAINT org_invitations_team_id_fkey
-      FOREIGN KEY (team_id) REFERENCES org_teams(id) ON DELETE SET NULL NOT VALID;
-  END IF;
+  -- drop any prior definition (single-column or partial apply) then add the org-consistent composite FK
+  ALTER TABLE org_invitations DROP CONSTRAINT IF EXISTS org_invitations_team_id_fkey;
+  ALTER TABLE org_invitations
+    ADD CONSTRAINT org_invitations_team_id_fkey
+    -- composite FK proves the invited team belongs to the inviting org; on team delete only team_id is nulled
+    FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE SET NULL (team_id) NOT VALID;
 END $$;
 
 ALTER TABLE org_invitations VALIDATE CONSTRAINT org_invitations_team_id_fkey;
@@ -148,13 +149,15 @@ CREATE TABLE IF NOT EXISTS org_invite_links (
   token_prefix TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '' CHECK (char_length(label) <= 100),
   org_role TEXT NOT NULL DEFAULT 'member' CHECK (org_role IN ('admin','member')),
-  team_id BIGINT REFERENCES org_teams(id) ON DELETE SET NULL,
+  team_id BIGINT,
   max_uses INTEGER CHECK (max_uses IS NULL OR max_uses > 0),
   used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
   expires_at TIMESTAMPTZ NOT NULL,
   revoked_at TIMESTAMPTZ,
   created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  -- composite FK proves the link's team belongs to the same org; on team delete only team_id is nulled
+  FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE SET NULL (team_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_org_invite_links_org
