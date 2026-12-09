@@ -139,6 +139,25 @@ function makeViews(overrides?: Partial<AppRouterViews>): AppRouterViews {
     )) as unknown as AppRouterViews["PluginsWorkspaceView"],
     AutomationsWorkspaceView: Stub,
     MemoryWorkspaceView: Stub,
+    OrgWorkspaceView: (({
+      section,
+      onSectionChange,
+      onAskInChat,
+    }: {
+      section: string;
+      onSectionChange: (sec: "overview" | "members") => void;
+      onAskInChat?: (text: string) => void;
+    }) => (
+      <WorkspacePageShell title="组织与团队">
+        <div data-testid="stub-org-section">{section}</div>
+        <button type="button" onClick={() => onSectionChange("members")}>
+          切到成员
+        </button>
+        <button type="button" onClick={() => onAskInChat?.("分析组织用量")}>
+          组织问AI
+        </button>
+      </WorkspacePageShell>
+    )) as unknown as AppRouterViews["OrgWorkspaceView"],
     ProjectHome: Stub,
     InspectorPanel: (() => <div data-testid="stub-inspector-panel">inspector</div>) as unknown as AppRouterViews["InspectorPanel"],
     InspectorPanelContent: (() => <div data-testid="stub-inspector-content">sheet</div>) as unknown as AppRouterViews["InspectorPanelContent"],
@@ -437,5 +456,36 @@ describe("AppSecondaryRoutes 跨切片契约与 B-P1-4", () => {
 
     render(<AppDynamicOverlaysContent {...overlayProps} />);
     expect(screen.getByTestId("stub-preview-modal")).toBeInTheDocument();
+  });
+
+  it("OCV5-1176: AppNonChatWorkspaceBranch 挂载独立 OrgWorkspaceView 并注入返回对话、分区切换与 AI 对话联动", () => {
+    const onChangeOrgSection = vi.fn();
+    const setBoardOpen = vi.fn();
+    const handleNew = vi.fn();
+    const setComposerPrefill = vi.fn();
+
+    render(
+      <AppNonChatWorkspaceBranch
+        {...makeMainBranchProps({
+          orgOpen: true,
+          orgSection: "overview",
+          onChangeOrgSection,
+          setBoardOpen,
+          handleNew,
+          setComposerPrefill,
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId("stub-org-section")).toHaveTextContent("overview");
+    fireEvent.click(screen.getByRole("button", { name: "切到成员" }));
+    expect(onChangeOrgSection).toHaveBeenCalledWith("members");
+
+    fireEvent.click(screen.getByRole("button", { name: "组织问AI" }));
+    expect(setBoardOpen).toHaveBeenCalledWith(false);
+    expect(handleNew).toHaveBeenCalledTimes(1);
+    expect(setComposerPrefill).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "分析组织用量" }),
+    );
   });
 });

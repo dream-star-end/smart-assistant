@@ -18,6 +18,7 @@ import {
   Landing,
   LibraryWorkspaceView,
   MemoryWorkspaceView,
+  OrgWorkspaceView,
   PinnedHudStack,
   PluginsWorkspaceView,
   ProjectHome,
@@ -207,6 +208,7 @@ const ROUTER_VIEWS: AppRouterViews = {
   PluginsWorkspaceView,
   AutomationsWorkspaceView,
   MemoryWorkspaceView,
+  OrgWorkspaceView,
   ProjectHome,
   InspectorPanel,
   InspectorPanelContent,
@@ -241,6 +243,7 @@ export function AuthenticatedWorkspace({
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState,
+    orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection, openOrgWorkspace,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType,
   } = useAppWorkspaceState();
@@ -261,10 +264,10 @@ export function AuthenticatedWorkspace({
   const overlays = useCentersOverlayState(urlRoute, isMdViewport, initialSettingsMemory);
   useEffect(() => {
     if (initialOrgOpen) {
-      overlays.setOrgOpen(true);
+      openOrgWorkspace("overview");
       onConsumedInitialOrgOpen();
     }
-  }, [initialOrgOpen, onConsumedInitialOrgOpen, overlays.setOrgOpen]);
+  }, [initialOrgOpen, onConsumedInitialOrgOpen, openOrgWorkspace]);
   useEffect(() => {
     if (isMdViewport) overlays.setMobileNavOpen(false);
   }, [isMdViewport, overlays.setMobileNavOpen]);
@@ -469,8 +472,9 @@ export function AuthenticatedWorkspace({
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setOrgWorkspaceOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -511,7 +515,7 @@ export function AuthenticatedWorkspace({
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !projectHome ? activeId : undefined;
+  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
@@ -550,7 +554,7 @@ export function AuthenticatedWorkspace({
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
     enabled: isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
-      projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
+      projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
     }),
   });
@@ -559,7 +563,7 @@ export function AuthenticatedWorkspace({
 
   const composerSend = useComposerSend({
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen, collabAsDefault: modelCollab.collabAsDefault,
+    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,
@@ -578,7 +582,7 @@ export function AuthenticatedWorkspace({
     messages, modelId: catalog.modelId, refreshMe, send: composerSend.send, serviceTier, sessionEffort,
     setActiveId, setAuthMode, setBoardOpen, setCollapsed: overlays.setCollapsed,
     setComposerPrefill: overlays.setComposerPrefill, setInboxOpen: overlays.setInboxOpen,
-    openMemory, openExperts, openPluginsSkills, openAutomations,
+    openMemory, openExperts, openPluginsSkills, openAutomations, openOrgWorkspace,
     setMobileNavOpen: overlays.setMobileNavOpen,
     setModelPrefs: catalog.setModelPrefs, setOrgOpen: overlays.setOrgOpen, setOrgSection: overlays.setOrgSection,
     setPreferenceEffort: catalog.setPreferenceEffort,
@@ -597,7 +601,7 @@ export function AuthenticatedWorkspace({
     auth, resolvedIdentity, setCatalogOwner: catalog.setCatalogOwner, authRef, authed, confirmDialog,
     demo, handleNew, inWorkspace: navActions.inWorkspace, publicCfgRetryNonce: shellPublicCfgRetryNonce,
     refreshMe, routingEnabled, setComposerPrefill: overlays.setComposerPrefill,
-    setLockedModels: catalog.setLockedModels, openPluginsSkills,
+    setLockedModels: catalog.setLockedModels, openPluginsSkills, openOrgWorkspace: () => openOrgWorkspace("overview"),
     setManageAutoAuthorizePluginSlug: overlays.setManageAutoAuthorizePluginSlug,
     setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
     setModelsLoading: catalog.setModelsLoading, setMyAgents, setPreferenceEffort: catalog.setPreferenceEffort,
@@ -824,7 +828,7 @@ export function AuthenticatedWorkspace({
   }, [activeId, agent.id, chat, demo]);
 
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport, paneOpen: pane.paneOpen,
     paneSheetOpen: pane.paneSheetOpen, paneRequest: pane.paneRequest, setPaneRequest: pane.setPaneRequest,
     setPaneActive: pane.setPaneActive, setPaneSheetOpen: pane.setPaneSheetOpen, setPaneOpen: pane.setPaneOpen,
@@ -926,7 +930,8 @@ export function AuthenticatedWorkspace({
       !expertsOpen &&
       !pluginsSkillsOpen &&
       !automationsOpen &&
-      !memoryOpen,
+      !memoryOpen &&
+      !orgWorkspaceOpen,
   });
   const { loadingHistory, historySurface, slowHistory } = useHistorySkeleton({
     demo, activeId, sessions, gated, wsMessageCount: countSubstantiveHistoryMessages(wsMessages),
@@ -1161,6 +1166,8 @@ export function AuthenticatedWorkspace({
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState,
     memoryOpen, setMemoryOpenState,
+    orgOpen: orgWorkspaceOpen, setOrgOpenState: setOrgWorkspaceOpenState,
+    orgSection: orgWorkspaceSection, openOrg: openOrgWorkspace,
     projectHome, setProjectHome, pendingRouteProject,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType, projects, projectsLoaded,
@@ -1182,7 +1189,10 @@ export function AuthenticatedWorkspace({
   const preWorkspace = renderPreWorkspaceView({
     views: ROUTER_VIEWS, demo, booting, pendingAccount, accountSwitchReady, acceptAccountSwitch,
     retryBoot, view, authRecoveryAvailable, dismissAuthRecovery, desktopEnroll, studio, auth, user,
-    authMode, setAuthMode, setView, setOrgOpen: overlays.setOrgOpen, theme, cycle, login,
+    authMode, setAuthMode, setView, setOrgOpen: (open) => {
+      if (typeof open === "function" ? open(orgWorkspaceOpen) : open) openOrgWorkspace("overview");
+      else setOrgWorkspaceOpenState(false);
+    }, theme, cycle, login,
     register: async (input) => { const res = await register(input); siteAuth.markRegistered(); return res; },
     verifyEmail: async (email, code) => { siteAuth.markRegistered(); await verifyEmail(email, code); },
     resendVerification, requestReset, confirmReset, authLoading, authError,
@@ -1193,7 +1203,7 @@ export function AuthenticatedWorkspace({
 
   const sidebarProps = buildAppSidebarProps({
     demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
-    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen,
+    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
     theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
     mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
     changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
@@ -1321,6 +1331,9 @@ export function AuthenticatedWorkspace({
           }}
           pluginsSkillsOpen={pluginsSkillsOpen} pluginsSkillsTab={pluginsSkillsTab}
           automationsOpen={automationsOpen} memoryOpen={memoryOpen}
+          orgOpen={orgWorkspaceOpen} orgSection={orgWorkspaceSection}
+          onChangeOrgSection={setOrgWorkspaceSection}
+          user={user} onRefreshMe={refreshMeWithSub}
           onOpenPluginsSkills={openPluginsSkills}
           agentId={agent.id} agents={myAgents}
           autoAuthorizePluginSlug={overlays.manageAutoAuthorizePluginSlug}
@@ -1384,7 +1397,7 @@ export function AuthenticatedWorkspace({
         }}
         projects={{ projects, homeProject, draftProjectId, setDraftProject, setProjectHome, setPendingRouteProject, prepareProjectBoard }}
         workspace={{
-          boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen,
+          boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
           openLibrary: demo ? undefined : openLibrary, openSettings: navActions.openSettings,
           onTogglePane: paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined,
           onFindInSession: demo || wsMessages.length === 0 ? undefined : () => { setBoardOpen(false); overlays.setFindOpen(true); },

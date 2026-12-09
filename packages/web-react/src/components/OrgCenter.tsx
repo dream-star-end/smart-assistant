@@ -10,23 +10,36 @@ import { CreateOrgWizard } from "./org/CreateOrgWizard";
 import { InvoicesTab } from "./org/InvoicesTab";
 import { MembersTab } from "./org/MembersTab";
 import { OrgSubscribeDialog, type OrgSubMode } from "./org/OrgSubscribeDialog";
-import { orgErrText, orgRoleLabel } from "./org/orgShared";
+import { orgErrText, orgRoleLabel, type OrgSection } from "./org/orgShared";
 import { OverviewTab } from "./org/OverviewTab";
 import { ReportsTab } from "./org/ReportsTab";
 import { SkillsTab } from "./org/SkillsTab";
 
 // 共享 helper 已迁至叶子模块 org/orgShared(权威源);此处 re-export 兼容既有引用点。
-export { orgErrText, orgRoleLabel } from "./org/orgShared";
+export { orgErrText, orgRoleLabel, type OrgSection } from "./org/orgShared";
 
-export type OrgSection = "overview" | "members" | "skills" | "reports" | "invoices";
+type LegacyOrgModalSection = "overview" | "members" | "skills" | "reports" | "invoices";
 
-const SECTIONS: { id: OrgSection; label: string }[] = [
+const SECTIONS: { id: LegacyOrgModalSection; label: string }[] = [
   { id: "overview", label: "概览" },
   { id: "members", label: "成员" },
   { id: "skills", label: "技能" },
   { id: "reports", label: "报表" },
   { id: "invoices", label: "发票" },
 ];
+
+function toLegacyModalSection(sec?: OrgSection): LegacyOrgModalSection {
+  if (
+    sec === "members" ||
+    sec === "skills" ||
+    sec === "reports" ||
+    sec === "invoices" ||
+    sec === "overview"
+  ) {
+    return sec;
+  }
+  return "overview";
+}
 
 /**
  * 组织中心（企业版 P3.1）：概览 / 成员 / 技能 / 报表 / 发票 五分区。
@@ -59,7 +72,9 @@ export function OrgCenter({
   /** 教程等外部入口可直达具体分区；无组织用户仍优先显示创建向导。 */
   initialSection?: OrgSection;
 }) {
-  const [section, setSection] = useState<OrgSection>(initialSection);
+  const [section, setSection] = useState<LegacyOrgModalSection>(() =>
+    toLegacyModalSection(initialSection),
+  );
 
   const noOrg = !user?.org;
   const callerRole: OrgRole = user?.org?.role ?? "member";
@@ -79,7 +94,7 @@ export function OrgCenter({
   // 关闭面板：复位分区（避免重开残留在非概览页）。
   useEffect(() => {
     if (open) {
-      setSection(initialSection);
+      setSection(toLegacyModalSection(initialSection));
     } else {
       setSection("overview");
       setPayDialog(null);
@@ -154,7 +169,7 @@ export function OrgCenter({
             layout="grid"
             bordered={false}
             value={section}
-            onValueChange={(v) => setSection(v as OrgSection)}
+            onValueChange={(v) => setSection(v as LegacyOrgModalSection)}
             items={SECTIONS.map((s) => ({
               value: s.id,
               label: s.label,

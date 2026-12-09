@@ -110,6 +110,11 @@ export const MemoryWorkspaceView = createRetryableLazy(() =>
     default: m.MemoryWorkspaceView,
   })),
 );
+export const OrgWorkspaceView = createRetryableLazy(() =>
+  import("./components/org/OrgWorkspaceView").then((m) => ({
+    default: m.OrgWorkspaceView,
+  })),
+);
 // 2026-09-17 首屏体量门(first-screen-budget)超限修复:下列对话框/编辑器都是「点开才需要」的
 // 覆盖层,此前静态 import 把它们(连同 ImageViewer 三模式、ProjectAssetsPanel 等)钉在入口静态
 // 闭包里。改 createRetryableLazy 后由渲染点的挂载闸(useMountedOnce / 条件挂载)控制首次下载。
@@ -154,7 +159,7 @@ export function prefetchLazyCentersOnIdle(): () => void {
     // 省流量模式 / 2G 下不在后台下完全部中心(shell 审计 S-16);API 缺席的浏览器照常预取。
     if (!shouldPrefetchCenters(readNetworkInformation())) return;
     void import("./components/SettingsCenter").catch(() => {});
-    void import("./components/OrgCenter").catch(() => {});
+    void import("./components/org/OrgWorkspaceView").catch(() => {});
     void import("./components/TutorialCenter").catch(() => {});
     void import("./components/MediaTaskCenter").catch(() => {});
     // 全屏图片查看器(含圈选编辑/评论/调整大小)也是懒块:时间线里点图即开,预热后首开零延迟。

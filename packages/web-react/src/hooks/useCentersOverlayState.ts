@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
-import type { OrgSection } from "../components/OrgCenter";
+import type { OrgSection } from "../components/org/orgShared";
 import type { SettingsSection } from "../components/SettingsCenter";
 import type { FeedbackContext } from "../components/chat/cards";
 import {
@@ -156,7 +156,8 @@ function createInitialCentersState(
     repoModalOpen: false,
     repoModalMounted: false,
     manageAutoAuthorizePluginSlug: null,
-    orgOpen: urlRoute.panel === "org",
+    // OCV5-1176: ?panel=org 已自动重定向至一级独立工作区 /org，不再自动弹出旧 OrgCenter 弹窗。
+    orgOpen: false,
     orgSection: "overview",
     tutorialOpen: urlRoute.panel === "help",
     tutorialTopic: urlRoute.tutorialTopic,
@@ -225,7 +226,7 @@ function buildPopPanelPatch(
         }
       : {}),
     settingsOpen: panel === "settings",
-    orgOpen: panel === "org",
+    orgOpen: false,
     tutorialOpen: isHelp,
     tutorialTopic: isHelp ? topic : null,
     tutorialCase: isHelp ? caseId : null,
@@ -573,6 +574,7 @@ export function useDetailPaneSync(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  orgOpen?: boolean;
   projectHome: ProjectRoute | null;
   demo: boolean;
   auth: AuthSession | null;
@@ -599,7 +601,7 @@ export function useDetailPaneSync(input: {
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen,
     projectHome, demo, auth, agentId, wsMessageCount, viewportClass, isWideViewport, paneOpen, paneSheetOpen,
     paneRequest, setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed, closePaneSheet,
     openPane, paneToggleRef, resolveRequestForSession,
@@ -610,7 +612,7 @@ export function useDetailPaneSync(input: {
 
   useEffect(() => {
     const inOtherWorkspace = Boolean(
-      boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || projectHome,
+      boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgOpen || projectHome,
     );
     const keepForActiveSession =
       !inOtherWorkspace &&
@@ -621,12 +623,12 @@ export function useDetailPaneSync(input: {
       setPaneSheetOpen(false);
     }
   }, [
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen,
     projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen,
   ]);
 
   const paneAvailable =
-    !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !projectHome &&
+    !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgOpen && !projectHome &&
     (demo ? Boolean(paneRequest?.message) : (Boolean(activeId) && wsMessageCount > 0) || Boolean(auth && agentId));
   const paneRequestHere = resolveRequestForSession(paneRequest, activeId);
   const paneInline = paneAvailable && isWideViewport && paneOpen;

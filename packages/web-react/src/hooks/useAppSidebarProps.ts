@@ -1,4 +1,5 @@
 import type { PaneRequest, PaneTab } from "../lib/chat/inspectorState";
+import type { OrgSection } from "../components/org/orgShared";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "../components/sidebar/PendingDecisionsDock";
 import type { SidebarProps } from "../components/sidebar/sidebarTypes";
 import type { ToolLike } from "../components/tool/format";
@@ -27,6 +28,7 @@ export type AppSidebarPropsInput = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  orgOpen?: boolean;
   theme: Theme;
   setTheme: (theme: Theme) => void;
   cycle: () => void;
@@ -64,7 +66,7 @@ export type AppSidebarPropsInput = {
     ) => void;
     openManage: (tab: ManageTab) => void;
     openTutorial: () => void;
-    openOrg: () => void;
+    openOrg: (section?: OrgSection) => void;
   };
   sessionList: Pick<
     ReturnType<typeof useSessionList>,
@@ -204,7 +206,6 @@ function buildSidebarAccountProps(
   closeMobileThen: (fn?: () => void) => (() => void) | undefined,
 ): SidebarProps["account"] {
   const { demo, user, navActions, overlays, inbox, changelog } = input;
-  const isOrgManager = Boolean(user?.org && (user.org.role === "owner" || user.org.role === "admin"));
   return {
     user,
     credits: user?.credits ?? null,
@@ -222,7 +223,7 @@ function buildSidebarAccountProps(
       : closeMobileThen(() => navActions.openSettings("preferences", { mobileLanding: "home" })),
     onOpenFeedback: demo ? undefined : closeMobileThen(() => navActions.openSettings("feedback")),
     onOpenTutorial: demo ? undefined : closeMobileThen(() => navActions.openTutorial()),
-    onOpenOrg: demo || !isOrgManager ? undefined : closeMobileThen(() => navActions.openOrg()),
+    onOpenOrg: demo || !user ? undefined : closeMobileThen(() => navActions.openOrg()),
     onOpenMediaTasks:
       demo || input.mediaTasksAvailable === false
         ? undefined
@@ -283,7 +284,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput): SidebarProps 
       : undefined;
   const inNonChatWorkspace = Boolean(
     homeProject || input.boardOpen || input.sitesOpen || input.libraryOpen ||
-      input.expertsOpen || input.pluginsSkillsOpen || input.automationsOpen || input.memoryOpen,
+      input.expertsOpen || input.pluginsSkillsOpen || input.automationsOpen || input.memoryOpen || input.orgOpen,
   );
   return {
     sessionData: {

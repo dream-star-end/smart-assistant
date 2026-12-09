@@ -1,13 +1,16 @@
-import { Search, UserPlus, Users, Wallet } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { Search, Users, Wallet } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { budgetView } from "../../lib/orgBilling";
 import type {
   AuthSession,
   OrgInvitation,
+  OrgInviteLink,
   OrgMember,
   OrgRole,
   OrgSubscriptionView,
+  OrgSummary,
+  OrgTeam,
 } from "../../lib/types";
 import { formatCredits } from "../../lib/utils";
 import {
@@ -19,16 +22,22 @@ import {
   Select,
   Spinner,
   Switch,
+  type SelectOption,
   useConfirm,
   useToast,
 } from "../ui";
 import { shortTime } from "../settings/labels";
 import { TablePager, useTablePage } from "../settings/TablePager";
+import { ModuleInvitePanel } from "./module-InvitePanel";
+import { TeamBadgeChip } from "./module-orgUi";
 import { orgErrText, orgRoleLabel } from "./orgShared";
 
 /** 成员数超过这个值才显示搜索框与分页（小组织一屏看完，不加控件噪音）。 */
 export const MEMBER_SEARCH_THRESHOLD = 10;
 const MEMBER_PAGE_SIZE = 10;
+
+type RoleFilter = "all" | OrgRole;
+type StatusFilter = "all" | "active" | "suspended";
 
 /**
  * 客户端成员搜索：按显示名 / 邮箱大小写不敏感的子串匹配（审计 SET-39：max_members 50，
@@ -46,98 +55,102 @@ const ROLE_OPTIONS: { value: Exclude<OrgRole, "owner">; label: string }[] = [
   { value: "admin", label: "管理员" },
   { value: "member", label: "成员" },
 ];
-/** 邀请表单默认角色是成员，放在第一位。 */
-const INVITE_ROLE_OPTIONS = [ROLE_OPTIONS[1], ROLE_OPTIONS[0]];
+
+const ROLE_FILTER_TABS: { value: RoleFilter; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "owner", label: "拥有者" },
+  { value: "admin", label: "管理员" },
+  { value: "member", label: "成员" },
+];
+
+const STATUS_FILTER_OPTIONS: SelectOption[] = [
+  { value: "all", label: "全部状态" },
+  { value: "active", label: "正常" },
+  { value: "suspended", label: "已暂停" },
+];
 
 /** org 角色 → 徽章色调。 */
 function roleTone(role: OrgRole): "accent" | "info" | "neutral" {
   return role === "owner" ? "accent" : role === "admin" ? "info" : "neutral";
 }
 
-/** 邀请状态 → 中文 + 色调。 */
-function invStatusMeta(status: OrgInvitation["status"]): {
-  label: string;
-  tone: "info" | "success" | "neutral";
-} {
-  switch (status) {
-    case "pending":
-      return { label: "待接受", tone: "info" };
-    case "accepted":
-      return { label: "已加入", tone: "success" };
-    case "revoked":
-      return { label: "已撤销", tone: "neutral" };
-    case "expired":
-      return { label: "已过期", tone: "neutral" };
-    default:
-      return { label: status, tone: "neutral" };
-  }
-}
-
 /**
- * 成员：成员列表（角色/状态/组织结算开关）+ 邀请表单 + 邀请列表。
- * owner 行不可改角色/不可移除；改角色控件仅 caller 为 owner 时可见（admin 看不到）。
- * 数据走批次 A 已就绪端点。变更后重拉列表；影响成员数的操作额外 onRefreshMe。
+ * 成员治理：多维筛选 + 席位余量胶囊 + 成员列表（角色/团队徽章/月度预算进度/组织结算/财务委派）
+ * + 双模式邀请面板（邮箱与批量邀请 / 可分享邀请链接）。
  */
 export function MembersTab({
   auth,
   callerRole,
+  org = null,
+  teams: teamsProp,
   onRefreshMe,
+  onTeamsChanged,
   subscription = null,
   canManageBilling = false,
   onAddSeats,
 }: {
   auth: AuthSession;
   callerRole: OrgRole;
+  org?: OrgSummary | null;
+  teams?: OrgTeam[];
   onRefreshMe?: () => void;
-  /** 当前订阅(席位闸:有订阅时以 seats 为上限,来自 OrgCenter 单一权威)。 */
+  onTeamsChanged?: () => void;
+  /** 当前订阅(席位闸:有订阅时以 seats 为上限,来自顶层单一权威)。 */
   subscription?: OrgSubscriptionView;
-  /** owner 才可加席。 */
+  /** owner∥财务委派才可加席。 */
   canManageBilling?: boolean;
   onAddSeats?: () => void;
 }) {
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
+  const [inviteLinks, setInviteLinks] = useState<OrgInviteLink[]>([]);
+  const [fetchedTeams, setFetchedTeams] = useState<OrgTeam[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [busyUid, setBusyUid] = useState<string | null>(null);
-  const [busyInv, setBusyInv] = useState<string | null>(null);
-
-  // 邀请表单
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<Exclude<OrgRole, "owner">>("member");
-  const [inviting, setInviting] = useState(false);
 
   // 月度限额内联编辑:同一时刻仅一行可编辑。draft 空串=清空=不限。
   const [budgetEditUid, setBudgetEditUid] = useState<string | null>(null);
   const [budgetDraft, setBudgetDraft] = useState("");
   const [savingBudget, setSavingBudget] = useState(false);
 
+  // 多维筛选 + 搜索 + 分页
+  const [memberQuery, setMemberQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [teamFilter, setTeamFilter] = useState("all");
+
   const [confirm, confirmEl] = useConfirm();
   const toast = useToast();
   const isOwner = callerRole === "owner";
-  // 限额是支出策略(非动钱):admin 亦可改。财务委派开关(动权限)仅 owner。
   const canEditBudget = callerRole === "owner" || callerRole === "admin";
 
-  // 成员搜索 + 本地分页(hooks 须在下面的 loading / err 早退之前调用)。
-  const [memberQuery, setMemberQuery] = useState("");
-  const showMemberSearch = members.length > MEMBER_SEARCH_THRESHOLD;
-  const filteredMembers = useMemo(
-    () => (showMemberSearch ? filterMembers(members, memberQuery) : members),
-    [members, memberQuery, showMemberSearch],
-  );
-  const memberPage = useTablePage(filteredMembers, MEMBER_PAGE_SIZE);
+  const teams = teamsProp ?? fetchedTeams;
 
-  // 首次挂载拉成员 + 邀请（依赖数组不含 loading，防转圈）。
+  // 首次挂载拉成员 + 邀请 + 邀请链接 + 团队（兼容测试桩缺失新方法时静默降级）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick triggers manual refresh
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setErr(null);
-    Promise.all([api.listOrgMembers(auth), api.listOrgInvitations(auth)])
-      .then(([ms, invs]) => {
+
+    const linksPromise =
+      typeof api.listOrgInviteLinks === "function"
+        ? api.listOrgInviteLinks(auth).catch(() => [] as OrgInviteLink[])
+        : Promise.resolve([] as OrgInviteLink[]);
+    const teamsPromise =
+      teamsProp !== undefined || typeof api.listOrgTeams !== "function"
+        ? Promise.resolve(null as OrgTeam[] | null)
+        : api.listOrgTeams(auth).catch(() => [] as OrgTeam[]);
+
+    Promise.all([api.listOrgMembers(auth), api.listOrgInvitations(auth), linksPromise, teamsPromise])
+      .then(([ms, invs, links, tms]) => {
         if (!alive) return;
         setMembers(ms);
         setInvitations(invs);
+        setInviteLinks(links);
+        if (tms !== null) setFetchedTeams(tms);
       })
       .catch((e) => {
         if (alive) setErr(orgErrText(e, "加载成员失败"));
@@ -148,7 +161,50 @@ export function MembersTab({
     return () => {
       alive = false;
     };
-  }, [auth, reloadTick]);
+  }, [auth, reloadTick, teamsProp]);
+
+  const roleCounts = useMemo(() => {
+    const counts: Record<RoleFilter, number> = { all: members.length, owner: 0, admin: 0, member: 0 };
+    for (const m of members) {
+      counts[m.org_role] = (counts[m.org_role] ?? 0) + 1;
+    }
+    return counts;
+  }, [members]);
+
+  const teamFilterOptions: SelectOption[] = useMemo(
+    () => [
+      { value: "all", label: "全部团队" },
+      ...teams.map((t) => ({ value: t.id, label: t.name })),
+      { value: "__unassigned__", label: "未分组" },
+    ],
+    [teams],
+  );
+
+  const showMemberSearch = members.length > MEMBER_SEARCH_THRESHOLD;
+  const hasSuspended = useMemo(() => members.some((m) => m.status === "suspended"), [members]);
+
+  const filteredMembers = useMemo(() => {
+    let list = showMemberSearch ? filterMembers(members, memberQuery) : members;
+    if (roleFilter !== "all") {
+      list = list.filter((m) => m.org_role === roleFilter);
+    }
+    if (statusFilter !== "all") {
+      list = list.filter((m) => m.status === statusFilter);
+    }
+    if (teamFilter === "__unassigned__") {
+      list = list.filter((m) => !m.teams || m.teams.length === 0);
+    } else if (teamFilter !== "all") {
+      list = list.filter((m) => m.teams?.some((t) => t.id === teamFilter));
+    }
+    return list;
+  }, [members, memberQuery, showMemberSearch, roleFilter, statusFilter, teamFilter]);
+
+  const memberPage = useTablePage(filteredMembers, MEMBER_PAGE_SIZE);
+  const hasActiveFilters =
+    roleFilter !== "all" ||
+    statusFilter !== "all" ||
+    teamFilter !== "all" ||
+    (showMemberSearch && memberQuery.trim().length > 0);
 
   async function reloadMembers() {
     try {
@@ -166,7 +222,15 @@ export function MembersTab({
     }
   }
 
-  // 组织结算开关：乐观更新 + 失败回退。
+  async function reloadInviteLinks() {
+    if (typeof api.listOrgInviteLinks !== "function") return;
+    try {
+      setInviteLinks(await api.listOrgInviteLinks(auth));
+    } catch (e) {
+      toast(orgErrText(e, "刷新邀请链接失败"), "error");
+    }
+  }
+
   async function toggleBilling(m: OrgMember, next: boolean) {
     setBusyUid(m.user_id);
     setMembers((prev) =>
@@ -186,7 +250,6 @@ export function MembersTab({
     }
   }
 
-  // 财务委派开关(仅 owner):先二次确认，再乐观更新 + 失败回退。授予后该成员可执行组织计费写操作。
   async function toggleDelegate(m: OrgMember, next: boolean) {
     const ok = await confirm({
       title: next
@@ -218,10 +281,9 @@ export function MembersTab({
     }
   }
 
-  // 月度限额保存(owner/admin):draft 空串=清空=不限(null);否则须为非负整数积分。
-  async function saveBudget(m: OrgMember) {
-    const raw = budgetDraft.trim();
-    const next: string | null = raw === "" ? null : raw;
+  async function saveBudget(m: OrgMember, overrideValue?: string | null) {
+    const next: string | null =
+      overrideValue !== undefined ? overrideValue : budgetDraft.trim() === "" ? null : budgetDraft.trim();
     if (next != null && !/^\d+$/.test(next)) {
       toast("限额须为非负整数积分，或清空表示不限", "error");
       return;
@@ -234,7 +296,7 @@ export function MembersTab({
         prev.map((x) => (x.user_id === m.user_id ? { ...x, monthly_org_budget: next } : x)),
       );
       setBudgetEditUid(null);
-      toast(next == null ? "已取消该成员限额" : "已更新月度限额", "success");
+      toast(next == null ? "已设为不限额度" : "已更新月度限额", "success");
     } catch (e) {
       toast(orgErrText(e, "修改月度限额失败"), "error");
     } finally {
@@ -264,54 +326,18 @@ export function MembersTab({
       danger: true,
       confirmText: "移除",
     });
-    if (!ok) return;
+    if (ok !== true) return;
     setBusyUid(m.user_id);
     try {
       await api.removeOrgMember(auth, m.user_id);
       await reloadMembers();
       onRefreshMe?.();
+      onTeamsChanged?.();
       toast("已移除成员", "success");
     } catch (e) {
       toast(orgErrText(e, "移除成员失败"), "error");
     } finally {
       setBusyUid(null);
-    }
-  }
-
-  async function submitInvite(e: FormEvent) {
-    e.preventDefault();
-    const email = inviteEmail.trim();
-    if (!email || inviting) return;
-    setInviting(true);
-    try {
-      await api.createOrgInvitation(auth, email, inviteRole);
-      setInviteEmail("");
-      await reloadInvitations();
-      toast("邀请已发送", "success");
-    } catch (err2) {
-      toast(orgErrText(err2, "发送邀请失败"), "error");
-    } finally {
-      setInviting(false);
-    }
-  }
-
-  async function revokeInvite(inv: OrgInvitation) {
-    const ok = await confirm({
-      title: `撤销对「${inv.email}」的邀请？`,
-      body: "撤销后原邀请链接将立即失效，如需邀请可重新发送。",
-      danger: true,
-      confirmText: "撤销邀请",
-    });
-    if (ok !== true) return;
-    setBusyInv(inv.id);
-    try {
-      await api.revokeOrgInvitation(auth, inv.id);
-      await reloadInvitations();
-      toast("已撤销邀请", "success");
-    } catch (e) {
-      toast(orgErrText(e, "撤销邀请失败"), "error");
-    } finally {
-      setBusyInv(null);
     }
   }
 
@@ -340,21 +366,41 @@ export function MembersTab({
     );
   }
 
-  // 席位闸(友好前置提示;后端 SEATS_FULL 仍是权威):有订阅时活跃成员达 seats 即满。
   const activeMembers = members.filter((m) => m.status === "active").length;
+  const seatCap = subscription ? subscription.seats : org?.max_members ?? null;
   const seatFull = subscription != null && activeMembers >= subscription.seats;
+  const seatRemaining = seatCap != null ? Math.max(0, seatCap - activeMembers) : null;
 
   return (
-    <div className="flex flex-col gap-4 p-5">
-      {/* 成员列表 */}
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-          <div className="flex items-center gap-2">
-            <span className="text-caption font-semibold uppercase tracking-wide text-faint">
+    <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
+      {/* 成员列表与多维筛选 */}
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-caption font-semibold uppercase tracking-wide text-faint tabular-nums">
               成员（{members.length}）
             </span>
+            {seatCap != null && (
+              <span
+                className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium tabular-nums text-muted"
+                data-testid="member-seat-capsule"
+              >
+                <Users size={12} aria-hidden="true" />
+                席位 {activeMembers} / {seatCap}
+                {seatRemaining !== null && (
+                  <span className={seatFull ? "text-warning" : "text-faint"}>
+                    · {seatFull ? "已满" : `余 ${seatRemaining}`}
+                  </span>
+                )}
+              </span>
+            )}
+            {canManageBilling && onAddSeats && seatCap != null && (
+              <Button variant="secondary" size="sm" onClick={onAddSeats}>
+                扩容席位
+              </Button>
+            )}
           </div>
-          {/* 成员多于阈值才出现搜索框（审计 SET-39）；分页条在列表底部，只有一页时不渲染。 */}
+
           {showMemberSearch && (
             <div className="relative w-full sm:w-64">
               <Search
@@ -374,23 +420,89 @@ export function MembersTab({
             </div>
           )}
         </div>
-        {showMemberSearch && memberQuery.trim() && (
-          <p className="pb-2 text-caption text-faint" data-testid="member-search-summary">
-            匹配 {filteredMembers.length} / {members.length} 位成员
-          </p>
+
+        {/* 角色 / 状态 / 团队多维快捷筛选栏（即使 ≤10 人也支持按角色与团队筛选） */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA filter pill group */}
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按角色筛选">
+            {ROLE_FILTER_TABS.map((tab) => {
+              const active = roleFilter === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setRoleFilter(tab.value)}
+                  className={
+                    active
+                      ? "inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 text-caption font-medium text-accent tabular-nums [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+                      : "inline-flex items-center gap-1 rounded-full bg-hover/60 px-2.5 py-1 text-caption text-muted tabular-nums hover:bg-hover [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+                  }
+                >
+                  <span>{tab.label}</span>
+                  <span className="opacity-75">{roleCounts[tab.value]}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {teams.length > 0 && (
+              <Select
+                aria-label="按团队筛选"
+                inputSize="sm"
+                className="w-auto min-w-[8rem]"
+                value={teamFilter}
+                onValueChange={setTeamFilter}
+                options={teamFilterOptions}
+              />
+            )}
+            {hasSuspended && (
+              <Select
+                aria-label="按状态筛选"
+                inputSize="sm"
+                className="w-auto min-w-[7.5rem]"
+                value={statusFilter}
+                onValueChange={(v) => setStatusFilter(v as StatusFilter)}
+                options={STATUS_FILTER_OPTIONS}
+              />
+            )}
+          </div>
+        </div>
+
+        {hasActiveFilters && (
+          <div className="flex items-center justify-between gap-2 pb-2">
+            <p className="text-caption tabular-nums text-faint" data-testid="member-search-summary">
+              匹配 {filteredMembers.length} / {members.length} 位成员
+            </p>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setMemberQuery("");
+                setRoleFilter("all");
+                setStatusFilter("all");
+                setTeamFilter("all");
+              }}
+            >
+              清空筛选
+            </Button>
+          </div>
         )}
+
         {filteredMembers.length === 0 ? (
           <p className="oc-surface-recessed rounded-xl py-6 text-center text-meta text-faint">
             没有匹配的成员。
           </p>
         ) : null}
+
         <ul className="flex flex-col gap-2.5">
           {memberPage.pageRows.map((m) => {
             const ownerRow = m.org_role === "owner";
             const busy = busyUid === m.user_id;
             const initial = (m.display_name || m.email || "?").trim().charAt(0).toUpperCase();
             return (
-              <li key={m.user_id} className="oc-surface-card rounded-xl p-3.5">
+              <li key={m.user_id} className="oc-surface-card min-w-0 rounded-xl p-3.5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-start gap-3">
                     <span
@@ -407,21 +519,39 @@ export function MembersTab({
                       <div className="truncate text-section font-semibold text-fg">
                         {m.display_name || m.email}
                       </div>
-                      {/* 邮箱与加入时间分两行：单行 truncate 在移动端会把加入时间吃进省略号（审计 SET-38）。 */}
+                      {/* 邮箱与加入时间分两行（审计 SET-38）。 */}
                       <div className="truncate text-caption text-muted">{m.email}</div>
-                      <div className="text-caption text-faint">加入 {shortTime(m.joined_at)}</div>
+                      <div className="text-caption tabular-nums text-faint">
+                        加入 {shortTime(m.joined_at)}
+                      </div>
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                    <Badge tone={roleTone(m.org_role)}>{orgRoleLabel(m.org_role)}</Badge>
-                    {m.billing_delegate && <Badge tone="accent">财务</Badge>}
-                    {m.status === "suspended" && <Badge tone="warning">已暂停</Badge>}
+                    <Badge tone={roleTone(m.org_role)} size="sm">
+                      {orgRoleLabel(m.org_role)}
+                    </Badge>
+                    {m.billing_delegate && (
+                      <Badge tone="accent" size="sm">
+                        财务
+                      </Badge>
+                    )}
+                    {m.status === "suspended" && (
+                      <Badge tone="warning" size="sm">
+                        已暂停
+                      </Badge>
+                    )}
                   </div>
                 </div>
 
+                {m.teams && m.teams.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    {m.teams.map((t) => (
+                      <TeamBadgeChip key={t.id} team={t} compact />
+                    ))}
+                  </div>
+                )}
+
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/60 pt-2.5">
-                  {/* 组织结算开关:服务端 owner-only(安全加固),非 owner 只读展示,消除"点了才 403"。
-                      非 owner 看到的是禁用态,用 title 说明为什么不可点(审计 SET-40)。 */}
                   <label
                     className="flex items-center gap-2 text-meta text-muted"
                     title={isOwner ? undefined : "仅组织拥有者可更改组织结算"}
@@ -441,7 +571,6 @@ export function MembersTab({
                     )}
                   </label>
 
-                  {/* 财务委派开关:仅 owner 可见可操作;owner 行本身恒有权限,不显开关。 */}
                   {isOwner && !ownerRow && (
                     <label className="flex items-center gap-2 text-meta text-muted">
                       <Switch
@@ -460,7 +589,6 @@ export function MembersTab({
                       className="flex items-center gap-1.5 text-meta text-muted"
                     >
                       角色
-                      {/* 下拉统一走 ui/Select（原生 select 与 API 接入页不同源，审计 SET-21），触屏自动 44px（SET-11）。 */}
                       <Select
                         id={`org-member-role-${m.user_id}`}
                         aria-label={`角色 · ${m.display_name || m.email}`}
@@ -489,7 +617,6 @@ export function MembersTab({
                   )}
                 </div>
 
-                {/* 组织用量 · 月度限额(本月已用 + 预算进度 + 限额编辑)。owner 行不设限额。 */}
                 {!ownerRow && (
                   <MemberUsageRow
                     member={m}
@@ -504,7 +631,8 @@ export function MembersTab({
                     }}
                     onEditCancel={() => setBudgetEditUid(null)}
                     onDraftChange={setBudgetDraft}
-                    onSave={() => saveBudget(m)}
+                    onSave={() => void saveBudget(m)}
+                    onClearBudget={() => void saveBudget(m, null)}
                   />
                 )}
               </li>
@@ -519,107 +647,29 @@ export function MembersTab({
         />
       </div>
 
-      {/* 邀请成员 */}
-      <div className="oc-surface-card rounded-xl p-4">
-        <div className="mb-3 flex items-center gap-2">
-          <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md">
-            <UserPlus size={14} strokeWidth={1.75} />
-          </span>
-          <span className="text-section font-semibold text-fg">邀请成员</span>
-        </div>
-
-        {seatFull ? (
-          <div className="oc-callout oc-callout-warning rounded-xl px-4 py-3">
-            <div className="flex items-center gap-1.5 text-meta font-semibold text-warning">
-              <Users size={14} /> 席位已满（{activeMembers} / {subscription?.seats} 席）
-            </div>
-            <p className="mt-1 text-meta text-muted">
-              {canManageBilling
-                ? "当前席位已用满，加席后即可继续邀请新成员。"
-                : "当前席位已用满，如需邀请更多成员，请联系组织拥有者加席。"}
-            </p>
-            {canManageBilling && (
-              <Button variant="primary" size="sm" onClick={onAddSeats} className="mt-2.5">
-                <Users size={15} /> 去加席
-              </Button>
-            )}
-          </div>
-        ) : (
-          <form onSubmit={submitInvite} className="flex flex-wrap items-center gap-2">
-            <Input
-              type="email"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder="成员邮箱"
-              // placeholder 一输入就消失,不是可访问名(t-762 settings#2);与右侧「邀请角色」同款给 aria-label。
-              aria-label="成员邮箱"
-              className="h-9 min-w-[12rem] flex-1"
-              required
-            />
-            <Select
-              aria-label="邀请角色"
-              inputSize="sm"
-              className="w-auto"
-              value={inviteRole}
-              onValueChange={(v) => setInviteRole(v as Exclude<OrgRole, "owner">)}
-              options={INVITE_ROLE_OPTIONS}
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={inviting || inviteEmail.trim().length === 0}
-            >
-              {inviting ? <Spinner size={14} /> : null}
-              发送邀请
-            </Button>
-          </form>
-        )}
-
-        {invitations.length > 0 && (
-          <ul className="mt-3 flex flex-col gap-1.5">
-            {invitations.map((inv) => {
-              const sm = invStatusMeta(inv.status);
-              return (
-                <li
-                  key={inv.id}
-                  className="oc-surface-recessed flex items-center gap-3 rounded-lg px-3 py-2"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body font-medium text-fg">{inv.email}</span>
-                    <span className="block truncate text-caption text-faint">
-                      {orgRoleLabel(inv.org_role)} · {shortTime(inv.created_at)}
-                    </span>
-                  </span>
-                  <Badge tone={sm.tone}>{sm.label}</Badge>
-                  {inv.status === "pending" && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => revokeInvite(inv)}
-                      disabled={busyInv === inv.id}
-                      className="text-muted"
-                    >
-                      撤销
-                    </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+      {/* 双模式邀请面板 */}
+      <ModuleInvitePanel
+        auth={auth}
+        callerRole={callerRole}
+        teams={teams}
+        invitations={invitations}
+        inviteLinks={inviteLinks}
+        seatFull={seatFull}
+        activeMembers={activeMembers}
+        seatLimit={seatCap}
+        canManageBilling={canManageBilling}
+        allowedDomains={org?.allowed_email_domains ?? []}
+        onAddSeats={onAddSeats}
+        onReloadInvitations={reloadInvitations}
+        onReloadInviteLinks={reloadInviteLinks}
+        confirm={confirm}
+      />
 
       {confirmEl}
     </div>
   );
 }
 
-/**
- * 成员组织用量 · 月度限额行:本月已用(month_org_spent)+ 预算进度 + 限额编辑。
- * budget=null → 不限;超限(budgetView.over)标灰提示「本月已达限额，正用个人余额」。
- * 编辑权限 canEditBudget(owner/admin);无权限只读展示限额值。
- */
 function MemberUsageRow({
   member,
   busy,
@@ -631,6 +681,7 @@ function MemberUsageRow({
   onEditCancel,
   onDraftChange,
   onSave,
+  onClearBudget,
 }: {
   member: OrgMember;
   busy: boolean;
@@ -642,9 +693,11 @@ function MemberUsageRow({
   onEditCancel: () => void;
   onDraftChange: (v: string) => void;
   onSave: () => void;
+  onClearBudget: () => void;
 }) {
   const bv = budgetView(member.monthly_org_budget, member.month_org_spent);
-  const budgetLabel = member.monthly_org_budget == null ? "不限" : formatCredits(member.monthly_org_budget);
+  const budgetLabel =
+    member.monthly_org_budget == null ? "不限" : formatCredits(member.monthly_org_budget);
 
   return (
     <div className="oc-surface-recessed mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-3 py-2">
@@ -658,17 +711,13 @@ function MemberUsageRow({
             {bv.hasBudget && <span className="font-normal text-faint"> / {budgetLabel}</span>}
           </span>
         </div>
-        {bv.hasBudget && (
-          <Progress value={bv.pct} className="mt-1.5" aria-label="月度限额用量" />
-        )}
-        {bv.over && (
-          <p className="mt-1 text-caption text-faint">本月已达限额，正用个人余额。</p>
-        )}
+        {bv.hasBudget && <Progress value={bv.pct} className="mt-1.5" aria-label="月度限额用量" />}
+        {bv.over && <p className="mt-1 text-caption text-faint">本月已达限额，正用个人余额。</p>}
       </div>
 
       {canEditBudget ? (
         editing ? (
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Input
               value={draft}
               onChange={(e) => onDraftChange(e.target.value)}
@@ -681,6 +730,11 @@ function MemberUsageRow({
               {saving ? <Spinner size={13} /> : null}
               保存
             </Button>
+            {member.monthly_org_budget != null && (
+              <Button size="sm" variant="secondary" onClick={onClearBudget} disabled={saving}>
+                设为不限
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={onEditCancel} disabled={saving}>
               取消
             </Button>

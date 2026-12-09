@@ -144,6 +144,13 @@ export const AUDIT_RETENTION_POLICIES: readonly RetentionPolicy[] = [
     days: 30,
     predicate: "status IN ('completed','aborted')",
   },
+  // OCV5-1176 (20261210002000): organization-scoped governance audit events (member/team/invite/role
+  // changes). Kept 365d — one full governance review year — then swept like other audit streams.
+  {
+    table: "org_audit_events",
+    column: "created_at",
+    days: 365,
+  },
 ] as const;
 
 /** 显式声明永久保留的审计表——出现在删除政策里=编程错误。 */

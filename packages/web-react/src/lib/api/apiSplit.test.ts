@@ -25,5 +25,6 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   expect(api.getChangelog).toBeTypeOf("function")
   expect(api.preheatSession).toBeTypeOf("function")
   expect(api.listDeveloperApiModels).toBeTypeOf("function")
-  expect(Object.keys(api)).toHaveLength(279)
+  // OCV5-1176: standalone /org workspace adds 15 org governance API entries (279 → 294).
+  expect(Object.keys(api)).toHaveLength(294)
 })

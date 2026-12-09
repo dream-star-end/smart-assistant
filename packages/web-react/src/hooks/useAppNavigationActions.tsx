@@ -15,7 +15,7 @@ import type { LockedSelectInfo } from "../components/ModelSelector";
 import { lockedModelUnlockNotice } from "../lib/cursorModelPicker";
 import type { PrefsView } from "../lib/modelPreferences";
 import { type ManageTab, normalizeManageTab } from "../lib/manageTabs";
-import type { OrgSection } from "../components/OrgCenter";
+import type { OrgSection } from "../components/org/orgShared";
 import { type ProductFeatureId, type ProductCapability, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import { resolveTutorialAction } from "../lib/tutorialActions";
@@ -82,6 +82,7 @@ export type AppNavigationActionsInput = {
   openExperts?: () => void;
   openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations: () => void;
+  openOrgWorkspace?: (section?: OrgSection) => void;
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -136,6 +137,7 @@ export function useAppNavigationActions({
   openExperts,
   openPluginsSkills,
   openAutomations,
+  openOrgWorkspace,
   setMobileNavOpen,
   setModelPrefs,
   setOrgOpen,
@@ -315,13 +317,20 @@ export function useAppNavigationActions({
   );
   void openMemory;
 
-  // 打开组织中心(企业版第四中心;仅 owner/admin 有入口)。顺带刷新余额/归属。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setOrgSection are App useState setter/useRef passed in, stable
+  // 打开独立组织工作台 /org（全角色可达：owner / admin / member / 未加入组织引导页）。顺带刷新余额/归属。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setOrgSection, setSettingsOpen, setTutorialOpen are App useState setter/useRef passed in, stable
   const openOrg = useCallback((section: OrgSection = "overview") => {
     void refreshMe();
+    setSettingsOpen(false);
+    setTutorialOpen(false);
     setOrgSection(section);
-    setOrgOpen(true);
-  }, [refreshMe]);
+    if (openOrgWorkspace) {
+      setOrgOpen(false);
+      openOrgWorkspace(section);
+    } else {
+      setOrgOpen(true);
+    }
+  }, [refreshMe, openOrgWorkspace]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: setFeatureHelpTopic is stable overlay store setter
   const openFeatureHelp = useCallback((id: ProductFeatureId) => {

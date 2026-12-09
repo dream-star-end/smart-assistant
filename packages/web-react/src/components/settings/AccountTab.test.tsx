@@ -373,4 +373,41 @@ describe("AccountTab 积分收支卡", () => {
     expect(within(row as HTMLElement).getByText("积分")).toBeInTheDocument();
     expect(within(row as HTMLElement).getByText(/余额 6,000 积分/)).toBeInTheDocument();
   });
+
+  test("OCV5-1176: 账户页组织行支持无组织用户与全角色成员（含 member）一键进入 /org 独立工作台", async () => {
+    mockedGetSub.mockResolvedValue(makeSub("4000", "3000"));
+    const onOpenOrg = vi.fn();
+    const { rerender } = render(
+      <AccountTab
+        auth={auth}
+        user={{ ...user, org: null }}
+        onManageSub={() => {}}
+        reloadKey={0}
+        onOpenOrg={onOpenOrg}
+      />,
+    );
+    const noOrgBtn = await screen.findByTestId("account-open-org-btn");
+    expect(noOrgBtn).toHaveTextContent("组织与团队");
+    fireEvent.click(noOrgBtn);
+    expect(onOpenOrg).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <AccountTab
+        auth={auth}
+        user={{
+          ...user,
+          org: { id: "o1", name: "启序团队", role: "member", status: "active", billing_enabled: true },
+        }}
+        onManageSub={() => {}}
+        reloadKey={0}
+        onOpenOrg={onOpenOrg}
+      />,
+    );
+    const memberBtn = await screen.findByTestId("account-open-org-btn");
+    expect(memberBtn).toHaveTextContent("进入组织工作台");
+    expect(screen.getByTestId("account-org-row")).toHaveTextContent("启序团队");
+    expect(screen.getByTestId("account-org-row")).toHaveTextContent("成员");
+    fireEvent.click(memberBtn);
+    expect(onOpenOrg).toHaveBeenCalledTimes(2);
+  });
 });

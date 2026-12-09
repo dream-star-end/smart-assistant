@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import type { AuthMode } from "../components/AuthGate";
+import type { OrgSection } from "../components/org/orgShared";
 import { normalizeManageTab } from "../lib/manageTabs";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import type { Session, UserSiteItem } from "../lib/types";
@@ -13,7 +14,9 @@ import {
   parsePluginsSkillsPath,
   parseAutomationsPath,
   parseMemoryPath,
+  parseOrgPath,
   resolveLegacyMarketRedirect,
+  resolveLegacyOrgRedirect,
   parseBoardView,
   preferredBoardView,
   parseBoardTicket,
@@ -30,11 +33,17 @@ export function useAppWorkspaceState() {
   const urlRoute = readLocationRoute(location);
   const { params, demo, resetToken, desktopEnroll, studio, routingEnabled } = urlRoute;
   const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
+  const hasOrgInvite = Boolean(params.get("orgInvite")?.trim());
+  const parsedOrgRoute = routingEnabled ? parseOrgPath(location.pathname) : null;
+  const legacyOrgSection = routingEnabled ? resolveLegacyOrgRedirect(params) : null;
   const hasExplicitWorkspacePath =
     routingEnabled &&
     ((TASKBOARD_ENABLED && location.pathname === "/board") ||
       parseSitesPath(location.pathname) !== null ||
       hasSiteInvite ||
+      parsedOrgRoute !== null ||
+      legacyOrgSection !== null ||
+      hasOrgInvite ||
       parseLibraryPath(location.pathname) ||
       parseExpertsPath(location.pathname) ||
       parsePluginsSkillsPath(location.pathname) !== null ||
@@ -59,7 +68,7 @@ export function useAppWorkspaceState() {
   // 会话深链恢复未决标记：resolve 前 useSessionList 暂停"自动选中上次会话"
   // （URL 指定 > 最近会话）；resolve/放弃后置 null。
   const [pendingRouteSession, setPendingRouteSession] = useState<string | null>(() =>
-    routingEnabled && !legacyManageTab && !legacyMarketRedirect
+    routingEnabled && !legacyManageTab && !legacyMarketRedirect && !legacyOrgSection && !hasOrgInvite
       ? parseSessionPath(location.pathname)
       : null,
   );
@@ -104,13 +113,20 @@ export function useAppWorkspaceState() {
     () => !TASKBOARD_ENABLED && legacyAutomationsEntry,
   );
   const [memoryOpen, setMemoryOpenState] = useState(false);
+  // 组织独立工作台（/org 或 /org/<section> 或 ?panel=org 或 ?orgInvite=）：并列全屏工作区。
+  const [orgWorkspaceOpen, setOrgWorkspaceOpenState] = useState(
+    () => routingEnabled && (parsedOrgRoute !== null || legacyOrgSection !== null || hasOrgInvite),
+  );
+  const [orgWorkspaceSection, setOrgWorkspaceSection] = useState<OrgSection>(
+    () => parsedOrgRoute?.section ?? legacyOrgSection ?? "overview",
+  );
   // 项目主页(/p/<id>[/<tab>])：并列工作区。null = 不在项目主页。
   const [projectHome, setProjectHome] = useState<ProjectRoute | null>(null);
   // 启动深链 /p/<id> 的未决目标：等项目列表到达再打开(useAppRoute),不存在则回 /。
   const [pendingRouteProject, setPendingRouteProject] = useState<ProjectRoute | null>(() =>
     routingEnabled ? parseProjectPath(location.pathname) : null,
   );
-  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去专家 / 去插件与技能 / 去自动化 / 去记忆」的入口都经这里：切工作区即离开其余并列工作区。
+  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去专家 / 去插件与技能 / 去自动化 / 去记忆 / 去组织」的入口都经这里：切工作区即离开其余并列工作区。
   // 用户主动导航也作废未决的 /p/<id> 深链恢复(否则列表迟到后会把人拽回项目主页)。
   const setBoardOpen = useCallback((open: boolean) => {
     setBoardOpenState(open);
@@ -121,6 +137,7 @@ export function useAppWorkspaceState() {
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -133,6 +150,7 @@ export function useAppWorkspaceState() {
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -142,6 +160,7 @@ export function useAppWorkspaceState() {
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
@@ -154,6 +173,7 @@ export function useAppWorkspaceState() {
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
@@ -166,6 +186,21 @@ export function useAppWorkspaceState() {
     setExpertsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
+    setLibraryOpenState(false);
+    setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
+    setProjectHome(null);
+    setPendingRouteProject(null);
+  }, []);
+  const openOrgWorkspace = useCallback((section: OrgSection = "overview") => {
+    setOrgWorkspaceSection(section);
+    setOrgWorkspaceOpenState(true);
+    setExpertsOpenState(false);
+    setAutomationsOpenState(false);
+    setMemoryOpenState(false);
+    setPluginsSkillsOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -190,6 +225,7 @@ export function useAppWorkspaceState() {
     setExpertsOpenState(false);
     setPluginsSkillsOpenState(false);
     setMemoryOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -202,6 +238,7 @@ export function useAppWorkspaceState() {
     setExpertsOpenState(false);
     setAutomationsOpenState(false);
     setPluginsSkillsOpenState(false);
+    setOrgWorkspaceOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -218,7 +255,14 @@ export function useAppWorkspaceState() {
   // 视图态：home=营销首页,app=登录页/工作区。启动静默续期成功（useAuth onBootAuthed）
   // 直接置 app,失败停在 home。
   const [view, setView] = useState<"home" | "app">(
-    resetToken || desktopEnroll || hasSiteInvite ? "app" : "home",
+    resetToken ||
+      desktopEnroll ||
+      hasSiteInvite ||
+      hasOrgInvite ||
+      parsedOrgRoute !== null ||
+      legacyOrgSection !== null
+      ? "app"
+      : "home",
   );
   // AuthGate 初始模式：「免费开始」=register，顶栏「登录」=login，重置链接=reset。
   const [authMode, setAuthMode] = useState<AuthMode>(resetToken ? "reset" : "login");
@@ -232,6 +276,7 @@ export function useAppWorkspaceState() {
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, setPluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState, openMemory,
+    orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection, openOrgWorkspace,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,
     setView, authMode, setAuthMode,

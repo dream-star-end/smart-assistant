@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { ChartCard, chartNum, lineConfig, useChart } from "../charts";
+import { Download, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { barConfig, ChartCard, chartNum, useChart } from "../charts";
 import { api } from "../../lib/api";
+import { budgetView } from "../../lib/orgBilling";
 import type {
   AuthSession,
+  OrgUsageByTeamRow,
   OrgUsageReport,
   OrgUsageTotals,
   OrgUsageTrendPoint,
@@ -10,8 +13,11 @@ import type {
 } from "../../lib/types";
 import { cn, formatCompactCount, formatCredits, groupDigits, ratioPct } from "../../lib/utils";
 import { StatTile } from "../settings/StatTile";
-import { Alert, Button, SegmentedControl, Spinner } from "../ui";
+import { Alert, Button, Progress, SegmentedControl, Spinner, useToast } from "../ui";
+import { orgColorVars } from "./module-orgUi";
 import { orgErrText } from "./orgShared";
+
+type BreakdownDimension = "members" | "teams" | "models";
 
 const WINDOWS: { value: OrgUsageWindow; label: string }[] = [
   { value: "24h", label: "24 小时" },
@@ -19,17 +25,26 @@ const WINDOWS: { value: OrgUsageWindow; label: string }[] = [
   { value: "30d", label: "30 天" },
 ];
 
+const DIMENSIONS: { value: BreakdownDimension; label: string }[] = [
+  { value: "members", label: "按成员" },
+  { value: "teams", label: "按部门团队" },
+  { value: "models", label: "按模型" },
+];
+
+function safeBig(s: string | null | undefined): bigint {
+  if (typeof s !== "string" || !/^-?\d+$/.test(s.trim())) return 0n;
+  try {
+    return BigInt(s.trim());
+  } catch {
+    return 0n;
+  }
+}
+
 /** 安全求和字符串大数（BigInt 精确，非法项跳过）。 */
 function sumBig(...vals: string[]): string {
   let acc = 0n;
   for (const v of vals) {
-    if (/^-?\d+$/.test(v)) {
-      try {
-        acc += BigInt(v);
-      } catch {
-        /* skip */
-      }
-    }
+    acc += safeBig(v);
   }
   return acc.toString();
 }
@@ -43,16 +58,18 @@ function tokIO(t: OrgUsageTotals): string {
  * 按扣费降序排序（BigInt 精确，非法项按 0）。导出供单测覆盖大数排序稳定性。
  */
 export function sortByCreditsDesc<T extends { credits: string }>(rows: readonly T[]): T[] {
-  const big = (s: string) => {
-    try {
-      return BigInt(/^-?\d+$/.test(s) ? s : "0");
-    } catch {
-      return 0n;
-    }
-  };
   return [...rows].sort((a, b) => {
-    const av = big(a.credits);
-    const bv = big(b.credits);
+    const av = safeBig(a.credits);
+    const bv = safeBig(b.credits);
+    return av > bv ? -1 : av < bv ? 1 : 0;
+  });
+}
+
+/** 按团队消耗降序排序（BigInt 精确）。 */
+function sortTeamsBySpentDesc(rows: readonly OrgUsageByTeamRow[]): OrgUsageByTeamRow[] {
+  return [...rows].sort((a, b) => {
+    const av = safeBig(a.spent_credits);
+    const bv = safeBig(b.spent_credits);
     return av > bv ? -1 : av < bv ? 1 : 0;
   });
 }
@@ -64,15 +81,8 @@ export function trendMax(
 ): string {
   let max = 0n;
   for (const p of trend) {
-    const v = p[key];
-    if (/^-?\d+$/.test(v)) {
-      try {
-        const b = BigInt(v);
-        if (b > max) max = b;
-      } catch {
-        /* skip */
-      }
-    }
+    const b = safeBig(p[key]);
+    if (b > max) max = b;
   }
   return max.toString();
 }
@@ -85,6 +95,64 @@ function fmtBucket(bucket: string, window: OrgUsageWindow): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+/** 防 CSV 公式注入并正确转义引号。 */
+function csvCell(val: string | number | null | undefined): string {
+  const raw = val == null ? "" : String(val);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+/**
+ * 将组织三维用量报告导出为 UTF-8 CSV 文本（纯函数，导出供单测验证）。
+ */
+export function buildUsageCsv(report: OrgUsageReport, orgName?: string): string {
+  const lines: string[] = [];
+  const pushRow = (cells: Array<string | number | null | undefined>) => {
+    lines.push(cells.map(csvCell).join(","));
+  };
+
+  pushRow(["组织名称", orgName || "当前组织", "统计窗口", report.window]);
+  pushRow(["总消耗积分", report.summary.credits, "总请求数", report.summary.requests]);
+  pushRow([
+    "输入 Token",
+    report.summary.input_tokens,
+    "输出 Token",
+    report.summary.output_tokens,
+  ]);
+  lines.push("");
+
+  pushRow(["维度", "名称", "附属标识", "请求数", "Token（输入+输出）", "消耗积分", "月度预算"]);
+  for (const m of sortByCreditsDesc(report.members)) {
+    pushRow(["成员", m.display_name || m.email, m.email, m.requests, tokIO(m), m.credits, ""]);
+  }
+  for (const t of sortTeamsBySpentDesc(report.by_team ?? [])) {
+    pushRow([
+      "部门团队",
+      t.name,
+      `${t.member_count}人`,
+      String(t.request_count),
+      "",
+      t.spent_credits,
+      t.monthly_budget ?? "不限",
+    ]);
+  }
+  for (const m of sortByCreditsDesc(report.models)) {
+    pushRow(["模型", m.model, "", m.requests, tokIO(m), m.credits, ""]);
+  }
+  lines.push("");
+
+  pushRow(["趋势时间", "请求数", "消耗积分"]);
+  for (const p of report.trend) {
+    pushRow([p.bucket, p.requests, p.credits]);
+  }
+
+  return lines.join("\r\n");
+}
+
+function windowDays(w: OrgUsageWindow): bigint {
+  return w === "30d" ? 30n : w === "7d" ? 7n : 1n;
+}
+
 const TOKEN_PARTS: { key: keyof OrgUsageTotals; label: string; color: string }[] = [
   { key: "input_tokens", label: "输入", color: "bg-accent" },
   { key: "output_tokens", label: "输出", color: "bg-info" },
@@ -93,18 +161,28 @@ const TOKEN_PARTS: { key: keyof OrgUsageTotals; label: string; color: string }[]
 ];
 
 /**
- * 报表：窗口切换（24h/7d/30d）→ GET /api/org/usage。summary Stat 卡 + token 堆叠条 +
- * 按成员表（扣费降序）+ 按模型表 + 趋势竖条。数据走批次 D（本文件权威，正常工作）。
- * 大数全程字符串（formatCompactCount / formatCredits / groupDigits / ratioPct）。
+ * 三维用量与成本洞察：
+ * - 24h / 7d / 30d 时间窗切换 + 4 项核心 KPI + 每日趋势条形图 + Token 构成
+ * - 「按成员 | 按部门团队 | 按模型」三维明细排行（含占比条与团队预算进度对比）
+ * - 纯前端 UTF-8 BOM CSV 导出 + 「让 AI 深度解读本周期用量」联动
  */
-export function ReportsTab({ auth }: { auth: AuthSession }) {
+export function ReportsTab({
+  auth,
+  orgName,
+  onAskInChat,
+}: {
+  auth: AuthSession;
+  orgName?: string;
+  onAskInChat?: (prompt: string) => void;
+}) {
   const [window, setWindow] = useState<OrgUsageWindow>("24h");
+  const [dimension, setDimension] = useState<BreakdownDimension>("members");
   const [data, setData] = useState<OrgUsageReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const toast = useToast();
 
-  // 窗口切换/显式重试即重拉。依赖数组绝不含 loading（防转圈）；请求前清 data 显 spinner。
   useEffect(() => {
     void reloadTick;
     let alive = true;
@@ -131,8 +209,9 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
   const tokenTotal = s
     ? sumBig(s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens)
     : "0";
-  const members = data ? sortByCreditsDesc(data.members) : [];
-  const models = data ? sortByCreditsDesc(data.models) : [];
+  const members = useMemo(() => (data ? sortByCreditsDesc(data.members) : []), [data]);
+  const teams = useMemo(() => (data?.by_team ? sortTeamsBySpentDesc(data.by_team) : []), [data]);
+  const models = useMemo(() => (data ? sortByCreditsDesc(data.models) : []), [data]);
   const trend = data?.trend ?? [];
   const trendMetric: "credits" | "requests" =
     trendMax(trend, "credits") !== "0" ? "credits" : "requests";
@@ -140,29 +219,77 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
   const trendHasData = trend.length > 0 && trendPeak !== "0";
   const windowLabel = WINDOWS.find((w) => w.value === window)?.label ?? window;
 
-  // 趋势面积图（与个人版「积分消耗趋势」同视觉：单 series 折线填充）。
+  const activeMemberCount = useMemo(
+    () => members.filter((m) => safeBig(m.requests) > 0n || safeBig(m.credits) > 0n).length,
+    [members],
+  );
+  const avgDailyCredits = s ? (safeBig(s.credits) / windowDays(window)).toString() : "0";
+
   const trendRef = useRef<HTMLCanvasElement>(null);
   useChart(
     trendRef,
     (theme) =>
-      lineConfig(theme, {
+      barConfig(theme, {
         labels: trend.map((p) => fmtBucket(p.bucket, window)),
         series: [
           {
             label: trendMetric === "credits" ? "扣费" : "请求",
             data: trend.map((p) => chartNum(p[trendMetric])),
             colorToken: "accent",
-            fill: true,
           },
         ],
       }),
-    // data 为稳定 state 引用（trend/trendMetric 均由 data 派生），避免每渲染重建。
     [data, window],
   );
 
+  function handleExportCsv() {
+    if (!data) return;
+    try {
+      const csv = `\uFEFF${buildUsageCsv(data, orgName)}`;
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `org-usage-${window}-${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("已导出 CSV 报表", "success");
+    } catch {
+      toast("导出报表失败，请重试", "error");
+    }
+  }
+
+  function handleAskAi() {
+    if (!data || !onAskInChat) return;
+    const topMember = members[0];
+    const topTeam = teams[0];
+    const topModel = models[0];
+    const summaryLines = [
+      `请帮我深度解读组织「${orgName || "当前组织"}」近 ${windowLabel} 的用量与成本结构，并给出预算优化建议：`,
+      `- 总消耗积分：${formatCredits(data.summary.credits)} 积分，总请求数：${groupDigits(data.summary.requests)}，活跃成员：${activeMemberCount} 人，日均消耗：${formatCredits(avgDailyCredits)} 积分`,
+      `- Token 构成：输入 ${formatCompactCount(data.summary.input_tokens)} / 输出 ${formatCompactCount(data.summary.output_tokens)} / 缓存命中 ${formatCompactCount(data.summary.cache_read_tokens)}`,
+      topMember
+        ? `- 消耗最高成员：${topMember.display_name || topMember.email}（${formatCredits(topMember.credits)} 积分，${groupDigits(topMember.requests)} 次请求）`
+        : null,
+      topTeam
+        ? `- 消耗最高部门：${topTeam.name}（${formatCredits(topTeam.spent_credits)} 积分${topTeam.monthly_budget ? ` / 月度预算 ${formatCredits(topTeam.monthly_budget)}` : ""}）`
+        : null,
+      topModel
+        ? `- 消耗最高模型：${topModel.model}（${formatCredits(topModel.credits)} 积分）`
+        : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    onAskInChat(summaryLines);
+  }
+
   return (
-    <div className="flex flex-col gap-3.5 p-5">
-      <div>
+    <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
+      {/* 顶栏：时间窗切换 + 导出 CSV + AI 深度解读 */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <SegmentedControl<OrgUsageWindow>
           aria-label="统计窗口"
           size="sm"
@@ -170,6 +297,26 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
           onValueChange={setWindow}
           options={WINDOWS}
         />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleExportCsv}
+            disabled={!data || loading}
+          >
+            <Download size={14} /> 导出 CSV
+          </Button>
+          {onAskInChat && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleAskAi}
+              disabled={!data || loading}
+            >
+              <Sparkles size={14} /> 让 AI 深度解读本周期用量
+            </Button>
+          )}
+        </div>
       </div>
 
       {loading ? (
@@ -192,17 +339,42 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
         </div>
       ) : !s ? null : (
         <>
-          {/* 摘要卡片 */}
-          <div className="grid grid-cols-2 gap-3">
-            <StatTile label="总请求数" value={groupDigits(s.requests)} />
+          {/* 核心指标统计卡 */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatTile label="扣费" value={formatCredits(s.credits)} unit="积分" accent />
-            <StatTile label="输入 token" value={formatCompactCount(s.input_tokens)} />
-            <StatTile label="输出 token" value={formatCompactCount(s.output_tokens)} />
+            <StatTile label="总请求数" value={groupDigits(s.requests)} />
+            <StatTile label="活跃成员" value={groupDigits(String(activeMemberCount))} unit="人" />
+            <StatTile label="日均消耗" value={formatCredits(avgDailyCredits)} unit="积分/天" />
           </div>
 
-          {/* token 构成堆叠条 */}
+          {/* 每日趋势可视化条形图 */}
+          <ChartCard
+            title={`趋势 · 按${trendMetric === "credits" ? "扣费" : "请求"}`}
+            hint={`近 ${windowLabel}`}
+            height={210}
+            ariaLabel={`组织${trendMetric === "credits" ? "扣费" : "请求"}趋势，近 ${windowLabel}`}
+            dataTable={{
+              columns: ["时间", trendMetric === "credits" ? "扣费积分" : "请求次数"],
+              rows: trend.map((point) => [
+                fmtBucket(point.bucket, window),
+                trendMetric === "credits"
+                  ? `${formatCredits(point.credits)} 积分`
+                  : groupDigits(point.requests),
+              ]),
+              emptyText: "该时段暂无趋势数据。",
+            }}
+          >
+            {trendHasData ? (
+              <canvas ref={trendRef} />
+            ) : (
+              <div className="flex h-full items-center justify-center text-meta text-faint">
+                该时段暂无趋势数据。
+              </div>
+            )}
+          </ChartCard>
+
+          {/* Token 构成 */}
           <div className="oc-surface-card rounded-xl p-4">
-            {/* normal-case：小节标题的 uppercase 会把「Token」渲成「TOKEN」，与个人版同名图表卡不一致（审计 SET-37）。 */}
             <div className="flex items-center justify-between pb-2.5">
               <span className="text-section font-semibold normal-case text-fg">Token 构成</span>
               {tokenTotal !== "0" && (
@@ -229,13 +401,13 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
                     );
                   })}
                 </div>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {TOKEN_PARTS.map((p) => (
                     <div
                       key={p.key}
                       className="oc-surface-recessed flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-meta"
                     >
-                      <span className={cn("size-2 shrink-0 rounded-full", p.color)} />
+                      <span className={cn("size-2 shrink-0 rounded-xs", p.color)} />
                       <span className="truncate text-muted">{p.label}</span>
                       <span className="ml-auto font-medium tabular-nums text-fg">
                         {formatCompactCount(s[p.key])}
@@ -247,58 +419,60 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
             )}
           </div>
 
-          {/* 趋势面积图（共享 charts，替代原手写 CSS 竖条） */}
-          <ChartCard
-            title={`趋势 · 按${trendMetric === "credits" ? "扣费" : "请求"}`}
-            hint={`近 ${windowLabel}`}
-            height={200}
-            ariaLabel={`组织${trendMetric === "credits" ? "扣费" : "请求"}趋势，近 ${windowLabel}`}
-            dataTable={{
-              columns: ["时间", trendMetric === "credits" ? "扣费积分" : "请求次数"],
-              rows: trend.map((point) => [
-                fmtBucket(point.bucket, window),
-                trendMetric === "credits"
-                  ? `${formatCredits(point.credits)} 积分`
-                  : groupDigits(point.requests),
-              ]),
-              emptyText: "该时段暂无趋势数据。",
-            }}
-          >
-            {trendHasData ? (
-              <canvas ref={trendRef} />
-            ) : (
-              <div className="flex h-full items-center justify-center text-meta text-faint">
-                该时段暂无趋势数据。
-              </div>
+          {/* 三维明细排行视图：按成员 | 按部门团队 | 按模型 */}
+          <div className="oc-surface-card overflow-hidden rounded-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+              <SegmentedControl<BreakdownDimension>
+                aria-label="明细维度"
+                size="sm"
+                value={dimension}
+                onValueChange={setDimension}
+                options={DIMENSIONS}
+              />
+              <span className="text-caption tabular-nums text-faint">
+                {dimension === "members"
+                  ? `共 ${members.length} 位成员`
+                  : dimension === "teams"
+                    ? `共 ${teams.length} 个团队`
+                    : `共 ${models.length} 个模型`}
+              </span>
+            </div>
+
+            {dimension === "members" && (
+              <UsageTableBody
+                title="按成员"
+                emptyText="该时段暂无成员用量。"
+                totalCredits={s.credits}
+                rows={members.map((m) => ({
+                  key: m.user_id,
+                  name: m.display_name || m.email,
+                  sub: m.display_name ? m.email : undefined,
+                  requests: m.requests,
+                  tokens: tokIO(m),
+                  credits: m.credits,
+                }))}
+              />
             )}
-          </ChartCard>
 
-          {/* 按成员 */}
-          <UsageTable
-            title="按成员"
-            emptyText="该时段暂无成员用量。"
-            rows={members.map((m) => ({
-              key: m.user_id,
-              name: m.display_name || m.email,
-              sub: m.display_name ? m.email : undefined,
-              requests: m.requests,
-              tokens: tokIO(m),
-              credits: m.credits,
-            }))}
-          />
+            {dimension === "teams" && (
+              <TeamUsageTableBody teams={teams} totalCredits={s.credits} />
+            )}
 
-          {/* 按模型 */}
-          <UsageTable
-            title="按模型"
-            emptyText="该时段暂无模型用量。"
-            rows={models.map((m) => ({
-              key: m.model,
-              name: m.model,
-              requests: m.requests,
-              tokens: tokIO(m),
-              credits: m.credits,
-            }))}
-          />
+            {dimension === "models" && (
+              <UsageTableBody
+                title="按模型"
+                emptyText="该时段暂无模型用量。"
+                totalCredits={s.credits}
+                rows={models.map((m) => ({
+                  key: m.model,
+                  name: m.model,
+                  requests: m.requests,
+                  tokens: tokIO(m),
+                  credits: m.credits,
+                }))}
+              />
+            )}
+          </div>
         </>
       )}
     </div>
@@ -314,71 +488,180 @@ type UsageRow = {
   credits: string;
 };
 
-function UsageTable({
+function UsageTableBody({
   title,
   emptyText,
+  totalCredits,
   rows,
 }: {
   title: string;
   emptyText: string;
+  totalCredits: string;
   rows: UsageRow[];
 }) {
+  if (rows.length === 0) {
+    return <p className="px-4 py-8 text-center text-meta text-faint">{emptyText}</p>;
+  }
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl">
-      <div className="flex items-center justify-between border-b border-border/70 px-4 py-2.5">
-        <span className="text-section font-semibold text-fg">{title}</span>
-        {rows.length > 0 && (
-          <span className="oc-badge-craft rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
-            {rows.length}
-          </span>
-        )}
-      </div>
-      {rows.length === 0 ? (
-        <p className="px-4 py-5 text-center text-meta text-faint">{emptyText}</p>
-      ) : (
-        <>
-          <p className="px-4 pt-2 text-caption text-faint sm:hidden">表格可左右滑动查看更多</p>
-          <section
-            aria-label={`${title}用量表，可横向滚动`}
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: 横向滚动区必须可由键盘聚焦和滚动。
-            tabIndex={0}
-            className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <table className="w-full min-w-[26rem] text-meta">
-              <thead>
-                <tr className="border-b border-border/60 bg-bg/60 text-left text-caption text-faint">
-                  <th className="px-4 py-2 font-medium">名称</th>
-                  <th className="px-3 py-2 text-right font-medium">请求</th>
-                  <th className="px-3 py-2 text-right font-medium">Token</th>
-                  <th className="px-4 py-2 text-right font-medium">扣费</th>
+    <>
+      <p className="px-4 pt-2 text-caption text-faint sm:hidden">表格可左右滑动查看更多</p>
+      <section
+        aria-label={`${title}用量表，可横向滚动`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: 横向滚动区必须可由键盘聚焦和滚动。
+        tabIndex={0}
+        className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <table className="w-full min-w-[30rem] text-meta">
+          <thead>
+            <tr className="border-b border-border/60 bg-bg/60 text-left text-caption text-faint">
+              <th className="px-4 py-2 font-medium">名称</th>
+              <th className="w-36 px-3 py-2 font-medium">消耗占比</th>
+              <th className="px-3 py-2 text-right font-medium">请求</th>
+              <th className="px-3 py-2 text-right font-medium">Token</th>
+              <th className="px-4 py-2 text-right font-medium">扣费</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const pct = Math.min(100, Math.max(0, ratioPct(r.credits, totalCredits)));
+              return (
+                <tr
+                  key={r.key}
+                  className="border-t border-border/50 transition-colors hover:bg-hover/60"
+                >
+                  <td className="max-w-[13rem] px-4 py-2.5 pr-2">
+                    <span className="block truncate font-medium text-fg">{r.name}</span>
+                    {r.sub && <span className="block truncate text-caption text-faint">{r.sub}</span>}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <Progress
+                        value={pct}
+                        className="h-1.5 flex-1"
+                        aria-label={`${r.name} 占比`}
+                      />
+                      <span className="w-10 shrink-0 text-right text-caption tabular-nums text-muted">
+                        {pct.toFixed(1)}%
+                      </span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-muted">
+                    {groupDigits(r.requests)}
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-muted">
+                    {formatCompactCount(r.tokens)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-fg">
+                    {formatCredits(r.credits)}
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr
-                    key={r.key}
-                    className="border-t border-border/50 transition-colors hover:bg-hover/60"
-                  >
-                    <td className="max-w-[12rem] px-4 py-2.5 pr-2">
-                      <span className="block truncate font-medium text-fg">{r.name}</span>
-                      {r.sub && <span className="block truncate text-caption text-faint">{r.sub}</span>}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums text-muted">
-                      {groupDigits(r.requests)}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums text-muted">
-                      {formatCompactCount(r.tokens)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-fg">
-                      {formatCredits(r.credits)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        </>
-      )}
-    </div>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
+    </>
+  );
+}
+
+function TeamUsageTableBody({
+  teams,
+  totalCredits,
+}: {
+  teams: OrgUsageByTeamRow[];
+  totalCredits: string;
+}) {
+  if (teams.length === 0) {
+    return (
+      <p className="px-4 py-8 text-center text-meta text-faint">
+        该时段暂无部门团队用量数据。创建团队并分配成员后，即可在此按部门维度对比消耗与预算。
+      </p>
+    );
+  }
+  return (
+    <>
+      <p className="px-4 pt-2 text-caption text-faint sm:hidden">表格可左右滑动查看更多</p>
+      <section
+        aria-label="按部门团队用量表，可横向滚动"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: 横向滚动区必须可由键盘聚焦和滚动。
+        tabIndex={0}
+        className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <table className="w-full min-w-[32rem] text-meta">
+          <thead>
+            <tr className="border-b border-border/60 bg-bg/60 text-left text-caption text-faint">
+              <th className="px-4 py-2 font-medium">部门 / 团队</th>
+              <th className="w-36 px-3 py-2 font-medium">占比 / 预算进度</th>
+              <th className="px-3 py-2 text-right font-medium">成员</th>
+              <th className="px-3 py-2 text-right font-medium">请求</th>
+              <th className="px-4 py-2 text-right font-medium">消耗积分</th>
+            </tr>
+          </thead>
+          <tbody>
+            {teams.map((t) => {
+              const sharePct = Math.min(100, Math.max(0, ratioPct(t.spent_credits, totalCredits)));
+              const bv = budgetView(t.monthly_budget, t.spent_credits);
+              const vars = orgColorVars(t.color);
+              return (
+                <tr
+                  key={t.team_id}
+                  className="border-t border-border/50 transition-colors hover:bg-hover/60"
+                >
+                  <td className="max-w-[13rem] px-4 py-2.5 pr-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="size-2.5 shrink-0 rounded-xs"
+                        style={{ backgroundColor: vars.solid }}
+                      />
+                      <span className="truncate font-medium text-fg">{t.name}</span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    {bv.hasBudget ? (
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between text-caption tabular-nums">
+                          <span className={bv.over ? "text-warning" : "text-muted"}>
+                            预算 {Math.round(bv.pct)}%
+                          </span>
+                          <span className="text-faint">
+                            限 {formatCredits(t.monthly_budget ?? "0")}
+                          </span>
+                        </div>
+                        <Progress
+                          value={bv.pct}
+                          className="h-1.5"
+                          aria-label={`${t.name} 预算使用率`}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <Progress
+                          value={sharePct}
+                          className="h-1.5 flex-1"
+                          aria-label={`${t.name} 消耗占比`}
+                        />
+                        <span className="w-10 shrink-0 text-right text-caption tabular-nums text-muted">
+                          {sharePct.toFixed(1)}%
+                        </span>
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-muted">
+                    {t.member_count} 人
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-muted">
+                    {groupDigits(String(t.request_count))}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-fg">
+                    {formatCredits(t.spent_credits)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
+    </>
   );
 }

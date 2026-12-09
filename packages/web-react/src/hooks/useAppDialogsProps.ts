@@ -37,6 +37,7 @@ export type AppDialogsPropsInput = {
     | "pluginsSkillsOpen"
     | "automationsOpen"
     | "memoryOpen"
+    | "orgOpen"
     | "sites"
     | "openLibrary"
     | "openSettings"

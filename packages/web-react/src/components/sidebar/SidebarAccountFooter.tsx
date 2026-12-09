@@ -220,6 +220,8 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
                   onCycleTheme={account.onCycleTheme}
                   showAdmin={account.showAdmin}
                   onOpenOrg={account.onOpenOrg}
+                  orgName={user?.org?.name ?? null}
+                  orgRole={user?.org?.role ?? null}
                   onOpenStudio={account.onOpenStudio}
                   onOpenMediaTasks={account.onOpenMediaTasks}
                   onOpenAccount={account.onOpenAccount}

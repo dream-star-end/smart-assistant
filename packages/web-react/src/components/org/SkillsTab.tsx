@@ -1,25 +1,60 @@
-import { Boxes, Check, Plus } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { Boxes, Check, MessageSquarePlus, Plus, Search, Trash2 } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
-import type { AuthSession, OrgSkill, OrgSkillsResponse } from "../../lib/types";
-import { Alert, Button, EmptyState, Spinner, useConfirm, useToast } from "../ui";
+import type { AuthSession, OrgRole, OrgSkill, OrgSkillsResponse } from "../../lib/types";
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  SegmentedControl,
+  Spinner,
+  useConfirm,
+  useToast,
+} from "../ui";
+import { shortTime } from "../settings/labels";
 import { orgErrText } from "./orgShared";
 
+type SkillFilter = "all" | "installed" | "available";
+
+function matchesSkillQuery(skill: OrgSkill, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    skill.name.toLowerCase().includes(q) ||
+    skill.slug.toLowerCase().includes(q) ||
+    (skill.summary ?? "").toLowerCase().includes(q)
+  );
+}
+
 /**
- * 技能：组织共享技能库。installed 区 + available 区两栏，install/uninstall。
- * 数据走批次 C 契约（GET /api/org/skills → {installed, available}）。集成期端点可能
- * 404/501：以 orgErrText 展示后端文案，绝不崩溃。变更后重拉列表。
+ * 组织共享技能与能力中心：
+ * - 实时搜索 + 「全部 / 已启用 / 可安装」分段视图 + 响应式双栏高质感卡片网格。
+ * - member 角色隐藏安装/卸载写操作，提供「在对话中使用」快捷联动（onAskInChat）。
+ * - admin/owner 可一键为全组织安装或移除共享技能。
  */
-export function SkillsTab({ auth }: { auth: AuthSession }) {
+export function SkillsTab({
+  auth,
+  callerRole = "admin",
+  onAskInChat,
+}: {
+  auth: AuthSession;
+  callerRole?: OrgRole;
+  onAskInChat?: (prompt: string) => void;
+}) {
   const [data, setData] = useState<OrgSkillsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<SkillFilter>("all");
   const [confirm, confirmEl] = useConfirm();
   const toast = useToast();
 
-  // 首次挂载拉技能（依赖数组不含 loading，防转圈）。
+  const canManageSkills = callerRole === "owner" || callerRole === "admin";
+
   useEffect(() => {
     let alive = true;
     setLoading(true);
@@ -40,6 +75,33 @@ export function SkillsTab({ auth }: { auth: AuthSession }) {
     };
   }, [auth, reloadTick]);
 
+  const installed = data?.installed ?? [];
+  const available = data?.available ?? [];
+
+  const filteredInstalled = useMemo(
+    () => installed.filter((s) => matchesSkillQuery(s, query)),
+    [installed, query],
+  );
+  const filteredAvailable = useMemo(
+    () => available.filter((s) => matchesSkillQuery(s, query)),
+    [available, query],
+  );
+
+  const filterOptions: { value: SkillFilter; label: string }[] = useMemo(
+    () =>
+      canManageSkills
+        ? [
+            { value: "all", label: `全部 (${installed.length + available.length})` },
+            { value: "installed", label: `已启用 (${installed.length})` },
+            { value: "available", label: `市场可安装 (${available.length})` },
+          ]
+        : [
+            { value: "all", label: `全部 (${installed.length + available.length})` },
+            { value: "installed", label: `已启用 (${installed.length})` },
+          ],
+    [canManageSkills, installed.length, available.length],
+  );
+
   async function reload() {
     try {
       setData(await api.getOrgSkills(auth));
@@ -48,12 +110,12 @@ export function SkillsTab({ auth }: { auth: AuthSession }) {
     }
   }
 
-  async function install(slug: string) {
-    setBusySlug(slug);
+  async function install(skill: OrgSkill) {
+    setBusySlug(skill.slug);
     try {
-      await api.installOrgSkill(auth, slug);
+      await api.installOrgSkill(auth, skill.slug);
       await reload();
-      toast("已安装到组织", "success");
+      toast(`已为全组织启用「${skill.name}」`, "success");
     } catch (e) {
       toast(orgErrText(e, "安装技能失败"), "error");
     } finally {
@@ -79,6 +141,11 @@ export function SkillsTab({ auth }: { auth: AuthSession }) {
     } finally {
       setBusySlug(null);
     }
+  }
+
+  function handleUseInChat(skill: OrgSkill) {
+    if (!onAskInChat) return;
+    onAskInChat(`请使用组织共享技能「${skill.name}」（${skill.slug}）帮我处理接下来的任务。`);
   }
 
   if (loading) {
@@ -107,79 +174,162 @@ export function SkillsTab({ auth }: { auth: AuthSession }) {
   }
   if (!data) return null;
 
-  const { installed, available } = data;
-
   if (installed.length === 0 && available.length === 0) {
     return (
       <EmptyState
         icon={Boxes}
         title="暂无组织技能"
-        hint="组织共享技能库为空。上架后成员对话即可复用统一的组织技能。"
+        hint="组织共享技能库为空。上架后全组织成员的对话即可自动复用统一能力。"
       />
     );
   }
 
+  const showInstalled = filter === "all" || filter === "installed";
+  const showAvailable =
+    (canManageSkills && (filter === "all" || filter === "available")) ||
+    (!canManageSkills && filter === "all" && available.length > 0);
+  const noSearchHit =
+    query.trim().length > 0 &&
+    (!showInstalled || filteredInstalled.length === 0) &&
+    (!showAvailable || filteredAvailable.length === 0);
+
   return (
-    <div className="flex flex-col gap-5 p-5">
-      <Section
-        title="已安装"
-        empty="组织尚未安装任何技能。"
-        skills={installed}
-        renderAction={(s) => (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void uninstall(s)}
-            disabled={busySlug === s.slug}
-          >
-            {busySlug === s.slug ? <Spinner size={14} /> : null}
-            移除
-          </Button>
-        )}
-      />
-      <Section
-        title="可安装"
-        empty="没有可安装的技能。"
-        skills={available}
-        // 可安装项不用 ✓（看起来像已安装，审计 SET-36），用中性的技能图标。
-        icon="available"
-        renderAction={(s) => (
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => install(s.slug)}
-            disabled={busySlug === s.slug}
-          >
-            {busySlug === s.slug ? <Spinner size={14} /> : <Plus size={14} />}
-            安装
-          </Button>
-        )}
-      />
+    <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
+      {!canManageSkills && (
+        <Alert tone="info" className="text-meta">
+          组织已启用的共享技能会自动注入你的对话能力库，点击「在对话中使用」即可直接调用；如需新增其他技能，请联系组织管理员安装。
+        </Alert>
+      )}
+
+      {/* 搜索与分段切换栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <SegmentedControl<SkillFilter>
+          aria-label="技能分类"
+          size="sm"
+          value={filter}
+          onValueChange={setFilter}
+          options={filterOptions}
+        />
+        <div className="relative w-full sm:w-64">
+          <Search
+            size={14}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+          />
+          <Input
+            type="search"
+            inputSize="sm"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索技能名称或简介"
+            aria-label="搜索组织技能"
+            className="pl-9"
+          />
+        </div>
+      </div>
+
+      {noSearchHit ? (
+        <div className="oc-surface-recessed rounded-xl py-8 text-center text-meta text-faint">
+          没有匹配「{query.trim()}」的技能。
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          {showInstalled && (
+            <SkillSection
+              title="已启用"
+              subtitle="全组织成员对话默认可用"
+              empty={query.trim() ? "没有匹配的已启用技能。" : "组织尚未启用任何共享技能。"}
+              skills={filteredInstalled}
+              icon="installed"
+              renderActions={(s) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onAskInChat && (
+                    <Button
+                      variant={canManageSkills ? "secondary" : "primary"}
+                      size="sm"
+                      onClick={() => handleUseInChat(s)}
+                    >
+                      <MessageSquarePlus size={14} /> 在对话中使用
+                    </Button>
+                  )}
+                  {canManageSkills && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void uninstall(s)}
+                      disabled={busySlug === s.slug}
+                      aria-label={`移除技能 ${s.name}`}
+                      className="text-danger hover:bg-hover"
+                    >
+                      {busySlug === s.slug ? <Spinner size={14} /> : <Trash2 size={14} />}
+                      移除
+                    </Button>
+                  )}
+                </div>
+              )}
+            />
+          )}
+
+          {showAvailable && (
+            <SkillSection
+              title="市场可安装"
+              subtitle={
+                canManageSkills
+                  ? "一键安装后同步至组织内所有成员"
+                  : "以下技能可由组织管理员安装后全员共享"
+              }
+              empty={query.trim() ? "没有匹配的可安装技能。" : "当前没有待安装的共享技能。"}
+              skills={filteredAvailable}
+              icon="available"
+              renderActions={(s) =>
+                canManageSkills ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => void install(s)}
+                    disabled={busySlug === s.slug}
+                  >
+                    {busySlug === s.slug ? <Spinner size={14} /> : <Plus size={14} />}
+                    为全组织安装
+                  </Button>
+                ) : (
+                  <Badge tone="neutral" size="sm">
+                    待管理员安装
+                  </Badge>
+                )
+              }
+            />
+          )}
+        </div>
+      )}
+
       {confirmEl}
     </div>
   );
 }
 
-function Section({
+function SkillSection({
   title,
+  subtitle,
   empty,
   skills,
-  renderAction,
+  renderActions,
   icon = "installed",
 }: {
   title: string;
+  subtitle: string;
   empty: string;
   skills: OrgSkill[];
-  renderAction: (s: OrgSkill) => ReactNode;
-  /** installed = ✓ 强调色（已在组织内）；available = 中性技能图标（尚未安装）。 */
+  renderActions: (s: OrgSkill) => ReactNode;
   icon?: "installed" | "available";
 }) {
   return (
-    <div>
-      <div className="flex items-center justify-between pb-2.5">
-        <span className="text-caption font-semibold uppercase tracking-wide text-faint">
-          {title}
-        </span>
+    <section className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-caption font-semibold uppercase tracking-wide text-faint">{title}</h3>
+          <span className="text-caption text-faint">{subtitle}</span>
+        </div>
         <span className="oc-badge-craft rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
           {skills.length}
         </span>
@@ -189,38 +339,60 @@ function Section({
           {empty}
         </div>
       ) : (
-        <ul className="flex flex-col gap-2">
+        <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
           {skills.map((s) => (
             <li
               key={s.slug}
-              className="oc-surface-card oc-surface-card-hover flex items-center gap-3 rounded-xl px-3.5 py-3"
+              className="oc-surface-card oc-surface-card-hover flex min-w-0 flex-col justify-between gap-3 rounded-xl p-3.5"
             >
-              {icon === "installed" ? (
-                <span
-                  className="oc-icon-badge oc-icon-badge-accent size-9 rounded-lg"
-                  data-testid="org-skill-icon-installed"
-                >
-                  <Check size={16} strokeWidth={2} />
-                </span>
-              ) : (
-                <span
-                  className="oc-icon-badge size-9 rounded-lg"
-                  data-testid="org-skill-icon-available"
-                >
-                  <Boxes size={16} strokeWidth={1.75} />
-                </span>
-              )}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-section font-semibold text-fg">{s.name}</span>
-                {s.summary && (
-                  <span className="mt-0.5 block truncate text-caption text-muted">{s.summary}</span>
+              <div className="flex items-start gap-3">
+                {icon === "installed" ? (
+                  <span
+                    className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-lg"
+                    data-testid="org-skill-icon-installed"
+                  >
+                    <Check size={16} strokeWidth={2} />
+                  </span>
+                ) : (
+                  <span
+                    className="oc-icon-badge size-9 shrink-0 rounded-lg"
+                    data-testid="org-skill-icon-available"
+                  >
+                    <Boxes size={16} strokeWidth={1.75} />
+                  </span>
                 )}
-              </span>
-              <span className="shrink-0">{renderAction(s)}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-section font-semibold text-fg">{s.name}</span>
+                    {s.version && (
+                      <Badge tone="neutral" size="sm">
+                        v{s.version}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="truncate font-mono text-caption text-faint">{s.slug}</div>
+                  {s.summary && (
+                    <p className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted">
+                      {s.summary}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                <span className="text-caption tabular-nums text-faint">
+                  {icon === "installed"
+                    ? s.installed_at
+                      ? `启用于 ${shortTime(s.installed_at)}`
+                      : "全组织已启用"
+                    : "组织共享能力"}
+                </span>
+                <div className="shrink-0">{renderActions(s)}</div>
+              </div>
             </li>
           ))}
         </ul>
       )}
-    </div>
+    </section>
   );
 }

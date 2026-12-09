@@ -37,6 +37,8 @@ import type { ExpertsWorkspaceView, SummonExpertPayload } from "./manage/Experts
 import type { MemoryWorkspaceView } from "./manage/MemoryWorkspaceView";
 import type { PluginsWorkspaceView } from "./manage/PluginsWorkspaceView";
 import type { SkillsWorkspaceView } from "./manage/SkillsWorkspaceView";
+import type { OrgWorkspaceView } from "./org/OrgWorkspaceView";
+import type { OrgSection } from "./org/orgShared";
 import type { ProjectHome } from "./project/ProjectHome";
 import type { SitesWorkspaceView } from "./sites/SitesWorkspaceView";
 import type { StudioApp } from "./studio/StudioApp";
@@ -92,6 +94,7 @@ export type AppRouterViews = {
   >;
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
+  OrgWorkspaceView?: ComponentType<ComponentProps<typeof OrgWorkspaceView>>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -321,6 +324,11 @@ export type AppWorkspaceMainBranchProps = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  orgOpen?: boolean;
+  orgSection?: OrgSection;
+  onChangeOrgSection?: (section: OrgSection) => void;
+  user?: User | null;
+  onRefreshMe?: () => Promise<void> | void;
   onOpenPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
   agentId?: string;
   agents?: { id: string; name: string }[];
@@ -365,7 +373,7 @@ function hasSecondaryWorkspaceView(props: AppWorkspaceMainBranchProps): boolean 
   const { demo, auth, homeProject, projectHome } = props;
   if (homeProject && projectHome) return true;
   if (demo) return false;
-  if (props.expertsOpen || props.pluginsSkillsOpen) return true;
+  if (props.expertsOpen || props.pluginsSkillsOpen || props.orgOpen) return true;
   if (!auth) return false;
   return Boolean(
     (TASKBOARD_ENABLED && props.boardOpen) ||
