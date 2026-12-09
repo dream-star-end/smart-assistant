@@ -33,11 +33,25 @@ import {
 import { getPool } from '../db/index.js'
 import type { QueryRunner } from '../db/queries.js'
 import { consumeOAuthPendingState, putOAuthPendingState } from '../auth/oauthPendingStore.js'
+import {
+  NATIVE_REDIRECT_URI,
+  NATIVE_STATE_PREFIX,
+  buildNativeCallbackUrl,
+  buildNativeErrorUrl,
+  isNativeClientMode,
+  isNativeState,
+  isValidCodeChallenge,
+  issueNativeAuthCode,
+  nativeStartParamsFromQuery,
+  profileHintFromConfig,
+  validateNativeStartParams,
+  type NativeStartParams,
+} from '../auth/nativeAuth.js'
 import { saveGithubLink } from '../github/tokenStore.js'
 import { requireAuth } from './auth.js'
 import { invalidateReposCacheForUser } from './githubApi.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
-import { HttpError } from './util.js'
+import { HttpError, readJsonBody } from './util.js'
 
 // ─── test-injectable overrides ────────────────────────────────────────
 // Production code passes nothing; tests inject mocks to avoid real DB / fetch.
@@ -106,6 +120,37 @@ export async function handleGithubStart(
     throw err
   }
 
+  // OCV5-1168: native PKCE + Deep Link (`X-OpenClaude-Client-Mode: native` or `?client_mode=native`).
+  // Parameters come from the query, or (header-native only) the JSON body. Web never reads a body here.
+  let nativeStart: NativeStartParams | null = null
+  const startQuery = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`).searchParams
+  if (startQuery.get('client_mode') === 'native' || isNativeClientMode(req)) {
+    if (startQuery.has('code_challenge') || !isNativeClientMode(req)) {
+      nativeStart = nativeStartParamsFromQuery(startQuery)
+    } else {
+      const body = (await readJsonBody(req)) as Record<string, unknown> | undefined
+      nativeStart = validateNativeStartParams(body && typeof body === 'object' ? body : {})
+    }
+  }
+  if (nativeStart) {
+    const nativeResult = startGithubOAuth({ cfg, statePrefix: NATIVE_STATE_PREFIX })
+    await putOAuthPendingState({
+      provider: 'github',
+      state: nativeResult.state,
+      payload: {
+        userId: user.id,
+        clientMode: 'native',
+        codeChallenge: nativeStart.codeChallenge,
+        redirectUri: nativeStart.redirectUri,
+      },
+      runner: overrides.pendingRunner,
+      key: overrides.pendingKey,
+    })
+    ctx.log.info('github_start_native', { sub: user.id })
+    sendJson(res, 200, { authorizeUrl: nativeResult.authorizeUrl, state: nativeResult.state })
+    return
+  }
+
   const result = startGithubOAuth({ cfg })
   // pending state 迁 PG:state→userId 绑定原子落库(跨 slot callback 天然成立)。
   // MINOR 1:payload 里 userId **保持字符串**(user.id 本就是 bigint-as-string)——不 Number() 强转,
@@ -149,6 +194,12 @@ export async function handleGithubCallback(
   const queryCode = url.searchParams.get('code') ?? ''
   const queryError = url.searchParams.get('error')
   const cookieState = readGithubStateCookie(req)
+
+  // OCV5-1168: native states (`nat_<32 hex>`, only minted by native start) never use the cookie path.
+  if (isNativeState(queryState)) {
+    await handleGithubNativeCallback(res, ctx, overrides, { queryState, queryCode, queryError })
+    return
+  }
 
   // 1) state 双因素校验先于一切分支
   // (同 LDC 设计:state 不匹配不写 Set-Cookie,不消费 nonce)
@@ -264,4 +315,102 @@ export async function handleGithubCallback(
     login: exchanged.githubUser.login,
   })
   sendRedirect(res, '/?github_linked=1')
+}
+
+// ─── native callback (OCV5-1168) ─────────────────────────────────────
+
+function sendNativeRedirect(res: ServerResponse, location: string): void {
+  res.statusCode = 302
+  res.setHeader('Location', location)
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.end('Redirecting to OpenClaude\n')
+}
+
+async function handleGithubNativeCallback(
+  res: ServerResponse,
+  ctx: RequestContext,
+  overrides: GithubCallbackOverrides,
+  q: { queryState: string; queryCode: string; queryError: string | null },
+): Promise<void> {
+  const exchanger = overrides.exchanger ?? exchangeGithubOAuth
+  const { queryState: state, queryCode, queryError } = q
+  let profileHint = ''
+  try {
+    profileHint = profileHintFromConfig(readGithubConfig().redirectUri)
+  } catch { /* config absent → omit hint */ }
+  const fail = (code: string): void =>
+    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint }))
+
+  const pending = await consumeOAuthPendingState({
+    provider: 'github',
+    state,
+    runner: overrides.pendingRunner,
+    key: overrides.pendingKey,
+  })
+  if (
+    !pending ||
+    pending.clientMode !== 'native' ||
+    typeof pending.userId !== 'string' ||
+    !isValidCodeChallenge(pending.codeChallenge) ||
+    pending.redirectUri !== NATIVE_REDIRECT_URI
+  ) {
+    ctx.log.warn('github_native_callback_pending_miss', {})
+    fail('state_mismatch')
+    return
+  }
+  const userId = pending.userId
+  if (queryError) {
+    ctx.log.info('github_native_callback_provider_error', { error: queryError })
+    fail('exchange_failed')
+    return
+  }
+  if (!queryCode) {
+    fail('state_mismatch')
+    return
+  }
+  let cfg: ReturnType<typeof readGithubConfig>
+  try {
+    cfg = readGithubConfig()
+  } catch (err) {
+    if (err instanceof GithubConfigMissingError) {
+      fail('server_error')
+      return
+    }
+    throw err
+  }
+  let exchanged: Awaited<ReturnType<typeof exchangeGithubOAuth>>
+  try {
+    exchanged = await exchanger({ code: queryCode, cfg })
+  } catch (err) {
+    if (err instanceof GithubOAuthError) {
+      ctx.log.warn('github_native_callback_exchange_failed', { code: err.code })
+      fail('exchange_failed')
+      return
+    }
+    throw err
+  }
+  // Security (T2 P0): NEVER persist github_links before PKCE verification in /api/auth/oauth/exchange.
+  // Stash the exchanged link payload AEAD-encrypted behind the 60s single-use auth_code; exchange
+  // verifies code_verifier + authenticated caller identity + active account before persisting.
+  const code = await issueNativeAuthCode(
+    {
+      provider: 'github',
+      kind: 'link',
+      userId,
+      codeChallenge: pending.codeChallenge,
+      redirectUri: NATIVE_REDIRECT_URI,
+      linkPayload: {
+        githubUserId: exchanged.githubUser.id,
+        login: exchanged.githubUser.login,
+        avatarUrl: exchanged.githubUser.avatar_url,
+        scopes: exchanged.scopes,
+        accessToken: exchanged.accessToken,
+      },
+    },
+    { runner: overrides.pendingRunner, key: overrides.pendingKey },
+  )
+  ctx.log.info('github_native_callback_staged', { sub: userId, ghId: exchanged.githubUser.id })
+  sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint: profileHintFromConfig(cfg.redirectUri) }))
 }

@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Pool } from "pg";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
+import { getBearerToken } from "../authHelpers.js";
+import { invalidateReposCacheForUser } from "../githubApi.js";
+import { getPool } from "../../db/index.js";
+import { saveGithubLink } from "../../github/tokenStore.js";
 import { contractPayload, enforceRequestContract } from "../contractValidator.js";
 import {
   AuthLoginResponseSchema,
@@ -22,7 +27,17 @@ import {
 } from "../../auth/verify.js";
 import { login, LoginError, logout, refresh, RefreshError } from "../../auth/login.js";
 import { recordProductFrictionEvent } from "../../productFriction/events.js";
-import { query } from "../../db/queries.js";
+import { query, tx, type QueryRunner } from "../../db/queries.js";
+import { refreshTokenHash, signAccess, verifyAccess } from "../../auth/jwt.js";
+import {
+  NATIVE_REDIRECT_URI,
+  consumeNativeAuthCode,
+  isNativeClientMode,
+  isValidCodeVerifier,
+  readNativeRefreshHeader,
+  verifyPkceS256,
+} from "../../auth/nativeAuth.js";
+import { bindNativeDevice, parseNativeDeviceInput } from "../../auth/nativeDeviceBinding.js";
 import { verifyCommercialJwtSync } from "../../auth/jwtSync.js";
 import { getSystemSetting } from "../../admin/systemSettings.js";
 import {
@@ -181,6 +196,9 @@ export async function handleLogin(
   const body = await readJsonBody(req);
   // OCV5-1151: boundary contract check (observe-only unless OC_CONTRACT_STRICT_REQ=1).
   enforceRequestContract("POST /api/auth/login", body, ctx.log);
+  // OCV5-1168: native opt-in (header or body.client_mode). Web requests keep the cookie model.
+  const native = isNativeClientMode(req, body);
+  const nativeDevice = native ? parseNativeDeviceInput(body) : null;
   const loginEmail = (body as { email?: unknown } | null)?.email;
   if (typeof loginEmail === "string" && loginEmail.length > 0) {
     const emailCfg = deps.rateLimits?.loginEmail ?? DEFAULT_RATE_LIMITS.loginEmail;
@@ -199,9 +217,18 @@ export async function handleLogin(
       clientIp: reissueClientIp(req, ctx),
       userAgent: ctx.userAgent ?? undefined,
       requireEmailVerified: deps.requireEmailVerified,
-      replaceRefreshToken: readRefreshCookie(req),
+      replaceRefreshToken: native ? readNativeRefreshHeader(req) : readRefreshCookie(req),
     });
-    const lane = await applyIssuedSessionCookies(req, res, deps, result);
+    // Native: no oc_rt / oc_session / lane cookies — the refresh token travels in the JSON body.
+    const lane = native ? "active" : await applyIssuedSessionCookies(req, res, deps, result);
+    if (native && nativeDevice) {
+      try {
+        await bindNativeDevice({ ...nativeDevice, userId: result.user.id, rawRefreshToken: result.refresh_token });
+      } catch (bindErr) {
+        await logout(result.refresh_token).catch(() => undefined);
+        throw bindErr;
+      }
+    }
     await emitAuthFunnel({
       correlation: ctx.requestId,
       userId: result.user.id,
@@ -212,23 +239,25 @@ export async function handleLogin(
     const studioAvailable = deps.studio
       ? deps.studio.access.allows({ id: result.user.id, role: result.user.role })
       : false;
-    sendJson(
-      res,
-      200,
-      contractPayload(
-        AuthLoginResponseSchema,
-        {
-          user: { ...result.user, studio_available: studioAvailable },
-          access_token: result.access_token,
-          access_exp: result.access_exp,
-          refresh_exp: result.refresh_exp,
-          remember: result.remember,
-          lane,
-        },
-        ctx.log,
-        "POST /api/auth/login",
-      ),
+    const loginPayload = contractPayload(
+      AuthLoginResponseSchema,
+      {
+        user: { ...result.user, studio_available: studioAvailable },
+        access_token: result.access_token,
+        access_exp: result.access_exp,
+        refresh_exp: result.refresh_exp,
+        remember: result.remember,
+        lane,
+      },
+      ctx.log,
+      "POST /api/auth/login",
     );
+    if (native) {
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ...loginPayload, refresh_token: result.refresh_token });
+      return;
+    }
+    sendJson(res, 200, loginPayload);
   } catch (err) {
     if (err instanceof LoginError) {
       const map: Record<string, { status: number }> = {
@@ -305,14 +334,33 @@ export async function handleCheckVerification(
   sendJson(res, 200, { verified });
 }
 
-async function readRefreshTokenFromRequest(req: IncomingMessage): Promise<string | null> {
-  const fromCookie = readRefreshCookie(req);
-  if (fromCookie) return fromCookie;
-  const body = (await readJsonBody(req)) as { refresh_token?: unknown } | undefined;
-  if (body && typeof body === "object" && typeof (body as Record<string, unknown>).refresh_token === "string") {
-    return (body as { refresh_token: string }).refresh_token;
+/**
+ * Refresh credential lookup.
+ *   native (`X-OpenClaude-Client-Mode: native`): X-OpenClaude-Refresh-Token > body.refresh_token ONLY.
+ *     The oc_rt cookie is deliberately NEVER a native credential: otherwise script running on the web
+ *     origin could add the native header, let the browser attach the HttpOnly cookie, and read the
+ *     rotated refresh token out of the JSON body — defeating HttpOnly.
+ *   web (default, unchanged):                      oc_rt cookie > body.refresh_token (legacy migration path)
+ * `native` is also true for a body-only `client_mode: "native"` when no cookie was sent (web order
+ * never reads the body when a cookie exists, so cookie-bearing web requests are byte-for-byte as before).
+ */
+export async function readRefreshCredentials(req: IncomingMessage): Promise<{ token: string | null; native: boolean }> {
+  const bodyToken = (body: unknown): string | null => {
+    if (body && typeof body === "object" && typeof (body as Record<string, unknown>).refresh_token === "string") {
+      return (body as { refresh_token: string }).refresh_token;
+    }
+    return null;
+  };
+  if (isNativeClientMode(req)) {
+    const fromHeader = readNativeRefreshHeader(req);
+    if (fromHeader) return { token: fromHeader, native: true };
+    const fromBody = bodyToken(await readJsonBody(req));
+    return { token: fromBody, native: true };
   }
-  return null;
+  const fromCookie = readRefreshCookie(req);
+  if (fromCookie) return { token: fromCookie, native: false };
+  const body = (await readJsonBody(req)) as { refresh_token?: unknown } | undefined;
+  return { token: bodyToken(body), native: isNativeClientMode(req, body) };
 }
 
 export async function handleRefresh(
@@ -324,7 +372,7 @@ export async function handleRefresh(
   const cfg = deps.rateLimits?.refresh ?? DEFAULT_RATE_LIMITS.refresh;
   await enforceRateLimit(deps, cfg, ctx.clientIp);
 
-  const rawRefresh = await readRefreshTokenFromRequest(req);
+  const { token: rawRefresh, native } = await readRefreshCredentials(req);
   if (!rawRefresh) {
     throw new HttpError(400, "VALIDATION", "refresh_token is required");
   }
@@ -338,31 +386,36 @@ export async function handleRefresh(
         ctx.log.info("refresh_reissued", { family_id: ev.family_id, user_id: ev.user_id });
       },
     });
-    const cookieTtl = Math.max(1, r.refresh_exp - Math.floor(Date.now() / 1000));
-    setRefreshCookie(res, r.refresh_token, cookieTtl, {
-      secure: deps.refreshCookieSecure,
-      persistent: r.remember,
-    });
-    const lane = await resolveLaneAndApply(req, res, r.user_id, deps.refreshCookieSecure);
-    sendJson(
-      res,
-      200,
-      contractPayload(
-        AuthRefreshResponseSchema,
-        {
-          access_token: r.access_token,
-          access_exp: r.access_exp,
-          remember: r.remember,
-          lane,
-        },
-        ctx.log,
-        "POST /api/auth/refresh",
-      ),
+    if (!native) {
+      const cookieTtl = Math.max(1, r.refresh_exp - Math.floor(Date.now() / 1000));
+      setRefreshCookie(res, r.refresh_token, cookieTtl, {
+        secure: deps.refreshCookieSecure,
+        persistent: r.remember,
+      });
+    }
+    const lane = native ? "active" : await resolveLaneAndApply(req, res, r.user_id, deps.refreshCookieSecure);
+    const refreshPayload = contractPayload(
+      AuthRefreshResponseSchema,
+      {
+        access_token: r.access_token,
+        access_exp: r.access_exp,
+        remember: r.remember,
+        lane,
+      },
+      ctx.log,
+      "POST /api/auth/refresh",
     );
+    if (native) {
+      // Header/body rotation: new refresh token returned in JSON, never as a cookie.
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ...refreshPayload, refresh_token: r.refresh_token, refresh_exp: r.refresh_exp });
+      return;
+    }
+    sendJson(res, 200, refreshPayload);
   } catch (err) {
     if (err instanceof RefreshError) {
       const status = err.code === "VALIDATION" ? 400 : 401;
-      if (err.code === "INVALID_REFRESH") {
+      if (err.code === "INVALID_REFRESH" && !native) {
         clearRefreshCookie(res, { secure: deps.refreshCookieSecure });
       }
       throw new HttpError(status, err.code, err.message);
@@ -380,9 +433,9 @@ export async function handleLogout(
   const cfg = deps.rateLimits?.logout ?? DEFAULT_RATE_LIMITS.logout;
   await enforceRateLimit(deps, cfg, ctx.clientIp);
 
-  const rawRefresh = (await readRefreshTokenFromRequest(req)) ?? "";
-  const r = await logout(rawRefresh);
-  clearRefreshCookie(res, { secure: deps.refreshCookieSecure });
+  const { token, native } = await readRefreshCredentials(req);
+  const r = await logout(token ?? "");
+  if (!native) clearRefreshCookie(res, { secure: deps.refreshCookieSecure });
   sendJson(
     res,
     200,
@@ -561,4 +614,175 @@ export async function handleClearSession(
 ): Promise<void> {
   appendOcSessionCookie(req, res, "", 0);
   sendJson(res, 200, { ok: true });
+}
+
+// ─── POST /api/auth/oauth/exchange (OCV5-1168 native PKCE) ────────────────────
+
+export interface OAuthExchangeOverrides {
+  runner?: QueryRunner;
+  poolFactory?: () => Pool;
+  key?: Buffer;
+  now?: () => number;
+}
+
+const OAUTH_EXCHANGE_RATE_LIMIT: RateLimitConfig = { scope: "oauth_exchange", windowSeconds: 60, max: 30 };
+const invalidGrant = (): HttpError => new HttpError(400, "INVALID_GRANT", "authorization code is invalid, expired or already used");
+
+/**
+ * Exchange the one-time deep-link `code` (+ PKCE `code_verifier`) for a native session or deferred
+ * account link. The code is consumed atomically BEFORE the verifier is checked, so a wrong verifier
+ * burns it (no online guessing) and replays always fail. No cookie of any kind is written.
+ */
+export async function handleOAuthExchange(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: OAuthExchangeOverrides = {},
+): Promise<void> {
+  await enforceRateLimit(deps, OAUTH_EXCHANGE_RATE_LIMIT, ctx.clientIp);
+  res.setHeader("Cache-Control", "no-store");
+  const body = (await readJsonBody(req)) as Record<string, unknown> | undefined;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "VALIDATION", "code and code_verifier are required");
+  }
+  const { code, code_verifier: codeVerifier, redirect_uri: redirectUri } = body;
+  if (typeof code !== "string" || !isValidCodeVerifier(codeVerifier)) {
+    throw new HttpError(400, "VALIDATION", "code and code_verifier are required");
+  }
+  if (redirectUri !== undefined && redirectUri !== NATIVE_REDIRECT_URI) {
+    throw new HttpError(400, "VALIDATION", "redirect_uri is not allowed");
+  }
+  // Validate device input before the code is burned (malformed requests must not consume codes).
+  const device = parseNativeDeviceInput(body);
+
+  const grant = await consumeNativeAuthCode(code, { runner: overrides.runner, key: overrides.key });
+  if (!grant || !verifyPkceS256(codeVerifier, grant.codeChallenge)) {
+    if (grant?.session?.refresh_token) {
+      await logout(grant.session.refresh_token).catch(() => undefined);
+    }
+    throw invalidGrant();
+  }
+
+  if (grant.kind === "link") {
+    // T2 P0: Persist deferred GitHub link ONLY after PKCE + authenticated initiating caller + active account.
+    const bearer = getBearerToken(req);
+    if (!bearer) {
+      throw new HttpError(401, "UNAUTHORIZED", "missing or malformed authorization header");
+    }
+    let claims;
+    try {
+      claims = await verifyAccess(bearer, deps.jwtSecret);
+    } catch {
+      throw new HttpError(401, "UNAUTHORIZED", "invalid or expired token");
+    }
+    if (claims.sub !== grant.userId) {
+      throw new HttpError(403, "FORBIDDEN", "link grant belongs to a different user");
+    }
+    const account = await query<{ role: string; status: string }>(
+      `SELECT role, status FROM users WHERE id = $1::bigint AND deleted_at IS NULL`,
+      [grant.userId],
+      overrides.runner,
+    );
+    const acct = account.rows[0];
+    if (!acct || acct.status !== "active" || (acct.role !== "user" && acct.role !== "admin")) {
+      throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
+    }
+    const lp = grant.linkPayload;
+    if (
+      !lp ||
+      typeof lp.githubUserId !== "number" ||
+      typeof lp.login !== "string" ||
+      typeof lp.scopes !== "string" ||
+      typeof lp.accessToken !== "string" ||
+      lp.accessToken.length === 0
+    ) {
+      throw invalidGrant();
+    }
+    const pool = (overrides.poolFactory ?? getPool)();
+    try {
+      await saveGithubLink({
+        pool,
+        userId: Number(grant.userId),
+        profile: {
+          githubUserId: lp.githubUserId,
+          login: lp.login,
+          avatarUrl: lp.avatarUrl ?? null,
+          scopes: lp.scopes,
+        },
+        accessToken: lp.accessToken,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === "GITHUB_ACCOUNT_ALREADY_LINKED") {
+        throw new HttpError(409, "ACCOUNT_ALREADY_LINKED", "GitHub account is already linked");
+      }
+      throw err;
+    }
+    invalidateReposCacheForUser(grant.userId);
+    sendJson(res, 200, { linked: grant.provider, user: { id: grant.userId } });
+    return;
+  }
+
+  const session = grant.session;
+  if (!session) throw invalidGrant();
+  const tokenHash = refreshTokenHash(session.refresh_token);
+
+  const verifyActiveAndBind = async (
+    activeRunner: QueryRunner,
+  ): Promise<{ role: "user" | "admin"; access: Awaited<ReturnType<typeof signAccess>> }> => {
+    // T2 P1/R2: Lock & verify the refresh family is live, optionally bind device, and sign the
+    // access JWT ALL inside the same row-locked transaction before commit (no post-commit/pre-sign race).
+    const rowRes = await query<{ role: string; status: string; refresh_family_id: string }>(
+      `SELECT u.role, u.status, rt.family_id::text AS refresh_family_id
+         FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
+        WHERE rt.token_hash = $1 AND rt.user_id = $2::bigint
+          AND rt.revoked_at IS NULL AND rt.rotated_to_id IS NULL
+          AND rt.expires_at > CURRENT_TIMESTAMP
+          AND u.deleted_at IS NULL
+        FOR UPDATE OF rt
+        LIMIT 1`,
+      [tokenHash, grant.userId],
+      activeRunner,
+    );
+    const row = rowRes.rows[0];
+    if (!row) {
+      throw new HttpError(401, "INVALID_GRANT", "session is no longer valid");
+    }
+    if (row.status !== "active" || (row.role !== "user" && row.role !== "admin")) {
+      throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
+    }
+    if (device) {
+      await bindNativeDevice(
+        { ...device, userId: grant.userId, rawRefreshToken: session.refresh_token },
+        { runner: activeRunner, key: overrides.key, now: overrides.now },
+      );
+    }
+    const access = await signAccess({ sub: grant.userId, role: row.role }, deps.jwtSecret);
+    return { role: row.role, access };
+  };
+
+  let verified: { role: "user" | "admin"; access: Awaited<ReturnType<typeof signAccess>> };
+  try {
+    verified = overrides.runner
+      ? await verifyActiveAndBind(overrides.runner)
+      : await tx((client) => verifyActiveAndBind(client as unknown as QueryRunner));
+  } catch (err) {
+    if (err instanceof HttpError && err.status !== 401) {
+      await logout(session.refresh_token).catch(() => undefined);
+    }
+    throw err;
+  }
+
+  const studioAvailable = deps.studio
+    ? deps.studio.access.allows({ id: grant.userId, role: verified.role })
+    : false;
+  sendJson(res, 200, {
+    user: { ...session.user, role: verified.role, studio_available: studioAvailable },
+    access_token: verified.access.token,
+    access_exp: verified.access.exp,
+    refresh_token: session.refresh_token,
+    refresh_exp: session.refresh_exp,
+    remember: session.remember,
+    lane: "active",
+  });
 }

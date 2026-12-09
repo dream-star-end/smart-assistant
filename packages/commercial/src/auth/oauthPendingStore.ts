@@ -40,11 +40,23 @@ const log = rootLogger.child({ subsys: "oauthPendingStore" });
 
 export type OAuthProvider = "github" | "linuxdo";
 
+/**
+ * OCV5-1168 native auth channel namespaces. They reuse the same short-TTL, hash-only,
+ * AEAD-encrypted table (no new table / retention surface); the namespace is baked into
+ * state_hash exactly like `provider`, so records can never cross namespaces:
+ *   - native_code      one-time auth_code (60s) → bound code_challenge/userId/redirectUri/provider
+ *   - native_device    (userId, deviceId) → device public key + trust tier + refresh family binding
+ *   - native_nonce     ReauthProof replay-protection nonces
+ *   - native_challenge ReauthProof single-use server challenges bound to (user, action, preview, device, op)
+ */
+export type NativeStoreNamespace = "native_code" | "native_device" | "native_nonce" | "native_challenge";
+type StoreNamespace = OAuthProvider | NativeStoreNamespace;
+
 /** 默认 TTL:10min,与旧进程内 Map 的 PENDING_TTL_MS 对齐。 */
 export const OAUTH_PENDING_TTL_MS = 10 * 60 * 1000;
 
 /** state_hash = sha256(provider:state) hex —— provider 参与哈希,跨 provider 天然不撞。 */
-function hashState(provider: OAuthProvider, state: string): string {
+function hashState(provider: StoreNamespace, state: string): string {
   return createHash("sha256").update(`${provider}:${state}`).digest("hex");
 }
 
@@ -167,4 +179,185 @@ export async function gcExpiredOAuthPendingStates(
     runner,
   );
   return r.rowCount ?? 0;
+}
+
+
+// ─── OCV5-1168: native auth channel records ──────────────────────────────
+
+export interface PutNativeRecordOpts {
+  namespace: NativeStoreNamespace;
+  /** Logical id (raw auth_code / "userId:deviceId"); only its namespaced sha256 is stored. */
+  id: string;
+  payload: Record<string, unknown>;
+  ttlMs: number;
+  /** true → overwrite an existing row (device re-binding); false → plain INSERT (conflict throws). */
+  upsert?: boolean;
+  runner?: QueryRunner;
+  key?: Buffer;
+  now?: () => number;
+}
+
+export async function putNativeRecord(opts: PutNativeRecordOpts): Promise<void> {
+  const now = opts.now ?? Date.now;
+  const stateHash = hashState(opts.namespace, opts.id);
+  const key = opts.key ?? loadKmsKey();
+  try {
+    const enc = encrypt(JSON.stringify(opts.payload), key, Buffer.from(stateHash));
+    const expiresAt = new Date(now() + opts.ttlMs);
+    await query(
+      `INSERT INTO oauth_pending_states (state_hash, payload, expires_at)
+       VALUES ($1, $2, $3)${
+         opts.upsert
+           ? ` ON CONFLICT (state_hash) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`
+           : ""
+       }`,
+      [stateHash, packPayload(enc.ciphertext, enc.nonce), expiresAt],
+      opts.runner,
+    );
+  } finally {
+    if (!opts.key) zeroBuffer(key);
+  }
+  try {
+    await gcExpiredOAuthPendingStates(opts.runner, now);
+  } catch (err) {
+    log.warn("oauth_pending_gc_failed", { err: (err as Error).message });
+  }
+}
+
+function openNativePayload(row: { payload: string }, stateHash: string, namespace: StoreNamespace, kmsKey?: Buffer): Record<string, unknown> | null {
+  const unpacked = unpackPayload(row.payload);
+  if (!unpacked) {
+    log.warn("oauth_pending_payload_malformed", { provider: namespace });
+    return null;
+  }
+  const key = kmsKey ?? loadKmsKey();
+  try {
+    const pt = decryptToBuffer(unpacked.ciphertext, unpacked.nonce, key, Buffer.from(stateHash));
+    try {
+      return JSON.parse(pt.toString("utf8")) as Record<string, unknown>;
+    } finally {
+      pt.fill(0);
+    }
+  } catch {
+    log.warn("oauth_pending_decrypt_failed", { provider: namespace });
+    return null;
+  } finally {
+    if (!kmsKey) zeroBuffer(key);
+  }
+}
+
+/** Atomic single-use consume (DELETE … RETURNING). Replay / expiry / tamper → null. */
+export async function consumeNativeRecord(opts: {
+  namespace: NativeStoreNamespace;
+  id: string;
+  runner?: QueryRunner;
+  key?: Buffer;
+}): Promise<Record<string, unknown> | null> {
+  const stateHash = hashState(opts.namespace, opts.id);
+  const r = await query<{ payload: string }>(
+    `DELETE FROM oauth_pending_states
+      WHERE state_hash = $1 AND expires_at > now()
+      RETURNING payload`,
+    [stateHash],
+    opts.runner,
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return openNativePayload(row, stateHash, opts.namespace, opts.key);
+}
+
+/** Non-consuming read (device binding lookup). Expired / tampered → null. */
+export async function peekNativeRecord(opts: {
+  namespace: NativeStoreNamespace;
+  id: string;
+  runner?: QueryRunner;
+  key?: Buffer;
+}): Promise<Record<string, unknown> | null> {
+  const stateHash = hashState(opts.namespace, opts.id);
+  const r = await query<{ payload: string }>(
+    `SELECT payload FROM oauth_pending_states
+      WHERE state_hash = $1 AND expires_at > now()
+      LIMIT 1`,
+    [stateHash],
+    opts.runner,
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return openNativePayload(row, stateHash, opts.namespace, opts.key);
+}
+
+/**
+ * Atomically insert a new native record ONLY if no live row exists for `(namespace, id)`.
+ * Returns `true` if this caller atomically created (or reclaimed an expired) row, or `false` if a
+ * live row already exists (concurrent bind protection, T2 R2).
+ */
+export async function insertNativeRecordIfAbsent(
+  opts: Omit<PutNativeRecordOpts, "upsert">,
+): Promise<boolean> {
+  const now = opts.now ?? Date.now;
+  const stateHash = hashState(opts.namespace, opts.id);
+  const key = opts.key ?? loadKmsKey();
+  try {
+    const enc = encrypt(JSON.stringify(opts.payload), key, Buffer.from(stateHash));
+    const expiresAt = new Date(now() + opts.ttlMs);
+    const r = await query<{ state_hash: string }>(
+      `INSERT INTO oauth_pending_states (state_hash, payload, expires_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (state_hash) DO UPDATE
+         SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
+         WHERE oauth_pending_states.expires_at <= now()
+       RETURNING state_hash`,
+      [stateHash, packPayload(enc.ciphertext, enc.nonce), expiresAt],
+      opts.runner,
+    );
+    return r.rows.length === 1;
+  } finally {
+    if (!opts.key) zeroBuffer(key);
+  }
+}
+
+/** Transactional row-locking read (`FOR UPDATE`) for conflict resolution on an existing binding. */
+export async function peekNativeRecordForUpdate(opts: {
+  namespace: NativeStoreNamespace;
+  id: string;
+  runner?: QueryRunner;
+  key?: Buffer;
+}): Promise<Record<string, unknown> | null> {
+  const stateHash = hashState(opts.namespace, opts.id);
+  const r = await query<{ payload: string }>(
+    `SELECT payload FROM oauth_pending_states
+      WHERE state_hash = $1 AND expires_at > now()
+      FOR UPDATE
+      LIMIT 1`,
+    [stateHash],
+    opts.runner,
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return openNativePayload(row, stateHash, opts.namespace, opts.key);
+}
+
+/**
+ * Atomically claim a replay-protection nonce. true = first use (now recorded for ttlMs);
+ * false = already claimed and still live (replay). An expired row is re-claimable.
+ */
+export async function claimNativeNonce(opts: {
+  id: string;
+  ttlMs: number;
+  runner?: QueryRunner;
+  now?: () => number;
+}): Promise<boolean> {
+  const now = opts.now ?? Date.now;
+  const stateHash = hashState("native_nonce", opts.id);
+  const r = await query<{ state_hash: string }>(
+    `INSERT INTO oauth_pending_states (state_hash, payload, expires_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (state_hash) DO UPDATE
+       SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
+       WHERE oauth_pending_states.expires_at <= now()
+     RETURNING state_hash`,
+    [stateHash, "nonce", new Date(now() + opts.ttlMs)],
+    opts.runner,
+  );
+  return r.rows.length === 1;
 }

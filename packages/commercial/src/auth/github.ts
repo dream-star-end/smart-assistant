@@ -172,9 +172,11 @@ export function readGithubStateCookie(req: IncomingMessage): string | null {
  */
 export function startGithubOAuth(opts: {
   cfg: GithubOAuthConfig
+  /** OCV5-1168: native PKCE flow tags its state (`nat_`) so callback can route without peeking pending. */
+  statePrefix?: string
 }): { authorizeUrl: string; state: string } {
   const { cfg } = opts
-  const state = randomBytes(16).toString('hex')
+  const state = `${opts.statePrefix ?? ''}${randomBytes(16).toString('hex')}`
 
   const params = new URLSearchParams({
     client_id: cfg.clientId,

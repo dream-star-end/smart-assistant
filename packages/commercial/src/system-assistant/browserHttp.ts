@@ -5,7 +5,13 @@ import { SystemActionError } from '@openclaude/storage'
 import type { QueryRunner } from '../db/queries.js'
 import { requireAuth } from '../http/auth.js'
 import { HttpError, sendJson } from '../http/util.js'
-import { requireBrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
+import {
+  authenticateNativeConfirmationCaller, requireBrowserConfirmationPrincipal, requireNativeConfirmationPrincipal,
+  type BrowserConfirmationPrincipal,
+} from '../auth/browserConfirmation.js'
+import { isNativeClientMode } from '../auth/nativeAuth.js'
+import { loadNativeDeviceBinding, verifyEnrolledDeviceCertActive } from '../auth/nativeDeviceBinding.js'
+import { issueNativeReauthChallenge, type ReauthOperation } from '../auth/nativeReauthProof.js'
 import { readSystemActionBody } from './httpLifetime.js'
 import { SystemOperationRejected } from './operations.js'
 import type { SystemActionsService } from './service.js'
@@ -13,8 +19,13 @@ import type { SystemActionsService } from './service.js'
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 const readPath = new RegExp(`^/api/me/system-actions/(${UUID})(/result)?$`)
 const writePath = new RegExp(`^/api/auth/system-actions/(${UUID})/(challenge|confirm|deny|reconcile)$`)
+const reauthChallengePath = new RegExp(`^/api/auth/system-actions/(${UUID})/reauth-challenge$`)
 const challengeSchema = z.object({ deviceId: z.string().uuid(), previewHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
 const confirmSchema = challengeSchema.extend({ nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict()
+const reauthChallengeSchema = z.object({
+  deviceId: z.string().uuid(),
+  operation: z.enum(['challenge', 'confirm', 'deny', 'reconcile']),
+}).strict()
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
   const result = schema.safeParse(raw)
   if (!result.success) throw new HttpError(400, 'INVALID_INPUT', '请重新打开确认。')
@@ -32,22 +43,69 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
     const path = new URL(req.url ?? '/', 'http://system-actions.invalid').pathname
     const read = readPath.exec(path)
     const write = writePath.exec(path)
-    if (!read && !write) throw new HttpError(404, 'NOT_FOUND', '操作不存在。')
+    const reauthChallenge = reauthChallengePath.exec(path)
+    if (!read && !write && !reauthChallenge) throw new HttpError(404, 'NOT_FOUND', '操作不存在。')
+    const authenticateActiveCaller = async () => {
+      const user = await requireAuth(req, deps.jwtSecret)
+      const active = await deps.runner.query<{ role: string }>("SELECT role FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL", [user.id])
+      if (active.rows[0]?.role !== user.role) throw new HttpError(403, 'FORBIDDEN', '请重新登录后查看。')
+      return user
+    }
     try {
       if (read) {
         if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET required')
-        const user = await requireAuth(req, deps.jwtSecret)
-        const active = await deps.runner.query<{ role: string }>("SELECT role FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL", [user.id])
-        if (active.rows[0]?.role !== user.role) throw new HttpError(403, 'FORBIDDEN', '请重新登录后查看。')
+        const user = await authenticateActiveCaller()
         sendJson(res, 200, read[2] ? deps.service.result(user.id, read[1]!) : deps.service.detail(user.id, read[1]!))
         return
       }
+      if (reauthChallenge) {
+        if (!isNativeClientMode(req)) throw new HttpError(404, 'NOT_FOUND', '操作不存在。')
+        if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST required')
+        const user = await authenticateActiveCaller()
+        const rawBody = await readSystemActionBody(req, 4 * 1024, signal)
+        const input = parse(reauthChallengeSchema, rawBody)
+        const binding = await loadNativeDeviceBinding(user.id, input.deviceId, { runner: deps.runner })
+        if (!binding || binding.trustTier !== 'enrolled_cert' || !binding.certFp) {
+          throw new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在本机重新验证身份后再确认。')
+        }
+        const certLive = await verifyEnrolledDeviceCertActive(user.id, binding.deviceId, binding.certFp, deps.runner)
+        if (!certLive) {
+          throw new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在本机重新验证身份后再确认。')
+        }
+        const actionId = reauthChallenge[1]!
+        const detail = deps.service.detail(user.id, actionId)
+        const issued = await issueNativeReauthChallenge(
+          { userId: user.id, actionId, previewHash: detail.previewHash, deviceId: input.deviceId, operation: input.operation },
+          { runner: deps.runner },
+        )
+        sendJson(res, 200, { ...issued, previewHash: detail.previewHash, operation: input.operation })
+        return
+      }
       if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST required')
-      // Origin / Fetch Metadata / independent HttpOnly refresh proof are checked on every POST.
-      const principal = await requireBrowserConfirmationPrincipal(req, deps)
-      const body = await readSystemActionBody(req, 16 * 1024, signal)
       const id = write![1]!
-      const action = write![2]!
+      const action = write![2]! as ReauthOperation
+      const nativeMode = isNativeClientMode(req)
+      let principal: BrowserConfirmationPrincipal
+      let body: unknown
+      if (nativeMode) {
+        // OCV5-1168 native path: Bearer + device-key ReauthProof bound to operation + serverChallenge + action/preview/device.
+        const caller = await authenticateNativeConfirmationCaller(req, deps)
+        body = await readSystemActionBody(req, 16 * 1024, signal)
+        const bodyObj = body && typeof body === 'object' ? (body as Record<string, unknown>) : null
+        const bodyDevice = bodyObj?.deviceId
+        const bodyNonce = action === 'confirm' ? bodyObj?.nonce : undefined
+        principal = await requireNativeConfirmationPrincipal(caller, {
+          operation: action,
+          actionId: id,
+          previewHash: deps.service.detail(caller.claims.sub, id).previewHash,
+          ...(typeof bodyDevice === 'string' ? { deviceId: bodyDevice } : {}),
+          ...(typeof bodyNonce === 'string' ? { serverChallenge: bodyNonce } : {}),
+        }, deps)
+      } else {
+        // Web (unchanged): Origin / Fetch Metadata / independent HttpOnly refresh proof on every POST.
+        principal = await requireBrowserConfirmationPrincipal(req, deps)
+        body = await readSystemActionBody(req, 16 * 1024, signal)
+      }
       if (action === 'reconcile') {
         parse(z.object({}).strict(), body)
         sendJson(res, 200, await deps.service.reconcile(principal.id, id))
@@ -62,7 +120,15 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
       if (deps.service.detail(principal.id, id).executor !== 'master') throw new HttpError(503, 'UNAVAILABLE', '此操作尚不能在当前设备执行。')
       if (action === 'challenge') {
         const input = parse(challengeSchema, body)
-        sendJson(res, 200, deps.service.challenge(principal, id, input.deviceId, input.previewHash))
+        const challenged = deps.service.challenge(principal, id, input.deviceId, input.previewHash)
+        if (nativeMode) {
+          // Bind the ledger-issued nonce as the single-use serverChallenge for the subsequent native `confirm`.
+          await issueNativeReauthChallenge(
+            { userId: principal.id, actionId: id, previewHash: input.previewHash, deviceId: input.deviceId, operation: 'confirm', challenge: challenged.nonce },
+            { runner: deps.runner },
+          )
+        }
+        sendJson(res, 200, challenged)
       } else {
         sendJson(res, 200, await deps.service.confirm(principal, id, parse(confirmSchema, body)))
       }

@@ -129,7 +129,306 @@ function hasCredentials(url) {
   return url.username.length > 0 || url.password.length > 0
 }
 
-function normalizeAppOrigin(value = PINNED_APP_ORIGIN) {
+/**
+ * Strict ServerProfile origin validation (OCV5-1168): `https:` for any host, or `http:` only for an
+ * explicit loopback host (localhost / 127.0.0.1 / [::1]). Bare origins only — no credentials, path,
+ * query or hash. Returns the canonical origin or null (fail-closed).
+ */
+export function validateProfileOrigin(value) {
+  const url = parseUrl(value)
+  if (
+    !url ||
+    hasCredentials(url) ||
+    url.pathname !== '/' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.hostname === ''
+  ) {
+    return null
+  }
+  if (url.protocol === 'https:') return url.origin
+  if (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname)) return url.origin
+  return null
+}
+
+const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/
+const INSTANCE_UID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+export const BUILTIN_PROD_INSTANCE_UID = 'prod-builtin-v1'
+
+/**
+ * Explicit allow-list of server origins this desktop client may treat as "the app" (prod, dogfood,
+ * user-added). Nothing is trusted implicitly: an origin is usable only if a profile registered it
+ * (built-in `prod` = PINNED_APP_ORIGIN is always present and cannot be removed).
+ *
+ * Security (T2 P1): every profile registration receives an immutable, non-reusable `instanceUid`.
+ * Deleting a profile and re-registering the same `profileId` with a different origin always mints
+ * a new `instanceUid` AND triggers unregister cleanup listeners, so credentials and pending auth
+ * flows from the deleted profile can never leak to the new origin.
+ */
+export class ProfileOriginRegistry {
+  #profiles = new Map() // profileId -> { origin, instanceUid }
+  #usedInstanceUids = new Set()
+  #revokedInstanceUids = new Set()
+  #instanceOrigins = new Map() // instanceUid -> canonical origin (persisted binding guard across restarts)
+  #builtin = new Set()
+  #unregisterListeners = new Set()
+  #activeId
+
+  constructor({ persistedBindings } = {}) {
+    this.#profiles.set('prod', {
+      origin: PINNED_APP_ORIGIN,
+      instanceUid: BUILTIN_PROD_INSTANCE_UID,
+    })
+    this.#usedInstanceUids.add(BUILTIN_PROD_INSTANCE_UID)
+    this.#instanceOrigins.set(BUILTIN_PROD_INSTANCE_UID, PINNED_APP_ORIGIN)
+    this.#builtin.add('prod')
+    this.#activeId = 'prod'
+    if (Array.isArray(persistedBindings)) {
+      this.loadPersistedBindings(persistedBindings)
+    }
+  }
+
+  static isValidProfileId(id) {
+    return typeof id === 'string' && PROFILE_ID_PATTERN.test(id) && !id.includes('__')
+  }
+
+  static isValidInstanceUid(uid) {
+    return typeof uid === 'string' && INSTANCE_UID_PATTERN.test(uid)
+  }
+
+  /**
+   * Load persisted `(instanceUid -> origin)` bindings on startup so a tampered profile store can
+   * never rebind an existing `instanceUid` to a different origin across restarts.
+   */
+  loadPersistedBindings(entries) {
+    if (!Array.isArray(entries)) throw new TypeError('persistedBindings must be an array')
+    for (const entry of entries) {
+      if (!entry || !ProfileOriginRegistry.isValidInstanceUid(entry.instanceUid)) {
+        throw new TypeError('invalid persisted instanceUid')
+      }
+      const canonical = validateProfileOrigin(entry.origin)
+      if (!canonical) throw new TypeError('invalid persisted origin')
+      const prev = this.#instanceOrigins.get(entry.instanceUid)
+      if (prev !== undefined && prev !== canonical) {
+        throw new TypeError('persisted instanceUid conflicts with existing origin binding')
+      }
+      this.#instanceOrigins.set(entry.instanceUid, canonical)
+    }
+  }
+
+  /** Snapshot of all known `(instanceUid -> origin)` bindings for persistence across restarts. */
+  exportPersistedBindings() {
+    return [...this.#instanceOrigins].map(([instanceUid, origin]) => ({ instanceUid, origin }))
+  }
+
+  /** Subscribe to profile removal (used to purge credentials and pending auth flows). */
+  onUnregister(listener) {
+    if (typeof listener !== 'function') throw new TypeError('listener must be a function')
+    this.#unregisterListeners.add(listener)
+    return () => {
+      this.#unregisterListeners.delete(listener)
+    }
+  }
+
+  /**
+   * Register (or restore across restart) a profile origin.
+   * Throws on invalid id/origin/uid, id/origin conflicts, or any attempt to point an existing
+   * `instanceUid` at a different origin.
+   */
+  register(profileId, origin, { builtin = false, instanceUid, restore = false } = {}) {
+    if (!ProfileOriginRegistry.isValidProfileId(profileId)) {
+      throw new TypeError('invalid profile id')
+    }
+    const canonical = validateProfileOrigin(origin)
+    if (!canonical) {
+      throw new TypeError('profile origin must be https, or http on an explicit loopback host')
+    }
+    const existing = this.#profiles.get(profileId)
+    if (existing !== undefined) {
+      if (existing.origin !== canonical) {
+        throw new TypeError('profile id is already registered with a different origin')
+      }
+      if (instanceUid !== undefined && instanceUid !== existing.instanceUid) {
+        throw new TypeError('profile id is already registered with a different instanceUid')
+      }
+      if (builtin) this.#builtin.add(profileId)
+      return canonical
+    }
+    for (const [id, entry] of this.#profiles) {
+      if (entry.origin === canonical && id !== profileId) {
+        throw new TypeError('origin is already registered by another profile')
+      }
+    }
+    const uid = instanceUid ?? globalThis.crypto.randomUUID()
+    if (!ProfileOriginRegistry.isValidInstanceUid(uid)) {
+      throw new TypeError('invalid profile instanceUid')
+    }
+    if (this.#revokedInstanceUids.has(uid)) {
+      throw new TypeError('profile instanceUid was removed and cannot be reused')
+    }
+    const persistedOrigin = this.#instanceOrigins.get(uid)
+    if (persistedOrigin !== undefined && persistedOrigin !== canonical) {
+      throw new TypeError('profile instanceUid is bound to a different origin')
+    }
+    if (this.#usedInstanceUids.has(uid) && !restore) {
+      throw new TypeError('profile instanceUid cannot be reused')
+    }
+    for (const entry of this.#profiles.values()) {
+      if (entry.instanceUid === uid) {
+        throw new TypeError('profile instanceUid is already active')
+      }
+    }
+    this.#usedInstanceUids.add(uid)
+    this.#instanceOrigins.set(uid, canonical)
+    this.#profiles.set(profileId, { origin: canonical, instanceUid: uid })
+    if (builtin) this.#builtin.add(profileId)
+    return canonical
+  }
+
+  #removeProfile(profileId) {
+    const existing = this.#profiles.get(profileId)
+    if (this.#builtin.has(profileId) || !existing) return null
+    this.#profiles.delete(profileId)
+    this.#revokedInstanceUids.add(existing.instanceUid)
+    if (this.#activeId === profileId) this.#activeId = 'prod'
+    return {
+      profileId,
+      origin: existing.origin,
+      instanceUid: existing.instanceUid,
+    }
+  }
+
+  /**
+   * Remove a profile and await ALL cleanup listeners (credential purge, flow purge, etc.).
+   * Never swallows cleanup failures so callers know if stale credentials could not be wiped.
+   */
+  async unregisterProfile(profileId) {
+    const event = this.#removeProfile(profileId)
+    if (!event) return false
+    const errors = []
+    const pending = []
+    for (const listener of this.#unregisterListeners) {
+      try {
+        const res = listener(event)
+        if (res && typeof res.then === 'function') pending.push(res)
+      } catch (err) {
+        errors.push(err)
+      }
+    }
+    if (pending.length > 0) {
+      const settled = await Promise.allSettled(pending)
+      for (const s of settled) if (s.status === 'rejected') errors.push(s.reason)
+    }
+    if (errors.length > 0) {
+      throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'profile cleanup failed')
+    }
+    return true
+  }
+
+  /** Synchronous removal for non-async callers; still invokes all cleanup listeners without swallowing sync errors. */
+  unregister(profileId) {
+    const event = this.#removeProfile(profileId)
+    if (!event) return false
+    const errors = []
+    for (const listener of this.#unregisterListeners) {
+      try {
+        listener(event)
+      } catch (err) {
+        errors.push(err)
+      }
+    }
+    if (errors.length > 0) {
+      throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'profile cleanup failed')
+    }
+    return true
+  }
+
+  hasProfile(profileId) {
+    return this.#profiles.has(profileId)
+  }
+
+  originOf(profileId) {
+    return this.#profiles.get(profileId)?.origin ?? null
+  }
+
+  instanceUidOf(profileId) {
+    return this.#profiles.get(profileId)?.instanceUid ?? null
+  }
+
+  getProfile(profileId) {
+    const entry = this.#profiles.get(profileId)
+    if (!entry) return null
+    return {
+      id: profileId,
+      origin: entry.origin,
+      instanceUid: entry.instanceUid,
+      builtin: this.#builtin.has(profileId),
+      active: profileId === this.#activeId,
+    }
+  }
+
+  profileIdForOrigin(value) {
+    const url = parseUrl(value)
+    if (!url || hasCredentials(url)) return null
+    for (const [id, entry] of this.#profiles) if (entry.origin === url.origin) return id
+    return null
+  }
+
+  /** True only for an origin some registered profile owns (exact origin match). */
+  hasOrigin(value) {
+    return this.profileIdForOrigin(value) !== null
+  }
+
+  setActive(profileId) {
+    if (!this.#profiles.has(profileId)) throw new TypeError('unknown profile id')
+    this.#activeId = profileId
+  }
+
+  get activeProfileId() {
+    return this.#activeId
+  }
+
+  get activeOrigin() {
+    return this.#profiles.get(this.#activeId).origin
+  }
+
+  get activeInstanceUid() {
+    return this.#profiles.get(this.#activeId).instanceUid
+  }
+
+  list() {
+    return [...this.#profiles].map(([id, entry]) => ({
+      id,
+      origin: entry.origin,
+      instanceUid: entry.instanceUid,
+      builtin: this.#builtin.has(id),
+      active: id === this.#activeId,
+    }))
+  }
+}
+
+/** Process-wide registry consulted by the navigation/permission/download classifiers. */
+export const defaultProfileOriginRegistry = new ProfileOriginRegistry()
+
+let consultedRegistry = defaultProfileOriginRegistry
+
+/**
+ * Run a SYNCHRONOUS classification against a specific registry instead of the process-wide one
+ * (e.g. deep-link parsing with an explicitly supplied registry). Always restored, never re-entrant
+ * across awaits.
+ */
+export function withProfileRegistry(registry, fn) {
+  if (!(registry instanceof ProfileOriginRegistry)) return fn()
+  const previous = consultedRegistry
+  consultedRegistry = registry
+  try {
+    return fn()
+  } finally {
+    consultedRegistry = previous
+  }
+}
+
+function normalizeAppOrigin(value = PINNED_APP_ORIGIN, registry = consultedRegistry) {
   const url = parseUrl(value)
   if (
     !url ||
@@ -142,7 +441,10 @@ function normalizeAppOrigin(value = PINNED_APP_ORIGIN) {
     return null
   }
   if (url.origin === PINNED_APP_ORIGIN) return PINNED_APP_ORIGIN
-  return LOOPBACK_HOSTS.has(url.hostname) ? url.origin : null
+  // Legacy dev behaviour: explicit loopback hosts stay accepted without registration.
+  if (LOOPBACK_HOSTS.has(url.hostname)) return url.origin
+  // Any other origin must be an explicitly registered https ServerProfile origin.
+  return url.protocol === 'https:' && registry.hasOrigin(url.origin) ? url.origin : null
 }
 
 function isExactAppOriginValue(value, appOrigin) {

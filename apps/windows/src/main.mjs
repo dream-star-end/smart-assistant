@@ -48,8 +48,8 @@ import {
 } from './desktop-tray.mjs'
 import {
   OPENCLAUDE_PROTOCOL,
+  dispatchOpenClaudeDeepLink,
   findOpenClaudeUrlInArgv,
-  parseOpenClaudeDeepLink,
 } from './desktop-protocol.mjs'
 import { DownloadRegistry, taskbarProgressState } from './download-registry.mjs'
 import {
@@ -98,8 +98,18 @@ import {
 import { permissionDecision } from './permission-adapter.mjs'
 import {
   createSessionCookieFetch,
+  exchangeNativeOAuthCode,
   refreshProductAccessToken,
 } from './productAccessToken.mjs'
+import {
+  AuthFlowRegistry,
+  bindProfileCredentialCleanup,
+  createMemorySecureStore,
+  createNativeAuthController,
+  createSafeStorageSecureStore,
+  profilePartition,
+  resolveProductPartition,
+} from './profileRegistry.mjs'
 import {
   PRODUCT_PARTITION,
   SMOKE_PRODUCT_PARTITION,
@@ -112,6 +122,7 @@ import {
   classifyDownload,
   classifyTopLevelNavigation,
   classifyWindowOpen,
+  defaultProfileOriginRegistry,
   downloadRisk,
   isOAuthFinalLanding,
   isOAuthReturn,
@@ -203,6 +214,107 @@ let workspaceStore = null
 let approvalController = null
 let desktopBootstrapState = null
 const pendingApprovals = createPendingApprovalStore()
+const profileOriginRegistry = defaultProfileOriginRegistry
+const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
+let profileCredentialStore = null
+let nativeAuthController = null
+
+function activeProductPartition() {
+  return resolveProductPartition(profileOriginRegistry, PRODUCT_PARTITION)
+}
+
+function partitionForProfile(profileId, instanceUid) {
+  return profileId === 'prod' ? PRODUCT_PARTITION : profilePartition(profileId, instanceUid)
+}
+
+function ensureProfileCredentialStore() {
+  if (profileCredentialStore) return profileCredentialStore
+  try {
+    if (typeof safeStorage?.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+      profileCredentialStore = createSafeStorageSecureStore({
+        directory: resolveIdentityDirectory({
+          userDataPath: app.getPath('userData'),
+          env: process.env,
+        }),
+        safeStorage,
+      })
+      bindProfileCredentialCleanup(profileOriginRegistry, profileCredentialStore)
+      return profileCredentialStore
+    }
+  } catch (error) {
+    console.warn(
+      '[windows] profile credential DPAPI unavailable:',
+      error instanceof Error ? error.message : error,
+    )
+  }
+  profileCredentialStore = createMemorySecureStore()
+  bindProfileCredentialCleanup(profileOriginRegistry, profileCredentialStore)
+  return profileCredentialStore
+}
+
+function ensureNativeAuthController() {
+  if (nativeAuthController) return nativeAuthController
+  nativeAuthController = createNativeAuthController({
+    registry: profileOriginRegistry,
+    authFlows: authFlowRegistry,
+    secureStore: ensureProfileCredentialStore(),
+    exchangeCode: exchangeNativeOAuthCode,
+    fetchImpl: (url, init) => net.fetch(url, init),
+    openExternal: (url) => openExternal(url),
+    onSessionAccessToken: async (exchanged) => {
+      // Inject returned access_token into the profile's isolated session partition & host supervisor.
+      try {
+        const targetPartition = partitionForProfile(exchanged.profileId, exchanged.instanceUid)
+        const targetSession = session.fromPartition(targetPartition)
+        const sessionFetch = createSessionCookieFetch(targetSession)
+        await sessionFetch(`${exchanged.origin}/api/auth/session`, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            authorization: `Bearer ${exchanged.accessToken}`,
+          },
+        })
+      } catch (error) {
+        console.warn(
+          '[windows] native session injection warning:',
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+      if (hostSupervisor && profileOriginRegistry.activeProfileId === exchanged.profileId) {
+        hostSupervisor.setConfig({
+          publicOrigin: exchanged.origin,
+          runtimeManifestToken: exchanged.accessToken,
+        })
+      }
+    },
+    onLinkComplete: (exchanged) => {
+      console.info('[windows] native oauth link complete:', exchanged.linked, 'profile:', exchanged.profileId)
+    },
+    onAuthError: (err) => {
+      console.warn('[windows] native oauth exchange failed:', err?.error || err?.status)
+    },
+    onNavigate: (landing) => {
+      if (productWebContents && !productWebContents.isDestroyed()) {
+        void loadProductUrl(landing)
+        showMainWindow()
+      } else {
+        pendingDeepLinkTarget = landing
+        if (!smokeTest) void ensureNormalMainWindow()
+      }
+    },
+  })
+  return nativeAuthController
+}
+
+/** Real main-process entry point for initiating native OAuth login (`linuxdo`) or linking (`github`). */
+export async function beginNativeOAuthLogin(options = {}) {
+  return ensureNativeAuthController().beginNativeOAuthLogin(options)
+}
+
+/** Read the in-memory session access_token injected for `profileId` after native login exchange. */
+export function getProfileSessionAccessToken(profileId = profileOriginRegistry.activeProfileId) {
+  return ensureNativeAuthController().getSessionAccessToken(profileId)
+}
 
 function clarvyUserDataPath() {
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
@@ -428,7 +540,7 @@ function createBlobViewer(targetUrl, appOrigin) {
     title: `${APP_NAME} - 预览`,
     backgroundColor: '#0c0c11',
     webPreferences: productWebPreferences({
-      partition: PRODUCT_PARTITION,
+      partition: activeProductPartition(),
       devTools: !app.isPackaged,
     }),
   })
@@ -503,7 +615,7 @@ function openOAuthWindow(authorizeUrl, appOrigin) {
     title: `${APP_NAME} - 安全授权`,
     backgroundColor: '#0c0c11',
     webPreferences: productWebPreferences({
-      partition: PRODUCT_PARTITION,
+      partition: activeProductPartition(),
       devTools: !app.isPackaged,
     }),
   })
@@ -1202,7 +1314,7 @@ async function createMainWindow({ startUrl, appOrigin, isSmoke = false } = {}) {
   mainWindow = window
 
   const localProductView = createProductView({
-    partition: isSmoke ? SMOKE_PRODUCT_PARTITION : PRODUCT_PARTITION,
+    partition: isSmoke ? SMOKE_PRODUCT_PARTITION : activeProductPartition(),
     devTools: !app.isPackaged,
   })
   const localShellView = new WebContentsView({ webPreferences: shellWebPreferences() })
@@ -2341,27 +2453,43 @@ function applyHostFallback(reason) {
 }
 
 function applyDeepLink(raw) {
-  const parsed = parseOpenClaudeDeepLink(raw)
-  if (parsed.action === 'enroll-callback') {
-    if (!enrollmentController) {
-      console.info('[windows] ignored deep link: enroll-not-ready')
-      return true
-    }
-    void enrollmentController.handleCallback(parsed)
-    return true
-  }
-  if (parsed.action !== 'open') {
-    console.info('[windows] ignored deep link:', parsed.reason)
-    return false
-  }
-  if (!productWebContents || productWebContents.isDestroyed()) {
-    pendingDeepLinkTarget = parsed.targetUrl
-    if (!smokeTest) void ensureNormalMainWindow()
-    return true
-  }
-  void loadProductUrl(parsed.targetUrl)
-  showMainWindow()
-  return true
+  const result = dispatchOpenClaudeDeepLink(raw, {
+    registry: profileOriginRegistry,
+    authFlows: authFlowRegistry,
+    onAuthExchange: (parsed) => {
+      void ensureNativeAuthController()
+        .handleAuthExchange(parsed)
+        .catch((error) => {
+          console.warn(
+            '[windows] native oauth exchange error:',
+            error instanceof Error ? error.message : String(error),
+          )
+        })
+    },
+    onAuthError: (parsed) => {
+      console.info('[windows] native oauth callback error:', parsed.error, 'profile:', parsed.profileId)
+    },
+    onEnroll: (parsed) => {
+      if (!enrollmentController) {
+        console.info('[windows] ignored deep link: enroll-not-ready')
+        return
+      }
+      void enrollmentController.handleCallback(parsed)
+    },
+    onOpen: (parsed) => {
+      if (!productWebContents || productWebContents.isDestroyed()) {
+        pendingDeepLinkTarget = parsed.targetUrl
+        if (!smokeTest) void ensureNormalMainWindow()
+        return
+      }
+      void loadProductUrl(parsed.targetUrl)
+      showMainWindow()
+    },
+    onIgnore: (reason) => {
+      console.info('[windows] ignored deep link:', reason)
+    },
+  })
+  return result.handled
 }
 
 function showMainWindow() {
@@ -2450,6 +2578,19 @@ ipcMain.handle(IPC_CHANNELS.localHost, (event, payload) => {
     return { ok: false, error: 'forbidden' }
   }
   return localHostIpcHandler(event, payload)
+})
+ipcMain.handle('openclaude:native-oauth-begin', (event, payload) => {
+  const shellWebContents = shellView?.webContents
+  if (!shellWebContents || !isTrustedShellEvent(event, shellWebContents, SHELL_ORIGIN)) {
+    return { ok: false, error: 'forbidden' }
+  }
+  const input = payload && typeof payload === 'object' ? payload : {}
+  return beginNativeOAuthLogin({
+    profileId: typeof input.profileId === 'string' ? input.profileId : profileOriginRegistry.activeProfileId,
+    provider: input.provider === 'github' ? 'github' : 'linuxdo',
+    accessToken: typeof input.accessToken === 'string' ? input.accessToken : undefined,
+    openBrowser: true,
+  })
 })
 
 const hasSingleInstanceLock = smokeTest || app.requestSingleInstanceLock()
@@ -2577,7 +2718,7 @@ function installLocalAgentHost() {
       const publicOrigin = publicOriginFromProductUrl(process.env.OPENCLAUDE_DESKTOP_DEV_URL, {
         isPackaged: app.isPackaged,
       })
-      const productSession = session.fromPartition(PRODUCT_PARTITION)
+      const productSession = session.fromPartition(activeProductPartition())
       const tokenResult = await refreshProductAccessToken({
         publicOrigin,
         fetchImpl: createSessionCookieFetch(productSession),
