@@ -143,8 +143,15 @@ function buildRecordWriteParams(
   userId: string,
   rows: ReadonlyArray<PendingRecordWrite>,
   supersededFlags: ReadonlyArray<boolean>,
+  recordStorageFormat: number,
 ): unknown[] {
-  const encodedPayloads = rows.map((r) => encodeTapePayload(r.item.payloadBytes));
+  const encodedPayloads = rows.map((r) =>
+    // Legacy format<3 tapes still fire PG BEFORE INSERT trigger canonicalize_legacy_lossless_agent_group()
+    // (0231/0232), which runs convert_from(NEW.payload, 'UTF8') on agent-group rows. Keep those raw.
+    r.item.role === "agent-group" && recordStorageFormat !== 3
+      ? { bytes: r.item.payloadBytes, encoding: "raw" as const }
+      : encodeTapePayload(r.item.payloadBytes),
+  );
   const encodedVisibles = rows.map((r) => encodeTapePayload(r.visible.bytes));
   return [
     request.sessionId, userId, request.tapeId,
@@ -164,6 +171,7 @@ async function insertStagedRecordChunk(
   userId: string,
   rows: ReadonlyArray<PendingRecordWrite>,
   supersededFlags: ReadonlyArray<boolean>,
+  recordStorageFormat: number,
 ): Promise<void> {
   await yieldLosslessTapeWork();
   const written = (
@@ -188,7 +196,7 @@ async function insertStagedRecordChunk(
                      payload_encoding,visible_payload_encoding)
        RETURNING msg_id,ordinal,role,ts::text,content_sha256,payload,payload_encoding,
                  visible_payload,visible_payload_encoding,visible_content_sha256,model_sidecar_complete`,
-      buildRecordWriteParams(request, userId, rows, supersededFlags),
+      buildRecordWriteParams(request, userId, rows, supersededFlags, recordStorageFormat),
     )
   ).rows;
   verifyWrittenChunkRows(written, rows);
@@ -200,6 +208,7 @@ async function rewriteStagedRecordChunk(
   userId: string,
   rows: ReadonlyArray<PendingRecordWrite>,
   supersededFlags: ReadonlyArray<boolean>,
+  recordStorageFormat: number,
 ): Promise<void> {
   await yieldLosslessTapeWork();
   const written = (
@@ -225,7 +234,7 @@ async function rewriteStagedRecordChunk(
         WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id=$3 AND r.msg_id=t.msg_id
         RETURNING r.msg_id,r.ordinal,r.role,r.ts::text,r.content_sha256,r.payload,r.payload_encoding,
                   r.visible_payload,r.visible_payload_encoding,r.visible_content_sha256,r.model_sidecar_complete`,
-      buildRecordWriteParams(request, userId, rows, supersededFlags),
+      buildRecordWriteParams(request, userId, rows, supersededFlags, recordStorageFormat),
     )
   ).rows;
   verifyWrittenChunkRows(written, rows);
@@ -485,11 +494,11 @@ async function stageSingleBatchTx(
     }));
   for (const chunk of _losslessTurnRecordWriteChunks(toChunkInput("insert"))) {
     const rows = chunk.map((ordinal) => writeByOrdinal.get(ordinal)!);
-    await insertStagedRecordChunk(client, request, userId, rows, supersededFlags);
+    await insertStagedRecordChunk(client, request, userId, rows, supersededFlags, prepared.recordStorageFormat);
   }
   for (const chunk of _losslessTurnRecordWriteChunks(toChunkInput("rewrite"))) {
     const rows = chunk.map((ordinal) => writeByOrdinal.get(ordinal)!);
-    await rewriteStagedRecordChunk(client, request, userId, rows, supersededFlags);
+    await rewriteStagedRecordChunk(client, request, userId, rows, supersededFlags, prepared.recordStorageFormat);
   }
   await fillVisibleRecordPayloads(
     client, request, userId, writes.filter((row) => row.kind === "fill-visible"), supersededFlags,

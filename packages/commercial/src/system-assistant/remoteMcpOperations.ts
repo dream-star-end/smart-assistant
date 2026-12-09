@@ -327,8 +327,8 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
           throw new SystemOperationRejected((exists.rowCount ?? 0) > 0 ? 'CONFLICT' : 'NOT_FOUND')
         }
         const targetLabel = safeLabel(
-          args.patch.name ?? execution.preview.before.find(f => f.label === '名称')?.value,
-          execution.preview.description.match(/「([^」]+)」/)?.[1] ?? args.serverId,
+          args.patch.name ?? execution.preview?.before?.find(f => f.label === '名称')?.value,
+          execution.preview?.description?.match(/「([^」]+)」/)?.[1] ?? args.serverId,
           80,
         )
         return {

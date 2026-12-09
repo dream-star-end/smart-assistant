@@ -438,16 +438,16 @@ function resolveHeaderVisual(
     case "approved":
       return { pillClass: "bg-success/12 text-success", Icon: CheckCircle2 };
     case "rejected":
-      return { pillClass: "bg-danger/12 text-danger", Icon: XCircle };
+      return { pillClass: "bg-status-failed/12 text-danger", Icon: XCircle };
     case "expired":
       return { pillClass: "bg-surface-2 text-muted", Icon: Clock };
     case "approving":
       return { pillClass: "bg-info/12 text-info", Icon: RotateCw, spin: true };
     case "reconcile_required":
-      return { pillClass: "bg-danger/12 text-danger", Icon: AlertTriangle };
+      return { pillClass: "bg-status-failed/12 text-danger", Icon: AlertTriangle };
     default:
       return riskCategory === "ux_degradation"
-        ? { pillClass: "bg-danger/12 text-danger", Icon: ShieldAlert }
+        ? { pillClass: "bg-status-failed/12 text-danger", Icon: ShieldAlert }
         : { pillClass: "bg-warning/12 text-warning", Icon: AlertTriangle };
   }
 }
@@ -563,7 +563,7 @@ function PendingActionPanel({
           </div>
           <p className="mt-1 text-caption leading-snug text-fg">{approval.approveEffect}</p>
         </div>
-        <div className="rounded-lg border border-danger/25 bg-danger-soft/30 px-3 py-2">
+        <div className="oc-callout oc-callout-danger rounded-lg border border-status-failed/30 px-3 py-2">
           <div className="flex items-center gap-1.5 text-caption font-semibold text-danger">
             <XCircle size={13} aria-hidden="true" />
             <span>如果驳回</span>
@@ -638,10 +638,10 @@ export function GovernanceApprovalCardView({
   const cardBorder =
     approval.status === "pending"
       ? riskCategory === "ux_degradation"
-        ? "border-danger/35"
+        ? "border-status-failed/30"
         : "border-warning/30"
       : approval.status === "reconcile_required"
-        ? "border-danger/35"
+        ? "border-status-failed/30"
         : "border-border";
 
   return (

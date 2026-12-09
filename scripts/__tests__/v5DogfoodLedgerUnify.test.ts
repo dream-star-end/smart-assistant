@@ -36,8 +36,11 @@ describe("OCV5-1163 dogfood schema_migrations atomic ledger alignment", () => {
     const sql = buildAtomicLedgerRewriteSql("openclaude_dogfood_shadow_test", plan);
     assert.match(sql, /^BEGIN;/);
     assert.match(sql, /SET LOCAL lock_timeout = '15s'/);
+    assert.match(sql, /LOCK TABLE public\.schema_migrations IN ACCESS EXCLUSIVE MODE;/);
     assert.match(sql, /current_database\(\) <> 'openclaude_dogfood_shadow_test'/);
-    assert.match(sql, /IF cnt <> 341 THEN/);
+    assert.match(sql, /pre-state drifted under lock/);
+    assert.doesNotMatch(sql, /ON CONFLICT \(version\) DO NOTHING/);
+    assert.match(sql, /IF cnt <> 341 OR extra_after IS NOT NULL OR missing_after IS NOT NULL THEN/);
     assert.match(sql, /COMMIT;\n$/);
 
     // Idempotent when already aligned to canonical 341
@@ -47,13 +50,17 @@ describe("OCV5-1163 dogfood schema_migrations atomic ledger alignment", () => {
     assert.equal(aligned.toInsert.length, 0);
   });
 
-  test("fail-closes on commercial DB names and unexpected ledger drift", () => {
+  test("fail-closes on commercial DB names, partial alignment, and same-count version drift", () => {
     assert.equal(isAllowedDogfoodLedgerDb("openclaude"), false);
     assert.equal(isAllowedDogfoodLedgerDb("openclaude_v5"), false);
     assert.equal(isAllowedDogfoodLedgerDb("openclaude_v5_selfhost"), true);
     assert.equal(isAllowedDogfoodLedgerDb("openclaude_dogfood_shadow_test"), true);
 
     const canonical = loadCanonicalCatalogVersions(migrationsDir);
+    const replacementSet = new Set(CANONICAL_REPLACEMENT_VERSIONS);
+    const shared = canonical.filter((v) => !replacementSet.has(v));
+    const frozenSelfhostLedger = [...shared, ...LEGACY_SELFHOST_ONLY_VERSIONS].sort();
+
     const plan = planDogfoodLedgerRewrite(canonical, canonical);
     assert.throws(
       () => buildAtomicLedgerRewriteSql("openclaude", plan),
@@ -61,7 +68,30 @@ describe("OCV5-1163 dogfood schema_migrations atomic ledger alignment", () => {
     );
     assert.throws(
       () => planDogfoodLedgerRewrite([...canonical, "9999_rogue_migration"], canonical),
-      /unexpected non-canonical versions/,
+      /unexpected\/partial-alignment versions/,
+    );
+    // Partial alignment: 351 frozen selfhost rows + 1 canonical replacement already present (352 rows)
+    assert.throws(
+      () => planDogfoodLedgerRewrite([...frozenSelfhostLedger, CANONICAL_REPLACEMENT_VERSIONS[0]!], canonical),
+      /unexpected\/partial-alignment versions/,
+    );
+    // Same-count partial alignment: 56 legacy + 1 canonical replacement (351 rows)
+    assert.throws(
+      () =>
+        planDogfoodLedgerRewrite(
+          [...shared, ...LEGACY_SELFHOST_ONLY_VERSIONS.slice(1), CANONICAL_REPLACEMENT_VERSIONS[0]!],
+          canonical,
+        ),
+      /unexpected\/partial-alignment versions/,
+    );
+    // Same-count target drift: 341 rows with one canonical version replaced by a legacy version
+    assert.throws(
+      () =>
+        planDogfoodLedgerRewrite(
+          [...canonical.slice(0, -1), LEGACY_SELFHOST_ONLY_VERSIONS[0]!],
+          canonical,
+        ),
+      /does not match exact frozen source or canonical target/,
     );
   });
 

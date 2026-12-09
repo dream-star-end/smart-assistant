@@ -2095,6 +2095,7 @@ createRoot(document.getElementById("chat-entry-ux-root")!).render(
       }
       if (session._turnStartedAt != null) session._turnStartedAt -= ms;
       if (session._lastFrameAt !== undefined) session._lastFrameAt -= ms;
+      replaySocket.scheduleNotify({ immediate: true });
       window.dispatchEvent(new Event(REPLAY_RERENDER_EVENT));
     },
     pushDetachedSnapshot: (status) => {

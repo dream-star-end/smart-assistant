@@ -343,7 +343,35 @@ describe("OCV5-1163 deployEnv dual-compat hard lock (dogfood | prod)", () => {
           dockerenv: false,
           env: {},
         }),
-      /requires session profile v5-selfhost/,
+      /requires exact session profile "v5-selfhost"/,
+    );
+    // Whitespace-padded profile would bypass historical 0210 exact equality check in PG — must reject.
+    await assert.rejects(
+      () =>
+        assertFlavorForMigrate({
+          manifestPath,
+          hostname: "v3-dev-sg",
+          installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+          dbName: "openclaude_v5_selfhost",
+          dbProfile: " v5-selfhost ",
+          dockerenv: false,
+          env: {},
+        }),
+      /requires exact session profile "v5-selfhost"/,
+    );
+    // Commercial prod still conservatively rejects whitespace-padded v5-selfhost profile.
+    await assert.rejects(
+      () =>
+        assertFlavorForMigrate({
+          manifestPath: writeFixture("valid-commercial.json"),
+          hostname: "kl-mirror",
+          installRoot: "/opt/openclaude/openclaude-v5",
+          dbName: "openclaude",
+          dbProfile: " v5-selfhost ",
+          dockerenv: false,
+          env: {},
+        }),
+      /cannot be upgraded|v5-selfhost/,
     );
     const mig = await assertFlavorForMigrate({
       manifestPath,

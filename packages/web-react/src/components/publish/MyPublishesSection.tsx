@@ -378,7 +378,7 @@ function PublishGroupCard({
       data-testid={`my-publish-group-${group.slug}`}
       className={cn(
         kind === "connector"
-          ? "oc-plugin-card overflow-hidden rounded-[18px]"
+          ? "oc-plugin-card overflow-hidden rounded-xl"
           : "oc-skill-store-card overflow-hidden",
       )}
     >
@@ -889,7 +889,7 @@ export function MyPublishesSection({
           className={cn(
             "flex items-center justify-center gap-2 py-8 text-meta text-muted",
             !compact &&
-              (kind === "connector" ? "oc-plugin-card rounded-[18px]" : "oc-skill-store-card"),
+              (kind === "connector" ? "oc-plugin-card rounded-xl" : "oc-skill-store-card"),
           )}
         >
           <Spinner size={14} />
@@ -909,7 +909,7 @@ export function MyPublishesSection({
           <div
             className={cn(
               "py-10",
-              kind === "connector" ? "oc-plugin-card rounded-[18px]" : "oc-skill-store-card",
+              kind === "connector" ? "oc-plugin-card rounded-xl" : "oc-skill-store-card",
             )}
           >
             <EmptyState

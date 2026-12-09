@@ -110,6 +110,8 @@ const expectedSuffix = [
         '20261207095950_developer_api_indexes',
         '20261207095951_gemini_oauth_egress_fk_not_valid',
         '20261207095952_gemini_oauth_egress_fk_validate',
+        '20261208160000_config_sync_bus',
+        '20261208160001_tape_payload_compression_and_tier',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

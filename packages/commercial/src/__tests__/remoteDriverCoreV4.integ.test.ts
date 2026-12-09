@@ -38,8 +38,17 @@ import {
   zeroNativeTokens,
   type CodexRemoteBinding,
 } from '@openclaude/gateway/remote-finance'
+import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from '@openclaude/gateway'
+import { defaultRemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import { RemotePoolSshHost, remotePoolBackendOf, type RemotePoolBinding } from '@openclaude/gateway/remote-pool'
+import { configureRemoteCcGatewayPort } from '../account-pool/remoteBrainPool.js'
 import { reconcileRemoteChat, reconcileRemoteLane, reconcileStaleContainerLanes } from '../account-pool/remoteLaneRecovery.js'
+
+configureRemoteCcGatewayPort({
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
+  defaultRemoteCcTarget,
+})
 import { createMasterCc5Runtime, selectMasterCc5Backend } from '../agent-sandbox/cc5Runtime.js'
 import { EVENTS } from '../admin/alertEvents.js'
 import {

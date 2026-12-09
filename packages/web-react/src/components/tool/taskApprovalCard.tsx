@@ -70,7 +70,7 @@ function resolveCompactReceiptMeta(
   if (settled === "reject") {
     return {
       tone: "danger",
-      pillClass: "bg-danger/12 text-danger",
+      pillClass: "bg-status-failed/12 text-danger",
       badgeLabel: "已退回",
       resultText: awaitingGroupSend ? "已打回 · 待底部汇总发送" : "已打回",
       resultClass: "font-medium text-danger",
@@ -95,7 +95,7 @@ function resolveCompactReceiptMeta(
     pillClass: isPositive
       ? "bg-success/12 text-success"
       : isNegative
-        ? "bg-danger/12 text-danger"
+        ? "bg-status-failed/12 text-danger"
         : "bg-surface-2 text-muted",
     badgeLabel: TICKET_STATUS_LABEL[status],
     resultText: `任务单当前已处于「${TICKET_STATUS_LABEL[status]}」状态，无需重复操作`,
@@ -385,7 +385,7 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
   }
 
   const frameBorder =
-    loadError || error ? "border-danger/35" : approvable ? "border-warning/30" : "border-border";
+    loadError || error ? "border-status-failed/30" : approvable ? "border-warning/30" : "border-border";
 
   return (
     <div
@@ -399,7 +399,7 @@ export function TaskApprovalCard({ id, prompt }: { id: string; prompt?: string }
           className={cn(
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
             loadError || error
-              ? "bg-danger/12 text-danger"
+              ? "bg-status-failed/12 text-danger"
               : approvable
                 ? "bg-warning/12 text-warning"
                 : "bg-surface-2 text-muted",

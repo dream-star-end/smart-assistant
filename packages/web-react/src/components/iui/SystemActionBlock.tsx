@@ -686,7 +686,7 @@ export function SystemActionBlock({
     <>
       <Frame
         kind="form"
-        className={previewTier === "high" && !expired ? "border-danger/35" : undefined}
+        className={previewTier === "high" && !expired ? "border-status-failed/30" : undefined}
         title={plainTitle(detail?.title ?? "系统操作")}
         actions={
           <div className="flex flex-wrap items-center gap-1.5">

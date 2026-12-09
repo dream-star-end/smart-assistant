@@ -89,15 +89,16 @@ export function resolveMcpMemoryLaunch(
 ): McpMemoryLaunch | null {
   const nodeBin = opts.nodeBin ?? BUNDLE_NODE_BIN
   const moduleDir = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
-  const bundleCandidates: string[] = [
-    resolve(moduleDir, '../../mcp-memory/dist/oc-memory-mcp.cjs'),
-    resolve(process.cwd(), 'packages/mcp-memory/dist/oc-memory-mcp.cjs'),
-  ]
+  const bundleCandidates: string[] = []
   if (claudeCodePath) {
     bundleCandidates.push(
       resolve(claudeCodePath, '..', 'openclaude/packages/mcp-memory/dist/oc-memory-mcp.cjs'),
     )
   }
+  bundleCandidates.push(
+    resolve(moduleDir, '../../mcp-memory/dist/oc-memory-mcp.cjs'),
+    resolve(process.cwd(), 'packages/mcp-memory/dist/oc-memory-mcp.cjs'),
+  )
   if (existsSync(nodeBin)) {
     for (const bundle of bundleCandidates) {
       if (readableFile(bundle)) {

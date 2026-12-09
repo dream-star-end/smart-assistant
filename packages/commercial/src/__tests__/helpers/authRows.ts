@@ -57,6 +57,9 @@ export async function prepareAuthRowResetForTest(
       if (beforeUserCleanup) await beforeUserCleanup(client as unknown as QueryRunner);
       // user_subscriptions is RESTRICT, not CASCADE. Auth token deletion retains
       // the original reset semantics even for a nullable/unowned token row.
+      // system_settings_history.changed_by is ON DELETE SET NULL; clear its rows
+      // inside the _test-guarded reset tx so the FK closure returns completely empty.
+      await client.query("DELETE FROM system_settings_history");
       await client.query("DELETE FROM user_subscriptions");
       await client.query("DELETE FROM refresh_tokens");
       await client.query("DELETE FROM email_verifications");

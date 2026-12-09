@@ -153,17 +153,16 @@ export interface LedgerRewritePlan {
   afterCount: number;
   toDelete: string[];
   toInsert: string[];
+  expectedSourceVersions: string[];
+  canonicalVersions: string[];
 }
 
-export function planDogfoodLedgerRewrite(
-  appliedVersions: readonly string[],
+export function computeExpectedFrozenSelfhostVersions(
   canonicalVersions: readonly string[],
-): LedgerRewritePlan {
-  const applied = new Set(appliedVersions);
+): string[] {
   const canonical = new Set(canonicalVersions);
   const legacySet = new Set(LEGACY_SELFHOST_ONLY_VERSIONS);
   const replacementSet = new Set(CANONICAL_REPLACEMENT_VERSIONS);
-
   for (const v of [...legacySet, ...replacementSet, ...canonical]) {
     if (!SAFE_VERSION_RE.test(v)) {
       throw new Error(`[dogfood-ledger-unify] unsafe version identifier: ${v}`);
@@ -174,44 +173,68 @@ export function planDogfoodLedgerRewrite(
       throw new Error(`[dogfood-ledger-unify] replacement version missing from canonical catalog: ${v}`);
     }
   }
+  for (const v of legacySet) {
+    if (canonical.has(v)) {
+      throw new Error(`[dogfood-ledger-unify] legacy-only version unexpectedly present in canonical catalog: ${v}`);
+    }
+  }
+  const shared = [...canonical].filter((v) => !replacementSet.has(v));
+  return [...shared, ...legacySet].sort();
+}
 
-  const extraApplied = [...applied].filter((v) => !canonical.has(v)).sort();
-  const missingCanonical = [...canonical].filter((v) => !applied.has(v)).sort();
+export function planDogfoodLedgerRewrite(
+  appliedVersions: readonly string[],
+  canonicalVersions: readonly string[],
+): LedgerRewritePlan {
+  const applied = new Set(appliedVersions);
+  for (const v of applied) {
+    if (!SAFE_VERSION_RE.test(v)) {
+      throw new Error(`[dogfood-ledger-unify] unsafe applied version identifier: ${v}`);
+    }
+  }
+  const canonicalSorted = [...new Set(canonicalVersions)].sort();
+  const canonical = new Set(canonicalSorted);
+  const expectedSourceSorted = computeExpectedFrozenSelfhostVersions(canonicalSorted);
+  const expectedSource = new Set(expectedSourceSorted);
 
-  if (extraApplied.length === 0 && missingCanonical.length === 0) {
+  const extraVsCanonical = [...applied].filter((v) => !canonical.has(v)).sort();
+  const missingVsCanonical = canonicalSorted.filter((v) => !applied.has(v));
+
+  if (extraVsCanonical.length === 0 && missingVsCanonical.length === 0) {
     return {
       status: "already_aligned",
       beforeCount: applied.size,
-      afterCount: applied.size,
+      afterCount: canonicalSorted.length,
       toDelete: [],
       toInsert: [],
+      expectedSourceVersions: expectedSourceSorted,
+      canonicalVersions: canonicalSorted,
     };
   }
 
-  const unexpectedExtra = extraApplied.filter((v) => !legacySet.has(v));
-  if (unexpectedExtra.length > 0) {
-    throw new Error(
-      `[dogfood-ledger-unify] unexpected non-canonical versions in ledger: ${unexpectedExtra.join(", ")}`,
-    );
-  }
-  const missingLegacy = [...legacySet].filter((v) => !applied.has(v));
-  if (missingLegacy.length > 0) {
-    throw new Error(
-      `[dogfood-ledger-unify] live ledger missing expected frozen selfhost versions: ${missingLegacy.join(", ")}`,
-    );
-  }
-  const unexpectedMissing = missingCanonical.filter((v) => !replacementSet.has(v));
-  if (unexpectedMissing.length > 0) {
-    throw new Error(
-      `[dogfood-ledger-unify] canonical catalog requires versions not covered by replacement set: ${unexpectedMissing.join(", ")}`,
-    );
+  // Fail-closed: only the exact frozen 351-row selfhost source set is eligible for rewrite.
+  // Rejects partial-alignment states (e.g. some canonical replacements already applied alongside
+  // legacy rows), unexpected extra versions, or missing shared/legacy rows.
+  const extraVsSource = [...applied].filter((v) => !expectedSource.has(v)).sort();
+  const missingVsSource = expectedSourceSorted.filter((v) => !applied.has(v));
+  if (extraVsSource.length > 0 || missingVsSource.length > 0) {
+    const parts: string[] = [];
+    if (extraVsSource.length > 0) {
+      parts.push(`unexpected/partial-alignment versions in ledger: ${extraVsSource.join(", ")}`);
+    }
+    if (missingVsSource.length > 0) {
+      parts.push(`missing expected frozen selfhost versions: ${missingVsSource.join(", ")}`);
+    }
+    throw new Error(`[dogfood-ledger-unify] live ledger does not match exact frozen source or canonical target (${parts.join("; ")})`);
   }
 
+  const toDelete = [...LEGACY_SELFHOST_ONLY_VERSIONS].sort();
+  const toInsert = [...CANONICAL_REPLACEMENT_VERSIONS].sort();
   const after = new Set(applied);
-  for (const v of extraApplied) after.delete(v);
-  for (const v of missingCanonical) after.add(v);
+  for (const v of toDelete) after.delete(v);
+  for (const v of toInsert) after.add(v);
 
-  if (after.size !== canonical.size || [...canonical].some((v) => !after.has(v))) {
+  if (after.size !== canonical.size || canonicalSorted.some((v) => !after.has(v))) {
     throw new Error(
       `[dogfood-ledger-unify] post-rewrite ledger bijection failed (after=${after.size}, canonical=${canonical.size})`,
     );
@@ -220,10 +243,21 @@ export function planDogfoodLedgerRewrite(
   return {
     status: "rewrite_required",
     beforeCount: applied.size,
-    afterCount: after.size,
-    toDelete: extraApplied,
-    toInsert: missingCanonical,
+    afterCount: canonicalSorted.length,
+    toDelete,
+    toInsert,
+    expectedSourceVersions: expectedSourceSorted,
+    canonicalVersions: canonicalSorted,
   };
+}
+
+function sqlTextArrayLiteral(versions: readonly string[]): string {
+  for (const v of versions) {
+    if (!SAFE_VERSION_RE.test(v)) {
+      throw new Error(`[dogfood-ledger-unify] unsafe version identifier in SQL array: ${v}`);
+    }
+  }
+  return `ARRAY[\n${versions.map((v) => `    '${v}'`).join(",\n")}\n  ]::text[]`;
 }
 
 export function buildAtomicLedgerRewriteSql(dbName: string, plan: LedgerRewritePlan): string {
@@ -233,30 +267,65 @@ export function buildAtomicLedgerRewriteSql(dbName: string, plan: LedgerRewriteP
   if (plan.status === "already_aligned") {
     return "-- already aligned; no-op\nSELECT count(*) FROM public.schema_migrations;\n";
   }
+  const sourceArray = sqlTextArrayLiteral(plan.expectedSourceVersions);
+  const canonicalArray = sqlTextArrayLiteral(plan.canonicalVersions);
   const delList = plan.toDelete.map((v) => `  '${v}'`).join(",\n");
   const insList = plan.toInsert.map((v) => `  ('${v}', NOW())`).join(",\n");
   return [
     "BEGIN;",
     "SET LOCAL lock_timeout = '15s';",
     "SET LOCAL statement_timeout = '60s';",
-    `DO $$`,
-    `BEGIN`,
+    "LOCK TABLE public.schema_migrations IN ACCESS EXCLUSIVE MODE;",
+    "DO $$",
+    "DECLARE",
+    `  expected_source TEXT[] := ${sourceArray};`,
+    `  expected_target TEXT[] := ${canonicalArray};`,
+    "  extra_source TEXT[];",
+    "  missing_source TEXT[];",
+    "  extra_target TEXT[];",
+    "  missing_target TEXT[];",
+    "BEGIN",
     `  IF current_database() <> '${dbName}' THEN`,
     `    RAISE EXCEPTION 'database mismatch: expected ${dbName}, got %', current_database();`,
-    `  END IF;`,
-    `END $$;`,
+    "  END IF;",
+    "  SELECT array_agg(version ORDER BY version) INTO extra_target",
+    "    FROM public.schema_migrations WHERE version <> ALL(expected_target);",
+    "  SELECT array_agg(v ORDER BY v) INTO missing_target",
+    "    FROM unnest(expected_target) AS v",
+    "   WHERE NOT EXISTS (SELECT 1 FROM public.schema_migrations s WHERE s.version = v);",
+    "  IF extra_target IS NULL AND missing_target IS NULL THEN",
+    "    RAISE EXCEPTION 'schema_migrations already aligned inside tx; aborting redundant rewrite';",
+    "  END IF;",
+    "  SELECT array_agg(version ORDER BY version) INTO extra_source",
+    "    FROM public.schema_migrations WHERE version <> ALL(expected_source);",
+    "  SELECT array_agg(v ORDER BY v) INTO missing_source",
+    "    FROM unnest(expected_source) AS v",
+    "   WHERE NOT EXISTS (SELECT 1 FROM public.schema_migrations s WHERE s.version = v);",
+    "  IF extra_source IS NOT NULL OR missing_source IS NOT NULL THEN",
+    "    RAISE EXCEPTION 'schema_migrations pre-state drifted under lock: extra=% missing=%', extra_source, missing_source;",
+    "  END IF;",
+    "END $$;",
     "DELETE FROM public.schema_migrations WHERE version IN (",
     delList,
     ");",
     "INSERT INTO public.schema_migrations (version, applied_at) VALUES",
     insList,
-    "ON CONFLICT (version) DO NOTHING;",
+    ";",
     "DO $$",
-    "DECLARE cnt INT;",
+    "DECLARE",
+    `  expected_target TEXT[] := ${canonicalArray};`,
+    "  cnt INT;",
+    "  extra_after TEXT[];",
+    "  missing_after TEXT[];",
     "BEGIN",
     "  SELECT count(*) INTO cnt FROM public.schema_migrations;",
-    `  IF cnt <> ${plan.afterCount} THEN`,
-    `    RAISE EXCEPTION 'schema_migrations count mismatch after unify: expected ${plan.afterCount}, got %', cnt;`,
+    "  SELECT array_agg(version ORDER BY version) INTO extra_after",
+    "    FROM public.schema_migrations WHERE version <> ALL(expected_target);",
+    "  SELECT array_agg(v ORDER BY v) INTO missing_after",
+    "    FROM unnest(expected_target) AS v",
+    "   WHERE NOT EXISTS (SELECT 1 FROM public.schema_migrations s WHERE s.version = v);",
+    `  IF cnt <> ${plan.afterCount} OR extra_after IS NOT NULL OR missing_after IS NOT NULL THEN`,
+    `    RAISE EXCEPTION 'schema_migrations post-rewrite set mismatch: count=% expected=${plan.afterCount} extra=% missing=%', cnt, extra_after, missing_after;`,
     "  END IF;",
     "END $$;",
     "COMMIT;",
