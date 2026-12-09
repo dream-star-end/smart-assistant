@@ -89,6 +89,7 @@ import type { AuthoritySigner } from "../ws/authoritySigner.js";
 import { resolveContainerLinkEndpoint } from "../ws/containerLinkEndpoint.js";
 import { createFrontendBuildProbe } from "../ws/frontendBuild.js";
 import { recoveryDecisionFrame } from "../ws/recoveryPresentation.js";
+import { resolveRemotePoolV4Gate } from "../account-pool/remotePool/remotePoolV4Gate.js";
 import { createUnattestedContainerRecycler } from "../ws/recycleUnattestedContainer.js";
 import { createTunnelContainerSocket } from "../ws/tunnelContainerSocket.js";
 import {
@@ -172,15 +173,15 @@ export function buildSelfhostCrossPoolBridgeHooks(input: {
     crossPoolFallbackSelector: createSelfhostCrossPoolFallbackSelector({
       pool: input.pool,
       catalogCache: input.modelCatalogCache,
-      selfhost: input.isSelfhostV5,
+      remotePoolV4: () => resolveRemotePoolV4Gate(input.isSelfhostV5),
     }),
     returnToRemoteGrantResolver: createSelfhostReturnToRemoteGrantResolver({
       pool: input.pool,
-      selfhost: input.isSelfhostV5,
+      remotePoolV4: () => resolveRemotePoolV4Gate(input.isSelfhostV5),
     }),
     forcedLocalMigrationResolver: createSelfhostForcedLocalMigrationResolver({
       pool: input.pool,
-      selfhost: input.isSelfhostV5,
+      remotePoolV4: () => resolveRemotePoolV4Gate(input.isSelfhostV5),
     }),
     recordRemotePlacement: async (args) => {
       await input.pool.query(

@@ -1,3 +1,4 @@
+import { resolveConfigWithLegacy } from '../configRegistry/index.js'
 import { ConnectorError } from '../connectors/errors.js'
 import type { FlavorIdentity } from '../flavor/assertFlavor.js'
 
@@ -22,7 +23,8 @@ export function configurePluginCatalog(identity: FlavorIdentity): void {
 }
 
 export function isPluginAvailable(slug: string): boolean {
-  return pluginAvailableForIdentity(deploymentIdentity, slug)
+  const slugs = availablePluginSlugs()
+  return slugs === null || slugs.includes(slug)
 }
 
 /** Includes kind so skills/agents with the same slug are unaffected. */
@@ -34,8 +36,16 @@ export function assertPluginAvailable(slug: string): void {
   if (!isPluginAvailable(slug)) throw new ConnectorError('PLUGIN_UNAVAILABLE', 'Plugin is unavailable in this product')
 }
 
-/** Null preserves the unrestricted catalog in other deployments. */
-export function availablePluginSlugs(): readonly string[] | null {
-  return deploymentIdentity?.status === 'ok' && deploymentIdentity.flavor === 'selfhost'
-    ? SELFHOST_PLUGIN_SLUGS : null
+/**
+ * Config-first (`plugin_catalog_allowlist`; empty = full catalog); legacy fallback =
+ * SELFHOST_PLUGIN_SLUGS on a verified selfhost deployment. Null = unrestricted catalog.
+ */
+export function availablePluginSlugs(env?: NodeJS.ProcessEnv): readonly string[] | null {
+  const list = resolveConfigWithLegacy<readonly string[]>(
+    'plugin_catalog_allowlist',
+    () => (deploymentIdentity?.status === 'ok' && deploymentIdentity.flavor === 'selfhost'
+      ? SELFHOST_PLUGIN_SLUGS : undefined),
+    env ? { env } : undefined,
+  )
+  return list.length > 0 ? list : null
 }

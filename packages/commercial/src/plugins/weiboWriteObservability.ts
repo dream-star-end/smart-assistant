@@ -1,3 +1,4 @@
+import { instanceLogPath } from '../configRegistry/instancePaths.js'
 import { appendFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -74,7 +75,7 @@ const PROTOCOL_FAILURE_SET = new Set<string>(WEIBO_WORKER_PROTOCOL_FAILURE_CODES
 const WRITE_FAILURE_SET = new Set<string>(WEIBO_WRITE_FAILURE_CODES)
 const STABLE_CODE_RE = /^[A-Z0-9_]{1,64}$/
 
-export const DEFAULT_WEIBO_WORKER_LOG_DIR = '/var/log/openclaude-v5-selfhost/weibo-workers'
+export const DEFAULT_WEIBO_WORKER_LOG_DIR = instanceLogPath('weibo-workers')
 export const WEIBO_WORKER_LOG_MAX_FILE_BYTES = 256 * 1024
 export const WEIBO_WORKER_LOG_MAX_FILES = 40
 export const WEIBO_WORKER_LOG_MAX_DIR_BYTES = 10 * 1024 * 1024

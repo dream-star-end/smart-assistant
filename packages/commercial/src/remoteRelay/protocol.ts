@@ -9,14 +9,26 @@
 import { timingSafeEqual } from 'node:crypto'
 import type { InferenceServiceTier, PlatformReasoningEffort } from '@openclaude/protocol'
 
+/**
+ * OCV5-1166: instance roots default to the legacy selfhost layout and can be relocated with the
+ * registered L0 env keys `OC_RUN_DIR` / `OC_STATE_DIR` (same semantics as `configRegistry/instancePaths.ts`;
+ * inlined because this L6 `remote-relay` module must not depend on `platform-config`).
+ */
+function instanceRoot(raw: string | undefined, fallback: string): string {
+  const v = raw?.trim()
+  return v?.startsWith('/') && v.length > 1 ? v.replace(/\/+$/, '') : fallback
+}
+const RELAY_RUN_DIR = instanceRoot(process.env.OC_RUN_DIR, '/run/openclaude-v5-selfhost')
+const RELAY_STATE_DIR = instanceRoot(process.env.OC_STATE_DIR, '/var/lib/openclaude-v5-selfhost')
+
 export const DEFAULT_REMOTE_RELAY_ACTIVE_SOCKET =
-  '/run/openclaude-v5-selfhost/remote-relay-active.sock'
+  `${RELAY_RUN_DIR}/remote-relay-active.sock`
 export const DEFAULT_REMOTE_RELAY_SLOT_SOCK_PREFIX =
-  '/run/openclaude-v5-selfhost/remote-relay'
+  `${RELAY_RUN_DIR}/remote-relay`
 export const DEFAULT_REMOTE_RELAY_STATE_FILE =
-  '/var/lib/openclaude-v5-selfhost/remote-relay-state.json'
+  `${RELAY_STATE_DIR}/remote-relay-state.json`
 export const DEFAULT_REMOTE_RELAY_DRAIN_TIMEOUT_FILE =
-  '/var/lib/openclaude-v5-selfhost/remote-relay-drain-timeout.json'
+  `${RELAY_STATE_DIR}/remote-relay-drain-timeout.json`
 
 export const REMOTE_RELAY_MODE_ENV = 'OC_REMOTE_RELAY_MODE'
 export const REMOTE_RELAY_SOCKET_ENV = 'OC_REMOTE_RELAY_SOCKET'

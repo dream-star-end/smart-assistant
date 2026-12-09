@@ -347,7 +347,7 @@ export function assembleV3SupervisorCore(deps: {
   const legacyRetirementGate = bootstrapLegacyRetirementGate({
     queryable: getPool(),
     rawFlag: deps.env.OC_LEGACY_REMOTE_TRACKS_RETIRED,
-    isSelfhostV5,
+    defaultMode: isSelfhostV5 ? "auto" : "force_off",
     log: rootLogger,
   });
   const cc5Runtime = createMasterCc5Runtime({

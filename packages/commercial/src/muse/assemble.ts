@@ -3,6 +3,7 @@
 // of failing master boot. Each master process owns its in-memory hub; commercial (OCV5-574) adds
 // concurrency, per-account caps, credits and an orphan grace for its A/B slots, all from config.
 
+import { instanceStatePath } from '../configRegistry/instancePaths.js'
 import type { Pool } from 'pg'
 
 import type { CommercialConfig } from '../config.js'
@@ -17,7 +18,7 @@ import { CLI_TIMEOUT_SEC, MAX_CONCURRENCY, QUEUE_WAIT_MS, parseAllowedUids } fro
 import { startMusePublicFromConfig } from './publicListener.js'
 import { createPgMuseStore } from './store.js'
 
-export const MUSE_DEFAULT_STATE_ROOT = '/var/lib/openclaude-v5-selfhost/muse-media'
+export const MUSE_DEFAULT_STATE_ROOT = instanceStatePath('muse-media')
 
 export async function createMuseFromConfig(
   cfg: CommercialConfig,

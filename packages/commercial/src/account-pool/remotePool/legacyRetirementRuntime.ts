@@ -91,17 +91,21 @@ export class LegacyRetirementBlockedError extends Error {
 }
 
 /**
- * Resolves the legacy retirement mode from an injected flag string and selfhost flavor bit.
- * - Commercial (`!isSelfhostV5`): defaults to `force_off` (never auto-seals at startup) unless
- *   explicitly opted-in (`1`/`true`/`on`).
- * - Personal selfhost V5 (`isSelfhostV5`): defaults to `auto` (auto-seals at boot once readiness
- *   is green). Setting `0`/`false`/`off` disables automatic sealing on startup; authoritative global
- *   unseal/rollback of an already-sealed PG state MUST go through `unseal()` / the admin `/unseal`
- *   endpoint so PG `system_settings['legacy_remote_tracks_retirement']` is updated atomically.
+ * Resolves the legacy retirement mode from an injected flag string and a default mode.
+ * OCV5-1166: the module no longer interprets a "selfhost flavor" bit. The authoritative
+ * retirement state is the PG-backed `legacy_remote_tracks_retirement` ConfigRegistry key
+ * (`LEGACY_RETIREMENT_SETTING_KEY`); the startup default mode is injected by the caller.
+ * - Default `force_off` (never auto-seals at startup) unless explicitly opted-in (`1`/`true`/`on`).
+ * - `defaultMode: 'auto'` auto-seals at boot once readiness is green. Setting `0`/`false`/`off`
+ *   disables automatic sealing on startup; authoritative global unseal/rollback of an
+ *   already-sealed PG state MUST go through `unseal()` / the admin `/unseal` endpoint so
+ *   PG `system_settings['legacy_remote_tracks_retirement']` is updated atomically.
+ * The legacy boolean second argument (`isSelfhostV5`) is still accepted for compatibility:
+ * `true` ⇒ `'auto'`, `false` ⇒ `'force_off'`.
  */
 export function parseLegacyRetirementMode(
   rawFlag: string | undefined,
-  isSelfhostV5: boolean,
+  defaultMode: LegacyRetirementMode | boolean = 'force_off',
 ): LegacyRetirementMode {
   const normalized = (rawFlag ?? '').trim().toLowerCase()
   if (normalized === '0' || normalized === 'false' || normalized === 'off') {
@@ -113,7 +117,8 @@ export function parseLegacyRetirementMode(
   if (normalized === 'auto') {
     return 'auto'
   }
-  return isSelfhostV5 ? 'auto' : 'force_off'
+  if (typeof defaultMode === 'boolean') return defaultMode ? 'auto' : 'force_off'
+  return defaultMode
 }
 
 export function parsePersistedLegacyRetirementState(raw: unknown): PersistedLegacyRetirementState {
@@ -759,15 +764,18 @@ export async function assertLegacyBillingGateAllowed(
 export function bootstrapLegacyRetirementGate(opts: {
   queryable: LegacyRetirementPoolLike
   rawFlag: string | undefined
-  isSelfhostV5: boolean
+  /** Startup default when `rawFlag` is unset (replaces the removed `isSelfhostV5` bit). */
+  defaultMode?: LegacyRetirementMode
+  /** @deprecated use `defaultMode`; `true` ⇒ `'auto'`. */
+  isSelfhostV5?: boolean
   log?: LegacyRetirementGateLogger
 }): LegacyTrackRetirementGate {
   const gate = new LegacyTrackRetirementGate({
     queryable: opts.queryable,
-    mode: parseLegacyRetirementMode(opts.rawFlag, opts.isSelfhostV5),
+    mode: parseLegacyRetirementMode(opts.rawFlag, opts.defaultMode ?? opts.isSelfhostV5 === true),
     log: opts.log,
   })
-  if (opts.isSelfhostV5) {
+  if ((opts.defaultMode ?? (opts.isSelfhostV5 === true ? 'auto' : 'force_off')) !== 'force_off') {
     void gate.initializeAtStartup().catch((err: unknown) => {
       opts.log?.warn(
         '[commercial] legacy remote tracks startup readiness check failed (fail-safe unsealed)',
@@ -781,12 +789,15 @@ export function bootstrapLegacyRetirementGate(opts: {
 export async function bootstrapLegacyRetirementGateAsync(opts: {
   queryable: LegacyRetirementPoolLike
   rawFlag: string | undefined
-  isSelfhostV5: boolean
+  /** Startup default when `rawFlag` is unset (replaces the removed `isSelfhostV5` bit). */
+  defaultMode?: LegacyRetirementMode
+  /** @deprecated use `defaultMode`; `true` ⇒ `'auto'`. */
+  isSelfhostV5?: boolean
   log?: LegacyRetirementGateLogger
 }): Promise<LegacyTrackRetirementGate> {
   const gate = new LegacyTrackRetirementGate({
     queryable: opts.queryable,
-    mode: parseLegacyRetirementMode(opts.rawFlag, opts.isSelfhostV5),
+    mode: parseLegacyRetirementMode(opts.rawFlag, opts.defaultMode ?? opts.isSelfhostV5 === true),
     log: opts.log,
   })
   try {

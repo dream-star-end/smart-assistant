@@ -5,7 +5,8 @@
  * into `UnifiedPlacementRouter` (`PoolCandidateDescriptor` + WRH sticky/cache affinity +
  * capability superset + uncommissioned-staging guard).
  *
- * Strictly gated behind `selfhost === true` so commercial (`selfhost: false`) is untouched.
+ * Strictly gated behind `remotePoolV4 ?? selfhost === true` (ConfigRegistry `remote_pool_v4_enabled`
+ * with legacy `selfhost` fallback) so deployments without the gate are untouched.
  *
  * Module: accounts (L3). Zero `process.env`, zero `@openclaude/gateway/*` imports, zero
  * `syncIo`, zero `emptyCatch`, zero `typeEscape`, zero engine-literal special cases.
@@ -90,7 +91,10 @@ interface OfferCandidateRow {
 }
 
 export interface SelectSelfhostRemoteDriverInput {
-  readonly selfhost: boolean
+  /** @deprecated legacy flavor gate; superseded by `remotePoolV4` (ConfigRegistry `remote_pool_v4_enabled`). */
+  readonly selfhost?: boolean
+  /** Authoritative remote-pool-v4 gate; falls back to `selfhost` when omitted. */
+  readonly remotePoolV4?: boolean
   readonly uid: number | string
   readonly sessionKey: string
   readonly slotGroupSessionKey?: string
@@ -675,7 +679,7 @@ export async function selectSelfhostRemoteDriverViaUnifiedRouter(
   request: SelectSelfhostRemoteDriverInput,
   options: SelectSelfhostRemoteDriverOptions = {},
 ): Promise<SelfhostRemoteDriverSelectionResult> {
-  if (request.selfhost !== true) {
+  if ((request.remotePoolV4 ?? request.selfhost) !== true) {
     return Object.freeze({ driverId: null, source: 'non_selfhost_bypass' as const })
   }
 

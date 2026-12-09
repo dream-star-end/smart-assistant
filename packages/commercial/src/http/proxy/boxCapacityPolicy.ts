@@ -2,10 +2,12 @@
  * registry, the durable journal admission cap, and the Box proxy pool.
  *
  * Commercial defaults keep the previous single-run behavior and add no Box
- * proxy pool. The selfhost flavor defaults to ten concurrent Box sessions per
+ * proxy pool. The `high-concurrency` profile (ConfigRegistry `box_egress_capacity_profile`,
+ * legacy `SELFHOST_CURSOR_EGRESS` flag while unset) allows ten concurrent Box sessions per
  * account. Every knob can be overridden by env within a fixed ceiling; an
  * invalid value is reported and ignored so a typo cannot stop egress startup.
  */
+import { resolveConfigWithLegacy } from "../../configRegistry/index.js";
 import { rootLogger } from "../../logging/logger.js";
 
 const log = rootLogger.child({ subsys: "box-capacity" });
@@ -31,7 +33,7 @@ export interface BoxCapacityPolicy extends BoxRunCapacity {
 const COMMERCIAL: BoxCapacityPolicy = {
   maxRunsPerAccount: 1, maxRunsPerUser: 1, proxyConcurrency: null, proxyRatePerMinute: null,
 };
-const SELFHOST: BoxCapacityPolicy = {
+const HIGH_CONCURRENCY: BoxCapacityPolicy = {
   maxRunsPerAccount: 10, maxRunsPerUser: 10, proxyConcurrency: 20, proxyRatePerMinute: 120,
 };
 
@@ -57,7 +59,12 @@ function readInt(env: NodeJS.ProcessEnv, name: string, min: number, max: number,
 }
 
 export function resolveBoxCapacityPolicy(env: NodeJS.ProcessEnv = process.env): BoxCapacityPolicy {
-  const base = isSelfhostEgressFlavor(env) ? SELFHOST : COMMERCIAL;
+  const profile = resolveConfigWithLegacy<"default" | "high-concurrency">(
+    "box_egress_capacity_profile",
+    () => (isSelfhostEgressFlavor(env) ? "high-concurrency" : undefined),
+    { env },
+  );
+  const base = profile === "high-concurrency" ? HIGH_CONCURRENCY : COMMERCIAL;
   const maxRunsPerAccount = readInt(env, "OC_BOX_MAX_RUNS_PER_ACCOUNT", 1, BOX_RUNS_CEILING,
     base.maxRunsPerAccount)!;
   const maxRunsPerUser = readInt(env, "OC_BOX_MAX_RUNS_PER_USER", 1, BOX_RUNS_CEILING,

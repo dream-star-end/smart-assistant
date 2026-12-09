@@ -58,7 +58,7 @@ import {
   startTurnDispatchReconciler,
 } from "../dispatch/turnDispatchReconciler.js";
 import type { assertFlavorIdentity } from "../flavor/assertFlavor.js";
-import { shouldStartCommercialScheduler } from "../flavor/commercialSchedulerPolicy.js";
+import { shouldStartConfiguredScheduler } from "../configRegistry/schedulerGate.js";
 import { startDesktopEnrollmentSweep } from "../http/desktopEnroll.js";
 import type { BoxRemoteCleanupWorker } from "../http/proxy/boxRemoteCleanupWorker.js";
 import { startInboxEmailScheduler } from "../inbox/email.js";
@@ -212,7 +212,7 @@ function registerPoolAndOrdersMembers(args: {
       },
     });
   }
-  if (shouldStartCommercialScheduler("pendingOrdersExpirer", { flavorIdentity, runtimeChannel, paymentEnabled })) {
+  if (shouldStartConfiguredScheduler("pendingOrdersExpirer", { flavorIdentity, runtimeChannel, paymentEnabled })) {
     leaderBundle.add({
       name: "pendingOrdersExpirer",
       domain: "shared",

@@ -1,4 +1,5 @@
 import type { IdentityCompatProfile, IdentityCompatProjection } from '@openclaude/protocol'
+import { resolveConfigWithLegacy, type IdentityAgentAlias } from '../configRegistry/index.js'
 import type { FlavorIdentity } from '../flavor/assertFlavor.js'
 import type { loadMarketplaceRuntimeSnapshot } from '../marketplace/marketplaceDb.js'
 
@@ -15,13 +16,23 @@ const SELFHOST_U3_BUTLER: Readonly<IdentityCompatProfile> = Object.freeze({
   localSkillStorageId: 'butler',
 })
 
+/**
+ * Data-driven (`identity_agent_aliases_json`, filtered by authenticated uid). Legacy fallback when
+ * nothing is configured: the selfhost uid3 butler registration.
+ */
 export function registeredIdentityCompatProfiles(
   identity: FlavorIdentity | undefined,
   authenticatedUid: bigint | number,
+  env?: NodeJS.ProcessEnv,
 ): readonly IdentityCompatProfile[] {
-  return identity?.status === 'ok' && identity.flavor === 'selfhost' && BigInt(authenticatedUid) === 3n
-    ? [SELFHOST_U3_BUTLER]
-    : []
+  const uid = BigInt(authenticatedUid).toString()
+  const aliases = resolveConfigWithLegacy<readonly IdentityAgentAlias[]>(
+    'identity_agent_aliases_json',
+    () => (identity?.status === 'ok' && identity.flavor === 'selfhost' && uid === '3'
+      ? [{ uid: '3', ...SELFHOST_U3_BUTLER }] : undefined),
+    env ? { env } : undefined,
+  )
+  return aliases.filter((a) => a.uid === uid).map(({ uid: _uid, ...profile }) => ({ ...profile }))
 }
 
 export type MarketplaceRuntimeSnapshot = Awaited<ReturnType<typeof loadMarketplaceRuntimeSnapshot>>

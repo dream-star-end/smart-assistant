@@ -16,7 +16,7 @@
  * module only chooses among the candidates they pass in and owns the binding.
  */
 
-import { configRegistry } from '../../configRegistry/index.js'
+import { configRegistry, resolveConfigWithLegacy } from '../../configRegistry/index.js'
 import { query } from '../../db/queries.js'
 import { recordPoolEvent, type PoolMemberKind } from './events.js'
 
@@ -336,7 +336,12 @@ export function configureAffinitySettings(loader: (() => Promise<AffinitySetting
 
 export function antigravityAdmissionLimits(strictCapacity = false): AdmissionLimits {
   if (!strictCapacity) return 'soft'
-  return selfhostDelegateOverflow ? 'rate-only' : 'strict'
+  // OCV5-1166: ConfigRegistry `account_pool_delegate_overflow_mode` is authoritative; the boot-time
+  // verified-flavor bit only supplies the legacy default while the key is unset.
+  return resolveConfigWithLegacy<'rate-only' | 'strict'>(
+    'account_pool_delegate_overflow_mode',
+    () => (selfhostDelegateOverflow ? 'rate-only' : undefined),
+  )
 }
 
 /** Synchronous hot read from ConfigRegistry + ConfigSyncBus (zero TTL drift, zero DB query). */

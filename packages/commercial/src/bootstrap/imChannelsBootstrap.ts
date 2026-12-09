@@ -35,7 +35,8 @@ import { getPool } from "../db/index.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import type { createSlotRelayClient } from "../deploy/slotRelay.js";
 import type { assertFlavorIdentity } from "../flavor/assertFlavor.js";
-import { isSelfhostFlavor, shouldStartCommercialScheduler } from "../flavor/commercialSchedulerPolicy.js";
+import { isSelfhostFlavor } from "../flavor/commercialSchedulerPolicy.js";
+import { shouldStartConfiguredScheduler } from "../configRegistry/schedulerGate.js";
 import { GoalStateService } from "../goal/goalStateService.js";
 import { rootLogger } from "../logging/logger.js";
 import {
@@ -449,7 +450,7 @@ export function startEagerDomainSchedulers(args: {
   }
 
   let marketplaceAiReviewScheduler: MarketplaceAiReviewSchedulerHandle | undefined;
-  if (shouldStartCommercialScheduler("marketplaceAiReview", { flavorIdentity, runtimeChannel })) {
+  if (shouldStartConfiguredScheduler("marketplaceAiReview", { flavorIdentity, runtimeChannel })) {
     const intervalMs = parseInterval(env.OC_MARKETPLACE_AI_REVIEW_INTERVAL_MS, 5000, 15_000);
     marketplaceAiReviewScheduler = trackScheduler(
       "marketplaceAiReview",

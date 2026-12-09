@@ -13,6 +13,7 @@ import {
   type CronWakeRunner,
 } from "../agent-sandbox/cronWake.js";
 import { releasePreCheck, type PreCheckRedis } from "../billing/preCheck.js";
+import { resolveConfigWithLegacy } from "../configRegistry/index.js";
 import { applyTurnWaiver } from "../billing/refund.js";
 import * as computeQueries from "../compute-pool/queries.js";
 import { installPgSessionsRuntimeDeps } from "./pgSessionsRuntimeDeps.js";
@@ -85,7 +86,7 @@ export function recordRecoveryJobTerminalFriction(
 /**
  * Personal V5 selfhost opt-in: enable automatic continuation for `SERVICE_RESTART`
  * turns whose owning docker container is authoritatively confirmed vanished/replaced
- * in PG. Commercial deployments always stay disabled (false).
+ * in PG. Disabled unless `service_restart_auto_continue` is set (or the legacy selfhost default applies).
  */
 export function resolveConfirmedContainerRebuildAutoResumeEnabled(
   flavorIdentity: { readonly status: string; readonly flavor?: string },
@@ -93,8 +94,15 @@ export function resolveConfirmedContainerRebuildAutoResumeEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (runtimeChannel !== "v5") return false;
-  if (flavorIdentity.status !== "ok" || flavorIdentity.flavor !== "selfhost") return false;
-  return env.OC_SELFHOST_CONTAINER_REBUILD_AUTO_RESUME !== "0";
+  // OCV5-1166: ConfigRegistry `service_restart_auto_continue` is authoritative; while unset the legacy
+  // selfhost-flavor default (opt-out via OC_SELFHOST_CONTAINER_REBUILD_AUTO_RESUME=0) applies.
+  return resolveConfigWithLegacy<boolean>(
+    "service_restart_auto_continue",
+    () => (flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost"
+      ? env.OC_SELFHOST_CONTAINER_REBUILD_AUTO_RESUME !== "0"
+      : undefined),
+    { env },
+  );
 }
 
 export function buildTapeJobSchedulerSetup(deps: {
