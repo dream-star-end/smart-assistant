@@ -26,9 +26,7 @@
     "commercial": "prod"
   },
   "dogfoodProfiles": [
-    "v5-selfhost",
-    "v5-dogfood",
-    ""
+    "v5-selfhost"
   ],
   "selfhostDbName": "openclaude_v5_selfhost",
   "selfhostProfile": "v5-selfhost",

@@ -274,6 +274,9 @@ PY
 }
 
 assert_flavor_identity() {
+  FLAVOR_RESOLVED=""
+  DEPLOY_ENV_RESOLVED=""
+  FLAVOR_MANIFEST_PATH=""
   flavor_parse_args "$@" || return 1
   local start="${FLAVOR_ARG_EFFECTOR:-${FLAVOR_ARG_ROOT:-$(flavor_here)}}"
   local release_root=""
@@ -312,9 +315,6 @@ assert_flavor_identity() {
   FLAVOR_EXPECTED_HOSTS="$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.stdin.read())["expectedHosts"]))' <<<"$parsed")"
   FLAVOR_EXPECTED_ROOTS="$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.stdin.read())["expectedRoots"]))' <<<"$parsed")"
   FLAVOR_EXPECTED_DBS="$(python3 -c 'import json,sys; print("\n".join(json.loads(sys.stdin.read())["expectedDbNames"]))' <<<"$parsed")"
-  export FLAVOR_RESOLVED="$flavor"
-  export DEPLOY_ENV_RESOLVED="$deploy_env"
-  export FLAVOR_MANIFEST_PATH="$manifest_path"
   local hostname="${FLAVOR_ARG_HOSTNAME:-$(hostname)}"
   local install_root="${FLAVOR_ARG_ROOT:-${release_root:-$start}}"
   local dockerenv=0
@@ -322,7 +322,7 @@ assert_flavor_identity() {
   elif [[ "${FLAVOR_ARG_DOCKERENV}" == 0 ]]; then dockerenv=0
   elif [[ -e /.dockerenv ]]; then dockerenv=1
   fi
-  flavor_root_ok "$install_root" || flavor_die "install root ${install_root} is not under expectedRoots"
+  flavor_root_ok "$install_root" || { flavor_die "install root ${install_root} is not under expectedRoots"; return 1; }
   local host_ok=0
   if python3 - "$hostname" "${FLAVOR_EXPECTED_HOSTS}" <<'PY'
 import sys
@@ -357,14 +357,17 @@ PY
   if [[ -n "${FLAVOR_ARG_DB}" ]]; then
     flavor_db_ok "$flavor" "$FLAVOR_ARG_DB" || return 1
   fi
-  echo "[flavor-identity] ok flavor=${flavor} manifest=${manifest_path}" >&2
+  export FLAVOR_RESOLVED="$flavor"
+  export DEPLOY_ENV_RESOLVED="$deploy_env"
+  export FLAVOR_MANIFEST_PATH="$manifest_path"
+  echo "[flavor-identity] ok flavor=${flavor} deployEnv=${deploy_env} manifest=${manifest_path}" >&2
   return 0
 }
 
 assert_allows() {
   local effect="${1:-}"
   shift || true
-  [[ -n "$effect" ]] || flavor_die "assert_allows requires an effect"
+  [[ -n "$effect" ]] || { flavor_die "assert_allows requires an effect"; return 1; }
   assert_flavor_identity "$@" || return 1
   if [[ -z "${FLAVOR_RESOLVED:-}" ]]; then
     return 0
@@ -429,7 +432,7 @@ flavor_writer_caller() {
 write_flavor_manifest() {
   local dest="${1:-}" raw_flavor="${2:-}" commit="${3:-}"
   [[ -n "$dest" && -n "$raw_flavor" && -n "$commit" ]] \
-    || flavor_die "write_flavor_manifest <dest-dir> <flavor|deployEnv> <sourceCommit>"
+    || { flavor_die "write_flavor_manifest <dest-dir> <flavor|deployEnv> <sourceCommit>"; return 1; }
   local flavor="" deploy_env=""
   case "$raw_flavor" in
     selfhost|dogfood) flavor="selfhost"; deploy_env="dogfood" ;;
@@ -594,7 +597,7 @@ assert_commercial_cutover() {
 
 assert_commercial_flavor_activation() {
   local candidate="${1:-}"
-  [[ -n "$candidate" ]] || flavor_die "assert_commercial_flavor_activation requires a candidate path"
+  [[ -n "$candidate" ]] || { flavor_die "assert_commercial_flavor_activation requires a candidate path"; return 1; }
   assert_commercial_cutover --root "$candidate"
 }
 

@@ -294,7 +294,7 @@ describe("adversarial identity", () => {
 });
 
 describe("OCV5-1163 deployEnv dual-compat hard lock (dogfood | prod)", () => {
-  test("accepts dual deployEnv=dogfood manifest and allows clean single-trunk empty migration profile", async () => {
+  test("accepts dual deployEnv=dogfood manifest and enforces exact v5-selfhost profile for historical 0210 safety", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "flavor-dogfood-"));
     const manifestPath = path.join(dir, "flavor.manifest.json");
     writeFileSync(
@@ -332,14 +332,27 @@ describe("OCV5-1163 deployEnv dual-compat hard lock (dogfood | prod)", () => {
       env: {},
     });
     assert.equal(allowed.status, "ok");
+    await assert.rejects(
+      () =>
+        assertFlavorForMigrate({
+          manifestPath,
+          hostname: "v3-dev-sg",
+          installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+          dbName: "openclaude_v5_selfhost",
+          dbProfile: "",
+          dockerenv: false,
+          env: {},
+        }),
+      /requires session profile v5-selfhost/,
+    );
     const mig = await assertFlavorForMigrate({
       manifestPath,
       hostname: "v3-dev-sg",
       installRoot: "/opt/openclaude/openclaude-v5-selfhost",
       dbName: "openclaude_v5_selfhost",
-      dbProfile: "",
+      dbProfile: "v5-selfhost",
       dockerenv: false,
-      env: {},
+      env: { PGOPTIONS: "-c openclaude.migration_profile=v5-selfhost" },
     });
     assert.equal(mig.status, "ok");
   });

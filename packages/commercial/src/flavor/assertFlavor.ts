@@ -434,18 +434,14 @@ export async function assertFlavorForMigrate(
     throw new FlavorIdentityError("commercial migrate refuses session profile v5-selfhost");
   }
   if (identity.flavor === "selfhost") {
+    // Historical migration 0210 checks exact openclaude.migration_profile='v5-selfhost'
+    // to skip commercial uid 1/4 grants. Both legacy selfhost and deployEnv=dogfood
+    // must keep this exact session profile so fresh/restored dogfood DBs never grant uid 1/4.
     const trimmedProfile = dbProfile.trim();
-    const dogfoodDeclared = identity.manifest.deployEnv === "dogfood";
-    const allowedDogfoodProfiles = loadFlavorRules().dogfoodProfiles ?? ["v5-selfhost", "v5-dogfood", ""];
-    if (dogfoodDeclared) {
-      if (!allowedDogfoodProfiles.includes(trimmedProfile)) {
-        throw new FlavorIdentityError(
-          `dogfood migrate rejects session profile ${JSON.stringify(dbProfile)}`,
-        );
-      }
-    } else if (!profileIsSelfhost(dbProfile)) {
+    const allowedDogfoodProfiles = loadFlavorRules().dogfoodProfiles ?? [loadFlavorRules().selfhostProfile];
+    if (!allowedDogfoodProfiles.includes(trimmedProfile) || !profileIsSelfhost(dbProfile)) {
       throw new FlavorIdentityError(
-        `selfhost migrate requires session profile v5-selfhost, got ${JSON.stringify(dbProfile)}`,
+        `selfhost/dogfood migrate requires session profile v5-selfhost, got ${JSON.stringify(dbProfile)}`,
       );
     }
   }

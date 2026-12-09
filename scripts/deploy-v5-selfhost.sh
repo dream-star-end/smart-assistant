@@ -798,11 +798,9 @@ run_migrations() {
   [[ -d "$REPO_ROOT/node_modules" ]] || die "worktree 无 node_modules,无法跑 migration runner。补救: 先 npm ci。"
   # 0210 的生产 users 1/4 grant 契约不适用于独立 selfhost 用户 ID 空间。
   # 只把 exact profile 绑到本 migration 子进程；不得 export 到 deploy 的其它步骤。
-  local mig_profile="${OC_V5_MIGRATION_PROFILE:-v5-dogfood}"
-  migration_pgoptions="${PGOPTIONS:-}"
-  if [[ -n "$mig_profile" ]]; then
-    migration_pgoptions="${migration_pgoptions:+${migration_pgoptions} }-c openclaude.migration_profile=${mig_profile}"
-  fi
+  # 0210 的生产 users 1/4 grant 契约不适用于独立 selfhost/dogfood 用户 ID 空间，
+  # 必须保持 openclaude.migration_profile=v5-selfhost；同时注入有界锁等待与语句超时。
+  migration_pgoptions="${PGOPTIONS:+${PGOPTIONS} }-c openclaude.migration_profile=v5-selfhost -c lock_timeout=15s -c statement_timeout=300s"
   env PGOPTIONS="$migration_pgoptions" DATABASE_URL="$url" REDIS_URL="$REDIS_URL" \
     COMMERCIAL_ENABLED=1 COMMERCIAL_AUTO_MIGRATE=1 \
     npx --no-install tsx packages/commercial/src/db/migrate.ts \
