@@ -1,3 +1,4 @@
+import type { WebSocketLike } from "@openclaude/client-core/adapters";
 import { emitStudioPush } from "../../studio/push";
 import type { RefreshOutcome } from "../../types";
 import type { OutboundMessageWire, OutboundWire } from "../frames";
@@ -52,7 +53,7 @@ export function safeWsSendOnSocket(ctx: SocketCtx, data: string): boolean {
 
 export function probeWsAliveOnSocket(
   ctx: SocketCtx,
-  ws: WebSocket,
+  ws: WebSocketLike,
   timeoutMs: number,
   label: string,
 ): void {

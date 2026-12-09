@@ -11,11 +11,16 @@
  * tab 经 subscribeAuthHintSet 重新静默续期。
  * localStorage 不可用时全部 fail-open（读作"登录过"），绝不能把已登录用户误判成匿名访客。
  */
+import { createWebKeyValueStorage } from "./adapters/webKeyValueStorage";
+
 const AUTH_HINT_KEY = "oc_auth_hint";
+
+/** Web 宿主 KV（localStorage 直通、异常原样抛出，由下面各函数决定 fail-open 语义）。 */
+const kv = createWebKeyValueStorage();
 
 export function hasAuthHint(): boolean {
   try {
-    return localStorage.getItem(AUTH_HINT_KEY) === "1";
+    return kv.getItem(AUTH_HINT_KEY) === "1";
   } catch {
     return true;
   }
@@ -23,7 +28,7 @@ export function hasAuthHint(): boolean {
 
 export function setAuthHint(): void {
   try {
-    localStorage.setItem(AUTH_HINT_KEY, "1");
+    kv.setItem(AUTH_HINT_KEY, "1");
   } catch {
     /* best effort：写不进只影响下次 boot 多发一次 refresh，无功能损失 */
   }
@@ -31,7 +36,7 @@ export function setAuthHint(): void {
 
 export function clearAuthHint(): void {
   try {
-    localStorage.removeItem(AUTH_HINT_KEY);
+    kv.removeItem(AUTH_HINT_KEY);
   } catch {
     /* best effort */
   }

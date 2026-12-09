@@ -33,10 +33,10 @@ const SAMPLES = [
 ]
 
 describe('normalizeInlineUiFences (server twin)', () => {
-  test('rule body is byte-identical to web-react/src/lib/uiFence.ts', () => {
+  test('rule body is byte-identical to client-core/src/uiFence.ts', () => {
     assert.equal(
       ruleBody(new URL('../uiFenceNormalize.ts', import.meta.url)),
-      ruleBody(new URL('../../../web-react/src/lib/uiFence.ts', import.meta.url)),
+      ruleBody(new URL('../../../client-core/src/uiFence.ts', import.meta.url)),
     )
   })
 

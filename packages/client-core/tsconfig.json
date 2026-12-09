@@ -1,0 +1,14 @@
+{
+  // client-core 必须零 DOM：lib 只含 ES2022、不引入 node/dom 类型。
+  // 任何 window/document/localStorage/indexedDB/BroadcastChannel/navigator 引用都会在这里编译失败。
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": [],
+    "outDir": "dist-types",
+    "tsBuildInfoFile": "dist-types/.tsbuildinfo"
+  },
+  "include": ["src"],
+  "exclude": ["src/**/__tests__/**"],
+  "references": [{ "path": "../protocol" }]
+}

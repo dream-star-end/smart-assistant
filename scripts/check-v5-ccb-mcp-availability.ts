@@ -246,7 +246,10 @@ assert.equal(
   "sanitizer must leave tool names intact when the full platform set is advertised",
 );
 
-const extraTool = readFileSync(join(root, "packages/web-react/src/lib/chat/extraTool.ts"), "utf8");
+const extraTool =
+  readFileSync(join(root, "packages/web-react/src/lib/chat/extraTool.ts"), "utf8") +
+  "\n" +
+  readFileSync(join(root, "packages/client-core/src/chat/extraTool.ts"), "utf8");
 assert.match(extraTool, /export function unwrapExecuteExtraToolInput/);
 assert.match(extraTool, /export function parseExecuteExtraToolResult/);
 assert.match(extraTool, /export function parseSearchExtraToolsResult/);

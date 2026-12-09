@@ -7,6 +7,8 @@
  */
 import type { LiveUnit } from "@openclaude/protocol";
 import { isClientMessageId } from "@openclaude/protocol/framesTypes";
+import type { WebSocketLike } from "@openclaude/client-core/adapters";
+import { isStaleRemoteSession } from "@openclaude/client-core/chat/sessionPersistencePolicy";
 import { appUpdate } from "../appUpdate";
 import {
   mergeTimelineHistoryPage,
@@ -236,7 +238,7 @@ export class ChatSocket implements SocketCtx {
   streamRenderCostMs = 0;
   private snapshot: ChatSnapshot;
 
-  ws: WebSocket | null = null;
+  ws: WebSocketLike | null = null;
   statusLabel = "未连接";
   statusCls: ChatStatusClass = "disconnected";
   provisioning = false;
@@ -615,7 +617,7 @@ export class ChatSocket implements SocketCtx {
     return safeWsSendOnSocket(this, data);
   }
 
-  probeWsAlive(ws: WebSocket, timeoutMs: number, label: string): void {
+  probeWsAlive(ws: WebSocketLike, timeoutMs: number, label: string): void {
     probeWsAliveOnSocket(this, ws, timeoutMs, label);
   }
 
@@ -1131,7 +1133,7 @@ export class ChatSocket implements SocketCtx {
     const local = this.sessions.get(stored.id);
     const incomingEpoch = typeof stored._writeEpoch === "number" ? stored._writeEpoch : 0;
     const localEpoch = typeof local?._writeEpoch === "number" ? local._writeEpoch : 0;
-    if (local && incomingEpoch > 0 && localEpoch >= incomingEpoch) {
+    if (isStaleRemoteSession(!!local, localEpoch, incomingEpoch)) {
       return false;
     }
     if (local && (isTurnPhaseInFlight(local._turnPhase) || local._sendingInFlight)) {

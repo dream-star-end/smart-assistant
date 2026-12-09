@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createSession } from "../chat/model";
+import {
+  messageAttemptIdempotencyKey,
+  normalizeRetiredRouting,
+  prepareFirstTextPaint,
+  setFirstTextPaintVisibilityHost,
+  stableControlId,
+  streamNotifyWindowMs,
+} from "../chat/socket/pureHelpers";
+import { composeHelloFramePayload } from "../chat/socket/snapshotSync";
+import { setRuntimeEnv } from "../runtimeEnvRegistry";
+
+describe("migrated chat/socket/* pure modules (zero DOM)", () => {
+  it("pureHelpers idempotency keys, control ids, routing normalization & notify pacing", () => {
+    assert.equal(messageAttemptIdempotencyKey("cm-1", 2), "web:cm-1:2");
+    assert.equal(stableControlId("stop", "turn-9"), "control:stop:turn-9");
+    assert.equal(normalizeRetiredRouting({ model: "gpt-4o" })?.model, "gpt-4o");
+    assert.ok(streamNotifyWindowMs(10) >= 120);
+  });
+
+  it("prepareFirstTextPaint uses RuntimeEnvAdapter + optional visibility host", () => {
+    const sess = createSession({ id: "s1", agentId: "a1" });
+    sess._activeClientMessageId = "cm-1";
+    sess.messages.push({ id: "cm-1", role: "user", text: "hi", ts: Date.now() - 500 });
+    const sessions = new Map([["s1", sess]]);
+    const traces = new Set<string>();
+    const traceId = "a".repeat(32);
+
+    setRuntimeEnv({
+      clientKind: "mobile",
+      clientVersion: "1.0.0",
+      clientBuildId: "build-node-test",
+      isBackground: () => true,
+      isOnline: () => true,
+      createWebSocket: () => {
+        throw new Error("unused");
+      },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }),
+    });
+    setFirstTextPaintVisibilityHost(null);
+
+    try {
+      const probe = prepareFirstTextPaint(sessions, traces, {
+        type: "outbound.message",
+        peer: { id: "s1" },
+        clientMessageId: "cm-1",
+        traceId,
+        blocks: [{ kind: "text", text: "hello" }],
+      } as never);
+      assert.ok(probe);
+      assert.equal(probe.backgroundAtFrame, true);
+      assert.equal(probe.hiddenBeforeFrame, true);
+    } finally {
+      setRuntimeEnv(null);
+      setFirstTextPaintVisibilityHost(null);
+    }
+  });
+
+  it("composeHelloFramePayload reads clientBuildId from RuntimeEnvAdapter without DOM", () => {
+    setRuntimeEnv({
+      clientKind: "desktop",
+      clientVersion: "0.5.0",
+      clientBuildId: "desktop-build-42",
+      isBackground: () => false,
+      isOnline: () => true,
+      createWebSocket: () => {
+        throw new Error("unused");
+      },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }),
+    });
+    try {
+      const hello = composeHelloFramePayload(
+        {
+          sessions: new Map(),
+          activeSessionId: undefined,
+          deps: { defaultAgentId: "main" },
+        } as never,
+        false,
+      );
+      const parsed = JSON.parse(hello.data) as { type: string; clientBuild?: string };
+      assert.equal(parsed.type, "inbound.hello");
+      assert.equal(parsed.clientBuild, "desktop-build-42");
+    } finally {
+      setRuntimeEnv(null);
+    }
+  });
+});

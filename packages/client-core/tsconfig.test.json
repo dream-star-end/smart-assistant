@@ -1,0 +1,15 @@
+{
+  // 仅供类型检查 src/__tests__（需要 node:test / node:assert 类型）；不属于 root tsc --build。
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "composite": false,
+    "incremental": false,
+    "declaration": false,
+    "declarationMap": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true
+  },
+  "include": ["src"]
+}

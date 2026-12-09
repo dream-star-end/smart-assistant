@@ -5,6 +5,7 @@
   "type": "module",
   "workspaces": [
     "packages/protocol",
+    "packages/client-core",
     "packages/kernel",
     "packages/storage",
     "packages/plugin-sdk",
