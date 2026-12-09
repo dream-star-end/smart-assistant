@@ -428,7 +428,7 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
   const root = path.resolve(readFlag(argv, '--root') ?? defaultRoot)
-  const baseRef = readFlag(argv, '--base') ?? 'origin/feat/v5-selfhost'
+  const baseRef = readFlag(argv, '--base') ?? 'origin/feat/v5-aurora-rewrite'
   const headRef = readFlag(argv, '--head') ?? 'HEAD'
   const category = readFlag(argv, '--category') as DebtCategory | undefined
   const jsonOut = argv.includes('--json')

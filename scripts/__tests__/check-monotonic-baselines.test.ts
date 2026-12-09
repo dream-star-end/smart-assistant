@@ -10,6 +10,7 @@ import {
   BUDGETS_PATH,
   CLONES_BASELINE_PATH,
   COMPLEXITY_BASELINE_PATH,
+  DEFAULT_BASE_REF,
   DESIGN_TOKENS_COUNTS_PATH,
   FEATURE_FLAGS_REGISTRY_PATH,
   FILE_CYCLES_BASELINE_PATH,
@@ -56,6 +57,10 @@ function initGitRepo(t: { after(fn: () => void): void }, files: Record<string, u
 }
 
 describe('check-monotonic-baselines pure comparators', () => {
+  test('DEFAULT_BASE_REF targets single-trunk origin/feat/v5-aurora-rewrite', () => {
+    assert.equal(DEFAULT_BASE_REF, 'origin/feat/v5-aurora-rewrite')
+  })
+
   test('budgets.json: lowering or keeping budgets PASS; raising or deleting key FAIL', () => {
     const base = { firstScreenGzipBytes: 481280, cssTotalRawBytes: 388096 }
     assert.deepEqual(compareBudgets(base, { firstScreenGzipBytes: 470000, cssTotalRawBytes: 380000 }), [])

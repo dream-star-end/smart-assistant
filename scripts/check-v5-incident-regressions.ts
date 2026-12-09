@@ -79,16 +79,31 @@ const SELFHOST_PROOF_DEBT_CEILING = 63;
 // proof layer exists.
 const SELFHOST_PROOF_PENDING_BASELINE = 4;
 const SELFHOST_PROOF_DEBT_REL = "e2e/session-display/selfhost-proof-debt.json";
+function tryRevParseCommit(ref: string): string | null {
+  try {
+    const sha = git("rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
 /** 基线引用上的欠账清单 id;引用都取不到或该引用上还没有清单 → null。 */
 function previousSelfhostDebtIds(): { ref: string; ids: Set<string> } | null {
-  const refs = [process.env.INCIDENT_LEDGER_BASE_REF, "origin/feat/v5-selfhost", "HEAD~1"]
-    .filter((ref): ref is string => Boolean(ref));
-  for (const ref of refs) {
-    try {
-      git("rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
-    } catch {
-      continue;
+  const explicit = process.env.INCIDENT_LEDGER_BASE_REF?.trim();
+  const refs: string[] = [];
+  if (explicit) {
+    refs.push(explicit);
+  } else {
+    const headSha = tryRevParseCommit("HEAD");
+    const defaultRef = "origin/feat/v5-aurora-rewrite";
+    const defaultSha = tryRevParseCommit(defaultRef);
+    if (defaultSha && defaultSha !== headSha) {
+      refs.push(defaultRef);
     }
+  }
+  refs.push("HEAD~1");
+  for (const ref of refs) {
+    if (!tryRevParseCommit(ref)) continue;
     let raw: string;
     try {
       raw = git("show", `${ref}:${SELFHOST_PROOF_DEBT_REL}`);

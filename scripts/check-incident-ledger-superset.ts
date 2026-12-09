@@ -103,13 +103,34 @@ function gitShowJson<T>(root: string, rev: string, rel: string): T | null {
   }
 }
 
+function resolveCommitSha(root: string, ref: string): string | null {
+  try {
+    const sha = git(root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
+
+function previousLedgerRefs(root: string): string[] {
+  const explicit = process.env.INCIDENT_LEDGER_BASE_REF?.trim();
+  if (explicit) return [explicit, "HEAD~1"];
+  const headSha = resolveCommitSha(root, "HEAD");
+  const refs: string[] = [];
+  const before = process.env.GITHUB_EVENT_BEFORE?.trim();
+  if (before && !/^0+$/.test(before)) {
+    const beforeSha = resolveCommitSha(root, before);
+    if (beforeSha && beforeSha !== headSha) refs.push(before);
+  }
+  const defaultRef = "origin/feat/v5-aurora-rewrite";
+  const defaultSha = resolveCommitSha(root, defaultRef);
+  if (defaultSha && defaultSha !== headSha) refs.push(defaultRef);
+  refs.push("HEAD~1");
+  return refs;
+}
+
 export function loadPreviousBaseline(root: string): LedgerBaseline | null {
-  const refs = [
-    process.env.INCIDENT_LEDGER_BASE_REF,
-    "origin/feat/v5-selfhost",
-    "HEAD~1",
-  ].filter((item): item is string => Boolean(item));
-  for (const ref of refs) {
+  for (const ref of previousLedgerRefs(root)) {
     const parsed = gitShowJson<LedgerBaseline>(root, ref, BASELINE_REL);
     if (parsed) return parsed;
   }
@@ -176,12 +197,7 @@ function stableTombstone(stone: Tombstone): string {
 }
 
 export function loadPreviousTombstones(root: string): Tombstone[] {
-  const refs = [
-    process.env.INCIDENT_LEDGER_BASE_REF,
-    "origin/feat/v5-selfhost",
-    "HEAD~1",
-  ].filter((item): item is string => Boolean(item));
-  for (const ref of refs) {
+  for (const ref of previousLedgerRefs(root)) {
     const parsed = gitShowJson<TombstoneFile>(root, ref, TOMBSTONE_REL);
     if (parsed?.tombstones) return parsed.tombstones;
   }

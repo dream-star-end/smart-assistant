@@ -21,7 +21,7 @@ on:
         required: false
         default: ''
       ref:
-        description: 'checkout 的 git ref(留空 = 同时覆盖 feat/v5-aurora-rewrite 与 feat/v5-selfhost)'
+        description: 'checkout 的 git ref(留空 = 默认单主干 feat/v5-aurora-rewrite)'
         required: false
         default: ''
 
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: [feat/v5-aurora-rewrite, feat/v5-selfhost]
+        branch: [feat/v5-aurora-rewrite]
         shard: [nightly-1, nightly-2, nightly-3, nightly-4, nightly-5]
 
     services:
@@ -84,28 +84,34 @@ jobs:
       - name: Skip non-selected shard or branch
         id: pick
         shell: bash
+        env:
+          WANT_SHARD: ${{ github.event.inputs.shard }}
+          WANT_REF: ${{ github.event.inputs.ref }}
+          CUR_BRANCH: ${{ matrix.branch }}
+          CUR_SHARD: ${{ matrix.shard }}
         run: |
-          want_shard='${{ github.event.inputs.shard }}'
-          want_ref='${{ github.event.inputs.ref }}'
-          cur_branch='${{ matrix.branch }}'
+          set -euo pipefail
+          if [[ "$WANT_SHARD" == *$'\n'* || "$WANT_SHARD" == *$'\r'* ]]; then
+            echo 'Invalid shard input: newline/carriage-return characters are not allowed' >&2
+            exit 1
+          fi
+          if [[ "$WANT_REF" == *$'\n'* || "$WANT_REF" == *$'\r'* ]]; then
+            echo 'Invalid ref input: newline/carriage-return characters are not allowed' >&2
+            exit 1
+          fi
           run="true"
-          checkout_ref="$cur_branch"
-          if [[ -n "$want_shard" && "$want_shard" != '${{ matrix.shard }}' ]]; then
+          checkout_ref="$CUR_BRANCH"
+          if [[ -n "$WANT_SHARD" && "$WANT_SHARD" != "$CUR_SHARD" ]]; then
             run="false"
-          elif [[ -n "$want_ref" ]]; then
-            if [[ "$want_ref" == "feat/v5-aurora-rewrite" || "$want_ref" == "feat/v5-selfhost" ]]; then
-              if [[ "$want_ref" != "$cur_branch" ]]; then
-                run="false"
-              fi
-            elif [[ "$cur_branch" != "feat/v5-aurora-rewrite" ]]; then
-              run="false"
-            fi
-            checkout_ref="$want_ref"
+          elif [[ -n "$WANT_REF" ]]; then
+            checkout_ref="$WANT_REF"
           fi
           branch_slug="$(printf '%s' "$checkout_ref" | tr '/:@ ' '----' | tr -cd 'A-Za-z0-9._-')"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "ref=$checkout_ref" >> "$GITHUB_OUTPUT"
-          echo "branch_slug=${branch_slug:-branch}" >> "$GITHUB_OUTPUT"
+          {
+            printf 'run=%s\n' "$run"
+            printf 'ref=%s\n' "$checkout_ref"
+            printf 'branch_slug=%s\n' "${branch_slug:-branch}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         if: steps.pick.outputs.run == 'true'
@@ -116,8 +122,11 @@ jobs:
       - name: Record checkout identity
         if: steps.pick.outputs.run == 'true'
         shell: bash
+        env:
+          CHECKOUT_REF: ${{ steps.pick.outputs.ref }}
         run: |
-          echo "checked out $(git rev-parse HEAD) from ref=${{ steps.pick.outputs.ref }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          printf 'checked out %s from ref=%s\n' "$(git rev-parse HEAD)" "$CHECKOUT_REF" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Setup Node
         if: steps.pick.outputs.run == 'true'
@@ -133,10 +142,13 @@ jobs:
       - name: Wait for test fixtures
         if: steps.pick.outputs.run == 'true'
         shell: bash
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          REDIS_CONTAINER_ID: ${{ job.services.redis.id }}
         run: |
           set -euo pipefail
           for i in {1..30}; do
-            if docker exec '${{ job.services.postgres.id }}' pg_isready -U test -d openclaude_test; then
+            if docker exec "$POSTGRES_CONTAINER_ID" pg_isready -U test -d openclaude_test; then
               break
             fi
             if [[ "$i" == 30 ]]; then
@@ -146,7 +158,7 @@ jobs:
             sleep 2
           done
           for i in {1..30}; do
-            if docker exec '${{ job.services.redis.id }}' redis-cli ping; then
+            if docker exec "$REDIS_CONTAINER_ID" redis-cli ping; then
               break
             fi
             if [[ "$i" == 30 ]]; then
@@ -159,6 +171,7 @@ jobs:
       - name: Run integ shard ${{ matrix.shard }}
         if: steps.pick.outputs.run == 'true'
         env:
+          CUR_SHARD: ${{ matrix.shard }}
           TAP_OUT: commercial-integ-${{ matrix.shard }}.tap
         run: |
           sudo env \
@@ -169,7 +182,7 @@ jobs:
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
             "TEST_REDIS_URL=$TEST_REDIS_URL" \
             "TAP_OUT=$TAP_OUT" \
-            bash .github/scripts/commercial-integ-gate.sh '${{ matrix.shard }}'
+            bash .github/scripts/commercial-integ-gate.sh "$CUR_SHARD"
 
       - name: Upload TAP output
         if: always() && steps.pick.outputs.run == 'true'
@@ -181,17 +194,17 @@ jobs:
           retention-days: 14
 
   # OCV5-906 / OCV5-903 (Non-blocker 4): 高强度状态机属性测试 (PBT_RUNS=2000) + 周度 T2 核心增量变异抽检
-  # 显式锁定 feat/v5-selfhost；workflow_dispatch 选商业分支(如 feat/v5-aurora-rewrite)时自动跳过。
+  # 锁定单主干 feat/v5-aurora-rewrite；workflow_dispatch 指定其他自定义 ref 时自动跳过。
   selfhost-pbt-and-mutation:
     name: selfhost PBT (2000 runs) & weekly mutation
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.ref == '' || github.event.inputs.ref == 'feat/v5-selfhost' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.ref == '' || github.event.inputs.ref == 'feat/v5-aurora-rewrite' }}
     steps:
-      - name: Checkout feat/v5-selfhost
+      - name: Checkout ${{ github.event.inputs.ref || 'feat/v5-aurora-rewrite' }}
         uses: actions/checkout@v4
         with:
-          ref: feat/v5-selfhost
+          ref: ${{ github.event.inputs.ref || 'feat/v5-aurora-rewrite' }}
           fetch-depth: 0
 
       - name: Setup Node
@@ -217,8 +230,10 @@ jobs:
       - name: Weekly incremental mutation spot-check (Sundays & manual dispatch)
         id: mutation
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%u)" = "7" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$(date -u +%u)" = "7" ]; then
             echo "ran=true" >> "$GITHUB_OUTPUT"
             npx tsx scripts/check-mutation-weekly.ts --days 7 --min-score 0.60 --max-mutants 20 --json --out mutation-weekly-report.json
           else

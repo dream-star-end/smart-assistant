@@ -14,7 +14,7 @@
  *
  * Usage:
  *   npx tsx scripts/check-ui-hard-gates.ts
- *   npx tsx scripts/check-ui-hard-gates.ts --base origin/feat/v5-selfhost
+ *   npx tsx scripts/check-ui-hard-gates.ts --base origin/feat/v5-aurora-rewrite
  *   npx tsx scripts/check-ui-hard-gates.ts --write-baseline
  *
  * Exit codes: 0 = pass, 1 = gate violation, 2 = usage / IO error.
@@ -589,7 +589,7 @@ export function formatGateErrors(
         `  Violation : ${r.ruleId} -> ${r.file} 基线由 ${r.baseCount} 上涨至 ${r.headCount} (${r.kind})`,
         '  Why       : B 类存量基线只降不升，严禁通过改大基线绕过 UI 硬门禁',
         `  How to Fix: 修复新增违规代码并恢复 ui-static-baseline.json 中该文件计数 <= ${r.baseCount}`,
-        '  Re-verify : npx tsx scripts/check-ui-hard-gates.ts --base origin/feat/v5-selfhost',
+        '  Re-verify : npx tsx scripts/check-ui-hard-gates.ts --base origin/feat/v5-aurora-rewrite',
       ].join('\n'),
     )
   }

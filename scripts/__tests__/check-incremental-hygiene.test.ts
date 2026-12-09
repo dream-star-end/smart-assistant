@@ -8,6 +8,7 @@ import {
   findNewEmptyCatchesInSource,
   main,
   parseAddedLinesByFile,
+  resolveDefaultBaseRef,
 } from '../check-incremental-hygiene.ts'
 
 const createdDirs: string[] = []
@@ -74,7 +75,7 @@ function makeTempGitRepo(): string {
 
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' })
-  git('init', '-q', '-b', 'feat/v5-selfhost')
+  git('init', '-q', '-b', 'feat/v5-aurora-rewrite')
   git('config', 'user.email', 'test@example.com')
   git('config', 'user.name', 'Test User')
   git('add', '-A')
@@ -246,5 +247,38 @@ describe('check-incremental-hygiene', () => {
     // Empty comment `/* */` has no rationale text -> still flagged; string literal on line 1 -> ignored
     expect(hits).toHaveLength(1)
     expect(hits[0]?.line).toBe(2)
+  })
+
+  it('resolveDefaultBaseRef prefers origin/feat/v5-aurora-rewrite then feat/v5-aurora-rewrite and skips self-comparison on clean trunk HEAD', () => {
+    const dir = makeTempGitRepo()
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+    const baseSha = git('rev-parse', 'HEAD')
+
+    // Single-commit clean trunk repo: feat/v5-aurora-rewrite === HEAD and no HEAD~1 -> falls back to HEAD
+    expect(resolveDefaultBaseRef(dir)).toBe('HEAD')
+
+    // Second commit on trunk with origin/feat/v5-aurora-rewrite === HEAD and clean worktree -> skips self-comparison -> HEAD~1
+    writeFileSync(path.join(dir, 'packages/commercial/src/connectors/existing.ts'), 'export const v = 2\n', 'utf8')
+    git('add', '-A')
+    git('commit', '-qm', 'chore: second trunk commit')
+    const secondSha = git('rev-parse', 'HEAD')
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', secondSha)
+    expect(resolveDefaultBaseRef(dir)).toBe('HEAD~1')
+
+    // Dirty worktree when HEAD === origin/feat/v5-aurora-rewrite -> keeps origin/feat/v5-aurora-rewrite
+    writeFileSync(path.join(dir, 'packages/commercial/src/connectors/existing.ts'), 'export const v = 3\n', 'utf8')
+    expect(resolveDefaultBaseRef(dir)).toBe('origin/feat/v5-aurora-rewrite')
+    git('checkout', '--', 'packages/commercial/src/connectors/existing.ts')
+
+    // Feature branch ahead of origin/feat/v5-aurora-rewrite -> selects origin/feat/v5-aurora-rewrite
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', baseSha)
+    expect(resolveDefaultBaseRef(dir)).toBe('origin/feat/v5-aurora-rewrite')
+
+    // Feature branch ahead of local feat/v5-aurora-rewrite (without origin ref) -> selects feat/v5-aurora-rewrite
+    git('update-ref', '-d', 'refs/remotes/origin/feat/v5-aurora-rewrite')
+    git('checkout', '-qb', 'feat/work-branch')
+    git('branch', '-f', 'feat/v5-aurora-rewrite', baseSha)
+    expect(resolveDefaultBaseRef(dir)).toBe('feat/v5-aurora-rewrite')
   })
 })

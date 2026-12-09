@@ -16,7 +16,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { runCheckA0Monotonic, runCheckA0MonotonicAsync } from '../check-a0-monotonic.js'
+import {
+  resolveDefaultA0BaseRef,
+  runCheckA0Monotonic,
+  runCheckA0MonotonicAsync,
+} from '../check-a0-monotonic.js'
 import { computeA0ReceiptDigest, computeA0ReceiptHmac } from '../lib/a0ApprovalReceipt.js'
 import type { FetchLike } from '../lib/githubTrustedApproval.js'
 
@@ -760,6 +764,23 @@ describe('check-a0-monotonic.ts (A0/A1 separation + approval receipts)', () => {
     // Commit the A0 edit -> blocked without receipt for new SHA, approved with receipt for new SHA
     const newSha = commit('a0 codeowners change')
     assert.equal(cli(['--base', 'base']).status, 1)
+
+    // Without --base on branch ahead of origin/feat/v5-aurora-rewrite: uses origin/feat/v5-aurora-rewrite
+    const baseSha = git('rev-parse', 'base')
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', baseSha)
+    assert.equal(resolveDefaultA0BaseRef(repo), 'origin/feat/v5-aurora-rewrite')
+    assert.equal(cli([]).status, 1)
+
+    // Without --base on clean trunk where origin/feat/v5-aurora-rewrite === HEAD: skips self-comparison and uses HEAD~1
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', newSha)
+    assert.equal(resolveDefaultA0BaseRef(repo), 'HEAD~1')
+    assert.equal(cli([]).status, 1)
+
+    // Dirty worktree when origin/feat/v5-aurora-rewrite === HEAD keeps origin/feat/v5-aurora-rewrite
+    write('packages/commercial/src/appFeature.ts', 'export const x = 2\n')
+    assert.equal(resolveDefaultA0BaseRef(repo), 'origin/feat/v5-aurora-rewrite')
+    git('checkout', '--', 'packages/commercial/src/appFeature.ts')
+
     writeSignedReceipt(newSha)
     const rApproved = cli(['--base', 'base', '--json'])
     assert.equal(rApproved.status, 0, rApproved.out)

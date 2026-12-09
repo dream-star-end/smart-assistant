@@ -569,6 +569,29 @@ export async function runCheckA0MonotonicAsync(opts: CheckA0Options): Promise<Ch
   }
 }
 
+export function resolveDefaultA0BaseRef(repoRoot: string, headRef = 'HEAD'): string {
+  const runGit = (args: string[]) =>
+    spawnSync('git', ['-C', repoRoot, '-c', 'safe.directory=*', ...args], { encoding: 'utf8' })
+  const revParse = (ref: string): string | null => {
+    const r = runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+    return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null
+  }
+  const headSha = revParse(headRef)
+  const statusRes = runGit(['--no-optional-locks', 'status', '--porcelain'])
+  const isClean = statusRes.status === 0 && statusRes.stdout.trim() === ''
+
+  for (const candidate of ['origin/feat/v5-aurora-rewrite', `${headRef}~1`, 'HEAD']) {
+    const candSha = revParse(candidate)
+    if (!candSha) continue
+    if (candidate === 'origin/feat/v5-aurora-rewrite' && isClean && headSha) {
+      const mb = runGit(['merge-base', candidate, headRef])
+      if (mb.status === 0 && mb.stdout.trim() === headSha) continue
+    }
+    return candidate
+  }
+  return 'HEAD'
+}
+
 async function main(argv: string[]): Promise<number> {
   let root = ''
   let base = ''
@@ -661,15 +684,7 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (!staged && !base) {
-    const r = spawnSync(
-      'git',
-      ['-C', repoRoot, '-c', 'safe.directory=*', 'rev-parse', '--verify', 'origin/feat/v5-selfhost^{commit}'],
-      {
-        encoding: 'utf8',
-      },
-    )
-    if (r.status === 0) base = 'origin/feat/v5-selfhost'
-    else base = 'HEAD'
+    base = resolveDefaultA0BaseRef(repoRoot, head)
   }
 
   let prNumber: number | undefined

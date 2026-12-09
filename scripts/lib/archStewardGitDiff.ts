@@ -375,7 +375,7 @@ export function resolveDefaultBaseRef(
       tryCandidate(`origin/${env.GITHUB_BASE_REF}`) ?? tryCandidate(env.GITHUB_BASE_REF)
     if (fromGh) return fromGh
   }
-  const fromOrigin = tryCandidate('origin/feat/v5-selfhost')
+  const fromOrigin = tryCandidate('origin/feat/v5-aurora-rewrite')
   if (fromOrigin) return fromOrigin
   const fromParent = tryCandidate(`${headSha}^`)
   if (fromParent) return fromParent

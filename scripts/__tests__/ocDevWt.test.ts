@@ -88,20 +88,26 @@ function createIsolatedHarness(t: test.TestContext) {
   )
   chmodSync(join(donorDir, 'tsconfig.tsbuildinfo'), 0o444)
 
-  git(upstreamDir, ['init', '-b', 'feat/v5-selfhost'], { GIT_CONFIG_GLOBAL: globalGitConfig })
-  writeFileSync(join(upstreamDir, 'README.md'), '# OpenClaude V5 Selfhost\n')
+  git(upstreamDir, ['init', '-b', 'feat/v5-aurora-rewrite'], { GIT_CONFIG_GLOBAL: globalGitConfig })
+  writeFileSync(join(upstreamDir, 'README.md'), '# OpenClaude V5 Single Trunk\n')
   mkdirSync(join(upstreamDir, 'packages/protocol'), { recursive: true })
   writeFileSync(join(upstreamDir, 'packages/protocol/index.ts'), 'export const v = 1\n')
   git(upstreamDir, ['add', '.'], { GIT_CONFIG_GLOBAL: globalGitConfig })
-  git(upstreamDir, ['commit', '-m', 'chore(v5): initial selfhost commit'], {
+  git(upstreamDir, ['commit', '-m', 'chore(v5): initial trunk commit'], {
     GIT_CONFIG_GLOBAL: globalGitConfig,
   })
   const initialSha = git(upstreamDir, ['rev-parse', 'HEAD'], {
     GIT_CONFIG_GLOBAL: globalGitConfig,
   })
 
-  // Also create protected commercial branch in upstream to verify commercial branch isolation/guards
-  git(upstreamDir, ['branch', 'feat/v5-aurora-rewrite', initialSha], {
+  // Also create protected commercial branches in upstream to verify commercial branch isolation/guards
+  git(upstreamDir, ['branch', 'feat/v5-aurora', initialSha], {
+    GIT_CONFIG_GLOBAL: globalGitConfig,
+  })
+  git(upstreamDir, ['branch', 'commercial/prod', initialSha], {
+    GIT_CONFIG_GLOBAL: globalGitConfig,
+  })
+  git(upstreamDir, ['branch', 'release/commercial-v1', initialSha], {
     GIT_CONFIG_GLOBAL: globalGitConfig,
   })
 
@@ -160,13 +166,17 @@ test('init + idempotent safe.directory + sync fast-forward & non-ff rejection', 
     'true',
   )
 
-  // Local commercial head ref must never be materialized in bare pool
-  const auroraHeadCheck = spawnSync(
+  // Single-trunk head ref must be materialized in bare pool; commercial head refs must never be materialized
+  const trunkShaAfterInit = git(h.bareDir, ['rev-parse', 'refs/heads/feat/v5-aurora-rewrite'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+  assert.equal(trunkShaAfterInit, h.initialSha)
+  const commercialHeadCheck = spawnSync(
     'git',
-    ['-C', h.bareDir, 'show-ref', '--verify', 'refs/heads/feat/v5-aurora-rewrite'],
+    ['-C', h.bareDir, 'show-ref', '--verify', 'refs/heads/commercial/prod'],
     { env: { ...process.env, GIT_CONFIG_GLOBAL: h.globalGitConfig } },
   )
-  assert.notEqual(auroraHeadCheck.status, 0)
+  assert.notEqual(commercialHeadCheck.status, 0)
 
   // Re-run init + list + sync to verify global safe.directory '*' is strictly idempotent
   const init2 = h.run(['init'])
@@ -185,22 +195,25 @@ test('init + idempotent safe.directory + sync fast-forward & non-ff rejection', 
     .filter(Boolean)
   assert.deepEqual(safeDirs, ['*'], 'safe.directory * must be added once and never duplicated')
 
-  // Advance upstream feat/v5-selfhost and verify fast-forward sync
-  writeFileSync(join(h.upstreamDir, 'README.md'), '# OpenClaude V5 Selfhost v2\n')
+  // Advance upstream feat/v5-aurora-rewrite and verify default & explicit fast-forward sync
+  writeFileSync(join(h.upstreamDir, 'README.md'), '# OpenClaude V5 Single Trunk v2\n')
   git(h.upstreamDir, ['add', 'README.md'], { GIT_CONFIG_GLOBAL: h.globalGitConfig })
-  git(h.upstreamDir, ['commit', '-m', 'feat(v5): second selfhost commit'], {
+  git(h.upstreamDir, ['commit', '-m', 'feat(v5): second trunk commit'], {
     GIT_CONFIG_GLOBAL: h.globalGitConfig,
   })
   const secondSha = git(h.upstreamDir, ['rev-parse', 'HEAD'], {
     GIT_CONFIG_GLOBAL: h.globalGitConfig,
   })
 
-  const syncRes = h.run(['sync', '--branch', 'feat/v5-selfhost'])
-  assert.equal(syncRes.status, 0, syncRes.stderr)
-  const bareSelfhostSha = git(h.bareDir, ['rev-parse', 'refs/heads/feat/v5-selfhost'], {
+  const syncDefaultRes = h.run(['sync'])
+  assert.equal(syncDefaultRes.status, 0, syncDefaultRes.stderr)
+  const bareTrunkSha = git(h.bareDir, ['rev-parse', 'refs/heads/feat/v5-aurora-rewrite'], {
     GIT_CONFIG_GLOBAL: h.globalGitConfig,
   })
-  assert.equal(bareSelfhostSha, secondSha)
+  assert.equal(bareTrunkSha, secondSha)
+
+  const syncExplicitRes = h.run(['sync', '--branch', 'feat/v5-aurora-rewrite'])
+  assert.equal(syncExplicitRes.status, 0, syncExplicitRes.stderr)
 
   // Rewrite upstream history non-fast-forward and verify sync rejects it
   git(h.upstreamDir, ['reset', '--hard', h.initialSha], { GIT_CONFIG_GLOBAL: h.globalGitConfig })
@@ -210,7 +223,7 @@ test('init + idempotent safe.directory + sync fast-forward & non-ff rejection', 
     GIT_CONFIG_GLOBAL: h.globalGitConfig,
   })
 
-  const nonFfSync = h.run(['sync', '--branch', 'feat/v5-selfhost'])
+  const nonFfSync = h.run(['sync', '--branch', 'feat/v5-aurora-rewrite'])
   assert.notEqual(nonFfSync.status, 0, 'non-fast-forward upstream rewrite must fail sync')
 })
 
@@ -407,33 +420,94 @@ test('prune protects dirty/recent/unmerged trees, cleans expired clean trees & z
   )
 })
 
-test('commercial branch hard guards & protected live directory guards block forbidden operations', (t) => {
+test('single trunk feat/v5-aurora-rewrite works while commercial/* guards & protected live directory guards block forbidden operations', (t) => {
   const h = createIsolatedHarness(t)
   assert.equal(h.run(['init']).status, 0)
 
-  const syncAurora = h.run(['sync', '--branch', 'feat/v5-aurora-rewrite'])
-  assert.equal(syncAurora.status, 3)
-  assert.match(syncAurora.stderr, /商业分支防护拦截/)
+  // Single trunk feat/v5-aurora-rewrite MUST work for sync and create --base
+  const syncTrunk = h.run(['sync', '--branch', 'feat/v5-aurora-rewrite'])
+  assert.equal(syncTrunk.status, 0, syncTrunk.stderr)
 
-  const createAuroraBranch = h.run(['create', 'sneaky', '--branch', 'feat/v5-aurora-rewrite'])
-  assert.equal(createAuroraBranch.status, 3)
-  assert.match(createAuroraBranch.stderr, /商业分支防护拦截/)
+  const createFromTrunkBase = h.run([
+    'create',
+    'trunk-feature',
+    '--base',
+    'origin/feat/v5-aurora-rewrite',
+  ])
+  assert.equal(createFromTrunkBase.status, 0, createFromTrunkBase.stderr)
+  assert.ok(existsSync(join(h.wtRoot, 'wt-trunk-feature')))
 
-  const createAuroraBase = h.run(['create', 'sneaky2', '--base', 'origin/feat/v5-aurora-rewrite'])
-  assert.equal(createAuroraBase.status, 3)
-  assert.match(createAuroraBase.stderr, /商业分支防护拦截/)
+  // Direct checkout of the trunk branch itself in an isolated worktree is still blocked
+  const createTrunkCheckout = h.run([
+    'create',
+    'trunk-checkout',
+    '--branch',
+    'feat/v5-aurora-rewrite',
+  ])
+  assert.equal(createTrunkCheckout.status, 3)
+  assert.match(createTrunkCheckout.stderr, /主干分支/)
 
-  const createAuroraSlug = h.run(['create', 'v5-aurora-rewrite'])
-  assert.equal(createAuroraSlug.status, 3)
-  assert.match(createAuroraSlug.stderr, /商业分支防护拦截/)
+  // Dedicated commercial branches (including feat/v5-aurora & feat/v5-aurora/*) MUST remain blocked
+  const syncLegacyAurora = h.run(['sync', '--branch', 'feat/v5-aurora'])
+  assert.equal(syncLegacyAurora.status, 3)
+  assert.match(syncLegacyAurora.stderr, /商业分支防护拦截/)
+
+  const createLegacyAuroraSub = h.run(['create', 'aurora-sub', '--branch', 'feat/v5-aurora/prod'])
+  assert.equal(createLegacyAuroraSub.status, 3)
+  assert.match(createLegacyAuroraSub.stderr, /商业分支防护拦截/)
+
+  const createLegacyAuroraBase = h.run(['create', 'aurora-base', '--base', 'origin/feat/v5-aurora'])
+  assert.equal(createLegacyAuroraBase.status, 3)
+  assert.match(createLegacyAuroraBase.stderr, /商业分支防护拦截/)
+
+  const syncCommercial = h.run(['sync', '--branch', 'commercial/prod'])
+  assert.equal(syncCommercial.status, 3)
+  assert.match(syncCommercial.stderr, /商业分支防护拦截/)
 
   const createCommercialPrefix = h.run(['create', 'comm', '--branch', 'commercial/billing'])
   assert.equal(createCommercialPrefix.status, 3)
   assert.match(createCommercialPrefix.stderr, /商业分支防护拦截/)
 
-  const createSelfhostTrunk = h.run(['create', 'trunk-checkout', '--branch', 'feat/v5-selfhost'])
-  assert.equal(createSelfhostTrunk.status, 3)
-  assert.match(createSelfhostTrunk.stderr, /主干分支/)
+  const createCommercialBase = h.run(['create', 'comm2', '--base', 'origin/commercial/prod'])
+  assert.equal(createCommercialBase.status, 3)
+  assert.match(createCommercialBase.stderr, /商业分支防护拦截/)
+
+  const createFeatCommercial = h.run(['create', 'comm3', '--branch', 'feat/commercial-billing'])
+  assert.equal(createFeatCommercial.status, 3)
+  assert.match(createFeatCommercial.stderr, /商业分支防护拦截/)
+
+  const createReleaseCommercialBase = h.run([
+    'create',
+    'comm4',
+    '--base',
+    'release/commercial-v1',
+  ])
+  assert.equal(createReleaseCommercialBase.status, 3)
+  assert.match(createReleaseCommercialBase.stderr, /商业分支防护拦截/)
+
+  const createCommercialSlug = h.run(['create', 'commercial-billing'])
+  assert.equal(createCommercialSlug.status, 3)
+  assert.match(createCommercialSlug.stderr, /商业分支防护拦截/)
+
+  // Existing local commercial ref in bare repo MUST fail-closed on init without silently deleting it
+  git(h.bareDir, ['update-ref', 'refs/heads/commercial/local-wip', h.initialSha], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+  const initWithLocalCommercial = h.run(['init'])
+  assert.equal(initWithLocalCommercial.status, 3)
+  assert.match(initWithLocalCommercial.stderr, /商业分支防护拦截/)
+  assert.match(initWithLocalCommercial.stderr, /commercial\/local-wip/)
+  const preservedCommercialSha = git(h.bareDir, ['rev-parse', 'refs/heads/commercial/local-wip'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+  assert.equal(
+    preservedCommercialSha,
+    h.initialSha,
+    'init must fail closed and never silently delete existing local commercial refs',
+  )
+  git(h.bareDir, ['update-ref', '-d', 'refs/heads/commercial/local-wip'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
 
   const cleanReservedLive = h.run(['clean', 'openclaude-v5-selfhost-live', '--force'])
   assert.equal(cleanReservedLive.status, 3)

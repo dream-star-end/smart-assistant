@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only live metrics for the personal-edition refactor (feat/v5-selfhost).
+"""Read-only live metrics for the personal-edition refactor (feat/v5-aurora-rewrite).
 
 口径（与 subagents/ADMIN-SESSIONS-30D.md、GOAL.md §2 对齐，写进输出）：
 

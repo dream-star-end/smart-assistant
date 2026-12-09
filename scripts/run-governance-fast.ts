@@ -118,13 +118,28 @@ function sanitizedGitEnv(): NodeJS.ProcessEnv {
 export function resolveDefaultBaseRef(realCwd: string, explicitBase?: string): string {
   if (explicitBase) return explicitBase
   const env = sanitizedGitEnv()
-  for (const candidate of ['origin/feat/v5-selfhost', 'HEAD~1', 'HEAD']) {
-    const r = spawnSync(
-      'git',
-      ['-C', realCwd, '-c', 'safe.directory=*', 'rev-parse', '--verify', '--quiet', `${candidate}^{commit}`],
-      { encoding: 'utf8', env },
-    )
-    if (r.status === 0) return candidate
+  const runGit = (args: string[]) =>
+    spawnSync('git', ['-C', realCwd, '-c', 'safe.directory=*', ...args], { encoding: 'utf8', env })
+  const headRes = runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+  const headSha = headRes.status === 0 ? headRes.stdout.trim() : ''
+  const statusRes = runGit(['--no-optional-locks', 'status', '--porcelain'])
+  const isWorktreeClean = statusRes.status === 0 && statusRes.stdout.trim() === ''
+
+  const envCandidates = [env.OC_V5_GOVERNANCE_BASE_REF?.trim(), env.GITHUB_EVENT_BEFORE?.trim()].filter(
+    (v): v is string => Boolean(v) && !/^0+$/.test(v),
+  )
+  for (const candidate of [...envCandidates, 'origin/feat/v5-aurora-rewrite', 'HEAD~1', 'HEAD']) {
+    const r = runGit(['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`])
+    if (r.status !== 0) continue
+    if (
+      (candidate === 'origin/feat/v5-aurora-rewrite' || envCandidates.includes(candidate)) &&
+      isWorktreeClean &&
+      headSha
+    ) {
+      const mb = runGit(['merge-base', candidate, 'HEAD'])
+      if (mb.status === 0 && mb.stdout.trim() === headSha) continue
+    }
+    return candidate
   }
   return 'HEAD'
 }

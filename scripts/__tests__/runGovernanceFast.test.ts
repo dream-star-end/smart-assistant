@@ -18,6 +18,7 @@ import {
   CORE_GOVERNANCE_GATES,
   LEGACY_GOVERNANCE_GATES,
   parseGovernanceFastArgs,
+  resolveDefaultBaseRef,
   runGovernanceFast,
   runTasksParallel,
   selectGovernanceGates,
@@ -375,5 +376,40 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     const wtWithOwnAlt = runCli(wtDir, tmpdir(), wtAltIndex)
     assert.equal(wtWithOwnAlt.status, 1)
     assert.match(wtWithOwnAlt.stderr, /\[changelog-guard\] failed/)
+  })
+
+  test('resolveDefaultBaseRef prefers origin/feat/v5-aurora-rewrite and skips self-comparison on clean trunk HEAD', (t) => {
+    const { dir, git } = makeTempGitRepo(t)
+    const firstSha = git('rev-parse', 'HEAD')
+    assert.equal(resolveDefaultBaseRef(dir), 'HEAD')
+
+    // Root commit with origin/feat/v5-aurora-rewrite === HEAD and clean worktree falls back to HEAD
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', firstSha)
+    assert.equal(resolveDefaultBaseRef(dir), 'HEAD')
+
+    writeFileSync(path.join(dir, 'README.md'), 'second\n')
+    git('add', 'README.md')
+    git('commit', '-qm', 'second')
+    const secondSha = git('rev-parse', 'HEAD')
+
+    // Clean branch ahead of origin/feat/v5-aurora-rewrite -> picks origin/feat/v5-aurora-rewrite
+    assert.equal(resolveDefaultBaseRef(dir), 'origin/feat/v5-aurora-rewrite')
+
+    // Clean trunk where HEAD === origin/feat/v5-aurora-rewrite -> skips self-comparison, falls back to HEAD~1
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', secondSha)
+    assert.equal(resolveDefaultBaseRef(dir), 'HEAD~1')
+
+    // Dirty worktree when HEAD === origin/feat/v5-aurora-rewrite -> keeps origin/feat/v5-aurora-rewrite
+    writeFileSync(path.join(dir, 'README.md'), 'dirty\n')
+    assert.equal(resolveDefaultBaseRef(dir), 'origin/feat/v5-aurora-rewrite')
+
+    // Explicit base always wins
+    assert.equal(resolveDefaultBaseRef(dir, 'custom-ref'), 'custom-ref')
+
+    // Ignores archived origin/feat/v5-selfhost when origin/feat/v5-aurora-rewrite is absent
+    git('checkout', '--', 'README.md')
+    git('update-ref', '-d', 'refs/remotes/origin/feat/v5-aurora-rewrite')
+    git('update-ref', 'refs/remotes/origin/feat/v5-selfhost', firstSha)
+    assert.equal(resolveDefaultBaseRef(dir), 'HEAD~1')
   })
 })

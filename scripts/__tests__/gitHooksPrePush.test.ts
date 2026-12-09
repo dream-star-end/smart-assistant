@@ -17,7 +17,7 @@ import { test } from 'node:test'
 const ROOT = resolve(import.meta.dirname, '../..')
 const HOOK_SRC = join(ROOT, '.githooks/pre-push')
 const ZERO_SHA = '0000000000000000000000000000000000000000'
-const TARGET_REF = 'refs/heads/feat/v5-selfhost'
+const TARGET_REF = 'refs/heads/feat/v5-aurora-rewrite'
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
@@ -45,7 +45,7 @@ function createFixture(t: test.TestContext, opts: FixtureOpts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'oc-pre-push-hook-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
-  git(dir, 'init', '-b', 'feat/v5-selfhost')
+  git(dir, 'init', '-b', 'feat/v5-aurora-rewrite')
   mkdirSync(join(dir, '.githooks'), { recursive: true })
   mkdirSync(join(dir, 'scripts'), { recursive: true })
   copyFileSync(HOOK_SRC, join(dir, '.githooks/pre-push'))
@@ -132,14 +132,14 @@ test('non-protected feature branch push exits 0 without blocking even when workt
   assert.deepEqual(f.readLog(), [])
 })
 
-test('blocks deleting feat/v5-selfhost', (t) => {
+test('blocks deleting feat/v5-aurora-rewrite', (t) => {
   const f = createFixture(t)
   const r = f.runHook(`(delete) ${ZERO_SHA} ${TARGET_REF} ${f.baseSha}`)
   assert.equal(r.status, 1)
   assert.match(r.stderr, /refusing to delete protected branch/)
 })
 
-test('blocks force-push / non-fast-forward history rewrite to feat/v5-selfhost', (t) => {
+test('blocks force-push / non-fast-forward history rewrite to feat/v5-aurora-rewrite', (t) => {
   const f = createFixture(t)
   // Create a diverged commit whose parent is baseSha (so headSha is NOT an ancestor of divergedSha)
   git(f.dir, 'checkout', '-b', 'diverged', f.baseSha)
@@ -153,7 +153,7 @@ test('blocks force-push / non-fast-forward history rewrite to feat/v5-selfhost',
   assert.match(r.stderr, /force-push \/ non-fast-forward/)
 })
 
-test('blocks pushing feat/v5-selfhost with dirty tracked files, but allows untracked scratch files', (t) => {
+test('blocks pushing feat/v5-aurora-rewrite with dirty tracked files, but allows untracked scratch files', (t) => {
   const f = createFixture(t, { a0Mode: 'absent' })
   // Untracked file should NOT block normal development.
   writeFileSync(join(f.dir, 'scratch-notes.tmp'), 'temporary note\n')
@@ -219,4 +219,12 @@ test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 fails closed when trailers, ratchet, or
     badA0.runHook(`${TARGET_REF} ${badA0.headSha} ${TARGET_REF} ${badA0.baseSha}`).status,
     1,
   )
+})
+
+test('falls back to origin/feat/v5-aurora-rewrite as base_ref when remote sha is ZERO_SHA', (t) => {
+  const f = createFixture(t, { migrationExit: 0 })
+  git(f.dir, 'update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', f.baseSha)
+  const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${ZERO_SHA}`)
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(f.readLog(), ['tsx:check-pg-migration-safety.ts:--base origin/feat/v5-aurora-rewrite'])
 })

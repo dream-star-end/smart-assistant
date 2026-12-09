@@ -22,7 +22,7 @@ import {
   normalizePendingApproval, parseApprovalJsonCandidate, translateAuditEntry,
 } from "./selfhostGovernanceFormat.js";
 import {
-  assertGovernanceExpectedMatch, GovernanceServiceError, isCommercialGovernanceBranch,
+  assertGovernanceExpectedMatch, GovernanceServiceError, isBlockedGovernanceBranch,
   isValidGovernanceApprovalId, isValidGovernanceMode, validateGovernanceDecideInput,
   validateGovernanceExpectedLocks, validateGovernanceOptionalText, validateGovernanceReason,
   type AutoAuditGovernanceApprovalRequest, type CheckDeployBusyFn, type DecideGovernanceApprovalInput,
@@ -72,6 +72,7 @@ interface GovernanceRuntime {
   repoRoot?: string;
   deployLockPath: string;
   githubRepo?: string;
+  hostname?: string;
   auditModel: string;
   timeoutMs: number;
   auditTimeoutMs: number;
@@ -488,7 +489,10 @@ async function spawnAndRecordBlastResume(
 async function runSafeBlastResume(rt: GovernanceRuntime, approval: PendingGovernanceApproval): Promise<PendingGovernanceApproval> {
   const voucherId = approval.decision?.issuedArtifactId?.trim() ?? "";
   if (!voucherId) throw new GovernanceServiceError(400, "VALIDATION", "approved blast_voucher is missing issuedArtifactId");
-  if (isCommercialGovernanceBranch(approval.branch) || approval.classification === "absolute_reject") {
+  if (
+    isBlockedGovernanceBranch(approval.branch, rt.governorRoot, rt.hostname ? { hostname: rt.hostname } : undefined) ||
+    approval.classification === "absolute_reject"
+  ) {
     throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", "commercial or absolute_reject approval cannot be resumed");
   }
   const safeSlug = approval.id.replace(/[^a-z0-9-]/gi, "-").slice(0, 32);
@@ -587,7 +591,11 @@ async function runDecideApproval(rt: GovernanceRuntime, id: string, input: Decid
     if (current.status !== "pending") {
       throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${current.id} is already ${current.status}`, { approval: current });
     }
-    if (input.decision === "approve" && (isCommercialGovernanceBranch(current.branch) || current.classification === "absolute_reject")) {
+    if (
+      input.decision === "approve" &&
+      (isBlockedGovernanceBranch(current.branch, rt.governorRoot, rt.hostname ? { hostname: rt.hostname } : undefined) ||
+        current.classification === "absolute_reject")
+    ) {
       throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", "physical hard-lock: commercial or absolute_reject approval cannot be approved");
     }
     const { expVer, expSha } = assertGovernanceExpectedMatch(current, input);
@@ -610,7 +618,10 @@ async function runAutoAuditApproval(rt: GovernanceRuntime, id: string, input: Au
   validateGovernanceExpectedLocks(id, input);
   return withInFlightApproval(rt, id, "CONFLICT_ALREADY_RESOLVED", `approval ${id} is currently being audited`, async () => {
     const current = await loadApprovalForMutation(rt, id);
-    if (isCommercialGovernanceBranch(current.branch) || current.classification === "absolute_reject") {
+    if (
+      isBlockedGovernanceBranch(current.branch, rt.governorRoot, rt.hostname ? { hostname: rt.hostname } : undefined) ||
+      current.classification === "absolute_reject"
+    ) {
       throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", "physical hard-lock: commercial or absolute_reject approval cannot be auto-audited");
     }
     if (current.status !== "pending") {
@@ -732,7 +743,7 @@ export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig
     cockpitDir: path.resolve(config.cockpitDir ?? DEFAULT_COCKPIT_DIR),
     deployScriptPath: config.deployScriptPath, repoRoot: config.repoRoot,
     deployLockPath: config.deployLockPath ?? DEFAULT_DEPLOY_LOCK_PATH,
-    githubRepo: config.githubRepo, auditModel, timeoutMs, auditTimeoutMs, commandEnv, execFn,
+    githubRepo: config.githubRepo, hostname: config.hostname, auditModel, timeoutMs, auditTimeoutMs, commandEnv, execFn,
     checkDeployBusy: config.checkDeployBusyFn ?? createDefaultCheckDeployBusy(execFn, timeoutMs, commandEnv),
     readRepoHeadSha: config.readRepoHeadShaFn ?? createDefaultReadRepoHeadSha(execFn, timeoutMs, commandEnv),
     probeUnitStatus: config.probeUnitStatusFn ?? createDefaultProbeUnitStatus(execFn, config.systemctlBin ?? DEFAULT_SYSTEMCTL_BIN, commandEnv),
@@ -784,7 +795,15 @@ export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig
     async unlockBreaker(reason: string, actor: string): Promise<GovernanceBreakerState> {
       const trimmedReason = validateGovernanceReason(reason, "reason");
       const govReason = trimmedReason.length >= 8 ? trimmedReason : `[${actor}] ${trimmedReason}`;
-      await execGovernor(rt, ["unlock-breaker", "--reason", govReason]);
+      try {
+        await execGovernor(rt, ["unlock-breaker", "--reason", govReason]);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/COMMERCIAL_BRANCH_HARD_LOCK|ABSOLUTE_REJECT/.test(msg)) {
+          throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", msg);
+        }
+        throw err;
+      }
       return (await readBreakerStateWithMeta(rt.ctrlDir, rt.nowFn().getTime())).breaker;
     },
     decideApproval: (id, input, actor) => runDecideApproval(rt, id, input, actor),

@@ -136,9 +136,10 @@ cmd_p0_web() {
   live="$(p0web_live_release)"
   bucket="$(p0web_live_bucket "$live")"
   live_sha="$(jq -er '.sourceCommit' "$live/.complete")" || die "读不到 live .complete sourceCommit"
-  git -C "$REPO_ROOT" fetch -q origin feat/v5-selfhost || die "git fetch origin feat/v5-selfhost 失败"
-  git -C "$REPO_ROOT" merge-base --is-ancestor "$sha" origin/feat/v5-selfhost \
-    || die "目标 $sha 不在已推送的 origin/feat/v5-selfhost 上"
+  local trunk_branch="feat/v5-aurora-rewrite"
+  git -C "$REPO_ROOT" fetch -q origin "$trunk_branch" || die "git fetch origin $trunk_branch 失败"
+  git -C "$REPO_ROOT" merge-base --is-ancestor "$sha" "origin/${trunk_branch}" \
+    || die "目标 $sha 不在已推送的 origin/${trunk_branch} 上"
   git -C "$REPO_ROOT" merge-base --is-ancestor "$live_sha" "$sha" \
     || die "目标不包含 live sourceCommit ${live_sha:0:12}:P0-Web 只能在 live 之上前进"
   active="$(wo_active_overlay_commit "$WEB_OVERLAY_ROOT" "$live")" || die "读不到当前 overlay 元数据"

@@ -3,7 +3,7 @@
  * Fast (<1s) Incremental Anti-Rot Hygiene Gate (W3-2).
  *
  * Strictly incremental — ONLY checks files/lines introduced in the current diff
- * relative to `--base <ref>` (auto-detecting `origin/feat/v5-selfhost`, fallback `HEAD~1`).
+ * relative to `--base <ref>` (auto-detecting `origin/feat/v5-aurora-rewrite`, fallback `HEAD~1`).
  * Never penalizes untouched legacy files or pre-existing lines.
  *
  * Rules:
@@ -277,9 +277,31 @@ function gitRefExists(root: string, ref: string): boolean {
   return runGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).status === 0
 }
 
+function resolveGitCommitSha(root: string, ref: string): string | null {
+  const r = runGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null
+}
+
+function isGitWorktreeClean(root: string): boolean {
+  const r = runGit(root, ['--no-optional-locks', 'status', '--porcelain'])
+  return r.status === 0 && r.stdout.trim() === ''
+}
+
 export function resolveDefaultBaseRef(root: string): string {
-  for (const candidate of ['origin/feat/v5-selfhost', 'feat/v5-selfhost', 'HEAD~1']) {
-    if (gitRefExists(root, candidate)) return candidate
+  const headSha = resolveGitCommitSha(root, 'HEAD')
+  const isClean = isGitWorktreeClean(root)
+  for (const candidate of ['origin/feat/v5-aurora-rewrite', 'feat/v5-aurora-rewrite', 'HEAD~1']) {
+    const candSha = resolveGitCommitSha(root, candidate)
+    if (!candSha) continue
+    if (
+      isClean &&
+      headSha &&
+      (candidate === 'origin/feat/v5-aurora-rewrite' || candidate === 'feat/v5-aurora-rewrite')
+    ) {
+      const mb = runGit(root, ['merge-base', candidate, 'HEAD'])
+      if (mb.status === 0 && mb.stdout.trim() === headSha) continue
+    }
+    return candidate
   }
   return 'HEAD'
 }

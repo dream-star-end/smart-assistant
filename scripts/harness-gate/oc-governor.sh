@@ -32,45 +32,163 @@ BREAKER_CARD_FILE="$CTRL_DIR/breaker-card.md"
 SINGLE_TRUNK_DOGFOOD_FILE="$CTRL_DIR/single-trunk-dogfood.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Returns 0 if <branch> is hard-locked as a forbidden commercial branch.
-# In single-trunk dogfood mode (root-owned $CTRL_DIR/single-trunk-dogfood.json matching
-# this exact non-prod hostname), the configured trunkBranch is allowed on dogfood host
-# while destructive DDL, SAST, cost breaker, and prod host blacklist remain fail-closed.
+# Single authoritative fail-closed, zero-TOCTOU single-trunk dogfood validator shared across oc-governor.
+# Emits JSON: {"status":"prod_blocked"|"active"|"absent"|"invalid_config","host":"...","trunkBranch":str|null,"reason":"..."}
+_inspect_single_trunk_dogfood() {
+  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" python3 - <<'PY'
+import errno, json, os, socket, stat, sys
+
+PROD_HOST_BLACKLIST = frozenset({"kl-mirror", "ser135234097086"})
+MAX_CONFIG_BYTES = 64 * 1024
+
+def emit(status: str, host: str, trunk: str | None = None, reason: str = ""):
+    print(json.dumps({
+        "status": status,
+        "host": host,
+        "trunkBranch": trunk,
+        "reason": reason,
+    }, ensure_ascii=False, separators=(",", ":")))
+    sys.exit(0)
+
+# 1. Always check real OS hostname first; production hosts are unconditionally blocked regardless of env vars.
+real_host = socket.gethostname()
+if real_host in PROD_HOST_BLACKLIST:
+    emit("prod_blocked", real_host, None, f"real hostname {real_host} is in production blacklist")
+
+gov_root_raw = os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate"
+if ".." in gov_root_raw.replace("\\", "/").split("/"):
+    emit("invalid_config", real_host, None, f"parent traversal '..' forbidden in GOV_ROOT: {gov_root_raw}")
+gov_root_norm = os.path.normpath(gov_root_raw)
+gov_root_abs = os.path.abspath(gov_root_norm)
+try:
+    gov_root_real = os.path.realpath(gov_root_abs)
+except Exception:
+    gov_root_real = gov_root_abs
+
+def _is_under_opt_openclaude(p: str) -> bool:
+    return p == "/opt/openclaude" or p.startswith("/opt/openclaude/")
+
+in_opt = any(_is_under_opt_openclaude(c) for c in (gov_root_norm, gov_root_abs, gov_root_real))
+
+# 2. Test hooks are strictly forbidden whenever gov_root (or its realpath) is under /opt/openclaude/.
+skip_owner = (not in_opt) and (os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1")
+test_host = os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None
+host_now = test_host.strip() if (isinstance(test_host, str) and test_host.strip()) else real_host
+if host_now in PROD_HOST_BLACKLIST:
+    emit("prod_blocked", host_now, None, f"effective hostname {host_now} is in production blacklist")
+
+# 3. Walk from "/" via O_NOFOLLOW|O_DIRECTORY and open config via O_NOFOLLOW|O_RDONLY|O_NONBLOCK (zero TOCTOU).
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+
+parts = [p for p in gov_root_abs.split("/") if p] + ["control"]
+cur_fd = -1
+file_fd = -1
+try:
+    cur_fd = os.open("/", dir_flags)
+    cur_path = ""
+    for part in parts:
+        cur_path = f"{cur_path}/{part}"
+        try:
+            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                emit("absent", host_now, None, f"directory not found: {cur_path}")
+            emit("invalid_config", host_now, None, f"unsafe directory component {cur_path}: {exc.strerror or exc.errno}")
+        os.close(cur_fd)
+        cur_fd = next_fd
+        dst = os.fstat(cur_fd)
+        if not stat.S_ISDIR(dst.st_mode):
+            emit("invalid_config", host_now, None, f"non-directory component: {cur_path}")
+        if _is_under_opt_openclaude(cur_path):
+            if dst.st_uid != 0 or (dst.st_mode & 0o022) != 0:
+                emit("invalid_config", host_now, None, f"untrusted owner/mode on {cur_path} (uid={dst.st_uid} mode={oct(dst.st_mode & 0o777)})")
+        elif cur_path == gov_root_abs or cur_path == f"{gov_root_abs}/control":
+            if (dst.st_mode & 0o002) != 0 or ((not skip_owner) and (dst.st_mode & 0o022) != 0):
+                emit("invalid_config", host_now, None, f"writable control directory {cur_path} (mode={oct(dst.st_mode & 0o777)})")
+
+    try:
+        file_fd = os.open("single-trunk-dogfood.json", file_flags, dir_fd=cur_fd)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            emit("absent", host_now, None, "single-trunk-dogfood.json absent")
+        emit("invalid_config", host_now, None, f"unsafe single-trunk-dogfood.json: {exc.strerror or exc.errno}")
+
+    fst = os.fstat(file_fd)
+    if not stat.S_ISREG(fst.st_mode):
+        emit("invalid_config", host_now, None, "single-trunk-dogfood.json is not a regular file")
+    if (fst.st_mode & 0o022) != 0:
+        emit("invalid_config", host_now, None, f"single-trunk-dogfood.json is group/world writable (mode={oct(fst.st_mode & 0o777)})")
+    if in_opt and fst.st_uid != 0:
+        emit("invalid_config", host_now, None, f"single-trunk-dogfood.json under /opt/openclaude/ is not root-owned (uid={fst.st_uid})")
+    if fst.st_size > MAX_CONFIG_BYTES:
+        emit("invalid_config", host_now, None, "single-trunk-dogfood.json exceeds size limit")
+
+    chunks = []
+    total = 0
+    while True:
+        chunk = os.read(file_fd, 8192)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_CONFIG_BYTES:
+            emit("invalid_config", host_now, None, "single-trunk-dogfood.json exceeds size limit during read")
+        chunks.append(chunk)
+    doc = json.loads(b"".join(chunks).decode("utf-8"))
+    if not isinstance(doc, dict):
+        emit("invalid_config", host_now, None, "single-trunk-dogfood.json must be a JSON object")
+    sv = doc.get("schemaVersion")
+    if isinstance(sv, bool) or sv != 1:
+        emit("invalid_config", host_now, None, "invalid schemaVersion")
+    if doc.get("enabled") is not True:
+        emit("invalid_config", host_now, None, "single-trunk dogfood disabled")
+    cfg_host = doc.get("host")
+    if not isinstance(cfg_host, str) or not cfg_host.strip() or cfg_host in PROD_HOST_BLACKLIST or cfg_host != host_now:
+        emit("invalid_config", host_now, None, f"host mismatch or forbidden host: {cfg_host!r} vs {host_now!r}")
+    tb = doc.get("trunkBranch")
+    if not isinstance(tb, str) or not tb.strip():
+        emit("invalid_config", host_now, None, "missing or empty trunkBranch")
+    emit("active", host_now, tb.strip(), "ok")
+except SystemExit:
+    raise
+except Exception as exc:
+    emit("invalid_config", host_now, None, f"invalid single-trunk-dogfood.json: {exc}")
+finally:
+    if file_fd >= 0:
+        try: os.close(file_fd)
+        except OSError: pass
+    if cur_fd >= 0:
+        try: os.close(cur_fd)
+        except OSError: pass
+PY
+}
+
+_assert_not_prod_host() { # [msg_suffix]
+  local st_json st_status st_reason
+  st_json="$(_inspect_single_trunk_dogfood)"
+  mapfile -d '' -t _st_p < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.stdout.buffer.write(b"".join(str(d.get(k) or "").encode("utf-8")+b"\x00" for k in ("status","reason")))' "$st_json")
+  st_status="${_st_p[0]:-invalid_config}"
+  st_reason="${_st_p[1]:-}"
+  if [[ "$st_status" == "prod_blocked" ]]; then
+    echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 生产主机永久物理硬锁${1:+，${1}}${st_reason:+（${st_reason}）}" >&2
+    exit 21
+  fi
+}
+
+# Returns 0 if <branch> is hard-locked (including unconditionally on prod hosts).
 _is_hard_locked_commercial_branch() { # <branch>
-  local br="${1:-}"
-  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" python3 - "$br" <<'PY'
-import json, os, pathlib, re, socket, stat, sys
+  local br="${1:-}" st_json
+  st_json="$(_inspect_single_trunk_dogfood)"
+  python3 - "$br" "$st_json" <<'PY'
+import json, re, sys
 br = re.sub(r"^(?:refs/heads/|origin/)", "", str(sys.argv[1] or "").strip())
+st = json.loads(sys.argv[2])
+if st.get("status") == "prod_blocked":
+    sys.exit(0)
 if not (br == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in br):
     sys.exit(1)
-prod_hosts = frozenset({"kl-mirror", "ser135234097086"})
-skip_owner = os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1"
-host_now = (os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None) or socket.gethostname()
-if host_now in prod_hosts:
-    sys.exit(0)
-p = pathlib.Path(os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate") / "control" / "single-trunk-dogfood.json"
-if not os.path.lexists(p):
-    sys.exit(0)
-try:
-    st = os.lstat(p)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022) != 0:
-        sys.exit(0)
-    if not skip_owner and os.geteuid() == 0 and str(p).startswith("/opt/openclaude/") and st.st_uid != 0:
-        sys.exit(0)
-    doc = json.loads(p.read_text(encoding="utf-8"))
-    if (
-        isinstance(doc, dict)
-        and doc.get("schemaVersion") == 1
-        and doc.get("enabled") is True
-        and isinstance(doc.get("host"), str)
-        and doc["host"] == host_now
-        and doc["host"] not in prod_hosts
-        and isinstance(doc.get("trunkBranch"), str)
-        and doc["trunkBranch"] == br
-    ):
-        sys.exit(1)
-except Exception:
-    pass
+if st.get("status") == "active" and isinstance(st.get("trunkBranch"), str) and st["trunkBranch"].strip() == br:
+    sys.exit(1)
 sys.exit(0)
 PY
 }
@@ -102,14 +220,25 @@ _assert_safe_dir_chain() {
   python3 - "$GOV_ROOT" "$CTRL_DIR" "$PENDING_APPROVALS_DIR" "$PENDING_LOCKS_DIR" "$skip_owner" <<'PY'
 import os, stat, sys
 gov_root, ctrl_dir, pending_dir, locks_dir, skip_owner_s = sys.argv[1:]
-skip_owner = skip_owner_s == "1"
+if ".." in gov_root.replace("\\", "/").split("/"):
+    sys.stderr.write(f"UNSAFE_CONTROL_DIR: parent traversal '..' forbidden in GOV_ROOT: {gov_root}\n"); sys.exit(1)
+gov_abs = os.path.abspath(gov_root)
+try:
+    gov_real = os.path.realpath(gov_abs)
+except Exception:
+    gov_real = gov_abs
+in_opt = any(p == "/opt/openclaude" or p.startswith("/opt/openclaude/") for p in (gov_root, gov_abs, gov_real))
+skip_owner = (not in_opt) and (skip_owner_s == "1")
 for d in (gov_root, ctrl_dir, pending_dir, locks_dir):
     if not os.path.lexists(d): continue
     st = os.lstat(d)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         sys.stderr.write(f"UNSAFE_CONTROL_DIR: symlink or non-directory in control chain: {d}\n"); sys.exit(1)
-    if not skip_owner and os.geteuid() == 0 and d.startswith("/opt/openclaude/") and (st.st_uid != 0 or (st.st_mode & 0o022) != 0):
+    d_in_opt = in_opt or d == "/opt/openclaude" or d.startswith("/opt/openclaude/")
+    if d_in_opt and (st.st_uid != 0 or (st.st_mode & 0o022) != 0):
         sys.stderr.write(f"UNSAFE_CONTROL_DIR: untrusted owner/mode on {d} (uid={st.st_uid} mode={oct(st.st_mode & 0o777)})\n"); sys.exit(1)
+    if not skip_owner and not d_in_opt and (st.st_mode & 0o002) != 0:
+        sys.stderr.write(f"UNSAFE_CONTROL_DIR: world-writable control dir {d} (mode={oct(st.st_mode & 0o777)})\n"); sys.exit(1)
 PY
 }
 
@@ -620,19 +749,21 @@ cmd_issue_blast_voucher() {
   [[ -z "$explicit_id" || "$explicit_id" =~ ^bv-[a-z0-9_-]{4,64}$ ]] || die_usage "--id must match ^bv-[a-z0-9_-]{4,64}$"
   [[ -z "$sha" || "$sha" =~ ^[0-9a-f]{40}$ ]] || die_usage "--sha must be a 40-char lowercase hex commit SHA"
   [[ -z "$approval_id" || "$approval_id" =~ ^gov-[a-z0-9_-]{4,80}$ ]] || die_usage "--approval-id must match ^gov-[a-z0-9_-]{4,80}$"
+  _assert_not_prod_host "禁止签发爆破半径凭证"
   if [[ -n "$branch" ]]; then
     if _is_hard_locked_commercial_branch "$branch"; then
       die_gate "COMMERCIAL_BRANCH_HARD_LOCK: refusing to issue blast voucher for commercial branch $branch"
     fi
   fi
   ensure_dirs
-  local ts actor voucher_json voucher_id rc=0 tmp_nul=""
+  local ts actor voucher_json voucher_id rc=0 tmp_nul="" st_json=""
   ts="$(now_iso)"; actor="$(actor_name)"
+  st_json="$(_inspect_single_trunk_dogfood)"
   if [[ "$files_nul" == "1" ]]; then tmp_nul="$(mktemp "${TMPDIR:-/tmp}/oc-bv-files.XXXXXX")"; cat >"$tmp_nul"; fi
 
   set +e
-  voucher_json="$(OC_GOV_ROOT_RESOLVED="$GOV_ROOT" python3 - "$scope" "$reason" "$ttl_hours" "$ts" "$actor" "$sha" "$branch" "$approval_id" "$explicit_id" "$files_json" "$tmp_nul" "${files[@]}" <<'PY'
-import datetime as dt, hashlib, json, os, pathlib, re, socket, stat, sys
+  voucher_json="$(OC_SINGLE_TRUNK_STATE_JSON="$st_json" python3 - "$scope" "$reason" "$ttl_hours" "$ts" "$actor" "$sha" "$branch" "$approval_id" "$explicit_id" "$files_json" "$tmp_nul" "${files[@]}" <<'PY'
+import datetime as dt, hashlib, json, os, re, sys
 scope, reason, ttl_s, issued_iso, actor, sha, branch, approval_id, explicit_id, files_json, nul_path = sys.argv[1:12]
 raw_argv = sys.argv[12:]
 if "\n" in reason or "\r" in reason: raise SystemExit("--reason must be single-line")
@@ -655,22 +786,10 @@ for p in raw_list:
 files = sorted(files_set)
 if not files: raise SystemExit("--files must list at least one path")
 norm_branch = re.sub(r"^(?:refs/heads/|origin/)", "", branch.strip()) if branch.strip() else ""
-def _single_trunk_allows(nb: str) -> bool:
-    prod_hosts = frozenset({"kl-mirror", "ser135234097086"})
-    skip_owner = os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1"
-    host_now = (os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None) or socket.gethostname()
-    if host_now in prod_hosts: return False
-    p = pathlib.Path(os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate") / "control" / "single-trunk-dogfood.json"
-    if not os.path.lexists(p): return False
-    try:
-        st = os.lstat(p)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022) != 0: return False
-        if not skip_owner and os.geteuid() == 0 and str(p).startswith("/opt/openclaude/") and st.st_uid != 0: return False
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        return isinstance(doc, dict) and doc.get("schemaVersion") == 1 and doc.get("enabled") is True and doc.get("host") == host_now and doc.get("host") not in prod_hosts and doc.get("trunkBranch") == nb
-    except Exception:
-        return False
-if (norm_branch == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in norm_branch) and not _single_trunk_allows(norm_branch):
+st_state = json.loads(os.environ.get("OC_SINGLE_TRUNK_STATE_JSON") or '{"status":"invalid_config"}')
+if st_state.get("status") == "prod_blocked":
+    sys.stderr.write("COMMERCIAL_BRANCH_HARD_LOCK\n"); sys.exit(21)
+if (norm_branch == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in norm_branch) and not (st_state.get("status") == "active" and st_state.get("trunkBranch") == norm_branch):
     sys.stderr.write("COMMERCIAL_BRANCH_HARD_LOCK\n"); sys.exit(21)
 issued_dt = dt.datetime.fromisoformat(issued_iso.replace("Z", "+00:00"))
 issued_norm = issued_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -779,6 +898,15 @@ cmd_check_blast_radius() {
     esac
   done
   [[ -n "$branch" ]] || die_usage "check-blast-radius requires --branch <name>"
+  local st_json_br="" st_status_br="" st_reason_br=""
+  st_json_br="$(_inspect_single_trunk_dogfood)"
+  mapfile -d '' -t _st_br < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.stdout.buffer.write(b"".join(str(d.get(k) or "").encode("utf-8")+b"\x00" for k in ("status","reason")))' "$st_json_br")
+  st_status_br="${_st_br[0]:-invalid_config}"
+  st_reason_br="${_st_br[1]:-}"
+  if [[ "$st_status_br" == "prod_blocked" ]]; then
+    python3 -c 'import json,sys; print(json.dumps({"ok":False,"classification":"absolute_reject","code":"COMMERCIAL_BRANCH_HARD_LOCK","branch":sys.argv[1],"message":"Physical hard-lock: production host is strictly off-limits"+(f" ({sys.argv[2]})" if sys.argv[2] else "")},ensure_ascii=False))' "$branch" "$st_reason_br" >&2
+    exit 21
+  fi
   local ts actor tmp_files_nul="" check_res rc=0 phase1_out="" phase1_rc=0 resolved_base_sha=""
   ts="$(now_iso)"; actor="$(actor_name)"
   resolved_base_sha="$(_resolve_exact_base_sha "$repo_root" "$sha" "$base_ref")"
@@ -836,7 +964,9 @@ cmd_check_blast_radius() {
 # ── Gate 3b: Structured Pending Approvals Queue (OCV5-914) ─────────────────
 # Single shared Python engine for blast_p1/blast_p3/record/list/decide_prep/decide_commit/reconcile/update_resume/resolve
 _pending_approval_py() {
-  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" python3 - "$@" <<'PY'
+  local st_json=""
+  st_json="$(_inspect_single_trunk_dogfood)"
+  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" OC_SINGLE_TRUNK_STATE_JSON="$st_json" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" python3 - "$@" <<'PY'
 import datetime as dt, hashlib, hmac, json, os, pathlib, re, secrets, socket, stat, subprocess, sys
 op, args = sys.argv[1], sys.argv[2:]
 SHA40_RE, SHA64_RE = re.compile(r"^[0-9a-f]{40}$"), re.compile(r"^[0-9a-f]{64}$")
@@ -1080,24 +1210,13 @@ def parse_agent_audit(raw: str):
         out["durationMs"] = int(dur)
     return out
 def norm_branch_name(b: str) -> str: return re.sub(r"^(?:refs/heads/|origin/)", "", str(b or "").strip())
-PROD_HOST_BLACKLIST = frozenset({"kl-mirror", "ser135234097086"})
+_ST_STATE = json.loads(os.environ.get("OC_SINGLE_TRUNK_STATE_JSON") or '{"status":"invalid_config","host":"","trunkBranch":null}')
 def _single_trunk_dogfood_trunk() -> str | None:
-    skip_owner = os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1"
-    host_now = (os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None) or socket.gethostname()
-    if host_now in PROD_HOST_BLACKLIST: return None
-    p = pathlib.Path(os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate") / "control" / "single-trunk-dogfood.json"
-    if not os.path.lexists(p): return None
-    try:
-        st = os.lstat(p)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022) != 0: return None
-        if not skip_owner and os.geteuid() == 0 and str(p).startswith("/opt/openclaude/") and st.st_uid != 0: return None
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        if isinstance(doc, dict) and doc.get("schemaVersion") == 1 and doc.get("enabled") is True and doc.get("host") == host_now and doc.get("host") not in PROD_HOST_BLACKLIST and isinstance(doc.get("trunkBranch"), str) and doc["trunkBranch"].strip():
-            return doc["trunkBranch"].strip()
-    except Exception:
-        return None
+    if _ST_STATE.get("status") == "active" and isinstance(_ST_STATE.get("trunkBranch"), str) and _ST_STATE["trunkBranch"].strip():
+        return _ST_STATE["trunkBranch"].strip()
     return None
 def is_commercial_branch(nb: str) -> bool:
+    if _ST_STATE.get("status") == "prod_blocked": return True
     if not (nb == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in nb): return False
     allowed = _single_trunk_dogfood_trunk()
     return allowed != nb
@@ -1459,7 +1578,13 @@ elif op == "record":
     elif any(PAYMENT_DIR_RE.search(norm_rel(f)) or BILLING_DIR_RE.search(norm_rel(f)) for f in files): risk_cat = "billing_change"
     else: risk_cat = "ux_degradation"
 
-    comm_detail = "仅作用于个人版，完全不会影响商业版" if norm_branch == "feat/v5-selfhost" else "仅作用于当前测试分支，完全不会影响商业版"
+    dogfood_trunk = _single_trunk_dogfood_trunk()
+    if dogfood_trunk and norm_branch == dogfood_trunk:
+        comm_detail = f"仅作用于本机单主干 Dogfood（{dogfood_trunk}）本地门禁审核，不会触发 kl-mirror 商业生产切流"
+    elif norm_branch == "feat/v5-selfhost":
+        comm_detail = "仅作用于个人版，完全不会影响商业版"
+    else:
+        comm_detail = "仅作用于当前测试分支，完全不会影响商业版"
     is_billing_risk = risk_cat == "billing_change" or bool(core_b)
     b_light = {"key": "billingFormulaSafety", "label": "计费方式影响", "level": "red" if is_billing_risk else "green", "detail": "涉及核心计费或支付逻辑，可能会改变扣费或定价方式" if is_billing_risk else "不涉及扣费、定价或支付逻辑，计费方式不变"}
     d_light = {"key": "dataIntegrity", "label": "数据与体验安全", "level": "red" if has_ddl else ("yellow" if risk_cat == "ux_degradation" else "green"), "detail": "包含数据库删除或不可逆修改，可能影响用户数据或线上体验" if has_ddl else ("涉及用户体验底线或稳定性防线，请确认不会导致体验下降" if risk_cat == "ux_degradation" else "无删表或破坏性结构修改，用户数据安全")}
@@ -1803,6 +1928,7 @@ cmd_record_pending_approval() {
   [[ -z "$sha" || "$sha" =~ ^[0-9a-f]{40}$ ]] || die_usage "--sha must be a 40-char lowercase hex commit SHA"
   [[ "$ttl_hours" =~ ^[0-9]+([.][0-9]+)?$ ]] || die_usage "--ttl-hours must be a positive number"
   [[ -z "$total_files" || "$total_files" =~ ^[0-9]+$ ]] || die_usage "--total-files must be a non-negative integer"
+  _assert_not_prod_host "禁止创建审批单"
   if _is_hard_locked_commercial_branch "$branch"; then
     die_gate "COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止创建审批单"
   fi
@@ -1868,6 +1994,7 @@ cmd_decide_pending_approval() {
   [[ -n "${actor_arg// /}" ]] || die_usage "--actor <name> is required"
   [[ -z "$expected_version" || "$expected_version" =~ ^[1-9][0-9]*$ ]] || die_usage "--expected-version must be a positive integer"
   [[ -z "$expected_sha256" || "$expected_sha256" =~ ^[0-9a-f]{64}$ ]] || die_usage "--expected-sha256 must be a 64-char lowercase hex SHA-256"
+  _assert_not_prod_host "禁止审批放行"
   ensure_dirs; _assert_safe_dir_chain || die_gate "unsafe control directory chain"
   local lock_file="$PENDING_LOCKS_DIR/${id}.lock" ts out_json rc=0
   [[ ! -L "$lock_file" ]] || die_gate "UNSAFE_LOCK_FILE: $lock_file"
@@ -1912,8 +2039,30 @@ cmd_decide_pending_approval() {
   printf '%s\n' "$out_json"
 }
 
+_gov_root_is_opt_openclaude() {
+  python3 - "$GOV_ROOT" <<'PY'
+import os, sys
+raw = sys.argv[1] or "/opt/openclaude/harness-gate"
+if ".." in raw.replace("\\", "/").split("/"):
+    sys.exit(0)
+abs_p = os.path.abspath(raw)
+try:
+    real_p = os.path.realpath(abs_p)
+except Exception:
+    real_p = abs_p
+for p in (raw, abs_p, real_p):
+    if p == "/opt/openclaude" or p.startswith("/opt/openclaude/"):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 _resolve_audit_script_path() {
   if [[ -n "${OC_GOVERNOR_AUDIT_BIN:-}" ]]; then
+    if _gov_root_is_opt_openclaude; then
+      echo "✗ [oc-governor] UNSAFE_AUDIT_BIN: OC_GOVERNOR_AUDIT_BIN is forbidden under /opt/openclaude/" >&2
+      return 1
+    fi
     if [[ -f "$OC_GOVERNOR_AUDIT_BIN" && ! -d "$OC_GOVERNOR_AUDIT_BIN" ]]; then
       printf '%s\n' "$OC_GOVERNOR_AUDIT_BIN"
       return 0
@@ -1971,6 +2120,7 @@ cmd_auto_audit_approval() {
   done
 
   [[ "$id" =~ ^gov-[a-z0-9_-]{4,80}$ ]] || die_usage "--id must match ^gov-[a-z0-9_-]{4,80}$ (got: ${id:-<empty>})"
+  _assert_not_prod_host "禁止自动审计或建单"
   if [[ "$classification" == "absolute_reject" ]]; then
     echo "✗ [oc-governor] ABSOLUTE_REJECT_FORBIDDEN: classification=absolute_reject 禁止自动审计或建单" >&2
     exit 21
@@ -2274,7 +2424,7 @@ print(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
 }
 
 cmd_auto_audit_breaker() {
-  local reason="" branch="feat/v5-selfhost" repo_root="." model="" timeout_sec=""
+  local reason="" branch="" repo_root="." model="" timeout_sec=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --reason) reason="${2:-}"; shift 2 ;;
@@ -2285,6 +2435,30 @@ cmd_auto_audit_breaker() {
       *) die_usage "unknown auto-audit-breaker argument: $1" ;;
     esac
   done
+  local st_json="" st_status="" st_trunk="" st_reason=""
+  st_json="$(_inspect_single_trunk_dogfood)"
+  mapfile -d '' -t _st_brk < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.stdout.buffer.write(b"".join(str(d.get(k) or "").encode("utf-8")+b"\x00" for k in ("status","trunkBranch","reason")))' "$st_json")
+  st_status="${_st_brk[0]:-invalid_config}"
+  st_trunk="${_st_brk[1]:-}"
+  st_reason="${_st_brk[2]:-}"
+  if [[ "$st_status" == "prod_blocked" ]]; then
+    echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 生产主机永久物理硬锁，禁止自动审计解锁${st_reason:+（${st_reason}）}" >&2
+    exit 21
+  fi
+  if [[ "$st_status" == "invalid_config" ]]; then
+    echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: single-trunk-dogfood.json 校验失败（${st_reason:-invalid_config}），已按 fail-closed 拦截熔断自动审计" >&2
+    exit 21
+  fi
+  if [[ -z "${branch// /}" ]]; then
+    if [[ "$st_status" == "active" && -n "$st_trunk" ]]; then
+      branch="$st_trunk"
+    elif [[ "$st_status" == "absent" ]]; then
+      branch="feat/v5-selfhost"
+    else
+      echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: single-trunk-dogfood.json 状态未知（${st_status}），已按 fail-closed 拦截" >&2
+      exit 21
+    fi
+  fi
   if _is_hard_locked_commercial_branch "$branch"; then
     echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止自动审计解锁" >&2
     exit 21
@@ -2492,7 +2666,16 @@ cmd_unlock_breaker() {
     esac
   done
   [[ ${#reason} -ge 8 ]] || die_usage "unlock-breaker requires --reason \"<>=8 chars>\""
-  ensure_dirs
+  local st_json="" st_status="" st_reason=""
+  st_json="$(_inspect_single_trunk_dogfood)"
+  mapfile -d '' -t _st_unl < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.stdout.buffer.write(b"".join(str(d.get(k) or "").encode("utf-8")+b"\x00" for k in ("status","reason")))' "$st_json")
+  st_status="${_st_unl[0]:-invalid_config}"
+  st_reason="${_st_unl[1]:-}"
+  if [[ "$st_status" == "prod_blocked" ]]; then
+    echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 生产主机永久物理硬锁，禁止直接解锁熔断${st_reason:+（${st_reason}）}" >&2
+    exit 21
+  fi
+  ensure_dirs; _assert_safe_dir_chain || die_gate "unsafe control directory chain"
   local ts actor
   ts="$(now_iso)"; actor="${actor_override:-$(actor_name)}"
   atomic_write_file "$BREAKER_FILE" "$(python3 -c 'import json,sys; print(json.dumps({"schemaVersion":1,"tripped":False,"unlockedAt":sys.argv[1],"unlockedBy":sys.argv[2],"unlockReason":sys.argv[3]}, ensure_ascii=False, indent=2))' "$ts" "$actor" "$reason")" 0644
@@ -2506,7 +2689,9 @@ cmd_unlock_breaker() {
 }
 
 cmd_status() {
-  python3 - "$GOV_ROOT" "$(now_iso)" <<'PY'
+  local st_json=""
+  st_json="$(_inspect_single_trunk_dogfood)"
+  OC_SINGLE_TRUNK_STATE_JSON="$st_json" python3 - "$GOV_ROOT" "$(now_iso)" <<'PY'
 import datetime as dt, hashlib, hmac, json, os, pathlib, stat, sys
 root, now_iso = pathlib.Path(sys.argv[1]), sys.argv[2]
 now_dt = dt.datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
@@ -2571,11 +2756,17 @@ if (ctrl / "rollbacks.jsonl").is_file():
 breaker_doc = load_json(ctrl / "breaker.json") or {"tripped": False}
 cost_doc = load_json(ctrl / "cost-breaker.json") or {"tripped": False}
 card_path = ctrl / "breaker-card.md"
+st_state = json.loads(os.environ.get("OC_SINGLE_TRUNK_STATE_JSON") or '{"status":"invalid_config","host":"","trunkBranch":null}')
+single_trunk_dogfood = {
+    "enabled": st_state.get("status") == "active",
+    "host": str(st_state.get("host") or ""),
+    "trunkBranch": st_state.get("trunkBranch") if st_state.get("status") == "active" else None,
+}
 print(json.dumps({
     "schemaVersion": 1, "root": str(root), "checkedAt": now_iso,
     "gate1_mode": mode_doc,
     "gate2_a0_approvals": {"activeCount": len(active_a0), "activeShas": active_a0, "expiredCount": expired_a0, "tamperedCount": tampered_a0, "hmacActive": hmac_key is not None},
-    "gate3_blast_radius": {"hardLockedBranches": ["feat/v5-aurora-rewrite"], "activeVouchers": active_vouchers, "blockedAttempts7d": blocked_blast_7d},
+    "gate3_blast_radius": {"hardLockedBranches": ["feat/v5-aurora-rewrite"], "singleTrunkDogfood": single_trunk_dogfood, "activeVouchers": active_vouchers, "blockedAttempts7d": blocked_blast_7d},
     "gate4_circuit_breaker": {"tripped": bool(breaker_doc.get("tripped") or cost_doc.get("tripped")), "kind": breaker_doc.get("kind"), "rollbackCount7d": rollbacks_7d, "costBreakerTripped": bool(cost_doc.get("tripped")), "dailyUsd": cost_doc.get("dailyUsd"), "limitUsd": cost_doc.get("limitUsd"), "breakerCardPresent": card_path.is_file(), "breakerCardPath": str(card_path) if card_path.is_file() else None},
 }, ensure_ascii=False, indent=2))
 PY
@@ -2594,7 +2785,7 @@ Usage: oc-governor <command> [options]
   list-pending-approvals [--status pending|all] [--limit N]
   decide-pending-approval --id <gov-...> --decision <approve|reject> --actor <name> [--expected-version N] [--expected-sha256 <hex>] [--note "..."] [--agent-audit-json <json>] [--allow-whole-commit] [--publish-github-status] [--github-repo <owner/repo>]
   auto-audit-approval --id <gov-...> [--kind <blast_voucher|a0_approval|breaker_unlock> --code <code> --branch <br> ...] [--repo-root <dir>] [--publish-github-status] [--github-repo <owner/repo>] [--model <slug>] [--timeout <sec>]
-  auto-audit-breaker [--reason "..."] [--branch feat/v5-selfhost] [--repo-root <dir>] [--model <slug>] [--timeout <sec>]
+  auto-audit-breaker [--reason "..."] [--branch <trunkBranch|feat/v5-selfhost>] [--repo-root <dir>] [--model <slug>] [--timeout <sec>]
   reconcile-pending-approval --id <gov-...>
   update-approval-resume --id <gov-...> --status <starting|running|started|not_started_busy|head_moved|failed|completed|skipped|not_applicable> [--claim-from <csv>] [--unit <u>] [--train <t>] [--detail "..."]
   resolve-pending-approval --id <gov-...> --decision <approve|reject> --actor <name> [--note "..."] [--voucher-id <id>] [--resume-status <st>] [--resume-unit <u>] [--resume-detail <d>]
