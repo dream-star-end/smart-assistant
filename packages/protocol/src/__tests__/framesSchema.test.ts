@@ -185,10 +185,15 @@ describe('zero-TypeBox runtime in the browser-facing type modules', () => {
     }
   })
 
-  it('web-react chat/frames.ts is a pure type re-export (no hand-written wire definitions)', () => {
-    const src = read('../../../web-react/src/lib/chat/frames.ts')
-    assert.doesNotMatch(src, /^export type WireRuntimeFields\s*=/m)
-    assert.doesNotMatch(src, /^export type (CostChargedWire|AckWire|PongWire|LegacyBridgeErrorWire)\s*=/m)
-    assert.match(src, /from "@openclaude\/protocol\/framesTypes"/)
+  it('web-react and client-core chat/frames.ts are pure type re-exports (no hand-written wire definitions)', () => {
+    const clientCoreSrc = read('../../../client-core/src/chat/frames.ts')
+    assert.doesNotMatch(clientCoreSrc, /^export type WireRuntimeFields\s*=/m)
+    assert.doesNotMatch(clientCoreSrc, /^export type (CostChargedWire|AckWire|PongWire|LegacyBridgeErrorWire)\s*=/m)
+    assert.match(clientCoreSrc, /from ['"]@openclaude\/protocol\/framesTypes['"]/)
+
+    const webSrc = read('../../../web-react/src/lib/chat/frames.ts')
+    assert.doesNotMatch(webSrc, /^export type WireRuntimeFields\s*=/m)
+    assert.doesNotMatch(webSrc, /^export type (CostChargedWire|AckWire|PongWire|LegacyBridgeErrorWire)\s*=/m)
+    assert.match(webSrc, /from ['"]@openclaude\/(?:client-core\/chat\/frames|protocol\/framesTypes)['"]/)
   })
 })
