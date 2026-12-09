@@ -8,7 +8,7 @@
  * Supported device keys (SPKI DER, base64url): Ed25519 or ECDSA P-256. ECDSA signatures use the
  * WebCrypto IEEE-P1363 (r || s, 64 bytes) encoding; Ed25519 signatures are 64 bytes.
  */
-import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
+import { X509Certificate, createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 
 export type DeviceKeyAlgorithm = "ed25519" | "p256";
@@ -60,6 +60,20 @@ export function classifyDevicePublicKey(spkiB64Url: string): DeviceKeyAlgorithm 
 export function verifyDeviceSignature(spkiB64Url: string, message: string, signatureB64Url: string): boolean {
   const loaded = loadKey(spkiB64Url);
   if (!loaded) return false;
+  return verifyWithLoadedKey(loaded, message, signatureB64Url);
+}
+
+function classifyKeyObject(key: KeyObject): DeviceKeyAlgorithm | null {
+  if (key.asymmetricKeyType === "ed25519") return "ed25519";
+  if (key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "prime256v1") return "p256";
+  return null;
+}
+
+function verifyWithLoadedKey(
+  loaded: { key: KeyObject; alg: DeviceKeyAlgorithm },
+  message: string,
+  signatureB64Url: string,
+): boolean {
   if (typeof signatureB64Url !== "string" || !B64URL.test(signatureB64Url) || signatureB64Url.length > 128) return false;
   const sig = Buffer.from(signatureB64Url, "base64url");
   if (sig.length !== 64 || sig.toString("base64url") !== signatureB64Url) return false;
@@ -69,5 +83,53 @@ export function verifyDeviceSignature(spkiB64Url: string, message: string, signa
     return verify("sha256", data, { key: loaded.key, dsaEncoding: "ieee-p1363" }, sig);
   } catch {
     return false;
+  }
+}
+
+export interface VerifiedEnrolledCertPoP {
+  certFp: string;
+  certPublicKey: string;
+  algorithm: DeviceKeyAlgorithm;
+}
+
+const MAX_CERT_PEM_CHARS = 16_384;
+
+/**
+ * Verify an enrolled X.509 client certificate and a proof-of-possession signature made by its
+ * private key. Computes `certFp = sha256(cert.raw)` server-side (never trusts a caller-supplied
+ * fingerprint string) and checks the certificate validity window. Never throws; returns null on
+ * any failure.
+ */
+export function verifyEnrolledCertPoP(
+  certPem: string,
+  buildMessage: (certFp: string) => string,
+  signatureB64Url: string,
+  nowMs: number = Date.now(),
+): VerifiedEnrolledCertPoP | null {
+  if (
+    typeof certPem !== "string" ||
+    certPem.length === 0 ||
+    certPem.length > MAX_CERT_PEM_CHARS ||
+    !certPem.includes("BEGIN CERTIFICATE")
+  ) {
+    return null;
+  }
+  try {
+    const cert = new X509Certificate(certPem);
+    const validFrom = Date.parse(cert.validFrom);
+    const validTo = Date.parse(cert.validTo);
+    if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || nowMs < validFrom || nowMs > validTo) {
+      return null;
+    }
+    const alg = classifyKeyObject(cert.publicKey);
+    if (!alg) return null;
+    const certFp = createHash("sha256").update(cert.raw).digest("hex");
+    if (!verifyWithLoadedKey({ key: cert.publicKey, alg }, buildMessage(certFp), signatureB64Url)) {
+      return null;
+    }
+    const certPublicKey = cert.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+    return { certFp, certPublicKey, algorithm: alg };
+  } catch {
+    return null;
   }
 }

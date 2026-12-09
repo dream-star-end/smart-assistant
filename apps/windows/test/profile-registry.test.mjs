@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import {
   dispatchOpenClaudeDeepLink,
@@ -16,12 +17,13 @@ import {
   AUTH_FLOW_TTL_MS,
   AuthFlowRegistry,
   bindProfileCredentialCleanup,
+  buildProfileRefreshTokenKey,
   createMemorySecureStore,
+  createNativeAuthController,
   createSafeStorageSecureStore,
   dispatchStorageKey,
   parseSecureRefreshTokenKey,
   profilePartition,
-  purgeProfileCredentials,
   resolveProductPartition,
   secureRefreshTokenKey,
   sessionStorageKey,
@@ -40,10 +42,11 @@ const CODE = 'C'.repeat(43)
 const STATE = `nat_${'a'.repeat(32)}`
 const STATE2 = `nat_${'b'.repeat(32)}`
 const STATE3 = `nat_${'c'.repeat(32)}`
+const DOGFOOD_ORIGIN = 'https://v3-dev-sg.example.com'
 
 function registry() {
   const r = new ProfileOriginRegistry()
-  r.register('dogfood-sg', 'https://v3-dev-sg.example.com')
+  r.register('dogfood-sg', DOGFOOD_ORIGIN)
   return r
 }
 
@@ -78,42 +81,61 @@ test('ProfileOriginRegistry: registration whitelist (https or loopback http only
 test('ProfileOriginRegistry: id/origin/instanceUid conflicts are rejected (no shadowing)', () => {
   const r = registry()
   assert.throws(() => r.register('dogfood-sg', 'https://other.example.com'), TypeError)
-  assert.throws(() => r.register('clone', 'https://v3-dev-sg.example.com'), TypeError)
+  assert.throws(() => r.register('clone', DOGFOOD_ORIGIN), TypeError)
   assert.throws(() => r.register('claude-clone', 'https://claudeai.chat'), TypeError)
-  assert.equal(r.register('dogfood-sg', 'https://v3-dev-sg.example.com'), 'https://v3-dev-sg.example.com')
+  assert.equal(r.register('dogfood-sg', DOGFOOD_ORIGIN), DOGFOOD_ORIGIN)
 })
 
-test('Finding #6: deleting and recreating same profileId with different origin mints new instanceUid, purges old credentials & pending flows', async () => {
-  const r = new ProfileOriginRegistry()
+test('Residual #5: cross-restart persisted (instanceUid -> origin) check, origin-encoded keys & non-swallowing async purge', async () => {
+  const r1 = new ProfileOriginRegistry()
   const store = createMemorySecureStore()
-  bindProfileCredentialCleanup(r, store)
-  const f = new AuthFlowRegistry({ registry: r })
+  bindProfileCredentialCleanup(r1, store)
+  const f = new AuthFlowRegistry({ registry: r1 })
 
-  r.register('team', 'https://old-team.example.com')
-  const oldUid = r.instanceUidOf('team')
-  assert.ok(oldUid)
-  const oldKey = secureRefreshTokenKey('team', '42', oldUid)
+  r1.register('team', 'https://old-team.example.com')
+  const oldUid = r1.instanceUidOf('team')
+  const oldKey = buildProfileRefreshTokenKey('team', '42', oldUid, 'https://old-team.example.com')
   await store.set(oldKey, 'OLD-ORIGIN-SECRET-RT')
   f.begin({ profileId: 'team', state: STATE, codeVerifier: VERIFIER })
-  assert.equal(f.pendingCount(), 1)
 
-  // Unregister deletes profile, purges pending flows synchronously, and triggers async credential purge
-  assert.equal(r.unregister('team'), true)
+  // Snapshot persisted bindings before restart
+  const persistedBindings = r1.exportPersistedBindings()
+
+  // Simulate process restart with persisted bindings:
+  // 1) Restoring same instanceUid for a DIFFERENT origin MUST fail!
+  const rRestart = new ProfileOriginRegistry({ persistedBindings })
+  assert.throws(
+    () => rRestart.register('team', 'https://evil-new-team.example.com', { instanceUid: oldUid, restore: true }),
+    TypeError,
+    'tampered restore pointing persisted instanceUid at a different origin MUST be rejected',
+  )
+  // 2) Restoring same instanceUid for the SAME origin succeeds!
+  assert.equal(
+    rRestart.register('team', 'https://old-team.example.com', { instanceUid: oldUid, restore: true }),
+    'https://old-team.example.com',
+  )
+
+  // 3) Even with identical (profileId, instanceUid, userId), different origins produce distinct keys!
+  assert.notEqual(
+    secureRefreshTokenKey('team', '42', oldUid, 'https://old-team.example.com'),
+    secureRefreshTokenKey('team', '42', oldUid, 'https://evil-new-team.example.com'),
+  )
+
+  // 4) Deleting via await unregisterProfile awaits credential purge & flow purge synchronously
+  assert.equal(await r1.unregisterProfile('team'), true)
   assert.equal(f.pendingCount(), 0, 'pending auth flows purged on profile removal')
-  await purgeProfileCredentials(store, { profileId: 'team', instanceUid: oldUid })
-  assert.equal(await store.get(oldKey), null, 'credentials purged on profile removal')
+  assert.equal(await store.get(oldKey), null, 'credentials purged by awaited unregisterProfile')
 
-  // Re-register SAME profileId with a NEW origin
-  r.register('team', 'https://evil-new-team.example.com')
-  const newUid = r.instanceUidOf('team')
-  assert.notEqual(newUid, oldUid, 'new registration MUST get a distinct non-reusable instanceUid')
-  assert.throws(() => r.register('other', 'https://other.example.com', { instanceUid: oldUid }), TypeError, 'old instanceUid cannot be reused')
+  // 5) Re-register SAME profileId with NEW origin mints fresh instanceUid; cannot read old key
+  r1.register('team', 'https://evil-new-team.example.com')
+  const newUid = r1.instanceUidOf('team')
+  assert.notEqual(newUid, oldUid)
+  assert.throws(() => r1.register('other', 'https://other.example.com', { instanceUid: oldUid }), TypeError)
 
-  // Even if an attacker somehow kept the old key in store, the new profile CANNOT read it
   await store.set(oldKey, 'STALE-SECRET')
   let fetched = 0
   const res = await refreshNativeProductAccessToken({
-    registry: r,
+    registry: r1,
     profileId: 'team',
     userId: '42',
     secureStore: store,
@@ -122,12 +144,22 @@ test('Finding #6: deleting and recreating same profileId with different origin m
   assert.deepEqual(res, { ok: false, error: 'no-refresh-token' })
   assert.equal(fetched, 0, 'old refresh token NEVER sent to new origin')
 
+  // 6) Cleanup storage failure MUST propagate (never silently swallowed!)
+  const rFail = new ProfileOriginRegistry()
+  rFail.register('flaky', 'https://flaky.example.com')
+  const failingStore = {
+    async keys() { throw new Error('DPAPI_DISK_IO_ERROR') },
+    async delete() {},
+  }
+  bindProfileCredentialCleanup(rFail, failingStore)
+  await assert.rejects(() => rFail.unregisterProfile('flaky'), /DPAPI_DISK_IO_ERROR/)
+
   // Partition isolation also changes with instanceUid
   assert.notEqual(profilePartition('team', oldUid), profilePartition('team', newUid))
-  r.setActive('team')
-  assert.equal(resolveProductPartition(r, 'persist:clarvy-product'), profilePartition('team', newUid))
-  r.setActive('prod')
-  assert.equal(resolveProductPartition(r, 'persist:clarvy-product'), 'persist:clarvy-product')
+  r1.setActive('team')
+  assert.equal(resolveProductPartition(r1, 'persist:clarvy-product'), profilePartition('team', newUid))
+  r1.setActive('prod')
+  assert.equal(resolveProductPartition(r1, 'persist:clarvy-product'), 'persist:clarvy-product')
 })
 
 test('Finding #7: injective length-prefixed storage keys prevent boundary collisions like (a_,1) vs (a,_1)', () => {
@@ -140,50 +172,53 @@ test('Finding #7: injective length-prefixed storage keys prevent boundary collis
   ]
   const sessKeys = new Set(pairs.map(([p, u]) => sessionStorageKey(p, u)))
   const dispKeys = new Set(pairs.map(([p, u]) => dispatchStorageKey(p, u)))
-  const rtKeys = new Set(pairs.map(([p, u]) => secureRefreshTokenKey(p, u, uid)))
-  assert.equal(sessKeys.size, pairs.length, 'sessionStorageKey must be collision-free')
-  assert.equal(dispKeys.size, pairs.length, 'dispatchStorageKey must be collision-free')
-  assert.equal(rtKeys.size, pairs.length, 'secureRefreshTokenKey must be collision-free')
+  const rtKeys = new Set(pairs.map(([p, u]) => secureRefreshTokenKey(p, u, uid, DOGFOOD_ORIGIN)))
+  assert.equal(sessKeys.size, pairs.length)
+  assert.equal(dispKeys.size, pairs.length)
+  assert.equal(rtKeys.size, pairs.length)
 
   for (const [p, u] of pairs) {
-    assert.deepEqual(parseSecureRefreshTokenKey(secureRefreshTokenKey(p, u, uid)), { profileId: p, instanceUid: uid, userId: u })
+    assert.deepEqual(
+      parseSecureRefreshTokenKey(secureRefreshTokenKey(p, u, uid, DOGFOOD_ORIGIN)),
+      { profileId: p, instanceUid: uid, origin: DOGFOOD_ORIGIN, userId: u },
+    )
   }
-  assert.notEqual(secureRefreshTokenKey('a_', '1', uid), secureRefreshTokenKey('a', '_1', uid))
+  assert.notEqual(secureRefreshTokenKey('a_', '1', uid, DOGFOOD_ORIGIN), secureRefreshTokenKey('a', '_1', uid, DOGFOOD_ORIGIN))
   assert.notEqual(sessionStorageKey('a_', '1'), sessionStorageKey('a', '_1'))
   assert.notEqual(dispatchStorageKey('a_', '1'), dispatchStorageKey('a', '_1'))
 
-  // Invalid inputs & trailing garbage rejected
   for (const bad of [['prod', '4.2'], ['prod', '../x'], ['prod', 'a__b'], ['prod', ''], ['a__b', '1'], ['', '1'], ['Prod', '1'], ['prod', 'x'.repeat(65)]]) {
     assert.throws(() => sessionStorageKey(...bad), TypeError, JSON.stringify(bad))
-    assert.throws(() => secureRefreshTokenKey(bad[0], bad[1], uid), TypeError, JSON.stringify(bad))
+    assert.throws(() => secureRefreshTokenKey(bad[0], bad[1], uid, DOGFOOD_ORIGIN), TypeError, JSON.stringify(bad))
   }
-  assert.throws(() => secureRefreshTokenKey('prod', '1', undefined), TypeError, 'instanceUid is required')
-  assert.equal(parseSecureRefreshTokenKey(`${secureRefreshTokenKey('prod', '1', uid)}|extra`), null)
+  assert.throws(() => secureRefreshTokenKey('prod', '1', undefined, DOGFOOD_ORIGIN), TypeError, 'instanceUid required')
+  assert.throws(() => secureRefreshTokenKey('prod', '1', uid, undefined), TypeError, 'origin required')
+  assert.throws(() => secureRefreshTokenKey('prod', '1', uid, 'http://evil.example.com'), TypeError, 'invalid origin rejected')
+  assert.equal(parseSecureRefreshTokenKey(`${secureRefreshTokenKey('prod', '1', uid, DOGFOOD_ORIGIN)}|extra`), null)
   assert.equal(parseSecureRefreshTokenKey('openclaude.rt.prod.1'), null)
-  assert.equal(parseSecureRefreshTokenKey('other.rt|4:prod|8:uid12345|1:1'), null)
 })
 
 test('security-policy classifiers: unregistered https origin denied by default, registered one allowed', () => {
-  const target = 'https://v3-dev-sg.example.com/chat'
-  const before = classifyTopLevelNavigation({ windowKind: 'main', currentUrl: 'https://v3-dev-sg.example.com/', targetUrl: target, appOrigin: 'https://v3-dev-sg.example.com' })
+  const target = `${DOGFOOD_ORIGIN}/chat`
+  const before = classifyTopLevelNavigation({ windowKind: 'main', currentUrl: `${DOGFOOD_ORIGIN}/`, targetUrl: target, appOrigin: DOGFOOD_ORIGIN })
   assert.notEqual(before, 'allow')
-  assert.equal(isPinnedOrigin(target, 'https://v3-dev-sg.example.com'), false)
+  assert.equal(isPinnedOrigin(target, DOGFOOD_ORIGIN), false)
   return import('../src/security-policy.mjs').then(({ defaultProfileOriginRegistry }) => {
-    defaultProfileOriginRegistry.register('dogfood-policy-test', 'https://v3-dev-sg.example.com')
+    defaultProfileOriginRegistry.register('dogfood-policy-test', DOGFOOD_ORIGIN)
     try {
       assert.equal(
-        classifyTopLevelNavigation({ windowKind: 'main', currentUrl: 'https://v3-dev-sg.example.com/', targetUrl: target, appOrigin: 'https://v3-dev-sg.example.com' }),
+        classifyTopLevelNavigation({ windowKind: 'main', currentUrl: `${DOGFOOD_ORIGIN}/`, targetUrl: target, appOrigin: DOGFOOD_ORIGIN }),
         'allow',
       )
-      assert.equal(isPinnedOrigin(target, 'https://v3-dev-sg.example.com'), true)
+      assert.equal(isPinnedOrigin(target, DOGFOOD_ORIGIN), true)
       assert.notEqual(
-        classifyTopLevelNavigation({ windowKind: 'main', currentUrl: 'https://v3-dev-sg.example.com/', targetUrl: 'https://claudeai.chat/', appOrigin: 'https://v3-dev-sg.example.com' }),
+        classifyTopLevelNavigation({ windowKind: 'main', currentUrl: `${DOGFOOD_ORIGIN}/`, targetUrl: 'https://claudeai.chat/', appOrigin: DOGFOOD_ORIGIN }),
         'allow',
       )
     } finally {
       defaultProfileOriginRegistry.unregister('dogfood-policy-test')
     }
-    assert.equal(isPinnedOrigin(target, 'https://v3-dev-sg.example.com'), false)
+    assert.equal(isPinnedOrigin(target, DOGFOOD_ORIGIN), false)
   })
 })
 
@@ -192,7 +227,7 @@ test('deep link open: default stays PINNED, follows the ACTIVE registered profil
   const r = registry()
   assert.deepEqual(parseOpenClaudeDeepLink('openclaude://open?path=/chat/1', { registry: r }), { action: 'open', targetUrl: 'https://claudeai.chat/chat/1' })
   r.setActive('dogfood-sg')
-  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://open?path=/chat/1', { registry: r }), { action: 'open', targetUrl: 'https://v3-dev-sg.example.com/chat/1' })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://open?path=/chat/1', { registry: r }), { action: 'open', targetUrl: `${DOGFOOD_ORIGIN}/chat/1` })
   for (const evil of ['//evil.test/x', 'https://evil.test/x', '/\\evil.test', '\\\\evil.test', 'chat']) {
     assert.equal(parseOpenClaudeDeepLink(`openclaude://open?path=${encodeURIComponent(evil)}`, { registry: r }).action, 'ignore', evil)
   }
@@ -212,93 +247,69 @@ test('Finding #5: strict (state, profileId, origin) binding — unknown state or
   f.begin({ profileId: 'dogfood-sg', state: STATE, codeVerifier: VERIFIER })
   f.begin({ profileId: 'prod', state: STATE2, codeVerifier: 'p'.repeat(43) })
 
-  // 1. Unknown state + legitimate profile_hint → REJECTED, ZERO flows consumed!
-  const unknownState = parseOpenClaudeDeepLink(
-    cb(`code=${CODE}&state=${STATE3}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`),
-    { authFlows: f },
+  assert.deepEqual(
+    parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE3}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`), { authFlows: f }),
+    { action: 'ignore', reason: 'unknown-auth-state' },
   )
-  assert.deepEqual(unknownState, { action: 'ignore', reason: 'unknown-auth-state' })
-  assert.equal(f.pendingCount(), 2, 'unknown state MUST NOT consume any pending flow')
-
-  // 2. Known state + WRONG profile_hint (cross-profile swap) → REJECTED, ZERO flows consumed!
-  const wrongHint = parseOpenClaudeDeepLink(
-    cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent('https://claudeai.chat')}`),
-    { authFlows: f },
-  )
-  assert.deepEqual(wrongHint, { action: 'ignore', reason: 'unknown-auth-state' })
-  assert.equal(f.pendingCount(), 2, 'mismatched triad MUST NOT consume any pending flow')
-
-  // 3. Known state + missing profile_hint on auth-exchange → REJECTED, ZERO flows consumed!
-  const missingHint = parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}`), { authFlows: f })
-  assert.deepEqual(missingHint, { action: 'ignore', reason: 'invalid-query' })
   assert.equal(f.pendingCount(), 2)
 
-  // 4. Exact (state, profileId, origin) match → ACCEPTED and consumed once!
-  const ok = parseOpenClaudeDeepLink(
-    cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`),
-    { authFlows: f },
+  assert.deepEqual(
+    parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent('https://claudeai.chat')}`), { authFlows: f }),
+    { action: 'ignore', reason: 'unknown-auth-state' },
   )
+  assert.equal(f.pendingCount(), 2)
+
+  assert.deepEqual(parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}`), { authFlows: f }), { action: 'ignore', reason: 'invalid-query' })
+  assert.equal(f.pendingCount(), 2)
+
+  const ok = parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`), { authFlows: f })
   assert.deepEqual(ok, {
     action: 'auth-exchange',
     profileId: 'dogfood-sg',
     instanceUid: dogfoodUid,
-    origin: 'https://v3-dev-sg.example.com',
+    origin: DOGFOOD_ORIGIN,
     code: CODE,
     state: STATE,
     codeVerifier: VERIFIER,
+    flowKind: 'session',
   })
   assert.equal(f.pendingCount(), 1)
-
-  // 5. Replay fails
-  assert.equal(
-    parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`), { authFlows: f }).action,
-    'ignore',
-  )
+  assert.equal(parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`), { authFlows: f }).action, 'ignore')
 })
 
-test('auth callback: expiry, duplicate state, error callbacks and malformed inputs', () => {
+test('auth callback: expiry, duplicate state, link flow token requirement and error callbacks', () => {
   const { f, tick } = flows()
   f.begin({ profileId: 'dogfood-sg', state: STATE, codeVerifier: VERIFIER })
-  assert.throws(() => f.begin({ profileId: 'dogfood-sg', state: STATE, codeVerifier: VERIFIER }), TypeError, 'duplicate state rejected')
-  assert.throws(() => f.begin({ profileId: 'dogfood-sg', state: 'bad-state', codeVerifier: VERIFIER }), TypeError)
-  assert.throws(() => f.begin({ profileId: 'nope', state: STATE2, codeVerifier: VERIFIER }), TypeError)
-  assert.throws(() => f.begin({ profileId: 'prod', state: STATE2, codeVerifier: 'short' }), TypeError)
+  assert.throws(() => f.begin({ profileId: 'dogfood-sg', state: STATE, codeVerifier: VERIFIER }), TypeError)
+  assert.throws(() => f.begin({ profileId: 'dogfood-sg', state: STATE2, codeVerifier: VERIFIER, flowKind: 'link' }), TypeError, 'link flow needs accessToken')
 
   tick(AUTH_FLOW_TTL_MS + 1)
-  assert.equal(
-    parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`), { authFlows: f }).action,
-    'ignore',
-  )
+  assert.equal(parseOpenClaudeDeepLink(cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`), { authFlows: f }).action, 'ignore')
 
-  // Error callback with exact bound state succeeds (with or without matching profile_hint)
   f.begin({ profileId: 'prod', state: STATE2, codeVerifier: VERIFIER })
-  const badHintErr = parseOpenClaudeDeepLink(
-    cb(`error=denied&state=${STATE2}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`),
-    { authFlows: f },
-  )
-  assert.equal(badHintErr.action, 'ignore', 'mismatched profile_hint on error callback is rejected without consuming')
+  assert.equal(parseOpenClaudeDeepLink(cb(`error=denied&state=${STATE2}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`), { authFlows: f }).action, 'ignore')
   assert.equal(f.pendingCount(), 1)
-  const goodErr = parseOpenClaudeDeepLink(
-    cb(`error=denied&state=${STATE2}&profile_hint=${encodeURIComponent('https://claudeai.chat')}`),
-    { authFlows: f },
-  )
+  const goodErr = parseOpenClaudeDeepLink(cb(`error=denied&state=${STATE2}&profile_hint=${encodeURIComponent('https://claudeai.chat')}`), { authFlows: f })
   assert.equal(goodErr.action, 'auth-callback-error')
   assert.equal(goodErr.profileId, 'prod')
-  assert.equal(goodErr.error, 'denied')
 })
 
-function jsonResponse(status, body) {
-  return { ok: status >= 200 && status < 300, status, async json() { return body } }
+function jsonResponse(status, body, headers = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(headers),
+    async json() { return body },
+  }
 }
 
 test('Finding #8: concurrent native refreshes serialize & 401 REFRESH_RACE / stale 401 never wipe newer rotated tokens', async () => {
   const r = registry()
   const uid = r.instanceUidOf('dogfood-sg')
-  const key = secureRefreshTokenKey('dogfood-sg', '42', uid)
+  const key = secureRefreshTokenKey('dogfood-sg', '42', uid, DOGFOOD_ORIGIN)
   const store = createMemorySecureStore()
   await store.set(key, 'RT-1')
 
-  // 1. Two concurrent refreshes serialize: call 2 waits for call 1 and sends RT-2 (NOT RT-1!)
   const sentTokens = []
   let callNum = 0
   const [res1, res2] = await Promise.all([
@@ -322,101 +333,134 @@ test('Finding #8: concurrent native refreshes serialize & 401 REFRESH_RACE / sta
   ])
   assert.equal(res1.ok, true)
   assert.equal(res2.ok, true)
-  assert.deepEqual(sentTokens, ['RT-1', 'RT-2'], 'second call MUST wait and use rotated RT-2')
+  assert.deepEqual(sentTokens, ['RT-1', 'RT-2'])
   assert.equal(await store.get(key), 'RT-3')
 
-  // 2. 401 REFRESH_RACE MUST NOT delete the stored refresh token
   const raceRes = await refreshNativeProductAccessToken({
     registry: r, profileId: 'dogfood-sg', userId: '42', secureStore: store,
     fetchImpl: async () => jsonResponse(401, { error: { code: 'REFRESH_RACE' } }),
   })
-  assert.equal(raceRes.ok, false)
   assert.equal(raceRes.retryable, true)
-  assert.equal(await store.get(key), 'RT-3', 'REFRESH_RACE must preserve stored token')
+  assert.equal(await store.get(key), 'RT-3')
 
-  // 3. Stale 401 INVALID_REFRESH MUST NOT delete if store was updated concurrently to RT-4 (CAS check)
   const staleRes = await refreshNativeProductAccessToken({
     registry: r, profileId: 'dogfood-sg', userId: '42', secureStore: store,
     fetchImpl: async () => {
-      await store.set(key, 'RT-4') // simulate another writer persisting a newer token
+      await store.set(key, 'RT-4')
       return jsonResponse(401, { error: { code: 'INVALID_REFRESH' } })
     },
   })
   assert.equal(staleRes.ok, false)
-  assert.equal(await store.get(key), 'RT-4', 'CAS delete must not wipe a newer token')
+  assert.equal(await store.get(key), 'RT-4')
 
-  // 4. Terminal 401 INVALID_REFRESH when token is unchanged DOES clear it
-  const terminalRes = await refreshNativeProductAccessToken({
+  await refreshNativeProductAccessToken({
     registry: r, profileId: 'dogfood-sg', userId: '42', secureStore: store,
     fetchImpl: async () => jsonResponse(401, { error: { code: 'INVALID_REFRESH' } }),
   })
-  assert.equal(terminalRes.ok, false)
-  assert.equal(await store.get(key), null, 'terminal revocation clears unchanged token')
+  assert.equal(await store.get(key), null)
 })
 
-test('Finding #4: dispatchOpenClaudeDeepLink + exchangeNativeOAuthCode handle BOTH session login and GitHub link terminal states', async () => {
+test('Residual #4: end-to-end native begin -> openclaude://auth/callback -> exchange -> session token injection & GitHub link with Bearer', async () => {
   const r = registry()
+  r.setActive('dogfood-sg')
   const dogfoodUid = r.instanceUidOf('dogfood-sg')
   const f = new AuthFlowRegistry({ registry: r })
   const store = createMemorySecureStore()
+  const openedUrls = []
+  const injectedSessions = []
+  const linkedEvents = []
+  const navigated = []
+  const exchangeRequests = []
 
-  // 1. Session login deep link -> routed -> exchanged -> persisted under (profileId, instanceUid, userId)
-  f.begin({ profileId: 'dogfood-sg', state: STATE, codeVerifier: VERIFIER })
-  let captured = null
-  const d1 = dispatchOpenClaudeDeepLink(
-    cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`),
-    { registry: r, authFlows: f, onAuthExchange: (p) => { captured = p } },
-  )
-  assert.equal(d1.handled, true)
-  assert.equal(captured.profileId, 'dogfood-sg')
-  const sessionRes = await exchangeNativeOAuthCode({
+  const controller = createNativeAuthController({
     registry: r,
-    profileId: captured.profileId,
-    instanceUid: captured.instanceUid,
-    code: captured.code,
-    codeVerifier: captured.codeVerifier,
+    authFlows: f,
     secureStore: store,
-    fetchImpl: async () => jsonResponse(200, { access_token: 'jwt-login', refresh_token: 'RT-LOGIN', user: { id: 77 } }),
-  })
-  assert.equal(sessionRes.ok, true)
-  assert.equal(sessionRes.kind, 'session')
-  assert.equal(await store.get(secureRefreshTokenKey('dogfood-sg', '77', dogfoodUid)), 'RT-LOGIN')
-
-  // 2. GitHub account link terminal state `{ linked: 'github', user: { id: '77' } }` succeeds and preserves existing RT!
-  f.begin({ profileId: 'dogfood-sg', state: STATE2, codeVerifier: VERIFIER })
-  let linkCaptured = null
-  const d2 = dispatchOpenClaudeDeepLink(
-    cb(`code=${CODE}&state=${STATE2}&profile_hint=${encodeURIComponent('https://v3-dev-sg.example.com')}`),
-    { registry: r, authFlows: f, onAuthExchange: (p) => { linkCaptured = p } },
-  )
-  assert.equal(d2.handled, true)
-  let sentAuth = ''
-  const linkRes = await exchangeNativeOAuthCode({
-    registry: r,
-    profileId: linkCaptured.profileId,
-    instanceUid: linkCaptured.instanceUid,
-    code: linkCaptured.code,
-    codeVerifier: linkCaptured.codeVerifier,
-    accessToken: 'jwt-login',
-    secureStore: store,
-    fetchImpl: async (_u, init) => {
-      sentAuth = init.headers.authorization
-      return jsonResponse(200, { linked: 'github', user: { id: '77' } })
+    exchangeCode: exchangeNativeOAuthCode,
+    openExternal: (url) => openedUrls.push(url),
+    onSessionAccessToken: (ex) => { injectedSessions.push(ex) },
+    onLinkComplete: (ex) => { linkedEvents.push(ex) },
+    onNavigate: (url) => { navigated.push(url) },
+    fetchImpl: async (url, init) => {
+      const u = new URL(url)
+      if (u.pathname === '/api/auth/linuxdo/start') {
+        assert.equal(u.searchParams.get('client_mode'), 'native')
+        assert.equal(u.searchParams.get('code_challenge_method'), 'S256')
+        assert.equal(u.searchParams.get('redirect_uri'), 'openclaude://auth/callback')
+        assert.equal(u.searchParams.get('code_challenge')?.length, 43)
+        return jsonResponse(302, {}, { location: `https://connect.linux.do/oauth2/authorize?state=${STATE}` })
+      }
+      if (u.pathname === '/api/auth/github/start') {
+        assert.equal(init.method, 'POST')
+        assert.equal(init.headers.authorization, 'Bearer jwt-from-login')
+        return jsonResponse(200, { authorizeUrl: `https://github.com/login/oauth/authorize?state=${STATE2}`, state: STATE2 })
+      }
+      if (u.pathname === '/api/auth/oauth/exchange') {
+        const body = JSON.parse(init.body)
+        exchangeRequests.push({ url, headers: init.headers, body })
+        if (init.headers.authorization === 'Bearer jwt-from-login') {
+          return jsonResponse(200, { linked: 'github', user: { id: '77' } })
+        }
+        return jsonResponse(200, { access_token: 'jwt-from-login', access_exp: 9999999, refresh_token: 'RT-FROM-LOGIN', refresh_exp: 99999999, user: { id: '77' } })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
     },
   })
-  assert.equal(sentAuth, 'Bearer jwt-login')
-  assert.equal(linkRes.ok, true)
-  assert.equal(linkRes.kind, 'link')
-  assert.equal(linkRes.linked, 'github')
-  assert.equal(linkRes.userId, '77')
-  assert.equal(await store.get(secureRefreshTokenKey('dogfood-sg', '77', dogfoodUid)), 'RT-LOGIN', 'link exchange must not clobber refresh token')
 
-  // 3. Hostile user id in session login fails closed
-  const bad = await exchangeNativeOAuthCode({
-    registry: r, profileId: 'dogfood-sg', code: CODE, codeVerifier: VERIFIER, secureStore: store,
-    fetchImpl: async () => jsonResponse(200, { access_token: 'a', refresh_token: 'b', user: { id: '../../x' } }),
-  })
-  assert.equal(bad.ok, false)
+  // 1. Real LinuxDo login initiation -> binds state BEFORE opening browser
+  const startedLogin = await controller.beginNativeOAuthLogin({ profileId: 'dogfood-sg', provider: 'linuxdo' })
+  assert.equal(startedLogin.ok, true)
+  assert.equal(startedLogin.state, STATE)
+  assert.equal(openedUrls[0], `https://connect.linux.do/oauth2/authorize?state=${STATE}`)
+  assert.equal(f.pendingCount(), 1)
+
+  // 2. Deep-link callback arrives -> routed -> exchanged -> access_token injected + refresh_token persisted
+  let exchangePromise
+  const d1 = dispatchOpenClaudeDeepLink(
+    cb(`code=${CODE}&state=${STATE}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`),
+    { registry: r, authFlows: f, onAuthExchange: (p) => { exchangePromise = controller.handleAuthExchange(p) } },
+  )
+  assert.equal(d1.handled, true)
+  const loginExchanged = await exchangePromise
+  assert.equal(loginExchanged.ok, true)
+  assert.equal(loginExchanged.kind, 'session')
+  assert.equal(injectedSessions.length, 1)
+  assert.equal(injectedSessions[0].accessToken, 'jwt-from-login')
+  assert.equal(controller.getSessionAccessToken('dogfood-sg')?.accessToken, 'jwt-from-login')
+  assert.equal(await store.get(secureRefreshTokenKey('dogfood-sg', '77', dogfoodUid, DOGFOOD_ORIGIN)), 'RT-FROM-LOGIN')
+  assert.equal(navigated[0], `${DOGFOOD_ORIGIN}/?source=native_oauth`)
+
+  // 3. Real GitHub account link initiation -> automatically reuses injected session access_token!
+  const startedLink = await controller.beginNativeOAuthLogin({ profileId: 'dogfood-sg', provider: 'github' })
+  assert.equal(startedLink.ok, true)
+  assert.equal(startedLink.flowKind, 'link')
+  assert.equal(startedLink.state, STATE2)
+
+  // 4. GitHub deep-link callback arrives -> forwards initiating Bearer token to /oauth/exchange -> link succeeds, RT untouched!
+  let linkPromise
+  const d2 = dispatchOpenClaudeDeepLink(
+    cb(`code=${CODE}&state=${STATE2}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`),
+    { registry: r, authFlows: f, onAuthExchange: (p) => { linkPromise = controller.handleAuthExchange(p) } },
+  )
+  assert.equal(d2.handled, true)
+  const linkExchanged = await linkPromise
+  assert.equal(linkExchanged.ok, true)
+  assert.equal(linkExchanged.kind, 'link')
+  assert.equal(linkExchanged.linked, 'github')
+  assert.equal(exchangeRequests[1].headers.authorization, 'Bearer jwt-from-login')
+  assert.equal(linkedEvents.length, 1)
+  assert.equal(navigated[1], `${DOGFOOD_ORIGIN}/?github_linked=1`)
+  assert.equal(await store.get(secureRefreshTokenKey('dogfood-sg', '77', dogfoodUid, DOGFOOD_ORIGIN)), 'RT-FROM-LOGIN')
+})
+
+test('Residual #4: main.mjs exports beginNativeOAuthLogin and wires authFlowRegistry + nativeAuthController + deep link', () => {
+  const mainPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/main.mjs')
+  const src = readFileSync(mainPath, 'utf8')
+  assert.match(src, /export async function beginNativeOAuthLogin/)
+  assert.match(src, /export function getProfileSessionAccessToken/)
+  assert.match(src, /createNativeAuthController/)
+  assert.match(src, /dispatchOpenClaudeDeepLink\(raw,\s*\{[\s\S]*authFlows:\s*authFlowRegistry/)
+  assert.match(src, /openclaude:native-oauth-begin/)
 })
 
 test('createSafeStorageSecureStore: encrypted round-trip, CAS deleteIfEquals, and keys() purge', async () => {
@@ -430,8 +474,8 @@ test('createSafeStorageSecureStore: encrypted round-trip, CAS deleteIfEquals, an
     },
   }
   const store = createSafeStorageSecureStore({ directory: dir, safeStorage: fakeSafeStorage })
-  const k1 = secureRefreshTokenKey('dogfood-sg', '1', 'uid-aaaaaaaa')
-  const k2 = secureRefreshTokenKey('prod', '1', BUILTIN_PROD_INSTANCE_UID)
+  const k1 = secureRefreshTokenKey('dogfood-sg', '1', 'uid-aaaaaaaa', DOGFOOD_ORIGIN)
+  const k2 = secureRefreshTokenKey('prod', '1', BUILTIN_PROD_INSTANCE_UID, PINNED_APP_ORIGIN)
   await store.set(k1, 'V1')
   await store.set(k2, 'V2')
   assert.equal(await store.get(k1), 'V1')

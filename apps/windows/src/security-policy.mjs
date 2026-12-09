@@ -168,18 +168,24 @@ export const BUILTIN_PROD_INSTANCE_UID = 'prod-builtin-v1'
 export class ProfileOriginRegistry {
   #profiles = new Map() // profileId -> { origin, instanceUid }
   #usedInstanceUids = new Set()
+  #revokedInstanceUids = new Set()
+  #instanceOrigins = new Map() // instanceUid -> canonical origin (persisted binding guard across restarts)
   #builtin = new Set()
   #unregisterListeners = new Set()
   #activeId
 
-  constructor() {
+  constructor({ persistedBindings } = {}) {
     this.#profiles.set('prod', {
       origin: PINNED_APP_ORIGIN,
       instanceUid: BUILTIN_PROD_INSTANCE_UID,
     })
     this.#usedInstanceUids.add(BUILTIN_PROD_INSTANCE_UID)
+    this.#instanceOrigins.set(BUILTIN_PROD_INSTANCE_UID, PINNED_APP_ORIGIN)
     this.#builtin.add('prod')
     this.#activeId = 'prod'
+    if (Array.isArray(persistedBindings)) {
+      this.loadPersistedBindings(persistedBindings)
+    }
   }
 
   static isValidProfileId(id) {
@@ -188,6 +194,31 @@ export class ProfileOriginRegistry {
 
   static isValidInstanceUid(uid) {
     return typeof uid === 'string' && INSTANCE_UID_PATTERN.test(uid)
+  }
+
+  /**
+   * Load persisted `(instanceUid -> origin)` bindings on startup so a tampered profile store can
+   * never rebind an existing `instanceUid` to a different origin across restarts.
+   */
+  loadPersistedBindings(entries) {
+    if (!Array.isArray(entries)) throw new TypeError('persistedBindings must be an array')
+    for (const entry of entries) {
+      if (!entry || !ProfileOriginRegistry.isValidInstanceUid(entry.instanceUid)) {
+        throw new TypeError('invalid persisted instanceUid')
+      }
+      const canonical = validateProfileOrigin(entry.origin)
+      if (!canonical) throw new TypeError('invalid persisted origin')
+      const prev = this.#instanceOrigins.get(entry.instanceUid)
+      if (prev !== undefined && prev !== canonical) {
+        throw new TypeError('persisted instanceUid conflicts with existing origin binding')
+      }
+      this.#instanceOrigins.set(entry.instanceUid, canonical)
+    }
+  }
+
+  /** Snapshot of all known `(instanceUid -> origin)` bindings for persistence across restarts. */
+  exportPersistedBindings() {
+    return [...this.#instanceOrigins].map(([instanceUid, origin]) => ({ instanceUid, origin }))
   }
 
   /** Subscribe to profile removal (used to purge credentials and pending auth flows). */
@@ -199,8 +230,12 @@ export class ProfileOriginRegistry {
     }
   }
 
-  /** Register a profile origin. Throws on invalid id/origin or on any id/origin/uid conflict. */
-  register(profileId, origin, { builtin = false, instanceUid } = {}) {
+  /**
+   * Register (or restore across restart) a profile origin.
+   * Throws on invalid id/origin/uid, id/origin conflicts, or any attempt to point an existing
+   * `instanceUid` at a different origin.
+   */
+  register(profileId, origin, { builtin = false, instanceUid, restore = false } = {}) {
     if (!ProfileOriginRegistry.isValidProfileId(profileId)) {
       throw new TypeError('invalid profile id')
     }
@@ -228,31 +263,82 @@ export class ProfileOriginRegistry {
     if (!ProfileOriginRegistry.isValidInstanceUid(uid)) {
       throw new TypeError('invalid profile instanceUid')
     }
-    if (this.#usedInstanceUids.has(uid)) {
+    if (this.#revokedInstanceUids.has(uid)) {
+      throw new TypeError('profile instanceUid was removed and cannot be reused')
+    }
+    const persistedOrigin = this.#instanceOrigins.get(uid)
+    if (persistedOrigin !== undefined && persistedOrigin !== canonical) {
+      throw new TypeError('profile instanceUid is bound to a different origin')
+    }
+    if (this.#usedInstanceUids.has(uid) && !restore) {
       throw new TypeError('profile instanceUid cannot be reused')
     }
+    for (const entry of this.#profiles.values()) {
+      if (entry.instanceUid === uid) {
+        throw new TypeError('profile instanceUid is already active')
+      }
+    }
     this.#usedInstanceUids.add(uid)
+    this.#instanceOrigins.set(uid, canonical)
     this.#profiles.set(profileId, { origin: canonical, instanceUid: uid })
     if (builtin) this.#builtin.add(profileId)
     return canonical
   }
 
-  unregister(profileId) {
+  #removeProfile(profileId) {
     const existing = this.#profiles.get(profileId)
-    if (this.#builtin.has(profileId) || !existing) return false
+    if (this.#builtin.has(profileId) || !existing) return null
     this.#profiles.delete(profileId)
+    this.#revokedInstanceUids.add(existing.instanceUid)
     if (this.#activeId === profileId) this.#activeId = 'prod'
-    const event = {
+    return {
       profileId,
       origin: existing.origin,
       instanceUid: existing.instanceUid,
     }
+  }
+
+  /**
+   * Remove a profile and await ALL cleanup listeners (credential purge, flow purge, etc.).
+   * Never swallows cleanup failures so callers know if stale credentials could not be wiped.
+   */
+  async unregisterProfile(profileId) {
+    const event = this.#removeProfile(profileId)
+    if (!event) return false
+    const errors = []
+    const pending = []
+    for (const listener of this.#unregisterListeners) {
+      try {
+        const res = listener(event)
+        if (res && typeof res.then === 'function') pending.push(res)
+      } catch (err) {
+        errors.push(err)
+      }
+    }
+    if (pending.length > 0) {
+      const settled = await Promise.allSettled(pending)
+      for (const s of settled) if (s.status === 'rejected') errors.push(s.reason)
+    }
+    if (errors.length > 0) {
+      throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'profile cleanup failed')
+    }
+    return true
+  }
+
+  /** Synchronous removal for non-async callers; still invokes all cleanup listeners without swallowing sync errors. */
+  unregister(profileId) {
+    const event = this.#removeProfile(profileId)
+    if (!event) return false
+    const errors = []
     for (const listener of this.#unregisterListeners) {
       try {
         listener(event)
-      } catch {
-        /* never let one listener abort cleanup of other listeners */
+      } catch (err) {
+        errors.push(err)
       }
+    }
+    if (errors.length > 0) {
+      throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'profile cleanup failed')
     }
     return true
   }

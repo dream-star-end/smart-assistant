@@ -115,11 +115,11 @@ export async function refreshNativeProductAccessToken({
 
   let key
   try {
-    key = secureRefreshTokenKey(profileId, String(userId), initialProfile.instanceUid)
+    key = secureRefreshTokenKey(profileId, String(userId), initialProfile.instanceUid, initialProfile.origin)
   } catch {
     return { ok: false, error: 'invalid-key' }
   }
-  const lockKey = `${key}|${initialProfile.origin}`
+  const lockKey = key
 
   return serializeRefresh(lockKey, async () => {
     // Re-check profile liveness after waiting in the queue (could have been unregistered).
@@ -208,7 +208,11 @@ export async function exchangeNativeOAuthCode({
   if (device) {
     payload.device_id = device.deviceId
     payload.device_public_key = device.publicKey
-    if (device.certFp) payload.device_cert_fp = device.certFp
+    if (device.certPem && device.certProof && device.certProofAt) {
+      payload.device_cert_pem = device.certPem
+      payload.device_cert_proof = device.certProof
+      payload.device_cert_proof_at = device.certProofAt
+    }
   }
   const headers = { ...NATIVE_HEADERS, 'content-type': 'application/json' }
   if (typeof accessToken === 'string' && accessToken.length > 0) {
@@ -257,7 +261,7 @@ export async function exchangeNativeOAuthCode({
   }
   let storageKey
   try {
-    storageKey = secureRefreshTokenKey(profileId, normalizedUserId, profile.instanceUid)
+    storageKey = secureRefreshTokenKey(profileId, normalizedUserId, profile.instanceUid, profile.origin)
   } catch {
     return { ok: false, error: 'invalid-user' }
   }
@@ -271,6 +275,7 @@ export async function exchangeNativeOAuthCode({
     kind: 'session',
     profileId,
     instanceUid: profile.instanceUid,
+    origin: profile.origin,
     userId: normalizedUserId,
     accessToken: body.access_token,
     accessExp: typeof body.access_exp === 'number' ? body.access_exp : undefined,

@@ -2,7 +2,7 @@
  * Shared fakes for the OCV5-1168 native auth tests (no PG): a faithful in-memory
  * `oauth_pending_states` + `refresh_tokens` / `users` / `desktop_devices` runner, plus req/res doubles.
  */
-import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import type { QueryRunner } from '../../db/queries.js'
@@ -174,4 +174,50 @@ export function makeDeviceKey(alg: 'ed25519' | 'p256'): DeviceKey {
       : sign('sha256', Buffer.from(message), { key: pair.privateKey, dsaEncoding: 'ieee-p1363' })
     ).toString('base64url')
   return { alg, publicKey, signer, privateKey: pair.privateKey }
+}
+
+function derLen(n: number): Buffer {
+  if (n < 0x80) return Buffer.from([n])
+  if (n < 0x100) return Buffer.from([0x81, n])
+  return Buffer.from([0x82, (n >> 8) & 0xff, n & 0xff])
+}
+function derTlv(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), derLen(content.length), content])
+}
+function derUtcTime(d: Date): Buffer {
+  const p = (v: number) => String(v).padStart(2, '0')
+  const s = `${p(d.getUTCFullYear() % 100)}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`
+  return derTlv(0x17, Buffer.from(s, 'ascii'))
+}
+
+export interface EnrolledCertFixture extends DeviceKey {
+  certPem: string
+  certFp: string
+}
+
+/** Pure-Node self-signed X.509 v3 certificate (Ed25519 or P-256) for enrolled_cert PoP tests. */
+export function makeEnrolledCert(alg: 'ed25519' | 'p256', opts: { expired?: boolean } = {}): EnrolledCertFixture {
+  const dk = makeDeviceKey(alg)
+  const spkiDer = Buffer.from(dk.publicKey, 'base64url')
+  const algId =
+    alg === 'ed25519'
+      ? derTlv(0x30, Buffer.from([0x06, 0x03, 0x2b, 0x65, 0x70])) // 1.3.101.112
+      : derTlv(0x30, Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])) // ecdsa-with-SHA256
+  const serial = derTlv(0x02, Buffer.concat([Buffer.from([0x01]), randomBytes(7)]))
+  const cn = derTlv(0x30, derTlv(0x31, derTlv(0x30, Buffer.concat([Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), derTlv(0x0c, Buffer.from('oc-test-device', 'utf8'))]))))
+  const now = Date.now()
+  const notBefore = new Date(now - (opts.expired ? 7200_000 : 3600_000))
+  const notAfter = new Date(now + (opts.expired ? -3600_000 : 86400_000))
+  const validity = derTlv(0x30, Buffer.concat([derUtcTime(notBefore), derUtcTime(notAfter)]))
+  const version = derTlv(0xa0, derTlv(0x02, Buffer.from([0x02])))
+  const tbs = derTlv(0x30, Buffer.concat([version, serial, algId, cn, validity, cn, spkiDer]))
+  const sig =
+    alg === 'ed25519'
+      ? sign(null, tbs, dk.privateKey)
+      : sign('sha256', tbs, dk.privateKey) // X.509 uses DER ECDSA sig
+  const certDer = derTlv(0x30, Buffer.concat([tbs, algId, derTlv(0x03, Buffer.concat([Buffer.from([0x00]), sig]))]))
+  const certFp = createHash('sha256').update(certDer).digest('hex')
+  const b64 = certDer.toString('base64').replace(/.{1,64}/g, '$&\n')
+  const certPem = `-----BEGIN CERTIFICATE-----\n${b64}-----END CERTIFICATE-----\n`
+  return { ...dk, certPem, certFp }
 }

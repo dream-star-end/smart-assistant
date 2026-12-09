@@ -6,8 +6,9 @@ import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { getPool } from "../db/index.js";
 import type { QueryRunner } from "../db/queries.js";
 import { requireNativeConfirmationPrincipalFromRequest } from "../auth/browserConfirmation.js";
+import { deviceCertBindingPayload } from "../auth/nativeDeviceBinding.js";
 import { issueNativeReauthChallenge, reauthSigningPayload } from "../auth/nativeReauthProof.js";
-import { makeReq } from "./helpers/nativeAuthFakes.js";
+import { makeEnrolledCert, makeReq } from "./helpers/nativeAuthFakes.js";
 import IORedis from "ioredis";
 import { createPool, closePool, setPoolOverride, resetPool } from "../db/index.js";
 import { query } from "../db/queries.js";
@@ -56,6 +57,8 @@ before(async () => {
     await resetTestSchemaForTest();
     await runMigrations();
     resetAuthRows = await prepareAuthRowResetForTest(async (client) => {
+      await client.query("DELETE FROM desktop_devices");
+      await client.query("DELETE FROM agent_containers");
       await client.query("DELETE FROM feedback");
       await client.query("DELETE FROM system_settings");
       await client.query("DELETE FROM product_friction_events");
@@ -279,15 +282,63 @@ describe("OCV5-1168 native auth channel over HTTP", () => {
     const after = await query<{ n: string }>("SELECT count(*)::text AS n FROM oauth_pending_states");
     assert.equal(Number(after.rows[0]?.n) - Number(before.rows[0]?.n), 1);
   });
-  test("N-08 ReauthProof against real PG: accepted once, serverChallenge/nonce replay denied, revoked family denied", async (t) => {
+  test("N-08 ReauthProof against real PG: software key rejected, enrolled_cert+PoP accepted once, replay/revocation/logout denied", async (t) => {
     if (skip(t)) return;
     await register("n08@example.com");
-    const login = await postRaw("/api/auth/login", { email: "n08@example.com", password: PASSWORD, turnstile_token: "tok", device_id: DEVICE_ID, device_public_key: devicePub }, { ...nativeHdr, ...victimNet });
-    assert.equal(login.status, 200, JSON.stringify(login.json));
-    const userId = String(login.json.user.id);
+    const runner = getPool() as unknown as QueryRunner;
     const actionId = "9b2f6f0e-1c3d-4e5f-8a7b-6c5d4e3f2a1b";
     const previewHash = "a".repeat(64);
-    const runner = getPool() as unknown as QueryRunner;
+    const deps = { jwtSecret: JWT_SECRET, runner };
+
+    // 1) Software-only binding MUST fail closed on high-risk confirmation
+    const softDeviceId = "11111111-2222-4333-8444-555555555555";
+    const softLogin = await postRaw("/api/auth/login", { email: "n08@example.com", password: PASSWORD, turnstile_token: "tok", device_id: softDeviceId, device_public_key: devicePub }, { ...nativeHdr, ...victimNet });
+    assert.equal(softLogin.status, 200, JSON.stringify(softLogin.json));
+    const userId = String(softLogin.json.user.id);
+    const softSc = (await issueNativeReauthChallenge({ userId, actionId, previewHash, deviceId: softDeviceId, operation: "confirm" }, { runner })).serverChallenge;
+    const softNow = Date.now();
+    const softPayload = { v: 1 as const, operation: "confirm" as const, actionId, previewHash, serverChallenge: softSc, nonce: randomBytes(24).toString("base64url"), timestamp: softNow, biometricAt: softNow - 500, userVerified: true as const, userVerification: "biometric" as const, deviceId: softDeviceId };
+    const softHeader = Buffer.from(JSON.stringify({ ...softPayload, signature: sign(null, Buffer.from(reauthSigningPayload(softPayload)), deviceKey.privateKey).toString("base64url") })).toString("base64url");
+    await assert.rejects(
+      requireNativeConfirmationPrincipalFromRequest(
+        makeReq({ method: "POST", headers: { authorization: `Bearer ${softLogin.json.access_token}`, "content-type": "application/json", "x-openclaude-client-mode": "native", "x-openclaude-reauth-proof": softHeader } }),
+        { operation: "confirm", actionId, previewHash, deviceId: softDeviceId },
+        deps,
+      ),
+      (e: unknown) => (e as { status?: number }).status === 403,
+      "software key without enrolled_cert MUST be rejected",
+    );
+
+    // 2) Seed enrolled desktop device certificate in PG and bind with cryptographic cert PoP
+    const enrolledCert = makeEnrolledCert("ed25519");
+    const ac = await query<{ id: string }>(
+      `INSERT INTO agent_containers(user_id, secret_hash, state, runtime_channel, runtime_kind)
+       VALUES ($1::bigint, decode($2, 'hex'), 'active', 'v3', 'desktop') RETURNING id::text AS id`,
+      [userId, enrolledCert.certFp],
+    );
+    await query(
+      `INSERT INTO desktop_devices(id, user_id, container_id, credential_hash, tls_client_fp, cert_serial, cert_expires_at)
+       VALUES ($1::uuid, $2::bigint, $3::bigint, decode($4, 'hex'), decode($4, 'hex'), 'serial-n08', NOW() + INTERVAL '1 year')`,
+      [DEVICE_ID, userId, ac.rows[0]!.id, enrolledCert.certFp],
+    );
+    const proofAt = Date.now();
+    const certProof = enrolledCert.signer(deviceCertBindingPayload({ deviceId: DEVICE_ID, publicKey: enrolledCert.publicKey, certFp: enrolledCert.certFp, proofAt }));
+    const login = await postRaw(
+      "/api/auth/login",
+      {
+        email: "n08@example.com",
+        password: PASSWORD,
+        turnstile_token: "tok",
+        device_id: DEVICE_ID,
+        device_public_key: enrolledCert.publicKey,
+        device_cert_pem: enrolledCert.certPem,
+        device_cert_proof: certProof,
+        device_cert_proof_at: proofAt,
+      },
+      { ...nativeHdr, ...victimNet },
+    );
+    assert.equal(login.status, 200, JSON.stringify(login.json));
+
     const issue = async (operation: "confirm" | "deny" = "confirm") =>
       (await issueNativeReauthChallenge({ userId, actionId, previewHash, deviceId: DEVICE_ID, operation }, { runner })).serverChallenge;
     const proofHeader = (serverChallenge: string, operation: "confirm" | "deny" = "confirm") => {
@@ -305,15 +356,15 @@ describe("OCV5-1168 native auth channel over HTTP", () => {
         userVerification: "biometric" as const,
         deviceId: DEVICE_ID,
       };
-      const signature = sign(null, Buffer.from(reauthSigningPayload(p)), deviceKey.privateKey).toString("base64url");
+      const signature = enrolledCert.signer(reauthSigningPayload(p));
       return Buffer.from(JSON.stringify({ ...p, signature })).toString("base64url");
     };
     const mk = (header: string) => makeReq({
       method: "POST",
       headers: { authorization: `Bearer ${login.json.access_token}`, "content-type": "application/json", "x-openclaude-client-mode": "native", "x-openclaude-reauth-proof": header },
     });
-    const deps = { jwtSecret: JWT_SECRET, runner };
     const expected = { operation: "confirm" as const, actionId, previewHash, deviceId: DEVICE_ID };
+
     // Unissued client-invented challenge rejected
     await assert.rejects(requireNativeConfirmationPrincipalFromRequest(mk(proofHeader(randomBytes(32).toString("base64url"))), expected, deps), (e: unknown) => (e as { status?: number }).status === 403);
     const sc1 = await issue("confirm");

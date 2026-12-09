@@ -287,6 +287,57 @@ export async function peekNativeRecord(opts: {
 }
 
 /**
+ * Atomically insert a new native record ONLY if no live row exists for `(namespace, id)`.
+ * Returns `true` if this caller atomically created (or reclaimed an expired) row, or `false` if a
+ * live row already exists (concurrent bind protection, T2 R2).
+ */
+export async function insertNativeRecordIfAbsent(
+  opts: Omit<PutNativeRecordOpts, "upsert">,
+): Promise<boolean> {
+  const now = opts.now ?? Date.now;
+  const stateHash = hashState(opts.namespace, opts.id);
+  const key = opts.key ?? loadKmsKey();
+  try {
+    const enc = encrypt(JSON.stringify(opts.payload), key, Buffer.from(stateHash));
+    const expiresAt = new Date(now() + opts.ttlMs);
+    const r = await query<{ state_hash: string }>(
+      `INSERT INTO oauth_pending_states (state_hash, payload, expires_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (state_hash) DO UPDATE
+         SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
+         WHERE oauth_pending_states.expires_at <= now()
+       RETURNING state_hash`,
+      [stateHash, packPayload(enc.ciphertext, enc.nonce), expiresAt],
+      opts.runner,
+    );
+    return r.rows.length === 1;
+  } finally {
+    if (!opts.key) zeroBuffer(key);
+  }
+}
+
+/** Transactional row-locking read (`FOR UPDATE`) for conflict resolution on an existing binding. */
+export async function peekNativeRecordForUpdate(opts: {
+  namespace: NativeStoreNamespace;
+  id: string;
+  runner?: QueryRunner;
+  key?: Buffer;
+}): Promise<Record<string, unknown> | null> {
+  const stateHash = hashState(opts.namespace, opts.id);
+  const r = await query<{ payload: string }>(
+    `SELECT payload FROM oauth_pending_states
+      WHERE state_hash = $1 AND expires_at > now()
+      FOR UPDATE
+      LIMIT 1`,
+    [stateHash],
+    opts.runner,
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return openNativePayload(row, stateHash, opts.namespace, opts.key);
+}
+
+/**
  * Atomically claim a replay-protection nonce. true = first use (now recorded for ttlMs);
  * false = already claimed and still live (replay). An expired row is re-claimable.
  */

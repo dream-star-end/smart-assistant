@@ -105,7 +105,9 @@ import {
   AuthFlowRegistry,
   bindProfileCredentialCleanup,
   createMemorySecureStore,
+  createNativeAuthController,
   createSafeStorageSecureStore,
+  profilePartition,
   resolveProductPartition,
 } from './profileRegistry.mjs'
 import {
@@ -215,9 +217,14 @@ const pendingApprovals = createPendingApprovalStore()
 const profileOriginRegistry = defaultProfileOriginRegistry
 const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
 let profileCredentialStore = null
+let nativeAuthController = null
 
 function activeProductPartition() {
   return resolveProductPartition(profileOriginRegistry, PRODUCT_PARTITION)
+}
+
+function partitionForProfile(profileId, instanceUid) {
+  return profileId === 'prod' ? PRODUCT_PARTITION : profilePartition(profileId, instanceUid)
 }
 
 function ensureProfileCredentialStore() {
@@ -243,6 +250,70 @@ function ensureProfileCredentialStore() {
   profileCredentialStore = createMemorySecureStore()
   bindProfileCredentialCleanup(profileOriginRegistry, profileCredentialStore)
   return profileCredentialStore
+}
+
+function ensureNativeAuthController() {
+  if (nativeAuthController) return nativeAuthController
+  nativeAuthController = createNativeAuthController({
+    registry: profileOriginRegistry,
+    authFlows: authFlowRegistry,
+    secureStore: ensureProfileCredentialStore(),
+    exchangeCode: exchangeNativeOAuthCode,
+    fetchImpl: (url, init) => net.fetch(url, init),
+    openExternal: (url) => openExternal(url),
+    onSessionAccessToken: async (exchanged) => {
+      // Inject returned access_token into the profile's isolated session partition & host supervisor.
+      try {
+        const targetPartition = partitionForProfile(exchanged.profileId, exchanged.instanceUid)
+        const targetSession = session.fromPartition(targetPartition)
+        const sessionFetch = createSessionCookieFetch(targetSession)
+        await sessionFetch(`${exchanged.origin}/api/auth/session`, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            authorization: `Bearer ${exchanged.accessToken}`,
+          },
+        })
+      } catch (error) {
+        console.warn(
+          '[windows] native session injection warning:',
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+      if (hostSupervisor && profileOriginRegistry.activeProfileId === exchanged.profileId) {
+        hostSupervisor.setConfig({
+          publicOrigin: exchanged.origin,
+          runtimeManifestToken: exchanged.accessToken,
+        })
+      }
+    },
+    onLinkComplete: (exchanged) => {
+      console.info('[windows] native oauth link complete:', exchanged.linked, 'profile:', exchanged.profileId)
+    },
+    onAuthError: (err) => {
+      console.warn('[windows] native oauth exchange failed:', err?.error || err?.status)
+    },
+    onNavigate: (landing) => {
+      if (productWebContents && !productWebContents.isDestroyed()) {
+        void loadProductUrl(landing)
+        showMainWindow()
+      } else {
+        pendingDeepLinkTarget = landing
+        if (!smokeTest) void ensureNormalMainWindow()
+      }
+    },
+  })
+  return nativeAuthController
+}
+
+/** Real main-process entry point for initiating native OAuth login (`linuxdo`) or linking (`github`). */
+export async function beginNativeOAuthLogin(options = {}) {
+  return ensureNativeAuthController().beginNativeOAuthLogin(options)
+}
+
+/** Read the in-memory session access_token injected for `profileId` after native login exchange. */
+export function getProfileSessionAccessToken(profileId = profileOriginRegistry.activeProfileId) {
+  return ensureNativeAuthController().getSessionAccessToken(profileId)
 }
 
 function clarvyUserDataPath() {
@@ -2386,33 +2457,8 @@ function applyDeepLink(raw) {
     registry: profileOriginRegistry,
     authFlows: authFlowRegistry,
     onAuthExchange: (parsed) => {
-      void exchangeNativeOAuthCode({
-        registry: profileOriginRegistry,
-        profileId: parsed.profileId,
-        instanceUid: parsed.instanceUid,
-        code: parsed.code,
-        codeVerifier: parsed.codeVerifier,
-        secureStore: ensureProfileCredentialStore(),
-        fetchImpl: (url, init) => net.fetch(url, init),
-      })
-        .then((exchanged) => {
-          if (!exchanged.ok) {
-            console.warn('[windows] native oauth exchange failed:', exchanged.error || exchanged.status)
-            return
-          }
-          if (profileOriginRegistry.activeProfileId !== parsed.profileId) return
-          const landing =
-            exchanged.kind === 'link'
-              ? `${parsed.origin}/?github_linked=1`
-              : `${parsed.origin}/?source=native_oauth`
-          if (productWebContents && !productWebContents.isDestroyed()) {
-            void loadProductUrl(landing)
-            showMainWindow()
-          } else {
-            pendingDeepLinkTarget = landing
-            if (!smokeTest) void ensureNormalMainWindow()
-          }
-        })
+      void ensureNativeAuthController()
+        .handleAuthExchange(parsed)
         .catch((error) => {
           console.warn(
             '[windows] native oauth exchange error:',
@@ -2532,6 +2578,19 @@ ipcMain.handle(IPC_CHANNELS.localHost, (event, payload) => {
     return { ok: false, error: 'forbidden' }
   }
   return localHostIpcHandler(event, payload)
+})
+ipcMain.handle('openclaude:native-oauth-begin', (event, payload) => {
+  const shellWebContents = shellView?.webContents
+  if (!shellWebContents || !isTrustedShellEvent(event, shellWebContents, SHELL_ORIGIN)) {
+    return { ok: false, error: 'forbidden' }
+  }
+  const input = payload && typeof payload === 'object' ? payload : {}
+  return beginNativeOAuthLogin({
+    profileId: typeof input.profileId === 'string' ? input.profileId : profileOriginRegistry.activeProfileId,
+    provider: input.provider === 'github' ? 'github' : 'linuxdo',
+    accessToken: typeof input.accessToken === 'string' ? input.accessToken : undefined,
+    openBrowser: true,
+  })
 })
 
 const hasSingleInstanceLock = smokeTest || app.requestSingleInstanceLock()

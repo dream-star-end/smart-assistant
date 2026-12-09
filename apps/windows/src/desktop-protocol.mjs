@@ -219,6 +219,8 @@ function parseAuthCallback(url, authFlows) {
     code,
     state,
     codeVerifier: routed.codeVerifier,
+    flowKind: routed.flowKind ?? 'session',
+    ...(routed.accessToken ? { accessToken: routed.accessToken } : {}),
   }
 }
 

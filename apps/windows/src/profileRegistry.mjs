@@ -3,12 +3,14 @@
  *
  *  - Unambiguous length-prefixed storage keys (injective across all valid ids; e.g. ('a_', '1')
  *    and ('a', '_1') can never collide).
- *  - Credential keys & Electron partitions bind a non-reusable `instanceUid` from
- *    ProfileOriginRegistry, and profile deletion purges both credentials and pending auth flows.
- *  - AuthFlowRegistry binds the exact `(state, profileId, origin, instanceUid)` tuple BEFORE
- *    opening the browser. Unknown `state` or any triad mismatch is rejected without ever
- *    consuming a pending flow.
+ *  - Credential keys bind BOTH a non-reusable `instanceUid` AND the canonical `origin`, so even
+ *    across restarts a credential stored for one origin can never be read for another origin.
+ *  - Profile deletion awaits credential & pending-flow purge without swallowing cleanup errors.
+ *  - AuthFlowRegistry binds the exact `(state, profileId, origin, instanceUid, flowKind, accessToken?)`
+ *    tuple BEFORE opening the browser; `createNativeAuthController` implements the real begin →
+ *    deep-link callback → exchange → session access_token injection / GitHub link lifecycle.
  */
+import { createHash, randomBytes } from 'node:crypto'
 import * as defaultFs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -17,9 +19,11 @@ import { ProfileOriginRegistry, validateProfileOrigin } from './security-policy.
 const USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const STATE_PATTERN = /^nat_[0-9a-f]{32}$/
 const VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
+const VALID_FLOW_KINDS = new Set(['session', 'link'])
 export const AUTH_FLOW_TTL_MS = 10 * 60 * 1000
 const MAX_PENDING_FLOWS = 8
 const CREDENTIALS_FILE_NAME = 'profile-credentials.enc'
+const NATIVE_REDIRECT_URI = 'openclaude://auth/callback'
 
 function assertProfileId(profileId) {
   if (!ProfileOriginRegistry.isValidProfileId(profileId)) throw new TypeError('invalid profile id')
@@ -29,6 +33,12 @@ function assertInstanceUid(instanceUid) {
   if (!ProfileOriginRegistry.isValidInstanceUid(instanceUid)) {
     throw new TypeError('invalid profile instanceUid')
   }
+}
+
+function assertProfileOrigin(origin) {
+  const canonical = validateProfileOrigin(origin)
+  if (!canonical) throw new TypeError('invalid profile origin')
+  return canonical
 }
 
 /** userId is the server's numeric id (or a uuid-like token). Strict, never sanitized. */
@@ -89,32 +99,39 @@ export function dispatchStorageKey(profileId, userId, instanceUid) {
 }
 
 /**
- * Native secure-storage (DPAPI / Keychain) key bound to `(profileId, instanceUid, userId)`.
- * `instanceUid` is required so deleting and recreating a profile with the same `profileId` and a
- * new origin can never read the deleted profile's refresh token.
+ * Native secure-storage (DPAPI / Keychain) key bound to `(profileId, instanceUid, origin, userId)`.
+ * Encoding BOTH `instanceUid` AND canonical `origin` ensures cross-restart isolation: even if an
+ * `instanceUid` or `profileId` were replayed against a different origin, the credential key never
+ * resolves to another origin's refresh token.
  */
-export function secureRefreshTokenKey(profileId, userId, instanceUid) {
+export function secureRefreshTokenKey(profileId, userId, instanceUid, origin) {
   assertProfileId(profileId)
   assertUserId(userId)
   assertInstanceUid(instanceUid)
-  return `openclaude.rt|${encodePart(profileId)}|${encodePart(instanceUid)}|${encodePart(userId)}`
+  const canonicalOrigin = assertProfileOrigin(origin)
+  return `openclaude.rt|${encodePart(profileId)}|${encodePart(instanceUid)}|${encodePart(canonicalOrigin)}|${encodePart(userId)}`
 }
+
+/** Alias matching architecture docs. */
+export const buildProfileRefreshTokenKey = secureRefreshTokenKey
 
 /** Exact inverse of secureRefreshTokenKey; returns null on any malformed / trailing input. */
 export function parseSecureRefreshTokenKey(key) {
   const prefix = 'openclaude.rt|'
   if (typeof key !== 'string' || !key.startsWith(prefix)) return null
-  const parts = decodeParts(key.slice(prefix.length), 3)
+  const parts = decodeParts(key.slice(prefix.length), 4)
   if (!parts) return null
-  const [profileId, instanceUid, userId] = parts
+  const [profileId, instanceUid, origin, userId] = parts
   try {
     assertProfileId(profileId)
     assertInstanceUid(instanceUid)
+    const canonical = assertProfileOrigin(origin)
+    if (canonical !== origin) return null
     assertUserId(userId)
   } catch {
     return null
   }
-  return { profileId, instanceUid, userId }
+  return { profileId, instanceUid, origin, userId }
 }
 
 /**
@@ -254,17 +271,22 @@ export function createSafeStorageSecureStore({
   }
 }
 
-/** Delete all stored credentials belonging to a deleted profile (matches profileId or instanceUid). */
-export async function purgeProfileCredentials(secureStore, { profileId, instanceUid } = {}) {
-  if (!secureStore || typeof secureStore.keys !== 'function') return 0
+/**
+ * Delete all stored credentials belonging to a deleted profile. Never swallows storage errors.
+ */
+export async function purgeProfileCredentials(secureStore, { profileId, instanceUid, origin } = {}) {
+  if (!secureStore || typeof secureStore.keys !== 'function') {
+    throw new TypeError('secureStore with keys() required for credential purge')
+  }
   const allKeys = await secureStore.keys()
   let removed = 0
   for (const key of allKeys) {
     const parsed = parseSecureRefreshTokenKey(key)
     if (!parsed) continue
     const matchesInstance = instanceUid && parsed.instanceUid === instanceUid
-    const matchesProfile = !instanceUid && profileId && parsed.profileId === profileId
-    if (matchesInstance || matchesProfile) {
+    const matchesOriginAndProfile = !instanceUid && profileId && origin && parsed.profileId === profileId && parsed.origin === origin
+    const matchesProfileOnly = !instanceUid && !origin && profileId && parsed.profileId === profileId
+    if (matchesInstance || matchesOriginAndProfile || matchesProfileOnly) {
       await secureStore.delete(key)
       removed += 1
     }
@@ -272,20 +294,24 @@ export async function purgeProfileCredentials(secureStore, { profileId, instance
   return removed
 }
 
-/** Wire automatic credential cleanup whenever a profile is unregistered from `registry`. */
+/**
+ * Wire automatic credential cleanup whenever a profile is unregistered from `registry`.
+ * Returns the purge Promise directly (no silent catch!) so `await registry.unregisterProfile(id)`
+ * awaits completion and propagates any storage I/O failure.
+ */
 export function bindProfileCredentialCleanup(registry, secureStore) {
   if (!(registry instanceof ProfileOriginRegistry)) throw new TypeError('registry required')
-  return registry.onUnregister(({ profileId, instanceUid }) => {
-    void purgeProfileCredentials(secureStore, { profileId, instanceUid }).catch(() => {})
-  })
+  return registry.onUnregister(({ profileId, instanceUid, origin }) =>
+    purgeProfileCredentials(secureStore, { profileId, instanceUid, origin }),
+  )
 }
 
 /**
- * Pending native logins.
+ * Pending native logins and account-link flows.
  *
- * Security (T2 P1):
- *   - `begin({ profileId, state, codeVerifier })` MUST be called BEFORE opening the browser,
- *     binding the exact `(state, profileId, origin, instanceUid)` tuple.
+ * Security (T2 R1 + R2):
+ *   - `begin({ profileId, state, codeVerifier, flowKind, accessToken? })` MUST be called BEFORE
+ *     opening the browser, binding the exact `(state, profileId, origin, instanceUid, flowKind)`.
  *   - `resolveCallback({ state, profileHint })` looks up ONLY by exact `state`. An unknown `state`
  *     can NEVER fall back to `profile_hint` or consume any pending flow.
  *   - A mismatched `(state, profileId, origin)` triad is rejected WITHOUT consuming the flow.
@@ -294,7 +320,7 @@ export function bindProfileCredentialCleanup(registry, secureStore) {
 export class AuthFlowRegistry {
   #registry
   #now
-  #flows = new Map() // state -> { profileId, instanceUid, origin, codeVerifier, state, createdAt }
+  #flows = new Map() // state -> { profileId, instanceUid, origin, codeVerifier, state, flowKind, accessToken?, createdAt }
   #unsubscribe
 
   constructor({ registry, now = Date.now } = {}) {
@@ -326,10 +352,11 @@ export class AuthFlowRegistry {
   }
 
   /**
-   * Bind `(state, profileId, origin, instanceUid, codeVerifier)` before launching the browser.
-   * @returns {{ state: string, profileId: string, instanceUid: string, origin: string }}
+   * Bind `(state, profileId, origin, instanceUid, codeVerifier, flowKind, accessToken?)` before
+   * launching the browser. For `flowKind === 'link'` (GitHub), `accessToken` is required so the
+   * deferred exchange authenticates as the initiating user.
    */
-  begin({ profileId, state, codeVerifier }) {
+  begin({ profileId, state, codeVerifier, flowKind = 'session', accessToken }) {
     assertProfileId(profileId)
     const profile = this.#registry.getProfile(profileId)
     if (!profile) throw new TypeError('unknown profile id')
@@ -338,6 +365,12 @@ export class AuthFlowRegistry {
     }
     if (typeof codeVerifier !== 'string' || !VERIFIER_PATTERN.test(codeVerifier)) {
       throw new TypeError('invalid code verifier')
+    }
+    if (!VALID_FLOW_KINDS.has(flowKind)) {
+      throw new TypeError('invalid flowKind')
+    }
+    if (flowKind === 'link' && (typeof accessToken !== 'string' || accessToken.length === 0)) {
+      throw new TypeError('link flow requires initiating accessToken')
     }
     this.#sweep()
     if (this.#flows.has(state)) {
@@ -352,6 +385,8 @@ export class AuthFlowRegistry {
       origin: profile.origin,
       codeVerifier,
       state,
+      flowKind,
+      ...(typeof accessToken === 'string' && accessToken.length > 0 ? { accessToken } : {}),
       createdAt: this.#now(),
     })
     return {
@@ -359,13 +394,13 @@ export class AuthFlowRegistry {
       profileId,
       instanceUid: profile.instanceUid,
       origin: profile.origin,
+      flowKind,
     }
   }
 
   /**
    * Verify the exact `(state, profileId, origin, instanceUid)` binding and consume once.
    * Unknown `state` or triad mismatch returns null and NEVER consumes any live flow.
-   * @returns {{profileId:string, instanceUid:string, origin:string, codeVerifier:string, state:string}|null}
    */
   resolveCallback({ state, profileHint, requireHint = true } = {}) {
     this.#sweep()
@@ -395,6 +430,8 @@ export class AuthFlowRegistry {
       origin: flow.origin,
       codeVerifier: flow.codeVerifier,
       state: flow.state,
+      flowKind: flow.flowKind,
+      ...(flow.accessToken ? { accessToken: flow.accessToken } : {}),
     }
   }
 
@@ -405,5 +442,208 @@ export class AuthFlowRegistry {
 
   dispose() {
     this.#unsubscribe?.()
+  }
+}
+
+/** Generate an RFC 7636 PKCE verifier + canonical 43-char S256 challenge. */
+export function generatePkcePair() {
+  const codeVerifier = randomBytes(32).toString('base64url')
+  const codeChallenge = createHash('sha256').update(codeVerifier, 'utf8').digest('base64url')
+  return { codeVerifier, codeChallenge }
+}
+
+/**
+ * Desktop main-process native OAuth controller (T2 R2):
+ *   - `beginNativeOAuthLogin`: calls `/api/auth/{linuxdo,github}/start` as native, extracts `state`,
+ *     registers `(state, profileId, origin, instanceUid, codeVerifier, flowKind, accessToken?)` in
+ *     `authFlows` BEFORE opening the external browser.
+ *   - `handleAuthExchange`: exchanges a routed `openclaude://auth/callback` via `exchangeCode`,
+ *     forwarding the initiating Bearer token on GitHub `link` flows, injecting the returned
+ *     `accessToken` into the per-profile session token cache + `onSessionAccessToken` hook on
+ *     login, and dispatching `onLinkComplete` on link.
+ */
+export function createNativeAuthController({
+  registry,
+  authFlows,
+  secureStore,
+  exchangeCode,
+  fetchImpl = globalThis.fetch,
+  openExternal,
+  onSessionAccessToken,
+  onLinkComplete,
+  onAuthError,
+  onNavigate,
+} = {}) {
+  if (!(registry instanceof ProfileOriginRegistry)) throw new TypeError('registry required')
+  if (!(authFlows instanceof AuthFlowRegistry)) throw new TypeError('authFlows required')
+  if (typeof exchangeCode !== 'function') throw new TypeError('exchangeCode required')
+
+  const sessionTokens = new Map() // profileId -> { instanceUid, origin, userId, accessToken, accessExp }
+  const unsub = registry.onUnregister(({ profileId, instanceUid }) => {
+    const cur = sessionTokens.get(profileId)
+    if (cur && cur.instanceUid === instanceUid) sessionTokens.delete(profileId)
+  })
+
+  function getSessionAccessToken(profileId) {
+    const entry = sessionTokens.get(profileId)
+    if (!entry) return null
+    const live = registry.getProfile(profileId)
+    if (!live || live.instanceUid !== entry.instanceUid || live.origin !== entry.origin) {
+      sessionTokens.delete(profileId)
+      return null
+    }
+    return { ...entry }
+  }
+
+  async function beginNativeOAuthLogin({
+    profileId = registry.activeProfileId,
+    provider = 'linuxdo',
+    accessToken,
+    openBrowser = true,
+  } = {}) {
+    const profile = registry.getProfile(profileId)
+    if (!profile) return { ok: false, error: 'unknown-profile' }
+    if (provider !== 'linuxdo' && provider !== 'github') {
+      return { ok: false, error: 'unsupported-provider' }
+    }
+    const { codeVerifier, codeChallenge } = generatePkcePair()
+
+    if (provider === 'github') {
+      const token = accessToken || getSessionAccessToken(profileId)?.accessToken
+      if (typeof token !== 'string' || token.length === 0) {
+        return { ok: false, error: 'access-token-required' }
+      }
+      const res = await fetchImpl(`${profile.origin}/api/auth/github/start`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'x-openclaude-client-mode': 'native',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          code_challenge: codeChallenge,
+          code_challenge_method: 'S256',
+          redirect_uri: NATIVE_REDIRECT_URI,
+        }),
+      })
+      if (!res.ok) return { ok: false, status: res.status }
+      const body = await res.json()
+      if (typeof body?.authorizeUrl !== 'string' || typeof body?.state !== 'string') {
+        return { ok: false, error: 'invalid-start-response' }
+      }
+      authFlows.begin({
+        profileId,
+        state: body.state,
+        codeVerifier,
+        flowKind: 'link',
+        accessToken: token,
+      })
+      if (openBrowser && typeof openExternal === 'function') {
+        openExternal(body.authorizeUrl)
+      }
+      return {
+        ok: true,
+        flowKind: 'link',
+        profileId,
+        instanceUid: profile.instanceUid,
+        origin: profile.origin,
+        state: body.state,
+        authorizeUrl: body.authorizeUrl,
+      }
+    }
+
+    // linuxdo login flow: GET start with redirect: 'manual' to capture server-minted `nat_` state BEFORE opening browser.
+    const startParams = new URLSearchParams({
+      client_mode: 'native',
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      redirect_uri: NATIVE_REDIRECT_URI,
+    })
+    const res = await fetchImpl(`${profile.origin}/api/auth/linuxdo/start?${startParams.toString()}`, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { 'x-openclaude-client-mode': 'native' },
+    })
+    const location = res.headers?.get?.('location') ?? res.headers?.location ?? ''
+    if (!location) return { ok: false, status: res.status, error: 'missing-authorize-location' }
+    let authorizeUrl
+    let state
+    try {
+      const parsedLoc = new URL(location)
+      authorizeUrl = parsedLoc.href
+      state = parsedLoc.searchParams.get('state') ?? ''
+    } catch {
+      return { ok: false, error: 'invalid-authorize-location' }
+    }
+    authFlows.begin({
+      profileId,
+      state,
+      codeVerifier,
+      flowKind: 'session',
+    })
+    if (openBrowser && typeof openExternal === 'function') {
+      openExternal(authorizeUrl)
+    }
+    return {
+      ok: true,
+      flowKind: 'session',
+      profileId,
+      instanceUid: profile.instanceUid,
+      origin: profile.origin,
+      state,
+      authorizeUrl,
+    }
+  }
+
+  async function handleAuthExchange(parsed, { device } = {}) {
+    const exchanged = await exchangeCode({
+      registry,
+      profileId: parsed.profileId,
+      instanceUid: parsed.instanceUid,
+      code: parsed.code,
+      codeVerifier: parsed.codeVerifier,
+      accessToken: parsed.accessToken,
+      device,
+      secureStore,
+      fetchImpl,
+    })
+    if (!exchanged.ok) {
+      onAuthError?.(exchanged, parsed)
+      return exchanged
+    }
+    if (exchanged.kind === 'link') {
+      await onLinkComplete?.(exchanged, parsed)
+      if (registry.activeProfileId === parsed.profileId) {
+        onNavigate?.(`${parsed.origin}/?github_linked=1`, exchanged)
+      }
+      return exchanged
+    }
+    // Session login: inject access_token into per-profile session store + notify main process BEFORE navigating.
+    const live = registry.getProfile(parsed.profileId)
+    if (live && live.instanceUid === parsed.instanceUid && live.origin === parsed.origin) {
+      sessionTokens.set(parsed.profileId, {
+        instanceUid: parsed.instanceUid,
+        origin: parsed.origin,
+        userId: exchanged.userId,
+        accessToken: exchanged.accessToken,
+        accessExp: exchanged.accessExp,
+      })
+    }
+    await onSessionAccessToken?.(exchanged, parsed)
+    if (registry.activeProfileId === parsed.profileId) {
+      onNavigate?.(`${parsed.origin}/?source=native_oauth`, exchanged)
+    }
+    return exchanged
+  }
+
+  return {
+    beginNativeOAuthLogin,
+    handleAuthExchange,
+    getSessionAccessToken,
+    dispose() {
+      unsub?.()
+    },
   }
 }

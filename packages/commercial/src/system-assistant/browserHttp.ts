@@ -10,7 +10,7 @@ import {
   type BrowserConfirmationPrincipal,
 } from '../auth/browserConfirmation.js'
 import { isNativeClientMode } from '../auth/nativeAuth.js'
-import { loadNativeDeviceBinding } from '../auth/nativeDeviceBinding.js'
+import { loadNativeDeviceBinding, verifyEnrolledDeviceCertActive } from '../auth/nativeDeviceBinding.js'
 import { issueNativeReauthChallenge, type ReauthOperation } from '../auth/nativeReauthProof.js'
 import { readSystemActionBody } from './httpLifetime.js'
 import { SystemOperationRejected } from './operations.js'
@@ -65,7 +65,13 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         const rawBody = await readSystemActionBody(req, 4 * 1024, signal)
         const input = parse(reauthChallengeSchema, rawBody)
         const binding = await loadNativeDeviceBinding(user.id, input.deviceId, { runner: deps.runner })
-        if (!binding) throw new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在本机重新验证身份后再确认。')
+        if (!binding || binding.trustTier !== 'enrolled_cert' || !binding.certFp) {
+          throw new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在本机重新验证身份后再确认。')
+        }
+        const certLive = await verifyEnrolledDeviceCertActive(user.id, binding.deviceId, binding.certFp, deps.runner)
+        if (!certLive) {
+          throw new HttpError(403, 'REAUTH_PROOF_REQUIRED', '请在本机重新验证身份后再确认。')
+        }
         const actionId = reauthChallenge[1]!
         const detail = deps.service.detail(user.id, actionId)
         const issued = await issueNativeReauthChallenge(

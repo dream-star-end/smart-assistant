@@ -118,7 +118,7 @@ export interface NativeConfirmationExpected {
   deviceId?: string
   /** Optional explicit server challenge (e.g. confirm's ledger `nonce`) that proof.serverChallenge must match. */
   serverChallenge?: string
-  /** When true, reject software-registered devices and require an active enrolled desktop certificate. */
+  /** Fail-closed default (`true`): reject unattested software keys; require an active `enrolled_cert`. */
   requireEnrolledCert?: boolean
 }
 export interface NativeConfirmationDeps {
@@ -165,7 +165,11 @@ export async function requireNativeConfirmationPrincipal(
       !isReauthProofFresh(proof, nowMs)) throw deniedNative()
   const binding = await loadNativeDeviceBinding(claims.sub, proof.deviceId, { runner: deps.runner, key: deps.kmsKey })
   if (!binding || binding.userId !== claims.sub || binding.deviceId !== proof.deviceId) throw deniedNative()
-  if (expected.requireEnrolledCert && binding.trustTier !== 'enrolled_cert') throw deniedNative()
+  // T2 R2 fail-closed trust anchor: software-only `registered_device` keys CANNOT approve high-risk
+  // system actions by self-asserting `userVerified: true`. Require an enrolled device certificate
+  // whose private-key possession was proven at bind time and is still active in `desktop_devices`.
+  const requireEnrolled = expected.requireEnrolledCert ?? true
+  if (requireEnrolled && binding.trustTier !== 'enrolled_cert') throw deniedNative()
   if (!verifyDeviceSignature(binding.publicKey, reauthSigningPayload(proof), proof.signature)) throw deniedNative()
   if (binding.trustTier === 'enrolled_cert') {
     const certLive = await verifyEnrolledDeviceCertActive(claims.sub, binding.deviceId, binding.certFp!, deps.runner)

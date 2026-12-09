@@ -727,9 +727,11 @@ export async function handleOAuthExchange(
   if (!session) throw invalidGrant();
   const tokenHash = refreshTokenHash(session.refresh_token);
 
-  const verifyActiveAndBind = async (activeRunner: QueryRunner): Promise<{ role: "user" | "admin" }> => {
-    // T2 P1: Always lock & verify the refresh family is still live before minting an access JWT,
-    // regardless of whether device binding was requested.
+  const verifyActiveAndBind = async (
+    activeRunner: QueryRunner,
+  ): Promise<{ role: "user" | "admin"; access: Awaited<ReturnType<typeof signAccess>> }> => {
+    // T2 P1/R2: Lock & verify the refresh family is live, optionally bind device, and sign the
+    // access JWT ALL inside the same row-locked transaction before commit (no post-commit/pre-sign race).
     const rowRes = await query<{ role: string; status: string; refresh_family_id: string }>(
       `SELECT u.role, u.status, rt.family_id::text AS refresh_family_id
          FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
@@ -755,10 +757,11 @@ export async function handleOAuthExchange(
         { runner: activeRunner, key: overrides.key, now: overrides.now },
       );
     }
-    return { role: row.role };
+    const access = await signAccess({ sub: grant.userId, role: row.role }, deps.jwtSecret);
+    return { role: row.role, access };
   };
 
-  let verified: { role: "user" | "admin" };
+  let verified: { role: "user" | "admin"; access: Awaited<ReturnType<typeof signAccess>> };
   try {
     verified = overrides.runner
       ? await verifyActiveAndBind(overrides.runner)
@@ -770,14 +773,13 @@ export async function handleOAuthExchange(
     throw err;
   }
 
-  const access = await signAccess({ sub: grant.userId, role: verified.role }, deps.jwtSecret);
   const studioAvailable = deps.studio
     ? deps.studio.access.allows({ id: grant.userId, role: verified.role })
     : false;
   sendJson(res, 200, {
     user: { ...session.user, role: verified.role, studio_available: studioAvailable },
-    access_token: access.token,
-    access_exp: access.exp,
+    access_token: verified.access.token,
+    access_exp: verified.access.exp,
     refresh_token: session.refresh_token,
     refresh_exp: session.refresh_exp,
     remember: session.remember,
