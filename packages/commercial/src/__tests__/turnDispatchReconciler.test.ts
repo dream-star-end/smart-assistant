@@ -23,6 +23,7 @@ import {
   assessDispatchBilling,
   buildTurnDispatchReconcileFrame,
   expireAdmittedLeasesOnShutdown,
+  isHeadlessAnchorlessDispatch,
   loadGatewayExitDispatchIds,
   resolveDispatchStuckThresholdMs,
   runReconcileTick,
@@ -180,9 +181,14 @@ function makeFakePool(canned: Canned) {
         rowCount: 1,
       }
     }
-    // 行锁读(getDispatchForUpdate):返回锁定的 terminal 行,重验通过。
+    // 行锁读(getDispatchForUpdate):返回锁定的 terminal 行,优先匹配 terminalUnnotified 真实入参。
     if (s.includes('FROM turn_dispatches') && s.includes('FOR UPDATE')) {
-      return { rows: [rawRow()], rowCount: 1 }
+      const id = params?.[0]
+      const matched =
+        (canned.terminalUnnotified ?? []).find((row) => row.dispatch_id === id) ??
+        canned.terminalUnnotified?.[0] ??
+        rawRow()
+      return { rows: [matched], rowCount: 1 }
     }
     // The accepted proof and bound recovery receipt now commit in one DML
     // CTE. Model that write as the same accepted row; real PG integration
@@ -204,8 +210,21 @@ function makeFakePool(canned: Canned) {
         }
       }
       if (s.includes('client_notified = TRUE')) return { rows: [], rowCount: 1 }
-      if (s.includes("status = 'manual_reconcile'"))
-        return { rows: [rawRow({ status: 'manual_reconcile', conflict_reason: 'x' })], rowCount: 1 }
+      if (s.includes("status = 'manual_reconcile'")) {
+        const matched =
+          (canned.terminalUnnotified ?? []).find((row) => row.dispatch_id === params?.[0]) ??
+          rawRow()
+        return {
+          rows: [
+            {
+              ...matched,
+              status: 'manual_reconcile',
+              conflict_reason: typeof params?.[1] === 'string' ? params[1] : 'x',
+            },
+          ],
+          rowCount: 1,
+        }
+      }
       if (s.includes("status = 'terminal'")) {
         if (canned.casToTerminalMiss) return { rows: [], rowCount: 0 }
         return {
@@ -3113,6 +3132,379 @@ describe('OCV5-1146 P0-2a: persist backlog watermark probe prevents interrupt_ta
     } finally {
       unregister()
       _clearDispatchPersistBacklogProbesForTest()
+    }
+  })
+})
+
+describe('OCV5-1182: headless anchorless dispatch terminal-unnotified reconciliation', () => {
+  test('isHeadlessAnchorlessDispatch matches only anchorSeq === null headless channels and stays fail-closed for user sessions', () => {
+    // 1. internalDelegateRemoteLane (direct owner & post-rejecting takeover owner)
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: 'delegate-remote:7453:1a2b3c4d',
+        clientMessageId: 'drl-11111111-2222-4333-8444-555555555555',
+        sessionId: 'agent:main:swarm:dm:coord_worker_1',
+      }),
+      true,
+    )
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: 'turn-dispatch-reconciler',
+        clientMessageId: 'drl-11111111-2222-4333-8444-555555555555',
+        sessionId: 'agent:coding-assistant:delegate:main:1763719200000-a1b2c3d4',
+      }),
+      true,
+    )
+
+    // 2. remotePool/verificationLaneHost (`rdv-*` + `agent:v4verify:*`)
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: '99999999-8888-4777-8666-555555555555',
+        clientMessageId: 'rdv-11111111-2222-4333-8444-555555555555-g1-1',
+        sessionId: 'agent:v4verify:webchat:dm:rv_11111111222243338444555555555555_g1',
+      }),
+      true,
+    )
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: 'turn-dispatch-reconciler',
+        clientMessageId: 'rdv-11111111-2222-4333-8444-555555555555-g1-2',
+        sessionId: 'remote-driver-verify:run-1',
+      }),
+      true,
+    )
+
+    // 3. codexCommissioningStore (`commission-*` + `agent:main:webchat:dm:commission_*`)
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: 'commission-11111111-2222-4333-8444-555555555555',
+        clientMessageId: '11111111-2222-4333-8444-555555555555',
+        sessionId: 'agent:main:webchat:dm:commission_11111111222243338444555555555555',
+      }),
+      true,
+    )
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: 'turn-dispatch-reconciler',
+        clientMessageId: '11111111-2222-4333-8444-555555555555',
+        sessionId: 'agent:main:webchat:dm:commission_11111111222243338444555555555555',
+      }),
+      true,
+    )
+
+    // 4. Non-null anchorSeq is NEVER anchorless headless
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: 5n,
+        ownerId: 'delegate-remote:7453:1a2b3c4d',
+        clientMessageId: 'drl-11111111-2222-4333-8444-555555555555',
+        sessionId: 'agent:main:swarm:dm:coord_worker_1',
+      }),
+      false,
+    )
+
+    // 5. Normal user sessions (even with anchorSeq === null or forged clientMessageId) stay false
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: '550e8400-e29b-41d4-a716-446655440000',
+        clientMessageId: 'cm-user-1',
+        sessionId: 'sess-0001',
+      }),
+      false,
+    )
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: '550e8400-e29b-41d4-a716-446655440000',
+        clientMessageId: 'drl-forged-by-user',
+        sessionId: 'sess-0001',
+      }),
+      false,
+    )
+    assert.equal(
+      isHeadlessAnchorlessDispatch({
+        anchorSeq: null,
+        ownerId: '550e8400-e29b-41d4-a716-446655440000',
+        clientMessageId: 'rdv-forged-by-user',
+        sessionId: 'agent:main:webchat:dm:user_peer_0001',
+      }),
+      false,
+    )
+  })
+
+  test('headless drl-* unbilled not_accepted: aborts journal, releases reservation, marks client_notified without missing_anchor_seq, timeline advance, or nudge', async () => {
+    const released: Array<{ userId: string; requestId: string }> = []
+    const alerts: unknown[] = []
+    const nudges: unknown[] = []
+    const pool = makeFakePool({
+      terminalUnnotified: [
+        rawRow({
+          dispatch_id: 'd-drl-not-accepted',
+          user_id: '42',
+          session_id: 'agent:main:swarm:dm:coord_worker_drl1',
+          client_message_id: 'drl-aaaa1111-2222-4333-8444-555555555555',
+          owner_id: 'delegate-remote:7453:aaaa1111',
+          anchor_seq: null,
+          status: 'terminal',
+          outcome: 'not_accepted',
+          failure_code: 'DISPATCH_NOT_ACCEPTED',
+          client_notified: false,
+        }),
+      ],
+      abortedJournalRefs: [{ user_id: '42', request_id: 'br-drl-1' }],
+    })
+
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      container: noContainer,
+      assessBilling: async () => 'not_billed',
+      releaseReservation: async (ref) => {
+        released.push(ref)
+      },
+      enqueueAlert: (e) => alerts.push(e),
+      nudgeClient: (uid, sid, cmid, reconcile) => {
+        nudges.push({ uid, sid, cmid, reconcile })
+      },
+    })
+
+    assert.equal(counts.notified, 1)
+    assert.equal(counts.visibleFailures, 1)
+    assert.equal(counts.manualReconcile, 0)
+    assert.equal(alerts.length, 0)
+    assert.equal(nudges.length, 0, 'headless anchorless dispatch must not nudge webchat client')
+    assert.deepEqual(released, [{ userId: '42', requestId: 'br-drl-1' }])
+    assert.ok(
+      pool.writes.some(
+        (w) => w.includes("state='aborted'") && w.includes('request_finalize_journal'),
+      ),
+      'not_accepted must still abort never-executed inflight journal',
+    )
+    assert.ok(pool.writes.some((w) => w.includes('client_notified = TRUE')))
+    assert.equal(
+      pool.writes.some((w) => w.includes("status = 'manual_reconcile'")),
+      false,
+      'must not enter manual_reconcile(missing_anchor_seq)',
+    )
+    assert.equal(
+      pool.writes.some(
+        (w) => w.includes('history_revision') || w.includes('timeline_generation'),
+      ),
+      false,
+      'must skip client_sessions timeline advance when anchorSeq === null',
+    )
+  })
+
+  test('headless drl-* unbilled executed_error & rdv-*/commission-* unbilled failures: markClientNotified cleanly without touching client_sessions or nudging', async () => {
+    for (const [label, rowOverrides, expectJournalAbort] of [
+      [
+        'drl executed_error',
+        {
+          dispatch_id: 'd-drl-exec-err',
+          session_id: 'agent:coding-assistant:delegate:main:1763719200000-a1b2c3d4',
+          client_message_id: 'drl-bbbb1111-2222-4333-8444-555555555555',
+          owner_id: 'delegate-remote:7453:bbbb1111',
+          outcome: 'executed_error',
+          failure_code: 'UPSTREAM_5XX',
+        },
+        false,
+      ],
+      [
+        'rdv verification sub-lane not_accepted',
+        {
+          dispatch_id: 'd-rdv-not-accepted',
+          user_id: '3',
+          session_id: 'agent:v4verify:webchat:dm:rv_11111111222243338444555555555555_g1',
+          client_message_id: 'rdv-11111111-2222-4333-8444-555555555555-g1-1',
+          owner_id: 'turn-dispatch-reconciler',
+          outcome: 'not_accepted',
+          failure_code: 'DISPATCH_NOT_ACCEPTED',
+        },
+        true,
+      ],
+      [
+        'codex commissioning executed_error',
+        {
+          dispatch_id: 'd-comm-exec-err',
+          user_id: '3',
+          session_id: 'agent:main:webchat:dm:commission_11111111222243338444555555555555',
+          client_message_id: '11111111-2222-4333-8444-555555555555',
+          owner_id: 'commission-11111111-2222-4333-8444-555555555555',
+          outcome: 'executed_error',
+          failure_code: 'RUNNER_CRASHED',
+        },
+        false,
+      ],
+    ] as const) {
+      const alerts: unknown[] = []
+      const nudges: unknown[] = []
+      const pool = makeFakePool({
+        terminalUnnotified: [
+          rawRow({
+            ...rowOverrides,
+            anchor_seq: null,
+            status: 'terminal',
+            client_notified: false,
+          }),
+        ],
+      })
+      const counts = await runReconcileTick({
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        assessBilling: async () => 'not_billed',
+        enqueueAlert: (e) => alerts.push(e),
+        nudgeClient: (uid, sid, cmid, reconcile) => {
+          nudges.push({ uid, sid, cmid, reconcile })
+        },
+      })
+      assert.equal(counts.notified, 1, `${label}: expected notified=1`)
+      assert.equal(counts.visibleFailures, 1, `${label}: expected visibleFailures=1`)
+      assert.equal(counts.manualReconcile, 0, `${label}: expected manualReconcile=0`)
+      assert.equal(alerts.length, 0, `${label}: expected 0 alerts`)
+      assert.equal(nudges.length, 0, `${label}: expected 0 nudges`)
+      assert.equal(
+        pool.writes.some(
+          (w) => w.includes("state='aborted'") && w.includes('request_finalize_journal'),
+        ),
+        expectJournalAbort,
+        `${label}: journal abort expectation`,
+      )
+      assert.ok(pool.writes.some((w) => w.includes('client_notified = TRUE')))
+      assert.equal(
+        pool.writes.some(
+          (w) => w.includes('history_revision') || w.includes('timeline_generation'),
+        ),
+        false,
+        `${label}: must not touch client_sessions timeline`,
+      )
+    }
+  })
+
+  test('headless rdv-* and drl-* billed failures strictly enter manual_reconcile (billed_but_failed)', async () => {
+    for (const [label, rowOverrides] of [
+      [
+        'rdv billed executed_error',
+        {
+          dispatch_id: 'd-rdv-billed',
+          user_id: '3',
+          session_id: 'agent:v4verify:webchat:dm:rv_99999999888847778666555555555555_g2',
+          client_message_id: 'rdv-99999999-8888-4777-8666-555555555555-g2-1',
+          owner_id: '88888888-7777-4666-8555-444444444444',
+          outcome: 'executed_error',
+          failure_code: 'RUNNER_CRASHED',
+        },
+      ],
+      [
+        'drl billed executed_error',
+        {
+          dispatch_id: 'd-drl-billed',
+          user_id: '42',
+          session_id: 'agent:main:swarm:dm:coord_worker_billed',
+          client_message_id: 'drl-cccc1111-2222-4333-8444-555555555555',
+          owner_id: 'delegate-remote:7453:cccc1111',
+          outcome: 'executed_error',
+          failure_code: 'ENGINE_ERROR',
+        },
+      ],
+    ] as const) {
+      const cap = captureLog()
+      const alerts: Array<{ severity?: string; body?: string }> = []
+      const pool = makeFakePool({
+        terminalUnnotified: [
+          rawRow({
+            ...rowOverrides,
+            anchor_seq: null,
+            status: 'terminal',
+            client_notified: false,
+          }),
+        ],
+      })
+      const counts = await runReconcileTick({
+        log: cap.log,
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        assessBilling: async () => 'billed',
+        enqueueAlert: (e) => alerts.push(e as { severity?: string; body?: string }),
+      })
+      assert.equal(counts.manualReconcile, 1, `${label}: expected manualReconcile=1`)
+      assert.equal(counts.notified, 0, `${label}: must not mark notified`)
+      assert.equal(counts.visibleFailures, 0, `${label}: must not mark visibleFailures`)
+      assert.equal(alerts.length, 1, `${label}: expected critical alert`)
+      assert.equal(alerts[0]!.severity, 'critical')
+      assert.ok(
+        pool.writeParams.some((p) => p[0] === rowOverrides.dispatch_id && p[1] === 'billed_but_failed'),
+        `${label}: conflict_reason must be billed_but_failed`,
+      )
+      assert.equal(
+        pool.writeParams.some((p) => p[1] === 'missing_anchor_seq'),
+        false,
+        `${label}: must not misclassify as missing_anchor_seq`,
+      )
+      assert.equal(
+        pool.writes.some((w) => w.includes('client_notified = TRUE')),
+        false,
+        `${label}: never mark client_notified when billed`,
+      )
+      const transition = cap.lines.find((l) => l.msg === 'dispatch transition by reconciler')
+      assert.ok(transition, `${label}: transition log emitted`)
+      assert.equal(transition.conflictReason, 'billed_but_failed')
+    }
+  })
+
+  test('normal user session with anchorSeq === null stays fail-closed in manual_reconcile (missing_anchor_seq)', async () => {
+    for (const [label, clientMessageId] of [
+      ['normal cmid', 'cm-user-missing-anchor'],
+      ['forged drl- prefix on user webchat session', 'drl-user-spoof-attempt'],
+    ] as const) {
+      const cap = captureLog()
+      const alerts: Array<{ severity?: string }> = []
+      let assessCalled = 0
+      const pool = makeFakePool({
+        terminalUnnotified: [
+          rawRow({
+            dispatch_id: `d-user-null-anchor-${clientMessageId}`,
+            user_id: '42',
+            session_id: 'sess-0001',
+            client_message_id: clientMessageId,
+            owner_id: '550e8400-e29b-41d4-a716-446655440000',
+            anchor_seq: null,
+            status: 'terminal',
+            outcome: 'not_accepted',
+            failure_code: 'DISPATCH_NOT_ACCEPTED',
+            client_notified: false,
+          }),
+        ],
+      })
+      const counts = await runReconcileTick({
+        log: cap.log,
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        assessBilling: async () => {
+          assessCalled++
+          return 'not_billed'
+        },
+        enqueueAlert: (e) => alerts.push(e as { severity?: string }),
+      })
+      assert.equal(counts.manualReconcile, 1, `${label}: must enter manualReconcile`)
+      assert.equal(counts.notified, 0, `${label}: must not mark notified`)
+      assert.equal(counts.visibleFailures, 0)
+      assert.equal(assessCalled, 0, `${label}: must short-circuit before billing assessment`)
+      assert.equal(alerts.length, 1)
+      assert.equal(alerts[0]!.severity, 'critical')
+      assert.ok(
+        pool.writeParams.some((p) => p[1] === 'missing_anchor_seq'),
+        `${label}: conflict_reason must remain missing_anchor_seq`,
+      )
+      assert.equal(pool.writes.some((w) => w.includes('client_notified = TRUE')), false)
+      const transition = cap.lines.find((l) => l.msg === 'dispatch transition by reconciler')
+      assert.ok(transition)
+      assert.equal(transition.conflictReason, 'missing_anchor_seq')
     }
   })
 })
