@@ -3573,4 +3573,46 @@ describe("OCV5-969: persistActiveTurn 与 persist carry-forward 锚点防倒挂�
     });
     expect(merged.map((m) => m.id)).toEqual(["m-50", "srv-50", "m-new-51", "m-new-51-tool"]);
   });
+
+  test("OCV5-1177: deletionAuthority 不误删 WS 刚领养的活跃自动恢复 user 行（_source: 'server' 且尚未落入旧 full 快照）", () => {
+    const u1 = srvUser("m-src-1", 1, 10_000);
+    const err1: ChatMessage = {
+      id: "srv-err-1",
+      role: "assistant",
+      text: "",
+      ts: 10_100,
+      _source: "server",
+      _orderSeq: 2,
+      _clientMessageId: "m-src-1",
+      _errorCode: "engine_error",
+      _turnTapeId: "tape-err-1",
+      _turnTapeComplete: true,
+      _dispatchOutcome: "error",
+    };
+    const adoptedRecovery: ChatMessage = {
+      id: "m-recover-1",
+      role: "user",
+      text: "自动重试中",
+      ts: 10_200,
+      status: "sent",
+      _source: "server",
+      _isAutoRetry: true,
+      _automaticRecovery: true,
+      _recoveryOfClientMessageId: "m-src-1",
+      _recoveryMode: "replay",
+    };
+
+    const merged = mergeFullServerWins(
+      [u1, err1],
+      [u1, adoptedRecovery],
+      0,
+      undefined,
+      {
+        deletionAuthority: true,
+        activeClientMessageId: "m-recover-1",
+      },
+    );
+    expect(merged.map((m) => m.id)).toEqual(["m-src-1", "srv-err-1", "m-recover-1"]);
+    expect(merged.find((m) => m.id === "m-recover-1")?._recoveryOfClientMessageId).toBe("m-src-1");
+  });
 });

@@ -7802,6 +7802,101 @@ describe("ChatSocket deferred terminal error (master 自动恢复裁决,红卡�
     sock.stop();
   });
 
+  test("OCV5-1177: full history sync arriving after WS recovery adoption keeps recovery child and holds source error", () => {
+    const { sock, ws, session, user } = deferredErrorFixture("s-defer-full-race");
+    ws.onmessage?.({ data: JSON.stringify({
+      type: "outbound.ack", admitted: true, peer: { id: "s-defer-full-race", kind: "dm" },
+      clientMessageId: "m-recover-race1",
+      recovery: {
+        automatic: true, mode: "replay", sourceClientMessageId: user.id, rootClientMessageId: user.id,
+        attempt: 1, max: 10, agentId: "main", model: "antigravity-gemini-4-carbon",
+      },
+    }) });
+    expect(session._activeClientMessageId).toBe("m-recover-race1");
+    expect(session._deferredTerminalErrorClientMessageId).toBeUndefined();
+
+    // Slightly older full sync (triggered by pre-error final) arrives with deletionAuthority (serverUpdatedAt)
+    // and without m-recover-race1 in msgs.
+    const now = Date.now();
+    sock.applyServerMessages(
+      "s-defer-full-race",
+      "main",
+      [
+        { id: user.id, role: "user", text: user.text, ts: user.ts, status: "error", _source: "server", _orderSeq: 1 },
+        {
+          id: "srv-err-race", role: "assistant", text: "", ts: now - 50, _source: "server", _orderSeq: 2,
+          _clientMessageId: user.id, _errorCode: "engine_error", _turnTapeId: "tape-race",
+          _turnTapeComplete: true, _dispatchOutcome: "error",
+        },
+      ],
+      true,
+      2,
+      { serverUpdatedAt: now, automaticRecoveries: [] },
+    );
+
+    expect(session.messages.some((m) => m.id === "m-recover-race1" && m._automaticRecovery === true)).toBe(true);
+    const errRow = session.messages.find((m) => m.id === "srv-err-race");
+    expect(errRow?._errorCardSnapshot).toBeUndefined();
+    expect(errRow?._errorHeldForRecovery).toBe(true);
+    expect(session.messages.some((m) => m._errorCardSnapshot?.disposition === "card")).toBe(false);
+    expect(session.messages.find((m) => m.id === user.id)?.status).toBe("sent");
+    expect(session._sendingInFlight).toBe(true);
+    expect(session._activeClientMessageId).toBe("m-recover-race1");
+    sock.stop();
+  });
+
+  test("OCV5-1177: full sync with openDispatch on recovery child and active automaticRecoveries holds source error even without child row", () => {
+    const sock = makeSocket({ syncSession: async () => {} });
+    const id = "s-open-recovery-race";
+    const srcCmid = "m-open-src";
+    const childCmid = "m-recover-open1";
+    const now = Date.now();
+    sock.applyServerMessages(
+      id,
+      "main",
+      [
+        { id: srcCmid, role: "user", text: "hi", ts: now - 200, status: "error", _source: "server", _orderSeq: 1 },
+        {
+          id: "srv-err-open", role: "assistant", text: "", ts: now - 100, _source: "server", _orderSeq: 2,
+          _clientMessageId: srcCmid, _errorCode: "engine_error", _turnTapeId: "tape-open",
+          _turnTapeComplete: true, _dispatchOutcome: "error",
+        },
+      ],
+      true,
+      2,
+      {
+        serverUpdatedAt: now,
+        openDispatch: { dispatchId: "disp-open-1", clientMessageId: childCmid, status: "accepted", acceptedAt: now - 20 },
+        automaticRecoveries: [{
+          sourceClientMessageId: srcCmid,
+          rootClientMessageId: srcCmid,
+          clientMessageId: childCmid,
+          errorCode: "engine_error",
+          mode: "replay",
+          attempt: 1,
+          retryStatus: {
+            state: "running",
+            attempt: 1,
+            maxAttempts: 3,
+            message: "正在自动重试（1/3）",
+            actions: ["wait"],
+          },
+        }],
+      },
+    );
+
+    const session = sock.sessions.get(id)!;
+    const errRow = session.messages.find((m) => m.id === "srv-err-open");
+    expect(errRow?._errorCardSnapshot).toBeUndefined();
+    expect(errRow?._errorHeldForRecovery).toBe(true);
+    expect(session.messages.some((m) => m._errorCardSnapshot?.disposition === "card")).toBe(false);
+    expect(session.messages.find((m) => m.id === srcCmid)?.status).toBe("sent");
+    expect(session._sendingInFlight).toBe(true);
+    expect(session._activeClientMessageId).toBe(childCmid);
+    expect(session._automaticRetryStatus?.status).toMatchObject({ state: "running", attempt: 1, maxAttempts: 3 });
+    sock.stop();
+  });
+
   test("sys.recovery_decision{scheduled:false} materializes the red card through the same painter", () => {
     const { sock, ws, session, user } = deferredErrorFixture("s-defer-decline");
     ws.onmessage?.({ data: JSON.stringify({

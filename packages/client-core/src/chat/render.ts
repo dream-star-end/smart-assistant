@@ -1221,9 +1221,17 @@ export function freezeErrorCardSnapshots(
   messages: readonly ChatMessage[],
   deferredClientMessageId?: string,
   cancelledClientMessageIds?: ReadonlySet<string>,
+  activeRecoverySourceClientMessageIds?: ReadonlySet<string>,
 ): void {
   const recoveringSources = new Set<string>();
   if (deferredClientMessageId) recoveringSources.add(deferredClientMessageId);
+  if (activeRecoverySourceClientMessageIds) {
+    for (const sourceId of activeRecoverySourceClientMessageIds) {
+      if (typeof sourceId === "string" && sourceId.length > 0) {
+        recoveringSources.add(sourceId);
+      }
+    }
+  }
   for (const message of messages) {
     if (
       message?.role === "user" &&

@@ -121,6 +121,36 @@ describe("commitErrorCardSnapshot", () => {
     expect(source._errorCardSnapshot).toEqual({ disposition: "silent" });
     expect(source._errorHeldForRecovery).toBeUndefined();
   });
+
+  test("OCV5-1177: activeRecoverySourceClientMessageIds holds the source error even before child row arrives", () => {
+    const user = message({
+      id: "u1",
+      role: "user",
+      status: "error",
+      text: "hello",
+    });
+    const source = message({
+      id: "srv-err",
+      _clientMessageId: "u1",
+      _errorCode: "engine_error",
+      text: "boom",
+    });
+    freezeErrorCardSnapshots([user, source], undefined, undefined, new Set(["u1"]));
+    expect(source._errorCardSnapshot).toBeUndefined();
+    expect(source._errorHeldForRecovery).toBe(true);
+    expect(user.status).toBe("sent");
+
+    // Cancelled recovery lineage still overrides activeRecoverySourceClientMessageIds.
+    const cancelledSource = message({
+      id: "srv-err-cancelled",
+      _clientMessageId: "u2",
+      _errorCode: "engine_error",
+      text: "boom",
+    });
+    freezeErrorCardSnapshots([cancelledSource], undefined, new Set(["u2"]), new Set(["u2"]));
+    expect(cancelledSource._errorCardSnapshot).toEqual({ disposition: "silent" });
+    expect(cancelledSource._errorHeldForRecovery).toBeUndefined();
+  });
 });
 
 const BOX_DETAIL =

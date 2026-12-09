@@ -491,11 +491,32 @@ export function mergeServerHistoryPreliminary(
   return { session: s, acceptedMsgs: msgs, terminalTurns };
 }
 
+function collectActiveRecoverySources(
+  s: ChatSession,
+  archive: ServerMessagesArchive | undefined,
+): Set<string> | undefined {
+  const recoveries = archive?.automaticRecoveries;
+  if (!Array.isArray(recoveries) || recoveries.length === 0) return undefined;
+  const cancelled = s._cancelledAutomaticRecoveryIds;
+  const sources = new Set<string>();
+  for (const job of recoveries) {
+    const sourceId = job?.sourceClientMessageId;
+    if (typeof sourceId !== "string" || sourceId.length === 0) continue;
+    if (cancelled?.[sourceId] === true) continue;
+    if (typeof job.rootClientMessageId === "string" && cancelled?.[job.rootClientMessageId] === true) {
+      continue;
+    }
+    sources.add(sourceId);
+  }
+  return sources.size > 0 ? sources : undefined;
+}
+
 function updateUserRowStatusOnConverge(
   s: ChatSession,
   userRow: ChatMessage,
   cmid: string,
   kind: ServerTurnTerminal,
+  activeRecoverySources?: ReadonlySet<string>,
 ): void {
   if (kind === "completed") {
     userRow.status = "replied";
@@ -503,12 +524,14 @@ function updateUserRowStatusOnConverge(
   }
   if (userRow.status === "replied") return;
   if (kind === "error") {
-    const automaticChild = s.messages.some(
-      (m) =>
-        m.role === "user" &&
-        m._automaticRecovery === true &&
-        (m._recoveryOfClientMessageId === cmid || m._continuationOfClientMessageId === cmid),
-    );
+    const automaticChild =
+      activeRecoverySources?.has(cmid) === true ||
+      s.messages.some(
+        (m) =>
+          m.role === "user" &&
+          m._automaticRecovery === true &&
+          (m._recoveryOfClientMessageId === cmid || m._continuationOfClientMessageId === cmid),
+      );
     userRow.status = automaticChild ? "sent" : "error";
     return;
   }
@@ -519,12 +542,13 @@ export function convergeTerminalTurnsInSession(
   ctx: SocketCtx,
   s: ChatSession,
   terminalTurns: Map<string, ServerTurnTerminal>,
+  activeRecoverySources?: ReadonlySet<string>,
 ): void {
   if (terminalTurns.size === 0) return;
   for (const [cmid, kind] of terminalTurns) {
     if (s._deferredTerminalErrorClientMessageId === cmid) continue;
     const userRow = s.messages.find((m) => m.role === "user" && m.id === cmid);
-    if (userRow) updateUserRowStatusOnConverge(s, userRow, cmid, kind);
+    if (userRow) updateUserRowStatusOnConverge(s, userRow, cmid, kind, activeRecoverySources);
     if (s._sendingInFlight && s._activeClientMessageId === cmid) {
       ctx.clearSendingState(s);
     }
@@ -543,10 +567,12 @@ export function finalizeServerMessagesTail(
   terminalTurns: Map<string, ServerTurnTerminal>,
   adoptFromHistory: (ctx: SocketCtx, sess: ChatSession) => void,
 ): void {
+  const activeRecoverySources = collectActiveRecoverySources(s, archive);
   freezeErrorCardSnapshots(
     s.messages,
     s._deferredTerminalErrorClientMessageId,
     new Set(Object.keys(s._cancelledAutomaticRecoveryIds ?? {})),
+    activeRecoverySources,
   );
   expireGenPlaceholdersAgainstServerRows(s);
   if (archive?.permissionPrompts) {
@@ -554,7 +580,7 @@ export function finalizeServerMessagesTail(
     if (lookupIds.length > 0) ctx.deps.lookupPermissionPrompts?.(s.id, lookupIds);
   }
   reconcileOrphanControlPending(s, ctx.controlQueue);
-  convergeTerminalTurnsInSession(ctx, s, terminalTurns);
+  convergeTerminalTurnsInSession(ctx, s, terminalTurns, activeRecoverySources);
   if (!s._sendingInFlight) ctx.clearLiveJournalDegraded(s);
   ctx.reconcileUnpublishedTapeRetry(s.id);
   ctx.scheduleNotify();
