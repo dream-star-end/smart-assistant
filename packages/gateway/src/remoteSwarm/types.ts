@@ -431,7 +431,7 @@ export function buildWorkerPrompt(
       : `当前工作目录: ${workspaceCwd}。`
   return [
     `<swarm_worker name="${workerName}" role="${member.role}">`,
-    `你是 OpenClaude 远端蜂群成员「${workerName}」（角色: ${member.role}）。`,
+    `你是从简远端蜂群成员「${workerName}」（角色: ${member.role}）。`,
     wsNote,
     '你可以直接使用所有工作区工具（读取/编辑/执行命令/检索）完成任务，并通过 `post_message` 向讨论板汇报进展与最终交付。',
     '协议对齐约束：(1) 完成最终交付汇报时以 `[done] ` 开头（例如 `[done] @coordinator <总结>`），方便看板与停滞检测识别终态；(2) `@成员名` 是唤醒门铃，仅需对方响应或接棒时才 `@`，不要无故抄送（严禁 `@all [done]`）；(3) 独立 worktree 写手只改并提交自己的 worktree，禁止自行 `git push`（由 coordinator 统一合入与推送）。',

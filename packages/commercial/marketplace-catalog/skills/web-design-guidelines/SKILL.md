@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：本技能内置完整的 Web Interface Guidelines 审计规则集（覆盖 Accessibility 无障碍、Focus 焦点、Forms 表单、Animation 动效、Typography 排版、Images 图片、Performance 性能、Touch 触控、Dark Mode 深色模式、i18n 与 Hydration 安全等 16 大维度），适用于前端页面上线前体验自检、UI/UX 代码评审与无障碍合规排查。
 >
-> **OpenClaude 本地离线审计**：所有规则已完整打包在本地 [references/guidelines.md](references/guidelines.md) 中，**禁止**在审计运行时通过 `curl` 或网络请求动态拉取外部规则文件；直接读取本地规则文件并逐项检查用户指定的前端文件或目录即可。
+> **从简本地离线审计**：所有规则已完整打包在本地 [references/guidelines.md](references/guidelines.md) 中，**禁止**在审计运行时通过 `curl` 或网络请求动态拉取外部规则文件；直接读取本地规则文件并逐项检查用户指定的前端文件或目录即可。
 
 ## How It Works
 
@@ -41,4 +41,4 @@ version: 1.0.0
 
 - 上游仓库：[vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills)（`skills/web-design-guidelines`）与 [vercel-labs/web-interface-guidelines](https://github.com/vercel-labs/web-interface-guidelines)（`command.md`）
 - 开源协议：MIT License（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位与审计流程说明，移除运行时外网拉取依赖，将最新完整规则集本地化打包至 `references/guidelines.md`。
+- 从简平台适配：补充中文定位与审计流程说明，移除运行时外网拉取依赖，将最新完整规则集本地化打包至 `references/guidelines.md`。

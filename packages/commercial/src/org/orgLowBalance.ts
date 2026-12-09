@@ -137,11 +137,11 @@ async function notifyOne(
   try {
     await mailer.send({
       to: row.owner_email,
-      subject: `[OpenClaude] 组织「${row.org_name}」余额偏低`,
+      subject: `[从简] 组织「${row.org_name}」余额偏低`,
       text:
         `${row.owner_name ? row.owner_name + ",\n\n" : "你好,\n\n"}` +
         `你的组织「${row.org_name}」当前可用余额为 ${balance} 积分(组织钱包 + 有效期内池),已低于预警阈值。\n\n` +
-        `为避免成员使用受影响,请及时登录 OpenClaude,在「组织中心 → 计费」为组织充值或续费订阅。\n`,
+        `为避免成员使用受影响,请及时登录从简,在「组织中心 → 计费」为组织充值或续费订阅。\n`,
     });
   } catch {
     /* best-effort */

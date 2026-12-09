@@ -1,6 +1,6 @@
 ---
 name: seo-audit
-description: "系统化 SEO 诊断与优化审计：覆盖抓取与收录、技术基础与 Core Web Vitals、国际化 hreflang、页面 On-Page 与内容 E-E-A-T，并结合 OpenClaude 网页抓取/浏览器工具适配 Google 与百度/搜狗/必应中文站点审计。"
+description: "系统化 SEO 诊断与优化审计：覆盖抓取与收录、技术基础与 Core Web Vitals、国际化 hreflang、页面 On-Page 与内容 E-E-A-T，并结合从简网页抓取/浏览器工具适配 Google 与百度/搜狗/必应中文站点审计。"
 version: 1.0.0
 ---
 
@@ -15,7 +15,7 @@ version: 1.0.0
 
 ---
 
-## 审计前准备与工具边界（OpenClaude 适配）
+## 审计前准备与工具边界（从简适配）
 
 若工作区已有产品/站点背景文档（如 `product-marketing.md`），先读取避免重复询问。
 
@@ -149,4 +149,4 @@ version: 1.0.0
 
 ## 上游开源致谢
 
-本技能方法论与参考文档改编自开源项目 [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills)（`skills/seo-audit`，基于 **MIT** 协议授权），并针对 OpenClaude 的 `oc-web` / `oc-browser` 工具链及百度/搜狗/Google 中文站场景完成了本土化适配。完整协议见同目录 `LICENSE`。
+本技能方法论与参考文档改编自开源项目 [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills)（`skills/seo-audit`，基于 **MIT** 协议授权），并针对从简的 `oc-web` / `oc-browser` 工具链及百度/搜狗/Google 中文站场景完成了本土化适配。完整协议见同目录 `LICENSE`。

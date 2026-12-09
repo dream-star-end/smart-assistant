@@ -127,4 +127,4 @@ python3 scripts/cohort_retention.py events.csv \
 
 - 上游仓库：[nimrodfisher/data-analytics-skills](https://github.com/nimrodfisher/data-analytics-skills)（`03-data-analysis-investigation/cohort-analysis`）
 - 开源协议：MIT License（详见同目录 [LICENSE](LICENSE)）
-- OpenClaude 平台适配：保留原版同期群分组策略、留存词典、SQL 模板与曲线诊断框架，整合重构为一体化可执行脚本 `scripts/cohort_retention.py`（支持日/周/月、用户留存/收入留存/滚动留存、Markdown/CSV/PNG 热力图一步输出），并补充中文留存诊断模板。
+- 从简平台适配：保留原版同期群分组策略、留存词典、SQL 模板与曲线诊断框架，整合重构为一体化可执行脚本 `scripts/cohort_retention.py`（支持日/周/月、用户留存/收入留存/滚动留存、Markdown/CSV/PNG 热力图一步输出），并补充中文留存诊断模板。

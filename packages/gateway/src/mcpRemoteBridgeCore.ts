@@ -368,7 +368,7 @@ function formatRemoteMcpBridgeErrorRaw(
       return `${label} 调用工具 ${ctx.toolName} 超时，请稍后重试。`
     }
     if (err.code === CONNECTOR_RPC_NETWORK) {
-      return `${label} 暂时无法连接到 OpenClaude 主控代理，请稍后重试。`
+      return `${label} 暂时无法连接到从简主控代理，请稍后重试。`
     }
     if (err.httpStatus === 401 || err.httpStatus === 403) {
       return `${label} 容器代理鉴权失败（HTTP ${err.httpStatus}），请稍后重试。`
@@ -380,7 +380,7 @@ function formatRemoteMcpBridgeErrorRaw(
       return `${label} 调用工具 ${ctx.toolName} 超时，请稍后重试。`
     }
     if (err.code === CONNECTOR_RPC_NETWORK) {
-      return `${label} 暂时无法连接到 OpenClaude 主控代理，请稍后重试。`
+      return `${label} 暂时无法连接到从简主控代理，请稍后重试。`
     }
     return `${label} 调用失败（${err.message}）。`
   }

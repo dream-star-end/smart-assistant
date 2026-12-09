@@ -26,7 +26,7 @@ import { managedPluginWritePolicy } from './writePolicy.js'
 
 export const KNOWLEDGE_PLANET_AUTOMATION_MODEL = 'deepseek-v4-flash'
 export const KNOWLEDGE_PLANET_AUTOMATION_INTERVAL_MS = 5 * 60_000
-export const KNOWLEDGE_PLANET_AUTOMATION_DISCLOSURE = '（本回复由 OpenClaude AI 自动生成并发布）'
+export const KNOWLEDGE_PLANET_AUTOMATION_DISCLOSURE = '（本回复由从简 AI 自动生成并发布）'
 const RULE_LEASE_MS = 8 * 60_000
 const READY_RUN_LEASE_MS = 12 * 60_000
 const STALE_RUN_MS = 15 * 60_000

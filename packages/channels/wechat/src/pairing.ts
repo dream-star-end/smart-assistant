@@ -28,7 +28,7 @@ interface PendingPair {
 
 const PENDING: Map<string, PendingPair> = new Map()
 const PAIR_TTL_MS = 10 * 60_000
-const WECHAT_BINDING_WELCOME_TEXT = `✅ 微信绑定成功！以后直接在这里发消息就能和 OpenClaude 对话。
+const WECHAT_BINDING_WELCOME_TEXT = `✅ 微信绑定成功！以后直接在这里发消息就能和从简对话。
 
 常用：
 - 直接发文字、图片、语音或文件：继续当前会话

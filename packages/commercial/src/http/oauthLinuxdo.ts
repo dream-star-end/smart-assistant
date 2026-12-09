@@ -340,7 +340,7 @@ function sendNativeRedirect(res: ServerResponse, location: string): void {
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader('Referrer-Policy', 'no-referrer')
   res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-  res.end('Redirecting to OpenClaude\n')
+  res.end('Redirecting to 从简\n')
 }
 
 async function handleLinuxdoNativeCallback(

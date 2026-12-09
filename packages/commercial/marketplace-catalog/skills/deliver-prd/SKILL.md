@@ -105,4 +105,4 @@ version: 1.0.0
 
 ## 上游开源致谢
 
-本技能方法论、模板与示例改编自开源项目 [product-on-purpose/pm-skills](https://github.com/product-on-purpose/pm-skills)（`skills/deliver-prd`，基于 **Apache-2.0** 协议授权），并针对 OpenClaude 平台与国内产研评审习惯完成了本土化适配。完整协议见同目录 `LICENSE`。
+本技能方法论、模板与示例改编自开源项目 [product-on-purpose/pm-skills](https://github.com/product-on-purpose/pm-skills)（`skills/deliver-prd`，基于 **Apache-2.0** 协议授权），并针对从简平台与国内产研评审习惯完成了本土化适配。完整协议见同目录 `LICENSE`。

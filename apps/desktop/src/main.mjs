@@ -731,7 +731,7 @@ function installDownloadPolicy(desktopSession, appOrigin) {
         type: 'warning',
         title: '危险文件类型',
         message: `“${filename}” 可能运行程序或脚本。`,
-        detail: '只有在你确认文件来源和用途时才继续。OpenClaude 不会自动打开它。',
+        detail: '只有在你确认文件来源和用途时才继续。从简不会自动打开它。',
         buttons: ['取消', '仍然下载'],
         defaultId: 0,
         cancelId: 0,
@@ -743,7 +743,7 @@ function installDownloadPolicy(desktopSession, appOrigin) {
     }
 
     item.setSaveDialogOptions({
-      title: '保存 OpenClaude 下载',
+      title: '保存从简下载',
       defaultPath: path.join(app.getPath('downloads'), filename),
       buttonLabel: '保存',
     })

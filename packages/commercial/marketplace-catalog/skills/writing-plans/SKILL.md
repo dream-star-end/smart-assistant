@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：当你已有需求说明、技术设计稿或明确变更目标，但任务涉及多个文件、接口契约或分步验证时，先使用本技能落盘一份无歧义的实施计划，再进入编码实现。
 >
-> **OpenClaude 协作衔接**：计划定稿并经用户确认后，按需配合 `using-git-worktrees` 建立隔离工作区，再交由 `coding-suite`（以及 `testing`、`code-review`）或 OpenClaude 子任务并行/逐任务执行与验证；简单局部修改可直接由 `coding-suite` 处理，无需强行写长计划。
+> **从简协作衔接**：计划定稿并经用户确认后，按需配合 `using-git-worktrees` 建立隔离工作区，再交由 `coding-suite`（以及 `testing`、`code-review`）或从简子任务并行/逐任务执行与验证；简单局部修改可直接由 `coding-suite` 处理，无需强行写长计划。
 
 ## Overview
 
@@ -56,7 +56,7 @@ A task is the smallest unit that carries its own test cycle and is worth a fresh
 ```markdown
 # [Feature Name] Implementation Plan
 
-> **执行方式说明**：推荐配合 `coding-suite`（按任务逐项编码、跑测与自审）或 OpenClaude 多任务编排按任务边界推进；每个步骤使用复选框（`- [ ]`）追踪完成状态。
+> **执行方式说明**：推荐配合 `coding-suite`（按任务逐项编码、跑测与自审）或从简多任务编排按任务边界推进；每个步骤使用复选框（`- [ ]`）追踪完成状态。
 
 **Goal:** [One sentence describing what this builds]
 
@@ -188,4 +188,4 @@ If you find issues, fix them inline. No need to re-review — just fix and move 
 
 - 上游仓库：[obra/superpowers](https://github.com/obra/superpowers)（`skills/writing-plans`）
 - 开源协议：MIT License（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位与协作衔接，将执行路径适配为 `coding-suite`、`using-git-worktrees` 与 OpenClaude 任务编排工作流。
+- 从简平台适配：补充中文定位与协作衔接，将执行路径适配为 `coding-suite`、`using-git-worktrees` 与从简任务编排工作流。

@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：本技能沉淀了 8 大类、共 70 条按性能影响程度（CRITICAL → LOW）分级的 React / Next.js 工程规则，并按类别收敛至 `references/` 目录中。当你编写新页面或组件、排查首屏慢与卡顿、评审前端 PR、优化打包体积（Bundle Size）或消除请求瀑布流（Waterfalls）时，按优先级读取对应参考文档并逐项落实。
 >
-> **OpenClaude 使用指引**：先看下表定位问题所属优先级类别，再按需读取 `references/01-*.md` 至 `references/08-*.md` 中的反例与正例代码，优先解决 CRITICAL/HIGH 级瓶颈（异步瀑布流、包体积、服务端序列化与并发拉取），再处理局部重渲染与微优化。
+> **从简使用指引**：先看下表定位问题所属优先级类别，再按需读取 `references/01-*.md` 至 `references/08-*.md` 中的反例与正例代码，优先解决 CRITICAL/HIGH 级瓶颈（异步瀑布流、包体积、服务端序列化与并发拉取），再处理局部重渲染与微优化。
 
 ## When to Apply
 
@@ -140,4 +140,4 @@ Reference these guidelines when:
 
 - 上游仓库：[vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills)（`skills/react-best-practices`）
 - 开源协议：MIT License（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位与优先级使用指引，并将上游 70 条独立规则按 8 个优先级类别合并收敛至 `references/01-*.md` ~ `08-*.md` 以便高效查阅。
+- 从简平台适配：补充中文定位与优先级使用指引，并将上游 70 条独立规则按 8 个优先级类别合并收敛至 `references/01-*.md` ~ `08-*.md` 以便高效查阅。

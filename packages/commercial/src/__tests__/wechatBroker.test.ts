@@ -948,7 +948,7 @@ describe("wechatBroker — onInbound", () => {
     assert.equal(dispSpy.calls.length, 0)
     await flushMicrotasks()
     assert.equal(sendSpy.calls.length, 1)
-    assert.match(sendSpy.calls[0]!.text, /微信里可以这样用 OpenClaude/)
+    assert.match(sendSpy.calls[0]!.text, /微信里可以这样用从简/)
     assert.match(sendSpy.calls[0]!.text, /\/stop/)
     assert.match(sendSpy.calls[0]!.text, /实时过程/)
     assert.doesNotMatch(sendSpy.calls[0]!.text, /\/总结/)

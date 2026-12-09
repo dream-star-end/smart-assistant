@@ -1,6 +1,6 @@
 ---
 name: platform-capabilities
-description: "OpenClaude (claudeai.chat) 平台核心能力: 多媒体收发、内联富内容、htmlpreview、容器网站原生预览、HTML Canvas、界面与交互 demo"
+description: "从简 (claudeai.chat) 平台核心能力: 多媒体收发、内联富内容、htmlpreview、容器网站原生预览、HTML Canvas、界面与交互 demo"
 version: "2.2.0"
 tags: [system, platform, media, rich-content, htmlpreview, container-preview, canvas, ui-preview]
 priority: 9
@@ -134,7 +134,7 @@ MCP 工具返回的 URL (OSS 图片/音频链接) 也会自动内联渲染,直�
 |------|------|-------|
 | `/home/agent/.openclaude/generated/` | 你生成给用户的多媒体文件 | ✅ 保留 |
 | `/home/agent/.openclaude/uploads/` | 用户上传给你的文件 | ✅ 保留 |
-| `/home/agent/.openclaude/agents/<id>/skills/` | 你 `skill_save` 创建的 skill(OpenClaude SkillStore) | ✅ 保留 |
+| `/home/agent/.openclaude/agents/<id>/skills/` | 你 `skill_save` 创建的 skill(从简 SkillStore) | ✅ 保留 |
 | `/run/oc/claude-config/projects/` | 会话 / 记忆 / 项目状态 | ✅ 保留 |
 | `/run/oc/claude-config/CLAUDE.md` | 平台守则(只读) | ✅ 只读 |
 | `/run/oc/claude-config/skills/` | 平台基线 skill(只读) | ✅ 只读 |

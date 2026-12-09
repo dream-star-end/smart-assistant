@@ -99,7 +99,7 @@ const DEFAULT_COMPENSATE_TIMEOUT_MS = 3_000
 const DEFAULT_COLD_START_RETRY_AFTER_SEC = 3
 
 /** Cold-start 反射给用户的提示文案。文案稳定 — 测试断言依赖。 */
-const COLD_START_REPLY = "正在唤醒你的 OpenClaude 容器，通常几秒钟。请稍后再发一次消息。"
+const COLD_START_REPLY = "正在唤醒你的从简工作环境，通常几秒钟。请稍后再发一次消息。"
 
 /** 命令短路反射文案。文案稳定 — 测试断言依赖。 */
 const COMMAND_ECHO_REPLY = "暂不支持这个命令。发送 /help 查看微信里可用的命令，或直接发送问题。"
@@ -114,7 +114,7 @@ const WECHAT_INBOUND_TEXT_MAX_CHARS = 65_536
 const WECHAT_CHANNEL_CONTEXT_HINT = [
   "",
   "---",
-  "【OpenClaude 微信通道系统提示】",
+  "【从简微信通道系统提示】",
   "当前这一轮用户正在微信里与你对话；平台会把最终回复发回微信。",
   "如果需要发文件、图片或附件，请在最终回复里单独写出 `/home/agent/.openclaude/generated/<安全文件名.ext>` 或 `/home/agent/.openclaude/uploads/<安全文件名.ext>` 绝对路径，平台会自动转成微信附件。",
   "不要让用户截图、点击容器本地路径，或改去“截链接下载”。",
@@ -123,7 +123,7 @@ const WECHAT_CHANNEL_CONTEXT_HINT = [
 const WECHAT_OUTBOUND_MEDIA_HINT = [
   "",
   "---",
-  "【OpenClaude 微信通道系统提示：发送附件】",
+  "【从简微信通道系统提示：发送附件】",
   "如果用户要你“发/发送/传/导出/下载/分享”文件、图片、视频、语音或附件，不要只读取或口头描述。",
   "请先把要发给用户的资源创建或复制到当前容器的顶层目录：`/home/agent/.openclaude/generated/<安全文件名.ext>`；也可以复用已存在的 `/home/agent/.openclaude/uploads/<安全文件名.ext>`。",
   "最终回复里必须单独写出这个绝对路径，例如：`/home/agent/.openclaude/generated/example.txt`。微信网关会自动把该路径转换成真实附件发送给用户；路径不要只放在思考过程或工具调用说明里。",

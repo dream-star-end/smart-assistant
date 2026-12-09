@@ -67,7 +67,7 @@ export async function onboard(opts: OnboardOpts): Promise<void> {
   console.log(`  cd ${claudeCodePath} && bun run dev`)
   console.log('  然后输入 /login,选择对应方式完成授权')
   console.log(
-    '  完成后 token 会被 CCB 存到它自己的 keychain/settings,后续 OpenClaude spawn 它时自动复用\n',
+    '  完成后 token 会被 CCB 存到它自己的 keychain/settings,后续从简 spawn 它时自动复用\n',
   )
 
   // 3. Gateway 端口
@@ -113,7 +113,7 @@ export async function onboard(opts: OnboardOpts): Promise<void> {
   await mkdir(paths.agentDir('main'), { recursive: true })
   await mkdir(paths.agentSessionsDir('main'), { recursive: true })
 
-  console.log('\n✓ OpenClaude 配置已写入', paths.config)
+  console.log('\n✓ 从简配置已写入', paths.config)
   console.log(`  Access token: ${cfg.gateway.accessToken}`)
   console.log(`  打开 http://${bind}:${port} 使用浏览器(粘贴上面的 token 即可)`)
   if (opts.json) {

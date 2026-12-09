@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：当你需要并行开发功能、执行多步骤实施计划（如 `writing-plans` 产出）或进行高风险重构，且不希望污染当前主工作区和默认分支时，使用本技能安全检测、创建并初始化隔离的 Git Worktree。
 >
-> **OpenClaude 容器工作区注意事项**：
+> **从简容器工作区注意事项**：
 > - 先检测是否已处于编排系统预置的隔离 worktree 目录（避免“套娃”建 worktree）。
 > - 在主仓库内新建 worktree 时，**必须**确认目标目录（如 `.worktrees/`）已被 `.gitignore` 忽略，或放在主仓库外的平级目录，严防把整个 worktree 树误提交进主仓库。
 > - 若工作区通过软链接复用依赖目录（例如 `node_modules`），提交前务必检查 `git status`，切勿将依赖软链接或临时构建产物纳入版本控制。
@@ -196,4 +196,4 @@ git worktree prune
 
 - 上游仓库：[obra/superpowers](https://github.com/obra/superpowers)（`skills/using-git-worktrees`）
 - 开源协议：MIT License（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位、容器工作区隔离约定、依赖软链接防误提交提醒以及无权限沙箱回退说明。
+- 从简平台适配：补充中文定位、容器工作区隔离约定、依赖软链接防误提交提醒以及无权限沙箱回退说明。

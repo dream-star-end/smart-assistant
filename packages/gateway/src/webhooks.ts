@@ -657,7 +657,7 @@ export class WebhookRouter {
         ? payload
         : {
             event: 'test',
-            message: '来自 OpenClaude 的测试事件',
+            message: '来自从简的测试事件',
             timestamp: new Date().toISOString(),
           }
 

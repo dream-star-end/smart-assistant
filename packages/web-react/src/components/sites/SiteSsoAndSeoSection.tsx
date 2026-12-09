@@ -66,7 +66,7 @@ function buildSsoSnippetCode(controlOrigin: string, slug: string): string {
 
 // 1) 发起从简账号轻 SSO 登录（强制 S256 PKCE + 一次性随机 state）
 // 仅登录识别身份用 scope = "profile"；需调用访客 AI 改传 scope = "profile ai"（scope=profile%20ai）
-export async function loginWithOpenClaude(scope = "profile") {
+export async function loginWithClarvy(scope = "profile") {
   const state = crypto.randomUUID();
   const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));

@@ -49,10 +49,10 @@ export const RECONNECT_MAX_MS = 300_000 // 5min
 export const SEND_ACK_TIMEOUT_MS = 10_000
 
 /** 绑定 / 欢迎 / 礼貌回复文案。 */
-export const BINDING_CONFIRM_TEXT = '✅ 已绑定 OpenClaude 告警会话,后续告警将推送到这里。'
+export const BINDING_CONFIRM_TEXT = '✅ 已绑定从简告警会话,后续告警将推送到这里。'
 export const WELCOME_TEXT =
-  '👋 我是 OpenClaude 告警机器人。发送任意消息完成告警绑定,之后系统告警会推送到这里。'
-export const POLITE_REPLY_TEXT = '我是 OpenClaude 告警机器人,收到系统告警会在此推送(不接受聊天)。'
+  '👋 我是从简告警机器人。发送任意消息完成告警绑定,之后系统告警会推送到这里。'
+export const POLITE_REPLY_TEXT = '我是从简告警机器人,收到系统告警会在此推送(不接受聊天)。'
 
 /**
  * 发送 ack errcode 分类(参数错永久 / 频控 transient)。0=ok。

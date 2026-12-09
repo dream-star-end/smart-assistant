@@ -493,7 +493,7 @@ describe("inboundDispatcher — resolver / cold start", () => {
     if (r.kind === "cold_start") {
       assert.equal(r.reason, "provisioning")
       assert.equal(r.retryAfterSec, 5)
-      assert.equal(r.coldStartReply, "正在唤醒你的 OpenClaude 容器，通常几秒钟。请稍后再发一次消息。")
+      assert.equal(r.coldStartReply, "正在唤醒你的从简工作环境，通常几秒钟。请稍后再发一次消息。")
     }
   })
 
@@ -1538,7 +1538,7 @@ describe("inboundDispatcher — wire correctness", () => {
     const body = spy.posts[0]!.bodyParsed as Record<string, unknown>
     const content = body.content as { text: string }
     assert.match(content.text, /^你好/)
-    assert.match(content.text, /OpenClaude 微信通道系统提示/)
+    assert.match(content.text, /从简微信通道系统提示/)
     assert.match(content.text, /当前这一轮用户正在微信里与你对话/)
     assert.doesNotMatch(content.text, /微信通道系统提示：发送附件/)
     assert.equal("rawItemTypes" in body, false)
@@ -1557,7 +1557,7 @@ describe("inboundDispatcher — wire correctness", () => {
     const body = spy.posts[0]!.bodyParsed as Record<string, unknown>
     const content = body.content as { text: string }
     assert.match(content.text, /^随便发我一个文件/)
-    assert.match(content.text, /OpenClaude 微信通道系统提示/)
+    assert.match(content.text, /从简微信通道系统提示/)
     assert.match(content.text, /微信通道系统提示：发送附件/)
     assert.match(content.text, /\/home\/agent\/\.openclaude\/generated\/<安全文件名\.ext>/)
     assert.match(content.text, /example\.txt/)
@@ -1571,7 +1571,7 @@ describe("inboundDispatcher — wire correctness", () => {
     const body = spy.posts[0]!.bodyParsed as Record<string, unknown>
     const content = body.content as { text: string }
     assert.match(content.text, /^发散思维一下，讲讲产品设计/)
-    assert.match(content.text, /OpenClaude 微信通道系统提示/)
+    assert.match(content.text, /从简微信通道系统提示/)
     assert.doesNotMatch(content.text, /微信通道系统提示：发送附件/)
   })
 
@@ -1582,7 +1582,7 @@ describe("inboundDispatcher — wire correctness", () => {
     const body = spy.posts[0]!.bodyParsed as Record<string, unknown>
     const content = body.content as { text: string }
     assert.equal(content.text.length, 65_536)
-    assert.match(content.text, /OpenClaude 微信通道系统提示/)
+    assert.match(content.text, /从简微信通道系统提示/)
     assert.match(content.text, /当前这一轮用户正在微信里与你对话/)
   })
 

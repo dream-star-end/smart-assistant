@@ -174,7 +174,7 @@ describe('routeWechatInbound — /status command bypasses override and dispatch'
     assert.equal(cap.sendTextCalls.length, 1)
     assert.equal(cap.sendTextCalls[0]!.userId, '777')
     assert.equal(cap.sendTextCalls[0]!.senderId, 'wx-sender-abc')
-    assert.match(cap.sendTextCalls[0]!.msg, /OpenClaude 状态/)
+    assert.match(cap.sendTextCalls[0]!.msg, /从简状态/)
     assert.match(cap.sendTextCalls[0]!.msg, /活跃 worker: 3/)
   })
 

@@ -29,7 +29,7 @@ function probeGatewayPort(bind: string, port: number): Promise<boolean> {
 }
 
 export async function doctor(opts: { showToken?: boolean } = {}): Promise<void> {
-  console.log('OpenClaude doctor\n')
+  console.log('从简 doctor\n')
   const cfg = await readConfig()
   if (!cfg) {
     console.error('✗ 未找到配置 (', paths.config, ')')

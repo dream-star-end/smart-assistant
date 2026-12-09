@@ -18,7 +18,7 @@ for wid in ["planet","gravity"]:
   expected="(()=>{\n"+(p/"physics.mjs").read_text().replace("export ","")+"\nwindow.GravityPhysics={initial,step,measure,DT,EPSILON};})();\n"
   assert (p/"physics.js").read_text()==expected,"classic sandbox bundle differs from tested module"
  files=[{"path":f"/tutorials/showcase-works/{wid}/{name}","bytes":len((p/name).read_bytes()),"sha256":sha((p/name).read_bytes())} for name in names+["source.zip","cover.png"]]
- manifest={"schema":1,"workId":wid,"kind":"original-interactive-code","authorship":"Created in OpenClaude for OCV5-172; not a third-party replay","rendering":"Browser-rendered cover, not an AI illustration","fullConversationReplay":False,"files":files,"sourceFiles":names,"limitations":("Procedural sphere shading and approximate atmosphere; no surface landing or observational data." if wid=="planet" else "2D softened Newtonian teaching model; dimensionless G=1; epsilon=.025; dt=.002 velocity Verlet; not collision or relativity simulation.")}
+ manifest={"schema":1,"workId":wid,"kind":"original-interactive-code","authorship":"Created in Clarvy (从简) for OCV5-172; not a third-party replay","rendering":"Browser-rendered cover, not an AI illustration","fullConversationReplay":False,"files":files,"sourceFiles":names,"limitations":("Procedural sphere shading and approximate atmosphere; no surface landing or observational data." if wid=="planet" else "2D softened Newtonian teaching model; dimensionless G=1; epsilon=.025; dt=.002 velocity Verlet; not collision or relativity simulation.")}
  if args.check:
   existing=json.loads((p/"manifest.json").read_text());assert existing==manifest,wid+" manifest stale"
  else:(p/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")

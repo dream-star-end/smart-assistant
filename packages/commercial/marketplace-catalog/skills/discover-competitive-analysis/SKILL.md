@@ -1,6 +1,6 @@
 ---
 name: discover-competitive-analysis
-description: "产出面向产研与战略汇报的结构化竞品分析报告：对比 3–5 家直接与间接竞品的核心功能、定价策略、2×2 定位象限与优劣势，强制要求先通过 OpenClaude `oc-web` / `oc-browser` 联网核实事实并标注信源与置信度，严禁凭记忆编造。"
+description: "产出面向产研与战略汇报的结构化竞品分析报告：对比 3–5 家直接与间接竞品的核心功能、定价策略、2×2 定位象限与优劣势，强制要求先通过从简 `oc-web` / `oc-browser` 联网核实事实并标注信源与置信度，严禁凭记忆编造。"
 version: 1.0.0
 ---
 
@@ -100,4 +100,4 @@ version: 1.0.0
 
 ## 上游开源致谢
 
-本技能方法论、模板与示例改编自开源项目 [product-on-purpose/pm-skills](https://github.com/product-on-purpose/pm-skills)（`skills/discover-competitive-analysis`，基于 **Apache-2.0** 协议授权），并针对 OpenClaude 平台的 `oc-web` / `oc-browser` 联网事实核验纪律与国内产研汇报习惯完成了本土化增强。完整协议见同目录 `LICENSE`。
+本技能方法论、模板与示例改编自开源项目 [product-on-purpose/pm-skills](https://github.com/product-on-purpose/pm-skills)（`skills/discover-competitive-analysis`，基于 **Apache-2.0** 协议授权），并针对从简平台的 `oc-web` / `oc-browser` 联网事实核验纪律与国内产研汇报习惯完成了本土化增强。完整协议见同目录 `LICENSE`。

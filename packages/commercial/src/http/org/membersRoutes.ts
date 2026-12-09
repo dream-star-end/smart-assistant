@@ -346,10 +346,10 @@ async function handleCreateInvitation(
   try {
     await deps.mailer.send({
       to: result.email,
-      subject: `[OpenClaude] 邀请你加入组织「${orgName}」`,
+      subject: `[从简] 邀请你加入组织「${orgName}」`,
       text:
         `你好,\n\n` +
-        `${orgName} 邀请你加入其 OpenClaude 组织(角色:${orgRole === "admin" ? "管理员" : "成员"})。\n\n` +
+        `${orgName} 邀请你加入其从简组织(角色:${orgRole === "admin" ? "管理员" : "成员"})。\n\n` +
         `请点击以下链接接受邀请(需用被邀请的邮箱 ${result.email} 登录):\n\n` +
         `    ${link}\n\n` +
         `邀请 7 天内有效。若这不是你预期的邀请,忽略此邮件即可。`,

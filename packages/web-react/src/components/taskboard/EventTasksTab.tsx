@@ -159,7 +159,7 @@ function buildSamplePayload(wh: WebhookItem): Record<string, unknown> {
     return {
       event: "test",
       title: "测试事件通知",
-      content: "来自 OpenClaude 控制台的一次测试触发",
+      content: "来自从简控制台的一次测试触发",
     };
   }
   const root: Record<string, unknown> = {};
@@ -195,7 +195,7 @@ function buildSamplePayload(wh: WebhookItem): Record<string, unknown> {
 function sampleValueForKey(key: string): string {
   switch (key) {
     case "full_name":
-      return "acme/openclaude-demo";
+      return "acme/congjian-demo";
     case "ref":
       return "refs/heads/main";
     case "name":

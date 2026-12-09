@@ -121,7 +121,7 @@ If any page fails, edit the source, regenerate, re-render, re-run inspect, and v
 
 ## Privacy cleanup and final validation
 
-Do not use `author: OpenClaude`. Preserve title and preserve author only when explicitly requested:
+Do not use `author: OpenClaude` / `author: 从简`. Preserve title and preserve author only when explicitly requested:
 
 ```bash
 oc-docx scrub /home/agent/.openclaude/generated/report-draft.docx \

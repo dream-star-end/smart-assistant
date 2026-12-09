@@ -68,9 +68,9 @@ export function ClientConfigGuides({
           filename: "~/.codex/config.toml",
           snippet: [
             `model = "${openaiModel}"`,
-            'model_provider = "openclaude"',
+            'model_provider = "clarvy"',
             "",
-            "[model_providers.openclaude]",
+            "[model_providers.clarvy]",
             `name = "${BRAND.nameEn}"`,
             `base_url = "${openaiBase}"`,
             'env_key = "OPENAI_API_KEY"',

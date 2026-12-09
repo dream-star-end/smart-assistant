@@ -695,7 +695,7 @@ def cmd_lhb(args):
          cols=["code", "name", "price", "change_pct", "amount", "turnover_pct"])
 
 
-# OpenClaude V5：插件目录是只读挂载，板块注册表随包放在 references/，--refresh 写到用户目录。
+# 从简 V5：插件目录是只读挂载，板块注册表随包放在 references/，--refresh 写到用户目录。
 _PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECTOR_BUNDLED = os.path.join(_PLUGIN_DIR, "references", "sectors.json")
 SECTOR_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "ths", "sectors.json")
@@ -1478,8 +1478,8 @@ def cmd_watchlist(args):
              cols=["code", "name", "price", "change_pct", "amount"])
 
 
-# ---------------------------------------------------------------- ui (OpenClaude V5)
-# `--ui`：把与 JSON 输出同源的数据转成 OpenClaude 智能 UI 的 ```ui 块（quote / kline / intraday /
+# ---------------------------------------------------------------- ui (从简 V5)
+# `--ui`：把与 JSON 输出同源的数据转成从简智能 UI 的 ```ui 块（quote / kline / intraday /
 # stocklist 以及通用的 table / kv / sources / steps / callout）。只做格式转换，不增删任何数值；
 # 分时按 2 分钟取样（成交量为两分钟合计，最后一分钟总保留），在块的 note 里写明。
 # 上游 1.3.0 新命令：indicators → stats + 四张折线图（数值一个不少），events → timeline，doctor / commands → table。
@@ -1801,7 +1801,7 @@ def main():
     p.add_argument("--version", action="version", version="ths 1.3.0")
     p.add_argument("--table", action="store_true", help="表格输出代替 JSON")
     p.add_argument("--ui", action="store_true",
-                   help="输出可直接贴进回答的 ```ui 组件块（OpenClaude 智能 UI；数据与 JSON 输出同源）")
+                   help="输出可直接贴进回答的 ```ui 组件块（从简智能 UI；数据与 JSON 输出同源）")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("quote", help="实时行情快照（可多只）")
@@ -1898,7 +1898,7 @@ def main():
     # --table / --compact / --fields / --ui 允许出现在任意位置，先行提取
     table_flag = "--table" in argv
     compact_flag = "--compact" in argv
-    ui_flag = "--ui" in argv  # OpenClaude V5 智能 UI
+    ui_flag = "--ui" in argv  # 从简 V5 智能 UI
     fields = None
     cleaned = []
     i = 0

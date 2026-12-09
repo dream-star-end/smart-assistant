@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-scaffold_site.py — OpenClaude P1 黄金建站脚手架 + 已有站点双模式改造引擎。
+scaffold_site.py — 从简 P1 黄金建站脚手架 + 已有站点双模式改造引擎。
 
 支持三大子命令：
   1. new      — 从 0 到 1 生成零安装秒构建 Vite 8 + React 19 + Tailwind CSS v4 黄金站点
@@ -1267,7 +1267,7 @@ def _print_human(res: Dict[str, Any]) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="OpenClaude 黄金建站脚手架与已有站点双模式改造引擎")
+    parser = argparse.ArgumentParser(description="从简黄金建站脚手架与已有站点双模式改造引擎")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # Subcommand 1: new

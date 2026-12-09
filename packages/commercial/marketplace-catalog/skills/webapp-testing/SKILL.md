@@ -1,6 +1,6 @@
 ---
 name: webapp-testing
-description: "本地与沙箱 Web 应用端到端测试与交互验证指南：支持 OpenClaude 内置 oc-browser 快速巡检，以及本地 Python Playwright 配合 dev server 启停脚本捕获 Console 错误与截图验证。"
+description: "本地与沙箱 Web 应用端到端测试与交互验证指南：支持从简内置 oc-browser 快速巡检，以及本地 Python Playwright 配合 dev server 启停脚本捕获 Console 错误与截图验证。"
 version: 1.0.0
 ---
 
@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：当你需要在真实浏览器中验证本地前端页面或全栈 Web 应用的渲染效果、交互流程、Console 报错、网络请求与视觉截图时，使用本技能。
 >
-> **OpenClaude 沙箱双路径指引**：
+> **从简沙箱双路径指引**：
 > 1. **路径 A（首选交互式巡检：`oc-browser`）**：当本地开发服务已在运行、或需要快速打开页面查看无障碍快照（accessibility snapshot）、点击/填表、排查页面状态并截屏留证时，优先直接使用平台内置的 `oc-browser`（开箱即用，无需额外安装 Chromium 二进制）。
 > 2. **路径 B（可复用自动化脚本：本地 Python Playwright + `scripts/with_server.py`）**：当你需要全自动拉起一个或多个本地 dev server、程序化监听所有 `console` / `pageerror` 事件、执行多步表单断言并在结束后优雅回收服务进程时，使用本技能自带的 `scripts/with_server.py` 配合 Python `playwright`（具体代码模板见 [references/playwright-patterns.md](references/playwright-patterns.md)）。
 
@@ -44,7 +44,7 @@ User task → What kind of verification is needed?
 
 ## Path A: Fast Verification with `oc-browser`
 
-When a local server is already listening (e.g., `http://127.0.0.1:5173`) or you want rapid interactive verification in OpenClaude:
+When a local server is already listening (e.g., `http://127.0.0.1:5173`) or you want rapid interactive verification in Clarvy (从简):
 
 ```bash
 oc-browser open http://127.0.0.1:5173
@@ -130,4 +130,4 @@ print("Verification passed with 0 console/page errors.")
 
 - 上游仓库：[anthropics/skills](https://github.com/anthropics/skills)（`skills/webapp-testing`）
 - 开源协议：Apache License 2.0（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位与 OpenClaude 沙箱 `oc-browser` + 本地 Python Playwright 双路径指引，保留 `scripts/with_server.py` 优雅启停能力，并将示例脚本收敛整理至 `references/playwright-patterns.md`。
+- 从简平台适配：补充中文定位与从简沙箱 `oc-browser` + 本地 Python Playwright 双路径指引，保留 `scripts/with_server.py` 优雅启停能力，并将示例脚本收敛整理至 `references/playwright-patterns.md`。

@@ -1,6 +1,6 @@
 # 国内零墙外白屏字体规范、中文排印标尺 & Google Stitch 零硬绑桥接
 
-> 保留 OpenClaude 国内零 Google Fonts 外链铁律，并融合 `huashu-design/references/typography.md` 中文排印推理标尺，让中文站点兼具「国内秒开零白屏」与「出版级排印呼吸感」。
+> 保留从简国内零 Google Fonts 外链铁律，并融合 `huashu-design/references/typography.md` 中文排印推理标尺，让中文站点兼具「国内秒开零白屏」与「出版级排印呼吸感」。
 
 ---
 

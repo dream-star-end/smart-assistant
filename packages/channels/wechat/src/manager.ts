@@ -338,7 +338,7 @@ export async function routeWechatInbound(
       binding.userId,
       senderId,
       [
-        '微信里可以这样用 OpenClaude:',
+        '微信里可以这样用从简:',
         '• 直接发消息:继续当前会话',
         '• /new:开启新会话',
         '• /status:查看绑定和 worker 状态',
@@ -372,7 +372,7 @@ export async function routeWechatInbound(
       ? new Date(binding.lastEventAt).toISOString().slice(0, 19).replace('T', ' ')
       : '(无)'
     const msg =
-      `OpenClaude 状态\n` +
+      `从简状态\n` +
       `绑定账号: ${binding.accountId}\n` +
       `绑定状态: ${binding.status === 'active' ? '正常' : binding.status}\n` +
       `最近事件: ${lastEvt}\n` +
