@@ -30,23 +30,15 @@ export const HTTP_REST_CONTRACT_DOMAINS = [
   'models',
   'auth',
   'projects',
+  'bootstrap',
 ] as const
 export type HttpRestContractDomain = (typeof HTTP_REST_CONTRACT_DOMAINS)[number]
 
 // ─── 1. Sessions ─────────────────────────────────────────────────────────────
-
 export const SessionRunStateSchema = Type.Union([Type.Literal('running'), Type.Literal('idle')])
 export type SessionRunStateContract = Static<typeof SessionRunStateSchema>
-
-export const SessionLastOutcomeSchema = Type.Union([
-  Type.Literal('completed'),
-  Type.Literal('interrupted'),
-  Type.Literal('crashed'),
-  Type.Literal('not_accepted'),
-  Type.Literal('executed_error'),
-])
+export const SessionLastOutcomeSchema = Type.Union([Type.Literal('completed'), Type.Literal('interrupted'), Type.Literal('crashed'), Type.Literal('not_accepted'), Type.Literal('executed_error')])
 export type SessionLastOutcomeContract = Static<typeof SessionLastOutcomeSchema>
-
 export const SessionMetaContractSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   agentId: Type.String({ minLength: 1 }),
@@ -66,20 +58,14 @@ export const SessionMetaContractSchema = Type.Object({
   lastMessagePreview: Type.Optional(Type.String()),
 })
 export type SessionMetaContract = Static<typeof SessionMetaContractSchema>
-
 export const SessionListQuerySchema = Type.Object({
   limit: Type.Optional(Type.Integer({ minimum: 1 })),
   before: Type.Optional(Type.Number()),
   includeArchived: Type.Optional(Type.Boolean()),
 })
 export type SessionListQueryContract = Static<typeof SessionListQuerySchema>
-
-export const SessionListResponseSchema = Type.Object({
-  sessions: Type.Array(SessionMetaContractSchema),
-  nextCursor: Type.Optional(Type.Number()),
-})
+export const SessionListResponseSchema = Type.Object({ sessions: Type.Array(SessionMetaContractSchema), nextCursor: Type.Optional(Type.Number()) })
 export type SessionListResponseContract = Static<typeof SessionListResponseSchema>
-
 export const PutSessionRequestSchema = Type.Object({
   agentId: Type.Optional(Type.String()),
   title: Type.Optional(Type.String()),
@@ -97,24 +83,11 @@ export type PutSessionRequestContract = Static<typeof PutSessionRequestSchema>
  *   - Upsert applied: `{ ok: true, applied: true, updatedAt }`
  *   - Ensure probe hit existing active row (no-op): `{ ok: true, applied: false, existed: true }`
  */
-export const PutSessionAppliedResponseSchema = Type.Object({
-  ok: Type.Literal(true),
-  applied: Type.Literal(true),
-  updatedAt: Type.Number(),
-})
+export const PutSessionAppliedResponseSchema = Type.Object({ ok: Type.Literal(true), applied: Type.Literal(true), updatedAt: Type.Number() })
 export type PutSessionAppliedResponseContract = Static<typeof PutSessionAppliedResponseSchema>
-
-export const PutSessionExistedResponseSchema = Type.Object({
-  ok: Type.Literal(true),
-  applied: Type.Literal(false),
-  existed: Type.Literal(true),
-})
+export const PutSessionExistedResponseSchema = Type.Object({ ok: Type.Literal(true), applied: Type.Literal(false), existed: Type.Literal(true) })
 export type PutSessionExistedResponseContract = Static<typeof PutSessionExistedResponseSchema>
-
-export const PutSessionResponseSchema = Type.Union([
-  PutSessionAppliedResponseSchema,
-  PutSessionExistedResponseSchema,
-])
+export const PutSessionResponseSchema = Type.Union([PutSessionAppliedResponseSchema, PutSessionExistedResponseSchema])
 export type PutSessionResponseContract = Static<typeof PutSessionResponseSchema>
 
 // ─── 2. Billing ──────────────────────────────────────────────────────────────
@@ -126,7 +99,6 @@ export const BillingBalanceBreakdownSchema = Type.Object({
   total: Type.String({ minLength: 1 }),
 })
 export type BillingBalanceBreakdownContract = Static<typeof BillingBalanceBreakdownSchema>
-
 export const BillingSubscriptionSummarySchema = Type.Object({
   plan_code: Type.String({ minLength: 1 }),
   plan_name: Type.String(),
@@ -140,7 +112,6 @@ export const BillingSubscriptionSummarySchema = Type.Object({
   paid: Type.Boolean(),
 })
 export type BillingSubscriptionSummaryContract = Static<typeof BillingSubscriptionSummarySchema>
-
 export const BillingSubscriptionMeResponseSchema = Type.Object({
   ok: Type.Boolean(),
   data: Type.Object({
@@ -153,34 +124,10 @@ export type BillingSubscriptionMeResponseContract = Static<
 >
 
 // ─── 3. Pending Decisions ────────────────────────────────────────────────────
-
-export const PendingDecisionSourceSchema = Type.Union([
-  Type.Literal('turn_permission'),
-  Type.Literal('connector_write'),
-  Type.Literal('taskboard'),
-  Type.Literal('browser_handoff'),
-])
-
-export const PendingDecisionStatusSchema = Type.Union([
-  Type.Literal('pending'),
-  Type.Literal('approved'),
-  Type.Literal('denied'),
-  Type.Literal('expired'),
-  Type.Literal('cancelled'),
-])
-
-export const PendingDecisionActionSchema = Type.Union([
-  Type.Literal('approve'),
-  Type.Literal('deny'),
-])
-
-export const PendingDecisionRiskLevelSchema = Type.Union([
-  Type.Literal('low'),
-  Type.Literal('medium'),
-  Type.Literal('high'),
-  Type.Literal('critical'),
-])
-
+export const PendingDecisionSourceSchema = Type.Union([Type.Literal('turn_permission'), Type.Literal('connector_write'), Type.Literal('taskboard'), Type.Literal('browser_handoff')])
+export const PendingDecisionStatusSchema = Type.Union([Type.Literal('pending'), Type.Literal('approved'), Type.Literal('denied'), Type.Literal('expired'), Type.Literal('cancelled')])
+export const PendingDecisionActionSchema = Type.Union([Type.Literal('approve'), Type.Literal('deny')])
+export const PendingDecisionRiskLevelSchema = Type.Union([Type.Literal('low'), Type.Literal('medium'), Type.Literal('high'), Type.Literal('critical')])
 export const PendingDecisionItemSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   source: PendingDecisionSourceSchema,
@@ -197,20 +144,17 @@ export const PendingDecisionItemSchema = Type.Object({
   allowedActions: Type.Array(PendingDecisionActionSchema),
 })
 export type PendingDecisionItemContract = Static<typeof PendingDecisionItemSchema>
-
 export const PendingDecisionWarningSchema = Type.Object({
   source: PendingDecisionSourceSchema,
   code: Type.String({ minLength: 1 }),
   message: Type.String(),
 })
 export type PendingDecisionWarningContract = Static<typeof PendingDecisionWarningSchema>
-
 export const ListPendingDecisionsQuerySchema = Type.Object({
   source: Type.Optional(Type.String()),
   limit: Type.Optional(Type.Integer({ minimum: 1 })),
 })
 export type ListPendingDecisionsQueryContract = Static<typeof ListPendingDecisionsQuerySchema>
-
 export const ListPendingDecisionsResponseSchema = Type.Object({
   items: Type.Array(PendingDecisionItemSchema),
   counts: Type.Object({
@@ -228,7 +172,6 @@ export const ListPendingDecisionsResponseSchema = Type.Object({
 export type ListPendingDecisionsResponseContract = Static<
   typeof ListPendingDecisionsResponseSchema
 >
-
 export const ResolvePendingDecisionRequestSchema = Type.Object({
   decision: PendingDecisionActionSchema,
   reason: Type.Optional(Type.String()),
@@ -238,7 +181,6 @@ export const ResolvePendingDecisionRequestSchema = Type.Object({
 export type ResolvePendingDecisionRequestContract = Static<
   typeof ResolvePendingDecisionRequestSchema
 >
-
 export const ResolvePendingDecisionResponseSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   source: PendingDecisionSourceSchema,
@@ -254,28 +196,12 @@ export type ResolvePendingDecisionResponseContract = Static<
 >
 
 // ─── 4. Sites ────────────────────────────────────────────────────────────────
-
-export const UserSiteVisibilitySchema = Type.Union([
-  Type.Literal('public'),
-  Type.Literal('password'),
-  Type.Literal('disabled'),
-])
-
-export const UserSiteCustomDomainStatusSchema = Type.Union([
-  Type.Literal('none'),
-  Type.Literal('pending'),
-  Type.Literal('verified'),
-])
-
-export const UserSiteAccessRoleSchema = Type.Union([
-  Type.Literal('owner'),
-  Type.Literal('editor'),
-  Type.Literal('viewer'),
-])
+export const UserSiteVisibilitySchema = Type.Union([Type.Literal('public'), Type.Literal('password'), Type.Literal('disabled')])
+export const UserSiteCustomDomainStatusSchema = Type.Union([Type.Literal('none'), Type.Literal('pending'), Type.Literal('verified')])
+export const UserSiteAccessRoleSchema = Type.Union([Type.Literal('owner'), Type.Literal('editor'), Type.Literal('viewer')])
 export type UserSiteVisibilityContract = Static<typeof UserSiteVisibilitySchema>
 export type UserSiteCustomDomainStatusContract = Static<typeof UserSiteCustomDomainStatusSchema>
 export type UserSiteAccessRoleContract = Static<typeof UserSiteAccessRoleSchema>
-
 export const UserSiteItemSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   slug: Type.String({ minLength: 1 }),
@@ -302,7 +228,6 @@ export const UserSiteItemSchema = Type.Object({
   lastPublishedAt: Type.String({ minLength: 1 }),
 })
 export type UserSiteItemContract = Static<typeof UserSiteItemSchema>
-
 export const SiteEnvVarItemSchema = Type.Object({
   key: Type.String({ minLength: 1 }),
   value: Type.Union([Type.String(), Type.Null()]),
@@ -311,7 +236,6 @@ export const SiteEnvVarItemSchema = Type.Object({
   updatedAt: Type.String({ minLength: 1 }),
 })
 export type SiteEnvVarItemContract = Static<typeof SiteEnvVarItemSchema>
-
 export const SitesSummaryResponseSchema = Type.Object({
   enabled: Type.Boolean(),
   baseDomain: Type.String(),
@@ -320,37 +244,13 @@ export const SitesSummaryResponseSchema = Type.Object({
   sites: Type.Array(UserSiteItemSchema),
 })
 export type SitesSummaryResponseContract = Static<typeof SitesSummaryResponseSchema>
-
-export const SiteDetailResponseSchema = Type.Object({
-  site: UserSiteItemSchema,
-  envVars: Type.Array(SiteEnvVarItemSchema),
-})
+export const SiteDetailResponseSchema = Type.Object({ site: UserSiteItemSchema, envVars: Type.Array(SiteEnvVarItemSchema) })
 export type SiteDetailResponseContract = Static<typeof SiteDetailResponseSchema>
 
 // ─── 5. Models ───────────────────────────────────────────────────────────────
-
-export const PublicModelEffortSchema = Type.Union([
-  Type.Literal('low'),
-  Type.Literal('medium'),
-  Type.Literal('high'),
-  Type.Literal('xhigh'),
-  Type.Literal('max'),
-])
-
-export const PublicModelEngineSchema = Type.Union([
-  Type.Literal('ccb'),
-  Type.Literal('codex'),
-  Type.Literal('grok'),
-  Type.Literal('cursor'),
-  Type.Literal('zcode'),
-  Type.Literal('antigravity'),
-])
-
-export const PublicModelPlacementSchema = Type.Union([
-  Type.Literal('local'),
-  Type.Literal('remote_pool'),
-])
-
+export const PublicModelEffortSchema = Type.Union([Type.Literal('low'), Type.Literal('medium'), Type.Literal('high'), Type.Literal('xhigh'), Type.Literal('max')])
+export const PublicModelEngineSchema = Type.Union([Type.Literal('ccb'), Type.Literal('codex'), Type.Literal('grok'), Type.Literal('cursor'), Type.Literal('zcode'), Type.Literal('antigravity')])
+export const PublicModelPlacementSchema = Type.Union([Type.Literal('local'), Type.Literal('remote_pool')])
 export const PublicModelItemSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   display_name: Type.Optional(Type.String()),
@@ -370,7 +270,6 @@ export const PublicModelItemSchema = Type.Object({
   promo_label: Type.Optional(Type.String()),
 })
 export type PublicModelItemContract = Static<typeof PublicModelItemSchema>
-
 export const LockedPublicModelItemSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   display_name: Type.Optional(Type.String()),
@@ -382,7 +281,6 @@ export const LockedPublicModelItemSchema = Type.Object({
   placement: Type.Optional(PublicModelPlacementSchema),
 })
 export type LockedPublicModelItemContract = Static<typeof LockedPublicModelItemSchema>
-
 export const PublicModelsResponseSchema = Type.Object({
   models: Type.Array(PublicModelItemSchema),
   locked_models: Type.Optional(Type.Array(LockedPublicModelItemSchema)),
@@ -391,7 +289,6 @@ export const PublicModelsResponseSchema = Type.Object({
 export type PublicModelsResponseContract = Static<typeof PublicModelsResponseSchema>
 
 // ─── 1b. Sessions: detail / metadata patch / delete ───────────────────────────
-
 export const SessionGetQuerySchema = Type.Object({
   /** Incremental timeline cursor (`_seq`); omitted/0 → full snapshot. */
   since: Type.Optional(Type.Number()),
@@ -424,7 +321,6 @@ export const SessionDetailResponseSchema = Type.Object({
   timelineCursor: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 })
 export type SessionDetailResponseContract = Static<typeof SessionDetailResponseSchema>
-
 export const PatchSessionRequestSchema = Type.Object({
   title: Type.Optional(Type.String()),
   modelId: Type.Optional(Type.String()),
@@ -433,27 +329,16 @@ export const PatchSessionRequestSchema = Type.Object({
   archived: Type.Optional(Type.Boolean()),
 })
 export type PatchSessionRequestContract = Static<typeof PatchSessionRequestSchema>
-
-export const PatchSessionResponseSchema = Type.Object({
-  ok: Type.Literal(true),
-  updatedAt: Type.Number(),
-})
+export const PatchSessionResponseSchema = Type.Object({ ok: Type.Literal(true), updatedAt: Type.Number() })
 export type PatchSessionResponseContract = Static<typeof PatchSessionResponseSchema>
-
-export const DeleteSessionResponseSchema = Type.Object({
-  ok: Type.Literal(true),
-})
+export const DeleteSessionResponseSchema = Type.Object({ ok: Type.Literal(true) })
 export type DeleteSessionResponseContract = Static<typeof DeleteSessionResponseSchema>
 
 // ─── 2b. Billing: plans catalogue / usage ─────────────────────────────────────
-
-export const BillingSubscriptionPlansQuerySchema = Type.Object({
-  scope: Type.Optional(Type.Union([Type.Literal('user'), Type.Literal('org')])),
-})
+export const BillingSubscriptionPlansQuerySchema = Type.Object({ scope: Type.Optional(Type.Union([Type.Literal('user'), Type.Literal('org')])) })
 export type BillingSubscriptionPlansQueryContract = Static<
   typeof BillingSubscriptionPlansQuerySchema
 >
-
 export const BillingSubscriptionPlanSchema = Type.Object({
   code: Type.String({ minLength: 1 }),
   name: Type.String(),
@@ -465,7 +350,6 @@ export const BillingSubscriptionPlanSchema = Type.Object({
   min_seats: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])),
 })
 export type BillingSubscriptionPlanContract = Static<typeof BillingSubscriptionPlanSchema>
-
 export const BillingSubscriptionPlansResponseSchema = Type.Object({
   ok: Type.Boolean(),
   data: Type.Object({
@@ -475,7 +359,6 @@ export const BillingSubscriptionPlansResponseSchema = Type.Object({
 export type BillingSubscriptionPlansResponseContract = Static<
   typeof BillingSubscriptionPlansResponseSchema
 >
-
 export const BillingUsageQuerySchema = Type.Object({
   sessions_limit: Type.Optional(Type.Integer({ minimum: 1 })),
   sessions_offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -515,17 +398,12 @@ export const PatchSiteRequestSchema = Type.Object({
   customDomain: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 })
 export type PatchSiteRequestContract = Static<typeof PatchSiteRequestSchema>
-
-export const PatchSiteResponseSchema = Type.Object({
-  site: UserSiteItemSchema,
-})
+export const PatchSiteResponseSchema = Type.Object({ site: UserSiteItemSchema })
 export type PatchSiteResponseContract = Static<typeof PatchSiteResponseSchema>
 
 // ─── 6. Auth ──────────────────────────────────────────────────────────────────
-
 export const AuthLaneSchema = Type.Union([Type.Literal('active'), Type.Literal('candidate')])
 export type AuthLaneContract = Static<typeof AuthLaneSchema>
-
 export const AuthOrgMembershipSchema = Type.Object({
   id: Type.Union([Type.String(), Type.Number()]),
   name: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -553,7 +431,6 @@ export const AuthUserContractSchema = Type.Object({
   org: Type.Optional(Type.Union([AuthOrgMembershipSchema, Type.Null()])),
 })
 export type AuthUserContract = Static<typeof AuthUserContractSchema>
-
 export const AuthLoginRequestSchema = Type.Object({
   email: Type.String({ minLength: 1 }),
   password: Type.String({ minLength: 1 }),
@@ -562,7 +439,6 @@ export const AuthLoginRequestSchema = Type.Object({
   remember: Type.Optional(Type.Boolean()),
 })
 export type AuthLoginRequestContract = Static<typeof AuthLoginRequestSchema>
-
 export const AuthLoginResponseSchema = Type.Object({
   user: AuthUserContractSchema,
   access_token: Type.String({ minLength: 1 }),
@@ -572,47 +448,71 @@ export const AuthLoginResponseSchema = Type.Object({
   lane: Type.Optional(AuthLaneSchema),
 })
 export type AuthLoginResponseContract = Static<typeof AuthLoginResponseSchema>
-
-export const AuthMeResponseSchema = Type.Object({
-  user: AuthUserContractSchema,
-  lane: Type.Optional(AuthLaneSchema),
-})
+export const AuthMeResponseSchema = Type.Object({ user: AuthUserContractSchema, lane: Type.Optional(AuthLaneSchema) })
 export type AuthMeResponseContract = Static<typeof AuthMeResponseSchema>
+export const AuthClientModeSchema = Type.Union([Type.Literal('web'), Type.Literal('native')])
+export type AuthClientModeContract = Static<typeof AuthClientModeSchema>
 
 /** Body is optional: the refresh token normally travels in the HttpOnly cookie. */
 export const AuthRefreshRequestSchema = Type.Object({
   refresh_token: Type.Optional(Type.String({ minLength: 1 })),
+  client_mode: Type.Optional(AuthClientModeSchema),
 })
 export type AuthRefreshRequestContract = Static<typeof AuthRefreshRequestSchema>
-
 export const AuthRefreshResponseSchema = Type.Object({
   access_token: Type.String({ minLength: 1 }),
   access_exp: Type.Number(),
   remember: Type.Boolean(),
   lane: Type.Optional(AuthLaneSchema),
+  /** Returned only for native client mode (`X-OpenClaude-Client-Mode: native` / `client_mode: "native"`). */
+  refresh_token: Type.Optional(Type.String({ minLength: 1 })),
+  refresh_exp: Type.Optional(Type.Number()),
 })
 export type AuthRefreshResponseContract = Static<typeof AuthRefreshResponseSchema>
 
-export const AuthLogoutRequestSchema = Type.Object({
-  refresh_token: Type.Optional(Type.String()),
+/** POST /api/auth/oauth/exchange (OCV5-1168 native PKCE + Deep Link). */
+export const AuthOAuthExchangeRequestSchema = Type.Object({
+  code: Type.String({ minLength: 1 }),
+  code_verifier: Type.String({ minLength: 43, maxLength: 128 }),
+  redirect_uri: Type.Optional(Type.String({ minLength: 1 })),
+  device_id: Type.Optional(Type.String({ minLength: 1 })),
+  device_public_key: Type.Optional(Type.String({ minLength: 1 })),
+  device_cert_pem: Type.Optional(Type.String({ minLength: 1 })),
+  device_cert_proof: Type.Optional(Type.String({ minLength: 1 })),
+  device_cert_proof_at: Type.Optional(Type.Integer({ minimum: 1 })),
 })
+export type AuthOAuthExchangeRequestContract = Static<typeof AuthOAuthExchangeRequestSchema>
+export const AuthOAuthExchangeSessionResponseSchema = Type.Object({
+  user: AuthUserContractSchema,
+  access_token: Type.String({ minLength: 1 }),
+  access_exp: Type.Number(),
+  refresh_token: Type.String({ minLength: 1 }),
+  refresh_exp: Type.Number(),
+  remember: Type.Boolean(),
+  lane: Type.Optional(AuthLaneSchema),
+})
+export type AuthOAuthExchangeSessionResponseContract = Static<
+  typeof AuthOAuthExchangeSessionResponseSchema
+>
+export const AuthOAuthExchangeLinkResponseSchema = Type.Object({
+  linked: Type.String({ minLength: 1 }),
+  user: Type.Object({
+    id: Type.String({ minLength: 1 }),
+  }),
+})
+export type AuthOAuthExchangeLinkResponseContract = Static<
+  typeof AuthOAuthExchangeLinkResponseSchema
+>
+export const AuthOAuthExchangeResponseSchema = Type.Union([AuthOAuthExchangeSessionResponseSchema, AuthOAuthExchangeLinkResponseSchema])
+export type AuthOAuthExchangeResponseContract = Static<typeof AuthOAuthExchangeResponseSchema>
+export const AuthLogoutRequestSchema = Type.Object({ refresh_token: Type.Optional(Type.String()) })
 export type AuthLogoutRequestContract = Static<typeof AuthLogoutRequestSchema>
-
-export const AuthLogoutResponseSchema = Type.Object({
-  revoked: Type.Boolean(),
-})
+export const AuthLogoutResponseSchema = Type.Object({ revoked: Type.Boolean() })
 export type AuthLogoutResponseContract = Static<typeof AuthLogoutResponseSchema>
 
 // ─── 7. Projects (sidebar chat projects: `/api/chat-projects`) ───────────────
-
-export const ChatProjectTemplateSchema = Type.Union([
-  Type.Literal('blank'),
-  Type.Literal('repo'),
-  Type.Literal('research'),
-  Type.Literal('writing'),
-])
+export const ChatProjectTemplateSchema = Type.Union([Type.Literal('blank'), Type.Literal('repo'), Type.Literal('research'), Type.Literal('writing')])
 export type ChatProjectTemplateContract = Static<typeof ChatProjectTemplateSchema>
-
 export const ChatProjectContractSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   name: Type.String(),
@@ -628,7 +528,6 @@ export const ChatProjectContractSchema = Type.Object({
   template: Type.Optional(Type.Union([ChatProjectTemplateSchema, Type.Null()])),
 })
 export type ChatProjectContract = Static<typeof ChatProjectContractSchema>
-
 export const DeletedChatProjectContractSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   name: Type.String(),
@@ -636,30 +535,18 @@ export const DeletedChatProjectContractSchema = Type.Object({
   sessionCount: Type.Integer({ minimum: 0 }),
 })
 export type DeletedChatProjectContract = Static<typeof DeletedChatProjectContractSchema>
-
-export const ListChatProjectsQuerySchema = Type.Object({
-  /** `deleted=1` lists restorable (≤30d) soft-deleted projects instead. */
-  deleted: Type.Optional(Type.String()),
-})
+export const ListChatProjectsQuerySchema = Type.Object({ /** `deleted=1` lists restorable (≤30d) soft-deleted projects instead. */ deleted: Type.Optional(Type.String()) })
 export type ListChatProjectsQueryContract = Static<typeof ListChatProjectsQuerySchema>
-
-export const ListChatProjectsResponseSchema = Type.Object({
-  projects: Type.Array(Type.Union([ChatProjectContractSchema, DeletedChatProjectContractSchema])),
-})
+export const ListChatProjectsResponseSchema = Type.Object({ projects: Type.Array(Type.Union([ChatProjectContractSchema, DeletedChatProjectContractSchema])) })
 export type ListChatProjectsResponseContract = Static<typeof ListChatProjectsResponseSchema>
-
 export const CreateChatProjectRequestSchema = Type.Object({
   name: Type.String({ minLength: 1 }),
   instructions: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   color: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 })
 export type CreateChatProjectRequestContract = Static<typeof CreateChatProjectRequestSchema>
-
-export const ChatProjectResponseSchema = Type.Object({
-  project: ChatProjectContractSchema,
-})
+export const ChatProjectResponseSchema = Type.Object({ project: ChatProjectContractSchema })
 export type ChatProjectResponseContract = Static<typeof ChatProjectResponseSchema>
-
 export const PatchChatProjectRequestSchema = Type.Object({
   name: Type.Optional(Type.String({ minLength: 1 })),
   instructions: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -670,17 +557,10 @@ export const PatchChatProjectRequestSchema = Type.Object({
   pinned: Type.Optional(Type.Boolean()),
 })
 export type PatchChatProjectRequestContract = Static<typeof PatchChatProjectRequestSchema>
-
-export const DeleteChatProjectRequestSchema = Type.Object({
-  pausedCronJobIds: Type.Optional(Type.Array(Type.String())),
-})
+export const DeleteChatProjectRequestSchema = Type.Object({ pausedCronJobIds: Type.Optional(Type.Array(Type.String())) })
 export type DeleteChatProjectRequestContract = Static<typeof DeleteChatProjectRequestSchema>
-
-export const DeleteChatProjectResponseSchema = Type.Object({
-  ok: Type.Literal(true),
-})
+export const DeleteChatProjectResponseSchema = Type.Object({ ok: Type.Literal(true) })
 export type DeleteChatProjectResponseContract = Static<typeof DeleteChatProjectResponseSchema>
-
 export const RestoreChatProjectResponseSchema = Type.Object({
   project: ChatProjectContractSchema,
   pausedCronJobIds: Type.Optional(Type.Array(Type.String())),
@@ -689,6 +569,57 @@ export const RestoreChatProjectResponseSchema = Type.Object({
   relinkedAssets: Type.Optional(Type.Integer({ minimum: 0 })),
 })
 export type RestoreChatProjectResponseContract = Static<typeof RestoreChatProjectResponseSchema>
+
+// ─── 8. Bootstrap (`GET /api/client/bootstrap`, OCV5-1169) ───────────────────
+export const ClientDeployEnvSchema = Type.Union([Type.Literal('prod'), Type.Literal('dogfood'), Type.Literal('staging')])
+export type ClientDeployEnvContract = Static<typeof ClientDeployEnvSchema>
+export const ClientUpgradePolicySchema = Type.Union([Type.Literal('none'), Type.Literal('recommended'), Type.Literal('required')])
+export type ClientUpgradePolicyContract = Static<typeof ClientUpgradePolicySchema>
+export const ClientOAuthProviderSchema = Type.Union([Type.Literal('linuxdo'), Type.Literal('github')])
+export type ClientOAuthProviderContract = Static<typeof ClientOAuthProviderSchema>
+export const ClientServerFeaturesSchema = Type.Object({
+  chips: Type.Boolean(),
+  recipeSchedule: Type.Boolean(),
+  unfiledSuggest: Type.Boolean(),
+  timelineShadow: Type.Boolean(),
+  taskboard: Type.Optional(Type.Boolean()),
+  filecardSniff: Type.Optional(Type.Boolean()),
+})
+export type ClientServerFeaturesContract = Static<typeof ClientServerFeaturesSchema>
+export const ClientMinVersionSchema = Type.Object({
+  desktop: Type.Optional(Type.String({ minLength: 1 })),
+  mobile: Type.Optional(Type.String({ minLength: 1 })),
+  webBuildId: Type.Optional(Type.String({ minLength: 1 })),
+})
+export type ClientMinVersionContract = Static<typeof ClientMinVersionSchema>
+export const ClientCapabilitiesSchema = Type.Object({
+  billingEnabled: Type.Boolean(),
+  oauthProviders: Type.Array(ClientOAuthProviderSchema),
+  nativePkceEnabled: Type.Boolean(),
+  desktopLocalModeEnabled: Type.Boolean(),
+  mobilePushEnabled: Type.Boolean(),
+})
+export type ClientCapabilitiesContract = Static<typeof ClientCapabilitiesSchema>
+export const ClientDesktopBootstrapBlockSchema = Type.Object({
+  registerOrigin: Type.String({ minLength: 1 }),
+  egressOrigin: Type.String({ minLength: 1 }),
+  spkiPin: Type.String({ minLength: 1 }),
+  deviceCaPem: Type.String({ minLength: 1 }),
+  keyringFp: Type.String({ minLength: 1 }),
+})
+export type ClientDesktopBootstrapBlockContract = Static<typeof ClientDesktopBootstrapBlockSchema>
+export const ClientBootstrapResponseSchema = Type.Object({
+  protocolVersion: Type.Integer({ minimum: 1 }),
+  minSupportedProtocol: Type.Integer({ minimum: 1 }),
+  minClientVersion: ClientMinVersionSchema,
+  upgradePolicy: ClientUpgradePolicySchema,
+  deployEnv: ClientDeployEnvSchema,
+  instanceName: Type.String({ minLength: 1 }),
+  features: ClientServerFeaturesSchema,
+  capabilities: ClientCapabilitiesSchema,
+  desktop: Type.Optional(ClientDesktopBootstrapBlockSchema),
+})
+export type ClientBootstrapResponseContract = Static<typeof ClientBootstrapResponseSchema>
 
 // ─── Canonical Route Contract Registry & Snapshot Serializer ─────────────────
 
@@ -703,165 +634,37 @@ export interface HttpRouteContractDef {
 }
 
 export const HTTP_REST_CONTRACTS: Readonly<Record<string, HttpRouteContractDef>> = {
-  'GET /api/sessions/list': {
-    domain: 'sessions',
-    method: 'GET',
-    path: '/api/sessions/list',
-    query: SessionListQuerySchema,
-    response: SessionListResponseSchema,
-  },
-  'PUT /api/sessions/:id': {
-    domain: 'sessions',
-    method: 'PUT',
-    path: '/api/sessions/:id',
-    request: PutSessionRequestSchema,
-    response: PutSessionResponseSchema,
-  },
-  'GET /api/subscription/me': {
-    domain: 'billing',
-    method: 'GET',
-    path: '/api/subscription/me',
-    response: BillingSubscriptionMeResponseSchema,
-  },
-  'GET /api/me/pending-decisions': {
-    domain: 'pendingDecisions',
-    method: 'GET',
-    path: '/api/me/pending-decisions',
-    query: ListPendingDecisionsQuerySchema,
-    response: ListPendingDecisionsResponseSchema,
-  },
-  'POST /api/me/pending-decisions/:id/resolve': {
-    domain: 'pendingDecisions',
-    method: 'POST',
-    path: '/api/me/pending-decisions/:id/resolve',
-    request: ResolvePendingDecisionRequestSchema,
-    response: ResolvePendingDecisionResponseSchema,
-  },
-  'GET /api/sites': {
-    domain: 'sites',
-    method: 'GET',
-    path: '/api/sites',
-    response: SitesSummaryResponseSchema,
-  },
-  'GET /api/sites/:slug': {
-    domain: 'sites',
-    method: 'GET',
-    path: '/api/sites/:slug',
-    response: SiteDetailResponseSchema,
-  },
-  'GET /api/public/models': {
-    domain: 'models',
-    method: 'GET',
-    path: '/api/public/models',
-    response: PublicModelsResponseSchema,
-  },
+  'GET /api/sessions/list': { domain: 'sessions', method: 'GET', path: '/api/sessions/list', query: SessionListQuerySchema, response: SessionListResponseSchema },
+  'PUT /api/sessions/:id': { domain: 'sessions', method: 'PUT', path: '/api/sessions/:id', request: PutSessionRequestSchema, response: PutSessionResponseSchema },
+  'GET /api/subscription/me': { domain: 'billing', method: 'GET', path: '/api/subscription/me', response: BillingSubscriptionMeResponseSchema },
+  'GET /api/me/pending-decisions': { domain: 'pendingDecisions', method: 'GET', path: '/api/me/pending-decisions', query: ListPendingDecisionsQuerySchema, response: ListPendingDecisionsResponseSchema },
+  'POST /api/me/pending-decisions/:id/resolve': { domain: 'pendingDecisions', method: 'POST', path: '/api/me/pending-decisions/:id/resolve', request: ResolvePendingDecisionRequestSchema, response: ResolvePendingDecisionResponseSchema },
+  'GET /api/sites': { domain: 'sites', method: 'GET', path: '/api/sites', response: SitesSummaryResponseSchema },
+  'GET /api/sites/:slug': { domain: 'sites', method: 'GET', path: '/api/sites/:slug', response: SiteDetailResponseSchema },
+  'GET /api/public/models': { domain: 'models', method: 'GET', path: '/api/public/models', response: PublicModelsResponseSchema },
   // ── sessions (detail / metadata / delete) ──
-  'GET /api/sessions/:id': {
-    domain: 'sessions',
-    method: 'GET',
-    path: '/api/sessions/:id',
-    query: SessionGetQuerySchema,
-    response: SessionDetailResponseSchema,
-  },
-  'PATCH /api/sessions/:id': {
-    domain: 'sessions',
-    method: 'PATCH',
-    path: '/api/sessions/:id',
-    request: PatchSessionRequestSchema,
-    response: PatchSessionResponseSchema,
-  },
-  'DELETE /api/sessions/:id': {
-    domain: 'sessions',
-    method: 'DELETE',
-    path: '/api/sessions/:id',
-    response: DeleteSessionResponseSchema,
-  },
+  'GET /api/sessions/:id': { domain: 'sessions', method: 'GET', path: '/api/sessions/:id', query: SessionGetQuerySchema, response: SessionDetailResponseSchema },
+  'PATCH /api/sessions/:id': { domain: 'sessions', method: 'PATCH', path: '/api/sessions/:id', request: PatchSessionRequestSchema, response: PatchSessionResponseSchema },
+  'DELETE /api/sessions/:id': { domain: 'sessions', method: 'DELETE', path: '/api/sessions/:id', response: DeleteSessionResponseSchema },
   // ── billing ──
-  'GET /api/subscription/plans': {
-    domain: 'billing',
-    method: 'GET',
-    path: '/api/subscription/plans',
-    query: BillingSubscriptionPlansQuerySchema,
-    response: BillingSubscriptionPlansResponseSchema,
-  },
-  'GET /api/me/usage': {
-    domain: 'billing',
-    method: 'GET',
-    path: '/api/me/usage',
-    query: BillingUsageQuerySchema,
-    response: BillingUsageResponseSchema,
-  },
+  'GET /api/subscription/plans': { domain: 'billing', method: 'GET', path: '/api/subscription/plans', query: BillingSubscriptionPlansQuerySchema, response: BillingSubscriptionPlansResponseSchema },
+  'GET /api/me/usage': { domain: 'billing', method: 'GET', path: '/api/me/usage', query: BillingUsageQuerySchema, response: BillingUsageResponseSchema },
   // ── sites ──
-  'PATCH /api/sites/:slug': {
-    domain: 'sites',
-    method: 'PATCH',
-    path: '/api/sites/:slug',
-    request: PatchSiteRequestSchema,
-    response: PatchSiteResponseSchema,
-  },
+  'PATCH /api/sites/:slug': { domain: 'sites', method: 'PATCH', path: '/api/sites/:slug', request: PatchSiteRequestSchema, response: PatchSiteResponseSchema },
   // ── auth ──
-  'POST /api/auth/login': {
-    domain: 'auth',
-    method: 'POST',
-    path: '/api/auth/login',
-    request: AuthLoginRequestSchema,
-    response: AuthLoginResponseSchema,
-  },
-  'GET /api/me': {
-    domain: 'auth',
-    method: 'GET',
-    path: '/api/me',
-    response: AuthMeResponseSchema,
-  },
-  'POST /api/auth/refresh': {
-    domain: 'auth',
-    method: 'POST',
-    path: '/api/auth/refresh',
-    request: AuthRefreshRequestSchema,
-    response: AuthRefreshResponseSchema,
-  },
-  'POST /api/auth/logout': {
-    domain: 'auth',
-    method: 'POST',
-    path: '/api/auth/logout',
-    request: AuthLogoutRequestSchema,
-    response: AuthLogoutResponseSchema,
-  },
+  'POST /api/auth/login': { domain: 'auth', method: 'POST', path: '/api/auth/login', request: AuthLoginRequestSchema, response: AuthLoginResponseSchema },
+  'GET /api/me': { domain: 'auth', method: 'GET', path: '/api/me', response: AuthMeResponseSchema },
+  'POST /api/auth/refresh': { domain: 'auth', method: 'POST', path: '/api/auth/refresh', request: AuthRefreshRequestSchema, response: AuthRefreshResponseSchema },
+  'POST /api/auth/logout': { domain: 'auth', method: 'POST', path: '/api/auth/logout', request: AuthLogoutRequestSchema, response: AuthLogoutResponseSchema },
+  'POST /api/auth/oauth/exchange': { domain: 'auth', method: 'POST', path: '/api/auth/oauth/exchange', request: AuthOAuthExchangeRequestSchema, response: AuthOAuthExchangeResponseSchema },
+  // ── bootstrap ──
+  'GET /api/client/bootstrap': { domain: 'bootstrap', method: 'GET', path: '/api/client/bootstrap', response: ClientBootstrapResponseSchema },
   // ── projects ──
-  'GET /api/chat-projects': {
-    domain: 'projects',
-    method: 'GET',
-    path: '/api/chat-projects',
-    query: ListChatProjectsQuerySchema,
-    response: ListChatProjectsResponseSchema,
-  },
-  'POST /api/chat-projects': {
-    domain: 'projects',
-    method: 'POST',
-    path: '/api/chat-projects',
-    request: CreateChatProjectRequestSchema,
-    response: ChatProjectResponseSchema,
-  },
-  'PATCH /api/chat-projects/:id': {
-    domain: 'projects',
-    method: 'PATCH',
-    path: '/api/chat-projects/:id',
-    request: PatchChatProjectRequestSchema,
-    response: ChatProjectResponseSchema,
-  },
-  'DELETE /api/chat-projects/:id': {
-    domain: 'projects',
-    method: 'DELETE',
-    path: '/api/chat-projects/:id',
-    request: DeleteChatProjectRequestSchema,
-    response: DeleteChatProjectResponseSchema,
-  },
-  'POST /api/chat-projects/:id/restore': {
-    domain: 'projects',
-    method: 'POST',
-    path: '/api/chat-projects/:id/restore',
-    response: RestoreChatProjectResponseSchema,
-  },
+  'GET /api/chat-projects': { domain: 'projects', method: 'GET', path: '/api/chat-projects', query: ListChatProjectsQuerySchema, response: ListChatProjectsResponseSchema },
+  'POST /api/chat-projects': { domain: 'projects', method: 'POST', path: '/api/chat-projects', request: CreateChatProjectRequestSchema, response: ChatProjectResponseSchema },
+  'PATCH /api/chat-projects/:id': { domain: 'projects', method: 'PATCH', path: '/api/chat-projects/:id', request: PatchChatProjectRequestSchema, response: ChatProjectResponseSchema },
+  'DELETE /api/chat-projects/:id': { domain: 'projects', method: 'DELETE', path: '/api/chat-projects/:id', request: DeleteChatProjectRequestSchema, response: DeleteChatProjectResponseSchema },
+  'POST /api/chat-projects/:id/restore': { domain: 'projects', method: 'POST', path: '/api/chat-projects/:id/restore', response: RestoreChatProjectResponseSchema },
 }
 
 export interface SerializedRouteContract {

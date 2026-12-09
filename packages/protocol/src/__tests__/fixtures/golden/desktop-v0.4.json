@@ -1,0 +1,147 @@
+{
+  "fixture": "desktop-v0.4",
+  "description": "N-2 desktop client (v0.4.0) wire contract replay fixture: bootstrap (required upgrade), PKCE oauth exchange without device cert PoP, legacy refresh body, and N-2 WS inbound/outbound frames.",
+  "client": {
+    "kind": "desktop",
+    "version": "0.4.0",
+    "protocolVersion": 1
+  },
+  "bootstrapResponse": {
+    "protocolVersion": 1,
+    "minSupportedProtocol": 1,
+    "minClientVersion": {
+      "desktop": "0.5.0"
+    },
+    "upgradePolicy": "required",
+    "deployEnv": "prod",
+    "instanceName": "Clarvy",
+    "features": {
+      "chips": true,
+      "recipeSchedule": false,
+      "unfiledSuggest": false,
+      "timelineShadow": false
+    },
+    "capabilities": {
+      "billingEnabled": true,
+      "oauthProviders": ["linuxdo", "github"],
+      "nativePkceEnabled": true,
+      "desktopLocalModeEnabled": true,
+      "mobilePushEnabled": false
+    },
+    "desktop": {
+      "registerOrigin": "https://desktop.claudeai.chat:18445",
+      "egressOrigin": "https://desktop.claudeai.chat:18446",
+      "spkiPin": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+      "deviceCaPem": "-----BEGIN CERTIFICATE-----\nMIIBFAKECERTDATA\n-----END CERTIFICATE-----\n",
+      "keyringFp": "e3b0c44298fc1c149afbf4c8996fb924"
+    },
+    "futureServerMetadata": {
+      "rolloutBucket": "canary"
+    }
+  },
+  "oauthExchange": {
+    "request": {
+      "code": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "code_verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    },
+    "response": {
+      "user": {
+        "id": "10042",
+        "email": "desktop04@example.com",
+        "email_verified": true,
+        "role": "user",
+        "display_name": "Desktop N-2",
+        "avatar_url": null,
+        "credits": "250000000"
+      },
+      "access_token": "eyJhbGciOiJIUzI1NiJ9.desktop04.sig",
+      "access_exp": 1765300000,
+      "refresh_token": "rt_desktop04_opaque_token",
+      "refresh_exp": 1767892000,
+      "remember": true,
+      "lane": "active"
+    }
+  },
+  "refresh": {
+    "request": {
+      "refresh_token": "rt_desktop04_opaque_token"
+    },
+    "response": {
+      "access_token": "eyJhbGciOiJIUzI1NiJ9.desktop04-rotated.sig",
+      "access_exp": 1765303600,
+      "refresh_token": "rt_desktop04_rotated_token",
+      "refresh_exp": 1767895600,
+      "remember": true,
+      "lane": "active"
+    }
+  },
+  "wsInboundFrames": [
+    {
+      "type": "inbound.message",
+      "idempotencyKey": "idem-d04-001",
+      "channel": "webchat",
+      "peer": { "id": "web-d04-sess-1", "kind": "dm" },
+      "content": { "text": "Summarize repository layout" },
+      "ts": 1765299000000
+    },
+    {
+      "type": "inbound.control.stop",
+      "channel": "webchat",
+      "peer": { "id": "web-d04-sess-1", "kind": "dm" }
+    },
+    {
+      "type": "inbound.permission_response",
+      "channel": "webchat",
+      "peer": { "id": "web-d04-sess-1", "kind": "dm" },
+      "requestId": "perm-d04-1",
+      "behavior": "allow"
+    }
+  ],
+  "wsOutboundFrames": [
+    {
+      "type": "outbound.ack",
+      "admitted": true,
+      "accepted": true,
+      "deduplicated": false,
+      "idempotencyKey": "idem-d04-001",
+      "peer": { "id": "web-d04-sess-1", "kind": "dm" },
+      "clientMessageId": "cm-d04-1"
+    },
+    {
+      "type": "outbound.message",
+      "sessionKey": "sess-d04-1",
+      "channel": "webchat",
+      "peer": { "id": "web-d04-sess-1", "kind": "dm" },
+      "blocks": [{ "kind": "text", "text": "Here is the summary." }],
+      "isFinal": true,
+      "futureAdditiveField": "ignored-by-n2-client"
+    },
+    {
+      "type": "outbound.error",
+      "sessionKey": "sess-d04-1",
+      "channel": "webchat",
+      "peer": { "id": "web-d04-sess-1", "kind": "dm" },
+      "code": "upstream_timeout",
+      "message": "Upstream timed out",
+      "isFinal": false
+    }
+  ],
+  "wsRuntimeFrames": [
+    {
+      "type": "outbound.cost_charged",
+      "requestId": "req-d04-1",
+      "balanceAfter": "249990000",
+      "costCredits": "10000",
+      "debitedCredits": "10000"
+    },
+    {
+      "type": "sys.relay_ready",
+      "automaticRecoveryOwner": "master-v1",
+      "containerId": 1042
+    },
+    {
+      "type": "pong",
+      "id": 1
+    }
+  ]
+}

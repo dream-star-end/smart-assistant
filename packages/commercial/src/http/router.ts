@@ -324,6 +324,7 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
   '/api/v1/',
   '/api/v1beta/',
   '/api/gemini/',
+  '/api/client/',
   '/api/desktop',
   '/api/file/office-preview',
   SELFHEAL_REPAIRS_PREFIX,
@@ -399,6 +400,7 @@ export function createCommercialHandler(
       path === '/api/public/config' ||
       path === '/api/public/changelog' ||
       path === '/api/changelog' ||
+      path === '/api/client/bootstrap' ||
       path === '/api/auth/logout' ||
       path === '/api/auth/refresh' ||
       path.startsWith(SELFHEAL_REPAIRS_PREFIX) || isSelfhealWebhookPath(path)

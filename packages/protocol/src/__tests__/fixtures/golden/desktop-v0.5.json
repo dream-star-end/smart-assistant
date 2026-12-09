@@ -1,0 +1,167 @@
+{
+  "fixture": "desktop-v0.5",
+  "description": "N-1 desktop client (v0.5.0) wire contract replay fixture: dogfood bootstrap, PKCE oauth exchange with device binding + link response variant, native refresh rotation, and v0.5 WS frames.",
+  "client": {
+    "kind": "desktop",
+    "version": "0.5.0",
+    "protocolVersion": 1
+  },
+  "bootstrapResponse": {
+    "protocolVersion": 1,
+    "minSupportedProtocol": 1,
+    "minClientVersion": {
+      "desktop": "0.5.0",
+      "mobile": "0.9.0"
+    },
+    "upgradePolicy": "none",
+    "deployEnv": "dogfood",
+    "instanceName": "Clarvy Dogfood",
+    "features": {
+      "chips": true,
+      "recipeSchedule": true,
+      "unfiledSuggest": false,
+      "timelineShadow": true,
+      "taskboard": true,
+      "filecardSniff": false
+    },
+    "capabilities": {
+      "billingEnabled": true,
+      "oauthProviders": ["linuxdo", "github"],
+      "nativePkceEnabled": true,
+      "desktopLocalModeEnabled": true,
+      "mobilePushEnabled": false
+    },
+    "desktop": {
+      "registerOrigin": "https://dogfood-desktop.example.test:18445",
+      "egressOrigin": "https://dogfood-desktop.example.test:18446",
+      "spkiPin": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=",
+      "deviceCaPem": "-----BEGIN CERTIFICATE-----\nMIIBDOGFOODCERT\n-----END CERTIFICATE-----\n",
+      "keyringFp": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  "oauthExchange": {
+    "request": {
+      "code": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "code_verifier": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "redirect_uri": "openclaude://auth/callback",
+      "device_id": "550e8400-e29b-41d4-a716-446655440000",
+      "device_public_key": "MCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "response": {
+      "user": {
+        "id": "10050",
+        "email": "desktop05@example.com",
+        "email_verified": true,
+        "role": "admin",
+        "display_name": "Desktop N-1",
+        "avatar_url": "https://cdn.example.com/u/10050.png",
+        "credits": "999999999",
+        "studio_available": true
+      },
+      "access_token": "eyJhbGciOiJIUzI1NiJ9.desktop05.sig",
+      "access_exp": 1765300000,
+      "refresh_token": "rt_desktop05_opaque_token",
+      "refresh_exp": 1767892000,
+      "remember": true,
+      "lane": "active"
+    },
+    "linkResponse": {
+      "linked": "github",
+      "user": {
+        "id": "10050"
+      }
+    }
+  },
+  "refresh": {
+    "request": {
+      "refresh_token": "rt_desktop05_opaque_token",
+      "client_mode": "native"
+    },
+    "response": {
+      "access_token": "eyJhbGciOiJIUzI1NiJ9.desktop05-rotated.sig",
+      "access_exp": 1765303600,
+      "refresh_token": "rt_desktop05_rotated_token",
+      "refresh_exp": 1767895600,
+      "remember": true,
+      "lane": "active"
+    }
+  },
+  "wsInboundFrames": [
+    {
+      "type": "inbound.message",
+      "idempotencyKey": "idem-d05-001",
+      "channel": "webchat",
+      "peer": { "id": "web-d05-sess-1", "kind": "dm" },
+      "agentId": "main",
+      "content": { "text": "Run workspace diagnostics" },
+      "collabMode": "solo",
+      "clientDeviceClass": "desktop",
+      "clientMessageId": "cm-d05-1",
+      "ts": 1765299500000
+    },
+    {
+      "type": "control.session.compact",
+      "sessionKey": "sess-d05-1",
+      "requestId": "cmp-d05-1"
+    }
+  ],
+  "wsOutboundFrames": [
+    {
+      "type": "outbound.turn_status",
+      "sessionKey": "sess-d05-1",
+      "channel": "webchat",
+      "peer": { "id": "web-d05-sess-1", "kind": "dm" },
+      "status": "working",
+      "detail": "Running diagnostics"
+    },
+    {
+      "type": "outbound.session_snapshot",
+      "channel": "webchat",
+      "peer": { "id": "web-d05-sess-1", "kind": "dm" },
+      "snapshot": {
+        "v": 1,
+        "sessionId": "sess-d05-1",
+        "dispatch": null,
+        "streamKey": "stream-d05-1",
+        "lastFrameSeq": 12,
+        "lastFrameAt": 1765299500000,
+        "engineReady": true,
+        "turnStatus": null,
+        "reconcile": null,
+        "pendingPermissions": { "items": [], "completeness": "complete" },
+        "usage": null,
+        "credits": null,
+        "frames": [],
+        "nextAfterSeq": 12,
+        "hasMore": false,
+        "gap": null,
+        "asOf": 1765299501000
+      }
+    }
+  ],
+  "wsRuntimeFrames": [
+    {
+      "type": "outbound.control.session_repo_status",
+      "sessionId": "sess-d05-1",
+      "selectionVersion": 2,
+      "status": "ready",
+      "owner": "openclaude",
+      "repo": "v5",
+      "branch": "main",
+      "frameSeq": 13,
+      "ts": 1765299502000
+    },
+    {
+      "type": "sys.frontend_build",
+      "build": "build-20261209-a1b2"
+    },
+    {
+      "type": "outbound.cost_waived",
+      "sessionId": "sess-d05-1",
+      "turnKey": "turn-d05-1",
+      "balanceAfter": "999999999",
+      "refundedCredits": "5000",
+      "reason": "upstream_error"
+    }
+  ]
+}
