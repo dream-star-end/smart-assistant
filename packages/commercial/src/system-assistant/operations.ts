@@ -57,8 +57,10 @@ export class SystemOperationRegistry {
     }
   }
   isRoleAllowedForOperation(role: SystemActor['role'], id: string): boolean {
+    if (id.startsWith('admin.')) return role === 'admin'
     const operation = this.entries.get(id)
-    return Boolean(operation?.roles.includes(role))
+    if (!operation) return true
+    return operation.roles.includes(role)
   }
   private async find(actor: SystemActor, id: string): Promise<SystemOperation> {
     const operation = this.entries.get(id)
