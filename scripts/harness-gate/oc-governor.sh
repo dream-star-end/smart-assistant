@@ -29,7 +29,51 @@ ROLLBACKS_FILE="$CTRL_DIR/rollbacks.jsonl"
 BREAKER_FILE="$CTRL_DIR/breaker.json"
 COST_BREAKER_FILE="$CTRL_DIR/cost-breaker.json"
 BREAKER_CARD_FILE="$CTRL_DIR/breaker-card.md"
+SINGLE_TRUNK_DOGFOOD_FILE="$CTRL_DIR/single-trunk-dogfood.json"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Returns 0 if <branch> is hard-locked as a forbidden commercial branch.
+# In single-trunk dogfood mode (root-owned $CTRL_DIR/single-trunk-dogfood.json matching
+# this exact non-prod hostname), the configured trunkBranch is allowed on dogfood host
+# while destructive DDL, SAST, cost breaker, and prod host blacklist remain fail-closed.
+_is_hard_locked_commercial_branch() { # <branch>
+  local br="${1:-}"
+  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" python3 - "$br" <<'PY'
+import json, os, pathlib, re, socket, stat, sys
+br = re.sub(r"^(?:refs/heads/|origin/)", "", str(sys.argv[1] or "").strip())
+if not (br == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in br):
+    sys.exit(1)
+prod_hosts = frozenset({"kl-mirror", "ser135234097086"})
+skip_owner = os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1"
+host_now = (os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None) or socket.gethostname()
+if host_now in prod_hosts:
+    sys.exit(0)
+p = pathlib.Path(os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate") / "control" / "single-trunk-dogfood.json"
+if not os.path.lexists(p):
+    sys.exit(0)
+try:
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022) != 0:
+        sys.exit(0)
+    if not skip_owner and os.geteuid() == 0 and str(p).startswith("/opt/openclaude/") and st.st_uid != 0:
+        sys.exit(0)
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    if (
+        isinstance(doc, dict)
+        and doc.get("schemaVersion") == 1
+        and doc.get("enabled") is True
+        and isinstance(doc.get("host"), str)
+        and doc["host"] == host_now
+        and doc["host"] not in prod_hosts
+        and isinstance(doc.get("trunkBranch"), str)
+        and doc["trunkBranch"] == br
+    ):
+        sys.exit(1)
+except Exception:
+    pass
+sys.exit(0)
+PY
+}
 
 die_usage() { echo "✗ [oc-governor] $*" >&2; exit 2; }
 die_gate() { echo "✗ [oc-governor] $*" >&2; exit 1; }
@@ -577,9 +621,9 @@ cmd_issue_blast_voucher() {
   [[ -z "$sha" || "$sha" =~ ^[0-9a-f]{40}$ ]] || die_usage "--sha must be a 40-char lowercase hex commit SHA"
   [[ -z "$approval_id" || "$approval_id" =~ ^gov-[a-z0-9_-]{4,80}$ ]] || die_usage "--approval-id must match ^gov-[a-z0-9_-]{4,80}$"
   if [[ -n "$branch" ]]; then
-    local norm_br="${branch#refs/heads/}"; norm_br="${norm_br#origin/}"
-    [[ "$norm_br" != "feat/v5-aurora-rewrite" && "$norm_br" != *v5-aurora-rewrite* ]] \
-      || die_gate "COMMERCIAL_BRANCH_HARD_LOCK: refusing to issue blast voucher for commercial branch $branch"
+    if _is_hard_locked_commercial_branch "$branch"; then
+      die_gate "COMMERCIAL_BRANCH_HARD_LOCK: refusing to issue blast voucher for commercial branch $branch"
+    fi
   fi
   ensure_dirs
   local ts actor voucher_json voucher_id rc=0 tmp_nul=""
@@ -587,8 +631,8 @@ cmd_issue_blast_voucher() {
   if [[ "$files_nul" == "1" ]]; then tmp_nul="$(mktemp "${TMPDIR:-/tmp}/oc-bv-files.XXXXXX")"; cat >"$tmp_nul"; fi
 
   set +e
-  voucher_json="$(python3 - "$scope" "$reason" "$ttl_hours" "$ts" "$actor" "$sha" "$branch" "$approval_id" "$explicit_id" "$files_json" "$tmp_nul" "${files[@]}" <<'PY'
-import datetime as dt, hashlib, json, os, re, sys
+  voucher_json="$(OC_GOV_ROOT_RESOLVED="$GOV_ROOT" python3 - "$scope" "$reason" "$ttl_hours" "$ts" "$actor" "$sha" "$branch" "$approval_id" "$explicit_id" "$files_json" "$tmp_nul" "${files[@]}" <<'PY'
+import datetime as dt, hashlib, json, os, pathlib, re, socket, stat, sys
 scope, reason, ttl_s, issued_iso, actor, sha, branch, approval_id, explicit_id, files_json, nul_path = sys.argv[1:12]
 raw_argv = sys.argv[12:]
 if "\n" in reason or "\r" in reason: raise SystemExit("--reason must be single-line")
@@ -611,7 +655,22 @@ for p in raw_list:
 files = sorted(files_set)
 if not files: raise SystemExit("--files must list at least one path")
 norm_branch = re.sub(r"^(?:refs/heads/|origin/)", "", branch.strip()) if branch.strip() else ""
-if norm_branch == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in norm_branch:
+def _single_trunk_allows(nb: str) -> bool:
+    prod_hosts = frozenset({"kl-mirror", "ser135234097086"})
+    skip_owner = os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1"
+    host_now = (os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None) or socket.gethostname()
+    if host_now in prod_hosts: return False
+    p = pathlib.Path(os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate") / "control" / "single-trunk-dogfood.json"
+    if not os.path.lexists(p): return False
+    try:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022) != 0: return False
+        if not skip_owner and os.geteuid() == 0 and str(p).startswith("/opt/openclaude/") and st.st_uid != 0: return False
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return isinstance(doc, dict) and doc.get("schemaVersion") == 1 and doc.get("enabled") is True and doc.get("host") == host_now and doc.get("host") not in prod_hosts and doc.get("trunkBranch") == nb
+    except Exception:
+        return False
+if (norm_branch == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in norm_branch) and not _single_trunk_allows(norm_branch):
     sys.stderr.write("COMMERCIAL_BRANCH_HARD_LOCK\n"); sys.exit(21)
 issued_dt = dt.datetime.fromisoformat(issued_iso.replace("Z", "+00:00"))
 issued_norm = issued_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -778,7 +837,7 @@ cmd_check_blast_radius() {
 # Single shared Python engine for blast_p1/blast_p3/record/list/decide_prep/decide_commit/reconcile/update_resume/resolve
 _pending_approval_py() {
   OC_GOV_ROOT_RESOLVED="$GOV_ROOT" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" python3 - "$@" <<'PY'
-import datetime as dt, hashlib, hmac, json, os, pathlib, re, secrets, stat, subprocess, sys
+import datetime as dt, hashlib, hmac, json, os, pathlib, re, secrets, socket, stat, subprocess, sys
 op, args = sys.argv[1], sys.argv[2:]
 SHA40_RE, SHA64_RE = re.compile(r"^[0-9a-f]{40}$"), re.compile(r"^[0-9a-f]{64}$")
 ID_RE, ID_FILE_RE = re.compile(r"^gov-[a-z0-9_-]{4,80}$"), re.compile(r"^gov-[a-z0-9_-]{4,80}\.json$")
@@ -1021,7 +1080,27 @@ def parse_agent_audit(raw: str):
         out["durationMs"] = int(dur)
     return out
 def norm_branch_name(b: str) -> str: return re.sub(r"^(?:refs/heads/|origin/)", "", str(b or "").strip())
-def is_commercial_branch(nb: str) -> bool: return nb == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in nb
+PROD_HOST_BLACKLIST = frozenset({"kl-mirror", "ser135234097086"})
+def _single_trunk_dogfood_trunk() -> str | None:
+    skip_owner = os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1"
+    host_now = (os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None) or socket.gethostname()
+    if host_now in PROD_HOST_BLACKLIST: return None
+    p = pathlib.Path(os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate") / "control" / "single-trunk-dogfood.json"
+    if not os.path.lexists(p): return None
+    try:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022) != 0: return None
+        if not skip_owner and os.geteuid() == 0 and str(p).startswith("/opt/openclaude/") and st.st_uid != 0: return None
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and doc.get("schemaVersion") == 1 and doc.get("enabled") is True and doc.get("host") == host_now and doc.get("host") not in PROD_HOST_BLACKLIST and isinstance(doc.get("trunkBranch"), str) and doc["trunkBranch"].strip():
+            return doc["trunkBranch"].strip()
+    except Exception:
+        return None
+    return None
+def is_commercial_branch(nb: str) -> bool:
+    if not (nb == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in nb): return False
+    allowed = _single_trunk_dogfood_trunk()
+    return allowed != nb
 def canonical_sort(val):
     if isinstance(val, list): return [canonical_sort(x) for x in val]
     return {k: canonical_sort(val[k]) for k in sorted(val.keys())} if isinstance(val, dict) else val
@@ -1724,8 +1803,9 @@ cmd_record_pending_approval() {
   [[ -z "$sha" || "$sha" =~ ^[0-9a-f]{40}$ ]] || die_usage "--sha must be a 40-char lowercase hex commit SHA"
   [[ "$ttl_hours" =~ ^[0-9]+([.][0-9]+)?$ ]] || die_usage "--ttl-hours must be a positive number"
   [[ -z "$total_files" || "$total_files" =~ ^[0-9]+$ ]] || die_usage "--total-files must be a non-negative integer"
-  local norm_br="${branch#refs/heads/}"; norm_br="${norm_br#origin/}"
-  [[ "$norm_br" != "feat/v5-aurora-rewrite" && "$norm_br" != *v5-aurora-rewrite* ]] || die_gate "COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止创建审批单"
+  if _is_hard_locked_commercial_branch "$branch"; then
+    die_gate "COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止创建审批单"
+  fi
   ensure_dirs; _assert_safe_dir_chain || die_gate "unsafe control directory chain"
   local lock_file="$PENDING_LOCKS_DIR/${id}.lock"
   [[ ! -L "$lock_file" ]] || die_gate "UNSAFE_LOCK_FILE: symlink lock file refused: $lock_file"
@@ -1896,8 +1976,7 @@ cmd_auto_audit_approval() {
     exit 21
   fi
   if [[ -n "${branch// /}" ]]; then
-    local norm_br="${branch#refs/heads/}"; norm_br="${norm_br#origin/}"
-    if [[ "$norm_br" == "feat/v5-aurora-rewrite" || "$norm_br" == *v5-aurora-rewrite* ]]; then
+    if _is_hard_locked_commercial_branch "$branch"; then
       echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止自动审计或建单" >&2
       exit 21
     fi
@@ -2206,8 +2285,7 @@ cmd_auto_audit_breaker() {
       *) die_usage "unknown auto-audit-breaker argument: $1" ;;
     esac
   done
-  local norm_br="${branch#refs/heads/}"; norm_br="${norm_br#origin/}"
-  if [[ "$norm_br" == "feat/v5-aurora-rewrite" || "$norm_br" == *v5-aurora-rewrite* ]]; then
+  if _is_hard_locked_commercial_branch "$branch"; then
     echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止自动审计解锁" >&2
     exit 21
   fi

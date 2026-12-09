@@ -3211,4 +3211,93 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('OCV5-1164 single-trunk dogfood config unlocks trunkBranch only on exact non-prod host while preserving DDL & prod-host hard locks', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-single-trunk-'))
+    try {
+      const ctrl = path.join(tmp, 'control')
+      mkdirSync(ctrl, { recursive: true })
+      const cfgPath = path.join(ctrl, 'single-trunk-dogfood.json')
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: tmp,
+        OC_GOVERNOR_NOW_ISO: '2026-12-09T03:00:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+      }
+
+      // 1. Without config file: feat/v5-aurora-rewrite remains fail-closed COMMERCIAL_BRANCH_HARD_LOCK
+      const locked = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-aurora-rewrite', '--files', 'packages/web-react/src/App.tsx'],
+        { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg' },
+      )
+      assert.notEqual(locked.status, 0)
+      assert.match(locked.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+
+      // 2. Valid dogfood config on matching host v3-dev-sg unlocks trunkBranch for normal files
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          host: 'v3-dev-sg',
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        }),
+        { mode: 0o644 },
+      )
+      chmodSync(cfgPath, 0o644)
+      const allowed = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-aurora-rewrite', '--files', 'packages/web-react/src/App.tsx'],
+        { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg' },
+      )
+      assert.equal(allowed.status, 0, allowed.stderr)
+
+      // 3. Destructive DDL is STILL blocked on single-trunk dogfood!
+      const ddlBlocked = runBash(
+        GOVERNOR_SH,
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--files',
+          'packages/commercial/src/db/migrations/20261209010000_drop_test.sql',
+          '--sql',
+          'DROP TABLE users;',
+        ],
+        { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg' },
+      )
+      assert.notEqual(ddlBlocked.status, 0)
+      assert.match(ddlBlocked.stderr, /DESTRUCTIVE_DDL_LOCKED/)
+
+      // 4. Wrong host or production host kl-mirror stays unconditionally fail-closed!
+      const wrongHost = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-aurora-rewrite', '--files', 'packages/web-react/src/App.tsx'],
+        { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: 'other-host' },
+      )
+      assert.notEqual(wrongHost.status, 0)
+      assert.match(wrongHost.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          host: 'kl-mirror',
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        }),
+        { mode: 0o644 },
+      )
+      chmodSync(cfgPath, 0o644)
+      const prodHost = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-aurora-rewrite', '--files', 'packages/web-react/src/App.tsx'],
+        { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: 'kl-mirror' },
+      )
+      assert.notEqual(prodHost.status, 0)
+      assert.match(prodHost.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })
