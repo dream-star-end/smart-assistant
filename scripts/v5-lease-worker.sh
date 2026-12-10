@@ -140,6 +140,436 @@ COMMIT;
 SQL
 }
 
+# ---------- 2c PR 预登记解析 (OCV5-1191) ----------
+# 扫描独立表 pr_lease 中到期轮询的 waiting 行（对旧 worker / 回滚完全不可见）：
+# - 受单 tick 数量与时长预算保护（OC_V5_LEASE_PR_MAX_PER_TICK / OC_V5_LEASE_PR_TICK_BUDGET_SEC），
+#   按 last_poll_at 公平轮转，错误按指数退避，绝不饿死 ready SHA 发车与 outbox 投递；
+# - 仍 OPEN 且 base 匹配 → 更新轮询时间戳等待下 tick；
+# - CLOSED / base 偏移 → CAS(changes()==1) 置 failed 并同事务写 outbox（并发 cancel 时无副作用）；
+# - MERGED 且 mergeCommitSha 已在 origin/$LEASE_BRANCH：
+#     * 若 live 已含 → CAS 直接 satisfied 并写 outbox；
+#     * 否则在单 BEGIN IMMEDIATE 事务中复用 _lp_open/_li_open 准入检查：
+#       - 若与现存显式 release-policy / allow-inflight 冲突 → 留在 pr_lease 延后重试（绝不卡死队列）；
+#       - 若存在 (owner, owner_uid, callback_session_key, ticket_ref) 完全等价且非 policy 的 ready ride →
+#         保留更严车道（full 优先，必要时原子升级目标行 lane=full，若 open 非 full train 在飞则延后）并取消本行；
+#       - 否则原子升格进 lease 表（复用同一 id，保留 pr_lease.created_at 作意图时间，
+#         result_json.prResolution.resolvedAt 记就绪时间供防抖/CI 宽限使用，同事务 supersede 旧 ride 且 full 优先）。
+# P2 #5/#7: CAS 终态迁移（区分“正常 CAS 未命中”与“真 SQLite 错误”，绝不中止整个 tick）；
+# 并在同一事务内写入一条终态墓碑归属记录到 lease 表（status 为 failed/satisfied，绝非 ready），
+# 确保即便回滚到旧版 worker 消费共享 outbox，也能准确反查 owner_uid / ticket_ref 完成会话降级投递。
+transition_pr_lease_with_outbox() { # <id> <from> <to> <detail> <body> [extra_set_sql] [terminal_sha]
+  local id="$1" from="$2" to="$3" detail="$4" body="$5" extra_set="${6:-}" tsha="${7:-}" tk tt
+  IFS=$'\t' read -r tk tt < <(pr_lease_callback_target "$id")
+  local result_patch result_merge now changed=""
+  now="$(lease_now)"
+  result_patch="$(jq -cn --arg d "$detail" '{detail:$d}')" || return 1
+  result_merge="$(lease_json_object_merge_sql result_json "$result_patch")" || return 1
+  if ! changed="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE _pr_cas(changed INTEGER);
+UPDATE pr_lease
+   SET status='$to', result_json=$result_merge, updated_at='$now' $extra_set
+ WHERE id='$(lease_q "$id")' AND status='$from';
+INSERT INTO _pr_cas VALUES(changes());
+INSERT OR IGNORE INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,callback_agent_id,
+                            want_sha,ticket_ref,notify_deadline,result_json,lane,created_at,updated_at)
+ SELECT p.id,p.resource,p.mode,'$to',p.owner,p.owner_uid,p.callback_session_key,p.callback_agent_id,
+        $( [[ -n "$tsha" ]] && printf "'%s'" "$(lease_q "$tsha")" || printf NULL ),
+        p.ticket_ref,p.notify_deadline,p.result_json,p.lane,p.created_at,'$now'
+   FROM pr_lease p
+  WHERE p.id='$(lease_q "$id")' AND (SELECT changed FROM _pr_cas)=1;
+INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
+ SELECT '$(lease_q "lease:$id:$to")','$(lease_transport_id "lease:$id:$to")','$(lease_q "$id")','$to','$(lease_q "$tk")','$(lease_q "$tt")','$(lease_q "$body")',
+        'pending',0,strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+        strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),'$now'
+  WHERE (SELECT changed FROM _pr_cas)=1;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$(lease_q "$id")','$to','$ACTOR','$(lease_q "$detail")','$now'
+  WHERE (SELECT changed FROM _pr_cas)=1;
+COMMIT;
+SELECT changed FROM _pr_cas;
+SQL
+)"; then
+    wlog "pr_lease $id $from→$to 写失败"
+    return 1
+  fi
+  if [[ "$changed" == 1 ]]; then
+    wlog "pr_lease $id $from→$to: $detail"
+  else
+    wlog "· [pr-resolve] pr_lease $id $from→$to CAS 未命中(可能已被 cancel)，无副作用跳过"
+  fi
+  return 0
+}
+
+_pr_poll_backoff_sec() { # <attempts> -> seconds (30*2^min(n,4), cap 300)
+  local n="${1:-0}" s
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  (( n > 4 )) && n=4
+  s=$(( 30 * (1 << n) ))
+  (( s > 300 )) && s=300
+  printf '%s\n' "$s"
+}
+
+resolve_pr_leases() {
+  local rows max_prs max_rows budget_sec start_epoch
+  max_prs="${OC_V5_LEASE_PR_MAX_PER_TICK:-$LEASE_PR_MAX_PER_TICK}"
+  max_rows="${OC_V5_LEASE_PR_MAX_ROWS_PER_TICK:-$LEASE_PR_MAX_ROWS_PER_TICK}"
+  budget_sec="${OC_V5_LEASE_PR_TICK_BUDGET_SEC:-$LEASE_PR_TICK_BUDGET_SEC}"
+  [[ "$max_prs" =~ ^[1-9][0-9]*$ ]] || max_prs=5
+  [[ "$max_rows" =~ ^[1-9][0-9]*$ ]] || max_rows=15
+  [[ "$budget_sec" =~ ^[1-9][0-9]*$ ]] || budget_sec=20
+  start_epoch="$(date -u +%s)"
+
+  rows="$(lease_sql "SELECT id||'|'||want_pr||'|'||owner||'|'||owner_uid||'|'||COALESCE(callback_session_key,'')||'|'||COALESCE(ticket_ref,'')||'|'||COALESCE(lane,'auto')||'|'||poll_attempts
+                       FROM pr_lease
+                      WHERE resource='$RESOURCE'
+                        AND status='waiting'
+                        AND mode='ride'
+                        AND (next_poll_at IS NULL OR next_poll_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+                      ORDER BY COALESCE(last_poll_at,'') ASC, seq ASC
+                      LIMIT $max_rows;")" || return 0
+  [[ -n "$rows" ]] || return 0
+
+  local -A pr_cache_state=()
+  local -A pr_cache_json=()
+  local -A pr_cache_err=()
+  local queried_prs=0 processed_rows=0 fetched=0 tip=""
+  local id pr_num owner uid sk tk lane poll_attempts
+  local pr_json pr_state pr_base pr_merge_sha pr_merged_at pr_url now backoff rem q_timeout eff_timeout
+
+  while IFS='|' read -r id pr_num owner uid sk tk lane poll_attempts; do
+    [[ -n "$id" && -n "$pr_num" ]] || continue
+    # P1 #3: 每行（含缓存命中）均检查总时长与行数硬预算，确保绝不挤占发车、结算与 outbox 投递。
+    rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
+    if (( processed_rows >= max_rows || rem <= 0 )); then
+      wlog "⏱ [pr-resolve] 达本 tick 预算(rows=${processed_rows}/${max_rows}, queried=${queried_prs}/${max_prs}, budget=${budget_sec}s)，剩余等待 PR 留待下 tick 轮转"
+      break
+    fi
+    processed_rows=$((processed_rows + 1))
+
+    if ! lease_valid_pr "$pr_num"; then
+      wlog "⚠ [pr-resolve] pr_lease $id 含非法 want_pr=$pr_num，跳过"
+      continue
+    fi
+
+    if [[ -z "${pr_cache_state[$pr_num]:-}" ]]; then
+      if (( queried_prs >= max_prs )); then
+        wlog "⏱ [pr-resolve] 达本 tick PR 查询上限(queried=${queried_prs}/${max_prs})，剩余等待 PR 留待下 tick 轮转"
+        break
+      fi
+      queried_prs=$((queried_prs + 1))
+      q_timeout="${OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC:-$LEASE_PR_QUERY_TIMEOUT_SEC}"
+      [[ "$q_timeout" =~ ^[1-9][0-9]*$ ]] || q_timeout=8
+      eff_timeout="$q_timeout"
+      (( rem < eff_timeout )) && eff_timeout="$rem"
+      if pr_json="$(OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC="$eff_timeout" lease_query_pr_status "$pr_num" 2>&1)"; then
+        pr_cache_state[$pr_num]="ok"
+        pr_cache_json[$pr_num]="$pr_json"
+      else
+        pr_cache_state[$pr_num]="err"
+        pr_cache_err[$pr_num]="${pr_json:0:200}"
+        wlog "⚠ [pr-resolve] 查询 PR #$pr_num 失败(退避重试): ${pr_json:0:200}"
+      fi
+    fi
+
+    now="$(lease_now)"
+    if [[ "${pr_cache_state[$pr_num]}" != "ok" ]]; then
+      backoff="$(_pr_poll_backoff_sec "$poll_attempts")"
+      lease_tx <<SQL || true
+BEGIN IMMEDIATE;
+UPDATE pr_lease
+   SET last_poll_at='$now',
+       next_poll_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+${backoff} seconds'),
+       poll_attempts=poll_attempts+1,
+       last_error='$(lease_q "${pr_cache_err[$pr_num]:-query failed}")',
+       updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='waiting';
+COMMIT;
+SQL
+      continue
+    fi
+
+    pr_json="${pr_cache_json[$pr_num]}"
+    pr_state="$(jq -r '.state' <<<"$pr_json")"
+    pr_base="$(jq -r '.baseRef' <<<"$pr_json")"
+    pr_merge_sha="$(jq -r '.mergeCommitSha' <<<"$pr_json")"
+    pr_merged_at="$(jq -r '.mergedAt' <<<"$pr_json")"
+    pr_url="$(jq -r '.url' <<<"$pr_json")"
+
+    if [[ "$pr_base" != "$LEASE_BRANCH" ]]; then
+      transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 目标分支偏移($pr_base ≠ $LEASE_BRANCH)" \
+        "$(lease_body_pr_base_mismatch "$id" "$pr_num" "$pr_base" "$LEASE_BRANCH" "$pr_url")" || true
+      continue
+    fi
+
+    case "$pr_state" in
+      OPEN)
+        lease_tx <<SQL || true
+BEGIN IMMEDIATE;
+UPDATE pr_lease
+   SET last_poll_at='$now', next_poll_at='$now', poll_attempts=0, last_error=NULL, updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='waiting';
+COMMIT;
+SQL
+        wlog "⏳ [pr-wait] pr_lease $id 等待 PR #$pr_num 合入 $LEASE_BRANCH"
+        continue
+        ;;
+      CLOSED)
+        transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 已关闭且未合入 $LEASE_BRANCH" \
+          "$(lease_body_pr_closed "$id" "$pr_num" "$LEASE_BRANCH" "$pr_url")" || true
+        continue
+        ;;
+      MERGED)
+        if ! lease_valid_sha "$pr_merge_sha"; then
+          wlog "⚠ [pr-resolve] PR #$pr_num 已合并但 mergeCommitSha 非法(${pr_merge_sha:-empty})，下 tick 重试"
+          continue
+        fi
+        if (( fetched == 0 )); then
+          rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
+          if (( rem <= 0 )); then
+            wlog "⏱ [pr-resolve] 达本 tick 预算，暂缓 git fetch 留待下 tick"
+            break
+          fi
+          if command -v timeout >/dev/null 2>&1; then
+            timeout "$rem" git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+          else
+            git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+          fi
+          tip="$(lease_remote_tip 2>/dev/null || true)"
+          fetched=1
+        fi
+        if [[ -z "$tip" ]] || ! lease_sha_contained "$pr_merge_sha" "$tip"; then
+          lease_tx <<SQL || true
+BEGIN IMMEDIATE;
+UPDATE pr_lease
+   SET last_poll_at='$now', next_poll_at='$now', last_error='waiting-origin-ref', updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='waiting';
+COMMIT;
+SQL
+          wlog "⏳ [pr-resolve] PR #$pr_num 已合并(${pr_merge_sha:0:12})，但 origin/$LEASE_BRANCH(tip ${tip:+${tip:0:12}}${tip:-?}) 尚未可见，下 tick 重试"
+          continue
+        fi
+
+        # 若 live 已包含该合并提交（例如被先发出的显式 policy/inflight 列车顺带上线），直接结算 satisfied。
+        local live_sha="" rel=""
+        if live_sha="$(lease_live_committed_sha 2>/dev/null)" && lease_sha_contained "$pr_merge_sha" "$live_sha"; then
+          rel="$(lease_live_rel_path)"
+          transition_pr_lease_with_outbox "$id" waiting satisfied \
+            "live=$rel sourceCommit=$live_sha ⊇ $pr_merge_sha (PR #$pr_num)" \
+            "$(lease_body_satisfied "$id" "$pr_merge_sha" "$rel" "$live_sha" "${pr_merge_sha:0:7}")" \
+            ", promoted_sha='$(lease_q "$pr_merge_sha")', last_poll_at='$now', last_error=NULL" \
+            "$pr_merge_sha" || true
+          continue
+        fi
+
+        # 事务外只读筛选同会话候选祖先 ride（git ancestry 检查必须在事务外；状态/lane/policy 将在事务内重新校验）。
+        local cand_sup_in="" old_id="" old_sha=""
+        if [[ -n "$sk" ]]; then
+          while IFS='|' read -r old_id old_sha; do
+            [[ -n "$old_id" && -n "$old_sha" && "$old_id" != "$id" && "$old_sha" != "$pr_merge_sha" ]] || continue
+            if lease_sha_contained "$old_sha" "$pr_merge_sha"; then
+              cand_sup_in+="${cand_sup_in:+,}'$(lease_q "$old_id")'"
+            fi
+          done < <(lease_sql "SELECT id||'|'||COALESCE(want_sha,'')
+                                FROM lease
+                               WHERE resource='$RESOURCE'
+                                 AND mode='ride'
+                                 AND status='registered'
+                                 AND callback_session_key='$(lease_q "$sk")'
+                                 AND json_extract(COALESCE(result_json,'{}'),'$.request.releasePolicy') IS NULL
+                                 AND json_extract(COALESCE(result_json,'{}'),'$.releasePolicyBinding') IS NULL
+                               ORDER BY seq ASC;" 2>/dev/null || true)
+        fi
+        local cand_sup_where="1=0"
+        [[ -n "$cand_sup_in" ]] && cand_sup_where="id IN ($cand_sup_in)"
+
+        local res_patch lp_views li_views outcome=""
+        res_patch="$(jq -cn \
+          --argjson prNum "$pr_num" \
+          --arg msha "$pr_merge_sha" \
+          --arg mergedAt "$pr_merged_at" \
+          --arg resolvedAt "$now" \
+          '{prResolution:{schema:1,prNumber:$prNum,mergeCommitSha:$msha,mergedAt:$mergedAt,resolvedAt:$resolvedAt}}')" || continue
+        lp_views="$(lease_policy_views_sql "$RESOURCE")" || continue
+        li_views="$(lease_inflight_views_sql)" || continue
+
+        outcome="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+$lp_views
+$li_views
+CREATE TEMP TABLE _pr_cur AS
+ SELECT id,resource,mode,owner,owner_uid,callback_session_key,callback_agent_id,ticket_ref,
+        COALESCE(lane,'auto') AS lane,notify_deadline,COALESCE(result_json,'{}') AS result_json,created_at
+   FROM pr_lease
+  WHERE id='$(lease_q "$id")' AND status='waiting';
+
+CREATE TEMP TABLE _pr_dup AS
+ SELECT id, COALESCE(lane,'auto') AS lane
+   FROM lease
+  WHERE resource='$RESOURCE'
+    AND mode='ride'
+    AND status='registered'
+    AND want_sha='$(lease_q "$pr_merge_sha")'
+    AND owner=(SELECT owner FROM _pr_cur)
+    AND owner_uid=(SELECT owner_uid FROM _pr_cur)
+    AND COALESCE(callback_session_key,'')=COALESCE((SELECT callback_session_key FROM _pr_cur),'')
+    AND COALESCE(ticket_ref,'')=COALESCE((SELECT ticket_ref FROM _pr_cur),'')
+    AND json_extract(COALESCE(result_json,'{}'),'$.request.releasePolicy') IS NULL
+    AND json_extract(COALESCE(result_json,'{}'),'$.releasePolicyBinding') IS NULL
+  ORDER BY seq ASC LIMIT 1;
+
+CREATE TEMP TABLE _pr_sup AS
+ SELECT id, COALESCE(lane,'auto') AS lane
+   FROM lease
+  WHERE resource='$RESOURCE'
+    AND mode='ride'
+    AND status='registered'
+    AND ($cand_sup_where)
+    AND json_extract(COALESCE(result_json,'{}'),'$.request.releasePolicy') IS NULL
+    AND json_extract(COALESCE(result_json,'{}'),'$.releasePolicyBinding') IS NULL;
+
+CREATE TEMP TABLE _pr_plan AS
+ SELECT
+   CASE
+     WHEN NOT EXISTS(SELECT 1 FROM _pr_cur) THEN 'gone'
+     WHEN EXISTS(SELECT 1 FROM _li_open WHERE inflight_mode<>'wait')
+       OR EXISTS(SELECT 1 FROM _lp_open WHERE want_sha='$(lease_q "$pr_merge_sha")' AND policy_mode<>'legacy')
+       THEN 'deferred_conflict'
+     WHEN EXISTS(SELECT 1 FROM _pr_dup) THEN
+       CASE
+         WHEN (SELECT lane FROM _pr_cur)='full'
+          AND (SELECT lane FROM _pr_dup)<>'full'
+          AND EXISTS(SELECT 1 FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed') AND COALESCE(lane,'auto')<>'full')
+           THEN 'deferred_open_train'
+         ELSE 'dedup'
+       END
+     ELSE 'promote'
+   END AS action,
+   CASE
+     WHEN (SELECT lane FROM _pr_cur)='full' OR EXISTS(SELECT 1 FROM _pr_sup WHERE lane='full') THEN 'full'
+     ELSE COALESCE((SELECT lane FROM _pr_cur),'auto')
+   END AS eff_lane,
+   (SELECT id FROM _pr_dup) AS dup_id;
+
+-- 1) 冲突或正在跑非 full open train：留在 pr_lease 延后重试，绝不污染或卡死 ready 队列。
+UPDATE pr_lease
+   SET last_poll_at='$now',
+       next_poll_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+30 seconds'),
+       last_error=CASE (SELECT action FROM _pr_plan)
+         WHEN 'deferred_conflict' THEN 'deferred:policy-or-inflight-conflict'
+         ELSE 'deferred:open-nonfull-train' END,
+       updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='waiting'
+   AND (SELECT action FROM _pr_plan) IN ('deferred_conflict','deferred_open_train');
+
+-- 2) 完全等价去重：保留更严车道（full 优先）后取消本预登记行。
+UPDATE lease
+   SET lane='full', updated_at='$now'
+ WHERE (SELECT action FROM _pr_plan)='dedup'
+   AND id=(SELECT dup_id FROM _pr_plan)
+   AND status='registered'
+   AND (SELECT lane FROM _pr_cur)='full'
+   AND COALESCE(lane,'auto')<>'full';
+
+UPDATE pr_lease
+   SET status='cancelled',
+       promoted_sha='$(lease_q "$pr_merge_sha")',
+       promoted_lease_id=(SELECT dup_id FROM _pr_plan),
+       last_poll_at='$now',
+       last_error=NULL,
+       result_json=json_set(COALESCE(result_json,'{}'),'$.supersededBy',(SELECT dup_id FROM _pr_plan)),
+       updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='waiting'
+   AND (SELECT action FROM _pr_plan)='dedup';
+
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$(lease_q "$id")','cancelled','$ACTOR',
+        'pr=#$pr_num resolved to $pr_merge_sha deduped into '||(SELECT dup_id FROM _pr_plan)||
+        CASE WHEN (SELECT lane FROM _pr_cur)='full' THEN ' (full-lane-preserved)' ELSE '' END,
+        '$now'
+  WHERE (SELECT action FROM _pr_plan)='dedup';
+
+-- 3) 正常升格：原 ID 写入 lease（保留 created_at 意图时间，$.prResolution.resolvedAt 记就绪时间），
+--    同事务标记 pr_lease=promoted 并 supersede 旧 ride（full 优先）。
+INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,callback_agent_id,
+                  want_sha,ticket_ref,notify_deadline,result_json,lane,created_at,updated_at)
+ SELECT c.id,c.resource,c.mode,'registered',c.owner,c.owner_uid,c.callback_session_key,c.callback_agent_id,
+        '$(lease_q "$pr_merge_sha")',c.ticket_ref,c.notify_deadline,
+        json_patch(CASE WHEN json_valid(c.result_json) AND json_type(c.result_json)='object' THEN c.result_json ELSE '{}' END,
+                   json('$(lease_q "$res_patch")')),
+        (SELECT eff_lane FROM _pr_plan),
+        c.created_at,'$now'
+   FROM _pr_cur c
+  WHERE (SELECT action FROM _pr_plan)='promote';
+
+UPDATE pr_lease
+   SET status='promoted',
+       promoted_sha='$(lease_q "$pr_merge_sha")',
+       promoted_lease_id='$(lease_q "$id")',
+       last_poll_at='$now',
+       last_error=NULL,
+       updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='waiting'
+   AND (SELECT action FROM _pr_plan)='promote';
+
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$(lease_q "$id")','pr-promoted','$ACTOR',
+        'pr=#$pr_num sha=$pr_merge_sha lane='||(SELECT eff_lane FROM _pr_plan),
+        '$now'
+  WHERE (SELECT action FROM _pr_plan)='promote';
+
+UPDATE lease
+   SET status='cancelled',
+       result_json=json_set(COALESCE(result_json,'{}'),'$.supersededBy','$(lease_q "$id")'),
+       updated_at='$now'
+ WHERE (SELECT action FROM _pr_plan)='promote'
+   AND id IN (SELECT id FROM _pr_sup)
+   AND status='registered';
+
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT s.id,'cancelled','$ACTOR',
+        'superseded by $(lease_q "$id") (pr=#$pr_num sha=$pr_merge_sha)','$now'
+   FROM _pr_sup s
+  WHERE (SELECT action FROM _pr_plan)='promote'
+    AND EXISTS(SELECT 1 FROM lease l WHERE l.id=s.id AND l.status='cancelled' AND json_extract(COALESCE(l.result_json,'{}'),'$.supersededBy')='$(lease_q "$id")');
+
+UPDATE outbox
+   SET status='expired',
+       last_error='superseded:by-newer-ride'
+ WHERE (SELECT action FROM _pr_plan)='promote'
+   AND lease_id IN (SELECT id FROM _pr_sup)
+   AND status='pending'
+   AND kind='alert';
+
+COMMIT;
+SELECT action||'|'||COALESCE(eff_lane,'')||'|'||COALESCE(dup_id,'') FROM _pr_plan;
+SQL
+)" || { wlog "⚠ [pr-resolve] pr_lease $id 升格事务失败，下 tick 重试"; continue; }
+
+        local act="" elane="" did=""
+        IFS='|' read -r act elane did <<<"$outcome"
+        case "$act" in
+          promote)
+            wlog "✓ [pr-promoted] lease $id: PR #$pr_num 已合入 $LEASE_BRANCH → want_sha=${pr_merge_sha:0:12} (lane=$elane)" ;;
+          dedup)
+            wlog "· [pr-resolve] pr_lease $id (PR #$pr_num → ${pr_merge_sha:0:12}) 已去重并入等价登记 $did" ;;
+          deferred_conflict)
+            wlog "⏳ [pr-resolve] pr_lease $id (PR #$pr_num → ${pr_merge_sha:0:12}) 与当前显式 policy/inflight 队列冲突，暂留 pr_lease 等本班完成后再升格" ;;
+          deferred_open_train)
+            wlog "⏳ [pr-resolve] pr_lease $id (PR #$pr_num, lane=full) 暂缓并入非 full 在飞列车，等本班完成后再处理" ;;
+          gone)
+            wlog "· [pr-resolve] pr_lease $id 已不在 waiting 状态，跳过" ;;
+        esac
+        ;;
+      *)
+        wlog "⚠ [pr-resolve] PR #$pr_num 状态未知(${pr_state:-?})，下 tick 重试"
+        ;;
+    esac
+  done <<<"$rows"
+}
+
 # ---------- 3 过期 / 告警 ----------
 expire_and_alert() {
   # granted(P3 才会有)超时:仅在执行器确认退出且 deploy.lock 可取时 revoke。
@@ -182,6 +612,31 @@ COMMIT;
 SQL
     wlog "ride $id 等待 ${age_h}h,已告警"
   done <<<"$rows"
+
+  # pr_lease 6h 未合并 → 告警一次/6h(不过期)
+  local pr_rows pr_num_col pr_tk pr_tt
+  pr_rows="$(lease_sql "SELECT id||'|'||created_at||'|'||want_pr FROM pr_lease
+                        WHERE resource='$RESOURCE' AND status='waiting' AND mode='ride'
+                          AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LEASE_RIDE_ALERT_SECONDS} seconds')
+                          AND (last_alert_at IS NULL OR last_alert_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LEASE_RIDE_ALERT_SECONDS} seconds'));")"
+  while IFS='|' read -r id created pr_num_col; do
+    [[ -n "$id" ]] || continue
+    age_h="$(lease_sql "SELECT CAST((julianday('now')-julianday('$created'))*24 AS INTEGER);")"
+    blocker="等待 PR #${pr_num_col} 合入 ${LEASE_BRANCH}（尚未合并）"
+    IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
+    local key hour; hour="$(lease_sql "SELECT strftime('%Y%m%d%H','now');")"; key="lease:$id:alert:$hour"
+    lease_tx <<SQL || continue
+.bail on
+CREATE TEMP TABLE IF NOT EXISTS _pr_alert_guard(ok INTEGER NOT NULL CHECK(ok = 1));
+DELETE FROM _pr_alert_guard;
+BEGIN IMMEDIATE;
+UPDATE pr_lease SET last_alert_at='$(lease_now)', updated_at='$(lease_now)' WHERE id='$id' AND status='waiting';
+INSERT INTO _pr_alert_guard(ok) VALUES(changes());
+$(lease_outbox_sql "$key" "$id" alert "$pr_tk" "$pr_tt" "$(lease_body_alert "$id" "$age_h" "$blocker")")
+COMMIT;
+SQL
+    wlog "pr_lease $id (PR #$pr_num_col) 等待 ${age_h}h,已告警"
+  done <<<"$pr_rows"
 }
 
 describe_blocker() {
@@ -198,23 +653,43 @@ describe_blocker() {
   echo "未知(worker 应已发车,请查 worker 日志)"
 }
 
-# 通用:CAS 状态迁移 + 同事务 outbox。
+# 通用:CAS 状态迁移 + 同事务 outbox（区分“正常 CAS 未命中”与“真 SQLite 错误”：
+# CAS 命中 0 行说明已被并发 cancel/状态变更，0 event / 0 outbox 优雅 no-op 返回 0，绝不中止整个 tick）。
 transition_with_outbox() { # <id> <from> <to> <detail> <body>
   local id="$1" from="$2" to="$3" detail="$4" body="$5" tk tt
   IFS=$'\t' read -r tk tt < <(lease_callback_target "$id")
-  local result_patch result_merge
+  local result_patch result_merge now changed=""
+  now="$(lease_now)"
   result_patch="$(jq -cn --arg d "$detail" '{detail:$d}')" || return 1
   result_merge="$(lease_json_object_merge_sql result_json "$result_patch")" || return 1
-  lease_tx <<SQL || { wlog "transition $id $from→$to 写失败"; return 1; }
+  if ! changed="$(lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
-UPDATE lease SET status='$to', result_json=$result_merge, updated_at='$(lease_now)'
- WHERE id='$id' AND status='$from';
-$(lease_outbox_sql "lease:$id:$to" "$id" "$to" "$tk" "$tt" "$body")
-$(lease_event_sql "$id" "$to" "$ACTOR" "$detail")
+CREATE TEMP TABLE _lease_cas(changed INTEGER);
+UPDATE lease SET status='$to', result_json=$result_merge, updated_at='$now'
+ WHERE id='$(lease_q "$id")' AND status='$from';
+INSERT INTO _lease_cas VALUES(changes());
+INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
+ SELECT '$(lease_q "lease:$id:$to")','$(lease_transport_id "lease:$id:$to")','$(lease_q "$id")','$to','$(lease_q "$tk")','$(lease_q "$tt")','$(lease_q "$body")',
+        'pending',0,strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+        strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),'$now'
+  WHERE (SELECT changed FROM _lease_cas)=1;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$(lease_q "$id")','$to','$ACTOR','$(lease_q "$detail")','$now'
+  WHERE (SELECT changed FROM _lease_cas)=1;
 COMMIT;
+SELECT changed FROM _lease_cas;
 SQL
-  wlog "lease $id $from→$to: $detail"
+)"; then
+    wlog "transition $id $from→$to 写失败"
+    return 1
+  fi
+  if [[ "$changed" == 1 ]]; then
+    wlog "lease $id $from→$to: $detail"
+  else
+    wlog "· transition $id $from→$to CAS 未命中(可能已被 cancel)，无副作用跳过"
+  fi
+  return 0
 }
 
 enqueue_lease_outbox() { # <id> <kind> <body> [db_key] [session_dedupe_like]  (不改状态)
@@ -535,6 +1010,19 @@ BEGIN IMMEDIATE;
 $(lease_event_sql "$ftid" "train-failed-notified" "$ACTOR" "target=$tip")
 COMMIT;
 SQL
+    else
+      # P2 #4: 晚于 train-failed-notified 才从 pr_lease 升格进来的旧当事申请（created_at <= ffin 且 want_sha = tip）：
+      # 独立置为 failed 并写回调，不触发同 target 自动重发，同时解除阻塞允许原 owner 明确重新登记重试。
+      targets="$(lease_sql "SELECT id FROM lease
+                             WHERE resource='$RESOURCE' AND mode='ride' AND status='registered'
+                               AND want_sha='$(lease_q "$tip")'
+                               AND created_at <= '$(lease_q "$ffin")'
+                             ORDER BY seq ASC;" 2>/dev/null || true)"
+      while read -r rid; do
+        [[ -n "$rid" ]] || continue
+        transition_with_outbox "$rid" registered failed "train $ftid(target ${tip:0:12})failed,同 target 不自动重发" \
+          "$(lease_body_failed "$rid" "列车 $ftid 失败: $freason" "${flog:-无日志}(target ${tip:0:12} 仍是分支 tip;修复后 push 新 tip 或人工放行后再 register)")"
+      done <<<"$targets"
     fi
     new_rides="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND created_at > '$(lease_q "$ffin")';")"
     [[ "$new_rides" -gt 0 ]] || { wlog "tip ${tip:0:12} 上一班 $ftid 已 failed 且无新 ride,不发车"; return 0; }
@@ -727,9 +1215,10 @@ backoff_sql() { # <attempts> → seconds(30·2^n,上限 600)
 
 deliver_ticket() { # <id> <tid> <ticket> <body> <attempts>
   local id="$1" tid="$2" ticket="$3" body="$4" attempts="$5" marked out uid
-  uid="$(lease_sql "SELECT l.owner_uid FROM outbox o JOIN lease l ON l.id=o.lease_id WHERE o.id='$(lease_q "$id")';")"
-  # train_alert 的 lease_id 是 train id,无 owner → 取最近一条持有该 ticket 的 lease 的 uid
+  uid="$(lease_sql "SELECT COALESCE((SELECT owner_uid FROM lease WHERE id=o.lease_id),(SELECT owner_uid FROM pr_lease WHERE id=o.lease_id)) FROM outbox o WHERE o.id='$(lease_q "$id")';")"
+  # train_alert 的 lease_id 是 train id,无 owner → 取最近一条持有该 ticket 的 lease/pr_lease 的 uid
   [[ -n "$uid" ]] || uid="$(lease_sql "SELECT owner_uid FROM lease WHERE ticket_ref='$(lease_q "$ticket")' ORDER BY seq DESC LIMIT 1;")"
+  [[ -n "$uid" ]] || uid="$(lease_sql "SELECT owner_uid FROM pr_lease WHERE ticket_ref='$(lease_q "$ticket")' ORDER BY seq DESC LIMIT 1;")"
   [[ -n "$uid" ]] || { retry_later "$id" "$attempts" "无法确定 ticket $ticket 归属 uid"; return; }
   marked="$(printf '%s\n\n<!-- lease-outbox %s -->' "$body" "$tid")"
   # 幂等:先查该 ticket 是否已有同 transport_id 的评论(写成功但响应丢失的情况)
@@ -737,13 +1226,13 @@ deliver_ticket() { # <id> <tid> <ticket> <body> <attempts>
   existing="$(task_cli "$uid" ticket get "$ticket" 2>/dev/null || true)"
   if [[ "$existing" == *"lease-outbox $tid"* ]]; then
     lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status=CASE WHEN EXISTS (SELECT 1 FROM lease l WHERE l.id=outbox.lease_id AND l.callback_session_key IS NOT NULL) THEN 'fallback_ticket' ELSE 'delivered' END, delivered_at='$(lease_now)' WHERE id='$(lease_q "$id")'; COMMIT;
+BEGIN IMMEDIATE; UPDATE outbox SET status=CASE WHEN EXISTS (SELECT 1 FROM lease l WHERE l.id=outbox.lease_id AND l.callback_session_key IS NOT NULL) OR EXISTS (SELECT 1 FROM pr_lease p WHERE p.id=outbox.lease_id AND p.callback_session_key IS NOT NULL) THEN 'fallback_ticket' ELSE 'delivered' END, delivered_at='$(lease_now)' WHERE id='$(lease_q "$id")'; COMMIT;
 SQL
     wlog "outbox $id 面板已有同 transport_id 评论,标记 delivered"; return
   fi
   if out="$(task_cli "$uid" ticket comment "$ticket" --body "$marked" 2>&1)"; then
     lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status=CASE WHEN EXISTS (SELECT 1 FROM lease l WHERE l.id=outbox.lease_id AND l.callback_session_key IS NOT NULL) THEN 'fallback_ticket' ELSE 'delivered' END, delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")'; COMMIT;
+BEGIN IMMEDIATE; UPDATE outbox SET status=CASE WHEN EXISTS (SELECT 1 FROM lease l WHERE l.id=outbox.lease_id AND l.callback_session_key IS NOT NULL) OR EXISTS (SELECT 1 FROM pr_lease p WHERE p.id=outbox.lease_id AND p.callback_session_key IS NOT NULL) THEN 'fallback_ticket' ELSE 'delivered' END, delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")'; COMMIT;
 SQL
     wlog "outbox $id → ticket $ticket delivered"
   else
@@ -754,7 +1243,7 @@ SQL
 deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   local id="$1" tid="$2" sk="$3" body="$4" attempts="$5" lid uid agent sid secret code resp
   lid="$(lease_sql "SELECT lease_id FROM outbox WHERE id='$(lease_q "$id")';")"
-  uid="$(lease_field "$lid" owner_uid)"; agent="${sk#agent:}"; agent="${agent%%:*}"; sid="${sk##*:}"
+  uid="$(lease_any_field "$lid" owner_uid)"; agent="${sk#agent:}"; agent="${agent%%:*}"; sid="${sk##*:}"
   local payload
   payload="$(jq -cn --arg uid "$uid" --arg sid "$sid" --arg agent "$agent" --arg cmid "$tid" --arg text "$body" '{uid:$uid,sessionId:$sid,agentId:$agent,clientMessageId:$cmid,text:$text}')"
   resp="$(lease_callback_post "" "$payload" 2>&1)" || { retry_later "$id" "$attempts" "callback: ${resp:0:200}"; return; }
@@ -790,7 +1279,7 @@ SQL
 fallback_session() { # <outbox id> <reason> — retain transport id, never inject twice
   local id="$1" reason="$2" lid tk body previous
   lid="$(lease_sql "SELECT lease_id FROM outbox WHERE id='$(lease_q "$id")';")"
-  tk="$(lease_field "$lid" ticket_ref)"
+  tk="$(lease_any_field "$lid" ticket_ref)"
   previous="$(lease_sql "SELECT last_error FROM outbox WHERE id='$(lease_q "$id")';")"
   body="$(lease_sql "SELECT body FROM outbox WHERE id='$(lease_q "$id")';")"
   body="$(printf '⚠ 原会话未确认唤醒：%s%s。此评论不代表会话已通知。\n\n%s' "$reason" "${previous:+ (此前: $previous)}" "$body")"
@@ -858,6 +1347,7 @@ main() {
   reconcile_trains
   # 失败只记日志:自动恢复出错不能挡住结算、发车与投递。
   autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
+  resolve_pr_leases || wlog "resolve_pr_leases 异常(下 tick 重试)"
   expire_and_alert
   settle_rides
   dispatch_train

@@ -32,6 +32,10 @@ LEASE_TRAIN_PLANNED_STALE_SECONDS="${OC_V5_LEASE_TRAIN_PLANNED_STALE_SECONDS:-12
 LEASE_TASK_CLI="${OC_V5_LEASE_TASK_CLI:-}"
 LEASE_TASK_CONTAINER_FMT="${OC_V5_LEASE_TASK_CONTAINER_FMT:-oc-v5-u%s}"
 LEASE_TICKET_SESSION_LOOKUP="${OC_V5_LEASE_TICKET_SESSION_LOOKUP:-auto}"
+LEASE_PR_QUERY_TIMEOUT_SEC="${OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC:-8}"
+LEASE_PR_MAX_PER_TICK="${OC_V5_LEASE_PR_MAX_PER_TICK:-5}"
+LEASE_PR_MAX_ROWS_PER_TICK="${OC_V5_LEASE_PR_MAX_ROWS_PER_TICK:-15}"
+LEASE_PR_TICK_BUDGET_SEC="${OC_V5_LEASE_PR_TICK_BUDGET_SEC:-20}"
 
 lease_die() { echo "✗ $*" >&2; exit 2; }
 lease_warn() { echo "⚠ $*" >&2; }
@@ -39,6 +43,7 @@ lease_need_tool() { command -v "$1" >/dev/null 2>&1 || lease_die "缺少必需�
 lease_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 lease_q() { printf "%s" "${1//\'/\'\'}"; }
 lease_valid_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+lease_valid_pr() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 lease_valid_id() { [[ "$1" =~ ^ls-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]]; }
 lease_valid_train_id() { [[ "$1" =~ ^tr-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]]; }
 lease_valid_label() { [[ -n "$1" && ${#1} -le 200 && "$1" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; }
@@ -121,10 +126,32 @@ lease_tx() {
   sqlite3 -cmd '.timeout 5000' "$LEASE_DB"
 }
 
+lease_schema_ready() {
+  [[ -f "$LEASE_DB" ]] || return 1
+  local ready
+  ready="$(sqlite3 -readonly -cmd '.timeout 5000' -noheader "$LEASE_DB" "
+SELECT CASE WHEN
+  (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('lease','train','outbox','event','pr_lease')) = 5
+  AND EXISTS(SELECT 1 FROM pragma_table_info('lease') WHERE name='lane')
+  AND EXISTS(SELECT 1 FROM pragma_table_info('train') WHERE name='lane')
+THEN 1 ELSE 0 END;" 2>/dev/null || echo 0)"
+  [[ "$ready" == 1 ]]
+}
+
 lease_init_db() {
   lease_need_tool sqlite3
-  mkdir -p "$(dirname "$LEASE_DB")"
-  sqlite3 -cmd '.timeout 5000' "$LEASE_DB" >/dev/null <<'SQL'
+  if lease_schema_ready; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$LEASE_DB")" 2>/dev/null || true
+  local schema_lock="${LEASE_DB}.schema.lock"
+  (
+    exec 213>"$schema_lock"
+    flock -w 30 213 || lease_die "lease-db.schema.lock 30s 内未取得"
+    if lease_schema_ready; then
+      exit 0
+    fi
+    sqlite3 -cmd '.timeout 5000' "$LEASE_DB" >/dev/null <<'SQL'
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=FULL;
 PRAGMA foreign_keys=ON;
@@ -153,6 +180,33 @@ CREATE TABLE IF NOT EXISTS lease (
 CREATE UNIQUE INDEX IF NOT EXISTS lease_one_granted_per_resource
   ON lease(resource) WHERE status = 'granted';
 CREATE INDEX IF NOT EXISTS lease_open ON lease(resource, status);
+
+CREATE TABLE IF NOT EXISTS pr_lease (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  resource TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('ride')),
+  status TEXT NOT NULL CHECK(status IN ('waiting','promoted','satisfied','cancelled','failed')),
+  owner TEXT NOT NULL,
+  owner_uid TEXT NOT NULL,
+  callback_session_key TEXT,
+  callback_agent_id TEXT NOT NULL DEFAULT 'main',
+  want_pr INTEGER NOT NULL,
+  ticket_ref TEXT,
+  lane TEXT NOT NULL DEFAULT 'auto',
+  notify_deadline TEXT,
+  last_alert_at TEXT,
+  last_poll_at TEXT,
+  next_poll_at TEXT,
+  poll_attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  promoted_sha TEXT,
+  promoted_lease_id TEXT,
+  result_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pr_lease_waiting ON pr_lease(resource, status, next_poll_at, last_poll_at);
 
 CREATE TABLE IF NOT EXISTS train (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,16 +256,17 @@ CREATE TABLE IF NOT EXISTS event (
   created_at TEXT NOT NULL
 );
 SQL
-  # OCV5-957: 旧库平滑兼容，自动补齐 lease.lane 与 train.lane 列（绝不破坏旧表数据）。
-  if ! sqlite3 -cmd '.timeout 5000' -noheader "$LEASE_DB" "PRAGMA table_info(lease);" \
-       | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
-    sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE lease ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
-  fi
-  if ! sqlite3 -cmd '.timeout 5000' -noheader "$LEASE_DB" "PRAGMA table_info(train);" \
-       | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
-    sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE train ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
-  fi
-  chmod 600 "$LEASE_DB" 2>/dev/null || true
+    # OCV5-957: 旧库平滑兼容，在独立 schema 锁下自动补齐 lease.lane 与 train.lane 列（绝不破坏旧表数据，消除并发 duplicate column 竞态）。
+    if ! sqlite3 -cmd '.timeout 5000' -noheader "$LEASE_DB" "PRAGMA table_info(lease);" \
+         | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
+      sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE lease ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
+    fi
+    if ! sqlite3 -cmd '.timeout 5000' -noheader "$LEASE_DB" "PRAGMA table_info(train);" \
+         | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
+      sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE train ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
+    fi
+    chmod 600 "$LEASE_DB" 2>/dev/null || true
+  )
 }
 
 # 进程级互斥(与 sqlite 锁叠加,防多进程同时建表/迁移;fd 211)。
@@ -228,6 +283,18 @@ lease_with_lock() {
 
 lease_field() { # <id> <field>
   lease_sql "SELECT $2 FROM lease WHERE id='$(lease_q "$1")' LIMIT 1;"
+}
+pr_lease_field() { # <id> <field>
+  lease_sql "SELECT $2 FROM pr_lease WHERE id='$(lease_q "$1")' LIMIT 1;"
+}
+lease_any_field() { # <id> <field> — 优先查 lease，不存在时回退查 pr_lease（供 outbox 投递与降级共享）。
+  local v
+  v="$(lease_sql "SELECT $2 FROM lease WHERE id='$(lease_q "$1")' LIMIT 1;")"
+  if [[ -n "$v" ]]; then
+    printf '%s\n' "$v"
+    return 0
+  fi
+  lease_sql "SELECT $2 FROM pr_lease WHERE id='$(lease_q "$1")' LIMIT 1;"
 }
 train_field() { # <id> <field>
   lease_sql "SELECT $2 FROM train WHERE id='$(lease_q "$1")' LIMIT 1;"
@@ -255,6 +322,15 @@ lease_callback_target() { # <lease_id> → 打印 "kind\ttarget"
   local id="$1" sk tk
   sk="$(lease_field "$id" callback_session_key)"
   tk="$(lease_field "$id" ticket_ref)"
+  if [[ -n "$sk" ]]; then printf 'session\t%s\n' "$sk"
+  elif [[ -n "$tk" ]]; then printf 'ticket\t%s\n' "$tk"
+  else printf 'log\t-\n'; fi
+}
+
+pr_lease_callback_target() { # <pr_lease_id> → 打印 "kind\ttarget"
+  local id="$1" sk tk
+  sk="$(pr_lease_field "$id" callback_session_key)"
+  tk="$(pr_lease_field "$id" ticket_ref)"
   if [[ -n "$sk" ]]; then printf 'session\t%s\n' "$sk"
   elif [[ -n "$tk" ]]; then printf 'ticket\t%s\n' "$tk"
   else printf 'log\t-\n'; fi
@@ -361,6 +437,7 @@ UPDATE outbox
    SET status = 'expired',
        last_error = CASE
          WHEN lease_id IN (SELECT id FROM lease WHERE status <> 'registered') THEN 'superseded:lease-closed'
+         WHEN lease_id IN (SELECT id FROM pr_lease WHERE status IN ('cancelled','failed','satisfied')) THEN 'superseded:pr-lease-closed'
          WHEN '$clear_cur' = '1' THEN 'superseded:ci-recovered-or-rerunning'
          ELSE 'superseded:tip-advanced'
        END
@@ -368,6 +445,7 @@ UPDATE outbox
    AND kind = 'alert'
    AND (
      lease_id IN (SELECT id FROM lease WHERE status <> 'registered')
+     OR lease_id IN (SELECT id FROM pr_lease WHERE status IN ('cancelled','failed','satisfied'))
      $cond_tip
    );
 COMMIT;
@@ -431,6 +509,124 @@ lease_sha_contained() { # <want> <base>
 
 lease_remote_tip() {
   git -C "$LEASE_REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" 2>/dev/null
+}
+
+# 探测 GitHub owner/repo slug（供 PR 预登记与 CI 查询复用）。
+lease_detect_gh_repo() {
+  if [[ -n "${OC_V5_GH_REPO:-}" ]]; then
+    printf '%s\n' "$OC_V5_GH_REPO"
+    return 0
+  fi
+  local url="" slug=""
+  url="$(git -C "$LEASE_REPO_ROOT" remote get-url origin 2>/dev/null || true)"
+  if [[ "$url" =~ github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(\.git)?$ ]]; then
+    slug="${BASH_REMATCH[1]}"
+    slug="${slug%.git}"
+    printf '%s\n' "$slug"
+    return 0
+  fi
+  return 1
+}
+
+# OCV5-1191: 查询 GitHub PR 权威状态，返回归一化单行 JSON：
+#   {"number":N,"state":"OPEN|MERGED|CLOSED","baseRef":"...","headRef":"...","headSha":"...","mergeCommitSha":"<40hex or empty>","mergedAt":"...","autoMerge":bool,"draft":bool,"url":"..."}
+# 安全边界：
+#   1) 空响应、多对象流、非对象或矛盾字段一律报非零（由调用方按瞬时 API 异常重试，绝不误判为业务终态）；
+#   2) GitHub REST API 对 OPEN PR 也可能返回临时 test-merge 的 merge_commit_sha；
+#      仅当明确已合并且 merged_at 非空、state 非 OPEN 时才视为 MERGED 并保留 40-hex mergeCommitSha，其余状态强制清空。
+# 支持 OC_V5_LEASE_PR_STATUS_CMD 离线测试桩（传入 <pr_number> 作为 $1）。
+lease_query_pr_status() { # <pr_number>
+  local pr_num="$1" gh_bin="${OC_V5_GH_BIN:-gh}" gh_repo="" raw="" norm=""
+  local q_timeout="${OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC:-$LEASE_PR_QUERY_TIMEOUT_SEC}"
+  [[ "$q_timeout" =~ ^[1-9][0-9]*$ ]] || q_timeout=8
+  lease_valid_pr "$pr_num" || { echo "非法 PR 号:$pr_num" >&2; return 2; }
+  if [[ -n "${OC_V5_LEASE_PR_STATUS_CMD:-}" ]]; then
+    if command -v timeout >/dev/null 2>&1; then
+      raw="$(timeout "$q_timeout" bash -c "$OC_V5_LEASE_PR_STATUS_CMD" -- "$pr_num" 2>&1)" || {
+        printf '%s\n' "${raw:0:240}" >&2
+        return 1
+      }
+    else
+      raw="$(bash -c "$OC_V5_LEASE_PR_STATUS_CMD" -- "$pr_num" 2>&1)" || {
+        printf '%s\n' "${raw:0:240}" >&2
+        return 1
+      }
+    fi
+  else
+    command -v "$gh_bin" >/dev/null 2>&1 || { echo "缺少 gh CLI:$gh_bin" >&2; return 1; }
+    gh_repo="$(lease_detect_gh_repo)" || { echo "无法从 origin 识别 GitHub 仓库(可设 OC_V5_GH_REPO)" >&2; return 1; }
+    if command -v timeout >/dev/null 2>&1; then
+      raw="$(timeout "$q_timeout" "$gh_bin" api "repos/${gh_repo}/pulls/${pr_num}" 2>&1)" || {
+        printf '%s\n' "${raw:0:240}" >&2
+        return 1
+      }
+    else
+      raw="$("$gh_bin" api "repos/${gh_repo}/pulls/${pr_num}" 2>&1)" || {
+        printf '%s\n' "${raw:0:240}" >&2
+        return 1
+      }
+    fi
+  fi
+  if [[ -z "${raw//[[:space:]]/}" ]]; then
+    echo "PR #${pr_num} 返回空响应" >&2
+    return 1
+  fi
+  norm="$(jq -sce --argjson expect_num "$pr_num" '
+    if length != 1 or (.[0] | type) != "object" then error("expected single JSON object") else .[0] end
+    | (.number) as $num
+    | if ($num | type) != "number" or $num != $expect_num then error("pr number missing or mismatch") else . end
+    | ((.state // "") | if type == "string" then ascii_upcase else "" end) as $raw_state
+    | (.merged) as $merged_flag
+    | if ($merged_flag != null) and (($merged_flag | type) != "boolean") then error("invalid merged field type") else . end
+    | (if has("merged_at") then .merged_at elif has("mergedAt") then .mergedAt else null end) as $merged_at_raw
+    | if ($merged_at_raw != null) and (
+        ($merged_at_raw | type) != "string"
+        or ($merged_at_raw | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$") | not)
+      ) then error("invalid merged_at type or timestamp format") else . end
+    | ($merged_at_raw != null) as $has_merged_at
+    | (
+        if $raw_state == "OPEN" then
+          if ($merged_flag == true) or $has_merged_at then error("inconsistent open pr has merged metadata")
+          else "OPEN" end
+        elif $raw_state == "MERGED" then
+          if ($merged_flag == false) or ($has_merged_at | not) then error("inconsistent merged pr state")
+          else "MERGED" end
+        elif $raw_state == "CLOSED" then
+          if ($merged_flag == true) then
+            if ($has_merged_at | not) then error("merged=true without merged_at")
+            else "MERGED" end
+          elif ($merged_flag == false) then
+            if $has_merged_at then error("merged=false with merged_at")
+            else "CLOSED" end
+          else
+            error("closed pr missing boolean merged field")
+          end
+        else
+          error("invalid or missing pr state")
+        end
+      ) as $st
+    | (.base.ref // .baseRefName // .baseRef // "") as $base
+    | if ($base | type) != "string" or ($base | length) == 0 then error("missing base ref") else . end
+    | (if $st == "MERGED" then (.merge_commit_sha // .mergeCommit.oid // .mergeCommitSha // "") else "" end) as $msha
+    | if $st == "MERGED" and (($msha | type) != "string" or ($msha | test("^[0-9a-f]{40}$") | not)) then error("merged pr missing 40-hex mergeCommitSha") else . end
+    | {
+        number: $num,
+        state: $st,
+        baseRef: $base,
+        headRef: (.head.ref // .headRefName // .headRef // ""),
+        headSha: (.head.sha // .headRefOid // .headSha // ""),
+        mergeCommitSha: $msha,
+        mergedAt: (if $st == "MERGED" then $merged_at_raw else "" end),
+        autoMerge: ((.auto_merge // .autoMergeRequest // .autoMerge) | (. != null and . != false)),
+        draft: ((.draft // .isDraft // false) == true),
+        url: (.html_url // .url // "")
+      }
+  ' <<<"$raw" 2>&1)" || {
+    echo "PR #${pr_num} 状态解析失败: ${norm:0:200}" >&2
+    return 1
+  }
+  [[ -n "${norm//[[:space:]]/}" ]] || { echo "PR #${pr_num} 归一化输出为空" >&2; return 1; }
+  printf '%s\n' "$norm"
 }
 
 # 是否有真正的 deploy 执行器在跑。只认 argv 精确形态(argv[i] 以 deploy-v5-selfhost.sh 结尾且下一个是 --deploy/--cutover/--bootstrap),
@@ -503,6 +699,25 @@ lease_body_train_alert() { # <train_id> <status> <reason>
 🚨 train $1 进入 $2
 - 原因: $3
 - 发车暂停(open train 占位)。autorecover(OCV5-420)确认现场稳定绿后自动结束本班并重跑;兜底失败或超时自动开工单派给 AI。无需人工。
+EOF
+}
+
+lease_body_pr_closed() { # <lease_id> <pr_num> <branch> [url]
+  cat <<EOF
+🎫 lease $1(deploy:selfhost/ride)失败 — 预登记 PR #$2 已关闭且未合入 $3
+- PR: ${4:-#$2}
+- 状态: CLOSED（未合并，已自动终止预登记）
+下一步:如需上线请重新打开/新建 PR 后再 \`oc-lease register --mode ride --pr <新PR号>\`。
+EOF
+}
+
+lease_body_pr_base_mismatch() { # <lease_id> <pr_num> <actual_base> <expected_branch> [url]
+  cat <<EOF
+🎫 lease $1(deploy:selfhost/ride)失败 — 预登记 PR #$2 目标分支偏移
+- PR: ${5:-#$2}
+- 实际目标分支: $3（期望发版分支: $4）
+- 预登记已自动终止，不会带该 PR 上线。
+下一步:若需上 selfhost 请将 PR 目标分支改为 $4 后重新登记。
 EOF
 }
 
