@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1059,6 +1060,7 @@ exit 2`,
       assert.equal(sr.status, 1, `expected short-flag smuggle ${JSON.stringify(shortSmuggle)} to fail closed`)
     }
 
+    rmSync(f.ghLog, { force: true })
     writeFileSync(
       f.prJsonFile,
       JSON.stringify({
@@ -1074,6 +1076,7 @@ exit 2`,
     const mqBlocked = f.runGuard(['pr', 'merge', '1193', '--squash'])
     assert.equal(mqBlocked.status, 1)
     assert.match(mqBlocked.stderr, /Merge Queue branch/)
+    assert.equal(f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')), false)
 
     writeFileSync(
       f.prJsonFile,
@@ -1253,11 +1256,12 @@ exit 0
       rmSync(f.ghLog, { force: true })
     }
 
-    // 3. Merge Queue protection on gh 2.45.0: true, null, missing, or non-boolean isMergeQueueEnabled ALL fail closed!
+    // 3. Merge Queue protection on gh 2.45.0: true, null, missing, 0, or non-boolean isMergeQueueEnabled ALL fail closed!
     for (const [mqVal, expectedPattern] of [
       [true, /Merge Queue branch/],
       [null, /missing or non-boolean isMergeQueueEnabled/],
       ['false', /missing or non-boolean isMergeQueueEnabled/],
+      [0, /missing or non-boolean isMergeQueueEnabled/],
       ['OMIT', /missing or non-boolean isMergeQueueEnabled/],
     ] as const) {
       const prNode: Record<string, unknown> = {
@@ -1346,13 +1350,60 @@ exit 0
     assert.equal(f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')), false)
     rmSync(f.ghLog, { force: true })
 
-    // 6. Standard portless GHES hostname succeeds with `--hostname ghe.internal.example`, while `host:port` or malformed URL fails closed!
+    // 6. Standard portless GHES hostname (both multi-label and single-label intranet host) succeeds, while `host:port` or malformed URL fails closed!
+    for (const ghesHost of ['ghe.internal.example', 'ghe-intranet']) {
+      writeFileSync(
+        basicViewJsonFile,
+        JSON.stringify({
+          number: 88,
+          url: `https://${ghesHost}/dream-star-end/openclaude/pull/88`,
+          baseRefName: 'feat/experimental-branch',
+          headRefName: 'feat/ui-polish',
+          headRefOid: f.nonSqlHeadSha,
+        }),
+      )
+      writeFileSync(
+        gqlRespJsonFile,
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 88,
+                url: `https://${ghesHost}/dream-star-end/openclaude/pull/88`,
+                baseRefName: 'feat/experimental-branch',
+                baseRefOid: f.trunkSha,
+                headRefName: 'feat/ui-polish',
+                headRefOid: f.nonSqlHeadSha,
+                isMergeQueueEnabled: false,
+              },
+            },
+          },
+        }),
+      )
+      const ghesRes = f.runGuard(['pr', 'merge', '88', '--merge'], {
+        OC_REAL_GH_BIN: gh245Bin,
+        MOCK_EXPECTED_GQL_HOST: ghesHost,
+      })
+      assert.equal(ghesRes.status, 0, ghesRes.stderr)
+      assert.equal(
+        f.readLines(f.ghLog).some((l) => l.includes(`api graphql --hostname ${ghesHost}`)),
+        true,
+      )
+      rmSync(f.ghLog, { force: true })
+    }
+
+    // 7. Pre-exec temp-file hygiene: caller-exported gov_err_file / pr_view_err_file MUST NEVER be unlinked, and owned mktemp files MUST not leak!
+    const isoTmpDir = mkdtempSync(path.join(f.dir, 'iso-tmp-'))
+    const callerSentinelGov = path.join(f.dir, 'caller-gov-sentinel.txt')
+    const callerSentinelView = path.join(f.dir, 'caller-view-sentinel.txt')
+    writeFileSync(callerSentinelGov, 'keep-gov\n')
+    writeFileSync(callerSentinelView, 'keep-view\n')
     writeFileSync(
       basicViewJsonFile,
       JSON.stringify({
-        number: 88,
-        url: 'https://ghe.internal.example/dream-star-end/openclaude/pull/88',
-        baseRefName: 'feat/experimental-branch',
+        number: 78,
+        url: 'https://github.com/dream-star-end/openclaude/pull/78',
+        baseRefName: 'feat/v5-aurora-rewrite',
         headRefName: 'feat/ui-polish',
         headRefOid: f.nonSqlHeadSha,
       }),
@@ -1363,9 +1414,9 @@ exit 0
         data: {
           repository: {
             pullRequest: {
-              number: 88,
-              url: 'https://ghe.internal.example/dream-star-end/openclaude/pull/88',
-              baseRefName: 'feat/experimental-branch',
+              number: 78,
+              url: 'https://github.com/dream-star-end/openclaude/pull/78',
+              baseRefName: 'feat/v5-aurora-rewrite',
               baseRefOid: f.trunkSha,
               headRefName: 'feat/ui-polish',
               headRefOid: f.nonSqlHeadSha,
@@ -1375,15 +1426,16 @@ exit 0
         },
       }),
     )
-    const ghesRes = f.runGuard(['pr', 'merge', '88', '--merge'], {
+    const fastPathCleanRes = f.runGuard(['pr', 'merge', '78', '--squash'], {
       OC_REAL_GH_BIN: gh245Bin,
-      MOCK_EXPECTED_GQL_HOST: 'ghe.internal.example',
+      TMPDIR: isoTmpDir,
+      gov_err_file: callerSentinelGov,
+      pr_view_err_file: callerSentinelView,
     })
-    assert.equal(ghesRes.status, 0, ghesRes.stderr)
-    assert.equal(
-      f.readLines(f.ghLog).some((l) => l.includes('api graphql --hostname ghe.internal.example')),
-      true,
-    )
+    assert.equal(fastPathCleanRes.status, 0, fastPathCleanRes.stderr)
+    assert.equal(existsSync(callerSentinelGov), true, 'caller gov_err_file env var must NEVER be deleted')
+    assert.equal(existsSync(callerSentinelView), true, 'caller pr_view_err_file env var must NEVER be deleted')
+    assert.deepEqual(readdirSync(isoTmpDir), [], 'owned mktemp files must be cleaned up before exec')
     rmSync(f.ghLog, { force: true })
 
     for (const badUrl of [

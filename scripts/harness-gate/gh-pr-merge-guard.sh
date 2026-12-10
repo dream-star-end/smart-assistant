@@ -496,10 +496,19 @@ if [[ -n "$pr_sel" && "$pr_sel" == -* ]]; then
   exit 2
 fi
 
+unset pr_view_err_file gov_err_file
+declare -a _owned_tmp_files=()
+_cleanup_owned_tmp_files() {
+  if (( ${#_owned_tmp_files[@]} > 0 )); then
+    rm -f -- "${_owned_tmp_files[@]}" 2>/dev/null || true
+    _owned_tmp_files=()
+  fi
+}
+
 _exec_locked_merge() {
   local locked_sha="$1"
   local allow_no_inject="${2:-0}"
-  rm -f -- "${pr_view_err_file:-}" "${gov_err_file:-}" 2>/dev/null || true
+  _cleanup_owned_tmp_files
   if (( has_match_head_commit == 1 || allow_no_inject == 1 )); then
     exec "$REAL_GH" "${argv[@]}"
   fi
@@ -672,8 +681,8 @@ declare -a view_base_args=(pr view)
 (( ${#repo_args[@]} > 0 )) && view_base_args+=("${repo_args[@]}")
 
 pr_view_err_file="$(mktemp "${TMPDIR:-/tmp}/oc-gh-merge-guard.XXXXXX")"
-cleanup_tmp() { rm -f -- "$pr_view_err_file" 2>/dev/null || true; }
-trap cleanup_tmp EXIT
+_owned_tmp_files+=("$pr_view_err_file")
+trap _cleanup_owned_tmp_files EXIT
 
 set +e
 pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid,isMergeQueueEnabled 2>"$pr_view_err_file")"
@@ -710,7 +719,7 @@ if isinstance(num_raw, bool) or not isinstance(num_raw, int) or num_raw <= 0:
 
 # Reject host:port per gh 2.45.0 ghinstance.HostnameValidator (no ':' allowed in --hostname).
 m = re.match(
-    r"^https?://([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/pull/([1-9][0-9]*)/?$",
+    r"^https?://([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/pull/([1-9][0-9]*)/?$",
     url,
     re.IGNORECASE,
 )
@@ -1149,10 +1158,7 @@ if [[ ! -x "$GOV_BIN" || -d "$GOV_BIN" ]]; then
 fi
 
 gov_err_file="$(mktemp "${TMPDIR:-/tmp}/oc-gh-merge-gov.XXXXXX")"
-cleanup_all() {
-  rm -f -- "$pr_view_err_file" "$gov_err_file" 2>/dev/null || true
-}
-trap cleanup_all EXIT
+_owned_tmp_files+=("$gov_err_file")
 
 pr_conv_key="pr:${targetRepoSlug:-local}:${pr_num}"
 set +e
