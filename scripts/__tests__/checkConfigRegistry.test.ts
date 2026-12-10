@@ -383,4 +383,95 @@ describe('check-config-registry baseline idempotency, CLI flags & monotonic guar
     assert.equal(pkg.scripts['check:config-registry'], 'tsx scripts/check-config-registry.ts --enforce')
     assert.equal(CONFIG_REGISTRY_BASELINE_PATH, BASELINE_REL_PATH)
   })
+
+  test('supports sharded configRegistry/specs/*.ts modules and enforces non-increasing direct process.env ceiling on non-entrypoints', (t) => {
+    const { dir, put } = makeFixtureRepo(t)
+    put(
+      'packages/commercial/src/configRegistry/specs/poolAndSchedulers.ts',
+      `
+import type { ConfigKeySpec } from '../types.js'
+export const EXTRA_SHARD_SPECS: ConfigKeySpec[] = [
+  {
+    id: 'shard_pool_knob',
+    settingKey: 'shard_pool_knob',
+    envKey: 'OC_SHARD_POOL_KNOB',
+    tier: 'L1',
+    sensitivity: 'internal',
+    defaultModelHint: 'gpt-6-luna-remote',
+  },
+]
+`,
+    )
+    put(
+      'packages/commercial/src/bootstrap/entryBoot.ts',
+      `
+export function bootFromEntrypoint() {
+  return process.env.OC_SHARD_POOL_KNOB
+}
+`,
+    )
+    put(
+      'packages/commercial/src/domainWorker.ts',
+      `
+export function readInjected(env: NodeJS.ProcessEnv) {
+  return env.OC_SHARD_POOL_KNOB
+}
+export function existingDirect() {
+  return process.env.REGISTERED_L0_KEY
+}
+`,
+    )
+
+    assert.equal(runInProc(['--root', dir, '--write-baseline']).status, 0)
+    const green = runInProc(['--root', dir, '--enforce'])
+    assert.equal(green.status, 0, green.stderr)
+
+    // Adding a direct process.env.* read in an entrypoint/bootstrap file stays within non-entrypoint ceiling
+    put(
+      'packages/commercial/src/bootstrap/entryBoot.ts',
+      `
+export function bootFromEntrypoint() {
+  return [process.env.OC_SHARD_POOL_KNOB, process.env.REGISTERED_L0_KEY]
+}
+`,
+    )
+    assert.equal(runInProc(['--root', dir, '--enforce']).status, 0)
+
+    // Adding a new bare process.env.* read in a non-entrypoint file (even for a registered key!) trips ceiling
+    put(
+      'packages/commercial/src/newSprawl.ts',
+      `
+export function badDirectSprawl() {
+  return process.env.OC_SHARD_POOL_KNOB
+}
+`,
+    )
+    const ceilingRed = runInProc(['--root', dir, '--enforce'])
+    assert.equal(ceilingRed.status, 1)
+    assert.match(ceilingRed.stderr, /CFG-DIRECT-PROCESS-ENV-CEILING/)
+
+    // Refactoring newSprawl.ts to accept injected env parameter passes cleanly
+    put(
+      'packages/commercial/src/newSprawl.ts',
+      `
+export function cleanInjected(env: NodeJS.ProcessEnv) {
+  return env.OC_SHARD_POOL_KNOB
+}
+`,
+    )
+    assert.equal(runInProc(['--root', dir, '--enforce']).status, 0)
+
+    // Secret leak inside a configRegistry/specs/*.ts shard is caught fail-closed
+    put(
+      'packages/commercial/src/configRegistry/specs/l0Secrets.ts',
+      `
+export const LEAKY_SHARD = [
+  { id: 'shard_jwt_secret', envKey: 'SHARD_JWT_SECRET', settingKey: 'shard_jwt_secret', tier: 'L0', sensitivity: 'secret' },
+]
+`,
+    )
+    const shardLeak = runInProc(['--root', dir, '--enforce'])
+    assert.equal(shardLeak.status, 1)
+    assert.match(shardLeak.stderr, /CFG-L0-SECRET-LEAK/)
+  })
 })

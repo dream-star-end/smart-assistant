@@ -191,8 +191,40 @@ SKIPPED_PROTECTED=0
 SKIPPED_UNMERGED=0
 SKIPPED_DIRTY=0
 SKIPPED_RECENT=0
+SKIPPED_LEASED=0
 SKIPPED_MISSING=0
 RECLAIM_KB=0
+
+# Returns 0 if worktree has an active (unexpired) .oc-wt-lease.json; 1 otherwise.
+has_active_lease() {
+  local wt_path="$1"
+  local lease_file="$wt_path/.oc-wt-lease.json"
+  [[ -f "$lease_file" ]] || return 1
+  local expires_epoch=""
+  expires_epoch="$(python3 -c '
+import datetime, json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    raw = data.get("expiresAt")
+    if isinstance(raw, (int, float)):
+        print(int(raw))
+    elif isinstance(raw, str) and raw.strip():
+        s = raw.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        print(int(dt.timestamp()))
+except Exception:
+    pass
+' "$lease_file" 2>/dev/null || true)"
+  if [[ "$expires_epoch" =~ ^[0-9]+$ ]] && (( NOW_EPOCH < expires_epoch )); then
+    return 0
+  fi
+  return 1
+}
 
 declare -a WT_PATHS=()
 declare -a WT_HEADS=()
@@ -244,6 +276,13 @@ for idx in "${!WT_PATHS[@]}"; do
     continue
   fi
 
+  # Invariant: active .oc-wt-lease.json protects the worktree until expiresAt
+  if has_active_lease "$wt_path"; then
+    SKIPPED_LEASED=$((SKIPPED_LEASED + 1))
+    echo "  [SKIP:leased]   ${wt_path}"
+    continue
+  fi
+
   # Invariant: merged=YES
   if [[ -z "$wt_head" ]] || ! git -C "$REPO_DIR" merge-base --is-ancestor "$wt_head" "$TARGET_BRANCH" 2>/dev/null; then
     SKIPPED_UNMERGED=$((SKIPPED_UNMERGED + 1))
@@ -251,8 +290,8 @@ for idx in "${!WT_PATHS[@]}"; do
     continue
   fi
 
-  # Invariant: dirty=0
-  dirty_count="$(git --no-optional-locks -C "$wt_path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+  # Invariant: dirty=0 (ignore expired .oc-wt-lease.json metadata file)
+  dirty_count="$(git --no-optional-locks -C "$wt_path" status --porcelain 2>/dev/null | { grep -vxF '?? .oc-wt-lease.json' || true; } | wc -l | tr -d ' ')"
   if [[ "$dirty_count" != "0" ]]; then
     SKIPPED_DIRTY=$((SKIPPED_DIRTY + 1))
     echo "  [SKIP:dirty]    ${wt_path} (dirty=${dirty_count})"
@@ -277,6 +316,7 @@ for idx in "${!WT_PATHS[@]}"; do
 
   if [[ "$MODE" == "apply" ]]; then
     echo "  [REMOVE]        ${wt_path} (merged=YES dirty=0 age=${age_h}h size=${size_mb}MB)"
+    rm -f -- "$wt_path/.oc-wt-lease.json" 2>/dev/null || true
     if git -C "$REPO_DIR" worktree remove "$wt_path"; then
       REMOVED=$((REMOVED + 1))
     else
@@ -292,4 +332,4 @@ if [[ "$MODE" == "apply" ]]; then
 fi
 
 RECLAIM_MB=$(( RECLAIM_KB / 1024 ))
-echo "[gc-worktrees] summary: total=${TOTAL} eligible=${ELIGIBLE} removed=${REMOVED} reclaimable=${RECLAIM_MB}MB skipped(protected=${SKIPPED_PROTECTED}, nonWt=${SKIPPED_NON_WT}, unmerged=${SKIPPED_UNMERGED}, dirty=${SKIPPED_DIRTY}, recent=${SKIPPED_RECENT}, missing=${SKIPPED_MISSING})"
+echo "[gc-worktrees] summary: total=${TOTAL} eligible=${ELIGIBLE} removed=${REMOVED} reclaimable=${RECLAIM_MB}MB skipped(protected=${SKIPPED_PROTECTED}, nonWt=${SKIPPED_NON_WT}, leased=${SKIPPED_LEASED}, unmerged=${SKIPPED_UNMERGED}, dirty=${SKIPPED_DIRTY}, recent=${SKIPPED_RECENT}, missing=${SKIPPED_MISSING})"

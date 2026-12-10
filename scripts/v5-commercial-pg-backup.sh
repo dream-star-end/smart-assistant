@@ -43,6 +43,9 @@ PSQL="${V5CB_PSQL:-psql}"
 PG_AS="${V5CB_PG_AS-postgres}"
 SYSTEMCTL="${V5CB_SYSTEMCTL:-systemctl}"
 POLL="${V5CB_POLL_SEC:-15}"
+STREAM_TO_R2="${V5CB_STREAM_TO_R2:-0}"
+ZSTD="${V5CB_ZSTD:-zstd}"
+ZSTD_LEVEL="${V5CB_ZSTD_LEVEL:-3}"
 
 # The helper's settings for the commercial bucket (env from the unit's EnvironmentFile wins).
 export V5SB_DB="$DB" V5SB_PSQL="$PSQL" V5SB_PG_AS="$PG_AS"
@@ -165,18 +168,175 @@ newest_files_dir() {
   printf '%s' "$last"
 }
 
+# Stream inspector for V5CB_STREAM_TO_R2=1: forwards the pg_dump -Fc custom archive
+# unchanged while checking the PGDMP magic header and verifying via `pg_restore --list`
+# that the archive TOC contains >= 1 TABLE DATA entry without local disk staging.
+# Uses `python3 -c` so stdin remains bound to the upstream pg_dump pipe!
+PY_VERIFY_PG_CUSTOM_STREAM='
+import subprocess, sys, threading
+
+pg_restore = sys.argv[1]
+proc = subprocess.Popen(
+    [pg_restore, "--list"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+)
+toc_chunks = []
+
+def drain_toc():
+    assert proc.stdout is not None
+    while True:
+        data = proc.stdout.read(65536)
+        if not data:
+            break
+        toc_chunks.append(data)
+
+reader = threading.Thread(target=drain_toc, daemon=True)
+reader.start()
+
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+header = bytearray()
+total_bytes = 0
+feed_restore = True
+try:
+    while True:
+        chunk = inp.read(1 << 20)
+        if not chunk:
+            break
+        if len(header) < 5:
+            header.extend(chunk[: 5 - len(header)])
+        out.write(chunk)
+        total_bytes += len(chunk)
+        if feed_restore and proc.stdin is not None:
+            try:
+                proc.stdin.write(chunk)
+            except (BrokenPipeError, OSError):
+                feed_restore = False
+    out.flush()
+finally:
+    if proc.stdin is not None:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+proc.wait()
+reader.join()
+if total_bytes < 5 or bytes(header[:5]) != b"PGDMP":
+    sys.stderr.write("stream verify failed: missing PGDMP custom archive magic\n")
+    sys.exit(1)
+if proc.returncode != 0:
+    sys.stderr.write(f"stream verify failed: pg_restore --list rc={proc.returncode}\n")
+    sys.exit(1)
+toc_text = b"".join(toc_chunks).decode("utf-8", errors="replace")
+tdata = sum(1 for line in toc_text.splitlines() if " TABLE DATA " in line)
+if tdata < 1:
+    sys.stderr.write(f"stream verify failed: table_data={tdata}\n")
+    sys.exit(1)
+'
+
+verify_pg_custom_stream() {
+  python3 -c "$PY_VERIFY_PG_CUSTOM_STREAM" "$PG_RESTORE"
+}
+
 # Called as `run || rc=$?`, which turns set -e off inside: every step checks its own result.
 fail() { log "FAILED $1"; write_status result=failed "at=$(now_iso)" "reason=$1" || true; return 1; }
 
 run() {
   local reason est free name final partial rc tdata bytes sha r2rc=0 frc=0 fdir fname tarball worst=0
-  wait_file_backup || { log "SKIP $FILE_UNIT still active after ${FILE_WAIT_SEC}s"; write_status result=skipped_file_backup_busy "at=$(now_iso)"; return 3; }
+  local stream_dir="" dump_rc=0 verify_rc=0
+  wait_file_backup || { log "SKIP $FILE_UNIT still active after ${FILE_WAIT_SEC}s"; write_status result=skipped_file_backup_busy "at=$(now_iso)" "reason=$FILE_UNIT still active after ${FILE_WAIT_SEC}s"; return 3; }
   reason=$(busy_reason)
+  if [[ "$reason" == "official production mutation lease is not qualified" || "$reason" == "cannot read deploy_state" ]]; then
+    fail "$reason"
+    return 1
+  fi
   if [[ -n "$reason" ]]; then log "SKIP release busy: $reason"; write_status result=skipped_release_busy "at=$(now_iso)" "reason=$reason"; return 3; fi
   write_marker || { fail "cannot write $MARKER"; return 1; }
   # Requalify after publishing the informational marker; the controller holds the real lease.
   reason=$(busy_reason)
+  if [[ "$reason" == "official production mutation lease is not qualified" || "$reason" == "cannot read deploy_state" ]]; then
+    fail "$reason"
+    return 1
+  fi
   if [[ -n "$reason" ]]; then log "SKIP release busy after marker: $reason"; write_status result=skipped_release_busy "at=$(now_iso)" "reason=$reason"; return 3; fi
+
+  name="full-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  if [[ "$STREAM_TO_R2" == "1" ]]; then
+    log "stream-to-r2 start db=$DB -> r2://$name (pg_dump -Fc custom archive -> staged candidate)"
+    "$R2" precheck || r2rc=$?
+    if (( r2rc == 0 )); then
+      set +e
+      as_pg "$PG_DUMP" -Fc -Z "$COMPRESS" --no-password -d "$DB" \
+        | verify_pg_custom_stream \
+        | "$R2" stage-full "$name"
+      local -a pipe_rcs=("${PIPESTATUS[@]}")
+      dump_rc=${pipe_rcs[0]:-1}
+      verify_rc=${pipe_rcs[1]:-1}
+      r2rc=${pipe_rcs[2]:-1}
+      set -e
+      if (( r2rc == 3 )); then
+        "$R2" discard-stage "$name" || true
+        log "SKIP stream r2 over cap rc=3 (previous full backup preserved)"
+      elif (( dump_rc != 0 )); then
+        "$R2" discard-stage "$name" || true
+        log "FAILED stream pg_dump rc=$dump_rc (previous full backup preserved)"
+        write_status result=dump_failed "at=$(now_iso)" "streamToR2=1" "rc=$dump_rc"
+        return 1
+      elif (( verify_rc != 0 )); then
+        "$R2" discard-stage "$name" || true
+        log "FAILED stream custom archive verify rc=$verify_rc (previous full backup preserved)"
+        write_status result=verify_failed "at=$(now_iso)" "streamToR2=1" "rc=$verify_rc"
+        return 1
+      elif (( r2rc != 0 )); then
+        "$R2" discard-stage "$name" || true
+        log "FAILED stream r2 stage rc=$r2rc (previous full backup preserved)"
+        write_status result=r2_stage_failed "at=$(now_iso)" "streamToR2=1" "rc=$r2rc"
+        return 1
+      else
+        "$R2" promote-full "$name" || r2rc=$?
+        if (( r2rc != 0 && r2rc != 5 )); then
+          "$R2" discard-stage "$name" || true
+          log "FAILED stream r2 promote rc=$r2rc (previous full backup preserved)"
+          write_status result=r2_promote_failed "at=$(now_iso)" "streamToR2=1" "rc=$r2rc"
+          return 1
+        fi
+      fi
+    fi
+    log "r2 full stream rc=$r2rc"
+
+    fdir=$(newest_files_dir)
+    if [[ -n "$fdir" ]]; then
+      fname="core-$(sed -E 's/^v5-([0-9]{8})-([0-9]{6}Z)$/\1T\2/' <<<"${fdir##*/}").dump"
+      stream_dir=$(mktemp -d) || { fail "cannot create stream temp dir"; return 1; }
+      tarball="$stream_dir/$fname"
+      if tar -C "$(dirname -- "$fdir")" -cf "$tarball" "${fdir##*/}"; then
+        V5SB_R2_PREFIX=files V5SB_R2_CORE_KEEP=2 "$R2" core "$tarball" || frc=$?
+      else
+        frc=1
+      fi
+      rm -rf -- "$stream_dir"
+    else
+      log "no file-level backup under $FILES_SRC"
+      frc=1
+    fi
+    log "r2 files rc=$frc"
+
+    for rc in "$r2rc" "$frc"; do
+      case "$rc" in
+        0) ;;
+        5) (( worst == 1 || worst == 3 )) || worst=5 ;;
+        3) (( worst == 1 )) || worst=3 ;;
+        *) worst=1 ;;
+      esac
+    done
+    local result=ok
+    (( worst == 0 )) || result="rc$worst"
+    write_status "result=$result" "at=$(now_iso)" "streamToR2=1" "file=r2://$name" \
+      "r2Full=$r2rc" "r2Files=$frc"
+    return "$worst"
+  fi
 
   [[ ! -L "$BACKUP_DIR" ]] && install -d -m 700 -- "$BACKUP_DIR" && [[ -d "$BACKUP_DIR" && ! -L "$BACKUP_DIR" ]] \
     || { fail "$BACKUP_DIR is not a real directory"; return 1; }
@@ -185,11 +345,10 @@ run() {
   free=$(avail_bytes "$BACKUP_DIR")
   if [[ ! "$free" =~ ^[0-9]+$ ]] || (( free < est + MIN_FREE_GIB * GIB )); then
     log "SKIP low disk free=$free estimate=$est floor=${MIN_FREE_GIB}GiB"
-    write_status result=skipped_low_disk "at=$(now_iso)" "freeBytes=${free:-0}"
+    write_status result=skipped_low_disk "at=$(now_iso)" "freeBytes=${free:-0}" "reason=low disk free=${free:-0} estimate=$est floor=${MIN_FREE_GIB}GiB"
     return 3
   fi
 
-  name="full-$(date -u +%Y%m%dT%H%M%SZ).dump"
   final="$BACKUP_DIR/$name"
   partial="$final.partial"
   [[ ! -e "$final" && ! -e "$partial" && ! -L "$partial" ]] || { fail "$final exists"; return 1; }

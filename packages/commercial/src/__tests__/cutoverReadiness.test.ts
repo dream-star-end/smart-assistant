@@ -497,6 +497,8 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
       fenceOwnerId: "op-cutover-1",
       expiresAtMs: fakeNow + 60_000,
       fenceExpiresAtMs: fakeNow + 60_000,
+      epoch: 1,
+      fenceEpoch: 1,
     });
 
     // Readiness surfaces fenceOwnerId + fenceExpiresAtMs while fenced

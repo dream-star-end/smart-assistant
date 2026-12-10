@@ -1,28 +1,35 @@
-import { useLayoutEffect, useRef } from "react";
+import { isFirstTextPaintProbeCompleted } from "@openclaude/client-core/chat/turnTelemetryTracker";
+import { useLayoutEffect } from "react";
 import {
   currentDocumentVisibilityState,
   ensureFirstTextPaintVisibilityTracking,
-  summarizeFirstTextPaintVisibility,
+  sharedTurnTelemetryTracker,
 } from "../../lib/chat/firstTextPaintVisibility";
 import type { ChatMessage } from "../../lib/chat/model";
 import type { CardCallbacks } from "./cards";
 
-// The same ephemeral object follows a live message across process/final remounts.
-// Weak ownership releases completed turns; cancellation never claims a paint.
-const reported = new WeakSet<NonNullable<ChatMessage["_firstTextPaintProbe"]>>();
-
-export function FirstTextPaintCommitProbe({ message, onFirstTextPaint }: {
+export function FirstTextPaintCommitProbe({
+  message,
+  onFirstTextPaint,
+}: {
   message: ChatMessage;
   onFirstTextPaint: CardCallbacks["onFirstTextPaint"];
 }) {
-  const messageRef = useRef(message);
-  messageRef.current = message;
-  const probe = message._payloadDeferred || message._hideUnpublishedFallback ||
-    message.error || message._isError || message._errorCode || !message.text?.trim()
-    ? undefined : message._firstTextPaintProbe;
+  const probe =
+    message._payloadDeferred ||
+    message._hideUnpublishedFallback ||
+    message.error ||
+    message._isError ||
+    message._errorCode ||
+    !message.text?.trim()
+      ? undefined
+      : message._firstTextPaintProbe;
+
   useLayoutEffect(() => {
-    if (!probe || !onFirstTextPaint || reported.has(probe)) return;
-    if (typeof requestAnimationFrame !== "function" || typeof cancelAnimationFrame !== "function") return;
+    if (!probe || !onFirstTextPaint || isFirstTextPaintProbeCompleted(probe)) return;
+    if (typeof requestAnimationFrame !== "function" || typeof cancelAnimationFrame !== "function") {
+      return;
+    }
     const mountedAt = Date.now();
     ensureFirstTextPaintVisibilityTracking(mountedAt);
     let hiddenDuringPaintObserved = currentDocumentVisibilityState() !== "visible";
@@ -37,17 +44,20 @@ export function FirstTextPaintCommitProbe({ message, onFirstTextPaint }: {
     let cancelled = false;
     first = requestAnimationFrame(() => {
       second = requestAnimationFrame(() => {
-        if (cancelled || reported.has(probe)) return;
-        reported.add(probe);
+        if (cancelled || isFirstTextPaintProbeCompleted(probe)) return;
         const paintedAt = Date.now();
         const latencyMs = Math.max(0, paintedAt - probe.startedAt);
-        const visibility = summarizeFirstTextPaintVisibility({
+        const summary = sharedTurnTelemetryTracker.recordFirstTextPaint({
+          turnId: probe.clientMessageId,
+          traceId: probe.traceId,
+          sessionId: probe.sessionId,
           startedAt: probe.startedAt,
           frameAt: probe.frameAt ?? mountedAt,
           paintedAt,
           backgroundAtFrame: probe.backgroundAtFrame,
           hiddenBeforeFrame: probe.hiddenBeforeFrame,
           hiddenDuringPaintObserved,
+          probe,
         });
         onFirstTextPaint({
           traceId: probe.traceId,
@@ -55,14 +65,13 @@ export function FirstTextPaintCommitProbe({ message, onFirstTextPaint }: {
           clientMessageId: probe.clientMessageId,
           latencyMs,
           backgroundAtFrame: probe.backgroundAtFrame,
-          visibilityState: visibility.visibilityState,
-          wasHidden: visibility.wasHidden,
-          hiddenDurationMs: visibility.hiddenDurationMs,
-          visibleLatencyMs: visibility.visibleLatencyMs,
-          visibilityPath: visibility.visibilityPath,
-          visibilityReason: visibility.visibilityReason,
+          visibilityState: summary.visibilityState,
+          wasHidden: summary.backgroundTainted,
+          hiddenDurationMs: summary.hiddenDurationMs,
+          visibleLatencyMs: summary.visibleLatencyMs,
+          visibilityPath: summary.visibilityPath,
+          visibilityReason: summary.visibilityReason,
         });
-        if (messageRef.current._firstTextPaintProbe === probe) messageRef.current._firstTextPaintProbe = undefined;
       });
     });
     return () => {

@@ -17,6 +17,7 @@ import {
   ENGINE_CAPSULE_SCHEMA_VERSION,
   isCapsuleSupportedEngine,
   probeResumeArtifactForCapsule,
+  resolveCapsuleArtifactResumeToken,
   resolveEngineNativeStateRoot as resolveNativeRoot,
   type ResumeArtifactContext,
 } from './engine/resumeArtifacts.js'
@@ -174,40 +175,75 @@ export async function prepareSessionAuthorityBeforeCreate(args: {
     ...(args.workspaceCwd ? { workspacePath: args.workspaceCwd } : {}),
   }
   if (cap?.isEnabled && ptr?.capsuleId && ptr.engine === args.engine) {
-    const nativeId = ptr.nativeSessionId ?? undefined
-    const hasMarker = nativeId ? cap.hasPendingRestore(nativeId) : false
-    const strictProbe = nativeId
-      ? probeResumeArtifactForCapsule(args.engine, nativeId, probeCtx)
-      : 'missing'
-    if (hasMarker || strictProbe === 'missing') {
-      const targetRoot = resolveEngineNativeStateRoot(args.engine, probeCtx)
-      const outcome = await cap.tryWarmCapsuleRestoreForSession({
+    // OCV5-1185 B7: Distinguish routing-bound token (`remotev4:<op>:<nativeId>`) from the
+    // on-disk file-ownership key (pure `nativeSessionId`). Verify session & legacy operationId
+    // binding first, keep the bound routing token intact in `resumeStore`, and probe artifacts
+    // + dual-read pending restore markers using both the raw token and pure `nativeSessionId`.
+    const sessionMatches = !ptr.sessionKey || ptr.sessionKey === args.sessionKey
+    const rawResumeToken = ptr.nativeSessionId ?? undefined
+    const parsedToken = rawResumeToken ? resolveCapsuleArtifactResumeToken(rawResumeToken) : null
+    const artifactNativeId = parsedToken?.nativeSessionId
+    const ptrOperationId = typeof ptr.operationId === 'string' ? ptr.operationId.trim() : ''
+    const legacyOpMismatch = Boolean(
+      parsedToken?.kind === 'legacy_bound' &&
+        parsedToken.legacyOperationId &&
+        ptrOperationId.length > 0 &&
+        ptrOperationId.toLowerCase() !== parsedToken.legacyOperationId,
+    )
+    if (!sessionMatches || (rawResumeToken !== undefined && !parsedToken) || legacyOpMismatch) {
+      const invalidReason = !sessionMatches
+        ? 'pointer_session_key_mismatch'
+        : legacyOpMismatch
+          ? 'legacy_operation_binding_mismatch'
+          : 'invalid_capsule_resume_token'
+      log.warn('warm capsule pointer binding invalid; clearing native head for tape_rebuilt/cold fallback', {
         sessionKey: args.sessionKey,
-        engine: args.engine,
-        targetRoot,
-        targetEngineVersion: ENGINE_CAPSULE_SCHEMA_VERSION,
-        ...(args.workspaceCwd ? { targetCwd: args.workspaceCwd } : {}),
-        promptStateRoot: join(probeCtx.openclaudeHome ?? paths.home, 'antigravity-cli'),
-        pointer: ptr,
+        capsuleId: ptr.capsuleId,
+        reason: invalidReason,
       })
-      let degradedReason: string | null =
-        outcome.status === 'degraded' ? outcome.reason : null
-      // Verify restored transcript is actually visible at the engine's real root.
-      if (outcome.status === 'restored' && nativeId) {
-        const postProbe = probeResumeArtifactForCapsule(args.engine, nativeId, probeCtx)
-        if (postProbe === 'missing') {
-          degradedReason = 'restored_artifact_not_visible_at_engine_root'
-        }
-      }
-      if (degradedReason) {
-        log.warn('warm capsule recovery degraded; clearing native head for tape_rebuilt/cold fallback', {
+      args.resumeStore.ids.delete(args.sessionKey)
+      args.resumeStore.history.delete(args.sessionKey)
+      args.resumeStore.promotedFromHistory.delete(args.sessionKey)
+    } else {
+      const hasMarker = Boolean(
+        (rawResumeToken && cap.hasPendingRestore(rawResumeToken)) ||
+          (artifactNativeId &&
+            artifactNativeId !== rawResumeToken &&
+            cap.hasPendingRestore(artifactNativeId)),
+      )
+      const strictProbe = artifactNativeId
+        ? probeResumeArtifactForCapsule(args.engine, artifactNativeId, probeCtx)
+        : 'missing'
+      if (hasMarker || strictProbe === 'missing') {
+        const targetRoot = resolveEngineNativeStateRoot(args.engine, probeCtx)
+        const outcome = await cap.tryWarmCapsuleRestoreForSession({
           sessionKey: args.sessionKey,
-          capsuleId: ptr.capsuleId,
-          reason: degradedReason,
+          engine: args.engine,
+          targetRoot,
+          targetEngineVersion: ENGINE_CAPSULE_SCHEMA_VERSION,
+          ...(args.workspaceCwd ? { targetCwd: args.workspaceCwd } : {}),
+          promptStateRoot: join(probeCtx.openclaudeHome ?? paths.home, 'antigravity-cli'),
+          pointer: ptr,
         })
-        args.resumeStore.ids.delete(args.sessionKey)
-        args.resumeStore.history.delete(args.sessionKey)
-        args.resumeStore.promotedFromHistory.delete(args.sessionKey)
+        let degradedReason: string | null =
+          outcome.status === 'degraded' ? outcome.reason : null
+        // Verify restored transcript is actually visible at the engine's real root via pure artifact key.
+        if (outcome.status === 'restored' && artifactNativeId) {
+          const postProbe = probeResumeArtifactForCapsule(args.engine, artifactNativeId, probeCtx)
+          if (postProbe === 'missing') {
+            degradedReason = 'restored_artifact_not_visible_at_engine_root'
+          }
+        }
+        if (degradedReason) {
+          log.warn('warm capsule recovery degraded; clearing native head for tape_rebuilt/cold fallback', {
+            sessionKey: args.sessionKey,
+            capsuleId: ptr.capsuleId,
+            reason: degradedReason,
+          })
+          args.resumeStore.ids.delete(args.sessionKey)
+          args.resumeStore.history.delete(args.sessionKey)
+          args.resumeStore.promotedFromHistory.delete(args.sessionKey)
+        }
       }
     }
   }
@@ -259,11 +295,13 @@ export async function exportSessionCapsuleOnSafeBoundary(args: {
   if (!isCapsuleSupportedEngine(normalized)) {
     return false
   }
+  const parsedToken = resolveCapsuleArtifactResumeToken(args.nativeSessionId)
+  if (!parsedToken) return false
   const probeCtx: ResumeArtifactContext = {
     ...(args.artifactContext ?? {}),
     ...(args.sourceCwd ? { workspacePath: args.sourceCwd } : {}),
   }
-  const probe = probeResumeArtifactForCapsule(normalized, args.nativeSessionId, probeCtx)
+  const probe = probeResumeArtifactForCapsule(normalized, parsedToken.nativeSessionId, probeCtx)
   if (probe !== 'present') return false
   const sourceRoot = resolveEngineNativeStateRoot(normalized, probeCtx)
   try {

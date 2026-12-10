@@ -131,13 +131,36 @@ _read_mem_avail_mb() {
     return 0
   fi
   local key val rest
-  while IFS=': ' read -r key val rest; do
+  while IFS=': ' read -r key val rest || [[ -n "$key" ]]; do
     if [[ "$key" == "MemAvailable" && "$val" =~ ^[0-9]+$ ]]; then
       printf '%d\n' $(( val / 1024 ))
       return 0
     fi
   done < "$meminfo"
   printf '%d\n' -1
+}
+
+_read_swap_used_pct() {
+  local meminfo="${OC_HOST_MEMINFO_FILE:-/proc/meminfo}"
+  if [[ ! -r "$meminfo" ]]; then
+    printf '%d\n' -1
+    return 0
+  fi
+  local key val rest swap_total=-1 swap_free=-1
+  while IFS=': ' read -r key val rest || [[ -n "$key" ]]; do
+    if [[ "$key" == "SwapTotal" && "$val" =~ ^[0-9]+$ ]]; then
+      swap_total="$val"
+    elif [[ "$key" == "SwapFree" && "$val" =~ ^[0-9]+$ ]]; then
+      swap_free="$val"
+    fi
+  done < "$meminfo"
+  if (( swap_total <= 0 || swap_free < 0 )); then
+    printf '%d\n' -1
+    return 0
+  fi
+  local used=$(( swap_total - swap_free ))
+  (( used < 0 )) && used=0
+  printf '%d\n' $(( used * 100 / swap_total ))
 }
 
 _read_proc_start_ticks() {
@@ -1397,6 +1420,12 @@ if ! [[ "$MIN_AVAIL_MB" =~ ^[0-9]+$ ]]; then
   MIN_AVAIL_MB=2500
 fi
 
+MAX_SWAP_PCT="${OC_HOST_CMD_MAX_SWAP_PCT:-85}"
+if ! [[ "$MAX_SWAP_PCT" =~ ^[0-9]+$ ]] || (( MAX_SWAP_PCT < 1 || MAX_SWAP_PCT > 100 )); then
+  MAX_SWAP_PCT=85
+fi
+SWAP_BREAKER_ENFORCE="${OC_HOST_CMD_SWAP_BREAKER_ENFORCE:-0}"
+
 WAIT_TIMEOUT_SEC="${OC_HOST_WAIT_TIMEOUT_SEC:-180}"
 if ! [[ "$WAIT_TIMEOUT_SEC" =~ ^[0-9]+$ ]]; then
   WAIT_TIMEOUT_SEC=180
@@ -1851,6 +1880,22 @@ _start_ms="$(_now_ms)"
 _deadline_ms=$(( _start_ms + WAIT_TIMEOUT_SEC * 1000 ))
 _wait_reason="slot_busy"
 _avail_mb="-1"
+_swap_pct="-1"
+
+if [[ "$SWAP_BREAKER_ENFORCE" == "1" && "$_POOL" == "heavy" ]]; then
+  _avail_mb="$(_read_mem_avail_mb)"
+  _swap_pct="$(_read_swap_used_pct)"
+  if (( (_swap_pct >= 0 && _swap_pct >= MAX_SWAP_PCT) || (_avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB) )); then
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=swap_breaker job_id=${_JOB_ID} swap_pct=${_swap_pct} max_swap_pct=${MAX_SWAP_PCT} avail_mb=${_avail_mb} min_avail_mb=${MIN_AVAIL_MB} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+    {
+      printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): heavy scope rejected by swap/memory breaker\n'
+      printf '  SwapUsed: %s%% (threshold: %s%%)\n' "$_swap_pct" "$MAX_SWAP_PCT"
+      printf '  MemAvailable: %s MiB (threshold: %s MiB)\n' "$_avail_mb" "$MIN_AVAIL_MB"
+      printf '  Caller: job_id=%s session=%s cmd_kind=%s\n' "$_JOB_ID" "$CALLER_SESSION" "$_CMD_KIND"
+    } >&2
+    exit 75
+  fi
+fi
 
 while true; do
   _avail_mb="$(_read_mem_avail_mb)"

@@ -12,6 +12,13 @@ import type {
   SwarmPhase,
   TurnTokenUsageSnapshot,
 } from '@openclaude/protocol'
+import type { NormalizedInferenceEvent } from '@openclaude/protocol/inference-pool'
+export {
+  ORTHOGONAL_CAPSULE_RESUME_PREFIX,
+  formatOrthogonalCapsuleToken,
+  parseOrthogonalResumeToken,
+  type ParsedOrthogonalResumeToken,
+} from '@openclaude/protocol/collaboration'
 import { CREDIT_EXHAUSTED_DETAIL, type CreditBudgetGuard } from '../creditExhaustion.js'
 import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
 import type { EngineCapabilities, TurnParams } from '../engine/engineAdapter.js'
@@ -178,6 +185,79 @@ export function resolveAdapterSupportsVision(
   )
 }
 
+const MAX_SINGLE_TRACK_LOOKAHEAD = 256
+
+export type NormalizedTextDeltaTrackEvent = Pick<
+  Extract<NormalizedInferenceEvent, { readonly kind: 'text_delta' }>,
+  'kind' | 'channel' | 'delta' | 'ts'
+>
+
+/**
+ * Deterministic single-track `NormalizedInferenceEvent` stream tracker (`OCV5-1185 P1-2B`).
+ *
+ * Eliminates dual-channel drift when remote drivers emit overlapping deltas across
+ * `security` (`text_delta`) and `presentation` (`thinking_delta` / `text_delta`) in either order,
+ * while preserving repeated identical tokens emitted legitimately on the same source channel.
+ */
+export class SingleTrackStreamDeduper {
+  private readonly pendingByChannel: Readonly<
+    Record<
+      'answer' | 'reasoning',
+      { readonly fromPresentation: string[]; readonly fromSecurity: string[] }
+    >
+  > = {
+    answer: { fromPresentation: [], fromSecurity: [] },
+    reasoning: { fromPresentation: [], fromSecurity: [] },
+  }
+
+  ingestDelta(input: {
+    readonly channel: 'answer' | 'reasoning'
+    readonly delta: string
+    readonly source: 'security' | 'presentation'
+    readonly ts?: string
+  }): NormalizedTextDeltaTrackEvent | null {
+    if (input.delta.length === 0) return null
+    const rawChannel = input.channel as string
+    const channel: 'answer' | 'reasoning' =
+      rawChannel === 'answer' || rawChannel === 'assistant' ? 'answer' : 'reasoning'
+    if (channel === 'answer') {
+      // Answering marks the end of prior reasoning lookahead.
+      this.pendingByChannel.reasoning.fromPresentation.length = 0
+      this.pendingByChannel.reasoning.fromSecurity.length = 0
+    }
+    const bucket = this.pendingByChannel[channel]
+    const oppositeQueue =
+      input.source === 'security' ? bucket.fromPresentation : bucket.fromSecurity
+    const ownQueue = input.source === 'security' ? bucket.fromSecurity : bucket.fromPresentation
+
+    const matchedIdx = oppositeQueue.indexOf(input.delta)
+    if (matchedIdx >= 0) {
+      oppositeQueue.splice(0, matchedIdx + 1)
+      return null
+    }
+    if (input.source === 'security' && oppositeQueue.length > 0) {
+      oppositeQueue.length = 0
+    }
+    if (ownQueue.length >= MAX_SINGLE_TRACK_LOOKAHEAD) {
+      ownQueue.shift()
+    }
+    ownQueue.push(input.delta)
+    return Object.freeze({
+      kind: 'text_delta' as const,
+      channel,
+      delta: input.delta,
+      ts: input.ts ?? new Date().toISOString(),
+    })
+  }
+
+  onBarrier(): void {
+    this.pendingByChannel.answer.fromPresentation.length = 0
+    this.pendingByChannel.answer.fromSecurity.length = 0
+    this.pendingByChannel.reasoning.fromPresentation.length = 0
+    this.pendingByChannel.reasoning.fromSecurity.length = 0
+  }
+}
+
 export interface AdapterTurnStreamState {
   assistantBuf: string
   thinkingBuf: string
@@ -192,6 +272,7 @@ export interface AdapterTurnStreamState {
   readonly emittedToolResultIds: Set<string>
   readonly runtimeEvents: DurableRuntimeEvent[]
   readonly pendingPresentationThinkingDeltas: string[]
+  readonly streamDeduper: SingleTrackStreamDeduper
   pendingToolCalls: number
   presentationErrorText?: string
   presentationErrorCode?: string
@@ -219,12 +300,22 @@ export function createAdapterTurnStreamState(
     emittedToolResultIds: new Set(),
     runtimeEvents: [],
     pendingPresentationThinkingDeltas: [],
+    streamDeduper: new SingleTrackStreamDeduper(),
     pendingToolCalls: 0,
     latestUsageByScope: new Map(),
     turnStartBaseline: { ...initialBaseline },
     latestCumulativeRaw: null,
     prevTurnNet: { ...ZERO_NORMALIZED_USAGE },
   }
+}
+
+function ensureStreamDeduper(state: AdapterTurnStreamState): SingleTrackStreamDeduper {
+  let deduper = state.streamDeduper
+  if (!deduper) {
+    deduper = new SingleTrackStreamDeduper()
+    ;(state as { streamDeduper: SingleTrackStreamDeduper }).streamDeduper = deduper
+  }
+  return deduper
 }
 
 export function clonePartialSnapshotFromState(state: AdapterTurnStreamState): PartialSnapshot {
@@ -252,6 +343,7 @@ export function completeAdapterToolResult(input: {
   const { state, callId, toolName, content, isError, meta } = input
   if (state.emittedToolResultIds.has(callId)) return
   state.emittedToolResultIds.add(callId)
+  ensureStreamDeduper(state).onBarrier()
   if (state.pendingToolCalls > 0) state.pendingToolCalls -= 1
   const fullOutput = renderToolResultText(content)
   const startedPerf = state.toolStartPerf.get(callId)
@@ -424,6 +516,7 @@ export function applyToolCallObservedStarted(input: {
   const nowMs = Date.now()
   params.toolUseIdToName.set(callId, toolName)
   state.pendingPresentationThinkingDeltas.length = 0
+  ensureStreamDeduper(state).onBarrier()
   if (state.assistantSegments.length > 0) state.pendingTextBump = true
   if (state.thinkingSegments.length > 0) state.pendingThinkingBump = true
   state.pendingToolCalls += 1
@@ -465,8 +558,6 @@ export function applyToolCallObservedStarted(input: {
   params.onEvent({ kind: 'block', block })
 }
 
-const MAX_PENDING_PRESENTATION_THINKING_DELTAS = 256
-
 export function applyTextDeltaEvent(input: {
   readonly channel: 'answer' | 'reasoning'
   readonly delta: string
@@ -476,13 +567,19 @@ export function applyTextDeltaEvent(input: {
   readonly nextOrdinal: () => number
 }): void {
   const { channel, delta, state, params } = input
-  if (channel === 'answer') {
+  const normalized = ensureStreamDeduper(state).ingestDelta({
+    channel,
+    delta,
+    source: input.source ?? 'security',
+  })
+  if (!normalized) return
+  if (normalized.channel === 'answer') {
     state.pendingPresentationThinkingDeltas.length = 0
     if (state.pendingTextBump) {
       state.currentTextSegmentIndex += 1
       state.pendingTextBump = false
     }
-    state.assistantBuf += delta
+    state.assistantBuf += normalized.delta
     let cur = state.assistantSegments[state.assistantSegments.length - 1]
     if (!cur || cur.index !== state.currentTextSegmentIndex) {
       cur = {
@@ -493,10 +590,10 @@ export function applyTextDeltaEvent(input: {
       }
       state.assistantSegments.push(cur)
     }
-    cur.text += delta
+    cur.text += normalized.delta
     const block: OutboundContentBlock = {
       kind: 'text',
-      text: delta,
+      text: normalized.delta,
       ...(params.assistantMessageId
         ? { messageId: `${params.assistantMessageId}-s${state.currentTextSegmentIndex}` }
         : {}),
@@ -504,26 +601,11 @@ export function applyTextDeltaEvent(input: {
     params.onEvent({ kind: 'block', block })
     return
   }
-  if (input.source === 'presentation') {
-    if (state.pendingPresentationThinkingDeltas.length >= MAX_PENDING_PRESENTATION_THINKING_DELTAS) {
-      state.pendingPresentationThinkingDeltas.shift()
-    }
-    state.pendingPresentationThinkingDeltas.push(delta)
-  } else {
-    const matchedIdx = state.pendingPresentationThinkingDeltas.indexOf(delta)
-    if (matchedIdx >= 0) {
-      state.pendingPresentationThinkingDeltas.splice(0, matchedIdx + 1)
-      return
-    }
-    if (state.pendingPresentationThinkingDeltas.length > 0) {
-      state.pendingPresentationThinkingDeltas.length = 0
-    }
-  }
   if (state.pendingThinkingBump) {
     state.currentThinkingSegmentIndex += 1
     state.pendingThinkingBump = false
   }
-  state.thinkingBuf += delta
+  state.thinkingBuf += normalized.delta
   let cur = state.thinkingSegments[state.thinkingSegments.length - 1]
   if (!cur || cur.index !== state.currentThinkingSegmentIndex) {
     cur = {
@@ -534,10 +616,10 @@ export function applyTextDeltaEvent(input: {
     }
     state.thinkingSegments.push(cur)
   }
-  cur.text += delta
+  cur.text += normalized.delta
   const block: OutboundContentBlock = {
     kind: 'thinking',
-    text: delta,
+    text: normalized.delta,
     ...(params.thinkingMessageId
       ? { messageId: `${params.thinkingMessageId}-s${state.currentThinkingSegmentIndex}` }
       : {}),
@@ -556,10 +638,15 @@ export function applyPresentationItemEvent(input: {
   readonly onEvent: TurnParams['onEvent']
 }): void {
   const { item, state } = input
-  if (item.kind === 'thinking_delta' && typeof item.text === 'string' && item.text.length > 0) {
+  if (
+    (item.kind === 'thinking_delta' || item.kind === 'text_delta') &&
+    typeof item.text === 'string' &&
+    item.text.length > 0
+  ) {
+    const channel = item.kind === 'text_delta' ? 'answer' : 'reasoning'
     if (input.params && input.nextOrdinal) {
       applyTextDeltaEvent({
-        channel: 'reasoning',
+        channel,
         delta: item.text,
         source: 'presentation',
         state,
@@ -567,16 +654,24 @@ export function applyPresentationItemEvent(input: {
         nextOrdinal: input.nextOrdinal,
       })
     } else {
-      if (state.pendingPresentationThinkingDeltas.length >= MAX_PENDING_PRESENTATION_THINKING_DELTAS) {
-        state.pendingPresentationThinkingDeltas.shift()
+      const normalized = ensureStreamDeduper(state).ingestDelta({
+        channel,
+        delta: item.text,
+        source: 'presentation',
+      })
+      if (!normalized) return
+      if (channel === 'answer') {
+        state.assistantBuf += normalized.delta
+        input.onEvent({ kind: 'block', block: { kind: 'text', text: normalized.delta } })
+      } else {
+        state.thinkingBuf += normalized.delta
+        input.onEvent({ kind: 'block', block: { kind: 'thinking', text: normalized.delta } })
       }
-      state.pendingPresentationThinkingDeltas.push(item.text)
-      state.thinkingBuf += item.text
-      input.onEvent({ kind: 'block', block: { kind: 'thinking', text: item.text } })
     }
   } else if (item.kind === 'status' && item.code === 'compacting') {
     input.onEvent({ kind: 'turn_status', status: 'compacting' })
   } else if (item.kind === 'compaction') {
+    ensureStreamDeduper(state).onBarrier()
     const compaction: ContextCompaction = {
       engine: input.engineName,
       scope: 'native_context',

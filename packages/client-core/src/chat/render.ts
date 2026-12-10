@@ -1143,27 +1143,27 @@ export function errorPresentation(
   };
 }
 
+export type FrozenErrorCardSnapshot = NonNullable<ChatMessage["_errorCardSnapshot"]>;
+
+const SILENT_ERROR_SNAPSHOT: FrozenErrorCardSnapshot = Object.freeze({ disposition: "silent" });
+
 /**
- * 第一次看到这条错误时写死展示。已有快照则原样返回，禁止按新错误码重算。
- * 静默终态写 `silent`，渲染器不出错误卡。
- * 窄例外：已封口失败行上标题仍是「结果正在收尾」的快照按当前谓词重算。
- * 未封口记录和其他标题保持不可变。
+ * Pure snapshot resolver (OCV5-1185 P0-4B): computes the frozen `_errorCardSnapshot`
+ * without mutating `message`. Existing frozen snapshots stay immutable except for
+ * the narrow sealed-failure `BOX_REPLAY_PENDING` upgrade rule.
  */
-export function commitErrorCardSnapshot(
-  message: ChatMessage,
+export function resolveErrorCardSnapshot(
+  message: Readonly<ChatMessage>,
   messageOverride?: string,
-): "card" | "silent" | undefined {
+): FrozenErrorCardSnapshot | undefined {
   const replaceStaleSoft =
     isSealedDispatchFailure(message) &&
     (isStaleSoftBoxReplaySnapshot(message._errorCardSnapshot) ||
       (message._errorCardSnapshot?.disposition === "silent" &&
         isBoxReplayPendingDetail(message.text, message._errorDetail)));
-  if (message._errorCardSnapshot && !replaceStaleSoft) return message._errorCardSnapshot.disposition;
+  if (message._errorCardSnapshot && !replaceStaleSoft) return message._errorCardSnapshot;
   if (typeof message._errorCode !== "string" || message._errorCode.length === 0) return undefined;
-  if (isSilentTurnErrorCode(message._errorCode)) {
-    message._errorCardSnapshot = { disposition: "silent" };
-    return "silent";
-  }
+  if (isSilentTurnErrorCode(message._errorCode)) return SILENT_ERROR_SNAPSHOT;
   const presented = errorPresentation(
     message._errorCode,
     message.text,
@@ -1175,35 +1175,78 @@ export function commitErrorCardSnapshot(
     },
   );
   const override = typeof messageOverride === "string" && messageOverride.length > 0;
-  if (presented.silent && !override) {
-    message._errorCardSnapshot = { disposition: "silent" };
-    return "silent";
-  }
+  if (presented.silent && !override) return SILENT_ERROR_SNAPSHOT;
   const tone: "red" | "yellow" =
     presented.waived || problemCardPresentation(message._errorCode, false) === "yellow"
       ? "yellow"
       : "red";
-  const body = override ? messageOverride : presented.message;
-  // W3:卡片正文用错误目录的人话 —— 帧带的 userError 原样冻结;没有就冻结查目录用的码,由懒加载的
-  // 错误卡去查(目录不进首屏)。这一轮特有的事实(覆盖文案、计费 / 白名单说法)仍用 message。
-  const rawUserError = override || presented.fixedMessage ? undefined : readUserError(message._userError);
-  const userError = rawUserError && !(rawUserError.code === "unexpected_error" && isRemoteCapacityExhaustedCode(presented.code)) ? rawUserError : undefined;
-  const catalog = override || presented.fixedMessage
+  const isUnwaivedAssistantEmptyNoReply =
+    !override &&
+    message._turnStatusRecord !== true &&
+    !presented.waived &&
+    (presented.code === "no_response" || presented.code === "phantom_turn");
+  const title = isUnwaivedAssistantEmptyNoReply ? "这轮没有回复" : presented.title;
+  const body = override
+    ? messageOverride
+    : isUnwaivedAssistantEmptyNoReply
+      ? "模型没有生成新回复。可以在当前会话继续，已完成的调用按实际用量计费。"
+      : presented.message;
+  const fixedCopy = override || presented.fixedMessage || isUnwaivedAssistantEmptyNoReply;
+  const rawUserError = fixedCopy ? undefined : readUserError(message._userError);
+  const userError =
+    rawUserError && !(rawUserError.code === "unexpected_error" && isRemoteCapacityExhaustedCode(presented.code))
+      ? rawUserError
+      : undefined;
+  const catalog = fixedCopy
     ? {}
-    : userError ? { userError } : { catalogCode: presented.code };
-  message._errorCardSnapshot = {
-    disposition: "card",
+    : userError
+      ? { userError }
+      : { catalogCode: presented.code };
+  return Object.freeze({
+    disposition: "card" as const,
     tone,
-    title: presented.title,
+    title,
     message: body,
     ...(presented.detail ? { detail: presented.detail } : {}),
     ...catalog,
+  });
+}
+
+/**
+ * Pure copy-on-write snapshot projection for a single `ChatMessage`.
+ * Never mutates the caller's `ChatMessage` object in place.
+ */
+export function projectCommittedErrorCardSnapshot(
+  message: Readonly<ChatMessage>,
+  messageOverride?: string,
+): { readonly message: ChatMessage; readonly disposition: "card" | "silent" | undefined } {
+  const nextSnapshot = resolveErrorCardSnapshot(message, messageOverride);
+  if (nextSnapshot === message._errorCardSnapshot) {
+    return { message: message as ChatMessage, disposition: nextSnapshot?.disposition };
+  }
+  return {
+    message: { ...(message as ChatMessage), _errorCardSnapshot: nextSnapshot },
+    disposition: nextSnapshot?.disposition,
   };
-  return "card";
+}
+
+/**
+ * 第一次看到这条错误时写死展示。已有快照则原样返回，禁止按新错误码重算。
+ * 静默终态写 `silent`，渲染器不出错误卡。对只读/已冻结消息零就地修改。
+ */
+export function commitErrorCardSnapshot(
+  message: ChatMessage,
+  messageOverride?: string,
+): "card" | "silent" | undefined {
+  const nextSnapshot = resolveErrorCardSnapshot(message, messageOverride);
+  if (nextSnapshot !== message._errorCardSnapshot && !Object.isFrozen(message)) {
+    message._errorCardSnapshot = nextSnapshot;
+  }
+  return nextSnapshot?.disposition;
 }
 
 /** 等自动恢复决定时挂起的错误卡(freezeErrorCardSnapshots 打的 _errorHeldForRecovery,尚未提交快照)。 */
-export function isErrorCardHeld(message: ChatMessage): boolean {
+export function isErrorCardHeld(message: Readonly<ChatMessage>): boolean {
   return message._errorHeldForRecovery === true && message._errorCardSnapshot?.disposition !== "card";
 }
 
@@ -1211,18 +1254,17 @@ export function isErrorCardHeld(message: ChatMessage): boolean {
  * OCV5-645:挂起的只是错误卡,不是这一行。模型已写出的部分回答照常显示(AssistantCard 只藏卡);
  * 否则恢复子轮拿不到结果时,用户连已生成的正文都看不到,快照只在本机,换设备后一直藏着。
  */
-export function isErrorCardHeldWithAnswer(message: ChatMessage): boolean {
+export function isErrorCardHeldWithAnswer(message: Readonly<ChatMessage>): boolean {
   return isErrorCardHeld(message) && !!errorPresentation(
     message._errorCode, message.text, message._errorDetail, message.usage?.waived === true,
   ).bodyText;
 }
 
-export function freezeErrorCardSnapshots(
+function collectRecoveringSourceIds(
   messages: readonly ChatMessage[],
   deferredClientMessageId?: string,
-  cancelledClientMessageIds?: ReadonlySet<string>,
   activeRecoverySourceClientMessageIds?: ReadonlySet<string>,
-): void {
+): Set<string> {
   const recoveringSources = new Set<string>();
   if (deferredClientMessageId) recoveringSources.add(deferredClientMessageId);
   if (activeRecoverySourceClientMessageIds) {
@@ -1242,50 +1284,124 @@ export function freezeErrorCardSnapshots(
       recoveringSources.add(message._recoveryOfClientMessageId);
     }
   }
-  for (const message of messages) {
-    // The source was delivered; an automatic continuation is not a failed
-    // send. Keep its transport label consistent with the held error card.
-    if (message.role === "user" && recoveringSources.has(message.id) && message.status === "error") {
-      message.status = "sent";
-    }
-    if (message._errorCardSnapshot?.disposition === "card") {
-      message._errorHeldForRecovery = undefined;
-      // The soft title may already have been committed while the call still
-      // looked open. Once this same row is a sealed failure, recompute that
-      // one title. Every other card stays frozen.
-      if (isSealedDispatchFailure(message) && isStaleSoftBoxReplaySnapshot(message._errorCardSnapshot)) {
-        commitErrorCardSnapshot(message);
-      }
-      continue;
-    }
-    if (
-      message._errorCardSnapshot?.disposition === "silent" &&
-      isSealedDispatchFailure(message) &&
-      isBoxReplayPendingDetail(message.text, message._errorDetail)
-    ) {
-      commitErrorCardSnapshot(message);
-      continue;
-    }
-    if (
-      cancelledClientMessageIds &&
-      typeof message._clientMessageId === "string" &&
-      cancelledClientMessageIds.has(message._clientMessageId) &&
-      message._errorCode
-    ) {
-      message._errorCardSnapshot = { disposition: "silent" };
-      message._errorHeldForRecovery = undefined;
-      continue;
-    }
-    if (
-      typeof message._clientMessageId === "string" &&
-      recoveringSources.has(message._clientMessageId) &&
-      message._errorCode
-    ) {
-      message._errorHeldForRecovery = true;
-      continue;
-    }
-    commitErrorCardSnapshot(message);
+  return recoveringSources;
+}
+
+function projectSingleFrozenErrorRow(
+  message: ChatMessage,
+  recoveringSources: ReadonlySet<string>,
+  cancelledClientMessageIds?: ReadonlySet<string>,
+): ChatMessage {
+  let next = message;
+  if (next.role === "user" && recoveringSources.has(next.id) && next.status === "error") {
+    next = { ...next, status: "sent" };
   }
+  if (next._errorCardSnapshot?.disposition === "card") {
+    if (next._errorHeldForRecovery !== undefined) {
+      next = { ...next, _errorHeldForRecovery: undefined };
+    }
+    if (isSealedDispatchFailure(next) && isStaleSoftBoxReplaySnapshot(next._errorCardSnapshot)) {
+      return projectCommittedErrorCardSnapshot(next).message;
+    }
+    return next;
+  }
+  if (
+    next._errorCardSnapshot?.disposition === "silent" &&
+    isSealedDispatchFailure(next) &&
+    isBoxReplayPendingDetail(next.text, next._errorDetail)
+  ) {
+    return projectCommittedErrorCardSnapshot(next).message;
+  }
+  if (
+    cancelledClientMessageIds &&
+    typeof next._clientMessageId === "string" &&
+    cancelledClientMessageIds.has(next._clientMessageId) &&
+    next._errorCode
+  ) {
+    if (
+      next._errorCardSnapshot?.disposition === "silent" &&
+      next._errorHeldForRecovery === undefined
+    ) {
+      return next;
+    }
+    return { ...next, _errorCardSnapshot: SILENT_ERROR_SNAPSHOT, _errorHeldForRecovery: undefined };
+  }
+  if (
+    typeof next._clientMessageId === "string" &&
+    recoveringSources.has(next._clientMessageId) &&
+    next._errorCode
+  ) {
+    return next._errorHeldForRecovery === true ? next : { ...next, _errorHeldForRecovery: true };
+  }
+  return projectCommittedErrorCardSnapshot(next).message;
+}
+
+/**
+ * Strictly immutable copy-on-write error snapshot projection (OCV5-1185 P0-4B).
+ * Never mutates either the input array or any caller `ChatMessage` object; returns
+ * the exact `messages` reference when no row changed.
+ */
+export function projectFrozenErrorCardSnapshots(
+  messages: readonly ChatMessage[],
+  deferredClientMessageId?: string,
+  cancelledClientMessageIds?: ReadonlySet<string>,
+  activeRecoverySourceClientMessageIds?: ReadonlySet<string>,
+): ChatMessage[] {
+  const recoveringSources = collectRecoveringSourceIds(
+    messages,
+    deferredClientMessageId,
+    activeRecoverySourceClientMessageIds,
+  );
+  let cloned: ChatMessage[] | null = null;
+  for (let i = 0; i < messages.length; i += 1) {
+    const current = messages[i]!;
+    const projected = projectSingleFrozenErrorRow(
+      current,
+      recoveringSources,
+      cancelledClientMessageIds,
+    );
+    if (projected !== current) {
+      if (!cloned) cloned = messages.slice();
+      cloned[i] = projected;
+    }
+  }
+  return cloned ?? (messages as ChatMessage[]);
+}
+
+export function freezeErrorCardSnapshots(
+  messages: readonly ChatMessage[],
+  deferredClientMessageId?: string,
+  cancelledClientMessageIds?: ReadonlySet<string>,
+  activeRecoverySourceClientMessageIds?: ReadonlySet<string>,
+): ChatMessage[] {
+  const projected = projectFrozenErrorCardSnapshots(
+    messages,
+    deferredClientMessageId,
+    cancelledClientMessageIds,
+    activeRecoverySourceClientMessageIds,
+  );
+  if (projected === messages || Object.isFrozen(messages)) {
+    return projected;
+  }
+  const target = messages as ChatMessage[];
+  for (let i = 0; i < projected.length; i += 1) {
+    const current = target[i]!;
+    const next = projected[i]!;
+    if (current === next) continue;
+    if (Object.isFrozen(current)) {
+      target[i] = next;
+      continue;
+    }
+    if (current.status !== next.status) current.status = next.status;
+    if (current._errorCardSnapshot !== next._errorCardSnapshot) {
+      current._errorCardSnapshot = next._errorCardSnapshot;
+    }
+    if (current._errorHeldForRecovery !== next._errorHeldForRecovery) {
+      current._errorHeldForRecovery = next._errorHeldForRecovery;
+    }
+    projected[i] = current;
+  }
+  return target;
 }
 
 /**

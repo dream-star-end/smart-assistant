@@ -24,6 +24,21 @@ readonly PROTECTED_LIVE_DIR="/opt/openclaude/openclaude-v5-selfhost-live"
 readonly DEFAULT_SELFHOST_BRANCH="feat/v5-aurora-rewrite"
 readonly TARGET_UID_GID="${OC_DEV_WT_TARGET_UID_GID:-1000:1000}"
 
+write_wt_lease() {
+  local wt_path="$1" branch="$2"
+  local lease_hours="${OC_DEV_WT_LEASE_HOURS:-24}"
+  local owner="${OC_DEV_WT_LEASE_OWNER:-${USER:-agent}}"
+  [[ "$lease_hours" =~ ^[0-9]+$ ]] || lease_hours=24
+  local now_epoch expires_epoch created_at expires_at
+  now_epoch="$(date +%s)"
+  expires_epoch=$(( now_epoch + lease_hours * 3600 ))
+  created_at="$(date -u -d "@${now_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  expires_at="$(date -u -d "@${expires_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"schemaVersion":1,"owner":"%s","branch":"%s","createdAt":"%s","expiresAt":"%s","leaseHours":%s}\n' \
+    "$(json_escape "$owner")" "$(json_escape "$branch")" "$created_at" "$expires_at" "$lease_hours" \
+    >"$wt_path/.oc-wt-lease.json"
+}
+
 GIT_SAFE=(-c "safe.directory=*")
 
 usage() {
@@ -295,6 +310,9 @@ wt_dirty_lines() {
       path_part="${line#\?\? }"
       path_part="${path_part%/}"
       if [[ "$path_part" == "node_modules" && -L "$wt_path/node_modules" ]]; then
+        continue
+      fi
+      if [[ "$path_part" == ".oc-wt-lease.json" ]]; then
         continue
       fi
       if [[ "$path_part" == *.tsbuildinfo || "$path_part" == */*.tsbuildinfo ]]; then
@@ -744,6 +762,8 @@ cmd_create() {
   if [[ -n "$seed_donor" ]]; then
     do_seed_tsc "$wt_path" "$seed_donor"
   fi
+
+  write_wt_lease "$wt_path" "$branch"
 
   fix_permissions "$wt_path"
   fix_permissions "$bare_dir"

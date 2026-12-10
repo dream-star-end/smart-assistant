@@ -1,3 +1,10 @@
+import {
+  type ExecutionSpanDescriptor,
+  VERIFICATION_REQUEST_LIKE_ALL,
+  buildVerificationRequestLikePattern,
+  extractVerificationRunId,
+  resolveExecutionSpan,
+} from '@openclaude/protocol/collaboration'
 /**
  * Verification budget & authorization policy for `remote-driver-v4` commissioning (`OCV5-749`, R12).
  *
@@ -277,12 +284,7 @@ export async function upsertVerificationPolicy(
               description = EXCLUDED.description,
               updated_at = NOW(),
               updated_by = EXCLUDED.updated_by`,
-      [
-        REMOTE_DRIVER_VERIFICATION_POLICY_KEY,
-        JSON.stringify(merged),
-        description,
-        updatedByUid,
-      ],
+      [REMOTE_DRIVER_VERIFICATION_POLICY_KEY, JSON.stringify(merged), description, updatedByUid],
     )
 
     let epoch = '0'
@@ -436,12 +438,30 @@ export async function assertVerificationRunAuthorized(
 
 export async function admitVerificationTurnBudget(
   pool: Pool,
-  input: { readonly runId: string; readonly requestId: string; readonly reserveCredits?: number },
+  input: {
+    readonly runId: string
+    readonly requestId: string
+    readonly reserveCredits?: number
+    readonly executionSpan?: Partial<ExecutionSpanDescriptor>
+    readonly shutdownCtx?: unknown
+  },
 ): Promise<{
   readonly settledRunCredits: number
   readonly inflightReservedCredits: number
   readonly paidTurnsSoFar: number
 }> {
+  const authoritativeRunId = extractVerificationRunId(input.requestId)
+  const span = resolveExecutionSpan({
+    billingRequestId: input.requestId,
+    explicit: input.executionSpan,
+    shutdownCtx: input.shutdownCtx,
+  })
+  need(
+    authoritativeRunId === input.runId &&
+      span.billingScope === 'verification_budget' &&
+      (span.verificationRunId === undefined || span.verificationRunId === input.runId),
+    'REMOTE_VERIFICATION_REQUEST_SCOPE_INVALID',
+  )
   const policy = await loadVerificationPolicy(pool)
   const reserveCredits =
     input.reserveCredits === undefined
@@ -452,17 +472,46 @@ export async function admitVerificationTurnBudget(
           policy.maxCreditsPerRun,
           'REMOTE_VERIFICATION_POLICY_INVALID',
         )
-  const runPrefix = `rdv-${input.runId}-%`
+  need(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.runId),
+    'REMOTE_VERIFICATION_RUN_ID_INVALID',
+  )
+  const runPrefix = buildVerificationRequestLikePattern(input.runId)
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [ADVISORY_LOCK_KEY])
 
+    // B5 Trust Boundary: count ONLY server-bound verification run turns (`remote_driver_verification_runs`
+    // membership + verification `policy.uid` + non-delegate owner + server-minted `rdv-<runId>-%`
+    // billing_request_id or reserved verification session identity). Foreign/container delegate turns
+    // can never consume a verification run's turn cap regardless of `shutdown_ctx` metadata.
+    // Note: `$2::uuid` fixes PostgreSQL parameter type resolution so `r.id = $2::uuid` uses the UUID PK
+    // while JSONB text comparison explicitly casts `($2::uuid)::text` without casting arbitrary JSON strings.
     const turnsRes = await client.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt
-         FROM turn_dispatches
-        WHERE billing_request_id LIKE $1`,
-      [runPrefix],
+         FROM turn_dispatches td
+        WHERE EXISTS (
+                SELECT 1
+                  FROM remote_driver_verification_runs r
+                 WHERE r.id = $2::uuid
+              )
+          AND td.user_id = $3::bigint
+          AND COALESCE(td.owner_id, '') NOT LIKE 'delegate-remote:%'
+          AND (
+            td.billing_request_id LIKE $1
+            OR (
+              (
+                td.session_id LIKE 'agent:v4verify:%'
+                OR td.session_id LIKE 'agent:main:v4v:%'
+                OR td.session_id LIKE 'remote-driver-verify:%'
+              )
+              AND td.shutdown_ctx->'executionSpan'->>'dispatchMode' = 'verification'
+              AND td.shutdown_ctx->'executionSpan'->>'billingScope' = 'verification_budget'
+              AND td.shutdown_ctx->'executionSpan'->>'rootTurnId' = ($2::uuid)::text
+            )
+          )`,
+      [runPrefix, input.runId, String(policy.uid)],
     )
     const paidTurnsSoFar = Number(turnsRes.rows[0]?.cnt ?? 0)
     need(paidTurnsSoFar < policy.maxPaidTurnsPerRun, 'REMOTE_VERIFICATION_TURN_CAP_EXCEEDED')
@@ -493,16 +542,18 @@ export async function admitVerificationTurnBudget(
     const dayUsageRes = await client.query<{ settled: string }>(
       `SELECT COALESCE(SUM(cost_credits), 0)::text AS settled
          FROM usage_records
-        WHERE request_id LIKE 'rdv-%'
+        WHERE request_id LIKE $1
           AND created_at >= NOW() - INTERVAL '24 hours'`,
+      [VERIFICATION_REQUEST_LIKE_ALL],
     )
     const daySettled = Number(dayUsageRes.rows[0]?.settled ?? 0)
 
     const dayInflightRes = await client.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt
          FROM request_finalize_journal
-        WHERE request_id LIKE 'rdv-%'
+        WHERE request_id LIKE $1
           AND state IN ('inflight', 'finalizing')`,
+      [VERIFICATION_REQUEST_LIKE_ALL],
     )
     const dayInflight = Number(dayInflightRes.rows[0]?.cnt ?? 0) * reserveCredits
 

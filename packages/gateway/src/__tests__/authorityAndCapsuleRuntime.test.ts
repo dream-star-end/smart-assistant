@@ -29,7 +29,10 @@ import {
   CodedAuthorityRpcError,
   InMemoryArtifactBlobStore,
   InMemorySessionAuthorityStore,
+  hasPendingRestoreMarker,
+  restoreMarkerPath,
 } from '../storageSeam/index.js'
+import { clearPendingRestoreMarkers } from '../storageSeam/engineStateCapsuleStore.js'
 
 describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () => {
   const tempDirs: string[] = []
@@ -1108,5 +1111,258 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     assert.equal((await authority.getPointer('c:3', skMismatch))?.nativeSessionId, remoteHead)
     assert.equal(resumeStore.ids.has(skMismatch), false)
     assert.deepEqual(quarantines, [skMismatch])
+  })
+
+  it('OCV5-1185 B7: pre-upgrade remotev4 pointer + capsule import preserves bound head/history, enforces operationId binding, and dual-reads legacy restore markers to block unsafe hot native resume', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ocv5-1185-b7-'))
+    tempDirs.push(dir)
+    const authority = new InMemorySessionAuthorityStore()
+    const blobStore = new InMemoryArtifactBlobStore()
+
+    const skValid = 'agent:main:webchat:dm:b7-legacy-remotev4-valid'
+    const skBadOp = 'agent:main:webchat:dm:b7-legacy-remotev4-badop'
+    const skLegacyMarker = 'agent:main:webchat:dm:b7-legacy-marker-guard'
+    const pureThreadId = '11111111-2222-4333-8444-555555555555'
+    const opA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const opB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const legacyBoundTokenA = `remotev4:${opA}:${pureThreadId}`
+    const legacyBoundTokenB = `remotev4:${opB}:${pureThreadId}`
+
+    // Export a real Codex capsule from source volume using pre-upgrade legacy remotev4 token
+    const srcCodexHome = path.join(dir, 'src-codex-home')
+    const rolloutRelDir = path.join('sessions', '2026', '12', '10')
+    mkdirSync(path.join(srcCodexHome, rolloutRelDir), { recursive: true })
+    writeFileSync(
+      path.join(srcCodexHome, rolloutRelDir, `rollout-20261210T010000Z-${pureThreadId}.jsonl`),
+      '{"type":"session_meta","id":"b7-ok"}\n',
+      'utf8',
+    )
+
+    await authority.upsertPointer('c:3', {
+      sessionKey: skValid,
+      placementEpoch: 2,
+      poolKind: 'remote_pool',
+      engine: 'codex',
+      nativeSessionId: legacyBoundTokenA,
+      operationId: opA,
+      profileId: 'prof-1',
+      capsuleId: null,
+      history: [legacyBoundTokenA],
+      rejectedIds: [],
+      promptCacheMeta: null,
+      usageBaseline: null,
+      historyContextVersion: null,
+      promotedFromHistory: false,
+      migrationState: 'active',
+      activeMigrationId: null,
+      updatedAt: new Date().toISOString(),
+    })
+
+    const authSrc = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore: new ResumeStore(path.join(dir, 'src-resume.json')),
+      authorityStore: authority,
+    })
+    authSrc.recordOwnedEpoch(skValid, 2)
+    const capSrc = new EngineCapsuleRuntime({
+      tenantId: 'c:3',
+      stateRoot: path.join(dir, 'src-cap'),
+      blobStore,
+      authorityRuntime: authSrc,
+    })
+
+    // Boundary export with legacy `remotev4:<opA>:<pureThreadId>` must succeed!
+    const exported = await exportSessionCapsuleOnSafeBoundary({
+      capsuleRuntime: capSrc,
+      sessionKey: skValid,
+      engine: 'codex',
+      nativeSessionId: legacyBoundTokenA,
+      artifactContext: { codexHome: srcCodexHome },
+    })
+    assert.equal(exported, true, 'boundary export must accept valid legacy remotev4 token and probe pure artifact key')
+    const savedValidPtr = await authority.getPointer('c:3', skValid)
+    assert.ok(savedValidPtr?.capsuleId)
+    assert.equal(savedValidPtr?.nativeSessionId, legacyBoundTokenA)
+    await authority.upsertPointer('c:3', {
+      ...savedValidPtr!,
+      history: [legacyBoundTokenA],
+    })
+
+    // Assertion ①: Fresh target volume with pre-upgrade `remotev4:<opA>:<pureId>` pointer restores capsule,
+    // verifies on-disk rollout via pure ID, and DOES NOT clear `resumeStore.ids` or `resumeStore.history`!
+    const dstCleanCodexHome = path.join(dir, 'dst-codex-clean')
+    const dstResume1 = new ResumeStore(path.join(dir, 'dst-resume-1.json'))
+    const authDst1 = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore: dstResume1,
+      authorityStore: authority,
+      checkpointBaseDir: path.join(dir, 'dst-ckpt-1'),
+    })
+    const capDst1 = new EngineCapsuleRuntime({
+      tenantId: 'c:3',
+      stateRoot: path.join(dir, 'dst-cap-1'),
+      blobStore,
+      authorityRuntime: authDst1,
+    })
+
+    await prepareSessionAuthorityBeforeCreate({
+      authorityRuntime: authDst1,
+      capsuleRuntime: capDst1,
+      resumeStore: dstResume1,
+      sessionKey: skValid,
+      engine: 'codex',
+      artifactContext: { codexHome: dstCleanCodexHome },
+    })
+
+    assert.equal(
+      dstResume1.ids.get(skValid),
+      legacyBoundTokenA,
+      'B7 ①: valid warm-capsule restore with legacy remotev4 token must preserve bound head in resumeStore',
+    )
+    assert.deepEqual(
+      dstResume1.history.get(skValid),
+      [legacyBoundTokenA],
+      'B7 ①: valid warm-capsule restore must NOT clear resume history',
+    )
+    assert.equal(
+      probeResumeArtifactForCapsule('codex', pureThreadId, { codexHome: dstCleanCodexHome }),
+      'present',
+    )
+
+    // Operation routing-binding check: conflicting `pointer.operationId !== legacyToken.operationId` fails closed
+    await authority.upsertPointer('c:3', {
+      ...savedValidPtr!,
+      sessionKey: skBadOp,
+      nativeSessionId: legacyBoundTokenA,
+      operationId: opB,
+    })
+    const dstResumeBadOp = new ResumeStore(path.join(dir, 'dst-resume-badop.json'))
+    const authBadOp = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore: dstResumeBadOp,
+      authorityStore: authority,
+      checkpointBaseDir: path.join(dir, 'dst-ckpt-badop'),
+    })
+    const capBadOp = new EngineCapsuleRuntime({
+      tenantId: 'c:3',
+      stateRoot: path.join(dir, 'dst-cap-badop'),
+      blobStore,
+      authorityRuntime: authBadOp,
+    })
+    await prepareSessionAuthorityBeforeCreate({
+      authorityRuntime: authBadOp,
+      capsuleRuntime: capBadOp,
+      resumeStore: dstResumeBadOp,
+      sessionKey: skBadOp,
+      engine: 'codex',
+      artifactContext: { codexHome: path.join(dir, 'dst-codex-badop') },
+    })
+    assert.equal(
+      dstResumeBadOp.ids.has(skBadOp),
+      false,
+      'mismatched legacy operationId binding must fail closed and clear head',
+    )
+
+    // Assertion ②: Pre-upgrade interrupted restore marker `restore-remotev4:<opA>:<pureId>.json`
+    // is detected via dual-read even when hot transcript exists on disk AND pointer now uses pure
+    // `<pureId>` (or rebound `remotev4:<opB>:<pureId>`), blocking unsafe hot native resume!
+    const dstHotCodexHome = path.join(dir, 'dst-codex-hot-torn')
+    mkdirSync(path.join(dstHotCodexHome, rolloutRelDir), { recursive: true })
+    writeFileSync(
+      path.join(dstHotCodexHome, rolloutRelDir, `rollout-20261210T010000Z-${pureThreadId}.jsonl`),
+      '{"type":"torn_partial_hot_file"}\n',
+      'utf8',
+    )
+
+    const dstMarkerStateRoot = path.join(dir, 'dst-cap-legacy-marker')
+    mkdirSync(dstMarkerStateRoot, { recursive: true, mode: 0o700 })
+    const legacyMarkerFile = restoreMarkerPath(dstMarkerStateRoot, legacyBoundTokenA)
+    writeFileSync(
+      legacyMarkerFile,
+      `${JSON.stringify({
+        capsuleId: savedValidPtr!.capsuleId,
+        nativeSessionId: legacyBoundTokenA,
+        startedAt: new Date().toISOString(),
+      })}\n`,
+      'utf8',
+    )
+
+    // Dual-read detects legacy composite marker from pureId, original token, AND rebound opB token
+    assert.equal(hasPendingRestoreMarker(dstMarkerStateRoot, pureThreadId), true)
+    assert.equal(hasPendingRestoreMarker(dstMarkerStateRoot, legacyBoundTokenA), true)
+    assert.equal(hasPendingRestoreMarker(dstMarkerStateRoot, legacyBoundTokenB), true)
+
+    await authority.upsertPointer('c:3', {
+      ...savedValidPtr!,
+      sessionKey: skLegacyMarker,
+      nativeSessionId: pureThreadId,
+      operationId: null,
+      history: [pureThreadId],
+    })
+    const dstResume2 = new ResumeStore(path.join(dir, 'dst-resume-2.json'))
+    const authDst2 = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore: dstResume2,
+      authorityStore: authority,
+      checkpointBaseDir: path.join(dir, 'dst-ckpt-2'),
+    })
+    const capDst2 = new EngineCapsuleRuntime({
+      tenantId: 'c:3',
+      stateRoot: dstMarkerStateRoot,
+      blobStore,
+      authorityRuntime: authDst2,
+    })
+
+    // Also verify UniversalEngineStateCapsuleStore.resolveResumeLadder refuses Tier 1 hot_native
+    const ladderWithLegacyMarker = await capDst2.capsuleStore!.resolveResumeLadder({
+      tenantId: 'c:3',
+      sessionKey: skLegacyMarker,
+      placementEpoch: 2,
+      sourceEngine: 'codex',
+      targetEngine: 'codex',
+      nativeSessionId: pureThreadId,
+      hotNativeAvailable: true,
+      targetCwd: dstHotCodexHome,
+      records: [],
+    })
+    assert.notEqual(
+      ladderWithLegacyMarker.subTier,
+      '1',
+      'B7 ②: resolveResumeLadder must NOT take Tier 1 hot_native when legacy remotev4 restore marker exists',
+    )
+    assert.notEqual(ladderWithLegacyMarker.result.tier, 'hot_native')
+
+    // Production pre-create hook (`prepareSessionAuthorityBeforeCreate`) detects legacy marker despite hot file
+    // and clears head/history so runner never resumes torn hot native state!
+    await prepareSessionAuthorityBeforeCreate({
+      authorityRuntime: authDst2,
+      capsuleRuntime: capDst2,
+      resumeStore: dstResume2,
+      sessionKey: skLegacyMarker,
+      engine: 'codex',
+      artifactContext: { codexHome: dstHotCodexHome },
+    })
+    assert.equal(
+      dstResume2.ids.has(skLegacyMarker),
+      false,
+      'B7 ②: pre-create hook must clear resume head instead of taking unsafe hot native resume when legacy marker exists',
+    )
+    assert.equal(dstResume2.history.has(skLegacyMarker), false)
+
+    // Dual-clean verification: writing a pure marker alongside the legacy marker and clearing removes BOTH
+    const pureMarkerFile = restoreMarkerPath(dstMarkerStateRoot, pureThreadId)
+    writeFileSync(
+      pureMarkerFile,
+      `${JSON.stringify({
+        capsuleId: savedValidPtr!.capsuleId,
+        nativeSessionId: pureThreadId,
+        startedAt: new Date().toISOString(),
+      })}\n`,
+      'utf8',
+    )
+    const cleanedCount = clearPendingRestoreMarkers(dstMarkerStateRoot, pureThreadId)
+    assert.equal(cleanedCount, 2, 'dual-clean must remove both legacy remotev4 marker and pure marker')
+    assert.equal(hasPendingRestoreMarker(dstMarkerStateRoot, pureThreadId), false)
+    assert.equal(hasPendingRestoreMarker(dstMarkerStateRoot, legacyBoundTokenA), false)
   })
 })

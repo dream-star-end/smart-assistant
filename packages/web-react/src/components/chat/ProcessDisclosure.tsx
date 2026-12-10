@@ -9,7 +9,13 @@ import {
   generatedFileKey,
   isFoldableWorkRole,
 } from "../../lib/chat/deliverableEvidence";
-import { isErrorCardHeldWithAnswer } from "../../lib/chat/render";
+import {
+  isAnsweredPermissionPrompt,
+  selectFollowingTurnOutcome,
+  selectProcessDisclosureTurnState,
+  selectProcessRoundCredits,
+  sumAssistantCostCredits,
+} from "@openclaude/client-core/chat/turnAggregate";
 import { isSyntheticEmptyTurnNotice } from "../../lib/chat/sanitizeChatMessages";
 import { agentDisplayName } from "./agentNames";
 import { STATUS } from "../../lib/ui/statusTone";
@@ -253,7 +259,7 @@ export function promptShadowedToolIds(messages: readonly ChatMessage[]): Set<str
 
 /** OCV5-307: already-answered permission prompts fold into the process rail; pending/unanswered prompts stay top-level. */
 export function isAnsweredPrompt(message: ChatMessage): boolean {
-  return message.role === "permission" && message._resolved === true && message._controlPending !== true;
+  return isAnsweredPermissionPrompt(message);
 }
 
 export function hasErrorMark(message: ChatMessage): boolean {
@@ -463,114 +469,16 @@ export function keepDistinctActivity(info: TurnActivityInfo | null | undefined):
   return !!info.leaderStep;
 }
 
-function messageTurnId(message: ChatMessage): string | undefined {
-  if (typeof message._turnOwnerId === "string" && message._turnOwnerId) return message._turnOwnerId;
-  if (typeof message._clientMessageId === "string" && message._clientMessageId) return message._clientMessageId;
-  return undefined;
-}
-
-const STOPPED_OUTCOME_CODES = new Set(["stopped", "user_cancelled", "cancelled", "interrupted"]);
-const FAILED_OUTCOME_STATUSES = new Set(["crashed", "error", "failed", "executed_error", "not_accepted"]);
-
-function normalizedMessageErrorCode(message: ChatMessage): string {
-  if (typeof message._errorCode === "string" && message._errorCode.trim()) {
-    return message._errorCode.trim().toLowerCase();
-  }
-  if ("errorCode" in message) {
-    const raw = (message as { errorCode?: unknown }).errorCode;
-    if (typeof raw === "string" && raw.trim()) return raw.trim().toLowerCase();
-  }
-  return "";
-}
-
-function outcomeFromStatusToken(raw: unknown): "stopped" | "failed" | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  const token = raw.trim().toLowerCase();
-  if (STOPPED_OUTCOME_CODES.has(token)) return "stopped";
-  if (FAILED_OUTCOME_STATUSES.has(token)) return "failed";
-  return null;
-}
-
-function abnormalMessageOutcome(
-  message: ChatMessage,
-  allowAssistantErrorFlag: boolean,
-): "stopped" | "failed" | null {
-  if (message.role === "assistant" && isErrorCardHeldWithAnswer(message)) return null;
-  const code = normalizedMessageErrorCode(message);
-  if (code) return STOPPED_OUTCOME_CODES.has(code) ? "stopped" : "failed";
-  const byStatus = outcomeFromStatusToken(message.status) ?? outcomeFromStatusToken(message._dispatchOutcome);
-  if (byStatus) return byStatus;
-  if (message._turnStatusRecord && message._dispatchTerminal) return "failed";
-  if (allowAssistantErrorFlag && message.role === "assistant" && hasErrorMark(message)) return "failed";
-  return null;
-}
-
-function groupFallbackOutcome(groupMessages: readonly ChatMessage[] | undefined): "done" | "stopped" | "failed" {
-  if (!groupMessages || groupMessages.length === 0) return "done";
-  let tailTurnId: string | undefined;
-  for (let i = groupMessages.length - 1; i >= 0; i -= 1) {
-    const message = groupMessages[i]!;
-    const msgTurnId = messageTurnId(message);
-    if (!tailTurnId && msgTurnId) tailTurnId = msgTurnId;
-    if (tailTurnId && msgTurnId && msgTurnId !== tailTurnId) break;
-    if (message.role === "assistant" && i < groupMessages.length - 1) continue;
-    const abnormal = abnormalMessageOutcome(message, message.role === "assistant");
-    if (abnormal) return abnormal;
-    const status = typeof message.status === "string" ? message.status.trim().toLowerCase() : "";
-    const dispatch = typeof message._dispatchOutcome === "string" ? message._dispatchOutcome.trim().toLowerCase() : "";
-    if (status === "completed" || dispatch === "completed") return "done";
-  }
-  return "done";
-}
-
-function groupCcbCallbackTurnId(groupMessages: readonly ChatMessage[] | undefined): string | undefined {
-  if (!groupMessages) return undefined;
-  for (let i = groupMessages.length - 1; i >= 0; i -= 1) {
-    const id = messageTurnId(groupMessages[i]!);
-    if (id?.startsWith("ccb-tn-")) return id;
-  }
-  return undefined;
-}
-
 /**
- * 本轮怎么收的尾。优先取过程外壳之后、同轮最后一条终态行;若 `following` 为空或未命中终态 `assistant`,
- * 回退检查当前工具组尾部消息的终态/错误字段,避免中途崩溃长回合误显示绿勾「完成」。
+ * 本轮怎么收的尾（委托 TurnAggregate 纯函数只读投影统一判定终态，覆盖早段工具后的尾部崩溃/状态终态帧
+ * 与无后续 assistant 的崩溃/中断分页段，同时保持连续 `ccb-tn-*` 后台回调之间的严格轮次隔离）。
  */
 export function turnOutcome(
   following: readonly ChatMessage[] | undefined,
   ownerId?: string,
-  groupMessages?: readonly ChatMessage[],
+  sectionMessages?: readonly ChatMessage[],
 ): "done" | "stopped" | "failed" {
-  let terminal: ChatMessage | undefined;
-  let terminalAbnormal: "stopped" | "failed" | null = null;
-  let trackedTurnId = ownerId ?? groupCcbCallbackTurnId(groupMessages);
-  for (const message of following ?? []) {
-    if (message.role === "user") break;
-    const msgTurnId = messageTurnId(message);
-    if (ownerId && msgTurnId && msgTurnId !== ownerId) break;
-    if (
-      !ownerId &&
-      trackedTurnId &&
-      msgTurnId &&
-      msgTurnId !== trackedTurnId &&
-      (msgTurnId.startsWith("ccb-tn-") || trackedTurnId.startsWith("ccb-tn-"))
-    ) {
-      break;
-    }
-    if (!trackedTurnId && msgTurnId) trackedTurnId = msgTurnId;
-    if (message.role === "assistant") {
-      terminal = message;
-      terminalAbnormal = abnormalMessageOutcome(message, true);
-      continue;
-    }
-    const abnormal = abnormalMessageOutcome(message, false);
-    if (abnormal) {
-      terminal = message;
-      terminalAbnormal = abnormal;
-    }
-  }
-  if (terminal) return terminalAbnormal ?? "done";
-  return groupFallbackOutcome(groupMessages);
+  return selectFollowingTurnOutcome(following, ownerId, sectionMessages);
 }
 
 export type ProcessSection<T> = {
@@ -910,22 +818,7 @@ const shellToggleClass =
   "group/shell inline-flex min-h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
 
 
-/** Sum of assistant cost labels. Zero and non-digits are skipped. */
-export function sumAssistantCostCredits(messages: readonly ChatMessage[] | undefined): string | null {
-  if (!messages) return null;
-  let sum = 0n;
-  let any = false;
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    const credits = message.usage?.costCredits;
-    if (typeof credits !== "string" || !/^\d+$/.test(credits)) continue;
-    const value = BigInt(credits);
-    if (value <= 0n) continue;
-    sum += value;
-    any = true;
-  }
-  return any ? sum.toString() : null;
-}
+export { sumAssistantCostCredits };
 
 /** Live header reads the settled total. After refresh, the answer label wins
  * over a copy sitting inside the section, so the same figure is not added twice. */
@@ -934,14 +827,9 @@ export function processRoundCredits(input: {
   settledCredits?: string | null;
   sectionMessages: readonly ChatMessage[];
   following?: readonly ChatMessage[];
+  ownerId?: string;
 }): string | null {
-  if (input.active) {
-    return typeof input.settledCredits === "string" && /^[1-9]\d*$/.test(input.settledCredits)
-      ? input.settledCredits
-      : null;
-  }
-  const assistants = input.sectionMessages.filter((message) => message.role === "assistant");
-  return sumAssistantCostCredits(input.following) ?? sumAssistantCostCredits(assistants);
+  return selectProcessRoundCredits(input);
 }
 
 type DisclosureProps<T> = {
@@ -1032,12 +920,13 @@ export function ProcessDisclosure<T>({
   const narrativeSettled = liveClock && !!currentSection?.narrative && quietMs >= QUIET_TAIL_MS;
   const toolWaitMs = completedSince === null ? 0 : now - completedSince;
   const toolsSettled = active && completedSince !== null && toolWaitMs >= QUIET_TAIL_MS && toolWaitMs <= 24 * 3600_000;
-  const blockedOnPrompt = active && (bounds?.following ?? []).some(
-    (message) =>
-      message.role === "permission" &&
-      !isAnsweredPrompt(message) &&
-      !(typeof message._askUserExpiresAt === "number" && message._askUserExpiresAt > 0 && message._askUserExpiresAt <= now),
-  );
+  const { blockedOnPrompt, outcome, roundCredits } = selectProcessDisclosureTurnState({
+    active,
+    now,
+    settledCredits: activity?.settledCredits,
+    sectionMessages: messages,
+    following: bounds?.following,
+  });
   const waiting = !blockedOnPrompt && (narrativeSettled || toolsSettled);
   const waitingMs = toolsSettled ? toolWaitMs : quietMs;
   const runningSince =
@@ -1049,16 +938,9 @@ export function ProcessDisclosure<T>({
   const live = active && !blockedOnPrompt && !keepDistinctActivity(activity) ? shellLivePhrase(currentSection, narrativeSettled, swarm, completedSince) : null;
   const liveInRail = !!live && open && (waiting || (!!currentSection && !currentSection.narrative));
   const title = active ? "处理过程" : "工作过程";
-  const outcome = turnOutcome(bounds?.following, undefined, messages);
   const tookMs = turnEndedAt !== null && turnStartedAt !== null ? turnEndedAt - turnStartedAt : -1;
   const meta = active ? elapsed : tookMs > 0 && tookMs <= 24 * 3600_000 ? formatElapsed(tookMs) : "";
   const said = active ? "" : workSummary(messages);
-  const roundCredits = processRoundCredits({
-    active,
-    settledCredits: activity?.settledCredits,
-    sectionMessages: messages,
-    following: bounds?.following,
-  });
   // 历史轮挂载时不播入场动画,只有进行中新冒出来的步骤才轻轻浮入。
   const lastSection = sections.at(-1);
   const lastItem = lastSection?.items.at(-1);

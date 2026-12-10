@@ -1,53 +1,70 @@
-import type { Pool } from "pg";
-import { sha256Bytes, withTx } from "./sqlHelpers.js";
+import type { Pool } from 'pg'
+import { configRegistry } from '../../configRegistry/index.js'
 import {
+  type TapeColdBlobStore,
   decodeColdCasEnvelope,
   decodeTapePayload,
   encodeColdCasEnvelope,
-  type TapeColdBlobStore,
-} from "../tapePayloadCodec.js";
+} from '../tapePayloadCodec.js'
+import { sha256Bytes, withTx } from './sqlHelpers.js'
 
-export const DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000;
-export const MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS = 60_000;
-export const DEFAULT_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 30;
-export const MIN_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 1;
-export const MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 3650;
-export const DEFAULT_TAPE_COLD_ARCHIVE_BATCH_TAPES = 50;
-export const MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES = 500;
+export const DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000
+export const MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS = 60_000
+export const DEFAULT_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 30
+export const MIN_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 1
+export const MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 3650
+export const DEFAULT_TAPE_COLD_ARCHIVE_BATCH_TAPES = 50
+export const MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES = 500
+export const DEFAULT_TAPE_COLD_VACUUM_WATERMARK_ROWS = 10_000
+export const MAX_TAPE_COLD_VACUUM_WATERMARK_ROWS = 10_000_000
+
+export interface TapeColdVacuumWatermarkInfo {
+  readonly archivedRecordsSinceLastVacuum: number
+  readonly thresholdRows: number
+}
+
+export type TapeColdVacuumWatermarkHook = (
+  pool: Pool,
+  info: TapeColdVacuumWatermarkInfo,
+) => Promise<void>
 
 export interface ArchiveColdTurnTapesOptions {
-  store: TapeColdBlobStore;
-  olderThanDays?: number;
-  batchTapes?: number;
-  nowMs?: number;
-  onError?: (err: unknown) => void;
+  store: TapeColdBlobStore
+  olderThanDays?: number
+  batchTapes?: number
+  nowMs?: number
+  vacuumWatermarkRows?: number
+  onVacuumWatermark?: TapeColdVacuumWatermarkHook
+  onError?: (err: unknown) => void
 }
 
 export interface ArchiveColdTurnTapesResult {
-  archivedTapes: number;
-  archivedRecords: number;
-  reclaimedPayloadBytes: number;
-  skippedRecords: number;
+  archivedTapes: number
+  archivedRecords: number
+  reclaimedPayloadBytes: number
+  skippedRecords: number
 }
 
 export interface TapeColdArchiverSchedulerOptions {
-  pool: Pool;
-  store: TapeColdBlobStore;
-  enabled?: boolean;
-  intervalMs?: number;
-  olderThanDays?: number;
-  batchTapes?: number;
-  runOnStart?: boolean;
-  onError?: (err: unknown) => void;
+  pool: Pool
+  store: TapeColdBlobStore
+  enabled?: boolean
+  intervalMs?: number
+  olderThanDays?: number
+  batchTapes?: number
+  vacuumWatermarkRows?: number
+  onVacuumWatermark?: TapeColdVacuumWatermarkHook
+  runOnStart?: boolean
+  onError?: (err: unknown) => void
   archiveFn?: (
     pool: Pool,
     options: ArchiveColdTurnTapesOptions,
-  ) => Promise<ArchiveColdTurnTapesResult>;
+  ) => Promise<ArchiveColdTurnTapesResult>
 }
 
 export interface TapeColdArchiverHandle {
-  stop(): void;
-  runNow(): Promise<ArchiveColdTurnTapesResult>;
+  stop(): void
+  runNow(): Promise<ArchiveColdTurnTapesResult>
 }
 
 const EMPTY_RESULT: ArchiveColdTurnTapesResult = {
@@ -55,7 +72,7 @@ const EMPTY_RESULT: ArchiveColdTurnTapesResult = {
   archivedRecords: 0,
   reclaimedPayloadBytes: 0,
   skippedRecords: 0,
-};
+}
 
 function clampPositiveInt(
   value: string | number | undefined,
@@ -63,92 +80,139 @@ function clampPositiveInt(
   min: number,
   max: number,
 ): number {
-  const raw = Number(value);
-  if (!Number.isSafeInteger(raw) || raw < min) return fallback;
-  return Math.min(max, raw);
+  const raw = Number(value)
+  if (!Number.isSafeInteger(raw) || raw < min) return fallback
+  return Math.min(max, raw)
 }
 
-export function resolveTapeColdArchiveEnabled(
-  envValue: string | undefined = process.env.COMMERCIAL_TAPE_COLD_ARCHIVE_ENABLED,
-): boolean {
-  if (!envValue) return false;
-  const trimmed = envValue.trim().toLowerCase();
-  return trimmed === "1" || trimmed === "true";
+export function resolveTapeColdArchiveEnabled(envValue?: string): boolean {
+  if (envValue === undefined) {
+    return configRegistry.get<boolean>('commercial_tape_cold_archive_enabled')
+  }
+  if (!envValue) return false
+  const trimmed = envValue.trim().toLowerCase()
+  return trimmed === '1' || trimmed === 'true'
 }
 
-export function resolveTapeColdArchiveIntervalMs(
-  envValue: string | number | undefined = process.env.COMMERCIAL_TAPE_COLD_ARCHIVE_INTERVAL_MS,
-): number {
+export function resolveTapeColdArchiveIntervalMs(envValue?: string | number): number {
+  if (envValue === undefined) {
+    return clampPositiveInt(
+      configRegistry.get<number>('commercial_tape_cold_archive_interval_ms'),
+      DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS,
+      MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS,
+      30 * 24 * 60 * 60 * 1000,
+    )
+  }
   return clampPositiveInt(
     envValue,
     DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS,
     MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS,
     30 * 24 * 60 * 60 * 1000,
-  );
+  )
 }
 
-export function resolveTapeColdArchiveOlderThanDays(
-  envValue: string | number | undefined = process.env.COMMERCIAL_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
-): number {
+export function resolveTapeColdArchiveOlderThanDays(envValue?: string | number): number {
+  if (envValue === undefined) {
+    return clampPositiveInt(
+      configRegistry.get<number>('commercial_tape_cold_archive_older_than_days'),
+      DEFAULT_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
+      MIN_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
+      MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
+    )
+  }
   return clampPositiveInt(
     envValue,
     DEFAULT_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
     MIN_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
     MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS,
-  );
+  )
 }
 
-export function resolveTapeColdArchiveBatchTapes(
-  envValue: string | number | undefined = process.env.COMMERCIAL_TAPE_COLD_ARCHIVE_BATCH_TAPES,
-): number {
+export function resolveTapeColdArchiveBatchTapes(envValue?: string | number): number {
+  if (envValue === undefined) {
+    return clampPositiveInt(
+      configRegistry.get<number>('commercial_tape_cold_archive_batch_tapes'),
+      DEFAULT_TAPE_COLD_ARCHIVE_BATCH_TAPES,
+      1,
+      MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES,
+    )
+  }
   return clampPositiveInt(
     envValue,
     DEFAULT_TAPE_COLD_ARCHIVE_BATCH_TAPES,
     1,
     MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES,
-  );
+  )
+}
+
+export function resolveTapeColdVacuumWatermarkRows(envValue?: string | number): number {
+  const candidate =
+    envValue === undefined
+      ? configRegistry.get<number>('commercial_tape_cold_vacuum_watermark_rows')
+      : envValue
+  if (candidate === '' || candidate === undefined) {
+    return DEFAULT_TAPE_COLD_VACUUM_WATERMARK_ROWS
+  }
+  const raw = Number(candidate)
+  if (!Number.isSafeInteger(raw) || raw < 0) {
+    return DEFAULT_TAPE_COLD_VACUUM_WATERMARK_ROWS
+  }
+  return Math.min(MAX_TAPE_COLD_VACUUM_WATERMARK_ROWS, raw)
+}
+
+/**
+ * Non-transactional `VACUUM (ANALYZE)` executed strictly outside `BEGIN..COMMIT`
+ * after cold-archived inline bytea columns cross the configured watermark.
+ */
+export async function runColdTapeRecordsVacuumAnalyze(pool: Pool): Promise<void> {
+  if (typeof pool.query !== 'function') return
+  await pool.query('VACUUM (ANALYZE) client_session_turn_tape_records')
 }
 
 interface ColdCandidateTapeRow {
-  session_id: string;
-  user_id: string;
-  tape_id: string;
+  session_id: string
+  user_id: string
+  tape_id: string
 }
 
 interface ColdCandidateRecordRow {
-  ordinal: number;
-  content_sha256: string;
-  payload: Buffer;
-  payload_encoding: string;
-  visible_payload: Buffer | null;
-  visible_payload_encoding: string;
-  visible_content_sha256: string | null;
+  ordinal: number
+  content_sha256: string
+  payload: Buffer
+  payload_encoding: string
+  visible_payload: Buffer | null
+  visible_payload_encoding: string
+  visible_content_sha256: string | null
 }
 
 interface VerifiedColdOffload {
-  ordinal: number;
-  coldBlobRef: string;
-  rawPayloadBytes: number;
-  rawVisibleBytes: number | null;
-  reclaimedBytes: number;
+  ordinal: number
+  coldBlobRef: string
+  rawPayloadBytes: number
+  rawVisibleBytes: number | null
+  reclaimedBytes: number
 }
 
 async function prepareAndVerifyRecordOffload(
   record: ColdCandidateRecordRow,
   store: TapeColdBlobStore,
 ): Promise<VerifiedColdOffload> {
-  const rawPayload = decodeTapePayload(record.payload, record.payload_encoding);
+  const rawPayload = decodeTapePayload(record.payload, record.payload_encoding)
   if (sha256Bytes(rawPayload) !== record.content_sha256) {
-    throw new Error(`[tapeColdArchiver] source payload SHA-256 mismatch at ordinal=${record.ordinal}`);
+    throw new Error(
+      `[tapeColdArchiver] source payload SHA-256 mismatch at ordinal=${record.ordinal}`,
+    )
   }
-  let rawVisible: Buffer | null = null;
+  let rawVisible: Buffer | null = null
   if (record.visible_payload !== null) {
-    rawVisible = decodeTapePayload(record.visible_payload, record.visible_payload_encoding);
+    rawVisible = decodeTapePayload(record.visible_payload, record.visible_payload_encoding)
     if (
       record.visible_content_sha256 !== null &&
       sha256Bytes(rawVisible) !== record.visible_content_sha256
     ) {
-      throw new Error(`[tapeColdArchiver] source visible_payload SHA-256 mismatch at ordinal=${record.ordinal}`);
+      throw new Error(
+        `[tapeColdArchiver] source visible_payload SHA-256 mismatch at ordinal=${record.ordinal}`,
+      )
     }
   }
   const envelope = encodeColdCasEnvelope({
@@ -156,28 +220,36 @@ async function prepareAndVerifyRecordOffload(
     payloadSha256: record.content_sha256,
     visiblePayload: rawVisible,
     visibleContentSha256: record.visible_content_sha256,
-  });
-  const stored = await store.storePhysicalObject(envelope);
-  const readBack = await store.readPhysicalObject(stored.sha256);
+  })
+  const stored = await store.storePhysicalObject(envelope)
+  const targetVerifier = (
+    store as TapeColdBlobStore & {
+      verifyTargetPhysicalObject?: (sha256: string) => Promise<Buffer | null>
+    }
+  ).verifyTargetPhysicalObject
+  const readBack =
+    typeof targetVerifier === 'function'
+      ? await targetVerifier.call(store, stored.sha256)
+      : await store.readPhysicalObject(stored.sha256)
   if (!readBack) {
-    throw new Error(`[tapeColdArchiver] CAS read-back missing for ${stored.sha256}`);
+    throw new Error(`[tapeColdArchiver] CAS read-back missing for ${stored.sha256}`)
   }
   if (sha256Bytes(readBack) !== stored.sha256) {
-    throw new Error(`[tapeColdArchiver] CAS read-back SHA-256 mismatch for ${stored.sha256}`);
+    throw new Error(`[tapeColdArchiver] CAS read-back SHA-256 mismatch for ${stored.sha256}`)
   }
-  const decoded = decodeColdCasEnvelope(readBack);
+  const decoded = decodeColdCasEnvelope(readBack)
   if (decoded.payloadSha256 !== record.content_sha256) {
-    throw new Error(`[tapeColdArchiver] CAS envelope payload hash mismatch for ${stored.sha256}`);
+    throw new Error(`[tapeColdArchiver] CAS envelope payload hash mismatch for ${stored.sha256}`)
   }
   const reclaimedBytes =
-    record.payload.length + (record.visible_payload ? record.visible_payload.length : 0);
+    record.payload.length + (record.visible_payload ? record.visible_payload.length : 0)
   return {
     ordinal: record.ordinal,
     coldBlobRef: stored.storageUri,
     rawPayloadBytes: rawPayload.length,
     rawVisibleBytes: rawVisible ? rawVisible.length : null,
     reclaimedBytes,
-  };
+  }
 }
 
 /**
@@ -201,27 +273,27 @@ async function archiveSingleColdTape(
         ORDER BY ordinal`,
       [tape.session_id, tape.user_id, tape.tape_id],
     )
-  ).rows;
+  ).rows
   if (records.length === 0) {
-    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords: 0 };
+    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords: 0 }
   }
 
-  let skippedRecords = 0;
-  const verified: VerifiedColdOffload[] = [];
+  let skippedRecords = 0
+  const verified: VerifiedColdOffload[] = []
   for (const rec of records) {
     try {
-      verified.push(await prepareAndVerifyRecordOffload(rec, options.store));
+      verified.push(await prepareAndVerifyRecordOffload(rec, options.store))
     } catch (err) {
-      skippedRecords += 1;
-      options.onError?.(err);
+      skippedRecords += 1
+      options.onError?.(err)
     }
   }
   if (verified.length === 0) {
-    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords };
+    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords }
   }
 
-  let tapeArchived = 0;
-  let reclaimedPayloadBytes = 0;
+  let tapeArchived = 0
+  let reclaimedPayloadBytes = 0
   await withTx(pool, async (client) => {
     const lockRow = (
       await client.query<{ finalized_at: string | null }>(
@@ -231,14 +303,14 @@ async function archiveSingleColdTape(
           FOR UPDATE`,
         [tape.session_id, tape.user_id, tape.tape_id],
       )
-    ).rows[0];
-    if (!lockRow || lockRow.finalized_at === null) return;
+    ).rows[0]
+    if (!lockRow || lockRow.finalized_at === null) return
 
-    const ordinals = verified.map((v) => v.ordinal);
-    const coldBlobRefs = verified.map((v) => v.coldBlobRef);
-    const rawPayloadBytes = verified.map((v) => v.rawPayloadBytes);
-    const rawVisibleBytes = verified.map((v) => v.rawVisibleBytes);
-    const reclaimedByOrdinal = new Map(verified.map((v) => [v.ordinal, v.reclaimedBytes]));
+    const ordinals = verified.map((v) => v.ordinal)
+    const coldBlobRefs = verified.map((v) => v.coldBlobRef)
+    const rawPayloadBytes = verified.map((v) => v.rawPayloadBytes)
+    const rawVisibleBytes = verified.map((v) => v.rawVisibleBytes)
+    const reclaimedByOrdinal = new Map(verified.map((v) => [v.ordinal, v.reclaimedBytes]))
 
     const res = await client.query<{ ordinal: number }>(
       `UPDATE client_session_turn_tape_records AS r
@@ -266,24 +338,24 @@ async function archiveSingleColdTape(
         rawPayloadBytes,
         rawVisibleBytes,
       ],
-    );
-    tapeArchived = res.rowCount ?? 0;
+    )
+    tapeArchived = res.rowCount ?? 0
     for (const row of res.rows) {
-      reclaimedPayloadBytes += reclaimedByOrdinal.get(row.ordinal) ?? 0;
+      reclaimedPayloadBytes += reclaimedByOrdinal.get(row.ordinal) ?? 0
     }
-  });
+  })
 
-  return { archivedRecords: tapeArchived, reclaimedPayloadBytes, skippedRecords };
+  return { archivedRecords: tapeArchived, reclaimedPayloadBytes, skippedRecords }
 }
 
 export async function archiveColdTurnTapes(
   pool: Pool,
   options: ArchiveColdTurnTapesOptions,
 ): Promise<ArchiveColdTurnTapesResult> {
-  const olderThanDays = resolveTapeColdArchiveOlderThanDays(options.olderThanDays);
-  const batchTapes = resolveTapeColdArchiveBatchTapes(options.batchTapes);
-  const nowMs = options.nowMs ?? Date.now();
-  const cutoffMs = nowMs - olderThanDays * 24 * 60 * 60 * 1000;
+  const olderThanDays = resolveTapeColdArchiveOlderThanDays(options.olderThanDays)
+  const batchTapes = resolveTapeColdArchiveBatchTapes(options.batchTapes)
+  const nowMs = options.nowMs ?? Date.now()
+  const cutoffMs = nowMs - olderThanDays * 24 * 60 * 60 * 1000
 
   const candidateTapes = (
     await pool.query<ColdCandidateTapeRow>(
@@ -304,20 +376,36 @@ export async function archiveColdTurnTapes(
         LIMIT $2`,
       [cutoffMs, batchTapes],
     )
-  ).rows;
+  ).rows
 
-  let archivedTapes = 0;
-  let archivedRecords = 0;
-  let reclaimedPayloadBytes = 0;
-  let skippedRecords = 0;
+  let archivedTapes = 0
+  let archivedRecords = 0
+  let reclaimedPayloadBytes = 0
+  let skippedRecords = 0
 
   for (const tape of candidateTapes) {
-    const res = await archiveSingleColdTape(pool, tape, options);
-    skippedRecords += res.skippedRecords;
+    const res = await archiveSingleColdTape(pool, tape, options)
+    skippedRecords += res.skippedRecords
     if (res.archivedRecords > 0) {
-      archivedTapes += 1;
-      archivedRecords += res.archivedRecords;
-      reclaimedPayloadBytes += res.reclaimedPayloadBytes;
+      archivedTapes += 1
+      archivedRecords += res.archivedRecords
+      reclaimedPayloadBytes += res.reclaimedPayloadBytes
+    }
+  }
+
+  if (
+    options.vacuumWatermarkRows !== undefined &&
+    options.vacuumWatermarkRows > 0 &&
+    archivedRecords >= options.vacuumWatermarkRows
+  ) {
+    const vacuumHook = options.onVacuumWatermark ?? runColdTapeRecordsVacuumAnalyze
+    try {
+      await vacuumHook(pool, {
+        archivedRecordsSinceLastVacuum: archivedRecords,
+        thresholdRows: options.vacuumWatermarkRows,
+      })
+    } catch (err) {
+      options.onError?.(err)
     }
   }
 
@@ -326,65 +414,84 @@ export async function archiveColdTurnTapes(
     archivedRecords,
     reclaimedPayloadBytes,
     skippedRecords,
-  };
+  }
 }
 
 function defaultOnError(err: unknown): void {
-  // eslint-disable-next-line no-console
-  console.warn("[tapeColdArchiver] tick failed:", err);
+  console.warn('[tapeColdArchiver] tick failed:', err)
 }
 
 export function startTapeColdArchiver(
   opts: TapeColdArchiverSchedulerOptions,
 ): TapeColdArchiverHandle {
-  const enabled = opts.enabled ?? resolveTapeColdArchiveEnabled();
+  const enabled = opts.enabled ?? resolveTapeColdArchiveEnabled()
   if (!enabled) {
     return {
       stop() {},
       runNow: async () => ({ ...EMPTY_RESULT }),
-    };
+    }
   }
 
-  const intervalMs = resolveTapeColdArchiveIntervalMs(opts.intervalMs);
-  const olderThanDays = resolveTapeColdArchiveOlderThanDays(opts.olderThanDays);
-  const batchTapes = resolveTapeColdArchiveBatchTapes(opts.batchTapes);
-  const archiveFn = opts.archiveFn ?? archiveColdTurnTapes;
-  const onError = opts.onError ?? defaultOnError;
-  const runOnStart = opts.runOnStart ?? false;
+  const intervalMs = resolveTapeColdArchiveIntervalMs(opts.intervalMs)
+  const olderThanDays = resolveTapeColdArchiveOlderThanDays(opts.olderThanDays)
+  const batchTapes = resolveTapeColdArchiveBatchTapes(opts.batchTapes)
+  const vacuumWatermarkRows = resolveTapeColdVacuumWatermarkRows(opts.vacuumWatermarkRows)
+  const onVacuumWatermark = opts.onVacuumWatermark ?? runColdTapeRecordsVacuumAnalyze
+  const archiveFn = opts.archiveFn ?? archiveColdTurnTapes
+  const onError = opts.onError ?? defaultOnError
+  const runOnStart = opts.runOnStart ?? false
 
-  let stopped = false;
-  let running = false;
+  let stopped = false
+  let running = false
+  let archivedRecordsSinceLastVacuum = 0
 
   async function runOneTick(): Promise<ArchiveColdTurnTapesResult> {
-    if (running) return { ...EMPTY_RESULT };
-    running = true;
+    if (running) return { ...EMPTY_RESULT }
+    running = true
     try {
-      return await archiveFn(opts.pool, {
+      const res = await archiveFn(opts.pool, {
         store: opts.store,
         olderThanDays,
         batchTapes,
+        vacuumWatermarkRows: 0,
         onError,
-      });
+      })
+      if (vacuumWatermarkRows > 0 && res.archivedRecords > 0) {
+        archivedRecordsSinceLastVacuum += res.archivedRecords
+        if (archivedRecordsSinceLastVacuum >= vacuumWatermarkRows) {
+          const pending = archivedRecordsSinceLastVacuum
+          archivedRecordsSinceLastVacuum = 0
+          try {
+            await onVacuumWatermark(opts.pool, {
+              archivedRecordsSinceLastVacuum: pending,
+              thresholdRows: vacuumWatermarkRows,
+            })
+          } catch (err) {
+            onError(err)
+          }
+        }
+      }
+      return res
     } catch (err) {
-      onError(err);
-      return { ...EMPTY_RESULT };
+      onError(err)
+      return { ...EMPTY_RESULT }
     } finally {
-      running = false;
+      running = false
     }
   }
 
   const timer = setInterval(() => {
-    if (!stopped) void runOneTick();
-  }, intervalMs);
-  if (typeof timer.unref === "function") timer.unref();
+    if (!stopped) void runOneTick()
+  }, intervalMs)
+  if (typeof timer.unref === 'function') timer.unref()
 
-  if (runOnStart) void runOneTick();
+  if (runOnStart) void runOneTick()
 
   return {
     stop() {
-      stopped = true;
-      clearInterval(timer);
+      stopped = true
+      clearInterval(timer)
     },
     runNow: runOneTick,
-  };
+  }
 }

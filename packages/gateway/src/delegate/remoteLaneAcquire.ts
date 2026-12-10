@@ -5,6 +5,10 @@
  */
 import { isDelegateTerminalState } from '@openclaude/protocol'
 import {
+  type ChildSlotResolution,
+  getDefaultSlotYieldCoordinator,
+} from '@openclaude/protocol/collaboration'
+import {
   getGatewayAntigravityFailover,
   isAntigravityFailoverEnabled,
   isRecoverableFailoverError,
@@ -238,6 +242,23 @@ async function mintAndBindDelegateTrace(
   return null
 }
 
+function resolveParentSlotYieldState(parentSessionKey?: string): {
+  readonly slotGroupSessionKey?: string
+  readonly slotCtx: ChildSlotResolution | null
+} {
+  const cleaned =
+    typeof parentSessionKey === 'string' && parentSessionKey.trim().length > 0
+      ? parentSessionKey.trim()
+      : undefined
+  if (!cleaned) return { slotCtx: null }
+  const swarmRootSessionKey = lookupRemoteSwarmMcpContext(cleaned)?.coordinatorSessionKey
+  const slotGroupSessionKey = swarmRootSessionKey ?? cleaned
+  const slotCtx = getDefaultSlotYieldCoordinator().resolveChildSlotContext({
+    parentSessionKey: slotGroupSessionKey,
+  })
+  return { slotGroupSessionKey, slotCtx }
+}
+
 async function acquireRemotePoolLaneStep(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
@@ -248,6 +269,7 @@ async function acquireRemotePoolLaneStep(
     antigravity?: DelegateAntigravityRouteLease | null,
     remoteLane?: DelegateRemoteLaneLease | null,
   ) => Promise<DelegateTaskResult>,
+  isRootTurnCancelledNow: () => boolean,
   deferReleaseOnReject = false,
 ): Promise<
   | { ok: false; result: DelegateTaskResult }
@@ -259,15 +281,11 @@ async function acquireRemotePoolLaneStep(
   if (!isRemotePoolDelegate || !candidate) {
     return { ok: true, isRemotePoolDelegate: false, remoteLaneLease: null }
   }
-  const rawParentKey =
-    typeof input.parentSessionKey === 'string' && input.parentSessionKey.trim().length > 0
-      ? input.parentSessionKey.trim()
-      : undefined
-  const swarmRootSessionKey = rawParentKey
-    ? lookupRemoteSwarmMcpContext(rawParentKey)?.coordinatorSessionKey
-    : undefined
-  const slotGroupSessionKey = swarmRootSessionKey ?? rawParentKey
-  const acquired = await deps.acquireDelegateRemoteLane({
+  const { slotGroupSessionKey, slotCtx } = resolveParentSlotYieldState(input.parentSessionKey)
+  if (slotCtx?.cancelled || isRootTurnCancelledNow()) {
+    return { ok: false, result: await cancelPrep() }
+  }
+  const laneArgs: Parameters<typeof deps.acquireDelegateRemoteLane>[0] = {
     sessionKey,
     model: candidate,
     agentId: input.targetAgentId,
@@ -275,9 +293,19 @@ async function acquireRemotePoolLaneStep(
     ...(parentClientSessionId ? { parentSessionId: parentClientSessionId } : {}),
     ...(delegateParent?.billingParentTurnKey ? { parentTurnKey: delegateParent.billingParentTurnKey } : {}),
     ...(slotGroupSessionKey ? { slotGroupSessionKey } : {}),
+    ...(slotCtx
+      ? {
+          slotGroupId: slotCtx.slotGroupId,
+          parentSpanYielded: slotCtx.parentSpanYielded,
+          rootTurnId: slotCtx.rootTurnId,
+        }
+      : {}),
     log: host.log,
-  })
-  if (input.taskboardControl?.signal.aborted) {
+  }
+  const acquired = await deps.acquireDelegateRemoteLane(laneArgs)
+  const cancelledAfterAcquire =
+    Boolean(input.taskboardControl?.signal.aborted) || isRootTurnCancelledNow()
+  if (cancelledAfterAcquire) {
     return { ok: false, result: await cancelPrep(null, null, null, acquired.ok ? acquired.lease : null) }
   }
   if (!acquired.ok) {
@@ -599,6 +627,7 @@ async function acquireAntigravityRouteStep(
     antigravity?: DelegateAntigravityRouteLease | null,
     remoteLane?: DelegateRemoteLaneLease | null,
   ) => Promise<DelegateTaskResult>,
+  isRootTurnCancelledNow: () => boolean,
 ): Promise<
   | { ok: false; result: DelegateTaskResult }
   | { ok: true; antigravityRoute: AntigravityRouteOverride | null; antigravityRouteLease: DelegateAntigravityRouteLease | null }
@@ -606,11 +635,28 @@ async function acquireAntigravityRouteStep(
   if (opts.billingEngine !== 'antigravity' || !opts.admission) {
     return { ok: true, antigravityRoute: null, antigravityRouteLease: null }
   }
-  const acquired = await (host._acquireDelegateAntigravityRoute ?? deps.acquireDelegateAntigravityRoute)({
+  const { slotCtx: parentSlotBefore } = resolveParentSlotYieldState(ctx.input.parentSessionKey)
+  if (parentSlotBefore?.cancelled || isRootTurnCancelledNow()) {
+    return { ok: false, result: await cancelPrep(opts.grokRouteLease, opts.admission, null, opts.remoteLaneLease) }
+  }
+  const agyRouteFn = host._acquireDelegateAntigravityRoute ?? deps.acquireDelegateAntigravityRoute
+  const agyRouteArgs: Parameters<typeof agyRouteFn>[0] & {
+    slotGroupId?: string
+    parentSpanYielded?: boolean
+    rootTurnId?: string
+  } = {
     requestId: opts.admission.requestId,
+    ...(parentSlotBefore
+      ? {
+          slotGroupId: parentSlotBefore.slotGroupId,
+          parentSpanYielded: parentSlotBefore.parentSpanYielded,
+          rootTurnId: parentSlotBefore.rootTurnId,
+        }
+      : {}),
     log: host.log,
-  })
-  if (ctx.input.taskboardControl?.signal.aborted) {
+  }
+  const acquired = await agyRouteFn(agyRouteArgs)
+  if (ctx.input.taskboardControl?.signal.aborted || isRootTurnCancelledNow()) {
     if (acquired.ok) await acquired.lease.release().catch((err) => { void err })
     const admissionToCancel = !acquired.ok && acquired.alreadyMinted ? null : opts.admission
     return { ok: false, result: await cancelPrep(opts.grokRouteLease, admissionToCancel, null, opts.remoteLaneLease) }
@@ -683,11 +729,48 @@ function createPreparationCanceller(
 export async function acquireDelegateRoutesAndBilling(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
-  ctx: RouteAcquireInput,
+  baseCtx: RouteAcquireInput,
 ): Promise<{ ok: false; result: DelegateTaskResult } | { ok: true; bundle: DelegateRouteBundle }> {
+  const coordinator = getDefaultSlotYieldCoordinator()
+  const { slotGroupSessionKey, slotCtx } = resolveParentSlotYieldState(baseCtx.input.parentSessionKey)
+  const expectedRootTurnId = slotCtx?.rootTurnId
+  let rootCancelledMidAcquire = Boolean(slotCtx?.cancelled)
+  const isRootTurnCancelledNow = (): boolean => {
+    if (rootCancelledMidAcquire) return true
+    if (expectedRootTurnId && coordinator.isRootTurnCancelled(expectedRootTurnId)) return true
+    const latest = resolveParentSlotYieldState(baseCtx.input.parentSessionKey).slotCtx
+    if (!latest) return false
+    if (expectedRootTurnId && latest.rootTurnId !== expectedRootTurnId) return true
+    return latest.cancelled
+  }
+  const detachRootCancel = slotCtx
+    ? coordinator.attachChildSpan({
+        childSpanId: baseCtx.sessionKey,
+        parentSessionKey: slotGroupSessionKey,
+        slotGroupId: slotCtx.slotGroupId,
+        rootTurnId: slotCtx.rootTurnId,
+        onCancel: () => {
+          rootCancelledMidAcquire = true
+          try {
+            host.sessions.interrupt(baseCtx.sessionKey)
+          } catch (err) {
+            void err
+          }
+        },
+      })
+    : () => {}
+  const ctx: RouteAcquireInput = {
+    ...baseCtx,
+    unregister: () => {
+      detachRootCancel()
+      baseCtx.unregister()
+    },
+  }
   const billingApi = host._delegateEngineBilling ?? deps.defaultDelegateEngineBilling
   const cancelPrep = createPreparationCanceller(host, ctx, billingApi)
-  if (ctx.input.taskboardControl?.signal.aborted) return { ok: false, result: await cancelPrep() }
+  if (ctx.input.taskboardControl?.signal.aborted || isRootTurnCancelledNow()) {
+    return { ok: false, result: await cancelPrep() }
+  }
 
   const lease = claimAndStartLeaseHeartbeat(host, deps, ctx)
   if (!lease.ok) return lease
@@ -710,7 +793,14 @@ export async function acquireDelegateRoutesAndBilling(
     attemptCtx: RouteAcquireInput,
     deferReleaseOnReject: boolean,
   ): Promise<{ ok: false; result: DelegateTaskResult; deferredRelease?: boolean } | { ok: true; bundle: DelegateRouteBundle }> => {
-    const remoteRes = await acquireRemotePoolLaneStep(host, deps, attemptCtx, cancelPrep, deferReleaseOnReject)
+    const remoteRes = await acquireRemotePoolLaneStep(
+      host,
+      deps,
+      attemptCtx,
+      cancelPrep,
+      isRootTurnCancelledNow,
+      deferReleaseOnReject,
+    )
     if (!remoteRes.ok) return { ...remoteRes, deferredRelease: deferReleaseOnReject }
     const grokRes = await acquireGrokRouteStep(
       host,
@@ -726,7 +816,7 @@ export async function acquireDelegateRoutesAndBilling(
       cancelPrep,
     )
     if (!grokRes.ok) return grokRes
-    if (attemptCtx.input.taskboardControl?.signal.aborted) {
+    if (attemptCtx.input.taskboardControl?.signal.aborted || isRootTurnCancelledNow()) {
       return { ok: false, result: await cancelPrep(grokRes.grokRouteLease, null, null, remoteRes.remoteLaneLease) }
     }
     const billingRes = await admitEngineBillingStep(host, deps, attemptCtx, {
@@ -739,7 +829,7 @@ export async function acquireDelegateRoutesAndBilling(
       deferReleaseOnReject,
     })
     if (!billingRes.ok) return { ...billingRes, deferredRelease: deferReleaseOnReject }
-    if (attemptCtx.input.taskboardControl?.signal.aborted) {
+    if (attemptCtx.input.taskboardControl?.signal.aborted || isRootTurnCancelledNow()) {
       return { ok: false, result: await cancelPrep(grokRes.grokRouteLease, billingRes.admission, null, remoteRes.remoteLaneLease) }
     }
     const routeCtx = {
@@ -754,7 +844,14 @@ export async function acquireDelegateRoutesAndBilling(
     }
     const codexRes = await resolveCodexRouteStep(host, deps, attemptCtx, routeCtx)
     if (!codexRes.ok) return { ...codexRes, deferredRelease: deferReleaseOnReject }
-    const agyRes = await acquireAntigravityRouteStep(host, deps, attemptCtx, routeCtx, cancelPrep)
+    const agyRes = await acquireAntigravityRouteStep(
+      host,
+      deps,
+      attemptCtx,
+      routeCtx,
+      cancelPrep,
+      isRootTurnCancelledNow,
+    )
     if (!agyRes.ok) return agyRes
     return {
       ok: true,

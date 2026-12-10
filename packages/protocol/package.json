@@ -126,6 +126,11 @@
       "openclaude-precompiled": "./dist/httpContracts.js",
       "default": "./src/httpContracts.ts"
     },
+    "./contracts": {
+      "types": "./src/contracts/index.ts",
+      "openclaude-precompiled": "./dist/contracts/index.js",
+      "default": "./src/contracts/index.ts"
+    },
     "./bootstrapTypes": {
       "types": "./src/bootstrapTypes.ts",
       "openclaude-precompiled": "./dist/bootstrapTypes.js",
@@ -275,6 +280,11 @@
       "types": "./src/modelSwitchCost.ts",
       "openclaude-precompiled": "./dist/modelSwitchCost.js",
       "default": "./src/modelSwitchCost.ts"
+    },
+    "./toolErrorEnvelope": {
+      "types": "./src/toolErrorEnvelope.ts",
+      "openclaude-precompiled": "./dist/toolErrorEnvelope.js",
+      "default": "./src/toolErrorEnvelope.ts"
     }
   },
   "dependencies": {

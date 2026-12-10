@@ -29,6 +29,7 @@ import {
   type RemoteDriverAuthorityEngine,
   type RequiredTurnCapabilities,
 } from '@openclaude/protocol'
+import { normalizeSlotGroupId } from '@openclaude/protocol/collaboration'
 import { PgLogicalModelBindingStore } from '../../db/threeLayerStateStore.js'
 import {
   legacyBindingEngineForAuthority,
@@ -98,6 +99,9 @@ export interface SelectSelfhostRemoteDriverInput {
   readonly uid: number | string
   readonly sessionKey: string
   readonly slotGroupSessionKey?: string
+  readonly slotGroupId?: string
+  readonly parentSpanYielded?: boolean
+  readonly rootTurnId?: string
   readonly canonicalModel: string
   readonly engine?: RemoteDriverAuthorityEngine
   readonly requiredCapabilities?: RequiredTurnCapabilities
@@ -127,6 +131,9 @@ export interface SelfhostRemoteDriverSelectionResult {
   readonly routeResult?: RouteTurnResult
   readonly stickyHomeKey?: string
   readonly cacheAffinityKey?: string
+  readonly slotGroupId?: string
+  readonly parentSpanYielded?: boolean
+  readonly coLocatedWithParentSlot?: boolean
   readonly bindingStatus?: 'configured' | 'unconfigured' | 'read_error'
   readonly bindingReadError?: string
 }
@@ -242,6 +249,7 @@ function buildRemoteCandidateDescriptor(params: {
   readonly observedAt: string
   readonly cachedAffinityByProfile?: ReadonlyMap<string, ReadonlySet<string>>
   readonly sameSlotGroupProfileIds?: ReadonlySet<string>
+  readonly parentSpanYielded?: boolean
 }): PoolCandidateDescriptor {
   const { row, reg, logicalModel, observedAt } = params
   const profileId =
@@ -277,9 +285,11 @@ function buildRemoteCandidateDescriptor(params: {
   const maxConcurrentLanes = toSafeInt(row.max_concurrent_lanes, reg.profileMaxLanes, 1)
   const maxSlots = Math.max(1, Math.min(maxConcurrentLanes, reg.profileMaxLanes))
   const rawActiveSlots = toSafeInt(row.active_slots, 0, 0)
-  // A profile already hosting this swarm's slotGroupId consumes 0 additional slots on admission.
+  // A profile already hosting this span's slotGroupId consumes 0 additional slots on admission;
+  // when parentSpanYielded is true, also discount the blocked parent turn's active slot load.
+  const discountedRaw = params.parentSpanYielded ? Math.max(0, rawActiveSlots - 1) : rawActiveSlots
   const activeSlots = params.sameSlotGroupProfileIds?.has(profileId)
-    ? Math.min(rawActiveSlots, Math.max(0, maxSlots - 1))
+    ? Math.min(discountedRaw, Math.max(0, maxSlots - 1))
     : rawActiveSlots
   const baseWeight = toSafeInt(row.weight, 100, 1)
   const executionReady = row.execution_ready !== false
@@ -508,18 +518,26 @@ async function filterStickyByConfiguredBindings(
   return stickyMatch
 }
 
-async function queryActiveSlotGroupProfileIds(
-  pool: Pool,
+function resolveEffectiveSlotGroupId(
   uid: number | string,
-  slotGroupSessionKey: string | undefined,
-): Promise<ReadonlySet<string>> {
-  if (!slotGroupSessionKey || slotGroupSessionKey.trim().length === 0) {
-    return new Set()
-  }
-  const slotGroupId = `sg-${createHash('sha256')
+  explicitSlotGroupId?: string,
+  slotGroupSessionKey?: string,
+): string | undefined {
+  const explicit = normalizeSlotGroupId(explicitSlotGroupId)
+  if (explicit) return explicit
+  if (!slotGroupSessionKey || slotGroupSessionKey.trim().length === 0) return undefined
+  return `sg-${createHash('sha256')
     .update(`remote-slot-group:v1:${String(uid)}:${slotGroupSessionKey}`)
     .digest('hex')
     .slice(0, 16)}`
+}
+
+async function queryActiveSlotGroupProfileIds(
+  pool: Pool,
+  uid: number | string,
+  slotGroupId: string | undefined,
+): Promise<ReadonlySet<string>> {
+  if (!slotGroupId) return new Set()
   try {
     const res = await pool.query<{ profile_id: string | null }>(
       `SELECT DISTINCT profile_id::text AS profile_id
@@ -553,25 +571,12 @@ async function routeEligibleOfferCandidates(params: {
   readonly stickyMatch: StickyDriverMatch | null
   readonly sameSlotGroupProfileIds: ReadonlySet<string>
 }): Promise<{ readonly routeResult: RouteTurnResult; readonly bindingMeta: BindingMeta }> {
-  const {
-    request,
-    options,
-    bindingResolution,
-    logicalModel,
-    observedAt,
-    eligibleRows,
-    regMap,
-    stickyMatch,
-    sameSlotGroupProfileIds,
-  } = params
+  const { request, options, bindingResolution, logicalModel, observedAt, eligibleRows, regMap, stickyMatch, sameSlotGroupProfileIds } = params
   const candidates: PoolCandidateDescriptor[] = eligibleRows.map((row) =>
     buildRemoteCandidateDescriptor({
-      row,
-      reg: regMap.get(String(row.driver_id))!,
-      logicalModel,
-      observedAt,
+      row, reg: regMap.get(String(row.driver_id))!, logicalModel, observedAt,
       cachedAffinityByProfile: options.cachedAffinityByProfile,
-      sameSlotGroupProfileIds,
+      sameSlotGroupProfileIds, parentSpanYielded: request.parentSpanYielded === true,
     }),
   )
   const bindingMeta: BindingMeta = {
@@ -621,14 +626,7 @@ function finalizeSelectionFromRoute(params: {
   readonly hasCommissionedV4: boolean
   readonly eligibleRows: readonly OfferCandidateRow[]
 }): SelfhostRemoteDriverSelectionResult {
-  const {
-    routeResult,
-    bindingMeta,
-    stickyMatch,
-    allowStickyFailover,
-    hasCommissionedV4,
-    eligibleRows,
-  } = params
+  const { routeResult, bindingMeta, stickyMatch, allowStickyFailover, hasCommissionedV4, eligibleRows } = params
   if (routeResult.ok) {
     return Object.freeze({
       driverId: routeResult.selected.driverId,
@@ -741,10 +739,15 @@ export async function selectSelfhostRemoteDriverViaUnifiedRouter(
     })
   }
 
+  const resolvedSlotGroupId = resolveEffectiveSlotGroupId(
+    request.uid,
+    request.slotGroupId,
+    request.slotGroupSessionKey,
+  )
   const sameSlotGroupProfileIds = await queryActiveSlotGroupProfileIds(
     pool,
     request.uid,
-    request.slotGroupSessionKey,
+    resolvedSlotGroupId,
   )
   const { routeResult } = await routeEligibleOfferCandidates({
     request,
@@ -757,12 +760,25 @@ export async function selectSelfhostRemoteDriverViaUnifiedRouter(
     stickyMatch,
     sameSlotGroupProfileIds,
   })
-  return finalizeSelectionFromRoute({
+  const finalized = finalizeSelectionFromRoute({
     routeResult,
     bindingMeta,
     stickyMatch,
     allowStickyFailover,
     hasCommissionedV4,
     eligibleRows,
+  })
+  if (!resolvedSlotGroupId && request.parentSpanYielded === undefined) {
+    return finalized
+  }
+  return Object.freeze({
+    ...finalized,
+    ...(resolvedSlotGroupId ? { slotGroupId: resolvedSlotGroupId } : {}),
+    ...(request.parentSpanYielded !== undefined
+      ? { parentSpanYielded: request.parentSpanYielded === true }
+      : {}),
+    ...(finalized.selectedProfileId
+      ? { coLocatedWithParentSlot: sameSlotGroupProfileIds.has(finalized.selectedProfileId) }
+      : {}),
   })
 }

@@ -17,6 +17,9 @@ import {
   createMobileKeyValueStorageAdapter,
   createMobileRefreshLockAdapter,
   createMobileRuntimeEnvAdapter,
+  createMobileSessionStorageAdapter,
+  buildMobileDispatchStoreKey,
+  buildMobileSessionStoreKey,
   generateMobilePkcePair,
   parseMobileAuthCallbackUrl,
   parseMobileRefreshTokenKey,
@@ -319,21 +322,160 @@ test('mobileRefreshLock serializes concurrent calls per profileId without blocki
   assert.equal(lock.activeLockCount(), 0)
 })
 
-test('mobileCrossTabSync is a deterministic noop and createMobileHostAdapters wires all 5 adapters', () => {
+test('mobileCrossTabSync is a deterministic noop and createMobileHostAdapters wires all 6 adapters', async () => {
   const sync = createMobileCrossTabSyncAdapter()
+  assert.equal(sync.mode, 'noop')
+  assert.equal(typeof sync.channelName, 'string')
+  assert.equal(typeof sync.tabId, 'string')
   const seen = []
   const unsub = sync.subscribe((ev) => seen.push(ev))
   sync.publishSessionPersisted({ sessionId: 's1', writeEpoch: 1, updatedAt: Date.now() })
   sync.publishSessionDeleted({ sessionId: 's1' })
   sync.publishAuthLogout()
   unsub()
+  sync.close()
   assert.deepEqual(seen, [])
 
-  const bundle = createMobileHostAdapters({ clientVersion: '0.5.0' })
+  const bundle = createMobileHostAdapters({ clientVersion: '0.5.0', userId: 'u-mobile' })
   assert.equal(bundle.authCredential.mode, 'token')
   assert.equal(bundle.runtimeEnv.clientKind, 'mobile')
   assert.equal(typeof bundle.keyValueStorage.getItem, 'function')
   assert.equal(typeof bundle.refreshLock.withRefreshLock, 'function')
   assert.equal(typeof bundle.crossTabSync.subscribe, 'function')
+  assert.equal(bundle.sessionStorage.userId, 'u-mobile')
+  await bundle.sessionStorage.putSessionDurably({
+    id: 'sess-1',
+    agentId: 'main',
+    title: 'Hello',
+    messages: [],
+    createdAt: 1,
+    lastAt: 2,
+    _writeEpoch: 1,
+  })
+  assert.equal((await bundle.sessionStorage.getSession('sess-1'))?.title, 'Hello')
   bundle.runtimeEnv.dispose()
+})
+
+test('mobileSessionStorage enforces writeEpoch fencing, bounded persistence, v1 migration, dispatch claims, and wipe', async () => {
+  const bridge = createMemoryPreferencesBridge()
+  const nowMs = 10_000
+  const remoteNewer = []
+
+  // Seed a legacy v1 array envelope with inline _pendingDispatches to verify migration + hydration
+  await bridge.set({
+    key: buildMobileSessionStoreKey('prod', 'u-1'),
+    value: JSON.stringify([
+      {
+        id: 'legacy-s1',
+        agentId: 'main',
+        title: 'Legacy V1',
+        messages: [
+          { id: 'm1', role: 'user', text: '1', ts: 1 },
+          { id: 'm2', role: 'assistant', text: '2', ts: 2 },
+          { id: 'm3', role: 'user', text: '3', ts: 3 },
+        ],
+        createdAt: 100,
+        lastAt: 200,
+        _writeEpoch: 3,
+        _pendingDispatches: [
+          {
+            msgId: 'm3',
+            enqueuedAt: 200,
+            payload: {
+              type: 'inbound.message',
+              idempotencyKey: 'm3:0',
+              channel: 'webchat',
+              peer: { id: 'legacy-s1', kind: 'dm' },
+              agentId: 'main',
+              content: { text: '3' },
+              ts: 200,
+            },
+          },
+        ],
+      },
+    ]),
+  })
+
+  const store = createMobileSessionStorageAdapter({
+    profileId: 'prod',
+    userId: 'u-1',
+    bridge,
+    maxSessions: 2,
+    maxMessagesPerSession: 2,
+    now: () => nowMs,
+    onRemoteNewerSession: (newer) => remoteNewer.push(newer),
+  })
+
+  // Hydration migrates inline _pendingDispatches into dispatch store & trims messages to maxMessagesPerSession=2
+  const hydrated = await store.getAllForHydration()
+  assert.equal(hydrated.length, 1)
+  assert.equal(hydrated[0].id, 'legacy-s1')
+  assert.equal(hydrated[0].messages.length, 2)
+  assert.equal(hydrated[0]._pendingDispatches?.length, 1)
+  assert.ok(await bridge.get({ key: buildMobileDispatchStoreKey('prod', 'u-1') }))
+
+  // Stale writeEpoch (2 < 3) is fenced and triggers onRemoteNewerSession
+  const staleRes = await store.putSessionWithResult({
+    id: 'legacy-s1',
+    agentId: 'main',
+    title: 'Stale',
+    messages: [],
+    createdAt: 100,
+    lastAt: 250,
+    _writeEpoch: 2,
+  })
+  assert.equal(staleRes.written, false)
+  assert.equal(staleRes.writeEpoch, 3)
+  assert.equal(remoteNewer.length, 1)
+
+  // Bounded maxSessions=2 evicts oldest idle session but protects sessions with pending dispatches
+  await store.putSessionDurably({
+    id: 'idle-old',
+    agentId: 'main',
+    title: 'Idle Old',
+    messages: [],
+    createdAt: 10,
+    lastAt: 50,
+    _writeEpoch: 1,
+  })
+  await store.putSessionDurably({
+    id: 'idle-new',
+    agentId: 'main',
+    title: 'Idle New',
+    messages: [],
+    createdAt: 300,
+    lastAt: 400,
+    _writeEpoch: 1,
+  })
+  const remainingIds = (await store.getAll()).map((s) => s.id).sort()
+  assert.deepEqual(remainingIds, ['idle-new', 'legacy-s1'])
+
+  // Claim pending dispatch on steer channel, then release, then settle attempt-aware
+  const steerClaim = await store.claimPendingDispatch(
+    'legacy-s1',
+    {
+      msgId: 'm3',
+      enqueuedAt: 200,
+      _steerPendingKey: 'steer:m3',
+      payload: hydrated[0]._pendingDispatches[0].payload,
+    },
+    { channel: 'steer', claimToken: 'steer-tok-1' },
+  )
+  assert.equal(steerClaim.status, 'acquired')
+
+  // Chat claim conflicts while steer holds pending key without override
+  const chatConflict = await store.claimPendingDispatch(
+    'legacy-s1',
+    { msgId: 'm3', enqueuedAt: 200, payload: hydrated[0]._pendingDispatches[0].payload },
+    { channel: 'chat', claimToken: 'chat-tok-1' },
+  )
+  assert.equal(chatConflict.status, 'conflict_other_channel')
+
+  await store.deletePendingDispatch('legacy-s1', 'm3', { terminal: true })
+  assert.deepEqual(await store.getPendingDispatches(), [])
+
+  // Wipe clears persistence and turns store into dead no-op
+  await store.wipe()
+  assert.deepEqual(await store.getAll(), [])
+  assert.equal((await bridge.get({ key: buildMobileSessionStoreKey('prod', 'u-1') })).value, null)
 })

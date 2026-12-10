@@ -10,6 +10,7 @@ User=root
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=-/etc/openclaude/commercial-pg-backup-controller.env
 ExecStart=/opt/openclaude/pg-r2-backup/current/scripts/v5-commercial-pg-backup-controller.sh run
+SuccessExitStatus=75
 Nice=15
 IOSchedulingClass=idle
 TimeoutStartSec=4h

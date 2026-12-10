@@ -16,7 +16,14 @@ import { hasVisibleAssistantContent } from "../assistantVisibleContent";
 import { currentTurnStartIndex } from "../turnBoundary";
 import type { ChatMessage } from "./model";
 import { registerStoppedNarrationSource } from "./stoppedNarrationSource";
-import { errorPresentation, isCollapsedAnchorTerminalEvidence } from "./render";
+import { errorPresentation } from "./render";
+import {
+  isRecoveryGiveUpMessage,
+  resolveExplicitMessageTurnRoot,
+  resolveTurnLineageParents,
+  resolveTurnLineageRoot,
+  selectCurrentTurnSettled,
+} from "./turnAggregate";
 import {
   isLegacyVisibleFallbackPlaceholder,
   isSyntheticEmptyTurnNotice,
@@ -26,97 +33,25 @@ import {
 export { currentTurnStartIndex };
 
 /**
- * 当前 turn 是否已收口(消息层终态证据版)。放在 turnSegment 而非组件内:轮边界必须与
- * currentTurnStartIndex 同源 —— HUD 判「当前段已收口」与 extractLatestTodos 判「任务属于
- * 当前段」用同一段定义,否则会出现「任务取自本轮、收口却按别轮判」的语义分叉。
- *
- * 只看消息层证据,不看「是否在发送」(时间轴):刷新/重开会话时没有 live 下降沿,靠本函数
- * 判收口。两路证据任一命中即收口:
- *  1. 当前段前一行(最后一条 user 行)status ∈ {replied, error} —— server 在 turn finalize
- *     时把 user 行置 replied,是最直接的轮收口标记;
- *  2. 当前段 [turnStart, end) 内任一行带终态存在证据(_turnTapeComplete / _turnStatusRecord /
- *     _dispatchTerminal / 非空 _errorCode / 过程控制折叠锚终态)。
- *
- * 注意:「在飞优先」不在此处判定 —— active(sending)时由调用方(PinnedTaskTracker)压住
- * 本结果,旧行残留终态标记不得盖过恢复中的 openDispatch。
+ * 当前 turn 是否已收口(消息层终态证据版,委托 TurnAggregate 投影引擎)。
  */
 export function currentTurnSettled(messages: ChatMessage[]): boolean {
-  const turnStart = currentTurnStartIndex(messages);
-  if (turnStart > 0) {
-    const lastUserRow = messages[turnStart - 1];
-    const status = lastUserRow?.status;
-    if (status === "replied" || status === "error") return true;
-  }
-  for (let i = turnStart; i < messages.length; i++) {
-    const m = messages[i];
-    if (!m) continue;
-    if (
-      m._turnTapeComplete === true ||
-      m._turnStatusRecord === true ||
-      m._dispatchTerminal === true ||
-      (typeof m._errorCode === "string" && m._errorCode) ||
-      isCollapsedAnchorTerminalEvidence(m)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return selectCurrentTurnSettled(messages);
 }
 
 /** OCV5-390: one visible turn = the user's message plus every automatic recovery / 从断点继续 child
  * under it (their control user rows are hidden). Maps a row's owner id to that turn's root id. */
 export function turnRecoveryParents(messages: readonly ChatMessage[]): Map<string, string> {
-  const parentOf = new Map<string, string>();
-  for (const m of messages) {
-    if (m?.role !== "user") continue;
-    const directParent =
-      typeof m._recoveryOfClientMessageId === "string" && m._recoveryOfClientMessageId
-        ? m._recoveryOfClientMessageId
-        : undefined;
-    const rootParent =
-      typeof m._automaticRecoveryRootClientMessageId === "string" && m._automaticRecoveryRootClientMessageId
-        ? m._automaticRecoveryRootClientMessageId
-        : undefined;
-    const parent = directParent ?? rootParent;
-    if (!parent) continue;
-    // A user row's own id is its client message id; rows that carry both get both keys.
-    for (const id of [m.id, m._clientMessageId]) {
-      if (typeof id === "string" && id) parentOf.set(id, parent);
-    }
-  }
-  // If an intermediate automatic-recovery user row is absent from the loaded
-  // window, bridge it to its recorded root so lineage resolution stays intact.
-  for (const m of messages) {
-    if (m?.role !== "user") continue;
-    const directParent =
-      typeof m._recoveryOfClientMessageId === "string" && m._recoveryOfClientMessageId
-        ? m._recoveryOfClientMessageId
-        : undefined;
-    const rootParent =
-      typeof m._automaticRecoveryRootClientMessageId === "string" && m._automaticRecoveryRootClientMessageId
-        ? m._automaticRecoveryRootClientMessageId
-        : undefined;
-    if (directParent && rootParent && directParent !== rootParent && !parentOf.has(directParent)) {
-      parentOf.set(directParent, rootParent);
-    }
-  }
-  return parentOf;
+  return resolveTurnLineageParents(messages);
 }
 
 /** Resolve an owner id to its visible turn. `parents` comes from the full message list: the recovery
  * control user rows are filtered out before rendering, so the rendered rows cannot rebuild it. */
-export function turnLineageRoot(messages: readonly ChatMessage[],
-  parents?: ReadonlyMap<string, string>): (id: string) => string {
-  const parentOf = parents ?? turnRecoveryParents(messages);
-  return (id: string): string => {
-    let current = id;
-    for (let hops = 0; hops < 64; hops++) {
-      const parent = parentOf.get(current);
-      if (!parent || parent === current) break;
-      current = parent;
-    }
-    return current;
-  };
+export function turnLineageRoot(
+  messages: readonly ChatMessage[],
+  parents?: ReadonlyMap<string, string>,
+): (id: string) => string {
+  return resolveTurnLineageRoot(messages, parents);
 }
 
 /**
@@ -125,16 +60,18 @@ export function turnLineageRoot(messages: readonly ChatMessage[],
  * often the line the model wrote before a tool, and the error card carries its own minimal row.
  * Layout (which text is the answer) stays with turnFinalAssistantFlags.
  */
-export function turnRatingFlags(messages: readonly ChatMessage[], finals: readonly boolean[],
-  parents?: ReadonlyMap<string, string>): boolean[] {
-  const rootOf = turnLineageRoot(messages, parents);
+export function turnRatingFlags(
+  messages: readonly ChatMessage[],
+  finals: readonly boolean[],
+  parents?: ReadonlyMap<string, string>,
+): boolean[] {
+  const rootOf = resolveTurnLineageRoot(messages, parents);
   const flags = finals.slice();
   const finalOf = new Map<string, number>();
   finals.forEach((isFinal, i) => {
     const id = messages[i]?._clientMessageId;
     if (isFinal && typeof id === "string" && id) finalOf.set(rootOf(id), i);
   });
-  // Order between two rows of one turn: the durable sequence when both have one, else array order.
   const later = (a: number, b: number): boolean => {
     const sa = messages[a]?._orderSeq;
     const sb = messages[b]?._orderSeq;
@@ -143,12 +80,15 @@ export function turnRatingFlags(messages: readonly ChatMessage[], finals: readon
   };
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    // The turn ended on a failure: an assistant error row, or the dispatch-terminal status record the
-    // master writes when the turn never ran to completion (Codex r1).
-    const failure = !!m && !!m._errorCode
-      && (m.role === "assistant" || (m._turnStatusRecord === true && m._dispatchTerminal === true));
-    if (!failure || typeof m._clientMessageId !== "string" || !m._clientMessageId) continue;
-    const at = finalOf.get(rootOf(m._clientMessageId));
+    const failure =
+      !!m &&
+      (isRecoveryGiveUpMessage(m) ||
+        (!!m._errorCode &&
+          (m.role === "assistant" || (m._turnStatusRecord === true && m._dispatchTerminal === true))));
+    if (!failure) continue;
+    const ownerRoot = resolveExplicitMessageTurnRoot(m, rootOf);
+    if (!ownerRoot) continue;
+    const at = finalOf.get(ownerRoot);
     if (at !== undefined && later(i, at)) flags[at] = false;
   }
   return flags;
@@ -503,11 +443,5 @@ export function explicitRowTurnRoot(
   message: ChatMessage | undefined,
   rootOf: (id: string) => string,
 ): string | undefined {
-  if (!message) return undefined;
-  const raw = message.role === "user"
-    ? message.id
-    : (typeof message._turnOwnerId === "string" && message._turnOwnerId) ||
-      (typeof message._clientMessageId === "string" && message._clientMessageId) ||
-      undefined;
-  return raw ? rootOf(raw) : undefined;
+  return resolveExplicitMessageTurnRoot(message, rootOf);
 }

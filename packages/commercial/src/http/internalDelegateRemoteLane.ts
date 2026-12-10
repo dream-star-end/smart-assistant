@@ -1,27 +1,7 @@
 /**
- * Master-side internal container endpoint for remote-pool delegate & remote swarm lanes (OCV5-835).
- *
- * Security & financial invariants:
- *   1. `POST /internal/v3/delegate/remote-lane/ensure`:
- *      - Selfhost v5 only (`getRuntimeChannel() === 'v5' && flavor === 'selfhost'`); commercial returns 404.
- *      - Container 2FA via `verifyContainerIdentity` (never trust body uid/containerId).
- *      - Child `sessionKey` strictly restricted by `isRemoteDriverChildSessionKey` (never webchat/reserved).
- *      - Fresh catalog (`placement === 'remote_pool'`) + user model authz (`snapshot.canUseModel`).
- *      - Master-verified `parentTurnKey` (checked against `turn_dispatches` for this `user_id`, or
- *        resolved via `lookupSingleOpenTurn`) embedded into the Master-signed `ModelAuthorityPayload`
- *        (`billingAttribution: { mode: 'delegate', ... }`) so `remoteDriverTurnBilling` settles child
- *        turns under `mode='delegate'` with `parent_turn_key` intact for parent turn refunds.
- *      - Standard rolling lease window (`TURN_LEASE_TTL_MS` = 50 min) aligned with `TURN_LEASE_RENEW_AFTER_MS`.
- *      - Full compensation rollback: any failure after `selectMasterCc5Backend` (including `admitDispatch`
- *        throw, non-admitted, `signBundle`, or `bindAuthorityTurnDispatch`) settles any admitted dispatch
- *        and releases the exact `(operationId, generation)` lane.
- *   2. `POST /internal/v3/delegate/remote-lane/release`:
- *      - Ownership-bound SQL `UPDATE turn_dispatches` constraining `(dispatch_id, user_id, agent_container_id,
- *        session_id, owner_id, lease_epoch)` — cannot mutate foreign dispatches.
- *      - Generation/operation-scoped lane release (`operationId`, `generation`) — stale releases never stop
- *        a successor lane.
- *      - Honest failure reporting: unproven stop (`state === 'unknown'`) or DB failure returns HTTP 503
- *        `{ released: false, state: 'unknown' }` so callers can retry instead of assuming released.
+ * Master-side internal container endpoint for remote-pool delegate & remote swarm lanes (OCV5-835 / OCV5-1185).
+ * Enforces selfhost v5 gate, container 2FA, ExecutionSpan child sessionKey & billingScope classification,
+ * parentTurnKey verification, slotGroup ownership, rolling lease TTL, and full rollback compensation.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -56,6 +36,13 @@ import {
   verifyAndBindParentTurnFromEvidence,
 } from '../billing/openTurnAttribution.js'
 import { bindAuthorityTurnDispatch } from '../billing/verificationSponsorship.js'
+import {
+  deriveRemoteSlotGroupId,
+  extractExecutionSpanFromShutdownCtx,
+  normalizeSlotGroupId,
+  resolveExecutionSpan,
+  stampDispatchExecutionSpan,
+} from '../dispatch/executionSpanRegistry.js'
 import { admitDispatchTx } from '../dispatch/turnDispatchStore.js'
 import type { assertFlavorIdentity } from '../flavor/assertFlavor.js'
 import { getRuntimeChannel } from '../runtimeChannel.js'
@@ -249,14 +236,15 @@ async function resolveMasterChildAttribution(
     requestedParentSessionId?: string
     delegateAgentId: string
   },
-): Promise<AuthorityBillingAttribution> {
+): Promise<{ attribution: AuthorityBillingAttribution; verifiedParentRootTurnId?: string }> {
   let verifiedParentTurnKey: string | undefined
   let verifiedParentSessionId: string | undefined
+  let verifiedParentRootTurnId: string | undefined
 
   if (args.requestedParentTurnKey) {
-    const hit = await pool.query<{ session_id: string | null }>(
+    const hit = await pool.query<{ session_id: string | null; shutdown_ctx?: unknown }>(
       `/* delegate-remote-lane:verify-parent-turn */
-       SELECT session_id
+       SELECT session_id, shutdown_ctx
          FROM turn_dispatches
         WHERE user_id = $1::bigint
           AND agent_container_id = $2::bigint
@@ -269,6 +257,13 @@ async function resolveMasterChildAttribution(
       [String(args.userId), String(args.containerId), args.requestedParentTurnKey],
     )
     let rowSession = (hit.rowCount ?? 0) > 0 ? hit.rows[0]?.session_id : undefined
+    const stampedParentRoot =
+      (hit.rowCount ?? 0) > 0
+        ? extractExecutionSpanFromShutdownCtx(hit.rows[0]?.shutdown_ctx)?.rootTurnId
+        : undefined
+    if (stampedParentRoot) {
+      verifiedParentRootTurnId = stampedParentRoot
+    }
     if ((hit.rowCount ?? 0) === 0) {
       // Positive Master-side evidence fallback ONLY (OCV5-898 R2): accept and backfill
       // `turn_dispatches.turn_key` only when `authority_turn_dispatches` or an inflight
@@ -315,10 +310,13 @@ async function resolveMasterChildAttribution(
   }
 
   return {
-    mode: 'delegate',
-    ...(verifiedParentTurnKey ? { parentTurnKey: verifiedParentTurnKey } : {}),
-    ...(verifiedParentSessionId ? { parentSessionId: verifiedParentSessionId.slice(0, 256) } : {}),
-    delegateAgentId: args.delegateAgentId.slice(0, 128),
+    attribution: {
+      mode: 'delegate',
+      ...(verifiedParentTurnKey ? { parentTurnKey: verifiedParentTurnKey } : {}),
+      ...(verifiedParentSessionId ? { parentSessionId: verifiedParentSessionId.slice(0, 256) } : {}),
+      delegateAgentId: args.delegateAgentId.slice(0, 128),
+    },
+    ...(verifiedParentRootTurnId ? { verifiedParentRootTurnId } : {}),
   }
 }
 
@@ -341,7 +339,8 @@ async function verifyOwnedSlotGroupSessionKey(
   if (
     raw.length > 512 ||
     /[\x00-\x1f\x7f]/.test(raw) ||
-    isReservedVerificationSessionKey(raw)
+    isReservedVerificationSessionKey(raw) ||
+    resolveExecutionSpan({ sessionKey: raw }).billingScope !== 'user_turn'
   ) {
     throw new Error('DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID')
   }
@@ -380,6 +379,44 @@ async function verifyOwnedSlotGroupSessionKey(
   throw new Error('DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID')
 }
 
+function buildDelegateChildExecutionSpan(args: {
+  body: Record<string, unknown>
+  userId: number
+  dispatchId: string
+  turnKey: string
+  sessionKey: string
+  clientMessageId: string
+  billingRequestId: string
+  ownerId: string
+  billingAttribution: AuthorityBillingAttribution
+  verifiedParentRootTurnId?: string
+  verifiedSlotGroupSessionKey?: string
+}) {
+  // B5 Trust Boundary: Master derives `dispatchMode`, `billingScope`, `leasePolicy`, `spanId`,
+  // `parentSpanId`, and `rootTurnId` strictly from authenticated child session identity,
+  // verified parent turn evidence, and signed billing attribution — never from untrusted
+  // container `body.executionSpan`, `body.rootTurnId`, or HTTP headers.
+  const explicitSlotGroupId = normalizeSlotGroupId(args.body.slotGroupId)
+  const resolvedSlotGroupId = args.verifiedSlotGroupSessionKey
+    ? (explicitSlotGroupId ?? deriveRemoteSlotGroupId(args.userId, args.verifiedSlotGroupSessionKey))
+    : undefined
+  const authoritativeRootTurnId =
+    args.verifiedParentRootTurnId ?? args.billingAttribution.parentTurnKey ?? args.turnKey
+  return resolveExecutionSpan({
+    trustExplicit: false,
+    spanId: args.dispatchId,
+    parentSpanId: args.billingAttribution.parentTurnKey ?? null,
+    parentTurnKey: args.billingAttribution.parentTurnKey,
+    rootTurnId: authoritativeRootTurnId,
+    sessionKey: args.sessionKey,
+    clientMessageId: args.clientMessageId,
+    billingRequestId: args.billingRequestId,
+    ownerId: args.ownerId,
+    billingAttributionMode: args.billingAttribution.mode,
+    slotGroupId: resolvedSlotGroupId,
+  })
+}
+
 export function makeDelegateRemoteLaneHandler(
   deps: DelegateRemoteLaneDeps,
 ): DelegateRemoteLaneHandler {
@@ -389,12 +426,7 @@ export function makeDelegateRemoteLaneHandler(
     res.setHeader(REQUEST_ID_HEADER, requestId)
 
     if (req.method !== 'POST') {
-      sendJsonResponse(
-        res,
-        405,
-        { error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required' } },
-        requestId,
-      )
+      sendJsonResponse(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required' } }, requestId)
       return
     }
 
@@ -403,12 +435,7 @@ export function makeDelegateRemoteLaneHandler(
       deps.flavorIdentity.status === 'ok' &&
       deps.flavorIdentity.flavor === 'selfhost'
     if (!isSelfhost) {
-      sendJsonResponse(
-        res,
-        404,
-        { error: { code: 'NOT_FOUND', message: 'endpoint unavailable' } },
-        requestId,
-      )
+      sendJsonResponse(res, 404, { error: { code: 'NOT_FOUND', message: 'endpoint unavailable' } }, requestId)
       return
     }
 
@@ -417,12 +444,7 @@ export function makeDelegateRemoteLaneHandler(
       identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
-        sendJsonResponse(
-          res,
-          401,
-          { error: { code: 'UNAUTHORIZED', message: 'identity verification failed' } },
-          requestId,
-        )
+        sendJsonResponse(res, 401, { error: { code: 'UNAUTHORIZED', message: 'identity verification failed' } }, requestId)
         return
       }
       throw err
@@ -431,7 +453,14 @@ export function makeDelegateRemoteLaneHandler(
     try {
       const body = await readJsonObject(req)
       const sessionKey = typeof body.sessionKey === 'string' ? body.sessionKey.trim() : ''
-      if (!isRemoteDriverChildSessionKey(sessionKey) || isReservedVerificationSessionKey(sessionKey)) {
+      const preSpan = resolveExecutionSpan({ sessionKey, trustExplicit: false })
+      if (
+        !isRemoteDriverChildSessionKey(sessionKey) ||
+        isReservedVerificationSessionKey(sessionKey) ||
+        (preSpan.dispatchMode !== 'delegate' &&
+          preSpan.dispatchMode !== 'swarm_worker' &&
+          preSpan.dispatchMode !== 'roundtable_seat')
+      ) {
         throw new Error('DELEGATE_REMOTE_LANE_INVALID_SESSION_KEY')
       }
 
@@ -476,35 +505,13 @@ export function makeDelegateRemoteLaneHandler(
               outcome,
             })
             if (r.status === 'forbidden') {
-              // Ownership check failed: refuse BEFORE touching any live lane (B2).
-              sendJsonResponse(
-                res,
-                403,
-                {
-                  released: false,
-                  state: 'forbidden',
-                  dispatchUpdated: false,
-                  sessionKey,
-                },
-                requestId,
-              )
+              sendJsonResponse(res, 403, { released: false, state: 'forbidden', dispatchUpdated: false, sessionKey }, requestId)
               return
             }
             dispatchUpdated = r.status === 'updated'
           } catch (dbErr) {
-            sendJsonResponse(
-              res,
-              503,
-              {
-                released: false,
-                state: 'unknown',
-                error: {
-                  code: 'DISPATCH_RELEASE_FAILED',
-                  message: dbErr instanceof Error ? dbErr.message.slice(0, 160) : 'dispatch release failed',
-                },
-              },
-              requestId,
-            )
+            const message = dbErr instanceof Error ? dbErr.message.slice(0, 160) : 'dispatch release failed'
+            sendJsonResponse(res, 503, { released: false, state: 'unknown', error: { code: 'DISPATCH_RELEASE_FAILED', message } }, requestId)
             return
           }
         }
@@ -527,41 +534,16 @@ export function makeDelegateRemoteLaneHandler(
         }
 
         if (laneState === 'unknown') {
-          sendJsonResponse(
-            res,
-            503,
-            {
-              released: false,
-              state: 'unknown',
-              dispatchUpdated,
-              sessionKey,
-            },
-            requestId,
-          )
+          sendJsonResponse(res, 503, { released: false, state: 'unknown', dispatchUpdated, sessionKey }, requestId)
           return
         }
 
-        sendJsonResponse(
-          res,
-          200,
-          {
-            released: laneReleased,
-            state: laneState,
-            dispatchUpdated,
-            sessionKey,
-          },
-          requestId,
-        )
+        sendJsonResponse(res, 200, { released: laneReleased, state: laneState, dispatchUpdated, sessionKey }, requestId)
         return
       }
 
       if (path !== DELEGATE_REMOTE_LANE_ENSURE_PATH) {
-        sendJsonResponse(
-          res,
-          404,
-          { error: { code: 'NOT_FOUND', message: 'unknown remote-lane path' } },
-          requestId,
-        )
+        sendJsonResponse(res, 404, { error: { code: 'NOT_FOUND', message: 'unknown remote-lane path' } }, requestId)
         return
       }
 
@@ -619,13 +601,14 @@ export function makeDelegateRemoteLaneHandler(
         throw new Error('DELEGATE_REMOTE_LANE_MODEL_FORBIDDEN')
       }
 
-      const billingAttribution = await resolveMasterChildAttribution(deps.pool, {
-        userId: identity.userId,
-        containerId: identity.containerId,
-        ...(rawParentTurnKey ? { requestedParentTurnKey: rawParentTurnKey } : {}),
-        ...(rawParentSessionId ? { requestedParentSessionId: rawParentSessionId } : {}),
-        delegateAgentId,
-      })
+      const { attribution: billingAttribution, verifiedParentRootTurnId } =
+        await resolveMasterChildAttribution(deps.pool, {
+          userId: identity.userId,
+          containerId: identity.containerId,
+          ...(rawParentTurnKey ? { requestedParentTurnKey: rawParentTurnKey } : {}),
+          ...(rawParentSessionId ? { requestedParentSessionId: rawParentSessionId } : {}),
+          delegateAgentId,
+        })
 
       const verifiedSlotGroupSessionKey = await verifyOwnedSlotGroupSessionKey(deps.pool, {
         userId: identity.userId,
@@ -660,6 +643,19 @@ export function makeDelegateRemoteLaneHandler(
       const billingRequestId = randomBytes(16).toString('hex')
       const clientMessageId = `drl-${randomUUID()}`
       const ownerId = `delegate-remote:${identity.containerId}:${dispatchId.slice(0, 8)}`
+      const childSpan = buildDelegateChildExecutionSpan({
+        body,
+        userId: identity.userId,
+        dispatchId,
+        turnKey,
+        sessionKey,
+        clientMessageId,
+        billingRequestId,
+        ownerId,
+        billingAttribution,
+        verifiedParentRootTurnId,
+        verifiedSlotGroupSessionKey,
+      })
       const requestHash = createHash('sha256')
         .update(`${identity.userId}:${sessionKey}:${entry.canonicalModel}:${turnKey}`)
         .digest('hex')
@@ -718,6 +714,9 @@ export function makeDelegateRemoteLaneHandler(
           { leaseTtlMs: TURN_LEASE_TTL_MS },
         )
 
+        await stampDispatchExecutionSpan(deps.pool, admittedDispatch.dispatchId, childSpan).catch((e) => {
+          void e
+        })
         await bindAuthorityTurnDispatch(deps.pool, {
           authorityTurnId: signed.payload.authorityTurnId,
           dispatchId: admittedDispatch.dispatchId,
@@ -731,34 +730,29 @@ export function makeDelegateRemoteLaneHandler(
           agentContainerId: identity.containerId,
           runtimeKind: 'docker',
         })
-
-        sendJsonResponse(
-          res,
-          200,
-          {
+        sendJsonResponse(res, 200, {
+          canonicalModel: entry.canonicalModel,
+          engine: entry.engine,
+          executionBackend,
+          modelAuthority: signed.bundle,
+          executionDescriptor: {
             canonicalModel: entry.canonicalModel,
-            engine: entry.engine,
-            executionBackend,
-            modelAuthority: signed.bundle,
-            executionDescriptor: {
-              canonicalModel: entry.canonicalModel,
-              contextWindow: entry.contextWindow,
-              capabilityZero: Boolean(entry.capabilityProfile.ccb.capabilityZero),
-              supportsThinking: Boolean(entry.capabilityProfile.ccb.supportsThinking),
-              supportsVision: Boolean(entry.capabilityProfile.supportsVision),
-              supportedEfforts: [...entry.capabilityProfile.reasoning.supported],
-              ...(entry.capabilityProfile.ccb.contextOwner === 'box-native-v1'
-                ? { contextOwner: 'box-native-v1' }
-                : {}),
-            },
-            turnKey,
-            billingRequestId,
-            dispatchId: admittedDispatch.dispatchId,
-            ownerId: admittedDispatch.ownerId,
-            leaseEpoch: admittedDispatch.leaseEpoch,
+            contextWindow: entry.contextWindow,
+            capabilityZero: Boolean(entry.capabilityProfile.ccb.capabilityZero),
+            supportsThinking: Boolean(entry.capabilityProfile.ccb.supportsThinking),
+            supportsVision: Boolean(entry.capabilityProfile.supportsVision),
+            supportedEfforts: [...entry.capabilityProfile.reasoning.supported],
+            ...(entry.capabilityProfile.ccb.contextOwner === 'box-native-v1'
+              ? { contextOwner: 'box-native-v1' }
+              : {}),
           },
-          requestId,
-        )
+          turnKey,
+          billingRequestId,
+          dispatchId: admittedDispatch.dispatchId,
+          ownerId: admittedDispatch.ownerId,
+          leaseEpoch: admittedDispatch.leaseEpoch,
+          executionSpan: childSpan,
+        }, requestId)
       } catch (postLaneErr) {
         if (admittedDispatch) {
           await terminateOwnedDispatch(deps.pool, {

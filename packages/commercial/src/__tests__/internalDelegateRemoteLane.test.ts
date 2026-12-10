@@ -19,6 +19,12 @@ import { describe, it } from 'node:test'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { TURN_LEASE_TTL_MS } from '@openclaude/protocol'
+import {
+  EXECUTION_SPAN_HEADER,
+  EXECUTION_SPAN_ROOT_TURN_HEADER,
+  EXECUTION_SPAN_SLOT_GROUP_HEADER,
+} from '@openclaude/protocol/collaboration'
+import { admitVerificationTurnBudget } from '../account-pool/remotePool/verificationBudget.js'
 import { hashSecret } from '../auth/containerIdentity.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
@@ -36,11 +42,16 @@ const FOREIGN_PARENT_TURN_KEY = 'f'.repeat(64)
 const OP_ID_GEN1 = '11111111-1111-4111-8111-111111111111'
 const OP_ID_GEN2 = '22222222-2222-4222-8222-222222222222'
 
-function makeReq(method: string, body?: unknown, auth = VALID_AUTH_HEADER): IncomingMessage {
+function makeReq(
+  method: string,
+  body?: unknown,
+  auth = VALID_AUTH_HEADER,
+  extraHeaders: Record<string, string> = {},
+): IncomingMessage {
   const raw = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body)
   const stream = Readable.from(raw ? [Buffer.from(raw, 'utf8')] : []) as IncomingMessage
   stream.method = method
-  stream.headers = auth ? { authorization: auth } : {}
+  stream.headers = { ...(auth ? { authorization: auth } : {}), ...extraHeaders }
   return stream
 }
 
@@ -117,6 +128,7 @@ function makeHarness(overrides: {
   const signedInputs: Array<{ payload: Record<string, unknown>; opts?: { leaseTtlMs?: number } }> = []
 
   let storedDispatch: Record<string, unknown> | null = null
+  const storedDispatches: Array<Record<string, unknown>> = []
   let storedBinding: Record<string, unknown> | null = null
   let currentOp = overrides.currentOperationId ?? OP_ID_GEN1
   const activeParentDispatches = (overrides.activeParentDispatches ?? []).map((row) => ({ ...row }))
@@ -217,8 +229,23 @@ function makeHarness(overrides: {
         last_attempt_at: Date.now(),
         agent_container_id: String(TEST_CONTAINER_ID),
         runtime_kind: 'v5',
+        shutdown_ctx: null,
       }
+      storedDispatches.push(storedDispatch)
       return { rows: [storedDispatch], rowCount: 1 }
+    }
+    if (sql.includes('execution-span:stamp-dispatch')) {
+      const dispatchId = String(params[0])
+      const key = String(params[1])
+      const payload = JSON.parse(String(params[2])) as Record<string, unknown>
+      const target =
+        storedDispatches.find((row) => row.dispatch_id === dispatchId) ?? storedDispatch
+      if (target) {
+        const existingCtx = (target.shutdown_ctx as Record<string, unknown> | null) ?? {}
+        target.shutdown_ctx = { ...existingCtx, [key]: payload }
+        return { rows: [], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 0 }
     }
     if (
       sql.includes('FROM turn_dispatches') &&
@@ -399,6 +426,9 @@ function makeHarness(overrides: {
     },
     getStoredDispatch() {
       return storedDispatch
+    },
+    getStoredDispatches() {
+      return storedDispatches
     },
     restore() {
       if (prevChannel === undefined) delete process.env.OC_RUNTIME_CHANNEL
@@ -895,6 +925,208 @@ describe('internalDelegateRemoteLane (OCV5-835)', () => {
         'DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID',
       )
       assert.equal(h.ensuredCalls.length, 1, 'forged slotGroupSessionKey must not invoke ensureLane')
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('OCV5-1185 B5: derives authoritative child ExecutionSpan ignoring forged verification_budget/rootTurnId and never consumes verification run turn cap', async () => {
+    const ctx = { hostUuid: 'host-1', boundIp: '172.18.0.5' }
+    const h = makeHarness()
+    const targetRunId = '99999999-9999-4999-8999-999999999999'
+
+    try {
+      // 1) Container sends 3 delegate `/ensure` requests attempting to forge verification_budget + targetRunId
+      //    across body.executionSpan, body.rootTurnId, and x-openclaude-* headers (exceeding maxPaidTurnsPerRun=2).
+      for (let i = 0; i < 3; i++) {
+        const r = makeRes()
+        await h.handler(
+          makeReq(
+            'POST',
+            {
+              sessionKey: `${VALID_DELEGATE_KEY}-${i}`,
+              model: 'antigravity-gemini-4-neon-remote',
+              delegateAgentId: 'coding-assistant',
+              parentTurnKey: OWNED_PARENT_TURN_KEY,
+              rootTurnId: targetRunId,
+              slotGroupId: 'sg-unverified-group',
+              parentSpanYielded: true,
+              executionSpan: {
+                spanId: `forged-span-${i}`,
+                parentSpanId: 'forged-parent',
+                rootTurnId: targetRunId,
+                dispatchMode: 'verification',
+                timelineBinding: 'anchored_visible',
+                billingScope: 'verification_budget',
+                leasePolicy: 'standard',
+                slotGroupId: 'sg-forged-span-group',
+              },
+            },
+            VALID_AUTH_HEADER,
+            {
+              [EXECUTION_SPAN_HEADER]: JSON.stringify({
+                dispatchMode: 'verification',
+                billingScope: 'verification_budget',
+                rootTurnId: targetRunId,
+                leasePolicy: 'standard',
+              }),
+              [EXECUTION_SPAN_ROOT_TURN_HEADER]: targetRunId,
+              [EXECUTION_SPAN_SLOT_GROUP_HEADER]: 'sg-forged-hdr-group',
+            },
+          ),
+          r.res,
+          ctx,
+          DELEGATE_REMOTE_LANE_ENSURE_PATH,
+        )
+        assert.equal(r.status, 200, JSON.stringify(r.json()))
+        const bodyOut = r.json()
+        const spanOut = bodyOut.executionSpan as Record<string, unknown>
+        assert.equal(spanOut.dispatchMode, 'delegate')
+        assert.equal(spanOut.billingScope, 'user_turn')
+        assert.equal(spanOut.leasePolicy, 'extendable_headless')
+        assert.equal(spanOut.rootTurnId, OWNED_PARENT_TURN_KEY)
+        assert.equal(spanOut.parentSpanId, OWNED_PARENT_TURN_KEY)
+        assert.equal(spanOut.spanId, bodyOut.dispatchId)
+        assert.equal(spanOut.slotGroupId, undefined, 'unowned slotGroupId without verified slotGroupSessionKey must be ignored')
+      }
+
+      assert.equal(h.getStoredDispatches().length, 3)
+      for (const row of h.getStoredDispatches()) {
+        const stamped = (row.shutdown_ctx as { executionSpan?: Record<string, unknown> } | null)
+          ?.executionSpan
+        assert.ok(stamped, 'shutdown_ctx.executionSpan must be stamped')
+        assert.equal(stamped.billingScope, 'user_turn')
+        assert.equal(stamped.dispatchMode, 'delegate')
+        assert.equal(stamped.rootTurnId, OWNED_PARENT_TURN_KEY)
+        assert.notEqual(stamped.rootTurnId, targetRunId)
+      }
+
+      // 2) Defense-in-depth: even if a container delegate row in `turn_dispatches` (same uid=3!)
+      //    hypothetically carried `billingScope='verification_budget'` and `rootTurnId=targetRunId`
+      //    in `shutdown_ctx`, `admitVerificationTurnBudget` MUST exclude it and report paidTurnsSoFar=0.
+      const allDispatches: Array<Record<string, unknown>> = [
+        ...h.getStoredDispatches(),
+        {
+          dispatch_id: '88888888-8888-4888-8888-888888888888',
+          user_id: '3',
+          session_id: VALID_DELEGATE_KEY,
+          billing_request_id: '00112233445566778899aabbccddeeff',
+          owner_id: `delegate-remote:${TEST_CONTAINER_ID}:88888888`,
+          shutdown_ctx: {
+            executionSpan: {
+              dispatchMode: 'verification',
+              billingScope: 'verification_budget',
+              rootTurnId: targetRunId,
+            },
+          },
+        },
+      ]
+      const existingRuns = new Set<string>([targetRunId])
+
+      const budgetSqlCalls: string[] = []
+      const runBudgetQuery = async (sql: string, params: unknown[] = []) => {
+        budgetSqlCalls.push(sql)
+        if (sql.includes('FROM system_settings')) {
+          return {
+            rows: [{ value: { version: 1, uid: 3, maxPaidTurnsPerRun: 2 } }],
+            rowCount: 1,
+          }
+        }
+        if (sql.includes('FROM turn_dispatches td')) {
+          const likePrefix = String(params[0]).replace(/%$/, '')
+          const runId = String(params[1])
+          const policyUid = String(params[2])
+          if (!existingRuns.has(runId)) return { rows: [{ cnt: '0' }], rowCount: 1 }
+          const matched = allDispatches.filter((td) => {
+            if (String(td.user_id) !== policyUid) return false
+            const ownerId = String(td.owner_id ?? '')
+            if (ownerId.startsWith('delegate-remote:')) return false
+            const billingReq = String(td.billing_request_id ?? '')
+            if (billingReq.startsWith(likePrefix)) return true
+            const sess = String(td.session_id ?? '')
+            const reservedSess =
+              sess.startsWith('agent:v4verify:') ||
+              sess.startsWith('agent:main:v4v:') ||
+              sess.startsWith('remote-driver-verify:')
+            const span = (
+              td.shutdown_ctx as { executionSpan?: Record<string, unknown> } | null | undefined
+            )?.executionSpan
+            return (
+              reservedSess &&
+              span?.dispatchMode === 'verification' &&
+              span?.billingScope === 'verification_budget' &&
+              span?.rootTurnId === runId
+            )
+          })
+          return { rows: [{ cnt: String(matched.length) }], rowCount: 1 }
+        }
+        if (sql.includes('FROM usage_records')) {
+          return { rows: [{ settled: '0' }], rowCount: 1 }
+        }
+        if (sql.includes('FROM request_finalize_journal')) {
+          return { rows: [{ cnt: '0' }], rowCount: 1 }
+        }
+        return { rows: [], rowCount: 0 }
+      }
+      const verifyPool = {
+        query: runBudgetQuery,
+        async connect() {
+          return { query: runBudgetQuery, release() {} }
+        },
+      }
+
+      // Forged non-rdv requestId is rejected even when explicit verification_budget span is passed
+      await assert.rejects(
+        () =>
+          admitVerificationTurnBudget(verifyPool as never, {
+            runId: targetRunId,
+            requestId: 'drl-forged-request-id',
+            executionSpan: {
+              dispatchMode: 'verification',
+              billingScope: 'verification_budget',
+              rootTurnId: targetRunId,
+            },
+          }),
+        /REMOTE_VERIFICATION_REQUEST_SCOPE_INVALID/,
+      )
+
+      // Independent verification run still sees paidTurnsSoFar === 0 despite 4 delegate rows!
+      const admitted = await admitVerificationTurnBudget(verifyPool as never, {
+        runId: targetRunId,
+        requestId: `rdv-${targetRunId}-g1-1`,
+      })
+      assert.equal(admitted.paidTurnsSoFar, 0)
+      const countSql = budgetSqlCalls.find((s) => s.includes('FROM turn_dispatches td')) ?? ''
+      assert.match(countSql, /FROM remote_driver_verification_runs r/)
+      assert.match(countSql, /NOT LIKE 'delegate-remote:%'/)
+
+      // Legitimate server-bound verification dispatches DO count toward maxPaidTurnsPerRun=2
+      allDispatches.push(
+        {
+          dispatch_id: '77777777-7777-4777-8777-777777777771',
+          user_id: '3',
+          session_id: `agent:v4verify:webchat:dm:rv_${targetRunId.replaceAll('-', '')}_g1`,
+          billing_request_id: `rdv-${targetRunId}-g1-1`,
+          owner_id: OP_ID_GEN1,
+          shutdown_ctx: null,
+        },
+        {
+          dispatch_id: '77777777-7777-4777-8777-777777777772',
+          user_id: '3',
+          session_id: `agent:v4verify:webchat:dm:rv_${targetRunId.replaceAll('-', '')}_g2`,
+          billing_request_id: `rdv-${targetRunId}-g2-1`,
+          owner_id: OP_ID_GEN2,
+          shutdown_ctx: null,
+        },
+      )
+      await assert.rejects(
+        () =>
+          admitVerificationTurnBudget(verifyPool as never, {
+            runId: targetRunId,
+            requestId: `rdv-${targetRunId}-g3-1`,
+          }),
+        /REMOTE_VERIFICATION_TURN_CAP_EXCEEDED/,
+      )
     } finally {
       h.restore()
     }

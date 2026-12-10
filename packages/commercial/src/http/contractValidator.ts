@@ -1,22 +1,19 @@
 /**
- * REST contract validator (OCV5-1151 / P1-3) — boundary `TypeCompiler` checks over the shared
+ * REST contract validator & automatic pre-route observer/validator middleware
+ * (OCV5-1151 / OCV5-1185 P1-4B) — boundary `TypeCompiler` checks over the shared
  * `@openclaude/protocol` `HTTP_REST_CONTRACTS` TypeBox single source of truth.
  *
- * Request side  : `enforceRequestContract(routeKey, body, log)`
- *   - `OC_CONTRACT_STRICT_REQ` unset / `observe` (default) → violations are *logged only*
- *     (`contract_request_violation`), never rejected, so legacy clients are never misfired;
- *   - `1` / `enforce`  → violations throw the standard `HttpError(400, 'VALIDATION')`;
- *   - `0` / `off`      → completely disabled (instant rollback, no redeploy needed).
- * Response side : `contractPayload(schema, payload, log, routeKey)` is an identity helper whose
- *   generic signature forces handlers to build a `Static<typeof XxxResponseSchema>`; the runtime
- *   check only warns (`contract_response_violation`) and is active when `NODE_ENV !== 'production'`
- *   or strict mode is `enforce`, so production throughput is untouched by default.
+ * Modes (`OC_CONTRACT_STRICT_REQ`):
+ *   - unset / `observe` (default) → violations are *logged only* (`contract_request_violation` /
+ *     `contract_query_violation` / `contract_response_violation`), never rejected, so legacy
+ *     optional/extra fields never break existing traffic;
+ *   - `1` / `enforce` → request/query/params violations throw `HttpError(400, 'VALIDATION')`;
+ *   - `0` / `off` → completely disabled (instant rollback, no redeploy needed).
  *
- * Schemas stay open (no `additionalProperties: false`): extra fields sent by old clients pass
- * through untouched. Only violation *paths and messages* are logged — never values (passwords,
- * tokens).
+ * Only violation *paths and messages* are logged — never values (passwords, tokens, PII).
  */
-import { HTTP_REST_CONTRACTS } from '@openclaude/protocol'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { HTTP_REST_CONTRACTS, type HttpRouteContractDef } from '@openclaude/protocol'
 import type { Static, TSchema } from '@sinclair/typebox'
 import { TypeCompiler, type TypeCheck } from '@sinclair/typebox/compiler'
 import { type Logger, rootLogger } from '../logging/logger.js'
@@ -29,6 +26,12 @@ export type ContractStrictMode = 'off' | 'observe' | 'enforce'
 export interface ContractIssue {
   path: string
   message: string
+}
+
+export interface MatchedHttpRestContract {
+  readonly key: string
+  readonly def: HttpRouteContractDef
+  readonly params: Readonly<Record<string, string>>
 }
 
 /** Parse `OC_CONTRACT_STRICT_REQ`. Unknown values fall back to the safe default (`observe`). */
@@ -53,7 +56,7 @@ export function compileContract<S extends TSchema>(schema: S): TypeCheck<S> {
   return checker as unknown as TypeCheck<S>
 }
 
-/** Pre-compile request/response validators at module start (boot) so the hot path never compiles. */
+/** Pre-compile request/query/params/response validators at boot so hot paths never compile. */
 export function precompileContractValidators(
   routeKeys: readonly string[] = Object.keys(HTTP_REST_CONTRACTS),
 ): number {
@@ -70,6 +73,143 @@ export function precompileContractValidators(
   }
   return n
 }
+
+// ─── Path-Template Contract Matcher (`matchHttpRestContract`) ────────────────
+
+interface CompiledTemplateRoute {
+  readonly key: string
+  readonly method: string
+  readonly def: HttpRouteContractDef
+  readonly paramNames: readonly string[]
+  readonly regex: RegExp
+  /** Higher = more literal segments, matched before broader templates. */
+  readonly literalCount: number
+  readonly segmentCount: number
+}
+
+interface CompiledContractIndex {
+  readonly source: Readonly<Record<string, HttpRouteContractDef>>
+  readonly exactByKey: ReadonlyMap<string, HttpRouteContractDef>
+  readonly templatesByMethod: ReadonlyMap<string, readonly CompiledTemplateRoute[]>
+}
+
+let cachedIndex: CompiledContractIndex | null = null
+
+function escapeRegexSegment(seg: string): string {
+  return seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function buildContractIndex(
+  contracts: Readonly<Record<string, HttpRouteContractDef>>,
+): CompiledContractIndex {
+  const exactByKey = new Map<string, HttpRouteContractDef>()
+  const byMethod = new Map<string, CompiledTemplateRoute[]>()
+
+  for (const [key, def] of Object.entries(contracts)) {
+    const method = def.method.toUpperCase()
+    if (!def.path.includes(':')) {
+      exactByKey.set(`${method} ${def.path}`, def)
+      continue
+    }
+    const segments = def.path.split('/').filter(Boolean)
+    const paramNames: string[] = []
+    let literalCount = 0
+    const regexParts = segments.map((seg) => {
+      if (seg.startsWith(':') && seg.length > 1) {
+        paramNames.push(seg.slice(1))
+        return '([^/]+)'
+      }
+      literalCount++
+      return escapeRegexSegment(seg)
+    })
+    const compiled: CompiledTemplateRoute = {
+      key,
+      method,
+      def,
+      paramNames,
+      regex: new RegExp(`^/${regexParts.join('/')}$`),
+      literalCount,
+      segmentCount: segments.length,
+    }
+    const list = byMethod.get(method) ?? []
+    list.push(compiled)
+    byMethod.set(method, list)
+  }
+
+  for (const list of byMethod.values()) {
+    list.sort(
+      (a, b) =>
+        b.literalCount - a.literalCount ||
+        b.segmentCount - a.segmentCount ||
+        a.key.localeCompare(b.key),
+    )
+  }
+
+  return { source: contracts, exactByKey, templatesByMethod: byMethod }
+}
+
+function getContractIndex(
+  contracts: Readonly<Record<string, HttpRouteContractDef>> = HTTP_REST_CONTRACTS,
+): CompiledContractIndex {
+  if (contracts === HTTP_REST_CONTRACTS) {
+    if (!cachedIndex || cachedIndex.source !== contracts) {
+      cachedIndex = buildContractIndex(contracts)
+    }
+    return cachedIndex
+  }
+  return buildContractIndex(contracts)
+}
+
+function normalizePathname(pathname: string): string {
+  const qIdx = pathname.indexOf('?')
+  const clean = qIdx >= 0 ? pathname.slice(0, qIdx) : pathname
+  if (clean.length > 1 && clean.endsWith('/')) return clean.slice(0, -1)
+  return clean || '/'
+}
+
+function safeDecodeParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * Match an HTTP `(method, pathname)` against `HTTP_REST_CONTRACTS`.
+ * Literal routes always win over templated `:param` routes; multi-literal templates win over
+ * broader single-literal templates (e.g. `/api/me/api-keys/models` wins over `/api/me/api-keys/:id`).
+ */
+export function matchHttpRestContract(
+  method: string,
+  pathname: string,
+  contracts: Readonly<Record<string, HttpRouteContractDef>> = HTTP_REST_CONTRACTS,
+): MatchedHttpRestContract | null {
+  const upper = method.trim().toUpperCase()
+  const normPath = normalizePathname(pathname)
+  const idx = getContractIndex(contracts)
+
+  const exactKey = `${upper} ${normPath}`
+  const exact = idx.exactByKey.get(exactKey)
+  if (exact) {
+    return { key: exactKey, def: exact, params: {} }
+  }
+
+  const templates = idx.templatesByMethod.get(upper)
+  if (!templates) return null
+  for (const tpl of templates) {
+    const m = tpl.regex.exec(normPath)
+    if (!m) continue
+    const params: Record<string, string> = {}
+    for (let i = 0; i < tpl.paramNames.length; i++) {
+      params[tpl.paramNames[i]!] = safeDecodeParam(m[i + 1] ?? '')
+    }
+    return { key: tpl.key, def: tpl.def, params }
+  }
+  return null
+}
+
+// ─── Issue Collection & Request / Query / Response Validation ────────────────
 
 const MAX_ISSUES = 8
 
@@ -92,6 +232,73 @@ export function validateRequestContract(routeKey: string, body: unknown): Contra
   return collectContractIssues(def.request, body)
 }
 
+function coerceQueryScalar(propSchema: Record<string, unknown> | undefined, raw: string): unknown {
+  if (!propSchema) return raw
+  const t = propSchema.type
+  if (t === 'integer' || t === 'number') {
+    if (raw.trim() === '') return raw
+    const n = Number(raw)
+    return Number.isNaN(n) ? raw : n
+  }
+  if (t === 'boolean') {
+    if (raw === 'true' || raw === '1') return true
+    if (raw === 'false' || raw === '0') return false
+    return raw
+  }
+  if (Array.isArray(propSchema.anyOf)) {
+    for (const branch of propSchema.anyOf) {
+      if (branch && typeof branch === 'object') {
+        const coerced = coerceQueryScalar(branch as Record<string, unknown>, raw)
+        if (coerced !== raw) return coerced
+      }
+    }
+  }
+  return raw
+}
+
+export function coerceSearchParamsForQuerySchema(
+  querySchema: TSchema,
+  searchParams: URLSearchParams,
+): Record<string, unknown> {
+  const props =
+    (querySchema as unknown as { properties?: Record<string, Record<string, unknown>> })
+      .properties ?? {}
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of searchParams.entries()) {
+    out[k] = coerceQueryScalar(props[k], v)
+  }
+  return out
+}
+
+/** Validate URL query parameters against a route's registered `query` schema (`null` if none). */
+export function validateQueryContract(
+  routeKey: string,
+  searchParams: URLSearchParams | Record<string, unknown>,
+): ContractIssue[] | null {
+  const def = HTTP_REST_CONTRACTS[routeKey]
+  if (!def?.query) return null
+  const value =
+    searchParams instanceof URLSearchParams
+      ? coerceSearchParamsForQuerySchema(def.query, searchParams)
+      : searchParams
+  return collectContractIssues(def.query, value)
+}
+
+function warnContractObserverInternalError(
+  sink: Pick<Logger, 'warn'>,
+  fields: Record<string, unknown>,
+  err: unknown,
+): void {
+  try {
+    sink.warn('contract_observer_internal_error', {
+      ...fields,
+      err: err instanceof Error ? err.message : String(err),
+    })
+  } catch {
+    /* logger must never turn observe mode into an unhandled request error */
+  }
+}
+
 /**
  * Boundary request check. Observe mode logs, enforce mode throws `HttpError(400)`.
  * An absent/`null` body is treated as `{}` for routes whose request fields are all optional.
@@ -104,10 +311,21 @@ export function enforceRequestContract(
 ): void {
   const mode = resolveContractStrictMode(env)
   if (mode === 'off') return
-  const issues = validateRequestContract(routeKey, body ?? {})
-  if (!issues || issues.length === 0) return
   const sink = log ?? rootLogger
-  sink.warn('contract_request_violation', { route: routeKey, mode, issues })
+  let issues: ContractIssue[] | null
+  try {
+    issues = validateRequestContract(routeKey, body ?? {})
+  } catch (err) {
+    if (mode === 'enforce') throw err
+    warnContractObserverInternalError(sink, { route: routeKey, mode }, err)
+    return
+  }
+  if (!issues || issues.length === 0) return
+  try {
+    sink.warn('contract_request_violation', { route: routeKey, mode, issues })
+  } catch (err) {
+    if (mode === 'enforce') throw err
+  }
   if (mode === 'enforce') {
     throw new HttpError(400, 'VALIDATION', `request does not match contract for ${routeKey}`, {
       issues,
@@ -133,11 +351,199 @@ export function contractPayload<S extends TSchema>(
   env: Record<string, string | undefined> = process.env,
 ): Static<S> {
   if (shouldObserveResponses(env)) {
-    const issues = collectContractIssues(schema, payload)
-    if (issues.length > 0) {
-      const sink = log ?? rootLogger
-      sink.warn('contract_response_violation', { route: routeKey ?? 'unknown', issues })
+    const sink = log ?? rootLogger
+    try {
+      const issues = collectContractIssues(schema, payload)
+      if (issues.length > 0) {
+        sink.warn('contract_response_violation', { route: routeKey ?? 'unknown', issues })
+      }
+    } catch (err) {
+      warnContractObserverInternalError(sink, { route: routeKey ?? 'unknown', side: 'response' }, err)
     }
   }
   return payload
+}
+
+// ─── Automatic Pre-Route Contract Observer / Validator Hook ──────────────────
+
+const observedRequests = new WeakSet<IncomingMessage>()
+const MAX_OBSERVED_RES_BYTES = 256 * 1024
+
+function attachResponseContractTap(
+  res: ServerResponse,
+  matched: MatchedHttpRestContract,
+  sink: Pick<Logger, 'warn'>,
+): void {
+  const chunks: Buffer[] = []
+  let totalBytes = 0
+  let overflowed = false
+
+  const recordChunk = (chunk: unknown, encoding?: BufferEncoding) => {
+    if (overflowed || chunk == null) return
+    const buf = Buffer.isBuffer(chunk)
+      ? chunk
+      : typeof chunk === 'string'
+        ? Buffer.from(chunk, encoding ?? 'utf8')
+        : chunk instanceof Uint8Array
+          ? Buffer.from(chunk)
+          : null
+    if (!buf) {
+      overflowed = true
+      return
+    }
+    totalBytes += buf.length
+    if (totalBytes > MAX_OBSERVED_RES_BYTES) {
+      overflowed = true
+      chunks.length = 0
+      return
+    }
+    chunks.push(buf)
+  }
+
+  const origWrite = res.write.bind(res)
+  const origEnd = res.end.bind(res)
+
+  res.write = ((chunk: any, encoding?: any, cb?: any): boolean => {
+    recordChunk(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : undefined)
+    return origWrite(chunk, encoding, cb)
+  }) as typeof res.write
+
+  res.end = ((chunk?: any, encoding?: any, cb?: any): ServerResponse => {
+    if (typeof chunk !== 'function' && chunk !== undefined) {
+      recordChunk(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : undefined)
+    }
+    const result = origEnd(chunk, encoding, cb)
+    try {
+      if (!overflowed && res.statusCode >= 200 && res.statusCode < 300 && totalBytes > 0) {
+        const ct = String(res.getHeader('content-type') ?? '').toLowerCase()
+        if (ct.includes('application/json')) {
+          const rawText = Buffer.concat(chunks).toString('utf8').trim()
+          if (rawText.startsWith('{') || rawText.startsWith('[')) {
+            const parsed: unknown = JSON.parse(rawText)
+            const issues = collectContractIssues(matched.def.response, parsed)
+            if (issues.length > 0) {
+              sink.warn('contract_response_violation', { route: matched.key, issues })
+            }
+          }
+        }
+      }
+    } catch {
+      /* never disrupt outgoing HTTP response on observer parse edge cases */
+    }
+    return result
+  }) as typeof res.end
+}
+
+export interface ObserveHttpRestPreRouteInput {
+  readonly req: IncomingMessage
+  readonly res: ServerResponse
+  readonly method: string
+  readonly url: string
+  /** Optional pre-parsed body (validated immediately when supplied). */
+  readonly body?: unknown
+  readonly log?: Pick<Logger, 'warn'>
+  readonly env?: Record<string, string | undefined>
+  readonly contracts?: Readonly<Record<string, HttpRouteContractDef>>
+}
+
+/**
+ * Automatic non-breaking pre-route contract observer/validator hook wired in `preRouteDispatch.ts`.
+ *
+ * - Idempotent per `IncomingMessage` (runs at most once per request).
+ * - Matches `(method, pathname)` across all registered `HTTP_REST_CONTRACTS` (literal & `:param`).
+ * - Validates `params`, `query`, and (when provided) `body`:
+ *     - `observe` mode (default): logs violations without rejecting legacy clients.
+ *     - `enforce` mode (`OC_CONTRACT_STRICT_REQ=1|enforce`): throws `HttpError(400, 'VALIDATION')`.
+ * - Passively taps 2xx `application/json` responses (`<= 256 KiB`) in non-prod / `enforce` mode to
+ *   surface response contract drift automatically without touching `req`'s readable body stream.
+ */
+export function observeHttpRestPreRoute(
+  input: ObserveHttpRestPreRouteInput,
+): MatchedHttpRestContract | null {
+  const env = input.env ?? process.env
+  const mode = resolveContractStrictMode(env)
+  if (mode === 'off') return null
+  const sink = input.log ?? rootLogger
+
+  try {
+    if (observedRequests.has(input.req)) return null
+    observedRequests.add(input.req)
+
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(input.url || '/', 'http://localhost')
+    } catch {
+      return null
+    }
+
+    const matched = matchHttpRestContract(input.method, parsedUrl.pathname, input.contracts)
+    if (!matched) return null
+
+    if (matched.def.params) {
+      const paramIssues = collectContractIssues(matched.def.params, matched.params)
+      if (paramIssues.length > 0) {
+        sink.warn('contract_params_violation', { route: matched.key, mode, issues: paramIssues })
+        if (mode === 'enforce') {
+          throw new HttpError(
+            400,
+            'VALIDATION',
+            `path params do not match contract for ${matched.key}`,
+            { issues: paramIssues },
+          )
+        }
+      }
+    }
+
+    if (matched.def.query) {
+      const coercedQuery = coerceSearchParamsForQuerySchema(
+        matched.def.query,
+        parsedUrl.searchParams,
+      )
+      const queryIssues = collectContractIssues(matched.def.query, coercedQuery)
+      if (queryIssues.length > 0) {
+        sink.warn('contract_query_violation', { route: matched.key, mode, issues: queryIssues })
+        if (mode === 'enforce') {
+          throw new HttpError(
+            400,
+            'VALIDATION',
+            `query parameters do not match contract for ${matched.key}`,
+            { issues: queryIssues },
+          )
+        }
+      }
+    }
+
+    if (input.body !== undefined && matched.def.request) {
+      const bodyIssues = collectContractIssues(matched.def.request, input.body ?? {})
+      if (bodyIssues.length > 0) {
+        sink.warn('contract_request_violation', { route: matched.key, mode, issues: bodyIssues })
+        if (mode === 'enforce') {
+          throw new HttpError(
+            400,
+            'VALIDATION',
+            `request does not match contract for ${matched.key}`,
+            {
+              issues: bodyIssues,
+            },
+          )
+        }
+      }
+    }
+
+    if (shouldObserveResponses(env)) {
+      attachResponseContractTap(input.res, matched, sink)
+    }
+
+    return matched
+  } catch (err) {
+    if (mode === 'enforce') {
+      throw err
+    }
+    warnContractObserverInternalError(
+      sink,
+      { method: input.method, url: input.url, mode },
+      err,
+    )
+    return null
+  }
 }

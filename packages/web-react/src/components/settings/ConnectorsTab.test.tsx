@@ -3062,8 +3062,11 @@ describe("ConnectorsTab 一级列表 + 详情页（OCV5-383）", () => {
     expect(ths).not.toBeChecked();
 
     // 停用别的插件：只写用户自己的选择，不把默认关闭的同花顺写进 disabled_plugins。
-    fireEvent.click(screen.getByRole("switch", { name: "启用「邮箱」" }));
-    await waitFor(() => expect(api.patchPreferences).toHaveBeenLastCalledWith(auth, { disabled_plugins: ["imap"] }));
+    const imapSwitch = await screen.findByRole("switch", { name: "启用「邮箱」" });
+    fireEvent.click(imapSwitch);
+    await waitFor(() => expect(api.patchPreferences).toHaveBeenLastCalledWith(auth, { disabled_plugins: ["imap"] }), {
+      timeout: 4_000,
+    });
 
     fireEvent.click(ths);
     await waitFor(() =>

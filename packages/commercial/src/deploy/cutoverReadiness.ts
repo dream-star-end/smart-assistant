@@ -7,27 +7,27 @@
  *   - POST /internal/v5/cutover-fence
  *   - POST /internal/v5/drain-ws
  */
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { isRecord, readBoundedJson, sendJson } from "@openclaude/kernel";
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isRecord, readBoundedJson, sendJson } from '@openclaude/kernel'
 import {
   CUTOVER_FENCING_ERROR_CODE,
-  createCutoverInFlightTracker,
-  DEFAULT_CUTOVER_FENCE_TTL_MS,
-  defaultCutoverInFlightTracker,
-  MAX_CUTOVER_FENCE_TTL_MS,
-  MIN_CUTOVER_FENCE_TTL_MS,
-  rejectIfCutoverFencing,
   type CutoverFenceOptions,
   type CutoverFenceResult,
   type CutoverFenceState,
   type CutoverInFlightSnapshot,
   type CutoverInFlightTracker,
   type CutoverInFlightTrackerOptions,
+  DEFAULT_CUTOVER_FENCE_TTL_MS,
+  MAX_CUTOVER_FENCE_TTL_MS,
+  MIN_CUTOVER_FENCE_TTL_MS,
   type NonSurvivableKind,
-} from "../logging/cutoverInFlight.js";
-import type { ControlListener } from "./controlListener.js";
-import type { DesiredWatch, Slot } from "./deployState.js";
-import type { LeadershipStatus } from "./leaderLease.js";
+  createCutoverInFlightTracker,
+  defaultCutoverInFlightTracker,
+  rejectIfCutoverFencing,
+} from '../logging/cutoverInFlight.js'
+import type { ControlListener } from './controlListener.js'
+import type { DesiredWatch, Slot } from './deployState.js'
+import type { LeadershipStatus } from './leaderLease.js'
 
 export {
   CUTOVER_FENCING_ERROR_CODE,
@@ -44,75 +44,75 @@ export {
   type CutoverInFlightTracker,
   type CutoverInFlightTrackerOptions,
   type NonSurvivableKind,
-};
+}
 
-const FENCE_OWNER_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
+const FENCE_OWNER_RE = /^[A-Za-z0-9._:@/-]{1,128}$/
 
-export const DEPLOY_REFRESH_DESIRED_PATH = "/internal/v5/deploy/refresh-desired";
-export const CUTOVER_READINESS_PATH = "/internal/v5/cutover-readiness";
-export const CUTOVER_FENCE_PATH = "/internal/v5/cutover-fence";
-export const DRAIN_WS_PATH = "/internal/v5/drain-ws";
+export const DEPLOY_REFRESH_DESIRED_PATH = '/internal/v5/deploy/refresh-desired'
+export const CUTOVER_READINESS_PATH = '/internal/v5/cutover-readiness'
+export const CUTOVER_FENCE_PATH = '/internal/v5/cutover-fence'
+export const DRAIN_WS_PATH = '/internal/v5/drain-ws'
 
-const MAX_FENCE_BODY_BYTES = 4_096;
+const MAX_FENCE_BODY_BYTES = 4_096
 
 export interface RemoteRelayReadinessSnapshot {
-  readonly external: boolean;
-  readonly healthy: boolean;
-  readonly disabled?: boolean;
-  readonly slot: "A" | "B" | null;
-  readonly instanceId: string | null;
-  readonly activeCount: number;
+  readonly external: boolean
+  readonly healthy: boolean
+  readonly disabled?: boolean
+  readonly slot: 'A' | 'B' | null
+  readonly instanceId: string | null
+  readonly activeCount: number
 }
 
 export interface CutoverControlDeps {
-  slot: Slot;
-  secret: string | undefined;
-  verifySecret: (presented: string, expected: string) => boolean;
-  getLeadership: () => LeadershipStatus;
-  getControlListener: () => Pick<ControlListener, "status" | "isVipOwner"> | undefined;
-  desiredWatch?: Pick<DesiredWatch, "current" | "refreshNow" | "pollNow">;
-  tracker?: CutoverInFlightTracker;
-  getActiveBrowserWs?: () => number;
-  drainBrowserWebSockets?: () => number;
+  slot: Slot
+  secret: string | undefined
+  verifySecret: (presented: string, expected: string) => boolean
+  getLeadership: () => LeadershipStatus
+  getControlListener: () => Pick<ControlListener, 'status' | 'isVipOwner'> | undefined
+  desiredWatch?: Pick<DesiredWatch, 'current' | 'refreshNow' | 'pollNow'>
+  tracker?: CutoverInFlightTracker
+  getActiveBrowserWs?: () => number
+  drainBrowserWebSockets?: () => number
   /** Real runtime ContainerLink capability (links !== null on userChatBridge). */
-  getContainerLinkEnabled?: () => boolean;
+  getContainerLinkEnabled?: () => boolean
   /** Optional extra hook invoked after desiredWatch refreshes. */
-  onDesiredRefreshed?: () => Promise<void> | void;
+  onDesiredRefreshed?: () => Promise<void> | void
   /** Optional live readiness probe for the standalone external remote-relay daemon. */
-  probeRemoteRelayReadiness?: () => Promise<RemoteRelayReadinessSnapshot>;
+  probeRemoteRelayReadiness?: () => Promise<RemoteRelayReadinessSnapshot>
 }
 
 function authorizePrivateControl(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: Pick<CutoverControlDeps, "secret" | "verifySecret">,
+  deps: Pick<CutoverControlDeps, 'secret' | 'verifySecret'>,
 ): boolean {
   if (!deps.secret) {
-    sendJson(res, 503, { ok: false, error: "EGRESS_SECRET_UNSET" });
-    return false;
+    sendJson(res, 503, { ok: false, error: 'EGRESS_SECRET_UNSET' })
+    return false
   }
-  const presented = req.headers["x-oc-egress-secret"];
-  if (typeof presented !== "string" || !deps.verifySecret(presented, deps.secret)) {
-    sendJson(res, 401, { ok: false, error: "UNAUTHORIZED" });
-    return false;
+  const presented = req.headers['x-oc-egress-secret']
+  if (typeof presented !== 'string' || !deps.verifySecret(presented, deps.secret)) {
+    sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' })
+    return false
   }
-  return true;
+  return true
 }
 
 function isVipOwned(deps: CutoverControlDeps): boolean {
-  const listener = deps.getControlListener();
-  if (!listener) return false;
-  return typeof listener.isVipOwner === "function"
+  const listener = deps.getControlListener()
+  if (!listener) return false
+  return typeof listener.isVipOwner === 'function'
     ? listener.isVipOwner()
-    : listener.status().vipBound === true;
+    : listener.status().vipBound === true
 }
 
 async function readSmallJsonObject(req: IncomingMessage): Promise<Record<string, unknown> | null> {
   try {
-    const parsed = await readBoundedJson(req, MAX_FENCE_BODY_BYTES);
-    return isRecord(parsed) ? parsed : null;
+    const parsed = await readBoundedJson(req, MAX_FENCE_BODY_BYTES)
+    return isRecord(parsed) ? parsed : null
   } catch {
-    return null;
+    return null
   }
 }
 
@@ -126,71 +126,93 @@ function handleCutoverFencePost(
   deps: CutoverControlDeps,
   tracker: CutoverInFlightTracker,
 ): boolean {
-  if (req.method !== "POST") {
-    sendJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
-    return true;
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' })
+    return true
   }
-  if (!authorizePrivateControl(req, res, deps)) return true;
+  if (!authorizePrivateControl(req, res, deps)) return true
   void readSmallJsonObject(req)
     .then((body) => {
-      if (!body || typeof body.enabled !== "boolean") {
-        sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
-        return;
+      if (!body || typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'INVALID_FENCE_BODY' })
+        return
       }
-      let ownerId: string | undefined;
+      let ownerId: string | undefined
       if (body.ownerId !== undefined && body.ownerId !== null) {
-        if (typeof body.ownerId !== "string" || !FENCE_OWNER_RE.test(body.ownerId)) {
-          sendJson(res, 400, { ok: false, error: "INVALID_FENCE_OWNER" });
-          return;
+        if (typeof body.ownerId !== 'string' || !FENCE_OWNER_RE.test(body.ownerId)) {
+          sendJson(res, 400, { ok: false, error: 'INVALID_FENCE_OWNER' })
+          return
         }
-        ownerId = body.ownerId;
+        ownerId = body.ownerId
       }
-      let ttlMs: number | undefined;
+      let ttlMs: number | undefined
       if (body.ttlMs !== undefined && body.ttlMs !== null) {
         if (
-          typeof body.ttlMs !== "number" ||
+          typeof body.ttlMs !== 'number' ||
           !Number.isInteger(body.ttlMs) ||
           body.ttlMs < MIN_CUTOVER_FENCE_TTL_MS ||
           body.ttlMs > MAX_CUTOVER_FENCE_TTL_MS
         ) {
-          sendJson(res, 400, { ok: false, error: "INVALID_FENCE_TTL" });
-          return;
+          sendJson(res, 400, { ok: false, error: 'INVALID_FENCE_TTL' })
+          return
         }
-        ttlMs = body.ttlMs;
+        ttlMs = body.ttlMs
+      }
+      let expectedEpoch: number | undefined
+      if (body.expectedEpoch !== undefined && body.expectedEpoch !== null) {
+        if (
+          typeof body.expectedEpoch !== 'number' ||
+          !Number.isInteger(body.expectedEpoch) ||
+          body.expectedEpoch < 1
+        ) {
+          sendJson(res, 400, { ok: false, error: 'INVALID_FENCE_EPOCH' })
+          return
+        }
+        expectedEpoch = body.expectedEpoch
+      }
+      if (body.renewOnly !== undefined && typeof body.renewOnly !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'INVALID_FENCE_RENEW_ONLY' })
+        return
       }
       const result = tracker.setFencing(body.enabled, {
         ownerId: ownerId ?? null,
         ttlMs: ttlMs ?? null,
         force: body.force === true,
-      });
+        renewOnly: body.renewOnly === true,
+        expectedEpoch: expectedEpoch ?? null,
+      })
       if (!result.ok) {
         sendJson(res, 409, {
           ok: false,
-          error: result.error ?? "FENCE_OWNER_CONFLICT",
+          error: result.error ?? 'FENCE_OWNER_CONFLICT',
           slot: deps.slot,
           fencing: result.fencing,
           ownerId: result.ownerId,
           expiresAtMs: result.expiresAtMs,
-        });
-        return;
+          epoch: result.epoch ?? null,
+          fenceEpoch: result.epoch ?? null,
+        })
+        return
       }
       const responseBody: Record<string, unknown> = {
         ok: true,
         slot: deps.slot,
         fencing: result.fencing,
-      };
-      if (ownerId !== undefined || ttlMs !== undefined || result.ownerId !== null) {
-        responseBody.ownerId = result.ownerId;
-        responseBody.fenceOwnerId = result.ownerId;
-        responseBody.expiresAtMs = result.expiresAtMs;
-        responseBody.fenceExpiresAtMs = result.expiresAtMs;
       }
-      sendJson(res, 200, responseBody);
+      if (ownerId !== undefined || ttlMs !== undefined || result.ownerId !== null) {
+        responseBody.ownerId = result.ownerId
+        responseBody.fenceOwnerId = result.ownerId
+        responseBody.expiresAtMs = result.expiresAtMs
+        responseBody.fenceExpiresAtMs = result.expiresAtMs
+        responseBody.epoch = result.epoch ?? null
+        responseBody.fenceEpoch = result.epoch ?? null
+      }
+      sendJson(res, 200, responseBody)
     })
     .catch(() => {
-      sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
-    });
-  return true;
+      sendJson(res, 400, { ok: false, error: 'INVALID_FENCE_BODY' })
+    })
+  return true
 }
 
 export function handleCutoverControlRequest(
@@ -198,28 +220,28 @@ export function handleCutoverControlRequest(
   res: ServerResponse,
   deps: CutoverControlDeps,
 ): boolean {
-  const [urlPath, rawQuery = ""] = (req.url ?? "").split("?", 2);
-  const queryParams = new URLSearchParams(rawQuery);
+  const [urlPath, rawQuery = ''] = (req.url ?? '').split('?', 2)
+  const queryParams = new URLSearchParams(rawQuery)
   if (
     urlPath !== DEPLOY_REFRESH_DESIRED_PATH &&
     urlPath !== CUTOVER_READINESS_PATH &&
     urlPath !== CUTOVER_FENCE_PATH &&
     urlPath !== DRAIN_WS_PATH
   ) {
-    return false;
+    return false
   }
 
-  const tracker = deps.tracker ?? defaultCutoverInFlightTracker;
+  const tracker = deps.tracker ?? defaultCutoverInFlightTracker
 
   if (urlPath === CUTOVER_READINESS_PATH) {
-    if (req.method !== "GET") {
-      sendJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
-      return true;
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' })
+      return true
     }
-    if (!authorizePrivateControl(req, res, deps)) return true;
+    if (!authorizePrivateControl(req, res, deps)) return true
 
-    const includeCapabilities = queryParams.get("capabilities") === "1";
-    res.setHeader("x-oc-cutover-fence-owner", "1");
+    const includeCapabilities = queryParams.get('capabilities') === '1'
+    res.setHeader('x-oc-cutover-fence-owner', '1')
     const defaultRelay: RemoteRelayReadinessSnapshot = {
       external: false,
       healthy: false,
@@ -227,12 +249,12 @@ export function handleCutoverControlRequest(
       slot: null,
       instanceId: null,
       activeCount: 0,
-    };
+    }
     const buildReadinessBody = (relay: RemoteRelayReadinessSnapshot): Record<string, unknown> => {
-      const snap = tracker.snapshot();
-      const fenceState = tracker.getFenceState();
-      const activeBrowserWs = Math.max(0, deps.getActiveBrowserWs?.() ?? 0);
-      const leadership = deps.getLeadership();
+      const snap = tracker.snapshot()
+      const fenceState = tracker.getFenceState()
+      const activeBrowserWs = Math.max(0, deps.getActiveBrowserWs?.() ?? 0)
+      const leadership = deps.getLeadership()
       const body: Record<string, unknown> = {
         ok: true,
         slot: deps.slot,
@@ -251,39 +273,41 @@ export function handleCutoverControlRequest(
         remoteRelaySlot: relay.slot,
         remoteRelayInstanceId: relay.instanceId,
         remoteRelayActiveCount: Math.max(0, relay.activeCount),
-      };
+      }
       if (includeCapabilities) {
-        body.fenceOwnerSupported = true;
-        body.fenceTtlSupported = true;
+        body.fenceOwnerSupported = true
+        body.fenceTtlSupported = true
+        body.fenceEpochSupported = true
       }
       if (fenceState.fencing) {
-        body.fenceOwnerId = fenceState.ownerId;
-        body.fenceExpiresAtMs = fenceState.expiresAtMs;
+        body.fenceOwnerId = fenceState.ownerId
+        body.fenceExpiresAtMs = fenceState.expiresAtMs
+        body.fenceEpoch = fenceState.epoch ?? null
       }
-      return body;
-    };
+      return body
+    }
 
-    const probe = deps.probeRemoteRelayReadiness;
+    const probe = deps.probeRemoteRelayReadiness
     if (!probe) {
-      sendJson(res, 200, buildReadinessBody(defaultRelay));
-      return true;
+      sendJson(res, 200, buildReadinessBody(defaultRelay))
+      return true
     }
 
     void (async () => {
-      let relay: RemoteRelayReadinessSnapshot = defaultRelay;
+      let relay: RemoteRelayReadinessSnapshot = defaultRelay
       try {
-        const probed = await probe();
-        const external = Boolean(probed.external);
-        const disabled = external && Boolean(probed.disabled);
-        const slot = probed.slot === "A" || probed.slot === "B" ? probed.slot : null;
+        const probed = await probe()
+        const external = Boolean(probed.external)
+        const disabled = external && Boolean(probed.disabled)
+        const slot = probed.slot === 'A' || probed.slot === 'B' ? probed.slot : null
         const instanceId =
-          typeof probed.instanceId === "string" && probed.instanceId.length > 0
+          typeof probed.instanceId === 'string' && probed.instanceId.length > 0
             ? probed.instanceId
-            : null;
+            : null
         const activeCount =
-          typeof probed.activeCount === "number" && Number.isFinite(probed.activeCount)
+          typeof probed.activeCount === 'number' && Number.isFinite(probed.activeCount)
             ? Math.max(0, probed.activeCount)
-            : 0;
+            : 0
         relay = {
           external,
           healthy: external && !disabled && Boolean(probed.healthy) && instanceId !== null,
@@ -291,55 +315,55 @@ export function handleCutoverControlRequest(
           slot,
           instanceId,
           activeCount: disabled ? 0 : activeCount,
-        };
+        }
       } catch {
-        relay = defaultRelay;
+        relay = defaultRelay
       }
-      sendJson(res, 200, buildReadinessBody(relay));
-    })();
-    return true;
+      sendJson(res, 200, buildReadinessBody(relay))
+    })()
+    return true
   }
 
   if (urlPath === CUTOVER_FENCE_PATH) {
-    return handleCutoverFencePost(req, res, deps, tracker);
+    return handleCutoverFencePost(req, res, deps, tracker)
   }
 
   if (urlPath === DRAIN_WS_PATH) {
-    if (req.method !== "POST") {
-      sendJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
-      return true;
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' })
+      return true
     }
-    if (!authorizePrivateControl(req, res, deps)) return true;
-    const closedCount = Math.max(0, deps.drainBrowserWebSockets?.() ?? 0);
+    if (!authorizePrivateControl(req, res, deps)) return true
+    const closedCount = Math.max(0, deps.drainBrowserWebSockets?.() ?? 0)
     sendJson(res, 200, {
       ok: true,
       slot: deps.slot,
       closedCount,
-    });
-    return true;
+    })
+    return true
   }
 
   // POST /internal/v5/deploy/refresh-desired
-  if (req.method !== "POST") {
-    sendJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
-    return true;
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' })
+    return true
   }
-  if (!authorizePrivateControl(req, res, deps)) return true;
+  if (!authorizePrivateControl(req, res, deps)) return true
 
   void (async () => {
-    let snap = deps.desiredWatch?.current() ?? null;
+    let snap = deps.desiredWatch?.current() ?? null
     if (deps.desiredWatch) {
-      if (typeof deps.desiredWatch.refreshNow === "function") {
-        snap = await deps.desiredWatch.refreshNow();
-      } else if (typeof deps.desiredWatch.pollNow === "function") {
-        await deps.desiredWatch.pollNow();
-        snap = deps.desiredWatch.current();
+      if (typeof deps.desiredWatch.refreshNow === 'function') {
+        snap = await deps.desiredWatch.refreshNow()
+      } else if (typeof deps.desiredWatch.pollNow === 'function') {
+        await deps.desiredWatch.pollNow()
+        snap = deps.desiredWatch.current()
       }
     }
     if (deps.onDesiredRefreshed) {
-      await deps.onDesiredRefreshed();
+      await deps.onDesiredRefreshed()
     }
-    const leadership = deps.getLeadership();
+    const leadership = deps.getLeadership()
     sendJson(res, 200, {
       ok: true,
       slot: deps.slot,
@@ -348,13 +372,13 @@ export function handleCutoverControlRequest(
       desiredControlSlot: snap?.desiredControlSlot ?? null,
       role: leadership.state,
       vipOwner: isVipOwned(deps),
-    });
+    })
   })().catch((err) => {
     sendJson(res, 500, {
       ok: false,
-      error: "REFRESH_DESIRED_FAILED",
+      error: 'REFRESH_DESIRED_FAILED',
       message: err instanceof Error ? err.message : String(err),
-    });
-  });
-  return true;
+    })
+  })
+  return true
 }

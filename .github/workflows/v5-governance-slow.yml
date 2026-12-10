@@ -1,0 +1,89 @@
+name: Aurora v5 Governance Slow
+
+# 每日慢速治理巡检（OCV5-1185）：
+# 运行全量历史治理/棘轮套件（`npm run check:governance:fast -- --legacy-all`）与死代码周检
+# （`scripts/check-dead-code-weekly.ts`），并产出 JSON 回执产物供审计。
+# 快门（`check:governance:fast` + `check:route-sync` + `check:rest-contract` + `check:ui-gates`）
+# 留在 `.github/workflows/v5-ci.yml` 的 `lint` job 中作为 PR/push 阻断门。
+
+on:
+  schedule:
+    # 每日 20:00 UTC（与 v5-integ-nightly 19:00 UTC 错开）
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v5-governance-slow-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+jobs:
+  governance-slow:
+    name: governance-slow
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run slow governance and dead-code gates
+        id: run
+        shell: bash
+        run: |
+          set +e
+          started_at=$(date -u +%FT%TZ)
+          npm run check:governance:fast -- --legacy-all
+          gov_rc=$?
+          npx tsx scripts/check-dead-code-weekly.ts
+          dead_rc=$?
+          finished_at=$(date -u +%FT%TZ)
+          set -e
+          mkdir -p /tmp/v5-governance-slow
+          python3 -c '
+          import json, os, sys
+          gov_rc, dead_rc = int(sys.argv[1]), int(sys.argv[2])
+          receipt = {
+              "schemaVersion": 1,
+              "workflow": "v5-governance-slow",
+              "sha": os.environ.get("GITHUB_SHA", ""),
+              "ref": os.environ.get("GITHUB_REF", ""),
+              "startedAt": sys.argv[3],
+              "finishedAt": sys.argv[4],
+              "gates": {
+                  "governanceLegacyAll": {"exitCode": gov_rc, "ok": gov_rc == 0},
+                  "deadCodeWeekly": {"exitCode": dead_rc, "ok": dead_rc == 0},
+              },
+              "ok": gov_rc == 0 and dead_rc == 0,
+          }
+          with open("/tmp/v5-governance-slow/receipt.json", "w", encoding="utf-8") as f:
+              json.dump(receipt, f, indent=2)
+          print(json.dumps(receipt))
+          ' "$gov_rc" "$dead_rc" "$started_at" "$finished_at"
+          if (( gov_rc != 0 || dead_rc != 0 )); then
+            exit 1
+          fi
+
+      - name: Upload governance slow receipt
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: v5-governance-slow-receipt
+          path: /tmp/v5-governance-slow/receipt.json
+          if-no-files-found: error
+          retention-days: 30

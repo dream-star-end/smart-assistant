@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { Value } from '@sinclair/typebox/value'
@@ -321,7 +321,12 @@ describe('Wave 3 PG perf, model projection, Auto-Dream, Law 2 & tutorial batchin
     assert.equal(err.code, 'INSTALL_CONFLICT')
     assert.equal(err.retryable, true)
 
-    const marketplaceSrc = readFileSync(new URL('../marketplace/marketplaceDb.ts', import.meta.url), 'utf8')
+    const marketplaceDbDir = new URL('../marketplace/db/', import.meta.url)
+    const marketplaceShardSrc = readdirSync(marketplaceDbDir)
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => readFileSync(new URL(f, marketplaceDbDir), 'utf8'))
+      .join('\n')
+    const marketplaceSrc = `${readFileSync(new URL('../marketplace/marketplaceDb.ts', import.meta.url), 'utf8')}\n${marketplaceShardSrc}`
     assert.doesNotMatch(marketplaceSrc, /\/duplicate key\|unique\/i/)
     assert.doesNotMatch(marketplaceSrc, /\.includes\(['"]期间发生变化['"]\)/)
     assert.match(marketplaceSrc, /code\s*===\s*['"]23505['"]/)

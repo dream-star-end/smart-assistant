@@ -1,4 +1,8 @@
-import { isRemoteDriverChildSessionKey, parseSessionKey } from "@openclaude/protocol";
+import {
+  type ResolveExecutionSpanInput,
+  isHeadlessExecutionSpan,
+  resolveExecutionSpan,
+} from "./executionSpanRegistry.js";
 
 /**
  * Visible-orphan classification for turnDispatchReconciler (design rev2 §方向2).
@@ -49,34 +53,23 @@ export interface VisibleOrphanEvidence {
   persistBacklogUndetermined?: boolean;
 }
 
-const HEADLESS_INTERNAL_CHANNELS = new Set([
-  "swarm",
-  "delegate",
-  "cron",
-  "task",
-  "taskboard",
-]);
-
 /**
- * Returns true when `sessionId` belongs to a headless internal session
- * (swarm worker, delegate, cron, task, taskboard) that has no user-visible
- * chat bubble/timeline. Reuses `@openclaude/protocol` sessionKey conventions.
+ * Returns true when `sessionId` (or optional structured `spanContext`, e.g. `shutdown_ctx.executionSpan`)
+ * belongs to a headless/sideband execution span (swarm worker, roundtable seat, delegate, verification,
+ * commissioning, cron/task/taskboard) that has no anchored user-visible chat bubble.
+ * Delegates classification to the single canonical `resolveExecutionSpan` codec.
  */
-export function isHeadlessInternalSession(sessionId: string): boolean {
-  if (!sessionId) return false;
-  if (isRemoteDriverChildSessionKey(sessionId)) return true;
-  if (!sessionId.startsWith("agent:")) return false;
-  try {
-    const parsed = parseSessionKey(sessionId);
-    if (parsed.channel && HEADLESS_INTERNAL_CHANNELS.has(parsed.channel)) {
-      return true;
-    }
-    return false;
-  } catch {
-    // Non-dm/group keys such as `agent:<id>:delegate:...` or `agent:<id>:taskboard:...`
-    const kind = sessionId.split(":")[2] ?? "";
-    return HEADLESS_INTERNAL_CHANNELS.has(kind);
-  }
+export function isHeadlessInternalSession(
+  sessionId: string,
+  spanContext?: Omit<ResolveExecutionSpanInput, "sessionId">,
+): boolean {
+  if (!sessionId && !spanContext) return false;
+  return isHeadlessExecutionSpan(
+    resolveExecutionSpan({
+      ...spanContext,
+      sessionId,
+    }),
+  );
 }
 
 /** Interrupt and 6h hard-cap must fence the producer so leftover frames/settlement are rejected. */

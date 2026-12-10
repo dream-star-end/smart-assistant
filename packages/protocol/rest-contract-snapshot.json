@@ -8,9 +8,82 @@
     "models",
     "auth",
     "projects",
-    "bootstrap"
+    "bootstrap",
+    "taskboard",
+    "marketplace",
+    "agents",
+    "apiKeys",
+    "usage",
+    "org"
   ],
   "routes": {
+    "DELETE /api/agents/:id": {
+      "domain": "agents",
+      "method": "DELETE",
+      "path": "/api/agents/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "DELETE /api/board/projects/:id": {
+      "domain": "taskboard",
+      "method": "DELETE",
+      "path": "/api/board/projects/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "project": {
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
     "DELETE /api/chat-projects/:id": {
       "domain": "projects",
       "method": "DELETE",
@@ -39,6 +112,32 @@
         "type": "object"
       }
     },
+    "DELETE /api/marketplace/installed/:slug": {
+      "domain": "marketplace",
+      "method": "DELETE",
+      "path": "/api/marketplace/installed/:slug",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "DELETE /api/me/api-keys/:id": {
+      "domain": "apiKeys",
+      "method": "DELETE",
+      "path": "/api/me/api-keys/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
     "DELETE /api/sessions/:id": {
       "domain": "sessions",
       "method": "DELETE",
@@ -53,6 +152,482 @@
         "required": [
           "ok"
         ],
+        "type": "object"
+      }
+    },
+    "GET /api/agents": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/agents",
+      "response": {
+        "properties": {
+          "agents": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/agents/:id": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/agents/:id",
+      "response": {
+        "properties": {
+          "agent": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/agents/:id/context-health": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/agents/:id/context-health",
+      "response": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/agents/:id/memory/memory": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/agents/:id/memory/memory",
+      "response": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/agents/:id/persona": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/agents/:id/persona",
+      "response": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "persona": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/projects": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/projects",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "includeArchived": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/projects/:id": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/projects/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "project": {
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/projects/:id/board": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/projects/:id/board",
+      "response": {
+        "properties": {
+          "columns": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inbox": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "pipeline": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "project": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ticketType": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "ticketType": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/projects/:id/context": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/projects/:id/context",
+      "response": {
+        "properties": {
+          "context": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/settings": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/settings",
+      "response": {
+        "properties": {
+          "settings": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "usage": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/tickets": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/tickets",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "assignee": {
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "q": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/tickets/:id": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/tickets/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "ticket": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "identifier": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string"
+              },
+              "projectId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "version": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "expand": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/tickets/:id/comments": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/tickets/:id/comments",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "q": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/board/tickets/:id/timeline": {
+      "domain": "taskboard",
+      "method": "GET",
+      "path": "/api/board/tickets/:id/timeline",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "before": {
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -400,6 +975,191 @@
         "type": "object"
       }
     },
+    "GET /api/collaboration-config": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/collaboration-config",
+      "response": {
+        "properties": {
+          "agents": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/features": {
+      "domain": "models",
+      "method": "GET",
+      "path": "/api/features",
+      "response": {
+        "properties": {
+          "chips": {
+            "type": "boolean"
+          },
+          "features": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "taskboard": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/marketplace/:slug": {
+      "domain": "marketplace",
+      "method": "GET",
+      "path": "/api/marketplace/:slug",
+      "response": {
+        "properties": {
+          "item": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/marketplace/installed": {
+      "domain": "marketplace",
+      "method": "GET",
+      "path": "/api/marketplace/installed",
+      "response": {
+        "properties": {
+          "installed": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/marketplace/my-agents": {
+      "domain": "marketplace",
+      "method": "GET",
+      "path": "/api/marketplace/my-agents",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/marketplace/my-publishes": {
+      "domain": "marketplace",
+      "method": "GET",
+      "path": "/api/marketplace/my-publishes",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/marketplace/search": {
+      "domain": "marketplace",
+      "method": "GET",
+      "path": "/api/marketplace/search",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "q": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
     "GET /api/me": {
       "domain": "auth",
       "method": "GET",
@@ -568,6 +1328,156 @@
         "required": [
           "user"
         ],
+        "type": "object"
+      }
+    },
+    "GET /api/me/api-keys": {
+      "domain": "apiKeys",
+      "method": "GET",
+      "path": "/api/me/api-keys",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/me/api-keys/models": {
+      "domain": "apiKeys",
+      "method": "GET",
+      "path": "/api/me/api-keys/models",
+      "response": {
+        "properties": {
+          "models": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/me/api-keys/usage": {
+      "domain": "usage",
+      "method": "GET",
+      "path": "/api/me/api-keys/usage",
+      "response": {
+        "properties": {
+          "rows": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "days": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "key_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/me/messages": {
+      "domain": "usage",
+      "method": "GET",
+      "path": "/api/me/messages",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "messages": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unread_count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "q": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/me/messages/unread_count": {
+      "domain": "usage",
+      "method": "GET",
+      "path": "/api/me/messages/unread_count",
+      "response": {
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unread_count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
         "type": "object"
       }
     },
@@ -832,6 +1742,22 @@
         "type": "object"
       }
     },
+    "GET /api/me/preferences": {
+      "domain": "usage",
+      "method": "GET",
+      "path": "/api/me/preferences",
+      "response": {
+        "properties": {
+          "preferences": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
     "GET /api/me/usage": {
       "domain": "billing",
       "method": "GET",
@@ -937,6 +1863,421 @@
           "sessions_offset": {
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/me/usage/report": {
+      "domain": "usage",
+      "method": "GET",
+      "path": "/api/me/usage/report",
+      "response": {
+        "properties": {
+          "by_model": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "daily": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "days": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org",
+      "response": {
+        "properties": {
+          "membership": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^(.*)$": {}
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "org": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^(.*)$": {}
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/balance": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/balance",
+      "response": {
+        "properties": {
+          "balance": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "period": {
+            "type": "string"
+          },
+          "total": {
+            "type": "string"
+          },
+          "wallet": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/invitations": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/invitations",
+      "response": {
+        "properties": {
+          "invitations": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/members": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/members",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "q": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/plans": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/plans",
+      "response": {
+        "properties": {
+          "data": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "plans": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/seats": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/seats",
+      "response": {
+        "properties": {
+          "seats": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/subscription": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/subscription",
+      "response": {
+        "properties": {
+          "data": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "subscription": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/org/usage": {
+      "domain": "org",
+      "method": "GET",
+      "path": "/api/org/usage",
+      "response": {
+        "properties": {
+          "rows": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "days": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/payment/plans": {
+      "domain": "billing",
+      "method": "GET",
+      "path": "/api/payment/plans",
+      "response": {
+        "properties": {
+          "data": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "plans": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/project-assets": {
+      "domain": "projects",
+      "method": "GET",
+      "path": "/api/project-assets",
+      "response": {
+        "properties": {
+          "assets": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "projectId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/public/changelog": {
+      "domain": "models",
+      "method": "GET",
+      "path": "/api/public/changelog",
+      "response": {
+        "properties": {
+          "entries": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/public/config": {
+      "domain": "models",
+      "method": "GET",
+      "path": "/api/public/config",
+      "response": {
+        "properties": {
+          "billing_enabled": {
+            "type": "boolean"
+          },
+          "oauth_providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "turnstile_site_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -1234,6 +2575,87 @@
         "type": "object"
       }
     },
+    "GET /api/sessions/:id/background-tasks": {
+      "domain": "sessions",
+      "method": "GET",
+      "path": "/api/sessions/:id/background-tasks",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/sessions/:id/inflight-delegates": {
+      "domain": "sessions",
+      "method": "GET",
+      "path": "/api/sessions/:id/inflight-delegates",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "jobs": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/sessions/:id/meta": {
+      "domain": "sessions",
+      "method": "GET",
+      "path": "/api/sessions/:id/meta",
+      "response": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      }
+    },
     "GET /api/sessions/list": {
       "domain": "sessions",
       "method": "GET",
@@ -1380,6 +2802,58 @@
           "limit": {
             "minimum": 1,
             "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "GET /api/sessions/search": {
+      "domain": "sessions",
+      "method": "GET",
+      "path": "/api/sessions/search",
+      "response": {
+        "properties": {
+          "hits": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "query": {
+        "properties": {
+          "limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "q": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1838,6 +3312,34 @@
         "type": "object"
       }
     },
+    "GET /api/skills": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/skills",
+      "response": {
+        "properties": {
+          "items": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
     "GET /api/subscription/me": {
       "domain": "billing",
       "method": "GET",
@@ -2031,6 +3533,224 @@
         "type": "object"
       }
     },
+    "PATCH /api/agents/:id": {
+      "domain": "agents",
+      "method": "PATCH",
+      "path": "/api/agents/:id",
+      "response": {
+        "properties": {
+          "agent": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "PATCH /api/board/projects/:id": {
+      "domain": "taskboard",
+      "method": "PATCH",
+      "path": "/api/board/projects/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "project": {
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "PATCH /api/board/tickets/:id": {
+      "domain": "taskboard",
+      "method": "PATCH",
+      "path": "/api/board/tickets/:id",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "ticket": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "identifier": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string"
+              },
+              "projectId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "version": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blockedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
     "PATCH /api/chat-projects/:id": {
       "domain": "projects",
       "method": "PATCH",
@@ -2197,6 +3917,82 @@
           },
           "sortOrder": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "PATCH /api/me/api-keys/:id": {
+      "domain": "apiKeys",
+      "method": "PATCH",
+      "path": "/api/me/api-keys/:id",
+      "response": {
+        "properties": {
+          "key": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "credit_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "PATCH /api/me/preferences": {
+      "domain": "usage",
+      "method": "PATCH",
+      "path": "/api/me/preferences",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "preferences": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "locale": {
+            "type": "string"
+          },
+          "preferences": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "theme": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2494,6 +4290,45 @@
                 "type": "string"
               }
             ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/agents": {
+      "domain": "agents",
+      "method": "POST",
+      "path": "/api/agents",
+      "response": {
+        "properties": {
+          "agent": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -3065,6 +4900,470 @@
         "type": "object"
       }
     },
+    "POST /api/auth/register": {
+      "domain": "auth",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "user": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "turnstile_token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/auth/request-password-reset": {
+      "domain": "auth",
+      "method": "POST",
+      "path": "/api/auth/request-password-reset",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "turnstile_token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/auth/verify-email": {
+      "domain": "auth",
+      "method": "POST",
+      "path": "/api/auth/verify-email",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/board/projects": {
+      "domain": "taskboard",
+      "method": "POST",
+      "path": "/api/board/projects",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "project": {
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/board/projects/:id/ensure": {
+      "domain": "taskboard",
+      "method": "POST",
+      "path": "/api/board/projects/:id/ensure",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "project": {
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/board/tickets": {
+      "domain": "taskboard",
+      "method": "POST",
+      "path": "/api/board/tickets",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "ticket": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "identifier": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string"
+              },
+              "projectId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "version": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/board/tickets/:id/approve": {
+      "domain": "taskboard",
+      "method": "POST",
+      "path": "/api/board/tickets/:id/approve",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "ticket": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "identifier": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string"
+              },
+              "projectId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "version": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "expectedVersion": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/board/tickets/:id/comment": {
+      "domain": "taskboard",
+      "method": "POST",
+      "path": "/api/board/tickets/:id/comment",
+      "response": {
+        "properties": {
+          "comment": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "runId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/board/tickets/:id/move": {
+      "domain": "taskboard",
+      "method": "POST",
+      "path": "/api/board/tickets/:id/move",
+      "response": {
+        "properties": {
+          "move": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ticket": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "cancelRunningRun": {
+            "type": "boolean"
+          },
+          "confirmSkippedStages": {
+            "type": "boolean"
+          },
+          "expectedVersion": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toStageId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
     "POST /api/chat-projects": {
       "domain": "projects",
       "method": "POST",
@@ -3363,6 +5662,237 @@
         "type": "object"
       }
     },
+    "POST /api/marketplace/agent/publish": {
+      "domain": "marketplace",
+      "method": "POST",
+      "path": "/api/marketplace/agent/publish",
+      "response": {
+        "properties": {
+          "item": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/marketplace/connector/publish": {
+      "domain": "marketplace",
+      "method": "POST",
+      "path": "/api/marketplace/connector/publish",
+      "response": {
+        "properties": {
+          "item": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/marketplace/install": {
+      "domain": "marketplace",
+      "method": "POST",
+      "path": "/api/marketplace/install",
+      "response": {
+        "properties": {
+          "item": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/marketplace/my-publishes/:id/withdraw": {
+      "domain": "marketplace",
+      "method": "POST",
+      "path": "/api/marketplace/my-publishes/:id/withdraw",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/marketplace/publish": {
+      "domain": "marketplace",
+      "method": "POST",
+      "path": "/api/marketplace/publish",
+      "response": {
+        "properties": {
+          "item": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/marketplace/revision": {
+      "domain": "marketplace",
+      "method": "POST",
+      "path": "/api/marketplace/revision",
+      "response": {
+        "properties": {
+          "item": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "changelog": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/me/api-keys": {
+      "domain": "apiKeys",
+      "method": "POST",
+      "path": "/api/me/api-keys",
+      "response": {
+        "properties": {
+          "key": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "raw_key": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "credit_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
     "POST /api/me/pending-decisions/:id/resolve": {
       "domain": "pendingDecisions",
       "method": "POST",
@@ -3470,6 +6000,400 @@
         "required": [
           "decision"
         ],
+        "type": "object"
+      }
+    },
+    "POST /api/org/invitations": {
+      "domain": "org",
+      "method": "POST",
+      "path": "/api/org/invitations",
+      "response": {
+        "properties": {
+          "invitation": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/org/invitations/accept": {
+      "domain": "org",
+      "method": "POST",
+      "path": "/api/org/invitations/accept",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/org/provision": {
+      "domain": "org",
+      "method": "POST",
+      "path": "/api/org/provision",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "org": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/sessions/:id/read": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/:id/read",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/sessions/:id/swarm/command": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/:id/swarm/command",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "result": {}
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "targetAgentId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/sessions/:id/user-message": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/:id/user-message",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "seq": {
+            "type": "number"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/sessions/batch": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/batch",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "patternProperties": {
+                "^(.*)$": {}
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "updated": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/sessions/preheat": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/preheat",
+      "response": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/sessions/read-all": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/read-all",
+      "response": {
+        "properties": {
+          "markedCount": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/subscription/subscribe": {
+      "domain": "billing",
+      "method": "POST",
+      "path": "/api/subscription/subscribe",
+      "response": {
+        "properties": {
+          "data": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "pay_channel": {
+            "type": "string"
+          },
+          "plan_code": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "POST /api/subscription/upgrade": {
+      "domain": "billing",
+      "method": "POST",
+      "path": "/api/subscription/upgrade",
+      "response": {
+        "properties": {
+          "data": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "plan_code": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "PUT /api/agents/:id/persona": {
+      "domain": "agents",
+      "method": "PUT",
+      "path": "/api/agents/:id/persona",
+      "response": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "persona": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "PUT /api/board/projects/:id/context": {
+      "domain": "taskboard",
+      "method": "PUT",
+      "path": "/api/board/projects/:id/context",
+      "response": {
+        "properties": {
+          "context": {
+            "patternProperties": {
+              "^(.*)$": {}
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "expectedVersion": {
+            "type": "number"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skillNames": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       }
     },

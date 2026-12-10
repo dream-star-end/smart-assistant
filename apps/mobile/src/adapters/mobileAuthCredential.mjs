@@ -129,9 +129,12 @@ export function createMobileAuthCredentialAdapter({
     throw new TypeError('secure storage bridge with get/set/remove is required')
   }
 
-  function resolveKey(scopeOrProfileId) {
+  function resolveKey(scopeOrProfileId, explicitUserId) {
     if (scopeOrProfileId && typeof scopeOrProfileId === 'object') {
-      return buildMobileRefreshTokenKey(scopeOrProfileId)
+      return buildMobileRefreshTokenKey({
+        ...scopeOrProfileId,
+        ...(explicitUserId !== undefined ? { userId: explicitUserId } : {}),
+      })
     }
     if (typeof scopeOrProfileId === 'string' && typeof resolveScope === 'function') {
       const resolved = resolveScope(scopeOrProfileId)
@@ -141,10 +144,12 @@ export function createMobileAuthCredentialAdapter({
       return buildMobileRefreshTokenKey({
         profileId: resolved.profileId ?? scopeOrProfileId,
         origin: resolved.origin,
-        userId: resolved.userId,
+        userId: explicitUserId ?? resolved.userId,
       })
     }
-    throw new TypeError('credential scope { profileId, origin, userId } or resolveScope(profileId) required')
+    throw new TypeError(
+      'credential scope { profileId, origin, userId } or resolveScope(profileId) required',
+    )
   }
 
   async function readRaw(key) {
@@ -164,10 +169,10 @@ export function createMobileAuthCredentialAdapter({
   }
 
   return {
-    mode: 'token',
+    mode: /** @type {'token'} */ ('token'),
 
-    async getRefreshTokenRecord(scopeOrProfileId) {
-      const key = resolveKey(scopeOrProfileId)
+    async getRefreshTokenRecord(scopeOrProfileId, userId) {
+      const key = resolveKey(scopeOrProfileId, userId)
       const record = await readRaw(key)
       if (!record) return null
       if (record.exp !== null && record.exp <= now()) {
@@ -177,19 +182,19 @@ export function createMobileAuthCredentialAdapter({
       return record
     },
 
-    async getRefreshToken(scopeOrProfileId) {
-      const record = await this.getRefreshTokenRecord(scopeOrProfileId)
+    async getRefreshToken(scopeOrProfileId, userId) {
+      const record = await this.getRefreshTokenRecord(scopeOrProfileId, userId)
       return record ? record.token : null
     },
 
-    async setRefreshToken(scopeOrProfileId, token, exp) {
+    async setRefreshToken(scopeOrProfileId, token, exp, userId) {
       if (typeof token !== 'string' || token.length === 0) {
         throw new TypeError('refresh token must be a non-empty string')
       }
       if (exp !== undefined && (typeof exp !== 'number' || !Number.isFinite(exp))) {
         throw new TypeError('exp must be a finite number when provided')
       }
-      const key = resolveKey(scopeOrProfileId)
+      const key = resolveKey(scopeOrProfileId, userId)
       const payload = JSON.stringify({
         token,
         ...(exp !== undefined ? { exp } : {}),
@@ -197,8 +202,8 @@ export function createMobileAuthCredentialAdapter({
       await bridge.set({ key, value: payload })
     },
 
-    async clearRefreshToken(scopeOrProfileId) {
-      const key = resolveKey(scopeOrProfileId)
+    async clearRefreshToken(scopeOrProfileId, userId) {
+      const key = resolveKey(scopeOrProfileId, userId)
       await bridge.remove({ key })
     },
 

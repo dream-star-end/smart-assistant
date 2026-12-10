@@ -62,3 +62,5 @@ export function collabConfigVersionOf(input: {
   const model = input.mode === 'advisor' ? (input.advisorModel ?? '').trim() : ''
   return `v1:${input.mode}:${model}`
 }
+
+export * from './executionSpan.js'

@@ -122,7 +122,7 @@ export function createGatewayRoundtableExecutors(opts: {
     input: RoundtablePlannerCallInput | RoundtableJudgeCallInput,
   ): Promise<RoundtablePlannerCallResult> => {
     const callId = randomUUID().slice(0, 8)
-    const sessionKey = `agent:${parentAgentId}:delegate:rt-${roundtableId}-${kind}-${callId}`
+    const sessionKey = `agent:${parentAgentId}:delegate:roundtable:rt-${roundtableId}-${kind}-${callId}`
     const res = await runDelegateWithAbort(
       {
         allowSelf: true,
@@ -177,7 +177,7 @@ export function createGatewayRoundtableExecutors(opts: {
       const callId = randomUUID().slice(0, 8)
       const sessionKey =
         input.resumeSessionKey ??
-        `agent:${input.member.agentId}:delegate:rt-${roundtableId}-${safeMember}-${callId}`
+        `agent:${input.member.agentId}:delegate:roundtable:rt-${roundtableId}-${safeMember}-${callId}`
       const res = await runDelegateWithAbort(
         {
           allowSelf: true,

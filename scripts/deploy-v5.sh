@@ -6389,6 +6389,7 @@ activate_release() {
     commercial_wait_for_cutover_idle "$prev" || return $?
   fi
   prepare_direct_turn_timeline_activation "$reldir" "$prev" || return 1
+  commercial_verify_and_renew_cutover_fence_if_active || return 1
   tmplink="$ACTIVE_SRC.newlink.$$"
   # A slot:同时写 .prev-release 文件(传统 lane 兼容兜底);B slot:rollback 权威在 deploy_state.previous_active_release,不写文件(不污染 A 的兜底)。
   local prev_file_cmd=""
@@ -6429,6 +6430,7 @@ activate_release() {
     fi
     return 1
   fi
+  commercial_release_owned_cutover_fence_if_active
 }
 
 # 传统 deploy/rollback 的严格状态提交：消费起手快照 lock/version/release，CAS 落空或 PG 错误即失败。
@@ -9177,8 +9179,14 @@ deploy() {
   fi
   local wb_deploy_bracket="$WEIBO_DEPLOY_BRACKET" wb_had_previous_plugin="$WEIBO_HAD_PREVIOUS_PLUGIN"
   if [[ "$hc_any" == 1 ]]; then
-    if activate_runtime_tuple; then :; else
+    commercial_verify_and_renew_cutover_fence_if_active || { end_planned_maintenance || true; echo "✗ 切流前准入围栏所有权或有效期复核未过,live 未切换" >&2; exit 1; }
+  fi
+  if [[ "$hc_any" == 1 ]]; then
+    if activate_runtime_tuple; then
+      ! declare -F commercial_release_owned_cutover_fence_if_active >/dev/null 2>&1 || commercial_release_owned_cutover_fence_if_active
+    else
       local activation_rc=$?
+      ! declare -F commercial_release_owned_cutover_fence_if_active >/dev/null 2>&1 || commercial_release_owned_cutover_fence_if_active
       case "$activation_rc" in 78|79) commercial_policy_keep_failed "$activation_rc"; exit $? ;; 86) exit 86 ;; esac
       require_mutation_lease_for_compensation "runtime-tuple-activation-recovery" || exit 86
       if [[ "$kp_had_previous_plugin" == 1 ]]; then
@@ -9202,6 +9210,7 @@ deploy() {
     fi
   else
     if ! activate_release "$BUILT_RELEASE" --wait-user-idle; then
+      commercial_release_owned_cutover_fence_if_active
       require_mutation_lease_for_compensation "release-activation-gate-recovery" || exit 86
       if [[ "$kp_had_previous_plugin" == 1 ]]; then
         if [[ "$DEFER_KNOWLEDGE_PLANET_UPGRADE" == 1 ]]; then

@@ -29,7 +29,7 @@
  *   2 - fail-closed usage / missing required file / invalid baseline error
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
@@ -42,6 +42,13 @@ export type ConfigRegistryRuleId =
   | 'CFG-TOPLEVEL-FROZEN-HOTKEY'
   | 'CFG-L0-SECRET-LEAK'
   | 'CFG-NEW-HARDCODED-MODEL'
+  | 'CFG-DIRECT-PROCESS-ENV-CEILING'
+
+/**
+ * Frozen repo-wide ceiling for direct `process.env.*` property/element/destructuring
+ * accesses in non-entrypoint production files (pre-OCV5-1185 baseline; shrink-only).
+ */
+export const DEFAULT_DIRECT_PROCESS_ENV_NON_ENTRYPOINT_CEILING = 377
 
 export const RATCHETED_RULES: ReadonlySet<string> = new Set([
   'CFG-UNREGISTERED-ENV',
@@ -64,6 +71,31 @@ export const MODEL_LITERAL_ALLOWLIST_PATHS: ReadonlySet<string> = new Set([
   'packages/gateway/src/actionPolicyEngine.ts',
   'packages/commercial/src/configRegistry/specs.ts',
 ])
+
+export function isModelLiteralAllowlisted(relPosix: string): boolean {
+  const norm = relPosix.replace(/\\/g, '/').replace(/^\.\//, '')
+  return (
+    MODEL_LITERAL_ALLOWLIST_PATHS.has(norm) ||
+    norm.startsWith('packages/commercial/src/configRegistry/specs/')
+  )
+}
+
+export function isConfigEntrypointFile(relPosix: string): boolean {
+  const norm = relPosix.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (
+    norm === 'packages/commercial/src/config.ts' ||
+    norm.startsWith('packages/commercial/src/configRegistry/') ||
+    norm.startsWith('packages/commercial/src/bootstrap/') ||
+    norm === 'packages/commercial/src/egress/main.ts' ||
+    norm === 'packages/gateway/src/server.ts' ||
+    norm.startsWith('packages/cli/src/')
+  ) {
+    return true
+  }
+  return /^packages\/(?:channels\/[^/]+|[^/]+)\/src\/(?:index|main|cli)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(
+    norm,
+  )
+}
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -106,12 +138,13 @@ export interface ConfigRegistryBaseline {
     totalEntries: number
     totalCount: number
     byRule: Record<string, number>
+    directProcessEnvNonEntrypoint?: number
   }
   entries: Record<string, number>
 }
 
 export interface ConfigRegistryViolation {
-  kind: 'l0-secret-leak' | 'new-or-grown' | 'baseline-raised'
+  kind: 'l0-secret-leak' | 'new-or-grown' | 'baseline-raised' | 'direct-process-env-ceiling'
   ruleId: ConfigRegistryRuleId | string
   file: string
   line?: number
@@ -121,6 +154,7 @@ export interface ConfigRegistryViolation {
 }
 
 export interface ExtractedSpecRecord {
+  file: string
   id: string
   tier?: string
   sensitivity?: string
@@ -130,6 +164,12 @@ export interface ExtractedSpecRecord {
   hasContainerProjection: boolean
   containerProjectionWireKey?: string
   line: number
+}
+
+export interface DirectProcessEnvHit {
+  file: string
+  line: number
+  target: string
 }
 
 export interface ExtractedRegistryContext {
@@ -250,6 +290,7 @@ function parseSensitiveKeyRe(root: string): RegExp {
 }
 
 function extractObjectSpecRecord(
+  specFile: string,
   obj: ts.ObjectLiteralExpression,
   lineStarts: number[],
 ): ExtractedSpecRecord | null {
@@ -281,6 +322,7 @@ function extractObjectSpecRecord(
     }
   }
   return {
+    file: specFile,
     id,
     tier,
     sensitivity,
@@ -293,6 +335,21 @@ function extractObjectSpecRecord(
   }
 }
 
+function discoverSpecCatalogFiles(root: string, specsRel: string): string[] {
+  const files = [specsRel]
+  const shardsRelDir = 'packages/commercial/src/configRegistry/specs'
+  const shardsAbsDir = path.join(root, shardsRelDir)
+  if (existsSync(shardsAbsDir) && statSync(shardsAbsDir).isDirectory()) {
+    const shardNames = readdirSync(shardsAbsDir)
+      .filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts'))
+      .sort()
+    for (const shard of shardNames) {
+      files.push(`${shardsRelDir}/${shard}`)
+    }
+  }
+  return files
+}
+
 export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
   const specsRel = 'packages/commercial/src/configRegistry/specs.ts'
   const specsAbs = path.join(root, specsRel)
@@ -301,15 +358,7 @@ export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
   }
 
   const sensitiveKeyRe = parseSensitiveKeyRe(root)
-  const specsText = readFileSync(specsAbs, 'utf8')
-  const specsLineStarts = buildLineStarts(specsText)
-  const specsSf = ts.createSourceFile(
-    specsRel,
-    specsText,
-    ts.ScriptTarget.Latest,
-    false,
-    ts.ScriptKind.TS,
-  )
+  const specCatalogFiles = discoverSpecCatalogFiles(root, specsRel)
 
   const knownEnvKeys = new Set<string>()
   const hotkeyEnvKeys = new Set<string>()
@@ -330,118 +379,133 @@ export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
     ['l2RuntimeIntSpec', { tier: 'L2', sensitivity: 'internal', hasProjection: true }],
   ])
 
-  const inspectSpecsNode = (node: ts.Node, insideFnDecl: boolean): void => {
-    if (ts.isFunctionDeclaration(node)) {
-      const fnName = node.name?.text
-      if (fnName && (fnName === 'l0SecretSpec' || fnName === 'l0AnchorSpec') && node.body) {
-        const inspectHelperBody = (n: ts.Node): void => {
-          if (ts.isObjectLiteralExpression(n)) {
-            for (const prop of n.properties) {
-              const pname = ts.isPropertyAssignment(prop)
-                ? getPropertyNameText(prop.name)
-                : ts.isShorthandPropertyAssignment(prop)
-                  ? prop.name.text
-                  : undefined
-              if (pname === 'settingKey' || pname === 'containerProjection') {
-                const initVal = ts.isPropertyAssignment(prop) ? unwrapExpr(prop.initializer) : undefined
-                if (!initVal || initVal.kind !== ts.SyntaxKind.UndefinedKeyword) {
-                  specFindings.push({
-                    ruleId: 'CFG-L0-SECRET-LEAK',
-                    file: specsRel,
-                    line: lineAtOffset(specsLineStarts, prop.pos),
-                    target: fnName,
-                    detail: `L0 spec helper "${fnName}" must never assign "${pname}"`,
-                  })
+  for (const currentSpecRel of specCatalogFiles) {
+    const currentSpecAbs = path.join(root, currentSpecRel)
+    const specsText = readFileSync(currentSpecAbs, 'utf8')
+    const specsLineStarts = buildLineStarts(specsText)
+    const specsSf = ts.createSourceFile(
+      currentSpecRel,
+      specsText,
+      ts.ScriptTarget.Latest,
+      false,
+      ts.ScriptKind.TS,
+    )
+
+    const inspectSpecsNode = (node: ts.Node, insideFnDecl: boolean): void => {
+      if (ts.isFunctionDeclaration(node)) {
+        const fnName = node.name?.text
+        if (fnName && (fnName === 'l0SecretSpec' || fnName === 'l0AnchorSpec') && node.body) {
+          const inspectHelperBody = (n: ts.Node): void => {
+            if (ts.isObjectLiteralExpression(n)) {
+              for (const prop of n.properties) {
+                const pname = ts.isPropertyAssignment(prop)
+                  ? getPropertyNameText(prop.name)
+                  : ts.isShorthandPropertyAssignment(prop)
+                    ? prop.name.text
+                    : undefined
+                if (pname === 'settingKey' || pname === 'containerProjection') {
+                  const initVal = ts.isPropertyAssignment(prop) ? unwrapExpr(prop.initializer) : undefined
+                  if (!initVal || initVal.kind !== ts.SyntaxKind.UndefinedKeyword) {
+                    specFindings.push({
+                      ruleId: 'CFG-L0-SECRET-LEAK',
+                      file: currentSpecRel,
+                      line: lineAtOffset(specsLineStarts, prop.pos),
+                      target: fnName,
+                      detail: `L0 spec helper "${fnName}" must never assign "${pname}"`,
+                    })
+                  }
                 }
               }
             }
+            ts.forEachChild(n, inspectHelperBody)
           }
-          ts.forEachChild(n, inspectHelperBody)
+          inspectHelperBody(node.body)
         }
-        inspectHelperBody(node.body)
+        if (node.body) ts.forEachChild(node.body, (c) => inspectSpecsNode(c, true))
+        return
       }
-      if (node.body) ts.forEachChild(node.body, (c) => inspectSpecsNode(c, true))
-      return
-    }
 
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.name.text === 'KNOWN_ENV_KEYS' &&
-      node.initializer
-    ) {
-      const collectKnownStrings = (n: ts.Node): void => {
-        if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
-          if (ENV_KEY_NAME_RE.test(n.text)) knownEnvKeys.add(n.text)
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'KNOWN_ENV_KEYS' &&
+        node.initializer
+      ) {
+        const collectKnownStrings = (n: ts.Node): void => {
+          if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
+            if (ENV_KEY_NAME_RE.test(n.text)) knownEnvKeys.add(n.text)
+          }
+          ts.forEachChild(n, collectKnownStrings)
         }
-        ts.forEachChild(n, collectKnownStrings)
+        collectKnownStrings(node.initializer)
+        // Legacy browser alias is L2
+        if (knownEnvKeys.has('VITE_TASKBOARD_ENABLED')) {
+          hotkeyEnvKeys.add('VITE_TASKBOARD_ENABLED')
+        }
       }
-      collectKnownStrings(node.initializer)
-      // Legacy browser alias is L2
-      if (knownEnvKeys.has('VITE_TASKBOARD_ENABLED')) {
-        hotkeyEnvKeys.add('VITE_TASKBOARD_ENABLED')
-      }
-    }
 
-    if (!insideFnDecl && ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-      const helper = helperDefs.get(node.expression.text)
-      if (helper) {
-        const fnName = node.expression.text
-        const ln = lineAtOffset(specsLineStarts, node.pos)
-        if (fnName === 'l0SecretSpec' || fnName === 'l0AnchorSpec') {
-          const envKey = staticStringValue(node.arguments[0])
-          if (envKey) {
+      if (!insideFnDecl && ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const helper = helperDefs.get(node.expression.text)
+        if (helper) {
+          const fnName = node.expression.text
+          const ln = lineAtOffset(specsLineStarts, node.pos)
+          if (fnName === 'l0SecretSpec' || fnName === 'l0AnchorSpec') {
+            const envKey = staticStringValue(node.arguments[0])
+            if (envKey) {
+              extractedSpecs.push({
+                file: currentSpecRel,
+                id: envKey,
+                tier: 'L0',
+                sensitivity: fnName === 'l0SecretSpec' ? 'secret' : 'internal',
+                envKey,
+                hasContainerProjection: false,
+                line: ln,
+              })
+            }
+          } else if (node.arguments[0] && ts.isObjectLiteralExpression(unwrapExpr(node.arguments[0]))) {
+            const argObj = unwrapExpr(node.arguments[0]) as ts.ObjectLiteralExpression
+            const props = new Map<string, ts.Expression>()
+            for (const p of argObj.properties) {
+              if (ts.isPropertyAssignment(p)) {
+                const k = getPropertyNameText(p.name)
+                if (k) props.set(k, p.initializer)
+              }
+            }
+            const id = staticStringValue(props.get('id')) ?? '<dynamic>'
+            const envKey = staticStringValue(props.get('envKey'))
+            const l0GateEnvKey = staticStringValue(props.get('l0GateEnvKey'))
+            const wireKey = staticStringValue(props.get('wireKey')) ?? envKey
+            const explicitSettingKey = staticStringValue(props.get('settingKey'))
             extractedSpecs.push({
-              id: envKey,
-              tier: 'L0',
-              sensitivity: fnName === 'l0SecretSpec' ? 'secret' : 'internal',
+              file: currentSpecRel,
+              id,
+              tier: helper.tier,
+              sensitivity: helper.sensitivity,
               envKey,
-              hasContainerProjection: false,
+              l0GateEnvKey,
+              settingKey: explicitSettingKey ?? id,
+              hasContainerProjection: helper.hasProjection,
+              containerProjectionWireKey: helper.hasProjection ? wireKey : undefined,
               line: ln,
             })
           }
-        } else if (node.arguments[0] && ts.isObjectLiteralExpression(unwrapExpr(node.arguments[0]))) {
-          const argObj = unwrapExpr(node.arguments[0]) as ts.ObjectLiteralExpression
-          const props = new Map<string, ts.Expression>()
-          for (const p of argObj.properties) {
-            if (ts.isPropertyAssignment(p)) {
-              const k = getPropertyNameText(p.name)
-              if (k) props.set(k, p.initializer)
-            }
-          }
-          const id = staticStringValue(props.get('id')) ?? '<dynamic>'
-          const envKey = staticStringValue(props.get('envKey'))
-          const l0GateEnvKey = staticStringValue(props.get('l0GateEnvKey'))
-          const wireKey = staticStringValue(props.get('wireKey')) ?? envKey
-          const explicitSettingKey = staticStringValue(props.get('settingKey'))
-          extractedSpecs.push({
-            id,
-            tier: helper.tier,
-            sensitivity: helper.sensitivity,
-            envKey,
-            l0GateEnvKey,
-            settingKey: explicitSettingKey ?? id,
-            hasContainerProjection: helper.hasProjection,
-            containerProjectionWireKey: helper.hasProjection ? wireKey : undefined,
-            line: ln,
-          })
+          return
         }
-        return
       }
+
+      if (!insideFnDecl && ts.isObjectLiteralExpression(node)) {
+        const rec = extractObjectSpecRecord(currentSpecRel, node, specsLineStarts)
+        if (rec) {
+          extractedSpecs.push(rec)
+          return
+        }
+      }
+
+      ts.forEachChild(node, (c) => inspectSpecsNode(c, insideFnDecl))
     }
 
-    if (!insideFnDecl && ts.isObjectLiteralExpression(node)) {
-      const rec = extractObjectSpecRecord(node, specsLineStarts)
-      if (rec) {
-        extractedSpecs.push(rec)
-        return
-      }
-    }
-
-    ts.forEachChild(node, (c) => inspectSpecsNode(c, insideFnDecl))
+    inspectSpecsNode(specsSf, false)
   }
-
-  inspectSpecsNode(specsSf, false)
 
   const l0OrSecretIds = new Set<string>()
   const l0OrSecretEnvKeysLower = new Set<string>()
@@ -466,7 +530,7 @@ export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
       if (spec.settingKey !== undefined) {
         specFindings.push({
           ruleId: 'CFG-L0-SECRET-LEAK',
-          file: specsRel,
+          file: spec.file,
           line: spec.line,
           target: spec.id,
           detail: `L0/secret spec "${spec.id}" declares forbidden settingKey="${spec.settingKey}"`,
@@ -475,7 +539,7 @@ export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
       if (spec.hasContainerProjection) {
         specFindings.push({
           ruleId: 'CFG-L0-SECRET-LEAK',
-          file: specsRel,
+          file: spec.file,
           line: spec.line,
           target: spec.id,
           detail: `L0/secret spec "${spec.id}" declares forbidden containerProjection`,
@@ -484,7 +548,7 @@ export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
       if (isSensitive && spec.tier !== 'L0') {
         specFindings.push({
           ruleId: 'CFG-L0-SECRET-LEAK',
-          file: specsRel,
+          file: spec.file,
           line: spec.line,
           target: spec.id,
           detail: `Sensitive spec "${spec.id}" must be tier "L0" (found tier="${spec.tier ?? 'unknown'}")`,
@@ -495,7 +559,7 @@ export function extractSpecsFromRoot(root: string): ExtractedRegistryContext {
     if (spec.containerProjectionWireKey && sensitiveKeyRe.test(spec.containerProjectionWireKey)) {
       specFindings.push({
         ruleId: 'CFG-L0-SECRET-LEAK',
-        file: specsRel,
+        file: spec.file,
         line: spec.line,
         target: spec.containerProjectionWireKey,
         detail: `containerProjection wireKey "${spec.containerProjectionWireKey}" matches SENSITIVE_KEY_RE`,
@@ -609,6 +673,71 @@ function cloneScope(s: LexicalScope): LexicalScope {
   }
 }
 
+export function countDirectProcessEnvInFile(
+  relFile: string,
+  text: string,
+): DirectProcessEnvHit[] {
+  const normFile = relFile.replace(/\\/g, '/')
+  if (isConfigEntrypointFile(normFile) || !/\bprocess\.env\b/.test(text)) {
+    return []
+  }
+  const lineStarts = buildLineStarts(text)
+  const sf = ts.createSourceFile(
+    normFile,
+    text,
+    ts.ScriptTarget.Latest,
+    false,
+    normFile.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  )
+  const hits: DirectProcessEnvHit[] = []
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isTypeNode(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      ts.isImportDeclaration(node) ||
+      ts.isExportDeclaration(node)
+    ) {
+      return
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      isProcessEnvExpr(node.initializer)
+    ) {
+      for (const el of node.name.elements) {
+        const prop = el.propertyName
+          ? getPropertyNameText(el.propertyName)
+          : ts.isIdentifier(el.name)
+            ? el.name.text
+            : undefined
+        if (prop && ENV_KEY_NAME_RE.test(prop)) {
+          hits.push({ file: normFile, line: lineAtOffset(lineStarts, el.pos), target: prop })
+        }
+      }
+      return
+    }
+    if (ts.isPropertyAccessExpression(node) && isProcessEnvExpr(node.expression)) {
+      const key = node.name.text
+      if (ENV_KEY_NAME_RE.test(key)) {
+        hits.push({ file: normFile, line: lineAtOffset(lineStarts, node.pos), target: key })
+      }
+      return
+    }
+    if (ts.isElementAccessExpression(node) && isProcessEnvExpr(node.expression)) {
+      const arg = staticStringValue(node.argumentExpression)
+      if (arg && ENV_KEY_NAME_RE.test(arg)) {
+        hits.push({ file: normFile, line: lineAtOffset(lineStarts, node.pos), target: arg })
+      }
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return hits
+}
+
 export function scanFileConfigRegistry(
   relFile: string,
   text: string,
@@ -617,7 +746,7 @@ export function scanFileConfigRegistry(
   const normFile = relFile.replace(/\\/g, '/')
   const hasEnvHint = QUICK_ENV_PRECHECK_RE.test(text)
   const checkModelLiterals =
-    !MODEL_LITERAL_ALLOWLIST_PATHS.has(normFile) && QUICK_MODEL_PRECHECK_RE.test(text)
+    !isModelLiteralAllowlisted(normFile) && QUICK_MODEL_PRECHECK_RE.test(text)
   if (!hasEnvHint && !checkModelLiterals) return []
 
   let lineStarts: number[] | null = null
@@ -895,6 +1024,7 @@ export function scanFileConfigRegistry(
 
 export function buildConfigRegistryBaseline(
   findings: readonly ConfigRegistryFinding[],
+  directProcessEnvNonEntrypoint?: number,
 ): ConfigRegistryBaseline {
   const entries: Record<string, number> = {}
   const byRule: Record<string, number> = {}
@@ -921,6 +1051,9 @@ export function buildConfigRegistryBaseline(
       totalEntries: Object.keys(sortedEntries).length,
       totalCount,
       byRule: sortedByRule,
+      ...(directProcessEnvNonEntrypoint !== undefined
+        ? { directProcessEnvNonEntrypoint }
+        : {}),
     },
     entries: sortedEntries,
   }
@@ -944,6 +1077,13 @@ export function parseConfigRegistryBaseline(raw: unknown): ConfigRegistryBaselin
       throw new Error(`invalid count for "${k}" in config-registry baseline`)
     }
   }
+  const rawCeiling = obj.summary?.directProcessEnvNonEntrypoint
+  if (
+    rawCeiling !== undefined &&
+    (typeof rawCeiling !== 'number' || !Number.isInteger(rawCeiling) || rawCeiling < 0)
+  ) {
+    throw new Error('invalid summary.directProcessEnvNonEntrypoint in config-registry baseline')
+  }
   const totalCount = Object.values(obj.entries).reduce((acc, n) => acc + n, 0)
   return {
     schemaVersion: 1,
@@ -956,9 +1096,17 @@ export function parseConfigRegistryBaseline(raw: unknown): ConfigRegistryBaselin
   }
 }
 
+export function resolveDirectProcessEnvCeiling(baseline: ConfigRegistryBaseline): number {
+  return (
+    baseline.summary.directProcessEnvNonEntrypoint ??
+    DEFAULT_DIRECT_PROCESS_ENV_NON_ENTRYPOINT_CEILING
+  )
+}
+
 export function evaluateConfigRegistry(
   findings: readonly ConfigRegistryFinding[],
   baseline: ConfigRegistryBaseline,
+  directProcessEnvHits?: readonly DirectProcessEnvHit[],
 ): ConfigRegistryViolation[] {
   const violations: ConfigRegistryViolation[] = []
   const currentCounts = new Map<string, { count: number; sample: ConfigRegistryFinding }>()
@@ -999,6 +1147,22 @@ export function evaluateConfigRegistry(
     }
   }
 
+  if (directProcessEnvHits !== undefined) {
+    const allowedCeiling = resolveDirectProcessEnvCeiling(baseline)
+    if (directProcessEnvHits.length > allowedCeiling) {
+      const sample = directProcessEnvHits[directProcessEnvHits.length - 1]!
+      violations.push({
+        kind: 'direct-process-env-ceiling',
+        ruleId: 'CFG-DIRECT-PROCESS-ENV-CEILING',
+        file: sample.file,
+        line: sample.line,
+        actualCount: directProcessEnvHits.length,
+        allowedCount: allowedCeiling,
+        detail: `direct process.env.* count in non-entrypoint files (${directProcessEnvHits.length}) exceeds non-increasing ceiling (${allowedCeiling}); sample: ${sample.file}:${sample.line} process.env.${sample.target}`,
+      })
+    }
+  }
+
   return violations
 }
 
@@ -1025,6 +1189,18 @@ export function compareConfigRegistryBaselines(
             : `baseline count for "${key}" raised (${baseVal} -> ${headVal})`,
       })
     }
+  }
+  const baseCeiling = resolveDirectProcessEnvCeiling(base)
+  const headCeiling = resolveDirectProcessEnvCeiling(head)
+  if (headCeiling > baseCeiling) {
+    violations.push({
+      kind: 'baseline-raised',
+      ruleId: 'CFG-DIRECT-PROCESS-ENV-CEILING',
+      file: BASELINE_REL_PATH,
+      actualCount: headCeiling,
+      allowedCount: baseCeiling,
+      detail: `directProcessEnvNonEntrypoint ceiling raised (${baseCeiling} -> ${headCeiling})`,
+    })
   }
   return violations
 }
@@ -1091,9 +1267,11 @@ export function main(argv = process.argv.slice(2)): number {
     }
 
     const findings: ConfigRegistryFinding[] = [...ctx.specFindings]
+    const directProcessEnvHits: DirectProcessEnvHit[] = []
     for (const rel of prodFiles) {
       const text = readFileSync(path.join(root, rel), 'utf8')
       findings.push(...scanFileConfigRegistry(rel, text, ctx))
+      directProcessEnvHits.push(...countDirectProcessEnvInFile(rel, text))
     }
 
     const secretLeaks = findings.filter((f) => f.ruleId === 'CFG-L0-SECRET-LEAK')
@@ -1108,12 +1286,12 @@ export function main(argv = process.argv.slice(2)): number {
         }
         return 1
       }
-      const built = buildConfigRegistryBaseline(findings)
+      const built = buildConfigRegistryBaseline(findings, directProcessEnvHits.length)
       mkdirSync(path.dirname(baselineAbs), { recursive: true })
       writeFileSync(baselineAbs, `${JSON.stringify(built, null, 2)}\n`)
       const ms = Date.now() - t0
       console.log(
-        `[config-registry] wrote ${baselineRel}: files=${prodFiles.length} entries=${built.summary.totalEntries} total=${built.summary.totalCount} byRule=${JSON.stringify(built.summary.byRule)} (${ms}ms)`,
+        `[config-registry] wrote ${baselineRel}: files=${prodFiles.length} entries=${built.summary.totalEntries} total=${built.summary.totalCount} directProcessEnv=${directProcessEnvHits.length} byRule=${JSON.stringify(built.summary.byRule)} (${ms}ms)`,
       )
       return 0
     }
@@ -1144,19 +1322,22 @@ export function main(argv = process.argv.slice(2)): number {
       }
     }
 
-    violations.push(...evaluateConfigRegistry(findings, headBaseline))
+    violations.push(...evaluateConfigRegistry(findings, headBaseline, directProcessEnvHits))
     const ms = Date.now() - t0
 
     const byRuleActual: Record<string, number> = {}
     for (const f of findings) {
       byRuleActual[f.ruleId] = (byRuleActual[f.ruleId] ?? 0) + 1
     }
+    const directProcessEnvCeiling = resolveDirectProcessEnvCeiling(headBaseline)
 
     const report = {
       scannedFiles: prodFiles.length,
       durationMs: ms,
       knownEnvKeysCount: ctx.knownEnvKeys.size,
       hotkeyEnvKeysCount: ctx.hotkeyEnvKeys.size,
+      directProcessEnvNonEntrypoint: directProcessEnvHits.length,
+      directProcessEnvCeiling,
       byRule: byRuleActual,
       baselinedCount: headBaseline.summary.totalCount,
       violations,
@@ -1177,7 +1358,7 @@ export function main(argv = process.argv.slice(2)): number {
     }
 
     console.log(
-      `[config-registry] files=${prodFiles.length} knownEnv=${ctx.knownEnvKeys.size} hotEnv=${ctx.hotkeyEnvKeys.size} findings=${JSON.stringify(byRuleActual)} baselined=${headBaseline.summary.totalCount} violations=${violations.length} (${ms}ms)`,
+      `[config-registry] files=${prodFiles.length} knownEnv=${ctx.knownEnvKeys.size} hotEnv=${ctx.hotkeyEnvKeys.size} directProcessEnv=${directProcessEnvHits.length}/${directProcessEnvCeiling} findings=${JSON.stringify(byRuleActual)} baselined=${headBaseline.summary.totalCount} violations=${violations.length} (${ms}ms)`,
     )
     return enforce && violations.length > 0 ? 1 : 0
   } catch (err) {

@@ -11,10 +11,23 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import type { OutboundMessage, SwarmSnapshot } from '@openclaude/protocol'
+import { Readable } from 'node:stream'
+import {
+  DELEGATE_REMOTE_LANE_ENSURE_PATH,
+  DELEGATE_REMOTE_LANE_RELEASE_PATH,
+  type OutboundMessage,
+  type SwarmSnapshot,
+} from '@openclaude/protocol'
+import { getDefaultSlotYieldCoordinator } from '@openclaude/protocol/collaboration'
 import type { AgentDef, OpenClaudeConfig } from '@openclaude/storage'
 import type { RunDelegateInput } from '../../delegatePolicy.js'
-import type { DelegateTaskResult } from '../../delegate/runtimeTypes.js'
+import { acquireDelegateRoutesAndBilling } from '../../delegate/remoteLaneAcquire.js'
+import type {
+  DelegateRuntimeDeps,
+  DelegateRuntimeHost,
+  DelegateTaskResult,
+} from '../../delegate/runtimeTypes.js'
+import { acquireDelegateRemoteLane } from '../../delegateRemoteLane.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../../inbound/types.js'
 import { OutboundRingBuffer } from '../../outboundRing.js'
 import { lookupRecentTerminal, SessionManager, type AgentSession } from '../../sessionManager.js'
@@ -646,7 +659,7 @@ describe('OCV5-1130 gatewayExecutors delegate abort penetration', () => {
     assert.equal(res.ok, false)
     assert.equal(res.cancelled, true, 'rejected with failureClass=cancelled must report cancelled=true')
     assert.equal(interruptedParents.length, 1)
-    assert.match(interruptedParents[0]!, /^agent:main:delegate:rt-rt_queue_abort-planner-/)
+    assert.match(interruptedParents[0]!, /^agent:main:delegate:roundtable:rt-rt_queue_abort-planner-/)
   })
 
   it('catches preflight race window when abort fires before sessionKey registers in sessions', async () => {
@@ -701,5 +714,335 @@ describe('OCV5-1130 gatewayExecutors delegate abort penetration', () => {
     const res = await promise
     assert.equal(sessionInterrupted, true, 'bounded retry must interrupt session once preflight registers it')
     assert.equal(res.cancelled, true)
+  })
+
+  it('OCV5-1185 B6 + Advisory: resumes cleanly after user stop in same session via real acquireDelegateRoutesAndBilling + acquireDelegateRemoteLane and serializes slotGroupId & parentSpanYielded', async () => {
+    const workspaceDir = makeTempDir('rt-b6-resume-')
+    const coordinator = getDefaultSlotYieldCoordinator()
+    const ensurePayloads: Array<Record<string, unknown>> = []
+    const releasePayloads: Array<Record<string, unknown>> = []
+    let ensureCounter = 0
+
+    const mockFetcher = (async (url: string, init?: { body?: string }) => {
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+      if (String(url).endsWith(DELEGATE_REMOTE_LANE_ENSURE_PATH)) {
+        ensureCounter += 1
+        ensurePayloads.push(parsedBody)
+        const reqModel =
+          typeof parsedBody.model === 'string'
+            ? parsedBody.model
+            : 'antigravity-gemini-4-neon-remote'
+        const isCodex = reqModel.startsWith('gpt-')
+        const engine = isCodex ? 'codex' : 'antigravity'
+        const reply = {
+          canonicalModel: reqModel,
+          engine,
+          executionBackend: {
+            kind: 'remote-driver-v4',
+            version: 4,
+            engineId: engine,
+            authorityEngine: engine,
+            driverId: engine,
+            driverVersion: '1.0.0',
+            sessionKey: parsedBody.sessionKey,
+            operationId: '11111111-1111-4111-8111-111111111111',
+            generation: String(ensureCounter),
+            profileId: 'prof-rt-1',
+            authEpoch: 'ep-1',
+          },
+          modelAuthority: {
+            authority: 'auth-env-test',
+            lease: 'lease-env-test',
+          },
+          executionDescriptor: {
+            canonicalModel: reqModel,
+            contextWindow: 1_000_000,
+            capabilityZero: false,
+            supportsThinking: true,
+            supportsVision: true,
+            supportedEfforts: ['medium', 'high'],
+          },
+          turnKey: String(ensureCounter).padStart(64, 'a'),
+          billingRequestId: `bill-${ensureCounter}`,
+          dispatchId: `22222222-2222-4222-8222-${String(ensureCounter).padStart(12, '0')}`,
+          ownerId: `delegate-remote:42:${ensureCounter}`,
+          leaseEpoch: 1,
+        }
+        return {
+          statusCode: 200,
+          body: Readable.from([Buffer.from(JSON.stringify(reply), 'utf8')]),
+        }
+      }
+      if (String(url).endsWith(DELEGATE_REMOTE_LANE_RELEASE_PATH)) {
+        releasePayloads.push(parsedBody)
+        return {
+          statusCode: 200,
+          body: Readable.from([Buffer.from(JSON.stringify({ released: true, state: 'released' }), 'utf8')]),
+        }
+      }
+      throw new Error(`unexpected url: ${url}`)
+    }) as unknown as NonNullable<Parameters<typeof acquireDelegateRemoteLane>[0]['fetcher']>
+
+    let round1FirstFinishedResolve!: () => void
+    const round1FirstFinished = new Promise<void>((r) => {
+      round1FirstFinishedResolve = r
+    })
+    let round1SecondHoldingResolve!: () => void
+    const round1SecondHolding = new Promise<void>((r) => {
+      round1SecondHoldingResolve = r
+    })
+    let round1SeatCount = 0
+    let allowStopHold = true
+
+    const acquireDeps = {
+      isDelegateSmEnabled: () => false,
+      DELEGATE_LEASE_HEARTBEAT_MS: 30_000,
+      DELEGATE_LEASE_HEARTBEAT_MAX_BEATS: 480,
+      registerDelegateTraceWait: () => ({ isAborted: () => false, close: () => {} }),
+      mintDelegateTrace: async () => ({ traceId: 'tr-rt-b6' }),
+      acquireDelegateRemoteLane: (args: Parameters<typeof acquireDelegateRemoteLane>[0]) =>
+        acquireDelegateRemoteLane({
+          ...args,
+          env: {
+            OPENCLAUDE_V3_MASTER_BASE_URL: 'http://127.0.0.1:19999',
+            OPENCLAUDE_V3_CONTAINER_TOKEN: 'container-secret-b6',
+          },
+          fetcher: mockFetcher,
+        }),
+      shouldMintDelegateGrokRoute: () => false,
+      delegateGrokMintModelId: () => undefined,
+      shouldAdmitDelegateEngineBilling: () => false,
+    } as unknown as DelegateRuntimeDeps
+
+    const h = createStopHarness({
+      peerId: 'peer-b6-resume',
+      workspaceDir,
+      onDelegateTask: async (input, controls) => {
+        const childSessionKey = input.sessionKey!
+        if (input.delegationGuardOwnerKey?.includes(':planner-')) {
+          return {
+            kind: 'completed',
+            ok: true,
+            timedOut: false,
+            runId: 'plan-b6',
+            output: JSON.stringify({
+              briefing: '验证点停后同会话回复续跑',
+              rationale: '双席远端池续跑回归验证',
+              recommendedRoundsPerCycle: 1,
+              members: [
+                { name: 'arch', displayName: '架构席', model: 'antigravity-gemini-4-neon', stance: '架构' },
+                { name: 'risk', displayName: '风控席', model: 'gpt-6.2-astra', stance: '风控' },
+              ],
+            }),
+            actualModel: 'antigravity-gemini-4-neon-remote',
+            costUsd: 0.01,
+          }
+        }
+
+        const canonicalRemoteModel =
+          input.model === 'gpt-6.2-astra' ? 'gpt-6-luna-remote' : 'antigravity-gemini-4-neon-remote'
+        const acquireHost = {
+          sessions: h.sm,
+          log: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} },
+          deps: { config: makeConfigStub() },
+          _releaseDelegateSlot: () => {},
+          _shuttingDown: false,
+        } as unknown as DelegateRuntimeHost
+
+        const acquired = await acquireDelegateRoutesAndBilling(acquireHost, acquireDeps, {
+          input: { ...input, traceId: input.traceId ?? 'tr-rt-b6' },
+          sessionKey: childSessionKey,
+          progressRunId: `prog-${childSessionKey}`,
+          delegatedAgent: makeAgentDef(workspaceDir),
+          execAgent: { ...makeAgentDef(workspaceDir), model: canonicalRemoteModel },
+          delegateExec: {
+            canonicalModel: canonicalRemoteModel,
+            engine: input.model === 'gpt-6.2-astra' ? 'codex' : 'antigravity',
+          } as never,
+          requestedModel: canonicalRemoteModel,
+          explicitTaskboardAgentMatch: false,
+          parentClientSessionId: h.peerId,
+          delegateParent: { billingParentTurnKey: 'b'.repeat(64) } as never,
+          slotOpts: {} as never,
+          refundMemberQuota: () => {},
+          unregister: () => {},
+          cancelledBeforeSpawn: {
+            kind: 'rejected',
+            httpStatus: 409,
+            message: 'delegate cancelled before spawn',
+            failureClass: 'cancelled',
+            cancelled: true,
+          },
+        })
+        if (!acquired.ok) return acquired.result
+
+        if (allowStopHold && !input.delegationGuardOwnerKey?.includes(':judge-')) {
+          round1SeatCount += 1
+          if (round1SeatCount === 1) {
+            await acquired.bundle.remoteLaneLease?.release({
+              outcome: 'completed',
+              releaseLane: true,
+            })
+            setTimeout(() => round1FirstFinishedResolve(), 5)
+            return {
+              kind: 'completed',
+              ok: true,
+              timedOut: false,
+              runId: 'm-b6-1',
+              output: '[tag: position] 第一周期架构盲投观点',
+              actualModel: canonicalRemoteModel,
+              sessionKey: childSessionKey,
+              costUsd: 0.01,
+            }
+          }
+          let interrupted = false
+          await new Promise<void>((resolve) => {
+            controls.onInterrupt(() => {
+              interrupted = true
+              resolve()
+            })
+            round1SecondHoldingResolve()
+          })
+          if (interrupted) {
+            await acquired.bundle.remoteLaneLease?.release({
+              outcome: 'interrupted',
+              releaseLane: true,
+            })
+            return {
+              kind: 'rejected',
+              httpStatus: 409,
+              message: 'USER_CANCELLED',
+              failureClass: 'cancelled',
+              cancelled: true,
+            }
+          }
+        }
+
+        await acquired.bundle.remoteLaneLease?.release({
+          outcome: 'completed',
+          releaseLane: true,
+        })
+        if (input.delegationGuardOwnerKey?.includes(':judge-')) {
+          return {
+            kind: 'completed',
+            ok: true,
+            timedOut: false,
+            runId: 'j-b6',
+            output: JSON.stringify({
+              verdict: 'CONVERGED',
+              reason: '续跑周期成员已正常发言并收敛',
+              whiteboard: {
+                consensus: ['新执行代次隔离旧取消态已生效'],
+                conflicts: [],
+                decisionsNeeded: [],
+                nextFocus: [],
+                summary: '续跑成功',
+              },
+              resolutionTitle: 'B6 续跑验证决议',
+              resolutionSummary: '点停后同会话回复正常获准远端槽位并完成决议',
+              resolutionSections: {
+                conclusion: '通过',
+                rationaleAndTradeoffs: '执行代次隔离迟到取消',
+                actionPlan: '合入修复',
+                risksAndVerification: '真实调用链单测验证',
+              },
+            }),
+            actualModel: canonicalRemoteModel,
+            costUsd: 0.01,
+          }
+        }
+        return {
+          kind: 'completed',
+          ok: true,
+          timedOut: false,
+          runId: 'm-b6-resumed',
+          output: '[tag: position] 已在用户点停后续跑的新周期成功获准远端委派并发言！',
+          actualModel: canonicalRemoteModel,
+          sessionKey: childSessionKey,
+          costUsd: 0.02,
+        }
+      },
+    })
+
+    // 1. Start initial Roundtable turn -> enters Round 1 seats via real acquireDelegateRemoteLane
+    const manager = new RoundtableManager()
+    const turn1 = makeTurnOpts('msg-b6-turn1')
+    const f1 = makeFrameAndOut(h.sessionKey, h.peerId, 'msg-b6-turn1', '讨论高可用架构容错方案')
+    const turn1Promise = executeRoundtableInboundTurn({
+      host: h.inboundHost,
+      frame: f1.frame,
+      agent: makeAgentDef(workspaceDir),
+      session: h.session,
+      sessionKey: h.sessionKey,
+      finalText: '讨论高可用架构容错方案',
+      turnOpts: turn1,
+      out: f1.out,
+      manager,
+    })
+
+    await Promise.all([round1FirstFinished, round1SecondHolding])
+    assert.equal(ensurePayloads.length, 2, 'Round 1 two seats must hit remote-lane ensure endpoint')
+    assert.equal(ensurePayloads[0]!.slotGroupSessionKey, h.sessionKey)
+    assert.match(String(ensurePayloads[0]!.slotGroupId ?? ''), /^sg-rt-/)
+    assert.equal(ensurePayloads[0]!.parentSpanYielded, true, 'Advisory: outbound JSON must serialize parentSpanYielded=true')
+
+    const activeRt = manager.getBySessionKey(h.sessionKey)
+    assert.ok(activeRt, 'RoundtableSession must be active on sessionKey')
+    const gen1RootTurnId = activeRt.rootTurnId
+    assert.equal(activeRt.getExecutionGeneration(), 1)
+
+    // 2. User clicks Stop (`handleStop`) -> cancels gen1 rootTurnId & pauses roundtable
+    const stopOk = await handleStop.call(h.wsHost, {
+      type: 'inbound.control.stop',
+      channel: 'webchat',
+      peer: { id: h.peerId, kind: 'dm' },
+      clientMessageId: 'msg-b6-turn1',
+    })
+    assert.equal(stopOk, true)
+    const stoppedOutcome = await turn1Promise
+    assert.equal(stoppedOutcome.stage, 'paused_for_user')
+    assert.equal(activeRt.getStage(), 'paused_for_user')
+    assert.equal(coordinator.isRootTurnCancelled(gen1RootTurnId), true)
+    assert.ok(releasePayloads.some((p) => p.outcome === 'interrupted'))
+
+    // 3. Same-session user reply resumes Roundtable (`resumeFromUserMessage` -> `startAdditionalCycle`)
+    allowStopHold = false
+    const turn2 = makeTurnOpts('msg-b6-turn2')
+    const f2 = makeFrameAndOut(h.sessionKey, h.peerId, 'msg-b6-turn2', '请聚焦方案 B 继续完成发言与裁决')
+
+    // Inject a late stale cancel targeting gen 1 right before/during resume to prove generation isolation
+    const turn2Promise = executeRoundtableInboundTurn({
+      host: h.inboundHost,
+      frame: f2.frame,
+      agent: makeAgentDef(workspaceDir),
+      session: h.session,
+      sessionKey: h.sessionKey,
+      finalText: '请聚焦方案 B 继续完成发言与裁决',
+      turnOpts: turn2,
+      out: f2.out,
+      manager,
+    })
+    coordinator.cancelRootTurn(gen1RootTurnId, 'late_stale_stop_from_gen1')
+    const resumedOutcome = await turn2Promise
+    assert.equal(resumedOutcome.stage, 'concluded')
+
+    // 2 seats in gen1 + (2 seats + 1 judge) in gen2 = 5 remote-pool lane acquisitions total!
+    assert.equal(
+      ensurePayloads.length,
+      5,
+      'resumed cycle seats and judge must all pass acquireDelegateRoutesAndBilling without hitting stale cancelled state',
+    )
+    for (const payload of ensurePayloads.slice(2)) {
+      assert.equal(payload.parentSpanYielded, true)
+      assert.match(String(payload.slotGroupId ?? ''), /^sg-rt-/)
+    }
+    assert.ok(activeRt.getExecutionGeneration() >= 2)
+    assert.notEqual(activeRt.rootTurnId, gen1RootTurnId)
+
+    const memberPostsAfterResume = activeRt
+      .getPosts()
+      .filter((p) => p.cycle === 2 && p.text.includes('新周期成功获准远端委派并发言'))
+    assert.equal(memberPostsAfterResume.length, 2, 'both members must successfully speak and post in resumed cycle')
+    assert.equal(activeRt.getStage(), 'concluded')
   })
 })
