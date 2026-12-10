@@ -5,7 +5,11 @@ import {
   _resetRuntimeDeveloperApiFlavorForTests,
   setRuntimeDeveloperApiFlavor,
 } from '../../auth/developerApiPolicy.js'
-import { shouldStartCommercialScheduler } from '../../flavor/commercialSchedulerPolicy.js'
+import {
+  SCHEDULER_CONFIG_KEYS,
+  shouldStartCommercialScheduler,
+  type MultiTenantCommercialScheduler,
+} from '../../flavor/commercialSchedulerPolicy.js'
 import { shouldStartConfiguredScheduler } from '../schedulerGate.js'
 import type { FlavorIdentity } from '../../flavor/assertFlavor.js'
 import { resolveBoxCapacityPolicy } from '../../http/proxy/boxCapacityPolicy.js'
@@ -36,6 +40,7 @@ const U5_KEYS = [
   'scheduler_tutorial_moderation_enabled',
   'scheduler_marketplace_ai_review_enabled',
   'scheduler_pending_orders_expirer_enabled',
+  'scheduler_site_pay_sweeper_enabled',
   'developer_api_public',
   'account_pool_delegate_overflow_mode',
   'remote_pool_v4_enabled',
@@ -187,6 +192,69 @@ describe('OCV5-1166 U5 C-class consumers', () => {
       shouldStartCommercialScheduler('tutorialModeration', { ...base, flavorIdentity: commercial, runtimeChannel: 'v3' }),
       false,
     )
+  })
+
+  test('every MultiTenantCommercialScheduler in SCHEDULER_CONFIG_KEYS is registered and boots cleanly', () => {
+    const reg = createDefaultConfigRegistry({ envProvider: () => ({}) })
+    const entries = Object.entries(SCHEDULER_CONFIG_KEYS) as Array<
+      [MultiTenantCommercialScheduler, string]
+    >
+    assert.ok(entries.length >= 4)
+
+    for (const [scheduler, configKey] of entries) {
+      const spec = reg.getSpec(configKey)
+      assert.ok(
+        spec,
+        `SCHEDULER_CONFIG_KEYS.${scheduler} -> ${configKey} must be registered in ConfigRegistry`,
+      )
+      assert.equal(spec.tier, 'L1')
+      assert.equal(spec.riskTier, 'T1')
+      assert.ok(
+        spec.envKey && KNOWN_ENV_KEYS.has(spec.envKey),
+        `${configKey} envKey must be in KNOWN_ENV_KEYS`,
+      )
+
+      setDb({})
+      assert.equal(
+        typeof shouldStartConfiguredScheduler(scheduler, {
+          runtimeChannel: 'v5',
+          flavorIdentity: selfhost,
+          paymentEnabled: true,
+        }),
+        'boolean',
+      )
+      assert.equal(
+        shouldStartConfiguredScheduler(scheduler, {
+          runtimeChannel: 'v5',
+          flavorIdentity: commercial,
+          paymentEnabled: true,
+        }),
+        true,
+      )
+
+      setDb({ [configKey]: false })
+      assert.equal(
+        shouldStartConfiguredScheduler(scheduler, {
+          runtimeChannel: 'v5',
+          flavorIdentity: commercial,
+          paymentEnabled: true,
+        }),
+        false,
+        `${configKey}=false must disable ${scheduler}`,
+      )
+
+      setDb({ [configKey]: true })
+      assert.equal(
+        shouldStartConfiguredScheduler(scheduler, {
+          runtimeChannel: 'v5',
+          flavorIdentity: selfhost,
+          paymentEnabled: false,
+        }),
+        true,
+        `${configKey}=true must enable ${scheduler} on selfhost`,
+      )
+    }
+    setDb({})
   })
 
   test('developer_api_public: config wins, legacy flavor flag is unset-default only', () => {

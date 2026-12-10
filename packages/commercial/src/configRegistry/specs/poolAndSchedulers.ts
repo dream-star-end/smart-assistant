@@ -590,6 +590,15 @@ export const POOL_AND_SCHEDULER_SPECS: readonly ConfigKeySpec<any>[] = [
     defaultValue: true,
     riskTier: 'T1',
   }),
+  l1BoolSpec({
+    id: 'scheduler_site_pay_sweeper_enabled',
+    envKey: 'OC_SCHEDULER_SITE_PAY_SWEEPER_ENABLED',
+    domain: 'Infra/Boot',
+    owner: 'site-pay',
+    description: 'Run the site-pay sweeper scheduler (unset = legacy flavor/payment default)',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
   {
     id: 'account_pool_delegate_overflow_mode',
     settingKey: 'account_pool_delegate_overflow_mode',
