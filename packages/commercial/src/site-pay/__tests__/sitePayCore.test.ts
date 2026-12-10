@@ -2803,6 +2803,11 @@ describe('SitePay Core — WeChat Pay V3 (#23/#01/#02), Sweeper & 4-step Migrati
     assert.ok(m0a.includes('-- order-dependency: 20261208160001_tape_payload_compression_and_tier'))
     assert.ok(m0b.includes('-- order-dependency: 20261209140900_site_pay_plan_b_tables'))
     assert.ok(m0c.includes('-- order-dependency: 20261209140950_site_pay_plan_b_refunds_alerts'))
+    assert.equal(
+      /GRANT\s+[^;]*\bDELETE\b/i.test(m0.replace(/--[^\n]*/g, '')),
+      false,
+      'initial site-pay grants must never grant DELETE',
+    )
     assert.equal(m0.includes('ALTER TABLE credit_ledger'), false)
     assert.ok(m0.includes('pending_re_review_state'))
     assert.ok(m0.includes('approved_content_summary'))
