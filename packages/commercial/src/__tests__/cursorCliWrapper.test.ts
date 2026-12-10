@@ -172,7 +172,7 @@ esac
   const wrapper = join(dir, 'oc-cursor')
   const rewritten = readFileSync(sourceWrapper, 'utf8')
     .replace(
-      'cursor_bin=/opt/cursor-agent/versions/2026.12.04-3564be9/cursor-agent',
+      'cursor_bin=/opt/cursor-agent/versions/2026.12.10-878bda3/cursor-agent',
       `cursor_bin=${fakeBin}`,
     )
     .replace('auth_file=/run/oc/cursor-auth/api-key', `auth_file=${auth}`)
@@ -208,22 +208,22 @@ describe('oc-cursor wrapper', () => {
     const source = readFileSync(dockerfile, 'utf8')
     const buildSource = readFileSync(buildImageScript, 'utf8')
     const wrapperSource = readFileSync(sourceWrapper, 'utf8')
-    assert.match(source, /OC_CURSOR_AGENT_VERSION=2026\.12\.04-3564be9/)
+    assert.match(source, /OC_CURSOR_AGENT_VERSION=2026\.12\.10-878bda3/)
     assert.match(source, /ARG OC_INCLUDE_CURSOR=0/)
     assert.match(source, /if \[ "\$OC_INCLUDE_CURSOR" = "1" \]/)
     assert.match(
       source,
-      /OC_CURSOR_AGENT_SHA256=49a6a2d2c1aa87ad1156d1e639bdefc679c698e90191f7ef591803824063bc68/,
+      /OC_CURSOR_AGENT_SHA256=e825944a69de0fdc769255a6eecd45c59f803b079019113eb8c2384b9ea2fa5b/,
     )
     assert.match(source, /sha256sum -c -/)
     assert.match(source, /chmod -R a-w "\$install_root"/)
     assert.match(source, /cursor-agent --version/)
     assert.match(source, /patch-cursor-agent-sand\.mjs/)
     assert.match(source, /OPENCLAUDE_SCOPED_SAND_V1/)
-    assert.match(buildSource, /CURSOR_AGENT_VERSION="2026\.12\.04-3564be9"/)
+    assert.match(buildSource, /CURSOR_AGENT_VERSION="2026\.12\.10-878bda3"/)
     assert.match(
       wrapperSource,
-      /\[ -x "\$cursor_bin" \] \|\| cursor_bin=\/opt\/cursor-agent\/versions\/2026\.11\.22-e9042b2\/cursor-agent/,
+      /\[ -x "\$cursor_bin" \] \|\| cursor_bin=\/opt\/cursor-agent\/versions\/2026\.12\.04-3564be9\/cursor-agent/,
     )
     assert.match(
       wrapperSource,
@@ -232,7 +232,7 @@ describe('oc-cursor wrapper', () => {
     assert.doesNotMatch(wrapperSource, /\[ -e "\$auth_file" \]/)
     assert.match(
       buildSource,
-      /CURSOR_AGENT_SHA256="49a6a2d2c1aa87ad1156d1e639bdefc679c698e90191f7ef591803824063bc68"/,
+      /CURSOR_AGENT_SHA256="e825944a69de0fdc769255a6eecd45c59f803b079019113eb8c2384b9ea2fa5b"/,
     )
     assert.match(buildSource, /oc\.runtime\.include_cursor=\$\{OC_INCLUDE_CURSOR:-0\}/)
     assert.match(buildSource, /OC_INCLUDE_CURSOR=\$\{OC_INCLUDE_CURSOR:-0\}/)

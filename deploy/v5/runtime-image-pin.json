@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "channel": "v5-selfhost",
-  "runtimeImage": "openclaude/openclaude-runtime:v5-cli-cc2337-codex01740-grok10104-cur1204-zcode412-agy1526-chrome-octave-z3-slim",
-  "previousRuntimeImage": "openclaude/openclaude-runtime:v5-cli-cc2332-codex01720-grok1092-cur1122-zcode3153-agy1518-chrome-octave-z3-slim",
-  "ticket": "OCV5-1126",
-  "updatedAt": "2026-12-07",
+  "runtimeImage": "openclaude/openclaude-runtime:v5-cli-cc2341-codex01750-grok10106-cur1210-zcode420-agy1528-chrome-octave-z3-slim",
+  "previousRuntimeImage": "openclaude/openclaude-runtime:v5-cli-cc2337-codex01740-grok10104-cur1204-zcode412-agy1526-chrome-octave-z3-slim",
+  "ticket": "OCV5-1196",
+  "updatedAt": "2026-12-11",
   "cliVersions": {
-    "claudeCode": "2.1.337",
-    "codex": "0.174.0",
-    "grok": "1.0.104",
-    "cursor": "2026.12.04",
-    "antigravity": "1.5.26",
-    "antigravityBuild": "1.5.26-6705709862223872",
-    "zcodeCli": "0.18.3",
-    "zcodeAppImage": "4.1.2"
+    "claudeCode": "2.1.341",
+    "codex": "0.175.0",
+    "grok": "1.0.106",
+    "cursor": "2026.12.10",
+    "antigravity": "1.5.28",
+    "antigravityBuild": "1.5.28-5974023193100288",
+    "zcodeCli": "0.18.4",
+    "zcodeAppImage": "4.2.0"
   },
   "capabilities": {
     "chrome": "158",

@@ -11,6 +11,7 @@ import {
   ANTIGRAVITY_NATIVE_CLI_1_5_15_SHA256,
   ANTIGRAVITY_NATIVE_CLI_1_5_18_SHA256,
   ANTIGRAVITY_NATIVE_CLI_1_5_26_SHA256,
+  ANTIGRAVITY_NATIVE_CLI_1_5_28_SHA256,
   ANTIGRAVITY_NATIVE_CLI_1_5_8_SHA256,
   ANTIGRAVITY_NATIVE_CLI_SHA256,
   ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST,
@@ -441,6 +442,38 @@ test('OCV5-1126: built-in allowlist appends verified Antigravity CLI 1.5.26 SHA-
   const degraded: AntigravityNativeDegradationEvent[] = []
   assert.equal(
     await verifyAntigravityNativeBinary(cli1526Path, ANTIGRAVITY_NATIVE_CLI_SHA256, {
+      onDegraded: (e) => degraded.push(e),
+    }),
+    true,
+  )
+  assert.equal(degraded.length, 0)
+})
+
+test('OCV5-1196: built-in allowlist appends verified Antigravity CLI 1.5.28 SHA-256 while retaining 1.4.0, 1.5.8, 1.5.15, 1.5.18, and 1.5.26', async () => {
+  assert.equal(ANTIGRAVITY_NATIVE_CLI_1_5_28_SHA256, 'ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16')
+  assert.ok(ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST.includes(ANTIGRAVITY_NATIVE_CLI_SHA256))
+  assert.ok(ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST.includes(ANTIGRAVITY_NATIVE_CLI_1_5_8_SHA256))
+  assert.ok(ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST.includes(ANTIGRAVITY_NATIVE_CLI_1_5_15_SHA256))
+  assert.ok(ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST.includes(ANTIGRAVITY_NATIVE_CLI_1_5_18_SHA256))
+  assert.ok(ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST.includes(ANTIGRAVITY_NATIVE_CLI_1_5_26_SHA256))
+  assert.ok(ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST.includes(ANTIGRAVITY_NATIVE_CLI_1_5_28_SHA256))
+  const resolved = resolveAntigravityNativeCliSha256Allowlist(undefined)
+  assert.equal(resolved.has(ANTIGRAVITY_NATIVE_CLI_SHA256), true)
+  assert.equal(resolved.has(ANTIGRAVITY_NATIVE_CLI_1_5_8_SHA256), true)
+  assert.equal(resolved.has(ANTIGRAVITY_NATIVE_CLI_1_5_15_SHA256), true)
+  assert.equal(resolved.has(ANTIGRAVITY_NATIVE_CLI_1_5_18_SHA256), true)
+  assert.equal(resolved.has(ANTIGRAVITY_NATIVE_CLI_1_5_26_SHA256), true)
+  assert.equal(resolved.has(ANTIGRAVITY_NATIVE_CLI_1_5_28_SHA256), true)
+
+  const cli1528Path = '/opt/antigravity-cli/versions/1.5.28/antigravity'
+  try {
+    await readFile(cli1528Path)
+  } catch {
+    return
+  }
+  const degraded: AntigravityNativeDegradationEvent[] = []
+  assert.equal(
+    await verifyAntigravityNativeBinary(cli1528Path, ANTIGRAVITY_NATIVE_CLI_SHA256, {
       onDegraded: (e) => degraded.push(e),
     }),
     true,

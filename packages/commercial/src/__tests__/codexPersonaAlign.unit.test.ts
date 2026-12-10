@@ -234,7 +234,7 @@ describe('codexUpstreamHeaders — buildExternalCodexHeaders & acceptLanguageOve
     assert.equal(h.get('session_id'), 'sess-uuid-42')
     assert.equal(h.get('session-id'), 'sess-uuid-42')
     assert.equal(h.get('user-agent'), CODEX_EXTERNAL_DEFAULT_USER_AGENT)
-    assert.equal(CODEX_EXTERNAL_DEFAULT_USER_AGENT, 'codex_cli_rs/0.174.0 (Linux; x86_64)')
+    assert.equal(CODEX_EXTERNAL_DEFAULT_USER_AGENT, 'codex_cli_rs/0.175.0 (Linux; x86_64)')
     assert.equal(CODEX_REFRESH_USER_AGENT, CODEX_EXTERNAL_DEFAULT_USER_AGENT)
     assert.equal(h.get('originator'), CODEX_EXTERNAL_DEFAULT_ORIGINATOR)
     assert.equal(h.get('content-type'), 'application/json')
