@@ -125,6 +125,7 @@ const expectedSuffix = [
         '20261209150002_orders_provider_validate',
         '20261209150003_orders_provider_swap',
         '20261209150004_orders_provider_order_unique_idx',
+        '20261209151000_revoke_site_earnings_runtime_write',
         // OCV5-1176: org workspace teams & governance (additive, single-trunk).
         '20261210002000_org_workspace_teams_governance',
         '20261210002001_org_invites_audit_governance',
