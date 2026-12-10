@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiErrorMessage } from "../../lib/api";
 import {
+  WITHDRAWAL_FEE_PERCENT,
   WITHDRAWAL_MIN_CENTS,
   type CreatorPayoutRequestDto,
   type PayeeType,
@@ -272,7 +273,7 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
   );
   const [transferBusy, setTransferBusy] = useState(false);
 
-  // 15% 现金提现弹窗
+  // 25% 现金提现弹窗
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawYuan, setWithdrawYuan] = useState("");
   const [payeeType, setPayeeType] = useState<PayeeType>("wechat");
@@ -424,7 +425,7 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
     return null;
   }, [transferYuan, transferCentsParsed, availableCents, pendingTransferIntent]);
 
-  // 提现 15% 手续费预览（严格 BigInt）
+  // 提现 25% 手续费预览（严格 BigInt）
   const withdrawCentsParsed = parseYuanInputToCents(withdrawYuan);
   const withdrawPreview = useMemo(
     () => computeWithdrawalPreview(withdrawCentsParsed ?? 0n),
@@ -851,14 +852,16 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
                   <span className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg">
                     <Banknote size={15} aria-hidden="true" />
                   </span>
-                  <h4 className="text-section font-semibold text-fg">申请现金提现（15% 全包手续费）</h4>
+                  <h4 className="text-section font-semibold text-fg">
+                    申请现金提现（{WITHDRAWAL_FEE_PERCENT}% 全包手续费）
+                  </h4>
                 </div>
                 <Badge tone="warning" size="sm">
                   满 ¥100 起提
                 </Badge>
               </div>
               <p className="text-meta leading-relaxed text-muted">
-                15% 全包手续费含通道结算与税费成本；同时限 1 笔在途提现，经 AI 体检与管理员打款后到账。
+                {WITHDRAWAL_FEE_PERCENT}% 全包手续费含通道结算与税费成本；同时限 1 笔在途提现，经 AI 体检与管理员打款后到账。
               </p>
             </div>
             <div className="flex items-center justify-between gap-2 pt-1">
@@ -1008,7 +1011,7 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
               <thead className="bg-sidebar/70 text-left">
                 <tr className="border-b border-border/75 text-caption font-semibold text-faint">
                   <th className="whitespace-nowrap px-4 py-2.5">提现单号 / 收款账户</th>
-                  <th className="whitespace-nowrap px-3 py-2.5 text-right">申请 / 15% 手续费 / 实得</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-right">申请 / 手续费 / 实得</th>
                   <th className="whitespace-nowrap px-3 py-2.5">状态 & AI 初审</th>
                   <th className="whitespace-nowrap px-3 py-2.5">打款流水号 / 审核意见</th>
                   <th className="whitespace-nowrap px-4 py-2.5 text-right">申请时间</th>
@@ -1037,7 +1040,8 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
                           实得 {formatCentsYuan(payout.netCents)}
                         </div>
                         <div className="mt-0.5 text-caption text-faint">
-                          申请 {formatCentsYuan(payout.grossCents)} − 手续费{" "}
+                          申请 {formatCentsYuan(payout.grossCents)} − 手续费（
+                          {(payout.feeBps / 100).toFixed(0)}%）
                           {formatCentsYuan(payout.feeCents)}
                         </div>
                       </td>
@@ -1267,12 +1271,12 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
         </div>
       </Modal>
 
-      {/* 弹窗 C：15% 全包手续费现金提现 */}
+      {/* 弹窗 C：25% 全包手续费现金提现 */}
       <Modal
         open={withdrawOpen}
         onOpenChange={setWithdrawOpen}
         size="lg"
-        title="申请现金提现（15% 全包手续费）"
+        title={`申请现金提现（${WITHDRAWAL_FEE_PERCENT}% 全包手续费）`}
         description="单笔满 ¥100.00 起提，精确按整数分计算手续费与实得打款金额"
         footer={
           <>
@@ -1346,7 +1350,7 @@ export function SitePayTab({ auth, site, readOnly = false }: SitePayTabProps) {
               </span>
             </div>
             <div className="flex items-center justify-between text-meta">
-              <span className="text-muted">15% 全包手续费</span>
+              <span className="text-muted">{WITHDRAWAL_FEE_PERCENT}% 全包手续费</span>
               <span
                 className="font-medium tabular-nums text-warning"
                 data-testid="withdraw-fee-value"

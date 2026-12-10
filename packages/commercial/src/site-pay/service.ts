@@ -827,7 +827,7 @@ export class SitePayService {
     return res.order
   }
 
-  // ─── 2. Creator Earnings & Dual Exit (0% Credits / 15% Cash Withdrawal) ───
+  // ─── 2. Creator Earnings & Dual Exit (0% Credits / 25% Cash Withdrawal) ───
 
   async getCreatorEarnings(userId: number): Promise<{
     account: CreatorAccountDto
@@ -983,6 +983,7 @@ export class SitePayService {
       requestNo: payout.requestNo,
       userId: payout.userId,
       grossCents: payout.grossCents,
+      feeBps: payout.feeBps,
       feeCents: payout.feeCents,
       netCents: payout.netCents,
       payeeType: payout.payeeType,

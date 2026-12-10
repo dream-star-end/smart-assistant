@@ -1665,19 +1665,26 @@ async function expectSitePayError(
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('SitePay Core — Fee precision, ledger (#22), audit actions (#15) & BigInt formatting (#21)', () => {
-  test('computes exact integer-cent 15% fee and formats yuan via pure BigInt', () => {
+  test('computes exact integer-cent 25% fee and formats yuan via pure BigInt', () => {
     const cases: Array<[bigint, bigint, bigint]> = [
-      [10_000n, 1_500n, 8_500n],
-      [10_001n, 1_500n, 8_501n],
-      [10_004n, 1_501n, 8_503n],
-      [999_999n, 150_000n, 849_999n],
+      [10_000n, 2_500n, 7_500n],
+      [10_001n, 2_500n, 7_501n],
+      [10_002n, 2_501n, 7_501n],
+      [10_003n, 2_501n, 7_502n],
+      [999_999n, 250_000n, 749_999n],
     ]
     for (const [gross, expectedFee, expectedNet] of cases) {
       const res = calculateWithdrawalFeeCents(gross)
+      assert.equal(res.feeBps, 2500)
       assert.equal(res.feeCents, expectedFee)
       assert.equal(res.netCents, expectedNet)
       assert.equal(res.feeCents + res.netCents, gross)
     }
+    // Explicit custom feeBps (e.g. legacy 15%) continues to compute accurately
+    const legacy = calculateWithdrawalFeeCents(10_004n, 1500)
+    assert.equal(legacy.feeBps, 1500)
+    assert.equal(legacy.feeCents, 1_501n)
+    assert.equal(legacy.netCents, 8_503n)
     assert.equal(formatCentsToYuanDecimal(5n), '0.05')
     assert.equal(formatCentsToYuanDecimal(1990n), '19.90')
     assert.equal(formatCentsToYuanDecimal(10_000_000n), '100000.00')

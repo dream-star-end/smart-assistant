@@ -138,22 +138,23 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("sitePayApi 整数分 BigInt 精度计算", () => {
-  test("15% 全包提现手续费按整数分精确四舍五入且 fee + net === gross", () => {
+  test("25% 全包提现手续费按整数分精确四舍五入且 fee + net === gross", () => {
     expect(parseYuanInputToCents("100")).toBe(10000n);
     expect(parseYuanInputToCents("123.45")).toBe(12345n);
     expect(parseYuanInputToCents("123.456")).toBeNull();
     expect(parseYuanInputToCents("-10")).toBeNull();
 
     const p100 = computeWithdrawalPreview(10000n);
-    expect(p100.feeCents).toBe(1500n);
-    expect(p100.netCents).toBe(8500n);
+    expect(p100.feeBps).toBe(2500);
+    expect(p100.feeCents).toBe(2500n);
+    expect(p100.netCents).toBe(7500n);
     expect(p100.feeCents + p100.netCents).toBe(10000n);
 
-    // 边界舍入：100.04 元 -> (10004 * 15 + 50) / 100 = 1501 分
-    const pEdge = computeWithdrawalPreview(10004n);
-    expect(pEdge.feeCents).toBe(1501n);
-    expect(pEdge.netCents).toBe(8503n);
-    expect(pEdge.feeCents + pEdge.netCents).toBe(10004n);
+    // 边界舍入：100.02 元 -> (10002 * 25 + 50) / 100 = 2501 分
+    const pEdge = computeWithdrawalPreview(10002n);
+    expect(pEdge.feeCents).toBe(2501n);
+    expect(pEdge.netCents).toBe(7501n);
+    expect(pEdge.feeCents + pEdge.netCents).toBe(10002n);
 
     // 0% 单向转算力：1 分 = 1 积分
     const t = computeCreditTransferPreview(12345n);
@@ -191,9 +192,9 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
             requestNo: "PO-20261209-001",
             userId: 42,
             grossCents: "20000",
-            feeBps: 1500,
-            feeCents: "3000",
-            netCents: "17000",
+            feeBps: 2500,
+            feeCents: "5000",
+            netCents: "15000",
             payeeType: "wechat",
             payeeName: "李四",
             payeeAccount: "wx_zhangsan",
@@ -230,7 +231,7 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
     vi.unstubAllGlobals();
   });
 
-  test("展示双池隔离提示、0% 单向转算力实时预览、以及 15% 手续费整数分提现预览", async () => {
+  test("展示双池隔离提示、0% 单向转算力实时预览、以及 25% 手续费整数分提现预览", async () => {
     render(
       <ToastProvider>
         <SitePayTab auth={AUTH} site={BASE_SITE} />
@@ -271,14 +272,15 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
       expect(headers["Idempotency-Key"]).toBe(parsedBody.idempotencyKey);
     });
 
-    // 2) 15% 全包手续费提现精确整数分预览与收款实名变更预警
+    // 2) 25% 全包手续费提现精确整数分预览与收款实名变更预警
+    expect(screen.getByText("申请现金提现（25% 全包手续费）")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("site-pay-open-withdraw-btn"));
     const withdrawDialog = await screen.findByRole("dialog");
     const withdrawInput = within(withdrawDialog).getByLabelText("提现金额");
     fireEvent.change(withdrawInput, { target: { value: "200" } });
     expect(within(withdrawDialog).getByTestId("withdraw-gross-value")).toHaveTextContent("¥200.00");
-    expect(within(withdrawDialog).getByTestId("withdraw-fee-value")).toHaveTextContent("−¥30.00");
-    expect(within(withdrawDialog).getByTestId("withdraw-net-value")).toHaveTextContent("¥170.00");
+    expect(within(withdrawDialog).getByTestId("withdraw-fee-value")).toHaveTextContent("−¥50.00");
+    expect(within(withdrawDialog).getByTestId("withdraw-net-value")).toHaveTextContent("¥150.00");
 
     // 修改实名姓名触发标黄提示
     const payeeNameInput = within(withdrawDialog).getByPlaceholderText("与实名认证一致");
@@ -607,9 +609,9 @@ describe("Admin AI 白话双关口检视卡", () => {
       requestNo: "PO-20261209-099",
       userId: 42,
       grossCents: "20000",
-      feeBps: 1500,
-      feeCents: "3000",
-      netCents: "17000",
+      feeBps: 2500,
+      feeCents: "5000",
+      netCents: "15000",
       payeeType: "alipay",
       payeeName: "李四",
       payeeAccount: "lisi@example.com",
@@ -654,8 +656,9 @@ describe("Admin AI 白话双关口检视卡", () => {
     expect(screen.getByTestId("admin-payout-ai-card")).toBeInTheDocument();
     expect(screen.getByTestId("admin-payout-name-changed-alert")).toHaveTextContent("收款实名突变预警");
     expect(screen.getByTestId("admin-payout-reconcile")).toHaveTextContent("¥200.00");
-    expect(screen.getByTestId("admin-payout-reconcile")).toHaveTextContent("−¥30.00");
-    expect(screen.getByTestId("admin-payout-reconcile")).toHaveTextContent("¥170.00");
+    expect(screen.getByTestId("admin-payout-reconcile")).toHaveTextContent("全包手续费（25%）");
+    expect(screen.getByTestId("admin-payout-reconcile")).toHaveTextContent("−¥50.00");
+    expect(screen.getByTestId("admin-payout-reconcile")).toHaveTextContent("¥150.00");
     expect(screen.getByTestId("admin-payout-rec-badge")).toHaveTextContent("建议复核");
     expect(screen.getByText(/近 30 天独立买家/)).toBeInTheDocument();
     expect(screen.queryByTestId("admin-payout-confirm-btn")).not.toBeInTheDocument();
