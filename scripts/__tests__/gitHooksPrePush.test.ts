@@ -35,11 +35,14 @@ function git(cwd: string, ...args: string[]): string {
 
 type FixtureOpts = {
   migrationExit?: number
-  ddlPremergeMode?: 'absent' | 'pass' | 'fail'
+  ddlPremergeExit?: number
+  omitMigrationScript?: boolean
+  omitDdlPremergeScript?: boolean
   trailerExit?: number
   ratchetExit?: number
   a0Mode?: 'absent' | 'pass' | 'fail'
   fullPrePush?: boolean
+  withDogfoodConfig?: boolean
 }
 
 function createFixture(t: test.TestContext, opts: FixtureOpts = {}) {
@@ -52,6 +55,15 @@ function createFixture(t: test.TestContext, opts: FixtureOpts = {}) {
   copyFileSync(HOOK_SRC, join(dir, '.githooks/pre-push'))
   chmodSync(join(dir, '.githooks/pre-push'), 0o755)
 
+  const govRoot = join(dir, '.fake-gov-root')
+  if (opts.withDogfoodConfig) {
+    mkdirSync(join(govRoot, 'control'), { recursive: true })
+    writeFileSync(
+      join(govRoot, 'control/single-trunk-dogfood.json'),
+      '{"schemaVersion":1,"enabled":true,"host":"v3-dev-sg","trunkBranch":"feat/v5-aurora-rewrite"}\n',
+    )
+  }
+
   const logFile = join(dir, '.hook-invocations.log')
   const fakeTsx = join(dir, 'fake-tsx.sh')
   writeFileSync(
@@ -59,10 +71,15 @@ function createFixture(t: test.TestContext, opts: FixtureOpts = {}) {
     `#!/usr/bin/env bash
 set -euo pipefail
 script="$1"; shift
-printf 'tsx:%s:%s\\n' "$(basename "$script")" "$*" >> ${JSON.stringify(logFile)}
-case "$(basename "$script")" in
+base_name="$(basename "$script")"
+if [[ "$base_name" == "check-ddl-audit-premerge.ts" && "\${OC_V5_PREMERGE_DDL_AUDIT_ENFORCE:-}" == "1" ]]; then
+  printf 'tsx:%s:enforce=1:%s\\n' "$base_name" "$*" >> ${JSON.stringify(logFile)}
+else
+  printf 'tsx:%s:%s\\n' "$base_name" "$*" >> ${JSON.stringify(logFile)}
+fi
+case "$base_name" in
   check-pg-migration-safety.ts) exit ${opts.migrationExit ?? 0} ;;
-  check-ddl-audit-premerge.ts) exit ${opts.ddlPremergeMode === 'fail' ? 1 : 0} ;;
+  check-ddl-audit-premerge.ts) exit ${opts.ddlPremergeExit ?? 0} ;;
   check-file-size-ratchet.ts) exit ${opts.ratchetExit ?? 0} ;;
   check-a0-monotonic.ts) exit ${opts.a0Mode === 'fail' ? 1 : 0} ;;
   *) exit 0 ;;
@@ -81,8 +98,10 @@ exit ${opts.trailerExit ?? 0}
   )
   chmodSync(join(dir, 'scripts/check-v5-fix-trailers.sh'), 0o755)
 
-  writeFileSync(join(dir, 'scripts/check-pg-migration-safety.ts'), '// stub\n')
-  if (opts.ddlPremergeMode && opts.ddlPremergeMode !== 'absent') {
+  if (!opts.omitMigrationScript) {
+    writeFileSync(join(dir, 'scripts/check-pg-migration-safety.ts'), '// stub\n')
+  }
+  if (!opts.omitDdlPremergeScript) {
     writeFileSync(join(dir, 'scripts/check-ddl-audit-premerge.ts'), '// stub\n')
   }
   writeFileSync(join(dir, 'scripts/check-file-size-ratchet.ts'), '// stub\n')
@@ -100,13 +119,17 @@ exit ${opts.trailerExit ?? 0}
   git(dir, 'commit', '-m', 'chore(v5): second commit')
   const headSha = git(dir, 'rev-parse', 'HEAD')
 
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env }
+  Reflect.deleteProperty(baseEnv, 'OC_V5_PREMERGE_DDL_AUDIT_ENFORCE')
+
   const runHook = (stdinLine: string) =>
     spawnSync('bash', [join(dir, '.githooks/pre-push'), 'origin', 'https://example.invalid/repo.git'], {
       cwd: dir,
       input: `${stdinLine}\n`,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...baseEnv,
+        OC_GOVERNOR_ROOT: govRoot,
         OC_PRE_PUSH_TSX_BIN: fakeTsx,
         V5_SELFHOST_FULL_PRE_PUSH: opts.fullPrePush ? '1' : '0',
       },
@@ -178,32 +201,49 @@ test('blocks pushing feat/v5-aurora-rewrite with dirty tracked files, but allows
   assert.match(blockedStaged.stderr, /tracked working tree has uncommitted changes/)
 })
 
-test('default slim fast-forward push runs pg-migration-safety only and skips trailers/ratchet/A0', (t) => {
-  const f = createFixture(t, { trailerExit: 1, ratchetExit: 1, a0Mode: 'fail', migrationExit: 0 })
+test('default slim fast-forward push runs pg-migration-safety and ddl-audit-premerge and skips trailers/ratchet/A0', (t) => {
+  const f = createFixture(t, {
+    trailerExit: 1,
+    ratchetExit: 1,
+    a0Mode: 'fail',
+    migrationExit: 0,
+    ddlPremergeExit: 0,
+  })
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${f.baseSha}`)
   assert.equal(r.status, 0, r.stderr)
   const calls = f.readLog()
-  assert.deepEqual(calls, [`tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`])
+  assert.deepEqual(calls, [
+    `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`,
+    `tsx:check-ddl-audit-premerge.ts:--base ${f.baseSha} --head ${f.headSha}`,
+  ])
 })
 
-test('default slim push fails closed when check-pg-migration-safety fails', (t) => {
+test('default slim push fails closed when check-pg-migration-safety or check-ddl-audit-premerge fails', (t) => {
   const badMig = createFixture(t, { migrationExit: 1 })
   assert.equal(
     badMig.runHook(`${TARGET_REF} ${badMig.headSha} ${TARGET_REF} ${badMig.baseSha}`).status,
     1,
   )
+
+  const badPremerge = createFixture(t, { migrationExit: 0, ddlPremergeExit: 1 })
+  assert.equal(
+    badPremerge.runHook(`${TARGET_REF} ${badPremerge.headSha} ${TARGET_REF} ${badPremerge.baseSha}`)
+      .status,
+    1,
+  )
 })
 
-test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 runs migration-safety + trailers + file-size ratchet + a0-monotonic', (t) => {
+test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 runs migration-safety + ddl-audit-premerge + trailers + file-size ratchet + a0-monotonic', (t) => {
   const f = createFixture(t, { a0Mode: 'pass', fullPrePush: true })
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${f.baseSha}`)
   assert.equal(r.status, 0, r.stderr)
   const calls = f.readLog()
-  assert.equal(calls.length, 4, JSON.stringify(calls))
+  assert.equal(calls.length, 5, JSON.stringify(calls))
   assert.equal(calls[0], `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`)
-  assert.match(calls[1]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
-  assert.equal(calls[2], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
-  assert.equal(calls[3], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
+  assert.equal(calls[1], `tsx:check-ddl-audit-premerge.ts:--base ${f.baseSha} --head ${f.headSha}`)
+  assert.match(calls[2]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
+  assert.equal(calls[3], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
+  assert.equal(calls[4], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
 })
 
 test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 fails closed when trailers, ratchet, or a0-monotonic fails', (t) => {
@@ -226,30 +266,44 @@ test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 fails closed when trailers, ratchet, or
   )
 })
 
-test('falls back to origin/feat/v5-aurora-rewrite as base_ref when remote sha is ZERO_SHA', (t) => {
+test('falls back to origin/feat/v5-aurora-rewrite as base_ref when remote sha is ZERO_SHA, and refuses HEAD~1 fallback when origin trunk is absent', (t) => {
   const f = createFixture(t, { migrationExit: 0 })
+  // Without origin/feat/v5-aurora-rewrite on a multi-commit repo, ZERO_SHA push MUST fail closed (never degrade to HEAD~1!)
+  const missingBase = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${ZERO_SHA}`)
+  assert.equal(missingBase.status, 1)
+  assert.match(missingBase.stderr, /unable to resolve trunk comparison base/)
+
   git(f.dir, 'update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', f.baseSha)
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${ZERO_SHA}`)
   assert.equal(r.status, 0, r.stderr)
-  assert.deepEqual(f.readLog(), ['tsx:check-pg-migration-safety.ts:--base origin/feat/v5-aurora-rewrite'])
+  assert.deepEqual(f.readLog(), [
+    'tsx:check-pg-migration-safety.ts:--base origin/feat/v5-aurora-rewrite',
+    `tsx:check-ddl-audit-premerge.ts:--base origin/feat/v5-aurora-rewrite --head ${f.headSha}`,
+  ])
 })
 
-test('invokes check-ddl-audit-premerge.ts after check-pg-migration-safety.ts when present and fails closed on non-zero exit', (t) => {
-  const okPremerge = createFixture(t, { migrationExit: 0, ddlPremergeMode: 'pass' })
-  const rOk = okPremerge.runHook(`${TARGET_REF} ${okPremerge.headSha} ${TARGET_REF} ${okPremerge.baseSha}`)
-  assert.equal(rOk.status, 0, rOk.stderr)
-  assert.deepEqual(okPremerge.readLog(), [
-    `tsx:check-pg-migration-safety.ts:--base ${okPremerge.baseSha}`,
-    `tsx:check-ddl-audit-premerge.ts:--base ${okPremerge.baseSha} --head ${okPremerge.headSha}`,
-  ])
-
-  const badPremerge = createFixture(t, { migrationExit: 0, ddlPremergeMode: 'fail' })
-  const rBad = badPremerge.runHook(
-    `${TARGET_REF} ${badPremerge.headSha} ${TARGET_REF} ${badPremerge.baseSha}`,
+test('fails closed when check-ddl-audit-premerge.ts or check-pg-migration-safety.ts is missing, and enforces host audit when single-trunk-dogfood.json exists', (t) => {
+  const missingDdlGate = createFixture(t, { omitDdlPremergeScript: true })
+  const rMissingDdl = missingDdlGate.runHook(
+    `${TARGET_REF} ${missingDdlGate.headSha} ${TARGET_REF} ${missingDdlGate.baseSha}`,
   )
-  assert.equal(rBad.status, 1)
-  assert.deepEqual(badPremerge.readLog(), [
-    `tsx:check-pg-migration-safety.ts:--base ${badPremerge.baseSha}`,
-    `tsx:check-ddl-audit-premerge.ts:--base ${badPremerge.baseSha} --head ${badPremerge.headSha}`,
+  assert.equal(rMissingDdl.status, 1)
+  assert.match(rMissingDdl.stderr, /missing required gate script: scripts\/check-ddl-audit-premerge\.ts/)
+
+  const missingPgGate = createFixture(t, { omitMigrationScript: true })
+  const rMissingPg = missingPgGate.runHook(
+    `${TARGET_REF} ${missingPgGate.headSha} ${TARGET_REF} ${missingPgGate.baseSha}`,
+  )
+  assert.equal(rMissingPg.status, 1)
+  assert.match(rMissingPg.stderr, /missing required gate script: scripts\/check-pg-migration-safety\.ts/)
+
+  const enforcedHost = createFixture(t, { withDogfoodConfig: true })
+  const rEnforced = enforcedHost.runHook(
+    `${TARGET_REF} ${enforcedHost.headSha} ${TARGET_REF} ${enforcedHost.baseSha}`,
+  )
+  assert.equal(rEnforced.status, 0, rEnforced.stderr)
+  assert.deepEqual(enforcedHost.readLog(), [
+    `tsx:check-pg-migration-safety.ts:--base ${enforcedHost.baseSha}`,
+    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base ${enforcedHost.baseSha} --head ${enforcedHost.headSha}`,
   ])
 })

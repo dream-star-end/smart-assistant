@@ -13,25 +13,38 @@
  *     is default `HEAD`) touches any auto-executed `migrations/*.sql`, exits `0` immediately
  *     and silently with zero external process overhead.
  *
- * Host Governor & CI / Offline Compatibility:
+ * Host Governor & CI / Offline Compatibility (R2 hardened):
  *   - Resolves `govBin = OC_V5_GOVERNOR_BIN || "${OC_GOVERNOR_ROOT || '/opt/openclaude/harness-gate'}/bin/oc-governor"`.
  *   - When `govBin` is absent/non-executable:
- *       * Fails closed (exit `1`) if `OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1` or custom
- *         `OC_V5_GOVERNOR_BIN` / `OC_GOVERNOR_ROOT` was explicitly configured.
- *       * Otherwise (e.g. GitHub Actions `ubuntu-latest` runner), logs a single informational
- *         skip line and exits `0` (static `check-pg-migration-safety` remains active).
- *   - Blocks uncommitted non-whitelist `migrations/*.sql` edits (must commit first so content-bound
- *     `fileDigests` blast vouchers can be minted), and delegates committed changes to
- *     `oc-governor premerge-ddl-audit` (1+1 bounded convergence + content-digest voucher reuse).
+ *       * Fails closed (exit `1`) if `OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1`, if custom
+ *         `OC_V5_GOVERNOR_BIN` / `OC_GOVERNOR_ROOT` was configured, if `govRoot` directory
+ *         already exists on disk (broken control-plane installation), or if running on a
+ *         known governed host (`v3-dev-sg`, `kl-mirror`, `ser135234097086`).
+ *       * Only skips (exit `0`) on external CI/offline runners where `govRoot` is completely
+ *         uninstalled (static `check-pg-migration-safety` remains active).
+ *   - Inspects BOTH working-tree disk bytes AND Git staging index (`:path`) for uncommitted
+ *     `migrations/*.sql`, blocking any non-whitelist DDL or uncommitted rewrite/deletion of
+ *     already-committed migrations.
+ *   - Never degrades missing trunk comparison base to `HEAD^` on multi-commit repositories.
  */
 import { spawnSync } from 'node:child_process'
-import { accessSync, existsSync, constants as fsConstants, realpathSync, statSync } from 'node:fs'
+import {
+  accessSync,
+  existsSync,
+  constants as fsConstants,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_TARGET_BRANCH = 'feat/v5-aurora-rewrite'
 const DEFAULT_GOVERNOR_ROOT = '/opt/openclaude/harness-gate'
+const GOVERNED_HOSTNAMES = new Set(['v3-dev-sg', 'kl-mirror', 'ser135234097086'])
 const SHA40_RE = /^[0-9a-f]{40}$/i
 
 const AUTO_MIGRATION_DIR_RE = /(?:^|\/)migrations\//i
@@ -220,6 +233,15 @@ function runGitSync(root: string, args: readonly string[], env: NodeJS.ProcessEn
   })
 }
 
+function lexists(filePath: string): boolean {
+  try {
+    lstatSync(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function isExecutableFile(filePath: string): boolean {
   try {
     if (!existsSync(filePath)) return false
@@ -250,8 +272,22 @@ export function parseLastJsonObjectLine(raw: string): PremergeGovernorPayload | 
   return undefined
 }
 
+function isTrueRootCommitRepo(root: string, headSha: string, env: NodeJS.ProcessEnv): boolean {
+  const parentProbe = runGitSync(
+    root,
+    ['rev-parse', '--verify', '--quiet', `${headSha}^^{commit}`],
+    env,
+  )
+  if (parentProbe.status === 0) return false
+  const shallowProbe = runGitSync(root, ['rev-parse', '--is-shallow-repository'], env)
+  return shallowProbe.status === 0 && shallowProbe.stdout.trim() === 'false'
+}
+
 export function collectChangedDdlMigrations(
-  opts: Pick<DdlAuditPremergeCliOptions, 'root' | 'base' | 'head' | 'explicitNonHead' | 'targetBranch'>,
+  opts: Pick<
+    DdlAuditPremergeCliOptions,
+    'root' | 'base' | 'head' | 'explicitNonHead' | 'targetBranch'
+  >,
   env: NodeJS.ProcessEnv = process.env,
 ): {
   headSha: string
@@ -272,40 +308,41 @@ export function collectChangedDdlMigrations(
     if (!SHA40_RE.test(baseSha)) {
       throw new Error(`unable to resolve --base commit '${opts.base}' in ${opts.root}`)
     }
-    if (opts.base === 'HEAD' && baseSha === headSha) {
-      const parentProbe = runGitSync(
-        opts.root,
-        ['rev-parse', '--verify', '--quiet', `${headSha}^^{commit}`],
-        env,
-      )
-      resolvedBase = parentProbe.status === 0 ? baseSha : ''
+    if (opts.base === 'HEAD' && baseSha === headSha && isTrueRootCommitRepo(opts.root, headSha, env)) {
+      resolvedBase = ''
     } else {
       resolvedBase = baseSha
     }
   } else {
-    const originTarget = `origin/${opts.targetBranch.replace(/^(?:refs\/heads\/|origin\/)/, '')}`
-    const originProbe = runGitSync(
-      opts.root,
-      ['rev-parse', '--verify', '--quiet', `${originTarget}^{commit}`],
-      env,
-    )
-    if (originProbe.status === 0) {
-      const mbRes = runGitSync(opts.root, ['merge-base', originTarget, headSha], env)
-      const mbSha = mbRes.status === 0 ? mbRes.stdout.trim() : ''
-      if (SHA40_RE.test(mbSha) && mbSha !== headSha) {
-        resolvedBase = mbSha
-      }
-    }
-    if (!resolvedBase) {
-      const parentRes = runGitSync(
+    const cleanTarget = opts.targetBranch.replace(/^(?:refs\/heads\/|origin\/)/, '')
+    let foundTrunkRef = ''
+    for (const candidate of [`origin/${cleanTarget}`, `refs/heads/${cleanTarget}`]) {
+      const probe = runGitSync(
         opts.root,
-        ['rev-parse', '--verify', '--quiet', `${headSha}^^{commit}`],
+        ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`],
         env,
       )
-      const parentSha = parentRes.status === 0 ? parentRes.stdout.trim() : ''
-      if (SHA40_RE.test(parentSha)) {
-        resolvedBase = parentSha
+      if (probe.status === 0) {
+        foundTrunkRef = candidate
+        break
       }
+    }
+
+    if (foundTrunkRef) {
+      const mbRes = runGitSync(opts.root, ['merge-base', foundTrunkRef, headSha], env)
+      const mbSha = mbRes.status === 0 ? mbRes.stdout.trim() : ''
+      if (!SHA40_RE.test(mbSha)) {
+        throw new Error(
+          `unable to compute merge-base between '${foundTrunkRef}' and '${headSha}'; run 'git fetch origin ${cleanTarget}' or pass --base <ref>`,
+        )
+      }
+      resolvedBase = mbSha
+    } else if (isTrueRootCommitRepo(opts.root, headSha, env)) {
+      resolvedBase = ''
+    } else {
+      throw new Error(
+        `unable to resolve target trunk base '${cleanTarget}' (neither 'origin/${cleanTarget}' nor 'refs/heads/${cleanTarget}' exists); run 'git fetch origin ${cleanTarget}' or pass --base <ref>`,
+      )
     }
   }
 
@@ -418,6 +455,7 @@ export function runDdlAuditPremerge(
   io: {
     env?: NodeJS.ProcessEnv
     defaultGovernorRoot?: string
+    hostname?: string
     log?: (line: string) => void
     error?: (line: string) => void
   } = {},
@@ -466,11 +504,29 @@ export function runDdlAuditPremerge(
   const strictEnforce =
     env.OC_V5_PREMERGE_DDL_AUDIT_ENFORCE === '1' || Boolean(rawGovBin) || Boolean(rawGovRoot)
 
+  const govRootAbs = path.resolve(govRoot)
+  const govRootInOpt =
+    govRoot === '/opt/openclaude' ||
+    govRoot.startsWith('/opt/openclaude/') ||
+    govRootAbs === '/opt/openclaude' ||
+    govRootAbs.startsWith('/opt/openclaude/')
+  const testCiHostname =
+    !govRootInOpt &&
+    Boolean(io.defaultGovernorRoot || env.OC_V5_DEFAULT_GOVERNOR_ROOT_FOR_TEST?.trim())
+      ? env.OC_V5_TEST_HOSTNAME_FOR_CI_SKIP?.trim()
+      : undefined
+  const effHostname = (io.hostname?.trim() || testCiHostname || os.hostname()).trim()
+
   if (!isExecutableFile(govBin)) {
-    if (strictEnforce) {
-      error(
-        `✗ [ddl-audit-premerge] FAIL-CLOSED: host harness-gate governor binary is missing or not executable: ${govBin}`,
-      )
+    const govRootExists = lexists(govRoot)
+    const isGovernedHost = GOVERNED_HOSTNAMES.has(effHostname)
+    if (strictEnforce || govRootExists || isGovernedHost) {
+      const why = govRootExists
+        ? `control-plane root exists (${govRoot}) but governor binary is missing or not executable: ${govBin}`
+        : isGovernedHost
+          ? `governed host '${effHostname}' requires harness-gate governor binary, which is missing or not executable: ${govBin}`
+          : `host harness-gate governor binary is missing or not executable: ${govBin}`
+      error(`✗ [ddl-audit-premerge] FAIL-CLOSED: ${why}`)
       return {
         exitCode: 1,
         fastSkipped: false,
@@ -504,8 +560,52 @@ export function runDdlAuditPremerge(
     OC_GOVERNOR_ROOT: govRoot,
   }
 
-  // Anti-bypass guard for uncommitted dirty migrations/*.sql in working tree / staging index.
+  // Anti-bypass guard for uncommitted dirty migrations/*.sql: checks BOTH working-tree disk AND Git staging index (:path).
   if (dirtyDdlFiles.length > 0) {
+    const failDirty = (
+      detail: string,
+      rc = 1,
+      payload?: PremergeGovernorPayload,
+    ): DdlAuditPremergeResult => {
+      error(
+        '✗ [ddl-audit-premerge] 检测到未提交的非白名单 migrations/*.sql 变更，请先 git commit 固化迁移提交后再执行合前 DDL 自动审计（以便签发绑定精确内容摘要的放行凭证）',
+      )
+      error(`  Dirty DDL Files: ${dirtyDdlFiles.join(', ')}`)
+      if (detail) error(`  Detail         : ${detail}`)
+      return {
+        exitCode: rc === 21 ? 21 : 1,
+        fastSkipped: false,
+        committedDdlFiles,
+        dirtyDdlFiles,
+        headSha,
+        resolvedBase,
+        payload,
+      }
+    }
+
+    const unmergedRes = runGitSync(
+      opts.root,
+      ['ls-files', '-u', '--', ...dirtyDdlFiles],
+      env,
+    )
+    if (unmergedRes.status !== 0 || unmergedRes.stdout.trim() !== '') {
+      return failDirty('检测到存在未解决合并冲突的 migrations/*.sql 索引条目')
+    }
+
+    for (const df of dirtyDdlFiles) {
+      const existedInHead =
+        runGitSync(opts.root, ['cat-file', '-e', `HEAD:${df}`], env).status === 0
+      if (existedInHead) {
+        return failDirty(
+          `已提交迁移文件 ${df} 存在未固化的修改/删除/重命名，请先 git commit 后再执行基线前像审计`,
+        )
+      }
+      const absDf = path.join(opts.root, df)
+      if (!existsSync(absDf) || !statSync(absDf).isFile()) {
+        return failDirty(`未提交的迁移文件缺失或已被删除/重命名: ${df}`)
+      }
+    }
+
     const dirtyRes = spawnSync(
       govBin,
       ['check-blast-radius', '--branch', branch, '--repo-root', opts.root, '--files', ...dirtyDdlFiles],
@@ -522,21 +622,53 @@ export function runDdlAuditPremerge(
     const dirtyRc = dirtyRes.status ?? 1
     if (dirtyRc !== 0 || (dirtyDoc && dirtyDoc.ok === false)) {
       const detail = dirtyDoc?.semanticReason || dirtyDoc?.message || dirtyDoc?.reason || ''
-      error(
-        '✗ [ddl-audit-premerge] 检测到未提交的非白名单 migrations/*.sql 变更，请先 git commit 固化迁移提交后再执行合前 DDL 自动审计（以便签发绑定精确内容摘要的放行凭证）',
-      )
-      error(`  Dirty DDL Files: ${dirtyDdlFiles.join(', ')}`)
-      if (detail) error(`  Detail         : ${detail}`)
-      return {
-        exitCode: dirtyRc === 21 ? 21 : 1,
-        fastSkipped: false,
-        committedDdlFiles,
-        dirtyDdlFiles,
-        headSha,
-        resolvedBase,
-        payload: dirtyDoc,
+      return failDirty(detail, dirtyRc, dirtyDoc)
+    }
+
+    // Also inspect staged Git index (:path) so a staged destructive SQL masked by a safe working-tree edit can never slip through!
+    for (const df of dirtyDdlFiles) {
+      const idxShow = runGitSync(opts.root, ['show', `:${df}`], env)
+      if (idxShow.status === 0) {
+        const indexSql = idxShow.stdout
+        const idxRes = spawnSync(
+          govBin,
+          [
+            'check-blast-radius',
+            '--branch',
+            branch,
+            '--repo-root',
+            opts.root,
+            '--sql',
+            indexSql.trim() ? indexSql : '-- empty\n',
+          ],
+          {
+            cwd: opts.root,
+            env: childEnv,
+            encoding: 'utf8',
+            maxBuffer: 16 * 1024 * 1024,
+          },
+        )
+        const idxDoc =
+          parseLastJsonObjectLine(idxRes.stdout || '') ??
+          parseLastJsonObjectLine(idxRes.stderr || '')
+        const idxRc = idxRes.status ?? 1
+        if (idxRc !== 0 || (idxDoc && idxDoc.ok === false)) {
+          const detail =
+            idxDoc?.semanticReason ||
+            idxDoc?.message ||
+            idxDoc?.reason ||
+            `Git 暂存区索引 (:${df}) 包含非白名单 DDL`
+          return failDirty(`Git 暂存区索引 (:${df}): ${detail}`, idxRc, idxDoc)
+        }
+        const diskSql = readFileSync(path.join(opts.root, df), 'utf8')
+        if (indexSql !== diskSql) {
+          log(
+            `⚠ [ddl-audit-premerge] partial staging detected on ${df} (both index :${df} and working tree verified against safe additive whitelist)`,
+          )
+        }
       }
     }
+
     if (committedDdlFiles.length === 0) {
       log(
         `✓ [ddl-audit-premerge] auto_pass (uncommitted safe additive migrations on ${branch}): ${dirtyDdlFiles.join(', ')}`,

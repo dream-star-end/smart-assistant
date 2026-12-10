@@ -3,40 +3,101 @@
 #
 # Installed at /usr/local/bin/gh on active single-trunk-dogfood hosts (wrapping /usr/bin/gh).
 #
-# Guarantees:
-#   1. Anti-recursion guard: fails closed if REAL_GH resolves to this wrapper script itself.
-#   2. Zero-overhead passthrough: any `gh` invocation other than `gh pr merge` (or carrying
-#      `-h` / `--help` / `--version` / `--disable-auto`) immediately `exec`s REAL_GH in pure bash.
-#   3. Single-trunk dogfood scope: inspects `${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}/control/single-trunk-dogfood.json`
-#      (enabled==true, matching non-blacklisted hostname, valid trunkBranch). Inactive hosts
-#      passthrough immediately unless `OC_GH_MERGE_GUARD_FORCE=1`.
-#   4. Fail-closed PR metadata inspection via `"$REAL_GH" pr view ... --json number,baseRefName,headRefName,headRefOid,files`.
-#   5. Non-trunk PRs or PRs without auto-executed `migrations/*.sql` passthrough immediately.
-#   6. Trunk PRs touching `migrations/*.sql` fetch `headRefOid` & `origin/$baseRefName` read-only
-#      and enforce `oc-governor premerge-ddl-audit` BEFORE `gh pr merge` can execute.
+# Security & Correctness Guarantees (OCV5-1193 R2 hardened):
+#   1. Installed-path lockdown: when executed from /usr/*, /bin/*, /sbin/*, or /opt/openclaude/*
+#      (or OC_GH_MERGE_GUARD_SIMULATE_INSTALLED=1), pins REAL_GH=/usr/bin/gh,
+#      GOV_ROOT=/opt/openclaude/harness-gate, GOV_BIN=/opt/openclaude/harness-gate/bin/oc-governor,
+#      and REPO_DIR=/opt/openclaude/openclaude-v5-selfhost, ignoring caller env overrides.
+#   2. Anti-recursion guard: fails closed if REAL_GH resolves to this wrapper script itself.
+#   3. Full-argv pflag-compatible boolean parser: evaluates last-wins effective values across all
+#      arguments (defeating `--help=false` / `--disable-auto=false` early-break smuggling).
+#   4. Physical hard-lock (exit 21) on production hosts (`kl-mirror` / `ser135234097086`) and on
+#      inactive/absent `single-trunk-dogfood.json` hosts whenever merging into a commercial trunk.
+#   5. Server-side SHA lock & anti-TOCTOU: blocks `--auto` on protected trunk PRs, verifies any
+#      user-supplied `--match-head-commit` matches `headRefOid`, and automatically injects
+#      `--match-head-commit "$headRefOid"` on every merge execution (including non-SQL fast-pass).
+#   6. Unpaginated local Git diff & repo identity binding: queries `url`, `baseRefOid`, `headRefOid`
+#      (never relying on 100-file truncated `pr view --json files`), verifies origin repo slug,
+#      fetches exact `baseRefOid` & `headRefOid`, computes `merge-base`, and inspects full
+#      `git diff -z --name-status <merge_base>...<headRefOid>` before allowing merge.
 set -Eeuo pipefail
 
-REAL_GH="${OC_REAL_GH_BIN:-/usr/bin/gh}"
+_self_real="$(readlink -f -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
+if [[ -z "$_self_real" ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to resolve wrapper realpath\n' >&2
+  exit 1
+fi
+
+_is_system_installed=0
+case "$_self_real" in
+  /usr/*|/bin/*|/sbin/*|/opt/openclaude/*)
+    _is_system_installed=1
+    ;;
+esac
+if [[ "${OC_GH_MERGE_GUARD_SIMULATE_INSTALLED:-0}" == "1" ]]; then
+  _is_system_installed=1
+fi
+
+if (( _is_system_installed == 1 )); then
+  REAL_GH="/usr/bin/gh"
+  GOV_ROOT="/opt/openclaude/harness-gate"
+  GOV_BIN="/opt/openclaude/harness-gate/bin/oc-governor"
+  FIXED_REPO_DIR="/opt/openclaude/openclaude-v5-selfhost"
+  FORCE_GUARD="0"
+  unset OC_REAL_GH_BIN OC_GOVERNOR_ROOT OC_V5_GOVERNOR_BIN OC_DOGFOOD_REPO_ROOT \
+    OC_GH_MERGE_GUARD_FORCE OC_GH_MERGE_GUARD_TRUNK_BRANCH \
+    OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER OC_GOVERNOR_TEST_HOSTNAME \
+    OC_GOVERNOR_AUDIT_CMD OC_GOVERNOR_AUDIT_BIN OC_V5_DISABLE_AGENT_AUTO_AUDIT
+else
+  REAL_GH="${OC_REAL_GH_BIN:-/usr/bin/gh}"
+  GOV_ROOT="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
+  GOV_BIN="${OC_V5_GOVERNOR_BIN:-${GOV_ROOT}/bin/oc-governor}"
+  FIXED_REPO_DIR=""
+  FORCE_GUARD="${OC_GH_MERGE_GUARD_FORCE:-0}"
+fi
 
 if [[ ! -x "$REAL_GH" || -d "$REAL_GH" ]]; then
   printf '✗ [gh-pr-merge-guard] REAL_GH binary not found or not executable: %s\n' "$REAL_GH" >&2
   exit 127
 fi
 
-_self_real="$(readlink -f -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
 _gh_real="$(readlink -f -- "$REAL_GH" 2>/dev/null || true)"
-if [[ -n "$_self_real" && -n "$_gh_real" && "$_self_real" == "$_gh_real" ]]; then
+if [[ -n "$_gh_real" && "$_self_real" == "$_gh_real" ]]; then
   printf '✗ [gh-pr-merge-guard] recursive wrapper detected: REAL_GH (%s -> %s) resolves to gh-pr-merge-guard itself\n' "$REAL_GH" "$_gh_real" >&2
   exit 1
 fi
 
-# ── Pure-bash zero-overhead subcommand & flag parser ─────────────────────────
+# ── Full-argv pflag-compatible subcommand & option parser ─────────────────────
+_BOOL_OUT=-1
+_parse_pflag_bool() {
+  case "${1:-}" in
+    true|TRUE|True|1|t|T) _BOOL_OUT=1 ;;
+    false|FALSE|False|0|f|F) _BOOL_OUT=0 ;;
+    *) _BOOL_OUT=-1 ;;
+  esac
+}
+
 cmd1=""
 cmd2=""
 pr_sel=""
-passthrough=0
-after_dd=0
+cli_repo_raw=""
 declare -a repo_args=()
+declare -a user_match_commits=()
+has_match_head_commit=0
+
+after_dd=0
+dd_idx=-1
+merge_before_dd=0
+
+effective_help=0
+effective_version=0
+effective_disable_auto=0
+effective_auto=0
+eff_merge=0
+eff_squash=0
+eff_rebase=0
+saw_malformed_bool=0
+
 argv=("$@")
 argc=$#
 idx=0
@@ -58,73 +119,307 @@ while (( idx < argc )); do
   case "$arg" in
     --)
       after_dd=1
+      dd_idx=$idx
       (( idx += 1 ))
       continue
       ;;
-    -h|--help|--version|--disable-auto)
-      passthrough=1
-      break
+    --help)
+      effective_help=1
+      (( idx += 1 ))
+      continue
       ;;
-    -R|--repo)
-      if (( idx + 1 < argc )); then
-        repo_args=(-R "${argv[idx + 1]}")
-        (( idx += 2 ))
-        continue
+    --help=*)
+      _parse_pflag_bool "${arg#--help=}"
+      if (( _BOOL_OUT == 1 )); then
+        effective_help=1
+      elif (( _BOOL_OUT == 0 )); then
+        effective_help=0
       else
-        passthrough=1
-        break
+        effective_help=0
+        saw_malformed_bool=1
       fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --version)
+      effective_version=1
+      (( idx += 1 ))
+      continue
+      ;;
+    --version=*)
+      _parse_pflag_bool "${arg#--version=}"
+      if (( _BOOL_OUT == 1 )); then
+        effective_version=1
+      elif (( _BOOL_OUT == 0 )); then
+        effective_version=0
+      else
+        effective_version=0
+        saw_malformed_bool=1
+      fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --repo)
+      if (( idx + 1 >= argc )); then
+        printf '✗ [gh-pr-merge-guard] --repo requires an argument\n' >&2
+        exit 2
+      fi
+      cli_repo_raw="${argv[idx + 1]}"
+      repo_args=(-R "$cli_repo_raw")
+      (( idx += 2 ))
+      continue
       ;;
     --repo=*)
-      repo_args=(-R "${arg#--repo=}")
-      (( idx += 1 ))
-      continue
-      ;;
-    -R?*)
-      repo_args=(-R "${arg#-R}")
+      cli_repo_raw="${arg#--repo=}"
+      repo_args=(-R "$cli_repo_raw")
       (( idx += 1 ))
       continue
       ;;
   esac
 
   if [[ -z "$cmd1" ]]; then
-    if [[ "$arg" == -* ]]; then
+    if [[ "$arg" == --* ]]; then
+      (( idx += 1 ))
+      continue
+    fi
+    if [[ "$arg" == -* && "$arg" != "-" ]]; then
+      local_len=${#arg}
+      k=1
+      while (( k < local_len )); do
+        ch="${arg:k:1}"
+        case "$ch" in
+          h) effective_help=1 ;;
+          R)
+            if (( k + 1 < local_len )); then
+              cli_repo_raw="${arg:k+1}"
+              repo_args=(-R "$cli_repo_raw")
+            else
+              if (( idx + 1 >= argc )); then
+                printf '✗ [gh-pr-merge-guard] -R requires an argument\n' >&2
+                exit 2
+              fi
+              cli_repo_raw="${argv[idx + 1]}"
+              repo_args=(-R "$cli_repo_raw")
+              (( idx += 1 ))
+            fi
+            break
+            ;;
+        esac
+        (( k += 1 ))
+      done
       (( idx += 1 ))
       continue
     fi
     cmd1="$arg"
     if [[ "$cmd1" != "pr" ]]; then
-      passthrough=1
-      break
+      exec "$REAL_GH" "$@"
     fi
     (( idx += 1 ))
     continue
   fi
 
   if [[ -z "$cmd2" ]]; then
-    if [[ "$arg" == -* ]]; then
+    if [[ "$arg" == --* ]]; then
+      (( idx += 1 ))
+      continue
+    fi
+    if [[ "$arg" == -* && "$arg" != "-" ]]; then
+      local_len=${#arg}
+      k=1
+      while (( k < local_len )); do
+        ch="${arg:k:1}"
+        case "$ch" in
+          h) effective_help=1 ;;
+          R)
+            if (( k + 1 < local_len )); then
+              cli_repo_raw="${arg:k+1}"
+              repo_args=(-R "$cli_repo_raw")
+            else
+              if (( idx + 1 >= argc )); then
+                printf '✗ [gh-pr-merge-guard] -R requires an argument\n' >&2
+                exit 2
+              fi
+              cli_repo_raw="${argv[idx + 1]}"
+              repo_args=(-R "$cli_repo_raw")
+              (( idx += 1 ))
+            fi
+            break
+            ;;
+        esac
+        (( k += 1 ))
+      done
       (( idx += 1 ))
       continue
     fi
     cmd2="$arg"
     if [[ "$cmd2" != "merge" ]]; then
-      passthrough=1
-      break
+      exec "$REAL_GH" "$@"
     fi
+    merge_before_dd=1
     (( idx += 1 ))
     continue
   fi
 
   case "$arg" in
-    -b|--body|-F|--body-file|-t|--subject|--match-head-commit|-A|--author-email|-[smrad]*[bFtAR])
+    --disable-auto)
+      effective_disable_auto=1
+      (( idx += 1 ))
+      continue
+      ;;
+    --disable-auto=*)
+      _parse_pflag_bool "${arg#--disable-auto=}"
+      if (( _BOOL_OUT == 1 )); then
+        effective_disable_auto=1
+      elif (( _BOOL_OUT == 0 )); then
+        effective_disable_auto=0
+      else
+        effective_disable_auto=0
+        saw_malformed_bool=1
+      fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --auto)
+      effective_auto=1
+      (( idx += 1 ))
+      continue
+      ;;
+    --auto=*)
+      _parse_pflag_bool "${arg#--auto=}"
+      if (( _BOOL_OUT == 0 )); then
+        effective_auto=0
+      else
+        effective_auto=1
+        (( _BOOL_OUT < 0 )) && saw_malformed_bool=1
+      fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --merge)
+      eff_merge=1
+      (( idx += 1 ))
+      continue
+      ;;
+    --merge=*)
+      _parse_pflag_bool "${arg#--merge=}"
+      if (( _BOOL_OUT == 0 )); then
+        eff_merge=0
+      else
+        eff_merge=1
+        (( _BOOL_OUT < 0 )) && saw_malformed_bool=1
+      fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --squash)
+      eff_squash=1
+      (( idx += 1 ))
+      continue
+      ;;
+    --squash=*)
+      _parse_pflag_bool "${arg#--squash=}"
+      if (( _BOOL_OUT == 0 )); then
+        eff_squash=0
+      else
+        eff_squash=1
+        (( _BOOL_OUT < 0 )) && saw_malformed_bool=1
+      fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --rebase)
+      eff_rebase=1
+      (( idx += 1 ))
+      continue
+      ;;
+    --rebase=*)
+      _parse_pflag_bool "${arg#--rebase=}"
+      if (( _BOOL_OUT == 0 )); then
+        eff_rebase=0
+      else
+        eff_rebase=1
+        (( _BOOL_OUT < 0 )) && saw_malformed_bool=1
+      fi
+      (( idx += 1 ))
+      continue
+      ;;
+    --match-head-commit)
+      if (( idx + 1 >= argc )); then
+        printf '✗ [gh-pr-merge-guard] --match-head-commit requires a commit SHA\n' >&2
+        exit 2
+      fi
+      has_match_head_commit=1
+      user_match_commits+=("${argv[idx + 1]}")
       (( idx += 2 ))
       continue
       ;;
-    --body=*|--body-file=*|--subject=*|--match-head-commit=*|--author-email=*|-b?*|-F?*|-t?*|-A?*)
+    --match-head-commit=*)
+      has_match_head_commit=1
+      user_match_commits+=("${arg#--match-head-commit=}")
+      (( idx += 1 ))
+      continue
+      ;;
+    --body|--body-file|--subject|--author-email)
+      if (( idx + 1 >= argc )); then
+        printf '✗ [gh-pr-merge-guard] %s requires an argument\n' "$arg" >&2
+        exit 2
+      fi
+      (( idx += 2 ))
+      continue
+      ;;
+    --body=*|--body-file=*|--subject=*|--author-email=*)
+      (( idx += 1 ))
+      continue
+      ;;
+    --*)
       (( idx += 1 ))
       continue
       ;;
     -*)
+      if [[ "$arg" == "-" ]]; then
+        if [[ -z "$pr_sel" ]]; then
+          pr_sel="$arg"
+        fi
+        (( idx += 1 ))
+        continue
+      fi
+      local_len=${#arg}
+      k=1
+      while (( k < local_len )); do
+        ch="${arg:k:1}"
+        case "$ch" in
+          h) effective_help=1 ;;
+          m) eff_merge=1 ;;
+          s) eff_squash=1 ;;
+          r) eff_rebase=1 ;;
+          R)
+            if (( k + 1 < local_len )); then
+              cli_repo_raw="${arg:k+1}"
+              repo_args=(-R "$cli_repo_raw")
+            else
+              if (( idx + 1 >= argc )); then
+                printf '✗ [gh-pr-merge-guard] -R requires an argument\n' >&2
+                exit 2
+              fi
+              cli_repo_raw="${argv[idx + 1]}"
+              repo_args=(-R "$cli_repo_raw")
+              (( idx += 1 ))
+            fi
+            break
+            ;;
+          b|F|t|A)
+            if (( k + 1 >= local_len )); then
+              if (( idx + 1 >= argc )); then
+                printf '✗ [gh-pr-merge-guard] -%s requires an argument\n' "$ch" >&2
+                exit 2
+              fi
+              (( idx += 1 ))
+            fi
+            break
+            ;;
+        esac
+        (( k += 1 ))
+      done
       (( idx += 1 ))
       continue
       ;;
@@ -138,7 +433,29 @@ while (( idx < argc )); do
   esac
 done
 
-if (( passthrough )) || [[ "$cmd1" != "pr" || "$cmd2" != "merge" ]]; then
+saw_merge_strategy=0
+if (( eff_merge == 1 || eff_squash == 1 || eff_rebase == 1 )); then
+  saw_merge_strategy=1
+fi
+
+if [[ -z "$cmd1" ]] && (( effective_version == 1 && saw_malformed_bool == 0 )); then
+  exec "$REAL_GH" "$@"
+fi
+
+if (( effective_help == 1 && saw_malformed_bool == 0 )); then
+  exec "$REAL_GH" "$@"
+fi
+
+if [[ "$cmd1" != "pr" || "$cmd2" != "merge" ]]; then
+  exec "$REAL_GH" "$@"
+fi
+
+if (( merge_before_dd == 0 )); then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: "--" before "pr merge" subcommand is forbidden\n' >&2
+  exit 2
+fi
+
+if (( effective_disable_auto == 1 && effective_auto == 0 && saw_merge_strategy == 0 && has_match_head_commit == 0 && saw_malformed_bool == 0 )); then
   exec "$REAL_GH" "$@"
 fi
 
@@ -147,12 +464,27 @@ if [[ -n "$pr_sel" && "$pr_sel" == -* ]]; then
   exit 2
 fi
 
-# ── Check single-trunk-dogfood activation on current host ────────────────────
-GOV_ROOT="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
-FORCE_GUARD="${OC_GH_MERGE_GUARD_FORCE:-0}"
+_exec_locked_merge() {
+  local locked_sha="$1"
+  local allow_no_inject="${2:-0}"
+  if (( has_match_head_commit == 1 || allow_no_inject == 1 )); then
+    exec "$REAL_GH" "${argv[@]}"
+  fi
+  local -a final_argv=()
+  if (( dd_idx >= 0 )); then
+    final_argv=("${argv[@]:0:dd_idx}" --match-head-commit "$locked_sha" "${argv[@]:dd_idx}")
+  else
+    final_argv=("${argv[@]}" --match-head-commit "$locked_sha")
+  fi
+  exec "$REAL_GH" "${final_argv[@]}"
+}
 
+# ── Check production host blacklist & single-trunk-dogfood state ──────────────
 _dogfood_info="$(
-  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" OC_GH_MERGE_GUARD_FORCE_VAL="$FORCE_GUARD" python3 - <<'PY'
+  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" \
+  OC_GH_MERGE_GUARD_FORCE_VAL="$FORCE_GUARD" \
+  OC_GH_MERGE_GUARD_LOCKED="$_is_system_installed" \
+  python3 - <<'PY'
 import errno, json, os, socket, stat, sys
 
 PROD_HOST_BLACKLIST = frozenset({"kl-mirror", "ser135234097086"})
@@ -168,7 +500,7 @@ def emit(state: str, trunk: str = "", reason: str = ""):
 
 real_host = socket.gethostname()
 if real_host in PROD_HOST_BLACKLIST:
-    emit("inactive", "", "production host")
+    emit("prod_blocked", "", f"real hostname {real_host} is in production blacklist")
 
 gov_root = os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate"
 if ".." in gov_root.replace("\\", "/").split("/"):
@@ -182,12 +514,13 @@ except Exception:
 def _is_under_opt(p: str) -> bool:
     return p == "/opt/openclaude" or p.startswith("/opt/openclaude/")
 
-in_opt = any(_is_under_opt(p) for p in (gov_root, gov_abs, gov_real))
+locked = os.environ.get("OC_GH_MERGE_GUARD_LOCKED") == "1"
+in_opt = locked or any(_is_under_opt(p) for p in (gov_root, gov_abs, gov_real))
 skip_owner = (not in_opt) and (os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1")
 test_host = os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None
 host_now = test_host.strip() if (isinstance(test_host, str) and test_host.strip()) else real_host
 if host_now in PROD_HOST_BLACKLIST:
-    emit("inactive", "", "production host")
+    emit("prod_blocked", "", f"effective hostname {host_now} is in production blacklist")
 
 dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -208,6 +541,7 @@ try:
         except OSError as exc:
             if exc.errno == errno.ENOENT:
                 state = "absent"
+                reason = f"missing {cur_path}"
                 break
             emit("invalid_config", "", f"unsafe control directory component {cur_path}: {exc.strerror or exc.errno}")
         os.close(cur_fd)
@@ -225,13 +559,14 @@ try:
         except OSError as exc:
             if exc.errno == errno.ENOENT:
                 state = "absent"
+                reason = "single-trunk-dogfood.json absent"
             else:
                 emit("invalid_config", "", f"unsafe single-trunk-dogfood.json: {exc.strerror or exc.errno}")
         if file_fd >= 0:
             fst = os.fstat(file_fd)
             if not stat.S_ISREG(fst.st_mode):
                 emit("invalid_config", "", "single-trunk-dogfood.json is not a regular file")
-            if (fst.st_mode & 0o002) != 0 or (in_opt and ((fst.st_mode & 0o022) != 0 or fst.st_uid != 0)):
+            if (fst.st_mode & 0o002) != 0 or (_is_under_opt(gov_abs) and ((fst.st_mode & 0o022) != 0 or fst.st_uid != 0)):
                 emit("invalid_config", "", "single-trunk-dogfood.json has untrusted owner or writable permissions")
             if fst.st_size > MAX_CONFIG_BYTES:
                 emit("invalid_config", "", "single-trunk-dogfood.json exceeds size limit")
@@ -249,8 +584,12 @@ try:
             tb = doc.get("trunkBranch")
             if not isinstance(cfg_host, str) or not cfg_host.strip() or not isinstance(tb, str) or not tb.strip():
                 emit("invalid_config", "", "missing host or trunkBranch in single-trunk-dogfood.json")
-            if not enabled or cfg_host.strip() != host_now or cfg_host.strip() in PROD_HOST_BLACKLIST:
+            if not enabled:
                 state = "inactive"
+                reason = "single-trunk dogfood enabled=false"
+            elif cfg_host.strip() in PROD_HOST_BLACKLIST or cfg_host.strip() != host_now:
+                state = "inactive"
+                reason = f"configured host {cfg_host.strip()!r} != current host {host_now!r}"
             else:
                 state = "active"
                 trunk_branch = tb.strip()
@@ -266,7 +605,7 @@ finally:
         try: os.close(cur_fd)
         except OSError: pass
 
-if state in ("absent", "inactive") and os.environ.get("OC_GH_MERGE_GUARD_FORCE_VAL") == "1":
+if (not locked) and state in ("absent", "inactive") and os.environ.get("OC_GH_MERGE_GUARD_FORCE_VAL") == "1":
     state = "active"
     trunk_branch = (
         (os.environ.get("OC_GH_MERGE_GUARD_TRUNK_BRANCH") or "").strip()
@@ -282,21 +621,23 @@ _df_state="${_df_fields[0]:-invalid_config}"
 _trunk_branch="${_df_fields[1]:-}"
 _df_reason="${_df_fields[2]:-}"
 
+if [[ "$_df_state" == "prod_blocked" ]]; then
+  printf '✗ [gh-pr-merge-guard] COMMERCIAL_BRANCH_HARD_LOCK: production host is permanently hard-locked (%s)\n' \
+    "${_df_reason:-production blacklist}" >&2
+  exit 21
+fi
+
 if [[ "$_df_state" == "invalid_config" ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: invalid or tampered single-trunk-dogfood.json (%s)\n' \
     "${_df_reason:-invalid_config}" >&2
   exit 1
 fi
 
-if [[ "$_df_state" != "active" || -z "$_trunk_branch" ]]; then
-  exec "$REAL_GH" "$@"
-fi
-
 # ── Inspect PR metadata via REAL_GH (fail-closed on any view error) ──────────
 declare -a view_args=(pr view)
 [[ -n "$pr_sel" ]] && view_args+=("$pr_sel")
 (( ${#repo_args[@]} > 0 )) && view_args+=("${repo_args[@]}")
-view_args+=(--json number,baseRefName,headRefName,headRefOid,files)
+view_args+=(--json number,url,baseRefName,baseRefOid,headRefName,headRefOid)
 
 pr_view_err_file="$(mktemp "${TMPDIR:-/tmp}/oc-gh-merge-guard.XXXXXX")"
 cleanup_tmp() { rm -f -- "$pr_view_err_file" 2>/dev/null || true; }
@@ -316,28 +657,31 @@ fi
 
 set +e
 _pr_parsed="$(
-  python3 - "$_trunk_branch" "$pr_json" <<'PY'
+  python3 - "$_df_state" "$_trunk_branch" "$cli_repo_raw" "$pr_json" "${user_match_commits[@]}" <<'PY'
 import json, re, sys
 
-trunk_raw, pr_raw = sys.argv[1], sys.argv[2]
+df_state, trunk_raw, cli_repo_raw, pr_raw = sys.argv[1:5]
+user_matches = sys.argv[5:]
+
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 
 def norm_branch(b: str) -> str:
     return re.sub(r"^(?:refs/heads/|origin/)", "", (b or "").strip())
 
-AUTO_MIGRATION_DIR_RE = re.compile(r"(?:^|/)migrations/", re.IGNORECASE)
-NON_AUTO_SQL_DIR_RE = re.compile(r"(?:^|/)(?:rollbacks|manual|compensations|deferred|__tests__)/", re.IGNORECASE)
-SQL_TEST_FILE_RE = re.compile(r"(?:\.test|\.spec)\.", re.IGNORECASE)
-SHA40_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+def extract_url_slug(url: str) -> str:
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)/pull/[0-9]+", (url or "").strip(), re.IGNORECASE)
+    if m:
+        return re.sub(r"\.git$", "", m.group(1), flags=re.IGNORECASE).lower()
+    return ""
 
-def is_auto_sql(p: str) -> bool:
-    s = (p or "").replace("\\", "/").lstrip("./").strip()
-    while s.startswith("./"):
-        s = s[2:]
+def extract_cli_slug(raw: str) -> str:
+    s = re.sub(r"\.git/?$", "", (raw or "").strip().strip("/"), flags=re.IGNORECASE)
     if not s:
-        return False
-    if NON_AUTO_SQL_DIR_RE.search(s) or SQL_TEST_FILE_RE.search(s):
-        return False
-    return bool(AUTO_MIGRATION_DIR_RE.search(s)) and s.lower().endswith(".sql")
+        return ""
+    parts = [p for p in s.split("/") if p]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}".lower()
+    return s.lower()
 
 try:
     doc = json.loads(pr_raw)
@@ -350,41 +694,57 @@ if not isinstance(doc, dict):
     sys.exit(2)
 
 num = str(doc.get("number") or "?")
+url = str(doc.get("url") or "").strip()
 base_ref = norm_branch(str(doc.get("baseRefName") or ""))
+base_oid = str(doc.get("baseRefOid") or "").strip().lower()
 head_ref = norm_branch(str(doc.get("headRefName") or "")) or "HEAD"
 head_oid = str(doc.get("headRefOid") or "").strip().lower()
-files_raw = doc.get("files")
 
-if not base_ref or not isinstance(files_raw, list):
-    sys.stderr.write("missing baseRefName or files list in gh pr view response\n")
+if not base_ref:
+    sys.stderr.write("missing baseRefName in gh pr view response\n")
     sys.exit(2)
-
-trunk_norm = norm_branch(trunk_raw)
-ddl_files = []
-for item in files_raw:
-    candidates = []
-    if isinstance(item, str):
-        candidates.append(item)
-    elif isinstance(item, dict):
-        for k in ("path", "previousPath", "previous_filename"):
-            v = item.get(k)
-            if isinstance(v, str) and v.strip():
-                candidates.append(v.strip())
-    for c in candidates:
-        if is_auto_sql(c) and c not in ddl_files:
-            ddl_files.append(c)
-
-needs_audit = (base_ref == trunk_norm) and (len(ddl_files) > 0)
-if needs_audit and not SHA40_RE.fullmatch(head_oid):
+if not SHA40_RE.fullmatch(base_oid):
+    sys.stderr.write(f"invalid or missing 40-hex baseRefOid in gh pr view: {base_oid!r}\n")
+    sys.exit(2)
+if not SHA40_RE.fullmatch(head_oid):
     sys.stderr.write(f"invalid or missing 40-hex headRefOid in gh pr view: {head_oid!r}\n")
     sys.exit(2)
 
+for um in user_matches:
+    um_norm = (um or "").strip().lower()
+    if not SHA40_RE.fullmatch(um_norm) or um_norm != head_oid:
+        sys.stderr.write(
+            f"--match-head-commit ({um!r}) does not match PR #{num} headRefOid ({head_oid})\n"
+        )
+        sys.exit(3)
+
+url_slug = extract_url_slug(url)
+cli_slug = extract_cli_slug(cli_repo_raw)
+if url_slug and cli_slug and url_slug != cli_slug:
+    sys.stderr.write(f"PR url repo ({url_slug}) does not match -R/--repo ({cli_slug})\n")
+    sys.exit(4)
+target_slug = url_slug or cli_slug
+
+trunk_norm = norm_branch(trunk_raw)
+is_commercial_trunk = (base_ref == "feat/v5-aurora-rewrite") or ("v5-aurora-rewrite" in base_ref)
+is_configured_trunk = (df_state == "active") and bool(trunk_norm) and (base_ref == trunk_norm)
+
+if is_commercial_trunk and not (df_state == "active" and trunk_norm == base_ref):
+    sys.stderr.write(
+        f"COMMERCIAL_BRANCH_HARD_LOCK: single-trunk dogfood is not active on this host for {base_ref}\n"
+    )
+    sys.exit(21)
+
+is_protected_trunk = is_commercial_trunk or is_configured_trunk
+
 vals = [
-    "1" if needs_audit else "0",
+    "1" if is_protected_trunk else "0",
     num.replace("\r", "").replace("\n", ""),
     base_ref.replace("\r", "").replace("\n", ""),
+    base_oid,
     head_ref.replace("\r", "").replace("\n", ""),
-    head_oid.replace("\r", "").replace("\n", ""),
+    head_oid,
+    target_slug.replace("\r", "").replace("\n", ""),
 ]
 print("\n".join(vals))
 PY
@@ -392,55 +752,188 @@ PY
 _parse_rc=$?
 set -e
 
-if [[ "$_parse_rc" -ne 0 ]]; then
-  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: malformed PR metadata returned by gh pr view\n' >&2
+if [[ "$_parse_rc" -eq 21 ]]; then
+  printf '✗ [gh-pr-merge-guard] COMMERCIAL_BRANCH_HARD_LOCK: single-trunk dogfood is not active on this host\n' >&2
+  exit 21
+elif [[ "$_parse_rc" -eq 3 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: user --match-head-commit does not match current PR headRefOid\n' >&2
+  exit 1
+elif [[ "$_parse_rc" -eq 4 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: PR repository slug mismatch between URL and -R/--repo\n' >&2
+  exit 1
+elif [[ "$_parse_rc" -ne 0 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: malformed PR metadata returned by gh pr view (require valid 40-hex baseRefOid & headRefOid)\n' >&2
   exit 1
 fi
 
 mapfile -t _pf <<<"$_pr_parsed"
-_needs_audit="${_pf[0]:-0}"
+_is_protected_trunk="${_pf[0]:-0}"
 pr_num="${_pf[1]:-?}"
 baseRefName="${_pf[2]:-}"
-headRefName="${_pf[3]:-HEAD}"
-headRefOid="${_pf[4]:-}"
+baseRefOid="${_pf[3]:-}"
+headRefName="${_pf[4]:-HEAD}"
+headRefOid="${_pf[5]:-}"
+targetRepoSlug="${_pf[6]:-}"
 
-if [[ "$_needs_audit" != "1" ]]; then
-  exec "$REAL_GH" "$@"
+if [[ "$_is_protected_trunk" != "1" ]]; then
+  if (( effective_auto == 1 )); then
+    _exec_locked_merge "$headRefOid" 1
+  fi
+  _exec_locked_merge "$headRefOid" 0
 fi
 
-# ── Locate read-only local git repository & fetch PR / trunk commit objects ──
-REPO_DIR="${OC_DOGFOOD_REPO_ROOT:-/opt/openclaude/openclaude-v5-selfhost}"
-if [[ ! -d "$REPO_DIR" ]] || ! git -C "$REPO_DIR" -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1; then
-  REPO_DIR="$(git -c safe.directory='*' rev-parse --show-toplevel 2>/dev/null || true)"
-fi
-
-if [[ -z "$REPO_DIR" || ! -d "$REPO_DIR" ]] || ! git -C "$REPO_DIR" -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1; then
-  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to locate local git repository for PR #%s DDL audit (checked OC_DOGFOOD_REPO_ROOT=%s)\n' \
-    "$pr_num" "${OC_DOGFOOD_REPO_ROOT:-/opt/openclaude/openclaude-v5-selfhost}" >&2
+if (( effective_auto == 1 )); then
+  printf '✗ [gh-pr-merge-guard] 禁止对单主干 PR 使用 gh pr merge --auto 延迟自动合并（无法锁定受审 headRefOid）；请待检查就绪后直接同步执行 gh pr merge\n' >&2
   exit 1
 fi
 
+# ── Locate local git repository & verify target repository identity ──────────
+if (( _is_system_installed == 1 )); then
+  REPO_DIR="$FIXED_REPO_DIR"
+else
+  REPO_DIR="${OC_DOGFOOD_REPO_ROOT:-/opt/openclaude/openclaude-v5-selfhost}"
+  if [[ ! -d "$REPO_DIR" ]] || ! git -C "$REPO_DIR" -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1; then
+    REPO_DIR="$(git -c safe.directory='*' rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+fi
+
+if [[ -z "$REPO_DIR" || ! -d "$REPO_DIR" ]] || ! git -C "$REPO_DIR" -c safe.directory='*' rev-parse --git-dir >/dev/null 2>&1; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to locate local git repository for PR #%s DDL audit (checked %s)\n' \
+    "$pr_num" "${REPO_DIR:-/opt/openclaude/openclaude-v5-selfhost}" >&2
+  exit 1
+fi
+
+origin_url="$(git -C "$REPO_DIR" -c safe.directory='*' remote get-url origin 2>/dev/null || true)"
+if [[ -z "${origin_url// /}" ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: local repository %s has no origin remote configured\n' "$REPO_DIR" >&2
+  exit 1
+fi
+
+if ! python3 - "$origin_url" "$targetRepoSlug" "$cli_repo_raw" <<'PY'
+import os, re, sys
+
+origin_url, target_slug, cli_repo_raw = [s.strip() for s in sys.argv[1:4]]
+m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", origin_url, re.IGNORECASE)
+if m:
+    origin_slug = m.group(1).lower()
+    if not target_slug or origin_slug != target_slug.lower():
+        sys.stderr.write(
+            f"✗ [gh-pr-merge-guard] FAIL-CLOSED: repository identity mismatch: PR targets {target_slug or '<missing-url-slug>'} "
+            f"but local REPO_DIR origin is {origin_slug}\n"
+        )
+        sys.exit(1)
+elif cli_repo_raw:
+    # Local bare-repo test origin: if caller passed a local path in -R that differs from origin_url, or
+    # if OC_EXPECTED_REPO_SLUG is configured, enforce match.
+    exp = (os.environ.get("OC_EXPECTED_REPO_SLUG") or "").strip().lower()
+    if exp and target_slug and target_slug.lower() != exp:
+        sys.stderr.write(
+            f"✗ [gh-pr-merge-guard] FAIL-CLOSED: repository identity mismatch: PR targets {target_slug} != expected {exp}\n"
+        )
+        sys.exit(1)
+sys.exit(0)
+PY
+then
+  exit 1
+fi
+
+# ── Read-only fetch exact baseRefOid & headRefOid and compute full local diff ─
 set +e
-git -C "$REPO_DIR" -c safe.directory='*' fetch -q origin "$headRefOid" "$baseRefName" 2>/dev/null
-git -C "$REPO_DIR" -c safe.directory='*' fetch -q origin "+refs/heads/${baseRefName}:refs/remotes/origin/${baseRefName}" 2>/dev/null
-if ! git -C "$REPO_DIR" -c safe.directory='*' cat-file -e "${headRefOid}^{commit}" 2>/dev/null; then
-  git -C "$REPO_DIR" -c safe.directory='*' fetch -q origin "$headRefName" "+refs/heads/${baseRefName}:refs/remotes/origin/${baseRefName}" 2>/dev/null
+git -C "$REPO_DIR" -c safe.directory='*' fetch -q origin "$baseRefOid" "$headRefOid" 2>/dev/null
+if ! git -C "$REPO_DIR" -c safe.directory='*' cat-file -e "${baseRefOid}^{commit}" 2>/dev/null || \
+   ! git -C "$REPO_DIR" -c safe.directory='*' cat-file -e "${headRefOid}^{commit}" 2>/dev/null; then
+  git -C "$REPO_DIR" -c safe.directory='*' fetch -q origin \
+    "+refs/heads/${baseRefName}:refs/remotes/origin/${baseRefName}" \
+    "$headRefName" 2>/dev/null
 fi
 set -e
 
+if ! git -C "$REPO_DIR" -c safe.directory='*' cat-file -e "${baseRefOid}^{commit}" 2>/dev/null; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: baseRefOid %s for PR #%s could not be verified in %s (possible cross-repo mismatch or unfetched base)\n' \
+    "$baseRefOid" "$pr_num" "$REPO_DIR" >&2
+  exit 1
+fi
+
 if ! git -C "$REPO_DIR" -c safe.directory='*' cat-file -e "${headRefOid}^{commit}" 2>/dev/null; then
-  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: commit %s for PR #%s could not be fetched from origin in %s\n' \
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: headRefOid %s for PR #%s could not be fetched from origin in %s\n' \
     "$headRefOid" "$pr_num" "$REPO_DIR" >&2
   exit 1
 fi
 
-base_sha="$(git -C "$REPO_DIR" -c safe.directory='*' rev-parse --verify "origin/${baseRefName}^{commit}" 2>/dev/null || true)"
-if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
-  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to resolve origin/%s commit in %s\n' "$baseRefName" "$REPO_DIR" >&2
+merge_base_sha="$(git -C "$REPO_DIR" -c safe.directory='*' merge-base "$baseRefOid" "$headRefOid" 2>/dev/null || true)"
+if [[ ! "$merge_base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to compute merge-base between base %s and head %s in %s\n' \
+    "$baseRefOid" "$headRefOid" "$REPO_DIR" >&2
   exit 1
 fi
 
-GOV_BIN="${OC_V5_GOVERNOR_BIN:-${GOV_ROOT}/bin/oc-governor}"
+set +e
+_has_ddl="$(
+  python3 - "$REPO_DIR" "$merge_base_sha" "$headRefOid" <<'PY'
+import re, subprocess, sys
+
+repo_dir, mb_sha, head_sha = sys.argv[1:4]
+AUTO_MIGRATION_DIR_RE = re.compile(r"(?:^|/)migrations/", re.IGNORECASE)
+NON_AUTO_SQL_DIR_RE = re.compile(r"(?:^|/)(?:rollbacks|manual|compensations|deferred|__tests__)/", re.IGNORECASE)
+SQL_TEST_FILE_RE = re.compile(r"(?:\.test|\.spec)\.", re.IGNORECASE)
+
+def is_auto_sql(p: str) -> bool:
+    s = (p or "").replace("\\", "/").strip()
+    while s.startswith("./"):
+        s = s[2:]
+    if not s:
+        return False
+    if NON_AUTO_SQL_DIR_RE.search(s) or SQL_TEST_FILE_RE.search(s):
+        return False
+    return bool(AUTO_MIGRATION_DIR_RE.search(s)) and s.lower().endswith(".sql")
+
+res = subprocess.run(
+    ["git", "-C", repo_dir, "-c", "safe.directory=*", "diff", "-z", "--name-status", f"{mb_sha}...{head_sha}"],
+    capture_output=True,
+)
+if res.returncode != 0:
+    sys.stderr.write(res.stderr.decode("utf-8", errors="replace"))
+    sys.exit(2)
+
+toks = res.stdout.split(b"\x00")
+paths = []
+i = 0
+while i < len(toks):
+    st = toks[i].decode("utf-8", errors="replace")
+    i += 1
+    if not st:
+        continue
+    if st.startswith(("R", "C")):
+        old_p = toks[i].decode("utf-8", errors="replace") if i < len(toks) else ""
+        new_p = toks[i + 1].decode("utf-8", errors="replace") if i + 1 < len(toks) else ""
+        i += 2
+        if old_p:
+            paths.append(old_p)
+        if new_p:
+            paths.append(new_p)
+    else:
+        fp = toks[i].decode("utf-8", errors="replace") if i < len(toks) else ""
+        i += 1
+        if fp:
+            paths.append(fp)
+
+ddl_hits = [p for p in paths if is_auto_sql(p)]
+print("1" if ddl_hits else "0")
+PY
+)"
+_diff_rc=$?
+set -e
+
+if [[ "$_diff_rc" -ne 0 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: local git diff %s...%s failed in %s\n' \
+    "${merge_base_sha:0:12}" "${headRefOid:0:12}" "$REPO_DIR" >&2
+  exit 1
+fi
+
+if [[ "${_has_ddl// /}" != "1" ]]; then
+  _exec_locked_merge "$headRefOid" 0
+fi
+
 if [[ ! -x "$GOV_BIN" || -d "$GOV_BIN" ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: host governor binary missing or not executable: %s\n' "$GOV_BIN" >&2
   exit 1
@@ -458,7 +951,7 @@ gov_out="$(
     --branch "$headRefName" \
     --target-branch "$baseRefName" \
     --sha "$headRefOid" \
-    --base-ref "$base_sha" \
+    --base-ref "$merge_base_sha" \
     --repo-root "$REPO_DIR" 2>"$gov_err_file"
 )"
 gov_rc=$?
@@ -537,4 +1030,4 @@ if [[ "$verify_rc" -ne 0 ]]; then
 fi
 
 printf '✓ [gh-pr-merge-guard] PR #%s DDL pre-merge audit verified\n' "$pr_num" >&2
-exec "$REAL_GH" "$@"
+_exec_locked_merge "$headRefOid" 0
