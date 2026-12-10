@@ -1013,4 +1013,155 @@ describe('OCV5-1113: Roundtable boardMode, snapshot merge, and byte-budget compa
     assert.equal(servedSnap.roundtable?.roundtableId, 'rt-88888888')
     assert.ok(servedSnap.roundtable?.whiteboard?.consensus.length)
   })
+
+  it('uses progressive tiered summarization instead of degrading to posts:[] when 8.8KB metadata + 7 >4KB posts exceed 13KB', () => {
+    // Reproduces P0 #1: 4 seats + rich briefing + whiteboard (~8.8KB) and 7 posts >4KB UTF-8 each
+    const bigMembers = Array.from({ length: 4 }, (_, i) => ({
+      name: `seat-${i + 1}`,
+      displayName: `专家席位${i + 1}`,
+      agentId: `expert-${i + 1}`,
+      family: 'Gemini 4 Neon',
+      stance: `深度分析架构扩展性、故障隔离边界与工程落地成本的综合立场说明-${i + 1}：` + '详'.repeat(180),
+      selectionReason: `针对本议题的匹配理由说明-${i + 1}：` + '选'.repeat(180),
+      effort: 'high',
+      role: 'worker' as const,
+      status: 'waiting' as const,
+      model: 'antigravity-gemini-4-neon',
+      stepCount: 2,
+      unreadCount: 0,
+      costUsd: 0.04,
+      inputTokens: 3200,
+      outputTokens: 1400,
+    }))
+    const heavyPosts = Array.from({ length: 7 }, (_, i) => ({
+      seq: i + 1,
+      agent: i === 0 ? 'chair-planner' : i === 6 ? 'carbon-judge' : `seat-${((i - 1) % 4) + 1}`,
+      channel: 'roundtable',
+      text: `第 ${i + 1} 条长发言正文：\n\`\`\`ts\nconst round = ${i + 1}\n\`\`\`\n` + '论据与工程权衡细节内容。'.repeat(140),
+      mentions: [],
+      round: i === 0 ? 0 : i <= 4 ? 1 : 2,
+      cycle: 1,
+      tag: (i === 0 ? 'briefing' : i === 6 ? 'judge' : 'position') as 'briefing' | 'judge' | 'position',
+      blindHidden: false,
+    }))
+    const heavySnap = makeRoundtableSnapshot({
+      swarmId: 'rt_4c48095bf527',
+      title: '多模型圆桌架构评审：高并发存储与治理体系选型',
+      phase: 'completed',
+      revision: 12,
+      members: bigMembers,
+      posts: heavyPosts,
+      totalPosts: 7,
+      lastPostSeq: 7,
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        roundtableId: 'rt_4c48095bf527',
+        stage: 'concluded',
+        round: 2,
+        cycle: 1,
+        blindOpeningRevealed: true,
+        planningBriefing: '共享摸排简报背景与事实核查：' + '背景材料与关键指标分析。'.repeat(120),
+        planningRationale: '四席互补分工说明：' + '视角覆盖说明。'.repeat(40),
+        lastVerdict: 'CONVERGED',
+        lastJudgeReason: '各方已在核心分歧上完成收敛并输出可执行决议。',
+        resolutionPath: 'roundtable/resolution-rt_4c48095bf527.md',
+        transcriptPath: 'roundtable/transcript-rt_4c48095bf527.md',
+        resolutionTitle: '存储与治理体系最终决议',
+        resolutionSummary: '最终决议摘要：' + '分阶段落地双写与灰度切换。'.repeat(60),
+        whiteboard: {
+          topic: '高并发存储与治理体系选型',
+          updatedAt: 1_765_000_005_000,
+          updatedByRound: 2,
+          consensus: Array.from({ length: 6 }, (_, idx) => `共识条款 ${idx + 1}：` + '核心架构约定细节。'.repeat(10)),
+          conflicts: [
+            {
+              id: 'c-heavy-1',
+              topic: '首期是否引入跨区多活写入',
+              status: 'resolved',
+              positions: [
+                { member: '专家席位1', stance: '主张同城双活 + 异步灾备，控制写放大。' },
+                { member: '专家席位2', stance: '主张先主备 + 幂等账本，二期演进多活。' },
+              ],
+            },
+          ],
+          decisionsNeeded: [],
+          nextFocus: [],
+          summary: '已收敛并形成决议：' + '关键实施里程碑说明。'.repeat(20),
+        },
+      },
+    })
+
+    // Confirm baseline metadata alone is heavy (~8KB+) and each post > 4KB UTF-8
+    const metaOnlyBytes = Buffer.byteLength(
+      JSON.stringify({
+        swarmId: heavySnap.swarmId,
+        title: heavySnap.title,
+        phase: heavySnap.phase,
+        snapshot: { ...heavySnap, posts: [] },
+      }),
+      'utf8',
+    )
+    assert.ok(metaOnlyBytes > 7_500, `expected heavy metadata > 7.5KB, got ${metaOnlyBytes}B`)
+    for (const p of heavyPosts) {
+      assert.ok(Buffer.byteLength(p.text, 'utf8') > 4_000, `expected post #${p.seq} > 4KB`)
+    }
+
+    // Under 13KB budget: MUST NOT degrade to posts: [], MUST keep summarized posts + paths!
+    const compacted13k = compactSwarmSnapshotToByteBudget(heavySnap, 13_000)
+    const compacted13kBytes = Buffer.byteLength(
+      JSON.stringify({
+        swarmId: compacted13k.swarmId,
+        title: compacted13k.title,
+        phase: compacted13k.phase,
+        snapshot: compacted13k,
+      }),
+      'utf8',
+    )
+    assert.ok(compacted13kBytes <= 13_000, `expected <= 13000B, got ${compacted13kBytes}B`)
+    assert.ok(compacted13k.posts.length > 0, 'must never degrade to posts: [] under 13KB')
+    assert.equal(compacted13k.posts.length, 7, 'all 7 posts should be retained via tiered summarization')
+    assert.equal(compacted13k.totalPosts, 7)
+    assert.equal(compacted13k.truncatedPosts, undefined)
+    assert.ok(
+      compacted13k.posts.some((p) => p.text.includes('…（已摘要，完整内容见圆桌纪要）')),
+      'summarized posts should carry the roundtable summary suffix',
+    )
+    assert.equal(compacted13k.roundtable?.transcriptPath, 'roundtable/transcript-rt_4c48095bf527.md')
+    assert.equal(compacted13k.roundtable?.resolutionPath, 'roundtable/resolution-rt_4c48095bf527.md')
+    assert.equal(compacted13k.roundtable?.stage, 'concluded')
+    assert.equal(isSwarmSnapshot(compacted13k), true)
+    assert.equal(
+      Value.Check(OutboundContentBlock, { kind: 'swarm_snapshot', blockId: 'rt-heavy-13k', snapshot: compacted13k }),
+      true,
+    )
+
+    // Under tight 5KB budget: still preserves posts across rounds with accurate truncatedPosts + paths!
+    const compacted5k = compactSwarmSnapshotToByteBudget(heavySnap, 5_000)
+    const compacted5kBytes = Buffer.byteLength(
+      JSON.stringify({
+        swarmId: compacted5k.swarmId,
+        title: compacted5k.title,
+        phase: compacted5k.phase,
+        snapshot: compacted5k,
+      }),
+      'utf8',
+    )
+    assert.ok(compacted5kBytes <= 5_000, `expected <= 5000B, got ${compacted5kBytes}B`)
+    assert.ok(compacted5k.posts.length >= 2, `expected >= 2 posts even under 5KB, got ${compacted5k.posts.length}`)
+    assert.equal(
+      compacted5k.truncatedPosts,
+      compacted5k.posts.length < 7 ? 7 - compacted5k.posts.length : undefined,
+    )
+    assert.equal(compacted5k.roundtable?.transcriptPath, 'roundtable/transcript-rt_4c48095bf527.md')
+    assert.equal(compacted5k.roundtable?.resolutionPath, 'roundtable/resolution-rt_4c48095bf527.md')
+    assert.equal(isSwarmSnapshot(compacted5k), true)
+
+    // Under 64KB budget (new durable default for roundtable): keeps ALL 7 >4KB posts 100% untruncated!
+    const compacted64k = compactSwarmSnapshotToByteBudget(heavySnap, 64_000)
+    assert.equal(compacted64k.posts.length, 7)
+    assert.equal(compacted64k.truncatedPosts, undefined)
+    for (let i = 0; i < heavyPosts.length; i += 1) {
+      assert.equal(compacted64k.posts[i]!.text, heavyPosts[i]!.text)
+    }
+  })
 })

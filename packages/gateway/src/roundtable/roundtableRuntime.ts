@@ -14,10 +14,11 @@ import {
   executeAddRoundtableMember, executeSteerRoundtable, executeTerminateRoundtableMember,
   type RoundtableControlOpsContext,
 } from './controlOps.js'
-import { runJudgeWithFailover } from './judgeRunner.js'
+import { collectAbsentSeats, formatAbsentSeatsAlertBanner, runJudgeWithFailover } from './judgeRunner.js'
 import { executeRoundtableMemberTurn } from './memberRunner.js'
 import { createInitialWhiteboard } from './parser.js'
 import {
+  DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS,
   DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
   DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
   DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS,
@@ -27,6 +28,7 @@ import {
   resolveRoundtableJudgeEffort,
   resolveRoundtableMemberEffort,
   resolveRoundtableMemberTurnTimeoutMs,
+  resolveRoundtablePlannerEffort,
   ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
   ROUNDTABLE_PLANNER_AGENT,
   ROUNDTABLE_PLANNER_FALLBACK_RATIONALE,
@@ -40,11 +42,12 @@ import type {
   AddRoundtableMemberInput, AddRoundtableMemberResult, ConcludeRoundtableInput,
   ConcludeRoundtableResult, NextRoundInput, NextRoundResult, ParsedJudgeVerdict,
   RoundtableCallbacks, RoundtableMember, RoundtablePost, RoundtableSessionConfig,
-  RoundtableTurnOutcome, SteerRoundtableInput, SteerRoundtableResult,
+  RoundtableTurnOutcome, RoundtableUsageTotals, SteerRoundtableInput, SteerRoundtableResult,
   TerminateRoundtableMemberInput, TerminateRoundtableMemberResult,
 } from './types.js'
 
 export {
+  DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS,
   DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
   DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
   DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS,
@@ -53,6 +56,7 @@ export {
   resolveRoundtableJudgeEffort,
   resolveRoundtableMemberEffort,
   resolveRoundtableMemberTurnTimeoutMs,
+  resolveRoundtablePlannerEffort,
 }
 
 const DEFAULT_ROUNDS_PER_CYCLE = 3
@@ -97,6 +101,8 @@ export class RoundtableSession {
   private lastVerdict?: RoundtableJudgeVerdict
   private lastJudgeReason?: string
   private totalCostUsd = 0
+  private totalInputTokens = 0
+  private totalOutputTokens = 0
   private whiteboard: RoundtableWhiteboard
   private resolutionPath?: string
   private transcriptPath?: string
@@ -214,6 +220,39 @@ export class RoundtableSession {
     }
   }
 
+  getUsageTotals(): RoundtableUsageTotals {
+    const inputTokens = Math.max(0, Math.round(this.totalInputTokens))
+    const outputTokens = Math.max(0, Math.round(this.totalOutputTokens))
+    const totalTokens = inputTokens + outputTokens
+    const cost = Number(this.totalCostUsd.toFixed(6))
+    return {
+      ...(cost > 0 ? { cost } : {}),
+      ...(inputTokens > 0 ? { inputTokens } : {}),
+      ...(outputTokens > 0 ? { outputTokens } : {}),
+      ...(totalTokens > 0 ? { totalTokens } : {}),
+    }
+  }
+
+  private resolveEffectiveMemberTimeoutMs(member: RoundtableMember): number | undefined {
+    const effectiveEffort = resolveRoundtableMemberEffort(this.effort, member.effort)
+    return resolveRoundtableMemberTurnTimeoutMs(
+      this.config.memberTurnTimeoutMs,
+      undefined,
+      effectiveEffort,
+    )
+  }
+
+  private buildOutcome(): RoundtableTurnOutcome {
+    const base = buildRoundtableTurnOutcome(this.stateView())
+    const usageTotals = this.getUsageTotals()
+    const hasUsage =
+      (usageTotals.cost ?? 0) > 0 ||
+      (usageTotals.inputTokens ?? 0) > 0 ||
+      (usageTotals.outputTokens ?? 0) > 0 ||
+      (usageTotals.totalTokens ?? 0) > 0
+    return hasUsage ? { ...base, usageTotals } : base
+  }
+
   private stateView(): SnapshotStateView {
     this.updatedAt = this.now()
     return {
@@ -312,6 +351,7 @@ export class RoundtableSession {
       this.advanceExecutionGenerationIfCancelled()
     }
     member.status = 'working'
+    member.attempts = (member.attempts ?? 0) + 1
     member.lastError = undefined
     member.lastOutcome = undefined
     this.emitSnapshot()
@@ -327,6 +367,7 @@ export class RoundtableSession {
       },
     })
     const hadResumeSessionKey = Boolean(member.resumeSessionKey)
+    const effectiveTimeoutMs = this.resolveEffectiveMemberTimeoutMs(member)
     let outcome: Awaited<ReturnType<typeof executeRoundtableMemberTurn>>
     try {
       outcome = await this.withYieldedParentSlot(() =>
@@ -336,7 +377,7 @@ export class RoundtableSession {
           prompt,
           parentSignal,
           memberAbortControllers: this.memberAbortControllers,
-          memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+          memberTurnTimeoutMs: effectiveTimeoutMs,
           memberMaxTurns: this.memberMaxTurns,
           workspaceDir: this.workspaceDir,
           parentSessionKey: this.sessionKey,
@@ -349,6 +390,8 @@ export class RoundtableSession {
         }),
       )
       this.totalCostUsd += outcome.costDeltaUsd
+      this.totalInputTokens += outcome.tokensInDelta
+      this.totalOutputTokens += outcome.tokensOutDelta
 
       if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
 
@@ -374,7 +417,7 @@ export class RoundtableSession {
             prompt: freshPrompt,
             parentSignal,
             memberAbortControllers: this.memberAbortControllers,
-            memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+            memberTurnTimeoutMs: effectiveTimeoutMs,
             memberMaxTurns: this.memberMaxTurns,
             workspaceDir: this.workspaceDir,
             parentSessionKey: this.sessionKey,
@@ -387,6 +430,8 @@ export class RoundtableSession {
           }),
         )
         this.totalCostUsd += outcome.costDeltaUsd
+        this.totalInputTokens += outcome.tokensInDelta
+        this.totalOutputTokens += outcome.tokensOutDelta
         if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
       }
     } finally {
@@ -401,11 +446,15 @@ export class RoundtableSession {
         member.status = 'waiting'
         member.lastOutcome = 'cancelled'
       } else {
-        member.status = 'stopped'
-        member.lastOutcome = outcome.kind
-        member.lastError =
+        const errText =
           outcome.error ||
           (outcome.kind === 'timeout' ? ROUNDTABLE_MEMBER_TIMEOUT_ERROR : '本轮执行异常')
+        member.status = 'stopped'
+        member.lastOutcome = outcome.kind
+        member.lastError = errText
+        member.failureCount = (member.failureCount ?? 0) + 1
+        member.lastFailureReason = errText
+        member.lastFailureKind = outcome.failureReason === 'max_turns' ? 'max_turns' : outcome.kind
       }
       this.emitSnapshot()
       return { ok: false, consensusSignaled: false }
@@ -417,6 +466,8 @@ export class RoundtableSession {
     member.status = 'waiting'
     member.lastOutcome = 'ok'
     member.lastError = undefined
+    member.lastFailureReason = undefined
+    member.lastFailureKind = undefined
 
     const isBlind = opts.blindRound1 === true && !this.blindOpeningRevealed
     const post = this.appendPost({
@@ -466,6 +517,7 @@ export class RoundtableSession {
     this.emitSnapshot()
 
     const cyclePosts = this.posts.filter((p) => p.seq > opts.cycleStartSeq && !p.blindHidden)
+    const absentSeats = collectAbsentSeats(this.members)
     const prompt = opts.concludingNote !== undefined
       ? buildConcludePrompt({
           topic: this.topic,
@@ -476,6 +528,7 @@ export class RoundtableSession {
           memberNameMap: this.memberNameMap(),
           userNote: opts.concludingNote || undefined,
           planningBriefing: this.planningBriefing,
+          absentSeats,
         })
       : buildJudgePrompt({
           topic: this.topic,
@@ -487,6 +540,7 @@ export class RoundtableSession {
           cyclePosts,
           memberNameMap: this.memberNameMap(),
           planningBriefing: this.planningBriefing,
+          absentSeats,
         })
 
     const res = await this.withYieldedParentSlot(() =>
@@ -502,6 +556,7 @@ export class RoundtableSession {
         leaderModel: this.leaderModel,
         overrideChain: this.config.judgeFailoverModels,
         defaultVerdictOnFailure: opts.concludingNote !== undefined ? 'CONVERGED' : 'NEED_USER_DECISION',
+        absentSeats,
         signal,
         runJudgeTurn: this.config.runJudgeTurn,
         log: this.config.log,
@@ -510,6 +565,8 @@ export class RoundtableSession {
     )
 
     this.totalCostUsd += res.costUsd
+    this.totalInputTokens += res.tokensIn
+    this.totalOutputTokens += res.tokensOut
     this.judgeModel = res.modelUsed
     this.lastVerdict = res.parsed.verdict
     this.lastJudgeReason = res.parsed.reason
@@ -537,7 +594,23 @@ export class RoundtableSession {
     userNote?: string,
   ): Promise<RoundtableTurnOutcome> {
     const title = verdict.resolutionTitle || this.resolutionTitle || this.topic.slice(0, 60)
-    const summary = verdict.resolutionSummary || this.resolutionSummary || this.whiteboard.summary || verdict.reason
+    const baseSummary =
+      verdict.resolutionSummary || this.resolutionSummary || this.whiteboard.summary || verdict.reason
+    const absentSeats = collectAbsentSeats(this.members)
+    const absentBanner = formatAbsentSeatsAlertBanner(absentSeats)
+    const summary =
+      absentBanner && !baseSummary.includes('核心审校维度缺失告警')
+        ? `${absentBanner}\n\n${baseSummary}`
+        : baseSummary
+    const sections =
+      absentBanner && verdict.resolutionSections
+        ? {
+            ...verdict.resolutionSections,
+            conclusion: verdict.resolutionSections.conclusion.includes('核心审校维度缺失告警')
+              ? verdict.resolutionSections.conclusion
+              : `${absentBanner}\n\n${verdict.resolutionSections.conclusion}`,
+          }
+        : verdict.resolutionSections
     this.resolutionTitle = title
     this.resolutionSummary = summary
 
@@ -554,7 +627,7 @@ export class RoundtableSession {
       planningBriefing: this.planningBriefing,
       judgeModel: this.judgeModel,
       totalCostUsd: this.totalCostUsd,
-      sections: verdict.resolutionSections,
+      sections,
       userNote,
       concludedAt: this.now(),
     })
@@ -564,7 +637,7 @@ export class RoundtableSession {
     this.stage = 'concluded'
     this.slotYieldCoordinator.clearParentSpan(this.sessionKey)
     this.emitSnapshot()
-    return buildRoundtableTurnOutcome(this.stateView())
+    return this.buildOutcome()
   }
 
   private transitionPausedForUser(): RoundtableTurnOutcome {
@@ -578,7 +651,7 @@ export class RoundtableSession {
       this.stage = 'paused_for_user'
       this.emitSnapshot()
     }
-    return buildRoundtableTurnOutcome(this.stateView())
+    return this.buildOutcome()
   }
 
   private ensureMembersPopulated(): void {
@@ -625,6 +698,8 @@ export class RoundtableSession {
       }),
     )
     this.totalCostUsd += outcome.costDeltaUsd
+    this.totalInputTokens += outcome.tokensInDelta
+    this.totalOutputTokens += outcome.tokensOutDelta
     this.plannerModel = outcome.plannerModel
 
     if (outcome.kind === 'aborted') {
@@ -690,6 +765,8 @@ export class RoundtableSession {
                   member,
                   expertTeam: this.config.expertTeam,
                   planningBriefing: this.planningBriefing,
+                  maxTurns: this.memberMaxTurns,
+                  timeoutMs: this.resolveEffectiveMemberTimeoutMs(member),
                 }),
                 ctrl.signal,
                 { blindRound1: true, roundForPost: 1, cycleForPost: 1 },
@@ -741,7 +818,13 @@ export class RoundtableSession {
           Promise.all(
             active.map((member) => {
               const chairPostsSinceLastTurn = this.getChairPostsSince(member.lastPostSeq ?? 0)
-              const isNewlyJoined = member.turnsCompleted === 0
+              const isRetryAfterFailure =
+                member.turnsCompleted === 0 &&
+                ((member.attempts ?? 0) > 0 ||
+                  (member.failureCount ?? 0) > 0 ||
+                  Boolean(member.lastFailureReason))
+              const isNewlyJoined =
+                member.turnsCompleted === 0 && !isRetryAfterFailure && member.joinedAtRound > 1
               const promptArgs = {
                 topic: this.topic,
                 round: this.round,
@@ -752,7 +835,11 @@ export class RoundtableSession {
                 chairPostsSinceLastTurn,
                 memberNameMap: nameMap,
                 isNewlyJoined,
+                isRetryAfterFailure,
+                lastFailureReason: member.lastFailureReason,
                 planningBriefing: this.planningBriefing,
+                maxTurns: this.memberMaxTurns,
+                timeoutMs: this.resolveEffectiveMemberTimeoutMs(member),
               }
               return this.runSingleMemberTurn(
                 member,

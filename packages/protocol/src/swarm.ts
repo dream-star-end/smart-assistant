@@ -368,6 +368,89 @@ function compactMinimalSnapshotFallback(
   }
 }
 
+const ROUNDTABLE_SUMMARY_SUFFIX = '…（已摘要，完整内容见圆桌纪要）'
+const ROUNDTABLE_ALL_POSTS_CHAR_TIERS = [2400, 1200, 600, 300, 160] as const
+const ROUNDTABLE_PARTIAL_POSTS_CHAR_TIERS = [600, 300, 160, 80] as const
+
+function compactRoundtablePostText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const suffix = ROUNDTABLE_SUMMARY_SUFFIX
+  if (maxChars <= suffix.length + 12) {
+    return clampTextClosingCodeFence(text, maxChars)
+  }
+  const bodyBudget = Math.max(8, maxChars - suffix.length)
+  const clamped = clampTextClosingCodeFence(text, bodyBudget)
+  if (clamped.endsWith('…')) {
+    return `${clamped.slice(0, -1)}${suffix}`
+  }
+  return `${clamped}\n${suffix}`
+}
+
+function compactRoundtablePostForTier(post: SwarmBoardPost, maxChars: number): SwarmBoardPost {
+  const text = compactRoundtablePostText(post.text, maxChars)
+  const control =
+    post.control?.reason && post.control.reason.length > 120
+      ? { ...post.control, reason: clampSwarmText(post.control.reason, 120) }
+      : post.control
+  return { ...post, text, ...(control ? { control } : {}) }
+}
+
+function buildRoundtablePostPriorityIndices(posts: readonly SwarmBoardPost[]): number[] {
+  const n = posts.length
+  if (n <= 1) return n === 1 ? [0] : []
+  const picked = new Set<number>()
+  const priority: number[] = []
+  // Always keep the latest post first so lastPostSeq stays anchored.
+  picked.add(n - 1)
+  priority.push(n - 1)
+  const seenRounds = new Set<number>()
+  const lastRound = typeof posts[n - 1]?.round === 'number' ? posts[n - 1]!.round! : -1
+  if (lastRound >= 0) seenRounds.add(lastRound)
+  // Next, take the latest post from every other round (newest round -> oldest round).
+  for (let i = n - 2; i >= 0; i -= 1) {
+    const r = posts[i]?.round
+    if (typeof r === 'number' && !seenRounds.has(r)) {
+      seenRounds.add(r)
+      picked.add(i)
+      priority.push(i)
+    }
+  }
+  // Fill remaining slots from newest to oldest.
+  for (let i = n - 2; i >= 0; i -= 1) {
+    if (!picked.has(i)) {
+      picked.add(i)
+      priority.push(i)
+    }
+  }
+  return priority
+}
+
+function pickPostsByPriority(
+  posts: readonly SwarmBoardPost[],
+  priorityIndices: readonly number[],
+  count: number,
+): SwarmBoardPost[] {
+  if (count >= posts.length) return [...posts]
+  if (count <= 0) return []
+  const selected = priorityIndices.slice(0, count).sort((a, b) => a - b)
+  return selected.map((idx) => posts[idx]!)
+}
+
+function compactRoundtableSlimMembers(baseMembers: readonly SwarmMemberSnapshot[]): SwarmMemberSnapshot[] {
+  return baseMembers.map((m) => {
+    const { selectionReason: _sr, ...rest } = m
+    void _sr
+    return {
+      ...rest,
+      ...(m.activity ? { activity: clampSwarmText(m.activity, 40) } : {}),
+      ...(m.lastError ? { lastError: clampSwarmText(m.lastError, 80) } : {}),
+      ...(m.workspaceBranch ? { workspaceBranch: clampSwarmText(m.workspaceBranch, 48) } : {}),
+      ...(m.workspacePath ? { workspacePath: clampSwarmText(m.workspacePath, 48) } : {}),
+      ...(m.stance ? { stance: clampSwarmText(m.stance, 60) } : {}),
+    }
+  })
+}
+
 function compactRoundtableToByteBudget(
   cleanBase: SwarmSnapshot,
   baseMembers: SwarmMemberSnapshot[],
@@ -379,6 +462,7 @@ function compactRoundtableToByteBudget(
   const buildCandidate = (
     posts: SwarmBoardPost[],
     rtMeta: RoundtableSnapshotMeta | undefined,
+    members: SwarmMemberSnapshot[] = baseMembers,
   ): SwarmSnapshot => {
     const truncatedPosts = cleanBase.totalPosts > posts.length ? cleanBase.totalPosts - posts.length : undefined
     return {
@@ -387,45 +471,116 @@ function compactRoundtableToByteBudget(
       ...(cleanBase.startedAt !== undefined ? { startedAt: cleanBase.startedAt } : {}),
       ...(cleanBase.boardMode !== undefined ? { boardMode: cleanBase.boardMode } : {}),
       ...(rtMeta !== undefined ? { roundtable: rtMeta } : {}),
-      members: baseMembers, channels: baseChannels, posts, totalPosts: cleanBase.totalPosts,
+      members, channels: baseChannels, posts, totalPosts: cleanBase.totalPosts,
       ...(truncatedPosts ? { truncatedPosts } : {}),
       ...trailingLastPostSeqField(sourceLastSeq, posts, cleanBase.totalPosts),
       ...dirty,
     }
   }
-  const fitNewestUntruncatedPosts = (rtMeta: RoundtableSnapshotMeta | undefined): SwarmSnapshot | null => {
+  const fitNewestUntruncatedPosts = (
+    rtMeta: RoundtableSnapshotMeta | undefined,
+    members: SwarmMemberSnapshot[],
+  ): { candidate: SwarmSnapshot; keptCount: number } | null => {
     const n = cleanBase.posts.length
     if (n === 0) return null
-    if (!envelopeFits(buildCandidate(cleanBase.posts.slice(-1), rtMeta))) return null
+    if (!envelopeFits(buildCandidate(cleanBase.posts.slice(-1), rtMeta, members))) return null
     let lo = 1
     let hi = n
     let best = 1
     while (lo <= hi) {
       const mid = (lo + hi) >> 1
-      if (envelopeFits(buildCandidate(cleanBase.posts.slice(-mid), rtMeta))) {
+      if (envelopeFits(buildCandidate(cleanBase.posts.slice(-mid), rtMeta, members))) {
         best = mid
         lo = mid + 1
       } else {
         hi = mid - 1
       }
     }
-    return buildCandidate(cleanBase.posts.slice(-best), rtMeta)
+    return { candidate: buildCandidate(cleanBase.posts.slice(-best), rtMeta, members), keptCount: best }
   }
 
   const fullRt = cleanBase.roundtable
   const slimRt = fullRt ? compactRoundtableSnapshotMeta(fullRt, 'slim') : undefined
   const minimalRt = fullRt ? compactRoundtableSnapshotMeta(fullRt, 'minimal') : undefined
+  const bareRtWithPaths = fullRt
+    ? {
+        ...compactRoundtableSnapshotMeta(fullRt, 'bare'),
+        ...(fullRt.resolutionPath !== undefined ? { resolutionPath: fullRt.resolutionPath } : {}),
+        ...(fullRt.transcriptPath !== undefined ? { transcriptPath: fullRt.transcriptPath } : {}),
+      }
+    : undefined
+  const slimMembers = compactRoundtableSlimMembers(baseMembers)
+  const n = cleanBase.posts.length
 
-  const withFullRt = fitNewestUntruncatedPosts(fullRt)
-  if (withFullRt) return withFullRt
+  if (n > 0) {
+    // Phase 1: Keep as many newest untruncated posts as possible when they fit cleanly.
+    const withFullRt = fitNewestUntruncatedPosts(fullRt, baseMembers)
+    if (withFullRt && withFullRt.keptCount >= Math.min(2, n)) {
+      return withFullRt.candidate
+    }
+    if (slimRt) {
+      const withSlimRt = fitNewestUntruncatedPosts(slimRt, baseMembers)
+      if (withSlimRt && withSlimRt.keptCount >= Math.max(Math.min(2, n), Math.ceil(n / 2))) {
+        return withSlimRt.candidate
+      }
+    }
 
-  if (slimRt) {
-    const withSlimRt = fitNewestUntruncatedPosts(slimRt)
-    if (withSlimRt) return withSlimRt
+    // Phase 2a: Progressive tiered post summarization keeping ALL posts across rounds.
+    const metaTiers: ReadonlyArray<{ rt: RoundtableSnapshotMeta | undefined; members: SwarmMemberSnapshot[] }> =
+      fullRt
+        ? [
+            { rt: fullRt, members: baseMembers },
+            { rt: slimRt, members: baseMembers },
+            { rt: minimalRt, members: slimMembers },
+            { rt: bareRtWithPaths, members: slimMembers },
+          ]
+        : [
+            { rt: undefined, members: baseMembers },
+            { rt: undefined, members: slimMembers },
+          ]
+
+    for (const { rt, members } of metaTiers) {
+      if (!envelopeFits(buildCandidate([], rt, members))) continue
+      for (const maxChars of ROUNDTABLE_ALL_POSTS_CHAR_TIERS) {
+        const summarized = cleanBase.posts.map((p) => compactRoundtablePostForTier(p, maxChars))
+        const cand = buildCandidate(summarized, rt, members)
+        if (envelopeFits(cand)) return cand
+      }
+    }
+
+    // Phase 2b: Partial summarized posts prioritized across rounds so we never drop to posts: []
+    // whenever at least one summarized post fits.
+    const priorityIndices = buildRoundtablePostPriorityIndices(cleanBase.posts)
+    let singlePostFallback: SwarmSnapshot | null = null
+    for (const { rt, members } of metaTiers) {
+      if (!envelopeFits(buildCandidate([], rt, members))) continue
+      for (const maxChars of ROUNDTABLE_PARTIAL_POSTS_CHAR_TIERS) {
+        const summarized = cleanBase.posts.map((p) => compactRoundtablePostForTier(p, maxChars))
+        if (!envelopeFits(buildCandidate(pickPostsByPriority(summarized, priorityIndices, 1), rt, members))) {
+          continue
+        }
+        let lo = 1
+        let hi = n
+        let best = 1
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1
+          if (envelopeFits(buildCandidate(pickPostsByPriority(summarized, priorityIndices, mid), rt, members))) {
+            best = mid
+            lo = mid + 1
+          } else {
+            hi = mid - 1
+          }
+        }
+        const cand = buildCandidate(pickPostsByPriority(summarized, priorityIndices, best), rt, members)
+        if (best >= Math.min(2, n)) return cand
+        if (!singlePostFallback) singlePostFallback = cand
+      }
+    }
+    if (singlePostFallback) return singlePostFallback
   }
 
   for (const rtMeta of fullRt ? [fullRt, slimRt, minimalRt] : [undefined]) {
-    const noPostsCand = buildCandidate([], rtMeta)
+    const noPostsCand = buildCandidate([], rtMeta, baseMembers)
     if (envelopeFits(noPostsCand)) return noPostsCand
   }
   return null
@@ -457,6 +612,7 @@ export function compactSwarmSnapshotToByteBudget(snap: SwarmSnapshot, maxBytes: 
     ...(m.workspaceBranch ? { workspaceBranch: clampSwarmText(m.workspaceBranch, 64) } : {}),
     ...(m.workspacePath ? { workspacePath: clampSwarmText(m.workspacePath, 80) } : {}),
     ...(m.stance ? { stance: clampSwarmText(m.stance, 120) } : {}),
+    ...(m.selectionReason ? { selectionReason: clampSwarmText(m.selectionReason, 120) } : {}),
   }))
   const baseChannels = cleanBase.channels.map((c) => ({
     ...c, ...(c.topic ? { topic: clampSwarmText(c.topic, 80) } : {}),

@@ -8,8 +8,23 @@
  *   - 单贴引用按钮、Markdown 富文本与 `@席位` / `#序号` 页内导航。
  */
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { AlertTriangle, ChevronDown, Compass, Eye, EyeOff, Lock, Scale, User } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Compass,
+  Copy,
+  Eye,
+  EyeOff,
+  FileText,
+  Lock,
+  PauseCircle,
+  Scale,
+  User,
+} from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
 import { Badge, StatusPill } from "../ui";
@@ -248,6 +263,77 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
   );
 });
 
+function RoundtableArchivePathRow({
+  label,
+  path,
+  pathTestId,
+  copyTestId,
+}: {
+  label: string;
+  path: string;
+  pathTestId: string;
+  copyTestId: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(path);
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, 1500);
+    } catch {
+      // Clipboard unavailable in restricted context; path remains selectable.
+    }
+  };
+
+  return (
+    <div className="oc-surface-recessed flex items-center gap-2 rounded-xl border border-border/75 px-3 py-2 text-left">
+      <FileText size={14} aria-hidden className="shrink-0 text-accent" />
+      <div className="min-w-0 flex-1">
+        <div className="text-micro font-medium text-muted">{label}</div>
+        <div
+          data-testid={pathTestId}
+          title={path}
+          className="select-all truncate font-mono text-caption text-fg"
+        >
+          {path}
+        </div>
+      </div>
+      <button
+        type="button"
+        data-testid={copyTestId}
+        onClick={() => void handleCopy()}
+        aria-label={`复制${label}路径`}
+        className="oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-micro font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+      >
+        {copied ? (
+          <>
+            <Check size={12} aria-hidden className="text-success" />
+            <span className="text-success">已复制</span>
+          </>
+        ) : (
+          <>
+            <Copy size={12} aria-hidden />
+            <span>复制路径</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
+
 export type RoundtableFeedProps = {
   snapshot: SwarmSnapshot;
   posts: readonly SwarmBoardPost[];
@@ -377,7 +463,103 @@ export function RoundtableFeed({
       );
     }
 
-    if (snapshot.posts.length === 0 && snapshot.roundtable?.stage === "planning") {
+    const rtStage = snapshot.roundtable?.stage;
+    const isError = snapshot.phase === "error";
+    const isPaused = rtStage === "paused_for_user" || snapshot.phase === "interrupted";
+    const isConcluded = rtStage === "concluded" || (snapshot.phase === "completed" && !isPaused);
+    const archivedCount = Math.max(snapshot.truncatedPosts ?? 0, snapshot.totalPosts ?? 0);
+    const hasArchivedPosts = (snapshot.truncatedPosts ?? 0) > 0 || snapshot.totalPosts > 0;
+    const transcriptPath = snapshot.roundtable?.transcriptPath?.trim() || "";
+    const resolutionPath = snapshot.roundtable?.resolutionPath?.trim() || "";
+
+    if (snapshot.posts.length === 0 && (isConcluded || isError || hasArchivedPosts)) {
+      const heading = isError
+        ? hasArchivedPosts
+          ? `本场圆桌异常结束，共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`
+          : "本场圆桌异常结束"
+        : isConcluded
+          ? hasArchivedPosts
+            ? `本场圆桌已完成，共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`
+            : "本场圆桌已完成"
+          : isPaused
+            ? `本场圆桌已暂停，共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`
+            : `共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`;
+      const description =
+        isError && !hasArchivedPosts
+          ? "本场圆桌未产生有效讨论记录，可查看上方席位状态或重新发起讨论。"
+          : hasArchivedPosts
+            ? "右侧活体白板保留了核心共识、分歧与决议摘要；如需查阅逐条发言全文，可查看下方归档纪要文件。"
+            : "右侧活体白板与决议摘要已保留本场结论。";
+
+      return (
+        <div
+          data-testid="roundtable-feed-archived"
+          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-3 rounded-2xl border border-border/80 bg-surface/85 px-5 py-6 text-center"
+        >
+          <span
+            className={cn(
+              "oc-icon-badge flex size-10 items-center justify-center rounded-2xl",
+              isError
+                ? "oc-icon-badge-danger"
+                : isConcluded
+                  ? "oc-icon-badge-success"
+                  : "oc-icon-badge-accent",
+            )}
+          >
+            {isError ? (
+              <AlertTriangle size={20} aria-hidden />
+            ) : isConcluded ? (
+              <CheckCircle2 size={20} aria-hidden />
+            ) : (
+              <Archive size={20} aria-hidden />
+            )}
+          </span>
+          <div className="space-y-1">
+            <p className="text-body font-semibold text-fg">{heading}</p>
+            <p className="text-caption leading-relaxed text-muted">{description}</p>
+          </div>
+          {(transcriptPath || resolutionPath) && (
+            <div className="mt-1 w-full space-y-2">
+              {transcriptPath && (
+                <RoundtableArchivePathRow
+                  label="完整圆桌纪要"
+                  path={transcriptPath}
+                  pathTestId="roundtable-archive-transcript-path"
+                  copyTestId="roundtable-copy-transcript-path"
+                />
+              )}
+              {resolutionPath && (
+                <RoundtableArchivePathRow
+                  label="圆桌决议书"
+                  path={resolutionPath}
+                  pathTestId="roundtable-archive-resolution-path"
+                  copyTestId="roundtable-copy-resolution-path"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (snapshot.posts.length === 0 && isPaused) {
+      return (
+        <div
+          data-testid="roundtable-feed-paused-empty"
+          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl border border-border/80 bg-surface/85 px-5 py-6 text-center"
+        >
+          <span className="oc-icon-badge oc-icon-badge-warning flex size-10 items-center justify-center rounded-2xl">
+            <PauseCircle size={20} aria-hidden />
+          </span>
+          <p className="text-body font-semibold text-fg">圆桌讨论已暂停</p>
+          <p className="text-caption leading-relaxed text-muted">
+            当前尚未产生席位发言，可在下方发送指示或点击「再辩一轮」继续推进讨论。
+          </p>
+        </div>
+      );
+    }
+
+    if (snapshot.posts.length === 0 && rtStage === "planning") {
       const plannerModelLabel = humanizeSwarmModel(snapshot.roundtable?.plannerModel);
       return (
         <div

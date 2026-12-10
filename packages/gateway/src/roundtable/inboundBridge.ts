@@ -18,7 +18,7 @@ import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
 import type { PromptQueueExecutionFence } from '../session/types.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
-import { collectPlannerCandidates } from './planner.js'
+import { collectPlannerCandidates, resolveRoundtablePlannerEffort } from './planner.js'
 import { buildRoundtableRoster } from './rosterBuilder.js'
 import {
   getOrCreateDefaultRoundtableManager,
@@ -35,7 +35,20 @@ import {
   persistSidebandRoundtableConclusion,
   type RoundtableTurnReservation,
 } from './turnPersistence.js'
-import type { RoundtableCallbacks, RoundtableTurnOutcome } from './types.js'
+import type { RoundtableCallbacks, RoundtableTurnOutcome, RoundtableUsageTotals } from './types.js'
+
+function pickNonEmptyUsageTotals(usage?: RoundtableUsageTotals): RoundtableUsageTotals | undefined {
+  if (!usage) return undefined
+  if (
+    (usage.cost ?? 0) > 0 ||
+    (usage.inputTokens ?? 0) > 0 ||
+    (usage.outputTokens ?? 0) > 0 ||
+    (usage.totalTokens ?? 0) > 0
+  ) {
+    return usage
+  }
+  return undefined
+}
 
 export function isRoundtableRuntimeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OPENCLAUDE_ROUNDTABLE_RUNTIME !== '0'
@@ -146,6 +159,7 @@ export async function executeRoundtableInboundTurn(
     paused?: RoundtableSession,
   ): Promise<RoundtableTurnOutcome> => {
     const pausedSnapshot = latestSnapshot ?? paused?.buildSnapshot() ?? null
+    const pausedUsage = pickNonEmptyUsageTotals(paused?.getUsageTotals())
     if (reservation && !reservation.cancelledBeforeStart) {
       await persistRoundtableTurn({
         host,
@@ -161,6 +175,7 @@ export async function executeRoundtableInboundTurn(
         requestId: turnOpts.safeRequestId,
         model: persistModel,
         traceId: safeTraceId,
+        ...(pausedUsage ? { usageTotals: pausedUsage } : {}),
       })
     }
     host.deliver({ ...out, blocks: [], isFinal: true }, undefined)
@@ -235,6 +250,9 @@ export async function executeRoundtableInboundTurn(
       },
       async onControlConcluded(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot) {
         if (activeTurnOut) return
+        const usageTotals = pickNonEmptyUsageTotals(
+          outcome.usageTotals ?? activeRtSession?.getUsageTotals(),
+        )
         const persisted = await persistSidebandRoundtableConclusion({
           host,
           session,
@@ -243,6 +261,7 @@ export async function executeRoundtableInboundTurn(
           summaryText: outcome.summaryText,
           model: persistModel,
           traceId: safeTraceId,
+          ...(usageTotals ? { usageTotals } : {}),
         })
         host.deliver(
           {
@@ -355,6 +374,7 @@ export async function executeRoundtableInboundTurn(
         sessionKey,
         roundtableId,
         parentEffort: turnOpts.safeEffortLevel ?? undefined,
+        plannerEffort: resolveRoundtablePlannerEffort(turnOpts.safeEffortLevel ?? undefined),
         memberDefaultEffort: resolveRoundtableMemberEffort(turnOpts.safeEffortLevel ?? undefined),
         judgeEffort: resolveRoundtableJudgeEffort(turnOpts.safeEffortLevel ?? undefined),
         lockedExpertTeam: hasLockedExpertTeam,
@@ -369,6 +389,9 @@ export async function executeRoundtableInboundTurn(
 
     const finalSnapshot = latestSnapshot ?? activeRtSession?.buildSnapshot() ?? null
     const persistStatus = wasAborted || outcome.pausedByUserStop ? 'interrupted' : 'completed'
+    const usageTotals = pickNonEmptyUsageTotals(
+      outcome.usageTotals ?? activeRtSession?.getUsageTotals(),
+    )
     await persistRoundtableTurn({
       host,
       session,
@@ -383,6 +406,7 @@ export async function executeRoundtableInboundTurn(
       requestId: turnOpts.safeRequestId,
       model: persistModel,
       traceId: safeTraceId,
+      ...(usageTotals ? { usageTotals } : {}),
     })
 
     host.deliver(
@@ -419,6 +443,7 @@ export async function executeRoundtableInboundTurn(
     const msg = err instanceof Error ? err.message : String(err)
     const errorText = `[error] 圆桌运行异常：${msg}`
     if (reservation && !reservation.cancelledBeforeStart) {
+      const errorUsage = pickNonEmptyUsageTotals(activeRtSession?.getUsageTotals())
       await persistRoundtableTurn({
         host,
         session,
@@ -435,6 +460,7 @@ export async function executeRoundtableInboundTurn(
         traceId: safeTraceId,
         errorCode: 'ROUNDTABLE_EXECUTION_ERROR',
         errorDetail: msg,
+        ...(errorUsage ? { usageTotals: errorUsage } : {}),
       }).catch((persistErr) =>
         host.log.warn('roundtable_error_persist_failed', { sessionKey }, persistErr as Error),
       )

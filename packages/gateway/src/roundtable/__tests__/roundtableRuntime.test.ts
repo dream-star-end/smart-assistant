@@ -32,6 +32,7 @@ import {
   resolveRoundtableJudgeEffort,
   resolveRoundtableMemberEffort,
   resolveRoundtableMemberTurnTimeoutMs,
+  resolveUniqueMemberName,
   ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
   ROUNDTABLE_PLANNER_AGENT,
   ROUNDTABLE_PLANNER_FALLBACK_RATIONALE,
@@ -43,6 +44,11 @@ import {
   type RoundtableMemberCallInput,
   type RoundtablePlannerCallInput,
 } from '../index.js'
+import {
+  clipAtNaturalBoundary,
+  DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS,
+  resolveRoundtablePlannerEffort,
+} from '../planner.js'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'rt-test-'): string {
@@ -712,8 +718,14 @@ describe('roundtableHandoff path traversal guard & tail injection', () => {
   })
 })
 
-describe('Roundtable OCV5-1128 effort passthrough, no tool/timeout caps, and opt-in timeout', () => {
-  it('passes through full parent and per-seat/judge reasoning effort (including xhigh) without forced downgrade', async () => {
+describe('Roundtable effort inheritance, deep-analysis prompts, and swarm-aligned idle-watchdog timeout', () => {
+  it('inherits parent xhigh without hidden downgrade across planner, members, and judge while preserving explicit overrides', async () => {
+    assert.equal(resolveRoundtablePlannerEffort(undefined), 'medium')
+    assert.equal(resolveRoundtablePlannerEffort('xhigh'), 'xhigh')
+    assert.equal(resolveRoundtablePlannerEffort('high'), 'high')
+    assert.equal(resolveRoundtablePlannerEffort('medium'), 'medium')
+    assert.equal(resolveRoundtablePlannerEffort('low'), 'low')
+
     assert.equal(resolveRoundtableMemberEffort(undefined), 'medium')
     assert.equal(resolveRoundtableMemberEffort('xhigh'), 'xhigh')
     assert.equal(resolveRoundtableMemberEffort('high'), 'high')
@@ -851,10 +863,10 @@ describe('Roundtable OCV5-1128 effort passthrough, no tool/timeout caps, and opt
     assert.match(concludePrompt, /SHARED_BRIEFING_FACT/)
   })
 
-  it('defaults memberTurnTimeoutMs to 300s (with 0 escape hatch) and marks timed-out seat stopped/failed in snapshot & artifacts', async () => {
-    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, 300_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), 300_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), 300_000)
+  it('disables short wall-clock memberTurnTimeoutMs by default (relying on delegate idle watchdog) while supporting explicit opt-in timeouts and marking timed-out seat stopped/failed in snapshot & artifacts', async () => {
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '45000'), 45_000)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '0'), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(0, '45000'), undefined)
@@ -1603,7 +1615,7 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
     for (const p of [r1, r2, steer]) {
       assert.match(p, /严禁尝试写入任何文件或附件/)
       assert.match(p, /generated\//)
-      assert.match(p, /只读核查不超过数次关键读取即可收口/)
+      assert.match(p, /严禁对同一失败命令或不可读归档反复试错空转/)
       assert.match(p, /全部观点直接以精炼正文/)
     }
     assert.match(r2, /### 议题目标/)
@@ -1630,7 +1642,10 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
     assert.equal(normalizeDelegateMaxTurns(0), undefined)
     assert.equal(normalizeDelegateMaxTurns(-5), undefined)
 
-    // 2) Gateway executors pass planner=20, member=12, judge=8 and mint fresh sessionKey when resumeSessionKey is cleared
+    // 2) Gateway executors pass planner=60, member=80, judge=20 and mint fresh sessionKey when resumeSessionKey is cleared
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS, 80)
+    assert.equal(DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS, 60)
+    assert.equal(DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS, 20)
     const capturedCalls: Array<Record<string, unknown>> = []
     const executors = createGatewayRoundtableExecutors({
       host: {
@@ -1987,5 +2002,322 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
     const readOnlyPrompt = buildDelegateTaskPrompt('评估架构', undefined, false, true)
     assert.doesNotMatch(readOnlyPrompt, /【产物纪律】/)
     assert.doesNotMatch(readOnlyPrompt, /\/home\/agent\/\.openclaude\/generated\//)
+  })
+})
+
+describe('Roundtable P0/P1/P2 runtime guards (swarm-aligned depth, retry framing, absent seats, usage, naming & archives)', () => {
+  it('preserves user xhigh effort without hidden downgrade, disables default wall-clock cutoff, and injects anti-loop & archive guidance without file-count caps', async () => {
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS, 80)
+    assert.equal(DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS, undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'medium'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'high'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'xhigh'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '180000', 'high'), 180_000)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(0, '180000', 'high'), undefined)
+
+    const workspaceDir = makeTempDir('rt-p0-cap-')
+    let plannerEffortSeen: string | undefined
+    let plannerPromptSeen = ''
+    let openingPromptSeen = ''
+    let judgePromptSeen = ''
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_p0_cap',
+      sessionKey: 'agent:main:webchat:dm:p0cap',
+      sessionId: 's-p0cap',
+      topic: '审查工作区代码与 dataset.zip 归档',
+      workspaceDir,
+      leaderModel: 'antigravity-gemini-4-neon',
+      parentAgentId: 'main',
+      effort: 'xhigh',
+      roundsPerCycle: 1,
+      members: [],
+      fallbackMembers: makeMembers().slice(0, 1),
+      callbacks: { onSnapshot: () => {} },
+      runPlannerTurn: async (input) => {
+        plannerEffortSeen = input.effort
+        plannerPromptSeen = input.prompt
+        return {
+          ok: true,
+          output: JSON.stringify({
+            briefing: '发现 dataset.zip，只读沙箱不可解包。',
+            rationale: '深入摸排后组局',
+            members: [
+              {
+                name: 'code-auditor',
+                displayName: '代码审查官',
+                model: 'gpt-6.2-astra',
+                stance: '核查核心模块实现与边界条件',
+              },
+            ],
+          }),
+          tokensIn: 1200,
+          tokensOut: 400,
+          costUsd: 0.012,
+        }
+      },
+      runMemberTurn: async (input) => {
+        openingPromptSeen = input.prompt
+        return {
+          ok: true,
+          output: '[tag: position] 基于已解压源码完成审查',
+          tokensIn: 2000,
+          tokensOut: 500,
+          costUsd: 0.02,
+        }
+      },
+      runJudgeTurn: async (input) => {
+        judgePromptSeen = input.prompt
+        return {
+          ok: true,
+          output: makeJudgeJson('CONVERGED'),
+          tokensIn: 1500,
+          tokensOut: 300,
+          costUsd: 0.015,
+        }
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded')
+    assert.equal(plannerEffortSeen, 'xhigh', 'Phase 0 planner effort must inherit parent xhigh without hidden downgrade')
+    assert.doesNotMatch(plannerPromptSeen, /8~12 次/)
+    assert.match(plannerPromptSeen, /\.zip/)
+    assert.match(plannerPromptSeen, /严禁.*反复调用 Bash/)
+    assert.match(openingPromptSeen, /防死循环步数兜底为 80 步/)
+    assert.doesNotMatch(openingPromptSeen, /时间预算为/)
+    assert.doesNotMatch(openingPromptSeen, /5~8 个关键文件/)
+    assert.match(openingPromptSeen, /\.zip/)
+    assert.match(judgePromptSeen, /\.zip/)
+
+    // Usage totals aggregate planner + member + judge
+    assert.deepEqual(outcome.usageTotals, {
+      cost: 0.047,
+      inputTokens: 4700,
+      outputTokens: 1200,
+      totalTokens: 5900,
+    })
+  })
+
+  it('frames Round 2 retry of Round 1 failed/timed-out seat as failure retry (NOT newly joined), accounts failed usage, and alerts judge/resolution on absent seats', async () => {
+    const workspaceDir = makeTempDir('rt-retry-absent-')
+    const criticPrompts: string[] = []
+    let judgePromptSeen = ''
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_retry_absent',
+      sessionKey: 'agent:main:webchat:dm:retryabs',
+      sessionId: 's-retryabs',
+      topic: '实证数据复现与验证审查',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 2,
+      memberTurnTimeoutMs: 50,
+      members: makeMembers().slice(0, 2),
+      callbacks: { onSnapshot: () => {} },
+      runMemberTurn: async (input) => {
+        if (input.member.name === 'critic') {
+          criticPrompts.push(input.prompt)
+          if (criticPrompts.length === 1) {
+            // Round 1: timeout with partial usage returned on abort
+            await new Promise<void>((resolve) => {
+              input.signal.addEventListener('abort', () => resolve(), { once: true })
+            })
+            return {
+              ok: false,
+              output: '',
+              timedOut: true,
+              cancelled: false,
+              tokensIn: 3100,
+              tokensOut: 400,
+              costUsd: 0.031,
+            }
+          }
+          // Round 2: error_max_turns with usage
+          return {
+            ok: false,
+            output: '',
+            error: 'error_max_turns',
+            tokensIn: 2900,
+            tokensOut: 300,
+            costUsd: 0.029,
+          }
+        }
+        return {
+          ok: true,
+          output:
+            input.member.turnsCompleted === 0
+              ? '[tag: position] architect 第 1 轮完成审查'
+              : '[tag: synthesis] architect 第 2 轮收敛',
+          tokensIn: 1000,
+          tokensOut: 200,
+          costUsd: 0.01,
+        }
+      },
+      runJudgeTurn: async (input) => {
+        judgePromptSeen = input.prompt
+        return {
+          ok: true,
+          output: makeJudgeJson('CONVERGED'),
+          tokensIn: 800,
+          tokensOut: 200,
+          costUsd: 0.01,
+        }
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded')
+    assert.equal(criticPrompts.length, 2, 'critic must attempt both Round 1 and Round 2')
+
+    // Round 2 prompt for failed Round 1 seat must NOT say newly joined, and MUST say retry after failure
+    const round2CriticPrompt = criticPrompts[1]!
+    assert.doesNotMatch(round2CriticPrompt, /新受邀加入/)
+    assert.match(round2CriticPrompt, /失败后重试/)
+    assert.match(round2CriticPrompt, /本轮思考或检索超时/)
+
+    // Judge prompt must explicitly warn about absent seat (0 turns completed, 2 failures)
+    assert.match(judgePromptSeen, /缺席席位与未覆盖审校维度告警/)
+    assert.match(judgePromptSeen, /风险审查/)
+    assert.match(judgePromptSeen, /累计失败\/超时 2 次/)
+    assert.match(judgePromptSeen, /工具步数达到上限（max_turns=80）/)
+
+    // Final summary & resolution artifact must prominently show missing review dimension alert at top
+    assert.match(outcome.summaryText, /核心审校维度缺失告警/)
+    assert.match(outcome.summaryText, /累计失败\/超时 2 次/)
+    const resMd = readFileSync(outcome.resolutionPath!, 'utf8')
+    assert.match(resMd, /核心审校维度缺失告警/)
+    assert.match(resMd, /缺席审校维度补审提示/)
+
+    // Failed/timed-out seat cost & tokens MUST be counted in member & session usageTotals
+    const criticMember = session.getMembers().find((m) => m.name === 'critic')!
+    assert.equal(criticMember.turnsCompleted, 0)
+    assert.equal(criticMember.failureCount, 2)
+    assert.equal(criticMember.inputTokens, 6000)
+    assert.equal(criticMember.outputTokens, 700)
+    assert.ok(Math.abs(criticMember.costUsd - 0.06) < 1e-6)
+    // Total: critic(6000/700/$0.06) + architect(2000/400/$0.02) + judge(800/200/$0.01)
+    assert.deepEqual(outcome.usageTotals, {
+      cost: 0.09,
+      inputTokens: 8800,
+      outputTokens: 1300,
+      totalTokens: 10100,
+    })
+  })
+
+  it('salvages substantive partial output on max_turns or timeout and counts usage thrown on error objects', async () => {
+    const workspaceDir = makeTempDir('rt-salvage-')
+    const session = new RoundtableSession({
+      roundtableId: 'rt_salvage',
+      sessionKey: 'agent:main:webchat:dm:salvage',
+      sessionId: 's-salvage',
+      topic: '部分产出回收与异常计费验证',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      members: makeMembers().slice(0, 2),
+      callbacks: { onSnapshot: () => {} },
+      runMemberTurn: async (input) => {
+        if (input.member.name === 'architect') {
+          return {
+            ok: false,
+            error: 'error_max_turns',
+            output:
+              '[tag: position] 核心审查结论：已在关键入口文件核实状态机边界，建议优先拆分锁粒度并补齐幂等校验，剩余次要模块可在后续迭代验证。',
+            tokensIn: 4000,
+            tokensOut: 600,
+            costUsd: 0.04,
+          }
+        }
+        const err = Object.assign(new Error('upstream stream reset'), {
+          tokensIn: 1500,
+          tokensOut: 250,
+          costUsd: 0.015,
+        })
+        throw err
+      },
+      runJudgeTurn: async () => ({
+        ok: true,
+        output: makeJudgeJson('CONVERGED'),
+        tokensIn: 500,
+        tokensOut: 150,
+        costUsd: 0.005,
+      }),
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded')
+    const archPost = session.getPosts().find((p) => p.agent === 'architect')
+    assert.ok(archPost, 'substantive partial output on max_turns must be salvaged onto the board')
+    assert.match(archPost.text, /核心审查结论/)
+    assert.match(archPost.text, /工具步数达到上限/)
+
+    const criticMember = session.getMembers().find((m) => m.name === 'critic')!
+    assert.equal(criticMember.inputTokens, 1500)
+    assert.equal(criticMember.outputTokens, 250)
+    assert.ok(Math.abs(criticMember.costUsd - 0.015) < 1e-6)
+    assert.deepEqual(outcome.usageTotals, {
+      cost: 0.06,
+      inputTokens: 6000,
+      outputTokens: 1000,
+      totalTokens: 7000,
+    })
+  })
+
+  it('strips trailing hyphens from member slugs after slicing and clips long stances at natural boundaries with ellipsis', () => {
+    const used = new Set<string>()
+    const first = resolveUniqueMemberName('realdata-validation-check', used)
+    assert.equal(first, 'realdata-validation')
+    assert.ok(!first.endsWith('-'))
+    used.add(first)
+
+    const second = resolveUniqueMemberName('realdata-validation-check', used)
+    assert.ok(!second.endsWith('-'))
+    assert.ok(!second.includes('--'))
+    assert.ok(second.length <= 20)
+
+    const hyphenBoundary = resolveUniqueMemberName('aaaa-bbbb-cccc-dd-ee', new Set(['aaaa-bbbb-cccc-dd-ee']))
+    assert.equal(hyphenBoundary, 'aaaa-bbbb-cccc-dd-2')
+    assert.ok(!hyphenBoundary.includes('--'))
+
+    // Stance up to 360 chars is preserved intact
+    const stance320 =
+      '核查真实数据集与模型验证脚本的端到端可复现性，重点关注特征工程是否存在数据泄漏、训练集与验证集切分时间窗口是否严格隔离、评价指标口径是否与线上业务一致，并逐项核验关键超参数配置与随机种子固定情况，确保实验结论具备充分的统计学置信度与工程落地可行性，最后给出可执行的回归验收清单。'
+    assert.ok(stance320.length < 360)
+
+    // Stance over 360 chars clips cleanly at natural boundary + '…' without chopping mid-word
+    const longStance = `${'第一句完整核查系统架构边界与状态机流转安全性。'.repeat(14)} verifyDataPipelineIntegrityAndReproducibilityAcrossAllProductionShardsAndFallbackRoutes`
+    assert.ok(longStance.length > 360)
+    const clipped = clipAtNaturalBoundary(longStance, 360)
+    assert.ok(clipped.length <= 360)
+    assert.ok(clipped.endsWith('…'))
+    assert.doesNotMatch(clipped, /verifyDataPipeline[A-Za-z]+…$/)
+
+    const plan = parseAndResolveRoundtablePlan(
+      JSON.stringify({
+        briefing: '简报',
+        rationale: '理由',
+        members: [
+          {
+            name: 'realdata-validation-check',
+            displayName: '真实数据复现验证',
+            model: 'deepseek-v4-flash',
+            stance: stance320,
+          },
+          {
+            name: 'long-stance-seat',
+            displayName: '超长视角席位',
+            model: 'gpt-6.2-astra',
+            stance: longStance,
+          },
+        ],
+      }),
+      { parentAgentId: 'main' },
+    )
+    assert.ok(plan)
+    assert.equal(plan.members[0]!.name, 'realdata-validation')
+    assert.equal(plan.members[0]!.stance, stance320)
+    assert.ok(plan.members[1]!.stance!.length <= 360)
+    assert.ok(plan.members[1]!.stance!.endsWith('…'))
   })
 })

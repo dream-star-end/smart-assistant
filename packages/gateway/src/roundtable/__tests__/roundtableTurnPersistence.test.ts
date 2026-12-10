@@ -22,6 +22,11 @@ import {
 } from '../../v3MasterSink.js'
 import { executeRoundtableInboundTurn } from '../inboundBridge.js'
 import { RoundtableManager } from '../roundtableManager.js'
+import {
+  buildRoundtableSwarmToolEntry,
+  persistRoundtableTurn,
+  persistSidebandRoundtableConclusion,
+} from '../turnPersistence.js'
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))
@@ -450,6 +455,156 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
       assert.equal(persistedPayloads[2]!.clientMessageId, undefined)
       const snap3 = (persistedPayloads[2]!.tools?.[0]?.inputJson as { snapshot?: SwarmSnapshot } | undefined)?.snapshot
       assert.equal(snap3?.roundtable?.stage, 'concluded')
+    } finally {
+      setV3MasterSinkSingleton(null)
+    }
+  })
+
+  it('persists explicit usageTotals and falls back to snapshot.members aggregation in persistRoundtableTurn & persistSidebandRoundtableConclusion', async () => {
+    const workspaceDir = makeTempDir('rt-usage-totals-')
+    const persistedPayloads: V3MasterSinkPayload[] = []
+    const h = makeHarness({
+      peerId: `web-rt-usage-${Date.now()}`,
+      workspaceDir,
+      onDelegateTask: async () => ({ kind: 'completed', ok: true, timedOut: false, runId: 'r', output: '' }),
+    })
+
+    const concludedSnap: SwarmSnapshot = {
+      swarmId: 'rt-usage-1',
+      title: '费用透传验证',
+      phase: 'completed',
+      boardMode: 'roundtable',
+      revision: 5,
+      updatedAt: Date.now(),
+      startedAt: Date.now() - 10_000,
+      members: [
+        {
+          name: 'arch',
+          role: 'worker',
+          status: 'waiting',
+          stepCount: 2,
+          unreadCount: 0,
+          inputTokens: 1200,
+          outputTokens: 450,
+          costUsd: 0.025,
+        },
+        {
+          name: 'risk',
+          role: 'worker',
+          status: 'waiting',
+          stepCount: 2,
+          unreadCount: 0,
+          inputTokens: 800,
+          outputTokens: 350,
+          costUsd: 0.015,
+        },
+      ],
+      channels: [{ name: 'roundtable', memberCount: 2, postCount: 4 }],
+      posts: [],
+      totalPosts: 4,
+      roundtable: {
+        roundtableId: 'rt-usage-1',
+        stage: 'concluded',
+        round: 2,
+        cycle: 1,
+        roundsPerCycle: 3,
+        maxCycles: 3,
+        blindOpeningRevealed: true,
+        totalCostUsd: 0.04,
+      },
+    }
+
+    const entry = buildRoundtableSwarmToolEntry(concludedSnap, Date.now() - 5000, 1)
+    assert.equal(entry.output, '圆桌「费用透传验证」 · 2 成员 · 已结案 · 4 条讨论')
+
+    setV3MasterSinkSingleton({
+      persistOrQueue: async (payload: V3MasterSinkPayload) => {
+        persistedPayloads.push(payload)
+        return { ok: true, queued: false }
+      },
+    } as unknown as V3MasterSink)
+
+    try {
+      // 1. Explicit usageTotals passed to persistRoundtableTurn
+      await persistRoundtableTurn({
+        host: h.inboundHost,
+        session: h.session,
+        sessionKey: h.sessionKey,
+        reservation: {
+          turnIndex: 1,
+          turnKey: 'a'.repeat(64),
+          messageId: 'srv-usage-1',
+          cancelledBeforeStart: false,
+          durableEnabled: true,
+        },
+        userText: '费用测试',
+        assistantText: '决议正文',
+        status: 'completed',
+        snapshot: concludedSnap,
+        turnStartedAt: Date.now() - 5000,
+        model: 'deepseek-v4-flash',
+        usageTotals: {
+          cost: 0.088,
+          inputTokens: 3000,
+          outputTokens: 1200,
+        },
+      })
+
+      assert.equal(persistedPayloads.length, 1)
+      const usage1 = persistedPayloads[0]!.usage as Record<string, unknown>
+      assert.equal(usage1.inputTokens, 3000)
+      assert.equal(usage1.outputTokens, 1200)
+      assert.equal(usage1.totalTokens, 4200)
+      assert.equal(usage1.cost, 0.088)
+
+      // 2. Fallback aggregation from snapshot.members when usageTotals omitted
+      await persistRoundtableTurn({
+        host: h.inboundHost,
+        session: h.session,
+        sessionKey: h.sessionKey,
+        reservation: {
+          turnIndex: 2,
+          turnKey: 'b'.repeat(64),
+          messageId: 'srv-usage-2',
+          cancelledBeforeStart: false,
+          durableEnabled: true,
+        },
+        userText: '兜底聚合',
+        assistantText: '决议正文2',
+        status: 'completed',
+        snapshot: concludedSnap,
+        turnStartedAt: Date.now() - 5000,
+      })
+
+      assert.equal(persistedPayloads.length, 2)
+      const usage2 = persistedPayloads[1]!.usage as Record<string, unknown>
+      assert.equal(usage2.inputTokens, 2000)
+      assert.equal(usage2.outputTokens, 800)
+      assert.equal(usage2.totalTokens, 2800)
+      assert.equal(usage2.cost, 0.04)
+
+      // 3. Explicit usageTotals passed to persistSidebandRoundtableConclusion
+      const sidebandRes = await persistSidebandRoundtableConclusion({
+        host: h.inboundHost,
+        session: h.session,
+        sessionKey: h.sessionKey,
+        snapshot: concludedSnap,
+        summaryText: '旁路结案摘要',
+        model: 'deepseek-v4-flash',
+        usageTotals: {
+          cost: 0.1234,
+          inputTokens: 5000,
+          outputTokens: 2500,
+          totalTokens: 7500,
+        },
+      })
+      assert.equal(sidebandRes.outcome, 'acked')
+      assert.equal(persistedPayloads.length, 3)
+      const usage3 = persistedPayloads[2]!.usage as Record<string, unknown>
+      assert.equal(usage3.inputTokens, 5000)
+      assert.equal(usage3.outputTokens, 2500)
+      assert.equal(usage3.totalTokens, 7500)
+      assert.equal(usage3.cost, 0.1234)
     } finally {
       setV3MasterSinkSingleton(null)
     }
