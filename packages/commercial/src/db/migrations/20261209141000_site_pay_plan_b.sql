@@ -148,10 +148,12 @@ BEGIN
       site_pay_daily_usage,
       site_payment_orders,
       site_pay_refunds,
-      site_creator_accounts,
       creator_payout_requests,
       site_pay_patrol_alerts
       TO openclaude_app;
+    -- site_creator_accounts stores user balances: the runtime may UPDATE them but must never
+    -- DELETE a row (getOrCreateCreatorAccount would recreate it at zero -> silent fund loss).
+    GRANT SELECT, INSERT, UPDATE ON TABLE site_creator_accounts TO openclaude_app;
     -- Idempotent across re-runs: a prior version of this migration granted DELETE/UPDATE on
     -- site_earnings_transfers. Explicitly revoke so re-applying on an already-migrated DB cannot
     -- leave the runtime role able to delete a transfer row and release UNIQUE(user_id,idempotency_key).
