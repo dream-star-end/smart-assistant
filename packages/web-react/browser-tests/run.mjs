@@ -270,7 +270,7 @@ const weiboWorkerSource = readFileSync(
   "utf8",
 );
 function readWeiboWorkerRegex(name) {
-  const match = new RegExp(`const ${name} = /(.+)/([a-z]*);`).exec(weiboWorkerSource);
+  const match = new RegExp(`const ${name} = /(.+)/([a-z]*);?`).exec(weiboWorkerSource);
   if (!match) throw new Error(`browser-tests: 找不到微博 worker 正则 ${name}`);
   return { source: match[1], flags: match[2] };
 }
