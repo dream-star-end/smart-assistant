@@ -140,8 +140,17 @@ describe('TRUNCATE command versus a table privilege (OCV5-610)', () => {
   function detect(sql: string) {
     const file = path.join(repo, 'acl-fixture.sql')
     writeFileSync(file, sql)
-    return spawnSync('bash', ['-c', 'source "$1"; sql_file_has_breaking_ddl "$2"', '_',
-      path.join(root, 'scripts/lib/v5-migration-ddl.sh'), file], { encoding: 'utf8' })
+    return spawnSync(
+      'bash',
+      [
+        '-c',
+        'source "$1"; sql_file_has_breaking_ddl "$2"',
+        '_',
+        path.join(root, 'scripts/lib/v5-migration-ddl.sh'),
+        file,
+      ],
+      { encoding: 'utf8' },
+    )
   }
   for (const sql of [
     'REVOKE UPDATE, DELETE, TRUNCATE ON system_action_receipts FROM CURRENT_USER;',
@@ -149,38 +158,65 @@ describe('TRUNCATE command versus a table privilege (OCV5-610)', () => {
     'REVOKE GRANT OPTION FOR TRUNCATE ON receipts FROM app CASCADE;',
     'REVOKE UPDATE, /* an ACL privilege */\n TRUNCATE ON receipts FROM app;',
     'GRANT SELECT ON receipts TO app; REVOKE TRUNCATE ON receipts FROM app;',
-  ]) test(`ACL privilege is not destructive: ${sql}`, () => {
-    const result = detect(sql)
-    assert.equal(result.status, 1, result.stdout + result.stderr)
-    assert.equal(result.stdout, '')
-  })
+    "SELECT has_table_privilege(oid, 'public.receipts'::regclass, 'DELETE,TRUNCATE,REFERENCES,TRIGGER') FROM pg_roles;",
+    "DO $$ BEGIN IF EXISTS (SELECT 1 WHERE 'TRUNCATE' IN ('DELETE', 'TRUNCATE')) THEN RAISE EXCEPTION 'role holds DELETE/TRUNCATE'; END IF; END $$;",
+    "DO $$ DECLARE t text := 'receipts'; g text := 'app'; BEGIN EXECUTE format('REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.%I FROM %I CASCADE', t, g); END $$;",
+    "CREATE OR REPLACE FUNCTION fn_tighten() RETURNS void LANGUAGE plpgsql AS $$ DECLARE t text := 'receipts'; BEGIN EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.%I FROM PUBLIC CASCADE', t); END $$;",
+    'ALTER TABLE credit_ledger DROP CONSTRAINT IF EXISTS credit_ledger_reason_check; ALTER TABLE credit_ledger RENAME CONSTRAINT credit_ledger_reason_check_v2 TO credit_ledger_reason_check;',
+    'ALTER TABLE receipts ALTER COLUMN note DROP DEFAULT, ALTER COLUMN note DROP NOT NULL;',
+    'CREATE TEMP TABLE tmp_stage (id int); TRUNCATE tmp_stage; DROP TABLE tmp_stage;',
+  ])
+    test(`ACL privilege / string literal / constraint swap is not destructive: ${sql}`, () => {
+      const result = detect(sql)
+      assert.equal(result.status, 1, result.stdout + result.stderr)
+      assert.equal(result.stdout, '')
+    })
   for (const sql of [
-    'TRUNCATE receipts;', 'truncate table public.receipts restart identity cascade;',
+    'TRUNCATE receipts;',
+    'truncate table public.receipts restart identity cascade;',
     'TRUNCATE receipts, other;',
     'REVOKE TRUNCATE ON receipts FROM app; TRUNCATE receipts;',
     'TRUNCATE receipts; GRANT TRUNCATE ON receipts TO app;',
     'GRANT SELECT ON receipts TO app; TRUNCATE receipts; REVOKE TRUNCATE ON receipts FROM app;',
     'DO $$ BEGIN TRUNCATE receipts; END $$;',
     "DO $$ BEGIN EXECUTE 'TRUNCATE receipts'; END $$;",
+    "DO $$ DECLARE t text := 'receipts'; BEGIN EXECUTE format('TRUNCATE TABLE public.%I', t); END $$;",
+    "DO $$ DECLARE v_sql text := 'TRUNCATE receipts'; BEGIN EXECUTE v_sql; END $$;",
     'REVOKE TRUNCATE ON receipts;',
     'REVOKE UNKNOWN, TRUNCATE ON receipts FROM app;',
-  ]) test(`actual or unrecognized TRUNCATE stays blocked: ${sql}`, () => {
-    const result = detect(sql)
-    assert.equal(result.status, 0, result.stdout + result.stderr)
-    assert.equal(result.stdout.trim(), 'TRUNCATE')
-  })
-  for (const sql of ['DROP TABLE receipts;', 'ALTER TABLE receipts DROP COLUMN id;',
-    'ALTER TABLE receipts DROP CONSTRAINT c;', 'ALTER TABLE receipts RENAME TO old;']) {
-    test(`other breaking DDL remains blocked: ${sql}`, () => assert.equal(detect(sql).status, 0))
+  ])
+    test(`actual or unrecognized TRUNCATE stays blocked: ${sql}`, () => {
+      const result = detect(sql)
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+      assert.equal(result.stdout.trim(), 'TRUNCATE')
+    })
+  for (const sql of [
+    'DROP TABLE receipts;',
+    'ALTER TABLE receipts DROP COLUMN id;',
+    'ALTER TABLE receipts DROP id;',
+    'ALTER TABLE receipts DROP IF EXISTS id;',
+    'ALTER TABLE receipts RENAME TO old;',
+    'ALTER TABLE receipts RENAME COLUMN id TO old_id;',
+    'ALTER TABLE receipts RENAME id TO old_id;',
+    "DO $$ DECLARE t text := 'receipts'; BEGIN EXECUTE format('DROP TABLE public.%I', t); END $$;",
+    "DO $$ DECLARE t text := 'receipts'; c text := 'id'; BEGIN EXECUTE format('ALTER TABLE public.%I DROP %I', t, c); END $$;",
+    '/* unterminated comment DROP TABLE receipts;',
+  ]) {
+    test(`other breaking or unparseable DDL remains blocked: ${sql}`, () =>
+      assert.equal(detect(sql).status, 0))
   }
   test('the exact already-applied receipt migration has no breaking DDL', () => {
-    const sql = readFileSync(path.join(root, 'scripts/__tests__/fixtures/0327_system_action_receipts.sql'), 'utf8')
+    const sql = readFileSync(
+      path.join(root, 'scripts/__tests__/fixtures/0327_system_action_receipts.sql'),
+      'utf8',
+    )
     assert.equal(detect(sql).status, 1)
   })
   test('registered ACL migration passes the actual PR precheck with no breaking warning', () => {
     migration('0002_receipt_acl', 'REVOKE UPDATE, DELETE, TRUNCATE ON receipts FROM CURRENT_USER;')
     writeMeta(['0001_init', '0002_receipt_acl'])
-    git('add', '-A'); git('commit', '-qm', 'table ACL')
+    git('add', '-A')
+    git('commit', '-qm', 'table ACL')
     const result = precheck('base')
     assert.equal(result.status, 0, result.out)
     assert.match(result.out, /files=1 unregistered=0 breaking_ddl=0/)
