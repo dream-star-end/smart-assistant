@@ -7,4 +7,5 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '300s';
 
+-- compat: online VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE) on widened credit_ledger_reason_check_v2; allows concurrent reads and writes from old and new binaries
 ALTER TABLE credit_ledger VALIDATE CONSTRAINT credit_ledger_reason_check_v2;

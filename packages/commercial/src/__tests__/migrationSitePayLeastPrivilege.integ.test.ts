@@ -37,11 +37,17 @@ const MUTABLE_SITE_PAY_TABLES = [
 ] as const
 
 const APPEND_ONLY_TABLES = ['creator_earning_ledger', 'site_earnings_transfers'] as const
+const ALL_SITE_PAY_SEQUENCES = [
+  'site_payment_orders_id_seq',
+  'creator_earning_ledger_id_seq',
+] as const
 
 const BASE_URL =
   process.env.TEST_DATABASE_URL ?? 'postgres://test:test@127.0.0.1:55432/openclaude_test'
 const DEDICATED_DB = `oc_sitepay_priv_${process.pid}_test`
 const CUTOVER_ROLE = `oc_sitepay_cutover_app_${process.pid}`
+const PUBLIC_READER_ROLE = `oc_sitepay_public_reader_${process.pid}`
+const AUX_DEFACL_ROLE = `pgops_sitepay_aux_${process.pid}`
 const ROLE_LOCK_KEY = 0x5349_5445_5041_59n
 
 function withDb(rawUrl: string, dbName: string): string {
@@ -130,10 +136,10 @@ async function resetSchema(pool: Pool): Promise<void> {
   `)
 }
 
-async function assertPublicZeroDestructive(
+async function assertPublicZeroPrivileges(
   pool: Pool,
   tables: ReadonlyArray<string>,
-  appendOnly: ReadonlyArray<string>,
+  sequences: ReadonlyArray<string> = [],
 ): Promise<void> {
   for (const t of tables) {
     const res = await pool.query<{ cnt: string }>(
@@ -141,27 +147,11 @@ async function assertPublicZeroDestructive(
          FROM pg_class c,
               LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
         WHERE c.oid = to_regclass($1)
-          AND a.grantee = 0
-          AND a.privilege_type IN ('DELETE', 'TRUNCATE')`,
+          AND a.grantee = 0`,
       [`public.${t}`],
     )
-    assert.equal(res.rows[0]?.cnt, '0', `PUBLIC must not hold DELETE/TRUNCATE on ${t}`)
-  }
-  for (const t of appendOnly) {
-    const res = await pool.query<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt
-         FROM pg_class c,
-              LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
-        WHERE c.oid = to_regclass($1)
-          AND a.grantee = 0
-          AND a.privilege_type IN ('DELETE', 'UPDATE', 'TRUNCATE')`,
-      [`public.${t}`],
-    )
-    assert.equal(
-      res.rows[0]?.cnt,
-      '0',
-      `PUBLIC must not hold UPDATE/DELETE/TRUNCATE on append-only ${t}`,
-    )
+    assert.equal(res.rows[0]?.cnt, '0', `PUBLIC must hold ZERO table privileges on ${t}`)
+
     const colRes = await pool.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt
          FROM pg_attribute att,
@@ -170,11 +160,22 @@ async function assertPublicZeroDestructive(
           AND att.attnum > 0
           AND NOT att.attisdropped
           AND att.attacl IS NOT NULL
-          AND a.grantee = 0
-          AND a.privilege_type = 'UPDATE'`,
+          AND a.grantee = 0`,
       [`public.${t}`],
     )
-    assert.equal(colRes.rows[0]?.cnt, '0', `PUBLIC must not hold column UPDATE on append-only ${t}`)
+    assert.equal(colRes.rows[0]?.cnt, '0', `PUBLIC must hold ZERO column privileges on ${t}`)
+  }
+
+  for (const s of sequences) {
+    const seqRes = await pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt
+         FROM pg_class c,
+              LATERAL aclexplode(COALESCE(c.relacl, acldefault('s', c.relowner))) a
+        WHERE c.oid = to_regclass($1)
+          AND a.grantee = 0`,
+      [`public.${s}`],
+    )
+    assert.equal(seqRes.rows[0]?.cnt, '0', `PUBLIC must hold ZERO sequence privileges on ${s}`)
   }
 }
 
@@ -185,13 +186,22 @@ async function assertRoleLeastPrivilege(
   appendOnly: ReadonlyArray<string>,
 ): Promise<void> {
   for (const t of tables) {
-    const r = await pool.query<{ del: boolean; trunc: boolean }>(
+    const r = await pool.query<{
+      del: boolean
+      trunc: boolean
+      ref: boolean
+      trig: boolean
+    }>(
       `SELECT has_table_privilege($1, $2, 'DELETE') AS del,
-              has_table_privilege($1, $2, 'TRUNCATE') AS trunc`,
+              has_table_privilege($1, $2, 'TRUNCATE') AS trunc,
+              has_table_privilege($1, $2, 'REFERENCES') AS ref,
+              has_table_privilege($1, $2, 'TRIGGER') AS trig`,
       [role, `public.${t}`],
     )
     assert.equal(r.rows[0]?.del, false, `${role} must NOT hold DELETE on ${t}`)
     assert.equal(r.rows[0]?.trunc, false, `${role} must NOT hold TRUNCATE on ${t}`)
+    assert.equal(r.rows[0]?.ref, false, `${role} must NOT hold REFERENCES on ${t}`)
+    assert.equal(r.rows[0]?.trig, false, `${role} must NOT hold TRIGGER on ${t}`)
   }
   for (const t of appendOnly) {
     const r = await pool.query<{ upd: boolean; col_upd: boolean }>(
@@ -239,8 +249,10 @@ before(async () => {
 after(async () => {
   try {
     if (testPool && canCreateRole) {
-      await testPool.query(`DROP OWNED BY "${CUTOVER_ROLE}"`).catch(() => undefined)
-      await testPool.query(`DROP ROLE IF EXISTS "${CUTOVER_ROLE}"`).catch(() => undefined)
+      for (const r of [CUTOVER_ROLE, PUBLIC_READER_ROLE, AUX_DEFACL_ROLE]) {
+        await testPool.query(`DROP OWNED BY "${r}"`).catch(() => undefined)
+        await testPool.query(`DROP ROLE IF EXISTS "${r}"`).catch(() => undefined)
+      }
       await dropOpenclaudeAppIfTestOwned(testPool)
     }
   } finally {
@@ -269,7 +281,7 @@ after(async () => {
   }
 })
 
-test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE grants strips DELETE in 140850 BEFORE 150004 aborts on duplicate orders', async () => {
+test('1) partially-upgraded DB recorded up to 150003 (and even with legacy 140850 already recorded) strips ALL PUBLIC table/column/sequence grants in 140855 BEFORE 150004 aborts on duplicate orders', async () => {
   assert.ok(testPool && observerPool)
   await resetSchema(testPool)
   await ensureOpenclaudeAppPresent(testPool)
@@ -278,6 +290,7 @@ test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE gran
   try {
     const chain = [
       '20261209140850_pre_revoke_site_pay_runtime_delete',
+      '20261209140855_pre_revoke_site_pay_public_privileges',
       '20261209140860_site_pay_install_dml_guards',
       '20261209140900_site_pay_plan_b_tables',
       '20261209140950_site_pay_plan_b_refunds_alerts',
@@ -292,6 +305,7 @@ test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE gran
       '20261209151000_revoke_site_earnings_runtime_write',
       '20261210034000_revoke_site_pay_balance_runtime_delete',
       '20261210041500_revoke_site_pay_all_runtime_delete',
+      '20261210063000_revoke_site_pay_public_all_privileges',
     ]
     for (const v of chain) {
       let sql = await readMig(v)
@@ -313,7 +327,13 @@ test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE gran
         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `)
-    for (const pre of chain.slice(2, 11)) {
+    // Simulate a partially-upgraded DB that ALREADY recorded 140850 and 140900..150003!
+    await testPool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
+    await testPool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
+    await testPool.query('INSERT INTO schema_migrations (version) VALUES ($1)', [
+      '20261209140850_pre_revoke_site_pay_runtime_delete',
+    ])
+    for (const pre of chain.slice(3, 12)) {
       await testPool.query(await readMig(pre))
       await testPool.query('INSERT INTO schema_migrations (version) VALUES ($1)', [pre])
     }
@@ -322,7 +342,13 @@ test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE gran
       `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON TABLE ${ALL_SITE_PAY_TABLES.join(', ')} TO PUBLIC`,
     )
     await testPool.query(
+      'GRANT UPDATE (available_cents, frozen_cents) ON TABLE site_creator_accounts TO PUBLIC',
+    )
+    await testPool.query(
       'GRANT UPDATE (memo) ON TABLE creator_earning_ledger, site_earnings_transfers TO PUBLIC',
+    )
+    await testPool.query(
+      'GRANT ALL ON SEQUENCE site_payment_orders_id_seq, creator_earning_ledger_id_seq TO PUBLIC',
     )
     if (canCreateRole) {
       await testPool.query('GRANT USAGE ON SCHEMA public TO openclaude_app')
@@ -348,11 +374,11 @@ test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE gran
         await observerPool.query<{ version: string }>('SELECT version FROM schema_migrations')
       ).rows.map((r) => r.version),
     )
-    assert.equal(applied.has('20261209140850_pre_revoke_site_pay_runtime_delete'), true)
+    assert.equal(applied.has('20261209140855_pre_revoke_site_pay_public_privileges'), true)
     assert.equal(applied.has('20261209150004_orders_provider_order_unique_idx'), false)
-    assert.equal(applied.has('20261210041500_revoke_site_pay_all_runtime_delete'), false)
+    assert.equal(applied.has('20261210063000_revoke_site_pay_public_all_privileges'), false)
 
-    await assertPublicZeroDestructive(observerPool, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
+    await assertPublicZeroPrivileges(observerPool, ALL_SITE_PAY_TABLES, ALL_SITE_PAY_SEQUENCES)
     if (canCreateRole) {
       await assertRoleLeastPrivilege(
         observerPool,
@@ -366,7 +392,7 @@ test('1) partially-upgraded DB recorded up to 150003 with over-broad DELETE gran
   }
 })
 
-test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still preserves 140850 committed ACL revocation', async () => {
+test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still preserves 140850/140855 committed ACL revocation', async () => {
   assert.ok(testPool && observerPool)
   await resetSchema(testPool)
   await ensureOpenclaudeAppPresent(testPool)
@@ -374,7 +400,19 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
   const synthDir = await mkdtemp(path.join(tmpdir(), 'oc-sitepay-lock-'))
   const dmlHolder = await observerPool.connect()
   try {
+    // Verify 140900 fails closed when prerequisite guard helpers (140850..140860) are absent!
+    await assert.rejects(
+      testPool.query(await readMig('20261209140900_site_pay_plan_b_tables')),
+      /upgraded guard helpers \(20261209140855\/140860\) missing/,
+    )
+    await resetSchema(testPool)
+
+    await testPool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
+    await testPool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
     await testPool.query(await readMig('20261209140900_site_pay_plan_b_tables'))
+    await testPool.query(
+      'DROP TRIGGER IF EXISTS trg_site_pay_no_delete_row ON site_pay_daily_usage; DROP TRIGGER IF EXISTS trg_site_pay_no_delete_row ON site_payment_orders;',
+    )
     await testPool.query(`
       CREATE TABLE schema_migrations (
         version TEXT PRIMARY KEY,
@@ -390,7 +428,7 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
       'site_pay_daily_usage',
       'site_payment_orders',
     ]
-    await testPool.query(`GRANT DELETE, TRUNCATE ON TABLE ${firstFour.join(', ')} TO PUBLIC`)
+    await testPool.query(`GRANT ALL ON TABLE ${firstFour.join(', ')} TO PUBLIC`)
     if (canCreateRole) {
       await testPool.query('GRANT USAGE ON SCHEMA public TO openclaude_app')
       await testPool.query(
@@ -403,6 +441,7 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
       '-- order-dependency: 20261208160001_tape_payload_compression_and_tier',
       '-- order-dependency: none (synthetic isolated lock test)',
     )
+    const sql855 = await readMig('20261209140855_pre_revoke_site_pay_public_privileges')
     let sql860 = await readMig('20261209140860_site_pay_install_dml_guards')
     sql860 = sql860.replace("SET LOCAL lock_timeout = '5s';", "SET LOCAL lock_timeout = '150ms';")
     let sql900 = await readMig('20261209140900_site_pay_plan_b_tables')
@@ -417,6 +456,11 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
       'utf8',
     )
     await writeFile(
+      path.join(synthDir, '20261209140855_pre_revoke_site_pay_public_privileges.sql'),
+      sql855,
+      'utf8',
+    )
+    await writeFile(
       path.join(synthDir, '20261209140860_site_pay_install_dml_guards.sql'),
       sql860,
       'utf8',
@@ -427,7 +471,6 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
       'utf8',
     )
 
-    // Hold an open ROW EXCLUSIVE write lock on site_payment_orders in another session!
     await dmlHolder.query('BEGIN')
     await dmlHolder.query(
       `INSERT INTO site_payment_orders (order_no, site_id, slug, owner_user_id, title, amount_cents, provider, expires_at)
@@ -441,16 +484,16 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
 
     await dmlHolder.query('ROLLBACK')
 
-    // Even though 140860 hit lock_timeout on CREATE TRIGGER, 140850 ALREADY committed its ACL revokes!
     const applied = new Set(
       (
         await observerPool.query<{ version: string }>('SELECT version FROM schema_migrations')
       ).rows.map((r) => r.version),
     )
     assert.equal(applied.has('20261209140850_pre_revoke_site_pay_runtime_delete'), true)
+    assert.equal(applied.has('20261209140855_pre_revoke_site_pay_public_privileges'), true)
     assert.equal(applied.has('20261209140860_site_pay_install_dml_guards'), false)
 
-    await assertPublicZeroDestructive(observerPool, firstFour, [])
+    await assertPublicZeroPrivileges(observerPool, firstFour, ['site_payment_orders_id_seq'])
     if (canCreateRole) {
       await assertRoleLeastPrivilege(observerPool, 'openclaude_app', firstFour, [])
     }
@@ -461,7 +504,7 @@ test('2) concurrent open order DML lock timing out 140860 CREATE TRIGGER still p
   }
 })
 
-test('3) legacy 140900 prefix with default DELETE tightens all 6 tables when resuming through 140950 and aborting before 141000', async () => {
+test('3) legacy 140900 prefix with PUBLIC ALL grants tightens all 6 tables when resuming through 140950 and aborting before 141000', async () => {
   assert.ok(testPool && observerPool)
   await resetSchema(testPool)
   await ensureOpenclaudeAppPresent(testPool)
@@ -474,8 +517,10 @@ test('3) legacy 140900 prefix with default DELETE tightens all 6 tables when res
   ]
   const firstSix = [...firstFour, 'site_pay_refunds', 'site_pay_patrol_alerts']
 
+  await testPool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
+  await testPool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
   await testPool.query(await readMig('20261209140900_site_pay_plan_b_tables'))
-  await testPool.query(`GRANT DELETE, TRUNCATE ON TABLE ${firstFour.join(', ')} TO PUBLIC`)
+  await testPool.query(`GRANT ALL ON TABLE ${firstFour.join(', ')} TO PUBLIC`)
   if (canCreateRole) {
     await testPool.query('GRANT USAGE ON SCHEMA public TO openclaude_app')
     await testPool.query(
@@ -485,13 +530,13 @@ test('3) legacy 140900 prefix with default DELETE tightens all 6 tables when res
 
   await testPool.query(await readMig('20261209140950_site_pay_plan_b_refunds_alerts'))
 
-  await assertPublicZeroDestructive(observerPool, firstSix, [])
+  await assertPublicZeroPrivileges(observerPool, firstSix, ['site_payment_orders_id_seq'])
   if (canCreateRole) {
     await assertRoleLeastPrivilege(observerPool, 'openclaude_app', firstSix, [])
   }
 })
 
-test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts failed cutover with zero leaked grants on observer connection, and atomically provisions role', async () => {
+test('4) migrate-first with runtime role genuinely absent cleans PUBLIC completely, aborts failed cutover with zero leaked grants, and atomically provisions role', async () => {
   assert.ok(testPool && observerPool)
   const pool: Pool = testPool
   const obs: Pool = observerPool
@@ -500,20 +545,21 @@ test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts 
 
   await pool.query('GRANT ALL ON SCHEMA public TO PUBLIC')
   await pool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
+  await pool.query(await readMig('20261209140855_pre_revoke_site_pay_public_privileges'))
   await pool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
   await pool.query(await readMig('20261209140900_site_pay_plan_b_tables'))
   await pool.query(await readMig('20261209140950_site_pay_plan_b_refunds_alerts'))
   await pool.query(await readMig('20261209141000_site_pay_plan_b'))
   await pool.query(await readMig('20261210041500_revoke_site_pay_all_runtime_delete'))
+  await pool.query(await readMig('20261210063000_revoke_site_pay_public_all_privileges'))
 
-  await assertPublicZeroDestructive(obs, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
+  await assertPublicZeroPrivileges(obs, ALL_SITE_PAY_TABLES, ALL_SITE_PAY_SEQUENCES)
 
   if (canCreateRole) {
     await pool.query(`DROP OWNED BY "${CUTOVER_ROLE}"`).catch(() => undefined)
     await pool.query(`DROP ROLE IF EXISTS "${CUTOVER_ROLE}"`)
     await pool.query(`CREATE ROLE "${CUTOVER_ROLE}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOLOGIN`)
 
-    // 4a. Failed cutover transaction: observer connection must see NOLOGIN and ZERO privileges!
     const failClient = await pool.connect()
     try {
       await failClient.query('BEGIN')
@@ -536,7 +582,6 @@ test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts 
     assert.equal(postFailRole.rows[0]?.any_sel, false, 'failed cutover must leak zero table grants')
     await assertRoleLeastPrivilege(obs, CUTOVER_ROLE, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
 
-    // 4b. Atomic single-call cutover via fn_site_pay_provision_or_cutover_app_role: never grants DELETE, enables LOGIN only after assertions pass.
     await pool.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, TRUE)', [CUTOVER_ROLE])
 
     const postOkRole = await obs.query<{ rolcanlogin: boolean }>(
@@ -560,7 +605,6 @@ test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts 
       )
     }
 
-    // Verify user_sites ON DELETE CASCADE still succeeds on an empty site without direct DELETE on child tables.
     await pool.query('INSERT INTO users (id) VALUES (77)')
     await pool.query(
       "INSERT INTO user_sites (id, user_id) VALUES ('22222222-2222-2222-2222-222222222222', 77)",
@@ -603,6 +647,7 @@ test('5) owner-role DML trigger guards forbid DELETE/TRUNCATE on financial table
 
   const forward = [
     '20261209140850_pre_revoke_site_pay_runtime_delete',
+    '20261209140855_pre_revoke_site_pay_public_privileges',
     '20261209140860_site_pay_install_dml_guards',
     '20261209140900_site_pay_plan_b_tables',
     '20261209140950_site_pay_plan_b_refunds_alerts',
@@ -610,6 +655,7 @@ test('5) owner-role DML trigger guards forbid DELETE/TRUNCATE on financial table
     '20261209151000_revoke_site_earnings_runtime_write',
     '20261210034000_revoke_site_pay_balance_runtime_delete',
     '20261210041500_revoke_site_pay_all_runtime_delete',
+    '20261210063000_revoke_site_pay_public_all_privileges',
   ]
   for (const v of forward) {
     await testPool.query(await readMig(v))
@@ -647,7 +693,6 @@ test('5) owner-role DML trigger guards forbid DELETE/TRUNCATE on financial table
     )
     await c.query('ROLLBACK TO SAVEPOINT sp3')
 
-    // Owner-level TRUNCATE TABLE users RESTART IDENTITY CASCADE (used by test fixture truncateAllForTest) must succeed!
     await c.query('TRUNCATE TABLE users RESTART IDENTITY CASCADE')
 
     await c.query('ROLLBACK')
@@ -655,14 +700,275 @@ test('5) owner-role DML trigger guards forbid DELETE/TRUNCATE on financial table
     c.release()
   }
 
-  // Note: 141000/140950/140900 rollbacks check `version > '...'`; update their check or verify 151000/034000/041500/140860/140850 rollbacks!
+  await testPool.query(await readRollback('20261210063000_revoke_site_pay_public_all_privileges'))
   await testPool.query(await readRollback('20261210041500_revoke_site_pay_all_runtime_delete'))
   await testPool.query(await readRollback('20261210034000_revoke_site_pay_balance_runtime_delete'))
   await testPool.query(await readRollback('20261209151000_revoke_site_earnings_runtime_write'))
   await testPool.query("DELETE FROM schema_migrations WHERE version LIKE '2026121000200%'")
-  for (const v of forward.slice(0, 5).reverse()) {
+  for (const v of forward.slice(0, 6).reverse()) {
     await testPool.query(await readRollback(v))
   }
   const rem = await testPool.query('SELECT COUNT(*)::int AS n FROM schema_migrations')
   assert.equal(rem.rows[0]?.n, 0)
+})
+
+test('6) hostile ALTER DEFAULT PRIVILEGES TO PUBLIC / auxiliary roles and post-041500 PUBLIC UPDATE grants cannot allow ordinary schema users to zero out site_creator_accounts balances', async () => {
+  assert.ok(testPool && observerPool)
+  const pool: Pool = testPool
+  const obs: Pool = observerPool
+  await resetSchema(pool)
+
+  try {
+    if (canCreateRole) {
+      for (const r of [PUBLIC_READER_ROLE, AUX_DEFACL_ROLE, CUTOVER_ROLE]) {
+        await pool.query(`DROP OWNED BY "${r}"`).catch(() => undefined)
+        await pool.query(`DROP ROLE IF EXISTS "${r}"`)
+        await pool.query(`CREATE ROLE "${r}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOLOGIN`)
+      }
+      await pool.query(
+        `GRANT USAGE ON SCHEMA public TO "${PUBLIC_READER_ROLE}", "${AUX_DEFACL_ROLE}"`,
+      )
+      await pool.query(
+        `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO "${AUX_DEFACL_ROLE}"`,
+      )
+      await pool.query(
+        `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO "${AUX_DEFACL_ROLE}"`,
+      )
+    }
+
+    // Configure hostile owner default privileges granting ALL (including UPDATE) to PUBLIC BEFORE creating tables!
+    await pool.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC')
+    await pool.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO PUBLIC')
+
+    await pool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
+    await pool.query(await readMig('20261209140855_pre_revoke_site_pay_public_privileges'))
+    await pool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
+    await pool.query(await readMig('20261209140900_site_pay_plan_b_tables'))
+    await assertPublicZeroPrivileges(
+      obs,
+      [
+        'site_payment_configs',
+        'site_payment_applications',
+        'site_pay_daily_usage',
+        'site_payment_orders',
+      ],
+      ['site_payment_orders_id_seq'],
+    )
+
+    await pool.query(await readMig('20261209140950_site_pay_plan_b_refunds_alerts'))
+
+    // Simulate a partially-upgraded DB where an OLD same-signature fn_site_pay_tighten_runtime_privileges exists without 140855:
+    // manual single-file execution of 141000 MUST fail-closed and roll back site_creator_accounts creation!
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION fn_site_pay_tighten_runtime_privileges(p_role TEXT DEFAULT NULL) RETURNS VOID
+        LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
+    `)
+    await assert.rejects(
+      pool.query(await readMig('20261209141000_site_pay_plan_b')),
+      /upgraded guard helpers \(20261209140855\/140860\) missing/,
+    )
+    const afterRejected141000 = await obs.query<{ oid: string | null }>(
+      "SELECT to_regclass('public.site_creator_accounts')::text AS oid",
+    )
+    assert.equal(
+      afterRejected141000.rows[0]?.oid,
+      null,
+      '141000 must roll back when helper is stale',
+    )
+
+    await pool.query(await readMig('20261209140855_pre_revoke_site_pay_public_privileges'))
+    await pool.query(await readMig('20261209141000_site_pay_plan_b'))
+    await assertPublicZeroPrivileges(obs, ALL_SITE_PAY_TABLES, ALL_SITE_PAY_SEQUENCES)
+
+    await pool.query('INSERT INTO users (id) VALUES (91)')
+    await pool.query(
+      "INSERT INTO user_sites (id, user_id) VALUES ('44444444-4444-4444-4444-444444444444', 91)",
+    )
+    await pool.query(
+      'INSERT INTO site_creator_accounts (user_id, available_cents, frozen_cents) VALUES (91, 8800, 1200)',
+    )
+
+    // Simulate a DB already recorded up through 041500 where PUBLIC still held table + column UPDATE on site_creator_accounts,
+    // AND where CUTOVER_ROLE held WITH GRANT OPTION and sub-granted UPDATE to PUBLIC_READER_ROLE, plus non-owner function EXECUTE!
+    await pool.query('GRANT UPDATE ON TABLE site_creator_accounts TO PUBLIC')
+    await pool.query(
+      'GRANT UPDATE (available_cents, frozen_cents) ON TABLE site_creator_accounts TO PUBLIC',
+    )
+    if (canCreateRole) {
+      await ensureOpenclaudeAppPresent(pool)
+      await pool.query('GRANT USAGE ON SCHEMA public TO openclaude_app')
+      await pool.query(
+        'GRANT SELECT, INSERT, UPDATE ON TABLE site_creator_accounts TO openclaude_app WITH GRANT OPTION',
+      )
+      await pool.query(
+        `GRANT EXECUTE ON FUNCTION fn_site_pay_tighten_runtime_privileges(TEXT) TO "${AUX_DEFACL_ROLE}"`,
+      )
+      const subGrantor = await pool.connect()
+      try {
+        await subGrantor.query('BEGIN')
+        await subGrantor.query('SET LOCAL ROLE openclaude_app')
+        await subGrantor.query(
+          `GRANT UPDATE ON TABLE site_creator_accounts TO "${PUBLIC_READER_ROLE}"`,
+        )
+        await subGrantor.query('COMMIT')
+      } finally {
+        subGrantor.release()
+      }
+    }
+
+    // Also degrade trg_site_pay_no_update_row on creator_earning_ledger to a partial-column conditional trigger
+    // to verify 063000 detects tgqual/tgattr mismatch and restores the exact unconditional full-row trigger!
+    await pool.query('DROP TRIGGER trg_site_pay_no_update_row ON creator_earning_ledger')
+    await pool.query(`
+      CREATE TRIGGER trg_site_pay_no_update_row
+        BEFORE UPDATE OF memo ON creator_earning_ledger
+        FOR EACH ROW WHEN (NEW.memo IS DISTINCT FROM OLD.memo)
+        EXECUTE FUNCTION fn_site_pay_forbid_destructive_dml()
+    `)
+
+    // Running forward terminal migration 20261210063000 must strip PUBLIC grants, cascade-revoke openclaude_app WITH GRANT OPTION + sub-grants while keeping openclaude_app DML, restore exact unconditional triggers, and strip non-owner helper EXECUTE!
+    await pool.query(await readMig('20261210063000_revoke_site_pay_public_all_privileges'))
+    await assertPublicZeroPrivileges(obs, ALL_SITE_PAY_TABLES, ALL_SITE_PAY_SEQUENCES)
+
+    const restoredTrg = await obs.query<{
+      tgtype: number
+      qual_null: boolean
+      attr_empty: boolean
+    }>(
+      `SELECT tgtype::int AS tgtype, tgqual IS NULL AS qual_null, tgattr = ''::int2vector AS attr_empty
+         FROM pg_trigger
+        WHERE tgrelid = 'public.creator_earning_ledger'::regclass
+          AND tgname = 'trg_site_pay_no_update_row'
+          AND NOT tgisinternal`,
+    )
+    assert.deepEqual(restoredTrg.rows[0], { tgtype: 19, qual_null: true, attr_empty: true })
+
+    if (canCreateRole) {
+      const appRetained = await obs.query<{ upd: boolean; grantable_cnt: string }>(
+        `SELECT has_table_privilege('openclaude_app', 'public.site_creator_accounts', 'UPDATE') AS upd,
+                (SELECT COUNT(*)::text
+                   FROM pg_class c,
+                        LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+                  WHERE c.oid = 'public.site_creator_accounts'::regclass
+                    AND a.grantee <> c.relowner
+                    AND a.is_grantable) AS grantable_cnt`,
+      )
+      assert.equal(
+        appRetained.rows[0]?.upd,
+        true,
+        'openclaude_app must retain non-grantable UPDATE',
+      )
+      assert.equal(appRetained.rows[0]?.grantable_cnt, '0', 'zero non-owner is_grantable entries')
+
+      // Also verify NOINHERIT + SET ROLE membership escalation (even for a 'pgops_*' role!) into runtime writer OR pg_write_all_data is detected fail-loud!
+      await pool.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, FALSE)', [
+        CUTOVER_ROLE,
+      ])
+      await pool.query(`ALTER ROLE "${AUX_DEFACL_ROLE}" NOINHERIT`)
+      await pool.query(`GRANT "${CUTOVER_ROLE}" TO "${AUX_DEFACL_ROLE}"`)
+      await assert.rejects(
+        pool.query('SELECT fn_site_pay_tighten_runtime_privileges($1)', [CUTOVER_ROLE]),
+        /unauthorized role pgops_sitepay_aux_.* holds effective INSERT\/UPDATE/,
+      )
+      await pool.query(`REVOKE "${CUTOVER_ROLE}" FROM "${AUX_DEFACL_ROLE}"`)
+
+      await pool.query(`GRANT pg_write_all_data TO "${AUX_DEFACL_ROLE}"`)
+      await assert.rejects(
+        pool.query('SELECT fn_site_pay_tighten_runtime_privileges($1)', [CUTOVER_ROLE]),
+        /unauthorized role pgops_sitepay_aux_.* \(via pg_write_all_data\) holds effective INSERT\/UPDATE/,
+      )
+      await pool.query(`REVOKE pg_write_all_data FROM "${AUX_DEFACL_ROLE}"`)
+      await pool.query(`ALTER ROLE "${AUX_DEFACL_ROLE}" INHERIT`)
+    }
+
+    if (canCreateRole) {
+      const c = await pool.connect()
+      try {
+        for (const unprivRole of [PUBLIC_READER_ROLE, AUX_DEFACL_ROLE]) {
+          await c.query('BEGIN')
+          await c.query(`SET LOCAL ROLE "${unprivRole}"`)
+
+          await c.query('SAVEPOINT sp_upd_bal')
+          await assert.rejects(
+            c.query('UPDATE site_creator_accounts SET available_cents = 0 WHERE user_id = 91'),
+            { code: '42501' },
+          )
+          await c.query('ROLLBACK TO SAVEPOINT sp_upd_bal')
+
+          await c.query('SAVEPOINT sp_upd_frz')
+          await assert.rejects(
+            c.query('UPDATE site_creator_accounts SET frozen_cents = 0 WHERE user_id = 91'),
+            { code: '42501' },
+          )
+          await c.query('ROLLBACK TO SAVEPOINT sp_upd_frz')
+
+          await c.query('SAVEPOINT sp_sel_bal')
+          await assert.rejects(c.query('SELECT available_cents FROM site_creator_accounts'), {
+            code: '42501',
+          })
+          await c.query('ROLLBACK TO SAVEPOINT sp_sel_bal')
+
+          await c.query('SAVEPOINT sp_setval')
+          await assert.rejects(c.query("SELECT setval('site_payment_orders_id_seq', 1)"), {
+            code: '42501',
+          })
+          await c.query('ROLLBACK TO SAVEPOINT sp_setval')
+
+          await c.query('ROLLBACK')
+        }
+
+        // Verify positive creator balance is 100% intact!
+        const bal = await obs.query<{ available_cents: string; frozen_cents: string }>(
+          'SELECT available_cents::text, frozen_cents::text FROM site_creator_accounts WHERE user_id = 91',
+        )
+        assert.equal(bal.rows[0]?.available_cents, '8800')
+        assert.equal(bal.rows[0]?.frozen_cents, '1200')
+
+        // Verify cutover app role CAN insert into BIGSERIAL tables (nextval via USAGE) & update mutable balances, but CANNOT call setval()!
+        await pool.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, FALSE)', [
+          CUTOVER_ROLE,
+        ])
+        await c.query('BEGIN')
+        await c.query(`SET LOCAL ROLE "${CUTOVER_ROLE}"`)
+        await c.query(
+          `INSERT INTO site_payment_orders (order_no, site_id, slug, owner_user_id, title, amount_cents, provider, expires_at)
+           VALUES ('ORD-SEQ-OK', '44444444-4444-4444-4444-444444444444', 'demo', 91, 'Seq Test', 500, 'wechat_v3', NOW() + INTERVAL '1 hour')`,
+        )
+        await c.query(
+          `INSERT INTO creator_earning_ledger (user_id, kind, delta_frozen_cents, balance_frozen_after, balance_available_after)
+           VALUES (91, 'order_paid_freeze', 500, 1700, 8800)`,
+        )
+        await c.query(
+          'UPDATE site_creator_accounts SET frozen_cents = 1700, updated_at = NOW() WHERE user_id = 91',
+        )
+        await c.query('SAVEPOINT sp_app_setval')
+        await assert.rejects(c.query("SELECT setval('site_payment_orders_id_seq', 1)"), {
+          code: '42501',
+        })
+        await c.query('ROLLBACK TO SAVEPOINT sp_app_setval')
+        await c.query('ROLLBACK')
+      } finally {
+        c.release()
+      }
+    }
+  } finally {
+    await pool
+      .query('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC')
+      .catch(() => undefined)
+    await pool
+      .query('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC')
+      .catch(() => undefined)
+    if (canCreateRole) {
+      await pool
+        .query(
+          `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM "${AUX_DEFACL_ROLE}"`,
+        )
+        .catch(() => undefined)
+      await pool
+        .query(
+          `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM "${AUX_DEFACL_ROLE}"`,
+        )
+        .catch(() => undefined)
+    }
+  }
 })
