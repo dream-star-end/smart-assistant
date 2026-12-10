@@ -9,7 +9,8 @@
 #     $GOV_ROOT/control/single-trunk-dogfood.json explicitly enables single-trunk dogfood for the
 #     exact current non-prod hostname and matching trunkBranch. Production hosts
 #     (kl-mirror, ser135234097086) remain permanently hard-locked.
-#   - Collects bounded (<=24KB) read-only git/SQL/breaker context.
+#   - Collects bounded (default <=512KB total, <=256KB per file; env-configurable up to 2MB/1MB) read-only
+#     git/SQL/companion-migration/breaker context with explicit truncation markers and deduped SQL diffs.
 #   - Invokes either OC_GOVERNOR_AUDIT_CMD (test/override hook) or host `codex exec -s read-only`.
 #   - Strictly parses a single JSON verdict; any timeout, CLI failure, non-JSON, or empty summary
 #     fails closed with verdict="error", decision="reject", exit 1.
@@ -21,12 +22,13 @@ CODE=""
 BRANCH=""
 APPROVAL_ID=""
 SHA=""
+SHA_SET=0
 BASE_REF=""
 REPO_ROOT="."
 FILES_JSON="[]"
 REASON=""
 SUMMARY=""
-TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-120}"
+TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-240}"
 MODEL="${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}"
 
 now_iso() {
@@ -75,7 +77,7 @@ while [[ $# -gt 0 ]]; do
     --code) CODE="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
     --approval-id) APPROVAL_ID="${2:-}"; shift 2 ;;
-    --sha) SHA="${2:-}"; shift 2 ;;
+    --sha) SHA="${2:-}"; SHA_SET=1; shift 2 ;;
     --base-ref) BASE_REF="${2:-}"; shift 2 ;;
     --repo-root) REPO_ROOT="${2:-}"; shift 2 ;;
     --files-json) FILES_JSON="${2:-}"; shift 2 ;;
@@ -302,17 +304,41 @@ PROMPT_FILE="$TMP_DIR/prompt.txt"
 OUT_FILE="$TMP_DIR/out.txt"
 ERR_FILE="$TMP_DIR/err.txt"
 
-# Build bounded (<=24KB) read-only context & audit prompt
-if ! python3 - "$PROMPT_FILE" "$KIND" "$CODE" "$NORM_BRANCH" "$APPROVAL_ID" "$SHA" "$BASE_REF" "$REPO_ROOT" "$FILES_JSON" "$REASON" "$SUMMARY" "$GOV_ROOT" "$SINGLE_TRUNK_DOGFOOD_ACTIVE" <<'PY' 2>"$ERR_FILE"
-import json, os, pathlib, re, stat, subprocess, sys
+# Build bounded (default <=512KB total, <=256KB per file) read-only context & audit prompt
+if ! python3 - "$PROMPT_FILE" "$KIND" "$CODE" "$NORM_BRANCH" "$APPROVAL_ID" "$SHA" "$SHA_SET" "$BASE_REF" "$REPO_ROOT" "$FILES_JSON" "$REASON" "$SUMMARY" "$GOV_ROOT" "$SINGLE_TRUNK_DOGFOOD_ACTIVE" <<'PY' 2>"$ERR_FILE"
+import errno, json, os, pathlib, posixpath, re, selectors, stat, subprocess, sys, time
 
 (
-    prompt_path, kind, code, branch, approval_id, sha, base_ref,
+    prompt_path, kind, code, branch, approval_id, sha, sha_set_s, base_ref,
     repo_root, files_json, reason, summary, gov_root, single_trunk_active_s
 ) = sys.argv[1:]
 single_trunk_active = single_trunk_active_s == "1"
+sha_was_provided = (sha_set_s == "1") or bool(sha)
 
-MAX_CONTEXT_BYTES = 24 * 1024
+def _parse_bounded_int(env_key: str, default_val: int, min_val: int, max_val: int) -> int:
+    raw = os.environ.get(env_key, "").strip()
+    if not raw:
+        return default_val
+    try:
+        parsed = int(raw, 10)
+    except Exception:
+        return default_val
+    if parsed < min_val:
+        return min_val
+    if parsed > max_val:
+        return max_val
+    return parsed
+
+MAX_CONTEXT_BYTES = _parse_bounded_int("OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES", 512 * 1024, 4096, 2 * 1024 * 1024)
+MAX_FILE_BYTES = min(
+    _parse_bounded_int("OC_GOVERNOR_AUDIT_MAX_FILE_BYTES", 256 * 1024, 1024, 1024 * 1024),
+    MAX_CONTEXT_BYTES,
+)
+TRUNCATION_NOTICE_RESERVE = min(4096, max(512, MAX_CONTEXT_BYTES // 8))
+MAX_EXPANDED_AUDITED_FILES = 100
+MAX_COMPANION_FILES = 50
+REGULAR_GIT_MODES = frozenset({"100644", "100755"})
+EXCLUDED_MIGRATION_SEGMENTS = frozenset({"rollbacks", "manual", "compensations", "deferred"})
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 try:
@@ -323,54 +349,358 @@ except Exception:
     files = []
 files = [str(f) for f in files if isinstance(f, str) and f.strip()]
 
-def run_git(git_args):
+def _norm_repo_rel(raw_path: str) -> str | None:
+    if not raw_path or "\x00" in raw_path or "\\" in raw_path:
+        return None
+    p = raw_path
+    while p.startswith("./"):
+        p = p[2:]
+    if not p or p.startswith("/"):
+        return None
+    segs = p.split("/")
+    if any(s in ("", ".", "..") for s in segs):
+        return None
+    return p
+
+def _is_auto_migration_sql(rel_path: str) -> bool:
+    # Aligns with packages/commercial/src/db/migrate.ts listMigrations():
+    # flat readdir() inside a `migrations` directory, lowercase `.sql` only, excluding non-auto dirs.
+    if not rel_path.endswith(".sql"):
+        return False
+    parts = rel_path.split("/")
+    if len(parts) < 2 or parts[-2] != "migrations":
+        return False
+    if any(seg.lower() in EXCLUDED_MIGRATION_SEGMENTS for seg in parts[:-1]):
+        return False
+    return True
+
+def run_git_stream_bounded(git_args, max_bytes: int, timeout_sec: float = 30.0) -> tuple[bytes, bool, bool]:
+    """Stream up to max_bytes+1 bytes from git stdout with strict wall-clock deadline protection.
+    Returns (data_up_to_cap, exceeded_cap, ok).
+    """
+    if not repo_root or not os.path.isdir(repo_root) or max_bytes < 0:
+        return b"", False, False
+    cmd = ["git", "-C", repo_root, "-c", "safe.directory=*", "-c", "core.quotePath=false", *git_args]
+    proc = None
+    sel = None
+    chunks: list[bytes] = []
+    read_total = 0
+    exceeded = False
+    limit = max_bytes + 1
+    deadline = time.monotonic() + max(1.0, float(timeout_sec))
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
+        eof = False
+        while read_total < limit and not eof:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("git stream read timed out")
+            events = sel.select(timeout=min(0.5, rem))
+            if not events:
+                if proc.poll() is not None:
+                    # Drain any buffered bytes before exiting loop
+                    pass
+                else:
+                    continue
+            while read_total < limit:
+                try:
+                    chunk = os.read(fd, min(8192, limit - read_total))
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    eof = True
+                    break
+                chunks.append(chunk)
+                read_total += len(chunk)
+        if read_total > max_bytes:
+            exceeded = True
+        try:
+            sel.unregister(fd)
+        except Exception:
+            pass
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+        if exceeded:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            return b"".join(chunks)[:max_bytes], True, True
+        rem_wait = max(0.5, deadline - time.monotonic())
+        rc = proc.wait(timeout=rem_wait)
+        if rc != 0:
+            return b"", False, False
+        return b"".join(chunks), False, True
+    except Exception:
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        return b"", False, False
+    finally:
+        if sel is not None:
+            try:
+                sel.close()
+            except Exception:
+                pass
+
+def run_git(git_args, *, binary: bool = False, max_bytes: int = 4 * 1024 * 1024):
+    raw, exceeded, ok = run_git_stream_bounded(git_args, max_bytes=max_bytes, timeout_sec=30.0)
+    if not ok:
+        return None
+    class _Res:
+        def __init__(self, out, trunc):
+            self.returncode = 0
+            self.stdout = out
+            self.truncated = trunc
+    if binary:
+        return _Res(raw, exceeded)
+    return _Res(raw.decode("utf-8", errors="replace"), exceeded)
+
+def git_object_meta(spec: str) -> tuple[str, int] | None:
+    """Return (object_type, size_bytes) via `git cat-file --batch-check` without reading payload."""
     if not repo_root or not os.path.isdir(repo_root):
         return None
     try:
-        return subprocess.run(
-            ["git", "-C", repo_root, "-c", "safe.directory=*", *git_args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15
+        res = subprocess.run(
+            [
+                "git", "-C", repo_root, "-c", "safe.directory=*",
+                "cat-file", "--batch-check=%(objecttype)\t%(objectsize)",
+            ],
+            input=(spec + "\n").encode("utf-8"),
+            capture_output=True,
+            timeout=10,
         )
+        if res.returncode != 0:
+            return None
+        line = res.stdout.decode("utf-8", errors="replace").strip()
+        if not line or line.endswith(" missing") or "\t" not in line:
+            return None
+        otype, osize_s = line.split("\t", 1)
+        return otype.strip(), int(osize_s.strip(), 10)
     except Exception:
         return None
 
-def read_regular_bounded(path_obj: pathlib.Path, max_bytes: int = 8192) -> str:
+def format_truncated_bytes(raw_bytes: bytes, total_bytes: int, max_bytes: int, exceeded_hint: bool = False) -> tuple[str, bool, int, int]:
+    total_report = max(total_bytes, len(raw_bytes))
+    if max_bytes <= 0:
+        return f"[TRUNCATED: showed 0 / {total_report} bytes]", True, 0, total_report
+    if not exceeded_hint and len(raw_bytes) <= max_bytes and total_report <= max_bytes:
+        txt = raw_bytes.decode("utf-8", errors="replace")
+        return txt, False, len(raw_bytes), total_report
+    clipped = raw_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    shown_bytes = len(clipped.encode("utf-8"))
+    total_label = f"{total_report}+" if (exceeded_hint and total_bytes < 0) else str(total_report)
+    marker = f"\n\n[TRUNCATED: showed {shown_bytes} / {total_label} bytes]"
+    return clipped + marker, True, shown_bytes, total_report
+
+def truncate_utf8(text: str, max_bytes: int) -> tuple[str, bool, int, int]:
+    raw = text.encode("utf-8")
+    return format_truncated_bytes(raw, len(raw), max_bytes, exceeded_hint=(len(raw) > max_bytes))
+
+def read_regular_bounded_in_root(root_dir: str, rel_path: str, max_bytes: int = 8192) -> tuple[str, bool, int, int, str]:
+    """Safely open a regular file strictly inside root_dir with zero-TOCTOU O_NOFOLLOW traversal
+    (including opening root_dir itself with O_NOFOLLOW).
+    Returns (text, was_truncated, shown_bytes, total_bytes, err_reason).
+    """
+    norm_rel = _norm_repo_rel(rel_path)
+    if norm_rel is None:
+        return "", False, 0, 0, "unsafe_or_outside_root_path"
+    if not root_dir or not os.path.isdir(root_dir):
+        return "", False, 0, 0, "missing_root_dir"
+    step_dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    segs = norm_rel.split("/")
+    cur_fd = -1
+    file_fd = -1
     try:
-        if not os.path.lexists(path_obj):
-            return ""
-        st = os.lstat(path_obj)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            return ""
-        data = path_obj.read_bytes()[:max_bytes]
-        return data.decode("utf-8", errors="replace")
-    except Exception:
-        return ""
+        # Open root_dir itself with O_NOFOLLOW so a symlinked root or control dir is rejected.
+        cur_fd = os.open(root_dir, step_dir_flags)
+        for seg in segs[:-1]:
+            next_fd = os.open(seg, step_dir_flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+            dst = os.fstat(cur_fd)
+            if not stat.S_ISDIR(dst.st_mode):
+                return "", False, 0, 0, "non_directory_component"
+        file_fd = os.open(segs[-1], file_flags, dir_fd=cur_fd)
+        fst = os.fstat(file_fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return "", False, 0, 0, "not_regular_file"
+        total_bytes = int(fst.st_size)
+        chunks: list[bytes] = []
+        read_total = 0
+        limit = max_bytes + 1
+        while read_total < limit:
+            chunk = os.read(file_fd, min(8192, limit - read_total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            read_total += len(chunk)
+        raw = b"".join(chunks)
+        exceeded = len(raw) > max_bytes
+        txt, was_trunc, shown_b, total_b = format_truncated_bytes(
+            raw[:max_bytes], max(total_bytes, len(raw)), max_bytes, exceeded_hint=exceeded
+        )
+        return txt, was_trunc, shown_b, total_b, ""
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return "", False, 0, 0, "symlink_or_traversal_blocked"
+        return "", False, 0, 0, f"os_error:{exc.errno}"
+    finally:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        if cur_fd >= 0:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
 
-sections = []
+def _parse_raw_z(raw: bytes) -> dict[str, dict[str, str]]:
+    """Parse `git diff --raw -z` or `git diff-tree --raw -r --root -z` bytes losslessly.
+    Each entry maps exact UTF-8 repo-relative path -> {status, oldMode, newMode, oldOid, newOid}.
+    Non-UTF-8 paths are intentionally skipped from dedup/companion maps so they fall back to raw diff.
+    """
+    result: dict[str, dict[str, str]] = {}
+    if not raw:
+        return result
+    parts = raw.split(b"\x00")
+    i = 0
+    n = len(parts)
+    while i < n:
+        meta = parts[i]
+        i += 1
+        if not meta:
+            continue
+        if not meta.startswith(b":"):
+            continue
+        fields = meta[1:].split(b" ")
+        if len(fields) < 5:
+            continue
+        old_mode = fields[0].decode("ascii", errors="ignore")
+        new_mode = fields[1].decode("ascii", errors="ignore")
+        old_oid = fields[2].decode("ascii", errors="ignore")
+        new_oid = fields[3].decode("ascii", errors="ignore")
+        status_tok = fields[4].decode("ascii", errors="ignore")
+        if not status_tok:
+            continue
+        code_ch = status_tok[0].upper()
+        if code_ch in ("R", "C"):
+            if i + 1 >= n:
+                break
+            _old_b = parts[i]
+            path_b = parts[i + 1]
+            i += 2
+        else:
+            if i >= n:
+                break
+            path_b = parts[i]
+            i += 1
+        try:
+            path_s = path_b.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            continue
+        norm_p = _norm_repo_rel(path_s)
+        if norm_p is None:
+            continue
+        result[norm_p] = {
+            "status": code_ch,
+            "oldMode": old_mode,
+            "newMode": new_mode,
+            "oldOid": old_oid,
+            "newOid": new_oid,
+        }
+    return result
 
-valid_sha = bool(SHA40_RE.fullmatch(sha))
-gchk = run_git(["rev-parse", "--git-dir"]) if valid_sha else None
-git_ok = bool(gchk is not None and gchk.returncode == 0)
+meta_sections: list[str] = []
+truncated_records: list[tuple[str, str]] = []  # (path_or_label, detail_str)
+
+sha_trimmed = sha.strip()
+valid_sha = bool(SHA40_RE.fullmatch(sha_trimmed))
+git_ok = False
+sha_unavailable_reason = ""
+if sha_was_provided:
+    if not valid_sha:
+        sys.stderr.write(f"INVALID_SHA: bound --sha is empty or not a 40-hex commit id: {sha!r}\n")
+        sys.exit(2)
+    gchk = run_git(["rev-parse", "--git-dir"])
+    vchk = run_git(["rev-parse", "--verify", f"{sha_trimmed}^{{commit}}"]) if (gchk and gchk.returncode == 0) else None
+    if vchk and vchk.returncode == 0:
+        git_ok = True
+    else:
+        # Never fall back to reading unverified worktree files when --sha was bound!
+        sha_unavailable_reason = f"bound commit {sha_trimmed} could not be verified in repo {repo_root!r}; worktree fallback is disabled"
+        meta_sections.append(
+            "### Git Context Unavailable\n"
+            f"(无法在仓库核验绑定提交 {sha_trimmed}；严禁回退读取工作树文件，若无其他权威证据请严格 fail-closed reject)"
+        )
+
+resolved_base = ""
+range_spec = ""
+all_norm_files: list[str] = []
+unsafe_input_files: list[str] = []
+seen_norm: set[str] = set()
+for f in files:
+    if f == "<inline-sql>":
+        continue
+    nf = _norm_repo_rel(f)
+    if nf is None:
+        unsafe_input_files.append(f)
+        continue
+    if nf not in seen_norm:
+        seen_norm.add(nf)
+        all_norm_files.append(nf)
+
+if unsafe_input_files:
+    for uf in unsafe_input_files[:20]:
+        truncated_records.append((uf, "rejected unsafe/non-repo-relative path (not read)"))
+
+# Planned work queues assembled in strict priority order:
+#   Priority 1: Commit / Control metadata
+#   Priority 2: ALL Audited Evidence (Audited SQL blobs + Audited Diffs) — NEVER crowded out by Companion!
+#   Priority 3: Same-batch Companion Migrations (read-only reference, remaining budget only)
+#   Priority 4: Explicit Truncation / Missing-Evidence Notice
+audited_sql_plan: list[tuple[str, str, int]] = []    # (path, git_spec, known_total_bytes)
+audited_diff_files: list[str] = []                   # audited files requiring git diff
+companion_sql_plan: list[tuple[str, str, int, str]] = []  # (path, git_spec, known_total_bytes, order_note)
+worktree_fallback_files: list[str] = []
+full_commit_diff_needed = False
+deduped_added_sql_count = 0
 
 if git_ok:
-    resolved_base = ""
-    if base_ref:
-        br = run_git(["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+    if base_ref.strip():
+        br = run_git(["rev-parse", "--verify", f"{base_ref.strip()}^{{commit}}"])
         if br and br.returncode == 0:
             resolved_base = br.stdout.strip()
-    if not resolved_base:
-        br = run_git(["rev-parse", "--verify", f"{sha}^^{{commit}}"])
+        else:
+            sys.stderr.write(f"UNRESOLVED_BASE_REF: explicit --base-ref {base_ref!r} could not be resolved as a commit\n")
+            sys.exit(2)
+    else:
+        br = run_git(["rev-parse", "--verify", f"{sha_trimmed}^^{{commit}}"])
         if br and br.returncode == 0:
             resolved_base = br.stdout.strip()
 
-    norm_files = [
-        f.replace("\\", "/").lstrip("./")
-        for f in files[:30]
-        if f and f != "<inline-sql>"
-    ]
-
-    commit_section_added = False
-    range_spec = f"{resolved_base}..{sha}" if (resolved_base and resolved_base != sha) else ""
+    range_spec = f"{resolved_base}..{sha_trimmed}" if (resolved_base and resolved_base != sha_trimmed) else ""
     total_commits = 0
     if range_spec:
         cnt_res = run_git(["rev-list", "--count", range_spec])
@@ -380,6 +710,7 @@ if git_ok:
             except Exception:
                 total_commits = 0
 
+    commit_section_added = False
     if range_spec and total_commits > 1:
         def _bounded(txt: str, limit: int) -> str:
             txt = txt.strip()
@@ -387,102 +718,397 @@ if git_ok:
                 return txt
             return txt[:limit].rstrip() + "\n...[truncated]"
 
-        if norm_files:
+        if all_norm_files:
+            lit_specs = [f":(literal){nf}" for nf in all_norm_files[:MAX_EXPANDED_AUDITED_FILES]]
             touched_res = run_git([
-                "log", "--no-merges", "-n", "12", "--date=short",
+                "log", "--no-merges", "-n", "25", "--date=short",
                 "--format=commit %h (%ad) %s%n%b---",
-                range_spec, "--", *norm_files,
+                range_spec, "--", *lit_specs,
             ])
             touched_txt = touched_res.stdout.strip() if (touched_res and touched_res.returncode == 0) else ""
             if not touched_txt:
                 touched_res = run_git([
-                    "log", "-n", "12", "--date=short",
+                    "log", "-n", "25", "--date=short",
                     "--format=commit %h (%ad) %s%n%b---",
-                    range_spec, "--", *norm_files,
+                    range_spec, "--", *lit_specs,
                 ])
                 touched_txt = touched_res.stdout.strip() if (touched_res and touched_res.returncode == 0) else ""
             if touched_txt:
-                sections.append(
-                    f"### Git Commits Touching Audited Files ({resolved_base[:12]}..{sha[:12]})\n"
-                    + _bounded(touched_txt, 4096)
+                meta_sections.append(
+                    f"### Git Commits Touching Audited Files ({resolved_base[:12]}..{sha_trimmed[:12]})\n"
+                    + _bounded(touched_txt, 8192)
                 )
                 commit_section_added = True
         else:
             range_msgs = run_git([
-                "log", "--no-merges", "-n", "12", "--date=short",
+                "log", "--no-merges", "-n", "25", "--date=short",
                 "--format=commit %h (%ad) %s%n%b---",
                 range_spec,
             ])
             range_msgs_txt = range_msgs.stdout.strip() if (range_msgs and range_msgs.returncode == 0) else ""
             if not range_msgs_txt:
                 range_msgs = run_git([
-                    "log", "-n", "12", "--date=short",
+                    "log", "-n", "25", "--date=short",
                     "--format=commit %h (%ad) %s%n%b---",
                     range_spec,
                 ])
                 range_msgs_txt = range_msgs.stdout.strip() if (range_msgs and range_msgs.returncode == 0) else ""
             if range_msgs_txt:
-                sections.append(
-                    f"### Git Commit Messages ({resolved_base[:12]}..{sha[:12]}, {total_commits} commits)\n"
-                    + _bounded(range_msgs_txt, 4096)
+                meta_sections.append(
+                    f"### Git Commit Messages ({resolved_base[:12]}..{sha_trimmed[:12]}, {total_commits} commits)\n"
+                    + _bounded(range_msgs_txt, 8192)
                 )
                 commit_section_added = True
 
-        summary_res = run_git(["log", "-n", "30", "--format=%h %s", range_spec])
+        summary_res = run_git(["log", "-n", "60", "--format=%h %s", range_spec])
         if summary_res and summary_res.returncode == 0 and summary_res.stdout.strip():
             note = "(多提交合并发布列车；tip 提交仅代表车尾最后一笔改动，涉及受审文件的变更意图请以上方「Git Commits Touching Audited Files」及实际 SQL/Diff 为准)\n"
-            sections.append(
-                f"### Git Commit Range Summary ({resolved_base[:12]}..{sha[:12]}, {total_commits} commits)\n"
+            meta_sections.append(
+                f"### Git Commit Range Summary ({resolved_base[:12]}..{sha_trimmed[:12]}, {total_commits} commits)\n"
                 + note
-                + _bounded(summary_res.stdout, 2048)
+                + _bounded(summary_res.stdout, 4096)
             )
             commit_section_added = True
 
     if not commit_section_added:
-        msg_res = run_git(["log", "-1", "--format=%B", sha])
+        msg_res = run_git(["log", "-1", "--format=%B", sha_trimmed])
         if msg_res and msg_res.returncode == 0 and msg_res.stdout.strip():
-            sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:2048])
+            meta_sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:4096])
 
-    for f in files[:20]:
-        nf = f.replace("\\", "/").lstrip("./")
-        if nf.lower().endswith(".sql"):
-            sh_res = run_git(["show", f"{sha}:{nf}"])
-            if sh_res and sh_res.returncode == 0:
-                sections.append(f"### SQL File ({nf} @ {sha[:12]})\n{sh_res.stdout[:8192]}")
+    # Inspect all changed files in range/commit via raw NUL-delimited metadata (exact path + mode + oid).
+    changed_meta: dict[str, dict[str, str]] = {}
+    changed_meta_truncated = False
+    if range_spec:
+        raw_res = run_git(["diff", "--raw", "-z", range_spec], binary=True)
+        if raw_res and raw_res.returncode == 0:
+            changed_meta = _parse_raw_z(raw_res.stdout)
+            changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
+    elif not resolved_base:
+        raw_res = run_git(["diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha_trimmed], binary=True)
+        if raw_res and raw_res.returncode == 0:
+            changed_meta = _parse_raw_z(raw_res.stdout)
+            changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
+    if changed_meta_truncated:
+        truncated_records.append(("<changed-files-index>", "git raw file list exceeded metadata cap (4MB); companion/diff index incomplete"))
 
-    diff_args = (
-        ["diff", "--no-ext-diff", "--unified=3", f"{resolved_base}..{sha}"]
-        if resolved_base
-        else ["show", "--no-ext-diff", "--format=", "--unified=3", sha]
-    )
-    if norm_files:
-        diff_args += ["--", *norm_files]
-    diff_res = run_git(diff_args)
-    if diff_res and diff_res.returncode == 0 and diff_res.stdout.strip():
-        sections.append("### Git Diff\n" + diff_res.stdout)
-elif files and repo_root and os.path.isdir(repo_root):
-    root_p = pathlib.Path(repo_root)
-    for f in files[:20]:
-        cand = pathlib.Path(f) if pathlib.Path(f).is_absolute() else root_p / f
-        txt = read_regular_bounded(cand, 6144)
-        if txt:
-            sections.append(f"### Target File ({f})\n{txt}")
+    all_audited_set = set(all_norm_files)
+    expanded_audited = all_norm_files[:MAX_EXPANDED_AUDITED_FILES]
+    for omitted_f in all_norm_files[MAX_EXPANDED_AUDITED_FILES:]:
+        truncated_records.append((omitted_f, f"omitted audited file (exceeded per-run expansion cap {MAX_EXPANDED_AUDITED_FILES})"))
+
+    for nf in expanded_audited:
+        ch = changed_meta.get(nf)
+        is_sql = nf.lower().endswith(".sql")
+        if is_sql:
+            # Only treat as regular SQL blob when mode is regular (not 120000 symlink / 160000 submodule).
+            mode_ok = True
+            oid_spec = f"{sha_trimmed}:{nf}"
+            if ch is not None:
+                if ch["status"] == "D":
+                    mode_ok = False
+                elif ch["newMode"] not in REGULAR_GIT_MODES:
+                    mode_ok = False
+                elif ch["newOid"] and not set(ch["newOid"]).issubset({"0"}):
+                    oid_spec = ch["newOid"]
+            if mode_ok:
+                meta_info = git_object_meta(oid_spec)
+                if meta_info is not None and meta_info[0] == "blob":
+                    audited_sql_plan.append((nf, oid_spec, meta_info[1]))
+                    # Dedupe from Git Diff ONLY when verified added regular file blob.
+                    if ch is not None and ch["status"] == "A" and ch["newMode"] in REGULAR_GIT_MODES:
+                        deduped_added_sql_count += 1
+                        continue
+        audited_diff_files.append(nf)
+
+    if not all_norm_files:
+        if changed_meta:
+            all_changed = sorted(changed_meta.keys())
+            audited_diff_files = all_changed[:MAX_EXPANDED_AUDITED_FILES]
+            for omitted_cf in all_changed[MAX_EXPANDED_AUDITED_FILES:]:
+                truncated_records.append((omitted_cf, f"omitted changed file in full-commit diff (exceeded cap {MAX_EXPANDED_AUDITED_FILES})"))
+        else:
+            full_commit_diff_needed = True
+
+    # Auto-attach same-batch companion migrations in the same migrations/ directory (aligned with migrate.ts).
+    audited_migs_by_dir: dict[str, list[str]] = {}
+    for nf in all_norm_files:
+        if _is_auto_migration_sql(nf):
+            d = posixpath.dirname(nf)
+            audited_migs_by_dir.setdefault(d, []).append(posixpath.basename(nf))
+
+    if audited_migs_by_dir and changed_meta:
+        companion_candidates = sorted(
+            p for p, info in changed_meta.items()
+            if info["status"] != "D"
+            and info["newMode"] in REGULAR_GIT_MODES
+            and p not in all_audited_set
+            and _is_auto_migration_sql(p)
+            and posixpath.dirname(p) in audited_migs_by_dir
+        )
+        for cf in companion_candidates[:MAX_COMPANION_FILES]:
+            info = changed_meta[cf]
+            oid_spec = info["newOid"] if (info["newOid"] and not set(info["newOid"]).issubset({"0"})) else f"{sha_trimmed}:{cf}"
+            meta_info = git_object_meta(oid_spec)
+            if meta_info is None or meta_info[0] != "blob":
+                continue
+            cf_base = posixpath.basename(cf)
+            d = posixpath.dirname(cf)
+            aud_names = sorted(audited_migs_by_dir[d])
+            precedes = [a for a in aud_names if cf_base < a]
+            if info["status"] != "A":
+                order_note = "MODIFIED existing migration — migrate.ts skips already-applied versions; new statements here WILL NOT re-run on existing DBs"
+            elif precedes:
+                order_note = f"new file, lexical order BEFORE {', '.join(precedes[:3])}"
+            else:
+                order_note = "lexical order AFTER all audited migrations in dir — NOT a prerequisite"
+            companion_sql_plan.append((cf, oid_spec, meta_info[1], order_note))
+        for omitted_cf in companion_candidates[MAX_COMPANION_FILES:]:
+            truncated_records.append((omitted_cf, f"omitted companion migration (exceeded cap {MAX_COMPANION_FILES})"))
+
+    if all_norm_files and not audited_diff_files and deduped_added_sql_count > 0:
+        meta_sections.append(
+            "### Git Diff Note\n"
+            "(受审文件均为本次新增普通 SQL 文件，已在下方「SQL File」中展示原文，略去重复的整文件新增 diff 以节省审计预算)"
+        )
+elif not sha_was_provided and all_norm_files and repo_root and os.path.isdir(repo_root):
+    # Only reached when no --sha was bound; strictly confined to repo_root via O_NOFOLLOW traversal.
+    worktree_fallback_files = all_norm_files[:MAX_EXPANDED_AUDITED_FILES]
+    for omitted_f in all_norm_files[MAX_EXPANDED_AUDITED_FILES:]:
+        truncated_records.append((omitted_f, f"omitted target file (exceeded cap {MAX_EXPANDED_AUDITED_FILES})"))
 
 if kind == "breaker_unlock":
-    ctrl = pathlib.Path(gov_root) / "control"
     for fname in ("breaker.json", "cost-breaker.json", "breaker-card.md"):
-        txt = read_regular_bounded(ctrl / fname, 4096)
-        if txt.strip():
-            sections.append(f"### Control State: {fname}\n{txt.strip()}")
-    rb_txt = read_regular_bounded(ctrl / "rollbacks.jsonl", 4096)
-    if rb_txt.strip():
-        tail_lines = "\n".join(rb_txt.strip().splitlines()[-10:])
-        sections.append(f"### Recent Rollbacks (tail)\n{tail_lines}")
+        txt, _, _, _, err = read_regular_bounded_in_root(gov_root, f"control/{fname}", 16384)
+        if not err and txt.strip():
+            meta_sections.append(f"### Control State: {fname}\n{txt.strip()}")
+    rb_txt, _, _, _, err = read_regular_bounded_in_root(gov_root, "control/rollbacks.jsonl", 16384)
+    if not err and rb_txt.strip():
+        tail_lines = "\n".join(rb_txt.strip().splitlines()[-20:])
+        meta_sections.append(f"### Recent Rollbacks (tail)\n{tail_lines}")
 
-raw_ctx = "\n\n".join(sections)
+# Assemble context strictly within MAX_CONTEXT_BYTES using bounded streaming reads:
+#   1. Metadata & control state
+#   2. ALL Audited evidence (Audited SQL blobs + Audited per-file diffs) — guaranteed priority over Companions
+#   3. Same-batch Companion Migrations (only consumes remaining budget after all Audited evidence)
+#   4. Context Truncation / Missing-Evidence Notice
+assembled: list[str] = []
+used_bytes = 0
+content_budget = max(1024, MAX_CONTEXT_BYTES - TRUNCATION_NOTICE_RESERVE)
+
+def _append_section(block: str, budget_limit: int = -1) -> bool:
+    global used_bytes
+    cap = content_budget if budget_limit < 0 else min(content_budget, budget_limit)
+    sep_len = 2 if assembled else 0
+    b_len = len(block.encode("utf-8"))
+    if used_bytes + sep_len + b_len <= cap:
+        assembled.append(block)
+        used_bytes += sep_len + b_len
+        return True
+    return False
+
+for ms in meta_sections:
+    if not _append_section(ms):
+        avail = max(0, content_budget - used_bytes - (2 if assembled else 0) - 96)
+        if avail >= 256:
+            clipped, _, _, _ = truncate_utf8(ms, avail)
+            _append_section(clipped)
+
+def _pack_git_blobs(
+    entries: list[tuple[str, str, int, str]],
+    header_fn,
+    group_budget_cap: int,
+    group_intro: str = "",
+):
+    if not entries:
+        return
+    if group_intro:
+        _append_section(group_intro, group_budget_cap)
+    total_items = len(entries)
+    item_meta = []
+    for path_key, git_spec, total_sz, extra_note in entries:
+        header = header_fn(path_key, extra_note)
+        header_bytes = len(header.encode("utf-8")) + 1
+        item_meta.append((path_key, git_spec, total_sz, header, header_bytes))
+
+    for idx, (path_key, git_spec, total_sz, header, header_bytes) in enumerate(item_meta):
+        remaining_items = total_items - idx
+        sep_len = 2 if assembled else 0
+        avail_for_group = group_budget_cap - used_bytes - sep_len
+        if avail_for_group <= header_bytes + 128:
+            truncated_records.append((path_key, f"showed 0 / {total_sz} bytes (budget exhausted)"))
+            continue
+        rest_need = sum(
+            min(rt, MAX_FILE_BYTES) + hb + 100
+            for _, _, rt, _, hb in item_meta[idx + 1:]
+        )
+        fair_share = max(512, avail_for_group // remaining_items)
+        allocated = max(fair_share, avail_for_group - rest_need)
+        max_body = min(MAX_FILE_BYTES, max(0, min(allocated, avail_for_group) - header_bytes - 96))
+        raw_blob, exceeded, ok = run_git_stream_bounded(["cat-file", "blob", git_spec], max_body)
+        if not ok:
+            truncated_records.append((path_key, f"failed to stream git blob ({total_sz} bytes)"))
+            continue
+        body, was_trunc, shown_b, total_b = format_truncated_bytes(
+            raw_blob, total_sz, max_body, exceeded_hint=(exceeded or total_sz > max_body)
+        )
+        if was_trunc:
+            truncated_records.append((path_key, f"showed {shown_b} / {total_b} bytes"))
+        block = f"{header}\n{body}"
+        if not _append_section(block, group_budget_cap):
+            tight_body = max(0, group_budget_cap - used_bytes - sep_len - header_bytes - 96)
+            body2, _, shown2, total2 = format_truncated_bytes(raw_blob, total_sz, tight_body, exceeded_hint=True)
+            block2 = f"{header}\n{body2}"
+            if _append_section(block2, group_budget_cap):
+                if not was_trunc:
+                    truncated_records.append((path_key, f"showed {shown2} / {total2} bytes"))
+            elif not was_trunc:
+                truncated_records.append((path_key, f"showed 0 / {total_sz} bytes (budget exhausted)"))
+
+# Split Priority 2 budget fairly when BOTH audited SQL blobs and audited diffs are present,
+# so neither can starve the other even at the minimum 4KB total budget (Companions only get Priority 3 leftover).
+avail_p2 = max(0, content_budget - used_bytes)
+if audited_sql_plan and audited_diff_files:
+    sql_est_need = sum(min(sz, MAX_FILE_BYTES) + 180 for _, _, sz in audited_sql_plan)
+    min_diff_reserve = min(
+        len(audited_diff_files) * (MAX_FILE_BYTES + 180),
+        max(512, int(avail_p2 * 0.35)),
+    )
+    sql_cap_delta = max(512, avail_p2 - min_diff_reserve)
+    sql_budget_cap = used_bytes + min(sql_est_need, sql_cap_delta)
+    sql_budget_cap = min(content_budget, max(used_bytes, sql_budget_cap))
+else:
+    sql_budget_cap = content_budget
+
+_pack_git_blobs(
+    [(p, spec, sz, "") for p, spec, sz in audited_sql_plan],
+    lambda nf, _note: f"### SQL File ({nf} @ {sha_trimmed[:12]})",
+    sql_budget_cap,
+)
+
+# Priority 2B: Stream per-file audited Git Diffs strictly bounded by MAX_FILE_BYTES and remaining P2 budget.
+if audited_diff_files:
+    diff_chunks: list[str] = []
+    diff_header_overhead = len("### Git Diff\n".encode("utf-8")) + 2
+    total_diffs = len(audited_diff_files)
+    for idx, df in enumerate(audited_diff_files):
+        remaining_diffs = total_diffs - idx
+        sep_len = 2 if assembled else 0
+        already_in_diff = sum(len(c.encode("utf-8")) for c in diff_chunks) + (len(diff_chunks) * 2)
+        avail_diff_total = content_budget - used_bytes - sep_len - diff_header_overhead - already_in_diff
+        if avail_diff_total <= 256:
+            truncated_records.append((df, "audited diff omitted (budget exhausted)"))
+            continue
+        per_diff_share = max(512, avail_diff_total // remaining_diffs)
+        per_diff_cap = min(MAX_FILE_BYTES, max(0, min(per_diff_share, avail_diff_total) - 96))
+        diff_args = (
+            ["diff", "--no-ext-diff", "--unified=3", f"{resolved_base}..{sha_trimmed}", "--", f":(literal){df}"]
+            if resolved_base
+            else ["show", "--no-ext-diff", "--format=", "--unified=3", sha_trimmed, "--", f":(literal){df}"]
+        )
+        raw_d, exceeded_d, ok_d = run_git_stream_bounded(diff_args, per_diff_cap)
+        if not ok_d:
+            truncated_records.append((df, "ERROR: failed to read audited git diff (fail-closed)"))
+            continue
+        if not raw_d.strip():
+            continue
+        txt_d, was_trunc_d, shown_d, _ = format_truncated_bytes(
+            raw_d, -1 if exceeded_d else len(raw_d), per_diff_cap, exceeded_hint=exceeded_d
+        )
+        diff_chunks.append(txt_d.rstrip())
+        if was_trunc_d:
+            truncated_records.append((df, f"audited diff truncated at {shown_d} bytes (per-file cap {MAX_FILE_BYTES // 1024}KB)"))
+    if diff_chunks:
+        diff_block = "### Git Diff\n" + "\n\n".join(diff_chunks)
+        if not _append_section(diff_block):
+            avail_fb = max(0, content_budget - used_bytes - (2 if assembled else 0) - 96)
+            if avail_fb >= 256:
+                clipped_d, _, shown_fb, total_fb = truncate_utf8(diff_block, avail_fb)
+                _append_section(clipped_d)
+                truncated_records.append(("Git Diff", f"showed {shown_fb} / {total_fb} bytes"))
+elif full_commit_diff_needed:
+    sep_len = 2 if assembled else 0
+    avail_full = min(MAX_FILE_BYTES, max(0, content_budget - used_bytes - sep_len - 128))
+    if avail_full >= 256:
+        diff_args = (
+            ["diff", "--no-ext-diff", "--unified=3", f"{resolved_base}..{sha_trimmed}"]
+            if resolved_base
+            else ["show", "--no-ext-diff", "--format=", "--unified=3", sha_trimmed]
+        )
+        raw_d, exceeded_d, ok_d = run_git_stream_bounded(diff_args, avail_full)
+        if not ok_d:
+            truncated_records.append(("Git Diff", "ERROR: failed to read full-commit git diff (fail-closed)"))
+        elif raw_d.strip():
+            txt_d, was_trunc_d, shown_d, _ = format_truncated_bytes(
+                raw_d, -1 if exceeded_d else len(raw_d), avail_full, exceeded_hint=exceeded_d
+            )
+            _append_section("### Git Diff\n" + txt_d)
+            if was_trunc_d:
+                truncated_records.append(("Git Diff", f"full commit diff truncated at {shown_d} bytes"))
+
+# Worktree fallback (ONLY when no --sha was bound), strictly inside repo_root.
+for wf in worktree_fallback_files:
+    sep_len = 2 if assembled else 0
+    avail_wf = content_budget - used_bytes - sep_len - len(f"### Target File ({wf})\n".encode("utf-8")) - 96
+    if avail_wf <= 128:
+        truncated_records.append((wf, "omitted target file (budget exhausted)"))
+        continue
+    cap_wf = min(MAX_FILE_BYTES, avail_wf)
+    txt_wf, was_trunc_wf, shown_wf, total_wf, err_wf = read_regular_bounded_in_root(repo_root, wf, cap_wf)
+    if err_wf:
+        truncated_records.append((wf, f"not read ({err_wf})"))
+        continue
+    if txt_wf:
+        _append_section(f"### Target File ({wf})\n{txt_wf}")
+        if was_trunc_wf:
+            truncated_records.append((wf, f"showed {shown_wf} / {total_wf} bytes"))
+
+# Priority 3: Same-batch Companion Migrations — ONLY consumes leftover budget after ALL audited evidence!
+if companion_sql_plan:
+    _pack_git_blobs(
+        companion_sql_plan,
+        lambda cf, order_note: f"### Companion Migration ({cf} @ {sha_trimmed[:12]}, same-batch reference; {order_note})",
+        content_budget,
+        group_intro=(
+            "### Companion Migrations Note\n"
+            "(以下为同变更范围、同 migrations/ 目录下未被拦截的小写 .sql 配套迁移文件，仅作只读参考，不扩大本次审批凭证文件范围；仅字典序早于目标迁移的配套文件才会在目标迁移之前执行)"
+        ),
+    )
+
+if truncated_records:
+    dedup_trunc: list[tuple[str, str]] = []
+    seen_t: set[str] = set()
+    for p, detail in truncated_records:
+        key = (p, detail)
+        if key in seen_t:
+            continue
+        seen_t.add(key)
+        dedup_trunc.append((p, detail))
+    base_hint = resolved_base if resolved_base else "(root)"
+    notice_lines = [
+        "### Context Truncation Notice",
+        f"以下内容因超出预采集预算（单文件 {MAX_FILE_BYTES // 1024}KB / 总计 {MAX_CONTEXT_BYTES // 1024}KB）或安全限制而被截断/省略；若影响裁决，请在只读沙箱按绑定版本查阅完整内容（`git show {sha_trimmed if valid_sha else 'HEAD'}:<path>` 或 `git diff {base_hint}..{sha_trimmed if valid_sha else 'HEAD'} -- ':(literal)<path>'`），若无法核实必须 reject：",
+    ]
+    for p, detail in dedup_trunc[:50]:
+        notice_lines.append(f"- {p}: {detail}")
+    if len(dedup_trunc) > 50:
+        notice_lines.append(f"- ... and {len(dedup_trunc) - 50} more truncated/omitted entries (total {len(dedup_trunc)})")
+    notice_block = "\n".join(notice_lines)
+    sep_len = 2 if assembled else 0
+    if used_bytes + sep_len + len(notice_block.encode("utf-8")) <= MAX_CONTEXT_BYTES:
+        assembled.append(notice_block)
+    else:
+        avail_n = max(0, MAX_CONTEXT_BYTES - used_bytes - sep_len - 64)
+        if avail_n >= 128:
+            clipped_n, _, _, _ = truncate_utf8(notice_block, avail_n)
+            assembled.append(clipped_n)
+
+raw_ctx = "\n\n".join(assembled)
 ctx_bytes = raw_ctx.encode("utf-8")
 if len(ctx_bytes) > MAX_CONTEXT_BYTES:
-    raw_ctx = ctx_bytes[:MAX_CONTEXT_BYTES].decode("utf-8", errors="ignore") + "\n\n[TRUNCATED AT 24KB]"
+    raw_ctx = (
+        ctx_bytes[:MAX_CONTEXT_BYTES].decode("utf-8", errors="ignore")
+        + f"\n\n[TRUNCATED AT {MAX_CONTEXT_BYTES // 1024}KB]"
+    )
 
 if single_trunk_active:
     role_header = f"你是 OpenClaude V5 Dogfood（单主干 {branch}）的独立只读治理审计 Agent。"
@@ -496,8 +1122,13 @@ else:
     role_header = "你是 OpenClaude V5 Selfhost（个人版 feat/v5-selfhost）的独立只读治理审计 Agent。"
     rule_1 = "1. 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，任何情况下都必须 reject。"
 
+max_file_kb = MAX_FILE_BYTES // 1024
+max_ctx_kb = MAX_CONTEXT_BYTES // 1024
+sha_hint = sha_trimmed if valid_sha else "HEAD"
+base_hint_prompt = resolved_base if resolved_base else "(auto/root)"
+
 prompt = f"""{role_header}
-你只能基于下方只读上下文做出审慎、严格、fail-closed 的安全裁决，严禁修改任何文件或执行写命令。
+你运行在只读审计环境（fail-closed 模式），严禁修改任何文件或执行写命令。请优先基于下方预采集的只读上下文做审慎、严格的安全裁决；若上下文中出现截断标记、未完整展开的受审文件，或需核查上游表结构/约束定义，可直接只读查阅当前仓库绑定版本（例如 `git show {sha_hint}:<path>` / `git diff {base_hint_prompt}..{sha_hint} -- ':(literal)<path>'`）核实全文后再裁决——绝不可在未核实关键片段的情况下放行，若无法只读查阅或仍无法排除风险必须 reject，也不要仅因预摘要截断而跳过核查直接误拒。
 
 ## 治理硬底线（必须严格遵守）
 {rule_1}
@@ -509,19 +1140,21 @@ prompt = f"""{role_header}
 4. 若 kind=breaker_unlock：
    - 核查 breaker.json / cost-breaker.json / breaker-card.md 与申请原因，确认问题已明确处置或预算已核实后才可 approve，否则 reject。
 5. 多提交列车说明：当 baseRef..sha 包含多个工单提交时，tip 提交标题可能属于同车其他无关工单；请结合「Git Commits Touching Audited Files」中的原始提交说明与实际 SQL/Diff 核查变更意图与安全性，不得仅因 tip 标题与受审文件无关而误拒（但若相关提交说明与 SQL/Diff 自身仍无法排除破坏性风险，仍须 reject）。
+6. 配套迁移与截断核查：三段式安全换约束迁移（如 add_check → validate → swap）中，前置安全步骤可能未在触发 files 列表内；仅同 `migrations/` 目录下、小写 `.sql`、本次新增（或已确认在现网生效）且文件名字典序早于目标迁移的「Companion Migration」可视作前置步骤（标为 `MODIFIED existing migration` 的旧迁移不会被 `migrate.ts` 重跑，标为 `lexical order AFTER` 的文件晚于目标执行，均不得直接视为已执行的前置保护）。请结合前置配套迁移或只读查阅绑定 SHA 的同目录迁移核实新约束是否已覆盖旧约束并完成校验；若任何受审文件被截断或省略，须先只读补查尾部关键语句（如 RULE / GRANT / VALIDATE / 后置校验）再下结论，无法补查则必须 reject。
 
 ## 审批单元数据
 - approvalId: {approval_id or "(pending)"}
 - kind: {kind}
 - code: {code}
 - branch: {branch}
-- sha: {sha or "(none)"}
+- sha: {sha_trimmed or "(none)"}
 - baseRef: {base_ref or "(auto)"}
+- resolvedBase: {resolved_base or "(none/root)"}
 - files: {json.dumps(files, ensure_ascii=False)}
 - summary: {summary or "(none)"}
 - reason: {reason or "(none)"}
 
-## 只读上下文（上限 24KB）
+## 只读上下文（单文件上限 {max_file_kb}KB，总上限 {max_ctx_kb}KB）
 {raw_ctx or "(无附加 diff/状态上下文)"}
 
 ## 输出要求（严格遵守）
@@ -647,10 +1280,10 @@ if not isinstance(raw_summary, str):
 summary = " ".join(raw_summary.replace("\r", " ").replace("\n", " ").split()).strip()
 if not summary:
     emit_fail("独立审计 Agent 返回空 summary，按 fail-closed 拦截", "empty summary")
-summary = summary[:400]
+summary = summary[:500]
 
 raw_reason = parsed.get("reason")
-reason = " ".join(str(raw_reason).replace("\r", " ").replace("\n", " ").split()).strip()[:800] if isinstance(raw_reason, str) and raw_reason.strip() else summary
+reason = " ".join(str(raw_reason).replace("\r", " ").replace("\n", " ").split()).strip()[:1600] if isinstance(raw_reason, str) and raw_reason.strip() else summary
 
 raw_risk = parsed.get("riskLevel")
 risk_level = raw_risk if raw_risk in ("low", "medium", "high") else ("low" if verdict == "approve" else "high")
