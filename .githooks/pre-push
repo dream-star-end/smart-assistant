@@ -6,7 +6,9 @@
 # Default slim protections when pushing to refs/heads/feat/v5-aurora-rewrite (OCV5-955 P0 de-armor + OCV5-1193 pre-merge DDL audit):
 #   1. Block branch deletion and force-push (non-fast-forward history rewrite).
 #   2. Block pushing with uncommitted tracked modifications (prevents pushing untested dirty worktree state).
-#   3. Block destructive PG SQL DDL via scripts/check-pg-migration-safety.ts + pre-merge DDL automatic audit via scripts/check-ddl-audit-premerge.ts (if present and base resolvable).
+#   3. Mandatory destructive PG SQL DDL gate (scripts/check-pg-migration-safety.ts) + mandatory pre-merge DDL
+#      automatic audit gate (scripts/check-ddl-audit-premerge.ts); missing gate scripts or unresolvable trunk
+#      comparison base fail closed immediately (no silent `HEAD~1` downgrade or skip).
 #
 # Legacy opt-in (set V5_SELFHOST_FULL_PRE_PUSH=1):
 #   4. Incident trailer gate (scripts/check-v5-fix-trailers.sh)
@@ -77,25 +79,63 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   fail $'tracked working tree has uncommitted changes; commit or stash and re-verify before pushing to '"$PROTECTED_REF"$':\n'"$dirty_list"
 fi
 
-# Resolve incremental comparison base for ratchet / monotonic checks.
+# Resolve authoritative comparison base for protected trunk push (NEVER degrade to HEAD~1!).
 base_ref=""
+is_root_initial_push=0
 if [[ "$target_remote_sha" != "$ZERO_SHA" ]] && git cat-file -e "${target_remote_sha}^{commit}" 2>/dev/null; then
   base_ref="$target_remote_sha"
 elif git rev-parse --verify --quiet "origin/feat/v5-aurora-rewrite^{commit}" >/dev/null 2>&1; then
   base_ref="origin/feat/v5-aurora-rewrite"
-elif git rev-parse --verify --quiet "${target_local_sha}~1^{commit}" >/dev/null 2>&1; then
-  base_ref="${target_local_sha}~1"
+elif ! git rev-parse --verify --quiet "${target_local_sha}^^{commit}" >/dev/null 2>&1 && \
+     [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo true)" == "false" ]]; then
+  is_root_initial_push=1
+else
+  fail "unable to resolve trunk comparison base for $PROTECTED_REF (remote ref is new and origin/feat/v5-aurora-rewrite is missing); run 'git fetch origin feat/v5-aurora-rewrite' first"
 fi
 
-# 3. Destructive PG DDL survival bottom line (fast, <5s) + pre-merge DDL automatic audit (OCV5-1193).
-if [[ -f "$REPO_ROOT/scripts/check-pg-migration-safety.ts" && -n "$base_ref" ]]; then
+# 3. Mandatory destructive PG DDL static safety + pre-merge DDL automatic audit (fail-closed if missing!).
+[[ -f "$REPO_ROOT/scripts/check-pg-migration-safety.ts" ]] || \
+  fail "missing required gate script: scripts/check-pg-migration-safety.ts"
+[[ -f "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" ]] || \
+  fail "missing required gate script: scripts/check-ddl-audit-premerge.ts"
+
+_gov_root="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
+_enforce_ddl_env="${OC_V5_PREMERGE_DDL_AUDIT_ENFORCE:-}"
+if [[ -e "$_gov_root/control/single-trunk-dogfood.json" || -L "$_gov_root/control/single-trunk-dogfood.json" ]]; then
+  _enforce_ddl_env="1"
+fi
+
+if (( is_root_initial_push == 1 )); then
+  mapfile -d '' -t _root_mig_files < <(
+    git diff-tree --no-commit-id --root -r -z --name-only "$target_local_sha" -- 'packages/commercial/src/db/migrations/*.sql' 2>/dev/null || true
+  )
+  if (( ${#_root_mig_files[@]} > 0 )); then
+    declare -a _pg_file_args=()
+    for _mf in "${_root_mig_files[@]}"; do
+      [[ -n "$_mf" ]] && _pg_file_args+=(--file "$_mf")
+    done
+    if (( ${#_pg_file_args[@]} > 0 )); then
+      say "checking PG migration safety (initial root commit ${target_local_sha:0:12})..."
+      run_tsx "$REPO_ROOT/scripts/check-pg-migration-safety.ts" "${_pg_file_args[@]}"
+    fi
+  fi
+  say "checking pre-merge DDL automatic audit (initial root commit ${target_local_sha:0:12})..."
+  if [[ "$_enforce_ddl_env" == "1" ]]; then
+    OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --head "$target_local_sha"
+  else
+    run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --head "$target_local_sha"
+  fi
+else
+  [[ -n "$base_ref" ]] || fail "unable to resolve non-empty base_ref for $PROTECTED_REF"
   say "checking PG migration safety (base ${base_ref:0:12})..."
   run_tsx "$REPO_ROOT/scripts/check-pg-migration-safety.ts" --base "$base_ref"
-fi
 
-if [[ -f "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" && -n "$base_ref" ]]; then
   say "checking pre-merge DDL automatic audit (base ${base_ref:0:12}..${target_local_sha:0:12})..."
-  run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
+  if [[ "$_enforce_ddl_env" == "1" ]]; then
+    OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
+  else
+    run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
+  fi
 fi
 
 # 4-6. Legacy full governance pre-push checks (opt-in only via V5_SELFHOST_FULL_PRE_PUSH=1).

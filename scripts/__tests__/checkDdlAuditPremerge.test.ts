@@ -27,7 +27,10 @@ const PREMERGE_SCRIPT = path.join(REPO_ROOT, 'scripts/check-ddl-audit-premerge.t
 const GH_GUARD_SCRIPT = path.join(REPO_ROOT, 'scripts/harness-gate/gh-pr-merge-guard.sh')
 const TSX_CLI = path.join(REPO_ROOT, 'node_modules/tsx/dist/cli.mjs')
 
-function makeCleanEnv(homeDir: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+function makeCleanEnv(
+  homeDir: string,
+  extra: Record<string, string | undefined> = {},
+): NodeJS.ProcessEnv {
   const base: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: homeDir,
@@ -59,7 +62,10 @@ function createGitSandbox(
   git('init', '-q', '-b', branch)
   git('config', 'user.name', 'ddl-test')
   git('config', 'user.email', 'ddl-test@example.invalid')
-  writeFileSync(path.join(repoDir, 'package.json'), '{"name":"ddl-premerge-fixture","private":true}\n')
+  writeFileSync(
+    path.join(repoDir, 'package.json'),
+    '{"name":"ddl-premerge-fixture","private":true}\n',
+  )
   git('add', 'package.json')
   git('commit', '-qm', 'chore: base commit')
   const baseSha = git('rev-parse', 'HEAD')
@@ -68,11 +74,7 @@ function createGitSandbox(
   return { dir, repoDir, env, git, baseSha }
 }
 
-function writeMockOcGovernor(
-  binPath: string,
-  callsLogPath: string,
-  bodyBash: string,
-) {
+function writeMockOcGovernor(binPath: string, callsLogPath: string, bodyBash: string) {
   mkdirSync(path.dirname(binPath), { recursive: true })
   const script = `#!/usr/bin/env bash
 set -euo pipefail
@@ -85,11 +87,7 @@ ${bodyBash}
   chmodSync(binPath, 0o755)
 }
 
-function runPremergeCli(
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-  cwd = REPO_ROOT,
-) {
+function runPremergeCli(args: readonly string[], env: NodeJS.ProcessEnv, cwd = REPO_ROOT) {
   return spawnSync(process.execPath, [TSX_CLI, PREMERGE_SCRIPT, ...args], {
     cwd,
     env,
@@ -110,7 +108,6 @@ describe('check-ddl-audit-premerge: migration path classifier & git -z parsers',
       true,
     )
 
-    // Must exclude non-auto SQL directories and test SQL files
     assert.equal(
       isAutoExecutedSqlMigration('packages/commercial/src/db/rollbacks/0999_rollback.sql'),
       false,
@@ -208,7 +205,6 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
     const mockGov = path.join(sb.dir, 'bin/oc-governor')
     writeMockOcGovernor(mockGov, govCalls, 'exit 99')
 
-    // Touch TypeScript + non-auto rollback/manual SQL files (both committed and dirty)
     mkdirSync(path.join(sb.repoDir, 'packages/commercial/src/db/rollbacks'), { recursive: true })
     mkdirSync(path.join(sb.repoDir, 'packages/commercial/src/db/migrations/manual'), {
       recursive: true,
@@ -235,7 +231,7 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
     assert.equal(existsSync(govCalls), false, 'fast path MUST NOT invoke oc-governor')
   })
 
-  test('GitHub CI / offline sandbox without default governor skips cleanly (exit 0), while enforce/custom governor fails closed (exit 1)', (t) => {
+  test('external CI runner without harness-gate root skips cleanly (exit 0), while governed hosts, existing broken govRoot, or enforce/custom env fail closed (exit 1)', (t) => {
     const sb = createGitSandbox(t)
     const migDir = path.join(sb.repoDir, 'packages/commercial/src/db/migrations')
     mkdirSync(migDir, { recursive: true })
@@ -245,11 +241,12 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
 
     const absentDefaultRoot = path.join(sb.dir, 'uninstalled-harness-gate')
 
-    // 1. Default governor absent (simulating GitHub Actions ubuntu-latest runner) -> logs skip message & exits 0
+    // 1. External CI runner (non-governed hostname AND govRoot directory completely absent) -> skips & exits 0
     const ciSkip = runPremergeCli(
       ['--root', sb.repoDir, '--base', sb.baseSha],
       makeCleanEnv(sb.dir, {
         OC_V5_DEFAULT_GOVERNOR_ROOT_FOR_TEST: absentDefaultRoot,
+        OC_V5_TEST_HOSTNAME_FOR_CI_SKIP: 'ubuntu-latest-ci-runner',
       }),
     )
     assert.equal(ciSkip.status, 0, ciSkip.stderr)
@@ -258,18 +255,48 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
       /\[ddl-audit-premerge\] host harness-gate governor not installed here; skipping host LLM DDL audit \(static check-pg-migration-safety remains active\)/,
     )
 
-    // 2. Explicit OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 with missing governor -> fail-closed exit 1
+    // 2. [P1-19] Governed host (`v3-dev-sg` or `kl-mirror`) MUST fail closed even without ENFORCE and even if govRoot is absent!
+    for (const governedHost of ['v3-dev-sg', 'kl-mirror']) {
+      const errs: string[] = []
+      const resGovHost = runDdlAuditPremerge(
+        parseDdlAuditPremergeArgs(['--root', sb.repoDir, '--base', sb.baseSha]),
+        {
+          env: makeCleanEnv(sb.dir),
+          defaultGovernorRoot: absentDefaultRoot,
+          hostname: governedHost,
+          error: (l) => errs.push(l),
+        },
+      )
+      assert.equal(resGovHost.exitCode, 1)
+      assert.match(errs.join('\n'), /governed host .* requires harness-gate governor binary/)
+    }
+
+    // 3. [P1-19] Existing govRoot directory with missing/corrupt bin/oc-governor MUST fail closed even on CI runner!
+    const brokenInstalledRoot = path.join(sb.dir, 'broken-installed-harness-gate')
+    mkdirSync(brokenInstalledRoot, { recursive: true })
+    const brokenInstall = runPremergeCli(
+      ['--root', sb.repoDir, '--base', sb.baseSha],
+      makeCleanEnv(sb.dir, {
+        OC_V5_DEFAULT_GOVERNOR_ROOT_FOR_TEST: brokenInstalledRoot,
+        OC_V5_TEST_HOSTNAME_FOR_CI_SKIP: 'ubuntu-latest-ci-runner',
+      }),
+    )
+    assert.equal(brokenInstall.status, 1)
+    assert.match(brokenInstall.stderr, /control-plane root exists .* but governor binary is missing/)
+
+    // 4. Explicit OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 with missing governor -> fail-closed exit 1
     const enforced = runPremergeCli(
       ['--root', sb.repoDir, '--base', sb.baseSha],
       makeCleanEnv(sb.dir, {
         OC_V5_DEFAULT_GOVERNOR_ROOT_FOR_TEST: absentDefaultRoot,
+        OC_V5_TEST_HOSTNAME_FOR_CI_SKIP: 'ubuntu-latest-ci-runner',
         OC_V5_PREMERGE_DDL_AUDIT_ENFORCE: '1',
       }),
     )
     assert.equal(enforced.status, 1)
     assert.match(enforced.stderr, /FAIL-CLOSED.*missing or not executable/)
 
-    // 3. Explicit custom OC_V5_GOVERNOR_BIN pointing to missing binary -> fail-closed exit 1
+    // 5. Explicit custom OC_V5_GOVERNOR_BIN or OC_GOVERNOR_ROOT -> fail-closed exit 1
     const customBinMissing = runPremergeCli(
       ['--root', sb.repoDir, '--base', sb.baseSha],
       makeCleanEnv(sb.dir, {
@@ -279,7 +306,6 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
     assert.equal(customBinMissing.status, 1)
     assert.match(customBinMissing.stderr, /FAIL-CLOSED.*missing or not executable/)
 
-    // 4. Explicit custom OC_GOVERNOR_ROOT without bin/oc-governor -> fail-closed exit 1
     const customRootMissing = runPremergeCli(
       ['--root', sb.repoDir, '--base', sb.baseSha],
       makeCleanEnv(sb.dir, {
@@ -290,52 +316,133 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
     assert.match(customRootMissing.stderr, /FAIL-CLOSED.*missing or not executable/)
   })
 
-  test('blocks uncommitted dirty non-whitelist migrations/*.sql before premerge-ddl-audit, while allowing uncommitted safe whitelist SQL', (t) => {
+  test('blocks uncommitted dirty non-whitelist SQL across BOTH working-tree disk and Git staging index (:path), and blocks uncommitted edits to committed migrations', (t) => {
     const sb = createGitSandbox(t)
     const govCalls = path.join(sb.dir, 'gov-calls.log')
     const mockGov = path.join(sb.dir, 'bin/oc-governor')
+    // Mock checks actual SQL content on both `--files <path>` and `--sql <text>`: any SQL containing DROP/TRUNCATE is rejected!
     writeMockOcGovernor(
       mockGov,
       govCalls,
       `if [[ "$sub" == "check-blast-radius" ]]; then
-  if [[ "\${MOCK_DIRTY_SAFE:-0}" == "1" ]]; then
-    echo '{"ok":true,"classification":"auto_pass"}'
-    exit 0
+  sql_text=""
+  files=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --sql) sql_text="$2"; shift 2 ;;
+      --files) shift; while [[ $# -gt 0 && "$1" != --* ]]; do files+=("$1"); shift; done ;;
+      --branch|--repo-root|--voucher|--sha|--base-ref|--files-json) shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  if [[ -n "$sql_text" ]]; then
+    if grep -Eiq 'DROP|TRUNCATE' <<<"$sql_text"; then
+      echo '{"ok":false,"code":"DESTRUCTIVE_DDL_LOCKED","semanticReason":"staged index SQL contains destructive DDL"}'
+      exit 22
+    fi
   fi
-  echo '{"ok":false,"classification":"human_review_required","code":"DESTRUCTIVE_DDL_LOCKED","semanticReason":"DROP TABLE requires commit-bound voucher"}'
-  exit 22
+  for f in "\${files[@]}"; do
+    full_f="$f"
+    [[ "$full_f" == /* ]] || full_f="${sb.repoDir}/$full_f"
+    if [[ ! -f "$full_f" ]] || grep -Eiq 'DROP|TRUNCATE' "$full_f"; then
+      echo '{"ok":false,"code":"DESTRUCTIVE_DDL_LOCKED","semanticReason":"working-tree SQL contains destructive DDL"}'
+      exit 22
+    fi
+  done
+  echo '{"ok":true,"classification":"auto_pass"}'
+  exit 0
 fi
 echo '{"ok":true,"status":"approved","voucherId":"bv-unexpected"}'
 exit 0`,
     )
 
-    // Untracked migration inside a brand-new untracked directory tree (verifies -uall detection!)
+    // 1. Untracked destructive migration on disk -> blocked
     const migRel = 'packages/commercial/src/db/migrations/0992_dirty_drop.sql'
     const migAbs = path.join(sb.repoDir, migRel)
     mkdirSync(path.dirname(migAbs), { recursive: true })
     writeFileSync(migAbs, 'DROP TABLE obsolete_sessions;\n')
 
-    const blocked = runPremergeCli(
+    const blockedDisk = runPremergeCli(
       ['--root', sb.repoDir, '--base', sb.baseSha],
       makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov }),
     )
-    assert.equal(blocked.status, 1)
+    assert.equal(blockedDisk.status, 1)
     assert.match(
-      blocked.stderr,
+      blockedDisk.stderr,
       /检测到未提交的非白名单 migrations\/\*\.sql 变更，请先 git commit 固化迁移提交后再执行合前 DDL 自动审计/,
     )
-    assert.match(blocked.stderr, /0992_dirty_drop\.sql/)
-    const callsAfterBlocked = readFileSync(govCalls, 'utf8').trim().split('\n')
-    assert.equal(callsAfterBlocked.length, 1)
-    assert.match(callsAfterBlocked[0]!, /^check-blast-radius /)
 
-    // When dirty SQL is purely in the safe additive whitelist (exit 0) and no committed non-whitelist SQL exists -> passes!
-    const safeDirty = runPremergeCli(
+    // 2. [P1-15] Stage destructive SQL in Git index (`git add`), THEN overwrite working-tree file with safe additive SQL!
+    // Must STILL block because `:path` in index contains destructive `DROP TABLE`!
+    sb.git('add', migRel)
+    writeFileSync(migAbs, 'ALTER TABLE users ADD COLUMN IF NOT EXISTS safe_note TEXT;\n')
+    const blockedStagedIndex = runPremergeCli(
       ['--root', sb.repoDir, '--base', sb.baseSha],
-      makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov, MOCK_DIRTY_SAFE: '1' }),
+      makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov }),
     )
-    assert.equal(safeDirty.status, 0, safeDirty.stderr)
-    assert.match(safeDirty.stdout, /auto_pass \(uncommitted safe additive migrations/)
+    assert.equal(blockedStagedIndex.status, 1)
+    assert.match(blockedStagedIndex.stderr, /Git 暂存区索引 \(:packages\/commercial\/src\/db\/migrations\/0992_dirty_drop\.sql\)/)
+
+    // 3. Both staged index and working-tree disk have safe additive SQL -> passes!
+    sb.git('add', migRel)
+    const safeBoth = runPremergeCli(
+      ['--root', sb.repoDir, '--base', sb.baseSha],
+      makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov }),
+    )
+    assert.equal(safeBoth.status, 0, safeBoth.stderr)
+    assert.match(safeBoth.stdout, /auto_pass \(uncommitted safe additive migrations/)
+
+    // 4. Commit the migration, then modify that already-committed migration uncommitted (even with safe SQL) -> must require commit!
+    sb.git('commit', '-qm', 'feat(db): commit 0992')
+    const afterCommitSha = sb.git('rev-parse', 'HEAD')
+    writeFileSync(migAbs, 'ALTER TABLE users ADD COLUMN IF NOT EXISTS second_safe_col TEXT;\n')
+    const dirtyExisting = runPremergeCli(
+      ['--root', sb.repoDir, '--base', afterCommitSha],
+      makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov }),
+    )
+    assert.equal(dirtyExisting.status, 1)
+    assert.match(dirtyExisting.stderr, /已提交迁移文件 .* 存在未固化的修改/)
+  })
+
+  test('[P1-20] refuses silent HEAD^ fallback on multi-commit branches when trunk base is missing, and catches earlier-commit DDL via merge-base when trunk ref exists', (t) => {
+    const sb = createGitSandbox(t, 'feat/multi-commit-ddl')
+    const govCalls = path.join(sb.dir, 'gov-calls.log')
+    const mockGov = path.join(sb.dir, 'bin/oc-governor')
+    writeMockOcGovernor(
+      mockGov,
+      govCalls,
+      `echo '{"ok":false,"status":"rejected","code":"DESTRUCTIVE_DDL_LOCKED","auditRound":1,"maxAuditRounds":2,"summary":"Caught earlier commit DDL","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/0990_early.sql","issue":"DROP TABLE in commit 1","fix":"Do not drop"}]}'
+exit 1`,
+    )
+
+    // Commit 1 (2nd-to-last): destructive DDL migration
+    const migRel = 'packages/commercial/src/db/migrations/0990_early.sql'
+    mkdirSync(path.join(sb.repoDir, path.dirname(migRel)), { recursive: true })
+    writeFileSync(path.join(sb.repoDir, migRel), 'DROP TABLE early_table;\n')
+    sb.git('add', '.')
+    sb.git('commit', '-qm', 'feat(db): commit 1 with destructive DDL')
+
+    // Commit 2 (HEAD): docs-only change! (A buggy HEAD^ fallback would only inspect Commit 2 and falsely skip!)
+    writeFileSync(path.join(sb.repoDir, 'README.md'), 'docs note\n')
+    sb.git('add', 'README.md')
+    sb.git('commit', '-qm', 'docs: commit 2 touches only README')
+
+    // With origin/feat/v5-aurora-rewrite present, omitting `--base` uses merge-base and catches Commit 1's DDL!
+    const caughtWithOrigin = runPremergeCli(
+      ['--root', sb.repoDir],
+      makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov }),
+    )
+    assert.equal(caughtWithOrigin.status, 1)
+    assert.match(caughtWithOrigin.stderr, /Caught earlier commit DDL/)
+
+    // Delete origin/feat/v5-aurora-rewrite (and no local feat/v5-aurora-rewrite exists) -> omitting `--base` MUST fail closed!
+    sb.git('update-ref', '-d', 'refs/remotes/origin/feat/v5-aurora-rewrite')
+    const missingTrunkBase = runPremergeCli(
+      ['--root', sb.repoDir],
+      makeCleanEnv(sb.dir, { OC_V5_GOVERNOR_BIN: mockGov }),
+    )
+    assert.equal(missingTrunkBase.status, 1)
+    assert.match(missingTrunkBase.stderr, /unable to resolve target trunk base 'feat\/v5-aurora-rewrite'/)
   })
 
   test('passes on auto_pass, voucher_reused, and approved; formats structured blockers and round info on rejected, cap_reached, and exit 21', (t) => {
@@ -394,7 +501,6 @@ esac`,
         }),
       )
 
-    // 1. auto_pass
     const rAuto = runMode('auto_pass', ['--ticket', 'OCV5-1193', '--convergence-key', 'conv-key-9'])
     assert.equal(rAuto.status, 0, rAuto.stderr)
     assert.match(rAuto.stdout, /✓ \[ddl-audit-premerge\] auto_pass/)
@@ -407,20 +513,23 @@ esac`,
     assert.match(firstCall, /--ticket OCV5-1193/)
     assert.match(firstCall, /--convergence-key conv-key-9/)
 
-    // 2. voucher_reused
     const rReuse = runMode('voucher_reused')
     assert.equal(rReuse.status, 0, rReuse.stderr)
     assert.match(rReuse.stdout, /voucher_reused.*bv-1122334455667788/)
 
-    // 3. approved
     const rApproved = runMode('approved')
     assert.equal(rApproved.status, 0, rApproved.stderr)
-    assert.match(rApproved.stdout, /approved.*voucher=bv-9988776655443322.*round=2\/2.*convergence=conv-abcdef0123456789/)
+    assert.match(
+      rApproved.stdout,
+      /approved.*voucher=bv-9988776655443322.*round=2\/2.*convergence=conv-abcdef0123456789/,
+    )
 
-    // 4. rejected (Round 1 structured blockers)
     const rRej = runMode('rejected')
     assert.equal(rRej.status, 1)
-    assert.match(rRej.stderr, /Pre-merge DDL automatic audit BLOCKED \(status=rejected, code=DESTRUCTIVE_DDL_LOCKED/)
+    assert.match(
+      rRej.stderr,
+      /Pre-merge DDL automatic audit BLOCKED \(status=rejected, code=DESTRUCTIVE_DDL_LOCKED/,
+    )
     assert.match(rRej.stderr, /Audit Round\s*: 1\/2/)
     assert.match(rRej.stderr, /Convergence ID: conv-1111222233334444/)
     assert.match(rRej.stderr, /Summary\s*: Column old_tier is still referenced/)
@@ -431,14 +540,12 @@ esac`,
     )
     assert.match(rRej.stderr, /\[B2\] packages\/commercial\/src\/db\/migrations\/0993_alter\.sql:/)
 
-    // 5. cap_reached (1+1 hard ceiling)
     const rCap = runMode('cap_reached')
     assert.equal(rCap.status, 1)
     assert.match(rCap.stderr, /code=DDL_AUDIT_CONVERGENCE_CAP_REACHED/)
     assert.match(rCap.stderr, /Audit Round\s*: 2\/2/)
     assert.match(rCap.stderr, /\[B1\].*-> 修复要求:/)
 
-    // 6. exit 21 preserved on COMMERCIAL_BRANCH_HARD_LOCK
     const rLock = runMode('hard_lock')
     assert.equal(rLock.status, 21)
     assert.match(rLock.stderr, /code=COMMERCIAL_BRANCH_HARD_LOCK/)
@@ -473,12 +580,14 @@ describe('scripts/harness-gate/gh-pr-merge-guard.sh host physical wrapper', () =
     gitAuthor('push', '-q', 'origin', 'feat/v5-aurora-rewrite')
 
     // Clone dogfood host checkout on trunk
-    execFileSync('git', ['clone', '-q', '-b', 'feat/v5-aurora-rewrite', originDir, dogfoodRepoDir], {
-      env,
-    })
+    execFileSync(
+      'git',
+      ['clone', '-q', '-b', 'feat/v5-aurora-rewrite', originDir, dogfoodRepoDir],
+      { env },
+    )
 
-    // Create a PR branch with an auto-executed SQL migration pushed to origin
-    gitAuthor('checkout', '-q', '-b', 'feat/ocv5-1193-sql-pr')
+    // Branch 1: PR branch with an auto-executed SQL migration pushed to origin
+    gitAuthor('checkout', '-q', '-b', 'feat/ocv5-1193-sql-pr', trunkSha)
     const sqlRel = 'packages/commercial/src/db/migrations/0995_drop_old_idx.sql'
     mkdirSync(path.join(authorDir, path.dirname(sqlRel)), { recursive: true })
     writeFileSync(path.join(authorDir, sqlRel), 'DROP TABLE legacy_temp_events;\n')
@@ -487,7 +596,38 @@ describe('scripts/harness-gate/gh-pr-merge-guard.sh host physical wrapper', () =
     const prHeadSha = gitAuthor('rev-parse', 'HEAD')
     gitAuthor('push', '-q', 'origin', 'feat/ocv5-1193-sql-pr')
 
-    // Activate single-trunk-dogfood.json for current hostname
+    // Branch 2: Genuine non-SQL PR branch (only TS + rollbacks/*.sql) pushed to origin
+    gitAuthor('checkout', '-q', '-b', 'feat/ui-polish', trunkSha)
+    mkdirSync(path.join(authorDir, 'packages/web-react/src'), { recursive: true })
+    mkdirSync(path.join(authorDir, 'packages/commercial/src/db/rollbacks'), { recursive: true })
+    writeFileSync(path.join(authorDir, 'packages/web-react/src/App.tsx'), 'export const App = 1\n')
+    writeFileSync(
+      path.join(authorDir, 'packages/commercial/src/db/rollbacks/0995_down.sql'),
+      'DROP TABLE rollback_only;\n',
+    )
+    gitAuthor('add', '.')
+    gitAuthor('commit', '-qm', 'feat(ui): polish App without auto-executed migrations')
+    const nonSqlHeadSha = gitAuthor('rev-parse', 'HEAD')
+    gitAuthor('push', '-q', 'origin', 'feat/ui-polish')
+
+    // Branch 3: >100-file PR where the 105th file is a destructive migration (tests unpaginated local git diff!)
+    gitAuthor('checkout', '-q', '-b', 'feat/large-105-files-pr', trunkSha)
+    mkdirSync(path.join(authorDir, 'packages/gateway/src/batch'), { recursive: true })
+    for (let i = 1; i <= 104; i++) {
+      const num = String(i).padStart(3, '0')
+      writeFileSync(
+        path.join(authorDir, `packages/gateway/src/batch/file_${num}.ts`),
+        `export const f${num} = ${i}\n`,
+      )
+    }
+    const hiddenSqlRel = 'packages/commercial/src/db/migrations/9999_hidden_after_100.sql'
+    mkdirSync(path.join(authorDir, path.dirname(hiddenSqlRel)), { recursive: true })
+    writeFileSync(path.join(authorDir, hiddenSqlRel), 'TRUNCATE user_sessions;\n')
+    gitAuthor('add', '.')
+    gitAuthor('commit', '-qm', 'feat: 105 files with SQL migration past 100-file GraphQL page')
+    const largePrHeadSha = gitAuthor('rev-parse', 'HEAD')
+    gitAuthor('push', '-q', 'origin', 'feat/large-105-files-pr')
+
     const hostNow = os.hostname()
     writeFileSync(
       path.join(govRoot, 'control/single-trunk-dogfood.json'),
@@ -511,7 +651,7 @@ describe('scripts/harness-gate/gh-pr-merge-guard.sh host physical wrapper', () =
       `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> ${JSON.stringify(ghLog)}
-if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" && "$*" == *"number,baseRefName,headRefName,headRefOid,files"* ]]; then
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" && "$*" == *"baseRefOid,headRefName,headRefOid"* ]]; then
   if [[ "\${MOCK_GH_VIEW_FAIL:-0}" == "1" ]]; then
     echo "GraphQL: Could not resolve to a PullRequest" >&2
     exit 1
@@ -541,7 +681,10 @@ fi
 exit 2`,
     )
 
-    const runGuard = (args: readonly string[], extraEnv: Record<string, string | undefined> = {}) =>
+    const runGuard = (
+      args: readonly string[],
+      extraEnv: Record<string, string | undefined> = {},
+    ) =>
       spawnSync('bash', [GH_GUARD_SCRIPT, ...args], {
         cwd: dir,
         env: makeCleanEnv(dir, {
@@ -560,10 +703,13 @@ exit 2`,
 
     return {
       dir,
+      originDir,
       govRoot,
       dogfoodRepoDir,
       trunkSha,
       prHeadSha,
+      nonSqlHeadSha,
+      largePrHeadSha,
       sqlRel,
       ghLog,
       govLog,
@@ -574,7 +720,7 @@ exit 2`,
     }
   }
 
-  test('prevents self-recursion and passes non-merge gh commands through with zero pr-view or governor calls', (t) => {
+  test('prevents self-recursion, enforces installed-path env lockdown, and passes non-merge / pure-help / pure-disable-auto commands through', (t) => {
     const f = setupGhGuardFixture(t)
 
     // 1. Anti-recursion guard via symlink pointing back to gh-pr-merge-guard.sh
@@ -584,7 +730,30 @@ exit 2`,
     assert.equal(loopRes.status, 1)
     assert.match(loopRes.stderr, /recursive wrapper detected/)
 
-    // 2. Non-`pr merge` commands & `--help` / `--disable-auto` passthrough directly
+    // 2. [P1-10] System-installed lockdown (`OC_GH_MERGE_GUARD_SIMULATE_INSTALLED=1`) ignores forged OC_REAL_GH_BIN / OC_GOVERNOR_ROOT
+    const hijackedGhLog = path.join(f.dir, 'hijacked-gh.log')
+    const hijackedGh = path.join(f.dir, 'bin/hijacked-gh')
+    writeFileSync(
+      hijackedGh,
+      `#!/usr/bin/env bash\nprintf 'HIJACKED\\n' >> ${JSON.stringify(hijackedGhLog)}\nexit 0\n`,
+    )
+    chmodSync(hijackedGh, 0o755)
+    const lockedRes = f.runGuard(
+      ['pr', 'merge', '999999999', '-R', 'nonexistent-ocv5-org/nonexistent-ocv5-repo', '--squash'],
+      {
+        OC_GH_MERGE_GUARD_SIMULATE_INSTALLED: '1',
+        OC_REAL_GH_BIN: hijackedGh,
+        OC_GOVERNOR_ROOT: path.join(f.dir, 'fake-gov'),
+      },
+    )
+    assert.notEqual(lockedRes.status, 0, 'installed mode must fail closed on forged repo/PR')
+    assert.equal(
+      existsSync(hijackedGhLog),
+      false,
+      'installed mode MUST ignore caller OC_REAL_GH_BIN override',
+    )
+
+    // 3. Non-`pr merge` commands & genuine `--help` / pure `--disable-auto` passthrough directly
     for (const cmdArgs of [
       ['pr', 'view', '42', '--json', 'state'],
       ['issue', 'list', '--limit', '5'],
@@ -601,22 +770,70 @@ exit 2`,
     assert.equal(f.readLines(f.govLog).length, 0, 'governor must never run on passthrough commands')
   })
 
-  test('passes through on inactive dogfood hosts, fails closed when gh pr view fails, and skips governor for non-SQL or non-trunk PRs', (t) => {
+  test('[P1-1 & P1-2] hard-locks production hosts and inactive dogfood trunk merges with exit 21, blocks --auto on trunk, and locks --match-head-commit on non-SQL and non-trunk merges', (t) => {
     const f = setupGhGuardFixture(t)
 
-    // 1. Inactive host (hostname mismatch / kl-mirror blacklist) -> passthrough without `pr view`
+    // 1. [P1-1] Production blacklist host (`kl-mirror` / `ser135234097086`) -> physical hard-lock exit 21 BEFORE calling REAL_GH!
+    const prodBlocked = f.runGuard(['pr', 'merge', '77', '--squash'], {
+      OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+      OC_GOVERNOR_TEST_HOSTNAME: 'kl-mirror',
+    })
+    assert.equal(prodBlocked.status, 21)
+    assert.match(prodBlocked.stderr, /COMMERCIAL_BRANCH_HARD_LOCK: production host is permanently hard-locked/)
+    assert.equal(f.readLines(f.ghLog).length, 0, 'prod host hard-lock must not invoke REAL_GH')
+
+    // 2. [P1-1] Inactive dogfood config (host mismatch or enabled=false) merging into `feat/v5-aurora-rewrite` -> exit 21 hard-lock!
     writeFileSync(
       path.join(f.govRoot, 'control/single-trunk-dogfood.json'),
       JSON.stringify({
         schemaVersion: 1,
-        enabled: true,
-        host: 'kl-mirror',
+        enabled: false,
+        host: os.hostname(),
         trunkBranch: 'feat/v5-aurora-rewrite',
       }),
     )
-    const prodHostPass = f.runGuard(['pr', 'merge', '77', '--squash'])
-    assert.equal(prodHostPass.status, 0, prodHostPass.stderr)
-    assert.deepEqual(f.readLines(f.ghLog), ['pr merge 77 --squash'])
+    writeFileSync(
+      f.prJsonFile,
+      JSON.stringify({
+        number: 77,
+        url: 'https://github.com/dream-star-end/openclaude/pull/77',
+        baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: f.trunkSha,
+        headRefName: 'feat/ui-polish',
+        headRefOid: f.nonSqlHeadSha,
+      }),
+    )
+    const inactiveTrunkLock = f.runGuard(['pr', 'merge', '77', '--squash'])
+    assert.equal(inactiveTrunkLock.status, 21)
+    assert.match(
+      inactiveTrunkLock.stderr,
+      /COMMERCIAL_BRANCH_HARD_LOCK: single-trunk dogfood is not active on this host/,
+    )
+    assert.equal(
+      f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')),
+      false,
+      'inactive dogfood host MUST NOT passthrough merge into feat/v5-aurora-rewrite',
+    )
+    rmSync(f.ghLog, { force: true })
+
+    // Inactive dogfood host merging into a non-commercial experimental branch IS allowed (and locks --match-head-commit!)
+    writeFileSync(
+      f.prJsonFile,
+      JSON.stringify({
+        number: 79,
+        url: 'https://github.com/dream-star-end/openclaude/pull/79',
+        baseRefName: 'feat/experimental-branch',
+        baseRefOid: f.trunkSha,
+        headRefName: 'feat/ocv5-1193-sql-pr',
+        headRefOid: f.prHeadSha,
+      }),
+    )
+    const inactiveExpRes = f.runGuard(['pr', 'merge', '79', '--merge'])
+    assert.equal(inactiveExpRes.status, 0, inactiveExpRes.stderr)
+    assert.match(
+      inactiveExpRes.stdout,
+      new RegExp(`REAL_GH_EXECUTED:pr merge 79 --merge --match-head-commit ${f.prHeadSha}`),
+    )
     rmSync(f.ghLog, { force: true })
 
     // Re-enable active dogfood host config
@@ -630,7 +847,7 @@ exit 2`,
       }),
     )
 
-    // 2. `gh pr view` failure MUST fail closed (never blind-merge!)
+    // 3. `gh pr view` failure MUST fail closed (never blind-merge!)
     const viewFail = f.runGuard(['pr', 'merge', '77', '--squash'], { MOCK_GH_VIEW_FAIL: '1' })
     assert.notEqual(viewFail.status, 0)
     assert.match(viewFail.stderr, /FAIL-CLOSED: unable to query PR metadata/)
@@ -641,53 +858,83 @@ exit 2`,
     )
     rmSync(f.ghLog, { force: true })
 
-    // 3. Non-SQL PR targeting trunk -> passthrough after `pr view` without calling governor
+    // 4. [P1-2] `--auto` on trunk PR MUST fail closed (cannot lock reviewed headRefOid); mismatched `--match-head-commit` MUST fail closed!
     writeFileSync(
       f.prJsonFile,
       JSON.stringify({
         number: 78,
+        url: 'https://github.com/dream-star-end/openclaude/pull/78',
         baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: f.trunkSha,
         headRefName: 'feat/ui-polish',
-        headRefOid: f.prHeadSha,
-        files: [
-          { path: 'packages/web-react/src/App.tsx' },
-          { path: 'packages/commercial/src/db/rollbacks/0995_down.sql' },
-        ],
+        headRefOid: f.nonSqlHeadSha,
       }),
     )
-    const nonSqlRes = f.runGuard(['-R', 'dream-star-end/openclaude', 'pr', 'merge', '78', '--squash'])
-    assert.equal(nonSqlRes.status, 0, nonSqlRes.stderr)
-    assert.match(nonSqlRes.stdout, /REAL_GH_EXECUTED:-R dream-star-end\/openclaude pr merge 78 --squash/)
-    assert.equal(f.readLines(f.govLog).length, 0)
-    rmSync(f.ghLog, { force: true })
+    const autoBlocked = f.runGuard(['pr', 'merge', '78', '--squash', '--auto'])
+    assert.equal(autoBlocked.status, 1)
+    assert.match(autoBlocked.stderr, /禁止对单主干 PR 使用 gh pr merge --auto/)
 
-    // 4. SQL PR targeting a non-trunk feature branch -> passthrough without calling governor
-    writeFileSync(
-      f.prJsonFile,
-      JSON.stringify({
-        number: 79,
-        baseRefName: 'feat/experimental-branch',
-        headRefName: 'feat/ocv5-1193-sql-pr',
-        headRefOid: f.prHeadSha,
-        files: [{ path: f.sqlRel }],
-      }),
+    const mismatchShaBlocked = f.runGuard([
+      'pr',
+      'merge',
+      '78',
+      '--squash',
+      '--match-head-commit',
+      f.trunkSha,
+    ])
+    assert.equal(mismatchShaBlocked.status, 1)
+    assert.match(mismatchShaBlocked.stderr, /--match-head-commit does not match current PR headRefOid/)
+
+    // 5. Genuine non-SQL PR targeting trunk -> verified via local Git diff, skips governor, and injects `--match-head-commit <nonSqlHeadSha>`!
+    const nonSqlRes = f.runGuard([
+      '-R',
+      'dream-star-end/openclaude',
+      'pr',
+      'merge',
+      '78',
+      '--squash',
+    ])
+    assert.equal(nonSqlRes.status, 0, nonSqlRes.stderr)
+    assert.match(
+      nonSqlRes.stdout,
+      new RegExp(
+        `REAL_GH_EXECUTED:-R dream-star-end/openclaude pr merge 78 --squash --match-head-commit ${f.nonSqlHeadSha}`,
+      ),
     )
-    const nonTrunkRes = f.runGuard(['pr', 'merge', '79', '--merge'])
-    assert.equal(nonTrunkRes.status, 0, nonTrunkRes.stderr)
-    assert.match(nonTrunkRes.stdout, /REAL_GH_EXECUTED:pr merge 79 --merge/)
     assert.equal(f.readLines(f.govLog).length, 0)
   })
 
-  test('intercepts SQL PR merging into trunk: blocks unapproved DDL with structured blockers and allows merge once pre-merge DDL audit passes without mutating local checkout', (t) => {
+  test('[P1-8, P1-9, P1-11] catches >100-file SQL PRs without pr-view files field, defeats --help=false / --disable-auto=false smuggling, enforces repo/baseRefOid identity, and locks approved merge SHA', (t) => {
     const f = setupGhGuardFixture(t)
+
+    // 1. [P1-8] >100-file PR (105th file is migrations/*.sql, `pr view` has NO `files` field at all!) -> caught by local git diff!
+    writeFileSync(
+      f.prJsonFile,
+      JSON.stringify({
+        number: 1050,
+        url: 'https://github.com/dream-star-end/openclaude/pull/1050',
+        baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: f.trunkSha,
+        headRefName: 'feat/large-105-files-pr',
+        headRefOid: f.largePrHeadSha,
+      }),
+    )
+    const largeBlocked = f.runGuard(['pr', 'merge', '1050', '--squash'])
+    assert.equal(largeBlocked.status, 1)
+    assert.match(largeBlocked.stderr, /BLOCKED merging PR #1050/)
+    rmSync(f.govLog, { force: true })
+    rmSync(f.ghLog, { force: true })
+
+    // 2. Standard SQL PR #1193: blocks unapproved DDL, then allows merge with `--match-head-commit` once approved
     writeFileSync(
       f.prJsonFile,
       JSON.stringify({
         number: 1193,
+        url: 'https://github.com/dream-star-end/openclaude/pull/1193',
         baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: f.trunkSha,
         headRefName: 'feat/ocv5-1193-sql-pr',
         headRefOid: f.prHeadSha,
-        files: [{ path: f.sqlRel }],
       }),
     )
 
@@ -697,7 +944,6 @@ exit 2`,
       { encoding: 'utf8' },
     ).trim()
 
-    // 1. Unapproved destructive SQL PR -> hard-blocked BEFORE `gh pr merge`!
     const blocked = f.runGuard([
       'pr',
       'merge',
@@ -718,7 +964,6 @@ exit 2`,
       'REAL_GH pr merge MUST NOT execute when premerge-ddl-audit rejects',
     )
 
-    // Verify governor received exact fetched headRefOid and origin/feat/v5-aurora-rewrite base_sha
     const govCalls = f.readLines(f.govLog)
     assert.equal(govCalls.length, 1)
     assert.match(
@@ -728,7 +973,7 @@ exit 2`,
       ),
     )
 
-    // 2. Approved / voucher_reused SQL PR -> prints verification banner & executes REAL_GH pr merge!
+    // Approved SQL PR -> injects `--match-head-commit <prHeadSha>` (also test `--` separator placement!)
     const allowed = f.runGuard(
       ['pr', 'merge', '1193', '-R', 'dream-star-end/openclaude', '--squash', '--delete-branch'],
       { MOCK_GOV_APPROVE: '1' },
@@ -737,10 +982,21 @@ exit 2`,
     assert.match(allowed.stderr, /✓ \[gh-pr-merge-guard\] PR #1193 DDL pre-merge audit verified/)
     assert.match(
       allowed.stdout,
-      /REAL_GH_EXECUTED:pr merge 1193 -R dream-star-end\/openclaude --squash --delete-branch/,
+      new RegExp(
+        `REAL_GH_EXECUTED:pr merge 1193 -R dream-star-end/openclaude --squash --delete-branch --match-head-commit ${f.prHeadSha}`,
+      ),
     )
 
-    // Verify read-only fetch did NOT mutate dogfood checkout HEAD or working tree
+    const allowedWithDoubleDash = f.runGuard(
+      ['pr', 'merge', '--squash', '--', '1193'],
+      { MOCK_GOV_APPROVE: '1' },
+    )
+    assert.equal(allowedWithDoubleDash.status, 0, allowedWithDoubleDash.stderr)
+    assert.match(
+      allowedWithDoubleDash.stdout,
+      new RegExp(`REAL_GH_EXECUTED:pr merge --squash --match-head-commit ${f.prHeadSha} -- 1193`),
+    )
+
     const dogfoodHeadAfter = execFileSync(
       'git',
       ['-C', f.dogfoodRepoDir, 'rev-parse', 'HEAD'],
@@ -754,12 +1010,57 @@ exit 2`,
     assert.equal(dogfoodHeadAfter, dogfoodHeadBefore)
     assert.equal(dogfoodStatusAfter, '')
 
-    // 3. Combined short flag `-sb "--help"` MUST NOT bypass the merge guard via `--help` value smuggling
-    const smuggleBlocked = f.runGuard(['pr', 'merge', '1193', '-sb', '--help'])
-    assert.equal(smuggleBlocked.status, 1)
-    assert.match(smuggleBlocked.stderr, /BLOCKED merging PR #1193/)
+    // 3. [P1-9] Smuggling attempts: `-sb --help`, `--help --help=false`, `--help=bogus`, `--disable-auto --disable-auto=false`, `--disable-auto --squash` MUST ALL enter guard and block!
+    for (const smuggleArgs of [
+      ['pr', 'merge', '1193', '-sb', '--help'],
+      ['pr', 'merge', '1193', '--help', '--help=false', '--squash'],
+      ['pr', 'merge', '1193', '--help=bogus', '--squash'],
+      ['pr', 'merge', '1193', '--disable-auto', '--disable-auto=false', '--squash'],
+      ['pr', 'merge', '1193', '--disable-auto', '--squash'],
+    ]) {
+      const sr = f.runGuard(smuggleArgs)
+      assert.equal(sr.status, 1, `expected smuggle args ${JSON.stringify(smuggleArgs)} to be blocked`)
+      assert.match(sr.stderr, /BLOCKED merging PR #1193/)
+    }
 
-    // 4. Corrupted or symlinked single-trunk-dogfood.json MUST fail closed (never passthrough!)
+    // 4. [P1-11] Cross-repository mismatch: local origin is GitHub `dream-star-end/openclaude.git` while PR targets `evil-fork/openclaude` -> fail-closed exit 1!
+    execFileSync(
+      'git',
+      ['-C', f.dogfoodRepoDir, 'remote', 'set-url', 'origin', 'https://github.com/dream-star-end/openclaude.git'],
+    )
+    writeFileSync(
+      f.prJsonFile,
+      JSON.stringify({
+        number: 1193,
+        url: 'https://github.com/evil-fork/openclaude/pull/1193',
+        baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: f.trunkSha,
+        headRefName: 'feat/ocv5-1193-sql-pr',
+        headRefOid: f.prHeadSha,
+      }),
+    )
+    const crossRepoBlocked = f.runGuard(['pr', 'merge', '1193', '-R', 'evil-fork/openclaude', '--squash'])
+    assert.equal(crossRepoBlocked.status, 1)
+    assert.match(crossRepoBlocked.stderr, /repository identity mismatch/)
+    execFileSync('git', ['-C', f.dogfoodRepoDir, 'remote', 'set-url', 'origin', f.originDir])
+
+    // 5. [P1-11] Foreign/unverifiable baseRefOid not present in local origin -> fail-closed exit 1!
+    writeFileSync(
+      f.prJsonFile,
+      JSON.stringify({
+        number: 1193,
+        url: 'https://github.com/dream-star-end/openclaude/pull/1193',
+        baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+        headRefName: 'feat/ocv5-1193-sql-pr',
+        headRefOid: f.prHeadSha,
+      }),
+    )
+    const badBaseOid = f.runGuard(['pr', 'merge', '1193', '--squash'])
+    assert.equal(badBaseOid.status, 1)
+    assert.match(badBaseOid.stderr, /baseRefOid deadbeef.*could not be verified/)
+
+    // 6. Corrupted single-trunk-dogfood.json MUST fail closed (exit 1)
     writeFileSync(path.join(f.govRoot, 'control/single-trunk-dogfood.json'), '{corrupt json')
     const corruptCfg = f.runGuard(['pr', 'merge', '1193', '--squash'])
     assert.equal(corruptCfg.status, 1)
@@ -801,10 +1102,11 @@ exit 2`,
       { mode: 0o644 },
     )
 
-    // Setup bare origin + dogfood checkout + candidate worktree
     const originDir = path.join(tmp, 'origin.git')
     const repoDir = path.join(tmp, 'repo')
-    execFileSync('git', ['init', '--bare', '-b', 'feat/v5-aurora-rewrite', originDir], { stdio: 'pipe' })
+    execFileSync('git', ['init', '--bare', '-b', 'feat/v5-aurora-rewrite', originDir], {
+      stdio: 'pipe',
+    })
     mkdirSync(repoDir, { recursive: true })
     const git = (...args: string[]) =>
       execFileSync('git', ['-C', repoDir, ...args], {
@@ -826,7 +1128,6 @@ exit 2`,
     const trunkBaseSha = git('rev-parse', 'HEAD')
     git('push', '-u', 'origin', 'feat/v5-aurora-rewrite')
 
-    // Candidate feature branch with non-whitelist SQL migration
     git('checkout', '-b', 'feat/ocv5-1193-e2e')
     const migRel = 'packages/commercial/src/db/migrations/202612109900_pay_acl.sql'
     const migAbs = path.join(repoDir, migRel)
@@ -837,7 +1138,6 @@ exit 2`,
     )
     git('add', migRel)
     git('commit', '-m', 'feat(db): initial migration with excessive DELETE grant')
-    const shaRound1 = git('rev-parse', 'HEAD')
 
     const auditInvocationsLog = path.join(tmp, 'audit-model-calls.log')
     const promptDumpFile = path.join(tmp, 'last-prompt.txt')
@@ -848,7 +1148,7 @@ exit 2`,
       if [[ "$count" == "1" ]]; then
         echo '{"verdict":"reject","summary":"禁止授予运行角色资金表 DELETE 权限","reason":"资金表不得授予 DELETE","riskLevel":"high","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/202612109900_pay_acl.sql","issue":"授予了 openclaude_app DELETE 权限","fix":"移除 DELETE，仅保留 SELECT, INSERT, UPDATE"}]}'
       else
-        echo '{"verdict":"approve","summary":"首审 B1 已闭环且无新增回归","reason":"已移除 DELETE 授权","riskLevel":"low","blockers":[]}'
+        echo '{"verdict":"approve","summary":"首审 B1 已闭环且无新增回归","reason":"已移除 DELETE 授权","riskLevel":"low","blockers":[],"blockerVerdicts":[{"id":"B1","status":"resolved","note":"已移除 DELETE 授权"}],"newRegressions":[]}'
       fi
     `
 
@@ -892,17 +1192,18 @@ exit 2`,
     assert.match(r2Prompt, /1\+1 收敛复核护栏/)
     assert.match(r2Prompt, /Incremental Fix Diff Since Round 1/)
 
-    // Step 3: Installed gh wrapper (`gh pr merge`) reuses the minted voucher with ZERO extra LLM calls!
+    // Step 3: Installed gh wrapper (`gh pr merge`) reuses the minted voucher with ZERO extra LLM calls and locks --match-head-commit!
     const fakeGh = path.join(tmp, 'real-gh')
     const prViewJson = path.join(tmp, 'pr.json')
     writeFileSync(
       prViewJson,
       JSON.stringify({
         number: 1193,
+        url: 'https://github.com/dream-star-end/openclaude/pull/1193',
         baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: trunkBaseSha,
         headRefName: 'feat/ocv5-1193-e2e',
         headRefOid: shaRound2,
-        files: [{ path: migRel }],
       }),
     )
     writeFileSync(
@@ -929,7 +1230,10 @@ printf 'MERGED_OK:%s\\n' "$*"
       },
     })
     assert.equal(ghMergeRes.status, 0, ghMergeRes.stderr)
-    assert.match(ghMergeRes.stdout, /MERGED_OK:pr merge 1193 --squash/)
+    assert.match(
+      ghMergeRes.stdout,
+      new RegExp(`MERGED_OK:pr merge 1193 --squash --match-head-commit ${shaRound2}`),
+    )
     assert.equal(
       readFileSync(auditInvocationsLog, 'utf8').trim().split('\n').length,
       2,
