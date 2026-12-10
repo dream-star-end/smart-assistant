@@ -5,7 +5,7 @@
  * and `v3MasterSink` (`persistServerAuthoredTurnOutcome`), persisting both the `SwarmBoard`
  * snapshot tool row (for reload hydration) and the assistant summary/resolution text.
  */
-import { SWARM_BOARD_TOOL_NAME, type SwarmSnapshot } from '@openclaude/protocol'
+import { SWARM_BOARD_TOOL_NAME, type SwarmMemberSnapshot, type SwarmSnapshot } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,
   indexTurn,
@@ -38,6 +38,79 @@ export interface RoundtableTurnReservation {
   dispatchContext?: DispatchTurnContext
   cancelledBeforeStart: boolean
   durableEnabled: boolean
+}
+
+export interface RoundtableUsageTotals {
+  cost?: number
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+}
+
+type PersistedTurnUsage = NonNullable<
+  Parameters<typeof persistServerAuthoredTurnOutcome>[0]['usage']
+> & { cost?: number }
+
+function positiveFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+function buildRoundtablePersistedUsage(opts: {
+  turnIndex: number
+  model?: string
+  traceId?: string
+  usageTotals?: RoundtableUsageTotals
+  snapshot?: SwarmSnapshot | null
+}): PersistedTurnUsage {
+  const { turnIndex, model, traceId, usageTotals, snapshot } = opts
+  let inputTokens: number | undefined
+  let outputTokens: number | undefined
+  let totalTokens: number | undefined
+  let cost: number | undefined
+
+  if (usageTotals) {
+    const rawIn = positiveFinite(usageTotals.inputTokens)
+    const rawOut = positiveFinite(usageTotals.outputTokens)
+    const rawTotal = positiveFinite(usageTotals.totalTokens)
+    const rawCost = positiveFinite(usageTotals.cost)
+    if (rawIn !== undefined) inputTokens = Math.round(rawIn)
+    if (rawOut !== undefined) outputTokens = Math.round(rawOut)
+    if (rawTotal !== undefined) totalTokens = Math.round(rawTotal)
+    if (rawCost !== undefined) cost = Number(rawCost.toFixed(6))
+  } else if (snapshot) {
+    let sumIn = 0
+    let sumOut = 0
+    let sumCost = 0
+    for (const member of snapshot.members ?? []) {
+      const m = member as SwarmMemberSnapshot & { tokensIn?: unknown; tokensOut?: unknown }
+      const mIn = positiveFinite(m.inputTokens) ?? positiveFinite(m.tokensIn) ?? 0
+      const mOut = positiveFinite(m.outputTokens) ?? positiveFinite(m.tokensOut) ?? 0
+      const mCost = positiveFinite(m.costUsd) ?? 0
+      sumIn += mIn
+      sumOut += mOut
+      sumCost += mCost
+    }
+    const metaCost = positiveFinite(snapshot.roundtable?.totalCostUsd) ?? 0
+    const effectiveCost = Math.max(sumCost, metaCost)
+    if (sumIn > 0) inputTokens = Math.round(sumIn)
+    if (sumOut > 0) outputTokens = Math.round(sumOut)
+    if (effectiveCost > 0) cost = Number(effectiveCost.toFixed(6))
+  }
+
+  if (totalTokens === undefined) {
+    const derived = (inputTokens ?? 0) + (outputTokens ?? 0)
+    if (derived > 0) totalTokens = Math.round(derived)
+  }
+
+  return {
+    turn: turnIndex,
+    ...(model ? { model } : {}),
+    ...(traceId ? { traceId } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cost !== undefined ? { cost } : {}),
+  }
 }
 
 export function buildRoundtableSwarmToolEntry(
@@ -236,6 +309,7 @@ export async function persistRoundtableTurn(opts: {
   traceId?: string
   errorCode?: string
   errorDetail?: string
+  usageTotals?: RoundtableUsageTotals
 }): Promise<TapePersistResult> {
   const {
     host,
@@ -253,6 +327,7 @@ export async function persistRoundtableTurn(opts: {
     traceId,
     errorCode,
     errorDetail,
+    usageTotals,
   } = opts
   const { turnIndex, turnKey, dispatchContext, durableEnabled } = reservation
 
@@ -293,6 +368,14 @@ export async function persistRoundtableTurn(opts: {
     )
   }
 
+  const usage = buildRoundtablePersistedUsage({
+    turnIndex,
+    model,
+    traceId,
+    usageTotals,
+    snapshot,
+  })
+
   try {
     const outcome = await persistServerAuthoredTurnOutcome({
       sessionKey,
@@ -317,11 +400,7 @@ export async function persistRoundtableTurn(opts: {
       ...(drainedGroups.length > 0 ? { agentGroups: drainedGroups } : {}),
       ...(errorCode ? { errorCode } : {}),
       ...(errorDetail ? { errorDetail } : {}),
-      usage: {
-        turn: turnIndex,
-        ...(model ? { model } : {}),
-        ...(traceId ? { traceId } : {}),
-      },
+      usage,
     })
     const settleFn = (host.sessions as unknown as SessionManagerWithSettle)._settleDrainedOwnerGroups
     if (typeof settleFn === 'function' && drainedGroups.length > 0) {
@@ -354,8 +433,9 @@ export async function persistSidebandRoundtableConclusion(opts: {
   summaryText: string
   model?: string
   traceId?: string
+  usageTotals?: RoundtableUsageTotals
 }): Promise<{ messageId?: string; outcome: TapePersistResult }> {
-  const { host, session, sessionKey, snapshot, summaryText, model, traceId } = opts
+  const { host, session, sessionKey, snapshot, summaryText, model, traceId, usageTotals } = opts
   const durableEnabled = getV3MasterSinkOrNull() !== null || isCommercialManagedRuntime()
   if (!durableEnabled) {
     return { outcome: 'skipped' }
@@ -369,6 +449,13 @@ export async function persistSidebandRoundtableConclusion(opts: {
     session.turns = Math.max(session.turns, turnIndex)
     session.lastUsedAt = Date.now()
     const tools = [buildRoundtableSwarmToolEntry(snapshot, snapshot.startedAt ?? Date.now(), 1)]
+    const usage = buildRoundtablePersistedUsage({
+      turnIndex,
+      model,
+      traceId,
+      usageTotals,
+      snapshot,
+    })
     const outcome = await persistServerAuthoredTurnOutcome({
       sessionKey,
       peerId: session.peerId,
@@ -379,11 +466,7 @@ export async function persistSidebandRoundtableConclusion(opts: {
       text: summaryText,
       status: 'completed',
       tools,
-      usage: {
-        turn: turnIndex,
-        ...(model ? { model } : {}),
-        ...(traceId ? { traceId } : {}),
-      },
+      usage,
     })
     return { messageId, outcome }
   } catch (err) {

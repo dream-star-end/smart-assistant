@@ -6,7 +6,38 @@
  * - Independent Carbon judge prompt & final conclusion prompt
  */
 import type { ExpertTeamPayload, RoundtableWhiteboard } from '@openclaude/protocol'
-import type { RoundtableMember, RoundtablePost } from './types.js'
+import type { RoundtableAbsentSeat, RoundtableMember, RoundtablePost } from './types.js'
+
+export const ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE =
+  '**只读沙箱与压缩归档边界**：当前回合运行在严格只读沙箱中，不支持执行 shell/Bash 命令解包 `.zip`/`.tar.gz`/`.tgz`/`.7z` 等压缩归档或写入临时目录。若工作区存在无法直接读取的归档文件，**严禁**反复调用 Bash 或命令工具试错消耗步数与时间；请立即记录归档路径与不可直读限制，基于工作区已解压源码或文本完成审查，并在结论中提示用户解压后针对性补审。'
+
+function formatBudgetDisciplineLine(opts: { maxTurns?: number; timeoutMs?: number }): string {
+  const budgetParts: string[] = []
+  if (typeof opts.maxTurns === 'number' && Number.isFinite(opts.maxTurns) && opts.maxTurns > 0) {
+    budgetParts.push(`步数上限为 ${Math.floor(opts.maxTurns)} 步`)
+  }
+  if (typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) {
+    budgetParts.push(`时间预算为 ${Math.max(1, Math.round(opts.timeoutMs / 1000))} 秒`)
+  }
+  const budgetPrefix = budgetParts.length > 0 ? `本轮${budgetParts.join('、')}。` : ''
+  return `**预算与软收尾纪律**：${budgetPrefix}请在前半段预算内完成核心文件核查，集中抽查 5~8 个关键文件后必须留足余量直接输出结构化审查结论，严禁持续翻阅文件直至撞限导致空输出。`
+}
+
+function formatAbsentSeatsSection(absentSeats?: readonly RoundtableAbsentSeat[]): string | null {
+  if (!absentSeats || absentSeats.length === 0) return null
+  const lines: string[] = [
+    '### 缺席席位与未覆盖审校维度告警',
+    '以下席位在讨论中全程 0 发言（未能完成有效审查），请勿在忽略这些视角的前提下静默结案；必须在 `resolutionSummary` 与 `resolutionSections.risksAndVerification` 中明确标出缺失的核心审校维度并给出后续针对性补审建议：',
+  ]
+  for (const seat of absentSeats) {
+    const reason = seat.lastError?.trim().replace(/\s+/g, ' ') || (seat.lastOutcome === 'timeout' ? '执行超时' : '执行异常')
+    const stancePart = seat.stance ? ` · 视角：${seat.stance}` : ''
+    lines.push(
+      `- **${seat.displayName}**（\`${seat.name}\` / \`${seat.model}\`${stancePart}）：累计失败/超时 ${Math.max(1, seat.failureCount)} 次，最近原因：${reason}`,
+    )
+  }
+  return lines.join('\n')
+}
 
 function formatWhiteboardSection(wb: RoundtableWhiteboard): string {
   const lines: string[] = ['### 当前活体白板']
@@ -54,6 +85,8 @@ export function buildBlindOpeningPrompt(opts: {
   member: Readonly<RoundtableMember>
   expertTeam?: ExpertTeamPayload
   planningBriefing?: string
+  maxTurns?: number
+  timeoutMs?: number
 }): string {
   const lines: string[] = [
     '你正在参与一场多模型去中心化圆桌讨论（Roundtable）。',
@@ -75,7 +108,9 @@ export function buildBlindOpeningPrompt(opts: {
     '### 第 1 轮规则（独立盲投）',
     '1. 本轮为**独立盲投**，你看不到其他成员的观点，请完全独立地提出你的核心判断与方案。',
     '2. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于上方共享摸排简报展开分析，只读核查不超过数次关键读取即可收口，避免无意义重复全仓扫描。',
-    '3. 请在回复最开头标注 `[tag: position]`，清晰阐述你的方案、关键理由、潜在风险与可落地建议，不做无谓客套；发言保持精炼高密度（建议 400~800 字）。',
+    `3. ${formatBudgetDisciplineLine({ maxTurns: opts.maxTurns, timeoutMs: opts.timeoutMs })}`,
+    `4. ${ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE}`,
+    '5. 请在回复最开头标注 `[tag: position]`，清晰阐述你的方案、关键理由、潜在风险与可落地建议，不做无谓客套；发言保持精炼高密度（建议 400~800 字）。',
   )
   return lines.join('\n')
 }
@@ -90,21 +125,31 @@ export function buildCrossExamPrompt(opts: {
   chairPostsSinceLastTurn: readonly RoundtablePost[]
   memberNameMap: ReadonlyMap<string, string>
   isNewlyJoined: boolean
+  isRetryAfterFailure?: boolean
+  lastFailureReason?: string
   freshSessionContext?: boolean
   planningBriefing?: string
+  maxTurns?: number
+  timeoutMs?: number
 }): string {
   const lines: string[] = [
     `圆桌交锋第 ${opts.round} 轮（周期 ${opts.cycle}）。`,
     `你的身份：${opts.member.displayName}（成员代号：\`${opts.member.name}\`）${opts.member.stance ? ` · 视角：${opts.member.stance}` : ''}`,
   ]
 
-  if (opts.isNewlyJoined || opts.freshSessionContext) {
-    // Contract §4.2.3: newly added members (and fresh-session self-heal retries) receive topic + latest whiteboard + last 1 round!
+  const isRetry = opts.isRetryAfterFailure === true
+  const isNewlyJoined = opts.isNewlyJoined && !isRetry
+
+  if (isRetry || isNewlyJoined || opts.freshSessionContext) {
+    // Contract §4.2.3: newly added members, failure retries, and fresh-session self-heal retries receive topic + latest whiteboard + last 1 round!
+    const introLine = isRetry
+      ? `你在上一轮因「${opts.lastFailureReason?.trim() || '超时或步数耗尽'}」未能完成发言，本轮为**失败后重试**。请直接依托下方已有摸排简报与最近 1 轮成员发言，快速收敛核心证据并尽早输出结构化结论：`
+      : isNewlyJoined
+        ? '你是本轮**新受邀加入**的圆桌成员。为聚焦关键问题，以下是议题目标、最新活体白板与最近 1 轮讨论：'
+        : '本轮以全新精简会话接入，以下是议题目标、最新活体白板与最近 1 轮讨论：'
     lines.push(
       '',
-      opts.isNewlyJoined
-        ? '你是本轮**新受邀加入**的圆桌成员。为聚焦关键问题，以下是议题目标、最新活体白板与最近 1 轮讨论：'
-        : '本轮以全新精简会话接入，以下是议题目标、最新活体白板与最近 1 轮讨论：',
+      introLine,
       '',
       '### 议题目标',
       opts.topic,
@@ -136,9 +181,11 @@ export function buildCrossExamPrompt(opts: {
     '',
     '### 本轮交锋要求',
     '1. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于共享摸排简报、活体白板与上轮发言直奔分歧，只读核查不超过数次关键读取即可收口，避免无意义重复全仓扫描。',
-    '2. 请在开头标注最贴切的观点标签：`[tag: challenge]`（质疑/挑刺）、`[tag: support]`（补充/强化）或 `[tag: synthesis]`（综合/收敛）。可用 `@成员代号` 直接回应具体观点。',
-    '3. 针对分歧点给出实质性论据或改进方案，避免重复已有共识；发言直奔分歧、保持精炼高密度（建议 250~500 字）。',
-    '4. **早停信号**：如果你认为当前方案已足够完整、你认同核心共识且没有实质性新反驳，请在回复末尾附上精确标记 `[已达成共识]`（如仍有质疑则不要加此标记）。',
+    `2. ${formatBudgetDisciplineLine({ maxTurns: opts.maxTurns, timeoutMs: opts.timeoutMs })}`,
+    `3. ${ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE}`,
+    '4. 请在开头标注最贴切的观点标签：`[tag: challenge]`（质疑/挑刺）、`[tag: support]`（补充/强化）或 `[tag: synthesis]`（综合/收敛）。可用 `@成员代号` 直接回应具体观点。',
+    '5. 针对分歧点给出实质性论据或改进方案，避免重复已有共识；发言直奔分歧、保持精炼高密度（建议 250~500 字）。',
+    '6. **早停信号**：如果你认为当前方案已足够完整、你认同核心共识且没有实质性新反驳，请在回复末尾附上精确标记 `[已达成共识]`（如仍有质疑则不要加此标记）。',
   )
   return lines.join('\n')
 }
@@ -154,6 +201,8 @@ export function buildSteerResponsePrompt(opts: {
   isNewlyJoined: boolean
   freshSessionContext?: boolean
   planningBriefing?: string
+  maxTurns?: number
+  timeoutMs?: number
 }): string {
   const lines: string[] = [
     `圆桌主席（用户）在暂停间隙向你发起追问/指示（当前第 ${opts.round} 轮）。`,
@@ -184,6 +233,8 @@ export function buildSteerResponsePrompt(opts: {
     opts.steerPost.text,
     '',
     '请严格遵守只读纪律（严禁修改工作区文件，严禁尝试写入任何文件或附件，包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），只读核查不超过数次关键读取即可收口，全部观点直接以精炼正文回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
+    formatBudgetDisciplineLine({ maxTurns: opts.maxTurns, timeoutMs: opts.timeoutMs }),
+    ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE,
   )
   return lines.join('\n')
 }
@@ -198,6 +249,7 @@ export function buildJudgePrompt(opts: {
   cyclePosts: readonly RoundtablePost[]
   memberNameMap: ReadonlyMap<string, string>
   planningBriefing?: string
+  absentSeats?: readonly RoundtableAbsentSeat[]
 }): string {
   const lines: string[] = [
     '你是这场圆桌讨论的**独立中立裁判（Carbon Judge）**。你不持有先入为主的立场，只基于各方论据的严密性、可行性与风险覆盖度做客观裁决。',
@@ -217,6 +269,14 @@ export function buildJudgePrompt(opts: {
     '',
     '### 本周期完整发言',
     formatPostsList(opts.cyclePosts, opts.memberNameMap),
+  )
+  const absentSection = formatAbsentSeatsSection(opts.absentSeats)
+  if (absentSection) {
+    lines.push('', absentSection)
+  }
+  lines.push(
+    '',
+    ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE,
     '',
     '### 裁决指令（必须严格输出单个 JSON 对象，不要附加解释性前后缀；严禁尝试写入任何文件或 `generated/` 附件）',
     '请选择以下三种 verdict 之一：',
@@ -266,6 +326,7 @@ export function buildConcludePrompt(opts: {
   memberNameMap: ReadonlyMap<string, string>
   userNote?: string
   planningBriefing?: string
+  absentSeats?: readonly RoundtableAbsentSeat[]
 }): string {
   const lines: string[] = [
     '圆桌主席（用户）已决定**立即结案**，请你作为独立中立裁判整合最终决议书。',
@@ -284,10 +345,16 @@ export function buildConcludePrompt(opts: {
     '### 最近讨论发言',
     formatPostsList(opts.recentPosts, opts.memberNameMap),
   )
+  const absentSection = formatAbsentSeatsSection(opts.absentSeats)
+  if (absentSection) {
+    lines.push('', absentSection)
+  }
   if (opts.userNote) {
     lines.push('', '### 主席最终拍板意见（最高优先级，必须忠实反映在决议中）', opts.userNote)
   }
   lines.push(
+    '',
+    ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE,
     '',
     '请严格输出单个 JSON 对象（`"verdict": "CONVERGED"`，严禁尝试写入任何文件或 `generated/` 附件），包含更新后的 `whiteboard`、`resolutionTitle`、`resolutionSummary` 以及完整 4 段 `resolutionSections`（`conclusion`、`rationaleAndTradeoffs`、`actionPlan`、`risksAndVerification`）。',
   )

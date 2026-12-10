@@ -4,16 +4,16 @@
  * terminal fold, and final cost/token result construction.
  */
 import {
-  isDelegateTerminalState,
   type AgentGroupStatus,
   type DurableAgentGroup,
+  isDelegateTerminalState,
 } from '@openclaude/protocol'
-import { createEvent, eventBus } from '../eventBus.js'
-import { resolveDelegateCostUsd } from '../usageCost.js'
-import type { AgentSession } from '../sessionTypes.js'
 import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type { DelegateProgressRouting } from '../delegateProgress.js'
+import { createEvent, eventBus } from '../eventBus.js'
+import type { AgentSession } from '../sessionTypes.js'
+import { resolveDelegateCostUsd } from '../usageCost.js'
 import type {
   DelegateOwnBaseline,
   DelegateProgressContext,
@@ -25,6 +25,12 @@ import type {
   DelegateTurnOutcome,
   ResolveDelegateParentResult,
 } from './runtimeTypes.js'
+import {
+  boundRoundtableResultSummary,
+  governDelegateRuntimeEvents,
+  governDelegateTranscript,
+  isRoundtableDelegateInput,
+} from './settlementTapeBudget.js'
 
 type ExternalTerminalCode =
   | 'USER_CANCELLED'
@@ -89,7 +95,9 @@ async function settleEngineBillingOutcome(
     return
   }
   if (outcome.submitSettled) {
-    await routeBundle.billingApi.abandon(admission.requestId).catch((err) => { void err })
+    await routeBundle.billingApi.abandon(admission.requestId).catch((err) => {
+      void err
+    })
     return
   }
   host.log.warn('delegate_engine_billing_kept_inflight', {
@@ -116,7 +124,12 @@ export async function finalizeDelegateTurnResources(
   },
 ): Promise<void> {
   const { input, session, sessionKey, routeBundle, buffers, outcome } = opts
-  if (outcome.error && outcome.output.trim().length === 0 && !outcome.timedOut && !outcome.cancelled) {
+  if (
+    outcome.error &&
+    outcome.output.trim().length === 0 &&
+    !outcome.timedOut &&
+    !outcome.cancelled
+  ) {
     opts.refundMemberQuota()
   }
   try {
@@ -138,7 +151,10 @@ export async function finalizeDelegateTurnResources(
     if (session._durableDelegateRuntimeEvents === buffers.durableRuntimeEvents) {
       session._durableDelegateRuntimeEvents = undefined
     }
-    if (outcome.submitSettled && session._durableDelegateEngineBillings === buffers.durableEngineBillings) {
+    if (
+      outcome.submitSettled &&
+      session._durableDelegateEngineBillings === buffers.durableEngineBillings
+    ) {
       session._durableDelegateEngineBillings = undefined
     }
     if (session._durableDelegateGoalUsageRecords === buffers.durableGoalUsageRecords) {
@@ -153,25 +169,37 @@ export async function finalizeDelegateTurnResources(
     }
     if (routeBundle.antigravityRouteLease) {
       await routeBundle.antigravityRouteLease.release().catch((err) => {
-        host.log.warn('delegate antigravity route lease release failed', { sessionKey, err: String(err) })
+        host.log.warn('delegate antigravity route lease release failed', {
+          sessionKey,
+          err: String(err),
+        })
       })
     }
     if (routeBundle.remoteLaneLease) {
       await routeBundle.remoteLaneLease
         .release({
-          outcome: outcome.error ? (outcome.cancelled ? 'interrupted' : 'executed_error') : 'completed',
+          outcome: outcome.error
+            ? outcome.cancelled
+              ? 'interrupted'
+              : 'executed_error'
+            : 'completed',
           releaseLane: true,
         })
         .catch((err) => {
-          host.log.warn('delegate remote lane lease release failed', { sessionKey, err: String(err) })
+          host.log.warn('delegate remote lane lease release failed', {
+            sessionKey,
+            err: String(err),
+          })
         })
     }
     host._hiddenDelegateGuard.resetForParent(sessionKey)
     host._memberDelegateGuard?.resetForParent(sessionKey)
     if (!input.resumable) {
-      const destroy = host.sessions.destroySession(sessionKey).catch((err) =>
-        host.log.warn('delegate session destroy failed', { sessionKey, err: String(err) }),
-      )
+      const destroy = host.sessions
+        .destroySession(sessionKey)
+        .catch((err) =>
+          host.log.warn('delegate session destroy failed', { sessionKey, err: String(err) }),
+        )
       if (input.taskboardControl) await destroy
     }
   }
@@ -208,7 +236,7 @@ function warnIfOversizedDelegateTranscript(
   })
 }
 
-function buildDurableDelegateGroup(
+export function buildDurableDelegateGroup(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
   opts: {
@@ -224,6 +252,9 @@ function buildDurableDelegateGroup(
   const { input, progressRunId, buffers, outcome } = opts
   const status: AgentGroupStatus = outcome.timedOut ? 'timeout' : outcome.error ? 'failed' : 'ok'
   const resultSummary = outcome.error ? outcome.error : outcome.output.trim()
+  const streamProgress = input.streamProgress !== false
+  const isRoundtable = isRoundtableDelegateInput(input)
+  const parentSessionKey = opts.progressTargetKey ?? opts.delegateParentKey ?? null
   const goalUsageRecords = [
     ...(outcome.ownGoalUsageRecord ? [outcome.ownGoalUsageRecord] : []),
     ...buffers.durableGoalUsageRecords,
@@ -232,20 +263,64 @@ function buildDurableDelegateGroup(
   warnIfOversizedDelegateTranscript(host, deps, {
     progressRunId,
     agentId: input.targetAgentId,
-    parentSessionKey: opts.progressTargetKey ?? opts.delegateParentKey ?? null,
+    parentSessionKey,
     rawBlocks: buffers.durableTranscript.length,
     coalescedTranscript,
   })
+  const governedTranscript = governDelegateTranscript(coalescedTranscript, {
+    streamProgress,
+    isRoundtable,
+  })
+  if (governedTranscript.compacted && !governedTranscript.omitted) {
+    host.log.warn('delegate transcript compacted', {
+      runId: progressRunId,
+      agentId: input.targetAgentId,
+      parentSessionKey,
+      streamProgress,
+      isRoundtable,
+      rawBytes: governedTranscript.rawBytes,
+      finalBytes: governedTranscript.finalBytes,
+      finalBlocks: governedTranscript.transcript.length,
+    })
+  }
+  const governedRuntimeEvents = governDelegateRuntimeEvents(buffers.durableRuntimeEvents, {
+    streamProgress,
+  })
+  if (governedRuntimeEvents.compacted) {
+    host.log.warn('delegate runtimeEvents compacted', {
+      runId: progressRunId,
+      agentId: input.targetAgentId,
+      parentSessionKey,
+      streamProgress,
+      isRoundtable,
+      rawCount: governedRuntimeEvents.rawCount,
+      coalescedCount: governedRuntimeEvents.coalescedCount,
+      finalCount: governedRuntimeEvents.events.length,
+      rawBytes: governedRuntimeEvents.rawBytes,
+      finalBytes: governedRuntimeEvents.finalBytes,
+    })
+  }
+  const boundedSummary = boundRoundtableResultSummary(resultSummary, {
+    streamProgress,
+    isRoundtable,
+  })
   const includeEngineBillings =
-    buffers.durableEngineBillings.length > 0 || (opts.hasEngineBillingAdmission && !outcome.submitSettled)
+    buffers.durableEngineBillings.length > 0 ||
+    (opts.hasEngineBillingAdmission && !outcome.submitSettled)
   const durableGroup: DurableAgentGroup = {
     runId: progressRunId,
     agentId: input.targetAgentId,
     goal: input.goal,
     status,
-    ...(resultSummary.length > 0 ? { resultSummary } : {}),
-    ...(coalescedTranscript.length > 0 ? { transcript: coalescedTranscript } : {}),
-    ...(buffers.durableRuntimeEvents.length > 0 ? { runtimeEvents: buffers.durableRuntimeEvents } : {}),
+    ...(boundedSummary.resultSummary.length > 0
+      ? { resultSummary: boundedSummary.resultSummary }
+      : {}),
+    ...(governedTranscript.transcript.length > 0
+      ? { transcript: governedTranscript.transcript }
+      : {}),
+    ...(governedRuntimeEvents.events.length > 0
+      ? { runtimeEvents: governedRuntimeEvents.events }
+      : {}),
     ...(includeEngineBillings ? { engineBillings: buffers.durableEngineBillings } : {}),
     ...(goalUsageRecords.length > 0 ? { goalUsageRecords } : {}),
     completedAt: Date.now(),
@@ -267,13 +342,23 @@ function deliverDurableDelegateGroup(
     resultSummary: string
   },
 ): void {
-  const { input, progressRouting, delegateParent, progressCtx, durableGroup, status, resultSummary } = opts
+  const {
+    input,
+    progressRouting,
+    delegateParent,
+    progressCtx,
+    durableGroup,
+    status,
+    resultSummary,
+  } = opts
   const progressTarget = progressRouting?.target ?? null
   const nestedProgress = progressRouting?.nested === true
   const deliverCard = (): void => {
     if (!progressTarget) return
     if (!progressCtx.delegateOwnerLocator) {
-      host.log.warn(deps.DELEGATE_CARD_DROPPED_MISSING_OWNER_MSG, { runId: progressCtx.progressRunId })
+      host.log.warn(deps.DELEGATE_CARD_DROPPED_MISSING_OWNER_MSG, {
+        runId: progressCtx.progressRunId,
+      })
       return
     }
     const buffered = host.sessions.bufferPendingAgentGroup(
@@ -316,7 +401,9 @@ function deliverDurableDelegateGroup(
       _nestedDelegateAgentId: input.targetAgentId,
       _nestedDelegateStatus: status,
       _nestedDelegateCompletedAt: durableGroup.completedAt,
-      ...(durableGroup.runtimeEvents ? { _nestedDelegateRuntimeEvents: durableGroup.runtimeEvents } : {}),
+      ...(durableGroup.runtimeEvents
+        ? { _nestedDelegateRuntimeEvents: durableGroup.runtimeEvents }
+        : {}),
     })
     if (durableGroup.transcript) parentTranscript.push(...durableGroup.transcript)
   } else if (progressTarget) {
@@ -399,7 +486,16 @@ export async function emitAndBuildCompletedDelegateResult(
     ownBaseline?: DelegateOwnBaseline
   },
 ): Promise<DelegateTaskResult> {
-  const { input, session, sessionKey, progressRouting, delegateParent, progressCtx, buffers, outcome } = opts
+  const {
+    input,
+    session,
+    sessionKey,
+    progressRouting,
+    delegateParent,
+    progressCtx,
+    buffers,
+    outcome,
+  } = opts
   eventBus.emit(
     'agent.completed',
     createEvent('agent.completed', input.targetAgentId, {
@@ -426,7 +522,12 @@ export async function emitAndBuildCompletedDelegateResult(
     status,
     resultSummary,
   })
-  foldDelegateInflightSurfaceTerminal(host, deps, { input, progressRouting, progressCtx, durableGroup })
+  foldDelegateInflightSurfaceTerminal(host, deps, {
+    input,
+    progressRouting,
+    progressCtx,
+    durableGroup,
+  })
 
   const baseline = opts.ownBaseline
   const deltaInputTokens = baseline
@@ -463,8 +564,7 @@ export async function emitAndBuildCompletedDelegateResult(
     model: session.model || session.runner?.model || undefined,
     engine: session.providerTag || session.runner?.engineId,
     isError: Boolean(outcome.error),
-    terminalBillingStatus:
-      outcome.liveExternalBilling?.status ?? outcome.liveEngineBilling?.status,
+    terminalBillingStatus: outcome.liveExternalBilling?.status ?? outcome.liveEngineBilling?.status,
   }).catch((err) => {
     if (!input.taskboardControl) throw err
     host.log.warn('taskboard reference price unavailable; preserving paid output', {

@@ -302,22 +302,56 @@ export function settleSwarmSnapshotTerminal(snap: SwarmSnapshot, phase: SwarmPha
   }
 }
 
-/** Concise one-line status text for the live turn_status working bar. */
+/** Concise one-line status text for the live turn_status working bar and durable SwarmBoard summary. */
 export function formatSwarmWorkingDetail(snap: SwarmSnapshot): string {
+  const isRoundtable = snap.boardMode === 'roundtable'
   const working = snap.members.filter((m) => m.status === 'working' && m.role !== 'monitor' && m.role !== 'narrator').length
   const live = snap.members.filter((m) => m.status !== 'killed').length
-  const parts: string[] = [`蜂群「${snap.title}」`, working > 0 ? `${working} 成员运行中` : `${live} 成员协作中`]
+  const prefix = isRoundtable ? `圆桌「${snap.title}」` : `蜂群「${snap.title}」`
+  const stage = snap.roundtable?.stage as string | undefined
+  const isError = snap.phase === 'error'
+  const isPaused =
+    stage === 'paused_for_user' ||
+    stage === 'paused' ||
+    (snap.phase === 'interrupted' && stage !== 'concluded')
+  const isConcluded = stage === 'concluded' || snap.phase === 'completed'
+
+  const parts: string[] = [prefix]
+  if (isError) {
+    parts.push(`${live} 成员`, '异常结束')
+  } else if (isPaused) {
+    parts.push(`${live} 成员`, isRoundtable ? '已暂停' : '已中断')
+  } else if (isConcluded) {
+    parts.push(`${live} 成员`, isRoundtable ? '已结案' : '已完成')
+  } else if (isRoundtable) {
+    parts.push(working > 0 ? `${working} 成员讨论中` : `${live} 成员讨论中`)
+  } else {
+    parts.push(working > 0 ? `${working} 成员运行中` : `${live} 成员协作中`)
+  }
   if (snap.totalPosts > 0) parts.push(`${snap.totalPosts} 条讨论`)
   return parts.join(' · ')
 }
 
 export interface DurableSwarmBoardInput { swarmId: string; title: string; phase: SwarmPhase; snapshot: SwarmSnapshot }
 
-export function compactSwarmSnapshotForPersistence(snap: SwarmSnapshot, maxBytes = 13_000): SwarmSnapshot {
-  return structuredClone(compactSwarmSnapshotToByteBudget(snap, maxBytes))
+export const SWARM_DURABLE_DEFAULT_MAX_BYTES = 13_000
+/** Roundtable snapshots persist via v2 lossless multipart turn tape (capped at 64 KiB chars in live fold). */
+export const ROUNDTABLE_DURABLE_DEFAULT_MAX_BYTES = 64_000
+
+function resolveDurableMaxBytes(snap: SwarmSnapshot, maxBytes?: number): number {
+  if (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0) {
+    return maxBytes
+  }
+  return snap.boardMode === 'roundtable'
+    ? ROUNDTABLE_DURABLE_DEFAULT_MAX_BYTES
+    : SWARM_DURABLE_DEFAULT_MAX_BYTES
 }
 
-export function buildDurableSwarmBoardInput(snap: SwarmSnapshot, maxBytes = 13_000): DurableSwarmBoardInput {
+export function compactSwarmSnapshotForPersistence(snap: SwarmSnapshot, maxBytes?: number): SwarmSnapshot {
+  return structuredClone(compactSwarmSnapshotToByteBudget(snap, resolveDurableMaxBytes(snap, maxBytes)))
+}
+
+export function buildDurableSwarmBoardInput(snap: SwarmSnapshot, maxBytes?: number): DurableSwarmBoardInput {
   const snapshot = compactSwarmSnapshotForPersistence(snap, maxBytes)
   return { swarmId: snapshot.swarmId, title: snapshot.title, phase: snapshot.phase, snapshot }
 }

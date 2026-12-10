@@ -35,6 +35,7 @@ import { handleStop, type WsConnectionHost } from '../../wsFrameDelivery.js'
 import {
   createGatewayRoundtableExecutors,
   executeRoundtableInboundTurn,
+  ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
   RoundtableManager,
 } from '../index.js'
 
@@ -1044,5 +1045,99 @@ describe('OCV5-1130 gatewayExecutors delegate abort penetration', () => {
       .filter((p) => p.cycle === 2 && p.text.includes('新周期成功获准远端委派并发言'))
     assert.equal(memberPostsAfterResume.length, 2, 'both members must successfully speak and post in resumed cycle')
     assert.equal(activeRt.getStage(), 'concluded')
+  })
+
+  it('calls sessions.interrupt(key, "system") on timeout abort, maps failureClass=timeout (never USER_CANCELLED), and preserves usage', async () => {
+    const interruptCalls: Array<{ key: string; reason?: string }> = []
+    let resolveDelegate!: () => void
+
+    const executors = createGatewayRoundtableExecutors({
+      host: {
+        _runDelegateTask: async (input) => {
+          await new Promise<void>((resolve) => {
+            resolveDelegate = resolve
+          })
+          return {
+            kind: 'completed',
+            ok: false,
+            output: '',
+            error: '本轮因系统调度中断。',
+            timedOut: false,
+            cancelled: true,
+            runId: 'run-timeout-1',
+            sessionKey: input.sessionKey,
+            tokensIn: 2400,
+            tokensOut: 350,
+            costUsd: 0.024,
+          }
+        },
+        sessions: {
+          interrupt: (key, reason) => {
+            interruptCalls.push({ key, reason })
+            resolveDelegate?.()
+            return true
+          },
+        },
+      },
+      roundtableId: 'rt_timeout_sys',
+      parentAgentId: 'main',
+    })
+
+    const member = {
+      name: 'critic',
+      displayName: '风险审查',
+      model: 'gpt-6.2-astra',
+      family: 'openai',
+      agentId: 'main',
+      status: 'waiting' as const,
+      joinedAtRound: 1,
+      turnsCompleted: 0,
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    }
+
+    // 1) Mid-flight timeout abort must interrupt with 'system' and preserve usage without USER_CANCELLED
+    const ctrl = new AbortController()
+    const promise = executors.runMemberTurn({
+      member,
+      prompt: 'audit',
+      readOnly: true,
+      signal: ctrl.signal,
+      workspaceDir: '/tmp',
+      parentSessionKey: 'agent:main:webchat:dm:parent',
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    ctrl.abort('member_turn_timeout')
+    const res = await promise
+
+    assert.equal(interruptCalls.length, 1)
+    assert.equal(interruptCalls[0]!.reason, 'system', 'timeout abort must call sessions.interrupt(..., "system"), never "user"')
+    assert.equal(res.ok, false)
+    assert.equal(res.cancelled, false)
+    assert.equal(res.timedOut, true)
+    assert.equal(res.failureClass, 'timeout')
+    assert.equal(res.error, ROUNDTABLE_MEMBER_TIMEOUT_ERROR)
+    assert.doesNotMatch(res.error ?? '', /USER_CANCELLED/)
+    assert.equal(res.tokensIn, 2400)
+    assert.equal(res.tokensOut, 350)
+    assert.equal(res.costUsd, 0.024)
+
+    // 2) Pre-aborted timeout signal returns failureClass=timeout and cancelled=false (never USER_CANCELLED)
+    const preAborted = new AbortController()
+    preAborted.abort('planner_turn_timeout')
+    const earlyRes = await executors.runPlannerTurn({
+      model: 'antigravity-gemini-4-neon',
+      prompt: 'plan',
+      readOnly: true,
+      signal: preAborted.signal,
+      workspaceDir: '/tmp',
+      parentSessionKey: 'agent:main:webchat:dm:parent',
+    })
+    assert.equal(earlyRes.ok, false)
+    assert.equal(earlyRes.cancelled, false)
+    assert.equal(earlyRes.timedOut, true)
+    assert.equal(earlyRes.failureClass, 'timeout')
+    assert.doesNotMatch(earlyRes.error ?? '', /USER_CANCELLED/)
   })
 })

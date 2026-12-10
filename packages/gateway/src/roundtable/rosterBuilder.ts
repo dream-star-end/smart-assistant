@@ -67,17 +67,33 @@ export function resolveUniqueMemberName(
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^-+/, '')
     .slice(0, 20)
-  const base = cleaned && !RESERVED_MEMBER_NAMES.has(cleaned) ? cleaned : fallbackPrefix
+    .replace(/-+$/g, '')
+  const safeFallback =
+    fallbackPrefix
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+/, '')
+      .slice(0, 20)
+      .replace(/-+$/g, '') || 'member'
+  const base = cleaned && !RESERVED_MEMBER_NAMES.has(cleaned) ? cleaned : safeFallback
   if (!existingNames.has(base) && !RESERVED_MEMBER_NAMES.has(base)) return base
   for (let i = 2; i < 1000; i++) {
-    const candidate = `${base.slice(0, 18)}-${i}`
+    const suffix = `-${i}`
+    const prefixMaxLen = Math.max(1, 20 - suffix.length)
+    const stem =
+      base.slice(0, prefixMaxLen).replace(/-+$/g, '') ||
+      safeFallback.slice(0, prefixMaxLen).replace(/-+$/g, '') ||
+      'member'
+    const candidate = `${stem}${suffix}`
     if (!existingNames.has(candidate) && !RESERVED_MEMBER_NAMES.has(candidate)) {
       return candidate
     }
   }
-  return `${fallbackPrefix}-${Date.now().toString(36).slice(-4)}`
+  const tailStem = safeFallback.slice(0, 15).replace(/-+$/g, '') || 'member'
+  return `${tailStem}-${Date.now().toString(36).slice(-4)}`
 }
 
 function pickDiverseModelsFromView(

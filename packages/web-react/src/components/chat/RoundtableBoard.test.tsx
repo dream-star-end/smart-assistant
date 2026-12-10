@@ -1775,4 +1775,110 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(screen.getByTestId("roundtable-inline-seat-failed-critic")).toHaveTextContent("超时");
     expect(screen.getByTestId("roundtable-inline-seat-absent-silent-observer")).toHaveTextContent("未发言");
   });
+
+  it("renders archived fallback with transcriptPath/resolutionPath copy instead of '正在独立思考' for legacy truncated concluded snapshots", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const legacyArchivedSnap = makeRoundtableSnapshot({
+      swarmId: "rt_4c48095bf527",
+      phase: "completed",
+      posts: [],
+      totalPosts: 7,
+      truncatedPosts: 7,
+      lastPostSeq: 7,
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        roundtableId: "rt_4c48095bf527",
+        stage: "concluded",
+        round: 2,
+        cycle: 1,
+        blindOpeningRevealed: true,
+        transcriptPath: "roundtable/transcript-rt_4c48095bf527.md",
+        resolutionPath: "roundtable/resolution-rt_4c48095bf527.md",
+      },
+    });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={legacyArchivedSnap}
+          sessionId="sess-rt-archived"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    const archived = screen.getByTestId("roundtable-feed-archived");
+    expect(archived).toHaveTextContent("本场圆桌已完成，共 7 条讨论记录已归档（快照未内嵌全文）");
+    expect(screen.queryByText(/圆桌席位正在独立思考/)).toBeNull();
+    expect(screen.queryByText(/第 1 轮采用独立盲投/)).toBeNull();
+    expect(screen.getByTestId("roundtable-archive-transcript-path")).toHaveTextContent(
+      "roundtable/transcript-rt_4c48095bf527.md",
+    );
+    expect(screen.getByTestId("roundtable-archive-resolution-path")).toHaveTextContent(
+      "roundtable/resolution-rt_4c48095bf527.md",
+    );
+
+    fireEvent.click(screen.getByTestId("roundtable-copy-transcript-path"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("roundtable/transcript-rt_4c48095bf527.md");
+    });
+
+    // Error phase with 0 posts must also never show '正在独立思考'
+    const errorEmptySnap = makeRoundtableSnapshot({
+      phase: "error",
+      posts: [],
+      totalPosts: 0,
+      truncatedPosts: undefined,
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "opening",
+      },
+    });
+    rerender(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={errorEmptySnap}
+          sessionId="sess-rt-err"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("roundtable-feed-archived")).toHaveTextContent("本场圆桌异常结束");
+    expect(screen.queryByText(/圆桌席位正在独立思考/)).toBeNull();
+
+    // Live active opening round with 0 posts & 0 truncatedPosts still shows '正在独立思考'
+    const liveOpeningEmpty = makeRoundtableSnapshot({
+      phase: "running",
+      posts: [],
+      totalPosts: 0,
+      truncatedPosts: undefined,
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "opening",
+        round: 1,
+        blindOpeningRevealed: false,
+      },
+    });
+    rerender(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={liveOpeningEmpty}
+          sessionId="sess-rt-live-opening"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("roundtable-feed-empty")).toHaveTextContent("圆桌席位正在独立思考");
+  });
 });

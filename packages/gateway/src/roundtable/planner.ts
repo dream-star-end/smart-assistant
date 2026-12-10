@@ -18,6 +18,7 @@ import type { AgentsConfig } from '@openclaude/storage'
 import { isCommercialBilledDelegateEngine } from '../engine/engineDelegateCapabilities.js'
 import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { extractBalancedJsonObject } from './parser.js'
+import { ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE } from './prompts.js'
 import {
   ROUNDTABLE_PREFERRED_MODELS,
   resolveMemberModelFamily,
@@ -38,10 +39,12 @@ export const ROUNDTABLE_PLANNER_AGENT = 'chair-planner'
 export const ROUNDTABLE_PLANNER_FALLBACK_RATIONALE =
   '主模型摸排组局未返回有效方案，已自动回退默认跨家族阵容。'
 export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS = 300_000
+export const DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS = 360_000
 export const ROUNDTABLE_MEMBER_TIMEOUT_ERROR = '本轮思考或检索超时（已跳过，避免阻塞全桌）'
-export const DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS = 12
+export const DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS = 20
 export const DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS = 20
 export const DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS = 8
+export const ROUNDTABLE_MEMBER_STANCE_MAX_CHARS = 360
 
 const VALID_ROUNDTABLE_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh'])
 const MAX_DYNAMIC_PLANNER_SEATS = 4
@@ -52,10 +55,17 @@ export function normalizeRoundtableEffort(raw: unknown): string | undefined {
   return VALID_ROUNDTABLE_EFFORTS.has(norm) ? norm : undefined
 }
 
+export function resolveRoundtablePlannerEffort(parentEffort?: string): string {
+  const parent = normalizeRoundtableEffort(parentEffort)
+  if (parent === 'low') return 'low'
+  return 'medium'
+}
+
 export function resolveRoundtableMemberEffort(parentEffort?: string, memberEffort?: string): string {
   const explicit = memberEffort?.trim()
   if (explicit) return explicit
   const parent = normalizeRoundtableEffort(parentEffort)
+  if (parent === 'xhigh') return 'high'
   if (parent) return parent
   return 'medium'
 }
@@ -71,6 +81,7 @@ export function resolveRoundtableJudgeEffort(parentEffort?: string, judgeEffort?
 export function resolveRoundtableMemberTurnTimeoutMs(
   configured?: number,
   envValue: string | undefined = process.env.OPENCLAUDE_ROUNDTABLE_MEMBER_TIMEOUT_MS,
+  effort?: string,
 ): number | undefined {
   if (configured !== undefined) {
     if (typeof configured === 'number' && Number.isFinite(configured)) {
@@ -82,6 +93,10 @@ export function resolveRoundtableMemberTurnTimeoutMs(
     if (Number.isFinite(parsed)) {
       return parsed > 0 ? Math.max(1, Math.floor(parsed)) : undefined
     }
+  }
+  const normalizedEffort = normalizeRoundtableEffort(effort)
+  if (normalizedEffort === 'high' || normalizedEffort === 'xhigh') {
+    return DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS
   }
   return DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS
 }
@@ -192,8 +207,9 @@ export function buildPlannerPrompt(opts: BuildPlannerPromptOptions): string {
   const lines: string[] = [
     '你是这场多模型圆桌讨论（Roundtable）的**Phase 0 会前摸排与组局主模型**。',
     '在各位圆桌成员开始第 1 轮独立盲投前，请先完成两件事：',
-    '1. **按需只读摸排**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略）！若议题涉及当前代码库、架构、配置或工程问题，请自主使用只读工具查证关键文件、模块边界、真实约束与现状事实；若议题是纯策略、概念、产品或写作讨论，可跳过查仓直接梳理问题框架、前提约束与待辩论焦点。',
-    '2. **动态组局与简报产出**：将核实到的关键事实整理为共享简报 `briefing`（供全体成员复用，避免各席位重复摸排），并规划最契合本议题的圆桌阵容、模型搭配、每席思考强度与建议周期轮数。',
+    '1. **按需只读摸排（预算约束）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略）！若议题涉及当前代码库、架构、配置或工程问题，请仅做**目录结构与入口级快速定位**，将只读工具调用控制在 **8~12 次**以内完成，**不要逐行通读全部代码**，留足余量输出 JSON 组局方案；若议题是纯策略、概念、产品或写作讨论，可跳过查仓直接梳理问题框架、前提约束与待辩论焦点。',
+    `2. ${ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE} 若发现工作区存在未解压归档文件，务必在 \`briefing\` 中明确标明归档路径与不可直读限制，避免后续成员重复试错。`,
+    '3. **动态组局与简报产出**：将核实到的关键事实整理为共享简报 `briefing`（供全体成员复用，避免各席位重复摸排），并规划最契合本议题的圆桌阵容、模型搭配、每席思考强度与建议周期轮数。',
     '',
     '### 讨论议题',
     opts.topic,
@@ -203,7 +219,10 @@ export function buildPlannerPrompt(opts: BuildPlannerPromptOptions): string {
     lines.push('', `### 专家团背景指引\n${opts.expertTeam.systemHint}`)
   }
   if (opts.parentEffort) {
-    lines.push('', `- 当前会话思考强度参考：\`${opts.parentEffort}\`（按席位认知复杂度自主决定每席 \`low | medium | high | xhigh\`，不要人为压低复杂议题思考深度）`)
+    lines.push(
+      '',
+      `- 当前会话思考强度参考：\`${opts.parentEffort}\`（常规审校席位推荐按职责分配 \`medium\` 或 \`high\`，避免全员 \`xhigh\` 触发单轮超时；仅在确有深层推演需求的核心席位谨慎选用 \`xhigh\`）`,
+    )
   }
 
   lines.push('', '### 当前可用模型列表（仅可从中选用，尽量跨家族互补）', formatCandidateModelsBlock(models))
@@ -262,11 +281,58 @@ export interface ParseRoundtablePlanOptions {
   fallbackMembers?: readonly RoundtableMember[]
 }
 
-function readClippedString(value: unknown, maxChars: number): string | undefined {
+export function clipAtNaturalBoundary(text: string, maxChars: number): string {
+  const trimmed = text.trim()
+  if (maxChars <= 0) return ''
+  if (trimmed.length <= maxChars) return trimmed
+  if (maxChars === 1) return '…'
+
+  const limit = maxChars - 1
+  const head = trimmed.slice(0, limit)
+  const minKeep = Math.max(1, Math.floor(limit * 0.55))
+
+  const findLastBoundary = (re: RegExp): number => {
+    let lastIdx = -1
+    let match: RegExpExecArray | null
+    while ((match = re.exec(head)) !== null) {
+      if (match.index >= minKeep) lastIdx = match.index
+    }
+    return lastIdx
+  }
+
+  let cutIdx = findLastBoundary(/[。！？!\?\n]|\.(?=\s|$)/g)
+  if (cutIdx < 0) {
+    cutIdx = findLastBoundary(/[；;，,、：:]/g)
+  }
+  if (cutIdx < 0) {
+    cutIdx = findLastBoundary(/\s/g)
+  }
+
+  let body: string
+  if (cutIdx >= minKeep) {
+    body = head.slice(0, cutIdx)
+  } else {
+    body = head
+    // Avoid slicing in the middle of an ASCII identifier/word when possible
+    if (/[A-Za-z0-9_]/.test(head[head.length - 1] ?? '') && /[A-Za-z0-9_]/.test(trimmed[limit] ?? '')) {
+      const wordStart = head.replace(/[A-Za-z0-9_]+$/, '')
+      if (wordStart.trimEnd().length >= Math.floor(limit * 0.4)) {
+        body = wordStart
+      }
+    }
+  }
+
+  const cleaned = body.replace(/[\s,;:，；、：\-—]+$/g, '').trimEnd()
+  const finalBody = cleaned.length > 0 ? cleaned : head.trimEnd()
+  return `${finalBody.slice(0, limit)}…`
+}
+
+function readClippedString(value: unknown, maxChars: number, natural = false): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   if (!trimmed) return undefined
-  return trimmed.length > maxChars ? trimmed.slice(0, maxChars).trimEnd() : trimmed
+  if (trimmed.length <= maxChars) return trimmed
+  return natural ? clipAtNaturalBoundary(trimmed, maxChars) : trimmed.slice(0, maxChars).trimEnd()
 }
 
 function createModelValidator(opts: ParseRoundtablePlanOptions) {
@@ -384,8 +450,8 @@ function resolveLockedMembersPlan(
       !hasFixedAgentModel && planned ? validateModel(planned.model) : undefined
     const model = plannedModel ?? locked.model
     const effort = normalizeRoundtableEffort(planned?.effort) ?? locked.effort ?? defaultEffort
-    const stance = readClippedString(planned?.stance, 240) ?? locked.stance
-    const selectionReason = readClippedString(planned?.reason, 240) ?? locked.selectionReason
+    const stance = readClippedString(planned?.stance, ROUNDTABLE_MEMBER_STANCE_MAX_CHARS, true) ?? locked.stance
+    const selectionReason = readClippedString(planned?.reason, 240, true) ?? locked.selectionReason
 
     return {
       ...locked,
@@ -420,8 +486,8 @@ function resolveDynamicMembersPlan(
     const rawName = readClippedString(rec.name, 40)
     const rawDisplay = readClippedString(rec.displayName, 48)
     const rawAgentId = readClippedString(rec.agentId, 64)
-    const rawStance = readClippedString(rec.stance, 240)
-    const rawReason = readClippedString(rec.reason, 240)
+    const rawStance = readClippedString(rec.stance, ROUNDTABLE_MEMBER_STANCE_MAX_CHARS, true)
+    const rawReason = readClippedString(rec.reason, 240, true)
     if (!rawName && !rawDisplay && !rawStance && !rec.model && !rawAgentId) continue
 
     const matchedAgent =
@@ -444,7 +510,11 @@ function resolveDynamicMembersPlan(
     usedFamilies.add(family)
 
     const effort = normalizeRoundtableEffort(rec.effort) ?? defaultEffort
-    const stance = rawStance ?? matchedAgent?.description?.slice(0, 120)
+    const stance =
+      rawStance ??
+      (matchedAgent?.description
+        ? clipAtNaturalBoundary(matchedAgent.description, ROUNDTABLE_MEMBER_STANCE_MAX_CHARS)
+        : undefined)
 
     members.push({
       name,
@@ -475,7 +545,7 @@ export function parseAndResolveRoundtablePlan(
   if (!obj) return null
 
   const briefing = readClippedString(obj.briefing, 8_000) ?? ''
-  const rationale = readClippedString(obj.rationale, 1_200) ?? ''
+  const rationale = readClippedString(obj.rationale, 1_200, true) ?? ''
   const rawRounds = obj.recommendedRoundsPerCycle
   const recommendedRoundsPerCycle =
     typeof rawRounds === 'number' && Number.isFinite(rawRounds) && rawRounds >= 1
@@ -583,18 +653,47 @@ export type ExecutePhase0PlanningOutcome =
       plan: ParsedRoundtablePlan
       plannerModel: string
       costDeltaUsd: number
+      tokensInDelta: number
+      tokensOutDelta: number
     }
   | {
       kind: 'fallback'
       plannerModel: string
       reason: string
       costDeltaUsd: number
+      tokensInDelta: number
+      tokensOutDelta: number
     }
   | {
       kind: 'aborted'
       plannerModel: string
       costDeltaUsd: number
+      tokensInDelta: number
+      tokensOutDelta: number
     }
+
+function extractNumericUsage(raw: unknown): {
+  costDeltaUsd: number
+  tokensInDelta: number
+  tokensOutDelta: number
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { costDeltaUsd: 0, tokensInDelta: 0, tokensOutDelta: 0 }
+  }
+  const rec = raw as Record<string, unknown>
+  const nested = rec.usage && typeof rec.usage === 'object' ? (rec.usage as Record<string, unknown>) : undefined
+  const pickPos = (...vals: unknown[]): number => {
+    for (const v of vals) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+    }
+    return 0
+  }
+  return {
+    costDeltaUsd: pickPos(rec.costUsd, nested?.costUsd, nested?.cost),
+    tokensInDelta: pickPos(rec.tokensIn, rec.inputTokens, nested?.tokensIn, nested?.inputTokens),
+    tokensOutDelta: pickPos(rec.tokensOut, rec.outputTokens, nested?.tokensOut, nested?.outputTokens),
+  }
+}
 
 export async function executeRoundtablePhase0Planning(
   input: ExecutePhase0PlanningInput,
@@ -619,21 +718,18 @@ export async function executeRoundtablePhase0Planning(
       workspaceDir: input.workspaceDir,
       parentSessionKey: input.parentSessionKey,
       traceId: input.traceId,
-      effort: resolveRoundtableJudgeEffort(input.parentEffort),
+      effort: resolveRoundtablePlannerEffort(input.parentEffort),
     })
-    const costDeltaUsd =
-      typeof res.costUsd === 'number' && Number.isFinite(res.costUsd) && res.costUsd > 0
-        ? res.costUsd
-        : 0
+    const usage = extractNumericUsage(res)
     if (input.signal.aborted || res.cancelled) {
-      return { kind: 'aborted', plannerModel: res.actualModel || model, costDeltaUsd }
+      return { kind: 'aborted', plannerModel: res.actualModel || model, ...usage }
     }
     if (!res.ok || !res.output.trim()) {
       return {
         kind: 'fallback',
         plannerModel: res.actualModel || model,
         reason: res.error || 'planner returned empty output',
-        costDeltaUsd,
+        ...usage,
       }
     }
     const actualModel = res.actualModel || model
@@ -649,19 +745,20 @@ export async function executeRoundtablePhase0Planning(
         kind: 'fallback',
         plannerModel: actualModel,
         reason: 'planner output failed JSON/seat validation',
-        costDeltaUsd,
+        ...usage,
       }
     }
-    return { kind: 'ok', plan, plannerModel: actualModel, costDeltaUsd }
+    return { kind: 'ok', plan, plannerModel: actualModel, ...usage }
   } catch (err) {
+    const usage = extractNumericUsage(err)
     if (input.signal.aborted) {
-      return { kind: 'aborted', plannerModel: model, costDeltaUsd: 0 }
+      return { kind: 'aborted', plannerModel: model, ...usage }
     }
     return {
       kind: 'fallback',
       plannerModel: model,
       reason: err instanceof Error ? err.message : String(err),
-      costDeltaUsd: 0,
+      ...usage,
     }
   }
 }

@@ -48,6 +48,27 @@ export interface RoundtableMember {
   lastActiveAt?: number
   lastOutcome?: 'ok' | 'failed' | 'timeout' | 'cancelled'
   lastError?: string
+  attempts?: number
+  failureCount?: number
+  lastFailureReason?: string
+  lastFailureKind?: 'timeout' | 'max_turns' | 'failed'
+}
+
+export interface RoundtableAbsentSeat {
+  name: string
+  displayName: string
+  model: string
+  stance?: string
+  failureCount: number
+  lastOutcome?: 'failed' | 'timeout'
+  lastError?: string
+}
+
+export interface RoundtableUsageTotals {
+  cost?: number
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
 }
 
 export interface RoundtablePost extends SwarmBoardPost {
@@ -85,6 +106,8 @@ export interface RoundtableMemberCallResult {
   tokensOut?: number | null
   costUsd?: number | null
   cancelled?: boolean
+  timedOut?: boolean
+  failureClass?: 'timeout' | 'max_turns' | 'cancelled' | 'failed'
 }
 
 export interface RoundtableJudgeCallInput {
@@ -108,6 +131,8 @@ export interface RoundtableJudgeCallResult {
   tokensOut?: number | null
   costUsd?: number | null
   cancelled?: boolean
+  timedOut?: boolean
+  failureClass?: 'timeout' | 'max_turns' | 'cancelled' | 'failed'
 }
 
 export interface RoundtablePlannerCallInput {
@@ -131,6 +156,8 @@ export interface RoundtablePlannerCallResult {
   tokensOut?: number | null
   costUsd?: number | null
   cancelled?: boolean
+  timedOut?: boolean
+  failureClass?: 'timeout' | 'max_turns' | 'cancelled' | 'failed'
 }
 
 export interface RoundtablePlanningCandidateAgent {
@@ -301,6 +328,7 @@ export interface RoundtableTurnOutcome {
   resolutionPath?: string
   transcriptPath?: string
   totalCostUsd: number
+  usageTotals?: RoundtableUsageTotals
   pausedByUserStop?: boolean
 }
 
