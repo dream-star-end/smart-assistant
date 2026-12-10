@@ -25,7 +25,7 @@
  *     `oc-governor premerge-ddl-audit` (1+1 bounded convergence + content-digest voucher reuse).
  */
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants as fsConstants, existsSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, existsSync, constants as fsConstants, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 

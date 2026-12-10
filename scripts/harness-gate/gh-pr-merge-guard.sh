@@ -116,7 +116,7 @@ while (( idx < argc )); do
   fi
 
   case "$arg" in
-    -b|--body|-F|--body-file|-t|--subject|--match-head-commit|-A|--author-email)
+    -b|--body|-F|--body-file|-t|--subject|--match-head-commit|-A|--author-email|-[smrad]*[bFtAR])
       (( idx += 2 ))
       continue
       ;;
@@ -153,85 +153,142 @@ FORCE_GUARD="${OC_GH_MERGE_GUARD_FORCE:-0}"
 
 _dogfood_info="$(
   OC_GOV_ROOT_RESOLVED="$GOV_ROOT" OC_GH_MERGE_GUARD_FORCE_VAL="$FORCE_GUARD" python3 - <<'PY'
-import json, os, socket, stat, sys
+import errno, json, os, socket, stat, sys
 
 PROD_HOST_BLACKLIST = frozenset({"kl-mirror", "ser135234097086"})
+MAX_CONFIG_BYTES = 65536
 
-def emit(active: bool, trunk: str = ""):
+def emit(state: str, trunk: str = "", reason: str = ""):
     clean_trunk = trunk.replace("\r", "").replace("\n", "").strip()
-    print("1" if active else "0")
+    clean_reason = reason.replace("\r", " ").replace("\n", " ").strip()
+    print(state)
     print(clean_trunk)
+    print(clean_reason)
     sys.exit(0)
 
 real_host = socket.gethostname()
 if real_host in PROD_HOST_BLACKLIST:
-    emit(False, "")
+    emit("inactive", "", "production host")
 
 gov_root = os.environ.get("OC_GOV_ROOT_RESOLVED") or "/opt/openclaude/harness-gate"
+if ".." in gov_root.replace("\\", "/").split("/"):
+    emit("invalid_config", "", f"parent traversal '..' forbidden in GOV_ROOT: {gov_root}")
 gov_abs = os.path.abspath(os.path.normpath(gov_root))
 try:
     gov_real = os.path.realpath(gov_abs)
 except Exception:
     gov_real = gov_abs
 
-in_opt = any(
-    p == "/opt/openclaude" or p.startswith("/opt/openclaude/")
-    for p in (gov_root, gov_abs, gov_real)
-)
+def _is_under_opt(p: str) -> bool:
+    return p == "/opt/openclaude" or p.startswith("/opt/openclaude/")
+
+in_opt = any(_is_under_opt(p) for p in (gov_root, gov_abs, gov_real))
 skip_owner = (not in_opt) and (os.environ.get("OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER") == "1")
 test_host = os.environ.get("OC_GOVERNOR_TEST_HOSTNAME") if skip_owner else None
 host_now = test_host.strip() if (isinstance(test_host, str) and test_host.strip()) else real_host
 if host_now in PROD_HOST_BLACKLIST:
-    emit(False, "")
+    emit("inactive", "", "production host")
 
-cfg_path = os.path.join(gov_abs, "control", "single-trunk-dogfood.json")
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+parts = [p for p in gov_abs.split("/") if p] + ["control"]
+cur_fd = -1
+file_fd = -1
+state = "absent"
 trunk_branch = ""
-active = False
-try:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(cfg_path, flags)
-    try:
-        st = os.fstat(fd)
-        if stat.S_ISREG(st.st_mode) and st.st_size <= 65536:
-            raw = os.read(fd, 65537).decode("utf-8")
-            doc = json.loads(raw)
-            if isinstance(doc, dict):
-                sv = doc.get("schemaVersion", 1)
-                cfg_host = doc.get("host")
-                tb = doc.get("trunkBranch")
-                if (
-                    not isinstance(sv, bool)
-                    and sv == 1
-                    and doc.get("enabled") is True
-                    and isinstance(cfg_host, str)
-                    and cfg_host.strip() == host_now
-                    and cfg_host.strip() not in PROD_HOST_BLACKLIST
-                    and isinstance(tb, str)
-                    and tb.strip()
-                ):
-                    active = True
-                    trunk_branch = tb.strip()
-    finally:
-        os.close(fd)
-except Exception:
-    active = False
+reason = ""
 
-if not active and os.environ.get("OC_GH_MERGE_GUARD_FORCE_VAL") == "1":
-    active = True
+try:
+    cur_fd = os.open("/", dir_flags)
+    cur_path = ""
+    for part in parts:
+        cur_path = f"{cur_path}/{part}"
+        try:
+            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                state = "absent"
+                break
+            emit("invalid_config", "", f"unsafe control directory component {cur_path}: {exc.strerror or exc.errno}")
+        os.close(cur_fd)
+        cur_fd = next_fd
+        dst = os.fstat(cur_fd)
+        if not stat.S_ISDIR(dst.st_mode):
+            emit("invalid_config", "", f"non-directory control component: {cur_path}")
+        if _is_under_opt(cur_path) and (dst.st_uid != 0 or (dst.st_mode & 0o022) != 0):
+            emit("invalid_config", "", f"untrusted owner/mode on {cur_path}")
+        elif (cur_path == gov_abs or cur_path == f"{gov_abs}/control") and (dst.st_mode & 0o002) != 0:
+            emit("invalid_config", "", f"world-writable control directory: {cur_path}")
+    else:
+        try:
+            file_fd = os.open("single-trunk-dogfood.json", file_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                state = "absent"
+            else:
+                emit("invalid_config", "", f"unsafe single-trunk-dogfood.json: {exc.strerror or exc.errno}")
+        if file_fd >= 0:
+            fst = os.fstat(file_fd)
+            if not stat.S_ISREG(fst.st_mode):
+                emit("invalid_config", "", "single-trunk-dogfood.json is not a regular file")
+            if (fst.st_mode & 0o002) != 0 or (in_opt and ((fst.st_mode & 0o022) != 0 or fst.st_uid != 0)):
+                emit("invalid_config", "", "single-trunk-dogfood.json has untrusted owner or writable permissions")
+            if fst.st_size > MAX_CONFIG_BYTES:
+                emit("invalid_config", "", "single-trunk-dogfood.json exceeds size limit")
+            raw = os.read(file_fd, MAX_CONFIG_BYTES + 1).decode("utf-8")
+            doc = json.loads(raw)
+            if not isinstance(doc, dict):
+                emit("invalid_config", "", "single-trunk-dogfood.json must be a JSON object")
+            sv = doc.get("schemaVersion", 1)
+            if isinstance(sv, bool) or sv != 1:
+                emit("invalid_config", "", "invalid schemaVersion in single-trunk-dogfood.json")
+            enabled = doc.get("enabled")
+            if not isinstance(enabled, bool):
+                emit("invalid_config", "", "missing boolean enabled in single-trunk-dogfood.json")
+            cfg_host = doc.get("host")
+            tb = doc.get("trunkBranch")
+            if not isinstance(cfg_host, str) or not cfg_host.strip() or not isinstance(tb, str) or not tb.strip():
+                emit("invalid_config", "", "missing host or trunkBranch in single-trunk-dogfood.json")
+            if not enabled or cfg_host.strip() != host_now or cfg_host.strip() in PROD_HOST_BLACKLIST:
+                state = "inactive"
+            else:
+                state = "active"
+                trunk_branch = tb.strip()
+except SystemExit:
+    raise
+except Exception as exc:
+    emit("invalid_config", "", f"corrupted single-trunk-dogfood.json: {exc}")
+finally:
+    if file_fd >= 0:
+        try: os.close(file_fd)
+        except OSError: pass
+    if cur_fd >= 0:
+        try: os.close(cur_fd)
+        except OSError: pass
+
+if state in ("absent", "inactive") and os.environ.get("OC_GH_MERGE_GUARD_FORCE_VAL") == "1":
+    state = "active"
     trunk_branch = (
         (os.environ.get("OC_GH_MERGE_GUARD_TRUNK_BRANCH") or "").strip()
         or "feat/v5-aurora-rewrite"
     )
 
-emit(active, trunk_branch)
+emit(state, trunk_branch, reason)
 PY
 )"
 
 mapfile -t _df_fields <<<"$_dogfood_info"
-_df_active="${_df_fields[0]:-0}"
+_df_state="${_df_fields[0]:-invalid_config}"
 _trunk_branch="${_df_fields[1]:-}"
+_df_reason="${_df_fields[2]:-}"
 
-if [[ "$_df_active" != "1" || -z "$_trunk_branch" ]]; then
+if [[ "$_df_state" == "invalid_config" ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: invalid or tampered single-trunk-dogfood.json (%s)\n' \
+    "${_df_reason:-invalid_config}" >&2
+  exit 1
+fi
+
+if [[ "$_df_state" != "active" || -z "$_trunk_branch" ]]; then
   exec "$REAL_GH" "$@"
 fi
 

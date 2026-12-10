@@ -5,6 +5,7 @@
 #   - bin/oc-governor (0755, root:root)
 #   - bin/agent-audit-approval (0755, root:root)
 #   - bin/sync-referee (0755, root:root)
+#   - bin/gh-pr-merge-guard (0755, root:root; optionally also installed to /usr/local/bin/gh via --install-gh-guard)
 #   - control/ (0755 dir, 0644 state files writable only by root; read-only to containers)
 #   - Initializes control/mode.json = autonomous only if absent (never clobbers active locks!)
 set -Eeuo pipefail
@@ -13,14 +14,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GOV_ROOT="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
 SOURCE_DIR="$SCRIPT_DIR"
 SYNC_REFEREE_NOW=0
+INSTALL_GH_GUARD=0
+GH_WRAPPER_DEST="${OC_GH_WRAPPER_DEST:-/usr/local/bin/gh}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --root) GOV_ROOT="${2:-}"; shift 2 ;;
     --source-dir) SOURCE_DIR="${2:-}"; shift 2 ;;
     --sync-referee) SYNC_REFEREE_NOW=1; shift ;;
+    --install-gh-guard) INSTALL_GH_GUARD=1; shift ;;
+    --gh-wrapper-dest) GH_WRAPPER_DEST="${2:-}"; shift 2 ;;
     -h|--help)
-      echo "Usage: install-host-control-plane.sh [--root DIR] [--source-dir DIR] [--sync-referee]"
+      echo "Usage: install-host-control-plane.sh [--root DIR] [--source-dir DIR] [--sync-referee] [--install-gh-guard] [--gh-wrapper-dest PATH]"
       exit 0
       ;;
     *)
@@ -46,6 +51,20 @@ install -d -m 0755 "$GOV_ROOT" "$BIN_DIR" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHER
 install -m 0755 "$SOURCE_DIR/oc-governor.sh" "$BIN_DIR/oc-governor"
 install -m 0755 "$SOURCE_DIR/agent-audit-approval.sh" "$BIN_DIR/agent-audit-approval"
 install -m 0755 "$SOURCE_DIR/sync-referee.sh" "$BIN_DIR/sync-referee"
+if [[ -f "$SOURCE_DIR/gh-pr-merge-guard.sh" ]]; then
+  install -m 0755 "$SOURCE_DIR/gh-pr-merge-guard.sh" "$BIN_DIR/gh-pr-merge-guard"
+fi
+if [[ "$INSTALL_GH_GUARD" == "1" ]]; then
+  [[ -f "$SOURCE_DIR/gh-pr-merge-guard.sh" ]] || { echo "✗ missing $SOURCE_DIR/gh-pr-merge-guard.sh" >&2; exit 1; }
+  gh_dest_dir="$(dirname "$GH_WRAPPER_DEST")"
+  install -d -m 0755 "$gh_dest_dir"
+  tmp_gh="${GH_WRAPPER_DEST}.tmp.$$"
+  install -m 0755 "$SOURCE_DIR/gh-pr-merge-guard.sh" "$tmp_gh"
+  if [[ "$(id -u)" == "0" && "${OC_INSTALL_SKIP_CHOWN:-0}" != "1" ]]; then
+    chown root:root "$tmp_gh"
+  fi
+  mv -f "$tmp_gh" "$GH_WRAPPER_DEST"
+fi
 
 NOW_UTC="${OC_GOVERNOR_NOW_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 ACTOR="$(id -un 2>/dev/null || echo root)"

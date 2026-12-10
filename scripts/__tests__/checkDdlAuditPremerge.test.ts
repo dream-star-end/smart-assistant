@@ -19,6 +19,7 @@ import {
   parseDdlAuditPremergeArgs,
   parseGitNameStatusZ,
   parseGitStatusPorcelainZ,
+  runDdlAuditPremerge,
 } from '../check-ddl-audit-premerge.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -752,5 +753,223 @@ exit 2`,
     ).trim()
     assert.equal(dogfoodHeadAfter, dogfoodHeadBefore)
     assert.equal(dogfoodStatusAfter, '')
+
+    // 3. Combined short flag `-sb "--help"` MUST NOT bypass the merge guard via `--help` value smuggling
+    const smuggleBlocked = f.runGuard(['pr', 'merge', '1193', '-sb', '--help'])
+    assert.equal(smuggleBlocked.status, 1)
+    assert.match(smuggleBlocked.stderr, /BLOCKED merging PR #1193/)
+
+    // 4. Corrupted or symlinked single-trunk-dogfood.json MUST fail closed (never passthrough!)
+    writeFileSync(path.join(f.govRoot, 'control/single-trunk-dogfood.json'), '{corrupt json')
+    const corruptCfg = f.runGuard(['pr', 'merge', '1193', '--squash'])
+    assert.equal(corruptCfg.status, 1)
+    assert.match(corruptCfg.stderr, /FAIL-CLOSED: invalid or tampered single-trunk-dogfood\.json/)
+  })
+
+  test('end-to-end real control-plane integration: install-host-control-plane + check-ddl-audit-premerge (1+1 round1->round2) + gh-pr-merge-guard + post-merge trunk voucher reuse', (t) => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-premerge-e2e-real-'))
+    t.after(() => rmSync(tmp, { recursive: true, force: true }))
+
+    const govRoot = path.join(tmp, 'harness-gate')
+    const ghDest = path.join(tmp, 'usr-local-bin/gh')
+    const installScript = path.join(REPO_ROOT, 'scripts/harness-gate/install-host-control-plane.sh')
+    const instRes = spawnSync(
+      'bash',
+      [installScript, '--root', govRoot, '--install-gh-guard', '--gh-wrapper-dest', ghDest],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, OC_INSTALL_SKIP_CHOWN: '1' },
+      },
+    )
+    assert.equal(instRes.status, 0, instRes.stderr)
+    assert.equal(existsSync(ghDest), true)
+    assert.equal(existsSync(path.join(govRoot, 'bin/gh-pr-merge-guard')), true)
+    assert.equal(existsSync(path.join(govRoot, 'control/audit-convergence')), true)
+
+    writeFileSync(
+      path.join(govRoot, 'control/single-trunk-dogfood.json'),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          enabled: true,
+          host: os.hostname(),
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o644 },
+    )
+
+    // Setup bare origin + dogfood checkout + candidate worktree
+    const originDir = path.join(tmp, 'origin.git')
+    const repoDir = path.join(tmp, 'repo')
+    execFileSync('git', ['init', '--bare', '-b', 'feat/v5-aurora-rewrite', originDir], { stdio: 'pipe' })
+    mkdirSync(repoDir, { recursive: true })
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', repoDir, ...args], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'test',
+          GIT_AUTHOR_EMAIL: 'test@openclaude.local',
+          GIT_COMMITTER_NAME: 'test',
+          GIT_COMMITTER_EMAIL: 'test@openclaude.local',
+        },
+      }).trim()
+
+    git('init', '-b', 'feat/v5-aurora-rewrite')
+    git('remote', 'add', 'origin', originDir)
+    writeFileSync(path.join(repoDir, 'README.md'), 'trunk\n')
+    git('add', 'README.md')
+    git('commit', '-m', 'chore: init trunk')
+    const trunkBaseSha = git('rev-parse', 'HEAD')
+    git('push', '-u', 'origin', 'feat/v5-aurora-rewrite')
+
+    // Candidate feature branch with non-whitelist SQL migration
+    git('checkout', '-b', 'feat/ocv5-1193-e2e')
+    const migRel = 'packages/commercial/src/db/migrations/202612109900_pay_acl.sql'
+    const migAbs = path.join(repoDir, migRel)
+    mkdirSync(path.dirname(migAbs), { recursive: true })
+    writeFileSync(
+      migAbs,
+      'CREATE TABLE IF NOT EXISTS site_demo_balances (id text PRIMARY KEY);\nGRANT SELECT, INSERT, UPDATE, DELETE ON site_demo_balances TO openclaude_app;\n',
+    )
+    git('add', migRel)
+    git('commit', '-m', 'feat(db): initial migration with excessive DELETE grant')
+    const shaRound1 = git('rev-parse', 'HEAD')
+
+    const auditInvocationsLog = path.join(tmp, 'audit-model-calls.log')
+    const promptDumpFile = path.join(tmp, 'last-prompt.txt')
+    const auditMockCmd = `
+      cat > ${JSON.stringify(promptDumpFile)}
+      printf 'call\\n' >> ${JSON.stringify(auditInvocationsLog)}
+      count="$(wc -l < ${JSON.stringify(auditInvocationsLog)} | tr -d ' ')"
+      if [[ "$count" == "1" ]]; then
+        echo '{"verdict":"reject","summary":"禁止授予运行角色资金表 DELETE 权限","reason":"资金表不得授予 DELETE","riskLevel":"high","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/202612109900_pay_acl.sql","issue":"授予了 openclaude_app DELETE 权限","fix":"移除 DELETE，仅保留 SELECT, INSERT, UPDATE"}]}'
+      else
+        echo '{"verdict":"approve","summary":"首审 B1 已闭环且无新增回归","reason":"已移除 DELETE 授权","riskLevel":"low","blockers":[]}'
+      fi
+    `
+
+    const baseEnv = makeCleanEnv(tmp, {
+      OC_GOVERNOR_ROOT: govRoot,
+      OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+      OC_GOVERNOR_AUDIT_CMD: auditMockCmd,
+    })
+
+    // Step 1: Pre-merge Round 1 rejects and persists B1
+    const r1Logs: string[] = []
+    const r1Errs: string[] = []
+    const r1 = runDdlAuditPremerge(
+      parseDdlAuditPremergeArgs(['--root', repoDir, '--base', trunkBaseSha]),
+      { env: baseEnv, log: (l) => r1Logs.push(l), error: (l) => r1Errs.push(l) },
+    )
+    assert.equal(r1.exitCode, 1)
+    assert.equal(r1.payload?.auditRound, 1)
+    assert.match(r1Errs.join('\n'), /\[B1\].*移除 DELETE/)
+
+    // Step 2: Author fixes B1 in commit 2 on feature branch -> Round 2 approves & mints content-bound voucher
+    writeFileSync(
+      migAbs,
+      'CREATE TABLE IF NOT EXISTS site_demo_balances (id text PRIMARY KEY);\nGRANT SELECT, INSERT, UPDATE ON site_demo_balances TO openclaude_app;\n',
+    )
+    git('add', migRel)
+    git('commit', '-m', 'fix(db): drop DELETE grant per round-1 B1')
+    const shaRound2 = git('rev-parse', 'HEAD')
+    git('push', '-u', 'origin', 'feat/ocv5-1193-e2e')
+
+    const r2Logs: string[] = []
+    const r2Errs: string[] = []
+    const r2 = runDdlAuditPremerge(
+      parseDdlAuditPremergeArgs(['--root', repoDir, '--base', trunkBaseSha]),
+      { env: baseEnv, log: (l) => r2Logs.push(l), error: (l) => r2Errs.push(l) },
+    )
+    assert.equal(r2.exitCode, 0, r2Errs.join('\n'))
+    assert.equal(r2.payload?.auditRound, 2)
+    assert.match(r2.payload?.voucherId ?? '', /^bv-/)
+    const r2Prompt = readFileSync(promptDumpFile, 'utf8')
+    assert.match(r2Prompt, /1\+1 收敛复核护栏/)
+    assert.match(r2Prompt, /Incremental Fix Diff Since Round 1/)
+
+    // Step 3: Installed gh wrapper (`gh pr merge`) reuses the minted voucher with ZERO extra LLM calls!
+    const fakeGh = path.join(tmp, 'real-gh')
+    const prViewJson = path.join(tmp, 'pr.json')
+    writeFileSync(
+      prViewJson,
+      JSON.stringify({
+        number: 1193,
+        baseRefName: 'feat/v5-aurora-rewrite',
+        headRefName: 'feat/ocv5-1193-e2e',
+        headRefOid: shaRound2,
+        files: [{ path: migRel }],
+      }),
+    )
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" ]]; then
+  cat ${JSON.stringify(prViewJson)}
+  exit 0
+fi
+printf 'MERGED_OK:%s\\n' "$*"
+`,
+      { mode: 0o755 },
+    )
+    chmodSync(fakeGh, 0o755)
+
+    const ghMergeRes = spawnSync(ghDest, ['pr', 'merge', '1193', '--squash'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      env: {
+        ...baseEnv,
+        OC_REAL_GH_BIN: fakeGh,
+        OC_DOGFOOD_REPO_ROOT: repoDir,
+      },
+    })
+    assert.equal(ghMergeRes.status, 0, ghMergeRes.stderr)
+    assert.match(ghMergeRes.stdout, /MERGED_OK:pr merge 1193 --squash/)
+    assert.equal(
+      readFileSync(auditInvocationsLog, 'utf8').trim().split('\n').length,
+      2,
+      'gh pr merge MUST reuse pre-merge voucher without a 3rd model call',
+    )
+
+    // Step 4: Simulate GitHub squash-merge onto feat/v5-aurora-rewrite (brand-new SHA!) -> post-merge blast-radius check reuses content-bound voucher in 0 LLM calls!
+    git('checkout', 'feat/v5-aurora-rewrite')
+    git('merge', '--squash', 'feat/ocv5-1193-e2e')
+    git('commit', '-m', 'feat(db): site demo balances (#1193)')
+    const squashTrunkSha = git('rev-parse', 'HEAD')
+    assert.notEqual(squashTrunkSha, shaRound2)
+
+    const postMergeBlast = spawnSync(
+      path.join(govRoot, 'bin/oc-governor'),
+      [
+        'check-blast-radius',
+        '--branch',
+        'feat/v5-aurora-rewrite',
+        '--repo-root',
+        repoDir,
+        '--sha',
+        squashTrunkSha,
+        '--base-ref',
+        trunkBaseSha,
+        '--files',
+        migRel,
+      ],
+      { encoding: 'utf8', env: baseEnv },
+    )
+    assert.equal(postMergeBlast.status, 0, postMergeBlast.stderr)
+    const blastDoc = JSON.parse(postMergeBlast.stdout.trim()) as Record<string, unknown>
+    assert.equal(blastDoc.ok, true)
+    assert.equal(blastDoc.voucherId, r2.payload?.voucherId)
+    assert.equal(blastDoc.voucherAutoDiscovered, true)
+    assert.equal(blastDoc.voucherContentMatched, true)
+    assert.equal(
+      readFileSync(auditInvocationsLog, 'utf8').trim().split('\n').length,
+      2,
+      'post-merge train check MUST reuse pre-merge content-digest voucher without any extra LLM call',
+    )
   })
 })
