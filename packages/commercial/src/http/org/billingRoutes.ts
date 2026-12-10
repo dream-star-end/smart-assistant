@@ -33,7 +33,11 @@ import {
   type OrderRow,
 } from "../../payment/orders.js";
 import { recordQrIssueFailure } from "../../payment/qrIssueFailure.js";
-import { HupijiaoError } from "../../payment/hupijiao/client.js";
+import {
+  isPaymentUpstreamError,
+  resolvePaymentGatewayFromDeps,
+  type PaymentProvider,
+} from "../../payment/gateway.js";
 import { listOrgLedger, listOrgOrders, getOrgBalance } from "../../org/orgBilling.js";
 import {
   getOrgSubscription,
@@ -104,34 +108,38 @@ function serializeOrgPlan(p: OrgSubscriptionPlan): Record<string, unknown> {
 }
 
 /**
- * 已建单 → 虎皮椒二维码 → 统一响应体(topup/subscribe/seats/provision 复用,响应形状一致)。
- * hupijiao 未配置 → 503(调用方应在建单前已挡一次,此处 fail-closed 兜底)。
+ * 已建单 → 当前激活支付通道二维码 → 统一响应体(topup/subscribe/seats/provision 复用,响应形状一致)。
+ * 支付通道未配置 → 503(调用方应在建单前已挡一次,此处 fail-closed 兜底)。
  */
 async function issueOrderQr(
   deps: CommercialHttpDeps,
   order: OrderRow,
   opts: { title: string; attach: string },
 ): Promise<Record<string, unknown>> {
-  if (!deps.hupijiao) {
-    throw new HttpError(503, "PAYMENT_NOT_READY", "hupijiao client is not configured");
+  const gateway = resolvePaymentGatewayFromDeps(deps);
+  if (!gateway.ready) {
+    throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
   }
   let qr: { qrcodeUrl: string; mobileUrl: string | null };
   try {
-    qr = await deps.hupijiao.createQr({
+    qr = await gateway.createCheckoutQr({
       orderNo: order.order_no,
       amountCents: order.amount_cents,
       title: opts.title,
       attach: opts.attach,
+      expiresAt: order.expires_at,
+      provider: order.provider,
     });
   } catch (err) {
     await recordQrIssueFailure(order);
-    if (err instanceof HupijiaoError) throw new HttpError(502, err.code, err.message);
+    if (isPaymentUpstreamError(err)) throw new HttpError(502, err.code, err.message);
     throw err;
   }
   return {
     order_no: order.order_no,
     qrcode_url: qr.qrcodeUrl,
     mobile_url: qr.mobileUrl,
+    provider: order.provider,
     amount_cents: order.amount_cents.toString(),
     credits: order.credits.toString(),
     expires_at: order.expires_at.toISOString(),
@@ -190,11 +198,13 @@ async function rateLimitPay(deps: CommercialHttpDeps, userKey: string): Promise<
   await enforceRateLimit(deps, rlCfg, `user:${userKey}`);
 }
 
-/** hupijiao 未配置 → 建单前 fail-fast(不留下无法支付的 pending 单)。 */
-function requireHupijiao(deps: CommercialHttpDeps): void {
-  if (!deps.hupijiao) {
-    throw new HttpError(503, "PAYMENT_NOT_READY", "hupijiao client is not configured");
+/** 支付网关未配置 → 建单前 fail-fast(不留下无法支付的 pending 单)，并返回当前激活通道。 */
+function requireActivePaymentProvider(deps: CommercialHttpDeps): PaymentProvider {
+  const gateway = resolvePaymentGatewayFromDeps(deps);
+  if (!gateway.ready || !gateway.activeProvider) {
+    throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
   }
+  return gateway.activeProvider;
 }
 
 // ─── POST /api/org/topup(owner — §14 收紧)────────────────────────────
@@ -207,7 +217,7 @@ async function handleOrgTopup(
   auth: OrgRouteAuth,
 ): Promise<void> {
   const { userId, orgId } = requireOrg(auth);
-  requireHupijiao(deps);
+  const activeProvider = requireActivePaymentProvider(deps);
   await rateLimitPay(deps, userId);
 
   const b = asObject(await readJsonBody(req));
@@ -215,7 +225,12 @@ async function handleOrgTopup(
 
   let order: OrderRow;
   try {
-    order = await createOrgTopupOrder({ orgId, operatorUserId: userId, amountCents });
+    order = await createOrgTopupOrder({
+      orgId,
+      operatorUserId: userId,
+      amountCents,
+      provider: activeProvider,
+    });
   } catch (err) {
     throwOrg(err);
   }
@@ -238,7 +253,7 @@ async function handleOrgSubscribe(
   auth: OrgRouteAuth,
 ): Promise<void> {
   const { userId, orgId } = requireOrg(auth);
-  requireHupijiao(deps);
+  const activeProvider = requireActivePaymentProvider(deps);
   await rateLimitPay(deps, userId);
 
   const b = asObject(await readJsonBody(req));
@@ -247,7 +262,13 @@ async function handleOrgSubscribe(
 
   let order: OrderRow;
   try {
-    order = await createOrgSubscriptionOrder({ orgId, planCode, seats, operatorUserId: userId });
+    order = await createOrgSubscriptionOrder({
+      orgId,
+      planCode,
+      seats,
+      operatorUserId: userId,
+      provider: activeProvider,
+    });
   } catch (err) {
     throwOrg(err);
   }
@@ -269,7 +290,7 @@ async function handleOrgSeats(
   auth: OrgRouteAuth,
 ): Promise<void> {
   const { userId, orgId } = requireOrg(auth);
-  requireHupijiao(deps);
+  const activeProvider = requireActivePaymentProvider(deps);
   await rateLimitPay(deps, userId);
 
   const b = asObject(await readJsonBody(req));
@@ -277,7 +298,12 @@ async function handleOrgSeats(
 
   let order: OrderRow;
   try {
-    order = await createOrgSeatsOrder({ orgId, seats, operatorUserId: userId });
+    order = await createOrgSeatsOrder({
+      orgId,
+      seats,
+      operatorUserId: userId,
+      provider: activeProvider,
+    });
   } catch (err) {
     throwOrg(err);
   }
@@ -327,7 +353,7 @@ async function handleOrgProvision(
 ): Promise<void> {
   // minRole=null:auth 只有 userId(caller 尚无 org);无 org 校验在 createOrgProvisionOrder 内。
   const userId = auth.userId;
-  requireHupijiao(deps);
+  const activeProvider = requireActivePaymentProvider(deps);
   await rateLimitPay(deps, userId);
 
   const b = asObject(await readJsonBody(req));
@@ -337,7 +363,13 @@ async function handleOrgProvision(
 
   let order: OrderRow;
   try {
-    order = await createOrgProvisionOrder({ userId, orgName, planCode, seats });
+    order = await createOrgProvisionOrder({
+      userId,
+      orgName,
+      planCode,
+      seats,
+      provider: activeProvider,
+    });
   } catch (err) {
     throwOrg(err);
   }

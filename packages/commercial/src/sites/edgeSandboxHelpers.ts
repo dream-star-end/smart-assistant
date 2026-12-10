@@ -11,6 +11,7 @@ const SANDBOX_MAX_IPC_EXTRA_BYTES = 128 * 1024
 const SANDBOX_MAX_FETCHES_PER_INVOCATION = 8
 const SANDBOX_MAX_STDIO_LOG_BYTES = 16 * 1024
 const VALID_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+export const SAFE_SITE_PAY_ORDER_NO_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 export type SandboxRunMode = 'api' | 'db-inspect' | 'db-sql' | 'db-backup' | 'probe'
 
@@ -47,6 +48,26 @@ export interface ControlPlaneAiChatArgs {
   visitorToken: string
   body: Record<string, unknown>
   wantStream: boolean
+  signal: AbortSignal
+  deadlineMs: number
+  onFrame: (frame: Record<string, unknown>) => void
+  reqId: number
+}
+
+export type SitePayOp = 'createOrder' | 'getOrder' | 'listOrders'
+
+export interface ControlPlaneSitePayArgs {
+  controlPlaneOrigin: string
+  siteOrigin?: string
+  edgeSecret: string
+  slug: string
+  siteId: string
+  contentSha256: string
+  edgeRevision: number
+  forwardedFor?: string
+  rawAuthorization?: string
+  op: SitePayOp
+  payload: Record<string, unknown>
   signal: AbortSignal
   deadlineMs: number
   onFrame: (frame: Record<string, unknown>) => void
@@ -154,6 +175,12 @@ export interface SandboxIpcSessionConfig {
   allowPrivateFetch: boolean
   controlPlaneOrigin?: string
   siteOrigin?: string
+  edgeSecret?: string
+  siteId?: string
+  contentSha256?: string
+  edgeRevision?: number
+  forwardedFor?: string
+  rawAuthorization?: string
   sseCallbacks?: EdgeSseStreamCallbacks
   fetchAbortSignal: AbortSignal
   isSettled(): boolean
@@ -166,9 +193,10 @@ export interface SandboxIpcSessionConfig {
     opts: { allowPrivate: boolean; signal: AbortSignal; deadlineMs: number },
   ): Promise<SandboxFetchResultPayload>
   executeAiChat(args: ControlPlaneAiChatArgs): void
+  executeSitePay?: (args: ControlPlaneSitePayArgs) => void
 }
 
-interface SandboxIpcMutableState {
+export interface SandboxIpcMutableState {
   acc: Buffer
   deadlineMs: number
   fetchCount: number
@@ -287,6 +315,79 @@ function dispatchAiChatRequestFrame(
     visitorToken,
     body: aiBody,
     wantStream: Boolean(rec.stream),
+    signal: cfg.fetchAbortSignal,
+    deadlineMs: state.deadlineMs,
+    reqId,
+    onFrame: cfg.sendToChild,
+  })
+  return true
+}
+
+export function dispatchPayRequestFrame(
+  rec: Record<string, unknown>,
+  cfg: SandboxIpcSessionConfig,
+  state: SandboxIpcMutableState,
+): boolean {
+  if (cfg.mode !== 'api') {
+    cfg.finishReject(new Error('PAY_FORBIDDEN_IN_DB_MODE'))
+    return false
+  }
+  const reqId = rec.id
+  if (typeof reqId !== 'number' || !Number.isSafeInteger(reqId)) {
+    cfg.finishReject(new Error('INVALID_PAY_REQ_ID'))
+    return false
+  }
+  state.fetchCount += 1
+  if (state.fetchCount > SANDBOX_MAX_FETCHES_PER_INVOCATION) {
+    cfg.sendToChild({ type: 'pay_res', id: reqId, error: 'FETCH_QUOTA_EXCEEDED' })
+    return true
+  }
+  const op = rec.op
+  if (op !== 'createOrder' && op !== 'getOrder' && op !== 'listOrders') {
+    cfg.sendToChild({ type: 'pay_res', id: reqId, error: 'INVALID_PAY_OP' })
+    return true
+  }
+  if (
+    !cfg.controlPlaneOrigin ||
+    !cfg.edgeSecret ||
+    !cfg.executeSitePay ||
+    !cfg.siteId ||
+    cfg.edgeRevision === undefined ||
+    !cfg.contentSha256
+  ) {
+    cfg.sendToChild({ type: 'pay_res', id: reqId, error: 'SITE_PAY_UNCONFIGURED' })
+    return true
+  }
+  const payload =
+    rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)
+      ? (rec.payload as Record<string, unknown>)
+      : {}
+  if (op === 'getOrder') {
+    const orderNo = typeof payload.orderNo === 'string' ? payload.orderNo.trim() : ''
+    if (!SAFE_SITE_PAY_ORDER_NO_RE.test(orderNo)) {
+      cfg.sendToChild({ type: 'pay_res', id: reqId, error: 'INVALID_ORDER_NO' })
+      return true
+    }
+  }
+  // #10: Always bind visitor identity strictly from parent-captured rawAuthorization on createOrder;
+  // untrusted sandbox frames can never omit, downgrade, or substitute another visitor's token.
+  const boundAuth = op === 'createOrder' ? cfg.rawAuthorization : undefined
+  if (boundAuth && /[\r\n\0]/.test(boundAuth)) {
+    cfg.sendToChild({ type: 'pay_res', id: reqId, error: 'INVALID_AUTHORIZATION_HEADER' })
+    return true
+  }
+  cfg.executeSitePay({
+    controlPlaneOrigin: cfg.controlPlaneOrigin,
+    siteOrigin: cfg.siteOrigin,
+    edgeSecret: cfg.edgeSecret,
+    slug: cfg.slug,
+    siteId: cfg.siteId,
+    contentSha256: cfg.contentSha256,
+    edgeRevision: cfg.edgeRevision,
+    ...(cfg.forwardedFor ? { forwardedFor: cfg.forwardedFor } : {}),
+    ...(boundAuth ? { rawAuthorization: boundAuth } : {}),
+    op,
+    payload,
     signal: cfg.fetchAbortSignal,
     deadlineMs: state.deadlineMs,
     reqId,
@@ -435,6 +536,7 @@ function dispatchSandboxIpcFrame(
   }
   if (rec.type === 'fetch_req') return dispatchFetchRequestFrame(rec, cfg, state)
   if (rec.type === 'ai_chat_req') return dispatchAiChatRequestFrame(rec, cfg, state)
+  if (rec.type === 'pay_req') return dispatchPayRequestFrame(rec, cfg, state)
   const sseRes = dispatchSseFrame(rec, cfg, state)
   if (sseRes !== 'unhandled') return sseRes === 'handled-continue'
   const bakRes = dispatchDbBackupFrame(rec, cfg, state)

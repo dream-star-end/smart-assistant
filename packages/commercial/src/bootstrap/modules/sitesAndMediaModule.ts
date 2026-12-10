@@ -4,6 +4,7 @@
  * selfHostUuid, and shared authz/rate-limit dependencies.
  */
 import * as fs from "node:fs";
+import { isIP } from "node:net";
 import type { DurableCodexBilling } from "@openclaude/protocol";
 import { appendCostCredits } from "@openclaude/storage";
 import Docker from "dockerode";
@@ -31,6 +32,9 @@ import type { AgentHttpDeps } from "../../http/agent.js";
 import { rootLogger } from "../../logging/logger.js";
 import { wrapIoredis } from "../../middleware/rateLimit.js";
 import { wrapAppendCostCreditsWithSiteReferral } from "../../sites/assemble.js";
+import { createSitePayAiReviewer } from "../../site-pay/aiReviewer.js";
+import { resolveSitePaymentProvidersFromConfig } from "../../site-pay/providers.js";
+import { createSitePayService } from "../../site-pay/service.js";
 import { MASTER_USER_PREFIX } from "../../wechat/userIds.js";
 import { bootstrapMediaAndGoalServices } from "../imChannelsBootstrap.js";
 import type { CommercialBootstrapModule } from "../moduleRegistry.js";
@@ -39,6 +43,91 @@ import {
   createGrokRelayRouteAllocator,
 } from "../runtimeSupervisorBootstrap.js";
 import type { CommercialBootstrapContext } from "./context.js";
+
+const SAFE_PREVIEW_HOST_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const SAFE_PREVIEW_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
+const MAX_SITE_PREVIEW_BYTES = 64 * 1024;
+const MAX_SITE_PREVIEW_CHARS = 4000;
+
+function isSafePreviewHostname(host: string): boolean {
+  const lower = host.trim().toLowerCase();
+  if (!lower || lower.length > 253) return false;
+  if (isIP(lower)) return false;
+  if (
+    lower === "localhost" ||
+    lower.endsWith(".localhost") ||
+    lower.endsWith(".local") ||
+    lower.endsWith(".internal") ||
+    lower.endsWith(".lan")
+  ) {
+    return false;
+  }
+  return SAFE_PREVIEW_HOST_RE.test(lower);
+}
+
+function createSafeSitePreviewFetcher(
+  baseDomain: string,
+): (slug: string, _customDomain?: string | null) => Promise<string | null> {
+  const cleanBase = baseDomain.trim().toLowerCase();
+  return async (slug: string): Promise<string | null> => {
+    // OCV5-1172 #06 SSRF guard: NEVER fetch arbitrary user customDomain DNS targets from control plane.
+    // Only fetch strictly controlled platform hosted domain `https://<slug>.<sitesBaseDomain>/`.
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!SAFE_PREVIEW_SLUG_RE.test(cleanSlug)) return null;
+    const candidateHost = `${cleanSlug}.${cleanBase}`;
+    if (!isSafePreviewHostname(candidateHost)) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    timer.unref?.();
+    try {
+      const resp = await fetch(`https://${candidateHost}/`, {
+        method: "GET",
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          "user-agent": "OpenClaude-SitePay-Reviewer/1.0",
+          accept: "text/html, text/plain;q=0.8",
+        },
+      });
+      if (!resp.ok || !resp.body) return null;
+      const reader = resp.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (total < MAX_SITE_PREVIEW_BYTES) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const slice =
+          total + value.byteLength > MAX_SITE_PREVIEW_BYTES
+            ? value.subarray(0, MAX_SITE_PREVIEW_BYTES - total)
+            : value;
+        chunks.push(slice);
+        total += slice.byteLength;
+        if (total >= MAX_SITE_PREVIEW_BYTES) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      const rawHtml = Buffer.concat(chunks, total).toString("utf8");
+      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml);
+      const title = titleMatch ? titleMatch[1]!.replace(/\s+/g, " ").trim() : "";
+      const visible = rawHtml
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const combined = title ? `Title: ${title}\n${visible}` : visible;
+      return combined.length > 0 ? combined.slice(0, MAX_SITE_PREVIEW_CHARS) : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
 
 export function createSitesAndMediaModule(): CommercialBootstrapModule<CommercialBootstrapContext> {
   return {
@@ -172,6 +261,94 @@ export function createSitesAndMediaModule(): CommercialBootstrapModule<Commercia
         goalUsageRefreshRef: ctx.goalUsageRefreshRef,
       });
       ctx.mediaAndGoal = mediaAndGoal;
+
+      // OCV5-1172 #20: Fail-fast at boot if dev_mock site pay is enabled in production.
+      if (
+        ctx.env.NODE_ENV === "production" &&
+        (cfg.SITE_PAY_DEV_MOCK_ENABLED || cfg.SITE_PAY_PROVIDER === "dev_mock")
+      ) {
+        throw new Error(
+          "SITE_PAY_DEV_MOCK_FORBIDDEN_IN_PRODUCTION: SITE_PAY_DEV_MOCK_ENABLED or SITE_PAY_PROVIDER=dev_mock must not be enabled when NODE_ENV=production",
+        );
+      }
+
+      const publicBaseUrl = (
+        ctx.env.COMMERCIAL_BASE_URL ?? `https://${cfg.OC_SITES_BASE_DOMAIN}`
+      ).replace(/\/+$/, "");
+      const resolvedSitePayProviders = resolveSitePaymentProvidersFromConfig({
+        NODE_ENV: ctx.env.NODE_ENV,
+        PUBLIC_BASE_URL: publicBaseUrl,
+        SITE_PAY_PROVIDER: cfg.SITE_PAY_PROVIDER,
+        SITE_PAY_DEV_MOCK_ENABLED: cfg.SITE_PAY_DEV_MOCK_ENABLED,
+        SITE_PAY_WECHAT_MCH_ID: cfg.SITE_PAY_WECHAT_MCH_ID,
+        SITE_PAY_WECHAT_APP_ID: cfg.SITE_PAY_WECHAT_APP_ID,
+        SITE_PAY_WECHAT_SERIAL_NO: cfg.SITE_PAY_WECHAT_SERIAL_NO,
+        // HARD ISOLATION: never pass WECHAT_PAY_NOTIFY_URL; site-pay defaults to /api/site-pay/callbacks/wechat.
+        SITE_PAY_WECHAT_NOTIFY_URL: cfg.SITE_PAY_WECHAT_NOTIFY_URL,
+        SITE_PAY_WECHAT_API_V3_KEY: cfg.SITE_PAY_WECHAT_API_V3_KEY,
+        SITE_PAY_WECHAT_PRIVATE_KEY_PEM: cfg.SITE_PAY_WECHAT_PRIVATE_KEY_PEM,
+        SITE_PAY_WECHAT_PRIVATE_KEY_PATH: cfg.SITE_PAY_WECHAT_PRIVATE_KEY_PATH,
+        SITE_PAY_WECHAT_PUBLIC_KEY_ID: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_ID,
+        SITE_PAY_WECHAT_PUBLIC_KEY_PEM: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PEM,
+        SITE_PAY_WECHAT_PUBLIC_KEY_PATH: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PATH,
+        WECHAT_PAY_MCH_ID: cfg.WECHAT_PAY_MCH_ID,
+        WECHAT_PAY_APP_ID: cfg.WECHAT_PAY_APP_ID,
+        WECHAT_PAY_SERIAL_NO: cfg.WECHAT_PAY_SERIAL_NO,
+        WECHAT_PAY_API_V3_KEY: cfg.WECHAT_PAY_API_V3_KEY,
+        WECHAT_PAY_PRIVATE_KEY_PEM: cfg.WECHAT_PAY_PRIVATE_KEY_PEM,
+        WECHAT_PAY_PRIVATE_KEY_PATH: cfg.WECHAT_PAY_PRIVATE_KEY_PATH,
+        WECHAT_PAY_PUBLIC_KEY_ID: cfg.WECHAT_PAY_PUBLIC_KEY_ID,
+        WECHAT_PAY_PUBLIC_KEY_PEM: cfg.WECHAT_PAY_PUBLIC_KEY_PEM,
+        WECHAT_PAY_PUBLIC_KEY_PATH: cfg.WECHAT_PAY_PUBLIC_KEY_PATH,
+        WECHAT_PAY_ENDPOINT: cfg.WECHAT_PAY_ENDPOINT,
+        SITE_PAY_HUPIJIAO_CALLBACK_URL: cfg.SITE_PAY_HUPIJIAO_CALLBACK_URL,
+        HUPIJIAO_APP_ID: cfg.HUPIJIAO_APP_ID,
+        HUPIJIAO_APP_SECRET: cfg.HUPIJIAO_APP_SECRET,
+        HUPIJIAO_ENDPOINT: cfg.HUPIJIAO_ENDPOINT,
+      });
+      const sitePayAiReviewer = createSitePayAiReviewer({
+        clientSecret: () => cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
+        model: cfg.SITE_PAY_AI_REVIEW_MODEL,
+        logger: rootLogger.child({ subsys: "sitePay.aiReviewer" }),
+      });
+      const sitePayService = createSitePayService({
+        pool: getPool(),
+        enabled: cfg.SITE_PAY_ENABLED !== false,
+        publicBaseUrl,
+        sitesBaseDomain: cfg.OC_SITES_BASE_DOMAIN,
+        provider: resolvedSitePayProviders.active,
+        providers: resolvedSitePayProviders.providers,
+        devMockEnabled: resolvedSitePayProviders.devMockEnabled,
+        aiReviewer: sitePayAiReviewer,
+        fetchSitePreview: createSafeSitePreviewFetcher(cfg.OC_SITES_BASE_DOMAIN),
+        logger: rootLogger.child({ subsys: "sitePay" }),
+      });
+      ctx.sitePayService = sitePayService;
+      if (mediaAndGoal.sitesService.enabled) {
+        // OCV5-1172 #18: ALWAYS wire site-pay delete guard independent of SITE_PAY_ENABLED
+        // so turning off new site payments never allows deleting sites with historical orders/refunds.
+        mediaAndGoal.sitesService.setSitePayDeleteGuard(async (siteId) => {
+          try {
+            await sitePayService.assertSiteCanDelete(siteId);
+          } catch (err) {
+            // Gracefully ignore missing table (42P01) on environments where site-pay migrations have not run yet.
+            const pgCode =
+              err && typeof err === "object" && "code" in err
+                ? String((err as { code?: unknown }).code)
+                : "";
+            if (pgCode === "42P01") return;
+            throw err;
+          }
+        });
+        if (cfg.SITE_PAY_ENABLED !== false) {
+          mediaAndGoal.sitesService.setSitePayBeforePublishHook((input) =>
+            sitePayService.onSiteBeforePublish(input),
+          );
+          mediaAndGoal.sitesService.setSitePayPublishHook((input) =>
+            sitePayService.onSitePublished(input),
+          );
+        }
+      }
 
       ctx.slotRelayClient = createSlotRelayClient({
         secret: cfg.OC_EGRESS_SECRET ?? "",

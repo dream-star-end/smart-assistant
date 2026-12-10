@@ -1,7 +1,8 @@
 import { Check, Copy, ExternalLink, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { reportClientFrictionOnce } from "../../lib/clientFriction";
 import { savePendingPayment, type PendingPayment } from "../../lib/pendingPayment";
+import { qrDataUrl } from "../../lib/qr";
 import { formatCentsYuan } from "../../lib/utils";
 import { Alert, Button, Input, Spinner, buttonVariants, useToast } from "../ui";
 
@@ -12,20 +13,59 @@ type PaymentNavigator = Pick<Navigator, "maxTouchPoints" | "platform" | "userAge
 };
 
 const MOBILE_UA = /Android|iPhone|iPad|iPod|IEMobile|Mobile|Opera Mini|webOS/i;
-const HUPIJIAO_HOST_ALLOW = /(^|\.)xunhupay\.com$|(^|\.)hupijiao\.com$|(^|\.)dpweixin\.com$/i;
+const MOBILE_PAYMENT_ALLOWED_DOMAINS = [
+  "xunhupay.com",
+  "hupijiao.com",
+  "dpweixin.com",
+  "tenpay.com",
+  "weixin.qq.com",
+] as const;
 const ORDER_NO_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 
-function safeHupijiaoMobileUrl(raw: string | null): string | null {
+function isAllowedMobilePaymentHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/, "");
+  if (!normalized) return false;
+  return MOBILE_PAYMENT_ALLOWED_DOMAINS.some(
+    (domain) => normalized === domain || normalized.endsWith(`.${domain}`),
+  );
+}
+
+export function safeMobilePaymentUrl(raw: string | null): string | null {
   if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(trimmed);
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  if (!HUPIJIAO_HOST_ALLOW.test(url.hostname)) return null;
+  if (url.protocol !== "https:") return null;
+  if (!url.hostname || url.username || url.password) return null;
+  if (!isAllowedMobilePaymentHost(url.hostname)) return null;
   return url.toString();
+}
+
+type ResolvedQr = {
+  src: string | null;
+  isWeixinNative: boolean;
+  encodeFailed: boolean;
+};
+
+function resolvePaymentQr(rawUrl: string): ResolvedQr {
+  const raw = rawUrl.trim();
+  if (!raw) return { src: null, isWeixinNative: false, encodeFailed: false };
+  if (/^(https?:\/\/|data:image\/)/i.test(raw)) {
+    return { src: raw, isWeixinNative: false, encodeFailed: false };
+  }
+  if (/^weixin:\/\//i.test(raw)) {
+    try {
+      return { src: qrDataUrl(raw, 220), isWeixinNative: true, encodeFailed: false };
+    } catch {
+      return { src: null, isWeixinNative: true, encodeFailed: true };
+    }
+  }
+  return { src: null, isWeixinNative: false, encodeFailed: true };
 }
 
 /** 同步识别终端，仅用于给二维码配正确操作提示。 */
@@ -67,7 +107,7 @@ export function formatPaymentCountdown(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/** 虎皮椒支付入口：桌面挂 QR，普通手机挂 H5，微信 WebView 给复制链接。 */
+/** 支付入口：兼容微信商家支付 V3（weixin:// Native 二维码 + mobileUrl=null）与虎皮椒备选通道。 */
 export function HupijiaoPaymentEntry({
   qrcodeUrl,
   mobileUrl,
@@ -90,11 +130,19 @@ export function HupijiaoPaymentEntry({
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  // 二维码是第三方图片，加载失败时不能只剩一张裂图（审计 SET-31）：给出说明与「重新获取」。
+  // 二维码是第三方图片或本地编码数据，加载/编码失败时不能只剩一张裂图（审计 SET-31）：给出说明与「重新获取」。
   const [qrFailed, setQrFailed] = useState(false);
   const remaining = expiresAt ? remainingPaymentMs(expiresAt, now) : null;
   const expired = remaining === 0;
   const recoveryUrl = paymentRecoveryUrl(pendingPayment.orderNo);
+  const resolvedQr = useMemo(() => resolvePaymentQr(qrcodeUrl), [qrcodeUrl]);
+  const qrBroken = qrFailed || resolvedQr.encodeFailed;
+  const hasValidQr = Boolean(resolvedQr.src) && !qrBroken;
+  const safeMobileHref = safeMobilePaymentUrl(mobileUrl);
+  const showsQrCard =
+    !expired &&
+    hasValidQr &&
+    (client === "desktop" || ((client === "mobile" || client === "wechat") && mobileUrl === null));
 
   // 换了订单（重新下单）→ 新的二维码 URL，失败态复位。
   useEffect(() => {
@@ -161,8 +209,28 @@ export function HupijiaoPaymentEntry({
     </Button>
   ) : null;
 
+  const qrFailedView = (
+    <div className="flex w-full flex-col items-center gap-2">
+      {meta}
+      <Alert tone="warning" className="w-full text-meta" data-testid="payment-qr-failed">
+        二维码加载失败，请检查网络后重新获取；若已完成支付，到账后会自动确认。
+      </Alert>
+      {onReorder ? (
+        <Button
+          variant="secondary"
+          size="md"
+          className="w-full"
+          data-testid="payment-qr-retry"
+          onClick={() => onReorder()}
+        >
+          <RefreshCw size={16} /> 重新获取二维码
+        </Button>
+      ) : null}
+    </div>
+  );
+
   useEffect(() => {
-    if (client !== "desktop" || !qrcodeUrl) return;
+    if (!showsQrCard) return;
     reportClientFrictionOnce(
       `payment:qr_shown:${pendingPayment.orderNo}`,
       {
@@ -174,9 +242,45 @@ export function HupijiaoPaymentEntry({
       },
       token,
     );
-  }, [client, qrcodeUrl, pendingPayment.orderNo, token]);
+  }, [showsQrCard, pendingPayment.orderNo, token]);
 
   if (client === "wechat") {
+    if (mobileUrl === null) {
+      if (expired) {
+        return (
+          <div className="flex w-full flex-col items-center gap-2">
+            {meta}
+            {reorderBtn}
+          </div>
+        );
+      }
+      if (qrBroken) {
+        return qrFailedView;
+      }
+      if (resolvedQr.src) {
+        return (
+          <>
+            {meta}
+            <div className="oc-surface-card rounded-2xl bg-white p-3.5">
+              <img
+                src={resolvedQr.src}
+                alt="微信支付二维码"
+                width={200}
+                height={200}
+                className="size-[200px] rounded-md object-contain"
+                onError={() => setQrFailed(true)}
+              />
+            </div>
+            <p className="text-center text-meta text-muted" data-testid="wechat-qr-hint">
+              长按二维码识别或截屏扫码支付
+            </p>
+            <div className="flex items-center gap-1.5 text-meta text-faint">
+              <Spinner size={13} /> 到账后自动确认…
+            </div>
+          </>
+        );
+      }
+    }
     return (
       <div className="flex w-full flex-col items-center gap-2">
         {meta}
@@ -231,62 +335,70 @@ export function HupijiaoPaymentEntry({
   }
 
   if (client === "mobile") {
-    const href = safeHupijiaoMobileUrl(mobileUrl);
-    if (!href) {
+    if (safeMobileHref) {
       return (
         <div className="flex w-full flex-col items-center gap-2">
           {meta}
-          <Alert tone="warning" className="w-full text-meta" data-testid="mobile-payment-unavailable">
-            当前订单无法在手机端发起，请改用电脑或另一台设备扫码支付。
-          </Alert>
+          <a
+            href={safeMobileHref}
+            className={buttonVariants({ variant: "primary", size: "md", className: "w-full" })}
+            data-testid="mobile-payment-link"
+            onClick={() => savePendingPayment(pendingPayment)}
+          >
+            <ExternalLink size={16} /> 前往微信支付
+          </a>
+          <p className="text-center text-meta text-faint">将跳转至微信支付，完成后返回本页自动确认。</p>
         </div>
       );
+    }
+    if (mobileUrl === null) {
+      if (qrBroken) {
+        return qrFailedView;
+      }
+      if (resolvedQr.src) {
+        return (
+          <>
+            {meta}
+            <div className="oc-surface-card rounded-2xl bg-white p-3.5">
+              <img
+                src={resolvedQr.src}
+                alt="微信支付二维码"
+                width={200}
+                height={200}
+                className="size-[200px] rounded-md object-contain"
+                onError={() => setQrFailed(true)}
+              />
+            </div>
+            <p className="text-center text-meta text-muted" data-testid="mobile-qr-hint">
+              截屏保存后打开微信扫一扫支付，或使用另一台设备扫码
+            </p>
+            <div className="flex items-center gap-1.5 text-meta text-faint">
+              <Spinner size={13} /> 到账后自动确认…
+            </div>
+          </>
+        );
+      }
     }
     return (
       <div className="flex w-full flex-col items-center gap-2">
         {meta}
-        <a
-          href={href}
-          className={buttonVariants({ variant: "primary", size: "md", className: "w-full" })}
-          data-testid="mobile-payment-link"
-          onClick={() => savePendingPayment(pendingPayment)}
-        >
-          <ExternalLink size={16} /> 前往微信支付
-        </a>
-        <p className="text-center text-meta text-faint">将跳转至微信支付，完成后返回本页自动确认。</p>
+        <Alert tone="warning" className="w-full text-meta" data-testid="mobile-payment-unavailable">
+          当前订单无法在手机端发起，请改用电脑或另一台设备扫码支付。
+        </Alert>
       </div>
     );
   }
 
-  if (qrFailed) {
-    return (
-      <div className="flex w-full flex-col items-center gap-2">
-        {meta}
-        <Alert tone="warning" className="w-full text-meta" data-testid="payment-qr-failed">
-          二维码加载失败，请检查网络后重新获取；若已完成支付，到账后会自动确认。
-        </Alert>
-        {onReorder ? (
-          <Button
-            variant="secondary"
-            size="md"
-            className="w-full"
-            data-testid="payment-qr-retry"
-            onClick={() => onReorder()}
-          >
-            <RefreshCw size={16} /> 重新获取二维码
-          </Button>
-        ) : null}
-      </div>
-    );
+  if (qrBroken || !resolvedQr.src) {
+    return qrFailedView;
   }
 
   return (
     <>
       {meta}
       <div className="oc-surface-card rounded-2xl bg-white p-3.5">
-        {/* url_qrcode 本身是 QR PNG，直接挂载；不要再次二维码化。 */}
         <img
-          src={qrcodeUrl}
+          src={resolvedQr.src}
           alt="微信支付二维码"
           width={200}
           height={200}

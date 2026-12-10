@@ -59,6 +59,16 @@ const LandingTutorialOverlay = createRetryableLazy(() =>
 const AuthenticatedWorkspace = createRetryableLazy(() =>
   import("./AuthenticatedWorkspace").then((m) => ({ default: m.AuthenticatedWorkspace })),
 );
+const SitePayCheckoutPage = createRetryableLazy(() =>
+  import("./components/sites/SitePayCheckoutPage").then((m) => ({ default: m.SitePayCheckoutPage })),
+);
+
+const SITE_PAY_CHECKOUT_RE = /^\/sites\/pay\/([A-Za-z0-9._-]{1,64})\/?$/;
+
+function parseSitePayOrderNo(pathname: string): string | null {
+  const m = SITE_PAY_CHECKOUT_RE.exec(pathname);
+  return m ? m[1]! : null;
+}
 
 function SplashFallback() {
   return <BootSplash />;
@@ -83,7 +93,8 @@ export function AppShellGate() {
     !demo && location.pathname === "/reset-password" ? params.get("token") || undefined : undefined;
   const desktopEnroll = !demo && location.pathname === "/desktop/enroll";
   const studio = !demo && isStudioPath(location.pathname);
-  const routingEnabled = !demo && !resetToken && !desktopEnroll && !studio;
+  const sitePayOrderNo = !demo ? parseSitePayOrderNo(location.pathname) : null;
+  const routingEnabled = !demo && !resetToken && !desktopEnroll && !studio && !sitePayOrderNo;
   const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
 
   const [view, setView] = useState<"home" | "app">(
@@ -190,6 +201,14 @@ export function AppShellGate() {
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   }, [demo, authed, view, publicCfgRetryNonce]);
+
+  if (sitePayOrderNo) {
+    return (
+      <LazyBoundary fallback={<SplashFallback />}>
+        <SitePayCheckoutPage orderNo={sitePayOrderNo} />
+      </LazyBoundary>
+    );
+  }
 
   if (!demo && booting) {
     return <BootSplash slowHint="正在恢复登录…" />;

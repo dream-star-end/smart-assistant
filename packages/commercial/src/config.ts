@@ -1,3 +1,5 @@
+import { createPrivateKey, createPublicKey } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { configRegistry } from "./configRegistry/index.js";
 
@@ -505,6 +507,24 @@ export const commercialConfigSchema = z
     TURNSTILE_SITE_KEY: turnstileSiteKey,
     /** 1 → 强制 email_verified=true 才能登录 */
     REQUIRE_EMAIL_VERIFIED: z.enum(["0", "1"]).optional().transform((v) => v === "1"),
+    /**
+     * 主计费支付通道锁定（可选）。
+     * - 未设置：默认优先 `wechat_v3`，未配齐微信凭据时自动备选 `hupijiao`。
+     * - 显式设置：若目标通道未配齐，启动直接 fail-fast 抛错，绝不静默回落。
+     */
+    PAYMENT_PROVIDER: z.enum(["wechat_v3", "hupijiao"]).optional(),
+    /** 全局微信商家支付 V3 凭据（主计费优先使用，Site-Pay 未单独覆写时可继承商户凭据，但回调 URL 严格隔离）。 */
+    WECHAT_PAY_MCH_ID: z.string().trim().min(1).max(64).optional(),
+    WECHAT_PAY_APP_ID: z.string().trim().min(1).max(64).optional(),
+    WECHAT_PAY_SERIAL_NO: z.string().trim().min(1).max(128).optional(),
+    WECHAT_PAY_API_V3_KEY: z.string().trim().min(1).max(256).optional(),
+    WECHAT_PAY_PRIVATE_KEY_PEM: z.string().trim().min(1).max(16384).optional(),
+    WECHAT_PAY_PRIVATE_KEY_PATH: absolutePath("WECHAT_PAY_PRIVATE_KEY_PATH"),
+    WECHAT_PAY_PUBLIC_KEY_ID: z.string().trim().min(1).max(128).optional(),
+    WECHAT_PAY_PUBLIC_KEY_PEM: z.string().trim().min(1).max(16384).optional(),
+    WECHAT_PAY_PUBLIC_KEY_PATH: absolutePath("WECHAT_PAY_PUBLIC_KEY_PATH"),
+    WECHAT_PAY_NOTIFY_URL: urlStringWithProtocols(["http:", "https:"], "WECHAT_PAY_NOTIFY_URL").optional(),
+    WECHAT_PAY_ENDPOINT: urlStringWithProtocols(["http:", "https:"], "WECHAT_PAY_ENDPOINT").optional(),
     HUPIJIAO_APP_ID: hupiAppId,
     HUPIJIAO_APP_SECRET: hupiAppSecret,
     HUPIJIAO_CALLBACK_URL: hupiCallbackUrl,
@@ -925,6 +945,29 @@ export const commercialConfigSchema = z
       .optional(),
     OC_SITES_MAX_PER_USER: positiveInt(10_000),
     OC_SITES_MAX_SITE_BYTES: positiveInt(256 * 1024 * 1024),
+    /** OCV5-1172: Site Pay Plan B (dual-pool isolated site checkout & creator earnings). */
+    SITE_PAY_ENABLED: z
+      .enum(["0", "1", "true", "false"])
+      .optional()
+      .transform((v) => (v === undefined ? true : v === "1" || v === "true")),
+    SITE_PAY_PROVIDER: z.enum(["wechat_v3", "hupijiao", "dev_mock"]).optional(),
+    SITE_PAY_DEV_MOCK_ENABLED: z
+      .enum(["0", "1", "true", "false"])
+      .optional()
+      .transform((v) => v === "1" || v === "true"),
+    SITE_PAY_WECHAT_MCH_ID: z.string().trim().min(1).max(64).optional(),
+    SITE_PAY_WECHAT_APP_ID: z.string().trim().min(1).max(64).optional(),
+    SITE_PAY_WECHAT_SERIAL_NO: z.string().trim().min(1).max(128).optional(),
+    SITE_PAY_WECHAT_NOTIFY_URL: urlStringWithProtocols(["http:", "https:"], "SITE_PAY_WECHAT_NOTIFY_URL").optional(),
+    SITE_PAY_WECHAT_API_V3_KEY: z.string().trim().min(1).max(256).optional(),
+    SITE_PAY_WECHAT_PRIVATE_KEY_PEM: z.string().trim().min(1).max(16384).optional(),
+    SITE_PAY_WECHAT_PRIVATE_KEY_PATH: absolutePath("SITE_PAY_WECHAT_PRIVATE_KEY_PATH"),
+    SITE_PAY_WECHAT_PUBLIC_KEY_ID: z.string().trim().min(1).max(128).optional(),
+    SITE_PAY_WECHAT_PUBLIC_KEY_PEM: z.string().trim().min(1).max(16384).optional(),
+    SITE_PAY_WECHAT_PUBLIC_KEY_PATH: absolutePath("SITE_PAY_WECHAT_PUBLIC_KEY_PATH"),
+    SITE_PAY_HUPIJIAO_CALLBACK_URL: urlStringWithProtocols(["http:", "https:"], "SITE_PAY_HUPIJIAO_CALLBACK_URL").optional(),
+    SITE_PAY_SWEEPER_INTERVAL_MS: positiveInt(3_600_000),
+    SITE_PAY_AI_REVIEW_MODEL: z.string().trim().min(1).max(128).optional(),
     COMMERCIAL_ANTIGRAVITY_RECONCILER_DISABLED: enabledFlag,
     COMMERCIAL_ANTIGRAVITY_RECONCILER_INTERVAL_MS: positiveInt(86_400_000),
   })
@@ -944,6 +987,109 @@ export const commercialConfigSchema = z
           message: "OC_SITES_EDGE_SECRET is required when OC_SITES_ENABLED is enabled",
         });
       }
+    }
+    // 全局微信商家支付 V3 配置策略（明确与“自动备选 hupijiao”的边界）：
+    // - 完全不配置任何 WECHAT_PAY_* 时：主计费自动备选 hupijiao（若虎皮椒已配齐）或关闭支付。
+    // - 一旦配置了任一 WECHAT_PAY_* 字段但未配齐核心凭据：属配置残缺，有意 fail-fast 阻断启动，
+    //   防止运维误以为已启用微信支付却静默降级到虎皮椒或带病上线。
+    const wechatPayFields: ReadonlyArray<unknown> = [
+      cfg.WECHAT_PAY_MCH_ID,
+      cfg.WECHAT_PAY_APP_ID,
+      cfg.WECHAT_PAY_SERIAL_NO,
+      cfg.WECHAT_PAY_API_V3_KEY,
+      cfg.WECHAT_PAY_PRIVATE_KEY_PEM,
+      cfg.WECHAT_PAY_PRIVATE_KEY_PATH,
+      cfg.WECHAT_PAY_PUBLIC_KEY_ID,
+      cfg.WECHAT_PAY_PUBLIC_KEY_PEM,
+      cfg.WECHAT_PAY_PUBLIC_KEY_PATH,
+      cfg.WECHAT_PAY_NOTIFY_URL,
+      cfg.WECHAT_PAY_ENDPOINT,
+    ];
+    if (wechatPayFields.some((v) => v !== undefined)) {
+      const requiredScalars: ReadonlyArray<[string, unknown]> = [
+        ["WECHAT_PAY_MCH_ID", cfg.WECHAT_PAY_MCH_ID],
+        ["WECHAT_PAY_APP_ID", cfg.WECHAT_PAY_APP_ID],
+        ["WECHAT_PAY_SERIAL_NO", cfg.WECHAT_PAY_SERIAL_NO],
+        ["WECHAT_PAY_API_V3_KEY", cfg.WECHAT_PAY_API_V3_KEY],
+      ];
+      for (const [key, val] of requiredScalars) {
+        if (val === undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} is required when any WECHAT_PAY_* field is set`,
+          });
+        }
+      }
+      if (!cfg.WECHAT_PAY_PRIVATE_KEY_PEM && !cfg.WECHAT_PAY_PRIVATE_KEY_PATH) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["WECHAT_PAY_PRIVATE_KEY_PEM"],
+          message:
+            "WECHAT_PAY_PRIVATE_KEY_PEM or WECHAT_PAY_PRIVATE_KEY_PATH is required when WECHAT_PAY_* is set",
+        });
+      }
+      if (!cfg.WECHAT_PAY_PUBLIC_KEY_PEM && !cfg.WECHAT_PAY_PUBLIC_KEY_PATH) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["WECHAT_PAY_PUBLIC_KEY_PEM"],
+          message:
+            "WECHAT_PAY_PUBLIC_KEY_PEM or WECHAT_PAY_PUBLIC_KEY_PATH is required when WECHAT_PAY_* is set",
+        });
+      }
+      if (!cfg.WECHAT_PAY_PUBLIC_KEY_ID) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["WECHAT_PAY_PUBLIC_KEY_ID"],
+          message:
+            "WECHAT_PAY_PUBLIC_KEY_ID is required when WECHAT_PAY_PUBLIC_KEY_* is configured (prevents bypassing Wechatpay-Serial check)",
+        });
+      }
+    }
+    if (
+      (cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PEM || cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PATH) &&
+      !cfg.SITE_PAY_WECHAT_PUBLIC_KEY_ID
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SITE_PAY_WECHAT_PUBLIC_KEY_ID"],
+        message:
+          "SITE_PAY_WECHAT_PUBLIC_KEY_ID is required when SITE_PAY_WECHAT_PUBLIC_KEY_* is configured independently",
+      });
+    }
+    for (const urlIssue of validatePaymentCallbackAndEndpointUrls({
+      isProduction: false,
+      WECHAT_PAY_NOTIFY_URL: cfg.WECHAT_PAY_NOTIFY_URL,
+      SITE_PAY_WECHAT_NOTIFY_URL: cfg.SITE_PAY_WECHAT_NOTIFY_URL,
+      WECHAT_PAY_ENDPOINT: cfg.WECHAT_PAY_ENDPOINT,
+      HUPIJIAO_CALLBACK_URL: cfg.HUPIJIAO_CALLBACK_URL,
+      SITE_PAY_HUPIJIAO_CALLBACK_URL: cfg.SITE_PAY_HUPIJIAO_CALLBACK_URL,
+    })) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [urlIssue.path],
+        message: urlIssue.message,
+      });
+    }
+    if (
+      cfg.WECHAT_PAY_API_V3_KEY !== undefined &&
+      Buffer.byteLength(cfg.WECHAT_PAY_API_V3_KEY, "utf8") !== 32
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["WECHAT_PAY_API_V3_KEY"],
+        message: "WECHAT_PAY_API_V3_KEY must be exactly 32 UTF-8 bytes",
+      });
+    }
+    if (
+      cfg.SITE_PAY_WECHAT_API_V3_KEY !== undefined &&
+      Buffer.byteLength(cfg.SITE_PAY_WECHAT_API_V3_KEY, "utf8") !== 32
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SITE_PAY_WECHAT_API_V3_KEY"],
+        message: "SITE_PAY_WECHAT_API_V3_KEY must be exactly 32 UTF-8 bytes",
+      });
     }
     // "给了一个就都得给":APP_ID / APP_SECRET / CALLBACK_URL 三件套要么全空要么全有。
     // 避免 "半配置" 导致运维以为开了支付但实际不通。
@@ -1029,6 +1175,237 @@ export const commercialConfigSchema = z
   });
 
 export type CommercialConfig = z.infer<typeof commercialConfigSchema>;
+
+export interface PaymentUrlValidationInput {
+  isProduction: boolean;
+  WECHAT_PAY_NOTIFY_URL?: string;
+  SITE_PAY_WECHAT_NOTIFY_URL?: string;
+  WECHAT_PAY_ENDPOINT?: string;
+  HUPIJIAO_ENDPOINT?: string;
+  HUPIJIAO_CALLBACK_URL?: string;
+  SITE_PAY_HUPIJIAO_CALLBACK_URL?: string;
+}
+
+export interface PaymentUrlValidationIssue {
+  path: string;
+  message: string;
+}
+
+function normalizeUrlForComparison(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    const normalizedPath = u.pathname.replace(/\/+$/, "") || "/";
+    return `${u.protocol}//${u.host.toLowerCase()}${normalizedPath}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 支付回调 URL 与 API 端点安全校验（主计费与 Site-Pay 共享单一权威）：
+ * - 生产环境强制 `https:`（拒绝明文 `http:`）；所有环境拒绝携带 `username:password@` 凭据。
+ * - 严格路径隔离，防主计费与 Site-Pay 回调串填或配置为同一 URL。
+ */
+export function validatePaymentCallbackAndEndpointUrls(
+  input: PaymentUrlValidationInput,
+): PaymentUrlValidationIssue[] {
+  const issues: PaymentUrlValidationIssue[] = [];
+
+  const checkUrlCommon = (key: string, raw: string | undefined): URL | null => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      issues.push({ path: key, message: `${key} must be a valid URL` });
+      return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      issues.push({ path: key, message: `${key} must use http:// or https://` });
+      return null;
+    }
+    if (input.isProduction && parsed.protocol !== "https:") {
+      issues.push({ path: key, message: `${key} must use https:// in production` });
+    }
+    if (parsed.username || parsed.password) {
+      issues.push({ path: key, message: `${key} must not contain embedded credentials` });
+    }
+    return parsed;
+  };
+
+  const mainWx = checkUrlCommon("WECHAT_PAY_NOTIFY_URL", input.WECHAT_PAY_NOTIFY_URL);
+  const siteWx = checkUrlCommon("SITE_PAY_WECHAT_NOTIFY_URL", input.SITE_PAY_WECHAT_NOTIFY_URL);
+  checkUrlCommon("WECHAT_PAY_ENDPOINT", input.WECHAT_PAY_ENDPOINT);
+  checkUrlCommon("HUPIJIAO_ENDPOINT", input.HUPIJIAO_ENDPOINT);
+  const mainHupi = checkUrlCommon("HUPIJIAO_CALLBACK_URL", input.HUPIJIAO_CALLBACK_URL);
+  const siteHupi = checkUrlCommon(
+    "SITE_PAY_HUPIJIAO_CALLBACK_URL",
+    input.SITE_PAY_HUPIJIAO_CALLBACK_URL,
+  );
+
+  if (mainWx) {
+    const p = mainWx.pathname.replace(/\/+$/, "") || "/";
+    if (p.includes("/api/site-pay/") || !p.endsWith("/api/payment/wechat/callback")) {
+      issues.push({
+        path: "WECHAT_PAY_NOTIFY_URL",
+        message:
+          "WECHAT_PAY_NOTIFY_URL path must end with /api/payment/wechat/callback and must not contain /api/site-pay/",
+      });
+    }
+  }
+  if (siteWx) {
+    const p = siteWx.pathname.replace(/\/+$/, "") || "/";
+    if (p.includes("/api/payment/") || !p.endsWith("/api/site-pay/callbacks/wechat")) {
+      issues.push({
+        path: "SITE_PAY_WECHAT_NOTIFY_URL",
+        message:
+          "SITE_PAY_WECHAT_NOTIFY_URL path must end with /api/site-pay/callbacks/wechat and must not contain /api/payment/",
+      });
+    }
+  }
+  if (input.WECHAT_PAY_NOTIFY_URL?.trim() && input.SITE_PAY_WECHAT_NOTIFY_URL?.trim()) {
+    const a = normalizeUrlForComparison(input.WECHAT_PAY_NOTIFY_URL);
+    const b = normalizeUrlForComparison(input.SITE_PAY_WECHAT_NOTIFY_URL);
+    if (a && b && a === b) {
+      issues.push({
+        path: "SITE_PAY_WECHAT_NOTIFY_URL",
+        message: "SITE_PAY_WECHAT_NOTIFY_URL must not equal WECHAT_PAY_NOTIFY_URL",
+      });
+    }
+  }
+  if (mainHupi) {
+    const p = mainHupi.pathname.replace(/\/+$/, "") || "/";
+    if (p.includes("/api/site-pay/")) {
+      issues.push({
+        path: "HUPIJIAO_CALLBACK_URL",
+        message: "HUPIJIAO_CALLBACK_URL must not contain /api/site-pay/",
+      });
+    }
+  }
+  if (siteHupi) {
+    const p = siteHupi.pathname.replace(/\/+$/, "") || "/";
+    if (p.includes("/api/payment/") || !p.endsWith("/api/site-pay/callbacks/hupijiao")) {
+      issues.push({
+        path: "SITE_PAY_HUPIJIAO_CALLBACK_URL",
+        message:
+          "SITE_PAY_HUPIJIAO_CALLBACK_URL path must end with /api/site-pay/callbacks/hupijiao and must not contain /api/payment/",
+      });
+    }
+  }
+  if (input.HUPIJIAO_CALLBACK_URL?.trim() && input.SITE_PAY_HUPIJIAO_CALLBACK_URL?.trim()) {
+    const a = normalizeUrlForComparison(input.HUPIJIAO_CALLBACK_URL);
+    const b = normalizeUrlForComparison(input.SITE_PAY_HUPIJIAO_CALLBACK_URL);
+    if (a && b && a === b) {
+      issues.push({
+        path: "SITE_PAY_HUPIJIAO_CALLBACK_URL",
+        message: "SITE_PAY_HUPIJIAO_CALLBACK_URL must not equal HUPIJIAO_CALLBACK_URL",
+      });
+    }
+  }
+
+  return issues;
+}
+
+export interface PemMaterialInput {
+  /** 内联 PEM 文本（支持字面量 `\n` 还原为换行） */
+  pem?: string | null;
+  /** PEM 文件绝对路径（UTF-8） */
+  path?: string | null;
+  /** 仅用于错误提示的逻辑名称，绝不输出私钥内容或文件系统路径 */
+  label: string;
+  /** 期望密钥类型（用于 RSA 真密钥校验；省略时按 PEM 头部推断） */
+  kind?: "private" | "public";
+}
+
+/**
+ * 归一化并真实验证 RSA PEM 密钥材料：
+ * - 支持将环境变量中的字面量 `\n` 还原为真实换行；
+ * - 强校验 `-----BEGIN ` 与 `-----END ` 头尾；
+ * - 使用 `node:crypto` 的 `createPrivateKey` / `createPublicKey` 实测解析并断言 `asymmetricKeyType === "rsa"`；
+ * - 抛错消息仅含环境变量/逻辑名与原因，绝不泄露密钥内容或文件系统绝对路径。
+ */
+export function normalizePemText(
+  raw: string,
+  label: string,
+  kind?: "private" | "public",
+): string {
+  const normalized = raw.replace(/\\n/g, "\n").replace(/\r\n/g, "\n").trim();
+  if (!normalized.includes("-----BEGIN ") || !normalized.includes("-----END ")) {
+    throw new Error(`${label} is not valid PEM (missing -----BEGIN / -----END header)`);
+  }
+  const pemText = `${normalized}\n`;
+  const effectiveKind: "private" | "public" | null =
+    kind ??
+    (normalized.includes("PRIVATE KEY")
+      ? "private"
+      : normalized.includes("PUBLIC KEY") || normalized.includes("CERTIFICATE")
+        ? "public"
+        : null);
+
+  if (effectiveKind === "private") {
+    let keyObj: ReturnType<typeof createPrivateKey>;
+    try {
+      keyObj = createPrivateKey(pemText);
+    } catch {
+      throw new Error(`${label} is not a valid RSA private key PEM`);
+    }
+    if (keyObj.asymmetricKeyType !== "rsa") {
+      throw new Error(
+        `${label} must be an RSA private key (got ${String(keyObj.asymmetricKeyType ?? "unknown")})`,
+      );
+    }
+  } else if (effectiveKind === "public") {
+    if (normalized.includes("PRIVATE KEY")) {
+      throw new Error(`${label} must be an RSA public key or certificate PEM, not a private key`);
+    }
+    let keyObj: ReturnType<typeof createPublicKey>;
+    try {
+      keyObj = createPublicKey(pemText);
+    } catch {
+      throw new Error(`${label} is not a valid RSA public key or certificate PEM`);
+    }
+    if (keyObj.asymmetricKeyType !== "rsa") {
+      throw new Error(
+        `${label} must be an RSA public key (got ${String(keyObj.asymmetricKeyType ?? "unknown")})`,
+      );
+    }
+  } else {
+    throw new Error(`${label} is not a recognized RSA PEM key/certificate`);
+  }
+
+  return pemText;
+}
+
+/**
+ * 安全加载 PEM 凭据：优先读取内联 PEM，未提供时从绝对路径读取 UTF-8 文件，
+ * 均经过 RSA 密钥真实性校验；未配置时返回 `undefined`。
+ * 错误消息严格脱敏：只含逻辑环境变量名与原因，绝不泄露文件系统绝对路径。
+ */
+export function loadPemMaterial(input: PemMaterialInput): string | undefined {
+  const inline = input.pem?.trim();
+  if (inline) {
+    return normalizePemText(inline, input.label, input.kind);
+  }
+  const filePath = input.path?.trim();
+  if (filePath) {
+    if (!filePath.startsWith("/") || filePath.split("/").some((seg) => seg === "..")) {
+      throw new Error(`${input.label} path must be an absolute path without '..'`);
+    }
+    let fileContent: string;
+    try {
+      fileContent = readFileSync(filePath, "utf8");
+    } catch (err) {
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code?: unknown }).code ?? "READ_ERROR")
+          : "READ_ERROR";
+      throw new Error(`${input.label} failed to read PEM file (${code})`);
+    }
+    return normalizePemText(fileContent, input.label, input.kind);
+  }
+  return undefined;
+}
 
 /**
  * ConfigError — env 解析失败时抛出。
@@ -1149,6 +1526,27 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       message: i.message,
     }));
     throw new ConfigError(issues);
+  }
+  const isProd = (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  if (isProd) {
+    const prodUrlIssues = validatePaymentCallbackAndEndpointUrls({
+      isProduction: true,
+      WECHAT_PAY_NOTIFY_URL: result.data.WECHAT_PAY_NOTIFY_URL,
+      SITE_PAY_WECHAT_NOTIFY_URL: result.data.SITE_PAY_WECHAT_NOTIFY_URL,
+      WECHAT_PAY_ENDPOINT: result.data.WECHAT_PAY_ENDPOINT,
+      HUPIJIAO_ENDPOINT: result.data.HUPIJIAO_ENDPOINT,
+      HUPIJIAO_CALLBACK_URL: result.data.HUPIJIAO_CALLBACK_URL,
+      SITE_PAY_HUPIJIAO_CALLBACK_URL: result.data.SITE_PAY_HUPIJIAO_CALLBACK_URL,
+    });
+    if (prodUrlIssues.length > 0) {
+      throw new ConfigError(
+        prodUrlIssues.map((i) => ({
+          path: i.path,
+          code: "custom",
+          message: i.message,
+        })),
+      );
+    }
   }
   // 关掉人机验证强制是"明知代价的临时状态",绝不能静默 —— 每次启动都大声播报,
   // 让任何人看一眼日志就知道现在没有人机验证,以及翻回去的三个前置条件。

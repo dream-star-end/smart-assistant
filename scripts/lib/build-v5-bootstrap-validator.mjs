@@ -6,11 +6,11 @@ import { build } from "esbuild";
 export async function buildBootstrapValidator() {
   const result = await build({
     entryPoints: [fileURLToPath(new URL("./v5-bootstrap-env-validator.ts", import.meta.url))],
-    bundle: true, platform: "node", format: "cjs", minify: true, write: false, logLevel: "silent",
+    bundle: true, platform: "node", format: "cjs", minify: true, legalComments: "none", write: false, logLevel: "silent",
   });
   const bytes = result.outputFiles[0].contents;
   return { sha256: createHash("sha256").update(bytes).digest("hex"),
-    compressed: gzipSync(bytes).toString("base64"), size: bytes.length };
+    compressed: gzipSync(bytes, { level: 9 }).toString("base64"), size: bytes.length };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const artifact = await buildBootstrapValidator();

@@ -3,7 +3,8 @@ import type { FlavorIdentity } from "./assertFlavor.js";
 export type MultiTenantCommercialScheduler =
   | "tutorialModeration"
   | "marketplaceAiReview"
-  | "pendingOrdersExpirer";
+  | "pendingOrdersExpirer"
+  | "sitePaySweeper";
 
 export function isSelfhostFlavor(flavorIdentity: FlavorIdentity): boolean {
   return flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost";
@@ -26,12 +27,14 @@ export const SCHEDULER_CONFIG_KEYS: Readonly<Record<MultiTenantCommercialSchedul
   tutorialModeration: "scheduler_tutorial_moderation_enabled",
   marketplaceAiReview: "scheduler_marketplace_ai_review_enabled",
   pendingOrdersExpirer: "scheduler_pending_orders_expirer_enabled",
+  sitePaySweeper: "scheduler_site_pay_sweeper_enabled",
 });
 
 const SCHEDULER_ENV_KEYS: Readonly<Record<MultiTenantCommercialScheduler, string>> = Object.freeze({
   tutorialModeration: "OC_SCHEDULER_TUTORIAL_MODERATION_ENABLED",
   marketplaceAiReview: "OC_SCHEDULER_MARKETPLACE_AI_REVIEW_ENABLED",
   pendingOrdersExpirer: "OC_SCHEDULER_PENDING_ORDERS_EXPIRER_ENABLED",
+  sitePaySweeper: "OC_SCHEDULER_SITE_PAY_SWEEPER_ENABLED",
 });
 
 function parseExplicitBool(raw: string | undefined): boolean | undefined {
@@ -59,7 +62,7 @@ export function shouldStartCommercialScheduler(
   // OCV5-1166: an explicit per-scheduler config is authoritative; while unset the legacy
   // flavor-derived value applies (selfhost skips unless OC_SELFHOST_RUN_COMMERCIAL_SCHEDULERS=1).
   const selfhostSkips = isSelfhostFlavor(args.flavorIdentity) && env.OC_SELFHOST_RUN_COMMERCIAL_SCHEDULERS !== "1";
-  const legacy = scheduler === "pendingOrdersExpirer"
+  const legacy = scheduler === "pendingOrdersExpirer" || scheduler === "sitePaySweeper"
     ? (selfhostSkips ? args.paymentEnabled === true : true)
     : !selfhostSkips;
   const enabled = args.explicit ?? parseExplicitBool(env[SCHEDULER_ENV_KEYS[scheduler]]) ?? legacy;
@@ -67,6 +70,8 @@ export function shouldStartCommercialScheduler(
   switch (scheduler) {
     case "pendingOrdersExpirer":
       return env.COMMERCIAL_PENDING_ORDERS_EXPIRER_DISABLED !== "1";
+    case "sitePaySweeper":
+      return env.SITE_PAY_SWEEPER_DISABLED !== "1";
     case "tutorialModeration":
       return args.runtimeChannel === "v5";
     case "marketplaceAiReview":

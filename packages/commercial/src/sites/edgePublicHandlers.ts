@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { extname } from 'node:path'
 import type { EdgeAnalyticsStore } from './edgeAnalytics.js'
 import { runSiteApiWorker } from './edgeApiRunner.js'
@@ -13,7 +14,8 @@ import {
 } from './edgeHealthAndDbBackup.js'
 import type { EdgeLogsRing } from './edgeLogsRing.js'
 import type { EdgeRealtimeHub } from './edgeRealtimeHub.js'
-import { sharedSandboxAdmission } from './edgeSandbox.js'
+import { runWithEdgeSecret, sharedSandboxAdmission } from './edgeSandbox.js'
+import { SAFE_SITE_PAY_ORDER_NO_RE } from './edgeSandboxHelpers.js'
 import type { StoredSiteMeta } from './edgeServerHandlers.js'
 import {
   buildRobotsTxtContent,
@@ -27,6 +29,8 @@ import { type SitePreviewTokenPayload, SitesError } from './types.js'
 
 const MAX_EVENT_BODY_BYTES = 4 * 1024
 const MAX_VISITOR_AI_BODY_BYTES = 256 * 1024
+const MAX_SITE_PAY_RESPONSE_BYTES = 512 * 1024
+const SITE_PAY_PROXY_TIMEOUT_MS = 15_000
 const VISITOR_AI_IDLE_TIMEOUT_MS = 120_000
 /** Strictly below control-plane preCheck's 300s default reservation TTL. */
 const VISITOR_AI_MAX_WALL_TIMEOUT_MS = 270_000
@@ -58,6 +62,7 @@ export interface PublicSiteRequestCtx {
   serverEntryReal: string | null
   baseDomain: string
   controlPlaneOrigin: string
+  edgeSecret?: string
   allowPrivateFetchForTest: boolean
   analytics: EdgeAnalyticsStore
   logsRing: EdgeLogsRing
@@ -166,6 +171,273 @@ async function handlePublicVisitorAiProxy(
   }
 }
 
+function projectPublicVisitorOrderResponse(rawPayload: Buffer): Buffer | null {
+  try {
+    const parsed = JSON.parse(rawPayload.toString('utf8')) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const rawOrder =
+      parsed.order && typeof parsed.order === 'object' && !Array.isArray(parsed.order)
+        ? (parsed.order as Record<string, unknown>)
+        : typeof parsed.orderNo === 'string'
+          ? parsed
+          : null
+    if (!rawOrder || typeof rawOrder.orderNo !== 'string' || typeof rawOrder.status !== 'string') {
+      return null
+    }
+    return Buffer.from(
+      JSON.stringify({
+        order: {
+          orderNo: rawOrder.orderNo,
+          status: rawOrder.status,
+          title: typeof rawOrder.title === 'string' ? rawOrder.title : '',
+          amountCents:
+            rawOrder.amountCents !== undefined && rawOrder.amountCents !== null
+              ? String(rawOrder.amountCents)
+              : '0',
+          paidAt: typeof rawOrder.paidAt === 'string' ? rawOrder.paidAt : null,
+          expiresAt: typeof rawOrder.expiresAt === 'string' ? rawOrder.expiresAt : null,
+        },
+      }),
+      'utf8',
+    )
+  } catch {
+    return null
+  }
+}
+
+function proxyControlPlaneSitePayGet(args: {
+  targetUrl: string
+  edgeSecret: string
+  slug: string
+  siteId: string
+  contentSha256: string
+  edgeRevision: number
+  origin: string
+  authorization?: string
+  forwardedFor?: string
+  res: ServerResponse
+  noIndex: boolean
+}): Promise<number> {
+  const target = new URL(args.targetUrl)
+  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const headers: Record<string, string> = {
+    'x-oc-site-edge-secret': args.edgeSecret,
+    'x-oc-site-slug': args.slug,
+    'x-oc-site-id': args.siteId,
+    'x-oc-site-content-sha256': args.contentSha256,
+    'x-oc-site-revision': String(args.edgeRevision),
+    origin: args.origin,
+    accept: 'application/json',
+    ...(args.authorization ? { authorization: args.authorization } : {}),
+    ...(args.forwardedFor ? { 'x-forwarded-for': args.forwardedFor } : {}),
+  }
+
+  return new Promise<number>((resolveStatus) => {
+    let settled = false
+    let upstreamRes: IncomingMessage | null = null
+    const finish = (status: number) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      args.res.removeListener('close', onClientClose)
+      resolveStatus(status)
+    }
+    const failUpstream = (msg: string) => {
+      if (!args.res.headersSent && !args.res.writableEnded) {
+        setPublicSiteSecurityHeaders(args.res, args.noIndex)
+        sendJsonResponse(args.res, 502, {
+          error: { code: 'EDGE_UNAVAILABLE', message: `站点支付代理请求失败: ${msg}` },
+        })
+      } else if (!args.res.writableEnded) {
+        args.res.end()
+      }
+      finish(502)
+    }
+    const onClientClose = () => {
+      if (!args.res.writableEnded) {
+        upstreamRes?.destroy()
+        upstreamReq.destroy()
+        finish(499)
+      }
+    }
+    const timer = setTimeout(() => {
+      upstreamRes?.destroy()
+      upstreamReq.destroy(new Error('upstream site pay timeout'))
+    }, SITE_PAY_PROXY_TIMEOUT_MS)
+    timer.unref()
+
+    const upstreamReq = doReq(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        method: 'GET',
+        path: target.pathname + target.search,
+        headers,
+      },
+      (upRes) => {
+        upstreamRes = upRes
+        const status = upRes.statusCode ?? 502
+        const ct = String(upRes.headers['content-type'] ?? 'application/json; charset=utf-8')
+        const chunks: Buffer[] = []
+        let total = 0
+        upRes.on('data', (chunk: Buffer) => {
+          total += chunk.length
+          if (total > MAX_SITE_PAY_RESPONSE_BYTES) {
+            upRes.destroy()
+            upstreamReq.destroy()
+            failUpstream('upstream response too large')
+            return
+          }
+          chunks.push(chunk)
+        })
+        upRes.once('end', () => {
+          if (settled) return
+          const rawPayload: Buffer = Buffer.concat(chunks)
+          let outPayload: Buffer = rawPayload
+          let outContentType = ct
+          if (status >= 200 && status < 300) {
+            const projected = projectPublicVisitorOrderResponse(rawPayload)
+            if (!projected) {
+              failUpstream('invalid visitor order response')
+              return
+            }
+            outPayload = projected
+            outContentType = 'application/json; charset=utf-8'
+          }
+          if (!args.res.headersSent && !args.res.writableEnded) {
+            setPublicSiteSecurityHeaders(args.res, args.noIndex)
+            args.res.statusCode = status
+            args.res.setHeader('Content-Type', outContentType)
+            args.res.setHeader('Cache-Control', 'no-store')
+            args.res.setHeader('Content-Length', String(outPayload.length))
+            args.res.end(outPayload)
+          }
+          finish(status)
+        })
+        upRes.once('error', (err) => failUpstream(err.message))
+      },
+    )
+    args.res.once('close', onClientClose)
+    upstreamReq.on('error', (err) => failUpstream(err.message))
+    upstreamReq.end()
+  })
+}
+
+async function handlePublicSitePayProxy(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  ctx: PublicSiteRequestCtx,
+): Promise<void> {
+  const rawReqPath = (req.url ?? '').split('?')[0] ?? ''
+  if (
+    rawReqPath.startsWith('/__oc_site_pay/orders/') &&
+    (rawReqPath.includes('..') || rawReqPath.includes('\\') || url.pathname !== rawReqPath)
+  ) {
+    setPublicSiteSecurityHeaders(res, ctx.noIndex)
+    sendJsonResponse(res, 400, { error: { code: 'INVALID_ORDER_NO', message: '订单号格式无效' } })
+    return
+  }
+
+  if (url.pathname === '/__oc_site_pay/orders') {
+    if (ctx.method === 'OPTIONS') {
+      res.statusCode = 204
+      res.setHeader('Allow', 'OPTIONS')
+      res.end()
+      return
+    }
+    setPublicSiteSecurityHeaders(res, ctx.noIndex)
+    if (ctx.method === 'POST') {
+      sendJsonResponse(res, 403, {
+        error: {
+          code: 'SITE_PAY_SERVER_API_REQUIRED',
+          message:
+            '浏览器直连下单已禁用，请在站点服务端 API (server/api.mjs) 通过 ctx.pay.createOrder 按权威服务端定价创建订单',
+        },
+      })
+      return
+    }
+    res.setHeader('Allow', 'OPTIONS')
+    sendJsonResponse(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: '不允许的请求方法' } })
+    return
+  }
+
+  if (!url.pathname.startsWith('/__oc_site_pay/orders/')) {
+    setPublicSiteSecurityHeaders(res, ctx.noIndex)
+    sendJsonResponse(res, 404, { error: { code: 'NOT_FOUND', message: '不支持的站点支付路由' } })
+    return
+  }
+
+  const rawOrderNo = url.pathname.slice('/__oc_site_pay/orders/'.length)
+  if (!SAFE_SITE_PAY_ORDER_NO_RE.test(rawOrderNo)) {
+    setPublicSiteSecurityHeaders(res, ctx.noIndex)
+    sendJsonResponse(res, 400, { error: { code: 'INVALID_ORDER_NO', message: '订单号格式无效' } })
+    return
+  }
+  if (ctx.method === 'OPTIONS') {
+    res.statusCode = 204
+    res.setHeader('Allow', 'GET, OPTIONS')
+    res.end()
+    return
+  }
+  if (ctx.method !== 'GET') {
+    res.setHeader('Allow', 'GET, OPTIONS')
+    setPublicSiteSecurityHeaders(res, ctx.noIndex)
+    sendJsonResponse(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: '仅支持 GET' } })
+    return
+  }
+
+  if (!ctx.edgeSecret || !ctx.meta.siteId || !ctx.meta.contentSha256) {
+    setPublicSiteSecurityHeaders(res, ctx.noIndex)
+    sendJsonResponse(res, 503, { error: { code: 'SITE_PAY_UNCONFIGURED', message: '站点支付代理未就绪' } })
+    return
+  }
+
+  const rawAuthHdr = req.headers.authorization
+  const authHeader = Array.isArray(rawAuthHdr)
+    ? rawAuthHdr.join(', ').trim()
+    : typeof rawAuthHdr === 'string'
+      ? rawAuthHdr.trim()
+      : ''
+  const forwardedFor = ctx.visitorIp && ctx.visitorIp !== 'unknown' ? ctx.visitorIp : undefined
+  const targetUrl = `${ctx.controlPlaneOrigin}/api/sites/${encodeURIComponent(ctx.slug)}/pay/runtime/orders/${encodeURIComponent(rawOrderNo)}?view=visitor`
+  const startedAt = Date.now()
+  const upstreamStatus = await proxyControlPlaneSitePayGet({
+    targetUrl,
+    edgeSecret: ctx.edgeSecret,
+    slug: ctx.slug,
+    siteId: ctx.meta.siteId,
+    contentSha256: ctx.meta.contentSha256,
+    edgeRevision: ctx.meta.revision,
+    origin: `https://${ctx.slug}.${ctx.baseDomain}`,
+    ...(authHeader ? { authorization: authHeader } : {}),
+    ...(forwardedFor ? { forwardedFor } : {}),
+    res,
+    noIndex: ctx.noIndex,
+  })
+  ctx.logsRing.recordHttp({
+    slug: ctx.slug,
+    method: 'GET',
+    path: url.pathname,
+    status: upstreamStatus,
+    durationMs: Math.max(0, Date.now() - startedAt),
+  })
+  if (!ctx.previewSession) {
+    ctx.analytics.recordHit({
+      slug: ctx.slug,
+      clientIp: ctx.visitorIp,
+      userAgent: ctx.userAgent,
+      isPageView: false,
+      path: url.pathname,
+      referer: ctx.referer,
+      host: ctx.hostHeader,
+      statusCode: upstreamStatus,
+      isApi: true,
+    })
+  }
+}
+
 async function handlePublicAnalyticsEvent(
   req: IncomingMessage,
   res: ServerResponse,
@@ -236,6 +508,10 @@ function buildForwardedApiHeaders(
     const lower = k.toLowerCase()
     if (
       lower === 'x-oc-sites-signature' ||
+      lower === 'x-oc-site-edge-secret' ||
+      lower === 'x-oc-site-id' ||
+      lower === 'x-oc-site-content-sha256' ||
+      lower === 'x-oc-site-revision' ||
       lower === 'x-oc-site-cron' ||
       lower === 'x-oc-site-cron-job-id' ||
       lower.startsWith('x-oc-site-cron-')
@@ -304,53 +580,73 @@ function runPublicApiWorkerWithSse(
   const queryObj: Record<string, string> = {}
   for (const [k, v] of url.searchParams.entries()) queryObj[k] = v
 
-  return runSiteApiWorker({
-    slug: ctx.slug,
-    siteDir: ctx.siteDirOf(ctx.slug),
-    entryFilePath: ctx.serverEntryReal!,
-    revision: ctx.meta.revision,
-    method: ctx.method,
-    url: req.url ?? url.pathname,
-    pathname: url.pathname,
-    query: queryObj,
-    headers: buildForwardedApiHeaders(req.headers),
-    body: apiBody,
-    env: decryptedEnv,
-    allowPrivateFetchForTest: ctx.allowPrivateFetchForTest,
-    signal,
-    preAdmitted: true,
-    controlPlaneOrigin: ctx.controlPlaneOrigin,
-    siteOrigin: `https://${ctx.slug}.${ctx.baseDomain}`,
-    onLog: (entry) => {
-      ctx.logsRing.append({
-        slug: ctx.slug,
-        stream: entry.stream,
-        level: entry.level,
-        path: url.pathname,
-        message: entry.message,
-        knownSecrets: secretValues,
-      })
-    },
-    sseCallbacks: {
-      onStart(info) {
-        if (res.headersSent || res.writableEnded || res.destroyed) return
-        res.statusCode = info.status
-        applySiteApiResponseHeaders(res, info, {
-          isProtected: ctx.isProtected,
-          isHttps: ctx.isHttps,
-          noIndex: ctx.noIndex,
-          isSse: true,
+  const invoke = () =>
+    runSiteApiWorker({
+      slug: ctx.slug,
+      siteDir: ctx.siteDirOf(ctx.slug),
+      entryFilePath: ctx.serverEntryReal!,
+      revision: ctx.meta.revision,
+      method: ctx.method,
+      url: req.url ?? url.pathname,
+      pathname: url.pathname,
+      query: queryObj,
+      headers: buildForwardedApiHeaders(req.headers),
+      body: apiBody,
+      env: decryptedEnv,
+      allowPrivateFetchForTest: ctx.allowPrivateFetchForTest,
+      signal,
+      preAdmitted: true,
+      controlPlaneOrigin: ctx.controlPlaneOrigin,
+      siteOrigin: `https://${ctx.slug}.${ctx.baseDomain}`,
+      onLog: (entry) => {
+        ctx.logsRing.append({
+          slug: ctx.slug,
+          stream: entry.stream,
+          level: entry.level,
+          path: url.pathname,
+          message: entry.message,
+          knownSecrets: secretValues,
         })
-        res.flushHeaders?.()
       },
-      onChunk(chunk) {
-        if (!res.writableEnded && !res.destroyed) res.write(chunk)
+      sseCallbacks: {
+        onStart(info) {
+          if (res.headersSent || res.writableEnded || res.destroyed) return
+          res.statusCode = info.status
+          applySiteApiResponseHeaders(res, info, {
+            isProtected: ctx.isProtected,
+            isHttps: ctx.isHttps,
+            noIndex: ctx.noIndex,
+            isSse: true,
+          })
+          res.flushHeaders?.()
+        },
+        onChunk(chunk) {
+          if (!res.writableEnded && !res.destroyed) res.write(chunk)
+        },
+        onEnd() {
+          if (!res.writableEnded && !res.destroyed) res.end()
+        },
       },
-      onEnd() {
-        if (!res.writableEnded && !res.destroyed) res.end()
-      },
-    },
-  })
+    })
+  const rawAuthVal = req.headers.authorization
+  const rawAuthorization = Array.isArray(rawAuthVal)
+    ? rawAuthVal.join(', ').trim()
+    : typeof rawAuthVal === 'string'
+      ? rawAuthVal.trim()
+      : ''
+  return ctx.edgeSecret
+    ? runWithEdgeSecret(
+        {
+          edgeSecret: ctx.edgeSecret,
+          ...(ctx.meta.siteId ? { siteId: ctx.meta.siteId } : {}),
+          contentSha256: ctx.meta.contentSha256,
+          edgeRevision: ctx.meta.revision,
+          ...(ctx.visitorIp && ctx.visitorIp !== 'unknown' ? { forwardedFor: ctx.visitorIp } : {}),
+          ...(rawAuthorization ? { rawAuthorization } : {}),
+        },
+        invoke,
+      )
+    : invoke()
 }
 
 async function handlePublicApiWorker(
@@ -444,6 +740,15 @@ export async function tryHandlePublicSpecialRoute(
   }
   if (url.pathname === '/__oc_site_ai/v1/chat/completions') {
     await handlePublicVisitorAiProxy(req, res, url, ctx)
+    return true
+  }
+  const rawReqPath = (req.url ?? '').split('?')[0] ?? ''
+  if (
+    url.pathname === '/__oc_site_pay' ||
+    url.pathname.startsWith('/__oc_site_pay/') ||
+    rawReqPath.startsWith('/__oc_site_pay/')
+  ) {
+    await handlePublicSitePayProxy(req, res, url, ctx)
     return true
   }
   if (url.pathname === '/__oc_event') {

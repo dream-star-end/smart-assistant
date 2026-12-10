@@ -9,6 +9,7 @@ import { recordProductFrictionEvent } from "../productFriction/events.js";
 export async function recordQrIssueFailure(order: OrderRow): Promise<void> {
   await markOrderCanceled({
     orderNo: order.order_no,
+    expectedProvider: order.provider,
     callbackPayload: { source: "qr_issue_failed" },
   }).catch(() => {});
   await recordProductFrictionEvent({

@@ -252,6 +252,7 @@ function iterateBoundedRows(stmt, params, maxRows) {
 let fetchSeq = 0, inBuf = Buffer.alloc(0), initHandled = false;
 const pendingFetches = new Map();
 const pendingAiCalls = new Map();
+const pendingPayCalls = new Map();
 
 function createAsyncChunkQueue() {
   const items = [];
@@ -300,6 +301,9 @@ process.stdin.on('data', (chunk) => {
     } else if (msg.type === 'ai_chat_error') {
       const e = pendingAiCalls.get(msg.id);
       if (e) { pendingAiCalls.delete(msg.id); const err = new Error(msg.error || 'AI chat failed'); if (e.queue) e.queue.fail(err); e.reject(err); }
+    } else if (msg.type === 'pay_res') {
+      const p = pendingPayCalls.get(msg.id);
+      if (p) { pendingPayCalls.delete(msg.id); msg.error ? p.reject(new Error(msg.error)) : p.resolve(msg); }
     }
   }
 });
@@ -578,6 +582,57 @@ async function runTask(initMsg) {
         });
       },
     };
+    const callSitePay = (op, payload) => {
+      return new Promise((resolve, reject) => {
+        const id = ++fetchSeq;
+        pendingPayCalls.set(id, {
+          resolve(res) {
+            const raw = Buffer.from(res.bodyBase64 || '', 'base64').toString('utf8');
+            let parsed = null;
+            try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+            if (res.status >= 400) {
+              const errCode = (parsed && parsed.error && parsed.error.code) || ('PAY_HTTP_' + res.status);
+              const errMsg = (parsed && parsed.error && parsed.error.message) || raw.slice(0, 300) || ('Site pay request failed (' + res.status + ')');
+              const err = new Error(errCode + ': ' + errMsg);
+              err.status = res.status;
+              err.code = errCode;
+              reject(err);
+              return;
+            }
+            resolve(parsed !== null ? parsed : { raw });
+          },
+          reject,
+        });
+        writeFrame({ type: 'pay_req', id, op, payload: payload || {} });
+      });
+    };
+    const payHelper = {
+      createOrder(opts) {
+        const cfg = opts && typeof opts === 'object' ? opts : {};
+        const payload = {
+          ...(typeof cfg.sku === 'string' && cfg.sku ? { sku: cfg.sku } : {}),
+          title: typeof cfg.title === 'string' ? cfg.title : '',
+          amountCents: cfg.amountCents,
+          ...(typeof cfg.returnUrl === 'string' && cfg.returnUrl ? { returnUrl: cfg.returnUrl } : {}),
+          ...(cfg.metadata && typeof cfg.metadata === 'object' && !Array.isArray(cfg.metadata) ? { metadata: cfg.metadata } : {}),
+          ...(cfg.scene === 'native' || cfg.scene === 'h5' ? { scene: cfg.scene } : {}),
+        };
+        return callSitePay('createOrder', payload);
+      },
+      getOrder(orderNo) {
+        return callSitePay('getOrder', { orderNo: String(orderNo ?? '').trim() });
+      },
+      listOrders(opts) {
+        const cfg = opts && typeof opts === 'object' ? opts : {};
+        const payload = {
+          ...(typeof cfg.buyerSub === 'string' && cfg.buyerSub ? { buyerSub: cfg.buyerSub } : {}),
+          ...(typeof cfg.sku === 'string' && cfg.sku ? { sku: cfg.sku } : {}),
+          ...(typeof cfg.status === 'string' && cfg.status ? { status: cfg.status } : {}),
+          ...(typeof cfg.limit === 'number' && Number.isFinite(cfg.limit) ? { limit: cfg.limit } : {}),
+        };
+        return callSitePay('listOrders', payload);
+      },
+    };
     function createSseHelper(arg) {
       const isFn = typeof arg === 'function', isIter = isStreamLikeBody(arg);
       const optHeaders = !isFn && !isIter && arg && typeof arg === 'object' && arg.headers ? arg.headers : {};
@@ -623,7 +678,7 @@ async function runTask(initMsg) {
       req: { method: initMsg.method, url: initMsg.url, pathname: initMsg.pathname, query: initMsg.query, headers: initMsg.headers, body: rawBody, text() { return rawBody.toString('utf8'); }, json() { return rawBody.length ? JSON.parse(rawBody.toString('utf8')) : null; } },
       site: Object.freeze({ slug: initMsg.slug || '', revision: initMsg.revision }),
       env: Object.freeze({ ...(initMsg.env || {}) }),
-      db: dbHelper, ai: aiHelper, sse: createSseHelper,
+      db: dbHelper, ai: aiHelper, pay: payHelper, sse: createSseHelper,
       json(data, status = 200, headers = {}) { return { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers }, body: JSON.stringify(data) }; },
       text(str, status = 200, headers = {}) { return { status, headers: { 'content-type': 'text/plain; charset=utf-8', ...headers }, body: String(str ?? '') }; },
     };

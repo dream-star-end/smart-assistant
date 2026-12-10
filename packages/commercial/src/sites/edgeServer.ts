@@ -25,6 +25,7 @@ import {
 } from './edgeHealthAndDbBackup.js'
 import { EdgeLogsRing } from './edgeLogsRing.js'
 import { EdgeRealtimeHub } from './edgeRealtimeHub.js'
+import { runWithEdgeSecret } from './edgeSandbox.js'
 import {
   type PublicSiteRequestCtx,
   handlePublicStaticRequest,
@@ -430,7 +431,20 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
     })
     recordNonce(verified.nonce)
 
-    if (await tryHandleControlReadOrOps(controlDeps, route, method, body, res, url, verified)) {
+    const cronMeta = route.kind === 'invoke-cron' ? (await readMetaAndTombstone(slug)).meta : null
+    const edgeRuntimeCtx = cronMeta
+      ? {
+          edgeSecret: opts.secret,
+          ...(cronMeta.siteId ? { siteId: cronMeta.siteId } : {}),
+          contentSha256: cronMeta.contentSha256,
+          edgeRevision: cronMeta.revision,
+        }
+      : opts.secret
+    if (
+      await runWithEdgeSecret(edgeRuntimeCtx, () =>
+        tryHandleControlReadOrOps(controlDeps, route, method, body, res, url, verified),
+      )
+    ) {
       return
     }
 
@@ -1235,6 +1249,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
       serverEntryReal,
       baseDomain,
       controlPlaneOrigin,
+      edgeSecret: opts.secret,
       allowPrivateFetchForTest: Boolean(opts.allowPrivateFetchForTest),
       analytics,
       logsRing,

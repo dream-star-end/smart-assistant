@@ -129,7 +129,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     const order = await createSubscriptionOrder({
       userId: uid, kind: "subscription", planCode: "pro", amountCents: 8800n, credits: 10000n,
     });
-    const res = await markOrderPaid({ orderNo: order.order_no, callbackPayload: {} });
+    const res = await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {} });
     assert.equal(res.newlyPaid, true);
     const sub = await getUserSubscription(uid);
     assert.equal(sub?.planCode, "pro");
@@ -149,7 +149,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     const order = await createSubscriptionOrder({
       userId: uid, kind: "subscription", planCode: "lite", amountCents: 3800n, credits: 4000n,
     });
-    await markOrderPaid({ orderNo: order.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {} });
     const sub = await getUserSubscription(uid);
     assert.equal(sub?.periodCredits, 4000n);
     assert.equal(sub!.periodEnd.getTime() - sub!.periodStart.getTime(), 30 * 86400_000);
@@ -162,7 +162,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
       { delta: "-300", reason: "subscription_expire", ref_id: order.order_no },
       { delta: "4000", reason: "subscription", ref_id: order.order_no },
     ]);
-    await markOrderPaid({ orderNo: order.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {} });
     assert.deepEqual((await readLedger()).rows, ledger, "payment replay must not grant twice");
   });
 
@@ -172,7 +172,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     await ensureFreeSubscription(uid);
     // 先订阅 pro
     const o1 = await createSubscriptionOrder({ userId: uid, kind: "subscription", planCode: "pro", amountCents: 8800n, credits: 10000n });
-    await markOrderPaid({ orderNo: o1.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: o1.order_no, expectedProvider: o1.provider, callbackPayload: {} });
     // 消耗一些期内桶
     await tx((c) => spendTwoBucket(c, { userId: uid, amount: 7000n, reason: "chat" }));
     const before = await getUserSubscription(uid);
@@ -180,7 +180,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     const endBefore = before!.periodEnd.getTime();
     // 升档 max（补差价 amountCents = 29800-8800=21000；credits=35000；源档 pro）
     const o2 = await createSubscriptionOrder({ userId: uid, kind: "upgrade", planCode: "max", fromPlanCode: "pro", amountCents: 21000n, credits: 35000n });
-    await markOrderPaid({ orderNo: o2.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: o2.order_no, expectedProvider: o2.provider, callbackPayload: {} });
     const after = await getUserSubscription(uid);
     assert.equal(after?.planCode, "max");
     assert.equal(after?.periodCredits.toString(), "35000"); // 补到新档额度
@@ -193,7 +193,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     await ensureFreeSubscription(uid); // free 300
     const { order } = await createPackOrder({ userId: uid });
     assert.equal(order.kind, "pack");
-    await markOrderPaid({ orderNo: order.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {} });
     assert.equal((await periodCredits(uid)).toString(), "5300"); // 300 + 5000
     assert.equal((await getBalanceBreakdown(uid)).wallet.toString(), "0"); // 钱包不动
   });
@@ -218,7 +218,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     const uid = await mkUser(0n);
     await ensureFreeSubscription(uid);
     const o1 = await createSubscriptionOrder({ userId: uid, kind: "subscription", planCode: "pro", amountCents: 8800n, credits: 10000n });
-    await markOrderPaid({ orderNo: o1.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: o1.order_no, expectedProvider: o1.provider, callbackPayload: {} });
     // 创建 pro→max 升档差价单（pending，源档 pro）
     const o2 = await createSubscriptionOrder({ userId: uid, kind: "upgrade", planCode: "max", fromPlanCode: "pro", amountCents: 21000n, credits: 35000n });
     // 订阅到期 → rollover 降级 free
@@ -226,7 +226,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     await rolloverExpiredSubscriptions(100);
     assert.equal((await getUserSubscription(uid))?.planCode, "free");
     // 现在才支付那张升档单 → 应退款入钱包，订阅保持 free（不变 max）
-    await markOrderPaid({ orderNo: o2.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: o2.order_no, expectedProvider: o2.provider, callbackPayload: {} });
     const sub = await getUserSubscription(uid);
     assert.equal(sub?.planCode, "free"); // 没被 stale 升档买成 max
     assert.equal(sub?.periodCredits.toString(), "300");
@@ -239,15 +239,15 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     await ensureFreeSubscription(uid);
     // 先订 Max
     const oMax = await createSubscriptionOrder({ userId: uid, kind: "subscription", planCode: "max", amountCents: 29800n, credits: 35000n });
-    await markOrderPaid({ orderNo: oMax.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: oMax.order_no, expectedProvider: oMax.provider, callbackPayload: {} });
     // 在 Max 期创建 Max→Ultra 升档单（差价 49800-29800=20000）
     const oUp = await createSubscriptionOrder({ userId: uid, kind: "upgrade", planCode: "ultra", fromPlanCode: "max", amountCents: 20000n, credits: 60000n });
     // 用户改买 Pro（当前订阅变 pro，tier 1，仍 < ultra(3)，但源档已不是 max）
     const oPro = await createSubscriptionOrder({ userId: uid, kind: "subscription", planCode: "pro", amountCents: 8800n, credits: 10000n });
-    await markOrderPaid({ orderNo: oPro.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: oPro.order_no, expectedProvider: oPro.provider, callbackPayload: {} });
     assert.equal((await getUserSubscription(uid))?.planCode, "pro");
     // 现在支付那张 Max→Ultra 升档单：源档 max != 当前 pro → 必须退款，不升 ultra
-    await markOrderPaid({ orderNo: oUp.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: oUp.order_no, expectedProvider: oUp.provider, callbackPayload: {} });
     const sub = await getUserSubscription(uid);
     assert.equal(sub?.planCode, "pro"); // 没被低价升成 ultra
     assert.equal(sub?.periodCredits.toString(), "10000");
@@ -259,7 +259,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     const uid = await mkUser(0n);
     // 不 ensureFree：用户完全无订阅行
     const { order } = await createPackOrder({ userId: uid });
-    await markOrderPaid({ orderNo: order.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {} });
     const sub = await getUserSubscription(uid);
     assert.equal(sub?.planCode, "free"); // 就地新开 free 周期
     assert.equal(sub?.periodCredits.toString(), "5300"); // free 300 + pack 5000，全在期内桶
@@ -271,7 +271,7 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     const uid = await mkUser(700n);
     await ensureFreeSubscription(uid);
     const o = await createSubscriptionOrder({ userId: uid, kind: "subscription", planCode: "max", amountCents: 29800n, credits: 35000n });
-    await markOrderPaid({ orderNo: o.order_no, callbackPayload: {} });
+    await markOrderPaid({ orderNo: o.order_no, expectedProvider: o.provider, callbackPayload: {} });
     // 人为把 period_end 拨到过去
     await query("UPDATE user_subscriptions SET period_end = NOW() - INTERVAL '1 day' WHERE user_id = $1", [uid]);
     const ids = await rolloverExpiredSubscriptions(100);

@@ -49,6 +49,10 @@ export const LEDGER_REASONS = [
   "pack",
   // 0319 (OCV5-574): Muse image/video job charged on success.
   "muse_media",
+  // 0324: Media Studio compose/music charges.
+  "media_studio",
+  // 20261209141000 (OCV5-1172): 0% unidirectional transfer from creator site earnings (Pool B) into wallet credits (Pool A).
+  "site_earnings_transfer",
 ] as const;
 export type LedgerReason = (typeof LEDGER_REASONS)[number];
 
@@ -266,6 +270,60 @@ export async function listLedger(
     memo: row.memo,
     created_at: row.created_at,
   }));
+}
+
+/**
+ * OCV5-1172 — 创作者站点收益（池 B）0% 手续费单向不可逆转入算力钱包（池 A: users.credits）。
+ *
+ * 必须由调用方在已开启的事务内调用，且严格遵循锁顺序：
+ *   1) 调用方先锁 `site_creator_accounts FOR UPDATE` 并扣减 `available_cents`；
+ *   2) 本函数再锁 `users FOR UPDATE` 并累加 `users.credits`；
+ *   3) append-only 写入 `credit_ledger`（`bucket='wallet', reason='site_earnings_transfer'`）。
+ */
+export async function creditWalletFromSiteEarningsTx(
+  client: PoolClient,
+  userId: bigint | number | string,
+  credits: bigint,
+  refId: string,
+  memo?: string | null,
+): Promise<DebitResult> {
+  if (credits <= 0n) {
+    throw new TypeError(`creditWalletFromSiteEarningsTx: credits must be > 0, got ${credits}`);
+  }
+  if (!refId || refId.trim().length === 0) {
+    throw new TypeError("creditWalletFromSiteEarningsTx: refId is required");
+  }
+  const uid = normalizeUserId(userId);
+  const before = await client.query<{ credits: string }>(
+    "SELECT credits::text AS credits FROM users WHERE id = $1 FOR UPDATE",
+    [uid],
+  );
+  if (before.rows.length === 0) {
+    throw new TypeError(`user not found: ${uid}`);
+  }
+  const balance = BigInt(before.rows[0].credits);
+  const newBalance = balance + credits;
+  await client.query(
+    "UPDATE users SET credits = $1 WHERE id = $2",
+    [newBalance.toString(), uid],
+  );
+  const ledgerRow = await client.query<{ id: string }>(
+    `INSERT INTO credit_ledger
+      (user_id, delta, balance_after, reason, bucket, ref_type, ref_id, memo)
+     VALUES ($1, $2, $3, 'site_earnings_transfer', 'wallet', 'site_earnings_transfer', $4, $5)
+     RETURNING id::text AS id`,
+    [
+      uid,
+      credits.toString(),
+      newBalance.toString(),
+      refId.trim(),
+      memo?.trim() || "站点收益单向转入算力钱包（0% 手续费）",
+    ],
+  );
+  return {
+    ledger_id: BigInt(ledgerRow.rows[0].id),
+    balance_after: newBalance,
+  };
 }
 
 // 内部辅助(暂未导出给外部,保留给 T-23 预检里直接在事务内 lock + debit)

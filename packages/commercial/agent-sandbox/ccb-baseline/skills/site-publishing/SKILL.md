@@ -40,7 +40,7 @@ oc-site scaffold retrofit ./existing-site --strategy migrate --out ./my-site-v2 
 oc-site font-subset list --json
 oc-site font-subset build ./my-site --preset auto --weights regular,bold --inject --apply-selectors display --json
 
-# 本地单端口全栈开发（自动热加载 server/api.{mjs,ts} + 本地 SQLite + SSE + Mock AI/Realtime）
+# 本地单端口全栈开发（自动热加载 server/api.{mjs,ts} + 本地 SQLite + SSE + Mock AI/Realtime/Pay）
 oc-site dev ./dist --port 8787
 
 # 发布前离线静态预检（<200ms：打包限制、墙外字体/图床、本地字体子集门禁、密钥/localhost 泄漏、HTML 卫生；--strict 时 warn 也判失败）
@@ -91,7 +91,7 @@ Rules:
 - Collaborators (`editor`) can update static assets while keeping an existing owner-approved `server/api.mjs` unchanged, but cannot introduce or modify server code.
 - If post-publish probe reports `500`/`502`, inspect `oc-site logs <slug>` and fix the handler instead of blindly rewriting/deleting the site.
 
-## 2. 5 套即抄即用标准模板
+## 2. 6 套即抄即用标准模板
 
 ### 模板 ①：`esbuild` 单文件打包（TypeScript / 第三方 npm 依赖）
 
@@ -116,6 +116,11 @@ export default async function handler(ctx: {
   text(str: string, status?: number, headers?: Record<string, string>): unknown
   sse(fn?: (send: (payload: unknown) => void, close: () => void) => Promise<void> | void, headers?: Record<string, string>): unknown
   ai: { chat(opts: { visitorToken?: string; messages: Array<{ role: string; content: string }>; model?: string; stream?: boolean }): Promise<any> }
+  pay: {
+    createOrder(opts: { sku?: string; title: string; amountCents: number | string; returnUrl?: string; metadata?: Record<string, unknown>; scene?: 'native' | 'h5' }): Promise<{ order: any; checkoutUrl: string }>
+    getOrder(orderNo: string): Promise<{ order: any }>
+    listOrders(opts?: { buyerSub?: string; sku?: string; status?: string; limit?: number }): Promise<{ items: any[] }>
+  }
 }) {
   const { req, db, json } = ctx
   db.exec('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)')
@@ -145,6 +150,7 @@ npm run build && oc-site dev ./dist --port 8787
 ```
 
 - 持久化数据库在 `./dist/.oc-site-dev/site.db`（`publish` 自动忽略 `.oc-site-dev/`，线上静态路由亦禁止访问）；修改 `server/api.mjs`（或 `../server/api.ts`）保存即热加载，无需重启进程。
+- 内置 `/__oc_site_pay/*` 与 `ctx.pay` 本地 Mock 支付收银台（无需审批或真实资金即可完成下单 → 一键模拟支付成功 → 回跳发货闭环）。
 - 若无 `server/api.mjs`，访问 `http://127.0.0.1:8787/api/test` 会与线上一致返回 `404 API_NOT_CONFIGURED` JSON。
 - 校验通过后直接 `oc-site publish ./dist --slug my-app --title "我的全栈应用"`（会自动打包父工程 `../server/api.{mjs,ts,js}`，与 `oc-site dev ./dist` 入口发现规则完全一致；如需强制纯静态发布传 `--no-api`）。
 
@@ -157,15 +163,11 @@ npm run build && oc-site dev ./dist --port 8787
   const SITE_SLUG = 'my-app' // 填写真实站点 slug，切勿用自定义域名首段猜测
 
   function toBase64Url(bytes) {
-    let bin = ''
-    for (const b of bytes) bin += String.fromCharCode(b)
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
   }
 
   async function createPkcePair() {
-    const raw = new Uint8Array(32)
-    crypto.getRandomValues(raw)
-    const verifier = toBase64Url(raw)
+    const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)))
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))
     return { verifier, challenge: toBase64Url(digest) }
   }
@@ -196,20 +198,12 @@ npm run build && oc-site dev ./dist --port 8787
     history.replaceState({}, '', location.pathname)
   }
 
-  // 仅识别身份用 scope=profile 免打扰登录；需调用访客 AI 用 scope=profile%20ai，主站会展示显式额度授权确认
   window.loginWithPlatform = async () => {
     const state = crypto.randomUUID()
     const { verifier, challenge } = await createPkcePair()
     sessionStorage.setItem('oc_sso_state', state)
     sessionStorage.setItem('oc_sso_verifier', verifier)
-    location.href =
-      '/__oc_site_auth/login?redirect=' +
-      encodeURIComponent(location.pathname + location.search) +
-      '&state=' +
-      encodeURIComponent(state) +
-      '&code_challenge=' +
-      encodeURIComponent(challenge) +
-      '&code_challenge_method=S256&scope=profile%20ai'
+    location.href = `/__oc_site_auth/login?redirect=${encodeURIComponent(location.pathname + location.search)}&state=${encodeURIComponent(state)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&scope=profile%20ai`
   }
 
   // 2) 同源直调平台 AI（支持 SSE 流式打字机）
@@ -221,8 +215,7 @@ npm run build && oc-site dev ./dist --port 8787
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: prompt }] }),
     })
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
+    const reader = res.body.getReader(), decoder = new TextDecoder()
     let buf = ''
     while (true) {
       const { value, done } = await reader.read()
@@ -230,8 +223,7 @@ npm run build && oc-site dev ./dist --port 8787
       buf += decoder.decode(value, { stream: true })
       for (const line of buf.split('\n')) {
         if (!line.startsWith('data: ') || line === 'data: [DONE]') continue
-        const chunk = JSON.parse(line.slice(6))
-        const delta = chunk.choices?.[0]?.delta?.content
+        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta?.content
         if (delta) onDelta(delta)
       }
       buf = buf.slice(buf.lastIndexOf('\n') + 1)
@@ -239,19 +231,13 @@ npm run build && oc-site dev ./dist --port 8787
   }
 </script>
 ```
-
-后端 `server/api.mjs` 也可直接流式返回 SSE（路径 `/api/ai/*` 自动享 60s 超时）：
-
+后端 `server/api.mjs` 也可流式返回 SSE（`/api/ai/*` 享 60s 超时）：
 ```js
 export default async function handler(ctx) {
   if (ctx.req.pathname === '/api/ai/stream') {
     return ctx.sse(async (send, close) => {
-      for (const word of ['Hello ', 'from ', 'SSE ', 'stream!']) {
-        send({ event: 'delta', data: { text: word } })
-        await new Promise((r) => setTimeout(r, 80))
-      }
-      send({ event: 'done', data: { ok: true } })
-      close()
+      for (const word of ['Hello ', 'from ', 'SSE!']) { send({ event: 'delta', data: { text: word } }); await new Promise((r) => setTimeout(r, 80)) }
+      send({ event: 'done', data: { ok: true } }); close()
     })
   }
   return ctx.json({ error: 'Not found' }, 404)
@@ -263,19 +249,10 @@ export default async function handler(ctx) {
 纯静态站也能统计按钮点击与主站转化漏斗：
 
 ```js
-// 站内关键 CTA 埋点（聚合到「站点 -> 分析」自定义事件排行）
 function trackEvent(name, slot, target) {
-  fetch('/__oc_event', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, slot, target }),
-    keepalive: true,
-  }).catch(() => {})
+  fetch('/__oc_event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, slot, target }), keepalive: true }).catch(() => {})
 }
-
-// 外跳主站链接自动带 ?ref=<slug>&from=<slot> 归因参数
-const slug = location.hostname.split('.')[0]
-const ctaHref = `https://claudeai.chat/?ref=${encodeURIComponent(slug)}&from=hero_cta`
+const ctaHref = `https://claudeai.chat/?ref=${encodeURIComponent(location.hostname.split('.')[0])}&from=hero_cta`
 ```
 
 ### 模板 ⑤：多人实时同步 `/__oc_realtime/:room` + 原生 `oc-site cron`
@@ -283,17 +260,11 @@ const ctaHref = `https://claudeai.chat/?ref=${encodeURIComponent(slug)}&from=her
 无需自建 WebSocket 服务器即可实现多人协作房间广播（单站限 32 订阅、20s 心跳、16 KiB 消息上限）：
 
 ```js
-// 前端加入房间并发送广播
 const room = encodeURIComponent('board-1')
 const es = new EventSource(`/__oc_realtime/${room}`)
 es.addEventListener('sync', (ev) => console.log('room update:', JSON.parse(ev.data)))
-
 async function broadcast(data) {
-  await fetch(`/__oc_realtime/${room}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ event: 'sync', data, sender: 'user-a' }),
-  })
+  await fetch(`/__oc_realtime/${room}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event: 'sync', data, sender: 'user-a' }) })
 }
 ```
 
@@ -304,17 +275,22 @@ async function broadcast(data) {
 ```js
 // server/api.mjs
 if (ctx.req.pathname === '/api/__cron/refresh' && ctx.req.method === 'POST') {
-  if (ctx.req.headers['x-oc-site-cron'] !== '1') {
-    return ctx.json({ error: 'cron internal only' }, 403)
-  }
+  if (ctx.req.headers['x-oc-site-cron'] !== '1') return ctx.json({ error: 'cron internal only' }, 403)
   ctx.db.run('DELETE FROM cache WHERE expires_at < datetime("now")')
   return ctx.json({ cleaned: true })
 }
 ```
-
 ```bash
 oc-site cron upsert my-app --name cache-cleanup --expr "0 */4 * * *" --path /api/__cron/refresh
 ```
+
+### 模板 ⑥：方案 B 站点直付收款（`ctx.pay` 权威定价）
+
+- **上线前提**：线上真实收款需在工作台 **「站点 → 支付与收益」** 提交开通申请，经平台 AI 初审与管理员审批通过后生效（仅支持数字服务/工具，收益 T+3 冷静期解冻，支持 0% 手续费单向转算力或满 ¥100 15% 手续费提现；严禁自刷）。
+- **核心安全边界**：
+  - 浏览器直连 `POST /__oc_site_pay/orders` 已禁用（返回 `403 SITE_PAY_SERVER_API_REQUIRED`），所有下单必须由 `server/api.mjs` 调用 `ctx.pay.createOrder(...)` 按服务端目录权威定价创建，并绑定 `pay_claim` 等购买意图凭证。
+  - 公网 `GET /__oc_site_pay/orders/:orderNo` 仅返回极简访客态；发货前必须核验 `order.status === 'paid'`、预期 SKU、预期金额（分）及买家归属/凭证。
+- **详细参考与完整代码模板**：见 [references/site-pay.md](references/site-pay.md)（含 `ctx.pay` 签名、服务端核价幂等发货完整模板，以及 `oc-site dev` + `/__oc_site_pay/checkout/:orderNo` 本地 Mock 调试闭环）。
 
 ## 3. External Supabase / MemFire Cloud ("前端即全栈")
 

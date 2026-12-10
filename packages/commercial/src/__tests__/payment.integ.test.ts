@@ -20,6 +20,7 @@
 
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { createCipheriv, createSign, generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { AddressInfo } from "node:net";
 import IORedis from "ioredis";
@@ -32,6 +33,17 @@ import { signAccess } from "../auth/jwt.js";
 import { signHupijiao } from "../payment/hupijiao/sign.js";
 import type { HupijiaoClient } from "../payment/hupijiao/client.js";
 import { HupijiaoError } from "../payment/hupijiao/client.js";
+import { createHttpWechatPayV3Client, type WechatPayV3Client } from "../payment/wechat/client.js";
+import { createPaymentGateway } from "../payment/gateway.js";
+import {
+  createPendingOrder,
+  expirePendingOrders,
+  getOrderByNo,
+  markOrderCanceled,
+  markOrderPaid,
+  OrderCallbackTamperedError,
+} from "../payment/orders.js";
+import { startPendingOrdersExpirer } from "../payment/pendingOrdersExpirer.js";
 import type { Mailer, MailMessage } from "../auth/mail.js";
 import { resetTestSchemaForTest } from "./helpers/db.js";
 
@@ -47,6 +59,86 @@ const REQUIRE_TEST_DB = process.env.CI === "true" || process.env.REQUIRE_TEST_DB
 const JWT_SECRET = "p".repeat(64);
 const HUPI_APP_ID = "TEST_APP";
 const HUPI_SECRET = "TEST_SECRET_12345";
+const WX_MCH_ID = "1900000109";
+const WX_APP_ID = "wx1111111111111111";
+const WX_API_V3_KEY = "0123456789abcdef0123456789abcdef";
+const WX_PUB_KEY_ID = "PUB_KEY_ID_INTEG";
+const wxMerchantKeys = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+const wxPlatformKeys = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+let mockWxQueryHandler: ((orderNo: string) => Response) | null = null;
+let wechatPayClient: WechatPayV3Client | null = null;
+
+function signWxResponse(bodyObj: Record<string, unknown>, status = 200): Response {
+  const bodyText = JSON.stringify(bodyObj);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const nonce = "wx-integ-nonce";
+  const sig = createSign("RSA-SHA256")
+    .update(`${ts}\n${nonce}\n${bodyText}\n`, "utf8")
+    .sign(wxPlatformKeys.privateKey, "base64");
+  return new Response(bodyText, {
+    status,
+    headers: {
+      "content-type": "application/json",
+      "wechatpay-timestamp": ts,
+      "wechatpay-nonce": nonce,
+      "wechatpay-signature": sig,
+      "wechatpay-serial": WX_PUB_KEY_ID,
+    },
+  });
+}
+
+function buildSignedWechatCallbackRequest(plain: Record<string, unknown>): {
+  bodyText: string;
+  headers: Record<string, string>;
+} {
+  const nonce = "1234567890ab";
+  const aad = "transaction";
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    Buffer.from(WX_API_V3_KEY, "utf8"),
+    Buffer.from(nonce, "utf8"),
+  );
+  cipher.setAAD(Buffer.from(aad, "utf8"));
+  const enc = Buffer.concat([
+    cipher.update(Buffer.from(JSON.stringify(plain), "utf8")),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  const bodyText = JSON.stringify({
+    id: `EV-${Date.now()}`,
+    event_type: "TRANSACTION.SUCCESS",
+    resource_type: "encrypt-resource",
+    resource: {
+      algorithm: "AEAD_AES_256_GCM",
+      ciphertext: enc.toString("base64"),
+      associated_data: aad,
+      nonce,
+    },
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sigNonce = "cb-nonce-integ";
+  const sig = createSign("RSA-SHA256")
+    .update(`${ts}\n${sigNonce}\n${bodyText}\n`, "utf8")
+    .sign(wxPlatformKeys.privateKey, "base64");
+  return {
+    bodyText,
+    headers: {
+      "content-type": "application/json",
+      "wechatpay-timestamp": ts,
+      "wechatpay-nonce": sigNonce,
+      "wechatpay-signature": sig,
+      "wechatpay-serial": WX_PUB_KEY_ID,
+    },
+  };
+}
 
 class NullMailer implements Mailer { async send(_msg: MailMessage): Promise<void> {} }
 
@@ -96,11 +188,38 @@ before(async () => {
   if (!redis && REQUIRE_TEST_DB) throw new Error("Redis test fixture required");
 
   if (pgAvailable && redis) {
+    wechatPayClient = createHttpWechatPayV3Client({
+      mchId: WX_MCH_ID,
+      appId: WX_APP_ID,
+      serialNo: "SERIAL_INTEG_01",
+      notifyUrl: "https://billing.example.com/api/payment/wechat/callback",
+      apiV3Key: WX_API_V3_KEY,
+      privateKeyPem: wxMerchantKeys.privateKey,
+      publicKeyId: WX_PUB_KEY_ID,
+      publicKeyPem: wxPlatformKeys.publicKey,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        const m = /\/out-trade-no\/([^/?]+)/.exec(url);
+        const orderNo = m ? decodeURIComponent(m[1]!) : "";
+        if (mockWxQueryHandler) {
+          return mockWxQueryHandler(orderNo);
+        }
+        return signWxResponse({ code: "ORDERNOTEXIST" }, 404);
+      },
+    });
+    const paymentGateway = createPaymentGateway({
+      activeProvider: "hupijiao",
+      hupijiao: mockHupi,
+      hupijiaoConfig: { appId: HUPI_APP_ID, appSecret: HUPI_SECRET },
+      wechatPay: wechatPayClient,
+    });
     const handler = createCommercialHandler({
       jwtSecret: JWT_SECRET,
       mailer: new NullMailer(),
       redis: wrapIoredis(redis),
       turnstileBypass: true,
+      paymentGateway,
+      wechatPay: wechatPayClient,
       hupijiao: mockHupi,
       hupijiaoConfig: { appId: HUPI_APP_ID, appSecret: HUPI_SECRET },
       rateLimits: {
@@ -146,6 +265,7 @@ beforeEach(async () => {
   }
   await redis.flushdb();
   mockNextCreate = null;
+  mockWxQueryHandler = null;
 });
 
 function skipIfMissing(t: { skip: (reason: string) => void }): boolean {
@@ -205,8 +325,8 @@ describe("GET /api/payment/plans", () => {
     const { order } = await (await import("../payment/orders.js")).createPendingOrder({
       userId: uid, planCode: "plan-100",
     });
-    await (await import("../payment/orders.js")).markOrderPaid({
-      orderNo: order.order_no, providerOrder: "TX_VET_HTTP", callbackPayload: { status: "OD" },
+    await markOrderPaid({
+      orderNo: order.order_no, providerOrder: "TX_VET_HTTP", expectedProvider: order.provider, callbackPayload: { status: "OD" },
     });
     const resp = await fetch(`${baseUrl}/api/payment/plans`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -281,8 +401,8 @@ describe("POST /api/payment/hupi/create", () => {
     const seed = await (await import("../payment/orders.js")).createPendingOrder({
       userId: uid, planCode: "plan-100",
     });
-    await (await import("../payment/orders.js")).markOrderPaid({
-      orderNo: seed.order.order_no, providerOrder: "TX_FIRST_USED", callbackPayload: { status: "OD" },
+    await markOrderPaid({
+      orderNo: seed.order.order_no, providerOrder: "TX_FIRST_USED", expectedProvider: seed.order.provider, callbackPayload: { status: "OD" },
     });
     // 再尝试买 plan-10 → 409
     mockNextCreate = { kind: "ok", qrcode: "weixin://wxpay/SHOULD_NOT_USE", providerOrder: "X" };
@@ -437,13 +557,89 @@ describe("POST /api/payment/hupi/callback", () => {
   test("订单不存在:400 ORDER_NOT_FOUND", async (t) => {
     if (skipIfMissing(t)) return;
     const form: Record<string, string> = {
-      trade_order_id: "NOPE-12345678", status: "OD", total_fee: "10.00", appid: HUPI_APP_ID,
+      trade_order_id: "NOPE-12345678",
+      status: "OD",
+      total_fee: "10.00",
+      appid: HUPI_APP_ID,
+      transaction_id: "WX_NOPE",
     };
     form.hash = signHupijiao(form, HUPI_SECRET);
     const r = await postForm("/api/payment/hupi/callback", form);
     assert.equal(r.status, 400);
     const json = JSON.parse(r.text) as { error: { code: string } };
     assert.equal(json.error.code, "ORDER_NOT_FOUND");
+  });
+
+  test("P1-1: 虎皮椒 OD 回调缺少 transaction_id 与 open_order_id → 400 MISSING_PROVIDER_ORDER 拒结算", async (t) => {
+    if (skipIfMissing(t)) return;
+    const { id: uid } = await createUserWithToken("cb-no-txid@example.com", 0n);
+    const orderNo = await seedPendingOrder(uid, "plan-10");
+    const form: Record<string, string> = {
+      appid: HUPI_APP_ID,
+      trade_order_id: orderNo,
+      total_fee: "10.00",
+      status: "OD",
+    };
+    form.hash = signHupijiao(form, HUPI_SECRET);
+    const r = await postForm("/api/payment/hupi/callback", form);
+    assert.equal(r.status, 400);
+    const json = JSON.parse(r.text) as { error: { code: string } };
+    assert.equal(json.error.code, "MISSING_PROVIDER_ORDER");
+    assert.equal((await getOrderByNo(orderNo))?.status, "pending");
+  });
+
+  test("P1-1: 已付订单重放不同流水号或篡改金额 → 400 拒绝（不静默返回幂等成功）", async (t) => {
+    if (skipIfMissing(t)) return;
+    const { id: uid } = await createUserWithToken("cb-replay-tamper@example.com", 0n);
+    const orderNo = await seedPendingOrder(uid, "plan-10");
+    const first: Record<string, string> = {
+      appid: HUPI_APP_ID,
+      trade_order_id: orderNo,
+      total_fee: "10.00",
+      status: "OD",
+      open_order_id: "HUPI_OPEN_001",
+    };
+    first.hash = signHupijiao(first, HUPI_SECRET);
+    const r1 = await postForm("/api/payment/hupi/callback", first);
+    assert.equal(r1.status, 200);
+    assert.equal((await getOrderByNo(orderNo))?.provider_order, "HUPI_OPEN_001");
+
+    // Replay with DIFFERENT transaction_id -> 400 PROVIDER_ORDER_CONFLICT
+    const diffTx: Record<string, string> = {
+      appid: HUPI_APP_ID,
+      trade_order_id: orderNo,
+      total_fee: "10.00",
+      status: "OD",
+      transaction_id: "HUPI_DIFF_999",
+    };
+    diffTx.hash = signHupijiao(diffTx, HUPI_SECRET);
+    const rDiffTx = await postForm("/api/payment/hupi/callback", diffTx);
+    assert.equal(rDiffTx.status, 400);
+    assert.equal((JSON.parse(rDiffTx.text) as { error: { code: string } }).error.code, "PROVIDER_ORDER_CONFLICT");
+
+    // Replay with WRONG amount -> 400 AMOUNT_MISMATCH (even though order is already paid!)
+    const diffAmt: Record<string, string> = {
+      appid: HUPI_APP_ID,
+      trade_order_id: orderNo,
+      total_fee: "1.00",
+      status: "OD",
+      open_order_id: "HUPI_OPEN_001",
+    };
+    diffAmt.hash = signHupijiao(diffAmt, HUPI_SECRET);
+    const rDiffAmt = await postForm("/api/payment/hupi/callback", diffAmt);
+    assert.equal(rDiffAmt.status, 400);
+    assert.equal((JSON.parse(rDiffAmt.text) as { error: { code: string } }).error.code, "AMOUNT_MISMATCH");
+
+    // Cross-provider markOrderCanceled rejected with OrderCallbackTamperedError
+    await assert.rejects(
+      () =>
+        markOrderCanceled({
+          orderNo,
+          expectedProvider: "wechat_v3",
+          callbackPayload: {},
+        }),
+      (err: unknown) => err instanceof OrderCallbackTamperedError && err.field === "provider",
+    );
   });
 
   test("total_fee 篡改:400 AMOUNT_MISMATCH + 订单仍 pending + 积分不到账", async (t) => {
@@ -618,5 +814,141 @@ describe("GET /api/payment/orders/:order_no", () => {
     });
     // route 能匹配但 handler 里 extractOrderNoFromUrl → null → 400
     assert.equal(resp.status, 400);
+  });
+});
+
+describe("P0-1 真实 PG：微信单清理查单对账与晚到通知不丢账", () => {
+  test("微信单过期后先跑清理任务但实际已付 → sweeper 查单自动入账 + 晚到回调幂等 200，积分仅加一次", async (t) => {
+    if (skipIfMissing(t)) return;
+    const { id: uid } = await createUserWithToken("wx-late-sweeper@example.com", 0n);
+    const { order } = await createPendingOrder({
+      userId: uid,
+      planCode: "plan-100",
+      provider: "wechat_v3",
+      nowFn: () => new Date(Date.now() - 30 * 60 * 1000), // expired 15 min ago
+    });
+
+    // 1) 批量 expirePendingOrders() 只过期 hupijiao，绝不盲目过期 wechat_v3！
+    const batchExpired = await expirePendingOrders();
+    assert.equal(batchExpired, 0);
+    assert.equal((await getOrderByNo(order.order_no))?.status, "pending");
+
+    // 2) Sweeper tick queries WeChat -> sees signed SUCCESS -> settles atomically!
+    const wxTxnId = `4200002499${Date.now()}`;
+    mockWxQueryHandler = (ordNo) =>
+      signWxResponse({
+        mchid: WX_MCH_ID,
+        appid: WX_APP_ID,
+        out_trade_no: ordNo,
+        transaction_id: wxTxnId,
+        trade_state: "SUCCESS",
+        success_time: new Date().toISOString(),
+        amount: { total: 10000, currency: "CNY" },
+      });
+    const expirer = startPendingOrdersExpirer({
+      runOnStart: false,
+      wechatPay: wechatPayClient!,
+    });
+    try {
+      const expiredCount = await expirer.runNow();
+      assert.equal(expiredCount, 0);
+    } finally {
+      expirer.stop();
+    }
+
+    const afterSweep = await getOrderByNo(order.order_no);
+    assert.equal(afterSweep?.status, "paid");
+    assert.equal(afterSweep?.provider_order, wxTxnId);
+
+    // 3) Late WeChat callback arrives after sweeper -> idempotent 200 SUCCESS, credits added ONLY once!
+    const cbReq = buildSignedWechatCallbackRequest({
+      mchid: WX_MCH_ID,
+      appid: WX_APP_ID,
+      out_trade_no: order.order_no,
+      transaction_id: wxTxnId,
+      trade_state: "SUCCESS",
+      success_time: new Date().toISOString(),
+      amount: { total: 10000, currency: "CNY" },
+    });
+    const cbResp = await fetch(`${baseUrl}/api/payment/wechat/callback`, {
+      method: "POST",
+      headers: cbReq.headers,
+      body: cbReq.bodyText,
+    });
+    assert.equal(cbResp.status, 200);
+    const cbJson = (await cbResp.json()) as { code: string };
+    assert.equal(cbJson.code, "SUCCESS");
+
+    const u = await query<{ credits: string }>(
+      "SELECT credits::text AS credits FROM users WHERE id=$1",
+      [uid],
+    );
+    assert.equal(u.rows[0].credits, "10500");
+    const ledgerCnt = await query<{ cnt: string }>(
+      "SELECT COUNT(*)::text AS cnt FROM credit_ledger WHERE user_id=$1",
+      [uid],
+    );
+    assert.equal(ledgerCnt.rows[0].cnt, "1");
+  });
+
+  test("双保险：微信单已落 expired 后收到真实已验签回调 → 原子补单履约入账（不返 409 丢账）；canceled 单仍返 409", async (t) => {
+    if (skipIfMissing(t)) return;
+    const { id: uid } = await createUserWithToken("wx-expired-comp@example.com", 0n);
+    const { order: expOrder } = await createPendingOrder({
+      userId: uid,
+      planCode: "plan-10",
+      provider: "wechat_v3",
+    });
+    await query("UPDATE orders SET status = 'expired' WHERE order_no = $1", [expOrder.order_no]);
+
+    const wxTxnId = `4200009999${Date.now()}`;
+    const cbReq = buildSignedWechatCallbackRequest({
+      mchid: WX_MCH_ID,
+      appid: WX_APP_ID,
+      out_trade_no: expOrder.order_no,
+      transaction_id: wxTxnId,
+      trade_state: "SUCCESS",
+      success_time: new Date().toISOString(),
+      amount: { total: 1000, currency: "CNY" },
+    });
+    const resp = await fetch(`${baseUrl}/api/payment/wechat/callback`, {
+      method: "POST",
+      headers: cbReq.headers,
+      body: cbReq.bodyText,
+    });
+    assert.equal(resp.status, 200);
+    assert.equal(((await resp.json()) as { code: string }).code, "SUCCESS");
+    assert.equal((await getOrderByNo(expOrder.order_no))?.status, "paid");
+    assert.equal(
+      (await query<{ credits: string }>("SELECT credits::text AS credits FROM users WHERE id=$1", [uid]))
+        .rows[0].credits,
+      "1000",
+    );
+
+    // Canceled WeChat order MUST still reject with 409 FAIL
+    const { order: canceledOrder } = await createPendingOrder({
+      userId: uid,
+      planCode: "plan-100",
+      provider: "wechat_v3",
+    });
+    await markOrderCanceled({
+      orderNo: canceledOrder.order_no,
+      expectedProvider: "wechat_v3",
+      callbackPayload: { source: "test" },
+    });
+    const cbCanceled = buildSignedWechatCallbackRequest({
+      mchid: WX_MCH_ID,
+      appid: WX_APP_ID,
+      out_trade_no: canceledOrder.order_no,
+      transaction_id: `4200008888${Date.now()}`,
+      trade_state: "SUCCESS",
+      amount: { total: 10000, currency: "CNY" },
+    });
+    const respCanceled = await fetch(`${baseUrl}/api/payment/wechat/callback`, {
+      method: "POST",
+      headers: cbCanceled.headers,
+      body: cbCanceled.bodyText,
+    });
+    assert.equal(respCanceled.status, 409);
   });
 });

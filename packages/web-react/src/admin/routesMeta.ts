@@ -22,6 +22,7 @@ import {
   Store,
   Tag,
   Users,
+  Wallet,
   WandSparkles,
   Wrench,
   type LucideIcon,
@@ -199,6 +200,12 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
     essential: false, simpleGroup: "模型与额度", hubId: "model-hub", hubLabel: "特殊模型白名单",
     keywords: ["白名单", "授权", "特殊模型", "放行"],
   },
+  {
+    key: "sitePay", title: "站点支付与结算", group: "财务与商业", icon: Wallet,
+    desc: "站点收款双关口 AI 审批、提现打款与三层巡检告警",
+    essential: false, simpleGroup: "财务与企业", hubId: "finance-hub", hubLabel: "站点支付",
+    keywords: ["站点支付", "收款", "审批", "提现", "打款", "结算", "分账", "巡检", "创作者收益"],
+  },
   // ── 用户声音与体验 ──
   {
     key: "feedback", title: "反馈与评分", group: "用户声音与体验", icon: MessageSquare,
@@ -291,7 +298,7 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   },
 ];
 
-/** 个人版自托管专属页元数据：不进默认 28 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
+/** 个人版自托管专属页元数据：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
 export const SELFHOST_GOVERNANCE_META: AdminPageMeta = {
   key: "governance",
   title: "自治治理",
@@ -318,7 +325,7 @@ export type AdminHubDef = {
 export const ADMIN_HUBS: readonly AdminHubDef[] = [
   { id: "model-hub", title: "模型", primary: "pricing", keys: ["pricing", "modelGrants"] },
   { id: "pool-hub", title: "账号池", primary: "pools", keys: ["pools", "remotePools", "accountGroups", "egressProxies"] },
-  { id: "finance-hub", title: "财务", primary: "orders", keys: ["orders", "ledger", "plans", "org"] },
+  { id: "finance-hub", title: "财务", primary: "orders", keys: ["orders", "ledger", "plans", "org", "sitePay"] },
   { id: "content-hub", title: "内容", primary: "marketplace", keys: ["marketplace", "tutorials", "blog"] },
   { id: "voice-hub", title: "用户声音", primary: "feedback", keys: ["feedback", "autoDreamFindings", "productFriction"] },
   { id: "ops-hub", title: "运行", primary: "health", keys: ["health", "alerts", "containers", "hosts", "selfheal"] },
@@ -326,7 +333,7 @@ export const ADMIN_HUBS: readonly AdminHubDef[] = [
   { id: "config-hub", title: "配置", primary: "settings", keys: ["settings", "literature"] },
 ];
 
-/** tab key 白名单（路由回落判定；默认仅含 28 个商业通用页）。 */
+/** tab key 白名单（路由回落判定；默认仅含 29 个商业通用页）。 */
 export const adminTabKeys = new Set(ADMIN_PAGE_METAS.map((p) => p.key));
 
 /** Retired tab keys still reached by old links / bookmarks → their current tab. */
@@ -360,7 +367,7 @@ function resolveTabKey(tab: string | undefined): string | undefined {
   return ADMIN_TAB_ALIASES[tab] ?? tab;
 }
 
-/** 当前可见的全部页面元数据（28 通用页 + 确认启用后的个人版治理页）。 */
+/** 当前可见的全部页面元数据（29 通用页 + 确认启用后的个人版治理页）。 */
 export function listVisibleAdminPageMetas(opts?: AdminVisibilityOptions): AdminPageMeta[] {
   return opts?.selfhostGovernance ? [...ADMIN_PAGE_METAS, SELFHOST_GOVERNANCE_META] : [...ADMIN_PAGE_METAS];
 }

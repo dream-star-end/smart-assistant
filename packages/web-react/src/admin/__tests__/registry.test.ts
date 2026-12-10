@@ -19,7 +19,7 @@ const EXPECTED: Record<string, string[]> = {
   经营驾驶舱: ["dashboard", "users"],
   账号与调度: ["pools", "remotePools", "accountGroups", "egressProxies"],
   运行资源: ["containers", "hosts"],
-  财务与商业: ["ledger", "orders", "pricing", "plans", "org", "modelGrants"],
+  财务与商业: ["ledger", "orders", "pricing", "plans", "org", "modelGrants", "sitePay"],
   用户声音与体验: ["feedback", "autoDreamFindings", "productFriction"],
   用户触达: ["inbox"],
   内容运营: ["marketplace", "blog", "tutorials"],
@@ -29,11 +29,11 @@ const EXPECTED: Record<string, string[]> = {
 };
 
 describe("registry 完整性", () => {
-  test("恰好 28 个页面，key 无重复", () => {
-    expect(adminPages).toHaveLength(28);
+  test("恰好 29 个页面，key 无重复", () => {
+    expect(adminPages).toHaveLength(29);
     const keys = adminPages.map((p) => p.key);
-    expect(new Set(keys).size).toBe(28);
-    expect(adminTabKeys.size).toBe(28);
+    expect(new Set(keys).size).toBe(29);
+    expect(adminTabKeys.size).toBe(29);
   });
 
   test("每个 key 都存在且分组正确", () => {
@@ -51,8 +51,8 @@ describe("registry 完整性", () => {
     expect(adminGroups.map((g) => g.group)).toEqual(ADMIN_GROUP_ORDER);
     const flat = adminGroups.flatMap((g) => g.pages.map((p) => p.key));
     expect(flat).toEqual(Object.values(EXPECTED).flat());
-    expect(flat).toHaveLength(28);
-    expect(new Set(flat).size).toBe(28);
+    expect(flat).toHaveLength(29);
+    expect(new Set(flat).size).toBe(29);
   });
 
   test("每页有标题/描述/图标/懒组件", () => {
@@ -88,7 +88,7 @@ describe("registry 完整性", () => {
 });
 
 describe("简洁导航与聚合组（信息架构降噪）", () => {
-  test("14 个高频核心页分属 5 个简洁分组，其余 14 个低频页收进高级菜单且均配白话关键词", () => {
+  test("14 个高频核心页分属 5 个简洁分组，其余 15 个低频页收进高级菜单且均配白话关键词", () => {
     const essentialKeys = adminPages.filter((p) => p.essential === true).map((p) => p.key);
     expect(essentialKeys).toEqual([
       "dashboard",
@@ -107,7 +107,7 @@ describe("简洁导航与聚合组（信息架构降噪）", () => {
       "audit",
     ]);
     expect(essentialKeys.length).toBeLessThanOrEqual(14);
-    expect(countAdvancedAdminPages()).toBe(14);
+    expect(countAdvancedAdminPages()).toBe(15);
 
     for (const p of adminPages) {
       expect(p.simpleGroup).toBeDefined();
@@ -125,6 +125,12 @@ describe("简洁导航与聚合组（信息架构降噪）", () => {
     expect(finance?.pages.map((p) => p.key)).toContain("ledger");
     expect(finance?.transientKey).toBe("ledger");
     expect(finance?.transientParentKey).toBe("orders");
+
+    const sitePayGroups = getSimpleAdminGroups({ activeTab: "sitePay" });
+    const sitePayFinance = sitePayGroups.find((g) => g.group === "财务与企业");
+    expect(sitePayFinance?.pages.map((p) => p.key)).toContain("sitePay");
+    expect(sitePayFinance?.transientKey).toBe("sitePay");
+    expect(sitePayFinance?.transientParentKey).toBe("orders");
   });
 
   test("getAdminHubPeers 按域返回聚合组成员，并遵守自治治理可见性隔离", () => {
@@ -135,7 +141,8 @@ describe("简洁导航与聚合组（信息架构降噪）", () => {
       "accountGroups",
       "egressProxies",
     ]);
-    expect(getAdminHubPeers("ledger").map((p) => p.key)).toEqual(["orders", "ledger", "plans", "org"]);
+    expect(getAdminHubPeers("ledger").map((p) => p.key)).toEqual(["orders", "ledger", "plans", "org", "sitePay"]);
+    expect(getAdminHubPeers("sitePay").map((p) => p.key)).toEqual(["orders", "ledger", "plans", "org", "sitePay"]);
     expect(getAdminHubPeers("blog").map((p) => p.key)).toEqual(["marketplace", "tutorials", "blog"]);
     expect(getAdminHubPeers("productFriction").map((p) => p.key)).toEqual([
       "feedback",

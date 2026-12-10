@@ -77,7 +77,7 @@ afterEach(cleanup);
 
 describe("AdminShell 简洁/完整双态侧栏", () => {
   test("默认开启简洁模式（5 个清爽分组），可一键切换完整高级菜单并持久化到 localStorage", () => {
-    expect(ADMIN_PAGE_METAS).toHaveLength(28);
+    expect(ADMIN_PAGE_METAS).toHaveLength(29);
     render(<AdminShell user={null} onLogout={() => {}} />);
 
     const nav = screen.getByRole("navigation", { name: "管理导航" });
@@ -90,7 +90,7 @@ describe("AdminShell 简洁/完整双态侧栏", () => {
     expect(within(nav).queryByText("远端服务池")).not.toBeInTheDocument();
     expect(within(nav).queryByText("积分流水")).not.toBeInTheDocument();
 
-    const expandBtn = within(nav).getByRole("button", { name: /展开全部高级菜单（14 项底层运维）/ });
+    const expandBtn = within(nav).getByRole("button", { name: /展开全部高级菜单（15 项底层运维）/ });
     fireEvent.click(expandBtn);
 
     expect(window.localStorage.getItem(ADMIN_NAV_SIMPLE_STORAGE_KEY)).toBe("0");

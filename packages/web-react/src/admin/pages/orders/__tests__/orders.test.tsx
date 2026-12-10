@@ -56,7 +56,25 @@ afterEach(() => {
 });
 
 describe("OrdersPage", () => {
-  test("首载渲染订单行 + KPI", async () => {
+  test("首载渲染订单行 + KPI + 支付通道友好名称", async () => {
+    vi.mocked(adminGet).mockImplementation(async (path: string) => {
+      if (path === "/orders") {
+        return {
+          rows: [
+            order,
+            { ...order, id: "6", order_no: "ORD-20260701-2", provider: "wechat_v3", provider_order: "WX-999" },
+            { ...order, id: "7", order_no: "ORD-20260701-3", provider: "custom_gw", provider_order: null },
+          ],
+          next_before_created_at: null,
+          next_before_id: null,
+        };
+      }
+      if (path === "/orders/kpi") return { kpi };
+      if (path.startsWith("/orders/")) {
+        return { order: { ...order, callback_payload: { trade_status: "OK" }, ledger_id: "77", refunded_ledger_id: null } };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
     render(
       <TooltipProvider>
         <OrdersPage />
@@ -64,7 +82,10 @@ describe("OrdersPage", () => {
     );
     expect(await screen.findByText("ORD-20260701-1")).toBeTruthy();
     expect(screen.getByText("24h 卡单")).toBeTruthy();
-    expect(screen.getByText("已支付")).toBeTruthy();
+    expect(screen.getAllByText("已支付").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("虎皮椒")).toBeTruthy();
+    expect(screen.getByText("微信支付")).toBeTruthy();
+    expect(screen.getByText("custom_gw")).toBeTruthy();
   });
 
   test("user_id 过滤 → 查询按正确参数重拉", async () => {
@@ -98,5 +119,6 @@ describe("OrdersPage", () => {
       );
     });
     expect(await screen.findByText(/callback_payload/)).toBeTruthy();
+    expect(screen.getAllByText("虎皮椒").length).toBeGreaterThanOrEqual(2);
   });
 });

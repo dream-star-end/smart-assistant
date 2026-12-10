@@ -445,7 +445,7 @@ describe("settleUsageAndLedger — org 打戳与扣费桶", () => {
           status: "success",
           sessionId: null,
         }),
-        markOrderPaid({ orderNo: order.order_no, callbackPayload: {}, expectedAmountCents: 100n }),
+        markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {}, expectedAmountCents: 100n }),
       ]);
       assert.equal(settled.status, "fulfilled", `iteration ${i}: ${settled.status === "rejected" ? String(settled.reason) : ""}`);
       assert.equal(paid.status, "fulfilled", `iteration ${i}: ${paid.status === "rejected" ? String(paid.reason) : ""}`);
@@ -523,7 +523,7 @@ describe("org topup — createOrgTopupOrder + markOrderPaid 幂等", () => {
     assert.equal(order.credits, 5000n); // 1 分 = 1 积分
     assert.equal(order.user_id.toString(), uid); // 经办人
 
-    const first = await markOrderPaid({ orderNo: order.order_no, callbackPayload: {}, expectedAmountCents: 5000n });
+    const first = await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {}, expectedAmountCents: 5000n });
     assert.equal(first.newlyPaid, true);
     assert.equal(await orgCredits(orgId), 5200n); // 200 + 5000
     const led1 = await query<{ bucket: string; org_id: string; reason: string; balance_after: string; user_id: string }>(
@@ -538,7 +538,7 @@ describe("org topup — createOrgTopupOrder + markOrderPaid 幂等", () => {
     assert.equal(led1.rows[0].user_id, uid);
 
     // 重放:幂等,不重复入账/流水
-    const replay = await markOrderPaid({ orderNo: order.order_no, callbackPayload: {}, expectedAmountCents: 5000n });
+    const replay = await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {}, expectedAmountCents: 5000n });
     assert.equal(replay.newlyPaid, false);
     assert.equal(await orgCredits(orgId), 5200n, "重放不再加钱");
     const led2 = await query<{ c: string }>(`SELECT COUNT(*)::text AS c FROM credit_ledger WHERE ref_type='order'`);
@@ -552,7 +552,7 @@ describe("org topup — createOrgTopupOrder + markOrderPaid 幂等", () => {
     await addMember(orgId, uid, "admin");
     const order = await createOrgTopupOrder({ orgId, operatorUserId: uid, amountCents: 5000n });
     await assert.rejects(
-      () => markOrderPaid({ orderNo: order.order_no, callbackPayload: {}, expectedAmountCents: 100n }),
+      () => markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {}, expectedAmountCents: 100n }),
       (e: any) => e.code === "PAYMENT_CALLBACK_TAMPERED",
     );
     assert.equal(await orgCredits(orgId), 0n);
@@ -564,7 +564,7 @@ describe("org topup — createOrgTopupOrder + markOrderPaid 幂等", () => {
     const orgId = await makeOrg(0n);
     await addMember(orgId, uid, "admin");
     const order = await createOrgTopupOrder({ orgId, operatorUserId: uid, amountCents: 5000n });
-    await markOrderPaid({ orderNo: order.order_no, callbackPayload: {}, expectedAmountCents: 5000n });
+    await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: {}, expectedAmountCents: 5000n });
 
     assert.equal(await getOrgBalance(orgId), 5000n);
     const orders = await listOrgOrders(orgId);

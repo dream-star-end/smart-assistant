@@ -24,6 +24,7 @@ import {
   type ContainerIdentity,
 } from "../../auth/containerIdentity.js";
 import {
+  ALL_CONFIG_SPECS,
   L0_SECRET_ENV_KEYS,
   createDefaultConfigRegistry,
   type ConfigRegistry,
@@ -300,6 +301,120 @@ describe("GET /internal/v3/runtime-config", () => {
     }
     for (const sentinel of sentinels) {
       assert.equal(rawBody.includes(sentinel), false, `secret value ${sentinel} leaked in body`);
+    }
+  });
+
+  test("never leaks any sensitivity==='secret' key in full registry (including payment private keys & APIv3 keys)", async () => {
+    const allSecretEnvKeys = new Set(
+      ALL_CONFIG_SPECS.filter((spec) => spec.sensitivity === "secret")
+        .map((spec) => spec.envKey)
+        .filter((key): key is string => typeof key === "string" && key.length > 0),
+    );
+
+    const requiredPaymentSecretKeys = [
+      "WECHAT_PAY_API_V3_KEY",
+      "WECHAT_PAY_PRIVATE_KEY_PEM",
+      "SITE_PAY_WECHAT_API_V3_KEY",
+      "SITE_PAY_WECHAT_PRIVATE_KEY_PEM",
+      "HUPIJIAO_APP_SECRET",
+    ] as const;
+    for (const key of requiredPaymentSecretKeys) {
+      assert.equal(
+        allSecretEnvKeys.has(key),
+        true,
+        `expected payment secret ${key} in full registry sensitivity==='secret' set`,
+      );
+    }
+    assert.equal(
+      allSecretEnvKeys.size > L0_SECRET_ENV_KEYS.size,
+      true,
+      "full registry secret set should cover keys beyond the pinned 66 L0_SECRET_ENV_KEYS",
+    );
+
+    const env: Record<string, string | undefined> = {};
+    const sentinels: string[] = [];
+    let idx = 0;
+    for (const secretKey of allSecretEnvKeys) {
+      const sentinel = `FULL_REG_SECRET_SENTINEL_${idx++}_${secretKey}_NEVER_EXPORT`;
+      env[secretKey] = sentinel;
+      sentinels.push(sentinel);
+    }
+
+    const reg = createDefaultConfigRegistry({ envProvider: () => env });
+    const regSecretEnvKeys = new Set(
+      reg
+        .listSpecs()
+        .filter((spec) => spec.sensitivity === "secret")
+        .map((spec) => spec.envKey)
+        .filter((key): key is string => typeof key === "string" && key.length > 0),
+    );
+    assert.deepEqual(regSecretEnvKeys, allSecretEnvKeys);
+
+    const handler = makeInternalRuntimeConfigHandler({
+      registry: reg,
+      verify: async () => ({
+        containerId: 3,
+        userId: 3,
+        boundIp: DEFAULT_CTX.boundIp,
+        hostUuid: DEFAULT_CTX.hostUuid,
+      }),
+      loadUserRole: async () => "admin",
+      logger: quietLogger,
+    });
+
+    const out = makeMockRes();
+    await handler(makeMockReq(), out.res, DEFAULT_CTX);
+    assert.equal(out.getStatus(), 200);
+
+    const rawBody = out.getBodyText();
+    const parsed = out.getJson<{
+      features: Record<string, boolean>;
+      runtime: Record<string, unknown>;
+    }>();
+
+    for (const secretKey of allSecretEnvKeys) {
+      assert.equal(secretKey in parsed.features, false, `secret key ${secretKey} in features`);
+      assert.equal(secretKey in parsed.runtime, false, `secret key ${secretKey} in runtime`);
+      assert.equal(rawBody.includes(secretKey), false, `secret key name ${secretKey} in body`);
+    }
+    for (const sentinel of sentinels) {
+      assert.equal(rawBody.includes(sentinel), false, `secret value ${sentinel} leaked in body`);
+    }
+
+    // Fail-closed egress guard must also block poisoned payment private key / APIv3 key without leaking in error body
+    for (const paymentKey of requiredPaymentSecretKeys) {
+      const poisonedSentinel = `POISONED_${paymentKey}_PRIVATE_PAYLOAD`;
+      const poisonedRegistry: ConfigRegistry = {
+        ...reg,
+        projectL2ForContainer: () => ({
+          epoch: "1",
+          revision: "deadbeefdeadbeef",
+          features: {},
+          runtime: {
+            [paymentKey]: poisonedSentinel,
+          },
+        }),
+      };
+      const poisonedHandler = makeInternalRuntimeConfigHandler({
+        registry: poisonedRegistry,
+        verify: async () => ({
+          containerId: 3,
+          userId: 3,
+          boundIp: DEFAULT_CTX.boundIp,
+          hostUuid: DEFAULT_CTX.hostUuid,
+        }),
+        loadUserRole: async () => "admin",
+        logger: quietLogger,
+      });
+      const poisonedOut = makeMockRes();
+      await poisonedHandler(makeMockReq(), poisonedOut.res, DEFAULT_CTX);
+      assert.equal(poisonedOut.getStatus(), 500);
+      assert.equal(poisonedOut.getBodyText().includes(poisonedSentinel), false);
+      assert.equal(poisonedOut.getBodyText().includes(paymentKey), false);
+      assert.equal(
+        poisonedOut.getJson<{ error: { code: string } }>().error.code,
+        "RUNTIME_CONFIG_EGRESS_BLOCKED",
+      );
     }
   });
 

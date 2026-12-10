@@ -11,7 +11,9 @@ import type { UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
 import type { CatalogSource } from "../internalModelCatalog.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
 import { rootLogger } from "../../logging/logger.js";
+import type { PaymentGateway } from "../../payment/gateway.js";
 import type { HupijiaoClient, HupijiaoConfig } from "../../payment/hupijiao/client.js";
+import type { WechatPayV3Client } from "../../payment/wechat/client.js";
 import type { V3SupervisorDeps } from "../../agent-sandbox/v3supervisor.js";
 import type { RemoteHostTester } from "../../remoteHosts/service.js";
 import type { AccountHealthTracker } from "../../account-pool/health.js";
@@ -33,6 +35,7 @@ import type { KnowledgePlanetAutomationService } from "../../plugins/knowledgePl
 import type { GoalStateService } from "../../goal/goalStateService.js";
 import type { MediaGenerationService } from "../../media-generation/service.js";
 import type { SitesService } from "../../sites/service.js";
+import type { SitePayService } from "../../site-pay/service.js";
 import type { MuseBridgeHttpHandler } from "../../muse/bridgeHttp.js";
 import type { MuseBridgeHub } from "../../muse/hub.js";
 import type { StudioHttpDeps } from "../../media-studio/http.js";
@@ -98,6 +101,8 @@ export interface CommercialHttpDeps {
   jwtSecret: string | Uint8Array;
   mediaGeneration?: MediaGenerationService;
   sites?: SitesService;
+  sitePayService?: SitePayService;
+  siteEdgeSecret?: string;
   museBridgeHttp?: MuseBridgeHttpHandler;
   museHub?: MuseBridgeHub;
   studio?: StudioHttpDeps;
@@ -138,6 +143,8 @@ export interface CommercialHttpDeps {
   modelCatalog?: CatalogSource;
   loadUserModelAuthz?: UserModelAuthzLoader;
   preCheckRedis?: PreCheckRedis;
+  paymentGateway?: PaymentGateway;
+  wechatPay?: WechatPayV3Client;
   hupijiao?: HupijiaoClient;
   hupijiaoConfig?: Pick<HupijiaoConfig, "appSecret" | "appId">;
   desktopTunnelRegistry?: { drop(containerId: number, reason?: string): boolean };

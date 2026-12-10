@@ -177,6 +177,18 @@ export const ADMIN_AUDIT_ACTIONS = {
   "governance.approval.resume": { kind: "write", mode: "best-effort" },
   "governance.approval.auto_audit": { kind: "write", mode: "best-effort" },
 
+  // ── 站点支付与创作者结算（OCV5-1172，资金与审批面，一律 tx fail-closed）──
+  "site_pay.application.decide": { kind: "write", mode: "tx" },
+  "site_pay.site.status_update": { kind: "write", mode: "tx" },
+  "site_pay.payout.claim": { kind: "write", mode: "tx" },
+  "site_pay.payout.reconcile": { kind: "write", mode: "tx" },
+  "site_pay.payout.decide": { kind: "write", mode: "tx" },
+  "site_pay.patrol_alert.resolve": { kind: "write", mode: "tx" },
+  "site_pay.order.refund": { kind: "write", mode: "tx" },
+  "site_pay.refund.confirm": { kind: "write", mode: "tx" },
+  "site_pay.patrol.manual": { kind: "write", mode: "tx" },
+  "site_pay.ai_review.trigger": { kind: "write", mode: "tx" },
+
   // ── 敏感读取────────────────────────────────────────────────────────
   // sessions.read 有意 fail-closed(直接 await writeAdminAudit,失败 → 500):
   // 看用户会话内容是最重的隐私读取,留痕失败就不放行。
