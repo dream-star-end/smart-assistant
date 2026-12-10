@@ -117,6 +117,7 @@ const expectedSuffix = [
         '20261208160001_tape_payload_compression_and_tier',
         '20261209140850_pre_revoke_site_pay_runtime_delete',
         '20261209140855_pre_revoke_site_pay_public_privileges',
+        '20261209140858_pre_scope_site_pay_role_cutover',
         '20261209140860_site_pay_install_dml_guards',
         '20261209140900_site_pay_plan_b_tables',
         '20261209140950_site_pay_plan_b_refunds_alerts',
@@ -135,6 +136,7 @@ const expectedSuffix = [
         '20261210034000_revoke_site_pay_balance_runtime_delete',
         '20261210041500_revoke_site_pay_all_runtime_delete',
         '20261210063000_revoke_site_pay_public_all_privileges',
+        '20261210084500_scope_site_pay_role_cutover',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
