@@ -152,7 +152,16 @@ BEGIN
       creator_payout_requests,
       site_pay_patrol_alerts
       TO openclaude_app;
+    -- Idempotent across re-runs: a prior version of this migration granted DELETE/UPDATE on
+    -- site_earnings_transfers. Explicitly revoke so re-applying on an already-migrated DB cannot
+    -- leave the runtime role able to delete a transfer row and release UNIQUE(user_id,idempotency_key).
+    REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers FROM openclaude_app;
     GRANT SELECT, INSERT ON TABLE creator_earning_ledger, site_earnings_transfers TO openclaude_app;
+    IF has_table_privilege('openclaude_app','site_earnings_transfers','DELETE')
+       OR has_table_privilege('openclaude_app','site_earnings_transfers','UPDATE')
+       OR has_table_privilege('openclaude_app','site_earnings_transfers','TRUNCATE') THEN
+      RAISE EXCEPTION '20261209141000 fail-loud: openclaude_app still holds destructive privileges on append-only site_earnings_transfers';
+    END IF;
     GRANT USAGE, SELECT ON SEQUENCE
       site_payment_orders_id_seq,
       creator_earning_ledger_id_seq
