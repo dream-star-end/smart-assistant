@@ -390,6 +390,7 @@ function deliverProgressBlockToTarget(
     targetAgent: AgentsConfigAgent
     progressTarget: NonNullable<DelegateProgressRouting['target']>
     nestedProgress: boolean
+    foldsIntoFirstLevel: boolean
     emitProgressRunId: string
     nestLabel: string
     expectedOwnerTurnKey?: string
@@ -397,7 +398,15 @@ function deliverProgressBlockToTarget(
   },
   block: DelegateProgressBlock,
 ): void {
-  const { input, targetAgent, progressTarget, nestedProgress, emitProgressRunId, nestLabel } = ctx
+  const {
+    input,
+    targetAgent,
+    progressTarget,
+    nestedProgress,
+    foldsIntoFirstLevel,
+    emitProgressRunId,
+    nestLabel,
+  } = ctx
   const { targetAgentId, goal } = input
   const { formatDelegateParentWorkingDetail } = deps
   const outBlock = nestedProgress
@@ -457,7 +466,7 @@ function deliverProgressBlockToTarget(
     }
   }
   host._touchDelegateInflightSurface({
-    jobId: nestedProgress ? undefined : input.backgroundJobId,
+    jobId: foldsIntoFirstLevel ? undefined : input.backgroundJobId,
     progressRunId: emitProgressRunId,
     parentSessionKey: progressTarget.sessionKey,
     agentId: targetAgentId,
@@ -466,8 +475,9 @@ function deliverProgressBlockToTarget(
     liveHint: liveDetail ?? '',
     runId: emitProgressRunId,
     userId: progressTarget.userId,
-    preserveIdentity: nestedProgress,
+    preserveIdentity: foldsIntoFirstLevel,
     ownerRunId: emitProgressRunId,
+    updateOnly: foldsIntoFirstLevel,
   })
 }
 
@@ -500,10 +510,10 @@ export function buildDelegateProgressContext(
   if (typeof opts.resolvedModel === 'string' && opts.resolvedModel) {
     setBoundedMap((host._delegateModelByRunId ??= new Map()), progressRunId, opts.resolvedModel)
   }
-  const emitProgressRunId =
-    nestedProgress && progressRouting?.firstLevelRunId
-      ? progressRouting.firstLevelRunId
-      : progressRunId
+  const foldsIntoFirstLevel = Boolean(nestedProgress && progressRouting?.firstLevelRunId)
+  const emitProgressRunId = foldsIntoFirstLevel
+    ? progressRouting!.firstLevelRunId!
+    : progressRunId
   const nestLabel = nestedProgress
     ? [...(progressRouting?.ancestorAgentPath ?? []), targetAgentId].join('↳')
     : ''
@@ -522,6 +532,7 @@ export function buildDelegateProgressContext(
         targetAgent,
         progressTarget,
         nestedProgress,
+        foldsIntoFirstLevel,
         emitProgressRunId,
         nestLabel,
         expectedOwnerTurnKey,

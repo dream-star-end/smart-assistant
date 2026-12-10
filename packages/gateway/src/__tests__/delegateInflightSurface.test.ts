@@ -39,6 +39,12 @@ import {
   isDelegateInflightSurfaceEffective,
   isDelegateInflightSurfaceEnabled,
 } from '../delegateSmFlag.js'
+import {
+  _touchDelegateInflightSurface,
+  type DelegateSupervisionHost,
+} from '../delegateSupervision.js'
+import { buildDelegateProgressContext } from '../delegate/preflightAndContext.js'
+import { makeDelegateProgressBlock } from '../delegateProgress.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 // FINDINGS §7.6 S3: server.ts + split-out modules (delegate runtime/supervision moved out)
@@ -1824,6 +1830,262 @@ describe('closeout residual — v1→v2 migration clips payload and backfills TT
       const encoded = JSON.stringify(page.items)
       assert.ok(Buffer.byteLength(encoded, 'utf8') <= 80 + 8)
       assert.equal(page.truncated, true)
+    })
+  })
+})
+
+describe('OCV5-1187 — nested delegate progress must never create synthetic dlgjob-dlg-* ghost rows', () => {
+  it('nested updateOnly touch updates outer durable row by runId without creating a ghost row', async () => {
+    const prevFlag = process.env.OC_DELEGATE_INFLIGHT_SURFACE
+    process.env.OC_DELEGATE_INFLIGHT_SURFACE = '1'
+    try {
+      await withStore((store) => {
+        const jobs = new DelegateJobStore({ sm: true, ttlMs: 60_000 })
+        const outerCreated = jobs.create('auditor', {
+          parentSessionKey: PARENT,
+          sessionKey: 'agent:auditor:delegate:main:outer-1',
+        })
+        assert.ok('jobId' in outerCreated)
+        const outerJobId = outerCreated.jobId
+        const outerSnap = jobs.snapshotOf(outerJobId)
+        assert.ok(outerSnap)
+        const outerRunId = 'dlg-outer-1187'
+
+        store.upsertEnqueue({
+          jobId: outerJobId,
+          parentSessionKey: PARENT,
+          agentId: 'auditor',
+          goal: '外层审计任务',
+          runId: outerRunId,
+          state: 'running',
+          userId: 'user-r2',
+          fencingEpoch: outerSnap.fencingEpoch,
+          generation: outerSnap.generation,
+        })
+
+        const host = {
+          _delegateInflightSurface: store,
+          _delegateJobs: jobs,
+          _ensureDelegateInflightSurface: () => store,
+          log: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} },
+        } as unknown as DelegateSupervisionHost
+
+        _touchDelegateInflightSurface.call(host, {
+          jobId: undefined,
+          progressRunId: outerRunId,
+          parentSessionKey: PARENT,
+          agentId: 'security-architect',
+          goal: '内层嵌套复核',
+          state: 'running',
+          liveHint: '正在委派 security-architect 读取 migrate.ts',
+          runId: outerRunId,
+          userId: 'user-r2',
+          preserveIdentity: true,
+          ownerRunId: outerRunId,
+          updateOnly: true,
+        })
+
+        // Must NOT fabricate dlgjob-dlg-outer-1187
+        assert.equal(store.get(`dlgjob-${outerRunId}`), undefined)
+        const items = store.listForSessionId(SESS, { userId: 'user-r2' }).items
+        assert.equal(items.length, 1)
+        assert.equal(items[0]?.jobId, outerJobId)
+        assert.equal(items[0]?.agentId, 'auditor')
+        assert.equal(items[0]?.goal, '外层审计任务')
+        assert.equal(items[0]?.liveHint, '正在委派 security-architect 读取 migrate.ts')
+
+        // Once outer row is missing/tombstoned, updateOnly must be a pure no-op
+        store.drop(outerJobId)
+        _touchDelegateInflightSurface.call(host, {
+          jobId: undefined,
+          progressRunId: outerRunId,
+          parentSessionKey: PARENT,
+          agentId: 'security-architect',
+          goal: '内层嵌套复核',
+          state: 'running',
+          liveHint: '迟到进度',
+          runId: outerRunId,
+          userId: 'user-r2',
+          preserveIdentity: true,
+          ownerRunId: outerRunId,
+          updateOnly: true,
+        })
+        assert.equal(store.get(`dlgjob-${outerRunId}`), undefined)
+        assert.equal(store.listForSessionId(SESS, { userId: 'user-r2' }).items.length, 0)
+      })
+    } finally {
+      if (prevFlag === undefined) delete process.env.OC_DELEGATE_INFLIGHT_SURFACE
+      else process.env.OC_DELEGATE_INFLIGHT_SURFACE = prevFlag
+    }
+  })
+
+  it('buildDelegateProgressContext folds nested progress into outer row and preserves child jobId when firstLevelRunId is absent', async () => {
+    const prevFlag = process.env.OC_DELEGATE_INFLIGHT_SURFACE
+    process.env.OC_DELEGATE_INFLIGHT_SURFACE = '1'
+    try {
+      await withStore((store) => {
+        const jobs = new DelegateJobStore({ sm: true, ttlMs: 60_000 })
+        const outerCreated = jobs.create('auditor', {
+          parentSessionKey: PARENT,
+          sessionKey: 'agent:auditor:delegate:main:outer-ctx',
+        })
+        const childCreated = jobs.create('security-architect', {
+          parentSessionKey: 'agent:auditor:delegate:main:outer-ctx',
+          sessionKey: 'agent:security-architect:delegate:auditor:child-ctx',
+        })
+        assert.ok('jobId' in outerCreated && 'jobId' in childCreated)
+        const outerRunId = 'dlg-outer-ctx'
+
+        store.upsertEnqueue({
+          jobId: outerCreated.jobId,
+          parentSessionKey: PARENT,
+          agentId: 'auditor',
+          goal: '外层审查',
+          runId: outerRunId,
+          state: 'running',
+          userId: 'user-r2',
+        })
+
+        const supervisionHost = {
+          _delegateInflightSurface: store,
+          _delegateJobs: jobs,
+          _ensureDelegateInflightSurface: () => store,
+          log: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} },
+        } as unknown as DelegateSupervisionHost
+
+        const runtimeHost = {
+          sessions: { getByKey: () => undefined },
+          deliver: () => {},
+          _buildTurnStatusFrame: () => ({ type: 'outbound.message', blocks: [] }),
+          _activeDelegationsByParent: new Map(),
+          _delegateJobs: jobs,
+          _touchDelegateInflightSurface: (input: Parameters<typeof _touchDelegateInflightSurface>[0]) =>
+            _touchDelegateInflightSurface.call(supervisionHost, input),
+        } as unknown as Parameters<typeof buildDelegateProgressContext>[0]
+
+        const deps = {
+          toNestedDelegateProgressLine: (b: unknown) => b,
+          toOutboundProgressBlock: (b: unknown) => b,
+          formatDelegateParentWorkingDetail: () => '安全审计员正在读取 migrate.ts',
+        } as unknown as Parameters<typeof buildDelegateProgressContext>[1]
+
+        // 1) Nested WITH firstLevelRunId -> updates outer row only, zero synthetic ghost
+        const nestedCtx = buildDelegateProgressContext(runtimeHost, deps, {
+          input: {
+            targetAgentId: 'security-architect',
+            goal: '子复核',
+            depth: 1,
+            parentSessionKey: 'agent:auditor:delegate:main:outer-ctx',
+            backgroundJobId: childCreated.jobId,
+            streamProgress: true,
+          },
+          targetAgent: { id: 'security-architect', displayName: '安全审计员' } as never,
+          progressRouting: {
+            target: { sessionKey: PARENT, channel: 'webchat', peerId: SESS, userId: 'user-r2' },
+            nested: true,
+            firstLevelRunId: outerRunId,
+            ancestorAgentPath: ['auditor'],
+          },
+          delegateParent: null,
+          launchOwner: {},
+        })
+
+        nestedCtx.emitProgress(
+          makeDelegateProgressBlock({
+            runId: nestedCtx.progressRunId,
+            agentId: 'security-architect',
+            phase: 'tool',
+            text: 'Read migrate.ts',
+          }),
+        )
+
+        assert.equal(store.get(`dlgjob-${outerRunId}`), undefined)
+        assert.equal(store.get(outerCreated.jobId)?.liveHint, '安全审计员正在读取 migrate.ts')
+        assert.equal(store.get(outerCreated.jobId)?.agentId, 'auditor')
+
+        // 2) Nested WITHOUT firstLevelRunId -> falls back to child's real backgroundJobId, no dlgjob-dlg-* ghost
+        const fallbackCtx = buildDelegateProgressContext(runtimeHost, deps, {
+          input: {
+            targetAgentId: 'security-architect',
+            goal: '无一级runId回退子复核',
+            depth: 1,
+            parentSessionKey: 'agent:auditor:delegate:main:outer-ctx',
+            backgroundJobId: childCreated.jobId,
+            streamProgress: true,
+          },
+          targetAgent: { id: 'security-architect', displayName: '安全审计员' } as never,
+          progressRouting: {
+            target: { sessionKey: PARENT, channel: 'webchat', peerId: SESS, userId: 'user-r2' },
+            nested: true,
+            firstLevelRunId: undefined,
+            ancestorAgentPath: ['auditor'],
+          },
+          delegateParent: null,
+          launchOwner: {},
+        })
+
+        fallbackCtx.emitProgress(
+          makeDelegateProgressBlock({
+            runId: fallbackCtx.progressRunId,
+            agentId: 'security-architect',
+            phase: 'tool',
+            text: 'Read fallback.ts',
+          }),
+        )
+
+        assert.equal(store.get(`dlgjob-${fallbackCtx.progressRunId}`), undefined)
+        assert.equal(store.get(childCreated.jobId)?.agentId, 'security-architect')
+      })
+    } finally {
+      if (prevFlag === undefined) delete process.env.OC_DELEGATE_INFLIGHT_SURFACE
+      else process.env.OC_DELEGATE_INFLIGHT_SURFACE = prevFlag
+    }
+  })
+
+  it('syncFromJobsIfNeeded auto-heals legacy shadowed dlgjob-dlg-* ghosts without dropping legitimate sync rows', async () => {
+    await withStore((store) => {
+      const outerRunId = 'dlg-legacy-outer'
+      const syncRunId = 'dlg-legit-sync'
+      store.upsertEnqueue({
+        jobId: 'dlgjob-real-outer',
+        parentSessionKey: PARENT,
+        agentId: 'auditor',
+        goal: 'real outer',
+        runId: outerRunId,
+        state: 'running',
+        userId: 'user-r2',
+      })
+      store.foldTerminal({
+        jobId: 'dlgjob-real-outer',
+        group: group({ runId: outerRunId, agentId: 'auditor', goal: 'real outer' }),
+        state: 'completed',
+      })
+      // Legacy ghost row with same (parentSessionKey, runId)
+      store.upsertEnqueue({
+        jobId: `dlgjob-${outerRunId}`,
+        parentSessionKey: PARENT,
+        agentId: 'security-architect',
+        goal: 'ghost',
+        runId: outerRunId,
+        state: 'running',
+        userId: 'user-r2',
+      })
+      // Legitimate standalone sync delegate row (no real sibling shares syncRunId)
+      store.upsertEnqueue({
+        jobId: `dlgjob-${syncRunId}`,
+        parentSessionKey: PARENT,
+        agentId: 'explorer',
+        goal: 'legit sync',
+        runId: syncRunId,
+        state: 'running',
+        userId: 'user-r2',
+      })
+
+      const synced = store.syncFromJobsIfNeeded([])
+      assert.equal(synced, true)
+      assert.equal(store.get(`dlgjob-${outerRunId}`), undefined)
+      assert.equal(store.get('dlgjob-real-outer')?.state, 'completed')
+      assert.equal(store.get(`dlgjob-${syncRunId}`)?.state, 'running')
     })
   })
 })

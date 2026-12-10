@@ -101,6 +101,8 @@ export type TouchDelegateInflightSurfaceInput = {
   nested?: boolean
   ownerRunId?: string
   preserveIdentity?: boolean
+  /** When true, only patch an existing row (never upsert a new/synthetic ghost row). */
+  updateOnly?: boolean
 }
 
 export type CheckDelegateResourceGateOpts = {

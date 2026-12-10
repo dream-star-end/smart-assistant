@@ -611,6 +611,67 @@ export class DelegateInflightSurfaceStore {
     return row ? publicView(row) : undefined
   }
 
+  /**
+   * Resolve a non-nested owner row's authoritative `jobId` by `(parentSessionKey, runId)`.
+   * Used when nested delegate progress folds its `liveHint` onto the first-level card
+   * without fabricating a synthetic `dlgjob-${runId}` duplicate row.
+   */
+  findJobIdByRunId(parentSessionKey: string, runId: string): string | undefined {
+    if (!parentSessionKey || !runId) return undefined
+    const targetSessionId = sessionIdFromParentKey(parentSessionKey)
+    let best: SurfaceRow | undefined
+    for (const row of this.byJob.values()) {
+      if (this.droppedJobs.has(row.jobId) || row.tombstoned) continue
+      if (row.nested) continue
+      if (row.runId !== runId) continue
+      if (
+        row.parentSessionKey !== parentSessionKey &&
+        (!targetSessionId || row.sessionId !== targetSessionId)
+      ) {
+        continue
+      }
+      if (!best) {
+        best = row
+        continue
+      }
+      const bestSynthetic = best.jobId === DelegateInflightSurfaceStore.syncJobId(best.runId)
+      const rowSynthetic = row.jobId === DelegateInflightSurfaceStore.syncJobId(row.runId)
+      if (bestSynthetic && !rowSynthetic) {
+        best = row
+        continue
+      }
+      if (!bestSynthetic && rowSynthetic) continue
+      if (isDelegateTerminalState(best.state) && !isDelegateTerminalState(row.state)) {
+        best = row
+        continue
+      }
+      if (row.updatedAt > best.updatedAt) best = row
+    }
+    return best?.jobId
+  }
+
+  private isShadowedSyntheticGhost(row: SurfaceRow): boolean {
+    if (isDelegateTerminalState(row.state) || !row.runId) return false
+    if (row.jobId !== DelegateInflightSurfaceStore.syncJobId(row.runId)) return false
+    for (const other of this.byJob.values()) {
+      if (other.jobId === row.jobId || other.tombstoned || this.droppedJobs.has(other.jobId)) {
+        continue
+      }
+      if (other.nested) continue
+      if (other.runId !== row.runId) continue
+      if (
+        other.parentSessionKey !== row.parentSessionKey &&
+        (!row.sessionId || other.sessionId !== row.sessionId)
+      ) {
+        continue
+      }
+      if (other.jobId !== DelegateInflightSurfaceStore.syncJobId(other.runId)) {
+        return true
+      }
+    }
+    return false
+  }
+
   upsertEnqueue(input: InflightEnqueueInput): InflightDelegateSurface {
     if (this.consumeTombstone(input.jobId)) {
       return this.droppedPublicView({
@@ -898,6 +959,7 @@ export class DelegateInflightSurfaceStore {
     }
     for (const [jobId, row] of this.byJob.entries()) {
       if (liveIds.has(jobId) || isDelegateTerminalState(row.state)) continue
+      if (this.isShadowedSyntheticGhost(row)) return true
       const resolved = opts.resolveJob?.(jobId)
       if (resolved && isDelegateTerminalState(resolved.state)) return true
       if (opts.dropMissingLive || row.state === 'queued') return true
@@ -1202,6 +1264,10 @@ export class DelegateInflightSurfaceStore {
       // Terminal rows (with or without a bounded group) must survive boot.
       // Dropping them is the "fake running → 404 evaporate" anti-pattern.
       if (isDelegateTerminalState(row.state)) continue
+      if (this.isShadowedSyntheticGhost(row)) {
+        this.drop(jobId)
+        continue
+      }
       const resolved = opts.resolveJob?.(jobId)
       if (resolved && isDelegateTerminalState(resolved.state)) {
         this.projectJob(resolved)
