@@ -28,11 +28,12 @@ export interface GovernanceFastOptions {
 type RawGateSpec = readonly [string, string, (readonly string[])?, boolean?]
 
 // Default lean safety-first gates:
-//   - Hard safety bottom lines: secrets/SAST (`check-security-sast`) + destructive DDL (`check-pg-migration-safety`)
-//   - Zero-false-positive lightweight structural guards (SQL lint, scheduler wiring, silent model downgrade, context static)
+//   - Hard safety bottom lines: secrets/SAST (`check-security-sast`) + destructive DDL (`check-pg-migration-safety`, `check-ddl-audit-premerge`)
+//   - Zero-false-positive lightweight structural guards (SQL lint, scheduler wiring, silent model downgrade, context static, incremental hygiene, config registry)
 const RAW_CORE_GATES: readonly RawGateSpec[] = [
   ['security-sast', 'scripts/check-security-sast.ts', ['--enforce']],
   ['pg-migration-safety', 'scripts/check-pg-migration-safety.ts', ['--no-squawk'], true],
+  ['ddl-audit-premerge', 'scripts/check-ddl-audit-premerge.ts', [], true],
   ['agent-containers-sql', 'packages/commercial/scripts/lint-agent-containers-sql.ts'],
   ['scheduler-wiring', 'scripts/check-schedulers.ts'],
   ['no-weak-downgrade', 'scripts/check-no-silent-model-downgrade.ts'],
@@ -263,11 +264,13 @@ export async function runGovernanceFast(opts: GovernanceFastOptions): Promise<nu
     const baseRef = selectedGates.some((g) => g.needsBase)
       ? resolveDefaultBaseRef(realRoot, opts.base)
       : undefined
-    const resolvedTasks = selectedGates.map((g) =>
-      g.needsBase && baseRef && !g.args.includes('--base')
-        ? { ...g, args: [...g.args, '--base', baseRef] }
-        : g,
-    )
+    const resolvedTasks = selectedGates.map((g) => {
+      if (!g.needsBase || g.args.includes('--base')) return g
+      if (g.id === 'ddl-audit-premerge') {
+        return opts.base ? { ...g, args: [...g.args, '--base', opts.base] } : g
+      }
+      return baseRef ? { ...g, args: [...g.args, '--base', baseRef] } : g
+    })
     res = await runTasksParallel(resolvedTasks, { ...opts, cwd: realRoot })
   } catch (err) {
     console.error(`[governance:fast] ERROR: ${(err as Error).message}`)

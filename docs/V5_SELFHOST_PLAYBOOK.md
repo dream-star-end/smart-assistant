@@ -7,7 +7,7 @@
 > - **运行时助手人格与日常行为红线**：归属共享持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md` 与执行端 `action-policy.yaml`，不在本仓库文档重复双写。
 > - **`prod`（商业版 `kl-mirror`，同属单主干 `feat/v5-aurora-rewrite`）发布权威手册**：见 `docs/V5_DEV_PLAYBOOK.md`（与本文按 `dogfood` vs `prod` 双环境发布轨分工协作；`prod` 严守 `v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0/L1 蓝绿切流、4 条生产红线，且 `kl-mirror` 为个人版自治永久物理禁区）。
 > - **薄路由与包级技术不变量**：30 秒极速路由卡见 `AGENTS.md`，单主干双轨与 Worktree 隔离路由见 `CLAUDE.md`，UI/UX 设计宪章见 `docs/UI_DESIGN_SYSTEM.md`，包级技术红线见 `packages/web-react/AGENTS.md`、`packages/commercial/AGENTS.md`、`packages/gateway/AGENTS.md`。
-> - **门禁清单真实权威（防数字漂移）**：本地默认阻断快门以 `scripts/run-governance-fast.ts` 为准（默认 **6 项 `core` 门**）；PR/push CI 阻断与 advisory 分层以 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）为准；本地推送前守卫以 `.githooks/pre-push` 为准。
+> - **门禁清单真实权威（防数字漂移）**：本地默认阻断快门以 `scripts/run-governance-fast.ts` 为准（默认 **9 项 `core` 门**）；PR/push CI 阻断与 advisory 分层以 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）为准；本地推送前守卫以 `.githooks/pre-push` 为准，宿主机 `gh pr merge` 物理合入守卫以 `scripts/harness-gate/gh-pr-merge-guard.sh` 为准。
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### 2.1 强模型主权（第一红线）与执行端只读隔离
 
-- **禁黑盒弱模型暗降**：主对话、`/btw` 快问、Cron 定时任务、`ai_review` 预审必须保持显式选定的强模型，严禁任何后台回退分支静默降级至弱模型；轻量模型仅限显式隔离的无决策杂务（标题/索引）或用户手动显式指定（由 `scripts/check-no-silent-model-downgrade.ts` / `npm run check:no-weak-downgrade` 拦截，属本地 6 项 `core` 阻断快门之一）。
+- **禁黑盒弱模型暗降**：主对话、`/btw` 快问、Cron 定时任务、`ai_review` 预审必须保持显式选定的强模型，严禁任何后台回退分支静默降级至弱模型；轻量模型仅限显式隔离的无决策杂务（标题/索引）或用户手动显式指定（由 `scripts/check-no-silent-model-downgrade.ts` / `npm run check:no-weak-downgrade` 拦截，属本地 9 项 `core` 阻断快门之一）。
 - **主开发自写闭环 & 跨家族审查降级为按需 advisory（OCV5-955）**：
   - 个人版由主战模型在共享持久卷 worktree 直接写码、运行本地快门与定向单测完成闭环。
   - 自 2026-12-01（OCV5-955）起，个人版**取消默认强制跨家族审计与 Architecture Steward 硬门**：`scripts/check-cross-family-audit.ts` 在 `.github/workflows/v5-ci.yml` 中已设为非阻断 advisory（`continue-on-error: true`），本地 `npm run check:governance:fast`、`.githooks/pre-push` 及发车列车均不再要求跨家族回执。
@@ -89,7 +89,7 @@
   1. 新迁移先上库、旧版本服务仍在运行期间，旧代码读写是否 100% 兼容？
   2. DDL 是否会长时间锁表或阻塞线上读写（强制 Expand-Contract 两步迁移，先加可空/带默认列、`NOT VALID` 约束与 `CONCURRENTLY` 索引）？
   3. 若发布回滚到旧码，旧代码读新库是否无错？
-  - 对应阻断门（PR CI + 本地快门/pre-push）：`scripts/check-pg-migration-safety.ts`（`npm run check:pg-migration-safety`，零停机 Expand-Contract 危险 DDL 硬拦截）、`scripts/v5-selfhost-migration-precheck.sh`、`scripts/v5-selfhost-migration-compat-check.sh`（加法兼容迁移门）、`npm run lint:migration-order`，以及核心 5 域 REST 契约门 `scripts/check-rest-contract-compat.ts`（`npm run check:rest-contract`）。
+  - 对应阻断门（PR CI + 本地快门/pre-push + 宿主 `gh pr merge` 守卫）：`scripts/check-pg-migration-safety.ts`（`npm run check:pg-migration-safety`，零停机 Expand-Contract 危险 DDL 硬拦截）、`scripts/check-ddl-audit-premerge.ts`（`npm run check:ddl-audit:premerge`，合入单主干前非白名单 DDL `1+1` 自动审计与 `fileDigests` 内容签名凭证签发，配合宿主机 `scripts/harness-gate/gh-pr-merge-guard.sh`）、`scripts/v5-selfhost-migration-precheck.sh`、`scripts/v5-selfhost-migration-compat-check.sh`（加法兼容迁移门）、`npm run lint:migration-order`，以及核心 5 域 REST 契约门 `scripts/check-rest-contract-compat.ts`（`npm run check:rest-contract`）。
 
 ---
 
@@ -100,7 +100,7 @@
 - **严格证据分层口径**：`推送 ≠ 过测 ≠ 合入 ≠ 上线 ≠ 容器生效`；「重启后消失」不是根治修复。报告必须含场景、expected/actual、SHA、run/fail/skip 计数与 exit code。
 - **阻断门 vs 异步 Advisory 质量工具分层（OCV5-955 对齐）**：
   - **强阻断安全与防假绿门（Blocking）**：
-    - `scripts/check-security-sast.ts --enforce`（`npm run check:security-sast`）：密钥泄漏零容忍 + SQL 拼接 / Shell 注入 / 无界循环串行 await 拦截（本地 6 项 `core` 门 + CI 阻断 + 列车阻断）。
+    - `scripts/check-security-sast.ts --enforce`（`npm run check:security-sast`）：密钥泄漏零容忍 + SQL 拼接 / Shell 注入 / 无界循环串行 await 拦截（本地 9 项 `core` 门 + CI 阻断 + 列车阻断）。
     - CI 阻断的防假绿与契约门：`npm run check:governance:fast`（核心安全与结构守卫）、`npm run check:test-retries`（封堵静默 retry）、`npm run lint:integ-tiers`（集成测试梯队登记）、`npm run check:v5:e2e-selectors`、`npm run check:ui-gates`、`npm run check:route-sync`、`npm run check:rest-contract`，以及 `packages/kernel/src/testing/propertyCheck.ts` 驱动的核心状态机属性测试与各包单测（均已纳入 `v5-ci.yml` 与 `check:v5` 同源校验）。
   - **已拆分为每日慢速治理巡检（`.github/workflows/v5-governance-slow.yml`）的历史质量棘轮与治理工具（Non-blocking for PR）**：
     - 4 项静态质量棘轮（`scripts/check-file-size-ratchet.ts`、`scripts/check-ai-smells-ratchet.ts`、`scripts/check-complexity-ratchet.ts`、`scripts/check-clones-ratchet.ts`）、跨基线单调校验（`scripts/check-monotonic-baselines.ts`）、A0/A1 裁判（`scripts/check-a0-monotonic.ts`）、债务 TTL（`scripts/check-debt-ttl.ts`）、事故账本校验（`scripts/check-v5-incident-regressions.ts`、`scripts/check-incident-ledger-superset.ts`）与 `changelog.json` 守卫（`scripts/check-changelog-guard.ts`）统一由 `npm run check:governance:fast -- --legacy-all` 与 `scripts/check-dead-code-weekly.ts` 在每日慢速巡检 workflow 中运行并产出 JSON 回执，**不再阻断开发、合入与发车**。
@@ -116,8 +116,8 @@
 |---|---|---|---|---|
 | **T0** | env / 文案 / 配置 / 文档 | `chore/docs(v5):` | `<15s`（相关单测 + `npm run check:docs-links`） | **不上审**；PR 阻断 CI 绿灯即可合入 |
 | **T1** | 单包 UI / 样式 / 组件 / 局部 Bug | `ui/bug/perf/refactor/fix(v5):` | 迭代 `<20s` / 收口 `<60s`（目标单测 + 增量 `tsc` + `npm run check:ui-gates`；改入口/CSS 跑 `npm run build:web-react`） | **不上审**；CI 跑前端单测 / `typecheck:preview` / `test:browser` / 布局不变量与 L1 静态门，阻断绿灯即可合入 |
-| **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `bug/perf/refactor/fix(v5):`（**`dogfood` 轨不强制 `Incident:` trailer**） | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（6 项 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **日常/非高危 `dogfood` 改动不强制跨家族审；高危 T2（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）上跨家族审（上限 `1+1`）**；CI 阻断以 `.github/workflows/v5-ci.yml` 为准，绿灯即可合入 |
-| **保命底线 / 独立 Agent 自动审计** | `dogfood` 自动执行破坏性 DB 迁移（`migrations/*.sql`）与日成本熔断；商业生产机 `kl-mirror`（`ser135234097086`）与 `prod` 部署永久物理硬锁 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案 | **`dogfood` 改走严格全自动独立审计 Agent 裁决**（`oc-governor auto-audit-approval` / `auto-audit-breaker` 调用只读 `agent-audit-approval`，批准即自动签发凭证/解锁继续发版，驳回或异常按 fail-closed 直接落盘 `rejected` 不堆积人工待审批队列；`db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 不误报）；**商业生产机 `kl-mirror` 与 `prod` 部署永久物理硬锁（`PROD_HOST_HARD_LOCK`，exit 21，绝不调用模型、绝不放行）** |
+| **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `bug/perf/refactor/fix(v5):`（**`dogfood` 轨不强制 `Incident:` trailer**） | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（9 项 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **日常/非高危 `dogfood` 改动不强制跨家族审；高危 T2（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）上跨家族审（上限 `1+1`）**；CI 阻断以 `.github/workflows/v5-ci.yml` 为准，绿灯即可合入 |
+| **保命底线 / 独立 Agent 自动审计** | `dogfood` 自动执行破坏性 DB 迁移（`migrations/*.sql`）与日成本熔断；商业生产机 `kl-mirror`（`ser135234097086`）与 `prod` 部署永久物理硬锁 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案；先提交干净迁移 commit 跑通 `npm run check:governance:fast`（触发 `check-ddl-audit-premerge.ts`） | **`dogfood` 非白名单/破坏性 `migrations/*.sql` 自动审计已前移至合入单主干 `feat/v5-aurora-rewrite` 之前**（`check:governance:fast` + `.githooks/pre-push` + 宿主机 `gh pr merge` 守卫 `scripts/harness-gate/gh-pr-merge-guard.sh` 统一调 `oc-governor premerge-ddl-audit`）：严格执行 **`1+1` 有界收敛**（首审一次性输出完整结构化 `blockers` 清单落盘 + ≤1 轮增量闭环复核，禁无状态拉锯，2 轮未闭环即 `DDL_AUDIT_CONVERGENCE_CAP_REACHED` fail-closed 熔断），过审签发绑定精确 SQL 字节摘要的 `fileDigests` 内容签名凭证，供合入单主干后的发车列车毫秒级零重审复用（`db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 不误报）；**商业生产机 `kl-mirror` 与 `prod` 部署永久物理硬锁（`PROD_HOST_HARD_LOCK`，exit 21，绝不调用模型、绝不放行）** |
 
 - **提交前缀简化（OCV5-955）**：个人版不再强制区分 `fix(v5):` 与 `bug(v5):`，也不再要求 `Incident: INC-YYYYMMDD-SLUG` trailer；`scripts/check-v5-fix-trailers.sh` 已退出默认快门、CI 与 `.githooks/pre-push`（仅在显式 `--legacy-all` 或 `V5_SELFHOST_FULL_PRE_PUSH=1` 时运行）。
 - **多会话并发防踩踏**：并行改码前必须声明触碰面，触碰面有交集时**强制串行**，各自在独立 worktree 开发。
@@ -151,7 +151,7 @@
 自 2026-12-01 起（并于 2026-12-09 收口至单主干 `feat/v5-aurora-rewrite`，原 `feat/v5-selfhost` 已归档退役），`dogfood` 轨道（个人版 `v3-dev-sg`）彻底脱掉过度治理重甲（`prod` 轨道即商业版 `kl-mirror` 在同一主干下仍独立保留完整企业级发布与 PR/CI 门禁），仅守 **3 条物理保命底线**：
 
 1. **底线 1 · 不丢数据**：
-   - `scripts/harness-gate/oc-governor.sh` `check-blast-radius` 仅对自动执行迁移目录（`migrations/*.sql`）机械拦截破坏性 SQL DDL（`DROP TABLE/COLUMN`、`TRUNCATE`、无保护改列类型等，`DESTRUCTIVE_DDL_LOCKED`），不再对 `db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 等手工/回滚脚本误报；命中拦截时默认拉起只读独立审计 Agent（`agent-audit-approval`）全自动裁决（批准自动签发凭证复验放行，驳回或异常严格 fail-closed 落盘 `rejected`，不留人工待审批队列）。
+   - **合入单主干前 DDL 自动审计前移 + `1+1` 收敛 + 内容凭证跨合入复用（OCV5-1193）**：`scripts/harness-gate/oc-governor.sh`（`premerge-ddl-audit` / `check-blast-radius`）仅对自动执行迁移目录（`migrations/*.sql`）机械拦截破坏性/非白名单 SQL DDL（`DROP TABLE/COLUMN`、`TRUNCATE`、无保护改列类型等，`DESTRUCTIVE_DDL_LOCKED`），不再对 `db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 等手工/回滚脚本误报。该自动审计已前移至**合入单主干 `feat/v5-aurora-rewrite` 之前**的三道关口：`npm run check:governance:fast`（`scripts/check-ddl-audit-premerge.ts`，无 SQL 改动 `<30ms` 静默零开销跳过，未提交脏非白名单 SQL 直接拦截防绕过）、`.githooks/pre-push` 及宿主机 `gh pr merge` 物理包装守卫 `scripts/harness-gate/gh-pr-merge-guard.sh`。命中非白名单 DDL 时拉起只读独立审计 Agent（`scripts/harness-gate/agent-audit-approval.sh`）严格执行 **`1+1` 有界收敛**（第 1 轮首审完整结构化 `blockers` 阻断清单落盘冻结 + 未改码重跑幂等不扣轮次 + 第 2 轮仅核首审闭环与增量回归，严禁无状态拉锯，超 2 轮仍未闭环触发 `DDL_AUDIT_CONVERGENCE_CAP_REACHED` 硬熔断）；过审后自动签发带 `fileDigests`（及同批前置配套迁移 `companionDigests`）的内容签名爆破凭证，PR 合入单主干生成新 merge SHA 后发车列车毫秒级自动校验内容摘要并零重审复用（篡改任意 1 字节 SQL 立即失效）。
    - `scripts/check-pg-migration-safety.ts`、`scripts/v5-selfhost-migration-precheck.sh` 与 `scripts/v5-selfhost-migration-compat-check.sh` 守住零停机与只做加法迁移。
    - 严禁运行中删除或移动容器本地 `sessions.db`。
 2. **底线 2 · 不打死网关**：
@@ -168,8 +168,8 @@
 
 | 层级 | 权威源码 | 默认阻断内容（Blocking） | 已降级为异步 Advisory / Opt-in |
 |---|---|---|---|
-| **本地快门** | `scripts/run-governance-fast.ts`（`npm run check:governance:fast`） | **6 项 `core` 门**：`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static` | 原历史治理/棘轮/A0/Steward/trailer/docs/ui 等项均移入 `--legacy-all` 异步体检 |
-| **本地 pre-push** | `.githooks/pre-push` | **3 项守卫**：禁删分支/强推、禁脏工作树、PG 破坏性 DDL 检查（`check-pg-migration-safety.ts`） | `fix-trailers`、`file-size-ratchet`、`a0-monotonic` 仅设 `V5_SELFHOST_FULL_PRE_PUSH=1` 时运行 |
+| **本地快门** | `scripts/run-governance-fast.ts`（`npm run check:governance:fast`） | **9 项 `core` 门**：`security-sast`、`pg-migration-safety`、`ddl-audit-premerge`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry` | 原历史治理/棘轮/A0/Steward/trailer/docs/ui 等项均移入 `--legacy-all` 异步体检 |
+| **本地 pre-push & 宿主 `gh pr merge`** | `.githooks/pre-push`、`scripts/harness-gate/gh-pr-merge-guard.sh` | **4 项推送守卫 + 宿主合入守卫**：禁删分支/强推、禁脏工作树、PG 静态安全检查（`check-pg-migration-safety.ts`）、合前 DDL 自动审计（`check-ddl-audit-premerge.ts`），加宿主机 `/usr/local/bin/gh` 包装器拦截未过审 SQL PR 合入单主干 | `fix-trailers`、`file-size-ratchet`、`a0-monotonic` 仅设 `V5_SELFHOST_FULL_PRE_PUSH=1` 时运行 |
 | **PR / push CI** | `.github/workflows/v5-ci.yml` | `migration-precheck` + `migration-compat`（加法迁移）、`Biome`（增量）、无状态快门（`schedulers`/`agent-containers-sql`/`test-retries`/`integ-tiers`/`e2e-selectors`/`docs-links`/`ui-hard-gates`/`no-weak-downgrade`/`v5-route-sync`/`feature-flags-ttl`/`context-static`）、`security-sast`、`pg-migration-safety`、`rest-contract`、核心单测与 `watch-gate` | `file-size-ratchet`、`incident-ledger`、`monotonic-baselines`、`changelog-guard`、`a0-monotonic`、`ai-smells`/`complexity`/`clones` 棘轮、`debt-ttl`、`arch-steward`、`architecture`、`gate-couplings`、`githubMergedPrEquivalence` 均设 `continue-on-error: true` |
 | **发车列车** | `scripts/lib/v5-selfhost-governance-gates.sh`、`scripts/lib/v5-selfhost-train-guards.sh`、`deploy/v5/selfhost-release-gates.json` | 仅跑 `tier: "core"` 保命门（`security-sast`、`pg-migration-safety`、前端/`oc-memory-mcp` 生产构建、完整性/迁移兼容校验）+ `emergency_stop` / `cost-breaker` / `prod` 生产机硬锁 + 切流后 `/healthz` & retention 自动回滚 | 历史重型静态治理门、旧 proof 队列与 `fix-trailers` 默认跳过；按需全检设 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1` |
 
@@ -206,7 +206,7 @@
 ## 8. 常用本地验证与按需体检命令速查
 
 ```bash
-# 1. 本地默认保命快门（6 项 core 门，权威清单见 scripts/run-governance-fast.ts）
+# 1. 本地默认保命快门（9 项 core 门，权威清单见 scripts/run-governance-fast.ts）
 npm run check:governance:fast
 git config core.hooksPath .githooks
 
@@ -216,7 +216,8 @@ npm run check:ui-gates                                             # 改前端 U
 npm run check:route-sync                                           # 改敏感/memory 路由
 npm run check:rest-contract                                        # 改核心 5 域 REST 契约
 npm run lint:migration-order                                       # 改 PG 迁移编号
-npm run check:pg-migration-safety -- --base origin/feat/v5-aurora-rewrite # 改 PG SQL 迁移
+npm run check:pg-migration-safety -- --base origin/feat/v5-aurora-rewrite # 改 PG SQL 迁移（静态零停机安全）
+npm run check:ddl-audit:premerge -- --base origin/feat/v5-aurora-rewrite  # 改 PG SQL 迁移（合前 1+1 自动审计与内容凭证）
 npm run check:feature-flags-ttl                                    # 改 Feature Flag 注册表
 
 # 3. 核心包单测与构建
