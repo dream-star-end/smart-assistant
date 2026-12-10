@@ -129,6 +129,7 @@ const expectedSuffix = [
         // OCV5-1176: org workspace teams & governance (additive, single-trunk).
         '20261210002000_org_workspace_teams_governance',
         '20261210002001_org_invites_audit_governance',
+        '20261210034000_revoke_site_pay_balance_runtime_delete',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
