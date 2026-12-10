@@ -93,6 +93,8 @@ export type TouchDelegateInflightSurfaceInput = {
     nested?: boolean
     ownerRunId?: string
     preserveIdentity?: boolean
+    /** When true, only patch an existing row (never upsert a new/synthetic ghost row). */
+    updateOnly?: boolean
   }
 
 export function _touchDelegateInflightSurface(
@@ -103,9 +105,15 @@ export function _touchDelegateInflightSurface(
   try {
     const parentSessionKey = input.parentSessionKey
     if (!parentSessionKey) return
-    const jobId = DelegateInflightSurfaceStore.resolveJobId(input.jobId, input.progressRunId)
-    if (!jobId) return
     const store = this._ensureDelegateInflightSurface()
+    const lookupRunId = input.ownerRunId ?? input.progressRunId ?? input.runId
+    const jobId =
+      input.updateOnly && !input.jobId
+        ? lookupRunId
+          ? store.findJobIdByRunId(parentSessionKey, lookupRunId)
+          : undefined
+        : DelegateInflightSurfaceStore.resolveJobId(input.jobId, input.progressRunId)
+    if (!jobId) return
     const snap = this._delegateJobs?.snapshotOf(jobId)
     const fence = snap ? { fencingEpoch: snap.fencingEpoch, generation: snap.generation } : {}
     const patch = store.updateLive({
@@ -122,7 +130,7 @@ export function _touchDelegateInflightSurface(
       preserveIdentity: input.preserveIdentity,
       ...fence,
     })
-    if (patch) return
+    if (patch || input.updateOnly) return
     store.upsertEnqueue({
       jobId,
       parentSessionKey,
