@@ -10,17 +10,17 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { cronDelegateIdempotencyKey, delegateNotifyId } from '@openclaude/protocol'
-import { paths } from '@openclaude/storage'
-import { deliverNeedsConfirmationNotice, type CronDeliverFn } from './cronDelivery.js'
 import { CRON_CALLBACK_LEGACY_LANE } from './cronOriginSession.js'
 import {
   OCCURRENCE_DIR,
-  atomicWriteYaml,
+  disableCronJobInFile,
   durableJsonWrite,
   readOccurrence,
   readOccurrenceTape,
+  readSettledOccurrenceStrict,
   settleOccurrence,
   writeOccurrence,
+  writePendingConfirmationNotice,
 } from './cronStore.js'
 import {
   CRON_MAX_ATTEMPTS,
@@ -158,6 +158,7 @@ export function planCronRetry(
     code: string
     phase?: 'execution' | 'delivery'
     outputFile?: string
+    deliver?: string
     deliveryId?: string
   },
 ): { kind: 'retry'; entry: CronRetryEntry; delayMs: number } | { kind: 'exhausted'; attempts: number } {
@@ -172,6 +173,7 @@ export function planCronRetry(
     return { kind: 'exhausted', attempts: failures }
   }
   const delayMs = CRON_RETRY_DELAYS_MS[Math.min(failures - 1, CRON_RETRY_DELAYS_MS.length - 1)]
+  const deliver = args.deliver ?? previous?.deliver
   return {
     kind: 'retry',
     delayMs,
@@ -183,6 +185,7 @@ export function planCronRetry(
       code: args.code,
       phase,
       ...(phase === 'delivery' && args.outputFile ? { outputFile: args.outputFile } : {}),
+      ...(phase === 'delivery' && deliver ? { deliver } : {}),
       ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
     },
   }
@@ -403,9 +406,15 @@ export function patchLegacyCronNotifyIntentIfStamped(
   }
 }
 
+export interface PendingRecoveryNotice {
+  job: CronJob
+  deliveryContext: CronDeliveryContext
+}
+
 export interface ReconcileOccurrencesResult {
   lastRunDirty: boolean
   retryStateDirty: boolean
+  pendingNotices: PendingRecoveryNotice[]
 }
 
 function enqueueRecoveryRetry(
@@ -447,20 +456,19 @@ function enqueueRecoveryRetry(
     code: 'DELIVERY_PENDING',
     phase: 'delivery',
     outputFile,
+    deliver: job.deliver ?? 'local',
     deliveryId: occurrence.deliveryId,
   })
   return true
 }
 
 async function handleUnknownOccurrenceRecovery(args: {
-  file: CronFile
   job: CronJob
   occurrence: CronOccurrenceRecord
   lastRun: Record<string, number>
   retryState: Map<string, CronRetryEntry>
-  onDeliver: CronDeliverFn
 }): Promise<ReconcileOccurrencesResult> {
-  const { file, job, occurrence, lastRun, retryState, onDeliver } = args
+  const { job, occurrence, lastRun, retryState } = args
   let lastRunDirty = false
   let retryStateDirty = false
   if (lastRun[job.id] === undefined || lastRun[job.id]! < occurrence.dueMinuteKey) {
@@ -472,30 +480,33 @@ async function handleUnknownOccurrenceRecovery(args: {
     retryStateDirty = true
   }
   job.enabled = false
-  await atomicWriteYaml(paths.cronYaml, file)
-  settleOccurrence(occurrence, 'needs_confirmation')
-  await deliverNeedsConfirmationNotice({
-    job,
+  await disableCronJobInFile(job.id, job)
+  const notice: PendingRecoveryNotice = {
+    job: { ...job },
     deliveryContext: {
       dueMinuteKey: occurrence.dueMinuteKey,
       deliveryId: occurrence.deliveryId,
     },
-    onDeliver,
-    fromRecovery: true,
-  })
-  return { lastRunDirty, retryStateDirty }
+  }
+  // Persist the pending notice BEFORE settling the occurrence so a subsequent crash or
+  // last-run write error cannot lose the confirmation alert across restarts.
+  writePendingConfirmationNotice(notice)
+  settleOccurrence(occurrence, 'needs_confirmation')
+  return {
+    lastRunDirty,
+    retryStateDirty,
+    pendingNotices: [notice],
+  }
 }
 
 async function reconcileSingleOccurrence(args: {
-  file: CronFile
   job: CronJob
   occurrence: CronOccurrenceRecord
   lastRun: Record<string, number>
   retryState: Map<string, CronRetryEntry>
   completedRetryIds: Set<string>
-  onDeliver: CronDeliverFn
 }): Promise<ReconcileOccurrencesResult> {
-  const { file, job, occurrence, lastRun, retryState, completedRetryIds, onDeliver } = args
+  const { job, occurrence, lastRun, retryState, completedRetryIds } = args
   if (
     job.resume === 'origin-session' &&
     (occurrence.state === 'executing' || occurrence.state === 'completed')
@@ -512,7 +523,7 @@ async function reconcileSingleOccurrence(args: {
       lastRunDirty = true
     }
     completedRetryIds.add(job.id)
-    return { lastRunDirty, retryStateDirty: false }
+    return { lastRunDirty, retryStateDirty: false, pendingNotices: [] }
   }
   const recovery = classifyCronOccurrenceRecovery(
     occurrence,
@@ -522,34 +533,36 @@ async function reconcileSingleOccurrence(args: {
     return {
       lastRunDirty: false,
       retryStateDirty: enqueueRecoveryRetry(retryState, job, occurrence, 'rerun'),
+      pendingNotices: [],
     }
   }
   if (recovery === 'deliver_only' && (job.deliver ?? 'local') === 'local') {
     settleOccurrence(occurrence)
-    return { lastRunDirty: false, retryStateDirty: false }
+    return { lastRunDirty: false, retryStateDirty: false, pendingNotices: [] }
   }
   if (recovery === 'deliver_only') {
     return {
       lastRunDirty: false,
       retryStateDirty: enqueueRecoveryRetry(retryState, job, occurrence, 'deliver_only'),
+      pendingNotices: [],
     }
   }
   if (recovery === 'unknown') {
     return handleUnknownOccurrenceRecovery({
-      file,
       job,
       occurrence,
       lastRun,
       retryState,
-      onDeliver,
     })
   }
   if (recovery === 'done') settleOccurrence(occurrence)
-  return { lastRunDirty: false, retryStateDirty: false }
+  return { lastRunDirty: false, retryStateDirty: false, pendingNotices: [] }
 }
 
 /**
  * Reconcile unsettled occurrence files on tick startup before evaluating due jobs.
+ * Never awaits external delivery inside the scan lock; returns pending recovery
+ * notices for asynchronous delivery after the scan lock is released.
  */
 export async function reconcilePendingOccurrences(args: {
   file: CronFile
@@ -558,49 +571,75 @@ export async function reconcilePendingOccurrences(args: {
   lastRun: Record<string, number>
   retryState: Map<string, CronRetryEntry>
   completedRetryIds: Set<string>
-  onDeliver: CronDeliverFn
+  activeJobIds?: ReadonlySet<string>
 }): Promise<ReconcileOccurrencesResult> {
-  const { file, occurrenceRecords, liveJobs, lastRun, retryState, completedRetryIds, onDeliver } =
-    args
+  const {
+    occurrenceRecords,
+    liveJobs,
+    lastRun,
+    retryState,
+    completedRetryIds,
+    activeJobIds,
+  } = args
   let lastRunDirty = false
   let retryStateDirty = false
+  const pendingNotices: PendingRecoveryNotice[] = []
   for (const occurrence of occurrenceRecords) {
+    if (activeJobIds?.has(occurrence.jobId)) continue
     const job = liveJobs.get(occurrence.jobId)
     if (!job || job.schedule !== occurrence.schedule) continue
     const res = await reconcileSingleOccurrence({
-      file,
       job,
       occurrence,
       lastRun,
       retryState,
       completedRetryIds,
-      onDeliver,
     })
     if (res.lastRunDirty) lastRunDirty = true
     if (res.retryStateDirty) retryStateDirty = true
+    if (res.pendingNotices.length > 0) pendingNotices.push(...res.pendingNotices)
   }
-  return { lastRunDirty, retryStateDirty }
+  return { lastRunDirty, retryStateDirty, pendingNotices }
+}
+
+export function isRetryCompatibleWithJob(job: CronJob, retry: CronRetryEntry): boolean {
+  if (job.schedule !== retry.schedule) return false
+  if (retry.phase === 'delivery' && retry.deliver !== undefined) {
+    if ((job.deliver ?? 'local') !== retry.deliver) return false
+  }
+  return true
 }
 
 /**
- * Prune retry entries belonging to removed, disabled, rescheduled, already-consumed,
- * or pre-creation jobs.
+ * Prune retry entries belonging to removed, disabled, rescheduled, channel-changed,
+ * already-consumed, already-settled, or pre-creation jobs.
+ * Active in-flight jobs and unreadable settled receipts (fail-closed) are preserved.
  */
 export function pruneStaleRetries(
   retryState: Map<string, CronRetryEntry>,
   liveJobs: Map<string, CronJob>,
   lastRun: Record<string, number>,
+  activeJobIds?: ReadonlySet<string>,
 ): boolean {
   let dirty = false
   for (const [jobId, retry] of retryState) {
+    if (activeJobIds?.has(jobId)) continue
     const job = liveJobs.get(jobId)
+    const settledRes = retry.deliveryId
+      ? readSettledOccurrenceStrict(retry.deliveryId)
+      : { status: 'missing' as const }
+    if (settledRes.status === 'error') {
+      // Fail-closed: cannot prove whether this deliveryId already settled; keep retry until readable.
+      continue
+    }
     const consumed = lastRun[jobId] !== undefined && lastRun[jobId]! >= retry.dueMinuteKey
     const predatesCreation =
       job?.createdAt !== undefined && retry.dueMinuteKey * 60_000 < job.createdAt
     if (
       !job ||
+      settledRes.status === 'settled' ||
       (job.enabled === false && !job.oneshot) ||
-      job.schedule !== retry.schedule ||
+      !isRetryCompatibleWithJob(job, retry) ||
       (consumed && retry.phase !== 'delivery') ||
       predatesCreation
     ) {

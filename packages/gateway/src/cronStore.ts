@@ -16,6 +16,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
@@ -28,6 +29,7 @@ import {
   MAX_RUN_HISTORY_PER_JOB,
   cronDeliveryId,
   stableCronErrorClass,
+  type CronDeliveryContext,
   type CronFile,
   type CronJob,
   type CronOccurrenceRecord,
@@ -44,8 +46,50 @@ export const RUN_HISTORY_FILE = join(paths.home, 'cron', 'run-history.json')
 export const OCCURRENCE_DIR = join(paths.home, 'cron', 'occurrences')
 export const OCCURRENCE_SETTLED_DIR = join(paths.home, 'cron', 'occurrences-settled')
 export const OCCURRENCE_TAPE_DIR = join(paths.home, 'cron', 'occurrence-tapes')
+export const PENDING_NOTICES_DIR = join(paths.home, 'cron', 'pending-notices')
 
 let _writeCounter = 0
+let _cronYamlVersion = 0
+let _cronYamlLock: Promise<void> = Promise.resolve()
+let _runHistoryLock: Promise<void> = Promise.resolve()
+
+/** Monotonic in-process counter bumped on every `cron.yaml` mutation. */
+export function getCronYamlVersion(): number {
+  return _cronYamlVersion
+}
+
+function isEnoentError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT'
+}
+
+/** Serialize read-modify-write operations on `cron.yaml` within this process. */
+export async function withCronYamlLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = _cronYamlLock
+  let release!: () => void
+  _cronYamlLock = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+  }
+}
+
+async function withRunHistoryLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = _runHistoryLock
+  let release!: () => void
+  _runHistoryLock = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+  }
+}
 
 const DEFAULT_JOBS: CronJob[] = [
   {
@@ -174,9 +218,13 @@ export async function atomicWriteYaml(filePath: string, data: unknown): Promise<
   const tmp = `${filePath}.${process.pid}.${++_writeCounter}.tmp`
   await writeFile(tmp, stringifyYaml(data))
   await rename(tmp, filePath)
+  if (filePath === paths.cronYaml) _cronYamlVersion += 1
 }
 
-export async function ensureCronFile(): Promise<CronFile> {
+/**
+ * Unlocked read/bootstrap/scrub helper — MUST ONLY be called while holding `withCronYamlLock`.
+ */
+export async function ensureCronFileUnlocked(): Promise<CronFile> {
   const path = paths.cronYaml
   if (!existsSync(path)) {
     await mkdir(dirname(path), { recursive: true })
@@ -192,10 +240,11 @@ export async function ensureCronFile(): Promise<CronFile> {
   try {
     const raw = await readFile(path, 'utf-8')
     const file = parseYaml(raw) as CronFile
+    if (!file || !Array.isArray(file.jobs)) return { jobs: [] }
     // Commercial images historically inherited the personal seed before
     // OC_SEED_DEFAULT_CRON=0 was introduced. Remove only byte-for-byte semantic
     // defaults; modified or user-created jobs remain untouched.
-    if (process.env.OC_SEED_DEFAULT_CRON === '0' && Array.isArray(file.jobs)) {
+    if (process.env.OC_SEED_DEFAULT_CRON === '0') {
       const kept = file.jobs.filter((job) => !isUntouchedDefaultCronJob(job))
       if (kept.length !== file.jobs.length) {
         file.jobs = kept
@@ -208,17 +257,104 @@ export async function ensureCronFile(): Promise<CronFile> {
   }
 }
 
-/** Helper to update a single job in the cron file (used by oneshot/auto-pause disable). */
-export async function saveCronFile(file: CronFile, updatedJob: CronJob): Promise<void> {
-  const idx = file.jobs.findIndex((j) => j.id === updatedJob.id)
-  if (idx >= 0) file.jobs[idx] = updatedJob
-  await atomicWriteYaml(paths.cronYaml, file)
+export async function ensureCronFile(): Promise<CronFile> {
+  const path = paths.cronYaml
+  try {
+    const raw = await readFile(path, 'utf-8')
+    const file = parseYaml(raw) as CronFile
+    if (!file || !Array.isArray(file.jobs)) return { jobs: [] }
+    if (
+      process.env.OC_SEED_DEFAULT_CRON === '0' &&
+      file.jobs.some((job) => isUntouchedDefaultCronJob(job))
+    ) {
+      return withCronYamlLock(() => ensureCronFileUnlocked())
+    }
+    return file
+  } catch (err) {
+    if (isEnoentError(err)) {
+      return withCronYamlLock(() => ensureCronFileUnlocked())
+    }
+    return { jobs: [] }
+  }
+}
+
+/** Helper to update a single job in the cron file under the cron.yaml mutex. */
+export async function saveCronFile(_file: CronFile, updatedJob: CronJob): Promise<void> {
+  await withCronYamlLock(async () => {
+    const latest = await ensureCronFileUnlocked()
+    const idx = latest.jobs.findIndex((j) => j.id === updatedJob.id)
+    if (idx >= 0) {
+      latest.jobs[idx] = updatedJob
+      await atomicWriteYaml(paths.cronYaml, latest)
+    }
+  })
+}
+
+export type CronJobDisableExpected = Pick<CronJob, 'schedule' | 'oneshot' | 'createdAt'>
+
+/**
+ * Disable a single job in `cron.yaml` without clobbering concurrent edits to other jobs or fields.
+ * When `expected` is provided, skips disabling if the job definition has been replaced/rescheduled
+ * or converted between oneshot and recurring since execution began.
+ */
+export async function disableCronJobInFile(
+  jobId: string,
+  expected?: CronJobDisableExpected,
+): Promise<CronFile> {
+  return withCronYamlLock(async () => {
+    const latest = await ensureCronFileUnlocked()
+    const target = latest.jobs.find((j) => j.id === jobId)
+    if (target && target.enabled !== false) {
+      if (
+        expected &&
+        (target.schedule !== expected.schedule ||
+          Boolean(target.oneshot) !== Boolean(expected.oneshot) ||
+          target.createdAt !== expected.createdAt)
+      ) {
+        return latest
+      }
+      target.enabled = false
+      await atomicWriteYaml(paths.cronYaml, latest)
+    }
+    return latest
+  })
+}
+
+/** Remove jobs matching `shouldRemove` from `cron.yaml` under the cron.yaml mutex. */
+export async function pruneCronJobsInFile(
+  shouldRemove: (job: CronJob) => boolean,
+): Promise<{ file: CronFile; removedCount: number }> {
+  return withCronYamlLock(async () => {
+    const latest = await ensureCronFileUnlocked()
+    const before = latest.jobs.length
+    latest.jobs = latest.jobs.filter((job) => !shouldRemove(job))
+    const removedCount = before - latest.jobs.length
+    if (removedCount > 0) {
+      await atomicWriteYaml(paths.cronYaml, latest)
+    }
+    return { file: latest, removedCount }
+  })
+}
+
+/** Strict loader for read-modify-write paths: only ENOENT is treated as empty; EIO/corrupt JSON throws. */
+export async function loadLastRunStrict(): Promise<Record<string, number>> {
+  let raw: string
+  try {
+    raw = await readFile(LAST_RUN_FILE, 'utf-8')
+  } catch (err) {
+    if (isEnoentError(err)) return {}
+    throw err
+  }
+  const parsed = JSON.parse(raw) as unknown
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Invalid last-run.json payload')
+  }
+  return parsed as Record<string, number>
 }
 
 export async function loadLastRun(): Promise<Record<string, number>> {
-  if (!existsSync(LAST_RUN_FILE)) return {}
   try {
-    return JSON.parse(await readFile(LAST_RUN_FILE, 'utf-8')) as Record<string, number>
+    return await loadLastRunStrict()
   } catch {
     return {}
   }
@@ -228,24 +364,40 @@ export async function saveLastRun(map: Record<string, number>): Promise<void> {
   await atomicWriteJson(LAST_RUN_FILE, map, { syncDir: false })
 }
 
-export async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
-  if (!existsSync(RUN_HISTORY_FILE)) return {}
+function parseRunHistoryObject(parsed: unknown): Record<string, CronRunRecord[]> {
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Invalid run-history.json payload')
+  }
+  const out: Record<string, CronRunRecord[]> = {}
+  for (const [jobId, rows] of Object.entries(parsed)) {
+    if (!Array.isArray(rows)) continue
+    out[jobId] = rows.filter(
+      (r): r is CronRunRecord =>
+        typeof r === 'object' &&
+        r !== null &&
+        typeof (r as CronRunRecord).id === 'string' &&
+        typeof (r as CronRunRecord).startedAt === 'number' &&
+        typeof (r as CronRunRecord).finishedAt === 'number',
+    )
+  }
+  return out
+}
+
+/** Strict loader for read-modify-write paths: only ENOENT is treated as empty; EIO/corrupt JSON throws. */
+export async function loadRunHistoryStrict(): Promise<Record<string, CronRunRecord[]>> {
+  let raw: string
   try {
-    const parsed = JSON.parse(await readFile(RUN_HISTORY_FILE, 'utf-8')) as unknown
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
-    const out: Record<string, CronRunRecord[]> = {}
-    for (const [jobId, rows] of Object.entries(parsed)) {
-      if (!Array.isArray(rows)) continue
-      out[jobId] = rows.filter(
-        (r): r is CronRunRecord =>
-          typeof r === 'object' &&
-          r !== null &&
-          typeof (r as CronRunRecord).id === 'string' &&
-          typeof (r as CronRunRecord).startedAt === 'number' &&
-          typeof (r as CronRunRecord).finishedAt === 'number',
-      )
-    }
-    return out
+    raw = await readFile(RUN_HISTORY_FILE, 'utf-8')
+  } catch (err) {
+    if (isEnoentError(err)) return {}
+    throw err
+  }
+  return parseRunHistoryObject(JSON.parse(raw) as unknown)
+}
+
+export async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
+  try {
+    return await loadRunHistoryStrict()
   } catch {
     return {}
   }
@@ -256,29 +408,34 @@ export async function saveRunHistory(map: Record<string, CronRunRecord[]>): Prom
 }
 
 export async function appendRunHistory(record: CronRunRecord): Promise<void> {
-  try {
-    const history = await loadRunHistory()
-    const prev = history[record.jobId] ?? []
-    history[record.jobId] = [record, ...prev].slice(0, MAX_RUN_HISTORY_PER_JOB)
-    await saveRunHistory(history)
-  } catch (err) {
-    logger.warn(`appendRunHistory failed for ${record.jobId}`, {
-      jobId: record.jobId,
-      errorClass: stableCronErrorClass(err),
-    })
-  }
+  await withRunHistoryLock(async () => {
+    try {
+      const history = await loadRunHistoryStrict()
+      const prev = history[record.jobId] ?? []
+      history[record.jobId] = [record, ...prev].slice(0, MAX_RUN_HISTORY_PER_JOB)
+      await saveRunHistory(history)
+    } catch (err) {
+      logger.warn(`appendRunHistory failed for ${record.jobId}`, {
+        jobId: record.jobId,
+        errorClass: stableCronErrorClass(err),
+      })
+    }
+  })
 }
 
 export async function removeJobRunHistory(id: string): Promise<void> {
-  try {
-    const history = await loadRunHistory()
-    if (history[id]) {
-      delete history[id]
-      await saveRunHistory(history)
+  await withRunHistoryLock(async () => {
+    try {
+      const history = await loadRunHistoryStrict()
+      if (history[id]) {
+        delete history[id]
+        await saveRunHistory(history)
+      }
+    } catch {
+      // Best-effort cleanup: removing a job must succeed even if run-history.json is unreadable,
+      // without overwriting an unreadable ledger with an empty map.
     }
-  } catch {
-    // Best-effort cleanup: removing a job must succeed even if run-history.json is unreadable.
-  }
+  })
 }
 
 function isValidRetryOutputFile(phase: 'execution' | 'delivery', outputFile: unknown): boolean {
@@ -315,6 +472,10 @@ function parseCronRetryEntry(jobId: string, value: unknown): CronRetryEntry | nu
     typeof row.deliveryId === 'string' && /^[A-Za-z0-9._:-]{8,128}$/.test(row.deliveryId)
       ? row.deliveryId
       : cronDeliveryId(jobId, Number(row.dueMinuteKey))
+  const deliver =
+    typeof row.deliver === 'string' && row.deliver.length >= 1 && row.deliver.length <= 128
+      ? row.deliver
+      : undefined
   return {
     dueMinuteKey: row.dueMinuteKey!,
     schedule: row.schedule,
@@ -323,21 +484,35 @@ function parseCronRetryEntry(jobId: string, value: unknown): CronRetryEntry | nu
     code: row.code,
     phase,
     ...(phase === 'delivery' ? { outputFile: row.outputFile! } : {}),
+    ...(deliver ? { deliver } : {}),
     deliveryId,
   }
 }
 
-export async function loadRetryState(): Promise<Map<string, CronRetryEntry>> {
-  if (!existsSync(RETRY_STATE_FILE)) return new Map()
+/** Strict loader for read-modify-write paths: only ENOENT is treated as empty; EIO/corrupt JSON throws. */
+export async function loadRetryStateStrict(): Promise<Map<string, CronRetryEntry>> {
+  let raw: string
   try {
-    const parsed = JSON.parse(await readFile(RETRY_STATE_FILE, 'utf8')) as unknown
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return new Map()
-    const out = new Map<string, CronRetryEntry>()
-    for (const [jobId, value] of Object.entries(parsed)) {
-      const entry = parseCronRetryEntry(jobId, value)
-      if (entry) out.set(jobId, entry)
-    }
-    return out
+    raw = await readFile(RETRY_STATE_FILE, 'utf8')
+  } catch (err) {
+    if (isEnoentError(err)) return new Map()
+    throw err
+  }
+  const parsed = JSON.parse(raw) as unknown
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Invalid retry-state.json payload')
+  }
+  const out = new Map<string, CronRetryEntry>()
+  for (const [jobId, value] of Object.entries(parsed)) {
+    const entry = parseCronRetryEntry(jobId, value)
+    if (entry) out.set(jobId, entry)
+  }
+  return out
+}
+
+export async function loadRetryState(): Promise<Map<string, CronRetryEntry>> {
+  try {
+    return await loadRetryStateStrict()
   } catch {
     return new Map()
   }
@@ -401,6 +576,123 @@ export function readOccurrence(deliveryId: string): CronOccurrenceRecord | null 
   } catch {
     return null
   }
+}
+
+export type SettledOccurrenceReadResult =
+  | { status: 'missing' }
+  | { status: 'settled'; record: CronOccurrenceRecord }
+  | { status: 'error'; error: unknown }
+
+/**
+ * Strictly inspect `occurrences-settled/` for a durable terminal receipt.
+ * Distinguishes ENOENT (`missing`) from I/O or JSON parse failures (`error`) so callers
+ * fail closed instead of treating an unreadable receipt as non-existent.
+ */
+export function readSettledOccurrenceStrict(deliveryId: string): SettledOccurrenceReadResult {
+  const filePath = join(OCCURRENCE_SETTLED_DIR, `${deliveryId}.json`)
+  let text: string
+  try {
+    text = readFileSync(filePath, 'utf8')
+  } catch (err) {
+    if (isEnoentError(err)) return { status: 'missing' }
+    return { status: 'error', error: err }
+  }
+  try {
+    const raw = JSON.parse(text) as CronOccurrenceRecord
+    if (raw?.version === 1 && raw.deliveryId === deliveryId) {
+      return { status: 'settled', record: raw }
+    }
+    return { status: 'error', error: new Error('Invalid settled occurrence payload') }
+  } catch (err) {
+    return { status: 'error', error: err }
+  }
+}
+
+/** Read a durable terminal receipt from `occurrences-settled/` if this deliveryId already settled. */
+export function readSettledOccurrence(deliveryId: string): CronOccurrenceRecord | null {
+  const res = readSettledOccurrenceStrict(deliveryId)
+  return res.status === 'settled' ? res.record : null
+}
+
+/** Remove an unexecuted `prepared` occurrence (e.g. when a deferred job is deleted or rescheduled). */
+export function deletePreparedOccurrence(deliveryId: string): void {
+  try {
+    const record = readOccurrence(deliveryId)
+    if (record?.state === 'prepared') {
+      unlinkSync(occurrencePath(deliveryId))
+    }
+  } catch {
+    // Best-effort cleanup of stale prepared occurrences.
+  }
+}
+
+export interface PersistedRecoveryNotice {
+  version: 1
+  job: CronJob
+  deliveryContext: CronDeliveryContext
+  createdAt: number
+}
+
+export function writePendingConfirmationNotice(notice: {
+  job: CronJob
+  deliveryContext: CronDeliveryContext
+}): void {
+  const filePath = join(PENDING_NOTICES_DIR, `${notice.deliveryContext.deliveryId}.json`)
+  const payload: PersistedRecoveryNotice = {
+    version: 1,
+    job: { ...notice.job },
+    deliveryContext: { ...notice.deliveryContext },
+    createdAt: Date.now(),
+  }
+  durableJsonWrite(filePath, payload)
+}
+
+export async function deletePendingConfirmationNotice(deliveryId: string): Promise<void> {
+  const filePath = join(PENDING_NOTICES_DIR, `${deliveryId}.json`)
+  try {
+    await unlink(filePath)
+  } catch (err) {
+    if (!isEnoentError(err)) {
+      logger.warn(`failed to delete pending confirmation notice ${deliveryId}`, {
+        deliveryId,
+        errorClass: stableCronErrorClass(err),
+      })
+    }
+  }
+}
+
+export async function loadPendingConfirmationNotices(): Promise<
+  Array<{ job: CronJob; deliveryContext: CronDeliveryContext }>
+> {
+  if (!existsSync(PENDING_NOTICES_DIR)) return []
+  let names: string[]
+  try {
+    names = await readdir(PENDING_NOTICES_DIR)
+  } catch {
+    return []
+  }
+  const out: Array<{ job: CronJob; deliveryContext: CronDeliveryContext }> = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    try {
+      const raw = JSON.parse(
+        await readFile(join(PENDING_NOTICES_DIR, name), 'utf8'),
+      ) as PersistedRecoveryNotice
+      if (
+        raw?.version === 1 &&
+        raw.job &&
+        typeof raw.job.id === 'string' &&
+        raw.deliveryContext &&
+        typeof raw.deliveryContext.deliveryId === 'string' &&
+        name === `${raw.deliveryContext.deliveryId}.json`
+      ) {
+        out.push({ job: raw.job, deliveryContext: raw.deliveryContext })
+      }
+    } catch {
+      // Ignore unreadable/corrupt notice files so they do not block scheduling.
+    }
+  }
+  return out
 }
 
 export function appendOccurrenceTape(deliveryId: string, event: unknown): number {

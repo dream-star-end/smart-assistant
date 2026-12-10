@@ -27,10 +27,9 @@ import {
 import {
   appendOccurrenceTape,
   appendRunHistory,
-  ensureCronFile,
+  disableCronJobInFile,
   readOccurrence,
   readOccurrenceTape,
-  saveCronFile,
   settleOccurrence,
   writeOccurrence,
 } from './cronStore.js'
@@ -40,6 +39,7 @@ import {
   stableCronErrorClass,
   type CronDelegateHeartbeat,
   type CronDeliveryContext,
+  type CronFile,
   type CronJob,
   type CronOccurrenceRecord,
   type CronRetryEntry,
@@ -69,6 +69,12 @@ export interface ScheduledJobMutableFlags {
   cronDelegateJobId?: string
   cronHeartbeat?: CronDelegateHeartbeat
 }
+
+export type RetryStateMutator = (
+  mutate: (map: Map<string, CronRetryEntry>) => boolean,
+) => Promise<void>
+
+export type RecordLastRunFn = (jobId: string, dueMinuteKey: number) => Promise<void>
 
 export function buildRunRecord(args: {
   id: string
@@ -101,8 +107,8 @@ export function buildRunRecord(args: {
 
 async function consumeScheduledOccurrence(args: {
   delegateJobs: DelegateJobStore | undefined
-  retryState: Map<string, CronRetryEntry>
-  persistRetryState: () => Promise<void>
+  mutateRetryState: RetryStateMutator
+  onCronFileUpdated?: (file: CronFile) => void
   job: CronJob
   agent: AgentDef
   existingRetry: CronRetryEntry | undefined
@@ -112,8 +118,8 @@ async function consumeScheduledOccurrence(args: {
 }): Promise<void> {
   const {
     delegateJobs,
-    retryState,
-    persistRetryState,
+    mutateRetryState,
+    onCronFileUpdated,
     job,
     agent,
     existingRetry,
@@ -154,33 +160,35 @@ async function consumeScheduledOccurrence(args: {
     ...(delegateJobId ? { delegateJobId } : {}),
   }
   if (!readOccurrence(deliveryContext.deliveryId)) writeOccurrence(record)
-  retryState.set(job.id, {
-    dueMinuteKey,
-    schedule: job.schedule,
-    failures: Math.max(1, existingRetry?.failures ?? 1),
-    nextAttemptAt: 0,
-    code: 'OCCURRENCE_PREPARED',
-    phase: 'execution',
-    deliveryId: deliveryContext.deliveryId,
+  await mutateRetryState((retryState) => {
+    retryState.set(job.id, {
+      dueMinuteKey,
+      schedule: job.schedule,
+      failures: Math.max(1, existingRetry?.failures ?? 1),
+      nextAttemptAt: 0,
+      code: 'OCCURRENCE_PREPARED',
+      phase: 'execution',
+      deliveryId: deliveryContext.deliveryId,
+    })
+    return true
   })
-  await persistRetryState()
   flags.retryStateDirty = false
   if (job.oneshot && job.enabled !== false) {
     job.enabled = false
-    await saveCronFile(await ensureCronFile(), job)
+    const updated = await disableCronJobInFile(job.id, job)
+    onCronFileUpdated?.(updated)
   }
 }
 
 async function markScheduledSubmitStarted(args: {
   delegateJobs: DelegateJobStore | undefined
-  persistLastRun: (map: Record<string, number>) => Promise<void>
+  recordLastRun: RecordLastRunFn
   job: CronJob
   dueMinuteKey: number
-  lastRun: Record<string, number>
   deliveryContext: CronDeliveryContext
   flags: ScheduledJobMutableFlags
 }): Promise<void> {
-  const { delegateJobs, persistLastRun, job, dueMinuteKey, lastRun, deliveryContext, flags } = args
+  const { delegateJobs, recordLastRun, job, dueMinuteKey, deliveryContext, flags } = args
   const record = readOccurrence(deliveryContext.deliveryId)
   const isOrigin = job.resume === 'origin-session'
   const tolerated = isOrigin && (record?.state === 'executing' || record?.state === 'completed')
@@ -202,8 +210,7 @@ async function markScheduledSubmitStarted(args: {
     writeOccurrence({ ...record, state: 'executing', updatedAt: Date.now() })
   }
   if (!isOrigin) {
-    lastRun[job.id] = dueMinuteKey
-    await persistLastRun(lastRun)
+    await recordLastRun(job.id, dueMinuteKey)
     flags.lastRunDirty = false
   }
 }
@@ -276,9 +283,9 @@ export interface BuildScheduledDurabilityHooksArgs {
   heartbeatSetInterval: typeof setInterval
   heartbeatClearInterval: typeof clearInterval
   sessions: SessionManager
-  retryState: Map<string, CronRetryEntry>
-  persistRetryState: () => Promise<void>
-  persistLastRun: (map: Record<string, number>) => Promise<void>
+  mutateRetryState: RetryStateMutator
+  recordLastRun: RecordLastRunFn
+  onCronFileUpdated?: (file: CronFile) => void
   stageDeliveryOutbox: (
     job: CronJob,
     dueMinuteKey: number,
@@ -291,7 +298,6 @@ export interface BuildScheduledDurabilityHooksArgs {
   existingRetry: CronRetryEntry | undefined
   dueMinuteKey: number
   nowEpoch: number
-  lastRun: Record<string, number>
   deliveryContext: CronDeliveryContext
   flags: ScheduledJobMutableFlags
 }
@@ -353,7 +359,7 @@ export function buildScheduledDurabilityHooksImpl(
 
 export async function handleRetryableScheduledOutcomeImpl(args: {
   retryState: Map<string, CronRetryEntry>
-  persistRetryState: () => Promise<void>
+  mutateRetryState: RetryStateMutator
   onDeliver: CronDeliverFn
   job: CronJob
   existingRetry: CronRetryEntry | undefined
@@ -365,7 +371,7 @@ export async function handleRetryableScheduledOutcomeImpl(args: {
 }): Promise<'scheduled_retry' | { kind: 'terminal_failure'; code: string }> {
   const {
     retryState,
-    persistRetryState,
+    mutateRetryState,
     onDeliver,
     job,
     existingRetry,
@@ -382,11 +388,14 @@ export async function handleRetryableScheduledOutcomeImpl(args: {
     code: outcome.code,
     phase: outcome.retry?.phase,
     outputFile: outcome.retry?.phase === 'delivery' ? outcome.retry.outputFile : undefined,
+    deliver: job.deliver ?? 'local',
     deliveryId: deliveryContext.deliveryId,
   })
   if (planned.kind === 'retry') {
-    retryState.set(job.id, planned.entry)
-    await persistRetryState()
+    await mutateRetryState((map) => {
+      map.set(job.id, planned.entry)
+      return true
+    })
     flags.retryStateDirty = false
     logger.warn(`job ${job.id} will retry after transient failure`, {
       jobId: job.id,
@@ -471,30 +480,28 @@ function settleDelegateProjection(args: {
 
 export async function settleScheduledOutcomeImpl(args: {
   delegateJobs: DelegateJobStore | undefined
-  retryState: Map<string, CronRetryEntry>
-  persistLastRun: (map: Record<string, number>) => Promise<void>
+  mutateRetryState: RetryStateMutator
+  recordLastRun: RecordLastRunFn
+  onCronFileUpdated?: (file: CronFile) => void
   onDeliver: CronDeliverFn
   job: CronJob
   dueMinuteKey: number
   deliveryContext: CronDeliveryContext
   outcome: CronRunOutcome
-  lastRun: Record<string, number>
-  completedRetryIds: Set<string>
   runStartedAt: number
   runCapture: CronRunCapture
   flags: ScheduledJobMutableFlags
 }): Promise<void> {
   const {
     delegateJobs,
-    retryState,
-    persistLastRun,
+    mutateRetryState,
+    recordLastRun,
+    onCronFileUpdated,
     onDeliver,
     job,
     dueMinuteKey,
     deliveryContext,
     outcome,
-    lastRun,
-    completedRetryIds,
     runStartedAt,
     runCapture,
     flags,
@@ -503,7 +510,8 @@ export async function settleScheduledOutcomeImpl(args: {
     const occurrence = readOccurrence(deliveryContext.deliveryId)
     if (occurrence?.state === 'executing' && outcome.code === 'EXECUTION_ERROR') {
       job.enabled = false
-      await saveCronFile(await ensureCronFile(), job)
+      const updated = await disableCronJobInFile(job.id, job)
+      onCronFileUpdated?.(updated)
       settleOccurrence(occurrence, 'needs_confirmation')
       await deliverNeedsConfirmationNotice({
         job,
@@ -516,18 +524,21 @@ export async function settleScheduledOutcomeImpl(args: {
     }
   }
   settleDelegateProjection({ delegateJobs, job, dueMinuteKey, deliveryContext, outcome, flags })
-  lastRun[job.id] = dueMinuteKey
-  flags.lastRunDirty = true
   if (job.oneshot) {
     try {
-      await persistLastRun(lastRun)
+      await recordLastRun(job.id, dueMinuteKey)
       flags.lastRunDirty = false
     } finally {
       job.enabled = false
-      await saveCronFile(await ensureCronFile(), job)
+      const updated = await disableCronJobInFile(job.id, job)
+      onCronFileUpdated?.(updated)
     }
+  } else {
+    await recordLastRun(job.id, dueMinuteKey)
+    flags.lastRunDirty = false
   }
-  if (retryState.has(job.id)) completedRetryIds.add(job.id)
+  await mutateRetryState((map) => map.delete(job.id))
+  flags.retryStateDirty = false
   const runFinishedAt = Date.now()
   await appendRunHistory(
     buildRunRecord({

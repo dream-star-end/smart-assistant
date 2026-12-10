@@ -7,7 +7,7 @@
  * `cronModelPolicy`, `cronOriginSession`, `cronProject`).
  */
 
-import { type AgentDef, type OpenClaudeConfig, paths, readAgentsConfig } from '@openclaude/storage'
+import { type AgentDef, type OpenClaudeConfig, readAgentsConfig } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
 import { isAllowedCronDeliverValue } from './cronChannels.js'
 import {
@@ -19,11 +19,12 @@ import {
   type CronJobUpdates,
   type CronJobWithMeta,
 } from './cronCrud.js'
-import { retryArchivedDeliveryJob } from './cronDelivery.js'
+import { deliverNeedsConfirmationNotice, retryArchivedDeliveryJob } from './cronDelivery.js'
 import {
   deriveCronIndexPayload,
   getCatchupMinutes,
   getLocalDate,
+  getMaxConcurrentJobs,
   resolveCronOccurrence,
 } from './cronExpr.js'
 import {
@@ -35,20 +36,29 @@ import {
 import type { CronOriginFireResult } from './cronOriginSession.js'
 import type { CronProjectPorts, CronProjectResolution } from './cronProject.js'
 import {
+  isRetryCompatibleWithJob,
   pruneStaleRetries,
   reconcilePendingOccurrences,
   resolveCronDelegateJobId,
+  type PendingRecoveryNotice,
 } from './cronRecovery.js'
 import {
   appendRunHistory,
-  atomicWriteYaml,
   cleanupOldCronOutputs,
+  deletePendingConfirmationNotice,
+  deletePreparedOccurrence,
   ensureCronFile,
-  loadLastRun,
+  getCronYamlVersion,
+  loadLastRunStrict,
   loadOccurrenceRecords,
-  loadRetryState,
+  loadPendingConfirmationNotices,
+  loadRetryStateStrict,
+  pruneCronJobsInFile,
+  readOccurrence,
+  readSettledOccurrenceStrict,
   saveLastRun,
   saveRetryState,
+  writeOccurrence,
 } from './cronStore.js'
 import {
   buildRunRecord,
@@ -93,10 +103,29 @@ export class CronScheduler {
   public heartbeatClearInterval: typeof clearInterval = clearInterval
   /** Test seam: awaited after origin-session claim/ACK and before archive. */
   public afterOriginClaim?: () => void | Promise<void>
+  /** Optional concurrency cap override for scheduled jobs (default: OC_CRON_MAX_CONCURRENT_JOBS / 16). */
+  public maxConcurrentJobs?: number
   private timer: NodeJS.Timeout | null = null
   private bootTickTimer: NodeJS.Timeout | null = null
   private stopped = false
-  private running = false
+  /** Protects the fast scan/reconcile/dispatch phase only; never held while jobs execute. */
+  private scanning = false
+  /** Per-jobId in-flight scheduled runs: prevents same-job re-entry while allowing distinct jobs to run concurrently. */
+  private readonly activeScheduledJobs = new Map<string, Promise<void>>()
+  /** FIFO waiting queue of due jobs deferred by concurrency cap; preserves original dueMinuteKey and prevents starvation. */
+  private readonly deferredDueQueue = new Map<
+    string,
+    {
+      dueMinuteKey: number
+      deliveryId: string
+      schedule: string
+      deliver: string
+      oneshot?: boolean
+      createdAt?: number
+    }
+  >()
+  /** Deduplicates asynchronous recovery confirmation notices delivered outside the scan lock. */
+  private readonly inflightRecoveryNotices = new Set<string>()
   private readonly activeHeartbeats = new Set<CronDelegateHeartbeat>()
   /** Reference to last-active-channel map for heartbeat session routing. */
   public lastActiveChannel?: Map<string, CronLastActiveEntry>
@@ -107,9 +136,53 @@ export class CronScheduler {
   /** job.id → 连续「余额不足」失败次数(内存态,成功产出即清零)。 */
   private creditFailStreak = new Map<string, number>()
   /** Retry state is persisted and bound to the exact due minute + schedule. */
-  private retryState = new Map<string, CronRetryEntry>()
+  private readonly retryState = new Map<string, CronRetryEntry>()
+  /** Serialized queues preventing concurrent jobs/ticks from lost-updating shared JSON files. */
+  private lastRunWriteQueue: Promise<void> = Promise.resolve()
+  private retryStateWriteQueue: Promise<void> = Promise.resolve()
   /** Prevents overlapping manual "Run Now" triggers for the same job id. */
   private activeManualRuns = new Set<string>()
+
+  private resolveMaxConcurrentJobs(): number {
+    if (
+      typeof this.maxConcurrentJobs === 'number' &&
+      Number.isSafeInteger(this.maxConcurrentJobs) &&
+      this.maxConcurrentJobs >= 1
+    ) {
+      return this.maxConcurrentJobs
+    }
+    return getMaxConcurrentJobs()
+  }
+
+  private enqueueLastRunOp<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.lastRunWriteQueue
+    let release!: () => void
+    this.lastRunWriteQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return prev.then(async () => {
+      try {
+        return await fn()
+      } finally {
+        release()
+      }
+    })
+  }
+
+  private enqueueRetryStateOp<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.retryStateWriteQueue
+    let release!: () => void
+    this.retryStateWriteQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return prev.then(async () => {
+      try {
+        return await fn()
+      } finally {
+        release()
+      }
+    })
+  }
 
   private async persistRetryState(): Promise<void> {
     await saveRetryState(this.retryState)
@@ -117,6 +190,46 @@ export class CronScheduler {
 
   private async persistLastRun(map: Record<string, number>): Promise<void> {
     await saveLastRun(map)
+  }
+
+  private recordJobLastRun(jobId: string, dueMinuteKey: number): Promise<void> {
+    return this.enqueueLastRunOp(async () => {
+      const latest = await loadLastRunStrict()
+      if (latest[jobId] !== undefined && latest[jobId]! >= dueMinuteKey) return
+      latest[jobId] = dueMinuteKey
+      await this.persistLastRun(latest)
+    })
+  }
+
+  private recordJobLastRunBatch(updates: Array<[string, number]>): Promise<void> {
+    if (updates.length === 0) return Promise.resolve()
+    return this.enqueueLastRunOp(async () => {
+      const latest = await loadLastRunStrict()
+      let changed = false
+      for (const [jobId, dueMinuteKey] of updates) {
+        if (latest[jobId] === undefined || latest[jobId]! < dueMinuteKey) {
+          latest[jobId] = dueMinuteKey
+          changed = true
+        }
+      }
+      if (!changed) return
+      await this.persistLastRun(latest)
+    })
+  }
+
+  private mutateRetryState(mutate: (map: Map<string, CronRetryEntry>) => boolean): Promise<void> {
+    return this.enqueueRetryStateOp(async () => {
+      const snapshot = new Map(this.retryState)
+      const changed = mutate(this.retryState)
+      if (!changed) return
+      try {
+        await this.persistRetryState()
+      } catch (err) {
+        this.retryState.clear()
+        for (const [k, v] of snapshot) this.retryState.set(k, v)
+        throw err
+      }
+    })
   }
 
   private async stageDeliveryOutbox(
@@ -133,15 +246,20 @@ export class CronScheduler {
       code: 'DELIVERY_PENDING',
       phase: 'delivery',
       outputFile,
+      deliver: job.deliver ?? 'local',
       deliveryId: cronDeliveryId(job.id, dueMinuteKey),
     }
-    this.retryState.set(job.id, entry)
-    try {
-      await this.persistRetryState()
-    } catch (err) {
-      this.retryState.delete(job.id)
-      throw err
-    }
+    await this.enqueueRetryStateOp(async () => {
+      const prev = this.retryState.get(job.id)
+      this.retryState.set(job.id, entry)
+      try {
+        await this.persistRetryState()
+      } catch (err) {
+        if (prev === undefined) this.retryState.delete(job.id)
+        else this.retryState.set(job.id, prev)
+        throw err
+      }
+    })
   }
 
   constructor(
@@ -184,17 +302,15 @@ export class CronScheduler {
     const initialFile = await ensureCronFile()
     this.maybePushCronIndex(initialFile)
     this.timer = setInterval(() => {
-      if (this.stopped) return
-      if (!this.running) {
-        this.tick().catch((err) =>
-          logger.error('tick failed', { errorClass: stableCronErrorClass(err) }),
-        )
-      }
+      if (this.stopped || this.scanning) return
+      this.dispatchDueTick().catch((err) =>
+        logger.error('tick failed', { errorClass: stableCronErrorClass(err) }),
+      )
     }, 60_000)
     this.bootTickTimer = setTimeout(() => {
       this.bootTickTimer = null
-      if (this.stopped) return
-      this.tick().catch(() => {
+      if (this.stopped || this.scanning) return
+      this.dispatchDueTick().catch(() => {
         // Boot tick failure is non-fatal; the 60s interval will retry.
       })
     }, 10_000)
@@ -213,6 +329,16 @@ export class CronScheduler {
   /** Test/observability: how many execution heartbeats are currently armed. */
   get activeExecutionHeartbeatCount(): number {
     return this.activeHeartbeats.size
+  }
+
+  /** Test/observability: how many scheduled cron jobs are currently executing concurrently. */
+  get activeScheduledJobCount(): number {
+    return this.activeScheduledJobs.size
+  }
+
+  /** Test/observability: whether a specific scheduled job id is currently executing. */
+  hasActiveScheduledJob(jobId: string): boolean {
+    return this.activeScheduledJobs.has(jobId)
   }
 
   private registerExecutionHeartbeat(hb: CronDelegateHeartbeat): CronDelegateHeartbeat {
@@ -237,34 +363,116 @@ export class CronScheduler {
     this.activeHeartbeats.clear()
   }
 
+  private launchRecoveryNotices(notices: PendingRecoveryNotice[]): Promise<void>[] {
+    const launched: Promise<void>[] = []
+    for (const notice of notices) {
+      const key = notice.deliveryContext.deliveryId
+      if (this.inflightRecoveryNotices.has(key)) continue
+      this.inflightRecoveryNotices.add(key)
+      const p = deliverNeedsConfirmationNotice({
+        job: notice.job,
+        deliveryContext: notice.deliveryContext,
+        onDeliver: this.onDeliver,
+        fromRecovery: true,
+      })
+        .then(async (delivered) => {
+          if (delivered) {
+            await deletePendingConfirmationNotice(key)
+          }
+        })
+        .catch((err) => {
+          logger.warn(`recovery notice delivery failed for ${notice.job.id}`, {
+            jobId: notice.job.id,
+            deliveryId: key,
+            errorClass: stableCronErrorClass(err),
+          })
+        })
+        .finally(() => {
+          this.inflightRecoveryNotices.delete(key)
+        })
+      launched.push(p)
+    }
+    return launched
+  }
+
+  /** Timer-driven tick: scans and launches due jobs & recovery notices without awaiting external I/O. */
+  private async dispatchDueTick(): Promise<void> {
+    const { recoveryNotices } = await this.scanAndDispatchDueJobs()
+    if (recoveryNotices.length > 0) {
+      this.launchRecoveryNotices(recoveryNotices)
+    }
+  }
+
+  /**
+   * Scan due jobs and await completion of jobs and recovery notices launched by this tick.
+   * `this.scanning` is released immediately after dispatch, so subsequent ticks
+   * can still launch other due jobs concurrently while long jobs or slow notices run.
+   */
   private async tick(): Promise<void> {
     if (this.stopped) return
-    this.running = true
+    const { launched, recoveryNotices } = await this.scanAndDispatchDueJobs()
+    const noticePromises =
+      recoveryNotices.length > 0 ? this.launchRecoveryNotices(recoveryNotices) : []
+    const pending = [...launched, ...noticePromises]
+    if (pending.length > 0) {
+      await Promise.allSettled(pending)
+    }
+  }
+
+  private async scanAndDispatchDueJobs(): Promise<{
+    launched: Promise<void>[]
+    recoveryNotices: PendingRecoveryNotice[]
+  }> {
+    if (this.stopped || this.scanning) return { launched: [], recoveryNotices: [] }
+    this.scanning = true
     try {
-      const file = await ensureCronFile()
-      const lastRun = await loadLastRun()
-      this.retryState = await loadRetryState()
+      // Snapshot active job ids and YAML version BEFORE reading disk state so a job
+      // finishing or a CRUD delete/update mid-scan cannot cause TOCTOU races.
+      const activeAtScanStart = new Set(this.activeScheduledJobs.keys())
+      let snapshotYamlVersion = getCronYamlVersion()
+      const [initialFile, lastRun, agentsConfig, occurrenceRecords, diskRetry, persistedNotices] =
+        await Promise.all([
+          ensureCronFile(),
+          loadLastRunStrict(),
+          readAgentsConfig(),
+          loadOccurrenceRecords(),
+          loadRetryStateStrict(),
+          loadPendingConfirmationNotices(),
+        ])
       const now = new Date()
       const localNow = getLocalDate()
-      const agentsConfig = await readAgentsConfig()
-      const occurrenceRecords = await loadOccurrenceRecords()
+
+      // Sync disk retryState for non-active jobs only; never clobber in-flight active jobs.
+      await this.enqueueRetryStateOp(async () => {
+        for (const jobId of [...this.retryState.keys()]) {
+          if (activeAtScanStart.has(jobId) || this.activeScheduledJobs.has(jobId)) continue
+          if (!diskRetry.has(jobId)) this.retryState.delete(jobId)
+        }
+        for (const [jobId, entry] of diskRetry) {
+          if (activeAtScanStart.has(jobId) || this.activeScheduledJobs.has(jobId)) continue
+          this.retryState.set(jobId, entry)
+        }
+      })
+
       const pendingOccurrenceJobs = new Set(
         occurrenceRecords.filter((row) => row.state !== 'delivered').map((row) => row.jobId),
       )
 
-      const before = file.jobs.length
-      file.jobs = file.jobs.filter(
-        (j) =>
-          !(
-            j.oneshot &&
+      const isPrunableOneshot = (j: CronJob): boolean =>
+        Boolean(
+          j.oneshot &&
             j.enabled === false &&
             Boolean(lastRun[j.id]) &&
+            !activeAtScanStart.has(j.id) &&
+            !this.activeScheduledJobs.has(j.id) &&
             !this.retryState.has(j.id) &&
-            !pendingOccurrenceJobs.has(j.id)
-          ),
-      )
-      if (file.jobs.length < before) {
-        await atomicWriteYaml(paths.cronYaml, file)
+            !pendingOccurrenceJobs.has(j.id),
+        )
+      let file = initialFile
+      if ((file.jobs ?? []).some(isPrunableOneshot)) {
+        const pruned = await pruneCronJobsInFile(isPrunableOneshot)
+        file = pruned.file
+        snapshotYamlVersion = getCronYamlVersion()
       }
 
       cleanupOldCronOutputs().catch(() => {
@@ -273,80 +481,373 @@ export class CronScheduler {
 
       const catchupMin = getCatchupMinutes()
       const completedRetryIds = new Set<string>()
-      const liveJobs = new Map(file.jobs.map((job) => [job.id, job]))
+      let liveJobs = new Map((file.jobs ?? []).map((job) => [job.id, job]))
+      const protectedActiveIds = new Set([...activeAtScanStart, ...this.activeScheduledJobs.keys()])
+      const deferredProtectedIds = new Set([...protectedActiveIds, ...this.deferredDueQueue.keys()])
+      const reconciledLastRun: Record<string, number> = { ...lastRun }
+      const nonActiveRetryOverlay = new Map<string, CronRetryEntry>()
+      for (const [jobId, entry] of this.retryState) {
+        if (!protectedActiveIds.has(jobId)) nonActiveRetryOverlay.set(jobId, entry)
+      }
+
       const reconciled = await reconcilePendingOccurrences({
         file,
         occurrenceRecords,
         liveJobs,
-        lastRun,
-        retryState: this.retryState,
+        lastRun: reconciledLastRun,
+        retryState: nonActiveRetryOverlay,
         completedRetryIds,
-        onDeliver: this.onDeliver,
+        activeJobIds: deferredProtectedIds,
       })
-      const flags: ScheduledJobMutableFlags = {
-        lastRunDirty: reconciled.lastRunDirty,
-        retryStateDirty:
-          reconciled.retryStateDirty || pruneStaleRetries(this.retryState, liveJobs, lastRun),
-      }
-      try {
-        for (const job of file.jobs ?? []) {
-          if (this.stopped) break
-          await this.processDueScheduledJob({
-            job,
-            lastRun,
-            now,
-            localNow,
-            catchupMin,
-            agents: agentsConfig.agents,
-            completedRetryIds,
-            flags,
+
+      // Merge persisted recovery notices from prior crashes/errors with newly generated notices.
+      const noticeById = new Map<string, PendingRecoveryNotice>()
+      for (const n of persistedNotices) noticeById.set(n.deliveryContext.deliveryId, n)
+      for (const n of reconciled.pendingNotices) noticeById.set(n.deliveryContext.deliveryId, n)
+      const allRecoveryNotices = [...noticeById.values()]
+
+      // Durable settled receipts always take precedence over stale retry entries.
+      // Fail-closed: if reading the settled receipt returns a non-ENOENT error (e.g. EIO),
+      // pause only that job for this tick without dropping its retry or dispatching duplicates.
+      const pausedReceiptErrorIds = new Set<string>()
+      let settledRetryReconciled = false
+      for (const [jobId, entry] of [...nonActiveRetryOverlay.entries()]) {
+        if (protectedActiveIds.has(jobId)) continue
+        if (!entry.deliveryId) continue
+        const settledRes = readSettledOccurrenceStrict(entry.deliveryId)
+        if (settledRes.status === 'error') {
+          pausedReceiptErrorIds.add(jobId)
+          logger.warn(`settled occurrence receipt unreadable for ${jobId}; pausing job fail-closed`, {
+            jobId,
+            deliveryId: entry.deliveryId,
+            errorClass: stableCronErrorClass(settledRes.error),
           })
+          continue
         }
-      } finally {
-        if (flags.lastRunDirty) await this.persistLastRun(lastRun)
-        for (const jobId of completedRetryIds) {
-          this.retryState.delete(jobId)
-          flags.retryStateDirty = true
+        if (settledRes.status === 'settled') {
+          const settledMinute = Math.max(entry.dueMinuteKey, settledRes.record.dueMinuteKey)
+          if (reconciledLastRun[jobId] === undefined || reconciledLastRun[jobId]! < settledMinute) {
+            reconciledLastRun[jobId] = settledMinute
+          }
+          nonActiveRetryOverlay.delete(jobId)
+          completedRetryIds.add(jobId)
+          settledRetryReconciled = true
         }
-        if (flags.retryStateDirty) await this.persistRetryState()
       }
+
+      const lastRunUpdates: Array<[string, number]> = []
+      for (const [jobId, minuteKey] of Object.entries(reconciledLastRun)) {
+        if (lastRun[jobId] === undefined || lastRun[jobId]! < minuteKey) {
+          lastRunUpdates.push([jobId, minuteKey])
+        }
+      }
+      if (lastRunUpdates.length > 0) {
+        await this.recordJobLastRunBatch(lastRunUpdates)
+      }
+
+      // Commit reconciled retry state with snapshot rollback semantics if persistence fails.
+      await this.mutateRetryState((map) => {
+        const currentProtected = new Set([
+          ...protectedActiveIds,
+          ...this.activeScheduledJobs.keys(),
+          ...pausedReceiptErrorIds,
+        ])
+        let retryDirty = reconciled.retryStateDirty || settledRetryReconciled
+        for (const [jobId, entry] of nonActiveRetryOverlay) {
+          if (currentProtected.has(jobId)) continue
+          map.set(jobId, entry)
+        }
+        for (const jobId of [...map.keys()]) {
+          if (currentProtected.has(jobId)) continue
+          if (!nonActiveRetryOverlay.has(jobId)) {
+            map.delete(jobId)
+            retryDirty = true
+          }
+        }
+        for (const jobId of completedRetryIds) {
+          if (currentProtected.has(jobId)) continue
+          if (map.delete(jobId)) retryDirty = true
+        }
+        if (pruneStaleRetries(map, liveJobs, reconciledLastRun, currentProtected)) {
+          retryDirty = true
+        }
+        return retryDirty
+      })
+
+      // Re-verify cron.yaml right before dispatching if any CRUD/disable mutation landed mid-scan.
+      // Capture version BEFORE reading so any concurrent removeJob/updateJob landing during the
+      // read is detected synchronously in the dispatch loop below.
+      for (let attempt = 0; attempt < 3 && getCronYamlVersion() !== snapshotYamlVersion; attempt++) {
+        const beforeReload = getCronYamlVersion()
+        file = await ensureCronFile()
+        liveJobs = new Map((file.jobs ?? []).map((job) => [job.id, job]))
+        snapshotYamlVersion = beforeReload
+      }
+
+      // Clean stale deferred entries whose job was deleted, disabled, redefined, or already consumed.
+      for (const [jobId, deferred] of [...this.deferredDueQueue.entries()]) {
+        const current = liveJobs.get(jobId)
+        const rawRetry = this.retryState.get(jobId)
+        const compatibleRetry =
+          current && rawRetry && isRetryCompatibleWithJob(current, rawRetry) ? rawRetry : undefined
+        const sameDef =
+          current !== undefined &&
+          current.schedule === deferred.schedule &&
+          (current.deliver ?? 'local') === deferred.deliver &&
+          Boolean(current.oneshot) === Boolean(deferred.oneshot) &&
+          current.createdAt === deferred.createdAt
+        const runnable =
+          current !== undefined &&
+          (current.enabled !== false || Boolean(current.oneshot && compatibleRetry))
+        const alreadyConsumed =
+          reconciledLastRun[jobId] !== undefined &&
+          reconciledLastRun[jobId]! >= deferred.dueMinuteKey &&
+          compatibleRetry?.phase !== 'delivery'
+        if (!sameDef || !runnable || alreadyConsumed) {
+          this.deferredDueQueue.delete(jobId)
+          if (!sameDef || !runnable) {
+            deletePreparedOccurrence(deferred.deliveryId)
+          }
+        }
+      }
+
+      // Build ordered candidates: previously deferred jobs first (FIFO anti-starvation),
+      // followed by newly due jobs from file.jobs. Always validate retry compatibility
+      // against the latest job definition so a rescheduled/re-routed job never inherits
+      // a stale retry or delivers old archived output to a new channel.
+      const candidates: Array<{
+        job: CronJob
+        existingRetry: CronRetryEntry | undefined
+        dueMinuteKey: number
+      }> = []
+      const seenCandidateIds = new Set<string>()
+      const incompatibleRetryIds: string[] = []
+
+      const resolveCompatibleRetry = (job: CronJob): CronRetryEntry | undefined => {
+        const raw = this.retryState.get(job.id)
+        if (!raw) return undefined
+        if (!isRetryCompatibleWithJob(job, raw)) {
+          incompatibleRetryIds.push(job.id)
+          return undefined
+        }
+        return raw
+      }
+
+      for (const [jobId, deferred] of this.deferredDueQueue) {
+        if (
+          activeAtScanStart.has(jobId) ||
+          this.activeScheduledJobs.has(jobId) ||
+          pausedReceiptErrorIds.has(jobId)
+        ) {
+          continue
+        }
+        const job = liveJobs.get(jobId)
+        if (!job) continue
+        const existingRetry = resolveCompatibleRetry(job)
+        if (existingRetry && existingRetry.nextAttemptAt > now.getTime()) continue
+        candidates.push({
+          job,
+          existingRetry,
+          dueMinuteKey: existingRetry ? existingRetry.dueMinuteKey : deferred.dueMinuteKey,
+        })
+        seenCandidateIds.add(jobId)
+      }
+
+      for (const job of file.jobs ?? []) {
+        if (seenCandidateIds.has(job.id)) continue
+        if (
+          activeAtScanStart.has(job.id) ||
+          this.activeScheduledJobs.has(job.id) ||
+          pausedReceiptErrorIds.has(job.id)
+        ) {
+          continue
+        }
+        const existingRetry = resolveCompatibleRetry(job)
+        if (job.enabled === false && !(job.oneshot && existingRetry)) continue
+        const dueMinuteKey = resolveCronOccurrence(
+          job,
+          reconciledLastRun,
+          existingRetry,
+          now.getTime(),
+          localNow,
+          catchupMin,
+        )
+        if (dueMinuteKey === null) continue
+        candidates.push({ job, existingRetry, dueMinuteKey })
+        seenCandidateIds.add(job.id)
+      }
+
+      const maxConcurrent = this.resolveMaxConcurrentJobs()
+      const launched: Promise<void>[] = []
+      const settledLastRunRepairs: Array<[string, number]> = []
+      const settledRetryCleanupIds: string[] = [...incompatibleRetryIds]
+
+      // Synchronous dispatch & reservation loop (ZERO awaits inside) guarded by snapshotYamlVersion.
+      for (const { job, existingRetry, dueMinuteKey } of candidates) {
+        if (this.stopped) break
+        if (getCronYamlVersion() !== snapshotYamlVersion) {
+          // A concurrent CRUD mutation (e.g. removeJob/updateJob) completed after our last read;
+          // abort dispatching from this stale snapshot rather than risking dispatching a deleted job.
+          logger.info('cron.yaml mutated concurrently before dispatch; deferring remaining candidates to next scan')
+          break
+        }
+        if (
+          activeAtScanStart.has(job.id) ||
+          this.activeScheduledJobs.has(job.id) ||
+          pausedReceiptErrorIds.has(job.id)
+        ) {
+          continue
+        }
+
+        // Hard idempotency guard: if a stale retry points to a deliveryId that already has a
+        // durable settled receipt, repair ledgers only; if reading the receipt fails (EIO),
+        // fail-closed and pause this job without duplicate execution/delivery.
+        if (existingRetry?.deliveryId) {
+          const settledRes = readSettledOccurrenceStrict(existingRetry.deliveryId)
+          if (settledRes.status === 'error') {
+            logger.warn(`settled receipt check failed before dispatch for ${job.id}; skipping fail-closed`, {
+              jobId: job.id,
+              deliveryId: existingRetry.deliveryId,
+              errorClass: stableCronErrorClass(settledRes.error),
+            })
+            continue
+          }
+          if (settledRes.status === 'settled') {
+            const repairedMinute = Math.max(dueMinuteKey, settledRes.record.dueMinuteKey)
+            settledLastRunRepairs.push([job.id, repairedMinute])
+            if (this.retryState.has(job.id)) settledRetryCleanupIds.push(job.id)
+            this.deferredDueQueue.delete(job.id)
+            continue
+          }
+        }
+
+        if (this.activeScheduledJobs.size >= maxConcurrent) {
+          if (!this.deferredDueQueue.has(job.id)) {
+            const deliveryId = existingRetry?.deliveryId ?? cronDeliveryId(job.id, dueMinuteKey)
+            this.deferredDueQueue.set(job.id, {
+              dueMinuteKey,
+              deliveryId,
+              schedule: job.schedule,
+              deliver: job.deliver ?? 'local',
+              oneshot: job.oneshot,
+              createdAt: job.createdAt,
+            })
+            // Persist an unexecuted `prepared` occurrence so a restart after prolonged saturation
+            // (> catchupMin) recovers and runs this discovered due job at its original dueMinuteKey.
+            if (!readOccurrence(deliveryId)) {
+              try {
+                writeOccurrence({
+                  version: 1,
+                  deliveryId,
+                  jobId: job.id,
+                  dueMinuteKey,
+                  schedule: job.schedule,
+                  state: 'prepared',
+                  sessionKey: `agent:${job.agent}:cron:dm:${job.id}:${deliveryId}`,
+                  tapeEvents: 0,
+                  updatedAt: Date.now(),
+                })
+              } catch (err) {
+                logger.warn(`failed to persist deferred occurrence for ${job.id}`, {
+                  jobId: job.id,
+                  deliveryId,
+                  errorClass: stableCronErrorClass(err),
+                })
+              }
+            }
+            logger.warn('cron concurrency cap reached; deferring due job to waiting queue', {
+              jobId: job.id,
+              dueMinuteKey,
+              active: this.activeScheduledJobs.size,
+              maxConcurrent,
+            })
+          }
+          continue
+        }
+
+        this.deferredDueQueue.delete(job.id)
+        const jobSnapshot: CronJob = { ...job }
+        const runPromise = this.processDueScheduledJob({
+          job: jobSnapshot,
+          existingRetry,
+          dueMinuteKey,
+          now,
+          agents: agentsConfig.agents,
+        })
+          .catch((err) => {
+            logger.error(`scheduled job ${jobSnapshot.id} crashed`, {
+              jobId: jobSnapshot.id,
+              errorClass: stableCronErrorClass(err),
+            })
+          })
+          .finally(() => {
+            if (this.activeScheduledJobs.get(jobSnapshot.id) === runPromise) {
+              this.activeScheduledJobs.delete(jobSnapshot.id)
+            }
+            if (
+              !this.stopped &&
+              this.timer !== null &&
+              !this.scanning &&
+              this.deferredDueQueue.size > 0 &&
+              this.activeScheduledJobs.size < this.resolveMaxConcurrentJobs()
+            ) {
+              queueMicrotask(() => {
+                if (
+                  !this.stopped &&
+                  this.timer !== null &&
+                  !this.scanning &&
+                  this.deferredDueQueue.size > 0
+                ) {
+                  this.dispatchDueTick().catch((err) =>
+                    logger.error('deferred queue drain tick failed', {
+                      errorClass: stableCronErrorClass(err),
+                    }),
+                  )
+                }
+              })
+            }
+          })
+        this.activeScheduledJobs.set(jobSnapshot.id, runPromise)
+        launched.push(runPromise)
+      }
+
+      if (settledLastRunRepairs.length > 0) {
+        await this.recordJobLastRunBatch(settledLastRunRepairs)
+      }
+      if (settledRetryCleanupIds.length > 0) {
+        await this.mutateRetryState((map) => {
+          let changed = false
+          for (const id of settledRetryCleanupIds) {
+            if (activeAtScanStart.has(id) || this.activeScheduledJobs.has(id)) continue
+            if (map.delete(id)) changed = true
+          }
+          return changed
+        })
+      }
+
       this.maybePushCronIndex(file)
+      return { launched, recoveryNotices: allRecoveryNotices }
     } finally {
-      this.stopExecutionHeartbeats()
-      this.running = false
+      this.scanning = false
     }
   }
 
   private async processDueScheduledJob(args: {
     job: CronJob
-    lastRun: Record<string, number>
+    existingRetry: CronRetryEntry | undefined
+    dueMinuteKey: number
     now: Date
-    localNow: Date
-    catchupMin: number
     agents: AgentDef[]
-    completedRetryIds: Set<string>
-    flags: ScheduledJobMutableFlags
   }): Promise<void> {
-    const { job, lastRun, now, localNow, catchupMin, agents, completedRetryIds, flags } = args
-    const existingRetry = this.retryState.get(job.id)
-    if (job.enabled === false && !(job.oneshot && existingRetry)) return
-    const dueMinuteKey = resolveCronOccurrence(
-      job,
-      lastRun,
-      existingRetry,
-      now.getTime(),
-      localNow,
-      catchupMin,
-    )
-    if (dueMinuteKey === null) return
-
+    const { job, existingRetry, dueMinuteKey, now, agents } = args
     const deliveryContext: CronDeliveryContext = {
       dueMinuteKey,
       deliveryId: existingRetry?.deliveryId ?? cronDeliveryId(job.id, dueMinuteKey),
     }
-    flags.cronClaimFence = undefined
-    flags.cronDelegateJobId = undefined
-    flags.cronHeartbeat = undefined
+    const flags: ScheduledJobMutableFlags = {
+      lastRunDirty: false,
+      retryStateDirty: false,
+    }
     const runStartedAt = Date.now()
     const runCapture: CronRunCapture = {}
 
@@ -356,7 +857,6 @@ export class CronScheduler {
       dueMinuteKey,
       now,
       agents,
-      lastRun,
       deliveryContext,
       runCapture,
       flags,
@@ -365,7 +865,7 @@ export class CronScheduler {
     if (outcome.kind === 'retryable_failure') {
       const retryDecision = await handleRetryableScheduledOutcomeImpl({
         retryState: this.retryState,
-        persistRetryState: () => this.persistRetryState(),
+        mutateRetryState: (mutate) => this.mutateRetryState(mutate),
         onDeliver: this.onDeliver,
         job,
         existingRetry,
@@ -381,15 +881,14 @@ export class CronScheduler {
 
     await settleScheduledOutcomeImpl({
       delegateJobs: this.delegateJobs,
-      retryState: this.retryState,
-      persistLastRun: (map) => this.persistLastRun(map),
+      mutateRetryState: (mutate) => this.mutateRetryState(mutate),
+      recordLastRun: (jobId, minuteKey) => this.recordJobLastRun(jobId, minuteKey),
+      onCronFileUpdated: (updated) => this.maybePushCronIndex(updated),
       onDeliver: this.onDeliver,
       job,
       dueMinuteKey,
       deliveryContext,
       outcome,
-      lastRun,
-      completedRetryIds,
       runStartedAt,
       runCapture,
       flags,
@@ -402,7 +901,6 @@ export class CronScheduler {
     dueMinuteKey: number
     now: Date
     agents: AgentDef[]
-    lastRun: Record<string, number>
     deliveryContext: CronDeliveryContext
     runCapture: CronRunCapture
     flags: ScheduledJobMutableFlags
@@ -413,7 +911,6 @@ export class CronScheduler {
       dueMinuteKey,
       now,
       agents,
-      lastRun,
       deliveryContext,
       runCapture,
       flags,
@@ -443,9 +940,9 @@ export class CronScheduler {
       heartbeatSetInterval: this.heartbeatSetInterval,
       heartbeatClearInterval: this.heartbeatClearInterval,
       sessions: this.sessions,
-      retryState: this.retryState,
-      persistRetryState: () => this.persistRetryState(),
-      persistLastRun: (map) => this.persistLastRun(map),
+      mutateRetryState: (mutate) => this.mutateRetryState(mutate),
+      recordLastRun: (jobId, minuteKey) => this.recordJobLastRun(jobId, minuteKey),
+      onCronFileUpdated: (updated) => this.maybePushCronIndex(updated),
       stageDeliveryOutbox: (j, due, nowEp, out) => this.stageDeliveryOutbox(j, due, nowEp, out),
       registerHeartbeat: (hb) => this.registerExecutionHeartbeat(hb),
       job,
@@ -453,7 +950,6 @@ export class CronScheduler {
       existingRetry,
       dueMinuteKey,
       nowEpoch: now.getTime(),
-      lastRun,
       deliveryContext,
       flags,
     })

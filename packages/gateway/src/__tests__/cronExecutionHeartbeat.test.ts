@@ -868,6 +868,9 @@ describe('OCV5-188 Layer 1 — CronScheduler + SQLite + synthetic submit', () =>
       sched.delegateHeartbeatMs = INTERVAL
       sched.heartbeatSetInterval = clock.setInterval as typeof setInterval
       sched.heartbeatClearInterval = clock.clearInterval as typeof clearInterval
+      // Pin concurrency to 1 so live-2 stays deferred while live-1 is in submit,
+      // verifying stop() halts live-1's heartbeat and blocks deferred/late jobs from starting.
+      sched.maxConcurrentJobs = 1
 
       const tickP = (sched as any).tick() as Promise<void>
       h.tickP = tickP
