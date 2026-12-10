@@ -1,9 +1,8 @@
--- Rollback for 20261210084500_scope_site_pay_role_cutover.sql (OCV5-1172/OCV5-1183/OCV5-1185).
--- Deliberately retains all tightened PUBLIC/runtime privileges, DML guards, 0144 cutover hook,
--- and strictly site-pay-scoped fn_site_pay_provision_or_cutover_app_role definition (never
--- re-granting schema_migrations/orders write or DELETE/UPDATE/TRUNCATE), while removing the
--- schema_migrations version marker so earlier migrations can be rolled back sequentially on an
--- empty database when needed.
+-- Rollback for 20261210084500_scope_site_pay_role_cutover.sql (OCV5-1185).
+-- Deliberately retains all scoped site-pay role cutover helpers, tightened PUBLIC/non-owner privileges,
+-- DML guards, and 0144/0154 owner-safe grant hooks (re-granting over-broad privileges on
+-- schema_migrations, orders, credit_ledger, or users would reintroduce privilege-escalation and fund risks),
+-- while removing the schema_migrations version marker so earlier migrations can roll back sequentially.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE;

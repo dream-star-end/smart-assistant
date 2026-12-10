@@ -1,6 +1,9 @@
--- order-dependency: 20261209140858_pre_scope_site_pay_role_cutover
+-- order-dependency: 20261209140855_pre_revoke_site_pay_public_privileges
 -- 20261209140860_site_pay_install_dml_guards.sql (commercial; OCV5-1172/OCV5-1183/OCV5-1185)
--- Isolated from 20261209140850..140858 low-lock ACL revocations; installs BEFORE ROW destructive-DML guards.
+-- Isolated from 20261209140850/140855 ACL revocation so that even if an existing table holds
+-- long-running DML locks causing CREATE TRIGGER (SHARE ROW EXCLUSIVE) to hit lock_timeout,
+-- 140850/140855's low-lock ACL revocations have ALREADY committed independently.
+-- Avoids unconditional DROP TRIGGER IF EXISTS (which takes ACCESS EXCLUSIVE even when absent).
 -- Rollback: db/rollbacks/20261209140860_site_pay_install_dml_guards.sql.
 
 SET LOCAL lock_timeout = '5s';
@@ -45,7 +48,9 @@ BEGIN
     IF v_oid IS NOT NULL THEN
       IF EXISTS (
         SELECT 1 FROM pg_trigger
-         WHERE tgrelid = v_oid AND tgname = 'trg_site_pay_no_truncate_stmt' AND NOT tgisinternal
+         WHERE tgrelid = v_oid
+           AND tgname = 'trg_site_pay_no_truncate_stmt'
+           AND NOT tgisinternal
       ) THEN
         EXECUTE format('DROP TRIGGER trg_site_pay_no_truncate_stmt ON public.%I', t);
       END IF;

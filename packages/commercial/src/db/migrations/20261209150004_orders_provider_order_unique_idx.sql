@@ -1,55 +1,23 @@
 -- no-transaction
--- order-dependency: 20261209140858_pre_scope_site_pay_role_cutover
 -- order-dependency: 20261209150003_orders_provider_swap
 -- 20261209150004_orders_provider_order_unique_idx.sql (commercial)
 -- Step 4 of 4: online CONCURRENTLY partial unique index on orders(provider, provider_order)
 -- where provider_order IS NOT NULL, preventing replay of the same upstream transaction id
 -- across multiple orders without blocking concurrent reads or writes.
+-- Note: Steps 1-3 are separate-transaction ADD NOT VALID -> VALIDATE -> short swap (not
+-- strictly lock-free, as swap takes brief ACCESS EXCLUSIVE bounded by lock_timeout=5s).
 -- Rollback: db/rollbacks/20261209150004_orders_provider_order_unique_idx.sql.
 
--- compat: read-only preflight checking trusted 140858 helper SHA-256 & zero non-owner DELETE/TRUNCATE on orders, duplicate non-null (provider, provider_order) rows, and invalid/unready idx_orders_provider_order; mutates no schema or rows and is safe for old binaries and rollbacks
+-- compat: read-only preflight checking orders for duplicate non-null (provider, provider_order) and checking pg_class/pg_index for invalid/unready idx_orders_provider_order; mutates no schema or rows and is safe for old binaries and rollbacks
 DO $$
 DECLARE
   dup_provider TEXT;
   dup_provider_order TEXT;
   dup_count BIGINT;
   invalid_name TEXT;
-  v_ord_oid OID := to_regclass('public.orders');
-  v_ord_owner OID;
 BEGIN
-  IF NOT EXISTS (
-       SELECT 1 FROM pg_proc
-        WHERE oid = to_regprocedure('public.fn_site_pay_tighten_runtime_privileges(text)')
-          AND NOT prosecdef
-          AND encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') = 'f0d18cdd5f13a7ed460ab0a168edb3a76db8adbf6b8819ce646bb3b73c50e745'
-     )
-     OR NOT EXISTS (
-       SELECT 1 FROM pg_proc
-        WHERE oid = to_regprocedure('public.fn_site_pay_provision_or_cutover_app_role(text,boolean)')
-          AND NOT prosecdef
-          AND encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') = 'd7e1d1d059ac85703ae91bf580b93382b1dbbe74211dd30b2a3e4768d6a99625'
-     ) THEN
-    RAISE EXCEPTION '20261209150004 fail-loud: upgraded 20261209140858 privilege helpers missing or stale; apply 20261209140858 first';
-  END IF;
-
-  SELECT relowner INTO v_ord_owner FROM pg_class WHERE oid = v_ord_oid;
-  IF EXISTS (
-    SELECT 1
-      FROM pg_roles rl,
-           pg_roles er
-     WHERE NOT rl.rolsuper
-       AND left(rl.rolname, 3) <> 'pg_'
-       AND rl.oid <> v_ord_owner
-       AND pg_has_role(rl.oid, er.oid, 'MEMBER')
-       AND (
-         er.rolsuper
-         OR er.oid = v_ord_owner
-         OR has_table_privilege(er.oid, v_ord_oid, 'DELETE,TRUNCATE,REFERENCES,TRIGGER')
-       )
-  ) THEN
-    RAISE EXCEPTION '20261209150004 fail-loud: non-owner destructive privilege remains on public.orders; run 20261209140858 first';
-  END IF;
-
+  -- 1) Fail loud BEFORE CONCURRENTLY build if duplicate non-null (provider, provider_order) rows exist.
+  --    NEVER auto-delete financial order rows; require manual statement reconciliation first.
   SELECT provider, provider_order, COUNT(*)
     INTO dup_provider, dup_provider_order, dup_count
     FROM orders
@@ -64,6 +32,7 @@ BEGIN
       dup_provider, dup_provider_order, dup_count;
   END IF;
 
+  -- 2) Fail loud if a prior failed CONCURRENTLY build left an INVALID/unready idx_orders_provider_order.
   SELECT c.relname
     INTO invalid_name
     FROM pg_class c
