@@ -1,13 +1,14 @@
 /**
- * Pure type-only mirror of `./httpContracts.ts` (OCV5-1151 / P1-3).
+ * Pure type-only mirror of `./httpContracts.ts` & `./contracts/*` (OCV5-1151 / OCV5-1185 P1-4B).
  *
- * Browser/frontend consumers import REST DTO types from `@openclaude/protocol/httpContractsTypes`
- * so that `@sinclair/typebox` never enters the first-screen bundle: every statement here is a
- * type-only re-export and is erased at compile time (0 B runtime). Node-side validators use
- * `./httpContracts.ts` (schemas) directly.
+ * Browser/frontend and `@openclaude/client-core` consumers import REST DTO types and
+ * `HttpRestContractMap` from `@openclaude/protocol/httpContractsTypes` so `@sinclair/typebox`
+ * never enters the client bundle (every statement here is erased at compile time: 0 B runtime).
  */
 export type {
   HttpRestContractDomain,
+  HttpRestRouteKey,
+  HttpRestContractMap,
   SessionRunStateContract,
   SessionLastOutcomeContract,
   SessionMetaContract,
@@ -86,3 +87,8 @@ export type {
   SerializedRouteContract,
   RestContractSnapshot,
 } from './httpContracts.js'
+
+export type * from './contracts/sessionsAndModelsContracts.js'
+export type * from './contracts/taskboardContracts.js'
+export type * from './contracts/marketplaceAndAgentsContracts.js'
+export type * from './contracts/accountUsageAndOrgContracts.js'

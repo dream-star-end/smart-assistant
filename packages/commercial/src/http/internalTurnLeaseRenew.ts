@@ -21,6 +21,7 @@ import {
   inspectLeaseRenewFinalizeJournalInTx,
 } from '../billing/requestFinalizeJournal.js'
 import { lockTurnBillingKeys } from '../billing/turnLock.js'
+import { hasExtendableHeadlessLease, resolveDispatchRowExecutionSpan } from '../dispatch/executionSpanRegistry.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
 import { REQUEST_ID_HEADER, ensureRequestId, isObj, setSecurityHeaders } from './util.js'
@@ -155,10 +156,16 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
         terminal_at: Date | null
         producer_fenced_at: Date | null
         agent_container_id: string | null
+        session_id?: string | null
+        owner_id?: string | null
+        client_message_id?: string | null
+        billing_request_id?: string | null
+        shutdown_ctx?: unknown
       }>(
         `SELECT atd.turn_key, atd.canonical_model, atd.attempt_no,
                 td.attempt_no AS dispatch_attempt_no, td.status, td.terminal_at,
-                td.producer_fenced_at, td.agent_container_id::text
+                td.producer_fenced_at, td.agent_container_id::text,
+                td.session_id, td.owner_id, td.client_message_id, td.billing_request_id, td.shutdown_ctx
            FROM authority_turn_dispatches atd
            JOIN turn_dispatches td ON td.dispatch_id=atd.dispatch_id
           WHERE atd.authority_turn_id=$1 AND atd.user_id=$2
@@ -193,9 +200,17 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
           [lease.authorityTurnId, identity.userId, identity.containerId],
         )
       }
-      if (active) {
-        // Extend lease_until for active delegate-remote dispatches alongside rolling turn lease
-        // renewal so >30 min remote delegate/swarm dispatches stay alive across renewals (OCV5-835).
+      if (
+        active &&
+        hasExtendableHeadlessLease(
+          resolveDispatchRowExecutionSpan(active, {
+            connectionChallenge: lease.connectionChallenge,
+            turnKey: raw.turnKey,
+          }),
+        )
+      ) {
+        // Extend lease_until for active extendable headless ExecutionSpans (delegate, swarm_worker,
+        // roundtable_seat, verification, commissioning) alongside rolling turn lease renewal (OCV5-835 / OCV5-1185).
         await client.query(
           `UPDATE turn_dispatches td
               SET lease_until = GREATEST(
@@ -206,7 +221,6 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
             WHERE atd.authority_turn_id = $1
               AND atd.user_id = $2
               AND td.dispatch_id = atd.dispatch_id
-              AND td.owner_id LIKE 'delegate-remote:%'
               AND td.status IN ('admitted', 'accepted')
               AND td.terminal_at IS NULL`,
           [lease.authorityTurnId, identity.userId, TURN_LEASE_TTL_MS],

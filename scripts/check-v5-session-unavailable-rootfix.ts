@@ -899,7 +899,13 @@ const lateServerSrc = gatewaySource
 const lateTapeFacadeSrc = readFileSync(join(root, 'packages/commercial/src/http/losslessTurnTape.ts'), 'utf8')
 const lateTapeSrc = `${lateTapeFacadeSrc}\n${readFileSync(join(root, 'packages/commercial/src/db/sessions/losslessTurnTapeCore.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/commercial/src/db/sessions/losslessTurnTapeParse.ts'), 'utf8')}`
 const latePersistSrc = `${readFileSync(join(root, 'packages/web-react/src/lib/persist.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/client-core/src/persist.ts'), 'utf8')}`
-const lateSocketSrc = readFileSync(join(root, 'packages/web-react/src/lib/chat/socket.ts'), 'utf8')
+const lateSocketSrc = [
+  'packages/web-react/src/lib/chat/socket.ts',
+  'packages/client-core/src/chat/socket/serverHistoryMerge.ts',
+  'packages/client-core/src/chat/socketCore/sessionLifecycleOps.ts',
+]
+  .map((rel) => readFileSync(join(root, rel), 'utf8'))
+  .join('\n')
 const latePgSrc = readFileSync(join(root, 'packages/commercial/src/db/pgSessionsBackend.ts'), 'utf8')
 const latePlannerSrc = readFileSync(join(root, 'scripts/ops/requeue-failed-tape-jobs.ts'), 'utf8')
 for (const [name, src, marker] of [

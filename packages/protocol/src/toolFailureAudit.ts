@@ -1,3 +1,21 @@
+import {
+  TOOL_ERROR_ENVELOPE_TAG_CLOSE,
+  TOOL_ERROR_ENVELOPE_TAG_OPEN,
+  type FormatToolErrorTextOptions,
+  type ToolErrorEnvelope,
+  formatToolErrorEnvelopeText,
+  tryParseToolErrorEnvelope,
+} from './toolErrorEnvelope.js'
+
+export {
+  TOOL_ERROR_ENVELOPE_TAG_CLOSE,
+  TOOL_ERROR_ENVELOPE_TAG_OPEN,
+  type FormatToolErrorTextOptions,
+  type ToolErrorEnvelope,
+  formatToolErrorEnvelopeText,
+  tryParseToolErrorEnvelope,
+}
+
 /** Privacy-safe categories shared by the container reporter and commercial master. */
 export const TOOL_FAILURE_ERROR_CLASSES_V4 = [
   'unknown_skill',
@@ -234,6 +252,7 @@ export function classifyToolFailure(input: {
   outputPreview?: string
   exitCode?: number
   terminationReason?: ToolTerminationReason
+  envelope?: ToolErrorEnvelope
 }): ToolFailureClassification {
   if (input.terminationReason === 'timeout') {
     return { errorClass: 'timeout', failureKind: 'timeout' }
@@ -253,7 +272,10 @@ export function classifyToolFailure(input: {
     }
     return { errorClass: 'process_exit', failureKind: 'process_exit' }
   }
-  const errorClass = classifyToolFailureText(input.outputPreview)
+  const structuredEnvelope = input.envelope ?? tryParseToolErrorEnvelope(input.outputPreview)
+  const errorClass = structuredEnvelope
+    ? structuredEnvelope.errorClass
+    : classifyToolFailureText(input.outputPreview)
   if (input.terminationReason === 'exit_code') {
     return { errorClass: 'process_exit', failureKind: 'process_exit' }
   }
@@ -624,9 +646,41 @@ export function synthesizeEmptyFailedToolPreview(args: {
   return TOOL_FAILED_EMPTY_SENTINEL
 }
 
+const ENVELOPE_CLASS_TO_SENTINEL: Readonly<Partial<Record<ToolFailureErrorClass, string>>> = {
+  unknown_skill: 'tool_failed:skill_not_found',
+  command_not_found: 'tool_failed:command_not_found',
+  not_executable: 'tool_failed:not_executable',
+  file_not_found: 'tool_failed:file_not_found',
+  permission_denied: 'tool_failed:permission_denied',
+  edit_conflict: 'tool_failed:edit_conflict',
+  timeout: 'tool_failed:timeout',
+  cancelled: 'tool_failed:cancelled',
+  validation_error: 'tool_failed:validation_error',
+  rate_limited: 'tool_failed:rate_limited',
+  service_unavailable: 'tool_failed:service_unavailable',
+  network_error: 'tool_failed:network_error',
+  task_not_found: 'tool_failed:task_not_found',
+  task_dead: 'tool_failed:task_dead',
+  empty_output: TOOL_FAILED_EMPTY_SENTINEL,
+}
+
+/**
+ * Map a structured `ToolErrorEnvelope` directly to a closed, privacy-safe sentinel
+ * in `ALLOWED_TOOL_FAILURE_SENTINELS` before falling back to multi-language regexes.
+ */
+function resolveEnvelopeSentinel(envelope: ToolErrorEnvelope): string | null {
+  const normalizedCode = envelope.code.trim().toLowerCase().replace(/^tool_failed:/, '')
+  const directSentinel = `tool_failed:${normalizedCode}`
+  if (isAllowedToolFailureSentinel(directSentinel)) {
+    return directSentinel
+  }
+  const byClass = ENVELOPE_CLASS_TO_SENTINEL[envelope.errorClass]
+  return byClass && isAllowedToolFailureSentinel(byClass) ? byClass : null
+}
+
 export function sanitizeToolFailureErrorMsg(
   raw: string | undefined,
-  opts?: { exitCode?: number },
+  opts?: { exitCode?: number; envelope?: ToolErrorEnvelope },
 ): {
   errorMsg: string
   redactedReason?: RedactedReason
@@ -637,6 +691,10 @@ export function sanitizeToolFailureErrorMsg(
         ? opts.exitCode
         : undefined
     if (!raw || !raw.trim()) {
+      if (opts?.envelope) {
+        const envSentinel = resolveEnvelopeSentinel(opts.envelope)
+        if (envSentinel) return { errorMsg: envSentinel }
+      }
       if (nonZeroExitCode !== undefined) {
         return { errorMsg: `tool_failed:bash_exit_code:${nonZeroExitCode}` }
       }
@@ -647,6 +705,13 @@ export function sanitizeToolFailureErrorMsg(
     text = applyOrderedRedaction(text)
     if (hadSecret || stillLooksSecret(text)) {
       return { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'secret_pattern' }
+    }
+    const structuredEnvelope = opts?.envelope ?? tryParseToolErrorEnvelope(text)
+    if (structuredEnvelope) {
+      const envSentinel = resolveEnvelopeSentinel(structuredEnvelope)
+      if (envSentinel) {
+        return { errorMsg: envSentinel }
+      }
     }
     if (text === 'command not found') {
       return { errorMsg: 'command not found' }

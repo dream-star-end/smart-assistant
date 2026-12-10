@@ -19,6 +19,8 @@ export type TelemetryDeviceClass = "desktop" | "mobile" | "tablet" | "unknown";
 
 export type TelemetryClientDeviceClass = "desktop" | "tablet" | "mobile";
 
+export type TelemetryVisibilityBucket = "foreground" | "background_tainted";
+
 export type ClientTelemetryContext = {
   browserFamily: TelemetryBrowserFamily | null;
   deviceClass: TelemetryDeviceClass | null;
@@ -28,6 +30,7 @@ export type ClientTelemetryContext = {
 const MAX_USER_AGENT_PARSE_CHARS = 512;
 const DEFAULT_MILESTONE_MAX_ENTRIES = 2048;
 const MILESTONE_REDIS_KEY_PREFIX = "oc:turn:milestone:";
+const MILESTONE_CLIENT_DC_REDIS_PREFIX = "oc:turn:milestone:client_dc:";
 const MILESTONE_REDIS_TTL_SEC = 1800;
 const MILESTONE_REDIS_TIMEOUT_MS = 50;
 
@@ -70,6 +73,101 @@ function sanitizeStoredDeviceClass(value: unknown): TelemetryDeviceClass | null 
   return typeof value === "string" && TELEMETRY_DEVICE_CLASSES.has(value)
     ? value as TelemetryDeviceClass
     : null;
+}
+
+export function sanitizeVisibilityBucket(raw: unknown): TelemetryVisibilityBucket | null {
+  return raw === "foreground" || raw === "background_tainted" ? raw : null;
+}
+
+export function resolveTurnVisibilityBucket(input: {
+  visibilityBucket?: unknown;
+  code?: unknown;
+  path?: unknown;
+  reason?: unknown;
+  wasHidden?: unknown;
+  backgroundAtFrame?: unknown;
+  backgroundTainted?: unknown;
+}): TelemetryVisibilityBucket {
+  const explicit = sanitizeVisibilityBucket(input.visibilityBucket);
+  if (explicit) return explicit;
+  if (
+    input.backgroundTainted === true ||
+    input.wasHidden === true ||
+    input.backgroundAtFrame === true ||
+    input.code === "FIRST_TEXT_PAINT_AFTER_BACKGROUND"
+  ) {
+    return "background_tainted";
+  }
+  if (
+    typeof input.path === "string" &&
+    (input.path === "background_tainted" || input.path.startsWith("hidden_"))
+  ) {
+    return "background_tainted";
+  }
+  if (
+    typeof input.reason === "string" &&
+    input.reason.startsWith("hidden_") &&
+    input.reason !== "hidden_0s"
+  ) {
+    return "background_tainted";
+  }
+  return "foreground";
+}
+
+export type CorrelatedFirstTextPaintTelemetry = {
+  traceId: string;
+  sessionId: string;
+  visibilityBucket: TelemetryVisibilityBucket;
+  includeInForegroundPercentiles: boolean;
+  firstTextFrameMs: number | null;
+  firstTextPaintMs: number;
+  pureForegroundPaintMs: number | null;
+  frameToPaintOverheadMs: number | null;
+  deviceClass: TelemetryDeviceClass | null;
+  browserFamily: TelemetryBrowserFamily | null;
+};
+
+export function correlateFirstTextFrameAndPaint(input: {
+  traceId: string;
+  sessionId: string;
+  paintLatencyMs: number;
+  frameLatencyMs?: number | null;
+  frameVisibilityBucket?: TelemetryVisibilityBucket | null;
+  paintVisibilityBucket?: TelemetryVisibilityBucket | null;
+  paintCode?: string | null;
+  paintPath?: string | null;
+  paintReason?: string | null;
+  wasHidden?: boolean | null;
+  deviceClass?: TelemetryDeviceClass | null;
+  browserFamily?: TelemetryBrowserFamily | null;
+}): CorrelatedFirstTextPaintTelemetry {
+  const safePaintMs = Math.max(0, Math.trunc(input.paintLatencyMs));
+  const safeFrameMs =
+    typeof input.frameLatencyMs === "number" && Number.isFinite(input.frameLatencyMs)
+      ? Math.max(0, Math.trunc(input.frameLatencyMs))
+      : null;
+  const paintBucket = resolveTurnVisibilityBucket({
+    visibilityBucket: input.paintVisibilityBucket,
+    code: input.paintCode,
+    path: input.paintPath,
+    reason: input.paintReason,
+    wasHidden: input.wasHidden,
+  });
+  const tainted =
+    input.frameVisibilityBucket === "background_tainted" || paintBucket === "background_tainted";
+  const visibilityBucket: TelemetryVisibilityBucket = tainted ? "background_tainted" : "foreground";
+  return {
+    traceId: input.traceId,
+    sessionId: input.sessionId,
+    visibilityBucket,
+    includeInForegroundPercentiles: !tainted,
+    firstTextFrameMs: safeFrameMs,
+    firstTextPaintMs: safePaintMs,
+    pureForegroundPaintMs: tainted ? null : safePaintMs,
+    frameToPaintOverheadMs: safeFrameMs !== null ? Math.max(0, safePaintMs - safeFrameMs) : null,
+    deviceClass: sanitizeStoredDeviceClass(input.deviceClass),
+    browserFamily: sanitizeBrowserFamily(input.browserFamily),
+  };
 }
 
 /**
@@ -166,6 +264,12 @@ type ResponseMilestoneStart = {
   userId: bigint;
   browserFamily: TelemetryBrowserFamily | null;
   deviceClass: TelemetryDeviceClass | null;
+  clientDeviceClass: TelemetryClientDeviceClass | null;
+  nonBrowser: boolean;
+  visibilityBucket: TelemetryVisibilityBucket | null;
+  visibilityReason: string | null;
+  firstTextFrameMs: number | null;
+  pendingDeviceHydration?: Promise<void>;
   seen: Partial<Record<ResponseMilestoneKind, true>>;
 };
 
@@ -181,6 +285,8 @@ export function recordTurnResponseMilestone(
     latencyMs: number;
     browserFamily?: TelemetryBrowserFamily | null;
     deviceClass?: TelemetryDeviceClass | null;
+    visibilityBucket?: TelemetryVisibilityBucket | null;
+    visibilityReason?: string | null;
   },
 ): void {
   if (
@@ -190,6 +296,7 @@ export function recordTurnResponseMilestone(
   ) return;
   const stage = input.kind === "thinking" ? "first_thinking_frame" : "first_text_frame";
   const code = input.kind === "thinking" ? "FIRST_THINKING_FRAME" : "FIRST_TEXT_FRAME";
+  const bucket = sanitizeVisibilityBucket(input.visibilityBucket);
   void recordProductFrictionEvent({
     correlation: input.traceId,
     userId: input.userId,
@@ -203,6 +310,8 @@ export function recordTurnResponseMilestone(
     deviceClass: sanitizeStoredDeviceClass(input.deviceClass),
     traceId: input.traceId,
     sessionId: input.sessionId,
+    ...(bucket ? { path: bucket } : {}),
+    ...(input.visibilityReason ? { reason: input.visibilityReason } : {}),
   }, pool as unknown as QueryRunner).catch((err) => {
     warn?.("turn response milestone record failed", { kind: input.kind, err: String(err) });
   });
@@ -223,6 +332,16 @@ type SerializedMilestoneStart = {
   userId: string;
   browserFamily: TelemetryBrowserFamily | null;
   deviceClass: TelemetryDeviceClass | null;
+  clientDeviceClass?: TelemetryClientDeviceClass | null;
+  nonBrowser?: boolean;
+  visibilityBucket?: TelemetryVisibilityBucket | null;
+  visibilityReason?: string | null;
+  firstTextFrameMs?: number | null;
+};
+
+type SerializedSessionClientDevice = {
+  clientDeviceClass: TelemetryClientDeviceClass;
+  browserFamily: TelemetryBrowserFamily | null;
 };
 
 function milestoneRedisKey(traceId: string): string {
@@ -231,6 +350,10 @@ function milestoneRedisKey(traceId: string): string {
 
 function milestoneSeenRedisKey(traceId: string): string {
   return `${MILESTONE_REDIS_KEY_PREFIX}${traceId}:seen`;
+}
+
+function sessionClientDeviceRedisKey(sessionId: string): string {
+  return `${MILESTONE_CLIENT_DC_REDIS_PREFIX}${sessionId}`;
 }
 
 async function withRedisTimeout<T>(promise: Promise<T>): Promise<T> {
@@ -248,11 +371,50 @@ async function withRedisTimeout<T>(promise: Promise<T>): Promise<T> {
   }
 }
 
+function mergeMonotonicVisibilityBucket(
+  current: TelemetryVisibilityBucket | null,
+  incoming: TelemetryVisibilityBucket | null,
+): TelemetryVisibilityBucket | null {
+  if (current === "background_tainted" || incoming === "background_tainted") {
+    return "background_tainted";
+  }
+  return incoming ?? current;
+}
+
+function extractFrameVisibilityHint(raw: unknown): {
+  bucket: TelemetryVisibilityBucket | null;
+  reason: string | null;
+} {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { bucket: null, reason: null };
+  }
+  const frame = raw as {
+    visibilityBucket?: unknown;
+    backgroundTainted?: unknown;
+    visibilityReason?: unknown;
+  };
+  const explicit = sanitizeVisibilityBucket(frame.visibilityBucket);
+  const bucket = explicit ?? (frame.backgroundTainted === true ? "background_tainted" : null);
+  const reason = typeof frame.visibilityReason === "string" ? frame.visibilityReason : null;
+  return { bucket, reason };
+}
+
 /** Connection-local bounded tracker with optional Redis L2 fallback across WS reconnects.
  * Starts are created only from trusted inbound turns, so outbound fan-out cannot forge latency. */
 export class TurnResponseMilestoneTracker {
   private readonly starts = new Map<string, ResponseMilestoneStart>();
+  private readonly completedFrames = new Map<
+    string,
+    {
+      firstTextFrameMs: number | null;
+      visibilityBucket: TelemetryVisibilityBucket | null;
+      deviceClass: TelemetryDeviceClass | null;
+      browserFamily: TelemetryBrowserFamily | null;
+    }
+  >();
+  private readonly sessionClientDeviceClass = new Map<string, TelemetryClientDeviceClass>();
   private readonly defaultClientTelemetry: ClientTelemetryContext;
+  private connectionClientDeviceClass: TelemetryClientDeviceClass | null;
 
   constructor(
     private readonly maxEntries = DEFAULT_MILESTONE_MAX_ENTRIES,
@@ -260,10 +422,106 @@ export class TurnResponseMilestoneTracker {
     private readonly redis?: TurnMilestoneRedisClient,
   ) {
     const clientDc = sanitizeDeviceClass(defaultClientTelemetry?.clientDeviceClass);
+    this.connectionClientDeviceClass = clientDc;
     this.defaultClientTelemetry = {
       browserFamily: sanitizeBrowserFamily(defaultClientTelemetry?.browserFamily),
       deviceClass: clientDc ?? sanitizeStoredDeviceClass(defaultClientTelemetry?.deviceClass),
+      clientDeviceClass: clientDc,
     };
+  }
+
+  private rememberSessionDeviceClass(sessionId: string, dc: TelemetryClientDeviceClass): void {
+    if (this.sessionClientDeviceClass.has(sessionId)) {
+      this.sessionClientDeviceClass.delete(sessionId);
+    } else if (this.sessionClientDeviceClass.size >= this.maxEntries) {
+      const oldest = this.sessionClientDeviceClass.keys().next().value as string | undefined;
+      if (oldest) this.sessionClientDeviceClass.delete(oldest);
+    }
+    this.sessionClientDeviceClass.set(sessionId, dc);
+  }
+
+  private async persistSessionClientDeviceToRedis(
+    sessionId: string,
+    clientDeviceClass: TelemetryClientDeviceClass,
+    browserFamily: TelemetryBrowserFamily | null,
+  ): Promise<void> {
+    if (!this.redis || !/^[A-Za-z0-9_-]{1,96}$/.test(sessionId)) return;
+    try {
+      const payload: SerializedSessionClientDevice = { clientDeviceClass, browserFamily };
+      await withRedisTimeout(
+        this.redis.set(
+          sessionClientDeviceRedisKey(sessionId),
+          JSON.stringify(payload),
+          "EX",
+          MILESTONE_REDIS_TTL_SEC,
+        ),
+      );
+    } catch {
+      /* silent degrade on Redis error/timeout */
+    }
+  }
+
+  private async readSessionClientDeviceFromRedis(
+    sessionId: string,
+  ): Promise<SerializedSessionClientDevice | null> {
+    if (!this.redis || !/^[A-Za-z0-9_-]{1,96}$/.test(sessionId)) return null;
+    try {
+      const raw = await withRedisTimeout(this.redis.get(sessionClientDeviceRedisKey(sessionId)));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<SerializedSessionClientDevice>;
+      const dc = sanitizeDeviceClass(parsed.clientDeviceClass);
+      if (!dc) return null;
+      return {
+        clientDeviceClass: dc,
+        browserFamily: sanitizeBrowserFamily(parsed.browserFamily),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Authoritatively record `clientDeviceClass` on this connection (and optional session),
+   * upgrading any in-flight browser starts so narrow desktop viewports and WS reconnects
+   * never fall back to UA-derived desktop or NULL.
+   */
+  reportClientDeviceClass(
+    rawClientDeviceClass: unknown,
+    sessionId?: string,
+  ): TelemetryClientDeviceClass | null {
+    const dc = sanitizeDeviceClass(rawClientDeviceClass);
+    if (!dc) return null;
+    this.connectionClientDeviceClass = dc;
+    if (sessionId && /^[A-Za-z0-9_-]{1,96}$/.test(sessionId)) {
+      this.rememberSessionDeviceClass(sessionId, dc);
+      void this.persistSessionClientDeviceToRedis(
+        sessionId,
+        dc,
+        this.defaultClientTelemetry.browserFamily,
+      );
+    }
+    for (const [traceId, entry] of this.starts) {
+      if (entry.nonBrowser) continue;
+      if (sessionId && entry.sessionId !== sessionId) continue;
+      entry.clientDeviceClass = dc;
+      entry.deviceClass = dc;
+      if (this.redis) void this.persistStartToRedis(traceId, entry);
+    }
+    return dc;
+  }
+
+  taintVisibility(
+    ref: { traceId?: string; sessionId?: string },
+    reason = "background_before_frame",
+  ): void {
+    for (const [traceId, entry] of this.starts) {
+      if (ref.traceId && traceId !== ref.traceId) continue;
+      if (ref.sessionId && entry.sessionId !== ref.sessionId) continue;
+      if (entry.nonBrowser) continue;
+      entry.visibilityBucket = "background_tainted";
+      entry.visibilityReason ??= reason;
+      if (this.redis) void this.persistStartToRedis(traceId, entry);
+    }
   }
 
   private setL1Start(traceId: string, entry: ResponseMilestoneStart): void {
@@ -284,13 +542,35 @@ export class TurnResponseMilestoneTracker {
         userId: entry.userId.toString(),
         browserFamily: entry.browserFamily,
         deviceClass: entry.deviceClass,
+        clientDeviceClass: entry.clientDeviceClass,
+        nonBrowser: entry.nonBrowser,
+        visibilityBucket: entry.visibilityBucket,
+        visibilityReason: entry.visibilityReason,
+        firstTextFrameMs: entry.firstTextFrameMs,
       };
       await withRedisTimeout(
         this.redis.set(milestoneRedisKey(traceId), JSON.stringify(payload), "EX", MILESTONE_REDIS_TTL_SEC),
       );
     } catch {
-      // Silent degrade: Redis jitter/timeout must never impact WS frame delivery.
+      /* silent degrade: Redis jitter/timeout must never impact WS frame delivery */
     }
+  }
+
+  private async hydrateDeviceAndPersistStart(
+    traceId: string,
+    entry: ResponseMilestoneStart,
+  ): Promise<void> {
+    if (!entry.nonBrowser && entry.clientDeviceClass === null) {
+      const cached = await this.readSessionClientDeviceFromRedis(entry.sessionId);
+      if (cached) {
+        entry.clientDeviceClass = cached.clientDeviceClass;
+        entry.deviceClass = cached.clientDeviceClass;
+        entry.browserFamily ??= cached.browserFamily;
+        this.rememberSessionDeviceClass(entry.sessionId, cached.clientDeviceClass);
+        this.connectionClientDeviceClass ??= cached.clientDeviceClass;
+      }
+    }
+    await this.persistStartToRedis(traceId, entry);
   }
 
   /** Returns true if this connection claimed the milestone (or Redis degraded/unavailable). */
@@ -315,9 +595,69 @@ export class TurnResponseMilestoneTracker {
       }
       return true;
     } catch {
-      // Silent degrade on Redis error/timeout: fall back to local L1 dedupe.
       return true;
     }
+  }
+
+  private async loadStartFromRedis(traceId: string): Promise<ResponseMilestoneStart | null> {
+    if (!this.redis) return null;
+    const rawJson = await withRedisTimeout(this.redis.get(milestoneRedisKey(traceId)));
+    if (!rawJson) return null;
+    const parsed = JSON.parse(rawJson) as Partial<SerializedMilestoneStart>;
+    if (
+      typeof parsed.startedAtMs !== "number" ||
+      !Number.isFinite(parsed.startedAtMs) ||
+      typeof parsed.sessionId !== "string" ||
+      typeof parsed.userId !== "string" ||
+      !/^\d+$/.test(parsed.userId)
+    ) {
+      return null;
+    }
+    const nonBrowser = parsed.nonBrowser === true;
+    let clientDc = nonBrowser ? null : sanitizeDeviceClass(parsed.clientDeviceClass);
+    let sessionCachedBrowser: TelemetryBrowserFamily | null = null;
+    if (!nonBrowser && !clientDc) {
+      clientDc =
+        this.sessionClientDeviceClass.get(parsed.sessionId) ?? this.connectionClientDeviceClass;
+      if (!clientDc) {
+        const redisSessionDc = await this.readSessionClientDeviceFromRedis(parsed.sessionId);
+        if (redisSessionDc) {
+          clientDc = redisSessionDc.clientDeviceClass;
+          sessionCachedBrowser = redisSessionDc.browserFamily;
+        }
+      }
+    }
+    if (clientDc) {
+      this.rememberSessionDeviceClass(parsed.sessionId, clientDc);
+      this.connectionClientDeviceClass ??= clientDc;
+    }
+    const browserFamily = nonBrowser
+      ? null
+      : (sanitizeBrowserFamily(parsed.browserFamily) ??
+        sessionCachedBrowser ??
+        this.defaultClientTelemetry.browserFamily);
+    const deviceClass = nonBrowser
+      ? null
+      : (clientDc ??
+        sanitizeStoredDeviceClass(parsed.deviceClass) ??
+        this.defaultClientTelemetry.deviceClass);
+    return {
+      startedAtMs: parsed.startedAtMs,
+      sessionId: parsed.sessionId,
+      model: typeof parsed.model === "string" ? parsed.model : null,
+      userId: BigInt(parsed.userId),
+      browserFamily,
+      deviceClass,
+      clientDeviceClass: clientDc,
+      nonBrowser,
+      visibilityBucket: sanitizeVisibilityBucket(parsed.visibilityBucket),
+      visibilityReason: typeof parsed.visibilityReason === "string" ? parsed.visibilityReason : null,
+      firstTextFrameMs:
+        typeof parsed.firstTextFrameMs === "number" && Number.isFinite(parsed.firstTextFrameMs)
+          ? parsed.firstTextFrameMs
+          : null,
+      seen: {},
+    };
   }
 
   private async observeFromRedis(
@@ -325,58 +665,49 @@ export class TurnResponseMilestoneTracker {
     pool: Pool | undefined,
     warn: ((message: string, fields?: Record<string, unknown>) => void) | undefined,
     observedAtMs: number,
+    hint: { bucket: TelemetryVisibilityBucket | null; reason: string | null },
   ): Promise<void> {
     if (!this.redis) return;
     try {
       let start = this.starts.get(milestones.traceId);
       if (!start) {
-        const rawJson = await withRedisTimeout(this.redis.get(milestoneRedisKey(milestones.traceId)));
-        if (!rawJson) return;
-        const parsed = JSON.parse(rawJson) as Partial<SerializedMilestoneStart>;
-        if (
-          typeof parsed.startedAtMs !== "number" ||
-          !Number.isFinite(parsed.startedAtMs) ||
-          typeof parsed.sessionId !== "string" ||
-          typeof parsed.userId !== "string" ||
-          !/^\d+$/.test(parsed.userId)
-        ) {
-          return;
-        }
-        start = {
-          startedAtMs: parsed.startedAtMs,
-          sessionId: parsed.sessionId,
-          model: typeof parsed.model === "string" ? parsed.model : null,
-          userId: BigInt(parsed.userId),
-          browserFamily: sanitizeBrowserFamily(parsed.browserFamily),
-          deviceClass: sanitizeStoredDeviceClass(parsed.deviceClass),
-          seen: {},
-        };
-        if (!milestones.isFinal) {
-          this.setL1Start(milestones.traceId, start);
-        }
+        const loaded = await this.loadStartFromRedis(milestones.traceId);
+        if (!loaded) return;
+        start = loaded;
+        if (!milestones.isFinal) this.setL1Start(milestones.traceId, start);
       }
       if (milestones.sessionId !== start.sessionId) return;
+      start.visibilityBucket = mergeMonotonicVisibilityBucket(start.visibilityBucket, hint.bucket);
+      if (hint.reason) start.visibilityReason ??= hint.reason;
       const recordKind = async (kind: ResponseMilestoneKind): Promise<void> => {
         if (start.seen[kind]) return;
         start.seen[kind] = true;
         const claimed = await this.claimMilestoneSeenInRedis(milestones.traceId, kind);
         if (!claimed) return;
+        const latencyMs = Math.max(0, observedAtMs - start.startedAtMs);
+        if (kind === "text") {
+          start.firstTextFrameMs = latencyMs;
+          this.rememberCompletedFrame(milestones.traceId, start);
+          if (this.redis) void this.persistStartToRedis(milestones.traceId, start);
+        }
         recordTurnResponseMilestone(pool, warn, {
           traceId: milestones.traceId,
           sessionId: start.sessionId,
           model: start.model,
           userId: start.userId,
           kind,
-          latencyMs: observedAtMs - start.startedAtMs,
+          latencyMs,
           browserFamily: start.browserFamily,
           deviceClass: start.deviceClass,
+          visibilityBucket: start.visibilityBucket,
+          visibilityReason: start.visibilityReason,
         });
       };
       if (milestones.hasThinking) await recordKind("thinking");
       if (milestones.hasText) await recordKind("text");
       if (milestones.isFinal) this.starts.delete(milestones.traceId);
     } catch {
-      // Silent degrade on Redis/parse failure.
+      /* silent degrade on Redis/parse failure */
     }
   }
 
@@ -389,21 +720,47 @@ export class TurnResponseMilestoneTracker {
     browserFamily?: TelemetryBrowserFamily | null;
     deviceClass?: TelemetryDeviceClass | null;
     clientDeviceClass?: unknown;
+    visibilityBucket?: unknown;
+    visibilityReason?: string | null;
+    backgroundTainted?: boolean;
   }): void {
     if (
       !/^[0-9a-f]{32}$/.test(input.traceId) ||
       !/^[A-Za-z0-9_-]{1,96}$/.test(input.sessionId) ||
       !Number.isFinite(input.startedAtMs)
     ) return;
-    const browserFamily = input.browserFamily !== undefined
-      ? sanitizeBrowserFamily(input.browserFamily)
-      : this.defaultClientTelemetry.browserFamily;
-    const clientDc = sanitizeDeviceClass(input.clientDeviceClass);
-    const deviceClass = clientDc !== null
-      ? clientDc
-      : input.deviceClass !== undefined
-        ? sanitizeStoredDeviceClass(input.deviceClass)
-        : this.defaultClientTelemetry.deviceClass;
+    const perTurnClientDc = sanitizeDeviceClass(input.clientDeviceClass);
+    const nonBrowser =
+      input.browserFamily === null && input.deviceClass === null && perTurnClientDc === null;
+    if (perTurnClientDc !== null) {
+      this.connectionClientDeviceClass = perTurnClientDc;
+      this.rememberSessionDeviceClass(input.sessionId, perTurnClientDc);
+    }
+    const browserFamily = nonBrowser
+      ? null
+      : input.browserFamily !== undefined
+        ? sanitizeBrowserFamily(input.browserFamily)
+        : this.defaultClientTelemetry.browserFamily;
+    const resolvedClientDc = nonBrowser
+      ? null
+      : (perTurnClientDc ??
+        this.sessionClientDeviceClass.get(input.sessionId) ??
+        this.connectionClientDeviceClass);
+    const deviceClass = nonBrowser
+      ? null
+      : resolvedClientDc !== null
+        ? resolvedClientDc
+        : input.deviceClass !== undefined
+          ? sanitizeStoredDeviceClass(input.deviceClass)
+          : this.defaultClientTelemetry.deviceClass;
+    const explicitBucket = sanitizeVisibilityBucket(input.visibilityBucket);
+    const visibilityBucket =
+      explicitBucket ??
+      (input.backgroundTainted === true
+        ? "background_tainted"
+        : nonBrowser
+          ? null
+          : "foreground");
     const entry: ResponseMilestoneStart = {
       startedAtMs: input.startedAtMs,
       sessionId: input.sessionId,
@@ -411,39 +768,55 @@ export class TurnResponseMilestoneTracker {
       userId: input.userId,
       browserFamily,
       deviceClass,
+      clientDeviceClass: resolvedClientDc,
+      nonBrowser,
+      visibilityBucket,
+      visibilityReason: input.visibilityReason ?? null,
+      firstTextFrameMs: null,
       seen: {},
     };
     this.setL1Start(input.traceId, entry);
     if (this.redis) {
-      void this.persistStartToRedis(input.traceId, entry);
+      if (resolvedClientDc !== null) {
+        void this.persistSessionClientDeviceToRedis(input.sessionId, resolvedClientDc, browserFamily);
+        void this.persistStartToRedis(input.traceId, entry);
+      } else if (!nonBrowser) {
+        entry.pendingDeviceHydration = this.hydrateDeviceAndPersistStart(input.traceId, entry);
+      } else {
+        void this.persistStartToRedis(input.traceId, entry);
+      }
     }
   }
 
-  observe(
-    raw: unknown,
+  private rememberCompletedFrame(traceId: string, start: ResponseMilestoneStart): void {
+    if (!this.completedFrames.has(traceId) && this.completedFrames.size >= this.maxEntries) {
+      const oldest = this.completedFrames.keys().next().value as string | undefined;
+      if (oldest) this.completedFrames.delete(oldest);
+    }
+    this.completedFrames.set(traceId, {
+      firstTextFrameMs: start.firstTextFrameMs,
+      visibilityBucket: start.visibilityBucket,
+      deviceClass: start.deviceClass,
+      browserFamily: start.browserFamily,
+    });
+  }
+
+  private emitObservedMilestones(
+    milestones: ResponseVisibilityMilestones,
+    start: ResponseMilestoneStart,
     pool: Pool | undefined,
-    warn?: (message: string, fields?: Record<string, unknown>) => void,
-    observedAtMs = Date.now(),
+    warn: ((message: string, fields?: Record<string, unknown>) => void) | undefined,
+    observedAtMs: number,
   ): void {
-    const milestones = extractResponseVisibilityMilestones(raw);
-    if (!milestones) return;
-    if (!milestones.hasThinking && !milestones.hasText) {
-      if (milestones.isFinal) this.starts.delete(milestones.traceId);
-      return;
-    }
-    const start = this.starts.get(milestones.traceId);
-    if (!start) {
-      if (this.redis) {
-        void this.observeFromRedis(milestones, pool, warn, observedAtMs);
-      }
-      return;
-    }
-    if (milestones.sessionId !== start.sessionId) return;
     const record = (kind: ResponseMilestoneKind): void => {
       if (start.seen[kind]) return;
       start.seen[kind] = true;
-      if (this.redis) {
-        void this.claimMilestoneSeenInRedis(milestones.traceId, kind);
+      if (this.redis) void this.claimMilestoneSeenInRedis(milestones.traceId, kind);
+      const latencyMs = Math.max(0, observedAtMs - start.startedAtMs);
+      if (kind === "text") {
+        start.firstTextFrameMs = latencyMs;
+        this.rememberCompletedFrame(milestones.traceId, start);
+        if (this.redis) void this.persistStartToRedis(milestones.traceId, start);
       }
       recordTurnResponseMilestone(pool, warn, {
         traceId: milestones.traceId,
@@ -451,15 +824,86 @@ export class TurnResponseMilestoneTracker {
         model: start.model,
         userId: start.userId,
         kind,
-        latencyMs: observedAtMs - start.startedAtMs,
+        latencyMs,
         browserFamily: start.browserFamily,
         deviceClass: start.deviceClass,
+        visibilityBucket: start.visibilityBucket,
+        visibilityReason: start.visibilityReason,
       });
     };
     if (milestones.hasThinking) record("thinking");
     if (milestones.hasText) record("text");
-    // A final-only text/thinking frame is recorded before the start is released.
     if (milestones.isFinal) this.starts.delete(milestones.traceId);
+  }
+
+  observe(
+    raw: unknown,
+    pool: Pool | undefined,
+    warn?: (message: string, fields?: Record<string, unknown>) => void,
+    observedAtMs = Date.now(),
+    options?: {
+      visibilityBucket?: TelemetryVisibilityBucket | null;
+      visibilityReason?: string | null;
+    },
+  ): void {
+    const milestones = extractResponseVisibilityMilestones(raw);
+    if (!milestones) return;
+    if (!milestones.hasThinking && !milestones.hasText) {
+      if (milestones.isFinal) this.starts.delete(milestones.traceId);
+      return;
+    }
+    const frameHint = extractFrameVisibilityHint(raw);
+    const hint = {
+      bucket: sanitizeVisibilityBucket(options?.visibilityBucket) ?? frameHint.bucket,
+      reason: options?.visibilityReason ?? frameHint.reason,
+    };
+    const start = this.starts.get(milestones.traceId);
+    if (!start) {
+      if (this.redis) void this.observeFromRedis(milestones, pool, warn, observedAtMs, hint);
+      return;
+    }
+    if (milestones.sessionId !== start.sessionId) return;
+    start.visibilityBucket = mergeMonotonicVisibilityBucket(start.visibilityBucket, hint.bucket);
+    if (hint.reason) start.visibilityReason ??= hint.reason;
+    if (start.pendingDeviceHydration) {
+      const hydration = start.pendingDeviceHydration;
+      start.pendingDeviceHydration = undefined;
+      void hydration.finally(() => {
+        this.emitObservedMilestones(milestones, start, pool, warn, observedAtMs);
+      });
+      return;
+    }
+    this.emitObservedMilestones(milestones, start, pool, warn, observedAtMs);
+  }
+
+  async correlateFirstTextPaint(input: {
+    traceId: string;
+    sessionId: string;
+    paintLatencyMs: number;
+    paintCode?: string | null;
+    paintPath?: string | null;
+    paintReason?: string | null;
+    wasHidden?: boolean | null;
+    paintVisibilityBucket?: TelemetryVisibilityBucket | null;
+  }): Promise<CorrelatedFirstTextPaintTelemetry> {
+    const start =
+      this.starts.get(input.traceId) ??
+      this.completedFrames.get(input.traceId) ??
+      (await this.loadStartFromRedis(input.traceId));
+    return correlateFirstTextFrameAndPaint({
+      traceId: input.traceId,
+      sessionId: input.sessionId,
+      paintLatencyMs: input.paintLatencyMs,
+      frameLatencyMs: start?.firstTextFrameMs ?? null,
+      frameVisibilityBucket: start?.visibilityBucket ?? null,
+      paintVisibilityBucket: input.paintVisibilityBucket,
+      paintCode: input.paintCode,
+      paintPath: input.paintPath,
+      paintReason: input.paintReason,
+      wasHidden: input.wasHidden,
+      deviceClass: start?.deviceClass ?? this.connectionClientDeviceClass ?? this.defaultClientTelemetry.deviceClass,
+      browserFamily: start?.browserFamily ?? this.defaultClientTelemetry.browserFamily,
+    });
   }
 }
 

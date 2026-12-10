@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 # v5 selfhost PostgreSQL backup: encrypted off-host copies on Cloudflare R2 (OCV5-600).
 #
-# v5-selfhost-pg-backup.sh calls this when V5SB_OFFSITE points here:
-#   precheck       before a full dump. Exit 0 go, 3 skip (the new copy would not fit the cap).
-#   full <name>    full dump on stdin -> <remote>/<prefix>/full/<name>.gpg
-#   core <file>    a verified local core dump -> <remote>/<prefix>/core/<basename>.gpg
-#   discard-full <name>  drop that full copy (pg_dump failed after the upload ended)
-#   usage          print the bucket inventory as JSON (read-only)
+# v5-selfhost-pg-backup.sh and v5-commercial-pg-backup.sh call this helper:
+#   precheck            before a full dump. Exit 0 go, 3 over cap (existing full preserved).
+#   stage-full <name>   full dump on stdin -> <remote>/<prefix>/stage/<name>.gpg (verified size)
+#   promote-full <name> atomically publish staged candidate to <prefix>/full/<name>.gpg, then delete older fulls
+#   full <name>         stage-full <name> + promote-full <name> (never deletes old full before new is verified)
+#   discard-stage <name> drop only an unpromoted staged candidate (preserves existing full & state)
+#   discard-full <name> drop staged/published <name> copy and clear size state
+#   core <file>         a verified local core dump -> <remote>/<prefix>/core/<basename>.gpg
+#   usage               print the bucket inventory as JSON (read-only)
 #
-# The bucket sits alone in an R2 account whose free tier is 10 GB, so no write may
-# take the bucket total above V5SB_R2_CAP_BYTES (default 9.5e9):
-#   full  The old full copies are deleted first, then the new one is uploaded (the
-#         user accepted a short window without an off-host full; core copies stay).
-#         precheck estimates the new copy from the last upload scaled by database
-#         growth and skips when it would not fit. While uploading, a byte counter
-#         kills rclone before the object completes once it would pass the cap, and
-#         --max-transfer with a hard cutoff backs the counter up.
+# Non-destructive rotation invariant (OCV5-1185 B1):
+#   full  Never pre-deletes the previous full backup before a new candidate copy is
+#         completely uploaded and verified. The candidate is uploaded under
+#         <prefix>/stage/<name>.gpg within remaining bucket headroom
+#         (CAP_BYTES - current bucket total, including existing full & core copies),
+#         size-checked against the exact encrypted byte count, promoted to
+#         <prefix>/full/<name>.gpg, verified there, and ONLY THEN are older full
+#         copies deleted. If both copies cannot coexist under V5SB_R2_CAP_BYTES,
+#         precheck/stage-full refuses destructive pre-deletion and exits 3 (preserving
+#         the previous valid full backup and triggering failure alerting).
 #   Unfinished multipart uploads take space but are not listed as objects, so
 #   every command first aborts them (`rclone backend cleanup`, only this host
 #   writes the bucket and the backup lock serialises runs), then lists them again
@@ -114,7 +119,7 @@ PY_INVENTORY='
 import json, sys
 prefix = sys.argv[1]
 items = json.load(sys.stdin) or []
-out = {"total": 0, "fullBytes": 0, "full": [], "core": []}
+out = {"total": 0, "fullBytes": 0, "full": [], "core": [], "stage": []}
 for it in items:
     size = int(it.get("Size") or 0)
     p = it.get("Path") or ""
@@ -124,8 +129,11 @@ for it in items:
         out["full"].append(p[len(prefix) + 6:])
     elif p.startswith(prefix + "/core/"):
         out["core"].append(p[len(prefix) + 6:])
+    elif p.startswith(prefix + "/stage/"):
+        out["stage"].append(p[len(prefix) + 7:])
 out["full"].sort()
 out["core"].sort()
+out["stage"].sort()
 print(json.dumps(out))
 '
 
@@ -196,52 +204,61 @@ warn_check() { # after a write: exit 5 when the bucket total passed the warning 
   return 0
 }
 
+remote_object_size() { # <remote-object-path> -> size in bytes, or -1 if absent/error
+  rc lsjson "$1" | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v[0]["Size"] if v else -1)'
+}
+
+clean_stage() {
+  local inv s
+  inv=$(inventory) || return 1
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    rc deletefile "$REMOTE/$PREFIX/stage/$s" || { log "cannot delete stale staged candidate $s"; return 1; }
+    log "deleted stale staged candidate $s"
+  done < <(jget "$inv" stage)
+}
+
 cmd_precheck() {
-  local inv others limit cur est
+  local inv used limit cur est
   abort_multipart || { log "precheck: cannot abort unfinished uploads"; return 1; }
+  clean_stage || { log "precheck: cannot clean stale staged candidates"; return 1; }
   inv=$(inventory) || { log "precheck: cannot list bucket"; return 1; }
-  # The old full copies are deleted before the upload, so they do not count.
-  others=$(( $(jget "$inv" total) - $(jget "$inv" fullBytes) ))
-  limit=$(( CAP_BYTES - others ))
+  # Existing full copies stay intact until the new candidate finishes uploading and passes verification.
+  used=$(jget "$inv" total)
+  limit=$(( CAP_BYTES - used ))
   cur=$(db_bytes) || { log "precheck: cannot read database size"; return 1; }
   [[ "$cur" =~ ^[0-9]+$ ]] || { log "precheck: bad database size: $cur"; return 1; }
   est=$(estimate_full "$cur") || { log "precheck: estimate failed"; return 1; }
   [[ "$est" =~ ^[0-9]+$ ]] || { log "precheck: bad estimate: $est"; return 1; }
-  if (( est > limit )); then
-    log "precheck SKIP estimate=$est > room=$limit (cap $CAP_BYTES, other objects $others): raise V5SB_FULL_COMPRESS (now $FULL_COMPRESS)"
+  if (( limit <= 0 || est > limit )); then
+    log "precheck SKIP estimate=$est > room=$limit (cap $CAP_BYTES, existing objects $used; refusing destructive pre-delete of previous full): raise V5SB_FULL_COMPRESS (now $FULL_COMPRESS)"
     return 3
   fi
   log "precheck OK estimate=$est room=$limit db=$cur compress=$FULL_COMPRESS"
   return 0
 }
 
-cmd_full() {
-  local name="$1" inv f others limit cur dest work rpid crc rrc got
-  [[ "$name" =~ $FULL_RE ]] || die_usage "full: bad name: $name"
+cmd_stage_full() {
+  local name="$1" inv used limit cur cand work rpid crc rrc got expected
+  [[ "$name" =~ $FULL_RE ]] || die_usage "stage-full: bad name: $name"
   cur=$(db_bytes) || { log "full: cannot read database size"; return 1; }
   [[ "$cur" =~ ^[0-9]+$ ]] || { log "full: bad database size: $cur"; return 1; }
   abort_multipart || { log "full: cannot abort unfinished uploads"; return 1; }
+  clean_stage || { log "full: cannot clean stale staged candidates"; return 1; }
   inv=$(inventory) || { log "full: cannot list bucket"; return 1; }
-  # Delete old first: two full copies never fit next to each other.
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    rc deletefile "$REMOTE/$PREFIX/full/$f" || { log "full: cannot delete old $f"; return 1; }
-    log "full deleted old $f"
-  done < <(jget "$inv" full)
-  inv=$(inventory) || { log "full: cannot list bucket"; return 1; }
-  others=$(jget "$inv" total)
-  limit=$(( CAP_BYTES - others ))
+  used=$(jget "$inv" total)
+  limit=$(( CAP_BYTES - used ))
   if (( limit <= 0 )); then
-    log "full ABORT no room: other objects $others >= cap $CAP_BYTES"
+    log "full ABORT no room to stage candidate alongside existing backup: used $used >= cap $CAP_BYTES"
     return 3
   fi
-  dest="$REMOTE/$PREFIX/full/$name.gpg"
+  cand="$REMOTE/$PREFIX/stage/$name.gpg"
   work=$(mktemp -d) || return 1
   WORK_DIR=$work
   mkfifo -- "$work/pipe"
-  log "full upload -> $dest (room $limit)"
+  log "full stage upload -> $cand (room $limit, existing full preserved)"
   "$RCLONE" --config "$RCLONE_CONF" rcat --s3-chunk-size "$CHUNK" \
-    --max-transfer "${limit}B" --cutoff-mode hard "$dest" <"$work/pipe" &
+    --max-transfer "${limit}B" --cutoff-mode hard "$cand" <"$work/pipe" &
   rpid=$!
   set +e
   encrypt | python3 -c '
@@ -274,29 +291,88 @@ sys.exit(rc)
     abort_multipart || log "full: cleanup of unfinished uploads failed"
   fi
   if (( crc == 3 )); then
-    rc deletefile "$dest" 2>/dev/null || true
-    log "full ABORT over cap: stream passed room=$limit; raise V5SB_FULL_COMPRESS (now $FULL_COMPRESS)"
+    rc deletefile "$cand" 2>/dev/null || true
+    log "full ABORT over cap: stream passed room=$limit (existing full preserved); raise V5SB_FULL_COMPRESS (now $FULL_COMPRESS)"
     return 3
   fi
   if (( st[0] != 0 || crc != 0 || rrc != 0 )); then
-    rc deletefile "$dest" 2>/dev/null || true
+    rc deletefile "$cand" 2>/dev/null || true
     log "full FAILED gpg=${st[0]} counter=$crc rclone=$rrc"
     return 1
   fi
-  got=$(rc lsjson "$dest" | python3 -c 'import json,sys; v=json.load(sys.stdin); print(v[0]["Size"] if v else -1)') || got=-1
-  if [[ "$got" != "$(cat -- "$work/count")" ]]; then
-    rc deletefile "$dest" 2>/dev/null || true
-    log "full FAILED size check remote=$got sent=$(cat -- "$work/count")"
+  expected="$(cat -- "$work/count")"
+  got=$(remote_object_size "$cand") || got=-1
+  if [[ ! "$got" =~ ^[0-9]+$ ]] || (( got <= 0 )) || [[ "$got" != "$expected" ]]; then
+    rc deletefile "$cand" 2>/dev/null || true
+    log "full FAILED candidate size check remote=$got sent=$expected"
     return 1
   fi
+  log "full STAGED $cand bytes=$got"
+  return 0
+}
+
+cmd_promote_full() {
+  local name="$1" inv cur cand dest got dest_got f had_same_name=0
+  local -a old_fulls=()
+  [[ "$name" =~ $FULL_RE ]] || die_usage "promote-full: bad name: $name"
+  cur=$(db_bytes) || { log "promote-full: cannot read database size"; return 1; }
+  [[ "$cur" =~ ^[0-9]+$ ]] || { log "promote-full: bad database size: $cur"; return 1; }
+  cand="$REMOTE/$PREFIX/stage/$name.gpg"
+  dest="$REMOTE/$PREFIX/full/$name.gpg"
+  got=$(remote_object_size "$cand") || got=-1
+  if [[ ! "$got" =~ ^[0-9]+$ ]] || (( got <= 0 )); then
+    log "promote-full FAILED missing or empty staged candidate $cand (size=$got)"
+    return 1
+  fi
+  inv=$(inventory) || { log "promote-full: cannot list bucket"; return 1; }
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    if [[ "$f" == "$name.gpg" ]]; then
+      had_same_name=1
+    else
+      old_fulls+=("$f")
+    fi
+  done < <(jget "$inv" full)
+  if ! rc moveto "$cand" "$dest"; then
+    rc deletefile "$cand" 2>/dev/null || true
+    log "promote-full FAILED moveto $cand -> $dest"
+    return 1
+  fi
+  dest_got=$(remote_object_size "$dest") || dest_got=-1
+  if [[ "$dest_got" != "$got" ]]; then
+    if (( had_same_name == 0 )); then
+      rc deletefile "$dest" 2>/dev/null || true
+    fi
+    log "promote-full FAILED destination size check remote=$dest_got expected=$got"
+    return 1
+  fi
+  for f in "${old_fulls[@]}"; do
+    rc deletefile "$REMOTE/$PREFIX/full/$f" || { log "promote-full: cannot delete old $f"; return 1; }
+    log "full rotated out old $f"
+  done
   write_state "$got" "$cur" || log "full: state write failed (estimate falls back next time)"
   log "full OK $dest bytes=$got"
   warn_check
 }
 
+cmd_full() {
+  local name="$1"
+  [[ "$name" =~ $FULL_RE ]] || die_usage "full: bad name: $name"
+  cmd_stage_full "$name" || return $?
+  cmd_promote_full "$name"
+}
+
+cmd_discard_stage() {
+  local name="$1"
+  [[ "$name" =~ $FULL_RE ]] || die_usage "discard-stage: bad name: $name"
+  rc deletefile "$REMOTE/$PREFIX/stage/$name.gpg" 2>/dev/null || true
+  log "full staged candidate discarded $name"
+}
+
 cmd_discard_full() {
   local name="$1"
   [[ "$name" =~ $FULL_RE ]] || die_usage "discard-full: bad name: $name"
+  rc deletefile "$REMOTE/$PREFIX/stage/$name.gpg" 2>/dev/null || true
   rc deletefile "$REMOTE/$PREFIX/full/$name.gpg" 2>/dev/null || true
   # The truncated size must not feed the next estimate.
   rm -f -- "$STATE_FILE"
@@ -356,9 +432,9 @@ done
 [[ "$PREFIX" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die_usage "bad V5SB_R2_PREFIX: $PREFIX"
 case "$cmd" in
   usage) inventory; exit $? ;;
-  precheck|full|core|discard-full) ;;
+  precheck|full|stage-full|promote-full|discard-stage|core|discard-full) ;;
   -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
-  *) die_usage "usage: $0 precheck | full <name> | core <file> | discard-full <name> | usage" ;;
+  *) die_usage "usage: $0 precheck | full <name> | stage-full <name> | promote-full <name> | discard-stage <name> | core <file> | discard-full <name> | usage" ;;
 esac
 [[ -n "$RECIPIENT" ]] || die_usage "V5SB_R2_GPG_RECIPIENT is not set"
 [[ -f "$RCLONE_CONF" ]] || die_usage "rclone config missing: $RCLONE_CONF"
@@ -366,6 +442,9 @@ esac
 case "$cmd" in
   precheck) cmd_precheck ;;
   full) [[ $# -eq 1 ]] || die_usage "full <name>"; cmd_full "$1" ;;
+  stage-full) [[ $# -eq 1 ]] || die_usage "stage-full <name>"; cmd_stage_full "$1" ;;
+  promote-full) [[ $# -eq 1 ]] || die_usage "promote-full <name>"; cmd_promote_full "$1" ;;
+  discard-stage) [[ $# -eq 1 ]] || die_usage "discard-stage <name>"; cmd_discard_stage "$1" ;;
   core) [[ $# -eq 1 ]] || die_usage "core <file>"; cmd_core "$1" ;;
   discard-full) [[ $# -eq 1 ]] || die_usage "discard-full <name>"; cmd_discard_full "$1" ;;
 esac

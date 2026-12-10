@@ -10,6 +10,9 @@
  */
 import { readFileSync } from 'node:fs'
 import {
+  TASKBOARD_TICKET_PRIORITIES,
+  TASKBOARD_TICKET_SEVERITIES,
+  TASKBOARD_TICKET_STATUSES,
   TASKBOARD_TICKET_TYPES,
   type TaskboardTicketPriority,
   type TaskboardTicketSeverity,
@@ -20,6 +23,11 @@ import {
   normalizeTaskboardType,
   normalizeTaskboardTypeCsv,
 } from './taskboardEnums.js'
+import {
+  type BuildMcpToolErrorInput,
+  classifyHttpStatusForTaskboard,
+  formatMcpToolErrorResult,
+} from './toolErrorFormat.js'
 
 export type TaskToolResult = {
   content: Array<{ type: 'text'; text: string }>
@@ -29,8 +37,8 @@ export type TaskToolResult = {
 function toolOk(msg: string): TaskToolResult {
   return { content: [{ type: 'text', text: msg }] }
 }
-function toolError(msg: string): TaskToolResult {
-  return { content: [{ type: 'text', text: `error: ${msg}` }], isError: true }
+function toolStructuredError(input: BuildMcpToolErrorInput): TaskToolResult {
+  return formatMcpToolErrorResult(input)
 }
 
 function readGatewayToken(env: NodeJS.ProcessEnv = process.env): string {
@@ -81,74 +89,18 @@ export interface TaskCreateArgs {
 }
 
 const CLIENT_FORBIDDEN_CREATE_KEYS = ['identifier', 'id', 'userId', 'version'] as const
-const ID_ALIAS_KEYS = ['identifier', 'ticketId', 'ticket_id', 'taskId', 'task_id', 'key'] as const
-const EXPECTED_VERSION_HINT =
-  'expectedVersion 缺失或非正整数（须传当前单据整数版本号，请先调用 task_get 获取最新 ticket.version）'
 
-function asRecord(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-  return value as Record<string, unknown>
-}
-
-function asNonEmptyString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
-}
-
-function findPassedIdAlias(args: unknown): { key: string; value: string } | null {
-  const raw = asRecord(args)
-  for (const key of ID_ALIAS_KEYS) {
-    const value = asNonEmptyString(raw[key])
-    if (value) return { key, value: value.replace(/\s+/g, ' ') }
-  }
-  return null
-}
-
-function describeMissingId(args: unknown): string {
-  const alias = findPassedIdAlias(args)
-  if (alias) {
-    return `id 缺失（检测到你传入了 ${alias.key}="${alias.value}"，请改用参数名 id 传面板单号如 "OCV5-42"）`
-  }
-  return 'id 缺失（请传面板单号如 "OCV5-42" 或任务 UUID）'
-}
-
-function isValidExpectedVersion(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0
-}
-
-function validateIdAndExpectedVersion(args: unknown):
-  | { readonly ok: true; readonly id: string; readonly expectedVersion: number }
-  | { readonly ok: false; readonly error: TaskToolResult } {
-  const raw = asRecord(args)
-  const id = asNonEmptyString(raw.id)
-  const hasValidVersion = isValidExpectedVersion(raw.expectedVersion)
-  if (!id && !hasValidVersion) {
-    return {
-      ok: false,
-      error: toolError(`缺少或无效的必填字段: 1) ${describeMissingId(raw)}；2) ${EXPECTED_VERSION_HINT}`),
-    }
-  }
-  if (!id) {
-    return {
-      ok: false,
-      error: toolError(`缺少必填字段: ${describeMissingId(raw)}；已收到: expectedVersion`),
-    }
-  }
-  if (!hasValidVersion) {
-    return {
-      ok: false,
-      error: toolError(`缺少或无效的必填字段: ${EXPECTED_VERSION_HINT}；已收到: id`),
-    }
-  }
-  return { ok: true, id, expectedVersion: raw.expectedVersion as number }
-}
-
-function rejectClientAssignedTicketIds(args: unknown): TaskToolResult | null {
-  const raw = asRecord(args)
+function rejectClientAssignedTicketIds(args: object): TaskToolResult | null {
+  const raw = args as Record<string, unknown>
   const hit = CLIENT_FORBIDDEN_CREATE_KEYS.filter((key) => key in raw)
   if (hit.length === 0) return null
-  return toolError(
-    `编号由服务端生成,不接受客户端指定 identifier / id / userId / version(本次含: ${hit.join(', ')})`,
-  )
+  return toolStructuredError({
+    code: 'taskboard_create_validation_400',
+    message: `编号由服务端生成,不接受客户端指定 identifier / id / userId / version(本次含: ${hit.join(', ')})`,
+    errorClass: 'validation_error',
+    invalid_fields: [...hit],
+    hint: `Remove [${hit.join(', ')}] from task_create arguments; the server assigns identifier, id, userId, and version automatically.`,
+  })
 }
 
 /**
@@ -186,71 +138,89 @@ async function readJson(res: Response): Promise<any> {
 
 function formatApiError(res: Response, data: any): string {
   const err = data?.error
-  const code = data?.code
-  const msg = typeof err === 'string' ? err : (err?.message ?? data?.raw ?? res.statusText)
+  const code = data?.code ?? (typeof err === 'object' ? err?.code : undefined) ?? data?.errorEnvelope?.code
+  const msg =
+    typeof err === 'string'
+      ? err
+      : (err?.message ?? data?.message ?? data?.raw ?? res.statusText)
   return `${res.status}${code ? ` ${code}` : ''} ${msg}`
 }
 
 function normalizeTaskCreateArgs(args: TaskCreateArgs):
   | { readonly ok: true; readonly args: TaskCreateArgs; readonly type: TaskboardTicketType; readonly normalizedFrom?: string }
   | { readonly ok: false; readonly error: TaskToolResult } {
-  const raw = asRecord(args)
-  const forbidden = rejectClientAssignedTicketIds(raw)
+  const safeArgs = (args ?? {}) as Partial<TaskCreateArgs>
+  const forbidden = rejectClientAssignedTicketIds(safeArgs as object)
   if (forbidden) return { ok: false, error: forbidden }
 
-  const projectId = asNonEmptyString(raw.projectId)
-  const title = asNonEmptyString(raw.title)
-  const rawTypeValue = raw.type
-  const rawType = asNonEmptyString(rawTypeValue)
-  const typeEnumHint = TASKBOARD_TICKET_TYPES.join('|')
-  const typeNorm = rawType ? normalizeTaskboardType(rawType) : null
-
   const missing: string[] = []
-  const received: string[] = []
-  let invalidTypeMsg: string | null = null
-
-  if (projectId) received.push('projectId')
-  else missing.push('projectId')
-
-  if (rawType) {
-    if (typeNorm?.ok) {
-      received.push('type')
-    } else {
-      invalidTypeMsg = `非法 type="${rawType}" (可选值: ${typeEnumHint}；Allowed values: ${TASKBOARD_TICKET_TYPES.join(', ')}；alias: task -> chore)`
+  if (typeof safeArgs.projectId !== 'string' || !safeArgs.projectId.trim()) missing.push('projectId')
+  if (typeof safeArgs.type !== 'string' || !safeArgs.type.trim()) missing.push('type')
+  if (typeof safeArgs.title !== 'string' || !safeArgs.title.trim()) missing.push('title')
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_create_validation_400',
+        message: `projectId、type、title 必填 (缺少: ${missing.join(', ')})`,
+        errorClass: 'validation_error',
+        missing_fields: missing,
+        ...(missing.includes('type')
+          ? { allowed_values: { type: TASKBOARD_TICKET_TYPES } }
+          : {}),
+        hint: `Retry task_create with { projectId: "<project-key-or-id>", type: "bug" | "feature" | "spike" | "chore", title: "<ticket title>" } (alias "task" auto-normalizes to "chore").`,
+      }),
     }
-  } else if (rawTypeValue !== undefined && rawTypeValue !== null && typeof rawTypeValue !== 'string') {
-    invalidTypeMsg = `非法 type=${JSON.stringify(rawTypeValue)} (可选值: ${typeEnumHint}；Allowed values: ${TASKBOARD_TICKET_TYPES.join(', ')}；alias: task -> chore)`
-  } else {
-    missing.push(`type (可选值: ${typeEnumHint})`)
   }
 
-  if (title) received.push('title')
-  else missing.push('title')
-
-  if (missing.length > 0 || invalidTypeMsg || !typeNorm?.ok) {
-    const parts: string[] = []
-    if (missing.length > 0) parts.push(`缺少必填字段: ${missing.join(', ')}`)
-    if (invalidTypeMsg) parts.push(invalidTypeMsg)
-    if (received.length > 0) parts.push(`已收到: ${received.join(', ')}`)
-    return { ok: false, error: toolError(`创建任务单失败: 400 ${parts.join('；')}`) }
+  const typeNorm = normalizeTaskboardType(safeArgs.type!)
+  if (!typeNorm.ok) {
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_create_validation_400',
+        message: typeNorm.message,
+        errorClass: 'validation_error',
+        invalid_fields: ['type'],
+        allowed_values: { type: TASKBOARD_TICKET_TYPES },
+        hint: 'Set type to one of "bug" | "feature" | "spike" | "chore" (note: "task" is accepted as an alias for "chore").',
+      }),
+    }
   }
-
-  const priorityNorm = args.priority ? normalizeTaskboardPriority(args.priority) : null
+  const priorityNorm = safeArgs.priority ? normalizeTaskboardPriority(safeArgs.priority) : null
   if (priorityNorm && !priorityNorm.ok) {
-    return { ok: false, error: toolError(`创建任务单失败: 400 非法 ${priorityNorm.message}`) }
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_create_validation_400',
+        message: priorityNorm.message,
+        errorClass: 'validation_error',
+        invalid_fields: ['priority'],
+        allowed_values: { priority: TASKBOARD_TICKET_PRIORITIES },
+        hint: 'Set priority to one of "P0" | "P1" | "P2" | "P3", or omit priority to use default "P2".',
+      }),
+    }
   }
-  const severityNorm = args.severity ? normalizeTaskboardSeverity(args.severity) : null
+  const severityNorm = safeArgs.severity ? normalizeTaskboardSeverity(safeArgs.severity) : null
   if (severityNorm && !severityNorm.ok) {
-    return { ok: false, error: toolError(`创建任务单失败: 400 非法 ${severityNorm.message}`) }
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_create_validation_400',
+        message: severityNorm.message,
+        errorClass: 'validation_error',
+        invalid_fields: ['severity'],
+        allowed_values: { severity: TASKBOARD_TICKET_SEVERITIES },
+        hint: 'Set severity to one of "critical" | "major" | "minor" | "trivial", or omit severity.',
+      }),
+    }
   }
   return {
     ok: true,
     type: typeNorm.value,
     normalizedFrom: typeNorm.normalizedFrom,
     args: {
-      ...args,
-      projectId,
-      title,
+      ...(safeArgs as TaskCreateArgs),
       type: typeNorm.value,
       ...(priorityNorm ? { priority: priorityNorm.value } : {}),
       ...(severityNorm ? { severity: severityNorm.value } : {}),
@@ -273,12 +243,22 @@ export async function handleTaskCreate(
       body: JSON.stringify(buildCreateTicketBody(validated.args, env)),
     })
     const data = await readJson(res)
-    if (!res.ok) return toolError(`创建任务单失败: ${formatApiError(res, data)}`)
+    if (!res.ok) {
+      const classified = classifyHttpStatusForTaskboard('create', res.status)
+      return toolStructuredError({
+        ...classified,
+        message: `创建任务单失败: ${formatApiError(res, data)}`,
+        hint:
+          res.status === 404
+            ? 'Verify projectId exists via task_list or check the board project key.'
+            : undefined,
+      })
+    }
     const ticket = data.ticket ?? data
     const ident = ticket?.identifier ?? '?'
     const version = ticket?.version ?? '?'
     const lines = [
-      `✅ 已建单 \`${ident}\` v${version}: "${validated.args.title}"`,
+      `✅ 已建单 \`${ident}\` v${version}: "${args.title}"`,
       `status=\`${ticket?.status ?? 'backlog'}\` type=\`${validated.type}\``,
     ]
     if (validated.normalizedFrom) {
@@ -288,7 +268,11 @@ export async function handleTaskCreate(
     lines.push('identifier 只用返回值,不要自己拼前缀。未批准(backlog)不许认领。')
     return toolOk(lines.join('\n'))
   } catch (err: any) {
-    return toolError(`创建任务单失败: ${err?.message ?? String(err)}`)
+    return toolStructuredError({
+      code: 'network_error',
+      errorClass: 'network_error',
+      message: `创建任务单失败: ${err?.message ?? String(err)}`,
+    })
   }
 }
 
@@ -305,32 +289,92 @@ export interface TaskUpdateArgs {
 }
 
 function buildTaskUpdatePatch(args: TaskUpdateArgs):
-  | { readonly ok: true; readonly id: string; readonly patch: Record<string, unknown> }
+  | { readonly ok: true; readonly patch: Record<string, unknown> }
   | { readonly ok: false; readonly error: TaskToolResult } {
-  const checked = validateIdAndExpectedVersion(args)
-  if (!checked.ok) return checked
-  const patch: Record<string, unknown> = { expectedVersion: checked.expectedVersion }
-  if (args.title !== undefined) patch.title = args.title
-  if (args.body !== undefined) patch.body = args.body
-  if (args.priority !== undefined) {
-    const priorityNorm = normalizeTaskboardPriority(args.priority)
-    if (!priorityNorm.ok) return { ok: false, error: toolError(`更新任务单失败: 400 ${priorityNorm.message}`) }
+  const safeArgs = (args ?? {}) as Partial<TaskUpdateArgs>
+  if (typeof safeArgs.id !== 'string' || !safeArgs.id.trim()) {
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_missing_id',
+        message: 'id 必填(用面板返回的 identifier 或 uuid)',
+        errorClass: 'validation_error',
+        missing_fields: ['id'],
+        hint: 'Pass id as the ticket identifier (e.g. "OCV5-42") or UUID returned by task_create / task_list.',
+      }),
+    }
+  }
+  if (!Number.isInteger(safeArgs.expectedVersion)) {
+    const isMissing = safeArgs.expectedVersion === undefined || safeArgs.expectedVersion === null
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_missing_expected_version',
+        message: 'expectedVersion 必填(整数)',
+        errorClass: 'validation_error',
+        ...(isMissing
+          ? { missing_fields: ['expectedVersion'] }
+          : { invalid_fields: ['expectedVersion'] }),
+        hint: `Call task_get({ id: "${safeArgs.id.trim()}" }) first to read the current integer version, then pass expectedVersion.`,
+      }),
+    }
+  }
+  const patch: Record<string, unknown> = { expectedVersion: safeArgs.expectedVersion }
+  if (safeArgs.title !== undefined) patch.title = safeArgs.title
+  if (safeArgs.body !== undefined) patch.body = safeArgs.body
+  if (safeArgs.priority !== undefined) {
+    const priorityNorm = normalizeTaskboardPriority(String(safeArgs.priority))
+    if (!priorityNorm.ok) {
+      return {
+        ok: false,
+        error: toolStructuredError({
+          code: 'taskboard_update_validation_400',
+          message: priorityNorm.message,
+          errorClass: 'validation_error',
+          invalid_fields: ['priority'],
+          allowed_values: { priority: TASKBOARD_TICKET_PRIORITIES },
+          hint: 'Set priority to one of "P0" | "P1" | "P2" | "P3".',
+        }),
+      }
+    }
     patch.priority = priorityNorm.value
   }
-  if (args.severity !== undefined) {
-    if (args.severity === null) {
+  if (safeArgs.severity !== undefined) {
+    if (safeArgs.severity === null) {
       patch.severity = null
     } else {
-      const severityNorm = normalizeTaskboardSeverity(args.severity)
-      if (!severityNorm.ok) return { ok: false, error: toolError(`更新任务单失败: 400 ${severityNorm.message}`) }
+      const severityNorm = normalizeTaskboardSeverity(String(safeArgs.severity))
+      if (!severityNorm.ok) {
+        return {
+          ok: false,
+          error: toolStructuredError({
+            code: 'taskboard_update_validation_400',
+            message: severityNorm.message,
+            errorClass: 'validation_error',
+            invalid_fields: ['severity'],
+            allowed_values: { severity: TASKBOARD_TICKET_SEVERITIES },
+            hint: 'Set severity to one of "critical" | "major" | "minor" | "trivial", or null to clear.',
+          }),
+        }
+      }
       patch.severity = severityNorm.value
     }
   }
-  if (args.labels !== undefined) patch.labels = args.labels
-  if (args.assignee !== undefined) patch.assignee = args.assignee
-  if (args.blockedReason !== undefined) patch.blockedReason = args.blockedReason
-  if (Object.keys(patch).length <= 1) return { ok: false, error: toolError('没有要修改的字段') }
-  return { ok: true, id: checked.id, patch }
+  if (safeArgs.labels !== undefined) patch.labels = safeArgs.labels
+  if (safeArgs.assignee !== undefined) patch.assignee = safeArgs.assignee
+  if (safeArgs.blockedReason !== undefined) patch.blockedReason = safeArgs.blockedReason
+  if (Object.keys(patch).length <= 1) {
+    return {
+      ok: false,
+      error: toolStructuredError({
+        code: 'taskboard_update_validation_400',
+        message: '没有要修改的字段',
+        errorClass: 'validation_error',
+        hint: 'Provide at least one mutable field: title, body, priority, severity, labels, assignee, or blockedReason (status cannot be changed via task_update).',
+      }),
+    }
+  }
+  return { ok: true, patch }
 }
 
 export async function handleTaskUpdate(
@@ -343,22 +387,35 @@ export async function handleTaskUpdate(
   const patch = built.patch
   const { base, headers } = gatewayBoardBase(env)
   try {
-    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(built.id)}`, {
+    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(args.id)}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify(patch),
     })
     const data = await readJson(res)
     if (res.status === 409) {
-      return toolError(
-        `版本冲突(409): ${formatApiError(res, data)}。请 task_get 重读后只重试一次,不要抢 lease。`,
-      )
+      return toolStructuredError({
+        code: 'taskboard_version_conflict_409',
+        errorClass: 'edit_conflict',
+        message: `版本冲突(409): ${formatApiError(res, data)}。请 task_get 重读后只重试一次,不要抢 lease。`,
+        hint: `Call task_get({ id: "${args.id}" }) to read the latest version and retry task_update once.`,
+      })
     }
-    if (!res.ok) return toolError(`更新任务单失败: ${formatApiError(res, data)}`)
+    if (!res.ok) {
+      const classified = classifyHttpStatusForTaskboard('update', res.status)
+      return toolStructuredError({
+        ...classified,
+        message: `更新任务单失败: ${formatApiError(res, data)}`,
+      })
+    }
     const ticket = data.ticket ?? data
-    return toolOk(`✅ 已更新 \`${ticket?.identifier ?? built.id}\` → v${ticket?.version ?? '?'}`)
+    return toolOk(`✅ 已更新 \`${ticket?.identifier ?? args.id}\` → v${ticket?.version ?? '?'}`)
   } catch (err: any) {
-    return toolError(`更新任务单失败: ${err?.message ?? String(err)}`)
+    return toolStructuredError({
+      code: 'network_error',
+      errorClass: 'network_error',
+      message: `更新任务单失败: ${err?.message ?? String(err)}`,
+    })
   }
 }
 
@@ -373,34 +430,51 @@ export async function handleTaskComment(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  const raw = asRecord(args)
-  const id = asNonEmptyString(raw.id)
-  const body = asNonEmptyString(raw.body)
-  if (!id && !body) {
-    return toolError(`缺少必填字段: 1) ${describeMissingId(raw)}；2) body 必填`)
+  const safeArgs = (args ?? {}) as Partial<TaskCommentArgs>
+  if (typeof safeArgs.id !== 'string' || !safeArgs.id.trim()) {
+    return toolStructuredError({
+      code: 'taskboard_missing_id',
+      message: 'id 必填(用面板返回的 identifier 或 uuid)',
+      errorClass: 'validation_error',
+      missing_fields: ['id'],
+      hint: 'Pass id as the ticket identifier (e.g. "OCV5-42") or UUID.',
+    })
   }
-  if (!id) {
-    return toolError(`缺少必填字段: ${describeMissingId(raw)}；已收到: body`)
-  }
-  if (!body) {
-    return toolError('缺少必填字段: body 必填（已收到: id）')
+  if (typeof safeArgs.body !== 'string' || !safeArgs.body.trim()) {
+    return toolStructuredError({
+      code: 'taskboard_comment_validation_400',
+      message: 'body 必填',
+      errorClass: 'validation_error',
+      missing_fields: ['body'],
+      hint: 'Pass non-empty comment text in body.',
+    })
   }
   const { base, headers } = gatewayBoardBase(env)
   try {
-    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(id)}/comment`, {
+    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(safeArgs.id)}/comment`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        body: args.body,
-        runId: args.runId ?? null,
+        body: safeArgs.body,
+        runId: safeArgs.runId ?? null,
         author: currentAgentRef(env),
       }),
     })
     const data = await readJson(res)
-    if (!res.ok) return toolError(`写评论失败: ${formatApiError(res, data)}`)
-    return toolOk(`✅ 已在 \`${id}\` 写下评论`)
+    if (!res.ok) {
+      const classified = classifyHttpStatusForTaskboard('comment', res.status)
+      return toolStructuredError({
+        ...classified,
+        message: `写评论失败: ${formatApiError(res, data)}`,
+      })
+    }
+    return toolOk(`✅ 已在 \`${safeArgs.id}\` 写下评论`)
   } catch (err: any) {
-    return toolError(`写评论失败: ${err?.message ?? String(err)}`)
+    return toolStructuredError({
+      code: 'network_error',
+      errorClass: 'network_error',
+      message: `写评论失败: ${err?.message ?? String(err)}`,
+    })
   }
 }
 
@@ -423,19 +497,46 @@ export async function handleTaskList(
   let normalizedStatus: string | undefined
   if (args.status?.trim()) {
     const statusNorm = normalizeTaskboardStatusCsv(args.status)
-    if (!statusNorm.ok) return toolError(statusNorm.message)
+    if (!statusNorm.ok) {
+      return toolStructuredError({
+        code: 'taskboard_list_validation_400',
+        message: statusNorm.message,
+        errorClass: 'validation_error',
+        invalid_fields: ['status'],
+        allowed_values: { status: TASKBOARD_TICKET_STATUSES },
+        hint: 'Pass comma-separated status values from: backlog, ready, running, waiting_human, blocked, done, canceled.',
+      })
+    }
     normalizedStatus = statusNorm.values.join(',')
   }
   let normalizedType: string | undefined
   if (args.type?.trim()) {
     const typeNorm = normalizeTaskboardTypeCsv(args.type)
-    if (!typeNorm.ok) return toolError(typeNorm.message)
+    if (!typeNorm.ok) {
+      return toolStructuredError({
+        code: 'taskboard_list_validation_400',
+        message: typeNorm.message,
+        errorClass: 'validation_error',
+        invalid_fields: ['type'],
+        allowed_values: { type: TASKBOARD_TICKET_TYPES },
+        hint: 'Pass comma-separated type values from: bug, feature, spike, chore.',
+      })
+    }
     normalizedType = typeNorm.values.join(',')
   }
   let normalizedPriority: string | undefined
   if (args.priority?.trim()) {
     const priorityNorm = normalizeTaskboardPriority(args.priority)
-    if (!priorityNorm.ok) return toolError(priorityNorm.message)
+    if (!priorityNorm.ok) {
+      return toolStructuredError({
+        code: 'taskboard_list_validation_400',
+        message: priorityNorm.message,
+        errorClass: 'validation_error',
+        invalid_fields: ['priority'],
+        allowed_values: { priority: TASKBOARD_TICKET_PRIORITIES },
+        hint: 'Set priority filter to one of "P0" | "P1" | "P2" | "P3".',
+      })
+    }
     normalizedPriority = priorityNorm.value
   }
   const { base, headers } = gatewayBoardBase(env)
@@ -455,7 +556,13 @@ export async function handleTaskList(
   try {
     const res = await fetchImpl(url.toString(), { headers })
     const data = await readJson(res)
-    if (!res.ok) return toolError(`列出任务单失败: ${formatApiError(res, data)}`)
+    if (!res.ok) {
+      const classified = classifyHttpStatusForTaskboard('list', res.status)
+      return toolStructuredError({
+        ...classified,
+        message: `列出任务单失败: ${formatApiError(res, data)}`,
+      })
+    }
     const items = (data.items ?? []) as Array<Record<string, unknown>>
     const total = data.total ?? items.length
     if (items.length === 0) return toolOk('当前没有匹配的任务单。')
@@ -465,7 +572,11 @@ export async function handleTaskList(
     })
     return toolOk(`共 ${total} 张(本页 ${items.length}):\n${lines.join('\n')}`)
   } catch (err: any) {
-    return toolError(`列出任务单失败: ${err?.message ?? String(err)}`)
+    return toolStructuredError({
+      code: 'network_error',
+      errorClass: 'network_error',
+      message: `列出任务单失败: ${err?.message ?? String(err)}`,
+    })
   }
 }
 
@@ -478,18 +589,31 @@ export async function handleTaskGet(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  const raw = asRecord(args)
-  const rawId = asNonEmptyString(raw.id)
-  if (!rawId) return toolError(`缺少必填字段: ${describeMissingId(raw)}`)
+  const safeArgs = (args ?? {}) as Partial<TaskGetArgs>
+  if (typeof safeArgs.id !== 'string' || !safeArgs.id.trim()) {
+    return toolStructuredError({
+      code: 'taskboard_missing_id',
+      message: 'id 必填(用面板返回的 identifier 或 uuid)',
+      errorClass: 'validation_error',
+      missing_fields: ['id'],
+      hint: 'Pass id as the ticket identifier (e.g. "OCV5-42") or UUID.',
+    })
+  }
   const { base, headers } = gatewayBoardBase(env)
-  const id = encodeURIComponent(rawId)
+  const id = encodeURIComponent(safeArgs.id)
   try {
     const [ticketRes, commentRes] = await Promise.all([
       fetchImpl(`${base}/tickets/${id}`, { headers }),
       fetchImpl(`${base}/tickets/${id}/comments`, { headers }),
     ])
     const ticketData = await readJson(ticketRes)
-    if (!ticketRes.ok) return toolError(`读取任务单失败: ${formatApiError(ticketRes, ticketData)}`)
+    if (!ticketRes.ok) {
+      const classified = classifyHttpStatusForTaskboard('read', ticketRes.status)
+      return toolStructuredError({
+        ...classified,
+        message: `读取任务单失败: ${formatApiError(ticketRes, ticketData)}`,
+      })
+    }
     const ticket = ticketData.ticket ?? ticketData
     let comments: Array<Record<string, unknown>> = []
     if (commentRes.ok) {
@@ -521,7 +645,11 @@ export async function handleTaskGet(
         .join('\n'),
     )
   } catch (err: any) {
-    return toolError(`读取任务单失败: ${err?.message ?? String(err)}`)
+    return toolStructuredError({
+      code: 'network_error',
+      errorClass: 'network_error',
+      message: `读取任务单失败: ${err?.message ?? String(err)}`,
+    })
   }
 }
 
@@ -535,30 +663,63 @@ export async function handleTaskApprove(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  const checked = validateIdAndExpectedVersion(args)
-  if (!checked.ok) return checked.error
+  const safeArgs = (args ?? {}) as Partial<TaskApproveArgs>
+  if (typeof safeArgs.id !== 'string' || !safeArgs.id.trim()) {
+    return toolStructuredError({
+      code: 'taskboard_missing_id',
+      message: 'id 必填(用面板返回的 identifier 或 uuid)',
+      errorClass: 'validation_error',
+      missing_fields: ['id'],
+      hint: 'Pass id as the ticket identifier (e.g. "OCV5-42") or UUID.',
+    })
+  }
+  if (!Number.isInteger(safeArgs.expectedVersion)) {
+    const isMissing = safeArgs.expectedVersion === undefined || safeArgs.expectedVersion === null
+    return toolStructuredError({
+      code: 'taskboard_missing_expected_version',
+      message: 'expectedVersion 必填(整数)',
+      errorClass: 'validation_error',
+      ...(isMissing
+        ? { missing_fields: ['expectedVersion'] }
+        : { invalid_fields: ['expectedVersion'] }),
+      hint: `Call task_get({ id: "${safeArgs.id.trim()}" }) first to read the current integer version, then pass expectedVersion.`,
+    })
+  }
   const { base, headers } = gatewayBoardBase(env)
   try {
-    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(checked.id)}/approve`, {
+    const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(safeArgs.id)}/approve`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        expectedVersion: checked.expectedVersion,
+        expectedVersion: safeArgs.expectedVersion,
         owner: currentAgentRef(env),
       }),
     })
     const data = await readJson(res)
     if (res.status === 409) {
-      return toolError(
-        `版本冲突(409): ${formatApiError(res, data)}。请 task_get 重读后只重试一次,不要抢 lease。`,
-      )
+      return toolStructuredError({
+        code: 'taskboard_version_conflict_409',
+        errorClass: 'edit_conflict',
+        message: `版本冲突(409): ${formatApiError(res, data)}。请 task_get 重读后只重试一次,不要抢 lease。`,
+        hint: `Call task_get({ id: "${safeArgs.id}" }) to read the latest version and retry task_approve once.`,
+      })
     }
-    if (!res.ok) return toolError(`批准任务单失败: ${formatApiError(res, data)}`)
+    if (!res.ok) {
+      const classified = classifyHttpStatusForTaskboard('approve', res.status)
+      return toolStructuredError({
+        ...classified,
+        message: `批准任务单失败: ${formatApiError(res, data)}`,
+      })
+    }
     const ticket = data.ticket ?? data
     return toolOk(
-      `✅ 已批准 \`${ticket?.identifier ?? checked.id}\` → status=\`${ticket?.status ?? 'ready'}\` v${ticket?.version ?? '?'} 批准人=${ticket?.approvedBy ?? currentAgentRef(env)}`,
+      `✅ 已批准 \`${ticket?.identifier ?? safeArgs.id}\` → status=\`${ticket?.status ?? 'ready'}\` v${ticket?.version ?? '?'} 批准人=${ticket?.approvedBy ?? currentAgentRef(env)}`,
     )
   } catch (err: any) {
-    return toolError(`批准任务单失败: ${err?.message ?? String(err)}`)
+    return toolStructuredError({
+      code: 'network_error',
+      errorClass: 'network_error',
+      message: `批准任务单失败: ${err?.message ?? String(err)}`,
+    })
   }
 }

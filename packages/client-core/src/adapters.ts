@@ -103,6 +103,12 @@ export interface HttpResponseLike {
   text(): Promise<string>;
 }
 
+export type RuntimeLifecycleEvent =
+  | "focus"
+  | "pageshow"
+  | "billing-paid"
+  | "model-policy-fixed";
+
 export interface RuntimeEnvAdapter {
   readonly clientKind: "web" | "desktop" | "mobile";
   readonly clientVersion: string;
@@ -112,6 +118,12 @@ export interface RuntimeEnvAdapter {
   isOnline(): boolean;
   createWebSocket(url: string, protocols?: string[]): WebSocketLike;
   fetch(input: string, init?: HttpRequestInitLike): Promise<HttpResponseLike>;
+  subscribeBackgroundChange?: (listener: (isBackground: boolean) => void) => () => void;
+  subscribeNetworkChange?: (listener: (online: boolean) => void) => () => void;
+  subscribeLifecycleEvent?: (
+    event: "focus" | "pageshow" | "billing-paid" | "model-policy-fixed",
+    listener: () => void,
+  ) => () => void;
 }
 
 /**

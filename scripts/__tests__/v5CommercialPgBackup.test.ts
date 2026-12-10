@@ -110,6 +110,8 @@ beforeEach(() => {
       '(( $(cat "$STUB_DIR/sc_calls" 2>/dev/null || echo 0) > $(cat "$STUB_DIR/active_polls" 2>/dev/null || echo 0) )) || { echo "dump started during file backup" >&2; exit 1; }',
       'case "$mode" in',
       '  fail) echo partial; exit 1 ;;',
+      '  midfail) echo "PGDMP-truncated-before-crash"; exit 1 ;;',
+      '  plainsql) echo "-- PostgreSQL database dump"; echo "SELECT 1;" ;;',
       '  lose) echo $$ > "$STUB_DIR/dump.pid"; touch "$STUB_DIR/lease_invalid"; exec sleep 40 ;;',
       '  parentdie) echo $$ > "$STUB_DIR/dump.pid"; kill -KILL "$V5CB_SUPERVISOR_PID"; exec sleep 40 ;;',
       '  guarddie) echo $$ > "$STUB_DIR/dump.pid"; kill -KILL "$V5CB_GUARDIAN_PID"; exec sleep 40 ;;',
@@ -169,6 +171,7 @@ beforeEach(() => {
       'print(json.dumps(out))',
       '\' "$B" "$key" ;;',
       '  deletefile) [[ -f "$B/$key" ]] || exit 4; rm -f -- "$B/$key" ;;',
+      '  moveto) rest2=${args[2]#*:}; key2=${rest2#*/}; [[ -f "$B/$key" ]] || exit 4; mkdir -p "$(dirname "$B/$key2")"; mv -f -- "$B/$key" "$B/$key2" ;;',
       '  rcat) t="$STUB_DIR/rcat.$$"; cat > "$t" || exit 1; mkdir -p "$(dirname "$B/$key")"; mv "$t" "$B/$key" ;;',
       '  backend) case "${args[1]}" in',
       '    cleanup) ;;',
@@ -359,10 +362,9 @@ describe('v5-commercial-pg-backup.sh', () => {
       path.join(root, 'deploy/v5-dev/openclaude-v5-pg-r2-backup.service'),
       'utf8',
     )
-    assert.match(
-      svc,
-      /^ExecStart=\/opt\/openclaude\/pg-r2-backup\/current\/scripts\/v5-commercial-pg-backup-controller\.sh run$/m,
-    )
+    assert.match(svc, /^ExecStart=\/opt\/openclaude\/pg-r2-backup\/current\/scripts\/v5-commercial-pg-backup-controller\.sh run$/m)
+    assert.match(svc, /^SuccessExitStatus=75$/m)
+    assert.doesNotMatch(svc, /^SuccessExitStatus=.*(?<!7)3\b/m)
     assert.match(svc, /^OnFailure=openclaude-v5-selfhost-watch-alert@%n\.service$/m)
     assert.match(svc, /^EnvironmentFile=-\/etc\/openclaude\/commercial-pg-backup-controller\.env$/m)
     const timer = readFileSync(
@@ -403,10 +405,11 @@ describe('commercial backup controller and official lease qualification', () => 
     assert.equal(r.status, 7, r.stderr)
     const directEnv = { ...env, OC_V5_MANUAL_LEASE_NONCE: '' }
     r = spawnSync('bash', [controller, '__leased'], { env: directEnv, encoding: 'utf8' })
-    assert.equal(r.status, 3, r.stderr)
+    assert.equal(r.status, 1, r.stderr)
+    assert.notEqual(r.status, 75)
     stub('queue', `echo '[{"status":"active"}]'`)
     r = spawnSync('bash', [controller, 'run'], { env, encoding: 'utf8' })
-    assert.equal(r.status, 3, r.stderr)
+    assert.equal(r.status, 75, r.stderr)
   })
 
   test('the remote worker and its children run at nice 15 and idle I/O priority', () => {
@@ -470,5 +473,156 @@ describe('commercial backup controller and official lease qualification', () => 
       holder.kill('SIGKILL')
       await new Promise<void>((resolve) => holder.once('exit', () => resolve()))
     }
+  })
+
+  test('V5CB_STREAM_TO_R2=1 streams pg_dump -Fc custom archive, verifies pg_restore contract, and rotates only after candidate promotion', () => {
+    writeFileSync(path.join(dir, 'avail'), String(1 * GIB))
+    mkdirSync(path.join(dir, 'bucket/pg/full'), { recursive: true })
+    writeFileSync(
+      path.join(dir, 'bucket/pg/full/full-20261018T131000Z.dump.gpg'),
+      'GPG:PGDMP-previous-good',
+    )
+    const r = run(['run'], { V5CB_STREAM_TO_R2: '1' })
+    assert.equal(r.status, 0, r.out)
+    assert.equal(local().length, 0)
+    assert.deepEqual(objects('pg/stage'), [])
+    const fullObjs = objects('pg/full')
+    assert.equal(fullObjs.length, 1)
+    assert.notEqual(fullObjs[0], 'full-20261018T131000Z.dump.gpg')
+    const encrypted = readFileSync(path.join(dir, 'bucket/pg/full', fullObjs[0]!), 'utf8')
+    assert.match(encrypted, /^GPG:PGDMP-commercial/)
+    const decrypted = encrypted.slice('GPG:'.length)
+    assert.ok(decrypted.startsWith('PGDMP'), 'decrypted payload must be a PG custom archive')
+    const args = readFileSync(path.join(dir, 'pg_dump.args'), 'utf8').split('\n')
+    assert.ok(args.includes('-Fc'), 'stream mode must dump in pg_restore-compatible -Fc format')
+    assert.equal(args[args.indexOf('-Z') + 1], 'zstd:3')
+    assert.equal(status().streamToR2, 1)
+    assert.equal(status().result, 'ok')
+  })
+
+  test('V5CB_STREAM_TO_R2=1 preserves previous R2 full backup when pg_dump fails mid-stream even if uploader exits 0', () => {
+    mkdirSync(path.join(dir, 'bucket/pg/full'), { recursive: true })
+    const prevKey = 'full-20261018T131000Z.dump.gpg'
+    const prevPayload = 'GPG:PGDMP-previous-valid-full'
+    writeFileSync(path.join(dir, 'bucket/pg/full', prevKey), prevPayload)
+    writeFileSync(
+      path.join(dir, 'state/r2.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        lastFullBytes: prevPayload.length,
+        lastFullDbBytes: 20000,
+        lastFullCompress: 'zstd:3',
+      }),
+    )
+
+    // 1. Mid-stream pg_dump failure after valid PGDMP header (downstream verify + stage-full exit 0)
+    writeFileSync(path.join(dir, 'dump_mode'), 'midfail')
+    const r = run(['run'], { V5CB_STREAM_TO_R2: '1' })
+    assert.equal(r.status, 1, r.out)
+    assert.equal(status().result, 'dump_failed')
+    assert.deepEqual(objects('pg/stage'), [])
+    assert.deepEqual(objects('pg/full'), [prevKey])
+    assert.equal(readFileSync(path.join(dir, 'bucket/pg/full', prevKey), 'utf8'), prevPayload)
+    assert.equal(
+      JSON.parse(readFileSync(path.join(dir, 'state/r2.json'), 'utf8')).lastFullBytes,
+      prevPayload.length,
+    )
+
+    // 2. Non-custom-archive plain SQL output is rejected before promotion
+    writeFileSync(path.join(dir, 'dump_mode'), 'plainsql')
+    const rPlain = run(['run'], { V5CB_STREAM_TO_R2: '1' })
+    assert.equal(rPlain.status, 1, rPlain.out)
+    assert.equal(status().result, 'verify_failed')
+    assert.deepEqual(objects('pg/stage'), [])
+    assert.deepEqual(objects('pg/full'), [prevKey])
+    assert.equal(readFileSync(path.join(dir, 'bucket/pg/full', prevKey), 'utf8'), prevPayload)
+  })
+
+  test('controller configures ServerAliveCountMax via V5CB_SSH_ALIVE_MAX and separates verified busy skips (75) from alerting failures', () => {
+    stub('ssh', 'printf "%s\\n" "$@" > "$STUB_DIR/ssh.args"; exit 0')
+    stub('lease-ok', 'export OC_V5_MANUAL_LEASE_NONCE=0123456789abcdef0123456789abcdef; exec "$@"')
+    writeFileSync(path.join(dir, 'loadavg'), '1.2 0.8 0.5 1/1 1\n')
+    const controller = path.join(root, 'scripts/v5-commercial-pg-backup-controller.sh')
+    const statusPath = path.join(dir, 'state/ctrl-status.json')
+    const baseCtrlEnv = {
+      ...process.env,
+      PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`,
+      STUB_DIR: dir,
+      V5CB_CONTROLLER_QUEUE: path.join(dir, 'bin/queue'),
+      V5CB_CONTROLLER_LOADAVG: path.join(dir, 'loadavg'),
+      V5CB_CONTROLLER_LEASE: path.join(dir, 'bin/lease-ok'),
+      V5CB_CONTROLLER_SSH: path.join(dir, 'bin/ssh'),
+      V5CB_CONTROLLER_STATUS: statusPath,
+    }
+
+    let r = spawnSync('bash', [controller, '__leased'], {
+      env: {
+        ...baseCtrlEnv,
+        OC_V5_MANUAL_LEASE_NONCE: '0123456789abcdef0123456789abcdef',
+        V5CB_SSH_ALIVE_MAX: '8',
+      },
+      encoding: 'utf8',
+    })
+    assert.equal(r.status, 0, r.stderr)
+    const sshArgs = readFileSync(path.join(dir, 'ssh.args'), 'utf8')
+    assert.match(sshArgs, /ServerAliveCountMax=8/)
+
+    // 1. Verified busy queue -> 75 (SuccessExitStatus=75)
+    stub('queue', `echo '[{"status":"active"}]'`)
+    r = spawnSync('bash', [controller, 'run'], { env: baseCtrlEnv, encoding: 'utf8' })
+    assert.equal(r.status, 75, r.stderr)
+    let ctrlStatus = JSON.parse(readFileSync(statusPath, 'utf8'))
+    assert.equal(ctrlStatus.result, 'skipped')
+    assert.equal(ctrlStatus.reasonCode, 'release_queue_busy')
+
+    // 2. Verified high host load -> 75 (SuccessExitStatus=75)
+    stub('queue', `echo '[{"status":"completed"}]'`)
+    writeFileSync(path.join(dir, 'loadavg'), '6.25 4.0 3.0 2/10 99\n')
+    r = spawnSync('bash', [controller, 'run'], { env: baseCtrlEnv, encoding: 'utf8' })
+    assert.equal(r.status, 75, r.stderr)
+    ctrlStatus = JSON.parse(readFileSync(statusPath, 'utf8'))
+    assert.equal(ctrlStatus.result, 'skipped')
+    assert.equal(ctrlStatus.reasonCode, 'host_load_high')
+    writeFileSync(path.join(dir, 'loadavg'), '1.0 1.0 1.0 1/1 1\n')
+
+    // 3. Unreadable queue command -> non-75 failure code (1 -> alerts OnFailure)
+    stub('queue', 'echo "db down" >&2; exit 2')
+    r = spawnSync('bash', [controller, 'run'], { env: baseCtrlEnv, encoding: 'utf8' })
+    assert.equal(r.status, 1, r.stderr)
+    assert.notEqual(r.status, 75)
+    ctrlStatus = JSON.parse(readFileSync(statusPath, 'utf8'))
+    assert.equal(ctrlStatus.result, 'failed')
+    assert.equal(ctrlStatus.reasonCode, 'release_queue_unreadable')
+
+    // 4. Malformed queue JSON / schema -> non-75 failure code (1 -> alerts OnFailure)
+    for (const badPayload of ['not-json', '{"status":"active"}', '[123]']) {
+      stub('queue', `printf '%s\\n' '${badPayload}'`)
+      r = spawnSync('bash', [controller, 'run'], { env: baseCtrlEnv, encoding: 'utf8' })
+      assert.equal(r.status, 1, `${badPayload}: ${r.stderr}`)
+      assert.notEqual(r.status, 75)
+      ctrlStatus = JSON.parse(readFileSync(statusPath, 'utf8'))
+      assert.equal(ctrlStatus.result, 'failed')
+      assert.equal(ctrlStatus.reasonCode, 'release_queue_malformed')
+    }
+
+    // 5. Missing lease nonce or wrapper supervisor identity failure -> non-75 alerting failure
+    stub('queue', `echo '[]'`)
+    r = spawnSync('bash', [controller, '__leased'], {
+      env: { ...baseCtrlEnv, OC_V5_MANUAL_LEASE_NONCE: '' },
+      encoding: 'utf8',
+    })
+    assert.equal(r.status, 1, r.stderr)
+    assert.notEqual(r.status, 75)
+    ctrlStatus = JSON.parse(readFileSync(statusPath, 'utf8'))
+    assert.equal(ctrlStatus.result, 'failed')
+    assert.equal(ctrlStatus.reasonCode, 'lease_nonce_missing')
+
+    stub('lease-supervisor-fail', 'echo "cannot establish supervisor identity" >&2; exit 3')
+    r = spawnSync('bash', [controller, 'run'], {
+      env: { ...baseCtrlEnv, V5CB_CONTROLLER_LEASE: path.join(dir, 'bin/lease-supervisor-fail') },
+      encoding: 'utf8',
+    })
+    assert.equal(r.status, 3, r.stderr)
+    assert.notEqual(r.status, 75, 'exit 3 is no longer in SuccessExitStatus and must trigger OnFailure')
   })
 })

@@ -57,6 +57,7 @@ import {
   type PoolTurnTransport,
   type PoolTurnTransportResult,
 } from './poolTurnRunner.js'
+import { SingleTrackStreamDeduper } from '../remotePool/remoteAdapterHelpers.js'
 
 export interface RemoteV5TurnDispatchPayload {
   readonly admissionId: string
@@ -219,6 +220,7 @@ interface RemoteStreamState {
   terminalUsage?: NormalizedUsageCounters
   bridgeRawEvidenceDigest?: string
   streamFailure: Error | null
+  readonly streamDeduper: SingleTrackStreamDeduper
 }
 
 function buildInitialDispatchPayload(params: {
@@ -284,9 +286,18 @@ function handleRemotePresentationItem(
   state: RemoteStreamState,
 ): void {
   if (item.kind === 'compaction') {
+    state.streamDeduper.onBarrier()
     sink.emitContextCompacted(item.text && item.text.length > 0 ? item.text : 'remote_compaction', ts)
   } else if ((item.kind === 'text_delta' || item.kind === 'thinking_delta') && typeof item.text === 'string') {
-    sink.emitTextDelta(item.kind === 'text_delta' ? 'answer' : 'reasoning', item.text, ts)
+    const normalized = state.streamDeduper.ingestDelta({
+      channel: item.kind === 'text_delta' ? 'answer' : 'reasoning',
+      delta: item.text,
+      source: 'presentation',
+      ts,
+    })
+    if (normalized) {
+      sink.emitTextDelta(normalized.channel, normalized.delta, normalized.ts)
+    }
   } else if (item.kind === 'status') {
     sink.emitTurnStatus(item.code ?? 'status', ts, item.text)
   } else if (item.kind === 'error') {
@@ -337,16 +348,28 @@ function handleRemoteStreamEvent(
   fallbackPolicy?: RemoteDriverUsagePolicy,
 ): void {
   switch (ev.kind) {
-    case 'text_delta':
-      sink.emitTextDelta(ev.channel, ev.delta, ts)
+    case 'text_delta': {
+      const normalized = state.streamDeduper.ingestDelta({
+        channel: ev.channel,
+        delta: ev.delta,
+        source: 'security',
+        ts,
+      })
+      if (normalized) {
+        sink.emitTextDelta(normalized.channel, normalized.delta, normalized.ts)
+      }
       return
+    }
     case 'tool_call_delta':
+      state.streamDeduper.onBarrier()
       sink.emitToolCallDelta(ev.callId, ev.toolName, ev.argsDelta, ts)
       return
     case 'tool_call_request':
+      state.streamDeduper.onBarrier()
       sink.emitToolCallRequest(ev.callId, ev.toolName, ev.arguments, ts, ev.argsSha256)
       return
     case 'tool_call_observed':
+      state.streamDeduper.onBarrier()
       sink.emitToolCallObserved(ev.callId, ev.toolName, ev.phase, ev.argsSha256, ts)
       return
     case 'permission_request':
@@ -356,6 +379,7 @@ function handleRemoteStreamEvent(
       sink.emitContextPressure(ev.usedTokens, ev.contextWindow, ev.ratio, ts)
       return
     case 'compaction':
+      state.streamDeduper.onBarrier()
       sink.emitContextCompacted(ev.reason ?? 'remote_compaction', ts, {
         beforeTokens: ev.beforeTokens,
         afterTokens: ev.afterTokens,
@@ -373,6 +397,7 @@ function handleRemoteStreamEvent(
       return
     case 'remote_receipt_v4':
     case 'terminal':
+      state.streamDeduper.onBarrier()
       handleRemoteReceiptOrTerminalEvent(ev, sink, state, fallbackPolicy)
       return
   }
@@ -564,6 +589,7 @@ export class RemotePoolV5Driver extends BaseInferencePoolDriver<RemoteAdmissionR
           terminalStatusFromBridge: null,
           terminalId: `term_${req.turnId}`,
           streamFailure: null,
+          streamDeduper: new SingleTrackStreamDeduper(),
         }
         try {
           for await (const ev of this.bridge.dispatchTurn(payload)) {

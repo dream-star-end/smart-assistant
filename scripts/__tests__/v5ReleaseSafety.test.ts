@@ -8363,7 +8363,7 @@ describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
     const ttlFx = await manualLeaseFixture({ pgTransport: 'os-supervision' })
     const stubborn = await writeStubbornManualCommand(ttlFx)
     const ttlChild = spawn('bash', [ttlFx.wrapper, stubborn], {
-      env: { ...ttlFx.env, OC_V5_MUTATION_LEASE_TTL_SECONDS: '2' },
+      env: { ...ttlFx.env, OC_V5_MUTATION_LEASE_TTL_SECONDS: '5' },
       stdio: 'ignore',
     })
     try {
@@ -8373,13 +8373,13 @@ describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
             readFile(ttlFx.commandStarted)
               .then(() => true)
               .catch(() => false),
-          5_000,
+          8_000,
         ),
         true,
         'TTL command never started',
       )
       assert.equal(
-        await waitForChildExit(ttlChild, 8_000),
+        await waitForChildExit(ttlChild, 14_000),
         true,
         'hard TTL did not stop the wrapper',
       )

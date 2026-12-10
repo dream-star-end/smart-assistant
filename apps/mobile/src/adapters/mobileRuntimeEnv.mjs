@@ -112,6 +112,9 @@ export function createMobileRuntimeEnvAdapter({
   let online = Boolean(initialOnline)
   const pendingAuth = new Map() // state -> { profileId, origin, codeVerifier, resolve, timer }
   const cleanupHandles = []
+  const backgroundListeners = new Set()
+  const networkListeners = new Set()
+  const lifecycleListeners = new Map() // event -> Set<() => void>
 
   function registerListener(plugin, eventName, handler) {
     if (!plugin || typeof plugin.addListener !== 'function') return
@@ -127,13 +130,19 @@ export function createMobileRuntimeEnvAdapter({
 
   registerListener(appPlugin, 'appStateChange', (state) => {
     if (state && typeof state.isActive === 'boolean') {
-      background = !state.isActive
+      const next = !state.isActive
+      background = next
+      for (const listener of backgroundListeners) listener(next)
+      if (state.isActive) {
+        for (const listener of lifecycleListeners.get('focus') ?? []) listener()
+      }
     }
   })
 
   registerListener(networkPlugin, 'networkStatusChange', (status) => {
     if (status && typeof status.connected === 'boolean') {
       online = status.connected
+      for (const listener of networkListeners) listener(online)
     }
   })
 
@@ -249,7 +258,7 @@ export function createMobileRuntimeEnvAdapter({
   }
 
   return {
-    clientKind: 'mobile',
+    clientKind: /** @type {'mobile'} */ ('mobile'),
     clientVersion,
     ...(clientBuildId ? { clientBuildId } : {}),
     platform,
@@ -289,11 +298,47 @@ export function createMobileRuntimeEnvAdapter({
       throw new TypeError('WebSocket factory unavailable')
     },
 
+    subscribeBackgroundChange(listener) {
+      if (typeof listener !== 'function') return () => {}
+      backgroundListeners.add(listener)
+      return () => {
+        backgroundListeners.delete(listener)
+      }
+    },
+
+    subscribeNetworkChange(listener) {
+      if (typeof listener !== 'function') return () => {}
+      networkListeners.add(listener)
+      return () => {
+        networkListeners.delete(listener)
+      }
+    },
+
+    subscribeLifecycleEvent(event, listener) {
+      if (typeof listener !== 'function') return () => {}
+      let set = lifecycleListeners.get(event)
+      if (!set) {
+        set = new Set()
+        lifecycleListeners.set(event, set)
+      }
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+      }
+    },
+
+    emitLifecycleEvent(event) {
+      for (const listener of lifecycleListeners.get(event) ?? []) listener()
+    },
+
     openSystemBrowserAuth,
     handleDeepLink,
     pendingAuthCount: () => pendingAuth.size,
 
     dispose() {
+      backgroundListeners.clear()
+      networkListeners.clear()
+      lifecycleListeners.clear()
       for (const [state, flow] of pendingAuth) {
         if (flow.timer) clearTimeout(flow.timer)
         flow.resolve({ ok: false, error: 'disposed', state, profileId: flow.profileId, origin: flow.origin })

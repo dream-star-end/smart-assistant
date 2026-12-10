@@ -1,40 +1,13 @@
 /**
- * OCV5-890 Wave 1B — Layer 1 Universal Cross-Engine State Capsule Store.
- *
- * Implements L0 `EngineStateCapsuleStore` and generalizes native state export/import
- * across all 6 engines via table-driven `Record<AuthorityEngineKind, EngineCapsuleAdapter>`:
- *   - Core: `ccb` (JSONL + cwd project dir relocation), `codex` (rollout JSONL + usage baseline),
- *           `antigravity` (SQLite `.db` + WAL checkpoint + `prompt-state` cache watermark)
- *   - Compatible: `grok`, `cursor` (SQLite), `zcode` (SQLite)
- *
- * Security & durability invariants:
- * - Zero `process.env`, zero `R3-special-case` engine equality checks.
- * - Staging copy with 5-tuple `fstat` anti-tear check; `finally` always cleans staging.
- * - Chunked upload (`initiateChunkedUpload` -> `putPart` -> `completeUpload`) to `ArtifactBlobStore`.
- * - Durable `restore-<nativeSessionId>.json` sentinel (`0o600` + fsync) kept on error/corruption
- *   for exit-73 write blocking via `hasPendingRestoreMarker`.
- * - Full Tier 1 -> Tier 1.5 -> Tier 2A -> Tier 2B -> Tier 3 resume ladder resolution.
+ * OCV5-890 Wave 1B / OCV5-1185 P1-2A — Layer 1 Universal Cross-Engine State Capsule Store.
+ * Credential-orthogonal `nativeSessionId` + `capsuleDigest` storage across all 6 engines (`ccb`, `codex`,
+ * `antigravity`, `grok`, `cursor`, `zcode`) with anti-tear staging, chunked upload, and Tier 1..3 ladder.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  chmodSync,
-  constants,
-  closeSync,
-  existsSync,
-  fstatSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-  writeSync,
+  chmodSync, constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync,
+  openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync,
+  writeFileSync, writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import Database from 'better-sqlite3'
@@ -73,6 +46,13 @@ import {
   checkImportNativeSessionOwnership,
   requireSessionOwnedPaths,
 } from './capsuleSessionOwnership.js'
+import {
+  formatOrthogonalCapsuleToken,
+  parseOrthogonalResumeToken,
+  type ParsedOrthogonalResumeToken,
+} from '@openclaude/protocol/collaboration'
+
+export { formatOrthogonalCapsuleToken, parseOrthogonalResumeToken, type ParsedOrthogonalResumeToken }
 
 const DEFAULT_CHUNK_SIZE_BYTES = 4 * 1024 * 1024
 const SQLITE_MAGIC = 'SQLite format 3\0'
@@ -139,8 +119,15 @@ export interface CapsulePromptCacheMeta {
   readonly [key: string]: unknown
 }
 
+export interface CapsuleRoutingBindingMeta {
+  readonly operationId?: string | null
+  readonly profileId?: string | null
+}
+
 export interface CapsuleSidecarMetadata {
   readonly manifest: EngineStateCapsuleManifest
+  readonly capsuleDigest?: string
+  readonly routingBinding?: CapsuleRoutingBindingMeta | null
   readonly principalId?: string
   readonly sourceCwd?: string
   readonly promptCacheMeta?: CapsulePromptCacheMeta | null
@@ -156,6 +143,7 @@ export interface ExportCapsuleRequest {
   readonly engineVersion: string
   readonly placementEpoch: number
   readonly nativeSessionId?: string | null
+  readonly routingBinding?: CapsuleRoutingBindingMeta | null
   readonly sourceRoot: string
   readonly sourceCwd?: string
   readonly portability?: EngineStateCapsulePortability
@@ -174,6 +162,8 @@ export interface ExportCapsuleRequest {
 export interface ExportCapsuleResult {
   readonly manifest: EngineStateCapsuleManifest
   readonly ref: EngineStateCapsuleRef
+  readonly capsuleDigest: string
+  readonly routingBinding?: CapsuleRoutingBindingMeta | null
   readonly blobRefs: Readonly<Record<string, ArtifactBlobRef>>
   readonly promptCacheMeta?: CapsulePromptCacheMeta | null
   readonly usageBaseline?: Readonly<Record<string, number>> | null
@@ -212,6 +202,8 @@ export type ImportCapsuleResult =
   | {
       readonly status: 'imported'
       readonly manifest: EngineStateCapsuleManifest
+      readonly capsuleDigest: string
+      readonly routingBinding?: CapsuleRoutingBindingMeta | null
       readonly relocated: readonly RelocatedCapsulePath[]
       readonly promptCacheMeta?: CapsulePromptCacheMeta | null
       readonly usageBaseline?: Readonly<Record<string, number>> | null
@@ -342,6 +334,33 @@ function sameFingerprint(a: FileFingerprint, b: FileFingerprint): boolean {
 
 function sha256Hex(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex')
+}
+
+export function computeCapsuleDigest(capsuleId: string, pureNativeId?: string | null): string {
+  return sha256Hex(`orthogonal-capsule:v1:${capsuleId}:${pureNativeId ?? ''}`)
+}
+
+function decoupleCapsuleResumeInput(
+  rawNativeId: string | null | undefined,
+  explicitBinding?: CapsuleRoutingBindingMeta | null,
+): {
+  readonly pureNativeId: string | null | undefined
+  readonly routingBinding: CapsuleRoutingBindingMeta | null
+} {
+  if (rawNativeId === undefined || rawNativeId === null) {
+    return { pureNativeId: rawNativeId, routingBinding: explicitBinding ?? null }
+  }
+  const parsed = parseOrthogonalResumeToken(rawNativeId)
+  const pureNativeId = parsed ? parsed.nativeSessionId : rawNativeId
+  const opId = explicitBinding?.operationId ?? parsed?.legacyOperationId ?? null
+  const profId = explicitBinding?.profileId ?? null
+  const routingBinding = opId || profId ? { operationId: opId, profileId: profId } : null
+  return { pureNativeId, routingBinding }
+}
+
+function normalizePureNativeIdOrRaw(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined || raw === null) return raw
+  return parseOrthogonalResumeToken(raw)?.nativeSessionId ?? raw
 }
 
 function syncDirectory(dirPath: string): void {
@@ -667,29 +686,62 @@ export function restoreMarkerPath(stateRoot: string, nativeSessionId: string): s
   return join(stateRoot, `restore-${safeMarkerId(nativeSessionId)}.json`)
 }
 
-/**
- * Exit-73 guard: returns `true` whenever a durable restore sentinel exists
- * (file or symlink) so concurrent writers are blocked from dirty writes.
- */
+function findPendingRestoreMarkers(stateRoot: string, nativeSessionId: string): string[] {
+  const rawTrimmed = nativeSessionId.trim()
+  if (!rawTrimmed) return []
+  const pureId = normalizePureNativeIdOrRaw(rawTrimmed) ?? rawTrimmed
+  const found = new Set<string>()
+  for (const candidate of rawTrimmed === pureId ? [rawTrimmed] : [rawTrimmed, pureId]) {
+    const direct = restoreMarkerPath(stateRoot, candidate)
+    if (statIfExists(direct) !== undefined) found.add(direct)
+  }
+  const dirSt = statIfExists(stateRoot)
+  if (!dirSt?.isDirectory() || dirSt.isSymbolicLink()) return [...found]
+  for (const name of readdirSync(stateRoot)) {
+    if (!name.startsWith('restore-') || !name.endsWith('.json')) continue
+    const full = join(stateRoot, name)
+    if (found.has(full)) continue
+    const stem = name.slice('restore-'.length, -'.json'.length)
+    if (stem === pureId || stem === rawTrimmed || parseOrthogonalResumeToken(stem)?.nativeSessionId === pureId) {
+      found.add(full)
+    } else if (/^[a-f0-9]{32}$/.test(stem)) {
+      const st = statIfExists(full)
+      if (st?.isFile() && !st.isSymbolicLink() && st.size <= 4096) {
+        try {
+          const parsed = JSON.parse(readFileSync(full, 'utf8')) as { nativeSessionId?: string }
+          if (parsed.nativeSessionId && normalizePureNativeIdOrRaw(parsed.nativeSessionId) === pureId) found.add(full)
+        } catch { /* ignore unreadable hash marker */ }
+      }
+    }
+  }
+  return [...found]
+}
+
+/** Exit-73 & B7 dual-read guard for pure and pre-upgrade `remotev4:` restore sentinels. */
 export function hasPendingRestoreMarker(stateRoot: string, nativeSessionId: string): boolean {
-  const marker = restoreMarkerPath(stateRoot, nativeSessionId)
-  return statIfExists(marker) !== undefined
+  return findPendingRestoreMarkers(stateRoot, nativeSessionId).length > 0
+}
+
+export function clearPendingRestoreMarkers(stateRoot: string, nativeSessionId: string): number {
+  const markers = findPendingRestoreMarkers(stateRoot, nativeSessionId)
+  for (const m of markers) {
+    if (statIfExists(m)) unlinkSync(m)
+  }
+  if (markers.length > 0 && statIfExists(stateRoot)?.isDirectory()) syncDirectory(stateRoot)
+  return markers.length
 }
 
 function writeRestoreMarker(stateRoot: string, nativeSessionId: string, capsuleId: string): string {
   ensurePrivateDir(stateRoot)
-  const marker = restoreMarkerPath(stateRoot, nativeSessionId)
-  const existing = statIfExists(marker)
-  if (existing) {
-    if (!existing.isFile() || existing.isSymbolicLink()) {
-      throw new Error('CAPSULE_RESTORE_MARKER_UNSAFE')
-    }
-    const parsed = JSON.parse(readFileSync(marker, 'utf8')) as { capsuleId?: string }
-    if (parsed.capsuleId !== capsuleId) {
-      throw new Error('CAPSULE_RESTORE_MARKER_CONFLICT')
-    }
-    return marker
+  for (const m of findPendingRestoreMarkers(stateRoot, nativeSessionId)) {
+    const st = statIfExists(m)
+    if (!st) continue
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error('CAPSULE_RESTORE_MARKER_UNSAFE')
+    const parsed = JSON.parse(readFileSync(m, 'utf8')) as { capsuleId?: string }
+    if (parsed.capsuleId !== capsuleId) throw new Error('CAPSULE_RESTORE_MARKER_CONFLICT')
   }
+  const marker = restoreMarkerPath(stateRoot, nativeSessionId)
+  if (statIfExists(marker)) return marker
   const body = Buffer.from(
     `${JSON.stringify({ capsuleId, nativeSessionId, startedAt: new Date().toISOString() })}\n`,
     'utf8',
@@ -712,8 +764,11 @@ function writeRestoreMarker(stateRoot: string, nativeSessionId: string, capsuleI
   return marker
 }
 
-function removeRestoreMarker(markerPath: string): void {
-  unlinkSync(markerPath)
+function removeRestoreMarker(stateRoot: string, markerKey: string, markerPath: string): void {
+  const targets = new Set([markerPath, ...findPendingRestoreMarkers(stateRoot, markerKey)])
+  for (const target of targets) {
+    if (statIfExists(target)) unlinkSync(target)
+  }
   syncDirectory(dirname(markerPath))
 }
 
@@ -1182,6 +1237,7 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
 
     const envelope: CapsuleSidecarMetadata = {
       manifest: validated,
+      capsuleDigest: computeCapsuleDigest(validated.capsuleId, validated.nativeSessionId),
       blobRefs,
     }
     this.persistEnvelope(envelope)
@@ -1260,32 +1316,18 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
     return discovered.sort()
   }
 
-  /**
-   * Export an immutable, verified cross-engine state capsule from `sourceRoot`:
-   * 1. Validates non-symlink absolute `sourceRoot`.
-   * 2. Runs SQLite WAL checkpoint truncation for SQLite engines before capture.
-   * 3. Scans only whitelisted non-symlink regular files within byte/count bounds.
-   * 4. Copies into `staging/<exportId>/` with 5-tuple `fstat` anti-tear checks.
-   * 5. Uploads each staged file via chunked `ArtifactBlobStore` API.
-   * 6. Computes & validates `EngineStateCapsuleManifest`, persists index, cleans staging.
-   */
+  /** Export an immutable, credential-orthogonal cross-engine state capsule from `sourceRoot`. */
   async exportCapsule(req: ExportCapsuleRequest): Promise<ExportCapsuleResult> {
     assertSafeRootDir(req.sourceRoot, 'CAPSULE_SOURCE_ROOT')
     const adapter = ENGINE_CAPSULE_ADAPTERS[req.engine]
     if (!adapter) {
       throw new Error(`CAPSULE_UNSUPPORTED_ENGINE:${String(req.engine)}`)
     }
-
-    const maxBytes = Math.min(
-      req.maxBytes ?? ENGINE_STATE_CAPSULE_MAX_BYTES,
-      ENGINE_STATE_CAPSULE_MAX_BYTES,
-    )
-    const maxFiles = Math.min(
-      req.maxFiles ?? ENGINE_STATE_CAPSULE_MAX_FILES,
-      ENGINE_STATE_CAPSULE_MAX_FILES,
-    )
+    const { pureNativeId, routingBinding } = decoupleCapsuleResumeInput(req.nativeSessionId, req.routingBinding)
+    const maxBytes = Math.min(req.maxBytes ?? ENGINE_STATE_CAPSULE_MAX_BYTES, ENGINE_STATE_CAPSULE_MAX_BYTES)
+    const maxFiles = Math.min(req.maxFiles ?? ENGINE_STATE_CAPSULE_MAX_FILES, ENGINE_STATE_CAPSULE_MAX_FILES)
     const chunkSizeBytes = Math.max(1024, req.chunkSizeBytes ?? this.defaultChunkSizeBytes)
-    const logicalPaths = requireSessionOwnedPaths(this.collectAllowedFiles(req.sourceRoot, req.engine, maxFiles), req.engine, req.nativeSessionId)
+    const logicalPaths = requireSessionOwnedPaths(this.collectAllowedFiles(req.sourceRoot, req.engine, maxFiles), req.engine, pureNativeId)
     const busyPolicy: SqliteBusyPolicy = req.sqliteBusyPolicy ?? this.defaultSqliteBusyPolicy
     const checkpointedSqlitePaths: string[] = []
     const sqliteSnapshotStrategies: Record<string, 'wal_checkpoint' | 'vacuum_into'> = {}
@@ -1452,20 +1494,20 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
         engineVersion: req.engineVersion,
         portability: req.portability ?? adapter.defaultPortability,
         placementEpoch: req.placementEpoch,
-        ...(req.nativeSessionId !== undefined ? { nativeSessionId: req.nativeSessionId } : {}),
+        ...(pureNativeId !== undefined ? { nativeSessionId: pureNativeId } : {}),
         totalBytes,
         files: Object.freeze(manifestFiles),
         createdAt,
       }
 
       const capsuleId = computeEngineStateCapsuleId(manifestBody)
-      const manifest = validateEngineStateCapsuleManifest({
-        ...manifestBody,
-        capsuleId,
-      })
+      const manifest = validateEngineStateCapsuleManifest({ ...manifestBody, capsuleId })
+      const capsuleDigest = computeCapsuleDigest(manifest.capsuleId, manifest.nativeSessionId)
 
       const envelope: CapsuleSidecarMetadata = {
         manifest,
+        capsuleDigest,
+        ...(routingBinding ? { routingBinding } : {}),
         ...(req.principalId ? { principalId: req.principalId } : {}),
         ...(req.sourceCwd ? { sourceCwd: req.sourceCwd } : {}),
         ...(req.promptCacheMeta !== undefined ? { promptCacheMeta: req.promptCacheMeta } : {}),
@@ -1487,6 +1529,8 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
       return {
         manifest,
         ref,
+        capsuleDigest,
+        routingBinding,
         blobRefs,
         promptCacheMeta: envelope.promptCacheMeta ?? null,
         usageBaseline: envelope.usageBaseline ?? null,
@@ -1500,42 +1544,34 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
     }
   }
 
-  /**
-   * Import a previously exported state capsule into `targetRoot`:
-   * 1. Resolves envelope from local stateRoot index, explicit cross-node `req.manifest`,
-   *    or shared `req.manifestBlobId` (enabling zero-source-index cross-host restore).
-   * 2. Verifies principal/sessionKey/engine/nativeSessionId identity & major-version compatibility.
-   * 3. Persists durable `restore-<nativeSessionId>.json` sentinel (`0o600` + fsync) BEFORE writes.
-   * 4. Fetches and verifies SHA-256 of EVERY blob before modifying `targetRoot`; on corruption,
-   *    keeps the restore marker and returns `{ status: 'corrupt' }`.
-   * 5. Applies engine-specific path relocation & post-import hooks (e.g. CCB cwd dir, AGY prompt-state).
-   * 6. Atomically removes the restore marker only after all writes are fsynced.
-   */
+  /** Import a state capsule into `targetRoot`, transparently normalizing legacy `remotev4:` resume tokens. */
   async importCapsule(req: ImportCapsuleRequest): Promise<ImportCapsuleResult> {
-    let envelope = this.loadEnvelope(req.tenantId, req.capsuleId)
-    if (!envelope && req.manifest) {
+    const normalizedExpectedNativeId = normalizePureNativeIdOrRaw(req.expectedNativeSessionId)
+    const normalizedReq: ImportCapsuleRequest =
+      normalizedExpectedNativeId === req.expectedNativeSessionId
+        ? req
+        : { ...req, expectedNativeSessionId: normalizedExpectedNativeId }
+    let envelope = this.loadEnvelope(normalizedReq.tenantId, normalizedReq.capsuleId)
+    if (!envelope && normalizedReq.manifest) {
       let providedManifest: EngineStateCapsuleManifest
       try {
-        providedManifest = validateEngineStateCapsuleManifest(req.manifest)
+        providedManifest = validateEngineStateCapsuleManifest(normalizedReq.manifest)
       } catch (err) {
-        return {
-          status: 'incompatible',
-          reason: `manifest_invalid:${(err as Error).message}`,
-        }
+        return { status: 'incompatible', reason: `manifest_invalid:${(err as Error).message}` }
       }
-      if (providedManifest.capsuleId !== req.capsuleId) {
+      if (providedManifest.capsuleId !== normalizedReq.capsuleId) {
         return { status: 'incompatible', reason: 'capsule_id_mismatch' }
       }
       envelope = {
         manifest: providedManifest,
-        ...(req.principalId ? { principalId: req.principalId } : {}),
-        ...(req.sourceCwd ? { sourceCwd: req.sourceCwd } : {}),
-        ...(req.promptCacheMeta !== undefined ? { promptCacheMeta: req.promptCacheMeta } : {}),
-        ...(req.usageBaseline !== undefined ? { usageBaseline: req.usageBaseline } : {}),
+        ...(normalizedReq.principalId ? { principalId: normalizedReq.principalId } : {}),
+        ...(normalizedReq.sourceCwd ? { sourceCwd: normalizedReq.sourceCwd } : {}),
+        ...(normalizedReq.promptCacheMeta !== undefined ? { promptCacheMeta: normalizedReq.promptCacheMeta } : {}),
+        ...(normalizedReq.usageBaseline !== undefined ? { usageBaseline: normalizedReq.usageBaseline } : {}),
         blobRefs: {},
       }
-    } else if (!envelope && req.manifestBlobId) {
-      const rawBytes = await this.blobStore.getBytes(req.tenantId, req.manifestBlobId)
+    } else if (!envelope && normalizedReq.manifestBlobId) {
+      const rawBytes = await this.blobStore.getBytes(normalizedReq.tenantId, normalizedReq.manifestBlobId)
       if (rawBytes) {
         try {
           const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as
@@ -1543,35 +1579,34 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
             | EngineStateCapsuleManifest
           const rawManifest = 'manifest' in parsed ? parsed.manifest : parsed
           const validated = validateEngineStateCapsuleManifest(rawManifest)
-          if (validated.capsuleId !== req.capsuleId) {
+          if (validated.capsuleId !== normalizedReq.capsuleId) {
             return { status: 'incompatible', reason: 'capsule_id_mismatch' }
           }
           const sidecar = 'manifest' in parsed ? parsed : undefined
           envelope = {
             manifest: validated,
-            ...(req.principalId ?? sidecar?.principalId
-              ? { principalId: req.principalId ?? sidecar?.principalId }
+            ...(sidecar?.capsuleDigest ? { capsuleDigest: sidecar.capsuleDigest } : {}),
+            ...(sidecar?.routingBinding ? { routingBinding: sidecar.routingBinding } : {}),
+            ...(normalizedReq.principalId ?? sidecar?.principalId
+              ? { principalId: normalizedReq.principalId ?? sidecar?.principalId }
               : {}),
-            ...(req.sourceCwd ?? sidecar?.sourceCwd
-              ? { sourceCwd: req.sourceCwd ?? sidecar?.sourceCwd }
+            ...(normalizedReq.sourceCwd ?? sidecar?.sourceCwd
+              ? { sourceCwd: normalizedReq.sourceCwd ?? sidecar?.sourceCwd }
               : {}),
-            ...(req.promptCacheMeta !== undefined
-              ? { promptCacheMeta: req.promptCacheMeta }
+            ...(normalizedReq.promptCacheMeta !== undefined
+              ? { promptCacheMeta: normalizedReq.promptCacheMeta }
               : sidecar?.promptCacheMeta !== undefined
                 ? { promptCacheMeta: sidecar.promptCacheMeta }
                 : {}),
-            ...(req.usageBaseline !== undefined
-              ? { usageBaseline: req.usageBaseline }
+            ...(normalizedReq.usageBaseline !== undefined
+              ? { usageBaseline: normalizedReq.usageBaseline }
               : sidecar?.usageBaseline !== undefined
                 ? { usageBaseline: sidecar.usageBaseline }
                 : {}),
             blobRefs: sidecar?.blobRefs ?? {},
           }
         } catch (err) {
-          return {
-            status: 'incompatible',
-            reason: `manifest_invalid:${(err as Error).message}`,
-          }
+          return { status: 'incompatible', reason: `manifest_invalid:${(err as Error).message}` }
         }
       }
     }
@@ -1583,50 +1618,38 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
     try {
       manifest = validateEngineStateCapsuleManifest(envelope.manifest)
     } catch (err) {
-      return {
-        status: 'incompatible',
-        reason: `manifest_invalid:${(err as Error).message}`,
-      }
+      return { status: 'incompatible', reason: `manifest_invalid:${(err as Error).message}` }
     }
+    const pureManifestNative = normalizePureNativeIdOrRaw(manifest.nativeSessionId)
+    const normalizedManifest =
+      pureManifestNative === manifest.nativeSessionId
+        ? manifest
+        : { ...manifest, nativeSessionId: pureManifestNative }
 
-    if (manifest.tenantId !== req.tenantId) {
-      return { status: 'incompatible', reason: 'tenant_mismatch' }
-    }
-    if (manifest.sessionKey !== req.expectedSessionKey) {
-      return { status: 'incompatible', reason: 'session_key_mismatch' }
-    }
-    if (manifest.engine !== req.expectedEngine) {
-      return { status: 'incompatible', reason: 'engine_mismatch' }
-    }
-    if (
-      req.expectedPrincipalId &&
-      envelope.principalId &&
-      envelope.principalId !== req.expectedPrincipalId
-    ) {
+    if (manifest.tenantId !== normalizedReq.tenantId) return { status: 'incompatible', reason: 'tenant_mismatch' }
+    if (manifest.sessionKey !== normalizedReq.expectedSessionKey) return { status: 'incompatible', reason: 'session_key_mismatch' }
+    if (manifest.engine !== normalizedReq.expectedEngine) return { status: 'incompatible', reason: 'engine_mismatch' }
+    if (normalizedReq.expectedPrincipalId && envelope.principalId && envelope.principalId !== normalizedReq.expectedPrincipalId) {
       return { status: 'incompatible', reason: 'principal_mismatch' }
     }
     const adapter = ENGINE_CAPSULE_ADAPTERS[manifest.engine]
-    const ownershipErr = checkImportNativeSessionOwnership(manifest, req.expectedNativeSessionId, (p) => adapter.relocatePath(p, req))
-    if (ownershipErr) {
-      return { status: 'incompatible', reason: ownershipErr }
-    }
-    if (manifest.portability === 'non_portable') {
-      return { status: 'incompatible', reason: 'capsule_non_portable' }
-    }
-    if (req.targetEngineVersion) {
+    const ownershipErr = checkImportNativeSessionOwnership(normalizedManifest, normalizedExpectedNativeId, (p) => adapter.relocatePath(p, normalizedReq))
+    if (ownershipErr) return { status: 'incompatible', reason: ownershipErr }
+    if (manifest.portability === 'non_portable') return { status: 'incompatible', reason: 'capsule_non_portable' }
+    if (normalizedReq.targetEngineVersion) {
       const srcMajor = parseMajorVersion(manifest.engineVersion)
-      const dstMajor = parseMajorVersion(req.targetEngineVersion)
+      const dstMajor = parseMajorVersion(normalizedReq.targetEngineVersion)
       if (srcMajor !== null && dstMajor !== null && srcMajor !== dstMajor) {
         return {
           status: 'incompatible',
-          reason: `engine_major_version_mismatch:${manifest.engineVersion}->${req.targetEngineVersion}`,
+          reason: `engine_major_version_mismatch:${manifest.engineVersion}->${normalizedReq.targetEngineVersion}`,
         }
       }
     }
 
-    assertSafeRootDir(req.targetRoot, 'CAPSULE_TARGET_ROOT')
-    const effectiveStateRoot = req.stateRoot ?? this.stateRoot
-    const markerKey = req.expectedNativeSessionId ?? manifest.nativeSessionId ?? manifest.sessionKey
+    assertSafeRootDir(normalizedReq.targetRoot, 'CAPSULE_TARGET_ROOT')
+    const effectiveStateRoot = normalizedReq.stateRoot ?? this.stateRoot
+    const markerKey = normalizedExpectedNativeId ?? pureManifestNative ?? manifest.sessionKey
     const markerPath = writeRestoreMarker(effectiveStateRoot, markerKey, manifest.capsuleId)
 
     // Materialize and verify ALL blobs BEFORE overwriting any target file.
@@ -1673,14 +1696,14 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
     const relocated: RelocatedCapsulePath[] = []
 
     for (const { entry, bytes } of verifiedPayloads) {
-      const destLogicalPath = adapter.relocatePath(entry.logicalPath, req)
+      const destLogicalPath = adapter.relocatePath(entry.logicalPath, normalizedReq)
       if (!isAllowedCapsuleLogicalPath(manifest.engine, destLogicalPath)) {
         throw new Error(`CAPSULE_RELOCATED_PATH_FORBIDDEN:${destLogicalPath}`)
       }
       if (destLogicalPath !== entry.logicalPath) {
         relocated.push({ from: entry.logicalPath, to: destLogicalPath })
       }
-      const targetPath = safePathWithin(req.targetRoot, destLogicalPath, true)
+      const targetPath = safePathWithin(normalizedReq.targetRoot, destLogicalPath, true)
       const tmpPath = `${targetPath}.capsule-${randomUUID()}.tmp`
       const outFd = openSync(
         tmpPath,
@@ -1700,14 +1723,15 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
       syncDirectory(dirname(targetPath))
     }
 
-    const promptStatePath = adapter.postImport?.(req, envelope)
-
-    // Only remove sentinel marker after every file + post-import hook is durable.
-    removeRestoreMarker(markerPath)
+    const promptStatePath = adapter.postImport?.(normalizedReq, envelope)
+    removeRestoreMarker(effectiveStateRoot, markerKey, markerPath)
+    const capsuleDigest = envelope.capsuleDigest ?? computeCapsuleDigest(manifest.capsuleId, pureManifestNative)
 
     return {
       status: 'imported',
       manifest,
+      capsuleDigest,
+      routingBinding: envelope.routingBinding ?? null,
       relocated,
       promptCacheMeta: envelope.promptCacheMeta ?? null,
       usageBaseline: envelope.usageBaseline ?? null,
@@ -1717,7 +1741,7 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
 
   /** Record a native resume ID rejected by an engine so Tier 1 skips it. */
   recordRejectedResumeId(sessionKey: string, nativeSessionId: string): void {
-    const trimmed = nativeSessionId.trim()
+    const trimmed = (normalizePureNativeIdOrRaw(nativeSessionId.trim()) ?? '').trim()
     if (!trimmed) return
     const set = this.rejectedResumeIds.get(sessionKey) ?? new Set<string>()
     set.add(trimmed)
@@ -1733,76 +1757,45 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
   }
 
   isRejectedResumeId(sessionKey: string, nativeSessionId: string | null | undefined): boolean {
-    if (!nativeSessionId) return false
-    return this.rejectedResumeIds.get(sessionKey)?.has(nativeSessionId) ?? false
+    const pure = normalizePureNativeIdOrRaw(nativeSessionId)
+    if (!pure) return false
+    return this.rejectedResumeIds.get(sessionKey)?.has(pure) ?? false
   }
 
-  /**
-   * Degrade seamlessly from capsule to Tier 2A (same-engine deterministic transcript
-   * archive), Tier 2B (cross-engine / major-version `anchored_v2`), or Tier 3 (cold).
-   */
+  /** Degrade from capsule to Tier 2A (same-engine archive), Tier 2B (`anchored_v2`), or Tier 3 (cold). */
   async degradeToTranscript(req: DegradeToTranscriptRequest): Promise<DegradeToTranscriptResult> {
     const targetEngine = req.targetEngine ?? req.engine
     const sameEngine = targetEngine === req.engine
-    const canTier2A = sameEngine && req.sameEngineCompatible !== false && req.records.length > 0
-
-    if (canTier2A) {
+    if (sameEngine && req.sameEngineCompatible !== false && req.records.length > 0) {
       const archive = rebuildNativeTranscriptArchive({
-        engine: targetEngine,
-        nativeSessionId: req.nativeSessionId,
-        cwd: req.cwd,
-        records: req.records,
-        promptCacheMeta: req.promptCacheMeta ?? null,
+        engine: targetEngine, nativeSessionId: req.nativeSessionId, cwd: req.cwd,
+        records: req.records, promptCacheMeta: req.promptCacheMeta ?? null,
       })
-      const archiveBlobRef =
-        req.persistArchive !== false
-          ? await persistNativeTranscriptArchive(this.blobStore, req.tenantId, archive)
-          : undefined
-      return {
-        tier: 'tape_rebuilt',
-        subTier: '2A',
-        archive,
-        ...(archiveBlobRef ? { archiveBlobRef } : {}),
-      }
+      const archiveBlobRef = req.persistArchive !== false
+        ? await persistNativeTranscriptArchive(this.blobStore, req.tenantId, archive)
+        : undefined
+      return { tier: 'tape_rebuilt', subTier: '2A', archive, ...(archiveBlobRef ? { archiveBlobRef } : {}) }
     }
-
     if (req.records.length > 0 || req.existingCheckpoint) {
       const handoff = buildAnchoredV2HandoffPackage({
         records: req.records,
         targetContextWindowTokens: req.targetContextWindowTokens ?? 128_000,
         existingCheckpoint: req.existingCheckpoint ?? null,
       })
-      return {
-        tier: 'tape_rebuilt',
-        subTier: '2B',
-        handoff,
-      }
+      return { tier: 'tape_rebuilt', subTier: '2B', handoff }
     }
-
     const cold = buildColdDegradedSuffix({
-      records: req.records,
-      ladderSteps: req.ladderSteps,
-      maxBytes: req.maxColdBytes ?? 8192,
-      reason: req.reason ?? 'no_transcript_records_available',
-      sessionKey: req.sessionKey,
-      engine: targetEngine,
+      records: req.records, ladderSteps: req.ladderSteps, maxBytes: req.maxColdBytes ?? 8192,
+      reason: req.reason ?? 'no_transcript_records_available', sessionKey: req.sessionKey, engine: targetEngine,
     })
-    return {
-      tier: 'cold_degraded',
-      subTier: '3',
-      cold,
-    }
+    return { tier: 'cold_degraded', subTier: '3', cold }
   }
 
-  /**
-   * Full resume ladder orchestrator:
-   *   Tier 1   (`hot_native`)    -> local native state intact & not rejected & no restore marker
-   *   Tier 1.5 (`warm_capsule`)  -> cross-pool/rebuilt state capsule import
-   *   Tier 2A  (`tape_rebuilt`)  -> same-engine deterministic transcript rebuild
-   *   Tier 2B  (`tape_rebuilt`)  -> cross-engine / major-version `anchored_v2` handoff
-   *   Tier 3   (`cold_degraded`) -> `[4, 16, 64]` suffix + `sys.context_rebuilt` notice
-   */
-  async resolveResumeLadder(req: ResolveResumeLadderRequest): Promise<ResumeLadderResolution> {
+  /** Full Tier 1 (`hot_native`) -> Tier 1.5 (`warm_capsule`) -> Tier 2A/2B (`tape_rebuilt`) -> Tier 3 (`cold_degraded`) resume ladder. */
+  async resolveResumeLadder(rawReq: ResolveResumeLadderRequest): Promise<ResumeLadderResolution> {
+    const pureNative = normalizePureNativeIdOrRaw(rawReq.nativeSessionId)
+    const req: ResolveResumeLadderRequest =
+      pureNative === rawReq.nativeSessionId ? rawReq : { ...rawReq, nativeSessionId: pureNative }
     const effectiveStateRoot = req.stateRoot ?? this.stateRoot
     const sameEngine = req.sourceEngine === req.targetEngine
     const rejected = this.isRejectedResumeId(req.sessionKey, req.nativeSessionId)

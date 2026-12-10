@@ -12,9 +12,12 @@ import { WebSocket, WebSocketServer } from "ws";
 
 import { signAccess } from "../auth/jwt.js";
 import {
+  correlateFirstTextFrameAndPaint,
   parseClientTelemetryFromUserAgent,
   recordTurnResponseMilestone,
+  resolveTurnVisibilityBucket,
   sanitizeDeviceClass,
+  sanitizeVisibilityBucket,
   TurnResponseMilestoneTracker,
   type TurnMilestoneRedisClient,
 } from "../ws/turnPerformance.js";
@@ -863,5 +866,224 @@ describe("OCV5-1154 TurnResponseMilestoneTracker Redis reconnect & clientDeviceC
     await waitFor(() => (frictionInserts.length === 1 ? true : undefined));
     assert.equal(frictionInserts[0]?.code, "FIRST_TEXT_FRAME");
     assert.equal(frictionInserts[0]?.deviceClass, "desktop");
+  });
+});
+
+describe("OCV5-1185 P0-4C foreground/background visibility bucket & sticky clientDeviceClass across reconnects", () => {
+  test("attributes explicit foreground vs background_tainted visibilityBucket and excludes tainted turns from pure foreground percentiles", async () => {
+    assert.equal(sanitizeVisibilityBucket("foreground"), "foreground");
+    assert.equal(sanitizeVisibilityBucket("background_tainted"), "background_tainted");
+    assert.equal(sanitizeVisibilityBucket("invalid"), null);
+
+    assert.equal(
+      resolveTurnVisibilityBucket({ code: "FIRST_TEXT_PAINT", path: "visible", reason: "hidden_0s" }),
+      "foreground",
+    );
+    assert.equal(
+      resolveTurnVisibilityBucket({
+        code: "FIRST_TEXT_PAINT_AFTER_BACKGROUND",
+        path: "hidden_during_wait",
+        reason: "hidden_30s_2m_mostly_hidden",
+      }),
+      "background_tainted",
+    );
+
+    const { pool, frictionInserts } = makeRecordingPool();
+    const { redis } = makeInMemoryMilestoneRedis();
+    const tracker = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "chrome", deviceClass: "desktop", clientDeviceClass: "mobile" },
+      redis,
+    );
+
+    const fgTrace = "3".repeat(32);
+    tracker.begin({
+      traceId: fgTrace,
+      sessionId: "sess_vis_fg",
+      model: "gpt-6-astra",
+      userId: 91n,
+      startedAtMs: 1_000,
+    });
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId: fgTrace,
+        peer: { id: "sess_vis_fg" },
+        blocks: [{ kind: "text", text: "fast foreground" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      1_420,
+    );
+
+    const bgTrace = "4".repeat(32);
+    tracker.begin({
+      traceId: bgTrace,
+      sessionId: "sess_vis_bg",
+      model: "gpt-6-astra",
+      userId: 91n,
+      startedAtMs: 2_000,
+    });
+    tracker.taintVisibility({ traceId: bgTrace }, "hidden_5s_30s_mostly_hidden");
+    tracker.observe(
+      {
+        type: "outbound.message",
+        traceId: bgTrace,
+        peer: { id: "sess_vis_bg" },
+        blocks: [{ kind: "text", text: "throttled tab" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      19_500,
+    );
+
+    await waitFor(() => (frictionInserts.length === 2 ? true : undefined));
+    // params[22] is `path`, params[23] is `reason` in UPSERT_PRODUCT_FRICTION_EVENT_SQL
+    assert.equal(frictionInserts[0]?.params[22], "foreground");
+    assert.equal(frictionInserts[1]?.params[22], "background_tainted");
+    assert.equal(frictionInserts[1]?.params[23], "hidden_5s_30s_mostly_hidden");
+
+    const fgCorrelated = await tracker.correlateFirstTextPaint({
+      traceId: fgTrace,
+      sessionId: "sess_vis_fg",
+      paintLatencyMs: 455,
+      paintCode: "FIRST_TEXT_PAINT",
+      paintPath: "visible",
+    });
+    assert.equal(fgCorrelated.visibilityBucket, "foreground");
+    assert.equal(fgCorrelated.includeInForegroundPercentiles, true);
+    assert.equal(fgCorrelated.pureForegroundPaintMs, 455);
+    assert.equal(fgCorrelated.frameToPaintOverheadMs, 35);
+
+    const bgCorrelated = correlateFirstTextFrameAndPaint({
+      traceId: bgTrace,
+      sessionId: "sess_vis_bg",
+      frameLatencyMs: 17_500,
+      frameVisibilityBucket: "background_tainted",
+      paintLatencyMs: 18_100,
+      paintCode: "FIRST_TEXT_PAINT_AFTER_BACKGROUND",
+      paintPath: "hidden_during_paint",
+    });
+    assert.equal(bgCorrelated.visibilityBucket, "background_tainted");
+    assert.equal(bgCorrelated.includeInForegroundPercentiles, false);
+    assert.equal(bgCorrelated.pureForegroundPaintMs, null);
+  });
+
+  test("persists authoritative clientDeviceClass across narrow desktop windows and WS reconnects without falling back to desktop UA or NULL", async () => {
+    const { pool, frictionInserts } = makeRecordingPool();
+    const { redis } = makeInMemoryMilestoneRedis();
+
+    // Connection 1: Desktop Chrome UA on a narrow responsive window reporting clientDeviceClass="mobile"
+    const conn1 = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "chrome", deviceClass: "desktop" },
+      redis,
+    );
+    const t1 = "5".repeat(32);
+    conn1.begin({
+      traceId: t1,
+      sessionId: "sess_narrow",
+      model: "gpt-6-astra",
+      userId: 99n,
+      startedAtMs: 10_000,
+      clientDeviceClass: "mobile",
+    });
+    conn1.observe(
+      {
+        type: "outbound.message",
+        traceId: t1,
+        peer: { id: "sess_narrow" },
+        blocks: [{ kind: "text", text: "turn 1" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      10_300,
+    );
+
+    // Same connection Turn 2 omits clientDeviceClass -> must reuse "mobile" instead of desktop UA!
+    const t2 = "6".repeat(32);
+    conn1.begin({
+      traceId: t2,
+      sessionId: "sess_narrow",
+      model: "gpt-6-astra",
+      userId: 99n,
+      startedAtMs: 11_000,
+    });
+    conn1.observe(
+      {
+        type: "outbound.message",
+        traceId: t2,
+        peer: { id: "sess_narrow" },
+        blocks: [{ kind: "text", text: "turn 2" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      11_350,
+    );
+
+    // Reconnected WS Connection 2: desktop UA (no clientDeviceClass yet) starts Turn 3 on sess_narrow
+    const conn2DesktopUa = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "chrome", deviceClass: "desktop" },
+      redis,
+    );
+    const t3 = "7".repeat(32);
+    conn2DesktopUa.begin({
+      traceId: t3,
+      sessionId: "sess_narrow",
+      model: "gpt-6-astra",
+      userId: 99n,
+      startedAtMs: 12_000,
+    });
+    conn2DesktopUa.observe(
+      {
+        type: "outbound.message",
+        traceId: t3,
+        peer: { id: "sess_narrow" },
+        blocks: [{ kind: "text", text: "turn 3 after reconnect with desktop UA" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      12_400,
+    );
+
+    // Reconnected WS Connection 3: absent UA (undefined defaultClientTelemetry) starts Turn 4 on sess_narrow
+    const conn3NoUa = new TurnResponseMilestoneTracker(2048, undefined, redis);
+    const t4 = "8".repeat(32);
+    conn3NoUa.begin({
+      traceId: t4,
+      sessionId: "sess_narrow",
+      model: "gpt-6-astra",
+      userId: 99n,
+      startedAtMs: 13_000,
+    });
+    conn3NoUa.observe(
+      {
+        type: "outbound.message",
+        traceId: t4,
+        peer: { id: "sess_narrow" },
+        blocks: [{ kind: "text", text: "turn 4 after reconnect without UA" }],
+        isFinal: true,
+      },
+      pool,
+      undefined,
+      13_500,
+    );
+
+    await waitFor(() => (frictionInserts.length === 4 ? true : undefined));
+    assert.deepEqual(
+      frictionInserts.map((e) => [e.code, e.browserFamily, e.deviceClass]),
+      [
+        ["FIRST_TEXT_FRAME", "chrome", "mobile"],
+        ["FIRST_TEXT_FRAME", "chrome", "mobile"],
+        ["FIRST_TEXT_FRAME", "chrome", "mobile"],
+        ["FIRST_TEXT_FRAME", "chrome", "mobile"],
+      ],
+    );
   });
 });

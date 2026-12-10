@@ -55,6 +55,19 @@ export const MAX_RETIRED_RETENTION_DAYS = MAX_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const DEFAULT_LEGACY_RETIRED_RETENTION_DAYS = DEFAULT_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const MIN_LEGACY_RETIRED_RETENTION_DAYS = MIN_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const MAX_LEGACY_RETIRED_RETENTION_DAYS = MAX_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
+/** 累计删除行数跨越水位线时触发事务外 `VACUUM (ANALYZE)`(0 表示关闭)。 */
+export const DEFAULT_LIVE_FRAME_VACUUM_WATERMARK_ROWS = 50_000;
+export const MAX_LIVE_FRAME_VACUUM_WATERMARK_ROWS = 50_000_000;
+
+export interface LiveFrameVacuumWatermarkInfo {
+  readonly prunedRowsSinceLastVacuum: number;
+  readonly thresholdRows: number;
+}
+
+export type LiveFrameVacuumWatermarkHook = (
+  pool: Pool,
+  info: LiveFrameVacuumWatermarkInfo,
+) => Promise<void>;
 
 export interface LiveFrameMaintenanceCounts {
   deletedFrames: number;
@@ -82,6 +95,8 @@ export interface LiveFrameMaintenanceOptions {
   retireMinAgeMs?: number;
   retiredRetentionDays?: number;
   legacyRetiredRetentionDays?: number;
+  vacuumWatermarkRows?: number;
+  onVacuumWatermark?: LiveFrameVacuumWatermarkHook;
   disabled?: boolean;
   runOnStart?: boolean;
   onError?: (err: unknown) => void;
@@ -157,9 +172,13 @@ export function resolveRetireMinAgeMs(envValue: string | number | undefined): nu
 }
 
 export function resolveRetiredRetentionDays(
-  envValue: string | number | undefined = process.env.COMMERCIAL_LIVE_FRAME_RETIRED_RETENTION_DAYS,
+  envValue?: string | number,
 ): number {
-  const raw = Number(envValue);
+  const candidate =
+    envValue === undefined
+      ? configRegistry.get<number>("commercial_live_frame_retired_retention_days")
+      : envValue;
+  const raw = Number(candidate);
   if (!Number.isSafeInteger(raw) || raw < MIN_RETIRED_RETENTION_DAYS) {
     return DEFAULT_RETIRED_RETENTION_DAYS;
   }
@@ -167,17 +186,46 @@ export function resolveRetiredRetentionDays(
 }
 
 export function resolveLegacyRetiredRetentionDays(
-  envValue: string | number | undefined = process.env.COMMERCIAL_LIVE_FRAME_LEGACY_RETENTION_DAYS,
+  envValue?: string | number,
 ): number {
-  const raw = Number(envValue);
+  const candidate =
+    envValue === undefined
+      ? configRegistry.get<number>("commercial_live_frame_legacy_retention_days")
+      : envValue;
+  const raw = Number(candidate);
   if (!Number.isSafeInteger(raw) || raw < MIN_LEGACY_RETIRED_RETENTION_DAYS) {
     return DEFAULT_LEGACY_RETIRED_RETENTION_DAYS;
   }
   return Math.min(raw, MAX_LEGACY_RETIRED_RETENTION_DAYS);
 }
 
+export function resolveLiveFrameVacuumWatermarkRows(
+  envValue?: string | number,
+): number {
+  const candidate =
+    envValue === undefined
+      ? configRegistry.get<number>("commercial_live_frame_vacuum_watermark_rows")
+      : envValue;
+  if (candidate === "" || candidate === undefined) {
+    return DEFAULT_LIVE_FRAME_VACUUM_WATERMARK_ROWS;
+  }
+  const raw = Number(candidate);
+  if (!Number.isSafeInteger(raw) || raw < 0) {
+    return DEFAULT_LIVE_FRAME_VACUUM_WATERMARK_ROWS;
+  }
+  return Math.min(raw, MAX_LIVE_FRAME_VACUUM_WATERMARK_ROWS);
+}
+
+/**
+ * Non-transactional `VACUUM (ANALYZE)` executed strictly outside `BEGIN..COMMIT`
+ * after live-frame pruning crosses the configured row watermark.
+ */
+export async function runLiveFrameTablesVacuumAnalyze(pool: Pool): Promise<void> {
+  if (typeof pool.query !== "function") return;
+  await pool.query("VACUUM (ANALYZE) client_session_live_frames, client_session_live_streams");
+}
+
 function defaultOnError(err: unknown): void {
-  // eslint-disable-next-line no-console
   console.warn("[liveFrameMaintenance] tick failed:", err);
 }
 
@@ -201,6 +249,8 @@ export function startLiveFrameMaintenanceScheduler(
   const retireMinAgeMs = resolveRetireMinAgeMs(opts.retireMinAgeMs);
   const retiredRetentionDays = resolveRetiredRetentionDays(opts.retiredRetentionDays);
   const legacyRetiredRetentionDays = resolveLegacyRetiredRetentionDays(opts.legacyRetiredRetentionDays);
+  const vacuumWatermarkRows = resolveLiveFrameVacuumWatermarkRows(opts.vacuumWatermarkRows);
+  const onVacuumWatermark = opts.onVacuumWatermark ?? runLiveFrameTablesVacuumAnalyze;
   const pruneFn = opts.pruneFn ?? pruneProjectedLiveFrames;
   const retireFn = opts.retireFn ?? retireDeadLiveStreams;
   const pruneRetiredFn = opts.pruneRetiredFn ?? pruneRetiredLiveFrames;
@@ -211,6 +261,23 @@ export function startLiveFrameMaintenanceScheduler(
 
   let stopped = false;
   let running = false;
+  let prunedRowsSinceLastVacuum = 0;
+
+  async function maybeVacuumOnWatermark(prunedThisTick: number): Promise<void> {
+    if (vacuumWatermarkRows <= 0 || prunedThisTick <= 0) return;
+    prunedRowsSinceLastVacuum += prunedThisTick;
+    if (prunedRowsSinceLastVacuum < vacuumWatermarkRows) return;
+    const pending = prunedRowsSinceLastVacuum;
+    prunedRowsSinceLastVacuum = 0;
+    try {
+      await onVacuumWatermark(pool, {
+        prunedRowsSinceLastVacuum: pending,
+        thresholdRows: vacuumWatermarkRows,
+      });
+    } catch (err) {
+      onError(err);
+    }
+  }
 
   async function runOneTick(): Promise<LiveFrameMaintenanceCounts> {
     if (running) return { ...EMPTY_COUNTS };
@@ -265,6 +332,13 @@ export function startLiveFrameMaintenanceScheduler(
       } catch (err) {
         onError(err);
       }
+      const totalDeletedRows =
+        deletedFrames +
+        deletedRetiredFrames +
+        deletedLegacyRetiredFrames +
+        deletedRetiredStreams +
+        deletedLegacyRetiredStreams;
+      await maybeVacuumOnWatermark(totalDeletedRows);
       return {
         deletedFrames,
         prunedStreams,

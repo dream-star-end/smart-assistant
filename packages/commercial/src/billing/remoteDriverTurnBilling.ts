@@ -24,6 +24,7 @@ import {
   type RemoteReceiptV4,
   type TurnReceiptV5,
 } from '@openclaude/protocol'
+import { shouldAutoPromoteHeadlessDispatch } from '@openclaude/protocol/collaboration'
 import {
   assertRemotePoolBinding,
   remotePoolBackendOf,
@@ -899,6 +900,8 @@ export function createRemoteDriverTurnFinance(
           attempt_no: number
           session_id: string
           owner_id?: string | null
+          client_message_id?: string | null
+          shutdown_ctx?: unknown
           turn_key: string | null
           authority_turn_key: string | null
         }
@@ -934,6 +937,7 @@ export function createRemoteDriverTurnFinance(
             await client.query<typeof dispatch>(
               `/* remote-driver-v4:dispatch */
                SELECT d.dispatch_id::text, d.attempt_no, d.session_id, d.owner_id,
+                      d.client_message_id, d.shutdown_ctx,
                       d.turn_key, atd.turn_key AS authority_turn_key
                  FROM authority_turn_dispatches atd
                  JOIN turn_dispatches d ON d.dispatch_id = atd.dispatch_id
@@ -962,18 +966,13 @@ export function createRemoteDriverTurnFinance(
               (selected.authority_turn_key === null || selected.authority_turn_key === input.turnKey),
             'REMOTE_DISPATCH_BINDING_INVALID',
           )
-          // Headless remote-v4 turns (delegate/swarm, verification, commissioning) never pass through
-          // webchat turnDispatchReceipt; promote admitted -> accepted atomically once remote-v4 billing
-          // binds the turn so dual-slot cutover classifies them as survivable instead of non_acc/strict-blocking
-          // (OCV5-1019). Normal webchat turns keep status untouched so turnDispatchReceipt broadcasts acceptedFrame.
-          const promoteHeadlessToAccepted =
-            a.billingAttribution?.mode === 'delegate' ||
-            selected.session_id.startsWith('agent:main:v4v:') ||
-            selected.session_id.startsWith('remote-driver-verify:') ||
-            selected.session_id.startsWith('agent:main:webchat:dm:commission_') ||
-            (typeof selected.owner_id === 'string' &&
-              (selected.owner_id.startsWith('delegate-remote:') ||
-                selected.owner_id.startsWith('commission-')))
+          // Headless remote-v4 turns (delegate/swarm/roundtable, verification, commissioning) never pass through
+          // webchat turnDispatchReceipt; promote admitted -> accepted atomically via canonical ExecutionSpan (OCV5-1019).
+          const promoteHeadlessToAccepted = shouldAutoPromoteHeadlessDispatch({
+            dispatchId: selected.dispatch_id, sessionId: selected.session_id, ownerId: selected.owner_id,
+            clientMessageId: selected.client_message_id, billingRequestId: requestId, turnKey: input.turnKey,
+            shutdownCtx: selected.shutdown_ctx, billingAttributionMode: a.billingAttribution?.mode,
+          })
           const bound = await client.query(
             `/* remote-driver-v4:bind-turn */
              WITH authority_bound AS (

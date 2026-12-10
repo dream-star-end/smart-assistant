@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { pickResumableId, probeResumeArtifact } from '../engine/resumeArtifacts.js'
+import {
+  pickResumableId,
+  probeResumeArtifact,
+  probeResumeArtifactForCapsule,
+  resolveCapsuleArtifactResumeToken,
+} from '../engine/resumeArtifacts.js'
 
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
@@ -176,6 +181,37 @@ test('probeResumeArtifact: missing both grok homes stays unknown instead of evic
     mkdirSync(ctx.openclaudeHome, { recursive: true })
     assert.equal(probeResumeArtifact('grok', A, ctx).exists, true)
     assert.equal(probeResumeArtifact('grok', A, ctx).path, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('B7 probeResumeArtifactForCapsule: extracts pure nativeSessionId from valid remotev4/orthocapsule tokens while keeping probeResumeArtifact remote-gated', () => {
+  const { dir, ctx } = scaffold()
+  try {
+    const opId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    const digest = 'ab'.repeat(32)
+    const legacyToken = `remotev4:${opId}:${A}`
+    const orthoToken = `orthocapsule:${digest}:${A}`
+
+    const day = join(ctx.codexHome, 'sessions', '2026', '09', '06')
+    writeFileSync(join(day, `rollout-2026-09-06T01-00-00-${A}.jsonl`), '{"x":1}\n')
+
+    // Local probeResumeArtifact still refuses remote-bound token for raw local fallback
+    assert.equal(probeResumeArtifact('codex', legacyToken, ctx).exists, false)
+
+    // Capsule probe extracts pure artifact key after validating token grammar
+    assert.deepEqual(resolveCapsuleArtifactResumeToken(legacyToken), {
+      kind: 'legacy_bound',
+      nativeSessionId: A,
+      capsuleDigest: null,
+      legacyOperationId: opId,
+    })
+    assert.equal(probeResumeArtifactForCapsule('codex', legacyToken, ctx), 'present')
+    assert.equal(probeResumeArtifactForCapsule('codex', orthoToken, ctx), 'present')
+    assert.equal(probeResumeArtifactForCapsule('codex', `remotev4:${opId}:${C}`, ctx), 'missing')
+    assert.equal(probeResumeArtifactForCapsule('codex', 'remotev4:bad-op:1111', ctx), 'missing')
+    assert.equal(probeResumeArtifactForCapsule('ccb', `cc5-t1555u:${opId}:${A}`, ctx), 'missing')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import type {
+  HttpRequestInitLike,
+  HttpResponseLike,
+  RuntimeEnvAdapter,
+  RuntimeLifecycleEvent,
+  WebSocketLike,
+} from '../adapters'
+import { ChatSocketCore } from '../chat/socketCore/chatSocketCore'
+import type { ChatSocketHostAdapter } from '../chat/socketCore/types'
+
+class MockSocket implements WebSocketLike {
+  readyState = 0
+  bufferedAmount = 0
+  sent: string[] = []
+  closedWith: { code?: number; reason?: string } | null = null
+  onopen: ((ev: unknown) => void) | null = null
+  onmessage: ((ev: { data: unknown }) => void) | null = null
+  onclose: ((ev: { code?: number; reason?: string; wasClean?: boolean }) => void) | null = null
+  onerror: ((ev: unknown) => void) | null = null
+
+  constructor(
+    public readonly url: string,
+    public readonly protocols?: string[],
+  ) {}
+
+  send(data: string): void {
+    this.sent.push(data)
+  }
+
+  close(code?: number, reason?: string): void {
+    this.readyState = 3
+    this.closedWith = { code, reason }
+    this.onclose?.({ code, reason, wasClean: true })
+  }
+
+  open(): void {
+    this.readyState = 1
+    this.onopen?.({})
+  }
+
+  receive(frame: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(frame) })
+  }
+}
+
+function createHarness() {
+  let online = true
+  let background = false
+  const sockets: MockSocket[] = []
+  const bgListeners = new Set<(bg: boolean) => void>()
+  const netListeners = new Set<(on: boolean) => void>()
+  const lifeListeners = new Map<RuntimeLifecycleEvent, Set<() => void>>()
+
+  const runtimeEnv: RuntimeEnvAdapter = {
+    clientKind: 'mobile',
+    clientVersion: '1.0.0-test',
+    isBackground: () => background,
+    isOnline: () => online,
+    createWebSocket: (url, protocols) => {
+      const sock = new MockSocket(url, protocols)
+      sockets.push(sock)
+      return sock
+    },
+    fetch: async (_input: string, _init?: HttpRequestInitLike): Promise<HttpResponseLike> => ({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+      text: async () => '',
+    }),
+    subscribeBackgroundChange: (cb) => {
+      bgListeners.add(cb)
+      return () => bgListeners.delete(cb)
+    },
+    subscribeNetworkChange: (cb) => {
+      netListeners.add(cb)
+      return () => netListeners.delete(cb)
+    },
+    subscribeLifecycleEvent: (ev, cb) => {
+      let set = lifeListeners.get(ev)
+      if (!set) {
+        set = new Set()
+        lifeListeners.set(ev, set)
+      }
+      set.add(cb)
+      return () => set?.delete(cb)
+    },
+  }
+
+  const host: ChatSocketHostAdapter = {
+    runtimeEnv,
+    resolveWsUrl: () => 'wss://unit.openclaude.test/ws/user-chat-bridge',
+    detectClientDeviceClass: () => 'mobile',
+  }
+
+  const socket = new ChatSocketCore({
+    getToken: () => 'jwt-test-token',
+    getAuthEpoch: () => 1,
+    silentRefresh: async (epoch) => ({ kind: 'transient', epoch, retryAfterMs: 500 }),
+    onAuthExpired: () => {},
+    defaultAgentId: 'main',
+    host,
+  })
+
+  return {
+    socket,
+    sockets,
+    setOnline(next: boolean) {
+      online = next
+      for (const cb of netListeners) cb(next)
+    },
+    setBackground(next: boolean) {
+      background = next
+      for (const cb of bgListeners) cb(next)
+    },
+    emitLifecycle(ev: RuntimeLifecycleEvent) {
+      for (const cb of lifeListeners.get(ev) ?? []) cb()
+    },
+    listenerCounts() {
+      let lifeCount = 0
+      for (const s of lifeListeners.values()) lifeCount += s.size
+      return { bg: bgListeners.size, net: netListeners.size, life: lifeCount }
+    },
+  }
+}
+
+describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
+  it('connects, pumps offline queued user dispatches on relay_ready, and claims/releases steer in bare Node', async () => {
+    const h = createHarness()
+    h.socket.start()
+    assert.deepEqual(h.listenerCounts(), { bg: 1, net: 1, life: 4 })
+
+    // Queue a message while gateReady is false (offline queue)
+    const sentOk = await h.socket.sendMessage({
+      sessId: 'sess-1',
+      agentId: 'main',
+      text: 'hello mobile core',
+      collabMode: 'swarm',
+    })
+    assert.equal(sentOk, true)
+    assert.equal(h.socket.offlineQueue.length, 1)
+
+    // Claim and release queued message for swarm steer before opening transport
+    const msgId = h.socket.offlineQueue[0]!.msgId
+    const claim = h.socket.claimQueuedSteer('sess-1', msgId)
+    assert.ok(claim)
+    assert.equal(claim.text, 'hello mobile core')
+    assert.equal(await claim.ensureDurable(), true)
+    assert.equal(claim.release({ definitelyNotDelivered: true }), true)
+
+    // Unpause via sendQueuedNow and open gate -> WS opens and pumps on sys.relay_ready
+    h.socket.sendQueuedNow('sess-1', msgId)
+    h.socket.setGateReady(true)
+    assert.equal(h.sockets.length, 1)
+    const ws = h.sockets[0]!
+    assert.equal(ws.url, 'wss://unit.openclaude.test/ws/user-chat-bridge')
+    assert.deepEqual(ws.protocols, ['bearer', 'jwt-test-token'])
+
+    ws.open()
+    ws.receive({ type: 'sys.relay_ready' })
+    const inboundFrames = ws.sent
+      .map((raw) => JSON.parse(raw) as { type?: string; clientDeviceClass?: string })
+      .filter((f) => f.type === 'inbound.message')
+    assert.equal(inboundFrames.length, 1)
+    assert.equal(inboundFrames[0]?.clientDeviceClass, 'mobile')
+
+    h.socket.stop()
+    assert.deepEqual(h.listenerCounts(), { bg: 0, net: 0, life: 0 })
+  })
+
+  it('reacts to RuntimeEnvAdapter network, background, and billing-paid lifecycle events', () => {
+    const h = createHarness()
+    h.socket.start()
+    h.socket.setGateReady(true)
+    assert.equal(h.sockets.length, 1)
+
+    // Simulate socket close + network offline -> transitions to 离线
+    h.sockets[0]!.readyState = 3
+    h.setOnline(false)
+    assert.equal(h.socket.statusLabel, '离线')
+
+    // Network online -> reconnects immediately
+    h.setOnline(true)
+    assert.equal(h.sockets.length, 2)
+
+    // Billing paid lifecycle event when disconnected triggers immediate reconnect
+    h.sockets[1]!.readyState = 3
+    h.emitLifecycle('billing-paid')
+    assert.equal(h.sockets.length, 3)
+
+    // Background -> foreground transitions cleanly without throwing
+    h.sockets[2]!.open()
+    h.setBackground(true)
+    h.setBackground(false)
+
+    h.socket.stop()
+  })
+})

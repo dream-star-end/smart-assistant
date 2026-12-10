@@ -182,7 +182,8 @@ jobs:
             # scheduler-wiring:导出了生命周期类/工厂却没人 start 的静默死代码
             # (HealthPoller 真实事故);agent-containers-sql:读 agent_containers 必须显式
             # 过滤 state,否则 vanished 行渗进用户视图/计费聚合。
-            run: npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries
+            # OCV5-1185: 恢复核心安全与契约阻断门(governance:fast / route-sync / rest-contract / ui-gates)。
+            run: npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates
             timeout: 10
           - name: gateway
             run: npm run build:gateway-test-artifacts && npm run test:gateway

@@ -4443,3 +4443,64 @@ describe("OCV5-1170 无后续 assistant 的崩溃/中断回合不误显绿勾「
     ).toBe("done");
   });
 });
+
+describe("OCV5-1185 P0-4B: TurnAggregate 终态收敛（早段工具后崩溃绝不误标「完成」）", () => {
+  test("早段工具执行后跟终态崩溃状态行或延迟空定位行时，过程外壳标为 failed（没完成）而非绿色完成勾", () => {
+    // 1) assistant 崩溃行之后紧跟 _payloadDeferred 空定位行与无错误码 _turnStatusRecord 行
+    expect(
+      turnOutcome([
+        row("err-crash", "assistant", "子进程异常退出", {
+          _clientMessageId: "u-crash",
+          _errorCode: "runner_crashed",
+        }),
+        row("deferred-loc", "assistant", "", {
+          _clientMessageId: "u-crash",
+          _payloadDeferred: true,
+        }),
+        row("status-end", "assistant", "本轮结束", {
+          _clientMessageId: "u-crash",
+          _turnStatusRecord: true,
+        }),
+      ]),
+    ).toBe("failed");
+
+    // 2) system dispatch-terminal 丢失/崩溃帧
+    expect(
+      turnOutcome([
+        row("turn-status:u-lost", "system", "", {
+          _clientMessageId: "u-lost",
+          _turnStatusRecord: true,
+          _dispatchTerminal: true,
+          _dispatchLost: true,
+          _errorCode: "dispatch_lost",
+        }),
+      ]),
+    ).toBe("failed");
+
+    // 3) 完整渲染 MessageList：早段工具完成后跟终态错误 + 延迟定位行，折叠头必须显示「没完成」
+    renderList([
+      row("u-mid-crash", "user", "批量重构脚本", { status: "error", ts: 1_700_000_000_000 }),
+      row("t-early", "tool", "终端", {
+        _clientMessageId: "u-mid-crash",
+        toolName: "Bash",
+        inputJson: { command: "echo step-1" },
+        _completed: true,
+        output: "step-1",
+        ts: 1_700_000_001_000,
+      }),
+      row("err-tail", "assistant", "任务执行失败", {
+        _clientMessageId: "u-mid-crash",
+        _errorCode: "engine_error",
+        ts: 1_700_000_003_000,
+      }),
+      row("deferred-tail", "assistant", "", {
+        _clientMessageId: "u-mid-crash",
+        _payloadDeferred: true,
+        ts: 1_700_000_004_000,
+      }),
+    ]);
+
+    expect(screen.getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "failed");
+    expect(screen.getByTestId("process-title")).toHaveTextContent(/没完成/);
+  });
+});

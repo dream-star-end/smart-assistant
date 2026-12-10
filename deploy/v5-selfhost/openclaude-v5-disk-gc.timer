@@ -1,0 +1,10 @@
+[Unit]
+Description=Run OpenClaude v5 host disk garbage collector daily
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+Persistent=true
+Unit=openclaude-v5-disk-gc.service
+
+[Install]
+WantedBy=timers.target

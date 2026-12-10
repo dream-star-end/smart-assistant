@@ -2,7 +2,13 @@ import { describe, expect, test } from "vitest";
 import type { ChatMessage } from "./model";
 import { friendlyBridgeErrorMessage } from "./pure";
 import { applyServerIncremental, mergeFullServerWins } from "../persist";
-import { commitErrorCardSnapshot, errorLabel, freezeErrorCardSnapshots } from "./render";
+import {
+  commitErrorCardSnapshot,
+  errorLabel,
+  freezeErrorCardSnapshots,
+  projectCommittedErrorCardSnapshot,
+  projectFrozenErrorCardSnapshots,
+} from "./render";
 
 function message(partial: Partial<ChatMessage>): ChatMessage {
   return {
@@ -78,13 +84,15 @@ describe("commitErrorCardSnapshot", () => {
     }
   });
 
-  test("history sync does not commit a card for a source turn that is still recovering", () => {
-    const source = message({
-      id: "srv-err",
-      _clientMessageId: "u1",
-      _errorCode: "model_capacity",
-      text: "busy",
-    });
+  test("history sync does not commit a card for a source turn that is still recovering, without mutating input rows", () => {
+    const source = Object.freeze(
+      message({
+        id: "srv-err",
+        _clientMessageId: "u1",
+        _errorCode: "model_capacity",
+        text: "busy",
+      }),
+    );
     const child = message({
       id: "m-recover-1",
       role: "user",
@@ -92,64 +100,104 @@ describe("commitErrorCardSnapshot", () => {
       _recoveryOfClientMessageId: "u1",
       text: "retry",
     });
-    freezeErrorCardSnapshots([source, child]);
+    const [heldSource] = freezeErrorCardSnapshots([source, child]);
     expect(source._errorCardSnapshot).toBeUndefined();
-    freezeErrorCardSnapshots([source]);
-    expect(source._errorCardSnapshot?.disposition).toBe("card");
-  });
-
-  test("a deferred source error is held instead of committed before the recovery decision", () => {
-    const source = message({
-      id: "srv-err",
-      _clientMessageId: "u1",
-      _errorCode: "model_capacity",
-      text: "busy",
-    });
-    freezeErrorCardSnapshots([source], "u1");
-    expect(source._errorCardSnapshot).toBeUndefined();
-    expect(source._errorHeldForRecovery).toBe(true);
-  });
-
-  test("a stopped recovery lineage stays silent when the source error arrives later", () => {
-    const source = message({
-      id: "srv-err",
-      _clientMessageId: "u1",
-      _errorCode: "upstream_failed",
-      text: "boom",
-    });
-    freezeErrorCardSnapshots([source], undefined, new Set(["u1"]));
-    expect(source._errorCardSnapshot).toEqual({ disposition: "silent" });
     expect(source._errorHeldForRecovery).toBeUndefined();
+    expect(heldSource?._errorCardSnapshot).toBeUndefined();
+    expect(heldSource?._errorHeldForRecovery).toBe(true);
+
+    const [committedSource] = freezeErrorCardSnapshots([source]);
+    expect(source._errorCardSnapshot).toBeUndefined();
+    expect(committedSource?._errorCardSnapshot?.disposition).toBe("card");
   });
 
-  test("OCV5-1177: activeRecoverySourceClientMessageIds holds the source error even before child row arrives", () => {
-    const user = message({
-      id: "u1",
-      role: "user",
-      status: "error",
-      text: "hello",
-    });
-    const source = message({
-      id: "srv-err",
-      _clientMessageId: "u1",
-      _errorCode: "engine_error",
-      text: "boom",
-    });
-    freezeErrorCardSnapshots([user, source], undefined, undefined, new Set(["u1"]));
+  test("a deferred source error is held instead of committed before the recovery decision (copy-on-write)", () => {
+    const source = Object.freeze(
+      message({
+        id: "srv-err",
+        _clientMessageId: "u1",
+        _errorCode: "model_capacity",
+        text: "busy",
+      }),
+    );
+    const [projected] = freezeErrorCardSnapshots([source], "u1");
     expect(source._errorCardSnapshot).toBeUndefined();
-    expect(source._errorHeldForRecovery).toBe(true);
-    expect(user.status).toBe("sent");
+    expect(source._errorHeldForRecovery).toBeUndefined();
+    expect(projected?._errorCardSnapshot).toBeUndefined();
+    expect(projected?._errorHeldForRecovery).toBe(true);
+  });
+
+  test("a stopped recovery lineage stays silent when the source error arrives later (copy-on-write)", () => {
+    const source = Object.freeze(
+      message({
+        id: "srv-err",
+        _clientMessageId: "u1",
+        _errorCode: "upstream_failed",
+        text: "boom",
+      }),
+    );
+    const [projected] = freezeErrorCardSnapshots([source], undefined, new Set(["u1"]));
+    expect(source._errorCardSnapshot).toBeUndefined();
+    expect(projected?._errorCardSnapshot).toEqual({ disposition: "silent" });
+    expect(projected?._errorHeldForRecovery).toBeUndefined();
+  });
+
+  test("OCV5-1177 & OCV5-1185: activeRecoverySourceClientMessageIds holds source error via shallow clone without mutating caller inputs", () => {
+    const user = Object.freeze(
+      message({
+        id: "u1",
+        role: "user",
+        status: "error",
+        text: "hello",
+      }),
+    );
+    const source = Object.freeze(
+      message({
+        id: "srv-err",
+        _clientMessageId: "u1",
+        _errorCode: "engine_error",
+        text: "boom",
+      }),
+    );
+    const [projectedUser, projectedSource] = freezeErrorCardSnapshots(
+      Object.freeze([user, source]),
+      undefined,
+      undefined,
+      new Set(["u1"]),
+    );
+    // Input objects remain 100% immutable
+    expect(user.status).toBe("error");
+    expect(source._errorHeldForRecovery).toBeUndefined();
+    // Copy-on-write clones carry the recovery state
+    expect(projectedSource?._errorCardSnapshot).toBeUndefined();
+    expect(projectedSource?._errorHeldForRecovery).toBe(true);
+    expect(projectedUser?.status).toBe("sent");
 
     // Cancelled recovery lineage still overrides activeRecoverySourceClientMessageIds.
-    const cancelledSource = message({
-      id: "srv-err-cancelled",
-      _clientMessageId: "u2",
-      _errorCode: "engine_error",
-      text: "boom",
-    });
-    freezeErrorCardSnapshots([cancelledSource], undefined, new Set(["u2"]), new Set(["u2"]));
-    expect(cancelledSource._errorCardSnapshot).toEqual({ disposition: "silent" });
-    expect(cancelledSource._errorHeldForRecovery).toBeUndefined();
+    const cancelledSource = Object.freeze(
+      message({
+        id: "srv-err-cancelled",
+        _clientMessageId: "u2",
+        _errorCode: "engine_error",
+        text: "boom",
+      }),
+    );
+    const [projectedCancelled] = projectFrozenErrorCardSnapshots(
+      Object.freeze([cancelledSource]),
+      undefined,
+      new Set(["u2"]),
+      new Set(["u2"]),
+    );
+    expect(cancelledSource._errorCardSnapshot).toBeUndefined();
+    expect(projectedCancelled?._errorCardSnapshot).toEqual({ disposition: "silent" });
+    expect(projectedCancelled?._errorHeldForRecovery).toBeUndefined();
+  });
+
+  test("projectCommittedErrorCardSnapshot & projectFrozenErrorCardSnapshots preserve reference identity when unchanged", () => {
+    const clean = Object.freeze(message({ id: "clean-1", text: "ok" }));
+    expect(projectCommittedErrorCardSnapshot(clean).message).toBe(clean);
+    const frozenInput = Object.freeze([clean]);
+    expect(projectFrozenErrorCardSnapshots(frozenInput)).toBe(frozenInput);
   });
 });
 
@@ -174,11 +222,12 @@ describe("sealed crashed tape does not keep a BOX_REPLAY_PENDING soft card", () 
     commitErrorCardSnapshot(open);
     expect(open._errorCardSnapshot).toEqual({ disposition: "silent" });
 
-    // Once the same row seals as a crashed dispatch, recompute into the real failure card.
+    // Once the same row seals as a crashed dispatch, recompute into the real failure card (copy-on-write).
     open._turnTapeComplete = true;
     open._dispatchOutcome = "crashed";
-    freezeErrorCardSnapshots([open]);
-    expect(open._errorCardSnapshot).toMatchObject({
+    const [sealedOpen] = freezeErrorCardSnapshots([Object.freeze(open)]);
+    expect(open._errorCardSnapshot).toEqual({ disposition: "silent" });
+    expect(sealedOpen?._errorCardSnapshot).toMatchObject({
       disposition: "card",
       tone: "red",
       title: errorLabel("engine_error"),
@@ -235,44 +284,53 @@ describe("sealed crashed tape does not keep a BOX_REPLAY_PENDING soft card", () 
     expect(sealedOther._errorCardSnapshot).toEqual(other);
   });
 
-  test("freeze commits a hard failure card for a sealed crash and replaces a soft title already on that row", () => {
-    const fresh = message({
-      _errorCode: "ENGINE_ERROR",
-      text: BOX_PARTIAL,
-      _errorDetail: BOX_DETAIL,
-      _turnTapeComplete: true,
-      _dispatchOutcome: "crashed",
-    });
-    freezeErrorCardSnapshots([fresh]);
-    expect(fresh._errorCardSnapshot).toMatchObject({
+  test("freeze commits a hard failure card for a sealed crash and replaces a soft title via copy-on-write", () => {
+    const fresh = Object.freeze(
+      message({
+        _errorCode: "ENGINE_ERROR",
+        text: BOX_PARTIAL,
+        _errorDetail: BOX_DETAIL,
+        _turnTapeComplete: true,
+        _dispatchOutcome: "crashed",
+      }),
+    );
+    const [projectedFresh] = freezeErrorCardSnapshots([fresh]);
+    expect(fresh._errorCardSnapshot).toBeUndefined();
+    expect(projectedFresh?._errorCardSnapshot).toMatchObject({
       disposition: "card",
       title: "任务执行失败",
       message: friendlyBridgeErrorMessage("engine_error"),
     });
 
-    const stale = message({
-      _errorCode: "ENGINE_ERROR",
-      text: "",
-      _errorDetail: BOX_DETAIL,
-      _turnTapeComplete: true,
-      _dispatchOutcome: "executed_error",
-      _errorCardSnapshot: softBoxSnapshot,
-    });
-    freezeErrorCardSnapshots([stale]);
-    expect(stale._errorCardSnapshot).toMatchObject({
+    const stale = Object.freeze(
+      message({
+        _errorCode: "ENGINE_ERROR",
+        text: "",
+        _errorDetail: BOX_DETAIL,
+        _turnTapeComplete: true,
+        _dispatchOutcome: "executed_error",
+        _errorCardSnapshot: softBoxSnapshot,
+      }),
+    );
+    const [projectedStale] = freezeErrorCardSnapshots([stale]);
+    expect(stale._errorCardSnapshot).toEqual(softBoxSnapshot);
+    expect(projectedStale?._errorCardSnapshot).toMatchObject({
       disposition: "card",
       title: "任务执行失败",
     });
-    expect(JSON.stringify(stale._errorCardSnapshot)).not.toContain("结果正在收尾");
+    expect(JSON.stringify(projectedStale?._errorCardSnapshot)).not.toContain("结果正在收尾");
 
-    const open = message({
-      _errorCode: "ENGINE_ERROR",
-      text: BOX_PARTIAL,
-      _errorDetail: BOX_DETAIL,
-      _errorCardSnapshot: softBoxSnapshot,
-    });
-    freezeErrorCardSnapshots([open]);
-    expect(open._errorCardSnapshot).toEqual(softBoxSnapshot);
+    const open = Object.freeze(
+      message({
+        _errorCode: "ENGINE_ERROR",
+        text: BOX_PARTIAL,
+        _errorDetail: BOX_DETAIL,
+        _errorCardSnapshot: softBoxSnapshot,
+      }),
+    );
+    const [projectedOpen] = freezeErrorCardSnapshots([open]);
+    expect(projectedOpen).toBe(open);
+    expect(projectedOpen?._errorCardSnapshot).toEqual(softBoxSnapshot);
   });
 
   test("full and incremental merge do not move a soft snapshot onto a sealed failure row", () => {

@@ -24,7 +24,6 @@ import { existsSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import Ajv2020 from 'ajv/dist/2020.js'
 import { Agent as UndiciAgent, type Dispatcher } from 'undici'
 // protobufjs is CommonJS. Node's native ESM loader exposes it only through
 // `default`; a namespace import works under the TS test loader but becomes
@@ -50,6 +49,57 @@ import {
 } from '../modelCatalogClient.js'
 
 import { CursorSandBoxError, CursorSandBoxResolver, cursorSandBoxHeaders, cursorSandBoxTicketError, isCursorSandBoxError, type CursorSandBoxConnection, type CursorSandBoxPolicy } from './cursorSandBox.js'
+import {
+  CURSOR_SAND_NON_RETRYABLE_SUFFIX,
+  CURSOR_SAND_PROMPT_TOO_LONG_PREFIX,
+  CURSOR_SAND_UPSTREAM_STALLED,
+  CURSOR_SAND_UPSTREAM_TERMINATED,
+  TerminalSession,
+  addRetryUsage,
+  advertisedTools,
+  classifyRelayTerminalCode,
+  classifyUpstreamReadFailure,
+  correctedToolBody,
+  cursorSandPromptTooLongMessage,
+  describeUpstreamError,
+  errorMessage,
+  isCursorSandOverflow,
+  isNonRetryableUpstreamReason,
+  looksLikeInvalidToolIntent,
+  parseEndTrailer,
+  recoverXmlToolCalls,
+  safeRaw,
+  stripNonRetryableMarker,
+  usageBlock,
+  usageSnapshot,
+  type CursorSandServeResult,
+  type CursorSandUsage,
+  type TerminalEvidence,
+  type ToolRecoveryDefinition,
+  type UpstreamErrorInfo,
+  type UsageEvidence,
+} from './relayTerminalClassifier.js'
+
+export {
+  CURSOR_SAND_NON_RETRYABLE_SUFFIX,
+  CURSOR_SAND_PROMPT_TOO_LONG_PREFIX,
+  CURSOR_SAND_UPSTREAM_STALLED,
+  CURSOR_SAND_UPSTREAM_TERMINATED,
+  classifyRelayTerminalCode,
+  classifyUpstreamReadFailure,
+  cursorSandPromptTooLongMessage,
+  describeUpstreamError,
+  isCursorSandOverflow,
+  isNonRetryableUpstreamReason,
+  recoverXmlToolCalls,
+  stripNonRetryableMarker,
+  type CursorSandServeResult,
+  type CursorSandUsage,
+  type TerminalEvidence,
+  type ToolRecoveryDefinition,
+  type UpstreamErrorInfo,
+  type UsageEvidence,
+}
 
 const log = createLogger({ module: 'cursorSandRelay' })
 const DEFAULT_UPSTREAM = 'https://api2.cursor.sh'
@@ -74,8 +124,6 @@ export const CURSOR_SAND_DIRECT_CLIENT_SOURCE = 'sand-desktop'
 // this stall budget is the only liveness guard on the Sand path.
 const DEFAULT_UPSTREAM_STALL_MS = 8 * 60_000
 const UPSTREAM_HEADERS_TIMEOUT_MS = 10 * 60_000
-export const CURSOR_SAND_UPSTREAM_STALLED = 'CURSOR_SAND_UPSTREAM_STALLED'
-export const CURSOR_SAND_UPSTREAM_TERMINATED = 'CURSOR_SAND_UPSTREAM_TERMINATED'
 
 function upstreamStallMs(): number {
   const raw = Number.parseInt(process.env.OPENCLAUDE_CURSOR_SAND_STALL_MS ?? '', 10)
@@ -95,24 +143,9 @@ function upstreamDispatcher(): Dispatcher {
   }
   return sandUpstreamDispatcher
 }
-
-/**
- * Normalise low-level fetch failures into a stable diagnostic. `terminated`
- * is undici's wording for "the socket closed / timed out before the body
- * finished"; keep the raw text for logs but expose one grep-able code.
- */
-export function classifyUpstreamReadFailure(error: unknown, stalled: boolean): string {
-  if (stalled) return CURSOR_SAND_UPSTREAM_STALLED
-  const message = error instanceof Error ? error.message : String(error)
-  if (/\bterminated\b|ECONNRESET|socket hang up|other side closed|UND_ERR_(?:BODY_TIMEOUT|SOCKET|ABORTED)/i.test(message)) {
-    return CURSOR_SAND_UPSTREAM_TERMINATED
-  }
-  return message || 'Cursor Sand inference failed'
-}
 const DEFAULT_CLIENT_VERSION = 'cli-2026.12.04-3564be9'
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 const PING_MS = 5_000
-const toolSchemaValidator = new Ajv2020({ strict: false, allErrors: false, validateFormats: false })
 
 type JsonObject = Record<string, unknown>
 
@@ -186,20 +219,6 @@ interface RelayDeps {
    * codes are stripped of their prefix in those messages for the same reason.
    */
   upstreamLabel?: string
-}
-
-/** Per-call usage evidence for optional terminal hooks. `unobserved` means no
- * upstream usage/extendedUsage frame arrived; `reported` includes an explicit
- * zero. Callers must not treat initialised zeros as a report. */
-export type UsageEvidence =
-  | { kind: 'unobserved' }
-  | { kind: 'reported'; usage: CursorSandUsage }
-
-export type TerminalEvidence = {
-  evidence: UsageEvidence
-  outcome: 'completed' | 'failed'
-  /** Normalised error classification only — no prompt, frames, tools, or credentials. */
-  terminalCode?: string
 }
 
 /** Options for {@link CursorSandRelay.serveMessages}. */
@@ -288,72 +307,6 @@ interface StreamState {
   failed: boolean
   recoveredToolCount: number
 }
-
-/** Anthropic-shaped usage block for the SSE / JSON responses the relay emits.
- * Cache fields are only present when upstream reported them, so callers that
- * only ever saw `{input_tokens, output_tokens}` keep their exact wire shape.
- *
- * Sand's `InferenceExtendedUsageInfo.input_tokens` is the *total* prompt size
- * (cache hits and cache writes included); Anthropic's `input_tokens` excludes
- * both. Downstream (ccbMessageParser -> usageCost / computeCostFen) prices the
- * three buckets independently, so forwarding the inclusive figure charged the
- * cached context twice (full input rate + cache rate; observed post-ec9335b41
- * rows had input - cache_read - cache_write of only 28..652 tokens). Convert
- * to Anthropic's exclusive convention here so the wire shape stays canonical. */
-function usageBlock(
-  state: Pick<StreamState, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
-  overrides: { output_tokens?: number } = {},
-): Record<string, number> {
-  const cached = state.cacheReadTokens + state.cacheWriteTokens
-  const uncachedInput = cached > 0
-    ? Math.max(0, state.inputTokens - cached)
-    : state.inputTokens
-  const usage: Record<string, number> = {
-    input_tokens: uncachedInput,
-    output_tokens: overrides.output_tokens ?? state.outputTokens,
-  }
-  if (state.cacheReadTokens > 0) usage.cache_read_input_tokens = state.cacheReadTokens
-  if (state.cacheWriteTokens > 0) usage.cache_creation_input_tokens = state.cacheWriteTokens
-  return usage
-}
-
-/** Final per-request usage handed back to a server-side caller (`serveMessages`).
- * Same exclusive-input convention as `usageBlock`, but all four buckets are
- * always present so billing code never has to probe optional keys. */
-export interface CursorSandUsage {
-  input_tokens: number
-  output_tokens: number
-  cache_read_input_tokens: number
-  cache_creation_input_tokens: number
-}
-
-function usageSnapshot(
-  state: Pick<StreamState, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
-): CursorSandUsage {
-  const block = usageBlock(state)
-  return {
-    input_tokens: block.input_tokens ?? 0,
-    output_tokens: block.output_tokens ?? 0,
-    cache_read_input_tokens: block.cache_read_input_tokens ?? 0,
-    cache_creation_input_tokens: block.cache_creation_input_tokens ?? 0,
-  }
-}
-
-/**
- * Outcome of one Anthropic-format request served by the relay.
- *
- *   - `completed`: a 2xx response (SSE or JSON) was fully written; `usage` is
- *     the same figure the client saw in `message_delta` / the JSON body.
- *   - `rejected`: the request never produced content. `written` tells whether
- *     the relay already wrote an error response with `status` (credential /
- *     upstream HTTP failures) or left `res` untouched (`NOT_SAND_ROUTE`).
- *   - `failed`: headers were sent but the stream ended with an `error` event;
- *     `usage` carries whatever upstream reported before failing.
- */
-export type CursorSandServeResult =
-  | { kind: 'completed'; upstreamModel: string; usage: CursorSandUsage }
-  | { kind: 'rejected'; status: number; reason: string; written: boolean }
-  | { kind: 'failed'; reason: string; usage: CursorSandUsage }
 
 function nextToolIndex(tools: ReadonlyMap<number, ToolStreamState>): number {
   let next = 0
@@ -843,539 +796,6 @@ function decodeFrame(bytes: Buffer): JsonObject {
     longs: String,
     oneofs: true,
   }) as JsonObject
-}
-
-/**
- * Canonical prefix the CCB runtime keys reactive compaction on
- * (claude-code-best services/api/errors.ts: `message.toLowerCase().includes('prompt is too long')`)
- * and the gateway taxonomy classifies as `context_too_long` (errorClassify.ts).
- * Every Cursor Sand overflow surface — HTTP 413, INPUT_TOKEN_LIMIT stream error,
- * end-trailer text — must be normalised to start with this string, otherwise the
- * harness treats the failure as a generic api_error and never compacts.
- */
-export const CURSOR_SAND_PROMPT_TOO_LONG_PREFIX = 'Prompt is too long'
-
-/** InferenceStreamErrorType.INFERENCE_STREAM_ERROR_TYPE_INPUT_TOKEN_LIMIT (cursorSandInference.proto). */
-const SAND_ERROR_TYPE_INPUT_TOKEN_LIMIT = 2
-
-const SAND_OVERFLOW_TEXT = /input[_ ]token[_ ]limit|prompt is too long|prompt[_ ]too[_ ]long|context[_ ](?:length|window)[_ ]?(?:exceeded|too long|limit)|too many input tokens|exceeds? (?:the )?(?:model(?:'s)? )?(?:maximum )?context|request entity too large|payload too large/i
-
-/** True when a Sand error surface (status/code/text) denotes prompt/context overflow. */
-export function isCursorSandOverflow(input: { status?: number; code?: unknown; errorType?: unknown; text?: unknown }): boolean {
-  if (input.status === 413) return true
-  if (input.errorType === SAND_ERROR_TYPE_INPUT_TOKEN_LIMIT) return true
-  if (typeof input.code === 'string' && SAND_OVERFLOW_TEXT.test(input.code)) return true
-  return typeof input.text === 'string' && SAND_OVERFLOW_TEXT.test(input.text)
-}
-
-/** `Prompt is too long: <detail>` — detail retained so operators still see the upstream cause. */
-export function cursorSandPromptTooLongMessage(detail: string): string {
-  const trimmed = detail.trim()
-  if (!trimmed) return CURSOR_SAND_PROMPT_TOO_LONG_PREFIX
-  if (trimmed.toLowerCase().startsWith(CURSOR_SAND_PROMPT_TOO_LONG_PREFIX.toLowerCase())) return trimmed
-  return `${CURSOR_SAND_PROMPT_TOO_LONG_PREFIX}: ${trimmed}`
-}
-
-/**
- * Structured view of a Sand error (stream `error` frame or gRPC-Web end
- * trailer). Sand wraps the real cause in `details[].debug` as
- * `aiserver.v1.ErrorDetails`; the top-level `message` is often the literal
- * string "Error", which is what CCB / Claude Code users saw for the
- * `ERROR_PROVIDER_ERROR` (provider HTTP 400) case on 2026-09-08.
- */
-export interface UpstreamErrorInfo {
-  /** Human-readable text for the client: `Provider Error (400): We're having trouble…`. */
-  message: string
-  /** Sand's coarse code, e.g. `resource_exhausted`. */
-  code: string | null
-  /** `debug.error`, e.g. `ERROR_PROVIDER_ERROR`. */
-  debugError: string | null
-  /** `debug.details.additionalInfo.providerStatusCode`, e.g. `400`. */
-  providerStatusCode: string | null
-  /** `debug.details.isRetryable` — `false` means "retrying the same request won't help". */
-  retryable: boolean | null
-}
-
-const UPSTREAM_ERROR_FALLBACK_FRAME = 'Cursor Sand inference failed'
-const UPSTREAM_ERROR_FALLBACK_TRAILER = 'Cursor Sand transport error'
-
-/** Marker appended to the reason string so the external proxy can tell a
- * non-retryable upstream fault apart without re-parsing the frame. */
-export const CURSOR_SAND_NON_RETRYABLE_SUFFIX = ' [non-retryable]'
-
-export function describeUpstreamError(
-  record: JsonObject,
-  fallback: string,
-  options: { /** Prefix `code:` onto a plain message (error-frame contract); trailers historically did not. */ codePrefix?: boolean } = {},
-): UpstreamErrorInfo {
-  const codePrefix = options.codePrefix ?? true
-  const code = typeof record.code === 'string' && record.code ? record.code : null
-  const topMessage = typeof record.message === 'string' && record.message.trim() ? record.message.trim() : ''
-  let debugError: string | null = null
-  let title = ''
-  let detail = ''
-  let providerStatusCode: string | null = null
-  let retryable: boolean | null = null
-  const details = Array.isArray(record.details) ? record.details : []
-  for (const entry of details) {
-    if (!entry || typeof entry !== 'object') continue
-    const debug = (entry as JsonObject).debug
-    if (!debug || typeof debug !== 'object') continue
-    const debugRecord = debug as JsonObject
-    if (typeof debugRecord.error === 'string' && debugRecord.error) debugError = debugRecord.error
-    const inner = debugRecord.details
-    if (inner && typeof inner === 'object') {
-      const innerRecord = inner as JsonObject
-      if (typeof innerRecord.title === 'string') title = innerRecord.title.trim()
-      if (typeof innerRecord.detail === 'string') detail = innerRecord.detail.trim()
-      if (typeof innerRecord.isRetryable === 'boolean') retryable = innerRecord.isRetryable
-      const extra = innerRecord.additionalInfo
-      if (extra && typeof extra === 'object') {
-        const status = (extra as JsonObject).providerStatusCode
-        if (typeof status === 'string' && status) providerStatusCode = status
-        else if (typeof status === 'number') providerStatusCode = String(status)
-      }
-    }
-    if (debugError || title || detail) break
-  }
-  // Prefer the structured title/detail; the bare top-level "Error" carries nothing.
-  const generic = !topMessage || /^error$/i.test(topMessage)
-  let message: string
-  if (title || detail) {
-    const head = title || debugError || code || fallback
-    const withStatus = providerStatusCode ? `${head} (${providerStatusCode})` : head
-    message = detail ? `${withStatus}: ${detail}` : withStatus
-  } else if (!generic) {
-    const prefix = codePrefix
-      ? (code ?? (typeof record.errorType === 'number' && record.errorType > 0 ? `error_type_${record.errorType}` : ''))
-      : ''
-    message = prefix ? `${prefix}: ${topMessage}` : topMessage
-  } else {
-    const head = debugError ?? code ?? fallback
-    message = providerStatusCode ? `${head} (${providerStatusCode})` : head
-  }
-  return { message, code, debugError, providerStatusCode, retryable }
-}
-
-/** True when the reason string was tagged by {@link describeUpstreamError} consumers as non-retryable. */
-export function isNonRetryableUpstreamReason(reason: string | null | undefined): boolean {
-  return typeof reason === 'string' && reason.endsWith(CURSOR_SAND_NON_RETRYABLE_SUFFIX)
-}
-
-/** Reason string without the internal `[non-retryable]` marker (for DB terminal codes / client text). */
-export function stripNonRetryableMarker(reason: string): string {
-  return isNonRetryableUpstreamReason(reason) ? reason.slice(0, -CURSOR_SAND_NON_RETRYABLE_SUFFIX.length) : reason
-}
-
-function errorMessage(value: unknown): string {
-  if (value && typeof value === 'object') {
-    const record = value as JsonObject
-    // Preserve the *whole* upstream error object in the log. No request
-    // content or credential rides in an error frame, so this is safe to emit
-    // verbatim (capped).
-    log.warn('cursor sand error frame', { raw: safeRaw(record) })
-    const info = describeUpstreamError(record, UPSTREAM_ERROR_FALLBACK_FRAME)
-    const composed = info.retryable === false ? `${info.message}${CURSOR_SAND_NON_RETRYABLE_SUFFIX}` : info.message
-    return isCursorSandOverflow({ code: record.code, errorType: record.errorType, text: info.message })
-      ? cursorSandPromptTooLongMessage(composed)
-      : composed
-  }
-  return UPSTREAM_ERROR_FALLBACK_FRAME
-}
-
-/** JSON-serialise an upstream error object for logs, capped so a pathological
- * payload can't blow up a log line. Never carries request content/credentials. */
-function safeRaw(value: unknown): string {
-  try {
-    const text = typeof value === 'string' ? value : JSON.stringify(value)
-    return text.length > 1500 ? `${text.slice(0, 1500)}…` : text
-  } catch {
-    return String(value)
-  }
-}
-
-function parseEndTrailer(bytes: Buffer): string | null {
-  if (bytes.length === 0) return null
-  try {
-    const parsed = JSON.parse(bytes.toString('utf8')) as JsonObject
-    const error = parsed.error
-    if (!error || typeof error !== 'object') return null
-    const record = error as JsonObject
-    // Same rationale as errorMessage(): the gRPC-Web end trailer's error is
-    // where a mid-stream upstream fault lands as a bare "Error"; log the whole
-    // thing so the real reason (status/details) is recoverable.
-    log.warn('cursor sand end trailer error', { raw: safeRaw(record) })
-    // Trailers never carried the `code:` prefix on the wire (CCB's overflow
-    // matcher and existing tests depend on the bare text); keep that.
-    const info = describeUpstreamError(record, UPSTREAM_ERROR_FALLBACK_TRAILER, { codePrefix: false })
-    const composed = info.retryable === false ? `${info.message}${CURSOR_SAND_NON_RETRYABLE_SUFFIX}` : info.message
-    return isCursorSandOverflow({ code: record.code, text: info.message })
-      ? cursorSandPromptTooLongMessage(composed)
-      : composed
-  } catch {
-    return 'Cursor Sand transport trailer was malformed'
-  }
-}
-
-interface RecoveredXmlTool {
-  id: string
-  name: string
-  input: JsonObject
-}
-
-export interface ToolRecoveryDefinition {
-  name: string
-  inputSchema: JsonObject
-}
-
-function advertisedTools(tools: unknown): ToolRecoveryDefinition[] {
-  if (!Array.isArray(tools)) return []
-  return tools.flatMap((raw) => {
-    if (!raw || typeof raw !== 'object') return []
-    const record = raw as JsonObject
-    const name = record.name
-    if (typeof name !== 'string' || !name) return []
-    const inputSchema = record.input_schema && typeof record.input_schema === 'object' && !Array.isArray(record.input_schema)
-      ? record.input_schema as JsonObject
-      : {}
-    return [{ name, inputSchema }]
-  })
-}
-
-function schemaMatchesInput(schema: JsonObject, input: JsonObject): boolean {
-  if (Object.keys(schema).length === 0) return false
-  try {
-    return toolSchemaValidator.validate(schema, input) === true
-  } catch {
-    return false
-  }
-}
-
-function firstJsonObject(text: string): string | null {
-  const start = text.indexOf('{')
-  if (start < 0) return null
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let index = start; index < text.length; index++) {
-    const char = text[index]
-    if (inString) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === '"') inString = false
-      continue
-    }
-    if (char === '"') {
-      inString = true
-      continue
-    }
-    if (char === '{') depth++
-    else if (char === '}') {
-      depth--
-      if (depth === 0) return text.slice(start, index + 1)
-    }
-  }
-  return null
-}
-
-export function recoverXmlToolCalls(
-  text: string,
-  allowedTools: readonly ToolRecoveryDefinition[],
-): { text: string; tools: RecoveredXmlTool[] } {
-  const definitions = [...allowedTools]
-  const allowed = new Map(definitions.map((tool) => [tool.name.toLowerCase(), tool.name]))
-  const schemas = new Map(definitions.map((tool) => [tool.name.toLowerCase(), tool.inputSchema]))
-  const tools: RecoveredXmlTool[] = []
-  const pattern = /<tool_(use|call)\b([^>]*)>([\s\S]*?)<\/tool_\1>/gi
-  const trimmed = text.trim()
-  const matches = [...trimmed.matchAll(pattern)]
-  let cursor = 0
-  const xmlOnly = matches.length > 0 && matches.every((match) => {
-    const index = match.index ?? 0
-    const gapIsWhitespace = trimmed.slice(cursor, index).trim() === ''
-    cursor = index + match[0].length
-    return gapIsWhitespace
-  }) && trimmed.slice(cursor).trim() === ''
-  let visible = xmlOnly ? trimmed.replace(pattern, (_full, _kind: string, attrs: string, body: string) => {
-    const nameMatch = /\bname\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs)
-    let name = nameMatch?.[1] ?? nameMatch?.[2] ?? ''
-    let input: unknown = {}
-    try {
-      const parsed = body.trim() ? JSON.parse(body.trim()) as unknown : {}
-      if (!name && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const record = parsed as JsonObject
-        if (typeof record.name === 'string') name = record.name
-        input = record.arguments ?? record.input ?? {}
-      } else {
-        input = parsed
-      }
-    } catch {
-      return ''
-    }
-    const canonical = allowed.get(name.toLowerCase())
-    if (!canonical) return ''
-    const object = input && typeof input === 'object' && !Array.isArray(input)
-      ? input as JsonObject
-      : {}
-    const schema = schemas.get(name.toLowerCase())
-    if (!schema || !schemaMatchesInput(schema, object)) return ''
-    tools.push({ id: `toolu_${randomBytes(16).toString('hex')}`, name: canonical, input: object })
-    return ''
-  }) : text
-  // Cursor/Fable sometimes serializes the host tool card as plain control text
-  // and then hallucinates a result/final answer in the same response. Recover
-  // only the first validated call and discard everything after it; the real
-  // host result must arrive on the next Anthropic turn.
-  if (tools.length === 0) {
-    const nameInput = /^\s*name\s+([A-Za-z0-9_.:-]+)\s*\ninput\s*:?[ \t]*/i.exec(visible)
-    if (nameInput) {
-      const rawName = nameInput[1]
-      const rest = visible.slice(nameInput[0].length)
-      const object = firstJsonObject(rest)
-      try {
-        const input = object && rest.trimStart().startsWith(object)
-          ? JSON.parse(object) as unknown
-          : null
-        const canonical = allowed.get(rawName.toLowerCase())
-        const schema = schemas.get(rawName.toLowerCase())
-        if (
-          canonical
-          && schema
-          && input
-          && typeof input === 'object'
-          && !Array.isArray(input)
-          && schemaMatchesInput(schema, input as JsonObject)
-        ) {
-          tools.push({
-            id: `toolu_${randomBytes(16).toString('hex')}`,
-            name: canonical,
-            input: input as JsonObject,
-          })
-          visible = ''
-        }
-      } catch {
-        // Malformed name/input control is corrected once by the caller.
-      }
-    }
-  }
-  // Fable occasionally emits the same control in a compact single-line form
-  // despite the XML instruction. Accept only a bounded JSON object on one
-  // line, validate the advertised name, and discard all speculative text after
-  // the call (models sometimes hallucinate a tool result before the real host
-  // has executed anything).
-  const compact = /^\s*tool_call:\s*(\{[^\n]*\})\s*$/i.exec(visible)
-  if (compact) {
-    try {
-      const parsed = JSON.parse(compact[1]) as JsonObject
-      const rawName = typeof parsed.name === 'string' ? parsed.name : ''
-      const canonical = allowed.get(rawName.toLowerCase())
-      const rawInput = parsed.arguments ?? parsed.input ?? {}
-      const schema = schemas.get(rawName.toLowerCase())
-      if (
-        canonical
-        && schema
-        && rawInput
-        && typeof rawInput === 'object'
-        && !Array.isArray(rawInput)
-        && schemaMatchesInput(schema, rawInput as JsonObject)
-      ) {
-        tools.push({
-          id: `toolu_${randomBytes(16).toString('hex')}`,
-          name: canonical,
-          input: rawInput as JsonObject,
-        })
-        visible = ''
-      }
-    } catch {
-      // Invalid compact control stays ordinary text; never invent a tool call.
-    }
-  }
-  if (tools.length === 0) {
-    const colon = /^\s*:\s*([A-Za-z0-9_.:-]+)\s*\ninput:\s*(\{[\s\S]*\})\s*$/i.exec(visible)
-    if (colon) {
-      try {
-        const canonical = allowed.get(colon[1].toLowerCase())
-        const input = JSON.parse(colon[2]) as unknown
-        const schema = schemas.get(colon[1].toLowerCase())
-        if (
-          canonical
-          && schema
-          && input
-          && typeof input === 'object'
-          && !Array.isArray(input)
-          && schemaMatchesInput(schema, input as JsonObject)
-        ) {
-          tools.push({
-            id: `toolu_${randomBytes(16).toString('hex')}`,
-            name: canonical,
-            input: input as JsonObject,
-          })
-          visible = ''
-        }
-      } catch {
-        // Invalid colon control stays ordinary text.
-      }
-    }
-  }
-  if (tools.length === 0) {
-    const object = firstJsonObject(visible)
-    if (object && visible.trim() === object) {
-      try {
-        const input = JSON.parse(object) as unknown
-        if (input && typeof input === 'object' && !Array.isArray(input)) {
-          const matches = definitions.filter((tool) => schemaMatchesInput(tool.inputSchema, input as JsonObject))
-          if (matches.length === 1) {
-            tools.push({
-              id: `toolu_${randomBytes(16).toString('hex')}`,
-              name: matches[0].name,
-              input: input as JsonObject,
-            })
-            visible = ''
-          }
-        }
-      } catch {
-        // Bare malformed/ambiguous JSON remains text.
-      }
-    }
-  }
-  return { text: visible.trim(), tools }
-}
-
-function looksLikeInvalidToolIntent(
-  text: string,
-  allowedTools: readonly ToolRecoveryDefinition[],
-): boolean {
-  const trimmed = text.trim()
-  // Correction is reserved for a whole-response control attempt. Prose that
-  // merely documents an XML/tool_call example must remain ordinary text.
-  if (/^<tool_(?:use|call)\b/i.test(trimmed)) return true
-  // Prose before an otherwise valid XML control is still unsafe: executing it
-  // would mix speculative text with a side effect. Ask once for control-only.
-  if (!/^(?:example|for example)\s*:/i.test(trimmed) && /<tool_(?:use|call)\b/i.test(trimmed)) return true
-  if (/^tool_call\s*:/i.test(trimmed)) return true
-  if (/^:\s*[A-Za-z0-9_.:-]+\s*\ninput:/i.test(trimmed)) return true
-  if (/^name\s+[A-Za-z0-9_.:-]+\s*\ninput\s*:?/i.test(trimmed)) return true
-  const compactName = /^([A-Za-z0-9_.:-]+)\s*:/i.exec(trimmed)?.[1]
-  if (compactName && allowedTools.some((tool) => tool.name.toLowerCase() === compactName.toLowerCase())) return true
-  const bashAdvertised = allowedTools.some((tool) => tool.name.toLowerCase() === 'bash')
-  if (
-    bashAdvertised
-    && trimmed.length > 0
-    && trimmed.length <= 2_000
-    && !trimmed.includes('\n')
-    && !trimmed.includes('```')
-    && (/\s(?:&&|\|\||;)\s/.test(trimmed) || /\s\|\s/.test(trimmed))
-  ) return true
-  const object = firstJsonObject(trimmed)
-  if (!object || !trimmed.startsWith(object)) return false
-  try {
-    const parsed = JSON.parse(object) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
-    return allowedTools.filter((tool) => schemaMatchesInput(tool.inputSchema, parsed as JsonObject)).length === 1
-  } catch {
-    return false
-  }
-}
-
-function correctedToolBody(body: AnthropicMessagesBody, invalidResponse: string): AnthropicMessagesBody {
-  const messages = Array.isArray(body.messages) ? [...body.messages] : []
-  messages.push({ role: 'assistant', content: invalidResponse })
-  messages.push({
-    role: 'user',
-    content:
-      'FORMAT ERROR: your previous response attempted or ambiguously resembled a tool call but was not executable. '
-      + 'If a tool is intended, return your ENTIRE response as exactly one '
-      + '<tool_use name="TOOL_NAME">{"argument":"value"}</tool_use> block. '
-      + 'If no tool is intended, answer as a normal explanatory sentence. '
-      + 'Never emit prose around a tool block, a bare command/control, or an invented tool result.',
-  })
-  return { ...body, messages }
-}
-
-class TerminalSession {
-  notified = false
-  hookFailed = false
-  hookError: unknown = null
-
-  constructor(private readonly onTerminal?: (ev: TerminalEvidence) => Promise<void>) {}
-
-  evidence(state: StreamState): UsageEvidence {
-    return state.usageSeen
-      ? { kind: 'reported', usage: usageSnapshot(state) }
-      : { kind: 'unobserved' }
-  }
-
-  async notify(
-    state: StreamState,
-    outcome: 'completed' | 'failed',
-    terminalCode?: string,
-  ): Promise<void> {
-    if (this.notified) return
-    this.notified = true
-    if (!this.onTerminal) return
-    try {
-      await this.onTerminal({
-        evidence: this.evidence(state),
-        outcome,
-        ...(terminalCode ? { terminalCode: classifyRelayTerminalCode(terminalCode) } : {}),
-      })
-    } catch (err) {
-      this.hookFailed = true
-      this.hookError = err
-      throw err
-    }
-  }
-
-  async notifyCatch(state: StreamState, error: unknown): Promise<void> {
-    if (this.notified) return
-    const code = classifyRelayTerminalCode(error)
-    try {
-      await this.notify(state, 'failed', code)
-    } catch {
-      // Hook failure must not replace the original cause or re-enter the hook.
-    }
-  }
-}
-
-/** Stable FS/plan terminalCode. Wire frames still use publicMessage separately. */
-const PERSISTED_RELAY_TERMINAL_CODES = new Set([
-  "USER_CANCELLED",
-  "CURSOR_SAND_ABORTED",
-  "CURSOR_SAND_DOWNSTREAM_CLOSED",
-  "CURSOR_SAND_UPSTREAM_ERROR",
-  "CURSOR_SAND_UPSTREAM_TERMINATED",
-  "CURSOR_SAND_UPSTREAM_STALLED",
-  "CURSOR_SAND_TRUNCATED_FRAME",
-  "CURSOR_SAND_PROMPT_TOO_LONG",
-  "CURSOR_SAND_HTTP_ERROR",
-  "CURSOR_SAND_AUTH_HTTP_ERROR",
-  "CURSOR_SAND_RETRY_HTTP_ERROR",
-]);
-
-export function classifyRelayTerminalCode(error: unknown): string {
-  if (error == null) return "CURSOR_SAND_UPSTREAM_ERROR"
-  const err = error as { name?: string; message?: string }
-  const msg = typeof error === "string" ? error : typeof err.message === "string" ? err.message : String(error)
-  if (msg === "USER_CANCELLED") return "USER_CANCELLED"
-  const token = msg.trim().split(/[\s:]/, 1)[0] ?? ""
-  // Cancellation is an exact controlled value; arbitrary upstream prefixes
-  // must never turn private error text into durable evidence or billable stop.
-  if (token !== "USER_CANCELLED" && PERSISTED_RELAY_TERMINAL_CODES.has(token)) return token
-  const http = /^CURSOR_SAND_(AUTH_|RETRY_)?HTTP_[1-5][0-9]{2}$/.exec(token)
-  if (http) return token
-  if (err.name === "AbortError" || msg === "AbortError") return "CURSOR_SAND_ABORTED"
-  if (err.name === "TypeError" || /terminated|ECONNRESET|EPIPE|UND_ERR|fetch failed/i.test(msg)) {
-    return "CURSOR_SAND_UPSTREAM_TERMINATED"
-  }
-  return "CURSOR_SAND_UPSTREAM_ERROR"
-}
-
-function addRetryUsage(dst: StreamState, src: StreamState): void {
-  dst.inputTokens += src.inputTokens
-  dst.outputTokens += src.outputTokens
-  dst.cacheReadTokens += src.cacheReadTokens
-  dst.cacheWriteTokens += src.cacheWriteTokens
-  dst.usageSeen = dst.usageSeen || src.usageSeen
 }
 
 export class CursorSandRelay {

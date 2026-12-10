@@ -3,11 +3,13 @@
  * Run: npx tsx --test packages/commercial/src/http/__tests__/contractValidator.test.ts
  */
 import assert from 'node:assert/strict'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, it } from 'node:test'
 import {
   AuthLoginResponseSchema,
   AuthRefreshResponseSchema,
   HTTP_REST_CONTRACTS,
+  type HttpRouteContractDef,
 } from '@openclaude/protocol'
 import {
   CONTRACT_STRICT_REQ_ENV,
@@ -15,10 +17,13 @@ import {
   compileContract,
   contractPayload,
   enforceRequestContract,
+  observeHttpRestPreRoute,
   precompileContractValidators,
   resolveContractStrictMode,
   validateRequestContract,
 } from '../contractValidator.js'
+import { tryHandleExternalAnthropicRoute } from '../routes/preRouteDispatch.js'
+import type { CommercialHttpDeps } from '../routes/shared.js'
 import { HttpError } from '../util.js'
 
 type Logged = { msg: string; fields?: Record<string, unknown> }
@@ -164,6 +169,100 @@ describe('contractValidator: response side + compile cache', () => {
       assert.doesNotThrow(() => compileContract(def.response), key)
       const reqSchema = def.request
       if (reqSchema) assert.doesNotThrow(() => compileContract(reqSchema), key)
+    }
+  })
+
+  it('observe mode fails open on injected internal validator errors without turning traffic into HTTP 500', async () => {
+    const brokenContracts = {
+      'GET /api/me': {
+        method: 'GET',
+        path: '/api/me',
+        get query(): never {
+          throw new Error('injected-schema-getter-explosion')
+        },
+        response: AuthLoginResponseSchema,
+      } as unknown as HttpRouteContractDef,
+    }
+    const { lines, log } = makeLog()
+    const fakeReq = { headers: {} } as unknown as IncomingMessage
+    const fakeRes = {} as unknown as ServerResponse
+
+    // 1. In default observe mode, internal exception is caught, logged, and returns null (fail-open)
+    const observed = observeHttpRestPreRoute({
+      req: fakeReq,
+      res: fakeRes,
+      method: 'GET',
+      url: '/api/me?foo=1',
+      log,
+      env: {},
+      contracts: brokenContracts,
+    })
+    assert.equal(observed, null)
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0]!.msg, 'contract_observer_internal_error')
+    assert.match(String(lines[0]!.fields?.err), /injected-schema-getter-explosion/)
+
+    // 2. In enforce mode, internal validator errors still throw fail-closed
+    assert.throws(
+      () =>
+        observeHttpRestPreRoute({
+          req: { headers: {} } as unknown as IncomingMessage,
+          res: fakeRes,
+          method: 'GET',
+          url: '/api/me?foo=1',
+          log,
+          env: { [CONTRACT_STRICT_REQ_ENV]: 'enforce' },
+          contracts: brokenContracts,
+        }),
+      /injected-schema-getter-explosion/,
+    )
+
+    // 3. Through preRouteDispatch tryHandleExternalAnthropicRoute: a poisonous req.url getter or
+    //    internal observer throw in observe mode logs warning and lets normal route dispatch continue
+    const warnEvents: Logged[] = []
+    const fullLogger = {
+      warn: (msg: string, fields?: Record<string, unknown>) => warnEvents.push({ msg, fields }),
+      info: () => {},
+      error: () => {},
+      debug: () => {},
+      child: () => fullLogger,
+    }
+    let statusWritten = 0
+    const dispatchReq = {
+      headers: {},
+      socket: { remoteAddress: '127.0.0.1' },
+      get url(): string {
+        throw new Error('injected-url-getter-boom')
+      },
+    } as unknown as IncomingMessage
+    const dispatchRes = {
+      headersSent: false,
+      statusCode: 200,
+      setHeader() {},
+      end(this: { statusCode: number }) {
+        statusWritten = this.statusCode
+      },
+    } as unknown as ServerResponse
+
+    const prevStrict = process.env[CONTRACT_STRICT_REQ_ENV]
+    delete process.env[CONTRACT_STRICT_REQ_ENV]
+    try {
+      const intercepted = await tryHandleExternalAnthropicRoute({
+        req: dispatchReq,
+        res: dispatchRes,
+        path: '/api/me',
+        safeLogPath: '/api/me',
+        method: 'GET',
+        deps: {} as CommercialHttpDeps,
+        httpLogger: fullLogger as never,
+      })
+      assert.equal(intercepted, false, 'observe mode must fail-open and fall through to router')
+      assert.equal(statusWritten, 0)
+      assert.equal(warnEvents.length, 1)
+      assert.equal(warnEvents[0]!.msg, 'contract_observer_internal_error')
+    } finally {
+      if (prevStrict === undefined) delete process.env[CONTRACT_STRICT_REQ_ENV]
+      else process.env[CONTRACT_STRICT_REQ_ENV] = prevStrict
     }
   })
 })
