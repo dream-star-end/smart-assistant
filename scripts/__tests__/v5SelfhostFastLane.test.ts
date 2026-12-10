@@ -497,15 +497,19 @@ describe('3. oc-lease & v5-lease-worker Fast Lane vs Full Lane scheduling', () =
     assert.match(r.stdout, /防抖窗口中\(lane=full\)/)
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
 
-    // At +50s with CI pending -> Full Lane enforces CI gate (0 trains)
-    r = tick(fullEpoch + 50, { OC_V5_WORKER_CI_STATUS_CMD: 'echo pending' })
+    // At +50s with CI pending & explicit OC_V5_SELFHOST_REQUIRE_CI_GREEN=1 -> Full Lane enforces CI gate (0 trains)
+    r = tick(fullEpoch + 50, {
+      OC_V5_SELFHOST_REQUIRE_CI_GREEN: '1',
+      OC_V5_WORKER_CI_STATUS_CMD: 'echo pending',
+    })
     assert.equal(r.status, 0, r.stderr)
     assert.match(r.stdout, /CI 仍在运行\/排队/)
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
 
-    // At +60s with CI success -> Full Lane dispatches with OC_V5_SELFHOST_LANE=full & V5_SELFHOST_GATE_RECEIPT_CONSUME=1!
-    r = tick(fullEpoch + 60, { OC_V5_WORKER_CI_STATUS_CMD: 'echo success' })
+    // At +60s with dogfood default (OC_V5_SELFHOST_REQUIRE_CI_GREEN unset, CI still pending) -> dispatches immediately without waiting for GitHub CI!
+    r = tick(fullEpoch + 60, { OC_V5_WORKER_CI_STATUS_CMD: 'echo pending' })
     assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /\[dogfood-fast-track\].*跳过前置 GitHub Actions CI 阻塞等待/)
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '1')
     assert.equal(sqlVal('SELECT lane FROM train;'), 'full')
 
@@ -615,11 +619,31 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
     assert.doesNotMatch(okRun.stdout, /EXTERNAL_CANARY_CALLED/)
     assert.ok(healthzCalls >= 2 && rootCalls >= 2, 'must probe repeatedly across soak window')
 
-    // 1b) Full Lane cutover_smoke_against_release -> DOES invoke user_contract_gate (external canary)
+    // 1b) OCV5-1194: Default Full Lane cutover_smoke_against_release ALSO runs deterministic mechanical smoke (skips external LLM canary)!
+    const fullDefaultRun = await runBashAsync(
+      [
+        smokePrelude,
+        'SELFHOST_EFFECTIVE_LANE=full',
+        'OC_V5_FAST_SMOKE_SOAK_SEC=0',
+        'OC_V5_FAST_SMOKE_POLL_SEC=1',
+        `cutover_smoke_against_release ${q(rel)}`,
+      ].join('\n'),
+      sb.env,
+    )
+    assert.equal(
+      fullDefaultRun.status,
+      0,
+      `stdout=${fullDefaultRun.stdout}\nstderr=${fullDefaultRun.stderr}`,
+    )
+    assert.match(fullDefaultRun.stdout, /NOTE smokeMode=fast-deterministic/)
+    assert.doesNotMatch(fullDefaultRun.stdout, /EXTERNAL_CANARY_CALLED/)
+
+    // 1c) Explicit opt-in OC_V5_FORCE_EXTERNAL_CANARY=1 invokes user_contract_gate (external canary)
     const fullRun = await runBashAsync(
       [
         smokePrelude,
         'SELFHOST_EFFECTIVE_LANE=full',
+        'OC_V5_FORCE_EXTERNAL_CANARY=1',
         `cutover_smoke_against_release ${q(rel)}`,
       ].join('\n'),
       sb.env,

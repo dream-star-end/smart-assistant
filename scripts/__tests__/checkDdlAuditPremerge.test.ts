@@ -253,7 +253,7 @@ describe('check-ddl-audit-premerge.ts CLI contract', () => {
     assert.equal(ciSkip.status, 0, ciSkip.stderr)
     assert.match(
       ciSkip.stdout,
-      /\[ddl-audit-premerge\] host harness-gate governor not installed here; skipping host LLM DDL audit \(static check-pg-migration-safety remains active\)/,
+      /\[ddl-audit-premerge\] host harness-gate governor not installed here; skipping host mechanical DDL check \(static check-pg-migration-safety remains active\)/,
     )
 
     // 2. [P1-19] Governed host (`v3-dev-sg` or `kl-mirror`) MUST fail closed even without ENFORCE and even if govRoot is absent!
@@ -984,7 +984,7 @@ exit 2`,
       { MOCK_GOV_APPROVE: '1' },
     )
     assert.equal(allowed.status, 0, allowed.stderr)
-    assert.match(allowed.stderr, /✓ \[gh-pr-merge-guard\] PR #1193 DDL pre-merge audit verified/)
+    assert.match(allowed.stderr, /✓ \[gh-pr-merge-guard\] PR #1193 mechanical DDL safety check passed \(0 LLM calls\)/)
     assert.match(
       allowed.stdout,
       new RegExp(
@@ -1220,7 +1220,7 @@ exit 0
       MOCK_EXPECTED_GQL_HOST: 'github.com',
     })
     assert.equal(okRes.status, 0, okRes.stderr)
-    assert.match(okRes.stderr, /✓ \[gh-pr-merge-guard\] PR #1542 DDL pre-merge audit verified/)
+    assert.match(okRes.stderr, /✓ \[gh-pr-merge-guard\] PR #1542 mechanical DDL safety check passed \(0 LLM calls\)/)
     assert.match(
       okRes.stdout,
       new RegExp(`REAL_GH_EXECUTED:pr merge 1542 --squash --match-head-commit ${f.prHeadSha}`),
@@ -1530,12 +1530,13 @@ exit 0
     const migRel = 'packages/commercial/src/db/migrations/202612109900_pay_acl.sql'
     const migAbs = path.join(repoDir, migRel)
     mkdirSync(path.dirname(migAbs), { recursive: true })
+    // Step 0 (OCV5-1194): Routine GRANT/REVOKE/CREATE FUNCTION passes mechanically with ZERO LLM calls by default!
     writeFileSync(
       migAbs,
       'CREATE TABLE IF NOT EXISTS site_demo_balances (id text PRIMARY KEY);\nGRANT SELECT, INSERT, UPDATE, DELETE ON site_demo_balances TO openclaude_app;\n',
     )
     git('add', migRel)
-    git('commit', '-m', 'feat(db): initial migration with excessive DELETE grant')
+    git('commit', '-m', 'feat(db): routine table + grant passes mechanically')
 
     const auditInvocationsLog = path.join(tmp, 'audit-model-calls.log')
     const promptDumpFile = path.join(tmp, 'last-prompt.txt')
@@ -1544,15 +1545,46 @@ exit 0
       printf 'call\\n' >> ${JSON.stringify(auditInvocationsLog)}
       count="$(wc -l < ${JSON.stringify(auditInvocationsLog)} | tr -d ' ')"
       if [[ "$count" == "1" ]]; then
-        echo '{"verdict":"reject","summary":"禁止授予运行角色资金表 DELETE 权限","reason":"资金表不得授予 DELETE","riskLevel":"high","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/202612109900_pay_acl.sql","issue":"授予了 openclaude_app DELETE 权限","fix":"移除 DELETE，仅保留 SELECT, INSERT, UPDATE"}]}'
+        echo '{"verdict":"reject","summary":"禁止直接 DROP TABLE 资金表","reason":"资金表不得直接整表删除","riskLevel":"high","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/202612109900_pay_acl.sql","issue":"包含 DROP TABLE site_demo_balances","fix":"收敛为仅清理废弃列 ALTER TABLE site_demo_balances DROP COLUMN IF EXISTS legacy_col"}]}'
       else
-        echo '{"verdict":"approve","summary":"首审 B1 已闭环且无新增回归","reason":"已移除 DELETE 授权","riskLevel":"low","blockers":[],"blockerVerdicts":[{"id":"B1","status":"resolved","note":"已移除 DELETE 授权"}],"newRegressions":[]}'
+        echo '{"verdict":"approve","summary":"首审 B1 已闭环且无新增回归","reason":"已收敛为安全清理废弃列","riskLevel":"low","blockers":[],"blockerVerdicts":[{"id":"B1","status":"resolved","note":"已移除 DROP TABLE 并仅清理废弃列"}],"newRegressions":[]}'
       fi
     `
 
+    const defaultMechEnv = makeCleanEnv(tmp, {
+      OC_GOVERNOR_ROOT: govRoot,
+      OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+      OC_GOVERNOR_AUDIT_CMD: auditMockCmd,
+    })
+    const mechRoutine = runDdlAuditPremerge(
+      parseDdlAuditPremergeArgs(['--root', repoDir, '--base', trunkBaseSha]),
+      { env: defaultMechEnv, log: () => {}, error: () => {} },
+    )
+    assert.equal(mechRoutine.exitCode, 0, 'routine GRANT migration must auto_pass mechanically with 0 LLM calls')
+    assert.equal(mechRoutine.payload?.status, 'auto_pass')
+    assert.equal(existsSync(auditInvocationsLog), false, 'default mechanical mode must invoke 0 LLM calls')
+
+    // Now write a real destructive DDL migration: default mechanical mode blocks (exit 1 / status=blocked) with 0 LLM calls!
+    writeFileSync(
+      migAbs,
+      'CREATE TABLE IF NOT EXISTS site_demo_balances (id text PRIMARY KEY, legacy_col text);\nDROP TABLE site_demo_balances;\n',
+    )
+    git('add', migRel)
+    git('commit', '-m', 'feat(db): destructive DROP TABLE migration')
+
+    const mechDestructive = runDdlAuditPremerge(
+      parseDdlAuditPremergeArgs(['--root', repoDir, '--base', trunkBaseSha]),
+      { env: defaultMechEnv, log: () => {}, error: () => {} },
+    )
+    assert.equal(mechDestructive.exitCode, 1)
+    assert.equal(mechDestructive.payload?.status, 'blocked')
+    assert.equal(existsSync(auditInvocationsLog), false, 'default mechanical block must invoke 0 LLM calls')
+
+    // Opt-in legacy LLM 1+1 flow (explicit OC_V5_ENABLE_LLM_DDL_AUDIT=1)
     const baseEnv = makeCleanEnv(tmp, {
       OC_GOVERNOR_ROOT: govRoot,
       OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+      OC_V5_ENABLE_LLM_DDL_AUDIT: '1',
       OC_GOVERNOR_AUDIT_CMD: auditMockCmd,
     })
 
@@ -1565,15 +1597,15 @@ exit 0
     )
     assert.equal(r1.exitCode, 1)
     assert.equal(r1.payload?.auditRound, 1)
-    assert.match(r1Errs.join('\n'), /\[B1\].*移除 DELETE/)
+    assert.match(r1Errs.join('\n'), /\[B1\].*清理废弃列/)
 
-    // Step 2: Author fixes B1 in commit 2 on feature branch -> Round 2 approves & mints content-bound voucher
+    // Step 2: Author narrows DROP TABLE to DROP COLUMN in commit 2 on feature branch -> Round 2 approves & mints content-bound voucher
     writeFileSync(
       migAbs,
-      'CREATE TABLE IF NOT EXISTS site_demo_balances (id text PRIMARY KEY);\nGRANT SELECT, INSERT, UPDATE ON site_demo_balances TO openclaude_app;\n',
+      'CREATE TABLE IF NOT EXISTS site_demo_balances (id text PRIMARY KEY, legacy_col text);\nALTER TABLE site_demo_balances DROP COLUMN IF EXISTS legacy_col;\n',
     )
     git('add', migRel)
-    git('commit', '-m', 'fix(db): drop DELETE grant per round-1 B1')
+    git('commit', '-m', 'fix(db): narrow DROP TABLE to DROP COLUMN per round-1 B1')
     const shaRound2 = git('rev-parse', 'HEAD')
     git('push', '-u', 'origin', 'feat/ocv5-1193-e2e')
 

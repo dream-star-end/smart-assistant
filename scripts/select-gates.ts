@@ -385,7 +385,7 @@ export const GATE_RULES: GateRule[] = [
   {
     id: "governance-pg-migration-safety",
     comment:
-      "OCV5-849/859/1193: PG 零停机 Expand-Contract 静态迁移安全快门 + 合前 DDL 自动审计快门。",
+      "OCV5-849/859/1194: PG 零停机 Expand-Contract 纯机械静态迁移安全快门（0 大模型调用）。",
     match: (f) =>
       f === "scripts/check-pg-migration-safety.ts" ||
       f === "scripts/check-ddl-audit-premerge.ts" ||
@@ -393,7 +393,7 @@ export const GATE_RULES: GateRule[] = [
       (/(?:^|\/)migrations\/.*\.sql$/i.test(f) &&
         !/(?:^|\/)(?:rollbacks|manual|compensations|deferred|__tests__)\//i.test(f) &&
         !/(?:\.test|\.spec)\./i.test(f)),
-    gates: ["check:pg-migration-safety", "check:ddl-audit:premerge"],
+    gates: ["check:pg-migration-safety"],
   },
   {
     id: "governance-rest-contract",

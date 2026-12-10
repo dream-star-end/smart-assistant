@@ -468,6 +468,7 @@ describe("post-cutover retention rollback survivor handoff", () => {
             `SURVIVOR_STATE=${JSON.stringify(state)}`,
             `SURVIVOR_COMMITTED=${JSON.stringify(committed)}`,
             `OC_V5_RETENTION_RUNNER=${JSON.stringify(runner)}`,
+            "OC_V5_RETENTION_ENABLED=1",
             "OC_V5_RETENTION_SETTLE_SEC=0",
             "OC_V5_RETENTION_HEALTHZ_ATTEMPTS=1",
             `OC_V5_RETENTION_ROLLBACK_CMD=${JSON.stringify(`printf 'rollback\\n' >> ${trace}; exit 1`)}`,

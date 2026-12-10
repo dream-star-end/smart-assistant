@@ -1,19 +1,18 @@
 #!/usr/bin/env tsx
 /**
- * Pre-Merge DDL Automatic Audit Gate (`OCV5-1193`).
+ * Pre-Merge Mechanical Destructive-DDL Check (`OCV5-1193` -> `OCV5-1194` pure mechanical mode).
  *
- * Shifts non-whitelist / destructive PostgreSQL `migrations/*.sql` automatic audit
- * BEFORE merging into the single trunk (`feat/v5-aurora-rewrite`), wired into:
- *   1. `npm run check:governance:fast` (`RAW_CORE_GATES` in `scripts/run-governance-fast.ts`)
- *   2. `.githooks/pre-push`
- *   3. `npm run check:v5:fast` (`scripts/select-gates.ts`)
+ * Delegates PostgreSQL `migrations/*.sql` checks to host `oc-governor premerge-ddl-audit`,
+ * which by default runs a 100% deterministic destructive-DDL blacklist (ZERO LLM calls!).
+ * Legacy LLM auto-audit is removed from default blocking paths and only runs if explicitly
+ * opted in via `OC_V5_ENABLE_LLM_DDL_AUDIT=1`.
  *
  * Fast path (<30ms):
  *   - When neither committed `<base>...<head>` diff nor working-tree/index status (when `--head`
  *     is default `HEAD`) touches any auto-executed `migrations/*.sql`, exits `0` immediately
  *     and silently with zero external process overhead.
  *
- * Host Governor & CI / Offline Compatibility (R2 hardened):
+ * Host Governor & CI / Offline Compatibility:
  *   - Resolves `govBin = OC_V5_GOVERNOR_BIN || "${OC_GOVERNOR_ROOT || '/opt/openclaude/harness-gate'}/bin/oc-governor"`.
  *   - When `govBin` is absent/non-executable:
  *       * Fails closed (exit `1`) if `OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1`, if custom
@@ -23,7 +22,7 @@
  *       * Only skips (exit `0`) on external CI/offline runners where `govRoot` is completely
  *         uninstalled (static `check-pg-migration-safety` remains active).
  *   - Inspects BOTH working-tree disk bytes AND Git staging index (`:path`) for uncommitted
- *     `migrations/*.sql`, blocking any non-whitelist DDL or uncommitted rewrite/deletion of
+ *     `migrations/*.sql`, blocking any destructive DDL or uncommitted rewrite/deletion of
  *     already-committed migrations.
  *   - Never degrades missing trunk comparison base to `HEAD^` on multi-commit repositories.
  */
@@ -560,7 +559,7 @@ export function runDdlAuditPremerge(
       }
     }
     log(
-      '[ddl-audit-premerge] host harness-gate governor not installed here; skipping host LLM DDL audit (static check-pg-migration-safety remains active)',
+      '[ddl-audit-premerge] host harness-gate governor not installed here; skipping host mechanical DDL check (static check-pg-migration-safety remains active)',
     )
     return {
       exitCode: 0,
@@ -749,7 +748,7 @@ export function runDdlAuditPremerge(
     const status = stdoutPayload.status || 'approved'
     if (status === 'auto_pass') {
       log(
-        `✓ [ddl-audit-premerge] auto_pass (${headSha.slice(0, 12)} on ${branch}): all migrations/*.sql match safe additive whitelist`,
+        `✓ [ddl-audit-premerge] auto_pass (${headSha.slice(0, 12)} on ${branch}): all migrations/*.sql passed deterministic destructive-DDL check`,
       )
     } else if (status === 'voucher_reused') {
       log(

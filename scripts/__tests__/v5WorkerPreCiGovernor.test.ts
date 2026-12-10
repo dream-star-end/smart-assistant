@@ -181,6 +181,7 @@ function createWorkerFixture(opts: WorkerFixtureOpts) {
     OC_V5_GH_REPO: 'dream-star-end/openclaude',
     OC_V5_WORKER_CI_REQUIRED: '1',
     OC_V5_WORKER_CI_STATUS_CMD: ciStatusCmd,
+    OC_V5_ENABLE_LLM_AUTO_AUDIT: '1',
     OC_USER_ID: '3',
     INVOCATION_ID: '',
   }
@@ -582,5 +583,67 @@ describe('v5-lease-worker.sh pre-CI governor DDL / blast-radius gate', () => {
     assert.doesNotMatch(outboxBody2, /git diff .*失败/)
     assert.match(outboxBody2, /Destructive DROP TABLE rejected before CI/)
     assert.equal(existsSync(f2.ciCallsLog), false)
+  })
+
+  test('Case E (OCV5-1194): default mechanical mode invokes ZERO auto-audit-approval calls — passes non-destructive SQL (FUNCTION/GRANT/REVOKE/DO) and deterministically blocks DROP TABLE', (t) => {
+    // E1: Routine business migration with CREATE OR REPLACE FUNCTION + GRANT/REVOKE + idempotent DO $$ passes with ZERO LLM calls
+    const fSafe = createWorkerFixture({
+      t,
+      ddlRelPath: 'packages/commercial/src/db/migrations/0994_site_pay_roles.sql',
+      ddlSql: [
+        'CREATE TABLE IF NOT EXISTS site_pay_demo (id text PRIMARY KEY, amount bigint NOT NULL DEFAULT 0);',
+        'CREATE OR REPLACE FUNCTION fn_site_pay_demo() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END $$;',
+        'REVOKE ALL ON TABLE site_pay_demo FROM PUBLIC;',
+        'GRANT SELECT, INSERT ON TABLE site_pay_demo TO current_user;',
+        'DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = \'site_pay_demo\') THEN NULL; END IF; END $$;',
+        '',
+      ].join('\n'),
+    })
+    writeMockGovernor({
+      mockGovPath: fSafe.mockGov,
+      govTraceLog: fSafe.govTraceLog,
+      auditCallsLog: fSafe.auditCallsLog,
+      orderLog: fSafe.orderLog,
+      mode: 'reject',
+    })
+    fSafe.registerRide(['--callback', 'none'])
+    const epSafe = Number(
+      fSafe.sqlVal("SELECT CAST(strftime('%s', MIN(created_at)) AS INTEGER) FROM lease;"),
+    )
+    const rSafe = fSafe.tick(epSafe + 50, { OC_V5_ENABLE_LLM_AUTO_AUDIT: '0' })
+    assert.equal(rSafe.status, 0, rSafe.stderr)
+    assert.match(rSafe.stdout, /\[pre-ci-governor\].*前置 DDL\/爆破半径审计通过/)
+    assert.equal(
+      existsSync(fSafe.auditCallsLog),
+      false,
+      'non-destructive SQL MUST pass mechanically with ZERO auto-audit-approval calls',
+    )
+
+    // E2: Destructive DROP TABLE blocks deterministically with ZERO auto-audit-approval LLM calls
+    const fDrop = createWorkerFixture({
+      t,
+      ddlRelPath: 'packages/commercial/src/db/migrations/0995_drop_table.sql',
+      ddlSql: 'DROP TABLE legacy_users;\n',
+    })
+    writeMockGovernor({
+      mockGovPath: fDrop.mockGov,
+      govTraceLog: fDrop.govTraceLog,
+      auditCallsLog: fDrop.auditCallsLog,
+      orderLog: fDrop.orderLog,
+      mode: 'approve',
+    })
+    fDrop.registerRide(['--callback', 'none'])
+    const epDrop = Number(
+      fDrop.sqlVal("SELECT CAST(strftime('%s', MIN(created_at)) AS INTEGER) FROM lease;"),
+    )
+    const rDrop = fDrop.tick(epDrop + 50, { OC_V5_ENABLE_LLM_AUTO_AUDIT: '0' })
+    assert.equal(rDrop.status, 0, rDrop.stderr)
+    assert.match(rDrop.stdout, /\[pre-ci-governor\].*前置 DDL\/爆破半径审计拒绝/)
+    assert.equal(fDrop.sqlVal('SELECT status FROM lease;'), 'failed')
+    assert.equal(
+      existsSync(fDrop.auditCallsLog),
+      false,
+      'destructive DDL MUST block mechanically with ZERO auto-audit-approval LLM calls by default',
+    )
   })
 })

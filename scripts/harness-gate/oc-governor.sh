@@ -1393,70 +1393,31 @@ def _classify_billing(f: str, nf: str, core_b: list, noncore_b: list):
     if nf in BILLING_CORE_EXTRA_PATHS or PAYMENT_DIR_RE.search(nf) or (BILLING_DIR_RE.search(nf) and nf not in BILLING_NONCORE_ALLOWLIST): core_b.append(f)
     elif BILLING_DIR_RE.search(nf): noncore_b.append(f)
 
-# B3: Conservative SQL DDL safe-additive whitelist (strips SQL comments safely; ANY unrecognized statement -> human_review_required!)
-SAFE_SQL_RES = [re.compile(p, re.IGNORECASE) for p in (r"^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(?:\"(?:\"\"|[^\"])+\"|[A-Za-z_][\w$.]*)\s*\(", r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF\s+NOT\s+EXISTS\b", r"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:\"(?:\"\"|[^\"])+\"|[A-Za-z_][\w$.]*)\s+ADD\s+(?:COLUMN\s+)?", r"^COMMENT\s+ON\s+(?:TABLE|COLUMN|INDEX|SCHEMA|CONSTRAINT|VIEW|TYPE|FUNCTION)\b", r"^(?:BEGIN(?:\s+TRANSACTION|\s+WORK)?|COMMIT(?:\s+TRANSACTION|\s+WORK)?|SET\s+LOCAL\s+(?:lock_timeout|statement_timeout)\s*(?:=|TO)\s+'[^']+')$")]
-UNSAFE_SQL_TOKEN_RE = re.compile(r"\b(?:DROP|TRUNCATE|DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+(?:\"_id_\"|[A-Za-z_][\w$.]*)\s+SET|MERGE\s+INTO|WITH|SELECT|RETURNING|EXECUTE|PERFORM|CALL|COPY|GRANT|REVOKE|ALTER\s+COLUMN|SET\s+DATA\s+TYPE|RENAME)\b|\bAS\s+(?:WITH|SELECT)\b|,\s*(?:DROP|ALTER|RENAME|SET|OWNER|DISABLE|ENABLE)\b", re.IGNORECASE)
-_ID, _CONST = r'(?:"_id_"|[A-Za-z_][A-Za-z0-9_]*)', r"(?:''(?:::[A-Za-z_][A-Za-z0-9_]*)?|-?\d+(?:\.\d+)?|true|false|null|now\(\)|current_timestamp|gen_random_uuid\(\))"
-_QID, _TYPE = rf"{_ID}(?:\.{_ID})?", r"[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*){0,2}(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?(?:\[\])?"
-DO_SAFE_INNER_RES = [re.compile(p, re.IGNORECASE) for p in (rf"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF\s+NOT\s+EXISTS\s+{_ID}\s+ON\s+{_QID}(?:\s+USING\s+(?:btree|hash|gin|gist))?\s*\(\s*{_ID}(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?(?:\s*,\s*{_ID}(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?)*\s*\)(?:\s+WHERE\s+{_ID}\s+(?:IS\s+(?:NOT\s+)?NULL|(?:=|!=|<>)\s+{_CONST}))?$", rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_QID}\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?{_ID}\s+{_TYPE}(?:\s+(?:(?:NOT\s+)?NULL|DEFAULT\s+{_CONST}|UNIQUE))*$", rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_QID}\s+ADD\s+CONSTRAINT\s+{_ID}\s+(?:(?:UNIQUE|PRIMARY\s+KEY)\s*\(\s*{_ID}(?:\s*,\s*{_ID})*\s*\)|FOREIGN\s+KEY\s*\(\s*{_ID}(?:\s*,\s*{_ID})*\s*\)\s+REFERENCES\s+{_QID}\s*\(\s*{_ID}(?:\s*,\s*{_ID})*\s*\)(?:\s+ON\s+DELETE\s+(?:CASCADE|SET\s+NULL|RESTRICT|NO\s+ACTION))?)$", rf"^COMMENT\s+ON\s+(?:TABLE|COLUMN|INDEX|SCHEMA|CONSTRAINT)\s+{_QID}\s+IS\s+''$")]
+# OCV5-1194: Deterministic destructive-DDL mechanical blacklist (replaces narrow syntax whitelist & removes LLM audit gate).
+# Safely tokenizes comments/strings/identifiers/dollar-quotes, tracks file-local TEMP/TEMPORARY tables,
+# recursively inspects DO $$ ... $$ anonymous blocks and EXECUTE string literals, and blocks ONLY truly destructive
+# or rolling-upgrade-breaking operations:
+#   1. DROP TABLE (non-temp) / DROP DATABASE / DROP SCHEMA
+#   2. TRUNCATE (non-temp)
+#   3. ALTER TABLE ... DROP [COLUMN] (allows DROP CONSTRAINT / DEFAULT / NOT NULL / IDENTITY / EXPRESSION)
+#   4. ALTER TABLE ... RENAME TO / RENAME [COLUMN] ... TO (allows RENAME CONSTRAINT)
+#   5. ALTER TABLE ... ALTER [COLUMN] ... [SET DATA] TYPE
+#   6. ALTER TABLE ... ADD [COLUMN] ... NOT NULL without DEFAULT (or GENERATED ALWAYS AS)
+#   7. Unqualified DELETE FROM <table> without WHERE
+#   8. Unterminated SQL comments / string quotes / dollar-quotes (fail-closed)
+# Routine non-destructive migrations (CREATE TABLE/INDEX/FUNCTION/TRIGGER/VIEW/TYPE/SEQUENCE, ALTER ADD COLUMN,
+# ADD/VALIDATE/DROP CONSTRAINT, GRANT/REVOKE, INSERT/UPDATE, conditional DELETE ... WHERE, idempotent DO blocks)
+# pass deterministically in milliseconds with zero LLM calls.
 DO_BLOCK_RE = re.compile(r"^DO\s+(?:LANGUAGE\s+(?:'plpgsql'|plpgsql)\s+)?(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)([\s\S]*)\1(?:\s+LANGUAGE\s+(?:'plpgsql'|plpgsql))?\s*$", re.IGNORECASE)
-DECL_LINE_RE = re.compile(r"^[A-Za-z_]\w*\s+[A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?(?:\[\])?(?:\s*:=\s*(?:'[^']*'|[\d.]+|true|false|null))?$", re.IGNORECASE)
-SAFE_CATALOG_TABLES = frozenset({"pg_class", "pg_namespace", "pg_constraint", "pg_indexes", "pg_attribute", "pg_type", "pg_enum", "pg_proc", "pg_trigger", "pg_tables"})
-FORBIDDEN_COND_WORDS = frozenset({"select", "from", "where", "into", "join", "union", "with", "values", "returning", "drop", "delete", "update", "insert", "alter", "create", "truncate", "execute", "perform", "call", "copy", "grant", "revoke", "set", "do", "begin", "end", "loop", "while", "for"})
-COND_TOK_RE = re.compile(r"\s*(?:('(?:''|[^'])*')|(\"(?:\"\"|[^\"])+\")|(!=|<>)|([=(),*.])|(\d+(?:\.\d+)?)|([A-Za-z_][A-Za-z0-9_]*))")
-def _is_safe_do_condition(cond: str) -> bool:
-    if "$" in cond or not cond.strip(): return False
-    toks, pos, n = [], 0, len(cond)
-    while pos < n:
-        if cond[pos].isspace(): pos += 1; continue
-        m = COND_TOK_RE.match(cond, pos)
-        if not m or m.end() == pos: return False
-        toks.append(("str" if m.group(1) else "qid" if m.group(2) else "op" if (m.group(3) or m.group(4)) else "num" if m.group(5) else "word", m.group(0).strip())); pos = m.end()
-    idx = 1 if (toks and toks[0][0] == "word" and toks[0][1].lower() == "not") else 0
-    if idx + 2 >= len(toks) or toks[idx][0] != "word" or toks[idx][1].lower() != "exists" or toks[idx + 1] != ("op", "(") or toks[-1] != ("op", ")"): return False
-    inner, depth = toks[idx + 2:-1], 0
-    for kv in inner:
-        depth += 1 if kv == ("op", "(") else (-1 if kv == ("op", ")") else 0)
-        if depth < 0: return False
-    if depth != 0 or len(inner) < 4 or inner[0][0] != "word" or inner[0][1].lower() != "select" or inner[2][0] != "word" or inner[2][1].lower() != "from": return False
-    if not (inner[1] in (("num", "1"), ("op", "*")) or (inner[1][0] == "word" and inner[1][1].lower() not in FORBIDDEN_COND_WORDS)): return False
-    j = 3
-    if j + 2 < len(inner) and inner[j][0] == "word" and inner[j][1].lower() in ("information_schema", "pg_catalog") and inner[j + 1] == ("op", ".") and inner[j + 2][0] == "word" and inner[j + 2][1].lower() not in FORBIDDEN_COND_WORDS: j += 3
-    elif j < len(inner) and inner[j][0] == "word" and inner[j][1].lower() in SAFE_CATALOG_TABLES: j += 1
-    else: return False
-    if j == len(inner): return True
-    if inner[j][0] != "word" or inner[j][1].lower() != "where" or j + 1 >= len(inner): return False
-    w, wn, KWR = inner[j + 1:], len(inner) - (j + 1), FORBIDDEN_COND_WORDS | {"and", "or", "not", "is", "in", "null", "limit", "offset", "order", "group", "having", "fetch", "for"}
-    _w = lambda p, s: p < wn and w[p][0] == "word" and w[p][1].lower() == s
-    def _atom(p: int) -> int:
-        if p >= wn: return -1
-        k, v = w[p]; vl = v.lower()
-        if k in ("str", "num") or (k == "word" and vl in ("true", "false")): return p + 1
-        if k == "word" and vl == "current_schema" and p + 2 < wn and w[p + 1] == ("op", "(") and w[p + 2] == ("op", ")"): return p + 3
-        if k == "qid" or (k == "word" and vl not in KWR):
-            p += 1
-            if p + 1 < wn and w[p] == ("op", ".") and (w[p + 1][0] == "qid" or (w[p + 1][0] == "word" and w[p + 1][1].lower() not in KWR)): p += 2
-            return -1 if (p < wn and w[p] == ("op", "(")) else p
-        return -1
-    def _pred(p: int) -> int:
-        if p < wn and w[p] == ("op", "("): q = _or(p + 1); return q + 1 if (0 <= q < wn and w[q] == ("op", ")")) else -1
-        q = _atom(p)
-        if q < 0 or q >= wn: return -1
-        if w[q][0] == "op" and w[q][1] in ("=", "!=", "<>"): return _atom(q + 1)
-        if _w(q, "is"): q += 2 if _w(q + 1, "not") else 1; return q + 1 if _w(q, "null") else -1
-        if _w(q, "not"): q += 1
-        if _w(q, "in") and q + 1 < wn and w[q + 1] == ("op", "("):
-            q = _atom(q + 2)
-            while q >= 0 and q < wn and w[q] == ("op", ","): q = _atom(q + 1)
-            return q + 1 if (q >= 0 and q < wn and w[q] == ("op", ")")) else -1
-        return -1
-    _not = lambda p: _not(p + 1) if _w(p, "not") else _pred(p)
-    def _bin(p: int, kw: str, sub) -> int:
-        q = sub(p)
-        while q >= 0 and _w(q, kw): q = sub(q + 1)
-        return q
-    _or = lambda p: _bin(p, "or", lambda x: _bin(x, "and", _not))
-    return _or(0) == wn
+_TEMP_TABLE_CREATE_RE = re.compile(r"^CREATE\s+(?:GLOBAL\s+|LOCAL\s+)?TEMP(?:ORARY)?\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:\"(?:\"\"|[^\"])+\"|[A-Za-z_][\w$]*)(?:\.(?:\"(?:\"\"|[^\"])+\"|[A-Za-z_][\w$]*))?)", re.IGNORECASE)
+_DROP_TABLE_RE = re.compile(r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(.+?)(?:\s+(?:CASCADE|RESTRICT)\s*$|$)", re.IGNORECASE)
+_DROP_DB_SCHEMA_RE = re.compile(r"\bDROP\s+(?:DATABASE|SCHEMA)\b", re.IGNORECASE)
+_TRUNCATE_RE = re.compile(r"\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?(.+?)(?:\s+(?:RESTART\s+IDENTITY|CONTINUE\s+IDENTITY|CASCADE|RESTRICT)\b|$)", re.IGNORECASE)
+_ALTER_DROP_COL_RE = re.compile(r"\bDROP\s+(?:COLUMN\s+(?:IF\s+EXISTS\s+)?|(?:IF\s+EXISTS\s+)?(?!(?:CONSTRAINT|DEFAULT|IDENTITY|EXPRESSION|NOT\s+NULL)\b))(?:(?:\"_id_\"|[A-Za-z_][\w$]*))", re.IGNORECASE)
+_ALTER_RENAME_RE = re.compile(r"\bRENAME\s+(?:TO\b|COLUMN\b|(?!(?:CONSTRAINT)\b)(?:\"_id_\"|[A-Za-z_][\w$]*)\s+TO\b)", re.IGNORECASE)
+_ALTER_COL_TYPE_RE = re.compile(r"\bALTER\s+(?:COLUMN\s+)?(?:\"_id_\"|[A-Za-z_][\w$]*)\s+(?:SET\s+DATA\s+)?TYPE\b", re.IGNORECASE)
+_EXEC_LITERAL_RE = re.compile(r"'((?:''|[^'])*)'|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)([\s\S]*?)\2")
+_EXEC_DESTRUCTIVE_RE = re.compile(r"(?:^|;)\s*(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)\b|TRUNCATE\b|ALTER\s+TABLE\b[\s\S]*\b(?:DROP\s+COLUMN\b|RENAME\s+TO\b|RENAME\s+COLUMN\b|SET\s+DATA\s+TYPE\b|ALTER\s+(?:COLUMN\s+)?\S+\s+TYPE\b))", re.IGNORECASE)
 
 def _split_sql_stmts(sql_text: str) -> tuple[bool, str, list[str]]:
     stmts, buf, i, n, in_sq, in_eq, in_dq, dtag, bc = [], [], 0, len(sql_text), False, False, False, None, 0
@@ -1493,68 +1454,173 @@ def _split_sql_stmts(sql_text: str) -> tuple[bool, str, list[str]]:
     if "".join(buf).strip(): stmts.append("".join(buf).strip())
     return True, "ok", stmts
 
-def _sanitize_sql(norm: str) -> str:
-    return re.sub(r'"(?:""|[^"])*"', '"_id_"', re.sub(r"[Ee]'(?:\\.|''|[^'\\])*'|'(?:''|[^'])*'", "''", norm))
+def _norm_table_ident(raw: str) -> str:
+    s = raw.strip().split()[-1] if raw.strip() else ""
+    if "." in s:
+        s = s.split(".")[-1]
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1].replace('""', '"')
+    return s.lower()
 
-def _check_single_safe_ddl(norm: str, in_do: bool = False) -> tuple[bool, str]:
-    if "$" in norm and re.search(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", norm): return False, f"SQL 包含未识别 dollar-quote，须人工确认: {norm[:70]}"
-    if not any(r.match(norm) for r in SAFE_SQL_RES): return False, f"SQL 语句不在安全增量白名单内，须人工确认: {norm[:70]}"
+def _strip_dollar_bodies(sql_text: str) -> str:
+    return re.sub(r"(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)[\s\S]*?\1", " '' ", sql_text)
+
+def _sanitize_sql(norm: str) -> str:
+    no_dq_body = _strip_dollar_bodies(norm)
+    return re.sub(r'"(?:""|[^"])*"', '"_id_"', re.sub(r"[Ee]'(?:\\.|''|[^'\\])*'|'(?:''|[^'])*'", "''", no_dq_body))
+
+def _split_top_level_commas(text: str) -> list[str]:
+    clauses, depth, cur = [], 0, []
+    for ch in text:
+        if ch == "," and depth == 0:
+            clauses.append("".join(cur).strip())
+            cur = []
+        else:
+            if ch == "(": depth += 1
+            elif ch == ")": depth = max(0, depth - 1)
+            cur.append(ch)
+    if cur:
+        clauses.append("".join(cur).strip())
+    return clauses
+
+def _strip_leading_cte(sanitized: str) -> str:
+    s = sanitized.strip()
+    if not re.match(r"^WITH\b", s, re.IGNORECASE):
+        return s
+    i, n = 4, len(s)
+    m_rec = re.match(r"\s+RECURSIVE\b", s[i:], re.IGNORECASE)
+    if m_rec:
+        i += m_rec.end()
+    while i < n:
+        m_as = re.search(r"\bAS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(", s[i:], re.IGNORECASE)
+        if not m_as:
+            break
+        i += m_as.end()
+        depth = 1
+        while i < n and depth > 0:
+            if s[i] == "(": depth += 1
+            elif s[i] == ")": depth -= 1
+            i += 1
+        while i < n and s[i].isspace():
+            i += 1
+        if i < n and s[i] == ",":
+            i += 1
+            continue
+        return s[i:].strip()
+    return s
+
+def _check_single_safe_ddl(raw_stmt: str, temp_tables: set[str], in_do: bool = False) -> tuple[bool, str]:
+    norm = re.sub(r"\s+", " ", raw_stmt).strip()
+    if not norm:
+        return True, "ok"
+    m_tmp = _TEMP_TABLE_CREATE_RE.match(norm)
+    if m_tmp:
+        temp_tables.add(_norm_table_ident(m_tmp.group(1)))
+        return True, "ok"
+    if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b", norm, re.IGNORECASE):
+        return True, "ok"
+    if in_do and re.match(r"^EXECUTE\b", norm, re.IGNORECASE):
+        for lm in _EXEC_LITERAL_RE.finditer(raw_stmt):
+            lit = lm.group(1) if lm.group(1) is not None else (lm.group(3) or "")
+            lit_clean = re.sub(r"\s+", " ", lit).strip()
+            if re.match(r"^(?:GRANT|REVOKE|COMMENT\s+ON)\b", lit_clean, re.IGNORECASE):
+                continue
+            if _EXEC_DESTRUCTIVE_RE.search(lit_clean):
+                return False, f"检测到破坏性动态 DDL（EXECUTE）: {norm[:80]}"
+        return True, "ok"
     sanitized = _sanitize_sql(norm)
-    if UNSAFE_SQL_TOKEN_RE.search(sanitized): return False, f"SQL 复合语句包含潜在破坏性子句: {norm[:70]}"
-    if in_do and not any(r.match(sanitized) for r in DO_SAFE_INNER_RES): return False, f"SQL 匿名块内语句超出受限安全增量语法，须人工确认: {norm[:70]}"
+    if _DROP_DB_SCHEMA_RE.search(sanitized):
+        return False, f"检测到破坏性 DDL（DROP DATABASE/SCHEMA）: {norm[:80]}"
+    m_drop_tbl = _DROP_TABLE_RE.search(norm)
+    if m_drop_tbl and re.match(r"^(?:DROP\s+TABLE\b)", sanitized, re.IGNORECASE):
+        targets = [_norm_table_ident(part) for part in m_drop_tbl.group(1).split(",") if part.strip()]
+        if not targets or any(t not in temp_tables for t in targets):
+            return False, f"检测到破坏性 DDL（DROP TABLE）: {norm[:80]}"
+        return True, "ok"
+    m_trunc = _TRUNCATE_RE.search(norm)
+    if m_trunc and re.match(r"^TRUNCATE\b", sanitized, re.IGNORECASE):
+        targets = [_norm_table_ident(part) for part in m_trunc.group(1).split(",") if part.strip()]
+        if not targets or any(t not in temp_tables for t in targets):
+            return False, f"检测到破坏性 DDL（TRUNCATE）: {norm[:80]}"
+        return True, "ok"
     if re.match(r"^ALTER\s+TABLE\b", sanitized, re.IGNORECASE):
-        clauses, depth, cur = [], 0, []
-        for ch in sanitized:
-            if ch == "," and depth == 0: clauses.append("".join(cur)); cur = []
-            else: depth = depth + 1 if ch == "(" else (max(0, depth - 1) if ch == ")" else depth); cur.append(ch)
-        for cl in clauses + ["".join(cur)]:
-            if re.search(r"\bADD\b", cl, re.IGNORECASE) and re.search(r"\bNOT\s+NULL\b", cl, re.IGNORECASE) and not re.search(r"\bDEFAULT\b", cl, re.IGNORECASE):
-                return False, f"SQL 包含无 DEFAULT 的 NOT NULL 列变更，须人工确认: {norm[:70]}"
+        head_m = re.match(r"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:\"_id_\"|[A-Za-z_][\w$]*)(?:\.(?:\"_id_\"|[A-Za-z_][\w$]*))?\s*", sanitized, re.IGNORECASE)
+        body = sanitized[head_m.end():] if head_m else sanitized
+        for cl in _split_top_level_commas(body):
+            if _ALTER_DROP_COL_RE.match(cl):
+                return False, f"检测到破坏性 DDL（ALTER TABLE DROP COLUMN）: {norm[:80]}"
+            if _ALTER_RENAME_RE.match(cl):
+                return False, f"检测到破坏性 DDL（ALTER TABLE RENAME）: {norm[:80]}"
+            if _ALTER_COL_TYPE_RE.match(cl):
+                return False, f"检测到破坏性 DDL（ALTER COLUMN TYPE）: {norm[:80]}"
+            if re.match(r"^ADD\s+(?:COLUMN\s+)?(?!CONSTRAINT\b)", cl, re.IGNORECASE):
+                if re.search(r"\bNOT\s+NULL\b", cl, re.IGNORECASE) and not re.search(r"\b(?:DEFAULT|GENERATED\s+ALWAYS\s+AS)\b", cl, re.IGNORECASE):
+                    return False, f"检测到破坏性 DDL（无 DEFAULT 的 NOT NULL 列变更）: {norm[:80]}"
+    main_stmt = _strip_leading_cte(sanitized)
+    if re.match(r"^DELETE\s+FROM\b", main_stmt, re.IGNORECASE):
+        depth, top_chunks = 0, []
+        for ch in main_stmt:
+            if ch == "(": depth += 1
+            elif ch == ")": depth = max(0, depth - 1)
+            elif depth == 0: top_chunks.append(ch)
+        top_sql = "".join(top_chunks)
+        if not re.search(r"\bWHERE\b", top_sql, re.IGNORECASE):
+            return False, f"检测到破坏性 DML（无 WHERE 条件的整表 DELETE FROM）: {norm[:80]}"
     return True, "ok"
+
+def _strip_plpgsql_prefixes(stmt: str) -> str:
+    s = stmt.strip()
+    while s:
+        m_decl = re.match(r"^DECLARE\b[\s\S]*?\bBEGIN\b\s*", s, re.IGNORECASE)
+        if m_decl:
+            s = s[m_decl.end():].strip(); continue
+        m_blk = re.match(r"^(?:BEGIN|ELSE|END\s+IF|END\s+LOOP|END\s+CASE|END|LOOP)\b\s*", s, re.IGNORECASE)
+        if m_blk:
+            s = s[m_blk.end():].strip(); continue
+        m_if = re.match(r"^(?:IF|ELSIF)\b[\s\S]*?\bTHEN\b\s*", s, re.IGNORECASE)
+        if m_if:
+            s = s[m_if.end():].strip(); continue
+        m_exc = re.match(r"^EXCEPTION\s+WHEN\b[\s\S]*?\bTHEN\b\s*", s, re.IGNORECASE)
+        if m_exc:
+            s = s[m_exc.end():].strip(); continue
+        m_for = re.match(r"^FOR\b[\s\S]*?\bLOOP\b\s*", s, re.IGNORECASE)
+        if m_for:
+            s = s[m_for.end():].strip(); continue
+        break
+    return s
 
 def is_safe_ddl_sql(sql_text: str) -> tuple[bool, str]:
     ok, err, stmts = _split_sql_stmts(sql_text)
     if not ok: return False, err
+    temp_tables: set[str] = set()
     for st in stmts:
         if not st: continue
         norm = re.sub(r"\s+", " ", st).strip()
         if re.match(r"^DO\b", norm, re.IGNORECASE):
             m = DO_BLOCK_RE.match(st.strip())
-            if not m or m.group(1) in m.group(2): return False, f"SQL 匿名块格式不在安全白名单内，须人工确认: {norm[:70]}"
+            if not m:
+                return False, f"SQL 匿名块语法无法解析（fail-closed）: {norm[:80]}"
             i_ok, i_err, inner = _split_sql_stmts(m.group(2))
             if not i_ok: return False, i_err
-            in_decl, safe_cnt = False, 0
+            in_decl = False
             for ist in inner:
-                s = re.sub(r"\s+", " ", ist).strip()
+                s = ist.strip()
                 if not s: continue
-                if not safe_cnt and re.match(r"^DECLARE\b", s, re.IGNORECASE):
-                    s = re.sub(r"^DECLARE\b\s*", "", s, flags=re.IGNORECASE)
+                if not in_decl and re.match(r"^DECLARE\b", s, re.IGNORECASE) and not re.search(r"\bBEGIN\b", s, re.IGNORECASE):
+                    in_decl = True
+                    continue
+                if in_decl:
                     bm = re.search(r"\bBEGIN\b", s, re.IGNORECASE)
-                    if bm:
-                        if s[:bm.start()].strip() and not DECL_LINE_RE.match(s[:bm.start()].strip()): return False, f"DO 块 DECLARE 语句不安全: {norm[:70]}"
-                        s = s[bm.end():].strip()
-                    else:
-                        if s and not DECL_LINE_RE.match(s): return False, f"DO 块 DECLARE 语句不安全: {norm[:70]}"
-                        in_decl = True; continue
-                elif in_decl:
-                    if re.match(r"^BEGIN\b", s, re.IGNORECASE): in_decl = False; s = re.sub(r"^BEGIN\b\s*", "", s, flags=re.IGNORECASE)
-                    elif DECL_LINE_RE.match(s): continue
-                    else: return False, f"DO 块 DECLARE 语句不安全: {s[:70]}"
-                while s:
-                    m_if = re.match(r"^(?:IF|ELSIF)\b([\s\S]*?)\bTHEN\b\s*", s, re.IGNORECASE)
-                    if m_if:
-                        if not _is_safe_do_condition(m_if.group(1)): return False, "SQL 匿名块条件非受信任只读目录查询，须人工审批"
-                        s = s[m_if.end():].strip(); continue
-                    m_ctl = re.match(r"^(?:BEGIN|END\s+IF|END|ELSE|EXCEPTION\s+WHEN\s+(?:duplicate_object|duplicate_column|duplicate_table|unique_violation)\s+THEN\s+NULL)\b\s*", s, re.IGNORECASE)
-                    if m_ctl: s = s[m_ctl.end():].strip(); continue
-                    break
+                    if not bm:
+                        continue
+                    in_decl = False
+                    s = s[bm.end():].strip()
+                s = _strip_plpgsql_prefixes(s)
                 if not s: continue
-                s_ok, s_msg = _check_single_safe_ddl(s, in_do=True)
+                s_ok, s_msg = _check_single_safe_ddl(s, temp_tables, in_do=True)
                 if not s_ok: return False, s_msg
-                safe_cnt += 1
-            if in_decl or safe_cnt == 0: return False, f"SQL 匿名块未包含有效安全增量语句: {norm[:70]}"
             continue
-        s_ok, s_msg = _check_single_safe_ddl(norm)
+        s_ok, s_msg = _check_single_safe_ddl(st, temp_tables, in_do=False)
         if not s_ok: return False, s_msg
     return True, "ok"
 
@@ -4175,9 +4241,29 @@ print(json.dumps(ddl if ddl is not None else json.loads(fallback_json), ensure_a
 PY
 )"
 
-  if [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" == "1" ]]; then
-    echo "✗ [premerge-ddl-audit] DESTRUCTIVE_DDL_LOCKED (OC_V5_DISABLE_AGENT_AUTO_AUDIT=1)" >&2
-    python3 -c 'import json,sys; br,tb,sha,bs,df=sys.argv[1:]; print(json.dumps({"ok":False,"status":"blocked","code":"DESTRUCTIVE_DDL_LOCKED","branch":br,"targetBranch":tb,"sha":sha,"baseSha":bs,"ddlFiles":json.loads(df)}, ensure_ascii=False))' "$norm_br" "$norm_target" "$sha" "$resolved_base" "$ddl_files_json"
+  # OCV5-1194: Mechanical-only destructive DDL gate by default (ZERO automatic LLM audit calls!).
+  # Legacy LLM auto-audit is strictly opt-in via OC_V5_ENABLE_LLM_DDL_AUDIT=1 (and not disabled).
+  if [[ "${OC_V5_ENABLE_LLM_DDL_AUDIT:-0}" != "1" || "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" == "1" ]]; then
+    local mech_reason=""
+    mech_reason="$(python3 - "$blast_err" <<'PY'
+import json, sys
+berr = sys.argv[1]
+for line in reversed(berr.strip().splitlines()):
+    s = line.strip()
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            d = json.loads(s)
+            if isinstance(d, dict) and d.get("semanticReason"):
+                print(str(d["semanticReason"]))
+                sys.exit(0)
+        except Exception:
+            pass
+print("检测到破坏性 DDL 语句（DROP TABLE/COLUMN、TRUNCATE、RENAME、ALTER COLUMN TYPE、无 DEFAULT NOT NULL 或无 WHERE DELETE）")
+PY
+)"
+    echo "✗ [premerge-ddl-audit] DESTRUCTIVE_DDL_LOCKED (纯机械黑名单拦截，不再自动调用大模型审计): ${mech_reason}" >&2
+    echo "  补救: 改为 Expand-Contract 非破坏性迁移，或由宿主机 root 签发凭证 oc-governor issue-blast-voucher --scope ddl --files ..." >&2
+    python3 -c 'import json,sys; br,tb,sha,bs,df,rsn=sys.argv[1:]; print(json.dumps({"ok":False,"status":"blocked","code":"DESTRUCTIVE_DDL_LOCKED","mode":"mechanical","branch":br,"targetBranch":tb,"sha":sha,"baseSha":bs,"summary":f"纯机械拦截破坏性 DDL: {rsn}","reason":rsn,"ddlFiles":json.loads(df)}, ensure_ascii=False))' "$norm_br" "$norm_target" "$sha" "$resolved_base" "$ddl_files_json" "$mech_reason"
     exit 22
   fi
 

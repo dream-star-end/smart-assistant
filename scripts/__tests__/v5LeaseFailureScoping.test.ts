@@ -226,6 +226,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     OC_V5_LEASE_CALLBACK_SECRET_FILE: secretFile,
     OC_V5_LEASE_CALLBACK_URL: `http://127.0.0.1:${addr.port}/internal/v3/lease-callback`,
     OC_V5_GH_REPO: 'test-org/test-repo',
+    OC_V5_SELFHOST_REQUIRE_CI_GREEN: '1',
   }
 
   const sqlVal = (qStr: string) =>
@@ -429,7 +430,7 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
     // Inject a legacy duplicate registered ride for the same session & same tip c2 to verify session+tip dedupe
     f.sqlVal(`
       INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,want_sha,ticket_ref,lane,created_at,updated_at)
-      VALUES('ls-20261208T150000Z-111111111111','deploy:selfhost','ride','registered','legacy-dup','3','agent:main:webchat:dm:sessSame','${c2}','OCV5-2010','full','2026-12-08T15:00:00Z','2026-12-08T15:00:00Z');
+      VALUES('ls-20261208T150000Z-111111111111','deploy:selfhost','ride','registered','legacy-dup','3','agent:main:webchat:dm:sessSame','${c2}','OCV5-2010','full',strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now'));
     `)
     f.setRuns([
       {

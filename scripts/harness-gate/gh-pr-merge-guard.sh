@@ -49,6 +49,7 @@ if (( _is_system_installed == 1 )); then
     OC_GH_MERGE_GUARD_FORCE OC_GH_MERGE_GUARD_TRUNK_BRANCH \
     OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER OC_GOVERNOR_TEST_HOSTNAME \
     OC_GOVERNOR_AUDIT_CMD OC_GOVERNOR_AUDIT_BIN OC_V5_DISABLE_AGENT_AUTO_AUDIT \
+    OC_V5_ENABLE_LLM_DDL_AUDIT OC_V5_ENABLE_LLM_AUTO_AUDIT \
     OC_GOVERNOR_NOW_ISO OC_EXPECTED_REPO_SLUG
 else
   REAL_GH="${OC_REAL_GH_BIN:-/usr/bin/gh}"
@@ -1209,7 +1210,7 @@ status = (eff_doc or {}).get("status") or "blocked"
 code = (eff_doc or {}).get("code") or f"EXIT_{rc or 1}"
 sys.stderr.write(
     f"✗ [gh-pr-merge-guard] BLOCKED merging PR #{pr_num} ({head_br} @ {head_sha[:12]} -> {base_br}): "
-    f"pre-merge DDL automatic audit failed (status={status}, code={code})\n"
+    f"mechanical destructive-DDL check failed (status={status}, code={code})\n"
 )
 if isinstance(eff_doc, dict):
     if eff_doc.get("auditRound") is not None or eff_doc.get("maxAuditRounds") is not None:
@@ -1246,5 +1247,5 @@ if [[ "$verify_rc" -ne 0 ]]; then
   exit "$verify_rc"
 fi
 
-printf '✓ [gh-pr-merge-guard] PR #%s DDL pre-merge audit verified\n' "$pr_num" >&2
+printf '✓ [gh-pr-merge-guard] PR #%s mechanical DDL safety check passed (0 LLM calls)\n' "$pr_num" >&2
 _exec_locked_merge "$headRefOid" 0
