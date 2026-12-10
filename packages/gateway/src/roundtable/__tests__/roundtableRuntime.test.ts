@@ -718,16 +718,16 @@ describe('roundtableHandoff path traversal guard & tail injection', () => {
   })
 })
 
-describe('Roundtable effort ceilings, budget prompts, and opt-in timeout', () => {
-  it('caps inherited member xhigh to high, caps planner effort at medium, and preserves explicit seat/judge efforts', async () => {
+describe('Roundtable effort inheritance, deep-analysis prompts, and swarm-aligned idle-watchdog timeout', () => {
+  it('inherits parent xhigh without hidden downgrade across planner, members, and judge while preserving explicit overrides', async () => {
     assert.equal(resolveRoundtablePlannerEffort(undefined), 'medium')
-    assert.equal(resolveRoundtablePlannerEffort('xhigh'), 'medium')
-    assert.equal(resolveRoundtablePlannerEffort('high'), 'medium')
+    assert.equal(resolveRoundtablePlannerEffort('xhigh'), 'xhigh')
+    assert.equal(resolveRoundtablePlannerEffort('high'), 'high')
     assert.equal(resolveRoundtablePlannerEffort('medium'), 'medium')
     assert.equal(resolveRoundtablePlannerEffort('low'), 'low')
 
     assert.equal(resolveRoundtableMemberEffort(undefined), 'medium')
-    assert.equal(resolveRoundtableMemberEffort('xhigh'), 'high')
+    assert.equal(resolveRoundtableMemberEffort('xhigh'), 'xhigh')
     assert.equal(resolveRoundtableMemberEffort('high'), 'high')
     assert.equal(resolveRoundtableMemberEffort('low'), 'low')
     assert.equal(resolveRoundtableMemberEffort('max'), 'medium')
@@ -745,7 +745,7 @@ describe('Roundtable effort ceilings, budget prompts, and opt-in timeout', () =>
 
     const workspaceDir = makeTempDir('rt-effort-')
     const members = makeMembers()
-    members[1]!.effort = 'xhigh'
+    members[1]!.effort = 'high'
     const memberEfforts = new Map<string, string | undefined>()
     let judgeEffortSeen: string | undefined
 
@@ -772,9 +772,9 @@ describe('Roundtable effort ceilings, budget prompts, and opt-in timeout', () =>
 
     const outcome = await session.runInitial()
     assert.equal(outcome.stage, 'concluded')
-    assert.equal(memberEfforts.get('architect'), 'high')
-    assert.equal(memberEfforts.get('critic'), 'xhigh')
-    assert.equal(memberEfforts.get('builder'), 'high')
+    assert.equal(memberEfforts.get('architect'), 'xhigh')
+    assert.equal(memberEfforts.get('critic'), 'high')
+    assert.equal(memberEfforts.get('builder'), 'xhigh')
     assert.equal(judgeEffortSeen, 'xhigh')
   })
 
@@ -863,10 +863,10 @@ describe('Roundtable effort ceilings, budget prompts, and opt-in timeout', () =>
     assert.match(concludePrompt, /SHARED_BRIEFING_FACT/)
   })
 
-  it('defaults memberTurnTimeoutMs to 300s (with 0 escape hatch) and marks timed-out seat stopped/failed in snapshot & artifacts', async () => {
-    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, 300_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), 300_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), 300_000)
+  it('disables short wall-clock memberTurnTimeoutMs by default (relying on delegate idle watchdog) while supporting explicit opt-in timeouts and marking timed-out seat stopped/failed in snapshot & artifacts', async () => {
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '45000'), 45_000)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '0'), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(0, '45000'), undefined)
@@ -1615,7 +1615,7 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
     for (const p of [r1, r2, steer]) {
       assert.match(p, /严禁尝试写入任何文件或附件/)
       assert.match(p, /generated\//)
-      assert.match(p, /只读核查不超过数次关键读取即可收口/)
+      assert.match(p, /严禁对同一失败命令或不可读归档反复试错空转/)
       assert.match(p, /全部观点直接以精炼正文/)
     }
     assert.match(r2, /### 议题目标/)
@@ -1642,8 +1642,10 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
     assert.equal(normalizeDelegateMaxTurns(0), undefined)
     assert.equal(normalizeDelegateMaxTurns(-5), undefined)
 
-    // 2) Gateway executors pass planner=20, member=20, judge=8 and mint fresh sessionKey when resumeSessionKey is cleared
-    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS, 20)
+    // 2) Gateway executors pass planner=60, member=80, judge=20 and mint fresh sessionKey when resumeSessionKey is cleared
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS, 80)
+    assert.equal(DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS, 60)
+    assert.equal(DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS, 20)
     const capturedCalls: Array<Record<string, unknown>> = []
     const executors = createGatewayRoundtableExecutors({
       host: {
@@ -2003,14 +2005,15 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
   })
 })
 
-describe('Roundtable P0/P1/P2 runtime guards (effort cap, retry framing, absent seats, usage, naming & archives)', () => {
-  it('caps Phase 0 planner effort at medium even when parent is xhigh, scales high-effort timeout to 360s, and injects budget & archive guidance', async () => {
-    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS, 20)
-    assert.equal(DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS, 360_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'medium'), 300_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'high'), 360_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'xhigh'), 360_000)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(0, undefined, 'high'), undefined)
+describe('Roundtable P0/P1/P2 runtime guards (swarm-aligned depth, retry framing, absent seats, usage, naming & archives)', () => {
+  it('preserves user xhigh effort without hidden downgrade, disables default wall-clock cutoff, and injects anti-loop & archive guidance without file-count caps', async () => {
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS, 80)
+    assert.equal(DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS, undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'medium'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'high'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined, 'xhigh'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '180000', 'high'), 180_000)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(0, '180000', 'high'), undefined)
 
     const workspaceDir = makeTempDir('rt-p0-cap-')
     let plannerEffortSeen: string | undefined
@@ -2038,7 +2041,7 @@ describe('Roundtable P0/P1/P2 runtime guards (effort cap, retry framing, absent 
           ok: true,
           output: JSON.stringify({
             briefing: '发现 dataset.zip，只读沙箱不可解包。',
-            rationale: '快速摸排后组局',
+            rationale: '深入摸排后组局',
             members: [
               {
                 name: 'code-auditor',
@@ -2077,13 +2080,13 @@ describe('Roundtable P0/P1/P2 runtime guards (effort cap, retry framing, absent 
 
     const outcome = await session.runInitial()
     assert.equal(outcome.stage, 'concluded')
-    assert.equal(plannerEffortSeen, 'medium', 'Phase 0 planner effort must cap at medium under xhigh parent')
-    assert.match(plannerPromptSeen, /8~12 次/)
+    assert.equal(plannerEffortSeen, 'xhigh', 'Phase 0 planner effort must inherit parent xhigh without hidden downgrade')
+    assert.doesNotMatch(plannerPromptSeen, /8~12 次/)
     assert.match(plannerPromptSeen, /\.zip/)
     assert.match(plannerPromptSeen, /严禁.*反复调用 Bash/)
-    assert.match(openingPromptSeen, /步数上限为 20 步/)
-    assert.match(openingPromptSeen, /时间预算为 360 秒/)
-    assert.match(openingPromptSeen, /5~8 个关键文件/)
+    assert.match(openingPromptSeen, /防死循环步数兜底为 80 步/)
+    assert.doesNotMatch(openingPromptSeen, /时间预算为/)
+    assert.doesNotMatch(openingPromptSeen, /5~8 个关键文件/)
     assert.match(openingPromptSeen, /\.zip/)
     assert.match(judgePromptSeen, /\.zip/)
 
@@ -2177,7 +2180,7 @@ describe('Roundtable P0/P1/P2 runtime guards (effort cap, retry framing, absent 
     assert.match(judgePromptSeen, /缺席席位与未覆盖审校维度告警/)
     assert.match(judgePromptSeen, /风险审查/)
     assert.match(judgePromptSeen, /累计失败\/超时 2 次/)
-    assert.match(judgePromptSeen, /工具步数达到上限（max_turns=20）/)
+    assert.match(judgePromptSeen, /工具步数达到上限（max_turns=80）/)
 
     // Final summary & resolution artifact must prominently show missing review dimension alert at top
     assert.match(outcome.summaryText, /核心审校维度缺失告警/)

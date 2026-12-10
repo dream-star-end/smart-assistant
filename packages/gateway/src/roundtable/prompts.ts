@@ -12,15 +12,15 @@ export const ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE =
   '**只读沙箱与压缩归档边界**：当前回合运行在严格只读沙箱中，不支持执行 shell/Bash 命令解包 `.zip`/`.tar.gz`/`.tgz`/`.7z` 等压缩归档或写入临时目录。若工作区存在无法直接读取的归档文件，**严禁**反复调用 Bash 或命令工具试错消耗步数与时间；请立即记录归档路径与不可直读限制，基于工作区已解压源码或文本完成审查，并在结论中提示用户解压后针对性补审。'
 
 function formatBudgetDisciplineLine(opts: { maxTurns?: number; timeoutMs?: number }): string {
-  const budgetParts: string[] = []
+  const guardParts: string[] = []
   if (typeof opts.maxTurns === 'number' && Number.isFinite(opts.maxTurns) && opts.maxTurns > 0) {
-    budgetParts.push(`步数上限为 ${Math.floor(opts.maxTurns)} 步`)
+    guardParts.push(`防死循环步数兜底为 ${Math.floor(opts.maxTurns)} 步`)
   }
   if (typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) {
-    budgetParts.push(`时间预算为 ${Math.max(1, Math.round(opts.timeoutMs / 1000))} 秒`)
+    guardParts.push(`显式单轮超时为 ${Math.max(1, Math.round(opts.timeoutMs / 1000))} 秒`)
   }
-  const budgetPrefix = budgetParts.length > 0 ? `本轮${budgetParts.join('、')}。` : ''
-  return `**预算与软收尾纪律**：${budgetPrefix}请在前半段预算内完成核心文件核查，集中抽查 5~8 个关键文件后必须留足余量直接输出结构化审查结论，严禁持续翻阅文件直至撞限导致空输出。`
+  const guardPrefix = guardParts.length > 0 ? `（${guardParts.join('，')}）` : ''
+  return `**深度核查与防空转纪律**${guardPrefix}：请按议题复杂度充分核实关键源码与证据后再下结论，确保分析深入扎实；优先复用共享摸排简报，**严禁对同一失败命令或不可读归档反复试错空转**，完成核查后请直接输出完整、结构化的审查结论。`
 }
 
 function formatAbsentSeatsSection(absentSeats?: readonly RoundtableAbsentSeat[]): string | null {
@@ -107,7 +107,7 @@ export function buildBlindOpeningPrompt(opts: {
     '',
     '### 第 1 轮规则（独立盲投）',
     '1. 本轮为**独立盲投**，你看不到其他成员的观点，请完全独立地提出你的核心判断与方案。',
-    '2. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于上方共享摸排简报展开分析，只读核查不超过数次关键读取即可收口，避免无意义重复全仓扫描。',
+    '2. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于上方共享摸排简报展开深入核查，按需读取关键源码佐证观点，避免无意义重复试错。',
     `3. ${formatBudgetDisciplineLine({ maxTurns: opts.maxTurns, timeoutMs: opts.timeoutMs })}`,
     `4. ${ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE}`,
     '5. 请在回复最开头标注 `[tag: position]`，清晰阐述你的方案、关键理由、潜在风险与可落地建议，不做无谓客套；发言保持精炼高密度（建议 400~800 字）。',
@@ -180,7 +180,7 @@ export function buildCrossExamPrompt(opts: {
   lines.push(
     '',
     '### 本轮交锋要求',
-    '1. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于共享摸排简报、活体白板与上轮发言直奔分歧，只读核查不超过数次关键读取即可收口，避免无意义重复全仓扫描。',
+    '1. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于共享摸排简报、活体白板与上轮发言直奔分歧，按需只读核查关键证据，避免无意义重复试错。',
     `2. ${formatBudgetDisciplineLine({ maxTurns: opts.maxTurns, timeoutMs: opts.timeoutMs })}`,
     `3. ${ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE}`,
     '4. 请在开头标注最贴切的观点标签：`[tag: challenge]`（质疑/挑刺）、`[tag: support]`（补充/强化）或 `[tag: synthesis]`（综合/收敛）。可用 `@成员代号` 直接回应具体观点。',
@@ -232,7 +232,7 @@ export function buildSteerResponsePrompt(opts: {
     '### 主席指示 / 追问',
     opts.steerPost.text,
     '',
-    '请严格遵守只读纪律（严禁修改工作区文件，严禁尝试写入任何文件或附件，包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），只读核查不超过数次关键读取即可收口，全部观点直接以精炼正文回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
+    '请严格遵守只读纪律（严禁修改工作区文件，严禁尝试写入任何文件或附件，包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），按需只读核查关键证据，全部观点直接以精炼正文回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
     formatBudgetDisciplineLine({ maxTurns: opts.maxTurns, timeoutMs: opts.timeoutMs }),
     ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE,
   )

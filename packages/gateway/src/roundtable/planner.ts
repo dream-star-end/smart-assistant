@@ -2,7 +2,7 @@
  * Roundtable Phase 0 pre-briefing & dynamic panel planner (`planner.ts`).
  *
  * Responsibilities:
- * - Effort, member turn timeout (default 300s, `0` disables), and anti-loop maxTurns defaults
+ * - Effort inheritance (no hidden downgrade), opt-in wall-clock timeout (default disabled, relying on delegate idle watchdog like swarm), and high anti-loop maxTurns backstops
  * - Candidate installed experts & routable cross-family models collection
  * - Phase 0 prompt construction (supporting both dynamic assembly and locked user expert teams)
  * - Robust JSON extraction, strict model/agent/effort validation, and safe cross-family fallback
@@ -38,12 +38,12 @@ import type {
 export const ROUNDTABLE_PLANNER_AGENT = 'chair-planner'
 export const ROUNDTABLE_PLANNER_FALLBACK_RATIONALE =
   '主模型摸排组局未返回有效方案，已自动回退默认跨家族阵容。'
-export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS = 300_000
-export const DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS = 360_000
+export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS: number | undefined = undefined
+export const DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS: number | undefined = undefined
 export const ROUNDTABLE_MEMBER_TIMEOUT_ERROR = '本轮思考或检索超时（已跳过，避免阻塞全桌）'
-export const DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS = 20
-export const DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS = 20
-export const DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS = 8
+export const DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS = 80
+export const DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS = 60
+export const DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS = 20
 export const ROUNDTABLE_MEMBER_STANCE_MAX_CHARS = 360
 
 const VALID_ROUNDTABLE_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh'])
@@ -57,7 +57,7 @@ export function normalizeRoundtableEffort(raw: unknown): string | undefined {
 
 export function resolveRoundtablePlannerEffort(parentEffort?: string): string {
   const parent = normalizeRoundtableEffort(parentEffort)
-  if (parent === 'low') return 'low'
+  if (parent) return parent
   return 'medium'
 }
 
@@ -65,7 +65,6 @@ export function resolveRoundtableMemberEffort(parentEffort?: string, memberEffor
   const explicit = memberEffort?.trim()
   if (explicit) return explicit
   const parent = normalizeRoundtableEffort(parentEffort)
-  if (parent === 'xhigh') return 'high'
   if (parent) return parent
   return 'medium'
 }
@@ -81,7 +80,7 @@ export function resolveRoundtableJudgeEffort(parentEffort?: string, judgeEffort?
 export function resolveRoundtableMemberTurnTimeoutMs(
   configured?: number,
   envValue: string | undefined = process.env.OPENCLAUDE_ROUNDTABLE_MEMBER_TIMEOUT_MS,
-  effort?: string,
+  _effort?: string,
 ): number | undefined {
   if (configured !== undefined) {
     if (typeof configured === 'number' && Number.isFinite(configured)) {
@@ -94,10 +93,8 @@ export function resolveRoundtableMemberTurnTimeoutMs(
       return parsed > 0 ? Math.max(1, Math.floor(parsed)) : undefined
     }
   }
-  const normalizedEffort = normalizeRoundtableEffort(effort)
-  if (normalizedEffort === 'high' || normalizedEffort === 'xhigh') {
-    return DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS
-  }
+  // Align with Swarm: do NOT enforce a short wall-clock cutoff while a seat is actively reasoning
+  // or reading files; rely on delegate turnExecutor's idle-activity watchdog to catch real hangs.
   return DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS
 }
 
@@ -207,7 +204,7 @@ export function buildPlannerPrompt(opts: BuildPlannerPromptOptions): string {
   const lines: string[] = [
     '你是这场多模型圆桌讨论（Roundtable）的**Phase 0 会前摸排与组局主模型**。',
     '在各位圆桌成员开始第 1 轮独立盲投前，请先完成两件事：',
-    '1. **按需只读摸排（预算约束）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略）！若议题涉及当前代码库、架构、配置或工程问题，请仅做**目录结构与入口级快速定位**，将只读工具调用控制在 **8~12 次**以内完成，**不要逐行通读全部代码**，留足余量输出 JSON 组局方案；若议题是纯策略、概念、产品或写作讨论，可跳过查仓直接梳理问题框架、前提约束与待辩论焦点。',
+    '1. **按需只读摸排**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略）！若议题涉及当前代码库、架构、配置或工程问题，请按议题复杂度深入核实关键目录结构、核心入口与争议模块，提炼高价值事实形成共享简报（避免后续成员重复摸排，同时严禁对失败命令或不可读归档反复试错空转）；若议题是纯策略、概念、产品或写作讨论，可跳过查仓直接梳理问题框架、前提约束与待辩论焦点。',
     `2. ${ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE} 若发现工作区存在未解压归档文件，务必在 \`briefing\` 中明确标明归档路径与不可直读限制，避免后续成员重复试错。`,
     '3. **动态组局与简报产出**：将核实到的关键事实整理为共享简报 `briefing`（供全体成员复用，避免各席位重复摸排），并规划最契合本议题的圆桌阵容、模型搭配、每席思考强度与建议周期轮数。',
     '',
@@ -221,7 +218,7 @@ export function buildPlannerPrompt(opts: BuildPlannerPromptOptions): string {
   if (opts.parentEffort) {
     lines.push(
       '',
-      `- 当前会话思考强度参考：\`${opts.parentEffort}\`（常规审校席位推荐按职责分配 \`medium\` 或 \`high\`，避免全员 \`xhigh\` 触发单轮超时；仅在确有深层推演需求的核心席位谨慎选用 \`xhigh\`）`,
+      `- 当前会话思考强度参考：\`${opts.parentEffort}\`（请尊重该思考强度，按各席位职责复杂度合理分配 \`low | medium | high | xhigh\`，核心深度分析席位可直接使用 \`${opts.parentEffort}\`）`,
     )
   }
 
