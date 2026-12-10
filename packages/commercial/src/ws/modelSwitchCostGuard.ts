@@ -17,6 +17,10 @@ export async function checkModelSwitchFrame(
     targetModel: string | null
     text: string
     temporaryImageFeature: boolean
+    /** Headless system callbacks (cron_origin / lease-callback) have no interactive UI for
+     *  modelSwitchConsent; waive MODEL_SWITCH_CONFIRMATION_REQUIRED while preserving balance,
+     *  target authorization, and fail-closed availability checks. */
+    waiveInteractiveConfirmation?: boolean
   },
 ): Promise<{ code: string; message: string } | null> {
   if (!service || input.temporaryImageFeature) return null
@@ -55,6 +59,13 @@ export async function checkModelSwitchFrame(
     )
     return null
   } catch (error) {
+    if (
+      input.waiveInteractiveConfirmation === true &&
+      error instanceof ModelSwitchCostError &&
+      error.code === 'MODEL_SWITCH_CONFIRMATION_REQUIRED'
+    ) {
+      return null
+    }
     return {
       code: error instanceof ModelSwitchCostError ? error.code : 'MODEL_SWITCH_UNAVAILABLE',
       message: error instanceof ModelSwitchCostError ? error.message : '费用确认暂不可用，请重试',

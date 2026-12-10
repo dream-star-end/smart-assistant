@@ -6,7 +6,7 @@
 # **不提供 wait 子命令**:阻塞等待是守护进程的事,不是会话的事。
 #
 # 用法:
-#   oc-lease register --resource deploy:selfhost --mode ride --sha <40hex> [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none [--release-policy user-impact-only]] [--allow-inflight] [--owner TAG]
+#   oc-lease register --resource deploy:selfhost --mode ride --sha <40hex> [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
 #   oc-lease cancel   --id ID [--owner TAG]
 #   oc-lease train    list | resolve --id TR --as committed|failed --reason "..."
@@ -20,16 +20,16 @@ source "$SCRIPT_DIR/v5-lease-lib.sh"
 
 usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-# 会话键:OC_SESSION_KEY 与 CCB OPENCLAUDE_SESSION_KEY 同源；只支持 webchat dm。
+# 会话键:支持 OC_V5_LEASE_CALLBACK_SESSION / OC_SESSION_KEY / CCB OPENCLAUDE_SESSION_KEY；只支持 webchat dm。
 detect_session_key() {
-  local sk="${OC_SESSION_KEY:-${OPENCLAUDE_SESSION_KEY:-}}"
+  local sk="${OC_V5_LEASE_CALLBACK_SESSION:-${OC_SESSION_KEY:-${OPENCLAUDE_SESSION_KEY:-}}}"
   [[ -n "$sk" ]] || return 1
-  [[ "$sk" =~ ^agent:[A-Za-z0-9_-]+:webchat:dm:[A-Za-z0-9_-]+$ ]] || return 1
+  lease_valid_session_key "$sk" || return 1
   printf '%s\n' "$sk"
 }
 
 cmd_register() {
-  local resource="" mode="ride" sha="" ticket="" callback="auto" owner="" uid="${OC_USER_ID:-}" lane="auto"
+  local resource="" mode="ride" sha="" ticket="" callback="auto" callback_session="" owner="" uid="${OC_USER_ID:-}" lane="auto"
   local release_policy="" requested_mode=legacy result_meta="" allow_inflight=0 requested_cutover=wait
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -42,6 +42,13 @@ cmd_register() {
         local _lane_v="${1#--lane=}"
         lease_valid_lane "$_lane_v" || lease_die "--lane 必须是 auto|fast|full(当前:$_lane_v)"
         lane="$_lane_v"; shift ;;
+      --callback-session)
+        [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--callback-session 缺值'
+        callback_session="$2"; shift 2 ;;
+      --callback-session=*)
+        callback_session="${1#--callback-session=}"
+        [[ -n "$callback_session" ]] || lease_die '--callback-session 缺值'
+        shift ;;
       --release-policy)
         [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--release-policy 缺值'
         [[ -z "$release_policy" ]] || lease_die '--release-policy 不能重复'
@@ -63,8 +70,13 @@ cmd_register() {
   lease_valid_sha "$sha" || lease_die "--sha 必须是 40 位小写 sha"
   [[ "$uid" =~ ^[1-9][0-9]{0,18}$ ]] || lease_die "缺少/非法 uid(OC_USER_ID 未注入,或用 --uid)"
   [[ "$callback" == auto || "$callback" == none ]] || lease_die "--callback 必须是 auto|none"
+  if [[ -n "$callback_session" ]]; then
+    lease_valid_session_key "$callback_session" || lease_die "非法 --callback-session:$callback_session(格式应为 agent:<id>:webchat:dm:<sid>)"
+  fi
   [[ -z "$ticket" || "$ticket" =~ ^[A-Z0-9]+-[0-9]+$ ]] || lease_die "--ticket 格式应为 OCV5-123"
-  local sk_tail="${OC_SESSION_KEY:-${OPENCLAUDE_SESSION_KEY:-}}"; sk_tail="${sk_tail##*:}"
+  local explicit_owner="$owner"
+  local sk_hint="${callback_session:-${OC_V5_LEASE_CALLBACK_SESSION:-${OC_SESSION_KEY:-${OPENCLAUDE_SESSION_KEY:-}}}}"
+  local sk_tail="${sk_hint##*:}"
   owner="${owner:-$sk_tail}"; owner="${owner:-uid$uid}"
   lease_valid_label "$owner" || lease_die "非法 owner:$owner"
 
@@ -97,9 +109,24 @@ cmd_register() {
   fi
 
   # 3) 回调落点。
-  local sk="" cb_note
+  local sk="" sk_source="" cb_note
   if [[ "$callback" == auto ]]; then
-    if sk="$(detect_session_key)"; then
+    if [[ -n "$callback_session" ]]; then
+      sk="$callback_session"
+      sk_source="flag"
+    elif sk="$(detect_session_key)"; then
+      sk_source="env"
+    elif [[ -n "$ticket" ]] && sk="$(lease_lookup_ticket_origin_session "$uid" "$ticket")"; then
+      sk_source="ticket"
+      if [[ -z "$explicit_owner" ]]; then
+        local resolved_tail="${sk##*:}"
+        if lease_valid_label "$resolved_tail"; then
+          owner="$resolved_tail"
+        fi
+      fi
+    fi
+
+    if [[ -n "$sk" ]]; then
       local agent sid response code kind payload
       agent="${sk#agent:}"; agent="${agent%%:*}"; sid="${sk##*:}"
       payload="$(jq -cn --arg uid "$uid" --arg sid "$sid" --arg agent "$agent" '{uid:$uid,sessionId:$sid,agentId:$agent}')"
@@ -111,13 +138,17 @@ cmd_register() {
       [[ "$code:$kind" == 200:validated ]] || {
         echo "✗ 原会话归属/回调校验失败(http=$code kind=${kind:-?})，未登记。" >&2; exit 3;
       }
-      cb_note="回调:已校验归属，结果将唤醒原会话 $sk；不可投递时明确降级到面板 ${ticket:-无单}"
+      if [[ "$sk_source" == "ticket" ]]; then
+        cb_note="回调:已从工单 $ticket 反查并校验归属，结果将唤醒原会话 $sk；不可投递时明确降级到面板 $ticket"
+      else
+        cb_note="回调:已校验归属，结果将唤醒原会话 $sk；不可投递时明确降级到面板 ${ticket:-无单}"
+      fi
     else
       sk=""
       if [[ -n "$ticket" ]]; then
-        cb_note="回调:当前引擎未注入 OC_SESSION_KEY,降级为面板评论 $ticket"
+        cb_note="回调:当前引擎未注入 OC_SESSION_KEY 且工单 $ticket 未查到有效原会话,降级为面板评论 $ticket"
       else
-        lease_die "无会话键且无 --ticket：请传真实会话上下文，或显式 --callback none 仅记日志"
+        lease_die "无会话键且无 --ticket：请传真实会话上下文（--callback-session / OC_SESSION_KEY），或显式 --callback none 仅记日志"
       fi
     fi
   else

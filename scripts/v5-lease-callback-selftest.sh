@@ -24,6 +24,8 @@ case "$mode" in
  404) printf '{"error":"not found"}\n404' ;;
  unavailable) printf '{"kind":"no_transport"}\n200' ;;
  prevfail) printf '{"kind":"failed","reason":"previously_failed"}\n200' ;;
+ modelswitchconfirm) printf '{"kind":"failed","reason":"MODEL_SWITCH_CONFIRMATION_REQUIRED"}\n200' ;;
+ modelswitchbalance) printf '{"kind":"failed","reason":"MODEL_SWITCH_INSUFFICIENT_BALANCE"}\n200' ;;
  transientfail) printf '{"kind":"failed","reason":"delivery_unknown"}\n200' ;;
  fail) echo "connection lost" >&2; exit 7 ;;
  *) printf '{"kind":"%s"}\n200' "$mode" ;;
@@ -33,7 +35,12 @@ cat >"$T/bin/task" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 case "$1 $2" in
- "ticket get") cat "$FAKE_LEASE_ROOT/comments" 2>/dev/null || true ;;
+ "ticket get")
+   if [[ -f "$FAKE_LEASE_ROOT/ticket_get_json" ]]; then
+     cat "$FAKE_LEASE_ROOT/ticket_get_json"
+   else
+     cat "$FAKE_LEASE_ROOT/comments" 2>/dev/null || true
+   fi ;;
  "ticket comment")
    printf '%s\n' "$5" >>"$FAKE_LEASE_ROOT/comments"
    if [[ -f "$FAKE_LEASE_ROOT/drop" ]]; then rm "$FAKE_LEASE_ROOT/drop"; exit 1; fi ;;
@@ -76,6 +83,16 @@ deliver_outbox
 eq "$(q 'SELECT status FROM outbox;')" fallback_ticket "previously_failed delivers explicit fallback ticket comment"
 eq "$(grep -c 'lease-outbox' "$T/comments")" 1 "previously_failed writes one fallback comment"
 eq "$(grep -c 'previously_failed' "$T/comments")" 1 "previously_failed reason recorded in fallback comment"
+reset; echo modelswitchconfirm >"$T/mode"; deliver_outbox
+eq "$(q 'SELECT target_kind FROM outbox;')" ticket "MODEL_SWITCH_CONFIRMATION_REQUIRED falls back immediately instead of retrying"
+deliver_outbox
+eq "$(q 'SELECT status FROM outbox;')" fallback_ticket "MODEL_SWITCH_CONFIRMATION_REQUIRED delivers fallback ticket comment"
+eq "$(grep -c 'MODEL_SWITCH_CONFIRMATION_REQUIRED' "$T/comments")" 1 "MODEL_SWITCH_CONFIRMATION_REQUIRED recorded in fallback comment"
+reset; echo modelswitchbalance >"$T/mode"; deliver_outbox
+eq "$(q 'SELECT target_kind FROM outbox;')" ticket "MODEL_SWITCH_INSUFFICIENT_BALANCE falls back immediately instead of retrying"
+deliver_outbox
+eq "$(q 'SELECT status FROM outbox;')" fallback_ticket "MODEL_SWITCH_INSUFFICIENT_BALANCE delivers fallback ticket comment"
+eq "$(grep -c 'MODEL_SWITCH_INSUFFICIENT_BALANCE' "$T/comments")" 1 "MODEL_SWITCH_INSUFFICIENT_BALANCE recorded in fallback comment"
 reset; echo fail >"$T/mode"; deliver_outbox
 eq "$(q 'SELECT attempts FROM outbox;')" 1 "curl failure retries"
 reset; echo gone >"$T/mode"; deliver_outbox
@@ -117,4 +134,53 @@ bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" 
 eq "$(q 'SELECT callback_session_key FROM lease;')" agent:main:webchat:dm:webtest "CCB existing alias binds origin session"
 bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-133 >"$T/register.log"
 eq "$(q 'SELECT count(*) FROM lease;')" 1 "register idempotent"
+
+# OCV5-1186: --callback-session explicit flag (overrides env, validates format) & ticket originSessionKey lookup
+q "DELETE FROM outbox; DELETE FROM lease;"
+set +e
+bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-133 --callback-session "invalid-session" >"$T/register.log" 2>&1
+bad_rc=$?
+set -e
+eq "$bad_rc" 2 "invalid --callback-session rejected with exit 2"
+eq "$(q 'SELECT count(*) FROM lease;')" 0 "invalid --callback-session inserts nothing"
+
+export OC_SESSION_KEY=agent:main:webchat:dm:fromenv
+export OPENCLAUDE_SESSION_KEY=agent:main:webchat:dm:fromccb
+echo validated >"$T/mode"
+bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-133 --callback-session agent:coding-assistant:webchat:dm:fromflag >"$T/register.log"
+eq "$(q 'SELECT callback_session_key FROM lease;')" agent:coding-assistant:webchat:dm:fromflag "--callback-session overrides OC_SESSION_KEY/OPENCLAUDE_SESSION_KEY"
+
+q "DELETE FROM outbox; DELETE FROM lease;"
+unset OC_SESSION_KEY OPENCLAUDE_SESSION_KEY
+OC_V5_LEASE_CALLBACK_SESSION=agent:main:webchat:dm:frompassthrough bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-133 >"$T/register.log"
+eq "$(q 'SELECT callback_session_key FROM lease;')" agent:main:webchat:dm:frompassthrough "OC_V5_LEASE_CALLBACK_SESSION env passthrough binds origin session"
+
+# Ticket originSessionKey auto-lookup when env vars are missing (cross-host case)
+q "DELETE FROM outbox; DELETE FROM lease;"
+unset OC_SESSION_KEY OPENCLAUDE_SESSION_KEY OC_V5_LEASE_CALLBACK_SESSION
+printf '{"schemaVersion":1,"ok":true,"ticket":{"identifier":"OCV5-1186","originSessionKey":"agent:main:webchat:dm:fromticket"}}\n' >"$T/ticket_get_json"
+echo gone >"$T/mode"
+if bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-1186 >"$T/register.log" 2>&1; then
+  echo "FAIL ticket-resolved session with gone ownership should not register"; exit 1
+fi
+eq "$(q 'SELECT count(*) FROM lease;')" 0 "ticket-resolved session still enforces ownership validation"
+echo validated >"$T/mode"
+bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-1186 >"$T/register.log"
+eq "$(q 'SELECT callback_session_key FROM lease;')" agent:main:webchat:dm:fromticket "ticket originSessionKey auto-lookup binds callback_session_key"
+
+# Quiet fallback to ticket comment when ticket has no valid originSessionKey or task CLI is unavailable
+q "DELETE FROM outbox; DELETE FROM lease;"
+printf '{"schemaVersion":1,"ok":true,"ticket":{"identifier":"OCV5-1186","originSessionKey":null}}\n' >"$T/ticket_get_json"
+bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-1186 >"$T/register.log"
+eq "$(q "SELECT COALESCE(callback_session_key,'NULL') FROM lease;")" NULL "null ticket originSessionKey quietly degrades to ticket comment"
+
+q "DELETE FROM outbox; DELETE FROM lease;"
+printf '{"schemaVersion":1,"ok":true,"ticket":{"identifier":"OCV5-1186","originSessionKey":"bad-non-webchat-key"}}\n' >"$T/ticket_get_json"
+bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-1186 >"$T/register.log"
+eq "$(q "SELECT COALESCE(callback_session_key,'NULL') FROM lease;")" NULL "invalid ticket originSessionKey quietly degrades to ticket comment"
+
+q "DELETE FROM outbox; DELETE FROM lease;"
+rm -f "$T/ticket_get_json"
+OC_V5_LEASE_TASK_CLI=off bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-1186 >"$T/register.log"
+eq "$(q "SELECT COALESCE(callback_session_key,'NULL') FROM lease;")" NULL "unavailable task CLI quietly degrades to ticket comment"
 echo "PASS: $pass assertions"

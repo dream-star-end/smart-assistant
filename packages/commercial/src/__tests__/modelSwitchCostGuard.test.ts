@@ -186,3 +186,47 @@ test('four-state collabMode and legacy swarmMode/teamMode precedence reach Model
     mediaCount: 0,
   })
 })
+
+test('OCV5-1186: waiveInteractiveConfirmation skips MODEL_SWITCH_CONFIRMATION_REQUIRED only, keeping balance/unavailable blocked', async () => {
+  const mkService = (err: unknown) =>
+    ({
+      assertAuthorized: async () => {
+        throw err
+      },
+    }) as unknown as ModelSwitchCostService
+
+  const confirmSvc = mkService(new ModelSwitchCostError('MODEL_SWITCH_CONFIRMATION_REQUIRED', 'confirm'))
+  // Default (interactive) still refuses
+  assert.equal(
+    (await checkModelSwitchFrame(confirmSvc, '765', {}, input))?.code,
+    'MODEL_SWITCH_CONFIRMATION_REQUIRED',
+  )
+  // System callback path waives interactive confirmation
+  assert.equal(
+    await checkModelSwitchFrame(confirmSvc, '765', {}, { ...input, waiveInteractiveConfirmation: true }),
+    null,
+  )
+  // Balance insufficiency and backend unavailability stay blocked even with waiveInteractiveConfirmation
+  assert.equal(
+    (
+      await checkModelSwitchFrame(
+        mkService(new ModelSwitchCostError('MODEL_SWITCH_INSUFFICIENT_BALANCE', 'low')),
+        '765',
+        {},
+        { ...input, waiveInteractiveConfirmation: true },
+      )
+    )?.code,
+    'MODEL_SWITCH_INSUFFICIENT_BALANCE',
+  )
+  assert.equal(
+    (
+      await checkModelSwitchFrame(
+        mkService(new Error('db down')),
+        '765',
+        {},
+        { ...input, waiveInteractiveConfirmation: true },
+      )
+    )?.code,
+    'MODEL_SWITCH_UNAVAILABLE',
+  )
+})

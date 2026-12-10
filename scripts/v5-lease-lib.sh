@@ -29,6 +29,9 @@ LEASE_GRANT_ACK_SECONDS="${OC_V5_LEASE_GRANT_ACK_SECONDS:-600}"          # drive
 LEASE_HEARTBEAT_STALE_SECONDS="${OC_V5_LEASE_HEARTBEAT_STALE_SECONDS:-180}"
 LEASE_NOTIFY_DEADLINE_SECONDS="${OC_V5_LEASE_NOTIFY_DEADLINE_SECONDS:-86400}"
 LEASE_TRAIN_PLANNED_STALE_SECONDS="${OC_V5_LEASE_TRAIN_PLANNED_STALE_SECONDS:-120}"  # planned 无 pid 超此 → failed
+LEASE_TASK_CLI="${OC_V5_LEASE_TASK_CLI:-}"
+LEASE_TASK_CONTAINER_FMT="${OC_V5_LEASE_TASK_CONTAINER_FMT:-oc-v5-u%s}"
+LEASE_TICKET_SESSION_LOOKUP="${OC_V5_LEASE_TICKET_SESSION_LOOKUP:-auto}"
 
 lease_die() { echo "✗ $*" >&2; exit 2; }
 lease_warn() { echo "⚠ $*" >&2; }
@@ -41,7 +44,66 @@ lease_valid_train_id() { [[ "$1" =~ ^tr-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]]; }
 lease_valid_label() { [[ -n "$1" && ${#1} -le 200 && "$1" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; }
 lease_valid_resource() { [[ "$1" =~ ^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$ ]]; }
 lease_valid_lane() { [[ "$1" == auto || "$1" == fast || "$1" == full ]]; }
+lease_valid_session_key() { [[ "$1" =~ ^agent:[A-Za-z0-9_-]+:webchat:dm:[A-Za-z0-9_-]+$ ]]; }
 lease_new_id() { printf '%s-%s-%s' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$(openssl rand -hex 6)"; }
+
+lease_detect_task_cli() {
+  local explicit="${OC_V5_LEASE_TASK_CLI:-$LEASE_TASK_CLI}"
+  if [[ -n "$explicit" ]]; then
+    case "$explicit" in
+      off|none|disabled) return 1 ;;
+    esac
+    printf '%s\n' "$explicit"
+    return 0
+  fi
+  local c
+  for c in /home/agent/.local/bin/oc-task /usr/local/bin/oc-task; do
+    [[ -x "$c" ]] && { printf '%s\n' "$c"; return 0; }
+  done
+  command -v oc-task 2>/dev/null || true
+}
+
+# 只读反查工单 originSessionKey（OCV5-1186）：
+# 仅在返回合法 webchat dm session key 时打印并返回 0；
+# 隔离测试/无面板/无字段/格式不符时一律安静返回 1，由调用方降级回面板评论。
+lease_lookup_ticket_origin_session() { # <uid> <ticket>
+  local uid="$1" ticket="$2"
+  local mode="${OC_V5_LEASE_TICKET_SESSION_LOOKUP:-$LEASE_TICKET_SESSION_LOOKUP}"
+  case "$mode" in
+    0|off|none|false|disabled) return 1 ;;
+  esac
+  [[ "$uid" =~ ^[1-9][0-9]{0,18}$ ]] || return 1
+  [[ "$ticket" =~ ^[A-Z0-9]+-[0-9]+$ ]] || return 1
+  local explicit="${OC_V5_LEASE_TASK_CLI:-$LEASE_TASK_CLI}"
+  case "$explicit" in
+    off|none|disabled) return 1 ;;
+  esac
+  local raw="" sk="" cli=""
+  cli="$(lease_detect_task_cli || true)"
+  if [[ -n "$cli" ]]; then
+    [[ -x "$cli" ]] || return 1
+    if command -v timeout >/dev/null 2>&1; then
+      raw="$(HOME=/home/agent timeout 5 "$cli" ticket get "$ticket" </dev/null 2>/dev/null || true)"
+    else
+      raw="$(HOME=/home/agent "$cli" ticket get "$ticket" </dev/null 2>/dev/null || true)"
+    fi
+  else
+    command -v docker >/dev/null 2>&1 || return 1
+    local fmt="${OC_V5_LEASE_TASK_CONTAINER_FMT:-$LEASE_TASK_CONTAINER_FMT}"
+    local ctr; ctr="$(printf "$fmt" "$uid")"
+    [[ "$(docker inspect -f '{{.State.Running}}' "$ctr" 2>/dev/null || true)" == true ]] || return 1
+    if command -v timeout >/dev/null 2>&1; then
+      raw="$(timeout 5 docker exec -u agent -e HOME=/home/agent "$ctr" /home/agent/.local/bin/oc-task ticket get "$ticket" </dev/null 2>/dev/null || true)"
+    else
+      raw="$(docker exec -u agent -e HOME=/home/agent "$ctr" /home/agent/.local/bin/oc-task ticket get "$ticket" </dev/null 2>/dev/null || true)"
+    fi
+  fi
+  [[ -n "$raw" ]] || return 1
+  sk="$(printf '%s' "$raw" | jq -r '(.ticket.originSessionKey // .originSessionKey // .data.originSessionKey // empty) | select(type == "string")' 2>/dev/null | head -n 1 || true)"
+  [[ -n "$sk" ]] || return 1
+  lease_valid_session_key "$sk" || return 1
+  printf '%s\n' "$sk"
+}
 
 # transport_id 必须满足 protocol isClientMessageId ^[A-Za-z0-9_-]{1,128}$(冒号不行)。
 lease_transport_id() { # <outbox-db-key>
