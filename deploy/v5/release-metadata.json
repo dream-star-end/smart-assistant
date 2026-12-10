@@ -221,6 +221,8 @@
     "20261207095952_gemini_oauth_egress_fk_validate",
     "20261208160000_config_sync_bus",
     "20261208160001_tape_payload_compression_and_tier",
+    "20261209140900_site_pay_plan_b_tables",
+    "20261209140950_site_pay_plan_b_refunds_alerts",
     "20261209141000_site_pay_plan_b",
     "20261209141001_site_pay_credit_ledger_add_check",
     "20261209141002_site_pay_credit_ledger_validate",

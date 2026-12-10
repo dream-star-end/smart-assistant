@@ -2781,17 +2781,28 @@ describe('SitePay Core — WeChat Pay V3 (#23/#01/#02), Sweeper & 4-step Migrati
     )
   })
 
-  test('#16 & #17: 4-step zero-lock migration chain (141000-141003) and lock-safe rollbacks', () => {
+  test('#16 & #17: 6-step zero-lock migration chain (140900-141003) and lock-safe rollbacks', () => {
     const dir = path.dirname(fileURLToPath(import.meta.url))
-    const m0 = readFileSync(path.resolve(dir, '../../db/migrations/20261209141000_site_pay_plan_b.sql'), 'utf8')
+    const m0a = readFileSync(path.resolve(dir, '../../db/migrations/20261209140900_site_pay_plan_b_tables.sql'), 'utf8')
+    const m0b = readFileSync(path.resolve(dir, '../../db/migrations/20261209140950_site_pay_plan_b_refunds_alerts.sql'), 'utf8')
+    const m0c = readFileSync(path.resolve(dir, '../../db/migrations/20261209141000_site_pay_plan_b.sql'), 'utf8')
+    const m0 = `${m0a}\n${m0b}\n${m0c}`
     const m1 = readFileSync(path.resolve(dir, '../../db/migrations/20261209141001_site_pay_credit_ledger_add_check.sql'), 'utf8')
     const m2 = readFileSync(path.resolve(dir, '../../db/migrations/20261209141002_site_pay_credit_ledger_validate.sql'), 'utf8')
     const m3 = readFileSync(path.resolve(dir, '../../db/migrations/20261209141003_site_pay_credit_ledger_swap.sql'), 'utf8')
-    const r0 = readFileSync(path.resolve(dir, '../../db/rollbacks/20261209141000_site_pay_plan_b.sql'), 'utf8')
+    const mOrdersSwap = readFileSync(path.resolve(dir, '../../db/migrations/20261209150003_orders_provider_swap.sql'), 'utf8')
+    const r0a = readFileSync(path.resolve(dir, '../../db/rollbacks/20261209140900_site_pay_plan_b_tables.sql'), 'utf8')
+    const r0b = readFileSync(path.resolve(dir, '../../db/rollbacks/20261209140950_site_pay_plan_b_refunds_alerts.sql'), 'utf8')
+    const r0c = readFileSync(path.resolve(dir, '../../db/rollbacks/20261209141000_site_pay_plan_b.sql'), 'utf8')
     const r3 = readFileSync(path.resolve(dir, '../../db/rollbacks/20261209141003_site_pay_credit_ledger_swap.sql'), 'utf8')
 
-    // Step 0 (141000): ZERO credit_ledger DDL! Contains all 10 tables & new final-review columns
-    assert.ok(m0.includes('-- order-dependency: 20261208160001_tape_payload_compression_and_tier'))
+    // Step 0a+0b+0c (140900 + 140950 + 141000): split <8KB each for full DDL audit visibility; ZERO credit_ledger DDL!
+    assert.ok(Buffer.byteLength(m0a, 'utf8') < 8192, '140900 must stay under 8KB DDL audit window')
+    assert.ok(Buffer.byteLength(m0b, 'utf8') < 8192, '140950 must stay under 8KB DDL audit window')
+    assert.ok(Buffer.byteLength(m0c, 'utf8') < 8192, '141000 must stay under 8KB DDL audit window')
+    assert.ok(m0a.includes('-- order-dependency: 20261208160001_tape_payload_compression_and_tier'))
+    assert.ok(m0b.includes('-- order-dependency: 20261209140900_site_pay_plan_b_tables'))
+    assert.ok(m0c.includes('-- order-dependency: 20261209140950_site_pay_plan_b_refunds_alerts'))
     assert.equal(m0.includes('ALTER TABLE credit_ledger'), false)
     assert.ok(m0.includes('pending_re_review_state'))
     assert.ok(m0.includes('approved_content_summary'))
@@ -2815,15 +2826,25 @@ describe('SitePay Core — WeChat Pay V3 (#23/#01/#02), Sweeper & 4-step Migrati
     assert.ok(m2.includes('-- order-dependency: 20261209141001_site_pay_credit_ledger_add_check'))
     assert.ok(m2.includes('ALTER TABLE credit_ledger VALIDATE CONSTRAINT credit_ledger_reason_check_v2;'))
 
-    // Step 3 (141003): Short swap
+    // Step 3 (141003): Short swap with read-only pg_constraint exact definition preflight
     assert.ok(m3.includes('-- order-dependency: 20261209141002_site_pay_credit_ledger_validate'))
+    assert.ok(m3.includes('pg_get_constraintdef(c.oid)'))
+    assert.ok(m3.includes("'site_earnings_transfer'::text"))
     assert.ok(m3.includes('DROP CONSTRAINT IF EXISTS credit_ledger_reason_check'))
     assert.ok(m3.includes('RENAME CONSTRAINT credit_ledger_reason_check_v2 TO credit_ledger_reason_check'))
 
-    // Rollback 0 locks all 10 tables in ACCESS EXCLUSIVE MODE before emptiness check
-    assert.ok(r0.includes('IN ACCESS EXCLUSIVE MODE;'))
-    assert.ok(r0.includes('EXISTS (SELECT 1 FROM site_pay_refunds)'))
-    assert.ok(r0.includes('EXISTS (SELECT 1 FROM site_payment_configs)'))
+    // Orders provider swap (150003) also verifies exact pg_constraint definition before dropping old check
+    assert.ok(mOrdersSwap.includes('pg_get_constraintdef(c.oid)'))
+    assert.ok(mOrdersSwap.includes("'hupijiao'::text, 'wechat_v3'::text"))
+
+    // Rollbacks 0a, 0b & 0c lock their tables in ACCESS EXCLUSIVE MODE before emptiness check
+    assert.ok(r0a.includes('IN ACCESS EXCLUSIVE MODE;'))
+    assert.ok(r0a.includes('EXISTS (SELECT 1 FROM site_payment_configs)'))
+    assert.ok(r0b.includes('IN ACCESS EXCLUSIVE MODE;'))
+    assert.ok(r0b.includes('EXISTS (SELECT 1 FROM site_pay_refunds)'))
+    assert.ok(r0c.includes('IN ACCESS EXCLUSIVE MODE;'))
+    assert.ok(r0c.includes('EXISTS (SELECT 1 FROM creator_earning_ledger)'))
+    assert.ok(r0c.includes('EXISTS (SELECT 1 FROM creator_payout_requests)'))
 
     // Rollback 3 does NOT run full-table VALIDATE under lock
     assert.ok(r3.includes('NOT VALID;'))
