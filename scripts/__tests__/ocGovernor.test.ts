@@ -3942,7 +3942,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
       }
 
-      // 1) Default budget (64KB/file, 128KB total):
+      // 1) Default budget (256KB/file, 512KB total):
       //    - Full 17KB SQL preserved including tail RULE & GRANT (no truncation)
       //    - Added SQL NOT duplicated in ### Git Diff
       //    - Companion migrations (add_check + validate) auto-attached; rollback excluded
@@ -3974,7 +3974,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       )
       assert.equal(res1.status, 0, `audit should succeed: ${res1.stdout} ${res1.stderr}`)
       const p1 = readFileSync(prompt1Path, 'utf8')
-      assert.match(p1, /单文件上限 64KB，总上限 128KB/)
+      assert.match(p1, /单文件上限 256KB，总上限 512KB/)
       assert.match(p1, /CREATE OR REPLACE RULE site_pay_ledger_no_update/)
       assert.match(p1, /GRANT SELECT, INSERT ON TABLE site_pay_plan_b_ledger TO oc_app_role/)
       assert.doesNotMatch(p1, /\[TRUNCATED/)
@@ -4384,13 +4384,50 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       const minBudgetPrompt = readFileSync(minBudgetPromptPath, 'utf8')
       assert.match(minBudgetPrompt, /AUDITED_BILLING_DIFF_SENTINEL/)
 
-      // (5) Oversized single-file non-SQL diff MUST obey MAX_FILE_BYTES cap (never bypass per-file limit)
-      const bigTs = Array.from({ length: 400 }, (_, i) => `export const line_${i} = '${'x'.repeat(200)}'`).join('\n')
+      // (5) Oversized single-file non-SQL diff:
+      //     (5a) Default budget (256KB/file, 512KB total) fits an ~200KB core billing file diff with ZERO truncation
+      const bigTs = [
+        ...Array.from({ length: 920 }, (_, i) => `export const line_${i} = '${'x'.repeat(200)}'`),
+        'export const BILLING_CORE_TAIL_SENTINEL = true',
+      ].join('\n')
+      assert.ok(Buffer.byteLength(bigTs, 'utf8') > 195 * 1024, 'fixture TS should exceed 195KB (matching largest core repo.ts)')
       writeFileSync(path.join(repoDir, billingRel), `${bigTs}\n`)
       git(['add', billingRel])
       git(['commit', '-m', 'chore: huge billing file diff'])
       const bigDiffSha = git(['rev-parse', 'HEAD'])
 
+      const defaultBigPromptPath = path.join(tmp, 'prompt-default-bigdiff.txt')
+      const defaultBigRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'BILLING_CORE_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          bigDiffSha,
+          '--base-ref',
+          mixedSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(defaultBigPromptPath),
+        },
+      )
+      assert.equal(defaultBigRes.status, 0, defaultBigRes.stderr)
+      const defaultBigPrompt = readFileSync(defaultBigPromptPath, 'utf8')
+      assert.match(defaultBigPrompt, /BILLING_CORE_TAIL_SENTINEL/)
+      assert.doesNotMatch(defaultBigPrompt, /\[TRUNCATED/)
+
+      //     (5b) Explicit tight per-file cap MUST still bound non-SQL diff strictly (never bypass per-file limit)
       const bigDiffPromptPath = path.join(tmp, 'prompt-bigdiff.txt')
       const bigDiffRes = runBash(
         AUDIT_SH,

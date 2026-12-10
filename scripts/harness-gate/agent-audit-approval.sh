@@ -9,7 +9,7 @@
 #     $GOV_ROOT/control/single-trunk-dogfood.json explicitly enables single-trunk dogfood for the
 #     exact current non-prod hostname and matching trunkBranch. Production hosts
 #     (kl-mirror, ser135234097086) remain permanently hard-locked.
-#   - Collects bounded (default <=128KB total, <=64KB per file; env-configurable) read-only
+#   - Collects bounded (default <=512KB total, <=256KB per file; env-configurable up to 2MB/1MB) read-only
 #     git/SQL/companion-migration/breaker context with explicit truncation markers and deduped SQL diffs.
 #   - Invokes either OC_GOVERNOR_AUDIT_CMD (test/override hook) or host `codex exec -s read-only`.
 #   - Strictly parses a single JSON verdict; any timeout, CLI failure, non-JSON, or empty summary
@@ -28,7 +28,7 @@ REPO_ROOT="."
 FILES_JSON="[]"
 REASON=""
 SUMMARY=""
-TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-120}"
+TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-240}"
 MODEL="${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}"
 
 now_iso() {
@@ -304,7 +304,7 @@ PROMPT_FILE="$TMP_DIR/prompt.txt"
 OUT_FILE="$TMP_DIR/out.txt"
 ERR_FILE="$TMP_DIR/err.txt"
 
-# Build bounded (default <=128KB total, <=64KB per file) read-only context & audit prompt
+# Build bounded (default <=512KB total, <=256KB per file) read-only context & audit prompt
 if ! python3 - "$PROMPT_FILE" "$KIND" "$CODE" "$NORM_BRANCH" "$APPROVAL_ID" "$SHA" "$SHA_SET" "$BASE_REF" "$REPO_ROOT" "$FILES_JSON" "$REASON" "$SUMMARY" "$GOV_ROOT" "$SINGLE_TRUNK_DOGFOOD_ACTIVE" <<'PY' 2>"$ERR_FILE"
 import errno, json, os, pathlib, posixpath, re, selectors, stat, subprocess, sys, time
 
@@ -329,14 +329,14 @@ def _parse_bounded_int(env_key: str, default_val: int, min_val: int, max_val: in
         return max_val
     return parsed
 
-MAX_CONTEXT_BYTES = _parse_bounded_int("OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES", 128 * 1024, 4096, 1024 * 1024)
+MAX_CONTEXT_BYTES = _parse_bounded_int("OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES", 512 * 1024, 4096, 2 * 1024 * 1024)
 MAX_FILE_BYTES = min(
-    _parse_bounded_int("OC_GOVERNOR_AUDIT_MAX_FILE_BYTES", 64 * 1024, 1024, 512 * 1024),
+    _parse_bounded_int("OC_GOVERNOR_AUDIT_MAX_FILE_BYTES", 256 * 1024, 1024, 1024 * 1024),
     MAX_CONTEXT_BYTES,
 )
-TRUNCATION_NOTICE_RESERVE = min(2048, max(512, MAX_CONTEXT_BYTES // 8))
-MAX_EXPANDED_AUDITED_FILES = 40
-MAX_COMPANION_FILES = 20
+TRUNCATION_NOTICE_RESERVE = min(4096, max(512, MAX_CONTEXT_BYTES // 8))
+MAX_EXPANDED_AUDITED_FILES = 100
+MAX_COMPANION_FILES = 50
 REGULAR_GIT_MODES = frozenset({"100644", "100755"})
 EXCLUDED_MIGRATION_SEGMENTS = frozenset({"rollbacks", "manual", "compensations", "deferred"})
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -374,7 +374,7 @@ def _is_auto_migration_sql(rel_path: str) -> bool:
         return False
     return True
 
-def run_git_stream_bounded(git_args, max_bytes: int, timeout_sec: float = 15.0) -> tuple[bytes, bool, bool]:
+def run_git_stream_bounded(git_args, max_bytes: int, timeout_sec: float = 30.0) -> tuple[bytes, bool, bool]:
     """Stream up to max_bytes+1 bytes from git stdout with strict wall-clock deadline protection.
     Returns (data_up_to_cap, exceeded_cap, ok).
     """
@@ -461,8 +461,8 @@ def run_git_stream_bounded(git_args, max_bytes: int, timeout_sec: float = 15.0) 
             except Exception:
                 pass
 
-def run_git(git_args, *, binary: bool = False, max_bytes: int = 2 * 1024 * 1024):
-    raw, exceeded, ok = run_git_stream_bounded(git_args, max_bytes=max_bytes, timeout_sec=15.0)
+def run_git(git_args, *, binary: bool = False, max_bytes: int = 4 * 1024 * 1024):
+    raw, exceeded, ok = run_git_stream_bounded(git_args, max_bytes=max_bytes, timeout_sec=30.0)
     if not ok:
         return None
     class _Res:
@@ -721,14 +721,14 @@ if git_ok:
         if all_norm_files:
             lit_specs = [f":(literal){nf}" for nf in all_norm_files[:MAX_EXPANDED_AUDITED_FILES]]
             touched_res = run_git([
-                "log", "--no-merges", "-n", "12", "--date=short",
+                "log", "--no-merges", "-n", "25", "--date=short",
                 "--format=commit %h (%ad) %s%n%b---",
                 range_spec, "--", *lit_specs,
             ])
             touched_txt = touched_res.stdout.strip() if (touched_res and touched_res.returncode == 0) else ""
             if not touched_txt:
                 touched_res = run_git([
-                    "log", "-n", "12", "--date=short",
+                    "log", "-n", "25", "--date=short",
                     "--format=commit %h (%ad) %s%n%b---",
                     range_spec, "--", *lit_specs,
                 ])
@@ -736,19 +736,19 @@ if git_ok:
             if touched_txt:
                 meta_sections.append(
                     f"### Git Commits Touching Audited Files ({resolved_base[:12]}..{sha_trimmed[:12]})\n"
-                    + _bounded(touched_txt, 4096)
+                    + _bounded(touched_txt, 8192)
                 )
                 commit_section_added = True
         else:
             range_msgs = run_git([
-                "log", "--no-merges", "-n", "12", "--date=short",
+                "log", "--no-merges", "-n", "25", "--date=short",
                 "--format=commit %h (%ad) %s%n%b---",
                 range_spec,
             ])
             range_msgs_txt = range_msgs.stdout.strip() if (range_msgs and range_msgs.returncode == 0) else ""
             if not range_msgs_txt:
                 range_msgs = run_git([
-                    "log", "-n", "12", "--date=short",
+                    "log", "-n", "25", "--date=short",
                     "--format=commit %h (%ad) %s%n%b---",
                     range_spec,
                 ])
@@ -756,24 +756,24 @@ if git_ok:
             if range_msgs_txt:
                 meta_sections.append(
                     f"### Git Commit Messages ({resolved_base[:12]}..{sha_trimmed[:12]}, {total_commits} commits)\n"
-                    + _bounded(range_msgs_txt, 4096)
+                    + _bounded(range_msgs_txt, 8192)
                 )
                 commit_section_added = True
 
-        summary_res = run_git(["log", "-n", "30", "--format=%h %s", range_spec])
+        summary_res = run_git(["log", "-n", "60", "--format=%h %s", range_spec])
         if summary_res and summary_res.returncode == 0 and summary_res.stdout.strip():
             note = "(多提交合并发布列车；tip 提交仅代表车尾最后一笔改动，涉及受审文件的变更意图请以上方「Git Commits Touching Audited Files」及实际 SQL/Diff 为准)\n"
             meta_sections.append(
                 f"### Git Commit Range Summary ({resolved_base[:12]}..{sha_trimmed[:12]}, {total_commits} commits)\n"
                 + note
-                + _bounded(summary_res.stdout, 2048)
+                + _bounded(summary_res.stdout, 4096)
             )
             commit_section_added = True
 
     if not commit_section_added:
         msg_res = run_git(["log", "-1", "--format=%B", sha_trimmed])
         if msg_res and msg_res.returncode == 0 and msg_res.stdout.strip():
-            meta_sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:2048])
+            meta_sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:4096])
 
     # Inspect all changed files in range/commit via raw NUL-delimited metadata (exact path + mode + oid).
     changed_meta: dict[str, dict[str, str]] = {}
@@ -789,7 +789,7 @@ if git_ok:
             changed_meta = _parse_raw_z(raw_res.stdout)
             changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
     if changed_meta_truncated:
-        truncated_records.append(("<changed-files-index>", "git raw file list exceeded metadata cap (2MB); companion/diff index incomplete"))
+        truncated_records.append(("<changed-files-index>", "git raw file list exceeded metadata cap (4MB); companion/diff index incomplete"))
 
     all_audited_set = set(all_norm_files)
     expanded_audited = all_norm_files[:MAX_EXPANDED_AUDITED_FILES]
@@ -878,12 +878,12 @@ elif not sha_was_provided and all_norm_files and repo_root and os.path.isdir(rep
 
 if kind == "breaker_unlock":
     for fname in ("breaker.json", "cost-breaker.json", "breaker-card.md"):
-        txt, _, _, _, err = read_regular_bounded_in_root(gov_root, f"control/{fname}", 4096)
+        txt, _, _, _, err = read_regular_bounded_in_root(gov_root, f"control/{fname}", 16384)
         if not err and txt.strip():
             meta_sections.append(f"### Control State: {fname}\n{txt.strip()}")
-    rb_txt, _, _, _, err = read_regular_bounded_in_root(gov_root, "control/rollbacks.jsonl", 4096)
+    rb_txt, _, _, _, err = read_regular_bounded_in_root(gov_root, "control/rollbacks.jsonl", 16384)
     if not err and rb_txt.strip():
-        tail_lines = "\n".join(rb_txt.strip().splitlines()[-10:])
+        tail_lines = "\n".join(rb_txt.strip().splitlines()[-20:])
         meta_sections.append(f"### Recent Rollbacks (tail)\n{tail_lines}")
 
 # Assemble context strictly within MAX_CONTEXT_BYTES using bounded streaming reads:
@@ -1088,10 +1088,10 @@ if truncated_records:
         "### Context Truncation Notice",
         f"以下内容因超出预采集预算（单文件 {MAX_FILE_BYTES // 1024}KB / 总计 {MAX_CONTEXT_BYTES // 1024}KB）或安全限制而被截断/省略；若影响裁决，请在只读沙箱按绑定版本查阅完整内容（`git show {sha_trimmed if valid_sha else 'HEAD'}:<path>` 或 `git diff {base_hint}..{sha_trimmed if valid_sha else 'HEAD'} -- ':(literal)<path>'`），若无法核实必须 reject：",
     ]
-    for p, detail in dedup_trunc[:30]:
+    for p, detail in dedup_trunc[:50]:
         notice_lines.append(f"- {p}: {detail}")
-    if len(dedup_trunc) > 30:
-        notice_lines.append(f"- ... and {len(dedup_trunc) - 30} more truncated/omitted entries (total {len(dedup_trunc)})")
+    if len(dedup_trunc) > 50:
+        notice_lines.append(f"- ... and {len(dedup_trunc) - 50} more truncated/omitted entries (total {len(dedup_trunc)})")
     notice_block = "\n".join(notice_lines)
     sep_len = 2 if assembled else 0
     if used_bytes + sep_len + len(notice_block.encode("utf-8")) <= MAX_CONTEXT_BYTES:
@@ -1280,10 +1280,10 @@ if not isinstance(raw_summary, str):
 summary = " ".join(raw_summary.replace("\r", " ").replace("\n", " ").split()).strip()
 if not summary:
     emit_fail("独立审计 Agent 返回空 summary，按 fail-closed 拦截", "empty summary")
-summary = summary[:400]
+summary = summary[:500]
 
 raw_reason = parsed.get("reason")
-reason = " ".join(str(raw_reason).replace("\r", " ").replace("\n", " ").split()).strip()[:800] if isinstance(raw_reason, str) and raw_reason.strip() else summary
+reason = " ".join(str(raw_reason).replace("\r", " ").replace("\n", " ").split()).strip()[:1600] if isinstance(raw_reason, str) and raw_reason.strip() else summary
 
 raw_risk = parsed.get("riskLevel")
 risk_level = raw_risk if raw_risk in ("low", "medium", "high") else ("low" if verdict == "approve" else "high")
