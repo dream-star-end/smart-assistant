@@ -82,7 +82,7 @@ worker_train_debounce_waiting() { # [lane: fast|full|auto]
   win="$(worker_debounce_window_for_lane "$lane")"
   (( win > 0 )) || return 1
 
-  row="$(lease_sql "SELECT COALESCE(CAST(strftime('%s', MIN(created_at)) AS INTEGER),0)||'|'||CAST(strftime('%s','now') AS INTEGER)||'|'||COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")" || return 1
+  row="$(lease_sql "SELECT COALESCE(CAST(strftime('%s', MIN(COALESCE(json_extract(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.prResolution.resolvedAt'), created_at))) AS INTEGER),0)||'|'||CAST(strftime('%s','now') AS INTEGER)||'|'||COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")" || return 1
   IFS='|' read -r first_epoch now_epoch pending_cnt <<<"$row"
   if [[ -n "${OC_V5_NOW_EPOCH:-}" && "$OC_V5_NOW_EPOCH" =~ ^[0-9]+$ ]]; then
     now_epoch="$OC_V5_NOW_EPOCH"
@@ -135,7 +135,7 @@ _worker_oldest_pending_ride_age_sec() {
     return 0
   fi
   local row="" first_epoch="" now_epoch="" age=0
-  row="$(lease_sql "SELECT COALESCE(CAST(strftime('%s', MIN(created_at)) AS INTEGER),0)||'|'||CAST(strftime('%s','now') AS INTEGER) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" 2>/dev/null || true)"
+  row="$(lease_sql "SELECT COALESCE(CAST(strftime('%s', MIN(COALESCE(json_extract(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.prResolution.resolvedAt'), created_at))) AS INTEGER),0)||'|'||CAST(strftime('%s','now') AS INTEGER) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" 2>/dev/null || true)"
   IFS='|' read -r first_epoch now_epoch <<<"$row"
   if [[ -n "${OC_V5_NOW_EPOCH:-}" && "$OC_V5_NOW_EPOCH" =~ ^[0-9]+$ ]]; then
     now_epoch="$OC_V5_NOW_EPOCH"

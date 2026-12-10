@@ -6,7 +6,7 @@
 # **不提供 wait 子命令**:阻塞等待是守护进程的事,不是会话的事。
 #
 # 用法:
-#   oc-lease register --resource deploy:selfhost --mode ride --sha <40hex> [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
+#   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number>) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
 #   oc-lease cancel   --id ID [--owner TAG]
 #   oc-lease train    list | resolve --id TR --as committed|failed --reason "..."
@@ -29,7 +29,7 @@ detect_session_key() {
 }
 
 cmd_register() {
-  local resource="" mode="ride" sha="" ticket="" callback="auto" callback_session="" owner="" uid="${OC_USER_ID:-}" lane="auto"
+  local resource="" mode="ride" sha="" pr_num="" ticket="" callback="auto" callback_session="" owner="" uid="${OC_USER_ID:-}" lane="auto"
   local release_policy="" requested_mode=legacy result_meta="" allow_inflight=0 requested_cutover=wait
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -54,6 +54,14 @@ cmd_register() {
         [[ -z "$release_policy" ]] || lease_die '--release-policy 不能重复'
         [[ "$2" == user-impact-only ]] || lease_die '非法 --release-policy'
         release_policy="$2"; requested_mode=user-impact-only; shift 2 ;;
+      --pr)
+        [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--pr 缺值'
+        pr_num="${2#\#}"; shift 2 ;;
+      --pr=*)
+        pr_num="${1#--pr=}"
+        pr_num="${pr_num#\#}"
+        [[ -n "$pr_num" ]] || lease_die '--pr 缺值'
+        shift ;;
       --resource) resource="${2:-}"; shift 2 ;;
       --mode) mode="${2:-}"; shift 2 ;;
       --sha) sha="${2:-}"; shift 2 ;;
@@ -67,7 +75,17 @@ cmd_register() {
   lease_valid_resource "$resource" || lease_die "非法 --resource:$resource(例:deploy:selfhost)"
   [[ "$resource" == "deploy:selfhost" ]] || lease_die "P1 仅支持 deploy:selfhost;其它资源待 P4"
   [[ "$mode" == ride ]] || lease_die "P1 仅支持 --mode ride;drive 待 P3"
-  lease_valid_sha "$sha" || lease_die "--sha 必须是 40 位小写 sha"
+  if [[ -n "$sha" && -n "$pr_num" ]]; then
+    lease_die "--sha 与 --pr 不能同时指定"
+  fi
+  if [[ -z "$sha" && -z "$pr_num" ]]; then
+    lease_die "必须提供 --sha <40hex> 或 --pr <number>"
+  fi
+  if [[ -n "$sha" ]]; then
+    lease_valid_sha "$sha" || lease_die "--sha 必须是 40 位小写 sha"
+  else
+    lease_valid_pr "$pr_num" || lease_die "--pr 必须是正整数 PR 号(当前:$pr_num)"
+  fi
   [[ "$uid" =~ ^[1-9][0-9]{0,18}$ ]] || lease_die "缺少/非法 uid(OC_USER_ID 未注入,或用 --uid)"
   [[ "$callback" == auto || "$callback" == none ]] || lease_die "--callback 必须是 auto|none"
   if [[ -n "$callback_session" ]]; then
@@ -80,32 +98,93 @@ cmd_register() {
   owner="${owner:-$sk_tail}"; owner="${owner:-uid$uid}"
   lease_valid_label "$owner" || lease_die "非法 owner:$owner"
 
-  # 1) sha 必须已在远端分支上(未 push 的 commit 列车带不上)。
-  local tip
-  git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || lease_warn "fetch origin/$LEASE_BRANCH 失败,按本地 remote-tracking 判断"
-  tip="$(lease_remote_tip)" || lease_die "读不到 origin/$LEASE_BRANCH"
-  if ! lease_sha_contained "$sha" "$tip"; then
-    echo "✗ 拒绝登记:${sha:0:12} 不在 origin/$LEASE_BRANCH(tip ${tip:0:12})上。先 push/ff-merge 再来。" >&2
-    exit 3
+  # 0) OCV5-1191: 若指定 --pr，先查询 PR 权威状态：
+  #    - MERGED → 解析 mergeCommitSha，无缝并入标准 --sha 路径；
+  #    - OPEN   → 写入独立表 pr_lease（对旧 worker 与回滚完全不可见，绝不误发车）；
+  #    - CLOSED / base 分支不符 → 拒绝(exit 3)。
+  local pr_pending=0 pr_state="" pr_base="" pr_head_ref="" pr_head_sha="" pr_merged_at="" pr_auto_merge="false" pr_draft="false" pr_url=""
+  if [[ -n "$pr_num" ]]; then
+    local pr_json=""
+    if ! pr_json="$(lease_query_pr_status "$pr_num" 2>&1)"; then
+      echo "✗ 拒绝登记: 无法查询 PR #${pr_num} 状态: ${pr_json:0:240}" >&2
+      exit 3
+    fi
+    pr_state="$(jq -r '.state' <<<"$pr_json")"
+    pr_base="$(jq -r '.baseRef' <<<"$pr_json")"
+    pr_head_ref="$(jq -r '.headRef' <<<"$pr_json")"
+    pr_head_sha="$(jq -r '.headSha' <<<"$pr_json")"
+    pr_merged_at="$(jq -r '.mergedAt' <<<"$pr_json")"
+    pr_auto_merge="$(jq -r '.autoMerge | tostring' <<<"$pr_json")"
+    pr_draft="$(jq -r '.draft | tostring' <<<"$pr_json")"
+    pr_url="$(jq -r '.url' <<<"$pr_json")"
+    if [[ "$pr_base" != "$LEASE_BRANCH" ]]; then
+      echo "✗ 拒绝登记: PR #${pr_num} 目标分支为 ${pr_base}，不是发版分支 ${LEASE_BRANCH}。" >&2
+      exit 3
+    fi
+    case "$pr_state" in
+      CLOSED)
+        echo "✗ 拒绝登记: PR #${pr_num} 已关闭且未合入 ${LEASE_BRANCH}。" >&2
+        exit 3 ;;
+      MERGED)
+        sha="$(jq -r '.mergeCommitSha' <<<"$pr_json")"
+        lease_valid_sha "$sha" || { echo "✗ 拒绝登记: PR #${pr_num} 已合并但缺少合法 40 位 mergeCommitSha。" >&2; exit 3; } ;;
+      OPEN)
+        if [[ -n "$release_policy" || "$allow_inflight" == 1 ]]; then
+          lease_die "PR #${pr_num} 尚未合入 ${LEASE_BRANCH}，不能预绑定 --release-policy 或 --allow-inflight（需合并后按精确 SHA 登记）"
+        fi
+        pr_pending=1 ;;
+      *)
+        echo "✗ 拒绝登记: PR #${pr_num} 状态异常(${pr_state:-?})。" >&2
+        exit 3 ;;
+    esac
   fi
 
-  if [[ -n "$release_policy" ]]; then
-    [[ "$sha" == "$tip" ]] || lease_die 'release-policy 必须绑定当前完整 publisher tip SHA'
-    result_meta="$(jq -cn --arg sha "$sha" '{request:{releasePolicy:{schema:1,mode:"user-impact-only",sourceSha:$sha}}}')" || lease_die 'policy request 创建失败'
-  fi
+  local tip="" live_sha=""
+  if [[ "$pr_pending" == 0 ]]; then
+    # 1) sha 必须已在远端分支上(未 push 的 commit 列车带不上)。
+    git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || lease_warn "fetch origin/$LEASE_BRANCH 失败,按本地 remote-tracking 判断"
+    tip="$(lease_remote_tip)" || lease_die "读不到 origin/$LEASE_BRANCH"
+    if ! lease_sha_contained "$sha" "$tip"; then
+      if [[ -n "$pr_num" ]]; then
+        echo "✗ 拒绝登记: PR #${pr_num} 合并提交 ${sha:0:12} 尚未出现在 origin/$LEASE_BRANCH(tip ${tip:0:12})上。请稍后重试。" >&2
+      else
+        echo "✗ 拒绝登记:${sha:0:12} 不在 origin/$LEASE_BRANCH(tip ${tip:0:12})上。先 push/ff-merge 再来。" >&2
+      fi
+      exit 3
+    fi
 
-  if [[ "$allow_inflight" == 1 ]]; then
-    [[ "$sha" == "$tip" ]] || lease_die '--allow-inflight 必须绑定当前完整 publisher tip SHA'
-    local base_meta="$result_meta"; [[ -n "$base_meta" ]] || base_meta='{}'
-    result_meta="$(jq -cn --arg sha "$sha" --argjson base "$base_meta" '$base | .request.cutover={schema:1,sourceSha:$sha,allowInflight:true}')" || lease_die 'cutover request 创建失败'
-  fi
+    if [[ -n "$release_policy" ]]; then
+      [[ "$sha" == "$tip" ]] || lease_die 'release-policy 必须绑定当前完整 publisher tip SHA'
+      result_meta="$(jq -cn --arg sha "$sha" '{request:{releasePolicy:{schema:1,mode:"user-impact-only",sourceSha:$sha}}}')" || lease_die 'policy request 创建失败'
+    fi
 
-  # 2) live 已含 → 不建 lease,直接告知。
-  local live_sha
-  if live_sha="$(lease_live_committed_sha)" && lease_sha_contained "$sha" "$live_sha"; then
-    echo "✓ 已上线:live $(lease_live_rel_path) sourceCommit ${live_sha:0:12} 已包含 ${sha:0:7}。"
-    echo "▶ 无需登记。直接做发布后只读核验(v5-selfhost-post-deploy-verify)并收口本单。"
-    return 0
+    if [[ "$allow_inflight" == 1 ]]; then
+      [[ "$sha" == "$tip" ]] || lease_die '--allow-inflight 必须绑定当前完整 publisher tip SHA'
+      local base_meta="$result_meta"; [[ -n "$base_meta" ]] || base_meta='{}'
+      result_meta="$(jq -cn --arg sha "$sha" --argjson base "$base_meta" '$base | .request.cutover={schema:1,sourceSha:$sha,allowInflight:true}')" || lease_die 'cutover request 创建失败'
+    fi
+
+    if [[ -n "$pr_num" ]]; then
+      local base_meta="$result_meta"; [[ -n "$base_meta" ]] || base_meta='{}'
+      result_meta="$(jq -cn \
+        --argjson base "$base_meta" \
+        --argjson prNum "$pr_num" \
+        --arg baseRef "$pr_base" \
+        --arg headRef "$pr_head_ref" \
+        --arg headSha "$pr_head_sha" \
+        --arg msha "$sha" \
+        --arg mergedAt "$pr_merged_at" \
+        --arg url "$pr_url" \
+        --arg resolvedAt "$(lease_now)" \
+        '$base | .pr={schema:1,number:$prNum,baseRef:$baseRef,headRef:$headRef,headSha:$headSha,url:$url} | .prResolution={schema:1,prNumber:$prNum,mergeCommitSha:$msha,mergedAt:$mergedAt,resolvedAt:$resolvedAt}')" || lease_die 'pr metadata 创建失败'
+    fi
+
+    # 2) live 已含 → 不建 lease,直接告知。
+    if live_sha="$(lease_live_committed_sha)" && lease_sha_contained "$sha" "$live_sha"; then
+      echo "✓ 已上线:live $(lease_live_rel_path) sourceCommit ${live_sha:0:12} 已包含 ${sha:0:7}${pr_num:+ (PR #$pr_num)}。"
+      echo "▶ 无需登记。直接做发布后只读核验(v5-selfhost-post-deploy-verify)并收口本单。"
+      return 0
+    fi
   fi
 
   # 3) 回调落点。
@@ -155,21 +234,120 @@ cmd_register() {
     cb_note="回调:none(不唤醒会话；${ticket:+面板评论 $ticket}${ticket:-仅 worker 日志/status})"
   fi
 
-  # 4) OCV5-1159: 同会话新 register 自动识别可取代的旧 registered ride（旧 want_sha 已被新 sha 包含，
-  #    且未绑定显式 releasePolicy）。若任一被取代旧 ride 要求 full lane，则新 ride 继承 full 避免降级。
-  local -a supersede_ids=()
-  local supersede_sql=""
+  # 3b) OCV5-1191: OPEN PR 提前预登记写入独立表 pr_lease（对旧 worker/回滚完全不可见），
+  #     由新版 worker 每 tick 跟踪 PR 合并后再原子升格为标准 lease 行。
+  #     等价去重键严格按 (owner, owner_uid, callback_session_key, ticket_ref)：
+  #       - 同 owner 但不同 uid → 拒绝（防冒领）；
+  #       - 同 uid 不同回调落点（不同 session / ticket）→ 独立保留，互不吞并；
+  #       - 完全等价订阅重复登记 → 幂等复用 ID，且若本次要求 full 而旧行为非 full，原子升级为 full。
+  if [[ "$pr_pending" == 1 ]]; then
+    local id now receipt selected_id inserted upgraded_full
+    id="$(lease_new_id ls)"; now="$(lease_now)"
+    result_meta="$(jq -cn \
+      --argjson prNum "$pr_num" \
+      --arg baseRef "$pr_base" \
+      --arg headRef "$pr_head_ref" \
+      --arg headSha "$pr_head_sha" \
+      --arg url "$pr_url" \
+      --argjson autoMerge "$pr_auto_merge" \
+      --argjson draft "$pr_draft" \
+      --arg registeredAt "$now" \
+      '{pr:{schema:1,number:$prNum,baseRef:$baseRef,headRef:$headRef,headSha:$headSha,url:$url,autoMerge:$autoMerge,draft:$draft,registeredAt:$registeredAt}}')" || lease_die 'pr metadata 创建失败'
+    receipt="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE _pr_guard(ok INTEGER NOT NULL CHECK(ok=1));
+-- 同 owner 跨 uid 冲突一律拒绝
+INSERT INTO _pr_guard SELECT CASE WHEN NOT EXISTS (
+  SELECT 1 FROM pr_lease
+   WHERE resource='$(lease_q "$resource")' AND mode='ride' AND want_pr=$pr_num
+     AND owner='$(lease_q "$owner")' AND owner_uid<>'$(lease_q "$uid")'
+     AND (status='waiting' OR (status='promoted' AND EXISTS(SELECT 1 FROM lease l WHERE l.id=pr_lease.promoted_lease_id AND l.status='registered')))
+) THEN 1 ELSE 0 END;
+CREATE TEMP TABLE _pr_existing AS
+ SELECT id,status,owner_uid,COALESCE(lane,'auto') AS lane,promoted_lease_id FROM pr_lease
+  WHERE resource='$(lease_q "$resource")'
+    AND mode='ride'
+    AND want_pr=$pr_num
+    AND owner='$(lease_q "$owner")'
+    AND owner_uid='$(lease_q "$uid")'
+    AND COALESCE(callback_session_key,'')='$(lease_q "$sk")'
+    AND COALESCE(ticket_ref,'')='$(lease_q "$ticket")'
+    AND (
+      status='waiting'
+      OR (status='promoted' AND EXISTS(SELECT 1 FROM lease l WHERE l.id=pr_lease.promoted_lease_id AND l.status='registered'))
+    )
+  ORDER BY seq ASC LIMIT 1;
+CREATE TEMP TABLE _pr_registration AS SELECT
+ COALESCE((SELECT id FROM _pr_existing),'$id') AS id,
+ NOT EXISTS(SELECT 1 FROM _pr_existing) AS inserted,
+ CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND '$lane'='full' AND (SELECT lane FROM _pr_existing)<>'full' THEN 1 ELSE 0 END AS upgraded_full;
+-- 等价订阅升级为更严车道 full（waiting 改 pr_lease；已 promoted 同时升级 lease）
+UPDATE pr_lease
+   SET lane='full', updated_at='$now'
+ WHERE (SELECT upgraded_full FROM _pr_registration)=1
+   AND id=(SELECT id FROM _pr_existing)
+   AND status IN ('waiting','promoted');
+UPDATE lease
+   SET lane='full', updated_at='$now'
+ WHERE (SELECT upgraded_full FROM _pr_registration)=1
+   AND id=(SELECT promoted_lease_id FROM _pr_existing)
+   AND status='registered'
+   AND COALESCE(lane,'auto')<>'full';
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT (SELECT id FROM _pr_existing),'lane-upgraded','$(lease_q "$owner")',
+        'pr=#$pr_num lane upgraded to full','$now'
+  WHERE (SELECT upgraded_full FROM _pr_registration)=1;
+INSERT INTO pr_lease(id,resource,mode,status,owner,owner_uid,callback_session_key,want_pr,
+ ticket_ref,lane,notify_deadline,next_poll_at,result_json,created_at,updated_at)
+SELECT '$id','$(lease_q "$resource")','$mode','waiting','$(lease_q "$owner")',
+ '$(lease_q "$uid")',
+ $( [[ -n "$sk" ]] && printf "'%s'" "$(lease_q "$sk")" || printf NULL ),
+ $pr_num,$( [[ -n "$ticket" ]] && printf "'%s'" "$(lease_q "$ticket")" || printf NULL ),
+ '$lane',
+ strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),
+ '$now',
+ '$(lease_q "$result_meta")',
+ '$now','$now' WHERE (SELECT inserted FROM _pr_registration)=1;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$id','pr-registered','$(lease_q "$owner")',
+ 'resource=$(lease_q "$resource") pr=#$pr_num base=$(lease_q "$pr_base") lane=$lane ticket=$(lease_q "$ticket")',
+ '$now' WHERE (SELECT inserted FROM _pr_registration)=1;
+COMMIT;
+SELECT json_object('id',id,'inserted',inserted,'upgraded_full',upgraded_full) FROM _pr_registration;
+SQL
+)" || lease_die "PR #${pr_num} 预登记拒绝: 归属冲突或事务失败"
+    selected_id="$(jq -er '.id' <<<"$receipt")" || lease_die '非法登记 receipt'
+    inserted="$(jq -er '.inserted|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
+    upgraded_full="$(jq -er '.upgraded_full|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
+    if [[ "$inserted" == 0 ]]; then
+      if [[ "$upgraded_full" == 1 ]]; then
+        echo "= 已存在 PR #${pr_num} 预登记 $selected_id(同 pr/同订阅)，已升级为 lane=full。"
+      else
+        echo "= 已存在 PR #${pr_num} 预登记 $selected_id(同 pr/同订阅),不重复建。"
+      fi
+      echo '▶ 结果沿原回调送达，不改回调归属。'
+      return 0
+    fi
+    id="$selected_id"
+    echo "✓ lease $id 已预登记:$resource/$mode pr=#$pr_num (等待合入 $LEASE_BRANCH) owner=$owner lane=$lane"
+    echo "  PR: ${pr_url:-#$pr_num} (head=${pr_head_sha:0:12}, auto_merge=$pr_auto_merge, draft=$pr_draft)"
+    echo "  $cb_note"
+    echo "▶ 请立即收口本回合。worker 每 30s 跟踪 PR #${pr_num}：合入后自动绑定主干 SHA 并排队发车，若 PR 关闭未合入或目标分支偏移将自动终止并回调通知。"
+    return 0
+  fi
+
+  # 4) OCV5-1159: 事务外仅做 git 祖先筛选，生成候选可取代旧 ride ID 列表；
+  #    具体状态、policy 约束与最新 lane 全部在下方 BEGIN IMMEDIATE 事务内重读，消除与 worker resolver 并发升级 full 的竞态。
+  local cand_sup_in=""
   if [[ -n "$sk" && "$requested_mode" == "legacy" ]]; then
-    local old_id="" old_sha="" old_lane=""
-    while IFS='|' read -r old_id old_sha old_lane; do
+    local old_id="" old_sha=""
+    while IFS='|' read -r old_id old_sha; do
       [[ -n "$old_id" && -n "$old_sha" && "$old_sha" != "$sha" ]] || continue
       if lease_sha_contained "$old_sha" "$sha"; then
-        supersede_ids+=("$old_id")
-        if [[ "$old_lane" == "full" && "$lane" == "auto" ]]; then
-          lane="full"
-        fi
+        cand_sup_in+="${cand_sup_in:+,}'$(lease_q "$old_id")'"
       fi
-    done < <(lease_sql "SELECT id||'|'||COALESCE(want_sha,'')||'|'||COALESCE(lane,'auto')
+    done < <(lease_sql "SELECT id||'|'||COALESCE(want_sha,'')
                           FROM lease
                          WHERE resource='$(lease_q "$resource")'
                            AND mode='ride'
@@ -179,34 +357,12 @@ cmd_register() {
                            AND json_extract(COALESCE(result_json,'{}'),'$.releasePolicyBinding') IS NULL
                          ORDER BY seq ASC;" 2>/dev/null || true)
   fi
+  local cand_sup_where="1=0"
+  [[ -n "$cand_sup_in" ]] && cand_sup_where="id IN ($cand_sup_in)"
 
   # Registration and exact policy idempotency share one SQLite transaction.
-local id now receipt selected_id inserted lp_views
+local id now receipt selected_id inserted eff_lane upgraded_full superseded_csv lp_views
 id="$(lease_new_id ls)"; now="$(lease_now)"
-if (( ${#supersede_ids[@]} > 0 )); then
-  local sid_old=""
-  for sid_old in "${supersede_ids[@]}"; do
-    supersede_sql+="
-UPDATE lease
-   SET status='cancelled',
-       result_json=json_set(COALESCE(result_json,'{}'),'$.supersededBy','$id'),
-       updated_at='$now'
- WHERE id='$(lease_q "$sid_old")' AND status='registered'
-   AND (SELECT inserted FROM _lp_registration)=1;
-INSERT INTO event(subject_id,event,actor,detail,created_at)
- SELECT '$(lease_q "$sid_old")','cancelled','$(lease_q "$owner")',
-        'superseded by $id (sha=$sha)','$now'
-  WHERE (SELECT inserted FROM _lp_registration)=1
-    AND EXISTS (SELECT 1 FROM lease WHERE id='$(lease_q "$sid_old")' AND status='cancelled' AND json_extract(COALESCE(result_json,'{}'),'$.supersededBy')='$id');
-UPDATE outbox
-   SET status='expired',
-       last_error='superseded:by-newer-ride'
- WHERE lease_id='$(lease_q "$sid_old")'
-   AND status='pending'
-   AND kind='alert'
-   AND (SELECT inserted FROM _lp_registration)=1;"
-  done
-fi
 lp_views="$(lease_policy_views_sql "$resource")" || lease_die 'policy SQL准备失败'
 receipt="$(lease_tx <<SQL
 .bail on
@@ -219,21 +375,55 @@ INSERT INTO _lp_guard SELECT CASE WHEN NOT EXISTS(
 INSERT INTO _lp_guard SELECT CASE WHEN NOT EXISTS (
  SELECT 1 FROM _lp_open WHERE want_sha='$sha' AND policy_mode<>'$requested_mode'
 ) THEN 1 ELSE 0 END;
-CREATE TEMP TABLE _lp_existing AS SELECT id,owner_uid FROM _lp_open
- WHERE want_sha='$sha' AND owner='$(lease_q "$owner")';
-INSERT INTO _lp_guard SELECT CASE WHEN
- (SELECT count(*) FROM _lp_existing)<=1 AND NOT EXISTS (
-  SELECT 1 FROM _lp_existing WHERE owner_uid<>'$(lease_q "$uid")'
- ) THEN 1 ELSE 0 END;
+-- 同 owner 跨 uid 冲突仍严格拒绝
+INSERT INTO _lp_guard SELECT CASE WHEN NOT EXISTS (
+ SELECT 1 FROM _lp_open WHERE want_sha='$sha' AND owner='$(lease_q "$owner")' AND owner_uid<>'$(lease_q "$uid")'
+) THEN 1 ELSE 0 END;
+-- 显式 policy 保持既有 (want_sha, owner) 严格幂等不变式（不改回调/元数据/事件）；
+-- legacy 模式与 OPEN PR 统一按完整订阅身份 (owner, owner_uid, callback_session_key, ticket_ref) 判等价；非等价订阅各自保留
+CREATE TEMP TABLE _lp_existing AS
+ SELECT l.id, l.owner_uid, COALESCE(l.lane,'auto') AS lane
+   FROM lease l
+   JOIN _lp_open o ON o.id=l.id
+  WHERE o.want_sha='$sha'
+    AND o.owner='$(lease_q "$owner")'
+    AND o.owner_uid='$(lease_q "$uid")'
+    AND (
+      '$requested_mode'<>'legacy'
+      OR (COALESCE(l.callback_session_key,'')='$(lease_q "$sk")' AND COALESCE(l.ticket_ref,'')='$(lease_q "$ticket")')
+    )
+  ORDER BY l.seq ASC LIMIT 1;
 -- New explicit request cannot retrofit a running train. Identical existing request
 -- remains a pure idempotent return and does not change callbacks or binding.
 INSERT INTO _lp_guard SELECT CASE WHEN ('$requested_mode'='legacy' AND '$requested_cutover'='wait')
  OR EXISTS(SELECT 1 FROM _lp_existing)
  OR NOT EXISTS(SELECT 1 FROM train WHERE resource='$(lease_q "$resource")'
                AND status NOT IN ('committed','failed')) THEN 1 ELSE 0 END;
+-- 在写事务内重读仍符合取代条件的候选旧 ride 及其最新车道，绝不丢弃并发升级来的 full 车道
+CREATE TEMP TABLE _cli_sup AS
+ SELECT id, COALESCE(lane,'auto') AS lane
+   FROM lease
+  WHERE resource='$(lease_q "$resource")'
+    AND mode='ride'
+    AND status='registered'
+    AND ($cand_sup_where)
+    AND json_extract(COALESCE(result_json,'{}'),'$.request.releasePolicy') IS NULL
+    AND json_extract(COALESCE(result_json,'{}'),'$.releasePolicyBinding') IS NULL;
 CREATE TEMP TABLE _lp_registration AS SELECT
  COALESCE((SELECT id FROM _lp_existing),'$id') AS id,
- NOT EXISTS(SELECT 1 FROM _lp_existing) AS inserted;
+ NOT EXISTS(SELECT 1 FROM _lp_existing) AS inserted,
+ CASE WHEN '$lane'='full' OR EXISTS(SELECT 1 FROM _cli_sup WHERE lane='full') THEN 'full' ELSE '$lane' END AS eff_lane,
+ CASE WHEN '$requested_mode'='legacy' AND EXISTS(SELECT 1 FROM _lp_existing) AND '$lane'='full' AND (SELECT lane FROM _lp_existing)<>'full' THEN 1 ELSE 0 END AS upgraded_full;
+UPDATE lease
+   SET lane='full', updated_at='$now'
+ WHERE (SELECT upgraded_full FROM _lp_registration)=1
+   AND id=(SELECT id FROM _lp_existing)
+   AND status='registered'
+   AND COALESCE(lane,'auto')<>'full';
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT (SELECT id FROM _lp_existing),'lane-upgraded','$(lease_q "$owner")',
+        'sha=$sha lane upgraded to full','$now'
+  WHERE (SELECT upgraded_full FROM _lp_registration)=1;
 INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,want_sha,
  ticket_ref,notify_deadline,result_json,lane,created_at,updated_at)
 SELECT '$id','$(lease_q "$resource")','$mode','registered','$(lease_q "$owner")',
@@ -242,28 +432,61 @@ SELECT '$id','$(lease_q "$resource")','$mode','registered','$(lease_q "$owner")'
  '$sha',$( [[ -n "$ticket" ]] && printf "'%s'" "$(lease_q "$ticket")" || printf NULL ),
  strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),
  $( [[ -n "$result_meta" ]] && printf "'%s'" "$(lease_q "$result_meta")" || printf NULL ),
- '$lane',
+ (SELECT eff_lane FROM _lp_registration),
  '$now','$now' WHERE (SELECT inserted FROM _lp_registration)=1;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','registered','$(lease_q "$owner")',
- 'resource=$(lease_q "$resource") sha=$sha lane=$lane policy=$requested_mode allow_inflight=$allow_inflight ticket=$(lease_q "$ticket")',
+ 'resource=$(lease_q "$resource") sha=$sha${pr_num:+ pr=#$pr_num} lane='||(SELECT eff_lane FROM _lp_registration)||' policy=$requested_mode allow_inflight=$allow_inflight ticket=$(lease_q "$ticket")',
  '$now' WHERE (SELECT inserted FROM _lp_registration)=1;
-$supersede_sql
+UPDATE lease
+   SET status='cancelled',
+       result_json=json_set(COALESCE(result_json,'{}'),'$.supersededBy','$id'),
+       updated_at='$now'
+ WHERE (SELECT inserted FROM _lp_registration)=1
+   AND id IN (SELECT id FROM _cli_sup)
+   AND status='registered';
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT s.id,'cancelled','$(lease_q "$owner")',
+        'superseded by $id (sha=$sha)','$now'
+   FROM _cli_sup s
+  WHERE (SELECT inserted FROM _lp_registration)=1
+    AND EXISTS (SELECT 1 FROM lease WHERE id=s.id AND status='cancelled' AND json_extract(COALESCE(result_json,'{}'),'$.supersededBy')='$id');
+UPDATE outbox
+   SET status='expired',
+       last_error='superseded:by-newer-ride'
+ WHERE (SELECT inserted FROM _lp_registration)=1
+   AND lease_id IN (SELECT id FROM _cli_sup)
+   AND status='pending'
+   AND kind='alert';
 COMMIT;
-SELECT json_object('id',id,'inserted',inserted) FROM _lp_registration;
+SELECT json_object(
+  'id',id,
+  'inserted',inserted,
+  'lane',eff_lane,
+  'upgraded_full',upgraded_full,
+  'superseded',COALESCE((SELECT group_concat(id,' ') FROM _cli_sup),'')
+) FROM _lp_registration;
 SQL
 )" || lease_die '登记拒绝: request 不一致、混合 policy、迟到绑定或元数据/事务失败'
 selected_id="$(jq -er '.id' <<<"$receipt")" || lease_die '非法登记 receipt'
 inserted="$(jq -er '.inserted|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
+eff_lane="$(jq -er '.lane' <<<"$receipt")" || lease_die '非法登记 receipt'
+upgraded_full="$(jq -er '.upgraded_full|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
+superseded_csv="$(jq -r '.superseded // ""' <<<"$receipt")"
 if [[ "$inserted" == 0 ]]; then
- echo "= 已存在登记 $selected_id(同 sha/同 owner/同 policy),不重复建。"
+ if [[ "$upgraded_full" == 1 ]]; then
+   echo "= 已存在登记 $selected_id(同 sha/同订阅/同 policy)，已升级为 lane=full。"
+ else
+   echo "= 已存在登记 $selected_id(同 sha/同 owner/同 policy),不重复建。"
+ fi
  echo '▶ 结果沿原回调送达，不改回调归属。'
  return 0
 fi
 id="$selected_id"
-  echo "✓ lease $id 已登记:$resource/$mode want=${sha:0:12} owner=$owner lane=$lane allow_inflight=$allow_inflight"
-  if (( ${#supersede_ids[@]} > 0 )); then
-    echo "  已自动取代同会话旧 ride: ${supersede_ids[*]}"
+lane="$eff_lane"
+  echo "✓ lease $id 已登记:$resource/$mode want=${sha:0:12}${pr_num:+ pr=#$pr_num} owner=$owner lane=$lane allow_inflight=$allow_inflight"
+  if [[ -n "$superseded_csv" ]]; then
+    echo "  已自动取代同会话旧 ride: $superseded_csv"
   fi
   echo "  $cb_note"
   echo "  当前: origin tip ${tip:0:12};live ${live_sha:-未知/未committed}"
@@ -284,17 +507,26 @@ cmd_status() {
   [[ -n "$resource" ]] && where="$where AND resource='$(lease_q "$resource")'"
   [[ -n "$id" ]] && where="$where AND id='$(lease_q "$id")'"
   if [[ "$json" == 1 ]]; then
-    echo '{"leases":'
-    lease_sql_json "SELECT id,resource,mode,COALESCE(lane,'auto') lane,status,owner,substr(want_sha,1,12) want,ticket_ref,callback_session_key IS NOT NULL has_session_cb,created_at,updated_at,result_json FROM lease WHERE $where ORDER BY seq DESC LIMIT 50;" || echo '[]'
-    echo ',"trains":'
-    lease_sql_json "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,12) target,owner,executor_pid,rel_path,reason,created_at,finished_at FROM train ORDER BY seq DESC LIMIT 10;" || echo '[]'
-    echo ',"outbox_pending":'
-    lease_sql_json "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' ORDER BY created_at LIMIT 20;" || echo '[]'
-    echo '}'
+    local j_leases j_pr_leases j_trains j_outbox
+    j_leases="$(lease_sql_json "SELECT id,resource,mode,COALESCE(lane,'auto') lane,status,owner,substr(want_sha,1,12) want,ticket_ref,callback_session_key IS NOT NULL has_session_cb,created_at,updated_at,result_json FROM lease WHERE $where ORDER BY seq DESC LIMIT 50;")" || lease_die "读取 lease 失败"
+    j_pr_leases="$(lease_sql_json "SELECT id,resource,mode,COALESCE(lane,'auto') lane,status,owner,want_pr,substr(COALESCE(promoted_sha,''),1,12) promoted_sha,promoted_lease_id,ticket_ref,callback_session_key IS NOT NULL has_session_cb,poll_attempts,last_error,created_at,updated_at,result_json FROM pr_lease WHERE $where ORDER BY seq DESC LIMIT 50;")" || lease_die "读取 pr_lease 失败"
+    j_trains="$(lease_sql_json "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,12) target,owner,executor_pid,rel_path,reason,created_at,finished_at FROM train ORDER BY seq DESC LIMIT 10;")" || lease_die "读取 train 失败"
+    j_outbox="$(lease_sql_json "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' ORDER BY created_at LIMIT 20;")" || lease_die "读取 outbox 失败"
+    [[ -n "$j_leases" ]] || j_leases='[]'
+    [[ -n "$j_pr_leases" ]] || j_pr_leases='[]'
+    [[ -n "$j_trains" ]] || j_trains='[]'
+    [[ -n "$j_outbox" ]] || j_outbox='[]'
+    printf '{"leases":%s,"pr_leases":%s,"trains":%s,"outbox_pending":%s}\n' "$j_leases" "$j_pr_leases" "$j_trains" "$j_outbox"
     return 0
   fi
   echo "── leases ──"
   lease_sql -header -column "SELECT id,mode,COALESCE(lane,'auto') lane,status,owner,substr(want_sha,1,10) want,ticket_ref tk,CASE WHEN callback_session_key IS NULL THEN '-' ELSE 'sess' END cb,updated_at FROM lease WHERE $where ORDER BY seq DESC LIMIT 30;"
+  local pr_cnt
+  pr_cnt="$(lease_sql "SELECT COUNT(*) FROM pr_lease WHERE $where;" 2>/dev/null || echo 0)"
+  if [[ "$pr_cnt" =~ ^[1-9][0-9]*$ ]]; then
+    echo "── pr_leases(预登记)──"
+    lease_sql -header -column "SELECT id,'#'||want_pr pr,COALESCE(lane,'auto') lane,status,owner,COALESCE(substr(promoted_sha,1,10),'wait') sha,ticket_ref tk,CASE WHEN callback_session_key IS NULL THEN '-' ELSE 'sess' END cb,updated_at FROM pr_lease WHERE $where ORDER BY seq DESC LIMIT 20;"
+  fi
   echo "── trains(最近 5)──"
   lease_sql -header -column "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,10) target,owner,executor_pid pid,reason,updated_at FROM train ORDER BY seq DESC LIMIT 5;"
   echo "── outbox pending ──"
@@ -315,16 +547,37 @@ cmd_cancel() {
     esac
   done
   lease_valid_id "$id" || lease_die "非法 id:$id"
-  local st
-  st="$(lease_field "$id" status)"; [[ -n "$st" ]] || lease_die "lease 不存在:$id"
-  [[ "$st" == registered ]] || lease_die "只有 registered 可 cancel:$id status=$st(granted 请 release)"
-  lease_tx <<SQL
+  local st pr_st
+  st="$(lease_field "$id" status)"
+  if [[ -n "$st" ]]; then
+    [[ "$st" == registered ]] || lease_die "只有 registered 可 cancel:$id status=$st(granted 请 release)"
+    lease_tx <<SQL || lease_die "取消 $id 失败(可能状态已变更)"
+.bail on
+CREATE TEMP TABLE IF NOT EXISTS _cancel_guard(ok INTEGER NOT NULL CHECK(ok = 1));
+DELETE FROM _cancel_guard;
 BEGIN IMMEDIATE;
 UPDATE lease SET status='cancelled', updated_at='$(lease_now)' WHERE id='$id' AND status='registered';
+INSERT INTO _cancel_guard(ok) VALUES(changes());
 $(lease_event_sql "$id" cancelled "${owner:-cli}" "")
 COMMIT;
 SQL
-  echo "✓ $id 已取消"
+    echo "✓ $id 已取消"
+    return 0
+  fi
+  pr_st="$(pr_lease_field "$id" status)"
+  [[ -n "$pr_st" ]] || lease_die "lease 不存在:$id"
+  [[ "$pr_st" == waiting ]] || lease_die "只有 waiting 预登记可 cancel:$id status=$pr_st"
+  lease_tx <<SQL || lease_die "取消预登记 $id 失败(可能状态已变更)"
+.bail on
+CREATE TEMP TABLE IF NOT EXISTS _cancel_guard(ok INTEGER NOT NULL CHECK(ok = 1));
+DELETE FROM _cancel_guard;
+BEGIN IMMEDIATE;
+UPDATE pr_lease SET status='cancelled', updated_at='$(lease_now)' WHERE id='$id' AND status='waiting';
+INSERT INTO _cancel_guard(ok) VALUES(changes());
+$(lease_event_sql "$id" cancelled "${owner:-cli}" "pr-preregister cancelled")
+COMMIT;
+SQL
+  echo "✓ $id (PR 预登记) 已取消"
 }
 
 cmd_train() {
