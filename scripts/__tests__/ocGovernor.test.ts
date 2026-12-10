@@ -3838,4 +3838,628 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('OCV5-1188: agent-audit-approval.sh expands SQL/context budget, dedupes added SQL diff, attaches companion migrations, and marks explicit truncation', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-1188-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const installRes = runBash(INSTALL_SH, ['--root', govRoot], {
+        OC_GOVERNOR_NOW_ISO: '2026-12-10T02:00:00Z',
+      })
+      assert.equal(installRes.status, 0, installRes.stderr)
+
+      const ctrlDir = path.join(govRoot, 'control')
+      writeFileSync(
+        path.join(ctrlDir, 'single-trunk-dogfood.json'),
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            enabled: true,
+            host: 'v3-dev-sg',
+            trunkBranch: 'feat/v5-aurora-rewrite',
+          },
+          null,
+          2,
+        ),
+      )
+      chmodSync(path.join(ctrlDir, 'single-trunk-dogfood.json'), 0o644)
+
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(repoDir, { recursive: true })
+      const git = (args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'test-bot',
+            GIT_AUTHOR_EMAIL: 'test@openclaude.local',
+            GIT_COMMITTER_NAME: 'test-bot',
+            GIT_COMMITTER_EMAIL: 'test@openclaude.local',
+          },
+        }).trim()
+
+      git(['init', '-b', 'feat/v5-aurora-rewrite'])
+      const migDir = path.join(repoDir, 'packages/commercial/src/db/migrations')
+      const rbDir = path.join(repoDir, 'packages/commercial/src/db/rollbacks')
+      mkdirSync(migDir, { recursive: true })
+      mkdirSync(rbDir, { recursive: true })
+
+      const existingSqlRel = 'packages/commercial/src/db/migrations/20261201000000_base.sql'
+      writeFileSync(path.join(repoDir, existingSqlRel), 'CREATE TABLE IF NOT EXISTS demo_base (id INT PRIMARY KEY);\n')
+      git(['add', '.'])
+      git(['commit', '-m', 'chore: base migration'])
+      const baseSha = git(['rev-parse', 'HEAD'])
+
+      // Build a ~17KB added SQL migration whose tail holds critical RULE & GRANT guards,
+      // plus a 3-step safe constraint swap (add_check + validate + swap) and a rollback script.
+      const paddingBlock = Array.from(
+        { length: 240 },
+        (_, i) =>
+          `-- padding line ${String(i).padStart(3, '0')}: site_pay_plan_b schema definition & comments for audit budget test`,
+      ).join('\n')
+      const largePlanBSql = [
+        'CREATE TABLE IF NOT EXISTS site_pay_plan_b_ledger (id BIGSERIAL PRIMARY KEY, reason TEXT NOT NULL);',
+        paddingBlock,
+        'CREATE OR REPLACE RULE site_pay_ledger_no_update AS ON UPDATE TO site_pay_plan_b_ledger DO INSTEAD NOTHING;',
+        'GRANT SELECT, INSERT ON TABLE site_pay_plan_b_ledger TO oc_app_role;',
+        '',
+      ].join('\n')
+      assert.ok(Buffer.byteLength(largePlanBSql, 'utf8') > 16 * 1024, 'fixture SQL should exceed legacy 8KB cap')
+
+      const planBRel = 'packages/commercial/src/db/migrations/20261209141000_site_pay_plan_b.sql'
+      const addCheckRel = 'packages/commercial/src/db/migrations/20261209141001_credit_ledger_add_check.sql'
+      const validateRel = 'packages/commercial/src/db/migrations/20261209141002_credit_ledger_validate.sql'
+      const swapRel = 'packages/commercial/src/db/migrations/20261209141003_credit_ledger_swap.sql'
+      const rollbackRel = 'packages/commercial/src/db/rollbacks/20261209141003_credit_ledger_swap.sql'
+
+      writeFileSync(path.join(repoDir, planBRel), largePlanBSql)
+      writeFileSync(
+        path.join(repoDir, addCheckRel),
+        "ALTER TABLE credit_ledger ADD CONSTRAINT credit_ledger_reason_v2_chk CHECK (reason IN ('topup','site_pay_income')) NOT VALID;\n",
+      )
+      writeFileSync(
+        path.join(repoDir, validateRel),
+        'ALTER TABLE credit_ledger VALIDATE CONSTRAINT credit_ledger_reason_v2_chk;\n',
+      )
+      writeFileSync(
+        path.join(repoDir, swapRel),
+        'ALTER TABLE credit_ledger DROP CONSTRAINT IF EXISTS credit_ledger_reason_v1_chk;\n',
+      )
+      writeFileSync(
+        path.join(repoDir, rollbackRel),
+        '-- rollback script that must NOT be auto-attached as a companion migration\nDROP TABLE IF EXISTS site_pay_plan_b_ledger;\n',
+      )
+      git(['add', '.'])
+      git(['commit', '-m', 'feat(site-pay): Plan B migrations and safe 3-step constraint swap'])
+      const swapSha = git(['rev-parse', 'HEAD'])
+
+      const captureApproveCmd = (destPath: string) =>
+        `cat > ${JSON.stringify(destPath)}; printf '{"verdict":"approve","summary":"核查通过","reason":"ok","riskLevel":"low"}\\n'`
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+      }
+
+      // 1) Default budget (64KB/file, 128KB total):
+      //    - Full 17KB SQL preserved including tail RULE & GRANT (no truncation)
+      //    - Added SQL NOT duplicated in ### Git Diff
+      //    - Companion migrations (add_check + validate) auto-attached; rollback excluded
+      const prompt1Path = path.join(tmp, 'prompt-1.txt')
+      const res1 = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          swapSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([planBRel, swapRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(prompt1Path),
+        },
+      )
+      assert.equal(res1.status, 0, `audit should succeed: ${res1.stdout} ${res1.stderr}`)
+      const p1 = readFileSync(prompt1Path, 'utf8')
+      assert.match(p1, /单文件上限 64KB，总上限 128KB/)
+      assert.match(p1, /CREATE OR REPLACE RULE site_pay_ledger_no_update/)
+      assert.match(p1, /GRANT SELECT, INSERT ON TABLE site_pay_plan_b_ledger TO oc_app_role/)
+      assert.doesNotMatch(p1, /\[TRUNCATED/)
+      // Dedup check: no redundant ### Git Diff for purely added SQL files
+      assert.doesNotMatch(p1, /### Git Diff\n/)
+      assert.match(p1, /### Git Diff Note/)
+      // Companion migrations auto-attached in same migration dir, while rollbacks excluded
+      assert.match(p1, /### Companion Migration \(packages\/commercial\/src\/db\/migrations\/20261209141001_credit_ledger_add_check\.sql/)
+      assert.match(p1, /credit_ledger_reason_v2_chk CHECK \(reason IN \('topup','site_pay_income'\)\)/)
+      assert.match(p1, /### Companion Migration \(packages\/commercial\/src\/db\/migrations\/20261209141002_credit_ledger_validate\.sql/)
+      assert.doesNotMatch(p1, /rollback script that must NOT be auto-attached/)
+      // Read-only sandbox inspection guidance present
+      assert.match(p1, /git show [0-9a-f]{40}:<path>/)
+      assert.match(p1, /配套迁移与截断核查/)
+
+      // 2) Modified existing SQL still appears in ### Git Diff (only added SQL is deduped)
+      writeFileSync(
+        path.join(repoDir, existingSqlRel),
+        'CREATE TABLE IF NOT EXISTS demo_base (id INT PRIMARY KEY, note TEXT);\n',
+      )
+      git(['add', existingSqlRel])
+      git(['commit', '-m', 'fix(db): modify existing sql for diff check'])
+      const modSha = git(['rev-parse', 'HEAD'])
+
+      const prompt2Path = path.join(tmp, 'prompt-2.txt')
+      const res2 = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          modSha,
+          '--base-ref',
+          swapSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([existingSqlRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(prompt2Path),
+        },
+      )
+      assert.equal(res2.status, 0, res2.stderr)
+      const p2 = readFileSync(prompt2Path, 'utf8')
+      assert.match(p2, /### SQL File \(packages\/commercial\/src\/db\/migrations\/20261201000000_base\.sql/)
+      assert.match(p2, /### Git Diff\n/)
+      assert.match(p2, /\+CREATE TABLE IF NOT EXISTS demo_base \(id INT PRIMARY KEY, note TEXT\);/)
+
+      // 3) Tight budget override verifies explicit [TRUNCATED: showed X / Y bytes] + Context Truncation Notice
+      const prompt3Path = path.join(tmp, 'prompt-3.txt')
+      const res3 = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          swapSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([planBRel, swapRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_MAX_FILE_BYTES: '2048',
+          OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES: '8192',
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(prompt3Path),
+        },
+      )
+      assert.equal(res3.status, 0, res3.stderr)
+      const p3 = readFileSync(prompt3Path, 'utf8')
+      assert.match(p3, /单文件上限 2KB，总上限 8KB/)
+      assert.match(p3, /\[TRUNCATED: showed \d+ \/ \d+ bytes\]/)
+      assert.match(p3, /### Context Truncation Notice/)
+      assert.match(p3, /packages\/commercial\/src\/db\/migrations\/20261209141000_site_pay_plan_b\.sql: showed \d+ \/ \d+ bytes/)
+      // Even under tight budget, the second audited SQL (swapRel) must still be visible (fair share)
+      assert.match(p3, /### SQL File \(packages\/commercial\/src\/db\/migrations\/20261209141003_credit_ledger_swap\.sql/)
+      assert.match(p3, /DROP CONSTRAINT IF EXISTS credit_ledger_reason_v1_chk/)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('OCV5-1188 R2 hardening: blocks non-git/symlink escape, preserves audited diffs against large companions, caps per-file diff, aligns migrate.ts companion rules, and fail-closes missing SHA', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-1188-r2-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const installRes = runBash(INSTALL_SH, ['--root', govRoot], {
+        OC_GOVERNOR_NOW_ISO: '2026-12-10T02:30:00Z',
+      })
+      assert.equal(installRes.status, 0, installRes.stderr)
+
+      const ctrlDir = path.join(govRoot, 'control')
+      writeFileSync(
+        path.join(ctrlDir, 'single-trunk-dogfood.json'),
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            enabled: true,
+            host: 'v3-dev-sg',
+            trunkBranch: 'feat/v5-aurora-rewrite',
+          },
+          null,
+          2,
+        ),
+      )
+      chmodSync(path.join(ctrlDir, 'single-trunk-dogfood.json'), 0o644)
+
+      const secretOutside = path.join(tmp, 'outside-secret.txt')
+      writeFileSync(secretOutside, 'TOP_SECRET_OUTSIDE_REPO_MARKER\n')
+
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(repoDir, { recursive: true })
+      const git = (args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'test-bot',
+            GIT_AUTHOR_EMAIL: 'test@openclaude.local',
+            GIT_COMMITTER_NAME: 'test-bot',
+            GIT_COMMITTER_EMAIL: 'test@openclaude.local',
+          },
+        }).trim()
+
+      git(['init', '-b', 'feat/v5-aurora-rewrite'])
+      const migDir = path.join(repoDir, 'packages/commercial/src/db/migrations')
+      const nestedRbDir = path.join(migDir, 'rollbacks')
+      const billingDir = path.join(repoDir, 'packages/commercial/src/billing')
+      mkdirSync(nestedRbDir, { recursive: true })
+      mkdirSync(billingDir, { recursive: true })
+
+      // Root commit with >20 audited SQL files + a billing TS file + a rename source
+      const rootFiles: string[] = []
+      for (let i = 1; i <= 22; i++) {
+        const rel = `packages/commercial/src/db/migrations/202612010000${String(i).padStart(2, '0')}_root_${i}.sql`
+        writeFileSync(path.join(repoDir, rel), `CREATE TABLE IF NOT EXISTS root_t_${i} (id INT);\n`)
+        rootFiles.push(rel)
+      }
+      const billingRel = 'packages/commercial/src/billing/charge.ts'
+      const renameOldRel = 'packages/commercial/src/billing/legacy.ts'
+      const renameNewRel = 'packages/commercial/src/billing/renamed.ts'
+      writeFileSync(path.join(repoDir, billingRel), 'export const RATE = 100\n')
+      writeFileSync(path.join(repoDir, renameOldRel), 'export const LEGACY = true\n')
+      git(['add', '.'])
+      git(['commit', '-m', 'chore: root commit'])
+      const rootSha = git(['rev-parse', 'HEAD'])
+
+      const captureApproveCmd = (destPath: string) =>
+        `cat > ${JSON.stringify(destPath)}; printf '{"verdict":"approve","summary":"核查通过","reason":"ok","riskLevel":"low"}\\n'`
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+      }
+
+      // (1a) Blank/invalid --sha MUST fail closed immediately (never silently treated as omitted --sha)
+      const blankShaRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          '   ',
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(path.join(tmp, 'never-blank.txt')) },
+      )
+      assert.equal(blankShaRes.status, 1)
+      const blankShaDoc = JSON.parse(blankShaRes.stdout)
+      assert.equal(blankShaDoc.verdict, 'error')
+      assert.equal(blankShaDoc.decision, 'reject')
+      assert.match(blankShaDoc.error, /INVALID_SHA/)
+
+      // (1b) Unverifiable 40-hex --sha MUST NEVER fall back to reading worktree files
+      const unverifiedPromptPath = path.join(tmp, 'prompt-unverified-sha.txt')
+      const unverifiedShaRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(unverifiedPromptPath) },
+      )
+      assert.equal(unverifiedShaRes.status, 0, unverifiedShaRes.stderr)
+      const unverifiedPrompt = readFileSync(unverifiedPromptPath, 'utf8')
+      assert.match(unverifiedPrompt, /### Git Context Unavailable/)
+      assert.doesNotMatch(unverifiedPrompt, /export const RATE = 100/)
+
+      // (1c) Explicit unresolvable --base-ref MUST fail closed (never silently narrow to sha^)
+      const badBaseRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          rootSha,
+          '--base-ref',
+          'nonexistent-ref-xyz',
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(path.join(tmp, 'never-base.txt')) },
+      )
+      assert.equal(badBaseRes.status, 1)
+      const badBaseDoc = JSON.parse(badBaseRes.stdout)
+      assert.equal(badBaseDoc.verdict, 'error')
+      assert.match(badBaseDoc.error, /UNRESOLVED_BASE_REF/)
+
+      // (2) Worktree fallback (no --sha): absolute path, `..` traversal, and parent-dir symlink escape are ALL blocked
+      const linkDir = path.join(repoDir, 'linked-outside')
+      symlinkSync(tmp, linkDir)
+      const wtPromptPath = path.join(tmp, 'prompt-wt.txt')
+      const wtRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([secretOutside, '../outside-secret.txt', 'linked-outside/outside-secret.txt', billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(wtPromptPath) },
+      )
+      assert.equal(wtRes.status, 0, wtRes.stderr)
+      const wtPrompt = readFileSync(wtPromptPath, 'utf8')
+      assert.doesNotMatch(wtPrompt, /TOP_SECRET_OUTSIDE_REPO_MARKER/)
+      assert.match(wtPrompt, /export const RATE = 100/)
+      assert.match(wtPrompt, /symlink_or_traversal_blocked|rejected unsafe/)
+      rmSync(linkDir, { force: true })
+
+      // (3) Root commit with 22 audited SQL files: 21st & 22nd MUST remain audited SQL, NEVER mislabeled as Companion
+      const rootPromptPath = path.join(tmp, 'prompt-root.txt')
+      const rootRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          rootSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify(rootFiles),
+          '--gov-root',
+          govRoot,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(rootPromptPath) },
+      )
+      assert.equal(rootRes.status, 0, rootRes.stderr)
+      const rootPrompt = readFileSync(rootPromptPath, 'utf8')
+      assert.match(rootPrompt, /### SQL File \(packages\/commercial\/src\/db\/migrations\/20261201000021_root_21\.sql/)
+      assert.match(rootPrompt, /### SQL File \(packages\/commercial\/src\/db\/migrations\/20261201000022_root_22\.sql/)
+      assert.doesNotMatch(rootPrompt, /### Companion Migration/)
+
+      // (4) Mixed commit:
+      //     - audited swap SQL + audited symlink SQL (120000) + audited billing TS diff + renamed TS file
+      //     - TWO giant 64KB companions (one BEFORE swap, one AFTER swap)
+      //     - uppercase .SQL + nested migrations/rollbacks/*.sql (both MUST be excluded from companions)
+      const hugeCompA = 'packages/commercial/src/db/migrations/20261210000001_huge_before.sql'
+      const auditedSwap = 'packages/commercial/src/db/migrations/20261210000002_audited_swap.sql'
+      const hugeCompZ = 'packages/commercial/src/db/migrations/20261210000009_huge_after.sql'
+      const upperSql = 'packages/commercial/src/db/migrations/20261210000000_UPPER.SQL'
+      const nestedRbSql = 'packages/commercial/src/db/migrations/rollbacks/20261210000001_nested_rb.sql'
+      const symlinkSql = 'packages/commercial/src/db/migrations/20261210000003_symlink_trap.sql'
+
+      const pad64k = '-- companion padding\n'.repeat(3200)
+      writeFileSync(path.join(repoDir, hugeCompA), `-- BEFORE_COMPANION_HEAD\n${pad64k}`)
+      writeFileSync(path.join(repoDir, auditedSwap), 'ALTER TABLE credit_ledger DROP CONSTRAINT IF EXISTS old_chk;\n')
+      writeFileSync(path.join(repoDir, hugeCompZ), `-- AFTER_COMPANION_HEAD\n${pad64k}`)
+      // Also modify an existing pre-applied root migration to verify MODIFIED warning
+      writeFileSync(path.join(repoDir, rootFiles[0]), 'CREATE TABLE IF NOT EXISTS root_t_1 (id INT); -- edited\n')
+      writeFileSync(path.join(repoDir, upperSql), '-- UPPERCASE_SQL_MUST_BE_EXCLUDED\n')
+      writeFileSync(path.join(repoDir, nestedRbSql), '-- NESTED_ROLLBACK_MUST_BE_EXCLUDED\n')
+      symlinkSync('/etc/passwd', path.join(repoDir, symlinkSql))
+      writeFileSync(path.join(repoDir, billingRel), 'export const RATE = 999 // AUDITED_BILLING_DIFF_SENTINEL\n')
+      git(['mv', renameOldRel, renameNewRel])
+      git(['add', '.'])
+      git(['commit', '-m', 'feat: mixed audited sql, symlink sql, billing diff, rename, and huge companions'])
+      const mixedSha = git(['rev-parse', 'HEAD'])
+
+      const mixedPromptPath = path.join(tmp, 'prompt-mixed.txt')
+      const mixedRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          mixedSha,
+          '--base-ref',
+          rootSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([auditedSwap, symlinkSql, billingRel, renameNewRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(mixedPromptPath) },
+      )
+      assert.equal(mixedRes.status, 0, mixedRes.stderr)
+      const mixedPrompt = readFileSync(mixedPromptPath, 'utf8')
+      // Audited billing diff MUST NOT be crowded out by the two 64KB companions!
+      assert.match(mixedPrompt, /AUDITED_BILLING_DIFF_SENTINEL/)
+      // Symlink SQL MUST NOT be deduped as regular SQL; mode 120000 must surface in Git Diff
+      assert.doesNotMatch(mixedPrompt, /### SQL File \(packages\/commercial\/src\/db\/migrations\/20261210000003_symlink_trap\.sql/)
+      assert.match(mixedPrompt, /new file mode 120000/)
+      // Uppercase .SQL and nested migrations/rollbacks/*.sql MUST be excluded
+      assert.doesNotMatch(mixedPrompt, /UPPERCASE_SQL_MUST_BE_EXCLUDED/)
+      assert.doesNotMatch(mixedPrompt, /NESTED_ROLLBACK_MUST_BE_EXCLUDED/)
+      // Companion order annotations accurately separate new BEFORE vs MODIFIED vs AFTER
+      assert.match(mixedPrompt, /20261201000001_root_1\.sql.*MODIFIED existing migration/)
+      assert.match(mixedPrompt, /20261210000001_huge_before\.sql.*new file, lexical order BEFORE 20261210000002_audited_swap\.sql/)
+      assert.match(mixedPrompt, /20261210000009_huge_after\.sql.*lexical order AFTER all audited migrations in dir — NOT a prerequisite/)
+
+      // (4b) Even at minimum 4KB total budget, an 8KB audited SQL MUST NOT crowd out a short audited billing diff
+      const minBudgetPromptPath = path.join(tmp, 'prompt-4kb-mixed.txt')
+      const minBudgetRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          mixedSha,
+          '--base-ref',
+          rootSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([hugeCompA, billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_MAX_FILE_BYTES: '4096',
+          OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES: '4096',
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(minBudgetPromptPath),
+        },
+      )
+      assert.equal(minBudgetRes.status, 0, minBudgetRes.stderr)
+      const minBudgetPrompt = readFileSync(minBudgetPromptPath, 'utf8')
+      assert.match(minBudgetPrompt, /AUDITED_BILLING_DIFF_SENTINEL/)
+
+      // (5) Oversized single-file non-SQL diff MUST obey MAX_FILE_BYTES cap (never bypass per-file limit)
+      const bigTs = Array.from({ length: 400 }, (_, i) => `export const line_${i} = '${'x'.repeat(200)}'`).join('\n')
+      writeFileSync(path.join(repoDir, billingRel), `${bigTs}\n`)
+      git(['add', billingRel])
+      git(['commit', '-m', 'chore: huge billing file diff'])
+      const bigDiffSha = git(['rev-parse', 'HEAD'])
+
+      const bigDiffPromptPath = path.join(tmp, 'prompt-bigdiff.txt')
+      const bigDiffRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'BILLING_CORE_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          bigDiffSha,
+          '--base-ref',
+          mixedSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_MAX_FILE_BYTES: '4096',
+          OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES: '32768',
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(bigDiffPromptPath),
+        },
+      )
+      assert.equal(bigDiffRes.status, 0, bigDiffRes.stderr)
+      const bigDiffPrompt = readFileSync(bigDiffPromptPath, 'utf8')
+      assert.match(bigDiffPrompt, /audited diff truncated at \d+ bytes \(per-file cap 4KB\)/)
+      assert.ok(Buffer.byteLength(bigDiffPrompt, 'utf8') < 12 * 1024, 'single-file diff MUST stay bounded by 4KB file cap')
+
+      // (6) Fail-closed reject path when auditor refuses due to unverified truncation
+      const rejectWhenTruncatedCmd =
+        `grep -q "Context Truncation Notice" && printf '{"verdict":"reject","summary":"上下文截断且无法核实","reason":"truncated without verification","riskLevel":"high"}\\n' || printf '{"verdict":"approve","summary":"ok","reason":"ok","riskLevel":"low"}\\n'`
+      const rejectRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'BILLING_CORE_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          bigDiffSha,
+          '--base-ref',
+          mixedSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([billingRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_MAX_FILE_BYTES: '4096',
+          OC_GOVERNOR_AUDIT_MAX_CONTEXT_BYTES: '32768',
+          OC_GOVERNOR_AUDIT_CMD: rejectWhenTruncatedCmd,
+        },
+      )
+      assert.equal(rejectRes.status, 1)
+      const rejectDoc = JSON.parse(rejectRes.stdout)
+      assert.equal(rejectDoc.verdict, 'reject')
+      assert.equal(rejectDoc.decision, 'reject')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })
