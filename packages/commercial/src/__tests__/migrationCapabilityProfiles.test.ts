@@ -42,16 +42,42 @@ function stripSqlComments(sql: string): string {
 /**
  * 统计一个迁移里 `fn_model_stage_version(...)` 的**真实调用**次数(SELECT/PERFORM 调用点),
  * 排除:(a) 注释里的提及(如 0160 顶部说明);(b) 函数定义与授权语句
- * `... FUNCTION fn_model_stage_version(...)`(CREATE/REVOKE/GRANT ... ON FUNCTION)。
+ * `... FUNCTION [public.]fn_model_stage_version(...)`(CREATE/REVOKE/GRANT ... ON FUNCTION);
+ * (c) ACL 签名清单中的 regprocedure 类型签名字符串
+ * `'[public.]fn_model_stage_version(text,text,text,text,integer,jsonb,integer,bigint)'`。
  */
 function countStageVersionCalls(sql: string): number {
   const src = stripSqlComments(sql)
   const total = [...src.matchAll(/\bfn_model_stage_version\s*\(/g)].length
-  const defsAndGrants = [...src.matchAll(/FUNCTION\s+fn_model_stage_version\s*\(/gi)].length
-  return total - defsAndGrants
+  const defsAndGrants = [
+    ...src.matchAll(/FUNCTION\s+(?:public\s*\.\s*)?fn_model_stage_version\s*\(/gi),
+  ].length
+  const regprocSignatures = [
+    ...src.matchAll(
+      /'(?:public\s*\.\s*)?fn_model_stage_version\s*\(\s*text\s*,\s*text\s*,\s*text\s*,\s*text\s*,\s*integer\s*,\s*jsonb\s*,\s*integer\s*,\s*bigint\s*\)'/gi,
+    ),
+  ].length
+  return total - defsAndGrants - regprocSignatures
 }
 
 describe('迁移文件 capability_profile ↔ parseCapabilityProfile 契约', () => {
+  test('countStageVersionCalls 排除 regprocedure 类型签名但保留直接与动态调用计数', () => {
+    assert.equal(
+      countStageVersionCalls(
+        `REVOKE EXECUTE ON FUNCTION public.fn_model_stage_version(TEXT, TEXT, TEXT, TEXT, INTEGER, JSONB, INTEGER, BIGINT) FROM app_role;
+         v_fns := ARRAY['public.fn_model_stage_version(text,text,text,text,integer,jsonb,integer,bigint)'];`,
+      ),
+      0,
+    )
+    assert.equal(
+      countStageVersionCalls(`PERFORM public.fn_model_stage_version('m', '1', 'p', 'u', 1, '{}'::jsonb, 1, 1);`),
+      1,
+    )
+    assert.equal(
+      countStageVersionCalls(`EXECUTE 'SELECT fn_model_stage_version(''m'', ''1'', ''p'', ''u'', 1, ''{}''::jsonb, 1, 1)';`),
+      1,
+    )
+  })
   const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'))
   // 只审"直接往 model_catalog 写 profile"的迁移(fn_model_stage_version /
   // fn_model_switch_version / INSERT INTO model_catalog 的调用点);其余 jsonb 字面量
