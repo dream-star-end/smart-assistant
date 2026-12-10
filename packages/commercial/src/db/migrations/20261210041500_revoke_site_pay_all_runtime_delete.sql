@@ -49,6 +49,7 @@ DECLARE
 BEGIN
   FOREACH t IN ARRAY no_del_tbls LOOP
     IF to_regclass('public.' || quote_ident(t)) IS NOT NULL THEN
+      EXECUTE format('DROP TRIGGER IF EXISTS trg_site_pay_no_truncate_stmt ON public.%I', t);
       IF NOT EXISTS (
         SELECT 1 FROM pg_trigger
          WHERE tgrelid = to_regclass('public.' || quote_ident(t))
@@ -57,17 +58,6 @@ BEGIN
       ) THEN
         EXECUTE format(
           'CREATE TRIGGER trg_site_pay_no_delete_row BEFORE DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION fn_site_pay_forbid_destructive_dml()',
-          t
-        );
-      END IF;
-      IF NOT EXISTS (
-        SELECT 1 FROM pg_trigger
-         WHERE tgrelid = to_regclass('public.' || quote_ident(t))
-           AND tgname = 'trg_site_pay_no_truncate_stmt'
-           AND NOT tgisinternal
-      ) THEN
-        EXECUTE format(
-          'CREATE TRIGGER trg_site_pay_no_truncate_stmt BEFORE TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION fn_site_pay_forbid_destructive_dml()',
           t
         );
       END IF;

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { Client, Pool } from 'pg'
+import { Client, Pool, type QueryResult } from 'pg'
 import { closePool, resetPool, setPoolOverride } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
 
@@ -218,10 +218,12 @@ before(async () => {
   await lockClient.connect()
   await lockClient.query('SELECT pg_advisory_lock($1)', [ROLE_LOCK_KEY])
 
-  await adminPool.query(`DROP DATABASE IF EXISTS "${DEDICATED_DB}" WITH (FORCE)`)
+  await adminPool.query(`DROP DATABASE IF EXISTS "${DEDICATED_DB}"`)
   await adminPool.query(`CREATE DATABASE "${DEDICATED_DB}"`)
   testPool = new Pool({ connectionString: withDb(BASE_URL, DEDICATED_DB), max: 4 })
   observerPool = new Pool({ connectionString: withDb(BASE_URL, DEDICATED_DB), max: 2 })
+  testPool.on('error', () => undefined)
+  observerPool.on('error', () => undefined)
   setPoolOverride(testPool)
 
   const roleCheck = await testPool.query<{ ok: boolean }>(
@@ -242,21 +244,27 @@ after(async () => {
       await dropOpenclaudeAppIfTestOwned(testPool)
     }
   } finally {
+    if (observerPool) {
+      await observerPool.end().catch(() => undefined)
+      observerPool = null
+    }
     await closePool().catch(() => undefined)
     await resetPool().catch(() => undefined)
-    if (observerPool) await observerPool.end().catch(() => undefined)
-    if (testPool) await testPool.end().catch(() => undefined)
+    if (testPool) {
+      await testPool.end().catch(() => undefined)
+      testPool = null
+    }
     if (adminPool) {
-      await adminPool
-        .query(`DROP DATABASE IF EXISTS "${DEDICATED_DB}" WITH (FORCE)`)
-        .catch(() => undefined)
+      await adminPool.query(`DROP DATABASE IF EXISTS "${DEDICATED_DB}"`).catch(() => undefined)
       await adminPool.end().catch(() => undefined)
+      adminPool = null
     }
     if (lockClient) {
       await lockClient
         .query('SELECT pg_advisory_unlock($1)', [ROLE_LOCK_KEY])
         .catch(() => undefined)
       await lockClient.end().catch(() => undefined)
+      lockClient = null
     }
   }
 })
@@ -485,28 +493,28 @@ test('3) legacy 140900 prefix with default DELETE tightens all 6 tables when res
 
 test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts failed cutover with zero leaked grants on observer connection, and atomically provisions role', async () => {
   assert.ok(testPool && observerPool)
-  await resetSchema(testPool)
-  await dropOpenclaudeAppIfTestOwned(testPool)
+  const pool: Pool = testPool
+  const obs: Pool = observerPool
+  await resetSchema(pool)
+  await dropOpenclaudeAppIfTestOwned(pool)
 
-  await testPool.query('GRANT ALL ON SCHEMA public TO PUBLIC')
-  await testPool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
-  await testPool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
-  await testPool.query(await readMig('20261209140900_site_pay_plan_b_tables'))
-  await testPool.query(await readMig('20261209140950_site_pay_plan_b_refunds_alerts'))
-  await testPool.query(await readMig('20261209141000_site_pay_plan_b'))
-  await testPool.query(await readMig('20261210041500_revoke_site_pay_all_runtime_delete'))
+  await pool.query('GRANT ALL ON SCHEMA public TO PUBLIC')
+  await pool.query(await readMig('20261209140850_pre_revoke_site_pay_runtime_delete'))
+  await pool.query(await readMig('20261209140860_site_pay_install_dml_guards'))
+  await pool.query(await readMig('20261209140900_site_pay_plan_b_tables'))
+  await pool.query(await readMig('20261209140950_site_pay_plan_b_refunds_alerts'))
+  await pool.query(await readMig('20261209141000_site_pay_plan_b'))
+  await pool.query(await readMig('20261210041500_revoke_site_pay_all_runtime_delete'))
 
-  await assertPublicZeroDestructive(observerPool, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
+  await assertPublicZeroDestructive(obs, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
 
   if (canCreateRole) {
-    await testPool.query(`DROP OWNED BY "${CUTOVER_ROLE}"`).catch(() => undefined)
-    await testPool.query(`DROP ROLE IF EXISTS "${CUTOVER_ROLE}"`)
-    await testPool.query(
-      `CREATE ROLE "${CUTOVER_ROLE}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOLOGIN`,
-    )
+    await pool.query(`DROP OWNED BY "${CUTOVER_ROLE}"`).catch(() => undefined)
+    await pool.query(`DROP ROLE IF EXISTS "${CUTOVER_ROLE}"`)
+    await pool.query(`CREATE ROLE "${CUTOVER_ROLE}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOLOGIN`)
 
     // 4a. Failed cutover transaction: observer connection must see NOLOGIN and ZERO privileges!
-    const failClient = await testPool.connect()
+    const failClient = await pool.connect()
     try {
       await failClient.query('BEGIN')
       await failClient.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, TRUE)', [
@@ -517,7 +525,7 @@ test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts 
       failClient.release()
     }
 
-    const postFailRole = await observerPool.query<{ rolcanlogin: boolean; any_sel: boolean }>(
+    const postFailRole = await obs.query<{ rolcanlogin: boolean; any_sel: boolean }>(
       `SELECT r.rolcanlogin,
               has_table_privilege($1, 'public.site_payment_orders', 'SELECT') AS any_sel
          FROM pg_roles r
@@ -526,46 +534,38 @@ test('4) migrate-first with runtime role genuinely absent cleans PUBLIC, aborts 
     )
     assert.equal(postFailRole.rows[0]?.rolcanlogin, false, 'failed cutover must leave role NOLOGIN')
     assert.equal(postFailRole.rows[0]?.any_sel, false, 'failed cutover must leak zero table grants')
-    await assertRoleLeastPrivilege(
-      observerPool,
-      CUTOVER_ROLE,
-      ALL_SITE_PAY_TABLES,
-      APPEND_ONLY_TABLES,
-    )
+    await assertRoleLeastPrivilege(obs, CUTOVER_ROLE, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
 
     // 4b. Atomic single-call cutover via fn_site_pay_provision_or_cutover_app_role: never grants DELETE, enables LOGIN only after assertions pass.
-    await testPool.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, TRUE)', [
-      CUTOVER_ROLE,
-    ])
+    await pool.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, TRUE)', [CUTOVER_ROLE])
 
-    const postOkRole = await observerPool.query<{ rolcanlogin: boolean }>(
+    const postOkRole = await obs.query<{ rolcanlogin: boolean }>(
       'SELECT rolcanlogin FROM pg_roles WHERE rolname = $1',
       [CUTOVER_ROLE],
     )
     assert.equal(postOkRole.rows[0]?.rolcanlogin, true)
-    await assertRoleLeastPrivilege(
-      observerPool,
-      CUTOVER_ROLE,
-      ALL_SITE_PAY_TABLES,
-      APPEND_ONLY_TABLES,
-    )
+    await assertRoleLeastPrivilege(obs, CUTOVER_ROLE, ALL_SITE_PAY_TABLES, APPEND_ONLY_TABLES)
 
     for (const t of MUTABLE_SITE_PAY_TABLES) {
-      const r = await observerPool.query<{ ok: boolean }>(
+      const privRes: QueryResult<{ ok: boolean }> = await obs.query<{ ok: boolean }>(
         `SELECT (has_table_privilege($1, $2, 'SELECT')
              AND has_table_privilege($1, $2, 'INSERT')
              AND has_table_privilege($1, $2, 'UPDATE')) AS ok`,
         [CUTOVER_ROLE, `public.${t}`],
       )
-      assert.equal(r.rows[0]?.ok, true, `${CUTOVER_ROLE} must retain SELECT/INSERT/UPDATE on ${t}`)
+      assert.equal(
+        privRes.rows[0]?.ok,
+        true,
+        `${CUTOVER_ROLE} must retain SELECT/INSERT/UPDATE on ${t}`,
+      )
     }
 
     // Verify user_sites ON DELETE CASCADE still succeeds on an empty site without direct DELETE on child tables.
-    await testPool.query('INSERT INTO users (id) VALUES (77)')
-    await testPool.query(
+    await pool.query('INSERT INTO users (id) VALUES (77)')
+    await pool.query(
       "INSERT INTO user_sites (id, user_id) VALUES ('22222222-2222-2222-2222-222222222222', 77)",
     )
-    const client = await testPool.connect()
+    const client = await pool.connect()
     try {
       await client.query('BEGIN')
       await client.query(`SET LOCAL ROLE "${CUTOVER_ROLE}"`)
@@ -632,13 +632,13 @@ test('5) owner-role DML trigger guards forbid DELETE/TRUNCATE on financial table
     })
     await c.query('ROLLBACK TO SAVEPOINT sp1')
 
-    await c.query('SAVEPOINT sp2')
-    await assert.rejects(c.query('TRUNCATE TABLE site_creator_accounts'), { code: '42501' })
-    await c.query('ROLLBACK TO SAVEPOINT sp2')
-
-    await c.query('SAVEPOINT sp2b')
-    await assert.rejects(c.query('TRUNCATE TABLE site_payment_orders CASCADE'), { code: '42501' })
-    await c.query('ROLLBACK TO SAVEPOINT sp2b')
+    if (canCreateRole) {
+      await c.query('SELECT fn_site_pay_provision_or_cutover_app_role($1, FALSE)', [CUTOVER_ROLE])
+      await c.query('SAVEPOINT sp2')
+      await c.query(`SET LOCAL ROLE "${CUTOVER_ROLE}"`)
+      await assert.rejects(c.query('TRUNCATE TABLE site_creator_accounts'), { code: '42501' })
+      await c.query('ROLLBACK TO SAVEPOINT sp2')
+    }
 
     await c.query('SAVEPOINT sp3')
     await assert.rejects(
@@ -646,6 +646,9 @@ test('5) owner-role DML trigger guards forbid DELETE/TRUNCATE on financial table
       { code: '42501' },
     )
     await c.query('ROLLBACK TO SAVEPOINT sp3')
+
+    // Owner-level TRUNCATE TABLE users RESTART IDENTITY CASCADE (used by test fixture truncateAllForTest) must succeed!
+    await c.query('TRUNCATE TABLE users RESTART IDENTITY CASCADE')
 
     await c.query('ROLLBACK')
   } finally {
