@@ -1076,18 +1076,24 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       assert.equal(vDoc.expiresAt, '2026-12-11T08:00:00Z', 'auto-audited DDL voucher must default to 24h TTL')
       const expectedDdlDigest = createHash('sha256').update(ddlSqlContent, 'utf8').digest('hex')
       const expectedCompDigest = createHash('sha256').update(compSqlContent, 'utf8').digest('hex')
+      const expectedBaseDigests = {
+        [compSqlRel]: 'ABSENT',
+        [ddlSqlRel]: 'ABSENT',
+      }
       assert.deepEqual(vDoc.fileDigests, { [ddlSqlRel]: expectedDdlDigest })
       assert.deepEqual(
         vDoc.companionDigests,
         { [compSqlRel]: expectedCompDigest },
         'only lexical prerequisites (< max audited migration) belong in companionDigests',
       )
-      // Verify canonical sha256 + hmacSha256 include fileDigests and companionDigests
+      assert.deepEqual(vDoc.fileBaseDigests, expectedBaseDigests)
+      // Verify canonical sha256 + hmacSha256 include fileDigests, companionDigests, and fileBaseDigests
       const expectedCanonical =
         `blast-voucher-v1\nid=${vDoc.id}\nscope=ddl\nissuedAt=${vDoc.issuedAt}\nexpiresAt=${vDoc.expiresAt}\nfiles=${ddlSqlRel}\nreason=${vDoc.reason}\n` +
         `sha=${candSha}\nbranch=feat/ocv5-1193-cand\napprovalId=${vDoc.approvalId}\n` +
         `fileDigests=${JSON.stringify({ [ddlSqlRel]: expectedDdlDigest })}\n` +
-        `companionDigests=${JSON.stringify({ [compSqlRel]: expectedCompDigest })}\n`
+        `companionDigests=${JSON.stringify({ [compSqlRel]: expectedCompDigest })}\n` +
+        `fileBaseDigests=${JSON.stringify(expectedBaseDigests)}\n`
       assert.equal(vDoc.sha256, createHash('sha256').update(expectedCanonical, 'utf8').digest('hex'))
       assert.equal(
         vDoc.hmacSha256,
@@ -1301,6 +1307,533 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       assert.equal(autoDelComp.status, 1)
       assert.equal(JSON.parse(autoDelComp.stderr).code, 'DESTRUCTIVE_DDL_LOCKED')
       assert.equal(JSON.parse(autoDelComp.stderr).voucherRejectCode, 'VOUCHER_CONTENT_MISMATCH')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('OCV5-1193 R2 [P1-4, P1-5, P1-6, P1-7, P1-16]: full fileDigests verification, merge-base companion binding, fileBaseDigests pre-image guard, mandatory HMAC on content vouchers, and Multi-Voucher Union', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-1193-r2-voucher-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const ctrlDir = path.join(govRoot, 'control')
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(ctrlDir, { recursive: true })
+      mkdirSync(repoDir, { recursive: true })
+
+      writeFileSync(
+        path.join(ctrlDir, 'single-trunk-dogfood.json'),
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            enabled: true,
+            host: 'v3-dev-sg',
+            trunkBranch: 'feat/v5-aurora-rewrite',
+          },
+          null,
+          2,
+        ),
+        { mode: 0o644 },
+      )
+      chmodSync(path.join(ctrlDir, 'single-trunk-dogfood.json'), 0o644)
+
+      const hmacSecret = 'ocv5-1193-r2-mandatory-hmac-secret'
+      const hmacPath = path.join(ctrlDir, '.hmac-key')
+      writeFileSync(hmacPath, `${hmacSecret}\n`, { mode: 0o600 })
+      chmodSync(hmacPath, 0o600)
+
+      const git = (args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'Test Bot',
+            GIT_AUTHOR_EMAIL: 'test@openclaude.local',
+            GIT_COMMITTER_NAME: 'Test Bot',
+            GIT_COMMITTER_EMAIL: 'test@openclaude.local',
+          },
+        }).trim()
+
+      git(['init', '-b', 'feat/v5-aurora-rewrite'])
+      writeFileSync(path.join(repoDir, 'README.md'), 'trunk root\n')
+      git(['add', 'README.md'])
+      git(['commit', '-m', 'chore: init trunk'])
+      const trunkT1 = git(['rev-parse', 'HEAD'])
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-12-10T10:00:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+      }
+      const approveMock = `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"approved in R2 test","reason":"verified safe","riskLevel":"low","blockers":[]}'`
+
+      // ── 1. [P1-4] Same-batch two non-whitelisted migrations A + B audited together -> tree with only B (missing A) MUST fail VOUCHER_CONTENT_MISMATCH!
+      git(['checkout', '-b', 'feat/p1-4-batch-ab', trunkT1])
+      const migARel = 'packages/commercial/src/db/migrations/20261210100101_backfill_a.sql'
+      const migBRel = 'packages/commercial/src/db/migrations/20261210100102_swap_b.sql'
+      const migASql = "UPDATE users SET tier = 'free' WHERE tier IS NULL;\n"
+      const migBSql = 'ALTER TABLE users DROP COLUMN IF EXISTS legacy_tier;\n'
+      mkdirSync(path.join(repoDir, path.dirname(migARel)), { recursive: true })
+      writeFileSync(path.join(repoDir, migARel), migASql)
+      writeFileSync(path.join(repoDir, migBRel), migBSql)
+      git(['add', migARel, migBRel])
+      git(['commit', '-m', 'feat(db): batch non-whitelisted A + B'])
+      const shaAB = git(['rev-parse', 'HEAD'])
+
+      const preAB = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/p1-4-batch-ab',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          shaAB,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: approveMock },
+      )
+      assert.equal(preAB.status, 0, preAB.stderr)
+      const vidAB = JSON.parse(preAB.stdout).voucherId as string
+
+      // Candidate tree containing ONLY B (byte-identical) without prerequisite audited A
+      git(['checkout', '-b', 'feat/p1-4-only-b', trunkT1])
+      mkdirSync(path.join(repoDir, path.dirname(migBRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, migBRel), migBSql)
+      git(['add', migBRel])
+      git(['commit', '-m', 'feat(db): only B without A'])
+      const shaOnlyB = git(['rev-parse', 'HEAD'])
+
+      const expOnlyB = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          shaOnlyB,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+          '--voucher',
+          vidAB,
+          '--files',
+          migBRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(expOnlyB.status, 1, '[P1-4] missing audited file A from fileDigests MUST reject')
+      const expOnlyBErr = JSON.parse(expOnlyB.stderr)
+      assert.equal(expOnlyBErr.code, 'VOUCHER_CONTENT_MISMATCH')
+      assert.equal(expOnlyBErr.file, migARel)
+
+      const autoOnlyB = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          shaOnlyB,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+          '--files',
+          migBRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(autoOnlyB.status, 1)
+      assert.equal(JSON.parse(autoOnlyB.stderr).voucherRejectCode, 'VOUCHER_CONTENT_MISMATCH')
+
+      // ── 2. [P1-5] Diverged trunk independently adds identical companion P; --bind-file-digests uses git merge-base (trunkT1) to still bind P, and invalid --base-ref fails closed!
+      git(['checkout', '-b', 'feat/p1-5-pr', trunkT1])
+      const compPRel = 'packages/commercial/src/db/migrations/20261210110001_prereq_p.sql'
+      const ddlDRel = 'packages/commercial/src/db/migrations/20261210110002_drop_d.sql'
+      const compPSql = 'CREATE TABLE IF NOT EXISTS audit_guard_p (id BIGSERIAL PRIMARY KEY);\n'
+      const ddlDSql = 'ALTER TABLE audit_guard_p DROP COLUMN IF EXISTS unused_col;\n'
+      mkdirSync(path.join(repoDir, path.dirname(compPRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, compPRel), compPSql)
+      writeFileSync(path.join(repoDir, ddlDRel), ddlDSql)
+      git(['add', compPRel, ddlDRel])
+      git(['commit', '-m', 'feat(db): PR adds companion P + destructive D'])
+      const prDivergedSha = git(['rev-parse', 'HEAD'])
+
+      // Trunk advances independently with identical companion P -> two-dot trunkT2..prDivergedSha would NOT show P as added,
+      // but merge-base(trunkT2, prDivergedSha) == trunkT1 MUST capture P in companionDigests!
+      git(['checkout', '-b', 'feat/p1-5-diverged-trunk', trunkT1])
+      mkdirSync(path.join(repoDir, path.dirname(compPRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, compPRel), compPSql)
+      git(['add', compPRel])
+      git(['commit', '-m', 'feat(db): trunk independently added P'])
+      const divergedTrunkTip = git(['rev-parse', 'HEAD'])
+
+      const badBaseIssue = runGov(
+        [
+          'issue-blast-voucher',
+          '--scope',
+          'ddl',
+          '--sha',
+          prDivergedSha,
+          '--branch',
+          'feat/p1-5-pr',
+          '--base-ref',
+          'refs/heads/nonexistent-base-ref',
+          '--repo-root',
+          repoDir,
+          '--bind-file-digests',
+          '--files',
+          ddlDRel,
+          '--reason',
+          'Should fail closed on bad base-ref',
+        ],
+        baseEnv,
+      )
+      assert.notEqual(badBaseIssue.status, 0, '[P1-5] unresolved --base-ref MUST fail closed and refuse to mint')
+
+      const okMbIssue = runGov(
+        [
+          'issue-blast-voucher',
+          '--scope',
+          'ddl',
+          '--sha',
+          prDivergedSha,
+          '--branch',
+          'feat/p1-5-pr',
+          '--base-ref',
+          divergedTrunkTip,
+          '--repo-root',
+          repoDir,
+          '--bind-file-digests',
+          '--files',
+          ddlDRel,
+          '--reason',
+          'Minted against diverged trunk tip via merge-base',
+        ],
+        baseEnv,
+      )
+      assert.equal(okMbIssue.status, 0, okMbIssue.stderr)
+      const mbVoucher = JSON.parse(okMbIssue.stdout)
+      assert.deepEqual(
+        mbVoucher.companionDigests,
+        { [compPRel]: createHash('sha256').update(compPSql, 'utf8').digest('hex') },
+        '[P1-5] merge-base MUST capture prerequisite companion P even when trunk tip also added P',
+      )
+
+      // ── 3. [P1-6] fileBaseDigests distinguishes newly added migration ("ABSENT") vs rewriting an already-existing baseline migration to identical bytes!
+      git(['checkout', '-b', 'feat/p1-6-new-m', trunkT1])
+      const migMRel = 'packages/commercial/src/db/migrations/20261210120001_target_m.sql'
+      const approvedMSql = 'ALTER TABLE billing_accounts DROP COLUMN IF EXISTS deprecated_v1;\n'
+      mkdirSync(path.join(repoDir, path.dirname(migMRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, migMRel), approvedMSql)
+      git(['add', migMRel])
+      git(['commit', '-m', 'feat(db): newly add migration M'])
+      const newMSha = git(['rev-parse', 'HEAD'])
+
+      const preNewM = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/p1-6-new-m',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          newMSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: approveMock },
+      )
+      assert.equal(preNewM.status, 0, preNewM.stderr)
+      const vidNewM = JSON.parse(preNewM.stdout).voucherId as string
+
+      // Another branch whose baseline ALREADY had an older applied version of M, then rewrote M to exact approvedMSql bytes
+      git(['checkout', '-b', 'feat/p1-6-rewrite-existing', trunkT1])
+      mkdirSync(path.join(repoDir, path.dirname(migMRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, migMRel), '-- old already-applied version of M\nSELECT 1;\n')
+      git(['add', migMRel])
+      git(['commit', '-m', 'chore(db): historical baseline already has M'])
+      const baseWithOldM = git(['rev-parse', 'HEAD'])
+
+      writeFileSync(path.join(repoDir, migMRel), approvedMSql)
+      git(['add', migMRel])
+      git(['commit', '-m', 'fix(db): rewrite existing M to match approved bytes'])
+      const rewriteExistingMSha = git(['rev-parse', 'HEAD'])
+
+      const expRewriteM = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          rewriteExistingMSha,
+          '--base-ref',
+          baseWithOldM,
+          '--repo-root',
+          repoDir,
+          '--voucher',
+          vidNewM,
+          '--files',
+          migMRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(expRewriteM.status, 1, '[P1-6] rewriting existing migration must not reuse ABSENT-base voucher')
+      assert.equal(JSON.parse(expRewriteM.stderr).code, 'VOUCHER_BASE_MISMATCH')
+
+      const autoRewriteM = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          rewriteExistingMSha,
+          '--base-ref',
+          baseWithOldM,
+          '--repo-root',
+          repoDir,
+          '--files',
+          migMRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(autoRewriteM.status, 1)
+      assert.equal(JSON.parse(autoRewriteM.stderr).voucherRejectCode, 'VOUCHER_BASE_MISMATCH')
+
+      // ── 4. [P1-7] Host has .hmac-key configured -> content-bound voucher lacking hmacSha256 (plain sha256 downgrade) MUST be rejected as VOUCHER_TAMPERED!
+      const forgedVid = 'bv-forgednohmac0001'
+      const mDigest = createHash('sha256').update(approvedMSql, 'utf8').digest('hex')
+      const forgedFd = { [migMRel]: mDigest }
+      const forgedFbd = { [migMRel]: 'ABSENT' }
+      const forgedCanonical =
+        `blast-voucher-v1\nid=${forgedVid}\nscope=ddl\nissuedAt=2026-12-10T10:00:00Z\nexpiresAt=2026-12-11T10:00:00Z\nfiles=${migMRel}\nreason=Forged plain sha256 content voucher without HMAC\n` +
+        `sha=${newMSha}\nbranch=feat/p1-6-new-m\n` +
+        `fileDigests=${JSON.stringify(forgedFd)}\n` +
+        `fileBaseDigests=${JSON.stringify(forgedFbd)}\n`
+      const forgedPath = path.join(ctrlDir, 'blast-vouchers', `${forgedVid}.json`)
+      writeFileSync(
+        forgedPath,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            id: forgedVid,
+            scope: 'ddl',
+            files: [migMRel],
+            reason: 'Forged plain sha256 content voucher without HMAC',
+            issuedBy: 'attacker',
+            issuedAt: '2026-12-10T10:00:00Z',
+            expiresAt: '2026-12-11T10:00:00Z',
+            sha: newMSha,
+            branch: 'feat/p1-6-new-m',
+            fileDigests: forgedFd,
+            fileBaseDigests: forgedFbd,
+            sha256: createHash('sha256').update(forgedCanonical, 'utf8').digest('hex'),
+          },
+          null,
+          2,
+        ),
+        { mode: 0o644 },
+      )
+      chmodSync(forgedPath, 0o644)
+
+      const forgedCheck = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/p1-6-new-m',
+          '--sha',
+          newMSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+          '--voucher',
+          forgedVid,
+          '--files',
+          migMRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(forgedCheck.status, 1, '[P1-7] plain-sha256 content voucher MUST be rejected when .hmac-key exists')
+      assert.equal(JSON.parse(forgedCheck.stderr).code, 'VOUCHER_TAMPERED')
+      rmSync(forgedPath, { force: true })
+
+      // ── 5. [P1-16] Multi-Voucher Union: two independent PRs each pre-merge audited -> combined release train passes with 0 extra LLM calls!
+      const unionGovRoot = path.join(tmp, 'harness-gate-union')
+      mkdirSync(path.join(unionGovRoot, 'control'), { recursive: true })
+      writeFileSync(
+        path.join(unionGovRoot, 'control/single-trunk-dogfood.json'),
+        readFileSync(path.join(ctrlDir, 'single-trunk-dogfood.json')),
+        { mode: 0o644 },
+      )
+      chmodSync(path.join(unionGovRoot, 'control/single-trunk-dogfood.json'), 0o644)
+      writeFileSync(path.join(unionGovRoot, 'control/.hmac-key'), `${hmacSecret}\n`, { mode: 0o600 })
+      chmodSync(path.join(unionGovRoot, 'control/.hmac-key'), 0o600)
+
+      const unionCountFile = path.join(tmp, 'union-audit.count')
+      writeFileSync(unionCountFile, '0')
+      const unionApproveCmd = `c=$(cat "${unionCountFile}"); echo $((c + 1)) > "${unionCountFile}"; cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"PR DDL approved","reason":"safe","riskLevel":"low","blockers":[]}'`
+      const unionEnv = {
+        ...baseEnv,
+        OC_GOVERNOR_ROOT: unionGovRoot,
+        OC_GOVERNOR_AUDIT_CMD: unionApproveCmd,
+      }
+
+      // PR Alpha
+      git(['checkout', '-b', 'feat/union-pr-alpha', trunkT1])
+      const alphaRel = 'packages/commercial/src/db/migrations/20261210160001_alpha_drop.sql'
+      const alphaSql = 'ALTER TABLE alpha_items DROP COLUMN IF EXISTS old_alpha;\n'
+      mkdirSync(path.join(repoDir, path.dirname(alphaRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, alphaRel), alphaSql)
+      git(['add', alphaRel])
+      git(['commit', '-m', 'feat(db): PR alpha destructive DDL'])
+      const alphaSha = git(['rev-parse', 'HEAD'])
+
+      const preAlpha = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/union-pr-alpha',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          alphaSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+        ],
+        unionEnv,
+      )
+      assert.equal(preAlpha.status, 0, preAlpha.stderr)
+      const vidAlpha = JSON.parse(preAlpha.stdout).voucherId as string
+
+      // PR Beta (with its own prerequisite companion)
+      git(['checkout', '-b', 'feat/union-pr-beta', trunkT1])
+      const betaCompRel = 'packages/commercial/src/db/migrations/20261210160000_beta_create.sql'
+      const betaRel = 'packages/commercial/src/db/migrations/20261210160002_beta_drop.sql'
+      const betaCompSql = 'CREATE TABLE IF NOT EXISTS beta_items (id BIGSERIAL PRIMARY KEY, legacy_b TEXT);\n'
+      const betaSql = 'ALTER TABLE beta_items DROP COLUMN IF EXISTS legacy_b;\n'
+      mkdirSync(path.join(repoDir, path.dirname(betaRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, betaCompRel), betaCompSql)
+      writeFileSync(path.join(repoDir, betaRel), betaSql)
+      git(['add', betaCompRel, betaRel])
+      git(['commit', '-m', 'feat(db): PR beta companion + destructive DDL'])
+      const betaSha = git(['rev-parse', 'HEAD'])
+
+      const preBeta = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/union-pr-beta',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          betaSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+        ],
+        unionEnv,
+      )
+      assert.equal(preBeta.status, 0, preBeta.stderr)
+      const vidBeta = JSON.parse(preBeta.stdout).voucherId as string
+      assert.equal(Number(readFileSync(unionCountFile, 'utf8').trim()), 2)
+
+      // Both PR Alpha and PR Beta land on feat/v5-aurora-rewrite in the same release train!
+      git(['checkout', '-q', 'feat/v5-aurora-rewrite'])
+      git(['reset', '--hard', trunkT1])
+      git(['merge', '--squash', 'feat/union-pr-alpha'])
+      git(['commit', '-m', 'feat(db): squash merge PR alpha'])
+      git(['merge', '--squash', 'feat/union-pr-beta'])
+      git(['commit', '-m', 'feat(db): squash merge PR beta'])
+      const trainTipSha = git(['rev-parse', 'HEAD'])
+
+      const trainBlast = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          trainTipSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+          '--files',
+          betaCompRel,
+          alphaRel,
+          betaRel,
+        ],
+        unionEnv,
+      )
+      assert.equal(trainBlast.status, 0, `Multi-Voucher Union failed: ${trainBlast.stderr}`)
+      const trainBlastDoc = JSON.parse(trainBlast.stdout)
+      assert.equal(trainBlastDoc.ok, true)
+      assert.equal(trainBlastDoc.voucherAutoDiscovered, true)
+      assert.equal(trainBlastDoc.voucherContentMatched, true)
+      assert.deepEqual([...trainBlastDoc.voucherIds].sort(), [vidAlpha, vidBeta].sort())
+
+      const trainPremerge = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          trainTipSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+        ],
+        unionEnv,
+      )
+      assert.equal(trainPremerge.status, 0, trainPremerge.stderr)
+      const trainPmDoc = JSON.parse(trainPremerge.stdout)
+      assert.equal(trainPmDoc.status, 'voucher_reused')
+      assert.deepEqual([...trainPmDoc.voucherIds].sort(), [vidAlpha, vidBeta].sort())
+      assert.equal(
+        Number(readFileSync(unionCountFile, 'utf8').trim()),
+        2,
+        '[P1-16] Multi-PR release train MUST reuse union of PR vouchers with ZERO extra LLM calls',
+      )
+
+      // Tampering 1 byte in Beta on the train immediately invalidates the union!
+      writeFileSync(path.join(repoDir, betaRel), `${betaSql}-- tampered on train\n`)
+      git(['add', betaRel])
+      git(['commit', '-m', 'feat(db): tamper beta on train'])
+      const tamperedTrainSha = git(['rev-parse', 'HEAD'])
+
+      const tamperedUnion = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          tamperedTrainSha,
+          '--base-ref',
+          trunkT1,
+          '--repo-root',
+          repoDir,
+          '--files',
+          betaCompRel,
+          alphaRel,
+          betaRel,
+        ],
+        unionEnv,
+      )
+      assert.equal(tamperedUnion.status, 1)
+      assert.equal(JSON.parse(tamperedUnion.stderr).code, 'DESTRUCTIVE_DDL_LOCKED')
+      assert.equal(JSON.parse(tamperedUnion.stderr).voucherRejectCode, 'VOUCHER_CONTENT_MISMATCH')
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

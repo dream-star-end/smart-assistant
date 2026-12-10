@@ -197,17 +197,14 @@ PY
 
 die_usage() { echo "✗ [oc-governor] $*" >&2; exit 2; }
 die_gate() { echo "✗ [oc-governor] $*" >&2; exit 1; }
-ensure_dirs() {
-  mkdir -p "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$PENDING_APPROVALS_DIR" "$PENDING_LOCKS_DIR" "$AUDIT_CONVERGENCE_DIR" "$AUDIT_CONVERGENCE_LOCKS_DIR"
-  chmod 0755 "$AUDIT_CONVERGENCE_DIR" "$AUDIT_CONVERGENCE_LOCKS_DIR" 2>/dev/null || true
-}
 actor_name() { id -un 2>/dev/null || echo "unknown"; }
 now_iso() { [[ -n "${OC_GOVERNOR_NOW_ISO:-}" ]] && printf '%s\n' "$OC_GOVERNOR_NOW_ISO" || date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 append_audit_safe() {
   local payload="$1"
+  [[ ! -L "$GOV_ROOT" && ! -L "$CTRL_DIR" && ! -L "$AUDIT_FILE" ]] || return 0
   if [[ -d "$CTRL_DIR" && -w "$CTRL_DIR" ]] || mkdir -p "$CTRL_DIR" 2>/dev/null; then
-    if [[ ! -e "$AUDIT_FILE" || -w "$AUDIT_FILE" ]]; then
+    if [[ ! -L "$AUDIT_FILE" && ( ! -e "$AUDIT_FILE" || -w "$AUDIT_FILE" ) ]]; then
       printf '%s\n' "$payload" >>"$AUDIT_FILE" 2>/dev/null || true
       chmod 0644 "$AUDIT_FILE" 2>/dev/null || true
     fi
@@ -215,16 +212,21 @@ append_audit_safe() {
 }
 
 atomic_write_file() {
-  local dest="$1" content="$2" mode="${3:-0644}" tmp="${1}.tmp.$$.${RANDOM}"
-  mkdir -p "$(dirname "$dest")"
+  local dest="$1" content="$2" mode="${3:-0644}" tmp="${1}.tmp.$$.${RANDOM}" dest_dir
+  dest_dir="$(dirname "$dest")"
+  [[ ! -L "$dest_dir" && ! -L "$dest" ]] || die_gate "UNSAFE_CONTROL_FILE: refusing symlink destination $dest"
+  mkdir -p "$dest_dir"
   printf '%s\n' "$content" >"$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$dest"
 }
 
 _assert_safe_dir_chain() {
   local skip_owner="${OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER:-0}"
-  python3 - "$GOV_ROOT" "$CTRL_DIR" "$PENDING_APPROVALS_DIR" "$PENDING_LOCKS_DIR" "$AUDIT_CONVERGENCE_DIR" "$AUDIT_CONVERGENCE_LOCKS_DIR" "$skip_owner" <<'PY'
+  python3 - "$GOV_ROOT" "$GOV_ROOT/bin" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$PENDING_APPROVALS_DIR" "$PENDING_LOCKS_DIR" "$AUDIT_CONVERGENCE_DIR" "$AUDIT_CONVERGENCE_LOCKS_DIR" "$STEWARD_RECEIPTS_DIR" "$skip_owner" <<'PY'
 import os, stat, sys
-gov_root, ctrl_dir, pending_dir, locks_dir, conv_dir, conv_locks_dir, skip_owner_s = sys.argv[1:]
+(
+    gov_root, bin_dir, ctrl_dir, approvals_dir, vouchers_dir,
+    pending_dir, locks_dir, conv_dir, conv_locks_dir, steward_dir, skip_owner_s
+) = sys.argv[1:]
 if ".." in gov_root.replace("\\", "/").split("/"):
     sys.stderr.write(f"UNSAFE_CONTROL_DIR: parent traversal '..' forbidden in GOV_ROOT: {gov_root}\n"); sys.exit(1)
 gov_abs = os.path.abspath(gov_root)
@@ -234,8 +236,12 @@ except Exception:
     gov_real = gov_abs
 in_opt = any(p == "/opt/openclaude" or p.startswith("/opt/openclaude/") for p in (gov_root, gov_abs, gov_real))
 skip_owner = (not in_opt) and (skip_owner_s == "1")
-for d in (gov_root, ctrl_dir, pending_dir, locks_dir, conv_dir, conv_locks_dir):
-    if not os.path.lexists(d): continue
+for d in (
+    gov_root, bin_dir, ctrl_dir, approvals_dir, vouchers_dir,
+    pending_dir, locks_dir, conv_dir, conv_locks_dir, steward_dir,
+):
+    if not os.path.lexists(d):
+        continue
     st = os.lstat(d)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         sys.stderr.write(f"UNSAFE_CONTROL_DIR: symlink or non-directory in control chain: {d}\n"); sys.exit(1)
@@ -244,6 +250,117 @@ for d in (gov_root, ctrl_dir, pending_dir, locks_dir, conv_dir, conv_locks_dir):
         sys.stderr.write(f"UNSAFE_CONTROL_DIR: untrusted owner/mode on {d} (uid={st.st_uid} mode={oct(st.st_mode & 0o777)})\n"); sys.exit(1)
     if not skip_owner and not d_in_opt and (st.st_mode & 0o002) != 0:
         sys.stderr.write(f"UNSAFE_CONTROL_DIR: world-writable control dir {d} (mode={oct(st.st_mode & 0o777)})\n"); sys.exit(1)
+PY
+}
+
+# [P1-18] Validate all existing paths with lstat/O_NOFOLLOW BEFORE creating directories or fchmodding; NEVER chmod symlink targets!
+ensure_dirs() {
+  _assert_safe_dir_chain || die_gate "UNSAFE_CONTROL_DIR: symlink or non-directory in control plane"
+  python3 - "$GOV_ROOT" <<'PY' || die_gate "UNSAFE_CONTROL_DIR: failed to initialize control directories safely"
+import errno, os, stat, sys
+
+gov_root = sys.argv[1] or "/opt/openclaude/harness-gate"
+if ".." in gov_root.replace("\\", "/").split("/"):
+    sys.stderr.write(f"UNSAFE_CONTROL_DIR: '..' forbidden in GOV_ROOT: {gov_root}\n")
+    sys.exit(1)
+gov_abs = os.path.abspath(os.path.normpath(gov_root))
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+
+def _open_or_mkdir_chain(parts: list[str], create_from: int):
+    cur_fd = os.open("/", dir_flags)
+    cur_path = ""
+    try:
+        for idx, part in enumerate(parts):
+            cur_path = f"{cur_path}/{part}"
+            created = False
+            try:
+                nfd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                if exc.errno == errno.ENOENT and idx >= create_from:
+                    try:
+                        os.mkdir(part, 0o755, dir_fd=cur_fd)
+                        created = True
+                    except OSError as mexc:
+                        if mexc.errno != errno.EEXIST:
+                            sys.stderr.write(f"UNSAFE_CONTROL_DIR: mkdir failed on {cur_path}: {mexc}\n")
+                            sys.exit(1)
+                    nfd = os.open(part, dir_flags, dir_fd=cur_fd)
+                else:
+                    sys.stderr.write(f"UNSAFE_CONTROL_DIR: unsafe or missing component {cur_path}: {exc}\n")
+                    sys.exit(1)
+            os.close(cur_fd)
+            cur_fd = nfd
+            dst = os.fstat(cur_fd)
+            if not stat.S_ISDIR(dst.st_mode):
+                sys.stderr.write(f"UNSAFE_CONTROL_DIR: non-directory {cur_path}\n")
+                sys.exit(1)
+            if created or cur_path.endswith(("/audit-convergence", "/audit-convergence/.locks")):
+                try:
+                    os.fchmod(cur_fd, 0o755)
+                except OSError:
+                    pass
+    finally:
+        if cur_fd >= 0:
+            try: os.close(cur_fd)
+            except OSError: pass
+
+gov_parts = [p for p in gov_abs.split("/") if p]
+# Allow creating parent test prefix components inside temporary GOV_ROOT while refusing any existing symlink along "/" -> GOV_ROOT
+first_missing = len(gov_parts)
+probe = ""
+for i, seg in enumerate(gov_parts):
+    probe = f"{probe}/{seg}"
+    if not os.path.lexists(probe):
+        first_missing = i
+        break
+    pst = os.lstat(probe)
+    if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
+        sys.stderr.write(f"UNSAFE_CONTROL_DIR: symlink or non-directory ancestor {probe}\n")
+        sys.exit(1)
+
+for suffix in (
+    ["control", "a0-approvals"],
+    ["control", "blast-vouchers"],
+    ["control", "pending-approvals", ".locks"],
+    ["control", "audit-convergence", ".locks"],
+):
+    _open_or_mkdir_chain(gov_parts + suffix, first_missing)
+PY
+  _assert_safe_dir_chain || die_gate "UNSAFE_CONTROL_DIR: unsafe control directory chain after initialization"
+}
+
+_prepare_ddl_outer_lock_path() {
+  ensure_dirs
+  python3 - "$GOV_ROOT" <<'PY'
+import os, stat, sys
+gov_abs = os.path.abspath(os.path.normpath(sys.argv[1] or "/opt/openclaude/harness-gate"))
+in_opt = gov_abs == "/opt/openclaude" or gov_abs.startswith("/opt/openclaude/") or os.path.realpath(gov_abs).startswith("/opt/openclaude/")
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+lock_flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+cur_fd = os.open("/", dir_flags)
+lfd = -1
+try:
+    for part in [p for p in gov_abs.split("/") if p] + ["control", "audit-convergence", ".locks"]:
+        nfd = os.open(part, dir_flags, dir_fd=cur_fd)
+        os.close(cur_fd)
+        cur_fd = nfd
+    lfd = os.open("ddl-auto-audit.lock", lock_flags, 0o644, dir_fd=cur_fd)
+    lst = os.fstat(lfd)
+    if not stat.S_ISREG(lst.st_mode) or (in_opt and lst.st_uid != 0):
+        sys.stderr.write("UNSAFE_DDL_OUTER_LOCK: lock file invalid\n")
+        sys.exit(1)
+    try:
+        os.fchmod(lfd, 0o644)
+    except OSError:
+        pass
+    print(f"{gov_abs}/control/audit-convergence/.locks/ddl-auto-audit.lock")
+finally:
+    if lfd >= 0:
+        try: os.close(lfd)
+        except OSError: pass
+    if cur_fd >= 0:
+        try: os.close(cur_fd)
+        except OSError: pass
 PY
 }
 
@@ -904,6 +1021,7 @@ def _parse_raw_diff_z(raw_b: bytes) -> dict[str, dict[str, str]]:
 
 file_digests: dict[str, str] = {}
 companion_digests: dict[str, str] = {}
+file_base_digests: dict[str, str] = {}
 scopes = set(scope.split("+"))
 if bind_digests and "ddl" in scopes and SHA40_RE.fullmatch(sha) and _git_commit_exists(sha):
     ddl_targets = [f for f in files if ("ddl" == scope or f.lower().endswith(".sql"))]
@@ -917,25 +1035,79 @@ if bind_digests and "ddl" in scopes and SHA40_RE.fullmatch(sha) and _git_commit_
             raise SystemExit(f"--bind-file-digests unsafe repo-relative path: {f!r}")
         file_digests[nf] = _git_blob_sha256_strict(sha, nf)
 
-    resolved_base = ""
+    # [P1-5] Resolve verified common ancestor via git merge-base and fail-closed on any baseline or diff error!
+    mb_sha = ""
     if base_ref.strip():
-        br = subprocess.run(["git", "-C", repo_root, "-c", "safe.directory=*", "rev-parse", "--verify", f"{base_ref.strip()}^{{commit}}"], capture_output=True, text=True)
-        if br.returncode != 0:
+        br = subprocess.run(
+            ["git", "-C", repo_root, "-c", "safe.directory=*", "rev-parse", "--verify", f"{base_ref.strip()}^{{commit}}"],
+            capture_output=True,
+            text=True,
+        )
+        if br.returncode != 0 or not SHA40_RE.fullmatch(br.stdout.strip()):
             raise SystemExit(f"--bind-file-digests unresolved --base-ref: {base_ref!r}")
-        resolved_base = br.stdout.strip()
+        base_commit = br.stdout.strip()
+        mb_res = subprocess.run(
+            ["git", "-C", repo_root, "-c", "safe.directory=*", "merge-base", base_commit, sha],
+            capture_output=True,
+            text=True,
+        )
+        if mb_res.returncode != 0 or not SHA40_RE.fullmatch(mb_res.stdout.strip()):
+            raise SystemExit(f"--bind-file-digests git merge-base failed for {base_ref!r} and {sha}")
+        mb_sha = mb_res.stdout.strip()
+        if mb_sha == sha:
+            if base_commit == sha:
+                pr = subprocess.run(
+                    ["git", "-C", repo_root, "-c", "safe.directory=*", "rev-parse", "--verify", f"{sha}^^{{commit}}"],
+                    capture_output=True,
+                    text=True,
+                )
+                if pr.returncode == 0 and SHA40_RE.fullmatch(pr.stdout.strip()):
+                    mb_sha = pr.stdout.strip()
+                else:
+                    rl = subprocess.run(
+                        ["git", "-C", repo_root, "-c", "safe.directory=*", "rev-list", "--parents", "-n", "1", sha],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if rl.returncode == 0 and len(rl.stdout.strip().split()) == 1:
+                        mb_sha = ""
+                    else:
+                        raise SystemExit(f"--bind-file-digests cannot resolve parent baseline for {sha}")
+            else:
+                raise SystemExit(f"--bind-file-digests target --sha {sha} is already an ancestor of --base-ref {base_ref!r}")
     else:
-        br = subprocess.run(["git", "-C", repo_root, "-c", "safe.directory=*", "rev-parse", "--verify", f"{sha}^^{{commit}}"], capture_output=True, text=True)
-        if br.returncode == 0:
-            resolved_base = br.stdout.strip()
+        pr = subprocess.run(
+            ["git", "-C", repo_root, "-c", "safe.directory=*", "rev-parse", "--verify", f"{sha}^^{{commit}}"],
+            capture_output=True,
+            text=True,
+        )
+        if pr.returncode == 0 and SHA40_RE.fullmatch(pr.stdout.strip()):
+            mb_sha = pr.stdout.strip()
+        else:
+            rl = subprocess.run(
+                ["git", "-C", repo_root, "-c", "safe.directory=*", "rev-list", "--parents", "-n", "1", sha],
+                capture_output=True,
+                text=True,
+            )
+            if rl.returncode == 0 and len(rl.stdout.strip().split()) == 1:
+                mb_sha = ""
+            else:
+                raise SystemExit(f"--bind-file-digests failed to resolve parent or root commit for {sha}")
 
-    if resolved_base and resolved_base != sha:
-        diff_res = subprocess.run(["git", "-C", repo_root, "-c", "safe.directory=*", "diff", "--raw", "-z", f"{resolved_base}..{sha}"], capture_output=True)
-    elif not resolved_base:
-        diff_res = subprocess.run(["git", "-C", repo_root, "-c", "safe.directory=*", "diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha], capture_output=True)
+    if mb_sha:
+        diff_res = subprocess.run(
+            ["git", "-C", repo_root, "-c", "safe.directory=*", "diff", "--raw", "-z", f"{mb_sha}..{sha}"],
+            capture_output=True,
+        )
     else:
-        diff_res = None
+        diff_res = subprocess.run(
+            ["git", "-C", repo_root, "-c", "safe.directory=*", "diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha],
+            capture_output=True,
+        )
+    if diff_res.returncode != 0:
+        raise SystemExit(f"--bind-file-digests git diff failed (rc={diff_res.returncode}) for {mb_sha or '(root)'}..{sha}")
 
-    changed_meta = _parse_raw_diff_z(diff_res.stdout) if (diff_res is not None and diff_res.returncode == 0) else {}
+    changed_meta = _parse_raw_diff_z(diff_res.stdout)
     max_aud_by_dir: dict[str, str] = {}
     for nf in file_digests:
         if _is_companion_auto_sql(nf):
@@ -956,6 +1128,14 @@ if bind_digests and "ddl" in scopes and SHA40_RE.fullmatch(sha) and _git_commit_
                 if cdg == "DELETED":
                     raise SystemExit(f"companion migration missing blob at {sha}:{cf}")
                 companion_digests[cf] = cdg
+
+    # [P1-6] Bind pre-image digests at mb_sha ("ABSENT" vs 64-hex) to distinguish new migrations from modified existing ones
+    for nf in sorted(set(file_digests.keys()) | set(companion_digests.keys())):
+        if not mb_sha:
+            file_base_digests[nf] = "ABSENT"
+        else:
+            bdg = _git_blob_sha256_strict(mb_sha, nf)
+            file_base_digests[nf] = "ABSENT" if bdg == "DELETED" else bdg
 elif bind_digests and "ddl" in scopes:
     raise SystemExit("--bind-file-digests on DDL scope requires a valid 40-hex --sha present in --repo-root")
 
@@ -969,10 +1149,13 @@ if norm_branch: canonical += f"branch={norm_branch}\n"
 if approval_id: canonical += f"approvalId={approval_id}\n"
 fd_sorted = {k: file_digests[k] for k in sorted(file_digests.keys())} if file_digests else None
 cd_sorted = {k: companion_digests[k] for k in sorted(companion_digests.keys())} if companion_digests else None
+fbd_sorted = {k: file_base_digests[k] for k in sorted(file_base_digests.keys())} if file_base_digests else None
 if fd_sorted:
     canonical += f"fileDigests={json.dumps(fd_sorted, separators=(',', ':'), ensure_ascii=False, sort_keys=True)}\n"
 if cd_sorted:
     canonical += f"companionDigests={json.dumps(cd_sorted, separators=(',', ':'), ensure_ascii=False, sort_keys=True)}\n"
+if fbd_sorted:
+    canonical += f"fileBaseDigests={json.dumps(fbd_sorted, separators=(',', ':'), ensure_ascii=False, sort_keys=True)}\n"
 
 hmac_hex = None
 if hmac_key_file and os.path.lexists(hmac_key_file):
@@ -997,6 +1180,7 @@ if norm_branch: doc["branch"] = norm_branch
 if approval_id: doc["approvalId"] = approval_id
 if fd_sorted: doc["fileDigests"] = fd_sorted
 if cd_sorted: doc["companionDigests"] = cd_sorted
+if fbd_sorted: doc["fileBaseDigests"] = fbd_sorted
 print(json.dumps(doc, ensure_ascii=False, indent=2))
 PY
 )"
@@ -1144,14 +1328,14 @@ cmd_check_blast_radius() {
   fi
 
   set +e
-  check_res="$(_pending_approval_py blast_p3 "$branch" "$phase1_out" "$ts_check_json" "$voucher" "$VOUCHERS_DIR" "$ts" "$sha" "$repo_root")"
+  check_res="$(_pending_approval_py blast_p3 "$branch" "$phase1_out" "$ts_check_json" "$voucher" "$VOUCHERS_DIR" "$ts" "$sha" "$repo_root" "$resolved_base_sha" "$base_ref")"
   rc=$?
   set -e
   if [[ "$rc" -ne 0 ]]; then
     append_audit_safe "$(python3 -c 'import json,sys; t,a,b,raw=sys.argv[1:]; d=json.loads(raw) if raw.startswith("{") else {}; print(json.dumps({"ts":t,"action":"check_blast_radius","actor":a,"branch":b,"code":d.get("code","BLOCKED"),"classification":d.get("classification"),"outcome":"blocked"}, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor" "$branch" "$check_res")"
     printf '%s\n' "$check_res" >&2; exit 1
   fi
-  append_audit_safe "$(python3 -c 'import json,sys; t,a,b,s,raw=sys.argv[1:]; d=json.loads(raw) if raw.startswith("{") else {}; out="ok_semantic_no_runtime_billing" if d.get("semanticNoRuntimeBillingChange") else ("ok_auto_noncore_billing" if d.get("autoApprovedNonCoreBilling") else "ok"); ev={"ts":t,"action":"check_blast_radius","actor":a,"branch":b,"classification":d.get("classification"),"outcome":out}; (ev.update({"sha":s}) if s else None); (ev.update({"coreBillingFiles":d.get("coreBillingFiles")}) if d.get("semanticNoRuntimeBillingChange") else None); (ev.update({"nonCoreBillingFiles":d.get("nonCoreBillingFiles")}) if d.get("autoApprovedNonCoreBilling") else None); (ev.update({"voucherId":d["voucherId"]}) if d.get("voucherId") else None); (ev.update({"voucherAutoDiscovered":bool(d["voucherAutoDiscovered"])}) if "voucherAutoDiscovered" in d else None); (ev.update({"voucherContentMatched":bool(d["voucherContentMatched"])}) if "voucherContentMatched" in d else None); print(json.dumps(ev, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor" "$branch" "$sha" "$check_res")"
+  append_audit_safe "$(python3 -c 'import json,sys; t,a,b,s,raw=sys.argv[1:]; d=json.loads(raw) if raw.startswith("{") else {}; out="ok_semantic_no_runtime_billing" if d.get("semanticNoRuntimeBillingChange") else ("ok_auto_noncore_billing" if d.get("autoApprovedNonCoreBilling") else "ok"); ev={"ts":t,"action":"check_blast_radius","actor":a,"branch":b,"classification":d.get("classification"),"outcome":out}; (ev.update({"sha":s}) if s else None); (ev.update({"coreBillingFiles":d.get("coreBillingFiles")}) if d.get("semanticNoRuntimeBillingChange") else None); (ev.update({"nonCoreBillingFiles":d.get("nonCoreBillingFiles")}) if d.get("autoApprovedNonCoreBilling") else None); (ev.update({"voucherId":d["voucherId"]}) if d.get("voucherId") else None); (ev.update({"voucherIds":d["voucherIds"]}) if d.get("voucherIds") else None); (ev.update({"voucherAutoDiscovered":bool(d["voucherAutoDiscovered"])}) if "voucherAutoDiscovered" in d else None); (ev.update({"voucherContentMatched":bool(d["voucherContentMatched"])}) if "voucherContentMatched" in d else None); print(json.dumps(ev, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor" "$branch" "$sha" "$check_res")"
   printf '%s\n' "$check_res"
 }
 
@@ -1413,23 +1597,25 @@ def parse_agent_audit(raw: str):
         out["convergenceId"] = cid.strip()
     if d.get("cachedRound1") is True:
         out["cachedRound1"] = True
+    if d.get("cachedApproved") is True:
+        out["cachedApproved"] = True
     if isinstance(d.get("code"), str) and d["code"].strip():
         out["code"] = d["code"].strip()[:80]
     if isinstance(d.get("blockers"), list):
         clean_b = []
-        for idx, b in enumerate(d["blockers"], start=1):
+        for idx, b in enumerate(d["blockers"][:24], start=1):
             if isinstance(b, dict):
                 clean_b.append({
                     "id": str(b.get("id") or f"B{idx}").strip()[:32],
-                    "file": str(b.get("file") or "").strip()[:400],
-                    "issue": " ".join(str(b.get("issue") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:800],
-                    "fix": " ".join(str(b.get("fix") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:800],
+                    "file": str(b.get("file") or "").strip()[:240],
+                    "issue": " ".join(str(b.get("issue") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:480],
+                    "fix": " ".join(str(b.get("fix") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:480],
                 })
         out["blockers"] = clean_b
     if isinstance(d.get("blockerVerdicts"), list):
-        out["blockerVerdicts"] = [bv for bv in d["blockerVerdicts"] if isinstance(bv, dict)]
+        out["blockerVerdicts"] = [bv for bv in d["blockerVerdicts"][:32] if isinstance(bv, dict)]
     if isinstance(d.get("newRegressions"), list):
-        out["newRegressions"] = [nr for nr in d["newRegressions"] if isinstance(nr, dict)]
+        out["newRegressions"] = [nr for nr in d["newRegressions"][:16] if isinstance(nr, dict)]
     return out
 def norm_branch_name(b: str) -> str: return re.sub(r"^(?:refs/heads/|origin/)", "", str(b or "").strip())
 _ST_STATE = json.loads(os.environ.get("OC_SINGLE_TRUNK_STATE_JSON") or '{"status":"invalid_config","host":"","trunkBranch":null}')
@@ -1535,7 +1721,41 @@ def _git_blob_digest_at_commit(repo_dir: str, c_sha: str, rel_p: str) -> str | N
     except Exception:
         return None
 
-def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_arg: str, norm_branch: str, ddl_hits: list, billing_hits: list, require_bound: bool = False, repo_root: str = ".") -> tuple[bool, int, dict]:
+def _resolve_verified_merge_base_in_repo(repo_dir: str, c_sha: str, resolved_base_sha: str, base_ref_arg: str) -> tuple[bool, str]:
+    if not repo_dir or not os.path.isdir(repo_dir) or not SHA40_RE.fullmatch(c_sha):
+        return False, ""
+    if base_ref_arg.strip():
+        b_sha = resolved_base_sha.strip()
+        if not SHA40_RE.fullmatch(b_sha):
+            br = run_git(repo_dir, ["rev-parse", "--verify", f"{base_ref_arg.strip()}^{{commit}}"])
+            if br is None or br.returncode != 0 or not SHA40_RE.fullmatch(br.stdout.strip()):
+                return False, ""
+            b_sha = br.stdout.strip()
+        mb = run_git(repo_dir, ["merge-base", b_sha, c_sha])
+        if mb is None or mb.returncode != 0 or not SHA40_RE.fullmatch(mb.stdout.strip()):
+            return False, ""
+        mb_sha = mb.stdout.strip()
+        if mb_sha == c_sha:
+            if b_sha == c_sha:
+                pr = run_git(repo_dir, ["rev-parse", "--verify", f"{c_sha}^^{{commit}}"])
+                if pr is not None and pr.returncode == 0 and SHA40_RE.fullmatch(pr.stdout.strip()):
+                    return True, pr.stdout.strip()
+                rl = run_git(repo_dir, ["rev-list", "--parents", "-n", "1", c_sha])
+                if rl is not None and rl.returncode == 0 and len(rl.stdout.strip().split()) == 1:
+                    return True, ""
+            return False, ""
+        return True, mb_sha
+    if SHA40_RE.fullmatch(resolved_base_sha.strip()) and _git_commit_exists_in_repo(repo_dir, resolved_base_sha.strip()):
+        return True, resolved_base_sha.strip()
+    pr = run_git(repo_dir, ["rev-parse", "--verify", f"{c_sha}^^{{commit}}"])
+    if pr is not None and pr.returncode == 0 and SHA40_RE.fullmatch(pr.stdout.strip()):
+        return True, pr.stdout.strip()
+    rl = run_git(repo_dir, ["rev-list", "--parents", "-n", "1", c_sha])
+    if rl is not None and rl.returncode == 0 and len(rl.stdout.strip().split()) == 1:
+        return True, ""
+    return False, ""
+
+def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_arg: str, norm_branch: str, ddl_hits: list, billing_hits: list, require_bound: bool = False, repo_root: str = ".", resolved_base_sha: str = "", base_ref_arg: str = "", allow_partial_ddl_cover: bool = False) -> tuple[bool, int, dict]:
     inv_path = {"ok": False, "classification": "human_review_required", "code": "INVALID_VOUCHER_PATH", "branch": norm_branch}
     tampered = {"ok": False, "classification": "human_review_required", "code": "VOUCHER_TAMPERED", "branch": norm_branch}
     dir_ok = is_safe_vouchers_dir(vouchers_dir)
@@ -1578,6 +1798,15 @@ def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_a
                 return False, 24, tampered
         cd_sorted = {k: raw_cd[k] for k in sorted(raw_cd.keys())}
 
+    fbd_sorted = None
+    if "fileBaseDigests" in vdoc:
+        raw_fbd = vdoc.get("fileBaseDigests")
+        if fd_sorted is None or not isinstance(raw_fbd, dict) or not raw_fbd: return False, 24, tampered
+        for k, v in raw_fbd.items():
+            if not isinstance(k, str) or not k or not isinstance(v, str) or (v != "ABSENT" and not SHA64_RE.fullmatch(v)):
+                return False, 24, tampered
+        fbd_sorted = {k: raw_fbd[k] for k in sorted(raw_fbd.keys())}
+
     vfiles = sorted(raw_files)
     canonical = f"blast-voucher-v1\nid={vid}\nscope={scope}\nissuedAt={issued}\nexpiresAt={expires}\nfiles={','.join(vfiles)}\nreason={reason}\n"
     if vsha: canonical += f"sha={vsha}\n"
@@ -1587,13 +1816,22 @@ def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_a
         canonical += f"fileDigests={json.dumps(fd_sorted, separators=(',', ':'), ensure_ascii=False, sort_keys=True)}\n"
     if cd_sorted is not None:
         canonical += f"companionDigests={json.dumps(cd_sorted, separators=(',', ':'), ensure_ascii=False, sort_keys=True)}\n"
+    if fbd_sorted is not None:
+        canonical += f"fileBaseDigests={json.dumps(fbd_sorted, separators=(',', ':'), ensure_ascii=False, sort_keys=True)}\n"
 
     stored_sha = vdoc.get("sha256")
     if not isinstance(stored_sha, str) or not SHA64_RE.fullmatch(stored_sha) or not hmac.compare_digest(stored_sha, hashlib.sha256(canonical.encode("utf-8")).hexdigest()): return False, 24, tampered
+
+    # [P1-7] Whenever host .hmac-key exists, content-bound vouchers (with fileDigests/fileBaseDigests) MUST carry a valid hmacSha256 (no downgrade to plain sha256!)
+    hmac_path = vdir_res.parent / ".hmac-key"
+    hmac_key_exists = os.path.lexists(hmac_path)
     hmac_val = vdoc.get("hmacSha256")
+    is_content_bound_voucher = (fd_sorted is not None) or (cd_sorted is not None) or (fbd_sorted is not None)
+    if is_content_bound_voucher and hmac_key_exists and hmac_val is None:
+        return False, 24, tampered
     if hmac_val is not None:
-        hmac_path, hmac_ok = vdir_res.parent / ".hmac-key", False
-        if isinstance(hmac_val, str) and SHA64_RE.fullmatch(hmac_val) and os.path.lexists(hmac_path):
+        hmac_ok = False
+        if isinstance(hmac_val, str) and SHA64_RE.fullmatch(hmac_val) and hmac_key_exists:
             try:
                 kst = os.lstat(hmac_path)
                 if not stat.S_ISLNK(kst.st_mode) and stat.S_ISREG(kst.st_mode) and (kst.st_mode & 0o077) == 0 and (skip_owner or os.geteuid() != 0 or not (in_opt or str(hmac_path.resolve()).startswith("/opt/openclaude/")) or kst.st_uid == 0):
@@ -1619,7 +1857,7 @@ def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_a
         exact_br_ok = (not vbranch) or (vnb == norm_branch)
 
     if not (exact_sha_ok and exact_br_ok):
-        # Cross-merge / cross-branch content-digest reuse strictly restricted to DDL vouchers with verified fileDigests
+        # Cross-merge / cross-branch content-digest reuse strictly restricted to DDL vouchers with verified fileDigests + fileBaseDigests
         if (
             fd_sorted is not None
             and SHA40_RE.fullmatch(vsha)
@@ -1632,27 +1870,59 @@ def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_a
             and _git_commit_exists_in_repo(repo_root, sha_arg)
         ):
             vfiles_norm_set = {norm_rel(x) for x in vfiles} | set(vfiles)
+            covered_ddl = [x for x in ddl_hits if x in vfiles_norm_set or norm_rel(x) in vfiles_norm_set]
             uncovered_ddl = [x for x in ddl_hits if x not in vfiles_norm_set and norm_rel(x) not in vfiles_norm_set]
-            if uncovered_ddl:
+            if allow_partial_ddl_cover:
+                if not covered_ddl:
+                    return False, 28, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_FILES_UNCOVERED", "uncovered": uncovered_ddl}
+            elif uncovered_ddl:
                 return False, 28, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_FILES_UNCOVERED", "uncovered": uncovered_ddl}
-            for f in ddl_hits:
+
+            for f in (covered_ddl if allow_partial_ddl_cover else ddl_hits):
                 nf = norm_rel(f)
-                exp_dg = fd_sorted.get(nf)
-                if exp_dg is None:
+                if nf not in fd_sorted:
                     return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": nf, "branch": norm_branch}
-                act_dg = _git_blob_digest_at_commit(repo_root, sha_arg, nf)
+
+            # [P1-4] Verify ALL fileDigests signed into the original voucher (including same-batch audited prerequisite non-whitelisted migrations)
+            for vf, exp_dg in fd_sorted.items():
+                act_dg = _git_blob_digest_at_commit(repo_root, sha_arg, vf)
                 if act_dg is None:
-                    return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": nf, "branch": norm_branch}
+                    return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": vf, "branch": norm_branch}
                 if exp_dg == "DELETED":
                     if act_dg != "DELETED":
-                        return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": nf, "branch": norm_branch}
+                        return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": vf, "branch": norm_branch}
                 elif not SHA64_RE.fullmatch(act_dg) or not hmac.compare_digest(act_dg, exp_dg):
-                    return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": nf, "branch": norm_branch}
+                    return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "file": vf, "branch": norm_branch}
+
             if cd_sorted is not None:
                 for cf, exp_cd in cd_sorted.items():
                     act_cd = _git_blob_digest_at_commit(repo_root, sha_arg, cf)
                     if act_cd is None or not SHA64_RE.fullmatch(act_cd) or not hmac.compare_digest(act_cd, exp_cd):
                         return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_CONTENT_MISMATCH", "companionFile": cf, "branch": norm_branch}
+
+            # [P1-6] Cross-SHA reuse MUST verify fileBaseDigests against verified comparison baseline (preventing rewrite of already-applied old migrations)
+            if fbd_sorted is None:
+                return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_BASE_MISMATCH", "reason": "missing fileBaseDigests for cross-SHA reuse", "branch": norm_branch}
+            required_base_keys = set(fd_sorted.keys()) | set((cd_sorted or {}).keys())
+            if not required_base_keys.issubset(set(fbd_sorted.keys())):
+                return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_BASE_MISMATCH", "reason": "incomplete fileBaseDigests coverage", "branch": norm_branch}
+            mb_ok, eff_base_sha = _resolve_verified_merge_base_in_repo(repo_root, sha_arg, resolved_base_sha, base_ref_arg)
+            if not mb_ok:
+                return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_BASE_MISMATCH", "reason": "cannot verify comparison merge-base for fileBaseDigests", "branch": norm_branch}
+            for bf, exp_bd in fbd_sorted.items():
+                if not eff_base_sha:
+                    act_bd = "ABSENT"
+                else:
+                    raw_bd = _git_blob_digest_at_commit(repo_root, eff_base_sha, bf)
+                    if raw_bd is None:
+                        return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_BASE_MISMATCH", "file": bf, "branch": norm_branch}
+                    act_bd = "ABSENT" if raw_bd == "DELETED" else raw_bd
+                if exp_bd == "ABSENT":
+                    if act_bd != "ABSENT":
+                        return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_BASE_MISMATCH", "file": bf, "expectedBaseDigest": "ABSENT", "actualBaseDigest": act_bd, "branch": norm_branch}
+                elif not SHA64_RE.fullmatch(act_bd) or not hmac.compare_digest(act_bd, exp_bd):
+                    return False, 31, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_BASE_MISMATCH", "file": bf, "expectedBaseDigest": exp_bd, "actualBaseDigest": act_bd, "branch": norm_branch}
+
             content_matched = True
         else:
             if not exact_sha_ok:
@@ -1662,30 +1932,84 @@ def verify_voucher_file(voucher_arg: str, vouchers_dir: str, now_iso: str, sha_a
     scopes = set(scope.split("+"))
     if ddl_hits and "ddl" not in scopes: return False, 26, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_SCOPE_MISMATCH", "need": "ddl"}
     if billing_hits and "billing" not in scopes: return False, 27, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_SCOPE_MISMATCH", "need": "billing"}
-    vfiles_all_set = set(vfiles) | ({norm_rel(x) for x in vfiles} if content_matched else set())
-    uncovered = [x for x in (ddl_hits + billing_hits) if x != "<inline-sql>" and x not in vfiles_all_set and (not content_matched or norm_rel(x) not in vfiles_all_set)]
-    if uncovered: return False, 28, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_FILES_UNCOVERED", "uncovered": uncovered}
-    return True, 0, {"vid": vid, "expiresAt": expires, "expiresDt": expires_dt, "contentMatched": content_matched}
+    vfiles_all_set = set(vfiles) | ({norm_rel(x) for x in vfiles} if (content_matched or allow_partial_ddl_cover) else set())
+    covered_hits = [x for x in ddl_hits if x != "<inline-sql>" and (x in vfiles_all_set or norm_rel(x) in vfiles_all_set)]
+    if allow_partial_ddl_cover and not billing_hits:
+        if not covered_hits:
+            return False, 28, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_FILES_UNCOVERED", "uncovered": ddl_hits}
+    else:
+        uncovered = [x for x in (ddl_hits + billing_hits) if x != "<inline-sql>" and x not in vfiles_all_set and (not content_matched or norm_rel(x) not in vfiles_all_set)]
+        if uncovered: return False, 28, {"ok": False, "classification": "human_review_required", "code": "VOUCHER_FILES_UNCOVERED", "uncovered": uncovered}
+    return True, 0, {"vid": vid, "expiresAt": expires, "expiresDt": expires_dt, "contentMatched": content_matched, "coveredDdlHits": covered_hits}
 
-def find_matching_voucher(vouchers_dir: str, now_iso: str, sha_arg: str, norm_branch: str, ddl_hits: list, billing_hits: list, repo_root: str = "."):
+def find_matching_voucher(vouchers_dir: str, now_iso: str, sha_arg: str, norm_branch: str, ddl_hits: list, billing_hits: list, repo_root: str = ".", resolved_base_sha: str = "", base_ref_arg: str = ""):
     if not SHA40_RE.fullmatch(sha_arg) or "<inline-sql>" in ddl_hits or (not ddl_hits and not billing_hits) or is_safe_vouchers_dir(vouchers_dir) is None: return None, ""
     try: entries = sorted(pathlib.Path(vouchers_dir).iterdir(), key=lambda p: p.name)
     except OSError: return None, ""
     best = None
-    saw_content_mismatch = False
+    mismatch_code = ""
     for ent in entries:
         if not VOUCHER_FILE_RE.fullmatch(ent.name): continue
-        ok_v, v_rc, v_pay = verify_voucher_file(ent.name, vouchers_dir, now_iso, sha_arg, norm_branch, ddl_hits, billing_hits, require_bound=True, repo_root=repo_root)
+        ok_v, v_rc, v_pay = verify_voucher_file(ent.name, vouchers_dir, now_iso, sha_arg, norm_branch, ddl_hits, billing_hits, require_bound=True, repo_root=repo_root, resolved_base_sha=resolved_base_sha, base_ref_arg=base_ref_arg)
         if not ok_v:
-            if v_rc == 31 or v_pay.get("code") == "VOUCHER_CONTENT_MISMATCH":
-                saw_content_mismatch = True
+            if v_rc == 31 or v_pay.get("code") in ("VOUCHER_CONTENT_MISMATCH", "VOUCHER_BASE_MISMATCH"):
+                if not mismatch_code or v_pay.get("code") == "VOUCHER_BASE_MISMATCH":
+                    mismatch_code = str(v_pay.get("code") or "VOUCHER_CONTENT_MISMATCH")
             continue
         # Prefer exact (sha, branch) bound match over cross-merge content match, then latest expiresAt
         cand_key = (0 if v_pay.get("contentMatched") else 1, v_pay["expiresDt"], v_pay["vid"])
         if best is None or cand_key > best[0]: best = (cand_key, v_pay)
     if best is not None:
-        return best[1], ""
-    return None, ("VOUCHER_CONTENT_MISMATCH" if saw_content_mismatch else "")
+        return {**best[1], "vids": [best[1]["vid"]]}, ""
+
+    # [P1-16] Multi-Voucher Union for multi-PR release trains touching multiple pre-audited DDL migrations
+    if bool(ddl_hits) and not billing_hits and "<inline-sql>" not in ddl_hits and len(ddl_hits) > 1:
+        union_candidates = []
+        for ent in entries:
+            if not VOUCHER_FILE_RE.fullmatch(ent.name): continue
+            ok_u, u_rc, u_pay = verify_voucher_file(
+                ent.name,
+                vouchers_dir,
+                now_iso,
+                sha_arg,
+                norm_branch,
+                ddl_hits,
+                billing_hits,
+                require_bound=True,
+                repo_root=repo_root,
+                resolved_base_sha=resolved_base_sha,
+                base_ref_arg=base_ref_arg,
+                allow_partial_ddl_cover=True,
+            )
+            if not ok_u:
+                if u_rc == 31 or u_pay.get("code") in ("VOUCHER_CONTENT_MISMATCH", "VOUCHER_BASE_MISMATCH"):
+                    if not mismatch_code or u_pay.get("code") == "VOUCHER_BASE_MISMATCH":
+                        mismatch_code = str(u_pay.get("code") or "VOUCHER_CONTENT_MISMATCH")
+                continue
+            cand_key = (0 if u_pay.get("contentMatched") else 1, u_pay["expiresDt"], u_pay["vid"])
+            union_candidates.append((cand_key, u_pay))
+        if union_candidates:
+            union_candidates.sort(key=lambda pair: pair[0], reverse=True)
+            target_hits = set(ddl_hits)
+            selected = []
+            covered_so_far: set[str] = set()
+            for _, cand_pay in union_candidates:
+                newly = set(cand_pay.get("coveredDdlHits") or []) - covered_so_far
+                if newly:
+                    selected.append(cand_pay)
+                    covered_so_far |= newly
+                    if target_hits.issubset(covered_so_far):
+                        break
+            if target_hits.issubset(covered_so_far) and selected:
+                return {
+                    "vid": selected[0]["vid"],
+                    "vids": [v["vid"] for v in selected],
+                    "expiresAt": min(v["expiresAt"] for v in selected),
+                    "expiresDt": min(v["expiresDt"] for v in selected),
+                    "contentMatched": any(bool(v.get("contentMatched")) for v in selected),
+                }, ""
+
+    return None, mismatch_code
 
 def reconcile_approving_doc(fpath: pathlib.Path, doc: dict, vouchers_dir: str, approvals_dir: str, breaker_file: str, cost_breaker_file: str) -> tuple[str, dict]:
     kind = str(doc.get("kind") or "")
@@ -1823,12 +2147,14 @@ if op == "blast_p1":
 elif op == "blast_p3":
     branch, p1_raw, ts_raw, voucher_arg, vouchers_dir, now_iso, sha_arg = args[:7]
     repo_root = args[7] if len(args) > 7 else "."
+    resolved_base_sha = args[8] if len(args) > 8 else ""
+    base_ref_arg = args[9] if len(args) > 9 else ""
     p1, ts_res = json.loads(p1_raw), json.loads(ts_raw)
     norm_branch, ddl_hits, core_b, advisory_b, noncore_b, checked_files = p1["normBranch"], p1["ddlHits"], p1["coreBillingHits"], p1.get("advisoryBillingHits") or [], p1["nonCoreBillingHits"], p1["checkedFiles"]
     valid_sha = bool(SHA40_RE.fullmatch(sha_arg))
     if not ddl_hits and not core_b:
         # B6: Explicit voucher supplied on clean/advisory-only files — still enforce voucher integrity/sha/branch!
-        ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, [], [], repo_root=repo_root)
+        ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, [], [], repo_root=repo_root, resolved_base_sha=resolved_base_sha, base_ref_arg=base_ref_arg)
         if not ok_v: print(json.dumps(v_pay, ensure_ascii=False)); sys.exit(v_rc)
         pay = {"ok": True, "classification": "auto_pass", "branch": branch, "voucherId": v_pay["vid"], "checkedFiles": checked_files}
         if advisory_b:
@@ -1839,7 +2165,7 @@ elif op == "blast_p3":
     if not ddl_hits and core_b and valid_sha and ts_res.get("ok"):
         v_id = None
         if voucher_arg:
-            ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, [], [], repo_root=repo_root)
+            ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, [], [], repo_root=repo_root, resolved_base_sha=resolved_base_sha, base_ref_arg=base_ref_arg)
             if not ok_v: print(json.dumps(v_pay, ensure_ascii=False)); sys.exit(v_rc)
             v_id = v_pay["vid"]
         pay = {"ok": True, "classification": "auto_pass", "branch": branch, "semanticNoRuntimeBillingChange": True, "coreBillingFiles": core_b, "checkedFiles": checked_files}
@@ -1849,9 +2175,9 @@ elif op == "blast_p3":
     semantic_reason = (p1.get("sqlReadFailReason") or "检测到破坏性或非白名单数据库变更，需要你确认") if ddl_hits else (str(ts_res.get("reason") or "") if (valid_sha and ts_res.get("reason")) else "命中核心计费/支付生产文件，需要你确认")
     billing_hits = core_b
     if not voucher_arg:
-        auto_v, mismatch_hint = find_matching_voucher(vouchers_dir, now_iso, sha_arg, norm_branch, ddl_hits, billing_hits, repo_root=repo_root)
+        auto_v, mismatch_hint = find_matching_voucher(vouchers_dir, now_iso, sha_arg, norm_branch, ddl_hits, billing_hits, repo_root=repo_root, resolved_base_sha=resolved_base_sha, base_ref_arg=base_ref_arg)
         if auto_v is not None:
-            ok_pay = {"ok": True, "classification": "human_review_required", "branch": branch, "voucherId": auto_v["vid"], "voucherAutoDiscovered": True, "ddlFiles": ddl_hits, "billingFiles": billing_hits, "coreBillingFiles": core_b, "nonCoreBillingFiles": noncore_b}
+            ok_pay = {"ok": True, "classification": "human_review_required", "branch": branch, "voucherId": auto_v["vid"], "voucherIds": auto_v.get("vids") or [auto_v["vid"]], "voucherAutoDiscovered": True, "ddlFiles": ddl_hits, "billingFiles": billing_hits, "coreBillingFiles": core_b, "nonCoreBillingFiles": noncore_b}
             if auto_v.get("contentMatched") is True:
                 ok_pay["voucherContentMatched"] = True
             print(json.dumps(ok_pay, ensure_ascii=False)); sys.exit(0)
@@ -1861,7 +2187,7 @@ elif op == "blast_p3":
         if mismatch_hint:
             err_pay["voucherRejectCode"] = mismatch_hint
         print(json.dumps(err_pay, ensure_ascii=False)); sys.exit(22)
-    ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, ddl_hits, billing_hits, repo_root=repo_root)
+    ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, ddl_hits, billing_hits, repo_root=repo_root, resolved_base_sha=resolved_base_sha, base_ref_arg=base_ref_arg)
     if not ok_v: print(json.dumps(v_pay, ensure_ascii=False)); sys.exit(v_rc)
     exp_pay = {"ok": True, "classification": "human_review_required", "branch": branch, "voucherId": v_pay["vid"], "ddlFiles": ddl_hits, "billingFiles": billing_hits, "coreBillingFiles": core_b, "nonCoreBillingFiles": noncore_b}
     if v_pay.get("contentMatched") is True:
@@ -2313,6 +2639,7 @@ cmd_list_pending_approvals() {
   while [[ $# -gt 0 ]]; do case "$1" in --status) status_filter="${2:-}"; shift 2 ;; --limit) limit_arg="${2:-}"; shift 2 ;; *) die_usage "unknown list-pending-approvals argument: $1" ;; esac; done
   case "$status_filter" in pending|all|approving|approved|rejected|expired|reconcile_required) ;; *) die_usage "--status invalid" ;; esac
   [[ "$limit_arg" =~ ^[1-9][0-9]*$ ]] || die_usage "--limit must be a positive integer"
+  _assert_safe_dir_chain || die_gate "unsafe control directory chain"
   _pending_approval_py list "$PENDING_APPROVALS_DIR" "$status_filter" "$limit_arg" "$(now_iso)"
 }
 
@@ -2357,7 +2684,7 @@ cmd_decide_pending_approval() {
     flock -w 15 -x 9 || { echo "LOCK_TIMEOUT: could not acquire lock for $id" >&2; exit 19; }
     prep_out="$(_pending_approval_py decide_prep "$PENDING_APPROVALS_DIR" "$VOUCHERS_DIR" "$APPROVALS_DIR" "$BREAKER_FILE" "$COST_BREAKER_FILE" "$id" "$decision" "$actor_arg" "$note" "$expected_version" "$expected_sha256" "$allow_whole_commit" "$publish_gh" "$ts" "$agent_audit_json")"
     prep_rc=$?; [[ "$prep_rc" -eq 0 ]] || exit "$prep_rc"
-    mapfile -d '' -t _dp < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); vals=["1" if d.get("done") else "0", json.dumps(d.get("doc"),ensure_ascii=False,indent=2) if d.get("done") else "", str(d.get("kind","")), str(d.get("scope","")), str(d.get("branch","")), str(d.get("sha","")), str(d.get("curVersion","")), str(d.get("cleanNote","")), str(d.get("pendingArtifactId","")), json.dumps(d.get("files",[]),ensure_ascii=False), str(d.get("baseSha",""))]; sys.stdout.buffer.write(b"".join(v.encode("utf-8")+b"\x00" for v in vals))' "$prep_out")
+    mapfile -d '' -t _dp < <(python3 -c 'import json,sys; d=json.load(sys.stdin); vals=["1" if d.get("done") else "0", json.dumps(d.get("doc"),ensure_ascii=False,indent=2) if d.get("done") else "", str(d.get("kind","")), str(d.get("scope","")), str(d.get("branch","")), str(d.get("sha","")), str(d.get("curVersion","")), str(d.get("cleanNote","")), str(d.get("pendingArtifactId","")), json.dumps(d.get("files",[]),ensure_ascii=False), str(d.get("baseSha",""))]; sys.stdout.buffer.write(b"".join(v.encode("utf-8")+b"\x00" for v in vals))' <<<"$prep_out")
     if [[ "${_dp[0]}" == "1" ]]; then printf '%s\n' "${_dp[1]}"; exit 0; fi
     kind="${_dp[2]}"; scope="${_dp[3]}"; branch="${_dp[4]}"; sha="${_dp[5]}"; cur_ver="${_dp[6]}"; clean_note="${_dp[7]}"; pending_aid="${_dp[8]}"; files_json_arg="${_dp[9]}"; doc_base_sha="${_dp[10]}"
     artifact_reason="Approved ${id} by ${actor_arg}${clean_note:+: ${clean_note}}"
@@ -2382,9 +2709,9 @@ cmd_decide_pending_approval() {
         [[ -n "$eff_base_ref" ]] && b_args+=(--base-ref "$eff_base_ref")
       fi
       mint_out="$(cmd_issue_blast_voucher "${b_args[@]}" 2>&1)"; mint_rc=$?
-      [[ "$mint_rc" -eq 0 ]] && issued_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$mint_out" 2>/dev/null || true)"
+      [[ "$mint_rc" -eq 0 ]] && issued_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<<"$mint_out" 2>/dev/null || true)"
     elif [[ "$kind" == "a0_approval" ]]; then
-      mapfile -d '' -t file_arr < <(python3 -c 'import json,sys; sys.stdout.buffer.write(b"".join((f.encode("utf-8")+b"\x00") for f in json.loads(sys.argv[1])["files"]))' "$prep_out")
+      mapfile -d '' -t file_arr < <(python3 -c 'import json,sys; sys.stdout.buffer.write(b"".join((f.encode("utf-8")+b"\x00") for f in json.load(sys.stdin)["files"]))' <<<"$prep_out")
       a_args=(--sha "$sha" --reason "$artifact_reason" --ttl-hours 24)
       for af in "${file_arr[@]}"; do a_args+=(--allowed-path "$af"); done
       if [[ "$publish_gh" == "1" ]]; then a_args+=(--publish-github-status); [[ -n "$gh_repo" ]] && a_args+=(--github-repo "$gh_repo"); fi
@@ -2400,7 +2727,7 @@ cmd_decide_pending_approval() {
     die_gate "decide-pending-approval failed (rc=$rc)"
   fi
   local out_art=""
-  out_art="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print((d.get("decision") or {}).get("issuedArtifactId") or "")' "$out_json" 2>/dev/null || true)"
+  out_art="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("decision") or {}).get("issuedArtifactId") or "")' <<<"$out_json" 2>/dev/null || true)"
   append_audit_safe "$(python3 -c 'import json,sys; t,a,i,d,v=sys.argv[1:]; ev={"ts":t,"action":"decide_pending_approval","actor":a,"approvalId":i,"decision":d,"outcome":"ok"}; (ev.update({"issuedArtifactId":v}) if v else None); print(json.dumps(ev, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor_arg" "$id" "$decision" "$out_art")"
   printf '%s\n' "$out_json"
 }
@@ -2500,6 +2827,20 @@ cmd_auto_audit_approval() {
     fi
   fi
 
+  # [P1-13] Acquire outer control-plane mutex across "audit + voucher mint" whenever handling blast_voucher DDL approvals
+  local outer_ddl_locked=0 outer_ddl_lock_path="" outer_wait_sec=240
+  if [[ "$timeout_sec" =~ ^[1-9][0-9]*$ ]]; then
+    outer_wait_sec=$(( timeout_sec + 60 ))
+  fi
+  if [[ "${_OC_DDL_AUTO_AUDIT_LOCK_HELD:-0}" != "1" && "$kind" == "blast_voucher" && "$code" == "DESTRUCTIVE_DDL_LOCKED" ]]; then
+    outer_ddl_lock_path="$(_prepare_ddl_outer_lock_path)" || die_gate "unsafe audit-convergence outer lock directory"
+    [[ ! -L "$outer_ddl_lock_path" ]] || die_gate "UNSAFE_LOCK_FILE: $outer_ddl_lock_path"
+    exec 7>"$outer_ddl_lock_path"
+    flock -w "$outer_wait_sec" -x 7 || die_gate "LOCK_TIMEOUT: could not acquire ddl-auto-audit outer lock"
+    export _OC_DDL_AUTO_AUDIT_LOCK_HELD=1
+    outer_ddl_locked=1
+  fi
+
   # Mode 1: Create approval record first if --kind/--code/--branch provided
   if [[ -n "$kind" || -n "$code" || -n "$branch" ]]; then
     [[ -n "$kind" && -n "$code" && -n "$branch" ]] || die_usage "auto-audit-approval create mode requires --kind, --code, and --branch together"
@@ -2581,8 +2922,18 @@ sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
   local eff_ticket="${ticket_id:-$doc_ticket}"
   local eff_base_ref="${base_ref:-$doc_base_sha}"
 
+  if [[ "$outer_ddl_locked" == "0" && "${_OC_DDL_AUTO_AUDIT_LOCK_HELD:-0}" != "1" && "$doc_kind" == "blast_voucher" && "$doc_code" == "DESTRUCTIVE_DDL_LOCKED" ]]; then
+    outer_ddl_lock_path="$(_prepare_ddl_outer_lock_path)" || die_gate "unsafe audit-convergence outer lock directory"
+    [[ ! -L "$outer_ddl_lock_path" ]] || die_gate "UNSAFE_LOCK_FILE: $outer_ddl_lock_path"
+    exec 7>"$outer_ddl_lock_path"
+    flock -w "$outer_wait_sec" -x 7 || die_gate "LOCK_TIMEOUT: could not acquire ddl-auto-audit outer lock"
+    export _OC_DDL_AUTO_AUDIT_LOCK_HELD=1
+    outer_ddl_locked=1
+  fi
+
   local default_model="${model:-${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}}"
-  local audit_bin="" audit_out="" audit_rc=1 audit_missing=0
+  local audit_bin="" tmp_audit_out="" audit_rc=1 audit_missing=0
+  tmp_audit_out="$(mktemp "${TMPDIR:-/tmp}/oc-gov-audit-out.XXXXXX")"
   audit_bin="$(_resolve_audit_script_path || true)"
   if [[ -z "$audit_bin" ]]; then
     audit_missing=1
@@ -2607,23 +2958,25 @@ sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
     [[ -n "$timeout_sec" ]] && audit_args+=(--timeout "$timeout_sec")
     set +e
     if [[ -x "$audit_bin" ]]; then
-      audit_out="$(OC_GOVERNOR_ROOT="$GOV_ROOT" "$audit_bin" "${audit_args[@]}" 2>/dev/null)"
+      OC_GOVERNOR_ROOT="$GOV_ROOT" "$audit_bin" "${audit_args[@]}" >"$tmp_audit_out" 2>/dev/null
       audit_rc=$?
     else
-      audit_out="$(OC_GOVERNOR_ROOT="$GOV_ROOT" bash "$audit_bin" "${audit_args[@]}" 2>/dev/null)"
+      OC_GOVERNOR_ROOT="$GOV_ROOT" bash "$audit_bin" "${audit_args[@]}" >"$tmp_audit_out" 2>/dev/null
       audit_rc=$?
     fi
     set -e
     if [[ "$audit_rc" -eq 21 ]]; then
+      rm -f -- "$tmp_audit_out" 2>/dev/null || true
       echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: audit script hard-locked commercial branch" >&2
       exit 21
     fi
   fi
 
   local parsed_audit=""
-  parsed_audit="$(python3 - "$audit_out" "$audit_rc" "$audit_missing" "$default_model" "$ts" <<'PY'
-import json, re, sys
-raw, rc_s, missing_s, default_model, ts = sys.argv[1:]
+  parsed_audit="$(python3 - "$tmp_audit_out" "$audit_rc" "$audit_missing" "$default_model" "$ts" <<'PY'
+import json, pathlib, re, sys
+out_file_p, rc_s, missing_s, default_model, ts = sys.argv[1:]
+raw = pathlib.Path(out_file_p).read_text(encoding="utf-8", errors="replace") if pathlib.Path(out_file_p).is_file() else ""
 rc = int(rc_s)
 missing = missing_s == "1"
 
@@ -2651,23 +3004,25 @@ def attach_conv_meta(dst: dict, src: dict):
         dst["convergenceId"] = cid.strip()
     if src.get("cachedRound1") is True:
         dst["cachedRound1"] = True
+    if src.get("cachedApproved") is True:
+        dst["cachedApproved"] = True
     if isinstance(src.get("code"), str) and src["code"].strip():
         dst["code"] = src["code"].strip()[:80]
     if isinstance(src.get("blockers"), list):
         clean_b = []
-        for idx, b in enumerate(src["blockers"], start=1):
+        for idx, b in enumerate(src["blockers"][:24], start=1):
             if isinstance(b, dict):
                 clean_b.append({
                     "id": str(b.get("id") or f"B{idx}").strip()[:32],
-                    "file": str(b.get("file") or "").strip()[:400],
-                    "issue": " ".join(str(b.get("issue") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:800],
-                    "fix": " ".join(str(b.get("fix") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:800],
+                    "file": str(b.get("file") or "").strip()[:240],
+                    "issue": " ".join(str(b.get("issue") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:480],
+                    "fix": " ".join(str(b.get("fix") or "").replace("\r", " ").replace("\n", " ").split()).strip()[:480],
                 })
         dst["blockers"] = clean_b
     if isinstance(src.get("blockerVerdicts"), list):
-        dst["blockerVerdicts"] = [bv for bv in src["blockerVerdicts"] if isinstance(bv, dict)]
+        dst["blockerVerdicts"] = [bv for bv in src["blockerVerdicts"][:32] if isinstance(bv, dict)]
     if isinstance(src.get("newRegressions"), list):
-        dst["newRegressions"] = [nr for nr in src["newRegressions"] if isinstance(nr, dict)]
+        dst["newRegressions"] = [nr for nr in src["newRegressions"][:16] if isinstance(nr, dict)]
 
 doc = None
 if not missing and raw.strip():
@@ -2724,6 +3079,7 @@ else:
 print(json.dumps(audit_obj, ensure_ascii=False))
 PY
 )"
+  rm -f -- "$tmp_audit_out" 2>/dev/null || true
 
   local -a _af=()
   mapfile -d '' -t _af < <(python3 -c '
@@ -2778,8 +3134,13 @@ ev = {"ts": ts, "action": "agent_auto_audit", "actor": actor, "approvalId": aid,
 if vid: ev["issuedArtifactId"] = vid
 if pa.get("auditRound") is not None: ev["auditRound"] = pa["auditRound"]
 if pa.get("convergenceId"): ev["convergenceId"] = pa["convergenceId"]
+if pa.get("cachedApproved") is True: ev["cachedApproved"] = True
 print(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
 ' "$ts" "$auditor_actor" "$id" "$doc_kind" "$doc_code" "$doc_branch" "$audit_model" "$audit_summary" "$issued_id" "$parsed_audit")"
+      if [[ "$outer_ddl_locked" == "1" ]]; then
+        export _OC_DDL_AUTO_AUDIT_LOCK_HELD=0
+        exec 7>&-
+      fi
       printf '%s\n' "$dec_out"
       return 0
     fi
@@ -3105,6 +3466,7 @@ cmd_unlock_breaker() {
 }
 
 cmd_status() {
+  _assert_safe_dir_chain || die_gate "unsafe control directory chain"
   local st_json=""
   st_json="$(_inspect_single_trunk_dogfood)"
   OC_SINGLE_TRUNK_STATE_JSON="$st_json" python3 - "$GOV_ROOT" "$(now_iso)" <<'PY'
@@ -3199,7 +3561,7 @@ cmd_list_audit_convergence() {
   done
   case "$status_filter" in active|all) ;; *) die_usage "--status must be active | all" ;; esac
   [[ "$limit_arg" =~ ^[1-9][0-9]*$ ]] || die_usage "--limit must be a positive integer"
-  ensure_dirs; _assert_safe_dir_chain || die_gate "unsafe control directory chain"
+  _assert_safe_dir_chain || die_gate "unsafe control directory chain"
   python3 - "$GOV_ROOT" "$status_filter" "$limit_arg" "$(now_iso)" <<'PY' || die_gate "list-audit-convergence failed (corrupt or tampered convergence ledger)"
 import datetime as dt, errno, hashlib, hmac, json, os, re, stat, sys
 gov_root_raw, status_filter, limit_s, now_iso = sys.argv[1:]
@@ -3208,6 +3570,7 @@ now_dt = dt.datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
 CONV_ID_RE = re.compile(r"^conv-[0-9a-f]{16}$")
 CONV_ACTIVE_RE = re.compile(r"^conv-[0-9a-f]{16}\.json$")
 CONV_RESET_RE = re.compile(r"^conv-[0-9a-f]{16}\.reset-\d{8}T\d{6}Z(?:-\d+)?\.json$")
+CONV_TMP_RE = re.compile(r"^\.conv-[0-9a-f]{16}(?:\.reset-\d{8}T\d{6}Z(?:-\d+)?)?\.json\.tmp\.[0-9]+\.[0-9a-f]+$")
 SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def csort(v):
@@ -3227,12 +3590,23 @@ file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOC
 cur_fd = os.open("/", dir_flags)
 try:
     for part in [p for p in gov_abs.split("/") if p] + ["control", "audit-convergence"]:
-        nfd = os.open(part, dir_flags, dir_fd=cur_fd)
+        try:
+            nfd = os.open(part, dir_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                print(json.dumps({"ok": True, "count": 0, "items": []}, ensure_ascii=False, indent=2))
+                sys.exit(0)
+            raise
         os.close(cur_fd)
         cur_fd = nfd
     items = []
     for ent in sorted(os.listdir(cur_fd)):
         if ent == ".locks": continue
+        lst_ent = os.stat(ent, dir_fd=cur_fd, follow_symlinks=False)
+        if stat.S_ISLNK(lst_ent.st_mode) or not stat.S_ISREG(lst_ent.st_mode):
+            sys.stderr.write(f"UNSAFE_CONVERGENCE_FILE: {ent}\n"); sys.exit(1)
+        if CONV_TMP_RE.fullmatch(ent):
+            continue
         is_act = bool(CONV_ACTIVE_RE.fullmatch(ent))
         is_rst = bool(CONV_RESET_RE.fullmatch(ent))
         if not is_act and not is_rst:
@@ -3296,9 +3670,10 @@ cmd_reset_audit_convergence() {
     exec 9>"$lock_file"
     flock -w 30 -x 9 || { echo "LOCK_TIMEOUT: could not acquire convergence lock" >&2; exit 19; }
     python3 - "$GOV_ROOT" "$conv_id" "$trimmed_reason" "$ts" "$actor" <<'PY'
-import datetime as dt, hashlib, hmac, json, os, re, secrets, stat, sys
+import datetime as dt, errno, hashlib, hmac, json, os, re, secrets, stat, sys
 gov_root_raw, conv_id, reason, ts, actor = sys.argv[1:]
 SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_CONV_BYTES = 256 * 1024
 
 def csort(v):
     if isinstance(v, list): return [csort(x) for x in v]
@@ -3320,24 +3695,61 @@ try:
         cur_fd = nfd
     src_name = f"{conv_id}.json"
     try:
-        ffd = os.open(src_name, file_flags, dir_fd=cur_fd)
+        lst_src = os.stat(src_name, dir_fd=cur_fd, follow_symlinks=False)
     except FileNotFoundError:
         sys.stderr.write(f"NOT_FOUND: convergence ledger {conv_id} not found\n"); sys.exit(10)
+    if stat.S_ISLNK(lst_src.st_mode) or not stat.S_ISREG(lst_src.st_mode) or (in_opt and lst_src.st_uid != 0):
+        sys.stderr.write(f"UNSAFE_CONVERGENCE_FILE: {src_name}\n"); sys.exit(12)
+
+    try:
+        ffd = os.open(src_name, file_flags, dir_fd=cur_fd)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            sys.stderr.write(f"NOT_FOUND: convergence ledger {conv_id} not found\n"); sys.exit(10)
+        sys.stderr.write(f"UNSAFE_CONVERGENCE_FILE: {src_name}: {exc}\n"); sys.exit(12)
+
+    doc = None
+    corrupt_tag = ""
+    raw_head = b""
+    raw_sha256_h = hashlib.sha256()
+    orig_size = 0
     try:
         fst = os.fstat(ffd)
-        if not stat.S_ISREG(fst.st_mode) or (fst.st_mode & 0o022) != 0 or fst.st_size > 256 * 1024 or (in_opt and fst.st_uid != 0):
+        if not stat.S_ISREG(fst.st_mode) or (in_opt and fst.st_uid != 0):
             sys.stderr.write(f"UNSAFE_CONVERGENCE_FILE: {src_name}\n"); sys.exit(12)
-        doc = json.loads(os.read(ffd, 256 * 1024 + 1).decode("utf-8"))
+        orig_size = fst.st_size
+        chunks = []
+        while True:
+            ch = os.read(ffd, 65536)
+            if not ch:
+                break
+            raw_sha256_h.update(ch)
+            if len(raw_head) < 65536:
+                raw_head += ch[: 65536 - len(raw_head)]
+            if orig_size <= MAX_CONV_BYTES:
+                chunks.append(ch)
+        if (fst.st_mode & 0o022) != 0:
+            corrupt_tag = f"insecure_mode_{oct(fst.st_mode & 0o777)}"
+        elif orig_size > MAX_CONV_BYTES:
+            corrupt_tag = f"oversized_{orig_size}_bytes"
+        else:
+            try:
+                doc = json.loads(b"".join(chunks).decode("utf-8"))
+            except Exception as exc:
+                corrupt_tag = f"invalid_json:{type(exc).__name__}"
     finally:
         os.close(ffd)
-    if not isinstance(doc, dict) or type(doc.get("schemaVersion")) is not int or doc.get("schemaVersion") != 1 or doc.get("id") != conv_id:
-        sys.stderr.write(f"INVALID_CONVERGENCE_SCHEMA: {src_name}\n"); sys.exit(11)
-    sig = doc.get("sha256")
-    if not isinstance(sig, str) or not SHA64_RE.fullmatch(sig) or not hmac.compare_digest(sig, compute_conv(doc)):
-        sys.stderr.write(f"CONVERGENCE_LEDGER_TAMPERED: {src_name}\n"); sys.exit(12)
 
-    prev_status = str(doc.get("status") or "")
+    if not corrupt_tag:
+        if not isinstance(doc, dict) or type(doc.get("schemaVersion")) is not int or doc.get("schemaVersion") != 1 or doc.get("id") != conv_id:
+            corrupt_tag = "invalid_schema"
+        else:
+            sig = doc.get("sha256")
+            if not isinstance(sig, str) or not SHA64_RE.fullmatch(sig) or not hmac.compare_digest(sig, compute_conv(doc)):
+                corrupt_tag = "signature_mismatch"
+
     ts_dt = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    ts_norm = ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     ts_compact = ts_dt.strftime("%Y%m%dT%H%M%SZ")
     existing_names = set(os.listdir(cur_fd))
     arch_name = f"{conv_id}.reset-{ts_compact}.json"
@@ -3346,21 +3758,71 @@ try:
         arch_name = f"{conv_id}.reset-{ts_compact}-{suffix}.json"
         suffix += 1
 
-    archived = {
-        **doc,
-        "previousStatus": prev_status,
-        "status": "reset",
-        "resetAt": ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "resetBy": actor,
-        "resetReason": reason,
-        "updatedAt": ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+    # [P1-17] Always allow safely resetting & archiving corrupt or >256KiB regular ledgers via O_NOFOLLOW dir_fd!
+    if corrupt_tag:
+        prev_status = "corrupt_or_oversized"
+        head_txt = raw_head.decode("utf-8", errors="replace")
+        def _hint(k: str) -> str:
+            if isinstance(doc, dict) and isinstance(doc.get(k), str):
+                return doc[k].strip()[:200]
+            m = re.search(rf'"{k}"\s*:\s*"([^"\r\n]*)"', head_txt)
+            return m.group(1).strip()[:200] if m else ""
+        archived = {
+            "schemaVersion": 1,
+            "id": conv_id,
+            "kind": "blast_voucher",
+            "code": "DESTRUCTIVE_DDL_LOCKED",
+            "previousStatus": prev_status,
+            "status": "reset",
+            "auditRound": 1,
+            "maxAuditRounds": 2,
+            "branch": _hint("branch"),
+            "sha": _hint("sha"),
+            "baseSha": _hint("baseSha"),
+            "files": [],
+            "blockers": [],
+            "corruptRecovery": {
+                "reason": corrupt_tag[:200],
+                "originalSizeBytes": orig_size,
+                "originalRawSha256": raw_sha256_h.hexdigest(),
+            },
+            "createdAt": ts_norm,
+            "updatedAt": ts_norm,
+            "expiresAt": ts_norm,
+            "resetAt": ts_norm,
+            "resetBy": actor,
+            "resetReason": reason,
+        }
+        tk_h = _hint("ticketId")
+        ck_h = _hint("convergenceKey")
+        if tk_h: archived["ticketId"] = tk_h
+        if ck_h: archived["convergenceKey"] = ck_h
+    else:
+        assert isinstance(doc, dict)
+        prev_status = str(doc.get("status") or "")
+        archived = {
+            **doc,
+            "previousStatus": prev_status,
+            "status": "reset",
+            "resetAt": ts_norm,
+            "resetBy": actor,
+            "resetReason": reason,
+            "updatedAt": ts_norm,
+        }
+
     archived["sha256"] = compute_conv(archived)
+    payload = (json.dumps(archived, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(payload) > MAX_CONV_BYTES:
+        archived.pop("round1", None)
+        archived.pop("round2", None)
+        archived["blockers"] = (archived.get("blockers") or [])[:8]
+        archived["sha256"] = compute_conv(archived)
+        payload = (json.dumps(archived, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
     tmp_name = f".{arch_name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     create_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     tfd = os.open(tmp_name, create_flags, 0o644, dir_fd=cur_fd)
     try:
-        payload = (json.dumps(archived, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         w = 0
         while w < len(payload):
             w += os.write(tfd, payload[w:])
@@ -3385,7 +3847,7 @@ try:
         "previousStatus": prev_status,
         "status": "reset",
         "archivedFile": arch_name,
-        "resetAt": ts_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "resetAt": ts_norm,
         "resetBy": actor,
         "reason": reason,
     }, ensure_ascii=False))
@@ -3595,6 +4057,7 @@ if vid:
         "ok": True,
         "status": "voucher_reused",
         "voucherId": vid,
+        "voucherIds": d.get("voucherIds") or [vid],
         "voucherAutoDiscovered": True,
         "branch": br,
         "targetBranch": tb,
@@ -3644,8 +4107,57 @@ PY
     exit 22
   fi
 
-  # 4. Run 1+1 auto-audit-approval and mint 24h content-digest-bound blast voucher on approve
+  # 4. [P1-13] Acquire outer control-plane mutex across "voucher recheck -> 1+1 audit -> voucher mint" to eliminate concurrent duplicate LLM calls!
   ensure_dirs
+  local pm_outer_locked=0 pm_outer_lock_path="" pm_wait_sec=240
+  if [[ "$timeout_sec" =~ ^[1-9][0-9]*$ ]]; then
+    pm_wait_sec=$(( timeout_sec + 60 ))
+  fi
+  if [[ "${_OC_DDL_AUTO_AUDIT_LOCK_HELD:-0}" != "1" ]]; then
+    pm_outer_lock_path="$(_prepare_ddl_outer_lock_path)" || die_gate "unsafe audit-convergence outer lock directory"
+    [[ ! -L "$pm_outer_lock_path" ]] || die_gate "UNSAFE_LOCK_FILE: $pm_outer_lock_path"
+    exec 7>"$pm_outer_lock_path"
+    flock -w "$pm_wait_sec" -x 7 || die_gate "LOCK_TIMEOUT: could not acquire ddl-auto-audit outer lock"
+    export _OC_DDL_AUTO_AUDIT_LOCK_HELD=1
+    pm_outer_locked=1
+
+    # Re-check matching vouchers inside the mutex in case a concurrent caller just minted one!
+    local rechk_out="" rechk_rc=0
+    set +e
+    rechk_out="$(OC_GOVERNOR_STRICT_BILLING_LOCK=0 cmd_check_blast_radius "${br_args[@]}" 2>/dev/null)"
+    rechk_rc=$?
+    set -e
+    if [[ "$rechk_rc" -eq 0 ]]; then
+      python3 - "$rechk_out" "$norm_br" "$norm_target" "$sha" "$resolved_base" <<'PY'
+import json, sys
+raw, br, tb, sha, bs = sys.argv[1:]
+d = json.loads(raw)
+vid = d.get("voucherId")
+if vid:
+    out = {
+        "ok": True,
+        "status": "voucher_reused",
+        "voucherId": vid,
+        "voucherIds": d.get("voucherIds") or [vid],
+        "voucherAutoDiscovered": True,
+        "branch": br,
+        "targetBranch": tb,
+        "sha": sha,
+        "baseSha": bs,
+        "ddlFiles": d.get("ddlFiles") or [],
+    }
+    if d.get("voucherContentMatched") is True:
+        out["voucherContentMatched"] = True
+    print(json.dumps(out, ensure_ascii=False))
+else:
+    print(json.dumps({"ok": True, "status": "auto_pass", "branch": br, "targetBranch": tb, "sha": sha, "baseSha": bs, "ddlFiles": []}, ensure_ascii=False))
+PY
+      export _OC_DDL_AUTO_AUDIT_LOCK_HELD=0
+      exec 7>&-
+      return 0
+    fi
+  fi
+
   local approval_id="gov-ddl-${sha:0:12}"
   if [[ -e "$PENDING_APPROVALS_DIR/${approval_id}.json" ]]; then
     local can_reuse_pending="0"
@@ -3737,8 +4249,14 @@ out = {
     "baseSha": bs,
     "ddlFiles": json.loads(df_json),
 }
+if aa.get("cachedApproved") is True:
+    out["cachedApproved"] = True
 print(json.dumps(out, ensure_ascii=False))
 PY
+    if [[ "$pm_outer_locked" == "1" ]]; then
+      export _OC_DDL_AUTO_AUDIT_LOCK_HELD=0
+      exec 7>&-
+    fi
     return 0
   fi
 
