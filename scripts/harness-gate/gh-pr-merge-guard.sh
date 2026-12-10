@@ -496,9 +496,19 @@ if [[ -n "$pr_sel" && "$pr_sel" == -* ]]; then
   exit 2
 fi
 
+unset pr_view_err_file gov_err_file
+declare -a _owned_tmp_files=()
+_cleanup_owned_tmp_files() {
+  if (( ${#_owned_tmp_files[@]} > 0 )); then
+    rm -f -- "${_owned_tmp_files[@]}" 2>/dev/null || true
+    _owned_tmp_files=()
+  fi
+}
+
 _exec_locked_merge() {
   local locked_sha="$1"
   local allow_no_inject="${2:-0}"
+  _cleanup_owned_tmp_files
   if (( has_match_head_commit == 1 || allow_no_inject == 1 )); then
     exec "$REAL_GH" "${argv[@]}"
   fi
@@ -671,16 +681,163 @@ declare -a view_base_args=(pr view)
 (( ${#repo_args[@]} > 0 )) && view_base_args+=("${repo_args[@]}")
 
 pr_view_err_file="$(mktemp "${TMPDIR:-/tmp}/oc-gh-merge-guard.XXXXXX")"
-cleanup_tmp() { rm -f -- "$pr_view_err_file" 2>/dev/null || true; }
-trap cleanup_tmp EXIT
+_owned_tmp_files+=("$pr_view_err_file")
+trap _cleanup_owned_tmp_files EXIT
 
 set +e
 pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid,isMergeQueueEnabled 2>"$pr_view_err_file")"
 pr_rc=$?
-if [[ "$pr_rc" -ne 0 ]] && grep -qi 'isMergeQueueEnabled' "$pr_view_err_file" 2>/dev/null; then
+if [[ "$pr_rc" -ne 0 ]] && grep -Eq '^Unknown JSON field: "(baseRefOid|isMergeQueueEnabled)"$' "$pr_view_err_file" 2>/dev/null; then
+  # Compatibility path for older gh CLIs (e.g. Ubuntu gh 2.45.0) whose `gh pr view --json`
+  # lacks `baseRefOid` and/or `isMergeQueueEnabled`: resolve selector via universally
+  # supported 5-field `gh pr view`, then fetch the atomic 7-field snapshot via `gh api graphql`
+  # pinned explicitly with `--hostname` to the exact host from the resolved PR URL.
   : >"$pr_view_err_file"
-  pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid 2>"$pr_view_err_file")"
+  _basic_pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,headRefName,headRefOid 2>"$pr_view_err_file")"
   pr_rc=$?
+  pr_json=""
+  if [[ "$pr_rc" -eq 0 && -n "${_basic_pr_json// /}" ]]; then
+    _gql_target="$(
+      python3 - "$_basic_pr_json" 2>>"$pr_view_err_file" <<'PY'
+import json, re, sys
+
+try:
+    doc = json.loads(sys.argv[1])
+except Exception as exc:
+    sys.stderr.write(f"invalid fallback gh pr view JSON: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(doc, dict):
+    sys.stderr.write("fallback gh pr view did not return a JSON object\n")
+    sys.exit(1)
+
+url = str(doc.get("url") or "").strip()
+num_raw = doc.get("number")
+if isinstance(num_raw, bool) or not isinstance(num_raw, int) or num_raw <= 0:
+    sys.stderr.write(f"invalid PR number in fallback gh pr view: {num_raw!r}\n")
+    sys.exit(1)
+
+# Reject host:port per gh 2.45.0 ghinstance.HostnameValidator (no ':' allowed in --hostname).
+m = re.match(
+    r"^https?://([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/pull/([1-9][0-9]*)/?$",
+    url,
+    re.IGNORECASE,
+)
+if not m:
+    sys.stderr.write(f"unable to parse canonical portless PR URL from fallback gh pr view: {url!r}\n")
+    sys.exit(1)
+
+host, owner, repo, url_num_s = m.group(1).lower(), m.group(2), m.group(3), m.group(4)
+if repo.lower().endswith(".git"):
+    repo = repo[:-4]
+if not repo or owner in (".", "..") or repo in (".", ".."):
+    sys.stderr.write(f"unsafe owner/repo parsed from PR URL: {owner!r}/{repo!r}\n")
+    sys.exit(1)
+if int(url_num_s) != num_raw:
+    sys.stderr.write(f"PR number mismatch between number ({num_raw}) and url ({url_num_s})\n")
+    sys.exit(1)
+
+print(host)
+print(owner)
+print(repo)
+print(str(num_raw))
+PY
+    )"
+    pr_rc=$?
+    if [[ "$pr_rc" -eq 0 ]]; then
+      mapfile -t _gt <<<"$_gql_target"
+      _gql_host="${_gt[0]:-}"
+      _gql_owner="${_gt[1]:-}"
+      _gql_repo="${_gt[2]:-}"
+      _gql_num="${_gt[3]:-}"
+      if [[ -z "$_gql_host" ]]; then
+        pr_rc=1
+      else
+        _gql_raw="$(
+          "$REAL_GH" api graphql --hostname "$_gql_host" \
+            -f "owner=${_gql_owner}" \
+            -f "name=${_gql_repo}" \
+            -F "number=${_gql_num}" \
+            -f 'query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number url baseRefName baseRefOid headRefName headRefOid isMergeQueueEnabled } } }' \
+            2>>"$pr_view_err_file"
+        )"
+        pr_rc=$?
+      fi
+      if [[ "$pr_rc" -eq 0 && -n "${_gql_raw// /}" ]]; then
+        pr_json="$(
+          python3 - "$_basic_pr_json" "$_gql_raw" 2>>"$pr_view_err_file" <<'PY'
+import json, sys
+
+basic = json.loads(sys.argv[1])
+try:
+    gql = json.loads(sys.argv[2])
+except Exception as exc:
+    sys.stderr.write(f"invalid JSON from gh api graphql fallback: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(gql, dict):
+    sys.stderr.write("expected JSON object from gh api graphql fallback\n")
+    sys.exit(1)
+if "errors" in gql:
+    sys.stderr.write(f"GraphQL errors key present in PR metadata query: {json.dumps(gql.get('errors'))}\n")
+    sys.exit(1)
+
+pr = ((gql.get("data") or {}).get("repository") or {}).get("pullRequest")
+if not isinstance(pr, dict):
+    sys.stderr.write("missing data.repository.pullRequest in gh api graphql response\n")
+    sys.exit(1)
+
+b_num = basic.get("number")
+g_num = pr.get("number")
+if isinstance(b_num, bool) or not isinstance(b_num, int) or b_num <= 0:
+    sys.stderr.write(f"invalid integer PR number in fallback gh pr view: {b_num!r}\n")
+    sys.exit(1)
+if isinstance(g_num, bool) or not isinstance(g_num, int) or g_num <= 0:
+    sys.stderr.write(f"invalid integer PR number in gh api graphql response: {g_num!r}\n")
+    sys.exit(1)
+if g_num != b_num:
+    sys.stderr.write(f"PR number changed between gh pr view ({b_num}) and graphql ({g_num})\n")
+    sys.exit(1)
+
+if not isinstance(pr.get("isMergeQueueEnabled"), bool):
+    sys.stderr.write(
+        f"missing or non-boolean isMergeQueueEnabled in gh api graphql response: {pr.get('isMergeQueueEnabled')!r}\n"
+    )
+    sys.exit(1)
+
+b_url = str(basic.get("url") or "").strip().rstrip("/").lower()
+g_url = str(pr.get("url") or "").strip().rstrip("/").lower()
+if not g_url or b_url != g_url:
+    sys.stderr.write(f"PR url mismatch between gh pr view ({b_url!r}) and graphql ({g_url!r})\n")
+    sys.exit(1)
+
+b_head = str(basic.get("headRefOid") or "").strip().lower()
+g_head = str(pr.get("headRefOid") or "").strip().lower()
+if not g_head or b_head != g_head:
+    sys.stderr.write(
+        f"PR headRefOid changed concurrently during metadata resolution ({b_head!r} -> {g_head!r}); retry merge\n"
+    )
+    sys.exit(1)
+
+b_base_name = str(basic.get("baseRefName") or "").strip()
+g_base_name = str(pr.get("baseRefName") or "").strip()
+if not g_base_name or b_base_name != g_base_name:
+    sys.stderr.write(
+        f"PR baseRefName changed concurrently during metadata resolution ({b_base_name!r} -> {g_base_name!r}); retry merge\n"
+    )
+    sys.exit(1)
+
+print(json.dumps(pr))
+PY
+        )"
+        pr_rc=$?
+      elif [[ "$pr_rc" -eq 0 ]]; then
+        pr_rc=1
+      fi
+    fi
+  elif [[ "$pr_rc" -eq 0 ]]; then
+    pr_rc=1
+  fi
 fi
 set -e
 
@@ -688,7 +845,7 @@ if [[ "$pr_rc" -ne 0 || -z "${pr_json// /}" ]]; then
   pr_err="$(cat "$pr_view_err_file" 2>/dev/null || true)"
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to query PR metadata via "gh pr view" (rc=%d)%s\n' \
     "$pr_rc" "${pr_err:+: $pr_err}" >&2
-  exit "${pr_rc:-1}"
+  exit "$(( pr_rc != 0 ? pr_rc : 1 ))"
 fi
 
 set +e
@@ -729,7 +886,11 @@ if not isinstance(doc, dict):
     sys.stderr.write("expected JSON object from gh pr view\n")
     sys.exit(2)
 
-num = str(doc.get("number") or "?")
+num_raw = doc.get("number")
+if isinstance(num_raw, bool) or not isinstance(num_raw, int) or num_raw <= 0:
+    sys.stderr.write(f"invalid PR number in gh pr view response: {num_raw!r}\n")
+    sys.exit(2)
+num = str(num_raw)
 url = str(doc.get("url") or "").strip()
 base_ref = norm_branch(str(doc.get("baseRefName") or ""))
 base_oid = str(doc.get("baseRefOid") or "").strip().lower()
@@ -772,12 +933,18 @@ if is_commercial_trunk and not (df_state == "active" and trunk_norm == base_ref)
     sys.exit(21)
 
 is_protected_trunk = is_commercial_trunk or is_configured_trunk
-is_mq = doc.get("isMergeQueueEnabled") is True
-if is_protected_trunk and is_mq:
-    sys.stderr.write(
-        f"GitHub Merge Queue is enabled on protected trunk {base_ref}; gh pr merge would defer asynchronously via enablePullRequestAutoMerge without re-verifying final merge-group DDL checks\n"
-    )
-    sys.exit(5)
+is_mq = doc.get("isMergeQueueEnabled")
+if is_protected_trunk:
+    if is_mq is True:
+        sys.stderr.write(
+            f"GitHub Merge Queue is enabled on protected trunk {base_ref}; gh pr merge would defer asynchronously via enablePullRequestAutoMerge without re-verifying final merge-group DDL checks\n"
+        )
+        sys.exit(5)
+    if not isinstance(is_mq, bool) or is_mq is not False:
+        sys.stderr.write(
+            f"unknown or non-boolean isMergeQueueEnabled ({is_mq!r}) on protected trunk {base_ref}; explicit false required\n"
+        )
+        sys.exit(6)
 
 vals = [
     "1" if is_protected_trunk else "0",
@@ -805,6 +972,9 @@ elif [[ "$_parse_rc" -eq 4 ]]; then
   exit 1
 elif [[ "$_parse_rc" -eq 5 ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: protected single-trunk PR targets a Merge Queue branch (deferred queue auto-merge is blocked until server-side merge_group DDL status is enforced)\n' >&2
+  exit 1
+elif [[ "$_parse_rc" -eq 6 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: protected single-trunk PR has missing or non-boolean isMergeQueueEnabled metadata (explicit false required)\n' >&2
   exit 1
 elif [[ "$_parse_rc" -ne 0 ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: malformed PR metadata returned by gh pr view (require valid 40-hex baseRefOid & headRefOid)\n' >&2
@@ -988,10 +1158,7 @@ if [[ ! -x "$GOV_BIN" || -d "$GOV_BIN" ]]; then
 fi
 
 gov_err_file="$(mktemp "${TMPDIR:-/tmp}/oc-gh-merge-gov.XXXXXX")"
-cleanup_all() {
-  rm -f -- "$pr_view_err_file" "$gov_err_file" 2>/dev/null || true
-}
-trap cleanup_all EXIT
+_owned_tmp_files+=("$gov_err_file")
 
 pr_conv_key="pr:${targetRepoSlug:-local}:${pr_num}"
 set +e
