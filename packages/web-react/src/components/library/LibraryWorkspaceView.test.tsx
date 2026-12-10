@@ -166,6 +166,9 @@ describe("LibraryWorkspaceView", () => {
           if (q && !item.name.toLowerCase().includes(q)) return false;
           return true;
         });
+        if (source) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
         return okJson({ assets: matched });
       }
       if (url.startsWith("/api/project-assets/") && method === "PATCH") {
@@ -279,8 +282,9 @@ describe("LibraryWorkspaceView", () => {
         expect.any(Object),
       );
     });
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
     expect(screen.queryByText("architecture-diagram.png")).not.toBeInTheDocument();
-    expect(screen.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    expect(screen.getByTestId("library-total-badge")).toHaveTextContent("3");
 
     // Switch back to all sources and toggle grid view
     const sourceGroup = screen.getByRole("group", { name: "文件来源筛选" });
@@ -1387,6 +1391,7 @@ describe("LibraryWorkspaceView", () => {
     const refreshBtn = screen.getByRole("button", { name: "刷新资料库" });
     fireEvent.click(refreshBtn);
     await waitFor(() => expect(listCalls).toBeGreaterThan(initialCalls));
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
 
     // 2) Pressing "/" when focus is not in editable element focuses desktop search box
     const searchInput = screen.getByRole("searchbox", { name: "搜索文件" }) as HTMLInputElement;
@@ -1580,5 +1585,6 @@ describe("LibraryWorkspaceView", () => {
         expect.any(Object),
       );
     });
+    expect(await screen.findByText("需求说明书.docx")).toBeInTheDocument();
   });
 });
