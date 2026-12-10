@@ -199,7 +199,26 @@ export async function executeCronOriginInject(opts: {
         text: input.text,
       });
     } catch (error) {
-      return { kind: "failed", reason: error instanceof ModelSwitchCostError ? error.code : "MODEL_SWITCH_UNAVAILABLE" };
+      if (
+        error instanceof ModelSwitchCostError &&
+        error.code === "MODEL_SWITCH_CONFIRMATION_REQUIRED"
+      ) {
+        // Headless system callbacks (_systemCallback: true) reuse the origin session's
+        // own model and cannot present an interactive browser consent dialog.
+        // assertAuthorized only throws MODEL_SWITCH_CONFIRMATION_REQUIRED after target
+        // authorization and balance checks (canConfirm) have already passed.
+        log?.info("user-chat-bridge: system callback waived interactive model switch confirmation", {
+          uid: input.uid.toString(),
+          sessionId: input.sessionId,
+          model: originModel,
+          clientMessageId: input.clientMessageId,
+        });
+      } else {
+        return {
+          kind: "failed",
+          reason: error instanceof ModelSwitchCostError ? error.code : "MODEL_SWITCH_UNAVAILABLE",
+        };
+      }
     }
   }
   const message = {

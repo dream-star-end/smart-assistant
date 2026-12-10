@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../db/pgSessionsBackend.js";
+import { ModelSwitchCostError, type ModelSwitchCostService } from "../billing/modelSwitchCost.js";
 import {
   DEFAULT_PROMPT_QUEUE_PREPARATION_TIMEOUT_MS,
   classifyTurnDispatchReceipt,
@@ -464,6 +465,79 @@ describe("injectCronOriginTurn stamps admit + inbound.model", () => {
         { kind: "failed", reason: "previously_failed" },
         `expected fail-closed generic previously_failed for: ${c.label}`,
       );
+    }
+  });
+
+  test("OCV5-1186: system callback waives MODEL_SWITCH_CONFIRMATION_REQUIRED while preserving balance and authz guardrails", async () => {
+    const admits: AdmitUserTurnInput[] = [];
+    const frames: Array<{ type?: string; model?: string }> = [];
+    const logs: string[] = [];
+    const confirmRequiredSvc = {
+      assertAuthorized: async () => {
+        throw new ModelSwitchCostError("MODEL_SWITCH_CONFIRMATION_REQUIRED", "confirm popup");
+      },
+    } as unknown as ModelSwitchCostService;
+
+    const okRes = await executeCronOriginInject({
+      input: {
+        uid,
+        sessionId: "webmw2i71k6k399qc",
+        text: "🎫 lease ls-test 已满足",
+        clientMessageId: "lsc-1186-confirm-waive",
+        agentId: "main",
+      },
+      modelSwitchCost: confirmRequiredSvc,
+      lookupSessionModel: async () => "gpt-6.2-sol",
+      admitUserTurn: async (admitInput) => {
+        admits.push(admitInput);
+        return fakeAdmitted(admitInput);
+      },
+      executor: ({ encoded }) => {
+        frames.push(JSON.parse(encoded.toString("utf8")) as { type?: string; model?: string });
+        return { kind: "claimed" };
+      },
+      log: {
+        info: (msg: string) => logs.push(msg),
+        warn: () => {},
+        error: () => {},
+      } as never,
+    });
+    assert.equal(okRes.kind, "injected");
+    assert.equal(admits.length, 1);
+    assert.equal(admits[0]!.model, "gpt-6.2-sol");
+    assert.equal((admits[0]!.message as { _systemCallback?: boolean })._systemCallback, true);
+    assert.equal(frames[0]!.model, "gpt-6.2-sol");
+    assert.ok(logs.some((m) => m.includes("waived interactive model switch confirmation")));
+
+    // Balance insufficiency, unauthorized model, and unexpected errors must remain fail-closed.
+    for (const [thrown, expectedReason] of [
+      [new ModelSwitchCostError("MODEL_SWITCH_INSUFFICIENT_BALANCE", "low balance"), "MODEL_SWITCH_INSUFFICIENT_BALANCE"],
+      [new ModelSwitchCostError("UNAUTHORIZED_MODEL", "no grant"), "UNAUTHORIZED_MODEL"],
+      [new Error("pg unavailable"), "MODEL_SWITCH_UNAVAILABLE"],
+    ] as const) {
+      let admitted = 0;
+      const blocked = await executeCronOriginInject({
+        input: {
+          uid,
+          sessionId: "webmw2i71k6k399qc",
+          text: "🎫 lease ls-test 已满足",
+          clientMessageId: "lsc-1186-blocked",
+          agentId: "main",
+        },
+        modelSwitchCost: {
+          assertAuthorized: async () => {
+            throw thrown;
+          },
+        } as unknown as ModelSwitchCostService,
+        lookupSessionModel: async () => "gpt-6.2-sol",
+        admitUserTurn: async (admitInput) => {
+          admitted++;
+          return fakeAdmitted(admitInput);
+        },
+        executor: () => ({ kind: "claimed" }),
+      });
+      assert.deepEqual(blocked, { kind: "failed", reason: expectedReason });
+      assert.equal(admitted, 0);
     }
   });
 });

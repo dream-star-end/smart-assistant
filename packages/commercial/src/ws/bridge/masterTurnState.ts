@@ -410,6 +410,7 @@ async function verifyTurnAdmissionGuards(args: {
       targetModel: args.historyModel,
       text: args.currentUserText,
       temporaryImageFeature: args.temporaryImageFeature,
+      waiveInteractiveConfirmation: pretrackedEnrichment !== undefined,
     },
   );
   if (costRefusal) {

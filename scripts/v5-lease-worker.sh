@@ -778,7 +778,7 @@ SQL
       fallback_session "$id" "session gone → ticket" ;;
     200:failed)
       case "$reason" in
-        previously_failed|manual_hold|immutable_conflict|invalid_payload)
+        previously_failed|manual_hold|immutable_conflict|invalid_payload|MODEL_SWITCH_*)
           fallback_session "$id" "session callback terminal ($reason) → ticket" ;;
         *) retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" ;;
       esac ;;
