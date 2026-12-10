@@ -46,18 +46,19 @@ import {
   clonePartialSnapshotFromState,
   completeAdapterToolResult,
   createAdapterTurnStreamState,
+  formatOrthogonalCapsuleToken,
+  parseOrthogonalResumeToken,
   rawUsageFromCounters,
   resolveAdapterSupportsVision,
   settleTurnWithReceipt,
+  type ParsedOrthogonalResumeToken,
   type RawUsageCounters,
 } from './remoteAdapterHelpers.js'
 import { createRemoteSwarmBoardBridge, resolveActiveRemoteSwarmTarget } from './remoteSwarmBridge.js'
-import {
-  extractPortableNativeSessionId,
-  parseRemoteV4ResumeId,
-  remoteV4ResumeId,
-} from './resumeId.js'
+import { remoteV4ResumeId } from './resumeId.js'
 import { remotePoolNeed } from './types.js'
+
+export { formatOrthogonalCapsuleToken, parseOrthogonalResumeToken, type ParsedOrthogonalResumeToken }
 
 export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   readonly executionBackend: RemoteDriverExecutionBackend
@@ -69,6 +70,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   private readonly _engineSessionId: string
   private readonly _initialResumeNativeId?: string
   private _nativeId: string | null
+  private _capsuleDigest: string | null
   private _spawnEmitted = false
   private _model: string | undefined
   private _effortLevel: string | undefined
@@ -91,13 +93,18 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   constructor(opts: EngineCreateOpts, laneOptions: RemoteContainerLaneOptions = {}) {
     super()
     const backend = parseRemoteDriverExecutionBackend(opts.executionBackend)
-    const parsedResume = opts.resumeSessionId ? parseRemoteV4ResumeId(opts.resumeSessionId) : null
+    const parsedResume = opts.resumeSessionId ? parseOrthogonalResumeToken(opts.resumeSessionId) : null
+    const resumeAllowed =
+      !opts.resumeSessionId ||
+      (parsedResume !== null &&
+        (parsedResume.legacyOperationId === null ||
+          parsedResume.legacyOperationId === backend.operationId))
     remotePoolNeed(
       backend.sessionKey === opts.sessionKey &&
         !opts.hermeticNoTools &&
         !opts.advisorExecutionLock &&
         opts.executionTarget?.kind !== 'remote' &&
-        (!opts.resumeSessionId || parsedResume?.bindingId === backend.operationId),
+        resumeAllowed,
       'REMOTE_ADAPTER_PROFILE_UNSUPPORTED',
     )
 
@@ -105,8 +112,9 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     this.engineId = backend.authorityEngine
     this._agentId = opts.agentId
     this._engineSessionId = engineSessionId(opts.sessionKey)
-    this._initialResumeNativeId = parsedResume?.nativeId
-    this._nativeId = parsedResume?.nativeId ?? null
+    this._initialResumeNativeId = parsedResume?.nativeSessionId
+    this._nativeId = parsedResume?.nativeSessionId ?? null
+    this._capsuleDigest = parsedResume?.capsuleDigest ?? null
     this._model = opts.model
     this._effortLevel = opts.effortLevel
     this._toolsets = opts.agentToolsets
@@ -114,7 +122,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     this.lane = new RemoteContainerLane(
       {
         ...opts,
-        resumeSessionId: parsedResume?.nativeId,
+        resumeSessionId: parsedResume?.nativeSessionId,
       },
       laneOptions,
     )
@@ -612,53 +620,64 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     return this._nativeId ? remoteV4ResumeId(this.executionBackend.operationId, this._nativeId) : null
   }
 
+  /** Credential-decoupled pure native session ID (without `remotev4:<operationId>:` prefix). */
+  get pureNativeSessionId(): string | null {
+    return this._nativeId
+  }
+
+  /** Optional 64-hex capsule digest bound when restored from an orthogonal `EngineStateCapsule`. */
+  get capsuleDigest(): string | null {
+    return this._capsuleDigest
+  }
+
   isResumeIdCompatible(sessionId: string): boolean {
-    const parsed = parseRemoteV4ResumeId(sessionId)
-    if (!parsed || parsed.bindingId !== this.executionBackend.operationId) return false
-    return !this._nativeId || parsed.nativeId === this._nativeId
+    const parsed = parseOrthogonalResumeToken(sessionId)
+    if (!parsed) return false
+    if (
+      parsed.legacyOperationId !== null &&
+      parsed.legacyOperationId !== this.executionBackend.operationId
+    ) {
+      return false
+    }
+    return !this._nativeId || parsed.nativeSessionId === this._nativeId
   }
 
   clearSessionId(): void {
     this._nativeId = null
+    this._capsuleDigest = null
     this._spawnEmitted = false
     this._threadCumulativeBaseline = { ...ZERO_RAW_USAGE }
   }
 
   setResumeSessionId(sessionId: string): void {
-    const parsed = parseRemoteV4ResumeId(sessionId)
+    const parsed = parseOrthogonalResumeToken(sessionId)
     remotePoolNeed(
       parsed !== null &&
-        parsed.bindingId === this.executionBackend.operationId &&
-        (!this._nativeId || parsed.nativeId === this._nativeId),
+        (parsed.legacyOperationId === null ||
+          parsed.legacyOperationId === this.executionBackend.operationId) &&
+        (!this._nativeId || parsed.nativeSessionId === this._nativeId),
       'REMOTE_RESUME_ID_INCOMPATIBLE',
     )
-    this._nativeId ??= parsed.nativeId
+    this._nativeId ??= parsed.nativeSessionId
+    if (parsed.capsuleDigest) this._capsuleDigest = parsed.capsuleDigest
   }
 
-  /**
-   * Explicitly hydrate the cumulative thread usage baseline (e.g. from authoritative resume state)
-   * so the next turn's budget guard subtracts historical usage immediately on a fresh adapter.
-   */
   setResumeUsageBaseline(countersBaseline: Readonly<Record<string, number>>): void {
     this._threadCumulativeBaseline = rawUsageFromCounters(countersBaseline)
   }
 
-  /**
-   * Controlled migration helper: rebinds this adapter to `nextNativeId` (either a bare
-   * native session id or a `remotev4:<oldOperationId>:<nativeId>` token from a prior lane)
-   * without weakening the default strict `isResumeIdCompatible` / `setResumeSessionId` checks.
-   */
   allowMigratedResume(
     nextNativeId: string,
     baselineCounters?: Readonly<Record<string, number>>,
   ): string {
-    const portable = extractPortableNativeSessionId(nextNativeId)
-    remotePoolNeed(portable !== null, 'REMOTE_MIGRATED_RESUME_ID_INVALID')
-    this._nativeId = portable
+    const parsed = parseOrthogonalResumeToken(nextNativeId)
+    remotePoolNeed(parsed !== null, 'REMOTE_MIGRATED_RESUME_ID_INVALID')
+    this._nativeId = parsed.nativeSessionId
+    this._capsuleDigest = parsed.capsuleDigest
     this._threadCumulativeBaseline = baselineCounters
       ? rawUsageFromCounters(baselineCounters)
       : { ...ZERO_RAW_USAGE }
-    return remoteV4ResumeId(this.executionBackend.operationId, portable)
+    return remoteV4ResumeId(this.executionBackend.operationId, parsed.nativeSessionId)
   }
 
   requiresReopenForModel(model: string | undefined): boolean {

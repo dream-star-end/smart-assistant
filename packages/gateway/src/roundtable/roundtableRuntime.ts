@@ -2,6 +2,13 @@
  * Core Roundtable Phase 1 runtime state machine (`RoundtableSession`).
  */
 import type { RoundtableJudgeVerdict, RoundtableStage, RoundtableWhiteboard, SwarmSnapshot } from '@openclaude/protocol'
+import {
+  type SlotYieldCoordinator,
+  type SlotYieldSnapshot,
+  formatRoundtableSlotGroupId,
+  getDefaultSlotYieldCoordinator,
+  normalizeSlotGroupId,
+} from '@openclaude/protocol/collaboration'
 import { writeRoundtableArtifacts } from './artifactWriter.js'
 import {
   executeAddRoundtableMember, executeSteerRoundtable, executeTerminateRoundtableMember,
@@ -51,6 +58,12 @@ export {
 const DEFAULT_ROUNDS_PER_CYCLE = 3
 const DEFAULT_MAX_CYCLES = 3
 
+export interface RoundtableSlotYieldOptions {
+  readonly slotGroupId?: string
+  readonly rootTurnId?: string
+  readonly slotYieldCoordinator?: SlotYieldCoordinator
+}
+
 function formatIsoTime(ts: number): string {
   return new Date(ts).toISOString().slice(11, 19)
 }
@@ -59,6 +72,7 @@ export class RoundtableSession {
   readonly roundtableId: string
   readonly sessionKey: string
   readonly sessionId: string
+  readonly slotGroupId: string
   readonly topic: string
   readonly workspaceDir: string
   readonly leaderModel?: string
@@ -105,13 +119,31 @@ export class RoundtableSession {
   private memberAbortControllers = new Map<string, AbortController>()
   private activeRunPromise: Promise<RoundtableTurnOutcome> | null = null
   private steerIdempotencySeqs = new Map<string, number>()
+  private readonly slotYieldCoordinator: SlotYieldCoordinator
+  private readonly baseRootTurnId: string
+  private readonly baseParentSpanId: string
+  private currentRootTurnId: string
+  private currentParentSpanId: string
+  private executionGeneration = 1
 
-  constructor(config: RoundtableSessionConfig) {
+  constructor(config: RoundtableSessionConfig & RoundtableSlotYieldOptions) {
     this.config = config
     this.now = config.now ?? (() => Date.now())
     this.roundtableId = config.roundtableId
     this.sessionKey = config.sessionKey
     this.sessionId = config.sessionId
+    this.slotGroupId = normalizeSlotGroupId(config.slotGroupId) ?? formatRoundtableSlotGroupId(config.roundtableId)
+    this.baseRootTurnId = config.rootTurnId?.trim() || config.traceId?.trim() || `rt-root-${config.roundtableId}`
+    this.baseParentSpanId = `rt-span-${config.roundtableId}`
+    this.currentRootTurnId = this.baseRootTurnId
+    this.currentParentSpanId = this.baseParentSpanId
+    this.slotYieldCoordinator = config.slotYieldCoordinator ?? getDefaultSlotYieldCoordinator()
+    this.slotYieldCoordinator.registerParentSpan({
+      parentSpanId: this.currentParentSpanId,
+      rootTurnId: this.currentRootTurnId,
+      sessionKey: this.sessionKey,
+      slotGroupId: this.slotGroupId,
+    })
     this.topic = config.topic
     this.workspaceDir = config.workspaceDir
     this.leaderModel = config.leaderModel
@@ -135,6 +167,9 @@ export class RoundtableSession {
     this.whiteboard = createInitialWhiteboard(config.topic, this.startedAt)
   }
 
+  get rootTurnId(): string { return this.currentRootTurnId }
+  get parentSpanId(): string { return this.currentParentSpanId }
+  getExecutionGeneration(): number { return this.executionGeneration }
   getStage(): RoundtableStage { return this.stage }
   getRound(): number { return this.round }
   getCycle(): number { return this.cycle }
@@ -142,6 +177,42 @@ export class RoundtableSession {
   getMembers(): readonly RoundtableMember[] { return this.members }
   getPosts(): readonly RoundtablePost[] { return this.posts }
   setCallbacks(callbacks: RoundtableCallbacks): void { this.callbacks = callbacks }
+  getSlotYieldSnapshot(): SlotYieldSnapshot | null {
+    return this.slotYieldCoordinator.getSnapshotBySessionKey(this.sessionKey)
+  }
+
+  private advanceExecutionGeneration(): void {
+    this.executionGeneration += 1
+    this.currentRootTurnId = `${this.baseRootTurnId}:g${this.executionGeneration}`
+    this.currentParentSpanId = `${this.baseParentSpanId}:g${this.executionGeneration}`
+    this.slotYieldCoordinator.registerParentSpan({
+      parentSpanId: this.currentParentSpanId,
+      rootTurnId: this.currentRootTurnId,
+      sessionKey: this.sessionKey,
+      slotGroupId: this.slotGroupId,
+    })
+  }
+
+  private advanceExecutionGenerationIfCancelled(): void {
+    const snap = this.slotYieldCoordinator.getSnapshotBySessionKey(this.sessionKey)
+    if (!snap || snap.cancelled || this.slotYieldCoordinator.isRootTurnCancelled(this.currentRootTurnId)) {
+      this.advanceExecutionGeneration()
+    }
+  }
+
+  private async withYieldedParentSlot<T>(fn: () => Promise<T>): Promise<T> {
+    const lease = this.slotYieldCoordinator.beginParentYield({
+      parentSpanId: this.parentSpanId,
+      rootTurnId: this.rootTurnId,
+      sessionKey: this.sessionKey,
+      slotGroupId: this.slotGroupId,
+    })
+    try {
+      return await fn()
+    } finally {
+      lease.release()
+    }
+  }
 
   private stateView(): SnapshotStateView {
     this.updatedAt = this.now()
@@ -237,67 +308,89 @@ export class RoundtableSession {
     if (member.status === 'killed' || parentSignal.aborted) {
       return { ok: false, consensusSignaled: false }
     }
+    if (!this.activeRunPromise && this.stage === 'paused_for_user') {
+      this.advanceExecutionGenerationIfCancelled()
+    }
     member.status = 'working'
     member.lastError = undefined
     member.lastOutcome = undefined
     this.emitSnapshot()
 
-    const hadResumeSessionKey = Boolean(member.resumeSessionKey)
-    let outcome = await executeRoundtableMemberTurn({
-      roundtableId: this.roundtableId,
-      member,
-      prompt,
-      parentSignal,
-      memberAbortControllers: this.memberAbortControllers,
-      memberTurnTimeoutMs: this.memberTurnTimeoutMs,
-      memberMaxTurns: this.memberMaxTurns,
-      workspaceDir: this.workspaceDir,
+    const childSpanId = `${this.roundtableId}:${member.name}:r${opts.roundForPost}:c${opts.cycleForPost}:g${this.executionGeneration}`
+    const detachChild = this.slotYieldCoordinator.attachChildSpan({
+      childSpanId,
       parentSessionKey: this.sessionKey,
-      traceId: this.traceId,
-      parentEffort: this.effort,
-      roundForPost: opts.roundForPost,
-      knownMemberNames: this.members.map((m) => m.name),
-      runMemberTurn: this.config.runMemberTurn,
-      log: this.config.log,
+      slotGroupId: this.slotGroupId,
+      rootTurnId: this.rootTurnId,
+      onCancel: (reason) => {
+        this.memberAbortControllers.get(member.name)?.abort(reason)
+      },
     })
-    this.totalCostUsd += outcome.costDeltaUsd
-
-    if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
-
-    if (
-      hadResumeSessionKey &&
-      outcome.kind === 'failed' &&
-      !parentSignal.aborted &&
-      !this.isMemberKilled(member)
-    ) {
-      this.config.log?.warn('roundtable_member_resume_self_heal', {
-        roundtableId: this.roundtableId,
-        member: member.name,
-        model: member.model,
-        round: opts.roundForPost,
-        error: outcome.error,
-      })
-      member.resumeSessionKey = undefined
-      const freshPrompt = opts.buildFreshSessionPrompt ? opts.buildFreshSessionPrompt() : prompt
-      outcome = await executeRoundtableMemberTurn({
-        roundtableId: this.roundtableId,
-        member,
-        prompt: freshPrompt,
-        parentSignal,
-        memberAbortControllers: this.memberAbortControllers,
-        memberTurnTimeoutMs: this.memberTurnTimeoutMs,
-        memberMaxTurns: this.memberMaxTurns,
-        workspaceDir: this.workspaceDir,
-        parentSessionKey: this.sessionKey,
-        traceId: this.traceId,
-        parentEffort: this.effort,
-        roundForPost: opts.roundForPost,
-        knownMemberNames: this.members.map((m) => m.name),
-        runMemberTurn: this.config.runMemberTurn,
-        log: this.config.log,
-      })
+    const hadResumeSessionKey = Boolean(member.resumeSessionKey)
+    let outcome: Awaited<ReturnType<typeof executeRoundtableMemberTurn>>
+    try {
+      outcome = await this.withYieldedParentSlot(() =>
+        executeRoundtableMemberTurn({
+          roundtableId: this.roundtableId,
+          member,
+          prompt,
+          parentSignal,
+          memberAbortControllers: this.memberAbortControllers,
+          memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+          memberMaxTurns: this.memberMaxTurns,
+          workspaceDir: this.workspaceDir,
+          parentSessionKey: this.sessionKey,
+          traceId: this.traceId,
+          parentEffort: this.effort,
+          roundForPost: opts.roundForPost,
+          knownMemberNames: this.members.map((m) => m.name),
+          runMemberTurn: this.config.runMemberTurn,
+          log: this.config.log,
+        }),
+      )
       this.totalCostUsd += outcome.costDeltaUsd
+
       if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
+
+      if (
+        hadResumeSessionKey &&
+        outcome.kind === 'failed' &&
+        !parentSignal.aborted &&
+        !this.isMemberKilled(member)
+      ) {
+        this.config.log?.warn('roundtable_member_resume_self_heal', {
+          roundtableId: this.roundtableId,
+          member: member.name,
+          model: member.model,
+          round: opts.roundForPost,
+          error: outcome.error,
+        })
+        member.resumeSessionKey = undefined
+        const freshPrompt = opts.buildFreshSessionPrompt ? opts.buildFreshSessionPrompt() : prompt
+        outcome = await this.withYieldedParentSlot(() =>
+          executeRoundtableMemberTurn({
+            roundtableId: this.roundtableId,
+            member,
+            prompt: freshPrompt,
+            parentSignal,
+            memberAbortControllers: this.memberAbortControllers,
+            memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+            memberMaxTurns: this.memberMaxTurns,
+            workspaceDir: this.workspaceDir,
+            parentSessionKey: this.sessionKey,
+            traceId: this.traceId,
+            parentEffort: this.effort,
+            roundForPost: opts.roundForPost,
+            knownMemberNames: this.members.map((m) => m.name),
+            runMemberTurn: this.config.runMemberTurn,
+            log: this.config.log,
+          }),
+        )
+        this.totalCostUsd += outcome.costDeltaUsd
+        if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
+      }
+    } finally {
+      detachChild()
     }
 
     if (outcome.kind !== 'ok') {
@@ -396,23 +489,25 @@ export class RoundtableSession {
           planningBriefing: this.planningBriefing,
         })
 
-    const res = await runJudgeWithFailover({
-      prompt,
-      topic: this.topic,
-      round: Math.max(1, this.round),
-      prevWhiteboard: this.whiteboard,
-      workspaceDir: this.workspaceDir,
-      parentSessionKey: this.sessionKey,
-      traceId: this.traceId,
-      effort: resolveRoundtableJudgeEffort(this.effort, this.plannedJudgeEffort),
-      leaderModel: this.leaderModel,
-      overrideChain: this.config.judgeFailoverModels,
-      defaultVerdictOnFailure: opts.concludingNote !== undefined ? 'CONVERGED' : 'NEED_USER_DECISION',
-      signal,
-      runJudgeTurn: this.config.runJudgeTurn,
-      log: this.config.log,
-      now: this.now,
-    })
+    const res = await this.withYieldedParentSlot(() =>
+      runJudgeWithFailover({
+        prompt,
+        topic: this.topic,
+        round: Math.max(1, this.round),
+        prevWhiteboard: this.whiteboard,
+        workspaceDir: this.workspaceDir,
+        parentSessionKey: this.sessionKey,
+        traceId: this.traceId,
+        effort: resolveRoundtableJudgeEffort(this.effort, this.plannedJudgeEffort),
+        leaderModel: this.leaderModel,
+        overrideChain: this.config.judgeFailoverModels,
+        defaultVerdictOnFailure: opts.concludingNote !== undefined ? 'CONVERGED' : 'NEED_USER_DECISION',
+        signal,
+        runJudgeTurn: this.config.runJudgeTurn,
+        log: this.config.log,
+        now: this.now,
+      }),
+    )
 
     this.totalCostUsd += res.costUsd
     this.judgeModel = res.modelUsed
@@ -467,6 +562,7 @@ export class RoundtableSession {
     this.resolutionPath = artifacts.resolutionPath
     this.transcriptPath = artifacts.transcriptPath
     this.stage = 'concluded'
+    this.slotYieldCoordinator.clearParentSpan(this.sessionKey)
     this.emitSnapshot()
     return buildRoundtableTurnOutcome(this.stateView())
   }
@@ -512,20 +608,22 @@ export class RoundtableSession {
     this.plannerModel = this.leaderModel || ROUNDTABLE_PREFERRED_MODELS[0]
     this.emitSnapshot()
 
-    const outcome = await executeRoundtablePhase0Planning({
-      topic: this.topic,
-      workspaceDir: this.workspaceDir,
-      parentSessionKey: this.sessionKey,
-      parentAgentId: this.parentAgentId,
-      parentEffort: this.effort,
-      leaderModel: this.plannerModel,
-      traceId: this.traceId,
-      expertTeam: this.config.expertTeam,
-      plannerContext: this.config.plannerContext,
-      fallbackMembers: this.fallbackMembers,
-      signal,
-      runPlannerTurn,
-    })
+    const outcome = await this.withYieldedParentSlot(() =>
+      executeRoundtablePhase0Planning({
+        topic: this.topic,
+        workspaceDir: this.workspaceDir,
+        parentSessionKey: this.sessionKey,
+        parentAgentId: this.parentAgentId,
+        parentEffort: this.effort,
+        leaderModel: this.plannerModel,
+        traceId: this.traceId,
+        expertTeam: this.config.expertTeam,
+        plannerContext: this.config.plannerContext,
+        fallbackMembers: this.fallbackMembers,
+        signal,
+        runPlannerTurn,
+      }),
+    )
     this.totalCostUsd += outcome.costDeltaUsd
     this.plannerModel = outcome.plannerModel
 
@@ -582,18 +680,20 @@ export class RoundtableSession {
         this.blindOpeningRevealed = false
         this.emitSnapshot()
 
-        await Promise.all(
-          this.activeMembers().map((member) =>
-            this.runSingleMemberTurn(
-              member,
-              buildBlindOpeningPrompt({
-                topic: this.topic,
+        await this.withYieldedParentSlot(() =>
+          Promise.all(
+            this.activeMembers().map((member) =>
+              this.runSingleMemberTurn(
                 member,
-                expertTeam: this.config.expertTeam,
-                planningBriefing: this.planningBriefing,
-              }),
-              ctrl.signal,
-              { blindRound1: true, roundForPost: 1, cycleForPost: 1 },
+                buildBlindOpeningPrompt({
+                  topic: this.topic,
+                  member,
+                  expertTeam: this.config.expertTeam,
+                  planningBriefing: this.planningBriefing,
+                }),
+                ctrl.signal,
+                { blindRound1: true, roundForPost: 1, cycleForPost: 1 },
+              ),
             ),
           ),
         )
@@ -637,40 +737,42 @@ export class RoundtableSession {
 
         const recentRoundPosts = this.getRecentRoundPosts(prevRound)
         const nameMap = this.memberNameMap()
-        const results = await Promise.all(
-          active.map((member) => {
-            const chairPostsSinceLastTurn = this.getChairPostsSince(member.lastPostSeq ?? 0)
-            const isNewlyJoined = member.turnsCompleted === 0
-            const promptArgs = {
-              topic: this.topic,
-              round: this.round,
-              cycle: this.cycle,
-              member,
-              whiteboard: this.whiteboard,
-              recentRoundPosts,
-              chairPostsSinceLastTurn,
-              memberNameMap: nameMap,
-              isNewlyJoined,
-              planningBriefing: this.planningBriefing,
-            }
-            return this.runSingleMemberTurn(
-              member,
-              buildCrossExamPrompt({
-                ...promptArgs,
-                freshSessionContext: !member.resumeSessionKey,
-              }),
-              signal,
-              {
-                roundForPost: this.round,
-                cycleForPost: this.cycle,
-                buildFreshSessionPrompt: () =>
-                  buildCrossExamPrompt({
-                    ...promptArgs,
-                    freshSessionContext: true,
-                  }),
-              },
-            )
-          }),
+        const results = await this.withYieldedParentSlot(() =>
+          Promise.all(
+            active.map((member) => {
+              const chairPostsSinceLastTurn = this.getChairPostsSince(member.lastPostSeq ?? 0)
+              const isNewlyJoined = member.turnsCompleted === 0
+              const promptArgs = {
+                topic: this.topic,
+                round: this.round,
+                cycle: this.cycle,
+                member,
+                whiteboard: this.whiteboard,
+                recentRoundPosts,
+                chairPostsSinceLastTurn,
+                memberNameMap: nameMap,
+                isNewlyJoined,
+                planningBriefing: this.planningBriefing,
+              }
+              return this.runSingleMemberTurn(
+                member,
+                buildCrossExamPrompt({
+                  ...promptArgs,
+                  freshSessionContext: !member.resumeSessionKey,
+                }),
+                signal,
+                {
+                  roundForPost: this.round,
+                  cycleForPost: this.cycle,
+                  buildFreshSessionPrompt: () =>
+                    buildCrossExamPrompt({
+                      ...promptArgs,
+                      freshSessionContext: true,
+                    }),
+                },
+              )
+            }),
+          ),
         )
         if (signal.aborted) return this.transitionPausedForUser()
 
@@ -722,6 +824,7 @@ export class RoundtableSession {
   private startAdditionalCycle(opts: { focus?: string; rounds?: number }): Promise<RoundtableTurnOutcome> {
     if (this.activeRunPromise) return this.activeRunPromise
     this.pausedByUserStop = false
+    this.advanceExecutionGeneration()
     this.ensureMembersPopulated()
     const ctrl = new AbortController()
     this.activeAbortController = ctrl
@@ -777,6 +880,7 @@ export class RoundtableSession {
     if (hadActive || (this.stage !== 'concluded' && this.stage !== 'paused_for_user')) {
       this.pausedByUserStop = true
     }
+    this.slotYieldCoordinator.cancelRootTurn(this.rootTurnId, reason)
     this.activeAbortController?.abort(reason)
     for (const ctrl of this.memberAbortControllers.values()) ctrl.abort(reason)
     if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
@@ -860,6 +964,7 @@ export class RoundtableSession {
     this.activeAbortController?.abort('conclude_requested')
     for (const memberCtrl of this.memberAbortControllers.values()) memberCtrl.abort('conclude_requested')
     if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
+    this.advanceExecutionGenerationIfCancelled()
     this.ensureMembersPopulated()
 
     const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : undefined

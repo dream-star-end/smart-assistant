@@ -20,7 +20,7 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process'
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
-import { connect, type Socket } from 'node:net'
+import { type Socket, connect } from 'node:net'
 import { dirname, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 
@@ -44,11 +44,18 @@ export interface StdioProxyOptions {
   readonly uid?: number
   /** Overall budget for finding or starting a daemon. Default 8 s. */
   readonly startTimeoutMs?: number
+  /** Per-window check interval (ms) for monitoring stdout drain progress. Default 250 ms. */
+  readonly stdoutFlushTimeoutMs?: number
+  /** Consecutive no-progress check windows before declaring stdout permanently wedged. Default 6. */
+  readonly stdoutMaxStalledChecks?: number
   readonly onExit: (code: number) => void
 }
 
 const HANDSHAKE_TIMEOUT_MS = 5_000
 const RETRY_DELAY_MS = 50
+const STDOUT_WRITE_SLICE_BYTES = 16 * 1024
+export const STDOUT_FLUSH_TIMEOUT_MS = 5_000
+export const STDOUT_MAX_STALLED_CHECKS = 12
 
 type ConnectResult =
   | { readonly kind: 'ok'; readonly socket: Socket; readonly leftover: Buffer }
@@ -149,7 +156,11 @@ export function buildDaemonEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return daemonEnv
 }
 
-function spawnDaemon(serverCmd: readonly string[], socketPath: string, env: NodeJS.ProcessEnv): void {
+function spawnDaemon(
+  serverCmd: readonly string[],
+  socketPath: string,
+  env: NodeJS.ProcessEnv,
+): void {
   const daemonEnv = buildDaemonEnv(env)
   const [bin, ...args] = serverCmd
   const child = spawn(bin!, [...args, '--daemon', '--socket', socketPath], {
@@ -231,29 +242,287 @@ export async function runStdioProxy(opts: StdioProxyOptions): Promise<void> {
   }
 
   const { socket, leftover } = result
-  let exited = false
-  const exit = (code: number) => {
-    if (exited) return
-    exited = true
+  let settled = false
+  let closing = false
+  let stdoutWriteFailed = false
+  const outboundQueue: Buffer[] = []
+  let queuedOutboundBytes = 0
+  let pendingStdoutBytes = 0
+  let pendingStdoutWrites = 0
+  let drainPaused = false
+  let completedWriteSlices = 0
+  let stalledTimer: ReturnType<typeof setTimeout> | null = null
+  let lastObservedWritableLength = 0
+  let lastObservedRemainingBytes = 0
+  let lastObservedCompletedSlices = 0
+  let stalledChecks = 0
+
+  const checkWindowMs = Math.max(1, opts.stdoutFlushTimeoutMs ?? STDOUT_FLUSH_TIMEOUT_MS)
+  const maxStalledChecks = Math.max(1, opts.stdoutMaxStalledChecks ?? STDOUT_MAX_STALLED_CHECKS)
+
+  const isStdoutUnwritable = () =>
+    opts.stdout.destroyed || !opts.stdout.writable || opts.stdout.writableEnded
+
+  const totalRemainingBytes = () => queuedOutboundBytes + pendingStdoutBytes
+
+  const hasUndeliveredBytes = () =>
+    queuedOutboundBytes > 0 ||
+    pendingStdoutBytes > 0 ||
+    pendingStdoutWrites > 0 ||
+    opts.stdout.writableLength > 0
+
+  const exitCodeForStdoutTeardown = () => (stdoutWriteFailed || hasUndeliveredBytes() ? 1 : 0)
+
+  const clearStalledWatchdog = () => {
+    if (stalledTimer !== null) {
+      clearTimeout(stalledTimer)
+      stalledTimer = null
+    }
+    stalledChecks = 0
+  }
+
+  const unpipeStdin = () => {
+    try {
+      opts.stdin.unpipe(socket)
+    } catch {
+      /* stream already torn down */
+    }
+  }
+
+  const settleExit = (code: number) => {
+    if (settled) return
+    settled = true
+    clearStalledWatchdog()
+    outboundQueue.length = 0
+    queuedOutboundBytes = 0
+    unpipeStdin()
+    opts.stdout.off('error', onStdoutError)
+    opts.stdout.off('close', onStdoutClose)
+    opts.stdout.off('drain', onStdoutDrain)
+    opts.stdin.off('error', onStdinError)
+    socket.off('data', onSocketData)
+    socket.off('error', onSocketError)
+    socket.off('close', onSocketClose)
     socket.destroy()
     opts.onExit(code)
   }
-  // OCV5-1160 parity: a broken stdout pipe means the engine's JSON-RPC reader is gone.
-  opts.stdout.on('error', (err: NodeJS.ErrnoException) => {
-    if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED' || err?.code === 'EOF') exit(0)
-  })
-  opts.stdin.on('error', () => exit(0))
-  socket.on('error', () => exit(1))
-  socket.on('close', () => {
-    // Flush whatever the daemon already wrote, then leave.
-    if (exited) return
-    exited = true
-    opts.stdout.write('', () => opts.onExit(0))
-  })
-  if (leftover.length > 0) opts.stdout.write(leftover)
-  socket.pipe(opts.stdout, { end: false })
+
+  const noteDrainProgress = () => {
+    const curWritable = opts.stdout.writableLength
+    const curRemaining = totalRemainingBytes()
+    if (
+      completedWriteSlices > lastObservedCompletedSlices ||
+      curRemaining < lastObservedRemainingBytes ||
+      curWritable < lastObservedWritableLength
+    ) {
+      lastObservedCompletedSlices = completedWriteSlices
+      lastObservedRemainingBytes = curRemaining
+      lastObservedWritableLength = curWritable
+      stalledChecks = 0
+    }
+  }
+
+  const maybeFinishClosing = () => {
+    if (settled) return
+    if (!hasUndeliveredBytes()) {
+      clearStalledWatchdog()
+      if (closing) {
+        settleExit(stdoutWriteFailed ? 1 : 0)
+      }
+    }
+  }
+
+  // OCV5-1185 B8: Post-FIN stalled-drain watchdog runs ONLY after the daemon socket closes
+  // (`closing === true`). Active connections rely strictly on `socket.pause()` / `'drain'`
+  // backpressure so a healthy slow OS-pipe reader can never be killed mid-session.
+  const scheduleStalledCheck = () => {
+    if (settled || !closing || stalledTimer !== null || !hasUndeliveredBytes()) return
+    stalledTimer = setTimeout(() => {
+      stalledTimer = null
+      if (settled || !closing) return
+      if (!hasUndeliveredBytes()) {
+        settleExit(stdoutWriteFailed ? 1 : 0)
+        return
+      }
+      if (stdoutWriteFailed || isStdoutUnwritable()) {
+        settleExit(1)
+        return
+      }
+      const curWritable = opts.stdout.writableLength
+      const curRemaining = totalRemainingBytes()
+      if (
+        completedWriteSlices > lastObservedCompletedSlices ||
+        curRemaining < lastObservedRemainingBytes ||
+        curWritable < lastObservedWritableLength
+      ) {
+        lastObservedCompletedSlices = completedWriteSlices
+        lastObservedRemainingBytes = curRemaining
+        lastObservedWritableLength = curWritable
+        stalledChecks = 0
+        scheduleStalledCheck()
+        return
+      }
+      stalledChecks += 1
+      if (stalledChecks >= maxStalledChecks) {
+        settleExit(1)
+        return
+      }
+      scheduleStalledCheck()
+    }, checkWindowMs)
+    stalledTimer.unref()
+  }
+
+  const ensurePostCloseStalledWatchdog = () => {
+    if (settled || !closing || !hasUndeliveredBytes() || stalledTimer !== null) return
+    lastObservedWritableLength = opts.stdout.writableLength
+    lastObservedRemainingBytes = totalRemainingBytes()
+    lastObservedCompletedSlices = completedWriteSlices
+    stalledChecks = 0
+    scheduleStalledCheck()
+  }
+
+  const pumpOutboundQueue = (): void => {
+    while (!settled && !drainPaused && outboundQueue.length > 0) {
+      if (stdoutWriteFailed || isStdoutUnwritable()) {
+        stdoutWriteFailed = true
+        settleExit(1)
+        return
+      }
+      const slice = outboundQueue.shift()!
+      queuedOutboundBytes = Math.max(0, queuedOutboundBytes - slice.length)
+      pendingStdoutBytes += slice.length
+      pendingStdoutWrites += 1
+      let canContinue = true
+      try {
+        canContinue = opts.stdout.write(slice, (err) => {
+          if (err) {
+            stdoutWriteFailed = true
+            settleExit(1)
+            return
+          }
+          pendingStdoutBytes = Math.max(0, pendingStdoutBytes - slice.length)
+          pendingStdoutWrites = Math.max(0, pendingStdoutWrites - 1)
+          completedWriteSlices += 1
+          noteDrainProgress()
+          if (!settled && !drainPaused && outboundQueue.length > 0) {
+            pumpOutboundQueue()
+          }
+          maybeFinishClosing()
+        })
+      } catch {
+        stdoutWriteFailed = true
+        settleExit(1)
+        return
+      }
+      if (!canContinue) {
+        drainPaused = true
+        break
+      }
+    }
+  }
+
+  const writeToStdout = (chunk: Buffer): boolean => {
+    if (chunk.length === 0) return !drainPaused
+    if (settled) return false
+    if (stdoutWriteFailed || isStdoutUnwritable()) {
+      stdoutWriteFailed = true
+      settleExit(1)
+      return false
+    }
+    for (let offset = 0; offset < chunk.length; offset += STDOUT_WRITE_SLICE_BYTES) {
+      const slice = chunk.subarray(
+        offset,
+        Math.min(chunk.length, offset + STDOUT_WRITE_SLICE_BYTES),
+      )
+      outboundQueue.push(slice)
+      queuedOutboundBytes += slice.length
+    }
+    pumpOutboundQueue()
+    return !settled && !drainPaused
+  }
+
+  // OCV5-1160 / OCV5-1185 B8: distinguish broken pipes from healthy slow readers, and never
+  // report exit 0 when buffered daemon response bytes were dropped or left undelivered.
+  function onStdoutError(err: NodeJS.ErrnoException): void {
+    if (
+      err?.code === 'EPIPE' ||
+      err?.code === 'ERR_STREAM_DESTROYED' ||
+      err?.code === 'EOF' ||
+      isStdoutUnwritable()
+    ) {
+      const code = exitCodeForStdoutTeardown()
+      stdoutWriteFailed = true
+      settleExit(code)
+      return
+    }
+    stdoutWriteFailed = true
+    settleExit(1)
+  }
+
+  function onStdoutClose(): void {
+    settleExit(exitCodeForStdoutTeardown())
+  }
+
+  function onStdoutDrain(): void {
+    drainPaused = false
+    noteDrainProgress()
+    pumpOutboundQueue()
+    if (!settled && !closing && !drainPaused) {
+      socket.resume()
+    }
+    maybeFinishClosing()
+  }
+
+  function onStdinError(): void {
+    settleExit(exitCodeForStdoutTeardown())
+  }
+
+  function onSocketData(chunk: Buffer): void {
+    if (!writeToStdout(chunk) && !settled && !closing) {
+      socket.pause()
+    }
+  }
+
+  function onSocketError(): void {
+    settleExit(1)
+  }
+
+  function onSocketClose(): void {
+    if (settled || closing) return
+    closing = true
+    unpipeStdin()
+    if (stdoutWriteFailed || (isStdoutUnwritable() && hasUndeliveredBytes())) {
+      settleExit(1)
+      return
+    }
+    if (!hasUndeliveredBytes() || isStdoutUnwritable()) {
+      settleExit(0)
+      return
+    }
+    ensurePostCloseStalledWatchdog()
+  }
+
+  opts.stdout.on('error', onStdoutError)
+  opts.stdout.on('close', onStdoutClose)
+  opts.stdout.on('drain', onStdoutDrain)
+  opts.stdin.on('error', onStdinError)
+  socket.on('data', onSocketData)
+  socket.on('error', onSocketError)
+  socket.on('close', onSocketClose)
+
+  if (isStdoutUnwritable()) {
+    settleExit(leftover.length > 0 ? 1 : 0)
+    return
+  }
+  let canResumeSocket = true
+  if (leftover.length > 0) {
+    canResumeSocket = writeToStdout(leftover)
+    if (settled) return
+  }
   opts.stdin.pipe(socket)
-  socket.resume()
+  if (canResumeSocket) {
+    socket.resume()
+  }
 }
 
 /** Resolve `[bin, ...args]` of the full server (`oc-memory-mcp.cjs`) next to this bundle. */
@@ -262,7 +531,11 @@ export function resolveServerCmd(env: NodeJS.ProcessEnv): readonly string[] | nu
   if (raw) {
     try {
       const parsed: unknown = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((p) => typeof p === 'string')) {
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every((p) => typeof p === 'string')
+      ) {
         return parsed as string[]
       }
     } catch {

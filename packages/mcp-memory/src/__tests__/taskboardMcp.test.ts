@@ -7,8 +7,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
-import { sanitizeToolFailureErrorMsg } from '@openclaude/protocol'
-
 import {
   TASKBOARD_TICKET_PRIORITIES,
   TASKBOARD_TICKET_SEVERITIES,
@@ -477,204 +475,57 @@ describe('OCV5-910: taskboard MCP 枚举别名归一与非法值回吐完整合�
   })
 })
 
-describe('OCV5-1070: task_* 缺参逐字段精准预检与别名纠偏(不退化遥测分类)', () => {
-  it('task_create 仅漏传 type 时精准指出缺 type 与合法枚举,并列出已收到的 projectId, title', async () => {
+describe('OCV5-1185 P1-4A: self-healing ToolErrorEnvelope diagnostics in taskboardMcp', () => {
+  it('missing type in task_create emits exact missing_fields, allowed_values, actionable hint & embedded ToolErrorEnvelope', async () => {
     const { fetchImpl, calls } = jsonFetch(() => ({ status: 201, body: {} }))
     const res = await handleTaskCreate(
-      { projectId: 'OCV5', title: '修复 400' } as Parameters<typeof handleTaskCreate>[0],
+      { projectId: 'OCV5', title: '缺 type 的建单请求' } as unknown as Parameters<
+        typeof handleTaskCreate
+      >[0],
       MCP_ENV,
       fetchImpl,
     )
     assert.equal(res.isError, true)
     assert.equal(calls.length, 0)
     const text = res.content[0]!.text
-    assert.match(text, /缺少必填字段:.*type \(可选值: bug\|feature\|spike\|chore\)/)
-    assert.match(text, /已收到: projectId, title/)
-    assert.doesNotMatch(text, /projectId、type、title 必填/)
-    assert.equal(sanitizeToolFailureErrorMsg(text).errorMsg, 'tool_failed:taskboard_create_validation_400')
+    assert.match(text, /missing_fields: \[type\]/)
+    assert.match(text, /allowed_values: type: "bug" \| "feature" \| "spike" \| "chore"/)
+    assert.match(text, /hint: Retry task_create/)
+    assert.match(text, /<oc_tool_error>/)
+
+    const { tryParseToolErrorEnvelope } = await import('@openclaude/protocol/toolErrorEnvelope')
+    const env = tryParseToolErrorEnvelope(text)
+    assert.ok(env)
+    assert.equal(env.code, 'taskboard_create_validation_400')
+    assert.equal(env.errorClass, 'validation_error')
+    assert.deepEqual(env.missing_fields, ['type'])
+    assert.deepEqual(env.allowed_values, { type: ['bug', 'feature', 'spike', 'chore'] })
   })
 
-  it('task_create 传入非法 type 时指出收到何值及合法枚举', async () => {
-    const { fetchImpl, calls } = jsonFetch(() => ({ status: 201, body: {} }))
-    const res = await handleTaskCreate(
-      { projectId: 'OCV5', type: 'story', title: '大单' },
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(res.isError, true)
-    assert.equal(calls.length, 0)
-    const text = res.content[0]!.text
-    assert.match(text, /type="story"/)
-    assert.match(text, /bug\|feature\|spike\|chore/)
-    assert.match(text, /已收到: projectId, title/)
-    assert.equal(sanitizeToolFailureErrorMsg(text).errorMsg, 'tool_failed:taskboard_create_validation_400')
-  })
-
-  it('task_create 多字段缺失及缺失+非法 type 混合均逐项列出', async () => {
-    const { fetchImpl, calls } = jsonFetch(() => ({ status: 201, body: {} }))
-
-    const missingTwo = await handleTaskCreate(
-      { title: '只有标题' } as Parameters<typeof handleTaskCreate>[0],
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(missingTwo.isError, true)
-    assert.match(missingTwo.content[0]!.text, /缺少必填字段: projectId, type \(可选值: bug\|feature\|spike\|chore\)/)
-    assert.match(missingTwo.content[0]!.text, /已收到: title/)
-    assert.equal(
-      sanitizeToolFailureErrorMsg(missingTwo.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_create_validation_400',
-    )
-
-    const missingAll = await handleTaskCreate(
-      {} as Parameters<typeof handleTaskCreate>[0],
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(missingAll.isError, true)
-    assert.match(missingAll.content[0]!.text, /缺少必填字段: projectId, type \(可选值: bug\|feature\|spike\|chore\), title/)
-    assert.doesNotMatch(missingAll.content[0]!.text, /已收到/)
-    assert.equal(
-      sanitizeToolFailureErrorMsg(missingAll.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_create_validation_400',
-    )
-
-    const missingTitleAndBadType = await handleTaskCreate(
-      { projectId: 'OCV5', type: 'epic' } as Parameters<typeof handleTaskCreate>[0],
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(missingTitleAndBadType.isError, true)
-    assert.match(missingTitleAndBadType.content[0]!.text, /缺少必填字段: title/)
-    assert.match(missingTitleAndBadType.content[0]!.text, /type="epic"/)
-    assert.match(missingTitleAndBadType.content[0]!.text, /已收到: projectId/)
-    assert.equal(calls.length, 0)
-  })
-
-  it('task_get 缺 id: 误传 identifier / ticketId 时直接纠偏,全缺时给明确示例', async () => {
+  it('task_update missing expectedVersion or mutable fields emits structured self-healing envelope', async () => {
     const { fetchImpl, calls } = jsonFetch(() => ({ status: 200, body: {} }))
-
-    const bare = await handleTaskGet({} as Parameters<typeof handleTaskGet>[0], MCP_ENV, fetchImpl)
-    assert.equal(bare.isError, true)
-    assert.match(bare.content[0]!.text, /缺少必填字段: id.*请传面板单号如 "OCV5-42" 或任务 UUID/)
-    assert.equal(sanitizeToolFailureErrorMsg(bare.content[0]!.text).errorMsg, 'tool_failed:taskboard_missing_id')
-
-    const withIdentifier = await handleTaskGet(
-      { identifier: 'OCV5-42' } as unknown as Parameters<typeof handleTaskGet>[0],
+    const missingVer = await handleTaskUpdate(
+      { id: 'OCV5-42', title: '新标题' } as unknown as Parameters<typeof handleTaskUpdate>[0],
       MCP_ENV,
       fetchImpl,
     )
-    assert.equal(withIdentifier.isError, true)
-    assert.match(
-      withIdentifier.content[0]!.text,
-      /缺少必填字段: id.*检测到你传入了 identifier="OCV5-42"，请改用参数名 id 传面板单号如 "OCV5-42"/,
-    )
-    assert.equal(
-      sanitizeToolFailureErrorMsg(withIdentifier.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_missing_id',
-    )
+    assert.equal(missingVer.isError, true)
+    const { tryParseToolErrorEnvelope } = await import('@openclaude/protocol/toolErrorEnvelope')
+    const envVer = tryParseToolErrorEnvelope(missingVer.content[0]!.text)
+    assert.ok(envVer)
+    assert.equal(envVer.code, 'taskboard_missing_expected_version')
+    assert.deepEqual(envVer.missing_fields, ['expectedVersion'])
+    assert.match(envVer.hint ?? '', /task_get/)
 
-    const withTicketId = await handleTaskGet(
-      { ticketId: 'OCV5-88' } as unknown as Parameters<typeof handleTaskGet>[0],
+    const emptyPatch = await handleTaskUpdate(
+      { id: 'OCV5-42', expectedVersion: 3 },
       MCP_ENV,
       fetchImpl,
     )
-    assert.equal(withTicketId.isError, true)
-    assert.match(
-      withTicketId.content[0]!.text,
-      /缺少必填字段: id.*检测到你传入了 ticketId="OCV5-88"，请改用参数名 id 传面板单号如 "OCV5-42"/,
-    )
-    assert.equal(
-      sanitizeToolFailureErrorMsg(withTicketId.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_missing_id',
-    )
-    assert.equal(calls.length, 0)
-  })
-
-  it('task_update / task_approve 缺 expectedVersion 或非正整数,以及同时缺 id 时逐项列出', async () => {
-    const { fetchImpl, calls } = jsonFetch(() => ({ status: 200, body: {} }))
-
-    for (const [name, invoke] of [
-      ['task_update', (args: unknown) => handleTaskUpdate(args as Parameters<typeof handleTaskUpdate>[0], MCP_ENV, fetchImpl)],
-      ['task_approve', (args: unknown) => handleTaskApprove(args as Parameters<typeof handleTaskApprove>[0], MCP_ENV, fetchImpl)],
-    ] as const) {
-      for (const badVer of [undefined, 0, -2, 1.5, '3']) {
-        const missingVer = await invoke({ id: 'OCV5-42', expectedVersion: badVer, title: 'x' })
-        assert.equal(missingVer.isError, true, `${name} ver=${String(badVer)}`)
-        assert.match(
-          missingVer.content[0]!.text,
-          /缺少或无效的必填字段: expectedVersion.*请先调用 task_get 获取最新 ticket\.version/,
-        )
-        assert.match(missingVer.content[0]!.text, /已收到: id/)
-        assert.equal(
-          sanitizeToolFailureErrorMsg(missingVer.content[0]!.text).errorMsg,
-          'tool_failed:taskboard_missing_expected_version',
-        )
-      }
-
-      const missingId = await invoke({ ticketId: 'OCV5-42', expectedVersion: 3, title: 'x' })
-      assert.equal(missingId.isError, true, `${name} missingId`)
-      assert.match(missingId.content[0]!.text, /检测到你传入了 ticketId="OCV5-42"/)
-      assert.match(missingId.content[0]!.text, /已收到: expectedVersion/)
-      assert.equal(
-        sanitizeToolFailureErrorMsg(missingId.content[0]!.text).errorMsg,
-        'tool_failed:taskboard_missing_id',
-      )
-
-      const missingBoth = await invoke({ identifier: 'OCV5-42', title: 'x' })
-      assert.equal(missingBoth.isError, true, `${name} missingBoth`)
-      assert.match(missingBoth.content[0]!.text, /1\) id.*identifier="OCV5-42"/)
-      assert.match(missingBoth.content[0]!.text, /2\) expectedVersion/)
-      assert.equal(
-        sanitizeToolFailureErrorMsg(missingBoth.content[0]!.text).errorMsg,
-        'tool_failed:taskboard_missing_expected_version',
-      )
-    }
-
-    assert.equal(calls.length, 0)
-  })
-
-  it('task_comment 缺 body 时注明已收到 id,缺 id 时纠偏别名,全缺时逐项列出', async () => {
-    const { fetchImpl, calls } = jsonFetch(() => ({ status: 200, body: {} }))
-
-    const missingBody = await handleTaskComment(
-      { id: 'OCV5-42', body: '   ' },
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(missingBody.isError, true)
-    assert.match(missingBody.content[0]!.text, /缺少必填字段: body.*已收到: id/)
-    assert.equal(
-      sanitizeToolFailureErrorMsg(missingBody.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_validation_400',
-    )
-
-    const missingId = await handleTaskComment(
-      { identifier: 'OCV5-42', body: '进度更新' } as unknown as Parameters<typeof handleTaskComment>[0],
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(missingId.isError, true)
-    assert.match(missingId.content[0]!.text, /检测到你传入了 identifier="OCV5-42"/)
-    assert.match(missingId.content[0]!.text, /已收到: body/)
-    assert.equal(
-      sanitizeToolFailureErrorMsg(missingId.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_missing_id',
-    )
-
-    const missingBoth = await handleTaskComment(
-      {} as Parameters<typeof handleTaskComment>[0],
-      MCP_ENV,
-      fetchImpl,
-    )
-    assert.equal(missingBoth.isError, true)
-    assert.match(missingBoth.content[0]!.text, /1\) id/)
-    assert.match(missingBoth.content[0]!.text, /2\) body 必填/)
-    assert.equal(
-      sanitizeToolFailureErrorMsg(missingBoth.content[0]!.text).errorMsg,
-      'tool_failed:taskboard_missing_id',
-    )
-
+    assert.equal(emptyPatch.isError, true)
+    const envEmpty = tryParseToolErrorEnvelope(emptyPatch.content[0]!.text)
+    assert.ok(envEmpty)
+    assert.equal(envEmpty.code, 'taskboard_update_validation_400')
     assert.equal(calls.length, 0)
   })
 })

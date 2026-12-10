@@ -7,6 +7,8 @@
   "main": "src/index.mjs",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check src/index.mjs && node --check src/adapters/mobileAuthCredential.mjs && node --check src/adapters/mobileRuntimeEnv.mjs && node --check src/adapters/mobileKeyValueStorage.mjs && node --check src/adapters/mobileRefreshLock.mjs && node --check src/adapters/mobileCrossTabSync.mjs && npm test"
+    "test:conformance": "../../node_modules/.bin/tsx --test test/*.test.ts",
+    "typecheck": "../../node_modules/.bin/tsc -p tsconfig.typecheck.json --noEmit",
+    "check": "node --check src/index.mjs && node --check src/sessionStorageAdapter.mjs && node --check src/adapters/mobileAuthCredential.mjs && node --check src/adapters/mobileRuntimeEnv.mjs && node --check src/adapters/mobileKeyValueStorage.mjs && node --check src/adapters/mobileRefreshLock.mjs && node --check src/adapters/mobileCrossTabSync.mjs && npm test"
   }
 }

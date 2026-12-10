@@ -1,11 +1,13 @@
 import { sameRemoteExecutionBackend } from '@openclaude/protocol'
 import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
 import { createCcbTranscriptRestoreSocket, type CcbTranscriptRestoreSocket } from './ccbTranscriptRestore.js'
-import { systemHelpEnvironment } from './systemHelpEnvironment.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import { PassiveStageTiming } from './passiveStageTiming.js'
 import { fastServiceTierRoute } from '@openclaude/protocol'
 import { identityCompatEnvironment, isProjectSearchEnabled, paths as storagePaths } from '@openclaude/storage'
+import { CCB_ADVISOR_HERMETIC_ENV } from './advisorMode.js'
+import { boxAutoCompactWindowEnv } from './boxContextBudget.js'
+import { systemHelpEnvironment } from './systemHelpEnvironment.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -20,21 +22,16 @@ import { renderCcbGoalPrompt } from './goalPrompt.js'
 import {
   killProcessGroup as killRunnerProcessGroup,
   shutdownTimeoutMs as runnerShutdownTimeoutMs,
-  waitForCloseWithin,
 } from './processGroupShutdown.js'
 import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/ccbTranscriptRelocate.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
 import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
 import { PROMPT_FREEZE_TOUCH_MS, recordContextEvalEvent, touchFrozenPrompt } from './promptFreeze.js'
 export { recordContextEvalEvent }
-import { boxAutoCompactWindowEnv } from './boxContextBudget.js'
 import { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
-import {
-  CCB_ADVISOR_HERMETIC_ENV,
-} from './advisorMode.js'
 import {
   type LearningContextPaths,
   buildHermeticNoToolsContext,
@@ -50,26 +47,23 @@ import {
 } from './learningContextBuilder.js'
 import {
   _officialCcProxyLane,
-  buildRemoteTargetEnv,
-  _buildCcbServiceTierEnv,
-  _buildCcbSpawnTraceEnv,
-  _buildCcbUsageAttributionEnv,
-  finalizeCcbSpawnEnv,
-  MODEL_EXECUTION_DESCRIPTOR_ENV,
   BOX_NATIVE_CONTEXT_OWNER,
+  MODEL_EXECUTION_DESCRIPTOR_ENV,
   type CcbExecutionDescriptor,
   shouldRecycleForVisionCapability,
   type TurnModelAuthority,
   type TurnUpstreamHeaders,
   _buildAnthropicCustomHeadersEnv,
+  _buildCcbServiceTierEnv,
+  _buildCcbSpawnTraceEnv,
+  _buildCcbUsageAttributionEnv,
+  _buildUpdateEnvStdinLine,
   _ccbUpstreamIsEgress,
   _withTraceIdHeader,
-  _buildUpdateEnvStdinLine,
+  buildRemoteTargetEnv,
   renewTurnHeaderBundle,
   resolveTurnRuntime,
   assertCcbAdvisorCatalogLock,
-  type HostSpawnProviderEnv,
-  buildHostSpawnProviderEnv,
   type SubprocessRunnerOpts,
   type SdkMessage,
   type PermissionResponse,
@@ -80,14 +74,43 @@ import {
   applyBoxNativeHarness,
   buildOfficialCcProxySpawnEnv,
   officialCcProxySpawnFingerprint,
-  buildCcbCliArgs,
-  buildOfficialClaudeCliArgs,
   MAX_STDERR_BUF_BYTES,
-  appendCrashStderrTail,
   redactCrashStderrTail,
   CCB_PLATFORM_DISALLOWED_TOOLS as CCB_LANE_DISALLOWED_TOOLS,
 } from './subprocessSpawnConfig.js'
-import { figcheckTurnIdEnv } from './figcheckRounds.js'
+import {
+  CCB_TRANSCRIPT_RETENTION_DAYS,
+  appendMaxTurnsCliArgs,
+  buildCcbSessionSettings,
+  buildCcbTurnStdinEnvUpdateVars,
+  buildRunnerHarnessCliArgs,
+  isCcbAdvisorHermeticProfile,
+  resolveFinalizedProviderEnv,
+} from './subprocess/spawnEnvBuilder.js'
+import {
+  _isOfficialClaudeAbortResult,
+  extractNewlineDelimitedLines,
+  isLiveInlinePushProcess,
+  writeControlInterruptRequest,
+  writeControlPermissionResponse,
+  writeInlineDelegateUserMessage,
+  writeTurnStdinLineOrDestroy,
+} from './subprocess/stdioLineFraming.js'
+import {
+  RUNNER_BACKOFF_BASE_MS,
+  RUNNER_BACKOFF_MAX_MS,
+  RUNNER_SHUTDOWN_GRACE_DEFAULT_MS,
+  RUNNER_STABLE_UPTIME_MS,
+  _boxCcOneShotExitSkipsCrashLoop,
+  _isExpectedOfficialClaudeAbortExit,
+  _shutdownOriginFrames,
+  advanceCrashBackoffState,
+  assertCrashBackoffGateOpen,
+  classifySubprocessExitOutcome,
+  drainProcessGroupWithBoundedSigkill,
+  evaluateStderrDataChunk,
+  type RunnerExitInfo,
+} from './subprocess/processGroupSupervisor.js'
 export {
   _officialCcProxyLane,
   _buildCcbServiceTierEnv,
@@ -145,20 +168,17 @@ export type {
   OfficialClaudeCliArgsInput,
 } from './subprocessSpawnConfig.js'
 
-/**
- * OCV5-556: CCB deletes transcripts older than `cleanupPeriodDays` (default
- * 30) from the persisted projects volume, so a conversation resumed after a
- * month failed with STALE_RESUME_ID. Keep them longer than the resume-map TTL
- * (RESUME_MAP_INACTIVE_TTL_MS, 90 days).
- */
-export const CCB_TRANSCRIPT_RETENTION_DAYS = 120
-
-/** Per-session `--settings` for CCB: transcript retention plus the efficiency hooks, if any. */
-export function buildCcbSessionSettings(efficiency: Record<string, unknown> | null): Record<string, unknown> {
-  return { ...(efficiency ?? {}), cleanupPeriodDays: CCB_TRANSCRIPT_RETENTION_DAYS }
+export {
+  CCB_TRANSCRIPT_RETENTION_DAYS,
+  _boxCcOneShotExitSkipsCrashLoop,
+  _isExpectedOfficialClaudeAbortExit,
+  _isOfficialClaudeAbortResult,
+  _shutdownOriginFrames,
+  appendMaxTurnsCliArgs,
+  buildCcbSessionSettings,
+  isCcbAdvisorHermeticProfile,
+  renderCcbGoalPrompt,
 }
-
-export { renderCcbGoalPrompt }
 
 const runnerLog = createLogger({ module: 'subprocessRunner' })
 
@@ -171,117 +191,6 @@ export function __setCcbSpawnForTests(fn: CcbSpawnForTests | null): void {
 let transcriptRestoreSocketFactory = createCcbTranscriptRestoreSocket
 export function __setCcbTranscriptRestoreSocketFactoryForTests(fn: typeof createCcbTranscriptRestoreSocket | null): void {
   transcriptRestoreSocketFactory = fn ?? createCcbTranscriptRestoreSocket
-}
-
-export function isCcbAdvisorHermeticProfile(opts: {
-  hermeticNoTools?: boolean
-  agentId?: string
-}): boolean {
-  return Boolean(opts.hermeticNoTools && opts.agentId === 'advisor')
-}
-
-const guardedStdin = new WeakSet<object>()
-function guardStdinErrors(stdin: { on?: (event: 'error', fn: (err: Error) => void) => unknown } | null | undefined): void {
-  if (!stdin || typeof stdin.on !== 'function') return
-  if (guardedStdin.has(stdin)) return
-  guardedStdin.add(stdin)
-  stdin.on('error', () => {
-    /* swallow async EPIPE so a settled write cannot become uncaughtException */
-  })
-}
-
-const RUNNER_SHUTDOWN_GRACE_DEFAULT_MS = 3_000
-const RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS = 3_000
-
-type RunnerExitInfo = {
-  code: number | null
-  signal: NodeJS.Signals | null
-  crashed: boolean
-}
-
-/** Exact official Claude Code 2.1.x cooperative-Stop terminal shape. Keep the
- * predicate narrow: only this frame may turn its following exit(1) into an
- * expected recycle. */
-export function _isOfficialClaudeAbortResult(msg: SdkMessage): boolean {
-  const result = msg as SdkMessage & {
-    terminal_reason?: string
-    stop_reason?: string | null
-  }
-  return result.type === 'result'
-    && result.is_error === true
-    && result.subtype === 'error_during_execution'
-    && result.terminal_reason === 'aborted_streaming'
-    && (result.stop_reason === null || result.stop_reason === undefined)
-}
-
-/** Compact caller chain for `shutdown()` diagnostics: strip the Error header
- * and this module's own frames, keep the next few `at …` lines as
- * `fn (file:line)` tokens. Pure; exported for tests. */
-export function _shutdownOriginFrames(stack: string | undefined, max = 6): string[] {
-  if (!stack) return []
-  const out: string[] = []
-  for (const raw of stack.split('\n').slice(1)) {
-    const line = raw.trim()
-    if (!line.startsWith('at ')) continue
-    if (/subprocessRunner\.[cm]?[jt]s/.test(line)) continue
-    const m = /^at (?:async )?(.*?) \(?(?:file:\/\/)?([^()]*?):(\d+):\d+\)?$/.exec(line)
-    const token = m
-      ? `${m[1] || '<anonymous>'} (${m[2].split('/').slice(-2).join('/')}:${m[3]})`
-      : line.slice(3)
-    out.push(token)
-    if (out.length >= max) break
-  }
-  return out
-}
-
-export function _isExpectedOfficialClaudeAbortExit(args: {
-  harness: 'ccb' | 'official-cc'
-  code: number | null
-  signal: NodeJS.Signals | null
-  abortResultObserved: boolean
-}): boolean {
-  return args.harness === 'official-cc'
-    && args.code === 1
-    && args.signal == null
-    && args.abortResultObserved
-}
-
-/** Box-resident official Claude is one-shot print mode: a finished answer
- * exits 0. That must not feed the crash-loop gate. The session layer still
- * sees the exit so a turn with no result can finalize. */
-export function _boxCcOneShotExitSkipsCrashLoop(args: {
-  boxResidentCc: boolean
-  code: number | null
-  signal: NodeJS.Signals | null
-}): boolean {
-  return args.boxResidentCc && args.code === 0 && args.signal == null
-}
-
-export function appendMaxTurnsCliArgs(
-  args: readonly string[],
-  maxTurns: number | undefined,
-  harness: 'ccb' | 'official-cc',
-): string[] {
-  const out = [...args]
-  if (typeof maxTurns !== 'number' || !Number.isFinite(maxTurns) || maxTurns <= 0) return out
-  const normalized = String(Math.max(1, Math.floor(maxTurns)))
-  if (harness === 'ccb') {
-    // buildCcbCliArgs appends a trailing empty prompt placeholder `''`.
-    if (out.length > 0 && out[out.length - 1] === '') {
-      out.splice(out.length - 1, 0, '--max-turns', normalized)
-      return out
-    }
-    out.push('--max-turns', normalized)
-    return out
-  }
-  // official-cc declares `--add-dir` as variadic and places it last.
-  const addDirIdx = out.indexOf('--add-dir')
-  if (addDirIdx >= 0) {
-    out.splice(addDirIdx, 0, '--max-turns', normalized)
-    return out
-  }
-  out.push('--max-turns', normalized)
-  return out
 }
 
 export class SubprocessRunner extends EventEmitter {
@@ -575,18 +484,11 @@ export class SubprocessRunner extends EventEmitter {
     try {
 
     if (this.proc || this.starting) return
-    // ── Crash-loop gate ──
-    // If the previous crash(es) pushed _backoffUntil into the future, refuse to
-    // spawn until the window passes. This prevents fork storms when CCB is
-    // wedged on a broken config / immediate segfault. The window only exists
-    // after _recordCrash() has set it, so normal startup is unaffected.
-    const gateNow = Date.now()
-    if (gateNow < this._backoffUntil) {
-      const waitSeconds = Math.ceil((this._backoffUntil - gateNow) / 1000)
-      throw new Error(
-        `CCB subprocess is crash-looping; please wait ${waitSeconds}s before retrying (${this._consecutiveCrashes} consecutive crashes)`,
-      )
-    }
+    assertCrashBackoffGateOpen({
+      consecutiveCrashes: this._consecutiveCrashes,
+      backoffUntil: this._backoffUntil,
+      lastStartAt: this._lastStartAt,
+    })
 
     const timing = new PassiveStageTiming({ engine: 'ccb', traceId: this.opts.traceId,
       sessionKey: this.opts.sessionKey, model: this.opts.model, generation: ++this.spawnGeneration },
@@ -712,81 +614,34 @@ export class SubprocessRunner extends EventEmitter {
       if (epoch !== this._startEpoch) return
       this.transcriptRestoreSocket = generationRestoreSocket
     }
-    const baseArgs = harness === 'official-cc'
-      ? buildOfficialClaudeCliArgs({
-          readOnly: this.readOnlyTurn,
-          model: this.opts.model,
-          permissionMode: this.opts.permissionMode,
-          extraPromptFile: learningContext.extraPromptFile,
-          mcpConfigFile: learningContext.mcpConfigFile,
-          settingsFile: learningContext.settingsFile,
-          addDir: effectiveAddDir,
-          resumeSessionId: this.currentSessionId,
-          restrictedMemorySources,
-        })
-      : buildCcbCliArgs({
-          runtime: ccbRuntime!,
-          entry: ccbEntry!,
-          readOnly: this.readOnlyTurn,
-          model: this.opts.model,
-          permissionMode: this.opts.permissionMode,
-          extraPromptFile: learningContext.extraPromptFile,
-          mcpConfigFile: learningContext.mcpConfigFile,
-          addDir: effectiveAddDir,
-          resumeSessionId: this.currentSessionId,
-          // v3 商业版用户容器判定 —— 双信号 OR 兜底,单一权威已收口
-          // hostStaticProviders.isV3ContainerRuntime(注释/语义见该函数 JSDoc)。
-          restrictedMemorySources,
-          workload: this.opts.workload,
-          hermeticNoTools: this.opts.hermeticNoTools,
-          settingsFile: learningContext.settingsFile,
-          structuredOutputSchema: this.opts.structuredOutputSchema,
-        })
-    const args = appendMaxTurnsCliArgs(baseArgs, this.maxTurns, harness)
+    const args = buildRunnerHarnessCliArgs({
+      harness,
+      opts: this.opts,
+      readOnlyTurn: this.readOnlyTurn,
+      maxTurns: this.maxTurns,
+      currentSessionId: this.currentSessionId,
+      restrictedMemorySources,
+      effectiveAddDir,
+      learningContext,
+      ccbRuntime,
+      ccbEntry,
+    })
 
-    // ── Provider-aware auth injection ──
-    // CCB auth priority: ANTHROPIC_AUTH_TOKEN > CLAUDE_CODE_OAUTH_TOKEN > settings.json
-    // provider 路由 env 决策收口到 buildHostSpawnProviderEnv(单一权威,便于单测对称性):
-    //   host 静态直连(优先)> claude-subscription OAuth direct-Anthropic > settings.json 默认;
-    //   secondary utility model 也在内一并按 routing 决定(host-static 同 provider 兜底,不跨打错)。
-    //   本函数决策与 resolveSyntheticTurnModel 的 isHostRoutableStaticModel 自检严格对称:
-    //   helper 判可降级到静态模型 ⟺ 这里 routing==='host-static',spawn 必按静态路由起。
-    // key 缺失 → resolveHostStaticProviderEnv throw → 在此 spawn 前 fail-closed + 清理
-    //   starting/binding(语义同上方 buildLearningContext 的 catch)。
-    const providerEnv: Record<string, string> = {}
-    let hostSpawnRouting: HostSpawnProviderEnv
+    let finalizedProviderEnv: Record<string, string>
     try {
-      hostSpawnRouting = buildHostSpawnProviderEnv({
-        model: this.opts.model,
-        effectiveProvider: this.opts.agentProvider ?? this.opts.config.provider,
-        claudeOAuthAccessToken: this.opts.config.auth.claudeOAuth?.accessToken,
-      })
+      const resolvedEnv = resolveFinalizedProviderEnv({ harness, opts: this.opts })
+      finalizedProviderEnv = resolvedEnv.finalizedProviderEnv
+      if (resolvedEnv.hostSpawnRouting.routing === 'host-static') {
+        runnerLog.info('host static provider direct routing injected', {
+          sessionKey: this.opts.sessionKey,
+          model: this.opts.model,
+          provider: resolvedEnv.hostSpawnRouting.providerId,
+        })
+      }
     } catch (err) {
       this.starting = false
       this._boundRepoBinding = null
       throw err
-    }
-    Object.assign(providerEnv, hostSpawnRouting.env)
-    if (hostSpawnRouting.routing === 'host-static') {
-      runnerLog.info('host static provider direct routing injected', {
-        sessionKey: this.opts.sessionKey,
-        model: this.opts.model,
-        provider: hostSpawnRouting.providerId,
-      })
-    }
-    const finalizedProviderEnv = finalizeCcbSpawnEnv({
-      providerEnv,
-      routing: hostSpawnRouting.routing,
-    })
-    if (this.opts.providerEnvOverride) {
-      Object.assign(finalizedProviderEnv, this.opts.providerEnvOverride)
-    }
-    if (harness === 'official-cc' && this.opts.authorityEngine === 'cursor' && !this.opts.boxResidentCc) {
-      if (!isOfficialClaudeCursorSandLoopbackEnv(finalizedProviderEnv)) {
-        this.starting = false
-        this._boundRepoBinding = null
-        throw new Error('OFFICIAL_CC_CURSOR_SAND_LOOPBACK_BINDING_INVALID')
-      }
     }
     if (isCcbAdvisorHermeticProfile(this.opts)) {
       try {
@@ -802,16 +657,10 @@ export class SubprocessRunner extends EventEmitter {
     }
 
       spawnOpts = {
-          command,
-          args,
-          ccbBinaryDir: binaryDir,
-        // Docker /workspace mount + Local --add-dir 内容统一用 effectiveAddDir;
-        // ready 时是 repo workspaceDir,其它情况 = agentBaseDir。
+        command,
+        args,
+        ccbBinaryDir: binaryDir,
         workspaceHostDir: learningContext.workingDir ?? effectiveAddDir,
-        // Phase 5:Local 模式子进程的真 cwd。Docker 模式 backend 忽略此字段
-        // (容器 cwd 由 -w /workspace 控制,与 workspaceHostDir 同源)。
-        // 这样 CCB 启动后 process.cwd() 就直接指向项目目录,STATE.cwd
-        // 与 Bash 工具的 working directory 都跟系统提示对齐。
         subprocessCwd: learningContext.workingDir ?? effectiveAddDir,
         env: {
           ...finalizedProviderEnv,
@@ -825,64 +674,31 @@ export class SubprocessRunner extends EventEmitter {
           ...(this.delegateContextFile ? { OPENCLAUDE_DELEGATE_CONTEXT_FILE: this.delegateContextFile } : {}),
           ...(this.opts.skillEvalExclude ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: this.opts.skillEvalExclude } : {}),
           ...(this.opts.skillEvalDraft ? { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: this.opts.skillEvalDraft.name, OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: this.opts.skillEvalDraft.dir } : {}),
-          // Per-session effort level (xhigh / max from chat-mode pills, or
-          // undefined to let CCB use its model-default — Opus 4.7 → high).
-          // Empty string deletes any inherited CLAUDE_CODE_EFFORT_LEVEL so a
-          // gateway-process env doesn't bleed into spawned CCBs.
           CLAUDE_CODE_EFFORT_LEVEL: this.opts.effortLevel ?? '',
-          // OCV5-434: OpenCode Go GPT Fast (see _buildCcbServiceTierEnv).
           ..._buildCcbServiceTierEnv(this._serviceTier),
           ...(this.opts.hermeticNoTools || this.readOnlyTurn ? { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } : {}),
           ...(this.readOnlyTurn ? { ENABLE_SEARCH_EXTRA_TOOLS: 'false' } : {}),
-          // CCB streams bash_output_tail at 1 Hz so run_in_background remains enabled.
           IS_SANDBOX: '1',
           ...(harness === 'ccb' ? { FEATURE_VERIFICATION_AGENT: '1' } : {}),
-          // 禁用 CCB 自带 Kairos cron 工具(CronList/CronCreate/CronDelete)。它们操作
-          // CCB 进程内的第二调度器(内存/scheduled_tasks.json),与 gateway cron.yaml
-          // (管理中心/create_reminder 的权威源)天然分裂:面板建的任务 CronList 看不到,
-          // 只有 CronCreate→gateway 的单向镜像桥。定时任务的唯一权威 = gateway cron,
-          // agent 侧读写走 openclaude-memory MCP 的 reminder 工具族(list/create/
-          // update/delete,同一 /api/cron)。
           CLAUDE_CODE_DISABLE_CRON: '1',
-          // OCV5-383: CCB places the static half of extra-prompt.md before its own
-          // per-session sections (see buildPromptContext cacheLayout). Same gate as below.
           OPENCLAUDE_PROMPT_LAYOUT: usesStaticFirstPromptLayout(harness, this.opts.boxResidentCc)
             ? '2'
             : '',
-          // OCV5-755: per-session gitStatus / CLAUDE.md / date snapshot; empty = live values.
           OPENCLAUDE_CONTEXT_FREEZE_FILE: this._ccbContextFreezeFile,
-          // OCV5-755: Box Claude compacts at a 400k working window; the model keeps 1M.
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: boxAutoCompactWindowEnv(this.opts.model, storagePaths.home),
           ...(harness === 'official-cc'
             ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }
             : {}),
-          // memdir 范式:平台记忆的唯一权威是 MEMORY.md 索引 + memory/<slug>.md 文件,
-          // 由模型用原生 Write/Edit 直写(指令常驻在 # Memory 段)。CCB 自带的
-          // 「自动记忆」写入器会另起一份私有 memory store,与平台记忆分裂 → 关掉它。
-          // gate = isV3ContainerRuntime()(与上方 restrictedMemorySources 同一权威),
-          // 个人版(宿主单进程)行为不动。
           ...(generationRestoreSocket ? {
             OPENCLAUDE_TRANSCRIPT_RECOVERY_SOCKET: generationRestoreSocket.socketPath,
             OPENCLAUDE_TRANSCRIPT_RECOVERY_PEER: this.opts.peerId!,
             OPENCLAUDE_TRANSCRIPT_RECOVERY_AGENT: this.opts.agentId,
           } : {}),
           ...(isV3ContainerRuntime() ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...(harness === 'ccb' ? { OPENCLAUDE_TRANSCRIPT_INTEGRITY: '1' } : {}) } : {}),
-          // 远程执行目标:kind='remote' 时让 CCB RemoteExecutor 启用 ssh mux 分支。
-          // 空串 = 本地执行(默认);OC_REMOTE_* 其余变量仅在 remote 分支设。
-          // 容器里 ctl.sock 的真实路径是宿主侧 /run/ccb-ssh/u<uid>/h<hid>/ctl.sock,
-          // bind 进容器后去掉 u<uid> 前缀 → /run/ccb-ssh/h<hid>/ctl.sock;
-          // 因此这里把 hostMeta.controlPath/knownHostsPath 的 `/u<uid>` 部分
-          // 剥掉后注入(substitute 宿主路径为容器内视图)。
           ...buildRemoteTargetEnv(this.opts.executionTarget),
-          // delegate 计费归因 → CCB metadata.user_id JSON(仅 delegate 会话非空;
-          // 空串 = 未设置,同 trace env 的"覆盖继承"语义)。见
-          // `_buildCcbUsageAttributionEnv` JSDoc。
           ...(harness === 'ccb'
             ? _buildCcbUsageAttributionEnv(this.opts.usageAttribution)
             : { CLAUDE_CODE_EXTRA_METADATA: '' }),
-          // V3 S12e CG8 — contract C 段 trace env(best-effort,放最末永远覆盖
-          // process.env 继承)。空串 = "本 spawn 无 trace stash",见
-          // `_buildCcbSpawnTraceEnv` JSDoc。
           ..._buildCcbSpawnTraceEnv(this.opts.traceId),
           [MODEL_EXECUTION_DESCRIPTOR_ENV]: this.currentExecutionDescriptorEnv,
           ...(isCcbAdvisorHermeticProfile(this.opts)
@@ -904,11 +720,9 @@ export class SubprocessRunner extends EventEmitter {
             : {}),
         },
         stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
-        detached: true, // create process group so shutdown() can kill all children
+        detached: true,
       }
-      // OCV5-570: only a CCB whose upstream is egress gets the turn's internal trace header.
       this.spawnedUpstreamIsEgress = _ccbUpstreamIsEgress(spawnOpts.env as NodeJS.ProcessEnv)
-      // official-cc has no stdin env update, so its trace header goes in at spawn.
       const officialSpawnTrace = harness === 'official-cc' && !this.opts.boxResidentCc && this.pendingOfficialSpawnEnv
         ? this.egressTraceId()
         : undefined
@@ -1009,27 +823,24 @@ export class SubprocessRunner extends EventEmitter {
     this.stderrBufBytes = 0
     proc.stderr.on('data', (chunk: string) => {
       if (this.proc !== proc) return
-      this.lastActivityAt = Date.now() // stderr activity also counts as "alive"
-      this.stderrTail = appendCrashStderrTail(this.stderrTail, chunk)
-      this.stderrBufBytes += Buffer.byteLength(chunk, 'utf8')
-      // If stderr goes pathological (single burst > cap), kill to avoid RSS
-      // blow-up from downstream listeners that might buffer all of it.
-      if (this.stderrBufBytes > MAX_STDERR_BUF_BYTES) {
-        this.handleStderrOverflow(this.stderrBufBytes)
-        this.stderrBufBytes = 0
+      this.lastActivityAt = Date.now()
+      const evaluated = evaluateStderrDataChunk({
+        chunk,
+        prevTail: this.stderrTail,
+        prevBufBytes: this.stderrBufBytes,
+      })
+      this.stderrTail = evaluated.nextTail
+      this.stderrBufBytes = evaluated.nextBufBytes
+      if (evaluated.overflowSize !== null) {
+        this.handleStderrOverflow(evaluated.overflowSize)
         return
       }
-      // Reset counter on newline — stderr is usually line-oriented log output.
-      if (chunk.includes('\n')) this.stderrBufBytes = 0
       this.emit('stderr', chunk)
     })
 
     const restoreSocket = generationRestoreSocket
     proc.on('exit', (code, signal) => {
       if (restoreSocket) { void restoreSocket.close().catch(() => {}); if (this.transcriptRestoreSocket === restoreSocket) this.transcriptRestoreSocket = null }
-      // shutdown() may have reached its terminal post-SIGKILL deadline and a
-      // later submit may already own a new proc. A delayed exit from the old
-      // process must not mark the new turn crashed or reset its binding.
       if (this.proc !== proc) {
         runnerLog.info('stale subprocess exit ignored', {
           sessionKey: this.opts.sessionKey,
@@ -1040,37 +851,18 @@ export class SubprocessRunner extends EventEmitter {
       }
       this.spawnedExecutionDescriptor = undefined
       this.closed = true
-      // Phase 5:进程死了,清 binding。下次 start 会按当时 repo state 重新评估。
-      // 哪怕本次是 graceful (recycle),session.lock 已经在 caller 那边持有,
-      // 不存在 stale binding 被中间状态读到的窗口;但写下来语义更对称。
       this._boundRepoBinding = null
-      // Use explicit shuttingDown flag (set by shutdown()) to distinguish
-      // graceful shutdown from crash. Exit code alone is unreliable:
-      // - SIGSEGV/SIGKILL → code=null but NOT graceful
-      // - CCB may exit with non-0 code on normal termination
-      const expectedOfficialAbortExit = _isExpectedOfficialClaudeAbortExit({
+      const { crashed, skipCrashLoop } = classifySubprocessExitOutcome({
         harness: this.opts.harness ?? 'ccb',
-        code,
-        signal,
-        abortResultObserved: this.officialAbortResultObserved,
-      })
-      const skipCrashLoop = _boxCcOneShotExitSkipsCrashLoop({
         boxResidentCc: this.opts.boxResidentCc === true,
+        shuttingDown: this.shuttingDown,
+        abortResultObserved: this.officialAbortResultObserved,
         code,
         signal,
       })
-      const crashed = !this.shuttingDown && !expectedOfficialAbortExit
       if (crashed && !skipCrashLoop) {
         this._recordCrash({ code, signal })
       } else {
-        // Keep `shuttingDown` true until the stdout-drained `close` boundary.
-        // A descendant can retain the pipe after the direct child exits; if
-        // we clear this flag here, a new submit may replace `this.proc` and
-        // the identity guard will discard those late paid bytes.
-        // Graceful shutdown wipes any accumulated backoff — the operator is
-        // in control, not a crash-loop, so the next start() should not be gated.
-        // Also zero _lastStartAt so a post-restart crash can't consult a stale
-        // "stable uptime" timestamp from this now-dead subprocess.
         this._consecutiveCrashes = 0
         this._backoffUntil = 0
         this._lastStartAt = 0
@@ -1125,32 +917,23 @@ export class SubprocessRunner extends EventEmitter {
   private _recordCrash(
     detail: { code?: number | null; signal?: NodeJS.Signals | null; startError?: string } = {},
   ): void {
-    const now = Date.now()
-    // If we had a long-lived stable run before this crash, don't punish it —
-    // reset the counter so an isolated crash after hours of uptime starts
-    // fresh at 500ms instead of compounding on a counter from yesterday.
-    if (
-      this._lastStartAt > 0 &&
-      now - this._lastStartAt >= SubprocessRunner.STABLE_UPTIME_MS
-    ) {
-      this._consecutiveCrashes = 0
+    const tracker = {
+      consecutiveCrashes: this._consecutiveCrashes,
+      backoffUntil: this._backoffUntil,
+      lastStartAt: this._lastStartAt,
     }
-    this._consecutiveCrashes++
-    const expBackoff =
-      SubprocessRunner.BACKOFF_BASE_MS * 2 ** (this._consecutiveCrashes - 1)
-    const backoff = Math.min(expBackoff, SubprocessRunner.BACKOFF_MAX_MS)
-    this._backoffUntil = now + backoff
-    // Consume the stable-uptime window: _lastStartAt is only meaningful for
-    // one "this crash happened after a long stable run" check. If we kept it
-    // after recording the crash, repeated pre-spawn failures would all see
-    // the same old timestamp, reset the counter each time, and the exponential
-    // backoff would never escalate past 500ms. Only a successful spawn should
-    // re-arm the window.
-    this._lastStartAt = 0
+    const { consecutiveCrashes, backoffMs } = advanceCrashBackoffState(tracker, Date.now(), {
+      baseMs: RUNNER_BACKOFF_BASE_MS,
+      maxMs: RUNNER_BACKOFF_MAX_MS,
+      stableUptimeMs: RUNNER_STABLE_UPTIME_MS,
+    })
+    this._consecutiveCrashes = tracker.consecutiveCrashes
+    this._backoffUntil = tracker.backoffUntil
+    this._lastStartAt = tracker.lastStartAt
     runnerLog.warn('ccb.crash — scheduling exponential backoff', {
       sessionKey: this.opts.sessionKey,
-      consecutiveCrashes: this._consecutiveCrashes,
-      backoffMs: backoff,
+      consecutiveCrashes,
+      backoffMs,
       ...(detail.code !== undefined ? { exitCode: detail.code } : {}),
       ...(detail.signal ? { signal: detail.signal } : {}),
       ...(detail.startError ? { startError: redactCrashStderrTail(detail.startError).slice(0, 500) } : {}),
@@ -1165,90 +948,39 @@ export class SubprocessRunner extends EventEmitter {
       touchFrozenPrompt(storagePaths.home, this.opts.sessionKey, this.lastActivityAt)
     }
 
-    // Scan `chunk` in place rather than first concatenating the entire chunk
-    // onto stdoutBuf. Complete lines are parsed one by one and only the final
-    // unterminated suffix remains buffered. There is deliberately no semantic
-    // byte ceiling: a valid line may itself be an arbitrarily large paid tool
-    // result, and killing/dropping it would violate lossless persistence.
-    let offset = 0
-    let firstLineConsumesBuf = this.stdoutBuf.length > 0
-    while (true) {
-      const nlIdx = chunk.indexOf('\n', offset)
-      if (nlIdx < 0) break
+    const extracted = extractNewlineDelimitedLines(this.stdoutBuf, chunk)
+    this.stdoutBuf = extracted.remainingBuf
 
-      const tail = chunk.slice(offset, nlIdx)
-      // Materialize the complete JSON line, then immediately release it after
-      // parsing/emitting. Physical host memory is the only unavoidable bound.
-      let fullLine: string
-      if (firstLineConsumesBuf) {
-        fullLine = this.stdoutBuf + tail
-        this.stdoutBuf = ''
-        firstLineConsumesBuf = false
-      } else {
-        fullLine = tail
-      }
-      const trimmed = fullLine.trim()
-      if (trimmed) {
-        try {
-          const msg = JSON.parse(trimmed) as SdkMessage
-          if (msg.type === 'system' && (msg as { subtype?: string }).subtype === 'init') {
-            timing?.once('sdk_init_received')
-          }
-          // OpenClaude telemetry side-channel: `_oc_telemetry` lines are
-          // observability events, not SDK messages. Route them to the
-          // dedicated 'telemetry' listener and skip the normal pipeline:
-          //   - NEVER update currentSessionId from a telemetry line
-          //     (Gateway session tracking must stay driven by real SDK
-          //     messages only)
-          //   - NEVER emit 'message' (parser would crash on unknown type)
-          //
-          // session_id on telemetry is required-but-tolerated: if missing
-          // we silently drop and bump missingSessionIdCount so anomalies
-          // show up in diagnostics instead of crashing.
-          // Design doc: ccb-telemetry-refactor-plan.md §3.1 + §5.1.
-          if ((msg as { type?: string }).type === '_oc_telemetry') {
-            const telemetryMsg = msg as SdkMessage & {
-              type: '_oc_telemetry'
-              session_id?: string
-            }
-            if (
-              typeof telemetryMsg.session_id !== 'string' ||
-              telemetryMsg.session_id.length === 0
-            ) {
-              this.missingSessionIdCount++
-            } else {
-              this.emit('telemetry', telemetryMsg)
-            }
-          } else {
-            if (this.opts.harness === 'official-cc' && _isOfficialClaudeAbortResult(msg) && !this.opts.cc5BridgePort) {
-              this.officialAbortResultObserved = true
-              // Official Claude Code exits 1 a few seconds after this frame; a
-              // user turn submitted in that window would be written into a
-              // process that is already dying and surface as RUNNER_CRASHED.
-              // Retire the process generation now so the next submit() spawns
-              // a fresh one (--resume keeps the transcript), and so the
-              // trailing exit(1) is classified as an expected recycle.
-              this.retireOfficialAbortedProcess()
-            }
-            // Always update session ID (CCB may report a new one after --resume)
-            if (msg.session_id && msg.session_id !== this.currentSessionId) {
-              this.currentSessionId = msg.session_id
-              this.emit('session_id', this.currentSessionId)
-            }
-            this.emit('message', msg)
-          }
-        } catch (err) {
-          this.emit('parse_error', { line: trimmed, err })
+    for (const trimmed of extracted.lines) {
+      try {
+        const msg = JSON.parse(trimmed) as SdkMessage
+        if (msg.type === 'system' && (msg as { subtype?: string }).subtype === 'init') {
+          timing?.once('sdk_init_received')
         }
+        if ((msg as { type?: string }).type === '_oc_telemetry') {
+          const telemetryMsg = msg as SdkMessage & {
+            type: '_oc_telemetry'
+            session_id?: string
+          }
+          if (typeof telemetryMsg.session_id !== 'string' || telemetryMsg.session_id.length === 0) {
+            this.missingSessionIdCount++
+          } else {
+            this.emit('telemetry', telemetryMsg)
+          }
+        } else {
+          if (this.opts.harness === 'official-cc' && _isOfficialClaudeAbortResult(msg) && !this.opts.cc5BridgePort) {
+            this.officialAbortResultObserved = true
+            this.retireOfficialAbortedProcess()
+          }
+          if (msg.session_id && msg.session_id !== this.currentSessionId) {
+            this.currentSessionId = msg.session_id
+            this.emit('session_id', this.currentSessionId)
+          }
+          this.emit('message', msg)
+        }
+      } catch (err) {
+        this.emit('parse_error', { line: trimmed, err })
       }
-
-      offset = nlIdx + 1
-    }
-
-    // Trailing partial (no newline) — retain it until the next stdout chunk.
-    if (offset < chunk.length) {
-      const trailing = offset === 0 ? chunk : chunk.slice(offset)
-      this.stdoutBuf += trailing
     }
   }
 
@@ -1360,26 +1092,13 @@ export class SubprocessRunner extends EventEmitter {
       this.pendingOfficialSpawnEnv = spawnEnv
     }
     this.currentTurnHeaders = runtime.headers
-    // Built here so a bad authority header still fails the turn before any spawn; the custom-header
-    // value is rebuilt with the turn trace once the process (and so its upstream) is known (OCV5-570).
-    const envUpdateVars = harness === 'ccb'
-      ? (
-          {
-            ..._buildAnthropicCustomHeadersEnv(runtime.headers),
-            ..._buildCcbUsageAttributionEnv(this.opts.usageAttribution, turnKey),
-            // OCV5-704: bash children inherit this, so oc-figcheck can cap one image per turn.
-            ...figcheckTurnIdEnv(turnKey),
-            [MODEL_EXECUTION_DESCRIPTOR_ENV]: this.currentExecutionDescriptorEnv,
-            // SessionManager owns the one global 1..10 retry budget. CCB's native
-            // withRetry loop is per API call, so leaving it enabled can exceed the
-            // remaining turn budget after tools or a browser recovery hop.
-            CLAUDE_CODE_MAX_RETRIES: '0',
-            ...(isCcbAdvisorHermeticProfile(this.opts)
-              ? { CLAUDE_CODE_UNATTENDED_RETRY: '0', [CCB_ADVISOR_HERMETIC_ENV]: '1' }
-              : {}),
-          }
-        )
-      : null
+    const envUpdateVars = buildCcbTurnStdinEnvUpdateVars({
+      harness,
+      headers: runtime.headers,
+      opts: this.opts,
+      turnKey,
+      currentExecutionDescriptorEnv: this.currentExecutionDescriptorEnv,
+    })
 
     turnTiming.once('recycle_complete')
     // Admission durably reserves and marks possible remote effects BEFORE any
@@ -1489,103 +1208,29 @@ export class SubprocessRunner extends EventEmitter {
     line: string,
     phase: 'authority_env' | 'user_message',
   ): Promise<void> {
-    const proc = this.proc
-    if (!proc) throw new Error('CCB subprocess disappeared before stdin write')
-    await new Promise<void>((resolve, reject) => {
-      let settled = false
-      const done = (err?: Error | null): void => {
-        if (settled) return
-        settled = true
-        if (!err) {
-          resolve()
-          return
-        }
-        runnerLog.error(
-          'CCB stdin write failed — destroying subprocess and refusing turn',
-          { sessionKey: this.opts.sessionKey, phase },
-          err,
-        )
-        try { proc.stdin.destroy(err) } catch { /* best effort */ }
-        try { proc.kill('SIGKILL') } catch { /* exit handler/next submit will recover */ }
-        reject(err)
-      }
-      try {
-        proc.stdin.write(line, done)
-      } catch (err) {
-        done(err as Error)
-      }
+    await writeTurnStdinLineOrDestroy({
+      proc: this.proc,
+      line,
+      phase,
+      sessionKey: this.opts.sessionKey,
+      onWriteErrorLog: (msg, fields, err) => runnerLog.error(msg, fields, err),
     })
   }
 
-  /**
-   * R3 档 A: write a CCB stdin `type:user` line without starting SessionManager
-   * submit() and without destroying the process on failure. Caller (CcbAdapter
-   * / EngineNotifier) degrades to ResumeInject when this returns ok:false.
-   */
   async writeDelegateUserMessage(
     content: string,
   ): Promise<{ ok: boolean; processAlive: boolean; unknown?: boolean }> {
     if (this.opts.cc5BridgePort) return { ok: false, processAlive: this.isRunning }
-    const proc = this.proc
-    if (!this.isInlinePushProcLive(proc) || !proc) return { ok: false, processAlive: false }
-    const stdin = proc.stdin
-    if (!stdin || stdin.writable === false || stdin.destroyed) {
-      return { ok: false, processAlive: true }
-    }
-    guardStdinErrors(stdin)
-    const userMsg = {
-      type: 'user',
-      message: {
-        role: 'user',
-        content: ccbStdinUserContent(content),
-      },
-      parent_tool_use_id: null,
-    }
-    try {
-      await new Promise<void>((resolve, reject) => {
-        let settled = false
-        const timer = setTimeout(() => finish(new Error('ccb stdin write timeout')), 2_000)
-        timer.unref?.()
-        const finish = (err?: Error | null): void => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          if (typeof proc.off === 'function') proc.off('close', onClose)
-          if (typeof stdin.off === 'function') stdin.off('error', onError)
-          if (err) reject(err)
-          else resolve()
-        }
-        const onClose = (): void => finish(new Error('ccb process closed during inline push'))
-        const onError = (err: Error): void => finish(err)
-        if (typeof proc.once === 'function') proc.once('close', onClose)
-        if (typeof stdin.once === 'function') stdin.once('error', onError)
-        try {
-          // write()===false is backpressure: the chunk is already in the
-          // buffer. Wait for the callback/error; do not treat false as failure.
-          stdin.write(`${JSON.stringify(userMsg)}\n`, (err) => finish(err))
-        } catch (err) {
-          finish(err as Error)
-        }
-      })
-      if (!this.isInlinePushProcLive(proc) || this.proc !== proc) {
-        return { ok: false, processAlive: false }
-      }
-      return { ok: true, processAlive: true }
-    } catch (err) {
-      const live = this.isInlinePushProcLive(this.proc)
-      const message = err instanceof Error ? err.message : ''
-      if (live && message.includes('stdin write timeout')) {
-        return { ok: false, processAlive: true, unknown: true }
-      }
-      return { ok: false, processAlive: live }
-    }
+    return writeInlineDelegateUserMessage({
+      proc: this.proc,
+      getCurrentProc: () => this.proc,
+      isClosed: () => this.closed,
+      content,
+    })
   }
 
   private isInlinePushProcLive(proc: ChildProcessWithoutNullStreams | null): boolean {
-    if (!proc || this.proc !== proc || this.closed) return false
-    if (proc.killed || proc.exitCode != null) return false
-    if (proc.signalCode != null) return false
-    return true
+    return isLiveInlinePushProcess(proc, this.proc, this.closed)
   }
 
   // ─── Build per-session learning-loop context files ───
@@ -1812,38 +1457,20 @@ export class SubprocessRunner extends EventEmitter {
   }
   revokeTurnBrokerHook(): void { this.revokeBrokerHook?.(); this.revokeBrokerHook = null; this.brokerHookTurnFresh = false }
 
-  // 发送权限审批响应 — CCB 在 stdio 模式下等待 control_response
   sendPermissionResponse(requestId: string, response: PermissionResponse): boolean {
-    if (!this.proc) return false
-    try {
-      this.proc.stdin.write(`${JSON.stringify({ type: 'control_response', response: { request_id: requestId, subtype: 'success', response } })}\n`)
-      return true
-    } catch { return false }
+    return writeControlPermissionResponse(this.proc, requestId, response)
   }
 
-  /** Read-only snapshot of telemetry drop diagnostics. */
   getTelemetryDiagnostics(): { missingSessionIdCount: number } {
     return { missingSessionIdCount: this.missingSessionIdCount }
   }
 
-  // 发送 interrupt control request — CCB 会中止当前 turn
   interrupt(): boolean {
     if (this.opts.cc5BridgePort?.interrupt) {
       void this.opts.cc5BridgePort.interrupt().catch(() => {})
       return true
     }
-    if (!this.proc) return false
-    try {
-      const req = {
-        type: 'control_request',
-        request_id: `int-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        request: { subtype: 'interrupt' },
-      }
-      this.proc.stdin.write(`${JSON.stringify(req)}\n`)
-      return true
-    } catch {
-      return false
-    }
+    return writeControlInterruptRequest(this.proc)
   }
 
   /**
@@ -2015,47 +1642,13 @@ export class SubprocessRunner extends EventEmitter {
       harness: this.opts.harness ?? 'ccb',
       origin: _shutdownOriginFrames(new Error().stack),
     })
-    try {
-      this.proc.stdin.end()
-    } catch {}
     const proc = this.proc
-    // ChildProcess 'close' is emitted only after every stdio stream closes.
-    // Waiting for 'exit' used to let shutdown resolve while paid stdout bytes
-    // were still queued in Node, allowing callers to freeze a partial tape.
-    // The wait must also be terminal: a descendant can otherwise retain the
-    // pipe forever even after the direct child exits.
-    let resolveClose!: () => void
-    const closePromise = new Promise<void>((resolve) => { resolveClose = resolve })
-    const onClose = () => resolveClose()
-    proc.once('close', onClose)
-    let closed = await waitForCloseWithin(
-      closePromise,
-      runnerShutdownTimeoutMs(
-        'OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS',
-        RUNNER_SHUTDOWN_GRACE_DEFAULT_MS,
-      ),
-    )
+    const closed = await drainProcessGroupWithBoundedSigkill(proc)
     if (!closed) {
-      killRunnerProcessGroup(proc, 'SIGKILL')
-      closed = await waitForCloseWithin(
-        closePromise,
-        runnerShutdownTimeoutMs(
-          'OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS',
-          RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
-        ),
-      )
-    }
-    if (!closed) {
-      proc.removeListener('close', onClose)
       runnerLog.error('subprocess close did not arrive after process-group SIGKILL', {
         sessionKey: this.opts.sessionKey,
         pid: proc.pid,
       })
-      // Preserve process ownership and the stdout parser until the real close
-      // boundary. Late bytes from a descendant holding the pipe remain part of
-      // this turn; the existing stdout-close handler will forward the terminal
-      // event only after they have all been parsed. Do cleanup in the
-      // background instead of detaching and losing them.
       proc.once('close', () => {
         if (this.proc === proc) this.proc = null
         this.spawnedExecutionDescriptor = undefined

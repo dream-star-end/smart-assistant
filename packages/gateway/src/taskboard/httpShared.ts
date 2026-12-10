@@ -1,5 +1,6 @@
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
+import { sendGatewayStructuredError } from '../http/errorEnvelope.js'
 /**
  * Taskboard HTTP shared helpers: request context type, JSON/error responses, body field coercion, unique-constraint detection, project resolution.
  *
@@ -64,7 +65,11 @@ export function sendError(
   error: string,
   extra?: Record<string, unknown>,
 ): void {
-  sendJson(res, code, extra ? { error, ...extra } : { error })
+  sendGatewayStructuredError(res, code, {
+    message: error,
+    extra,
+    legacyStringError: true,
+  })
 }
 
 export function asString(value: unknown): string | undefined {

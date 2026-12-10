@@ -360,19 +360,44 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     assert.equal(s1, s2)
   })
 
-  it('registry is ≥7 domains / ≥18 endpoints with unique method+path keys matching their defs', () => {
-    assert.ok(HTTP_REST_CONTRACT_DOMAINS.length >= 7)
+  it('registry covers >=14 domains / >=90 high-frequency /api/* endpoints with unique method+path keys matching their defs', async () => {
+    assert.ok(HTTP_REST_CONTRACT_DOMAINS.length >= 14)
     const entries = Object.entries(HTTP_REST_CONTRACTS)
-    assert.ok(entries.length >= 18, `expected ≥18 endpoints, got ${entries.length}`)
+    assert.ok(entries.length >= 90, `expected >=90 endpoints, got ${entries.length}`)
     for (const [key, def] of entries) {
       assert.equal(key, `${def.method} ${def.path}`)
     }
-    for (const domain of ['auth', 'projects', 'sessions', 'sites', 'billing'] as const) {
+    for (const domain of [
+      'auth',
+      'projects',
+      'sessions',
+      'sites',
+      'billing',
+      'models',
+      'pendingDecisions',
+      'taskboard',
+      'marketplace',
+      'agents',
+      'apiKeys',
+      'usage',
+      'org',
+    ] as const) {
       assert.ok(
         entries.some(([, d]) => d.domain === domain),
         `domain ${domain} has no endpoint`,
       )
     }
+
+    const modular = await import('../contracts/index.js')
+    assert.equal(modular.HTTP_REST_CONTRACTS, HTTP_REST_CONTRACTS)
+    assert.equal(
+      Value.Check(modular.TaskboardCreateTicketRequestSchema, {
+        projectId: 'OCV5',
+        type: 'bug',
+        title: 'Fix proxy hang',
+      }),
+      true,
+    )
   })
 
   it('6. auth: login / me / refresh / logout payloads validate and legacy extra fields pass through', () => {

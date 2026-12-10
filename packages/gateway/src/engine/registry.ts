@@ -80,10 +80,23 @@ export type UnifiedPoolAdapterWrapper = (
   ctx: UnifiedPoolAdapterWrapContext,
 ) => EngineAdapter
 
+export type RemoteDelegateLaneSelfhostPolicy = 'disabled' | 'allowlisted' | 'enabled'
+
+export interface StructuredEnginePoolConfig {
+  readonly unifiedPoolEnabled?: boolean
+  readonly remoteDelegateLanePolicy?: RemoteDelegateLaneSelfhostPolicy
+  readonly enabledEngines?: ReadonlySet<string> | readonly string[] | null
+}
+
+export type EnginePoolConfigResolver = (
+  env: NodeJS.ProcessEnv,
+) => StructuredEnginePoolConfig | undefined
+
 const engineFactories = new Map<string, EngineFactory>()
 const engineRemoteContextBuilders = new Map<string, EngineRemoteContextBuilder>()
 let remoteDriverAdapterFactory: EngineFactory | undefined
 let unifiedPoolAdapterWrapper: UnifiedPoolAdapterWrapper | undefined
+let enginePoolConfigResolver: EnginePoolConfigResolver | undefined
 
 export function registerRemoteDriverAdapter(factory: EngineFactory): void {
   remoteDriverAdapterFactory = factory
@@ -97,6 +110,16 @@ export function registerUnifiedPoolAdapterWrapper(
 
 export function getUnifiedPoolAdapterWrapper(): UnifiedPoolAdapterWrapper | undefined {
   return unifiedPoolAdapterWrapper
+}
+
+export function registerEnginePoolConfigResolver(
+  resolver: EnginePoolConfigResolver | undefined,
+): void {
+  enginePoolConfigResolver = resolver
+}
+
+export function getEnginePoolConfigResolver(): EnginePoolConfigResolver | undefined {
+  return enginePoolConfigResolver
 }
 
 export function registerEngineRemoteContext(
@@ -127,8 +150,26 @@ function readDefaultProcessEnv(): NodeJS.ProcessEnv {
   return process.env
 }
 
+function parseStructuredBool(raw: string | undefined): boolean | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim().toLowerCase()
+  if (trimmed === '1' || trimmed === 'true' || trimmed === 'yes' || trimmed === 'on') return true
+  if (trimmed === '0' || trimmed === 'false' || trimmed === 'no' || trimmed === 'off') return false
+  return undefined
+}
+
+function parseRemoteDelegatePolicy(
+  raw: string | undefined,
+): RemoteDelegateLaneSelfhostPolicy | undefined {
+  const trimmed = raw?.trim().toLowerCase()
+  if (trimmed === 'disabled' || trimmed === 'allowlisted' || trimmed === 'enabled') {
+    return trimmed
+  }
+  return undefined
+}
+
 export function parseEnabledEngines(
-  raw: string | undefined = process.env.OPENCLAUDE_ENGINES,
+  raw: string | undefined = readDefaultProcessEnv().OPENCLAUDE_ENGINES,
 ): Set<string> | null {
   const value = raw?.trim()
   if (!value) return null
@@ -139,20 +180,62 @@ export function isEngineEnabled(
   engineId: string,
   env: NodeJS.ProcessEnv = readDefaultProcessEnv(),
 ): boolean {
+  const structuredEngines = enginePoolConfigResolver?.(env)?.enabledEngines
+  if (structuredEngines !== undefined) {
+    if (structuredEngines === null) return true
+    return Array.isArray(structuredEngines)
+      ? structuredEngines.includes(engineId)
+      : (structuredEngines as ReadonlySet<string>).has(engineId)
+  }
   const allowed = parseEnabledEngines(env.OPENCLAUDE_ENGINES)
   if (allowed === null) return true
   return allowed.has(engineId)
 }
 
 /**
- * Selfhost-only product gate for Wave 4 unified dual-pool adapter wrapping (OCV5-915 B05).
- * Commercial deployments leave `OC_SELFHOST_ENGINE_LOCAL_TURNS` unset -> returns `false`,
- * preserving untouched baseline adapters and zero registry/lifecycle side effects.
+ * Structured ConfigRegistry-backed gate for unified dual-pool adapter wrapping (OCV5-915 B05 / OCV5-1185 P2-1B).
+ * Priority: explicit `structured` arg -> registered `EnginePoolConfigResolver` ->
+ * projected `OC_UNIFIED_POOL_SELFHOST_ENABLED` -> legacy `OC_SELFHOST_ENGINE_LOCAL_TURNS=1`.
  */
 export function isUnifiedPoolSelfhostEnabled(
   env: NodeJS.ProcessEnv = readDefaultProcessEnv(),
+  structured?: StructuredEnginePoolConfig,
 ): boolean {
+  if (structured?.unifiedPoolEnabled !== undefined) {
+    return structured.unifiedPoolEnabled
+  }
+  const resolvedFromHook = enginePoolConfigResolver?.(env)?.unifiedPoolEnabled
+  if (resolvedFromHook !== undefined) {
+    return resolvedFromHook
+  }
+  const structuredEnv = parseStructuredBool(env.OC_UNIFIED_POOL_SELFHOST_ENABLED)
+  if (structuredEnv !== undefined) {
+    return structuredEnv
+  }
   return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
+}
+
+/**
+ * Structured resolution for remote delegate lane selfhost execution policy.
+ * Priority: explicit `structured` arg -> registered `EnginePoolConfigResolver` ->
+ * projected `OC_REMOTE_DELEGATE_LANE_SELFHOST_POLICY` -> unified-pool selfhost fallback.
+ */
+export function resolveRemoteDelegateLaneSelfhostPolicy(
+  env: NodeJS.ProcessEnv = readDefaultProcessEnv(),
+  structured?: StructuredEnginePoolConfig,
+): RemoteDelegateLaneSelfhostPolicy {
+  if (structured?.remoteDelegateLanePolicy !== undefined) {
+    return structured.remoteDelegateLanePolicy
+  }
+  const resolvedFromHook = enginePoolConfigResolver?.(env)?.remoteDelegateLanePolicy
+  if (resolvedFromHook !== undefined) {
+    return resolvedFromHook
+  }
+  const structuredEnv = parseRemoteDelegatePolicy(env.OC_REMOTE_DELEGATE_LANE_SELFHOST_POLICY)
+  if (structuredEnv !== undefined) {
+    return structuredEnv
+  }
+  return isUnifiedPoolSelfhostEnabled(env, structured) ? 'enabled' : 'disabled'
 }
 
 export function registerEngine(engineId: string, factory: EngineFactory): void {
@@ -288,6 +371,10 @@ export function resolveEngine(
 }
 
 export interface CreateEngineRuntimeOpts {
+  /** Structured ConfigRegistry/runtime pool configuration (preferred over legacy `isSelfhost` boolean). */
+  readonly poolConfig?: StructuredEnginePoolConfig
+  /** Optional explicit environment map for deterministic config resolution without bare `process.env`. */
+  readonly env?: NodeJS.ProcessEnv
   /** Explicit override for Wave 4 selfhost unified-pool wrapping (defaults to `isUnifiedPoolSelfhostEnabled()`). */
   readonly isSelfhost?: boolean
 }
@@ -298,12 +385,16 @@ export function createEngine(
   opts: EngineCreateOpts,
   runtimeOpts?: CreateEngineRuntimeOpts,
 ): EngineAdapter {
-  if (!isEngineEnabled(engineId)) {
+  const runtimeEnv = runtimeOpts?.env ?? readDefaultProcessEnv()
+  if (!isEngineEnabled(engineId, runtimeEnv)) {
     throw new EngineNotEnabledError(engineId)
   }
+  const resolvedUnifiedPoolEnabled =
+    runtimeOpts?.poolConfig?.unifiedPoolEnabled ??
+    runtimeOpts?.isSelfhost ??
+    isUnifiedPoolSelfhostEnabled(runtimeEnv, runtimeOpts?.poolConfig)
   const wrapSelfhost =
-    (runtimeOpts?.isSelfhost ?? isUnifiedPoolSelfhostEnabled()) &&
-    unifiedPoolAdapterWrapper !== undefined
+    resolvedUnifiedPoolEnabled && unifiedPoolAdapterWrapper !== undefined
   if (isRemoteDriverExecutionBackend(opts.executionBackend)) {
     const backend = parseRemoteDriverExecutionBackend(opts.executionBackend)
     if (backend.authorityEngine !== engineId) {

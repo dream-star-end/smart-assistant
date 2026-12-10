@@ -1,24 +1,6 @@
 /**
- * OCV5-890 B01 — Production Selfhost Cross-Pool Pre-Dispatch Fallback Selector.
- *
- * Bridges `UserChatBridge.crossPoolFallbackSelector` to the real three-layer control-plane
- * components (`PgSessionAuthorityStateStore`, `PgLogicalModelBindingStore`,
- * `UnifiedPlacementRouter`, and `ModelCatalogCache`) under strict safety invariants:
- * - Active ONLY when `selfhost === true` and ONLY on Pre-Dispatch remote-pool unavailability
- *   (never after dispatch; never on unsettled billing fences such as
- *   `REMOTE_OPERATION_BILLING_PENDING` or `REMOTE_LANE_STOP_UNPROVEN`).
- * - Red Line #1 (Zero Silent Model Downgrade): resolves `resolveLogicalModelId(canonicalModel)`
- *   and accepts ONLY an active local catalog entry for the EXACT same logical model and
- *   authority engine whose capabilities form a strict superset of the requested & source turn
- *   capabilities (`checkCapabilitySuperset` + `UnifiedPlacementRouter`).
- * - Authoritative Epoch CAS: atomically advances `session_engine_pointers.placement_epoch` via
- *   `PgSessionAuthorityStateStore.beginPlacementMigration` + `commitPlacementMigration` and
- *   mints a trusted `CrossPoolFallbackMigrationGrant` for `cc5SessionBackend` /
- *   `assertFreshCc5Session` on the container side.
- * - Any unmet invariant returns `null` (100% preserving fail-closed `REMOTE_NATIVE_UNAVAILABLE`).
- *
- * Module: accounts (L3, allow: identity, catalog). Zero `process.env`, zero network I/O,
- * zero forbidden crypto, zero engine/provider literal special cases, zero billing SQL.
+ * OCV5-890 B01 / OCV5-1185 P1-2B — Selfhost Cross-Pool Pre-Dispatch Fallback Selector & Install CAS.
+ * Module: accounts (L3). Zero `process.env`, zero network I/O, zero billing SQL.
  */
 import {
   AUTHORITY_ENGINE_KINDS,
@@ -36,6 +18,7 @@ import {
   type RemoteExecutionBackend,
   type RequiredTurnCapabilities,
   type ResumeLadderTier,
+  type StoragePoolKind,
 } from '@openclaude/protocol'
 import type { ModelCatalogCache, ModelExecutionDescriptor } from '../../billing/modelCatalog.js'
 import {
@@ -319,7 +302,131 @@ export interface SelfhostCrossPoolSelectorDeps {
   readonly prepareRollingCheckpoint?: PrepareRollingCheckpointCallback
   readonly verifyContinuityApplied?: ContinuityAppliedVerifier
   readonly router?: UnifiedPlacementRouter
+  readonly installMigrationCas?: CrossPoolInstallMigrationCas
   readonly now?: () => number
+}
+
+// ── Explicit Cross-Pool Install Migration CAS State Machine (`none -> staged -> delivered -> acked`, OCV5-1185 P1-2B) ──
+
+export type InstallMigrationCasPhase = 'none' | 'staged' | 'delivered' | 'acked'
+
+export interface InstallMigrationCasRecord {
+  readonly uid: number; readonly sessionKey: string; readonly targetEpoch: number
+  readonly migrationId: string; readonly targetPoolKind: StoragePoolKind
+  readonly phase: Exclude<InstallMigrationCasPhase, 'none'>; readonly deliveryCount: number; readonly updatedAtMs: number
+}
+
+export const INSTALL_MIGRATION_CAS_META_KEY = 'installMigrationCas' as const
+
+export class CrossPoolInstallMigrationCas {
+  private readonly records = new Map<string, InstallMigrationCasRecord>()
+  private key(uid: number, sessionKey: string): string { return `${uid}:${sessionKey}` }
+  getRecord(uid: number, sessionKey: string): InstallMigrationCasRecord | null { return this.records.get(this.key(uid, sessionKey)) ?? null }
+  getPhase(uid: number, sessionKey: string, targetEpoch: number): InstallMigrationCasPhase {
+    const rec = this.records.get(this.key(uid, sessionKey))
+    if (!rec || rec.targetEpoch < targetEpoch) return 'none'
+    return rec.targetEpoch > targetEpoch ? 'acked' : rec.phase
+  }
+  casStage(input: {
+    readonly uid: number; readonly sessionKey: string; readonly targetEpoch: number
+    readonly migrationId: string; readonly targetPoolKind: StoragePoolKind; readonly nowMs?: number
+  }): { readonly ok: boolean; readonly phase: InstallMigrationCasPhase } {
+    const k = this.key(input.uid, input.sessionKey)
+    const cur = this.records.get(k)
+    if (cur && cur.targetEpoch > input.targetEpoch) return { ok: false, phase: 'acked' }
+    if (cur && cur.targetEpoch === input.targetEpoch) {
+      return cur.phase === 'acked' || cur.migrationId !== input.migrationId ? { ok: false, phase: cur.phase } : { ok: true, phase: cur.phase }
+    }
+    this.records.set(k, Object.freeze({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: input.targetEpoch, migrationId: input.migrationId,
+      targetPoolKind: input.targetPoolKind, phase: 'staged', deliveryCount: 0, updatedAtMs: input.nowMs ?? Date.now(),
+    }))
+    return { ok: true, phase: 'staged' }
+  }
+  casDeliver(input: {
+    readonly uid: number; readonly sessionKey: string; readonly targetEpoch: number
+    readonly migrationId: string; readonly targetPoolKind: StoragePoolKind; readonly nowMs?: number
+  }): { readonly ok: boolean; readonly phase: InstallMigrationCasPhase; readonly duplicateBlocked: boolean } {
+    const k = this.key(input.uid, input.sessionKey)
+    const cur = this.records.get(k)
+    if (cur && cur.targetEpoch > input.targetEpoch) return { ok: false, phase: 'acked', duplicateBlocked: true }
+    if (cur && cur.targetEpoch === input.targetEpoch) {
+      if (cur.phase === 'acked' || cur.migrationId !== input.migrationId) return { ok: false, phase: cur.phase, duplicateBlocked: true }
+      this.records.set(k, Object.freeze({ ...cur, phase: 'delivered', deliveryCount: cur.deliveryCount + 1, updatedAtMs: input.nowMs ?? Date.now() }))
+      return { ok: true, phase: 'delivered', duplicateBlocked: false }
+    }
+    this.records.set(k, Object.freeze({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: input.targetEpoch, migrationId: input.migrationId,
+      targetPoolKind: input.targetPoolKind, phase: 'delivered', deliveryCount: 1, updatedAtMs: input.nowMs ?? Date.now(),
+    }))
+    return { ok: true, phase: 'delivered', duplicateBlocked: false }
+  }
+  casAck(input: {
+    readonly uid: number; readonly sessionKey: string; readonly targetEpoch: number
+    readonly migrationId?: string; readonly targetPoolKind?: StoragePoolKind; readonly nowMs?: number
+  }): { readonly ok: boolean; readonly phase: InstallMigrationCasPhase } {
+    const k = this.key(input.uid, input.sessionKey)
+    const cur = this.records.get(k)
+    if (cur && cur.targetEpoch > input.targetEpoch) return { ok: false, phase: 'acked' }
+    if (cur && cur.targetEpoch === input.targetEpoch && input.migrationId && cur.migrationId !== input.migrationId) {
+      return { ok: false, phase: cur.phase }
+    }
+    this.records.set(k, Object.freeze({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: input.targetEpoch,
+      migrationId: input.migrationId ?? cur?.migrationId ?? `mig-epoch-${input.targetEpoch}`,
+      targetPoolKind: input.targetPoolKind ?? cur?.targetPoolKind ?? 'local_container',
+      phase: 'acked', deliveryCount: cur?.deliveryCount ?? 1, updatedAtMs: input.nowMs ?? Date.now(),
+    }))
+    return { ok: true, phase: 'acked' }
+  }
+  rollbackStaged(uid: number, sessionKey: string, targetEpoch: number, migrationId: string): void {
+    const k = this.key(uid, sessionKey)
+    const cur = this.records.get(k)
+    if (cur && cur.targetEpoch === targetEpoch && cur.migrationId === migrationId && cur.phase === 'staged') this.records.delete(k)
+  }
+}
+
+export function createCrossPoolInstallMigrationCas(): CrossPoolInstallMigrationCas { return new CrossPoolInstallMigrationCas() }
+const defaultInstallMigrationCasByStore = new WeakMap<PgSessionAuthorityStateStore, CrossPoolInstallMigrationCas>()
+
+export function resolveInstallMigrationCasForStore(
+  authorityStore: PgSessionAuthorityStateStore | undefined,
+  explicit?: CrossPoolInstallMigrationCas,
+): CrossPoolInstallMigrationCas {
+  if (explicit) return explicit
+  if (!authorityStore) return new CrossPoolInstallMigrationCas()
+  let shared = defaultInstallMigrationCasByStore.get(authorityStore)
+  if (!shared) { shared = new CrossPoolInstallMigrationCas(); defaultInstallMigrationCasByStore.set(authorityStore, shared) }
+  return shared
+}
+
+function isPromptCacheMetaCasAcked(promptCacheMeta: Readonly<Record<string, unknown>> | null | undefined, targetEpoch: number): boolean {
+  if (!promptCacheMeta || typeof promptCacheMeta !== 'object') return false
+  const raw = promptCacheMeta[INSTALL_MIGRATION_CAS_META_KEY]
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.ackedEpoch === 'number' && Number.isSafeInteger(rec.ackedEpoch) && rec.ackedEpoch >= targetEpoch) return true
+  return rec.phase === 'acked' && typeof rec.targetEpoch === 'number' && Number.isSafeInteger(rec.targetEpoch) && rec.targetEpoch >= targetEpoch
+}
+
+async function evaluatePendingInstallRedeliveryWithCas(input: {
+  readonly authorityStore: PgSessionAuthorityStateStore; readonly cas: CrossPoolInstallMigrationCas
+  readonly uid: number; readonly sessionKey: string
+  readonly promptCacheMeta: Readonly<Record<string, unknown>> | null | undefined
+  readonly pendingInstall: NonNullable<ReturnType<typeof extractPendingInstallMigration>>; readonly nowMs: number
+}): Promise<RedeliveredPendingInstallResolution> {
+  const { authorityStore, cas, uid, sessionKey, promptCacheMeta, pendingInstall, nowMs } = input
+  const casArgs = { uid, sessionKey, targetEpoch: pendingInstall.targetEpoch, migrationId: pendingInstall.migrationId, targetPoolKind: pendingInstall.targetPoolKind, nowMs }
+  if (cas.getPhase(uid, sessionKey, pendingInstall.targetEpoch) === 'acked' || isPromptCacheMetaCasAcked(promptCacheMeta, pendingInstall.targetEpoch)) {
+    cas.casAck(casArgs)
+    await authorityStore.markPlacementMigrationInstalled(uid, sessionKey, pendingInstall.targetEpoch, pendingInstall.migrationId).catch((e) => { void e })
+    return { ok: true, alreadyInstalled: true }
+  }
+  const resolved = await resolveRedeliveredPendingInstall({ authorityStore, uid, sessionKey, pendingInstall })
+  if (!resolved.ok) return resolved
+  if (resolved.alreadyInstalled) { cas.casAck(casArgs); return resolved }
+  const delivered = cas.casDeliver(casArgs)
+  return !delivered.ok || delivered.duplicateBlocked ? { ok: true, alreadyInstalled: true } : resolved
 }
 
 function makeMigrationGrant(
@@ -647,6 +754,7 @@ export function createSelfhostCrossPoolFallbackSelector(
 ): (input: SelfhostCrossPoolFallbackInput) => Promise<SelfhostCrossPoolFallbackResult | null> {
   const authorityStore =
     deps.authorityStore ?? (deps.pool ? new PgSessionAuthorityStateStore(deps.pool) : undefined)
+  const installCas = resolveInstallMigrationCasForStore(authorityStore, deps.installMigrationCas)
   const implicitBindingStore =
     deps.bindingStore === undefined && deps.pool
       ? new PgLogicalModelBindingStore(deps.pool)
@@ -933,16 +1041,11 @@ export function createSelfhostCrossPoolFallbackSelector(
       let redeliveredCheckpoint: AuthoritativeRollingCheckpoint | undefined
       let redeliveredGrant: CrossPoolFallbackMigrationGrant | undefined
       if (shouldRedeliver && pendingInstall !== null) {
-        const resolvedPending = await resolveRedeliveredPendingInstall({
-          authorityStore,
-          uid: input.uid,
-          sessionKey: input.sessionKey,
-          pendingInstall,
+        const resolvedPending = await evaluatePendingInstallRedeliveryWithCas({
+          authorityStore, cas: installCas, uid: input.uid, sessionKey: input.sessionKey,
+          promptCacheMeta: existingPointer.promptCacheMeta, pendingInstall, nowMs: clock(),
         })
-        if (!resolvedPending.ok) {
-          return null
-        }
-        // OCV5-1140: install already proven -> pure local continuation without a grant.
+        if (!resolvedPending.ok) return null
         if (!resolvedPending.alreadyInstalled) {
           redeliveredCheckpoint = resolvedPending.checkpoint
           redeliveredGrant = makeMigrationGrant(
@@ -955,14 +1058,16 @@ export function createSelfhostCrossPoolFallbackSelector(
             redeliveredCheckpoint,
           )
         }
+      } else if (pendingInstall === null) {
+        installCas.casAck({
+          uid: input.uid, sessionKey: input.sessionKey,
+          targetEpoch: existingPointer.placementEpoch, targetPoolKind: 'local_container', nowMs: clock(),
+        })
       }
       return Object.freeze({
-        fallbackPool: 'local_pool' as const,
-        executionBackend: undefined,
-        resolvedCanonicalModel: resolvedLocalDesc.canonicalModel,
-        logicalModel,
-        reusedExistingLocalPlacement: true as const,
-        placementEpoch: existingPointer.placementEpoch,
+        fallbackPool: 'local_pool' as const, executionBackend: undefined,
+        resolvedCanonicalModel: resolvedLocalDesc.canonicalModel, logicalModel,
+        reusedExistingLocalPlacement: true as const, placementEpoch: existingPointer.placementEpoch,
         migrationGrant: redeliveredGrant,
         ...(redeliveredCheckpoint ? { deliveredCheckpoint: redeliveredCheckpoint } : {}),
       })
@@ -1009,14 +1114,14 @@ export function createSelfhostCrossPoolFallbackSelector(
 
     // B01 Stage 2: CAS begin -> pre-commit sign/epoch verification -> commit (or explicit abort).
     const begun = await authorityStore.beginPlacementMigration({
-      userId: input.uid,
-      sessionKey: input.sessionKey,
-      expectedPlacementEpoch,
-      fromPlacement,
-      toPlacement,
-      reason: 'pre_dispatch_remote_unavailable_fallback_local',
+      userId: input.uid, sessionKey: input.sessionKey, expectedPlacementEpoch,
+      fromPlacement, toPlacement, reason: 'pre_dispatch_remote_unavailable_fallback_local',
     })
     if (!begun.applied) return null
+    installCas.casStage({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: begun.migration.toEpoch,
+      migrationId: begun.migration.migrationId, targetPoolKind: 'local_container', nowMs: clock(),
+    })
 
     const preparedGrant: CrossPoolFallbackMigrationGrant = makeMigrationGrant(
       {
@@ -1042,12 +1147,11 @@ export function createSelfhostCrossPoolFallbackSelector(
         commitApproved = false
       }
       if (!commitApproved) {
+        installCas.rollbackStaged(input.uid, input.sessionKey, begun.migration.toEpoch, begun.migration.migrationId)
         await authorityStore
           .abortPlacementMigration({
-            migrationId: begun.migration.migrationId,
-            reason: 'target_sign_validation_rejected',
-            userId: input.uid,
-            sessionKey: input.sessionKey,
+            migrationId: begun.migration.migrationId, reason: 'target_sign_validation_rejected',
+            userId: input.uid, sessionKey: input.sessionKey,
           })
           .catch(() => {})
         return null
@@ -1105,17 +1209,20 @@ export function createSelfhostCrossPoolFallbackSelector(
       if (recovered) {
         committed = recovered
       } else {
+        installCas.rollbackStaged(input.uid, input.sessionKey, begun.migration.toEpoch, begun.migration.migrationId)
         await authorityStore
           .abortPlacementMigration({
-            migrationId: begun.migration.migrationId,
-            reason: 'commit_not_applied',
-            userId: input.uid,
-            sessionKey: input.sessionKey,
+            migrationId: begun.migration.migrationId, reason: 'commit_not_applied',
+            userId: input.uid, sessionKey: input.sessionKey,
           })
           .catch(() => {})
         return null
       }
     }
+    installCas.casDeliver({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: committed.pointer.placementEpoch,
+      migrationId: committed.migration.migrationId, targetPoolKind: 'local_container', nowMs: clock(),
+    })
 
     const migrationGrant: CrossPoolFallbackMigrationGrant = makeMigrationGrant(
       {
@@ -1157,10 +1264,14 @@ export function createSelfhostReturnToRemoteGrantResolver(
     | 'pendingBillingChecker'
     | 'prepareRollingCheckpoint'
     | 'verifyContinuityApplied'
+    | 'installMigrationCas'
+    | 'now'
   >,
 ): (input: SelfhostReturnToRemoteInput) => Promise<CrossPoolFallbackMigrationGrant | null> {
   const authorityStore =
     deps.authorityStore ?? (deps.pool ? new PgSessionAuthorityStateStore(deps.pool) : undefined)
+  const installCas = resolveInstallMigrationCasForStore(authorityStore, deps.installMigrationCas)
+  const clock = deps.now ?? Date.now
 
   return async (
     input: SelfhostReturnToRemoteInput,
@@ -1300,20 +1411,15 @@ export function createSelfhostReturnToRemoteGrantResolver(
     // epoch, but the first frame was lost before container installation. Re-deliver the exact
     // committed grant ONLY after verifying checkpoint availability and `beforeCommit` sign check.
     if (isPendingRemoteInstallRedelivery && pendingInstall !== null) {
-      const resolvedPending = await resolveRedeliveredPendingInstall({
-        authorityStore,
-        uid: input.uid,
-        sessionKey: input.sessionKey,
-        pendingInstall,
+      const resolvedPending = await evaluatePendingInstallRedeliveryWithCas({
+        authorityStore, cas: installCas, uid: input.uid, sessionKey: input.sessionKey,
+        promptCacheMeta: existingPointer?.promptCacheMeta, pendingInstall, nowMs: clock(),
       })
       if (!resolvedPending.ok) {
         input.onBlocked?.(resolvedPending.blockedCode)
         return null
       }
-      // OCV5-1140: install already proven -> plain remote continuation (no grant, not blocked).
-      if (resolvedPending.alreadyInstalled) {
-        return null
-      }
+      if (resolvedPending.alreadyInstalled) return null
       const redeliveredCheckpoint = resolvedPending.checkpoint
       const redeliveredGrant: CrossPoolFallbackMigrationGrant = makeMigrationGrant(
         {
@@ -1401,6 +1507,10 @@ export function createSelfhostReturnToRemoteGrantResolver(
       input.onBlocked?.('RETURN_TO_REMOTE_MIGRATION_CONFLICT')
       return null
     }
+    installCas.casStage({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: begun.migration.toEpoch,
+      migrationId: begun.migration.migrationId, targetPoolKind: 'remote_pool', nowMs: clock(),
+    })
 
     const preparedGrant: CrossPoolFallbackMigrationGrant = makeMigrationGrant(
       {
@@ -1423,12 +1533,11 @@ export function createSelfhostReturnToRemoteGrantResolver(
         commitApproved = false
       }
       if (!commitApproved) {
+        installCas.rollbackStaged(input.uid, input.sessionKey, begun.migration.toEpoch, begun.migration.migrationId)
         await authorityStore
           .abortPlacementMigration({
-            migrationId: begun.migration.migrationId,
-            reason: 'return_to_remote_sign_validation_rejected',
-            userId: input.uid,
-            sessionKey: input.sessionKey,
+            migrationId: begun.migration.migrationId, reason: 'return_to_remote_sign_validation_rejected',
+            userId: input.uid, sessionKey: input.sessionKey,
           })
           .catch(() => {})
         input.onBlocked?.('RETURN_TO_REMOTE_SIGN_REJECTED')
@@ -1489,18 +1598,21 @@ export function createSelfhostReturnToRemoteGrantResolver(
       if (recovered) {
         committed = recovered
       } else {
+        installCas.rollbackStaged(input.uid, input.sessionKey, begun.migration.toEpoch, begun.migration.migrationId)
         await authorityStore
           .abortPlacementMigration({
-            migrationId: begun.migration.migrationId,
-            reason: 'return_to_remote_commit_not_applied',
-            userId: input.uid,
-            sessionKey: input.sessionKey,
+            migrationId: begun.migration.migrationId, reason: 'return_to_remote_commit_not_applied',
+            userId: input.uid, sessionKey: input.sessionKey,
           })
           .catch(() => {})
         input.onBlocked?.('RETURN_TO_REMOTE_COMMIT_FAILED')
         return null
       }
     }
+    installCas.casDeliver({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: committed.pointer.placementEpoch,
+      migrationId: committed.migration.migrationId, targetPoolKind: 'remote_pool', nowMs: clock(),
+    })
 
     if (deliveredCheckpoint) {
       input.onDeliveredCheckpoint?.(deliveredCheckpoint)
@@ -1536,10 +1648,14 @@ export function createSelfhostForcedLocalMigrationResolver(
     | 'pendingBillingChecker'
     | 'prepareRollingCheckpoint'
     | 'verifyContinuityApplied'
+    | 'installMigrationCas'
+    | 'now'
   >,
 ): (input: SelfhostForcedLocalMigrationInput) => Promise<CrossPoolFallbackMigrationGrant | null> {
   const authorityStore =
     deps.authorityStore ?? (deps.pool ? new PgSessionAuthorityStateStore(deps.pool) : undefined)
+  const installCas = resolveInstallMigrationCasForStore(authorityStore, deps.installMigrationCas)
+  const clock = deps.now ?? Date.now
 
   return async (
     input: SelfhostForcedLocalMigrationInput,
@@ -1652,20 +1768,15 @@ export function createSelfhostForcedLocalMigrationResolver(
     }
 
     if (isPendingLocalInstallRedelivery && pendingInstall !== null) {
-      const resolvedPending = await resolveRedeliveredPendingInstall({
-        authorityStore,
-        uid: input.uid,
-        sessionKey: input.sessionKey,
-        pendingInstall,
+      const resolvedPending = await evaluatePendingInstallRedeliveryWithCas({
+        authorityStore, cas: installCas, uid: input.uid, sessionKey: input.sessionKey,
+        promptCacheMeta: existingPointer?.promptCacheMeta, pendingInstall, nowMs: clock(),
       })
       if (!resolvedPending.ok) {
         input.onBlocked?.(resolvedPending.blockedCode)
         return null
       }
-      // OCV5-1140: install already proven -> plain local continuation (no grant, not blocked).
-      if (resolvedPending.alreadyInstalled) {
-        return null
-      }
+      if (resolvedPending.alreadyInstalled) return null
       const redeliveredCheckpoint = resolvedPending.checkpoint
       const redeliveredGrant = makeMigrationGrant(
         {
@@ -1756,6 +1867,10 @@ export function createSelfhostForcedLocalMigrationResolver(
       input.onBlocked?.('FORCED_LOCAL_MIGRATION_CONFLICT')
       return null
     }
+    installCas.casStage({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: begun.migration.toEpoch,
+      migrationId: begun.migration.migrationId, targetPoolKind: 'local_container', nowMs: clock(),
+    })
 
     const preparedGrant = makeMigrationGrant(
       {
@@ -1778,12 +1893,11 @@ export function createSelfhostForcedLocalMigrationResolver(
         commitApproved = false
       }
       if (!commitApproved) {
+        installCas.rollbackStaged(input.uid, input.sessionKey, begun.migration.toEpoch, begun.migration.migrationId)
         await authorityStore
           .abortPlacementMigration({
-            migrationId: begun.migration.migrationId,
-            reason: 'forced_local_sign_validation_rejected',
-            userId: input.uid,
-            sessionKey: input.sessionKey,
+            migrationId: begun.migration.migrationId, reason: 'forced_local_sign_validation_rejected',
+            userId: input.uid, sessionKey: input.sessionKey,
           })
           .catch(() => {})
         input.onBlocked?.('FORCED_LOCAL_SIGN_REJECTED')
@@ -1840,18 +1954,21 @@ export function createSelfhostForcedLocalMigrationResolver(
       if (recovered) {
         committed = recovered
       } else {
+        installCas.rollbackStaged(input.uid, input.sessionKey, begun.migration.toEpoch, begun.migration.migrationId)
         await authorityStore
           .abortPlacementMigration({
-            migrationId: begun.migration.migrationId,
-            reason: 'forced_local_commit_not_applied',
-            userId: input.uid,
-            sessionKey: input.sessionKey,
+            migrationId: begun.migration.migrationId, reason: 'forced_local_commit_not_applied',
+            userId: input.uid, sessionKey: input.sessionKey,
           })
           .catch(() => {})
         input.onBlocked?.('FORCED_LOCAL_COMMIT_FAILED')
         return null
       }
     }
+    installCas.casDeliver({
+      uid: input.uid, sessionKey: input.sessionKey, targetEpoch: committed.pointer.placementEpoch,
+      migrationId: committed.migration.migrationId, targetPoolKind: 'local_container', nowMs: clock(),
+    })
 
     if (deliveredCheckpoint) {
       input.onDeliveredCheckpoint?.(deliveredCheckpoint)

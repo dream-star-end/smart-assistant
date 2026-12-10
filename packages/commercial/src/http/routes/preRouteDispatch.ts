@@ -26,6 +26,7 @@ import {
 import { containerApiProxy, matchContainerApiProxyRoute } from '../containerApiProxy.js'
 import { containerFileProxy } from '../containerFileProxy.js'
 import { handleCommercialSwarmCommand } from '../containerSwarmCommandProxy.js'
+import { observeHttpRestPreRoute, resolveContractStrictMode } from '../contractValidator.js'
 import { handleCreateLiveBrowserStreamTicket } from '../liveBrowserTicket.js'
 import { resolveRequestTrace } from '../requestTrace.js'
 import { requireActiveAccountVerifyDb } from '../requireUser.js'
@@ -103,6 +104,39 @@ export async function tryHandleExternalAnthropicRoute(input: {
   httpLogger: Logger
 }): Promise<boolean> {
   const { req, res, path, safeLogPath, method, deps, httpLogger } = input
+
+  // Automatic non-breaking REST contract observer/validator hook (OCV5-1185 P1-4B):
+  // Default `observe` mode logs query/params/response drift without breaking legacy traffic;
+  // opt-in `enforce` mode (`OC_CONTRACT_STRICT_REQ=1|enforce`) rejects malformed requests with 400.
+  try {
+    observeHttpRestPreRoute({
+      req,
+      res,
+      method,
+      url: req.url ?? path,
+      log: httpLogger,
+    })
+  } catch (err) {
+    if (resolveContractStrictMode() !== 'enforce' && !(err instanceof HttpError)) {
+      httpLogger.warn('contract_observer_internal_error', {
+        method,
+        path: safeLogPath,
+        err: errorSummary(err),
+      })
+    } else {
+      setSecurityHeaders(res)
+      const requestId = ensureRequestId(req)
+      res.setHeader(REQUEST_ID_HEADER, requestId)
+      handleCommercialHttpError(
+        err,
+        res,
+        requestId,
+        httpLogger.child({ requestId, route: '__contract_validator__', method, path: safeLogPath }),
+      )
+      incrGatewayRequest('__contract_validator__', method, res.statusCode)
+      return true
+    }
+  }
 
   // Unified 3-protocol external Developer API gateway (OCV5-1117)
   const isUnifiedDevApiPath =

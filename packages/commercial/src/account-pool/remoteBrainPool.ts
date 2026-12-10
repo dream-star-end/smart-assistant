@@ -915,6 +915,42 @@ export interface RemoteLanePlacementResult {
  * there), so the same operation/run ids come back and its resume ids stay valid. A first turn
  * ranks the eligible cc interactive profiles offering the model.
  */
+export interface RemoteLaneCapacityExhaustedError extends Error {
+  readonly code: 'REMOTE_LANE_CAPACITY_EXHAUSTED'
+  readonly profiles: string[]
+  readonly stickyProfileId: string | null
+  readonly eligibleAlternativeProfileIds: string[]
+  readonly reason: 'sticky_profile_full' | 'pool_profiles_full'
+  readonly retryable: true
+}
+
+export function createRemoteLaneCapacityExhaustedError(input: {
+  readonly profiles: readonly string[]
+  readonly stickyProfileId?: string | null
+  readonly eligibleAlternativeProfileIds?: readonly string[]
+}): RemoteLaneCapacityExhaustedError {
+  const stickyProfileId =
+    typeof input.stickyProfileId === 'string' && input.stickyProfileId.length > 0
+      ? input.stickyProfileId
+      : null
+  return Object.assign(new Error('REMOTE_LANE_CAPACITY_EXHAUSTED'), {
+    code: 'REMOTE_LANE_CAPACITY_EXHAUSTED' as const,
+    profiles: [...input.profiles],
+    stickyProfileId,
+    eligibleAlternativeProfileIds: [...(input.eligibleAlternativeProfileIds ?? [])],
+    reason: stickyProfileId ? ('sticky_profile_full' as const) : ('pool_profiles_full' as const),
+    retryable: true as const,
+  })
+}
+
+export function isRemoteLaneCapacityExhaustedError(
+  error: unknown,
+): error is RemoteLaneCapacityExhaustedError {
+  if (!(error instanceof Error)) return false
+  const code = (error as { code?: unknown }).code
+  return code === 'REMOTE_LANE_CAPACITY_EXHAUSTED' || error.message === 'REMOTE_LANE_CAPACITY_EXHAUSTED'
+}
+
 export async function placeRemoteLane(
   input: { uid: number; containerDbId: string; dockerId: string; sessionKey: string; canonicalModel: string; engine?: 'ccb' | 'codex' },
   options: { controllerPath?: string; pool?: ReturnType<typeof getPool>; packet?: typeof buildProvisionPacket } = {},
@@ -953,21 +989,29 @@ export async function placeRemoteLane(
       if (Number(used.profile_used) >= Number(row.max_concurrent_lanes)) full.add(String(row.profile_id))
       else eligible.push(row)
     }
-    // A full pool names the profiles whose freed slot would place this chat, so the caller can
-    // reclaim a lane that actually ends the wait.
-    const exhausted = (profiles: string[]) => Object.assign(new Error('REMOTE_LANE_CAPACITY_EXHAUSTED'), { profiles })
+    // A full pool names the profiles whose freed slot would place this chat, preserving structured
+    // `code: 'REMOTE_LANE_CAPACITY_EXHAUSTED'` & profile metadata so upstream never collapses sticky-full into RUNNER_CRASHED.
     let row: Record<string, any> | undefined
     if (sticky) {
-      row = eligible.find(r => String(r.profile_id) === sticky.profile_id)
-      // A home profile that is only full is a capacity wait, which a reclaimed lane can end.
-      if (!row) throw full.has(sticky.profile_id) ? exhausted([sticky.profile_id]) : new Error('REMOTE_LANE_PROFILE_UNAVAILABLE')
+      const stickyProfileId = String(sticky.profile_id)
+      row = eligible.find(r => String(r.profile_id) === stickyProfileId)
+      if (!row) {
+        const altIds = eligible.map(r => String(r.profile_id))
+        throw full.has(stickyProfileId)
+          ? createRemoteLaneCapacityExhaustedError({
+              profiles: [stickyProfileId],
+              stickyProfileId,
+              eligibleAlternativeProfileIds: altIds,
+            })
+          : Object.assign(new Error('REMOTE_LANE_PROFILE_UNAVAILABLE'), { code: 'REMOTE_LANE_PROFILE_UNAVAILABLE' as const, stickyProfileId })
+      }
     } else {
       const ranked = rankRemotePoolCandidates(eligible.map(r => ({ profileId: String(r.profile_id),nodeId: String(r.node_id),
         engine:r.engine,profileName:r.profile_name,weight:Number(r.weight),healthScore:Number(r.health_score),
         hotSlots:Number(r.hot_slots),activeSlots:Number(r.active_slots),maxHotSlots:Number(r.max_hot_slots),
         maxActiveSlots:Number(r.max_concurrent_lanes),nodeRttMsP50:r.rtt_ms_p50 })), `${input.uid}:${input.sessionKey}:${input.canonicalModel}`)
       row = eligible.find(r => String(r.profile_id) === ranked[0]?.profileId)
-      if (!row) throw full.size ? exhausted([...full]) : new Error('NO_ELIGIBLE_REMOTE_PROFILE')
+      if (!row) throw full.size ? createRemoteLaneCapacityExhaustedError({ profiles: [...full] }) : Object.assign(new Error('NO_ELIGIBLE_REMOTE_PROFILE'), { code: 'NO_ELIGIBLE_REMOTE_PROFILE' as const })
     }
     const operationId = sticky?.operation_id ?? randomUUID(), runId = sticky?.run_id ?? randomUUID()
     if (engine === 'codex' && sticky) {

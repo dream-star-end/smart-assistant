@@ -435,7 +435,7 @@ run_full() {
       write_status full "$(tier_json result=failed "at=$(now_iso)" "reason=precheck=$prc")"
       return 1
     fi
-    sink_args=(full)
+    sink_args=(stage-full)
   fi
   started=$(date +%s)
   name="full-$(date -u +%Y%m%dT%H%M%SZ).dump"
@@ -446,20 +446,33 @@ run_full() {
   set -e
   dump_rc=${st[0]}; sink_rc=${st[1]}
   if [[ -n "$OFFSITE" ]]; then
-    # 3: the sink killed its upload at the bucket cap (pg_dump then dies of SIGPIPE).
+    # 3: the sink killed its staged upload at the bucket cap (pg_dump then dies of SIGPIPE).
     if (( sink_rc == 3 )); then
+      "$OFFSITE" discard-stage "$name" || true
       log "full ABORTED_OVER_CAP pg_dump=$dump_rc"
       write_status full "$(tier_json result=aborted_over_cap "at=$(now_iso)" "compress=$FULL_COMPRESS")"
       return 3
     fi
-    # A failed pg_dump still ends the stream normally, so the sink may have stored
-    # a truncated copy: have it dropped.
-    if (( dump_rc != 0 )); then
-      "$OFFSITE" discard-full "$name" || log "full: discard of $name failed"
-    elif (( sink_rc == 5 )); then
+    # OCV5-1185 B1: Two-phase stage-then-promote. Only promote and rotate out previous
+    # R2 full backups AFTER both pg_dump and stage-full exited 0; on any upstream failure,
+    # discard ONLY the staged candidate so the previous valid R2 full backup stays intact.
+    if (( dump_rc != 0 || sink_rc != 0 )); then
+      "$OFFSITE" discard-stage "$name" || log "full: discard-stage of $name failed"
+      log "full FAILED pg_dump=$dump_rc sink=$sink_rc"
+      write_status full "$(tier_json result=failed "at=$(now_iso)" "reason=pg_dump=$dump_rc sink=$sink_rc")"
+      return 1
+    fi
+    local promote_rc=0
+    "$OFFSITE" promote-full "$name" || promote_rc=$?
+    if (( promote_rc == 5 )); then
       log "full OK name=$name, off-host bucket above its warning line"
       write_status full "$(tier_json result=ok "at=$(now_iso)" "file=$name" "usageWarn=1" "durationSec=$(( $(date +%s) - started ))")"
       return 5
+    elif (( promote_rc != 0 )); then
+      "$OFFSITE" discard-stage "$name" || true
+      log "full FAILED promote=$promote_rc"
+      write_status full "$(tier_json result=failed "at=$(now_iso)" "reason=promote=$promote_rc")"
+      return 1
     fi
   fi
   rc=$(( dump_rc != 0 || sink_rc != 0 ))

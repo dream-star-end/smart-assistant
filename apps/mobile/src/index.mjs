@@ -18,11 +18,28 @@ import {
   generateMobilePkcePair,
   parseMobileAuthCallbackUrl,
 } from './adapters/mobileRuntimeEnv.mjs'
+import {
+  DEFAULT_MOBILE_DISPATCH_LEASE_TTL_MS,
+  DEFAULT_MOBILE_MAX_MESSAGES_PER_SESSION,
+  DEFAULT_MOBILE_MAX_PAYLOAD_BYTES,
+  DEFAULT_MOBILE_MAX_SESSIONS,
+  MOBILE_SESSION_SCHEMA_VERSION,
+  buildMobileDispatchStoreKey,
+  buildMobileSessionStoreKey,
+  createMobileSessionStorageAdapter,
+} from './sessionStorageAdapter.mjs'
 
 export {
+  DEFAULT_MOBILE_DISPATCH_LEASE_TTL_MS,
+  DEFAULT_MOBILE_MAX_MESSAGES_PER_SESSION,
+  DEFAULT_MOBILE_MAX_PAYLOAD_BYTES,
+  DEFAULT_MOBILE_MAX_SESSIONS,
   MOBILE_AUTH_CALLBACK_URI,
   MOBILE_DEEP_LINK_SCHEME,
+  MOBILE_SESSION_SCHEMA_VERSION,
+  buildMobileDispatchStoreKey,
   buildMobileRefreshTokenKey,
+  buildMobileSessionStoreKey,
   createMemoryPreferencesBridge,
   createMemorySecureStorageBridge,
   createMobileAuthCredentialAdapter,
@@ -30,6 +47,7 @@ export {
   createMobileKeyValueStorageAdapter,
   createMobileRefreshLockAdapter,
   createMobileRuntimeEnvAdapter,
+  createMobileSessionStorageAdapter,
   generateMobilePkcePair,
   normalizeMobileOrigin,
   parseMobileAuthCallbackUrl,
@@ -37,13 +55,39 @@ export {
 }
 
 /**
- * Convenience factory assembling all 5 mobile host adapters for Capacitor phase-1 shell.
+ * Convenience factory assembling all 6 `@openclaude/client-core` ClientHostAdapters
+ * (`authCredential`, `runtimeEnv`, `keyValueStorage`, `refreshLock`, `crossTabSync`, `sessionStorage`)
+ * for the Capacitor mobile host.
+ *
+ * @param {{
+ *   secureStorageBridge?: any,
+ *   resolveCredentialScope?: (profileId: string) => { profileId?: string, origin: string, userId: string },
+ *   preferencesBridge?: any,
+ *   preferencesNamespace?: string,
+ *   sessionStorageBridge?: any,
+ *   profileId?: string,
+ *   userId?: string,
+ *   sessionStorageOptions?: Record<string, any>,
+ *   appPlugin?: any,
+ *   browserPlugin?: any,
+ *   networkPlugin?: any,
+ *   clientVersion?: string,
+ *   clientBuildId?: string,
+ *   platform?: string,
+ *   fetchImpl?: (input: string, init?: any) => Promise<any>,
+ *   createWebSocket?: (url: string, protocols?: string[]) => any,
+ *   now?: () => number,
+ * }} [options]
  */
 export function createMobileHostAdapters({
   secureStorageBridge,
   resolveCredentialScope,
   preferencesBridge,
   preferencesNamespace,
+  sessionStorageBridge,
+  profileId = 'prod',
+  userId = 'anonymous',
+  sessionStorageOptions,
   appPlugin,
   browserPlugin,
   networkPlugin,
@@ -54,6 +98,8 @@ export function createMobileHostAdapters({
   createWebSocket,
   now,
 } = {}) {
+  const sharedPreferences = preferencesBridge ?? createMemoryPreferencesBridge()
+  const sharedSessionBridge = sessionStorageBridge ?? sharedPreferences
   return {
     authCredential: createMobileAuthCredentialAdapter({
       bridge: secureStorageBridge,
@@ -71,10 +117,27 @@ export function createMobileHostAdapters({
       createWebSocket,
     }),
     keyValueStorage: createMobileKeyValueStorageAdapter({
-      bridge: preferencesBridge,
+      bridge: sharedPreferences,
       namespace: preferencesNamespace,
     }),
     refreshLock: createMobileRefreshLockAdapter(),
     crossTabSync: createMobileCrossTabSyncAdapter(),
+    sessionStorage: createMobileSessionStorageAdapter({
+      profileId,
+      userId,
+      bridge: sharedSessionBridge,
+      now,
+      ...sessionStorageOptions,
+    }),
+    createSessionStorage(scopedUserId, overrides = {}) {
+      return createMobileSessionStorageAdapter({
+        profileId: overrides.profileId ?? profileId,
+        userId: scopedUserId,
+        bridge: overrides.bridge ?? sharedSessionBridge,
+        now,
+        ...sessionStorageOptions,
+        ...overrides,
+      })
+    },
   }
 }

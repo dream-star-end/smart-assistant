@@ -129,6 +129,9 @@ export async function acquireDelegateRemoteLane(args: {
   parentTurnKey?: string
   parentSessionId?: string
   slotGroupSessionKey?: string
+  slotGroupId?: string
+  parentSpanYielded?: boolean
+  rootTurnId?: string
   turnKey?: string
   log?: DelegateRemoteLaneLog
   env?: NodeJS.ProcessEnv
@@ -158,6 +161,10 @@ export async function acquireDelegateRemoteLane(args: {
         ...(args.parentTurnKey ? { parentTurnKey: args.parentTurnKey } : {}),
         ...(args.parentSessionId ? { parentSessionId: args.parentSessionId } : {}),
         ...(args.slotGroupSessionKey ? { slotGroupSessionKey: args.slotGroupSessionKey } : {}),
+        ...(args.slotGroupId ? { slotGroupId: args.slotGroupId } : {}),
+        ...(typeof args.parentSpanYielded === 'boolean'
+          ? { parentSpanYielded: args.parentSpanYielded }
+          : {}),
         ...(args.turnKey ? { turnKey: args.turnKey } : {}),
       },
       ENSURE_TIMEOUT_MS,

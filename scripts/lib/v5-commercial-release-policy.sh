@@ -538,6 +538,9 @@ activate_runtime_tuple() {
   fi
   build_hotcfg_state_hooks "$BUILT_RELEASE"
   commercial_policy_configure || return $?
+  if declare -F commercial_verify_and_renew_cutover_fence_if_active >/dev/null 2>&1; then
+    commercial_verify_and_renew_cutover_fence_if_active || return 1
+  fi
   local policy_adapter=""
   commercial_policy_enabled && policy_adapter=commercial_policy_saga_adapter
   # M7a:masterRelease=$BUILT_RELEASE(本次激活的 master 蓝绿 release)进 history,rollback 从同一条取回对齐。

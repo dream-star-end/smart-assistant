@@ -1,3 +1,7 @@
+import {
+  parseOrthogonalResumeToken,
+  type ParsedOrthogonalResumeToken,
+} from '@openclaude/protocol/collaboration'
 import { isCc5ResumeId } from './cc5ResumeId.js'
 import { isRemoteV4ResumeId } from '../remotePool/resumeId.js'
 /**
@@ -298,41 +302,59 @@ export function resolveEngineNativeStateRoot(
 }
 
 /**
- * Strict probe for Tier 1.5 warm-capsule recovery (OCV5-907 B7).
+ * Resolves a resume token (`<pureId>`, `orthocapsule:<digest>:<pureId>`, or legacy
+ * `remotev4:<operationId>:<pureId>`) into its routing-binding metadata and pure on-disk
+ * artifact ownership key (`nativeSessionId`). Returns `null` for `cc5:` or malformed tokens.
+ */
+export function resolveCapsuleArtifactResumeToken(
+  resumeId: string | null | undefined,
+): ParsedOrthogonalResumeToken | null {
+  if (typeof resumeId !== 'string' || resumeId.length === 0) return null
+  if (isCc5ResumeId(resumeId)) return null
+  return parseOrthogonalResumeToken(resumeId)
+}
+
+/**
+ * Strict probe for Tier 1.5 warm-capsule recovery (OCV5-907 B7 / OCV5-1185 B7).
  * Unlike conservative `probeResumeArtifact`, a brand-new clean container volume
  * where `<claudeConfigDir>/projects` or `<codexHome>/sessions` does not yet
  * exist is reported as `'missing'` (NOT `'unknown'` -> `exists:true`), so
  * warm-capsule import runs reliably on fresh volumes.
+ *
+ * Extracts the pure `nativeSessionId` file-ownership key from valid `remotev4:` /
+ * `orthocapsule:` tokens while rejecting malformed or `cc5:` tokens as `'missing'`.
  */
 export function probeResumeArtifactForCapsule(
   engine: string,
   resumeId: string,
   ctx: ResumeArtifactContext = {},
 ): 'present' | 'missing' | 'unprobeable' {
-  if (isCc5ResumeId(resumeId) || isRemoteV4ResumeId(resumeId)) return 'missing'
+  const resolved = resolveCapsuleArtifactResumeToken(resumeId)
+  if (!resolved) return 'missing'
+  const artifactId = resolved.nativeSessionId
   const { claudeConfigDir, codexHome, openclaudeHome } = resolveCtx(ctx)
   switch (engine) {
     case 'ccb': {
-      if (!UUID_RE.test(resumeId)) return 'unprobeable'
+      if (!UUID_RE.test(artifactId)) return 'unprobeable'
       const root = claudeConfigDir || join(homedir(), '.claude')
       if (!existsSync(join(root, 'projects'))) return 'missing'
-      const r = ccbJsonlArtifact(resumeId, root)
+      const r = ccbJsonlArtifact(artifactId, root)
       return r === null ? 'missing' : r === 'unknown' ? 'unprobeable' : 'present'
     }
     case 'codex': {
-      if (!UUID_RE.test(resumeId)) return 'unprobeable'
+      if (!UUID_RE.test(artifactId)) return 'unprobeable'
       if (!existsSync(join(codexHome, 'sessions'))) return 'missing'
-      const r = codexRolloutArtifact(resumeId, codexHome)
+      const r = codexRolloutArtifact(artifactId, codexHome)
       return r === null ? 'missing' : r === 'unknown' ? 'unprobeable' : 'present'
     }
     case 'antigravity': {
-      if (!UUID_RE.test(resumeId)) return 'unprobeable'
-      const r = antigravitySessionArtifact(resumeId, openclaudeHome)
+      if (!UUID_RE.test(artifactId)) return 'unprobeable'
+      const r = antigravitySessionArtifact(artifactId, openclaudeHome)
       return r === null ? 'missing' : r === 'unknown' ? 'unprobeable' : 'present'
     }
     case 'grok': {
-      if (!UUID_RE.test(resumeId)) return 'unprobeable'
-      const r = grokSessionArtifact(resumeId, openclaudeHome)
+      if (!UUID_RE.test(artifactId)) return 'unprobeable'
+      const r = grokSessionArtifact(artifactId, openclaudeHome)
       if (r === 'unknown') {
         const roots = [
           join(openclaudeHome, 'grok-build', 'sessions'),
@@ -343,7 +365,7 @@ export function probeResumeArtifactForCapsule(
       return r === null ? 'missing' : 'present'
     }
     case 'zcode': {
-      if (!ZCODE_SESS_RE.test(resumeId)) return 'unprobeable'
+      if (!ZCODE_SESS_RE.test(artifactId)) return 'unprobeable'
       const db = join(openclaudeHome, 'zcode-cli', 'cli', 'db', 'db.sqlite')
       return nonEmptyFile(db) ? 'present' : 'missing'
     }
