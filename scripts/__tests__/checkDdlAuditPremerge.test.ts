@@ -969,7 +969,7 @@ exit 2`,
     assert.match(
       govCalls[0]!,
       new RegExp(
-        `^premerge-ddl-audit --branch feat/ocv5-1193-sql-pr --target-branch feat/v5-aurora-rewrite --sha ${f.prHeadSha} --base-ref ${f.trunkSha} --repo-root ${f.dogfoodRepoDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+        `^premerge-ddl-audit --branch feat/ocv5-1193-sql-pr --target-branch feat/v5-aurora-rewrite --sha ${f.prHeadSha} --base-ref ${f.trunkSha} --convergence-key pr:dream-star-end/openclaude:1193 --repo-root ${f.dogfoodRepoDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
       ),
     )
 
@@ -1044,7 +1044,32 @@ exit 2`,
     assert.match(crossRepoBlocked.stderr, /repository identity mismatch/)
     execFileSync('git', ['-C', f.dogfoodRepoDir, 'remote', 'set-url', 'origin', f.originDir])
 
-    // 5. [P1-11] Foreign/unverifiable baseRefOid not present in local origin -> fail-closed exit 1!
+    // 5. [P1-11 & B02 & B09] Short-flag -h=false / -sh=false smuggling, Merge Queue deferral, and foreign baseRefOid -> all fail closed!
+    for (const shortSmuggle of [
+      ['pr', 'merge', '1193', '-h=false', '--squash'],
+      ['pr', 'merge', '1193', '-sh=0'],
+      ['pr', 'merge', '1193', '-h=bogus', '--squash'],
+    ]) {
+      const sr = f.runGuard(shortSmuggle)
+      assert.equal(sr.status, 1, `expected short-flag smuggle ${JSON.stringify(shortSmuggle)} to fail closed`)
+    }
+
+    writeFileSync(
+      f.prJsonFile,
+      JSON.stringify({
+        number: 1193,
+        url: 'https://github.com/dream-star-end/openclaude/pull/1193',
+        baseRefName: 'feat/v5-aurora-rewrite',
+        baseRefOid: f.trunkSha,
+        headRefName: 'feat/ocv5-1193-sql-pr',
+        headRefOid: f.prHeadSha,
+        isMergeQueueEnabled: true,
+      }),
+    )
+    const mqBlocked = f.runGuard(['pr', 'merge', '1193', '--squash'])
+    assert.equal(mqBlocked.status, 1)
+    assert.match(mqBlocked.stderr, /Merge Queue branch/)
+
     writeFileSync(
       f.prJsonFile,
       JSON.stringify({

@@ -19,6 +19,7 @@ set -Eeuo pipefail
 GOV_ROOT="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
 KIND=""
 CODE=""
+SCOPE=""
 BRANCH=""
 APPROVAL_ID=""
 SHA=""
@@ -33,8 +34,20 @@ TICKET_ID=""
 TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-240}"
 MODEL="${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}"
 
+_gov_root_is_opt() {
+  case "${GOV_ROOT:-/opt/openclaude/harness-gate}" in
+    /opt/openclaude|/opt/openclaude/*) return 0 ;;
+  esac
+  local _rp=""
+  _rp="$(readlink -f -- "${GOV_ROOT:-/opt/openclaude/harness-gate}" 2>/dev/null || true)"
+  case "$_rp" in
+    /opt/openclaude|/opt/openclaude/*) return 0 ;;
+  esac
+  return 1
+}
+
 now_iso() {
-  if [[ -n "${OC_GOVERNOR_NOW_ISO:-}" ]]; then
+  if ! _gov_root_is_opt && [[ -n "${OC_GOVERNOR_NOW_ISO:-}" ]]; then
     printf '%s\n' "$OC_GOVERNOR_NOW_ISO"
   else
     date -u +%Y-%m-%dT%H:%M:%SZ
@@ -77,6 +90,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --kind) KIND="${2:-}"; shift 2 ;;
     --code) CODE="${2:-}"; shift 2 ;;
+    --scope) SCOPE="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
     --approval-id) APPROVAL_ID="${2:-}"; shift 2 ;;
     --sha) SHA="${2:-}"; SHA_SET=1; shift 2 ;;
@@ -326,8 +340,13 @@ PY
   fi
 fi
 
+if _gov_root_is_opt; then
+  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  unset OC_GOVERNOR_NOW_ISO
+fi
+
 IS_DDL_CONVERGENCE="0"
-if [[ "$KIND" == "blast_voucher" && "$CODE" == "DESTRUCTIVE_DDL_LOCKED" ]]; then
+if [[ "$KIND" == "blast_voucher" && "$CODE" == "DESTRUCTIVE_DDL_LOCKED" && ( -z "$SCOPE" || "$SCOPE" == "ddl" ) && "$SHA_SET" == "1" && "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   IS_DDL_CONVERGENCE="1"
 fi
 
@@ -847,7 +866,16 @@ if git_ok:
     if base_ref.strip():
         br = run_git(["rev-parse", "--verify", f"{base_ref.strip()}^{{commit}}"])
         if br and br.returncode == 0:
-            resolved_base = br.stdout.strip()
+            b_commit = br.stdout.strip()
+            if b_commit == sha_trimmed:
+                pr_eq = run_git(["rev-parse", "--verify", f"{sha_trimmed}^^{{commit}}"])
+                resolved_base = pr_eq.stdout.strip() if (pr_eq and pr_eq.returncode == 0) else ""
+            else:
+                mb_res = run_git(["merge-base", b_commit, sha_trimmed])
+                if not mb_res or mb_res.returncode != 0 or not SHA40_RE.fullmatch(mb_res.stdout.strip()):
+                    sys.stderr.write(f"UNRESOLVED_BASE_REF: unable to compute merge-base between {base_ref!r} and {sha_trimmed}\n")
+                    sys.exit(2)
+                resolved_base = mb_res.stdout.strip()
         else:
             sys.stderr.write(f"UNRESOLVED_BASE_REF: explicit --base-ref {base_ref!r} could not be resolved as a commit\n")
             sys.exit(2)
@@ -936,15 +964,22 @@ if git_ok:
     changed_meta_truncated = False
     if range_spec:
         raw_res = run_git(["diff", "--raw", "-z", range_spec], binary=True)
-        if raw_res and raw_res.returncode == 0:
-            changed_meta = _parse_raw_z(raw_res.stdout)
-            changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
+        if not raw_res or raw_res.returncode != 0:
+            sys.stderr.write(f"GIT_DIFF_FAILED: git diff --raw -z {range_spec} failed\n")
+            sys.exit(2)
+        changed_meta = _parse_raw_z(raw_res.stdout)
+        changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
     elif not resolved_base:
         raw_res = run_git(["diff-tree", "--no-commit-id", "--raw", "-r", "--root", "-z", sha_trimmed], binary=True)
-        if raw_res and raw_res.returncode == 0:
-            changed_meta = _parse_raw_z(raw_res.stdout)
-            changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
+        if not raw_res or raw_res.returncode != 0:
+            sys.stderr.write(f"GIT_DIFF_FAILED: git diff-tree --root {sha_trimmed} failed\n")
+            sys.exit(2)
+        changed_meta = _parse_raw_z(raw_res.stdout)
+        changed_meta_truncated = bool(getattr(raw_res, "truncated", False))
     if changed_meta_truncated:
+        if is_ddl_convergence:
+            sys.stderr.write("GIT_DIFF_TRUNCATED: changed-files index exceeded 4MB metadata cap during DDL convergence\n")
+            sys.exit(2)
         truncated_records.append(("<changed-files-index>", "git raw file list exceeded metadata cap (4MB); companion/diff index incomplete"))
 
     all_audited_set = set(all_norm_files)
@@ -1182,47 +1217,6 @@ def _is_git_ancestor(anc_sha: str, desc_sha: str) -> bool:
     except Exception:
         return False
 
-def _extract_unverified_identity_hints(raw_head: bytes, parsed_obj) -> tuple[str | None, str | None, str | None, bool]:
-    if isinstance(parsed_obj, dict):
-        ck = str(parsed_obj.get("convergenceKey") or "").strip()
-        tk = str(parsed_obj.get("ticketId") or "").strip()
-        br = str(parsed_obj.get("branch") or "").strip()
-        return ck, tk, br, True
-    txt = raw_head.decode("utf-8", errors="replace")
-    def _rx(field: str) -> str | None:
-        m = re.search(rf'"{field}"\s*:\s*"([^"\r\n]*)"', txt)
-        return m.group(1).strip() if m else None
-    return _rx("convergenceKey"), _rx("ticketId"), _rx("branch"), False
-
-def _is_provably_unrelated_corrupt_ledger(
-    is_reset_name: bool,
-    raw_head: bytes,
-    parsed_obj,
-    cur_conv_key: str,
-    cur_ticket_id: str,
-    cur_branch: str,
-) -> bool:
-    if is_reset_name:
-        return True
-    h_ck, h_tk, h_br, is_full_dict = _extract_unverified_identity_hints(raw_head, parsed_obj)
-    if cur_conv_key:
-        if is_full_dict:
-            return h_ck != cur_conv_key
-        if h_ck is not None and h_ck != cur_conv_key:
-            return True
-        if h_ck is None and h_br is not None and h_br != "" and h_br != cur_branch:
-            return True
-        return False
-    if cur_ticket_id:
-        if h_tk:
-            return h_tk != cur_ticket_id
-        if h_br is not None and h_br != "" and h_br != cur_branch:
-            return True
-        return False
-    if h_br is not None and h_br != "" and h_br != cur_branch:
-        return True
-    return False
-
 def _load_verified_convergence_ledgers(gov_root_raw: str, now_dt: dt.datetime) -> list[dict]:
     if ".." in gov_root_raw.replace("\\", "/").split("/"):
         sys.stderr.write("CONVERGENCE_LEDGER_TAMPERED: '..' forbidden in GOV_ROOT\n")
@@ -1304,9 +1298,11 @@ def _load_verified_convergence_ledgers(gov_root_raw: str, now_dt: dt.datetime) -
             if not is_active_name and not is_reset_name:
                 sys.stderr.write(f"CONVERGENCE_LEDGER_TAMPERED: unexpected entry in audit-convergence: {ent_name}\n")
                 sys.exit(3)
+            if is_reset_name:
+                # Reset archives are historical inactive records; safety mode/owner/symlink checks already passed above.
+                continue
 
             ffd = -1
-            raw_head = b""
             rec = None
             corrupt_reason = ""
             try:
@@ -1316,7 +1312,6 @@ def _load_verified_convergence_ledgers(gov_root_raw: str, now_dt: dt.datetime) -
                     sys.stderr.write(f"CONVERGENCE_LEDGER_TAMPERED: unsafe file state on {ent_name}\n")
                     sys.exit(3)
                 if fst.st_size > MAX_LEDGER_BYTES:
-                    raw_head = os.read(ffd, 65536)
                     corrupt_reason = f"oversized ledger {ent_name} ({fst.st_size} bytes)"
                 else:
                     chunks: list[bytes] = []
@@ -1331,7 +1326,6 @@ def _load_verified_convergence_ledgers(gov_root_raw: str, now_dt: dt.datetime) -
                             break
                         chunks.append(chunk)
                     raw_all = b"".join(chunks)
-                    raw_head = raw_all[:65536]
                     if not corrupt_reason:
                         try:
                             rec = json.loads(raw_all.decode("utf-8"))
@@ -1353,10 +1347,8 @@ def _load_verified_convergence_ledgers(gov_root_raw: str, now_dt: dt.datetime) -
                     rec_id = rec.get("id")
                     if not isinstance(rec_id, str) or not CONV_ID_RE.fullmatch(rec_id):
                         corrupt_reason = f"invalid id in {ent_name}"
-                    elif is_active_name and ent_name != f"{rec_id}.json":
+                    elif ent_name != f"{rec_id}.json":
                         corrupt_reason = f"filename mismatch {ent_name} vs {rec_id}"
-                    elif is_reset_name and (not ent_name.startswith(f"{rec_id}.reset-") or rec.get("status") != "reset"):
-                        corrupt_reason = f"invalid reset archive {ent_name}"
                     elif rec.get("status") not in ("round1_rejected", "max_rounds_exceeded", "converged_approved", "reset"):
                         corrupt_reason = f"invalid status {rec.get('status')!r} in {ent_name}"
                     elif not _verify_conv_sig(rec):
@@ -1376,10 +1368,7 @@ def _load_verified_convergence_ledgers(gov_root_raw: str, now_dt: dt.datetime) -
                         corrupt_reason = f"invalid expiresAt in {ent_name}"
 
             if corrupt_reason:
-                if _is_provably_unrelated_corrupt_ledger(
-                    is_reset_name, raw_head, rec, convergence_key, ticket_id, branch
-                ):
-                    continue
+                # [N02] NEVER trust unverified identity fields inside a corrupt/tampered active ledger; fail-closed until explicit operator reset!
                 sys.stderr.write(f"CONVERGENCE_LEDGER_TAMPERED: {corrupt_reason}\n")
                 sys.exit(3)
 
@@ -1406,6 +1395,19 @@ ddl_output_instruction = (
 incremental_r2_diff_section = ""
 
 if is_ddl_convergence:
+    # [N01 & B14] Pure-DDL convergence & cachedApproved strictly require:
+    #   1) ALL audited paths are .sql files (ZERO non-SQL / strict billing files!)
+    #   2) Immutable 40-hex commit SHA verified in git_ok (NEVER mutable working-tree invocations)
+    if (
+        not sha_was_provided
+        or not git_ok
+        or not SHA40_RE.fullmatch(sha_trimmed)
+        or not all_norm_files
+        or any(not nf.lower().endswith(".sql") for nf in all_norm_files)
+    ):
+        is_ddl_convergence = False
+
+if is_ddl_convergence:
     try:
         now_dt_conv = dt.datetime.fromisoformat(now_iso_str.replace("Z", "+00:00"))
         if now_dt_conv.tzinfo is None:
@@ -1413,10 +1415,10 @@ if is_ddl_convergence:
     except Exception:
         now_dt_conv = dt.datetime.now(dt.timezone.utc)
 
-    ddl_only_files = [nf for nf in all_norm_files if nf.lower().endswith(".sql")]
-    norm_ddl_files = sorted(ddl_only_files if ddl_only_files else all_norm_files)
+    norm_ddl_files = sorted(all_norm_files)
     current_file_digests: dict[str, str] = {}
     current_companion_digests: dict[str, str] = {}
+    current_base_digests: dict[str, str] = {}
     digests_verifiable = False
 
     if sha_was_provided and git_ok:
@@ -1451,16 +1453,28 @@ if is_ddl_convergence:
                                 ok_blobs = False
                                 break
                             current_companion_digests[cf] = cdg
+        # [B06] Compute pre-image baseline digests at resolved_base (rejecting shallow-clone pseudo-roots!)
+        if ok_blobs:
+            if not resolved_base:
+                shw_res = run_git(["rev-parse", "--is-shallow-repository"])
+                rl_res = run_git(["rev-list", "--parents", "-n", "1", sha_trimmed])
+                is_true_root = (
+                    bool(shw_res and shw_res.returncode == 0 and shw_res.stdout.strip() == "false")
+                    and bool(rl_res and rl_res.returncode == 0 and len(rl_res.stdout.strip().split()) == 1)
+                )
+                if not is_true_root:
+                    ok_blobs = False
+                else:
+                    for p in sorted(set(norm_ddl_files) | set(current_companion_digests.keys())):
+                        current_base_digests[p] = "ABSENT"
+            else:
+                for p in sorted(set(norm_ddl_files) | set(current_companion_digests.keys())):
+                    bdg = _git_blob_sha256(resolved_base, p)
+                    if bdg is None:
+                        ok_blobs = False
+                        break
+                    current_base_digests[p] = "ABSENT" if bdg == "DELETED" else bdg
         digests_verifiable = ok_blobs and (not changed_meta_truncated)
-    elif not sha_was_provided and not unsafe_input_files and norm_ddl_files and repo_root and os.path.isdir(repo_root):
-        ok_wt = True
-        for nf in norm_ddl_files:
-            dg = _worktree_file_sha256_in_root(repo_root, nf)
-            if dg is None:
-                ok_wt = False
-                break
-            current_file_digests[nf] = dg
-        digests_verifiable = ok_wt
 
     active_ledgers = _load_verified_convergence_ledgers(gov_root, now_dt_conv)
     trunk_branch = dogfood_trunk.strip() if (single_trunk_active or (dogfood_trunk and dogfood_trunk.strip())) else "feat/v5-selfhost"
@@ -1486,8 +1500,12 @@ if is_ddl_convergence:
         #   4) Trunk branch without --convergence-key/--ticket -> require rec.branch == branch + git ancestor + base match + files overlap
         tier_prio = -1
         if convergence_key:
+            if rec_ck and rec_ck != convergence_key:
+                continue
             if rec_ck == convergence_key:
                 tier_prio = 3
+            elif (not rec_ck) and is_non_trunk_branch and rec_br == branch and git_ok and bool(rec_sha) and bool(sha_trimmed) and (rec_sha == sha_trimmed or _is_git_ancestor(rec_sha, sha_trimmed)):
+                tier_prio = 1
         elif ticket_id:
             if rec_tk and rec_tk != ticket_id:
                 continue
@@ -1496,14 +1514,16 @@ if is_ddl_convergence:
             elif is_non_trunk_branch and rec_br == branch:
                 tier_prio = 1
             elif (not is_non_trunk_branch) and rec_br == branch and files_overlap and (not resolved_base or not rec_base or rec_base == resolved_base):
-                if (git_ok and bool(rec_sha) and bool(sha_trimmed) and _is_git_ancestor(rec_sha, sha_trimmed)) or (not sha_trimmed and not rec_sha):
+                if git_ok and bool(rec_sha) and bool(sha_trimmed) and _is_git_ancestor(rec_sha, sha_trimmed):
                     tier_prio = 0
         elif is_non_trunk_branch:
+            if rec_ck:
+                continue
             if rec_br == branch:
                 tier_prio = 1
         else:
             if (not rec_ck) and (not rec_tk) and rec_br == branch and files_overlap and (not resolved_base or not rec_base or rec_base == resolved_base):
-                if (git_ok and bool(rec_sha) and bool(sha_trimmed) and _is_git_ancestor(rec_sha, sha_trimmed)) or (not sha_trimmed and not rec_sha):
+                if git_ok and bool(rec_sha) and bool(sha_trimmed) and _is_git_ancestor(rec_sha, sha_trimmed):
                     tier_prio = 0
 
         if tier_prio < 0:
@@ -1528,9 +1548,11 @@ if is_ddl_convergence:
         ):
             continue
 
-        # [P1-13] converged_approved ledgers participate in idempotency ONLY when current SQL & companion digests match the approved digests
+        # [P1-13, N01, B06] converged_approved ledgers participate in idempotency ONLY for pure-DDL scope when final blobs, companions, AND baseline pre-images match 100%
         approved_digest_hit = 0
         if rec.get("status") == "converged_approved":
+            if str(rec.get("scope") or "ddl") != "ddl":
+                continue
             app_entry = r2_meta if (rec.get("auditRound") == 2 and r2_meta) else r1_meta
             app_fd = rec.get("approvedFileDigests") if isinstance(rec.get("approvedFileDigests"), dict) else (
                 app_entry.get("fileDigests") if isinstance(app_entry.get("fileDigests"), dict) else None
@@ -1538,7 +1560,17 @@ if is_ddl_convergence:
             app_cd = rec.get("approvedCompanionDigests") if isinstance(rec.get("approvedCompanionDigests"), dict) else (
                 app_entry.get("companionDigests") if isinstance(app_entry.get("companionDigests"), dict) else {}
             )
-            if digests_verifiable and app_fd is not None and current_file_digests == app_fd and current_companion_digests == app_cd:
+            app_bd = rec.get("approvedBaseDigests") if isinstance(rec.get("approvedBaseDigests"), dict) else (
+                app_entry.get("fileBaseDigests") if isinstance(app_entry.get("fileBaseDigests"), dict) else None
+            )
+            if (
+                digests_verifiable
+                and app_fd is not None
+                and app_bd is not None
+                and current_file_digests == app_fd
+                and current_companion_digests == app_cd
+                and current_base_digests == app_bd
+            ):
                 approved_digest_hit = 1
             else:
                 continue
@@ -1622,10 +1654,18 @@ if is_ddl_convergence:
         r1_obj = matched_rec.get("round1") if isinstance(matched_rec.get("round1"), dict) else {}
         r1_fd = r1_obj.get("fileDigests") if isinstance(r1_obj.get("fileDigests"), dict) else None
         r1_cd = r1_obj.get("companionDigests") if isinstance(r1_obj.get("companionDigests"), dict) else {}
+        r1_bd = r1_obj.get("fileBaseDigests") if isinstance(r1_obj.get("fileBaseDigests"), dict) else None
         r1_blockers = r1_obj.get("blockers") if isinstance(r1_obj.get("blockers"), list) else (
             matched_rec.get("blockers") if isinstance(matched_rec.get("blockers"), list) else []
         )
-        if digests_verifiable and r1_fd is not None and current_file_digests == r1_fd and current_companion_digests == r1_cd:
+        if (
+            digests_verifiable
+            and r1_fd is not None
+            and r1_bd is not None
+            and current_file_digests == r1_fd
+            and current_companion_digests == r1_cd
+            and current_base_digests == r1_bd
+        ):
             sc_doc = {
                 "ok": False,
                 "verdict": "reject",
@@ -1751,6 +1791,7 @@ if is_ddl_convergence:
                 "files": norm_ddl_files,
                 "fileDigests": current_file_digests,
                 "companionDigests": current_companion_digests,
+                "fileBaseDigests": current_base_digests,
                 "testCmdHash": test_cmd_hash,
             }, ensure_ascii=False),
             encoding="utf-8",
@@ -1782,6 +1823,7 @@ if is_ddl_convergence:
                 "files": norm_ddl_files,
                 "fileDigests": current_file_digests,
                 "companionDigests": current_companion_digests,
+                "fileBaseDigests": current_base_digests,
                 "testCmdHash": test_cmd_hash,
             }, ensure_ascii=False),
             encoding="utf-8",
@@ -2205,10 +2247,16 @@ def _clean_text(v, default_s: str, cap: int) -> str:
             return s[:cap]
     return default_s[:cap]
 
-def _normalize_blockers(raw_b, default_file: str, fallback_issue: str, fallback_fix: str, prefix: str = "B", max_items: int = 24, text_cap: int = 480) -> list[dict]:
+def _normalize_blockers(raw_b, default_file: str, fallback_issue: str, fallback_fix: str, prefix: str = "B", max_items: int = 500, text_cap: int = 480) -> list[dict]:
     out_list: list[dict] = []
     if isinstance(raw_b, list):
-        for idx, item in enumerate(raw_b[:max_items], start=1):
+        if len(raw_b) > max_items:
+            emit_fail(
+                f"独立审计返回的阻断清单条目数超过上限 ({len(raw_b)} > {max_items})，禁止静默截断，按 fail-closed 拦截",
+                f"auditor returned {len(raw_b)} items exceeding lossless cap {max_items}",
+                "AUDIT_OUTPUT_TOO_MANY_BLOCKERS",
+            )
+        for idx, item in enumerate(raw_b, start=1):
             if isinstance(item, dict):
                 bid = _clean_text(item.get("id"), f"{prefix}{idx}", 32)
                 bfile = _clean_text(item.get("file"), default_file, 240)
@@ -2243,8 +2291,9 @@ def _fit_and_sign_conv_ledger(doc: dict) -> bytes:
     if len(raw_b) <= MAX_CONV_BYTES:
         return raw_b
 
-    # Progressively bound verbose fields so serialized ledger never exceeds MAX_CONV_BYTES (256 KiB)
-    for max_items, text_cap in ((32, 320), (16, 180), (8, 96)):
+    # [B16] NEVER drop blocker/verdict/regression items or IDs! Only shrink per-field verbose text lengths;
+    # if full ID conservation still cannot fit <= MAX_CONV_BYTES, raise RuntimeError -> verdict="error"!
+    for text_cap in (320, 180, 96, 48, 24):
         for list_key in ("blockers",):
             if isinstance(doc.get(list_key), list):
                 doc[list_key] = [
@@ -2254,14 +2303,14 @@ def _fit_and_sign_conv_ledger(doc: dict) -> bytes:
                         "issue": str(b.get("issue") or "")[:text_cap],
                         "fix": str(b.get("fix") or "")[:text_cap],
                     }
-                    for b in doc[list_key][:max_items]
+                    for b in doc[list_key]
                     if isinstance(b, dict)
                 ]
         for rk in ("round1", "round2"):
             robj = doc.get(rk)
             if isinstance(robj, dict):
                 if isinstance(robj.get("reason"), str):
-                    robj["reason"] = robj["reason"][: max(200, text_cap * 2)]
+                    robj["reason"] = robj["reason"][: max(120, text_cap * 2)]
                 for sub_k in ("blockers", "newRegressions"):
                     if isinstance(robj.get(sub_k), list):
                         robj[sub_k] = [
@@ -2271,7 +2320,7 @@ def _fit_and_sign_conv_ledger(doc: dict) -> bytes:
                                 "issue": str(b.get("issue") or "")[:text_cap],
                                 "fix": str(b.get("fix") or "")[:text_cap],
                             }
-                            for b in robj[sub_k][:max_items]
+                            for b in robj[sub_k]
                             if isinstance(b, dict)
                         ]
                 if isinstance(robj.get("blockerVerdicts"), list):
@@ -2281,18 +2330,18 @@ def _fit_and_sign_conv_ledger(doc: dict) -> bytes:
                             "status": str(bv.get("status") or "unresolved"),
                             "note": str(bv.get("note") or "")[:text_cap],
                         }
-                        for bv in robj["blockerVerdicts"][: max(max_items, 64)]
+                        for bv in robj["blockerVerdicts"]
                         if isinstance(bv, dict)
                     ]
         doc["sha256"] = _compute_conv_sig(doc)
         raw_b = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(raw_b) <= MAX_CONV_BYTES:
             return raw_b
+        raw_compact = (json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        if len(raw_compact) <= MAX_CONV_BYTES:
+            return raw_compact
 
-    raw_compact = (json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    if len(raw_compact) <= MAX_CONV_BYTES:
-        return raw_compact
-    raise RuntimeError(f"serialized convergence ledger exceeds {MAX_CONV_BYTES} bytes ({len(raw_compact)})")
+    raise RuntimeError(f"serialized convergence ledger exceeds {MAX_CONV_BYTES} bytes without dropping blocker IDs")
 
 def _atomic_write_conv_ledger(gov_root_s: str, conv_id: str, doc: dict):
     if ".." in gov_root_s.replace("\\", "/").split("/"):
@@ -2371,35 +2420,47 @@ if conv_state.get("enabled") is True:
     checked_norm = checked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     expires_norm = (checked_dt + dt.timedelta(hours=ttl_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    has_blockers_key = "blockers" in parsed
+    has_nr_key = "newRegressions" in parsed
+    has_bv_key = "blockerVerdicts" in parsed
     raw_blockers_field = parsed.get("blockers")
     raw_nr_field = parsed.get("newRegressions")
     raw_bv_field = parsed.get("blockerVerdicts")
 
-    # [P1-3] Never silently discard non-empty blockers / newRegressions or incomplete blockerVerdicts when verdict == "approve"!
+    if has_blockers_key and not isinstance(raw_blockers_field, list):
+        emit_fail("独立审计返回的 blockers 字段不是数组，按 fail-closed 拦截", "blockers must be a JSON array", "INVALID_AUDIT_SCHEMA")
+    if has_nr_key and not isinstance(raw_nr_field, list):
+        emit_fail("独立审计返回的 newRegressions 字段不是数组，按 fail-closed 拦截", "newRegressions must be a JSON array", "INVALID_AUDIT_SCHEMA")
+    if has_bv_key and not isinstance(raw_bv_field, list):
+        emit_fail("独立审计返回的 blockerVerdicts 字段不是数组，按 fail-closed 拦截", "blockerVerdicts must be a JSON array", "INVALID_AUDIT_SCHEMA")
+
+    prev_doc_chk = dict(conv_state.get("matchedDoc") or {}) if mode == "round2" else {}
+    r1_obj_chk = prev_doc_chk.get("round1") if isinstance(prev_doc_chk.get("round1"), dict) else {}
+    r1_blockers_chk = r1_obj_chk.get("blockers") if isinstance(r1_obj_chk.get("blockers"), list) else (
+        prev_doc_chk.get("blockers") if isinstance(prev_doc_chk.get("blockers"), list) else []
+    )
+    frozen_ids = [
+        str(b.get("id")).strip()
+        for b in r1_blockers_chk
+        if isinstance(b, dict) and str(b.get("id") or "").strip()
+    ]
+    frozen_id_set = set(frozen_ids)
+
+    # [P1-3 & B03] Strict bidirectional schema & set-equality closure check on Round 2 (both approve AND reject)!
     if verdict == "approve":
-        if raw_blockers_field is not None and (not isinstance(raw_blockers_field, list) or len(raw_blockers_field) > 0):
+        if isinstance(raw_blockers_field, list) and len(raw_blockers_field) > 0:
             emit_fail(
                 "独立审计返回 approve 但 blockers 非空，输出结构自相矛盾，按 fail-closed 拦截",
                 "contradictory approve output: blockers is non-empty",
                 "ROUND2_CLOSURE_VERIFICATION_FAILED" if mode == "round2" else "CONTRADICTORY_AUDIT_OUTPUT",
             )
         if mode == "round2":
-            if raw_nr_field is not None and (not isinstance(raw_nr_field, list) or len(raw_nr_field) > 0):
+            if isinstance(raw_nr_field, list) and len(raw_nr_field) > 0:
                 emit_fail(
                     "复核轮返回 approve 但 newRegressions 非空，输出结构自相矛盾，按 fail-closed 拦截",
                     "contradictory round2 approve output: newRegressions is non-empty",
                     "ROUND2_CLOSURE_VERIFICATION_FAILED",
                 )
-            prev_doc_chk = dict(conv_state.get("matchedDoc") or {})
-            r1_obj_chk = prev_doc_chk.get("round1") if isinstance(prev_doc_chk.get("round1"), dict) else {}
-            r1_blockers_chk = r1_obj_chk.get("blockers") if isinstance(r1_obj_chk.get("blockers"), list) else (
-                prev_doc_chk.get("blockers") if isinstance(prev_doc_chk.get("blockers"), list) else []
-            )
-            frozen_ids = [
-                str(b.get("id")).strip()
-                for b in r1_blockers_chk
-                if isinstance(b, dict) and str(b.get("id") or "").strip()
-            ]
             if not isinstance(raw_bv_field, list) or len(raw_bv_field) == 0:
                 emit_fail(
                     "复核轮返回 approve 但缺少非空 blockerVerdicts 闭环核验清单，按 fail-closed 拦截（不消耗复核轮次、不签发凭证）",
@@ -2422,30 +2483,57 @@ if conv_state.get("enabled") is True:
                         f"round2 approve contains unresolved or invalid blockerVerdict (id={bv_id!r}, status={bv_st!r})",
                         "ROUND2_CLOSURE_VERIFICATION_FAILED",
                     )
+                if bv_id in resolved_id_set:
+                    emit_fail(
+                        f"复核轮 blockerVerdicts 存在重复 ID {bv_id}，按 fail-closed 拦截",
+                        f"duplicate blockerVerdict id {bv_id!r} on round2 approve",
+                        "ROUND2_CLOSURE_VERIFICATION_FAILED",
+                    )
                 resolved_id_set.add(bv_id)
-            missing_frozen = [fid for fid in frozen_ids if fid not in resolved_id_set]
-            if missing_frozen:
+            if resolved_id_set != frozen_id_set:
+                missing_frozen = sorted(frozen_id_set - resolved_id_set)
+                extra_unknown = sorted(resolved_id_set - frozen_id_set)
                 emit_fail(
-                    f"复核轮返回 approve 但漏验首审冻结阻断项 {','.join(missing_frozen)}，按 fail-closed 拦截（不消耗复核轮次、不签发凭证）",
-                    f"round2 approve missing frozen blockerVerdicts for IDs: {','.join(missing_frozen)}",
+                    f"复核轮返回 approve 但 blockerVerdicts 与首审冻结 ID 集合不相等（missing={missing_frozen}, unknown={extra_unknown}），按 fail-closed 拦截（不消耗复核轮次、不签发凭证）",
+                    f"round2 approve blockerVerdicts set mismatch: missing={missing_frozen}, unknown={extra_unknown}",
                     "ROUND2_CLOSURE_VERIFICATION_FAILED",
                 )
         blockers: list[dict] = []
     else:
-        blockers = _normalize_blockers(raw_blockers_field, default_file, summary, reason, "B", 24, 480)
+        blockers = _normalize_blockers(raw_blockers_field, default_file, summary, reason, "B", 500, 480)
 
     blocker_verdicts: list[dict] = []
     if isinstance(raw_bv_field, list):
-        for bv in raw_bv_field[:32]:
-            if isinstance(bv, dict) and isinstance(bv.get("id"), str) and bv.get("id").strip():
-                st_v = bv.get("status") if bv.get("status") in ("resolved", "unresolved") else "unresolved"
-                raw_note = bv.get("note") if bv.get("note") is not None else bv.get("detail")
-                blocker_verdicts.append({
-                    "id": _clean_text(bv.get("id"), "B1", 32),
-                    "status": st_v,
-                    "note": _clean_text(raw_note, "", 300),
-                })
-    new_regressions = _normalize_blockers(raw_nr_field, default_file, summary, reason, "R", 16, 400)
+        if len(raw_bv_field) > 500:
+            emit_fail("复核轮 blockerVerdicts 条目数超过 500，按 fail-closed 拦截", "too many blockerVerdicts", "AUDIT_OUTPUT_TOO_MANY_BLOCKERS")
+        seen_bv_ids: set[str] = set()
+        for bv in raw_bv_field:
+            if not isinstance(bv, dict) or not isinstance(bv.get("id"), str) or not bv.get("id").strip():
+                if mode == "round2":
+                    emit_fail("复核轮 blockerVerdicts 包含缺失合法 id 的元素，按 fail-closed 拦截", "invalid entry in blockerVerdicts", "ROUND2_CLOSURE_VERIFICATION_FAILED")
+                continue
+            bv_id_clean = _clean_text(bv.get("id"), "B1", 32)
+            st_raw = bv.get("status")
+            if st_raw not in ("resolved", "unresolved"):
+                if mode == "round2":
+                    emit_fail(f"复核轮 blockerVerdicts[{bv_id_clean}] 状态非法 ({st_raw!r})，按 fail-closed 拦截", f"invalid blockerVerdict status {st_raw!r}", "ROUND2_CLOSURE_VERIFICATION_FAILED")
+                st_raw = "unresolved"
+            if mode == "round2" and (bv_id_clean in seen_bv_ids or (frozen_id_set and bv_id_clean not in frozen_id_set)):
+                emit_fail(f"复核轮 blockerVerdicts ID 非法或重复 ({bv_id_clean})，按 fail-closed 拦截", f"duplicate or unknown blockerVerdict id {bv_id_clean!r}", "ROUND2_CLOSURE_VERIFICATION_FAILED")
+            seen_bv_ids.add(bv_id_clean)
+            raw_note = bv.get("note") if bv.get("note") is not None else bv.get("detail")
+            blocker_verdicts.append({
+                "id": bv_id_clean,
+                "status": st_raw,
+                "note": _clean_text(raw_note, "", 300),
+            })
+        if mode == "round2" and frozen_id_set and seen_bv_ids != frozen_id_set:
+            emit_fail(
+                f"复核轮 blockerVerdicts 未完整覆盖首审冻结 ID 集合（expected={sorted(frozen_id_set)}, got={sorted(seen_bv_ids)}），按 fail-closed 拦截且不消耗复核轮次",
+                "round2 reject blockerVerdicts does not match frozen Round 1 ID set",
+                "ROUND2_CLOSURE_VERIFICATION_FAILED",
+            )
+    new_regressions = _normalize_blockers(raw_nr_field, default_file, summary, reason, "R", 500, 400)
 
     if mode == "round2":
         audit_round = 2
@@ -2453,12 +2541,19 @@ if conv_state.get("enabled") is True:
         prev_doc = dict(conv_state.get("matchedDoc") or {})
         r1_obj = prev_doc.get("round1") if isinstance(prev_doc.get("round1"), dict) else {}
         r1_blockers = r1_obj.get("blockers") if isinstance(r1_obj.get("blockers"), list) else []
-        if verdict == "reject" and not blockers:
-            unresolved_ids = {bv["id"] for bv in blocker_verdicts if bv.get("status") == "unresolved"}
-            carried = [b for b in r1_blockers if isinstance(b, dict) and b.get("id") in unresolved_ids]
-            blockers = carried + new_regressions
+        if verdict == "reject":
+            if blocker_verdicts and all(bv.get("status") == "resolved" for bv in blocker_verdicts) and not new_regressions and not blockers:
+                emit_fail(
+                    "复核轮返回 reject 但全部首审冻结项均为 resolved 且无 newRegressions 与 blockers，输出结构自相矛盾，按 error 拦截且不消耗复核轮次",
+                    "contradictory round2 reject output: all blockerVerdicts resolved and zero newRegressions/blockers",
+                    "ROUND2_CLOSURE_VERIFICATION_FAILED",
+                )
             if not blockers:
-                blockers = [{"id": "B1", "file": default_file, "issue": summary, "fix": reason}]
+                unresolved_ids = {bv["id"] for bv in blocker_verdicts if bv.get("status") == "unresolved"}
+                carried = [b for b in r1_blockers if isinstance(b, dict) and b.get("id") in unresolved_ids]
+                blockers = carried + new_regressions
+                if not blockers:
+                    blockers = [{"id": "B1", "file": default_file, "issue": summary, "fix": reason}]
         r2_entry = {
             "sha": str(conv_state.get("sha") or ""),
             "baseSha": str(conv_state.get("baseSha") or ""),
@@ -2471,6 +2566,7 @@ if conv_state.get("enabled") is True:
             "blockers": blockers,
             "fileDigests": conv_state.get("fileDigests") or {},
             "companionDigests": conv_state.get("companionDigests") or {},
+            "fileBaseDigests": conv_state.get("fileBaseDigests") or {},
             "checkedAt": checked_norm,
         }
         if conv_state.get("testCmdHash"):
@@ -2494,8 +2590,10 @@ if conv_state.get("enabled") is True:
             "updatedAt": checked_norm,
         }
         if verdict == "approve":
+            ledger_doc["scope"] = "ddl"
             ledger_doc["approvedFileDigests"] = conv_state.get("fileDigests") or {}
             ledger_doc["approvedCompanionDigests"] = conv_state.get("companionDigests") or {}
+            ledger_doc["approvedBaseDigests"] = conv_state.get("fileBaseDigests") or {}
         if conv_state.get("ticketId"):
             ledger_doc["ticketId"] = conv_state["ticketId"]
         if conv_state.get("convergenceKey"):
@@ -2519,6 +2617,7 @@ if conv_state.get("enabled") is True:
             "blockers": blockers,
             "fileDigests": conv_state.get("fileDigests") or {},
             "companionDigests": conv_state.get("companionDigests") or {},
+            "fileBaseDigests": conv_state.get("fileBaseDigests") or {},
             "checkedAt": checked_norm,
         }
         if conv_state.get("testCmdHash"):
@@ -2528,6 +2627,7 @@ if conv_state.get("enabled") is True:
             "id": conv_id,
             "kind": "blast_voucher",
             "code": "DESTRUCTIVE_DDL_LOCKED",
+            "scope": "ddl",
             "status": "converged_approved" if verdict == "approve" else "round1_rejected",
             "auditRound": 1,
             "maxAuditRounds": 2,
@@ -2542,8 +2642,10 @@ if conv_state.get("enabled") is True:
             "expiresAt": expires_norm,
         }
         if verdict == "approve":
+            ledger_doc["scope"] = "ddl"
             ledger_doc["approvedFileDigests"] = conv_state.get("fileDigests") or {}
             ledger_doc["approvedCompanionDigests"] = conv_state.get("companionDigests") or {}
+            ledger_doc["approvedBaseDigests"] = conv_state.get("fileBaseDigests") or {}
         if conv_state.get("ticketId"):
             ledger_doc["ticketId"] = conv_state["ticketId"]
         if conv_state.get("convergenceKey"):

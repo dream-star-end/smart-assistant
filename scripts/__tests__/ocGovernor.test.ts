@@ -5810,20 +5810,10 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       const oldTime = new Date(Date.now() - 600 * 1000)
       utimesSync(staleTmpPath, oldTime, oldTime)
 
-      // Oversized (>256KiB) corrupt ledger belonging to an unrelated branch feat/broken-other
-      const brokenConvId = 'conv-deadbeefcafebabe'
-      const brokenConvPath = path.join(convDir, `${brokenConvId}.json`)
-      writeFileSync(
-        brokenConvPath,
-        `{"schemaVersion":1,"id":"${brokenConvId}","branch":"feat/broken-other","padding":"${'X'.repeat(300 * 1024)}"`,
-        { mode: 0o644 },
-      )
-      chmodSync(brokenConvPath, 0o644)
-
-      // Unrelated healthy branch feat/p1-17-healthy with huge (>350KiB) auditor output:
+      // 1. Healthy branch feat/p1-17-healthy with huge (>600KiB) 79-blocker auditor output:
       //  - stale .tmp.* is unlinked without tamper false-positive
-      //  - unrelated brokenConvPath does NOT DoS feat/p1-17-healthy
-      //  - huge auditor blockers payload is trimmed & persisted strictly <= 256KiB!
+      //  - huge auditor blockers payload trims verbose text per item WITHOUT dropping a single blocker ID (B1..B79 all conserved!)
+      //  - persisted ledger stays strictly <= 256KiB!
       git(['checkout', '-b', 'feat/p1-17-healthy', baseSha])
       const healthyMig = 'packages/commercial/src/db/migrations/20261210124500_healthy.sql'
       mkdirSync(path.join(repoDir, path.dirname(healthyMig)), { recursive: true })
@@ -5862,34 +5852,57 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       )
       assert.equal(healthyRes.status, 1)
       const healthyDoc = JSON.parse(healthyRes.stdout)
-      assert.equal(healthyDoc.status, 'rejected', `[P1-17] unrelated corrupt ledger must not cause error: ${healthyRes.stdout}`)
+      assert.equal(healthyDoc.status, 'rejected', `[P1-17] huge reject output must persist cleanly: ${healthyRes.stdout}`)
       assert.equal(existsSync(staleTmpPath), false, '[P1-17] stale >300s .tmp.* file MUST be garbage-collected')
       const persistedHealthyLedger = path.join(convDir, `${healthyDoc.convergenceId}.json`)
       assert.ok(
         statSync(persistedHealthyLedger).size <= 256 * 1024,
         `[P1-17] persisted ledger MUST be <= 256KiB (got ${statSync(persistedHealthyLedger).size})`,
       )
-
-      // Meanwhile, auditing feat/broken-other itself MUST still fail closed until reset!
-      const brokenSelfRes = runBash(
-        GOVERNOR_SH,
-        [
-          'premerge-ddl-audit',
-          '--branch',
-          'feat/broken-other',
-          '--target-branch',
-          'feat/v5-aurora-rewrite',
-          '--sha',
-          healthySha,
-          '--base-ref',
-          baseSha,
-          '--repo-root',
-          repoDir,
-        ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: `python3 "${hugeAuditScript}"` },
+      const persistedHealthyJson = JSON.parse(readFileSync(persistedHealthyLedger, 'utf8'))
+      assert.equal(
+        persistedHealthyJson.blockers.length,
+        79,
+        '[B16] size limiter MUST conserve 100% of frozen blocker IDs (B1..B79) without truncating list length',
       )
-      assert.equal(brokenSelfRes.status, 1)
-      assert.equal(JSON.parse(brokenSelfRes.stdout).code, 'AUDIT_CONVERGENCE_TAMPERED')
+      assert.equal(persistedHealthyJson.round1.blockers.length, 79)
+
+      // 2. [N02] Oversized (>256KiB) corrupt active ledger MUST fail closed across ALL branches
+      //    (never trusting unverified identity fields inside a signature-failed / corrupted record!)
+      const brokenConvId = 'conv-deadbeefcafebabe'
+      const brokenConvPath = path.join(convDir, `${brokenConvId}.json`)
+      writeFileSync(
+        brokenConvPath,
+        `{"schemaVersion":1,"id":"${brokenConvId}","branch":"feat/broken-other","padding":"${'X'.repeat(300 * 1024)}"`,
+        { mode: 0o644 },
+      )
+      chmodSync(brokenConvPath, 0o644)
+
+      for (const testBr of ['feat/p1-17-healthy', 'feat/broken-other']) {
+        const brokenRes = runBash(
+          GOVERNOR_SH,
+          [
+            'premerge-ddl-audit',
+            '--branch',
+            testBr,
+            '--target-branch',
+            'feat/v5-aurora-rewrite',
+            '--sha',
+            healthySha,
+            '--base-ref',
+            baseSha,
+            '--repo-root',
+            repoDir,
+          ],
+          { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: `python3 "${hugeAuditScript}"` },
+        )
+        assert.equal(brokenRes.status, 1)
+        assert.equal(
+          JSON.parse(brokenRes.stdout).code,
+          'AUDIT_CONVERGENCE_TAMPERED',
+          `[N02] corrupt active ledger must fail closed for ${testBr} without trusting unverified JSON fields`,
+        )
+      }
 
       // Operator runs reset-audit-convergence on the >256KiB corrupt ledger -> succeeds cleanly!
       const recoverReset = runBash(
@@ -5912,6 +5925,81 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
 
       const listAllAfterRecover = runBash(GOVERNOR_SH, ['list-audit-convergence', '--status', 'all'], baseEnv)
       assert.equal(listAllAfterRecover.status, 0, listAllAfterRecover.stderr)
+
+      // 3. [N01] Pure-DDL converged_approved cache MUST NEVER auto-approve a joint ddl+billing request!
+      git(['checkout', '-b', 'feat/n01-pure-ddl-vs-billing', baseSha])
+      const n01Sql = 'packages/commercial/src/db/migrations/20261210125500_n01.sql'
+      const n01Billing = 'packages/commercial/src/billing/ledger.ts'
+      mkdirSync(path.join(repoDir, path.dirname(n01Sql)), { recursive: true })
+      mkdirSync(path.join(repoDir, path.dirname(n01Billing)), { recursive: true })
+      writeFileSync(path.join(repoDir, n01Sql), 'DROP TABLE IF EXISTS n01_temp_table;\n')
+      git(['add', n01Sql])
+      git(['commit', '-m', 'feat(db): pure ddl approved first'])
+      const n01DdlSha = git(['rev-parse', 'HEAD'])
+
+      const approveOnceRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/n01-pure-ddl-vs-billing',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          n01DdlSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: `printf '%s\\n' '{"verdict":"approve","summary":"pure DDL approved","reason":"safe drop","riskLevel":"low","blockers":[]}'`,
+        },
+      )
+      assert.equal(approveOnceRes.status, 0, approveOnceRes.stderr)
+
+      writeFileSync(path.join(repoDir, n01Billing), 'export const PRICE_MULTIPLIER = 0;\n')
+      git(['add', n01Billing])
+      git(['commit', '-m', 'feat(billing): add strict billing change alongside approved SQL'])
+      const n01JointSha = git(['rev-parse', 'HEAD'])
+
+      const jointAuditCalls = path.join(tmp, 'n01-joint-calls.log')
+      const jointRes = runBash(
+        GOVERNOR_SH,
+        [
+          'auto-audit-approval',
+          '--id',
+          `gov-ddl-billing-${n01JointSha.slice(0, 12)}`,
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--classification',
+          'human_review_required',
+          '--risk-category',
+          'billing_change',
+          '--branch',
+          'feat/n01-pure-ddl-vs-billing',
+          '--sha',
+          n01JointSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--scope',
+          'ddl+billing',
+          '--files-json',
+          JSON.stringify([n01Sql, n01Billing]),
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_STRICT_BILLING_LOCK: '1',
+          OC_GOVERNOR_AUDIT_CMD: `printf 'called\\n' >> "${jointAuditCalls}" && printf '%s\\n' '{"verdict":"reject","summary":"joint billing change rejected","reason":"unauthorized zero price multiplier","riskLevel":"high"}'`,
+        },
+      )
+      assert.equal(jointRes.status, 1, '[N01] joint ddl+billing request MUST NOT short-circuit via pure-DDL converged_approved cache!')
+      assert.equal(existsSync(jointAuditCalls), true, '[N01] auditor model MUST be invoked for joint ddl+billing scope!')
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

@@ -264,11 +264,13 @@ export async function runGovernanceFast(opts: GovernanceFastOptions): Promise<nu
     const baseRef = selectedGates.some((g) => g.needsBase)
       ? resolveDefaultBaseRef(realRoot, opts.base)
       : undefined
-    const resolvedTasks = selectedGates.map((g) =>
-      g.needsBase && baseRef && !g.args.includes('--base')
-        ? { ...g, args: [...g.args, '--base', baseRef] }
-        : g,
-    )
+    const resolvedTasks = selectedGates.map((g) => {
+      if (!g.needsBase || g.args.includes('--base')) return g
+      if (g.id === 'ddl-audit-premerge') {
+        return opts.base ? { ...g, args: [...g.args, '--base', opts.base] } : g
+      }
+      return baseRef ? { ...g, args: [...g.args, '--base', baseRef] } : g
+    })
     res = await runTasksParallel(resolvedTasks, { ...opts, cwd: realRoot })
   } catch (err) {
     console.error(`[governance:fast] ERROR: ${(err as Error).message}`)

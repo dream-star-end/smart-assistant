@@ -198,7 +198,28 @@ PY
 die_usage() { echo "✗ [oc-governor] $*" >&2; exit 2; }
 die_gate() { echo "✗ [oc-governor] $*" >&2; exit 1; }
 actor_name() { id -un 2>/dev/null || echo "unknown"; }
-now_iso() { [[ -n "${OC_GOVERNOR_NOW_ISO:-}" ]] && printf '%s\n' "$OC_GOVERNOR_NOW_ISO" || date -u +%Y-%m-%dT%H:%M:%SZ; }
+_gov_root_is_opt() {
+  case "${GOV_ROOT:-/opt/openclaude/harness-gate}" in
+    /opt/openclaude|/opt/openclaude/*) return 0 ;;
+  esac
+  local _rp=""
+  _rp="$(readlink -f -- "${GOV_ROOT:-/opt/openclaude/harness-gate}" 2>/dev/null || true)"
+  case "$_rp" in
+    /opt/openclaude|/opt/openclaude/*) return 0 ;;
+  esac
+  return 1
+}
+if _gov_root_is_opt; then
+  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  unset OC_GOVERNOR_NOW_ISO
+fi
+now_iso() {
+  if ! _gov_root_is_opt && [[ -n "${OC_GOVERNOR_NOW_ISO:-}" ]]; then
+    printf '%s\n' "$OC_GOVERNOR_NOW_ISO"
+  else
+    date -u +%Y-%m-%dT%H:%M:%SZ
+  fi
+}
 
 append_audit_safe() {
   local payload="$1"
@@ -1724,6 +1745,13 @@ def _git_blob_digest_at_commit(repo_dir: str, c_sha: str, rel_p: str) -> str | N
 def _resolve_verified_merge_base_in_repo(repo_dir: str, c_sha: str, resolved_base_sha: str, base_ref_arg: str) -> tuple[bool, str]:
     if not repo_dir or not os.path.isdir(repo_dir) or not SHA40_RE.fullmatch(c_sha):
         return False, ""
+    def _is_true_root(sha_v: str) -> bool:
+        shw = run_git(repo_dir, ["rev-parse", "--is-shallow-repository"])
+        if shw is None or shw.returncode != 0 or shw.stdout.strip() != "false":
+            return False
+        rl = run_git(repo_dir, ["rev-list", "--parents", "-n", "1", sha_v])
+        return rl is not None and rl.returncode == 0 and len(rl.stdout.strip().split()) == 1
+
     if base_ref_arg.strip():
         b_sha = resolved_base_sha.strip()
         if not SHA40_RE.fullmatch(b_sha):
@@ -1740,8 +1768,7 @@ def _resolve_verified_merge_base_in_repo(repo_dir: str, c_sha: str, resolved_bas
                 pr = run_git(repo_dir, ["rev-parse", "--verify", f"{c_sha}^^{{commit}}"])
                 if pr is not None and pr.returncode == 0 and SHA40_RE.fullmatch(pr.stdout.strip()):
                     return True, pr.stdout.strip()
-                rl = run_git(repo_dir, ["rev-list", "--parents", "-n", "1", c_sha])
-                if rl is not None and rl.returncode == 0 and len(rl.stdout.strip().split()) == 1:
+                if _is_true_root(c_sha):
                     return True, ""
             return False, ""
         return True, mb_sha
@@ -1750,8 +1777,7 @@ def _resolve_verified_merge_base_in_repo(repo_dir: str, c_sha: str, resolved_bas
     pr = run_git(repo_dir, ["rev-parse", "--verify", f"{c_sha}^^{{commit}}"])
     if pr is not None and pr.returncode == 0 and SHA40_RE.fullmatch(pr.stdout.strip()):
         return True, pr.stdout.strip()
-    rl = run_git(repo_dir, ["rev-list", "--parents", "-n", "1", c_sha])
-    if rl is not None and rl.returncode == 0 and len(rl.stdout.strip().split()) == 1:
+    if _is_true_root(c_sha):
         return True, ""
     return False, ""
 
@@ -2912,12 +2938,14 @@ vals = [
     "1" if d.get("allowWholeCommit") is True else "0",
     str(d.get("ticketId") or ""),
     str(d.get("baseSha") or ""),
+    str(d.get("scope") or ""),
 ]
 sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
 ' "$doc_json")
   local doc_kind="${_doc_fields[0]}" doc_code="${_doc_fields[1]}" doc_branch="${_doc_fields[2]}"
   local doc_sha="${_doc_fields[3]}" doc_files_json="${_doc_fields[4]}" doc_summary="${_doc_fields[5]}"
   local doc_allow_whole="${_doc_fields[6]}" doc_ticket="${_doc_fields[7]}" doc_base_sha="${_doc_fields[8]}"
+  local doc_scope="${_doc_fields[9]}"
   [[ "$doc_allow_whole" == "1" ]] && allow_whole_commit=1
   local eff_ticket="${ticket_id:-$doc_ticket}"
   local eff_base_ref="${base_ref:-$doc_base_sha}"
@@ -2942,6 +2970,7 @@ sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
     local -a audit_args=(
       --kind "$doc_kind"
       --code "$doc_code"
+      --scope "$doc_scope"
       --branch "$doc_branch"
       --approval-id "$id"
       --repo-root "$repo_root"
@@ -3010,7 +3039,7 @@ def attach_conv_meta(dst: dict, src: dict):
         dst["code"] = src["code"].strip()[:80]
     if isinstance(src.get("blockers"), list):
         clean_b = []
-        for idx, b in enumerate(src["blockers"][:24], start=1):
+        for idx, b in enumerate(src["blockers"][:500], start=1):
             if isinstance(b, dict):
                 clean_b.append({
                     "id": str(b.get("id") or f"B{idx}").strip()[:32],
@@ -3020,9 +3049,9 @@ def attach_conv_meta(dst: dict, src: dict):
                 })
         dst["blockers"] = clean_b
     if isinstance(src.get("blockerVerdicts"), list):
-        dst["blockerVerdicts"] = [bv for bv in src["blockerVerdicts"][:32] if isinstance(bv, dict)]
+        dst["blockerVerdicts"] = [bv for bv in src["blockerVerdicts"][:500] if isinstance(bv, dict)]
     if isinstance(src.get("newRegressions"), list):
-        dst["newRegressions"] = [nr for nr in src["newRegressions"][:16] if isinstance(nr, dict)]
+        dst["newRegressions"] = [nr for nr in src["newRegressions"][:500] if isinstance(nr, dict)]
 
 doc = None
 if not missing and raw.strip():
@@ -3611,6 +3640,10 @@ try:
         is_rst = bool(CONV_RESET_RE.fullmatch(ent))
         if not is_act and not is_rst:
             sys.stderr.write(f"TAMPERED_CONVERGENCE_ENTRY: {ent}\n"); sys.exit(1)
+        if status_filter == "active" and is_rst:
+            if (lst_ent.st_mode & 0o022) != 0 or (in_opt and lst_ent.st_uid != 0):
+                sys.stderr.write(f"UNSAFE_CONVERGENCE_FILE: {ent}\n"); sys.exit(1)
+            continue
         ffd = os.open(ent, file_flags, dir_fd=cur_fd)
         try:
             fst = os.fstat(ffd)
@@ -3815,9 +3848,29 @@ try:
     if len(payload) > MAX_CONV_BYTES:
         archived.pop("round1", None)
         archived.pop("round2", None)
-        archived["blockers"] = (archived.get("blockers") or [])[:8]
+        archived.pop("approvedFileDigests", None)
+        archived.pop("approvedCompanionDigests", None)
+        archived.pop("approvedBaseDigests", None)
+        archived["files"] = [str(x)[:240] for x in (archived.get("files") or [])[:64]]
+        archived["blockers"] = [
+            {
+                "id": str(b.get("id") or "B1")[:32],
+                "file": str(b.get("file") or "")[:160],
+                "issue": str(b.get("issue") or "")[:120],
+                "fix": str(b.get("fix") or "")[:120],
+            }
+            for b in (archived.get("blockers") or [])[:32]
+            if isinstance(b, dict)
+        ]
         archived["sha256"] = compute_conv(archived)
-        payload = (json.dumps(archived, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        payload = (json.dumps(archived, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(payload) > MAX_CONV_BYTES:
+        archived["files"] = []
+        archived["blockers"] = []
+        archived["sha256"] = compute_conv(archived)
+        payload = (json.dumps(archived, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(payload) > MAX_CONV_BYTES:
+        raise RuntimeError(f"reset archive exceeds MAX_CONV_BYTES ({len(payload)})")
 
     tmp_name = f".{arch_name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     create_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -3950,28 +4003,49 @@ rc_c, _ = git_txt(["rev-parse", "--verify", f"{sha}^{{commit}}"])
 if rc_c != 0:
     emit_err("GIT_COMMIT_UNVERIFIED", f"commit {sha} not found in repository {repo_root}")
 
+def _is_true_root_commit(sha_v: str) -> bool:
+    rc_s, out_s = git_txt(["rev-parse", "--is-shallow-repository"])
+    if rc_s != 0 or out_s != "false":
+        return False
+    rc_rl, out_rl = git_txt(["rev-list", "--parents", "-n", "1", sha_v])
+    return rc_rl == 0 and len(out_rl.split()) == 1
+
 resolved_base = ""
 if base_ref.strip():
     rc_b, out_b = git_txt(["rev-parse", "--verify", f"{base_ref.strip()}^{{commit}}"])
     if rc_b != 0 or not SHA40_RE.fullmatch(out_b):
         emit_err("UNRESOLVED_BASE_REF", f"explicit --base-ref {base_ref!r} could not be resolved as a commit")
-    resolved_base = out_b if out_b != sha else ""
     if out_b == sha:
         rc_p, out_p = git_txt(["rev-parse", "--verify", f"{sha}^^{{commit}}"])
         if rc_p == 0 and SHA40_RE.fullmatch(out_p):
             resolved_base = out_p
+        elif _is_true_root_commit(sha):
+            resolved_base = ""
+        else:
+            emit_err("UNRESOLVED_BASE_REF", f"cannot resolve parent/root baseline when --base-ref equals --sha ({sha})")
+    else:
+        rc_mb, out_mb = git_txt(["merge-base", out_b, sha])
+        if rc_mb != 0 or not SHA40_RE.fullmatch(out_mb):
+            emit_err("UNRESOLVED_MERGE_BASE", f"unable to compute merge-base between {out_b} and {sha}")
+        resolved_base = out_mb
 else:
+    found_trunk = ""
     for cand_ref in (f"origin/{target_br}", f"refs/heads/{target_br}"):
         rc_ref, _ = git_txt(["rev-parse", "--verify", f"{cand_ref}^{{commit}}"])
         if rc_ref == 0:
-            rc_mb, out_mb = git_txt(["merge-base", cand_ref, sha])
-            if rc_mb == 0 and SHA40_RE.fullmatch(out_mb) and out_mb != sha:
-                resolved_base = out_mb
-                break
-    if not resolved_base:
-        rc_p, out_p = git_txt(["rev-parse", "--verify", f"{sha}^^{{commit}}"])
-        if rc_p == 0 and SHA40_RE.fullmatch(out_p) and out_p != sha:
-            resolved_base = out_p
+            found_trunk = cand_ref
+            break
+    if found_trunk:
+        rc_mb, out_mb = git_txt(["merge-base", found_trunk, sha])
+        if rc_mb != 0 or not SHA40_RE.fullmatch(out_mb):
+            emit_err("UNRESOLVED_MERGE_BASE", f"unable to compute merge-base between {found_trunk} and {sha}")
+        resolved_base = out_mb if out_mb != sha else ""
+        if out_mb == sha:
+            resolved_base = sha
+    elif _is_true_root_commit(sha):
+        resolved_base = ""
+    else:
+        emit_err("UNRESOLVED_TRUNK_BASE", f"missing target trunk reference (origin/{target_br} or refs/heads/{target_br}); fetch target trunk or pass --base-ref")
 
 diff_cmd = ["diff", "-z", "--name-status", f"{resolved_base}...{sha}"] if resolved_base else ["diff-tree", "--no-commit-id", "--root", "-r", "-z", "--name-status", sha]
 d_res = subprocess.run(["git", "-C", repo_root, "-c", "safe.directory=*", *diff_cmd], capture_output=True)

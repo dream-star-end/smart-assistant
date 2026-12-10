@@ -99,12 +99,7 @@ fi
 [[ -f "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" ]] || \
   fail "missing required gate script: scripts/check-ddl-audit-premerge.ts"
 
-_gov_root="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
-_enforce_ddl_env="${OC_V5_PREMERGE_DDL_AUDIT_ENFORCE:-}"
-if [[ -e "$_gov_root/control/single-trunk-dogfood.json" || -L "$_gov_root/control/single-trunk-dogfood.json" ]]; then
-  _enforce_ddl_env="1"
-fi
-
+# Real pushes to $PROTECTED_REF are NEVER offline CI checks: unconditionally enforce host DDL governor presence.
 if (( is_root_initial_push == 1 )); then
   mapfile -d '' -t _root_mig_files < <(
     git diff-tree --no-commit-id --root -r -z --name-only "$target_local_sha" -- 'packages/commercial/src/db/migrations/*.sql' 2>/dev/null || true
@@ -120,22 +115,14 @@ if (( is_root_initial_push == 1 )); then
     fi
   fi
   say "checking pre-merge DDL automatic audit (initial root commit ${target_local_sha:0:12})..."
-  if [[ "$_enforce_ddl_env" == "1" ]]; then
-    OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --head "$target_local_sha"
-  else
-    run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --head "$target_local_sha"
-  fi
+  OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --head "$target_local_sha"
 else
   [[ -n "$base_ref" ]] || fail "unable to resolve non-empty base_ref for $PROTECTED_REF"
   say "checking PG migration safety (base ${base_ref:0:12})..."
   run_tsx "$REPO_ROOT/scripts/check-pg-migration-safety.ts" --base "$base_ref"
 
   say "checking pre-merge DDL automatic audit (base ${base_ref:0:12}..${target_local_sha:0:12})..."
-  if [[ "$_enforce_ddl_env" == "1" ]]; then
-    OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
-  else
-    run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
-  fi
+  OC_V5_PREMERGE_DDL_AUDIT_ENFORCE=1 run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
 fi
 
 # 4-6. Legacy full governance pre-push checks (opt-in only via V5_SELFHOST_FULL_PRE_PUSH=1).

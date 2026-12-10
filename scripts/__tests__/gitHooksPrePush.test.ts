@@ -214,7 +214,7 @@ test('default slim fast-forward push runs pg-migration-safety and ddl-audit-prem
   const calls = f.readLog()
   assert.deepEqual(calls, [
     `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`,
-    `tsx:check-ddl-audit-premerge.ts:--base ${f.baseSha} --head ${f.headSha}`,
+    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base ${f.baseSha} --head ${f.headSha}`,
   ])
 })
 
@@ -240,7 +240,10 @@ test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 runs migration-safety + ddl-audit-preme
   const calls = f.readLog()
   assert.equal(calls.length, 5, JSON.stringify(calls))
   assert.equal(calls[0], `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`)
-  assert.equal(calls[1], `tsx:check-ddl-audit-premerge.ts:--base ${f.baseSha} --head ${f.headSha}`)
+  assert.equal(
+    calls[1],
+    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base ${f.baseSha} --head ${f.headSha}`,
+  )
   assert.match(calls[2]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
   assert.equal(calls[3], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
   assert.equal(calls[4], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
@@ -278,7 +281,7 @@ test('falls back to origin/feat/v5-aurora-rewrite as base_ref when remote sha is
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(f.readLog(), [
     'tsx:check-pg-migration-safety.ts:--base origin/feat/v5-aurora-rewrite',
-    `tsx:check-ddl-audit-premerge.ts:--base origin/feat/v5-aurora-rewrite --head ${f.headSha}`,
+    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base origin/feat/v5-aurora-rewrite --head ${f.headSha}`,
   ])
 })
 

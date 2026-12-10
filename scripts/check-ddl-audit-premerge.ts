@@ -302,16 +302,39 @@ export function collectChangedDdlMigrations(
   }
 
   let resolvedBase = ''
-  if (opts.base) {
-    const baseRes = runGitSync(opts.root, ['rev-parse', '--verify', `${opts.base}^{commit}`], env)
+  const envBaseCandidate = [
+    env.OC_V5_GOVERNANCE_BASE_REF?.trim(),
+    env.GITHUB_EVENT_BEFORE?.trim(),
+  ].find((v): v is string => Boolean(v) && !/^0+$/.test(v))
+  const effectiveExplicitBase = opts.base || envBaseCandidate || ''
+
+  if (effectiveExplicitBase) {
+    const baseRes = runGitSync(
+      opts.root,
+      ['rev-parse', '--verify', `${effectiveExplicitBase}^{commit}`],
+      env,
+    )
     const baseSha = baseRes.status === 0 ? baseRes.stdout.trim() : ''
     if (!SHA40_RE.test(baseSha)) {
-      throw new Error(`unable to resolve --base commit '${opts.base}' in ${opts.root}`)
+      throw new Error(`unable to resolve --base commit '${effectiveExplicitBase}' in ${opts.root}`)
     }
-    if (opts.base === 'HEAD' && baseSha === headSha && isTrueRootCommitRepo(opts.root, headSha, env)) {
+    if (
+      effectiveExplicitBase === 'HEAD' &&
+      baseSha === headSha &&
+      isTrueRootCommitRepo(opts.root, headSha, env)
+    ) {
       resolvedBase = ''
+    } else if (baseSha === headSha) {
+      resolvedBase = headSha
     } else {
-      resolvedBase = baseSha
+      const mbRes = runGitSync(opts.root, ['merge-base', baseSha, headSha], env)
+      const mbSha = mbRes.status === 0 ? mbRes.stdout.trim() : ''
+      if (!SHA40_RE.test(mbSha)) {
+        throw new Error(
+          `unable to compute merge-base between '${effectiveExplicitBase}' (${baseSha}) and '${headSha}' in ${opts.root}`,
+        )
+      }
+      resolvedBase = mbSha
     }
   } else {
     const cleanTarget = opts.targetBranch.replace(/^(?:refs\/heads\/|origin\/)/, '')
@@ -627,8 +650,20 @@ export function runDdlAuditPremerge(
 
     // Also inspect staged Git index (:path) so a staged destructive SQL masked by a safe working-tree edit can never slip through!
     for (const df of dirtyDdlFiles) {
-      const idxShow = runGitSync(opts.root, ['show', `:${df}`], env)
-      if (idxShow.status === 0) {
+      const inIndexRes = runGitSync(opts.root, ['ls-files', '--error-unmatch', '--', df], env)
+      const isInIndex = inIndexRes.status === 0
+      if (inIndexRes.error) {
+        return failDirty(`无法读取 Git 暂存区索引元数据 (${df}): ${inIndexRes.error.message}`)
+      }
+      if (isInIndex) {
+        const idxShow = runGitSync(opts.root, ['show', `:${df}`], env)
+        if (idxShow.status !== 0 || idxShow.error) {
+          const errDetail =
+            idxShow.error?.message ||
+            (idxShow.stderr || '').trim() ||
+            `git show :${df} exited with ${idxShow.status}`
+          return failDirty(`无法完整读取已暂存的 Git 索引对象 (:${df}): ${errDetail}`)
+        }
         const indexSql = idxShow.stdout
         const idxRes = spawnSync(
           govBin,

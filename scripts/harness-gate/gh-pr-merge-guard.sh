@@ -39,6 +39,7 @@ if [[ "${OC_GH_MERGE_GUARD_SIMULATE_INSTALLED:-0}" == "1" ]]; then
 fi
 
 if (( _is_system_installed == 1 )); then
+  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   REAL_GH="/usr/bin/gh"
   GOV_ROOT="/opt/openclaude/harness-gate"
   GOV_BIN="/opt/openclaude/harness-gate/bin/oc-governor"
@@ -47,7 +48,8 @@ if (( _is_system_installed == 1 )); then
   unset OC_REAL_GH_BIN OC_GOVERNOR_ROOT OC_V5_GOVERNOR_BIN OC_DOGFOOD_REPO_ROOT \
     OC_GH_MERGE_GUARD_FORCE OC_GH_MERGE_GUARD_TRUNK_BRANCH \
     OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER OC_GOVERNOR_TEST_HOSTNAME \
-    OC_GOVERNOR_AUDIT_CMD OC_GOVERNOR_AUDIT_BIN OC_V5_DISABLE_AGENT_AUTO_AUDIT
+    OC_GOVERNOR_AUDIT_CMD OC_GOVERNOR_AUDIT_BIN OC_V5_DISABLE_AGENT_AUTO_AUDIT \
+    OC_GOVERNOR_NOW_ISO OC_EXPECTED_REPO_SLUG
 else
   REAL_GH="${OC_REAL_GH_BIN:-/usr/bin/gh}"
   GOV_ROOT="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
@@ -188,7 +190,17 @@ while (( idx < argc )); do
       while (( k < local_len )); do
         ch="${arg:k:1}"
         case "$ch" in
-          h) effective_help=1 ;;
+          h)
+            if (( k + 1 < local_len )) && [[ "${arg:k+1:1}" == "=" ]]; then
+              _parse_pflag_bool "${arg:k+2}"
+              if (( _BOOL_OUT == 1 )); then effective_help=1
+              elif (( _BOOL_OUT == 0 )); then effective_help=0
+              else effective_help=0; saw_malformed_bool=1
+              fi
+              break
+            fi
+            effective_help=1
+            ;;
           R)
             if (( k + 1 < local_len )); then
               cli_repo_raw="${arg:k+1}"
@@ -229,7 +241,17 @@ while (( idx < argc )); do
       while (( k < local_len )); do
         ch="${arg:k:1}"
         case "$ch" in
-          h) effective_help=1 ;;
+          h)
+            if (( k + 1 < local_len )) && [[ "${arg:k+1:1}" == "=" ]]; then
+              _parse_pflag_bool "${arg:k+2}"
+              if (( _BOOL_OUT == 1 )); then effective_help=1
+              elif (( _BOOL_OUT == 0 )); then effective_help=0
+              else effective_help=0; saw_malformed_bool=1
+              fi
+              break
+            fi
+            effective_help=1
+            ;;
           R)
             if (( k + 1 < local_len )); then
               cli_repo_raw="${arg:k+1}"
@@ -388,7 +410,17 @@ while (( idx < argc )); do
       while (( k < local_len )); do
         ch="${arg:k:1}"
         case "$ch" in
-          h) effective_help=1 ;;
+          h)
+            if (( k + 1 < local_len )) && [[ "${arg:k+1:1}" == "=" ]]; then
+              _parse_pflag_bool "${arg:k+2}"
+              if (( _BOOL_OUT == 1 )); then effective_help=1
+              elif (( _BOOL_OUT == 0 )); then effective_help=0
+              else effective_help=0; saw_malformed_bool=1
+              fi
+              break
+            fi
+            effective_help=1
+            ;;
           m) eff_merge=1 ;;
           s) eff_squash=1 ;;
           r) eff_rebase=1 ;;
@@ -634,18 +666,22 @@ if [[ "$_df_state" == "invalid_config" ]]; then
 fi
 
 # ── Inspect PR metadata via REAL_GH (fail-closed on any view error) ──────────
-declare -a view_args=(pr view)
-[[ -n "$pr_sel" ]] && view_args+=("$pr_sel")
-(( ${#repo_args[@]} > 0 )) && view_args+=("${repo_args[@]}")
-view_args+=(--json number,url,baseRefName,baseRefOid,headRefName,headRefOid)
+declare -a view_base_args=(pr view)
+[[ -n "$pr_sel" ]] && view_base_args+=("$pr_sel")
+(( ${#repo_args[@]} > 0 )) && view_base_args+=("${repo_args[@]}")
 
 pr_view_err_file="$(mktemp "${TMPDIR:-/tmp}/oc-gh-merge-guard.XXXXXX")"
 cleanup_tmp() { rm -f -- "$pr_view_err_file" 2>/dev/null || true; }
 trap cleanup_tmp EXIT
 
 set +e
-pr_json="$("$REAL_GH" "${view_args[@]}" 2>"$pr_view_err_file")"
+pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid,isMergeQueueEnabled 2>"$pr_view_err_file")"
 pr_rc=$?
+if [[ "$pr_rc" -ne 0 ]] && grep -qi 'isMergeQueueEnabled' "$pr_view_err_file" 2>/dev/null; then
+  : >"$pr_view_err_file"
+  pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid 2>"$pr_view_err_file")"
+  pr_rc=$?
+fi
 set -e
 
 if [[ "$pr_rc" -ne 0 || -z "${pr_json// /}" ]]; then
@@ -736,6 +772,12 @@ if is_commercial_trunk and not (df_state == "active" and trunk_norm == base_ref)
     sys.exit(21)
 
 is_protected_trunk = is_commercial_trunk or is_configured_trunk
+is_mq = doc.get("isMergeQueueEnabled") is True
+if is_protected_trunk and is_mq:
+    sys.stderr.write(
+        f"GitHub Merge Queue is enabled on protected trunk {base_ref}; gh pr merge would defer asynchronously via enablePullRequestAutoMerge without re-verifying final merge-group DDL checks\n"
+    )
+    sys.exit(5)
 
 vals = [
     "1" if is_protected_trunk else "0",
@@ -760,6 +802,9 @@ elif [[ "$_parse_rc" -eq 3 ]]; then
   exit 1
 elif [[ "$_parse_rc" -eq 4 ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: PR repository slug mismatch between URL and -R/--repo\n' >&2
+  exit 1
+elif [[ "$_parse_rc" -eq 5 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: protected single-trunk PR targets a Merge Queue branch (deferred queue auto-merge is blocked until server-side merge_group DDL status is enforced)\n' >&2
   exit 1
 elif [[ "$_parse_rc" -ne 0 ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: malformed PR metadata returned by gh pr view (require valid 40-hex baseRefOid & headRefOid)\n' >&2
@@ -809,10 +854,10 @@ if [[ -z "${origin_url// /}" ]]; then
   exit 1
 fi
 
-if ! python3 - "$origin_url" "$targetRepoSlug" "$cli_repo_raw" <<'PY'
+if ! python3 - "$origin_url" "$targetRepoSlug" "$cli_repo_raw" "$_is_system_installed" <<'PY'
 import os, re, sys
 
-origin_url, target_slug, cli_repo_raw = [s.strip() for s in sys.argv[1:4]]
+origin_url, target_slug, cli_repo_raw, sys_inst = [s.strip() for s in sys.argv[1:5]]
 m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", origin_url, re.IGNORECASE)
 if m:
     origin_slug = m.group(1).lower()
@@ -822,9 +867,12 @@ if m:
             f"but local REPO_DIR origin is {origin_slug}\n"
         )
         sys.exit(1)
+elif sys_inst == "1":
+    sys.stderr.write(
+        f"✗ [gh-pr-merge-guard] FAIL-CLOSED: installed guard requires an authoritative GitHub origin URL in REPO_DIR (got {origin_url!r})\n"
+    )
+    sys.exit(1)
 elif cli_repo_raw:
-    # Local bare-repo test origin: if caller passed a local path in -R that differs from origin_url, or
-    # if OC_EXPECTED_REPO_SLUG is configured, enforce match.
     exp = (os.environ.get("OC_EXPECTED_REPO_SLUG") or "").strip().lower()
     if exp and target_slug and target_slug.lower() != exp:
         sys.stderr.write(
@@ -945,6 +993,7 @@ cleanup_all() {
 }
 trap cleanup_all EXIT
 
+pr_conv_key="pr:${targetRepoSlug:-local}:${pr_num}"
 set +e
 gov_out="$(
   OC_GOVERNOR_ROOT="$GOV_ROOT" "$GOV_BIN" premerge-ddl-audit \
@@ -952,6 +1001,7 @@ gov_out="$(
     --target-branch "$baseRefName" \
     --sha "$headRefOid" \
     --base-ref "$merge_base_sha" \
+    --convergence-key "$pr_conv_key" \
     --repo-root "$REPO_DIR" 2>"$gov_err_file"
 )"
 gov_rc=$?
