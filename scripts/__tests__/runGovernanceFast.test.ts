@@ -88,10 +88,19 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     const coreIds = new Set(CORE_GOVERNANCE_GATES.map((g) => g.id))
     const legacyIds = new Set(LEGACY_GOVERNANCE_GATES.map((g) => g.id))
 
-    // Must retain hard safety bottom lines in default fast gate
+    // Must retain hard mechanical safety bottom lines in default fast gate (OCV5-1194: zero LLM audit gates)
     assert.ok(coreIds.has('security-sast'), 'missing check-security-sast in default gates')
     assert.ok(coreIds.has('pg-migration-safety'), 'missing check-pg-migration-safety in default gates')
-    assert.ok(coreIds.has('ddl-audit-premerge'), 'missing check-ddl-audit-premerge in default gates')
+    assert.equal(
+      coreIds.has('ddl-audit-premerge'),
+      false,
+      'ddl-audit-premerge must NOT be in default CORE_GOVERNANCE_GATES',
+    )
+    assert.equal(
+      legacyIds.has('ddl-audit-premerge'),
+      true,
+      'ddl-audit-premerge should remain opt-in via --legacy-all',
+    )
     assert.ok(coreIds.has('context-static'), 'missing check-context-static in default gates')
 
     const sastGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'security-sast')
@@ -102,7 +111,7 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     assert.equal(pgGate?.script, 'scripts/check-pg-migration-safety.ts')
     assert.equal(pgGate?.needsBase, true)
 
-    const ddlPremergeGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'ddl-audit-premerge')
+    const ddlPremergeGate = LEGACY_GOVERNANCE_GATES.find((g) => g.id === 'ddl-audit-premerge')
     assert.equal(ddlPremergeGate?.script, 'scripts/check-ddl-audit-premerge.ts')
     assert.deepEqual(ddlPremergeGate?.args, [])
     assert.equal(ddlPremergeGate?.needsBase, true)
@@ -420,11 +429,11 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     assert.equal(resolveDefaultBaseRef(dir), 'HEAD~1')
   })
 
-  test('executes real ddl-audit-premerge gate in CORE_GOVERNANCE_GATES: zero-overhead pass without SQL and blocks rejected SQL migration', async (t) => {
+  test('ddl-audit-premerge is excluded from default CORE_GOVERNANCE_GATES and still runs under --legacy-all', async (t) => {
     const { dir, git } = makeTempGitRepo(t)
-    writeStubGates(dir, CORE_GOVERNANCE_GATES, new Set(['ddl-audit-premerge']))
+    writeStubGates(dir, ALL_LEGACY_GOVERNANCE_GATES, new Set(['ddl-audit-premerge']))
     git('add', '.')
-    git('commit', '-qm', 'seed gates with real ddl-audit-premerge')
+    git('commit', '-qm', 'seed gates with real ddl-audit-premerge in legacy suite')
     const baseSha = git('rev-parse', 'HEAD')
     git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', baseSha)
 
@@ -434,11 +443,11 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
       `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "\${MOCK_DDL_OK:-0}" == "1" ]]; then
-  echo '{"ok":true,"status":"approved","voucherId":"bv-govfast-ok","auditRound":1,"maxAuditRounds":2}'
+  echo '{"ok":true,"status":"auto_pass"}'
   exit 0
 fi
-echo '{"ok":false,"status":"rejected","code":"DESTRUCTIVE_DDL_LOCKED","auditRound":1,"maxAuditRounds":2,"convergenceId":"conv-govfast0001","summary":"Rejected non-whitelist DDL","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/9998_non_whitelist.sql","issue":"Unsafe data rewrite","fix":"Split into additive backfill"}]}'
-exit 1
+echo '{"ok":false,"status":"blocked","code":"DESTRUCTIVE_DDL_LOCKED","summary":"Blocked destructive DDL"}'
+exit 22
 `,
     )
     chmodSync(mockGov, 0o755)
@@ -449,13 +458,7 @@ exit 1
     const prevMockOk = process.env.MOCK_DDL_OK
     process.env.OC_V5_GOVERNOR_BIN = mockGov
     try {
-      // 1. Non-SQL change passes immediately via fast path
-      assert.equal(
-        await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
-        0,
-      )
-
-      // 2. Committed non-whitelist SQL rejected by governor fails runGovernanceFast
+      // 1. Committed SQL migration: default core mode does NOT invoke host ddl-audit-premerge
       const migDir = path.join(dir, 'packages/commercial/src/db/migrations')
       mkdirSync(migDir, { recursive: true })
       writeFileSync(
@@ -463,18 +466,29 @@ exit 1
         'UPDATE accounts SET tier = NULL WHERE tier = \'legacy\';\n',
       )
       git('add', 'packages/commercial/src/db/migrations/9998_non_whitelist.sql')
-      git('commit', '-qm', 'feat(db): non-whitelist migration')
+      git('commit', '-qm', 'feat(db): update migration')
 
       process.env.MOCK_DDL_OK = '0'
       assert.equal(
         await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+        0,
+        'default core mode must not invoke host ddl-audit-premerge',
+      )
+
+      // 2. Explicit --legacy-all still runs ddl-audit-premerge and fails when governor blocks
+      assert.equal(
+        await runGovernanceFast(
+          parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4', '--legacy-all'], {}),
+        ),
         1,
       )
 
-      // 3. Once governor approves / reuses voucher, runGovernanceFast passes
+      // 3. Once governor passes, --legacy-all passes
       process.env.MOCK_DDL_OK = '1'
       assert.equal(
-        await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+        await runGovernanceFast(
+          parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4', '--legacy-all'], {}),
+        ),
         0,
       )
     } finally {

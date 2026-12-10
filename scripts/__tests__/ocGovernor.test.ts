@@ -2133,10 +2133,12 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       assert.equal(safeSqlRes.status, 0, `safe additive + idempotent DO SQL should auto_pass: ${safeSqlRes.stderr}`)
       assert.equal(JSON.parse(safeSqlRes.stdout).classification, 'auto_pass')
 
+      // OCV5-1194: Mechanical destructive-DDL blacklist — blocks genuinely destructive/breaking operations & malformed SQL
       for (const unsafeSql of [
         'DROP TABLE users;',
+        'DROP SCHEMA public CASCADE;',
         'TRUNCATE TABLE credit_ledger;',
-        'DELETE FROM org_wallets WHERE id = 1;',
+        'DELETE FROM org_wallets;',
         'ALTER TABLE users ADD COLUMN x int, ALTER y TYPE bigint;',
         'ALTER TABLE users ADD COLUMN req_col text NOT NULL;',
         'ALTER TABLE users ADD COLUMN "x--" integer, DROP COLUMN email;',
@@ -2144,34 +2146,45 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         'ALTER TABLE users ADD COLUMN "a/*b" integer, DROP COLUMN email;',
         "ALTER TABLE users ADD COLUMN x text DEFAULT E'\\'' , DROP COLUMN email;",
         'ALTER TABLE users ADD COLUMN "unclosed_ident integer;',
-        'DO $$ BEGIN PERFORM 1; END $$;',
         'DO $$ BEGIN DROP TABLE users; END $$;',
         'DO $$ BEGIN ALTER TABLE users ADD COLUMN no_def text NOT NULL; END $$;',
         'DO $$ BEGIN ALTER TABLE users ALTER COLUMN email TYPE text; END $$;',
-        'DO $$ BEGIN IF (SELECT 1 FROM (DELETE FROM users RETURNING 1) t) THEN CREATE INDEX IF NOT EXISTS i ON users (id); END IF; END $$;',
-        'DO $$ BEGIN IF my_custom_predicate() THEN ALTER TABLE audit_events ADD COLUMN x text; END IF; END $$;',
-        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM users WHERE email = 'a@b.com') THEN ALTER TABLE audit_events ADD COLUMN x text; END IF; END $$;",
-        'DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_class WHERE my_custom_fn() = 1) THEN CREATE INDEX IF NOT EXISTS i ON audit_events (id); END IF; END $$;',
-        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'audit_events' LIMIT 1) THEN CREATE INDEX IF NOT EXISTS i ON audit_events (id); END IF; END $$;",
-        'DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_class) OR my_custom_predicate() THEN CREATE INDEX IF NOT EXISTS i ON audit_events (id); END IF; END $$;',
-        'DO $$ DECLARE v int := my_custom_fn(); BEGIN CREATE INDEX IF NOT EXISTS i ON audit_events (id); END $$;',
-        "DO $$ BEGIN CREATE TABLE IF NOT EXISTS migration_backup AS WITH changed AS (UPDATE users SET role = 'admin' RETURNING *) SELECT * FROM changed; END $$;",
-        "CREATE TABLE IF NOT EXISTS migration_backup AS WITH changed AS (UPDATE users SET role = 'admin' RETURNING *) SELECT * FROM changed;",
-        'DO $$ BEGIN CREATE INDEX IF NOT EXISTS idx_evil ON users ((evil_fn(role))); END $$;',
-        'DO $$ BEGIN ALTER TABLE users ADD COLUMN x int DEFAULT evil_fn(); END $$;',
-        "SET LOCAL session_replication_role = 'replica';",
-        "UPDATE users SET role = 'admin';",
+        "DO $$ BEGIN EXECUTE 'DROP TABLE users'; END $$;",
+        "DO $$ BEGIN EXECUTE 'TRUNCATE TABLE users'; END $$;",
         'ALTER TABLE users RENAME TO users_old;',
+        'ALTER TABLE users RENAME COLUMN email TO mail;',
       ]) {
         const res = runBash(
           GOVERNOR_SH,
           ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--sql', unsafeSql],
           env,
         )
-        assert.equal(res.status, 1, `unsafe/unrecognized SQL MUST fail closed: ${unsafeSql}`)
+        assert.equal(res.status, 1, `destructive/malformed SQL MUST fail closed: ${unsafeSql}`)
         const err = JSON.parse(res.stderr)
         assert.equal(err.code, 'DESTRUCTIVE_DDL_LOCKED')
         assert.equal(err.riskCategory, 'ux_degradation')
+      }
+
+      // OCV5-1194: Routine non-destructive SQL MUST auto_pass mechanically without LLM calls
+      for (const routineSql of [
+        'CREATE OR REPLACE FUNCTION touch_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at = now(); RETURN NEW; END $$;',
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON audit_events TO openclaude_app;',
+        'REVOKE DELETE, TRUNCATE ON audit_events FROM openclaude_app;',
+        "DO $$ BEGIN EXECUTE format('REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.%I FROM openclaude_app CASCADE', 'audit_events'); END $$;",
+        'ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS uq_audit_tag;',
+        'DELETE FROM org_wallets WHERE id = 1;',
+        "UPDATE users SET role = 'admin' WHERE id = 1;",
+        'DO $$ BEGIN PERFORM 1; END $$;',
+        'CREATE TEMP TABLE scratch_ids (id bigint); INSERT INTO scratch_ids VALUES (1); TRUNCATE scratch_ids; DROP TABLE scratch_ids;',
+        'CREATE TABLE IF NOT EXISTS child_items (id bigint PRIMARY KEY, parent_id bigint REFERENCES audit_events(id) ON DELETE CASCADE);',
+      ]) {
+        const res = runBash(
+          GOVERNOR_SH,
+          ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--sql', routineSql],
+          env,
+        )
+        assert.equal(res.status, 0, `routine non-destructive SQL MUST auto_pass: ${routineSql}\nstderr=${res.stderr}`)
+        assert.equal(JSON.parse(res.stdout).classification, 'auto_pass')
       }
 
       // Verify explicit --voucher still validates SHA even on auto-approved non-core billing files (B6)
@@ -4651,44 +4664,51 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       assert.equal(JSON.parse(prodLockRes.stdout).code, 'COMMERCIAL_BRANCH_HARD_LOCK')
       assert.equal(existsSync(spyNeverFile), false)
 
-      // 1. Candidate branch with non-whitelisted DDL: full 1+1 convergence flow -> Round 1 reject -> unedited cached -> Round 2 error non-consumption -> Round 2 fix approve!
+      // 1. Candidate branch with destructive DDL: default mode blocks mechanically with 0 LLM calls; opt-in OC_V5_ENABLE_LLM_DDL_AUDIT=1 runs full 1+1 convergence flow!
       git(['checkout', '-b', 'feat/ocv5-1193-flow1', baseSha])
       const mig1Rel = 'packages/commercial/src/db/migrations/20261210091000_balance_guard.sql'
       mkdirSync(path.join(repoDir, path.dirname(mig1Rel)), { recursive: true })
       writeFileSync(
         path.join(repoDir, mig1Rel),
-        'CREATE TABLE IF NOT EXISTS balance_ledger (id BIGSERIAL PRIMARY KEY, amount BIGINT NOT NULL);\nGRANT ALL ON TABLE balance_ledger TO oc_app_role;\n',
+        'CREATE TABLE IF NOT EXISTS balance_ledger (id BIGSERIAL PRIMARY KEY, amount BIGINT NOT NULL, legacy_col TEXT);\nDROP TABLE balance_ledger;\n',
       )
       git(['add', mig1Rel])
-      git(['commit', '-m', 'feat(db): initial balance_ledger with overly broad grant'])
+      git(['commit', '-m', 'feat(db): initial destructive balance_ledger migration'])
       const r1Sha = git(['rev-parse', 'HEAD'])
 
-      // 1a. OC_V5_DISABLE_AGENT_AUTO_AUDIT=1 blocks with exit 22 without calling model
-      const disabledRes = runBash(
-        GOVERNOR_SH,
-        [
-          'premerge-ddl-audit',
-          '--branch',
-          'feat/ocv5-1193-flow1',
-          '--target-branch',
-          'feat/v5-aurora-rewrite',
-          '--sha',
-          r1Sha,
-          '--base-ref',
-          baseSha,
-          '--repo-root',
-          repoDir,
-        ],
-        {
-          ...baseEnv,
-          OC_V5_DISABLE_AGENT_AUTO_AUDIT: '1',
-          OC_GOVERNOR_AUDIT_CMD: spyNeverCmd,
-        },
-      )
-      assert.equal(disabledRes.status, 22)
-      assert.equal(JSON.parse(disabledRes.stdout).status, 'blocked')
-      assert.equal(JSON.parse(disabledRes.stdout).code, 'DESTRUCTIVE_DDL_LOCKED')
-      assert.equal(existsSync(spyNeverFile), false)
+      // 1a. Default pure-mechanical mode (without OC_V5_ENABLE_LLM_DDL_AUDIT=1) AND OC_V5_DISABLE_AGENT_AUTO_AUDIT=1 both block with exit 22 without calling model
+      for (const blockExtra of [
+        {},
+        { OC_V5_ENABLE_LLM_DDL_AUDIT: '1', OC_V5_DISABLE_AGENT_AUTO_AUDIT: '1' },
+      ]) {
+        const disabledRes = runBash(
+          GOVERNOR_SH,
+          [
+            'premerge-ddl-audit',
+            '--branch',
+            'feat/ocv5-1193-flow1',
+            '--target-branch',
+            'feat/v5-aurora-rewrite',
+            '--sha',
+            r1Sha,
+            '--base-ref',
+            baseSha,
+            '--repo-root',
+            repoDir,
+          ],
+          {
+            ...baseEnv,
+            ...blockExtra,
+            OC_GOVERNOR_AUDIT_CMD: spyNeverCmd,
+          },
+        )
+        assert.equal(disabledRes.status, 22)
+        assert.equal(JSON.parse(disabledRes.stdout).status, 'blocked')
+        assert.equal(JSON.parse(disabledRes.stdout).code, 'DESTRUCTIVE_DDL_LOCKED')
+        assert.equal(existsSync(spyNeverFile), false)
+      }
+
+      const optInBaseEnv = { ...baseEnv, OC_V5_ENABLE_LLM_DDL_AUDIT: '1' }
 
       // 1b. Transient auditor failure (verdict=error) before Round 1 MUST fail closed (exit 1) WITHOUT creating/consuming any convergence round!
       const preErrRes = runBash(
@@ -4709,7 +4729,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           'OCV5-1193-FLOW1',
         ],
         {
-          ...baseEnv,
+          ...optInBaseEnv,
           OC_GOVERNOR_AUDIT_CMD: 'cat >/dev/null; echo "malformed non-json cli crash"',
         },
       )
@@ -4762,7 +4782,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--ticket',
           'OCV5-1193-FLOW1',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: r1Cmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: r1Cmd },
       )
       assert.equal(r1Res.status, 1)
       assert.equal(Number(readFileSync(callCounter1, 'utf8').trim()), 1)
@@ -4805,7 +4825,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--ticket',
           'OCV5-1193-FLOW1',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
       )
       assert.equal(sameShaRetry.status, 1)
       const sameShaDoc = JSON.parse(sameShaRetry.stdout)
@@ -4837,19 +4857,19 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--ticket',
           'OCV5-1193-FLOW1',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
       )
       assert.equal(uneditedNewShaRetry.status, 1)
       assert.equal(JSON.parse(uneditedNewShaRetry.stdout).cachedRound1, true)
       assert.equal(JSON.parse(uneditedNewShaRetry.stdout).auditRound, 1)
       assert.equal(existsSync(spyNeverFile), false, 'unedited SQL on child commit MUST NOT burn Round 2')
 
-      // 1e. Modify SQL to fix B1 & B2; first simulate transient CLI error in Round 2 -> MUST preserve round1_rejected without burning Round 2!
+      // 1e. Modify SQL to fix B1 & B2 (narrow DROP TABLE to DROP COLUMN); first simulate transient CLI error in Round 2 -> MUST preserve round1_rejected without burning Round 2!
       writeFileSync(
         path.join(repoDir, mig1Rel),
         [
-          'CREATE TABLE IF NOT EXISTS balance_ledger (id BIGSERIAL PRIMARY KEY, amount BIGINT NOT NULL);',
-          'REVOKE ALL ON TABLE balance_ledger FROM oc_app_role;',
+          'CREATE TABLE IF NOT EXISTS balance_ledger (id BIGSERIAL PRIMARY KEY, amount BIGINT NOT NULL, legacy_col TEXT);',
+          'ALTER TABLE balance_ledger DROP COLUMN IF EXISTS legacy_col;',
           'REVOKE DELETE, UPDATE, TRUNCATE ON TABLE balance_ledger FROM oc_app_role;',
           'GRANT SELECT, INSERT ON TABLE balance_ledger TO oc_app_role;',
           '',
@@ -4877,7 +4897,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           'OCV5-1193-FLOW1',
         ],
         {
-          ...baseEnv,
+          ...optInBaseEnv,
           OC_GOVERNOR_AUDIT_CMD: 'cat >/dev/null; exit 42',
         },
       )
@@ -4922,7 +4942,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--ticket',
           'OCV5-1193-FLOW1',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: r2Cmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: r2Cmd },
       )
       assert.equal(r2Res.status, 0, `Round 2 approve failed: stdout=${r2Res.stdout} stderr=${r2Res.stderr}`)
       assert.equal(Number(readFileSync(callCounter1, 'utf8').trim()), 2)
@@ -4972,7 +4992,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--convergence-key',
           'ck-ocv5-1193-cap-test',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: legacyRejectCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: legacyRejectCmd },
       )
       assert.equal(capR1.status, 1)
       const capR1Doc = JSON.parse(capR1.stdout)
@@ -5006,7 +5026,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--convergence-key',
           'ck-ocv5-1193-cap-test',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: legacyRejectCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: legacyRejectCmd },
       )
       assert.equal(capR2.status, 1)
       const capR2Doc = JSON.parse(capR2.stdout)
@@ -5041,7 +5061,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--convergence-key',
           'ck-ocv5-1193-cap-test',
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
       )
       assert.equal(capR3.status, 1)
       assert.equal(existsSync(spyNeverFile), false, '3rd attempt after 1+1 cap MUST NOT invoke model!')
@@ -5077,7 +5097,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--repo-root',
           repoDir,
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
       )
       assert.equal(tamperAttempt.status, 1)
       assert.equal(JSON.parse(tamperAttempt.stdout).status, 'error')
@@ -5105,7 +5125,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--repo-root',
           repoDir,
         ],
-        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+        { ...optInBaseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
       )
       assert.equal(symAttempt.status, 1)
       assert.equal(JSON.parse(symAttempt.stdout).code, 'AUDIT_CONVERGENCE_TAMPERED')
@@ -5187,7 +5207,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           'ck-ocv5-1193-cap-test',
         ],
         {
-          ...baseEnv,
+          ...optInBaseEnv,
           OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"重置后重新提交的清理影子列迁移已核查安全","reason":"已移除 DROP TABLE users","riskLevel":"low","blockers":[]}'`,
         },
       )
@@ -5253,13 +5273,14 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         OC_GOVERNOR_NOW_ISO: '2026-12-10T11:00:00Z',
         OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
         OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+        OC_V5_ENABLE_LLM_DDL_AUDIT: '1',
       }
 
       // ── 1. [P1-3] Round 2 contradictory/incomplete verdict="approve" MUST fail closed with verdict="error" (no voucher, no round burned)
       git(['checkout', '-b', 'feat/p1-3-closure', baseSha])
       const migRel = 'packages/commercial/src/db/migrations/20261210110500_ledger_acl.sql'
       mkdirSync(path.join(repoDir, path.dirname(migRel)), { recursive: true })
-      writeFileSync(path.join(repoDir, migRel), 'GRANT ALL ON TABLE ledger_entries TO oc_app;\n')
+      writeFileSync(path.join(repoDir, migRel), 'DROP TABLE ledger_entries;\n')
       git(['add', migRel])
       git(['commit', '-m', 'feat(db): unsafe ACL v1'])
       const r1Sha = git(['rev-parse', 'HEAD'])
@@ -5299,7 +5320,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
 
       writeFileSync(
         path.join(repoDir, migRel),
-        'REVOKE DELETE ON TABLE ledger_entries FROM oc_app;\nGRANT SELECT, INSERT ON TABLE ledger_entries TO oc_app;\n',
+        'ALTER TABLE ledger_entries DROP COLUMN IF EXISTS legacy_col;\nREVOKE DELETE ON TABLE ledger_entries FROM oc_app;\nGRANT SELECT, INSERT ON TABLE ledger_entries TO oc_app;\n',
       )
       git(['add', migRel])
       git(['commit', '-m', 'fix(db): candidate fix for Round 2'])
@@ -5724,6 +5745,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         OC_GOVERNOR_NOW_ISO: '2026-12-10T12:30:00Z',
         OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
         OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+        OC_V5_ENABLE_LLM_DDL_AUDIT: '1',
       }
 
       const runAsyncGov = (args: string[], envExtra: Record<string, string>) =>

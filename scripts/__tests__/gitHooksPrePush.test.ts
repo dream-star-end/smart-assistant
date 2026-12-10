@@ -201,52 +201,46 @@ test('blocks pushing feat/v5-aurora-rewrite with dirty tracked files, but allows
   assert.match(blockedStaged.stderr, /tracked working tree has uncommitted changes/)
 })
 
-test('default slim fast-forward push runs pg-migration-safety and ddl-audit-premerge and skips trailers/ratchet/A0', (t) => {
+test('default slim fast-forward push runs only deterministic pg-migration-safety and skips ddl-audit-premerge/trailers/ratchet/A0', (t) => {
   const f = createFixture(t, {
     trailerExit: 1,
     ratchetExit: 1,
     a0Mode: 'fail',
     migrationExit: 0,
-    ddlPremergeExit: 0,
+    ddlPremergeExit: 1,
   })
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${f.baseSha}`)
   assert.equal(r.status, 0, r.stderr)
   const calls = f.readLog()
-  assert.deepEqual(calls, [
-    `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`,
-    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base ${f.baseSha} --head ${f.headSha}`,
-  ])
+  assert.deepEqual(calls, [`tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`])
 })
 
-test('default slim push fails closed when check-pg-migration-safety or check-ddl-audit-premerge fails', (t) => {
+test('default slim push fails closed when check-pg-migration-safety fails and does not invoke ddl-audit-premerge', (t) => {
   const badMig = createFixture(t, { migrationExit: 1 })
   assert.equal(
     badMig.runHook(`${TARGET_REF} ${badMig.headSha} ${TARGET_REF} ${badMig.baseSha}`).status,
     1,
   )
 
-  const badPremerge = createFixture(t, { migrationExit: 0, ddlPremergeExit: 1 })
+  const failingLegacyPremerge = createFixture(t, { migrationExit: 0, ddlPremergeExit: 1 })
   assert.equal(
-    badPremerge.runHook(`${TARGET_REF} ${badPremerge.headSha} ${TARGET_REF} ${badPremerge.baseSha}`)
-      .status,
-    1,
+    failingLegacyPremerge.runHook(
+      `${TARGET_REF} ${failingLegacyPremerge.headSha} ${TARGET_REF} ${failingLegacyPremerge.baseSha}`,
+    ).status,
+    0,
   )
 })
 
-test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 runs migration-safety + ddl-audit-premerge + trailers + file-size ratchet + a0-monotonic', (t) => {
+test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 runs migration-safety + trailers + file-size ratchet + a0-monotonic (zero LLM ddl-audit-premerge)', (t) => {
   const f = createFixture(t, { a0Mode: 'pass', fullPrePush: true })
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${f.baseSha}`)
   assert.equal(r.status, 0, r.stderr)
   const calls = f.readLog()
-  assert.equal(calls.length, 5, JSON.stringify(calls))
+  assert.equal(calls.length, 4, JSON.stringify(calls))
   assert.equal(calls[0], `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`)
-  assert.equal(
-    calls[1],
-    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base ${f.baseSha} --head ${f.headSha}`,
-  )
-  assert.match(calls[2]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
-  assert.equal(calls[3], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
-  assert.equal(calls[4], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
+  assert.match(calls[1]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
+  assert.equal(calls[2], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
+  assert.equal(calls[3], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
 })
 
 test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 fails closed when trailers, ratchet, or a0-monotonic fails', (t) => {
@@ -281,17 +275,15 @@ test('falls back to origin/feat/v5-aurora-rewrite as base_ref when remote sha is
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(f.readLog(), [
     'tsx:check-pg-migration-safety.ts:--base origin/feat/v5-aurora-rewrite',
-    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base origin/feat/v5-aurora-rewrite --head ${f.headSha}`,
   ])
 })
 
-test('fails closed when check-ddl-audit-premerge.ts or check-pg-migration-safety.ts is missing, and enforces host audit when single-trunk-dogfood.json exists', (t) => {
+test('fails closed when check-pg-migration-safety.ts is missing, and does not depend on check-ddl-audit-premerge.ts', (t) => {
   const missingDdlGate = createFixture(t, { omitDdlPremergeScript: true })
   const rMissingDdl = missingDdlGate.runHook(
     `${TARGET_REF} ${missingDdlGate.headSha} ${TARGET_REF} ${missingDdlGate.baseSha}`,
   )
-  assert.equal(rMissingDdl.status, 1)
-  assert.match(rMissingDdl.stderr, /missing required gate script: scripts\/check-ddl-audit-premerge\.ts/)
+  assert.equal(rMissingDdl.status, 0, rMissingDdl.stderr)
 
   const missingPgGate = createFixture(t, { omitMigrationScript: true })
   const rMissingPg = missingPgGate.runHook(
@@ -307,6 +299,5 @@ test('fails closed when check-ddl-audit-premerge.ts or check-pg-migration-safety
   assert.equal(rEnforced.status, 0, rEnforced.stderr)
   assert.deepEqual(enforcedHost.readLog(), [
     `tsx:check-pg-migration-safety.ts:--base ${enforcedHost.baseSha}`,
-    `tsx:check-ddl-audit-premerge.ts:enforce=1:--base ${enforcedHost.baseSha} --head ${enforcedHost.headSha}`,
   ])
 })

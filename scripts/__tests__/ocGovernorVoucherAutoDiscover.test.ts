@@ -1017,9 +1017,9 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       const postSqlRel = 'packages/commercial/src/db/migrations/20261210150009_post_index.sql'
 
       const compSqlContent =
-        "CREATE TABLE IF NOT EXISTS wallet_tx (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'topup');\n"
+        "CREATE TABLE IF NOT EXISTS wallet_tx (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'topup', legacy_kind TEXT);\n"
       const ddlSqlContent =
-        'ALTER TABLE wallet_tx DROP CONSTRAINT IF EXISTS wallet_tx_legacy_kind_chk;\n'
+        'ALTER TABLE wallet_tx DROP COLUMN IF EXISTS legacy_kind;\n'
       const postSqlContent =
         'CREATE INDEX IF NOT EXISTS idx_wallet_tx_kind ON wallet_tx (kind);\n'
 
@@ -1028,19 +1028,47 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       writeFileSync(path.join(repoDir, ddlSqlRel), ddlSqlContent)
       writeFileSync(path.join(repoDir, postSqlRel), postSqlContent)
       git(['add', '.'])
-      git(['commit', '-m', 'feat(db): safe constraint swap with prerequisite migration'])
+      git(['commit', '-m', 'feat(db): destructive column drop with prerequisite migration'])
       const candSha = git(['rev-parse', 'HEAD'])
 
       const auditCountFile = path.join(tmp, 'audit-calls.count')
       writeFileSync(auditCountFile, '0')
-      const countingApproveCmd = `c=$(cat "${auditCountFile}"); echo $((c + 1)) > "${auditCountFile}"; cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"候选分支 DDL 与前置配套迁移已核验安全","reason":"已核对 01 前置建表与 02 清理旧约束","riskLevel":"low","blockers":[]}'`
+      const countingApproveCmd = `c=$(cat "${auditCountFile}"); echo $((c + 1)) > "${auditCountFile}"; cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"候选分支 DDL 与前置配套迁移已核验安全","reason":"已核对 01 前置建表与 02 清理旧列","riskLevel":"low","blockers":[]}'`
 
       const baseEnv = {
         OC_GOVERNOR_ROOT: govRoot,
         OC_GOVERNOR_NOW_ISO: '2026-12-10T08:00:00Z',
         OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
         OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+        OC_V5_ENABLE_LLM_DDL_AUDIT: '1',
       }
+
+      // 0 (OCV5-1194): Default pure-mechanical mode (without OC_V5_ENABLE_LLM_DDL_AUDIT=1) blocks destructive DDL with exit 22 and 0 LLM calls!
+      const mechBlock = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cand',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          candSha,
+          '--base-ref',
+          trunkBaseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          OC_GOVERNOR_ROOT: govRoot,
+          OC_GOVERNOR_NOW_ISO: '2026-12-10T08:00:00Z',
+          OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+          OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+          OC_GOVERNOR_AUDIT_CMD: countingApproveCmd,
+        },
+      )
+      assert.equal(mechBlock.status, 22, `default mechanical mode must exit 22 on destructive DDL: ${mechBlock.stdout}`)
+      assert.equal(JSON.parse(mechBlock.stdout).mode, 'mechanical')
+      assert.equal(Number(readFileSync(auditCountFile, 'utf8').trim()), 0, 'default mechanical mode must invoke 0 LLM calls')
 
       // 1. Pre-merge audit on candidate branch approves & mints 24h content-digest + companion-digest voucher
       const preRes = runGov(
@@ -1365,14 +1393,15 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
         OC_GOVERNOR_NOW_ISO: '2026-12-10T10:00:00Z',
         OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
         OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+        OC_V5_ENABLE_LLM_DDL_AUDIT: '1',
       }
       const approveMock = `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"approved in R2 test","reason":"verified safe","riskLevel":"low","blockers":[]}'`
 
-      // ── 1. [P1-4] Same-batch two non-whitelisted migrations A + B audited together -> tree with only B (missing A) MUST fail VOUCHER_CONTENT_MISMATCH!
+      // ── 1. [P1-4] Same-batch two destructive migrations A + B audited together -> tree with only B (missing A) MUST fail VOUCHER_CONTENT_MISMATCH!
       git(['checkout', '-b', 'feat/p1-4-batch-ab', trunkT1])
       const migARel = 'packages/commercial/src/db/migrations/20261210100101_backfill_a.sql'
       const migBRel = 'packages/commercial/src/db/migrations/20261210100102_swap_b.sql'
-      const migASql = "UPDATE users SET tier = 'free' WHERE tier IS NULL;\n"
+      const migASql = 'ALTER TABLE users DROP COLUMN IF EXISTS legacy_a;\n'
       const migBSql = 'ALTER TABLE users DROP COLUMN IF EXISTS legacy_tier;\n'
       mkdirSync(path.join(repoDir, path.dirname(migARel)), { recursive: true })
       writeFileSync(path.join(repoDir, migARel), migASql)

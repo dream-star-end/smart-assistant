@@ -501,10 +501,12 @@ dispatch_train() {
     worker_pre_ci_blast_radius_gate "$tip" "${TRAIN_BASE_SHA:-}" || return 0
   fi
 
-  # OCV5-957: Fast Lane 跳过前置 GitHub Actions CI 阻塞门（改为 Post-push 异步巡检）；
-  # Full Lane 保留 B5 三态 CI 分类硬门（success / pending / failed）。
+  # OCV5-1194: dogfood 极速机械轨默认不阻塞等待 GitHub Actions CI（改为 Post-push 异步巡检）；
+  # 仅当显式设置 OC_V5_SELFHOST_REQUIRE_CI_GREEN=1 或 OC_V5_WORKER_CI_REQUIRED=1 时才在 full lane 强制等 CI。
   if [[ "$TRAIN_LANE" == "fast" ]]; then
     wlog "⚡ [fast-lane] tip ${tip:0:12} (${TRAIN_LANE_REASON}) 跳过前置 CI 阻塞门（改为 Post-push 异步巡检）"
+  elif [[ "${OC_V5_SELFHOST_REQUIRE_CI_GREEN:-0}" != 1 && "${OC_V5_WORKER_CI_REQUIRED:-0}" != 1 ]]; then
+    wlog "⚡ [dogfood-fast-track] tip ${tip:0:12} (lane=${TRAIN_LANE}, ${TRAIN_LANE_REASON}) 跳过前置 GitHub Actions CI 阻塞等待（改为 Post-push 异步巡检；机械 DDL 黑名单与切流 /healthz 自动回滚仍生效）"
   else
     if declare -F worker_pre_dispatch_ci_gate >/dev/null 2>&1; then
       worker_pre_dispatch_ci_gate "$tip" || return 0

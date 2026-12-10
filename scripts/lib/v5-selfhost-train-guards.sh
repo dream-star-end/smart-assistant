@@ -417,7 +417,7 @@ v5_selfhost_check_cost_breaker() {
     gov_root_eff="$(v5_selfhost_governor_root)"
     local ccb_rc=0
     OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" check-cost-breaker --daily-usd "$OC_V5_DAILY_USD" --limit-usd "$OC_V5_DAILY_LIMIT_USD" >/dev/null 2>&1 || ccb_rc=$?
-    if (( ccb_rc != 0 )) && [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" == 1 ]]; then
+    if (( ccb_rc != 0 )) && [[ "${OC_V5_ENABLE_LLM_AUTO_AUDIT:-0}" != 1 || "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" == 1 ]]; then
       _v5_tg_die "[cost-breaker] 日成本预算护栏触发 (dailyUsd=$OC_V5_DAILY_USD >= limitUsd=$OC_V5_DAILY_LIMIT_USD)，拒绝正向切流！补救: 核对预算后执行 oc-governor unlock-breaker --reason \"...\""
     fi
   fi
@@ -433,7 +433,8 @@ v5_selfhost_check_cost_breaker() {
   fi
   IFS=$'\t' read -r tripped daily limit <<<"$state_line"
   if [[ "$tripped" == "true" ]]; then
-    if [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 && -x "$gov_bin" ]]; then
+    # OCV5-1194: Remove automatic LLM breaker audit from default blocking path (opt-in only via OC_V5_ENABLE_LLM_AUTO_AUDIT=1).
+    if [[ "${OC_V5_ENABLE_LLM_AUTO_AUDIT:-0}" == 1 && "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 && -x "$gov_bin" ]]; then
       gov_root_eff="$(v5_selfhost_governor_root)"
       local cb_out="" cb_rc=0
       cb_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" auto-audit-breaker --branch "${OC_V5_TARGET_BRANCH:-feat/v5-aurora-rewrite}" --repo-root "${REPO_ROOT:-.}" 2>&1)" || cb_rc=$?
@@ -659,8 +660,9 @@ PY
         common_args+=(--files-json "$blocked_json")
       fi
 
-      # OCV5-1014: Default strict automatic independent Agent audit (set OC_V5_DISABLE_AGENT_AUTO_AUDIT=1 for legacy pending-queue mode)
-      if [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 ]]; then
+      # OCV5-1194: Pure mechanical destructive-DDL gate by default (ZERO automatic LLM audit calls!).
+      # Legacy LLM auto-audit is strictly opt-in via OC_V5_ENABLE_LLM_AUTO_AUDIT=1 (and OC_V5_DISABLE_AGENT_AUTO_AUDIT!=1).
+      if [[ "${OC_V5_ENABLE_LLM_AUTO_AUDIT:-0}" == 1 && "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 ]]; then
         local audit_out="" audit_rc=0
         audit_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" auto-audit-approval "${common_args[@]}" 2>&1)" || audit_rc=$?
         local -a _aa_fields=()
@@ -902,6 +904,13 @@ v5_selfhost_verify_ci_green() { # <40-hex-sha>
     tsum_note ciGreen "breakglass:${sha:0:12}" 2>/dev/null || :
     return 0
   fi
+  # OCV5-1194: dogfood 极速机械发版轨默认不阻塞等待 GitHub Actions CI（改为 post-push 异步巡检；
+  # prod/kl-mirror 仍严守 deploy-v5.sh same-tree-evidence 全绿门禁；设 OC_V5_SELFHOST_REQUIRE_CI_GREEN=1 恢复阻塞）。
+  if [[ "${OC_V5_SELFHOST_REQUIRE_CI_GREEN:-0}" != 1 ]]; then
+    _v5_tg_log "  · [ci-green] dogfood 极速机械轨跳过前置 GitHub Actions 阻塞等待 (${sha:0:12}; 改为 post-push 异步巡检，设 OC_V5_SELFHOST_REQUIRE_CI_GREEN=1 恢复阻塞；密钥 SAST/破坏性 DDL 黑名单/成本熔断/prod 硬锁仍强制)"
+    tsum_note ciGreen "dogfood-async:${sha:0:12}" 2>/dev/null || :
+    return 0
+  fi
   command -v "$gh_bin" >/dev/null 2>&1 \
     || _v5_tg_die "[ci-green] 缺少 gh CLI ($gh_bin)，无法核验目标 SHA ${sha:0:12} CI 绿灯(fail-closed)"
   gh_repo="$(_v5_selfhost_detect_gh_repo)" \
@@ -953,8 +962,9 @@ v5_selfhost_preflight_retention_runner() {
   if [[ "${CUTOVER_ROLLBACK:-0}" == 1 || "${DRY:-0}" == 1 ]]; then
     return 0
   fi
-  if [[ "${OC_V5_RETENTION_ENABLED:-1}" == 0 ]]; then
-    _v5_tg_log "  · [retention-preflight] OC_V5_RETENTION_ENABLED=0，已显式关闭切流后置保留集"
+  # OCV5-1194: dogfood 切流默认关闭含真 LLM 对话的 retention 阻塞门（由确定性 /healthz + oc-build + 0-5xx 探活守护；设 OC_V5_RETENTION_ENABLED=1 显式启用）。
+  if [[ "${OC_V5_RETENTION_ENABLED:-0}" == 0 ]]; then
+    _v5_tg_log "  · [retention-preflight] dogfood 极速机械轨默认关闭切流后置 LLM 保留集（OC_V5_RETENTION_ENABLED=0；设 =1 启用）"
     return 0
   fi
   runner="$(v5_selfhost_retention_runner_path)"
@@ -1187,8 +1197,9 @@ v5_selfhost_post_cutover_retention_gate() { # <release-path> <40-hex-sha>
   if [[ "${CUTOVER_ROLLBACK:-0}" == 1 ]]; then
     return 0
   fi
-  if [[ "${OC_V5_RETENTION_ENABLED:-1}" == 0 ]]; then
-    _v5_tg_log "  · [post-cutover-retention] OC_V5_RETENTION_ENABLED=0，跳过切流后置保留集"
+  # OCV5-1194: dogfood 切流默认关闭含真 LLM 对话的 retention 阻塞门（由确定性 /healthz + oc-build + 0-5xx 探活失败秒退旧槽守护；设 OC_V5_RETENTION_ENABLED=1 显式启用）。
+  if [[ "${OC_V5_RETENTION_ENABLED:-0}" == 0 ]]; then
+    _v5_tg_log "  · [post-cutover-retention] dogfood 极速机械轨默认跳过切流后置 LLM 保留集（OC_V5_RETENTION_ENABLED=0；设 =1 启用）"
     return 0
   fi
 

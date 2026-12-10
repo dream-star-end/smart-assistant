@@ -1393,10 +1393,11 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
 //      rollback fail/unhealthy -> recovery_required)
 // ═════════════════════════════════════════════════════════════════════════════
 describe('B6. Post-cutover retention before committed & real rollback terminal states (NO log stubs)', () => {
-  test('preflight fails closed before live mutation when retention runner is missing', (t) => {
+  test('preflight skips by default (OCV5-1194) and fails closed before live mutation when OC_V5_RETENTION_ENABLED=1 with missing runner', (t) => {
     const sb = makeSandbox(t, 'ocv5-903-b6-preflight-')
     const missing = join(sb.dir, 'does-not-exist-run-retention.sh')
-    const r = runBash(
+    // Default (OC_V5_RETENTION_ENABLED unset -> 0): skips cleanly even when runner is absent
+    const rDefault = runBash(
       [
         `source ${q(TRAIN_GUARDS_LIB)}`,
         `OC_V5_RETENTION_RUNNER=${q(missing)}`,
@@ -1404,7 +1405,19 @@ describe('B6. Post-cutover retention before committed & real rollback terminal s
       ].join('\n'),
       sb.env,
     )
-    assert.notEqual(r.status, 0, 'missing retention runner must fail closed before live mutation')
+    assert.equal(rDefault.status, 0, `default mode should skip LLM retention preflight: ${rDefault.stderr}`)
+
+    // Opt-in OC_V5_RETENTION_ENABLED=1: missing retention runner MUST fail closed before live mutation
+    const r = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        'OC_V5_RETENTION_ENABLED=1',
+        `OC_V5_RETENTION_RUNNER=${q(missing)}`,
+        'v5_selfhost_preflight_retention_runner',
+      ].join('\n'),
+      sb.env,
+    )
+    assert.notEqual(r.status, 0, 'missing retention runner must fail closed before live mutation when OC_V5_RETENTION_ENABLED=1')
     assert.match(r.stderr, /切流前预检失败.*禁止缺失时静默当作成功跳过/)
   })
 
@@ -1486,6 +1499,7 @@ describe('B6. Post-cutover retention before committed & real rollback terminal s
         OC_V5_RELEASE_POLICY_CONTEXT: activeCtx,
         OC_V5_GOVERNOR_CONTROL_DIR: ctrl,
         OC_V5_GOVERNOR_BIN: govBin,
+        OC_V5_RETENTION_ENABLED: '1',
         OC_V5_RETENTION_SETTLE_SEC: '0',
         OC_V5_RETENTION_HEALTHZ_URL: healthzUrl,
         MASTER_LIVE_LINK: liveLink,
@@ -1838,6 +1852,7 @@ print(d)
       OC_GOVERNOR_ROOT: b6GovRoot,
       OC_V5_GOVERNOR_CONTROL_DIR: b6GovCtrl,
       OC_V5_GOVERNOR_BIN: b6GovBin,
+      OC_V5_RETENTION_ENABLED: '1',
       OC_V5_RETENTION_SETTLE_SEC: '0',
       OC_V5_RETENTION_HEALTHZ_URL: healthzUrl,
       OC_V5_RETENTION_HEALTHZ_ATTEMPTS: '2',
@@ -2043,6 +2058,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           `OC_V5_GH_BIN=${q(ghStub)}`,
           'OC_V5_GH_REPO=dream-star-end/openclaude',
+          'OC_V5_SELFHOST_REQUIRE_CI_GREEN=1',
           `OC_V5_RETENTION_RUNNER=${q(retentionStub)}`,
           'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
@@ -2050,6 +2066,13 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
         ].join('\n'),
         f.env,
       )
+
+    // 0 (OCV5-1194): Default dogfood fast mechanical track (OC_V5_SELFHOST_REQUIRE_CI_GREEN unset -> 0) skips GitHub CI wait cleanly!
+    writeFileSync(modeFile, JSON.stringify({ mode: 'autonomous', reason: 'ok' }))
+    writeFileSync(ghResp, JSON.stringify({ workflow_runs: [] }))
+    const rDefaultFast = runGuards(cleanSha, 'OC_V5_SELFHOST_REQUIRE_CI_GREEN=0')
+    assert.equal(rDefaultFast.status, 0, `default dogfood should not block on GitHub CI: ${rDefaultFast.stderr}`)
+    assert.match(rDefaultFast.stdout, /dogfood 极速机械轨跳过前置 GitHub Actions 阻塞等待/)
 
     // 1. Clean commit + autonomous + 3 trusted CI green -> PASS
     writeFileSync(modeFile, JSON.stringify({ mode: 'autonomous', reason: 'ok' }))
@@ -2440,29 +2463,29 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     const trickyPass = runBlastOnly(trickySha, `OC_V5_BLAST_VOUCHER=${q(trickyVoucherId)}`)
     assert.equal(trickyPass.status, 0, `approved voucher for tricky space+comma path MUST pass check-blast-radius: ${trickyPass.stderr}`)
 
-    // 3. B3 SQL DDL whitelist via train guards: safe additive & safe idempotent DO $$ pass; unsafe DO $$ fails closed as DESTRUCTIVE_DDL_LOCKED with riskCategory=ux_degradation
+    // 3. B3 mechanical destructive-DDL blacklist via train guards (OCV5-1194): safe additive & routine DO $$ pass; destructive DO $$ fails closed as DESTRUCTIVE_DDL_LOCKED with riskCategory=ux_degradation
     f.git('checkout', '-q', baseSha)
     writeFileSync(
       join(f.repo, 'packages/commercial/src/db/migrations/100_safe_additive.sql'),
-      'CREATE TABLE IF NOT EXISTS r2_events (id bigserial PRIMARY KEY);\nDO $$\nBEGIN\n  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = \'idx_r2_events\') THEN\n    CREATE INDEX IF NOT EXISTS idx_r2_events ON r2_events (id);\n  END IF;\nEND $$;\n',
+      'CREATE TABLE IF NOT EXISTS r2_events (id bigserial PRIMARY KEY);\nDO $$\nBEGIN\n  PERFORM 1;\n  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = \'idx_r2_events\') THEN\n    CREATE INDEX IF NOT EXISTS idx_r2_events ON r2_events (id);\n  END IF;\nEND $$;\n',
     )
     f.git('add', '.')
-    f.git('commit', '-qm', 'feat(v5): safe additive + idempotent DO migration')
+    f.git('commit', '-qm', 'feat(v5): safe additive + non-destructive DO migration')
     const safeSqlSha = f.git('rev-parse', 'HEAD')
     const safeSqlPass = runBlastOnly(safeSqlSha)
-    assert.equal(safeSqlPass.status, 0, `safe additive + idempotent DO SQL migration should pass: ${safeSqlPass.stderr}`)
+    assert.equal(safeSqlPass.status, 0, `safe additive + non-destructive DO SQL migration should pass: ${safeSqlPass.stderr}`)
 
     f.git('checkout', '-q', baseSha)
     mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
     writeFileSync(
-      join(f.repo, 'packages/commercial/src/db/migrations/101_unrecognized.sql'),
-      'DO $$ BEGIN PERFORM 1; END $$;\n',
+      join(f.repo, 'packages/commercial/src/db/migrations/101_destructive_do.sql'),
+      'DO $$ BEGIN DROP TABLE users; END $$;\n',
     )
     f.git('add', '.')
-    f.git('commit', '-qm', 'feat(v5): DO block migration')
+    f.git('commit', '-qm', 'feat(v5): destructive DO block migration')
     const doSqlSha = f.git('rev-parse', 'HEAD')
     const doSqlBlocked = runBlastOnly(doSqlSha)
-    assert.notEqual(doSqlBlocked.status, 0, 'unrecognized DO $$ migration MUST be blocked as DESTRUCTIVE_DDL_LOCKED')
+    assert.notEqual(doSqlBlocked.status, 0, 'destructive DO $$ migration MUST be blocked as DESTRUCTIVE_DDL_LOCKED')
     assert.match(doSqlBlocked.stderr, /DESTRUCTIVE_DDL_LOCKED/)
     const ddlApprovalId = `gov-ddl-${doSqlSha.slice(0, 12)}`
     const ddlApprovalDoc = JSON.parse(readFileSync(join(ctrl, 'pending-approvals', `${ddlApprovalId}.json`), 'utf8'))
@@ -2506,14 +2529,15 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
           `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} ${q(branch)}`,
         ].join('\n'),
-        { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
+        { ...f.env, OC_V5_ENABLE_LLM_AUTO_AUDIT: '1', OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
       )
 
     const rbPass = runBlastAuto(rollbackSqlSha, { OC_GOVERNOR_AUDIT_CMD: spyFailCmd })
     assert.equal(rbPass.status, 0, `db/rollbacks/*.sql must pass without invoking auditor: ${rbPass.stderr}`)
     assert.equal(existsSync(spyMarker), false, 'db/rollbacks/*.sql must NOT invoke audit agent')
 
-    // 2. Destructive migration -> auto-audit approves -> mints voucher -> re-checks and returns exit 0!
+    // 2. Destructive migration:
+    //    2a (OCV5-1194): Default pure-mechanical mode (OC_V5_ENABLE_LLM_AUTO_AUDIT unset/0) blocks immediately with 0 auditor calls!
     f.git('checkout', '-q', baseSha)
     mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
     writeFileSync(
@@ -2523,6 +2547,16 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     f.git('add', '.')
     f.git('commit', '-qm', 'fix(v5): drop dead_col after contract window')
     const ddlApproveSha = f.git('rev-parse', 'HEAD')
+
+    const mechDefaultBlock = runBlastAuto(ddlApproveSha, {
+      OC_V5_ENABLE_LLM_AUTO_AUDIT: '0',
+      OC_GOVERNOR_AUDIT_CMD: spyFailCmd,
+    })
+    assert.notEqual(mechDefaultBlock.status, 0, 'default mechanical mode must block destructive DDL without LLM')
+    assert.match(mechDefaultBlock.stderr, /DESTRUCTIVE_DDL_LOCKED/)
+    assert.equal(existsSync(spyMarker), false, 'default mechanical mode must NOT invoke audit agent')
+
+    //    2b: Opt-in OC_V5_ENABLE_LLM_AUTO_AUDIT=1 approves -> mints voucher -> re-checks and returns exit 0!
 
     const approveCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"仅清理废弃缓存列，风险极低，自动批准放行","reason":"已核对 diff 与表结构","riskLevel":"low"}'`
     const blastApprove = runBlastAuto(ddlApproveSha, { OC_GOVERNOR_AUDIT_CMD: approveCmd })
@@ -2591,8 +2625,16 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           'OC_V5_TARGET_BRANCH=feat/v5-selfhost',
           'v5_selfhost_check_cost_breaker',
         ].join('\n'),
-        { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
+        { ...f.env, OC_V5_ENABLE_LLM_AUTO_AUDIT: '1', OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
       )
+
+    // 5a (OCV5-1194): Default pure-mechanical mode blocks tripped cost-breaker immediately with 0 auditor calls!
+    const costMechBlock = runCostBreakerAuto({
+      OC_V5_ENABLE_LLM_AUTO_AUDIT: '0',
+      OC_GOVERNOR_AUDIT_CMD: spyFailCmd,
+    })
+    assert.notEqual(costMechBlock.status, 0, 'default mechanical mode must block tripped cost-breaker without LLM')
+    assert.equal(existsSync(spyMarker), false, 'default mechanical cost-breaker must NOT invoke audit agent')
 
     const costRej = runCostBreakerAuto({
       OC_GOVERNOR_NOW_ISO: '2026-12-03T19:00:00Z',
@@ -2962,6 +3004,7 @@ exit 1
 
     const legacyReqEnv = {
       ...process.env,
+      OC_V5_SELFHOST_REQUIRE_CI_GREEN: '1',
       OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
     }
     const rWorker = runBash(
@@ -3032,6 +3075,7 @@ exit 1
 
     const legacyReqEnv = {
       ...process.env,
+      OC_V5_SELFHOST_REQUIRE_CI_GREEN: '1',
       OC_V5_CI_REQUIRED_WORKFLOWS: 'V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial',
     }
     const rWorker = runBash(

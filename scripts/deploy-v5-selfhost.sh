@@ -2194,8 +2194,10 @@ cutover_smoke_against_release() { # <rel> [internal recovery context]
     cutover_clog "  ✓ egress 双槽拓扑一致:active=$want"
   fi
   # Must pass before either branch persists phase=smoked (survivor invariant).
-  if [[ "${SELFHOST_EFFECTIVE_LANE:-${OC_V5_SELFHOST_LANE:-}}" == "fast" && "${OC_V5_FORCE_EXTERNAL_CANARY:-0}" != 1 ]]; then
-    fast_lane_deterministic_smoke_gate "$rel" || { cutover_fail "cutover smoke: Fast Lane 本地确定性验收失败(${CUTOVER_LAST_FAIL:-unknown})"; return 1; }
+  # OCV5-1194: dogfood 默认一律走确定性机械验收（/healthz + oc-build + 15s 进程存活 0 5xx，失败 0.1s 自动秒退旧槽）；
+  # 外部真 LLM 对话金丝雀 user_contract_gate 仅在显式 OC_V5_FORCE_EXTERNAL_CANARY=1 时运行。
+  if [[ "${OC_V5_FORCE_EXTERNAL_CANARY:-0}" != 1 ]]; then
+    fast_lane_deterministic_smoke_gate "$rel" || { cutover_fail "cutover smoke: 本地确定性验收失败(${CUTOVER_LAST_FAIL:-unknown})"; return 1; }
   else
     tsum_note smokeMode "full-canary" 2>/dev/null || :
     user_contract_gate "$rel" "$context" || { cutover_fail "cutover smoke: 用户契约门禁(C1–C3 + G1 Go 缓存)失败"; return 1; }

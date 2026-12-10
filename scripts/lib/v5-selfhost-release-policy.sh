@@ -857,8 +857,8 @@ release_policy_recover_forward() {
     release_policy_keep_failed "$rel" recovery-gates "$rc"
     return $?
   fi
-  # B6: policy 恢复路径必须持有本版本的 retention PASS 证明，缺失时必须实跑 retention 门通过才允许 finalize committed！
-  if [[ "${OC_V5_RETENTION_ENABLED:-1}" != 0 ]]; then
+  # B6 / OCV5-1194: 仅当显式启用 OC_V5_RETENTION_ENABLED=1 时，policy 恢复路径才要求 retention PASS 证明。
+  if [[ "${OC_V5_RETENTION_ENABLED:-0}" != 0 ]]; then
     if ! lease_train_has_retention_pass "$rel" "$LEASE_TARGET_SHA"; then
       if declare -F v5_selfhost_post_cutover_retention_gate >/dev/null 2>&1; then
         v5_selfhost_post_cutover_retention_gate "$rel" "$LEASE_TARGET_SHA" || return $?

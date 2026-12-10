@@ -8,8 +8,8 @@
 |---|---|---|---|---|
 | 换 env / 文案 / Logo / 文档 | **T0**<br>`chore/docs(v5):` | 本文 | 相关单测 + `npm run check:docs-links`（`<15s`）；**不上审** | 增量 Biome + 文档死链；阻断绿灯即可合入 |
 | 单包 UI / 组件 / 局部 Bug（不动协议/迁移） | **T1**<br>`ui/bug/perf/refactor/fix(v5):` | `docs/UI_DESIGN_SYSTEM.md` + 包级 `AGENTS.md` | 目标包单测 + 增量 `tsc` + `npm run check:ui-gates`（改入口/CSS 加 `npm run build:web-react`）；**不上审** | `test:web-react` / `typecheck:preview` / `test:browser` / 布局不变量 + L1 静态门与选择器；**阻断 CI 2 轮熔断转人** |
-| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（`dogfood` 轨不强制 `fix(v5):`+`Incident:` trailer） | `docs/V5_SELFHOST_PLAYBOOK.md`（涉 `prod` 发布另读 `docs/V5_DEV_PLAYBOOK.md`）+ 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 9 项 core 保命门，无 SQL 变更 `<30ms` 秒过）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**日常/非高危不上跨家族审；高危 T2（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）或 `prod` 发布轨上跨家族审（上限 `1+1`）** | 以 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`）阻断面为准；`dogfood` 合入后搭车快发，`prod` 须经 `same-tree-evidence` 绿门与 `v5-release-queue.sh`；**阻断 CI 2 轮熔断转人** |
-| 破坏性/锁表 DB 迁移、`prod`（`kl-mirror`）发布、资金/计费/鉴权/多租户/密钥 | **保命底线 / `prod` 4 红线** | `docs/V5_SELFHOST_PLAYBOOK.md` + `docs/V5_DEV_PLAYBOOK.md` | 仅候选分支准备 PR + 完整影响与回滚证据；仓库级已取消默认人工 `CODEOWNERS` 阻塞，但高危 T2 必过跨家族审与对应轨道拦截 | `dogfood` 守 3 条物理保命底线（破坏性/非白名单 `migrations/*.sql` 自动审计已前移至**合入单主干 `feat/v5-aurora-rewrite` 之前**：`check:governance:fast` + `.githooks/pre-push` + 宿主 `scripts/harness-gate/gh-pr-merge-guard.sh`，严格执行 `1+1` 首审完整清单落盘 + ≤1 轮增量闭环复核、禁无状态拉锯，过审签发 `fileDigests` 内容签名凭证供发车列车毫秒级零重审复用，fail-closed）；`prod`（`kl-mirror`）永久物理禁区并严守 4 条刚性人工红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁） |
+| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（`dogfood` 轨不强制 `fix(v5):`+`Incident:` trailer） | `docs/V5_SELFHOST_PLAYBOOK.md`（涉 `prod` 发布另读 `docs/V5_DEV_PLAYBOOK.md`）+ 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 8 项纯机械 core 保命门，0 LLM 调用）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**`dogfood` 默认 0 `auditor`；仅 `prod` 高危红线或用户显式点名时按需 1 轮非阻断核查** | `dogfood` 合入后免等 CI 极速搭车发车（CI 异步巡检）；`prod` 仍须经 `.github/workflows/v5-ci.yml` `same-tree-evidence` 绿门与 `v5-release-queue.sh` |
+| 破坏性/锁表 DB 迁移、`prod`（`kl-mirror`）发布、资金/计费/鉴权/多租户/密钥 | **纯机械保命底线 / `prod` 4 红线** | `docs/V5_SELFHOST_PLAYBOOK.md` + `docs/V5_DEV_PLAYBOOK.md` | 仅候选分支准备 PR + 完整影响与回滚证据；仓库级已取消默认人工 `CODEOWNERS` 与所有阻断式 LLM 门禁 | `dogfood` 守 3 条纯机械物理保命底线（0 阻断 LLM：`check-pg-migration-safety` + `oc-governor` 确定性破坏性 DDL 黑名单仅拦 `migrations/*.sql` 真破坏操作，常规 `FUNCTION`/`GRANT`/`REVOKE`/`DROP CONSTRAINT`/安全 `DO $$` 与 `db/rollbacks/` 直接放行；`/healthz` 探针失败 0.1s 秒退旧槽；SAST+日成本熔断+`kl-mirror` 硬锁）；`prod`（`kl-mirror`）永久物理禁区并严守 4 条刚性人工红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁） |
 
 ## 2. 十大北极星红线（一句话钩子）
 
@@ -31,7 +31,7 @@
 - **`prod`（商业版 `kl-mirror`）发布权威手册**：`docs/V5_DEV_PLAYBOOK.md` 与 `docs/V5_ROADMAP_2026H2.md`（涉 `prod` 发布轨开工必读）
 - **单主干路由与双环境隔离铁律**：`CLAUDE.md`（`dogfood`/`prod`/客户端 Tag 轨隔离、Worktree、只读诊断边界与商业版 dx P0 紧急通道）
 - **包级高频技术不变量**：`packages/web-react/AGENTS.md` | `packages/commercial/AGENTS.md` | `packages/gateway/AGENTS.md`
-- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **9 项 `core` 保命门**（`security-sast`、`pg-migration-safety`、`ddl-audit-premerge`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`；权威清单以 `scripts/run-governance-fast.ts` 为准，原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
+- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **8 项纯机械 `core` 保命门（0 LLM 调用）**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`；权威清单以 `scripts/run-governance-fast.ts` 为准，`ddl-audit-premerge` 及原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
 
 ## 4. 单主干、Worktree 与诊断只读边界（BLOCKING）
 
@@ -49,9 +49,9 @@
 - 改动导致已有用例**过期**（行为有意变化）→ 同 PR 更新断言并写明依据；**无用**（功能删除/重复）→ 删除；断言仍正确 → 修产品，**严禁为凑绿放宽或删有效用例**。
 - `npm run test:web-react` 必须 100% 全绿，「与基线相同、0 新增」不合格（受 `.github/workflows/v5-ci.yml` 守卫）。
 
-## 6. 按需与高危 T2 / `prod` 审查规则（按影响面与发布轨道分级）
+## 6. 按需与 `prod` 高危红线审查规则（OCV5-1194 零阻断 LLM 门禁）
 
-在单主干 `feat/v5-aurora-rewrite` 上，日常 / 非高危的 `dogfood` 改动默认**不强制**外部 Codex / 跨家族审查；在以下情形按本节执行（「审计 PASS」= 输出 `APPROVED`）：① 显式要求「审查/review/审计」；② **高危 T2 变更**（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）；③ **`prod`（`kl-mirror`）商业发布轨**按 `docs/V5_DEV_PLAYBOOK.md` 要求审查：
+在单主干 `feat/v5-aurora-rewrite` 上，全链路**严禁阻断式 LLM 门禁**，`dogfood` 日常开发默认 **0 `auditor`**；仅在以下情形按本节执行：① 用户显式点名「审查/review/审计」；② **`prod`（`kl-mirror`）商业发布轨**触及 4 条生产红线（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心发布）按 `docs/V5_DEV_PLAYBOOK.md` 要求审查（上限 1 轮非阻断核查清单，禁拉锯）：
 1. **范围**：仅审本次 diff 及直接调用方/被调用方；既有老问题最多单行列入「非阻断」。
 2. **严重度**：仅 **P0/P1**（正确性/崩溃/丢数/安全/计费/数据完整性/保命门被削弱或绕过）阻断；风格/命名/锦上添花测试一律 P2 非阻断。
 3. **轮次记忆与上限**：第 2 轮起只核上轮 P0/P1 修复及新增 diff，不重提已定设计决定。`dogfood` 轨按需复核与单主干日常高危 T2 跨家族审计**硬上限 `1+1`**（1 轮首审 + 最多 1 轮增量复核，到上限由队长三判裁决，禁拉锯）；`prod` 商业发布轨按 `docs/V5_DEV_PLAYBOOK.md`（小改 1 轮、大改最多 3 轮）。
