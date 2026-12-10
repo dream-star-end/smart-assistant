@@ -24,6 +24,7 @@ import {
 import {
   DEPRECATED_GENERAL_AGENT_SLUGS,
   DEPRECATED_RESEARCH_AGENT_SLUGS,
+  PLATFORM_ADMIN_AGENTS,
   PLATFORM_GENERAL_AGENTS,
   PLATFORM_RESEARCH_AGENTS,
   type PlatformAgentDef,
@@ -208,5 +209,22 @@ export async function seedPlatformResearchAgents(
 export async function seedPlatformGeneralAgents(
   deps: SeedPlatformAgentsDeps,
 ): Promise<SeedPlatformAgentsResult> {
-  return seedAgentDefs(PLATFORM_GENERAL_AGENTS, DEPRECATED_GENERAL_AGENT_SLUGS, deps)
+  // 管理员专属预设随通用 seed 同一启动入口(internalProxyBootstrap 仅调用本函数)一并幂等上架;
+  // 上架≠对外可见:admin 门控在 platformPresets/marketplaceRoutes/sync/agentModelAuthority 四面实时核验。
+  return seedAgentDefs(
+    [...PLATFORM_GENERAL_AGENTS, ...PLATFORM_ADMIN_AGENTS],
+    DEPRECATED_GENERAL_AGENT_SLUGS,
+    deps,
+  )
+}
+
+/**
+ * 幂等 seed 管理员专属「平台运维专家」(platform-admin-ops)。与通用 seed 同一启动入口、同一幂等核心;
+ * 上架(approved listing)只是事实,可见/可装/可执行的 admin 门控在 platformPresets / marketplaceRoutes /
+ * internalMarketplaceSync / agentModelAuthority 四面实时核验,seed 本身不赋予任何普通租户访问。
+ */
+export async function seedPlatformAdminAgents(
+  deps: SeedPlatformAgentsDeps,
+): Promise<SeedPlatformAgentsResult> {
+  return seedAgentDefs(PLATFORM_ADMIN_AGENTS, [], deps)
 }

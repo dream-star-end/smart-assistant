@@ -6,6 +6,7 @@ import { feedbackOperations } from './feedbackOperations.js'
 import { pluginOperations } from './pluginOperations.js'
 import { remoteMcpOperations } from './remoteMcpOperations.js'
 import { accountAndDevApiOperations } from './accountAndDevApiOperations.js'
+import { adminOperations } from './adminOperations.js'
 import { marketplaceReadOperations } from './marketplaceReadOperations.js'
 import { modelReadOperations, type SystemModelReadSources } from './modelReadOperations.js'
 import { stateReadOperations, type SystemStateReadSources } from './stateReadOperations.js'
@@ -52,6 +53,7 @@ export function assembleSystemActions(deps: {
     ...pluginOperations({ authorize, pluginRuntime: deps.pluginRuntime }),
     ...remoteMcpOperations({ authorize, runner: deps.runner }),
     ...accountAndDevApiOperations({ authorize, runner: deps.runner, isSelfhost: deps.isSelfhost }),
+    ...adminOperations({ authorize, runner: deps.runner }),
     ...marketplaceReadOperations({ authorize }),
     ...modelReadOperations({ authorize, sources: deps.modelReads }),
     ...stateReadOperations({ authorize, sources: deps.stateReads }),

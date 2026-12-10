@@ -25,6 +25,8 @@ import {
   validateAgentManifest,
 } from '../marketplace/agentManifest.js'
 import {
+  PLATFORM_ADMIN_AGENT_SLUGS,
+  PLATFORM_GENERAL_AGENT_SLUGS,
   PLATFORM_SEED_AGENT_DEFS,
   PLATFORM_SEED_AGENT_MODEL_IDS,
   requiredPlatformSeedAgentModelIds,
@@ -45,6 +47,7 @@ const PINNED: Record<string, string> = {
   'contract-compliance-reviewer@1.0.0': '858c428b0a978a008a1517ff1a469e94366f4cee902eb96c38204301847a48c9',
   'deep-writer-knowledge@1.0.0': '822d0f807f57af547cad5ff3a81a6c82b8408eea27d9098a3d9adc61260efb0f',
   'research-assistant@1.0.4': '85a08274b4d59ce7fcef12ee6b4503401afea1a82ff79d3e123dc34fa6356079',
+  'platform-admin-ops@1.0.0': '31dcb39d8360aa51f1f3d652fcc910e4ef9a81b90f0537dbdc23955f2927ca48',
 }
 
 const MATURE_PRESET_EXPERT_SLUGS = [
@@ -153,4 +156,33 @@ test('OCV5-1098: 9 mature preset experts use model=auto, valid taxonomy/toolsets
     assert.equal(scan.blocked, false, `${slug}: scanner blocked: ${JSON.stringify(scan.flags)}`)
     assert.deepEqual(scan.flags, [], `${slug}: expected zero scanner risk flags`)
   }
+})
+
+test('platform-admin-ops@1.0.0 is role-isolated from general presets and passes manifest + static scanner with zero risk flags', () => {
+  assert.deepEqual(PLATFORM_ADMIN_AGENT_SLUGS, ['platform-admin-ops'])
+  assert.equal(PLATFORM_GENERAL_AGENT_SLUGS.includes('platform-admin-ops'), false)
+
+  const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'platform-admin-ops')
+  assert.ok(def, 'missing platform-admin-ops in PLATFORM_SEED_AGENT_DEFS')
+  assert.equal(def.category, 'daily-tools')
+  assert.ok(isMarketplaceCategoryId(def.category))
+  assert.equal(def.body.version, '1.0.0')
+  assert.equal(def.body.model, AGENT_MODEL_AUTO)
+  assert.deepEqual(def.body.toolsets, ['core'])
+  assert.equal(def.body.avatarEmoji, '🛠️')
+
+  const validated = validateAgentManifest(def.body, {
+    vettedToolsets: VETTED_AGENT_TOOLSETS,
+    allowedModels: new Set(PLATFORM_SEED_AGENT_MODEL_IDS),
+  })
+  assert.ok(validated.ok, validated.ok ? '' : validated.errors.join('; '))
+
+  const scan = scanSkillArtifact({
+    name: validated.manifest.name,
+    description: validated.manifest.description,
+    tags: validated.manifest.tags,
+    body: validated.manifest.persona,
+  })
+  assert.equal(scan.blocked, false, `scanner blocked platform-admin-ops: ${JSON.stringify(scan.flags)}`)
+  assert.deepEqual(scan.flags, [], 'platform-admin-ops must produce zero scanner risk flags')
 })

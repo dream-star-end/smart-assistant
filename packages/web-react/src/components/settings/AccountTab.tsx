@@ -1,4 +1,5 @@
 import {
+  ArrowRight,
   Building2,
   CalendarClock,
   Check,
@@ -71,23 +72,22 @@ const LEDGER_PAGE = 20;
  *  - 积分收支图与账单流水完整保留。
  */
 export function AccountTab({
-  auth,
-  user,
-  onManageSub,
-  reloadKey,
-  onRefreshMe,
+  auth, user, onManageSub, reloadKey, onRefreshMe, onOpenOrg,
 }: {
   auth: AuthSession;
   user: User | null;
-  /** 打开订阅中心（套餐 + 加量包）。 */
   onManageSub: () => void;
-  /** 外部（订阅/加量包到账）变更时 +1，触发流水 + 订阅重拉。 */
   reloadKey: number;
-  /** 组织创建到账后刷新 /api/me（org 字段出现）。 */
   onRefreshMe?: () => void;
+  onOpenOrg?: () => void;
 }) {
   const [rows, setRows] = useState<UsageLedgerRow[]>([]);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
+  const handleOpenOrg = useCallback(() => {
+    if (onOpenOrg) return onOpenOrg();
+    window.history.pushState({}, "", "/org");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, [onOpenOrg]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -534,10 +534,10 @@ export function AccountTab({
           </div>
         )}
 
-        {/* 组织行 */}
-        <div className="py-3.5">
+        {/* 组织行（全角色直达 /org 独立工作台） */}
+        <div className="py-3.5" data-testid="account-org-row">
           {org ? (
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-body font-medium text-fg">我的组织</span>
@@ -563,23 +563,41 @@ export function AccountTab({
                   </p>
                 )}
               </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="account-open-org-btn"
+                onClick={handleOpenOrg}
+                className="shrink-0 gap-1.5 rounded-lg"
+              >
+                <Building2 size={14} strokeWidth={1.75} />
+                进入组织工作台
+                <ArrowRight size={13} strokeWidth={1.75} />
+              </Button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <div className="text-body font-medium text-fg">组织</div>
+                <div className="text-body font-medium text-fg">组织与团队</div>
                 <p className="mt-0.5 text-caption text-muted">
-                  创建组织，按席位订阅企业套餐，团队共享积分池、技能与统一发票。
+                  通过邀请链接加入现有团队，或自助创建企业组织，共享积分池、部门架构、技能与统一发票。
                 </p>
               </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setCreateOrgOpen(true)}
-                className="shrink-0 gap-1.5 rounded-lg"
-              >
-                <Building2 size={14} strokeWidth={1.75} /> 创建组织
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="account-open-org-btn"
+                  onClick={handleOpenOrg}
+                  className="shrink-0 gap-1.5 rounded-lg"
+                >
+                  <Building2 size={14} strokeWidth={1.75} />
+                  组织与团队
+                  <ArrowRight size={13} strokeWidth={1.75} />
+                </Button>
+              </div>
             </div>
           )}
         </div>

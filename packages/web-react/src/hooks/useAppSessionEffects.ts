@@ -3,7 +3,13 @@ import { isCodexEngineModel, type CursorContextTier } from "@openclaude/protocol
 import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { ModelSwitchCostRequest } from "@openclaude/protocol/modelSwitchCost";
-import { DEFAULT_AGENT, type Agent } from "../lib/agents";
+import type { OrgSection } from "../components/org/orgShared";
+import {
+  DEFAULT_AGENT,
+  PENDING_AGENT_EVENT,
+  PENDING_AGENT_STORAGE_KEY,
+  type Agent,
+} from "../lib/agents";
 import { api } from "../lib/api";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { deriveConnBanner } from "../lib/chat/pure";
@@ -119,8 +125,60 @@ export function resolveVisibleCatalog(input: {
   };
 }
 
+interface PendingDraftAgentIntent {
+  agentId: string;
+  userId: string | null;
+  nonce: string;
+}
+
+function readPendingDraftAgentIntent(): PendingDraftAgentIntent | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_AGENT_STORAGE_KEY);
+    if (raw === null) return null;
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      sessionStorage.removeItem(PENDING_AGENT_STORAGE_KEY);
+      return null;
+    }
+    const parsed = JSON.parse(trimmed) as {
+      agentId?: unknown;
+      userId?: unknown;
+      nonce?: unknown;
+    };
+    const agentId = typeof parsed?.agentId === "string" ? parsed.agentId.trim() : "";
+    const nonce = typeof parsed?.nonce === "string" && parsed.nonce.trim() ? parsed.nonce.trim() : "";
+    const userId =
+      typeof parsed?.userId === "string" && parsed.userId.trim()
+        ? parsed.userId.trim()
+        : typeof parsed?.userId === "number"
+          ? String(parsed.userId)
+          : null;
+    if (!agentId || !nonce) {
+      sessionStorage.removeItem(PENDING_AGENT_STORAGE_KEY);
+      return null;
+    }
+    return { agentId, userId, nonce };
+  } catch {
+    try {
+      sessionStorage.removeItem(PENDING_AGENT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }
+}
+
+function clearPendingDraftAgentIntent(): void {
+  try {
+    sessionStorage.removeItem(PENDING_AGENT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function useActiveSessionAgentSync(input: {
   demo: boolean;
+  userId?: string | number | null;
   activeId: string | undefined;
   activeSessAgentId: string | undefined;
   agent: Agent;
@@ -128,9 +186,62 @@ export function useActiveSessionAgentSync(input: {
   chat: UseChatSocket;
   setAgent: React.Dispatch<React.SetStateAction<Agent>>;
 }) {
-  const { activeSessAgentId, activeId, agent, myAgents, chat, setAgent } = input;
+  const { demo, userId, activeSessAgentId, activeId, agent, myAgents, chat, setAgent } = input;
+  const [pendingSignal, setPendingSignal] = useState(0);
+  const observedDraftNonceRef = useRef<string | null>(null);
+  const nonDraftGraceRef = useRef<{ nonce: string; ticks: number } | null>(null);
+
   useEffect(() => {
+    const onPending = () => setPendingSignal((n) => n + 1);
+    window.addEventListener(PENDING_AGENT_EVENT, onPending);
+    return () => window.removeEventListener(PENDING_AGENT_EVENT, onPending);
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pendingSignal wakes effect when deep-link writes oc_v5_pending_agent after myAgents already loaded
+  useEffect(() => {
+    const pending = readPendingDraftAgentIntent();
+    if (pending) {
+      const currentUid = userId != null ? String(userId) : null;
+      // 1) 账号归属围栏：与发起时不属同一用户立即丢弃。
+      if (pending.userId !== null && currentUid !== null && pending.userId !== currentUid) {
+        clearPendingDraftAgentIntent();
+        observedDraftNonceRef.current = null;
+        nonDraftGraceRef.current = null;
+      } else if (!demo) {
+        // 2) 草稿绑定围栏：真实工作区下 handleNew() 始终进入空白草稿（activeId === undefined）。
+        //    若管理员已进入草稿后又切往其它活动会话，或超过同批次状态刷新仍不在草稿态，立即作废，
+        //    绝不调用 chat.switchAgent 篡改无关会话或打断其在途回合。
+        if (activeId === undefined) {
+          observedDraftNonceRef.current = pending.nonce;
+          nonDraftGraceRef.current = null;
+          if (myAgents.length > 1) {
+            clearPendingDraftAgentIntent();
+            observedDraftNonceRef.current = null;
+            const matched = myAgents.find((a) => a.id === pending.agentId && a.ready !== false);
+            if (matched) {
+              setAgent(matched);
+              return;
+            }
+          }
+        } else if (observedDraftNonceRef.current === pending.nonce) {
+          clearPendingDraftAgentIntent();
+          observedDraftNonceRef.current = null;
+          nonDraftGraceRef.current = null;
+        } else {
+          const prev = nonDraftGraceRef.current;
+          const ticks = prev?.nonce === pending.nonce ? prev.ticks + 1 : 1;
+          if (ticks >= 2) {
+            clearPendingDraftAgentIntent();
+            nonDraftGraceRef.current = null;
+          } else {
+            nonDraftGraceRef.current = { nonce: pending.nonce, ticks };
+          }
+        }
+      }
+    }
+
     if (!activeSessAgentId) return;
+    if (activeSessAgentId !== DEFAULT_AGENT.id && myAgents.length <= 1) return;
     const resolved =
       activeSessAgentId === DEFAULT_AGENT.id
         ? DEFAULT_AGENT
@@ -145,7 +256,7 @@ export function useActiveSessionAgentSync(input: {
     ) {
       setAgent(resolved);
     }
-  }, [activeSessAgentId, activeId, agent.id, agent.name, agent.avatarEmoji, myAgents, chat, setAgent]);
+  }, [demo, userId, activeSessAgentId, activeId, agent.id, agent.name, agent.avatarEmoji, myAgents, chat, setAgent, pendingSignal]);
 }
 
 export function useGlobalAppHotkeys(input: {
@@ -552,6 +663,7 @@ export function isDraftPreparationEnabled(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  orgOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
@@ -568,7 +680,8 @@ export function isDraftPreparationEnabled(input: {
     input.expertsOpen ||
     input.pluginsSkillsOpen ||
     input.automationsOpen ||
-    input.memoryOpen
+    input.memoryOpen ||
+    input.orgOpen
   )
     return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
@@ -647,6 +760,10 @@ export function useAppRouteSync(input: {
   setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   memoryOpen?: boolean;
   setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  orgOpen?: boolean;
+  setOrgOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  orgSection?: OrgSection;
+  openOrg?: (section?: OrgSection) => void;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -684,9 +801,11 @@ export function useAppRouteSync(input: {
                 ? "automations"
                 : input.memoryOpen
                   ? "memory"
-                  : input.projectHome
-                    ? "project"
-                    : "chat";
+                  : input.orgOpen
+                    ? "org"
+                    : input.projectHome
+                      ? "project"
+                      : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -725,12 +844,15 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(false);
       input.setAutomationsOpenState?.(false);
       input.setMemoryOpenState?.(false);
+      input.setOrgOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
     onOpenSites: (slug) => input.openSites(slug),
     pluginsTab: input.pluginsSkillsTab,
     onOpenPluginsSkills: (tab) => input.openPluginsSkills?.(tab),
+    orgSection: input.orgSection,
+    onOpenOrg: (section) => input.openOrg?.(section),
     onPopWorkspace: (ws) => {
       if (ws === "memory") {
         input.setBoardOpenState(false);
@@ -741,6 +863,7 @@ export function useAppRouteSync(input: {
         input.setPluginsSkillsOpenState?.(false);
         input.setAutomationsOpenState?.(false);
         input.setMemoryOpenState?.(false);
+        input.setOrgOpenState?.(false);
         input.setProjectHome(null);
         overlays.setSubscribeOpenSignal(0);
         overlays.setSettingsMobileLanding("detail");
@@ -758,6 +881,7 @@ export function useAppRouteSync(input: {
         input.setPluginsSkillsOpenState?.(false);
         input.setAutomationsOpenState?.(false);
         input.setMemoryOpenState?.(false);
+        input.setOrgOpenState?.(false);
         input.setProjectHome(null);
         return;
       }
@@ -771,6 +895,7 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
       input.setMemoryOpenState?.(false);
+      input.setOrgOpenState?.(ws === "org");
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

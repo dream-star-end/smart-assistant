@@ -437,6 +437,7 @@ export interface AgentSession {
   _recentTerminalRing?: Array<{
     clientMessageId: string
     outcome: 'completed' | 'interrupted' | 'crashed'
+    errorCode?: string
   }>
 
   /** RFC-v5-durable-turn-dispatch §3 — 本 turn 的 durable inbox 准入身份

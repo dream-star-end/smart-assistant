@@ -6,7 +6,11 @@ import { MessageReplyQuote } from './messageReply.js'
 import { SysMediaJob } from './mediaGeneration.js'
 import { ContextPressure, ContextCompaction } from './contextPressure.js'
 import { UserErrorSchema } from './userErrorSchema.js'
-import { AUTOMATIC_TURN_RETRY_MAX } from './turnErrorTaxonomy.js'
+import {
+  AUTOMATIC_TURN_RETRY_MAX,
+  TURN_ERROR_TAXONOMY,
+  type TurnErrorCode,
+} from './turnErrorTaxonomy.js'
 import { ExpertTeamPayloadSchema } from './expertTeam.js'
 import { RoundtableHandoffPayloadSchema } from './roundtable.js'
 import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
@@ -908,10 +912,13 @@ export const OutboundMessage = Type.Object({
       // web-react's hand-written `OutboundMessageMeta`). All optional → rolling-compatible.
       /** 'service_restart' = out-of-band cleanup final pushed during reconnect. */
       interrupted: Type.Optional(Type.String()),
-      /** 'turn_completed' = hello reconcile synthesized an empty-blocks final. */
+      /** 'turn_completed' | 'interrupted' = hello reconcile synthesized an empty-blocks final. */
       reconcile: Type.Optional(Type.String()),
       /** 'tape_commit' = master-synthesized turn_completed after lossless tape commit. */
       reconcileSource: Type.Optional(Type.String()),
+      /** Normalized terminal error code carried on crash/error hello reconcile finals (OCV5-1180). */
+      errorCode: Type.Optional(Type.String()),
+      clientMessageId: Type.Optional(ClientMessageId),
     }),
   ),
 })
@@ -1077,30 +1084,11 @@ export const OutboundError = Type.Object({
    *  权威预分类码(handleExit / tape 终态),_buildEngineErrorFrame 原样透传,
    *  不再压成 upstream_failed;session_persist_unavailable 是「回复已生成、
    *  落库暂不可用已排队」的降级终态侧信道(E6)。 */
-  code: Type.Union([
-    Type.Literal('insufficient_credits'),
-    Type.Literal('rate_limited'),
-    Type.Literal('model_capacity'),
-    Type.Literal('model_config_changed_retry_turn'),
-    Type.Literal('model_not_available'),
-    Type.Literal('upstream_failed'),
-    Type.Literal('upstream_timeout'),
-    Type.Literal('network_error'),
-    Type.Literal('context_too_long'),
-    Type.Literal('request_too_large'),
-    Type.Literal('bad_request'),
-    Type.Literal('user_cancelled'),
-    Type.Literal('runner_crashed'),
-    Type.Literal('service_restart'),
-    Type.Literal('engine_error'),
-    Type.Literal('auth_error'),
-    Type.Literal('platform_credential_expired'),
-    Type.Literal('antigravity_start_observation_failed'),
-    Type.Literal('box_capacity_held'),
-    Type.Literal('session_persist_unavailable'),
-    Type.Literal('project_context_unavailable'),
-    Type.Literal('new_session_required'),
-  ]),
+  code: Type.Unsafe<TurnErrorCode>(
+    Type.Union(
+      (Object.keys(TURN_ERROR_TAXONOMY) as TurnErrorCode[]).map((c) => Type.Literal(c)),
+    ),
+  ),
   /** Explicit server decision for a rejection that never entered a runner
    * and cannot schedule automatic recovery. Manual retry semantics are unchanged. */
   recoveryDisposition: Type.Optional(Type.Literal('terminal')),

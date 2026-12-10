@@ -106,8 +106,9 @@ describe("PricingPage", () => {
     const priceInput = within(rowEl).getByDisplayValue("100");
     fireEvent.change(priceInput, { target: { value: "150" } });
     fireEvent.click(within(rowEl).getByRole("button", { name: "保存" }));
-    // 价格确认门
+    // 价格确认门（展示折合 ¥X.XX / 百万 Token 白话换算）
     expect(await screen.findByText(/确认价格改动/)).toBeTruthy();
+    expect(screen.getAllByText("折合 ¥1.50 / 百万 Token").length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
     await waitFor(() => {
       expect(vi.mocked(adminSend)).toHaveBeenCalledWith(
@@ -116,5 +117,63 @@ describe("PricingPage", () => {
         expect.objectContaining({ input_per_mtok: 150, if_match_lock_version: 5 }),
       );
     });
+  });
+
+  test("支持按模型名/ID/服务商快速搜索与可见性快捷胶囊过滤，且补丁弹窗提示白话化", async () => {
+    const adminOnlyModel = {
+      ...model,
+      model_id: "claude-admin-preview",
+      display_name: "Claude Admin",
+      visibility: "admin",
+      provider: { id: "anthropic" },
+    };
+    const disabledModel = {
+      ...model,
+      model_id: "legacy-off",
+      display_name: "Legacy Model",
+      enabled: false,
+      provider: { id: "legacy" },
+    };
+    vi.mocked(adminGet).mockImplementation(async (path: string) => {
+      if (path === "/model-ops") {
+        return {
+          models: [model, adminOnlyModel, disabledModel],
+          providers: [provider],
+          stats: { source: "local", started_at: null },
+        };
+      }
+      if (path === "/model-ops/stats") return { by_model: {}, source: "local", started_at: null };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    render(<PricingPage />);
+    expect(await screen.findByText("gpt-5.6")).toBeTruthy();
+    expect(screen.getByText("claude-admin-preview")).toBeTruthy();
+    expect(screen.getByText("legacy-off")).toBeTruthy();
+    // 行内默认展示人民币白话折算
+    expect(screen.getAllByText("折合 ¥1.00 / 百万 Token").length).toBeGreaterThanOrEqual(1);
+
+    // 可见性快捷胶囊筛选（限定在快捷筛选组内，区分行内可见性下拉）
+    const visGroup = screen.getByRole("group", { name: "模型可见性快捷筛选" });
+    fireEvent.click(within(visGroup).getByRole("button", { name: "仅管理员可见" }));
+    expect(screen.queryByText("gpt-5.6")).toBeNull();
+    expect(screen.getByText("claude-admin-preview")).toBeTruthy();
+
+    fireEvent.click(within(visGroup).getByRole("button", { name: "已停用" }));
+    expect(screen.queryByText("claude-admin-preview")).toBeNull();
+    expect(screen.getByText("legacy-off")).toBeTruthy();
+
+    fireEvent.click(within(visGroup).getByRole("button", { name: "全部模型" }));
+    // 快速搜索按服务商或模型名过滤（SearchInput 内部走 setTimeout 回传）
+    const search = screen.getByPlaceholderText("搜索模型名称、ID 或服务商…");
+    fireEvent.change(search, { target: { value: "codex" } });
+    await waitFor(() => expect(screen.queryByText("legacy-off")).toBeNull());
+    expect(screen.getByText("gpt-5.6")).toBeTruthy();
+
+    // 打开补丁弹窗，确认「新开启的对话」白话说明
+    const rowEl = screen.getByText("gpt-5.6").closest("tr") as HTMLElement;
+    fireEvent.click(within(rowEl).getByRole("button", { name: "补丁" }));
+    expect(await screen.findByText("新开启的对话")).toBeTruthy();
+    expect(screen.queryByText(/新 spawn/)).toBeNull();
   });
 });

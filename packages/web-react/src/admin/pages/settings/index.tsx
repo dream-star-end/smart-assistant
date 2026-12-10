@@ -10,7 +10,8 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Alert, Badge, Button, EmptyState, Skeleton, Tabs } from "../../../components/ui";
-import { PageHeader, SectionCard } from "../../components";
+import { cn } from "../../../lib/utils";
+import { FilterBar, PageHeader, SearchInput, SectionCard } from "../../components";
 import { apiErrorMessage } from "../../lib/adminApi";
 import { getAdminPage } from "../../routesMeta";
 import { ConfigRegistryTab } from "./ConfigRegistryTab";
@@ -32,14 +33,29 @@ function groupIcon(id: string): { icon: LucideIcon; tone: "accent" | "warning" |
 
 /**
  * 系统设置：
- * - 「系统设置」子页签：GET /api/admin/settings 拉全量，按 key 前缀重组为分区卡，支持 Diff 预览、保存与一键回滚。
+ * - 「系统设置」子页签：GET /api/admin/settings 拉全量，支持快速搜索与「仅看已修改项」一键筛选，按前缀重组为分区卡，支持 Diff 预览、保存与一键回滚。
  * - 「配置台账（Config Registry）」子页签：GET /api/admin/config-registry 展示 L0/L1/L2 全量台账、来源溯源、脱敏密钥状态、Diff 预览与一键回滚。
  */
 export default function SettingsPage() {
   const meta = getAdminPage("settings");
   const [activeTab, setActiveTab] = useState<string>("settings");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [onlyModified, setOnlyModified] = useState(false);
   const { rows, loading, error, nonce, reload } = useSettings();
-  const groups = useMemo(() => groupSettings(rows), [rows]);
+
+  const modifiedCount = useMemo(() => rows.filter((r) => !r.is_default).length, [rows]);
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (onlyModified && r.is_default) return false;
+      if (!q) return true;
+      const desc = (r.description ?? r.meta.description ?? "").toLowerCase();
+      return r.key.toLowerCase().includes(q) || desc.includes(q);
+    });
+  }, [rows, onlyModified, searchQuery]);
+
+  const groups = useMemo(() => groupSettings(filteredRows), [filteredRows]);
 
   const firstLoad = loading && rows.length === 0;
 
@@ -84,19 +100,18 @@ export default function SettingsPage() {
         <ConfigRegistryTab onConfigMutated={reload} />
       ) : (
         <>
-          {/* 语义说明：默认=继承平台默认值；改动一次即持久化并同事务写 admin_audit（对齐 vanilla 提示）。 */}
           <div className="oc-callout oc-callout-info flex items-start gap-2.5 rounded-xl px-4 py-3 text-meta leading-relaxed text-muted">
             <Info size={15} className="mt-0.5 shrink-0 text-info" />
             <div>
-              标注
+              标有
               <Badge tone="neutral" className="mx-1 align-middle">
                 默认
               </Badge>
-              的项当前继承平台默认值、尚未持久化；改动一次并保存后会写入 system_settings 表并标记
+              的设置项当前使用平台推荐默认值；修改后点击「保存」即刻生效，状态会自动变为
               <Badge tone="info" className="mx-1 align-middle">
                 已覆盖
               </Badge>
-              。所有改动同事务写 admin_audit。改完逐项「保存」立即生效，也可先「Diff 预览」或「回滚」。
+              ，并自动记入操作审计记录。重要改动前可先点「Diff 预览」，需要恢复默认也可随时一键「回滚」。
             </div>
           </div>
 
@@ -115,32 +130,98 @@ export default function SettingsPage() {
               hint="后端未返回任何可配置项。"
             />
           ) : (
-            <div className="flex flex-col gap-5">
-              {groups.map((g) => {
-                const visual = groupIcon(g.id);
-                return (
-                  <SectionCard
-                    key={g.id}
-                    title={g.title}
-                    hint={g.hint}
-                    icon={visual.icon}
-                    iconTone={visual.tone}
-                    action={
-                      <Badge tone="neutral" className="tabular-nums">
-                        {g.rows.length} 项
-                      </Badge>
-                    }
+            <>
+              <FilterBar>
+                <SearchInput
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  debounceMs={0}
+                  placeholder="搜索设置项名称或说明…"
+                />
+                <fieldset aria-label="设置项筛选" className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0">
+                  <button
+                    type="button"
+                    aria-pressed={!onlyModified}
+                    onClick={() => setOnlyModified(false)}
+                    className={cn(
+                      "oc-btn-tactile rounded-full px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                      !onlyModified
+                        ? "oc-surface-card font-semibold text-accent"
+                        : "font-medium text-muted hover:bg-hover hover:text-fg",
+                    )}
                   >
-                    <div className="divide-y divide-border/80">
-                      {g.rows.map((r) => (
-                        // nonce 入 key：保存后整表重拉即把每行 draft 重置到服务端权威值。
-                        <SettingRow key={`${nonce}:${r.key}`} row={r} onSaved={reload} />
-                      ))}
-                    </div>
-                  </SectionCard>
-                );
-              })}
-            </div>
+                    全部设置
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={onlyModified}
+                    onClick={() => setOnlyModified((prev) => !prev)}
+                    className={cn(
+                      "oc-btn-tactile rounded-full px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                      onlyModified
+                        ? "oc-surface-card font-semibold text-accent"
+                        : "font-medium text-muted hover:bg-hover hover:text-fg",
+                    )}
+                  >
+                    仅看已修改项（{modifiedCount}）
+                  </button>
+                </fieldset>
+                <span className="ml-auto text-meta text-faint tabular-nums">
+                  显示 {filteredRows.length} / {rows.length} 项
+                </span>
+              </FilterBar>
+
+              {filteredRows.length === 0 ? (
+                <div className="oc-surface-card rounded-xl">
+                  <EmptyState
+                    icon={SlidersHorizontal}
+                    title="未找到匹配的设置项"
+                    hint="可尝试清空搜索词或切回「全部设置」"
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setOnlyModified(false);
+                        }}
+                      >
+                        清除筛选
+                      </Button>
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="flex flex-col gap-5">
+                  {groups.map((g) => {
+                    const visual = groupIcon(g.id);
+                    return (
+                      <SectionCard
+                        key={g.id}
+                        title={g.title}
+                        hint={g.hint}
+                        icon={visual.icon}
+                        iconTone={visual.tone}
+                        action={
+                          <Badge tone="neutral" className="tabular-nums">
+                            {g.rows.length} 项
+                          </Badge>
+                        }
+                      >
+                        <div className="divide-y divide-border/80">
+                          {g.rows.map((r) => (
+                            // nonce 入 key：保存后整表重拉即把每行 draft 重置到服务端权威值。
+                            <SettingRow key={`${nonce}:${r.key}`} row={r} onSaved={reload} />
+                          ))}
+                        </div>
+                      </SectionCard>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
         </>
       )}

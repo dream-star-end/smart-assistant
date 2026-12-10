@@ -51,6 +51,12 @@ function buildAutomaticRetryState(
   return undefined
 }
 
+export interface FailoverReplayControl {
+  shouldDeferUnhandledError: (unhandledError: unknown) => boolean
+  getActiveSession?: () => AgentSession
+  onController?: (ctrl: { flushDeferredFailure: (unhandledError: unknown) => void }) => void
+}
+
 function buildReplayLifecycle(opts: {
   host: InboundDispatchHost
   session: AgentSession
@@ -65,32 +71,68 @@ function buildReplayLifecycle(opts: {
     sessionKey: string,
     clientMessageId: string,
   ) => void
+  failoverReplay?: FailoverReplayControl
 }) {
+  let ringOpen = false
+  let deferred = false
+  const emitUnhandledError = (unhandledError: unknown | undefined) => {
+    const outcome = opts.getTurnOutcome()
+    if (unhandledError === undefined || outcome.turnErrored || outcome.leaderFinalCount > 0) {
+      return
+    }
+    const detail =
+      unhandledError instanceof Error ? unhandledError.message : String(unhandledError)
+    opts.onLeaderEvent({ kind: 'error', error: detail })
+    opts.markReplayTerminalized()
+  }
+  const closeRing = () => {
+    if (!ringOpen) return
+    ringOpen = false
+    const activeSession = opts.failoverReplay?.getActiveSession?.() ?? opts.session
+    opts.settleInboundTurnEndPermissions(
+      opts.host,
+      activeSession.runner.waitingForUserInput,
+      opts.sessionKey,
+      opts.safeClientMessageId,
+    )
+    opts.host._recordRingEvictions(
+      opts.host._outboundRing.endActiveTurn(opts.sessionKey, opts.safeClientMessageId),
+    )
+  }
+  opts.failoverReplay?.onController?.({
+    flushDeferredFailure: (unhandledError: unknown) => {
+      if (!deferred && !ringOpen) return
+      deferred = false
+      try {
+        emitUnhandledError(unhandledError)
+      } finally {
+        closeRing()
+      }
+    },
+  })
   return {
     clientMessageId: opts.safeClientMessageId,
     onStart: () => {
-      opts.host._outboundRing.beginActiveTurn(opts.sessionKey, opts.safeClientMessageId)
+      deferred = false
+      if (!ringOpen) {
+        opts.host._outboundRing.beginActiveTurn(opts.sessionKey, opts.safeClientMessageId)
+        ringOpen = true
+      }
     },
     onBeforeRelease: (unhandledError: unknown | undefined) => {
-      const outcome = opts.getTurnOutcome()
-      if (unhandledError === undefined || outcome.turnErrored || outcome.leaderFinalCount > 0) {
+      if (
+        unhandledError !== undefined &&
+        opts.failoverReplay?.shouldDeferUnhandledError(unhandledError) === true
+      ) {
+        deferred = true
         return
       }
-      const detail =
-        unhandledError instanceof Error ? unhandledError.message : String(unhandledError)
-      opts.onLeaderEvent({ kind: 'error', error: detail })
-      opts.markReplayTerminalized()
+      deferred = false
+      emitUnhandledError(unhandledError)
     },
     onEnd: () => {
-      opts.settleInboundTurnEndPermissions(
-        opts.host,
-        opts.session.runner.waitingForUserInput,
-        opts.sessionKey,
-        opts.safeClientMessageId,
-      )
-      opts.host._recordRingEvictions(
-        opts.host._outboundRing.endActiveTurn(opts.sessionKey, opts.safeClientMessageId),
-      )
+      if (deferred) return
+      closeRing()
     },
   }
 }
@@ -198,6 +240,7 @@ export function buildLeaderSubmitOptions(opts: {
     sessionKey: string,
     clientMessageId: string,
   ) => void
+  failoverReplay?: FailoverReplayControl
 }) {
   const { frame, turnOpts, turnAuthority } = opts
   const inboundRecovery = frame.content.recovery
@@ -231,6 +274,7 @@ export function buildLeaderSubmitOptions(opts: {
             getTurnOutcome: opts.getTurnOutcome,
             markReplayTerminalized: opts.markReplayTerminalized,
             settleInboundTurnEndPermissions: opts.settleInboundTurnEndPermissions,
+            failoverReplay: opts.failoverReplay,
           }),
         }
       : {}),

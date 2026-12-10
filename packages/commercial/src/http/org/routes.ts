@@ -24,10 +24,14 @@ import { billingRoutes } from "./billingRoutes.js";
 import { skillsRoutes } from "./skillsRoutes.js";
 import { reportsRoutes } from "./reportsRoutes.js";
 import { invoicesRoutes } from "./invoicesRoutes.js";
+import { teamsRoutes } from "./teamsRoutes.js";
+import { governanceRoutes } from "./governanceRoutes.js";
 
-/** 全部 org 路由(批次 A 成员 + B/C/D 占位)。 */
+/** 全部 org 路由(成员 + 团队/通讯录 + 治理/审计/邀请链接 + 计费 + 技能 + 报表/发票)。 */
 export const ORG_ROUTES: readonly OrgRoute[] = [
   ...memberRoutes,
+  ...teamsRoutes,
+  ...governanceRoutes,
   ...billingRoutes,
   ...skillsRoutes,
   ...reportsRoutes,

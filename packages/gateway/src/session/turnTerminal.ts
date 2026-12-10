@@ -11,6 +11,7 @@ import { getV3MasterSinkOrNull } from '../v3MasterSink.js'
 import {
   SESSION_PERSIST_QUEUED_NOTICE,
   activeGoalAttribution,
+  recordRecentTerminal,
   scheduleSessionOutputAssetCollection,
   takeDurableEventOrdinal,
 } from './sessionUtils.js'
@@ -50,8 +51,14 @@ export function retainTerminalError(
   status: 'interrupted' | 'crashed',
   reason: string,
   errorCode: string,
+  waiveReason?: TurnWaiveReason,
 ): void {
-  state.lastRetainedTerminalError = { status, reason, errorCode }
+  state.lastRetainedTerminalError = {
+    status,
+    reason,
+    errorCode,
+    ...(waiveReason ? { waiveReason } : {}),
+  }
   const identity = `${status}\0${errorCode}\0${reason}`
   if (state.retainedTerminalErrors.has(identity)) return
   state.retainedTerminalErrors.add(identity)
@@ -208,6 +215,9 @@ export function persistTerminalSnapshotFlow(args: {
     return state.partialPersistencePromise ?? Promise.resolve()
   }
   state.terminalPersistenceClaim = 'partial'
+  if (params.clientMessageId) {
+    recordRecentTerminal(params.session, params.clientMessageId, status, errorCode)
+  }
   markAttemptTerminal(params.attemptOutcome)
   const promise = (async () => {
     let persistenceAcknowledged =
@@ -319,7 +329,14 @@ export function requestTerminalPersistenceFlow(args: {
     errorCode,
     ...(waiveReason ? { waiveReason } : {}),
   }
-  retainTerminalError(state, params, status, reason, errorCode)
+  retainTerminalError(
+    state,
+    params,
+    status,
+    reason,
+    errorCode,
+    state.requestedTerminal.waiveReason ?? waiveReason,
+  )
   if (state.terminalRequestPromise) return state.terminalRequestPromise
   const runner = params.session.runner
   state.terminalRequestPromise = (async () => {
@@ -408,6 +425,13 @@ export function handleRunnerErrorEvent(
   deps.trackPersistence(persistence)
 }
 
+const GENERIC_RUNNER_LOSS_CODES = new Set([
+  'RUNNER_CRASHED',
+  'RUNNER_ERROR',
+  'RUNNER_INTERRUPTED',
+  'TURN_SUBMIT_FAILED',
+])
+
 export function handleRunnerExitEvent(
   state: TurnAttemptState,
   params: TurnAttemptParams,
@@ -422,20 +446,55 @@ export function handleRunnerExitEvent(
         resolveFlush()
         return
       }
-      const reason = info.signal
+      const planned = deps.shouldClassifyExitAsServiceRestart(params.session, info)
+      const requested = state.requestedTerminal
+      const retained = state.lastRetainedTerminalError
+      const hasSpecificRetainedError =
+        !planned &&
+        retained !== null &&
+        Boolean(retained.errorCode) &&
+        retained.errorCode !== 'SERVICE_RESTART' &&
+        !GENERIC_RUNNER_LOSS_CODES.has(retained.errorCode)
+      const exitReason = info.signal
         ? `子进程被信号 ${info.signal} 终止`
         : info.code
           ? `子进程异常退出 (code ${info.code})`
           : '子进程意外退出'
-      const planned = deps.shouldClassifyExitAsServiceRestart(params.session, info)
-      const status: 'interrupted' | 'crashed' = planned || info.signal ? 'interrupted' : 'crashed'
+      const reason = requested
+        ? (requested.reason || exitReason)
+        : hasSpecificRetainedError
+          ? (retained.reason || exitReason)
+          : exitReason
+      const status: 'interrupted' | 'crashed' = requested
+        ? requested.status
+        : planned
+          ? 'interrupted'
+          : hasSpecificRetainedError
+            ? retained.status
+            : info.signal
+              ? 'interrupted'
+              : 'crashed'
+      const errorCode = requested
+        ? requested.errorCode
+        : planned
+          ? 'SERVICE_RESTART'
+          : hasSpecificRetainedError
+            ? retained.errorCode
+            : 'RUNNER_CRASHED'
+      const waiveReason = requested
+        ? requested.waiveReason
+        : planned
+          ? 'no_response'
+          : hasSpecificRetainedError
+            ? retained.waiveReason
+            : undefined
       void state
         .persistTerminalSnapshot(
           status,
           reason,
-          planned ? 'SERVICE_RESTART' : 'RUNNER_CRASHED',
+          errorCode,
           true,
-          planned ? 'no_response' : undefined,
+          waiveReason,
         )
         .finally(resolveFlush)
     }, 150)

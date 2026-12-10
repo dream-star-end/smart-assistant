@@ -53,6 +53,8 @@ export const OutboundMessageMetaSchema = Type.Object({
   interrupted: OptString(),
   reconcile: OptString(),
   reconcileSource: OptString(),
+  errorCode: OptString(),
+  clientMessageId: OptString(),
 })
 
 const UserErrorActionSchema = UserErrorSchema.properties.actions.items

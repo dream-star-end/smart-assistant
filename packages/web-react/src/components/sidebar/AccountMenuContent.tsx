@@ -2,9 +2,12 @@ import { ArrowUpRight, BookOpen, ChevronRight, Monitor, Moon, Sparkles, Sun } fr
 import type { CSSProperties } from "react";
 import type { Theme } from "../../hooks/useTheme";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
+import type { OrgRole } from "../../lib/types";
 import { cn, formatCredits } from "../../lib/utils";
+import { orgRoleLabel } from "../org/orgShared";
 import {
   Avatar,
+  Badge,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -44,6 +47,8 @@ export type AccountMenuContentProps = {
   onCycleTheme?: () => void;
   showAdmin?: boolean;
   onOpenOrg?: () => void;
+  orgName?: string | null;
+  orgRole?: OrgRole | null;
   onOpenStudio?: () => void;
   onOpenMediaTasks?: () => void;
   onOpenAccount?: () => void;
@@ -66,6 +71,8 @@ export function AccountMenuContent({
   onCycleTheme,
   showAdmin,
   onOpenOrg,
+  orgName,
+  orgRole,
   onOpenStudio,
   onOpenMediaTasks,
   onOpenAccount,
@@ -339,6 +346,7 @@ export function AccountMenuContent({
       {onOpenOrg && (
         <DropdownMenuItem
           data-product-feature={PRODUCT_CAPABILITIES.organization.id}
+          data-testid="account-menu-org-item"
           onSelect={onOpenOrg}
           style={nextStagger()}
           className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
@@ -346,7 +354,16 @@ export function AccountMenuContent({
           <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
             <AtelierLazyIcon name="org" size={16} />
           </span>
-          <span className="flex-1 text-body font-medium text-fg">组织</span>
+          <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
+            {orgName?.trim() ? orgName.trim() : "组织与团队"}
+          </span>
+          {orgName?.trim() && orgRole ? (
+            <Badge tone="neutral" size="sm" className="shrink-0">
+              {orgRoleLabel(orgRole)}
+            </Badge>
+          ) : (
+            <ChevronRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+          )}
         </DropdownMenuItem>
       )}
       {showAdmin && (

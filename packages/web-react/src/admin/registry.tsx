@@ -2,13 +2,23 @@ import type { ComponentType } from "react";
 import { type RetryableLazyComponent, createRetryableLazy } from "../components/ui/retryableLazy";
 import {
   ADMIN_GROUP_ORDER,
+  ADMIN_HUBS,
   ADMIN_PAGE_METAS,
+  ADMIN_SIMPLE_GROUP_ORDER,
   ADMIN_TAB_ALIASES,
   type AdminGroup,
+  type AdminHubDef,
+  type AdminHubId,
   type AdminPageMeta,
+  type AdminSimpleGroup,
+  type AdminSimpleGroupEntry,
+  type AdminSimpleNavOptions,
   type AdminVisibilityOptions,
   SELFHOST_GOVERNANCE_META,
   adminTabKeys,
+  buildAdminHubPeers,
+  buildSimpleAdminGroups,
+  getAdminHubDef,
 } from "./routesMeta";
 
 /**
@@ -17,11 +27,19 @@ import {
  */
 export {
   ADMIN_GROUP_ORDER,
+  ADMIN_HUBS,
+  ADMIN_SIMPLE_GROUP_ORDER,
   ADMIN_TAB_ALIASES,
   type AdminGroup,
+  type AdminHubDef,
+  type AdminHubId,
   type AdminPageMeta,
+  type AdminSimpleGroup,
+  type AdminSimpleGroupEntry,
+  type AdminSimpleNavOptions,
   type AdminVisibilityOptions,
   adminTabKeys,
+  getAdminHubDef,
 };
 
 export type AdminPage = AdminPageMeta & {
@@ -106,4 +124,23 @@ export function getVisibleAdminGroups(
       ? { ...entry, pages: [...entry.pages, SELFHOST_GOVERNANCE_PAGE] }
       : entry,
   );
+}
+
+/** 当前可见的全部页面（29 通用页 + 确认启用后的个人版治理页）。 */
+function listVisibleAdminPages(opts?: AdminVisibilityOptions): AdminPage[] {
+  return opts?.selfhostGovernance ? [...adminPages, SELFHOST_GOVERNANCE_PAGE] : adminPages;
+}
+
+/**
+ * 「简洁模式」侧栏：5 个白话分组，仅含核心高频页（`essential`）。
+ * 若 `activeTab` 是低频高级页，则把它临时附带进所属分组（紧随同聚合组成员），并标出 `transientKey`，
+ * 管理员从深链或 ⌘K 直达低频页时侧栏仍能定位当前位置，绝不迷路。
+ */
+export function getSimpleAdminGroups(opts?: AdminSimpleNavOptions): AdminSimpleGroupEntry<AdminPage>[] {
+  return buildSimpleAdminGroups(listVisibleAdminPages(opts), opts?.activeTab);
+}
+
+/** 某 tab 所在聚合组的全部可见成员（含自身，按聚合组顺序）；无聚合组时返回空数组。 */
+export function getAdminHubPeers(tab: string, opts?: AdminVisibilityOptions): AdminPage[] {
+  return buildAdminHubPeers(listVisibleAdminPages(opts), tab);
 }

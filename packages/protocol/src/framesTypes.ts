@@ -207,6 +207,8 @@ export type OutboundMessageMeta = NonNullable<OutboundMessage['meta']> & {
    * 前端对**正在流式的本轮**不立即收口,等真 final;宽限期内没等到再按 reconcile 收口。
    */
   reconcileSource?: string
+  errorCode?: string
+  clientMessageId?: string
 }
 
 // ─── 出站帧（gateway → client，消费侧）───────────────────────────────

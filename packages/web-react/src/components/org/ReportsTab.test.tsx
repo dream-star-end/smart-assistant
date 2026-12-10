@@ -17,7 +17,7 @@ vi.mock("../../lib/api", () => ({
 }));
 
 import { api } from "../../lib/api";
-import { ReportsTab, sortByCreditsDesc, trendMax } from "./ReportsTab";
+import { buildUsageCsv, ReportsTab, sortByCreditsDesc, trendMax } from "./ReportsTab";
 
 const mockedGetOrgUsage = vi.mocked(api.getOrgUsage);
 
@@ -27,7 +27,7 @@ describe("sortByCreditsDesc（按扣费降序，BigInt 精确）", () => {
   test("大数降序（越过 2^53 仍正确，不 Number 化）", () => {
     const rows = [
       { credits: "100" },
-      { credits: "9007199254740993" }, // > MAX_SAFE_INTEGER
+      { credits: "9007199254740993" },
       { credits: "9007199254740992" },
       { credits: "0" },
     ];
@@ -76,7 +76,66 @@ describe("trendMax（趋势字段最大值，字符串大数）", () => {
   });
 });
 
-describe("ReportsTab 趋势图（共享 charts，替代手写 CSS 竖条）", () => {
+describe("buildUsageCsv（CSV 导出与防注入）", () => {
+  test("包含成员、部门团队、模型与趋势，且转义公式前缀", () => {
+    const csv = buildUsageCsv(
+      {
+        window: "7d",
+        summary: {
+          requests: "20",
+          input_tokens: "1000",
+          output_tokens: "500",
+          cache_read_tokens: "0",
+          cache_write_tokens: "0",
+          credits: "800",
+        },
+        members: [
+          {
+            user_id: "u1",
+            email: "a@b.c",
+            display_name: "=SUM(A1:A2)",
+            requests: "20",
+            input_tokens: "1000",
+            output_tokens: "500",
+            cache_read_tokens: "0",
+            cache_write_tokens: "0",
+            credits: "800",
+          },
+        ],
+        by_team: [
+          {
+            team_id: "t1",
+            name: "核心研发",
+            color: "ocean",
+            member_count: 3,
+            spent_credits: "800",
+            monthly_budget: "5000",
+            request_count: 20,
+          },
+        ],
+        models: [
+          {
+            model: "claude-sonnet",
+            requests: "20",
+            input_tokens: "1000",
+            output_tokens: "500",
+            cache_read_tokens: "0",
+            cache_write_tokens: "0",
+            credits: "800",
+          },
+        ],
+        trend: [{ bucket: "2026-07-06T00:00:00Z", requests: "20", credits: "800" }],
+      },
+      "启序实验室",
+    );
+    expect(csv).toContain("启序实验室");
+    expect(csv).toContain("'=SUM(A1:A2)");
+    expect(csv).toContain("核心研发");
+    expect(csv).toContain("claude-sonnet");
+  });
+});
+
+describe("ReportsTab 三维用量洞察与趋势图", () => {
   afterEach(cleanup);
   beforeEach(() => vi.clearAllMocks());
 
@@ -103,6 +162,17 @@ describe("ReportsTab 趋势图（共享 charts，替代手写 CSS 竖条）", ()
         credits: "500",
       },
     ],
+    by_team: [
+      {
+        team_id: "t1",
+        name: "核心研发",
+        color: "ocean",
+        member_count: 3,
+        spent_credits: "500",
+        monthly_budget: "2000",
+        request_count: 10,
+      },
+    ],
     models: [
       {
         model: "glm-5.2",
@@ -120,14 +190,11 @@ describe("ReportsTab 趋势图（共享 charts，替代手写 CSS 竖条）", ()
     ],
   };
 
-  test("趋势区渲染为共享 canvas 图表（非手写竖条），标题按扣费口径", async () => {
+  test("趋势区渲染为共享 canvas 图表，标题按扣费口径", async () => {
     mockedGetOrgUsage.mockResolvedValue(report);
     const { container } = render(<ReportsTab auth={auth} />);
-    // 默认窗口 24h
     await waitFor(() => expect(mockedGetOrgUsage).toHaveBeenCalledWith(auth, "24h"));
-    // 趋势卡标题（credits 非零 → 按扣费）
     expect(await screen.findByText("趋势 · 按扣费")).toBeInTheDocument();
-    // 图表以 canvas 渲染（旧手写竖条无 canvas）
     expect(container.querySelector("canvas")).not.toBeNull();
     const trendTable = screen.getByRole("table", { name: "组织扣费趋势，近 24 小时" });
     expect(within(trendTable).getByRole("cell", { name: "300 积分" })).toBeInTheDocument();
@@ -139,16 +206,44 @@ describe("ReportsTab 趋势图（共享 charts，替代手写 CSS 竖条）", ()
   });
 
   test("摘要卡走共用 StatTile，「Token 构成」标题不被 uppercase 改写", async () => {
-    // 审计 SET-27 / SET-37：三处 Stat 各写一份 → 统一 StatTile；小节标题 uppercase 曾把 Token 渲成 TOKEN。
     mockedGetOrgUsage.mockResolvedValue(report);
     render(<ReportsTab auth={auth} />);
-    // 「500」在成员 / 模型表里也会出现，锚定 accent 数字行容器再断言。
     const all = await screen.findAllByText("500");
     const credits = all.find((el) => el.parentElement?.classList.contains("text-accent"));
     expect(credits).toBeDefined();
     expect(credits?.parentElement).toHaveTextContent(/500\s*积分/);
     expect(screen.getByText("Token 构成")).toHaveClass("normal-case");
     expect(screen.getByText("Token 构成")).not.toHaveClass("uppercase");
+  });
+
+  test("支持切换按部门团队/按模型三维明细、AI 深度解读与导出 CSV", async () => {
+    mockedGetOrgUsage.mockResolvedValue(report);
+    const onAskInChat = vi.fn();
+    const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-csv");
+    const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    render(<ReportsTab auth={auth} orgName="启序实验室" onAskInChat={onAskInChat} />);
+    await screen.findByText("趋势 · 按扣费");
+
+    // 切到按部门团队
+    fireEvent.click(screen.getByRole("radio", { name: "按部门团队" }));
+    expect(screen.getByText("核心研发")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "核心研发 预算使用率" })).toBeInTheDocument();
+
+    // 切到按模型
+    fireEvent.click(screen.getByRole("radio", { name: "按模型" }));
+    expect(screen.getByText("glm-5.2")).toBeInTheDocument();
+
+    // 点击 AI 深度解读
+    fireEvent.click(screen.getByRole("button", { name: "让 AI 深度解读本周期用量" }));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("启序实验室"));
+
+    // 点击导出 CSV
+    fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+
+    createUrlSpy.mockRestore();
+    revokeUrlSpy.mockRestore();
   });
 
   test("首屏失败可原地重试并恢复完整报表", async () => {

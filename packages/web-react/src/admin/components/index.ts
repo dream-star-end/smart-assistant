@@ -6,6 +6,10 @@
 // 一套日期格式、一套复制芯片 —— 改造前正是这个状态。本 barrel 保留原名再导出，
 // 使 admin 页面的 import 路径与用法零改动。
 export { PageHeader } from "./PageHeader";
+export { AdvancedDetailsSection } from "./AdvancedDetailsSection";
+export { AdminHubBar } from "./AdminHubBar";
+export { AdminCommandPalette } from "./AdminCommandPalette";
+export { AdminCopilotDrawer } from "./AdminCopilotDrawer";
 export { StatCard, StatCardRow, type StatTone, type StatDelta } from "./StatCard";
 // 图表栈已提升为全站共享单一权威（src/components/charts.tsx）；
 // admin 页面仍经本工作台 barrel 消费，路径指向共享位置。

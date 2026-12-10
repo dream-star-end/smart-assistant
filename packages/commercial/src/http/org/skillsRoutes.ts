@@ -20,6 +20,7 @@ import {
   listOrgInstalls,
   listOrgInstallCandidates,
 } from "../../marketplace/orgInstalls.js";
+import { recordOrgAuditEvent } from "../../org/orgAudit.js";
 import type { OrgRoute, OrgRouteAuth } from "./routeTypes.js";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
@@ -111,6 +112,15 @@ async function handleInstallOrgSkill(
   const agentIds = asAgentIds(b.agent_ids);
   try {
     const r = await installOrgSkill({ orgId, slug, agentIds, installedBy: userId });
+    await recordOrgAuditEvent({
+      orgId,
+      actorUserId: userId,
+      action: "skill.installed",
+      targetType: "skill",
+      targetId: r.slug,
+      summary: `安装共享技能「${r.name || r.slug}」(${r.version})`,
+      metadata: { slug: r.slug, version: r.version, agent_ids: agentIds },
+    });
     sendJson(res, 200, {
       ok: true,
       slug: r.slug,
@@ -133,11 +143,20 @@ async function handleUninstallOrgSkill(
   auth: OrgRouteAuth,
   params: Record<string, string>,
 ): Promise<void> {
-  const { orgId } = gated(auth);
+  const { orgId, userId } = gated(auth);
   const slug = params.slug ?? "";
   if (!SLUG_RE.test(slug)) throw new HttpError(400, "BAD_SLUG", "invalid slug");
   const ok = await uninstallOrgSkill(orgId, slug);
   if (!ok) throw new HttpError(404, "NOT_FOUND", "该组织未安装此技能");
+  await recordOrgAuditEvent({
+    orgId,
+    actorUserId: userId,
+    action: "skill.uninstalled",
+    targetType: "skill",
+    targetId: slug,
+    summary: `卸载共享技能「${slug}」`,
+    metadata: { slug },
+  });
   sendJson(res, 200, { ok: true, slug });
 }
 

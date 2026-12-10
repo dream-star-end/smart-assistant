@@ -97,7 +97,7 @@ export const PRICE_FIELDS = [
 export type PriceField = (typeof PRICE_FIELDS)[number][0];
 
 export const VISIBILITY_OPTIONS = [
-  { value: "public", label: "public(所有人)" },
-  { value: "admin", label: "admin(仅超管)" },
-  { value: "hidden", label: "hidden(隐藏)" },
+  { value: "public", label: "对所有用户可见" },
+  { value: "admin", label: "仅管理员可见" },
+  { value: "hidden", label: "隐藏（列表不展示）" },
 ] as const;

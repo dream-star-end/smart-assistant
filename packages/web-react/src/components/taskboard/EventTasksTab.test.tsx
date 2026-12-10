@@ -467,8 +467,8 @@ describe("EventTasksTab", () => {
     expect(within(recordsSection).getByText("外部事件生成的看板任务")).toBeInTheDocument();
     expect(within(recordsSection).getByText(/触发日志/)).toBeInTheDocument();
 
-    // 展开触发日志
-    fireEvent.click(screen.getByTestId("webhook-logs-toggle-github-push"));
+    // 展开触发日志：webhook 列表是异步加载的，必须等卡片渲染出来再点，避免与首屏记录区抢时序。
+    fireEvent.click(await screen.findByTestId("webhook-logs-toggle-github-push"));
     await waitFor(() => expect(logsSpy).toHaveBeenCalledWith(auth, "github-push"));
 
     const logsPanel = await screen.findByTestId("webhook-logs-panel-github-push");

@@ -12,7 +12,13 @@ import { githubErrorText } from "../lib/github";
 import { type PluginsSkillsRouteTab, replaceSearchParams } from "./useAppRoute";
 import { api, apiErrorMessage } from "../lib/api";
 import type { PrefsView } from "../lib/modelPreferences";
-import { type Agent, DEFAULT_AGENT, agentFromApiRow } from "../lib/agents";
+import {
+  type Agent,
+  DEFAULT_AGENT,
+  PENDING_AGENT_EVENT,
+  PENDING_AGENT_STORAGE_KEY,
+  agentFromApiRow,
+} from "../lib/agents";
 import type { AuthSession, LockedPublicModel, PublicConfig, PublicModel, User } from "../lib/types";
 import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
 import type { PreferenceEffort } from "../lib/modelPreferences";
@@ -34,6 +40,7 @@ export type AppDeepLinksInput = {
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setLockedModels: React.Dispatch<React.SetStateAction<LockedPublicModel[]>>;
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  openOrgWorkspace?: () => void;
   setManageAutoAuthorizePluginSlug?: React.Dispatch<React.SetStateAction<string | null>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setModels: React.Dispatch<React.SetStateAction<PublicModel[]>>;
@@ -64,6 +71,7 @@ export function useAppDeepLinks({
   setComposerPrefill,
   setLockedModels,
   openPluginsSkills,
+  openOrgWorkspace,
   setManageAutoAuthorizePluginSlug,
   setModelPrefs,
   setModels,
@@ -95,18 +103,62 @@ export function useAppDeepLinks({
     }
     let text = "";
     let fromLanding = false;
+    let fromAdmin = false;
+    let agentId = "";
+    let launchUserId: string | null = null;
     try {
-      const parsed = JSON.parse(raw) as { starterPrompt?: unknown; source?: unknown };
+      const parsed = JSON.parse(raw) as {
+        starterPrompt?: unknown;
+        source?: unknown;
+        agentId?: unknown;
+        userId?: unknown;
+      };
       if (typeof parsed.starterPrompt === "string") text = parsed.starterPrompt;
-      fromLanding = parsed.source === "landing";
+      const source = typeof parsed.source === "string" ? parsed.source : undefined;
+      fromLanding = source === "landing";
+      fromAdmin = source === "admin";
+      if (typeof parsed.agentId === "string") agentId = parsed.agentId.trim();
+      if (typeof parsed.userId === "string" && parsed.userId.trim()) {
+        launchUserId = parsed.userId.trim();
+      } else if (typeof parsed.userId === "number") {
+        launchUserId = String(parsed.userId);
+      }
     } catch {
       return;
     }
     if (!text) return;
+    if (fromAdmin && !demo) {
+      const currentUid = user?.id != null ? String(user.id) : null;
+      if (user?.role !== "admin" || (launchUserId !== null && currentUid !== launchUserId)) {
+        return;
+      }
+    }
     handleNew();
+    if (agentId) {
+      // 绑定发起用户与本次新建草稿标识，交给 useActiveSessionAgentSync 在草稿态且专家目录就绪时切换；
+      // 一旦管理员离开该草稿切到其它既有会话（或切换账号），立即失效，绝不篡改其它会话或中断在途回合。
+      try {
+        const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        sessionStorage.setItem(
+          PENDING_AGENT_STORAGE_KEY,
+          JSON.stringify({
+            agentId,
+            userId: user?.id != null ? String(user.id) : null,
+            nonce,
+          }),
+        );
+        window.dispatchEvent(new Event(PENDING_AGENT_EVENT));
+      } catch {
+        // sessionStorage 不可用：退化为默认助手预填
+      }
+    }
     setComposerPrefill({ text, nonce: Date.now() });
     toast(
-      fromLanding ? "已带入你在首页写下的任务，不会自动发送" : "已带入案例指令，不会自动发送",
+      fromAdmin
+        ? "已为你切换到运维工作台并带入指令，确认后点击发送即可执行"
+        : fromLanding
+          ? "已带入你在首页写下的任务，不会自动发送"
+          : "已带入案例指令，不会自动发送",
       "info",
     );
   }, [inWorkspace, handleNew, toast]);
@@ -183,8 +235,9 @@ export function useAppDeepLinks({
     if (touched) replaceSearchParams(sp);
   }, [demo, toast, openPluginsSkills, setManageAutoAuthorizePluginSlug]);
 
-  // 组织邀请接受流:URL 带 ?orgInvite=<token>。已登录 → 确认弹层 → accept → 刷新 /api/me;
-  // 未登录 → token 留在 URL(不清),先走 AuthGate 登录/注册,进工作区后本 effect 再触发续接。
+  // 组织邀请接受流:URL 带 ?orgInvite=<token>。
+  // OCV5-1176: 传入 openOrgWorkspace 时直接进入独立组织引导页（OrgOnboardingView 预览组织名片并确认接受，保留 orgInvite 参数供引导页读取）；
+  // 未传 openOrgWorkspace 时保留旧 confirmDialog 兜底。
   const orgInviteTokenRef = useRef<string | null>(
     !demo && routingEnabled ? new URLSearchParams(location.search).get("orgInvite") : null,
   );
@@ -196,6 +249,10 @@ export function useAppDeepLinks({
     // 未进工作区(未登录)→ 保留 token,等登录完成后再处理(effect 依赖变化会重跑)。
     if (!inWorkspace || !auth || !user) return;
     orgInviteHandledRef.current = true;
+    if (openOrgWorkspace) {
+      openOrgWorkspace();
+      return;
+    }
     const a = auth;
     void (async () => {
       const ok = await confirmDialog({
@@ -216,7 +273,7 @@ export function useAppDeepLinks({
         toast(apiErrorMessage(e, "接受组织邀请失败"), "error");
       }
     })();
-  }, [demo, inWorkspace, auth, user, confirmDialog, refreshMe, toast]);
+  }, [demo, inWorkspace, auth, user, confirmDialog, refreshMe, toast, openOrgWorkspace]);
 
   // 进入登录页（view=app 且未认证）时拉公开配置：决定 AuthGate 是否渲染真 Turnstile
   // widget。短暂失败自动重试；停在首页（home）/demo/已登录均不拉。

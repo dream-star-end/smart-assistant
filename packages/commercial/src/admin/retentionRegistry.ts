@@ -173,6 +173,11 @@ export const DURABLE_TABLES: readonly string[] = [
   "org_invoice_requests",
   "org_memberships",
   "org_subscriptions",
+  // OCV5-1176 (20261210002000): org teams, team memberships and shareable invite links are live
+  // organization state — lifetime follows org/user FK cascade or explicit revoke/delete, never age-swept.
+  "org_teams",
+  "org_team_members",
+  "org_invite_links",
   "orgs",
   // 高风险自动回复总开关/独立同意是账号活体配置;账号删除时由 FK 级联离场。
   "plugin_automation_controls",

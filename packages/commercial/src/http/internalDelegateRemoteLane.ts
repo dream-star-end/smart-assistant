@@ -202,12 +202,14 @@ async function terminateOwnedDispatch(
   if (row.status === 'terminal') {
     return { status: 'already_terminal' }
   }
+  const clientNotified =
+    args.outcome !== 'executed_error' && args.outcome !== 'not_accepted'
   const result = await pool.query(
     `/* delegate-remote-lane:release-owned */
      UPDATE turn_dispatches
         SET status = 'terminal',
             outcome = $7,
-            client_notified = true,
+            client_notified = $8,
             terminal_at = COALESCE(terminal_at, NOW()),
             lease_until = NULL
       WHERE dispatch_id = $1::uuid
@@ -227,6 +229,7 @@ async function terminateOwnedDispatch(
       args.ownerId,
       args.leaseEpoch,
       args.outcome,
+      clientNotified,
     ],
   )
   return { status: (result.rowCount ?? 0) > 0 ? 'updated' : 'already_terminal' }

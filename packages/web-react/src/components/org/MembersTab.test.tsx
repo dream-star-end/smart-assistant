@@ -1,23 +1,29 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../../lib/authSession";
-import type { AuthSession, OrgMember } from "../../lib/types";
+import type { AuthSession, OrgInviteLink, OrgMember, OrgTeam } from "../../lib/types";
 
 vi.mock("../../lib/api", () => ({
   api: {
     listOrgMembers: vi.fn(),
     listOrgInvitations: vi.fn(),
+    listOrgInviteLinks: vi.fn(),
+    listOrgTeams: vi.fn(),
     patchOrgMember: vi.fn(),
     removeOrgMember: vi.fn(),
     createOrgInvitation: vi.fn(),
+    createBatchOrgInvitations: vi.fn(),
     revokeOrgInvitation: vi.fn(),
+    createOrgInviteLink: vi.fn(),
+    revokeOrgInviteLink: vi.fn(),
   },
   apiErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
 
 import { api } from "../../lib/api";
 import { MEMBER_SEARCH_THRESHOLD, MembersTab, filterMembers } from "./MembersTab";
+import { parseBatchEmails } from "./module-orgUi";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "t");
 
@@ -38,6 +44,22 @@ function mkMember(i: number, over: Partial<OrgMember> = {}): OrgMember {
     ...over,
   };
 }
+
+const sampleTeams: OrgTeam[] = [
+  {
+    id: "t1",
+    name: "核心研发",
+    slug: "core-eng",
+    description: "平台架构",
+    color: "ocean",
+    monthly_budget: "50000",
+    month_org_spent: "12000",
+    member_count: 2,
+    leads: [{ user_id: "u1", display_name: "成员1", email: "user1@example.com" }],
+    created_at: "2026-07-01T08:00:00.000Z",
+    updated_at: "2026-07-01T08:00:00.000Z",
+  },
+];
 
 describe("filterMembers（客户端成员搜索）", () => {
   const members = [
@@ -60,10 +82,25 @@ describe("filterMembers（客户端成员搜索）", () => {
   });
 });
 
-describe("MembersTab 成员列表", () => {
+describe("parseBatchEmails（批量邀请解析）", () => {
+  test("按逗号/空格/分号/换行拆分、大小写去重、最多 20 个", () => {
+    const res = parseBatchEmails("a@c.com, B@c.com; a@c.com\nc@c.com d@c.com");
+    expect(res.emails).toEqual(["a@c.com", "B@c.com", "c@c.com", "d@c.com"]);
+    expect(res.truncated).toBe(false);
+
+    const many = Array.from({ length: 25 }, (_, i) => `u${i}@c.com`).join("\n");
+    const capped = parseBatchEmails(many);
+    expect(capped.emails).toHaveLength(20);
+    expect(capped.truncated).toBe(true);
+  });
+});
+
+describe("MembersTab 成员列表与双模式邀请", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.listOrgInvitations).mockResolvedValue([]);
+    vi.mocked(api.listOrgInviteLinks).mockResolvedValue([]);
+    vi.mocked(api.listOrgTeams).mockResolvedValue([]);
   });
   afterEach(cleanup);
 
@@ -73,7 +110,6 @@ describe("MembersTab 成员列表", () => {
     expect(await screen.findByText("成员（2）")).toBeInTheDocument();
     expect(screen.queryByRole("searchbox", { name: "搜索成员" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("pager-成员")).not.toBeInTheDocument();
-    // 审计 SET-38：此前「邮箱 · 加入 时间」挤在一行 truncate，移动端加入时间被省略号吃掉。
     expect(screen.getByText("user1@example.com")).toBeInTheDocument();
     expect(screen.getAllByText(/^加入 /).length).toBe(2);
     expect(screen.queryByText(/user1@example\.com · 加入/)).not.toBeInTheDocument();
@@ -85,13 +121,11 @@ describe("MembersTab 成员列表", () => {
     render(<MembersTab auth={auth} callerRole="owner" />);
     expect(await screen.findByText(`成员（${many.length}）`)).toBeInTheDocument();
     const search = screen.getByRole("searchbox", { name: "搜索成员" });
-    // 第一页 10 行，分页条出现
     expect(screen.getByTestId("pager-成员")).toHaveTextContent("第 1/2 页");
     expect(screen.getByText("成员9")).toBeInTheDocument();
     expect(screen.queryByText("成员10")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "成员·下一页" }));
     expect(screen.getByText("成员10")).toBeInTheDocument();
-    // 搜索缩到一行，分页条自动消失，摘要给出匹配数
     fireEvent.change(search, { target: { value: "user12@" } });
     expect(screen.getByTestId("member-search-summary")).toHaveTextContent("匹配 1 / 15 位成员");
     expect(screen.getByText("成员12")).toBeInTheDocument();
@@ -108,13 +142,11 @@ describe("MembersTab 成员列表", () => {
     await screen.findByText("成员（2）");
     const roleSelect = screen.getByRole("combobox", { name: "角色 · 成员1" });
     expect(roleSelect).toHaveAttribute("data-oc-select-trigger");
-    // ui/Select：触屏 44px 兜底类与自定义浮层选择
     expect(roleSelect.className).toContain("[@media(hover:none)]:min-h-11");
     fireEvent.click(roleSelect);
     fireEvent.click(document.querySelector('[role="option"][data-value="admin"]')!);
     expect(api.patchOrgMember).toHaveBeenCalledWith(auth, "u1", { org_role: "admin" });
     expect(screen.getByRole("combobox", { name: "邀请角色" })).toHaveAttribute("data-value", "member");
-    // 邀请邮箱此前只有 placeholder：一输入就消失，也不是可访问名（t-762 settings#2）。
     const inviteEmail = screen.getByRole("textbox", { name: "成员邮箱" });
     expect(inviteEmail).toHaveAttribute("placeholder", "成员邮箱");
     fireEvent.change(inviteEmail, { target: { value: "new@example.com" } });
@@ -133,7 +165,101 @@ describe("MembersTab 成员列表", () => {
       expect(label).toHaveAttribute("title", "仅组织拥有者可更改组织结算");
       expect(within(label as HTMLElement).getByText("（仅拥有者可改）")).toBeInTheDocument();
     }
-    // admin 看不到角色下拉
     expect(screen.queryByRole("combobox", { name: /^角色 · / })).not.toBeInTheDocument();
+  });
+
+  test("支持角色/团队筛选、席位扩容联动与团队胶囊展示", async () => {
+    const onAddSeats = vi.fn();
+    vi.mocked(api.listOrgMembers).mockResolvedValue([
+      mkMember(0),
+      mkMember(1, {
+        org_role: "admin",
+        teams: [{ id: "t1", name: "核心研发", slug: "core-eng", color: "ocean", team_role: "lead" }],
+      }),
+    ]);
+    render(
+      <MembersTab
+        auth={auth}
+        callerRole="owner"
+        teams={sampleTeams}
+        subscription={{
+          planCode: "pro",
+          planName: "企业专业版",
+          status: "active",
+          seats: 5,
+          periodStart: "2026-07-01T00:00:00Z",
+          periodEnd: "2026-08-01T00:00:00Z",
+          periodCredits: "10000",
+        }}
+        canManageBilling
+        onAddSeats={onAddSeats}
+      />,
+    );
+    await screen.findByText("成员（2）");
+    expect(screen.getByTestId("member-seat-capsule")).toHaveTextContent("席位 2 / 5");
+    expect(screen.getByText("核心研发")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "扩容席位" }));
+    expect(onAddSeats).toHaveBeenCalledTimes(1);
+
+    // 按角色快捷筛选（即使成员 ≤ 10 也生效）
+    const roleBar = screen.getByRole("group", { name: "按角色筛选" });
+    fireEvent.click(within(roleBar).getByRole("button", { name: /管理员/ }));
+    expect(screen.getByText("成员1")).toBeInTheDocument();
+    expect(screen.queryByText("成员0")).not.toBeInTheDocument();
+  });
+
+  test("双模式邀请：多邮箱走批量邀请并展示跳过原因；切换可分享链接模式可生成并复制链接", async () => {
+    vi.mocked(api.listOrgMembers).mockResolvedValue([mkMember(0)]);
+    vi.mocked(api.createBatchOrgInvitations).mockResolvedValue({
+      invited: [{ id: "i1", email: "a@corp.cn", org_role: "member", expires_at: "2026-08-01T00:00:00Z" }],
+      skipped: [{ email: "bad@other.cn", reason: "域名不在白名单" }],
+    });
+    const createdLink: OrgInviteLink = {
+      id: "l1",
+      label: "研发部新人",
+      token_prefix: "ab12cd34",
+      org_role: "member",
+      team_id: "t1",
+      team_name: "核心研发",
+      max_uses: 10,
+      used_count: 0,
+      status: "active",
+      expires_at: "2026-08-01T00:00:00Z",
+      revoked_at: null,
+      created_at: "2026-07-01T00:00:00Z",
+      invite_url: "https://clarvy.ai/org?orgInvite=raw-secret-token",
+      raw_token: "raw-secret-token",
+    };
+    vi.mocked(api.createOrgInviteLink).mockResolvedValue(createdLink);
+    vi.mocked(api.listOrgInviteLinks).mockResolvedValueOnce([]).mockResolvedValueOnce([createdLink]);
+
+    render(<MembersTab auth={auth} callerRole="owner" teams={sampleTeams} />);
+    await screen.findByText("成员（1）");
+
+    // 批量邮箱邀请
+    const emailInput = screen.getByRole("textbox", { name: "成员邮箱" });
+    fireEvent.change(emailInput, { target: { value: "a@corp.cn, bad@other.cn" } });
+    fireEvent.click(screen.getByRole("button", { name: /批量发送 \(2\)/ }));
+    await waitFor(() =>
+      expect(api.createBatchOrgInvitations).toHaveBeenCalledWith(auth, {
+        emails: ["a@corp.cn", "bad@other.cn"],
+        org_role: "member",
+        team_id: null,
+      }),
+    );
+    expect(await screen.findByTestId("batch-invite-result")).toHaveTextContent("域名不在白名单");
+
+    // 切换至可分享邀请链接模式
+    fireEvent.click(screen.getByRole("radio", { name: "可分享邀请链接" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "邀请链接备注" }), {
+      target: { value: "研发部新人" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "生成邀请链接" }));
+
+    await waitFor(() => expect(api.createOrgInviteLink).toHaveBeenCalled());
+    expect(await screen.findByTestId("created-invite-link-card")).toHaveTextContent(
+      "https://clarvy.ai/org?orgInvite=raw-secret-token",
+    );
   });
 });

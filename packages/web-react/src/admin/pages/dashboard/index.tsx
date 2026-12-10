@@ -1,7 +1,5 @@
-import type { ChartConfiguration } from 'chart.js'
 import {
   Activity,
-  BellRing,
   CheckCircle2,
   CreditCard,
   KeyRound,
@@ -13,26 +11,29 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react'
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Badge, Button } from '../../../components/ui'
 import {
-  ChartCard,
-  type ChartTheme,
-  LevelBadge,
   PageHeader,
   RangePreset,
   StatCard,
   StatCardRow,
-  TimeAgo,
   barConfig,
   donutConfig,
   lineConfig,
-  useChart,
 } from '../../components'
+import { AdvancedDetailsSection } from '../../components/AdvancedDetailsSection'
 import { adminGet } from '../../lib/adminApi'
 import { useAdminPoll } from '../../lib/useAdminPoll'
 import { getAdminPage } from '../../routesMeta'
 import { useAdminRoute } from '../../router'
+import { QuickShortcutsRow, SystemPulseHeroCard } from './DashboardHeroAndShortcuts'
+import {
+  type AlertEvent7dRow,
+  AlertsCard,
+  type AlertsSummary,
+  ChartPanel,
+} from './DashboardPanels'
 import { dayShort, fmtCompact, fmtInt, fmtPct, fmtYuan, hourShort } from './format'
 import { useLoad } from './useLoad'
 
@@ -70,16 +71,6 @@ type AccountPool = {
 }
 type HostItem = { uuid: string; name: string; active: number; max: number; status: string }
 type HostsUtil = { used: number; capacity: number; per_host: HostItem[] }
-type AlertEvent7dRow = { day: string; event_type: string; count: number }
-type AlertsSummary = {
-  rules: {
-    firing: number
-    normal: number
-    recent_firing: Array<{ rule_id: string; fired_at: string }>
-  }
-  outbox: { pending: number; failed: number; sent_24h: number; oldest_pending_age_sec: number }
-  events_24h_by_severity: { critical: number; warning: number; info: number }
-}
 type LifetimeStats = {
   total_users: number
   total_paying_users: number
@@ -203,7 +194,25 @@ export default function DashboardPage() {
         onDau={setDauV}
       />
 
-      {/* 每日经营 KPI（boss 第一屏最上层） */}
+      {/* 首屏白话结论横幅 + 高频快捷操作 */}
+      <SystemPulseHeroCard
+        loading={first}
+        failed={!!failed}
+        firing={firing}
+        errRate={errRate}
+        hasReqData={Boolean(d?.reqSeries && reqTotal > 0)}
+        successRate={successRate}
+        poolAvail={poolAvail}
+        poolCooldown={d?.pool?.cooldown ?? 0}
+        poolBanned={d?.pool?.banned ?? 0}
+        hostPct={hostPct}
+        hasHostCap={hostCap > 0}
+        onNavigate={(tab) => navigate(tab)}
+      />
+
+      <QuickShortcutsRow onNavigate={(tab) => navigate(tab)} />
+
+      {/* 每日经营 KPI（第一屏核心） */}
       <StatCardRow>
         <StatCard
           label="活跃用户 DAU"
@@ -307,81 +316,7 @@ export default function DashboardPage() {
         </ClickableCard>
       </StatCardRow>
 
-      {/* 运营至今累计 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-2">
-          <span className="oc-icon-badge oc-icon-badge-accent size-6 rounded-md">
-            <Sparkles size={13} strokeWidth={2} />
-          </span>
-          <h2 className="text-section font-semibold tracking-tight text-fg">运营至今</h2>
-        </div>
-        <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted tabular-nums">
-          {lifetime.data?.first_paid_at
-            ? `自 ${lifetime.data.first_paid_at.slice(0, 10)} 首单`
-            : lifetime.error
-              ? '加载失败'
-              : '累计口径'}
-        </span>
-      </div>
-      <StatCardRow cols={3} className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
-        <StatCard
-          label="累计用户"
-          value={lifetime.data ? fmtInt(lifetime.data.total_users) : '—'}
-          hint={
-            lifetime.data
-              ? `付费 ${fmtInt(lifetime.data.total_paying_users)}`
-              : lifetime.error
-                ? '加载失败'
-                : undefined
-          }
-          loading={lifetime.loading && !lifetime.data}
-        />
-        <StatCard
-          label="累计营收"
-          value={lifetime.data ? fmtYuan(lifetime.data.total_revenue_cents) : '—'}
-          hint="自首单累计"
-          tone={
-            lifetime.data && Number(lifetime.data.total_revenue_cents) > 0 ? 'success' : 'neutral'
-          }
-          loading={lifetime.loading && !lifetime.data}
-        />
-        <StatCard
-          label="累计订单"
-          value={lifetime.data ? fmtInt(lifetime.data.total_orders_paid) : '—'}
-          hint="已付清"
-          loading={lifetime.loading && !lifetime.data}
-        />
-        <StatCard
-          label="累计请求"
-          value={lifetime.data ? fmtCompact(lifetime.data.total_requests) : '—'}
-          hint="usage_records"
-          loading={lifetime.loading && !lifetime.data}
-        />
-        <StatCard
-          label="累计 Token"
-          value={lifetime.data ? fmtCompact(lifetime.data.total_tokens) : '—'}
-          hint="in+out+cache"
-          loading={lifetime.loading && !lifetime.data}
-        />
-        <StatCard
-          label="运营天数"
-          value={
-            lifetime.data
-              ? lifetime.data.days_in_operation > 0
-                ? fmtInt(lifetime.data.days_in_operation)
-                : '—'
-              : '—'
-          }
-          hint={
-            lifetime.data?.first_paid_at
-              ? `自 ${lifetime.data.first_paid_at.slice(0, 10)}`
-              : '未开单'
-          }
-          loading={lifetime.loading && !lifetime.data}
-        />
-      </StatCardRow>
-
-      {/* 趋势图两列 */}
+      {/* 核心趋势图两列（请求趋势 + 每日营收） */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <ChartPanel
           title="请求趋势"
@@ -443,66 +378,9 @@ export default function DashboardPage() {
             })
           }
         />
-        <ChartPanel
-          title="每日新注册"
-          hint={
-            d?.signups
-              ? `合计 ${fmtInt(d.signups.reduce((a, r) => a + (Number(r.signups) || 0), 0))} 注册 · 最近 14 天`
-              : '最近 14 天'
-          }
-          loading={first}
-          error={!!failed || (!!d && !d.signups)}
-          empty={!!d?.signups && d.signups.length === 0}
-          data={d?.signups}
-          build={(t) =>
-            barConfig(t, {
-              labels: (d?.signups ?? []).map((r) => dayShort(r.day)),
-              series: [
-                { label: '新注册', data: (d?.signups ?? []).map((r) => Number(r.signups) || 0) },
-                {
-                  label: '已验证',
-                  data: (d?.signups ?? []).map((r) => Number(r.verified) || 0),
-                  colorToken: 'success',
-                },
-              ],
-            })
-          }
-        />
-        <ChartPanel
-          title="虚机水位"
-          hint="每台主机 已用 / 剩余 容量"
-          action={
-            <Button variant="link" size="sm" onClick={() => navigate('hosts')}>
-              主机管理 →
-            </Button>
-          }
-          loading={first}
-          error={!!failed || (!!d && !d.hosts)}
-          empty={!!d?.hosts && (d.hosts.per_host?.length ?? 0) === 0}
-          data={d?.hosts}
-          build={(t) =>
-            barConfig(t, {
-              stacked: true,
-              labels: (d?.hosts?.per_host ?? []).map((h) => (h.name || h.uuid || '').slice(0, 16)),
-              series: [
-                {
-                  label: '已用',
-                  data: (d?.hosts?.per_host ?? []).map((h) => Number(h.active) || 0),
-                },
-                {
-                  label: '剩余',
-                  data: (d?.hosts?.per_host ?? []).map((h) =>
-                    Math.max(0, (Number(h.max) || 0) - (Number(h.active) || 0)),
-                  ),
-                  colorToken: 'muted',
-                },
-              ],
-            })
-          }
-        />
       </div>
 
-      {/* 资源 / 告警卡两列 */}
+      {/* 资源 / 告警健康卡两列 */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <ChartPanel
           title="账号池健康构成"
@@ -542,6 +420,152 @@ export default function DashboardPage() {
           onOpen={() => navigate('alerts')}
         />
       </div>
+
+      {/* 渐进式披露：累计运营台账与资源水位明细 */}
+      <AdvancedDetailsSection
+        title="累计运营台账与资源水位明细"
+        hint="查看历史累计总额、每日注册转化与各主机容量分布"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="oc-icon-badge oc-icon-badge-accent size-6 rounded-md">
+                <Sparkles size={13} strokeWidth={2} />
+              </span>
+              <h2 className="text-section font-semibold tracking-tight text-fg">运营至今累计</h2>
+            </div>
+            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted tabular-nums">
+              {lifetime.data?.first_paid_at
+                ? `自 ${lifetime.data.first_paid_at.slice(0, 10)} 首单`
+                : lifetime.error
+                  ? '加载失败'
+                  : '累计口径'}
+            </span>
+          </div>
+
+          <StatCardRow cols={3} className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
+            <StatCard
+              label="累计用户"
+              value={lifetime.data ? fmtInt(lifetime.data.total_users) : '—'}
+              hint={
+                lifetime.data
+                  ? `付费 ${fmtInt(lifetime.data.total_paying_users)}`
+                  : lifetime.error
+                    ? '加载失败'
+                    : undefined
+              }
+              loading={lifetime.loading && !lifetime.data}
+            />
+            <StatCard
+              label="累计营收"
+              value={lifetime.data ? fmtYuan(lifetime.data.total_revenue_cents) : '—'}
+              hint="自首单累计"
+              tone={
+                lifetime.data && Number(lifetime.data.total_revenue_cents) > 0
+                  ? 'success'
+                  : 'neutral'
+              }
+              loading={lifetime.loading && !lifetime.data}
+            />
+            <StatCard
+              label="累计订单"
+              value={lifetime.data ? fmtInt(lifetime.data.total_orders_paid) : '—'}
+              hint="已支付成功"
+              loading={lifetime.loading && !lifetime.data}
+            />
+            <StatCard
+              label="累计对话请求"
+              value={lifetime.data ? fmtCompact(lifetime.data.total_requests) : '—'}
+              hint="历史已完成对话"
+              loading={lifetime.loading && !lifetime.data}
+            />
+            <StatCard
+              label="累计消耗 Token"
+              value={lifetime.data ? fmtCompact(lifetime.data.total_tokens) : '—'}
+              hint="含输入、输出与缓存"
+              loading={lifetime.loading && !lifetime.data}
+            />
+            <StatCard
+              label="运营天数"
+              value={
+                lifetime.data
+                  ? lifetime.data.days_in_operation > 0
+                    ? fmtInt(lifetime.data.days_in_operation)
+                    : '—'
+                  : '—'
+              }
+              hint={
+                lifetime.data?.first_paid_at
+                  ? `自 ${lifetime.data.first_paid_at.slice(0, 10)}`
+                  : '未开单'
+              }
+              loading={lifetime.loading && !lifetime.data}
+            />
+          </StatCardRow>
+
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <ChartPanel
+              title="每日新注册"
+              hint={
+                d?.signups
+                  ? `合计 ${fmtInt(d.signups.reduce((a, r) => a + (Number(r.signups) || 0), 0))} 注册 · 最近 14 天`
+                  : '最近 14 天'
+              }
+              loading={first}
+              error={!!failed || (!!d && !d.signups)}
+              empty={!!d?.signups && d.signups.length === 0}
+              data={d?.signups}
+              build={(t) =>
+                barConfig(t, {
+                  labels: (d?.signups ?? []).map((r) => dayShort(r.day)),
+                  series: [
+                    { label: '新注册', data: (d?.signups ?? []).map((r) => Number(r.signups) || 0) },
+                    {
+                      label: '已验证',
+                      data: (d?.signups ?? []).map((r) => Number(r.verified) || 0),
+                      colorToken: 'success',
+                    },
+                  ],
+                })
+              }
+            />
+            <ChartPanel
+              title="虚机水位"
+              hint="每台主机 已用 / 剩余 容量"
+              action={
+                <Button variant="link" size="sm" onClick={() => navigate('hosts')}>
+                  主机管理 →
+                </Button>
+              }
+              loading={first}
+              error={!!failed || (!!d && !d.hosts)}
+              empty={!!d?.hosts && (d.hosts.per_host?.length ?? 0) === 0}
+              data={d?.hosts}
+              build={(t) =>
+                barConfig(t, {
+                  stacked: true,
+                  labels: (d?.hosts?.per_host ?? []).map((h) =>
+                    (h.name || h.uuid || '').slice(0, 16),
+                  ),
+                  series: [
+                    {
+                      label: '已用',
+                      data: (d?.hosts?.per_host ?? []).map((h) => Number(h.active) || 0),
+                    },
+                    {
+                      label: '剩余',
+                      data: (d?.hosts?.per_host ?? []).map((h) =>
+                        Math.max(0, (Number(h.max) || 0) - (Number(h.active) || 0)),
+                      ),
+                      colorToken: 'muted',
+                    },
+                  ],
+                })
+              }
+            />
+          </div>
+        </div>
+      </AdvancedDetailsSection>
     </div>
   )
 }
@@ -568,7 +592,7 @@ function PageHeaderRow({
     <PageHeader
       icon={LayoutDashboard}
       title={title}
-      desc={`${desc} · 30s 自动刷新`}
+      desc={`${desc} · 每 30 秒自动更新`}
       badge={
         firing > 0 ? (
           <Badge tone="danger" size="sm">
@@ -605,212 +629,6 @@ function ClickableCard({
     >
       {children}
     </button>
-  )
-}
-
-// ── 图表面板：统一 loading / error / empty / canvas 分支 ──────────────────
-function ChartPanel({
-  title,
-  hint,
-  action,
-  height = 260,
-  loading,
-  error,
-  empty,
-  data,
-  build,
-}: {
-  title: string
-  hint?: string
-  action?: ReactNode
-  height?: number
-  loading?: boolean
-  error?: boolean
-  empty?: boolean
-  data: unknown
-  build: (theme: ChartTheme) => ChartConfiguration
-}) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  // canvas 未挂载（loading/error/empty）时 useChart 内部会因 ref 为空 no-op。
-  useChart(ref, build, [data, loading, error, empty])
-  return (
-    <ChartCard title={title} hint={hint} action={action} height={height}>
-      {loading ? (
-        <div className="flex h-full w-full items-center justify-center">
-          <div className="h-full w-full animate-pulse rounded-lg bg-skeleton" />
-        </div>
-      ) : error ? (
-        <CenterMsg tone="danger">加载失败</CenterMsg>
-      ) : empty ? (
-        <CenterMsg>暂无数据</CenterMsg>
-      ) : (
-        <canvas ref={ref} />
-      )}
-    </ChartCard>
-  )
-}
-
-function CenterMsg({ children, tone }: { children: ReactNode; tone?: 'danger' }) {
-  return (
-    <div
-      className={`flex h-full w-full items-center justify-center text-body ${
-        tone === 'danger' ? 'text-danger' : 'text-faint'
-      }`}
-    >
-      {children}
-    </div>
-  )
-}
-
-// ── 告警摘要卡（整卡可点 → alerts） ──────────────────────────────────────
-function AlertsCard({
-  summary,
-  events7d,
-  loading,
-  failed,
-  onOpen,
-}: {
-  summary: AlertsSummary | null
-  events7d: AlertEvent7dRow[] | null
-  loading?: boolean
-  failed?: boolean
-  onOpen: () => void
-}) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  const sev = summary?.events_24h_by_severity
-  const sevTotal = sev ? sev.critical + sev.warning + sev.info : 0
-  useChart(
-    ref,
-    (t) =>
-      donutConfig(t, {
-        labels: ['严重', '警告', '信息'],
-        data: [sev?.critical ?? 0, sev?.warning ?? 0, sev?.info ?? 0],
-        colorTokens: ['danger', 'warning', 'info'],
-        legend: 'right',
-      }),
-    [sev?.critical, sev?.warning, sev?.info, loading, failed],
-  )
-  const events7dTotal = events7d?.reduce((a, r) => a + (Number(r.count) || 0), 0) ?? 0
-  const recent = summary?.rules.recent_firing ?? []
-  const firingCount = summary?.rules.firing ?? 0
-
-  return (
-    <button
-      type="button"
-      aria-label="打开告警中心"
-      onClick={onOpen}
-      className="oc-surface-card oc-surface-card-hover flex cursor-pointer flex-col overflow-hidden rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <div className="flex items-center justify-between gap-3 bg-sidebar/40 px-5 py-3.5 dark:bg-elevated/40">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            className={`oc-icon-badge size-8 rounded-lg ${
-              firingCount > 0 ? 'oc-icon-badge-danger' : 'oc-icon-badge-success'
-            }`}
-          >
-            <BellRing size={15} strokeWidth={1.95} />
-          </span>
-          <div className="min-w-0">
-            <h3 className="text-title font-semibold tracking-tight text-fg">告警摘要</h3>
-            <p className="mt-0.5 text-caption text-faint">
-              触发中规则 / 近 24h 事件级别 / 近 7 日事件
-            </p>
-          </div>
-        </div>
-        <span className="shrink-0 text-meta font-semibold text-accent">告警中心 →</span>
-      </div>
-
-      {loading ? (
-        <div className="border-t border-border/80 px-5 py-8">
-          <div className="h-24 w-full animate-pulse rounded-lg bg-skeleton" />
-        </div>
-      ) : failed || !summary ? (
-        <div className="border-t border-border/80 px-5 py-8 text-center text-body text-danger">
-          加载失败
-        </div>
-      ) : (
-        <div className="border-t border-border/80 px-5 py-4">
-          {/* 概览 3 指标 */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <MiniStat
-              label="触发中规则"
-              value={fmtInt(summary.rules.firing)}
-              tone={summary.rules.firing > 0 ? 'danger' : 'success'}
-            />
-            <MiniStat
-              label="近 7 日事件"
-              value={fmtInt(events7dTotal)}
-              tone={events7dTotal > 0 ? 'warning' : 'neutral'}
-            />
-            <MiniStat
-              label="待发 / 失败"
-              value={`${fmtInt(summary.outbox.pending)} / ${fmtInt(summary.outbox.failed)}`}
-              tone={
-                summary.outbox.failed > 0
-                  ? 'danger'
-                  : summary.outbox.pending > 0
-                    ? 'warning'
-                    : 'success'
-              }
-            />
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {/* 24h 级别分布 donut */}
-            <div className="oc-surface-recessed rounded-xl p-3">
-              <p className="mb-1.5 text-caption font-medium text-faint">
-                近 24h 事件 · 按级别（{fmtInt(sevTotal)} 起）
-              </p>
-              <div className="relative h-[132px] w-full">
-                {sevTotal > 0 ? <canvas ref={ref} /> : <CenterMsg>近 24h 无事件</CenterMsg>}
-              </div>
-            </div>
-            {/* 最近触发规则 */}
-            <div className="oc-surface-recessed rounded-xl p-3">
-              <p className="mb-1.5 text-caption font-medium text-faint">最近触发规则</p>
-              {recent.length === 0 ? (
-                <p className="py-8 text-center text-meta text-faint">近期无触发规则</p>
-              ) : (
-                <ul className="flex flex-col divide-y divide-border/60">
-                  {recent.map((r) => (
-                    <li key={r.rule_id} className="flex items-center justify-between gap-2 py-1.5">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <LevelBadge level="critical" label="触发" />
-                        <code className="truncate font-mono text-meta text-fg">{r.rule_id}</code>
-                      </span>
-                      {r.fired_at && (
-                        <TimeAgo value={r.fired_at} className="shrink-0 text-caption text-faint" />
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-    </button>
-  )
-}
-
-function MiniStat({
-  label,
-  value,
-  tone,
-}: { label: string; value: string; tone: 'neutral' | 'success' | 'warning' | 'danger' }) {
-  const toneCls = {
-    neutral: 'text-fg',
-    success: 'text-success',
-    warning: 'text-warning',
-    danger: 'text-danger',
-  }[tone]
-  return (
-    <div className="oc-surface-recessed rounded-xl px-3.5 py-2.5">
-      <p className="truncate text-caption font-medium text-faint">{label}</p>
-      <p className={`mt-1 text-title font-semibold tracking-tight tabular-nums ${toneCls}`}>
-        {value}
-      </p>
-    </div>
   )
 }
 

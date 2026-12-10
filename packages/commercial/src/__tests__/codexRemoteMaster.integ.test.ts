@@ -84,6 +84,9 @@ const expectedSuffix = [
               '0363_developer_api_indexes',
               '0364_gemini_oauth_egress_fk_not_valid',
               '0365_gemini_oauth_egress_fk_validate',
+              // OCV5-1176: org workspace teams & governance (additive, single-trunk).
+              '20261210002000_org_workspace_teams_governance',
+              '20261210002001_org_invites_audit_governance',
             ]
           : []),
       ]
@@ -120,6 +123,9 @@ const expectedSuffix = [
         '20261209150002_orders_provider_validate',
         '20261209150003_orders_provider_swap',
         '20261209150004_orders_provider_order_unique_idx',
+        // OCV5-1176: org workspace teams & governance (additive, single-trunk).
+        '20261210002000_org_workspace_teams_governance',
+        '20261210002001_org_invites_audit_governance',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

@@ -247,7 +247,7 @@ function makeHarness(overrides: {
       return { rows: [storedBinding], rowCount: 1 }
     }
     if (sql.includes('delegate-remote-lane:release-owned')) {
-      const [dispatchId, uid, containerId, sessionId, ownerId, leaseEpoch] = params
+      const [dispatchId, uid, containerId, sessionId, ownerId, leaseEpoch, outcome, clientNotified] = params
       const matches =
         storedDispatch !== null &&
         storedDispatch.dispatch_id === dispatchId &&
@@ -259,6 +259,10 @@ function makeHarness(overrides: {
         storedDispatch.status !== 'terminal'
       if (matches && storedDispatch) {
         storedDispatch.status = 'terminal'
+        storedDispatch.outcome = outcome
+        storedDispatch.client_notified = Boolean(clientNotified)
+        storedDispatch.terminal_at = Date.now()
+        storedDispatch.lease_until = null
         return { rows: [{ dispatch_id: dispatchId }], rowCount: 1 }
       }
       return { rows: [], rowCount: 0 }

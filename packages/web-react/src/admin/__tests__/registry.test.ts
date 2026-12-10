@@ -1,14 +1,18 @@
 import { describe, expect, test } from "vitest";
 import {
   ADMIN_GROUP_ORDER,
+  ADMIN_SIMPLE_GROUP_ORDER,
   SELFHOST_GOVERNANCE_PAGE,
   adminGroups,
   adminPages,
   adminTabKeys,
+  getAdminHubPeers,
   getAdminPage,
+  getSimpleAdminGroups,
   getVisibleAdminGroups,
   getVisibleAdminPage,
 } from "../registry";
+import { countAdvancedAdminPages } from "../routesMeta";
 
 // 分组 → 期望 key 列表（权威源 = React registry 的运营信息架构）。
 const EXPECTED: Record<string, string[]> = {
@@ -80,5 +84,89 @@ describe("registry 完整性", () => {
     expect(getVisibleAdminPage("governance", { selfhostGovernance: true })).toBe(SELFHOST_GOVERNANCE_PAGE);
     const selfhostAuditGroup = getVisibleAdminGroups({ selfhostGovernance: true }).find((g) => g.group === "审计与安全");
     expect(selfhostAuditGroup?.pages.map((p) => p.key)).toContain("governance");
+  });
+});
+
+describe("简洁导航与聚合组（信息架构降噪）", () => {
+  test("14 个高频核心页分属 5 个简洁分组，其余 15 个低频页收进高级菜单且均配白话关键词", () => {
+    const essentialKeys = adminPages.filter((p) => p.essential === true).map((p) => p.key);
+    expect(essentialKeys).toEqual([
+      "dashboard",
+      "users",
+      "pools",
+      "orders",
+      "pricing",
+      "plans",
+      "org",
+      "feedback",
+      "inbox",
+      "marketplace",
+      "settings",
+      "health",
+      "alerts",
+      "audit",
+    ]);
+    expect(essentialKeys.length).toBeLessThanOrEqual(14);
+    expect(countAdvancedAdminPages()).toBe(15);
+
+    for (const p of adminPages) {
+      expect(p.simpleGroup).toBeDefined();
+      expect(p.keywords?.length).toBeGreaterThan(0);
+    }
+
+    const simpleGroups = getSimpleAdminGroups();
+    expect(simpleGroups.map((g) => g.group)).toEqual([...ADMIN_SIMPLE_GROUP_ORDER]);
+    expect(simpleGroups.flatMap((g) => g.pages.map((p) => p.key)).sort()).toEqual([...essentialKeys].sort());
+  });
+
+  test("当前处于低频高级页时，简洁分组临时附带该页并标出聚合组主入口，绝不迷路", () => {
+    const groups = getSimpleAdminGroups({ activeTab: "ledger" });
+    const finance = groups.find((g) => g.group === "财务与企业");
+    expect(finance?.pages.map((p) => p.key)).toContain("ledger");
+    expect(finance?.transientKey).toBe("ledger");
+    expect(finance?.transientParentKey).toBe("orders");
+
+    const sitePayGroups = getSimpleAdminGroups({ activeTab: "sitePay" });
+    const sitePayFinance = sitePayGroups.find((g) => g.group === "财务与企业");
+    expect(sitePayFinance?.pages.map((p) => p.key)).toContain("sitePay");
+    expect(sitePayFinance?.transientKey).toBe("sitePay");
+    expect(sitePayFinance?.transientParentKey).toBe("orders");
+  });
+
+  test("getAdminHubPeers 按域返回聚合组成员，并遵守自治治理可见性隔离", () => {
+    expect(getAdminHubPeers("pricing").map((p) => p.key)).toEqual(["pricing", "modelGrants"]);
+    expect(getAdminHubPeers("remotePools").map((p) => p.key)).toEqual([
+      "pools",
+      "remotePools",
+      "accountGroups",
+      "egressProxies",
+    ]);
+    expect(getAdminHubPeers("ledger").map((p) => p.key)).toEqual(["orders", "ledger", "plans", "org", "sitePay"]);
+    expect(getAdminHubPeers("sitePay").map((p) => p.key)).toEqual(["orders", "ledger", "plans", "org", "sitePay"]);
+    expect(getAdminHubPeers("blog").map((p) => p.key)).toEqual(["marketplace", "tutorials", "blog"]);
+    expect(getAdminHubPeers("productFriction").map((p) => p.key)).toEqual([
+      "feedback",
+      "autoDreamFindings",
+      "productFriction",
+    ]);
+    expect(getAdminHubPeers("containers").map((p) => p.key)).toEqual([
+      "health",
+      "alerts",
+      "containers",
+      "hosts",
+      "selfheal",
+    ]);
+    expect(getAdminHubPeers("settings").map((p) => p.key)).toEqual(["settings", "literature"]);
+    expect(getAdminHubPeers("audit", { selfhostGovernance: false }).map((p) => p.key)).toEqual([
+      "audit",
+      "contentReviews",
+    ]);
+    expect(getAdminHubPeers("audit", { selfhostGovernance: true }).map((p) => p.key)).toEqual([
+      "audit",
+      "contentReviews",
+      "governance",
+    ]);
+    expect(getAdminHubPeers("dashboard")).toEqual([]);
+    expect(getAdminHubPeers("inbox")).toEqual([]);
   });
 });

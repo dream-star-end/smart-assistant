@@ -252,9 +252,18 @@ export function mergeExactUsage(
   enrich: ExactUsageEnrichment,
   isBillingAnchor: boolean,
 ): MessageLike {
-  const exactCostUsage = BigInt(enrich.costCredits) > 0n ? { costCredits: enrich.costCredits } : {};
-  const exactWaiverUsage = enrich.waiverApplied && isBillingAnchor ? { waived: true } : {};
-  const exactDelegateUsage = enrich.delegates.length > 0 ? { delegates: enrich.delegates } : {};
+  const isDetachedTerminalErrorRow =
+    msg.role === "assistant" &&
+    typeof msg._errorCode === "string" &&
+    msg._errorCode.trim().length > 0;
+  const exactCostUsage =
+    isBillingAnchor && BigInt(enrich.costCredits) > 0n ? { costCredits: enrich.costCredits } : {};
+  const exactWaiverUsage =
+    enrich.waiverApplied && (isBillingAnchor || isDetachedTerminalErrorRow)
+      ? { waived: true }
+      : {};
+  const exactDelegateUsage =
+    isBillingAnchor && enrich.delegates.length > 0 ? { delegates: enrich.delegates } : {};
   if (
     Object.keys(exactCostUsage).length === 0 &&
     Object.keys(exactWaiverUsage).length === 0 &&
@@ -273,13 +282,27 @@ export function mergeBillingAnchorUsage(
   anchor: MessageLike,
   isBillingAnchor: boolean,
 ): MessageLike {
-  if (!isBillingAnchor || !anchor.usage || typeof anchor.usage !== "object" || Array.isArray(anchor.usage)) {
+  if (!anchor.usage || typeof anchor.usage !== "object" || Array.isArray(anchor.usage)) {
     return msg;
+  }
+  const anchorUsageObj = anchor.usage as Record<string, unknown>;
+  if (!isBillingAnchor) {
+    const isDetachedTerminalErrorRow =
+      msg.role === "assistant" &&
+      typeof msg._errorCode === "string" &&
+      msg._errorCode.trim().length > 0;
+    if (!isDetachedTerminalErrorRow || anchorUsageObj.waived !== true) {
+      return msg;
+    }
+    const base = msg.usage && typeof msg.usage === "object" && !Array.isArray(msg.usage)
+      ? (msg.usage as Record<string, unknown>)
+      : {};
+    return { ...msg, usage: { ...base, waived: true } };
   }
   const base = msg.usage && typeof msg.usage === "object" && !Array.isArray(msg.usage)
     ? (msg.usage as Record<string, unknown>)
     : {};
-  return { ...msg, usage: { ...base, ...(anchor.usage as Record<string, unknown>) } };
+  return { ...msg, usage: { ...base, ...anchorUsageObj } };
 }
 
 export function hydrateTapeRecordContent(
@@ -309,9 +332,20 @@ export function hydrateTapeRecordContent(
   const recordUsage = full.usage && typeof full.usage === "object"
     ? (full.usage as Record<string, unknown>)
     : {};
-  const anchorUsage = full.id === anchor.id && anchor.usage && typeof anchor.usage === "object"
-    ? (anchor.usage as Record<string, unknown>)
-    : {};
+  const isDetachedTerminalErrorRow =
+    full.role === "assistant" &&
+    typeof full._errorCode === "string" &&
+    full._errorCode.trim().length > 0;
+  const rawAnchorUsage =
+    anchor.usage && typeof anchor.usage === "object" && !Array.isArray(anchor.usage)
+      ? (anchor.usage as Record<string, unknown>)
+      : undefined;
+  const anchorUsage =
+    full.id === anchor.id && rawAnchorUsage
+      ? rawAnchorUsage
+      : isDetachedTerminalErrorRow && rawAnchorUsage?.waived === true
+        ? { waived: true }
+        : {};
   return {
     ...full,
     _source: "server",

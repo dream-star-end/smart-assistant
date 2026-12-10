@@ -1,8 +1,9 @@
-import { AlertTriangle, Bell, BellRing, BookOpen, Check, Clock3 } from "lucide-react";
+import { AlertTriangle, Bell, BellRing, BookOpen, Bot, Check, Clock3 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge, Button, Tabs, useToast } from "../../../components/ui";
 import { PageHeader, SectionCard, TimeAgo } from "../../components";
 import { adminGet, adminSend } from "../../lib/adminApi";
+import { ADMIN_COPILOT_PLAYBOOKS, launchAdminOpsExpert } from "../../lib/adminCopilotLaunch";
 import { getAdminPage } from "../../routesMeta";
 import { ChannelsTab } from "./ChannelsTab";
 import { OutboxTab } from "./OutboxTab";
@@ -63,7 +64,25 @@ export default function AlertsPage() {
             <Badge tone="danger" className="tabular-nums">
               {firingCount} 条触发中
             </Badge>
+          ) : ruleStatesQ.data ? (
+            <Badge tone="success">运行平稳 · 无触发告警</Badge>
           ) : undefined
+        }
+        actions={
+          <Button
+            variant="primary"
+            size="sm"
+            className="oc-btn-tactile gap-1.5"
+            onClick={() =>
+              launchAdminOpsExpert(
+                ADMIN_COPILOT_PLAYBOOKS[3]?.prompt ??
+                  "请加载管理员运维技能（oc-system skill admin-ops），检查当前触发中的告警并用通俗白话解读原因与处理动作。",
+              )
+            }
+          >
+            <Bot size={14} />
+            请运维专家解读告警
+          </Button>
         }
       />
       <AlertActionQueue
@@ -149,7 +168,7 @@ function AlertActionQueue({
   return (
     <SectionCard
       title="当前行动队列"
-      hint={`firing ${counts.firing} · recovered ${counts.recovered} · stale ${counts.stale}`}
+      hint={`触发中 ${counts.firing} 条 · 已恢复 ${counts.recovered} 条 · 陈旧待清理 ${counts.stale} 条`}
       icon={BellRing}
       iconTone={sectionTone}
       action={
@@ -166,9 +185,18 @@ function AlertActionQueue({
       ) : query.loading && !query.data ? (
         <div className="h-20 animate-pulse rounded-xl bg-hover" />
       ) : actionable.length === 0 ? (
-        <div className="oc-callout oc-callout-success flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-body text-fg">
-          <Check size={15} className="shrink-0 text-success" />
-          当前没有 firing 或 stale 告警。
+        <div className="oc-callout oc-callout-success flex items-start gap-3 rounded-xl px-4 py-3.5 text-body text-fg">
+          <span className="oc-icon-badge oc-icon-badge-success mt-0.5 size-8 shrink-0 rounded-lg">
+            <Check size={15} />
+          </span>
+          <div className="min-w-0">
+            <div className="font-semibold text-fg">
+              当前一切正常，没有任何触发中或待处理的告警
+            </div>
+            <p className="mt-0.5 text-meta text-muted">
+              各项监控规则持续自动巡检中；一旦出现服务波动，会第一时间在此汇总并推送至您的通知通道。
+            </p>
+          </div>
         </div>
       ) : (
         <ul className="flex flex-col gap-2.5">

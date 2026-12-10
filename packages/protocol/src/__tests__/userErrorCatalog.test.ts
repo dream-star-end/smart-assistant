@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { Value } from '@sinclair/typebox/value'
 import { USER_ERROR_CATALOG, USER_ERROR_ACTION_LABELS, getUserError, withUserError } from '../userErrorCatalog.js'
-import { TURN_ERROR_TAXONOMY, turnErrorSemantics } from '../turnErrorTaxonomy.js'
+import { TURN_ERROR_TAXONOMY, isKnownTurnErrorCode, normalizeTurnErrorCode, turnErrorSemantics } from '../turnErrorTaxonomy.js'
 import { UserErrorSchema } from '../userErrorSchema.js'
 import { automaticRetryStatus } from '../automaticRetryStatus.js'
 
@@ -37,6 +37,19 @@ test('display aliases do not modify billing or automatic recovery policy', () =>
     assert.match(entry.message, /新开一个对话/, raw)
   }
   assert.deepEqual(turnErrorSemantics('PROMPT_TOO_LARGE'), { retryable: false, cta: 'none' })
+  for (const retryCode of ['automatic_retry_exhausted', 'automatic_retry_paused', 'automatic_retry_refused'] as const) {
+    assert.equal(getUserError(retryCode).code, retryCode)
+    assert.equal(getUserError(retryCode.toUpperCase()).code, retryCode)
+  }
+  assert.equal(normalizeTurnErrorCode('AUTOMATIC_RETRY_EXHAUSTED'), 'engine_error')
+  assert.equal(isKnownTurnErrorCode(normalizeTurnErrorCode('AUTOMATIC_RETRY_EXHAUSTED')), true)
+  for (const capCode of ['REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED', 'REMOTE_LANE_CAPACITY_EXHAUSTED'] as const) {
+    const norm = normalizeTurnErrorCode(capCode)
+    assert.equal(norm, capCode.toLowerCase())
+    assert.equal(isKnownTurnErrorCode(norm), true)
+    assert.equal(turnErrorSemantics(norm).expected, true)
+    assert.equal(getUserError(capCode).code, norm)
+  }
 })
 
 test('HTTP and WS envelopes preserve all legacy fields and never interpolate raw errors', () => {

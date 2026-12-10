@@ -943,6 +943,8 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   rate_limited: "请求暂时较多，请稍后直接重试本条消息。",
   // ── 上游模型服务 ──
   model_capacity: "当前模型访问量较大，请稍后重试，或在上方切换到其他模型立即继续。",
+  remote_node_profile_capacity_exhausted: REMOTE_CAPACITY_EXHAUSTED_MESSAGE,
+  remote_lane_capacity_exhausted: REMOTE_CAPACITY_EXHAUSTED_MESSAGE,
   upstream_failed: "任务执行暂时中断，你的消息已保留，可直接重试。",
   upstream_timeout: "模型响应超时，你的消息已保留，可以在当前会话继续。",
   network_error: "网络波动导致本轮中断，请重试。",

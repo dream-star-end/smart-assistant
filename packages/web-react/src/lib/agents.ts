@@ -73,7 +73,20 @@ export const PRESET_STARTERS: Record<string, string[]> = {
     '用一句话说明你现在能帮我做什么',
     '把下面材料整理成要点，并标出待明确的信息',
   ],
+  'platform-admin-ops': [
+    '帮我做一次今日平台体检：活跃、营收、告警和需要我处理的事项',
+    '查一下哪些模型账号在冷却或异常，能恢复的帮我准备确认卡',
+    '帮我查用户 [邮箱或用户 ID] 的余额与最近活跃，需要时生成调账确认卡',
+  ],
 }
+
+/**
+ * 跨入口「待切换专家」交接键：入口（如管理后台 AI 运维专家）写入 agentId，
+ * 工作台在专家列表就绪后读取并移除，自动切到对应专家。
+ */
+export const PENDING_AGENT_STORAGE_KEY = 'oc_v5_pending_agent'
+/** 写入待切换专家后派发的同页事件，让已挂载的工作台立即消费（无需等专家列表刷新）。 */
+export const PENDING_AGENT_EVENT = 'oc-v5-pending-agent'
 
 export function agentById(_id?: string): Agent {
   // The picker is data-driven (/api/marketplace/my-agents); this legacy fallback

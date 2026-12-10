@@ -5,7 +5,7 @@ import {
   listPlatformPresetAgents, type AgentCapabilityReadiness,
 } from '../marketplace/marketplaceDb.js'
 import { platformPresetAgentSlugs } from '../marketplace/platformPresets.js'
-import { isPlatformPresetPaused } from '../marketplace/seedPlatformAgents.js'
+import { PLATFORM_ADMIN_AGENT_SLUGS, isPlatformPresetPaused } from '../marketplace/seedPlatformAgents.js'
 import type { SystemActor, SystemOperation } from './operations.js'
 
 const emptySchema = z.object({}).strict()
@@ -38,7 +38,8 @@ export function marketplaceReadOperations(deps: {
       schema: emptySchema, input: {}, authorize: deps.authorize,
       read: async actor => {
         const userId = Number(actor.userId)
-        const presetSlugs = await getPresetSlugs()
+        // 管理员专属预设只对服务端实时鉴权后的 admin actor 露出(authorize 已核 DB 角色 === actor.role)。
+        const presetSlugs = await getPresetSlugs({ includeAdmin: actor.role === 'admin' })
         const [presets, installed] = await Promise.all([
           readPresets(presetSlugs),
           readInstalledAgents(userId),
@@ -47,7 +48,8 @@ export function marketplaceReadOperations(deps: {
         const candidates = [
           ...presets.map(agent => ({ agent, preset: true })),
           ...installed
-            .filter(agent => !presetSet.has(agent.slug) && !isPaused(agent.slug))
+            .filter(agent => !presetSet.has(agent.slug) && !isPaused(agent.slug)
+              && (actor.role === 'admin' || !PLATFORM_ADMIN_AGENT_SLUGS.includes(agent.slug)))
             .map(agent => ({ agent, preset: false })),
         ]
         const readiness = candidates.length > 0
@@ -87,7 +89,10 @@ export function marketplaceReadOperations(deps: {
       authorize: deps.authorize,
       read: async (actor, raw) => {
         const { kind } = installedInput.parse(raw)
-        const presetSet = new Set(await getPresetSlugs())
+        const presetSet = new Set([
+          ...await getPresetSlugs({ includeAdmin: actor.role === 'admin' }),
+          ...PLATFORM_ADMIN_AGENT_SLUGS,
+        ])
         const rows = (await readInstalled(Number(actor.userId)))
           .filter(r => !presetSet.has(r.slug) && (kind === undefined || r.kind === kind))
         return {
