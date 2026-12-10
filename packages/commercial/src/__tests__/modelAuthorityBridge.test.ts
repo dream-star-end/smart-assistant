@@ -905,7 +905,7 @@ describe("bridge 模型执行权威 — 签发注入(容器已 attest)", () => {
     // 经 relay passthroughMessages 打 anthropic proxy,egress modelAuthorityGate 以
     // "authority model mismatch" 403 拒 → 子 agent 全灭。cursor 转发分支要 pgPool /
     // 凭据成员 / self-host 行三件套,rig 不建;这里钉判定谓词 + resolveTurnExecution 用它。
-    const engines: ModelAuthorityEngine[] = ["ccb", "codex", "grok", "cursor", "zcode"];
+    const engines: ModelAuthorityEngine[] = ["ccb", "codex", "grok", "cursor", "zcode", "antigravity", "pi"];
     assert.deepEqual(
       engines.filter((e) => engineUsesAnthropicAuxModels(e)),
       ["ccb", "cursor"],

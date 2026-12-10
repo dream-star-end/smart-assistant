@@ -68,7 +68,7 @@ import { meetsMinPlan } from "./planEntitlement.js";
 // 类型
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type ModelEngine = "ccb" | "codex" | "grok" | "cursor" | "zcode" | "antigravity";
+export type ModelEngine = "ccb" | "codex" | "grok" | "cursor" | "zcode" | "antigravity" | "pi";
 export type ModelCatalogState = "staged" | "active" | "disabled" | "retired";
 export type ModelPlacement = "local" | "remote_pool";
 
@@ -527,7 +527,12 @@ export class ModelCatalogSnapshot {
   }
 
   isExternalBillingModel(modelId: string): boolean {
-    return this.isCursorModel(modelId) || this.isZcodeModel(modelId) || this.isAntigravityModel(modelId);
+    return (
+      this.isCursorModel(modelId) ||
+      this.isZcodeModel(modelId) ||
+      this.isAntigravityModel(modelId) ||
+      this.isPiModel(modelId)
+    );
   }
 
   isCursorModel(modelId: string): boolean {
@@ -541,6 +546,11 @@ export class ModelCatalogSnapshot {
   /** OCV5-415: official Antigravity CLI, relay-metered external billing. */
   isAntigravityModel(modelId: string): boolean {
     return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "antigravity";
+  }
+
+  /** Official Pi Coding Agent CLI, local DPoP OAuth external engine. */
+  isPiModel(modelId: string): boolean {
+    return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "pi";
   }
 
   /**

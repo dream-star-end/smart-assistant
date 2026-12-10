@@ -23,7 +23,7 @@ const CURSOR_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 type CursorEffort = (typeof CURSOR_EFFORTS)[number]
 const EFFORT_ORDER = new Map<string, number>(CURSOR_EFFORTS.map((e, i) => [e, i]))
 
-const ENGINE_ORDER: readonly LocalCatalogModel['engine'][] = ['ccb', 'codex', 'grok', 'cursor', 'zcode', 'antigravity']
+const ENGINE_ORDER: readonly LocalCatalogModel['engine'][] = ['ccb', 'codex', 'grok', 'cursor', 'zcode', 'antigravity', 'pi']
 const ENGINE_LABEL: Record<LocalCatalogModel['engine'], string> = {
   ccb: 'CCB',
   codex: 'Codex',
@@ -31,6 +31,7 @@ const ENGINE_LABEL: Record<LocalCatalogModel['engine'], string> = {
   cursor: 'Cursor',
   zcode: 'ZCode',
   antigravity: 'Antigravity',
+  pi: 'Pi',
 }
 
 export interface DelegateModelSectionInput {

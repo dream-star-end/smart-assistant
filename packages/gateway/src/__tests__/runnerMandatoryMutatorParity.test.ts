@@ -52,6 +52,7 @@ import '../engine/codexAdapter.js'
 import '../engine/grokAdapter.js'
 import '../engine/zcodeAdapter.js'
 import '../engine/antigravityAdapter.js'
+import '../engine/piAdapter.js'
 import type { EngineAdapter } from '../engine/engineAdapter.js'
 import { type EngineCreateOpts, createEngine, registeredEngines } from '../engine/registry.js'
 
@@ -115,7 +116,7 @@ const MUTATOR_PROBES: Record<string, MutatorProbe> = {
     getter: 'toolsets',
     // 全部生产引擎都必须有:sessionManager 的 typeof 守卫会把缺失静默降级成
     // "toolsets 未生效"(用户少了工具却没有任何提示)。
-    requiredOnEngines: ['ccb', 'codex', 'grok', 'cursor', 'zcode'],
+    requiredOnEngines: ['ccb', 'codex', 'grok', 'cursor', 'zcode', 'pi'],
   },
   setCodexRoute: {
     arg: null,
@@ -194,7 +195,7 @@ describe('runner mandatory-mutator parity — 权威源有效性', () => {
 
   it('engine 注册表可枚举且含全部生产引擎', () => {
     const engines = registeredEngines()
-    for (const id of ['ccb', 'codex', 'grok', 'zcode']) {
+    for (const id of ['ccb', 'codex', 'grok', 'zcode', 'pi']) {
       assert.ok(engines.includes(id), `engine registry 缺少 ${id} —— 注册副作用或权威源已变`)
     }
   })

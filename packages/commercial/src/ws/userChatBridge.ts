@@ -428,6 +428,11 @@ function runTrackedPreparation(ctx: BridgeConnectionCtx, task: TrackedPreparatio
       trackPreparation(async () => { await task.run(antigravityTurnIdentity); });
       return;
     }
+    case "piLane": {
+      const piTurnIdentity = task.turnIdentity;
+      trackPreparation(async () => { await task.run(piTurnIdentity); });
+      return;
+    }
     case "annotated": {
       trackPreparation(async () => { const dispatchRecordA = await task.run(); void dispatchRecordA; });
       return;

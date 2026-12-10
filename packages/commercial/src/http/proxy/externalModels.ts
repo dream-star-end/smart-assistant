@@ -228,7 +228,7 @@ function isExcludedFromDeveloperApi(
   if (providerId === "box_cli" || lower.startsWith("box-") || lower.startsWith("cc5-")) {
     return true;
   }
-  if (engine === "zcode" || engine === "grok") {
+  if (engine === "zcode" || engine === "grok" || engine === "pi") {
     return true;
   }
   if (engine === "antigravity" && lower.includes("orchestrator")) {

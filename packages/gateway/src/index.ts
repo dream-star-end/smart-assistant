@@ -54,6 +54,27 @@ export {
   ZCODE_MAX_PROMPT_ARG_BYTES,
   type ZcodeRouteOverride,
 } from './engine/zcodeAdapter.js'
+export {
+  PiAdapter,
+  extractPiPromptInput,
+  normalizePiEffort,
+  type PiImageContent,
+} from './engine/piAdapter.js'
+export {
+  PI_AUTH_MISSING_MESSAGE,
+  PI_GOOGLE_ULTRA_PROVIDER,
+  PI_MCP_SERVER,
+  PI_MCP_TOOL_TIMEOUT_SEC,
+  PI_MEMORY_MCP_TOOLS,
+  PI_PREAMBLE,
+  hasPiGoogleUltraAuth,
+  piAuthJsonPath,
+  piRoot,
+  projectPiPlatform,
+  resolvePiCliBin,
+  type PiPlatformInput,
+  type PiPlatformProjection,
+} from './engine/piPlatform.js'
 export * from './engine/promptInput.js'
 // Bounded paid Box-model transport reuses the existing Connect Exec wire codec.
 export { encodeExecRequest, parseExecFramesStrict, type BoxCcExecRequest,

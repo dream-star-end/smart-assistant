@@ -1,0 +1,612 @@
+/**
+ * Pi coding agent CLI adapter (`@earendil-works/pi-coding-agent`, `--mode rpc`).
+ *
+ * Thin EngineAdapter facade composing `PiRpcProcess` (JSONL RPC subprocess with strict
+ * LF framing), `piProtocol.ts` (session event translation & settlement), and `piPlatform.ts`.
+ */
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import {
+  DEFAULT_PI_ENGINE_MODEL,
+  type GoalStateSnapshot,
+  piTransportModelId,
+  piTransportProviderId,
+} from '@openclaude/protocol'
+import type { OpenClaudeConfig } from '@openclaude/storage'
+import { decideEngineCwd } from '../engineCwd.js'
+import { createLogger } from '../logger.js'
+import { buildPromptContext } from '../promptSlots.js'
+import type { ExecutionTarget } from '../remoteTarget.js'
+import { persistRunContextSnapshot } from '../runContextPersist.js'
+import type {
+  EngineAdapter,
+  EngineCapabilities,
+  EngineTurnRun,
+  NativeModelHandoffArtifact,
+  TurnParams,
+} from './engineAdapter.js'
+import type { PartialSnapshot, TurnSummary } from './engineEvents.js'
+import { ModelProgressEmitter } from './modelProgressEmitter.js'
+import {
+  EMPTY_PI_SIGNALS,
+  type PiImageContent,
+  type PiTurnContext,
+  type PiTurnSettlementHost,
+  classifyPiUnavailable,
+  clearPiAbortTimer,
+  emptyUsage,
+  envMs,
+  extractPiPromptInput,
+  isPiStaleResumeError,
+  normalizePiEffort,
+  parsePiUsage,
+  recordOf,
+  renderPiToolResult,
+  snapshotPiTurn,
+} from './piHelpers.js'
+import {
+  PI_AUTH_MISSING_MESSAGE,
+  PI_MEMORY_MCP_TOOLS,
+  type PiPlatformProjection,
+  projectPiPlatform,
+} from './piPlatform.js'
+import { finishPiTurnError, finishPiTurnSuccess, handlePiSessionEvent } from './piProtocol.js'
+import { PiRpcProcess } from './piRpcProcess.js'
+import { type EngineCreateOpts, registerEngine } from './registry.js'
+
+export { extractPiPromptInput, normalizePiEffort, type PiImageContent }
+
+const log = createLogger({ module: 'piAdapter' })
+
+const PI_ABORT_GRACE_DEFAULT_MS = 3_000
+const PI_COMPACT_TIMEOUT_DEFAULT_MS = 60_000
+
+export class PiAdapter extends EventEmitter implements EngineAdapter {
+  readonly engineId = 'pi'
+  readonly capabilities: EngineCapabilities = {
+    billingMode: 'external',
+    supportsEffort: true,
+    resumeKind: 'pi-session',
+    needsServerRequestId: true,
+    historyMode: 'native-resume',
+    permissionModel: 'forced-unattended',
+    emitsCallUsage: true,
+    emitsToolInputDeltas: true,
+    supportsNativeCompact: true,
+    nativeCompactMode: 'rpc_handoff',
+    multimodalInput: 'native',
+    supportsAdvisor: false,
+    promptSlotProfile: 'pi',
+    supportsLiteratureSlot: true,
+  }
+
+  private readonly opts: EngineCreateOpts
+  private currentModel: string | undefined
+  private currentEffort: string | undefined
+  private currentToolsets: string[] | undefined
+  private currentTarget: ExecutionTarget = { kind: 'local' }
+  private traceId: string | undefined
+  private platformGoal: GoalStateSnapshot | null = null
+
+  private nativeId: string | null
+  private readonly rpc: PiRpcProcess
+  private projection: PiPlatformProjection | null = null
+  private boundRepoBinding: { selectionVersion: number; workspaceDir: string } | null = null
+  private turnSeq = 0
+  private active: PiTurnContext | null = null
+  private readonly settlementHost: PiTurnSettlementHost
+  private readonly skipAuthPrecheck: boolean
+  lastActivityAt = 0
+
+  constructor(opts: EngineCreateOpts, deps: { skipAuthPrecheck?: boolean } = {}) {
+    super()
+    this.opts = { ...opts }
+    this.skipAuthPrecheck = deps.skipAuthPrecheck === true
+    this.nativeId =
+      typeof opts.resumeSessionId === 'string' && opts.resumeSessionId.trim().length > 0
+        ? opts.resumeSessionId.trim()
+        : null
+    this.currentModel = opts.model
+    this.currentEffort = opts.effortLevel
+    this.currentToolsets = opts.agentToolsets
+    if (opts.permissionMode && opts.permissionMode !== 'bypassPermissions') {
+      log.warn('pi engine is forced-unattended; requested permissionMode is ignored', {
+        sessionKey: opts.sessionKey,
+        permissionMode: opts.permissionMode,
+      })
+    }
+    this.settlementHost = {
+      clearActiveIf: (ctx) => {
+        if (this.active === ctx) this.active = null
+      },
+      emitExternalBilling: (event) => {
+        this.emit('external_billing', event)
+      },
+    }
+    this.rpc = new PiRpcProcess({
+      sessionKey: opts.sessionKey,
+      onActivity: () => {
+        this.lastActivityAt = Date.now()
+        this.emit('activity')
+      },
+      onEvent: (type, record) => {
+        const ctx = this.active
+        if (!ctx || ctx.terminal || ctx.abandoned) return
+        handlePiSessionEvent(ctx, type, record, this.settlementHost)
+      },
+      onParseError: (payload) => this.emit('parse_error', payload),
+      onOverflow: (info) => this.emit('overflow', info),
+      onProcessError: (err) => {
+        this.emit('error', err)
+        const turn = this.active
+        if (turn && !turn.terminal && !turn.abandoned) {
+          finishPiTurnError(turn, `Pi process spawn error: ${err.message}`, this.settlementHost)
+        }
+      },
+      onProcessClose: ({ code, signal, crashed, exitMessage }) => {
+        this.emit('exit', { code, signal, crashed })
+        const turn = this.active
+        if (turn && !turn.terminal && !turn.abandoned) {
+          const msg = turn.interrupted
+            ? turn.interruptReason === 'user'
+              ? 'Pi turn cancelled'
+              : 'Pi turn interrupted by system'
+            : exitMessage
+          finishPiTurnError(turn, msg, this.settlementHost)
+        }
+      },
+    })
+  }
+
+  start(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  private resolveEffectiveModel(): string {
+    return this.currentModel?.trim() || DEFAULT_PI_ENGINE_MODEL
+  }
+
+  private createTurnContext(
+    params: TurnParams,
+    resolveSummary: (summary: TurnSummary | null) => void,
+  ): PiTurnContext {
+    let ctxRef: PiTurnContext | null = null
+    const modelProgress = new ModelProgressEmitter((phase) => this.emit('model_progress', phase), {
+      isFinalized: () =>
+        Boolean(ctxRef && (ctxRef.terminal || ctxRef.abandoned || this.active !== ctxRef)),
+    })
+    const ctx: PiTurnContext = {
+      params,
+      startedAt: Date.now(),
+      turnSeq: ++this.turnSeq,
+      assistantText: '',
+      thinkingText: '',
+      assistantSegments: [],
+      thinkingSegments: [],
+      lastWasText: false,
+      lastWasThinking: false,
+      messageSeq: 0,
+      streamedTextByIndex: new Map(),
+      streamedThinkingByIndex: new Map(),
+      toolIdByContentIndex: new Map(),
+      currentCallTargetIds: new Set(),
+      completedUsage: emptyUsage(),
+      currentMessageUsage: emptyUsage(),
+      lastEmittedTurnUsageKey: '',
+      lastEmittedCallUsageKey: '',
+      tools: new Map(),
+      pendingToolIds: new Set(),
+      numTurns: 0,
+      stopReason: null,
+      sawAgentEnd: false,
+      terminal: false,
+      abandoned: false,
+      interrupted: false,
+      interruptReason: null,
+      abortFallbackTimer: null,
+      errorDetail: null,
+      errorKindOverride: null,
+      errorClassOverride: null,
+      modelProgress,
+      resolveSummary,
+    }
+    ctxRef = ctx
+    return ctx
+  }
+
+  submitTurn(params: TurnParams): EngineTurnRun {
+    let resolveSummary!: (summary: TurnSummary | null) => void
+    const summary = new Promise<TurnSummary | null>((resolve) => {
+      resolveSummary = resolve
+    })
+    const ctx = this.createTurnContext(params, resolveSummary)
+    this.active = ctx
+    this.lastActivityAt = Date.now()
+
+    const submitted = this.dispatchTurn(ctx).catch((err) => {
+      if (!ctx.terminal && !ctx.abandoned) {
+        const message = err instanceof Error ? err.message : String(err)
+        finishPiTurnError(ctx, message, this.settlementHost)
+      }
+    })
+
+    return {
+      submitted,
+      summary,
+      end: () => this.forceEnd(ctx),
+      getPartialSnapshot: () => snapshotPiTurn(ctx),
+      getPhantomSignals: () => ({ ...EMPTY_PI_SIGNALS }),
+      get finalized() {
+        return ctx.terminal
+      },
+      get pendingToolCalls() {
+        return ctx.pendingToolIds.size
+      },
+    }
+  }
+
+  private async ensureSpawnedProcess(args: {
+    provider: string
+    upstreamModel: string
+    effort?: string
+    cwd: string
+    platformContext?: string
+    traceId?: string
+    fingerprint: string
+    snapshot: { selectionVersion: number; workspaceDir: string | null } | null
+  }): Promise<'ok' | 'auth_missing'> {
+    const skipAuthPrecheck = this.skipAuthPrecheck
+    if (this.rpc.isAlive && this.rpc.fingerprint === args.fingerprint) {
+      if (!skipAuthPrecheck && this.projection && !this.projection.hasAuth) return 'auth_missing'
+      return 'ok'
+    }
+
+    if (this.rpc.isAlive) await this.teardownProcess()
+
+    const projection = projectPiPlatform({
+      sessionKey: this.opts.sessionKey,
+      agentId: this.opts.agentId,
+      projectId: this.opts.projectId,
+      traceId: args.traceId ?? this.traceId,
+      gatewayPort: this.opts.config?.gateway?.port ?? 0,
+      gatewayToken: this.opts.config?.gateway?.accessToken ?? '',
+      delegationDepth: this.opts.delegationDepth ?? 0,
+      identityCompat: this.opts.identityCompat,
+      systemHelpContextFile: this.opts.systemHelpContextFile,
+      claudeCodePath: this.opts.config?.auth?.claudeCodePath,
+      platformContext: args.platformContext,
+      skillEvalMode: this.opts.skillEvalMode,
+      skillEvalExclude: this.opts.skillEvalExclude,
+      skillEvalDraft: this.opts.skillEvalDraft,
+      skillTrainRunId: this.opts.skillTrainRunId,
+      providerId: args.provider,
+    })
+
+    if (!skipAuthPrecheck && !projection.hasAuth) {
+      projection.cleanup()
+      return 'auth_missing'
+    }
+
+    this.projection = projection
+    this.boundRepoBinding =
+      args.snapshot && typeof args.snapshot.workspaceDir === 'string'
+        ? { selectionVersion: args.snapshot.selectionVersion, workspaceDir: args.snapshot.workspaceDir }
+        : null
+
+    const resumeId = this.nativeId
+    const { sessionId } = await this.rpc.start({
+      provider: args.provider,
+      upstreamModel: args.upstreamModel,
+      effort: args.effort,
+      resumeId,
+      cwd: args.cwd,
+      projection,
+      fingerprint: args.fingerprint,
+    })
+    if (sessionId) {
+      this.nativeId = sessionId
+      this.emit('session_id', sessionId)
+    }
+    this.emit('spawn', { resumed: Boolean(resumeId) })
+    return 'ok'
+  }
+
+  private async dispatchTurn(ctx: PiTurnContext): Promise<void> {
+    const model = this.resolveEffectiveModel()
+    const provider = piTransportProviderId(model)
+    const upstreamModel = piTransportModelId(model)
+    const effort = normalizePiEffort(this.currentEffort)
+
+    const snapshot =
+      this.opts.sessionId && this.opts.getRepoSnapshot
+        ? this.opts.getRepoSnapshot(this.opts.sessionId)
+        : null
+    const cwdDecision = decideEngineCwd({
+      agentBaseDir: this.opts.agentBaseDir,
+      repoSnapshot: snapshot,
+      projectBound: Boolean(this.opts.projectId),
+    })
+    const cwd = cwdDecision.cwd
+
+    const platform = await buildPromptContext({
+      agentId: this.opts.agentId,
+      sessionKey: this.opts.sessionKey,
+      persona: this.opts.persona,
+      identityCompat: this.opts.identityCompat?.assets,
+      provider: 'pi',
+      model,
+      availableMcpTools: this.opts.config?.gateway?.accessToken ? [...PI_MEMORY_MCP_TOOLS] : [],
+      skillEvalExclude: this.opts.skillEvalExclude,
+      skillEvalDraft: this.opts.skillEvalDraft,
+      sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
+      projectId: this.opts.projectId,
+    })
+    await persistRunContextSnapshot({
+      descriptor: this.opts.runContext,
+      applied: platform.applied,
+      promptContentSha256: platform.contentSha256,
+      frozen: platform.frozenProjectContext,
+      cwd,
+      cwdSource: cwdDecision.source,
+      sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
+    })
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+
+    const platformContext = platform.content || ''
+    const contextHash = createHash('sha256')
+      .update(platformContext, 'utf8')
+      .digest('hex')
+      .slice(0, 16)
+    const desiredFingerprint = [provider, upstreamModel, effort ?? '', cwd, contextHash].join('|')
+
+    const ready = await this.ensureSpawnedProcess({
+      provider,
+      upstreamModel,
+      effort,
+      cwd,
+      platformContext,
+      traceId: ctx.params.traceId,
+      fingerprint: desiredFingerprint,
+      snapshot,
+    })
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+
+    if (ready === 'auth_missing') {
+      ctx.errorKindOverride = 'auth'
+      ctx.errorClassOverride = 'auth_error'
+      finishPiTurnError(ctx, PI_AUTH_MISSING_MESSAGE, this.settlementHost)
+      return
+    }
+
+    const { message, images } = extractPiPromptInput(ctx.params.input, this.platformGoal)
+    const promptResp = await this.rpc.sendCommand(
+      { type: 'prompt', message, ...(images.length > 0 ? { images } : {}) },
+      envMs('OC_PI_PROMPT_ACK_TIMEOUT_MS', 30_000),
+    )
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+
+    if (promptResp.success === false) {
+      const errMsg =
+        typeof promptResp.error === 'string' && promptResp.error.trim()
+          ? promptResp.error.trim()
+          : 'Pi prompt command rejected'
+      finishPiTurnError(ctx, errMsg, this.settlementHost)
+      return
+    }
+    if (recordOf(promptResp.data)?.disposition === 'handled') {
+      finishPiTurnSuccess(ctx, this.settlementHost)
+    }
+  }
+
+  private forceEnd(ctx: PiTurnContext): void {
+    if (ctx.terminal) return
+    clearPiAbortTimer(ctx)
+    ctx.modelProgress.finalize()
+    ctx.terminal = true
+    if (this.active === ctx) this.active = null
+    ctx.resolveSummary(null)
+  }
+
+  interrupt(reason: 'user' | 'system' = 'system'): boolean {
+    const ctx = this.active
+    if (!ctx || ctx.terminal || ctx.abandoned) return false
+    ctx.interrupted = true
+    ctx.interruptReason = reason
+    if (this.rpc.isAlive) {
+      this.rpc.sendAbort()
+      if (!ctx.abortFallbackTimer) {
+        const graceMs = envMs('OC_PI_ABORT_GRACE_MS', PI_ABORT_GRACE_DEFAULT_MS)
+        ctx.abortFallbackTimer = setTimeout(() => {
+          ctx.abortFallbackTimer = null
+          if (!ctx.terminal && this.rpc.isAlive) {
+            log.warn('pi abort grace elapsed — escalating to process group SIGTERM', {
+              sessionKey: this.opts.sessionKey,
+              graceMs,
+            })
+            this.rpc.escalateTerminate()
+          }
+        }, graceMs)
+      }
+    }
+    return true
+  }
+
+  async compactForHandoff(): Promise<NativeModelHandoffArtifact> {
+    if (this.active && !this.active.terminal && !this.active.abandoned) {
+      throw new Error('PI_NATIVE_COMPACTION_BUSY')
+    }
+    if (!this.rpc.isAlive) {
+      if (!this.nativeId) {
+        throw new Error('MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE: no active Pi session')
+      }
+      const model = this.resolveEffectiveModel()
+      const provider = piTransportProviderId(model)
+      const upstreamModel = piTransportModelId(model)
+      const effort = normalizePiEffort(this.currentEffort)
+      const cwd = decideEngineCwd({
+        agentBaseDir: this.opts.agentBaseDir,
+        repoSnapshot: null,
+        projectBound: Boolean(this.opts.projectId),
+      }).cwd
+      const ready = await this.ensureSpawnedProcess({
+        provider,
+        upstreamModel,
+        effort,
+        cwd,
+        fingerprint: [provider, upstreamModel, effort ?? '', cwd, 'compact'].join('|'),
+        snapshot: null,
+      })
+      if (ready === 'auth_missing') {
+        throw new Error(`MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE: ${PI_AUTH_MISSING_MESSAGE}`)
+      }
+    }
+
+    const compactStartedAt = Date.now()
+    const resp = await this.rpc.sendCommand(
+      { type: 'compact' },
+      envMs('OC_PI_COMPACT_TIMEOUT_MS', PI_COMPACT_TIMEOUT_DEFAULT_MS),
+    )
+    if (resp.success === false) {
+      const errMsg =
+        typeof resp.error === 'string' && resp.error.trim() ? resp.error.trim() : 'compact failed'
+      throw new Error(`MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE: ${errMsg}`)
+    }
+    const summaryText =
+      typeof recordOf(resp.data)?.summary === 'string'
+        ? (recordOf(resp.data)!.summary as string).trim()
+        : ''
+    if (!summaryText) {
+      throw new Error('MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE: empty compaction summary')
+    }
+    return { summaryText, source: 'pi', compactStartedAt }
+  }
+
+  private async teardownProcess(): Promise<void> {
+    const projection = this.projection
+    this.boundRepoBinding = null
+    await this.rpc.teardown()
+    if (projection && this.projection === projection) {
+      this.projection = null
+      projection.cleanup()
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    const turn = this.active
+    if (turn) {
+      turn.abandoned = true
+      clearPiAbortTimer(turn)
+    }
+    await this.teardownProcess()
+    if (turn && !turn.terminal) this.forceEnd(turn)
+    log.debug('pi shutdown', { sessionKey: this.opts.sessionKey })
+  }
+
+  waitForOutputDrain(): Promise<void> {
+    return this.rpc.waitForOutputDrain()
+  }
+
+  get nativeSessionId(): string | null {
+    return this.nativeId
+  }
+
+  get hasNativeConversationHistory(): boolean {
+    return Boolean(this.nativeId)
+  }
+
+  clearSessionId(): void {
+    this.nativeId = null
+    this.rpc.fingerprint = null
+  }
+
+  setResumeSessionId(sessionId: string): void {
+    const trimmed = sessionId.trim()
+    this.nativeId = trimmed.length > 0 ? trimmed : null
+    this.rpc.fingerprint = null
+  }
+
+  setModel(model: string | undefined): void {
+    this.currentModel = model
+  }
+
+  get model(): string | undefined {
+    return this.currentModel
+  }
+
+  setEffortLevel(level: string | undefined): void {
+    this.currentEffort = level
+  }
+
+  get effortLevel(): string | undefined {
+    return this.currentEffort
+  }
+
+  setTraceId(traceId: string | undefined): void {
+    this.traceId = traceId
+  }
+
+  async setGoalState(goal: GoalStateSnapshot | null): Promise<void> {
+    this.platformGoal = goal
+  }
+
+  updateConfig(config: OpenClaudeConfig): void {
+    this.opts.config = config
+  }
+
+  setToolsets(toolsets: string[] | undefined): void {
+    this.currentToolsets = toolsets
+  }
+
+  get toolsets(): string[] | undefined {
+    return this.currentToolsets
+  }
+
+  setExecutionTarget(target: ExecutionTarget): void {
+    if (target.kind !== 'local') {
+      log.warn('pi engine does not support remote execution target; keeping local', {
+        requested: target.kind,
+      })
+      return
+    }
+    this.currentTarget = target
+  }
+
+  get executionTarget(): ExecutionTarget {
+    return this.currentTarget
+  }
+
+  sendPermissionResponse(_requestId: string, _response: unknown): boolean {
+    return false
+  }
+
+  getPartialSnapshot(): PartialSnapshot {
+    return snapshotPiTurn(this.active)
+  }
+
+  get pendingToolCalls(): number {
+    return this.active?.pendingToolIds.size ?? 0
+  }
+
+  get isRunning(): boolean {
+    return Boolean(this.active && !this.active.terminal && !this.active.abandoned)
+  }
+
+  get hasWarmProcess(): boolean {
+    return this.rpc.isAlive
+  }
+
+  getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null {
+    return this.boundRepoBinding
+  }
+}
+
+registerEngine('pi', (opts) => new PiAdapter(opts))
+
+export const _internals = {
+  extractPiPromptInput,
+  normalizePiEffort,
+  parsePiUsage,
+  renderPiToolResult,
+  classifyPiUnavailable,
+  isPiStaleResumeError,
+}

@@ -23,6 +23,7 @@ import {
   GROK_ENGINE_MODEL_IDS,
   ZCODE_ENGINE_MODEL_IDS,
   ANTIGRAVITY_ENGINE_MODEL_IDS,
+  PI_ENGINE_MODEL_IDS,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
@@ -265,6 +266,7 @@ const MODEL_ENGINE_MAP: Record<string, string> = Object.fromEntries(
     ...CURSOR_ENGINE_MODEL_IDS.map((id) => [id, 'cursor'] as const),
     ...ZCODE_ENGINE_MODEL_IDS.map((id) => [id, 'zcode'] as const),
     ...ANTIGRAVITY_ENGINE_MODEL_IDS.map((id) => [id, 'antigravity'] as const),
+    ...PI_ENGINE_MODEL_IDS.map((id) => [id, 'pi'] as const),
   ],
 )
 
@@ -281,7 +283,7 @@ const MODEL_ENGINE_MAP: Record<string, string> = Object.fromEntries(
  */
 export interface EngineAuthorityOverride {
   readonly executionBackend?: RemoteExecutionBackend
-  readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   readonly canonicalModel: string
   readonly supportsVision?: boolean
   /** 诊断/审计用(不参与判定)。 */

@@ -152,7 +152,7 @@ export interface SubmitReplayLifecycle {
 export interface SessionExecutionAuthority {
   executionBackend?: RemoteExecutionBackend
   canonicalModel: string
-  engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   supportsVision?: boolean
   source?: 'bridge_signed' | 'local_catalog'
 }

@@ -76,7 +76,9 @@ function buildAdvisorSelectOption(row: AdvisorModelOption): SelectOption {
       ? 'Codex'
       : row.engine.trim().toLowerCase() === 'antigravity'
         ? 'Antigravity'
-        : row.engine.trim())
+        : row.engine.trim().toLowerCase() === 'pi'
+          ? 'Pi'
+          : row.engine.trim())
 
   return {
     value: row.id,

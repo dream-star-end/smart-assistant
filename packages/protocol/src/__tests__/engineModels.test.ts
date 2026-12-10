@@ -69,6 +69,14 @@ import {
   antigravitySwarmAllowedUpstreamModels,
   isAntigravityEngineModel,
   isAntigravitySwarmMemberModel,
+  DEFAULT_PI_ENGINE_MODEL,
+  PI_ENGINE_MODELS,
+  PI_ENGINE_MODEL_IDS,
+  isPiEngineModel,
+  piTransportModelId,
+  piTransportProviderId,
+  type PiEngineModelId,
+  type PiEngineModelSpec,
 } from '../engineModels.js'
 
 describe('GPT-5.6 / GPT-6 engine model authority', () => {
@@ -869,6 +877,60 @@ describe('OCV5-879: Antigravity swarm upstream reverse-mapping and allowlist uni
   })
 })
 
+describe('Pi engine model authority', () => {
+  test('pins four Google AI Ultra models, transport mappings, 1M context, and reasoning policies', () => {
+    assert.deepEqual(PI_ENGINE_MODEL_IDS, [
+      'pi-gemini-4-neon',
+      'pi-gemini-4-carbon',
+      'pi-gemini-4-hydrogen',
+      'pi-gemini-3.5-flash-lite',
+    ])
+    assert.equal(DEFAULT_PI_ENGINE_MODEL, 'pi-gemini-4-neon')
+    const specs: readonly PiEngineModelSpec[] = PI_ENGINE_MODELS
+    assert.equal(specs.length, 4)
+
+    for (const spec of specs) {
+      assert.equal(spec.providerId, 'google-ai-ultra')
+      assert.equal(spec.contextWindow, 1_048_576)
+      assert.equal(spec.supportsVision, true)
+      assert.equal(isPiEngineModel(spec.id), true)
+      assert.equal(piTransportModelId(spec.id), spec.upstreamModelId)
+      assert.equal(piTransportProviderId(spec.id), 'google-ai-ultra')
+    }
+
+    assert.equal(piTransportProviderId(), 'google-ai-ultra')
+    assert.equal(piTransportModelId('pi-gemini-4-neon'), 'gemini-4-neon')
+    assert.equal(piTransportModelId('pi-gemini-4-carbon'), 'gemini-4-carbon')
+    assert.equal(piTransportModelId('pi-gemini-4-hydrogen'), 'gemini-4-hydrogen')
+    assert.equal(piTransportModelId('pi-gemini-3.5-flash-lite'), 'gemini-3.5-flash-lite')
+    assert.equal(piTransportModelId('gemini-4-neon'), 'gemini-4-neon')
+
+    const knownId: PiEngineModelId = 'pi-gemini-4-neon'
+    assert.equal(isPiEngineModel(knownId), true)
+    assert.equal(isPiEngineModel('gemini-4-neon'), false)
+    assert.equal(isPiEngineModel('antigravity-gemini-4-neon'), false)
+    assert.equal(isPiEngineModel(null), false)
+    assert.equal(isPiEngineModel(undefined), false)
+
+    assert.deepEqual(modelReasoningPolicy('pi-gemini-4-neon'), {
+      supported: ['low', 'medium', 'high', 'xhigh'],
+      codexModelDefault: null,
+    })
+    assert.deepEqual(modelReasoningPolicy('pi-gemini-4-carbon'), {
+      supported: ['low', 'medium', 'high'],
+      codexModelDefault: null,
+    })
+    assert.deepEqual(modelReasoningPolicy('pi-gemini-4-hydrogen'), {
+      supported: ['low', 'medium', 'high', 'xhigh'],
+      codexModelDefault: null,
+    })
+    assert.deepEqual(modelReasoningPolicy('pi-gemini-3.5-flash-lite'), {
+      supported: ['low', 'medium', 'high'],
+      codexModelDefault: null,
+    })
+  })
+})
+
 function findDuplicateIds(ids: readonly string[]): string[] {
   const seen = new Set<string>()
   const duplicates: string[] = []
@@ -893,6 +955,8 @@ describe('OCV5-928: global model ID uniqueness across all exported engine model 
       ['ZCODE_TRANSPORT_CANONICAL_IDS', ZCODE_TRANSPORT_CANONICAL_IDS],
       ['ANTIGRAVITY_ENGINE_MODEL_IDS', ANTIGRAVITY_ENGINE_MODEL_IDS],
       ['ANTIGRAVITY_ENGINE_MODELS', ANTIGRAVITY_ENGINE_MODELS.map((m) => m.id)],
+      ['PI_ENGINE_MODEL_IDS', PI_ENGINE_MODEL_IDS],
+      ['PI_ENGINE_MODELS', PI_ENGINE_MODELS.map((m) => m.id)],
       ['CONTEXT_TIER_FAMILIES.family', CONTEXT_TIER_FAMILIES.map((f) => f.family)],
       ['CONTEXT_TIER_FAMILIES.standardId', CONTEXT_TIER_FAMILIES.map((f) => f.standardId)],
       ['CONTEXT_TIER_FAMILIES.longId', CONTEXT_TIER_FAMILIES.map((f) => f.longId)],
@@ -912,6 +976,7 @@ describe('OCV5-928: global model ID uniqueness across all exported engine model 
       ...GROK_ENGINE_MODEL_IDS,
       ...ZCODE_ENGINE_MODEL_IDS,
       ...ANTIGRAVITY_ENGINE_MODEL_IDS,
+      ...PI_ENGINE_MODEL_IDS,
       ...CURSOR_ENGINE_MODEL_IDS,
     ]
     assert.deepEqual(

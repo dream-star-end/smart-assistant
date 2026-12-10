@@ -335,6 +335,24 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     }
     assert.equal(Value.Check(PublicModelsResponseSchema, validModels), true)
 
+    assert.equal(
+      Value.Check(PublicModelsResponseSchema, {
+        models: [
+          {
+            id: 'pi-gemini-4-neon',
+            display_name: 'Gemini 4 Neon (Pi)',
+            supported_efforts: ['low', 'medium', 'high', 'xhigh'],
+            engine: 'pi',
+            placement: 'local',
+            context_window: 1_048_576,
+            supports_vision: true,
+            provider_id: 'pi',
+          },
+        ],
+      }),
+      true,
+    )
+
     // Invalid effort level (`ultra` is explicitly NOT exposed on platform)
     assert.equal(
       Value.Check(PublicModelsResponseSchema, {

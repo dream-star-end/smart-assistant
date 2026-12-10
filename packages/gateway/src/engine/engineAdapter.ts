@@ -35,7 +35,7 @@ import type {
 } from './engineEvents.js'
 
 /** 能力声明 —— 消灭 provider 字符串 if/else 散点;server/bridge/billing 按能力分支。 */
-export type PromptSlotProfile = 'ccb' | 'codex' | 'antigravity' | 'grok' | 'zcode'
+export type PromptSlotProfile = 'ccb' | 'codex' | 'antigravity' | 'grok' | 'zcode' | 'pi'
 export type NativeCompactMode = 'slash_compact' | 'rpc_handoff' | 'none'
 export type AdvisorConsultRouteKind = 'ccb_proxy' | 'codex_route' | 'antigravity_lease'
 
@@ -44,7 +44,7 @@ export interface NativeModelHandoffArtifact {
   summaryText: string
   /** 类型层面允许全部在役生产引擎;无原生 compact 导出实现的引擎在运行时
    *  抛 MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE(见各 adapter),字段先行。 */
-  source: 'ccb' | 'codex' | 'grok' | 'antigravity' | 'zcode'
+  source: 'ccb' | 'codex' | 'grok' | 'antigravity' | 'zcode' | 'pi'
   /** Epoch captured immediately before the native compact trigger. */
   compactStartedAt: number
 }
@@ -54,7 +54,7 @@ export interface EngineCapabilities {
    *  'engine-reported' = runner 上报 billing 帧 → master bridge settle(codex)。 */
   billingMode: 'proxy' | 'engine-reported' | 'external'
   supportsEffort: boolean
-  resumeKind: 'ccb-session' | 'codex-thread' | 'grok-session' | 'cursor-session' | 'zcode-session' | 'antigravity-session'
+  resumeKind: 'ccb-session' | 'codex-thread' | 'grok-session' | 'cursor-session' | 'zcode-session' | 'antigravity-session' | 'pi-session'
   needsServerRequestId: boolean
   /** Native engines retain provider-owned state across turns. Stateless
    * engines must receive a bounded master-history replay on every turn. */
@@ -183,6 +183,22 @@ const DEFAULT_ENGINE_CAPABILITIES: Readonly<Record<PromptSlotProfile, EngineCapa
       promptSlotProfile: 'zcode',
       supportsLiteratureSlot: true,
     }),
+    pi: Object.freeze({
+      billingMode: 'external',
+      supportsEffort: true,
+      resumeKind: 'pi-session',
+      needsServerRequestId: true,
+      historyMode: 'native-resume',
+      permissionModel: 'forced-unattended',
+      emitsCallUsage: true,
+      emitsToolInputDeltas: true,
+      supportsNativeCompact: true,
+      nativeCompactMode: 'rpc_handoff',
+      multimodalInput: 'native',
+      supportsAdvisor: false,
+      promptSlotProfile: 'pi',
+      supportsLiteratureSlot: true,
+    }),
   })
 
 const PROVIDER_TO_PROFILE: Readonly<Record<string, PromptSlotProfile>> = Object.freeze({
@@ -193,9 +209,10 @@ const PROVIDER_TO_PROFILE: Readonly<Record<string, PromptSlotProfile>> = Object.
   antigravity: 'antigravity',
   grok: 'grok',
   zcode: 'zcode',
+  pi: 'pi',
 })
 
-const LEGACY_OTHER_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'grok', 'zcode'])
+const LEGACY_OTHER_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'grok', 'zcode', 'pi'])
 
 export function normalizeKnownEngineId(providerOrEngine: string | undefined): PromptSlotProfile | null {
   if (!providerOrEngine) return null
@@ -227,7 +244,7 @@ export function resolveNativeCompactMode(
 ): NativeCompactMode {
   if (capabilities?.supportsNativeCompact !== true) return 'none'
   if (capabilities.nativeCompactMode) return capabilities.nativeCompactMode
-  if (capabilities.resumeKind === 'codex-thread') return 'rpc_handoff'
+  if (capabilities.resumeKind === 'codex-thread' || capabilities.resumeKind === 'pi-session') return 'rpc_handoff'
   if (capabilities.resumeKind === 'ccb-session' || capabilities.resumeKind === GROK_RESUME_KIND) {
     return 'slash_compact'
   }
@@ -396,7 +413,7 @@ export interface EngineTurnRun {
  */
 export interface EngineAdapter extends EventEmitter {
   readonly executionBackend?: RemoteExecutionBackend
-  readonly engineId: string // 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  readonly engineId: string // 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   readonly capabilities: EngineCapabilities
 
   // ── lifecycle ──

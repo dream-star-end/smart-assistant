@@ -34,7 +34,7 @@ export interface DowngradeViolation {
  * on non-model words (`better-sqlite3`, `MiniMax-M3`, `satellite`, `literature`, `gemini-2.5-pro`).
  */
 export const WEAK_MODEL_SLUG_RE =
-  /^(?:(?:box|box-api|cursor|antigravity|anthropic|openai|google|deepseek|zhipu|qwen)[/-])?(?:deepseek-[a-z0-9._-]*flash(?:-[a-z0-9._-]+)?|deepseek-lite|claude-(?:\d+(?:[.-]\d+)?-)?haiku(?:-[a-z0-9._-]+)?|haiku(?:-[0-9._-]+)?|glm-[a-z0-9._-]*flash(?:-[a-z0-9._-]+)?|gemini-[a-z0-9._-]*flash(?:-lite)?(?:-[a-z0-9._-]+)?|gpt-(?:4o|4\.1|5|5\.\d+)-(?:mini|nano)(?:-[a-z0-9._-]+)?|o[134]-mini(?:-[a-z0-9._-]+)?|gpt-3\.5-turbo(?:-[a-z0-9._-]+)?|qwen[a-z0-9._-]*turbo(?:-[a-z0-9._-]+)?)$/i
+  /^(?:(?:box|box-api|cursor|antigravity|pi|anthropic|openai|google|deepseek|zhipu|qwen)[/-])?(?:deepseek-[a-z0-9._-]*flash(?:-[a-z0-9._-]+)?|deepseek-lite|claude-(?:\d+(?:[.-]\d+)?-)?haiku(?:-[a-z0-9._-]+)?|haiku(?:-[0-9._-]+)?|glm-[a-z0-9._-]*flash(?:-[a-z0-9._-]+)?|gemini-[a-z0-9._-]*flash(?:-lite)?(?:-[a-z0-9._-]+)?|gpt-(?:4o|4\.1|5|5\.\d+)-(?:mini|nano)(?:-[a-z0-9._-]+)?|o[134]-mini(?:-[a-z0-9._-]+)?|gpt-3\.5-turbo(?:-[a-z0-9._-]+)?|qwen[a-z0-9._-]*turbo(?:-[a-z0-9._-]+)?)$/i
 
 const SCAN_ROOTS = ['packages/gateway/src', 'packages/commercial/src'] as const
 const SKIP_DIRS = new Set([

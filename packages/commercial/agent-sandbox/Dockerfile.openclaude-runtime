@@ -699,6 +699,7 @@ COPY --chown=root:root ./platform-runtime/bin/oc-web.sh /usr/local/bin/oc-web
 COPY --chown=root:root ./platform-runtime/bin/oc-browser.sh /usr/local/bin/oc-browser
 COPY --chown=root:root ./platform-runtime/bin/oc-cursor.sh /usr/local/bin/oc-cursor
 COPY --chown=root:root ./platform-runtime/bin/oc-zcode.sh /usr/local/bin/oc-zcode
+COPY --chown=root:root ./platform-runtime/bin/oc-pi /usr/local/bin/oc-pi
 COPY --chown=root:root ./playwright-cli.config.json /etc/openclaude/playwright-cli.config.json
 # oc-market: AI-driven AI-marketplace ops (search/install/uninstall/publish) over
 # master /internal/v3/marketplace/agent/*; documented by the `market` baseline skill.
@@ -742,7 +743,7 @@ COPY --chown=root:root ./platform-runtime/bin/oc-memory.sh /usr/local/bin/oc-mem
 # 文档见 app-connectors baseline skill。
 COPY --chown=root:root ./platform-runtime/bin/oc-connect.sh /usr/local/bin/oc-connect
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/oc-docx /usr/local/bin/oc-minimax /usr/local/bin/oc-web-context /usr/local/bin/oc-web /usr/local/bin/oc-browser /usr/local/bin/oc-market /usr/local/bin/oc-skill /usr/local/bin/oc-lit /usr/local/bin/oc-cite /usr/local/bin/oc-ingest /usr/local/bin/oc-litrag /usr/local/bin/oc-report /usr/local/bin/oc-slides /usr/local/bin/oc-poster /usr/local/bin/oc-rank /usr/local/bin/oc-xlsx /usr/local/bin/oc-pdf /usr/local/bin/oc-artifact-qa /usr/local/bin/oc-figcheck /usr/local/bin/oc-diagram /usr/local/bin/oc-memory /usr/local/bin/oc-connect /usr/local/lib/openclaude/create-docgen-reference.py; \
+    chmod 0755 /usr/local/bin/oc-docx /usr/local/bin/oc-minimax /usr/local/bin/oc-web-context /usr/local/bin/oc-web /usr/local/bin/oc-browser /usr/local/bin/oc-pi /usr/local/bin/oc-market /usr/local/bin/oc-skill /usr/local/bin/oc-lit /usr/local/bin/oc-cite /usr/local/bin/oc-ingest /usr/local/bin/oc-litrag /usr/local/bin/oc-report /usr/local/bin/oc-slides /usr/local/bin/oc-poster /usr/local/bin/oc-rank /usr/local/bin/oc-xlsx /usr/local/bin/oc-pdf /usr/local/bin/oc-artifact-qa /usr/local/bin/oc-figcheck /usr/local/bin/oc-diagram /usr/local/bin/oc-memory /usr/local/bin/oc-connect /usr/local/lib/openclaude/create-docgen-reference.py; \
     ln -sf /run/oc/platform/current/bin/oc-stylecheck /usr/local/bin/oc-stylecheck; \
     ln -sf /run/oc/platform/current/bin/oc-review /usr/local/bin/oc-review; \
     ln -sf /run/oc/platform/current/bin/oc-docxcheck /usr/local/bin/oc-docxcheck; \
@@ -901,6 +902,19 @@ RUN if [ "$OC_INCLUDE_ANTIGRAVITY" = "1" ]; then set -eux; \
       test "$(HOME="$smoke_home" AGY_CLI_DISABLE_AUTO_UPDATE=true /usr/local/bin/antigravity --version)" = "$OC_ANTIGRAVITY_CLI_VERSION"; \
       rm -rf "$archive" "$smoke_home"; \
     else echo "[runtime] skip Antigravity CLI install (OC_INCLUDE_ANTIGRAVITY=0)"; fi
+
+# ------------------------------------------------------------
+# Official Pi Coding Agent CLI (@earendil-works/pi-coding-agent)
+# ------------------------------------------------------------
+ARG OC_INCLUDE_PI=1
+ARG OC_PI_CODING_AGENT_VERSION=1.9.0
+RUN if [ "$OC_INCLUDE_PI" = "1" ]; then set -eux; \
+      npm install -g "@earendil-works/pi-coding-agent@${OC_PI_CODING_AGENT_VERSION}" --no-audit --no-fund; \
+      test -x /usr/local/bin/pi; \
+      /usr/local/bin/pi --version; \
+      npm cache clean --force; \
+      rm -rf /root/.npm; \
+    else echo "[runtime] skip Pi Coding Agent CLI install (OC_INCLUDE_PI=0)"; fi
 
 # ------------------------------------------------------------
 # 源码 embed(条件化 OC_EMBED_SOURCE,多阶段选择实现条件 COPY)

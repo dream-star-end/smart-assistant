@@ -31,7 +31,7 @@ export function _buildSafeCodexRouteOverride(args: {
   /** master 签名的执行权威(有则 engine 判定只认它,见 registry.resolveEngine)。 */
   authority?: {
     canonicalModel: string
-    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   }
 }): CodexProviderConfigOverride | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute)) {
@@ -120,7 +120,7 @@ export function _buildSafeAntigravityRouteOverride(args: {
   officialRelayPort: number
   authority?: {
     canonicalModel: string
-    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   }
 }): AntigravityRouteOverride | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute))
@@ -196,7 +196,7 @@ export function _buildSafeZcodeRouteOverride(args: {
   officialRelayPort: number
   authority?: {
     canonicalModel: string
-    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   }
 }): { baseUrl: string; routeToken: string } | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute))
@@ -244,7 +244,7 @@ export function _buildSafeGrokRouteOverride(args: {
   officialRelayPort: number
   authority?: {
     canonicalModel: string
-    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   }
 }): { baseUrl: string; routeToken: string } | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute))
@@ -319,7 +319,7 @@ export function _buildCodexAdmitRouteOverride(args: {
   /** Signed master catalog projection, when the caller has one. */
   authority?: {
     canonicalModel: string
-    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   }
 }): CodexProviderConfigOverride | null {
   if (args.route.kind === 'official_oauth') {

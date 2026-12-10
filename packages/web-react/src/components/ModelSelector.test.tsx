@@ -2222,3 +2222,51 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     }
   })
 })
+
+describe('ModelSelector Pi 引擎支持', () => {
+  const PI_MODELS: PublicModel[] = [
+    {
+      id: 'pi-gemini-4-neon',
+      display_name: 'Gemini 4 Neon (Pi)',
+      engine: 'pi',
+      supported_efforts: ['low', 'medium', 'high', 'xhigh'],
+      context_window: 1_048_576,
+      supports_vision: true,
+    },
+    {
+      id: 'pi-gemini-3.5-flash-lite',
+      display_name: 'Gemini 3.5 Flash Lite (Pi)',
+      engine: 'pi',
+      supported_efforts: ['low', 'medium', 'high'],
+      context_window: 1_048_576,
+      supports_vision: true,
+    },
+  ]
+
+  it('清洗 (Pi) 括号后缀，不重复渲染 Pi 徽章', () => {
+    expect(parseModelDisplayMeta('Gemini 4 Neon (Pi)', 'pi-gemini-4-neon')).toEqual({
+      raw: 'Gemini 4 Neon (Pi)',
+      cleanName: 'Gemini 4 Neon',
+      tags: [],
+    })
+    expect(parseModelDisplayMeta('Gemini 3.5 Flash Lite (Pi)', 'pi-gemini-3.5-flash-lite')).toEqual({
+      raw: 'Gemini 3.5 Flash Lite (Pi)',
+      cleanName: 'Gemini 3.5 Flash Lite',
+      tags: [],
+    })
+  })
+
+  it('渲染并可选择 pi 引擎模型', async () => {
+    const onSelect = vi.fn()
+    render(<ModelSelector models={PI_MODELS} selectedId="pi-gemini-4-neon" onSelect={onSelect} />)
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger.textContent).toContain('Gemini 4 Neon')
+    openMenu(trigger)
+    const items = await screen.findAllByRole('menuitem')
+    const target = items.find((i) => i.getAttribute('data-model-id') === 'pi-gemini-3.5-flash-lite')
+    expect(target).toBeTruthy()
+    expect(target?.textContent).toContain('Gemini 3.5 Flash Lite')
+    if (target) fireEvent.click(target)
+    expect(onSelect).toHaveBeenCalledWith('pi-gemini-3.5-flash-lite')
+  })
+})

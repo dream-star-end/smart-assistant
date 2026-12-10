@@ -42,20 +42,22 @@ export function matchesAuthorityEngine(
 const SERVER_BILLING_REQUEST_ID_ENGINES = new Set<ModelAuthorityEngine>([
   "codex",
   "antigravity",
+  "pi",
 ]);
 
 export function needsServerBillingRequestId(kind: ModelAuthorityEngine): boolean {
   return SERVER_BILLING_REQUEST_ID_ENGINES.has(kind);
 }
 
-const EXTERNAL_BILLING_ENGINES = new Map<unknown, "zcode" | "antigravity" | "cursor">([
+const EXTERNAL_BILLING_ENGINES = new Map<unknown, "zcode" | "antigravity" | "cursor" | "pi">([
   ["zcode", "zcode"],
   ["antigravity", "antigravity"],
   ["cursor", "cursor"],
+  ["pi", "pi"],
 ]);
 
 export function classifyExternalBillingEngine(
   kind: unknown,
-): "zcode" | "antigravity" | "cursor" | null {
+): "zcode" | "antigravity" | "cursor" | "pi" | null {
   return EXTERNAL_BILLING_ENGINES.get(kind) ?? null;
 }

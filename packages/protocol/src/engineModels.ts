@@ -560,6 +560,92 @@ export function antigravitySwarmAllowedUpstreamModels(
 }
 
 /**
+ * Pi Coding Agent CLI (`@earendil-works/pi-coding-agent`) engine backed by
+ * local DPoP OAuth (`google-ai-ultra` provider / Google Interactions API).
+ */
+export const PI_ENGINE_MODEL_IDS = [
+  'pi-gemini-4-neon',
+  'pi-gemini-4-carbon',
+  'pi-gemini-4-hydrogen',
+  'pi-gemini-3.5-flash-lite',
+] as const
+
+export type PiEngineModelId = (typeof PI_ENGINE_MODEL_IDS)[number]
+
+export interface PiEngineModelSpec {
+  readonly id: PiEngineModelId
+  readonly displayName: string
+  readonly upstreamModelId: string
+  readonly providerId: 'google-ai-ultra'
+  readonly contextWindow: 1_048_576
+  readonly supportsVision: true
+  readonly reasoningSupported: readonly PlatformReasoningEffort[]
+  readonly defaultEffort: PlatformReasoningEffort
+}
+
+export const PI_ENGINE_MODELS = [
+  {
+    id: 'pi-gemini-4-neon',
+    displayName: 'Gemini 4 Neon (Pi)',
+    upstreamModelId: 'gemini-4-neon',
+    providerId: 'google-ai-ultra',
+    contextWindow: 1_048_576,
+    supportsVision: true,
+    reasoningSupported: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'high',
+  },
+  {
+    id: 'pi-gemini-4-carbon',
+    displayName: 'Gemini 4 Carbon (Pi)',
+    upstreamModelId: 'gemini-4-carbon',
+    providerId: 'google-ai-ultra',
+    contextWindow: 1_048_576,
+    supportsVision: true,
+    reasoningSupported: ['low', 'medium', 'high'],
+    defaultEffort: 'high',
+  },
+  {
+    id: 'pi-gemini-4-hydrogen',
+    displayName: 'Gemini 4 Hydrogen (Pi)',
+    upstreamModelId: 'gemini-4-hydrogen',
+    providerId: 'google-ai-ultra',
+    contextWindow: 1_048_576,
+    supportsVision: true,
+    reasoningSupported: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'medium',
+  },
+  {
+    id: 'pi-gemini-3.5-flash-lite',
+    displayName: 'Gemini 3.5 Flash Lite (Pi)',
+    upstreamModelId: 'gemini-3.5-flash-lite',
+    providerId: 'google-ai-ultra',
+    contextWindow: 1_048_576,
+    supportsVision: true,
+    reasoningSupported: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+  },
+] as const satisfies readonly PiEngineModelSpec[]
+
+export const DEFAULT_PI_ENGINE_MODEL: PiEngineModelId = 'pi-gemini-4-neon'
+
+export function isPiEngineModel(model: string | null | undefined): model is PiEngineModelId {
+  return (
+    typeof model === 'string' &&
+    (PI_ENGINE_MODEL_IDS as readonly string[]).includes(model)
+  )
+}
+
+export function piTransportModelId(model: string): string {
+  const entry = PI_ENGINE_MODELS.find((m) => m.id === model)
+  if (entry) return entry.upstreamModelId
+  return model.startsWith('pi-') ? model.slice(3) : model
+}
+
+export function piTransportProviderId(_model?: string): string {
+  return 'google-ai-ultra'
+}
+
+/**
  * Pinned official Cursor Agent CLI model allowlist.
  *
  * `id` is the OpenClaude-facing canonical model. `upstreamModel` is either the
@@ -1718,6 +1804,11 @@ export function modelReasoningPolicy(modelId: string): ModelReasoningPolicy {
   const antigravity = ANTIGRAVITY_ENGINE_MODELS.find((m) => m.id === modelId)
   if (antigravity) {
     return { supported: antigravity.efforts, codexModelDefault: null }
+  }
+
+  const pi = PI_ENGINE_MODELS.find((m) => m.id === modelId)
+  if (pi) {
+    return { supported: pi.reasoningSupported, codexModelDefault: null }
   }
 
   const provider = findRouteProviderForModel(modelId)

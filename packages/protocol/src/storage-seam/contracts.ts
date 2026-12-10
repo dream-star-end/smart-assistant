@@ -20,6 +20,7 @@ export const AUTHORITY_ENGINE_KINDS = [
   'grok',
   'cursor',
   'zcode',
+  'pi',
 ] as const satisfies readonly ModelAuthorityEngine[]
 export type AuthorityEngineKind = ModelAuthorityEngine
 
