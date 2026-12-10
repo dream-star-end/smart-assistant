@@ -957,4 +957,352 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('OCV5-1193: content-digest signed DDL voucher (fileDigests + companionDigests + HMAC) reuses across squash-merge into feat/v5-aurora-rewrite and invalidates immediately on 1-byte SQL or companion tamper', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-1193-digest-reuse-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const ctrlDir = path.join(govRoot, 'control')
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(ctrlDir, { recursive: true })
+      mkdirSync(repoDir, { recursive: true })
+
+      // Configure active single-trunk-dogfood on v3-dev-sg + 0600 HMAC key
+      writeFileSync(
+        path.join(ctrlDir, 'single-trunk-dogfood.json'),
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            enabled: true,
+            host: 'v3-dev-sg',
+            trunkBranch: 'feat/v5-aurora-rewrite',
+          },
+          null,
+          2,
+        ),
+        { mode: 0o644 },
+      )
+      chmodSync(path.join(ctrlDir, 'single-trunk-dogfood.json'), 0o644)
+
+      const hmacSecret = 'ocv5-1193-content-digest-hmac-secret'
+      const hmacPath = path.join(ctrlDir, '.hmac-key')
+      writeFileSync(hmacPath, `${hmacSecret}\n`, { mode: 0o600 })
+      chmodSync(hmacPath, 0o600)
+
+      const git = (args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'Test Bot',
+            GIT_AUTHOR_EMAIL: 'test@openclaude.local',
+            GIT_COMMITTER_NAME: 'Test Bot',
+            GIT_COMMITTER_EMAIL: 'test@openclaude.local',
+          },
+        }).trim()
+
+      git(['init', '-b', 'feat/v5-aurora-rewrite'])
+      writeFileSync(path.join(repoDir, 'README.md'), 'aurora trunk base\n')
+      git(['add', 'README.md'])
+      git(['commit', '-m', 'chore: init trunk'])
+      const trunkBaseSha = git(['rev-parse', 'HEAD'])
+
+      // Candidate feature branch with:
+      //  1) prerequisite companion migration (01_add_check.sql, lexical order < 02)
+      //  2) destructive audited DDL migration (02_swap_constraint.sql)
+      //  3) post-target migration (09_post_index.sql, lexical order > 02 — NOT a prerequisite)
+      git(['checkout', '-b', 'feat/ocv5-1193-cand'])
+      const compSqlRel = 'packages/commercial/src/db/migrations/20261210150001_add_check.sql'
+      const ddlSqlRel = 'packages/commercial/src/db/migrations/20261210150002_swap_constraint.sql'
+      const postSqlRel = 'packages/commercial/src/db/migrations/20261210150009_post_index.sql'
+
+      const compSqlContent =
+        "CREATE TABLE IF NOT EXISTS wallet_tx (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'topup');\n"
+      const ddlSqlContent =
+        'ALTER TABLE wallet_tx DROP CONSTRAINT IF EXISTS wallet_tx_legacy_kind_chk;\n'
+      const postSqlContent =
+        'CREATE INDEX IF NOT EXISTS idx_wallet_tx_kind ON wallet_tx (kind);\n'
+
+      mkdirSync(path.join(repoDir, path.dirname(ddlSqlRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, compSqlRel), compSqlContent)
+      writeFileSync(path.join(repoDir, ddlSqlRel), ddlSqlContent)
+      writeFileSync(path.join(repoDir, postSqlRel), postSqlContent)
+      git(['add', '.'])
+      git(['commit', '-m', 'feat(db): safe constraint swap with prerequisite migration'])
+      const candSha = git(['rev-parse', 'HEAD'])
+
+      const auditCountFile = path.join(tmp, 'audit-calls.count')
+      writeFileSync(auditCountFile, '0')
+      const countingApproveCmd = `c=$(cat "${auditCountFile}"); echo $((c + 1)) > "${auditCountFile}"; cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"候选分支 DDL 与前置配套迁移已核验安全","reason":"已核对 01 前置建表与 02 清理旧约束","riskLevel":"low","blockers":[]}'`
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-12-10T08:00:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+      }
+
+      // 1. Pre-merge audit on candidate branch approves & mints 24h content-digest + companion-digest voucher
+      const preRes = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cand',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          candSha,
+          '--base-ref',
+          trunkBaseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: countingApproveCmd },
+      )
+      assert.equal(preRes.status, 0, `premerge-ddl-audit failed: stdout=${preRes.stdout} stderr=${preRes.stderr}`)
+      assert.equal(Number(readFileSync(auditCountFile, 'utf8').trim()), 1)
+      const preDoc = JSON.parse(preRes.stdout)
+      assert.equal(preDoc.ok, true)
+      assert.equal(preDoc.status, 'approved')
+      assert.equal(preDoc.auditRound, 1)
+      assert.equal(preDoc.maxAuditRounds, 2)
+      assert.deepEqual(preDoc.ddlFiles, [ddlSqlRel])
+      const mintedVid = preDoc.voucherId as string
+      assert.match(mintedVid, /^bv-[0-9a-f]{16}$/)
+
+      const vPath = path.join(ctrlDir, 'blast-vouchers', `${mintedVid}.json`)
+      const vDoc = JSON.parse(readFileSync(vPath, 'utf8'))
+      assert.equal(vDoc.issuedAt, '2026-12-10T08:00:00Z')
+      assert.equal(vDoc.expiresAt, '2026-12-11T08:00:00Z', 'auto-audited DDL voucher must default to 24h TTL')
+      const expectedDdlDigest = createHash('sha256').update(ddlSqlContent, 'utf8').digest('hex')
+      const expectedCompDigest = createHash('sha256').update(compSqlContent, 'utf8').digest('hex')
+      assert.deepEqual(vDoc.fileDigests, { [ddlSqlRel]: expectedDdlDigest })
+      assert.deepEqual(
+        vDoc.companionDigests,
+        { [compSqlRel]: expectedCompDigest },
+        'only lexical prerequisites (< max audited migration) belong in companionDigests',
+      )
+      // Verify canonical sha256 + hmacSha256 include fileDigests and companionDigests
+      const expectedCanonical =
+        `blast-voucher-v1\nid=${vDoc.id}\nscope=ddl\nissuedAt=${vDoc.issuedAt}\nexpiresAt=${vDoc.expiresAt}\nfiles=${ddlSqlRel}\nreason=${vDoc.reason}\n` +
+        `sha=${candSha}\nbranch=feat/ocv5-1193-cand\napprovalId=${vDoc.approvalId}\n` +
+        `fileDigests=${JSON.stringify({ [ddlSqlRel]: expectedDdlDigest })}\n` +
+        `companionDigests=${JSON.stringify({ [compSqlRel]: expectedCompDigest })}\n`
+      assert.equal(vDoc.sha256, createHash('sha256').update(expectedCanonical, 'utf8').digest('hex'))
+      assert.equal(
+        vDoc.hmacSha256,
+        createHmac('sha256', hmacSecret).update(expectedCanonical, 'utf8').digest('hex'),
+      )
+
+      // 2. Advance trunk with unrelated PR, then squash-merge candidate branch into feat/v5-aurora-rewrite -> brand new mergeSha!
+      git(['checkout', '-q', 'feat/v5-aurora-rewrite'])
+      mkdirSync(path.join(repoDir, 'packages/web'), { recursive: true })
+      writeFileSync(path.join(repoDir, 'packages/web/info.txt'), 'other pr landed\n')
+      git(['add', 'packages/web/info.txt'])
+      git(['commit', '-m', 'feat(web): unrelated PR landed on trunk'])
+      const trunkBeforeMerge = git(['rev-parse', 'HEAD'])
+
+      git(['merge', '--squash', 'feat/ocv5-1193-cand'])
+      git(['commit', '-m', 'feat(db): squash merge candidate DDL (#1540)'])
+      const mergeSha = git(['rev-parse', 'HEAD'])
+      assert.notEqual(mergeSha, candSha)
+
+      // 2a. Post-merge check-blast-radius on feat/v5-aurora-rewrite @ mergeSha auto-discovers via content digest!
+      const blastReuse = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          mergeSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+          '--files',
+          compSqlRel,
+          ddlSqlRel,
+          postSqlRel,
+        ],
+        { ...baseEnv, OC_GOVERNOR_NOW_ISO: '2026-12-10T18:00:00Z' },
+      )
+      assert.equal(blastReuse.status, 0, blastReuse.stderr)
+      const blastReuseDoc = JSON.parse(blastReuse.stdout)
+      assert.equal(blastReuseDoc.ok, true)
+      assert.equal(blastReuseDoc.voucherId, mintedVid)
+      assert.equal(blastReuseDoc.voucherAutoDiscovered, true)
+      assert.equal(blastReuseDoc.voucherContentMatched, true)
+
+      // 2b. premerge-ddl-audit on feat/v5-aurora-rewrite @ mergeSha returns status="voucher_reused" with ZERO LLM calls!
+      const preReuse = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          mergeSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_NOW_ISO: '2026-12-10T18:00:00Z',
+          OC_GOVERNOR_AUDIT_CMD: countingApproveCmd,
+        },
+      )
+      assert.equal(preReuse.status, 0, preReuse.stderr)
+      const preReuseDoc = JSON.parse(preReuse.stdout)
+      assert.equal(preReuseDoc.status, 'voucher_reused')
+      assert.equal(preReuseDoc.voucherId, mintedVid)
+      assert.equal(preReuseDoc.voucherAutoDiscovered, true)
+      assert.equal(preReuseDoc.voucherContentMatched, true)
+      assert.equal(
+        Number(readFileSync(auditCountFile, 'utf8').trim()),
+        1,
+        'merged trunk commit with identical SQL + companion digests MUST NOT invoke auditor again',
+      )
+
+      // 3. Tamper 1 byte of audited SQL -> explicit voucher fails VOUCHER_CONTENT_MISMATCH, premerge-ddl-audit invalidates & re-audits!
+      git(['checkout', '-b', 'feat/tamper-sql', trunkBeforeMerge])
+      mkdirSync(path.join(repoDir, path.dirname(ddlSqlRel)), { recursive: true })
+      writeFileSync(path.join(repoDir, compSqlRel), compSqlContent)
+      writeFileSync(path.join(repoDir, ddlSqlRel), `${ddlSqlContent}-- 1-byte tamper\n`)
+      git(['add', '.'])
+      git(['commit', '-m', 'feat(db): tampered SQL after premerge voucher'])
+      const tamperedSqlSha = git(['rev-parse', 'HEAD'])
+
+      const expTamperSql = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          tamperedSqlSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+          '--voucher',
+          mintedVid,
+          '--files',
+          ddlSqlRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(expTamperSql.status, 1)
+      assert.equal(JSON.parse(expTamperSql.stderr).code, 'VOUCHER_CONTENT_MISMATCH')
+
+      const autoTamperSql = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          tamperedSqlSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+          '--files',
+          ddlSqlRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(autoTamperSql.status, 1)
+      assert.equal(JSON.parse(autoTamperSql.stderr).code, 'DESTRUCTIVE_DDL_LOCKED')
+      assert.equal(JSON.parse(autoTamperSql.stderr).voucherRejectCode, 'VOUCHER_CONTENT_MISMATCH')
+
+      // premerge-ddl-audit on tamperedSqlSha MUST NOT reuse old voucher — it invokes auditor (call #2)!
+      const reauditOnTamper = runGov(
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/tamper-sql',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          tamperedSqlSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: `c=$(cat "${auditCountFile}"); echo $((c + 1)) > "${auditCountFile}"; cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"SQL 已被篡改需重新审查","reason":"tampered SQL detected","riskLevel":"high"}'`,
+        },
+      )
+      assert.equal(reauditOnTamper.status, 1)
+      assert.equal(
+        Number(readFileSync(auditCountFile, 'utf8').trim()),
+        2,
+        '1-byte SQL change MUST invalidate content voucher and force fresh LLM audit',
+      )
+
+      // 4. Modify OR delete prerequisite companion migration while keeping audited SQL byte-identical -> VOUCHER_CONTENT_MISMATCH!
+      git(['checkout', '-b', 'feat/tamper-companion', trunkBeforeMerge])
+      mkdirSync(path.join(repoDir, path.dirname(ddlSqlRel)), { recursive: true })
+      writeFileSync(
+        path.join(repoDir, compSqlRel),
+        'CREATE TABLE IF NOT EXISTS wallet_tx (id BIGSERIAL PRIMARY KEY);\n',
+      )
+      writeFileSync(path.join(repoDir, ddlSqlRel), ddlSqlContent) // exact same bytes as candSha!
+      git(['add', '.'])
+      git(['commit', '-m', 'feat(db): altered prerequisite companion migration'])
+      const modCompanionSha = git(['rev-parse', 'HEAD'])
+
+      const expModComp = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          modCompanionSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+          '--voucher',
+          mintedVid,
+          '--files',
+          ddlSqlRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(expModComp.status, 1)
+      const modCompErr = JSON.parse(expModComp.stderr)
+      assert.equal(modCompErr.code, 'VOUCHER_CONTENT_MISMATCH')
+      assert.equal(modCompErr.companionFile, compSqlRel)
+
+      git(['rm', compSqlRel])
+      git(['commit', '-m', 'feat(db): deleted prerequisite companion migration'])
+      const delCompanionSha = git(['rev-parse', 'HEAD'])
+
+      const autoDelComp = runGov(
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          delCompanionSha,
+          '--base-ref',
+          trunkBeforeMerge,
+          '--repo-root',
+          repoDir,
+          '--files',
+          ddlSqlRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(autoDelComp.status, 1)
+      assert.equal(JSON.parse(autoDelComp.stderr).code, 'DESTRUCTIVE_DDL_LOCKED')
+      assert.equal(JSON.parse(autoDelComp.stderr).voucherRejectCode, 'VOUCHER_CONTENT_MISMATCH')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })

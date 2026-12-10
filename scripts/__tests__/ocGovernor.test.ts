@@ -4499,4 +4499,704 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('OCV5-1193: 1+1 DDL audit convergence engine (Round 1 full blockers, unedited cache idempotency, error non-consumption, Round 2 frozen-blocker + incremental-diff approve, Round 3+ zero-LLM hard cap, reset-audit-convergence, and tamper fail-closed)', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-1193-conv-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const installRes = runBash(INSTALL_SH, ['--root', govRoot], {
+        OC_GOVERNOR_NOW_ISO: '2026-12-10T09:00:00Z',
+      })
+      assert.equal(installRes.status, 0, installRes.stderr)
+
+      const ctrlDir = path.join(govRoot, 'control')
+      const convDir = path.join(ctrlDir, 'audit-convergence')
+      assert.equal(statSync(convDir).mode & 0o777, 0o755)
+      assert.equal(statSync(path.join(convDir, '.locks')).mode & 0o777, 0o755)
+
+      const dogfoodCfg = path.join(ctrlDir, 'single-trunk-dogfood.json')
+      writeFileSync(
+        dogfoodCfg,
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            enabled: true,
+            host: 'v3-dev-sg',
+            trunkBranch: 'feat/v5-aurora-rewrite',
+          },
+          null,
+          2,
+        ),
+        { mode: 0o644 },
+      )
+      chmodSync(dogfoodCfg, 0o644)
+
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(repoDir, { recursive: true })
+      const git = (args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'Test Bot',
+            GIT_AUTHOR_EMAIL: 'test@openclaude.local',
+            GIT_COMMITTER_NAME: 'Test Bot',
+            GIT_COMMITTER_EMAIL: 'test@openclaude.local',
+          },
+        }).trim()
+
+      git(['init', '-b', 'feat/v5-aurora-rewrite'])
+      writeFileSync(path.join(repoDir, 'README.md'), 'dogfood trunk\n')
+      git(['add', 'README.md'])
+      git(['commit', '-m', 'chore: init dogfood trunk'])
+      const baseSha = git(['rev-parse', 'HEAD'])
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-12-10T09:05:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+      }
+
+      // 0. premerge-ddl-audit fast paths & physical guards:
+      // 0a. No SQL touched -> auto_pass (0 LLM calls)
+      git(['checkout', '-b', 'feat/ocv5-1193-nosql', baseSha])
+      writeFileSync(path.join(repoDir, 'README.md'), 'updated docs only\n')
+      git(['add', 'README.md'])
+      git(['commit', '-m', 'docs: update readme'])
+      const noSqlSha = git(['rev-parse', 'HEAD'])
+
+      const spyNeverFile = path.join(tmp, 'SPY_NEVER_CALLED.flag')
+      const spyNeverCmd = `touch "${spyNeverFile}"; printf '{"verdict":"approve","summary":"should never run","reason":"spy"}\\n'`
+
+      const noSqlRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-nosql',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          noSqlSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(noSqlRes.status, 0, noSqlRes.stderr)
+      const noSqlDoc = JSON.parse(noSqlRes.stdout)
+      assert.equal(noSqlDoc.ok, true)
+      assert.equal(noSqlDoc.status, 'auto_pass')
+      assert.deepEqual(noSqlDoc.ddlFiles, [])
+      assert.equal(existsSync(spyNeverFile), false)
+
+      // 0b. Pure safe-additive SQL migration -> auto_pass (0 LLM calls)
+      git(['checkout', '-b', 'feat/ocv5-1193-safesql', baseSha])
+      const safeSqlRel = 'packages/commercial/src/db/migrations/20261210090000_safe_table.sql'
+      mkdirSync(path.join(repoDir, path.dirname(safeSqlRel)), { recursive: true })
+      writeFileSync(
+        path.join(repoDir, safeSqlRel),
+        'CREATE TABLE IF NOT EXISTS safe_audit_demo (id BIGSERIAL PRIMARY KEY, note TEXT);\n',
+      )
+      git(['add', safeSqlRel])
+      git(['commit', '-m', 'feat(db): pure safe additive table'])
+      const safeSqlSha = git(['rev-parse', 'HEAD'])
+
+      const safeSqlRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-safesql',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          safeSqlSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(safeSqlRes.status, 0, safeSqlRes.stderr)
+      assert.equal(JSON.parse(safeSqlRes.stdout).status, 'auto_pass')
+      assert.equal(existsSync(spyNeverFile), false)
+
+      // 0c. Production host kl-mirror -> immediate exit 21 COMMERCIAL_BRANCH_HARD_LOCK (0 LLM calls)
+      const prodLockRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-safesql',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          safeSqlSha,
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_TEST_HOSTNAME: 'kl-mirror',
+          OC_GOVERNOR_AUDIT_CMD: spyNeverCmd,
+        },
+      )
+      assert.equal(prodLockRes.status, 21)
+      assert.equal(JSON.parse(prodLockRes.stdout).code, 'COMMERCIAL_BRANCH_HARD_LOCK')
+      assert.equal(existsSync(spyNeverFile), false)
+
+      // 1. Candidate branch with non-whitelisted DDL: full 1+1 convergence flow -> Round 1 reject -> unedited cached -> Round 2 error non-consumption -> Round 2 fix approve!
+      git(['checkout', '-b', 'feat/ocv5-1193-flow1', baseSha])
+      const mig1Rel = 'packages/commercial/src/db/migrations/20261210091000_balance_guard.sql'
+      mkdirSync(path.join(repoDir, path.dirname(mig1Rel)), { recursive: true })
+      writeFileSync(
+        path.join(repoDir, mig1Rel),
+        'CREATE TABLE IF NOT EXISTS balance_ledger (id BIGSERIAL PRIMARY KEY, amount BIGINT NOT NULL);\nGRANT ALL ON TABLE balance_ledger TO oc_app_role;\n',
+      )
+      git(['add', mig1Rel])
+      git(['commit', '-m', 'feat(db): initial balance_ledger with overly broad grant'])
+      const r1Sha = git(['rev-parse', 'HEAD'])
+
+      // 1a. OC_V5_DISABLE_AGENT_AUTO_AUDIT=1 blocks with exit 22 without calling model
+      const disabledRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          r1Sha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          ...baseEnv,
+          OC_V5_DISABLE_AGENT_AUTO_AUDIT: '1',
+          OC_GOVERNOR_AUDIT_CMD: spyNeverCmd,
+        },
+      )
+      assert.equal(disabledRes.status, 22)
+      assert.equal(JSON.parse(disabledRes.stdout).status, 'blocked')
+      assert.equal(JSON.parse(disabledRes.stdout).code, 'DESTRUCTIVE_DDL_LOCKED')
+      assert.equal(existsSync(spyNeverFile), false)
+
+      // 1b. Transient auditor failure (verdict=error) before Round 1 MUST fail closed (exit 1) WITHOUT creating/consuming any convergence round!
+      const preErrRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          r1Sha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--ticket',
+          'OCV5-1193-FLOW1',
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: 'cat >/dev/null; echo "malformed non-json cli crash"',
+        },
+      )
+      assert.equal(preErrRes.status, 1)
+      assert.equal(JSON.parse(preErrRes.stdout).status, 'error')
+      const listAfterPreErr = runBash(GOVERNOR_SH, ['list-audit-convergence', '--status', 'active'], baseEnv)
+      assert.equal(listAfterPreErr.status, 0, listAfterPreErr.stderr)
+      assert.equal(JSON.parse(listAfterPreErr.stdout).items.length, 0, 'verdict=error MUST NOT consume Round 1')
+
+      // 1c. Round 1 rejects and freezes structured blockers B1 & B2
+      const callCounter1 = path.join(tmp, 'flow1-calls.count')
+      writeFileSync(callCounter1, '0')
+      const r1PromptFile = path.join(tmp, 'flow1-r1-prompt.txt')
+      const r1RejectPayload = JSON.stringify({
+        verdict: 'reject',
+        summary: '账本表授予了过宽的 GRANT ALL 权限且未禁止 DELETE/UPDATE',
+        reason: '违反账本表最小权限底线，须一次闭环收紧权限并加防删改保护',
+        riskLevel: 'high',
+        blockers: [
+          {
+            id: 'B1',
+            file: mig1Rel,
+            issue: '对 oc_app_role 授予了 GRANT ALL（含 DELETE/TRUNCATE/TRIGGER）',
+            fix: '改为仅 GRANT SELECT, INSERT ON TABLE balance_ledger TO oc_app_role 并显式 REVOKE DELETE, UPDATE',
+          },
+          {
+            id: 'B2',
+            file: mig1Rel,
+            issue: '缺少防止运行时误删账本记录的保护规则',
+            fix: '补充 REVOKE DELETE, TRUNCATE ON TABLE balance_ledger FROM oc_app_role',
+          },
+        ],
+      })
+      const r1Cmd = `c=$(cat "${callCounter1}"); echo $((c + 1)) > "${callCounter1}"; cat > "${r1PromptFile}"; printf '%s\\n' '${r1RejectPayload}'`
+
+      const r1Res = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          r1Sha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--ticket',
+          'OCV5-1193-FLOW1',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: r1Cmd },
+      )
+      assert.equal(r1Res.status, 1)
+      assert.equal(Number(readFileSync(callCounter1, 'utf8').trim()), 1)
+      const r1PromptTxt = readFileSync(r1PromptFile, 'utf8')
+      assert.match(r1PromptTxt, /1\+1 收敛首审要求（第 1 轮 \/ 共 2 轮硬上限/)
+      const r1Doc = JSON.parse(r1Res.stdout)
+      assert.equal(r1Doc.ok, false)
+      assert.equal(r1Doc.status, 'rejected')
+      assert.equal(r1Doc.code, 'DESTRUCTIVE_DDL_LOCKED')
+      assert.equal(r1Doc.auditRound, 1)
+      assert.equal(r1Doc.maxAuditRounds, 2)
+      assert.match(r1Doc.convergenceId, /^conv-[0-9a-f]{16}$/)
+      assert.equal(r1Doc.blockers.length, 2)
+      assert.equal(r1Doc.blockers[0].id, 'B1')
+      assert.equal(r1Doc.blockers[1].id, 'B2')
+      assert.match(r1Res.stderr, /\[B1\]/)
+      assert.match(r1Res.stderr, /\[B2\]/)
+      const convId1 = r1Doc.convergenceId as string
+      const convPath1 = path.join(convDir, `${convId1}.json`)
+      assert.equal(statSync(convPath1).mode & 0o777, 0o644)
+      const convDisk1 = JSON.parse(readFileSync(convPath1, 'utf8'))
+      assert.equal(convDisk1.status, 'round1_rejected')
+      assert.equal(convDisk1.ticketId, 'OCV5-1193-FLOW1')
+
+      // 1d. Unedited repeat trigger (both same SHA and new commit touching only README.md) -> cachedRound1: true, ZERO model calls, does NOT advance to Round 2!
+      const sameShaRetry = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          r1Sha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--ticket',
+          'OCV5-1193-FLOW1',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(sameShaRetry.status, 1)
+      const sameShaDoc = JSON.parse(sameShaRetry.stdout)
+      assert.equal(sameShaDoc.auditRound, 1)
+      assert.equal(sameShaDoc.cachedRound1, true)
+      assert.equal(sameShaDoc.convergenceId, convId1)
+      assert.equal(sameShaDoc.blockers.length, 2)
+      assert.equal(existsSync(spyNeverFile), false, 'unedited same-SHA retry MUST NOT invoke model')
+
+      writeFileSync(path.join(repoDir, 'README.md'), 'unrelated doc tweak without fixing SQL\n')
+      git(['add', 'README.md'])
+      git(['commit', '-m', 'docs: unrelated tweak without editing SQL'])
+      const uneditedSqlNewSha = git(['rev-parse', 'HEAD'])
+
+      const uneditedNewShaRetry = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          uneditedSqlNewSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--ticket',
+          'OCV5-1193-FLOW1',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(uneditedNewShaRetry.status, 1)
+      assert.equal(JSON.parse(uneditedNewShaRetry.stdout).cachedRound1, true)
+      assert.equal(JSON.parse(uneditedNewShaRetry.stdout).auditRound, 1)
+      assert.equal(existsSync(spyNeverFile), false, 'unedited SQL on child commit MUST NOT burn Round 2')
+
+      // 1e. Modify SQL to fix B1 & B2; first simulate transient CLI error in Round 2 -> MUST preserve round1_rejected without burning Round 2!
+      writeFileSync(
+        path.join(repoDir, mig1Rel),
+        [
+          'CREATE TABLE IF NOT EXISTS balance_ledger (id BIGSERIAL PRIMARY KEY, amount BIGINT NOT NULL);',
+          'REVOKE ALL ON TABLE balance_ledger FROM oc_app_role;',
+          'REVOKE DELETE, UPDATE, TRUNCATE ON TABLE balance_ledger FROM oc_app_role;',
+          'GRANT SELECT, INSERT ON TABLE balance_ledger TO oc_app_role;',
+          '',
+        ].join('\n'),
+      )
+      git(['add', mig1Rel])
+      git(['commit', '-m', 'fix(db): enforce least-privilege SELECT/INSERT only on balance_ledger'])
+      const r2FixedSha = git(['rev-parse', 'HEAD'])
+
+      const r2ErrRes = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          r2FixedSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--ticket',
+          'OCV5-1193-FLOW1',
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: 'cat >/dev/null; exit 42',
+        },
+      )
+      assert.equal(r2ErrRes.status, 1)
+      assert.equal(JSON.parse(r2ErrRes.stdout).status, 'error')
+      assert.equal(
+        JSON.parse(readFileSync(convPath1, 'utf8')).status,
+        'round1_rejected',
+        'Round 2 CLI error MUST keep ledger at round1_rejected without burning Round 2',
+      )
+
+      // 1f. Round 2 succeeds: verifies frozen Round 1 blockers + Incremental Fix Diff Since Round 1 injected in prompt, approves & mints voucher!
+      const r2PromptFile = path.join(tmp, 'flow1-r2-prompt.txt')
+      const r2ApprovePayload = JSON.stringify({
+        verdict: 'approve',
+        summary: '首审 B1/B2 权限问题已全部闭环且无新回归，批准放行',
+        reason: '已核对增量 diff，GRANT ALL 已替换为最小权限 SELECT/INSERT 且显式 REVOKE DELETE/UPDATE/TRUNCATE',
+        riskLevel: 'low',
+        blockerVerdicts: [
+          { id: 'B1', status: 'resolved', detail: '已替换为最小权限 GRANT SELECT, INSERT' },
+          { id: 'B2', status: 'resolved', detail: '已显式 REVOKE DELETE, UPDATE, TRUNCATE' },
+        ],
+        newRegressions: [],
+        blockers: [],
+      })
+      const r2Cmd = `c=$(cat "${callCounter1}"); echo $((c + 1)) > "${callCounter1}"; cat > "${r2PromptFile}"; printf '%s\\n' '${r2ApprovePayload}'`
+
+      const r2Res = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-flow1',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          r2FixedSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--ticket',
+          'OCV5-1193-FLOW1',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: r2Cmd },
+      )
+      assert.equal(r2Res.status, 0, `Round 2 approve failed: stdout=${r2Res.stdout} stderr=${r2Res.stderr}`)
+      assert.equal(Number(readFileSync(callCounter1, 'utf8').trim()), 2)
+      const r2PromptTxt = readFileSync(r2PromptFile, 'utf8')
+      assert.match(r2PromptTxt, /### 1\+1 收敛复核护栏（第 2 轮 \/ 共 2 轮硬上限 — 仅核首审闭环与增量回归）/)
+      assert.match(r2PromptTxt, /对 oc_app_role 授予了 GRANT ALL/)
+      assert.match(
+        r2PromptTxt,
+        new RegExp(`### Incremental Fix Diff Since Round 1 \\(${r1Sha}\\.\\.${r2FixedSha}\\)`),
+      )
+      assert.match(r2PromptTxt, /\+REVOKE DELETE, UPDATE, TRUNCATE ON TABLE balance_ledger/)
+
+      const r2Doc = JSON.parse(r2Res.stdout)
+      assert.equal(r2Doc.ok, true)
+      assert.equal(r2Doc.status, 'approved')
+      assert.equal(r2Doc.auditRound, 2)
+      assert.equal(r2Doc.maxAuditRounds, 2)
+      assert.equal(r2Doc.convergenceId, convId1)
+      assert.match(r2Doc.voucherId, /^bv-[0-9a-f]{16}$/)
+      assert.equal(JSON.parse(readFileSync(convPath1, 'utf8')).status, 'converged_approved')
+
+      // 2. Cap-reached circuit breaker (1+1 = 2 rounds both reject -> 3rd attempt hits DDL_AUDIT_CONVERGENCE_CAP_REACHED with 0 LLM calls) + legacy mock auto-blocker synthesis + reset-audit-convergence!
+      git(['checkout', '-b', 'feat/ocv5-1193-cap', baseSha])
+      const mig2Rel = 'packages/commercial/src/db/migrations/20261210092000_drop_core.sql'
+      mkdirSync(path.join(repoDir, path.dirname(mig2Rel)), { recursive: true })
+      writeFileSync(path.join(repoDir, mig2Rel), 'DROP TABLE users;\n')
+      git(['add', mig2Rel])
+      git(['commit', '-m', 'feat(db): unsafe drop v1'])
+      const capSha1 = git(['rev-parse', 'HEAD'])
+
+      // Round 1 with LEGACY mock output (no `blockers` field) -> must auto-synthesize B1 without schema error!
+      const legacyRejectCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"直接删除核心 users 表会导致不可逆生产数据丢失","reason":"请移除 DROP TABLE users 或改为安全退役流程","riskLevel":"high"}'`
+      const capR1 = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cap',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          capSha1,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--convergence-key',
+          'ck-ocv5-1193-cap-test',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: legacyRejectCmd },
+      )
+      assert.equal(capR1.status, 1)
+      const capR1Doc = JSON.parse(capR1.stdout)
+      assert.equal(capR1Doc.status, 'rejected')
+      assert.equal(capR1Doc.auditRound, 1)
+      assert.equal(capR1Doc.blockers.length, 1, 'legacy reject without blockers must auto-fill B1')
+      assert.equal(capR1Doc.blockers[0].id, 'B1')
+      assert.equal(capR1Doc.blockers[0].file, mig2Rel)
+      const capConvId = capR1Doc.convergenceId as string
+
+      // Round 2 modifies SQL, still unsafe -> rejected -> transitions ledger to max_rounds_exceeded
+      writeFileSync(path.join(repoDir, mig2Rel), 'DROP TABLE IF EXISTS users CASCADE;\n')
+      git(['add', mig2Rel])
+      git(['commit', '-m', 'feat(db): still unsafe drop v2'])
+      const capSha2 = git(['rev-parse', 'HEAD'])
+
+      const capR2 = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cap',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          capSha2,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--convergence-key',
+          'ck-ocv5-1193-cap-test',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: legacyRejectCmd },
+      )
+      assert.equal(capR2.status, 1)
+      const capR2Doc = JSON.parse(capR2.stdout)
+      assert.equal(capR2Doc.status, 'rejected')
+      assert.equal(capR2Doc.auditRound, 2)
+      assert.equal(capR2Doc.convergenceId, capConvId)
+      assert.equal(
+        JSON.parse(readFileSync(path.join(convDir, `${capConvId}.json`), 'utf8')).status,
+        'max_rounds_exceeded',
+      )
+
+      // Round 3 modifies SQL again -> MUST immediately short-circuit with DDL_AUDIT_CONVERGENCE_CAP_REACHED and ZERO model calls!
+      writeFileSync(path.join(repoDir, mig2Rel), 'ALTER TABLE obsolete_shadow DROP COLUMN IF EXISTS tmp_col;\n')
+      git(['add', mig2Rel])
+      git(['commit', '-m', 'feat(db): candidate v3 after cap reached'])
+      const capSha3 = git(['rev-parse', 'HEAD'])
+
+      const capR3 = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cap',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          capSha3,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--convergence-key',
+          'ck-ocv5-1193-cap-test',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(capR3.status, 1)
+      assert.equal(existsSync(spyNeverFile), false, '3rd attempt after 1+1 cap MUST NOT invoke model!')
+      const capR3Doc = JSON.parse(capR3.stdout)
+      assert.equal(capR3Doc.ok, false)
+      assert.equal(capR3Doc.status, 'cap_reached')
+      assert.equal(capR3Doc.code, 'DDL_AUDIT_CONVERGENCE_CAP_REACHED')
+      assert.equal(capR3Doc.auditRound, 2)
+      assert.equal(capR3Doc.maxAuditRounds, 2)
+      assert.equal(capR3Doc.convergenceId, capConvId)
+      assert.match(capR3Doc.summary, /已达 1\+1（2 轮）收敛上限/)
+      assert.match(capR3Doc.reason, /reset-audit-convergence/)
+      assert.match(capR3Doc.reason, /issue-blast-voucher/)
+      assert.ok(Array.isArray(capR3Doc.blockers) && capR3Doc.blockers.length >= 1)
+
+      // 2b. Tampering the max_rounds_exceeded ledger file on disk MUST fail closed (never grant fresh Round 1!)
+      const capLedgerPath = path.join(convDir, `${capConvId}.json`)
+      const origCapLedgerRaw = readFileSync(capLedgerPath, 'utf8')
+      const tamperedLedger = { ...JSON.parse(origCapLedgerRaw), status: 'converged_approved' }
+      writeFileSync(capLedgerPath, `${JSON.stringify(tamperedLedger, null, 2)}\n`, { mode: 0o644 })
+      const tamperAttempt = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cap',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          capSha3,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(tamperAttempt.status, 1)
+      assert.equal(JSON.parse(tamperAttempt.stdout).status, 'error')
+      assert.equal(JSON.parse(tamperAttempt.stdout).code, 'AUDIT_CONVERGENCE_TAMPERED')
+      assert.equal(existsSync(spyNeverFile), false)
+      // Restore valid ledger before testing reset-audit-convergence
+      writeFileSync(capLedgerPath, origCapLedgerRaw, { mode: 0o644 })
+      chmodSync(capLedgerPath, 0o644)
+
+      // 2c. Symlink inside audit-convergence directory MUST fail closed
+      const evilSym = path.join(convDir, 'conv-0000000000000000.json')
+      symlinkSync(capLedgerPath, evilSym)
+      const symAttempt = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cap',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          capSha3,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyNeverCmd },
+      )
+      assert.equal(symAttempt.status, 1)
+      assert.equal(JSON.parse(symAttempt.stdout).code, 'AUDIT_CONVERGENCE_TAMPERED')
+      assert.equal(existsSync(spyNeverFile), false)
+      rmSync(evilSym, { force: true })
+
+      // 2d. list-audit-convergence & reset-audit-convergence archive ledger, log to audit.jsonl, and unlock fresh Round 1
+      const listAct = runBash(GOVERNOR_SH, ['list-audit-convergence', '--status', 'active'], baseEnv)
+      assert.equal(listAct.status, 0, listAct.stderr)
+      const listActDoc = JSON.parse(listAct.stdout)
+      assert.equal(listActDoc.items.length, 1)
+      assert.equal(listActDoc.items[0].id, capConvId)
+      assert.equal(listActDoc.items[0].status, 'max_rounds_exceeded')
+
+      const badReset = runBash(
+        GOVERNOR_SH,
+        ['reset-audit-convergence', '--id', capConvId, '--reason', 'short'],
+        baseEnv,
+      )
+      assert.notEqual(badReset.status, 0, 'reason < 8 chars must be rejected')
+
+      const okReset = runBash(
+        GOVERNOR_SH,
+        [
+          'reset-audit-convergence',
+          '--id',
+          capConvId,
+          '--reason',
+          'Host operator verified rewrite to obsolete_shadow is safe',
+        ],
+        baseEnv,
+      )
+      assert.equal(okReset.status, 0, okReset.stderr)
+      const resetDoc = JSON.parse(okReset.stdout)
+      assert.equal(resetDoc.ok, true)
+      assert.equal(resetDoc.id, capConvId)
+      assert.equal(resetDoc.previousStatus, 'max_rounds_exceeded')
+      assert.equal(resetDoc.status, 'reset')
+      assert.equal(existsSync(capLedgerPath), false)
+      assert.equal(existsSync(path.join(convDir, resetDoc.archivedFile)), true)
+
+      const listAfterReset = runBash(GOVERNOR_SH, ['list-audit-convergence', '--status', 'active'], baseEnv)
+      assert.equal(JSON.parse(listAfterReset.stdout).items.length, 0)
+      const listAll = runBash(GOVERNOR_SH, ['list-audit-convergence', '--status', 'all'], baseEnv)
+      assert.ok(
+        (JSON.parse(listAll.stdout).items as Array<{ id: string; status: string }>).some(
+          (it) => it.id === capConvId && it.status === 'reset',
+        ),
+      )
+      const auditEvents = readFileSync(path.join(ctrlDir, 'audit.jsonl'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l))
+      assert.ok(
+        auditEvents.some(
+          (ev) =>
+            ev.action === 'reset_audit_convergence' &&
+            ev.convergenceId === capConvId &&
+            ev.outcome === 'ok',
+        ),
+      )
+
+      // Fresh Round 1 after reset approves cleanly!
+      const freshAfterReset = runBash(
+        GOVERNOR_SH,
+        [
+          'premerge-ddl-audit',
+          '--branch',
+          'feat/ocv5-1193-cap',
+          '--target-branch',
+          'feat/v5-aurora-rewrite',
+          '--sha',
+          capSha3,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--convergence-key',
+          'ck-ocv5-1193-cap-test',
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"重置后重新提交的清理影子列迁移已核查安全","reason":"已移除 DROP TABLE users","riskLevel":"low","blockers":[]}'`,
+        },
+      )
+      assert.equal(freshAfterReset.status, 0, freshAfterReset.stderr)
+      const freshDoc = JSON.parse(freshAfterReset.stdout)
+      assert.equal(freshDoc.status, 'approved')
+      assert.equal(freshDoc.auditRound, 1)
+      assert.notEqual(freshDoc.convergenceId, capConvId)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })

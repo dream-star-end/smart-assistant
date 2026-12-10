@@ -38,9 +38,11 @@ BIN_DIR="$GOV_ROOT/bin"
 CTRL_DIR="$GOV_ROOT/control"
 APPROVALS_DIR="$CTRL_DIR/a0-approvals"
 VOUCHERS_DIR="$CTRL_DIR/blast-vouchers"
+CONVERGENCE_DIR="$CTRL_DIR/audit-convergence"
+CONVERGENCE_LOCKS_DIR="$CONVERGENCE_DIR/.locks"
 STEWARD_DIR="$GOV_ROOT/steward-receipts"
 
-install -d -m 0755 "$GOV_ROOT" "$BIN_DIR" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$STEWARD_DIR"
+install -d -m 0755 "$GOV_ROOT" "$BIN_DIR" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$CONVERGENCE_DIR" "$CONVERGENCE_LOCKS_DIR" "$STEWARD_DIR"
 install -m 0755 "$SOURCE_DIR/oc-governor.sh" "$BIN_DIR/oc-governor"
 install -m 0755 "$SOURCE_DIR/agent-audit-approval.sh" "$BIN_DIR/agent-audit-approval"
 install -m 0755 "$SOURCE_DIR/sync-referee.sh" "$BIN_DIR/sync-referee"
@@ -87,7 +89,7 @@ for logf in "$CTRL_DIR/audit.jsonl" "$CTRL_DIR/rollbacks.jsonl"; do
   chmod 0644 "$logf"
 done
 
-chmod 0755 "$GOV_ROOT" "$BIN_DIR" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$STEWARD_DIR"
+chmod 0755 "$GOV_ROOT" "$BIN_DIR" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$CONVERGENCE_DIR" "$CONVERGENCE_LOCKS_DIR" "$STEWARD_DIR"
 
 if [[ "$(id -u)" == "0" && "${OC_INSTALL_SKIP_CHOWN:-0}" != "1" ]]; then
   chown -R root:root "$BIN_DIR" "$CTRL_DIR" "$STEWARD_DIR"
