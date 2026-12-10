@@ -35,6 +35,7 @@ function git(cwd: string, ...args: string[]): string {
 
 type FixtureOpts = {
   migrationExit?: number
+  ddlPremergeMode?: 'absent' | 'pass' | 'fail'
   trailerExit?: number
   ratchetExit?: number
   a0Mode?: 'absent' | 'pass' | 'fail'
@@ -61,6 +62,7 @@ script="$1"; shift
 printf 'tsx:%s:%s\\n' "$(basename "$script")" "$*" >> ${JSON.stringify(logFile)}
 case "$(basename "$script")" in
   check-pg-migration-safety.ts) exit ${opts.migrationExit ?? 0} ;;
+  check-ddl-audit-premerge.ts) exit ${opts.ddlPremergeMode === 'fail' ? 1 : 0} ;;
   check-file-size-ratchet.ts) exit ${opts.ratchetExit ?? 0} ;;
   check-a0-monotonic.ts) exit ${opts.a0Mode === 'fail' ? 1 : 0} ;;
   *) exit 0 ;;
@@ -80,6 +82,9 @@ exit ${opts.trailerExit ?? 0}
   chmodSync(join(dir, 'scripts/check-v5-fix-trailers.sh'), 0o755)
 
   writeFileSync(join(dir, 'scripts/check-pg-migration-safety.ts'), '// stub\n')
+  if (opts.ddlPremergeMode && opts.ddlPremergeMode !== 'absent') {
+    writeFileSync(join(dir, 'scripts/check-ddl-audit-premerge.ts'), '// stub\n')
+  }
   writeFileSync(join(dir, 'scripts/check-file-size-ratchet.ts'), '// stub\n')
   if (opts.a0Mode && opts.a0Mode !== 'absent') {
     writeFileSync(join(dir, 'scripts/check-a0-monotonic.ts'), '// stub\n')
@@ -227,4 +232,24 @@ test('falls back to origin/feat/v5-aurora-rewrite as base_ref when remote sha is
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${ZERO_SHA}`)
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(f.readLog(), ['tsx:check-pg-migration-safety.ts:--base origin/feat/v5-aurora-rewrite'])
+})
+
+test('invokes check-ddl-audit-premerge.ts after check-pg-migration-safety.ts when present and fails closed on non-zero exit', (t) => {
+  const okPremerge = createFixture(t, { migrationExit: 0, ddlPremergeMode: 'pass' })
+  const rOk = okPremerge.runHook(`${TARGET_REF} ${okPremerge.headSha} ${TARGET_REF} ${okPremerge.baseSha}`)
+  assert.equal(rOk.status, 0, rOk.stderr)
+  assert.deepEqual(okPremerge.readLog(), [
+    `tsx:check-pg-migration-safety.ts:--base ${okPremerge.baseSha}`,
+    `tsx:check-ddl-audit-premerge.ts:--base ${okPremerge.baseSha} --head ${okPremerge.headSha}`,
+  ])
+
+  const badPremerge = createFixture(t, { migrationExit: 0, ddlPremergeMode: 'fail' })
+  const rBad = badPremerge.runHook(
+    `${TARGET_REF} ${badPremerge.headSha} ${TARGET_REF} ${badPremerge.baseSha}`,
+  )
+  assert.equal(rBad.status, 1)
+  assert.deepEqual(badPremerge.readLog(), [
+    `tsx:check-pg-migration-safety.ts:--base ${badPremerge.baseSha}`,
+    `tsx:check-ddl-audit-premerge.ts:--base ${badPremerge.baseSha} --head ${badPremerge.headSha}`,
+  ])
 })

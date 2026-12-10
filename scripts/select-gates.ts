@@ -34,6 +34,7 @@ export type GateId =
   | "check:changelog-guard"
   | "check:feature-flags-ttl"
   | "check:pg-migration-safety"
+  | "check:ddl-audit:premerge"
   | "check:rest-contract"
   | "check:context:static"
   | "check:governance:fast"
@@ -81,6 +82,13 @@ export const ALL_GATES: GateMeta[] = [
     id: "check:pg-migration-safety",
     npmScript: "check:pg-migration-safety",
     npmArgs: ["--no-squawk"],
+    passBaseFlag: true,
+    cost: "cheap",
+    lock: null,
+  },
+  {
+    id: "check:ddl-audit:premerge",
+    npmScript: "check:ddl-audit:premerge",
     passBaseFlag: true,
     cost: "cheap",
     lock: null,
@@ -291,6 +299,8 @@ export const GATE_RULES: GateRule[] = [
       f.startsWith("scripts/__tests__/") ||
       f.startsWith("scripts/v5-") ||
       f.startsWith("scripts/lib/") ||
+      f.startsWith("scripts/harness-gate/") ||
+      f === "scripts/check-ddl-audit-premerge.ts" ||
       f === "scripts/deploy-v5.sh" ||
       f === "scripts/deploy-v5-selfhost.sh" ||
       f === ".github/scripts/diff-known-failures.sh" ||
@@ -374,11 +384,16 @@ export const GATE_RULES: GateRule[] = [
   },
   {
     id: "governance-pg-migration-safety",
-    comment: "OCV5-849/859: PG 零停机 Expand-Contract 静态迁移安全快门。",
+    comment:
+      "OCV5-849/859/1193: PG 零停机 Expand-Contract 静态迁移安全快门 + 合前 DDL 自动审计快门。",
     match: (f) =>
       f === "scripts/check-pg-migration-safety.ts" ||
-      (f.startsWith("packages/commercial/src/db/migrations/") && f.endsWith(".sql")),
-    gates: ["check:pg-migration-safety"],
+      f === "scripts/check-ddl-audit-premerge.ts" ||
+      f.startsWith("scripts/harness-gate/") ||
+      (/(?:^|\/)migrations\/.*\.sql$/i.test(f) &&
+        !/(?:^|\/)(?:rollbacks|manual|compensations|deferred|__tests__)\//i.test(f) &&
+        !/(?:\.test|\.spec)\./i.test(f)),
+    gates: ["check:pg-migration-safety", "check:ddl-audit:premerge"],
   },
   {
     id: "governance-rest-contract",
@@ -425,9 +440,10 @@ export const GATE_RULES: GateRule[] = [
   },
   {
     id: "governance-fast-self",
-    comment: "OCV5-847/849/859/947: 改动治理快门脚本或并发调度器自身时跑整条秒级只读 check:governance:fast。",
+    comment: "OCV5-847/849/859/947/1193: 改动治理快门脚本或并发调度器自身时跑整条秒级只读 check:governance:fast。",
     match: (f) =>
       f === "scripts/run-governance-fast.ts" ||
+      f === "scripts/check-ddl-audit-premerge.ts" ||
       f === "scripts/check-docs-links.ts" ||
       f === "scripts/check-ui-hard-gates.ts" ||
       f === "scripts/check-no-silent-model-downgrade.ts" ||

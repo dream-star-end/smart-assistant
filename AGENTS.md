@@ -8,8 +8,8 @@
 |---|---|---|---|---|
 | 换 env / 文案 / Logo / 文档 | **T0**<br>`chore/docs(v5):` | 本文 | 相关单测 + `npm run check:docs-links`（`<15s`）；**不上审** | 增量 Biome + 文档死链；阻断绿灯即可合入 |
 | 单包 UI / 组件 / 局部 Bug（不动协议/迁移） | **T1**<br>`ui/bug/perf/refactor/fix(v5):` | `docs/UI_DESIGN_SYSTEM.md` + 包级 `AGENTS.md` | 目标包单测 + 增量 `tsc` + `npm run check:ui-gates`（改入口/CSS 加 `npm run build:web-react`）；**不上审** | `test:web-react` / `typecheck:preview` / `test:browser` / 布局不变量 + L1 静态门与选择器；**阻断 CI 2 轮熔断转人** |
-| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（`dogfood` 轨不强制 `fix(v5):`+`Incident:` trailer） | `docs/V5_SELFHOST_PLAYBOOK.md`（涉 `prod` 发布另读 `docs/V5_DEV_PLAYBOOK.md`）+ 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 6 项 core 保命门）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**日常/非高危不上跨家族审；高危 T2（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）或 `prod` 发布轨上跨家族审（上限 `1+1`）** | 以 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`）阻断面为准；`dogfood` 合入后搭车快发，`prod` 须经 `same-tree-evidence` 绿门与 `v5-release-queue.sh`；**阻断 CI 2 轮熔断转人** |
-| 破坏性/锁表 DB 迁移、`prod`（`kl-mirror`）发布、资金/计费/鉴权/多租户/密钥 | **保命底线 / `prod` 4 红线** | `docs/V5_SELFHOST_PLAYBOOK.md` + `docs/V5_DEV_PLAYBOOK.md` | 仅候选分支准备 PR + 完整影响与回滚证据；仓库级已取消默认人工 `CODEOWNERS` 阻塞，但高危 T2 必过跨家族审与对应轨道拦截 | `dogfood` 守 3 条物理保命底线（命中拦截由独立只读审计 Agent 自动裁决，fail-closed）；`prod`（`kl-mirror`）永久物理禁区并严守 4 条刚性人工红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁） |
+| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（`dogfood` 轨不强制 `fix(v5):`+`Incident:` trailer） | `docs/V5_SELFHOST_PLAYBOOK.md`（涉 `prod` 发布另读 `docs/V5_DEV_PLAYBOOK.md`）+ 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 9 项 core 保命门，无 SQL 变更 `<30ms` 秒过）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**日常/非高危不上跨家族审；高危 T2（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）或 `prod` 发布轨上跨家族审（上限 `1+1`）** | 以 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`）阻断面为准；`dogfood` 合入后搭车快发，`prod` 须经 `same-tree-evidence` 绿门与 `v5-release-queue.sh`；**阻断 CI 2 轮熔断转人** |
+| 破坏性/锁表 DB 迁移、`prod`（`kl-mirror`）发布、资金/计费/鉴权/多租户/密钥 | **保命底线 / `prod` 4 红线** | `docs/V5_SELFHOST_PLAYBOOK.md` + `docs/V5_DEV_PLAYBOOK.md` | 仅候选分支准备 PR + 完整影响与回滚证据；仓库级已取消默认人工 `CODEOWNERS` 阻塞，但高危 T2 必过跨家族审与对应轨道拦截 | `dogfood` 守 3 条物理保命底线（破坏性/非白名单 `migrations/*.sql` 自动审计已前移至**合入单主干 `feat/v5-aurora-rewrite` 之前**：`check:governance:fast` + `.githooks/pre-push` + 宿主 `scripts/harness-gate/gh-pr-merge-guard.sh`，严格执行 `1+1` 首审完整清单落盘 + ≤1 轮增量闭环复核、禁无状态拉锯，过审签发 `fileDigests` 内容签名凭证供发车列车毫秒级零重审复用，fail-closed）；`prod`（`kl-mirror`）永久物理禁区并严守 4 条刚性人工红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁） |
 
 ## 2. 十大北极星红线（一句话钩子）
 
@@ -31,7 +31,7 @@
 - **`prod`（商业版 `kl-mirror`）发布权威手册**：`docs/V5_DEV_PLAYBOOK.md` 与 `docs/V5_ROADMAP_2026H2.md`（涉 `prod` 发布轨开工必读）
 - **单主干路由与双环境隔离铁律**：`CLAUDE.md`（`dogfood`/`prod`/客户端 Tag 轨隔离、Worktree、只读诊断边界与商业版 dx P0 紧急通道）
 - **包级高频技术不变量**：`packages/web-react/AGENTS.md` | `packages/commercial/AGENTS.md` | `packages/gateway/AGENTS.md`
-- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **6 项 `core` 保命门**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`；权威清单以 `scripts/run-governance-fast.ts` 为准，原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
+- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **9 项 `core` 保命门**（`security-sast`、`pg-migration-safety`、`ddl-audit-premerge`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`；权威清单以 `scripts/run-governance-fast.ts` 为准，原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
 
 ## 4. 单主干、Worktree 与诊断只读边界（BLOCKING）
 

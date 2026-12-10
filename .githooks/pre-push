@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# .githooks/pre-push — Lightweight (<15s) pre-push guard for feat/v5-aurora-rewrite (OCV5-904 / OCV5-955 / OCV5-1174).
+# .githooks/pre-push — Lightweight (<15s) pre-push guard for feat/v5-aurora-rewrite (OCV5-904 / OCV5-955 / OCV5-1174 / OCV5-1193).
 #
 # Activation: git config core.hooksPath .githooks
 #
-# Default slim protections when pushing to refs/heads/feat/v5-aurora-rewrite (OCV5-955 P0 de-armor):
+# Default slim protections when pushing to refs/heads/feat/v5-aurora-rewrite (OCV5-955 P0 de-armor + OCV5-1193 pre-merge DDL audit):
 #   1. Block branch deletion and force-push (non-fast-forward history rewrite).
 #   2. Block pushing with uncommitted tracked modifications (prevents pushing untested dirty worktree state).
-#   3. Block destructive PG SQL DDL via scripts/check-pg-migration-safety.ts (if present and base resolvable).
+#   3. Block destructive PG SQL DDL via scripts/check-pg-migration-safety.ts + pre-merge DDL automatic audit via scripts/check-ddl-audit-premerge.ts (if present and base resolvable).
 #
 # Legacy opt-in (set V5_SELFHOST_FULL_PRE_PUSH=1):
 #   4. Incident trailer gate (scripts/check-v5-fix-trailers.sh)
@@ -87,10 +87,15 @@ elif git rev-parse --verify --quiet "${target_local_sha}~1^{commit}" >/dev/null 
   base_ref="${target_local_sha}~1"
 fi
 
-# 3. Destructive PG DDL survival bottom line (fast, <5s).
+# 3. Destructive PG DDL survival bottom line (fast, <5s) + pre-merge DDL automatic audit (OCV5-1193).
 if [[ -f "$REPO_ROOT/scripts/check-pg-migration-safety.ts" && -n "$base_ref" ]]; then
   say "checking PG migration safety (base ${base_ref:0:12})..."
   run_tsx "$REPO_ROOT/scripts/check-pg-migration-safety.ts" --base "$base_ref"
+fi
+
+if [[ -f "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" && -n "$base_ref" ]]; then
+  say "checking pre-merge DDL automatic audit (base ${base_ref:0:12}..${target_local_sha:0:12})..."
+  run_tsx "$REPO_ROOT/scripts/check-ddl-audit-premerge.ts" --base "$base_ref" --head "$target_local_sha"
 fi
 
 # 4-6. Legacy full governance pre-push checks (opt-in only via V5_SELFHOST_FULL_PRE_PUSH=1).

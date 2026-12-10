@@ -23,9 +23,9 @@
 ## 2. `dogfood` vs `prod` 双环境治理边界（防串套）
 
 - **`dogfood` 轨道（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`）**：
-  - 仅守 **3 条物理保命底线**（不丢数据/禁自动迁移破坏性 PG DDL、不打死网关/切流 `/healthz` 失败秒级自动回滚、不破产/不漏密/禁越界生产机 `kl-mirror`）。
+  - 仅守 **3 条物理保命底线**（不丢数据/禁自动迁移破坏性 PG DDL、不打死网关/切流 `/healthz` 失败秒级自动回滚、不破产/不漏密/禁越界生产机 `kl-mirror`）；破坏性/非白名单 `migrations/*.sql` 自动审计已前移至**合入单主干 `feat/v5-aurora-rewrite` 之前**（`npm run check:governance:fast` + `.githooks/pre-push` + 宿主机 `gh pr merge` 物理守卫 `scripts/harness-gate/gh-pr-merge-guard.sh`），严格执行 `1+1` 有界收敛（首审完整阻断清单落盘 + ≤1 轮增量闭环复核，禁无状态拉锯），过审即签发 `fileDigests` 内容签名凭证供合入后发车列车毫秒级零重审复用。
   - 日常 / 非高危变更默认**不强制**外部 Codex/跨家族审计、**不强制** `fix(v5):` + `Incident:` trailer、**不强制**仓库级人工 `CODEOWNERS` 审签；高危 T2 变更（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）按单主干分级规则上跨家族审计。
-  - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 6 项 `core` 门，权威清单见 `scripts/run-governance-fast.ts`）；主干 CI 阻断与分流以 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`）为准；合入 `feat/v5-aurora-rewrite` 后经 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <40hex> --ticket OCV5-xxx` 搭车快发，或通过统一入口 `scripts/deploy-v5.sh --env=dogfood` 部署。
+  - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 9 项 `core` 门，权威清单见 `scripts/run-governance-fast.ts`）；主干 CI 阻断与分流以 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`）为准；合入 `feat/v5-aurora-rewrite` 后经 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <40hex> --ticket OCV5-xxx` 搭车快发，或通过统一入口 `scripts/deploy-v5.sh --env=dogfood` 部署。
 - **`prod` 轨道（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）**：
   - 严守 `scripts/v5-release-queue.sh` + PR/CI `same-tree-evidence` 绿门 + `scripts/deploy-v5.sh`（`--env=prod` / 缺省）L0 预热 / L1 蓝绿切流、4 条生产红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁）与独立审查关账流程，开工前**必须先读 `docs/V5_DEV_PLAYBOOK.md`**。
   - 容器源码走 runtime source release 轴（仅 Dockerfile/镜像工具链改动才重建 runtime image）；前端须 `vite build` + 同步 dist + 重启；egress 改动须 `--egress`；env overrides 须手动同步；迁移须人工 apply 并登记 `schema_migrations`。
