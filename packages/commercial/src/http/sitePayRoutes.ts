@@ -468,10 +468,10 @@ export async function tryDispatchSitePaySlugRoute(
       if (method !== 'POST') methodNotAllowed(method, 'POST')
       await applyRateLimit(deps, SITE_PAY_WRITE_RL, `user:${userId}:apply`)
       const body = await readJsonObject(req)
-      const businessSummary = requireNonEmptyString(body, 'businessSummary', 2000)
-      const pricingDesc = requireNonEmptyString(body, 'pricingDesc', 1000)
-      const refundPolicy = requireNonEmptyString(body, 'refundPolicy', 1000)
-      const contactInfo = requireNonEmptyString(body, 'contactInfo', 300)
+      const businessSummary = optionalString(body, 'businessSummary', 2000)
+      const pricingDesc = optionalString(body, 'pricingDesc', 1000)
+      const refundPolicy = optionalString(body, 'refundPolicy', 1000)
+      const contactInfo = optionalString(body, 'contactInfo', 300)
       const application = await service.submitApplication(userId, slug, {
         businessSummary,
         pricingDesc,

@@ -845,4 +845,93 @@ describe('Site Pay HTTP routes (OCV5-1172)', () => {
     assert.equal(rSite.status, 503)
     assert.equal(rSite.json().error.code, 'SITES_DISABLED')
   })
+
+  test('POST /api/sites/:slug/pay/apply accepts empty/partial bodies for autofill while enforcing string & length validation', async () => {
+    const capturedInputs: Array<Record<string, unknown>> = []
+    const service = {
+      submitApplication: async (
+        _userId: number,
+        _slug: string,
+        input: Record<string, unknown>,
+      ) => {
+        capturedInputs.push(input)
+        return {
+          id: TEST_UUID,
+          businessSummary: input.businessSummary ?? 'default-summary',
+          pricingDesc: input.pricingDesc ?? 'default-pricing',
+          refundPolicy: input.refundPolicy ?? 'default-refund',
+          contactInfo: input.contactInfo ?? 'default-contact',
+          status: 'pending_admin',
+        }
+      },
+    } as unknown as SitePayService
+
+    const handler = createCommercialHandler(makeDeps({ sitePayService: service }))
+    const { token: userTok } = await signAccess({ sub: '42', role: 'user' }, JWT_SECRET)
+
+    // Empty object {} -> all 4 fields passed as undefined so service can autofill
+    const rEmpty = await runRequest(
+      handler,
+      makeReq('POST', '/api/sites/demo/pay/apply', {
+        token: userTok,
+        body: {},
+      }),
+    )
+    assert.equal(rEmpty.status, 200)
+    assert.deepEqual(capturedInputs[0], {
+      businessSummary: undefined,
+      pricingDesc: undefined,
+      refundPolicy: undefined,
+      contactInfo: undefined,
+    })
+
+    // Partial & whitespace-only fields -> trimmed non-empty kept, blank/omitted become undefined
+    const rPartial = await runRequest(
+      handler,
+      makeReq('POST', '/api/sites/demo/pay/apply', {
+        token: userTok,
+        body: {
+          businessSummary: '  AI 简历优化工具  ',
+          pricingDesc: '   ',
+          refundPolicy: null,
+        },
+      }),
+    )
+    assert.equal(rPartial.status, 200)
+    assert.deepEqual(capturedInputs[1], {
+      businessSummary: 'AI 简历优化工具',
+      pricingDesc: undefined,
+      refundPolicy: undefined,
+      contactInfo: undefined,
+    })
+
+    // Non-string field -> 400 VALIDATION
+    const rNonString = await runRequest(
+      handler,
+      makeReq('POST', '/api/sites/demo/pay/apply', {
+        token: userTok,
+        body: { pricingDesc: 123 },
+      }),
+    )
+    assert.equal(rNonString.status, 400)
+    assert.equal(rNonString.json().error.code, 'VALIDATION')
+
+    // Over-length fields -> 400 VALIDATION
+    for (const [field, maxLen] of [
+      ['businessSummary', 2000],
+      ['pricingDesc', 1000],
+      ['refundPolicy', 1000],
+      ['contactInfo', 300],
+    ] as const) {
+      const rTooLong = await runRequest(
+        handler,
+        makeReq('POST', '/api/sites/demo/pay/apply', {
+          token: userTok,
+          body: { [field]: 'x'.repeat(maxLen + 1) },
+        }),
+      )
+      assert.equal(rTooLong.status, 400, `${field} > ${maxLen} must return 400`)
+      assert.equal(rTooLong.json().error.code, 'VALIDATION')
+    }
+  })
 })

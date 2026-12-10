@@ -6,6 +6,7 @@ export type SiteAgentActionKind =
   | "add_form_db"
   | "add_visitor_sso"
   | "add_visitor_ai"
+  | "add_site_pay"
   | "add_analytics"
   | "add_cron"
   | "fix_errors"
@@ -79,6 +80,8 @@ export function buildSiteAgentPrompt(
       return `请帮我为${target}接入访客账号一键登录功能（使用平台原生账号登录能力），并设计自然美观的登录入口与已登录状态展示。${tail}`;
     case "add_visitor_ai":
       return `请帮我为${target}加入内置 AI 助手能力（使用平台免密钥访客 AI 能力并支持流式回复），让访客打开网站即可直接体验智能交互。${tail}`;
+    case "add_site_pay":
+      return `请帮我为${target}接入微信收款功能，结合站点当前内容设计清晰自然的收费入口与购买流程，并自动完成服务端下单、核价与付款后交付逻辑。${tail}`;
     case "add_analytics":
       return `请帮我为${target}的关键按钮与转化入口自动接入访客行为统计，让我能在「访问数据」里直接看到点击排行与转化效果。${tail}`;
     case "add_cron":

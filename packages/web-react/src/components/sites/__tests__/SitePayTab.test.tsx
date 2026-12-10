@@ -26,16 +26,6 @@ const AUTH: AuthSession = {
   snapshot: () => ({
     token: "tok-site-pay-test",
     epoch: 1,
-    user: {
-      id: "42",
-      email: "creator@example.com",
-      emailVerified: true,
-      role: "user",
-      displayName: "Creator",
-      avatarUrl: null,
-      credits: "5000",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    },
   }),
   getAccessGeneration: () => 1,
   subscribeAccessGeneration: () => () => {},
@@ -62,6 +52,8 @@ const BASE_SITE: SiteItem = {
   contentSha256: "a".repeat(64),
   edgeRevision: 5,
   accessRole: "owner",
+  ownerDisplayName: "Creator",
+  ownerEmail: "creator@example.com",
   createdAt: "2026-12-01T00:00:00.000Z",
   updatedAt: "2026-12-08T00:00:00.000Z",
   lastPublishedAt: "2026-12-08T00:00:00.000Z",
@@ -166,11 +158,105 @@ describe("sitePayApi 整数分 BigInt 精度计算", () => {
 describe("SitePayTab 站点「支付与收益」工作台", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
+  const ZERO_ACCOUNT = {
+    userId: 42,
+    frozenCents: "0",
+    availableCents: "0",
+    withdrawingCents: "0",
+    riskFrozenCents: "0",
+    withdrawnCents: "0",
+    transferredToCreditsCents: "0",
+    lastVerifiedPayeeName: null,
+    lastVerifiedPayeeAccount: null,
+  };
+
+  const UNOPENED_OVERVIEW: SitePayOverviewResponse = {
+    config: {
+      ...SAMPLE_OVERVIEW.config,
+      paymentStatus: "none",
+      approvedApplicationId: null,
+      approvedAt: null,
+    },
+    latestApplication: null,
+    account: ZERO_ACCOUNT,
+    recentOrders: [],
+    recentPayouts: [],
+    openAlerts: [],
+  };
+
+  const SAMPLE_PAYOUT_ALIPAY: CreatorPayoutRequestDto = {
+    id: "pay-prev-1",
+    requestNo: "PO-20261201-001",
+    userId: 42,
+    grossCents: "15000",
+    feeBps: 2500,
+    feeCents: "3750",
+    netCents: "11250",
+    payeeType: "alipay",
+    payeeName: "张三",
+    payeeAccount: "zhangsan@example.com",
+    payeeBankName: null,
+    payeeNameChanged: false,
+    creatorNote: null,
+    status: "settled",
+    aiModel: "antigravity-gemini-4-hydrogen",
+    aiRiskLevel: "green",
+    aiRecommendation: "approve",
+    aiSummary: "正常",
+    aiFindings: [],
+    aiSnapshot: {},
+    aiReviewedAt: "2026-12-01T12:00:00.000Z",
+    adminUserId: 7,
+    adminDecision: "approved",
+    adminNote: null,
+    payoutReference: "ALI-20261201-888",
+    decidedAt: "2026-12-01T12:30:00.000Z",
+    settledAt: "2026-12-01T12:30:00.000Z",
+    createdAt: "2026-12-01T11:00:00.000Z",
+    updatedAt: "2026-12-01T12:30:00.000Z",
+  };
+
   beforeEach(() => {
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/sites/resume-studio/pay" && (!init?.method || init.method === "GET")) {
-        return jsonResponse(SAMPLE_OVERVIEW);
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          recentPayouts: [SAMPLE_PAYOUT_ALIPAY],
+        });
+      }
+      if (url === "/api/sites/resume-studio/pay/apply" && init?.method === "POST") {
+        return jsonResponse({
+          application: {
+            id: "app-new-1",
+            siteId: "site-pay-1",
+            slug: "resume-studio",
+            ownerUserId: 42,
+            triggerKind: "initial",
+            businessSummary: "为「极简简历工坊」提供在线数字服务收款",
+            pricingDesc: "按网站页面展示价格收取",
+            refundPolicy: "交付异常或重复扣款 7 天内全额原路退款",
+            contactInfo: "Creator · creator@example.com",
+            contentSha256: "a".repeat(64),
+            serverApiSha256: "b".repeat(64),
+            edgeRevision: 5,
+            status: "pending_admin",
+            aiModel: null,
+            aiRiskLevel: null,
+            aiRecommendation: null,
+            aiSummary: null,
+            aiFindings: [],
+            aiSuggestedSingleLimitCents: null,
+            aiSuggestedDailyLimitCents: null,
+            aiReviewedAt: null,
+            adminUserId: null,
+            adminDecision: null,
+            adminNote: null,
+            decidedAt: null,
+            createdAt: "2026-12-10T10:00:00.000Z",
+            updatedAt: "2026-12-10T10:00:00.000Z",
+          },
+        });
       }
       if (url === "/api/creator/earnings/transfer-credits" && init?.method === "POST") {
         return jsonResponse({
@@ -195,7 +281,7 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
             feeBps: 2500,
             feeCents: "5000",
             netCents: "15000",
-            payeeType: "wechat",
+            payeeType: "alipay",
             payeeName: "李四",
             payeeAccount: "wx_zhangsan",
             payeeBankName: null,
@@ -231,7 +317,49 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
     vi.unstubAllGlobals();
   });
 
-  test("展示双池隔离提示、0% 单向转算力实时预览、以及 25% 手续费整数分提现预览", async () => {
+  test("未开通且零余额时仅渲染极简引导卡，无空表格与底层术语，且支持 1 键自动带入开通申请", async () => {
+    const applyFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/resume-studio/pay") {
+        return jsonResponse(UNOPENED_OVERVIEW);
+      }
+      if (url === "/api/sites/resume-studio/pay/apply" && init?.method === "POST") {
+        return jsonResponse({
+          application: {
+            id: "app-1",
+            siteId: "site-pay-1",
+            slug: "resume-studio",
+            ownerUserId: 42,
+            triggerKind: "initial",
+            businessSummary: "为「极简简历工坊」提供在线数字服务收款",
+            pricingDesc: "按网站页面展示价格收取",
+            refundPolicy: "交付异常或重复扣款 7 天内全额原路退款",
+            contactInfo: "Creator · creator@example.com",
+            contentSha256: "a".repeat(64),
+            serverApiSha256: "b".repeat(64),
+            edgeRevision: 5,
+            status: "pending_admin",
+            aiModel: null,
+            aiRiskLevel: null,
+            aiRecommendation: null,
+            aiSummary: null,
+            aiFindings: [],
+            aiSuggestedSingleLimitCents: null,
+            aiSuggestedDailyLimitCents: null,
+            aiReviewedAt: null,
+            adminUserId: null,
+            adminDecision: null,
+            adminNote: null,
+            decidedAt: null,
+            createdAt: "2026-12-10T10:00:00.000Z",
+            updatedAt: "2026-12-10T10:00:00.000Z",
+          },
+        });
+      }
+      return jsonResponse({ error: "not_found" }, 404);
+    });
+    vi.stubGlobal("fetch", applyFetch);
+
     render(
       <ToastProvider>
         <SitePayTab auth={AUTH} site={BASE_SITE} />
@@ -239,18 +367,84 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
     );
 
     expect(await screen.findByTestId("site-pay-tab")).toBeInTheDocument();
-    expect(screen.getByTestId("site-pay-status-badge")).toHaveTextContent("已开通");
-    expect(screen.getByTestId("site-pay-isolation-badge")).toHaveTextContent(
-      "站点收益独立核算 · 与算力套餐桶隔离",
+    expect(screen.getByTestId("site-pay-status-badge")).toHaveTextContent("未开通");
+    expect(screen.getByText("微信扫码收款")).toBeInTheDocument();
+    expect(screen.getByText("0% 转积分或满 ¥100 提现")).toBeInTheDocument();
+    expect(screen.getByText("AI 一键完成对接")).toBeInTheDocument();
+
+    // 不渲染空 ¥0.00 仪表盘和空表格
+    expect(screen.queryByTestId("site-pay-open-transfer-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("site-pay-open-withdraw-btn")).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+
+    // 严禁暴露底层术语
+    const bodyText = document.body.textContent ?? "";
+    expect(bodyText).not.toMatch(/ctx\.pay|Gemini 4 Hydrogen|算力套餐桶|T\+3|原价直付|代码指纹|幂等键|SKU|Native/);
+
+    // 1 键打开开通弹窗并直接提交，无需手填任何字段
+    fireEvent.click(screen.getByTestId("site-pay-apply-trigger"));
+    const applyDialog = await screen.findByRole("dialog");
+    expect(within(applyDialog).getByText("极简简历工坊")).toBeInTheDocument();
+    expect(within(applyDialog).getByText("Creator · creator@example.com")).toBeInTheDocument();
+    expect(within(applyDialog).queryByLabelText("联系方式")).not.toBeInTheDocument();
+
+    fireEvent.click(within(applyDialog).getByTestId("site-pay-apply-submit"));
+    await waitFor(() => {
+      const applyCall = applyFetch.mock.calls.find(
+        (c) => c[0] === "/api/sites/resume-studio/pay/apply",
+      );
+      expect(applyCall).toBeDefined();
+      const body = JSON.parse(String((applyCall![1] as RequestInit).body)) as Record<string, string>;
+      expect(body.businessSummary).toContain("极简简历工坊");
+      expect(body.contactInfo).toBe("Creator · creator@example.com");
+      expect(body.refundPolicy).toContain("7 天内全额原路退款");
+      expect(body.pricingDesc).toBeTruthy();
+    });
+  });
+
+  test("已开通态展示简洁余额卡、让 AI 接入收款、0% 转积分、25% 提现试算、沿用上次收款方式与条件开户行", async () => {
+    const onAskAgent = vi.fn();
+    render(
+      <ToastProvider>
+        <SitePayTab
+          auth={AUTH}
+          site={BASE_SITE}
+          baseDomain="congjianai.com"
+          onAskAgent={onAskAgent}
+        />
+      </ToastProvider>,
     );
+
+    expect(await screen.findByTestId("site-pay-tab")).toBeInTheDocument();
+    expect(screen.getByTestId("site-pay-status-badge")).toHaveTextContent("已开通");
     expect(screen.getByText("¥350.00")).toBeInTheDocument();
     expect(screen.getByText("¥99.00")).toBeInTheDocument();
 
-    // 1) 0% 手续费单向转入算力钱包预览与稳定 idempotencyKey 提交（#13）
+    // 合并订单状态列，且不展示 SKU 与底层术语
+    expect(screen.getByText("已支付 · 待结算")).toBeInTheDocument();
+    expect(screen.queryByText(/SKU/i)).not.toBeInTheDocument();
+    const pageText = document.body.textContent ?? "";
+    expect(pageText).not.toMatch(/ctx\.pay|Gemini 4 Hydrogen|算力套餐桶|T\+3|原价直付|代码指纹|AI 绿灯/);
+
+    // 触发「让 AI 接入收款」
+    fireEvent.click(screen.getByTestId("site-pay-ask-agent-btn"));
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
+    const agentPrompt = onAskAgent.mock.calls[0]?.[0] as string;
+    expect(agentPrompt).toContain("极简简历工坊");
+    expect(agentPrompt).not.toContain("ctx.pay");
+
+    // 切换到「提现记录」Tab，验证只展示用户关心的状态，不露 AI 红黄绿灯
+    fireEvent.click(screen.getByRole("tab", { name: /提现记录/ }));
+    expect(screen.getByText("已到账")).toBeInTheDocument();
+    expect(screen.getByText(/ALI-20261201-888/)).toBeInTheDocument();
+    expect(screen.queryByText(/AI 绿灯|AI 体检/)).not.toBeInTheDocument();
+
+    // 1) 0% 手续费转为积分预览与稳定 idempotencyKey 提交（#13）
     fireEvent.click(screen.getByTestId("site-pay-open-transfer-btn"));
     const transferDialog = await screen.findByRole("dialog");
-    expect(within(transferDialog).getByText(/单向不可逆/)).toBeInTheDocument();
+    expect(within(transferDialog).getByText(/转入后不支持退回现金/)).toBeInTheDocument();
     const transferInput = within(transferDialog).getByLabelText("转入金额");
+    expect(transferInput).toHaveValue("350");
     fireEvent.change(transferInput, { target: { value: "123.45" } });
     expect(within(transferDialog).getByTestId("site-pay-transfer-credits")).toHaveTextContent(
       "+12,345 积分",
@@ -272,22 +466,37 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
       expect(headers["Idempotency-Key"]).toBe(parsedBody.idempotencyKey);
     });
 
-    // 2) 25% 全包手续费提现精确整数分预览与收款实名变更预警
-    expect(screen.getByText("申请现金提现（25% 全包手续费）")).toBeInTheDocument();
+    // 2) 25% 综合手续费提现精确试算、自动记住上次收款方式(alipay)、银行卡条件开户行与实名变更提示
     fireEvent.click(screen.getByTestId("site-pay-open-withdraw-btn"));
     const withdrawDialog = await screen.findByRole("dialog");
     const withdrawInput = within(withdrawDialog).getByLabelText("提现金额");
+    expect(withdrawInput).toHaveValue("350");
     fireEvent.change(withdrawInput, { target: { value: "200" } });
     expect(within(withdrawDialog).getByTestId("withdraw-gross-value")).toHaveTextContent("¥200.00");
     expect(within(withdrawDialog).getByTestId("withdraw-fee-value")).toHaveTextContent("−¥50.00");
     expect(within(withdrawDialog).getByTestId("withdraw-net-value")).toHaveTextContent("¥150.00");
 
-    // 修改实名姓名触发标黄提示
+    // 默认沿用上次收款方式 alipay，且非银行卡时不渲染开户行输入框
+    const payeeTypeSelect = within(withdrawDialog).getByRole("combobox", { name: "收款方式" });
+    expect(payeeTypeSelect).toHaveTextContent("支付宝");
+    expect(within(withdrawDialog).queryByLabelText(/^开户行/)).not.toBeInTheDocument();
+
+    // 切换到个人银行卡 -> 条件渲染开户行输入框；切回支付宝 -> 隐藏开户行
+    fireEvent.click(payeeTypeSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "个人银行卡" }));
+    expect(within(withdrawDialog).getByLabelText(/^开户行/)).toBeInTheDocument();
+    fireEvent.click(payeeTypeSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "支付宝" }));
+    expect(within(withdrawDialog).queryByLabelText(/^开户行/)).not.toBeInTheDocument();
+
+    // 修改收款人姓名触发友好提示（不含「标黄」术语）并自动展开补充说明
     const payeeNameInput = within(withdrawDialog).getByPlaceholderText("与实名认证一致");
     fireEvent.change(payeeNameInput, { target: { value: "李四" } });
     expect(
-      within(withdrawDialog).getByText(/检测到收款实名与上次核验姓名（张三）不一致/),
+      within(withdrawDialog).getByText(/收款人姓名与上次（张三）不一致/),
     ).toBeInTheDocument();
+    expect(within(withdrawDialog).queryByText(/标黄/)).not.toBeInTheDocument();
+    expect(within(withdrawDialog).getByLabelText("补充说明（选填）")).toBeInTheDocument();
 
     fireEvent.click(within(withdrawDialog).getByTestId("site-pay-withdraw-submit"));
     await waitFor(() => {
@@ -297,7 +506,7 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
           method: "POST",
           body: JSON.stringify({
             grossCents: "20000",
-            payeeType: "wechat",
+            payeeType: "alipay",
             payeeName: "李四",
             payeeAccount: "wx_zhangsan",
             payeeBankName: null,
@@ -315,12 +524,12 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
       </ToastProvider>,
     );
 
-    expect(await screen.findByText(/当前账号为站点协作者，仅可只读查看/)).toBeInTheDocument();
+    expect(await screen.findByText(/当前为协作者视图，仅可只读查看/)).toBeInTheDocument();
     expect(screen.getByTestId("site-pay-open-transfer-btn")).toBeDisabled();
     expect(screen.getByTestId("site-pay-open-withdraw-btn")).toBeDisabled();
   });
 
-  test("转算力网络失败后经 sessionStorage 持久化待确认意图，刷新重挂自动复用原 idempotencyKey 防双转（#13）", async () => {
+  test("转积分网络失败后经 sessionStorage 持久化待确认记录，刷新重挂自动复用原 idempotencyKey 防双转（#13）", async () => {
     let transferCalls = 0;
     const seenKeys: string[] = [];
     const flakyFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -371,11 +580,14 @@ describe("SitePayTab 站点「支付与收益」工作台", () => {
       </ToastProvider>,
     );
     expect(await screen.findByTestId("site-pay-open-transfer-btn")).toHaveTextContent(
-      "恢复并确认转入",
+      "继续确认转入",
     );
     fireEvent.click(screen.getByTestId("site-pay-open-transfer-btn"));
     const dlg2 = await screen.findByRole("dialog");
     expect(within(dlg2).getByTestId("site-pay-pending-transfer-banner")).toBeInTheDocument();
+    expect(
+      within(dlg2).getByText(/上次转入尚未收到确认结果，点击继续核对即可，不会重复扣款/),
+    ).toBeInTheDocument();
     fireEvent.click(within(dlg2).getByTestId("site-pay-transfer-submit"));
 
     await waitFor(() => expect(transferCalls).toBe(2));

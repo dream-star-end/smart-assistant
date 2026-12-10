@@ -284,10 +284,10 @@ export type SitePayOverviewResponse = {
 };
 
 export type SubmitSitePayApplicationInput = {
-  businessSummary: string;
-  pricingDesc: string;
-  refundPolicy: string;
-  contactInfo: string;
+  businessSummary?: string;
+  pricingDesc?: string;
+  refundPolicy?: string;
+  contactInfo?: string;
 };
 
 export type TransferToCreditsResponse = {
