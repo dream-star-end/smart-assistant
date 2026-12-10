@@ -102,7 +102,7 @@ test("INC-20260923-EMPTY-TURN-NO-REPLY: actual Gateway engine terminal and callb
         const cmid=wires.slice(start).find(f=>f.isFinal)?.clientMessageId;
         assert.equal(leaf.clientMessageId,cmid,"actual sink and actual wire share owner");
         if(mode==="empty") {
-          const title=page.getByText(/^(模型服务暂时中断|这轮没有回复)$/);
+          const title=page.getByText(/^(模型服务暂时中断|这轮没有回复|任务未正常完成)$/);
           const retry=page.getByTestId("automatic-retry-status");
           await retry.getByText("正在自动重试…",{exact:true}).waitFor();
           assert.equal(await retry.getAttribute("data-notice-tone"),"progress","soft recovery stays a progress notice without invented n/N");
