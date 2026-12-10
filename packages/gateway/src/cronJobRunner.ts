@@ -33,9 +33,8 @@ import {
 } from './cronRecovery.js'
 import {
   archiveCronOutput,
-  ensureCronFile,
+  disableCronJobInFile,
   readOccurrence,
-  saveCronFile,
   writeOccurrence,
 } from './cronStore.js'
 import {
@@ -180,7 +179,7 @@ async function archiveAndSettleOriginSessionJob(args: {
     if (!job.oneshot && job.enabled !== false) {
       job.enabled = false
       try {
-        await saveCronFile(await ensureCronFile(), job)
+        await disableCronJobInFile(job.id, job)
       } catch (err) {
         logger.warn(`job ${job.id} origin-session gone disable failed`, {
           jobId: job.id,

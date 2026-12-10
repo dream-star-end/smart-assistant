@@ -249,6 +249,16 @@ export function getMaxPerHour(env: NodeJS.ProcessEnv = process.env): number {
   return Math.trunc(n)
 }
 
+/** OC_CRON_MAX_CONCURRENT_JOBS: cap simultaneously executing scheduled cron jobs.
+ *  Default 16. Non-positive or non-integer values (e.g. "0", "0.5", "abc") → 16. */
+export function getMaxConcurrentJobs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.OC_CRON_MAX_CONCURRENT_JOBS
+  if (raw === undefined || raw.trim() === '') return 16
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n < 1) return 16
+  return n
+}
+
 /** Count how many of minutes 0-59 the schedule's minute field matches. */
 export function countMinuteHitsPerHour(schedule: string): number {
   const fields = schedule.trim().split(/\s+/)

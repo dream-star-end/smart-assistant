@@ -235,6 +235,8 @@ export interface CronRetryEntry {
   code: string
   phase: 'execution' | 'delivery'
   outputFile?: string
+  /** Delivery destination captured when archiving output; prevents delivering old output to a newly changed channel. */
+  deliver?: string
   /** Stable sink idempotency key for this exact owned occurrence. */
   deliveryId?: string
 }

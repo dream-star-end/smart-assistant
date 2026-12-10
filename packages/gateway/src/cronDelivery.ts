@@ -15,10 +15,9 @@ import {
   type CronProjectResolution,
 } from './cronProject.js'
 import {
-  ensureCronFile,
+  disableCronJobInFile,
   readArchivedCronOutput,
   readOccurrence,
-  saveCronFile,
   settleOccurrence,
 } from './cronStore.js'
 import {
@@ -156,7 +155,7 @@ export async function deliverCronStatusNotice(args: {
   warnLabel: string
   overrideLocal?: boolean
   extraMeta?: Record<string, unknown>
-}): Promise<void> {
+}): Promise<boolean> {
   const {
     text,
     job,
@@ -170,12 +169,14 @@ export async function deliverCronStatusNotice(args: {
     overrideLocal && (job.deliver ?? 'local') === 'local' ? { ...job, deliver: 'webchat' } : job
   try {
     await onDeliver(text, targetJob, deliveryContext)
+    return true
   } catch (err) {
     logger.warn(`${warnLabel} for ${job.id}`, {
       jobId: job.id,
       ...extraMeta,
       errorClass: stableCronErrorClass(err),
     })
+    return false
   }
 }
 
@@ -206,12 +207,12 @@ export async function deliverNeedsConfirmationNotice(args: {
   deliveryContext: CronDeliveryContext
   onDeliver: CronDeliverFn
   fromRecovery: boolean
-}): Promise<void> {
+}): Promise<boolean> {
   const { job, deliveryContext, onDeliver, fromRecovery } = args
-  if (!isUserInitiatedCronJob(job)) return
+  if (!isUserInitiatedCronJob(job)) return true
   const label = job.label || job.id
   const prefix = fromRecovery ? '上次执行中断' : '执行中断'
-  await deliverCronStatusNotice({
+  return deliverCronStatusNotice({
     text: `⏸️ 定时任务「${label}」${prefix}，外部操作结果无法确认。为避免重复操作已自动暂停；请确认结果后再重新启用。`,
     job,
     deliveryContext,
@@ -240,7 +241,7 @@ export async function handleCronProjectFailClosed(args: {
     if (!job.oneshot && job.enabled !== false) {
       job.enabled = false
       try {
-        await saveCronFile(await ensureCronFile(), job)
+        await disableCronJobInFile(job.id, job)
         autoDisabled = true
       } catch (err) {
         logger.warn(`job ${job.id} project fail-closed disable failed`, {
@@ -283,7 +284,7 @@ export async function handleCronEngineApiError(args: {
     if (fails >= CREDIT_FAIL_PAUSE_THRESHOLD) {
       creditFailStreak.delete(job.id)
       job.enabled = false
-      await saveCronFile(await ensureCronFile(), job)
+      await disableCronJobInFile(job.id, job)
       logger.warn(`job ${job.id} auto-paused after consecutive insufficient-credit failures`, {
         jobId: job.id,
         fails,

@@ -23,9 +23,11 @@ import { normalizeCronProject } from './cronProject.js'
 import {
   atomicWriteYaml,
   ensureCronFile,
+  ensureCronFileUnlocked,
   loadLastRun,
   loadRunHistory,
   removeJobRunHistory,
+  withCronYamlLock,
 } from './cronStore.js'
 import {
   MAX_RUN_HISTORY_PER_JOB,
@@ -127,14 +129,6 @@ export async function addCronJobImpl(
   if (schedErr) throw new Error(`Invalid cron schedule "${job.schedule}": ${schedErr}`)
   const freqErr = frequencyQuotaError(job.schedule)
   if (freqErr) throw new Error(freqErr)
-  const file = await ensureCronFile()
-  const filtered = file.jobs.filter((j) => j.id !== job.id)
-  const maxJobs = getMaxJobs()
-  if (filtered.length >= maxJobs) {
-    throw new Error(
-      `Invalid cron schedule: reminder limit reached (${filtered.length}/${maxJobs} jobs). Delete an existing reminder before creating a new one, or raise OC_CRON_MAX_JOBS.`,
-    )
-  }
   if (job.deliver !== undefined) assertDeliverValue(job.deliver)
   const modelCheck = normalizeCronModelField(job.model)
   if (!modelCheck.ok) throw new Error(`Invalid cron model: ${modelCheck.error}`)
@@ -148,22 +142,36 @@ export async function addCronJobImpl(
   }
   const originConflict = checkCronOriginModelConflict(normalizedJob)
   if (originConflict) throw new Error(originConflict)
-  filtered.push(normalizedJob)
-  file.jobs = filtered
-  await atomicWriteYaml(paths.cronYaml, file)
-  logger.info(`added job ${job.id}`, { jobId: job.id, schedule: job.schedule })
-  return file
+  return withCronYamlLock(async () => {
+    const file = await ensureCronFileUnlocked()
+    const filtered = file.jobs.filter((j) => j.id !== job.id)
+    const maxJobs = getMaxJobs()
+    if (filtered.length >= maxJobs) {
+      throw new Error(
+        `Invalid cron schedule: reminder limit reached (${filtered.length}/${maxJobs} jobs). Delete an existing reminder before creating a new one, or raise OC_CRON_MAX_JOBS.`,
+      )
+    }
+    filtered.push(normalizedJob)
+    file.jobs = filtered
+    await atomicWriteYaml(paths.cronYaml, file)
+    logger.info(`added job ${job.id}`, { jobId: job.id, schedule: job.schedule })
+    return file
+  })
 }
 
 export async function removeCronJobImpl(id: string): Promise<CronFile | null> {
-  const file = await ensureCronFile()
-  const before = file.jobs.length
-  file.jobs = file.jobs.filter((j) => j.id !== id)
-  if (file.jobs.length === before) return null
-  await atomicWriteYaml(paths.cronYaml, file)
+  const removed = await withCronYamlLock(async () => {
+    const file = await ensureCronFileUnlocked()
+    const before = file.jobs.length
+    file.jobs = file.jobs.filter((j) => j.id !== id)
+    if (file.jobs.length === before) return null
+    await atomicWriteYaml(paths.cronYaml, file)
+    return file
+  })
+  if (!removed) return null
   await removeJobRunHistory(id)
   logger.info(`removed job ${id}`, { jobId: id })
-  return file
+  return removed
 }
 
 export async function updateCronJobImpl(
@@ -171,16 +179,18 @@ export async function updateCronJobImpl(
   updates: CronJobUpdates,
   assertDeliverValue: (value: string) => void,
 ): Promise<CronFile | null> {
-  const file = await ensureCronFile()
-  const job = file.jobs.find((j) => j.id === id)
-  if (!job) return null
-  applyCronJobUpdates(job, updates, assertDeliverValue)
-  applyCronModelEffortUpdates(job, updates)
-  const originConflict = checkCronOriginModelConflict(job)
-  if (originConflict) throw new Error(originConflict)
-  await atomicWriteYaml(paths.cronYaml, file)
-  logger.info(`updated job ${id}`, { jobId: id })
-  return file
+  return withCronYamlLock(async () => {
+    const file = await ensureCronFileUnlocked()
+    const job = file.jobs.find((j) => j.id === id)
+    if (!job) return null
+    applyCronJobUpdates(job, updates, assertDeliverValue)
+    applyCronModelEffortUpdates(job, updates)
+    const originConflict = checkCronOriginModelConflict(job)
+    if (originConflict) throw new Error(originConflict)
+    await atomicWriteYaml(paths.cronYaml, file)
+    logger.info(`updated job ${id}`, { jobId: id })
+    return file
+  })
 }
 
 export async function listCronJobsWithMetaImpl(): Promise<CronJobWithMeta[]> {

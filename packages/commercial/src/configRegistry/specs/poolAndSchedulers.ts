@@ -284,6 +284,16 @@ export const POOL_AND_SCHEDULER_SPECS: readonly ConfigKeySpec<any>[] = [
     max: 500,
     defaultValue: 10,
   }),
+  l1IntSpec({
+    id: 'cron_max_concurrent_jobs',
+    envKey: 'OC_CRON_MAX_CONCURRENT_JOBS',
+    domain: 'Infra/Boot',
+    owner: 'gateway-cron',
+    description: 'Max simultaneously executing scheduled cron jobs per gateway container',
+    min: 1,
+    max: 128,
+    defaultValue: 16,
+  }),
   l1BoolSpec({
     id: 'commercial_onboarding_disabled',
     envKey: 'COMMERCIAL_ONBOARDING_DISABLED',
