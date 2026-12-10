@@ -41,7 +41,7 @@ const SAFE_UPSTREAM_REQUEST_HEADERS = new Set([
   'x-openai-internal-codex-responses-lite',
 ])
 
-export const CODEX_EXTERNAL_DEFAULT_USER_AGENT = 'codex_cli_rs/0.174.0 (Linux; x86_64)'
+export const CODEX_EXTERNAL_DEFAULT_USER_AGENT = 'codex_cli_rs/0.175.0 (Linux; x86_64)'
 export const CODEX_EXTERNAL_DEFAULT_ORIGINATOR = 'codex_cli_rs'
 
 function appendHeader(headers: Headers, key: string, value: string | string[] | undefined): void {

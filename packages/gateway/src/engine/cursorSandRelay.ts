@@ -143,7 +143,7 @@ function upstreamDispatcher(): Dispatcher {
   }
   return sandUpstreamDispatcher
 }
-const DEFAULT_CLIENT_VERSION = 'cli-2026.12.04-3564be9'
+const DEFAULT_CLIENT_VERSION = 'cli-2026.12.10-878bda3'
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 const PING_MS = 5_000
 

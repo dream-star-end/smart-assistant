@@ -140,7 +140,7 @@ describe("grok webSearch handler", () => {
     assert.equal(res.statusCode, 200);
     assert.equal(sentUrl, GROK_SEARCH_UPSTREAM);
     assert.equal(sentAuth, "Bearer grok-access-secret");
-    assert.equal(sentClientVersion, "1.0.104");
+    assert.equal(sentClientVersion, "1.0.106");
     assert.match(sentBody, /web_search/);
     assert.match(sentBody, /"effort":"low"/);
     assert.ok(!body().includes("grok-access-secret"));

@@ -1,0 +1,29 @@
+{
+  "codexVersion": "0.175.0",
+  "npmPackage": "@openai/codex@0.175.0 (dist-tag latest)",
+  "command": "<binaryPath> app-server generate-json-schema --experimental --out <outputDir>",
+  "methods": [
+    "turn/steer",
+    "item/tool/requestUserInput"
+  ],
+  "generatedPaths": {
+    "TurnSteerParams.json": "v2/TurnSteerParams.json",
+    "TurnSteerResponse.json": "v2/TurnSteerResponse.json",
+    "ToolRequestUserInputParams.json": "ToolRequestUserInputParams.json",
+    "ToolRequestUserInputResponse.json": "ToolRequestUserInputResponse.json"
+  },
+  "generatedFiles": {
+    "TurnSteerParams.json": "4139e0fc1669e0108d3a86a8865ae74a5a93362c551de355608e0a69a87943f8",
+    "TurnSteerResponse.json": "866ba9a77c12b5d570c837d58f73bf40b24e50fa93404bdf792dd984d313b1aa",
+    "ToolRequestUserInputParams.json": "fda15b62e7446105b59c8ed85c908abed2a47db70653e57c92c47a2f204fa77a",
+    "ToolRequestUserInputResponse.json": "5073b245f741fa8ce62ec52e4dd1809b7831f9c4284c279a78abc9b171f8e3f2"
+  },
+  "repositoryFiles": {
+    "TurnSteerParams.json": "6f9bb4a7429f61f7a5b8fbf622f091f4b800e77b6c91f7119c7e49939cfc22fc",
+    "TurnSteerResponse.json": "fe782ecf0ba6516616967c8fb5366fd1253cd834f6903502fb03f8c57986b671",
+    "ToolRequestUserInputParams.json": "75429f49e09b3dcfecb3dc9bb33eb2e76ffcca62c193c6f29cac71bb4c0ac582",
+    "ToolRequestUserInputResponse.json": "4f2fe3e98cd00462df03e51fe2b984ae4f63feb6337d5f21b72d8bdbee88011f"
+  },
+  "identicalTo": "codex-app-server-0.174.0",
+  "note": "OCV5-1196. All four schemas (TurnSteerParams, TurnSteerResponse, ToolRequestUserInputParams, ToolRequestUserInputResponse) are byte-identical to 0.174.0. Runner code does not consume these files."
+}

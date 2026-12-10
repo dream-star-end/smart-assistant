@@ -290,7 +290,7 @@ RUN printf '%s\n' 'deb http://deb.debian.org/debian bookworm-backports main' \
 # P1d / v5 ccb 单底座:OC_INCLUDE_CODEX=0 → 不装 codex CLI(镜像更小、冷启更快;v5 runner
 # seam 永不走 codex、模型面无 gpt-*,故 codex 二进制对 v5 是纯死重)。v3 默认 1,行为不变。
 ARG OC_INCLUDE_CODEX=1
-ARG OC_CODEX_VERSION=0.174.0
+ARG OC_CODEX_VERSION=0.175.0
 RUN if [ "$OC_INCLUDE_CODEX" = "1" ]; then \
       npm install -g "@openai/codex@${OC_CODEX_VERSION}" --no-audit --no-fund \
       && test "$(codex --version)" = "codex-cli ${OC_CODEX_VERSION}" \
@@ -303,7 +303,7 @@ RUN if [ "$OC_INCLUDE_CODEX" = "1" ]; then \
 # pinned and verified at build time; gateway additionally gates every spawn to
 # a credential-bound loopback Cursor relay.
 ARG OC_INCLUDE_OFFICIAL_CLAUDE=0
-ARG OC_OFFICIAL_CLAUDE_VERSION=2.1.337
+ARG OC_OFFICIAL_CLAUDE_VERSION=2.1.341
 RUN if [ "$OC_INCLUDE_OFFICIAL_CLAUDE" = "1" ]; then set -eux; \
       npm install -g "@anthropic-ai/claude-code@${OC_OFFICIAL_CLAUDE_VERSION}" --no-audit --no-fund; \
       test "$(claude --version | awk '{print $1}')" = "$OC_OFFICIAL_CLAUDE_VERSION"; \
@@ -317,8 +317,8 @@ RUN if [ "$OC_INCLUDE_OFFICIAL_CLAUDE" = "1" ]; then set -eux; \
 # account-scoped wrapper always resolves this exact, checksum-pinned build.
 # Opt-in keeps ordinary V3/runtime rebuilds unchanged. A Cursor-enabled V5
 # candidate must build with OC_INCLUDE_CURSOR=1 and retain the matching label.
-ARG OC_CURSOR_AGENT_VERSION=2026.12.04-3564be9
-ARG OC_CURSOR_AGENT_SHA256=49a6a2d2c1aa87ad1156d1e639bdefc679c698e90191f7ef591803824063bc68
+ARG OC_CURSOR_AGENT_VERSION=2026.12.10-878bda3
+ARG OC_CURSOR_AGENT_SHA256=e825944a69de0fdc769255a6eecd45c59f803b079019113eb8c2384b9ea2fa5b
 ARG OC_INCLUDE_CURSOR=0
 COPY --chown=root:root ./scripts/patch-cursor-agent-sand.mjs /usr/local/lib/openclaude/patch-cursor-agent-sand.mjs
 RUN if [ "$OC_INCLUDE_CURSOR" = "1" ]; then set -eux; \
@@ -358,7 +358,7 @@ COPY --chown=root:root ./platform-runtime/etc-codex/managed_config.toml /etc/cod
 # native binary under $GROK_HOME; copy that verified binary to /usr/local/bin so
 # per-user persistent homes do not each receive a ~100 MB duplicate.
 ARG OC_INCLUDE_GROK=0
-ARG OC_GROK_VERSION=1.0.104
+ARG OC_GROK_VERSION=1.0.106
 RUN if [ "$OC_INCLUDE_GROK" = "1" ]; then set -eux; \
       npm install -g "@xai-official/grok@${OC_GROK_VERSION}" --no-audit --no-fund; \
       grok --version | grep -q "^grok ${OC_GROK_VERSION} "; \
@@ -376,15 +376,15 @@ RUN if [ "$OC_INCLUDE_GROK" = "1" ]; then set -eux; \
     else echo "[runtime] skip Grok CLI install (OC_INCLUDE_GROK=0)"; fi
 
 # Experimental community ZCode CLI — NOT an official standalone product.
-# The 0.18.3 `zcode.cjs` is extracted from official desktop AppImage 4.1.2
-# (OCV5-1126; previously 3.15.3/0.16.9). `zcode.cjs` also reads
+# The 0.18.4 `zcode.cjs` is extracted from official desktop AppImage 4.2.0
+# (OCV5-1196; previously 4.1.2/0.18.3). `zcode.cjs` also reads
 # `provider/zcode-builtin.json` next to the script, so that file is copied too. Default off; fail-closed when the pin cannot
 # be verified. Do not install npm `zcode` / `zcode-cli` (0.0.1 stubs).
 # First `hsqs` offset in this AppImage is a false positive; use the embedded
 # --appimage-extract runtime instead of unsquashfs -o $first_offset.
-ARG OC_ZCODE_APPIMAGE_VERSION=4.1.2
-ARG OC_ZCODE_APPIMAGE_SHA256=50b4ef19ddc6dde1936a27be52810441b07c225ef3bd3c05e790ca399a5d7568
-ARG OC_ZCODE_CLI_VERSION=0.18.3
+ARG OC_ZCODE_APPIMAGE_VERSION=4.2.0
+ARG OC_ZCODE_APPIMAGE_SHA256=36ad563f459755c069df179cabce28c51c508eb3c10094c83c9cc4ada6897d4c
+ARG OC_ZCODE_CLI_VERSION=0.18.4
 ARG OC_INCLUDE_ZCODE=0
 RUN if [ "$OC_INCLUDE_ZCODE" = "1" ]; then set -eux; \
       test "$(dpkg --print-architecture)" = amd64; \
@@ -882,9 +882,9 @@ RUN set -eux; \
 # 1.5.0 (docs/antigravity-large-history-resume.md). No Node dependency. Auto-update
 # is disabled at runtime by the adapter (AGY_CLI_DISABLE_AUTO_UPDATE=true).
 ARG OC_INCLUDE_ANTIGRAVITY=0
-ARG OC_ANTIGRAVITY_CLI_VERSION=1.5.26
-ARG OC_ANTIGRAVITY_CLI_BUILD=1.5.26-6705709862223872
-ARG OC_ANTIGRAVITY_CLI_SHA512=3558516c1b1c45f1b24049ef862bed0fcf232295001e4b8dc641a134878b7726443cf1edcf3d107ee1b50fac0a6c6fd8f4cada56d956de92d77d26df56490c18
+ARG OC_ANTIGRAVITY_CLI_VERSION=1.5.28
+ARG OC_ANTIGRAVITY_CLI_BUILD=1.5.28-5974023193100288
+ARG OC_ANTIGRAVITY_CLI_SHA512=011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11
 RUN if [ "$OC_INCLUDE_ANTIGRAVITY" = "1" ]; then set -eux; \
       test "$(dpkg --print-architecture)" = amd64; \
       archive=/tmp/antigravity-cli-${OC_ANTIGRAVITY_CLI_VERSION}.tar.gz; \
