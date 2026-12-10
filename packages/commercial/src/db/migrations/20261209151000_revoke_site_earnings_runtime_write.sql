@@ -25,18 +25,30 @@ DECLARE
     'creator_payout_requests'
   ];
 BEGIN
+  FOR t IN SELECT unnest(protected) LOOP
+    EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM PUBLIC', t);
+  END LOOP;
+  REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers FROM PUBLIC;
+  FOR r IN
+    SELECT attname FROM pg_attribute
+     WHERE attrelid = 'site_earnings_transfers'::regclass
+       AND attnum > 0 AND NOT attisdropped
+  LOOP
+    EXECUTE format('REVOKE UPDATE (%I) ON TABLE site_earnings_transfers FROM PUBLIC', r.attname);
+  END LOOP;
+
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app') THEN
     FOR t IN SELECT unnest(protected) LOOP
-      EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM openclaude_app', t);
+      EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM PUBLIC, openclaude_app', t);
     END LOOP;
 
-    REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers FROM openclaude_app;
+    REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers FROM PUBLIC, openclaude_app;
     FOR r IN
       SELECT attname FROM pg_attribute
        WHERE attrelid = 'site_earnings_transfers'::regclass
          AND attnum > 0 AND NOT attisdropped
     LOOP
-      EXECUTE format('REVOKE UPDATE (%I) ON TABLE site_earnings_transfers FROM openclaude_app', r.attname);
+      EXECUTE format('REVOKE UPDATE (%I) ON TABLE site_earnings_transfers FROM PUBLIC, openclaude_app', r.attname);
     END LOOP;
 
     -- Assert the tightening actually took effect (has_table_privilege is inheritance-aware).
