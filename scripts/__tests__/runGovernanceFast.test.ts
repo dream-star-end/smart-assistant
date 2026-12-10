@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -90,6 +91,7 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     // Must retain hard safety bottom lines in default fast gate
     assert.ok(coreIds.has('security-sast'), 'missing check-security-sast in default gates')
     assert.ok(coreIds.has('pg-migration-safety'), 'missing check-pg-migration-safety in default gates')
+    assert.ok(coreIds.has('ddl-audit-premerge'), 'missing check-ddl-audit-premerge in default gates')
     assert.ok(coreIds.has('context-static'), 'missing check-context-static in default gates')
 
     const sastGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'security-sast')
@@ -99,6 +101,11 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     const pgGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'pg-migration-safety')
     assert.equal(pgGate?.script, 'scripts/check-pg-migration-safety.ts')
     assert.equal(pgGate?.needsBase, true)
+
+    const ddlPremergeGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'ddl-audit-premerge')
+    assert.equal(ddlPremergeGate?.script, 'scripts/check-ddl-audit-premerge.ts')
+    assert.deepEqual(ddlPremergeGate?.args, [])
+    assert.equal(ddlPremergeGate?.needsBase, true)
 
     const ctxGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'context-static')
     assert.equal(ctxGate?.script, 'scripts/check-context-static.ts')
@@ -411,5 +418,70 @@ describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)',
     git('update-ref', '-d', 'refs/remotes/origin/feat/v5-aurora-rewrite')
     git('update-ref', 'refs/remotes/origin/feat/v5-selfhost', firstSha)
     assert.equal(resolveDefaultBaseRef(dir), 'HEAD~1')
+  })
+
+  test('executes real ddl-audit-premerge gate in CORE_GOVERNANCE_GATES: zero-overhead pass without SQL and blocks rejected SQL migration', async (t) => {
+    const { dir, git } = makeTempGitRepo(t)
+    writeStubGates(dir, CORE_GOVERNANCE_GATES, new Set(['ddl-audit-premerge']))
+    git('add', '.')
+    git('commit', '-qm', 'seed gates with real ddl-audit-premerge')
+    const baseSha = git('rev-parse', 'HEAD')
+    git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', baseSha)
+
+    const mockGov = path.join(dir, 'mock-oc-governor.sh')
+    writeFileSync(
+      mockGov,
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${MOCK_DDL_OK:-0}" == "1" ]]; then
+  echo '{"ok":true,"status":"approved","voucherId":"bv-govfast-ok","auditRound":1,"maxAuditRounds":2}'
+  exit 0
+fi
+echo '{"ok":false,"status":"rejected","code":"DESTRUCTIVE_DDL_LOCKED","auditRound":1,"maxAuditRounds":2,"convergenceId":"conv-govfast0001","summary":"Rejected non-whitelist DDL","blockers":[{"id":"B1","file":"packages/commercial/src/db/migrations/9998_non_whitelist.sql","issue":"Unsafe data rewrite","fix":"Split into additive backfill"}]}'
+exit 1
+`,
+    )
+    chmodSync(mockGov, 0o755)
+    git('add', 'mock-oc-governor.sh')
+    git('commit', '-qm', 'add mock governor')
+
+    const prevGovBin = process.env.OC_V5_GOVERNOR_BIN
+    const prevMockOk = process.env.MOCK_DDL_OK
+    process.env.OC_V5_GOVERNOR_BIN = mockGov
+    try {
+      // 1. Non-SQL change passes immediately via fast path
+      assert.equal(
+        await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+        0,
+      )
+
+      // 2. Committed non-whitelist SQL rejected by governor fails runGovernanceFast
+      const migDir = path.join(dir, 'packages/commercial/src/db/migrations')
+      mkdirSync(migDir, { recursive: true })
+      writeFileSync(
+        path.join(migDir, '9998_non_whitelist.sql'),
+        'UPDATE accounts SET tier = NULL WHERE tier = \'legacy\';\n',
+      )
+      git('add', 'packages/commercial/src/db/migrations/9998_non_whitelist.sql')
+      git('commit', '-qm', 'feat(db): non-whitelist migration')
+
+      process.env.MOCK_DDL_OK = '0'
+      assert.equal(
+        await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+        1,
+      )
+
+      // 3. Once governor approves / reuses voucher, runGovernanceFast passes
+      process.env.MOCK_DDL_OK = '1'
+      assert.equal(
+        await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+        0,
+      )
+    } finally {
+      if (prevGovBin === undefined) Reflect.deleteProperty(process.env, 'OC_V5_GOVERNOR_BIN')
+      else process.env.OC_V5_GOVERNOR_BIN = prevGovBin
+      if (prevMockOk === undefined) Reflect.deleteProperty(process.env, 'MOCK_DDL_OK')
+      else process.env.MOCK_DDL_OK = prevMockOk
+    }
   })
 })
