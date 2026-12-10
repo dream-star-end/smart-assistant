@@ -46,6 +46,7 @@ packages/commercial/src/__tests__/migration0309BoxProfileQuotaWindows.integ.test
 packages/commercial/src/__tests__/migration0304BillingWorkload.integ.test.ts
 
 packages/commercial/src/__tests__/migration0330TurnLeaseBinding.integ.test.ts
+packages/commercial/src/__tests__/migrationSitePayLeastPrivilege.integ.test.ts
 packages/commercial/src/__tests__/sec-authrefresh.integ.test.ts
 packages/commercial/src/__tests__/sec-authrefresh-http.integ.test.ts
 packages/commercial/src/__tests__/migration0331RefreshReissueClientIp.integ.test.ts

@@ -115,6 +115,8 @@ const expectedSuffix = [
         '20261207095952_gemini_oauth_egress_fk_validate',
         '20261208160000_config_sync_bus',
         '20261208160001_tape_payload_compression_and_tier',
+        '20261209140850_pre_revoke_site_pay_runtime_delete',
+        '20261209140860_site_pay_install_dml_guards',
         '20261209140900_site_pay_plan_b_tables',
         '20261209140950_site_pay_plan_b_refunds_alerts',
         '20261209141000_site_pay_plan_b',
@@ -130,6 +132,7 @@ const expectedSuffix = [
         '20261210002000_org_workspace_teams_governance',
         '20261210002001_org_invites_audit_governance',
         '20261210034000_revoke_site_pay_balance_runtime_delete',
+        '20261210041500_revoke_site_pay_all_runtime_delete',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

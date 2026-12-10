@@ -11,7 +11,25 @@
 -- - site_earnings_transfers is append-only (UNIQUE(user_id, idempotency_key) double-credit guard).
 -- Idempotent; mutates no schema or rows (only REVOKE plus read-only assertions).
 DO $$
+DECLARE
+  r RECORD;
 BEGIN
+  REVOKE DELETE, TRUNCATE ON TABLE
+    site_creator_accounts,
+    site_payment_orders,
+    site_pay_refunds,
+    creator_payout_requests,
+    site_pay_daily_usage
+    FROM PUBLIC;
+  REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers FROM PUBLIC;
+  FOR r IN
+    SELECT attname FROM pg_attribute
+     WHERE attrelid = 'site_earnings_transfers'::regclass
+       AND attnum > 0 AND NOT attisdropped
+  LOOP
+    EXECUTE format('REVOKE UPDATE (%I) ON TABLE site_earnings_transfers FROM PUBLIC', r.attname);
+  END LOOP;
+
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app') THEN
     REVOKE DELETE, TRUNCATE ON TABLE
       site_creator_accounts,
@@ -23,6 +41,13 @@ BEGIN
 
     REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers
       FROM PUBLIC, openclaude_app;
+    FOR r IN
+      SELECT attname FROM pg_attribute
+       WHERE attrelid = 'site_earnings_transfers'::regclass
+         AND attnum > 0 AND NOT attisdropped
+    LOOP
+      EXECUTE format('REVOKE UPDATE (%I) ON TABLE site_earnings_transfers FROM PUBLIC, openclaude_app', r.attname);
+    END LOOP;
 
     -- Fail-loud inheritance-aware privilege assertions (covers direct, role-inherited, and PUBLIC grants).
     IF has_table_privilege('openclaude_app', 'site_creator_accounts', 'DELETE')

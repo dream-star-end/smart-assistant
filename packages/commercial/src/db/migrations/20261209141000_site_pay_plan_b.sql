@@ -1,9 +1,5 @@
 -- order-dependency: 20261209140950_site_pay_plan_b_refunds_alerts
--- 20261209141000_site_pay_plan_b.sql (commercial; OCV5-1172)
--- Step 1c of 6: creates Site Payment Plan B creator account/ledger/transfer/payout tables (6-9), append-only RULEs, and least-privilege grants (<7KB for full DDL audit visibility).
--- Does NOT touch hot table `credit_ledger` (see steps 2–4: 141001 add_check -> 141002 validate -> 141003 swap).
--- Rollback: db/rollbacks/20261209141000_site_pay_plan_b.sql (then 140950, then 140900).
-
+-- 20261209141000_site_pay_plan_b.sql (OCV5-1172): tables 6-9 & least-privilege grants (<8KB).
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
@@ -53,17 +49,12 @@ CREATE TABLE IF NOT EXISTS creator_earning_ledger (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_creator_earning_ledger_user_id
-  ON creator_earning_ledger (user_id, id DESC);
-
-CREATE INDEX IF NOT EXISTS idx_creator_earning_ledger_ref
-  ON creator_earning_ledger (ref_type, ref_id)
-  WHERE ref_id IS NOT NULL;
-
+CREATE INDEX IF NOT EXISTS idx_creator_earning_ledger_user_id ON creator_earning_ledger (user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_creator_earning_ledger_ref ON creator_earning_ledger (ref_type, ref_id) WHERE ref_id IS NOT NULL;
 CREATE OR REPLACE RULE cel_no_update AS ON UPDATE TO creator_earning_ledger DO INSTEAD NOTHING;
 CREATE OR REPLACE RULE cel_no_delete AS ON DELETE TO creator_earning_ledger DO INSTEAD NOTHING;
 
--- 8. site_earnings_transfers (idempotent Pool B -> Pool A credit transfers)
+-- 8. site_earnings_transfers
 CREATE TABLE IF NOT EXISTS site_earnings_transfers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -76,11 +67,9 @@ CREATE TABLE IF NOT EXISTS site_earnings_transfers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (user_id, idempotency_key)
 );
+CREATE INDEX IF NOT EXISTS idx_site_earnings_transfers_user_created ON site_earnings_transfers (user_id, created_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_site_earnings_transfers_user_created
-  ON site_earnings_transfers (user_id, created_at DESC);
-
--- 9. creator_payout_requests (with reconciling state for expired offline payout claims)
+-- 9. creator_payout_requests
 CREATE TABLE IF NOT EXISTS creator_payout_requests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   request_no TEXT NOT NULL UNIQUE,
@@ -121,52 +110,46 @@ CREATE TABLE IF NOT EXISTS creator_payout_requests (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_creator_payout_one_inflight
-  ON creator_payout_requests (user_id)
-  WHERE status IN ('ai_reviewing', 'pending_admin', 'paying', 'reconciling');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_creator_payout_one_inflight ON creator_payout_requests (user_id) WHERE status IN ('ai_reviewing', 'pending_admin', 'paying', 'reconciling');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_creator_payout_unique_ref ON creator_payout_requests (payout_reference) WHERE payout_reference IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_creator_payout_requests_user_created ON creator_payout_requests (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_creator_payout_requests_status_created ON creator_payout_requests (status, created_at DESC);
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_creator_payout_unique_ref
-  ON creator_payout_requests (payout_reference)
-  WHERE payout_reference IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_creator_payout_requests_user_created
-  ON creator_payout_requests (user_id, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_creator_payout_requests_status_created
-  ON creator_payout_requests (status, created_at DESC);
-
--- 11. Grants for commercial runtime role
+-- 11. Least-privilege grants.
 DO $$
+DECLARE
+  t TEXT; r RECORD;
+  has_app BOOLEAN := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app');
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app') THEN
-    -- site_earnings_transfers carries the UNIQUE(user_id, idempotency_key) replay guard and is
-    -- append-only: NEVER grant DELETE/UPDATE to the runtime role, or a retried transfer could be
-    -- deleted and re-inserted to double-credit. Mirror creator_earning_ledger (SELECT, INSERT only).
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-      site_payment_configs,
-      site_payment_applications,
-      site_pay_daily_usage,
-      site_payment_orders,
-      site_pay_refunds,
-      creator_payout_requests,
-      site_pay_patrol_alerts
-      TO openclaude_app;
-    -- site_creator_accounts stores user balances: the runtime may UPDATE them but must never
-    -- DELETE a row (getOrCreateCreatorAccount would recreate it at zero -> silent fund loss).
-    GRANT SELECT, INSERT, UPDATE ON TABLE site_creator_accounts TO openclaude_app;
-    -- Idempotent across re-runs: a prior version of this migration granted DELETE/UPDATE on
-    -- site_earnings_transfers. Explicitly revoke so re-applying on an already-migrated DB cannot
-    -- leave the runtime role able to delete a transfer row and release UNIQUE(user_id,idempotency_key).
-    REVOKE DELETE, UPDATE, TRUNCATE ON TABLE site_earnings_transfers FROM openclaude_app;
-    GRANT SELECT, INSERT ON TABLE creator_earning_ledger, site_earnings_transfers TO openclaude_app;
-    IF has_table_privilege('openclaude_app','site_earnings_transfers','DELETE')
-       OR has_table_privilege('openclaude_app','site_earnings_transfers','UPDATE')
-       OR has_table_privilege('openclaude_app','site_earnings_transfers','TRUNCATE') THEN
-      RAISE EXCEPTION '20261209141000 fail-loud: openclaude_app still holds destructive privileges on append-only site_earnings_transfers';
+  FOREACH t IN ARRAY ARRAY[
+    'site_payment_configs','site_payment_applications','site_pay_daily_usage','site_payment_orders',
+    'site_pay_refunds','site_creator_accounts','creator_payout_requests','site_pay_patrol_alerts'
+  ] LOOP
+    EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM PUBLIC', t);
+    IF has_app THEN
+      EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM openclaude_app', t);
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %I TO openclaude_app', t);
+      IF has_table_privilege('openclaude_app', t, 'DELETE') OR has_table_privilege('openclaude_app', t, 'TRUNCATE') THEN
+        RAISE EXCEPTION '141000: openclaude_app holds DELETE/TRUNCATE on %', t;
+      END IF;
     END IF;
-    GRANT USAGE, SELECT ON SEQUENCE
-      site_payment_orders_id_seq,
-      creator_earning_ledger_id_seq
-      TO openclaude_app;
-  END IF;
+  END LOOP;
+  FOREACH t IN ARRAY ARRAY['creator_earning_ledger','site_earnings_transfers'] LOOP
+    EXECUTE format('REVOKE DELETE, UPDATE, TRUNCATE ON TABLE %I FROM PUBLIC', t);
+    FOR r IN SELECT attname FROM pg_attribute WHERE attrelid = t::regclass AND attnum > 0 AND NOT attisdropped LOOP
+      EXECUTE format('REVOKE UPDATE (%I) ON TABLE %I FROM PUBLIC', r.attname, t);
+      IF has_app THEN EXECUTE format('REVOKE UPDATE (%I) ON TABLE %I FROM openclaude_app', r.attname, t); END IF;
+    END LOOP;
+    IF has_app THEN
+      EXECUTE format('REVOKE DELETE, UPDATE, TRUNCATE ON TABLE %I FROM openclaude_app', t);
+      EXECUTE format('GRANT SELECT, INSERT ON TABLE %I TO openclaude_app', t);
+      IF has_table_privilege('openclaude_app', t, 'DELETE') OR has_table_privilege('openclaude_app', t, 'UPDATE')
+         OR has_table_privilege('openclaude_app', t, 'TRUNCATE') OR has_any_column_privilege('openclaude_app', t, 'UPDATE') THEN
+        RAISE EXCEPTION '141000: openclaude_app holds destructive privs on %', t;
+      END IF;
+    END IF;
+  END LOOP;
+  IF has_app THEN GRANT USAGE, SELECT ON SEQUENCE site_payment_orders_id_seq, creator_earning_ledger_id_seq TO openclaude_app; END IF;
+  IF to_regprocedure('public.fn_site_pay_install_dml_guards()') IS NOT NULL THEN PERFORM fn_site_pay_install_dml_guards(); END IF;
+  IF to_regprocedure('public.fn_site_pay_tighten_runtime_privileges(text)') IS NOT NULL THEN PERFORM fn_site_pay_tighten_runtime_privileges(NULL); END IF;
 END $$;

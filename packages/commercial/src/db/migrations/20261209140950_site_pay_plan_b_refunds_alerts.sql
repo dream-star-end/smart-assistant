@@ -71,3 +71,42 @@ CREATE INDEX IF NOT EXISTS idx_site_pay_patrol_alerts_status_severity
 
 CREATE INDEX IF NOT EXISTS idx_site_pay_patrol_alerts_site_status
   ON site_pay_patrol_alerts (site_id, status, created_at DESC);
+
+-- Least-privilege runtime grants for ALL tables existing up through 140950 (covers both 140900
+-- tables 1-4 if an earlier DB ran legacy 140900 with default DELETE, and 140950 tables 5 & 10).
+DO $$
+DECLARE
+  t TEXT;
+  tbls CONSTANT TEXT[] := ARRAY[
+    'site_payment_configs',
+    'site_payment_applications',
+    'site_pay_daily_usage',
+    'site_payment_orders',
+    'site_pay_refunds',
+    'site_pay_patrol_alerts'
+  ];
+BEGIN
+  FOREACH t IN ARRAY tbls LOOP
+    IF to_regclass('public.' || quote_ident(t)) IS NOT NULL THEN
+      EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM PUBLIC', t);
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app') THEN
+        EXECUTE format('REVOKE DELETE, TRUNCATE ON TABLE %I FROM openclaude_app', t);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %I TO openclaude_app', t);
+        IF has_table_privilege('openclaude_app', t, 'DELETE')
+           OR has_table_privilege('openclaude_app', t, 'TRUNCATE') THEN
+          RAISE EXCEPTION '20261209140950 fail-loud: openclaude_app still holds DELETE/TRUNCATE on %', t;
+        END IF;
+      END IF;
+    END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app')
+     AND to_regclass('public.site_payment_orders_id_seq') IS NOT NULL THEN
+    GRANT USAGE, SELECT ON SEQUENCE site_payment_orders_id_seq TO openclaude_app;
+  END IF;
+  IF to_regprocedure('public.fn_site_pay_install_dml_guards()') IS NOT NULL THEN
+    PERFORM fn_site_pay_install_dml_guards();
+  END IF;
+  IF to_regprocedure('public.fn_site_pay_tighten_runtime_privileges(text)') IS NOT NULL THEN
+    PERFORM fn_site_pay_tighten_runtime_privileges(NULL);
+  END IF;
+END $$;
