@@ -1092,6 +1092,209 @@ exit 2`,
     assert.match(corruptCfg.stderr, /FAIL-CLOSED: invalid or tampered single-trunk-dogfood\.json/)
   })
 
+  test('supports older gh 2.45.0 CLI (no baseRefOid/isMergeQueueEnabled in pr view --json) via atomic gh api graphql fallback with TOCTOU & fail-closed checks', (t) => {
+    const f = setupGhGuardFixture(t)
+    const basicViewJsonFile = path.join(f.dir, 'basic-pr-view.json')
+    const gqlRespJsonFile = path.join(f.dir, 'gql-pr-view.json')
+    const gh245Bin = path.join(f.dir, 'bin/gh-2.45.0')
+
+    writeFileSync(
+      gh245Bin,
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> ${JSON.stringify(f.ghLog)}
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "view" ]]; then
+  if [[ "$*" == *"baseRefOid"* || "$*" == *"isMergeQueueEnabled"* ]]; then
+    echo 'Unknown JSON field: "baseRefOid"' >&2
+    exit 1
+  fi
+  if [[ "$*" == *"--json number,url,baseRefName,headRefName,headRefOid"* ]]; then
+    cat ${JSON.stringify(basicViewJsonFile)}
+    exit 0
+  fi
+fi
+if [[ "\${1:-}" == "api" && "\${2:-}" == "graphql" ]]; then
+  if [[ "\${MOCK_GQL_EXIT_FAIL:-0}" == "1" ]]; then
+    echo "GraphQL HTTP 502" >&2
+    exit 1
+  fi
+  cat ${JSON.stringify(gqlRespJsonFile)}
+  exit 0
+fi
+printf 'REAL_GH_EXECUTED:%s\\n' "$*"
+exit 0
+`,
+    )
+    chmodSync(gh245Bin, 0o755)
+
+    // 1. Happy path on gh 2.45.0: resolves basic 5 fields + GraphQL 7-field snapshot, runs premerge-ddl-audit, and locks --match-head-commit
+    writeFileSync(
+      basicViewJsonFile,
+      JSON.stringify({
+        number: 1542,
+        url: 'https://github.com/dream-star-end/openclaude/pull/1542',
+        baseRefName: 'feat/v5-aurora-rewrite',
+        headRefName: 'feat/ocv5-1193-sql-pr',
+        headRefOid: f.prHeadSha,
+      }),
+    )
+    writeFileSync(
+      gqlRespJsonFile,
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 1542,
+              url: 'https://github.com/dream-star-end/openclaude/pull/1542',
+              baseRefName: 'feat/v5-aurora-rewrite',
+              baseRefOid: f.trunkSha,
+              headRefName: 'feat/ocv5-1193-sql-pr',
+              headRefOid: f.prHeadSha,
+              isMergeQueueEnabled: false,
+            },
+          },
+        },
+      }),
+    )
+
+    const okRes = f.runGuard(['pr', 'merge', '1542', '--squash'], {
+      OC_REAL_GH_BIN: gh245Bin,
+      MOCK_GOV_APPROVE: '1',
+    })
+    assert.equal(okRes.status, 0, okRes.stderr)
+    assert.match(okRes.stderr, /✓ \[gh-pr-merge-guard\] PR #1542 DDL pre-merge audit verified/)
+    assert.match(
+      okRes.stdout,
+      new RegExp(`REAL_GH_EXECUTED:pr merge 1542 --squash --match-head-commit ${f.prHeadSha}`),
+    )
+    const calls1 = f.readLines(f.ghLog)
+    assert.equal(
+      calls1.some((l) => l.includes('api graphql') && l.includes('-f owner=dream-star-end') && l.includes('-f name=openclaude') && l.includes('-F number=1542')),
+      true,
+      `expected parameterized gh api graphql call in ${JSON.stringify(calls1)}`,
+    )
+    rmSync(f.ghLog, { force: true })
+
+    // 2. Merge Queue protection is preserved on gh 2.45.0 via GraphQL isMergeQueueEnabled=true!
+    writeFileSync(
+      gqlRespJsonFile,
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 1542,
+              url: 'https://github.com/dream-star-end/openclaude/pull/1542',
+              baseRefName: 'feat/v5-aurora-rewrite',
+              baseRefOid: f.trunkSha,
+              headRefName: 'feat/ocv5-1193-sql-pr',
+              headRefOid: f.prHeadSha,
+              isMergeQueueEnabled: true,
+            },
+          },
+        },
+      }),
+    )
+    const mqRes = f.runGuard(['pr', 'merge', '1542', '--squash'], {
+      OC_REAL_GH_BIN: gh245Bin,
+      MOCK_GOV_APPROVE: '1',
+    })
+    assert.equal(mqRes.status, 1)
+    assert.match(mqRes.stderr, /Merge Queue branch/)
+    assert.equal(f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')), false)
+    rmSync(f.ghLog, { force: true })
+
+    // 3. Concurrent headRefOid drift between basic pr view and GraphQL snapshot MUST fail closed!
+    writeFileSync(
+      gqlRespJsonFile,
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 1542,
+              url: 'https://github.com/dream-star-end/openclaude/pull/1542',
+              baseRefName: 'feat/v5-aurora-rewrite',
+              baseRefOid: f.trunkSha,
+              headRefName: 'feat/ocv5-1193-sql-pr',
+              headRefOid: f.nonSqlHeadSha,
+              isMergeQueueEnabled: false,
+            },
+          },
+        },
+      }),
+    )
+    const driftRes = f.runGuard(['pr', 'merge', '1542', '--squash'], {
+      OC_REAL_GH_BIN: gh245Bin,
+      MOCK_GOV_APPROVE: '1',
+    })
+    assert.equal(driftRes.status, 1)
+    assert.match(driftRes.stderr, /headRefOid changed concurrently/)
+    assert.equal(f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')), false)
+    rmSync(f.ghLog, { force: true })
+
+    // 4. HTTP-200 GraphQL errors payload or non-zero GraphQL exit MUST fail closed (never exit 0 or merge)!
+    writeFileSync(
+      gqlRespJsonFile,
+      JSON.stringify({
+        errors: [{ message: 'API rate limit exceeded' }],
+        data: null,
+      }),
+    )
+    const gqlErrPayload = f.runGuard(['pr', 'merge', '1542', '--squash'], {
+      OC_REAL_GH_BIN: gh245Bin,
+    })
+    assert.equal(gqlErrPayload.status, 1)
+    assert.match(gqlErrPayload.stderr, /FAIL-CLOSED: unable to query PR metadata.*GraphQL errors/)
+    assert.equal(f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')), false)
+    rmSync(f.ghLog, { force: true })
+
+    const gqlExitFail = f.runGuard(['pr', 'merge', '1542', '--squash'], {
+      OC_REAL_GH_BIN: gh245Bin,
+      MOCK_GQL_EXIT_FAIL: '1',
+    })
+    assert.equal(gqlExitFail.status, 1)
+    assert.match(gqlExitFail.stderr, /FAIL-CLOSED: unable to query PR metadata/)
+    assert.equal(f.readLines(f.ghLog).some((l) => l.startsWith('pr merge')), false)
+    rmSync(f.ghLog, { force: true })
+
+    // 5. Custom GHES hostname forwards `--hostname <host:port>` to `gh api graphql`
+    writeFileSync(
+      basicViewJsonFile,
+      JSON.stringify({
+        number: 88,
+        url: 'https://ghe.internal.example:8443/dream-star-end/openclaude/pull/88',
+        baseRefName: 'feat/experimental-branch',
+        headRefName: 'feat/ui-polish',
+        headRefOid: f.nonSqlHeadSha,
+      }),
+    )
+    writeFileSync(
+      gqlRespJsonFile,
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 88,
+              url: 'https://ghe.internal.example:8443/dream-star-end/openclaude/pull/88',
+              baseRefName: 'feat/experimental-branch',
+              baseRefOid: f.trunkSha,
+              headRefName: 'feat/ui-polish',
+              headRefOid: f.nonSqlHeadSha,
+              isMergeQueueEnabled: false,
+            },
+          },
+        },
+      }),
+    )
+    const ghesRes = f.runGuard(['pr', 'merge', '88', '--merge'], {
+      OC_REAL_GH_BIN: gh245Bin,
+    })
+    assert.equal(ghesRes.status, 0, ghesRes.stderr)
+    assert.equal(
+      f.readLines(f.ghLog).some((l) => l.includes('api graphql --hostname ghe.internal.example:8443')),
+      true,
+    )
+  })
+
   test('end-to-end real control-plane integration: install-host-control-plane + check-ddl-audit-premerge (1+1 round1->round2) + gh-pr-merge-guard + post-merge trunk voucher reuse', (t) => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-premerge-e2e-real-'))
     t.after(() => rmSync(tmp, { recursive: true, force: true }))

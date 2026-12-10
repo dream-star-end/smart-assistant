@@ -677,10 +677,143 @@ trap cleanup_tmp EXIT
 set +e
 pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid,isMergeQueueEnabled 2>"$pr_view_err_file")"
 pr_rc=$?
-if [[ "$pr_rc" -ne 0 ]] && grep -qi 'isMergeQueueEnabled' "$pr_view_err_file" 2>/dev/null; then
+if [[ "$pr_rc" -ne 0 ]] && grep -Eqi 'Unknown JSON field:?\s*"?(baseRefOid|isMergeQueueEnabled)"?' "$pr_view_err_file" 2>/dev/null; then
+  # Compatibility path for older gh CLIs (e.g. Ubuntu gh 2.45.0) whose `gh pr view --json`
+  # lacks `baseRefOid` and/or `isMergeQueueEnabled`: resolve selector via universally
+  # supported 5-field `gh pr view`, then fetch the atomic 7-field snapshot via `gh api graphql`.
   : >"$pr_view_err_file"
-  pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid 2>"$pr_view_err_file")"
+  _basic_pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,headRefName,headRefOid 2>"$pr_view_err_file")"
   pr_rc=$?
+  pr_json=""
+  if [[ "$pr_rc" -eq 0 && -n "${_basic_pr_json// /}" ]]; then
+    _gql_target="$(
+      python3 - "$_basic_pr_json" 2>>"$pr_view_err_file" <<'PY'
+import json, re, sys
+
+try:
+    doc = json.loads(sys.argv[1])
+except Exception as exc:
+    sys.stderr.write(f"invalid fallback gh pr view JSON: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(doc, dict):
+    sys.stderr.write("fallback gh pr view did not return a JSON object\n")
+    sys.exit(1)
+
+url = str(doc.get("url") or "").strip()
+num_raw = doc.get("number")
+if isinstance(num_raw, bool) or not isinstance(num_raw, int) or num_raw <= 0:
+    sys.stderr.write(f"invalid PR number in fallback gh pr view: {num_raw!r}\n")
+    sys.exit(1)
+
+m = re.match(
+    r"^https?://([A-Za-z0-9.-]+(?::[0-9]+)?)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/pull/([1-9][0-9]*)/?$",
+    url,
+    re.IGNORECASE,
+)
+if not m:
+    sys.stderr.write(f"unable to parse canonical PR URL from fallback gh pr view: {url!r}\n")
+    sys.exit(1)
+
+host, owner, repo, url_num_s = m.group(1).lower(), m.group(2), m.group(3), m.group(4)
+if repo.lower().endswith(".git"):
+    repo = repo[:-4]
+if not repo or owner in (".", "..") or repo in (".", ".."):
+    sys.stderr.write(f"unsafe owner/repo parsed from PR URL: {owner!r}/{repo!r}\n")
+    sys.exit(1)
+if int(url_num_s) != num_raw:
+    sys.stderr.write(f"PR number mismatch between number ({num_raw}) and url ({url_num_s})\n")
+    sys.exit(1)
+
+print(host)
+print(owner)
+print(repo)
+print(str(num_raw))
+PY
+    )"
+    pr_rc=$?
+    if [[ "$pr_rc" -eq 0 ]]; then
+      mapfile -t _gt <<<"$_gql_target"
+      _gql_host="${_gt[0]:-}"
+      _gql_owner="${_gt[1]:-}"
+      _gql_repo="${_gt[2]:-}"
+      _gql_num="${_gt[3]:-}"
+      declare -a _gql_cmd=(api graphql)
+      if [[ -n "$_gql_host" && "$_gql_host" != "github.com" ]]; then
+        _gql_cmd+=(--hostname "$_gql_host")
+      fi
+      _gql_raw="$(
+        "$REAL_GH" "${_gql_cmd[@]}" \
+          -f "owner=${_gql_owner}" \
+          -f "name=${_gql_repo}" \
+          -F "number=${_gql_num}" \
+          -f 'query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number url baseRefName baseRefOid headRefName headRefOid isMergeQueueEnabled } } }' \
+          2>>"$pr_view_err_file"
+      )"
+      pr_rc=$?
+      if [[ "$pr_rc" -eq 0 && -n "${_gql_raw// /}" ]]; then
+        pr_json="$(
+          python3 - "$_basic_pr_json" "$_gql_raw" 2>>"$pr_view_err_file" <<'PY'
+import json, sys
+
+basic = json.loads(sys.argv[1])
+try:
+    gql = json.loads(sys.argv[2])
+except Exception as exc:
+    sys.stderr.write(f"invalid JSON from gh api graphql fallback: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(gql, dict):
+    sys.stderr.write("expected JSON object from gh api graphql fallback\n")
+    sys.exit(1)
+if gql.get("errors"):
+    sys.stderr.write(f"GraphQL errors in PR metadata query: {json.dumps(gql.get('errors'))}\n")
+    sys.exit(1)
+
+pr = ((gql.get("data") or {}).get("repository") or {}).get("pullRequest")
+if not isinstance(pr, dict):
+    sys.stderr.write("missing data.repository.pullRequest in gh api graphql response\n")
+    sys.exit(1)
+
+if pr.get("number") != basic.get("number"):
+    sys.stderr.write(
+        f"PR number changed between gh pr view ({basic.get('number')}) and graphql ({pr.get('number')})\n"
+    )
+    sys.exit(1)
+
+b_url = str(basic.get("url") or "").strip().rstrip("/").lower()
+g_url = str(pr.get("url") or "").strip().rstrip("/").lower()
+if not g_url or b_url != g_url:
+    sys.stderr.write(f"PR url mismatch between gh pr view ({b_url!r}) and graphql ({g_url!r})\n")
+    sys.exit(1)
+
+b_head = str(basic.get("headRefOid") or "").strip().lower()
+g_head = str(pr.get("headRefOid") or "").strip().lower()
+if not g_head or b_head != g_head:
+    sys.stderr.write(
+        f"PR headRefOid changed concurrently during metadata resolution ({b_head!r} -> {g_head!r}); retry merge\n"
+    )
+    sys.exit(1)
+
+b_base_name = str(basic.get("baseRefName") or "").strip()
+g_base_name = str(pr.get("baseRefName") or "").strip()
+if not g_base_name or b_base_name != g_base_name:
+    sys.stderr.write(
+        f"PR baseRefName changed concurrently during metadata resolution ({b_base_name!r} -> {g_base_name!r}); retry merge\n"
+    )
+    sys.exit(1)
+
+print(json.dumps(pr))
+PY
+        )"
+        pr_rc=$?
+      elif [[ "$pr_rc" -eq 0 ]]; then
+        pr_rc=1
+      fi
+    fi
+  elif [[ "$pr_rc" -eq 0 ]]; then
+    pr_rc=1
+  fi
 fi
 set -e
 
@@ -688,7 +821,7 @@ if [[ "$pr_rc" -ne 0 || -z "${pr_json// /}" ]]; then
   pr_err="$(cat "$pr_view_err_file" 2>/dev/null || true)"
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: unable to query PR metadata via "gh pr view" (rc=%d)%s\n' \
     "$pr_rc" "${pr_err:+: $pr_err}" >&2
-  exit "${pr_rc:-1}"
+  exit "$(( pr_rc != 0 ? pr_rc : 1 ))"
 fi
 
 set +e
