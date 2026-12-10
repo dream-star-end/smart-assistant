@@ -499,6 +499,7 @@ fi
 _exec_locked_merge() {
   local locked_sha="$1"
   local allow_no_inject="${2:-0}"
+  rm -f -- "${pr_view_err_file:-}" "${gov_err_file:-}" 2>/dev/null || true
   if (( has_match_head_commit == 1 || allow_no_inject == 1 )); then
     exec "$REAL_GH" "${argv[@]}"
   fi
@@ -677,10 +678,11 @@ trap cleanup_tmp EXIT
 set +e
 pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,baseRefOid,headRefName,headRefOid,isMergeQueueEnabled 2>"$pr_view_err_file")"
 pr_rc=$?
-if [[ "$pr_rc" -ne 0 ]] && grep -Eqi 'Unknown JSON field:?\s*"?(baseRefOid|isMergeQueueEnabled)"?' "$pr_view_err_file" 2>/dev/null; then
+if [[ "$pr_rc" -ne 0 ]] && grep -Eq '^Unknown JSON field: "(baseRefOid|isMergeQueueEnabled)"$' "$pr_view_err_file" 2>/dev/null; then
   # Compatibility path for older gh CLIs (e.g. Ubuntu gh 2.45.0) whose `gh pr view --json`
   # lacks `baseRefOid` and/or `isMergeQueueEnabled`: resolve selector via universally
-  # supported 5-field `gh pr view`, then fetch the atomic 7-field snapshot via `gh api graphql`.
+  # supported 5-field `gh pr view`, then fetch the atomic 7-field snapshot via `gh api graphql`
+  # pinned explicitly with `--hostname` to the exact host from the resolved PR URL.
   : >"$pr_view_err_file"
   _basic_pr_json="$("$REAL_GH" "${view_base_args[@]}" --json number,url,baseRefName,headRefName,headRefOid 2>"$pr_view_err_file")"
   pr_rc=$?
@@ -706,13 +708,14 @@ if isinstance(num_raw, bool) or not isinstance(num_raw, int) or num_raw <= 0:
     sys.stderr.write(f"invalid PR number in fallback gh pr view: {num_raw!r}\n")
     sys.exit(1)
 
+# Reject host:port per gh 2.45.0 ghinstance.HostnameValidator (no ':' allowed in --hostname).
 m = re.match(
-    r"^https?://([A-Za-z0-9.-]+(?::[0-9]+)?)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/pull/([1-9][0-9]*)/?$",
+    r"^https?://([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/pull/([1-9][0-9]*)/?$",
     url,
     re.IGNORECASE,
 )
 if not m:
-    sys.stderr.write(f"unable to parse canonical PR URL from fallback gh pr view: {url!r}\n")
+    sys.stderr.write(f"unable to parse canonical portless PR URL from fallback gh pr view: {url!r}\n")
     sys.exit(1)
 
 host, owner, repo, url_num_s = m.group(1).lower(), m.group(2), m.group(3), m.group(4)
@@ -738,19 +741,19 @@ PY
       _gql_owner="${_gt[1]:-}"
       _gql_repo="${_gt[2]:-}"
       _gql_num="${_gt[3]:-}"
-      declare -a _gql_cmd=(api graphql)
-      if [[ -n "$_gql_host" && "$_gql_host" != "github.com" ]]; then
-        _gql_cmd+=(--hostname "$_gql_host")
+      if [[ -z "$_gql_host" ]]; then
+        pr_rc=1
+      else
+        _gql_raw="$(
+          "$REAL_GH" api graphql --hostname "$_gql_host" \
+            -f "owner=${_gql_owner}" \
+            -f "name=${_gql_repo}" \
+            -F "number=${_gql_num}" \
+            -f 'query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number url baseRefName baseRefOid headRefName headRefOid isMergeQueueEnabled } } }' \
+            2>>"$pr_view_err_file"
+        )"
+        pr_rc=$?
       fi
-      _gql_raw="$(
-        "$REAL_GH" "${_gql_cmd[@]}" \
-          -f "owner=${_gql_owner}" \
-          -f "name=${_gql_repo}" \
-          -F "number=${_gql_num}" \
-          -f 'query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number url baseRefName baseRefOid headRefName headRefOid isMergeQueueEnabled } } }' \
-          2>>"$pr_view_err_file"
-      )"
-      pr_rc=$?
       if [[ "$pr_rc" -eq 0 && -n "${_gql_raw// /}" ]]; then
         pr_json="$(
           python3 - "$_basic_pr_json" "$_gql_raw" 2>>"$pr_view_err_file" <<'PY'
@@ -766,8 +769,8 @@ except Exception as exc:
 if not isinstance(gql, dict):
     sys.stderr.write("expected JSON object from gh api graphql fallback\n")
     sys.exit(1)
-if gql.get("errors"):
-    sys.stderr.write(f"GraphQL errors in PR metadata query: {json.dumps(gql.get('errors'))}\n")
+if "errors" in gql:
+    sys.stderr.write(f"GraphQL errors key present in PR metadata query: {json.dumps(gql.get('errors'))}\n")
     sys.exit(1)
 
 pr = ((gql.get("data") or {}).get("repository") or {}).get("pullRequest")
@@ -775,9 +778,21 @@ if not isinstance(pr, dict):
     sys.stderr.write("missing data.repository.pullRequest in gh api graphql response\n")
     sys.exit(1)
 
-if pr.get("number") != basic.get("number"):
+b_num = basic.get("number")
+g_num = pr.get("number")
+if isinstance(b_num, bool) or not isinstance(b_num, int) or b_num <= 0:
+    sys.stderr.write(f"invalid integer PR number in fallback gh pr view: {b_num!r}\n")
+    sys.exit(1)
+if isinstance(g_num, bool) or not isinstance(g_num, int) or g_num <= 0:
+    sys.stderr.write(f"invalid integer PR number in gh api graphql response: {g_num!r}\n")
+    sys.exit(1)
+if g_num != b_num:
+    sys.stderr.write(f"PR number changed between gh pr view ({b_num}) and graphql ({g_num})\n")
+    sys.exit(1)
+
+if not isinstance(pr.get("isMergeQueueEnabled"), bool):
     sys.stderr.write(
-        f"PR number changed between gh pr view ({basic.get('number')}) and graphql ({pr.get('number')})\n"
+        f"missing or non-boolean isMergeQueueEnabled in gh api graphql response: {pr.get('isMergeQueueEnabled')!r}\n"
     )
     sys.exit(1)
 
@@ -862,7 +877,11 @@ if not isinstance(doc, dict):
     sys.stderr.write("expected JSON object from gh pr view\n")
     sys.exit(2)
 
-num = str(doc.get("number") or "?")
+num_raw = doc.get("number")
+if isinstance(num_raw, bool) or not isinstance(num_raw, int) or num_raw <= 0:
+    sys.stderr.write(f"invalid PR number in gh pr view response: {num_raw!r}\n")
+    sys.exit(2)
+num = str(num_raw)
 url = str(doc.get("url") or "").strip()
 base_ref = norm_branch(str(doc.get("baseRefName") or ""))
 base_oid = str(doc.get("baseRefOid") or "").strip().lower()
@@ -905,12 +924,18 @@ if is_commercial_trunk and not (df_state == "active" and trunk_norm == base_ref)
     sys.exit(21)
 
 is_protected_trunk = is_commercial_trunk or is_configured_trunk
-is_mq = doc.get("isMergeQueueEnabled") is True
-if is_protected_trunk and is_mq:
-    sys.stderr.write(
-        f"GitHub Merge Queue is enabled on protected trunk {base_ref}; gh pr merge would defer asynchronously via enablePullRequestAutoMerge without re-verifying final merge-group DDL checks\n"
-    )
-    sys.exit(5)
+is_mq = doc.get("isMergeQueueEnabled")
+if is_protected_trunk:
+    if is_mq is True:
+        sys.stderr.write(
+            f"GitHub Merge Queue is enabled on protected trunk {base_ref}; gh pr merge would defer asynchronously via enablePullRequestAutoMerge without re-verifying final merge-group DDL checks\n"
+        )
+        sys.exit(5)
+    if not isinstance(is_mq, bool) or is_mq is not False:
+        sys.stderr.write(
+            f"unknown or non-boolean isMergeQueueEnabled ({is_mq!r}) on protected trunk {base_ref}; explicit false required\n"
+        )
+        sys.exit(6)
 
 vals = [
     "1" if is_protected_trunk else "0",
@@ -938,6 +963,9 @@ elif [[ "$_parse_rc" -eq 4 ]]; then
   exit 1
 elif [[ "$_parse_rc" -eq 5 ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: protected single-trunk PR targets a Merge Queue branch (deferred queue auto-merge is blocked until server-side merge_group DDL status is enforced)\n' >&2
+  exit 1
+elif [[ "$_parse_rc" -eq 6 ]]; then
+  printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: protected single-trunk PR has missing or non-boolean isMergeQueueEnabled metadata (explicit false required)\n' >&2
   exit 1
 elif [[ "$_parse_rc" -ne 0 ]]; then
   printf '✗ [gh-pr-merge-guard] FAIL-CLOSED: malformed PR metadata returned by gh pr view (require valid 40-hex baseRefOid & headRefOid)\n' >&2
