@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ADVISOR_PARENT_BLOCK_REASON,
+  SWARM_UNSUPPORTED_REASON,
   collaborationPutBody,
   continuePrimaryWithoutAdvisor,
   docToUiState,
@@ -505,5 +506,12 @@ describe("legacy container rolling-upgrade skew classifiers", () => {
         body: { error: "collaboration config is not available for internal system agents" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("SWARM_UNSUPPORTED_REASON user-facing copy", () => {
+  it("guides users to models with the swarm icon without leaking internal Antigravity engine codename", () => {
+    expect(SWARM_UNSUPPORTED_REASON).not.toMatch(/Antigravity/i);
+    expect(SWARM_UNSUPPORTED_REASON).toContain("蜂群图标");
   });
 });

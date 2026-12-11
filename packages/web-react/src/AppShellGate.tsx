@@ -64,6 +64,7 @@ const SitePayCheckoutPage = createRetryableLazy(() =>
 );
 
 const SITE_PAY_CHECKOUT_RE = /^\/sites\/pay\/([A-Za-z0-9._-]{1,64})\/?$/;
+export const PUBLIC_CONFIG_RETRY_DELAYS_MS = [1000, 2000, 3000] as const;
 
 function parseSitePayOrderNo(pathname: string): string | null {
   const m = SITE_PAY_CHECKOUT_RE.exec(pathname);
@@ -106,6 +107,7 @@ export function AppShellGate() {
     () => routingEnabled && params.get("panel") === "help",
   );
   const [publicCfg, setPublicCfg] = useState<PublicConfig | null>(null);
+  const [publicCfgError, setPublicCfgError] = useState(false);
   const [publicCfgRetryNonce, setPublicCfgRetryNonce] = useState(0);
 
   const themeState = useTheme();
@@ -178,24 +180,36 @@ export function AppShellGate() {
   } = authState;
 
   // 进入登录页（view=app 且未认证）时拉公开配置：决定 AuthGate 是否渲染真 Turnstile
-  // widget。短暂失败自动重试；停在首页（home）/demo/已登录均不拉。
+  // widget。失败采用 1s -> 2s -> 3s 退避重试最多 3 次，超限后外显 publicCfgError；停在首页（home）/demo/已登录均不拉。
   useEffect(() => {
     if (demo || authed || view !== "app") return;
     void publicCfgRetryNonce;
     let cancelled = false;
     let retryTimer: number | undefined;
-    api
-      .getPublicConfig()
-      .then((c) => {
-        if (!cancelled) {
-          setPublicCfg(c);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          retryTimer = window.setTimeout(() => setPublicCfgRetryNonce((n) => n + 1), 1000);
-        }
-      });
+    let attempt = 0;
+    setPublicCfgError(false);
+
+    const load = () => {
+      api
+        .getPublicConfig()
+        .then((c) => {
+          if (!cancelled) {
+            setPublicCfg(c);
+            setPublicCfgError(false);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (attempt < PUBLIC_CONFIG_RETRY_DELAYS_MS.length) {
+            const delay = PUBLIC_CONFIG_RETRY_DELAYS_MS[attempt++]!;
+            retryTimer = window.setTimeout(load, delay);
+          } else {
+            setPublicCfgError(true);
+          }
+        });
+    };
+    load();
+
     return () => {
       cancelled = true;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
@@ -297,7 +311,11 @@ export function AppShellGate() {
             onCycleTheme={cycle}
             turnstileBypass={publicCfg?.turnstileBypass}
             turnstileSiteKey={publicCfg?.turnstileSiteKey}
-            onRetryPublicConfig={() => setPublicCfgRetryNonce((n) => n + 1)}
+            publicCfgError={publicCfgError}
+            onRetryPublicConfig={() => {
+              setPublicCfgError(false);
+              setPublicCfgRetryNonce((n) => n + 1);
+            }}
             allowRegistration={publicCfg?.allowRegistration ?? true}
             requireEmailVerified={publicCfg?.requireEmailVerified ?? false}
             initialMode={authMode}

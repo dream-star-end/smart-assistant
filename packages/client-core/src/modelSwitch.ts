@@ -4,9 +4,37 @@ import type { PublicModel } from './types'
 /** 用户在「切换中…」时点取消：在途压缩切换撤回，保留原模型。 */
 export const MODEL_SWITCH_CANCELLED_MESSAGE = '已取消切换，仍保留原模型'
 
+/** 目标模型窗口安全水位比例：估算上下文超出 targetWindow * 0.75 时才要求压缩或新建会话。 */
+export const MODEL_SWITCH_CONTEXT_SAFE_RATIO = 0.75
+export const DEFAULT_STANDARD_CONTEXT_WINDOW = 200_000
+export const DEFAULT_FRESH_SESSION_TARGET_WINDOW = 200_000
+
+export type ModelSwitchContextInput = {
+  estimatedContextTokens?: number | null
+  targetWindow?: number | null
+}
+
 export type ModelSwitchCompactionReason = {
   visionDowngrade: boolean
   contextDowngrade: boolean
+}
+
+function extractEstimatedContextTokens(
+  input?: number | ModelSwitchContextInput | null,
+): number | null {
+  const raw = typeof input === 'number' ? input : input?.estimatedContextTokens
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null
+}
+
+function extractExplicitTargetWindow(
+  input?: number | ModelSwitchContextInput | null,
+): number | null {
+  if (typeof input !== 'object' || input === null) return null
+  return typeof input.targetWindow === 'number' &&
+    Number.isFinite(input.targetWindow) &&
+    input.targetWindow > 0
+    ? input.targetWindow
+    : null
 }
 
 export function modelSwitchCompactionReason(
@@ -14,27 +42,40 @@ export function modelSwitchCompactionReason(
   sourceModelId: string | undefined,
   targetModelId: string,
   hasConversationContent: boolean,
+  contextInput?: number | ModelSwitchContextInput | null,
 ): ModelSwitchCompactionReason | null {
   if (!hasConversationContent || !sourceModelId || sourceModelId === targetModelId) return null
   const source = models.find((model) => model.id === sourceModelId)
   const target = models.find((model) => model.id === targetModelId)
   if (!source || !target) return null
   const visionDowngrade = source.supports_vision === true && target.supports_vision === false
-  const sourceWindow = typeof source.context_window === 'number' ? source.context_window : null
-  const targetWindow = typeof target.context_window === 'number' ? target.context_window : null
+  const sourceWindow =
+    typeof source.context_window === 'number' && source.context_window > 0
+      ? source.context_window
+      : null
+  const targetWindow =
+    typeof target.context_window === 'number' && target.context_window > 0
+      ? target.context_window
+      : null
   const explicitLongToStandardVariant =
     sourceModelId.endsWith('-1m') && sourceModelId.slice(0, -3) === targetModelId
-  const contextDowngrade =
+  const windowShrink =
     explicitLongToStandardVariant ||
     (sourceWindow !== null && targetWindow !== null && sourceWindow > targetWindow)
+  const estimatedTokens = extractEstimatedContextTokens(contextInput)
+  const effectiveTargetWindow =
+    targetWindow ?? extractExplicitTargetWindow(contextInput) ?? DEFAULT_STANDARD_CONTEXT_WINDOW
+  const contextDowngrade =
+    windowShrink &&
+    (estimatedTokens === null ||
+      estimatedTokens > effectiveTargetWindow * MODEL_SWITCH_CONTEXT_SAFE_RATIO)
   return visionDowngrade || contextDowngrade ? { visionDowngrade, contextDowngrade } : null
 }
 
 /**
- * Opus / Fable(Cursor 引擎的 Anthropic 家族)只允许在**新会话**里启用:已有会话若正在
- * 用其他模型,切过去意味着首轮要把全部历史一次性喂给新模型——初始上下文过大,且无法
- * 命中提示缓存,费用与等待都明显变差。产品决策:此时不切换,弹窗说明并给「新建会话」
- * 快捷入口(新会话以目标模型起手)。Opus ↔ Fable 互切、以及空会话不受此限。
+ * Opus / Fable(Cursor 引擎的 Anthropic 家族)在长上下文非 Opus/Fable 会话中切入时，首轮需一次性重建
+ * 大量历史且无法命中提示缓存；仅当未提供估算水位（兼容旧调用）或估算上下文超出目标窗口安全阈值
+ * (`targetWindow * 0.75`) 时才要求新建会话，避免 1 句话短对话被一刀切拦死。Opus ↔ Fable 互切及空会话不受限。
  */
 const FRESH_SESSION_ONLY_FAMILY = /^(opus|fable)(-|$)/
 
@@ -47,9 +88,24 @@ export function freshSessionRequiredForSwitch(
   sourceModelId: string | undefined,
   targetModelId: string,
   hasConversationContent: boolean,
+  contextInput?: number | (ModelSwitchContextInput & { models?: readonly PublicModel[] }) | null,
 ): boolean {
   if (!hasConversationContent || !sourceModelId || sourceModelId === targetModelId) return false
-  return !isFreshSessionOnlyModel(sourceModelId) && isFreshSessionOnlyModel(targetModelId)
+  if (isFreshSessionOnlyModel(sourceModelId) || !isFreshSessionOnlyModel(targetModelId)) {
+    return false
+  }
+  const estimatedTokens = extractEstimatedContextTokens(contextInput)
+  if (estimatedTokens === null) return true
+  const modelWindow =
+    typeof contextInput === 'object' && contextInput !== null && Array.isArray(contextInput.models)
+      ? contextInput.models.find((model) => model.id === targetModelId)?.context_window
+      : undefined
+  const effectiveTargetWindow =
+    extractExplicitTargetWindow(contextInput) ??
+    (typeof modelWindow === 'number' && modelWindow > 0
+      ? modelWindow
+      : DEFAULT_FRESH_SESSION_TARGET_WINDOW)
+  return estimatedTokens > effectiveTargetWindow * MODEL_SWITCH_CONTEXT_SAFE_RATIO
 }
 
 export type FreshSessionSwitchNotice = {

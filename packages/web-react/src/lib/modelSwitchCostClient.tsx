@@ -63,7 +63,7 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
       <p>{SWITCH_COST_WARNING}</p>
       {q.mode === 'risk' ? (
         <>
-          <p className="font-medium text-foreground">无法预估本轮费用</p>
+          <p className="font-medium text-fg">无法预估本轮费用</p>
           <p>
             当前输入或重建上下文缺少可靠计数，切换后第一轮可能明显更贵。确认后将使用 {q.targetName}
             。
@@ -81,7 +81,7 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
           <p>
             目标模型：{q.targetName} · 当前上下文约 {number(q.contextTokens ?? 0)} tokens
           </p>
-          <p className="font-medium text-foreground">
+          <p className="font-medium text-fg">
             直接切换首轮约 {number(q.targetCost.expectedCredits)} 积分（
             {number(q.targetCost.lowCredits)}–{number(q.targetCost.highCredits)}）
           </p>

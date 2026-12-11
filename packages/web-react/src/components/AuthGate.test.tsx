@@ -740,3 +740,76 @@ describe("AuthGate — 实时密码匹配提示与安全区流式顶栏(OCV5-838
     expect(header?.className).toContain("pt-[env(safe-area-inset-top,0px)]");
   });
 });
+
+describe("AuthGate — 弱网公开安全配置失败 / 超时止血(UX-1)", () => {
+  test("publicCfgError=true 时自动解除 loginPending，渲染明确失败提示与「重新加载」按钮", () => {
+    const retry = vi.fn();
+    const onLogin = vi.fn();
+    const { rerender } = render(
+      <AuthGate {...base} onLogin={onLogin} onRetryPublicConfig={retry} />,
+    );
+    fill();
+    const submit = screen.getByRole("button", { name: "登录" });
+    fireEvent.click(submit);
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveTextContent("正在准备登录…");
+
+    rerender(
+      <AuthGate {...base} onLogin={onLogin} onRetryPublicConfig={retry} publicCfgError />,
+    );
+    expect(screen.getByText("安全配置加载失败，请检查网络后重试")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+    const unlockedSubmit = screen.getByRole("button", { name: "登录" });
+    expect(unlockedSubmit).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(onLogin).not.toHaveBeenCalled();
+  });
+
+  test("loginPending 超过 6s 自动解除锁定并展示安全配置加载失败提示", () => {
+    vi.useFakeTimers();
+    try {
+      const retry = vi.fn();
+      const onLogin = vi.fn();
+      render(<AuthGate {...base} onLogin={onLogin} onRetryPublicConfig={retry} />);
+      fill();
+      const submit = screen.getByRole("button", { name: "登录" });
+      fireEvent.click(submit);
+      expect(submit).toBeDisabled();
+      expect(submit).toHaveTextContent("正在准备登录…");
+
+      act(() => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(screen.getByText("安全配置加载失败，请检查网络后重试")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "登录" })).not.toBeDisabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+      expect(retry).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("注册与找回密码模式在公开配置未就绪时显示「正在加载安全验证…」，不再写死「正在准备登录…」", () => {
+    render(
+      <AuthGate
+        {...base}
+        onLogin={vi.fn()}
+        onRegister={vi.fn()}
+        onRequestReset={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("正在准备登录…");
+
+    fireEvent.click(screen.getByRole("button", { name: "立即注册" }));
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载安全验证…");
+    expect(screen.getByRole("status")).not.toHaveTextContent("正在准备登录");
+
+    fireEvent.click(screen.getByRole("button", { name: "去登录" }));
+    fireEvent.click(screen.getByRole("button", { name: "忘记密码？" }));
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载安全验证…");
+    expect(screen.getByRole("status")).not.toHaveTextContent("正在准备登录");
+  });
+});

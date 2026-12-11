@@ -1,7 +1,7 @@
 import { COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL, type ContextTierFamily, type CursorContextTier, type CursorEngineFamilyId, DEFAULT_CURSOR_CONTEXT_TIER, type PlatformReasoningEffort, contextFamilyByModelId, cursorFamilySupportsContextTier, cursorFamilySupportsFast } from "@openclaude/protocol/engineModels";
 import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber, supportedServiceTiers } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
+import { type CSSProperties, useEffect, useRef, useState } from 'react'
 import type { ViewportClass } from '../hooks/useMdViewport'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
@@ -34,38 +34,38 @@ import {
   CostMark,
   ModelNameWithTags,
   ModelSelectorExtras,
-  parseModelDisplayMeta,
 } from './ModelSelectorExtras'
+import {
+  MODEL_FAMILY_GROUP_LABELS,
+  ModelPickerDoneBar,
+  ModelPickerSearchBox,
+  ModelPickerSearchEmpty,
+  ModelPickerSheetHeader,
+  PickerItem,
+  PickerLabel,
+  PickerSeparator,
+  type PickerMode,
+  groupUsableByFamily,
+  isDegradedRow,
+  isLockedRow,
+  lockedPlainLabel,
+  matchesModelPickerRow,
+  promoLabelOf,
+  rowFamily,
+  rowKey,
+} from './ModelSelectorSearch'
 import './modelSelector.css'
 import {
   Badge,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   Sheet,
   useConfirm,
 } from './ui'
 import { SolarIcon } from './ui/SolarIcons'
-import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
+import { ModelFamilyIcon, detectModelFamily } from './ui/ModelFamilyIcons'
 import { isAntigravityModelForUi } from '../lib/chat/swarmDetect'
 
-type PickerMode = 'menu' | 'sheet'
 type ShortViewportTab = 'models' | 'extras'
-
-const MODEL_FAMILY_GROUP_LABELS: Record<ModelFamilyKind, string> = {
-  claude: 'Claude',
-  gemini: 'Gemini',
-  gpt: 'GPT',
-  orchestrator: 'Orchestrator',
-  grok: 'Grok',
-  deepseek: 'DeepSeek',
-  kimi: 'Kimi',
-  qwen: 'Qwen',
-  glm: 'GLM',
-  minimax: 'MiniMax',
-  default: '其他模型',
-}
 
 export type ModelSelectorPanelProps = {
   mode: PickerMode
@@ -113,160 +113,9 @@ export type ModelSelectorPanelProps = {
   align?: 'start' | 'center' | 'end'
 }
 
-function PickerItem({
-  mode,
-  disabled,
-  onSelect,
-  className,
-  style,
-  children,
-  ...rest
-}: {
-  mode: PickerMode
-  disabled?: boolean
-  onSelect?: (event: { preventDefault: () => void }) => void
-  className?: string
-  style?: CSSProperties
-  children: ReactNode
-  title?: string
-  'data-model-id'?: string
-  'data-locked'?: string
-  'data-cursor-family'?: string
-  'data-context-family'?: string
-  'data-grok-family'?: string
-  'data-collapsed-group'?: string
-  'aria-expanded'?: boolean
-}) {
-  if (mode === 'menu') {
-    return (
-      <DropdownMenuItem
-        disabled={disabled}
-        onSelect={onSelect}
-        className={className}
-        style={style}
-        {...rest}
-      >
-        {children}
-      </DropdownMenuItem>
-    )
-  }
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      disabled={disabled}
-      onClick={() => onSelect?.({ preventDefault() {} })}
-      style={style}
-      className={cn(
-        'flex min-h-11 w-full cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-body outline-none transition-colors',
-        'hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-        'disabled:pointer-events-none disabled:opacity-50',
-        className,
-      )}
-      {...rest}
-    >
-      {children}
-    </button>
-  )
-}
-
-function PickerLabel({
-  mode,
-  className,
-  children,
-  ...rest
-}: {
-  mode: PickerMode
-  className?: string
-  children: ReactNode
-  'data-recent-group'?: string
-  'data-family-group'?: string
-}) {
-  if (mode === 'menu') {
-    return (
-      <DropdownMenuLabel className={className} {...rest}>
-        {children}
-      </DropdownMenuLabel>
-    )
-  }
-  return (
-    <div
-      className={cn(
-        'flex items-center justify-between gap-2 px-2.5 py-1.5 text-caption font-medium text-faint',
-        className,
-      )}
-      {...rest}
-    >
-      {children}
-    </div>
-  )
-}
-
-function PickerSeparator({ mode }: { mode: PickerMode }) {
-  if (mode === 'menu') return <DropdownMenuSeparator />
-  return <div role="separator" className="my-1.5 h-px bg-border/80" />
-}
-
-function promoLabelOf(model: { promo_label?: unknown } | undefined): string | undefined {
-  const value = model?.promo_label
-  return typeof value === 'string' && value.trim() ? value : undefined
-}
-
 function PromoBadge({ label, className }: { label?: string; className?: string }) {
   if (!label) return null
   return <Badge tone="warning" className={className}>{label}</Badge>
-}
-
-function lockedPlainLabel(model: LockedPublicModel): string {
-  return typeof model.display_name === 'string' && model.display_name.trim()
-    ? model.display_name
-    : model.id
-}
-
-function isLockedRow(row: ModelPickerRow): boolean {
-  return row.kind === 'locked-plain' || row.kind === 'locked-cursor-family'
-}
-
-function isDegradedRow(row: ModelPickerRow): boolean {
-  if (row.kind === 'plain') return isDegraded(row.model)
-  if (row.kind === 'locked-plain' || row.kind === 'locked-cursor-family') return false
-  return row.row.members.length > 0 && row.row.members.every(isDegraded)
-}
-
-function rowFamily(row: ModelPickerRow): ModelFamilyKind {
-  if (row.kind === 'plain') return detectModelFamily(`${row.model.id} ${modelLabel(row.model)}`)
-  if (row.kind === 'context-family') return detectModelFamily(`${row.row.family} ${row.row.label}`)
-  if (row.kind === 'locked-plain') {
-    return detectModelFamily(`${row.model.id} ${lockedPlainLabel(row.model)}`)
-  }
-  if (row.kind === 'grok-build-family') return 'grok'
-  if (row.kind === 'locked-cursor-family') {
-    return detectModelFamily(`${row.row.representative.id} ${row.row.label}`)
-  }
-  return detectModelFamily(`${row.row.family} ${row.row.label}`)
-}
-
-function rowKey(row: ModelPickerRow): string {
-  if (row.kind === 'plain') return `plain:${row.model.id}`
-  if (row.kind === 'locked-plain') return `locked-plain:${row.model.id}`
-  if (row.kind === 'locked-cursor-family') return `locked-cursor-family:${row.row.family}`
-  return `${row.kind}:${row.row.family}`
-}
-
-function groupUsableByFamily(rows: readonly ModelPickerRow[]) {
-  const groups: Array<{ family: ModelFamilyKind; rows: ModelPickerRow[] }> = []
-  const byFamily = new Map<ModelFamilyKind, ModelPickerRow[]>()
-  for (const row of rows) {
-    const family = rowFamily(row)
-    let list = byFamily.get(family)
-    if (!list) {
-      list = []
-      byFamily.set(family, list)
-      groups.push({ family, rows: list })
-    }
-    list.push(row)
-  }
-  return groups
 }
 
 /**
@@ -432,29 +281,41 @@ export function ModelSelectorPanel({
     showSwarmMode
 
   const [shortTab, setShortTab] = useState<ShortViewportTab>('models')
+  const [searchQuery, setSearchQuery] = useState('')
+  const listContainerRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (open || !hasExtras) setShortTab('models')
+    if (!open) setSearchQuery('')
   }, [open, hasExtras])
 
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
 
-  const rememberAndSelect = (id: string) => {
+  const rememberAndSelect = (id: string, event?: { preventDefault: () => void }) => {
     writeRecentModel(id)
     setRecentTick((n) => n + 1)
     onSelect(id)
-    onOpenChange(false)
+    if (hasExtras) {
+      event?.preventDefault()
+    } else {
+      onOpenChange(false)
+    }
   }
 
   const selectCursor = (
     family: CursorEngineFamilyId,
     members: PublicModel[],
     next?: { effort?: PlatformReasoningEffort | null; fast?: boolean },
+    event?: { preventDefault: () => void },
   ) => {
     const id = resolveCursorPickerSelection(members, family, selectedId, next)
-    if (id) rememberAndSelect(id)
+    if (id) rememberAndSelect(id, event)
   }
 
-  const selectContext = async (spec: ContextTierFamily, members: PublicModel[], next?: { longContext?: boolean }) => {
+  const selectContext = async (
+    spec: ContextTierFamily,
+    members: PublicModel[],
+    next?: { longContext?: boolean },
+  ) => {
     const id = resolveContextPickerSelection(members, spec, selectedId, next)
     if (!id || id === selectedId) return
     if (longContextCostConfirmationRequired(selectedId, id)) {
@@ -518,7 +379,7 @@ export function ModelSelectorPanel({
           disabled={degraded}
           title={raw}
           style={rowStyle}
-          onSelect={degraded ? undefined : () => rememberAndSelect(m.id)}
+          onSelect={degraded ? undefined : (event) => rememberAndSelect(m.id, event)}
           className={cn(baseRowCls, active && !degraded && activeRowCls)}
         >
           <span className="flex min-w-0 items-center gap-2.5">
@@ -567,7 +428,8 @@ export function ModelSelectorPanel({
           onSelect={
             degraded
               ? undefined
-              : () => {
+              : (event) => {
+                  if (hasExtras) event.preventDefault()
                   void selectContext(row.row.spec, row.row.members)
                 }
           }
@@ -642,8 +504,8 @@ export function ModelSelectorPanel({
           onSelect={
             degraded
               ? undefined
-              : () => {
-                  if (representative) rememberAndSelect(representative)
+              : (event) => {
+                  if (representative) rememberAndSelect(representative, event)
                 }
           }
           className={cn(baseRowCls, familyActive && !degraded && activeRowCls)}
@@ -716,7 +578,7 @@ export function ModelSelectorPanel({
         disabled={degraded}
         title={raw}
         style={rowStyle}
-        onSelect={degraded ? undefined : () => selectCursor(row.row.family, row.row.members)}
+        onSelect={degraded ? undefined : (event) => selectCursor(row.row.family, row.row.members, undefined, event)}
         className={cn(baseRowCls, familyActive && !degraded && activeRowCls)}
       >
         <span className="flex min-w-0 items-center gap-2.5">
@@ -733,14 +595,29 @@ export function ModelSelectorPanel({
     )
   }
 
+  const isSearching = searchQuery.trim().length > 0
   const recentKeySet = new Set(recentRows.map(rowKey))
-  const dedupedVisibleRows = visibleRows.filter((r) => !recentKeySet.has(rowKey(r)))
-  const dedupedCollapsedRows = collapsedRows.filter((r) => !recentKeySet.has(rowKey(r)))
+  const baseVisibleRows = isSearching
+    ? rows.filter((r) => matchesModelPickerRow(r, searchQuery, models))
+    : visibleRows.filter((r) => !recentKeySet.has(rowKey(r)))
+  const dedupedVisibleRows = baseVisibleRows
+  const dedupedCollapsedRows = isSearching
+    ? []
+    : collapsedRows.filter((r) => !recentKeySet.has(rowKey(r)))
   const usableVisibleRows = dedupedVisibleRows.filter((r) => !isLockedRow(r) && !isDegradedRow(r))
   const lockedVisibleRows = dedupedVisibleRows.filter(isLockedRow)
   const degradedVisibleRows = dedupedVisibleRows.filter(isDegradedRow)
   const familyGroups = groupUsableByFamily(usableVisibleRows)
   const showFamilyGroups = familyGroups.length >= 2 && usableVisibleRows.length >= 3
+  const searchEmpty = isSearching && dedupedVisibleRows.length === 0
+
+  const searchBar = (
+    <ModelPickerSearchBox
+      value={searchQuery}
+      onChange={setSearchQuery}
+      listContainerRef={listContainerRef}
+    />
+  )
 
   const notes = selectedDegraded ? (
     <div
@@ -758,9 +635,11 @@ export function ModelSelectorPanel({
     </div>
   ) : null
 
-  const list = (
+  const list = searchEmpty ? (
+    <ModelPickerSearchEmpty onClear={() => setSearchQuery('')} />
+  ) : (
     <>
-      {recentRows.length > 0 && (
+      {!isSearching && recentRows.length > 0 && (
         <>
           <PickerLabel
             mode={mode}
@@ -884,7 +763,6 @@ export function ModelSelectorPanel({
   }
 
   const selectedFamily = detectModelFamily(`${selectedId ?? ''} ${label}`)
-  const headerDisplay = parseModelDisplayMeta(label, selectedId, selectedFamily)
 
   if (mode === 'sheet') {
     const useShortTabs = shortViewport && hasExtras
@@ -912,70 +790,17 @@ export function ModelSelectorPanel({
           )}
         >
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="model-picker-sheet">
-            <div className="model-picker-sheet-header flex shrink-0 items-center gap-3 border-b border-border/80 px-4 pb-3 pt-2 pr-12">
-              <span
-                aria-hidden
-                data-testid="model-picker-sheet-icon"
-                className="oc-icon-badge oc-icon-badge-accent oc-breathe-aura size-9 rounded-md"
-              >
-                <ModelFamilyIcon family={selectedFamily} size={18} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-title font-semibold tracking-tight text-fg">选择对话模型</p>
-                <div
-                  className="mt-0.5 flex items-center gap-1.5 truncate text-meta text-muted"
-                  title={label}
-                  data-testid="model-picker-sheet-subtitle"
-                >
-                  <span className="truncate">
-                    {headerDisplay.cleanName}
-                    {tierLabel ? ` · ${tierLabel}` : ''}
-                  </span>
-                  {headerDisplay.tags.map((tag) => (
-                    <span
-                      key={tag.label}
-                      aria-hidden="true"
-                      className={cn(
-                        'inline-flex shrink-0 items-center rounded-full px-1.5 py-px text-micro font-medium leading-tight',
-                        tag.tone === 'info' && 'model-picker-tag-info',
-                        tag.tone === 'accent' && 'model-picker-tag-accent',
-                        tag.tone === 'neutral' && 'model-picker-tag-neutral',
-                      )}
-                    >
-                      {tag.label}
-                    </span>
-                  ))}
-                  {(swarmMode || (collabMode === 'swarm' && swarmSupported)) && (
-                    <span
-                      data-testid="model-picker-sheet-swarm-tag"
-                      className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
-                    >
-                      <SolarIcon name="swarm" size={11} tone="inherit" />
-                      <span>蜂群</span>
-                    </span>
-                  )}
-                  {collabMode === 'team' && (
-                    <span
-                      data-testid="model-picker-sheet-collab-tag"
-                      className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
-                    >
-                      <SolarIcon name="team" size={11} tone="inherit" />
-                      <span>圆桌</span>
-                    </span>
-                  )}
-                  {collabMode === 'advisor' && (
-                    <span
-                      data-testid="model-picker-sheet-collab-tag"
-                      className="model-picker-tag-info inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
-                    >
-                      <SolarIcon name="advisor" size={11} tone="inherit" />
-                      <span>顾问</span>
-                    </span>
-                  )}
-                  <CostMark model={selected} multiplier={effectiveMultiplier} />
-                </div>
-              </div>
-            </div>
+            <ModelPickerSheetHeader
+              selectedFamily={selectedFamily}
+              label={label}
+              tierLabel={tierLabel}
+              selectedId={selectedId}
+              selected={selected}
+              effectiveMultiplier={effectiveMultiplier}
+              swarmMode={swarmMode}
+              collabMode={collabMode}
+              swarmSupported={swarmSupported}
+            />
 
             {useShortTabs ? (
               <>
@@ -1029,7 +854,9 @@ export function ModelSelectorPanel({
                     aria-labelledby="model-picker-tab-models"
                     className="flex min-h-0 flex-1 flex-col"
                   >
+                    {searchBar}
                     <div
+                      ref={listContainerRef}
                       role="menu"
                       data-testid="model-picker-sheet-scroll"
                       className="model-picker-sheet-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2.5 py-2.5"
@@ -1049,6 +876,7 @@ export function ModelSelectorPanel({
                     <ModelSelectorExtras layout="tab" {...sharedExtrasProps} />
                   </div>
                 )}
+                <ModelPickerDoneBar onDone={() => onOpenChange(false)} className="bg-bg/85" />
               </>
             ) : useWideTwoColSheet ? (
               <div
@@ -1065,8 +893,10 @@ export function ModelSelectorPanel({
                   >
                     对话模型
                   </PickerLabel>
+                  {searchBar}
                   {notes}
                   <div
+                    ref={listContainerRef}
                     role="menu"
                     data-testid="model-picker-sheet-scroll"
                     className="model-picker-sheet-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2.5 py-2"
@@ -1083,7 +913,9 @@ export function ModelSelectorPanel({
               </div>
             ) : (
               <>
+                {searchBar}
                 <div
+                  ref={listContainerRef}
                   role="menu"
                   data-testid="model-picker-sheet-scroll"
                   className="model-picker-sheet-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2.5 py-2.5"
@@ -1092,14 +924,17 @@ export function ModelSelectorPanel({
                   {list}
                 </div>
                 {hasExtras && (
-                  <div
-                    role="region"
-                    aria-label="执行参数"
-                    data-testid="model-picker-extras-dock"
-                    className="model-picker-extras-dock shrink-0 overflow-y-auto overscroll-contain border-t border-border/80 bg-bg/75 px-3.5 py-3"
-                  >
-                    <ModelSelectorExtras layout="dock" {...sharedExtrasProps} />
-                  </div>
+                  <>
+                    <div
+                      role="region"
+                      aria-label="执行参数"
+                      data-testid="model-picker-extras-dock"
+                      className="model-picker-extras-dock shrink-0 overflow-y-auto overscroll-contain border-t border-border/80 bg-bg/75 px-3.5 py-3"
+                    >
+                      <ModelSelectorExtras layout="dock" {...sharedExtrasProps} />
+                    </div>
+                    <ModelPickerDoneBar onDone={() => onOpenChange(false)} className="bg-bg/85" />
+                  </>
                 )}
               </>
             )}
@@ -1132,8 +967,10 @@ export function ModelSelectorPanel({
               >
                 对话模型
               </PickerLabel>
+              {searchBar}
               {notes}
               <div
+                ref={listContainerRef}
                 data-testid="model-picker-list-scroll"
                 className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-1.5"
               >
@@ -1169,8 +1006,10 @@ export function ModelSelectorPanel({
         >
           对话模型
         </PickerLabel>
+        {searchBar}
         {notes}
         <div
+          ref={listContainerRef}
           data-testid="model-picker-list-scroll"
           className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
         >
