@@ -133,15 +133,10 @@ test('session write operations enforce low/medium/high tiers and emit session ef
   ])
   assert.equal(moved.result?.effectReference, 'session:sess-owned-01')
 
-  // Medium-risk model update rejected for applyDirect, succeeds via prepare+confirm
-  await assert.rejects(
-    service.applyDirect(actor, 'sessions.model.update', { sessionId: 'sess-owned-01', modelId: 'claude-opus' }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  const modelRes = await prepareAndConfirm(service, actor, principal, 'sessions.model.update', { sessionId: 'sess-owned-01', modelId: 'claude-opus' })
-  assert.equal(modelRes.detail.preview?.riskTier, 'medium')
-  assert.equal(modelRes.confirmed.state, 'succeeded')
-  assert.equal(modelRes.confirmed.result?.effectReference, 'session:sess-owned-01')
+  // Low-risk reversible model update executes directly with audit receipt (ODF-06)
+  const modelRes = await service.applyDirect(actor, 'sessions.model.update', { sessionId: 'sess-owned-01', modelId: 'claude-opus' }, randomUUID())
+  assert.equal(modelRes.state, 'succeeded')
+  assert.equal(modelRes.result?.effectReference, 'session:sess-owned-01')
 
   // High-risk delete rejected for applyDirect, destructive preview on prepare, fires callback on confirm
   await assert.rejects(
@@ -238,7 +233,7 @@ test('feedback.submit executes directly at low risk and writes feedback receipt'
   assert.equal(res.result?.effectReference, 'feedback:9001')
 })
 
-test('plugins.list and plugins.toggle sanitize output and update preference lists under confirmation', async t => {
+test('plugins.list and plugins.toggle sanitize output and update preference lists directly at low risk', async t => {
   const saved: unknown[] = []
   const { registry, service } = makeService(t, pluginOperations({
     authorize: async () => {},
@@ -265,14 +260,9 @@ test('plugins.list and plugins.toggle sanitize output and update preference list
   assert.equal(list.local_plugins[0]?.enabled, false)
   assert.equal(list.runtime_plugins[0]?.connected_accounts, 1)
 
-  await assert.rejects(
-    service.applyDirect(actor, 'plugins.toggle', { slug: 'ths', enabled: true }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  const toggled = await prepareAndConfirm(service, actor, principal, 'plugins.toggle', { slug: 'ths', enabled: true })
-  assert.equal(toggled.detail.preview?.riskTier, 'medium')
-  assert.equal(toggled.confirmed.state, 'succeeded')
-  assert.equal(toggled.confirmed.result?.effectReference, 'plugin:ths')
+  const toggled = await service.applyDirect(actor, 'plugins.toggle', { slug: 'ths', enabled: true }, randomUUID())
+  assert.equal(toggled.state, 'succeeded')
+  assert.equal(toggled.result?.effectReference, 'plugin:ths')
   assert.deepEqual(saved[0], { disabled_plugins: [], enabled_plugins: ['ths'] })
 })
 

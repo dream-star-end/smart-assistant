@@ -1,4 +1,4 @@
-/** Plugin list (read) and enable/disable toggle (medium write via user_preferences). */
+/** Plugin list (read) and enable/disable toggle (low-risk reversible write via user_preferences). */
 import { z } from 'zod'
 import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
@@ -106,7 +106,7 @@ export function pluginOperations(deps: PluginOperationDeps): SystemOperation[] {
     },
     {
       id: 'plugins.toggle', version: 1, topic: 'plugins', title: '启用或停用插件',
-      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
       schema: toggleInput, frozenSchema: toggleFrozen,
       input: { slug: 'plugin slug from plugins.list', enabled: 'boolean (true = enable, false = disable)' },
       authorize: deps.authorize,

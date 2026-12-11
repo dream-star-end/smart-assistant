@@ -200,9 +200,12 @@ export async function handleLogin(
   const native = isNativeClientMode(req, body);
   const nativeDevice = native ? parseNativeDeviceInput(body) : null;
   const loginEmail = (body as { email?: unknown } | null)?.email;
-  if (typeof loginEmail === "string" && loginEmail.length > 0) {
+  if (typeof loginEmail === "string" && loginEmail.trim().length > 0) {
+    const emailHash = hashEmailForRateLimit(loginEmail);
+    const ipAccountCfg = deps.rateLimits?.loginIpAccount ?? DEFAULT_RATE_LIMITS.loginIpAccount;
+    await enforceRateLimit(deps, ipAccountCfg, `${ctx.clientIp}:${emailHash}`);
     const emailCfg = deps.rateLimits?.loginEmail ?? DEFAULT_RATE_LIMITS.loginEmail;
-    await enforceRateLimit(deps, emailCfg, hashEmailForRateLimit(loginEmail));
+    await enforceRateLimit(deps, emailCfg, emailHash);
   }
   try {
     const result = await login(body, {

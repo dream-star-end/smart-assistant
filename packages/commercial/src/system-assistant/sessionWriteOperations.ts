@@ -212,7 +212,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     },
     {
       id: 'sessions.model.update', version: 1, topic: 'models', title: '切换指定会话的模型',
-      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
       schema: modelInput, frozenSchema: modelFrozen,
       input: { sessionId: 'owned session ID', modelId: 'available model ID from models.available.list' },
       authorize: deps.authorize,

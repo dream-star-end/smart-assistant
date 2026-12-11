@@ -152,6 +152,7 @@ export interface CommercialHttpDeps {
   rateLimits?: Partial<{
     register: RateLimitConfig;
     login: RateLimitConfig;
+    loginIpAccount: RateLimitConfig;
     loginEmail: RateLimitConfig;
     requestReset: RateLimitConfig;
     resendVerify: RateLimitConfig;
@@ -193,7 +194,8 @@ export interface CommercialHttpDeps {
 
 export const DEFAULT_RATE_LIMITS = {
   register: { scope: "register", windowSeconds: 60, max: 5 } satisfies RateLimitConfig,
-  login: { scope: "login", windowSeconds: 60, max: 5 } satisfies RateLimitConfig,
+  login: { scope: "login", windowSeconds: 60, max: 30 } satisfies RateLimitConfig,
+  loginIpAccount: { scope: "login_ip_account", windowSeconds: 60, max: 5 } satisfies RateLimitConfig,
   loginEmail: { scope: "login_email", windowSeconds: 1800, max: 20 } satisfies RateLimitConfig,
   requestReset: { scope: "request_reset", windowSeconds: 60, max: 3 } satisfies RateLimitConfig,
   resendVerify: { scope: "resend_verify", windowSeconds: 60, max: 3 } satisfies RateLimitConfig,
