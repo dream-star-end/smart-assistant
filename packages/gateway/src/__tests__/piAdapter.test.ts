@@ -789,6 +789,14 @@ describe('PiAdapter & piPlatform', () => {
         assert.equal(mcpJson.mcpServers['openclaude-memory'].timeout, 3600)
       }
 
+      const modelsJson = JSON.parse(readFileSync(join(proj.launchAgentDir, 'models.json'), 'utf8')) as {
+        providers: Record<string, { modelOverrides: Record<string, { contextWindow: number }> }>
+      }
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-4-neon']?.contextWindow, 500_000)
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-4-carbon']?.contextWindow, 500_000)
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-4-hydrogen']?.contextWindow, 500_000)
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-3.5-flash-lite']?.contextWindow, 500_000)
+
       // Create a Pi session JSONL file and verify resumeArtifacts locates it
       const sessFile = join(proj.sessionDir, '2026-12-10T18-00-00-000Z_pi-sess-abc.jsonl')
       writeFileSync(sessFile, '{"type":"session","id":"pi-sess-abc"}\n', 'utf8')

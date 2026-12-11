@@ -878,7 +878,7 @@ describe('OCV5-879: Antigravity swarm upstream reverse-mapping and allowlist uni
 })
 
 describe('Pi engine model authority', () => {
-  test('pins four Google AI Ultra models, transport mappings, 1M context, and reasoning policies', () => {
+  test('pins four Google AI Ultra models, transport mappings, 500k context, and reasoning policies', () => {
     assert.deepEqual(PI_ENGINE_MODEL_IDS, [
       'pi-gemini-4-neon',
       'pi-gemini-4-carbon',
@@ -891,7 +891,7 @@ describe('Pi engine model authority', () => {
 
     for (const spec of specs) {
       assert.equal(spec.providerId, 'google-ai-ultra')
-      assert.equal(spec.contextWindow, 1_048_576)
+      assert.equal(spec.contextWindow, 500_000)
       assert.equal(spec.supportsVision, true)
       assert.equal(isPiEngineModel(spec.id), true)
       assert.equal(piTransportModelId(spec.id), spec.upstreamModelId)

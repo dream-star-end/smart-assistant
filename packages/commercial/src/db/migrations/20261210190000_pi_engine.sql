@@ -19,7 +19,7 @@ INSERT INTO model_catalog (
   capability_profile, capability_schema_version, state
 )
 SELECT
-  v.model_id, 'pi', 'pi', v.upstream_model_id, 1048576,
+  v.model_id, 'pi', 'pi', v.upstream_model_id, 500000,
   v.capability_profile, 1, 'staged'
 FROM (VALUES
   (

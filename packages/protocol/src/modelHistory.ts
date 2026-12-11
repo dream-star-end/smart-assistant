@@ -25,8 +25,8 @@ export const CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 200_000
 /** Antigravity CLI / unknown-window engines still need a finite transport bound
  * so archive chunk walks never materialize hundreds of MB in memory. */
 export const ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 200_000
-/** Pi CLI Gemini models expose a 1M token context window. */
-export const PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 1_048_576
+/** Pi CLI Gemini models are capped to a 500k token context window on platform. */
+export const PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 500_000
 export const DEFAULT_FALLBACK_HISTORY_CONTEXT_WINDOW_TOKENS = 200_000
 
 /** Default preview cap when decaying older tool/delegate records on replay. */

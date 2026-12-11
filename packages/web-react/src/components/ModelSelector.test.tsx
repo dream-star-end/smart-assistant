@@ -2230,7 +2230,7 @@ describe('ModelSelector Pi 引擎支持', () => {
       display_name: 'Gemini 4 Neon (Pi)',
       engine: 'pi',
       supported_efforts: ['low', 'medium', 'high', 'xhigh'],
-      context_window: 1_048_576,
+      context_window: 500_000,
       supports_vision: true,
     },
     {
@@ -2238,7 +2238,7 @@ describe('ModelSelector Pi 引擎支持', () => {
       display_name: 'Gemini 3.5 Flash Lite (Pi)',
       engine: 'pi',
       supported_efforts: ['low', 'medium', 'high'],
-      context_window: 1_048_576,
+      context_window: 500_000,
       supports_vision: true,
     },
   ]

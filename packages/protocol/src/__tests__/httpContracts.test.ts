@@ -344,7 +344,7 @@ describe('httpContracts: 5 core REST domain schemas', () => {
             supported_efforts: ['low', 'medium', 'high', 'xhigh'],
             engine: 'pi',
             placement: 'local',
-            context_window: 1_048_576,
+            context_window: 500_000,
             supports_vision: true,
             provider_id: 'pi',
           },

@@ -577,7 +577,7 @@ export interface PiEngineModelSpec {
   readonly displayName: string
   readonly upstreamModelId: string
   readonly providerId: 'google-ai-ultra'
-  readonly contextWindow: 1_048_576
+  readonly contextWindow: 500_000
   readonly supportsVision: true
   readonly reasoningSupported: readonly PlatformReasoningEffort[]
   readonly defaultEffort: PlatformReasoningEffort
@@ -589,7 +589,7 @@ export const PI_ENGINE_MODELS = [
     displayName: 'Gemini 4 Neon (Pi)',
     upstreamModelId: 'gemini-4-neon',
     providerId: 'google-ai-ultra',
-    contextWindow: 1_048_576,
+    contextWindow: 500_000,
     supportsVision: true,
     reasoningSupported: ['low', 'medium', 'high', 'xhigh'],
     defaultEffort: 'high',
@@ -599,7 +599,7 @@ export const PI_ENGINE_MODELS = [
     displayName: 'Gemini 4 Carbon (Pi)',
     upstreamModelId: 'gemini-4-carbon',
     providerId: 'google-ai-ultra',
-    contextWindow: 1_048_576,
+    contextWindow: 500_000,
     supportsVision: true,
     reasoningSupported: ['low', 'medium', 'high'],
     defaultEffort: 'high',
@@ -609,7 +609,7 @@ export const PI_ENGINE_MODELS = [
     displayName: 'Gemini 4 Hydrogen (Pi)',
     upstreamModelId: 'gemini-4-hydrogen',
     providerId: 'google-ai-ultra',
-    contextWindow: 1_048_576,
+    contextWindow: 500_000,
     supportsVision: true,
     reasoningSupported: ['low', 'medium', 'high', 'xhigh'],
     defaultEffort: 'medium',
@@ -619,7 +619,7 @@ export const PI_ENGINE_MODELS = [
     displayName: 'Gemini 3.5 Flash Lite (Pi)',
     upstreamModelId: 'gemini-3.5-flash-lite',
     providerId: 'google-ai-ultra',
-    contextWindow: 1_048_576,
+    contextWindow: 500_000,
     supportsVision: true,
     reasoningSupported: ['low', 'medium', 'high'],
     defaultEffort: 'medium',

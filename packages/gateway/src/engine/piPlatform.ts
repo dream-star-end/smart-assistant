@@ -7,6 +7,7 @@
  *   - `sessions/s-<hash>/`      per-session JSONL transcript directory
  *   - `launch/s-<hash>/`        per-launch isolated `--agent-dir` containing:
  *       - `auth.json` -> symlink to `<OPENCLAUDE_HOME>/pi-agent/auth.json`
+ *       - `models.json` -> per-provider `modelOverrides` pinning `contextWindow` from `PI_ENGINE_MODELS`
  *       - `mcp.json`  -> `openclaude-memory` stdio MCP configuration
  *       - `system-prompt.md` -> `PI_PREAMBLE` + concise platform context
  *       - `gateway-token`, `delegate-context` -> mode 0600 auth files for MCP
@@ -23,6 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { PI_ENGINE_MODELS } from '@openclaude/protocol'
 import {
   type IdentityCompatRuntimeContext,
   identityCompatEnvironment,
@@ -339,6 +341,27 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
   writePrivate(
     join(launchAgentDir, 'mcp.json'),
     `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`,
+  )
+
+  // Pin Pi runtime model context windows (and Pi native auto-compaction thresholds)
+  // to match platform catalog / PI_ENGINE_MODELS (500k).
+  const providersOverrides: Record<
+    string,
+    { modelOverrides: Record<string, { contextWindow: number }> }
+  > = {}
+  for (const spec of PI_ENGINE_MODELS) {
+    let providerBlock = providersOverrides[spec.providerId]
+    if (!providerBlock) {
+      providerBlock = { modelOverrides: {} }
+      providersOverrides[spec.providerId] = providerBlock
+    }
+    providerBlock.modelOverrides[spec.upstreamModelId] = {
+      contextWindow: spec.contextWindow,
+    }
+  }
+  writePrivate(
+    join(launchAgentDir, 'models.json'),
+    `${JSON.stringify({ providers: providersOverrides }, null, 2)}\n`,
   )
 
   const systemPromptPath = join(launchAgentDir, 'system-prompt.md')

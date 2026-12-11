@@ -240,7 +240,7 @@ test('null catalog context_window still bounds history transport for every nativ
   assert.equal(resolveModelHistoryContextWindow(null, 'codex'), CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
   assert.equal(resolveModelHistoryContextWindow(null, 'grok'), CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
   assert.equal(resolveModelHistoryContextWindow(null, 'pi'), PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
-  assert.equal(PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, 1_048_576)
+  assert.equal(PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, 500_000)
   assert.equal(modelHistoryReservedTokens('pi'), 16_256)
   // Unknown engine / undefined declaration keep the legacy "no bound" answer.
   assert.equal(resolveModelHistoryContextWindow(null, undefined), null)

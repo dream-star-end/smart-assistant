@@ -44,7 +44,7 @@ function makePiCatalogSnapshot(opts: { engineOverride?: ModelCatalogEntry["engin
       engine,
       providerId: engine === "pi" ? "pi" : engine,
       upstreamModelId: "gemini-4-neon",
-      contextWindow: 1_048_576,
+      contextWindow: 500_000,
       capabilityProfile: {
         supportsVision: true,
         reasoning: {
@@ -206,7 +206,7 @@ describe("lanePi: external Pi engine bridge lane & policy", () => {
       engine: "pi",
       provider_id: "pi",
       upstream_model_id: "gemini-4-neon",
-      context_window: 1_048_576,
+      context_window: 500_000,
       capability_profile: {
         supports_vision: true,
         reasoning: { supported: ["low", "medium", "high", "xhigh"], codex_model_default: null },
