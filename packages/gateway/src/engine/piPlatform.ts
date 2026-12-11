@@ -15,15 +15,19 @@
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { PI_ENGINE_MODELS } from '@openclaude/protocol'
 import {
   type IdentityCompatRuntimeContext,
@@ -191,6 +195,91 @@ export function piSessionHash(sessionKey: string): string {
 
 export function piAuthJsonPath(root: string = piRoot()): string {
   return join(root, 'auth.json')
+}
+
+const PI_SESSION_HEADER_SCAN_BYTES = 8 * 1024
+
+function normalizePiCwdKey(dirPath: string): string {
+  const resolved = resolve(dirPath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function readPiSessionHeader(filePath: string): { id?: string; cwd?: string } | null {
+  let fd: number | null = null
+  try {
+    fd = openSync(filePath, 'r')
+    const buf = Buffer.allocUnsafe(PI_SESSION_HEADER_SCAN_BYTES)
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0)
+    if (bytesRead <= 0) return null
+    const chunk = buf.toString('utf8', 0, bytesRead)
+    const nl = chunk.indexOf('\n')
+    if (nl === -1 && bytesRead === buf.length) return null
+    const firstLine = (nl === -1 ? chunk : chunk.slice(0, nl)).trim()
+    if (!firstLine) return null
+    const parsed: unknown = JSON.parse(firstLine)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const rec = parsed as Record<string, unknown>
+    if (rec.type !== 'session') return null
+    return {
+      ...(typeof rec.id === 'string' ? { id: rec.id } : {}),
+      ...(typeof rec.cwd === 'string' ? { cwd: rec.cwd } : {}),
+    }
+  } catch {
+    return null
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+/**
+ * Determine whether resuming `resumeId` inside `sessionDir` from `targetCwd` will trigger
+ * Pi CLI's interactive cross-project confirmation (`Session found in different project`).
+ *
+ * Matches Pi's own `SessionManager.findById` cwd comparison (`pathsEqual(resolve(header.cwd), resolve(cwd))`)
+ * so `PiAdapter` can proactively pass `--fork <resumeId>` instead of `--session <resumeId>`.
+ */
+export function shouldForkPiSessionForCwd(
+  sessionDir: string,
+  resumeId: string,
+  targetCwd: string,
+): boolean {
+  const trimmedId = resumeId.trim()
+  if (
+    !trimmedId ||
+    trimmedId.includes('/') ||
+    trimmedId.includes('\\') ||
+    trimmedId.endsWith('.jsonl')
+  ) {
+    return false
+  }
+  if (!targetCwd.trim() || !existsSync(sessionDir)) return false
+
+  let files: string[]
+  try {
+    files = readdirSync(sessionDir).filter((name) => name.endsWith('.jsonl'))
+  } catch {
+    return false
+  }
+
+  const targetKey = normalizePiCwdKey(targetCwd)
+  let prefixMatchCwd: string | null = null
+  for (const file of files) {
+    const header = readPiSessionHeader(join(sessionDir, file))
+    if (!header?.id) continue
+    if (header.id === trimmedId) {
+      return Boolean(header.cwd?.trim() && normalizePiCwdKey(header.cwd) !== targetKey)
+    }
+    if (!prefixMatchCwd && header.id.startsWith(trimmedId) && header.cwd?.trim()) {
+      prefixMatchCwd = header.cwd
+    }
+  }
+  return Boolean(prefixMatchCwd && normalizePiCwdKey(prefixMatchCwd) !== targetKey)
 }
 
 function isNonEmptyAuthEntry(entry: unknown): boolean {

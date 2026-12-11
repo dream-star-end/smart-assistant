@@ -282,6 +282,20 @@ export function isPiStaleResumeError(detail: string): boolean {
   )
 }
 
+/**
+ * Detect Pi CLI's interactive cross-project confirmation abort when `--session <id>`
+ * resolves to a session whose header `cwd` differs from the process working directory.
+ * In non-interactive `--mode rpc`, stdin carries JSON-RPC rather than `y`, so Pi logs
+ * `Session found in different project: ... Fork this session into current directory? [y/N] Aborted.`
+ * and exits 0.
+ */
+export function isPiDifferentProjectResumeError(detail: string): boolean {
+  if (!detail) return false
+  return /session\s+found\s+in\s+different\s+project|fork\s+this\s+session\s+into\s+current\s+directory/i.test(
+    detail,
+  )
+}
+
 export function snapshotPiTurn(ctx: PiTurnContext | null): PartialSnapshot {
   if (!ctx) {
     return {
