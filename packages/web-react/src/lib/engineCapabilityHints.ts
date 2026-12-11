@@ -12,11 +12,15 @@ export const FORCED_UNATTENDED_ENGINES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Engines whose prompt pipeline is text-only (`EngineCapabilities.multimodalInput === 'text-only'`),
- * replacing binary image blocks with text placeholders before execution.
+ * Engines whose prompt pipeline is strictly text-only (`EngineCapabilities.multimodalInput === 'text-only'`),
+ * replacing binary image blocks with text placeholders before execution without native image-file vision.
+ *
+ * Antigravity is intentionally excluded: web uploads are passed as saved local image paths read natively by
+ * Antigravity's multimodal `read_file` tool (and remote Antigravity supports native multimodal blocks when
+ * `supports_vision: true`), so Antigravity models rely on their catalog `supports_vision` flag (e.g. `true`
+ * for Gemini 4 / Claude 5.5 / Orchestrator, `false` for `antigravity-gpt-oss-120b`).
  */
 export const TEXT_ONLY_MULTIMODAL_ENGINES: ReadonlySet<string> = new Set([
-  "antigravity",
   "grok",
   "zcode",
 ]);

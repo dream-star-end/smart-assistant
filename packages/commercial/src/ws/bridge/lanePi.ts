@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import { isPiEngineModel } from "@openclaude/protocol";
+import { bindAuthorityTurnDispatch } from "../../billing/verificationSponsorship.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 import {
   resolveAuthorityExecOrReject,
@@ -22,6 +23,56 @@ import { ensureRequestIdServerSide } from "./wireHelpers.js";
 
 export interface PiLaneArgs extends ExternalEngineLaneBaseArgs {
   piTurnIdentity: InboundTurnIdentity;
+}
+
+async function bindPiTurnDispatch(args: {
+  lane: PiLaneArgs;
+  authorityExec: ResolvedTurnExecution;
+  authorityFields: Record<string, unknown>;
+  enriched: Record<string, unknown>;
+  dispatchRecord: AdmittedDispatch;
+  authorityTurnId: string;
+}): Promise<boolean> {
+  const { lane, authorityExec, authorityFields, enriched, dispatchRecord, authorityTurnId } = args;
+  const { ctx, logCapture, piTurnIdentity, rejectPromptQueueDispatch } = lane;
+  try {
+    if (!ctx.shared.deps.pgPool) throw new Error("authority turn dispatch binding requires pgPool");
+    const finalCanonicalModel =
+      typeof authorityFields.model === "string" && authorityFields.model.length > 0
+        ? authorityFields.model
+        : authorityExec.canonicalModel;
+    await bindAuthorityTurnDispatch(ctx.shared.deps.pgPool, {
+      authorityTurnId,
+      dispatchId: dispatchRecord.dispatchId,
+      userId: ctx.uid,
+      sessionId: dispatchRecord.sessionId,
+      dispatchModel: typeof enriched.model === "string" ? enriched.model : null,
+      canonicalModel: finalCanonicalModel,
+      attemptNo: dispatchRecord.attemptNo,
+      ownerId: dispatchRecord.leaseOwnerId,
+      leaseEpoch: dispatchRecord.leaseEpoch,
+      ...(ctx.containerId !== undefined
+        ? { agentContainerId: ctx.containerId, runtimeKind: ctx.endpoint.desktop ? "desktop" : "docker" }
+        : {}),
+    });
+    return true;
+  } catch (err) {
+    logCapture?.error("user-chat-bridge: pi authority turn dispatch binding failed", {
+      err,
+      dispatchId: dispatchRecord.dispatchId,
+    });
+    rejectPromptQueueDispatch("DURABLE_DISPATCH_UNAVAILABLE");
+    failDispatchPreForward(ctx, dispatchRecord, "authority_turn_dispatch_unavailable");
+    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
+      sendErrorFrame(
+        ctx.userWs,
+        "DURABLE_DISPATCH_UNAVAILABLE",
+        "durable dispatch attribution unavailable, retry this turn shortly",
+        piTurnIdentity,
+      );
+    }
+    return false;
+  }
 }
 
 export async function executePiTurnLane(args: PiLaneArgs): Promise<void> {
@@ -84,11 +135,16 @@ export async function executePiTurnLane(args: PiLaneArgs): Promise<void> {
     }
 
     const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
+    const piAuthorityTurnId =
+      authorityExec !== null && dispatchRecord !== undefined && ctx.authorityDeps !== undefined
+        ? ctx.authorityDeps.signer.mintAuthorityTurnId()
+        : undefined;
     let authorityFields: Record<string, unknown> = {};
     if (authorityExec !== null) {
       const sealed = await sealAuthorityFieldsOrReject(ctx, {
         exec: authorityExec,
         billingRequestId: requestId,
+        ...(piAuthorityTurnId === undefined ? {} : { authorityTurnId: piAuthorityTurnId }),
         inboundFrame: enriched,
         log: logCapture,
         onReject: rejectPromptQueueDispatch,
@@ -99,6 +155,17 @@ export async function executePiTurnLane(args: PiLaneArgs): Promise<void> {
         return;
       }
       authorityFields = sealed;
+    }
+    if (piAuthorityTurnId !== undefined && dispatchRecord !== undefined && authorityExec !== null) {
+      const bound = await bindPiTurnDispatch({
+        lane: args,
+        authorityExec,
+        authorityFields,
+        enriched,
+        dispatchRecord,
+        authorityTurnId: piAuthorityTurnId,
+      });
+      if (!bound) return;
     }
 
     const forwarded = {
