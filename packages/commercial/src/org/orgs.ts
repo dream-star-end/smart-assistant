@@ -567,6 +567,28 @@ export async function updateOrgSettings(
     }
 
     if (resolved.changedFields.length > 0) {
+      let resetLowBalanceNotified = false;
+      if (resolved.changedFields.includes("low_balance_threshold")) {
+        const oldThreshold = BigInt(currentRow.low_balance_threshold);
+        const newThreshold = BigInt(resolved.lowBalanceThreshold);
+        if (newThreshold === 0n || oldThreshold === 0n || newThreshold > oldThreshold) {
+          // 关闭预警 / 从 0 重新开启 / 调高阈值 → 清去重戳以便按新阈值重新评估
+          resetLowBalanceNotified = true;
+        } else {
+          // 调低正阈值时:若当前总可用余额已 >= 新阈值,清去重戳以便后续再次跌破新阈值时重新预警;
+          // 若当前仍低于新阈值且此前已发过预警,则保留原戳避免重复打扰。
+          const subRes = await client.query<{ period_credits: string }>(
+            `SELECT COALESCE(SUM(period_credits), 0)::text AS period_credits
+               FROM org_subscriptions
+              WHERE org_id = $1::bigint AND status = 'active' AND period_end > NOW()`,
+            [orgIdStr],
+          );
+          const spendable =
+            BigInt(currentRow.credits) + BigInt(subRes.rows[0]?.period_credits ?? "0");
+          resetLowBalanceNotified = spendable >= newThreshold;
+        }
+      }
+
       try {
         await client.query(
           `UPDATE orgs
@@ -579,9 +601,10 @@ export async function updateOrgSettings(
                   allowed_email_domains = $7::text[],
                   allow_member_directory = $8,
                   low_balance_threshold = $9::bigint,
+                  low_balance_notified_at = CASE WHEN $10::boolean THEN NULL ELSE low_balance_notified_at END,
                   settings_version = settings_version + 1,
                   updated_at = NOW()
-            WHERE id = $10::bigint`,
+            WHERE id = $11::bigint`,
           [
             resolved.name,
             resolved.slug,
@@ -592,6 +615,7 @@ export async function updateOrgSettings(
             resolved.allowedDomains,
             resolved.allowDirectory,
             resolved.lowBalanceThreshold,
+            resetLowBalanceNotified,
             orgIdStr,
           ],
         );

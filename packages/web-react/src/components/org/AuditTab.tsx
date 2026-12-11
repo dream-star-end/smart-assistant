@@ -44,9 +44,15 @@ const ACTION_LABELS: Record<string, { label: string; tone: "neutral" | "accent" 
   "skill.installed": { label: "启用共享技能", tone: "success" },
   "skill.uninstalled": { label: "卸载共享技能", tone: "warning" },
   "billing.topup": { label: "组织钱包充值", tone: "success" },
+  "billing.topup_order_created": { label: "发起组织充值", tone: "success" },
   "billing.subscribed": { label: "企业套餐订阅", tone: "success" },
+  "billing.subscription_order_created": { label: "发起企业订阅", tone: "success" },
   "billing.seats_added": { label: "扩容企业席位", tone: "success" },
+  "billing.seats_order_created": { label: "发起扩容加席", tone: "success" },
+  "billing.org_provisioned": { label: "自助开通组织", tone: "success" },
   "billing.invoice_requested": { label: "提交发票申请", tone: "accent" },
+  "invoice.profile_updated": { label: "更新发票抬头", tone: "accent" },
+  "invoice.request_created": { label: "提交发票申请", tone: "accent" },
 };
 
 function resolveActionMeta(action: string): {
@@ -60,7 +66,10 @@ function resolveActionMeta(action: string): {
   }
   if (action.startsWith("team.")) return { label: action, tone: "accent" };
   if (action.startsWith("skill.")) return { label: action, tone: "success" };
-  if (action.startsWith("billing.")) return { label: action, tone: "success" };
+  if (action.startsWith("billing.") || action.startsWith("subscription.")) {
+    return { label: action, tone: "success" };
+  }
+  if (action.startsWith("invoice.")) return { label: action, tone: "accent" };
   return { label: action, tone: "neutral" };
 }
 

@@ -6,8 +6,9 @@
  * (low_balance_notified_at IS NULL)→ 给 owner(uq_org_owner 行)发**站内信 + 邮件**(best-effort)
  * → 打 low_balance_notified_at 去重。充值/续费/加席/正向调额 fulfill 时清戳,允许再次触发。
  *
- * 阈值 = max(2000, 池满值×10%);池满值 = seats × 每席积分(monthly_credits);无订阅 → 池满值 0
- * → 阈值 2000(钱包型/超管代建 org 的下界)。
+ * 阈值单一真源 = `orgs.low_balance_threshold`(默认 10000,由组织设置维护):
+ *   - `low_balance_threshold = 0`:关闭预警,明确跳过不发站内信/邮件;
+ *   - `low_balance_threshold > 0`:当 `spendable < low_balance_threshold` 时触发预警。
  *
  * **通知面而非运维告警**:走用户站内信 + 邮件(createInboxMessage / mailer),**不走 wecom
  * 运维告警通道**(那是 ops 面;§17.2 裁决)。
@@ -49,6 +50,7 @@ interface LowOrgRow {
   org_id: string;
   org_name: string;
   spendable: string;
+  threshold: string;
   owner_id: string;
   owner_email: string;
   owner_name: string | null;
@@ -57,10 +59,11 @@ interface LowOrgRow {
 /**
  * 扫一批低于阈值且未预警的 active org,逐个通知 owner + 打戳。返回本次预警的 org 数。
  *
- * 口径(SQL 内一次算阈值,只取真正低于阈值的行,避免拉全表):
+ * 口径(单一真源 `orgs.low_balance_threshold`,SQL 内直接过滤,避免拉全表):
  *   spendable = orgs.credits + COALESCE(有效期内池, 0)
- *   threshold = GREATEST(2000, seats × monthly_credits / 10)   -- 无订阅 → 2000
- *   命中 = status='active' AND low_balance_notified_at IS NULL AND spendable < threshold
+ *   threshold = orgs.low_balance_threshold   -- 0 表示关闭预警
+ *   命中 = status='active' AND low_balance_notified_at IS NULL
+ *          AND low_balance_threshold > 0 AND spendable < low_balance_threshold
  *
  * 通知顺序(§17.2:站内信 + 邮件 → 打戳):
  *   1) createInboxMessage(owner,warning)—— best-effort(可靠 DB 写)
@@ -78,20 +81,18 @@ export async function sweepOrgLowBalance(deps: SweepOrgLowBalanceDeps = {}): Pro
     const r = await query<LowOrgRow>(
       `SELECT o.id::text AS org_id, o.name AS org_name,
               (o.credits + COALESCE(os.period_credits, 0))::text AS spendable,
+              o.low_balance_threshold::text AS threshold,
               ow.user_id::text AS owner_id, u.email AS owner_email, u.display_name AS owner_name
          FROM orgs o
          LEFT JOIN org_subscriptions os
            ON os.org_id = o.id AND os.status = 'active' AND os.period_end > NOW()
-         LEFT JOIN subscription_plans sp
-           ON sp.code = os.plan_code AND sp.scope = 'org'
          JOIN org_memberships ow
            ON ow.org_id = o.id AND ow.org_role = 'owner'
          JOIN users u ON u.id = ow.user_id
         WHERE o.status = 'active'
           AND o.low_balance_notified_at IS NULL
-          AND (o.credits + COALESCE(os.period_credits, 0)) <
-              GREATEST(2000::bigint,
-                       (COALESCE(os.seats, 0)::bigint * COALESCE(sp.monthly_credits, 0)) / 10)
+          AND o.low_balance_threshold > 0
+          AND (o.credits + COALESCE(os.period_credits, 0)) < o.low_balance_threshold
         ORDER BY o.id
         LIMIT $1`,
       [batch],
@@ -119,9 +120,10 @@ async function notifyOne(
   sendInbox: typeof createInboxMessage,
 ): Promise<void> {
   const balance = row.spendable;
+  const threshold = row.threshold;
   const title = `组织「${row.org_name}」余额偏低`;
   const bodyMd =
-    `你的组织「${row.org_name}」当前可用余额为 **${balance}** 积分(组织钱包 + 有效期内池),已低于预警阈值。\n\n` +
+    `你的组织「${row.org_name}」当前可用余额为 **${balance}** 积分(组织钱包 + 有效期内池),已低于预警阈值（${threshold} 积分）。\n\n` +
     `为避免成员使用受影响,请及时在「组织中心 → 计费」为组织充值或续费订阅。`;
 
   // 1) 站内信(可靠 DB 写)。created_by = owner 自身(无平台操作者,同邀请流用 actor id 语义)。
@@ -140,7 +142,7 @@ async function notifyOne(
       subject: `[从简] 组织「${row.org_name}」余额偏低`,
       text:
         `${row.owner_name ? row.owner_name + ",\n\n" : "你好,\n\n"}` +
-        `你的组织「${row.org_name}」当前可用余额为 ${balance} 积分(组织钱包 + 有效期内池),已低于预警阈值。\n\n` +
+        `你的组织「${row.org_name}」当前可用余额为 ${balance} 积分(组织钱包 + 有效期内池),已低于预警阈值（${threshold} 积分）。\n\n` +
         `为避免成员使用受影响,请及时登录从简,在「组织中心 → 计费」为组织充值或续费订阅。\n`,
     });
   } catch {
