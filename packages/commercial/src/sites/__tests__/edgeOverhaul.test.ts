@@ -31,6 +31,7 @@ import { buildSandboxSpawnSpec } from '../edgeSandboxHelpers.js'
 import { createSitesEdgeServer } from '../edgeServer.js'
 import {
   SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_DATA_BYTES,
   SITE_DB_MAX_PAGE_COUNT,
   assertReadOnlySiteSql,
   isInternalCronApiPath,
@@ -1426,9 +1427,12 @@ export default async function handler(ctx) {
   })
 
   test('site SQLite 200 MiB capacity cap: prlimit --fsize headroom, >64 MiB write & backup', async () => {
+    assert.equal(SITE_DB_MAX_DATA_BYTES, 200 * 1024 * 1024)
     assert.equal(SITE_DB_MAX_PAGE_COUNT * 4096, 200 * 1024 * 1024)
     assert.equal(SITE_DB_MAX_BACKUP_BYTES, 256 * 1024 * 1024)
-    assert.ok(SANDBOX_CHILD_SCRIPT.includes('max_page_count = 51200'))
+    assert.ok(SANDBOX_CHILD_SCRIPT.includes(`Math.floor(${SITE_DB_MAX_DATA_BYTES} / ps)`))
+    assert.ok(SANDBOX_CHILD_SCRIPT.includes(`Math.min(${SITE_DB_MAX_PAGE_COUNT},`))
+    assert.ok(SANDBOX_CHILD_SCRIPT.includes("dbInstance.pragma('max_page_count = ' + effectiveMaxPages)"))
     assert.ok(!SANDBOX_CHILD_SCRIPT.includes('max_page_count = 13107'))
 
     const apiSpec = buildSandboxSpawnSpec({
