@@ -1316,6 +1316,19 @@ describe("crash/interrupt partial persistence", () => {
     }), false);
     assert.equal(isNativeEngineTransientContinuationSafe({
       ...base,
+      providerTag: "pi",
+      ccbSessionId: null,
+      nativeSessionId: "pi-sess-1",
+    }), true);
+    assert.equal(isNativeEngineTransientContinuationSafe({
+      ...base,
+      providerTag: "pi",
+      ccbSessionId: null,
+      nativeSessionId: "pi-sess-1",
+      tools: [{ completed: false }],
+    }), false);
+    assert.equal(isNativeEngineTransientContinuationSafe({
+      ...base,
       tools: [],
     }), true);
   });

@@ -63,6 +63,8 @@ export interface PiTurnContext {
   lastEmittedCallUsageKey: string
   tools: Map<string, { entry: TurnToolEntry; startedAt: number; detectedEmitted: boolean }>
   pendingToolIds: Set<string>
+  executingToolIds: Set<string>
+  currentMessageToolIds: Set<string>
   numTurns: number
   stopReason: string | null
   sawAgentEnd: boolean
@@ -72,6 +74,12 @@ export interface PiTurnContext {
   interrupted: boolean
   interruptReason: 'user' | 'system' | null
   abortFallbackTimer: NodeJS.Timeout | null
+  inCompaction: boolean
+  inAutoRetryBackoff: boolean
+  awaitingModelStream: boolean
+  streamChunkSeenInMessage: boolean
+  streamStallTimer: NodeJS.Timeout | null
+  streamStallDetail: string | null
   errorDetail: string | null
   errorKindOverride: 'auth' | 'model_authority' | 'other' | null
   errorClassOverride: ClassifiedErrorCode | null
@@ -82,6 +90,7 @@ export interface PiTurnContext {
 export interface PiTurnSettlementHost {
   clearActiveIf(ctx: PiTurnContext): void
   emitExternalBilling(event: EngineExternalBillingEvent): void
+  syncStreamWatchdog?(ctx: PiTurnContext): void
 }
 
 export function emptyUsage(): PiUsageTotals {
@@ -322,6 +331,13 @@ export function clearPiAbortTimer(ctx: PiTurnContext): void {
   if (ctx.abortFallbackTimer) {
     clearTimeout(ctx.abortFallbackTimer)
     ctx.abortFallbackTimer = null
+  }
+}
+
+export function clearPiStreamStallTimer(ctx: PiTurnContext): void {
+  if (ctx.streamStallTimer) {
+    clearTimeout(ctx.streamStallTimer)
+    ctx.streamStallTimer = null
   }
 }
 

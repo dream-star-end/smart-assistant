@@ -17,6 +17,7 @@ import {
   asText,
   classifyPiUnavailable,
   clearPiAbortTimer,
+  clearPiStreamStallTimer,
   emptyUsage,
   isPiStaleResumeError,
   parsePiUsage,
@@ -31,12 +32,29 @@ const REQUEST_ID_RE = /^[0-9a-f]{32}$/
 
 function beginAssistantMessage(ctx: PiTurnContext): void {
   ctx.messageSeq += 1
+  ctx.errorDetail = null
+  ctx.inAutoRetryBackoff = false
+  ctx.awaitingModelStream = true
+  ctx.streamChunkSeenInMessage = false
+  ctx.currentMessageToolIds.clear()
   ctx.streamedTextByIndex.clear()
   ctx.streamedThinkingByIndex.clear()
   ctx.toolIdByContentIndex.clear()
   ctx.currentCallTargetIds.clear()
   ctx.currentMessageUsage = emptyUsage()
   ctx.lastEmittedCallUsageKey = ''
+}
+
+function discardUnexecutedCurrentMessageTools(ctx: PiTurnContext): void {
+  for (const id of ctx.currentMessageToolIds) {
+    if (ctx.executingToolIds.has(id)) continue
+    ctx.pendingToolIds.delete(id)
+    const rec = ctx.tools.get(id)
+    if (rec && !rec.entry.completed) {
+      ctx.tools.delete(id)
+    }
+  }
+  ctx.currentMessageToolIds.clear()
 }
 
 function ensureAssistantMessageStarted(ctx: PiTurnContext): void {
@@ -145,7 +163,7 @@ function registerStreamingTool(ctx: PiTurnContext, id: string, toolName: string)
     eventOrdinal: ctx.params.nextDurableEventOrdinal?.(),
   }
   ctx.tools.set(id, { entry, startedAt: now, detectedEmitted: false })
-  ctx.pendingToolIds.add(id)
+  ctx.currentMessageToolIds.add(id)
   ctx.params.toolUseIdToName.set(id, toolName)
   ctx.params.onEvent({
     kind: 'block',
@@ -181,6 +199,7 @@ function finalizeToolCall(
 ): void {
   if (!ctx.tools.has(id)) registerStreamingTool(ctx, id, toolName)
   const rec = ctx.tools.get(id)!
+  ctx.pendingToolIds.add(id)
   rec.entry.toolName = toolName
   ctx.params.toolUseIdToName.set(id, toolName)
 
@@ -230,6 +249,20 @@ function handleMessageUpdate(ctx: PiTurnContext, record: Record<string, unknown>
   if (ev) {
     const evType = typeof ev.type === 'string' ? ev.type : ''
     const contentIndex = safeCount(ev.contentIndex)
+    if (
+      evType === 'text_start' ||
+      evType === 'text_delta' ||
+      evType === 'text_end' ||
+      evType === 'thinking_start' ||
+      evType === 'thinking_delta' ||
+      evType === 'thinking_end' ||
+      evType === 'toolcall_start' ||
+      evType === 'toolcall_delta' ||
+      evType === 'toolcall_end'
+    ) {
+      ctx.awaitingModelStream = true
+      ctx.streamChunkSeenInMessage = true
+    }
     switch (evType) {
       case 'text_start':
         ctx.streamedTextByIndex.set(contentIndex, '')
@@ -322,7 +355,9 @@ function handleMessageUpdate(ctx: PiTurnContext, record: Record<string, unknown>
         const reason = typeof ev.reason === 'string' ? ev.reason.trim() : ''
         const errStopReason = typeof errObj?.stopReason === 'string' ? errObj.stopReason.trim() : ''
         if (reason === 'aborted' || errStopReason === 'aborted') {
-          ctx.interrupted = true
+          if (!ctx.streamStallDetail) {
+            ctx.interrupted = true
+          }
           break
         }
         ctx.errorDetail =
@@ -351,6 +386,10 @@ function handleToolExecutionStart(ctx: PiTurnContext, record: Record<string, unk
       ? record.toolCallId.trim()
       : ''
   if (!id) return
+  ctx.executingToolIds.add(id)
+  ctx.pendingToolIds.add(id)
+  ctx.awaitingModelStream = false
+  ctx.streamChunkSeenInMessage = false
   const toolName =
     typeof record.toolName === 'string' && record.toolName.trim() ? record.toolName.trim() : 'tool'
   const existing = ctx.tools.get(id)
@@ -370,6 +409,10 @@ function handleToolExecutionEnd(ctx: PiTurnContext, record: Record<string, unkno
       ? record.toolCallId.trim()
       : ''
   if (!id) return
+  ctx.executingToolIds.add(id)
+  ctx.pendingToolIds.add(id)
+  ctx.awaitingModelStream = false
+  ctx.streamChunkSeenInMessage = false
   const toolName =
     typeof record.toolName === 'string' && record.toolName.trim() ? record.toolName.trim() : 'tool'
   if (!ctx.tools.has(id)) finalizeToolCall(ctx, id, toolName, {})
@@ -391,7 +434,12 @@ function handleToolExecutionEnd(ctx: PiTurnContext, record: Record<string, unkno
   rec.entry.completed = true
   rec.entry.durationMs = durationMs
   rec.entry.ts = now
+  ctx.executingToolIds.delete(id)
   ctx.pendingToolIds.delete(id)
+  if (ctx.executingToolIds.size === 0 && !ctx.inCompaction && !ctx.inAutoRetryBackoff) {
+    ctx.awaitingModelStream = true
+    ctx.streamChunkSeenInMessage = false
+  }
 
   ctx.params.onEvent({
     kind: 'block',
@@ -473,6 +521,8 @@ function handleMessageEnd(ctx: PiTurnContext, record: Record<string, unknown>): 
   ctx.completedUsage = addUsage(ctx.completedUsage, ctx.currentMessageUsage)
   ctx.currentMessageUsage = emptyUsage()
 
+  ctx.awaitingModelStream = false
+  ctx.streamChunkSeenInMessage = false
   const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason.trim() : ''
   if (stopReason) {
     ctx.stopReason = stopReason
@@ -480,10 +530,15 @@ function handleMessageEnd(ctx: PiTurnContext, record: Record<string, unknown>): 
   const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage.trim() : ''
   if (stopReason === 'aborted') {
     // Pi attaches `errorMessage: "This operation was aborted"` alongside `stopReason: "aborted"`.
-    // Check aborted before `errMsg` so user/system aborts are never misclassified as engine errors.
-    ctx.interrupted = true
+    // Check aborted before `errMsg` so user/system aborts are never misclassified as engine errors,
+    // while keeping watchdog-initiated stream-stall aborts classified as upstream_timeout.
+    if (!ctx.streamStallDetail) {
+      ctx.interrupted = true
+    }
+    discardUnexecutedCurrentMessageTools(ctx)
   } else if (stopReason === 'error' || errMsg) {
     ctx.errorDetail = errMsg || 'Pi assistant message returned error'
+    discardUnexecutedCurrentMessageTools(ctx)
   } else if (stopReason) {
     // A subsequent clean assistant message (e.g. after Pi auto-retry) supersedes
     // any earlier transient step error so agent_settled resolves as success.
@@ -536,6 +591,7 @@ function emitExternalBillingForTurn(
 export function finishPiTurnSuccess(ctx: PiTurnContext, host: PiTurnSettlementHost): void {
   if (ctx.terminal) return
   clearPiAbortTimer(ctx)
+  clearPiStreamStallTimer(ctx)
   ctx.modelProgress.finalize()
   ctx.terminal = true
   host.clearActiveIf(ctx)
@@ -589,6 +645,7 @@ export function finishPiTurnError(
 ): void {
   if (ctx.terminal) return
   clearPiAbortTimer(ctx)
+  clearPiStreamStallTimer(ctx)
   ctx.modelProgress.finalize()
   ctx.terminal = true
   ctx.errorDetail = detail
@@ -640,13 +697,20 @@ export function finishPiTurnError(
   })
 }
 
-export function handlePiSessionEvent(
+function dispatchPiSessionEvent(
   ctx: PiTurnContext,
   type: string,
   record: Record<string, unknown>,
   host: PiTurnSettlementHost,
 ): void {
   switch (type) {
+    case 'turn_start':
+      ctx.inAutoRetryBackoff = false
+      if (ctx.executingToolIds.size === 0 && !ctx.inCompaction) {
+        ctx.awaitingModelStream = true
+        ctx.streamChunkSeenInMessage = false
+      }
+      return
     case 'message_start':
       if (recordOf(record.message)?.role === 'assistant') beginAssistantMessage(ctx)
       return
@@ -668,12 +732,22 @@ export function handlePiSessionEvent(
       ctx.numTurns += 1
       return
     case 'compaction_start':
+      ctx.inCompaction = true
+      ctx.awaitingModelStream = false
+      ctx.streamChunkSeenInMessage = false
       ctx.params.onEvent({ kind: 'turn_status', status: 'compacting' })
       return
     case 'compaction_end':
+      ctx.inCompaction = false
       ctx.params.onEvent({ kind: 'turn_status', status: null })
       return
     case 'auto_retry_start': {
+      ctx.inAutoRetryBackoff = true
+      ctx.awaitingModelStream = false
+      ctx.streamChunkSeenInMessage = false
+      ctx.lastWasText = false
+      ctx.lastWasThinking = false
+      discardUnexecutedCurrentMessageTools(ctx)
       const attempt = safeCount(record.attempt) || 1
       const max = safeCount(record.maxAttempts) || attempt
       const delayMs = safeCount(record.delayMs)
@@ -687,6 +761,7 @@ export function handlePiSessionEvent(
       return
     }
     case 'auto_retry_end':
+      ctx.inAutoRetryBackoff = false
       ctx.params.onEvent({ kind: 'turn_status', status: null })
       if (record.success === true) {
         ctx.errorDetail = null
@@ -700,8 +775,14 @@ export function handlePiSessionEvent(
       return
     case 'agent_end':
       ctx.sawAgentEnd = true
+      ctx.awaitingModelStream = false
+      ctx.streamChunkSeenInMessage = false
       return
     case 'agent_settled':
+      if (ctx.streamStallDetail && !ctx.interrupted) {
+        finishPiTurnError(ctx, ctx.streamStallDetail, host)
+        return
+      }
       if (record.aborted === true) {
         ctx.interrupted = true
         ctx.stopReason = 'interrupted'
@@ -720,5 +801,17 @@ export function handlePiSessionEvent(
       return
     default:
       return
+  }
+}
+
+export function handlePiSessionEvent(
+  ctx: PiTurnContext,
+  type: string,
+  record: Record<string, unknown>,
+  host: PiTurnSettlementHost,
+): void {
+  dispatchPiSessionEvent(ctx, type, record, host)
+  if (!ctx.terminal) {
+    host.syncStreamWatchdog?.(ctx)
   }
 }

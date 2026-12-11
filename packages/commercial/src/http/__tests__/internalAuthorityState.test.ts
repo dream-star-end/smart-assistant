@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import { afterEach, describe, it } from 'node:test'
 import { AUTHORITY_STATE_INTERNAL_PREFIX } from '@openclaude/protocol'
-import type { SessionEnginePointer } from '@openclaude/protocol/storage-seam'
+import type { AuthorityEngineKind, SessionEnginePointer } from '@openclaude/protocol/storage-seam'
 import {
   makeInternalAuthorityStateHandler,
   type InternalAuthorityStatePatchers,
@@ -20,7 +20,7 @@ class FakeAuthorityStateStore {
       placementEpoch: number
       mode: 'anchored_v2' | 'native_handoff'
       anchorSeq: number
-      sourceEngine: 'ccb' | 'codex' | 'antigravity' | 'grok' | 'cursor' | 'zcode'
+      sourceEngine: AuthorityEngineKind
       summary: string
       instructions?: string | null
       ackedByTurnKey: string | null
@@ -199,7 +199,7 @@ class FakeAuthorityStateStore {
     expectedPlacementEpoch: number
     mode: 'anchored_v2' | 'native_handoff'
     anchorSeq: number
-    sourceEngine: 'ccb' | 'codex' | 'antigravity' | 'grok' | 'cursor' | 'zcode'
+    sourceEngine: AuthorityEngineKind
     summary: string
     instructions?: string | null
     checkpointGeneration?: string

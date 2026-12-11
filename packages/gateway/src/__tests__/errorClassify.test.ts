@@ -586,4 +586,13 @@ describe('classifyRunError', () => {
       'REMOTE_NODE_TASKS_EXHAUSTED',
     )
   })
+
+  it('Google AI Ultra / Gemini high-demand transient overload classifies as model_capacity', () => {
+    const raw =
+      'gemini-4-neon is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.'
+    const cls = classifyRunError(raw)
+    assert.equal(cls.code, 'model_capacity')
+    assert.match(cls.message, /模型繁忙/)
+    assert.equal(supportsAutomaticTurnRecovery(cls.code), true)
+  })
 })

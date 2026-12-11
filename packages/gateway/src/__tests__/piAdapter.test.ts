@@ -116,6 +116,10 @@ function handleCommand(cmd) {
   }
 
   if (cmd.type === 'abort') {
+    if (mode === 'mid-stream-stall-unresponsive-abort') {
+      // Simulate a hung half-open SSE reader that ignores RPC abort
+      return;
+    }
     if (activeTimer) {
       clearTimeout(activeTimer);
       activeTimer = null;
@@ -325,6 +329,130 @@ function handleCommand(cmd) {
       return;
     }
 
+    if (mode === 'mid-stream-stall' || mode === 'mid-stream-stall-unresponsive-abort') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 100, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 105, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: 'call_stalled', toolName: 'bash' },
+      });
+      send({
+        type: 'message_update',
+        usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta: '{"command":"mkdir -p /tmp/x"}' },
+      });
+      // Half-open SSE hang: never emits toolcall_end / message_end / tool_execution_start
+      activeTimer = setTimeout(() => {
+        send({ type: 'agent_settled', aborted: false });
+      }, 30000);
+      return;
+    }
+
+    if (mode === 'slow-tool-exec') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: 'call_slow', toolName: 'bash' },
+      });
+      send({
+        type: 'message_update',
+        usage: { input: 100, output: 15, cacheRead: 0, cacheWrite: 0, totalTokens: 115, cost: { total: 0 } },
+        assistantMessageEvent: {
+          type: 'toolcall_end',
+          contentIndex: 0,
+          toolCall: { type: 'toolCall', id: 'call_slow', name: 'bash', arguments: { command: 'sleep 1' } },
+        },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'call_slow', name: 'bash', arguments: { command: 'sleep 1' } }],
+          stopReason: 'toolUse',
+          usage: { input: 100, output: 15, cacheRead: 0, cacheWrite: 0, totalTokens: 115, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'tool_execution_start', toolCallId: 'call_slow', toolName: 'bash', args: { command: 'sleep 1' } });
+      activeTimer = setTimeout(() => {
+        send({
+          type: 'tool_execution_end',
+          toolCallId: 'call_slow',
+          toolName: 'bash',
+          result: { content: [{ type: 'text', text: 'ok' }], details: { exitCode: 0 } },
+          isError: false,
+          durationMs: 220,
+        });
+        send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'toolUse' }, toolResults: [] });
+        send({ type: 'turn_start' });
+        send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+        send({
+          type: 'message_update',
+          usage: { input: 120, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 130, cost: { total: 0 } },
+          assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Tool done!' },
+        });
+        send({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Tool done!' }],
+            stopReason: 'stop',
+            usage: { input: 120, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 130, cost: { total: 0 } },
+          },
+        });
+        send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });
+        send({ type: 'agent_end', messages: [], willRetry: false });
+        send({ type: 'agent_settled', aborted: false });
+      }, 220);
+      return;
+    }
+
+    if (mode === 'auto-retry-after-partial-tool') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: 'call_orphan', toolName: 'bash' },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'gemini-4-neon is currently experiencing high demand, spikes in demand are usually temporary.',
+          usage: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 5 });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 25, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 37, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Clean retry answer!' },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Clean retry answer!' }],
+          stopReason: 'stop',
+          usage: { input: 25, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 37, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'auto_retry_end', success: true, attempt: 1 });
+      send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+
     // Default 'normal' mode: full streaming thinking + toolcall + tool execution + final text + usage
     send({ type: 'agent_start' });
     send({ type: 'turn_start' });
@@ -492,6 +620,8 @@ function createHarness(envOverrides: Record<string, string | undefined> = {}): T
     'FAKE_PI_MODE',
     'FAKE_PI_SESSION_ID',
     'OC_PI_ABORT_GRACE_MS',
+    'OC_PI_STREAM_STALL_TIMEOUT_MS',
+    'OC_PI_FIRST_CHUNK_TIMEOUT_MS',
   ]
   const prevEnv = new Map<string, string | undefined>()
   for (const key of envKeys) {
@@ -1451,6 +1581,133 @@ describe('PiAdapter & piPlatform', () => {
         1,
         'warm process from cancelled turn1 should be reused by turn2',
       )
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('20. mid-stream half-open stall watchdog aborts hung LLM stream as retryable upstream_timeout and cleans up unexecuted tool drafts', async () => {
+    const h = createHarness({
+      FAKE_PI_MODE: 'mid-stream-stall',
+      OC_PI_STREAM_STALL_TIMEOUT_MS: '80',
+      OC_PI_FIRST_CHUNK_TIMEOUT_MS: '2000',
+      OC_PI_ABORT_GRACE_MS: '400',
+    })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-mid-stall' })
+    const externalBillings: EngineExternalBillingEvent[] = []
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      const reqId = 'e'.repeat(32)
+      const startedAt = Date.now()
+      const turn = adapter.submitTurn({
+        input: 'Trigger mid-stream stall',
+        requestId: reqId,
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      const elapsedMs = Date.now() - startedAt
+
+      assert.ok(summary)
+      assert.ok(elapsedMs < 2000, `expected fast stall abort, got ${elapsedMs}ms`)
+      assert.equal(summary.isError, true)
+      assert.equal(summary.stopReason, 'error', 'stall must settle as error, not user abort')
+      assert.equal(summary.errorClass, 'upstream_timeout')
+      assert.match(summary.errorDetail ?? '', /UPSTREAM_TIMEOUT.*mid_stream/)
+      assert.equal(summary.tools.length, 0, 'unexecuted partial toolcall draft must be discarded')
+      assert.equal(adapter.pendingToolCalls, 0)
+      assert.equal(externalBillings.length, 1)
+      assert.equal(externalBillings[0]?.terminalCode, 'ENGINE_ERROR')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('21. stream stall watchdog stays paused during long-running tool execution', async () => {
+    const h = createHarness({
+      FAKE_PI_MODE: 'slow-tool-exec',
+      OC_PI_STREAM_STALL_TIMEOUT_MS: '60',
+      OC_PI_FIRST_CHUNK_TIMEOUT_MS: '60',
+    })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-slow-tool' })
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Run slow tool longer than stream stall threshold',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Tool done!')
+      assert.equal(summary.tools.length, 1)
+      assert.equal(summary.tools[0]?.completed, true)
+      assert.equal(adapter.pendingToolCalls, 0)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('22. auto_retry after failed partial toolcall clears errorDetail and discards orphaned partial tools', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'auto-retry-after-partial-tool' })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-retry-partial-tool' })
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Retry after partial toolcall high-demand failure',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Clean retry answer!')
+      assert.equal(summary.tools.length, 0, 'orphaned partial tool from failed attempt must be cleaned up')
+      assert.equal(adapter.pendingToolCalls, 0)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('23. mid-stream stall escalates to SIGTERM when hung subprocess ignores abort and still settles as upstream_timeout', async () => {
+    const h = createHarness({
+      FAKE_PI_MODE: 'mid-stream-stall-unresponsive-abort',
+      OC_PI_STREAM_STALL_TIMEOUT_MS: '60',
+      OC_PI_FIRST_CHUNK_TIMEOUT_MS: '2000',
+      OC_PI_ABORT_GRACE_MS: '80',
+    })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-stall-kill' })
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Trigger unresponsive abort stall',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(summary.stopReason, 'error')
+      assert.equal(summary.errorClass, 'upstream_timeout')
+      assert.match(summary.errorDetail ?? '', /UPSTREAM_TIMEOUT.*mid_stream/)
+      assert.equal(adapter.hasWarmProcess, false)
     } finally {
       await adapter.shutdown()
       h.cleanup()
