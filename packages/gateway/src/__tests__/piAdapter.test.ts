@@ -282,7 +282,7 @@ function handleCommand(cmd) {
           role: 'assistant',
           content: [],
           stopReason: 'error',
-          errorMessage: 'upstream quota rate_limit 429 exceeded',
+          errorMessage: process.env.FAKE_PI_ERROR_MESSAGE || 'upstream quota rate_limit 429 exceeded',
           usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0.02 } },
         },
       });
@@ -1708,6 +1708,72 @@ describe('PiAdapter & piPlatform', () => {
       assert.equal(summary.errorClass, 'upstream_timeout')
       assert.match(summary.errorDetail ?? '', /UPSTREAM_TIMEOUT.*mid_stream/)
       assert.equal(adapter.hasWarmProcess, false)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('24. classifies Google AI Ultra 429 allowance error mentioning API key as quota/rate_limited instead of auth_error', async () => {
+    const googleUltra429 =
+      "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Learn more: https://ai.dev/connect"
+    const h = createHarness({
+      FAKE_PI_MODE: 'assistant-error',
+      FAKE_PI_ERROR_MESSAGE: googleUltra429,
+    })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-429-allowance' })
+    const events: EngineEvent[] = []
+    const externalBillings: EngineExternalBillingEvent[] = []
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      const reqId = 'e'.repeat(32)
+      const turn = adapter.submitTurn({
+        input: 'Trigger Google AI Ultra monthly allowance 429',
+        requestId: reqId,
+        onEvent: (e) => events.push(e),
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(summary.errorClass, 'rate_limited')
+      assert.equal(summary.errorKind, 'other')
+      assert.equal(summary.errorDetail, googleUltra429)
+
+      const errEvent = events.find((e) => e.kind === 'error')
+      assert.ok(errEvent && errEvent.kind === 'error')
+      assert.equal(errEvent.errorClass, 'rate_limited')
+
+      assert.equal(externalBillings.length, 1)
+      assert.equal(externalBillings[0]?.status, 'unavailable')
+      assert.equal(externalBillings[0]?.terminalCode, 'QUOTA_UNAVAILABLE')
+
+      // Unit boundary assertions for classifyPiUnavailable
+      assert.equal(_internals.classifyPiUnavailable(googleUltra429), 'quota')
+      assert.equal(
+        _internals.classifyPiUnavailable(
+          "You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey)",
+        ),
+        'quota',
+      )
+      assert.equal(
+        _internals.classifyPiUnavailable(
+          'Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.',
+        ),
+        'auth',
+      )
+      assert.equal(_internals.classifyPiUnavailable('Google token refresh failed: 400 invalid_grant'), 'auth')
+      assert.equal(_internals.classifyPiUnavailable('401 Unauthorized: invalid api key'), 'auth')
+      assert.equal(_internals.classifyPiUnavailable('Pi 尚未登录，请运行 oc-pi auth login google-ai-ultra'), 'auth')
+      assert.equal(
+        _internals.classifyPiUnavailable('gemini-4-neon is currently experiencing high demand'),
+        null,
+      )
+      assert.equal(_internals.classifyPiUnavailable('failed to resolve author metadata'), null)
     } finally {
       await adapter.shutdown()
       h.cleanup()
