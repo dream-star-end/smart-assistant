@@ -104,8 +104,9 @@ test("INC-20260923-EMPTY-TURN-NO-REPLY: actual Gateway engine terminal and callb
         if(mode==="empty") {
           const title=page.getByText(/^(模型服务暂时中断|这轮没有回复|任务未正常完成)$/);
           const retry=page.getByTestId("automatic-retry-status");
-          await retry.getByText("正在自动重试…",{exact:true}).waitFor();
-          assert.equal(await retry.getAttribute("data-notice-tone"),"progress","soft recovery stays a progress notice without invented n/N");
+          await retry.getByText("正在自动重试",{exact:true}).waitFor();
+          assert.equal(await retry.getAttribute("data-retry-display"),"inline","soft recovery stays a neutral inline activity row without invented n/N");
+          assert.equal(await retry.locator("[data-retry-count]").count(),0,"soft recovery without server retryStatus must not invent n/N");
           assert.equal(await title.count(),0,"recoverable NO_RESPONSE must not paint before the authoritative decision");
           assert.equal(await page.getByRole("button",{name:"停止",exact:true}).count(),1);
           terminalMessages=snap.terminalMessages;

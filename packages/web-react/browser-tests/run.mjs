@@ -3023,8 +3023,8 @@ await check("T29 自动恢复统一显示模型繁忙正在重试；重试成功
   }
   await waitForReplay((state) => state.sending, "重试证明轮没有进入真实发送态");
   await page.evaluate(() => window.__replayDrive.pushRetryStatus());
-  // W3:统一的重试提示改为「正在自动重试…」;服务端给了实际上限时才写「（n/N）」。
-  await replayRoot.getByText("正在自动重试…", { exact: true }).waitFor({
+  // W3:统一的重试提示改为极简行内态「正在自动重试」;服务端给了实际上限时才渲染进度点与 `n/N`。
+  await replayRoot.getByTestId("automatic-retry-status").getByText("正在自动重试", { exact: true }).waitFor({
     state: "visible",
     timeout: 3000,
   });
