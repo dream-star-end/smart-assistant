@@ -1397,5 +1397,68 @@ class TestContainerCLI(unittest.TestCase):
                 t.join()
 
 
+class TestGflowCompatParsing(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("flow_bridge_under_test", BRIDGE_PATH)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cls.bridge = mod
+
+    def test_parse_cli_json_skips_structlog_warning_prefix(self):
+        raw = (
+            '{"event":"browser_manager.chrome_marker_but_unavailable","level":"warning"}\n'
+            '{"event":"migrated.image_status_url_without_ids","level":"warning"}\n'
+            '{\n  "status": "ok",\n  "command": "image t2i",\n  "images": [{"local_path": "/tmp/a/result.jpg"}]\n}\n'
+        ).encode()
+        parsed = self.bridge.parse_cli_json(raw)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["status"], "ok")
+        self.assertEqual(parsed["images"][0]["local_path"], "/tmp/a/result.jpg")
+
+    def test_generate_image_accepts_gflow_rewritten_jpeg_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "fake-gflow.py"
+            cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "out = Path(sys.argv[sys.argv.index('--out-file') + 1]).with_suffix('.jpg')\n"
+                "out.write_bytes(b'\\xff\\xd8\\xff\\xe0' + b'0' * 32)\n"
+                "print(json.dumps({'event': 'browser_manager.warn', 'level': 'warning'}))\n"
+                "print(json.dumps({'status': 'ok', 'project_id': 'p1', 'images': [{'media_name': 'm1', 'local_path': str(out)}]}))\n"
+            )
+            cli.chmod(0o755)
+
+            bridge_mod = self.bridge
+
+            class StubRunner(bridge_mod.Assignment):
+                def __init__(self, job):
+                    self.job = job
+                    self.limits = dict(bridge_mod.LIMITS)
+                    self.cancel = threading.Event()
+                    self.stop = threading.Event()
+                    self.deadline = time.monotonic() + 30
+                def upload(self, idx, path, kind):
+                    return {"idx": idx, "path": str(path), "kind": kind}
+
+            runner = StubRunner({
+                "job_id": "fj_00000000-0000-4000-8000-000000000099",
+                "kind": "image",
+                "mode": "t2i",
+                "model": "nano3",
+                "aspect": "16:9",
+                "prompt": "test cube",
+                "source_refs": [],
+            })
+            res = runner.generate(str(cli), "default", root)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["flow_credits"], 0)
+            self.assertTrue(res["files"][0]["path"].endswith("result.jpg"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
