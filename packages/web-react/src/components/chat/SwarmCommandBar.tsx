@@ -446,6 +446,7 @@ export type RoundtableCommandBarProps = {
   members: readonly SwarmMemberSnapshot[];
   selectedMember?: string | null;
   paused?: boolean;
+  stage?: string;
   onOptimisticSteer?: (post: SwarmBoardPost, wakeDelivery?: SwarmWakeDelivery) => void;
 };
 
@@ -455,6 +456,7 @@ export function RoundtableCommandBar({
   members,
   selectedMember,
   paused = false,
+  stage,
   onOptimisticSteer,
 }: RoundtableCommandBarProps) {
   const toast = useToast();
@@ -480,6 +482,25 @@ export function RoundtableCommandBar({
   const [sending, setSending] = useState(false);
   const [nextRounding, setNextRounding] = useState(false);
   const [concluding, setConcluding] = useState(false);
+  const [concludePending, setConcludePending] = useState(false);
+  const [concludeSawNonPaused, setConcludeSawNonPaused] = useState(false);
+
+  useEffect(() => {
+    if (!concludePending) return;
+    if (stage === "concluded") {
+      setConcludePending(false);
+      setConcludeSawNonPaused(false);
+      return;
+    }
+    if (!paused) {
+      if (!concludeSawNonPaused) setConcludeSawNonPaused(true);
+      return;
+    }
+    if (concludeSawNonPaused && paused) {
+      setConcludePending(false);
+      setConcludeSawNonPaused(false);
+    }
+  }, [concludePending, concludeSawNonPaused, paused, stage]);
 
   useEffect(() => {
     if (!selectedMember) {
@@ -529,8 +550,10 @@ export function RoundtableCommandBar({
     }
   };
 
+  const isConcludeBusy = concluding || concludePending;
+
   const handleNextRound = async () => {
-    if (!paused || !canDispatch || !auth || !sessionId || nextRounding || concluding) return;
+    if (!paused || !canDispatch || !auth || !sessionId || nextRounding || isConcludeBusy) return;
     setNextRounding(true);
     try {
       const focus = message.trim() || undefined;
@@ -545,13 +568,19 @@ export function RoundtableCommandBar({
   };
 
   const handleConclude = async () => {
-    if (!canDispatch || !auth || !sessionId || concluding || nextRounding) return;
+    if (!canDispatch || !auth || !sessionId || isConcludeBusy || nextRounding) return;
     setConcluding(true);
     try {
       const note = message.trim() || undefined;
-      await concludeRoundtable(auth, sessionId, note ? { note } : {});
+      const res = await concludeRoundtable(auth, sessionId, note ? { note } : {});
       if (note) setMessage("");
-      toast("已拍板结案，决议纪要已生成", "success");
+      if (res.status === "concluding" || res.accepted) {
+        setConcludePending(true);
+        setConcludeSawNonPaused(!paused);
+        toast("已拍板，正在生成决议纪要…", "success");
+      } else {
+        toast("已拍板结案，决议纪要已生成", "success");
+      }
     } catch (err: unknown) {
       toast(apiErrorMessage(err, "拍板结案失败，请稍后重试"), "error");
     } finally {
@@ -640,7 +669,7 @@ export function RoundtableCommandBar({
             type="button"
             size="sm"
             variant="secondary"
-            disabled={!canDispatch || !paused || nextRounding || concluding}
+            disabled={!canDispatch || !paused || nextRounding || isConcludeBusy}
             title={!paused ? "当前轮次运行中，暂停后可开启下一轮" : undefined}
             data-testid="roundtable-next-round-btn"
             onClick={() => void handleNextRound()}
@@ -653,13 +682,13 @@ export function RoundtableCommandBar({
             type="button"
             size="sm"
             variant="accent"
-            disabled={!canDispatch || concluding || nextRounding}
+            disabled={!canDispatch || isConcludeBusy || nextRounding}
             data-testid="roundtable-conclude-btn"
             onClick={() => void handleConclude()}
             className="oc-spring-press min-h-10 sm:min-h-8"
           >
-            {concluding ? <Spinner size={12} /> : <CheckCircle2 size={12} aria-hidden />}
-            <span>{concluding ? "结案中…" : "拍板结案"}</span>
+            {isConcludeBusy ? <Spinner size={12} /> : <CheckCircle2 size={12} aria-hidden />}
+            <span>{isConcludeBusy ? "结案中…" : "拍板结案"}</span>
           </Button>
         </div>
       </div>

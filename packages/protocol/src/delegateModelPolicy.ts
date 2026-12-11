@@ -1,8 +1,8 @@
 /**
  * Single source of truth for the allowed delegation model families
- * (OpenAI/GPT, Google/Gemini, MiniMax, DeepSeek) and the strong-tier
+ * (OpenAI/GPT, Google/Gemini, MiniMax, DeepSeek, Moonshot/Kimi) and the strong-tier
  * scientific audit reviewer pool (OCV5-897 / OCV5-1090: retire Grok/xAI,
- * admit MiniMax-M4 alongside flagship Antigravity Gemini 4 & GPT-6.2).
+ * admit MiniMax-M4 & Moonshot/Kimi K3 alongside flagship Antigravity Gemini 4 & GPT-6.2).
  *
  * Foreground webchat remains governed solely by the model catalog; these
  * predicates constrain delegation (`billed_delegate`, prompt advertisement,
@@ -15,6 +15,7 @@ export const DELEGATE_ALLOWED_MODEL_FAMILIES = [
   'google',
   'minimax',
   'deepseek',
+  'moonshot',
 ] as const
 
 export type DelegateAllowedModelFamily =
@@ -25,7 +26,7 @@ const DELEGATE_ALLOWED_FAMILY_SET: ReadonlySet<string> = new Set(
 )
 
 export const SCIENTIFIC_AUDIT_STRONG_POOL_LABEL =
-  'antigravity-gemini-4-neon / antigravity-gemini-4-carbon、gpt-6.2-astra / gpt-6.2-sol、MiniMax-M4、deepseek-v4-flash'
+  'antigravity-gemini-4-neon / antigravity-gemini-4-carbon、gpt-6.2-astra / gpt-6.2-sol、MiniMax-M4、deepseek-v4-flash、k3.1-pro / kimi-k3'
 
 export type ScientificAuditRejectReason = 'family_not_allowed' | 'non_strong_tier'
 
@@ -40,6 +41,7 @@ const STRONG_SCIENTIFIC_AUDIT_PATTERNS: Record<DelegateAllowedModelFamily, RegEx
   google: /^(?:(?:antigravity|pi)-)?gemini-4-(?:neon|carbon)(?:-(?:medium|high|xhigh|remote))?$/,
   minimax: /^minimax-m4$/,
   deepseek: /^deepseek-v4-(?:flash|pro)$/,
+  moonshot: /^(?:k3\.1-pro|kimi-k3(?:-(?:ark|go))?|k3-256k)$/,
 }
 
 const STRONG_SCIENTIFIC_PROVIDER_PREFIXES: Record<DelegateAllowedModelFamily, RegExp> = {
@@ -47,6 +49,7 @@ const STRONG_SCIENTIFIC_PROVIDER_PREFIXES: Record<DelegateAllowedModelFamily, Re
   google: /^(?:google|antigravity|pi)\//,
   minimax: /^(?:minimax|minimaxi)\//,
   deepseek: /^deepseek\//,
+  moonshot: /^(?:moonshot|kimi)\//,
 }
 
 /**
@@ -93,7 +96,7 @@ export function isAllowedDelegateModelFamily(
   return DELEGATE_ALLOWED_FAMILY_SET.has(family)
 }
 
-/** Whether a model slug belongs to the four allowed delegation families (Grok/Gemini/GPT/DeepSeek). */
+/** Whether a model slug belongs to the allowed delegation families (Gemini/GPT/MiniMax/DeepSeek/Kimi). */
 export function isAllowedDelegateModel(model: string): boolean {
   return isAllowedDelegateModelFamily(resolveCanonicalModelFamily(model))
 }

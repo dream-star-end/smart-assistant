@@ -213,7 +213,7 @@ export function decideLocalExecution(args: {
       throw new LocalExecutionRejected(
         'DELEGATE_MODEL_FAMILY_NOT_ALLOWED',
         `model '${explicitModel}' (canonical '${canonical}') is not allowed for delegation: ` +
-          `委派仅允许 Gemini / GPT / MiniMax / DeepSeek 四大家族。${hint}`,
+          `委派仅允许 Gemini / GPT / MiniMax / DeepSeek / Kimi 五大家族。${hint}`,
       )
     }
   }
@@ -418,7 +418,7 @@ export async function resolveLocalExecutionIfEnforced(args: {
       throw new LocalExecutionRejected(
         'DELEGATE_MODEL_FAMILY_NOT_ALLOWED',
         `model '${explicitModel}' is not allowed for delegation: ` +
-          `委派仅允许 Gemini / GPT / MiniMax / DeepSeek 四大家族。${hint}`,
+          `委派仅允许 Gemini / GPT / MiniMax / DeepSeek / Kimi 五大家族。${hint}`,
       )
     }
   }

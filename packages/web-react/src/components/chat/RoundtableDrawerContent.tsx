@@ -409,6 +409,7 @@ export function RoundtableDrawerContent({
               members={snapshot.members}
               selectedMember={selectedMember}
               paused={rtStageInfo.isPaused}
+              stage={snapshot.roundtable?.stage}
               onOptimisticSteer={onOptimisticSteer}
             />
           )}

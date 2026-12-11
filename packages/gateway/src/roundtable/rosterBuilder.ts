@@ -23,6 +23,7 @@ export const ROUNDTABLE_PREFERRED_MODELS = [
   'gpt-6.2-astra',
   'MiniMax-M4',
   'deepseek-v4-flash',
+  'k3.1-pro',
 ] as const
 
 export const DEFAULT_ROUNDTABLE_SEATS = [
@@ -323,7 +324,9 @@ export async function prepareNewRoundtableMember(opts: {
       ok: false,
       status: 400,
       code: 'INVALID_MODEL',
-      error: `model "${rawModel}" is not an allowed delegate model`,
+      error: rawModel
+        ? `模型「${rawModel}」暂不支持作为圆桌席位，请选择 Gemini / GPT / MiniMax / DeepSeek / Kimi 系列模型`
+        : '请选择一个支持圆桌席位的模型（Gemini / GPT / MiniMax / DeepSeek / Kimi）',
     }
   }
   let agentId = opts.parentAgentId || 'main'

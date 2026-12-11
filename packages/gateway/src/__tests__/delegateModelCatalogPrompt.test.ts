@@ -95,9 +95,9 @@ describe('renderDelegateModelSection', () => {
     assert.ok(s.startsWith(DELEGATE_MODEL_SECTION_HEADING))
     assert.doesNotMatch(s, /rev-42|已在线核验|仅本地缓存/)
     assert.match(s, /服务端仍会重新校验/)
-    assert.match(s, /Gemini \/ GPT \/ MiniMax \/ DeepSeek/)
+    assert.match(s, /Gemini \/ GPT \/ MiniMax \/ DeepSeek \/ Kimi/)
     assert.match(s, /DELEGATE_MODEL_FAMILY_NOT_ALLOWED/)
-    assert.match(s, /^- CCB: `MiniMax-M4`, `deepseek-v4-flash`$/m)
+    assert.match(s, /^- CCB: `MiniMax-M4`, `deepseek-v4-flash`, `kimi-k3`$/m)
     assert.match(s, /^- Codex: `gpt-5\.6-sol`, `gpt-6-astra`$/m)
     assert.match(s, /^- Antigravity: `antigravity-gemini-4-neon`$/m)
     assert.match(s, /^- Cursor: `cursor-gemini-3\.8-flash-\{low,medium,high\}`$/m)
@@ -105,7 +105,6 @@ describe('renderDelegateModelSection', () => {
       'deepseek-v4-pro',
       'grok-build',
       'glm-5.3-zai',
-      'kimi-k3',
       'antigravity-claude-sonnet-5.5',
       'cursor-grok-4.6',
       'cursor-fable-5.1',

@@ -3,7 +3,11 @@
  *
  * 遵循 Clarvy Atelier 暖灰炭黑极简基调（禁高饱和蓝底）。
  */
-import type { SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
+import {
+  isAllowedDelegateModel,
+  type SwarmMemberSnapshot,
+  type SwarmSnapshot,
+} from "@openclaude/protocol/browser";
 import { AlertTriangle, Check, Plus, ShieldAlert, UserPlus, Users, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Agent } from "../../lib/agents";
@@ -90,13 +94,23 @@ export function RoundtableSeatStrip({
     [myAgents],
   );
 
-  const defaultModelId = useMemo(
-    () => models[0]?.id ?? "antigravity-gemini-4-neon",
+  // Filter catalog models to allowed delegation/roundtable families so the
+  // invite popover never defaults to or submits an unsupported model (e.g. Claude/GLM).
+  const inviteableModels = useMemo(
+    () => models.filter((m) => isAllowedDelegateModel(m.id)),
     [models],
   );
 
+  const defaultModelId = useMemo(
+    () => inviteableModels[0]?.id ?? "antigravity-gemini-4-neon",
+    [inviteableModels],
+  );
+
   const effectiveSelectedAgentId = selectedAgentId || selectableAgents[0]?.id || "";
-  const effectiveSelectedModelId = selectedModelId || defaultModelId;
+  const effectiveSelectedModelId =
+    selectedModelId && inviteableModels.some((m) => m.id === selectedModelId)
+      ? selectedModelId
+      : defaultModelId;
 
   const isPlanning = snapshot.roundtable?.stage === "planning";
   const canDispatch = Boolean(canControl && auth && sessionId);
@@ -129,7 +143,7 @@ export function RoundtableSeatStrip({
       ? selectableAgents.find((a) => a.id === effectiveSelectedAgentId)
       : undefined;
     const chosenModel =
-      models.find((m) => m.id === effectiveSelectedModelId) ?? models[0];
+      inviteableModels.find((m) => m.id === effectiveSelectedModelId) ?? inviteableModels[0];
     const modelToUse = chosenModel?.id || effectiveSelectedModelId;
     const chosenModelLabel = chosenModel ? publicModelDisplayName(chosenModel) : undefined;
 
@@ -414,7 +428,7 @@ export function RoundtableSeatStrip({
                       ))}
                     </select>
                   </label>
-                  {models.length > 0 && (
+                  {inviteableModels.length > 0 && (
                     <label className="block text-caption text-muted">
                       席位模型
                       <select
@@ -424,7 +438,7 @@ export function RoundtableSeatStrip({
                         onChange={(e) => setSelectedModelId(e.target.value)}
                         className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
                       >
-                        {models.map((m) => (
+                        {inviteableModels.map((m) => (
                           <option key={m.id} value={m.id}>
                             {publicModelDisplayName(m)}
                           </option>
@@ -444,8 +458,8 @@ export function RoundtableSeatStrip({
                       onChange={(e) => setSelectedModelId(e.target.value)}
                       className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
                     >
-                      {models.length > 0 ? (
-                        models.map((m) => (
+                      {inviteableModels.length > 0 ? (
+                        inviteableModels.map((m) => (
                           <option key={m.id} value={m.id}>
                             {publicModelDisplayName(m)}
                           </option>

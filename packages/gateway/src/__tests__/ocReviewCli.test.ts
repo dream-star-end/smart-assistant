@@ -1991,6 +1991,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
         review('antigravity-gemini-4-neon', 'accept', []),
         review('MiniMax-M4', 'accept', []),
         review('deepseek-v4-flash', 'accept', []),
+        review('k3.1-pro', 'accept', []),
       ],
       [],
       { scientificGate: true },
@@ -1999,13 +2000,14 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       'deepseek',
       'google',
       'minimax',
+      'moonshot',
       'openai',
     ])
-    assert.equal(allFourStrong.scientificMetrics?.familyCount, 4)
+    assert.equal(allFourStrong.scientificMetrics?.familyCount, 5)
     assert.deepEqual(allFourStrong.scientificMetrics?.excludedReviewers, [])
     assert.equal(allFourStrong.gate.status, 'PASS_READY')
 
-    // 2. 反例: 弱档(non_strong_tier) + 非四大家族(family_not_allowed,含退役 grok-build-fast) 均进 excludedReviewers(去重且按 model 字典序)
+    // 2. 反例: 弱档(non_strong_tier) + 非允许家族(family_not_allowed,含退役 grok-build-fast) 均进 excludedReviewers(去重且按 model 字典序)
     //    且不计入 familyCount → 仅有 1 位强档(gpt-6.2-astra)时触发 INSUFFICIENT_COVERAGE 并提示强档审计池
     const excludedMix = collateReviews(
       [
@@ -2018,7 +2020,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
         review('box-api-claude-opus-5-5', 'accept', []),
         review('glm-5.3-flash-go', 'accept', []),
         review('qwen3.7-plus-go', 'accept', []),
-        review('k3.1-pro', 'accept', []),
+        review('kimi-k2', 'accept', []),
         review('minimax-m3-go', 'accept', []),
       ],
       [],
@@ -2033,7 +2035,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       { model: 'glm-5.3-flash-go', family: 'zhipu', reason: 'family_not_allowed' },
       { model: 'gpt-6-luna', family: 'openai', reason: 'non_strong_tier' },
       { model: 'grok-build-fast', family: 'xai', reason: 'family_not_allowed' },
-      { model: 'k3.1-pro', family: 'moonshot', reason: 'family_not_allowed' },
+      { model: 'kimi-k2', family: 'moonshot', reason: 'non_strong_tier' },
       { model: 'minimax-m3-go', family: 'minimax', reason: 'non_strong_tier' },
       { model: 'qwen3.7-plus-go', family: 'qwen', reason: 'family_not_allowed' },
     ])

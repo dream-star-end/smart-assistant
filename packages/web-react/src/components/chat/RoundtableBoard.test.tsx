@@ -1881,4 +1881,83 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     );
     expect(screen.getByTestId("roundtable-feed-empty")).toHaveTextContent("圆桌席位正在独立思考");
   });
+
+  it("filters disallowed models from '+ 邀人' while keeping Kimi models, and keeps conclude button locked when accepted asynchronously", async () => {
+    wave4Mocks.addRoundtableMember.mockResolvedValue({
+      ok: true,
+      action: "add_member",
+      roundtableId: "rt-1113-demo",
+      member: {
+        name: "kimi-k3-seat",
+        displayName: "Kimi K3.1 Pro",
+        role: "worker",
+        status: "working",
+        model: "k3.1-pro",
+        stepCount: 0,
+        unreadCount: 0,
+      },
+      triggeredTurn: true,
+    });
+    wave4Mocks.concludeRoundtable.mockResolvedValue({
+      ok: true,
+      action: "conclude",
+      roundtableId: "rt-1113-demo",
+      status: "concluding",
+      accepted: true,
+    });
+
+    const mixedModels: PublicModel[] = [
+      { id: "box-api-claude-opus-5-5", label: "Claude Opus", provider: "anthropic" } as PublicModel,
+      { id: "glm-5.3-flash-go", label: "GLM 5.3", provider: "zhipu" } as PublicModel,
+      { id: "k3.1-pro", label: "Kimi K3.1 Pro", provider: "moonshot" } as PublicModel,
+      { id: "gpt-6.2-astra", label: "GPT 6.2 Astra", provider: "openai" } as PublicModel,
+    ];
+
+    const pausedSnap = makeRoundtableSnapshot({
+      phase: "completed",
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "paused_for_user",
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={pausedSnap}
+          sessionId="sess-rt-kimi-async"
+          auth={MOCK_AUTH}
+          myAgents={[]}
+          models={mixedModels}
+        />
+      </ToastProvider>,
+    );
+
+    // 1. Invite popover excludes Claude/GLM and defaults to Kimi k3.1-pro
+    fireEvent.click(screen.getByTestId("roundtable-invite-trigger"));
+    const modelSelect = (await screen.findByTestId("roundtable-invite-model-select")) as HTMLSelectElement;
+    const optionValues = Array.from(modelSelect.options).map((o) => o.value);
+    expect(optionValues).toEqual(["k3.1-pro", "gpt-6.2-astra"]);
+    expect(modelSelect.value).toBe("k3.1-pro");
+
+    fireEvent.click(screen.getByTestId("roundtable-invite-submit"));
+    await waitFor(() => {
+      expect(wave4Mocks.addRoundtableMember).toHaveBeenCalledWith(
+        MOCK_AUTH,
+        "sess-rt-kimi-async",
+        expect.objectContaining({ model: "k3.1-pro", triggerTurn: true }),
+      );
+    });
+
+    // 2. Async conclude returns status='concluding', shows toast and keeps button disabled
+    const concludeBtn = screen.getByTestId("roundtable-conclude-btn");
+    fireEvent.click(concludeBtn);
+    await waitFor(() => {
+      expect(screen.getByText("已拍板，正在生成决议纪要…")).toBeInTheDocument();
+    });
+    expect(concludeBtn).toBeDisabled();
+    expect(concludeBtn).toHaveTextContent("结案中…");
+  });
 });

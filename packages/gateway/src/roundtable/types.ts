@@ -310,6 +310,8 @@ export type ConcludeRoundtableResult =
       ok: true
       action: 'conclude'
       roundtableId: string
+      status?: 'concluding' | 'concluded'
+      accepted?: boolean
       resolutionPath?: string
     }
   | {

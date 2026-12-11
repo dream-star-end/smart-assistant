@@ -132,7 +132,7 @@ export async function tryHandleRoundtableSwarmCommand(opts: {
   }
 
   if (action === 'conclude') {
-    const result = await session.conclude({
+    const result = session.startConclude({
       note: typeof parsed.note === 'string' ? parsed.note : undefined,
     })
     if (!result.ok) {

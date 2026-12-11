@@ -20,16 +20,24 @@ import {
 } from '../delegateModelPolicy.js'
 
 describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
-  it('freezes the four allowed delegation families (retiring xai/Grok, admitting minimax/MiniMax-M4) and strong pool label', () => {
-    assert.deepEqual(DELEGATE_ALLOWED_MODEL_FAMILIES, ['openai', 'google', 'minimax', 'deepseek'])
+  it('freezes the five allowed delegation families (retiring xai/Grok, admitting minimax/MiniMax-M4 & moonshot/Kimi) and strong pool label', () => {
+    assert.deepEqual(DELEGATE_ALLOWED_MODEL_FAMILIES, [
+      'openai',
+      'google',
+      'minimax',
+      'deepseek',
+      'moonshot',
+    ])
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /antigravity-gemini-4-neon/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /gpt-6\.2-astra/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /MiniMax-M4/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /deepseek-v4-flash/)
+    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /k3\.1-pro/)
     assert.equal(isAllowedDelegateModelFamily('openai'), true)
     assert.equal(isAllowedDelegateModelFamily('google'), true)
     assert.equal(isAllowedDelegateModelFamily('minimax'), true)
     assert.equal(isAllowedDelegateModelFamily('deepseek'), true)
+    assert.equal(isAllowedDelegateModelFamily('moonshot'), true)
     assert.equal(isAllowedDelegateModelFamily('xai'), false)
     assert.equal(isAllowedDelegateModelFamily('anthropic'), false)
     assert.equal(isAllowedDelegateModelFamily('zhipu'), false)
@@ -56,6 +64,9 @@ describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
     assert.equal(isAllowedDelegateModel('antigravity-gemini-4-carbon'), true)
     assert.equal(isAllowedDelegateModel('MiniMax-M4'), true)
     assert.equal(isAllowedDelegateModel('deepseek-v4-flash'), true)
+    assert.equal(isAllowedDelegateModel('k3.1-pro'), true)
+    assert.equal(isAllowedDelegateModel('kimi-k3'), true)
+    assert.equal(isAllowedDelegateModel('k3-256k'), true)
 
     assert.equal(isAllowedDelegateModel('grok-build'), false)
     assert.equal(isAllowedDelegateModel('box-api-claude-opus-5-5'), false)
@@ -93,6 +104,13 @@ describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
       ['deepseek-v4-flash', 'deepseek'],
       ['deepseek-v4-pro', 'deepseek'],
       ['deepseek/deepseek-v4-flash', 'deepseek'],
+      ['k3.1-pro', 'moonshot'],
+      ['kimi-k3', 'moonshot'],
+      ['kimi-k3-ark', 'moonshot'],
+      ['kimi-k3-go', 'moonshot'],
+      ['k3-256k', 'moonshot'],
+      ['moonshot/kimi-k3', 'moonshot'],
+      ['kimi/k3.1-pro', 'moonshot'],
     ]
     for (const [model, expectedFamily] of admitted) {
       assert.deepEqual(
@@ -123,6 +141,7 @@ describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
       ['minimax-m3-go', 'minimax'],
       ['openai/minimax-m4', 'minimax'],
       ['deepseek-v3', 'deepseek'],
+      ['kimi-k2', 'moonshot'],
     ]
     for (const [model, expectedFamily] of nonStrong) {
       assert.deepEqual(
@@ -139,7 +158,6 @@ describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
       ['box-api-claude-opus-5-5', 'anthropic'],
       ['glm-5.3-flash-go', 'zhipu'],
       ['qwen3.7-plus-go', 'qwen'],
-      ['k3.1-pro', 'moonshot'],
       ['antigravity-gpt-oss-120b', 'gpt_oss'],
       ['cursor-auto', 'cursor_auto'],
     ]

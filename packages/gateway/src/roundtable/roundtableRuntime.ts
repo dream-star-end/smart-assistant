@@ -124,6 +124,8 @@ export class RoundtableSession {
   private activeAbortController: AbortController | null = null
   private memberAbortControllers = new Map<string, AbortController>()
   private activeRunPromise: Promise<RoundtableTurnOutcome> | null = null
+  private concludeAbortController: AbortController | null = null
+  private concludePromise: Promise<ConcludeRoundtableResult> | null = null
   private steerIdempotencySeqs = new Map<string, number>()
   private readonly slotYieldCoordinator: SlotYieldCoordinator
   private readonly baseRootTurnId: string
@@ -179,7 +181,7 @@ export class RoundtableSession {
   getStage(): RoundtableStage { return this.stage }
   getRound(): number { return this.round }
   getCycle(): number { return this.cycle }
-  isRunning(): boolean { return this.activeRunPromise !== null }
+  isRunning(): boolean { return this.activeRunPromise !== null || this.concludePromise !== null }
   getMembers(): readonly RoundtableMember[] { return this.members }
   getPosts(): readonly RoundtablePost[] { return this.posts }
   setCallbacks(callbacks: RoundtableCallbacks): void { this.callbacks = callbacks }
@@ -963,14 +965,19 @@ export class RoundtableSession {
   }
 
   async interrupt(reason = 'user_stop'): Promise<boolean> {
-    const hadActive = this.activeAbortController !== null || this.memberAbortControllers.size > 0
+    const hadActive =
+      this.activeAbortController !== null ||
+      this.concludeAbortController !== null ||
+      this.memberAbortControllers.size > 0
     if (hadActive || (this.stage !== 'concluded' && this.stage !== 'paused_for_user')) {
       this.pausedByUserStop = true
     }
     this.slotYieldCoordinator.cancelRootTurn(this.rootTurnId, reason)
     this.activeAbortController?.abort(reason)
+    this.concludeAbortController?.abort(reason)
     for (const ctrl of this.memberAbortControllers.values()) ctrl.abort(reason)
     if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
+    if (this.concludePromise) await this.concludePromise.catch(() => undefined)
     if (this.stage !== 'concluded' && this.stage !== 'paused_for_user') {
       this.transitionPausedForUser()
       return true
@@ -1025,7 +1032,7 @@ export class RoundtableSession {
     if (this.stage === 'concluded') {
       return { ok: false, status: 409, code: 'ALREADY_CONCLUDED', error: 'roundtable is already concluded' }
     }
-    if (this.activeRunPromise) {
+    if (this.activeRunPromise || this.concludePromise) {
       return { ok: false, status: 409, code: 'ROUNDTABLE_BUSY', error: 'roundtable is already running a cycle' }
     }
     if (this.activeMembers().length === 0) {
@@ -1039,46 +1046,137 @@ export class RoundtableSession {
     return { ok: true, action: 'next_round', roundtableId: this.roundtableId, cycle: this.cycle, round: this.round }
   }
 
+  /**
+   * Non-blocking control-plane entry for `action: "conclude"`.
+   * Immediately accepts the request (preventing upstream HTTP proxy / CDN 100s-120s
+   * timeouts while the final Carbon judge synthesizes the resolution) and deduplicates
+   * repeated clicks onto the single in-flight conclude task.
+   */
+  startConclude(input: ConcludeRoundtableInput): ConcludeRoundtableResult {
+    if (this.stage === 'concluded') {
+      return {
+        ok: true,
+        action: 'conclude',
+        roundtableId: this.roundtableId,
+        status: 'concluded',
+        ...(this.resolutionPath ? { resolutionPath: this.resolutionPath } : {}),
+      }
+    }
+    if (this.concludePromise) {
+      return {
+        ok: true,
+        action: 'conclude',
+        roundtableId: this.roundtableId,
+        status: 'concluding',
+        accepted: true,
+      }
+    }
+    void this.conclude(input).catch((err) => {
+      this.config.log?.error(
+        'roundtable_conclude_failed',
+        { roundtableId: this.roundtableId },
+        err instanceof Error ? err : new Error(String(err)),
+      )
+    })
+    return {
+      ok: true,
+      action: 'conclude',
+      roundtableId: this.roundtableId,
+      status: 'concluding',
+      accepted: true,
+    }
+  }
+
   async conclude(input: ConcludeRoundtableInput): Promise<ConcludeRoundtableResult> {
     if (this.stage === 'concluded') {
       return {
         ok: true,
         action: 'conclude',
         roundtableId: this.roundtableId,
+        status: 'concluded',
         ...(this.resolutionPath ? { resolutionPath: this.resolutionPath } : {}),
       }
     }
-    this.activeAbortController?.abort('conclude_requested')
-    for (const memberCtrl of this.memberAbortControllers.values()) memberCtrl.abort('conclude_requested')
-    if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
-    this.advanceExecutionGenerationIfCancelled()
-    this.ensureMembersPopulated()
+    if (this.concludePromise) {
+      return this.concludePromise
+    }
 
-    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : undefined
-    if (note) {
-      this.appendPost({
-        agent: 'user',
-        text: `【主席结案拍板】${note}`,
-        mentions: ['all'],
-        round: Math.max(1, this.round),
-        cycle: this.cycle,
-        tag: 'user',
-      })
-      this.emitSnapshot()
-    }
     const ctrl = new AbortController()
-    const judgeRes = await this.runCycleJudge(ctrl.signal, {
-      earlyStopTriggered: false,
-      cycleStartSeq: Math.max(0, this.seqCounter - 24),
-      concludingNote: note ?? '',
-    })
-    const outcome = await this.finalizeConcluded(judgeRes.verdict, note)
-    await this.callbacks.onControlConcluded?.(outcome, this.buildSnapshot())
-    return {
-      ok: true,
-      action: 'conclude',
-      roundtableId: this.roundtableId,
-      ...(outcome.resolutionPath ? { resolutionPath: outcome.resolutionPath } : {}),
-    }
+    this.concludeAbortController = ctrl
+
+    const task: Promise<ConcludeRoundtableResult> = (async () => {
+      try {
+        this.activeAbortController?.abort('conclude_requested')
+        for (const memberCtrl of this.memberAbortControllers.values()) {
+          memberCtrl.abort('conclude_requested')
+        }
+        if (this.stage !== 'judging') {
+          this.stage = 'judging'
+          this.emitSnapshot()
+        }
+        if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
+        if (ctrl.signal.aborted) {
+          const currentStage = this.getStage()
+          if (currentStage !== 'concluded' && currentStage !== 'paused_for_user') {
+            this.transitionPausedForUser()
+          }
+          return {
+            ok: false,
+            status: 409,
+            code: 'CONCLUDE_CANCELLED',
+            error: '结案流程已取消',
+          }
+        }
+        this.advanceExecutionGenerationIfCancelled()
+        this.ensureMembersPopulated()
+
+        const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : undefined
+        if (note) {
+          this.appendPost({
+            agent: 'user',
+            text: `【主席结案拍板】${note}`,
+            mentions: ['all'],
+            round: Math.max(1, this.round),
+            cycle: this.cycle,
+            tag: 'user',
+          })
+          this.emitSnapshot()
+        }
+        const judgeRes = await this.runCycleJudge(ctrl.signal, {
+          earlyStopTriggered: false,
+          cycleStartSeq: Math.max(0, this.seqCounter - 24),
+          concludingNote: note ?? '',
+        })
+        if (judgeRes.cancelled || ctrl.signal.aborted) {
+          const currentStage = this.getStage()
+          if (currentStage !== 'concluded' && currentStage !== 'paused_for_user') {
+            this.transitionPausedForUser()
+          }
+          return {
+            ok: false,
+            status: 409,
+            code: 'CONCLUDE_CANCELLED',
+            error: '结案流程已取消',
+          }
+        }
+        const outcome = await this.finalizeConcluded(judgeRes.verdict, note)
+        await this.callbacks.onControlConcluded?.(outcome, this.buildSnapshot())
+        return {
+          ok: true,
+          action: 'conclude',
+          roundtableId: this.roundtableId,
+          status: 'concluded',
+          ...(outcome.resolutionPath ? { resolutionPath: outcome.resolutionPath } : {}),
+        }
+      } finally {
+        if (this.concludeAbortController === ctrl) {
+          this.concludeAbortController = null
+          this.concludePromise = null
+        }
+      }
+    })()
+
+    this.concludePromise = task
+    return task
   }
 }

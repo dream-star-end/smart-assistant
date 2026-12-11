@@ -1415,8 +1415,8 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
           (err: unknown) => {
             const e = err as { code?: string; message?: string }
             assert.equal(e.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED', model)
-            assert.match(String(e.message), /Gemini \/ GPT \/ MiniMax \/ DeepSeek/)
-            const hintPart = String(e.message).split('四大家族。')[1] ?? ''
+            assert.match(String(e.message), /Gemini \/ GPT \/ MiniMax \/ DeepSeek \/ Kimi/)
+            const hintPart = String(e.message).split('五大家族。')[1] ?? ''
             assert.doesNotMatch(
               hintPart,
               /'glm-5\.2'|'grok-build'|'zcode-glm-5\.3'|'antigravity-claude-sonnet-5\.5'|'antigravity-gpt-oss-120b'/,
