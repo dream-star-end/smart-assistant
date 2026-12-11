@@ -37,6 +37,7 @@ import {
   emptyUsage,
   envMs,
   extractPiPromptInput,
+  isPiDifferentProjectResumeError,
   isPiStaleResumeError,
   normalizePiEffort,
   parsePiUsage,
@@ -49,6 +50,7 @@ import {
   PI_MEMORY_MCP_TOOLS,
   type PiPlatformProjection,
   projectPiPlatform,
+  shouldForkPiSessionForCwd,
 } from './piPlatform.js'
 import { finishPiTurnError, finishPiTurnSuccess, handlePiSessionEvent } from './piProtocol.js'
 import { PiRpcProcess } from './piRpcProcess.js'
@@ -102,6 +104,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   private projection: PiPlatformProjection | null = null
   private boundRepoBinding: { selectionVersion: number; workspaceDir: string } | null = null
   private turnSeq = 0
+  private spawning = false
   private active: PiTurnContext | null = null
   private readonly settlementHost: PiTurnSettlementHost
   private readonly skipAuthPrecheck: boolean
@@ -146,6 +149,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       onParseError: (payload) => this.emit('parse_error', payload),
       onOverflow: (info) => this.emit('overflow', info),
       onProcessError: (err) => {
+        if (this.spawning) return
         this.emit('error', err)
         const turn = this.active
         if (turn && !turn.terminal && !turn.abandoned) {
@@ -153,6 +157,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
         }
       },
       onProcessClose: ({ code, signal, crashed, exitMessage }) => {
+        if (this.spawning) return
         this.emit('exit', { code, signal, crashed })
         const turn = this.active
         if (turn && !turn.terminal && !turn.abandoned) {
@@ -353,7 +358,13 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
 
     const submitted = this.dispatchTurn(ctx).catch((err) => {
       if (!ctx.terminal && !ctx.abandoned) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = ctx.interrupted
+          ? ctx.interruptReason === 'user'
+            ? 'Pi turn cancelled'
+            : 'Pi turn interrupted by system'
+          : err instanceof Error
+            ? err.message
+            : String(err)
         finishPiTurnError(ctx, message, this.settlementHost)
       }
     })
@@ -429,21 +440,64 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
         : null
 
     const resumeId = this.nativeId
+    const initialResumeMode: 'session' | 'fork' =
+      resumeId && shouldForkPiSessionForCwd(projection.sessionDir, resumeId, args.cwd)
+        ? 'fork'
+        : 'session'
+    let resumeMode: 'session' | 'fork' = initialResumeMode
     let sessionId: string | null = null
+    this.spawning = true
     try {
-      const started = await this.rpc.start({
-        provider: args.provider,
-        upstreamModel: args.upstreamModel,
-        effort: args.effort,
-        resumeId,
-        cwd: args.cwd,
-        projection,
-        fingerprint: args.fingerprint,
-      })
-      sessionId = started.sessionId
+      try {
+        const started = await this.rpc.start({
+          provider: args.provider,
+          upstreamModel: args.upstreamModel,
+          effort: args.effort,
+          resumeId,
+          resumeMode,
+          cwd: args.cwd,
+          projection,
+          fingerprint: args.fingerprint,
+        })
+        sessionId = started.sessionId
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        if (resumeId && resumeMode === 'session' && isPiDifferentProjectResumeError(errMsg)) {
+          log.warn('pi_resume_cross_cwd_fork_retry', {
+            sessionKey: this.opts.sessionKey,
+            resumeId,
+            cwd: args.cwd,
+          })
+          await this.rpc.teardown().catch(() => {})
+          resumeMode = 'fork'
+          const retried = await this.rpc.start({
+            provider: args.provider,
+            upstreamModel: args.upstreamModel,
+            effort: args.effort,
+            resumeId,
+            resumeMode,
+            cwd: args.cwd,
+            projection,
+            fingerprint: args.fingerprint,
+          })
+          sessionId = retried.sessionId
+        } else {
+          throw err
+        }
+      }
     } catch (err) {
       await this.teardownProcess().catch(() => {})
       throw err
+    } finally {
+      this.spawning = false
+    }
+    if (resumeId && resumeMode === 'fork' && initialResumeMode === 'fork') {
+      log.info('pi_resume_cross_cwd_forked', {
+        sessionKey: this.opts.sessionKey,
+        sourceResumeId: resumeId,
+        forkedSessionId: sessionId,
+        cwd: args.cwd,
+      })
     }
     if (sessionId) {
       if (args.preheat) {
@@ -735,5 +789,6 @@ export const _internals = {
   parsePiUsage,
   renderPiToolResult,
   classifyPiUnavailable,
+  isPiDifferentProjectResumeError,
   isPiStaleResumeError,
 }

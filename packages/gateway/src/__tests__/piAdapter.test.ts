@@ -18,14 +18,16 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { EngineEvent, EngineExternalBillingEvent } from '../engine/engineEvents.js'
-import { PiAdapter } from '../engine/piAdapter.js'
+import { PiAdapter, _internals } from '../engine/piAdapter.js'
 import {
   PI_AUTH_MISSING_MESSAGE,
   hasPiGoogleUltraAuth,
   piAuthJsonPath,
   piRoot,
+  piSessionHash,
   projectPiPlatform,
   resolvePiCliBin,
+  shouldForkPiSessionForCwd,
 } from '../engine/piPlatform.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { probeResumeArtifact, probeResumeArtifactForCapsule } from '../engine/resumeArtifacts.js'
@@ -50,6 +52,13 @@ function send(obj, eol = '\\n') {
 }
 
 record({ event: 'spawn', args, agentDir: process.env.PI_CODING_AGENT_DIR || null });
+
+if (mode === 'cross-cwd-abort' && args.includes('--session') && !args.includes('--fork')) {
+  process.stderr.write(
+    'Session found in different project: /old/unbound/session-dir\\nFork this session into current directory? [y/N] Aborted.\\n',
+  );
+  process.exit(0);
+}
 
 const decoder = new StringDecoder('utf8');
 let buf = '';
@@ -958,6 +967,133 @@ describe('PiAdapter & piPlatform', () => {
       await preheatP.catch(() => {})
       assert.equal(adapter.hasWarmProcess, false)
       assert.equal(adapter.nativeSessionId, null)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('13. shouldForkPiSessionForCwd and isPiDifferentProjectResumeError accurately detect cross-cwd resumes', () => {
+    const sandbox = mkdtempSync(join(tmpdir(), 'oc-pi-cwd-check-'))
+    try {
+      const oldCwd = join(sandbox, 'sessions', 's1')
+      const projectCwd = join(sandbox, 'workspace')
+      const sessionDir = join(sandbox, 'pi-sessions')
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(
+        join(sessionDir, '2026-12-11T06-43-02-124Z_sess-old-001.jsonl'),
+        `${JSON.stringify({ type: 'session', version: 3, id: 'sess-old-001', cwd: oldCwd })}\n`,
+        'utf8',
+      )
+
+      assert.equal(shouldForkPiSessionForCwd(sessionDir, 'sess-old-001', oldCwd), false)
+      assert.equal(shouldForkPiSessionForCwd(sessionDir, 'sess-old-001', projectCwd), true)
+      assert.equal(shouldForkPiSessionForCwd(sessionDir, 'sess-old', projectCwd), true)
+      assert.equal(shouldForkPiSessionForCwd(sessionDir, 'sess-missing', projectCwd), false)
+      assert.equal(
+        shouldForkPiSessionForCwd(sessionDir, join(sessionDir, 'sess-old-001.jsonl'), projectCwd),
+        false,
+      )
+
+      assert.equal(
+        _internals.isPiDifferentProjectResumeError(
+          'Pi process exited (code=0, signal=null): Session found in different project: /tmp/old\nFork this session into current directory? [y/N] Aborted.',
+        ),
+        true,
+      )
+      assert.equal(
+        _internals.isPiDifferentProjectResumeError('No session found matching abc'),
+        false,
+      )
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true })
+    }
+  })
+
+  it('14. proactive cross-cwd resume forks via --fork on first spawn and publishes forked session_id', async () => {
+    const h = createHarness({ FAKE_PI_SESSION_ID: 'pi-forked-002' })
+    const sessionKey = 'agent:main:webchat:dm:pi-cross-cwd-1'
+    const sessionDir = join(h.homeDir, 'pi-agent', 'sessions', `s-${piSessionHash(sessionKey)}`)
+    mkdirSync(sessionDir, { recursive: true })
+    const oldSessionDirCwd = join(h.sandbox, 'sessions', 'pi-cross-cwd-1')
+    writeFileSync(
+      join(sessionDir, '2026-12-11T06-43-02-124Z_pi-orig-001.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 3, id: 'pi-orig-001', cwd: oldSessionDirCwd })}\n`,
+      'utf8',
+    )
+
+    const adapter = h.makeAdapter({
+      sessionKey,
+      projectId: 'proj-1',
+      resumeSessionId: 'pi-orig-001',
+    })
+    const sessionIds: string[] = []
+    adapter.on('session_id', (id: string) => sessionIds.push(id))
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Continue after binding to project',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Hello from Pi!')
+      assert.equal(adapter.nativeSessionId, 'pi-forked-002')
+      assert.deepEqual(sessionIds, ['pi-forked-002'])
+
+      const spawns = h.readLogs().filter((e) => e.event === 'spawn')
+      assert.equal(spawns.length, 1, 'proactive header check avoids wasted --session spawn')
+      const spawnArgs = spawns[0]!.args as string[]
+      assert.ok(spawnArgs.includes('--fork'), `expected --fork in ${JSON.stringify(spawnArgs)}`)
+      assert.equal(spawnArgs[spawnArgs.indexOf('--fork') + 1], 'pi-orig-001')
+      assert.equal(spawnArgs.includes('--session'), false)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('15. reactive cross-cwd fallback retries once with --fork when Pi aborts interactive fork prompt', async () => {
+    const h = createHarness({
+      FAKE_PI_MODE: 'cross-cwd-abort',
+      FAKE_PI_SESSION_ID: 'pi-forked-reactive-003',
+    })
+    const adapter = h.makeAdapter({
+      sessionKey: 'agent:main:webchat:dm:pi-reactive-cwd',
+      projectId: 'proj-1',
+      resumeSessionId: 'pi-orig-reactive-001',
+    })
+    const sessionIds: string[] = []
+    adapter.on('session_id', (id: string) => sessionIds.push(id))
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Continue after project bind without local header hit',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Hello from Pi!')
+      assert.equal(adapter.nativeSessionId, 'pi-forked-reactive-003')
+      assert.deepEqual(sessionIds, ['pi-forked-reactive-003'])
+
+      const spawns = h.readLogs().filter((e) => e.event === 'spawn')
+      assert.equal(spawns.length, 2, 'first --session aborted, second --fork succeeded')
+      const firstArgs = spawns[0]!.args as string[]
+      const secondArgs = spawns[1]!.args as string[]
+      assert.ok(firstArgs.includes('--session'))
+      assert.equal(firstArgs[firstArgs.indexOf('--session') + 1], 'pi-orig-reactive-001')
+      assert.ok(secondArgs.includes('--fork'))
+      assert.equal(secondArgs[secondArgs.indexOf('--fork') + 1], 'pi-orig-reactive-001')
+      assert.equal(secondArgs.includes('--session'), false)
     } finally {
       await adapter.shutdown()
       h.cleanup()

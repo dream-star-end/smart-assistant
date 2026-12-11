@@ -75,6 +75,7 @@ export class PiRpcProcess {
     upstreamModel: string
     effort?: string
     resumeId?: string | null
+    resumeMode?: 'session' | 'fork'
     cwd: string
     projection: PiPlatformProjection
     fingerprint: string
@@ -96,7 +97,9 @@ export class PiRpcProcess {
       args.projection.systemPromptPath,
     ]
     if (args.effort) cliArgs.push('--thinking', args.effort)
-    if (args.resumeId) cliArgs.push('--session', args.resumeId)
+    if (args.resumeId) {
+      cliArgs.push(args.resumeMode === 'fork' ? '--fork' : '--session', args.resumeId)
+    }
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
