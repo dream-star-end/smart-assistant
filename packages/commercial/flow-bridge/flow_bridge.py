@@ -34,6 +34,44 @@ IO_ERRORS = (OSError, http.client.HTTPException)
 LOG = logging.getLogger("flow-bridge")
 
 
+def parse_cli_json(raw):
+    """Extract the final CLI result JSON dict even if structlog warning JSON lines precede it."""
+    if len(raw) > MIB:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        val = json.loads(stripped)
+        if isinstance(val, dict):
+            return val
+    except ValueError:
+        pass
+    dec = json.JSONDecoder()
+    idx, n = 0, len(text)
+    dicts = []
+    while idx < n:
+        brace = text.find("{", idx)
+        if brace < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, brace)
+        except ValueError:
+            idx = brace + 1
+            continue
+        if isinstance(obj, dict):
+            dicts.append(obj)
+        idx = end
+    for obj in reversed(dicts):
+        if "status" in obj or "error" in obj or "media_id" in obj:
+            return obj
+    return None
+
+
 class Failure(Exception):
     """Only stable, non-sensitive codes may leave this process."""
 
@@ -202,11 +240,8 @@ class Assignment:
             self.guard()
             for stream in (out, err):
                 stream.seek(0)
-                try:
-                    val = json.loads(stream.read(MIB + 1))
-                except (ValueError, UnicodeError):
-                    continue
-                if isinstance(val, dict):
+                val = parse_cli_json(stream.read(MIB + 1))
+                if val is not None:
                     return p.returncode, val
             raise Failure("FLOW_CLI_INVALID_JSON")
 
@@ -270,7 +305,10 @@ class Assignment:
             if not isinstance(items, list) or len(items) != 1:
                 raise Failure("FLOW_INVALID_RESULT")
             files = [self.output_path(items[0].get("local_path"), root)]
-            if files[0] != output:
+            valid_image = (kind == "image" and files[0].parent == output.parent
+                           and files[0].stem == output.stem
+                           and files[0].suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+            if files[0] != output and not valid_image:
                 raise Failure("FLOW_INVALID_RESULT_PATH")
             mid = items[0].get("media_name" if kind == "image" else "media_id")
             ids = [mid] if mid else []
