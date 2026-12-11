@@ -31,6 +31,7 @@ const REQUEST_ID_RE = /^[0-9a-f]{32}$/
 
 function beginAssistantMessage(ctx: PiTurnContext): void {
   ctx.messageSeq += 1
+  ctx.errorDetail = null
   ctx.streamedTextByIndex.clear()
   ctx.streamedThinkingByIndex.clear()
   ctx.toolIdByContentIndex.clear()
@@ -475,6 +476,8 @@ function handleMessageEnd(ctx: PiTurnContext, record: Record<string, unknown>): 
     ctx.errorDetail = errMsg || 'Pi assistant message returned error'
   } else if (msg.stopReason === 'aborted') {
     ctx.interrupted = true
+  } else if (typeof msg.stopReason === 'string' && msg.stopReason.trim().length > 0) {
+    ctx.errorDetail = null
   }
 }
 
@@ -582,6 +585,8 @@ export function finishPiTurnError(
   host.clearActiveIf(ctx)
 
   const usage = addUsage(ctx.completedUsage, ctx.currentMessageUsage)
+  ctx.params.sessionTotals.turns += 1
+  ctx.params.sessionTotals.totalCostUSD += usage.cost
   const unavail = ctx.interrupted ? null : classifyPiUnavailable(detail)
   const errorClass: ClassifiedErrorCode =
     ctx.errorClassOverride ??
@@ -673,7 +678,9 @@ export function handlePiSessionEvent(
     }
     case 'auto_retry_end':
       ctx.params.onEvent({ kind: 'turn_status', status: null })
-      if (
+      if (record.success === true) {
+        ctx.errorDetail = null
+      } else if (
         record.success === false &&
         typeof record.finalError === 'string' &&
         record.finalError.trim()
@@ -689,14 +696,14 @@ export function handlePiSessionEvent(
         ctx.interrupted = true
         ctx.stopReason = 'aborted'
       }
-      if (ctx.errorDetail) {
-        finishPiTurnError(ctx, ctx.errorDetail, host)
-      } else if (ctx.interrupted) {
+      if (ctx.interrupted) {
         finishPiTurnError(
           ctx,
           ctx.interruptReason === 'user' ? 'Pi turn cancelled' : 'Pi turn interrupted by system',
           host,
         )
+      } else if (ctx.errorDetail) {
+        finishPiTurnError(ctx, ctx.errorDetail, host)
       } else {
         finishPiTurnSuccess(ctx, host)
       }

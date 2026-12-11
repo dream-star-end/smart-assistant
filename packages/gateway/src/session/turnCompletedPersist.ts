@@ -448,6 +448,9 @@ export async function persistCompletedTurnResult(args: {
   const { session } = params
   state.terminalPersistenceClaim = 'complete'
   markAttemptTerminal(params.attemptOutcome)
+  // Parity with turnTerminal.ts: a persisted completed/errored turn must never reuse
+  // prevTurns (which collides with the prior turn's visible anchor and triggers 503 loops).
+  session.turns = Math.max(session.turns, params.prevTurns + 1)
   flushTerminalBilling(state, params)
   const artifacts = collectCompletedArtifacts(state, params, deps, result, terminalOverride)
   if (params.clientMessageId) {

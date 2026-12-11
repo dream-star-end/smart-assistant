@@ -854,4 +854,53 @@ describe('OCV5-1180 — autoResumeFromHello recent-terminal errorCode truthfulne
       )
     }
   })
+
+  it('persistCompletedTurnResult clamps session.turns to >= prevTurns + 1 even if an engine error forgets to increment turns', async () => {
+    const session = makeDummySession('agent:main:webchat:dm:peer_turn_clamp')
+    session.turns = 1
+    const payloads: Array<Record<string, unknown>> = []
+    const { deps } = makeTurnDeps(payloads)
+    const state = createTurnAttemptState(
+      () => {},
+      () => {},
+    )
+    const params = {
+      ...makeTurnParams(session, [], 'm-turn2-err'),
+      prevTurns: 1,
+    }
+
+    await persistCompletedTurnResult({
+      state,
+      params,
+      deps,
+      result: {
+        usage: {
+          cost: 0,
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          totalTokens: 120,
+        },
+        assistantText: 'partial output before error',
+        thinkingText: '',
+        assistantSegments: [],
+        thinkingSegments: [],
+        tools: [],
+        runtimeEvents: [],
+        stopReason: 'error',
+        numTurns: 1,
+        isError: true,
+        errorDetail: 'synthetic engine error',
+        staleResumeId: false,
+        phantomSignals: { apiState: 'called', skipReason: null },
+      },
+      terminalOverride: null,
+    })
+
+    assert.equal(session.turns, 2)
+    assert.equal(payloads.length, 1)
+    assert.equal(payloads[0]!.turnIndex, 2)
+    assert.equal((payloads[0]!.usage as Record<string, unknown>).turn, 2)
+  })
 })

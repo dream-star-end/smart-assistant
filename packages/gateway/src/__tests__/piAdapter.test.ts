@@ -179,6 +179,52 @@ function handleCommand(cmd) {
       return;
     }
 
+    if (mode === 'auto-retry-recovered') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'error',
+          error: {
+            errorMessage: 'gemini-4-neon is currently experiencing high demand, spikes in demand are usually temporary.',
+          },
+        },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'gemini-4-neon is currently experiencing high demand, spikes in demand are usually temporary.',
+          usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 10, delayMs: 2000 });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 100, output: 15, cacheRead: 50, cacheWrite: 0, totalTokens: 165, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Recovered answer with options' },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Recovered answer with options' }],
+          stopReason: 'stop',
+          usage: { input: 100, output: 15, cacheRead: 50, cacheWrite: 0, totalTokens: 165, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'auto_retry_end', success: true, attempt: 1 });
+      send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+
     if (mode === 'assistant-error') {
       send({ type: 'agent_start' });
       send({ type: 'turn_start' });
@@ -1094,6 +1140,76 @@ describe('PiAdapter & piPlatform', () => {
       assert.ok(secondArgs.includes('--fork'))
       assert.equal(secondArgs[secondArgs.indexOf('--fork') + 1], 'pi-orig-reactive-001')
       assert.equal(secondArgs.includes('--session'), false)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('16. clears stale errorDetail when Pi auto-retry recovers and settles turn as success', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'auto-retry-recovered' })
+    const adapter = h.makeAdapter()
+    const externalBillings: EngineExternalBillingEvent[] = []
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      const reqId = 'e'.repeat(32)
+      const events: EngineEvent[] = []
+      const sessionTotals = { totalCostUSD: 0, turns: 1 }
+      const turn = adapter.submitTurn({
+        input: 'Recover after high demand auto-retry',
+        requestId: reqId,
+        onEvent: (ev) => events.push(ev),
+        sessionTotals,
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false, 'recovered auto-retry must settle as success')
+      assert.equal(summary.errorDetail, undefined)
+      assert.equal(summary.assistantText, 'Recovered answer with options')
+      assert.equal(sessionTotals.turns, 2)
+      assert.equal(
+        events.some((e) => e.kind === 'error'),
+        false,
+        'must not emit terminal error event after auto-retry recovery',
+      )
+      assert.equal(
+        events.some((e) => e.kind === 'final'),
+        true,
+        'must emit final event after auto-retry recovery',
+      )
+      assert.equal(externalBillings.length, 1)
+      assert.equal(externalBillings[0]!.status, 'success')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('17. finishPiTurnError increments sessionTotals.turns so error turns never collide with prior turnIndex', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'assistant-error' })
+    const adapter = h.makeAdapter()
+
+    try {
+      const sessionTotals = { totalCostUSD: 0, turns: 1 }
+      const turn = adapter.submitTurn({
+        input: 'Trigger error on turn 2',
+        requestId: 'f'.repeat(32),
+        onEvent: () => {},
+        sessionTotals,
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(
+        sessionTotals.turns,
+        2,
+        'error turn 2 must advance sessionTotals.turns from 1 to 2',
+      )
     } finally {
       await adapter.shutdown()
       h.cleanup()
