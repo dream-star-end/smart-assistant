@@ -152,7 +152,8 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
   });
 
   // W3:仍是唯一一处自动重试提示、去蓝色卡片改为极简行内态、不用警示色;没有服务端进度时不写次数,兼容常量 max 不当作 N 显示。
-  test("OCV5-523: retrying → 极简行内态，无蓝色 Notice 卡片，无假计数或警示色", () => {
+  // 保留 OCV5-523 原始断言标题以匹配 e2e/session-display/incidents.json 的回归锚点。
+  test("OCV5-523: retrying → one model-busy retry hint, no counter or warning colour", () => {
     renderTA({
       startedAt: Date.now(),
       turnStatus: { kind: "retrying", attempt: 2, max: 10, retryAt: Date.now() + 4500 },
