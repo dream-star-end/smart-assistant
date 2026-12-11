@@ -319,10 +319,16 @@ function handleMessageUpdate(ctx: PiTurnContext, record: Record<string, unknown>
       }
       case 'error': {
         const errObj = recordOf(ev.error)
+        const reason = typeof ev.reason === 'string' ? ev.reason.trim() : ''
+        const errStopReason = typeof errObj?.stopReason === 'string' ? errObj.stopReason.trim() : ''
+        if (reason === 'aborted' || errStopReason === 'aborted') {
+          ctx.interrupted = true
+          break
+        }
         ctx.errorDetail =
           (typeof errObj?.errorMessage === 'string' && errObj.errorMessage.trim()) ||
           (typeof ev.error === 'string' && ev.error.trim()) ||
-          (typeof ev.reason === 'string' && ev.reason.trim()) ||
+          reason ||
           'Pi stream error'
         break
       }
@@ -472,10 +478,12 @@ function handleMessageEnd(ctx: PiTurnContext, record: Record<string, unknown>): 
     ctx.stopReason = stopReason
   }
   const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage.trim() : ''
-  if (stopReason === 'error' || errMsg) {
-    ctx.errorDetail = errMsg || 'Pi assistant message returned error'
-  } else if (stopReason === 'aborted') {
+  if (stopReason === 'aborted') {
+    // Pi attaches `errorMessage: "This operation was aborted"` alongside `stopReason: "aborted"`.
+    // Check aborted before `errMsg` so user/system aborts are never misclassified as engine errors.
     ctx.interrupted = true
+  } else if (stopReason === 'error' || errMsg) {
+    ctx.errorDetail = errMsg || 'Pi assistant message returned error'
   } else if (stopReason) {
     // A subsequent clean assistant message (e.g. after Pi auto-retry) supersedes
     // any earlier transient step error so agent_settled resolves as success.
@@ -621,7 +629,7 @@ export function finishPiTurnError(
     thinkingSegments: ctx.thinkingSegments.map((s) => ({ ...s })),
     tools: [...ctx.tools.values()].map(({ entry }) => ({ ...entry })),
     runtimeEvents: [],
-    stopReason: ctx.interrupted ? 'aborted' : 'error',
+    stopReason: ctx.interrupted ? 'interrupted' : 'error',
     numTurns: Math.max(1, ctx.numTurns),
     isError: true,
     errorKind,
@@ -696,16 +704,16 @@ export function handlePiSessionEvent(
     case 'agent_settled':
       if (record.aborted === true) {
         ctx.interrupted = true
-        ctx.stopReason = 'aborted'
+        ctx.stopReason = 'interrupted'
       }
-      if (ctx.errorDetail) {
-        finishPiTurnError(ctx, ctx.errorDetail, host)
-      } else if (ctx.interrupted) {
+      if (ctx.interrupted) {
         finishPiTurnError(
           ctx,
           ctx.interruptReason === 'user' ? 'Pi turn cancelled' : 'Pi turn interrupted by system',
           host,
         )
+      } else if (ctx.errorDetail) {
+        finishPiTurnError(ctx, ctx.errorDetail, host)
       } else {
         finishPiTurnSuccess(ctx, host)
       }

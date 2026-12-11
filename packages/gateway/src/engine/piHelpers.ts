@@ -66,6 +66,7 @@ export interface PiTurnContext {
   numTurns: number
   stopReason: string | null
   sawAgentEnd: boolean
+  promptDispatched: boolean
   terminal: boolean
   abandoned: boolean
   interrupted: boolean
