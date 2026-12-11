@@ -7,7 +7,16 @@ import type {
 } from '@openclaude/protocol/browser'
 import { Zap } from 'lucide-react'
 import { useState } from 'react'
-import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
+import {
+  ADVISOR_ENABLED_HINT,
+  ADVISOR_PARENT_BLOCK_REASON,
+  ADVISOR_UNAVAILABLE_REASON,
+  SWARM_UNSUPPORTED_REASON,
+  advisorParentCapabilityAllowed,
+  filterAllowedAdvisorModels,
+  type AdvisorModelOption,
+  type CollabMode,
+} from '../lib/collaborationConfig'
 import {
   GROK_BUILD_FAST_MODEL_ID,
   GROK_BUILD_MODEL_ID,
@@ -26,10 +35,20 @@ import {
   type ParsedModelDisplay,
 } from '../lib/modelDisplayMeta'
 import type { PreferenceEffort } from '../lib/modelPreferences'
+import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
-import { CollaborationExtrasSection, SectionHeading } from './ModelSelectorCollabSection'
+import {
+  AdvisorModelPickerBlock,
+  COLLAB_MODE_LABELS,
+  CollabModeHint,
+  LegacySwarmExtrasSection,
+  SectionHeading,
+  TEAM_MODE_DETAIL,
+  TEAM_MODE_SUMMARY,
+} from './ModelSelectorCollabSection'
 import { ModelPickerDoneBar } from './ModelSelectorSearch'
+import { Checkbox } from './ui'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 import { SolarIcon } from './ui/SolarIcons'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
@@ -759,4 +778,251 @@ export function ModelSelectorExtras({
       {layout === 'column' && <ModelPickerDoneBar onDone={() => onOpenChange(false)} />}
     </div>
   )
+}
+
+function CollaborationExtrasSection({
+  compact,
+  showCollabMode,
+  collabMode,
+  advisorModels = [],
+  advisorModel,
+  advisorUnavailableReason,
+  advisorConsultParents = [],
+  advisorConsultParentReason,
+  advisorConsultAllowed,
+  parentEngine,
+  collabAsDefault,
+  collabSaveError,
+  swarmSupported = false,
+  showSwarmMode,
+  swarmMode,
+  swarmRunning,
+  onSelectCollabMode,
+  onSelectAdvisorModel,
+  onCollabAsDefaultChange,
+  onSelectSwarmMode,
+}: {
+  compact: boolean
+  showCollabMode: boolean
+  collabMode?: CollabMode
+  advisorModels?: readonly AdvisorModelOption[]
+  advisorModel?: string | null
+  advisorUnavailableReason?: string
+  advisorConsultParents?: readonly string[]
+  advisorConsultParentReason?: string
+  advisorConsultAllowed?: boolean
+  parentEngine?: string | null
+  collabAsDefault?: boolean
+  collabSaveError?: string | null
+  swarmSupported?: boolean
+  showSwarmMode: boolean
+  swarmMode: boolean
+  swarmRunning: boolean
+  onSelectCollabMode?: (mode: CollabMode) => void
+  onSelectAdvisorModel?: (id: string) => void
+  onCollabAsDefaultChange?: (v: boolean) => void
+  onSelectSwarmMode?: (enabled: boolean) => void
+}) {
+  if (showCollabMode && onSelectCollabMode) {
+    const mode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
+    const visibleAdvisorModels = filterAllowedAdvisorModels(advisorModels)
+    const advisorBlocked = !advisorParentCapabilityAllowed({
+      parentEngine,
+      advisorConsultParents,
+      advisorConsultAllowed,
+    })
+    const advisorBlockReason = advisorConsultParentReason || ADVISOR_PARENT_BLOCK_REASON
+    const advisorDisabled = advisorBlocked || visibleAdvisorModels.length === 0
+    const advisorDisabledReason = advisorBlocked
+      ? advisorBlockReason
+      : advisorUnavailableReason || ADVISOR_UNAVAILABLE_REASON
+    const swarmDisabled = !swarmSupported
+    const segBtnClass = (active: boolean, isSolo = false) =>
+      cn(
+        'oc-btn-tactile oc-spring-press inline-flex min-h-8 items-center justify-center gap-1 rounded-sm px-1.5 py-1 text-caption font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 [@media(hover:none)]:min-h-10',
+        active
+          ? cn('oc-segmented-thumb font-semibold', isSolo ? 'text-fg' : 'text-accent')
+          : 'text-muted hover:text-fg',
+      )
+    const showInlineAdvisorDisabled =
+      advisorDisabled && !(mode === 'advisor' && !advisorBlocked && visibleAdvisorModels.length === 0)
+    const showInlineSwarmDisabled = swarmDisabled && mode !== 'swarm'
+
+    return (
+      <div data-testid="model-picker-collab-section" className="space-y-2">
+        <SectionHeading
+          title="协作方式"
+          summary={COLLAB_MODE_LABELS[mode]}
+          summaryAccent={mode !== 'solo'}
+          compact={compact}
+        />
+        <fieldset
+          aria-label="协作方式"
+          data-testid="model-picker-collab-segments"
+          className="oc-surface-recessed m-0 grid min-w-0 grid-cols-4 gap-1 rounded-md border-0 p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={mode === 'solo'}
+            title="主模型独立完成"
+            data-collab-mode="solo"
+            data-swarm-mode="solo"
+            onClick={() => onSelectCollabMode('solo')}
+            className={segBtnClass(mode === 'solo', true)}
+          >
+            <span className="truncate">单人</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'advisor'}
+            disabled={advisorDisabled}
+            title={advisorDisabled ? advisorDisabledReason : ADVISOR_ENABLED_HINT}
+            data-collab-mode="advisor"
+            data-product-feature={PRODUCT_CAPABILITIES.advisorMode.id}
+            data-product-control
+            onClick={() => {
+              if (advisorDisabled) return
+              onSelectCollabMode('advisor')
+            }}
+            className={segBtnClass(mode === 'advisor')}
+          >
+            <SolarIcon name="advisor" size={12} tone={mode === 'advisor' ? 'inherit' : 'semantic'} />
+            <span className="truncate">顾问</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'team'}
+            title={TEAM_MODE_SUMMARY}
+            data-collab-mode="team"
+            data-product-feature={PRODUCT_CAPABILITIES.teamMode.id}
+            data-product-control
+            onClick={() => onSelectCollabMode('team')}
+            className={segBtnClass(mode === 'team')}
+          >
+            <SolarIcon name="team" size={12} tone={mode === 'team' ? 'inherit' : 'semantic'} />
+            <span className="truncate">圆桌</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'swarm'}
+            disabled={swarmDisabled}
+            title={
+              swarmDisabled
+                ? SWARM_UNSUPPORTED_REASON
+                : '主控重推理统筹，侦察/校验自动分层轻量快模省配额'
+            }
+            data-collab-mode="swarm"
+            data-swarm-mode="swarm"
+            onClick={() => {
+              if (swarmDisabled) return
+              onSelectCollabMode('swarm')
+            }}
+            className={segBtnClass(mode === 'swarm')}
+          >
+            <SolarIcon name="swarm" size={12} tone={mode === 'swarm' ? 'inherit' : 'semantic'} />
+            <span className="truncate">蜂群</span>
+          </button>
+        </fieldset>
+
+        {showInlineAdvisorDisabled && (
+          <p
+            data-testid="model-picker-advisor-disabled-hint"
+            className="px-1 text-caption leading-snug text-muted"
+          >
+            顾问不可用：{advisorDisabledReason}
+          </p>
+        )}
+
+        {showInlineSwarmDisabled && (
+          <p
+            data-testid="model-picker-swarm-disabled-hint"
+            className="px-1 text-caption leading-snug text-muted"
+          >
+            {SWARM_UNSUPPORTED_REASON}
+          </p>
+        )}
+
+        {mode === 'solo' && !compact && (
+          <p className="px-1 text-caption leading-snug text-muted">
+            主模型独立完成。
+          </p>
+        )}
+
+        {mode === 'advisor' && (
+          <AdvisorModelPickerBlock
+            advisorModel={advisorModel}
+            visibleAdvisorModels={visibleAdvisorModels}
+            advisorUnavailableReason={advisorUnavailableReason}
+            onSelectAdvisorModel={onSelectAdvisorModel}
+          />
+        )}
+
+        {mode === 'team' && (
+          <CollabModeHint
+            summary={TEAM_MODE_SUMMARY}
+            detail={TEAM_MODE_DETAIL}
+            detailLabel="查看圆桌模式详细说明"
+          />
+        )}
+
+        {mode === 'swarm' &&
+          (swarmSupported ? (
+            <p
+              data-testid="model-picker-swarm-tiering-hint"
+              className="px-1 text-caption leading-relaxed text-muted"
+            >
+              {compact
+                ? '主控重推理统筹，侦察/校验分层轻量快模省配额，按各成员档位实扣。'
+                : '多智能体并行拆解与讨论板；主控重推理统筹，侦察/校验自动分层轻量快模省配额，按各成员档位实扣。'}
+            </p>
+          ) : (
+            <p
+              data-testid="model-picker-swarm-unsupported-hint"
+              className="px-1 text-caption leading-relaxed text-warning"
+            >
+              {SWARM_UNSUPPORTED_REASON}；当前发送将按单人模式处理。
+            </p>
+          ))}
+
+        {swarmRunning && (
+          <p
+            data-testid="model-picker-swarm-running-hint"
+            className="px-1 text-caption leading-relaxed text-muted"
+          >
+            当前蜂群运行中；切回单人将在下一条消息生效，不影响看板查看。
+          </p>
+        )}
+
+        {onCollabAsDefaultChange && (
+          <div className="px-1 pt-0.5">
+            <Checkbox
+              checked={!!collabAsDefault}
+              onChange={(e) => onCollabAsDefaultChange(e.target.checked)}
+              data-product-control
+              label="同时设为新对话的默认协作方式"
+              className="items-center text-caption text-muted"
+            />
+          </div>
+        )}
+
+        {collabSaveError && (
+          <p role="alert" className="px-1 text-caption leading-snug text-danger">
+            {collabSaveError}
+          </p>
+        )}
+      </div>
+    )
+  }
+
+  if (showSwarmMode && onSelectSwarmMode) {
+    return (
+      <LegacySwarmExtrasSection
+        compact={compact}
+        swarmMode={swarmMode}
+        swarmRunning={swarmRunning}
+        onSelectSwarmMode={onSelectSwarmMode}
+      />
+    )
+  }
+  return null
 }
