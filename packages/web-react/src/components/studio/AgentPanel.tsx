@@ -1,8 +1,18 @@
 // OCV5-593 导演 agent panel (d04): what the agent is doing, the "需要你" candidates, activity,
 // budget, and the instruction box (enabled when the orchestrator ships, A2-1).
 
-import { Check, CircleAlert, Hand, ImageIcon, RefreshCw, Send, Sparkles, Zap } from 'lucide-react'
-import { useState } from 'react'
+import {
+  Check,
+  CircleAlert,
+  Hand,
+  ImageIcon,
+  Loader2,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Zap,
+} from 'lucide-react'
+import { type KeyboardEvent, useState } from 'react'
 
 import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { budgetPercent, formatCredits } from '../../lib/studio/format'
@@ -46,8 +56,39 @@ export function AgentPanel(props: {
   const needs = props.cards.filter((c) => c.tone === 'needs' && c.chip !== '已暂停，需要你')
   const toast = useToast()
   const [adopting, setAdopting] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
   const closed =
     project.status === 'done' || project.status === 'canceled' || project.status === 'failed'
+  const sendInstruction = async () => {
+    const text = draft.trim()
+    if (closed || sending || !text) return
+    if (text.length > 2000) {
+      setSendError('指令不能超过 2000 字')
+      return
+    }
+    setSending(true)
+    setSendError(null)
+    try {
+      await studioApi.sendDirectorMessage(props.auth, project.id, text)
+      setDraft('')
+      toast('已交给导演 agent 处理', 'success')
+      props.onReload?.()
+    } catch (err) {
+      const msg = studioErrorText(err)
+      setSendError(msg)
+      toast(msg, 'error')
+    } finally {
+      setSending(false)
+    }
+  }
+  const onInputKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      void sendInstruction()
+    }
+  }
   // "挑一个版本" means it: a candidate is adopted from here, same call as the review page's 采用.
   const adopt = async (t: StudioTake) => {
     if (adopting) return
@@ -212,18 +253,43 @@ export function AgentPanel(props: {
           </span>
           <span className="tnum">预算 {formatCredits(project.budgetCredits)}</span>
         </div>
-        <div className="st-agent-input" title="导演 agent 上线后可以直接在这里说">
+        {sendError ? (
+          <div role="alert" className="st-cap" style={{ color: 'var(--danger, #dc2626)' }}>
+            {sendError}
+          </div>
+        ) : null}
+        <div
+          className="st-agent-input"
+          title={closed ? '项目已结束，无法继续发送指令' : 'Enter 发送，Shift+Enter 换行'}
+        >
           <label htmlFor="st-agent-msg" className="sr-only">
             告诉导演哪里不对
           </label>
           <textarea
             id="st-agent-msg"
             rows={2}
-            disabled
-            placeholder="告诉导演哪里不对，比如“#5 改成黄昏”…（导演 agent 即将上线）"
+            value={draft}
+            maxLength={2000}
+            disabled={closed || sending}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              if (sendError) setSendError(null)
+            }}
+            onKeyDown={onInputKeyDown}
+            placeholder={
+              closed
+                ? '项目已结束，无法继续发送导演指令'
+                : '告诉导演哪里不对，比如“#5 改成黄昏”…（Enter 发送，Shift+Enter 换行）'
+            }
           />
-          <button type="button" className="st-send" disabled aria-label="发送">
-            <Send size={14} />
+          <button
+            type="button"
+            className="st-send"
+            disabled={closed || sending || !draft.trim()}
+            aria-label={sending ? '正在发送' : '发送'}
+            onClick={() => void sendInstruction()}
+          >
+            {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
           </button>
         </div>
       </div>

@@ -1,6 +1,7 @@
-import { Copy, Download, FileDown, ImageIcon, Share2 } from "lucide-react";
+import { Copy, Download, FileCode2, FileDown, ImageIcon, Printer, Share2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { saveBlob } from "../lib/chat/download";
+import { exportSessionHtml, printHtmlDocument } from "../lib/chat/exportHtml";
 import { exportSessionMarkdown, sessionExportFilename } from "../lib/chat/exportMarkdown";
 import type { ChatMessage } from "../lib/chat/model";
 import {
@@ -11,6 +12,8 @@ import {
   shareImageFilename,
   shareText,
 } from "../lib/chat/shareCard";
+import type { AuthSession } from "../lib/types";
+import { ShareLinkPanel } from "./ShareLinkPanel";
 import { Button } from "./ui/Button";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
@@ -108,6 +111,8 @@ export function ShareDialog({
   sending,
   title,
   agentName,
+  auth,
+  sessionId,
   onExportMarkdown,
 }: {
   open: boolean;
@@ -117,6 +122,9 @@ export function ShareDialog({
   sending: boolean;
   title: string | null | undefined;
   agentName: string;
+  /** 可选：商业版登录态与会话 ID，提供后可创建/管理公开只读分享链接。 */
+  auth?: AuthSession | null;
+  sessionId?: string | null;
   /** 原「导出会话」Markdown 下载,保留为次要入口。 */
   onExportMarkdown?: () => void | Promise<void>;
 }) {
@@ -137,6 +145,17 @@ export function ShareDialog({
     const md = await exportSessionMarkdown(messages, sending);
     saveBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), sessionExportFilename(title));
   });
+  const handleExportHtml = async () => {
+    const { html, filename: htmlName } = await exportSessionHtml(messages, title, agentName, sending);
+    saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), htmlName);
+    toast("HTML 文件已保存", "success");
+  };
+  const handlePrintPdf = async () => {
+    const { html } = await exportSessionHtml(messages, title, agentName, sending);
+    if (!printHtmlDocument(html)) {
+      toast("当前环境无法打开打印窗口，请改用导出 HTML", "error");
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -277,16 +296,45 @@ export function ShareDialog({
             <img src={card.url} alt="分享长图预览" className="oc-surface-card h-auto w-full max-w-sm self-start rounded-xl" />
           )}
         </div>
+        {auth && sessionId && (
+          <ShareLinkPanel
+            auth={auth}
+            sessionId={sessionId}
+            open={open}
+            title={title}
+            agentName={agentName}
+            range={range}
+            pickedMessages={picked}
+          />
+        )}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <p className="text-meta text-muted">{env.touch && !env.inApp && card.state === "ready" ? "也可以长按图片直接保存或转发。" : ""}</p>
-          <button
-            type="button"
-            onClick={() => void handleExportMarkdown()}
-            className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-          >
-            <FileDown size={14} strokeWidth={1.75} />
-            导出 Markdown
-          </button>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void handleExportHtml()}
+              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <FileCode2 size={14} strokeWidth={1.75} />
+              导出 HTML
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePrintPdf()}
+              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <Printer size={14} strokeWidth={1.75} />
+              打印 / 另存为 PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportMarkdown()}
+              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <FileDown size={14} strokeWidth={1.75} />
+              导出 Markdown
+            </button>
+          </div>
         </div>
       </div>
     </Modal>
