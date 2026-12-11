@@ -5,6 +5,7 @@ import type { TodoItem } from "./PinnedTaskTracker";
 import {
   deriveActivePlanStep,
   formatActivityDisplay,
+  formatRetryActivityDisplay,
   splitElapsedSeconds,
   stripElapsedSeconds,
   TurnActivity,
@@ -150,28 +151,98 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
     expect(screen.getByTestId("activity-ring")).toHaveAttribute("data-state", "waiting");
   });
 
-  // W3:仍是唯一一处自动重试提示、不用警示色;没有服务端进度时不写次数,兼容常量 max 不当作 N 显示。
-  test("OCV5-523: retrying → one model-busy retry hint, no counter or warning colour", () => {
+  // W3:仍是唯一一处自动重试提示、去蓝色卡片改为极简行内态、不用警示色;没有服务端进度时不写次数,兼容常量 max 不当作 N 显示。
+  test("OCV5-523: retrying → 极简行内态，无蓝色 Notice 卡片，无假计数或警示色", () => {
     renderTA({
       startedAt: Date.now(),
       turnStatus: { kind: "retrying", attempt: 2, max: 10, retryAt: Date.now() + 4500 },
     });
-    const node = screen.getByLabelText("生成中");
+    const node = screen.getByTestId("automatic-retry-status");
     const t = node.textContent ?? "";
-    expect(t).toContain("正在自动重试…");
+    expect(node).toHaveAttribute("aria-label", "生成中");
+    expect(node).toHaveAttribute("data-retry-display", "inline");
+    expect(node).toHaveAttribute("data-retry-state", "running");
+    expect(node).not.toHaveAttribute("data-notice-tone");
+    expect(node.querySelector(".oc-callout")).toBeNull();
+    expect(node.querySelector("[data-activity-phase]")?.textContent).toBe("正在自动重试");
+    expect(node.querySelector("[data-activity-phase]")?.className).toContain("oc-live-status-shine");
+    expect(screen.getByTestId("activity-ring")).toHaveAttribute("data-state", "retrying");
+    expect(t).toContain("正在自动重试");
     expect(t).not.toMatch(/\d|后重试/);
-    expect(screen.getByTestId("automatic-retry-status")).toHaveAttribute("data-notice-tone", "progress");
   });
 
-  test("W3: 服务端给了实际上限 → 「正在自动重试（n/N）」", () => {
+  test("W3: 服务端给了实际上限 → 行内态渲染流光文案 + 迷你进度点 + n/N + 经过秒数", () => {
     renderTA({
-      startedAt: Date.now(),
+      startedAt: Date.now() - 8_000,
       turnStatus: {
         kind: "retrying", attempt: 2, max: 10, retryAt: Date.now(),
         retryStatus: { state: "running", attempt: 2, maxAttempts: 3, message: "正在自动重试（2/3）。", actions: [] },
       },
     });
-    expect(screen.getByTestId("automatic-retry-status")).toHaveTextContent("正在自动重试（2/3）。");
+    const node = screen.getByTestId("automatic-retry-status");
+    expect(node.querySelector("[data-activity-phase]")?.textContent).toBe("正在自动重试");
+    expect(node.querySelector("[data-retry-count]")?.textContent).toBe("2/3");
+    const dots = node.querySelectorAll("[data-retry-dots] .oc-retry-dot");
+    expect(dots).toHaveLength(3);
+    expect(node.querySelectorAll("[data-retry-dots] .oc-retry-dot-active")).toHaveLength(2);
+    const elapsed = node.querySelector("[data-elapsed]");
+    expect(elapsed).toHaveAttribute("aria-hidden", "true");
+    expect(elapsed?.textContent).toContain("8s");
+  });
+
+  test("W3: scheduled 等待退避态 → 「等待自动重试」+ 对应进度点与微呼吸图标", () => {
+    renderTA({
+      startedAt: Date.now() - 3_000,
+      turnStatus: {
+        kind: "retrying", attempt: 1, max: 10, retryAt: Date.now() + 2000,
+        retryStatus: { state: "scheduled", attempt: 1, maxAttempts: 3, message: "正在等待自动重试（1/3），请稍候。", actions: [] },
+      },
+    });
+    const node = screen.getByTestId("automatic-retry-status");
+    expect(node).toHaveAttribute("data-retry-state", "scheduled");
+    expect(screen.getByTestId("activity-ring")).toHaveAttribute("data-state", "retry-scheduled");
+    expect(node.querySelector("[data-activity-phase]")?.textContent).toBe("等待自动重试");
+    expect(node.querySelector("[data-retry-count]")?.textContent).toBe("1/3");
+    expect(node.querySelectorAll("[data-retry-dots] .oc-retry-dot-active")).toHaveLength(1);
+  });
+
+  test("formatRetryActivityDisplay：区分标准进度、仅 attempt、自定义文案与非进行中降级", () => {
+    expect(formatRetryActivityDisplay({})).toEqual({
+      primary: "正在自动重试",
+      progress: null,
+      attemptLabel: null,
+      scheduled: false,
+    });
+    expect(
+      formatRetryActivityDisplay({
+        retryStatus: { state: "running", attempt: 2, message: "正在自动重试（第 2 次）。", actions: [] },
+      }),
+    ).toEqual({
+      primary: "正在自动重试",
+      progress: null,
+      attemptLabel: "第 2 次",
+      scheduled: false,
+    });
+    expect(
+      formatRetryActivityDisplay({
+        retryStatus: { state: "running", attempt: 1, maxAttempts: 3, message: "正在切换备用通道重试。", actions: [] },
+      }),
+    ).toEqual({
+      primary: "正在切换备用通道重试",
+      progress: { attempt: 1, maxAttempts: 3 },
+      attemptLabel: null,
+      scheduled: false,
+    });
+    expect(
+      formatRetryActivityDisplay({
+        retryStatus: { state: "exhausted", attempt: 3, maxAttempts: 3, message: "已达到自动重试上限。", actions: [] },
+      }),
+    ).toEqual({
+      primary: "正在自动重试",
+      progress: null,
+      attemptLabel: null,
+      scheduled: false,
+    });
   });
 
   test("OCV5-523: a queued recovery keeps the shared retry hint during admission", () => {
@@ -179,7 +250,7 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
       dispatch: { phase: "sending", queued: 1, serviceStarting: false },
       turnStatus: { kind: "retrying", attempt: 1, max: 10, retryAt: Date.now() },
     });
-    expect(screen.getByLabelText("生成中").textContent).toContain("正在自动重试…");
+    expect(screen.getByLabelText("生成中").textContent).toContain("正在自动重试");
     expect(screen.queryByText("正在发送…")).not.toBeInTheDocument();
   });
 

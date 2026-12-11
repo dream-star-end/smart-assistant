@@ -11,8 +11,8 @@ import { startPreviewServer } from "./process-disclosure-app-server.mjs";
 import { BOARD_SESSION } from "./process-disclosure-story.mjs";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
 
-// W3:统一的自动重试提示;服务端给了进度时写「（n/N）」,否则不写次数。兼容常量 10 不当作 N 显示。
-const RETRY_ACTIVITY = /^正在自动重试(?:…|（(?:第 \d+ 次|\d+\/\d+)）。)$/;
+// W3:统一的极简行内自动重试提示;服务端给了进度时由同级节点渲染进度点与 n/N,兼容常量 10 不当作 N 显示。
+const RETRY_ACTIVITY = /^(?:正在自动重试|等待自动重试)$/;
 const require = createRequire(import.meta.url);
 const { build } = require("esbuild");
 const { chromium } = require("playwright-core");

@@ -19,10 +19,8 @@ import {
 } from "../../lib/chat/model";
 import type { TurnLifecyclePhase } from "../../lib/chat/turnLifecycle";
 import { type ChatStatusClass, computeTypingLabel, MODEL_THINKING_WORKING_DETAIL } from "../../lib/chat/pure";
-import { retryActivityLabel } from "../../lib/chat/retryStatus";
 import type { DispatchStatus } from "../../lib/chat/socket";
 import { cn } from "../../lib/utils";
-import { Notice } from "../ui/Notice";
 import { ProcessShellSolarIcon } from "./ProcessShellSolarIcon";
 
 /**
@@ -122,6 +120,88 @@ function ActivityGlyph({ waiting }: { waiting: boolean }) {
   );
 }
 
+/** 极简行内自动重试图标：与 ActivityGlyph 同 20×20 占位，状态切换零高度/水平跳变。 */
+function RetryActivityGlyph({ scheduled }: { scheduled: boolean }) {
+  return (
+    <span
+      className="oc-activity-ring text-muted"
+      aria-hidden="true"
+      data-testid="activity-ring"
+      data-state={scheduled ? "retry-scheduled" : "retrying"}
+    >
+      <svg
+        width={15}
+        height={15}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={cn(
+          "shrink-0",
+          scheduled ? "oc-retry-glyph-wait" : "oc-retry-glyph-spin",
+        )}
+      >
+        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+        <path d="M21 3v5.5h-5.5" />
+      </svg>
+    </span>
+  );
+}
+
+export type RetryActivityDisplayParts = {
+  /** 主阶段文案（默认「正在自动重试」/「等待自动重试」）。 */
+  primary: string;
+  /** 服务端真实进度（仅当 attempt 与 maxAttempts 均合法时提供，绝不回落兼容常量 max）。 */
+  progress: { attempt: number; maxAttempts: number } | null;
+  /** 服务端仅给了 attempt 未给 maxAttempts 时的兜底计数文案（如「第 2 次」）。 */
+  attemptLabel: string | null;
+  /** 是否处于退避等待态（scheduled）。 */
+  scheduled: boolean;
+};
+
+const STANDARD_RETRY_MESSAGE_RE =
+  /^(?:正在等待自动重试|等待自动重试|正在自动重试)(?:（[^）]*）)?(?:，请稍候)?[。…\s]*$/;
+
+/**
+ * 将自动重试状态格式化为极简行内态展示分段（W3 说实话原则：只认服务端 `retryStatus` 真实进度，
+ * 绝不把旧兼容字段 `_turnStatus.max = 10` 当作上限展示）。
+ */
+export function formatRetryActivityDisplay(
+  turnStatus: Pick<Extract<TurnStatusState, { kind: "retrying" }>, "retryStatus">,
+): RetryActivityDisplayParts {
+  const status = turnStatus.retryStatus;
+  if (!status || (status.state !== "scheduled" && status.state !== "running")) {
+    return {
+      primary: "正在自动重试",
+      progress: null,
+      attemptLabel: null,
+      scheduled: false,
+    };
+  }
+  const scheduled = status.state === "scheduled";
+  const hasAttempt =
+    typeof status.attempt === "number" && Number.isSafeInteger(status.attempt) && status.attempt >= 0;
+  const hasMax =
+    typeof status.maxAttempts === "number" &&
+    Number.isSafeInteger(status.maxAttempts) &&
+    status.maxAttempts > 0 &&
+    (!hasAttempt || status.attempt! <= status.maxAttempts);
+  const progress = hasAttempt && hasMax ? { attempt: status.attempt!, maxAttempts: status.maxAttempts! } : null;
+  const attemptLabel = hasAttempt && !hasMax ? `第 ${status.attempt} 次` : null;
+
+  const rawMessage = typeof status.message === "string" ? status.message.trim() : "";
+  const isStandard = !rawMessage || STANDARD_RETRY_MESSAGE_RE.test(rawMessage);
+  const primary = isStandard
+    ? scheduled
+      ? "等待自动重试"
+      : "正在自动重试"
+    : rawMessage.replace(/[。…\s]+$/, "") || (scheduled ? "等待自动重试" : "正在自动重试");
+
+  return { primary, progress, attemptLabel, scheduled };
+}
+
 export function TurnActivity({ info }: { info: TurnActivityInfo }) {
   const isTerminal = info.phase?.kind === "terminal";
   // 自带 1s tick 推进秒数/静默时长；终态（phase.kind === "terminal"）立即停表，零滞后。
@@ -155,13 +235,72 @@ export function TurnActivity({ info }: { info: TurnActivityInfo }) {
   const retry = isRetryingTurnStatus(info.turnStatus) ? info.turnStatus : null;
   const recoveryKind = info.recoveryStatus?.kind;
 
-  // OCV5-523: all automatic recovery shares this one place, without warning colour. Only a
-  // confirmed terminal failure becomes an error card. W3:说实话 —— 服务端给了进度才写
-  // 「（n/N）」(N 是实际上限),否则不写次数。
+  // OCV5-523: all automatic recovery shares this one place, without warning colour or heavy blue
+  // notice box. Styled as the same inline row as 「思考中」 so transitions have zero height jump.
+  // W3: 说实话 —— 服务端给了真实进度才渲染进度微点与 `n/N`，绝不捏造兼容常量 max。
   if (retry && recoveryKind !== "stopping") {
+    const retryDisplay = formatRetryActivityDisplay(retry);
+    const retryStarted = info.statusSince ?? info.startedAt ?? info.lastFrameAt ?? null;
+    const retrySecs =
+      typeof retryStarted === "number" ? Math.max(0, Math.round((effectiveNow - retryStarted) / 1000)) : 0;
+    const retryElapsed = retrySecs >= 1 ? `${retrySecs}s` : null;
+    const dotCount =
+      retryDisplay.progress && retryDisplay.progress.maxAttempts <= 5 ? retryDisplay.progress.maxAttempts : 0;
+
     return (
-      <div className="retrying py-1" aria-label="生成中" aria-live="polite">
-        <Notice tone="progress" title={retryActivityLabel(retry)} data-testid="automatic-retry-status" />
+      <div
+        className="retrying flex items-center gap-2 py-1.5 text-body text-muted"
+        aria-label="生成中"
+        aria-live="polite"
+        data-testid="automatic-retry-status"
+        data-retry-display="inline"
+        data-retry-state={retryDisplay.scheduled ? "scheduled" : "running"}
+      >
+        <RetryActivityGlyph scheduled={retryDisplay.scheduled} />
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 break-words">
+          <span
+            data-activity-phase
+            className="font-medium tracking-[-0.005em] oc-live-status-shine"
+          >
+            {retryDisplay.primary}
+          </span>
+          {retryDisplay.progress ? (
+            <span className="inline-flex items-center gap-1.5 font-mono text-caption tabular-nums text-faint">
+              <span aria-hidden="true" className="select-none text-fg/25">·</span>
+              {dotCount > 0 ? (
+                <span className="oc-retry-dots" aria-hidden="true" data-retry-dots>
+                  {Array.from({ length: dotCount }, (_, i) => (
+                    <span
+                      key={i}
+                      className={cn(
+                        "oc-retry-dot",
+                        i < retryDisplay.progress!.attempt && "oc-retry-dot-active",
+                      )}
+                    />
+                  ))}
+                </span>
+              ) : null}
+              <span data-retry-count>
+                {retryDisplay.progress.attempt}/{retryDisplay.progress.maxAttempts}
+              </span>
+            </span>
+          ) : retryDisplay.attemptLabel ? (
+            <span className="inline-flex items-baseline gap-1.5 font-mono text-caption tabular-nums text-faint">
+              <span aria-hidden="true" className="select-none text-fg/25">·</span>
+              <span data-retry-count>{retryDisplay.attemptLabel}</span>
+            </span>
+          ) : null}
+          {retryElapsed ? (
+            <span
+              aria-hidden="true"
+              data-elapsed
+              className="inline-flex items-baseline gap-1.5 font-mono text-caption tabular-nums text-faint"
+            >
+              <span className="select-none text-fg/25">·</span>
+              <span>{retryElapsed}</span>
+            </span>
+          ) : null}
+        </span>
       </div>
     );
   }
