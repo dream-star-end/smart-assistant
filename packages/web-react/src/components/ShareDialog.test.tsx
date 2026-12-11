@@ -381,4 +381,59 @@ describe("ShareDialog", () => {
       expect(revokeSessionShareMock).toHaveBeenCalledWith(fakeAuth, "sess-1", "share-uuid-1"),
     );
   });
+
+  it("切换分享范围会清除旧公开链接，且导出 HTML 与打印仅包含当前选中范围", async () => {
+    renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
+    const fakeAuth = { snapshot: () => ({ token: "t", epoch: 1 }) } as never;
+    const multiTurn = [
+      msg({ id: "u1", role: "user", text: "第一轮敏感提问" }),
+      msg({ id: "a1", role: "assistant", text: "第一轮敏感回答", _clientMessageId: "u1" }),
+      msg({ id: "u2", role: "user", text: "最新一轮公开提问" }),
+      msg({ id: "a2", role: "assistant", text: "最新一轮公开回答", _clientMessageId: "u2" }),
+    ];
+    listSessionSharesMock.mockResolvedValue([]);
+    createSessionShareMock.mockResolvedValue({
+      id: "share-all-1",
+      sessionId: "sess-multi",
+      title: "客户名单",
+      expiresAt: "2027-01-10T00:00:00Z",
+      createdAt: "2026-12-11T00:00:00Z",
+      expired: false,
+      token: "tok-all-1234567890",
+      url: "/share/tok-all-1234567890",
+    });
+
+    open({ messages: multiTurn, auth: fakeAuth, sessionId: "sess-multi" });
+    await screen.findByRole("img", { name: "分享长图预览" });
+
+    // 先切到全部并生成公开链接
+    fireEvent.click(screen.getByRole("radio", { name: "全部" }));
+    fireEvent.click(screen.getByTestId("share-link-create-btn"));
+    expect(await screen.findByTestId("share-link-created")).toBeInTheDocument();
+
+    // 再缩小范围回「最近一轮」：旧全量链接预览与复制按钮应立刻清除
+    fireEvent.click(screen.getByRole("radio", { name: "最近一轮" }));
+    await waitFor(() => expect(screen.queryByTestId("share-link-created")).toBeNull());
+
+    // 导出 HTML 与打印 PDF 均只包含当前选中的「最近一轮」，不泄露第一轮敏感内容
+    fireEvent.click(screen.getByRole("button", { name: /导出 HTML/ }));
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
+    const [htmlBlob] = saveBlob.mock.calls[0] as [Blob, string];
+    const htmlText = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(htmlBlob);
+    });
+    expect(htmlText).toContain("最新一轮公开提问");
+    expect(htmlText).toContain("最新一轮公开回答");
+    expect(htmlText).not.toContain("第一轮敏感提问");
+    expect(htmlText).not.toContain("第一轮敏感回答");
+
+    fireEvent.click(screen.getByRole("button", { name: /打印 \/ 另存为 PDF/ }));
+    await waitFor(() => expect(printHtmlDocument).toHaveBeenCalledTimes(1));
+    const printedHtml = printHtmlDocument.mock.calls[0]?.[0] ?? "";
+    expect(printedHtml).toContain("最新一轮公开回答");
+    expect(printedHtml).not.toContain("第一轮敏感回答");
+  });
 });

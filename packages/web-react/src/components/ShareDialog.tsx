@@ -146,12 +146,14 @@ export function ShareDialog({
     saveBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), sessionExportFilename(title));
   });
   const handleExportHtml = async () => {
-    const { html, filename: htmlName } = await exportSessionHtml(messages, title, agentName, sending);
+    if (picked.length === 0) return;
+    const { html, filename: htmlName } = await exportSessionHtml(picked, title, agentName, false);
     saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), htmlName);
     toast("HTML 文件已保存", "success");
   };
   const handlePrintPdf = async () => {
-    const { html } = await exportSessionHtml(messages, title, agentName, sending);
+    if (picked.length === 0) return;
+    const { html } = await exportSessionHtml(picked, title, agentName, false);
     if (!printHtmlDocument(html)) {
       toast("当前环境无法打开打印窗口，请改用导出 HTML", "error");
     }
@@ -312,16 +314,18 @@ export function ShareDialog({
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
+              disabled={picked.length === 0}
               onClick={() => void handleExportHtml()}
-              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
             >
               <FileCode2 size={14} strokeWidth={1.75} />
               导出 HTML
             </button>
             <button
               type="button"
+              disabled={picked.length === 0}
               onClick={() => void handlePrintPdf()}
-              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
             >
               <Printer size={14} strokeWidth={1.75} />
               打印 / 另存为 PDF

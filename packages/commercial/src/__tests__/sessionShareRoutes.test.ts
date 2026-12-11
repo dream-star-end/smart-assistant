@@ -320,6 +320,60 @@ describe('sessionShareRoutes', () => {
     assert.equal(missingRes.status, 404)
   })
 
+  it('selects tail turns before applying the 200-message cap when messages are omitted on long sessions', async () => {
+    const longMessages: Array<{ role: 'user' | 'assistant'; text: string; ts: number }> = []
+    for (let turn = 1; turn <= 105; turn += 1) {
+      longMessages.push({ role: 'user', text: `第${turn}轮提问`, ts: turn * 10 })
+      longMessages.push({ role: 'assistant', text: `第${turn}轮回答`, ts: turn * 10 + 1 })
+    }
+    const longStore = createFakeStore()
+    const baseRunner = longStore.runner
+    const longRunner: QueryRunner = {
+      query: (async (sql: string, params: unknown[] = []) => {
+        if (sql.replace(/\s+/g, ' ').trim().startsWith('SELECT id, title, messages FROM client_sessions')) {
+          return {
+            rows: [{ id: 'sess-long', title: '超长对话', messages: JSON.stringify(longMessages) }],
+            rowCount: 1,
+          }
+        }
+        return baseRunner.query(sql, params)
+      }) as QueryRunner['query'],
+    }
+
+    const req = {
+      method: 'POST',
+      url: '/api/me/sessions/sess-long/shares',
+      headers: { 'content-type': 'application/json' },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ range: 'last' }))
+      },
+    }
+    let statusCode = 0
+    let rawResp = ''
+    const res = {
+      statusCode: 200,
+      setHeader() {},
+      end(chunk?: string) {
+        statusCode = this.statusCode
+        rawResp = String(chunk ?? '')
+      },
+    }
+
+    await handleCreateSessionShare(req as never, res as never, ctx, deps, {
+      ...overrides,
+      runner: longRunner,
+    })
+    assert.equal(statusCode, 201)
+    const created = JSON.parse(rawResp) as { share: { id: string } }
+    const saved = longStore.shares.find((s) => s.id === created.share.id)
+    assert.ok(saved)
+    const snap = saved.snapshot_json as { messages: Array<{ role: string; text: string }> }
+    assert.deepEqual(snap.messages, [
+      { role: 'user', text: '第105轮提问', ts: 1050 },
+      { role: 'assistant', text: '第105轮回答', ts: 1051 },
+    ])
+  })
+
   it('dispatchers preserve existing /api/me/sessions/* fallback routes and redact public share log paths', async () => {
     let fallbackCalls = 0
     const fallback = async () => {

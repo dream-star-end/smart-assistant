@@ -983,5 +983,35 @@ describe('PR-2B: SQLite backup restore + custom domain Origin + edgeSandbox cros
       readOnly: true,
     })
     assert.deepEqual(queryAfter.rows, [{ label: 'fresh-after-drain' }])
+
+    // 5. Valid 16 KiB page_size DB restores and writes cleanly under page_size-aware max_page_count cap
+    const valid16kBackup = await createSqliteBuffer(workDir, 'valid-16k-pages', (db) => {
+      db.pragma('page_size = 16384')
+      db.exec('CREATE TABLE restored_16k (id INTEGER PRIMARY KEY, label TEXT NOT NULL)')
+      db.prepare('INSERT INTO restored_16k (label) VALUES (?)').run('ok-16k')
+    })
+    const restore16kRes = await edgeClient.restoreSiteDb!({
+      slug,
+      siteId,
+      expectedRevision: 1,
+      buffer: valid16kBackup,
+    })
+    assert.equal(restore16kRes.ok, true)
+    const writeAfter16k = await sendHttp({
+      port: edgePort,
+      method: 'POST',
+      path: '/api/write',
+      host: `${slug}.congjianai.com`,
+      headers: { 'X-Forwarded-Proto': 'https' },
+    })
+    assert.equal(writeAfter16k.status, 200, writeAfter16k.text)
+    const read16k = await edgeClient.executeDbSql({
+      slug,
+      siteId,
+      expectedRevision: 1,
+      sql: 'SELECT label FROM restored_16k',
+      readOnly: true,
+    })
+    assert.deepEqual(read16k.rows, [{ label: 'ok-16k' }])
   })
 })

@@ -409,7 +409,12 @@ async function runTask(initMsg) {
     dbInstance.pragma('journal_mode = WAL');
     dbInstance.pragma('foreign_keys = ON');
     dbInstance.pragma('busy_timeout = 3000');
-    dbInstance.pragma('max_page_count = ${SITE_DB_MAX_PAGE_COUNT}');
+    const ps = Number(dbInstance.pragma('page_size', { simple: true }));
+    const effectiveMaxPages =
+      Number.isFinite(ps) && ps > 0
+        ? Math.max(1, Math.min(${SITE_DB_MAX_PAGE_COUNT}, Math.floor(${SITE_DB_MAX_DATA_BYTES} / ps)))
+        : ${SITE_DB_MAX_PAGE_COUNT};
+    dbInstance.pragma('max_page_count = ' + effectiveMaxPages);
     return dbInstance;
   }
   const startSse = (status, headers, setCookies) => {
