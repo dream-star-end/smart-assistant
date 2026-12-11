@@ -51,7 +51,7 @@ export interface DelegateOutputError {
 }
 
 /** 模型容量满载词族 —— model_capacity 规则与 OCV5-407 的排除条件共用同一份源。 */
-const CAPACITY_LEXICON = String.raw`at capacity|capacity.{0,40}(?:limit|exceed|full)|overloaded|model.{0,20}busy|\b529\b`
+const CAPACITY_LEXICON = String.raw`at capacity|capacity.{0,40}(?:limit|exceed|full)|overloaded|model.{0,20}busy|experiencing\s+high\s+demand|spikes?\s+in\s+demand|\b529\b`
 
 const PATTERNS: Array<{
   re: RegExp

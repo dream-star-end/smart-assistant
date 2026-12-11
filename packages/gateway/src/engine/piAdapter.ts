@@ -36,6 +36,7 @@ import {
   type PiTurnSettlementHost,
   classifyPiUnavailable,
   clearPiAbortTimer,
+  clearPiStreamStallTimer,
   emptyUsage,
   envMs,
   extractPiPromptInput,
@@ -64,6 +65,8 @@ const log = createLogger({ module: 'piAdapter' })
 
 const PI_ABORT_GRACE_DEFAULT_MS = 3_000
 const PI_COMPACT_TIMEOUT_DEFAULT_MS = 60_000
+const PI_STREAM_STALL_TIMEOUT_DEFAULT_MS = 150_000
+const PI_FIRST_CHUNK_TIMEOUT_DEFAULT_MS = 240_000
 
 export interface PiPreheatOptions {
   readonly reason?: string
@@ -131,6 +134,9 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       emitExternalBilling: (event) => {
         this.emit('external_billing', event)
       },
+      syncStreamWatchdog: (ctx) => {
+        this.syncStreamWatchdog(ctx)
+      },
     }
     this.rpc = new PiRpcProcess({
       sessionKey: opts.sessionKey,
@@ -158,11 +164,13 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
         this.emit('exit', { code, signal, crashed })
         const turn = this.active
         if (turn && !turn.terminal && !turn.abandoned) {
-          const msg = turn.interrupted
-            ? turn.interruptReason === 'user'
-              ? 'Pi turn cancelled'
-              : 'Pi turn interrupted by system'
-            : exitMessage
+          const msg = turn.streamStallDetail
+            ? turn.streamStallDetail
+            : turn.interrupted
+              ? turn.interruptReason === 'user'
+                ? 'Pi turn cancelled'
+                : 'Pi turn interrupted by system'
+              : exitMessage
           finishPiTurnError(turn, msg, this.settlementHost)
         }
       },
@@ -326,6 +334,8 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       lastEmittedCallUsageKey: '',
       tools: new Map(),
       pendingToolIds: new Set(),
+      executingToolIds: new Set(),
+      currentMessageToolIds: new Set(),
       numTurns: 0,
       stopReason: null,
       sawAgentEnd: false,
@@ -335,6 +345,12 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       interrupted: false,
       interruptReason: null,
       abortFallbackTimer: null,
+      inCompaction: false,
+      inAutoRetryBackoff: false,
+      awaitingModelStream: false,
+      streamChunkSeenInMessage: false,
+      streamStallTimer: null,
+      streamStallDetail: null,
       errorDetail: null,
       errorKindOverride: null,
       errorClassOverride: null,
@@ -582,12 +598,93 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     if (recordOf(promptResp.data)?.disposition === 'handled') {
       if (this.settleIfInterrupted(ctx)) return
       finishPiTurnSuccess(ctx, this.settlementHost)
+      return
+    }
+    if (
+      ctx.messageSeq === 0 &&
+      ctx.executingToolIds.size === 0 &&
+      !ctx.inCompaction &&
+      !ctx.inAutoRetryBackoff &&
+      !ctx.sawAgentEnd
+    ) {
+      ctx.awaitingModelStream = true
+    }
+    this.syncStreamWatchdog(ctx)
+  }
+
+  private syncStreamWatchdog(ctx: PiTurnContext): void {
+    clearPiStreamStallTimer(ctx)
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+    if (
+      !ctx.awaitingModelStream ||
+      ctx.executingToolIds.size > 0 ||
+      ctx.inCompaction ||
+      ctx.inAutoRetryBackoff ||
+      ctx.streamStallDetail !== null
+    ) {
+      return
+    }
+    const phase: 'mid_stream' | 'awaiting_first_chunk' = ctx.streamChunkSeenInMessage
+      ? 'mid_stream'
+      : 'awaiting_first_chunk'
+    const timeoutMs =
+      phase === 'mid_stream'
+        ? envMs('OC_PI_STREAM_STALL_TIMEOUT_MS', PI_STREAM_STALL_TIMEOUT_DEFAULT_MS)
+        : envMs('OC_PI_FIRST_CHUNK_TIMEOUT_MS', PI_FIRST_CHUNK_TIMEOUT_DEFAULT_MS)
+    ctx.streamStallTimer = setTimeout(() => {
+      ctx.streamStallTimer = null
+      this.handleStreamStallTimeout(ctx, timeoutMs, phase)
+    }, timeoutMs)
+  }
+
+  private handleStreamStallTimeout(
+    ctx: PiTurnContext,
+    timeoutMs: number,
+    phase: 'mid_stream' | 'awaiting_first_chunk',
+  ): void {
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+    if (
+      !ctx.awaitingModelStream ||
+      ctx.executingToolIds.size > 0 ||
+      ctx.inCompaction ||
+      ctx.inAutoRetryBackoff
+    ) {
+      return
+    }
+    const secs = Math.max(1, Math.round(timeoutMs / 1000))
+    const detail = `UPSTREAM_TIMEOUT: Pi upstream stream timed out (${phase}, no chunks for ${secs}s)`
+    ctx.streamStallDetail = detail
+    ctx.errorClassOverride = 'upstream_timeout'
+    log.warn('pi_stream_stall_timeout', {
+      sessionKey: this.opts.sessionKey,
+      phase,
+      timeoutMs,
+      messageSeq: ctx.messageSeq,
+    })
+    if (!this.rpc.isAlive) {
+      finishPiTurnError(ctx, detail, this.settlementHost)
+      return
+    }
+    this.rpc.sendAbort()
+    if (!ctx.abortFallbackTimer) {
+      const graceMs = envMs('OC_PI_ABORT_GRACE_MS', PI_ABORT_GRACE_DEFAULT_MS)
+      ctx.abortFallbackTimer = setTimeout(() => {
+        ctx.abortFallbackTimer = null
+        if (!ctx.terminal && this.rpc.isAlive) {
+          log.warn('pi stream stall abort grace elapsed — escalating to process group SIGTERM', {
+            sessionKey: this.opts.sessionKey,
+            graceMs,
+          })
+          this.rpc.escalateTerminate()
+        }
+      }, graceMs)
     }
   }
 
   private forceEnd(ctx: PiTurnContext): void {
     if (ctx.terminal) return
     clearPiAbortTimer(ctx)
+    clearPiStreamStallTimer(ctx)
     ctx.modelProgress.finalize()
     ctx.terminal = true
     if (this.active === ctx) this.active = null
@@ -597,6 +694,13 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   interrupt(reason: 'user' | 'system' = 'system'): boolean {
     const ctx = this.active
     if (!ctx || ctx.terminal || ctx.abandoned) return false
+    clearPiStreamStallTimer(ctx)
+    if (ctx.streamStallDetail) {
+      ctx.streamStallDetail = null
+      if (ctx.errorClassOverride === 'upstream_timeout') {
+        ctx.errorClassOverride = null
+      }
+    }
     ctx.interrupted = true
     ctx.interruptReason = reason
     if (!ctx.promptDispatched) {
@@ -708,6 +812,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     if (turn) {
       turn.abandoned = true
       clearPiAbortTimer(turn)
+      clearPiStreamStallTimer(turn)
     }
     await this.teardownProcess()
     if (turn && !turn.terminal) this.forceEnd(turn)

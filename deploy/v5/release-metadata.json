@@ -244,7 +244,8 @@
     "20261210084500_scope_site_pay_role_cutover",
     "20261210190000_pi_engine",
     "20261211120000_studio_director_messages",
-    "20261211120100_session_shares"
+    "20261211120100_session_shares",
+    "20261211121500_pi_engine_authority_checks"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

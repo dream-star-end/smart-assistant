@@ -108,7 +108,9 @@ export function isNativeEngineTransientContinuationSafe(input: {
   permissionCount: number
   tools: readonly { completed?: boolean }[]
 }): boolean {
-  if (input.providerTag !== 'ccb' && input.providerTag !== 'codex') return false
+  if (input.providerTag !== 'ccb' && input.providerTag !== 'codex' && input.providerTag !== 'pi') {
+    return false
+  }
   if (!input.nativeSessionId && !input.ccbSessionId) return false
   if (input.permissionCount !== 0) return false
   return input.tools.every((tool) => tool.completed !== false)
