@@ -340,6 +340,62 @@ test('unknown-count cheap waiver preserves free supported cache rates', () => {
   assert.equal(switchPriceDominated(cheap, dear, 'codex', 'ccb'), false)
 })
 
+test('ODF-03: Opus to Sonnet downgrade is price-dominated and does not pop high-cost warning', async () => {
+  const opus = price('claude-opus-4-6', 1500, 7500, 150, 1875)
+  const sonnet = price('claude-sonnet-4-6', 300, 1500, 30, 375)
+  // Per-dimension check: Sonnet is cheaper on every dimension even though
+  // sonnet.cache_write (375) > opus.cache_read (150).
+  assert.equal(switchPriceDominated(sonnet, opus, 'ccb', 'ccb'), true)
+  assert.equal(switchPriceDominated(opus, sonnet, 'ccb', 'ccb'), false)
+
+  const pricing = new PricingCache()
+  pricing._setForTests([opus, sonnet])
+  const pool = { query: async () => ({ rows: [{ cost_multiplier: '1.000' }] }) } as unknown as Pool
+  const makeSvc = (sourceModel: string, targetPricing: ModelPricing) =>
+    new ModelSwitchCostService({
+      pool,
+      pricing,
+      secret: 'fixture-secret',
+      balance: async () => 10000n,
+      sourceEngine: () => 'ccb',
+      resolveTarget: async () => ({ pricing: targetPricing, engine: 'ccb', contextWindow: 200000 }),
+      readContext: async () => ({
+        revision: 1,
+        fingerprint: 'with-media',
+        sourceModel,
+        sourceAgent: 'main',
+        tokens: 50000,
+        source: 'last-call',
+        warmRatio: 0.8,
+        outputs: [500],
+        calls: 1,
+        lastOutputTokens: 500,
+      }),
+    })
+
+  // Downgrade Opus -> Sonnet with attachment (risk=true) must be exempt
+  const downgrade = await makeSvc(opus.model_id, sonnet).quote('765', {
+    sessionId: 'sess-opus-downgrade',
+    requestId: 'm-downgrade-1',
+    targetModel: sonnet.model_id,
+    agentId: 'main',
+    mediaCount: 1,
+  })
+  assert.equal(downgrade.mode, 'exempt')
+  assert.equal(downgrade.requiresConfirmation, false)
+
+  // Upgrade Sonnet -> Opus with attachment (risk=true) still requires confirmation
+  const upgrade = await makeSvc(sonnet.model_id, opus).quote('765', {
+    sessionId: 'sess-sonnet-upgrade',
+    requestId: 'm-upgrade-1',
+    targetModel: opus.model_id,
+    agentId: 'main',
+    mediaCount: 1,
+  })
+  assert.equal(upgrade.mode, 'risk')
+  assert.equal(upgrade.requiresConfirmation, true)
+})
+
 test('same model with a different expensive agent is not a same-route exemption', async () => {
   const model = price('gpt-6-luna', 53, 265, 11, 64, '0.400')
   const pricing = new PricingCache()

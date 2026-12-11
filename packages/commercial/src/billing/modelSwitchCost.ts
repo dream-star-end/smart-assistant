@@ -137,7 +137,7 @@ export function switchUnitPrice(p: ModelPricing): ModelSwitchUnitPrice {
     cacheWrite: rate(p.cache_write_per_mtok),
   }
 }
-/** Only waive unknown-count confirmation when all input/cache possibilities and output are no dearer. */
+/** Only waive unknown-count confirmation when every pricing dimension is no dearer. */
 export function switchPriceDominated(
   to: ModelPricing,
   from: ModelPricing,
@@ -145,18 +145,20 @@ export function switchPriceDominated(
   fromEngine?: string | null,
 ): boolean {
   const native = (engine: string | null | undefined) => engine === 'codex' || engine === 'grok'
-  const inputs = (p: ModelPricing, engine: string | null | undefined) =>
-    native(engine)
-      ? [p.input_per_mtok, p.cache_read_per_mtok]
-      : [p.input_per_mtok, p.cache_read_per_mtok, p.cache_write_per_mtok]
   const tm = multiplierToScaled(to.multiplier)
   const fm = multiplierToScaled(from.multiplier)
-  // Native Codex/Grok have no cache-write category. Every supported zero rate
-  // is still a real possible free path and must not be discarded as missing.
-  const target = inputs(to, toEngine).map((n) => n * tm)
-  const original = inputs(from, fromEngine).map((n) => n * fm)
+  // Compare each pricing dimension against the same dimension on the source model.
+  // Native Codex/Grok have no separate cache-write tier, so their cold-input rate is input_per_mtok.
+  const toInput = to.input_per_mtok * tm
+  const fromInput = from.input_per_mtok * fm
+  const toCacheRead = to.cache_read_per_mtok * tm
+  const fromCacheRead = from.cache_read_per_mtok * fm
+  const toCacheWrite = (native(toEngine) ? to.input_per_mtok : to.cache_write_per_mtok) * tm
+  const fromCacheWrite = (native(fromEngine) ? from.input_per_mtok : from.cache_write_per_mtok) * fm
   return (
-    target.reduce((a, b) => (a > b ? a : b)) <= original.reduce((a, b) => (a < b ? a : b)) &&
+    toInput <= fromInput &&
+    toCacheRead <= fromCacheRead &&
+    toCacheWrite <= fromCacheWrite &&
     to.output_per_mtok * tm <= from.output_per_mtok * fm
   )
 }

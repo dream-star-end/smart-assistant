@@ -5,6 +5,7 @@ import {
   normalizeTurnErrorCode,
   supportsAutomaticTurnRecovery,
 } from "@openclaude/protocol";
+import { rootLogger } from "../../logging/logger.js";
 import type { ClientSession, MessageLike } from "@openclaude/storage";
 import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecoveryTypes.js";
 import type { LosslessTurnPayload } from "../../http/losslessTurnTape.js";
@@ -28,6 +29,8 @@ export {
   scheduleAutomaticRecoveryForFinalizedTurn,
   settleFinalizedTurnControls,
 };
+
+const log = rootLogger.child({ subsys: "pgAutoRecoveryStore" });
 
 // ── Reconcile negative-verdict skip cache (OCV5-94) ──────────────────────────
 
@@ -93,7 +96,12 @@ async function automaticRecoveryCandidateCheapVerdict(
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "terminal";
       errorCode = terminalTurnRecordErrorCode([parsed]);
     } catch (err) {
-      void err;
+      log.warn("automaticRecoveryCandidateCheapVerdict: terminal tape payload decode failed", {
+        sessionId: candidate.session_id,
+        userId: sessionUserId,
+        tapeId: candidate.tape_id,
+        err,
+      });
       return "terminal";
     }
   }
@@ -108,13 +116,18 @@ async function automaticRecoveryCandidateCheapVerdict(
   if (!session) return "transient";
   let latestUser: MessageLike | undefined;
   try {
-    const parsed = JSON.parse(session.messages);
+    const parsed = Array.isArray(session.messages) ? session.messages : JSON.parse(session.messages);
     if (!Array.isArray(parsed)) return "transient";
     latestUser = [...(parsed as MessageLike[])]
       .reverse()
       .find((message) => message?.role === "user");
   } catch (err) {
-    void err;
+    log.warn("automaticRecoveryCandidateCheapVerdict: session messages parse failed", {
+      sessionId: candidate.session_id,
+      userId: sessionUserId,
+      tapeId: candidate.tape_id,
+      err,
+    });
     return "transient";
   }
   return latestUser && latestUser.id === candidate.client_message_id ? "pass" : "transient";
@@ -182,7 +195,10 @@ interface ReconcileCandidateRow {
   client_message_id: string;
 }
 
-function parseTapeRecordRows(rows: Array<{ payload: Buffer }>): Array<{ payload: MessageLike }> | null {
+function parseTapeRecordRows(
+  rows: Array<{ payload: Buffer }>,
+  context?: { sessionId: string; userId: string; tapeId: string },
+): Array<{ payload: MessageLike }> | null {
   const records: Array<{ payload: MessageLike }> = [];
   try {
     for (const row of rows) {
@@ -192,7 +208,12 @@ function parseTapeRecordRows(rows: Array<{ payload: Buffer }>): Array<{ payload:
     }
     return records;
   } catch (err) {
-    void err;
+    log.warn("parseTapeRecordRows: JSON.parse failed", {
+      sessionId: context?.sessionId,
+      userId: context?.userId,
+      tapeId: context?.tapeId,
+      err,
+    });
     return null;
   }
 }
@@ -228,11 +249,16 @@ async function tryScheduleCandidateInTx(
   }
   let currentMessages: MessageLike[];
   try {
-    const parsed = JSON.parse(session.messages);
+    const parsed = Array.isArray(session.messages) ? session.messages : JSON.parse(session.messages);
     if (!Array.isArray(parsed)) return { inserted: false, awaitContainerRebuild: false };
     currentMessages = parsed as MessageLike[];
   } catch (err) {
-    void err;
+    log.warn("tryScheduleCandidateInTx: session messages parse failed", {
+      sessionId: candidate.session_id,
+      userId: sessionUserId,
+      tapeId: candidate.tape_id,
+      err,
+    });
     return { inserted: false, awaitContainerRebuild: false };
   }
   const rows = await client.query<{ payload: Buffer; payload_encoding?: string | null; cold_blob_ref?: string | null }>(
@@ -252,10 +278,19 @@ async function tryScheduleCandidateInTx(
       });
     }
   } catch (err) {
-    void err;
+    log.warn("tryScheduleCandidateInTx: tape payload decode failed", {
+      sessionId: candidate.session_id,
+      userId: sessionUserId,
+      tapeId: candidate.tape_id,
+      err,
+    });
     return { inserted: false, awaitContainerRebuild: false };
   }
-  const records = parseTapeRecordRows(decodedRows);
+  const records = parseTapeRecordRows(decodedRows, {
+    sessionId: candidate.session_id,
+    userId: sessionUserId,
+    tapeId: candidate.tape_id,
+  });
   if (!records) return { inserted: false, awaitContainerRebuild: false };
 
   const recordError = terminalTurnRecordErrorCode(records.map((record) => record.payload));

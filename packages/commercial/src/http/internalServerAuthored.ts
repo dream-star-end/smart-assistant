@@ -76,6 +76,7 @@ import {
   HttpError,
   REQUEST_ID_HEADER,
   ensureRequestId,
+  isValidCommercialSessionId,
   setSecurityHeaders,
 } from "./util.js";
 import {
@@ -310,8 +311,8 @@ export function makeServerAuthoredHandler(
       const url = new URL(req.url ?? "/", "http://internal");
       const sessionId = url.searchParams.get("sessionId") ?? "";
       const cardRequestId = url.searchParams.get("requestId") ?? "";
-      if (sessionId.length < 8 || sessionId.length > 50) {
-        sendJsonError(res, 400, "BAD_SESSION_ID", "sessionId must be 8-50 chars", requestId);
+      if (!isValidCommercialSessionId(sessionId)) {
+        sendJsonError(res, 400, "BAD_SESSION_ID", "sessionId must match /^[A-Za-z0-9._:-]{1,128}$/", requestId);
         return;
       }
       if (!ASK_USER_REQUEST_ID_RE.test(cardRequestId)) {
@@ -388,12 +389,9 @@ export function makeServerAuthoredHandler(
         Object.getPrototypeOf(raw) === Object.prototype
       ) {
         const normalized = { ...(raw as Record<string, unknown>) };
-        const sessionId =
-          typeof normalized.sessionId === "string" &&
-          normalized.sessionId.length >= 8 &&
-          normalized.sessionId.length <= 50
-            ? normalized.sessionId
-            : "<unparsed>";
+        const sessionId = isValidCommercialSessionId(normalized.sessionId)
+          ? normalized.sessionId
+          : "<unparsed>";
 
         if (
           Array.isArray(normalized.assistantSegments) &&
