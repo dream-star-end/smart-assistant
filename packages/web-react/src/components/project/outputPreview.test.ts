@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   codeLanguageOf,
   decodeText,
+  decodeUtf8Chunk,
   extBadgeOf,
   fenceCode,
   fetchSignedCapped,
   knownTooLarge,
   looksLikePdf,
+  parseContentRange,
   previewKindOf,
   snippetOf,
 } from "./outputPreview";
@@ -143,5 +145,53 @@ describe("fetchSignedCapped", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(fetchSignedCapped(async () => null, 10)).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("支持 offset 与 Content-Range 解析，返回 totalBytes 与 hasMore", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("efgh", {
+          status: 206,
+          headers: { "content-range": "bytes 4-7/10", "content-type": "text/plain" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("ij", {
+          status: 206,
+          headers: { "content-range": "bytes 8-9/10", "content-type": "text/plain" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mid = await fetchSignedCapped(get, 4, { truncate: true, offset: 4 });
+    expect(mid.kind).toBe("ok");
+    if (mid.kind === "ok") {
+      expect(new TextDecoder().decode(mid.bytes)).toBe("efgh");
+      expect(mid.totalBytes).toBe(10);
+      expect(mid.hasMore).toBe(true);
+    }
+    expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers).toEqual({
+      Range: "bytes=4-7",
+    });
+
+    const last = await fetchSignedCapped(get, 4, { truncate: true, offset: 8 });
+    expect(last.kind).toBe("ok");
+    if (last.kind === "ok") {
+      expect(new TextDecoder().decode(last.bytes)).toBe("ij");
+      expect(last.totalBytes).toBe(10);
+      expect(last.hasMore).toBe(false);
+    }
+  });
+
+  it("parseContentRange 与 decodeUtf8Chunk 正确处理多字节 UTF-8 分片边界", () => {
+    expect(parseContentRange("bytes 0-199/5000")).toEqual({ start: 0, end: 199, total: 5000 });
+    expect(parseContentRange("bytes */1024")).toEqual({ start: -1, end: -1, total: 1024 });
+    expect(parseContentRange("invalid")).toBeNull();
+
+    // "你好" = [E4 BD A0, E5 A5 BD]，截断在第二个字的前两字节
+    const split = new Uint8Array([0xe4, 0xbd, 0xa0, 0xe5, 0xa5]);
+    const decoded = decodeUtf8Chunk(split, { trimTrailingIncomplete: true });
+    expect(decoded).toEqual({ text: "你", consumedBytes: 3 });
   });
 });

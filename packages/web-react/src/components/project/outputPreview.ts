@@ -12,8 +12,12 @@ import { extOf, outputKind } from "./projectHomeModel";
 /** 查看器的形态。file = 不预览，只给详情与下载（压缩包 / Office / 未知二进制）。 */
 export type PreviewKind = "image" | "pdf" | "markdown" | "code" | "text" | "file";
 
-/** 文本类预览最多读 1 MiB：再大的日志 / 数据在手机上也读不完，给下载。 */
+/** 文本类预览全量直读上限 1 MiB；超出时自动转入 200 KB 分片在线预览。 */
 export const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
+/** 超大文本单次分片大小（200 KB）。 */
+export const TEXT_PREVIEW_CHUNK_BYTES = 200 * 1024;
+/** 超大文本分片预览客户端累计上限（2 MB，防浏览器 OOM）。 */
+export const TEXT_PREVIEW_CLIENT_MAX_BYTES = 2 * 1024 * 1024;
 /** 代码高亮上限：highlight.js 在几百 KB 的单块上会卡住主线程，超过就纯文本显示。 */
 export const CODE_HIGHLIGHT_MAX_CHARS = 200_000;
 /**
@@ -143,67 +147,179 @@ export function snippetOf(text: string, kind: PreviewKind, maxLines = 3, maxChar
   return lines.join("\n");
 }
 
+/**
+ * 安全解码分片字节：若尾部刚好落在多字节 UTF-8 字符中间，截掉未闭合尾部字节并返回实际消费的
+ * 字节数 consumedBytes，以便下一片从 offset + consumedBytes 续读，既不产生乱码也不丢字。
+ */
+export function decodeUtf8Chunk(
+  bytes: Uint8Array,
+  opts: { trimTrailingIncomplete?: boolean; stripBom?: boolean } = {},
+): { text: string; consumedBytes: number } | null {
+  const { trimTrailingIncomplete = false, stripBom = false } = opts;
+  let end = bytes.byteLength;
+  if (trimTrailingIncomplete && end > 0) {
+    // 最多向前检查 3 个字节（UTF-8 序列最长 4 字节）
+    let idx = end - 1;
+    let continuations = 0;
+    while (idx >= 0 && continuations < 3 && (bytes[idx]! & 0xc0) === 0x80) {
+      continuations += 1;
+      idx -= 1;
+    }
+    if (idx >= 0) {
+      const lead = bytes[idx]!;
+      let expected = 1;
+      if ((lead & 0x80) === 0) expected = 1;
+      else if ((lead & 0xe0) === 0xc0) expected = 2;
+      else if ((lead & 0xf0) === 0xe0) expected = 3;
+      else if ((lead & 0xf8) === 0xf0) expected = 4;
+      const available = end - idx;
+      if (expected > 1 && available < expected) {
+        end = idx;
+      }
+    }
+  }
+  const slice = end === bytes.byteLength ? bytes : bytes.subarray(0, end);
+  const raw = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+  const text = stripBom ? raw.replace(/^\uFEFF/, "") : raw;
+  if (text.includes("\u0000")) return null;
+  let bad = 0;
+  for (const ch of text) if (ch === "\uFFFD") bad += 1;
+  if (text.length > 0 && bad / text.length > 0.02) return null;
+  return { text, consumedBytes: end };
+}
+
+/** 解析 HTTP Content-Range（`bytes start-end/total` 或 `bytes *\/total`）。 */
+export function parseContentRange(
+  header: string | null,
+): { start: number; end: number; total: number | null } | null {
+  if (!header) return null;
+  const full = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
+  if (full) {
+    const start = Number(full[1]);
+    const end = Number(full[2]);
+    const total = full[3] === "*" ? null : Number(full[3]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null;
+    if (total !== null && !Number.isSafeInteger(total)) return null;
+    return { start, end, total };
+  }
+  const unsatisfied = /^bytes\s+\*\/(\d+)$/i.exec(header.trim());
+  if (unsatisfied) {
+    const total = Number(unsatisfied[1]);
+    return Number.isSafeInteger(total) ? { start: -1, end: -1, total } : null;
+  }
+  return null;
+}
+
 export type CappedResult =
-  | { kind: "ok"; bytes: Uint8Array; type: string; truncated: boolean }
+  | {
+      kind: "ok";
+      bytes: Uint8Array;
+      type: string;
+      truncated: boolean;
+      totalBytes: number | null;
+      hasMore: boolean;
+    }
   | { kind: "too-large"; total: number | null };
 
 /**
  * 经签名 URL 取字节，最多 cap 字节。
  * - truncate=false：超过 cap（Content-Length 或边读边数）→ 中止，返回 too-large；
- * - truncate=true：读满 cap 就停（卡片首几行用；顺带发 Range 头，服务端支持就只回这么多）。
+ * - truncate=true：读满 cap 就停（支持可选 offset，发 `Range: bytes=offset-(offset+cap-1)` 并解析 Content-Range）。
  * 403/410 → 强制重签一次再取（签名 URL 5 分钟过期，以服务端裁决为准）。
  */
 export async function fetchSignedCapped(
   get: ResolveSignedSrc,
   cap: number,
-  opts: { signal?: AbortSignal; truncate?: boolean } = {},
+  opts: { signal?: AbortSignal; truncate?: boolean; offset?: number } = {},
 ): Promise<CappedResult> {
   const { signal, truncate = false } = opts;
+  const startOffset = Math.max(0, Math.trunc(opts.offset ?? 0));
+  const useRange = truncate || startOffset > 0;
   const init: RequestInit = { signal };
-  if (truncate) init.headers = { Range: `bytes=0-${cap - 1}` };
+  if (useRange) init.headers = { Range: `bytes=${startOffset}-${startOffset + cap - 1}` };
   const fetched = await fetchSignedResource(get, init);
   if (!fetched) throw new Error("签名失败");
   const { response: res } = fetched;
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const type = res.headers.get("content-type") || "application/octet-stream";
-  const declared = Number(res.headers.get("content-length")) || null;
+  const range = parseContentRange(res.headers.get("content-range"));
+  if (res.status === 416 && truncate && startOffset > 0) {
+    void res.body?.cancel().catch(() => {});
+    return {
+      kind: "ok",
+      bytes: new Uint8Array(0),
+      type,
+      truncated: false,
+      totalBytes: range?.total ?? startOffset,
+      hasMore: false,
+    };
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const rawLen = res.headers.get("content-length");
+  const declared = rawLen !== null && rawLen !== "" && Number.isFinite(Number(rawLen)) ? Number(rawLen) : null;
+  const totalBytes = range?.total ?? (res.status === 200 ? declared : null);
   if (!truncate && res.status !== 206 && declared !== null && declared > cap) {
     void res.body?.cancel().catch(() => {});
     return { kind: "too-large", total: declared };
   }
+  const serverHonoredOffset = res.status === 206;
+  const skipBytes = serverHonoredOffset ? 0 : startOffset;
+
+  const finalize = (bytes: Uint8Array, hitStreamCap: boolean): CappedResult => {
+    const hasMore =
+      totalBytes !== null
+        ? startOffset + bytes.byteLength < totalBytes
+        : hitStreamCap || (res.status === 206 && range !== null && range.total === null && bytes.byteLength >= cap);
+    const truncated = hitStreamCap || hasMore;
+    return { kind: "ok", bytes, type, truncated, totalBytes, hasMore };
+  };
+
   if (!res.body || typeof res.body.getReader !== "function") {
     const all = new Uint8Array(await res.arrayBuffer());
-    if (all.byteLength > cap) {
-      return truncate
-        ? { kind: "ok", bytes: all.subarray(0, cap), type, truncated: true }
-        : { kind: "too-large", total: all.byteLength };
+    const sliced = skipBytes > 0 ? all.subarray(Math.min(skipBytes, all.byteLength)) : all;
+    if (sliced.byteLength > cap) {
+      if (!truncate) return { kind: "too-large", total: all.byteLength };
+      return finalize(sliced.subarray(0, cap), true);
     }
-    return { kind: "ok", bytes: all, type, truncated: false };
+    return finalize(sliced, false);
   }
+
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
+  let skipped = 0;
   let loaded = 0;
+  let hitStreamCap = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (!value) continue;
-    chunks.push(value);
-    loaded += value.byteLength;
+    if (!value || value.byteLength === 0) continue;
+    let piece = value;
+    if (skipped < skipBytes) {
+      const needSkip = skipBytes - skipped;
+      if (piece.byteLength <= needSkip) {
+        skipped += piece.byteLength;
+        continue;
+      }
+      piece = piece.subarray(needSkip);
+      skipped = skipBytes;
+    }
+    chunks.push(piece);
+    loaded += piece.byteLength;
     if (loaded > cap) {
       void reader.cancel().catch(() => {});
       if (!truncate) return { kind: "too-large", total: declared };
+      hitStreamCap = true;
       break;
     }
   }
   const merged = new Uint8Array(Math.min(loaded, cap));
-  let offset = 0;
+  let writePos = 0;
   for (const c of chunks) {
-    const take = Math.min(c.byteLength, merged.byteLength - offset);
+    const take = Math.min(c.byteLength, merged.byteLength - writePos);
     if (take <= 0) break;
-    merged.set(c.subarray(0, take), offset);
-    offset += take;
+    merged.set(c.subarray(0, take), writePos);
+    writePos += take;
   }
-  return { kind: "ok", bytes: merged, type, truncated: loaded > cap };
+  return finalize(merged, hitStreamCap);
 }
 
 /** 图片大小已知且不超过自动加载上限才自动拉（大小未知 = 不自动拉）。 */

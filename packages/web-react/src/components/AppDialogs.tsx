@@ -736,6 +736,8 @@ function AppSessionDialogsHost(props: DialogHostProps) {
             sending={session.sending}
             title={session.activeSess?.title}
             agentName={session.agent.name || "助手"}
+            auth={auth}
+            sessionId={session.activeId}
           />
         </LazyBoundary>
       )}

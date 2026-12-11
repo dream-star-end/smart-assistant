@@ -368,6 +368,9 @@ export function sanitizeCommercialLogPath(pathname: string): string {
   if (pathname === '/api/site-invites' || pathname.startsWith('/api/site-invites/')) {
     return '/api/site-invites/:token'
   }
+  if (pathname === '/api/public/shares' || pathname.startsWith('/api/public/shares/')) {
+    return '/api/public/shares/:token'
+  }
   return redactApiKeyFromUrl(pathname)
 }
 

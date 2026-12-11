@@ -33,6 +33,11 @@ import {
   handleResolvePendingDecision,
 } from '../../pendingDecisionsHandlers.js'
 import { dispatchSessionMetadataRead } from '../../sessionMetadata.js'
+import {
+  dispatchSessionShareDelete,
+  dispatchSessionShareGet,
+  dispatchSessionSharePost,
+} from '../../sessionShareRoutes.js'
 import { HttpError } from '../../util.js'
 import { ANY_METHOD, type CommercialHttpDeps, type Route, type RouteHandler } from '../shared.js'
 
@@ -60,7 +65,8 @@ export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreH
     {
       method: 'POST',
       pathPrefix: '/api/me/sessions/',
-      handler: (req, res) => handleModelSwitchCost(req, res, deps),
+      handler: (req, res, ctx, d) =>
+        dispatchSessionSharePost(req, res, ctx, d, (r, s) => handleModelSwitchCost(r, s, d)),
     },
     // Session GoalState. Method/action semantics are centralized in the dispatcher.
     {
@@ -181,14 +187,17 @@ export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreH
     {
       method: 'GET',
       pathPrefix: '/api/me/sessions/',
-      handler: (req, res, ctx) =>
-        dispatchSessionMetadataRead(req, res, ctx, deps, handleGetSessionGithubSelection),
+      handler: (req, res, ctx, d) =>
+        dispatchSessionShareGet(req, res, ctx, d, (r, s, c, dp) =>
+          dispatchSessionMetadataRead(r, s, c, dp, handleGetSessionGithubSelection),
+        ),
     },
     { method: 'PUT', pathPrefix: '/api/me/sessions/', handler: handlePutSessionGithubSelection },
     {
       method: 'DELETE',
       pathPrefix: '/api/me/sessions/',
-      handler: handleDeleteSessionGithubSelection,
+      handler: (req, res, ctx, d) =>
+        dispatchSessionShareDelete(req, res, ctx, d, handleDeleteSessionGithubSelection),
     },
     // In-app inbox & content appeals
     { method: 'GET', path: '/api/me/messages', handler: core.handleListMyInbox },

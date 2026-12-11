@@ -62,11 +62,20 @@ const AuthenticatedWorkspace = createRetryableLazy(() =>
 const SitePayCheckoutPage = createRetryableLazy(() =>
   import("./components/sites/SitePayCheckoutPage").then((m) => ({ default: m.SitePayCheckoutPage })),
 );
+const SharedSessionPage = createRetryableLazy(() =>
+  import("./components/SharedSessionPage").then((m) => ({ default: m.SharedSessionPage })),
+);
 
 const SITE_PAY_CHECKOUT_RE = /^\/sites\/pay\/([A-Za-z0-9._-]{1,64})\/?$/;
+const PUBLIC_SHARE_RE = /^\/share\/([A-Za-z0-9_-]{32,128})\/?$/;
 
 function parseSitePayOrderNo(pathname: string): string | null {
   const m = SITE_PAY_CHECKOUT_RE.exec(pathname);
+  return m ? m[1]! : null;
+}
+
+function parsePublicShareToken(pathname: string): string | null {
+  const m = PUBLIC_SHARE_RE.exec(pathname);
   return m ? m[1]! : null;
 }
 
@@ -94,7 +103,9 @@ export function AppShellGate() {
   const desktopEnroll = !demo && location.pathname === "/desktop/enroll";
   const studio = !demo && isStudioPath(location.pathname);
   const sitePayOrderNo = !demo ? parseSitePayOrderNo(location.pathname) : null;
-  const routingEnabled = !demo && !resetToken && !desktopEnroll && !studio && !sitePayOrderNo;
+  const shareToken = !demo ? parsePublicShareToken(location.pathname) : null;
+  const routingEnabled =
+    !demo && !resetToken && !desktopEnroll && !studio && !sitePayOrderNo && !shareToken;
   const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
 
   const [view, setView] = useState<"home" | "app">(
@@ -201,6 +212,14 @@ export function AppShellGate() {
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   }, [demo, authed, view, publicCfgRetryNonce]);
+
+  if (shareToken) {
+    return (
+      <LazyBoundary fallback={<SplashFallback />}>
+        <SharedSessionPage token={shareToken} />
+      </LazyBoundary>
+    );
+  }
 
   if (sitePayOrderNo) {
     return (
