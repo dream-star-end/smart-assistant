@@ -4,9 +4,17 @@ description: 用 Pandoc/Quarto 或结构化 YAML/JSON 生成高质量 DOCX，并
 priority: 8
 ---
 
-# 高质量 Word/DOCX 写作与逐页质检
+# 高质量 Word/DOCX 写作与分级质检
 
-生成成功只是中间结果。交付 `.docx` 前必须完成：**生成 → 渲染全部页面 → 结构检查 → 逐页视觉检查 → 必要时修复并重新渲染 → 隐私清理 → 最终结构复验**。不得把 HTML/纯文本改扩展名冒充 Word，也不得把公式截图塞进文档。
+生成成功只是中间结果，但质检力度按文档复杂度与篇幅分级路由，避免轻量文档与大文档微调陷入冗余全量截图循环。不得把 HTML/纯文本改扩展名冒充 Word，也不得把公式截图塞进文档。
+
+## 0. 分级质检路由（L1 快车道 vs L2 分级质检）
+
+- **L1 快车道**（纯文本纪要、简单备忘录、≤3 页且无公式无复杂表格）：
+  `oc-docx build/convert` → `oc-docx check` / `oc-docx inspect`（校验结构、非空与页数）→ `oc-docx scrub` → `oc-artifact-qa deliver` 直接交付，**跳过** LibreOffice 逐页截图（`oc-docx render`）与逐页视觉 `Read`。
+- **L2 分级抽样质检**（正式报告、论文、合同、含公式/图表/封面目录/复杂表格或用户提供 `reference.docx`）：
+  - **≤10 页正式精排**：保留全量逐页视觉检视（`oc-docx render` + `vision-page-*.jpg` 逐页 `Read`）。
+  - **>10 页长文档**：仅对**封面 / 目录 / 首尾页 + 本次修改波及页 ±1 页**做多模态视觉 `Read`，配合全页静态扫描（`oc-docx check` + `oc-docx inspect --json` 检查全页版式/孤行/溢出/空白率，仅当静态报告提示某页异常时再补 `Read` 该页）。
 
 ## 1. 选对生成路线
 
@@ -114,9 +122,9 @@ oc-docx extract paper.docx --toc
 oc-docx extract paper.docx --section "3" --latex
 ```
 
-## 4. 标黄修订双交付、结构守恒与去 AI 味
+## 4. 按需标黄修订双交付、结构守恒与去 AI 味
 
-基于旧稿改稿修订时，必须产出「干净版 + 标黄修订版」双交付，并核查 `structure_conservation`（防误删章节、表格列、公式或参考文献；需硬拦截时加 `--strict-structure`），随后运行确定性风格体检：
+**仅在用户明确要求留痕对比或正式合同审阅场景下**，才同时产出「干净版 + 标黄修订版」双交付；常规改稿微调直接修改源稿生成单一干净版并走对应层级（L1/L2）质检即可，不再对每次微调强制双份 2x 视觉循环。生成双交付或做重大修订时，核查 `structure_conservation`（防误删章节、表格列、公式或参考文献；需硬拦截时加 `--strict-structure`），并运行确定性风格体检：
 
 ```bash
 oc-docx diff --base old.docx --revised new.docx \
@@ -129,9 +137,9 @@ oc-stylecheck /home/agent/.openclaude/generated/clean.docx \
   --style-file /home/agent/.openclaude/research/style/profile.md
 ```
 
-## 5. 强制逐页质量闭环
+## 5. L2 视觉质量闭环（按篇幅分级）
 
-QA 目录必须位于 vision 可信根，固定使用：
+走 L2 链路时，QA 目录必须位于 vision 可信根，固定使用：
 
 ```bash
 QA=/home/agent/.openclaude/generated/report-qa
@@ -145,15 +153,15 @@ oc-docx inspect /home/agent/.openclaude/generated/report-draft.docx \
 - `page-N.png`：160 DPI 原始页面，保留作高精度复核；
 - `vision-page-N.jpg`：最长边/质量按 4.5MB 预算自动规范化，供当前模型的原生视觉读图使用。
 
-必须按自然页序枚举**全部**视觉副本，不得设页数上限、抽样或因单页过大跳过：
+按篇幅执行分级视觉 `Read`（不要调用已下线的 `oc-vision`）：
 
-```bash
-find "$QA" -maxdepth 1 -type f -name 'vision-page-*.jpg' -print | sort -V
-# 用当前模型的原生视觉能力逐页查看 vision-page-N.jpg（例如 Read 这些路径），检查裁切、表格断裂、异常分页、缺字乱码、页眉页脚错误、空白页或过度拥挤；明确给出 PASS 或问题。
-# 不要调用已下线的 oc-vision。
-```
+- **≤10 页正式精排**：按自然页序枚举全部 `vision-page-*.jpg` 并逐页 `Read` 检视：
+  ```bash
+  find "$QA" -maxdepth 1 -type f -name 'vision-page-*.jpg' -print | sort -V
+  ```
+- **>10 页长文档抽样质检**：先以 `oc-docx inspect --json` 完成全页 Python 版式静态扫描（检查孤行、溢出、空白页、缺字），再仅对**封面 / 目录 / 首尾页 + 本次修改波及页 ±1 页**调用 `Read` 查看对应 `vision-page-N.jpg`；仅在静态扫描报警或抽样页发现裁切/断裂/异常分页时，才按需补查相邻页。
 
-任何一页有问题：修改源 `.qmd/.md/.yaml/.json`，重新生成、render、inspect，并从第一页重新逐页检查。`inspect` 的自动警告不能替代视觉检查。
+检查项包括裁切、表格断裂、异常分页、缺字乱码、页眉页脚错误、空白页或过度拥挤；明确给出 PASS 或问题。若发现问题：修改源 `.qmd/.md/.yaml/.json`，重新生成、`render`、`inspect`，并仅复查受影响页面（≤10 页可全量复查）。`inspect` 的自动警告不能替代对应抽样页的视觉检查；双份交付场景下仅对实际交付版执行一次对应层级视觉闭环，不重复做 2x 全量循环。
 
 ## 6. 隐私清理与最终验证
 
