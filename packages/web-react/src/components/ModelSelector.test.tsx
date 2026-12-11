@@ -926,7 +926,7 @@ describe('ModelSelector 窄屏贴底 sheet', () => {
     }
   })
 
-  it('窄屏带参数面板点选模型保持打开并可点「完成」关闭，单栏无参数点选模型直接关闭 sheet', async () => {
+  it('窄屏单列 sheet 调参数保持打开并可点「完成」关闭，点选模型自动关闭不遮屏', async () => {
     const restore = stubNarrowViewport(true)
     try {
       const onSelect = vi.fn()
@@ -935,10 +935,17 @@ describe('ModelSelector 窄屏贴底 sheet', () => {
       )
       fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
       await screen.findByRole('dialog')
-      fireEvent.click(screen.getByRole('menuitem', { name: /GLM-5\.2/ }))
-      expect(onSelect).toHaveBeenCalledWith('glm-5.2')
+      // 调思考档保持打开
+      fireEvent.click(screen.getByRole('button', { name: '中' }))
+      expect(onSelect).toHaveBeenCalledWith('cursor-grok-4.6-medium')
       expect(screen.getByRole('dialog')).toBeInTheDocument()
       fireEvent.click(screen.getByTestId('model-picker-done'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      // 点选模型在手机窄屏单列 sheet 下自动收起不遮屏
+      fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
+      await screen.findByRole('dialog')
+      fireEvent.click(screen.getByRole('menuitem', { name: /GLM-5\.2/ }))
+      expect(onSelect).toHaveBeenCalledWith('glm-5.2')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       unmount()
 

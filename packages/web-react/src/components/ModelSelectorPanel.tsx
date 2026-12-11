@@ -290,11 +290,17 @@ export function ModelSelectorPanel({
 
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
 
-  const rememberAndSelect = (id: string, event?: { preventDefault: () => void }) => {
+  const keepOpenOnModelSelect = hasExtras && (mode === 'menu' || viewportClass !== 'compact')
+
+  const rememberAndSelect = (
+    id: string,
+    event?: { preventDefault: () => void },
+    keepOpen: boolean = keepOpenOnModelSelect,
+  ) => {
     writeRecentModel(id)
     setRecentTick((n) => n + 1)
     onSelect(id)
-    if (hasExtras) {
+    if (keepOpen) {
       event?.preventDefault()
     } else {
       onOpenChange(false)
@@ -308,7 +314,7 @@ export function ModelSelectorPanel({
     event?: { preventDefault: () => void },
   ) => {
     const id = resolveCursorPickerSelection(members, family, selectedId, next)
-    if (id) rememberAndSelect(id, event)
+    if (id) rememberAndSelect(id, event, next != null ? true : keepOpenOnModelSelect)
   }
 
   const selectContext = async (
@@ -328,7 +334,7 @@ export function ModelSelectorPanel({
       })
       if (!confirmed) return
     }
-    rememberAndSelect(id)
+    rememberAndSelect(id, undefined, next != null ? true : keepOpenOnModelSelect)
   }
 
   let staggerSeq = 0
@@ -429,7 +435,7 @@ export function ModelSelectorPanel({
             degraded
               ? undefined
               : (event) => {
-                  if (hasExtras) event.preventDefault()
+                  if (keepOpenOnModelSelect) event.preventDefault()
                   void selectContext(row.row.spec, row.row.members)
                 }
           }
