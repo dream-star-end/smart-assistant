@@ -18,6 +18,28 @@ export type KernelFileLockDeps = {
   sleep?: (ms: number) => Promise<void>
 }
 
+const FLOCK_CONFLICT_EXIT_CODE = 75
+
+export class KernelFileLockBusyError extends Error {
+  readonly code = 'EFLOCK_BUSY' as const
+
+  constructor(message = 'kernel flock acquire timeout (lock busy)') {
+    super(message)
+    this.name = 'KernelFileLockBusyError'
+  }
+}
+
+export function isKernelFileLockBusyError(err: unknown): err is KernelFileLockBusyError {
+  if (err instanceof KernelFileLockBusyError) return true
+  if (err && typeof err === 'object') {
+    const candidate = err as { code?: unknown; name?: unknown }
+    if (candidate.code === 'EFLOCK_BUSY' || candidate.name === 'KernelFileLockBusyError') {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * Acquire a real Linux advisory lock and keep the `flock` child alive until
  * release.  Success is acknowledged only after the child prints our random
@@ -55,6 +77,8 @@ export async function acquireKernelFileLock(
       mode === 'shared' ? '--shared' : '--exclusive',
       '--wait',
       waitSeconds,
+      '--conflict-exit-code',
+      String(FLOCK_CONFLICT_EXIT_CODE),
       lockPath,
       '/bin/sh',
       '-c',
@@ -132,7 +156,7 @@ async function acquireWin32FileLock(
         continue
       }
       if (now() >= deadline) {
-        throw new Error('kernel flock acquire timeout')
+        throw new KernelFileLockBusyError('kernel flock acquire timeout (lock busy)')
       }
       await sleep(50)
     }
@@ -170,6 +194,10 @@ function waitForAcquireMarker(
     }
     const onError = (err: Error): void => finish(err)
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (signal === null && code === FLOCK_CONFLICT_EXIT_CODE) {
+        finish(new KernelFileLockBusyError('kernel flock acquire timeout (lock busy)'))
+        return
+      }
       finish(
         new Error(
           `kernel flock exited before acquire marker (code=${String(code)}, signal=${String(signal)}, stderr=${stderr.trim()})`,
@@ -182,7 +210,7 @@ function waitForAcquireMarker(
       } catch {
         /* already gone */
       }
-      finish(new Error('kernel flock acquire timeout'))
+      finish(new KernelFileLockBusyError('kernel flock acquire timeout (lock busy)'))
     }, timeoutMs)
     proc.stdout.on('data', onStdout)
     proc.stderr.on('data', onStderr)

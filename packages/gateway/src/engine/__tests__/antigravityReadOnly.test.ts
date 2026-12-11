@@ -484,11 +484,10 @@ rl.once('line', () => {
 
 test('ANTIGRAVITY_PREAMBLE aligns remote swarm model policy with Swarm directive', () => {
   assert.ok(
-    ANTIGRAVITY_PREAMBLE.includes(
-      "(both local native swarm and remote swarm allow choosing authorized models from the turn's Swarm directive when helpful)",
-    ),
+    ANTIGRAVITY_PREAMBLE.includes("follow the turn's Swarm directive when active"),
   )
   assert.equal(ANTIGRAVITY_PREAMBLE.includes('remote swarm keeps'), false)
+  assert.equal(ANTIGRAVITY_PREAMBLE.includes('omit `model` on `swarm{action:"add"}`'), false)
 })
 
 test('B5: local readOnly turn exit never runs cleanupKilledNativeSwarmWorktrees or mutates Git worktrees/branches, while normal turn still cleans them', { timeout: 60_000 }, async () => {

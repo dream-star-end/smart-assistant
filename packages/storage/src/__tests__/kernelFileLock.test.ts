@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { acquireKernelFileLock } from '../kernelFileLock.js'
+import {
+  KernelFileLockBusyError,
+  acquireKernelFileLock,
+  isKernelFileLockBusyError,
+} from '../kernelFileLock.js'
 import { MemoryBarrierTimeoutError, MemoryDir } from '../memoryDir.js'
 import { paths } from '../paths.js'
 
@@ -31,12 +35,70 @@ describe('acquireKernelFileLock', () => {
     await access(path)
   })
 
-  it('fails off after the bounded acquire timeout', async () => {
+  it('fails off after the bounded acquire timeout with KernelFileLockBusyError', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-kernel-lock-timeout-'))
     const path = join(dir, 'auto-dream.lock')
     const first = await acquireKernelFileLock(path, 1_000)
-    await assert.rejects(acquireKernelFileLock(path, 50), /flock|timeout/i)
-    await first.release()
+    try {
+      await assert.rejects(acquireKernelFileLock(path, 50), (err: unknown) => {
+        assert.ok(err instanceof KernelFileLockBusyError)
+        assert.equal(err.code, 'EFLOCK_BUSY')
+        assert.equal(isKernelFileLockBusyError(err), true)
+        assert.match(err.message, /flock|timeout/i)
+        return true
+      })
+      assert.equal(isKernelFileLockBusyError(new Error('unrelated failure')), false)
+    } finally {
+      await first.release()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws KernelFileLockBusyError when exclusive acquire times out against a shared holder', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-kernel-lock-shared-busy-'))
+    const path = join(dir, 'memory-barrier.lock')
+    const shared = await acquireKernelFileLock(path, 1_000, 'shared')
+    try {
+      await assert.rejects(acquireKernelFileLock(path, 50, 'exclusive'), (err: unknown) => {
+        assert.ok(err instanceof KernelFileLockBusyError)
+        assert.equal(err.code, 'EFLOCK_BUSY')
+        assert.equal(isKernelFileLockBusyError(err), true)
+        assert.match(err.message, /lock busy/i)
+        return true
+      })
+    } finally {
+      await shared.release()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws KernelFileLockBusyError on win32 acquire timeout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-kernel-lock-win32-busy-'))
+    const path = join(dir, 'memory-barrier.lock')
+    const first = await acquireKernelFileLock(path, 1_000, 'exclusive', {
+      platform: 'win32',
+      pid: 101,
+      pidAlive: () => true,
+    })
+    try {
+      await assert.rejects(
+        acquireKernelFileLock(path, 60, 'exclusive', {
+          platform: 'win32',
+          pid: 102,
+          pidAlive: () => true,
+        }),
+        (err: unknown) => {
+          assert.ok(err instanceof KernelFileLockBusyError)
+          assert.equal(err.code, 'EFLOCK_BUSY')
+          assert.equal(isKernelFileLockBusyError(err), true)
+          assert.match(err.message, /flock|timeout/i)
+          return true
+        },
+      )
+    } finally {
+      await first.release()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('allows concurrent shared holders and fences an exclusive contender', async () => {
