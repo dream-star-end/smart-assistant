@@ -16,13 +16,17 @@ afterEach(() => {
 });
 
 describe("modelLacksNativeImageInput & ImageCapabilityNotice", () => {
-  test("detects supports_vision === false and text-only multimodal engines (antigravity/grok/zcode)", () => {
+  test("detects supports_vision === false and text-only multimodal engines (grok/zcode) without false-positiving vision-capable Antigravity models", () => {
     expect(modelLacksNativeImageInput({ id: "deepseek-v4-flash", engine: "ccb", supports_vision: false })).toBe(true);
-    expect(modelLacksNativeImageInput({ id: "antigravity-gemini-4-neon", engine: "antigravity", supports_vision: true })).toBe(true);
+    expect(modelLacksNativeImageInput({ id: "antigravity-gpt-oss-120b", engine: "antigravity", supports_vision: false })).toBe(true);
     expect(modelLacksNativeImageInput({ id: "grok-build-fast", engine: "grok" })).toBe(true);
     expect(modelLacksNativeImageInput({ id: "zcode-glm-5", engine: "zcode" })).toBe(true);
-    expect(modelLacksNativeImageInput(null, "antigravity-claude-opus-5.5")).toBe(true);
+    expect(modelLacksNativeImageInput(null, "grok-build-fast")).toBe(true);
 
+    expect(modelLacksNativeImageInput({ id: "antigravity-gemini-4-neon", engine: "antigravity", supports_vision: true })).toBe(false);
+    expect(modelLacksNativeImageInput({ id: "antigravity-orchestrator-neon", engine: "antigravity", supports_vision: true })).toBe(false);
+    expect(modelLacksNativeImageInput({ id: "antigravity-claude-opus-5.5", engine: "antigravity", supports_vision: true })).toBe(false);
+    expect(modelLacksNativeImageInput(null, "antigravity-claude-opus-5.5")).toBe(false);
     expect(modelLacksNativeImageInput({ id: "gpt-6.2-sol", engine: "codex", supports_vision: true })).toBe(false);
     expect(modelLacksNativeImageInput({ id: "claude-sonnet-4-6", engine: "ccb", supports_vision: true })).toBe(false);
     expect(modelLacksNativeImageInput({ id: "pi-sonnet", engine: "pi", supports_vision: true })).toBe(false);
@@ -34,7 +38,7 @@ describe("modelLacksNativeImageInput & ImageCapabilityNotice", () => {
     const { rerender } = render(
       <ImageCapabilityNotice
         attachments={[{ id: "1", kind: "image" }]}
-        model={{ id: "antigravity-gemini-4-neon", engine: "antigravity", supports_vision: false }}
+        model={{ id: "antigravity-gpt-oss-120b", engine: "antigravity", supports_vision: false }}
         onSwitchModel={onSwitch}
       />,
     );
@@ -48,7 +52,16 @@ describe("modelLacksNativeImageInput & ImageCapabilityNotice", () => {
     rerender(
       <ImageCapabilityNotice
         attachments={[{ id: "2", kind: "file" }]}
-        model={{ id: "antigravity-gemini-4-neon", engine: "antigravity", supports_vision: false }}
+        model={{ id: "antigravity-gpt-oss-120b", engine: "antigravity", supports_vision: false }}
+      />,
+    );
+    expect(screen.queryByTestId("composer-image-capability-notice")).not.toBeInTheDocument();
+
+    // Vision-capable Antigravity model hides warning
+    rerender(
+      <ImageCapabilityNotice
+        attachments={[{ id: "1", kind: "image" }]}
+        model={{ id: "antigravity-gemini-4-neon", engine: "antigravity", supports_vision: true }}
       />,
     );
     expect(screen.queryByTestId("composer-image-capability-notice")).not.toBeInTheDocument();

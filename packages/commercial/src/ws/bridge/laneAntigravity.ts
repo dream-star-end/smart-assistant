@@ -17,6 +17,7 @@ import {
   recordAntigravityTurn,
 } from "../../billing/antigravitySettle.js";
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
+import { bindAuthorityTurnDispatch } from "../../billing/verificationSponsorship.js";
 import { publishZcodeCatalogSettle } from "../../billing/zcodeCatalogSettle.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
 import {
@@ -230,6 +231,58 @@ async function mintAndForwardAntigravityTurn(args: {
   });
 }
 
+async function bindAntigravityTurnDispatch(args: {
+  lane: AntigravityLaneArgs;
+  authorityExec: ResolvedTurnExecution;
+  authorityFields: Record<string, unknown>;
+  enriched: Record<string, unknown>;
+  dispatchRecord: AdmittedDispatch;
+  authorityTurnId: string;
+  dropMinted: () => void;
+}): Promise<boolean> {
+  const { lane, authorityExec, authorityFields, enriched, dispatchRecord, authorityTurnId } = args;
+  const { ctx, logCapture, antigravityTurnIdentity, rejectPromptQueueDispatch } = lane;
+  try {
+    if (!ctx.shared.deps.pgPool) throw new Error("authority turn dispatch binding requires pgPool");
+    const finalCanonicalModel =
+      typeof authorityFields.model === "string" && authorityFields.model.length > 0
+        ? authorityFields.model
+        : authorityExec.canonicalModel;
+    await bindAuthorityTurnDispatch(ctx.shared.deps.pgPool, {
+      authorityTurnId,
+      dispatchId: dispatchRecord.dispatchId,
+      userId: ctx.uid,
+      sessionId: dispatchRecord.sessionId,
+      dispatchModel: typeof enriched.model === "string" ? enriched.model : null,
+      canonicalModel: finalCanonicalModel,
+      attemptNo: dispatchRecord.attemptNo,
+      ownerId: dispatchRecord.leaseOwnerId,
+      leaseEpoch: dispatchRecord.leaseEpoch,
+      ...(ctx.containerId !== undefined
+        ? { agentContainerId: ctx.containerId, runtimeKind: ctx.endpoint.desktop ? "desktop" : "docker" }
+        : {}),
+    });
+    return true;
+  } catch (err) {
+    logCapture?.error("user-chat-bridge: antigravity authority turn dispatch binding failed", {
+      err,
+      dispatchId: dispatchRecord.dispatchId,
+    });
+    rejectPromptQueueDispatch("DURABLE_DISPATCH_UNAVAILABLE");
+    failDispatchPreForward(ctx, dispatchRecord, "authority_turn_dispatch_unavailable");
+    args.dropMinted();
+    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
+      sendErrorFrame(
+        ctx.userWs,
+        "DURABLE_DISPATCH_UNAVAILABLE",
+        "durable dispatch attribution unavailable, retry this turn shortly",
+        antigravityTurnIdentity,
+      );
+    }
+    return false;
+  }
+}
+
 async function sealAndForwardAntigravityFrame(args: {
   lane: AntigravityLaneArgs;
   enriched: Record<string, unknown>;
@@ -244,11 +297,18 @@ async function sealAndForwardAntigravityFrame(args: {
 }): Promise<void> {
   const { lane, enriched, dispatchRecord, authorityExec, requestId, spendable, minted, swarmCfg } = args;
   const { ctx, logCapture, antigravityTurnIdentity, peerCapture, rejectPromptQueueDispatch } = lane;
+  const antigravityAuthorityTurnId =
+    authorityExec !== null && dispatchRecord !== undefined && ctx.authorityDeps !== undefined
+      ? ctx.authorityDeps.signer.mintAuthorityTurnId()
+      : undefined;
   let authorityFields: Record<string, unknown> = {};
   if (authorityExec !== null) {
     const sealed = await sealAuthorityFieldsOrReject(ctx, {
       exec: authorityExec,
       billingRequestId: requestId,
+      ...(antigravityAuthorityTurnId === undefined
+        ? {}
+        : { authorityTurnId: antigravityAuthorityTurnId }),
       inboundFrame: enriched,
       log: logCapture,
       onReject: rejectPromptQueueDispatch,
@@ -269,6 +329,22 @@ async function sealAndForwardAntigravityFrame(args: {
     }
     authorityFields = sealed;
     trackSealedMigration(ctx, dispatchRecord, antigravityTurnIdentity.sessionKey, sealed);
+  }
+  if (
+    antigravityAuthorityTurnId !== undefined &&
+    dispatchRecord !== undefined &&
+    authorityExec !== null
+  ) {
+    const bound = await bindAntigravityTurnDispatch({
+      lane,
+      authorityExec,
+      authorityFields,
+      enriched,
+      dispatchRecord,
+      authorityTurnId: antigravityAuthorityTurnId,
+      dropMinted: args.dropMinted,
+    });
+    if (!bound) return;
   }
   const {
     swarmMode: _droppedSwarmMode,

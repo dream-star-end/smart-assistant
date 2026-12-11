@@ -18,7 +18,7 @@ export interface ImageCapabilityNoticeProps {
 /**
  * Non-blocking capability notice shown beneath Composer attachments when the user attaches
  * one or more images while the active model lacks native vision input (`supports_vision === false`
- * or `engine` in `antigravity` / `grok` / `zcode`, which replace binary blocks with text placeholders).
+ * or `engine` in `grok` / `zcode`, which replace binary blocks with text placeholders).
  */
 export function ImageCapabilityNotice({
   attachments,
