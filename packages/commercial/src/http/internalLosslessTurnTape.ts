@@ -122,7 +122,7 @@ export function isLosslessTurnTapeWireBody(raw: unknown): boolean {
 
 /** Deterministic immutable conflict patterns (-> 409); everything else retries via 503. */
 const IMMUTABLE_TURN_TAPE_CONFLICT_MESSAGE_RE =
-  /immutable part (?:manifest )?conflict|finalize header conflict|immutable header conflict|dispatch identity conflict|settlement conflict|engineBillings mismatch|recovery (?:request|source) identity conflict|immutable record identity conflict|immutable model sidecar conflict|immutable lossless cost locator conflict|part hash mismatch|aggregate (?:hash|length) mismatch|envelope\/payload identity mismatch|canonical JSON invalid|storage format is invalid|materialization format changed|derived record write changed|source parts changed during record staging/i;
+  /immutable part (?:manifest )?conflict|finalize header conflict|immutable header conflict|dispatch identity conflict|settlement conflict|engineBillings mismatch|recovery (?:request|source) identity conflict|immutable record identity conflict|immutable model sidecar conflict|immutable lossless cost locator conflict|visible anchor is owned by another tape|part hash mismatch|aggregate (?:hash|length) mismatch|envelope\/payload identity mismatch|canonical JSON invalid|storage format is invalid|materialization format changed|derived record write changed|source parts changed during record staging/i;
 
 export function isImmutableTurnTapeConflict(err: unknown): boolean {
   if (isPlainRecord(err) && err.immutableConflict === true) {

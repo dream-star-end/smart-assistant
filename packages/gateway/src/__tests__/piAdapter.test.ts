@@ -411,6 +411,28 @@ function handleCommand(cmd) {
       return;
     }
 
+    if (mode === 'auto-retry-failed-no-final-error') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'transient 503 overload',
+          usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 1, delayMs: 5 });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({ type: 'auto_retry_end', success: false, attempt: 1 });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+
     if (mode === 'auto-retry-after-partial-tool') {
       send({ type: 'agent_start' });
       send({ type: 'turn_start' });
@@ -1658,14 +1680,15 @@ describe('PiAdapter & piPlatform', () => {
     }
   })
 
-  it('22. auto_retry after failed partial toolcall clears errorDetail and discards orphaned partial tools', async () => {
+  it('22. auto_retry after failed partial toolcall clears errorDetail, closes live orphan tool card, and discards it from durable summary', async () => {
     const h = createHarness({ FAKE_PI_MODE: 'auto-retry-after-partial-tool' })
     const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-retry-partial-tool' })
+    const events: EngineEvent[] = []
 
     try {
       const turn = adapter.submitTurn({
         input: 'Retry after partial toolcall high-demand failure',
-        onEvent: () => {},
+        onEvent: (e) => events.push(e),
         sessionTotals: { totalCostUSD: 0, turns: 0 },
         toolUseIdToName: new Map(),
       })
@@ -1677,13 +1700,30 @@ describe('PiAdapter & piPlatform', () => {
       assert.equal(summary.assistantText, 'Clean retry answer!')
       assert.equal(summary.tools.length, 0, 'orphaned partial tool from failed attempt must be cleaned up')
       assert.equal(adapter.pendingToolCalls, 0)
+
+      const orphanResults = events.filter(
+        (e) =>
+          e.kind === 'block' &&
+          e.block.kind === 'tool_result' &&
+          e.block.toolUseBlockId === 'call_orphan',
+      )
+      assert.equal(
+        orphanResults.length,
+        1,
+        'discarded partial tool_use must emit exactly one closing tool_result so live UI stops spinning',
+      )
+      const closeIdx = events.indexOf(orphanResults[0]!)
+      const retryTextIdx = events.findIndex(
+        (e) => e.kind === 'block' && e.block.kind === 'text' && e.block.text.includes('Clean retry answer!'),
+      )
+      assert.ok(retryTextIdx > closeIdx, 'orphan tool_result must close before retry assistant text arrives')
     } finally {
       await adapter.shutdown()
       h.cleanup()
     }
   })
 
-  it('23. mid-stream stall escalates to SIGTERM when hung subprocess ignores abort and still settles as upstream_timeout', async () => {
+  it('23. mid-stream stall escalates to SIGTERM when hung subprocess ignores abort, closes live partial tool card, and settles as upstream_timeout', async () => {
     const h = createHarness({
       FAKE_PI_MODE: 'mid-stream-stall-unresponsive-abort',
       OC_PI_STREAM_STALL_TIMEOUT_MS: '60',
@@ -1691,11 +1731,12 @@ describe('PiAdapter & piPlatform', () => {
       OC_PI_ABORT_GRACE_MS: '80',
     })
     const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-stall-kill' })
+    const events: EngineEvent[] = []
 
     try {
       const turn = adapter.submitTurn({
         input: 'Trigger unresponsive abort stall',
-        onEvent: () => {},
+        onEvent: (e) => events.push(e),
         sessionTotals: { totalCostUSD: 0, turns: 0 },
         toolUseIdToName: new Map(),
       })
@@ -1707,7 +1748,44 @@ describe('PiAdapter & piPlatform', () => {
       assert.equal(summary.stopReason, 'error')
       assert.equal(summary.errorClass, 'upstream_timeout')
       assert.match(summary.errorDetail ?? '', /UPSTREAM_TIMEOUT.*mid_stream/)
+      assert.equal(summary.tools.length, 0, 'unexecuted partial tool draft must be discarded on stall kill')
+      assert.equal(adapter.pendingToolCalls, 0)
       assert.equal(adapter.hasWarmProcess, false)
+      assert.equal(
+        events.some(
+          (e) =>
+            e.kind === 'block' &&
+            e.block.kind === 'tool_result' &&
+            e.block.toolUseBlockId === 'call_stalled',
+        ),
+        true,
+        'stalled unexecuted tool_use must emit closing tool_result when finishPiTurnError runs',
+      )
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('24. auto_retry_end with success=false and empty finalError never falls through to silent success', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'auto-retry-failed-no-final-error' })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-retry-fail-empty' })
+    const sessionTotals = { totalCostUSD: 0, turns: 2 }
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Retry fails without finalError',
+        onEvent: () => {},
+        sessionTotals,
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(summary.errorDetail, 'Pi auto-retry failed')
+      assert.equal(sessionTotals.turns, 3, 'failed retry turn must still advance sessionTotals.turns')
     } finally {
       await adapter.shutdown()
       h.cleanup()

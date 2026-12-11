@@ -838,12 +838,13 @@ describe("internalServerAuthored handler — lossless turn tape error classifica
     assert.equal(r.code, "TURN_TAPE_CONFLICT");
   });
 
-  test("finalize: header / dispatch identity / settlement / engineBillings 同键异身份冲突 → 仍 409", async () => {
+  test("finalize: header / dispatch identity / settlement / engineBillings / visible anchor 同键异身份冲突 → 仍 409", async () => {
     for (const message of [
       "lossless turn tape immutable header conflict",
       "lossless turn tape dispatch identity conflict",
       "lossless turn tape settlement conflict",
       "lossless turn tape engineBillings mismatch",
+      "lossless turn tape visible anchor is owned by another tape",
     ]) {
       const handler = handlerThrowing("finalize", () => {
         throw new Error(message);

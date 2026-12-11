@@ -45,13 +45,32 @@ function beginAssistantMessage(ctx: PiTurnContext): void {
   ctx.lastEmittedCallUsageKey = ''
 }
 
-function discardUnexecutedCurrentMessageTools(ctx: PiTurnContext): void {
+const UNEXECUTED_TOOL_DISCARDED_NOTICE = '流式输出中断，未执行该工具调用'
+
+function discardUnexecutedCurrentMessageTools(
+  ctx: PiTurnContext,
+  reason = UNEXECUTED_TOOL_DISCARDED_NOTICE,
+): void {
   for (const id of ctx.currentMessageToolIds) {
     if (ctx.executingToolIds.has(id)) continue
     ctx.pendingToolIds.delete(id)
     const rec = ctx.tools.get(id)
     if (rec && !rec.entry.completed) {
       ctx.tools.delete(id)
+      // Close already-streamed live tool_use cards on connected clients and
+      // liveUnits projection so they stop spinning during auto-retry or abort,
+      // while removing the unexecuted draft from the final durable tape.
+      ctx.params.onEvent({
+        kind: 'block',
+        block: {
+          kind: 'tool_result',
+          toolUseBlockId: id,
+          toolName: rec.entry.toolName,
+          isError: true,
+          output: reason,
+          preview: reason,
+        },
+      })
     }
   }
   ctx.currentMessageToolIds.clear()
@@ -646,6 +665,7 @@ export function finishPiTurnError(
   if (ctx.terminal) return
   clearPiAbortTimer(ctx)
   clearPiStreamStallTimer(ctx)
+  discardUnexecutedCurrentMessageTools(ctx)
   ctx.modelProgress.finalize()
   ctx.terminal = true
   ctx.errorDetail = detail
@@ -765,12 +785,12 @@ function dispatchPiSessionEvent(
       ctx.params.onEvent({ kind: 'turn_status', status: null })
       if (record.success === true) {
         ctx.errorDetail = null
-      } else if (
-        record.success === false &&
-        typeof record.finalError === 'string' &&
-        record.finalError.trim()
-      ) {
-        ctx.errorDetail = record.finalError.trim()
+      } else if (record.success === false) {
+        const finalErr =
+          typeof record.finalError === 'string' && record.finalError.trim()
+            ? record.finalError.trim()
+            : ''
+        ctx.errorDetail = finalErr || ctx.errorDetail || 'Pi auto-retry failed'
       }
       return
     case 'agent_end':
