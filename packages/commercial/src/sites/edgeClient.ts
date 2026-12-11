@@ -12,11 +12,12 @@ import {
   signEdgeHeaders,
 } from './types.js'
 import type { EdgeDeploymentListResponse } from './edgeDeployments.js'
-import type {
-  EdgeHealthzResponse,
-  EnhancedSiteAnalyticsResponse,
-  SiteCronInvokeResult,
-  SiteLogsResponse,
+import {
+  type EdgeHealthzResponse,
+  type EnhancedSiteAnalyticsResponse,
+  SITE_DB_MAX_BACKUP_BYTES,
+  type SiteCronInvokeResult,
+  type SiteLogsResponse,
 } from './edgeSharedTypes.js'
 
 export interface EdgeSiteStatusMeta {
@@ -161,7 +162,7 @@ export const EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS = 210_000
 export const EDGE_TRANSFER_REQUEST_TIMEOUT_MS = 120_000
 const MAX_RESPONSE_BODY_BYTES = 1024 * 1024
 const MAX_BUNDLE_RESPONSE_BYTES = 32 * 1024 * 1024
-const MAX_DB_BACKUP_RESPONSE_BYTES = 64 * 1024 * 1024
+const MAX_DB_BACKUP_RESPONSE_BYTES = SITE_DB_MAX_BACKUP_BYTES
 
 export function computeEdgeBundlePushTimeoutMs(bundleBytes: number): number {
   const safeBytes = Number.isFinite(bundleBytes) && bundleBytes > 0 ? bundleBytes : 0

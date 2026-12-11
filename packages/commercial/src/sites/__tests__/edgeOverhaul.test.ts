@@ -27,15 +27,18 @@ import {
   resolveBetterSqliteModulePath,
   resolveBwrapBinary,
 } from '../edgeSandbox.js'
+import { buildSandboxSpawnSpec } from '../edgeSandboxHelpers.js'
 import { createSitesEdgeServer } from '../edgeServer.js'
 import {
+  SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_PAGE_COUNT,
   assertReadOnlySiteSql,
   isInternalCronApiPath,
   resolveRouteDefaultTimeoutMs,
   sanitizeSiteSetCookies,
   stripPlatformCookies,
 } from '../edgeSharedTypes.js'
-import { formatSseFrame as formatEdgeSseFrame } from '../edgeSseStream.js'
+import { SANDBOX_CHILD_SCRIPT, formatSseFrame as formatEdgeSseFrame } from '../edgeSseStream.js'
 import { SitesError, encodeSiteBundle, hashSitePassword } from '../types.js'
 
 const EDGE_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
@@ -1420,5 +1423,80 @@ export default async function handler(ctx) {
       stubUpstream.closeAllConnections?.()
       await new Promise<void>((r) => stubUpstream.close(() => r()))
     }
+  })
+
+  test('site SQLite 200 MiB capacity cap: prlimit --fsize headroom, >64 MiB write & backup', async () => {
+    assert.equal(SITE_DB_MAX_PAGE_COUNT * 4096, 200 * 1024 * 1024)
+    assert.equal(SITE_DB_MAX_BACKUP_BYTES, 256 * 1024 * 1024)
+    assert.ok(SANDBOX_CHILD_SCRIPT.includes('max_page_count = 51200'))
+    assert.ok(!SANDBOX_CHILD_SCRIPT.includes('max_page_count = 13107'))
+
+    const apiSpec = buildSandboxSpawnSpec({
+      mode: 'api',
+      bwrapBin: '/usr/bin/bwrap',
+      prlimitBin: '/usr/bin/prlimit',
+      bwrapArgs: [],
+      cgDir: null,
+      maxResponseBytes: 4 * 1024 * 1024,
+    })
+    assert.ok(
+      apiSpec.spawnArgs.includes(`--fsize=${256 * 1024 * 1024}`),
+      `api mode fsize must allow 200 MiB DB + WAL, got: ${apiSpec.spawnArgs.join(' ')}`,
+    )
+
+    const backupSpec = buildSandboxSpawnSpec({
+      mode: 'db-backup',
+      bwrapBin: '/usr/bin/bwrap',
+      prlimitBin: '/usr/bin/prlimit',
+      bwrapArgs: [],
+      cgDir: null,
+      maxResponseBytes: SITE_DB_MAX_BACKUP_BYTES,
+    })
+    assert.ok(
+      backupSpec.spawnArgs.includes(`--fsize=${264 * 1024 * 1024}`),
+      `db-backup mode fsize must exceed 256 MiB backup cap, got: ${backupSpec.spawnArgs.join(' ')}`,
+    )
+
+    if (!hasBwrapAvailable() || !resolveBetterSqliteModulePath()) return
+    await edgeClient.pushBundle({
+      slug: 'db-cap-200m',
+      revision: 1,
+      gzippedBundle: encodeSiteBundle([
+        { path: 'index.html', content: Buffer.from('<h1>ok</h1>') },
+        {
+          path: '__oc_server/api.mjs',
+          content: Buffer.from(
+            'export const config = { timeoutMs: 30000 };' +
+              'export default async function handler(ctx) {' +
+              '  if (ctx.req.pathname === "/api/fill66m") {' +
+              '    ctx.db.exec("CREATE TABLE IF NOT EXISTS blobs (id INTEGER PRIMARY KEY, b BLOB)");' +
+              '    for (let i = 0; i < 66; i++) ctx.db.run("INSERT INTO blobs (b) VALUES (zeroblob(1048576))");' +
+              '    const pc = ctx.db.get("PRAGMA page_count");' +
+              '    return ctx.json({ ok: true, pageCount: Number(pc?.page_count || 0) });' +
+              '  }' +
+              '  return ctx.json({ ok: false }, 404);' +
+              '}',
+          ),
+        },
+      ]).gzipped,
+      hasServerApi: true,
+      meta: {
+        title: 'DB Cap 200M',
+        visibility: 'public',
+        passwordSalt: null,
+        passwordHash: null,
+        spaMode: true,
+        hasServerApi: true,
+      },
+    })
+    const res = await edgeReq({ port: edgePort, path: '/api/fill66m', host: 'db-cap-200m.congjianai.com' })
+    assert.equal(res.status, 200, res.text)
+    const body = JSON.parse(res.text)
+    assert.equal(body.ok, true)
+    assert.ok(body.pageCount > 16_000, `expected >16000 pages (>64 MiB), got ${body.pageCount}`)
+
+    const backup = await edgeClient.downloadDbBackup!({ slug: 'db-cap-200m' })
+    assert.equal(backup.subarray(0, 16).toString('ascii'), 'SQLite format 3\0')
+    assert.ok(backup.length > 64 * 1024 * 1024, `expected >64 MiB backup, got ${backup.length}`)
   })
 })

@@ -51,7 +51,7 @@ API_ENTRY_CANDIDATES = (
     "server/api.js",
     "api/index.js",
 )
-DB_BACKUP_MAX_BYTES = 68 * 1024 * 1024
+DB_BACKUP_MAX_BYTES = 264 * 1024 * 1024
 
 
 def _resolve_safe_regular_subpath(root_dir: Path, rel: str) -> Path | None:
