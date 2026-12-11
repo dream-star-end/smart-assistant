@@ -315,6 +315,7 @@ export function dispatchTurnRecoveryMessage(
   void ctx.ensureServerSessionOnce(sess, resolvedAgentId)
   const replay = target.mode === 'replay' ? exactUserReplayPayload(target.user) : null
   const { content, modelText, displayText } = buildRecoveryMessageContent(target, replay, automatic)
+  const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
   const payload: InboundMessage = {
     type: 'inbound.message',
     idempotencyKey: target.idempotencyKey,
@@ -323,6 +324,7 @@ export function dispatchTurnRecoveryMessage(
     agentId: resolvedAgentId,
     content,
     ...(replay?.replyTo ? { replyToId: replay.replyTo.messageId } : {}),
+    ...(clientDeviceClass ? { clientDeviceClass } : {}),
     ...routingWireFields(routing, true),
     ts: Date.now(),
     clientMessageId: target.clientMessageId,
@@ -331,6 +333,7 @@ export function dispatchTurnRecoveryMessage(
   const userMsg = addMessage(sess, 'user', displayText, {
     id: target.clientMessageId,
     status: 'sending',
+    ...(clientDeviceClass ? { _clientDeviceClass: clientDeviceClass } : {}),
     _isAutoRetry: true,
     _modelText: modelText,
     ...(replay?.media ? { _media: replay.media } : {}),
@@ -632,6 +635,7 @@ export function autoContinueEmptyTurnFlow(
   }
 
   const idem = `autocont-${sessId}-${targetMsgId}`
+  const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
   const payload: InboundMessage = {
     type: 'inbound.message',
     idempotencyKey: idem,
@@ -639,11 +643,13 @@ export function autoContinueEmptyTurnFlow(
     peer: { id: sess.id, kind: 'dm' },
     agentId: sess.agentId || ctx.deps.defaultAgentId || 'main',
     content: { text: AUTO_CONTINUE_PROMPT },
+    ...(clientDeviceClass ? { clientDeviceClass } : {}),
     ...routingWireFields(sess._lastRouting, false),
     ts: Date.now(),
   }
   const userMsg = addMessage(sess, 'user', AUTO_CONTINUE_DISPLAY, {
     status: 'sending',
+    ...(clientDeviceClass ? { _clientDeviceClass: clientDeviceClass } : {}),
     _isAutoRetry: true,
     _automaticRecovery: true,
     ...(target._clientMessageId

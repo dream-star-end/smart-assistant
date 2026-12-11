@@ -71,6 +71,7 @@ export function FirstTextPaintCommitProbe({
           visibleLatencyMs: summary.visibleLatencyMs,
           visibilityPath: summary.visibilityPath,
           visibilityReason: summary.visibilityReason,
+          ...(probe.deviceClass ? { deviceClass: probe.deviceClass } : {}),
         });
       });
     });

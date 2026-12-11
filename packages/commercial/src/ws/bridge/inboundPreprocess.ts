@@ -207,7 +207,9 @@ function recordInboundTurnTelemetry(args: {
       model: args.effectiveModelForFrame,
       userId: ctx.uid,
       startedAtMs: args.receivedAtMs,
-      ...(args.ingress === "browser" ? {} : { browserFamily: null, deviceClass: null }),
+      ...(args.ingress === "browser"
+        ? { clientDeviceClass: parsed.clientDeviceClass }
+        : { browserFamily: null, deviceClass: null }),
     });
   }
 }

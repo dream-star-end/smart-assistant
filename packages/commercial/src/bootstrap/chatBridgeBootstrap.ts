@@ -94,6 +94,7 @@ import { recoveryDecisionFrame } from "../ws/recoveryPresentation.js";
 import { resolveRemotePoolV4Gate } from "../account-pool/remotePool/remotePoolV4Gate.js";
 import { createUnattestedContainerRecycler } from "../ws/recycleUnattestedContainer.js";
 import { createTunnelContainerSocket } from "../ws/tunnelContainerSocket.js";
+import type { TurnMilestoneRedisClient } from "../ws/turnPerformance.js";
 import {
   DEFAULT_MAX_FRAME_BYTES,
   createUserChatBridge,
@@ -459,6 +460,7 @@ export function createCommercialUserChatBridge(deps: {
   codexBinding: CodexBindingHandle | undefined;
   createCommercialCodexRoute: Parameters<typeof createUserChatBridge>[0]["createCodexRoute"];
   scheduler: AccountScheduler;
+  redis?: TurnMilestoneRedisClient;
   preCheckRedis: PreCheckRedis;
   selfHostUuid: string | undefined;
   appendCostCreditsForUser: Parameters<typeof createUserChatBridge>[0]["appendCostCredits"];
@@ -628,6 +630,7 @@ export function createCommercialUserChatBridge(deps: {
       deps.scheduler.releaseCodexSlot(accountId, slotId);
     },
     pgPool: getPool(),
+    redis: deps.redis,
     preCheckRedis: deps.preCheckRedis,
     pricing: deps.pricing,
     selfHostId: deps.selfHostUuid ?? null,

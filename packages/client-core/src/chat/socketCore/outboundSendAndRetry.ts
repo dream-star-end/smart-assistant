@@ -202,18 +202,17 @@ type InboundMessageWithDeviceClass = InboundMessage & {
 }
 
 function buildSendInboundPayload(
-  ctx: SocketCoreCtx,
   sessId: string,
   p: SendMessageParams,
   routing: ChatRoutingSnapshot,
   outboundMedia: InboundMessage['content']['media'],
+  clientDeviceClass: ClientDeviceClass | undefined,
 ): InboundMessage {
   const hasDistinctDisplay = p.displayText !== undefined && p.displayText !== p.text
   const rawWire = routingWireFields(routing, true)
   const { effortLevel: _droppedEffort, ...wireWithoutEffort } = rawWire
   void _droppedEffort
   const wireFields = p.effortLevel === undefined ? wireWithoutEffort : rawWire
-  const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
   const payload: InboundMessageWithDeviceClass = {
     type: 'inbound.message',
     idempotencyKey: 'web:pending:0',
@@ -279,11 +278,13 @@ export async function sendUserMessageFlow(
 
   const media = p.media && p.media.length > 0 ? p.media : undefined
   const outboundMedia = stripLocalSrcFromOutboundMedia(media)
-  const payload = buildSendInboundPayload(ctx, sess.id, p, routing, outboundMedia)
+  const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
+  const payload = buildSendInboundPayload(sess.id, p, routing, outboundMedia, clientDeviceClass)
   const hasDistinctDisplay = p.displayText !== undefined && p.displayText !== p.text
   const userMsg = addMessage(sess, 'user', p.displayText ?? p.text, {
     ...(authorization ? { id: authorization.requestId } : {}),
     status: 'sending',
+    ...(clientDeviceClass ? { _clientDeviceClass: clientDeviceClass } : {}),
     _media: media?.filter((m) => m.hidden !== true),
     _retryMedia: p.imageEdit ? outboundMedia : undefined,
     _imageEdit: p.imageEdit,
@@ -363,8 +364,9 @@ function buildRetryInboundPayload(
   agentId: string,
   replay: ReturnType<typeof exactUserReplayPayload>,
   routing: ChatRoutingSnapshot | undefined,
+  clientDeviceClass: ClientDeviceClass | undefined,
 ): InboundMessage {
-  return {
+  const payload: InboundMessageWithDeviceClass = {
     type: 'inbound.message',
     idempotencyKey: 'web:pending:retry',
     channel: 'webchat',
@@ -378,9 +380,11 @@ function buildRetryInboundPayload(
       ...(replay.replyTo ? { replyTo: replay.replyTo } : {}),
     },
     ...(replay.replyTo ? { replyToId: replay.replyTo.messageId } : {}),
+    ...(clientDeviceClass ? { clientDeviceClass } : {}),
     ...routingWireFields(routing, true),
     ts: Date.now(),
   }
+  return payload
 }
 
 function applyRetryIdentityAndIdempotency(
@@ -471,8 +475,10 @@ export async function retryUserMessageFlow(
     userMsg._routing = { ...routing }
     sess._lastRouting = { ...routing }
   }
-  const payload = buildRetryInboundPayload(sess.id, agentId, replay, routing)
+  const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
+  const payload = buildRetryInboundPayload(sess.id, agentId, replay, routing, clientDeviceClass)
   applyRetryIdentityAndIdempotency(sess, userMsg, payload, terminal, nextId)
+  if (clientDeviceClass) userMsg._clientDeviceClass = clientDeviceClass
   userMsg.status = 'sending'
   ensureGenPlaceholderRow(sess, replay.imageEdit, true, userMsg.id)
   dispatchInboundPayload(ctx, sess, userMsg, payload, { localTabOrigin: terminal })

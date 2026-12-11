@@ -268,6 +268,8 @@ export type ChatMessage = {
     frameAt?: number;
     /** Whether document.visibilityState was hidden at any point during [startedAt, frameAt]. */
     hiddenBeforeFrame?: boolean;
+    /** Turn-start client device class captured when `inbound.message` was built (OCV5-1154). */
+    deviceClass?: "desktop" | "tablet" | "mobile";
   };
   /**
    * 行的产出来源。`'server'` = 后端 server-authored 行(getSession/listSessions 带回的
@@ -305,6 +307,8 @@ export type ChatMessage = {
   _continuationOfTurnKey?: string;
   // ── user ──
   status?: UserMsgStatus;
+  /** Turn-start client viewport device class paired with `inbound.message.clientDeviceClass` (OCV5-1154). */
+  _clientDeviceClass?: "desktop" | "tablet" | "mobile";
   /** Browser-only lock (`_steerClaimed`) & persisted idempotency key (`_steerPendingKey`, OCV5-945 B11). */
   _steerClaimed?: boolean;
   _steerPendingKey?: string;

@@ -326,6 +326,9 @@ export type SnapshotApplyContext = {
 
 export interface SocketCtx {
   readonly deps: ChatSocketDeps;
+  readonly host?: {
+    readonly detectClientDeviceClass?: () => "desktop" | "tablet" | "mobile" | undefined;
+  };
   readonly sessions: Map<string, ChatSession>;
   readonly serverSessionEnsured: Set<string>;
   readonly serverSessionInflight: Map<string, Promise<boolean>>;

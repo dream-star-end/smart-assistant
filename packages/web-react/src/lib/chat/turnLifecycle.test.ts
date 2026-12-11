@@ -369,4 +369,69 @@ describe("detectClientDeviceClass & chat.send clientDeviceClass wiring (OCV5-115
     const noMmPayload = sock.offlineQueue[1]!.payload as unknown as Record<string, unknown>;
     expect("clientDeviceClass" in noMmPayload).toBe(false);
   });
+
+  it("captures turn-start clientDeviceClass on user row, inbound.hello, retry, and _firstTextPaintProbe across viewport resize", async () => {
+    stubMatchMedia((q) => q.includes("1023"));
+    const sock = new ChatSocket({
+      getToken: () => "tok",
+      getAuthEpoch: () => 1,
+      silentRefresh: async () => ({ kind: "stale", epoch: 1 }),
+      onAuthExpired: () => {},
+    });
+    const sent: string[] = [];
+    sock.ws = {
+      readyState: 1,
+      send: (data: string) => {
+        sent.push(data);
+      },
+      close: () => {},
+    } as unknown as WebSocket;
+    sock.relayReady = true;
+    await sock.sendMessage({ sessId: "s-resize", agentId: "main", text: "narrow desktop turn" });
+
+    const sess = sock.sessions.get("s-resize")!;
+    const userMsg = sess.messages.find((m) => m.role === "user")!;
+    expect(userMsg._clientDeviceClass).toBe("tablet");
+    const sentInbound = sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+    expect(sentInbound?.clientDeviceClass).toBe("tablet");
+
+    // Simulate window widen to desktop BEFORE outbound first text frame arrives.
+    stubMatchMedia(() => false);
+    expect(detectClientDeviceClass()).toBe("desktop");
+    const { composeHelloFramePayload } = await import("@openclaude/client-core/chat/socket/snapshotSync");
+    const sentHello = JSON.parse(composeHelloFramePayload(sock, false).data) as {
+      type: string;
+      clientDeviceClass?: string;
+    };
+    expect(sentHello.type).toBe("inbound.hello");
+    expect(sentHello.clientDeviceClass).toBe("desktop");
+
+    // First text frame for the in-flight tablet turn still carries turn-start deviceClass="tablet".
+    sess._activeClientMessageId = userMsg.id;
+    const { prepareFirstTextPaint } = await import("./socket/pureHelpers");
+    const probe = prepareFirstTextPaint(sock.sessions, sock.firstTextPaintTraceIds, {
+      type: "outbound.message",
+      sessionKey: "agent:main:webchat:dm:s-resize",
+      channel: "webchat",
+      peer: { id: "s-resize", kind: "dm" },
+      traceId: "a".repeat(32),
+      clientMessageId: userMsg.id,
+      blocks: [{ kind: "text", text: "first text" }],
+      isFinal: false,
+    });
+    expect(probe?.deviceClass).toBe("tablet");
+
+    // Retry under widened desktop viewport refreshes clientDeviceClass to "desktop".
+    sock.offlineQueue.length = 0;
+    sock.dispatchSlots.delete("s-resize");
+    sess._sendingInFlight = false;
+    userMsg.status = "error";
+    await sock.retryMessage({ sessId: "s-resize", msgId: userMsg.id, agentId: "main" });
+    const retryInbound = sent
+      .map((raw) => JSON.parse(raw))
+      .filter((f) => f.type === "inbound.message")
+      .at(-1);
+    expect(retryInbound?.clientDeviceClass).toBe("desktop");
+    expect(userMsg._clientDeviceClass).toBe("desktop");
+  });
 });

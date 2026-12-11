@@ -159,6 +159,12 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
 
     ws.open()
     ws.receive({ type: 'sys.relay_ready' })
+    const helloFrames = ws.sent
+      .map((raw) => JSON.parse(raw) as { type?: string; clientDeviceClass?: string })
+      .filter((f) => f.type === 'inbound.hello')
+    assert.equal(helloFrames.length >= 1, true)
+    assert.equal(helloFrames[0]?.clientDeviceClass, 'mobile')
+
     const inboundFrames = ws.sent
       .map((raw) => JSON.parse(raw) as { type?: string; clientDeviceClass?: string })
       .filter((f) => f.type === 'inbound.message')

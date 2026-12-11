@@ -481,28 +481,36 @@ export class TurnResponseMilestoneTracker {
   }
 
   /**
-   * Authoritatively record `clientDeviceClass` on this connection (and optional session),
-   * upgrading any in-flight browser starts so narrow desktop viewports and WS reconnects
-   * never fall back to UA-derived desktop or NULL.
+   * Authoritatively record `clientDeviceClass` on this connection (and optional session(s)),
+   * upgrading any in-flight browser starts that lack an explicit per-turn `clientDeviceClass`
+   * so narrow desktop viewports and WS reconnects never fall back to UA-derived desktop or NULL.
    */
   reportClientDeviceClass(
     rawClientDeviceClass: unknown,
-    sessionId?: string,
+    sessionId?: string | readonly string[],
   ): TelemetryClientDeviceClass | null {
     const dc = sanitizeDeviceClass(rawClientDeviceClass);
     if (!dc) return null;
     this.connectionClientDeviceClass = dc;
-    if (sessionId && /^[A-Za-z0-9_-]{1,96}$/.test(sessionId)) {
-      this.rememberSessionDeviceClass(sessionId, dc);
+    const singleSession = typeof sessionId === "string" ? sessionId : undefined;
+    const targetSessions =
+      typeof sessionId === "string"
+        ? [sessionId]
+        : Array.isArray(sessionId)
+          ? sessionId.slice(0, 16)
+          : [];
+    for (const sid of targetSessions) {
+      if (!/^[A-Za-z0-9_-]{1,96}$/.test(sid)) continue;
+      this.rememberSessionDeviceClass(sid, dc);
       void this.persistSessionClientDeviceToRedis(
-        sessionId,
+        sid,
         dc,
         this.defaultClientTelemetry.browserFamily,
       );
     }
     for (const [traceId, entry] of this.starts) {
-      if (entry.nonBrowser) continue;
-      if (sessionId && entry.sessionId !== sessionId) continue;
+      if (entry.nonBrowser || entry.clientDeviceClass !== null) continue;
+      if (singleSession && entry.sessionId !== singleSession) continue;
       entry.clientDeviceClass = dc;
       entry.deviceClass = dc;
       if (this.redis) void this.persistStartToRedis(traceId, entry);
@@ -562,7 +570,7 @@ export class TurnResponseMilestoneTracker {
   ): Promise<void> {
     if (!entry.nonBrowser && entry.clientDeviceClass === null) {
       const cached = await this.readSessionClientDeviceFromRedis(entry.sessionId);
-      if (cached) {
+      if (cached && entry.clientDeviceClass === null) {
         entry.clientDeviceClass = cached.clientDeviceClass;
         entry.deviceClass = cached.clientDeviceClass;
         entry.browserFamily ??= cached.browserFamily;
@@ -781,7 +789,12 @@ export class TurnResponseMilestoneTracker {
         void this.persistSessionClientDeviceToRedis(input.sessionId, resolvedClientDc, browserFamily);
         void this.persistStartToRedis(input.traceId, entry);
       } else if (!nonBrowser) {
-        entry.pendingDeviceHydration = this.hydrateDeviceAndPersistStart(input.traceId, entry);
+        const hydration = this.hydrateDeviceAndPersistStart(input.traceId, entry).finally(() => {
+          if (entry.pendingDeviceHydration === hydration) {
+            entry.pendingDeviceHydration = undefined;
+          }
+        });
+        entry.pendingDeviceHydration = hydration;
       } else {
         void this.persistStartToRedis(input.traceId, entry);
       }
@@ -867,7 +880,6 @@ export class TurnResponseMilestoneTracker {
     if (hint.reason) start.visibilityReason ??= hint.reason;
     if (start.pendingDeviceHydration) {
       const hydration = start.pendingDeviceHydration;
-      start.pendingDeviceHydration = undefined;
       void hydration.finally(() => {
         this.emitObservedMilestones(milestones, start, pool, warn, observedAtMs);
       });

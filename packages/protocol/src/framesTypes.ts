@@ -584,6 +584,8 @@ export type InboundHelloWire = {
   automaticRecoveryOwner: 'master-v1'
   /** Actual DOM oc-build running in this browser tab. */
   clientBuild?: string
+  /** Authoritative client viewport device class on WS handshake/reconnect (OCV5-1154). */
+  clientDeviceClass?: ClientDeviceClass
   peers: Array<{
     peerId: string
     agentId: string

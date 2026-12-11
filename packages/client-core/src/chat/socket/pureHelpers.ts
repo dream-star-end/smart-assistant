@@ -530,6 +530,7 @@ export function prepareFirstTextPaint(
     backgroundAtFrame,
     frameAt,
     hiddenBeforeFrame: wasHidden,
+    ...(user._clientDeviceClass ? { deviceClass: user._clientDeviceClass } : {}),
   };
 }
 

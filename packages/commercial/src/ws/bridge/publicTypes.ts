@@ -20,6 +20,7 @@ import type { SystemHelpIdentityScope } from "../../system-assistant/helpGrant.j
 import type { AgentModelResolver } from "../agentModelAuthority.js";
 import type { ConnectionRegistry } from "../connections.js";
 import type { ContainerLinkRegistry, ContainerLinkSnapshot } from "../containerLink.js";
+import type { TurnMilestoneRedisClient } from "../turnPerformance.js";
 import type { RemotePoolSealDeps, SealExecLike } from "../userChatBridgeRemotePoolSeal.js";
 import type {
   BridgeMetricSink,
@@ -283,6 +284,7 @@ export interface UserChatBridgeDeps {
   expireAntigravityRouteForRequest?: (requestId: string, expectedUserId: bigint) => void | Promise<void>;
   selfHostId?: string | null;
   pgPool?: Pool;
+  redis?: TurnMilestoneRedisClient;
   preCheckRedis?: PreCheckRedis;
   pricing?: PricingCache;
   appendCostCredits?: (

@@ -161,6 +161,7 @@ export type CardCallbacks = {
       | "hidden_during_paint"
       | "hidden_at_paint";
     visibilityReason?: string;
+    deviceClass?: "desktop" | "tablet" | "mobile";
   }) => void;
   /** INC-20260905-TIMELINE-BLANK: viewport had no painted timeline row for
    *  several consecutive samples. Bounded geometry only, never message text. */
