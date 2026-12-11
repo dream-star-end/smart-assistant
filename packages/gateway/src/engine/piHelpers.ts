@@ -272,15 +272,22 @@ export function renderPiToolResult(result: unknown): string {
 }
 
 export function classifyPiUnavailable(detail: string): 'auth' | 'quota' | null {
+  // Check quota / rate-limit / monthly allowance BEFORE auth heuristics so that
+  // Google AI Ultra 429 messages mentioning "Switch to a Gemini API key (https://aistudio.google.com/apikey)"
+  // are classified as quota exhaustion (rate_limited / QUOTA_UNAVAILABLE) rather than auth_error.
   if (
-    /尚未登录|auth login|not logged in|no models available|unauthorized|forbidden|invalid.?cred|auth|credential|api.?key|\b401\b|\b403\b/i.test(
+    /\b429\b|quota|rate.?limit|usage limit|resource_exhausted|credits? exhausted|reached your .{0,40}allowance|monthly .{0,30}allowance/i.test(
+      detail,
+    )
+  ) {
+    return 'quota'
+  }
+  if (
+    /尚未登录|auth login|run \/login|not logged in|no models available|unauthorized|forbidden|invalid.?cred|invalid[ _-]?(?:x-)?api[ _-]?key|missing[ _-]?(?:x-)?api[ _-]?key|authentication[ _-]?(?:error|failed|required)|\bauth_error\b|\binvalid_grant\b|\bunauthorized_client\b|sign-in is no longer valid|token.{0,16}(?:expired|invalid|revoked)|credentials?.{0,16}(?:expired|invalid|missing|rejected)|\b401\b|\b403\b/i.test(
       detail,
     )
   ) {
     return 'auth'
-  }
-  if (/quota|rate.?limit|usage limit|resource_exhausted|credits? exhausted|\b429\b/i.test(detail)) {
-    return 'quota'
   }
   return null
 }
