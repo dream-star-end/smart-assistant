@@ -64,4 +64,43 @@ describe('默认连接器 seed spec', () => {
     const fc = compileSpec(feishu.spec, feishu.decision).execContract
     assert.equal(fc.actions.find((a) => a.id === 'send_message')?.effect, 'send')
   })
+
+  test('Google Gmail / Google Drive: platform OAuth2 + PKCE + offline refresh + 受众隔离 + 写/发门禁', () => {
+    const gmail = DEFAULT_CONNECTORS.find((d) => d.spec.id === 'google-gmail')
+    const drive = DEFAULT_CONNECTORS.find((d) => d.spec.id === 'google-drive')
+    assert.ok(gmail, 'google-gmail default exists')
+    assert.ok(drive, 'google-drive default exists')
+
+    const gc = compileSpec(gmail!.spec, gmail!.decision).execContract
+    assert.equal(gc.authMode, 'oauth2-auth-code')
+    assert.equal(gc.oauth2?.clientProvisioning, 'platform')
+    assert.equal(gc.oauth2?.pkce, 'required')
+    assert.equal(gc.oauth2?.refreshRotation, false)
+    assert.equal(gc.oauth2?.fixedExtraParams?.access_type, 'offline')
+    assert.equal(gc.oauth2?.fixedExtraParams?.prompt, 'consent')
+    assert.deepEqual(gc.credentialAudiencePolicy.authorizationOrigins, ['https://accounts.google.com:443'])
+    assert.deepEqual(gc.credentialAudiencePolicy.tokenOrigins, ['https://oauth2.googleapis.com:443'])
+    assert.deepEqual(gc.credentialAudiencePolicy.apiOrigins, ['https://gmail.googleapis.com:443'])
+    assert.equal(gc.actions.find((a) => a.id === 'whoami')?.effect, 'read')
+    assert.equal(gc.actions.find((a) => a.id === 'list_messages')?.effect, 'read')
+    assert.equal(gc.actions.find((a) => a.id === 'create_draft')?.effect, 'write')
+    assert.equal(gc.actions.find((a) => a.id === 'send_message')?.effect, 'send')
+    assert.equal(gc.actions.find((a) => a.id === 'trash_message')?.effect, 'write')
+
+    const dc = compileSpec(drive!.spec, drive!.decision).execContract
+    assert.equal(dc.authMode, 'oauth2-auth-code')
+    assert.equal(dc.oauth2?.clientProvisioning, 'platform')
+    assert.equal(dc.oauth2?.pkce, 'required')
+    assert.equal(dc.oauth2?.refreshRotation, false)
+    assert.equal(dc.oauth2?.fixedExtraParams?.access_type, 'offline')
+    assert.equal(dc.oauth2?.fixedExtraParams?.prompt, 'consent')
+    assert.deepEqual(dc.credentialAudiencePolicy.authorizationOrigins, ['https://accounts.google.com:443'])
+    assert.deepEqual(dc.credentialAudiencePolicy.tokenOrigins, ['https://oauth2.googleapis.com:443'])
+    assert.deepEqual(dc.credentialAudiencePolicy.apiOrigins, ['https://www.googleapis.com:443'])
+    assert.equal(dc.actions.find((a) => a.id === 'whoami')?.effect, 'read')
+    assert.equal(dc.actions.find((a) => a.id === 'list_files')?.effect, 'read')
+    assert.equal(dc.actions.find((a) => a.id === 'create_folder')?.effect, 'write')
+    assert.equal(dc.actions.find((a) => a.id === 'update_file_metadata')?.effect, 'write')
+    assert.equal(dc.actions.find((a) => a.id === 'copy_file')?.effect, 'write')
+  })
 })

@@ -442,6 +442,8 @@ const CONNECTOR_ICON: Record<string, ConnectorIcon> = {
   notion: NotebookText,
   github: GithubMark,
   feishu: MessagesSquare,
+  "google-gmail": Mail,
+  "google-drive": HardDrive,
 };
 
 /** provider 图标（含未知回退，保证目录/确认卡永不缺图）。 */
@@ -456,6 +458,8 @@ const CONNECTOR_CAPABILITY: Record<string, { read: boolean; write: boolean }> = 
   notion: { read: true, write: true },
   github: { read: true, write: false },
   feishu: { read: true, write: true },
+  "google-gmail": { read: true, write: true },
+  "google-drive": { read: true, write: true },
 };
 
 /** provider 读写能力标注文案（目录卡 pill）。 */
