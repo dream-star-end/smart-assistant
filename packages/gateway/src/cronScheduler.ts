@@ -142,6 +142,8 @@ export class CronScheduler {
   private retryStateWriteQueue: Promise<void> = Promise.resolve()
   /** Prevents overlapping manual "Run Now" triggers for the same job id. */
   private activeManualRuns = new Set<string>()
+  /** Tracks live isolated cron sessions per jobId so removeJob() can reap in-flight runs. */
+  private readonly activeIsolatedSessions = new Map<string, Set<string>>()
 
   private resolveMaxConcurrentJobs(): number {
     if (
@@ -1067,6 +1069,7 @@ export class CronScheduler {
     }
     try {
       if (this.stopped) throw new CronExecutionRejectedError()
+      this.trackActiveIsolatedSession(job.id, sessionKey)
       durability.beginExecutionHeartbeat?.()
       await this.sessions.submit(
         session,
@@ -1078,6 +1081,7 @@ export class CronScheduler {
     } catch (err) {
       submitError = err
     } finally {
+      this.untrackActiveIsolatedSession(job.id, sessionKey)
       await this.finishIsolatedExecution(job, sessionKey, durability)
     }
     const { output, finalSegment } = collector.getOutput()
@@ -1131,9 +1135,49 @@ export class CronScheduler {
     this.maybePushCronIndex(file)
   }
 
+  private trackActiveIsolatedSession(jobId: string, sessionKey: string): void {
+    let set = this.activeIsolatedSessions.get(jobId)
+    if (!set) {
+      set = new Set<string>()
+      this.activeIsolatedSessions.set(jobId, set)
+    }
+    set.add(sessionKey)
+  }
+
+  private untrackActiveIsolatedSession(jobId: string, sessionKey: string): void {
+    const set = this.activeIsolatedSessions.get(jobId)
+    if (!set) return
+    set.delete(sessionKey)
+    if (set.size === 0) this.activeIsolatedSessions.delete(jobId)
+  }
+
+  private async abortActiveIsolatedSessions(jobId: string): Promise<void> {
+    const active = this.activeIsolatedSessions.get(jobId)
+    if (!active || active.size === 0) return
+    const keys = [...active]
+    this.activeIsolatedSessions.delete(jobId)
+    await Promise.all(
+      keys.map(async (sessionKey) => {
+        try {
+          this.sessions.interrupt?.(sessionKey, 'system')
+        } catch {
+          // Best-effort interrupt before force-destroying the removed job's session.
+        }
+        await this.sessions.destroySession(sessionKey).catch((err) => {
+          logger.warn(`removeJob destroySession failed for ${jobId}`, {
+            jobId,
+            sessionKey,
+            errorClass: stableCronErrorClass(err),
+          })
+        })
+      }),
+    )
+  }
+
   async removeJob(id: string): Promise<boolean> {
     const file = await removeCronJobImpl(id)
     if (!file) return false
+    await this.abortActiveIsolatedSessions(id)
     this.maybePushCronIndex(file)
     return true
   }

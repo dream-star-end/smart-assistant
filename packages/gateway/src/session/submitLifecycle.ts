@@ -19,6 +19,47 @@ export class TurnIdleTimeoutError extends Error {
   readonly code = 'TURN_IDLE_TIMEOUT'
 }
 
+export const IDLE_TIMEOUT_DRAIN_GRACE_MS = 10_000
+export const IDLE_TIMEOUT_SHUTDOWN_GRACE_MS = 5_000
+
+const HEADLESS_NO_PERMISSION_CHANNELS = new Set(['cron', 'delegate', 'auto-dream'])
+
+export function isHeadlessNoPermissionChannel(channel: string | undefined): boolean {
+  return typeof channel === 'string' && HEADLESS_NO_PERMISSION_CHANNELS.has(channel)
+}
+
+/**
+ * Headless channels (`cron`, `delegate`, `auto-dream`) have no interactive user
+ * surface to answer engine `permission_request` prompts. Without an immediate
+ * deny response, `ccbAdapter`/`codexAdapter` holds `waitingForUserInput = true`,
+ * suppressing the liveness watchdog and pinning both the CLI subprocess and the
+ * shared `memory-barrier.lock` indefinitely.
+ */
+export function wrapOnEventForHeadlessPermissionAutoDeny(args: {
+  session: Pick<AgentSession, 'channel' | 'sessionKey' | 'runner'>
+  onEvent: (e: SessionStreamEvent) => void
+}): (e: SessionStreamEvent) => void {
+  if (!isHeadlessNoPermissionChannel(args.session.channel)) return args.onEvent
+  return (e: SessionStreamEvent) => {
+    if (e.kind === 'permission_request' && e.request.requestId) {
+      const accepted =
+        args.session.runner.sendPermissionResponse?.(e.request.requestId, {
+          behavior: 'deny',
+          message: `Permission prompts are not supported in headless ${args.session.channel} sessions`,
+          toolUseID: e.request.toolUseId,
+        }) ?? false
+      log.warn('auto-denied permission_request on headless channel', {
+        sessionKey: args.session.sessionKey,
+        channel: args.session.channel,
+        requestId: e.request.requestId,
+        toolName: e.request.toolName,
+        accepted,
+      })
+    }
+    args.onEvent(e)
+  }
+}
+
 export function createTurnLivenessWatchdog(args: {
   session: AgentSession
   logicalTurnAbort: AbortController
@@ -76,6 +117,26 @@ export function isTurnIdleTimeoutError(err: unknown): err is Error {
   )
 }
 
+async function raceTurnSettlement(
+  turnRun: Promise<void>,
+  timeoutMs: number,
+): Promise<{ settled: true; err?: unknown } | { settled: false }> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    return await Promise.race([
+      turnRun.then(
+        () => ({ settled: true as const }),
+        (runErr: unknown) => ({ settled: true as const, err: runErr }),
+      ),
+      new Promise<{ settled: false }>((resolve) => {
+        timer = setTimeout(() => resolve({ settled: false }), Math.max(1, timeoutMs))
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export async function handleTurnIdleTimeoutError(args: {
   err: Error
   session: AgentSession
@@ -84,8 +145,12 @@ export async function handleTurnIdleTimeoutError(args: {
   logicalTurnRun: Promise<void> | null
   onEvent: (e: SessionStreamEvent) => void
   trackPersistence: (p: Promise<unknown>) => void
+  drainGraceMs?: number
+  shutdownGraceMs?: number
 }): Promise<void> {
   const { err, session, traceId, logicalTurnAbort, logicalTurnRun, onEvent, trackPersistence } = args
+  const drainGraceMs = args.drainGraceMs ?? IDLE_TIMEOUT_DRAIN_GRACE_MS
+  const shutdownGraceMs = args.shutdownGraceMs ?? IDLE_TIMEOUT_SHUTDOWN_GRACE_MS
   const persistTimedOutTurn = session._persistActiveTurn
   try {
     session.runner.interrupt()
@@ -111,9 +176,33 @@ export async function handleTurnIdleTimeoutError(args: {
   } else {
     onEvent({ kind: 'error', error: reason })
   }
-  await logicalTurnRun?.catch((runErr) => {
-    if (runErr !== logicalTurnAbort.signal.reason) throw runErr
-  })
+  if (logicalTurnRun) {
+    let outcome = await raceTurnSettlement(logicalTurnRun, drainGraceMs)
+    if (!outcome.settled) {
+      log.warn('idle timeout drain grace expired; escalating to runner.shutdown()', {
+        sessionKey: session.sessionKey,
+        drainGraceMs,
+        ...(traceId ? { traceId } : {}),
+      })
+      await Promise.resolve(session.runner.shutdown?.()).catch((shutdownErr) => {
+        log.warn('runner shutdown escalation on idle timeout failed', {
+          sessionKey: session.sessionKey,
+          err: String(shutdownErr),
+        })
+      })
+      outcome = await raceTurnSettlement(logicalTurnRun, shutdownGraceMs)
+    }
+    if (!outcome.settled) {
+      logicalTurnRun.catch(() => {})
+      log.error('idle timeout shutdown grace expired; detaching stuck turn to release locks', {
+        sessionKey: session.sessionKey,
+        shutdownGraceMs,
+        ...(traceId ? { traceId } : {}),
+      })
+    } else if ('err' in outcome && outcome.err !== logicalTurnAbort.signal.reason) {
+      throw outcome.err
+    }
+  }
   log.error(
     'idle timeout, interrupted',
     { sessionKey: session.sessionKey, ...(traceId ? { traceId } : {}) },
