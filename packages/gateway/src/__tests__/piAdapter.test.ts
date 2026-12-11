@@ -190,10 +190,47 @@ function handleCommand(cmd) {
           content: [],
           stopReason: 'error',
           errorMessage: 'upstream quota rate_limit 429 exceeded',
-          usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0 } },
+          usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0.02 } },
         },
       });
       send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'error' }, toolResults: [] });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+
+    if (mode === 'auto-retry-recovered') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'gemini-4-neon is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.',
+          usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 5 });
+      send({ type: 'auto_retry_end', success: true });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 20, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 32, cost: { total: 0.01 } },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Recovered full answer!' },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Recovered full answer!' }],
+          stopReason: 'stop',
+          usage: { input: 20, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 32, cost: { total: 0.01 } },
+        },
+      });
+      send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });
       send({ type: 'agent_end', messages: [], willRetry: false });
       send({ type: 'agent_settled', aborted: false });
       return;
@@ -1094,6 +1131,55 @@ describe('PiAdapter & piPlatform', () => {
       assert.ok(secondArgs.includes('--fork'))
       assert.equal(secondArgs[secondArgs.indexOf('--fork') + 1], 'pi-orig-reactive-001')
       assert.equal(secondArgs.includes('--session'), false)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('16. error turn still increments sessionTotals.turns and totalCostUSD so turnIndex does not collide with prior turn', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'assistant-error' })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-err-turn-idx' })
+    const sessionTotals = { totalCostUSD: 0.1, turns: 1 }
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Second turn that errors',
+        onEvent: () => {},
+        sessionTotals,
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(sessionTotals.turns, 2)
+      assert.ok(Math.abs(sessionTotals.totalCostUSD - 0.12) < 1e-9)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('17. auto_retry_end success + clean subsequent message clears stale errorDetail and resolves turn as success', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'auto-retry-recovered' })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-auto-retry-ok' })
+    const sessionTotals = { totalCostUSD: 0, turns: 1 }
+    const events: EngineEvent[] = []
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Long task that hits transient overload then auto-retries',
+        onEvent: (e) => events.push(e),
+        sessionTotals,
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Recovered full answer!')
+      assert.equal(sessionTotals.turns, 2)
+      assert.equal(events.some((e) => e.kind === 'error'), false)
+      assert.equal(events.some((e) => e.kind === 'final'), true)
     } finally {
       await adapter.shutdown()
       h.cleanup()

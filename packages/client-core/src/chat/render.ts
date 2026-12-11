@@ -791,6 +791,29 @@ function partialAnswerBody(text: string | undefined): string {
   return prose.length > 0 && !prose.some((line) => INTERNAL_LINE.test(line)) ? body : "";
 }
 
+function interruptedPartialAnswer(
+  text: string | undefined,
+  code: string | undefined,
+  detail: string | undefined,
+  normalized: string,
+  cardMessage?: string,
+): string {
+  const body = text?.trim() ?? "";
+  if (!body) return "";
+  const cleaned = partialAnswerBody(body);
+  if (
+    !cleaned ||
+    cleaned === code?.trim() ||
+    cleaned === detail?.trim() ||
+    cleaned === cardMessage ||
+    cleaned === friendlyBridgeErrorMessage(normalized) ||
+    /^idle timeout \(\d+s no output\)$/i.test(cleaned)
+  ) {
+    return "";
+  }
+  return cleaned;
+}
+
 /** OCV5-620: end-of-turn 409 BOX_REPLAY_PENDING after work/charge — not a hard failure. */
 function isBoxReplayPendingDetail(...values: Array<string | undefined>): boolean {
   return values.some((v) => typeof v === "string" && /BOX_REPLAY_PENDING/.test(v));
@@ -973,24 +996,19 @@ export function errorPresentation(
     // OCV5-646: master folds what the dispatch streamed into the restart tape;
     // the answer it holds stays above the card. A bare tape carries only the
     // errorDetail (or the code) as text, which is not an answer.
-    const body = text?.trim() ?? "";
-    const partialAnswer = !body || body === detail?.trim() || body === code?.trim()
-      ? ""
-      : partialAnswerBody(body);
+    const message = "此前已生成的过程已完整保留。你可以从现有进度继续；本轮未计费，如已扣除，积分已原路退回。";
+    const partialAnswer = interruptedPartialAnswer(text, code, detail, normalized, message);
     return {
       code: normalized,
       fixedMessage: true,
       title: "任务已中断",
-      message: "此前已生成的过程已完整保留。你可以从现有进度继续；本轮未计费，如已扣除，积分已原路退回。",
+      message,
       ...(partialAnswer ? { bodyText: partialAnswer } : {}),
       ...(ref ? { detail: `请求 ID：${ref}` } : {}),
       waived: true,
     };
   }
   if (waiverEligible && waiverApplied) {
-    const partialAnswer = normalized === "model_authority_expired" || normalized === "turn_limit"
-      ? partialAnswerBody(text)
-      : "";
     const message = normalized === "turn_limit"
       ? "任务达到 12 小时运行上限，系统已中断。本轮不收费；如已扣除，积分已原路退回，并已发送站内信说明。"
       : normalized === "liveness_timeout" || normalized === "idle_timeout"
@@ -998,26 +1016,30 @@ export function errorPresentation(
         : normalized === "no_response" || normalized === "phantom_turn"
           ? "任务未能产生有效回复。本轮未扣费，并已发送站内信说明。"
           : "长任务的执行凭证未能继续。本轮不收费；如已扣除，积分已原路退回，并已发送站内信说明。你可以继续。";
+    const keepBody =
+      normalized === "model_authority_expired" ||
+      normalized === "turn_limit" ||
+      normalized === "liveness_timeout" ||
+      normalized === "idle_timeout";
+    const partialAnswer = keepBody ? interruptedPartialAnswer(text, code, detail, normalized, message) : "";
     return {
       code: normalized,
       fixedMessage: true,
       title: "本轮已自动免单",
       message,
-      ...(partialAnswer && partialAnswer !== code && partialAnswer !== detail ? { bodyText: partialAnswer } : {}),
+      ...(partialAnswer ? { bodyText: partialAnswer } : {}),
       ...(ref ? { detail: `请求 ID：${ref}` } : {}),
       waived: true,
     };
   }
   if (normalized === "model_authority_expired" || normalized === "turn_limit") {
-    const body = text?.trim() ?? "";
-    const partialAnswer = !body || body === code?.trim() || body === detail?.trim()
-      ? ""
-      : partialAnswerBody(body);
+    const message = "已有进度已保留。可以从断点继续；已完成的调用按实际用量计费。";
+    const partialAnswer = interruptedPartialAnswer(text, code, detail, normalized, message);
     return {
       code: normalized,
       fixedMessage: true,
       title: "任务暂时中断",
-      message: "已有进度已保留。可以从断点继续；已完成的调用按实际用量计费。",
+      message,
       ...(partialAnswer ? { bodyText: partialAnswer } : {}),
       ...(ref ? { detail: `请求 ID：${ref}` } : {}),
       waived: false,
@@ -1031,10 +1053,13 @@ export function errorPresentation(
         : normalized === "no_response" || normalized === "phantom_turn"
           ? "任务未能产生有效回复。你可以继续。"
           : "长任务的执行凭证未能继续。你的消息已保留，可以继续。";
+    const keepBody = normalized === "liveness_timeout" || normalized === "idle_timeout";
+    const partialAnswer = keepBody ? interruptedPartialAnswer(text, code, detail, normalized, message) : "";
     return {
       code: normalized,
       title: "任务未正常完成",
       message,
+      ...(partialAnswer ? { bodyText: partialAnswer } : {}),
       ...(ref ? { detail: `请求 ID：${ref}` } : {}),
       waived: false,
     };

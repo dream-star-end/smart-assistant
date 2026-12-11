@@ -467,14 +467,19 @@ function handleMessageEnd(ctx: PiTurnContext, record: Record<string, unknown>): 
   ctx.completedUsage = addUsage(ctx.completedUsage, ctx.currentMessageUsage)
   ctx.currentMessageUsage = emptyUsage()
 
-  if (typeof msg.stopReason === 'string' && msg.stopReason.trim()) {
-    ctx.stopReason = msg.stopReason.trim()
+  const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason.trim() : ''
+  if (stopReason) {
+    ctx.stopReason = stopReason
   }
   const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage.trim() : ''
-  if (msg.stopReason === 'error' || errMsg) {
+  if (stopReason === 'error' || errMsg) {
     ctx.errorDetail = errMsg || 'Pi assistant message returned error'
-  } else if (msg.stopReason === 'aborted') {
+  } else if (stopReason === 'aborted') {
     ctx.interrupted = true
+  } else if (stopReason) {
+    // A subsequent clean assistant message (e.g. after Pi auto-retry) supersedes
+    // any earlier transient step error so agent_settled resolves as success.
+    ctx.errorDetail = null
   }
 }
 
@@ -582,6 +587,8 @@ export function finishPiTurnError(
   host.clearActiveIf(ctx)
 
   const usage = addUsage(ctx.completedUsage, ctx.currentMessageUsage)
+  ctx.params.sessionTotals.turns += 1
+  ctx.params.sessionTotals.totalCostUSD += usage.cost
   const unavail = ctx.interrupted ? null : classifyPiUnavailable(detail)
   const errorClass: ClassifiedErrorCode =
     ctx.errorClassOverride ??
@@ -673,7 +680,9 @@ export function handlePiSessionEvent(
     }
     case 'auto_retry_end':
       ctx.params.onEvent({ kind: 'turn_status', status: null })
-      if (
+      if (record.success === true) {
+        ctx.errorDetail = null
+      } else if (
         record.success === false &&
         typeof record.finalError === 'string' &&
         record.finalError.trim()

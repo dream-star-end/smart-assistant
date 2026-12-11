@@ -446,6 +446,9 @@ export async function persistCompletedTurnResult(args: {
 }> {
   const { state, params, deps, result, terminalOverride } = args
   const { session } = params
+  // Guarantee monotonic logical turnIndex (matching turnTerminal.ts) even if an
+  // engine adapter resolved a terminal summary without bumping sessionTotals.turns.
+  session.turns = Math.max(session.turns, params.prevTurns + 1)
   state.terminalPersistenceClaim = 'complete'
   markAttemptTerminal(params.attemptOutcome)
   flushTerminalBilling(state, params)
