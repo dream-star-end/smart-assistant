@@ -17,7 +17,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { OpenClaudeConfig } from '@openclaude/storage'
-import type { EngineEvent, EngineExternalBillingEvent } from '../engine/engineEvents.js'
+import type {
+  EngineEvent,
+  EngineExternalBillingEvent,
+  SessionStreamEvent,
+} from '../engine/engineEvents.js'
 import { PiAdapter, _internals } from '../engine/piAdapter.js'
 import {
   PI_AUTH_MISSING_MESSAGE,
@@ -31,6 +35,12 @@ import {
 } from '../engine/piPlatform.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { probeResumeArtifact, probeResumeArtifactForCapsule } from '../engine/resumeArtifacts.js'
+import { SessionManager, type AgentSession } from '../sessionManager.js'
+import {
+  setV3MasterSinkSingleton,
+  type V3MasterSink,
+  type V3MasterSinkPayload,
+} from '../v3MasterSink.js'
 
 function makeFakePiScript(): string {
   return `#!/usr/bin/env node
@@ -111,12 +121,64 @@ function handleCommand(cmd) {
       activeTimer = null;
     }
     send({ id, type: 'response', command: 'abort', success: true });
+    if (mode === 'tool-abort') {
+      send({
+        type: 'tool_execution_end',
+        toolCallId: 'call_bash_abort_1',
+        toolName: 'bash',
+        isError: true,
+        durationMs: 1483,
+        result: { content: [{ type: 'text', text: '=== check video upscale options ===\\n\\n\\nCommand aborted' }] },
+      });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'error',
+          reason: 'aborted',
+          error: {
+            role: 'assistant',
+            content: [],
+            stopReason: 'aborted',
+            errorMessage: 'This operation was aborted',
+          },
+        },
+      });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [],
+          stopReason: 'aborted',
+          errorMessage: 'This operation was aborted',
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'aborted' }, toolResults: [] });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: true });
+      return;
+    }
+    send({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'error',
+        reason: 'aborted',
+        error: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'partial' }],
+          stopReason: 'aborted',
+          errorMessage: 'This operation was aborted',
+        },
+      },
+    });
     send({
       type: 'message_end',
       message: {
         role: 'assistant',
         content: [{ type: 'text', text: 'partial' }],
         stopReason: 'aborted',
+        errorMessage: 'This operation was aborted',
         usage: { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 60, cost: { total: 0 } },
       },
     });
@@ -134,6 +196,33 @@ function handleCommand(cmd) {
       success: true,
       data: { disposition: 'started' },
     });
+
+    if (mode === 'tool-abort') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'call_bash_abort_1', name: 'bash', arguments: { command: 'sleep 30' } },
+          ],
+          stopReason: 'toolUse',
+          usage: { input: 190341, output: 1723, cacheRead: 0, cacheWrite: 0, totalTokens: 192064, cost: { total: 0 } },
+        },
+      });
+      send({
+        type: 'tool_execution_start',
+        toolCallId: 'call_bash_abort_1',
+        toolName: 'bash',
+        args: { command: 'sleep 30' },
+      });
+      activeTimer = setTimeout(() => {
+        send({ type: 'agent_settled', aborted: false });
+      }, 10000);
+      return;
+    }
 
     if (mode === 'slow-abort') {
       send({ type: 'agent_start' });
@@ -689,7 +778,9 @@ describe('PiAdapter & piPlatform', () => {
       const summary = await turn.summary
       assert.ok(summary)
       assert.equal(summary.isError, true)
-      assert.equal(summary.stopReason, 'aborted')
+      assert.equal(summary.stopReason, 'interrupted')
+      assert.equal(summary.errorDetail, 'Pi turn cancelled')
+      assert.equal(adapter.isUserCancellationResult(summary), true)
       assert.equal(summary.assistantText, 'partial')
       assert.equal(externalBillings.length, 1)
       assert.equal(externalBillings[0]?.terminalCode, 'USER_CANCELLED')
@@ -1180,6 +1271,186 @@ describe('PiAdapter & piPlatform', () => {
       assert.equal(sessionTotals.turns, 2)
       assert.equal(events.some((e) => e.kind === 'error'), false)
       assert.equal(events.some((e) => e.kind === 'final'), true)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('18. SessionManager manual Stop during Pi tool execution settles as USER_CANCELLED instead of ENGINE_ERROR', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'tool-abort', OC_PI_ABORT_GRACE_MS: '2000' })
+    const sessionKey = 'agent:main:webchat:dm:pi-tool-stop-e2e'
+    const adapter = h.makeAdapter({ sessionKey })
+    const payloads: V3MasterSinkPayload[] = []
+    const sink = {
+      persistOrQueue: async (p: V3MasterSinkPayload) => {
+        payloads.push(p)
+        return { ok: true as const }
+      },
+      attemptOnce: async () => {
+        throw new Error('not used in this test')
+      },
+    } as unknown as V3MasterSink
+    setV3MasterSinkSingleton(sink)
+
+    const sm = new SessionManager({
+      version: 1,
+      gateway: { bind: '127.0.0.1', port: 0, accessToken: '' },
+      auth: { mode: 'subscription', claudeCodePath: '' },
+      sessions: { dbPath: '' },
+    } as unknown as OpenClaudeConfig)
+
+    let toolStartedResolve!: () => void
+    const toolStarted = new Promise<void>((resolve) => {
+      toolStartedResolve = resolve
+    })
+    const streamEvents: SessionStreamEvent[] = []
+    const session: AgentSession = {
+      sessionKey,
+      agentId: 'main',
+      channel: 'webchat',
+      peerId: 'pi-tool-stop-e2e',
+      title: 'Pi Stop E2E',
+      userId: 'user-3',
+      runner: adapter,
+      providerTag: 'pi',
+      model: 'pi-gemini-4-neon',
+      ccbSessionId: null,
+      turns: 0,
+      totalCostUSD: 0,
+      startedAt: Date.now(),
+      lastActivityAt: Date.now(),
+      toolUseIdToName: new Map(),
+      _currentDispatch: {
+        userId: 'user-3',
+        sessionId: 'pi-tool-stop-e2e',
+        clientMessageId: 'cmid-pi-stop-1',
+        dispatchId: '22222222-2222-4222-8222-222222222222',
+        attemptNo: 1,
+      },
+    } as unknown as AgentSession
+    ;(sm as unknown as { sessions: Map<string, AgentSession> }).sessions.set(sessionKey, session)
+
+    try {
+      const turnDone = (
+        sm as unknown as {
+          _runOneTurn: (
+            s: AgentSession,
+            input: string,
+            onEvent: (e: SessionStreamEvent) => void,
+            clientMessageId?: string,
+          ) => Promise<void>
+        }
+      )._runOneTurn(
+        session,
+        'Run a long bash command',
+        (e) => {
+          streamEvents.push(e)
+          if (e.kind === 'block' && e.block.kind === 'tool_use' && e.block.partial === false) {
+            toolStartedResolve()
+          }
+        },
+        'cmid-pi-stop-1',
+      )
+
+      await toolStarted
+      assert.equal(sm.interrupt(sessionKey, 'user'), true)
+      await turnDone
+      await sm.awaitPendingPersistence()
+
+      assert.equal(payloads.length, 1, 'manual Stop must persist exactly one terminal turn outcome')
+      const persisted = payloads[0]!
+      assert.equal(persisted.status, 'interrupted')
+      assert.equal(persisted.errorCode, 'USER_CANCELLED')
+      assert.equal(persisted.errorDetail, '本轮已由用户停止。')
+      assert.equal(persisted.tools?.length, 1)
+      assert.equal(persisted.tools?.[0]?.completed, true)
+
+      const errEvents = streamEvents.filter(
+        (e): e is Extract<SessionStreamEvent, { kind: 'error' }> => e.kind === 'error',
+      )
+      assert.equal(errEvents.length, 1)
+      assert.equal(
+        (errEvents[0] as unknown as { errorCode?: string }).errorCode,
+        'user_cancelled',
+        'client wire errorCode must be user_cancelled (not engine_error)',
+      )
+    } finally {
+      setV3MasterSinkSingleton(null)
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('19. interrupt() before prompt dispatch (mid-spawn slow-init) settles as interrupted without sending prompt or abort', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'slow-init' })
+    const adapter = h.makeAdapter({ sessionKey: 'agent:main:webchat:dm:pi-pre-dispatch-stop' })
+    const sessionIds: string[] = []
+    adapter.on('session_id', (id: string) => sessionIds.push(id))
+
+    try {
+      const turn1 = adapter.submitTurn({
+        input: 'Cancel me while spawning',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+
+      // Wait until the child process has actually spawned and is waiting on slow-init get_state (120ms)
+      const waitDeadline = Date.now() + 5_000
+      while (
+        Date.now() < waitDeadline &&
+        !h.readLogs().some((l) => l.event === 'spawn')
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.equal(
+        h.readLogs().filter((l) => l.event === 'spawn').length,
+        1,
+        'child should be mid-spawn before interrupt',
+      )
+      assert.equal(adapter.interrupt('user'), true)
+
+      await turn1.submitted
+      const summary1 = await turn1.summary
+      assert.ok(summary1)
+      assert.equal(summary1.isError, true)
+      assert.equal(summary1.stopReason, 'interrupted')
+      assert.equal(summary1.errorDetail, 'Pi turn cancelled')
+      assert.equal(adapter.nativeSessionId, null, 'unused pre-dispatch session must not be announced')
+      assert.deepEqual(sessionIds, [])
+
+      const logsAfterStop = h.readLogs()
+      assert.equal(
+        logsAfterStop.some((l) => l.event === 'cmd' && (l.cmd as Record<string, unknown>)?.type === 'prompt'),
+        false,
+        'prompt must NEVER be sent after pre-dispatch interrupt',
+      )
+      assert.equal(
+        logsAfterStop.some((l) => l.event === 'cmd' && (l.cmd as Record<string, unknown>)?.type === 'abort'),
+        false,
+        'abort must NOT be sent to an idle process that never received prompt',
+      )
+
+      // Next turn should cleanly reuse the warm process without respawning
+      const turn2 = adapter.submitTurn({
+        input: 'Now actually run',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 1 },
+        toolUseIdToName: new Map(),
+      })
+      await turn2.submitted
+      const summary2 = await turn2.summary
+      assert.ok(summary2)
+      assert.equal(summary2.isError, false)
+      assert.equal(summary2.assistantText, 'Hello from Pi!')
+      assert.equal(adapter.nativeSessionId, 'pi-sess-12345678')
+      assert.deepEqual(sessionIds, ['pi-sess-12345678'])
+      assert.equal(
+        h.readLogs().filter((l) => l.event === 'spawn').length,
+        1,
+        'warm process from cancelled turn1 should be reused by turn2',
+      )
     } finally {
       await adapter.shutdown()
       h.cleanup()

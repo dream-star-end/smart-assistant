@@ -329,6 +329,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       numTurns: 0,
       stopReason: null,
       sawAgentEnd: false,
+      promptDispatched: false,
       terminal: false,
       abandoned: false,
       interrupted: false,
@@ -498,7 +499,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       })
     }
     if (sessionId) {
-      if (args.preheat) {
+      if (args.preheat || (!args.preheat && this.active?.interrupted)) {
         if (!resumeId || sessionId !== this.nativeId) {
           this.unannouncedPreheatSessionId = sessionId
         }
@@ -512,13 +513,25 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     return 'ok'
   }
 
+  private settleIfInterrupted(ctx: PiTurnContext): boolean {
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return true
+    if (!ctx.interrupted) return false
+    finishPiTurnError(
+      ctx,
+      ctx.interruptReason === 'user' ? 'Pi turn cancelled' : 'Pi turn interrupted by system',
+      this.settlementHost,
+    )
+    return true
+  }
+
   private async dispatchTurn(ctx: PiTurnContext): Promise<void> {
     if (this.preheatInFlight) {
       await this.preheatInFlight.catch(() => {})
     }
-    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+    if (this.settleIfInterrupted(ctx)) return
 
     const launch = await this.resolveLaunchContext()
+    if (this.settleIfInterrupted(ctx)) return
     await persistRunContextSnapshot({
       descriptor: this.opts.runContext,
       applied: launch.platform.applied,
@@ -528,7 +541,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       cwdSource: launch.cwdDecision.source,
       sessionRepoOverlay: launch.cwdDecision.sessionRepoOverlay,
     })
-    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+    if (this.settleIfInterrupted(ctx)) return
 
     const ready = await this.ensureSpawnedProcess({
       provider: launch.provider,
@@ -540,7 +553,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       fingerprint: launch.desiredFingerprint,
       snapshot: launch.snapshot,
     })
-    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
+    if (this.settleIfInterrupted(ctx)) return
 
     if (ready === 'auth_missing') {
       ctx.errorKindOverride = 'auth'
@@ -550,6 +563,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     }
 
     const { message, images } = extractPiPromptInput(ctx.params.input, this.platformGoal)
+    ctx.promptDispatched = true
     const promptResp = await this.rpc.sendCommand(
       { type: 'prompt', message, ...(images.length > 0 ? { images } : {}) },
       envMs('OC_PI_PROMPT_ACK_TIMEOUT_MS', 30_000),
@@ -557,6 +571,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
 
     if (promptResp.success === false) {
+      if (this.settleIfInterrupted(ctx)) return
       const errMsg =
         typeof promptResp.error === 'string' && promptResp.error.trim()
           ? promptResp.error.trim()
@@ -565,6 +580,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       return
     }
     if (recordOf(promptResp.data)?.disposition === 'handled') {
+      if (this.settleIfInterrupted(ctx)) return
       finishPiTurnSuccess(ctx, this.settlementHost)
     }
   }
@@ -583,6 +599,19 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     if (!ctx || ctx.terminal || ctx.abandoned) return false
     ctx.interrupted = true
     ctx.interruptReason = reason
+    if (!ctx.promptDispatched) {
+      // Do not send a no-op RPC abort or arm a SIGTERM escalation timer before `prompt`
+      // has been sent. If not mid-spawn, settle immediately; if mid-spawn, `dispatchTurn`
+      // will observe `ctx.interrupted` right after spawn completes and settle without prompting.
+      if (!this.spawning) {
+        finishPiTurnError(
+          ctx,
+          reason === 'user' ? 'Pi turn cancelled' : 'Pi turn interrupted by system',
+          this.settlementHost,
+        )
+      }
+      return true
+    }
     if (this.rpc.isAlive) {
       this.rpc.sendAbort()
       if (!ctx.abortFallbackTimer) {
@@ -598,8 +627,18 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
           }
         }, graceMs)
       }
+    } else {
+      finishPiTurnError(
+        ctx,
+        reason === 'user' ? 'Pi turn cancelled' : 'Pi turn interrupted by system',
+        this.settlementHost,
+      )
     }
     return true
+  }
+
+  isUserCancellationResult(summary: TurnSummary): boolean {
+    return summary.stopReason === 'interrupted' || summary.stopReason === 'aborted'
   }
 
   async compactForHandoff(): Promise<NativeModelHandoffArtifact> {
