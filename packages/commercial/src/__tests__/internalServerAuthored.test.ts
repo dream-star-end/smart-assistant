@@ -854,6 +854,15 @@ describe("internalServerAuthored handler — lossless turn tape error classifica
     }
   });
 
+  test("finalize: visible anchor 被其他 tape 占用（同 session+turnIndex 撞车）→ 409 永久冲突", async () => {
+    const handler = handlerThrowing("finalize", () => {
+      throw new Error("lossless turn tape visible anchor is owned by another tape");
+    });
+    const r = await run(handler, finalizeBody);
+    assert.equal(r.status, 409);
+    assert.equal(r.code, "TURN_TAPE_CONFLICT");
+  });
+
   test("finalize: 聚合校验失败(immutable 数据确定性错误)→ 仍 409", async () => {
     const handler = handlerThrowing("finalize", () => {
       throw new Error("lossless turn tape aggregate hash mismatch");
