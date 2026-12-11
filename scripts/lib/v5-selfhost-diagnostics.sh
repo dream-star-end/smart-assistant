@@ -68,7 +68,9 @@ cmd_smoke() {
   fi
   assert_ssh_rule_before_drop
   assert_personal_alive
-  log "  ✓ 个人版 $PERSONAL_UNIT 仍 active 且 :$PERSONAL_PORT 仍 200"
+  if [[ "${PERSONAL_UNIT_RETIRED:-0}" != 1 ]]; then
+    log "  ✓ 个人版 $PERSONAL_UNIT 仍 active 且 :$PERSONAL_PORT 仍 200"
+  fi
   host_log_policy_check_release "$live_root" || return $?
   assert_watch_matches_live "$live_root"
   log "✓ smoke 通过"
