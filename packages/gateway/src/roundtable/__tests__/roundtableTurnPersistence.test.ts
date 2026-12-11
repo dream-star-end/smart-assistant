@@ -178,7 +178,6 @@ function makeFrameAndOut(sessionKey: string, peerId: string, cmid: string, text:
     safeRequestId: undefined,
     safeModel: 'deepseek-v4-flash',
     safeEffortLevel: 'medium',
-    safeConversationMode: 'default',
     safeWorkspaceMode: null,
     safeCodexRoute: null,
     safeGrokRoute: null,

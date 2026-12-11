@@ -31,11 +31,14 @@ import {
   buildCronOriginResumeText,
   cronOriginClientMessageId,
   cronOriginIdempotencyKey,
-  decideCronOriginDispatchAfterPersist,
-  parseOriginWebchatSessionKey,
+  decideCronOriginDispatchAfterPersist, parseOriginWebchatSessionKey, resolveCronOriginStampRequest,
   resolveCronOriginInjectPayload,
   type CronOriginFireResult,
 } from './cronOriginSession.js'
+
+function readCronContainerUserId(): string | undefined {
+  return process.env.OC_USER_ID?.trim()
+}
 import { getProject } from './taskboard/db/projects.js'
 import { postCronOriginInject, readV3CronOriginInjectConfig } from './v3CronOriginInject.js'
 import { getTaskboardDb } from './taskboard/db/index.js'
@@ -699,36 +702,16 @@ export async function handleCronApi(
       createdAt: Date.now(),
     }
     if (parsed.resume === 'origin-session') {
-      const originConflict = checkCronOriginModelConflict({
-        resume: 'origin-session',
-        model: modelCheck.value,
-        effort: effortCheck.value,
-      })
+      const originConflict = checkCronOriginModelConflict({ resume: 'origin-session', model: modelCheck.value, effort: effortCheck.value })
       if (originConflict) return this.sendError(res, 400, originConflict)
-      const origin = parseOriginWebchatSessionKey(
-        typeof parsed.originSessionKey === 'string' ? parsed.originSessionKey : '',
-      )
-      const live = origin ? this.sessions.getByKey(origin.sessionKey) : undefined
-      const containerUser = process.env.OC_USER_ID?.trim()
-      if (!origin || !live) {
-        return this.sendError(
-          res,
-          400,
-          'origin-session requires the current live webchat conversation; do not pass a session id',
-        )
-      }
-      if (
-        containerUser &&
-        typeof live.userId === 'string' &&
-        live.userId !== containerUser &&
-        live.userId !== 'default'
-      ) {
-        return this.sendError(res, 403, 'origin-session does not belong to this user')
-      }
+      const stampedOrigin = resolveCronOriginStampRequest({
+        rawOriginSessionKey: parsed.originSessionKey, rawSourceSessionKey: parsed.sourceSessionKey,
+        getLiveSession: (key) => this.sessions.getByKey(key), containerUserId: readCronContainerUserId(),
+      })
+      if (!stampedOrigin.ok) return this.sendError(res, stampedOrigin.status, stampedOrigin.error)
       job.resume = 'origin-session'
-      job.sourceSessionKey = origin.sessionKey
-      job.sourceUserId =
-        (typeof live.userId === 'string' && live.userId) || containerUser || 'default'
+      job.sourceSessionKey = stampedOrigin.sourceSessionKey
+      job.sourceUserId = stampedOrigin.sourceUserId
     }
     const stamped = await this.stampCronProject(
       parsed,
@@ -805,11 +788,24 @@ export async function handleCronItem(
       parsed.effort = effortCheck.value ?? ''
       nextEffortForCheck = effortCheck.value
     }
-    const originConflict = checkCronOriginModelConflict({
-      resume: existing?.resume,
-      model: nextModelForCheck,
-      effort: nextEffortForCheck,
-    })
+    let nextResumeForCheck = existing?.resume
+    if (parsed.resume === 'isolated') {
+      nextResumeForCheck = undefined
+      delete parsed.sourceSessionKey; delete parsed.sourceUserId; delete parsed.originSessionKey
+    } else if (parsed.resume === 'origin-session') {
+      const stampedOrigin = resolveCronOriginStampRequest({
+        rawOriginSessionKey: parsed.originSessionKey, rawSourceSessionKey: parsed.sourceSessionKey,
+        existingResume: existing?.resume, existingSourceSessionKey: existing?.sourceSessionKey, existingSourceUserId: existing?.sourceUserId,
+        getLiveSession: (key) => this.sessions.getByKey(key), containerUserId: readCronContainerUserId(),
+      })
+      if (!stampedOrigin.ok) return this.sendError(res, stampedOrigin.status, stampedOrigin.error)
+      parsed.sourceSessionKey = stampedOrigin.sourceSessionKey
+      parsed.sourceUserId = stampedOrigin.sourceUserId
+      nextResumeForCheck = 'origin-session'
+    } else {
+      delete parsed.sourceSessionKey; delete parsed.sourceUserId; delete parsed.originSessionKey
+    }
+    const originConflict = checkCronOriginModelConflict({ resume: nextResumeForCheck, model: nextModelForCheck, effort: nextEffortForCheck })
     if (originConflict) return this.sendError(res, 400, originConflict)
     const updated = await this.cron.updateJob(id, parsed)
     this.sendJson(res, updated ? 200 : 404, { ok: updated })

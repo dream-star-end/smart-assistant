@@ -578,7 +578,7 @@ export function ModelSelector({
         </>
       ) : (
         <>
-          <DropdownMenu open={sheetOpen && !forceSheet} onOpenChange={setSheetOpen}>
+          <DropdownMenu modal={false} open={sheetOpen && !forceSheet} onOpenChange={setSheetOpen}>
             <DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger>
             {everOpened && !forceSheet && <LazyModelSelectorPanel mode="menu" {...panelProps} />}
           </DropdownMenu>

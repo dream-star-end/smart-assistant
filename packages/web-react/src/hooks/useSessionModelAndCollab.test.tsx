@@ -23,6 +23,7 @@ import {
   useSessionModelAndCollab,
   type SessionModelAndCollabInput,
 } from './useSessionModelAndCollab'
+import { isModelSwitchQuoting } from './sessionModelSwitchHelpers'
 
 const doc = (mode: CollabMode, rev: number): CollaborationConfigDoc => ({
   rev,
@@ -1568,4 +1569,114 @@ test('OCV5-1068: non-main expert session handles pre-OCV5-1053 main-only 400 on 
   expect(sendHook.result.current.collabSaveError).toBeNull()
   expect(toast).not.toHaveBeenCalled()
   localStorage.clear()
+})
+
+test('ODF-03 & UX-3: short conversation switches to Opus/200k without fresh-session or compaction block, heavy watermark triggers guard, and quoting exposes loading state', async () => {
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('solo', 1))
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const noop = () => {}
+  const models: PublicModel[] = [
+    { id: 'gpt-6.2-sol-1m', display_name: 'Sol 1M', context_window: 1_000_000, supports_vision: false },
+    { id: 'gpt-6.2-sol', display_name: 'Sol', context_window: 200_000, supports_vision: false },
+    { id: 'cursor-opus-5-high', display_name: 'Opus 5 High', context_window: 200_000, supports_vision: true },
+  ]
+  let usedTokens = 48
+  const prepareModelSwitch = vi.fn().mockResolvedValue('sw-1')
+  const setSessionModel = vi.fn()
+  const handleNew = vi.fn()
+  const confirmDialog = vi.fn(async () => true)
+  let resolveQuote!: (v: Awaited<ReturnType<AuthorizeSwitch>>) => void
+  const authorizeSwitch = vi.fn<AuthorizeSwitch>(
+    () =>
+      new Promise((resolve) => {
+        resolveQuote = resolve
+      }),
+  )
+  const sockRef = {
+    current: {
+      setSessionModel,
+      prepareModelSwitch,
+      getSession: () => ({
+        id: 's-watermark',
+        _contextPressure: {
+          engine: 'codex',
+          scope: 'native_context',
+          dimension: 'tokens',
+          level: 'warning',
+          usedRatio: usedTokens / 200_000,
+          usedTokens,
+          windowTokens: 200_000,
+          updatedAt: Date.now(),
+        },
+      }),
+      getMessages: () => [{ id: 'u1', role: 'user', text: '你好', ts: 1 }],
+    } as unknown as UseChatSocket,
+  }
+
+  const hook = renderHook(
+    ({ modelId }: { modelId: string }) =>
+      useSessionModelAndCollab({
+        activeId: 's-watermark',
+        authorizeSwitch,
+        modelId,
+        auth,
+        agent: { id: 'main', name: 'Main', description: '' },
+        demo: false,
+        models,
+        modelPrefs: {},
+        modelSwitchPreparing: false,
+        sessions: [{ id: 's-watermark', title: 'Short', ownerUserId: 'u', updatedAt: '', messageCount: 1, modelId }],
+        confirmDialog,
+        handleNew,
+        queueModelPatch: noop,
+        resetSessionList: noop,
+        sessionsResetRef: { current: noop },
+        setModelId: noop,
+        setModelSwitchPreparing: noop,
+        setSessions: noop,
+        sockRef,
+        toast: noop,
+      }),
+    { initialProps: { modelId: 'gpt-6.2-sol-1m' } },
+  )
+
+  // 1) Short 48-token chat: 1M -> 200k skips compaction notice AND exposes modelSwitchQuoting while authorizeSwitch is in flight
+  let switchPromise!: Promise<void>
+  act(() => {
+    switchPromise = hook.result.current.selectModel('gpt-6.2-sol')
+  })
+  expect(hook.result.current.modelSwitchQuoting).toBe(true)
+  expect(isModelSwitchQuoting('s-watermark')).toBe(true)
+  expect(authorizeSwitch.mock.calls[0]?.[1]?.notice).toBeUndefined()
+
+  await act(async () => {
+    resolveQuote({ requestId: 'req-1', choice: true })
+    await switchPromise
+  })
+  expect(hook.result.current.modelSwitchQuoting).toBe(false)
+  expect(isModelSwitchQuoting('s-watermark')).toBe(false)
+  expect(prepareModelSwitch).not.toHaveBeenCalled()
+  expect(setSessionModel).toHaveBeenCalledWith('s-watermark', 'gpt-6.2-sol', undefined)
+
+  // 2) Short 48-token chat: non-Opus -> Opus 5 High is NOT blocked by freshSessionRequiredForSwitch
+  authorizeSwitch.mockClear()
+  setSessionModel.mockClear()
+  act(() => {
+    switchPromise = hook.result.current.selectModel('cursor-opus-5-high')
+  })
+  expect(confirmDialog).not.toHaveBeenCalled()
+  expect(handleNew).not.toHaveBeenCalled()
+  await act(async () => {
+    resolveQuote({ requestId: 'req-2', choice: true })
+    await switchPromise
+  })
+  expect(setSessionModel).toHaveBeenCalledWith('s-watermark', 'cursor-opus-5-high', undefined)
+
+  // 3) Heavy 170k-token chat (> 200k * 0.75 = 150k): non-Opus -> Opus 5 High triggers fresh-session dialog
+  usedTokens = 170_000
+  await act(async () => {
+    await hook.result.current.selectModel('cursor-opus-5-high')
+  })
+  expect(confirmDialog).toHaveBeenCalledTimes(1)
+  expect(handleNew).toHaveBeenCalledTimes(1)
 })

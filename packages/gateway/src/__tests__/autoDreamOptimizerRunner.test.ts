@@ -40,7 +40,6 @@ function makeGateway(model: string) {
       _model: string,
       requestId?: string,
       _parent?: unknown,
-      _mode?: string,
       options?: unknown,
     ) => {
       calls.submit.push({ requestId, options })

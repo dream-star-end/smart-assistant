@@ -1087,7 +1087,6 @@ export async function _runAutoDreamOptimizerModel(
       model,
       admission?.requestId,
       undefined,
-      'default',
       admission ? { codexRoute: admission.routeFrame } : undefined,
     )
     if (admission && billing) {

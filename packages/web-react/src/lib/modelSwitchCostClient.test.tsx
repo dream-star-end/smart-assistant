@@ -1,9 +1,13 @@
+import { cleanup, render } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { api, ApiError } from './api'
 import { createMemoryAuthSession } from './authSession'
-import { createModelSwitchCostAuthorizer } from './modelSwitchCostClient'
+import { ModelSwitchCostSummary, createModelSwitchCostAuthorizer } from './modelSwitchCostClient'
 import { fixtureSwitchQuote } from '../../browser-tests/model-switch-cost-fixture.mjs'
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 test('malformed successful API data cannot authorize a switch or masquerade as offline work', async () => {
   vi.spyOn(api, 'modelSwitchCost').mockResolvedValue({} as never)
   const confirmDialog = vi.fn()
@@ -303,4 +307,33 @@ test("hung model-switch-estimate HTTP call aborts within bounded timeout so send
     globalThis.fetch = originalFetch
     vi.useRealTimers()
   }
+})
+
+test('ModelSwitchCostSummary uses defined text-fg token instead of undefined text-foreground (UX-5)', () => {
+  const estimateQuote = fixtureSwitchQuote({
+    sessionId: 's-token-est',
+    requestId: 'm-token-est',
+    targetModel: 'gpt-6-astra',
+    agentId: 'main',
+  })
+  const { container: estContainer } = render(<ModelSwitchCostSummary quote={estimateQuote} />)
+  expect(estContainer.querySelector('.text-foreground')).toBeNull()
+  expect(estContainer.querySelector('.text-fg')?.textContent).toContain('直接切换首轮约')
+
+  const riskQuote = {
+    ...estimateQuote,
+    mode: 'risk' as const,
+    contextTokens: null,
+    targetCost: null,
+    currentCost: null,
+    targetUnitPrice: {
+      input: '10',
+      output: '30',
+      cacheRead: '1',
+      cacheWrite: '12.5',
+    },
+  }
+  const { container: riskContainer } = render(<ModelSwitchCostSummary quote={riskQuote} />)
+  expect(riskContainer.querySelector('.text-foreground')).toBeNull()
+  expect(riskContainer.querySelector('.text-fg')?.textContent).toBe('无法预估本轮费用')
 })

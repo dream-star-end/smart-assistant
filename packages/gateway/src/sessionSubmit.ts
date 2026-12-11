@@ -595,9 +595,10 @@ export async function submit(
   model?: string,
   requestId?: string,
   traceId?: string,
-  _conversationMode?: 'default' | 'plan',
-  opts?: SubmitOpts,
+  optsArg?: SubmitOpts,
+  legacyOpts?: SubmitOpts,
 ): Promise<void> {
+  const opts = optsArg ?? legacyOpts
   const submitStartedAt = performance.now()
   if (shouldRefreshSessionIdentity(session, opts)) {
     session = await this.getOrCreate(buildIdentityRefreshOpts(session, model, opts))
@@ -640,7 +641,7 @@ export async function submit(
   try {
     if (shouldBeginIdleWait(session, opts, model)) closeIdleWait = beginIdleWait(session, onEvent)
     await prev
-    applySubmitTurnFlags(session, opts)
+    applySubmitTurnFlags(session, opts, onEvent)
     log.info('turn_pipeline_timing', { traceId, stage: 'submit_lock_acquired', elapsedMs: performance.now() - submitStartedAt })
     await resolveIdleRecoveryUnderLock(this, session, opts, closeIdleWait, model)
     // Run cancel-check and read-only identity resolution in parallel; cancel short-circuits
@@ -1095,9 +1096,7 @@ async function createAndRegisterSession(args: {
     systemHelpContextFile: systemHelpContextFile(host, opts.sessionKey),
     agentId: opts.agent.id, agentBaseDir: cwd, config: host.config, persona,
     identityCompat: opts.hermeticNoTools ? undefined : identity.context, model: executionModel,
-    permissionMode: identity.context.assets
-      ? identity.context.assets.effectivePermissionMode
-      : (opts.agent.permissionMode ?? host.config.defaults.permissionMode),
+    permissionMode: opts.permissionMode ?? (identity.context.assets ? identity.context.assets.effectivePermissionMode : (opts.agent.permissionMode ?? host.config.defaults.permissionMode)),
     agentProvider: opts.agent.provider, agentMcpServers: opts.agent.mcpServers,
     agentToolsets: opts.agent.toolsets ?? host.config.defaults.toolsets, delegationDepth: opts.delegationDepth,
     resumeSessionId: mappedResumeId,

@@ -76,7 +76,7 @@ export const ADVISOR_ENABLED_HINT = "主模型不变，只多一个出主意的�
 export const ADVISOR_UNAVAILABLE_REASON = "暂时没有可用的顾问型号，不会自动改成别的。";
 
 export const SWARM_UNSUPPORTED_REASON =
-  "当前模型暂不支持蜂群，切换至 Antigravity 模型即可开启";
+  "当前模型暂不支持蜂群，请选择列表中有蜂群图标的模型";
 
 export const LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE =
   "当前运行环境正在升级，非默认专家的顾问模式将在本轮对话结束后自动生效";

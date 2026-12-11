@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react'
 import type { AuthorizeSwitch, ModelSwitchCostClientDeps } from '../lib/modelSwitchCostTypes'
+import { suspendModelSwitchQuoting } from './sessionModelSwitchHelpers'
 export { SWITCH_COST_WARNING } from '../lib/modelSwitchCostTypes'
 export type { AuthorizeSwitch, SwitchAuthorization } from '../lib/modelSwitchCostTypes'
 
@@ -20,7 +21,8 @@ export function useModelSwitchCost(deps: ModelSwitchCostClientDeps): AuthorizeSw
         const pending = import('../lib/modelSwitchCostClient').then((module) =>
           module.createModelSwitchCostAuthorizer({
             authRef: latest.current.authRef,
-            confirmDialog: (options) => latest.current.confirmDialog(options),
+            confirmDialog: (options) =>
+              suspendModelSwitchQuoting(() => latest.current.confirmDialog(options)),
             toast: (...args) => latest.current.toast(...args),
           }),
         )

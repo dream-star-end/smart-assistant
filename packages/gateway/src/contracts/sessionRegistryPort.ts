@@ -136,8 +136,8 @@ export interface SessionRegistryPort {
     model?: string,
     requestId?: string,
     traceId?: string,
-    conversationMode?: 'default' | 'plan',
     opts?: SubmitOpts,
+    legacyOpts?: SubmitOpts,
   ): Promise<void>
   interrupt(sessionKey: string, reason?: 'user' | 'system'): boolean
   interruptExact(sessionKey: string, turnKey: string): boolean

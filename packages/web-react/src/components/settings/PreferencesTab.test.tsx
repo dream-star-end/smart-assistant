@@ -357,4 +357,39 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     fireEvent.click(screen.getByRole('button', { name: '高' }))
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ default_effort: 'high' }))
   })
+
+  test('默认模型属于 forced-unattended 引擎时展示全自动执行能力提示，原生引擎不展示', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({
+      models: [
+        { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex' },
+        { id: 'grok-build-fast', display_name: 'Grok Build Fast', engine: 'grok' },
+      ],
+      lockedModels: [],
+    })
+    const { rerender } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ default_model: 'grok-build-fast' }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+    expect(await screen.findByTestId('settings-forced-unattended-hint')).toHaveTextContent(
+      '全自动无人值守引擎驱动',
+    )
+
+    rerender(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ default_model: 'gpt-6.2-sol' }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('settings-forced-unattended-hint')).not.toBeInTheDocument(),
+    )
+  })
 })

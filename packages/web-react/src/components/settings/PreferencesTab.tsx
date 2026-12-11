@@ -4,35 +4,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { type RunningSendBehavior, useLocalComposerPrefs } from "../../hooks/useLocalComposerPrefs";
 import type { Theme } from '../../hooks/useTheme'
 import { api, apiErrorMessage } from '../../lib/api'
+import { getDesktopNotifyState, requestDesktopNotifyToggle, subscribeDesktopNotifyState } from '../../lib/desktopNotifyPref'
+import { FORCED_UNATTENDED_SETTINGS_HINT, isForcedUnattendedModel } from '../../lib/engineCapabilityHints'
 import {
-  getDesktopNotifyState,
-  requestDesktopNotifyToggle,
-  subscribeDesktopNotifyState,
-} from '../../lib/desktopNotifyPref'
-import {
-  type CustomizableHotkeyAction,
-  DEFAULT_HOTKEY_BINDINGS,
-  HOTKEY_ACTION_META,
-  eventToHotkeyCombo,
-  formatHotkeyDisplay,
-  normalizeHotkeyCombo,
+  type CustomizableHotkeyAction, DEFAULT_HOTKEY_BINDINGS, HOTKEY_ACTION_META,
+  eventToHotkeyCombo, formatHotkeyDisplay, normalizeHotkeyCombo,
 } from '../../lib/hotkeys'
 import { setInputPredictionPref, setIntelligentUiPref, useIntelligentUiState } from '../../lib/intelligentUi'
 import { longContextCostConfirmationRequired } from '../../lib/cursorModelPicker'
-import {
-  type AutoDreamFeatureView,
-  type PreferenceEffort,
-  type PrefsView,
-  initialModelFromPreferences,
-} from '../../lib/modelPreferences'
+import { type AutoDreamFeatureView, type PreferenceEffort, type PrefsView, initialModelFromPreferences } from '../../lib/modelPreferences'
 import type { AuthSession, PublicModel } from '../../lib/types'
 import { cn } from '../../lib/utils'
-import {
-  LONG_CONTEXT_CANCEL_TEXT,
-  LONG_CONTEXT_CONFIRM_TEXT,
-  LONG_CONTEXT_CONFIRM_TITLE,
-  LongContextCostWarning,
-} from '../LongContextCostWarning'
+import { LONG_CONTEXT_CANCEL_TEXT, LONG_CONTEXT_CONFIRM_TEXT, LONG_CONTEXT_CONFIRM_TITLE, LongContextCostWarning } from '../LongContextCostWarning'
 import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm, useToast } from '../ui'
 import { QqBindingCard } from './QqBindingCard'
 import { EFFORT_OPTIONS } from './labels'
@@ -351,20 +334,25 @@ export function PreferencesTab({
       <section id="settings-pref-model" className="scroll-mt-4 py-5">
         <div className="mb-2 text-section font-semibold text-fg">对话默认</div>
         <div className="divide-y divide-border">
-          <label className="flex items-center justify-between gap-4 py-3.5">
-            <span className="text-body font-medium text-fg">默认模型</span>
-            <Select
-              aria-label="默认模型"
-              inputSize="sm"
-              className="w-auto max-w-[55%]"
-              value={prefs.default_model ?? ''}
-              disabled={savingFields.has('default_model')}
-              onValueChange={(v) => {
-                void changeDefaultModel(v)
-              }}
-              options={modelOptions}
-            />
-          </label>
+          <div className="py-3.5">
+            <label className="flex items-center justify-between gap-4">
+              <span className="text-body font-medium text-fg">默认模型</span>
+              <Select
+                aria-label="默认模型"
+                inputSize="sm"
+                className="w-auto max-w-[55%]"
+                value={prefs.default_model ?? ''}
+                disabled={savingFields.has('default_model')}
+                onValueChange={(v) => { void changeDefaultModel(v) }}
+                options={modelOptions}
+              />
+            </label>
+            {Boolean(prefs.default_model && isForcedUnattendedModel(effortModel, prefs.default_model)) && (
+              <p data-testid="settings-forced-unattended-hint" className="mt-1.5 text-caption text-muted">
+                {FORCED_UNATTENDED_SETTINGS_HINT}
+              </p>
+            )}
+          </div>
           <div className="py-3.5">
             <div className="mb-2.5 flex items-center justify-between gap-4">
               <span className="text-body font-medium text-fg">思考深度</span>

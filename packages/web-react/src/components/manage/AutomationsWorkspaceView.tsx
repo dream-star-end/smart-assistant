@@ -74,6 +74,7 @@ export interface AutomationsWorkspaceViewProps {
   onAskInChat?: (text: string) => void;
   onOpenHelp?: (featureId: ProductFeatureId) => void;
   onRequireLogin?: () => void;
+  currentSessionKey?: string | null;
 }
 
 type AutomationFilter = "all" | "active" | "paused" | "templates";
@@ -436,14 +437,8 @@ function AutomationOnboardingGallery({
  * - 任务管理态：宽屏卡片网格展示人类可读计划、下次执行倒计时、送达方式胶囊、三态徽章、一键开关、编辑/删除弹窗，100% 复用真实 `/api/cron*`。
  */
 export function AutomationsWorkspaceView({
-  auth,
-  onOpenMobileNav,
-  sidebarCollapsed,
-  onExpandSidebar,
-  sessionUnreadCount,
-  onAskInChat,
-  onOpenHelp,
-  onRequireLogin,
+  auth, onOpenMobileNav, sidebarCollapsed, onExpandSidebar,
+  sessionUnreadCount, onAskInChat, onOpenHelp, onRequireLogin, currentSessionKey,
 }: AutomationsWorkspaceViewProps) {
   const [jobs, setJobs] = useState<CronJob[] | null>(null);
   const [loading, setLoading] = useState(Boolean(auth));
@@ -1117,6 +1112,7 @@ export function AutomationsWorkspaceView({
             job={modalState.job}
             seed={modalState.seed}
             deliverSelect={deliverSelect}
+            currentSessionKey={currentSessionKey}
             hideActions
             onSubmitStateChange={setCronFormState}
             submitRef={cronFormSubmitRef}

@@ -395,6 +395,13 @@ export function attachSessionRunnerListeners(
   runner: EngineAdapter,
   deps: RunnerListenerDeps,
 ): void {
+  if (runner.permissionModeDegradation) {
+    session._permissionModeDegradation = runner.permissionModeDegradation
+  }
+  runner.on('permission_mode_degraded', (notice) => {
+    if (session.runner !== runner) return
+    session._permissionModeDegradation = notice
+  })
   runner.on(
     'task_notification',
     (payload: {

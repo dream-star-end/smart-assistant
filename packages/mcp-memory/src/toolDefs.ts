@@ -528,6 +528,17 @@ export const SUBAGENT_HIDDEN_MCP_TOOLS: ReadonlySet<string> = new Set([
   'task_approve',
 ])
 
+/** 商业版或显式设置 OC_TASKBOARD_ENABLED=0 时整体隐藏的任务看板工具族（静态按启动 env 过滤）。 */
+export const TASKBOARD_MCP_TOOLS: ReadonlySet<string> = new Set([
+  'task_create',
+  'task_update',
+  'task_comment',
+  'task_list',
+  'task_get',
+  'task_approve',
+  'present_task_approval',
+])
+
 /** 解析逗号分隔的 OPENCLAUDE_MCP_MEMORY_DISABLE 黑名单(trim + 去空,未知工具名自动忽略)。 */
 export function parseDisabledMemoryMcpTools(raw: string | undefined): Set<string> {
   if (!raw) return new Set()
@@ -545,6 +556,7 @@ export interface FilterMemoryMcpToolsOptions {
   delegationDepth?: number
   advisorReadOnly?: boolean
   skillEvalMode?: boolean
+  taskboardDisabled?: boolean
 }
 
 /**
@@ -557,9 +569,11 @@ export function filterMemoryMcpTools<T extends { name: string }>(
   const disabled = opts.disabledNames ?? parseDisabledMemoryMcpTools(opts.disableRaw)
   const hideSubagentTools =
     (opts.delegationDepth ?? 0) > 0 && !opts.advisorReadOnly && !opts.skillEvalMode
-  if (disabled.size === 0 && !hideSubagentTools) return [...tools]
+  const hideTaskboardTools = opts.taskboardDisabled === true
+  if (disabled.size === 0 && !hideSubagentTools && !hideTaskboardTools) return [...tools]
   return tools.filter((tool) => {
     if (disabled.has(tool.name)) return false
+    if (hideTaskboardTools && TASKBOARD_MCP_TOOLS.has(tool.name)) return false
     if (hideSubagentTools && SUBAGENT_HIDDEN_MCP_TOOLS.has(tool.name)) return false
     return true
   })

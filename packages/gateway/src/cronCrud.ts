@@ -54,6 +54,9 @@ export type CronJobUpdates = Partial<
     | 'boardProjectId'
     | 'model'
     | 'effort'
+    | 'resume'
+    | 'sourceSessionKey'
+    | 'sourceUserId'
   >
 >
 
@@ -101,6 +104,15 @@ function applyCronJobUpdates(
     job.deliver = updates.deliver
   }
   if (updates.oneshot !== undefined) job.oneshot = !!updates.oneshot
+  if (updates.resume === 'isolated') {
+    Reflect.deleteProperty(job, 'resume')
+    Reflect.deleteProperty(job, 'sourceSessionKey')
+    Reflect.deleteProperty(job, 'sourceUserId')
+  } else if (updates.resume === 'origin-session') {
+    job.resume = 'origin-session'
+    if (updates.sourceSessionKey) job.sourceSessionKey = updates.sourceSessionKey
+    if (updates.sourceUserId) job.sourceUserId = updates.sourceUserId
+  }
 }
 
 function applyCronModelEffortUpdates(

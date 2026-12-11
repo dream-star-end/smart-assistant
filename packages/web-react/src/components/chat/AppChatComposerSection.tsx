@@ -4,6 +4,7 @@ import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
+import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
 import { Button, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
@@ -253,8 +254,10 @@ function AppChatPinnedHud(props: AppChatViewportProps) {
   );
 }
 
-function AppChatModelSelectorSlot(props: AppChatViewportProps) {
+function AppChatModelSelectorSlot(props: AppChatViewportProps & { modelSwitchQuoting?: boolean }) {
   const { demo } = props;
+  const storeQuoting = useModelSwitchQuoting(props.activeId);
+  const quoting = !demo && (props.modelSwitchQuoting ?? storeQuoting);
   return (
     <ModelSelector
       placement="composer"
@@ -263,7 +266,7 @@ function AppChatModelSelectorSlot(props: AppChatViewportProps) {
       selectedId={props.modelId}
       onSelect={props.selectModel}
       onLockedSelect={demo ? undefined : props.handleLockedSelect}
-      loading={(props.modelsLoading && props.models.length === 0) || props.modelSwitchPreparing}
+      loading={(props.modelsLoading && props.models.length === 0) || props.modelSwitchPreparing || quoting}
       onCancelSwitch={props.modelSwitchPreparing ? props.cancelModelSwitch : undefined}
       effortSupported={props.effortSupported}
       effortActive={props.effortActive}
@@ -486,6 +489,9 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
         contextCompactBusy={contextCompactBusy}
         hasActiveSession={Boolean(activeId && !demo)}
+        activeModel={demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null)}
+        activeModelId={demo ? null : (props.modelId ?? null)}
+        onOpenModelPicker={demo ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
         modelSlot={<AppChatModelSelectorSlot {...props} />}
       />

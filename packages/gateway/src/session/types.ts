@@ -17,7 +17,7 @@ import type { CrossPoolMigrationGrant } from '../cc5SessionBackend.js'
 import type { AntigravityRouteOverride } from '../engine/antigravityAdapter.js'
 import type { AntigravitySwarmCompactionContext } from '../engine/antigravitySwarmDirective.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
-import type { AutomaticRetryState, CollabAgentPolicy } from '../engine/engineAdapter.js'
+import type { AutomaticRetryState, CollabAgentPolicy, EnginePermissionMode } from '../engine/engineAdapter.js'
 import type { DurableRuntimeEvent, SessionStreamEvent } from '../engine/engineEvents.js'
 import type { GrokRouteOverride } from '../engine/grokAdapter.js'
 import type { ZcodeRouteOverride } from '../engine/zcodeAdapter.js'
@@ -190,6 +190,7 @@ export interface GetOrCreateOpts {
   structuredOutputSchema?: Readonly<Record<string, unknown>>
   usageAttribution?: UsageAttributionTag
   poolMigration?: CrossPoolMigrationGrant
+  permissionMode?: EnginePermissionMode
 }
 
 export interface SubmitOpts {
@@ -207,6 +208,7 @@ export interface SubmitOpts {
   toolsets?: string[]
   collabAgentPolicy?: CollabAgentPolicy
   readOnly?: boolean
+  permissionMode?: EnginePermissionMode
   modelAuthority?: TurnModelAuthority
   systemHelpBootstrap?: string
   creditBudgetFen?: bigint

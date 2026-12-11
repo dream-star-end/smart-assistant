@@ -483,7 +483,7 @@ export const memorySkillsLazyImpl = {
     ).then((b) => b.channels || []),
 
   /** 新建定时任务（POST /api/cron）。 */
-  createCron: (a: AuthSession, body: CronCreateInput) =>
+  createCron: (a: AuthSession, body: CronCreateInput & { sourceSessionKey?: string; model?: string; effort?: string }) =>
     jsonOrThrow<{ ok: boolean; job?: CronJob }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/cron", {

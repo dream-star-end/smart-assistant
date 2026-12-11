@@ -623,7 +623,7 @@ export async function dispatchInbound(
           try {
             const submitPromise = this.sessions.submit(
               activeSession, swarmPayload.payload, stream.onLeaderEvent, turnOpts.safeEffortLevel,
-              activeSubmitModel, turnOpts.safeRequestId, turnTraceId, turnOpts.safeConversationMode, leaderSubmitOpts,
+              activeSubmitModel, turnOpts.safeRequestId, turnTraceId, leaderSubmitOpts,
             )
             try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
             await submitPromise

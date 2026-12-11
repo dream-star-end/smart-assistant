@@ -215,9 +215,8 @@ describe('ModelSelector Cursor 家族 + 思考档 + Fast', () => {
     if (standard) fireEvent.click(standard)
     expect(onSelect).toHaveBeenCalledWith('cursor-grok-4.6-high')
 
+    // 双栏带参数面板保持打开，可直接继续调整思考档位无需重新打开
     onSelect.mockClear()
-    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
-    await screen.findAllByRole('menuitem')
     const low = document.querySelector('[data-effort="low"]')
     expect(low).toBeTruthy()
     if (low) fireEvent.click(low)
@@ -692,16 +691,60 @@ const MANY_MODELS: PublicModel[] = Array.from({ length: 9 }, (_, i) => ({
   display_name: i === 3 ? 'Zebra Unique' : `Alpha ${i}`,
 }))
 
-describe('ModelSelector 无搜索框', () => {
-  it('模型再多也不渲染搜索框，列表仍可见', async () => {
-    render(<ModelSelector models={MANY_MODELS} selectedId="plain-many-0" onSelect={() => {}} />)
+describe('ModelSelector 实时搜索过滤与键盘友好操作(P1 Interact-1)', () => {
+  it('顶部渲染搜索框，支持按显示名、家族名、ID、能力标签(蜂群/长上下文)及折叠组实时过滤，含清空与无结果空态', async () => {
+    const searchModels: PublicModel[] = [
+      ...MANY_MODELS,
+      { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon (Antigravity)', engine: 'antigravity' },
+      { id: 'claude-sonnet-4-6-1m', display_name: 'Claude Sonnet 4.6 (1M)', context_window: 1_000_000 },
+      { id: 'kimi-k3-go', display_name: 'Kimi K3 (Go)' },
+    ]
+    const onSelect = vi.fn()
+    render(<ModelSelector models={searchModels} selectedId="plain-many-0" onSelect={onSelect} />)
     openMenu(screen.getByRole('button', { name: '选择对话模型' }))
-    const items = await screen.findAllByRole('menuitem')
-    expect(screen.queryByLabelText('搜索模型')).toBeNull()
-    expect(screen.queryByRole('textbox', { name: '搜索模型' })).toBeNull()
-    expect(screen.queryByText('无匹配模型')).toBeNull()
-    expect(items.some((i) => i.textContent?.includes('Zebra Unique'))).toBe(true)
-    expect(items.some((i) => i.textContent?.includes('Alpha 0'))).toBe(true)
+    await screen.findAllByRole('menuitem')
+
+    const input = screen.getByRole('textbox', { name: '搜索模型' })
+    expect(input).toBeInTheDocument()
+    expect(screen.queryByTestId('model-picker-search-clear')).toBeNull()
+
+    // 1. 按显示名过滤
+    fireEvent.change(input, { target: { value: 'Zebra' } })
+    expect(screen.getByTestId('model-picker-search-clear')).toBeInTheDocument()
+    let items = screen.getAllByRole('menuitem')
+    expect(items).toHaveLength(1)
+    expect(items[0]?.textContent).toContain('Zebra Unique')
+
+    // 2. 按能力标签「蜂群」过滤
+    fireEvent.change(input, { target: { value: '蜂群' } })
+    items = screen.getAllByRole('menuitem')
+    expect(items).toHaveLength(1)
+    expect(items[0]?.getAttribute('data-model-id')).toBe('antigravity-gemini-4-neon')
+
+    // 3. 按能力标签「长上下文」过滤
+    fireEvent.change(input, { target: { value: '长上下文' } })
+    items = screen.getAllByRole('menuitem')
+    expect(items.some((i) => i.getAttribute('data-model-id') === 'claude-sonnet-4-6-1m')).toBe(true)
+
+    // 4. 折叠组模型(如 OpenCode Go)无需先手动展开即可搜出，且支持键盘 ArrowDown / Enter 选择
+    fireEvent.change(input, { target: { value: 'kimi-k3-go' } })
+    items = screen.getAllByRole('menuitem')
+    expect(items).toHaveLength(1)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(items[0])
+
+    // 5. 无结果空态 + 清空恢复
+    fireEvent.change(input, { target: { value: 'nonexistent-xyz-999' } })
+    expect(screen.getByTestId('model-picker-search-empty')).toHaveTextContent('未找到匹配的模型')
+    fireEvent.click(screen.getByTestId('model-picker-search-clear'))
+    expect((input as HTMLInputElement).value).toBe('')
+    expect(screen.queryByTestId('model-picker-search-empty')).toBeNull()
+    expect(screen.getAllByRole('menuitem').some((i) => i.textContent?.includes('Alpha 0'))).toBe(true)
+
+    // 6. 搜索后按 Enter 直接选中第一项（单栏 !hasExtras 自动关闭）
+    fireEvent.change(input, { target: { value: 'Zebra Unique' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSelect).toHaveBeenCalledWith('plain-many-3')
   })
 })
 
@@ -751,11 +794,11 @@ describe('ModelSelector 切换中态', () => {
 })
 
 describe('ModelSelector 打开后焦点', () => {
-  it('无搜索框时焦点仍按 Radix 默认落在菜单内', async () => {
+  it('打开菜单后焦点落在菜单容器内且顶部提供搜索框', async () => {
     render(<ModelSelector models={MODELS} selectedId="glm-5.2" onSelect={() => {}} />)
     openMenu(screen.getByRole('button', { name: '选择对话模型' }))
     await screen.findAllByRole('menuitem')
-    expect(screen.queryByRole('textbox', { name: '搜索模型' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: '搜索模型' })).toBeInTheDocument()
     await waitFor(() => expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull())
   })
 })
@@ -877,23 +920,41 @@ describe('ModelSelector 窄屏贴底 sheet', () => {
       const summary = screen.getByText('思考档位').parentElement
       expect(summary?.textContent).toMatch(/高/)
       expect(screen.getByRole('button', { name: '高' })).toBeInTheDocument()
-      expect(screen.queryByRole('textbox', { name: '搜索模型' })).toBeNull()
+      expect(screen.getByRole('textbox', { name: '搜索模型' })).toBeInTheDocument()
     } finally {
       restore()
     }
   })
 
-  it('窄屏点选模型后关闭 sheet', async () => {
+  it('窄屏单列 sheet 调参数保持打开并可点「完成」关闭，点选模型自动关闭不遮屏', async () => {
     const restore = stubNarrowViewport(true)
     try {
       const onSelect = vi.fn()
-      render(
+      const { unmount } = render(
         <ModelSelector models={CURSOR_MODELS} selectedId="cursor-grok-4.6-high" onSelect={onSelect} />,
       )
       fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
       await screen.findByRole('dialog')
+      // 调思考档保持打开
+      fireEvent.click(screen.getByRole('button', { name: '中' }))
+      expect(onSelect).toHaveBeenCalledWith('cursor-grok-4.6-medium')
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('model-picker-done'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      // 点选模型在手机窄屏单列 sheet 下自动收起不遮屏
+      fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
+      await screen.findByRole('dialog')
       fireEvent.click(screen.getByRole('menuitem', { name: /GLM-5\.2/ }))
       expect(onSelect).toHaveBeenCalledWith('glm-5.2')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      unmount()
+
+      const onPlainSelect = vi.fn()
+      render(<ModelSelector models={MODELS} selectedId="glm-5.2" onSelect={onPlainSelect} />)
+      fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
+      await screen.findByRole('dialog')
+      fireEvent.click(screen.getByRole('menuitem', { name: /DeepSeek-V4/ }))
+      expect(onPlainSelect).toHaveBeenCalledWith('deepseek-v4')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     } finally {
       restore()
@@ -984,11 +1045,12 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
     expect(ultra).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(ultra!)
     expect(onSelectServiceTier).toHaveBeenCalledWith('ultrafast')
-
-    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
-    await screen.findAllByRole('menuitem')
+    // 双栏带执行参数面板保持打开，无需重开即可继续切换标准档
+    expect(screen.getByTestId('model-picker-two-col')).toBeInTheDocument()
     fireEvent.click(document.querySelector('[data-gpt-fast="false"]')!)
     expect(onSelectServiceTier).toHaveBeenCalledWith(null)
+    fireEvent.click(screen.getByTestId('model-picker-done'))
+    await waitFor(() => expect(screen.queryByTestId('model-picker-two-col')).toBeNull())
   })
 
   it('gpt-6.2-astra 与 OpenCode Go Luna 仅显示 Fast(2×),且切到不支持 ultrafast 的模型时回落标准勾选', async () => {
@@ -1385,6 +1447,8 @@ describe('ModelSelector OCV5-820 响应式根治（<640 Sheet / ≥640 双栏 / 
       expect(extrasPanel.textContent).toContain('思考档位')
       fireEvent.click(extrasPanel.querySelector('[data-gpt-ultrafast="true"]')!)
       expect(onSelectServiceTier).toHaveBeenCalledWith('ultrafast')
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('model-picker-done'))
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
       // 再次打开自动重置回「模型」Tab，保证首屏必见模型列表
@@ -1686,7 +1750,12 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(advisorBtn).not.toBeDisabled()
     expect(teamBtn).not.toBeDisabled()
     expect(swarmBtn).toBeDisabled()
-    expect(swarmBtn).toHaveAttribute('title', expect.stringContaining('切换至 Antigravity 模型即可开启'))
+    expect(swarmBtn).toHaveAttribute('title', expect.stringContaining('请选择列表中有蜂群图标的模型'))
+    expect(swarmBtn.getAttribute('title')).not.toMatch(/Antigravity/i)
+    // 触屏/键盘可见的内联禁用原因（不依赖鼠标悬停 title）
+    expect(screen.getByTestId('model-picker-swarm-disabled-hint')).toHaveTextContent(
+      '当前模型暂不支持蜂群，请选择列表中有蜂群图标的模型',
+    )
 
     fireEvent.click(teamBtn)
     expect(onSelectCollabMode).toHaveBeenCalledWith('team')
@@ -1696,7 +1765,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     fireEvent.click(asDefaultBox)
     expect(onCollabAsDefaultChange).toHaveBeenCalledWith(true)
 
-    // 切到团队态：提示当前模型任队长（不写死 GPT-6.2-Astra）
+    // 切到团队态：提示当前模型任队长，且由「独立裁判模型」收敛决议（不泄漏内部代号 Carbon）
     rerender(
       <ModelSelector
         models={SWARM_MODELS}
@@ -1712,7 +1781,8 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
         swarmSupported={false}
       />,
     )
-    expect(screen.getByText(/去中心化跨家族圆桌讨论，盲投交锋并由 Carbon 独立裁判收敛决议/)).toBeInTheDocument()
+    expect(screen.getByText(/去中心化跨家族圆桌讨论，盲投交锋并由独立裁判模型收敛决议/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('Carbon 独立裁判')
     expect(screen.queryByText(/队长切换为 GPT-6\.2-Astra/)).toBeNull()
 
     // 切到顾问态且已配置顾问不在目录：警告并保持空选，不静默选第一项
@@ -1738,7 +1808,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(select).toHaveTextContent('请重新选择顾问型号')
     expect(onSelectAdvisorModel).not.toHaveBeenCalled()
 
-    // 展开自定义顾问选择器：仅呈现三强模型（按白名单顺序）+ 能力定位副标题 + 引擎微标签，且选择不误关外层面板
+    // 展开自定义顾问选择器：仅呈现三强模型（按白名单顺序）+ 能力定位副标题，不渲染 Codex/Antigravity/Pi 内部引擎徽章
     fireEvent.click(select)
     const options = screen.getAllByRole('option')
     expect(options.map((o) => o.getAttribute('data-value'))).toEqual([
@@ -1749,6 +1819,9 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(screen.getByText('深度审校 · 严苛排错')).toBeInTheDocument()
     expect(screen.getByText('综合主力 · 均衡建议')).toBeInTheDocument()
     expect(screen.getByText('重架构方案 · 高阶推理')).toBeInTheDocument()
+    for (const opt of options) {
+      expect(opt.textContent).not.toMatch(/\b(Codex|Antigravity|Pi)\b/)
+    }
     expect(screen.queryByText(/Kimi/)).toBeNull()
 
     fireEvent.pointerDown(options[2]!)
@@ -1794,8 +1867,31 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     )
     const enabledSwarmBtn = screen.getByTestId('model-picker-collab-section').querySelector('[data-collab-mode="swarm"]') as HTMLButtonElement
     expect(enabledSwarmBtn).not.toBeDisabled()
+    expect(screen.queryByTestId('model-picker-swarm-disabled-hint')).toBeNull()
     fireEvent.click(enabledSwarmBtn)
     expect(onSelectCollabMode).toHaveBeenCalledWith('swarm')
+
+    // 当父引擎不支持顾问或顾问列表为空时，分段控件下方内联展示顾问禁用原因
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="antigravity-gemini-4-neon"
+        onSelect={() => {}}
+        collabMode="solo"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorConsultParents={['ccb']}
+        parentEngine="antigravity"
+        advisorConsultParentReason="当前主模型暂不支持开启顾问咨询"
+        swarmSupported
+      />,
+    )
+    expect(
+      screen.getByTestId('model-picker-collab-section').querySelector('[data-collab-mode="advisor"]'),
+    ).toBeDisabled()
+    expect(screen.getByTestId('model-picker-advisor-disabled-hint')).toHaveTextContent(
+      '当前主模型暂不支持开启顾问咨询',
+    )
   })
 
   it('OCV5-1053: 短屏模式在「执行参数」Tab 内完整承载四态协作方式', async () => {
@@ -2139,15 +2235,17 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       expect(screen.getByTestId('model-picker-list-col').className).toContain('flex-[55_1_0%]')
       expect(screen.getByTestId('model-picker-extras-col').className).toContain('flex-[45_1_0%]')
 
-      // 左栏模型与右栏执行参数均可直接交互（选档关闭后再次打开选模型）
+      // 左栏模型与右栏执行参数连续交互保持打开，点「完成」后关闭
       fireEvent.click(screen.getByTestId('model-picker-extras-col').querySelector('[data-effort="low"]')!)
       expect(onSelectEffort).toHaveBeenCalledWith('low')
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
 
-      openMenu(trigger)
-      await screen.findByRole('dialog')
       fireEvent.click(screen.getByRole('menuitem', { name: /DeepSeek-V4/ }))
       expect(onSelect).toHaveBeenCalledWith('deepseek-v4')
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('model-picker-done'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     } finally {
       if (origInnerHeight) Object.defineProperty(window, 'innerHeight', origInnerHeight)
       if (origVisualViewport) Object.defineProperty(window, 'visualViewport', origVisualViewport)

@@ -1,64 +1,29 @@
-import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, MailCheck } from "lucide-react";
-import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, MailCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { Theme } from "../hooks/useTheme";
 import { authErrorMessage } from "../lib/api";
 import { BRAND } from "../lib/brand";
 import { cn } from "../lib/utils";
 import { BrandMark } from "./BrandMark";
-import { LEGAL_DOCS, TERMS_VERSION, type LegalKind } from "../lib/legal";
-import { LegalDocBody } from "./LegalPage";
+import { TERMS_VERSION } from "../lib/legal";
+import {
+  LOGIN_PENDING_TIMEOUT_MS,
+  LegalLinks,
+  PUBLIC_CFG_ERROR_TEXT,
+  PasswordInput,
+  TOUCH_TEXT_BTN,
+} from "./landing/AuthGateParts";
 import { ThemeToggle } from "./ThemeToggle";
 import { TurnstileWidget } from "./TurnstileWidget";
-import { Alert, Button, IconButton, Input, type InputProps, Modal, Spinner } from "./ui";
+import { Alert, Button, Input, Spinner } from "./ui";
 
 /** 占位 token：canary 开启 TURNSTILE_TEST_BYPASS 时发它即可过（服务端 bypass 接受任意串）。*/
 const BYPASS_TOKEN = "bypass";
-
-/**
- * 行内文字按钮(忘记密码 / 立即注册 / 去登录 / 重新发送 …)的触屏补丁(a11y-B landing#2):
- * 桌面保持 18–20px 的文字行,hover:none 或窄屏移动端(max-sm)下撑到 44px 命中并左右加一点内距。
- */
-const TOUCH_TEXT_BTN =
-  "[@media(hover:none)]:inline-flex [@media(hover:none)]:min-h-11 [@media(hover:none)]:items-center [@media(hover:none)]:px-2 max-sm:inline-flex max-sm:min-h-11 max-sm:items-center max-sm:px-2";
 
 /** 多模式鉴权表层：登录 / 注册 / 邮箱验证 / 忘记密码 / 重置密码。 */
 export type AuthMode = "login" | "register" | "verify" | "forgot" | "reset";
 
 const MIN_PW = 8;
-
-/**
- * 带「显示 / 隐藏」切换的密码框。注册与重置都要把密码输两遍,输错只能整段删掉重来,
- * 移动端尤其难受;切换按钮的可及名带上字段名(显示密码 / 显示确认密码 …),同一表单里
- * 两枚按钮不会同名。切换不改变 value,也不动 autoComplete —— 密码管理器照常工作。
- */
-function PasswordInput({
-  fieldLabel,
-  className,
-  ...props
-}: Omit<InputProps, "type"> & { fieldLabel: string }) {
-  const [shown, setShown] = useState(false);
-  return (
-    <div className="relative">
-      <Input
-        {...props}
-        type={shown ? "text" : "password"}
-        className={cn("pr-11 max-sm:min-h-11 max-sm:pr-12", className)}
-      />
-      <IconButton
-        size="sm"
-        variant="muted"
-        shape="square"
-        aria-label={`${shown ? "隐藏" : "显示"}${fieldLabel}`}
-        aria-pressed={shown}
-        onClick={() => setShown((s) => !s)}
-        // 输入框在触屏与窄屏移动端下 min-h-11,按钮同样升到 44px;竖向居中而不写死 top 值。
-        className="absolute inset-y-0 right-1.5 my-auto max-sm:right-0.5 max-sm:size-11"
-      >
-        {shown ? <EyeOff size={16} /> : <Eye size={16} />}
-      </IconButton>
-    </div>
-  );
-}
 
 export function AuthGate({
   onLogin,
@@ -75,6 +40,7 @@ export function AuthGate({
   onCycleTheme,
   turnstileBypass,
   turnstileSiteKey,
+  publicCfgError,
   onRetryPublicConfig,
   allowRegistration = true,
   requireEmailVerified = false,
@@ -112,6 +78,8 @@ export function AuthGate({
   turnstileBypass?: boolean;
   /** GET /api/public/config 的 turnstile_site_key（!bypass 时 render widget）。*/
   turnstileSiteKey?: string;
+  /** GET /api/public/config 连续重试仍失败时置 true，解除无限等待并展示显式重试入口。 */
+  publicCfgError?: boolean;
   /** 登录意图发生时立即重新加载公开安全配置，不改变或绕过现有 Turnstile 门禁。 */
   onRetryPublicConfig?: () => void;
   /** 是否允许注册（公开配置 allow_registration）；false 时隐藏注册入口。 */
@@ -136,6 +104,7 @@ export function AuthGate({
   // config 未知时允许用户点一次登录：凭据快照等安全配置/token 就绪后恰好消费一次。
   const pendingLoginRef = useRef<{ email: string; password: string } | null>(null);
   const [loginPending, setLoginPending] = useState(false);
+  const [loginWaitTimedOut, setLoginWaitTimedOut] = useState(false);
   // 非 login 子流程的自管 loading / 错误 / 成功提示（login 仍用上层 loading/error props）。
   const [busy, setBusy] = useState(false);
   const [localErr, setLocalErr] = useState<string | null>(null);
@@ -160,6 +129,27 @@ export function AuthGate({
     pendingLoginRef.current = null;
     setLoginPending(false);
   }
+
+  useEffect(() => {
+    if (bypassKnown) {
+      setLoginWaitTimedOut(false);
+      return;
+    }
+    if (publicCfgError) {
+      pendingLoginRef.current = null;
+      setLoginPending(false);
+    }
+  }, [bypassKnown, publicCfgError]);
+
+  useEffect(() => {
+    if (!loginPending) return;
+    const timer = window.setTimeout(() => {
+      pendingLoginRef.current = null;
+      setLoginPending(false);
+      setLoginWaitTimedOut(true);
+    }, LOGIN_PENDING_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [loginPending]);
 
   // 切换模式：复位瞬时态（token/错误/提示/busy），保留已填的 email/password 便于衔接。
   // opGen 递增 → 让任何在途异步提交的迟到回调失效（防旧请求劫持新模式）。
@@ -226,6 +216,7 @@ export function AuthGate({
     if (busyNow || loginPending || !normalizedEmail || !password) return;
     if (!turnstileReady || !submitToken) {
       if (!bypassKnown) {
+        setLoginWaitTimedOut(false);
         pendingLoginRef.current = { email: normalizedEmail, password };
         setLoginPending(true);
         onRetryPublicConfig?.();
@@ -409,6 +400,25 @@ export function AuthGate({
       />
     </div>
   );
+  const showPublicCfgError = !bypassKnown && Boolean(publicCfgError || loginWaitTimedOut);
+  function retryPublicConfig() {
+    setLoginWaitTimedOut(false);
+    setLocalErr(null);
+    onRetryPublicConfig?.();
+  }
+  const publicCfgFail = modeNeedsTurnstile && showPublicCfgError && (
+    <Alert
+      tone="danger"
+      density="compact"
+      action={
+        <Button type="button" variant="secondary" onClick={retryPublicConfig}>
+          重新加载
+        </Button>
+      }
+    >
+      {PUBLIC_CFG_ERROR_TEXT}
+    </Alert>
+  );
   const turnstileFail = modeNeedsTurnstile && (turnstileErr || emptySiteKey) && (
     <Alert
       tone="danger"
@@ -423,10 +433,12 @@ export function AuthGate({
     </Alert>
   );
   const turnstileGate = modeNeedsTurnstile && !bypassKnown ? (
-    <output className="flex items-center justify-center gap-2 text-body text-muted">
-      <Spinner size={15} />
-      <span>正在准备登录…</span>
-    </output>
+    showPublicCfgError ? null : (
+      <output className="flex items-center justify-center gap-2 text-body text-muted">
+        <Spinner size={15} />
+        <span>{mode === "login" ? "正在准备登录…" : "正在加载安全验证…"}</span>
+      </output>
+    )
   ) : (
     widget
   );
@@ -558,6 +570,7 @@ export function AuthGate({
               </Button>
             )}
             {noticeBox}
+            {publicCfgFail}
             {turnstileFail}
             {turnstileGate}
 
@@ -699,6 +712,7 @@ export function AuthGate({
             </label>
 
             {errBox}
+            {publicCfgFail}
             {turnstileFail}
             {turnstileGate}
 
@@ -897,60 +911,5 @@ export function AuthGate({
       </div>
       </div>
     </div>
-  );
-}
-
-/**
- * 《用户协议》《隐私政策》链接对：普通点击就地弹窗展示正文（Modal 正文区自带
- * overflow-y-auto 滚动条），带修饰键/中键仍按 <a href> 原生行为新标签打开 /terms /privacy。
- * 用 <a> 而非 button：登录/注册按钮的可及名唯一性有测试红线（getByRole("button")），
- * 且 <a href> 属交互内容，位于 <label> 内点击时按 HTML 规范不会触发 label 的
- * checkbox 激活转发——链接可点、勾选不误触。弹窗经 Radix Portal 渲染在 body 下,
- * 不落在 <label> DOM 内,同样不会误触勾选。
- */
-function LegalLinks() {
-  const [openDoc, setOpenDoc] = useState<LegalKind | null>(null);
-
-  const openInModal = (kind: LegalKind) => (e: ReactMouseEvent<HTMLAnchorElement>) => {
-    // 修饰键/非主键点击保留浏览器原生"新标签打开"语义,只有普通左键点击走弹窗。
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    e.preventDefault();
-    setOpenDoc(kind);
-  };
-
-  return (
-    <>
-      <a
-        href="/terms"
-        target="_blank"
-        rel="noreferrer"
-        onClick={openInModal("terms")}
-        className="text-accent hover:underline"
-      >
-        《用户协议》
-      </a>
-      与
-      <a
-        href="/privacy"
-        target="_blank"
-        rel="noreferrer"
-        onClick={openInModal("privacy")}
-        className="text-accent hover:underline"
-      >
-        《隐私政策》
-      </a>
-      <Modal
-        open={openDoc !== null}
-        onOpenChange={(open) => {
-          if (!open) setOpenDoc(null);
-        }}
-        title={openDoc ? LEGAL_DOCS[openDoc].title : ""}
-        // 更新日期与生效日期恒为同一个 TERMS_VERSION:只标一次,窄屏也不再把日期折成两行。
-        description={openDoc ? `生效日期：${LEGAL_DOCS[openDoc].updated}` : ""}
-        className="max-w-2xl"
-      >
-        {openDoc && <LegalDocBody kind={openDoc} />}
-      </Modal>
-    </>
   );
 }
