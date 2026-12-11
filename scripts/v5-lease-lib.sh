@@ -687,6 +687,351 @@ lease_merge_pr_locked() { # <pr_num> <locked_head_sha> [merge_method:squash|merg
   return 0
 }
 
+# 校验 base 分支的 required status checks 在 head_sha 上是否全部通过（供 unstable 自动代合 fail-closed 使用）。
+# stdout 单行：<status>\t<detail>
+#   green        — base 分支配置了非空 required checks，且每项最新状态均为通过（check-run completed+success/skipped/neutral 或 commit status success）
+#   pending      — 无 required check 终态失败，但至少一项仍在运行/排队/尚未出现，或查询 API 瞬时失败（fail-closed 不合并也不误报失败）
+#   failed       — 至少一项 required check 终态失败（failure/cancelled/timed_out/action_required/stale/startup_failure 或 commit status failure/error）
+#   unconfigured — base 分支未配置任何 required status checks（fail-closed 不盲合 unstable）
+# 支持 OC_V5_LEASE_PR_REQUIRED_CHECKS_CMD 离线测试桩（$1=base_ref $2=head_sha）。
+lease_verify_pr_required_checks_green() { # <base_ref> <head_sha>
+  local base_ref="$1" head_sha="$2"
+  local gh_bin="${OC_V5_GH_BIN:-gh}" gh_repo=""
+  local q_timeout="${OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC:-$LEASE_PR_QUERY_TIMEOUT_SEC}"
+  [[ "$q_timeout" =~ ^[1-9][0-9]*$ ]] || q_timeout=8
+
+  if [[ -z "$base_ref" || "$base_ref" == *".."* || "$base_ref" == /* || "$base_ref" == */ || "$base_ref" =~ [[:space:][:cntrl:]] ]]; then
+    printf 'pending\tinvalid-base-ref\n'
+    return 0
+  fi
+  if ! lease_valid_sha "$head_sha"; then
+    printf 'failed\tinvalid-head-sha:%s\n' "$head_sha"
+    return 0
+  fi
+
+  if [[ -n "${OC_V5_LEASE_PR_REQUIRED_CHECKS_CMD:-}" ]]; then
+    local out="" rc=0 st="" detail=""
+    if command -v timeout >/dev/null 2>&1; then
+      out="$(timeout "$q_timeout" bash -c "$OC_V5_LEASE_PR_REQUIRED_CHECKS_CMD" -- "$base_ref" "$head_sha" 2>/dev/null)" || rc=$?
+    else
+      out="$(bash -c "$OC_V5_LEASE_PR_REQUIRED_CHECKS_CMD" -- "$base_ref" "$head_sha" 2>/dev/null)" || rc=$?
+    fi
+    if (( rc != 0 )); then
+      printf 'pending\tcustom-cmd-rc=%s\n' "$rc"
+      return 0
+    fi
+    out="$(head -n 1 <<<"$out")"
+    IFS=$'\t' read -r st detail <<<"$out"
+    if [[ -z "$detail" && "$st" == *" "* ]]; then
+      detail="${st#* }"
+      st="${st%% *}"
+    fi
+    case "$st" in
+      green|pending|failed|unconfigured)
+        printf '%s\t%s\n' "$st" "${detail:-$st}"
+        ;;
+      *)
+        printf 'pending\tunexpected-status:%s\n' "${st:-empty}"
+        ;;
+    esac
+    return 0
+  fi
+
+  command -v "$gh_bin" >/dev/null 2>&1 || { printf 'pending\tgh-cli-missing:%s\n' "$gh_bin"; return 0; }
+  gh_repo="$(lease_detect_gh_repo)" || { printf 'pending\tgh-repo-undetected\n'; return 0; }
+
+  _lease_gh_api_get() {
+    local ep="$1" out_file="$2" err_file="$3" rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      timeout "$q_timeout" "$gh_bin" api "$ep" >"$out_file" 2>"$err_file" || rc=$?
+    else
+      "$gh_bin" api "$ep" >"$out_file" 2>"$err_file" || rc=$?
+    fi
+    return "$rc"
+  }
+
+  _lease_is_gh_404() {
+    local txt=""
+    txt="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+    [[ "$txt" == *"http 404"* || "$txt" == *"404 not found"* || "$txt" == *"branch not protected"* || "$txt" == *"required status checks not enabled"* || "$txt" == *'"status":"404"'* ]]
+  }
+
+  local tmp_dir=""
+  tmp_dir="$(mktemp -d 2>/dev/null || true)"
+  [[ -n "$tmp_dir" && -d "$tmp_dir" ]] || { printf 'pending\tmktemp-failed\n'; return 0; }
+
+  local prot_json="$tmp_dir/prot.json" prot_err="$tmp_dir/prot.err"
+  local rules_json="$tmp_dir/rules.json" rules_err="$tmp_dir/rules.err"
+  local checks_p1="$tmp_dir/checks_p1.json" checks_err="$tmp_dir/checks.err"
+  local status_json="$tmp_dir/status.json" status_err="$tmp_dir/status.err"
+  local req_list_file="$tmp_dir/required.json"
+  local rc=0 err_txt=""
+
+  # 1) 查询经典分支保护的 required_status_checks
+  printf '{}\n' >"$prot_json"
+  printf '[]\n' >"$rules_json"
+  if ! _lease_gh_api_get "repos/${gh_repo}/branches/${base_ref}/protection/required_status_checks" "$prot_json" "$prot_err"; then
+    err_txt="$(cat "$prot_err" "$prot_json" 2>/dev/null | head -c 300 | tr '\n\r\t' '   ')"
+    if _lease_is_gh_404 "$err_txt"; then
+      printf '{}\n' >"$prot_json"
+    else
+      rm -rf "$tmp_dir" 2>/dev/null || true
+      printf 'pending\tprotection-api-error:%s\n' "${err_txt:0:180}"
+      return 0
+    fi
+  fi
+
+  # 若经典分支保护未返回任何 required checks，再查 Repository Rulesets
+  local classic_cnt=0
+  classic_cnt="$(python3 - "$prot_json" <<'PY' 2>/dev/null || echo -1
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print(-1); sys.exit(0)
+if not isinstance(d, dict):
+    print(-1); sys.exit(0)
+ctxs = []
+for c in (d.get("checks") or []):
+    if isinstance(c, dict) and isinstance(c.get("context"), str) and c["context"].strip():
+        ctxs.append(c["context"].strip())
+for c in (d.get("contexts") or []):
+    if isinstance(c, str) and c.strip():
+        ctxs.append(c.strip())
+print(len(set(ctxs)))
+PY
+)"
+  if [[ "$classic_cnt" == "-1" ]]; then
+    rm -rf "$tmp_dir" 2>/dev/null || true
+    printf 'pending\tprotection-json-invalid\n'
+    return 0
+  fi
+
+  if (( classic_cnt == 0 )); then
+    if ! _lease_gh_api_get "repos/${gh_repo}/rules/branches/${base_ref}" "$rules_json" "$rules_err"; then
+      err_txt="$(cat "$rules_err" "$rules_json" 2>/dev/null | head -c 300 | tr '\n\r\t' '   ')"
+      if _lease_is_gh_404 "$err_txt"; then
+        printf '[]\n' >"$rules_json"
+      else
+        rm -rf "$tmp_dir" 2>/dev/null || true
+        printf 'pending\trulesets-api-error:%s\n' "${err_txt:0:180}"
+        return 0
+      fi
+    fi
+  fi
+
+  local req_cnt=0
+  req_cnt="$(python3 - "$prot_json" "$rules_json" "$req_list_file" <<'PY' 2>/dev/null || echo -1
+import json, sys
+prot_p, rules_p, out_p = sys.argv[1], sys.argv[2], sys.argv[3]
+seen = set()
+ordered = []
+def add(v):
+    if isinstance(v, str):
+        s = v.strip()
+        if s and s not in seen:
+            seen.add(s)
+            ordered.append(s)
+try:
+    prot = json.load(open(prot_p, encoding="utf-8"))
+    if isinstance(prot, dict):
+        for c in (prot.get("checks") or []):
+            if isinstance(c, dict):
+                add(c.get("context"))
+        for c in (prot.get("contexts") or []):
+            add(c)
+    rules = json.load(open(rules_p, encoding="utf-8"))
+    if isinstance(rules, list):
+        for rule in rules:
+            if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+                params = rule.get("parameters") or {}
+                if isinstance(params, dict):
+                    for c in (params.get("required_status_checks") or []):
+                        if isinstance(c, dict):
+                            add(c.get("context"))
+    json.dump(ordered, open(out_p, "w", encoding="utf-8"))
+    print(len(ordered))
+except Exception:
+    print(-1)
+PY
+)"
+  if [[ "$req_cnt" == "-1" ]]; then
+    rm -rf "$tmp_dir" 2>/dev/null || true
+    printf 'pending\trequired-checks-parse-error\n'
+    return 0
+  fi
+  if (( req_cnt == 0 )); then
+    rm -rf "$tmp_dir" 2>/dev/null || true
+    printf 'unconfigured\tno-required-status-checks-on:%s\n' "$base_ref"
+    return 0
+  fi
+
+  # 2) 查询 head_sha 的 check-runs（filter=latest&per_page=100；若超过 100 条最多续拉至第 3 页）
+  if ! _lease_gh_api_get "repos/${gh_repo}/commits/${head_sha}/check-runs?filter=latest&per_page=100&page=1" "$checks_p1" "$checks_err"; then
+    err_txt="$(cat "$checks_err" "$checks_p1" 2>/dev/null | head -c 300 | tr '\n\r\t' '   ')"
+    rm -rf "$tmp_dir" 2>/dev/null || true
+    printf 'pending\tcheck-runs-api-error:%s\n' "${err_txt:0:180}"
+    return 0
+  fi
+
+  local -a check_files=("$checks_p1")
+  local total_runs=0 page_runs=0 page=2
+  IFS=' ' read -r total_runs page_runs < <(python3 - "$checks_p1" <<'PY' 2>/dev/null || echo "-1 -1"
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    runs = d.get("check_runs")
+    if not isinstance(runs, list):
+        print("-1 -1")
+    else:
+        tc = d.get("total_count")
+        print(f"{int(tc) if isinstance(tc, int) else len(runs)} {len(runs)}")
+except Exception:
+    print("-1 -1")
+PY
+)
+  if (( total_runs < 0 )); then
+    rm -rf "$tmp_dir" 2>/dev/null || true
+    printf 'pending\tcheck-runs-json-invalid\n'
+    return 0
+  fi
+  local loaded_runs="$page_runs"
+  while (( loaded_runs < total_runs && page_runs >= 100 && page <= 3 )); do
+    local pfile="$tmp_dir/checks_p${page}.json"
+    if ! _lease_gh_api_get "repos/${gh_repo}/commits/${head_sha}/check-runs?filter=latest&per_page=100&page=${page}" "$pfile" "$checks_err"; then
+      err_txt="$(cat "$checks_err" "$pfile" 2>/dev/null | head -c 300 | tr '\n\r\t' '   ')"
+      rm -rf "$tmp_dir" 2>/dev/null || true
+      printf 'pending\tcheck-runs-page%s-api-error:%s\n' "$page" "${err_txt:0:160}"
+      return 0
+    fi
+    page_runs="$(python3 - "$pfile" <<'PY' 2>/dev/null || echo -1
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    runs = d.get("check_runs")
+    print(len(runs) if isinstance(runs, list) else -1)
+except Exception:
+    print(-1)
+PY
+)"
+    if (( page_runs < 0 )); then
+      rm -rf "$tmp_dir" 2>/dev/null || true
+      printf 'pending\tcheck-runs-page%s-json-invalid\n' "$page"
+      return 0
+    fi
+    check_files+=("$pfile")
+    loaded_runs=$((loaded_runs + page_runs))
+    page=$((page + 1))
+  done
+
+  # 3) 仅当存在未在 check-runs 中找到的 required context 时，再查询 legacy commit status
+  local need_status=0
+  need_status="$(python3 - "$req_list_file" "${check_files[@]}" <<'PY' 2>/dev/null || echo 1
+import json, sys
+req = json.load(open(sys.argv[1], encoding="utf-8"))
+seen = set()
+for p in sys.argv[2:]:
+    d = json.load(open(p, encoding="utf-8"))
+    for r in (d.get("check_runs") or []):
+        if isinstance(r, dict) and isinstance(r.get("name"), str):
+            seen.add(r["name"].strip())
+print(1 if any(c not in seen for c in req) else 0)
+PY
+)"
+  printf '{"statuses":[]}\n' >"$status_json"
+  if [[ "$need_status" == "1" ]]; then
+    if ! _lease_gh_api_get "repos/${gh_repo}/commits/${head_sha}/status" "$status_json" "$status_err"; then
+      err_txt="$(cat "$status_err" "$status_json" 2>/dev/null | head -c 300 | tr '\n\r\t' '   ')"
+      rm -rf "$tmp_dir" 2>/dev/null || true
+      printf 'pending\tcommit-status-api-error:%s\n' "${err_txt:0:180}"
+      return 0
+    fi
+  fi
+
+  # 4) 逐项严格评估每个 required context
+  local verdict=""
+  verdict="$(python3 - "$req_list_file" "$status_json" "${check_files[@]}" <<'PY' 2>/dev/null || printf 'pending\trequired-checks-eval-error\n'
+import json, sys
+
+req_path, status_path, check_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+PASS_CONCLUSIONS = {"success", "skipped", "neutral"}
+
+required = json.load(open(req_path, encoding="utf-8"))
+if not isinstance(required, list) or not required:
+    print("unconfigured\tno-required-status-checks")
+    sys.exit(0)
+
+latest_runs = {}
+for p in check_paths:
+    d = json.load(open(p, encoding="utf-8"))
+    runs = d.get("check_runs")
+    if not isinstance(runs, list):
+        print("pending\tinvalid-check-runs-payload")
+        sys.exit(0)
+    for r in runs:
+        if not isinstance(r, dict):
+            continue
+        name = str(r.get("name") or "").strip()
+        if not name:
+            continue
+        rank = (int(r.get("id") or 0), str(r.get("completed_at") or ""), str(r.get("started_at") or ""))
+        prev = latest_runs.get(name)
+        if prev is None or rank > prev[0]:
+            latest_runs[name] = (rank, r)
+
+commit_statuses = {}
+sd = json.load(open(status_path, encoding="utf-8"))
+if not isinstance(sd, dict) or not isinstance(sd.get("statuses"), list):
+    print("pending\tinvalid-commit-status-payload")
+    sys.exit(0)
+for s in sd["statuses"]:
+    if not isinstance(s, dict):
+        continue
+    ctx = str(s.get("context") or "").strip()
+    if ctx and ctx not in commit_statuses:
+        commit_statuses[ctx] = s
+
+failed = []
+pending = []
+passed = []
+
+for ctx in required:
+    ent = latest_runs.get(ctx)
+    if ent is not None:
+        r = ent[1]
+        st = str(r.get("status") or "").strip().lower()
+        conc = str(r.get("conclusion") or "").strip().lower()
+        if st != "completed":
+            pending.append(f"{ctx}={st or 'unknown'}")
+        elif conc in PASS_CONCLUSIONS:
+            passed.append(f"{ctx}={conc}")
+        else:
+            failed.append(f"{ctx}=completed/{conc or 'unknown'}")
+        continue
+    cs = commit_statuses.get(ctx)
+    if cs is not None:
+        st = str(cs.get("state") or "").strip().lower()
+        if st == "success":
+            passed.append(f"{ctx}=status:success")
+        elif st == "pending":
+            pending.append(f"{ctx}=status:pending")
+        else:
+            failed.append(f"{ctx}=status:{st or 'unknown'}")
+        continue
+    pending.append(f"{ctx}=missing")
+
+if failed:
+    print("failed\t" + "; ".join(failed))
+elif pending:
+    print("pending\t" + "; ".join(pending))
+else:
+    print(f"green\t{len(passed)}/{len(required)} passed ({', '.join(required)})")
+PY
+)"
+  rm -rf "$tmp_dir" 2>/dev/null || true
+  printf '%s\n' "${verdict:-pending	required-checks-empty-verdict}"
+}
+
 # OCV5-1203: 分类锁 SHA 代合错误：
 #   already_merged — PR 已被并发合并，应立即重查状态并升格
 #   transient      — 超时/网络/5xx/限流/状态未就绪，保持 waiting 退避重试
@@ -715,8 +1060,16 @@ lease_classify_pr_merge_error() { # <exit_code> <error_text>
      || "$low" == *"merge conflict"* \
      || "$low" == *"not mergeable"* \
      || "$low" == *"is in draft"* \
-     || "$low" == *"pull request is a draft"* \
-     || "$low" == *"http 403"* \
+     || "$low" == *"pull request is a draft"* ]]; then
+    printf 'permanent\n'
+    return 0
+  fi
+  if [[ "$low" == *"base branch was modified"* \
+     || "$low" == *"required status check"* ]]; then
+    printf 'transient\n'
+    return 0
+  fi
+  if [[ "$low" == *"http 403"* \
      || "$low" == *"http 404"* \
      || "$low" == *"http 405"* \
      || "$low" == *"http 422"* ]]; then
@@ -734,9 +1087,7 @@ lease_classify_pr_merge_error() { # <exit_code> <error_text>
      || "$low" == *"connection reset"* \
      || "$low" == *"eof"* \
      || "$low" == *"tls"* \
-     || "$low" == *"temporary"* \
-     || "$low" == *"base branch was modified"* \
-     || "$low" == *"required status check"* ]]; then
+     || "$low" == *"temporary"* ]]; then
     printf 'transient\n'
     return 0
   fi
