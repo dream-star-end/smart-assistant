@@ -881,7 +881,78 @@ export async function buildAgentsSlot(ctx: PromptSlotContext): Promise<PromptSlo
 }
 
 const COLLAB_CAPABILITY_CACHE_MAX = 256
+const COLLAB_SUMMARY_MAX_CHARS = 80
+const COLLAB_DANGLING_TAIL_RE = /(?:[\s,，、:：;；→\-—]|->)+$/u
+const COLLAB_SENTENCE_END_RE = /[。！？][」』”’"')]*/gu
+const COLLAB_TRUNCATED_SENTENCE_END_RE = /(?:[。！？；]|\.(?=\s|$))[」』”’"')]*/gu
+const COLLAB_NATURAL_BREAK_RE = /[，,、:：\s→—]/gu
 const collabCapabilityCache = new Map<string, { fingerprint: string; summary: string }>()
+
+function trimTrailingHighSurrogate(text: string): string {
+  if (!text) return text
+  const last = text.charCodeAt(text.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? text.slice(0, -1) : text
+}
+
+function stripDanglingTail(text: string): string {
+  return trimTrailingHighSurrogate(text).replace(COLLAB_DANGLING_TAIL_RE, '').trimEnd()
+}
+
+function lastRegexEndIndex(text: string, re: RegExp): number {
+  re.lastIndex = 0
+  let lastEnd = -1
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    lastEnd = m.index + m[0].length
+  }
+  return lastEnd
+}
+
+/**
+ * Truncates a collaborator intro line at natural sentence or clause boundaries
+ * without leaving dangling punctuation, arrows, or wrapped partial sentences.
+ */
+export function truncateCollaboratorSummary(
+  line: string,
+  maxChars = COLLAB_SUMMARY_MAX_CHARS,
+): string {
+  const trimmed = line.trim()
+  if (!trimmed) return ''
+
+  const minSentenceChars = Math.min(8, Math.floor(maxChars / 4))
+  const window = trimTrailingHighSurrogate(trimmed.slice(0, maxChars))
+
+  if (trimmed.length <= maxChars) {
+    // Hard-wrapped CLAUDE.md intros often end a sentence mid-line and start the next (e.g. "…。真实编程").
+    const sentenceEnd = lastRegexEndIndex(window, COLLAB_SENTENCE_END_RE)
+    if (sentenceEnd >= minSentenceChars) {
+      return window.slice(0, sentenceEnd)
+    }
+    if (COLLAB_DANGLING_TAIL_RE.test(trimmed)) {
+      const cleaned = stripDanglingTail(trimmed)
+      return cleaned ? `${cleaned}…` : ''
+    }
+    return trimmed
+  }
+
+  const sentenceEnd = lastRegexEndIndex(window, COLLAB_TRUNCATED_SENTENCE_END_RE)
+  if (sentenceEnd >= minSentenceChars) {
+    return window.slice(0, sentenceEnd)
+  }
+
+  const prefixLimit = Math.max(1, maxChars - 1)
+  let bestBreak = -1
+  COLLAB_NATURAL_BREAK_RE.lastIndex = 0
+  for (let m = COLLAB_NATURAL_BREAK_RE.exec(window); m !== null; m = COLLAB_NATURAL_BREAK_RE.exec(window)) {
+    if (m.index <= prefixLimit) bestBreak = m.index
+  }
+  if (bestBreak >= Math.min(16, Math.floor(maxChars / 4))) {
+    const cleaned = stripDanglingTail(window.slice(0, bestBreak))
+    if (cleaned) return `${cleaned}…`
+  }
+
+  const fallback = stripDanglingTail(trimTrailingHighSurrogate(trimmed.slice(0, prefixLimit)))
+  return fallback ? `${fallback}…` : ''
+}
 
 /** Test helper: clears the mtime+size cache for collaborator persona capability summaries. */
 export function resetPromptSlotAssetCachesForTests(): void {
@@ -909,7 +980,10 @@ function readCollaboratorCapabilitySummary(personaPath: string): string {
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith('#'))
-    if (capLines[0]) summary = ` — ${capLines[0].slice(0, 80)}`
+    if (capLines[0]) {
+      const truncated = truncateCollaboratorSummary(capLines[0])
+      if (truncated) summary = ` — ${truncated}`
+    }
   } catch {
     return ''
   }
@@ -955,15 +1029,17 @@ async function buildAgentsSlotParts(
       dynamic.push('')
       for (const a of otherAgents) {
         const name = a.displayName || a.id
-        const model = a.model
-          ? a.model === AGENT_MODEL_AUTO
-            ? '任意模型'
-            : `${a.model}`
-          : '默认模型'
-        const provider = a.provider || '继承全局'
+        const explicitModel = a.model && a.model !== AGENT_MODEL_AUTO ? a.model : null
+        const explicitProvider = a.provider || null
+        const modelLabel = a.model === AGENT_MODEL_AUTO ? '任意模型' : (a.model || '默认模型')
+        const modelTag = explicitProvider
+          ? ` [${modelLabel}, ${explicitProvider}]`
+          : explicitModel
+            ? ` [${explicitModel}]`
+            : ''
         const personaPath = a.persona || paths.agentClaudeMd(a.id)
         const capability = readCollaboratorCapabilitySummary(personaPath)
-        dynamic.push(`- **${name}** (\`${a.id}\`) [${model}, ${provider}]${capability}`)
+        dynamic.push(`- **${name}** (\`${a.id}\`)${modelTag}${capability}`)
       }
 
     }
@@ -1313,6 +1389,7 @@ export function buildToolsSlot(
       '计算 cron 前必须立刻在 Bash 运行 `date \'+%F %T %z\'` 获取带时区的当前时间,不要依赖提示词生成时刻。',
       '快速用法: `create_reminder(schedule="分 时 日 月 周", message="内容", oneshot=true)`;到点执行的任务(非播报提醒)加 `kind="task"`。用户要「这条对话过一会儿再继续」时加 `resume="origin-session"`(不要传 sessionId,网关从当前对话盖章)。',
       '查看/修改/删除: `list_reminders()` / `update_reminder(id, ...)` / `delete_reminder(id)`。这套工具与网页「管理中心 → 定时任务」是同一份数据,用户在页面上建的任务你也能看到。',
+      '以上均为 `openclaude-memory` 平台工具（勿误用引擎内置 `schedule` 工具）。',
       '详细指南见 `skill_view("scheduled-tasks")`。',
     )
   }

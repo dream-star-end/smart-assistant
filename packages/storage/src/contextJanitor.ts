@@ -27,6 +27,7 @@ import {
   listArchivedMemories,
   listArchivedSkills,
 } from './contextArchive.js'
+import { isKernelFileLockBusyError } from './kernelFileLock.js'
 import {
   createMemoryDirForAgentDir,
   MEMORY_SOFT_WARN_BYTES,
@@ -1000,7 +1001,11 @@ export async function runContextJanitor(
           }
         }
       } catch (err) {
-        errors.push(`memory_index_compact: ${(err as Error)?.message ?? String(err)}`)
+        if (mode === 'auto' && isKernelFileLockBusyError(err)) {
+          // Active session holds shared memory-barrier.lock; gracefully defer auto compaction to next tick.
+        } else {
+          errors.push(`memory_index_compact: ${(err as Error)?.message ?? String(err)}`)
+        }
       }
     }
 

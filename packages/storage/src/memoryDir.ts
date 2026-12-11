@@ -1398,8 +1398,10 @@ export class MemoryDir {
    * Compact and normalize `MEMORY.md` when oversized, drifted, or containing
    * broken/duplicate links or missing active files.
    * - `dryRun: true`: strictly read-only (no lock, no disk writes).
-   * - Write path: runs under `withExclusiveMemoryLock` with optional CAS check
-   *   against `expectedIndexSha256` to prevent clobbering concurrent edits.
+   * - Write path: performs a lockless read-only pre-check first and returns
+   *   immediately without acquiring `withExclusiveMemoryLock` when no compaction
+   *   is needed; only enters `withExclusiveMemoryLock` (with TOCTOU boundary +
+   *   CAS checks inside the lock) when actual compaction is required.
    */
   async compactIndexIfNeeded(
     opts: CompactMemoryIndexOptions = {},
@@ -1409,53 +1411,10 @@ export class MemoryDir {
     const expectedIndexSha256 = opts.expectedIndexSha256?.trim().toLowerCase() || undefined
     const dryRun = opts.dryRun === true
 
-    if (dryRun) {
-      await this.assertSafeMemoryBoundary()
-      let rawBuf: Buffer
-      try {
-        rawBuf = await readFile(this.indexPath())
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-          return {
-            needed: false,
-            compacted: false,
-            beforeBytes: 0,
-            afterBytes: 0,
-            bytesSaved: 0,
-            brokenLinksRemoved: 0,
-            oversizedLinesCompacted: 0,
-          }
-        }
-        throw err
-      }
-      if (expectedIndexSha256 && sha256Hex(rawBuf) !== expectedIndexSha256) {
-        return {
-          needed: true,
-          compacted: false,
-          conflict: true,
-          beforeBytes: rawBuf.byteLength,
-          afterBytes: rawBuf.byteLength,
-          bytesSaved: 0,
-          brokenLinksRemoved: 0,
-          oversizedLinesCompacted: 0,
-        }
-      }
-      const files = await this.listLocked()
-      const plan = this.planCompactIndex(rawBuf, files, maxBytes, maxLineChars)
-      return {
-        needed: plan.needed,
-        compacted: false,
-        beforeBytes: plan.beforeBytes,
-        afterBytes: plan.afterBytes,
-        bytesSaved: plan.bytesSaved,
-        brokenLinksRemoved: plan.brokenLinksRemoved,
-        oversizedLinesCompacted: plan.oversizedLinesCompacted,
-      }
-    }
-
-    // Avoid creating lockfiles or empty MEMORY.md if index does not exist yet
+    await this.assertSafeMemoryBoundary()
+    let rawBuf: Buffer
     try {
-      await lstat(this.indexPath())
+      rawBuf = await readFile(this.indexPath())
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
         return {
@@ -1469,6 +1428,44 @@ export class MemoryDir {
         }
       }
       throw err
+    }
+    if (expectedIndexSha256 && sha256Hex(rawBuf) !== expectedIndexSha256) {
+      return {
+        needed: true,
+        compacted: false,
+        conflict: true,
+        beforeBytes: rawBuf.byteLength,
+        afterBytes: rawBuf.byteLength,
+        bytesSaved: 0,
+        brokenLinksRemoved: 0,
+        oversizedLinesCompacted: 0,
+      }
+    }
+    const files = await this.listLocked()
+    const plan = this.planCompactIndex(rawBuf, files, maxBytes, maxLineChars)
+
+    if (dryRun) {
+      return {
+        needed: plan.needed,
+        compacted: false,
+        beforeBytes: plan.beforeBytes,
+        afterBytes: plan.afterBytes,
+        bytesSaved: plan.bytesSaved,
+        brokenLinksRemoved: plan.brokenLinksRemoved,
+        oversizedLinesCompacted: plan.oversizedLinesCompacted,
+      }
+    }
+
+    if (!plan.needed || plan.nextText === plan.rawText) {
+      return {
+        needed: plan.needed,
+        compacted: false,
+        beforeBytes: plan.beforeBytes,
+        afterBytes: plan.afterBytes,
+        bytesSaved: 0,
+        brokenLinksRemoved: 0,
+        oversizedLinesCompacted: 0,
+      }
     }
 
     return this.withExclusiveMemoryLock(

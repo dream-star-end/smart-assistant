@@ -490,11 +490,8 @@ test('OCV5-879: local native swarm allows selecting built-in Antigravity models 
   assert.ok(!remoteEmptyAllowlist.text.includes('swarm{action:"models"}'))
 
   assert.ok(!ANTIGRAVITY_PREAMBLE.includes('omit `model` on `swarm{action:"add"}`'))
-  assert.ok(
-    ANTIGRAVITY_PREAMBLE.includes(
-      'both local native swarm and remote swarm allow choosing authorized models from the turn\'s Swarm directive when helpful',
-    ),
-  )
+  assert.ok(!ANTIGRAVITY_PREAMBLE.includes('remote swarm keeps'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes("follow the turn's Swarm directive when active"))
 })
 
 test('OCV5-881: extractRouteAllowedLocalSwarmModels honors master-injected bound-account allowlist and fails closed on empty set', () => {
@@ -1264,7 +1261,8 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
     hasHistoricalSwarm: false,
     availableLocalSwarmModels: ['antigravity-gemini-4-neon', 'antigravity-gemini-4-hydrogen'],
   })
-  assert.ok(localFresh.text.includes('若任务可拆分为 2 个及以上'))
+  assert.ok(localFresh.text.includes('仅当任务可拆分为 2 个及以上'))
+  assert.ok(!localFresh.text.includes('仅当若'))
   assert.ok(localFresh.text.includes('P2P 交接'))
   assert.ok(localFresh.text.includes('唤醒门铃而非抄送（CC）'))
   assert.ok(localFresh.text.includes('#seq'))
@@ -1293,6 +1291,8 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(localResumed.text.includes('#seq'))
   assert.ok(localResumed.text.includes('integrator'))
   assert.ok(localResumed.text.includes('oc-memory'))
+  assert.ok(localResumed.text.includes('NotificationTimeoutSeconds'))
+  assert.ok(localResumed.text.includes('无 `channel` 子命令'))
   assert.ok(localResumed.text.includes('≤1,500'))
   assert.ok(localResumed.text.includes('<3'))
   assert.ok(
@@ -1308,7 +1308,8 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
     swarmMode: true,
     hasHistoricalSwarm: false,
   })
-  assert.ok(remoteFresh.text.includes('若任务可拆分为 2 个及以上'))
+  assert.ok(remoteFresh.text.includes('仅当任务可拆分为 2 个及以上'))
+  assert.ok(!remoteFresh.text.includes('仅当若'))
   assert.ok(remoteFresh.text.includes('P2P 交接'))
   assert.ok(remoteFresh.text.includes('#seq'))
   assert.ok(remoteFresh.text.includes('#channel'))
@@ -1316,15 +1317,19 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(!remoteFresh.text.includes('fork:"coordinator"'), 'remote swarm must not promise unsupported context fork')
   assert.ok(remoteFresh.text.includes('integrator'))
   assert.ok(remoteFresh.text.includes('≤1,500'))
+  assert.ok(remoteFresh.text.includes('<3'))
 
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('peer-to-peer'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('#seq'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('integrator'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('oc-memory'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('NotificationTimeoutSeconds'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('status|models|add|model|kill|title'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('<= 1,500'))
-  assert.ok(ANTIGRAVITY_PREAMBLE.includes('<3'))
+  // OCV5-1201: detailed Swarm orchestration rules live in applyAntigravitySwarmTurnDirective;
+  // ANTIGRAVITY_PREAMBLE only keeps the routing gate and hard boundaries.
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes("follow the turn's Swarm directive when active"))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('do NOT have `openclaude-memory` MCP tools'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('run_command'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('monitor'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('narrator'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('delegate_task'))
+  assert.ok(!ANTIGRAVITY_PREAMBLE.includes('peer-to-peer'))
+  assert.ok(!ANTIGRAVITY_PREAMBLE.includes('status|models|add|model|kill|title'))
+  assert.ok(!ANTIGRAVITY_PREAMBLE.includes('<= 1,500'))
 })
 
 test('OCV5-945: /swarm-playbook expands all 8 backend playbooks end-to-end (incl. scientific-deep-audit, product-discovery-prd & attachments) and adapts local vs remote #channel', async () => {

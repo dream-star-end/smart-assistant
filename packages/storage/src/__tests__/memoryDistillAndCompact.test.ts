@@ -21,8 +21,11 @@ process.env.OPENCLAUDE_HOME = testHome
 
 const storage = await import('../index.js')
 const {
+  acquireKernelFileLock,
   applyOversizedMemoryDistill,
   createMemoryDirForAgentDir,
+  isKernelFileLockBusyError,
+  KernelFileLockBusyError,
   listArchivedMemories,
   listContextHygieneHistory,
   MAX_DISTILLED_MEMORY_BYTES,
@@ -280,6 +283,35 @@ describe('Task 2 — MEMORY.md 索引自动紧凑重整与 CAS 保护', () => {
     const memdir = createMemoryDirForAgentDir(agentDir, 'main')
     await assert.rejects(() => memdir.compactIndexIfNeeded({ dryRun: true }), MemoryBoundaryError)
     await assert.rejects(() => memdir.compactIndexIfNeeded({ dryRun: false }), MemoryBoundaryError)
+  })
+
+  it('无锁只读快检：另一方持 memory-barrier.lock --shared 且 MEMORY.md 无需 compact 时零锁立即返回', async () => {
+    const agentDir = await mkdtemp(join(testHome, 'compact-lockless-noop-'))
+    const memdir = createMemoryDirForAgentDir(agentDir, 'main')
+    await mkdir(memdir.dirPath(), { recursive: true })
+    await writeFile(join(memdir.dirPath(), 'clean.md'), memDoc('Clean', 'short desc', 'body'))
+    const cleanIndex = `${MEMDIR_INDEX_MARKER}\n- [Clean](memory/clean.md) — short desc\n`
+    await writeFile(memdir.indexPath(), cleanIndex)
+
+    const barrierPath = join(agentDir, 'memory-barrier.lock')
+    const sharedHolder = await acquireKernelFileLock(barrierPath, 1_000, 'shared')
+    try {
+      const startMs = Date.now()
+      const res = await memdir.compactIndexIfNeeded({
+        dryRun: false,
+        expectedIndexSha256: sha256(cleanIndex),
+      })
+      const elapsedMs = Date.now() - startMs
+      assert.equal(res.needed, false)
+      assert.equal(res.compacted, false)
+      assert.equal(res.bytesSaved, 0)
+      assert.equal(res.brokenLinksRemoved, 0)
+      assert.equal(res.oversizedLinesCompacted, 0)
+      assert.ok(elapsedMs < 2_000, `expected lockless fast-path < 2000ms, got ${elapsedMs}ms`)
+      assert.equal(await readFile(memdir.indexPath(), 'utf8'), cleanIndex)
+    } finally {
+      await sharedHolder.release()
+    }
   })
 })
 
@@ -631,6 +663,86 @@ describe('Task 4 — L1 contextJanitor 接入 MEMORY.md 索引紧凑重整', () 
     assert.equal(hist.length, 1)
     assert.equal(hist[0]!.memoryIndexCompacted, true)
     assert.ok((hist[0]!.memoryIndexBytesSaved ?? 0) > 0)
+  })
+
+  it('活跃会话持 memory-barrier.lock --shared 且需 compact 时：auto 模式优雅跳过零报错，manual 模式仍报告 lock busy', async () => {
+    assert.equal(typeof KernelFileLockBusyError, 'function')
+    assert.equal(typeof isKernelFileLockBusyError, 'function')
+
+    const makeBloatedAgent = async (prefix: string) => {
+      const agentDir = await mkdtemp(join(testHome, prefix))
+      const memdir = createMemoryDirForAgentDir(agentDir, 'main')
+      await mkdir(memdir.dirPath(), { recursive: true })
+      await writeFile(
+        join(memdir.dirPath(), 'active.md'),
+        memDoc('Active', 'concise description', 'active body'),
+      )
+      const bloatedIndex = [
+        MEMDIR_INDEX_MARKER,
+        `- [Active](memory/active.md) — ${'超长描述文本'.repeat(100)}`,
+        '- [Ghost](memory/ghost-dead.md) — dead link',
+        '',
+      ].join('\n')
+      await writeFile(memdir.indexPath(), bloatedIndex)
+      const sharedLock = await acquireKernelFileLock(
+        join(agentDir, 'memory-barrier.lock'),
+        1_000,
+        'shared',
+      )
+      return { agentDir, memdir, bloatedIndex, sharedLock }
+    }
+
+    const [autoEnv, manualEnv] = await Promise.all([
+      makeBloatedAgent('janitor-busy-auto-'),
+      makeBloatedAgent('janitor-busy-manual-'),
+    ])
+    const nowMs = Date.UTC(2026, 10, 24, 0, 0, 0)
+    const today = '2026-11-24'
+
+    try {
+      const [autoRun, manualRun] = await Promise.all([
+        runContextJanitor({
+          agentId: 'main',
+          agentDir: autoEnv.agentDir,
+          dryRun: false,
+          mode: 'auto',
+          archiveExpiredMemories: false,
+          compactMemoryIndex: true,
+          decayArchival: false,
+          pruneSkillHistory: false,
+          today,
+          nowMs,
+        }),
+        runContextJanitor({
+          agentId: 'main',
+          agentDir: manualEnv.agentDir,
+          dryRun: false,
+          mode: 'manual',
+          archiveExpiredMemories: false,
+          compactMemoryIndex: true,
+          decayArchival: false,
+          pruneSkillHistory: false,
+          today,
+          nowMs,
+        }),
+      ])
+
+      // auto mode gracefully skips on KernelFileLockBusyError with empty errors
+      assert.deepEqual(autoRun.errors, [])
+      assert.equal(autoRun.memoryIndexCompacted, false)
+      assert.equal(await readFile(autoEnv.memdir.indexPath(), 'utf8'), autoEnv.bloatedIndex)
+
+      // manual mode surfaces lock busy error so caller sees contention explicitly
+      assert.equal(manualRun.errors.length, 1)
+      assert.match(manualRun.errors[0]!, /memory_index_compact:.*lock busy/i)
+      assert.equal(manualRun.memoryIndexCompacted, false)
+      assert.equal(await readFile(manualEnv.memdir.indexPath(), 'utf8'), manualEnv.bloatedIndex)
+    } finally {
+      await Promise.all([
+        autoEnv.sharedLock.release().catch(() => {}),
+        manualEnv.sharedLock.release().catch(() => {}),
+      ])
+    }
   })
 })
 
