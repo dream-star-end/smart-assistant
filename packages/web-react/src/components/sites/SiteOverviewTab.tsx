@@ -11,19 +11,13 @@ import {
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, Skeleton, StatusPill, Switch, TimeAgo, useToast } from "../ui";
+import { SiteDbRestoreControl } from "./SiteDbRestoreControl";
 import { SiteDeploymentsSection } from "./SiteDeploymentsSection";
 import { sharingLabel } from "./SiteSettingsTab";
 import { type SiteAgentActionKind, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 const WEEKDAY_LABELS: Record<string, string> = {
-  "0": "周日",
-  "1": "周一",
-  "2": "周二",
-  "3": "周三",
-  "4": "周四",
-  "5": "周五",
-  "6": "周六",
-  "7": "周日",
+  "0": "周日", "1": "周一", "2": "周二", "3": "周三", "4": "周四", "5": "周五", "6": "周六", "7": "周日",
 };
 
 /**
@@ -162,18 +156,8 @@ function buildErrorSummary(
 }
 
 type QuickCapability =
-  | {
-      id: "live_edit";
-      label: string;
-      icon: typeof MousePointerClick;
-      kind: "live_edit";
-    }
-  | {
-      id: Exclude<SiteAgentActionKind, "custom">;
-      label: string;
-      icon: typeof Sparkles;
-      kind: Exclude<SiteAgentActionKind, "custom">;
-    };
+  | { id: "live_edit"; label: string; icon: typeof MousePointerClick; kind: "live_edit" }
+  | { id: Exclude<SiteAgentActionKind, "custom">; label: string; icon: typeof Sparkles; kind: Exclude<SiteAgentActionKind, "custom"> };
 
 const QUICK_CAPABILITIES: readonly QuickCapability[] = [
   { id: "live_edit", label: "点选页面修改", icon: MousePointerClick, kind: "live_edit" },
@@ -358,6 +342,18 @@ export function SiteOverviewTab({
     triggerBrowserDownload(blob, `${site.slug}-${safeName}.csv`);
     toast(`已导出 ${filteredRows.length} 条记录`, "success");
   };
+
+  const handleDbRestored = useCallback(async () => {
+    const reqSlug = site.slug;
+    const reqGen = ++tableReqGenRef.current;
+    try {
+      const res = await sitesApi.getSiteDbInspect(auth, reqSlug, { limit: 50 });
+      if (slugRef.current !== reqSlug || tableReqGenRef.current !== reqGen) return;
+      setDb(res.db);
+      setSelectedTable(res.db.selectedTable ?? res.db.tables[0]?.name);
+      onHasDbTablesChangeRef.current?.(res.db.tables.length > 0);
+    } catch { /* ignore post-restore refresh failure */ }
+  }, [auth, site.slug]);
 
   const handleDownloadBackup = async () => {
     if (!db?.hasDatabaseFile || downloadingBackup) return;
@@ -699,16 +695,19 @@ export function SiteOverviewTab({
                 导出 CSV
               </Button>
               <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={!db.hasDatabaseFile || downloadingBackup}
-                loading={downloadingBackup}
+                type="button" variant="secondary" size="sm"
+                disabled={!db.hasDatabaseFile || downloadingBackup} loading={downloadingBackup}
                 onClick={() => void handleDownloadBackup()}
               >
                 <Download size={13} aria-hidden="true" />
                 下载备份
               </Button>
+              {canEdit && (
+                <SiteDbRestoreControl
+                  auth={auth} slug={site.slug} disabled={readOnly || downloadingBackup}
+                  onRestored={handleDbRestored}
+                />
+              )}
               {canEdit && (
                 <Button
                   type="button"

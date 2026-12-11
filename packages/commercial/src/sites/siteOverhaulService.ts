@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { NONCE_BYTES, TAG_BYTES, decrypt, encrypt } from '../crypto/aead.js'
 import { sha256HexUtf8, timingSafeHexEqual } from '../crypto/digest.js'
 import { rootLogger } from '../logging/logger.js'
+import { assertValidSqliteBackupBuffer } from './edgeDbRestore.js'
 import { redactLogMessage } from './edgeLogsRing.js'
+import type { SiteDbRestoreResult } from './edgeSharedTypes.js'
 import type { SitesRepo } from './repo.js'
 import type { SitesOverhaulRepo } from './siteOverhaulRepo.js'
 import {
@@ -243,6 +245,23 @@ export class SitesOverhaulService {
       slug: row.slug, siteId: row.id, expectedRevision: row.edgeRevision,
     })
     return { slug: row.slug, filename: `${row.slug}-backup.sqlite`, buffer }
+  }
+
+  async restoreDbBackup(
+    userId: number,
+    rawSlug: string,
+    buffer: Buffer,
+  ): Promise<SiteDbRestoreResult> {
+    const { edge } = this.deps.requireReady()
+    if (!edge.restoreSiteDb) {
+      throw new SitesError('EDGE_UNAVAILABLE', '当前边缘节点不支持数据库备份恢复', 501)
+    }
+    const row = await this.loadSiteForMember(userId, rawSlug)
+    assertMemberCanEdit(row, '恢复数据库备份')
+    assertValidSqliteBackupBuffer(buffer)
+    return edge.restoreSiteDb({
+      slug: row.slug, siteId: row.id, expectedRevision: row.edgeRevision, buffer,
+    })
   }
 
   async probeSiteApi(userId: number, rawSlug: string): Promise<SiteProbeApiResult> {
