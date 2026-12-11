@@ -17,7 +17,7 @@ import {
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { ExecutionTarget } from '../remoteTarget.js'
-import type { EngineAdapter, EngineCapabilities, EngineTurnRun, TurnParams } from './engineAdapter.js'
+import { observeForcedUnattendedPermissionMode, type EngineAdapter, type EngineCapabilities, type EngineTurnRun, type PermissionModeDegradationNotice, type TurnParams } from './engineAdapter.js'
 import type {
   EngineExternalBillingEvent,
   PartialSnapshot,
@@ -460,7 +460,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
   private route: ZcodeRouteOverride | null = null
   private traceId: string | undefined
   private drain: Promise<void> = Promise.resolve()
-  lastActivityAt = 0
+  lastActivityAt = 0; permissionModeDegradation?: PermissionModeDegradationNotice
   private platformGoal: GoalStateSnapshot | null = null
 
   constructor(opts: EngineCreateOpts) {
@@ -470,14 +470,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     this.currentModel = opts.model
     this.currentEffort = opts.effortLevel
     this.currentToolsets = opts.agentToolsets
-    // forced-unattended:hosted zcode 锁定 yolo,非 bypass 的 permissionMode
-    // 无法生效。只记日志,不向前端注入提示(用户明确选择全放行)。
-    if (opts.permissionMode && opts.permissionMode !== 'bypassPermissions') {
-      log.warn('zcode engine is forced-unattended; requested permissionMode is ignored', {
-        sessionKey: opts.sessionKey,
-        permissionMode: opts.permissionMode,
-      })
-    }
+    observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: opts.sessionKey, requestedMode: opts.permissionMode, warn: (m, meta) => log.warn(m, meta) })
   }
 
   start(): Promise<void> { return Promise.resolve() }
@@ -518,6 +511,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null { return null }
 
   submitTurn(params: TurnParams): EngineTurnRun {
+    if (params.permissionMode !== undefined) observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: this.opts.sessionKey, requestedMode: params.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     let resolveSummary!: (summary: TurnSummary | null) => void
     const summary = new Promise<TurnSummary | null>((resolve) => { resolveSummary = resolve })
     const ctx: ZcodeTurnContext = {

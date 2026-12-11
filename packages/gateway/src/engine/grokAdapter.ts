@@ -18,12 +18,14 @@ import { join, resolve } from 'node:path'
 import { synthesizeEmptyFailedToolPreview, type GoalStateSnapshot, type OutboundContentBlock } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { ExecutionTarget } from '../remoteTarget.js'
-import type {
-  EngineAdapter,
-  EngineCapabilities,
-  EngineTurnRun,
-  NativeModelHandoffArtifact,
-  TurnParams,
+import {
+  observeForcedUnattendedPermissionMode,
+  type EngineAdapter,
+  type EngineCapabilities,
+  type EngineTurnRun,
+  type NativeModelHandoffArtifact,
+  type PermissionModeDegradationNotice,
+  type TurnParams,
 } from './engineAdapter.js'
 import type {
   EngineBillingEvent,
@@ -474,7 +476,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   private traceId: string | undefined
   private drain: Promise<void> = Promise.resolve()
   private processKeepaliveTimer: NodeJS.Timeout | null = null
-  lastActivityAt = 0
+  lastActivityAt = 0; permissionModeDegradation?: PermissionModeDegradationNotice
   private platformGoal: GoalStateSnapshot | null = null
 
   constructor(opts: EngineCreateOpts) {
@@ -485,14 +487,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     this.currentModel = opts.model
     this.currentEffort = opts.effortLevel
     this.currentToolsets = opts.agentToolsets
-    // forced-unattended:CLI 恒以 --always-approve 驱动,非 bypass 的
-    // permissionMode 无法生效。只记日志,不向前端注入提示(用户明确选择全放行)。
-    if (opts.permissionMode && opts.permissionMode !== 'bypassPermissions') {
-      log.warn('grok engine is forced-unattended; requested permissionMode is ignored', {
-        sessionKey: opts.sessionKey,
-        permissionMode: opts.permissionMode,
-      })
-    }
+    observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: opts.sessionKey, requestedMode: opts.permissionMode, warn: (m, meta) => log.warn(m, meta) })
   }
 
   start(): Promise<void> {
@@ -504,6 +499,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   }
 
   submitTurn(params: TurnParams): EngineTurnRun {
+    if (params.permissionMode !== undefined) observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: this.opts.sessionKey, requestedMode: params.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     const canonicalModel = this.currentModel
     const frozen = params.grokExecutionDescriptor
       ? freezeGrokExecutionDescriptor(params.grokExecutionDescriptor, {

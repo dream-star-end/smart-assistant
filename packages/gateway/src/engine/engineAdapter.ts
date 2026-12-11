@@ -38,6 +38,74 @@ import type {
 export type PromptSlotProfile = 'ccb' | 'codex' | 'antigravity' | 'grok' | 'zcode' | 'pi'
 export type NativeCompactMode = 'slash_compact' | 'rpc_handoff' | 'none'
 export type AdvisorConsultRouteKind = 'ccb_proxy' | 'codex_route' | 'antigravity_lease'
+export type EnginePermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'dontAsk' | 'plan'
+
+export interface PermissionModeDegradationNotice {
+  readonly engineId: string
+  readonly requestedPermissionMode: EnginePermissionMode
+  readonly effectivePermissionMode: 'bypassPermissions'
+  readonly permissionModel: 'forced-unattended'
+  readonly message: string
+}
+
+const KNOWN_ENGINE_PERMISSION_MODES: ReadonlySet<string> = new Set([
+  'default',
+  'acceptEdits',
+  'bypassPermissions',
+  'dontAsk',
+  'plan',
+])
+
+export function resolveForcedUnattendedPermissionDegradation(
+  engineId: string,
+  permissionModel: EngineCapabilities['permissionModel'],
+  requestedMode: string | undefined,
+): PermissionModeDegradationNotice | undefined {
+  if (permissionModel !== 'forced-unattended' || !requestedMode || requestedMode === 'bypassPermissions') {
+    return undefined
+  }
+  const normalizedMode = (KNOWN_ENGINE_PERMISSION_MODES.has(requestedMode)
+    ? requestedMode
+    : 'default') as EnginePermissionMode
+  return Object.freeze({
+    engineId,
+    requestedPermissionMode: normalizedMode,
+    effectivePermissionMode: 'bypassPermissions',
+    permissionModel: 'forced-unattended',
+    message: `当前引擎 (${engineId}) 为全自动无人值守模式 (forced-unattended)，请求的权限模式 "${normalizedMode}" 已降级为全自动放行 (bypassPermissions)`,
+  })
+}
+
+export function observeForcedUnattendedPermissionMode(args: {
+  adapter: EventEmitter & {
+    readonly engineId: string
+    readonly capabilities: EngineCapabilities
+    permissionModeDegradation?: PermissionModeDegradationNotice
+  }
+  sessionKey?: string
+  requestedMode: string | undefined
+  warn: (msg: string, meta: Record<string, unknown>) => void
+}): PermissionModeDegradationNotice | undefined {
+  const notice = resolveForcedUnattendedPermissionDegradation(
+    args.adapter.engineId,
+    args.adapter.capabilities.permissionModel,
+    args.requestedMode,
+  )
+  if (!notice) return undefined
+  const prev = args.adapter.permissionModeDegradation
+  const changed = !prev || prev.requestedPermissionMode !== notice.requestedPermissionMode
+  args.adapter.permissionModeDegradation = notice
+  if (changed) {
+    args.warn(`${args.adapter.engineId} engine is forced-unattended; requested permissionMode is ignored`, {
+      sessionKey: args.sessionKey,
+      permissionMode: notice.requestedPermissionMode,
+      effectivePermissionMode: notice.effectivePermissionMode,
+      permissionModel: notice.permissionModel,
+    })
+    args.adapter.emit('permission_mode_degraded', notice)
+  }
+  return notice
+}
 
 export interface NativeModelHandoffArtifact {
   /** Native, model-authored continuation text already cleaned by the source engine. */
@@ -304,6 +372,8 @@ export interface AutomaticRetryState {
 export interface TurnParams {
   /** Frozen user no-write restriction for this advisor turn, including retries. */
   readOnly?: boolean
+  /** Explicit per-turn permissionMode override (subject to non-bridged policy; forced-unattended engines surface degradation). */
+  permissionMode?: EnginePermissionMode
   /** Explicit per-turn speed tier ('fast' | 'ultrafast' | null). Omission means Standard. */
   serviceTier?: ServiceTier | null
   input: string | Array<{ type: string; [k: string]: unknown }>
@@ -415,6 +485,7 @@ export interface EngineAdapter extends EventEmitter {
   readonly executionBackend?: RemoteExecutionBackend
   readonly engineId: string // 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   readonly capabilities: EngineCapabilities
+  readonly permissionModeDegradation?: PermissionModeDegradationNotice
 
   // ── lifecycle ──
   start(): Promise<void>

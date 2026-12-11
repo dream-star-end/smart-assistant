@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { antigravityCliModelId, type GoalStateSnapshot } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { ExecutionTarget } from '../remoteTarget.js'
-import type { EngineAdapter, EngineCapabilities, EngineTurnRun, TurnParams } from './engineAdapter.js'
+import { observeForcedUnattendedPermissionMode, type EngineAdapter, type EngineCapabilities, type EngineTurnRun, type PermissionModeDegradationNotice, type TurnParams } from './engineAdapter.js'
 import type { EngineEvent, PartialSnapshot, TurnSummary } from './engineEvents.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import { SubprocessRunner, recordContextEvalEvent } from '../subprocessRunner.js'
@@ -145,7 +145,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   private preheatInFlight: Promise<void> | null = null
   private readonly lifecycleHost: AntigravityLifecycleHost
   private readonly dispatchHost: AntigravityDispatchHost
-  readonly supportsReadOnly = true; lastActivityAt = 0
+  readonly supportsReadOnly = true; lastActivityAt = 0; permissionModeDegradation?: PermissionModeDegradationNotice
 
   constructor(opts: EngineCreateOpts, private readonly deliveryDeps: AntigravityDeliveryDependencies = {}) {
     super()
@@ -154,12 +154,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     this.currentModel = opts.model
     this.currentEffort = opts.effortLevel
     this.currentToolsets = opts.agentToolsets
-    if (opts.permissionMode && opts.permissionMode !== 'bypassPermissions') {
-      log.warn('antigravity engine is forced-unattended; requested permissionMode is ignored', {
-        sessionKey: opts.sessionKey,
-        permissionMode: opts.permissionMode,
-      })
-    }
+    observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: opts.sessionKey, requestedMode: opts.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     this.lifecycleHost = this.buildLifecycleHost()
     this.dispatchHost = this.buildDispatchHost()
   }
@@ -324,6 +319,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   private readonly turnProgressByCtx = new WeakMap<TurnContext, ModelProgressEmitter>()
 
   submitTurn(params: TurnParams): EngineTurnRun {
+    if (params.permissionMode !== undefined) observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: this.opts.sessionKey, requestedMode: params.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     let resolveSummary!: (summary: TurnSummary | null) => void
     const summary = new Promise<TurnSummary | null>((resolve) => { resolveSummary = resolve })
     const ctx = this.createTurnContext(params, resolveSummary)

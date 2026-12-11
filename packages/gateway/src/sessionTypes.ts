@@ -5,7 +5,11 @@
  * these names, so importers are unchanged.
  */
 import type { IdentityCompatRuntimeContext } from '@openclaude/storage'
-import type { EngineAdapter } from './engine/engineAdapter.js'
+import type {
+  EngineAdapter,
+  EnginePermissionMode,
+  PermissionModeDegradationNotice,
+} from './engine/engineAdapter.js'
 import type { DurableRuntimeEvent, EngineBillingEvent } from './engine/engineEvents.js'
 import type {
   CollaborationMode,
@@ -132,6 +136,10 @@ export interface AgentSession {
   _turnCreditBudgetFen?: bigint
   /** Set and cleared only while owning session.lock. */
   _turnReadOnly?: boolean
+  /** Explicit per-turn permissionMode override, cleared on turn finalize. */
+  _turnPermissionMode?: EnginePermissionMode
+  /** Latest forced-unattended permissionMode degradation notice observed on this session. */
+  _permissionModeDegradation?: PermissionModeDegradationNotice
   /** True while executing an internal `/compact` maintenance turn (never persisted to user tape). */
   _turnInternalCompact?: boolean
   /** Set and cleared only while owning session.lock. */

@@ -267,10 +267,6 @@ export function extractTurnOptions(
     typeof frame.modelSwitchId === 'string' && /^[A-Za-z0-9:_-]{8,128}$/.test(frame.modelSwitchId)
       ? frame.modelSwitchId
       : undefined
-  const safeConversationMode =
-    frame.conversationMode === 'default' || frame.conversationMode === 'plan'
-      ? frame.conversationMode
-      : undefined
   const safeRequestId =
     typeof frame.requestId === 'string' && frame.requestId.length > 0 ? frame.requestId : undefined
   const safeClientMessageId =
@@ -310,7 +306,6 @@ export function extractTurnOptions(
     safeEffortLevel,
     safeModel: safeModelForRouting,
     safeModelSwitchId,
-    safeConversationMode,
     safeRequestId,
     safeClientMessageId,
     safeWorkspaceMode,

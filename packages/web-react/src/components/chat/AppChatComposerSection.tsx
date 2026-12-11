@@ -489,6 +489,9 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
         contextCompactBusy={contextCompactBusy}
         hasActiveSession={Boolean(activeId && !demo)}
+        activeModel={demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null)}
+        activeModelId={demo ? null : (props.modelId ?? null)}
+        onOpenModelPicker={demo ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
         modelSlot={<AppChatModelSelectorSlot {...props} />}
       />

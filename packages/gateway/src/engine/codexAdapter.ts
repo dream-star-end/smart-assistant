@@ -868,11 +868,6 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     this.kernel.setCodexRoute(route)
   }
 
-  /** codex plan 模式(conversationMode)直通口。M1a 未接 server 线,恒 default。 */
-  setConversationMode(mode: 'default' | 'plan' | undefined): void {
-    this.kernel.setConversationMode(mode)
-  }
-
   // ── permission ─────────────────────────────────────────────────────────
 
   sendPermissionResponse(requestId: string, response: unknown): boolean {

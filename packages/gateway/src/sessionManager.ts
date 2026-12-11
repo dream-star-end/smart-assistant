@@ -752,8 +752,8 @@ export class SessionManager {
     model?: string,
     requestId?: string,
     traceId?: string,
-    conversationMode?: 'default' | 'plan',
     opts?: SubmitOpts,
+    legacyOpts?: SubmitOpts,
   ): Promise<void> {
     return submitImpl.call(
       this as unknown as SessionSubmitHost,
@@ -764,8 +764,7 @@ export class SessionManager {
       model,
       requestId,
       traceId,
-      conversationMode,
-      opts,
+      opts ?? legacyOpts,
     )
   }
 

@@ -15,7 +15,7 @@ import type { McpSessionContext } from './sessionContext.js'
 import { filterSkillEvalTools, isSkillEvalBlockedTool } from './skillEvalToolPolicy.js'
 import { filterAdvisorReadOnlyMcpTools, isAdvisorReadOnlyMcpTool } from './advisorReadOnlyPolicy.js'
 import { handleTaskApprove, handleTaskComment, handleTaskCreate, handleTaskGet, handleTaskList, handleTaskUpdate } from './taskboardMcp.js'
-import { SKILL_PROPOSE_TOOL, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
+import { SKILL_PROPOSE_TOOL, TASKBOARD_MCP_TOOLS, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
 import { handleRemoteSwarmTool, isRemoteSwarmEnabled, isRemoteSwarmToolName } from './remoteSwarmMcp.js'
 import { handlePresentOptions, shouldListPresentOptions } from './presentOptions.js'
 import { handlePresentTaskApproval, shouldListPresentTaskApproval } from './presentTaskApproval.js'
@@ -116,6 +116,7 @@ async function handleListTools(s: McpMemorySession) {
     delegationDepth: s.ctx.delegationDepth,
     advisorReadOnly: s.ctx.advisorReadOnly,
     skillEvalMode: s.ctx.skillEvalMode,
+    taskboardDisabled: s.ctx.env.OC_TASKBOARD_ENABLED === '0',
   })
   return {
     tools: s.ctx.advisorReadOnly
@@ -151,6 +152,11 @@ async function handleCallTool(
     // persistent write, or delegation starts.
     if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name))) {
       return toolError(`tool "${name}" is disabled in eval sessions`)
+    }
+    if (s.ctx.env.OC_TASKBOARD_ENABLED === '0' && TASKBOARD_MCP_TOOLS.has(name)) {
+      return toolError(
+        `status=disabled tool=${name}\n任务看板在当前环境已关闭 (OC_TASKBOARD_ENABLED=0)，工具 "${name}" 不可用`,
+      )
     }
     if (name === 'delegate_wait') {
       return toolError('status=disabled tool=delegate_wait\ndelegate_wait 已随 Cursor MCP 退役。请用 Bash: oc-memory delegate-wait <jobId>')

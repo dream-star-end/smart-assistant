@@ -5,7 +5,6 @@ import {
   History,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
   Trash2,
   X,
@@ -33,8 +32,29 @@ import {
   WEEKDAY_OPTIONS,
 } from "../../lib/cron";
 import { useProjectScope } from "../../hooks/useProjectScope";
-import type { AuthSession, CronJob, CronRunRecord, CronRunStatus } from "../../lib/types";
+import type { AuthSession, CronJob, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import {
+  ActiveCronOriginSessionContext,
+  CRON_ORIGIN_MODEL_CONFLICT_REASON,
+  CRON_RUN_STATUS_META,
+  CronExecutionFields,
+  CronRunHistoryPanel,
+  type CronRunHistoryState,
+  formatCronDuration,
+  isValidWebchatOriginSessionKey,
+  useActiveCronOriginSessionKey,
+} from "./CronExecutionFields";
+
+export {
+  ActiveCronOriginSessionContext,
+  CRON_ORIGIN_MODEL_CONFLICT_REASON,
+  CRON_RUN_STATUS_META,
+  CronRunHistoryPanel,
+  type CronRunHistoryState,
+  formatCronDuration,
+  isValidWebchatOriginSessionKey,
+};
 import {
   Alert,
   Button,
@@ -74,6 +94,18 @@ const DELIVER_OPTIONS = [
     value: "telegram",
     label: "Telegram",
     hint: "结果推送到 Telegram。",
+    fallback: false,
+  },
+  {
+    value: "wechat",
+    label: "微信",
+    hint: "结果推送到已绑定的微信会话。",
+    fallback: false,
+  },
+  {
+    value: "qq",
+    label: "QQ",
+    hint: "结果推送到已绑定的 QQ 会话。",
     fallback: false,
   },
   {
@@ -189,131 +221,6 @@ export function deliverLabel(v: string): string {
   return deliverCopy(v).label;
 }
 
-export const CRON_RUN_STATUS_META: Record<
-  CronRunStatus,
-  { label: string; shortLabel: string; tone: "success" | "neutral" | "danger" }
-> = {
-  succeeded: { label: "成功", shortLabel: "最近成功", tone: "success" },
-  silent: { label: "静默完成", shortLabel: "最近静默", tone: "neutral" },
-  failed: { label: "执行失败", shortLabel: "最近失败", tone: "danger" },
-};
-
-export function formatCronDuration(ms?: number | null): string {
-  if (ms == null || !Number.isFinite(ms) || ms < 0) return "—";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
-  const mins = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
-  return rem > 0 ? `${mins}分${rem}秒` : `${mins}分`;
-}
-
-function formatRunClock(ts: number): string {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return "";
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-export interface CronRunHistoryState {
-  loading: boolean;
-  error: string | null;
-  runs: CronRunRecord[] | null;
-}
-
-export function CronRunHistoryPanel({
-  jobId,
-  state,
-  onRefresh,
-  testId,
-}: {
-  jobId: string;
-  state: CronRunHistoryState;
-  onRefresh: () => void;
-  testId?: string;
-}) {
-  return (
-    <div
-      data-testid={testId ?? `cron-history-panel-${jobId}`}
-      className="flex flex-col gap-2 rounded-xl border border-border/70 bg-bg/60 p-3 text-caption"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-muted">最近执行记录</span>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={state.loading}
-          aria-label="刷新执行记录"
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-faint transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
-        >
-          <RefreshCw size={11} className={cn(state.loading && "animate-spin")} aria-hidden="true" />
-          刷新
-        </button>
-      </div>
-      {state.loading && state.runs === null ? (
-        <div className="flex flex-col gap-1.5">
-          <div className="h-8 animate-pulse rounded-lg bg-hover/70" />
-          <div className="h-8 animate-pulse rounded-lg bg-hover/50" />
-        </div>
-      ) : state.error ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-soft/60 px-2.5 py-2 text-danger">
-          <span className="min-w-0 truncate">{state.error}</span>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="shrink-0 font-medium underline underline-offset-2"
-          >
-            重试
-          </button>
-        </div>
-      ) : !state.runs || state.runs.length === 0 ? (
-        <p className="py-1 text-faint">暂无执行记录，可点击「立即试跑」验证指令效果。</p>
-      ) : (
-        <ul className="flex flex-col gap-1.5">
-          {state.runs.map((run) => {
-            const stMeta = CRON_RUN_STATUS_META[run.status] ?? CRON_RUN_STATUS_META.failed;
-            return (
-              <li
-                key={run.id}
-                data-cron-run-item={run.id}
-                className="flex flex-col gap-1 rounded-lg border border-border/60 bg-surface/90 px-2.5 py-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <div className="flex items-center gap-1.5">
-                    <StatusDot tone={stMeta.tone} />
-                    <span
-                      className={cn(
-                        "font-medium",
-                        run.status === "failed" ? "text-danger" : "text-fg",
-                      )}
-                    >
-                      {stMeta.label}
-                    </span>
-                    <span className="rounded bg-hover px-1.5 py-0.5 text-caption text-muted">
-                      {run.trigger === "manual" ? "试跑" : "定时"}
-                    </span>
-                    <span className="tabular-nums text-faint">
-                      耗时 {formatCronDuration(run.durationMs)}
-                    </span>
-                  </div>
-                  <span className="tabular-nums text-faint">
-                    <TimeAgo value={run.finishedAt} /> · {formatRunClock(run.finishedAt)}
-                  </span>
-                </div>
-                {run.status === "failed" && run.error ? (
-                  <p className="line-clamp-2 break-words text-danger">{run.error}</p>
-                ) : run.summary ? (
-                  <p className="line-clamp-2 break-words text-muted">{run.summary}</p>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 /** `datetime-local` 的 `min`：设备本地此刻，`YYYY-MM-DDTHH:mm`（该控件不认时区与秒）。 */
 function localDateTimeMin(now = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -367,6 +274,9 @@ export type FormSeed = {
   label?: string;
   prompt?: string;
   deliver?: string;
+  resume?: "isolated" | "origin-session";
+  model?: string;
+  effort?: string;
 };
 
 /**
@@ -381,7 +291,15 @@ export type FormSeed = {
  * 现在：**乐观更新 + 局部替换 + Toast**，`loading` 只服务首屏（jobs === null）；
  * 写成功后 `reconcile()` 在后台静默重拉（不动 loading）只为回填后端算的 nextRunAt。
  */
-export function CronPanel({ auth }: { auth: AuthSession }) {
+export function CronPanel({
+  auth,
+  currentSessionKey,
+  models,
+}: {
+  auth: AuthSession;
+  currentSessionKey?: string | null;
+  models?: ReadonlyArray<PublicModel>;
+}) {
   const { scope, setToken } = useProjectScope();
   /**
    * 未绑定看板的聊天项目（「会话组」）：定时任务按工作项目归属，这个作用域下**没有可查的表**。
@@ -896,6 +814,8 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
               job={job}
               seed={editSeed}
               deliverSelect={deliverSelect}
+              currentSessionKey={currentSessionKey}
+              models={models}
               onCancel={() => setEditingId(null)}
               onSaved={(saved) => saved && handleUpdated(saved)}
               onDelete={() => remove(job)}
@@ -961,6 +881,8 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
               auth={auth}
               seed={createSeed}
               deliverSelect={deliverSelect}
+              currentSessionKey={currentSessionKey}
+              models={models}
               onCancel={() => setCreating(false)}
               onSaved={handleCreated}
             />
@@ -1114,6 +1036,8 @@ export function CronForm({
   hideActions = false,
   onSubmitStateChange,
   submitRef,
+  currentSessionKey,
+  models,
 }: {
   auth: AuthSession;
   job?: CronJob;
@@ -1139,6 +1063,10 @@ export function CronForm({
   onSubmitStateChange?: (state: { busy: boolean; canSubmit: boolean }) => void;
   /** 向外暴露显式提交触发器，供 Modal 固定底栏按钮直接触发表单提交。 */
   submitRef?: React.MutableRefObject<(() => void) | null>;
+  /** 当前活跃的 webchat DM 会话键（`agent:<agentId>:webchat:dm:<sessionId>`）；存在时允许选 `origin-session`。 */
+  currentSessionKey?: string | null;
+  /** 可选公开模型清单，供独立后台执行模式选择模型。 */
+  models?: ReadonlyArray<PublicModel>;
 }) {
   const editing = !!job;
   const scheduleModeGroupName = useId();
@@ -1172,6 +1100,39 @@ export function CronForm({
   const [label, setLabel] = useState(seed?.label ?? job?.label ?? "");
   const [prompt, setPrompt] = useState(seed?.prompt ?? job?.prompt ?? "");
   const [deliver, setDeliver] = useState(seed?.deliver ?? job?.deliver ?? "webchat");
+  const contextSessionKey = useActiveCronOriginSessionKey();
+  const rawSessionKey = currentSessionKey !== undefined ? currentSessionKey : contextSessionKey;
+  const validCurrentSessionKey = isValidWebchatOriginSessionKey(rawSessionKey)
+    ? rawSessionKey!.trim()
+    : null;
+  const existingExtendedJob = job as
+    | (CronJob & { sourceSessionKey?: string; model?: string; effort?: string })
+    | undefined;
+  const existingOriginKey =
+    existingExtendedJob?.resume === "origin-session" &&
+    isValidWebchatOriginSessionKey(existingExtendedJob.sourceSessionKey)
+      ? existingExtendedJob.sourceSessionKey!.trim()
+      : null;
+  const canSelectOrigin = Boolean(
+    validCurrentSessionKey || (editing && existingExtendedJob?.resume === "origin-session"),
+  );
+  const [resume, setResume] = useState<"isolated" | "origin-session">(() => {
+    const desired = seed?.resume ?? existingExtendedJob?.resume ?? "isolated";
+    return desired === "origin-session" && canSelectOrigin ? "origin-session" : "isolated";
+  });
+  const [model, setModel] = useState<string>(() =>
+    resume === "origin-session" ? "" : (seed?.model ?? existingExtendedJob?.model ?? ""),
+  );
+  const [effort, setEffort] = useState<string>(() =>
+    resume === "origin-session" ? "" : (seed?.effort ?? existingExtendedJob?.effort ?? ""),
+  );
+  const handleResumeChange = useCallback((next: "isolated" | "origin-session") => {
+    setResume(next);
+    if (next === "origin-session") {
+      setModel("");
+      setEffort("");
+    }
+  }, []);
   const [projectMode, setProjectMode] = useState<"follow_session" | "fixed">(
     job?.projectMode === "fixed" ? "fixed" : "follow_session",
   );
@@ -1283,9 +1244,15 @@ export function CronForm({
     if (projectMode === "fixed" && !resolvedBoardProjectId) {
       return setError("请选择一个未归档的工作项目");
     }
+    const effectiveOriginKey = validCurrentSessionKey ?? existingOriginKey;
+    if (resume === "origin-session" && !effectiveOriginKey && !editing) {
+      return setError("续跑当前对话需要处于活跃的网页对话中");
+    }
     setBusy(true);
     setError(null);
     try {
+      const trimmedModel = resume === "origin-session" ? "" : model.trim();
+      const trimmedEffort = resume === "origin-session" ? "" : effort.trim();
       if (editing && job) {
         const nextLabel = label.trim();
         const patch: Record<string, unknown> = {
@@ -1297,10 +1264,19 @@ export function CronForm({
           projectMode,
           boardProjectId: resolvedBoardProjectId,
         };
-        // 停用中的一次性任务两种重新启用场景：
-        //  ① 改回重复 —— 它多半是触发后被后端自动停用的（既有行为）；
-        //  ② 已跑完（有 lastRunAt）又改了时间 —— 用户就是要它再跑一次，
-        //     不重新启用的话保存完仍是停用态，新时间永远不会到达，界面上却看不出异常。
+        if (resume === "origin-session") {
+          patch.resume = "origin-session";
+          if (effectiveOriginKey) {
+            patch.sourceSessionKey = effectiveOriginKey;
+            patch.originSessionKey = effectiveOriginKey;
+          }
+          if (existingExtendedJob?.model) patch.model = "";
+          if (existingExtendedJob?.effort) patch.effort = "";
+        } else {
+          if (existingExtendedJob?.resume === "origin-session") patch.resume = "isolated";
+          if (trimmedModel !== (existingExtendedJob?.model ?? "")) patch.model = trimmedModel;
+          if (trimmedEffort !== (existingExtendedJob?.effort ?? "")) patch.effort = trimmedEffort;
+        }
         const reEnable =
           job.enabled === false && !!job.oneshot && (!preview.oneshot || !!job.lastRunAt);
         if (reEnable) patch.enabled = true;
@@ -1314,8 +1290,8 @@ export function CronForm({
           oneshot: preview.oneshot,
           projectMode,
           boardProjectId: resolvedBoardProjectId,
+          resume: resume === "origin-session" ? "origin-session" : undefined,
           enabled: reEnable ? true : job.enabled,
-          // 排程变了，旧的 nextRunAt 一定是错的；由调用方的后台对账回填。
           nextRunAt: undefined,
         });
       } else {
@@ -1327,6 +1303,16 @@ export function CronForm({
           oneshot: preview.oneshot,
           projectMode,
           boardProjectId: resolvedBoardProjectId,
+          ...(resume === "origin-session" && effectiveOriginKey
+            ? {
+                resume: "origin-session",
+                sourceSessionKey: effectiveOriginKey,
+                originSessionKey: effectiveOriginKey,
+              }
+            : {
+                ...(trimmedModel ? { model: trimmedModel } : {}),
+                ...(trimmedEffort ? { effort: trimmedEffort } : {}),
+              }),
         });
         onSaved(res.job ?? null);
       }
@@ -1649,6 +1635,16 @@ export function CronForm({
             className="sm:w-52"
           />
         </Field>
+        <CronExecutionFields
+          resume={resume}
+          canSelectOrigin={canSelectOrigin}
+          onResumeChange={handleResumeChange}
+          model={model}
+          onModelChange={setModel}
+          effort={effort}
+          onEffortChange={setEffort}
+          models={models}
+        />
         {simplified ? (
           <details className="rounded-xl border border-border/65 bg-bg/45 px-3 py-2">
             <summary className="cursor-pointer select-none text-caption font-medium text-muted">
