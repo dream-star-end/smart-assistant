@@ -13,15 +13,12 @@
 import * as RD from "@radix-ui/react-dialog";
 import type { RoundtableHandoffPayload, SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
 import {
-  Activity,
-  AlertTriangle,
   ArrowDown,
   ChevronRight,
   Hash,
   MessageSquare,
   OctagonX,
   Search,
-  ShieldAlert,
   Users,
   X,
 } from "lucide-react";
@@ -38,6 +35,12 @@ import { isRoundtableSnapshot } from "./roundtableUtils";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
 import { scrollContainerTo, snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 import { SwarmCommandBar } from "./SwarmCommandBar";
+import {
+  SwarmDrawerAbortConfirmBar,
+  SwarmDrawerAlertBanner,
+  SwarmDrawerHeaderMetaRow,
+  drawerIconBadgeClass,
+} from "./SwarmDrawerHeaderParts";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmMemberProfileBar } from "./SwarmMemberProfileBar";
 import { buildSwarmPostQuoteText, pickBestSwarmFollowUpPost } from "./SwarmPostQuoteAction";
@@ -77,69 +80,16 @@ function resolveDrawerInitialFocus(
 }
 
 function mergeOptimisticSwarmPosts(
-  snapshot: SwarmSnapshot | null,
+  snapshotPosts: readonly SwarmBoardPost[] | undefined,
   optimisticPosts: readonly SwarmBoardPost[],
-): { mergedPosts: SwarmBoardPost[]; optimisticSeqSet: Set<number> } {
-  if (!snapshot) return { mergedPosts: [], optimisticSeqSet: new Set<number>() };
-  if (optimisticPosts.length === 0) return { mergedPosts: snapshot.posts, optimisticSeqSet: new Set<number>() };
-  const confirmedSeqs = new Set(snapshot.posts.map((p) => p.seq));
+): { mergedPosts: readonly SwarmBoardPost[]; optimisticSeqSet: Set<number> } {
+  if (!snapshotPosts) return { mergedPosts: [], optimisticSeqSet: new Set<number>() };
+  if (optimisticPosts.length === 0) return { mergedPosts: snapshotPosts, optimisticSeqSet: new Set<number>() };
+  const confirmedSeqs = new Set(snapshotPosts.map((p) => p.seq));
   const pending = optimisticPosts.filter((p) => !confirmedSeqs.has(p.seq));
-  if (pending.length === 0) return { mergedPosts: snapshot.posts, optimisticSeqSet: new Set<number>() };
-  const merged = [...snapshot.posts, ...pending].sort((a, b) => a.seq - b.seq);
+  if (pending.length === 0) return { mergedPosts: snapshotPosts, optimisticSeqSet: new Set<number>() };
+  const merged = [...snapshotPosts, ...pending].sort((a, b) => a.seq - b.seq);
   return { mergedPosts: merged, optimisticSeqSet: new Set(pending.map((p) => p.seq)) };
-}
-
-function drawerIconBadgeClass(active: boolean, phase: SwarmSnapshot["phase"]): string {
-  if (active) return "oc-icon-badge-accent";
-  if (phase === "completed") return "oc-icon-badge-success";
-  return phase === "error" ? "oc-icon-badge-danger" : "oc-icon-badge-warning";
-}
-
-function SwarmDrawerHeaderMetaRow({
-  snapshot,
-  active,
-  counts,
-  totalTokensLabel,
-  cacheHitRatePct,
-  dirtyWorktrees,
-}: {
-  snapshot: SwarmSnapshot;
-  active: boolean;
-  counts: ReturnType<typeof summarizeSwarmCounts>;
-  totalTokensLabel: string;
-  cacheHitRatePct: number | null | undefined;
-  dirtyWorktrees: readonly string[];
-}) {
-  return (
-    <div className="mt-0.5 hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-faint sm:flex">
-      <span className="tabular-nums">
-        {counts.working > 0 ? `${counts.working} 运行中 · ${counts.waiting} 待命` : `${counts.live} 名成员`}
-        {counts.killed > 0 ? ` · ${counts.killed} 已回收` : ""}
-      </span>
-      <span className="tabular-nums">{snapshot.totalPosts} 条讨论</span>
-      <SwarmElapsedTicker
-        startedAt={snapshot.startedAt} endedAt={snapshot.updatedAt} active={active}
-        prefix={active ? undefined : "总耗时 "} data-testid="swarm-drawer-elapsed" className="font-mono tabular-nums text-muted"
-      />
-      {totalTokensLabel && (
-        <span
-          data-testid="swarm-drawer-total-tokens"
-          title={cacheHitRatePct != null ? `整群总 Token · 缓存命中率 ${cacheHitRatePct}%` : "整群输入 / 输出 Token 汇总"}
-          className="inline-flex items-center gap-1 font-mono tabular-nums text-muted"
-        >
-          <Activity size={11} aria-hidden className="text-faint" />
-          <span>{totalTokensLabel}</span>
-          {cacheHitRatePct != null && <span className="rounded bg-hover px-1 py-0 text-micro text-muted">缓存 {cacheHitRatePct}%</span>}
-        </span>
-      )}
-      {counts.failed > 0 && <span className="inline-flex items-center gap-1 text-danger"><AlertTriangle size={11} />{counts.failed} 成员异常</span>}
-      {dirtyWorktrees.length > 0 && (
-        <span data-testid="swarm-drawer-dirty-worktrees" className="inline-flex items-center gap-1 rounded bg-warning-soft px-1.5 py-0 text-warning" title={dirtyWorktrees.join(", ")}>
-          <AlertTriangle size={11} />{dirtyWorktrees.length} 未合入 worktree
-        </span>
-      )}
-    </div>
-  );
 }
 
 export function SwarmBoardDrawer({
@@ -253,22 +203,24 @@ export function SwarmBoardDrawer({
     };
   }, []);
 
+  const snapshotPosts = snapshot?.posts;
+  const hasSnapshot = snapshot !== null;
   const { mergedPosts, optimisticSeqSet } = useMemo(
-    () => mergeOptimisticSwarmPosts(snapshot, optimisticPosts),
-    [snapshot, optimisticPosts],
+    () => mergeOptimisticSwarmPosts(snapshotPosts, optimisticPosts),
+    [snapshotPosts, optimisticPosts],
   );
 
   // Drop confirmed optimistic posts so memory stays clean.
   useEffect(() => {
-    if (!snapshot || optimisticPosts.length === 0) return;
-    const confirmedSeqs = new Set(snapshot.posts.map((p) => p.seq));
+    if (!snapshotPosts || optimisticPosts.length === 0) return;
+    const confirmedSeqs = new Set(snapshotPosts.map((p) => p.seq));
     if (optimisticPosts.some((p) => confirmedSeqs.has(p.seq))) {
       setOptimisticPosts((prev) => prev.filter((p) => !confirmedSeqs.has(p.seq)));
     }
-  }, [snapshot, optimisticPosts]);
+  }, [snapshotPosts, optimisticPosts]);
 
   const filteredPosts = useMemo(() => {
-    if (!snapshot) return [];
+    if (!hasSnapshot) return [];
     const q = search.trim().toLowerCase();
     return mergedPosts.filter((post) => {
       if (selectedChannel && (post.channel || "main") !== selectedChannel) return false;
@@ -279,7 +231,15 @@ export function SwarmBoardDrawer({
       }
       return true;
     });
-  }, [snapshot, mergedPosts, selectedChannel, selectedMember, search]);
+  }, [hasSnapshot, mergedPosts, selectedChannel, selectedMember, search]);
+
+  const clearProgrammaticScrollFence = useCallback(() => {
+    programmaticScrollRef.current = false;
+    if (programmaticScrollTimerRef.current !== null) {
+      window.clearTimeout(programmaticScrollTimerRef.current);
+      programmaticScrollTimerRef.current = null;
+    }
+  }, []);
 
   const armProgrammaticScrollFence = useCallback((durationMs: number) => {
     programmaticScrollRef.current = true;
@@ -303,8 +263,11 @@ export function SwarmBoardDrawer({
     [armProgrammaticScrollFence],
   );
 
-  // Auto-follow newest board posts when enabled; accumulate unread count while paused.
+  // Auto-follow newest board posts ONLY when latestPostSeq or filteredPosts.length changes (ignores telemetry ticks).
   const latestPostSeq = filteredPosts[filteredPosts.length - 1]?.seq ?? 0;
+  const filteredPostsLen = filteredPosts.length;
+  const filteredPostsRef = useRef(filteredPosts);
+  filteredPostsRef.current = filteredPosts;
   useEffect(() => {
     if (!open) return;
     if (followLatest) {
@@ -312,10 +275,10 @@ export function SwarmBoardDrawer({
       setUnreadNewCount(0);
       scrollFeedToBottom(false);
     } else if (latestPostSeq > lastSeenSeqRef.current) {
-      const unseen = filteredPosts.filter((p) => p.seq > lastSeenSeqRef.current).length;
+      const unseen = filteredPostsRef.current.filter((p) => p.seq > lastSeenSeqRef.current).length;
       setUnreadNewCount(unseen);
     }
-  }, [open, followLatest, latestPostSeq, filteredPosts, scrollFeedToBottom]);
+  }, [open, followLatest, latestPostSeq, filteredPostsLen, scrollFeedToBottom]);
 
   // Recalculate overflow when filter narrows results so the jump-to-bottom pill hides on <=1 screen.
   useEffect(() => {
@@ -712,77 +675,30 @@ export function SwarmBoardDrawer({
 
           {/* Two-step abort entire swarm confirmation bar */}
           {active && confirmAbort && onStopSwarm && (
-            <div
-              data-testid="swarm-abort-confirm"
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-danger-soft/50 px-3.5 py-2 sm:px-4"
-            >
-              <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-danger">
-                <ShieldAlert size={14} aria-hidden />
-                确认中止整轮蜂群协作？正在运行的成员将被中断，已产出的讨论记录会保留。
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setConfirmAbort(false)}
-                  className="min-h-11 sm:min-h-8"
-                >
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="danger"
-                  data-testid="swarm-abort-confirm-btn"
-                  onClick={() => {
-                    setConfirmAbort(false);
-                    onStopSwarm();
-                    toast("已请求中止整轮蜂群协作", "info");
-                  }}
-                  className="min-h-11 sm:min-h-8"
-                >
-                  <OctagonX size={12} aria-hidden />
-                  确认中止
-                </Button>
-              </div>
-            </div>
+            <SwarmDrawerAbortConfirmBar
+              onCancel={() => setConfirmAbort(false)}
+              onConfirm={() => {
+                setConfirmAbort(false);
+                onStopSwarm();
+                toast("已请求中止整轮蜂群协作", "info");
+              }}
+            />
           )}
 
           {/* Restrained stall / failed-member alert strip with one-click focus */}
           {alerts?.hasAlert && (
-            <div
-              data-testid="swarm-alert-banner"
-              className={cn(
-                "flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3.5 py-1.5 text-caption sm:px-4",
-                alerts.failedMembers.length > 0
-                  ? "oc-callout-danger bg-danger-soft/35 text-danger"
-                  : "oc-callout-warning bg-warning-soft/45 text-warning",
-              )}
-            >
-              <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-                <AlertTriangle size={13} aria-hidden className="shrink-0" />
-                <span className="truncate">{alerts.summary}</span>
-              </span>
-              {(alerts.primaryFocusMember || alerts.primaryFocusSeq) && (
-                <button
-                  type="button"
-                  data-testid="swarm-alert-focus-btn"
-                  onClick={() => {
-                    if (alerts.primaryFocusMember) {
-                      setSelectedMember(alerts.primaryFocusMember);
-                      setMobileTab("board");
-                    }
-                    if (alerts.primaryFocusSeq) {
-                      jumpToSeq(alerts.primaryFocusSeq);
-                    }
-                  }}
-                  className="oc-spring-press shrink-0 rounded-md bg-surface/85 px-2 py-0.5 text-caption font-semibold text-fg transition-colors hover:bg-surface [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-                >
-                  {alerts.primaryFocusMember ? `聚焦 @${alerts.primaryFocusMember}` : "查看预警"}
-                </button>
-              )}
-            </div>
+            <SwarmDrawerAlertBanner
+              alerts={alerts}
+              onFocusAlert={() => {
+                if (alerts.primaryFocusMember) {
+                  setSelectedMember(alerts.primaryFocusMember);
+                  setMobileTab("board");
+                }
+                if (alerts.primaryFocusSeq) {
+                  jumpToSeq(alerts.primaryFocusSeq);
+                }
+              }}
+            />
           )}
 
           {/* Expandable Mobile Search Bar (<640px only, collapsed by default) */}
@@ -1059,6 +975,15 @@ export function SwarmBoardDrawer({
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div
                   ref={feedRef}
+                  onWheel={(e) => {
+                    clearProgrammaticScrollFence();
+                    if (e.deltaY < 0 && followLatest) {
+                      setFollowLatest(false);
+                      lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+                    }
+                  }}
+                  onTouchStart={clearProgrammaticScrollFence}
+                  onPointerDown={clearProgrammaticScrollFence}
                   onScroll={(e) => {
                     const el = e.currentTarget;
                     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;

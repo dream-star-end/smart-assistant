@@ -956,7 +956,7 @@ export function UserCard({
             <button
               type="button"
               onClick={() => cb.onEditQueued?.(msg)}
-              className="inline-flex items-center rounded-full bg-card px-2 py-0.5 font-medium text-fg transition-colors hover:brightness-95 [@media(hover:none)]:min-h-11"
+              className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-fg transition-colors hover:bg-hover [@media(hover:none)]:min-h-11"
             >
               修改
             </button>
@@ -965,7 +965,7 @@ export function UserCard({
             <button
               type="button"
               onClick={() => cb.onSendQueuedNow?.(msg)}
-              className="inline-flex items-center rounded-full bg-card px-2 py-0.5 font-medium text-fg transition-colors hover:brightness-95 [@media(hover:none)]:min-h-11"
+              className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-fg transition-colors hover:bg-hover [@media(hover:none)]:min-h-11"
             >
               立即发送
             </button>
@@ -988,8 +988,8 @@ export function UserCard({
                 cb?.onContinueInterrupted?.(msg);
               }}
               className={cn(
-                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors hover:brightness-95 [@media(hover:none)]:min-h-11",
-                cancelledByUser ? "bg-card text-fg" : "bg-danger-soft text-danger",
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors [@media(hover:none)]:min-h-11",
+                cancelledByUser ? "border border-border bg-surface text-fg hover:bg-hover" : "bg-danger-soft text-danger hover:brightness-95",
               )}
             >
               <RotateCcw size={11} /> {canRetrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : "继续"}

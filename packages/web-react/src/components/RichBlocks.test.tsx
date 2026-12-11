@@ -13,6 +13,7 @@ import {
 } from "./RichBlocks";
 import { ChatInteractionContext } from "./tool/context";
 import { OptionsGroupFooter, OptionsGroupProvider } from "./optionsGroup";
+import { ToastProvider } from "./ui";
 
 const single = JSON.stringify({
   question: "选一个部署方式?",
@@ -576,11 +577,33 @@ describe("ChartBlock 悬浮微工具条(OCV5-838)", () => {
     fireEvent.click(screen.getByRole("button", { name: "复制源码" }));
     expect(writeText).toHaveBeenCalledWith(cfg);
 
-    // 全屏放大预览
+    // 全屏放大预览：暗色遮罩使用 bg-black/45 dark:bg-black/65 而非反色 bg-fg/35
     fireEvent.click(screen.getByRole("button", { name: "全屏放大预览" }));
-    expect(await screen.findByRole("dialog", { name: "图表预览" })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "图表预览" });
+    expect(dialog).toBeInTheDocument();
+    const overlay = dialog.previousElementSibling as HTMLElement | null;
+    expect(overlay).not.toBeNull();
+    expect(overlay?.className).toContain("bg-black/45");
+    expect(overlay?.className).toContain("dark:bg-black/65");
+    expect(overlay?.className).not.toContain("bg-fg/35");
     fireEvent.click(screen.getByRole("button", { name: "关闭全屏预览" }));
     expect(screen.queryByRole("dialog", { name: "图表预览" })).toBeNull();
+  });
+
+  it("剪贴板不可用或权限被拒时复制源码弹出错误 Toast 提示，不假装复制成功", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("Denied");
+    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const cfg = JSON.stringify({ type: "bar", data: { labels: ["A"], datasets: [{ data: [1] }] } });
+    render(
+      <ToastProvider>
+        <ChartBlock code={cfg} />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "复制源码" }));
+    expect(await screen.findByText("复制失败，请手动选中文本复制")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "已复制源码" })).toBeNull();
   });
 });
 

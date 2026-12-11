@@ -111,4 +111,59 @@ describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
     expect(setBoardOpen).toHaveBeenCalledWith(false);
     expect(handleNew).toHaveBeenCalledTimes(1);
   });
+
+  it("P1 UX-4: 打开弹窗/抽屉层（[role=dialog]）时阻断 new/find/pane/quickAsk/toggleSidebar/copyLink/openSettings 穿透", () => {
+    const handleNew = vi.fn();
+    const setFindOpen = vi.fn();
+    const setQuickAsk = vi.fn();
+    const onToggleSidebar = vi.fn();
+    const onCopyLink = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onTogglePane = vi.fn();
+
+    renderHook(() =>
+      useGlobalAppHotkeys({
+        inWorkspace: true,
+        demo: false,
+        gateAccess: true,
+        wsMessageCount: 3,
+        paneToggleRef: { current: onTogglePane },
+        handleNew,
+        setBoardOpen: vi.fn(),
+        setPaletteOpen: vi.fn(),
+        setFindOpen,
+        setQuickAsk,
+        onToggleSidebar,
+        onCopyLink,
+        onOpenSettings,
+      }),
+    );
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "O", code: "KeyO", metaKey: true, shiftKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", metaKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", altKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "L", code: "KeyL", metaKey: true, shiftKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "<", code: "Comma", metaKey: true, shiftKey: true }));
+
+      expect(handleNew).not.toHaveBeenCalled();
+      expect(setFindOpen).not.toHaveBeenCalled();
+      expect(onTogglePane).not.toHaveBeenCalled();
+      expect(setQuickAsk).not.toHaveBeenCalled();
+      expect(onToggleSidebar).not.toHaveBeenCalled();
+      expect(onCopyLink).not.toHaveBeenCalled();
+      expect(onOpenSettings).not.toHaveBeenCalled();
+    } finally {
+      dialog.remove();
+    }
+
+    // 弹层关闭后正常响应
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: true }));
+    expect(setFindOpen).toHaveBeenCalledWith(true);
+  });
 });

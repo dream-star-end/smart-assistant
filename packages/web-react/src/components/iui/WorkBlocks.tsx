@@ -70,7 +70,7 @@ export function DeliverablesBlock({ spec, notes, streaming, nested }: BlockProps
     }
     const url = await resolve(item.path);
     if (url) nativeDownload(url, item.name);
-    else setStatusMsg(`未能签名下载 ${item.name}（预览或只读环境不支持容器取档）`);
+    else setStatusMsg("当前预览或只读模式暂不支持下载该文件，请登录后在正式会话中下载");
   };
 
   const downloadAll = async () => {

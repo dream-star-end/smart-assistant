@@ -3,178 +3,11 @@
  * 二者都在 MarkdownImpl(懒加载 chunk)内按需用：mermaid 库再经 dynamic import 拆成
  * 独立 chunk(只有真出现 ```mermaid 才下载,不拖累首屏与普通对话)。
  */
-import * as Dialog from "@radix-ui/react-dialog";
-import { Check, Code2, Copy, Eye, Maximize2, X, ZoomIn, ZoomOut } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Check, ZoomIn, ZoomOut } from "lucide-react";
+import { type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { RichBlockToolbar, RichFullscreenModal, readCssToken, toolbarBtnCls, useIsDark } from "./chat/RichBlockShell";
 import { chatInteractionUnavailableText, useChatInteraction } from "./tool/context";
 import { OptionsGroupFooter, OptionsGroupProvider, useOptionsGroup, useOptionsGroupSnapshot } from "./optionsGroup";
-
-/** 模块级共享暗色主题订阅器：全页多个 MermaidBlock/ChartBlock 共用单一 MutationObserver 观察 <html> class。 */
-const darkThemeListeners = new Set<() => void>();
-let darkThemeObserver: MutationObserver | null = null;
-
-function getIsDarkSnapshot(): boolean {
-  return typeof document !== "undefined" && document.documentElement.classList.contains("dark");
-}
-
-function subscribeDarkTheme(listener: () => void): () => void {
-  darkThemeListeners.add(listener);
-  if (!darkThemeObserver && typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
-    darkThemeObserver = new MutationObserver(() => {
-      for (const cb of darkThemeListeners) cb();
-    });
-    darkThemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  }
-  return () => {
-    darkThemeListeners.delete(listener);
-    if (darkThemeListeners.size === 0 && darkThemeObserver) {
-      darkThemeObserver.disconnect();
-      darkThemeObserver = null;
-    }
-  };
-}
-
-function useIsDark(): boolean {
-  return useSyncExternalStore(subscribeDarkTheme, getIsDarkSnapshot, () => false);
-}
-
-function readCssToken(name: string, fallback: string): string {
-  if (typeof document === "undefined" || typeof getComputedStyle !== "function") return fallback;
-  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return val || fallback;
-}
-
-const toolbarBtnCls =
-  "oc-spring-press inline-flex items-center justify-center rounded-md p-1.5 text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11";
-
-function RichBlockToolbar({
-  code,
-  showSource,
-  onToggleSource,
-  onExpand,
-  canExpand = true,
-}: {
-  code: string;
-  showSource: boolean;
-  onToggleSource: () => void;
-  onExpand: () => void;
-  canExpand?: boolean;
-}) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const handleCopy = useCallback(async () => {
-    try {
-      await navigator.clipboard?.writeText(code);
-      setCopied(true);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null;
-        setCopied(false);
-      }, 1800);
-    } catch {
-      /* clipboard unavailable */
-    }
-  }, [code]);
-
-  return (
-    <div
-      data-testid="rich-block-toolbar"
-      className="oc-surface-glass absolute right-2.5 top-2.5 z-10 flex items-center gap-0.5 rounded-lg p-0.5 opacity-0 transition-opacity duration-150 group-hover/rich:opacity-100 group-focus-within/rich:opacity-100 [@media(hover:none)]:opacity-100"
-    >
-      <button
-        type="button"
-        aria-label={showSource ? "查看图表" : "查看源码"}
-        title={showSource ? "查看图表" : "查看源码"}
-        onClick={onToggleSource}
-        className={toolbarBtnCls}
-      >
-        {showSource ? <Eye size={14} /> : <Code2 size={14} />}
-      </button>
-      <button
-        type="button"
-        aria-label={copied ? "已复制源码" : "复制源码"}
-        title={copied ? "已复制" : "复制源码"}
-        onClick={() => void handleCopy()}
-        className={toolbarBtnCls}
-      >
-        {copied ? <Check size={14} className="oc-check-pop text-success" /> : <Copy size={14} />}
-      </button>
-      {canExpand && (
-        <button
-          type="button"
-          aria-label="全屏放大预览"
-          title="全屏放大预览"
-          onClick={onExpand}
-          className={toolbarBtnCls}
-        >
-          <Maximize2 size={14} />
-        </button>
-      )}
-    </div>
-  );
-}
-
-function RichFullscreenModal({
-  open,
-  onOpenChange,
-  title,
-  headerActions,
-  bodyClassName,
-  onKeyDown,
-  children,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  title: string;
-  headerActions?: ReactNode;
-  bodyClassName?: string;
-  onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
-  children: ReactNode;
-}) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[var(--z-viewer)] bg-fg/35 backdrop-blur-xs data-[state=open]:animate-fade" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          onKeyDown={onKeyDown}
-          className="oc-surface-popover oc-dialog-in fixed inset-3 z-[var(--z-viewer)] flex flex-col overflow-hidden rounded-2xl outline-none sm:inset-6"
-        >
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/80 px-4 py-2.5">
-            <Dialog.Title className="truncate text-section font-semibold text-fg">{title}</Dialog.Title>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {headerActions}
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  aria-label="关闭全屏预览"
-                  className="oc-spring-press inline-flex size-9 items-center justify-center rounded-lg text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
-                >
-                  <X size={18} />
-                </button>
-              </Dialog.Close>
-            </div>
-          </div>
-          <div
-            className={
-              bodyClassName ?? "flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 sm:p-6"
-            }
-          >
-            {children}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
 
 /** 流式防抖：避免 ```mermaid 流式输出期间每个 chunk 都触发 parse/render 与骨架闪烁。 */
 const MERMAID_RENDER_DEBOUNCE_MS = 160;
@@ -899,17 +732,17 @@ function OptionsCardItem({ parsed, readOnly }: { parsed: ParsedOptionsItem; read
         if (inGroup) report([...n].sort((a, b) => a - b).map((x) => parsed.options[x].label));
         return n;
       });
-    } else if (inGroup) {
-      // 聚合模式单选:标记/换选,不发送。
+    } else if (inGroup || noteOpen) {
+      // 聚合模式或已展开「补充说明后再发」的单选：先选中选项，再显式点击发送防误触直发。
       setPicked(new Set([i]));
-      report([label]);
+      if (inGroup) report([label]);
     } else {
       const display = formatPick(label);
       setSentLocal(display);
       sendUserText?.(`我选择:${display}`);
     }
   };
-  const confirmMulti = () => {
+  const confirmSelection = () => {
     if (!interactive || blockedByBusy || picked.size === 0 || groupedNow()) return;
     const labels = [...picked].sort((a, b) => a - b).map((i) => parsed.options[i].label).join("、");
     const display = formatPick(labels);
@@ -921,6 +754,7 @@ function OptionsCardItem({ parsed, readOnly }: { parsed: ParsedOptionsItem; read
     setSentLocal(trimmedNote);
     sendUserText?.(trimmedNote);
   };
+  const deferSingleSend = !parsed.multi && (noteOpen || picked.size > 0);
   return (
     <div ref={cardRef} className="oc-surface-card my-2.5 flex flex-col gap-3 rounded-2xl p-3.5 not-prose">
       {(parsed.question || parsed.options.length > 0) && (
@@ -937,7 +771,7 @@ function OptionsCardItem({ parsed, readOnly }: { parsed: ParsedOptionsItem; read
       )}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {parsed.options.map((o, i) => {
-          const chosen = parsed.multi || grouped ? picked.has(i) : sentText === o.label || (trimmedNote ? sentText === formatPick(o.label) : false);
+          const chosen = parsed.multi || grouped || deferSingleSend ? picked.has(i) : sentText === o.label || (trimmedNote ? sentText === formatPick(o.label) : false);
           const canClick = interactive && !blockedByBusy;
           const badgeChar = i < 26 ? String.fromCharCode(65 + i) : String(i + 1);
           return (
@@ -988,14 +822,15 @@ function OptionsCardItem({ parsed, readOnly }: { parsed: ParsedOptionsItem; read
             >
               {noteOpen ? "收起补充说明" : "补充说明后再发"}
             </button>
-            {parsed.multi && (
+            {(parsed.multi || deferSingleSend) && (
               <button
                 type="button"
+                data-testid={parsed.multi ? undefined : "options-confirm-single"}
                 disabled={picked.size === 0 || blockedByBusy}
-                onClick={confirmMulti}
+                onClick={confirmSelection}
                 className="oc-btn-tactile oc-btn-accent-craft ml-auto rounded-lg bg-accent px-3.5 py-1.5 text-meta font-medium text-accent-fg transition-opacity disabled:opacity-40 [@media(hover:none)]:min-h-11"
               >
-                确认选择{picked.size > 0 ? `(${picked.size})` : ""}
+                {parsed.multi ? `确认选择${picked.size > 0 ? `(${picked.size})` : ""}` : "发送选择"}
               </button>
             )}
           </div>
@@ -1015,12 +850,17 @@ function OptionsCardItem({ parsed, readOnly }: { parsed: ParsedOptionsItem; read
                 }}
                 onKeyDown={(e) => {
                   if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" && !parsed.multi && picked.size === 0 && trimmedNote) {
-                    e.preventDefault();
-                    sendCustomNote();
+                  if (e.key === "Enter") {
+                    if (picked.size > 0) {
+                      e.preventDefault();
+                      confirmSelection();
+                    } else if (!parsed.multi && trimmedNote) {
+                      e.preventDefault();
+                      sendCustomNote();
+                    }
                   }
                 }}
-                placeholder="选填：输入补充要求，点上方选项将一并带出"
+                placeholder="选填：先点选上方选项并输入补充要求，再点击发送"
                 className="oc-field-control min-w-0 flex-1 rounded-lg border border-border-control/30 px-3 py-1.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
               />
               {trimmedNote && (

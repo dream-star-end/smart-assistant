@@ -1,13 +1,19 @@
 import type { PaneRequest, PaneTab } from "../lib/chat/inspectorState";
 import type { OrgSection } from "../components/org/orgShared";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "../components/sidebar/PendingDecisionsDock";
-import type { SidebarProps } from "../components/sidebar/sidebarTypes";
+import type { InitialSessionListStatus, SidebarProps } from "../components/sidebar/sidebarTypes";
 import type { ToolLike } from "../components/tool/format";
 import type { useLiveTerminals } from "../lib/liveTerminals";
 import { DEFAULT_MANAGE_TAB, type ManageTab } from "../lib/manageTabs";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import {
+  type RuntimeCapabilityFlags,
+  isConnectorsFeatureEnabled,
+  isOrgFeatureEnabled,
+  isSitesFeatureEnabled,
+  isTaskboardEnabled,
+} from "../lib/taskboardFeature";
 import type { ChatProject, InboxUnreadByCategory, Session, User } from "../lib/types";
 import { type BoardViewParam, type PluginsSkillsRouteTab, preferredBoardView } from "./useAppRoute";
 import type { UseChatSocket } from "./useChatSocket";
@@ -40,6 +46,8 @@ export type AppSidebarPropsInput = {
   pluginsAlertCount?: number;
   mediaTasksAvailable: boolean | null;
   studioAvailable: boolean;
+  /** 可选：GET /api/features 运行时能力开关（缺省读取动态快照 / 编译期默认值）。 */
+  serverFeatures?: RuntimeCapabilityFlags | null;
   changelog?: { latestVersion?: string | null; hasUnread?: boolean };
   liveTerminal: ReturnType<typeof useLiveTerminals>["liveTerminal"];
   sessionNeedsYou: (id: string) => SessionNeedsYouKind | null;
@@ -84,7 +92,10 @@ export type AppSidebarPropsInput = {
     | "loadMoreSessions"
     | "loadArchivedSessions"
     | "searchSessionMessages"
-  >;
+  > & {
+    initialListStatus?: InitialSessionListStatus;
+    retryInitialList?: () => void;
+  };
   chatProjects: {
     projects: ChatProject[];
     collapsedIds: Set<string>;
@@ -142,7 +153,7 @@ function buildSidebarLiveBrowserOpener(input: AppSidebarPropsInput) {
 }
 
 function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
-  if (input.demo || !TASKBOARD_ENABLED) return undefined;
+  if (input.demo || !isTaskboardEnabled(input.serverFeatures)) return undefined;
   return (ticketRef?: string) => {
     input.overlays.setMobileNavOpen(false);
     const ref = typeof ticketRef === "string" ? ticketRef.trim() : "";
@@ -163,6 +174,9 @@ function buildSidebarWorkspaceNav(
   closeMobileThen: (fn?: () => void) => (() => void) | undefined,
 ): SidebarProps["workspaceNav"] {
   const { demo, pluginsSkillsOpen, pluginsSkillsTab, navActions, overlays } = input;
+  const taskboardEnabled = isTaskboardEnabled(input.serverFeatures);
+  const sitesEnabled = isSitesFeatureEnabled(input.serverFeatures);
+  const connectorsEnabled = isConnectorsFeatureEnabled(input.serverFeatures);
   const derivedPendingApprovalCount = demo
     ? 0
     : (input.pendingApprovalCount ??
@@ -180,23 +194,27 @@ function buildSidebarWorkspaceNav(
           input.openPluginsSkills ? input.openPluginsSkills("skills") : navActions.openManage("skills"),
         ),
     isSkillsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab === "skills"),
-    onOpenPlugins: demo
-      ? undefined
-      : closeMobileThen(() =>
-          input.openPluginsSkills
-            ? input.openPluginsSkills("plugins")
-            : navActions.openManage("connectors"),
-        ),
-    isPluginsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab !== "skills"),
-    isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
+    onOpenPlugins:
+      demo || !connectorsEnabled
+        ? undefined
+        : closeMobileThen(() =>
+            input.openPluginsSkills
+              ? input.openPluginsSkills("plugins")
+              : navActions.openManage("connectors"),
+          ),
+    isPluginsActive: connectorsEnabled && Boolean(pluginsSkillsOpen && pluginsSkillsTab !== "skills"),
+    isPluginsSkillsActive: Boolean(
+      pluginsSkillsOpen && (pluginsSkillsTab === "skills" || connectorsEnabled),
+    ),
     onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
     isLibraryActive: Boolean(input.libraryOpen),
     onOpenBoard: buildSidebarBoardOpener(input),
-    boardActive: TASKBOARD_ENABLED && input.boardOpen,
-    tasksBadgeCount: TASKBOARD_ENABLED ? derivedPendingApprovalCount : 0,
-    pluginsBadgeCount: demo ? 0 : (input.pluginsAlertCount ?? 0),
-    onOpenSites: demo ? undefined : closeMobileThen(() => input.openSites(null)),
-    sitesActive: input.sitesOpen,
+    boardActive: taskboardEnabled && input.boardOpen,
+    tasksBadgeCount: taskboardEnabled ? derivedPendingApprovalCount : 0,
+    pluginsBadgeCount: demo || !connectorsEnabled ? 0 : (input.pluginsAlertCount ?? 0),
+    onOpenSites:
+      demo || !sitesEnabled ? undefined : closeMobileThen(() => input.openSites(null)),
+    sitesActive: sitesEnabled && input.sitesOpen,
     onOpenPalette: closeMobileThen(() => overlays.setPaletteOpen(true)),
   };
 }
@@ -206,6 +224,7 @@ function buildSidebarAccountProps(
   closeMobileThen: (fn?: () => void) => (() => void) | undefined,
 ): SidebarProps["account"] {
   const { demo, user, navActions, overlays, inbox, changelog } = input;
+  const orgEnabled = isOrgFeatureEnabled(input.serverFeatures);
   return {
     user,
     credits: user?.credits ?? null,
@@ -223,7 +242,8 @@ function buildSidebarAccountProps(
       : closeMobileThen(() => navActions.openSettings("preferences", { mobileLanding: "home" })),
     onOpenFeedback: demo ? undefined : closeMobileThen(() => navActions.openSettings("feedback")),
     onOpenTutorial: demo ? undefined : closeMobileThen(() => navActions.openTutorial()),
-    onOpenOrg: demo || !user ? undefined : closeMobileThen(() => navActions.openOrg()),
+    onOpenOrg:
+      demo || !user || !orgEnabled ? undefined : closeMobileThen(() => navActions.openOrg()),
     onOpenMediaTasks:
       demo || input.mediaTasksAvailable === false
         ? undefined
@@ -282,14 +302,26 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput): SidebarProps 
           fn();
         }
       : undefined;
+  const taskboardEnabled = isTaskboardEnabled(input.serverFeatures);
+  const sitesEnabled = isSitesFeatureEnabled(input.serverFeatures);
+  const connectorsEnabled = isConnectorsFeatureEnabled(input.serverFeatures);
+  const orgEnabled = isOrgFeatureEnabled(input.serverFeatures);
   const inNonChatWorkspace = Boolean(
-    homeProject || input.boardOpen || input.sitesOpen || input.libraryOpen ||
-      input.expertsOpen || input.pluginsSkillsOpen || input.automationsOpen || input.memoryOpen || input.orgOpen,
+    homeProject ||
+      (taskboardEnabled && input.boardOpen) ||
+      (sitesEnabled && input.sitesOpen) ||
+      input.libraryOpen ||
+      input.expertsOpen ||
+      (input.pluginsSkillsOpen && (input.pluginsSkillsTab === "skills" || connectorsEnabled)) ||
+      input.automationsOpen ||
+      input.memoryOpen ||
+      (orgEnabled && input.orgOpen),
   );
   return {
     sessionData: {
       sessions: sessionList.sessions,
       activeId: inNonChatWorkspace ? undefined : input.activeId,
+      initialListStatus: sessionList.initialListStatus,
       hasMore: sessionList.hasMoreSessions,
       loadingMore: sessionList.loadingMoreSessions,
       loadMoreError: sessionList.loadMoreError,
@@ -317,6 +349,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput): SidebarProps 
       onBatch: sessionList.batchUpdateSessions,
       onLoadMore: sessionList.loadMoreSessions,
       onLoadArchived: sessionList.loadArchivedSessions,
+      onRetryInitialList: sessionList.retryInitialList,
       onSearchMessages: sessionList.searchSessionMessages,
       onMarkRead: unreadSessions.markRead,
     },

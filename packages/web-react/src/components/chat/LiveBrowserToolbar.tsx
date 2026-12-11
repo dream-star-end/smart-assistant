@@ -805,7 +805,7 @@ export function LiveBrowserToolbar({
                             takeoverLeaseMode === "exclusive"
                               ? "独占接管中"
                               : takeoverLeaseMode === "compat"
-                                ? "兼容接管（无独占锁）"
+                                ? "已接管（多人同时操作时可能互相覆盖）"
                                 : "已接管";
                           return title
                             ? `${prefix} · ${title}`

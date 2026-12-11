@@ -27,13 +27,18 @@ describe("isContinuationNudge(B4-SPEC §3.5)", () => {
     "在不在?",
     "进度呢",
     "  继续吧  ",
-    "1",
     "ping",
   ])("催促/续写类「%s」→ 命中", (text) => {
     expect(isContinuationNudge(text)).toBe(true);
   });
 
   test.each([
+    "1",
+    "2",
+    "3",
+    "1.",
+    "2.",
+    "3.",
     "继续优化第三段的措辞",
     "继续用 Python 实现",
     "另外帮我查一下 X",

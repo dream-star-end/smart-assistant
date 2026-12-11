@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { isSidebarSessionRunning } from "../../lib/sessionStatus";
 import type { ChatProject, Session } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button, StatusPill } from "../ui";
+import { Button, Skeleton, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
 import { ProjectRow } from "./ProjectRow";
 import { SessionRow } from "./SessionRow";
@@ -91,10 +91,46 @@ function renderHeaderItem(
   );
 }
 
+const SIDEBAR_SKELETON_WIDTHS = ["w-3/4", "w-1/2", "w-2/3", "w-3/5", "w-4/5"] as const;
+
+function renderSkeletonItem(item: Extract<FlatItem, { kind: "skeleton" }>): ReactNode {
+  const widthCls = SIDEBAR_SKELETON_WIDTHS[item.index % SIDEBAR_SKELETON_WIDTHS.length];
+  return (
+    <div
+      data-testid="sidebar-initial-skeleton-row"
+      className="flex h-full items-center gap-2.5 rounded-lg px-2.5"
+    >
+      {item.index === 0 && (
+        <output aria-busy="true" className="sr-only">
+          正在加载会话列表…
+        </output>
+      )}
+      <Skeleton className="size-2 shrink-0 rounded-full opacity-60" />
+      <Skeleton className={cn("h-3.5 rounded-md", widthCls)} />
+    </div>
+  );
+}
+
 function renderHintItem(
   item: Extract<FlatItem, { kind: "hint" }>,
   ctx: SidebarFlatRenderContext,
 ): ReactNode {
+  if (item.variant === "initial-error") {
+    return (
+      <div
+        role="alert"
+        data-testid="sidebar-initial-error"
+        className="flex h-full flex-col items-center justify-center gap-2.5 px-4 text-center"
+      >
+        <span className="text-body font-medium text-danger">{item.text}</span>
+        {ctx.sessionActions.onRetryInitialList && (
+          <Button variant="secondary" size="sm" onClick={ctx.sessionActions.onRetryInitialList}>
+            重试
+          </Button>
+        )}
+      </div>
+    );
+  }
   if (item.variant === "empty-all") {
     return (
       <div
@@ -312,6 +348,7 @@ function renderSearchHitItem(
 }
 
 export function renderSidebarFlatItem(item: FlatItem, ctx: SidebarFlatRenderContext): ReactNode {
+  if (item.kind === "skeleton") return renderSkeletonItem(item);
   if (item.kind === "header") return renderHeaderItem(item, ctx);
   if (item.kind === "hint") return renderHintItem(item, ctx);
   if (item.kind === "more") {
