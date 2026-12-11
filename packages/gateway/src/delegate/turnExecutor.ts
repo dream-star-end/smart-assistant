@@ -70,7 +70,8 @@ function createTimeoutWatchdog(
       let hasActiveBackgroundJobs = false
       // Only probe bg job snapshots when the base idle window is exceeded and no runner tool is pending.
       if (pendingToolCalls === 0 && now - Math.max(lastActivityAt, lastToolOrJobHeartbeatAt) > timeoutConfig.idleTimeoutMs) {
-        const bgJobs = listSessionBgCommands(session.peerId || session.sessionKey)
+        const bgSessionId = session.peerId || session.sessionKey
+        const bgJobs = bgSessionId ? listSessionBgCommands(bgSessionId) : []
         if (bgJobs.length > 0) {
           hasActiveBackgroundJobs = true
           for (const job of bgJobs) {
