@@ -703,7 +703,7 @@ export interface SitePayRepo {
   resolvePatrolAlertTx(input: ResolvePatrolAlertTxInput): Promise<SitePayPatrolAlertRow>
   applyPublishDiffDecisionTx(
     input: PublishDiffDecisionTxInput,
-  ): Promise<{ config: SitePayConfigRow; application: SitePayApplicationRow; alert: SitePayPatrolAlertRow | null }>
+  ): Promise<{ config: SitePayConfigRow; application: SitePayApplicationRow | null; alert: SitePayPatrolAlertRow | null }>
 }
 
 // ─── Row Mappers & Helpers ───────────────────────────────────────────────────
@@ -1221,11 +1221,10 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         const serverApiChanged = String(row.approved_server_api_sha256 ?? '') !== input.serverApiSha256
         if (!contentChanged && !serverApiChanged) return false
 
-        // #05: Mark pending_re_review_state='publishing' so sweeper does NOT review old PG revision before commit
+        // Track pending advisory diff check in state='publishing' without interrupting live payment_status
         await client.query(
           `UPDATE site_payment_configs
-              SET payment_status = 're_review_required',
-                  pending_re_review_revision = $2,
+              SET pending_re_review_revision = $2,
                   pending_re_review_state = 'publishing',
                   re_review_attempts = 0,
                   re_review_last_error = NULL,
@@ -1644,15 +1643,16 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         if (cfg.retiring) {
           throw new SitePayError(403, 'SITE_PAY_SITE_RETIRING', '该站点已进入退役删站流程，无法收款')
         }
-        if (cfg.paymentStatus !== 'approved' || cfg.pendingReReviewRevision !== null) {
+        if (cfg.paymentStatus !== 'approved') {
           throw new SitePayError(
             403,
             'SITE_PAY_RE_REVIEW_REQUIRED',
-            '该站点尚未通过支付审批或当前有待复审版本，无法创建收款单',
+            '该站点尚未通过支付审批或已被管理员暂停，无法创建收款单',
           )
         }
 
-        // #05: Re-read authoritative site row inside tx and verify Edge revision/hash + PG hashes == approved hashes
+        // #05: Re-read authoritative site row inside tx and verify Edge revision/hash matches current PG site row
+        // (site updates no longer auto-block checkout; only explicit human status changes pause checkout)
         const siteRes = await client.query<{
           content_sha256: string
           server_api_sha256: string
@@ -1669,16 +1669,13 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         }
         const pgEdgeRev = Number(curSite.edge_revision)
         if (
-          !cfg.approvedContentSha256 ||
           input.edgeRevision !== pgEdgeRev ||
-          input.edgeContentSha256 !== cfg.approvedContentSha256 ||
-          curSite.content_sha256 !== cfg.approvedContentSha256 ||
-          curSite.server_api_sha256 !== (cfg.approvedServerApiSha256 ?? '')
+          input.edgeContentSha256 !== curSite.content_sha256
         ) {
           throw new SitePayError(
             403,
             'SITE_PAY_RE_REVIEW_REQUIRED',
-            '运行中的 Edge 版本或站点指纹与核准版本不一致，需重新完成支付复审后才可收款',
+            '运行中的 Edge 版本与站点当前版本不一致，请稍后重试',
           )
         }
 
@@ -2137,26 +2134,19 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         }
         if (!input.shouldAlert) return null
 
-        await client.query(
-          `UPDATE site_payment_configs
-              SET settlement_frozen = TRUE,
-                  frozen_reason = $2,
-                  updated_at = $3
-            WHERE site_id = $1`,
-          [input.siteId, input.freezeReason || 'L1 实时风控命中', input.now.toISOString()],
-        )
+        // Advisory-only L1 alert: never auto-freeze settlement; admin decides manually.
         const alertRes = await client.query(
           `INSERT INTO site_pay_patrol_alerts (
              site_id, slug, owner_user_id, source, severity, status,
              title, plain_summary, evidence, auto_action, created_at, updated_at
-           ) VALUES ($1, $2, $3, 'l1_realtime', 'high', 'open', $4, $5, $6::jsonb, 'settlement_frozen', $7, $7)
+           ) VALUES ($1, $2, $3, 'l1_realtime', 'high', 'open', $4, $5, $6::jsonb, NULL, $7, $7)
            RETURNING *`,
           [
             input.siteId,
             input.slug,
             String(input.ownerUserId),
-            input.alertTitle || 'L1 实时风控异常',
-            input.alertSummary || input.freezeReason || 'L1 实时风控命中',
+            input.alertTitle || '站点交易出现异常波动，建议人工核查',
+            input.alertSummary || '系统检测到近期交易异常波动，仅作提醒，未自动冻结或暂停收款。',
             JSON.stringify(input.alertEvidence ?? {}),
             input.now.toISOString(),
           ],
@@ -3175,22 +3165,18 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
           throw new SitePayError(404, 'SITE_PAY_CONFIG_NOT_FOUND', '该站点尚未配置支付接入')
         }
         const beforeFrozen = Boolean(cfgRes.rows[0]!.settlement_frozen)
-        const freezeNow = Boolean(input.shouldFreezeSettlement || input.riskLevel === 'red')
 
+        // Advisory-only L3 patrol: record status only, NEVER auto-freeze settlement.
         await client.query(
           `UPDATE site_payment_configs
               SET last_patrol_at = $2,
                   last_patrol_status = $3,
-                  settlement_frozen = CASE WHEN $4 THEN TRUE ELSE settlement_frozen END,
-                  frozen_reason = CASE WHEN $4 THEN $5 ELSE frozen_reason END,
                   updated_at = $2
             WHERE site_id = $1`,
           [
             input.siteId,
             input.now.toISOString(),
             input.riskLevel,
-            freezeNow,
-            `L3 巡检高危自动熔断：${input.title}`,
           ],
         )
 
@@ -3200,7 +3186,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
             `INSERT INTO site_pay_patrol_alerts (
                site_id, slug, owner_user_id, source, severity, status,
                title, plain_summary, evidence, auto_action, created_at, updated_at
-             ) VALUES ($1, $2, $3, 'l3_periodic', $4, 'open', $5, $6, $7::jsonb, $8, $9, $9)
+             ) VALUES ($1, $2, $3, 'l3_periodic', $4, 'open', $5, $6, $7::jsonb, NULL, $8, $8)
              RETURNING *`,
             [
               input.siteId,
@@ -3210,7 +3196,6 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
               input.title,
               input.plainSummary,
               JSON.stringify(input.evidence),
-              freezeNow ? 'settlement_frozen' : null,
               input.now.toISOString(),
             ],
           )
@@ -3225,7 +3210,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
             before: { settlementFrozen: beforeFrozen },
             after: {
               riskLevel: input.riskLevel,
-              settlementFrozen: beforeFrozen || freezeNow,
+              settlementFrozen: beforeFrozen,
               alertId: alert?.id ?? null,
             },
             ip: input.ip ?? null,
@@ -3945,11 +3930,12 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         }
         const before = mapConfigRow(cfgRes.rows[0] as Record<string, unknown>)
 
+        let restoreSyncHashes: { contentSha256: string; serverApiSha256: string } | null = null
         if (input.action === 'restore') {
           if (before.retiring) {
             throw new SitePayError(409, 'SITE_PAY_SITE_RETIRING', '该站点已进入退役删站流程，禁止恢复')
           }
-          if (!before.approvedApplicationId || !before.approvedContentSha256) {
+          if (!before.approvedApplicationId) {
             throw new SitePayError(
               409,
               'SITE_PAY_RESTORE_NO_APPROVED_VERSION',
@@ -3961,16 +3947,13 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
             [input.siteId],
           )
           const curSite = siteRes.rows[0]
-          if (
-            !curSite ||
-            curSite.content_sha256 !== before.approvedContentSha256 ||
-            curSite.server_api_sha256 !== (before.approvedServerApiSha256 ?? '')
-          ) {
-            throw new SitePayError(
-              409,
-              'SITE_PAY_RESTORE_HASH_MISMATCH',
-              '当前站点版本指纹与历史核准版本不一致，禁止直接恢复，请重新审批当前版本',
-            )
+          if (!curSite) {
+            throw new SitePayError(404, 'SITE_NOT_FOUND', '对应站点不存在')
+          }
+          // Admin manual restore explicitly approves the site's current version and clears any legacy pending state.
+          restoreSyncHashes = {
+            contentSha256: curSite.content_sha256,
+            serverApiSha256: curSite.server_api_sha256,
           }
         }
 
@@ -4020,6 +4003,10 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
                   frozen_reason = $4,
                   single_limit_cents = $5,
                   daily_limit_cents = $6,
+                  approved_content_sha256 = COALESCE($8, approved_content_sha256),
+                  approved_server_api_sha256 = COALESCE($9, approved_server_api_sha256),
+                  pending_re_review_revision = CASE WHEN $10 THEN NULL ELSE pending_re_review_revision END,
+                  pending_re_review_state = CASE WHEN $10 THEN NULL ELSE pending_re_review_state END,
                   updated_at = $7
             WHERE site_id = $1
             RETURNING site_id, slug, owner_user_id::text AS owner_user_id,
@@ -4040,6 +4027,9 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
             nextSingle.toString(),
             nextDaily.toString(),
             input.now.toISOString(),
+            restoreSyncHashes?.contentSha256 ?? null,
+            restoreSyncHashes?.serverApiSha256 ?? null,
+            input.action === 'restore',
           ],
         )
         const after = mapConfigRow(updRes.rows[0] as Record<string, unknown>)
@@ -4429,57 +4419,21 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
           curSite!.content_sha256 === input.contentSha256 &&
           curSite!.server_api_sha256 === input.serverApiSha256
 
-        const canAutoRenew =
+        const canSyncBaseline =
           input.autoRenew &&
           !curCfg.retiring &&
           revisionMatchesPending &&
           versionStillCurrent &&
-          (curCfg.paymentStatus === 'approved' || curCfg.paymentStatus === 're_review_required')
-
-        const appStatus: SitePayApplicationStatus = canAutoRenew ? 'auto_renewed' : 'pending_admin'
-        const appRes = await client.query(
-          `INSERT INTO site_payment_applications (
-             site_id, slug, owner_user_id, trigger_kind,
-             business_summary, pricing_desc, refund_policy, contact_info,
-             content_sha256, server_api_sha256, edge_revision, review_version,
-             status, ai_model, ai_risk_level, ai_recommendation, ai_summary, ai_findings,
-             ai_reviewed_at, created_at, updated_at
-           ) VALUES (
-             $1, $2, $3, 'publish_diff',
-             $4, '沿用原核准定价', '沿用原核准退款承诺', '沿用原核准联系方式',
-             $5, $6, $7, 1,
-             $8, $9, $10, $11, $12, $13::jsonb,
-             $14, $14, $14
-           )
-           RETURNING *`,
-          [
-            input.siteId,
-            input.slug,
-            String(input.ownerUserId),
-            input.approvedPurpose || '发版指纹变更复检',
-            input.contentSha256,
-            input.serverApiSha256,
-            input.edgeRevision,
-            appStatus,
-            input.aiModel,
-            input.aiRiskLevel,
-            input.aiRecommendation,
-            input.aiSummary,
-            JSON.stringify(input.aiFindings),
-            input.now.toISOString(),
-          ],
-        )
-        const application = mapApplicationRow(appRes.rows[0] as Record<string, unknown>)
+          curCfg.paymentStatus === 'approved'
 
         let cfgRes
         if (!revisionMatchesPending) {
           // A newer publish revision superseded this diff job: NEVER clear pending_re_review_revision!
           cfgRes = { rows: cfgLock.rows }
-        } else if (canAutoRenew) {
+        } else if (canSyncBaseline) {
           cfgRes = await client.query(
             `UPDATE site_payment_configs
-                SET payment_status = 'approved',
-                    approved_content_sha256 = $2,
+                SET approved_content_sha256 = $2,
                     approved_server_api_sha256 = $3,
                     approved_content_summary = COALESCE($4, approved_content_summary),
                     approved_script_sha256 = COALESCE($5, approved_script_sha256),
@@ -4508,30 +4462,11 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
               input.now.toISOString(),
             ],
           )
-        } else if (curCfg.paymentStatus === 'suspended' || curCfg.paymentStatus === 'revoked' || curCfg.retiring) {
+        } else {
+          // Advisory-only: clear pending revision queue WITHOUT altering payment_status or settlement_frozen.
           cfgRes = await client.query(
             `UPDATE site_payment_configs
                 SET pending_re_review_revision = NULL,
-                    pending_re_review_state = NULL,
-                    updated_at = $2
-              WHERE site_id = $1
-              RETURNING site_id, slug, owner_user_id::text AS owner_user_id,
-                        payment_status, settlement_frozen, frozen_reason,
-                        single_limit_cents::text AS single_limit_cents,
-                        daily_limit_cents::text AS daily_limit_cents,
-                        approved_application_id, approved_content_sha256, approved_server_api_sha256,
-                        approved_content_summary, approved_script_sha256,
-                        approved_purpose, approved_at, last_patrol_at, last_patrol_status,
-                        pending_re_review_revision, pending_re_review_state,
-                        re_review_attempts, re_review_last_error, retiring,
-                        created_at, updated_at`,
-            [input.siteId, input.now.toISOString()],
-          )
-        } else {
-          cfgRes = await client.query(
-            `UPDATE site_payment_configs
-                SET payment_status = 're_review_required',
-                    pending_re_review_revision = NULL,
                     pending_re_review_state = NULL,
                     re_review_attempts = 0,
                     re_review_last_error = NULL,
@@ -4553,19 +4488,19 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         const config = mapConfigRow(cfgRes.rows[0] as Record<string, unknown>)
 
         let alert: SitePayPatrolAlertRow | null = null
-        if (!canAutoRenew) {
+        if (revisionMatchesPending && !canSyncBaseline) {
           const alertRes = await client.query(
             `INSERT INTO site_pay_patrol_alerts (
                site_id, slug, owner_user_id, source, severity, status,
                title, plain_summary, evidence, auto_action, created_at, updated_at
-             ) VALUES ($1, $2, $3, 'publish_diff', $4, 'open', $5, $6, $7::jsonb, 'downgraded_to_re_review_required', $8, $8)
+             ) VALUES ($1, $2, $3, 'publish_diff', $4, 'open', $5, $6, $7::jsonb, NULL, $8, $8)
              RETURNING *`,
             [
               input.siteId,
               input.slug,
               String(input.ownerUserId),
               input.aiRiskLevel === 'red' ? 'high' : 'warn',
-              input.alertTitle || '站点发版变更触发支付复审门禁',
+              input.alertTitle || '站点发版内容有变动，建议人工看一眼',
               input.alertSummary || input.aiSummary,
               JSON.stringify(input.alertEvidence ?? {}),
               input.now.toISOString(),
@@ -4574,7 +4509,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
           alert = mapAlertRow(alertRes.rows[0] as Record<string, unknown>)
         }
 
-        return { config, application, alert }
+        return { config, application: null, alert }
       }, resolvePool())
     },
   }
