@@ -108,7 +108,6 @@ function makeTurnOpts(clientMessageId: string): ExtractedTurnOptions {
     safeEffortLevel: undefined,
     safeModel: 'antigravity-gemini-4-neon',
     safeModelSwitchId: undefined,
-    safeConversationMode: 'default',
     safeRequestId: `req-${clientMessageId}`,
     safeClientMessageId: clientMessageId,
     safeWorkspaceMode: undefined,

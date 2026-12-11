@@ -7,6 +7,7 @@ import type { ChatProject, Message, Session } from "../../lib/types";
 import type { ProjectRoute } from "../../hooks/useAppRoute";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { DialogFallback } from "../DialogFallback";
+import { ActiveCronOriginSessionContext } from "../../hooks/useCronOriginSessionContext";
 import { Button, Sheet, Spinner } from "../ui";
 import { WorkspaceBackToChatContext } from "../ui/WorkspacePageShell";
 import { SwarmBoardDrawer } from "./lazyTimelineCards";
@@ -403,13 +404,19 @@ function renderCatalogWorkspacesBranch(
 
 export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
   const { views, demo, auth, homeProject, projectHome } = props;
+  const activeSessionRow = props.activeId ? props.sessions.find((s) => s.id === props.activeId) : undefined;
+  const activeAgentId = (activeSessionRow?.agentId || props.agentId || "main").trim() || "main";
+  const activeWebchatSessionKey =
+    !demo && props.activeId ? `agent:${activeAgentId}:webchat:dm:${props.activeId}` : null;
   const backToChatValue = {
     onBackToChat: () => props.setBoardOpen(false),
     hasActiveSession: Boolean(props.activeId),
   };
   const withBackToChat = (node: ReactNode) => (
     <WorkspaceBackToChatContext.Provider value={backToChatValue}>
-      {node}
+      <ActiveCronOriginSessionContext.Provider value={activeWebchatSessionKey}>
+        {node}
+      </ActiveCronOriginSessionContext.Provider>
     </WorkspaceBackToChatContext.Provider>
   );
 
@@ -446,10 +453,12 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
 
   if (props.automationsOpen && !demo && auth) {
     return (
-      <LazyBoundary fallback={<views.SplashFallback />}>
-        <views.AutomationsWorkspaceView
-          auth={auth}
-          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+      <ActiveCronOriginSessionContext.Provider value={activeWebchatSessionKey}>
+        <LazyBoundary fallback={<views.SplashFallback />}>
+          <views.AutomationsWorkspaceView
+            auth={auth}
+            currentSessionKey={activeWebchatSessionKey}
+            onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
           sessionUnreadCount={props.unreadCount}
@@ -458,10 +467,11 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
             props.handleNew();
             props.setComposerPrefill({ text, nonce: Date.now() });
           }}
-          onOpenHelp={props.onOpenHelp}
-          onRequireLogin={props.onRequireLogin}
-        />
-      </LazyBoundary>
+            onOpenHelp={props.onOpenHelp}
+            onRequireLogin={props.onRequireLogin}
+          />
+        </LazyBoundary>
+      </ActiveCronOriginSessionContext.Provider>
     );
   }
   if (props.memoryOpen && !demo && auth) {

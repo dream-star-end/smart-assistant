@@ -10,6 +10,7 @@ import type {ModelSwitchCostRequest} from '@openclaude/protocol/browser';
  * exact position the statements had, so React hook order and every value are unchanged.
  */
 import { useEffect, useRef, useCallback, useState } from "react";
+import { FORCED_UNATTENDED_SWITCH_SUFFIX, isForcedUnattendedModel } from "../lib/engineCapabilityHints";
 import { resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
 import { freshSessionRequiredForSwitch, freshSessionSwitchNotice, modelSwitchCompactionReason } from "../lib/modelSwitch";
 import { readSessionServiceTier, writeSessionServiceTier } from "../lib/sessionServiceTier";
@@ -248,7 +249,13 @@ export function useSessionModelAndCollab({
         // 成功反馈只挂用户主动切换路径:boot 恢复模型偏好走上方 resolveSessionModel 的
         // setModelId,不经过 commit,不会误报。失败面已有 toast(压缩失败)或 server-wins
         // 盖回,成功此前静默;压缩切换(prepareModelSwitch)带明确等待,给压缩语义文案。
-        const displayName = models.find((m) => m.id === id)?.display_name ?? id;
+        const targetRow = models.find((m) => m.id === id);
+        const sourceRow = modelId ? models.find((m) => m.id === modelId) : undefined;
+        const enteredForcedUnattended =
+          Boolean(modelId) &&
+          !isForcedUnattendedModel(sourceRow, modelId) &&
+          isForcedUnattendedModel(targetRow, id);
+        const displayName = targetRow?.display_name ?? id;
         const baseToast = modelSwitchId
           ? `已压缩上下文并切换到 ${displayName}`
           : `已切换到 ${displayName}`;
@@ -256,7 +263,9 @@ export function useSessionModelAndCollab({
           ? wasSwarmRunning
             ? `${baseToast}（当前蜂群仍在后台运行，新消息将以单人模式发送）`
             : `${baseToast}（已自动关闭蜂群模式）`
-          : baseToast;
+          : enteredForcedUnattended
+            ? `${baseToast}${FORCED_UNATTENDED_SWITCH_SUFFIX}`
+            : baseToast;
         toast(toastText, "success");
         if (demo) return;
         if (!sid) return;

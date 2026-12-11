@@ -11,6 +11,7 @@ import {
   isCronIsolatedSessionKey,
   parseOriginWebchatSessionKey,
   resolveCronOriginInjectPayload,
+  resolveCronOriginStampRequest,
 } from '../cronOriginSession.js'
 
 describe('parseOriginWebchatSessionKey', () => {
@@ -177,5 +178,55 @@ describe('cron origin ids', () => {
       ids.add(id)
     }
     assert.equal(ids.size, 5)
+  })
+})
+
+describe('resolveCronOriginStampRequest', () => {
+  it('accepts sourceSessionKey as well as originSessionKey for live webchat DM and rejects non-webchat', () => {
+    const webKey = 'agent:main:webchat:dm:sess-web-1'
+    const liveMap = new Map<string, { userId?: string }>([[webKey, { userId: 'u-42' }]])
+
+    const viaSource = resolveCronOriginStampRequest({
+      rawSourceSessionKey: webKey,
+      getLiveSession: (k) => liveMap.get(k),
+      containerUserId: 'u-42',
+    })
+    assert.deepEqual(viaSource, {
+      ok: true,
+      resume: 'origin-session',
+      sourceSessionKey: webKey,
+      sourceUserId: 'u-42',
+    })
+
+    const viaOrigin = resolveCronOriginStampRequest({
+      rawOriginSessionKey: webKey,
+      getLiveSession: (k) => liveMap.get(k),
+      containerUserId: 'u-42',
+    })
+    assert.equal(viaOrigin.ok, true)
+
+    // Cross-channel non-webchat key stays rejected (cross-channel delivery uses job.deliver)
+    const nonWebchat = resolveCronOriginStampRequest({
+      rawSourceSessionKey: 'agent:main:wechat:dm:wx-1',
+      getLiveSession: () => ({ userId: 'u-42' }),
+      containerUserId: 'u-42',
+    })
+    assert.equal(nonWebchat.ok, false)
+    if (!nonWebchat.ok) assert.equal(nonWebchat.status, 400)
+
+    // Existing origin-session job edited without re-sending session key preserves existing sourceSessionKey
+    const preserved = resolveCronOriginStampRequest({
+      existingResume: 'origin-session',
+      existingSourceSessionKey: webKey,
+      existingSourceUserId: 'u-42',
+      getLiveSession: () => undefined,
+      containerUserId: 'u-42',
+    })
+    assert.deepEqual(preserved, {
+      ok: true,
+      resume: 'origin-session',
+      sourceSessionKey: webKey,
+      sourceUserId: 'u-42',
+    })
   })
 })

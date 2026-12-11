@@ -376,6 +376,7 @@ export function finalizeSubmitReplayAndState(args: {
   session._currentDispatch = undefined
   session._turnCreditBudgetFen = undefined
   session._turnReadOnly = undefined
+  session._turnPermissionMode = undefined
   session._turnInternalCompact = undefined
   session._turnServiceTier = undefined
   session._antigravitySwarmCompaction = undefined

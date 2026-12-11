@@ -362,6 +362,9 @@ function submitEngineTurnAttempt(args: {
     submittedTurn = session.runner.submitTurn({
       input: params.userTextOrBlocks,
       readOnly: session._turnReadOnly === true,
+      ...(session._turnPermissionMode !== undefined
+        ? { permissionMode: session._turnPermissionMode }
+        : {}),
       serviceTier: session._turnServiceTier ?? null,
       ...(params.queueTurn ? { queueTurn: true } : {}),
       requestId: params.requestId,

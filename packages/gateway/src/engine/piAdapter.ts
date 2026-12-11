@@ -18,12 +18,14 @@ import { createLogger } from '../logger.js'
 import { buildPromptContext } from '../promptSlots.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
-import type {
-  EngineAdapter,
-  EngineCapabilities,
-  EngineTurnRun,
-  NativeModelHandoffArtifact,
-  TurnParams,
+import {
+  observeForcedUnattendedPermissionMode,
+  type EngineAdapter,
+  type EngineCapabilities,
+  type EngineTurnRun,
+  type NativeModelHandoffArtifact,
+  type PermissionModeDegradationNotice,
+  type TurnParams,
 } from './engineAdapter.js'
 import type { PartialSnapshot, TurnSummary } from './engineEvents.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
@@ -108,7 +110,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   private active: PiTurnContext | null = null
   private readonly settlementHost: PiTurnSettlementHost
   private readonly skipAuthPrecheck: boolean
-  lastActivityAt = 0
+  lastActivityAt = 0; permissionModeDegradation?: PermissionModeDegradationNotice
 
   constructor(opts: EngineCreateOpts, deps: { skipAuthPrecheck?: boolean } = {}) {
     super()
@@ -121,12 +123,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     this.currentModel = opts.model
     this.currentEffort = opts.effortLevel
     this.currentToolsets = opts.agentToolsets
-    if (opts.permissionMode && opts.permissionMode !== 'bypassPermissions') {
-      log.warn('pi engine is forced-unattended; requested permissionMode is ignored', {
-        sessionKey: opts.sessionKey,
-        permissionMode: opts.permissionMode,
-      })
-    }
+    observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: opts.sessionKey, requestedMode: opts.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     this.settlementHost = {
       clearActiveIf: (ctx) => {
         if (this.active === ctx) this.active = null
@@ -348,6 +345,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   }
 
   submitTurn(params: TurnParams): EngineTurnRun {
+    if (params.permissionMode !== undefined) observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: this.opts.sessionKey, requestedMode: params.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     let resolveSummary!: (summary: TurnSummary | null) => void
     const summary = new Promise<TurnSummary | null>((resolve) => {
       resolveSummary = resolve

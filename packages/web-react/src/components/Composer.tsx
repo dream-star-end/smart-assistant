@@ -15,7 +15,7 @@ import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { visibleGoalOf, type GoalSetInput } from "../lib/goalPresentation";
 import type { InputPrediction } from "../lib/inputCompletion";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
-import type { RepoSelection } from "../lib/types";
+import type { PublicModel, RepoSelection } from "../lib/types";
 import { cn } from "../lib/utils";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import {
@@ -38,16 +38,8 @@ import {
   type ComposerTrayItem,
 } from "./chat/composerTray";
 import { useImageEditActions } from "./chat/imageEditActions";
-import {
-  EnvironmentPrepBar,
-  renderAttachList,
-  renderContextChips,
-  renderExpertGoalRow,
-  renderReplyQuote,
-  renderTrayShell,
-  renderVoiceAndLightbox,
-  type ComposerActiveExpert,
-} from "./composer/ComposerBlocks";
+import { EnvironmentPrepBar, renderAttachList, renderContextChips, renderExpertGoalRow, renderReplyQuote, renderTrayShell, renderVoiceAndLightbox, type ComposerActiveExpert } from "./composer/ComposerBlocks";
+import { ImageCapabilityNotice } from "./composer/ImageCapabilityNotice";
 import {
   CIRCLE_TOOL_BTN_CLASS,
   renderComposerBottomToolbar,
@@ -168,6 +160,9 @@ export type ComposerProps = {
   onOpenPluginAuth?: (agent: Agent) => void;
   onInputFocus?: () => void;
   onInputFirstChar?: () => void;
+  activeModel?: Pick<PublicModel, "id" | "engine" | "supports_vision"> | null;
+  activeModelId?: string | null;
+  onOpenModelPicker?: () => void;
 };
 
 function renderSlashMenu(slash: ComposerSlashMenuState, selectedSkillNames: ReadonlySet<string>) {
@@ -690,6 +685,7 @@ export function Composer(props: ComposerProps) {
       )}
       {replyTo && renderReplyQuote(replyTo, onCancelReply)}
       {attachments.length > 0 && renderAttachList(att, annotate, annotateUnavailableReason)}
+      <ImageCapabilityNotice attachments={attachments} model={props.activeModel} modelId={props.activeModelId} onSwitchModel={props.onOpenModelPicker} />
       {hasMountedContext &&
         renderContextChips(
           mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles,

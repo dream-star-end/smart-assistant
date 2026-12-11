@@ -105,7 +105,6 @@ export interface InboundFrameInternals {
   modelSwitchId?: unknown
   effortLevel?: unknown
   serviceTier?: unknown
-  conversationMode?: unknown
   requestId?: unknown
   teamMode?: unknown
   swarmMode?: unknown
@@ -134,7 +133,6 @@ export interface ExtractedTurnOptions {
   safeEffortLevel: string | null | undefined
   safeModel: string | undefined
   safeModelSwitchId: string | undefined
-  safeConversationMode: 'default' | 'plan' | undefined
   safeRequestId: string | undefined
   safeClientMessageId: string | undefined
   safeWorkspaceMode: ReturnType<typeof import('@openclaude/protocol').parseSessionWorkspaceMode> | undefined

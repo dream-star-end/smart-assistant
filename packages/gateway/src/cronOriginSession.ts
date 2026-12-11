@@ -38,8 +38,10 @@ export function isCronIsolatedSessionKey(sessionKey: string): boolean {
 
 /**
  * Only a live webchat DM session key may be stamped as origin-session.
- * Rejects main/group/cron/malformed keys so a model cannot aim the job
- * at another conversation by passing a raw session id.
+ * Rejects main/group/cron/non-webchat/malformed keys so a model cannot aim the job
+ * at another conversation by passing a raw session id, and keeps master turn-tape
+ * injection strictly bound to webchat `client_sessions` (cross-channel WeChat/QQ/Telegram
+ * proactive pushes use `job.deliver` via `/api/cron/channels` instead).
  */
 export function parseOriginWebchatSessionKey(sessionKey: string): OriginWebchatSession | null {
   const trimmed = sessionKey.trim()
@@ -58,6 +60,81 @@ export function parseOriginWebchatSessionKey(sessionKey: string): OriginWebchatS
     channel: 'webchat',
     peerKind: 'dm',
     peerId: parsed.peerId,
+  }
+}
+
+export type CronOriginStampResult =
+  | {
+      ok: true
+      resume: 'origin-session'
+      sourceSessionKey: string
+      sourceUserId: string
+    }
+  | {
+      ok: false
+      status: 400 | 403
+      error: string
+    }
+
+/**
+ * Validate and stamp `resume: 'origin-session'` for POST /api/cron and PUT /api/cron/:id.
+ * Accepts either `originSessionKey` or `sourceSessionKey` from the request body (falling back
+ * to `existingSourceSessionKey` when editing an already-stamped origin-session job).
+ */
+export function resolveCronOriginStampRequest(args: {
+  rawOriginSessionKey?: unknown
+  rawSourceSessionKey?: unknown
+  existingResume?: string
+  existingSourceSessionKey?: string
+  existingSourceUserId?: string
+  getLiveSession: (sessionKey: string) => { userId?: string } | undefined
+  containerUserId?: string
+}): CronOriginStampResult {
+  const explicitKey =
+    typeof args.rawOriginSessionKey === 'string' && args.rawOriginSessionKey.trim()
+      ? args.rawOriginSessionKey
+      : typeof args.rawSourceSessionKey === 'string' && args.rawSourceSessionKey.trim()
+        ? args.rawSourceSessionKey
+        : ''
+  if (
+    !explicitKey &&
+    args.existingResume === 'origin-session' &&
+    typeof args.existingSourceSessionKey === 'string' &&
+    parseOriginWebchatSessionKey(args.existingSourceSessionKey)
+  ) {
+    return {
+      ok: true,
+      resume: 'origin-session',
+      sourceSessionKey: args.existingSourceSessionKey.trim(),
+      sourceUserId: args.existingSourceUserId || args.containerUserId || 'default',
+    }
+  }
+  const origin = parseOriginWebchatSessionKey(explicitKey)
+  const live = origin ? args.getLiveSession(origin.sessionKey) : undefined
+  if (!origin || !live) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'origin-session requires the current live webchat conversation; do not pass a session id',
+    }
+  }
+  if (
+    args.containerUserId &&
+    typeof live.userId === 'string' &&
+    live.userId !== args.containerUserId &&
+    live.userId !== 'default'
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'origin-session does not belong to this user',
+    }
+  }
+  return {
+    ok: true,
+    resume: 'origin-session',
+    sourceSessionKey: origin.sessionKey,
+    sourceUserId: (typeof live.userId === 'string' && live.userId) || args.containerUserId || 'default',
   }
 }
 

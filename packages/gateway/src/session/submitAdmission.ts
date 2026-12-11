@@ -19,6 +19,7 @@ import {
   type AgentDef,
   type IdentityCompatRuntimeContext,
 } from '@openclaude/storage'
+import { resolveForcedUnattendedPermissionDegradation } from '../engine/engineAdapter.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
 import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
@@ -459,8 +460,13 @@ export function buildIdentityRefreshOpts(
   }
 }
 
-export function applySubmitTurnFlags(session: AgentSession, opts: SubmitOpts | undefined): void {
+export function applySubmitTurnFlags(
+  session: AgentSession,
+  opts: SubmitOpts | undefined,
+  onEvent?: (e: SessionStreamEvent) => void,
+): void {
   session._turnReadOnly = opts?.readOnly === true
+  session._turnPermissionMode = opts?.permissionMode
   session._turnInternalCompact = opts?._internalCompact === true
   session._turnServiceTier = session._turnReadOnly
     ? null
@@ -468,6 +474,17 @@ export function applySubmitTurnFlags(session: AgentSession, opts: SubmitOpts | u
       ? opts.serviceTier
       : null
   session._antigravitySwarmCompaction = opts?.antigravitySwarmCompaction
+  if (opts?.permissionMode !== undefined) {
+    const notice = resolveForcedUnattendedPermissionDegradation(
+      session.runner.engineId,
+      session.runner.capabilities.permissionModel,
+      opts.permissionMode,
+    )
+    if (notice) {
+      session._permissionModeDegradation = notice
+      onEvent?.({ kind: 'turn_status', status: { status: 'working', detail: notice.message } })
+    }
+  }
   if (
     !sameRemoteExecutionBackend(
       session.runner.executionBackend,
