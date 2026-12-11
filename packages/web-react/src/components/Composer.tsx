@@ -337,7 +337,7 @@ export function Composer(props: ComposerProps) {
   );
   const [
     predHintId, predScrollTop, setPredScrollTop, , setPredComposing, setPredCaretAtEnd,
-    setPredDismissed, setPredDeletedTo, predGhostRest, predSendable, onPredShown,
+    setPredDismissed, setPredDeletedTo, predGhostRest, predSendable, onPredShown, acceptPred,
   ] = pred;
   const slash = useComposerSlashMenu(
     value, disabled, effectiveAuth, canGoal, Boolean(swarmSupported),
@@ -707,7 +707,9 @@ export function Composer(props: ComposerProps) {
                 large={fontSize === "large"}
                 hintId={predHintId}
                 scrollTop={predScrollTop}
+                coarsePointer={coarsePointer}
                 onShown={onPredShown}
+                onAccept={acceptPred}
               />
             </LazyBoundary>
           )}

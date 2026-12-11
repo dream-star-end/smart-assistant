@@ -14,24 +14,84 @@ const prediction: InputPrediction = {
 const flushFrames = () => act(async () => new Promise((r) => requestAnimationFrame(() => r(undefined))));
 
 // OCV5-375:助手在回答末尾写的 next 预测显示在空输入框里。不打字直接点发送就发出这句;
-// Tab / → 填入后再改,Esc 收起。输入框里不再有「填入」/「Tab」标记(round 2)。
+// 桌面端按 Tab / → 或点击行尾 Tab 填入后再改,触屏端点击行尾「填入」按钮填入后再改,Esc 收起。
 // 浅色字浮层是懒加载的(不进首屏包),出现要 findBy 等它加载。
 describe("Composer 输入预测", () => {
-  test("空输入框显示整句预测,占位符让位,没有「填入」/「Tab」标记;读屏通过 aria-describedby 读到", async () => {
+  test("空输入框显示整句预测,占位符让位,行尾显示可点击 Tab 按钮;读屏通过 aria-describedby 读到", async () => {
     render(<Composer onSend={() => {}} placeholder="和「全能助手」对话…" prediction={prediction} />);
     const ta = screen.getByLabelText("消息输入框");
     expect(await screen.findByTestId("composer-prediction")).toHaveTextContent(/^把木星的卫星也加上/);
     expect(ta).toHaveAttribute("placeholder", "");
-    expect(screen.queryByRole("button", { name: "采用输入预测" })).toBeNull();
-    // 浮层里只有浅色字(和读屏提示),没有按钮或小标
     const overlay = screen.getByTestId("composer-prediction");
-    expect(overlay.querySelectorAll("button")).toHaveLength(0);
+    const acceptBtn = screen.getByTestId("composer-prediction-accept");
+    expect(acceptBtn).toHaveTextContent("Tab");
+    expect(acceptBtn).toHaveAttribute("tabindex", "-1");
+    expect(acceptBtn).toHaveAccessibleName("填入预测文字以修改");
     expect([...overlay.querySelectorAll('[aria-hidden="true"]')].map((n) => n.textContent).join("")).toBe(
       "把木星的卫星也加上",
     );
     const hint = document.getElementById(ta.getAttribute("aria-describedby") ?? "");
     expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。直接发送就发出这句；按 Tab 填入后可以修改。");
     expect(screen.getByRole("button", { name: "发送" })).toHaveAttribute("aria-describedby", hint?.id);
+  });
+
+  test("桌面端点击行尾 Tab 按钮将预测填入输入框并聚焦光标至末尾，不直接发送", async () => {
+    const onSend = vi.fn();
+    render(<Composer onSend={onSend} prediction={prediction} />);
+    const ta = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+    const acceptBtn = await screen.findByTestId("composer-prediction-accept");
+    const mousedown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    acceptBtn.dispatchEvent(mousedown);
+    expect(mousedown.defaultPrevented).toBe(true);
+    fireEvent.click(acceptBtn);
+    expect(ta.value).toBe("把木星的卫星也加上");
+    expect(document.activeElement).toBe(ta);
+    expect(onSend).not.toHaveBeenCalled();
+    await flushFrames();
+    expect(ta.selectionStart).toBe(ta.value.length);
+    expect(screen.queryByTestId("composer-prediction")).toBeNull();
+  });
+
+  test("移动端(coarsePointer)行尾显示可点「填入」按钮，支持整句与输入中补全填入以便修改", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(pointer: coarse)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const onSend = vi.fn();
+      render(<Composer onSend={onSend} prediction={prediction} />);
+      const ta = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+      const acceptBtn = await screen.findByTestId("composer-prediction-accept");
+      expect(acceptBtn).toHaveTextContent("填入");
+      expect(acceptBtn.className).toContain("pointer-events-auto");
+      const hint = document.getElementById(ta.getAttribute("aria-describedby") ?? "");
+      expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。直接发送就发出这句；点「填入」后可以修改。");
+
+      fireEvent.click(acceptBtn);
+      expect(ta.value).toBe("把木星的卫星也加上");
+      expect(document.activeElement).toBe(ta);
+      expect(onSend).not.toHaveBeenCalled();
+      await flushFrames();
+      expect(ta.selectionStart).toBe(ta.value.length);
+
+      // 清空后输入前缀，移动端也能点击「填入」采纳候选补全
+      fireEvent.change(ta, { target: { value: "加上", selectionStart: 2, selectionEnd: 2 } });
+      const completeBtn = await screen.findByTestId("composer-prediction-accept");
+      expect(completeBtn).toHaveTextContent("填入");
+      expect(completeBtn).toHaveAccessibleName("补全预测文字");
+      fireEvent.click(completeBtn);
+      expect(ta.value).toBe("加上木星的四颗伽利略卫星");
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 
   test("不打字直接点发送 → 发出整句预测,输入框保持空", async () => {

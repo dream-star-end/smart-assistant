@@ -242,6 +242,8 @@ export function useComposerPrediction(
     if (!ghostRest) return;
     const next = value + ghostRest;
     setValue(next);
+    // 同步触发 focus，确保 iOS Safari 等移动端在用户点击手势栈内立即唤起软键盘，随后在 rAF 将光标置尾。
+    textareaRef.current?.focus();
     focusAtOffset(textareaRef, next.length);
   };
 
