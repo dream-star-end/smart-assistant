@@ -22,6 +22,7 @@ export const INFERENCE_ENGINE_FAMILIES = [
   'grok',
   'cursor',
   'zcode',
+  'pi',
 ] as const
 export type InferenceEngineFamily = (typeof INFERENCE_ENGINE_FAMILIES)[number]
 

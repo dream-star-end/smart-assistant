@@ -2390,6 +2390,10 @@
                     {
                       "const": "antigravity",
                       "type": "string"
+                    },
+                    {
+                      "const": "pi",
+                      "type": "string"
                     }
                   ]
                 },

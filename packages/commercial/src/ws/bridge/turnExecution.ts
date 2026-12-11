@@ -39,6 +39,7 @@ import {
 import { executeAntigravityTurnLane } from "./laneAntigravity.js";
 import { executeCodexTurnLane, reserveCodexTurnSlotOrReject } from "./laneCodex.js";
 import { executeCursorTurnLane } from "./laneCursor.js";
+import { executePiTurnLane } from "./lanePi.js";
 import { executeZcodeTurnLane } from "./laneZcode.js";
 import type {
   AdmittedDispatch,
@@ -260,6 +261,13 @@ function dispatchExternalEngineLane(args: {
     ctx.shared.adapters.runTrackedPreparation(ctx, {
       lane: "zcodeLane", recoveryJob, turnIdentity,
       run: (zcodeTurnIdentity) => executeZcodeTurnLane({ ...base, zcodeTurnIdentity }),
+    });
+    return true;
+  }
+  if (cls.isPi) {
+    ctx.shared.adapters.runTrackedPreparation(ctx, {
+      lane: "piLane", recoveryJob, turnIdentity,
+      run: (piTurnIdentity) => executePiTurnLane({ ...base, piTurnIdentity }),
     });
     return true;
   }

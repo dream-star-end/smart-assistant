@@ -476,6 +476,7 @@ const ARCHIVE_GENERATORS_BY_ENGINE: Readonly<Record<AuthorityEngineKind, NativeA
     grok: buildGenericJsonlArchive,
     cursor: buildGenericJsonlArchive,
     zcode: buildGenericJsonlArchive,
+    pi: buildGenericJsonlArchive,
   })
 
 /**

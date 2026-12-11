@@ -37,6 +37,7 @@ describe('check-no-silent-model-downgrade', () => {
       'gpt-4o-mini',
       'gpt-5-mini',
       'gemini-2.5-flash-lite',
+      'pi-gemini-3.5-flash-lite',
       'glm-5.3-flash',
       'o3-mini',
     ]) {
@@ -46,6 +47,8 @@ describe('check-no-silent-model-downgrade', () => {
       'gpt-6.2-astra',
       'claude-opus-4-7',
       'gemini-2.5-pro',
+      'pi-gemini-4-neon',
+      'pi-gemini-4-carbon',
       'MiniMax-M3',
       'better-sqlite3',
       'satellite',

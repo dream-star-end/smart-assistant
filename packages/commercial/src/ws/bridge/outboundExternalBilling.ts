@@ -265,6 +265,16 @@ export function handleExternalEngineBillingFrame(
         external,
       });
       return;
+    case "pi":
+      ctx.bridgeLog?.info("user-chat-bridge: Pi external billing frame acknowledged (0 credits)", {
+        requestId,
+        userId: uid.toString(),
+        status,
+        terminalCode,
+        durationMs,
+        hasUsage: usage !== null,
+      });
+      return;
   }
 }
 

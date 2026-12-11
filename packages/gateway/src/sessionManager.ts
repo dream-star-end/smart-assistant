@@ -2,16 +2,13 @@ import type { PreheatPreparation } from './speculativePreheat.js'
 import type { GrokExecutionDescriptor } from '@openclaude/protocol'
 import { mkdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  type OpenClaudeConfig,
-  paths,
-  reserveTurnIndex,
-} from '@openclaude/storage'
+import { type OpenClaudeConfig, paths, reserveTurnIndex } from '@openclaude/storage'
 import './engine/ccbFactory.js'
 import './engine/codexAdapter.js'
 import './engine/grokAdapter.js'
 import './engine/zcodeAdapter.js'
 import './engine/antigravityAdapter.js'
+import './engine/piAdapter.js'
 import './remotePool/registerRemoteDriver.js'
 import { isRemoteBoundResumeId } from './cc5SessionBackend.js'
 import {

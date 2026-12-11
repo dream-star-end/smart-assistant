@@ -89,6 +89,7 @@ describe('engine / channel blocks in platform text (OCV5-382)', () => {
     assert.equal(resolvePromptSlotProfile('antigravity'), 'antigravity')
     assert.equal(resolvePromptSlotProfile('grok'), 'grok')
     assert.equal(resolvePromptSlotProfile('zcode'), 'zcode')
+    assert.equal(resolvePromptSlotProfile('pi'), 'pi')
     assert.equal(resolvePromptSlotProfile('cursor'), null)
     assert.equal(getEngineCapabilities('cursor'), undefined)
 
@@ -97,14 +98,16 @@ describe('engine / channel blocks in platform text (OCV5-382)', () => {
     assert.equal(getEngineCapabilities('antigravity')?.supportsAdvisor, true)
     assert.equal(getEngineCapabilities('grok')?.supportsAdvisor, false)
     assert.equal(getEngineCapabilities('zcode')?.supportsAdvisor, false)
+    assert.equal(getEngineCapabilities('pi')?.supportsAdvisor, false)
 
     assert.equal(resolveNativeCompactMode(getEngineCapabilities('ccb'), 'ccb'), 'slash_compact')
     assert.equal(resolveNativeCompactMode(getEngineCapabilities('codex'), 'codex'), 'rpc_handoff')
     assert.equal(resolveNativeCompactMode(getEngineCapabilities('grok'), 'grok'), 'slash_compact')
     assert.equal(resolveNativeCompactMode(getEngineCapabilities('antigravity'), 'antigravity'), 'none')
     assert.equal(resolveNativeCompactMode(getEngineCapabilities('zcode'), 'zcode'), 'none')
+    assert.equal(resolveNativeCompactMode(getEngineCapabilities('pi'), 'pi'), 'rpc_handoff')
 
-    for (const provider of ['antigravity', 'grok', 'zcode'] as const) {
+    for (const provider of ['antigravity', 'grok', 'zcode', 'pi'] as const) {
       const slot = await buildAgentsSlot({
         agentId: 'main',
         provider,

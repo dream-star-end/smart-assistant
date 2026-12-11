@@ -36,7 +36,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
 
-export type ResumeArtifactEngine = 'ccb' | 'cursor' | 'codex' | 'grok' | 'zcode' | 'antigravity'
+export type ResumeArtifactEngine = 'ccb' | 'cursor' | 'codex' | 'grok' | 'zcode' | 'antigravity' | 'pi'
 
 export interface ResumeArtifactContext {
   /** `$CLAUDE_CONFIG_DIR`; CCB / Cursor Sand JSONL lives under `<dir>/projects/*`. */
@@ -210,6 +210,50 @@ export function antigravitySessionArtifact(
   )
 }
 
+/** Pi stores JSONL transcripts (`<timestamp>_<session-id>.jsonl` or `<session-id>.jsonl`)
+ *  under `<OPENCLAUDE_HOME>/pi-agent/sessions/<group>/`. */
+export function piSessionArtifact(
+  sessionId: string,
+  openclaudeHome: string,
+): ResumeArtifactProbe | 'unknown' | null {
+  const id = sessionId.trim()
+  if (!id || id.includes('/') || id.includes('\\') || id.includes('..')) return 'unknown'
+  const sessionsRoot = join(openclaudeHome, 'pi-agent', 'sessions')
+  if (!existsSync(sessionsRoot)) return 'unknown'
+  const lowerExact = `${id.toLowerCase()}.jsonl`
+  const lowerSuffix = `_${id.toLowerCase()}.jsonl`
+  let sawUnreadable = false
+  try {
+    for (const entry of readdirSync(sessionsRoot, { withFileTypes: true })) {
+      const full = join(sessionsRoot, entry.name)
+      if (entry.isFile()) {
+        const lower = entry.name.toLowerCase()
+        if (lower === lowerExact || lower.endsWith(lowerSuffix)) {
+          const hit = nonEmptyFile(full)
+          if (hit) return hit
+        }
+        continue
+      }
+      if (!entry.isDirectory()) continue
+      try {
+        for (const child of readdirSync(full, { withFileTypes: true })) {
+          if (!child.isFile()) continue
+          const lower = child.name.toLowerCase()
+          if (lower === lowerExact || lower.endsWith(lowerSuffix)) {
+            const hit = nonEmptyFile(join(full, child.name))
+            if (hit) return hit
+          }
+        }
+      } catch {
+        sawUnreadable = true
+      }
+    }
+  } catch {
+    return 'unknown'
+  }
+  return sawUnreadable ? 'unknown' : null
+}
+
 /**
  * Probe a resume id for the engine. Returns `exists:true` for unknown/unprobeable
  * cases (conservative), and `exists:false` only when we positively looked at the
@@ -244,6 +288,9 @@ export function probeResumeArtifact(
     case 'antigravity':
       r = antigravitySessionArtifact(resumeId, openclaudeHome)
       break
+    case 'pi':
+      r = piSessionArtifact(resumeId, openclaudeHome)
+      break
     default:
       r = 'unknown'
   }
@@ -270,6 +317,7 @@ const CAPSULE_SUPPORTED_ENGINES: ReadonlySet<string> = new Set<ResumeArtifactEng
   'grok',
   'zcode',
   'antigravity',
+  'pi',
 ])
 
 export function isCapsuleSupportedEngine(tag: string): tag is ResumeArtifactEngine {
@@ -296,6 +344,8 @@ export function resolveEngineNativeStateRoot(
       return join(openclaudeHome, 'grok-build')
     case 'zcode':
       return join(openclaudeHome, 'zcode-cli')
+    case 'pi':
+      return join(openclaudeHome, 'pi-agent')
     case 'cursor':
       return join(homedir(), '.cursor')
   }
@@ -368,6 +418,12 @@ export function probeResumeArtifactForCapsule(
       if (!ZCODE_SESS_RE.test(artifactId)) return 'unprobeable'
       const db = join(openclaudeHome, 'zcode-cli', 'cli', 'db', 'db.sqlite')
       return nonEmptyFile(db) ? 'present' : 'missing'
+    }
+    case 'pi': {
+      const sessionsRoot = join(openclaudeHome, 'pi-agent', 'sessions')
+      if (!existsSync(sessionsRoot)) return 'missing'
+      const r = piSessionArtifact(artifactId, openclaudeHome)
+      return r === null ? 'missing' : r === 'unknown' ? 'unprobeable' : 'present'
     }
     case 'cursor':
       return 'missing'

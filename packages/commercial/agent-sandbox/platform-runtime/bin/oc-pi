@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# oc-pi — Official Pi Coding Agent CLI launcher.
+# Locates the Pi binary (override -> user runtime -> system install -> PATH),
+# ensures PI_CODING_AGENT_DIR defaults to the persistent per-user directory,
+# and execs Pi directly.
+set -euo pipefail
+
+SELF_ROOT="$(dirname "$(readlink -f "$0")")"
+[ -d "$SELF_ROOT" ] || exit 2
+
+PI_BIN=""
+if [ -n "${OC_PI_CLI_BIN:-}" ] && [ -x "${OC_PI_CLI_BIN}" ]; then
+  PI_BIN="${OC_PI_CLI_BIN}"
+elif [ -x /home/agent/.openclaude/pi-runtime/node_modules/.bin/pi ]; then
+  PI_BIN="/home/agent/.openclaude/pi-runtime/node_modules/.bin/pi"
+elif [ -x /usr/local/bin/pi ]; then
+  PI_BIN="/usr/local/bin/pi"
+elif command -v pi >/dev/null 2>&1; then
+  PI_BIN="$(command -v pi)"
+else
+  echo "oc-pi: pi binary not found (checked OC_PI_CLI_BIN, /home/agent/.openclaude/pi-runtime/node_modules/.bin/pi, /usr/local/bin/pi, PATH)" >&2
+  exit 127
+fi
+
+export PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-/home/agent/.openclaude/pi-agent}"
+
+exec "$PI_BIN" "$@"

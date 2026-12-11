@@ -85,7 +85,7 @@ export const CLIENT_CAPABILITY_SCHEMA_VERSION = 1
 export interface LocalCatalogModel {
   readonly modelId: string
   readonly displayName: string
-  readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   readonly providerId: string | null
   readonly contextWindow: number | null
   readonly supportedEfforts: readonly string[]
@@ -749,7 +749,7 @@ export function triggerLocalCatalogRefreshOnConfigChanged(reason?: string): void
 interface WireRow {
   model_id: string
   display_name: string
-  engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   provider_id: string | null
   context_window: number | null
   supported_efforts: string[]
@@ -857,7 +857,7 @@ export function parseCatalogResponse(raw: unknown): LocalCatalogView {
         r.engine !== 'grok' &&
         r.engine !== 'cursor' &&
         r.engine !== 'zcode' &&
-        r.engine !== 'antigravity') ||
+        r.engine !== 'antigravity' && r.engine !== 'pi') ||
       typeof r.supports_vision !== 'boolean' ||
       typeof r.capability_zero !== 'boolean' ||
       typeof r.supports_thinking !== 'boolean' ||

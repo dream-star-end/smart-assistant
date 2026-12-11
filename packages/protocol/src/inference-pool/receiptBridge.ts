@@ -69,6 +69,7 @@ export const AUTHORITY_ENGINE_TO_INFERENCE_FAMILY: Readonly<
   grok: 'grok',
   cursor: 'cursor',
   zcode: 'zcode',
+  pi: 'pi',
 })
 
 const ENGINE_ALIAS_TO_FAMILY: Readonly<Record<string, InferenceEngineFamily>> = Object.freeze({
@@ -81,6 +82,7 @@ const ENGINE_ALIAS_TO_FAMILY: Readonly<Record<string, InferenceEngineFamily>> = 
   'grok-build': 'grok',
   cursor: 'cursor',
   zcode: 'zcode',
+  pi: 'pi',
 })
 
 export function authorityEngineToInferenceFamily(

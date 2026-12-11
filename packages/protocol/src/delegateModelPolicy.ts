@@ -37,14 +37,14 @@ export interface ScientificAuditEligibility {
 
 const STRONG_SCIENTIFIC_AUDIT_PATTERNS: Record<DelegateAllowedModelFamily, RegExp> = {
   openai: /^gpt-6\.2-(?:astra|sol)(?:-(?:1m|remote))?$/,
-  google: /^(?:antigravity-)?gemini-4-(?:neon|carbon)(?:-(?:medium|high|xhigh|remote))?$/,
+  google: /^(?:(?:antigravity|pi)-)?gemini-4-(?:neon|carbon)(?:-(?:medium|high|xhigh|remote))?$/,
   minimax: /^minimax-m4$/,
   deepseek: /^deepseek-v4-(?:flash|pro)$/,
 }
 
 const STRONG_SCIENTIFIC_PROVIDER_PREFIXES: Record<DelegateAllowedModelFamily, RegExp> = {
   openai: /^(?:openai|codex)\//,
-  google: /^(?:google|antigravity)\//,
+  google: /^(?:google|antigravity|pi)\//,
   minimax: /^(?:minimax|minimaxi)\//,
   deepseek: /^deepseek\//,
 }

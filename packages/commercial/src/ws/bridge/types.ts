@@ -290,6 +290,12 @@ export type TrackedPreparationTask =
       run: (zcodeTurnIdentity: InboundTurnIdentity) => Promise<void>;
     }
   | {
+      lane: "piLane";
+      recoveryJob?: ClaimedRecoveryJob;
+      turnIdentity: InboundTurnIdentity;
+      run: (piTurnIdentity: InboundTurnIdentity) => Promise<void>;
+    }
+  | {
       lane: "annotated";
       recoveryJob?: ClaimedRecoveryJob;
       run: () => Promise<AdmittedDispatch | undefined>;

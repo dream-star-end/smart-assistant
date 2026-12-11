@@ -492,7 +492,7 @@ export class ModelAuthorityConsumer {
         `frame.model=${String(frameModel)} != authority.canonicalModel=${payload.canonicalModel}`,
       )
     }
-    if (payload.engine === 'codex' || payload.engine === 'grok' || payload.engine === 'cursor' || payload.engine === 'zcode' || payload.engine === 'antigravity') {
+    if (payload.engine === 'codex' || payload.engine === 'grok' || payload.engine === 'cursor' || payload.engine === 'zcode' || payload.engine === 'antigravity' || payload.engine === 'pi') {
       const frameRequestId = typeof frame.requestId === 'string' ? frame.requestId : undefined
       if (
         typeof payload.billingRequestId !== 'string' ||

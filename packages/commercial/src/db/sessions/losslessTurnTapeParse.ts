@@ -99,6 +99,7 @@ const ALLOWED_GOAL_USAGE_ENGINES = new Set([
   "cursor",
   "zcode",
   "antigravity",
+  "pi",
 ]);
 
 function isObject(value: unknown): value is Record<string, unknown> {

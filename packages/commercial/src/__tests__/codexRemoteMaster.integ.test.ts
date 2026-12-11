@@ -137,6 +137,7 @@ const expectedSuffix = [
         '20261210041500_revoke_site_pay_all_runtime_delete',
         '20261210063000_revoke_site_pay_public_all_privileges',
         '20261210084500_scope_site_pay_role_cutover',
+        '20261210190000_pi_engine',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

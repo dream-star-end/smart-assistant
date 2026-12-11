@@ -62,6 +62,7 @@ const AUTHORITY_ENGINE_SET: ReadonlySet<ModelAuthorityEngine> = new Set<ModelAut
   'grok',
   'cursor',
   'zcode',
+  'pi',
 ])
 const TOOL_BRIDGE_KIND_SET: ReadonlySet<string> = new Set<string>([
   'unix_socket',

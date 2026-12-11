@@ -49,7 +49,8 @@ export function pickIdleTimeoutMs(
     engineId === 'grok' ||
     engineId === 'cursor' ||
     engineId === 'zcode' ||
-    engineId === 'antigravity'
+    engineId === 'antigravity' ||
+    engineId === 'pi'
   ) {
     return IDLE_TIMEOUT_TOOL_MS
   }

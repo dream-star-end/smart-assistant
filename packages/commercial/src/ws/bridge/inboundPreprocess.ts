@@ -6,6 +6,7 @@ import {
   isCodexEngineModel,
   isCursorEngineModel,
   isGrokEngineModel,
+  isPiEngineModel,
   isZcodeEngineModel,
   newTraceId,
   parseTraceIdCandidate,
@@ -58,6 +59,7 @@ export interface InboundMessageClassification {
   isCursor: boolean;
   isZcode: boolean;
   isAntigravity: boolean;
+  isPi: boolean;
   isAnnotatedImage: boolean;
   peerId: string | null;
   turnIdentity: InboundTurnIdentity;
@@ -398,6 +400,7 @@ function classifyInboundEngineFlags(
   isCursor: boolean;
   isZcode: boolean;
   isAntigravity: boolean;
+  isPi: boolean;
 } {
   const catalogPeek =
     ctx.authorityOn && peekedAuthorityModel !== null ? ctx.authorityDeps?.catalog.peek() : null;
@@ -409,6 +412,7 @@ function classifyInboundEngineFlags(
       isCursor: isCursorEngineModel(effectiveModel),
       isZcode: isZcodeEngineModel(effectiveModel),
       isAntigravity: isAntigravityEngineModel(effectiveModel),
+      isPi: isPiEngineModel(effectiveModel),
     };
   }
   return {
@@ -418,6 +422,7 @@ function classifyInboundEngineFlags(
     isZcode: catalogPeek.isZcodeModel(peekedAuthorityModel) ?? isZcodeEngineModel(effectiveModel),
     isAntigravity:
       catalogPeek.isAntigravityModel(peekedAuthorityModel) ?? isAntigravityEngineModel(effectiveModel),
+    isPi: catalogPeek.isPiModel(peekedAuthorityModel) ?? isPiEngineModel(effectiveModel),
   };
 }
 
@@ -435,6 +440,7 @@ function authorizeInboundModelAndFlags(args: {
   isCursor: boolean;
   isZcode: boolean;
   isAntigravity: boolean;
+  isPi: boolean;
 } | null {
   const { ctx, effectiveModel, source, turnIdentity, rejectPromptQueueDispatch } = args;
   const { deps } = ctx.shared;
@@ -562,7 +568,8 @@ function classifyInboundMessage(args: {
     pretrackedEnrichment: args.pretrackedEnrichment,
   });
   ctx.turnActiveUntil = Date.now() + MAX_TURN_GRACE_MS;
-  const needsAgentId = authz.isCodex || authz.isCursor || authz.isZcode || authz.isAntigravity;
+  const needsAgentId =
+    authz.isCodex || authz.isCursor || authz.isZcode || authz.isAntigravity || authz.isPi;
   return {
     effectiveModel: authz.peekedEffectiveModel,
     authorityModel: authz.authorityModel,
@@ -571,6 +578,7 @@ function classifyInboundMessage(args: {
     isCursor: authz.isCursor,
     isZcode: authz.isZcode,
     isAntigravity: authz.isAntigravity,
+    isPi: authz.isPi,
     isAnnotatedImage: isValidatedAnnotatedImageInbound(parsedFrame),
     peerId: agentInfo.peerId,
     turnIdentity: agentInfo.turnIdentity,

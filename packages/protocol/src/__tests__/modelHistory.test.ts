@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS,
   CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS,
+  PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS,
   collectModelHistoryMediaPathHints,
   estimateModelHistoryTokens,
   estimateModelHistoryUtf8Bytes,
@@ -238,6 +239,9 @@ test('null catalog context_window still bounds history transport for every nativ
   assert.equal(resolveModelHistoryContextWindow(null, 'cursor'), CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
   assert.equal(resolveModelHistoryContextWindow(null, 'codex'), CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
   assert.equal(resolveModelHistoryContextWindow(null, 'grok'), CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
+  assert.equal(resolveModelHistoryContextWindow(null, 'pi'), PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS)
+  assert.equal(PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, 500_000)
+  assert.equal(modelHistoryReservedTokens('pi'), 16_256)
   // Unknown engine / undefined declaration keep the legacy "no bound" answer.
   assert.equal(resolveModelHistoryContextWindow(null, undefined), null)
   assert.equal(resolveModelHistoryContextWindow(undefined, 'cursor'), null)

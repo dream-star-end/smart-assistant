@@ -25,6 +25,8 @@ export const CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 200_000
 /** Antigravity CLI / unknown-window engines still need a finite transport bound
  * so archive chunk walks never materialize hundreds of MB in memory. */
 export const ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 200_000
+/** Pi CLI Gemini models are capped to a 500k token context window on platform. */
+export const PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS = 500_000
 export const DEFAULT_FALLBACK_HISTORY_CONTEXT_WINDOW_TOKENS = 200_000
 
 /** Default preview cap when decaying older tool/delegate records on replay. */
@@ -680,6 +682,7 @@ export function resolveModelHistoryContextWindow(
   if (declaredContextWindow !== null) return null
   if (engine === 'codex' || engine === 'grok') return CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
   if (engine === 'cursor') return CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
+  if (engine === 'pi') return PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
   if (engine === 'antigravity' || engine === 'ccb' || engine === 'zcode') {
     return ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
   }
@@ -725,7 +728,7 @@ export function availableModelHistoryTokens(
  */
 export function modelHistoryReservedTokens(engine?: string): number {
   if (engine === 'ccb' || engine === 'codex' || engine === 'grok') return 33_256
-  if (engine === 'antigravity' || engine === 'cursor' || engine === 'zcode') return 16_256
+  if (engine === 'antigravity' || engine === 'cursor' || engine === 'zcode' || engine === 'pi') return 16_256
   return 256
 }
 

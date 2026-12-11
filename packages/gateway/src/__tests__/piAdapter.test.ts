@@ -1,0 +1,822 @@
+/**
+ * PiAdapter & piPlatform integration tests using a real Node fake Pi JSONL RPC child process.
+ *
+ * Run: npx tsx --test packages/gateway/src/__tests__/piAdapter.test.ts
+ */
+import * as assert from 'node:assert/strict'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import type { OpenClaudeConfig } from '@openclaude/storage'
+import type { EngineEvent, EngineExternalBillingEvent } from '../engine/engineEvents.js'
+import { PiAdapter } from '../engine/piAdapter.js'
+import {
+  PI_AUTH_MISSING_MESSAGE,
+  hasPiGoogleUltraAuth,
+  piAuthJsonPath,
+  piRoot,
+  projectPiPlatform,
+  resolvePiCliBin,
+} from '../engine/piPlatform.js'
+import type { EngineCreateOpts } from '../engine/registry.js'
+import { probeResumeArtifact, probeResumeArtifactForCapsule } from '../engine/resumeArtifacts.js'
+
+function makeFakePiScript(): string {
+  return `#!/usr/bin/env node
+const fs = require('node:fs');
+const { StringDecoder } = require('node:string_decoder');
+
+const args = process.argv.slice(2);
+const logFile = process.env.FAKE_PI_LOG_FILE || '';
+const mode = process.env.FAKE_PI_MODE || 'normal';
+const sessionId = process.env.FAKE_PI_SESSION_ID || 'pi-sess-12345678';
+
+function record(entry) {
+  if (!logFile) return;
+  fs.appendFileSync(logFile, JSON.stringify(entry) + '\\n', 'utf8');
+}
+
+function send(obj, eol = '\\n') {
+  process.stdout.write(JSON.stringify(obj) + eol);
+}
+
+record({ event: 'spawn', args, agentDir: process.env.PI_CODING_AGENT_DIR || null });
+
+const decoder = new StringDecoder('utf8');
+let buf = '';
+let activeTimer = null;
+
+function handleCommand(cmd) {
+  record({ event: 'cmd', cmd });
+  const id = cmd.id;
+  if (cmd.type === 'get_state') {
+    send({
+      id,
+      type: 'response',
+      command: 'get_state',
+      success: true,
+      data: {
+        sessionId,
+        sessionFile: '/tmp/fake-session.jsonl',
+        isStreaming: false,
+      },
+    });
+    return;
+  }
+
+  if (cmd.type === 'compact') {
+    send({
+      id,
+      type: 'response',
+      command: 'compact',
+      success: true,
+      data: {
+        summary: 'Compacted Pi conversation handoff summary.',
+        firstKeptEntryId: 'e-42',
+        tokensBefore: 120000,
+        estimatedTokensAfter: 18000,
+      },
+    });
+    return;
+  }
+
+  if (cmd.type === 'abort') {
+    if (activeTimer) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+    send({ id, type: 'response', command: 'abort', success: true });
+    send({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'partial' }],
+        stopReason: 'aborted',
+        usage: { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 60, cost: { total: 0 } },
+      },
+    });
+    send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'aborted' }, toolResults: [] });
+    send({ type: 'agent_end', messages: [], willRetry: false });
+    send({ type: 'agent_settled', aborted: true });
+    return;
+  }
+
+  if (cmd.type === 'prompt') {
+    send({
+      id,
+      type: 'response',
+      command: 'prompt',
+      success: true,
+      data: { disposition: 'started' },
+    });
+
+    if (mode === 'slow-abort') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_update',
+        usage: { input: 50, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 55, cost: { total: 0 } },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'partial' },
+      });
+      activeTimer = setTimeout(() => {
+        send({ type: 'agent_settled', aborted: false });
+      }, 10000);
+      return;
+    }
+
+    if (mode === 'unicode-separators') {
+      const payloadText = 'lineA\\u2028lineB\\u2029lineC';
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      // Write raw unescaped UTF-8 U+2028 and U+2029 inside the JSON string + CRLF line ending!
+      const rawLine = '{"type":"message_update","usage":{"input":12,"output":8,"cacheRead":0,"cacheWrite":0,"totalTokens":20,"cost":{"total":0}},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"' + payloadText + '"}}';
+      // Split across chunks right in the middle of the U+2028 UTF-8 sequence (E2 80 A8)
+      const bytes = Buffer.from(rawLine + '\\r\\n', 'utf8');
+      const splitAt = bytes.indexOf(0xe2) + 1;
+      process.stdout.write(bytes.subarray(0, splitAt));
+      setTimeout(() => {
+        process.stdout.write(bytes.subarray(splitAt));
+        send({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: payloadText }],
+            stopReason: 'stop',
+            usage: { input: 12, output: 8, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { total: 0 } },
+          },
+        }, '\\r\\n');
+        send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });
+        send({ type: 'agent_end', messages: [], willRetry: false });
+        send({ type: 'agent_settled', aborted: false });
+      }, 15);
+      return;
+    }
+
+    if (mode === 'assistant-error') {
+      send({ type: 'agent_start' });
+      send({ type: 'turn_start' });
+      send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [],
+          stopReason: 'error',
+          errorMessage: 'upstream quota rate_limit 429 exceeded',
+          usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { total: 0 } },
+        },
+      });
+      send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'error' }, toolResults: [] });
+      send({ type: 'agent_end', messages: [], willRetry: false });
+      send({ type: 'agent_settled', aborted: false });
+      return;
+    }
+
+    // Default 'normal' mode: full streaming thinking + toolcall + tool execution + final text + usage
+    send({ type: 'agent_start' });
+    send({ type: 'turn_start' });
+    send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 10, cacheRead: 20, cacheWrite: 5, totalTokens: 135, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 15, cacheRead: 20, cacheWrite: 5, totalTokens: 140, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Plan: ' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 20, cacheRead: 20, cacheWrite: 5, totalTokens: 145, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'inspect files' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 20, cacheRead: 20, cacheWrite: 5, totalTokens: 145, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'Plan: inspect files' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 25, cacheRead: 20, cacheWrite: 5, totalTokens: 150, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'toolcall_start', contentIndex: 1, id: 'call_1', toolName: 'bash' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 30, cacheRead: 20, cacheWrite: 5, totalTokens: 155, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 1, delta: '{"command":' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 35, cacheRead: 20, cacheWrite: 5, totalTokens: 160, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 1, delta: '"echo hi"}' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 100, output: 40, cacheRead: 20, cacheWrite: 5, totalTokens: 165, cost: { total: 0 } },
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        contentIndex: 1,
+        toolCall: { type: 'toolCall', id: 'call_1', name: 'bash', arguments: { command: 'echo hi' } },
+      },
+    });
+    send({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Plan: inspect files' },
+          { type: 'toolCall', id: 'call_1', name: 'bash', arguments: { command: 'echo hi' } },
+        ],
+        stopReason: 'toolUse',
+        usage: { input: 100, output: 40, cacheRead: 20, cacheWrite: 5, totalTokens: 165, cost: { total: 0 } },
+      },
+    });
+    send({ type: 'tool_execution_start', toolCallId: 'call_1', toolName: 'bash', args: { command: 'echo hi' } });
+    send({
+      type: 'tool_execution_update',
+      toolCallId: 'call_1',
+      toolName: 'bash',
+      args: { command: 'echo hi' },
+      partialResult: { content: [{ type: 'text', text: 'hi' }], details: {} },
+    });
+    send({
+      type: 'tool_execution_end',
+      toolCallId: 'call_1',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: 'hi\\n' }], details: { exitCode: 0 } },
+      isError: false,
+      durationMs: 42,
+    });
+    send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'toolUse' }, toolResults: [] });
+
+    // Second assistant message after tool execution
+    send({ type: 'turn_start' });
+    send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
+    send({
+      type: 'message_update',
+      usage: { input: 150, output: 10, cacheRead: 80, cacheWrite: 0, totalTokens: 240, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'text_start', contentIndex: 0 },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 150, output: 20, cacheRead: 80, cacheWrite: 0, totalTokens: 250, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Hello ' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 150, output: 30, cacheRead: 80, cacheWrite: 0, totalTokens: 260, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'from Pi!' },
+    });
+    send({
+      type: 'message_update',
+      usage: { input: 150, output: 30, cacheRead: 80, cacheWrite: 0, totalTokens: 260, cost: { total: 0 } },
+      assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: 'Hello from Pi!' },
+    });
+    send({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Hello from Pi!' }],
+        stopReason: 'stop',
+        usage: { input: 150, output: 30, cacheRead: 80, cacheWrite: 0, totalTokens: 260, cost: { total: 0 } },
+      },
+    });
+    send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });
+    send({ type: 'agent_end', messages: [], willRetry: false });
+    send({ type: 'agent_settled', aborted: false });
+  }
+}
+
+process.stdin.on('data', (chunk) => {
+  buf += decoder.write(chunk);
+  for (;;) {
+    const idx = buf.indexOf('\\n');
+    if (idx === -1) break;
+    let line = buf.slice(0, idx);
+    buf = buf.slice(idx + 1);
+    if (line.endsWith('\\r')) line = line.slice(0, -1);
+    if (!line) continue;
+    try {
+      handleCommand(JSON.parse(line));
+    } catch (err) {
+      send({ type: 'response', command: 'parse', success: false, error: String(err) });
+    }
+  }
+});
+
+process.stdin.on('end', () => {
+  process.exit(0);
+});
+`
+}
+
+interface TestHarness {
+  sandbox: string
+  homeDir: string
+  fakeBin: string
+  logFile: string
+  cleanup: () => void
+  readLogs: () => Array<Record<string, unknown>>
+  makeAdapter: (overrides?: Partial<EngineCreateOpts>) => PiAdapter
+}
+
+function createHarness(envOverrides: Record<string, string | undefined> = {}): TestHarness {
+  const sandbox = mkdtempSync(join(tmpdir(), 'oc-pi-adapter-test-'))
+  const homeDir = join(sandbox, 'oc-home')
+  const workDir = join(sandbox, 'workspace')
+  mkdirSync(homeDir, { recursive: true })
+  mkdirSync(workDir, { recursive: true })
+  const fakeBin = join(sandbox, 'fake-pi.cjs')
+  const logFile = join(sandbox, 'fake-pi.log.jsonl')
+  writeFileSync(fakeBin, makeFakePiScript(), { encoding: 'utf8', mode: 0o755 })
+  chmodSync(fakeBin, 0o755)
+
+  const envKeys = [
+    'OPENCLAUDE_HOME',
+    'OC_PI_CLI_BIN',
+    'FAKE_PI_LOG_FILE',
+    'FAKE_PI_MODE',
+    'FAKE_PI_SESSION_ID',
+    'OC_PI_ABORT_GRACE_MS',
+  ]
+  const prevEnv = new Map<string, string | undefined>()
+  for (const key of envKeys) {
+    prevEnv.set(key, process.env[key])
+  }
+
+  process.env.OPENCLAUDE_HOME = homeDir
+  process.env.OC_PI_CLI_BIN = fakeBin
+  process.env.FAKE_PI_LOG_FILE = logFile
+  Reflect.deleteProperty(process.env, 'FAKE_PI_MODE')
+  Reflect.deleteProperty(process.env, 'FAKE_PI_SESSION_ID')
+  let skipAuthPrecheck = true
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (k === 'OC_PI_SKIP_AUTH_PRECHECK') {
+      skipAuthPrecheck = v === '1'
+      continue
+    }
+    if (v === undefined) Reflect.deleteProperty(process.env, k)
+    else process.env[k] = v
+  }
+
+  const makeAdapter = (overrides: Partial<EngineCreateOpts> = {}): PiAdapter =>
+    new PiAdapter(
+      {
+        sessionKey: 'agent:main:webchat:dm:pi-test-1',
+        agentId: 'main',
+        agentBaseDir: workDir,
+        model: 'pi-gemini-4-neon',
+        effortLevel: 'high',
+        config: {
+          version: 1,
+          gateway: { bind: '127.0.0.1', port: 0, accessToken: '' },
+          auth: { mode: 'subscription', claudeCodePath: '' },
+          sessions: { dbPath: '' },
+          defaults: { model: 'pi-gemini-4-neon' },
+        } as unknown as OpenClaudeConfig,
+        ...overrides,
+      } as EngineCreateOpts,
+      { skipAuthPrecheck },
+    )
+
+  return {
+    sandbox,
+    homeDir,
+    fakeBin,
+    logFile,
+    makeAdapter,
+    readLogs: () => {
+      if (!existsSync(logFile)) return []
+      return readFileSync(logFile, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    },
+    cleanup: () => {
+      for (const [key, val] of prevEnv) {
+        if (val === undefined) Reflect.deleteProperty(process.env, key)
+        else process.env[key] = val
+      }
+      rmSync(sandbox, { recursive: true, force: true })
+    },
+  }
+}
+
+describe('PiAdapter & piPlatform', () => {
+  it('1. streams thinking, tool_input_delta, tool_execution, text, usage, session_id and external_billing', async () => {
+    const h = createHarness()
+    const adapter = h.makeAdapter()
+    const events: EngineEvent[] = []
+    const sessionIds: string[] = []
+    const spawns: Array<{ resumed?: boolean }> = []
+    const progressPhases: string[] = []
+    const externalBillings: EngineExternalBillingEvent[] = []
+
+    adapter.on('session_id', (id: string) => sessionIds.push(id))
+    adapter.on('spawn', (info: { resumed?: boolean }) => spawns.push(info))
+    adapter.on('model_progress', (phase: string) => progressPhases.push(phase))
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      const totals = { totalCostUSD: 0, turns: 0 }
+      const toolMap = new Map<string, string>()
+      const reqId = 'a'.repeat(32)
+      const turn = adapter.submitTurn({
+        input: 'Run echo hi and greet me',
+        requestId: reqId,
+        assistantMessageId: 'asst-1',
+        thinkingMessageId: 'think-1',
+        onEvent: (e) => events.push(e),
+        sessionTotals: totals,
+        toolUseIdToName: toolMap,
+      })
+
+      await turn.submitted
+      const summary = await turn.summary
+
+      assert.ok(summary, 'summary should resolve')
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Hello from Pi!')
+      assert.equal(summary.thinkingText, 'Plan: inspect files')
+      assert.equal(summary.tools.length, 1)
+      assert.equal(summary.tools[0]?.toolUseId, 'call_1')
+      assert.equal(summary.tools[0]?.toolName, 'bash')
+      assert.deepEqual(summary.tools[0]?.inputJson, { command: 'echo hi' })
+      assert.equal(summary.tools[0]?.output, 'hi\n')
+      assert.equal(summary.tools[0]?.isError, false)
+      assert.equal(summary.tools[0]?.durationMs, 42)
+      assert.equal(summary.tools[0]?.completed, true)
+
+      // Cumulative usage across message 1 (100+40+20+5=165) + message 2 (150+30+80+0=260)
+      assert.equal(summary.usage.inputTokens, 250)
+      assert.equal(summary.usage.outputTokens, 70)
+      assert.equal(summary.usage.cacheReadTokens, 100)
+      assert.equal(summary.usage.cacheCreationTokens, 5)
+      assert.equal(summary.usage.totalTokens, 425)
+
+      assert.deepEqual(sessionIds, ['pi-sess-12345678'])
+      assert.equal(adapter.nativeSessionId, 'pi-sess-12345678')
+      assert.deepEqual(spawns, [{ resumed: false }])
+      assert.ok(progressPhases.includes('thinking_start'))
+      assert.ok(progressPhases.includes('call_start'))
+
+      // Verify streaming tool_input_delta frames had exact offsets
+      const partialToolBlocks = events
+        .filter((e): e is Extract<EngineEvent, { kind: 'block' }> => e.kind === 'block')
+        .map((e) => e.block)
+        .filter(
+          (b): b is Extract<typeof b, { kind: 'tool_use' }> =>
+            b.kind === 'tool_use' && b.partial === true && typeof b.partialJsonDelta === 'string',
+        )
+      assert.equal(partialToolBlocks.length, 2)
+      assert.equal(partialToolBlocks[0]?.partialJsonDelta, '{"command":')
+      assert.equal(partialToolBlocks[0]?.partialJsonOffset, 0)
+      assert.equal(partialToolBlocks[1]?.partialJsonDelta, '"echo hi"}')
+      assert.equal(partialToolBlocks[1]?.partialJsonOffset, '{"command":'.length)
+
+      // Verify call_usage events emitted
+      const callUsages = events.filter((e) => e.kind === 'call_usage')
+      assert.ok(callUsages.length >= 2, 'should emit call_usage per model call')
+
+      // Verify external_billing observation
+      assert.equal(externalBillings.length, 1)
+      assert.equal(externalBillings[0]?.engine, 'pi')
+      assert.equal(externalBillings[0]?.requestId, reqId)
+      assert.equal(externalBillings[0]?.status, 'success')
+      assert.deepEqual(externalBillings[0]?.usage, {
+        input_tokens: 250,
+        output_tokens: 70,
+        cache_read_input_tokens: 100,
+        cache_creation_input_tokens: 5,
+      })
+
+      // Verify CLI spawn args
+      const logs = h.readLogs()
+      const spawnRec = logs.find((l) => l.event === 'spawn') as { args: string[] } | undefined
+      assert.ok(spawnRec)
+      assert.ok(spawnRec.args.includes('--mode'))
+      assert.ok(spawnRec.args.includes('rpc'))
+      assert.ok(spawnRec.args.includes('--provider'))
+      assert.ok(spawnRec.args.includes('google-ai-ultra'))
+      assert.ok(spawnRec.args.includes('--model'))
+      assert.ok(spawnRec.args.includes('gemini-4-neon'))
+      assert.ok(spawnRec.args.includes('--thinking'))
+      assert.ok(spawnRec.args.includes('high'))
+      assert.ok(spawnRec.args.includes('--no-context-files'))
+      assert.ok(spawnRec.args.includes('--append-system-prompt'))
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('2. passes multimodal images natively in the RPC prompt command', async () => {
+    const h = createHarness()
+    const adapter = h.makeAdapter()
+    try {
+      const turn = adapter.submitTurn({
+        input: [
+          { type: 'text', text: 'Describe these two images.' },
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' },
+          },
+          {
+            type: 'image',
+            mimeType: 'image/jpeg',
+            data: '/9j/4AAQSkZJRg==',
+          },
+        ],
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+
+      const logs = h.readLogs()
+      const promptLog = logs.find(
+        (l) => l.event === 'cmd' && (l.cmd as Record<string, unknown>)?.type === 'prompt',
+      ) as
+        | {
+            cmd: {
+              message: string
+              images: Array<{ type: string; data: string; mimeType: string }>
+            }
+          }
+        | undefined
+      assert.ok(promptLog, 'fake Pi must have received a prompt command')
+      assert.equal(promptLog.cmd.message, 'Describe these two images.')
+      assert.deepEqual(promptLog.cmd.images, [
+        { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+        { type: 'image', data: '/9j/4AAQSkZJRg==', mimeType: 'image/jpeg' },
+      ])
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('3. compactForHandoff() sends RPC compact and returns NativeModelHandoffArtifact', async () => {
+    const h = createHarness()
+    const adapter = h.makeAdapter()
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Establish session first',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      await turn.summary
+
+      const before = Date.now()
+      const handoff = await adapter.compactForHandoff()
+      assert.equal(handoff.source, 'pi')
+      assert.equal(handoff.summaryText, 'Compacted Pi conversation handoff summary.')
+      assert.ok(handoff.compactStartedAt >= before)
+
+      const logs = h.readLogs()
+      const compactLog = logs.find(
+        (l) => l.event === 'cmd' && (l.cmd as Record<string, unknown>)?.type === 'compact',
+      )
+      assert.ok(compactLog, 'compact RPC command should be sent')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('4. interrupt() sends RPC abort and settles gracefully', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'slow-abort', OC_PI_ABORT_GRACE_MS: '2000' })
+    const adapter = h.makeAdapter()
+    const externalBillings: EngineExternalBillingEvent[] = []
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      let sawPartial = false
+      let resolvePartial!: () => void
+      const partialReady = new Promise<void>((resolve) => {
+        resolvePartial = resolve
+      })
+
+      const reqId = 'b'.repeat(32)
+      const turn = adapter.submitTurn({
+        input: 'Slow task',
+        requestId: reqId,
+        onEvent: (e) => {
+          if (e.kind === 'block' && e.block.kind === 'text' && !sawPartial) {
+            sawPartial = true
+            resolvePartial()
+          }
+        },
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+
+      await turn.submitted
+      await partialReady
+      assert.equal(adapter.interrupt('user'), true)
+
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(summary.stopReason, 'aborted')
+      assert.equal(summary.assistantText, 'partial')
+      assert.equal(externalBillings.length, 1)
+      assert.equal(externalBillings[0]?.terminalCode, 'USER_CANCELLED')
+
+      const logs = h.readLogs()
+      const abortLog = logs.find(
+        (l) => l.event === 'cmd' && (l.cmd as Record<string, unknown>)?.type === 'abort',
+      )
+      assert.ok(abortLog, 'abort RPC command should be written to stdin')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('5. fails fast with clear auth guidance when auth.json is missing google-ai-ultra', async () => {
+    const h = createHarness({ OC_PI_SKIP_AUTH_PRECHECK: undefined })
+    const adapter = h.makeAdapter()
+    const events: EngineEvent[] = []
+    const externalBillings: EngineExternalBillingEvent[] = []
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      const reqId = 'c'.repeat(32)
+      const turn = adapter.submitTurn({
+        input: 'Hello without auth',
+        requestId: reqId,
+        onEvent: (e) => events.push(e),
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.equal(summary.errorKind, 'auth')
+      assert.equal(summary.errorClass, 'auth_error')
+      assert.equal(summary.errorDetail, PI_AUTH_MISSING_MESSAGE)
+      assert.equal(h.readLogs().length, 0, 'CLI must NOT be spawned when auth precheck fails')
+      assert.equal(externalBillings.length, 1)
+      assert.equal(externalBillings[0]?.status, 'unavailable')
+      assert.equal(externalBillings[0]?.terminalCode, 'AUTH_UNAVAILABLE')
+
+      // Now write valid auth.json and verify precheck passes
+      const root = piRoot(h.homeDir)
+      writeFileSync(
+        piAuthJsonPath(root),
+        JSON.stringify({ 'google-ai-ultra': { type: 'oauth', access: 'fake-access-token' } }),
+        { mode: 0o600 },
+      )
+      assert.equal(hasPiGoogleUltraAuth(root), true)
+
+      const turn2 = adapter.submitTurn({
+        input: 'Hello with auth',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn2.submitted
+      const summary2 = await turn2.summary
+      assert.ok(summary2)
+      assert.equal(summary2.isError, false)
+      assert.equal(summary2.assistantText, 'Hello from Pi!')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('6. does not split JSONL records on U+2028/U+2029 inside JSON strings and handles split UTF-8 chunks + CRLF', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'unicode-separators' })
+    const adapter = h.makeAdapter()
+    const parseErrors: unknown[] = []
+    adapter.on('parse_error', (err) => parseErrors.push(err))
+
+    try {
+      const turn = adapter.submitTurn({
+        input: 'Return unicode line/paragraph separators',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(parseErrors.length, 0, 'must never emit parse_error for U+2028/U+2029')
+      assert.equal(summary.assistantText, 'lineA\u2028lineB\u2029lineC')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('7. surfaces assistant message stopReason=error with errorMessage and classifies quota errors', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'assistant-error' })
+    const adapter = h.makeAdapter()
+    const externalBillings: EngineExternalBillingEvent[] = []
+    adapter.on('external_billing', (b: EngineExternalBillingEvent) => externalBillings.push(b))
+
+    try {
+      const reqId = 'd'.repeat(32)
+      const turn = adapter.submitTurn({
+        input: 'Trigger error',
+        requestId: reqId,
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, true)
+      assert.match(summary.errorDetail ?? '', /429/)
+      assert.equal(externalBillings[0]?.status, 'unavailable')
+      assert.equal(externalBillings[0]?.terminalCode, 'QUOTA_UNAVAILABLE')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('8. piPlatform projects launchAgentDir, auth symlink, mcp.json, system-prompt.md and resumeArtifacts probes session files', () => {
+    const sandbox = mkdtempSync(join(tmpdir(), 'oc-pi-platform-test-'))
+    try {
+      assert.equal(resolvePiCliBin({ OC_PI_CLI_BIN: '/custom/pi' }, sandbox), '/custom/pi')
+
+      const proj = projectPiPlatform({
+        sessionKey: 'agent:main:webchat:dm:proj-1',
+        agentId: 'main',
+        gatewayPort: 18789,
+        gatewayToken: 'test-token',
+        delegationDepth: 0,
+        platformContext: 'Custom platform section',
+        openClaudeHome: sandbox,
+      })
+
+      assert.equal(proj.hasAuth, false)
+      assert.ok(existsSync(proj.sessionDir))
+      assert.ok(existsSync(proj.launchAgentDir))
+      assert.ok(existsSync(proj.systemPromptPath))
+      assert.match(readFileSync(proj.systemPromptPath, 'utf8'), /Custom platform section/)
+      const mcpJson = JSON.parse(readFileSync(join(proj.launchAgentDir, 'mcp.json'), 'utf8')) as {
+        mcpServers: Record<string, { timeout?: number }>
+      }
+      assert.ok(mcpJson.mcpServers)
+      if (mcpJson.mcpServers['openclaude-memory']) {
+        assert.equal(mcpJson.mcpServers['openclaude-memory'].timeout, 3600)
+      }
+
+      const modelsJson = JSON.parse(readFileSync(join(proj.launchAgentDir, 'models.json'), 'utf8')) as {
+        providers: Record<string, { modelOverrides: Record<string, { contextWindow: number }> }>
+      }
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-4-neon']?.contextWindow, 500_000)
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-4-carbon']?.contextWindow, 500_000)
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-4-hydrogen']?.contextWindow, 500_000)
+      assert.equal(modelsJson.providers['google-ai-ultra']?.modelOverrides['gemini-3.5-flash-lite']?.contextWindow, 500_000)
+
+      // Create a Pi session JSONL file and verify resumeArtifacts locates it
+      const sessFile = join(proj.sessionDir, '2026-12-10T18-00-00-000Z_pi-sess-abc.jsonl')
+      writeFileSync(sessFile, '{"type":"session","id":"pi-sess-abc"}\n', 'utf8')
+      const probe = probeResumeArtifact('pi', 'pi-sess-abc', { openclaudeHome: sandbox })
+      assert.equal(probe.exists, true)
+      assert.equal(probe.path, sessFile)
+      assert.equal(
+        probeResumeArtifactForCapsule('pi', 'pi-sess-abc', { openclaudeHome: sandbox }),
+        'present',
+      )
+      assert.equal(
+        probeResumeArtifactForCapsule('pi', 'pi-sess-missing', { openclaudeHome: sandbox }),
+        'missing',
+      )
+
+      proj.cleanup()
+      assert.equal(existsSync(proj.launchAgentDir), false)
+      assert.equal(existsSync(sessFile), true, 'cleanup must never delete persistent sessions')
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true })
+    }
+  })
+})

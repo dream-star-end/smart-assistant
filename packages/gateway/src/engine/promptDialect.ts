@@ -18,9 +18,15 @@ const ANTIGRAVITY_TOOLS_PROMPT_DIALECT: EngineToolsPromptDialect = {
   fileRecoveryHint: '`read_file`/`edit_file` 失败先重新 `read_file` 或 `oc_glob` 拿最新内容再试',
 }
 
+const PI_TOOLS_PROMPT_DIALECT: EngineToolsPromptDialect = {
+  webSearchTools: 'Bash `oc-web search` / `oc-web extract <url>`',
+  fileRecoveryHint: '`read`/`edit` 失败先重新 `read` 或 `bash` 核对最新内容再试',
+}
+
 export function resolveEngineToolsPromptDialect(
   provider: string | undefined,
 ): EngineToolsPromptDialect {
   if (provider === 'antigravity') return ANTIGRAVITY_TOOLS_PROMPT_DIALECT
+  if (provider === 'pi') return PI_TOOLS_PROMPT_DIALECT
   return DEFAULT_TOOLS_PROMPT_DIALECT
 }

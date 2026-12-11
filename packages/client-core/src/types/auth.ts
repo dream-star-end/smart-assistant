@@ -139,7 +139,7 @@ export type PublicModel = {
   /** protocol modelReasoningPolicy 的 API 投影；空数组 = 不支持思考深度。 */
   supported_efforts?: Array<"low" | "medium" | "high" | "xhigh" | "max">;
   /** Catalog execution metadata used to decide whether a populated session needs native compaction before switching. */
-  engine?: "ccb" | "codex" | "grok" | "cursor" | "zcode" | "antigravity";
+  engine?: "ccb" | "codex" | "grok" | "cursor" | "zcode" | "antigravity" | "pi";
   /** Execution placement projected by GET /api/public/models ('local' default or 'remote_pool'). */
   placement?: "local" | "remote_pool";
   context_window?: number | null;

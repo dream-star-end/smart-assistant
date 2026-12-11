@@ -97,6 +97,7 @@ export const ENGINE_FAMILY_BY_AUTHORITY: Readonly<
   grok: 'grok',
   cursor: 'cursor',
   zcode: 'zcode',
+  pi: 'pi',
 })
 
 const READ_ONLY_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
@@ -106,6 +107,7 @@ const READ_ONLY_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>
   grok: false,
   cursor: false,
   zcode: false,
+  pi: false,
 })
 
 const SWARM_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
@@ -115,6 +117,7 @@ const SWARM_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>> = 
   grok: false,
   cursor: false,
   zcode: false,
+  pi: false,
 })
 
 export interface CatalogBindingSourceEntry {

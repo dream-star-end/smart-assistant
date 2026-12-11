@@ -60,6 +60,7 @@ export const CAPSULE_ALLOWED_PREFIXES_BY_ENGINE: Readonly<
   grok: Object.freeze(['sessions/', 'conversations/', 'history/']),
   cursor: Object.freeze(['sessions/', 'chats/', 'state/', 'transcripts/']),
   zcode: Object.freeze(['sessions/', 'history/', 'state/']),
+  pi: Object.freeze(['sessions/', 'history/', 'state/']),
 })
 
 const FORBIDDEN_CAPSULE_SEGMENTS: ReadonlySet<string> = new Set<string>([

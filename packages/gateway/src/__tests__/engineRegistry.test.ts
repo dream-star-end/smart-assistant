@@ -27,8 +27,9 @@ import "../engine/ccbAdapter.js";
 import "../engine/codexAdapter.js";
 import "../engine/grokAdapter.js";
 import { SessionManager } from "../sessionManager.js";
-import { CURSOR_ENGINE_MODEL_IDS, ZCODE_ENGINE_MODEL_IDS } from "@openclaude/protocol";
+import { CURSOR_ENGINE_MODEL_IDS, PI_ENGINE_MODEL_IDS, ZCODE_ENGINE_MODEL_IDS } from "@openclaude/protocol";
 import "../engine/zcodeAdapter.js";
+import "../engine/piAdapter.js";
 import type { OpenClaudeConfig, AgentDef } from "@openclaude/storage";
 
 function makeConfigStub(): OpenClaudeConfig {
@@ -85,6 +86,13 @@ describe("resolveEngine", () => {
     }
     assert.equal(resolveEngine("zcode-experimental --yolo", { id: "main" }), "ccb");
     assert.equal(resolveEngine("zai/glm-5.1", { id: "main" }), "ccb");
+  });
+
+  test("Pi allowlist → 'pi';非白名单不进入 Pi", () => {
+    for (const model of PI_ENGINE_MODEL_IDS) {
+      assert.equal(resolveEngine(model, { id: "main" }), "pi");
+    }
+    assert.equal(resolveEngine("pi-gemini-4-neon --extra", { id: "main" }), "ccb");
   });
 
   test("codex-native provider 显式 pin → 'codex'(runnerKind 缺省/app-server)", () => {
@@ -155,6 +163,18 @@ describe("createEngine fail-closed", () => {
     assert.equal(adapter.capabilities.billingMode, "external");
     assert.equal(adapter.capabilities.resumeKind, "zcode-session");
     assert.equal(adapter.capabilities.needsServerRequestId, true);
+  });
+
+  test("'pi' 已注册且使用 external 计费、原生多模态与 RPC handoff 压缩", () => {
+    assert.ok(registeredEngines().includes("pi"));
+    const adapter = createEngine("pi", minimalCreateOpts());
+    assert.equal(adapter.engineId, "pi");
+    assert.equal(adapter.capabilities.billingMode, "external");
+    assert.equal(adapter.capabilities.resumeKind, "pi-session");
+    assert.equal(adapter.capabilities.needsServerRequestId, true);
+    assert.equal(adapter.capabilities.multimodalInput, "native");
+    assert.equal(adapter.capabilities.supportsNativeCompact, true);
+    assert.equal(adapter.capabilities.nativeCompactMode, "rpc_handoff");
   });
 
   test("未注册 engine → 抛错(fail-closed 语义,假 engine id 锁死)", () => {

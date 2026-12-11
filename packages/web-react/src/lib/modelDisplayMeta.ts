@@ -41,7 +41,7 @@ export function parseModelDisplayMeta(
       if (!candidate) break;
       text = candidate;
       const lower = inner.toLowerCase();
-      if (lower === "antigravity") {
+      if (lower === "antigravity" || lower === "pi") {
         // 平台默认通道刷屏后缀直接静默清洗，不再重复渲染徽章
       } else if (lower === "remote" || inner === "远端") {
         pushTag("远端", "info");

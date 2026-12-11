@@ -72,6 +72,7 @@ const ENGINE_FAMILY_BY_AUTHORITY: Readonly<Record<AuthorityEngineKind, Inference
     grok: 'grok',
     cursor: 'cursor',
     zcode: 'zcode',
+    pi: 'pi',
   })
 
 /** Local hard read-only support per authority engine (aligned with local AGY hard read-only sandbox). */
@@ -82,6 +83,7 @@ const LOCAL_READ_ONLY_SUPPORT: Readonly<Record<AuthorityEngineKind, boolean>> = 
   grok: false,
   cursor: false,
   zcode: false,
+  pi: false,
 })
 
 const LOCAL_SWARM_SUPPORT: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
@@ -91,6 +93,7 @@ const LOCAL_SWARM_SUPPORT: Readonly<Record<AuthorityEngineKind, boolean>> = Obje
   grok: false,
   cursor: false,
   zcode: false,
+  pi: false,
 })
 
 /**
@@ -108,6 +111,7 @@ const LOCAL_CROSS_POOL_FALLBACK_SUPPORTED_ENGINES: Readonly<Record<AuthorityEngi
     grok: false,
     cursor: false,
     zcode: false,
+    pi: false,
   })
 
 export interface CrossPoolFallbackMigrationGrant {

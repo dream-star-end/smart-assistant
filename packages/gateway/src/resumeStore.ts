@@ -41,6 +41,7 @@ export function normalizeEngineTag(tag: string | undefined): string {
   if (tag === 'cursor') return 'cursor'
   if (tag === 'zcode') return 'zcode'
   if (tag === 'antigravity') return 'antigravity'
+  if (tag === 'pi') return 'pi'
   return CCB_PROVIDER_TAG
 }
 

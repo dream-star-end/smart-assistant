@@ -1189,7 +1189,7 @@ export async function _getOrCreateExclusive(
     await prepareSessionAuthorityBeforeCreate({
       authorityRuntime: this.authorityStateRuntime, capsuleRuntime: this.capsuleRuntime,
       resumeStore: this.getResumeStore(), sessionKey: opts.sessionKey,
-      engine: engineId as 'ccb' | 'codex' | 'antigravity' | 'grok' | 'cursor' | 'zcode',
+      engine: engineId as 'ccb' | 'codex' | 'antigravity' | 'grok' | 'cursor' | 'zcode' | 'pi',
       workspaceCwd: opts.workspaceCwd ?? opts.agent.cwd,
       placementEpoch: hasAuthorizedMigration ? poolMigration?.placementEpoch : undefined, existingSession: existing,
     })

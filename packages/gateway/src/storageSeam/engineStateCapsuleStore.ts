@@ -665,6 +665,13 @@ const ENGINE_CAPSULE_ADAPTERS: Readonly<Record<AuthorityEngineKind, EngineCapsul
       mimeTypeFor: defaultMimeTypeFor,
       relocatePath: (logicalPath) => logicalPath,
     },
+    pi: {
+      defaultPortability: 'portable',
+      isSqliteEngine: false,
+      isSqliteFile: () => false,
+      mimeTypeFor: defaultMimeTypeFor,
+      relocatePath: (logicalPath) => logicalPath,
+    },
   })
 
 function parseMajorVersion(version: string): number | null {

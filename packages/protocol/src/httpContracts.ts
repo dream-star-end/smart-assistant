@@ -199,7 +199,7 @@ export type PatchSiteResponseContract = Static<typeof PatchSiteResponseSchema>
 
 // ─── 5. Models ───────────────────────────────────────────────────────────────
 export const PublicModelEffortSchema = Type.Union([Type.Literal('low'), Type.Literal('medium'), Type.Literal('high'), Type.Literal('xhigh'), Type.Literal('max')])
-export const PublicModelEngineSchema = Type.Union([Type.Literal('ccb'), Type.Literal('codex'), Type.Literal('grok'), Type.Literal('cursor'), Type.Literal('zcode'), Type.Literal('antigravity')])
+export const PublicModelEngineSchema = Type.Union([Type.Literal('ccb'), Type.Literal('codex'), Type.Literal('grok'), Type.Literal('cursor'), Type.Literal('zcode'), Type.Literal('antigravity'), Type.Literal('pi')])
 export const PublicModelPlacementSchema = Type.Union([Type.Literal('local'), Type.Literal('remote_pool')])
 export const PublicModelItemSchema = Type.Object({
   id: NonEmptyStr, display_name: OptStr, input_per_ktok_credits: OptStr, output_per_ktok_credits: OptStr,
