@@ -44,8 +44,14 @@ export type DaemonAck =
  * isolated per connection. Secrets are hashed, never put in a path or log.
  */
 export function daemonEnvFingerprint(env: Readonly<Record<string, string | undefined>>): string {
+  const hasExplicitOpenClaudeHome = Boolean(env.OPENCLAUDE_HOME?.trim())
   const h = createHash('sha256')
   for (const key of [...DAEMON_GLOBAL_ENV_KEYS].sort()) {
+    // When OPENCLAUDE_HOME is explicitly set, @openclaude/storage resolves paths from
+    // OPENCLAUDE_HOME rather than HOME. Excluding per-session launch HOMEs (e.g.
+    // Antigravity sticky launch dirs) keeps one shared daemon per container instead
+    // of spawning a detached daemon per session.
+    if (key === 'HOME' && hasExplicitOpenClaudeHome) continue
     h.update(`${key}=${env[key] ?? ''}\n`)
   }
   return h.digest('hex').slice(0, 16)

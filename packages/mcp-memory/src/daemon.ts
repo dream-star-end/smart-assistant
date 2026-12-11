@@ -261,11 +261,33 @@ export async function startMemoryDaemon(opts: MemoryDaemonOptions): Promise<Memo
   async function stop(): Promise<void> {
     if (stopped) return
     stopped = true
-    if (idleTimer) clearTimeout(idleTimer)
-    await new Promise<void>((resolve) => srv.close(() => resolve()))
+    if (idleTimer) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+    // Stop accepting new connections first, then tear down active connections
+    // BEFORE awaiting srv.close(): Node's net.Server.close() waits until all
+    // open sockets close, so awaiting close() first deadlocks shutdown whenever
+    // any client connection is still alive.
+    const serverClosed = new Promise<void>((resolve) => srv.close(() => resolve()))
     for (const entry of [...live]) {
+      const h = entry.handle
+      entry.handle = null
+      if (h) {
+        void h.server.close().catch(() => undefined)
+        h.dispose()
+      }
       entry.socket.destroy()
     }
+    live.clear()
+    await new Promise<void>((resolve) => {
+      const guard = setTimeout(resolve, 2_000)
+      guard.unref()
+      void serverClosed.finally(() => {
+        clearTimeout(guard)
+        resolve()
+      })
+    })
     try {
       if (existsSync(opts.socketPath)) unlinkSync(opts.socketPath)
     } catch {

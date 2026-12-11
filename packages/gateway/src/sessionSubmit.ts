@@ -146,6 +146,7 @@ import {
   handleTurnIdleTimeoutError,
   isTurnIdleTimeoutError,
   runSubmitPreBarrierCleanup,
+  wrapOnEventForHeadlessPermissionAutoDeny,
   type SubmitCleanupDeps,
 } from './session/submitLifecycle.js'
 import { finishIdleUnderLockFlow, type BoxIdleFlowDeps } from './session/boxIdleFlow.js'
@@ -733,8 +734,9 @@ export async function submit(
     const watchdog = createTurnLivenessWatchdog({ session, logicalTurnAbort, pickIdleTimeoutMs })
     log.info('turn_pipeline_timing', { traceId, stage: 'context_ready', elapsedMs: performance.now() - submitStartedAt })
     beginTurnOverflowContext(session, userTextOrBlocks, pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
+    const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
     logicalTurnRun = this.runOneTurnWithRetry(
-      session, prep.runnerPayload, onEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
+      session, prep.runnerPayload, effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
       opts?.replayLifecycle?.clientMessageId, opts?.dispatchContext, opts?.queueLifecycle, logicalTurnAbort.signal,
       consumingModelSwitch ? [] : prep.contextOverflowRetryInputs, opts?.automaticRetryState,
       consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, historyGuard?.restore,

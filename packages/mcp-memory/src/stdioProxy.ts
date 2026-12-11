@@ -140,6 +140,15 @@ function tryHandshake(socketPath: string, hello: DaemonHello): Promise<ConnectRe
   })
 }
 
+function isEphemeralLaunchHome(home: string, openClaudeHome: string): boolean {
+  const normHome = home.replace(/\/+$/, '')
+  const normOcHome = openClaudeHome.replace(/\/+$/, '')
+  return (
+    normHome.startsWith(`${normOcHome}/antigravity-cli/launch/`) ||
+    normHome.startsWith('/tmp/openclaude-')
+  )
+}
+
 /**
  * Sanitised env for a freshly spawned daemon: process-global keys + runtime basics +
  * daemon tunables ONLY. Session identity (agent id, session key, token files,
@@ -149,6 +158,10 @@ export function buildDaemonEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const daemonEnv: NodeJS.ProcessEnv = {}
   for (const key of DAEMON_INHERIT_ENV_KEYS) {
     if (env[key] !== undefined) daemonEnv[key] = env[key]
+  }
+  const ocHome = env.OPENCLAUDE_HOME?.trim()
+  if (ocHome && daemonEnv.HOME && isEphemeralLaunchHome(daemonEnv.HOME, ocHome)) {
+    daemonEnv.HOME = dirname(ocHome)
   }
   for (const key of Object.keys(env)) {
     if (key.startsWith('OC_MCP_MEMORY_DAEMON')) daemonEnv[key] = env[key]

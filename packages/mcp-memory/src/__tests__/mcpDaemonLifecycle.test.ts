@@ -59,6 +59,26 @@ describe('daemon addressing + kill switch', () => {
     assert.equal(daemonEnvFingerprint(a), daemonEnvFingerprint(b))
   })
 
+  test('OCV5-1198: per-session Antigravity sticky HOME shares ONE daemon when OPENCLAUDE_HOME matches', () => {
+    const a = cleanEnv({ HOME: join(home, 'antigravity-cli/launch/s-1111111111111111') })
+    const b = cleanEnv({ HOME: join(home, 'antigravity-cli/launch/s-2222222222222222') })
+    const c = cleanEnv({ HOME: '/home/agent' })
+    assert.equal(daemonEnvFingerprint(a), daemonEnvFingerprint(b))
+    assert.equal(daemonEnvFingerprint(a), daemonEnvFingerprint(c))
+    assert.equal(
+      resolveDaemonSocketPath({ ...a, OC_MCP_MEMORY_DAEMON_DIR: root }, 1000),
+      resolveDaemonSocketPath({ ...b, OC_MCP_MEMORY_DAEMON_DIR: root }, 1000),
+    )
+    const built = buildDaemonEnv(a)
+    assert.equal(built.HOME, root, 'ephemeral launch HOME must be normalized to parent of OPENCLAUDE_HOME')
+  })
+
+  test('OCV5-1198: distinct HOME still isolates daemon fingerprint when OPENCLAUDE_HOME is unset', () => {
+    const a = cleanEnv({ OPENCLAUDE_HOME: undefined, HOME: join(root, 'user-a') })
+    const b = cleanEnv({ OPENCLAUDE_HOME: undefined, HOME: join(root, 'user-b') })
+    assert.notEqual(daemonEnvFingerprint(a), daemonEnvFingerprint(b))
+  })
+
   test('OC_MCP_MEMORY_DAEMON=0|false|off|no disables, default enabled', () => {
     assert.equal(isDaemonModeEnabled({}), true)
     for (const v of ['0', 'false', 'off', 'no', ' OFF ']) {
@@ -171,6 +191,38 @@ describe('daemon socket + single instance', () => {
     assert.ok(d)
     await waitFor(() => stopped, 3_000)
     assert.equal(existsSync(socketPath), false)
+  })
+
+  test('OCV5-1198: stop() does not deadlock when a client socket is still open', async () => {
+    const socketPath = join(root, 'sd4', 'm.sock')
+    let stopped = false
+    const d = await startMemoryDaemon({
+      socketPath,
+      idleExitMs: 0,
+      globalEnv: cleanEnv(),
+      onStopped: () => {
+        stopped = true
+      },
+    })
+    assert.ok(d)
+    const client = connect(socketPath)
+    await new Promise<void>((resolve, reject) => {
+      client.once('connect', () => resolve())
+      client.once('error', reject)
+    })
+    await waitFor(() => d.connectionCount() === 1, 3_000)
+    const startedAt = Date.now()
+    await Promise.race([
+      d.stop(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('daemon.stop() deadlocked with active client socket')), 2_500),
+      ),
+    ])
+    assert.ok(Date.now() - startedAt < 2_500)
+    assert.equal(stopped, true)
+    assert.equal(d.connectionCount(), 0)
+    assert.equal(existsSync(socketPath), false)
+    client.destroy()
   })
 })
 
