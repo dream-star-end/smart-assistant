@@ -241,6 +241,7 @@ resolve_pr_leases() {
   local -A pr_cache_json=()
   local -A pr_cache_err=()
   local -A pr_ci_cache=()
+  local -A pr_req_checks_cache=()
   local queried_prs=0 processed_rows=0 merged_prs=0 fetched=0 tip=""
   local id pr_num owner uid sk tk lane poll_attempts am_enabled am_locked_sha am_method am_del_branch
   local pr_json pr_state pr_base pr_head_sha pr_draft pr_mergeable pr_mergeable_state pr_merge_sha pr_merged_at pr_url now backoff rem q_timeout eff_timeout
@@ -356,7 +357,34 @@ SQL
           "$(lease_body_pr_merge_conflict "$id" "$pr_num" "$am_locked_sha" "$pr_url")" || true
         continue
       fi
+      local pr_merge_ready=0 pr_merge_ready_note="" req_chk_st="" req_chk_detail=""
       if [[ "$pr_mergeable" == "true" && ( "$pr_mergeable_state" == "clean" || "$pr_mergeable_state" == "has_hooks" ) ]]; then
+        pr_merge_ready=1
+        pr_merge_ready_note="state=$pr_mergeable_state"
+      elif [[ "$pr_mergeable" == "true" && "$pr_mergeable_state" == "unstable" ]]; then
+        rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
+        if (( rem < 5 )); then
+          wlog "⏱ [pr-automerge] 达本 tick 预算(rem=${rem}s)，PR #$pr_num (unstable) required checks 校验留待下 tick"
+          continue
+        fi
+        local req_cache_key="${pr_base}:${am_locked_sha}" req_chk_out=""
+        if [[ -n "${pr_req_checks_cache[$req_cache_key]:-}" ]]; then
+          req_chk_out="${pr_req_checks_cache[$req_cache_key]}"
+        else
+          q_timeout="${OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC:-$LEASE_PR_QUERY_TIMEOUT_SEC}"
+          [[ "$q_timeout" =~ ^[1-9][0-9]*$ ]] || q_timeout=8
+          eff_timeout="$q_timeout"
+          (( rem < eff_timeout )) && eff_timeout="$rem"
+          req_chk_out="$(OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC="$eff_timeout" lease_verify_pr_required_checks_green "$pr_base" "$am_locked_sha" 2>/dev/null || printf 'pending\tverify-error\n')"
+          pr_req_checks_cache[$req_cache_key]="$req_chk_out"
+        fi
+        IFS=$'\t' read -r req_chk_st req_chk_detail <<<"$req_chk_out"
+        if [[ "$req_chk_st" == "green" ]]; then
+          pr_merge_ready=1
+          pr_merge_ready_note="state=unstable, required_checks=green(${req_chk_detail:0:120})"
+        fi
+      fi
+      if (( pr_merge_ready == 1 )); then
         rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
         if (( merged_prs >= max_merges || rem < 5 )); then
           wlog "⏱ [pr-automerge] 达本 tick 代合预算(merged=${merged_prs}/${max_merges}, rem=${rem}s)，PR #$pr_num 留待下 tick 锁 SHA 代合"
@@ -364,11 +392,11 @@ SQL
         fi
         merged_prs=$((merged_prs + 1))
         local merge_out="" merge_rc=0 merge_cls=""
-        wlog "🔀 [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}, state=$pr_mergeable_state) 绿灯就绪，执行锁 SHA 代合(${am_method})..."
+        wlog "🔀 [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}, ${pr_merge_ready_note}) 绿灯就绪，执行锁 SHA 代合(${am_method})..."
         if merge_out="$(lease_merge_pr_locked "$pr_num" "$am_locked_sha" "$am_method" "$am_del_branch" 2>&1)"; then
           lease_tx <<SQL || true
 BEGIN IMMEDIATE;
-$(lease_event_sql "$id" "pr-auto-merged" "$ACTOR" "pr=#$pr_num locked_head=$am_locked_sha method=$am_method")
+$(lease_event_sql "$id" "pr-auto-merged" "$ACTOR" "pr=#$pr_num locked_head=$am_locked_sha method=$am_method state=$pr_mergeable_state")
 COMMIT;
 SQL
           wlog "✓ [pr-automerge] PR #$pr_num 锁 SHA 代合成功，立即重查状态升格"
@@ -441,25 +469,45 @@ SQL
       else
         # CI 仍在跑或尚未就绪：保持 waiting；如 CI 明确终态失败则按 (session, sha) 去重发一次告警（不取消 pr_lease）
         local ci_note="waiting-ci:${pr_mergeable_state:-unknown}"
-        if [[ "${OC_V5_LEASE_PR_CI_ALERT:-1}" != "0" ]] \
-           && [[ "$pr_mergeable_state" == "blocked" || "$pr_mergeable_state" == "unstable" ]] \
-           && declare -F worker_ci_precheck_applicable >/dev/null 2>&1 \
-           && worker_ci_precheck_applicable; then
-          rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
-          if (( rem >= 5 )); then
-            local ci_out="" ci_st="" ci_detail=""
-            if [[ -n "${pr_ci_cache[$am_locked_sha]:-}" ]]; then
-              ci_out="${pr_ci_cache[$am_locked_sha]}"
-            else
-              ci_out="$(worker_sha_ci_status "$am_locked_sha" 2>/dev/null || true)"
-              pr_ci_cache[$am_locked_sha]="$ci_out"
-            fi
-            IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
-            if [[ "$ci_st" == "failed" ]]; then
-              ci_note="ci-failed:${ci_detail:0:140}"
-              local pr_tk="" pr_tt="" alert_key="lease:${id}:pr-ci-failed:${am_locked_sha}"
-              IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
-              lease_tx <<SQL || true
+        if [[ "$pr_mergeable_state" == "unstable" && "$req_chk_st" == "failed" ]]; then
+          ci_note="ci-failed:required-checks:${req_chk_detail:0:120}"
+          if [[ "${OC_V5_LEASE_PR_CI_ALERT:-1}" != "0" ]]; then
+            local pr_tk="" pr_tt="" alert_key="lease:${id}:pr-ci-failed:${am_locked_sha}"
+            IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
+            lease_tx <<SQL || true
+.bail on
+BEGIN IMMEDIATE;
+$(lease_outbox_deduped_sql "$alert_key" "$id" alert "$pr_tk" "$pr_tt" \
+  "$(lease_body_pr_ci_failed "$id" "$pr_num" "$am_locked_sha" "required checks failed: ${req_chk_detail:-failed}" "$pr_url")" \
+  "lease:%:pr-ci-failed:${am_locked_sha}")
+COMMIT;
+SQL
+            wlog "⚠ [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}) required checks 终态失败(${req_chk_detail:0:120})，已发去重提醒并保持 waiting"
+          fi
+        elif [[ "$pr_mergeable_state" == "unstable" && "$req_chk_st" == "pending" ]]; then
+          ci_note="waiting-required-checks:${req_chk_detail:0:120}"
+        else
+          [[ "$pr_mergeable_state" == "unstable" && "$req_chk_st" == "unconfigured" ]] \
+            && ci_note="waiting-ci:unstable(required-checks-unconfigured)"
+          if [[ "${OC_V5_LEASE_PR_CI_ALERT:-1}" != "0" ]] \
+             && [[ "$pr_mergeable_state" == "blocked" || "$pr_mergeable_state" == "unstable" ]] \
+             && declare -F worker_ci_precheck_applicable >/dev/null 2>&1 \
+             && worker_ci_precheck_applicable; then
+            rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
+            if (( rem >= 5 )); then
+              local ci_out="" ci_st="" ci_detail=""
+              if [[ -n "${pr_ci_cache[$am_locked_sha]:-}" ]]; then
+                ci_out="${pr_ci_cache[$am_locked_sha]}"
+              else
+                ci_out="$(worker_sha_ci_status "$am_locked_sha" 2>/dev/null || true)"
+                pr_ci_cache[$am_locked_sha]="$ci_out"
+              fi
+              IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
+              if [[ "$ci_st" == "failed" ]]; then
+                ci_note="ci-failed:${ci_detail:0:140}"
+                local pr_tk="" pr_tt="" alert_key="lease:${id}:pr-ci-failed:${am_locked_sha}"
+                IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
+                lease_tx <<SQL || true
 .bail on
 BEGIN IMMEDIATE;
 $(lease_outbox_deduped_sql "$alert_key" "$id" alert "$pr_tk" "$pr_tt" \
@@ -467,7 +515,8 @@ $(lease_outbox_deduped_sql "$alert_key" "$id" alert "$pr_tk" "$pr_tt" \
   "lease:%:pr-ci-failed:${am_locked_sha}")
 COMMIT;
 SQL
-              wlog "⚠ [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}) CI 终态失败(${ci_detail:0:120})，已发去重提醒并保持 waiting"
+                wlog "⚠ [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}) CI 终态失败(${ci_detail:0:120})，已发去重提醒并保持 waiting"
+              fi
             fi
           fi
         fi
@@ -478,7 +527,7 @@ UPDATE pr_lease
  WHERE id='$(lease_q "$id")' AND status='waiting';
 COMMIT;
 SQL
-        wlog "⏳ [pr-automerge] pr_lease $id 等待 PR #$pr_num (head=${am_locked_sha:0:12}, mergeable=$pr_mergeable, state=${pr_mergeable_state:-unknown})"
+        wlog "⏳ [pr-automerge] pr_lease $id 等待 PR #$pr_num (head=${am_locked_sha:0:12}, mergeable=$pr_mergeable, state=${pr_mergeable_state:-unknown}${req_chk_st:+, req_checks=$req_chk_st})"
         continue
       fi
     fi

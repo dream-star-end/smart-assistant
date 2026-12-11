@@ -17,7 +17,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -262,6 +262,33 @@ echo "merged #$num @ $locked_sha"
   writeFileSync(ciStatusFile, 'success\tok\n')
   const setCiStatus = (line: string) => writeFileSync(ciStatusFile, `${line}\n`)
 
+  // Required checks status stub (for unstable auto-merge verification)
+  const reqChecksFile = join(dir, 'req-checks-status.txt')
+  const reqChecksCallLog = join(dir, 'req-checks-calls.log')
+  const reqChecksStubScript = join(binDir, 'fake-req-checks.sh')
+  writeFileSync(reqChecksFile, 'unconfigured\tdefault-stub\n')
+  writeFileSync(
+    reqChecksStubScript,
+    `#!/usr/bin/env bash
+set -euo pipefail
+echo "$1 $2" >> ${q(reqChecksCallLog)}
+cat ${q(reqChecksFile)}
+`,
+  )
+  chmodSync(reqChecksStubScript, 0o755)
+  const setRequiredChecksStatus = (line: string) => writeFileSync(reqChecksFile, `${line}\n`)
+  const requiredChecksCalls = () => {
+    try {
+      return readFileSync(reqChecksCallLog, 'utf8')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    } catch {
+      return []
+    }
+  }
+  const clearRequiredChecksCalls = () => rmSync(reqChecksCallLog, { force: true })
+
   // Fake oc-task
   const taskLog = join(dir, 'task.log')
   const fakeTask = join(binDir, 'fake-oc-task')
@@ -368,6 +395,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     OC_V5_LEASE_CALLBACK_URL: `http://127.0.0.1:${addr.port}/internal/v3/lease-callback`,
     OC_V5_LEASE_PR_STATUS_CMD: `${q(prStubScript)} "$1"`,
     OC_V5_LEASE_PR_MERGE_CMD: `${q(mergeStubScript)} "$1" "$2" "$3" "$4"`,
+    OC_V5_LEASE_PR_REQUIRED_CHECKS_CMD: `${q(reqChecksStubScript)} "$1" "$2"`,
     OC_V5_WORKER_CI_STATUS_CMD: `cat ${q(ciStatusFile)}`,
     OC_V5_GH_REPO: 'dream-star-end/smart-assistant',
   }
@@ -443,6 +471,9 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     mergeCalls,
     clearMergeCalls,
     setCiStatus,
+    setRequiredChecksStatus,
+    requiredChecksCalls,
+    clearRequiredChecksCalls,
     runCli,
     runWorker,
     waitTrainDone,
@@ -1681,5 +1712,298 @@ echo "ok"
     ])
     assert.ok(!argv.includes('--auto'))
     assert.ok(!argv.includes('--admin'))
+  })
+
+  test('19. Unstable PR auto-merges iff required checks are green; fails closed on pending/unconfigured/failed without false CI alerts', async (t) => {
+    const f = await createPrFixture(t)
+    const h1 = '5'.repeat(40)
+    const h2 = '6'.repeat(40)
+
+    // PR #1901: unstable while non-required web-react-browser timed out (workflow run reports cancelled)
+    f.setPr(1901, {
+      number: 1901,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'unstable',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/unstable-ok', sha: h1 },
+      html_url: 'https://github.com/dream-star-end/smart-assistant/pull/1901',
+    })
+    assert.equal(
+      (await f.runCli(
+        ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1901', '--auto-merge', '--ticket', 'OCV5-1901'],
+        { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am19a' },
+      )).status,
+      0,
+    )
+    const lid1 = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1901;')
+
+    // Even if whole workflow run looks cancelled/failed, pending required checks must NOT merge and must NOT send false ci-failed alert
+    f.setCiStatus('failed\t.github/workflows/v5-ci.yml=completed/cancelled(pull_request)')
+    f.setRequiredChecksStatus('pending\tgateway=in_progress')
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.mergeCalls().length, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid1}';`), 'waiting')
+    assert.match(f.sqlVal(`SELECT last_error FROM pr_lease WHERE id='${lid1}';`), /^waiting-required-checks:gateway=in_progress/)
+    assert.equal(f.sessionDeliveries.length, 0, 'pending required checks on unstable PR must not emit ci-failed alert')
+
+    // Unconfigured branch protection: fail-closed (never blindly merge unstable)
+    f.setRequiredChecksStatus('unconfigured\tno-required-status-checks-on:feat/v5-aurora-rewrite')
+    f.setCiStatus('pending\tv5-ci=in_progress')
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.mergeCalls().length, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid1}';`), 'waiting')
+    assert.match(f.sqlVal(`SELECT last_error FROM pr_lease WHERE id='${lid1}';`), /required-checks-unconfigured/)
+
+    // Required checks turn green while workflow-level CI is still cancelled (non-required job timed out) -> must auto-merge & dispatch!
+    const mergedSha = f.pushCommit('c-pr-1901-unstable-merged', 'docs/pr1901.md')
+    f.setCiStatus('failed\t.github/workflows/v5-ci.yml=completed/cancelled(pull_request)')
+    f.setRequiredChecksStatus('green\t6/6 passed (typecheck, gateway, storage, web-react, commercial-unit (known-failures diff gate), v5-ops)')
+    f.setPrMergeHook(
+      1901,
+      `cat > ${q(join(f.dir, 'prs/1901.json'))} <<'JSON'
+{"number":1901,"state":"closed","merged":true,"merged_at":"2026-12-11T18:35:00Z","merge_commit_sha":"${mergedSha}","draft":false,"mergeable":null,"mergeable_state":"unknown","base":{"ref":"feat/v5-aurora-rewrite"},"head":{"ref":"feat/unstable-ok","sha":"${h1}"},"html_url":"https://github.com/dream-star-end/smart-assistant/pull/1901"}
+JSON
+echo "merged #1901"`,
+    )
+    const tickGreen = await f.runWorker()
+    assert.equal(tickGreen.status, 0, tickGreen.stderr)
+    assert.deepEqual(f.mergeCalls(), [`1901 ${h1} squash 1`])
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid1}';`), 'promoted')
+    assert.equal(f.sqlVal(`SELECT want_sha FROM lease WHERE id='${lid1}';`), mergedSha)
+    assert.equal(f.deployStarts().length, 1)
+    assert.equal(f.sessionDeliveries.length, 0, 'green unstable auto-merge must not emit ci-failed alert')
+
+    await f.waitTrainDone()
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM lease WHERE id='${lid1}';`), 'satisfied')
+    assert.equal(f.sessionDeliveries.length, 1)
+    assert.match(f.sessionDeliveries[0].text, /已满足/)
+
+    // PR #1902: unstable with an actually failed required check -> never merges, sends ONE deduped alert naming the failed required check
+    f.setPr(1902, {
+      number: 1902,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'unstable',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/unstable-red-req', sha: h2 },
+      html_url: 'https://github.com/dream-star-end/smart-assistant/pull/1902',
+    })
+    assert.equal(
+      (await f.runCli(
+        ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1902', '--auto-merge', '--ticket', 'OCV5-1902'],
+        { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am19b' },
+      )).status,
+      0,
+    )
+    const lid2 = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1902;')
+    f.setRequiredChecksStatus('failed\tgateway=completed/failure')
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal((await f.runWorker()).status, 0)
+    assert.deepEqual(f.mergeCalls(), [`1901 ${h1} squash 1`], 'must not attempt merge when required check failed')
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid2}';`), 'waiting')
+    assert.match(f.sqlVal(`SELECT last_error FROM pr_lease WHERE id='${lid2}';`), /^ci-failed:required-checks:gateway=completed\/failure/)
+    const alerts19b = f.sessionDeliveries.filter((d) => d.sessionId === 'sess_am19b')
+    assert.equal(alerts19b.length, 1)
+    assert.match(alerts19b[0].text, /gateway=completed\/failure/)
+  })
+
+  test('20. Direct gh API verification of lease_verify_pr_required_checks_green (classic, rulesets, reruns, commit status, fail-closed) & 405 transient classification', async (t) => {
+    const f = await createPrFixture(t)
+    const sha = '7'.repeat(40)
+    const mockDir = join(f.dir, 'gh-req-mock')
+    mkdirSync(mockDir, { recursive: true })
+    const fakeGh = join(f.dir, 'bin/fake-gh-req')
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == "api" ]] || { echo "unexpected cmd: $*" >&2; exit 2; }
+ep="$2"
+case "$ep" in
+  *"/protection/required_status_checks")
+    rc="$(cat ${q(join(mockDir, 'prot.rc'))} 2>/dev/null || echo 0)"
+    if [[ "$rc" != "0" ]]; then
+      cat ${q(join(mockDir, 'prot.err'))} >&2
+      exit "$rc"
+    fi
+    cat ${q(join(mockDir, 'prot.json'))}
+    ;;
+  *"/rules/branches/"*)
+    rc="$(cat ${q(join(mockDir, 'rules.rc'))} 2>/dev/null || echo 0)"
+    if [[ "$rc" != "0" ]]; then
+      cat ${q(join(mockDir, 'rules.err'))} >&2
+      exit "$rc"
+    fi
+    cat ${q(join(mockDir, 'rules.json'))}
+    ;;
+  *"/check-runs"*)
+    rc="$(cat ${q(join(mockDir, 'checks.rc'))} 2>/dev/null || echo 0)"
+    if [[ "$rc" != "0" ]]; then
+      cat ${q(join(mockDir, 'checks.err'))} >&2
+      exit "$rc"
+    fi
+    cat ${q(join(mockDir, 'checks.json'))}
+    ;;
+  *"/status")
+    echo "status-queried" >> ${q(join(mockDir, 'status.calls'))}
+    cat ${q(join(mockDir, 'status.json'))}
+    ;;
+  *)
+    echo "unexpected endpoint: $ep" >&2
+    exit 2
+    ;;
+esac
+`,
+    )
+    chmodSync(fakeGh, 0o755)
+
+    const verify = async () => {
+      const r = await execAsync(
+        'bash',
+        ['-lc', `source ${q(join(REPO_ROOT, 'scripts/v5-lease-lib.sh'))} && lease_verify_pr_required_checks_green 'feat/v5-aurora-rewrite' ${q(sha)}`],
+        {
+          ...f.workerEnv,
+          OC_V5_LEASE_PR_REQUIRED_CHECKS_CMD: '',
+          OC_V5_GH_BIN: fakeGh,
+        },
+      )
+      assert.equal(r.status, 0, r.stderr)
+      return r.stdout.trim()
+    }
+
+    const resetMocks = () => {
+      for (const name of ['prot.rc', 'prot.err', 'rules.rc', 'rules.err', 'checks.rc', 'checks.err', 'status.calls']) {
+        rmSync(join(mockDir, name), { force: true })
+      }
+      writeFileSync(join(mockDir, 'rules.json'), '[]')
+      writeFileSync(join(mockDir, 'status.json'), '{"statuses":[]}')
+    }
+
+    // 20a. Classic protection: all required green (success + skipped + rerun-fixed), non-required web-react-browser cancelled -> green (no /status query needed)
+    resetMocks()
+    writeFileSync(
+      join(mockDir, 'prot.json'),
+      JSON.stringify({
+        checks: [{ context: 'typecheck' }, { context: 'gateway' }, { context: 'web-react' }],
+        contexts: ['typecheck', 'gateway', 'web-react'],
+      }),
+    )
+    writeFileSync(
+      join(mockDir, 'checks.json'),
+      JSON.stringify({
+        total_count: 5,
+        check_runs: [
+          { id: 100, name: 'gateway', status: 'completed', conclusion: 'failure' },
+          { id: 200, name: 'gateway', status: 'completed', conclusion: 'success' },
+          { id: 201, name: 'typecheck', status: 'completed', conclusion: 'success' },
+          { id: 202, name: 'web-react', status: 'completed', conclusion: 'skipped' },
+          { id: 203, name: 'web-react-browser', status: 'completed', conclusion: 'cancelled' },
+        ],
+      }),
+    )
+    assert.match(await verify(), /^green\t3\/3 passed/)
+    assert.equal(existsSync(join(mockDir, 'status.calls')), false, 'must skip /status when all required checks are in check-runs')
+
+    // 20b. A required check failed -> failed
+    writeFileSync(
+      join(mockDir, 'checks.json'),
+      JSON.stringify({
+        total_count: 3,
+        check_runs: [
+          { id: 201, name: 'typecheck', status: 'completed', conclusion: 'success' },
+          { id: 202, name: 'gateway', status: 'completed', conclusion: 'cancelled' },
+          { id: 203, name: 'web-react', status: 'completed', conclusion: 'success' },
+        ],
+      }),
+    )
+    assert.match(await verify(), /^failed\tgateway=completed\/cancelled/)
+
+    // 20c. A required check in_progress -> pending
+    writeFileSync(
+      join(mockDir, 'checks.json'),
+      JSON.stringify({
+        total_count: 3,
+        check_runs: [
+          { id: 201, name: 'typecheck', status: 'completed', conclusion: 'success' },
+          { id: 202, name: 'gateway', status: 'in_progress', conclusion: null },
+          { id: 203, name: 'web-react', status: 'completed', conclusion: 'success' },
+        ],
+      }),
+    )
+    assert.match(await verify(), /^pending\tgateway=in_progress/)
+
+    // 20d. Missing from check-runs, present & success in legacy /commits/<sha>/status -> green
+    writeFileSync(
+      join(mockDir, 'checks.json'),
+      JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          { id: 201, name: 'typecheck', status: 'completed', conclusion: 'success' },
+          { id: 202, name: 'gateway', status: 'completed', conclusion: 'success' },
+        ],
+      }),
+    )
+    writeFileSync(
+      join(mockDir, 'status.json'),
+      JSON.stringify({
+        statuses: [{ context: 'web-react', state: 'success' }],
+      }),
+    )
+    assert.match(await verify(), /^green\t3\/3 passed/)
+    assert.equal(existsSync(join(mockDir, 'status.calls')), true)
+
+    // 20e. Classic 404 -> falls back to Repository Rulesets
+    resetMocks()
+    writeFileSync(join(mockDir, 'prot.rc'), '1')
+    writeFileSync(join(mockDir, 'prot.err'), 'gh: Branch not protected (HTTP 404)')
+    writeFileSync(
+      join(mockDir, 'rules.json'),
+      JSON.stringify([
+        {
+          type: 'required_status_checks',
+          parameters: { required_status_checks: [{ context: 'typecheck' }] },
+        },
+      ]),
+    )
+    writeFileSync(
+      join(mockDir, 'checks.json'),
+      JSON.stringify({
+        total_count: 1,
+        check_runs: [{ id: 301, name: 'typecheck', status: 'completed', conclusion: 'neutral' }],
+      }),
+    )
+    assert.match(await verify(), /^green\t1\/1 passed/)
+
+    // 20f. Classic 404 + empty rulesets -> unconfigured (fail-closed)
+    writeFileSync(join(mockDir, 'rules.json'), '[]')
+    assert.match(await verify(), /^unconfigured\tno-required-status-checks/)
+
+    // 20g. Transient 503 on protection API -> pending (never misclassified as unconfigured)
+    resetMocks()
+    writeFileSync(join(mockDir, 'prot.rc'), '1')
+    writeFileSync(join(mockDir, 'prot.err'), 'gh: HTTP 503: Service Unavailable')
+    assert.match(await verify(), /^pending\tprotection-api-error:/)
+
+    // 20h. lease_classify_pr_merge_error: HTTP 405 with required status check / base branch modified -> transient; generic 405 -> permanent
+    const cls = async (msg: string) => {
+      const r = await execAsync(
+        'bash',
+        ['-lc', `source ${q(join(REPO_ROOT, 'scripts/v5-lease-lib.sh'))} && lease_classify_pr_merge_error 1 ${q(msg)}`],
+        f.workerEnv,
+      )
+      assert.equal(r.status, 0, r.stderr)
+      return r.stdout.trim()
+    }
+    assert.equal(await cls('HTTP 405: Required status check "gateway" is expected.'), 'transient')
+    assert.equal(await cls('HTTP 405: Base branch was modified. Review and try the merge again.'), 'transient')
+    assert.equal(await cls('HTTP 405: Pull Request is not mergeable'), 'permanent')
   })
 })
