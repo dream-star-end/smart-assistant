@@ -39,11 +39,11 @@ describe('handleCreateReminder — label forwarding contract', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   })
 
-  function makeSession(): McpMemorySession {
+  function makeSession(extraEnv?: Record<string, string>): McpMemorySession {
     return {
       ctx: {
         gatewayPort: port,
-        env: { OPENCLAUDE_GATEWAY_TOKEN: 'test-token' },
+        env: { OPENCLAUDE_GATEWAY_TOKEN: 'test-token', ...extraEnv },
       },
     } as unknown as McpMemorySession
   }
@@ -90,5 +90,42 @@ describe('handleCreateReminder — label forwarding contract', () => {
     assert.equal('isError' in res, false)
     assert.equal(receivedBodies.length, 1)
     assert.equal(receivedBodies[0]!.label, '百度网盘同步')
+  })
+
+  it('OCV5-1202: resolves resume=origin-session from per-connection s.ctx.env instead of daemon process.env', async () => {
+    const prevKey = process.env.OPENCLAUDE_SESSION_KEY
+    try {
+      // Simulate mcp-memory daemon after scrubSessionEnv(process.env)
+      Reflect.deleteProperty(process.env, 'OPENCLAUDE_SESSION_KEY')
+      receivedBodies.length = 0
+      const resDaemon = await handleCreateReminder(
+        makeSession({ OPENCLAUDE_SESSION_KEY: 'agent:main:webchat:dm:webmxiec380txdcc0' }),
+        {
+          schedule: '0 12 * * *',
+          message: '检查任务进度',
+          kind: 'task',
+          resume: 'origin-session',
+        },
+      )
+      assert.equal('isError' in resDaemon, false)
+      assert.equal(receivedBodies.length, 1)
+      assert.equal(receivedBodies[0]!.resume, 'origin-session')
+      assert.equal(receivedBodies[0]!.originSessionKey, 'agent:main:webchat:dm:webmxiec380txdcc0')
+
+      // Must not leak process.env when s.ctx.env lacks OPENCLAUDE_SESSION_KEY
+      process.env.OPENCLAUDE_SESSION_KEY = 'agent:main:webchat:dm:stale-process-env'
+      receivedBodies.length = 0
+      const resIsolated = await handleCreateReminder(makeSession(), {
+        schedule: '0 12 * * *',
+        message: '检查任务进度',
+        kind: 'task',
+        resume: 'origin-session',
+      })
+      assert.equal('isError' in resIsolated, true)
+      assert.equal(receivedBodies.length, 0)
+    } finally {
+      if (prevKey === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_SESSION_KEY')
+      else process.env.OPENCLAUDE_SESSION_KEY = prevKey
+    }
   })
 })
