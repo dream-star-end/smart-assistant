@@ -838,13 +838,12 @@ describe("internalServerAuthored handler — lossless turn tape error classifica
     assert.equal(r.code, "TURN_TAPE_CONFLICT");
   });
 
-  test("finalize: header / dispatch identity / settlement / engineBillings / visible anchor 同键异身份冲突 → 仍 409", async () => {
+  test("finalize: header / dispatch identity / settlement / engineBillings 同键异身份冲突 → 仍 409", async () => {
     for (const message of [
       "lossless turn tape immutable header conflict",
       "lossless turn tape dispatch identity conflict",
       "lossless turn tape settlement conflict",
       "lossless turn tape engineBillings mismatch",
-      "lossless turn tape visible anchor is owned by another tape",
     ]) {
       const handler = handlerThrowing("finalize", () => {
         throw new Error(message);
@@ -853,6 +852,15 @@ describe("internalServerAuthored handler — lossless turn tape error classifica
       assert.equal(r.status, 409, message);
       assert.equal(r.code, "TURN_TAPE_CONFLICT", message);
     }
+  });
+
+  test("finalize: visible anchor 被其他 tape 占用（同 session+turnIndex 撞车）→ 409 永久冲突", async () => {
+    const handler = handlerThrowing("finalize", () => {
+      throw new Error("lossless turn tape visible anchor is owned by another tape");
+    });
+    const r = await run(handler, finalizeBody);
+    assert.equal(r.status, 409);
+    assert.equal(r.code, "TURN_TAPE_CONFLICT");
   });
 
   test("finalize: 聚合校验失败(immutable 数据确定性错误)→ 仍 409", async () => {
