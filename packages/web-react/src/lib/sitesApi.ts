@@ -4,8 +4,8 @@ import {
   callWithRefresh,
   jsonOrThrow,
   throwApi,
-} from "./api";
-import { fetchWithExecutionGuard } from "./api/http";
+} from './api'
+import { fetchWithExecutionGuard } from './api/http'
 import type {
   AuthSession,
   SitesSummaryResponse,
@@ -13,243 +13,269 @@ import type {
   UserSiteCollaboratorRole,
   UserSiteItem,
   UserSiteVisibility,
-} from "./types";
+} from './types'
 
 export type SiteItem = UserSiteItem & {
-  id: string;
-  allowIndexing?: boolean;
-  sourceDir?: string | null;
-};
+  id: string
+  allowIndexing?: boolean
+  sourceDir?: string | null
+}
 
 export type SiteEnvVarItem = {
-  key: string;
-  value: string | null;
-  isSecret: boolean;
-  hasValue: boolean;
-  updatedAt: string;
-};
+  key: string
+  value: string | null
+  isSecret: boolean
+  hasValue: boolean
+  updatedAt: string
+}
 
 export type SiteAnalyticsPoint = {
-  date: string;
-  uniqueVisitors: number;
-  requests: number;
-  pageViews: number;
-  botRequests?: number;
-  apiErrors?: number;
-};
+  date: string
+  uniqueVisitors: number
+  requests: number
+  pageViews: number
+  botRequests?: number
+  apiErrors?: number
+}
 
 export type SiteAnalyticsTopPath = {
-  path: string;
-  count: number;
-};
+  path: string
+  count: number
+}
 
 export type SiteAnalyticsTopReferer = {
-  referer: string;
-  count: number;
-};
+  referer: string
+  count: number
+}
 
 export type SiteAnalyticsEventItem = {
-  name: string;
-  slot?: string;
-  count: number;
-};
+  name: string
+  slot?: string
+  count: number
+}
 
 export type SiteAttributionSlotItem = {
-  slot: string;
-  clicks: number;
-  signups: number;
-  activeUsers?: number;
-};
+  slot: string
+  clicks: number
+  signups: number
+  activeUsers?: number
+}
 
 export type SiteAttributionData = {
-  clicks: number;
-  signups: number;
-  activeUsers: number;
-  bySlot: SiteAttributionSlotItem[];
-};
+  clicks: number
+  signups: number
+  activeUsers: number
+  bySlot: SiteAttributionSlotItem[]
+}
 
 export type SiteAnalyticsData = {
-  days: number;
+  days: number
   totals: {
-    uniqueVisitors: number;
-    requests: number;
-    pageViews: number;
-    botRequests?: number;
-    apiErrors?: number;
-    eventCount?: number;
-  };
-  series: SiteAnalyticsPoint[];
-  topPaths?: SiteAnalyticsTopPath[];
-  topReferers?: SiteAnalyticsTopReferer[];
-  events?: SiteAnalyticsEventItem[];
-  attribution?: SiteAttributionData;
-};
+    uniqueVisitors: number
+    requests: number
+    pageViews: number
+    botRequests?: number
+    apiErrors?: number
+    eventCount?: number
+  }
+  series: SiteAnalyticsPoint[]
+  topPaths?: SiteAnalyticsTopPath[]
+  topReferers?: SiteAnalyticsTopReferer[]
+  events?: SiteAnalyticsEventItem[]
+  attribution?: SiteAttributionData
+}
 
 export type SiteDbTableSummary = {
-  name: string;
-  rowCount: number;
-};
+  name: string
+  rowCount: number
+}
 
 export type SiteDbColumnInfo = {
-  name: string;
-  type: string;
-  pk: boolean;
-  notnull: boolean;
-};
+  name: string
+  type: string
+  pk: boolean
+  notnull: boolean
+}
 
 export type SiteDbInspectData = {
-  connected: boolean;
-  hasDatabaseFile: boolean;
-  sizeBytes: number;
-  tables: SiteDbTableSummary[];
-  selectedTable: string | null;
-  columns: SiteDbColumnInfo[];
-  rows: Array<Record<string, unknown>>;
-  truncated?: boolean;
-};
+  connected: boolean
+  hasDatabaseFile: boolean
+  sizeBytes: number
+  tables: SiteDbTableSummary[]
+  selectedTable: string | null
+  columns: SiteDbColumnInfo[]
+  rows: Array<Record<string, unknown>>
+  truncated?: boolean
+}
 
 export type SiteDbQueryResult = {
-  columns: string[];
-  rows: Array<Record<string, unknown>>;
-  rowCount: number;
-  truncated?: boolean;
-  durationMs?: number;
-};
+  columns: string[]
+  rows: Array<Record<string, unknown>>
+  rowCount: number
+  truncated?: boolean
+  durationMs?: number
+}
 
-export type SiteDbRestoreResult = { ok: boolean; sizeBytes: number; pageCount: number; tableCount: number };
+export type SiteDbRestoreResult = {
+  ok: boolean
+  sizeBytes: number
+  pageCount: number
+  tableCount: number
+}
 
-export type SiteRuntimeLogLevel = "all" | "error";
+export type SiteRuntimeLogLevel = 'all' | 'error'
 
 export type SiteRuntimeLogEntry = {
-  id: string;
-  ts: string;
-  stream: "stdout" | "stderr" | "http";
-  level: "info" | "warn" | "error";
-  method?: string;
-  path?: string;
-  status?: number;
-  durationMs?: number;
-  message: string;
-};
+  id: string
+  ts: string
+  stream: 'stdout' | 'stderr' | 'http'
+  level: 'info' | 'warn' | 'error'
+  method?: string
+  path?: string
+  status?: number
+  durationMs?: number
+  message: string
+}
 
 export type SiteCronJobItem = {
-  id: string;
-  slug: string;
-  name: string;
-  cronExpr: string;
-  path: string;
-  enabled: boolean;
-  lastRunAt: string | null;
-  lastStatus: number | string | null;
-  lastDurationMs: number | null;
-  lastError: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
+  id: string
+  slug: string
+  name: string
+  cronExpr: string
+  path: string
+  enabled: boolean
+  lastRunAt: string | null
+  lastStatus: number | string | null
+  lastDurationMs: number | null
+  lastError: string | null
+  createdAt: string
+  updatedAt: string
+}
 
 export type SiteCronRunResult = {
-  status: number;
-  durationMs: number;
-  bodyPreview: string;
-};
+  status: number
+  durationMs: number
+  bodyPreview: string
+}
 
 export type SiteDetailResponse = {
-  site: SiteItem;
-  envVars: SiteEnvVarItem[];
-};
+  site: SiteItem
+  envVars: SiteEnvVarItem[]
+}
 
 export type SiteCollaboratorItem = {
-  userId: number;
-  email: string;
-  displayName: string | null;
-  role: UserSiteCollaboratorRole;
-  createdAt: string;
-  updatedAt: string;
-};
+  userId: number
+  email: string
+  displayName: string | null
+  role: UserSiteCollaboratorRole
+  createdAt: string
+  updatedAt: string
+}
 
 export type SiteInviteItem = {
-  id: string;
-  role: UserSiteCollaboratorRole;
-  maxUses: number | null;
-  useCount: number;
-  expiresAt: string | null;
-  createdAt: string;
-};
+  id: string
+  role: UserSiteCollaboratorRole
+  maxUses: number | null
+  useCount: number
+  expiresAt: string | null
+  createdAt: string
+}
 
 export type SiteSharingResponse = {
-  site: SiteItem;
-  collaborators: SiteCollaboratorItem[];
-  invites: SiteInviteItem[];
-};
+  site: SiteItem
+  collaborators: SiteCollaboratorItem[]
+  invites: SiteInviteItem[]
+}
 
 export type SiteInvitePreview = {
-  valid: boolean;
+  valid: boolean
   site: {
-    id: string;
-    slug: string;
-    title: string;
-    url: string;
-  };
-  role: UserSiteCollaboratorRole;
-  ownerEmail: string | null;
-  ownerDisplayName: string | null;
-  expiresAt: string | null;
-  alreadyRole: UserSiteAccessRole | null;
-};
+    id: string
+    slug: string
+    title: string
+    url: string
+  }
+  role: UserSiteCollaboratorRole
+  ownerEmail: string | null
+  ownerDisplayName: string | null
+  expiresAt: string | null
+  alreadyRole: UserSiteAccessRole | null
+}
 
 export type SitePreviewSession = {
-  bootstrapUrl: string;
-  siteOrigin: string;
-  siteUrl: string;
-  expiresAt: string;
-};
+  bootstrapUrl: string
+  siteOrigin: string
+  siteUrl: string
+  expiresAt: string
+}
 
 export type SiteThumbnailFetchResult =
-  | { status: "ready"; blob: Blob; etag: string | null; revalidating?: boolean }
-  | { status: "pending" }
-  | { status: "unavailable" };
+  | { status: 'ready'; blob: Blob; etag: string | null; revalidating?: boolean }
+  | { status: 'pending' }
+  | { status: 'unavailable' }
 
 export type SiteThumbnailRefreshResult = {
-  ok: boolean;
-  capturedAt: string;
-  revision: number;
-  sha256?: string;
-};
+  ok: boolean
+  capturedAt: string
+  revision: number
+  sha256?: string
+}
 
 export type SiteDeploymentItem = {
-  revision: number;
-  contentSha256: string;
-  fileCount: number;
-  sizeBytes: number;
-  hasServerApi: boolean;
-  publishedAt: string;
-  actorUserId: number | null;
-  actorLabel: string | null;
-  note: string | null;
-  rollbackFromRevision: number | null;
-  isCurrent: boolean;
-  canRollback: boolean;
-  rollbackBlockedReason: string | null;
-};
+  revision: number
+  contentSha256: string
+  fileCount: number
+  sizeBytes: number
+  hasServerApi: boolean
+  publishedAt: string
+  actorUserId: number | null
+  actorLabel: string | null
+  note: string | null
+  rollbackFromRevision: number | null
+  isCurrent: boolean
+  canRollback: boolean
+  rollbackBlockedReason: string | null
+}
 
 export type SiteDeploymentsResponse = {
-  activeRevision: number;
-  currentRevision: number;
-  deployments: SiteDeploymentItem[];
-};
+  activeRevision: number
+  currentRevision: number
+  deployments: SiteDeploymentItem[]
+}
 
 export type SiteRollbackResponse = {
-  site: SiteItem;
-  rolledBackFromRevision: number;
-  deployments: SiteDeploymentItem[];
-};
+  site: SiteItem
+  rolledBackFromRevision: number
+  deployments: SiteDeploymentItem[]
+}
+
+export interface SitePgDatabaseInfo {
+  siteId: string
+  hostId: string
+  hostName: string
+  hostRegion: string
+  siteKey: string
+  dbName: string
+  roleName: string
+  maxBytes: number
+  sizeBytes: number
+  status: 'active' | 'migrating' | 'readonly'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SitePgOverview {
+  poolAvailable: boolean
+  provisioned: boolean
+  database: SitePgDatabaseInfo | null
+}
 
 export const sitesApi = {
   listSites: (a: AuthSession): Promise<SitesSummaryResponse & { sites: SiteItem[] }> =>
     jsonOrThrow<SitesSummaryResponse & { sites: SiteItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch("/api/sites", {
-          credentials: "include",
+        fetch('/api/sites', {
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -259,7 +285,7 @@ export const sitesApi = {
     jsonOrThrow<SiteDetailResponse>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -269,36 +295,32 @@ export const sitesApi = {
     a: AuthSession,
     slug: string,
     patch: {
-      title?: string;
-      visibility?: UserSiteVisibility;
-      password?: string;
-      spaMode?: boolean;
-      customDomain?: string | null;
-      allowIndexing?: boolean;
-      sourceDir?: string | null;
+      title?: string
+      visibility?: UserSiteVisibility
+      password?: string
+      spaMode?: boolean
+      customDomain?: string | null
+      allowIndexing?: boolean
+      sourceDir?: string | null
     },
   ): Promise<{ site: SiteItem }> =>
     jsonOrThrow<{ site: SiteItem }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}`, {
-          method: "PATCH",
-          credentials: "include",
+          method: 'PATCH',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(patch),
         }),
       ),
     ),
 
-  renameSite: (
-    a: AuthSession,
-    slug: string,
-    newSlug: string,
-  ): Promise<{ site: SiteItem }> =>
+  renameSite: (a: AuthSession, slug: string, newSlug: string): Promise<{ site: SiteItem }> =>
     jsonOrThrow<{ site: SiteItem }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/rename`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify({ newSlug }),
         }),
@@ -309,10 +331,10 @@ export const sitesApi = {
     jsonOrThrow<{ site: SiteItem }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/verify-domain`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
-          body: "{}",
+          body: '{}',
         }),
       ),
     ),
@@ -321,8 +343,8 @@ export const sitesApi = {
     jsonOrThrow<{ ok: boolean; slug: string }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}`, {
-          method: "DELETE",
-          credentials: "include",
+          method: 'DELETE',
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -336,8 +358,8 @@ export const sitesApi = {
     jsonOrThrow<{ envVar: SiteEnvVarItem; envVars: SiteEnvVarItem[] }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/env`, {
-          method: "PUT",
-          credentials: "include",
+          method: 'PUT',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(input),
         }),
@@ -352,8 +374,8 @@ export const sitesApi = {
     jsonOrThrow<{ ok: boolean; envVars: SiteEnvVarItem[] }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/env/${encodeURIComponent(key)}`, {
-          method: "DELETE",
-          credentials: "include",
+          method: 'DELETE',
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -367,7 +389,7 @@ export const sitesApi = {
     jsonOrThrow<{ analytics: SiteAnalyticsData; attribution?: SiteAttributionData }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/analytics?days=${days}`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -381,7 +403,7 @@ export const sitesApi = {
     jsonOrThrow<{ attribution: SiteAttributionData }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/attribution?days=${days}`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -392,18 +414,18 @@ export const sitesApi = {
     slug: string,
     opts?: { table?: string; limit?: number },
   ): Promise<{ db: SiteDbInspectData }> => {
-    const qs = new URLSearchParams();
-    if (opts?.table) qs.set("table", opts.table);
-    if (opts?.limit) qs.set("limit", String(opts.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const qs = new URLSearchParams()
+    if (opts?.table) qs.set('table', opts.table)
+    if (opts?.limit) qs.set('limit', String(opts.limit))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return jsonOrThrow<{ db: SiteDbInspectData }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/db${suffix}`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
-    );
+    )
   },
 
   querySiteDb: async (
@@ -411,55 +433,57 @@ export const sitesApi = {
     slug: string,
     input: { sql: string; limit?: number },
   ): Promise<{ result: SiteDbQueryResult }> => {
-    const raw = await jsonOrThrow<
-      { result?: SiteDbQueryResult } & Partial<SiteDbQueryResult>
-    >(
+    const raw = await jsonOrThrow<{ result?: SiteDbQueryResult } & Partial<SiteDbQueryResult>>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/db/query`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(input),
         }),
       ),
-    );
+    )
     const result: SiteDbQueryResult = raw.result ?? {
       columns: raw.columns ?? [],
       rows: raw.rows ?? [],
       rowCount: raw.rowCount ?? raw.rows?.length ?? 0,
       truncated: raw.truncated,
       durationMs: raw.durationMs,
-    };
-    return { result };
+    }
+    return { result }
   },
 
   downloadSiteDbBackup: async (a: AuthSession, slug: string): Promise<Blob> => {
     const res = await callWithRefresh(a, (t) =>
       fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/db/backup`, {
-        credentials: "include",
+        credentials: 'include',
         headers: {
           Authorization: `Bearer ${t}`,
-          Accept: "application/x-sqlite3, application/octet-stream, application/json",
+          Accept: 'application/x-sqlite3, application/octet-stream, application/json',
         },
       }),
-    );
-    assertAuthResponseCurrent(res);
-    if (!res.ok) await throwApi(res);
+    )
+    assertAuthResponseCurrent(res)
+    if (!res.ok) await throwApi(res)
     const blob =
-      typeof res.blob === "function"
+      typeof res.blob === 'function'
         ? await res.blob()
-        : new Blob([await res.arrayBuffer()], { type: "application/x-sqlite3" });
-    assertAuthResponseCurrent(res);
-    return blob;
+        : new Blob([await res.arrayBuffer()], { type: 'application/x-sqlite3' })
+    assertAuthResponseCurrent(res)
+    return blob
   },
 
   restoreSiteDbBackup: (a: AuthSession, slug: string, file: Blob): Promise<SiteDbRestoreResult> =>
     jsonOrThrow<SiteDbRestoreResult>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/db/restore`, {
-          method: "POST",
-          credentials: "include",
-          headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/x-sqlite3", Accept: "application/json" },
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${t}`,
+            'Content-Type': 'application/x-sqlite3',
+            Accept: 'application/json',
+          },
           body: file,
         }),
       ),
@@ -470,24 +494,24 @@ export const sitesApi = {
     slug: string,
     opts?: { limit?: number; level?: SiteRuntimeLogLevel },
   ): Promise<{ logs: SiteRuntimeLogEntry[] }> => {
-    const qs = new URLSearchParams();
-    qs.set("limit", String(opts?.limit ?? 200));
-    qs.set("level", opts?.level ?? "all");
+    const qs = new URLSearchParams()
+    qs.set('limit', String(opts?.limit ?? 200))
+    qs.set('level', opts?.level ?? 'all')
     return jsonOrThrow<{ logs: SiteRuntimeLogEntry[] }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/logs?${qs.toString()}`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
-    );
+    )
   },
 
   listSiteCronJobs: (a: AuthSession, slug: string): Promise<{ jobs: SiteCronJobItem[] }> =>
     jsonOrThrow<{ jobs: SiteCronJobItem[] }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/cron`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -497,18 +521,18 @@ export const sitesApi = {
     a: AuthSession,
     slug: string,
     input: {
-      id?: string;
-      name: string;
-      cronExpr: string;
-      path: string;
-      enabled?: boolean;
+      id?: string
+      name: string
+      cronExpr: string
+      path: string
+      enabled?: boolean
     },
   ): Promise<{ job: SiteCronJobItem; jobs: SiteCronJobItem[] }> =>
     jsonOrThrow<{ job: SiteCronJobItem; jobs: SiteCronJobItem[] }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/cron`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(input),
         }),
@@ -522,11 +546,14 @@ export const sitesApi = {
   ): Promise<{ ok: boolean; jobs: SiteCronJobItem[] }> =>
     jsonOrThrow<{ ok: boolean; jobs: SiteCronJobItem[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/cron/${encodeURIComponent(jobId)}`, {
-          method: "DELETE",
-          credentials: "include",
-          headers: bearerHeaders(t),
-        }),
+        fetchWithExecutionGuard(
+          `/api/sites/${encodeURIComponent(slug)}/cron/${encodeURIComponent(jobId)}`,
+          {
+            method: 'DELETE',
+            credentials: 'include',
+            headers: bearerHeaders(t),
+          },
+        ),
       ),
     ),
 
@@ -537,12 +564,15 @@ export const sitesApi = {
   ): Promise<{ run: SiteCronRunResult; job: SiteCronJobItem }> =>
     jsonOrThrow<{ run: SiteCronRunResult; job: SiteCronJobItem }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/cron/${encodeURIComponent(jobId)}/run`, {
-          method: "POST",
-          credentials: "include",
-          headers: bearerHeaders(t, true),
-          body: "{}",
-        }),
+        fetchWithExecutionGuard(
+          `/api/sites/${encodeURIComponent(slug)}/cron/${encodeURIComponent(jobId)}/run`,
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: bearerHeaders(t, true),
+            body: '{}',
+          },
+        ),
       ),
     ),
 
@@ -550,7 +580,7 @@ export const sitesApi = {
     jsonOrThrow<SiteSharingResponse>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/sharing`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -564,8 +594,8 @@ export const sitesApi = {
     jsonOrThrow<{ collaborator: SiteCollaboratorItem; collaborators: SiteCollaboratorItem[] }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/collaborators`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(input),
         }),
@@ -581,8 +611,8 @@ export const sitesApi = {
     jsonOrThrow<{ collaborator: SiteCollaboratorItem; collaborators: SiteCollaboratorItem[] }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/collaborators/${targetUserId}`, {
-          method: "PATCH",
-          credentials: "include",
+          method: 'PATCH',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify({ role }),
         }),
@@ -597,8 +627,8 @@ export const sitesApi = {
     jsonOrThrow<{ ok: boolean; collaborators: SiteCollaboratorItem[] }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/collaborators/${targetUserId}`, {
-          method: "DELETE",
-          credentials: "include",
+          method: 'DELETE',
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -608,10 +638,10 @@ export const sitesApi = {
     jsonOrThrow<{ ok: boolean; slug: string }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/leave`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
-          body: "{}",
+          body: '{}',
         }),
       ),
     ),
@@ -620,16 +650,16 @@ export const sitesApi = {
     a: AuthSession,
     slug: string,
     input: {
-      role: UserSiteCollaboratorRole;
-      expiresInHours: number | null;
-      maxUses: number | null;
+      role: UserSiteCollaboratorRole
+      expiresInHours: number | null
+      maxUses: number | null
     },
   ): Promise<{ invite: SiteInviteItem; token: string; invites: SiteInviteItem[] }> =>
     jsonOrThrow<{ invite: SiteInviteItem; token: string; invites: SiteInviteItem[] }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/invites`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(input),
         }),
@@ -643,14 +673,11 @@ export const sitesApi = {
   ): Promise<{ ok: boolean; invites: SiteInviteItem[] }> =>
     jsonOrThrow<{ ok: boolean; invites: SiteInviteItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(
-          `/api/sites/${encodeURIComponent(slug)}/invites/${encodeURIComponent(inviteId)}`,
-          {
-            method: "DELETE",
-            credentials: "include",
-            headers: bearerHeaders(t),
-          },
-        ),
+        fetch(`/api/sites/${encodeURIComponent(slug)}/invites/${encodeURIComponent(inviteId)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: bearerHeaders(t),
+        }),
       ),
     ),
 
@@ -658,7 +685,7 @@ export const sitesApi = {
     jsonOrThrow<{ invite: SiteInvitePreview }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/site-invites/${encodeURIComponent(token)}`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -671,10 +698,10 @@ export const sitesApi = {
     jsonOrThrow<{ site: SiteItem; role: UserSiteAccessRole; alreadyMember: boolean }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/site-invites/${encodeURIComponent(token)}/accept`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
-          body: "{}",
+          body: '{}',
         }),
       ),
     ),
@@ -686,10 +713,10 @@ export const sitesApi = {
     jsonOrThrow<{ preview: SitePreviewSession }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/preview-session`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
-          body: "{}",
+          body: '{}',
         }),
       ),
     ),
@@ -703,59 +730,56 @@ export const sitesApi = {
     const qs =
       rev !== undefined && rev !== null && String(rev).length > 0
         ? `?rev=${encodeURIComponent(String(rev))}`
-        : "";
+        : ''
     const res = await callWithRefresh(a, (t) =>
       fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail${qs}`, {
-        credentials: "include",
+        credentials: 'include',
         signal,
         headers: {
           Authorization: `Bearer ${t}`,
-          Accept: "image/webp, image/*, application/json",
+          Accept: 'image/webp, image/*, application/json',
         },
       }),
-    );
-    assertAuthResponseCurrent(res);
+    )
+    assertAuthResponseCurrent(res)
     if (res.status === 202) {
-      return { status: "pending" };
+      return { status: 'pending' }
     }
     if (res.status === 404) {
-      return { status: "unavailable" };
+      return { status: 'unavailable' }
     }
     if (!res.ok) {
-      await throwApi(res);
+      await throwApi(res)
     }
-    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
-    if (contentType && !contentType.startsWith("image/")) {
-      return { status: "unavailable" };
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (contentType && !contentType.startsWith('image/')) {
+      return { status: 'unavailable' }
     }
     const blob =
-      typeof res.blob === "function"
+      typeof res.blob === 'function'
         ? await res.blob()
-        : new Blob([await res.arrayBuffer()], { type: "image/webp" });
-    assertAuthResponseCurrent(res);
+        : new Blob([await res.arrayBuffer()], { type: 'image/webp' })
+    assertAuthResponseCurrent(res)
     if (blob.size === 0) {
-      return { status: "unavailable" };
+      return { status: 'unavailable' }
     }
-    const revalidating = res.headers.get("x-thumbnail-revalidating") === "1";
+    const revalidating = res.headers.get('x-thumbnail-revalidating') === '1'
     return {
-      status: "ready",
+      status: 'ready',
       blob,
-      etag: res.headers.get("etag"),
+      etag: res.headers.get('etag'),
       ...(revalidating ? { revalidating: true } : {}),
-    };
+    }
   },
 
-  refreshSiteThumbnail: (
-    a: AuthSession,
-    slug: string,
-  ): Promise<SiteThumbnailRefreshResult> =>
+  refreshSiteThumbnail: (a: AuthSession, slug: string): Promise<SiteThumbnailRefreshResult> =>
     jsonOrThrow<SiteThumbnailRefreshResult>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail/refresh`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
-          body: "{}",
+          body: '{}',
         }),
       ),
     ),
@@ -764,7 +788,7 @@ export const sitesApi = {
     jsonOrThrow<SiteDeploymentsResponse>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/deployments`, {
-          credentials: "include",
+          credentials: 'include',
           headers: bearerHeaders(t),
         }),
       ),
@@ -778,11 +802,48 @@ export const sitesApi = {
     jsonOrThrow<SiteRollbackResponse>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/deployments/rollback`, {
-          method: "POST",
-          credentials: "include",
+          method: 'POST',
+          credentials: 'include',
           headers: bearerHeaders(t, true),
           body: JSON.stringify(input),
         }),
       ),
     ),
-};
+
+  getSitePgOverview: (a: AuthSession, slug: string): Promise<SitePgOverview> =>
+    jsonOrThrow<SitePgOverview>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/pg`, {
+          credentials: 'include',
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
+  provisionSitePg: (
+    a: AuthSession,
+    slug: string,
+    preferredRegion?: string,
+  ): Promise<{ database: SitePgDatabaseInfo }> =>
+    jsonOrThrow<{ database: SitePgDatabaseInfo }>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/pg/provision`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(preferredRegion ? { preferredRegion } : {}),
+        }),
+      ),
+    ),
+
+  destroySitePg: (a: AuthSession, slug: string): Promise<{ deleted: boolean }> =>
+    jsonOrThrow<{ deleted: boolean }>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/pg`, {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+}

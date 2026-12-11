@@ -53,6 +53,7 @@ import type { WechatPayV3Client } from "../../payment/wechat/client.js";
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import type { QqBotService } from "../../qqbot/service.js";
 import type { CommercialRuntimeStatus } from "../../runtimeStatus.js";
+import type { SiteDbPoolService } from "../../sites/db-pool/service.js";
 import type { SitePayService } from "../../site-pay/service.js";
 import type {
   assembleSystemActions,
@@ -212,6 +213,7 @@ export interface CommercialBootstrapContext {
   allocateGrokRelayRoute?: ReturnType<typeof createGrokRelayRouteAllocator>;
   stopStudioOrchestrator?: () => Promise<void>;
   mediaAndGoal?: Awaited<ReturnType<typeof bootstrapMediaAndGoalServices>>;
+  siteDbPoolService?: SiteDbPoolService;
   sitePayService?: SitePayService;
   slotRelayClient?: ReturnType<typeof createSlotRelayClient>;
   appendCostCreditsForUser?: NonNullable<

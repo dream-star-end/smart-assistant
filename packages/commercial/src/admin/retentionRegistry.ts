@@ -355,6 +355,10 @@ export const DURABLE_TABLES: readonly string[] = [
   "site_earnings_transfers",
   "creator_payout_requests",
   "site_pay_patrol_alerts",
+  // OCV5-1207 (20261211160000): Site DB Pool multi-node PG host registry & per-site DB routing table.
+  // Lifetime follows admin host lifecycle and user_sites(id) ON DELETE CASCADE, no time-based sweep.
+  "site_db_hosts",
+  "site_databases",
 ] as const;
 
 /**

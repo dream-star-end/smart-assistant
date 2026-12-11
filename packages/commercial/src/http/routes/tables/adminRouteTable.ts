@@ -122,7 +122,11 @@ import {
   handleAdminModelPoolBindingsSync,
 } from '../../admin/modelPoolBindings.js'
 import { handleAdminOpsOverview } from '../../admin/opsOverview.js'
-import { handleAdminGetOrder, handleAdminListOrders, handleAdminOrdersKpi } from '../../admin/orders.js'
+import {
+  handleAdminGetOrder,
+  handleAdminListOrders,
+  handleAdminOrdersKpi,
+} from '../../admin/orders.js'
 import { handleAdminListOrgInvoices, handleAdminPatchOrgInvoice } from '../../admin/orgInvoices.js'
 import {
   handleAdminAdjustOrgCredits,
@@ -166,6 +170,13 @@ import {
   handleAdminPostSettingAction,
   handleAdminPutSetting,
 } from '../../admin/settings.js'
+import {
+  handleAdminAddSiteDbHost,
+  handleAdminListSiteDbHosts,
+  handleAdminMigrateSiteDb,
+  handleAdminSiteDbHostAction,
+  handleAdminSiteDbHostGetSubresource,
+} from '../../admin/siteDbHosts.js'
 import {
   handleAdminSitePayAlertAction,
   handleAdminSitePayApplicationAction,
@@ -247,14 +258,26 @@ export function buildAdminRoutes(): Route[] {
     { method: 'PATCH', pathPrefix: '/api/admin/orgs/', handler: handleAdminPatchOrg },
     { method: 'POST', pathPrefix: '/api/admin/orgs/', handler: handleAdminAdjustOrgCredits },
     { method: 'GET', path: '/api/admin/org-invoices', handler: handleAdminListOrgInvoices },
-    { method: 'PATCH', pathPrefix: '/api/admin/org-invoices/', handler: handleAdminPatchOrgInvoice },
+    {
+      method: 'PATCH',
+      pathPrefix: '/api/admin/org-invoices/',
+      handler: handleAdminPatchOrgInvoice,
+    },
     // Audit, security events, content reviews/appeals, ops overview & trace lookup
     { method: 'GET', path: '/api/admin/audit', handler: handleAdminListAudit },
     { method: 'GET', path: '/api/admin/security-events', handler: handleAdminListSecurityEvents },
     { method: 'GET', path: '/api/admin/content-reviews', handler: handleAdminListContentReviews },
-    { method: 'POST', pathPrefix: '/api/admin/content-reviews/', handler: handleAdminNotifyContentReview },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/content-reviews/',
+      handler: handleAdminNotifyContentReview,
+    },
     { method: 'GET', path: '/api/admin/content-appeals', handler: handleAdminListContentAppeals },
-    { method: 'POST', pathPrefix: '/api/admin/content-appeals/', handler: handleAdminDecideContentAppeal },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/content-appeals/',
+      handler: handleAdminDecideContentAppeal,
+    },
     { method: 'GET', path: '/api/admin/host-audit', handler: handleAdminListHostAudit },
     { method: 'GET', path: '/api/admin/product-friction', handler: handleAdminProductFriction },
     { method: 'GET', path: '/api/admin/ops-overview', handler: handleAdminOpsOverview },
@@ -266,7 +289,11 @@ export function buildAdminRoutes(): Route[] {
       path: '/api/admin/selfheal/user-notices',
       handler: handleAdminGetSelfhealUserNotices,
     },
-    { method: 'GET', pathPrefix: '/api/admin/selfheal/incidents/', handler: handleAdminGetIncident },
+    {
+      method: 'GET',
+      pathPrefix: '/api/admin/selfheal/incidents/',
+      handler: handleAdminGetIncident,
+    },
     {
       method: 'POST',
       pathPrefix: '/api/admin/selfheal/incidents/',
@@ -309,8 +336,16 @@ export function buildAdminRoutes(): Route[] {
     { method: 'GET', path: '/api/admin/model-ops/stats', handler: handleAdminModelOpsStats },
     { method: 'PUT', pathPrefix: '/api/admin/providers/', handler: handleAdminPutProviderOps },
     { method: 'GET', path: '/api/admin/model-catalog', handler: handleAdminListModelCatalog },
-    { method: 'POST', path: '/api/admin/model-catalog', handler: handleAdminCreateModelCatalogEntry },
-    { method: 'POST', pathPrefix: '/api/admin/model-catalog/', handler: handleAdminModelCatalogAction },
+    {
+      method: 'POST',
+      path: '/api/admin/model-catalog',
+      handler: handleAdminCreateModelCatalogEntry,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/model-catalog/',
+      handler: handleAdminModelCatalogAction,
+    },
     {
       method: 'GET',
       path: '/api/admin/connectors/platform-oauth-apps',
@@ -346,39 +381,147 @@ export function buildAdminRoutes(): Route[] {
       path: '/api/admin/accounts/oauth/exchange',
       handler: handleAdminOAuthExchange,
     },
-    { method: 'POST', path: '/api/admin/accounts/grok-device/start', handler: handleAdminGrokDeviceStart },
-    { method: 'GET', pathPrefix: '/api/admin/accounts/grok-device/', handler: handleAdminGrokDeviceStatus },
-    { method: 'DELETE', pathPrefix: '/api/admin/accounts/grok-device/', handler: handleAdminGrokDeviceCancel },
-    { method: 'POST', path: '/api/admin/accounts/cursor-session/start', handler: handleAdminCursorSessionStart },
-    { method: 'GET', pathPrefix: '/api/admin/accounts/cursor-session/', handler: handleAdminCursorSessionStatus },
-    { method: 'DELETE', pathPrefix: '/api/admin/accounts/cursor-session/', handler: handleAdminCursorSessionCancel },
-    { method: 'POST', path: '/api/admin/antigravity-accounts/auth/start', handler: handleAdminAntigravityAuthStart },
-    { method: 'POST', path: '/api/admin/antigravity-accounts/auth/complete', handler: handleAdminAntigravityAuthComplete },
-    { method: 'GET', path: '/api/admin/antigravity-accounts', handler: handleAdminAntigravityAccountsList },
-    { method: 'PATCH', pathPrefix: '/api/admin/antigravity-accounts/', handler: handleAdminAntigravityAccountPatch },
-    { method: 'GET', path: '/api/admin/box-claude-profiles', handler: handleAdminBoxClaudeProfilesList },
-    { method: 'POST', path: '/api/admin/box-claude-profiles/discover', handler: handleAdminBoxClaudeProfilesDiscover },
-    { method: 'PUT', path: '/api/admin/box-claude-profiles', handler: handleAdminBoxClaudeProfilesSelect },
+    {
+      method: 'POST',
+      path: '/api/admin/accounts/grok-device/start',
+      handler: handleAdminGrokDeviceStart,
+    },
+    {
+      method: 'GET',
+      pathPrefix: '/api/admin/accounts/grok-device/',
+      handler: handleAdminGrokDeviceStatus,
+    },
+    {
+      method: 'DELETE',
+      pathPrefix: '/api/admin/accounts/grok-device/',
+      handler: handleAdminGrokDeviceCancel,
+    },
+    {
+      method: 'POST',
+      path: '/api/admin/accounts/cursor-session/start',
+      handler: handleAdminCursorSessionStart,
+    },
+    {
+      method: 'GET',
+      pathPrefix: '/api/admin/accounts/cursor-session/',
+      handler: handleAdminCursorSessionStatus,
+    },
+    {
+      method: 'DELETE',
+      pathPrefix: '/api/admin/accounts/cursor-session/',
+      handler: handleAdminCursorSessionCancel,
+    },
+    {
+      method: 'POST',
+      path: '/api/admin/antigravity-accounts/auth/start',
+      handler: handleAdminAntigravityAuthStart,
+    },
+    {
+      method: 'POST',
+      path: '/api/admin/antigravity-accounts/auth/complete',
+      handler: handleAdminAntigravityAuthComplete,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/antigravity-accounts',
+      handler: handleAdminAntigravityAccountsList,
+    },
+    {
+      method: 'PATCH',
+      pathPrefix: '/api/admin/antigravity-accounts/',
+      handler: handleAdminAntigravityAccountPatch,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/box-claude-profiles',
+      handler: handleAdminBoxClaudeProfilesList,
+    },
+    {
+      method: 'POST',
+      path: '/api/admin/box-claude-profiles/discover',
+      handler: handleAdminBoxClaudeProfilesDiscover,
+    },
+    {
+      method: 'PUT',
+      path: '/api/admin/box-claude-profiles',
+      handler: handleAdminBoxClaudeProfilesSelect,
+    },
     { method: 'GET', path: '/api/admin/pools', handler: handleAdminPoolsList },
     { method: 'POST', path: '/api/admin/pools/keys', handler: handleAdminPoolKeyCreate },
     { method: 'PATCH', pathPrefix: '/api/admin/pools/keys/', handler: handleAdminPoolKeyPatch },
-    { method: 'GET', path: '/api/admin/pools/model-bindings', handler: handleAdminModelPoolBindingsList },
-    { method: 'POST', path: '/api/admin/pools/model-bindings/sync', handler: handleAdminModelPoolBindingsSync },
-    { method: 'PUT', path: '/api/admin/pools/model-bindings', handler: handleAdminModelPoolBindingPut },
-    { method: 'GET', pathPrefix: '/api/admin/remote-pool/codex-commissioning', handler: handleCodexCommissioning },
-    { method: 'POST', pathPrefix: '/api/admin/remote-pool/codex-commissioning', handler: handleCodexCommissioning },
-    { method: 'GET', pathPrefix: '/api/admin/remote-pool/driver-v4', handler: handleAdminRemoteDriverV4 },
-    { method: 'POST', pathPrefix: '/api/admin/remote-pool/driver-v4', handler: handleAdminRemoteDriverV4 },
+    {
+      method: 'GET',
+      path: '/api/admin/pools/model-bindings',
+      handler: handleAdminModelPoolBindingsList,
+    },
+    {
+      method: 'POST',
+      path: '/api/admin/pools/model-bindings/sync',
+      handler: handleAdminModelPoolBindingsSync,
+    },
+    {
+      method: 'PUT',
+      path: '/api/admin/pools/model-bindings',
+      handler: handleAdminModelPoolBindingPut,
+    },
+    {
+      method: 'GET',
+      pathPrefix: '/api/admin/remote-pool/codex-commissioning',
+      handler: handleCodexCommissioning,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/remote-pool/codex-commissioning',
+      handler: handleCodexCommissioning,
+    },
+    {
+      method: 'GET',
+      pathPrefix: '/api/admin/remote-pool/driver-v4',
+      handler: handleAdminRemoteDriverV4,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/remote-pool/driver-v4',
+      handler: handleAdminRemoteDriverV4,
+    },
     { method: 'GET', pathPrefix: '/api/admin/governance', handler: handleAdminGovernance },
     { method: 'POST', pathPrefix: '/api/admin/governance', handler: handleAdminGovernance },
     { method: 'GET', path: '/api/admin/remote-pool', handler: handleAdminRemotePoolGet },
-    { method: 'POST', path: '/api/admin/remote-pool/nodes', handler: handleAdminRemotePoolNodeCreate },
-    { method: 'POST', pathPrefix: '/api/admin/remote-pool/nodes/', handler: handleAdminRemotePoolNodeAction },
-    { method: 'DELETE', pathPrefix: '/api/admin/remote-pool/nodes/', handler: handleAdminRemotePoolNodeAction },
-    { method: 'POST', path: '/api/admin/remote-pool/offers', handler: handleAdminRemotePoolOffersPublish },
-    { method: 'PATCH', pathPrefix: '/api/admin/remote-pool/profiles/', handler: handleAdminRemotePoolProfilePatch },
-    { method: 'POST', pathPrefix: '/api/admin/remote-pool/bindings/', handler: handleAdminRemotePoolBindingRevoke },
-    { method: 'POST', pathPrefix: '/api/admin/accounts/', handler: handleAdminResetAccountCooldown },
+    {
+      method: 'POST',
+      path: '/api/admin/remote-pool/nodes',
+      handler: handleAdminRemotePoolNodeCreate,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/remote-pool/nodes/',
+      handler: handleAdminRemotePoolNodeAction,
+    },
+    {
+      method: 'DELETE',
+      pathPrefix: '/api/admin/remote-pool/nodes/',
+      handler: handleAdminRemotePoolNodeAction,
+    },
+    {
+      method: 'POST',
+      path: '/api/admin/remote-pool/offers',
+      handler: handleAdminRemotePoolOffersPublish,
+    },
+    {
+      method: 'PATCH',
+      pathPrefix: '/api/admin/remote-pool/profiles/',
+      handler: handleAdminRemotePoolProfilePatch,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/remote-pool/bindings/',
+      handler: handleAdminRemotePoolBindingRevoke,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/accounts/',
+      handler: handleAdminResetAccountCooldown,
+    },
     { method: 'GET', pathPrefix: '/api/admin/accounts/', handler: handleAdminGetAccount },
     { method: 'PATCH', pathPrefix: '/api/admin/accounts/', handler: handleAdminPatchAccount },
     { method: 'DELETE', pathPrefix: '/api/admin/accounts/', handler: handleAdminDeleteAccount },
@@ -576,6 +719,24 @@ export function buildAdminRoutes(): Route[] {
       method: 'POST',
       pathPrefix: '/api/admin/v3/compute-hosts/',
       handler: handleAdminComputeHostAction,
+    },
+    // Multi-host v3 site DB pool hosts (OCV5-1207)
+    { method: 'GET', path: '/api/admin/v3/site-db-hosts', handler: handleAdminListSiteDbHosts },
+    { method: 'POST', path: '/api/admin/v3/site-db-hosts/add', handler: handleAdminAddSiteDbHost },
+    {
+      method: 'POST',
+      path: '/api/admin/v3/site-db-hosts/migrate-site',
+      handler: handleAdminMigrateSiteDb,
+    },
+    {
+      method: 'GET',
+      pathPrefix: '/api/admin/v3/site-db-hosts/',
+      handler: handleAdminSiteDbHostGetSubresource,
+    },
+    {
+      method: 'POST',
+      pathPrefix: '/api/admin/v3/site-db-hosts/',
+      handler: handleAdminSiteDbHostAction,
     },
     // Orders, feedback, auto-dream findings & response ratings
     { method: 'GET', path: '/api/admin/orders', handler: handleAdminListOrders },

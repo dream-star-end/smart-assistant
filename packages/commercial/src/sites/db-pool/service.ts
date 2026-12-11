@@ -1,0 +1,444 @@
+import type { NodeBackupStatus, SiteSqlQueryResult, SiteSqlTxResult } from '../db-agent/types.js'
+import {
+  type SiteDbAgentClient,
+  type SiteDbAgentEndpoint,
+  createSiteDbAgentClient,
+} from './agentClient.js'
+import type { SiteDbPoolRepo } from './repo.js'
+import {
+  type AddSiteDbHostInput,
+  type SiteDatabaseDto,
+  type SiteDbHostDto,
+  type SiteDbHostStatus,
+  SiteDbPoolError,
+  type SitePgOverviewDto,
+  type StoredSiteDatabaseRow,
+  type StoredSiteDbHostRow,
+  type UpdateSiteDbHostMetaInput,
+  decryptHostSecret,
+  encryptHostSecret,
+  siteKeyFromSiteId,
+  toSiteDatabaseDto,
+  toSiteDbHostDto,
+  validateAgentUrl,
+  validateHostName,
+  validateHostRegion,
+} from './types.js'
+
+const ROUTE_CACHE_TTL_MS = 2_000
+const DEFAULT_SITE_QUOTA_BYTES = 1024 * 1024 * 1024 // 1 GiB
+
+interface CachedSiteRoute {
+  expiresAtMs: number
+  db: StoredSiteDatabaseRow
+  endpoint: SiteDbAgentEndpoint
+}
+
+export interface SiteDbPoolServiceDeps {
+  repo: SiteDbPoolRepo
+  masterSecret: string
+  agentClient?: SiteDbAgentClient
+}
+
+export class SiteDbPoolService {
+  private readonly repo: SiteDbPoolRepo
+  private readonly masterSecret: string
+  private readonly client: SiteDbAgentClient
+  private readonly routeCache = new Map<string, CachedSiteRoute>()
+
+  constructor(deps: SiteDbPoolServiceDeps) {
+    this.repo = deps.repo
+    this.masterSecret = deps.masterSecret
+    this.client = deps.agentClient ?? createSiteDbAgentClient()
+  }
+
+  private toEndpoint(host: StoredSiteDbHostRow): SiteDbAgentEndpoint {
+    return {
+      agentUrl: host.agentUrl,
+      agentSecret: decryptHostSecret(this.masterSecret, host.agentSecretEnc),
+      tlsCertPem: host.tlsCertPem,
+    }
+  }
+
+  private invalidateRoute(siteId: string): void {
+    this.routeCache.delete(siteId)
+  }
+
+  private async resolveRuntimeRoute(siteId: string): Promise<CachedSiteRoute> {
+    const now = Date.now()
+    const hit = this.routeCache.get(siteId)
+    if (hit && hit.expiresAtMs > now) return hit
+    const found = await this.repo.getSiteDatabaseWithHost(siteId)
+    if (!found) {
+      throw new SiteDbPoolError(
+        'SITE_DB_NOT_PROVISIONED',
+        '该站点尚未开通云端 PostgreSQL，请先在站点「数据库」页一键升级',
+        404,
+      )
+    }
+    const entry: CachedSiteRoute = {
+      expiresAtMs: now + ROUTE_CACHE_TTL_MS,
+      db: found.db,
+      endpoint: this.toEndpoint(found.host),
+    }
+    this.routeCache.set(siteId, entry)
+    return entry
+  }
+
+  // ─── Admin Host Pool Lifecycle ───────────────────────────────────
+
+  async listHosts(): Promise<SiteDbHostDto[]> {
+    const rows = await this.repo.listHosts()
+    return rows.map(toSiteDbHostDto)
+  }
+
+  async addHost(input: AddSiteDbHostInput): Promise<SiteDbHostDto> {
+    const name = validateHostName(input.name)
+    const region = validateHostRegion(input.region)
+    const agentUrl = validateAgentUrl(input.agentUrl)
+    const secret = typeof input.agentSecret === 'string' ? input.agentSecret.trim() : ''
+    if (secret.length < 32) {
+      throw new SiteDbPoolError('INVALID_INPUT', 'agentSecret 至少需要 32 位字符', 400)
+    }
+    const tlsCertPem =
+      typeof input.tlsCertPem === 'string' && input.tlsCertPem.trim()
+        ? input.tlsCertPem.trim()
+        : null
+    const sshHost =
+      typeof input.sshHost === 'string' && input.sshHost.trim()
+        ? input.sshHost.trim().slice(0, 255)
+        : null
+    const sshPort =
+      typeof input.sshPort === 'number' &&
+      Number.isInteger(input.sshPort) &&
+      input.sshPort >= 1 &&
+      input.sshPort <= 65535
+        ? input.sshPort
+        : 22
+    const maxDatabases =
+      typeof input.maxDatabases === 'number' && Number.isFinite(input.maxDatabases)
+        ? Math.max(1, Math.min(5000, Math.trunc(input.maxDatabases)))
+        : 100
+    const expiresAt =
+      typeof input.expiresAt === 'string' && input.expiresAt.trim()
+        ? new Date(input.expiresAt.trim())
+        : null
+    if (expiresAt && Number.isNaN(expiresAt.getTime())) {
+      throw new SiteDbPoolError('INVALID_INPUT', 'expiresAt 时间格式非法', 400)
+    }
+    const note =
+      typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 500) : null
+
+    // Probe before persisting unless explicitly skipped
+    let initialHealth = null
+    if (!input.skipInitialProbe) {
+      initialHealth = await this.client.getHealth({ agentUrl, agentSecret: secret, tlsCertPem })
+      if (!initialHealth.ok) {
+        throw new SiteDbPoolError(
+          'HOST_UNREACHABLE',
+          `节点健康探活未通过 (pgOk=${initialHealth.pgOk}, pgbouncerOk=${initialHealth.pgbouncerOk})`,
+          502,
+        )
+      }
+    }
+
+    const created = await this.repo.createHost({
+      name,
+      region,
+      agentUrl,
+      agentSecretEnc: encryptHostSecret(this.masterSecret, secret),
+      tlsCertPem,
+      sshHost,
+      sshPort,
+      status: 'ready',
+      maxDatabases,
+      expiresAt,
+      note,
+    })
+
+    if (initialHealth) {
+      const updated = await this.repo.updateHostHealth(created.id, initialHealth, null)
+      if (updated) return toSiteDbHostDto(updated)
+    }
+    return toSiteDbHostDto(created)
+  }
+
+  async probeHost(hostId: string): Promise<SiteDbHostDto> {
+    const host = await this.repo.getHostById(hostId)
+    if (!host) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
+    try {
+      const health = await this.client.getHealth(this.toEndpoint(host))
+      const updated = await this.repo.updateHostHealth(
+        host.id,
+        health,
+        health.ok ? null : 'PostgreSQL 或 PgBouncer 探活异常',
+      )
+      return toSiteDbHostDto(updated ?? host)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '探活失败'
+      const updated = await this.repo.updateHostHealth(host.id, null, msg.slice(0, 400))
+      return toSiteDbHostDto(updated ?? host)
+    }
+  }
+
+  async setHostStatus(hostId: string, status: SiteDbHostStatus): Promise<SiteDbHostDto> {
+    const updated = await this.repo.updateHostStatus(hostId, status)
+    if (!updated) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
+    return toSiteDbHostDto(updated)
+  }
+
+  async updateHostMeta(hostId: string, input: UpdateSiteDbHostMetaInput): Promise<SiteDbHostDto> {
+    const patch: Parameters<SiteDbPoolRepo['updateHostMeta']>[1] = {}
+    if (input.maxDatabases !== undefined) {
+      patch.maxDatabases = Math.max(1, Math.min(5000, Math.trunc(input.maxDatabases)))
+    }
+    if (input.expiresAt !== undefined) {
+      if (input.expiresAt === null || input.expiresAt === '') {
+        patch.expiresAt = null
+      } else {
+        const d = new Date(input.expiresAt)
+        if (Number.isNaN(d.getTime())) {
+          throw new SiteDbPoolError('INVALID_INPUT', 'expiresAt 时间格式非法', 400)
+        }
+        patch.expiresAt = d
+      }
+    }
+    if (input.note !== undefined) {
+      patch.note = input.note ? input.note.trim().slice(0, 500) : null
+    }
+    if (input.tlsCertPem !== undefined) {
+      patch.tlsCertPem = input.tlsCertPem ? input.tlsCertPem.trim() : null
+    }
+    if (input.agentUrl !== undefined) {
+      patch.agentUrl = validateAgentUrl(input.agentUrl)
+    }
+    if (input.agentSecret !== undefined) {
+      const s = input.agentSecret.trim()
+      if (s.length < 32)
+        throw new SiteDbPoolError('INVALID_INPUT', 'agentSecret 至少需要 32 位字符', 400)
+      patch.agentSecretEnc = encryptHostSecret(this.masterSecret, s)
+    }
+    const updated = await this.repo.updateHostMeta(hostId, patch)
+    if (!updated) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
+    this.routeCache.clear()
+    return toSiteDbHostDto(updated)
+  }
+
+  async removeHost(hostId: string): Promise<{ removed: boolean }> {
+    const host = await this.repo.getHostById(hostId)
+    if (!host) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
+    if (host.status === 'ready') {
+      throw new SiteDbPoolError('CONFLICT', '请先将节点设为 draining（停止接新站）后再删除', 409)
+    }
+    if (host.activeDatabases > 0) {
+      throw new SiteDbPoolError(
+        'HOST_NOT_EMPTY',
+        `该节点仍有 ${host.activeDatabases} 个托管站点库，请先迁移或清理后再删除`,
+        409,
+      )
+    }
+    const removed = await this.repo.deleteHost(hostId)
+    this.routeCache.clear()
+    return { removed }
+  }
+
+  async listHostDatabases(hostId: string): Promise<SiteDatabaseDto[]> {
+    const host = await this.repo.getHostById(hostId)
+    if (!host) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
+    const rows = await this.repo.listDatabasesByHost(hostId)
+    return rows.map(toSiteDatabaseDto)
+  }
+
+  async triggerHostBackup(hostId: string): Promise<NodeBackupStatus> {
+    const host = await this.repo.getHostById(hostId)
+    if (!host) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
+    const status = await this.client.triggerBackup(this.toEndpoint(host))
+    await this.repo.updateHostBackupStatus(host.id, status)
+    return status
+  }
+
+  // ─── Per-Site DB Provisioning & Cross-Host Live Migration ────────
+
+  async getSitePgOverview(siteId: string): Promise<SitePgOverviewDto> {
+    const [existing, candidate] = await Promise.all([
+      this.repo.getSiteDatabase(siteId),
+      this.repo.pickHostForNewSite(),
+    ])
+    return {
+      poolAvailable: Boolean(existing || candidate),
+      provisioned: Boolean(existing),
+      database: existing ? toSiteDatabaseDto(existing) : null,
+    }
+  }
+
+  async provisionSiteDb(
+    siteId: string,
+    opts?: { preferredRegion?: string; maxBytes?: number },
+  ): Promise<SiteDatabaseDto> {
+    const existing = await this.repo.getSiteDatabase(siteId)
+    if (existing) return toSiteDatabaseDto(existing)
+
+    const host = await this.repo.pickHostForNewSite(opts?.preferredRegion)
+    if (!host) {
+      throw new SiteDbPoolError(
+        'NO_READY_HOST',
+        '当前没有可用的云端 PostgreSQL 节点，请联系管理员添加节点',
+        503,
+      )
+    }
+    const siteKey = siteKeyFromSiteId(siteId)
+    const maxBytes = opts?.maxBytes ?? DEFAULT_SITE_QUOTA_BYTES
+    const created = await this.client.createDb(this.toEndpoint(host), {
+      siteId: siteKey,
+      maxBytes,
+    })
+    const saved = await this.repo.insertSiteDatabase({
+      siteId,
+      hostId: host.id,
+      siteKey,
+      dbName: created.dbName,
+      roleName: created.roleName,
+      maxBytes: created.maxBytes,
+      sizeBytes: created.sizeBytes,
+    })
+    this.invalidateRoute(siteId)
+    return toSiteDatabaseDto(saved)
+  }
+
+  async destroySiteDb(siteId: string): Promise<{ deleted: boolean }> {
+    const found = await this.repo.getSiteDatabaseWithHost(siteId)
+    if (!found) return { deleted: false }
+    await this.client.deleteDb(this.toEndpoint(found.host), found.db.siteKey)
+    await this.repo.deleteSiteDatabase(siteId)
+    this.invalidateRoute(siteId)
+    return { deleted: true }
+  }
+
+  async migrateSiteDb(
+    siteId: string,
+    targetHostId: string,
+  ): Promise<{
+    database: SiteDatabaseDto
+    tableCount: number
+    sizeBytes: number
+    sourceCleaned: boolean
+  }> {
+    const found = await this.repo.getSiteDatabaseWithHost(siteId)
+    if (!found) throw new SiteDbPoolError('NOT_FOUND', '该站点尚未开通云端 PostgreSQL', 404)
+    if (found.host.id === targetHostId) {
+      throw new SiteDbPoolError('INVALID_INPUT', '目标节点与当前所在节点相同', 400)
+    }
+    const targetHost = await this.repo.getHostById(targetHostId)
+    if (!targetHost) throw new SiteDbPoolError('NOT_FOUND', '目标数据库节点不存在', 404)
+    if (targetHost.status !== 'ready') {
+      throw new SiteDbPoolError(
+        'CONFLICT',
+        `目标节点 ${targetHost.name} 当前状态为 ${targetHost.status}，无法迁入`,
+        409,
+      )
+    }
+    if (targetHost.activeDatabases >= targetHost.maxDatabases) {
+      throw new SiteDbPoolError('CONFLICT', `目标节点 ${targetHost.name} 库数量已达上限`, 409)
+    }
+
+    const srcEp = this.toEndpoint(found.host)
+    const dstEp = this.toEndpoint(targetHost)
+    const siteKey = found.db.siteKey
+
+    // 1. Mark migrating & freeze source read-only (blocks writes immediately)
+    await this.repo.updateSiteDatabaseStatus(siteId, 'migrating')
+    this.invalidateRoute(siteId)
+
+    let transferRes: { tableCount: number; sizeBytes: number }
+    try {
+      await this.client.setFreeze(srcEp, siteKey, true)
+      await this.client.createDb(dstEp, { siteId: siteKey, maxBytes: found.db.maxBytes })
+      transferRes = await this.client.transferDump(srcEp, dstEp, siteKey)
+      await this.client.setFreeze(dstEp, siteKey, false)
+    } catch (err) {
+      // Roll back: unfreeze source & restore active routing so traffic resumes without data loss
+      await this.client.setFreeze(srcEp, siteKey, false).catch(() => {})
+      await this.client.deleteDb(dstEp, siteKey).catch(() => {})
+      await this.repo.updateSiteDatabaseStatus(siteId, 'active').catch(() => {})
+      this.invalidateRoute(siteId)
+      throw err
+    }
+
+    // 2. Atomically flip authoritative routing pointer to target host
+    const updated = await this.repo.updateSiteDatabaseHostAndSize(
+      siteId,
+      targetHost.id,
+      transferRes.sizeBytes,
+      'active',
+    )
+    this.invalidateRoute(siteId)
+
+    // 3. Best-effort cleanup of old database on source host
+    let sourceCleaned = false
+    try {
+      await this.client.deleteDb(srcEp, siteKey)
+      sourceCleaned = true
+    } catch {
+      sourceCleaned = false
+    }
+
+    if (!updated) throw new SiteDbPoolError('INTERNAL', '迁移后回读站点路由失败', 500)
+    return {
+      database: toSiteDatabaseDto(updated),
+      tableCount: transferRes.tableCount,
+      sizeBytes: transferRes.sizeBytes,
+      sourceCleaned,
+    }
+  }
+
+  // ─── Edge Runtime Proxy (ctx.pg) ─────────────────────────────────
+
+  async executeRuntimeQuery(
+    siteId: string,
+    input: { sql: string; params?: unknown[]; timeoutMs?: number; maxRows?: number },
+  ): Promise<SiteSqlQueryResult> {
+    const route = await this.resolveRuntimeRoute(siteId)
+    if (route.db.status === 'migrating') {
+      throw new SiteDbPoolError(
+        'SITE_DB_MIGRATING',
+        '站点数据库正在跨节点热迁移中，请稍后重试',
+        503,
+      )
+    }
+    return this.client.query(route.endpoint, {
+      siteId: route.db.siteKey,
+      sql: input.sql,
+      params: input.params,
+      timeoutMs: input.timeoutMs,
+      maxRows: input.maxRows,
+    })
+  }
+
+  async executeRuntimeTx(
+    siteId: string,
+    input: {
+      statements: Array<{ sql: string; params?: unknown[] }>
+      timeoutMs?: number
+      maxRows?: number
+    },
+  ): Promise<SiteSqlTxResult> {
+    const route = await this.resolveRuntimeRoute(siteId)
+    if (route.db.status === 'migrating') {
+      throw new SiteDbPoolError(
+        'SITE_DB_MIGRATING',
+        '站点数据库正在跨节点热迁移中，请稍后重试',
+        503,
+      )
+    }
+    return this.client.tx(route.endpoint, {
+      siteId: route.db.siteKey,
+      statements: input.statements,
+      timeoutMs: input.timeoutMs,
+      maxRows: input.maxRows,
+    })
+  }
+}
+
+export function createSiteDbPoolService(deps: SiteDbPoolServiceDeps): SiteDbPoolService {
+  return new SiteDbPoolService(deps)
+}

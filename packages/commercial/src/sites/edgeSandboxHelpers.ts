@@ -10,6 +10,7 @@ import { SitesError } from './types.js'
 
 const SANDBOX_MAX_IPC_EXTRA_BYTES = 128 * 1024
 const SANDBOX_MAX_FETCHES_PER_INVOCATION = 8
+const SANDBOX_MAX_PG_CALLS_PER_INVOCATION = 32
 const SANDBOX_MAX_STDIO_LOG_BYTES = 16 * 1024
 const VALID_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 export const SAFE_SITE_PAY_ORDER_NO_RE = /^[A-Za-z0-9_-]{1,64}$/
@@ -56,6 +57,20 @@ export interface ControlPlaneAiChatArgs {
 }
 
 export type SitePayOp = 'createOrder' | 'getOrder' | 'listOrders'
+export type SitePgOp = 'query' | 'tx'
+
+export interface ControlPlaneSitePgArgs {
+  controlPlaneOrigin: string
+  edgeSecret: string
+  slug: string
+  siteId: string
+  op: SitePgOp
+  payload: Record<string, unknown>
+  signal: AbortSignal
+  deadlineMs: number
+  onFrame: (frame: Record<string, unknown>) => void
+  reqId: number
+}
 
 export interface ControlPlaneSitePayArgs {
   controlPlaneOrigin: string
@@ -107,7 +122,14 @@ export function buildSandboxSpawnSpec(args: {
   ]
   const spawnCmd = args.cgDir ? '/bin/sh' : args.prlimitBin
   const spawnArgs = args.cgDir
-    ? ['-c', 'echo "$$" > "$1/cgroup.procs" && shift && exec "$@"', '_', args.cgDir, args.prlimitBin, ...prlimitArgs]
+    ? [
+        '-c',
+        'echo "$$" > "$1/cgroup.procs" && shift && exec "$@"',
+        '_',
+        args.cgDir,
+        args.prlimitBin,
+        ...prlimitArgs,
+      ]
     : prlimitArgs
   const maxFrameBytes =
     args.mode === 'db-backup'
@@ -199,12 +221,14 @@ export interface SandboxIpcSessionConfig {
   ): Promise<SandboxFetchResultPayload>
   executeAiChat(args: ControlPlaneAiChatArgs): void
   executeSitePay?: (args: ControlPlaneSitePayArgs) => void
+  executeSitePg?: (args: ControlPlaneSitePgArgs) => void
 }
 
 export interface SandboxIpcMutableState {
   acc: Buffer
   deadlineMs: number
   fetchCount: number
+  pgCount: number
   configApplied: boolean
   sseActive: boolean
   sseStartInfo: EdgeSseStartInfo | null
@@ -254,7 +278,8 @@ function dispatchFetchRequestFrame(
     })
     return true
   }
-  const fetchRedirect = rec.redirect === 'manual' || rec.redirect === 'error' ? rec.redirect : 'follow'
+  const fetchRedirect =
+    rec.redirect === 'manual' || rec.redirect === 'error' ? rec.redirect : 'follow'
   void cfg
     .executeFetch(
       {
@@ -401,6 +426,57 @@ export function dispatchPayRequestFrame(
   return true
 }
 
+export function dispatchPgRequestFrame(
+  rec: Record<string, unknown>,
+  cfg: SandboxIpcSessionConfig,
+  state: SandboxIpcMutableState,
+): boolean {
+  if (cfg.mode !== 'api') {
+    cfg.finishReject(new Error('PG_FORBIDDEN_IN_DB_MODE'))
+    return false
+  }
+  const reqId = rec.id
+  if (typeof reqId !== 'number' || !Number.isSafeInteger(reqId)) {
+    cfg.finishReject(new Error('INVALID_PG_REQ_ID'))
+    return false
+  }
+  state.pgCount += 1
+  if (state.pgCount > SANDBOX_MAX_PG_CALLS_PER_INVOCATION) {
+    cfg.sendToChild({
+      type: 'pg_res',
+      id: reqId,
+      error: 'PG_QUOTA_EXCEEDED: max 32 queries per API call',
+    })
+    return true
+  }
+  const op = rec.op
+  if (op !== 'query' && op !== 'tx') {
+    cfg.sendToChild({ type: 'pg_res', id: reqId, error: 'INVALID_PG_OP' })
+    return true
+  }
+  if (!cfg.controlPlaneOrigin || !cfg.edgeSecret || !cfg.executeSitePg || !cfg.siteId) {
+    cfg.sendToChild({ type: 'pg_res', id: reqId, error: 'SITE_PG_UNCONFIGURED' })
+    return true
+  }
+  const payload =
+    rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)
+      ? (rec.payload as Record<string, unknown>)
+      : {}
+  cfg.executeSitePg({
+    controlPlaneOrigin: cfg.controlPlaneOrigin,
+    edgeSecret: cfg.edgeSecret,
+    slug: cfg.slug,
+    siteId: cfg.siteId,
+    op,
+    payload,
+    signal: cfg.fetchAbortSignal,
+    deadlineMs: state.deadlineMs,
+    reqId,
+    onFrame: cfg.sendToChild,
+  })
+  return true
+}
+
 function dispatchSseFrame(
   rec: Record<string, unknown>,
   cfg: SandboxIpcSessionConfig,
@@ -478,11 +554,14 @@ function dispatchDbBackupFrame(
     return 'handled-stop'
   }
   if (rec.type === 'db_backup_chunk') {
-    const part = typeof rec.dataBase64 === 'string' ? Buffer.from(rec.dataBase64, 'base64') : Buffer.alloc(0)
+    const part =
+      typeof rec.dataBase64 === 'string' ? Buffer.from(rec.dataBase64, 'base64') : Buffer.alloc(0)
     state.backupTotalBytes += part.length
     if (state.backupTotalBytes > cfg.maxResponseBytes) {
       const limitMiB = Math.max(1, Math.round(cfg.maxResponseBytes / (1024 * 1024)))
-      cfg.finishReject(new SitesError('INVALID_INPUT', `站点数据库备份超出 ${limitMiB} MiB 大小限制`, 413))
+      cfg.finishReject(
+        new SitesError('INVALID_INPUT', `站点数据库备份超出 ${limitMiB} MiB 大小限制`, 413),
+      )
       return 'handled-stop'
     }
     if (part.length > 0) state.backupChunks.push(part)
@@ -495,7 +574,10 @@ function dispatchDbBackupFrame(
   return 'unhandled'
 }
 
-function dispatchTerminalFrame(rec: Record<string, unknown>, cfg: SandboxIpcSessionConfig): boolean {
+function dispatchTerminalFrame(
+  rec: Record<string, unknown>,
+  cfg: SandboxIpcSessionConfig,
+): boolean {
   if (rec.type === 'error') {
     const msgText = typeof rec.message === 'string' ? rec.message : 'Sandbox execution error'
     if (cfg.mode === 'api') {
@@ -546,6 +628,7 @@ function dispatchSandboxIpcFrame(
   if (rec.type === 'fetch_req') return dispatchFetchRequestFrame(rec, cfg, state)
   if (rec.type === 'ai_chat_req') return dispatchAiChatRequestFrame(rec, cfg, state)
   if (rec.type === 'pay_req') return dispatchPayRequestFrame(rec, cfg, state)
+  if (rec.type === 'pg_req') return dispatchPgRequestFrame(rec, cfg, state)
   const sseRes = dispatchSseFrame(rec, cfg, state)
   if (sseRes !== 'unhandled') return sseRes === 'handled-continue'
   const bakRes = dispatchDbBackupFrame(rec, cfg, state)
@@ -565,6 +648,7 @@ export function createSandboxIpcSession(cfg: SandboxIpcSessionConfig): SandboxIp
     acc: Buffer.alloc(0),
     deadlineMs: cfg.initialDeadlineMs,
     fetchCount: 0,
+    pgCount: 0,
     configApplied: false,
     sseActive: false,
     sseStartInfo: null,
