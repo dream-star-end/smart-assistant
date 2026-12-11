@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http'
 import { join, sep } from 'node:path'
@@ -8,7 +8,7 @@ import {
   DEFAULT_SITE_MAX_TOTAL_BYTES, SITE_AUTH_COOKIE_NAME, SITE_EDGE_PREFIX, SITE_EDGE_V2_PREFIX,
   SITE_EDGE_SIGNATURE_WINDOW_SEC, SITE_PREVIEW_COOKIE_NAME, SITE_PREVIEW_TTL_SEC, SITE_SERVER_API_PATH,
   type SitePreviewTokenPayload, SitesError, decodeSiteBundle, signSitePreviewToken, validateSiteSlug,
-  verifyEdgeHeaders, verifySitePassword, verifySitePreviewToken,
+  verifyEdgeHeaderSignature, verifySitePassword, verifySitePreviewToken,
 } from './types.js'
 import { EdgeAnalyticsStore } from './edgeAnalytics.js'
 import {
@@ -43,7 +43,8 @@ import {
   tryHandleControlReadOrOps,
 } from './edgeServerHandlers.js'
 import {
-  type EdgeMetaEnvelopeExt, SITE_DB_MAX_BACKUP_BYTES, extractAllowIndexingFromHeader, extractSubdomainSlug,
+  type EdgeMetaEnvelopeExt, SITE_DB_MAX_BACKUP_BYTES, SITE_DB_MAX_CONCURRENT_RESTORES,
+  SQLITE_HEADER_MAGIC, extractAllowIndexingFromHeader, extractSubdomainSlug,
   isSiteIndexingAllowed, parseCookies, renderStatusHtml, renderUnlockHtml, sanitizeRedirectTarget,
   sitePreviewBridgeScript,
 } from './edgeSharedTypes.js'
@@ -118,6 +119,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
   } = resolveEdgeServerConfig(opts)
 
   const slugLocks = new Map<string, Promise<void>>()
+  let activeEdgeDbRestores = 0
   const usedNonces = new Map<string, number>()
   const usedPreviewNonces = new Map<string, number>()
   const unlockFailures = new Map<string, { count: number; inflight: number; resetAt: number }>()
@@ -412,37 +414,76 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
     }
 
     const { slug, apiVersion, kind } = route
+    const isDbRestore = method === 'POST' && kind === 'db-restore'
     const maxBodyBytes =
       method === 'PUT' && kind === 'site'
         ? maxSiteBytes + 4 * 1024 * 1024
-        : method === 'POST' && kind === 'db-restore'
+        : isDbRestore
           ? SITE_DB_MAX_BACKUP_BYTES
           : MAX_CONTROL_JSON_BYTES
-    const body = await readBodyLimited(req, maxBodyBytes)
-    const verified = verifyEdgeHeaders({
+    // Verify HMAC header signature BEFORE buffering any request body so
+    // unauthenticated callers cannot exhaust Edge memory via large uploads.
+    const verified = verifyEdgeHeaderSignature({
       secret: opts.secret,
       method,
       pathname,
       headers: req.headers,
-      body,
     })
     recordNonce(verified.nonce)
 
-    const cronMeta = route.kind === 'invoke-cron' ? (await readMetaAndTombstone(slug)).meta : null
-    const edgeRuntimeCtx = cronMeta
-      ? {
-          edgeSecret: opts.secret,
-          ...(cronMeta.siteId ? { siteId: cronMeta.siteId } : {}),
-          contentSha256: cronMeta.contentSha256,
-          edgeRevision: cronMeta.revision,
-        }
-      : opts.secret
-    if (
-      await runWithEdgeSecret(edgeRuntimeCtx, () =>
-        tryHandleControlReadOrOps(controlDeps, route, method, body, res, url, verified),
+    let restoreSlotAcquired = false
+    if (isDbRestore) {
+      if (activeEdgeDbRestores >= SITE_DB_MAX_CONCURRENT_RESTORES) {
+        throw new SitesError('SLUG_BUSY', '当前数据库恢复任务并发已达上限，请稍后重试', 429, true)
+      }
+      activeEdgeDbRestores += 1
+      restoreSlotAcquired = true
+    }
+    let body: Buffer = Buffer.alloc(0)
+    try {
+      body = await readBodyLimited(
+        req,
+        maxBodyBytes,
+        isDbRestore
+          ? {
+              headBytes: SQLITE_HEADER_MAGIC.length,
+              validateHead: (head) => {
+                if (!SQLITE_HEADER_MAGIC.equals(head)) {
+                  throw new SitesError(
+                    'INVALID_INPUT',
+                    '文件头魔数校验失败：仅支持标准 SQLite 3 (.sqlite / .db) 数据库备份文件',
+                    400,
+                  )
+                }
+              },
+            }
+          : undefined,
       )
-    ) {
-      return
+      const actualSha = createHash('sha256').update(body).digest('hex')
+      if (actualSha !== verified.bodySha256) {
+        throw new SitesError('INVALID_INPUT', 'edge payload sha256 mismatch', 400)
+      }
+
+      const cronMeta = route.kind === 'invoke-cron' ? (await readMetaAndTombstone(slug)).meta : null
+      const edgeRuntimeCtx = cronMeta
+        ? {
+            edgeSecret: opts.secret,
+            ...(cronMeta.siteId ? { siteId: cronMeta.siteId } : {}),
+            contentSha256: cronMeta.contentSha256,
+            edgeRevision: cronMeta.revision,
+          }
+        : opts.secret
+      if (
+        await runWithEdgeSecret(edgeRuntimeCtx, () =>
+          tryHandleControlReadOrOps(controlDeps, route, method, body, res, url, verified),
+        )
+      ) {
+        return
+      }
+    } finally {
+      if (restoreSlotAcquired) {
+        activeEdgeDbRestores = Math.max(0, activeEdgeDbRestores - 1)
+      }
     }
 
     if (method === 'PUT' && kind === 'env') {

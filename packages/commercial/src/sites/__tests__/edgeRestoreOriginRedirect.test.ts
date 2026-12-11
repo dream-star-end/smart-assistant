@@ -25,7 +25,7 @@ import { resolveBetterSqliteModulePath, resolveBwrapBinary } from '../edgeSandbo
 import { createSitesEdgeServer } from '../edgeServer.js'
 import { SQLITE_HEADER_MAGIC } from '../edgeSharedTypes.js'
 import { SitesService } from '../service.js'
-import { SitesError, encodeSiteBundle, type UserSiteRow } from '../types.js'
+import { SITE_EDGE_V2_PREFIX, SitesError, encodeSiteBundle, type UserSiteRow } from '../types.js'
 import type { SitesRepo } from '../repo.js'
 
 const EDGE_SECRET = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
@@ -740,5 +740,248 @@ describe('PR-2B: SQLite backup restore + custom domain Origin + edgeSandbox cros
         new Promise<void>((r) => destServer.close(() => r())),
       ])
     }
+  })
+
+  test('SQLite restore hardening: pre-body auth & HMAC reject, early magic-header abort, concurrent API drain safety, and non-default page_size data cap', async () => {
+    if (!hasBwrapAndSqlite()) return
+
+    const siteId = '33333333-3333-4333-8333-333333333333'
+    const slug = 'restore-hardening-app'
+    await edgeClient.pushBundle({
+      slug,
+      revision: 1,
+      hasServerApi: true,
+      gzippedBundle: encodeSiteBundle([
+        { path: 'index.html', content: Buffer.from('<h1>Hardening</h1>') },
+        {
+          path: '__oc_server/api.mjs',
+          content: Buffer.from(
+            'export default async function handler(ctx) {' +
+              '  if (ctx.req.pathname === "/api/write") {' +
+              '    ctx.db.exec("CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY, tag TEXT)");' +
+              '    ctx.db.run("INSERT INTO hits (tag) VALUES (?)", [String(Date.now())]);' +
+              '    return ctx.json({ ok: true });' +
+              '  }' +
+              '  return ctx.json({ ok: true });' +
+              '}',
+          ),
+        },
+      ]).gzipped,
+      meta: {
+        siteId,
+        title: 'Hardening App',
+        visibility: 'public',
+        passwordSalt: null,
+        passwordHash: null,
+        spaMode: true,
+        hasServerApi: true,
+      },
+    })
+
+    // Helper: opens a POST with a huge Content-Length and never finishes streaming the body.
+    // If the server tries to buffer the full body before rejecting, this request would hang past timeout.
+    const sendStreamingIncompletePost = (opts: {
+      port: number
+      path: string
+      headers: Record<string, string>
+      initialChunk?: Buffer
+    }): Promise<{ status: number; text: string }> =>
+      new Promise((resolvePromise, rejectPromise) => {
+        const req = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port: opts.port,
+            method: 'POST',
+            path: opts.path,
+            headers: opts.headers,
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c: Buffer) => chunks.push(c))
+            res.on('end', () => {
+              req.destroy()
+              resolvePromise({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') })
+            })
+            res.on('error', rejectPromise)
+          },
+        )
+        const timer = setTimeout(() => {
+          req.destroy()
+          rejectPromise(new Error('server buffered incomplete body instead of rejecting early'))
+        }, 3_000)
+        req.on('close', () => clearTimeout(timer))
+        req.on('error', (err) => {
+          // Ignore ECONNRESET/EPIPE after server sends early HTTP response and closes socket.
+          if ((err as NodeJS.ErrnoException).code === 'ECONNRESET' || (err as NodeJS.ErrnoException).code === 'EPIPE') {
+            return
+          }
+          clearTimeout(timer)
+          rejectPromise(err)
+        })
+        if (opts.initialChunk) req.write(opts.initialChunk)
+        else req.flushHeaders()
+        // Intentionally do NOT call req.end() — server must reject before reading the rest.
+      })
+
+    // 1. Edge control API rejects unauthenticated db-restore BEFORE reading body
+    const unauthEdge = await sendStreamingIncompletePost({
+      port: edgePort,
+      path: `${SITE_EDGE_V2_PREFIX}/sites/${slug}/db/restore`,
+      headers: { 'Content-Length': String(100 * 1024 * 1024), 'Content-Type': 'application/octet-stream' },
+    })
+    assert.equal(unauthEdge.status, 401, unauthEdge.text)
+
+    // 2. Browser control-plane rejects viewer/outsider BEFORE reading body, and rejects bad magic on first 16 bytes
+    const row: UserSiteRow = {
+      id: siteId,
+      userId: 1,
+      slug,
+      title: 'Hardening App',
+      visibility: 'public',
+      passwordSalt: null,
+      passwordHash: null,
+      spaMode: true,
+      allowIndexing: true,
+      customDomain: null,
+      customDomainVerified: false,
+      customDomainToken: null,
+      hasServerApi: true,
+      sourceDir: null,
+      originSessionId: null,
+      envDigest: '',
+      fileCount: 2,
+      sizeBytes: 256,
+      contentSha256: 'b'.repeat(64),
+      edgeRevision: 1,
+      previewAclVersion: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      lastPublishedAt: new Date(),
+    }
+    const sitesService = new SitesService({
+      enabled: true,
+      baseDomain: 'congjianai.com',
+      maxPerUser: 10,
+      maxSiteBytes: 4 * 1024 * 1024,
+      edgeSecret: EDGE_SECRET,
+      repo: createMinimalSitesRepo([row]),
+      edge: edgeClient,
+    })
+    const controlServer = createServer((req, res) => {
+      void dispatchSitesBrowserRoute(
+        req,
+        res,
+        {} as never,
+        { jwtSecret: JWT_SECRET, sites: sitesService, skipDbActiveCheck: true },
+      ).catch((err) => {
+        if (err instanceof HttpError) {
+          res.statusCode = err.status
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: { code: err.code, message: err.message } }))
+          return
+        }
+        res.statusCode = 500
+        res.end(JSON.stringify({ error: { code: 'INTERNAL', message: String(err) } }))
+      })
+    })
+    await new Promise<void>((r) => controlServer.listen(0, '127.0.0.1', () => r()))
+    const ctrlPort = (controlServer.address() as { port: number }).port
+    try {
+      const ownerJwt = (await signAccess({ sub: '1', role: 'user' }, JWT_SECRET)).token
+      const viewerJwt = (await signAccess({ sub: '2', role: 'user' }, JWT_SECRET)).token
+      const outsiderJwt = (await signAccess({ sub: '3', role: 'user' }, JWT_SECRET)).token
+
+      const viewerEarly = await sendStreamingIncompletePost({
+        port: ctrlPort,
+        path: `/api/sites/${slug}/db/restore`,
+        headers: {
+          Authorization: `Bearer ${viewerJwt}`,
+          'Content-Length': String(100 * 1024 * 1024),
+          'Content-Type': 'application/x-sqlite3',
+        },
+      })
+      assert.equal(viewerEarly.status, 403, viewerEarly.text)
+
+      const outsiderEarly = await sendStreamingIncompletePost({
+        port: ctrlPort,
+        path: `/api/sites/${slug}/db/restore`,
+        headers: {
+          Authorization: `Bearer ${outsiderJwt}`,
+          'Content-Length': String(100 * 1024 * 1024),
+          'Content-Type': 'application/x-sqlite3',
+        },
+      })
+      assert.equal(outsiderEarly.status, 404, outsiderEarly.text)
+
+      // Authorized owner sending garbage non-SQLite magic is aborted on first 64 bytes instead of buffering 50 MiB
+      const badMagicEarly = await sendStreamingIncompletePost({
+        port: ctrlPort,
+        path: `/api/sites/${slug}/db/restore`,
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Length': String(50 * 1024 * 1024),
+          'Content-Type': 'application/x-sqlite3',
+        },
+        initialChunk: Buffer.from('NOT_A_SQLITE_FILE_AT_ALL_0123456789abcdef'),
+      })
+      assert.equal(badMagicEarly.status, 400, badMagicEarly.text)
+    } finally {
+      controlServer.closeAllConnections?.()
+      await new Promise<void>((r) => controlServer.close(() => r()))
+    }
+
+    // 3. Non-default page_size (16 KiB) cannot bypass maxDataBytes even when page_count <= maxPageCount
+    const bigPageSizeBackup = await createSqliteBuffer(workDir, 'large-page-size', (db) => {
+      db.pragma('page_size = 16384')
+      db.exec('CREATE TABLE bigpages (id INTEGER PRIMARY KEY, payload BLOB)')
+      for (let i = 0; i < 4; i += 1) {
+        db.prepare('INSERT INTO bigpages (payload) VALUES (zeroblob(12000))').run()
+      }
+    })
+    const siteDir = join(edgeDataRoot, 'sites', slug)
+    await assert.rejects(
+      () =>
+        restoreSiteDbBuffer(siteDir, bigPageSizeBackup, slug, {
+          maxPageCount: 100,
+          maxBackupBytes: 512 * 1024,
+          maxDataBytes: 32 * 1024,
+        }),
+      (e: unknown) => e instanceof SitesError && e.status === 413,
+    )
+
+    // 4. Concurrent live API writes + restore: exclusive drain prevents ENOENT / WAL corruption
+    const replacementBackup = await createSqliteBuffer(workDir, 'concurrent-replace', (db) => {
+      db.exec('CREATE TABLE restored_items (id INTEGER PRIMARY KEY, label TEXT NOT NULL)')
+      db.prepare('INSERT INTO restored_items (label) VALUES (?)').run('fresh-after-drain')
+    })
+    const concurrentApiCalls = Array.from({ length: 4 }, () =>
+      sendHttp({
+        port: edgePort,
+        method: 'POST',
+        path: '/api/write',
+        host: `${slug}.congjianai.com`,
+        headers: { 'X-Forwarded-Proto': 'https' },
+      }),
+    )
+    const restoreRes = await edgeClient.restoreSiteDb!({
+      slug,
+      siteId,
+      expectedRevision: 1,
+      buffer: replacementBackup,
+    })
+    const apiResults = await Promise.all(concurrentApiCalls)
+    assert.equal(restoreRes.ok, true)
+    assert.equal(restoreRes.tableCount, 1)
+    for (const r of apiResults) {
+      assert.equal(r.status, 200, r.text)
+    }
+    const queryAfter = await edgeClient.executeDbSql({
+      slug,
+      siteId,
+      expectedRevision: 1,
+      sql: 'SELECT label FROM restored_items',
+      readOnly: true,
+    })
+    assert.deepEqual(queryAfter.rows, [{ label: 'fresh-after-drain' }])
   })
 })

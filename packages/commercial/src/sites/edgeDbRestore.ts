@@ -2,10 +2,11 @@ import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { chmod, lstat, mkdir, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
-import { runInSiteSandbox } from './edgeSandbox.js'
+import { runInSiteSandbox, sharedSandboxAdmission } from './edgeSandbox.js'
 import {
   SITE_DB_BACKUP_TIMEOUT_MS,
   SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_DATA_BYTES,
   SITE_DB_MAX_PAGE_COUNT,
   SQLITE_HEADER_MAGIC,
   SQLITE_MIN_VALID_BYTES,
@@ -115,15 +116,15 @@ export async function restoreSiteDbBuffer(
   siteDir: string,
   rawBuf: Buffer,
   slug = 'site',
-  opts?: { maxBackupBytes?: number; maxPageCount?: number },
+  opts?: { maxBackupBytes?: number; maxDataBytes?: number; maxPageCount?: number; drainTimeoutMs?: number },
 ): Promise<SiteDbRestoreResult> {
   const maxBackupBytes = opts?.maxBackupBytes ?? SITE_DB_MAX_BACKUP_BYTES
+  const maxDataBytes = Math.min(maxBackupBytes, opts?.maxDataBytes ?? SITE_DB_MAX_DATA_BYTES)
   const maxPageCount = opts?.maxPageCount ?? SITE_DB_MAX_PAGE_COUNT
   assertValidSqliteBackupBuffer(rawBuf, maxBackupBytes)
 
   const { siteDirReal, siteDataReal } = await resolveSafeSiteDataDir(siteDir)
   const stageDir = join(siteDirReal, `.db-restore-${randomBytes(8).toString('hex')}`)
-  let stagedTargetInData: string | null = null
   await mkdir(stageDir, { mode: 0o777 })
   await chmod(stageDir, 0o777)
 
@@ -137,7 +138,7 @@ export async function restoreSiteDbBuffer(
       siteDataDir: stageDir,
       timeoutMs: SITE_DB_BACKUP_TIMEOUT_MS,
       maxResponseBytes: 64 * 1024,
-      initPayload: { maxBackupBytes, maxPageCount },
+      initPayload: { maxBackupBytes, maxDataBytes, maxPageCount },
     })) as SiteDbRestoreResult
 
     if (!sandboxOut || sandboxOut.ok !== true) {
@@ -145,17 +146,22 @@ export async function restoreSiteDbBuffer(
     }
 
     const stagedCleanPath = join(stageDir, 'site.db')
-    const verifiedSize = await verifyAndChmodStagedSqlite(stagedCleanPath, maxBackupBytes)
+    const verifiedSize = await verifyAndChmodStagedSqlite(stagedCleanPath, maxDataBytes)
 
-    await assertNoSymlinkDbEntries(siteDataReal)
-    stagedTargetInData = join(siteDataReal, `site.db.restore-${randomBytes(6).toString('hex')}`)
-    await rename(stagedCleanPath, stagedTargetInData)
-
-    for (const suf of SITE_DB_AUX_SUFFIXES) {
-      await rm(join(siteDataReal, `site.db${suf}`), { force: true })
-    }
-    await rename(stagedTargetInData, join(siteDataReal, 'site.db'))
-    stagedTargetInData = null
+    // Pause new sandboxes for this site and wait for all in-flight sandboxes (and their
+    // cleanupSiteDataExtras finalizers) to finish before swapping site.db atomically.
+    // Rename first so a rename failure leaves both the existing site.db and its WAL intact.
+    await sharedSandboxAdmission.runExclusiveForSite(
+      slug,
+      async () => {
+        await assertNoSymlinkDbEntries(siteDataReal)
+        await rename(stagedCleanPath, join(siteDataReal, 'site.db'))
+        for (const suf of SITE_DB_AUX_SUFFIXES) {
+          await rm(join(siteDataReal, `site.db${suf}`), { force: true })
+        }
+      },
+      opts?.drainTimeoutMs,
+    )
 
     return {
       ok: true,
@@ -171,9 +177,6 @@ export async function restoreSiteDbBuffer(
     }
     throw new SitesError('INTERNAL', `SQLite 备份恢复失败: ${msg}`, 500)
   } finally {
-    if (stagedTargetInData) {
-      await rm(stagedTargetInData, { force: true }).catch(() => undefined)
-    }
     await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }

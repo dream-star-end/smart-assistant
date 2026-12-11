@@ -247,6 +247,15 @@ export class SitesOverhaulService {
     return { slug: row.slug, filename: `${row.slug}-backup.sqlite`, buffer }
   }
 
+  async assertCanRestoreDbBackup(userId: number, rawSlug: string): Promise<void> {
+    const { edge } = this.deps.requireReady()
+    if (!edge.restoreSiteDb) {
+      throw new SitesError('EDGE_UNAVAILABLE', '当前边缘节点不支持数据库备份恢复', 501)
+    }
+    const row = await this.loadSiteForMember(userId, rawSlug)
+    assertMemberCanEdit(row, '恢复数据库备份')
+  }
+
   async restoreDbBackup(
     userId: number,
     rawSlug: string,
