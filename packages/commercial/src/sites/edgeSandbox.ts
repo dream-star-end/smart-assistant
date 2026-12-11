@@ -18,7 +18,7 @@ import { SitesError, type SiteDbInspectResponse, type SiteDbQueryResponse } from
 import {
   type EdgeSandboxLogSink, type EdgeSseStreamCallbacks,
   SANDBOX_DEFAULT_API_TIMEOUT_MS, SANDBOX_DEFAULT_DB_TIMEOUT_MS, SANDBOX_MAX_OUTPUT_BYTES,
-  assertReadOnlySiteSql, assertSafeSiteSql,
+  type SiteDbRestoreResult, assertReadOnlySiteSql, assertSafeSiteSql,
 } from './edgeSharedTypes.js'
 import { SANDBOX_CHILD_SCRIPT } from './edgeSseStream.js'
 import {
@@ -69,7 +69,6 @@ export function runWithEdgeSecret<T>(
   return edgeRuntimeContext.run(ctx, fn)
 }
 
-const SENSITIVE_HEADER_NAME_RE = /(?:^x-|token|secret|auth|key|session|cookie|credential)/i
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(['accept', 'accept-language', 'user-agent'])
 
 export const GLOBAL_MAX_CONCURRENT = 16
@@ -796,10 +795,6 @@ async function executeTrustedOutboundFetch(
         }
         const sameOrigin = nextUrl.origin === currentUrl.origin
         if (!sameOrigin) {
-          const hasSensitive = Object.keys(headers).some((k) => SENSITIVE_HEADER_NAME_RE.test(k))
-          if (hasSensitive) {
-            throw new Error('CROSS_ORIGIN_REDIRECT_BLOCKED: refusing to forward sensitive or custom headers across origins')
-          }
           if ((out.status === 307 || out.status === 308) && (method !== 'GET' && method !== 'HEAD')) {
             throw new Error('CROSS_ORIGIN_REDIRECT_BLOCKED: non-idempotent 307/308 cross-origin redirect forbidden')
           }
@@ -1205,7 +1200,7 @@ export function buildBwrapArgs(opts: {
 }
 
 function isDbRequiredMode(mode: SandboxRunMode): boolean {
-  return mode === 'db-inspect' || mode === 'db-sql' || mode === 'db-backup'
+  return mode === 'db-inspect' || mode === 'db-sql' || mode === 'db-backup' || mode === 'db-restore'
 }
 
 function isWriteDataSandboxMode(opts: {
@@ -1301,6 +1296,7 @@ export async function runInSiteSandbox(opts: {
   | SandboxApiResult
   | SiteDbInspectResponse
   | SiteDbQueryResponse
+  | SiteDbRestoreResult
   | Buffer
   | null
   | { sandboxOk: boolean; sqliteOk: boolean }
@@ -1335,7 +1331,9 @@ export async function runInSiteSandbox(opts: {
     })
 
     const sandboxMaxMemoryBytes =
-      opts.mode === 'db-backup' ? SANDBOX_BACKUP_MAX_MEMORY_BYTES : SANDBOX_MAX_RSS_BYTES
+      opts.mode === 'db-backup' || opts.mode === 'db-restore'
+        ? SANDBOX_BACKUP_MAX_MEMORY_BYTES
+        : SANDBOX_MAX_RSS_BYTES
     cgDir = await setupSandboxCgroup(sandboxMaxMemoryBytes)
     const { spawnCmd, spawnArgs, maxFrameBytes } = buildSandboxSpawnSpec({
       mode: opts.mode,

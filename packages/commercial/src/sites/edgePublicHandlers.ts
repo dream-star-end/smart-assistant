@@ -18,12 +18,10 @@ import { runWithEdgeSecret, sharedSandboxAdmission } from './edgeSandbox.js'
 import { SAFE_SITE_PAY_ORDER_NO_RE } from './edgeSandboxHelpers.js'
 import type { StoredSiteMeta } from './edgeServerHandlers.js'
 import {
-  buildRobotsTxtContent,
-  isInternalCronApiPath,
-  renderStatusHtml,
-  sanitizeRedirectTarget,
-  stripPlatformCookies,
+  buildRobotsTxtContent, isInternalCronApiPath, renderStatusHtml,
+  resolvePublicSiteOrigin, sanitizeRedirectTarget, stripPlatformCookies,
 } from './edgeSharedTypes.js'
+export { resolvePublicSiteOrigin }
 import { applySiteApiResponseHeaders } from './edgeSseStream.js'
 import { type SitePreviewTokenPayload, SitesError } from './types.js'
 
@@ -93,7 +91,7 @@ function handlePublicOAuthLogin(res: ServerResponse, url: URL, ctx: PublicSiteRe
   const codeChallenge = url.searchParams.get('code_challenge')?.trim().slice(0, 128)
   const codeChallengeMethod = url.searchParams.get('code_challenge_method')?.trim().slice(0, 16)
   const scope = url.searchParams.get('scope')?.trim().slice(0, 64)
-  const siteOrigin = `${ctx.isHttps ? 'https' : 'http'}://${ctx.hostHeader || `${ctx.slug}.${ctx.baseDomain}`}`
+  const siteOrigin = resolvePublicSiteOrigin(ctx)
   const target = new URL('/api/sites/oauth/authorize', ctx.controlPlaneOrigin)
   target.searchParams.set('slug', ctx.slug)
   target.searchParams.set('redirect_uri', `${siteOrigin}${redirectPath}`)
@@ -142,7 +140,7 @@ async function handlePublicVisitorAiProxy(
     body: aiBody,
     accept: typeof req.headers.accept === 'string' ? req.headers.accept : undefined,
     slug: ctx.slug,
-    origin: `https://${ctx.slug}.${ctx.baseDomain}`,
+    origin: resolvePublicSiteOrigin(ctx),
     res,
     noIndex: ctx.noIndex,
     // Non-streaming JSON waits for control-plane completion before first byte; control-plane enforces real model-activity idle timeout (120s) + 270s wall cap.
@@ -410,7 +408,7 @@ async function handlePublicSitePayProxy(
     siteId: ctx.meta.siteId,
     contentSha256: ctx.meta.contentSha256,
     edgeRevision: ctx.meta.revision,
-    origin: `https://${ctx.slug}.${ctx.baseDomain}`,
+    origin: resolvePublicSiteOrigin(ctx),
     ...(authHeader ? { authorization: authHeader } : {}),
     ...(forwardedFor ? { forwardedFor } : {}),
     res,
@@ -597,7 +595,7 @@ function runPublicApiWorkerWithSse(
       signal,
       preAdmitted: true,
       controlPlaneOrigin: ctx.controlPlaneOrigin,
-      siteOrigin: `https://${ctx.slug}.${ctx.baseDomain}`,
+      siteOrigin: resolvePublicSiteOrigin(ctx),
       onLog: (entry) => {
         ctx.logsRing.append({
           slug: ctx.slug,

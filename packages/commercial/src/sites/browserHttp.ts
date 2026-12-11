@@ -10,6 +10,8 @@ import {
 } from '../http/sitesPublicAndOauthRoutes.js'
 import { enforceRequestContract } from '../http/contractValidator.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
+import { readBodyLimited } from './edgeHealthAndDbBackup.js'
+import { SITE_DB_MAX_BACKUP_BYTES } from './edgeSharedTypes.js'
 import type { SitesService } from './service.js'
 import { SitesError } from './types.js'
 
@@ -503,6 +505,19 @@ export async function dispatchSitesBrowserRoute(
         limit: Number.isFinite(limitRaw) ? limitRaw : 100,
       })
       sendJson(res, 200, { db })
+      return
+    }
+
+    const dbRestoreMatch = /^\/api\/sites\/([^/]+)\/db\/restore$/.exec(pathname)
+    if (dbRestoreMatch) {
+      if (method !== 'POST') {
+        throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`, {
+          extraHeaders: { Allow: 'POST' },
+        })
+      }
+      const slug = decodePathSegment(dbRestoreMatch[1]!)
+      const rawBuf = await readBodyLimited(req, SITE_DB_MAX_BACKUP_BYTES)
+      sendJson(res, 200, await deps.sites.restoreDbBackup(userId, slug, rawBuf))
       return
     }
 

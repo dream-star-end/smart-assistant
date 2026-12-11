@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import type { EdgeAnalyticsStore } from './edgeAnalytics.js'
+import { restoreSiteDbBuffer } from './edgeDbRestore.js'
 import { collectDeploymentSnapshotBundle, listAvailableDeployments } from './edgeDeployments.js'
 import {
   type RetiredSiteRecord,
@@ -66,6 +67,7 @@ export type ControlApiRouteKind =
   | 'db'
   | 'db-sql'
   | 'db-backup'
+  | 'db-restore'
   | 'deployments'
   | 'deployment-bundle'
 
@@ -117,6 +119,7 @@ const CONTROL_ROUTE_SUFFIXES: ReadonlyArray<{ suffix: string; kind: ControlApiRo
   { suffix: '/db', kind: 'db' },
   { suffix: '/db/sql', kind: 'db-sql' },
   { suffix: '/db/backup', kind: 'db-backup' },
+  { suffix: '/db/restore', kind: 'db-restore' },
   { suffix: '/deployments', kind: 'deployments' },
   { suffix: '/deployments/bundle', kind: 'deployment-bundle' },
 ]
@@ -302,6 +305,20 @@ async function handleControlDbBackup(
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader('Content-Length', String(backupBuf.length))
   res.end(backupBuf)
+}
+
+async function handleControlDbRestore(
+  deps: ControlHandlerDeps,
+  slug: string,
+  body: Buffer,
+  res: ServerResponse,
+  verified: VerifiedControlMeta,
+): Promise<void> {
+  const result = await deps.withSlugLock(slug, async () => {
+    await loadLiveSiteForControl(deps, slug, verified.meta?.siteId, verified.meta?.expectedBaseRevision)
+    return restoreSiteDbBuffer(deps.siteDirOf(slug), body, slug)
+  })
+  sendJsonResponse(res, 200, result)
 }
 
 async function handleControlInvokeCron(
@@ -493,6 +510,10 @@ export async function tryHandleControlReadOrOps(
   }
   if (method === 'POST' && route.kind === 'db-sql') {
     await handleControlDbSql(deps, route.slug, body, res, verified)
+    return true
+  }
+  if (method === 'POST' && route.kind === 'db-restore') {
+    await handleControlDbRestore(deps, route.slug, body, res, verified)
     return true
   }
   return false
