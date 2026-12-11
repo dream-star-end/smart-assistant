@@ -126,6 +126,8 @@ export interface PreCreateExistingSessionHandle {
   _lastCcbCumulativeCost?: number
   readonly runner?: {
     readonly isRunning?: boolean
+    readonly hasWarmProcess?: boolean
+    readonly executionBackend?: unknown
     shutdown?: () => Promise<void>
     setResumeSessionId?: (id: string) => void
   }
@@ -255,9 +257,13 @@ export async function prepareSessionAuthorityBeforeCreate(args: {
     const recoveredId = args.resumeStore.ids.get(args.sessionKey)
     const recoveredProvider = normalizeEngineTag(args.resumeStore.provider.get(args.sessionKey))
     if (recoveredId && recoveredProvider === args.engine) {
-      if (args.existingSession.runner?.isRunning && args.existingSession.runner.shutdown) {
+      const runner = args.existingSession.runner
+      const hasLocalProcess = Boolean(
+        runner?.isRunning || (runner?.hasWarmProcess === true && runner.executionBackend === undefined),
+      )
+      if (hasLocalProcess && runner?.shutdown) {
         try {
-          await args.existingSession.runner.shutdown()
+          await runner.shutdown()
         } catch (err) {
           log.warn('failed shutting down cold prewarmed runner before authority rebind', {
             sessionKey: args.sessionKey,

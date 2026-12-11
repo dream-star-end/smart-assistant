@@ -68,6 +68,14 @@ export function isRemotePreheatRunner(runner: unknown): boolean {
   return (runner as { executionBackend?: unknown }).executionBackend !== undefined
 }
 
+/** True when a runner currently holds a live container-local process (active turn or idle warm process). */
+export function hasLiveLocalProcess(runner: unknown): boolean {
+  if (!runner || typeof runner !== 'object') return false
+  const r = runner as { isRunning?: boolean; hasWarmProcess?: boolean }
+  if (r.isRunning === true) return true
+  return r.hasWarmProcess === true && !isRemotePreheatRunner(runner)
+}
+
 export interface ReserveUnusedPreheatOptions {
   readonly maxSlots?: number
   readonly maxResidentRunners?: number
@@ -128,7 +136,7 @@ export function reserveUnusedPreheat(
   if (typeof maxResident === 'number' && Number.isFinite(maxResident) && maxResident > 0) {
     let runningCount = 0
     for (const s of host.sessions.values()) {
-      if (s.runner?.isRunning) runningCount += 1
+      if (!entries.has(s.sessionKey) && hasLiveLocalProcess(s.runner)) runningCount += 1
     }
     if (runningCount + entries.size >= maxResident) return 'skipped_cap'
   }

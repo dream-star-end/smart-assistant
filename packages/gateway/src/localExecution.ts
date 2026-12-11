@@ -10,6 +10,7 @@ import {
   CODEX_ENGINE_MODEL_IDS,
   CURSOR_ENGINE_MODEL_IDS,
   GROK_ENGINE_MODEL_IDS,
+  PI_ENGINE_MODEL_IDS,
   STATIC_KEY_INBOUND_MODEL_IDS,
   ZCODE_ENGINE_MODEL_IDS,
   isAllowedDelegateModel,
@@ -18,6 +19,7 @@ import {
   isCursorEngineModel,
   isZcodeEngineModel,
   isAntigravityEngineModel,
+  isPiEngineModel,
 } from '@openclaude/protocol'
 import { isHostRoutableStaticModel } from './hostStaticProviders.js'
 import type { AgentDef } from '@openclaude/storage'
@@ -47,6 +49,7 @@ export const ALLOWED_INBOUND_MODELS = new Set<string>([
   ...CURSOR_ENGINE_MODEL_IDS,
   ...ZCODE_ENGINE_MODEL_IDS,
   ...ANTIGRAVITY_ENGINE_MODEL_IDS,
+  ...PI_ENGINE_MODEL_IDS,
   ...STATIC_KEY_INBOUND_MODEL_IDS,
 ])
 
@@ -623,7 +626,8 @@ export function resolveSyntheticTurnModel(
     !isGrokEngineModel(effective) &&
     !isCursorEngineModel(effective) &&
     !isZcodeEngineModel(effective) &&
-    !isAntigravityEngineModel(effective)
+    !isAntigravityEngineModel(effective) &&
+    !isPiEngineModel(effective)
   )
     return undefined
   const raw = process.env.OPENCLAUDE_SYNTHETIC_TURN_MODEL?.trim()
@@ -636,7 +640,8 @@ export function resolveSyntheticTurnModel(
     !isGrokEngineModel(raw) &&
     !isCursorEngineModel(raw) &&
     !isZcodeEngineModel(raw) &&
-    !isAntigravityEngineModel(raw)
+    !isAntigravityEngineModel(raw) &&
+    !isPiEngineModel(raw)
       ? raw
       : SYNTHETIC_TURN_NON_CODEX_MODEL_DEFAULT
   // ── routable 自检(MAJOR-1)──────────────────────────────────────────────

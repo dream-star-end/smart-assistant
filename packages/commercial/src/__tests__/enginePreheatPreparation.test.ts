@@ -118,4 +118,15 @@ test('local Antigravity and remote-pool models are admitted for preheat without 
     await prepareRemoteCodex(3n, { ...args, modelId: 'gpt-5.4-codex-remote' }),
     { modelId: 'gpt-5.4-codex-remote' },
   )
+
+  // Local Pi engine model is admitted for container preheat without Codex OAuth group reads.
+  const prepareLocalPi = makeEnginePreheatPreparation({
+    resolveAllowedModel: async () => ({ engine: 'pi', canonicalModel: 'pi-gemini-4-neon' }),
+    listGroups: async () => { throw Error('must not read codex groups for pi model') },
+    hasOfficial: async () => true,
+  })
+  assert.deepEqual(
+    await prepareLocalPi(3n, { ...args, modelId: 'pi-gemini-4-neon' }),
+    { modelId: 'pi-gemini-4-neon' },
+  )
 })

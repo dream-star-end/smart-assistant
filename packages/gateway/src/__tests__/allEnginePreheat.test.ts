@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { preheatRunner, type SessionLifecycleHost } from '../sessionLifecycle.js'
+import { preheatRunner, runEvictionPass, type SessionLifecycleHost } from '../sessionLifecycle.js'
 import { runSessionPreheat, validateEnginePreheatBody } from '../sessionPreheat.js'
-import { clearUnusedPreheats } from '../speculativePreheat.js'
+import { clearUnusedPreheats, reserveUnusedPreheat } from '../speculativePreheat.js'
 import { RemoteEngineAdapter } from '../remotePool/remoteEngineAdapter.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { RemotePoolBinding } from '../remotePool/types.js'
@@ -403,4 +403,150 @@ test('runSessionPreheat warms existing remote session via preheatRunner and cold
   assert.ok(
     logs.some((l) => l.msg === 'engine_preheat' && l.fields?.outcome === 'standby_toolhost_warmed'),
   )
+})
+
+test('Pi engine preheats through preheatRunner and warm local processes count toward resident cap & memory eviction without touching remote lanes (OCV5-1200)', async () => {
+  const calls: Array<{ opts?: unknown }> = []
+  let piWarm = false
+  let piShutdowns = 0
+  let remoteShutdowns = 0
+
+  const piSession = {
+    sessionKey: 'agent:main:webchat:dm:sess_pi_001',
+    peerId: 'sess_pi_001',
+    lastUsedAt: Date.now() - 30_000,
+    executionTarget: { kind: 'local' as const },
+    lock: Promise.resolve(),
+    runner: {
+      engineId: 'pi',
+      model: 'pi-gemini-4-neon',
+      effortLevel: 'high',
+      get isRunning() {
+        return false
+      },
+      get hasWarmProcess() {
+        return piWarm
+      },
+      lastActivityAt: Date.now() - 30_000,
+      preheat: async (opts?: unknown) => {
+        calls.push({ opts })
+        if (piWarm) return 'already_running'
+        piWarm = true
+      },
+      shutdown: async () => {
+        piShutdowns += 1
+        piWarm = false
+      },
+    },
+  } as unknown as AgentSession
+
+  const remoteSession = {
+    sessionKey: 'agent:main:webchat:dm:sess_remote_warm',
+    peerId: 'sess_remote_warm',
+    lastUsedAt: Date.now() - 60_000,
+    executionTarget: { kind: 'local' as const },
+    lock: Promise.resolve(),
+    runner: {
+      engineId: 'antigravity',
+      executionBackend: { kind: 'remote-driver-v4', operationId: 'op-remote-warm' },
+      isRunning: false,
+      hasWarmProcess: true,
+      lastActivityAt: Date.now() - 60_000,
+      shutdown: async () => {
+        remoteShutdowns += 1
+      },
+    },
+  } as unknown as AgentSession
+
+  const anotherLocal = {
+    sessionKey: 'agent:main:webchat:dm:sess_pi_002',
+    peerId: 'sess_pi_002',
+    lastUsedAt: Date.now(),
+    executionTarget: { kind: 'local' as const },
+    lock: Promise.resolve(),
+    runner: {
+      engineId: 'pi',
+      model: 'pi-gemini-4-carbon',
+      isRunning: false,
+      hasWarmProcess: false,
+      shutdown: async () => {},
+    },
+  } as unknown as AgentSession
+
+  let memRatio = 0.4
+  const host = makeLifecycleHost([piSession, remoteSession, anotherLocal], {
+    _maxResidentRunners: 1,
+    _sessionIdToKey: new Map([
+      ['sess_pi_001', piSession.sessionKey],
+      ['sess_remote_warm', remoteSession.sessionKey],
+      ['sess_pi_002', anotherLocal.sessionKey],
+    ]),
+    _resumeMap: new Map(),
+    _resumeMapTimestamps: new Map(),
+    _resumeMapLastCost: new Map(),
+    _resumeMapCostImprecise: new Map(),
+    _resumeMapProvider: new Map(),
+    _resumeMapHistory: new Map(),
+    _resumeMapWrite: Promise.resolve(),
+    _flushTailFolding: async () => {},
+    _saveResumeMap: () => {},
+    _pruneResumeMap: () => {},
+    awaitPendingPersistence: async () => {},
+    markPlannedServiceRestart: () => {},
+    maxIdleMsChat: 2 * 60 * 60 * 1000,
+    maxIdleMsCron: 30 * 60 * 1000,
+    _readCgroupMemory: async () => ({
+      currentBytes: Math.round(memRatio * 1000),
+      maxBytes: 1000,
+      ratio: memRatio,
+      version: 'v2',
+    }),
+    _memoryPressureThreshold: 0.75,
+    retireKeepResume: async (key: string) => {
+      const s = host.sessions.get(key)
+      if (!s) return
+      await s.runner.shutdown()
+      host.sessions.delete(key)
+    },
+  })
+
+  try {
+    // 1) Pi preheats cleanly through preheatRunner
+    const r1 = await preheatRunner.call(host, piSession, {
+      model: 'pi-gemini-4-neon',
+      effortLevel: 'high',
+      reason: 'composer_focus',
+    })
+    assert.equal(r1, 'started')
+    assert.equal(piWarm, true)
+    assert.deepEqual(calls[0]?.opts, {
+      reason: 'composer_focus',
+      model: 'pi-gemini-4-neon',
+      effort: 'high',
+    })
+
+    // 2) After turn consumes the unused preheat slot, warm Pi process still counts toward maxResidentRunners (1),
+    //    blocking speculative preheat of another session; remote warm lane does NOT inflate local resident count.
+    clearUnusedPreheats(host)
+    assert.equal(
+      reserveUnusedPreheat(host, anotherLocal, { maxResidentRunners: 1 }),
+      'skipped_cap',
+      'warm local Pi process must count toward maxResidentRunners',
+    )
+    assert.equal(
+      reserveUnusedPreheat(host, anotherLocal, { maxResidentRunners: 2 }),
+      'reserved',
+      'remote lane must not be double-counted as a local resident process',
+    )
+    clearUnusedPreheats(host)
+
+    // 3) Under cgroup memory pressure, runEvictionPass retires the idle warm Pi process, never the remote lane
+    memRatio = 0.9
+    const evict = await runEvictionPass.call(host)
+    assert.deepEqual(evict.retiredKeys, [piSession.sessionKey])
+    assert.equal(piShutdowns, 1)
+    assert.equal(remoteShutdowns, 0)
+  } finally {
+    clearUnusedPreheats(host)
+  }
 })

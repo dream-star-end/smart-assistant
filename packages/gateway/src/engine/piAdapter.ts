@@ -61,6 +61,12 @@ const log = createLogger({ module: 'piAdapter' })
 const PI_ABORT_GRACE_DEFAULT_MS = 3_000
 const PI_COMPACT_TIMEOUT_DEFAULT_MS = 60_000
 
+export interface PiPreheatOptions {
+  readonly reason?: string
+  readonly model?: string
+  readonly effort?: string
+}
+
 export class PiAdapter extends EventEmitter implements EngineAdapter {
   readonly engineId = 'pi'
   readonly capabilities: EngineCapabilities = {
@@ -89,6 +95,9 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   private platformGoal: GoalStateSnapshot | null = null
 
   private nativeId: string | null
+  private unannouncedPreheatSessionId: string | null = null
+  private preheatInFlight: Promise<string | undefined> | null = null
+  private preheatGeneration = 0
   private readonly rpc: PiRpcProcess
   private projection: PiPlatformProjection | null = null
   private boundRepoBinding: { selectionVersion: number; workspaceDir: string } | null = null
@@ -162,8 +171,127 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     return Promise.resolve()
   }
 
-  private resolveEffectiveModel(): string {
-    return this.currentModel?.trim() || DEFAULT_PI_ENGINE_MODEL
+  /**
+   * Optional session-open / composer preheat (OCV5-1200):
+   * Spawns the long-lived `oc-pi --mode rpc` subprocess and completes `get_state` + MCP
+   * startup ahead of turn 1 with zero upstream LLM calls and zero billing.
+   * Fresh session IDs remain unannounced until turn 1 claims the warm process so
+   * unused preheats never pollute `_resumeMap` or `hasNativeConversationHistory`.
+   */
+  preheat(opts?: PiPreheatOptions): Promise<string | undefined> {
+    if (this.active && !this.active.terminal && !this.active.abandoned) {
+      return Promise.resolve('skipped_busy')
+    }
+    if (this.preheatInFlight) return this.preheatInFlight
+    const generation = this.preheatGeneration
+    const work = this.runPreheat(generation, opts).finally(() => {
+      if (this.preheatInFlight === work) this.preheatInFlight = null
+    })
+    this.preheatInFlight = work
+    return work
+  }
+
+  private resolveEffectiveModel(overrideModel?: string): string {
+    return overrideModel?.trim() || this.currentModel?.trim() || DEFAULT_PI_ENGINE_MODEL
+  }
+
+  private async resolveLaunchContext(opts?: { model?: string; effort?: string }) {
+    const model = this.resolveEffectiveModel(opts?.model)
+    const provider = piTransportProviderId(model)
+    const upstreamModel = piTransportModelId(model)
+    const effort = normalizePiEffort(opts?.effort !== undefined ? opts.effort : this.currentEffort)
+
+    const snapshot =
+      this.opts.sessionId && this.opts.getRepoSnapshot
+        ? this.opts.getRepoSnapshot(this.opts.sessionId)
+        : null
+    const cwdDecision = decideEngineCwd({
+      agentBaseDir: this.opts.agentBaseDir,
+      repoSnapshot: snapshot,
+      projectBound: Boolean(this.opts.projectId),
+    })
+    const cwd = cwdDecision.cwd
+
+    const platform = await buildPromptContext({
+      agentId: this.opts.agentId,
+      sessionKey: this.opts.sessionKey,
+      persona: this.opts.persona,
+      identityCompat: this.opts.identityCompat?.assets,
+      provider: 'pi',
+      model,
+      availableMcpTools: this.opts.config?.gateway?.accessToken ? [...PI_MEMORY_MCP_TOOLS] : [],
+      skillEvalExclude: this.opts.skillEvalExclude,
+      skillEvalDraft: this.opts.skillEvalDraft,
+      sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
+      projectId: this.opts.projectId,
+    })
+
+    const platformContext = platform.content || ''
+    const contextHash = createHash('sha256')
+      .update(platformContext, 'utf8')
+      .digest('hex')
+      .slice(0, 16)
+    const desiredFingerprint = [provider, upstreamModel, effort ?? '', cwd, contextHash].join('|')
+
+    return {
+      model,
+      provider,
+      upstreamModel,
+      effort,
+      snapshot,
+      cwdDecision,
+      cwd,
+      platform,
+      platformContext,
+      desiredFingerprint,
+    }
+  }
+
+  private async runPreheat(
+    generation: number,
+    opts?: PiPreheatOptions,
+  ): Promise<string | undefined> {
+    const launch = await this.resolveLaunchContext({
+      ...(opts?.model !== undefined ? { model: opts.model } : {}),
+      ...(opts?.effort !== undefined ? { effort: opts.effort } : {}),
+    })
+    if (generation !== this.preheatGeneration) return 'skipped_teardown'
+    if (this.active && !this.active.terminal && !this.active.abandoned) return 'skipped_busy'
+
+    if (this.rpc.isAlive && this.rpc.fingerprint === launch.desiredFingerprint) {
+      if (!this.skipAuthPrecheck && this.projection && !this.projection.hasAuth) {
+        return 'skipped_engine'
+      }
+      return 'already_running'
+    }
+
+    const ready = await this.ensureSpawnedProcess({
+      provider: launch.provider,
+      upstreamModel: launch.upstreamModel,
+      effort: launch.effort,
+      cwd: launch.cwd,
+      platformContext: launch.platformContext,
+      fingerprint: launch.desiredFingerprint,
+      snapshot: launch.snapshot,
+      preheat: true,
+    })
+
+    if (generation !== this.preheatGeneration) {
+      if (this.rpc.isAlive) {
+        await this.teardownProcess().catch(() => {})
+      }
+      return 'skipped_teardown'
+    }
+    if (ready === 'auth_missing') return 'skipped_engine'
+
+    log.info('pi_preheated', {
+      sessionKey: this.opts.sessionKey,
+      reason: opts?.reason ?? 'unspecified',
+      model: launch.model,
+      effort: launch.effort ?? null,
+      resumed: Boolean(this.nativeId),
+    })
+    return undefined
   }
 
   private createTurnContext(
@@ -254,10 +382,17 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     traceId?: string
     fingerprint: string
     snapshot: { selectionVersion: number; workspaceDir: string | null } | null
+    preheat?: boolean
   }): Promise<'ok' | 'auth_missing'> {
     const skipAuthPrecheck = this.skipAuthPrecheck
     if (this.rpc.isAlive && this.rpc.fingerprint === args.fingerprint) {
       if (!skipAuthPrecheck && this.projection && !this.projection.hasAuth) return 'auth_missing'
+      if (!args.preheat && this.unannouncedPreheatSessionId) {
+        const pendingId = this.unannouncedPreheatSessionId
+        this.unannouncedPreheatSessionId = null
+        this.nativeId = pendingId
+        this.emit('session_id', pendingId)
+      }
       return 'ok'
     }
 
@@ -294,80 +429,64 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
         : null
 
     const resumeId = this.nativeId
-    const { sessionId } = await this.rpc.start({
-      provider: args.provider,
-      upstreamModel: args.upstreamModel,
-      effort: args.effort,
-      resumeId,
-      cwd: args.cwd,
-      projection,
-      fingerprint: args.fingerprint,
-    })
-    if (sessionId) {
-      this.nativeId = sessionId
-      this.emit('session_id', sessionId)
+    let sessionId: string | null = null
+    try {
+      const started = await this.rpc.start({
+        provider: args.provider,
+        upstreamModel: args.upstreamModel,
+        effort: args.effort,
+        resumeId,
+        cwd: args.cwd,
+        projection,
+        fingerprint: args.fingerprint,
+      })
+      sessionId = started.sessionId
+    } catch (err) {
+      await this.teardownProcess().catch(() => {})
+      throw err
     }
-    this.emit('spawn', { resumed: Boolean(resumeId) })
+    if (sessionId) {
+      if (args.preheat) {
+        if (!resumeId || sessionId !== this.nativeId) {
+          this.unannouncedPreheatSessionId = sessionId
+        }
+      } else {
+        this.unannouncedPreheatSessionId = null
+        this.nativeId = sessionId
+        this.emit('session_id', sessionId)
+      }
+    }
+    this.emit('spawn', { resumed: Boolean(resumeId), ...(args.preheat ? { preheated: true } : {}) })
     return 'ok'
   }
 
   private async dispatchTurn(ctx: PiTurnContext): Promise<void> {
-    const model = this.resolveEffectiveModel()
-    const provider = piTransportProviderId(model)
-    const upstreamModel = piTransportModelId(model)
-    const effort = normalizePiEffort(this.currentEffort)
+    if (this.preheatInFlight) {
+      await this.preheatInFlight.catch(() => {})
+    }
+    if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
 
-    const snapshot =
-      this.opts.sessionId && this.opts.getRepoSnapshot
-        ? this.opts.getRepoSnapshot(this.opts.sessionId)
-        : null
-    const cwdDecision = decideEngineCwd({
-      agentBaseDir: this.opts.agentBaseDir,
-      repoSnapshot: snapshot,
-      projectBound: Boolean(this.opts.projectId),
-    })
-    const cwd = cwdDecision.cwd
-
-    const platform = await buildPromptContext({
-      agentId: this.opts.agentId,
-      sessionKey: this.opts.sessionKey,
-      persona: this.opts.persona,
-      identityCompat: this.opts.identityCompat?.assets,
-      provider: 'pi',
-      model,
-      availableMcpTools: this.opts.config?.gateway?.accessToken ? [...PI_MEMORY_MCP_TOOLS] : [],
-      skillEvalExclude: this.opts.skillEvalExclude,
-      skillEvalDraft: this.opts.skillEvalDraft,
-      sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
-      projectId: this.opts.projectId,
-    })
+    const launch = await this.resolveLaunchContext()
     await persistRunContextSnapshot({
       descriptor: this.opts.runContext,
-      applied: platform.applied,
-      promptContentSha256: platform.contentSha256,
-      frozen: platform.frozenProjectContext,
-      cwd,
-      cwdSource: cwdDecision.source,
-      sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
+      applied: launch.platform.applied,
+      promptContentSha256: launch.platform.contentSha256,
+      frozen: launch.platform.frozenProjectContext,
+      cwd: launch.cwd,
+      cwdSource: launch.cwdDecision.source,
+      sessionRepoOverlay: launch.cwdDecision.sessionRepoOverlay,
     })
     if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
 
-    const platformContext = platform.content || ''
-    const contextHash = createHash('sha256')
-      .update(platformContext, 'utf8')
-      .digest('hex')
-      .slice(0, 16)
-    const desiredFingerprint = [provider, upstreamModel, effort ?? '', cwd, contextHash].join('|')
-
     const ready = await this.ensureSpawnedProcess({
-      provider,
-      upstreamModel,
-      effort,
-      cwd,
-      platformContext,
+      provider: launch.provider,
+      upstreamModel: launch.upstreamModel,
+      effort: launch.effort,
+      cwd: launch.cwd,
+      platformContext: launch.platformContext,
       traceId: ctx.params.traceId,
-      fingerprint: desiredFingerprint,
-      snapshot,
+      fingerprint: launch.desiredFingerprint,
+      snapshot: launch.snapshot,
     })
     if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
 
@@ -484,6 +603,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   private async teardownProcess(): Promise<void> {
     const projection = this.projection
     this.boundRepoBinding = null
+    this.unannouncedPreheatSessionId = null
     await this.rpc.teardown()
     if (projection && this.projection === projection) {
       this.projection = null
@@ -492,6 +612,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   }
 
   async shutdown(): Promise<void> {
+    this.preheatGeneration += 1
     const turn = this.active
     if (turn) {
       turn.abandoned = true
@@ -515,17 +636,22 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   }
 
   clearSessionId(): void {
+    this.preheatGeneration += 1
     this.nativeId = null
+    this.unannouncedPreheatSessionId = null
     this.rpc.fingerprint = null
   }
 
   setResumeSessionId(sessionId: string): void {
+    this.preheatGeneration += 1
     const trimmed = sessionId.trim()
     this.nativeId = trimmed.length > 0 ? trimmed : null
+    this.unannouncedPreheatSessionId = null
     this.rpc.fingerprint = null
   }
 
   setModel(model: string | undefined): void {
+    if (model !== this.currentModel) this.preheatGeneration += 1
     this.currentModel = model
   }
 
@@ -534,6 +660,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   }
 
   setEffortLevel(level: string | undefined): void {
+    if (level !== this.currentEffort) this.preheatGeneration += 1
     this.currentEffort = level
   }
 

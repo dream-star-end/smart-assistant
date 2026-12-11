@@ -106,6 +106,41 @@ test('POST /api/sessions/preheat dispatches preheatUserContainer for local CCB/C
       effortLevel: 'medium',
     },
   ])
+
+  // Pi engine local models dispatch to preheatUserContainer identically
+  const piDispatched: unknown[] = []
+  const piRes = await callPreheatEndpoint(
+    {
+      sessionId: 'web_pi_5678',
+      agentId: 'main',
+      modelId: 'pi-gemini-4-neon',
+      effortLevel: 'high',
+      reason: 'session_open',
+    },
+    {
+      resolvePreheatTarget: async (model) => ({
+        isRemote: false,
+        canonicalModelId: model,
+        reason: 'LOCAL_PLACEMENT',
+      }),
+      preheatUserContainer: async (args) => {
+        piDispatched.push(args)
+      },
+    },
+  )
+  assert.equal(piRes.statusCode, 200)
+  assert.equal(piRes.json.ok, true)
+  assert.equal(piRes.json.placement, 'local')
+  assert.equal(piRes.json.preheated, true)
+  assert.deepEqual(piDispatched, [
+    {
+      userId: 'c:42',
+      sessionId: 'web_pi_5678',
+      agentId: 'main',
+      modelId: 'pi-gemini-4-neon',
+      effortLevel: 'high',
+    },
+  ])
 })
 
 test('POST /api/sessions/preheat preheats remote_pool lane via attached transport and also triggers container-side preheat', async () => {

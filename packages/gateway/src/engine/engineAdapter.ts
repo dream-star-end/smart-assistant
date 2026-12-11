@@ -419,11 +419,16 @@ export interface EngineAdapter extends EventEmitter {
   // ── lifecycle ──
   start(): Promise<void>
   /** Optional session-open preheat: warm the engine process (spawn/initialize)
-   * WITHOUT submitting a turn — zero upstream LLM calls, zero billing. Only
-   * engines with a persistent cross-turn process implement it (CCB spawns the
-   * long-lived subprocess, codex boots the app-server); one-shot CLIs
+   * WITHOUT submitting a turn — zero upstream LLM calls, zero billing. Engines
+   * with a persistent cross-turn process implement it (CCB spawns the long-lived
+   * subprocess, codex boots the app-server, antigravity warms persistent CLI,
+   * pi boots `oc-pi --mode rpc` + MCP handshake); one-shot CLIs
    * (grok/cursor/zcode) omit it and are skipped by the caller. */
-  preheat?(): Promise<void>
+  preheat?(opts?: {
+    reason?: string
+    model?: string
+    effort?: string
+  }): Promise<void> | Promise<string | undefined>
   submitTurn(params: TurnParams): EngineTurnRun
   /** Only the explicit browser Stop may use reason='user'; automatic timeout,
    * quota and recovery interrupts default to system. */
