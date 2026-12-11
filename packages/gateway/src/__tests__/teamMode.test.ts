@@ -100,10 +100,10 @@ describe('pickDeliberationPanel', () => {
     )
   })
 
-  it('投影不够多样时返回能凑到的(不抛),且绝不补入非四大家族模型', () => {
+  it('投影不够多样时返回能凑到的(不抛),且绝不补入非允许家族模型', () => {
     const small = view([
       row('glm-5.3-zai', 'ccb'),
-      row('kimi-k3', 'ccb'),
+      row('qwen3.7-plus-go', 'ccb'),
       row('deepseek-v4-flash', 'ccb'),
     ])
     const panel = pickDeliberationPanel(small, { excludeModel: 'glm-5.3-zai' })

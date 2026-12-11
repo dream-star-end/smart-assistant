@@ -178,10 +178,25 @@ describe('swarmCommandRoute roundtable control plane', () => {
     assert.equal(forbidden.status, 400)
     assert.equal(forbidden.body.code, 'FORBIDDEN_FIELD')
 
-    // Reject disallowed model on add_member
-    const badModel = await invoke({ action: 'add_member', model: 'invalid-model-xyz' })
+    // Reject disallowed model on add_member (returns Chinese actionable message)
+    const badModel = await invoke({ action: 'add_member', model: 'box-api-claude-opus-5-5' })
     assert.equal(badModel.status, 400)
     assert.equal(badModel.body.code, 'INVALID_MODEL')
+    assert.match(String(badModel.body.error), /暂不支持作为圆桌席位/)
+
+    // add_member accepts Moonshot/Kimi (k3.1-pro)
+    const addedKimi = await invoke({
+      action: 'add_member',
+      model: 'k3.1-pro',
+      name: 'kimi-reviewer',
+      displayName: 'Kimi 评审',
+      stance: '关注长上下文细节',
+      triggerTurn: false,
+    })
+    assert.equal(addedKimi.status, 200)
+    assert.equal(addedKimi.body.ok, true)
+    assert.equal(addedKimi.body.action, 'add_member')
+    assert.equal((addedKimi.body.member as { model?: string } | undefined)?.model, 'k3.1-pro')
 
     // add_member valid
     const added = await invoke({
@@ -225,15 +240,155 @@ describe('swarmCommandRoute roundtable control plane', () => {
     assert.equal(next.body.action, 'next_round')
     await new Promise((r) => setTimeout(r, 30))
 
-    // conclude
+    // conclude returns immediately as non-blocking accepted and finishes via sideband callback
     const concluded = await invoke({ action: 'conclude', note: '按方案 A 推进' })
     assert.equal(concluded.status, 200)
     assert.equal(concluded.body.ok, true)
     assert.equal(concluded.body.action, 'conclude')
-    assert.equal(typeof concluded.body.resolutionPath, 'string')
+    assert.equal(concluded.body.status, 'concluding')
+    assert.equal(concluded.body.accepted, true)
+    for (let i = 0; i < 40 && concludedDeliveries === 0; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
     assert.ok(pausedSnapshotCount > snapshotsBeforeControl, 'paused control ops must emit live snapshots')
     assert.equal(concludedDeliveries, 1, 'paused conclude must emit final summary text delivery')
     assert.match(lastConcludedSummary, /圆桌讨论已达成决议/)
+
+    // Subsequent conclude after completion is idempotent and returns concluded + resolutionPath
+    const concludedAgain = await invoke({ action: 'conclude' })
+    assert.equal(concludedAgain.status, 200)
+    assert.equal(concludedAgain.body.ok, true)
+    assert.equal(concludedAgain.body.status, 'concluded')
+    assert.equal(typeof concludedAgain.body.resolutionPath, 'string')
+  })
+
+  it('deduplicates concurrent conclude commands so slow judge never spawns multiple judges or blocks HTTP', async () => {
+    const workspaceDir = makeTempDir()
+    const manager = new RoundtableManager()
+    let judgeCalls = 0
+    let concludeDeliveries = 0
+    let releaseJudge!: () => void
+    const judgeGate = new Promise<void>((resolve) => {
+      releaseJudge = resolve
+    })
+
+    const members: RoundtableMember[] = [
+      {
+        name: 'architect',
+        displayName: '方案架构',
+        model: 'antigravity-gemini-4-neon',
+        family: 'google',
+        agentId: 'main',
+        status: 'waiting',
+        joinedAtRound: 1,
+        turnsCompleted: 0,
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      },
+    ]
+    const session = new RoundtableSession({
+      roundtableId: 'rt_ctrl_conclude_dedup',
+      sessionKey: 'agent:main:webchat:dm:sess-rt-dedup',
+      sessionId: 'sess-rt-dedup',
+      topic: '测试并发拍板结案防重入',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      members,
+      callbacks: {
+        onSnapshot: () => {},
+        onControlConcluded: () => {
+          concludeDeliveries += 1
+        },
+      },
+      runMemberTurn: async () => ({ ok: true, output: '[tag: position] 架构建议' }),
+      runJudgeTurn: async () => {
+        judgeCalls += 1
+        if (judgeCalls === 1) {
+          return {
+            ok: true,
+            output: JSON.stringify({
+              verdict: 'NEED_USER_DECISION',
+              reason: '等待主席决策',
+              whiteboard: {
+                consensus: ['先跑主路径'],
+                conflicts: [],
+                decisionsNeeded: ['是否拍板'],
+                nextFocus: [],
+                summary: '待主席拍板',
+              },
+            }),
+          }
+        }
+        // Slow final judge (simulating multi-minute real judge run)
+        await judgeGate
+        return {
+          ok: true,
+          output: JSON.stringify({
+            verdict: 'CONVERGED',
+            reason: '主席已拍板',
+            resolutionTitle: '最终决议',
+            resolutionSummary: '按方案 A 推进',
+            whiteboard: {
+              consensus: ['按方案 A 推进'],
+              conflicts: [],
+              decisionsNeeded: [],
+              nextFocus: [],
+              summary: '已结案',
+            },
+          }),
+        }
+      },
+    })
+    manager.register(session)
+    await session.runInitial()
+    assert.equal(session.getStage(), 'paused_for_user')
+    assert.equal(judgeCalls, 1)
+
+    const url = new URL('http://127.0.0.1/internal/swarm/command/sess-rt-dedup')
+    const invoke = async (body: unknown) => {
+      const mock = makeMockRes()
+      await handleInternalSwarmCommand(makeMockReq(body), mock.res, url, {
+        verifyAuth: () => true,
+        getRoundtableManager: () => manager,
+      })
+      return { status: mock.status(), body: mock.json() }
+    }
+
+    // Fire 3 rapid conclude commands while the final judge is still running
+    const [r1, r2, r3] = await Promise.all([
+      invoke({ action: 'conclude', note: '按方案 A' }),
+      invoke({ action: 'conclude', note: '按方案 A' }),
+      invoke({ action: 'conclude', note: '按方案 A' }),
+    ])
+    for (const r of [r1, r2, r3]) {
+      assert.equal(r.status, 200)
+      assert.equal(r.body.ok, true)
+      assert.equal(r.body.action, 'conclude')
+      assert.equal(r.body.status, 'concluding')
+      assert.equal(r.body.accepted, true)
+    }
+    assert.equal(session.isRunning(), true)
+
+    // next_round must be rejected while conclude is in flight
+    const busyNext = await invoke({ action: 'next_round' })
+    assert.equal(busyNext.status, 409)
+    assert.equal(busyNext.body.code, 'ROUNDTABLE_BUSY')
+
+    // Give microtasks a chance to enter runJudgeTurn
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(judgeCalls, 2, 'concurrent conclude clicks must spawn only ONE final judge')
+
+    // Release judge and verify single delivery + final concluded state
+    releaseJudge()
+    for (let i = 0; i < 40 && concludeDeliveries === 0; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.equal(concludeDeliveries, 1)
+    assert.equal(judgeCalls, 2)
+    assert.equal(session.getStage(), 'concluded')
+    assert.equal(session.isRunning(), false)
   })
 
   it('handles pause and stop actions during active sideband next_round and when already paused', async () => {

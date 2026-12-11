@@ -356,6 +356,8 @@ export function buildConcludePrompt(opts: {
     '',
     ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE,
     '',
+    '**最终收口效率要求**：当前已进入主席拍板后的最终决议整合阶段，请直接基于上述共享摸排简报、活体白板、各方讨论发言与主席拍板意见完成综合定稿；除非存在决定性事实缺口且单次核查即可确认，否则不要反复扫描工作区或循环调用工具，尽快产出完整、清晰、可落地的最终决议。',
+    '',
     '请严格输出单个 JSON 对象（`"verdict": "CONVERGED"`，严禁尝试写入任何文件或 `generated/` 附件），包含更新后的 `whiteboard`、`resolutionTitle`、`resolutionSummary` 以及完整 4 段 `resolutionSections`（`conclusion`、`rationaleAndTradeoffs`、`actionPlan`、`risksAndVerification`）。',
   )
   return lines.join('\n')
