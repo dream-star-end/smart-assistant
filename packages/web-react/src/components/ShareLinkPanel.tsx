@@ -46,7 +46,11 @@ export function ShareLinkPanel({
   const toast = useToast();
   const [expiresInDays, setExpiresInDays] = useState<number | null>(30);
   const [creating, setCreating] = useState(false);
-  const [created, setCreated] = useState<CreatedSessionShare | null>(null);
+  const [created, setCreated] = useState<{
+    share: CreatedSessionShare;
+    range: ShareRange;
+    expiresInDays: number | null;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const [shares, setShares] = useState<SessionShareSummary[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -71,23 +75,29 @@ export function ShareLinkPanel({
     void refreshList();
   }, [open, refreshList]);
 
-  const fullShareUrl = created
-    ? `${typeof window !== "undefined" ? window.location.origin : ""}${created.url}`
+  // 仅当已生成链接与当前分享范围和有效期一致时才展示预览与复制按钮，避免缩窄范围后误复制旧链接。
+  const activeCreated =
+    created && created.range === range && created.expiresInDays === expiresInDays ? created.share : null;
+
+  const fullShareUrl = activeCreated
+    ? `${typeof window !== "undefined" ? window.location.origin : ""}${activeCreated.url}`
     : "";
 
   const handleCreate = async () => {
     if (creating || pickedMessages.length === 0) return;
+    const reqRange = range;
+    const reqExpiresInDays = expiresInDays;
     setCreating(true);
     try {
       const prepared = await prepareShareMessages(pickedMessages);
       const share = await createSessionShare(auth, sessionId, {
         title: title ?? undefined,
         agentName,
-        range,
-        expiresInDays,
+        range: reqRange,
+        expiresInDays: reqExpiresInDays,
         messages: prepared,
       });
-      setCreated(share);
+      setCreated({ share, range: reqRange, expiresInDays: reqExpiresInDays });
       setCopied(false);
       toast("公开只读链接已生成（链接仅本次完整展示，请及时复制）", "success");
       void refreshList();
@@ -116,7 +126,7 @@ export function ShareLinkPanel({
     try {
       await revokeSessionShare(auth, sessionId, shareId);
       setShares((prev) => prev.filter((item) => item.id !== shareId));
-      if (created?.id === shareId) setCreated(null);
+      if (created?.share.id === shareId) setCreated(null);
       toast("分享链接已撤销", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "撤销失败，请稍后再试", "error");
@@ -166,7 +176,7 @@ export function ShareLinkPanel({
         </div>
       </div>
 
-      {created && (
+      {activeCreated && (
         <div className="flex items-center gap-2 rounded-lg border border-accent/30 bg-surface px-2.5 py-2" data-testid="share-link-created">
           <input
             type="text"

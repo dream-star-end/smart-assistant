@@ -85,15 +85,19 @@ function decodeSessionId(raw: string): string {
 
 function sanitizeText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return ''
-  return raw.replace(/\u0000/g, '').slice(0, maxLen)
+  return raw.split('\u0000').join('').slice(0, maxLen)
 }
 
 /**
  * Strip all non-conversational / sensitive fields (sessionKey, file paths, tool payloads,
  * thinking blocks, tokens) and retain only user/assistant messages.
  */
-export function sanitizeShareMessages(raw: unknown): SanitizedShareMessage[] {
+export function sanitizeShareMessages(
+  raw: unknown,
+  opts?: { maxMessages?: number },
+): SanitizedShareMessage[] {
   if (!Array.isArray(raw)) return []
+  const maxMessages = opts?.maxMessages ?? MAX_SNAPSHOT_MESSAGES
   const out: SanitizedShareMessage[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
@@ -109,7 +113,7 @@ export function sanitizeShareMessages(raw: unknown): SanitizedShareMessage[] {
     const ts =
       typeof rec.ts === 'number' && Number.isFinite(rec.ts) && rec.ts > 0 ? Math.trunc(rec.ts) : undefined
     out.push(ts !== undefined ? { role, text, ts } : { role, text })
-    if (out.length >= MAX_SNAPSHOT_MESSAGES) break
+    if (out.length >= maxMessages) break
   }
   return out
 }
@@ -208,7 +212,9 @@ export async function handleCreateSessionShare(
     } catch {
       parsed = []
     }
-    messages = selectRangeMessages(sanitizeShareMessages(parsed), range)
+    const allSanitized = sanitizeShareMessages(parsed, { maxMessages: Number.POSITIVE_INFINITY })
+    const ranged = selectRangeMessages(allSanitized, range)
+    messages = ranged.length > MAX_SNAPSHOT_MESSAGES ? ranged.slice(-MAX_SNAPSHOT_MESSAGES) : ranged
   }
   if (messages.length === 0) {
     throw new HttpError(400, 'EMPTY_SNAPSHOT', 'no shareable messages in this session')
