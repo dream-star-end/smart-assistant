@@ -1,8 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allowUnsafeAutomaticCheckpoint, assessTurnRecoveryTape } from "@openclaude/protocol";
+import {
+  allowUnsafeAutomaticCheckpoint,
+  assessTurnRecoveryTape,
+  shouldReplayOriginalAfterEmptyExecution,
+} from "@openclaude/protocol";
 import { makeDelegateProgressBlock, toNestedDelegateProgressLine } from "../../../gateway/src/delegateProgress.js";
-import { leftoverFramesToRecoveryRecords } from "../db/sessionRecoveryEvidence.js";
+import {
+  leftoverFramesToRecoveryRecords,
+  mergeTapeAndLeftoverRecoveryAssessment,
+} from "../db/sessionRecoveryEvidence.js";
 import { filterMonotonicLiveFramePayloads } from "../dispatch/leftoverFrameFence.js";
 
 const progress = (phase: Parameters<typeof makeDelegateProgressBlock>[0]["phase"], executionId = "execution-a") =>
@@ -205,4 +212,112 @@ test("OCV5-717: loadLeftoverRecoveryRecords queries limit+1 and fails closed whe
     }),
     true,
   );
+});
+
+test("OCV5-1202: compat [error] final after outbound.error does not masquerade as assistant output or flip replay to checkpoint", () => {
+  const crashedTape = [
+    {
+      id: "srv-webmxiec380txdcc0-main-t3",
+      role: "assistant",
+      text: "Pi process exited unexpectedly (code=0, signal=null)",
+      status: "crashed",
+      _isError: true,
+      _errorCode: "ENGINE_ERROR",
+      _errorDetail: "Pi process exited unexpectedly (code=0, signal=null)",
+    },
+  ];
+  const zeroOutputFrames = filterMonotonicLiveFramePayloads([
+    { type: "outbound.turn_status", status: "engine_resuming", frameSeq: 70 },
+    {
+      type: "outbound.error",
+      code: "engine_error",
+      message: "执行异常中断，请重试",
+      isFinal: false,
+      frameSeq: 71,
+    },
+    {
+      type: "outbound.message",
+      blocks: [{ kind: "text", text: "[error] 执行异常中断，请重试" }],
+      isFinal: true,
+      frameSeq: 72,
+    },
+  ]);
+
+  const leftover = leftoverFramesToRecoveryRecords(zeroOutputFrames);
+  assert.deepEqual(leftover, []);
+  const assessment = mergeTapeAndLeftoverRecoveryAssessment(crashedTape, leftover);
+  assert.equal(assessment.mode, "replay");
+  assert.equal(assessment.checkpointSafe, true);
+  assert.equal(assessment.leftoverBacked, false);
+  assert.equal(
+    shouldReplayOriginalAfterEmptyExecution({
+      errorCode: "engine_error",
+      records: [...crashedTape, ...leftover],
+      sourceIsAutomaticRecovery: false,
+      hasSuccessfulUpstreamUsage: false,
+    }),
+    true,
+  );
+});
+
+test("OCV5-1202: real assistant text before outbound.error keeps checkpoint mode, and standalone [error] text is preserved", () => {
+  const midTurnFrames = filterMonotonicLiveFramePayloads([
+    {
+      type: "outbound.message",
+      blocks: [{ kind: "text", text: "已查到第一段结果", messageId: "srv-1-s0" }],
+      isFinal: false,
+      frameSeq: 10,
+    },
+    {
+      type: "outbound.error",
+      code: "engine_error",
+      message: "执行异常中断，请重试",
+      isFinal: false,
+      frameSeq: 11,
+    },
+    {
+      type: "outbound.message",
+      blocks: [{ kind: "text", text: "[error] 执行异常中断，请重试" }],
+      isFinal: true,
+      frameSeq: 12,
+    },
+  ]);
+  const midTurnLeftover = leftoverFramesToRecoveryRecords(midTurnFrames);
+  assert.deepEqual(midTurnLeftover, [{ role: "assistant", text: "已查到第一段结果" }]);
+  assert.equal(mergeTapeAndLeftoverRecoveryAssessment([], midTurnLeftover).mode, "checkpoint");
+  assert.equal(
+    shouldReplayOriginalAfterEmptyExecution({
+      errorCode: "engine_error",
+      records: midTurnLeftover,
+      sourceIsAutomaticRecovery: false,
+      hasSuccessfulUpstreamUsage: false,
+    }),
+    false,
+  );
+
+  // Legitimate assistant text starting with "[error]" (no preceding outbound.error) must not be dropped.
+  const legitFrames = filterMonotonicLiveFramePayloads([
+    {
+      type: "outbound.message",
+      blocks: [{ kind: "text", text: "[error] is the prefix used by legacy clients" }],
+      isFinal: false,
+      frameSeq: 20,
+    },
+  ]);
+  assert.deepEqual(leftoverFramesToRecoveryRecords(legitFrames), [
+    { role: "assistant", text: "[error] is the prefix used by legacy clients" },
+  ]);
+
+  // Intervening non-message status frame between outbound.error and compat final still suppresses compat final.
+  const interleavedFrames = filterMonotonicLiveFramePayloads([
+    { type: "outbound.error", code: "upstream_failed", message: "上游失败", frameSeq: 30 },
+    { type: "outbound.turn_status", status: null, frameSeq: 31 },
+    {
+      type: "outbound.message",
+      blocks: [{ kind: "text", text: "[error] 上游失败" }],
+      isFinal: true,
+      frameSeq: 32,
+    },
+  ]);
+  assert.deepEqual(leftoverFramesToRecoveryRecords(interleavedFrames), []);
 });

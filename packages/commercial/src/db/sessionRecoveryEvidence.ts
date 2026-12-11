@@ -40,6 +40,25 @@ export async function sessionTurnHasSuccessfulUsage(
   return (row.rowCount ?? 0) > 0;
 }
 
+function isCompatErrorFinalFrame(
+  frame: Record<string, unknown>,
+  pendingCompatError: boolean,
+  pendingCompatErrorSeq: number | null,
+): boolean {
+  if (!pendingCompatError || frame.isFinal !== true) return false;
+  if (!Array.isArray(frame.blocks) || frame.blocks.length !== 1) return false;
+  const first = frame.blocks[0];
+  if (!first || typeof first !== "object" || Array.isArray(first)) return false;
+  const block = first as Record<string, unknown>;
+  if (block.kind !== "text") return false;
+  if (typeof block.messageId === "string" && block.messageId.length > 0) return false;
+  if (typeof block.text !== "string" || !block.text.startsWith("[error]")) return false;
+  if (pendingCompatErrorSeq !== null && typeof frame.frameSeq === "number") {
+    return frame.frameSeq > pendingCompatErrorSeq;
+  }
+  return true;
+}
+
 export function leftoverFramesToRecoveryRecords(payloads: readonly unknown[]): unknown[] {
   const records: Array<Record<string, unknown>> = [];
   // OCV5-321 (#611729fb): a live stream carries a tool_use block and later its
@@ -49,10 +68,34 @@ export function leftoverFramesToRecoveryRecords(payloads: readonly unknown[]): u
   // an id keep the old fail-closed shape.
   const toolsById = new Map<string, Record<string, unknown>>();
   const delegatesByExecution = new Map<string, Record<string, unknown>>();
+  // OCV5-1202: gateway emits `outbound.error` followed by a legacy compat final
+  // `outbound.message` (`isFinal: true`, single `[error] ...` text block without
+  // `messageId`). Do not project that synthetic terminator as real assistant
+  // output — otherwise zero-output crashes look like a checkpoint instead of an
+  // empty-execution replay.
+  let pendingCompatError = false;
+  let pendingCompatErrorSeq: number | null = null;
   for (const payload of payloads) {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
     const frame = payload as Record<string, unknown>;
+    if (frame.type === "outbound.error") {
+      pendingCompatError = true;
+      pendingCompatErrorSeq =
+        typeof frame.frameSeq === "number" && Number.isSafeInteger(frame.frameSeq)
+          ? frame.frameSeq
+          : null;
+      continue;
+    }
     if (frame.type !== "outbound.message" || !Array.isArray(frame.blocks)) continue;
+    if (isCompatErrorFinalFrame(frame, pendingCompatError, pendingCompatErrorSeq)) {
+      pendingCompatError = false;
+      pendingCompatErrorSeq = null;
+      continue;
+    }
+    if (frame.blocks.length > 0) {
+      pendingCompatError = false;
+      pendingCompatErrorSeq = null;
+    }
     for (const block of frame.blocks) {
       if (!block || typeof block !== "object" || Array.isArray(block)) continue;
       const item = block as Record<string, unknown>;

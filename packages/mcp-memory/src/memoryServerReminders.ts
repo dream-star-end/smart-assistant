@@ -31,7 +31,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
 }) {
   const forbidden = rejectClientAssignedResumeIds(args)
   if (forbidden) return toolError(forbidden)
-  const resume = resolveReminderResume(args)
+  const resume = resolveReminderResume(args, s.ctx.env)
   if (!resume.ok) return toolError(resume.error)
   const { base, headers } = gatewayCronBase(s)
   const isTask = args.kind === 'task'
