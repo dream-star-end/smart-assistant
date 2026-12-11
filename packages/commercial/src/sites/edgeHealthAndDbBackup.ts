@@ -16,6 +16,8 @@ import {
 import {
   type EdgeHealthzResponse,
   SANDBOX_MAX_API_TIMEOUT_MS,
+  SITE_DB_BACKUP_TIMEOUT_MS,
+  SITE_DB_MAX_BACKUP_BYTES,
   type SiteCronInvokeResult,
   hasImmutableAssetHint,
   injectPreviewBridgeIntoHtml,
@@ -31,7 +33,7 @@ import {
 } from './types.js'
 
 export const HEALTHZ_PROBE_TTL_MS = 60_000
-const MAX_DB_BACKUP_BYTES = 64 * 1024 * 1024
+const MAX_DB_BACKUP_BYTES = SITE_DB_MAX_BACKUP_BYTES
 const MAX_RETIRED_SITE_IDS_PER_SLUG = 64
 
 export interface RetiredSiteRecord {
@@ -278,7 +280,7 @@ export async function createSiteDbBackupBuffer(siteDir: string, slug = 'site'): 
       mode: 'db-backup',
       siteDataDir,
       readOnlyDb: true,
-      timeoutMs: 30_000,
+      timeoutMs: SITE_DB_BACKUP_TIMEOUT_MS,
       maxResponseBytes: MAX_DB_BACKUP_BYTES,
       initPayload: { maxBackupBytes: MAX_DB_BACKUP_BYTES },
     })

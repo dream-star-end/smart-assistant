@@ -1,5 +1,10 @@
 import type { ServerResponse } from 'node:http'
-import { type EdgeSseStartInfo, sanitizeSiteSetCookies } from './edgeSharedTypes.js'
+import {
+  type EdgeSseStartInfo,
+  SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_PAGE_COUNT,
+  sanitizeSiteSetCookies,
+} from './edgeSharedTypes.js'
 
 const SANDBOX_MAX_RESPONSE_HEADERS = 64
 const SANDBOX_MAX_RESPONSE_HEADER_BYTES = 8 * 1024
@@ -403,7 +408,7 @@ async function runTask(initMsg) {
     dbInstance.pragma('journal_mode = WAL');
     dbInstance.pragma('foreign_keys = ON');
     dbInstance.pragma('busy_timeout = 3000');
-    dbInstance.pragma('max_page_count = 13107');
+    dbInstance.pragma('max_page_count = ${SITE_DB_MAX_PAGE_COUNT}');
     return dbInstance;
   }
   const startSse = (status, headers, setCookies) => {
@@ -492,7 +497,8 @@ async function runTask(initMsg) {
     }
 
     if (initMsg.mode === 'db-backup') {
-      const maxBackupBytes = Number(initMsg.maxBackupBytes) || (64 * 1024 * 1024);
+      const maxBackupBytes = Number(initMsg.maxBackupBytes) || ${SITE_DB_MAX_BACKUP_BYTES};
+      const maxBackupMiB = Math.max(1, Math.round(maxBackupBytes / (1024 * 1024)));
       let st;
       try { st = fs.lstatSync('/site/data/site.db'); } catch (err) {
         if (err && err.code === 'ENOENT') { writeFrame({ type: 'db_backup_missing' }); process.exit(0); }
@@ -518,7 +524,7 @@ async function runTask(initMsg) {
         dbInstance = null;
         const bakStat = fs.statSync(tmpBackupPath);
         if (bakStat.size > maxBackupBytes) {
-          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 64 MiB 大小限制' });
+          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 ' + maxBackupMiB + ' MiB 大小限制' });
           process.exit(0);
         }
         fd = fs.openSync(tmpBackupPath, 'r');
@@ -529,7 +535,7 @@ async function runTask(initMsg) {
           if (n <= 0) break;
           totalSent += n;
           if (totalSent > maxBackupBytes) {
-            writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 64 MiB 大小限制' });
+            writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 ' + maxBackupMiB + ' MiB 大小限制' });
             process.exit(0);
           }
           writeFrame({ type: 'db_backup_chunk', dataBase64: chunkBuf.subarray(0, n).toString('base64') });

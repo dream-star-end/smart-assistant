@@ -2,6 +2,7 @@ import {
   type EdgeSandboxLogSink,
   type EdgeSseStartInfo,
   type EdgeSseStreamCallbacks,
+  SITE_DB_MAX_BACKUP_BYTES,
   clampSiteApiTimeoutMs,
 } from './edgeSharedTypes.js'
 import { validateApiResponseMeta, validateApiResultFrame } from './edgeSseStream.js'
@@ -91,7 +92,8 @@ export function buildSandboxSpawnSpec(args: {
   maxResponseBytes: number
 }): { spawnCmd: string; spawnArgs: string[]; maxFrameBytes: number } {
   const cpuSec = args.mode === 'api' || args.mode === 'db-backup' ? 30 : 10
-  const fsizeLimit = args.mode === 'db-backup' ? 71303168 : 67108864
+  const fsizeLimit =
+    args.mode === 'db-backup' ? SITE_DB_MAX_BACKUP_BYTES + 8 * 1024 * 1024 : SITE_DB_MAX_BACKUP_BYTES
   const prlimitArgs = [
     `--cpu=${cpuSec}`,
     `--fsize=${fsizeLimit}`,
@@ -476,7 +478,8 @@ function dispatchDbBackupFrame(
     const part = typeof rec.dataBase64 === 'string' ? Buffer.from(rec.dataBase64, 'base64') : Buffer.alloc(0)
     state.backupTotalBytes += part.length
     if (state.backupTotalBytes > cfg.maxResponseBytes) {
-      cfg.finishReject(new SitesError('INVALID_INPUT', '站点数据库备份超出 64 MiB 大小限制', 413))
+      const limitMiB = Math.max(1, Math.round(cfg.maxResponseBytes / (1024 * 1024)))
+      cfg.finishReject(new SitesError('INVALID_INPUT', `站点数据库备份超出 ${limitMiB} MiB 大小限制`, 413))
       return 'handled-stop'
     }
     if (part.length > 0) state.backupChunks.push(part)

@@ -13,6 +13,11 @@ export const SANDBOX_DEFAULT_API_TIMEOUT_MS = 8_000
 export const SANDBOX_MAX_API_TIMEOUT_MS = 60_000
 export const SANDBOX_MIN_API_TIMEOUT_MS = 1_000
 export const SANDBOX_DEFAULT_DB_TIMEOUT_MS = 5_000
+/** Single-site SQLite capacity cap: 51,200 pages × 4 KiB default page_size = 200 MiB. */
+export const SITE_DB_MAX_PAGE_COUNT = 51_200
+/** Online `.backup()` download cap (headroom above 200 MiB DB for WAL/page overhead). */
+export const SITE_DB_MAX_BACKUP_BYTES = 256 * 1024 * 1024
+export const SITE_DB_BACKUP_TIMEOUT_MS = 60_000
 
 export type SiteRuntimeLogStream = 'stdout' | 'stderr' | 'http'
 export type SiteRuntimeLogLevel = 'info' | 'warn' | 'error'

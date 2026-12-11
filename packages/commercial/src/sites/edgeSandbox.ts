@@ -40,6 +40,8 @@ export {
 }
 
 const SANDBOX_MAX_RSS_BYTES = 256 * 1024 * 1024
+/** Online `.backup()` writes up to 256 MiB into `--tmpfs /tmp` (counted in cgroup memory.max); user code never runs in this mode. */
+const SANDBOX_BACKUP_MAX_MEMORY_BYTES = 512 * 1024 * 1024
 const SANDBOX_MAX_PIDS = 24
 const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = 16
 const SANDBOX_MAX_FETCH_BODY_BYTES = 1024 * 1024
@@ -467,7 +469,7 @@ async function pathExistsAsync(targetPath: string): Promise<boolean> {
   }
 }
 
-async function setupSandboxCgroup(): Promise<string | null> {
+async function setupSandboxCgroup(maxMemoryBytes = SANDBOX_MAX_RSS_BYTES): Promise<string | null> {
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
   const cgBase = '/sys/fs/cgroup'
   if (!(await pathExistsAsync(cgBase))) {
@@ -477,7 +479,7 @@ async function setupSandboxCgroup(): Promise<string | null> {
   const cgDir = `${cgBase}/oc-site-${randomBytes(8).toString('hex')}`
   try {
     await mkdir(cgDir)
-    await writeFile(`${cgDir}/memory.max`, String(SANDBOX_MAX_RSS_BYTES))
+    await writeFile(`${cgDir}/memory.max`, String(maxMemoryBytes))
     if (await pathExistsAsync(`${cgDir}/memory.swap.max`)) {
       await writeFile(`${cgDir}/memory.swap.max`, '0')
     }
@@ -1332,7 +1334,9 @@ export async function runInSiteSandbox(opts: {
       siteDataDir: opts.siteDataDir,
     })
 
-    cgDir = await setupSandboxCgroup()
+    const sandboxMaxMemoryBytes =
+      opts.mode === 'db-backup' ? SANDBOX_BACKUP_MAX_MEMORY_BYTES : SANDBOX_MAX_RSS_BYTES
+    cgDir = await setupSandboxCgroup(sandboxMaxMemoryBytes)
     const { spawnCmd, spawnArgs, maxFrameBytes } = buildSandboxSpawnSpec({
       mode: opts.mode,
       bwrapBin,
@@ -1460,7 +1464,7 @@ export async function runInSiteSandbox(opts: {
           rssTimer = setInterval(() => {
             if (settled) return
             const { rssBytes, procCount } = measureProcessTreeUsage(rootPid)
-            if (rssBytes > SANDBOX_MAX_RSS_BYTES || procCount > SANDBOX_MAX_PIDS) {
+            if (rssBytes > sandboxMaxMemoryBytes || procCount > SANDBOX_MAX_PIDS) {
               finishReject(new Error('SANDBOX_OOM'))
             }
           }, 120)
