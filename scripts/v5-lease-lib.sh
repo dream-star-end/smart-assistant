@@ -33,9 +33,11 @@ LEASE_TASK_CLI="${OC_V5_LEASE_TASK_CLI:-}"
 LEASE_TASK_CONTAINER_FMT="${OC_V5_LEASE_TASK_CONTAINER_FMT:-oc-v5-u%s}"
 LEASE_TICKET_SESSION_LOOKUP="${OC_V5_LEASE_TICKET_SESSION_LOOKUP:-auto}"
 LEASE_PR_QUERY_TIMEOUT_SEC="${OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC:-8}"
+LEASE_PR_MERGE_TIMEOUT_SEC="${OC_V5_LEASE_PR_MERGE_TIMEOUT_SEC:-30}"
 LEASE_PR_MAX_PER_TICK="${OC_V5_LEASE_PR_MAX_PER_TICK:-5}"
 LEASE_PR_MAX_ROWS_PER_TICK="${OC_V5_LEASE_PR_MAX_ROWS_PER_TICK:-15}"
-LEASE_PR_TICK_BUDGET_SEC="${OC_V5_LEASE_PR_TICK_BUDGET_SEC:-20}"
+LEASE_PR_MAX_MERGES_PER_TICK="${OC_V5_LEASE_PR_MAX_MERGES_PER_TICK:-2}"
+LEASE_PR_TICK_BUDGET_SEC="${OC_V5_LEASE_PR_TICK_BUDGET_SEC:-35}"
 
 lease_die() { echo "✗ $*" >&2; exit 2; }
 lease_warn() { echo "⚠ $*" >&2; }
@@ -49,6 +51,7 @@ lease_valid_train_id() { [[ "$1" =~ ^tr-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]]; }
 lease_valid_label() { [[ -n "$1" && ${#1} -le 200 && "$1" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; }
 lease_valid_resource() { [[ "$1" =~ ^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$ ]]; }
 lease_valid_lane() { [[ "$1" == auto || "$1" == fast || "$1" == full ]]; }
+lease_valid_merge_method() { [[ "$1" == squash || "$1" == merge || "$1" == rebase ]]; }
 lease_valid_session_key() { [[ "$1" =~ ^agent:[A-Za-z0-9_-]+:webchat:dm:[A-Za-z0-9_-]+$ ]]; }
 lease_new_id() { printf '%s-%s-%s' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$(openssl rand -hex 6)"; }
 
@@ -619,6 +622,8 @@ lease_query_pr_status() { # <pr_number>
         mergedAt: (if $st == "MERGED" then $merged_at_raw else "" end),
         autoMerge: ((.auto_merge // .autoMergeRequest // .autoMerge) | (. != null and . != false)),
         draft: ((.draft // .isDraft // false) == true),
+        mergeable: (if (.mergeable == true or .mergeable == "MERGEABLE") then true elif (.mergeable == false or .mergeable == "CONFLICTING") then false else null end),
+        mergeableState: ((.mergeable_state // .mergeStateStatus // "") | if type == "string" then ascii_downcase else "" end),
         url: (.html_url // .url // "")
       }
   ' <<<"$raw" 2>&1)" || {
@@ -627,6 +632,115 @@ lease_query_pr_status() { # <pr_number>
   }
   [[ -n "${norm//[[:space:]]/}" ]] || { echo "PR #${pr_num} 归一化输出为空" >&2; return 1; }
   printf '%s\n' "$norm"
+}
+
+# OCV5-1203: 宿主机锁 SHA 同步代合 PR（完整经过 /usr/local/bin/gh 即 gh-pr-merge-guard 机械 DDL 审计与 --match-head-commit）。
+# 严禁传 --auto 或 --admin；支持 OC_V5_LEASE_PR_MERGE_CMD 离线测试桩（$1=pr_num $2=locked_sha $3=method $4=delete_branch:0|1）。
+lease_merge_pr_locked() { # <pr_num> <locked_head_sha> [merge_method:squash|merge|rebase] [delete_branch:1|0]
+  local pr_num="$1" locked_sha="$2" method="${3:-squash}" del_branch="${4:-1}"
+  local m_timeout="${OC_V5_LEASE_PR_MERGE_TIMEOUT_SEC:-$LEASE_PR_MERGE_TIMEOUT_SEC}"
+  local gh_bin="" gh_repo="" out="" rc=0
+  [[ "$m_timeout" =~ ^[1-9][0-9]*$ ]] || m_timeout=30
+  lease_valid_pr "$pr_num" || { echo "非法 PR 号:$pr_num" >&2; return 2; }
+  lease_valid_sha "$locked_sha" || { echo "非法 lockedHeadSha:$locked_sha" >&2; return 2; }
+  lease_valid_merge_method "$method" || { echo "非法 merge_method:$method" >&2; return 2; }
+  [[ "$del_branch" == 0 || "$del_branch" == 1 ]] || del_branch=1
+
+  if [[ -n "${OC_V5_LEASE_PR_MERGE_CMD:-}" ]]; then
+    if command -v timeout >/dev/null 2>&1; then
+      out="$(timeout "$m_timeout" bash -c "$OC_V5_LEASE_PR_MERGE_CMD" -- "$pr_num" "$locked_sha" "$method" "$del_branch" 2>&1)" || rc=$?
+    else
+      out="$(bash -c "$OC_V5_LEASE_PR_MERGE_CMD" -- "$pr_num" "$locked_sha" "$method" "$del_branch" 2>&1)" || rc=$?
+    fi
+    if (( rc != 0 )); then
+      printf '%s\n' "${out:0:600}" >&2
+      return "$rc"
+    fi
+    printf '%s\n' "${out:0:400}"
+    return 0
+  fi
+
+  if [[ -n "${OC_V5_GH_BIN:-}" ]]; then
+    gh_bin="$OC_V5_GH_BIN"
+  elif [[ -x /usr/local/bin/gh ]]; then
+    gh_bin="/usr/local/bin/gh"
+  else
+    gh_bin="$(command -v gh 2>/dev/null || true)"
+  fi
+  [[ -n "$gh_bin" ]] && command -v "$gh_bin" >/dev/null 2>&1 || { echo "缺少 gh CLI:${gh_bin:-gh}" >&2; return 127; }
+  gh_repo="$(lease_detect_gh_repo)" || { echo "无法从 origin 识别 GitHub 仓库(可设 OC_V5_GH_REPO)" >&2; return 1; }
+
+  local -a cmd=("$gh_bin" pr merge "$pr_num" --repo "$gh_repo" "--${method}")
+  (( del_branch == 1 )) && cmd+=(--delete-branch)
+  cmd+=(--match-head-commit "$locked_sha")
+
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout "$m_timeout" "${cmd[@]}" 2>&1)" || rc=$?
+  else
+    out="$("${cmd[@]}" 2>&1)" || rc=$?
+  fi
+  if (( rc != 0 )); then
+    printf '%s\n' "${out:0:600}" >&2
+    return "$rc"
+  fi
+  printf '%s\n' "${out:0:400}"
+  return 0
+}
+
+# OCV5-1203: 分类锁 SHA 代合错误：
+#   already_merged — PR 已被并发合并，应立即重查状态并升格
+#   transient      — 超时/网络/5xx/限流/状态未就绪，保持 waiting 退避重试
+#   permanent      — guard 拦截（破坏性 DDL/硬锁）、SHA 漂移、冲突、权限/4xx，fail-closed 终止并回调
+lease_classify_pr_merge_error() { # <exit_code> <error_text>
+  local rc="${1:-1}" msg="${2:-}" low=""
+  low="$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$low" == *"already merged"* || "$low" == *"pull request is already merged"* ]]; then
+    printf 'already_merged\n'
+    return 0
+  fi
+  if (( rc == 124 )); then
+    printf 'transient\n'
+    return 0
+  fi
+  if [[ "$low" == *"gh-pr-merge-guard"* \
+     || "$low" == *"commercial_branch_hard_lock"* \
+     || "$low" == *"fail-closed"* \
+     || "$low" == *"blast_radius"* \
+     || "$low" == *"issue-blast-voucher"* \
+     || "$low" == *"destructive"* \
+     || "$low" == *"head branch was modified"* \
+     || "$low" == *"expected head commit"* \
+     || "$low" == *"match-head-commit"* \
+     || "$low" == *"does not match"* \
+     || "$low" == *"merge conflict"* \
+     || "$low" == *"not mergeable"* \
+     || "$low" == *"is in draft"* \
+     || "$low" == *"pull request is a draft"* \
+     || "$low" == *"http 403"* \
+     || "$low" == *"http 404"* \
+     || "$low" == *"http 405"* \
+     || "$low" == *"http 422"* ]]; then
+    printf 'permanent\n'
+    return 0
+  fi
+  if [[ "$low" == *"timed out"* \
+     || "$low" == *"timeout"* \
+     || "$low" == *"rate limit"* \
+     || "$low" == *"secondary rate"* \
+     || "$low" == *"http 500"* \
+     || "$low" == *"http 502"* \
+     || "$low" == *"http 503"* \
+     || "$low" == *"http 504"* \
+     || "$low" == *"connection reset"* \
+     || "$low" == *"eof"* \
+     || "$low" == *"tls"* \
+     || "$low" == *"temporary"* \
+     || "$low" == *"base branch was modified"* \
+     || "$low" == *"required status check"* ]]; then
+    printf 'transient\n'
+    return 0
+  fi
+  printf 'permanent\n'
 }
 
 # 是否有真正的 deploy 执行器在跑。只认 argv 精确形态(argv[i] 以 deploy-v5-selfhost.sh 结尾且下一个是 --deploy/--cutover/--bootstrap),
@@ -718,6 +832,47 @@ lease_body_pr_base_mismatch() { # <lease_id> <pr_num> <actual_base> <expected_br
 - 实际目标分支: $3（期望发版分支: $4）
 - 预登记已自动终止，不会带该 PR 上线。
 下一步:若需上 selfhost 请将 PR 目标分支改为 $4 后重新登记。
+EOF
+}
+
+lease_body_pr_head_drifted() { # <lease_id> <pr_num> <locked_sha> <actual_sha> [url]
+  cat <<EOF
+🎫 lease $1(deploy:selfhost/ride)失败 — 预登记 PR #$2 head SHA 漂移（防 TOCTOU 已拒绝自动代合）
+- PR: ${5:-#$2}
+- 预登记锁定 SHA: ${3:0:12}
+- 当前 PR head SHA: ${4:0:12}
+- 为防止合并未经登记确认的新提交，worker 已自动中止代合并终止本条预登记。
+下一步:核对新提交通过本地快门后，重新执行 \`oc-lease register --resource deploy:selfhost --mode ride --pr $2 --auto-merge\` 锁定新 SHA 并搭车。
+EOF
+}
+
+lease_body_pr_merge_conflict() { # <lease_id> <pr_num> <locked_sha> [url]
+  cat <<EOF
+🎫 lease $1(deploy:selfhost/ride)失败 — 预登记 PR #$2 存在合并冲突，无法自动代合
+- PR: ${4:-#$2}
+- 锁定 SHA: ${3:0:12}
+- 状态: mergeable=false / dirty（已自动终止预登记）
+下一步:rebase 解决冲突并推送后，重新执行 \`oc-lease register --resource deploy:selfhost --mode ride --pr $2 --auto-merge\`。
+EOF
+}
+
+lease_body_pr_merge_blocked() { # <lease_id> <pr_num> <locked_sha> <reason> [url]
+  cat <<EOF
+🎫 lease $1(deploy:selfhost/ride)失败 — 预登记 PR #$2 锁 SHA 自动代合被拒绝
+- PR: ${5:-#$2}
+- 锁定 SHA: ${3:0:12}
+- 拒绝原因: $4
+- 预登记已自动终止（不会无限重试）。
+下一步:按上方原因处理（例如破坏性 DDL 需人工签发凭证或修改 SQL）后，重新执行 \`oc-lease register --resource deploy:selfhost --mode ride --pr $2 --auto-merge\`。
+EOF
+}
+
+lease_body_pr_ci_failed() { # <lease_id> <pr_num> <locked_sha> <detail> [url]
+  cat <<EOF
+❌ [PR CI 终态失败] 预登记 PR #$2（锁定 SHA ${3:0:12}）CI 未通过，暂无法自动代合
+- PR: ${5:-#$2}
+- 失败明细: $4
+- lease $1 仍保持 waiting（未取消）：若为偶发 flake，在 GitHub Re-run 绿灯后将自动锁 SHA 代合并发车；若需改代码推送新 commit，推送后再执行一次 \`oc-lease register --resource deploy:selfhost --mode ride --pr $2 --auto-merge\` 刷新锁定 SHA 即可。
 EOF
 }
 

@@ -6,7 +6,7 @@
 # **不提供 wait 子命令**:阻塞等待是守护进程的事,不是会话的事。
 #
 # 用法:
-#   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number>) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
+#   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number> [--auto-merge] [--merge-method squash|merge|rebase] [--lock-head <40hex>]) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
 #   oc-lease cancel   --id ID [--owner TAG]
 #   oc-lease train    list | resolve --id TR --as committed|failed --reason "..."
@@ -31,9 +31,29 @@ detect_session_key() {
 cmd_register() {
   local resource="" mode="ride" sha="" pr_num="" ticket="" callback="auto" callback_session="" owner="" uid="${OC_USER_ID:-}" lane="auto"
   local release_policy="" requested_mode=legacy result_meta="" allow_inflight=0 requested_cutover=wait
+  local pr_auto_merge_req=0 pr_merge_method="squash" pr_merge_method_set=0 pr_lock_head=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --allow-inflight) allow_inflight=1; requested_cutover=allow; shift ;;
+      --auto-merge) pr_auto_merge_req=1; shift ;;
+      --auto-merge=true|--auto-merge=1) pr_auto_merge_req=1; shift ;;
+      --auto-merge=false|--auto-merge=0) pr_auto_merge_req=0; shift ;;
+      --merge-method)
+        [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--merge-method 缺值'
+        lease_valid_merge_method "$2" || lease_die "--merge-method 必须是 squash|merge|rebase(当前:$2)"
+        pr_merge_method="$2"; pr_merge_method_set=1; shift 2 ;;
+      --merge-method=*)
+        local _mm_v="${1#--merge-method=}"
+        lease_valid_merge_method "$_mm_v" || lease_die "--merge-method 必须是 squash|merge|rebase(当前:$_mm_v)"
+        pr_merge_method="$_mm_v"; pr_merge_method_set=1; shift ;;
+      --lock-head)
+        [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--lock-head 缺值'
+        lease_valid_sha "$2" || lease_die "--lock-head 必须是 40 位小写 sha(当前:$2)"
+        pr_lock_head="$2"; shift 2 ;;
+      --lock-head=*)
+        local _lh_v="${1#--lock-head=}"
+        lease_valid_sha "$_lh_v" || lease_die "--lock-head 必须是 40 位小写 sha(当前:$_lh_v)"
+        pr_lock_head="$_lh_v"; shift ;;
       --lane)
         [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--lane 缺值'
         lease_valid_lane "$2" || lease_die "--lane 必须是 auto|fast|full(当前:$2)"
@@ -83,8 +103,14 @@ cmd_register() {
   fi
   if [[ -n "$sha" ]]; then
     lease_valid_sha "$sha" || lease_die "--sha 必须是 40 位小写 sha"
+    if (( pr_auto_merge_req == 1 || pr_merge_method_set == 1 )) || [[ -n "$pr_lock_head" ]]; then
+      lease_die "--auto-merge / --merge-method / --lock-head 只能与 --pr 配合使用"
+    fi
   else
     lease_valid_pr "$pr_num" || lease_die "--pr 必须是正整数 PR 号(当前:$pr_num)"
+    if (( pr_auto_merge_req == 0 )) && ( (( pr_merge_method_set == 1 )) || [[ -n "$pr_lock_head" ]] ); then
+      lease_die "--merge-method / --lock-head 需要同时指定 --auto-merge"
+    fi
   fi
   [[ "$uid" =~ ^[1-9][0-9]{0,18}$ ]] || lease_die "缺少/非法 uid(OC_USER_ID 未注入,或用 --uid)"
   [[ "$callback" == auto || "$callback" == none ]] || lease_die "--callback 必须是 auto|none"
@@ -131,6 +157,20 @@ cmd_register() {
       OPEN)
         if [[ -n "$release_policy" || "$allow_inflight" == 1 ]]; then
           lease_die "PR #${pr_num} 尚未合入 ${LEASE_BRANCH}，不能预绑定 --release-policy 或 --allow-inflight（需合并后按精确 SHA 登记）"
+        fi
+        if (( pr_auto_merge_req == 1 )); then
+          if [[ "$pr_draft" == "true" ]]; then
+            echo "✗ 拒绝登记: PR #${pr_num} 当前为草稿(draft)，不能开启 --auto-merge。请先 Mark ready for review。" >&2
+            exit 3
+          fi
+          if ! lease_valid_sha "$pr_head_sha"; then
+            echo "✗ 拒绝登记: PR #${pr_num} 缺少合法 40 位 headSha(${pr_head_sha:-empty})，无法锁定 --auto-merge。" >&2
+            exit 3
+          fi
+          if [[ -n "$pr_lock_head" && "$pr_lock_head" != "$pr_head_sha" ]]; then
+            echo "✗ 拒绝登记: PR #${pr_num} 当前 headSha(${pr_head_sha:0:12}) 与 --lock-head(${pr_lock_head:0:12}) 不一致。" >&2
+            exit 3
+          fi
         fi
         pr_pending=1 ;;
       *)
@@ -241,18 +281,39 @@ cmd_register() {
   #       - 同 uid 不同回调落点（不同 session / ticket）→ 独立保留，互不吞并；
   #       - 完全等价订阅重复登记 → 幂等复用 ID，且若本次要求 full 而旧行为非 full，原子升级为 full。
   if [[ "$pr_pending" == 1 ]]; then
-    local id now receipt selected_id inserted upgraded_full
+    local id now receipt selected_id inserted upgraded_full upgraded_am relocked_am pr_am_json="" pr_am_sql_json="{}" pr_draft_json="false"
+    [[ "$pr_draft" == "true" ]] && pr_draft_json="true"
     id="$(lease_new_id ls)"; now="$(lease_now)"
-    result_meta="$(jq -cn \
-      --argjson prNum "$pr_num" \
-      --arg baseRef "$pr_base" \
-      --arg headRef "$pr_head_ref" \
-      --arg headSha "$pr_head_sha" \
-      --arg url "$pr_url" \
-      --argjson autoMerge "$pr_auto_merge" \
-      --argjson draft "$pr_draft" \
-      --arg registeredAt "$now" \
-      '{pr:{schema:1,number:$prNum,baseRef:$baseRef,headRef:$headRef,headSha:$headSha,url:$url,autoMerge:$autoMerge,draft:$draft,registeredAt:$registeredAt}}')" || lease_die 'pr metadata 创建失败'
+    if (( pr_auto_merge_req == 1 )); then
+      pr_am_json="$(jq -cn \
+        --arg lockedSha "$pr_head_sha" \
+        --arg method "$pr_merge_method" \
+        --arg requestedAt "$now" \
+        '{schema:1,enabled:true,lockedHeadSha:$lockedSha,mergeMethod:$method,deleteBranch:true,requestedAt:$requestedAt}')" || lease_die 'prAutoMerge metadata 创建失败'
+      pr_am_sql_json="$pr_am_json"
+      result_meta="$(jq -cn \
+        --argjson prNum "$pr_num" \
+        --arg baseRef "$pr_base" \
+        --arg headRef "$pr_head_ref" \
+        --arg headSha "$pr_head_sha" \
+        --arg url "$pr_url" \
+        --argjson autoMerge "$pr_auto_merge" \
+        --argjson draft "$pr_draft" \
+        --arg registeredAt "$now" \
+        --argjson prAutoMerge "$pr_am_json" \
+        '{pr:{schema:1,number:$prNum,baseRef:$baseRef,headRef:$headRef,headSha:$headSha,url:$url,autoMerge:$autoMerge,draft:$draft,registeredAt:$registeredAt},prAutoMerge:$prAutoMerge}')" || lease_die 'pr metadata 创建失败'
+    else
+      result_meta="$(jq -cn \
+        --argjson prNum "$pr_num" \
+        --arg baseRef "$pr_base" \
+        --arg headRef "$pr_head_ref" \
+        --arg headSha "$pr_head_sha" \
+        --arg url "$pr_url" \
+        --argjson autoMerge "$pr_auto_merge" \
+        --argjson draft "$pr_draft" \
+        --arg registeredAt "$now" \
+        '{pr:{schema:1,number:$prNum,baseRef:$baseRef,headRef:$headRef,headSha:$headSha,url:$url,autoMerge:$autoMerge,draft:$draft,registeredAt:$registeredAt}}')" || lease_die 'pr metadata 创建失败'
+    fi
     receipt="$(lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
@@ -265,7 +326,10 @@ INSERT INTO _pr_guard SELECT CASE WHEN NOT EXISTS (
      AND (status='waiting' OR (status='promoted' AND EXISTS(SELECT 1 FROM lease l WHERE l.id=pr_lease.promoted_lease_id AND l.status='registered')))
 ) THEN 1 ELSE 0 END;
 CREATE TEMP TABLE _pr_existing AS
- SELECT id,status,owner_uid,COALESCE(lane,'auto') AS lane,promoted_lease_id FROM pr_lease
+ SELECT id,status,owner_uid,COALESCE(lane,'auto') AS lane,promoted_lease_id,
+        COALESCE(CASE WHEN json_valid(result_json) AND json_extract(result_json,'$.prAutoMerge.enabled')=1 THEN 1 ELSE 0 END, 0) AS am_enabled,
+        COALESCE(CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.prAutoMerge.lockedHeadSha') END, '') AS am_locked_sha
+   FROM pr_lease
   WHERE resource='$(lease_q "$resource")'
     AND mode='ride'
     AND want_pr=$pr_num
@@ -281,7 +345,9 @@ CREATE TEMP TABLE _pr_existing AS
 CREATE TEMP TABLE _pr_registration AS SELECT
  COALESCE((SELECT id FROM _pr_existing),'$id') AS id,
  NOT EXISTS(SELECT 1 FROM _pr_existing) AS inserted,
- CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND '$lane'='full' AND (SELECT lane FROM _pr_existing)<>'full' THEN 1 ELSE 0 END AS upgraded_full;
+ CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND '$lane'='full' AND (SELECT lane FROM _pr_existing)<>'full' THEN 1 ELSE 0 END AS upgraded_full,
+ CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND (SELECT status FROM _pr_existing)='waiting' AND $pr_auto_merge_req=1 AND (SELECT am_enabled FROM _pr_existing)=0 THEN 1 ELSE 0 END AS upgraded_am,
+ CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND (SELECT status FROM _pr_existing)='waiting' AND $pr_auto_merge_req=1 AND (SELECT am_enabled FROM _pr_existing)=1 AND (SELECT am_locked_sha FROM _pr_existing)<>'$(lease_q "$pr_head_sha")' THEN 1 ELSE 0 END AS relocked_am;
 -- 等价订阅升级为更严车道 full（waiting 改 pr_lease；已 promoted 同时升级 lease）
 UPDATE pr_lease
    SET lane='full', updated_at='$now'
@@ -298,6 +364,35 @@ INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT (SELECT id FROM _pr_existing),'lane-upgraded','$(lease_q "$owner")',
         'pr=#$pr_num lane upgraded to full','$now'
   WHERE (SELECT upgraded_full FROM _pr_registration)=1;
+-- 等价 waiting 订阅升级开启 --auto-merge 或刷新锁定 headSha（如作者修 CI 推送新 commit 后重登）
+UPDATE pr_lease
+   SET result_json=json_set(
+         CASE WHEN json_valid(result_json) AND json_type(result_json)='object' THEN result_json ELSE '{}' END,
+         '$.prAutoMerge', json('$(lease_q "$pr_am_sql_json")'),
+         '$.pr.headSha', '$(lease_q "$pr_head_sha")',
+         '$.pr.draft', json('$pr_draft_json')
+       ),
+       next_poll_at='$now',
+       poll_attempts=0,
+       last_error=NULL,
+       updated_at='$now'
+ WHERE ((SELECT upgraded_am FROM _pr_registration)=1 OR (SELECT relocked_am FROM _pr_registration)=1)
+   AND id=(SELECT id FROM _pr_existing)
+   AND status='waiting';
+UPDATE outbox
+   SET status='expired',
+       last_error='superseded:pr-automerge-relocked'
+ WHERE (SELECT relocked_am FROM _pr_registration)=1
+   AND lease_id=(SELECT id FROM _pr_existing)
+   AND status='pending'
+   AND kind='alert';
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT (SELECT id FROM _pr_existing),
+        CASE WHEN (SELECT upgraded_am FROM _pr_registration)=1 THEN 'pr-automerge-enabled' ELSE 'pr-automerge-relocked' END,
+        '$(lease_q "$owner")',
+        'pr=#$pr_num locked_head=$(lease_q "$pr_head_sha") method=$(lease_q "$pr_merge_method")',
+        '$now'
+  WHERE ((SELECT upgraded_am FROM _pr_registration)=1 OR (SELECT relocked_am FROM _pr_registration)=1);
 INSERT INTO pr_lease(id,resource,mode,status,owner,owner_uid,callback_session_key,want_pr,
  ticket_ref,lane,notify_deadline,next_poll_at,result_json,created_at,updated_at)
 SELECT '$id','$(lease_q "$resource")','$mode','waiting','$(lease_q "$owner")',
@@ -311,18 +406,25 @@ SELECT '$id','$(lease_q "$resource")','$mode','waiting','$(lease_q "$owner")',
  '$now','$now' WHERE (SELECT inserted FROM _pr_registration)=1;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','pr-registered','$(lease_q "$owner")',
- 'resource=$(lease_q "$resource") pr=#$pr_num base=$(lease_q "$pr_base") lane=$lane ticket=$(lease_q "$ticket")',
+ 'resource=$(lease_q "$resource") pr=#$pr_num base=$(lease_q "$pr_base") lane=$lane auto_merge=$pr_auto_merge_req$( (( pr_auto_merge_req == 1 )) && printf ' locked_head=%s method=%s' "$pr_head_sha" "$pr_merge_method" ) ticket=$(lease_q "$ticket")',
  '$now' WHERE (SELECT inserted FROM _pr_registration)=1;
 COMMIT;
-SELECT json_object('id',id,'inserted',inserted,'upgraded_full',upgraded_full) FROM _pr_registration;
+SELECT json_object('id',id,'inserted',inserted,'upgraded_full',upgraded_full,'upgraded_am',upgraded_am,'relocked_am',relocked_am) FROM _pr_registration;
 SQL
 )" || lease_die "PR #${pr_num} 预登记拒绝: 归属冲突或事务失败"
     selected_id="$(jq -er '.id' <<<"$receipt")" || lease_die '非法登记 receipt'
     inserted="$(jq -er '.inserted|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
     upgraded_full="$(jq -er '.upgraded_full|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
+    upgraded_am="$(jq -er '.upgraded_am|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
+    relocked_am="$(jq -er '.relocked_am|tostring' <<<"$receipt")" || lease_die '非法登记 receipt'
     if [[ "$inserted" == 0 ]]; then
-      if [[ "$upgraded_full" == 1 ]]; then
-        echo "= 已存在 PR #${pr_num} 预登记 $selected_id(同 pr/同订阅)，已升级为 lane=full。"
+      local up_notes=()
+      [[ "$upgraded_full" == 1 ]] && up_notes+=("已升级为 lane=full")
+      [[ "$upgraded_am" == 1 ]] && up_notes+=("已开启锁 SHA 自动代合(head=${pr_head_sha:0:12}, method=$pr_merge_method)")
+      [[ "$relocked_am" == 1 ]] && up_notes+=("已刷新自动代合锁定 SHA→${pr_head_sha:0:12}")
+      if (( ${#up_notes[@]} > 0 )); then
+        local joined; joined="$(IFS='；'; echo "${up_notes[*]}")"
+        echo "= 已存在 PR #${pr_num} 预登记 $selected_id(同 pr/同订阅)，${joined}。"
       else
         echo "= 已存在 PR #${pr_num} 预登记 $selected_id(同 pr/同订阅),不重复建。"
       fi
@@ -331,9 +433,15 @@ SQL
     fi
     id="$selected_id"
     echo "✓ lease $id 已预登记:$resource/$mode pr=#$pr_num (等待合入 $LEASE_BRANCH) owner=$owner lane=$lane"
-    echo "  PR: ${pr_url:-#$pr_num} (head=${pr_head_sha:0:12}, auto_merge=$pr_auto_merge, draft=$pr_draft)"
-    echo "  $cb_note"
-    echo "▶ 请立即收口本回合。worker 每 30s 跟踪 PR #${pr_num}：合入后自动绑定主干 SHA 并排队发车，若 PR 关闭未合入或目标分支偏移将自动终止并回调通知。"
+    if (( pr_auto_merge_req == 1 )); then
+      echo "  PR: ${pr_url:-#$pr_num} (head=${pr_head_sha:0:12}, worker_auto_merge=locked:$pr_merge_method, draft=$pr_draft)"
+      echo "  $cb_note"
+      echo "▶ 请立即收口本回合。worker 每 30s 跟踪 PR #${pr_num}：锁定 SHA ${pr_head_sha:0:12} 的 CI 全绿可合入后，将由宿主机 /usr/local/bin/gh (--match-head-commit) 自动过 DDL 审计并合入、升格排队发车；若 head 漂移/冲突/被 guard 拒绝将立即终止并回调通知。禁止再建定时任务。"
+    else
+      echo "  PR: ${pr_url:-#$pr_num} (head=${pr_head_sha:0:12}, auto_merge=$pr_auto_merge, draft=$pr_draft)"
+      echo "  $cb_note"
+      echo "▶ 请立即收口本回合。worker 每 30s 跟踪 PR #${pr_num}：合入后自动绑定主干 SHA 并排队发车，若 PR 关闭未合入或目标分支偏移将自动终止并回调通知。"
+    fi
     return 0
   fi
 
@@ -525,7 +633,7 @@ cmd_status() {
   pr_cnt="$(lease_sql "SELECT COUNT(*) FROM pr_lease WHERE $where;" 2>/dev/null || echo 0)"
   if [[ "$pr_cnt" =~ ^[1-9][0-9]*$ ]]; then
     echo "── pr_leases(预登记)──"
-    lease_sql -header -column "SELECT id,'#'||want_pr pr,COALESCE(lane,'auto') lane,status,owner,COALESCE(substr(promoted_sha,1,10),'wait') sha,ticket_ref tk,CASE WHEN callback_session_key IS NULL THEN '-' ELSE 'sess' END cb,updated_at FROM pr_lease WHERE $where ORDER BY seq DESC LIMIT 20;"
+    lease_sql -header -column "SELECT id,'#'||want_pr pr,COALESCE(lane,'auto') lane,status,owner,CASE WHEN promoted_sha IS NOT NULL AND promoted_sha<>'' THEN substr(promoted_sha,1,10) WHEN json_valid(result_json) AND json_extract(result_json,'$.prAutoMerge.enabled')=1 THEN 'am:'||substr(COALESCE(json_extract(result_json,'$.prAutoMerge.lockedHeadSha'),''),1,7) ELSE 'wait' END sha,ticket_ref tk,CASE WHEN callback_session_key IS NULL THEN '-' ELSE 'sess' END cb,updated_at FROM pr_lease WHERE $where ORDER BY seq DESC LIMIT 20;"
   fi
   echo "── trains(最近 5)──"
   lease_sql -header -column "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,10) target,owner,executor_pid pid,reason,updated_at FROM train ORDER BY seq DESC LIMIT 5;"

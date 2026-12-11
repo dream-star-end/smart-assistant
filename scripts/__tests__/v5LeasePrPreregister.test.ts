@@ -201,6 +201,62 @@ cat "$f"
 
   const clearPrCalls = () => rmSync(prCallLog, { force: true })
 
+  // PR merge stub script (OCV5-1203: simulates /usr/local/bin/gh pr merge --match-head-commit)
+  const mergeCallLog = join(dir, 'pr-merge-calls.log')
+  const mergeStubScript = join(binDir, 'fake-pr-merge.sh')
+  writeFileSync(
+    mergeStubScript,
+    `#!/usr/bin/env bash
+set -euo pipefail
+num="$1" locked_sha="$2" method="$3" del_branch="$4"
+echo "$num $locked_sha $method $del_branch" >> ${q(mergeCallLog)}
+if [[ -f ${q(prStateDir)}/"$num.merge-hook" ]]; then
+  bash ${q(prStateDir)}/"$num.merge-hook" "$num" "$locked_sha" "$method" "$del_branch"
+  exit $?
+fi
+if [[ -f ${q(prStateDir)}/"$num.merge-fail" ]]; then
+  rc_file=${q(prStateDir)}/"$num.merge-fail-rc"
+  rc=1
+  [[ -f "$rc_file" ]] && rc="$(cat "$rc_file")"
+  cat ${q(prStateDir)}/"$num.merge-fail" >&2
+  exit "$rc"
+fi
+echo "merged #$num @ $locked_sha"
+`,
+  )
+  chmodSync(mergeStubScript, 0o755)
+
+  const setPrMergeHook = (num: number, bashBody: string) => {
+    rmSync(join(prStateDir, `${num}.merge-fail`), { force: true })
+    rmSync(join(prStateDir, `${num}.merge-fail-rc`), { force: true })
+    writeFileSync(join(prStateDir, `${num}.merge-hook`), bashBody)
+  }
+
+  const failPrMerge = (num: number, message: string, rc = 1) => {
+    rmSync(join(prStateDir, `${num}.merge-hook`), { force: true })
+    writeFileSync(join(prStateDir, `${num}.merge-fail`), `${message}\n`)
+    writeFileSync(join(prStateDir, `${num}.merge-fail-rc`), `${rc}\n`)
+  }
+
+  const clearPrMerge = (num: number) => {
+    for (const ext of ['merge-hook', 'merge-fail', 'merge-fail-rc']) {
+      rmSync(join(prStateDir, `${num}.${ext}`), { force: true })
+    }
+  }
+
+  const mergeCalls = () => {
+    try {
+      return readFileSync(mergeCallLog, 'utf8')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    } catch {
+      return []
+    }
+  }
+
+  const clearMergeCalls = () => rmSync(mergeCallLog, { force: true })
+
   // CI status stub
   const ciStatusFile = join(dir, 'ci-status.txt')
   writeFileSync(ciStatusFile, 'success\tok\n')
@@ -311,6 +367,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     OC_V5_LEASE_CALLBACK_SECRET_FILE: secretFile,
     OC_V5_LEASE_CALLBACK_URL: `http://127.0.0.1:${addr.port}/internal/v3/lease-callback`,
     OC_V5_LEASE_PR_STATUS_CMD: `${q(prStubScript)} "$1"`,
+    OC_V5_LEASE_PR_MERGE_CMD: `${q(mergeStubScript)} "$1" "$2" "$3" "$4"`,
     OC_V5_WORKER_CI_STATUS_CMD: `cat ${q(ciStatusFile)}`,
     OC_V5_GH_REPO: 'dream-star-end/smart-assistant',
   }
@@ -378,8 +435,13 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     setPrRaw,
     failPr,
     setPrHook,
+    setPrMergeHook,
+    failPrMerge,
+    clearPrMerge,
     prCalls,
     clearPrCalls,
+    mergeCalls,
+    clearMergeCalls,
     setCiStatus,
     runCli,
     runWorker,
@@ -639,7 +701,7 @@ describe('OCV5-1191: oc-lease --pr pre-registration & worker auto-resolution', (
       )).status,
       0,
     )
-    assert.equal((await f.runWorker()).status, 0)
+    assert.equal((await f.runWorker({ OC_V5_WORKER_CI_REQUIRED: '1' })).status, 0)
     assert.equal(f.sqlVal('SELECT status FROM pr_lease WHERE want_pr=201;'), 'waiting')
     assert.equal(f.sessionDeliveries.filter((d) => d.sessionId === 'sess_open_pr').length, 0)
     assert.equal(f.sessionDeliveries.filter((d) => d.sessionId === 'sess_c2_fail').length, 1)
@@ -1255,5 +1317,369 @@ describe('OCV5-1191: oc-lease --pr pre-registration & worker auto-resolution', (
     assert.equal(f.sqlVal(`SELECT status||'|'||owner_uid||'|'||ticket_ref FROM lease WHERE id='${lid}';`), 'failed|3|OCV5-1301')
     assert.equal(f.sqlVal("SELECT COUNT(*) FROM lease WHERE status='registered';"), '0')
     assert.equal(f.deployStarts().length, 0)
+  })
+})
+
+describe('OCV5-1203: locked-head PR auto-merge in v5-lease-worker', () => {
+  test('14. E2E: --pr --auto-merge locks headSha, alerts once on CI failure, auto-merges on clean, promotes & dispatches in same tick', async (t) => {
+    const f = await createPrFixture(t)
+    const lockedHead = 'a'.repeat(40)
+    f.setPr(1401, {
+      number: 1401,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'blocked',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/ocv5-1203-e2e', sha: lockedHead },
+      html_url: 'https://github.com/dream-star-end/smart-assistant/pull/1401',
+    })
+
+    const reg = await f.runCli(
+      [
+        'register', '--resource', 'deploy:selfhost', '--mode', 'ride',
+        '--pr', '1401', '--auto-merge', '--ticket', 'OCV5-1401',
+      ],
+      { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am14' },
+    )
+    assert.equal(reg.status, 0, reg.stderr)
+    assert.match(reg.stdout, /worker_auto_merge=locked:squash/)
+    const lid = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1401;')
+    assert.equal(
+      f.sqlVal(`SELECT json_extract(result_json,'$.prAutoMerge.lockedHeadSha') FROM pr_lease WHERE id='${lid}';`),
+      lockedHead,
+    )
+
+    // Status table shows am:<7hex>
+    const st = await f.runCli(['status'])
+    assert.equal(st.status, 0, st.stderr)
+    assert.match(st.stdout, /am:aaaaaaa/)
+
+    // Tick 1: CI pending -> no merge call, no alert
+    f.setCiStatus('pending\tv5-ci=in_progress')
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.mergeCalls().length, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'waiting')
+    assert.equal(f.sessionDeliveries.length, 0)
+
+    // Tick 2 + 2b: CI failed -> sends ONE deduped alert, keeps waiting, never calls merge
+    f.setCiStatus('failed\tv5-ci=failure')
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.mergeCalls().length, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'waiting')
+    assert.equal(f.sessionDeliveries.length, 1)
+    assert.match(f.sessionDeliveries[0].text, /PR CI 终态失败/)
+
+    // Tick 3: CI re-run turns green (mergeable=true, mergeable_state=clean) -> worker merges with locked headSha
+    const mergedSha = f.pushCommit('c-pr-1401-merged', 'docs/pr1401.md')
+    f.setCiStatus('success\tv5-ci=success')
+    f.setPr(1401, {
+      number: 1401,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'clean',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/ocv5-1203-e2e', sha: lockedHead },
+      html_url: 'https://github.com/dream-star-end/smart-assistant/pull/1401',
+    })
+    // Merge hook flips PR 1401 state to MERGED upon locked merge invocation
+    f.setPrMergeHook(
+      1401,
+      `cat > ${q(join(f.dir, 'prs/1401.json'))} <<'JSON'
+{"number":1401,"state":"closed","merged":true,"merged_at":"2026-12-11T05:30:00Z","merge_commit_sha":"${mergedSha}","draft":false,"mergeable":null,"mergeable_state":"unknown","base":{"ref":"feat/v5-aurora-rewrite"},"head":{"ref":"feat/ocv5-1203-e2e","sha":"${lockedHead}"},"html_url":"https://github.com/dream-star-end/smart-assistant/pull/1401"}
+JSON
+echo "merged #1401"`,
+    )
+
+    const tick3 = await f.runWorker()
+    assert.equal(tick3.status, 0, tick3.stderr)
+    assert.deepEqual(f.mergeCalls(), [`1401 ${lockedHead} squash 1`])
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'promoted')
+    assert.equal(f.sqlVal(`SELECT want_sha FROM lease WHERE id='${lid}';`), mergedSha)
+    assert.equal(f.deployStarts().length, 1, 'must dispatch train in the same tick after locked merge + promote')
+
+    await f.waitTrainDone()
+    const tick4 = await f.runWorker()
+    assert.equal(tick4.status, 0, tick4.stderr)
+    assert.equal(f.sqlVal(`SELECT status FROM lease WHERE id='${lid}';`), 'satisfied')
+    assert.equal(f.sessionDeliveries.length, 2)
+    assert.match(f.sessionDeliveries[1].text, /已满足/)
+  })
+
+  test('15. CLI validation, draft/--lock-head guards, idempotent upgrade to --auto-merge, and relock on new commit', async (t) => {
+    const f = await createPrFixture(t)
+    const h1 = 'b'.repeat(40)
+    const h2 = 'c'.repeat(40)
+
+    // Invalid flag combinations -> exit 2
+    assert.equal(
+      (await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--sha', f.c0, '--auto-merge', '--callback', 'none'])).status,
+      2,
+    )
+    assert.equal(
+      (await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1501', '--merge-method', 'rebase', '--callback', 'none'])).status,
+      2,
+    )
+    assert.equal(
+      (await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1501', '--lock-head', h1, '--callback', 'none'])).status,
+      2,
+    )
+    assert.equal(
+      (await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1501', '--auto-merge', '--merge-method', 'fastforward', '--callback', 'none'])).status,
+      2,
+    )
+
+    // Draft PR -> exit 3
+    f.setPr(1501, {
+      number: 1501,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: true,
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/draft', sha: h1 },
+    })
+    assert.equal(
+      (await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1501', '--auto-merge', '--callback', 'none'])).status,
+      3,
+    )
+
+    // Ready PR with mismatched --lock-head -> exit 3
+    f.setPr(1502, {
+      number: 1502,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/ready', sha: h1 },
+    })
+    assert.equal(
+      (await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1502', '--auto-merge', '--lock-head', h2, '--callback', 'none'])).status,
+      3,
+    )
+
+    // Passive register first -> then upgrade same subscriber to --auto-merge -> then relock on H2
+    const r0 = await f.runCli(
+      ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1502', '--ticket', 'OCV5-1502'],
+      { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am15' },
+    )
+    assert.equal(r0.status, 0, r0.stderr)
+    const lid = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1502;')
+    assert.equal(f.sqlVal(`SELECT COALESCE(json_extract(result_json,'$.prAutoMerge.enabled'),0) FROM pr_lease WHERE id='${lid}';`), '0')
+
+    const r1 = await f.runCli(
+      ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1502', '--auto-merge', '--lock-head', h1, '--ticket', 'OCV5-1502'],
+      { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am15' },
+    )
+    assert.equal(r1.status, 0, r1.stderr)
+    assert.match(r1.stdout, /已开启锁 SHA 自动代合/)
+    assert.equal(f.sqlVal('SELECT COUNT(*) FROM pr_lease WHERE want_pr=1502;'), '1')
+    assert.equal(f.sqlVal(`SELECT json_extract(result_json,'$.prAutoMerge.lockedHeadSha') FROM pr_lease WHERE id='${lid}';`), h1)
+
+    // Author pushes new commit H2 -> re-running --auto-merge atomically relocks to H2
+    f.setPr(1502, {
+      number: 1502,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/ready', sha: h2 },
+    })
+    const r2 = await f.runCli(
+      ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1502', '--auto-merge', '--ticket', 'OCV5-1502'],
+      { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am15' },
+    )
+    assert.equal(r2.status, 0, r2.stderr)
+    assert.match(r2.stdout, /已刷新自动代合锁定 SHA/)
+    assert.equal(f.sqlVal(`SELECT json_extract(result_json,'$.prAutoMerge.lockedHeadSha') FROM pr_lease WHERE id='${lid}';`), h2)
+    assert.equal(f.sqlVal(`SELECT COUNT(*) FROM event WHERE subject_id='${lid}' AND event='pr-automerge-relocked';`), '1')
+  })
+
+  test('16. Anti-TOCTOU: headSha drift after registration fails closed with 0 merge calls and notifies session', async (t) => {
+    const f = await createPrFixture(t)
+    const h1 = 'd'.repeat(40)
+    const h2 = 'e'.repeat(40)
+    f.setPr(1601, {
+      number: 1601,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'blocked',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/toctou', sha: h1 },
+    })
+    assert.equal(
+      (await f.runCli(
+        ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1601', '--auto-merge', '--ticket', 'OCV5-1601'],
+        { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am16' },
+      )).status,
+      0,
+    )
+    const lid = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1601;')
+
+    // Unexpected new commit pushed without relocking -> even if clean, MUST fail closed without merging!
+    f.setPr(1601, {
+      number: 1601,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'clean',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/toctou', sha: h2 },
+    })
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.mergeCalls().length, 0, 'must never merge a drifted headSha')
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'failed')
+    assert.equal(f.sqlVal(`SELECT status FROM lease WHERE id='${lid}';`), 'failed')
+    assert.equal(f.sessionDeliveries.length, 1)
+    assert.match(f.sessionDeliveries[0].text, /head SHA 漂移/)
+  })
+
+  test('17. Merge conflict (dirty) and gh-pr-merge-guard DDL block both fail closed without infinite retries', async (t) => {
+    const f = await createPrFixture(t)
+    const h1 = '1'.repeat(40)
+    const h2 = '2'.repeat(40)
+
+    // 17a: Merge conflict (dirty)
+    f.setPr(1701, {
+      number: 1701,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: false,
+      mergeable_state: 'dirty',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/conflict', sha: h1 },
+    })
+    assert.equal(
+      (await f.runCli(
+        ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1701', '--auto-merge', '--ticket', 'OCV5-1701'],
+        { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am17a' },
+      )).status,
+      0,
+    )
+
+    // 17b: Clean PR blocked by gh-pr-merge-guard destructive DDL
+    f.setPr(1702, {
+      number: 1702,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'clean',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/ddl-blocked', sha: h2 },
+    })
+    assert.equal(
+      (await f.runCli(
+        ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1702', '--auto-merge', '--ticket', 'OCV5-1702'],
+        { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am17b' },
+      )).status,
+      0,
+    )
+    f.failPrMerge(1702, '✗ [gh-pr-merge-guard] BLAST_RADIUS: destructive DDL DROP TABLE requires issue-blast-voucher', 21)
+
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.sqlVal('SELECT status FROM pr_lease WHERE want_pr=1701;'), 'failed')
+    assert.equal(f.sqlVal('SELECT status FROM pr_lease WHERE want_pr=1702;'), 'failed')
+    assert.deepEqual(f.mergeCalls(), [`1702 ${h2} squash 1`])
+    assert.equal(f.sessionDeliveries.length, 2)
+    assert.ok(f.sessionDeliveries.some((d) => d.sessionId === 'sess_am17a' && /合并冲突/.test(d.text)))
+    assert.ok(f.sessionDeliveries.some((d) => d.sessionId === 'sess_am17b' && /gh-pr-merge-guard/.test(d.text)))
+
+    // Next tick must not retry either failed pr_lease
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.mergeCalls().length, 1)
+  })
+
+  test('18. Transient 503 retries safely, concurrent already-merged recovers, and production gh argv locks head without --auto/--admin', async (t) => {
+    const f = await createPrFixture(t)
+    const h1 = '3'.repeat(40)
+    f.setPr(1801, {
+      number: 1801,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      draft: false,
+      mergeable: true,
+      mergeable_state: 'clean',
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'feat/transient', sha: h1 },
+    })
+    assert.equal(
+      (await f.runCli(
+        ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1801', '--auto-merge', '--ticket', 'OCV5-1801'],
+        { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_am18' },
+      )).status,
+      0,
+    )
+    const lid = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1801;')
+
+    // Tick 1: transient 503 -> stays waiting with backoff
+    f.failPrMerge(1801, 'HTTP 503: Service Unavailable', 1)
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'waiting')
+    assert.equal(f.sqlVal(`SELECT poll_attempts FROM pr_lease WHERE id='${lid}';`), '1')
+
+    // Clear backoff; simulate concurrent external merge -> merge returns already merged, re-query sees MERGED & promotes!
+    f.sqlVal(`UPDATE pr_lease SET next_poll_at='2020-01-01T00:00:00Z' WHERE id='${lid}';`)
+    const msha = f.pushCommit('c-pr-1801-concurrent', 'docs/pr1801.md')
+    f.setPrMergeHook(
+      1801,
+      `cat > ${q(join(f.dir, 'prs/1801.json'))} <<'JSON'
+{"number":1801,"state":"closed","merged":true,"merged_at":"2026-12-11T05:32:00Z","merge_commit_sha":"${msha}","draft":false,"base":{"ref":"feat/v5-aurora-rewrite"},"head":{"ref":"feat/transient","sha":"${h1}"}}
+JSON
+echo "Pull request is already merged" >&2
+exit 1`,
+    )
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'promoted')
+    assert.equal(f.sqlVal(`SELECT want_sha FROM lease WHERE id='${lid}';`), msha)
+    await f.waitTrainDone()
+
+    // Direct verification of production lease_merge_pr_locked gh invocation argv (no --auto, no --admin, exact --match-head-commit)
+    const argvLog = join(f.dir, 'gh-argv.log')
+    const fakeGh = join(f.dir, 'bin/fake-gh-argv')
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+printf '%s\\n' "$@" > ${q(argvLog)}
+echo "ok"
+`,
+    )
+    chmodSync(fakeGh, 0o755)
+    const probe = await execAsync(
+      'bash',
+      ['-lc', `source ${q(join(REPO_ROOT, 'scripts/v5-lease-lib.sh'))} && lease_merge_pr_locked 1801 ${h1} squash 1`],
+      {
+        ...f.workerEnv,
+        OC_V5_LEASE_PR_MERGE_CMD: '',
+        OC_V5_GH_BIN: fakeGh,
+      },
+    )
+    assert.equal(probe.status, 0, probe.stderr)
+    const argv = readFileSync(argvLog, 'utf8').trim().split('\n')
+    assert.deepEqual(argv, [
+      'pr', 'merge', '1801',
+      '--repo', 'dream-star-end/smart-assistant',
+      '--squash', '--delete-branch',
+      '--match-head-commit', h1,
+    ])
+    assert.ok(!argv.includes('--auto'))
+    assert.ok(!argv.includes('--admin'))
   })
 })
