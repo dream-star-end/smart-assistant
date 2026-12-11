@@ -114,6 +114,7 @@ const PLUGIN_AUTH_SLUG_ALIASES: Readonly<Record<string, string>> = {
   "dingtalk-docs": "钉钉文档",
   "wecom-docs": "企业微信文档",
   "google-calendar": "Google 日历",
+  "google-gmail": "Gmail",
   "google-drive": "Google 云端硬盘",
 };
 
@@ -121,6 +122,8 @@ const PLUGIN_BRAND_DISPLAY_NAMES: Readonly<Partial<Record<PluginBrandKey, string
   github: "GitHub",
   notion: "Notion",
   feishu: "飞书",
+  gmail: "Gmail",
+  gdrive: "Google Drive",
   mail: "邮箱",
   webdav: "网盘与云存储",
   amap: "高德地图",

@@ -4,6 +4,8 @@ export type PluginBrandKey =
   | "github"
   | "notion"
   | "feishu"
+  | "gmail"
+  | "gdrive"
   | "mail"
   | "webdav"
   | "amap"
@@ -598,6 +600,44 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     connectActionLabel: "安装并连接",
   },
   {
+    slug: "google-gmail",
+    displayName: "Gmail",
+    tagline: "一键授权连接 Gmail，搜索阅读邮件并辅助起草与发信",
+    description:
+      "连接 Google 邮箱后，可在对话中按发件人、主题或日期检索邮件与会话，梳理待办重点，并在逐次确认下起草草稿、发信或归档打标签。",
+    developer: "Google",
+    section: "daily-work",
+    brandKey: "gmail",
+    heroTheme: "rose",
+    capabilities: ["邮件全文检索", "会话脉络总结", "草稿与发信确认", "标签归档管理"],
+    samplePrompts: [
+      { mention: "Gmail", prompt: "检索最近 7 天未读重要邮件，按发件人和主题整理出一份待办清单" },
+      { mention: "Gmail", prompt: "找出上个月和客户往来的合同讨论邮件，总结最新确认的条款" },
+      { mention: "Gmail", prompt: "帮我起草一封项目进度同步邮件草稿，确认无误后再发送" },
+    ],
+    popular: true,
+    connectActionLabel: "一键授权",
+  },
+  {
+    slug: "google-drive",
+    displayName: "Google Drive",
+    tagline: "一键授权连接云端硬盘，检索文件并协助整理目录",
+    description:
+      "连接 Google 云端硬盘后，可在对话中按名称、类型或修改时间检索文件与评论，并在逐次确认下新建文件夹、重命名或复制模板文件。",
+    developer: "Google",
+    section: "daily-work",
+    brandKey: "gdrive",
+    heroTheme: "sky",
+    capabilities: ["云盘文件检索", "元数据与评论查看", "目录新建与整理", "安全确认写入"],
+    samplePrompts: [
+      { mention: "Google Drive", prompt: "搜索最近两周修改过的项目方案文档，列出文件名、修改时间和链接" },
+      { mention: "Google Drive", prompt: "查看这篇季度复盘文档上的最新评论，归纳出待修改事项" },
+      { mention: "Google Drive", prompt: "在我的云盘下新建一个 Q4 复盘文件夹并复制模板文件进去" },
+    ],
+    popular: true,
+    connectActionLabel: "一键授权",
+  },
+  {
     slug: "tonghuashun",
     ...TONGHUASHUN_SHARED_META,
   },
@@ -639,7 +679,10 @@ const EXACT_BRAND_BY_SLUG: Readonly<Record<string, PluginBrandKey>> = {
   imap: "mail",
   mail: "mail",
   email: "mail",
-  gmail: "mail",
+  gmail: "gmail",
+  "google-gmail": "gmail",
+  "google-drive": "gdrive",
+  gdrive: "gdrive",
   outlook: "mail",
   webdav: "webdav",
   nextcloud: "webdav",
@@ -716,6 +759,8 @@ const BRAND_KEYWORD_RULES: ReadonlyArray<readonly [RegExp, PluginBrandKey]> = [
   [/literature|paper|scholar|arxiv|cnki|文献|论文|学术/, "literature"],
   [/tonghuashun|\bths\b|finance|stock|quant|同花顺|行情|股票|财报|财经|金融/, "finance"],
   [/linear/, "linear"],
+  [/google-?drive|gdrive|云端硬盘/, "gdrive"],
+  [/gmail/, "gmail"],
   [/webdav|nextcloud|网盘|云盘|云存储/, "webdav"],
   [/imap|smtp|mail|email|邮箱|邮件/, "mail"],
 ];
@@ -778,6 +823,8 @@ function inferSectionFromBrand(
     case "tencent":
     case "feishu":
     case "notion":
+    case "gmail":
+    case "gdrive":
     case "mail":
     case "webdav":
     case "dingtalk":
@@ -822,6 +869,7 @@ function inferHeroTheme(brand: PluginBrandKey, section: PluginStoreSectionId): P
     case "finance":
       return "amber";
     case "mail":
+    case "gmail":
     case "bili":
     case "douyin":
       return "rose";
@@ -832,6 +880,7 @@ function inferHeroTheme(brand: PluginBrandKey, section: PluginStoreSectionId): P
     case "baidu":
     case "bocha":
     case "dingtalk":
+    case "gdrive":
     case "webdav":
     case "zhihu":
       return "sky";

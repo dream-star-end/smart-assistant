@@ -7,6 +7,8 @@ import { isPluginAvailable } from '../../plugins/catalogPolicy.js'
 
 import { feishuDefault } from './feishu.js'
 import { githubDefault } from './github.js'
+import { googleDriveDefault } from './googleDrive.js'
+import { googleGmailDefault } from './googleGmail.js'
 import { notionDefault } from './notion.js'
 import { canonicalSha256Hex } from '../spec/canonical.js'
 import type { DefaultConnector } from './types.js'
@@ -15,6 +17,8 @@ export const DEFAULT_CONNECTORS: readonly DefaultConnector[] = [
   notionDefault,
   feishuDefault,
   githubDefault,
+  googleGmailDefault,
+  googleDriveDefault,
 ]
 
 /** Effective defaults follow the deployment product catalog; historic artifact identities stay verifiable. */
