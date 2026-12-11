@@ -72,8 +72,8 @@ export async function listSessionShares(
     }),
   );
   assertAuthResponseCurrent(res);
-  const data = await jsonOrThrow<{ shares: SessionShareSummary[] }>(res);
-  return data.shares;
+  const data = await jsonOrThrow<{ shares?: SessionShareSummary[] }>(res);
+  return Array.isArray(data?.shares) ? data.shares : [];
 }
 
 export async function revokeSessionShare(

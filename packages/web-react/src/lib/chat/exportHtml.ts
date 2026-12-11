@@ -185,8 +185,8 @@ const EXPORT_HTML_CSS = `
 body {
   margin: 0;
   padding: 32px 20px 56px;
-  background: #f5f5f3;
-  color: #18181b;
+  background: hsl(60 11% 96%);
+  color: hsl(240 6% 10%);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   line-height: 1.65;
   font-size: 15px;
@@ -194,14 +194,14 @@ body {
 .sheet {
   max-width: 820px;
   margin: 0 auto;
-  background: #ffffff;
-  border: 1px solid #e4e4e7;
+  background: hsl(0 0% 100%);
+  border: 1px solid hsl(240 6% 90%);
   border-radius: 16px;
   padding: 32px 36px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 2px 12px hsl(0 0% 0% / 0.04);
 }
 header.doc-head {
-  border-bottom: 1px solid #e4e4e7;
+  border-bottom: 1px solid hsl(240 6% 90%);
   padding-bottom: 16px;
   margin-bottom: 24px;
 }
@@ -212,20 +212,20 @@ header.doc-head h1 {
 }
 .doc-meta {
   font-size: 12px;
-  color: #71717a;
+  color: hsl(240 4% 46%);
 }
 .msg {
   margin-bottom: 20px;
   padding: 16px 18px;
   border-radius: 12px;
-  border: 1px solid #ececef;
+  border: 1px solid hsl(240 10% 93%);
 }
 .msg-user {
-  background: #f7f8fa;
-  border-color: #e4e6eb;
+  background: hsl(220 20% 97%);
+  border-color: hsl(223 14% 91%);
 }
 .msg-assistant {
-  background: #ffffff;
+  background: hsl(0 0% 100%);
 }
 .msg-head {
   display: flex;
@@ -234,11 +234,11 @@ header.doc-head h1 {
   gap: 12px;
   margin-bottom: 8px;
   font-size: 12px;
-  color: #71717a;
+  color: hsl(240 4% 46%);
 }
 .msg-role {
   font-weight: 600;
-  color: #18181b;
+  color: hsl(240 6% 10%);
 }
 .msg-body > :first-child { margin-top: 0; }
 .msg-body > :last-child { margin-bottom: 0; }
@@ -248,8 +248,8 @@ header.doc-head h1 {
   margin: 10px 0;
   padding: 12px 14px;
   border-radius: 8px;
-  background: #f4f4f6;
-  border: 1px solid #e4e4e7;
+  background: hsl(240 11% 96%);
+  border: 1px solid hsl(240 6% 90%);
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -260,7 +260,7 @@ header.doc-head h1 {
 .msg-body code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
-  background: #f4f4f6;
+  background: hsl(240 11% 96%);
   padding: 1px 5px;
   border-radius: 4px;
 }
@@ -268,23 +268,23 @@ header.doc-head h1 {
 .msg-body blockquote {
   margin: 10px 0;
   padding: 4px 12px;
-  border-left: 3px solid #d4d4d8;
-  color: #52525b;
+  border-left: 3px solid hsl(240 5% 84%);
+  color: hsl(240 5% 34%);
 }
 .msg-body ul, .msg-body ol { margin: 8px 0 10px; padding-left: 22px; }
-.msg-body a { color: #2563eb; text-decoration: underline; word-break: break-all; }
-.msg-body hr { border: 0; border-top: 1px solid #e4e4e7; margin: 14px 0; }
+.msg-body a { color: hsl(221 83% 53%); text-decoration: underline; word-break: break-all; }
+.msg-body hr { border: 0; border-top: 1px solid hsl(240 6% 90%); margin: 14px 0; }
 footer.doc-foot {
   margin-top: 28px;
   padding-top: 14px;
-  border-top: 1px solid #e4e4e7;
+  border-top: 1px solid hsl(240 6% 90%);
   font-size: 12px;
-  color: #71717a;
+  color: hsl(240 4% 46%);
   text-align: right;
 }
 @media print {
   @page { margin: 14mm; }
-  body { background: #ffffff; padding: 0; font-size: 12pt; }
+  body { background: hsl(0 0% 100%); padding: 0; font-size: 12pt; }
   .sheet { max-width: none; border: 0; border-radius: 0; padding: 0; box-shadow: none; }
   .msg { break-inside: avoid; page-break-inside: avoid; }
   .msg-body pre { white-space: pre-wrap; word-break: break-word; }

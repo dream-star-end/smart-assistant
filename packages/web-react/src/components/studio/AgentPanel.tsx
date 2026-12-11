@@ -254,7 +254,7 @@ export function AgentPanel(props: {
           <span className="tnum">预算 {formatCredits(project.budgetCredits)}</span>
         </div>
         {sendError ? (
-          <div role="alert" className="st-cap" style={{ color: 'var(--danger, #dc2626)' }}>
+          <div role="alert" className="st-cap" style={{ color: 'var(--danger)' }}>
             {sendError}
           </div>
         ) : null}
