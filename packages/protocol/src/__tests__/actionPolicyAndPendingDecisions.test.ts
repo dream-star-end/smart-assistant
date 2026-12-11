@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  CANONICAL_SESSION_ID_RE,
   DEFAULT_ACTION_POLICY,
   classifyActionCategories,
   classifyActionCategory,
   encodePendingDecisionId,
   evaluateActionPolicyDocumentSync,
   extractCommandTarget,
+  isCanonicalSessionId,
+  isSafeBuildCleanRmSegment,
   parsePendingDecisionId,
   splitShellCommandSegments,
   validateActionPolicyDocument,
@@ -22,6 +25,7 @@ describe('actionPolicy protocol schema (B2 compound commands & strict validation
       assert.ok(ids.has('default-destructive-shell-approval'))
       assert.ok(ids.has('default-connector-plugin-write'))
       assert.ok(ids.has('default-site-delete'))
+      assert.ok(ids.has('default-site-publish-custom-domain'))
       assert.ok(ids.has('default-site-publish'))
       assert.ok(ids.has('default-browser-login-handoff'))
       assert.ok(ids.has('default-browser-form-submit'))
@@ -79,11 +83,115 @@ describe('actionPolicy protocol schema (B2 compound commands & strict validation
     )
     assert.equal(evalSubshellDeny.evaluation.tier, 'deny')
 
-    // Equivalent flag form `rm -r -f ./build` -> destructive_shell
+    // Routine sandbox site publish is auto-allowed; custom production domain requires human_approval
     assert.equal(
-      classifyActionCategory({ toolName: 'Bash', command: 'rm -r -f ./build' }),
+      evaluateActionPolicyDocumentSync(
+        { toolName: 'Bash', command: 'oc-site publish ./dist --slug demo-site' },
+        DEFAULT_ACTION_POLICY,
+      ).evaluation.tier,
+      'allow',
+    )
+    assert.equal(
+      evaluateActionPolicyDocumentSync(
+        { toolName: 'Bash', command: 'oc-site publish ./dist --domain app.example.com' },
+        DEFAULT_ACTION_POLICY,
+      ).evaluation.tier,
+      'human_approval',
+    )
+    assert.equal(
+      evaluateActionPolicyDocumentSync(
+        { toolName: 'Bash', command: 'oc-site publish ./dist --custom-domain=app.example.com' },
+        DEFAULT_ACTION_POLICY,
+      ).evaluation.tier,
+      'human_approval',
+    )
+
+    // Equivalent flag form on non-build target `rm -r -f ./src` -> destructive_shell (human_approval)
+    assert.equal(
+      classifyActionCategory({ toolName: 'Bash', command: 'rm -r -f ./src' }),
       'destructive_shell',
     )
+    assert.equal(
+      evaluateActionPolicyDocumentSync({ toolName: 'Bash', command: 'rm -r -f ./src' }, DEFAULT_ACTION_POLICY)
+        .evaluation.tier,
+      'human_approval',
+    )
+
+    // Workspace-relative build artifact cleanups are exempt from destructive_shell human_approval
+    for (const safeCmd of [
+      'rm -rf dist',
+      'rm -r -f ./build',
+      'rm -rf out .next .vite .turbo coverage tmp',
+      'rm -rf node_modules/.cache',
+      'rm -rf packages/gateway/dist packages/web-react/dist/',
+    ]) {
+      assert.equal(isSafeBuildCleanRmSegment(safeCmd), true, `expected safe: ${safeCmd}`)
+      assert.equal(
+        classifyActionCategory({ toolName: 'Bash', command: safeCmd }),
+        null,
+        `expected non-destructive: ${safeCmd}`,
+      )
+      assert.equal(
+        evaluateActionPolicyDocumentSync({ toolName: 'Bash', command: safeCmd }, DEFAULT_ACTION_POLICY)
+          .evaluation.tier,
+        'allow',
+        `expected allow: ${safeCmd}`,
+      )
+    }
+
+    // Safety baselines MUST still be caught (hard deny on root/home/device; human_approval on traversal/abs/mixed/sudo)
+    assert.equal(
+      evaluateActionPolicyDocumentSync({ toolName: 'Bash', command: 'rm -rf /' }, DEFAULT_ACTION_POLICY)
+        .evaluation.tier,
+      'deny',
+    )
+    assert.equal(
+      evaluateActionPolicyDocumentSync({ toolName: 'Bash', command: 'rm -rf ~' }, DEFAULT_ACTION_POLICY)
+        .evaluation.tier,
+      'deny',
+    )
+    assert.equal(
+      evaluateActionPolicyDocumentSync({ toolName: 'Bash', command: 'rm -rf $HOME' }, DEFAULT_ACTION_POLICY)
+        .evaluation.tier,
+      'deny',
+    )
+    for (const unsafeCmd of [
+      'rm -rf ../dist',
+      'rm -rf /dist',
+      'rm -rf ~/dist',
+      'rm -rf $HOME/dist',
+      'sudo rm -rf dist',
+      'rm -rf dist src',
+      'rm -rf dist/*',
+    ]) {
+      assert.equal(isSafeBuildCleanRmSegment(unsafeCmd), false, `expected unsafe: ${unsafeCmd}`)
+      assert.equal(
+        classifyActionCategory({ toolName: 'Bash', command: unsafeCmd }),
+        'destructive_shell',
+        `expected destructive_shell: ${unsafeCmd}`,
+      )
+      assert.equal(
+        evaluateActionPolicyDocumentSync({ toolName: 'Bash', command: unsafeCmd }, DEFAULT_ACTION_POLICY)
+          .evaluation.tier,
+        'human_approval',
+        `expected human_approval: ${unsafeCmd}`,
+      )
+    }
+  })
+
+  it('exports CANONICAL_SESSION_ID_RE and isCanonicalSessionId rejecting traversal dot segments', () => {
+    assert.equal(CANONICAL_SESSION_ID_RE.source, '^[A-Za-z0-9._:-]{1,128}$')
+    assert.equal(isCanonicalSessionId('web_123'), true)
+    assert.equal(isCanonicalSessionId('agent:main:webchat:dm:sess.123-abc_456'), true)
+    assert.equal(isCanonicalSessionId('a'.repeat(128)), true)
+    assert.equal(isCanonicalSessionId('a'.repeat(129)), false)
+    assert.equal(isCanonicalSessionId(''), false)
+    assert.equal(isCanonicalSessionId('.'), false)
+    assert.equal(isCanonicalSessionId('..'), false)
+    assert.equal(isCanonicalSessionId('foo..bar'), false)
+    assert.equal(isCanonicalSessionId('../etc'), false)
+    assert.equal(isCanonicalSessionId('a/b'), false)
+    assert.equal(isCanonicalSessionId(123), false)
   })
 
   it('strictly rejects unknown keys, missing/null rules, bad tiers, and bad regexes', () => {

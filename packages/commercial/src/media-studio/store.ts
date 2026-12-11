@@ -124,11 +124,12 @@ export async function appendStudioEvent(
   projectId: string,
   type: string,
   payload: Record<string, unknown> = {},
-): Promise<void> {
-  await db.query(
-    'INSERT INTO studio_events(project_id, type, payload) VALUES ($1, $2, $3::jsonb)',
+): Promise<string> {
+  const r = await db.query<{ id: string }>(
+    'INSERT INTO studio_events(project_id, type, payload) VALUES ($1, $2, $3::jsonb) RETURNING id::text AS id',
     [projectId, type, JSON.stringify(payload)],
   )
+  return r.rows[0]?.id ?? ''
 }
 
 async function inTx<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {

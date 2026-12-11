@@ -3,10 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const selectTake = vi.fn(async () => ({ projectId: 'p' }))
+const sendDirectorMessage = vi.fn(async () => ({
+  eventId: 'e99',
+  annotationId: 'a99',
+  taskId: 't99',
+}))
 vi.mock('../../lib/studio/api', () => ({
   studioApi: {
     blobTicket: vi.fn(async () => ({ url: '/blob', expiresInSeconds: 900 })),
     selectTake: (...a: unknown[]) => selectTake(...(a as [])),
+    sendDirectorMessage: (...a: unknown[]) => sendDirectorMessage(...(a as [])),
   },
   studioErrorText: () => '出错了',
 }))
@@ -155,11 +161,50 @@ describe('BoardPage (OCV5-593 FE-2a)', () => {
     await waitFor(() => expect(onReload).toHaveBeenCalled())
   })
 
-  test('the instruction box stays disabled until the director agent ships', () => {
+  test('director instruction box sends on Enter, preserves Shift+Enter newline, reloads on success, and disables on terminal states', async () => {
+    sendDirectorMessage.mockClear()
+    const onReload = vi.fn()
     render(
       <BoardPage
         auth={auth}
         view={view()}
+        providers={providers('unconfigured')}
+        onOpenShot={() => {}}
+        onOpenBrief={() => {}}
+        onReload={onReload}
+      />,
+    )
+    const input = screen.getByLabelText('告诉导演哪里不对') as HTMLTextAreaElement
+    expect(input).toBeEnabled()
+
+    // Shift+Enter does not send
+    fireEvent.change(input, { target: { value: '把 #2 改成黄昏' } })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(sendDirectorMessage).not.toHaveBeenCalled()
+
+    // Enter sends
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: false })
+    await waitFor(() =>
+      expect(sendDirectorMessage).toHaveBeenCalledWith(auth, 'p', '把 #2 改成黄昏'),
+    )
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
+    expect(input.value).toBe('')
+
+    // Error keeps draft and renders alert
+    sendDirectorMessage.mockRejectedValueOnce(new Error('boom'))
+    fireEvent.change(input, { target: { value: '重试指令' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('出错了')
+    expect(input.value).toBe('重试指令')
+
+    // Terminal statuses disable input
+    cleanup()
+    const doneView = view()
+    doneView.project.status = 'done'
+    render(
+      <BoardPage
+        auth={auth}
+        view={doneView}
         providers={providers('unconfigured')}
         onOpenShot={() => {}}
         onOpenBrief={() => {}}

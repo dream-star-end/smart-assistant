@@ -30,7 +30,7 @@ import {
   getTicketApprovalPendingVersion,
   subscribeTicketApprovalPending,
 } from "../lib/sessionStatus";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import { isTaskboardEnabled } from "../lib/taskboardFeature";
 import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
 import {
   activePanelOf,
@@ -317,39 +317,36 @@ export function useGlobalAppHotkeys(input: {
         setPaletteOpen((o) => (o ? false : !otherLayer));
         return;
       }
+      if (!action || !inWorkspace || isDialogLayerOpen()) return;
       if (action === "new") {
-        if (!inWorkspace) return;
         e.preventDefault();
         setBoardOpen(false);
         handleNew();
       }
       if (action === "find") {
-        if (!inWorkspace || demo || wsMessageCount <= 0) return;
+        if (demo || wsMessageCount <= 0) return;
         e.preventDefault();
         setFindOpen(true);
       }
       if (action === "pane") {
-        if (!inWorkspace || !paneToggleRef.current) return;
+        if (!paneToggleRef.current) return;
         e.preventDefault();
         paneToggleRef.current();
       }
       if (action === "quickAsk") {
-        if (!inWorkspace || (!demo && !gateAccess)) return;
+        if (!demo && !gateAccess) return;
         e.preventDefault();
         setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true }));
       }
       if (action === "toggleSidebar") {
-        if (!inWorkspace) return;
         e.preventDefault();
         onToggleSidebar?.();
       }
       if (action === "copyLink") {
-        if (!inWorkspace) return;
         e.preventDefault();
         onCopyLink?.();
       }
       if (action === "openSettings") {
-        if (!inWorkspace) return;
         e.preventDefault();
         onOpenSettings?.();
       }
@@ -786,8 +783,9 @@ export function useAppRouteSync(input: {
     org: overlays.orgOpen,
   });
   const routeProjectIds = useMemo(() => projects.map((p) => p.id), [projects]);
+  const taskboardEnabled = isTaskboardEnabled();
   const workspace: WorkspaceView =
-    TASKBOARD_ENABLED && input.boardOpen
+    taskboardEnabled && input.boardOpen
       ? "board"
       : input.sitesOpen
         ? "sites"
@@ -871,7 +869,7 @@ export function useAppRouteSync(input: {
         overlays.setSettingsOpen(true);
         return;
       }
-      if (ws === "automations" && TASKBOARD_ENABLED) {
+      if (ws === "automations" && isTaskboardEnabled()) {
         input.setBoardOpenState(true);
         input.setBoardView("scheduled");
         input.setSitesOpenState(false);
@@ -885,7 +883,7 @@ export function useAppRouteSync(input: {
         input.setProjectHome(null);
         return;
       }
-      input.setBoardOpenState(TASKBOARD_ENABLED && ws === "board");
+      input.setBoardOpenState(isTaskboardEnabled() && ws === "board");
       if (ws !== "sites") {
         input.setSitesOpenState(false);
         input.setActiveSiteSlug(null);

@@ -5,7 +5,7 @@
  * modules (`sessionSubmit.ts`, `sessionTurnRunner.ts`, `sessionManager.ts`) consume
  * engine timeout policies downward without back-edges into `sessionManager.ts`.
  */
-import { isBoxApiModel } from '@openclaude/protocol'
+import { isBoxApiModel, type ModelAuthorityEngine } from '@openclaude/protocol'
 import type { GatewayTurnPhase } from '../ccbMessageParser.js'
 import { isBoxGptWebCatalogModel } from './cursorBoxCcExec.js'
 
@@ -13,6 +13,17 @@ export const IDLE_TIMEOUT_TOOL_MS = 15 * 60_000
 export const IDLE_TIMEOUT_DEFAULT_MS = 5 * 60_000
 export const BOX_ACTIVE_TURN_IDLE_MS = 4 * 60 * 60_000 + 5 * 60_000
 export const BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS = 6 * 60 * 60_000 + 15 * 60_000
+
+/** Exhaustive per-engine idle timeout map covering every canonical engine id. */
+export const ENGINE_IDLE_TIMEOUT_MS: Readonly<Record<ModelAuthorityEngine, number>> = {
+  ccb: IDLE_TIMEOUT_TOOL_MS,
+  codex: IDLE_TIMEOUT_TOOL_MS,
+  grok: IDLE_TIMEOUT_TOOL_MS,
+  cursor: IDLE_TIMEOUT_TOOL_MS,
+  zcode: IDLE_TIMEOUT_TOOL_MS,
+  antigravity: IDLE_TIMEOUT_TOOL_MS,
+  pi: IDLE_TIMEOUT_TOOL_MS,
+}
 
 function isBoxActiveTurn(engineId?: string, modelId?: string): boolean {
   return engineId === 'ccb' && isBoxApiModel(modelId)
@@ -41,18 +52,11 @@ export function pickIdleTimeoutMs(
   const inNonStreamingPhase =
     currentTurnStatus === 'compacting' ||
     (typeof currentTurnStatus === 'object' && currentTurnStatus !== null)
-  if (
-    pendingToolCalls > 0 ||
-    inNonStreamingPhase ||
-    engineId === 'ccb' ||
-    engineId === 'codex' ||
-    engineId === 'grok' ||
-    engineId === 'cursor' ||
-    engineId === 'zcode' ||
-    engineId === 'antigravity' ||
-    engineId === 'pi'
-  ) {
+  if (pendingToolCalls > 0 || inNonStreamingPhase) {
     return IDLE_TIMEOUT_TOOL_MS
+  }
+  if (engineId && Object.prototype.hasOwnProperty.call(ENGINE_IDLE_TIMEOUT_MS, engineId)) {
+    return ENGINE_IDLE_TIMEOUT_MS[engineId as ModelAuthorityEngine]
   }
   return IDLE_TIMEOUT_DEFAULT_MS
 }

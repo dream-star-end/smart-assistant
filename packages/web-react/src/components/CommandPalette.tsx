@@ -474,7 +474,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
       <RD.Portal>
-        <RD.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs data-[state=open]:animate-fade" />
+        <RD.Overlay className="fixed inset-0 z-[var(--z-modal)] bg-black/35 backdrop-blur-xs data-[state=open]:animate-fade" />
         <RD.Content
           aria-describedby={undefined}
           data-testid="command-palette"
@@ -499,7 +499,7 @@ export function CommandPalette(props: CommandPaletteProps) {
             }
           }}
           className={cn(
-            "oc-palette-shell oc-surface-popover fixed inset-0 top-[var(--oc-visual-offset-top,0px)] bottom-auto z-50 flex h-[var(--oc-visual-height,100dvh)] flex-col overflow-hidden outline-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-in",
+            "oc-palette-shell oc-surface-popover fixed inset-0 top-[var(--oc-visual-offset-top,0px)] bottom-auto z-[var(--z-modal)] flex h-[var(--oc-visual-height,100dvh)] flex-col overflow-hidden outline-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-in",
             "md:inset-auto md:left-1/2 md:top-[11vh] md:h-auto md:max-h-[min(74vh,39rem)] md:w-[min(42rem,calc(100vw-2rem))] md:-translate-x-1/2 md:rounded-xl md:pb-0 md:pt-0",
           )}
         >

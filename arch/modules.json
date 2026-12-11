@@ -1277,6 +1277,8 @@
     "packages/web-react/src/components/UpdateBanner.tsx",
     "packages/web-react/src/components/GoalDialog.tsx",
     "packages/web-react/src/components/ShareDialog.tsx",
+    "packages/web-react/src/components/ShareLinkPanel.tsx",
+    "packages/web-react/src/components/SharedSessionPage.tsx",
     "packages/web-react/src/components/InboxDialog.tsx",
     "packages/web-react/src/components/inbox/**",
     "packages/web-react/src/components/AgentAvatar.tsx",

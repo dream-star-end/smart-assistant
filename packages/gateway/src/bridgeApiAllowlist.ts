@@ -11,6 +11,8 @@
  *   - commercial master `containerApiProxy` route matching.
  */
 
+import { CANONICAL_SESSION_ID_RE, isCanonicalSessionId } from '@openclaude/protocol'
+
 export interface BridgeApiAllowRule {
   label: string
   re: RegExp
@@ -24,7 +26,7 @@ export const COLLAB_BRIDGE_SESSION_HEADER = 'x-openclaude-collab-session-id'
 export const COLLAB_BRIDGE_AGENT_HEADER = 'x-openclaude-collab-agent-id'
 export const COLLAB_BRIDGE_MODEL_HEADER = 'x-openclaude-collab-model-id'
 
-export const COLLAB_BRIDGE_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/
+export const COLLAB_BRIDGE_SESSION_ID_RE = CANONICAL_SESSION_ID_RE
 export const COLLAB_BRIDGE_AGENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
 export const COLLAB_BRIDGE_MODEL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 
@@ -47,7 +49,7 @@ export function parseTrustedCollabParentHeaders(
   const sessionId = headerValue(headers, COLLAB_BRIDGE_SESSION_HEADER)
   const agentId = headerValue(headers, COLLAB_BRIDGE_AGENT_HEADER)
   const modelRaw = headerValue(headers, COLLAB_BRIDGE_MODEL_HEADER)
-  if (!COLLAB_BRIDGE_SESSION_ID_RE.test(sessionId)) return undefined
+  if (!isCanonicalSessionId(sessionId)) return undefined
   if (!COLLAB_BRIDGE_AGENT_ID_RE.test(agentId)) return undefined
   if (modelRaw && !COLLAB_BRIDGE_MODEL_ID_RE.test(modelRaw)) return undefined
   return { sessionId, agentId, ...(modelRaw ? { modelId: modelRaw } : {}) }

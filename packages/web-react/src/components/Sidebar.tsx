@@ -41,6 +41,7 @@ export {
   SIDEBAR_VIEW_MODE_STORAGE_KEY,
 } from "./sidebar/sidebarStorage";
 export type {
+  InitialSessionListStatus,
   SidebarAccountProps,
   SidebarLayoutProps,
   SidebarLiveStatus,
@@ -98,6 +99,7 @@ export const Sidebar = memo(function Sidebar({
   const {
     sessions: incomingSessions,
     activeId,
+    initialListStatus,
     hasMore,
     loadingMore,
     loadMoreError,
@@ -376,6 +378,7 @@ export const Sidebar = memo(function Sidebar({
         coarsePointer: coarse,
         projectLimit: projectActions?.onOpenProject ? PROJECT_SESSION_LIMIT : undefined,
         activeId,
+        initialListStatus,
         projectsSectionCollapsed: navSectionsCollapsed.projects,
       }),
     [
@@ -400,6 +403,7 @@ export const Sidebar = memo(function Sidebar({
       coarse,
       projectActions?.onOpenProject,
       activeId,
+      initialListStatus,
       navSectionsCollapsed.projects,
     ],
   );
@@ -408,7 +412,9 @@ export const Sidebar = memo(function Sidebar({
     () =>
       flatItems.map((it) => {
         if (it.kind !== "hint") return it;
-        if (it.variant === "empty-list") return { ...it, height: EMPTY_HINT_CTA_HEIGHT };
+        if (it.variant === "empty-list" || it.variant === "initial-error") {
+          return { ...it, height: EMPTY_HINT_CTA_HEIGHT };
+        }
         if (it.variant === "empty-all") return { ...it, height: EMPTY_ALL_HEIGHT };
         return it;
       }),

@@ -13,6 +13,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
+import { isCanonicalSessionId } from '@openclaude/protocol'
 import type { CronJob } from '../cron.js'
 import { cancelSingleDelegateJob, type DelegateCancelHost } from '../delegateCancel.js'
 import {
@@ -117,7 +118,6 @@ export const INTERNAL_SESSION_DELEGATE_CANCEL_RE =
 export const INTERNAL_SESSION_BG_CMD_CANCEL_RE =
   /^\/internal\/sessions\/([^/]+)\/bg-commands\/([^/]+)\/cancel$/
 
-const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const MAX_INTERNAL_CONTROL_BODY_BYTES = 8 * 1024
 
 export interface InternalSessionBackgroundDeps {
@@ -231,7 +231,7 @@ export async function handleInternalSessionBackgroundState(
 
   const match = INTERNAL_SESSION_BG_STATE_RE.exec(url.pathname)
   const sessionId = match?.[1] ? decodeSegment(match[1]) : null
-  if (!sessionId || !SAFE_SESSION_ID_RE.test(sessionId)) {
+  if (!isCanonicalSessionId(sessionId)) {
     sendJson(res, 400, { ok: false, code: 'INVALID_SESSION_ID', error: 'valid sessionId required' })
     return
   }
@@ -302,7 +302,7 @@ export async function handleInternalSessionDelegateCancel(
   const match = INTERNAL_SESSION_DELEGATE_CANCEL_RE.exec(url.pathname)
   const sessionId = match?.[1] ? decodeSegment(match[1]) : null
   const jobId = match?.[2] ? decodeSegment(match[2]) : null
-  if (!sessionId || !SAFE_SESSION_ID_RE.test(sessionId)) {
+  if (!isCanonicalSessionId(sessionId)) {
     sendJson(res, 400, { ok: false, code: 'INVALID_SESSION_ID', error: 'valid sessionId required' })
     return
   }
@@ -338,7 +338,7 @@ export async function handleInternalSessionBgCmdCancel(
   const match = INTERNAL_SESSION_BG_CMD_CANCEL_RE.exec(url.pathname)
   const sessionId = match?.[1] ? decodeSegment(match[1]) : null
   const jobId = match?.[2] ? decodeSegment(match[2]) : null
-  if (!sessionId || !SAFE_SESSION_ID_RE.test(sessionId)) {
+  if (!isCanonicalSessionId(sessionId)) {
     sendJson(res, 400, { ok: false, code: 'INVALID_SESSION_ID', error: 'valid sessionId required' })
     return
   }

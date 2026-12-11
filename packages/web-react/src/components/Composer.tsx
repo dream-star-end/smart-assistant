@@ -1,6 +1,6 @@
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
-import { Check, Paperclip } from "lucide-react";
+import { Paperclip } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useComposerDraft } from "../hooks/useComposerDraft";
 import { useOptionalAuth } from "../hooks/useProjectScope";
@@ -44,6 +44,7 @@ import {
   renderContextChips,
   renderExpertGoalRow,
   renderReplyQuote,
+  renderSlashMenu,
   renderTrayShell,
   renderVoiceAndLightbox,
   type ComposerActiveExpert,
@@ -69,7 +70,6 @@ import {
   useComposerPrefill,
   useComposerSlashMenu,
   type ComposerPrefill,
-  type ComposerSlashMenuState,
 } from "./composer/useComposerSlashAndPrefill";
 import { useToast } from "./ui";
 import { SolarIcon } from "./ui/SolarIcons";
@@ -169,85 +169,6 @@ export type ComposerProps = {
   onInputFocus?: () => void;
   onInputFirstChar?: () => void;
 };
-
-function renderSlashMenu(slash: ComposerSlashMenuState, selectedSkillNames: ReadonlySet<string>) {
-  const [menuId, matches, , activeIndex, setIndex, , applyItem] = slash;
-  return (
-    <div
-      id={menuId}
-      role="listbox"
-      tabIndex={-1}
-      aria-label="快捷指令与技能"
-      data-testid="composer-slash-menu"
-      className="oc-surface-popover absolute inset-x-0 bottom-full z-[var(--z-popover-inline)] mb-2 max-h-72 overflow-y-auto rounded-2xl p-1.5 animate-in"
-    >
-      {matches.map((item, idx) => {
-        const active = idx === activeIndex;
-        const isSkill = item.kind === "skill";
-        return (
-          <button
-            key={isSkill ? `skill:${item.slug}` : `cmd:${item.cmd}`}
-            id={`${menuId}-opt-${idx}`}
-            type="button"
-            role="option"
-            aria-selected={active}
-            data-slash-cmd={item.cmd}
-            data-slash-skill={isSkill ? item.slug : undefined}
-            onMouseDown={(e) => e.preventDefault()}
-            onMouseEnter={() => setIndex(idx)}
-            onClick={() => applyItem(item)}
-            className={cn(
-              "flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-meta transition-colors [@media(hover:none)]:min-h-11",
-              active ? "bg-hover text-fg" : "text-muted hover:bg-hover/70 hover:text-fg",
-            )}
-          >
-            {isSkill ? (
-              <>
-                <span
-                  aria-hidden
-                  className={cn("oc-icon-badge size-6 shrink-0 rounded-md", active && "oc-icon-badge-accent")}
-                >
-                  <SolarIcon name="skills" size={14} tone={active ? "inherit" : "semantic"} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-baseline gap-1.5">
-                    <span className="truncate font-semibold text-fg">{item.title}</span>
-                    <span className="shrink-0 font-mono text-caption text-accent">{item.cmd}</span>
-                  </span>
-                  {item.summary && (
-                    <span className="mt-0.5 block truncate text-caption text-muted">{item.summary}</span>
-                  )}
-                </span>
-                {selectedSkillNames.has(item.slug) && (
-                  <Check size={13} strokeWidth={2} aria-hidden className="shrink-0 text-accent" />
-                )}
-              </>
-            ) : (
-              <>
-                <span
-                  aria-hidden
-                  className={cn(
-                    "oc-icon-badge size-6 rounded-md font-mono text-caption font-semibold",
-                    active && "oc-icon-badge-accent",
-                  )}
-                >
-                  /
-                </span>
-                <span className="shrink-0 font-mono font-semibold text-accent">{item.label}</span>
-                <span className="min-w-0 flex-1 truncate text-caption text-muted">{item.desc}</span>
-              </>
-            )}
-            {active && (
-              <kbd aria-hidden className="oc-kbd hidden shrink-0 sm:inline-flex">
-                ↵
-              </kbd>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 export function Composer(props: ComposerProps) {
   const {
@@ -415,9 +336,9 @@ export function Composer(props: ComposerProps) {
     setPredDismissed, setPredDeletedTo, predGhostRest, predSendable, onPredShown, acceptPred,
   ] = pred;
   const slash = useComposerSlashMenu(
-    value, disabled, effectiveAuth, canGoal, swarmSupported,
+    value, disabled, effectiveAuth, canGoal, Boolean(swarmSupported),
     Boolean(onQuickAskCommand), Boolean(onCompactCommand), Boolean(onOpenContextHealth),
-    ref, setValue, addSkill, triggerGoalIntent,
+    ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot),
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
   useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff);

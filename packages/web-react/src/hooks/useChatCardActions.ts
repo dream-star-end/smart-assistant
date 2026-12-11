@@ -10,7 +10,10 @@ import { useCallback, useMemo, useRef } from "react";
 import { findStopTarget } from "../lib/implicitFeedback";
 import { api } from "../lib/api";
 import type { FeedbackContext, CardCallbacks } from "../components/chat/cards";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
+import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY, readDraft } from "../lib/composerDraft";
+import { composerAttachmentCache } from "../lib/composerAttachments";
+import { isTaskboardEnabled } from "../lib/taskboardFeature";
 import type { ToolCardActions, SystemActionCardActions, ChatInteraction, ArtifactInspectTarget } from "../components/tool/context";
 import { isBrowserStepMessage } from "../components/tool/browserDetect";
 import type { LiveBrowserHandoffRequest, PaneTab } from "../components/InspectorPanel";
@@ -61,6 +64,7 @@ export type ChatCardActionsInput = {
   chat: UseChatSocket;
   chipsBoardProjectId: string | null;
   chipsProjectName: string;
+  confirmDialog?: (opts: ConfirmOpts) => Promise<ConfirmChoice>;
   demo: boolean;
   systemActions?: SystemActionCardActions;
   identity: ResolvedIdentity | null;
@@ -151,6 +155,7 @@ export function useChatCardActions({
   chat,
   chipsBoardProjectId,
   chipsProjectName,
+  confirmDialog,
   demo,
   systemActions,
   identity,
@@ -303,7 +308,7 @@ export function useChatCardActions({
           decide: defer('connectorDecide'),
         },
       } : {}),
-      ...(TASKBOARD_ENABLED ? {
+      ...(isTaskboardEnabled() ? {
         onOpenTaskboard: (identifier?: string) => {
           setCollapsed(false);
           const ref = typeof identifier === 'string' ? identifier.trim() : '';
@@ -394,9 +399,32 @@ export function useChatCardActions({
   const editResend = useCallback(
     async (msg: ChatMessage) => {
       const exact = await loadExactOrToast(msg);
-      if (exact && activeId === activeSessionRef.current) setComposerPrefill({ text: exact.text || "", nonce: Date.now() });
+      if (!exact || activeId !== activeSessionRef.current) return;
+      const draftKey = accountDraftKey(activeId ?? NEW_COMPOSER_DRAFT_KEY, identity?.userId);
+      const existingDraft = readDraft(draftKey).trim();
+      const existingAttachments = composerAttachmentCache.get(draftKey) ?? [];
+      const nextText = exact.text || "";
+      if (
+        confirmDialog &&
+        ((existingDraft.length > 0 && existingDraft !== nextText.trim()) || existingAttachments.length > 0)
+      ) {
+        const ok = await confirmDialog({
+          title: "覆盖当前草稿？",
+          body: "输入框中已有未发送的内容，继续编辑重发将覆盖当前草稿。",
+          confirmText: "覆盖草稿",
+          cancelText: "保留草稿",
+        });
+        if (ok !== true || activeId !== activeSessionRef.current) return;
+      }
+      if (exact._replyTo && activeId) {
+        setMessageReplyTarget?.({ sessionId: activeId, quote: exact._replyTo });
+      }
+      setComposerPrefill({ text: nextText, nonce: Date.now() });
+      if (exact._media && exact._media.length > 0) {
+        toast("原消息包含附件，文字已填入输入框，如需带附件发送请重新添加", "info");
+      }
     },
-    [activeId, loadExactOrToast, setComposerPrefill],
+    [activeId, confirmDialog, identity?.userId, loadExactUserMessage, loadExactOrToast, setComposerPrefill, setMessageReplyTarget, toast],
   );
 
   // Editing resolves the exact failed user row. Error-card execution uses

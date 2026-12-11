@@ -88,12 +88,24 @@ export function isImeComposing(
   return composing || Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
 }
 
+export type CollabSlashMode = "advisor" | "team" | "solo";
+
+export function parseCollabSlashCommand(
+  rawText: string,
+): { mode: CollabSlashMode; restText: string } | null {
+  const match = /^\/(advisor|team|solo)(?:\s+([\s\S]*))?$/i.exec(rawText.trim());
+  if (!match) return null;
+  const mode = match[1]!.toLowerCase() as CollabSlashMode;
+  return { mode, restText: (match[2] ?? "").trim() };
+}
+
 export function availableSlashCommands(opts: {
   hasQuickAsk: boolean;
   swarmSupported: boolean;
   hasCompact: boolean;
   hasContextHealth: boolean;
   hasGoal?: boolean;
+  hasCollab?: boolean;
 }): SlashCommandDef[] {
   const list: SlashCommandDef[] = [];
   if (opts.hasCompact) {
@@ -109,6 +121,13 @@ export function availableSlashCommands(opts: {
     list.push(
       { cmd: "/btw", label: "/btw", desc: "在支线快问小窗快速提问，不打断主线" },
       { cmd: "/ask", label: "/ask", desc: "同 /btw，打开支线快问小窗" },
+    );
+  }
+  if (opts.hasCollab) {
+    list.push(
+      { cmd: "/advisor", label: "/advisor", desc: "切换为顾问模式（或带问题以顾问协作发送）" },
+      { cmd: "/team", label: "/team", desc: "切换为圆桌模式（多专家独立讨论收敛决议）" },
+      { cmd: "/solo", label: "/solo", desc: "切回单人模式执行" },
     );
   }
   if (opts.swarmSupported) {

@@ -410,4 +410,34 @@ describe("flattenSidebarItems 项目未读计数与「最近」时间流视图",
     expect(hasProjectOnly.map((i) => i.kind)).toEqual(["hint", "archivedToggle"]);
     expect(hasProjectOnly[0]).toMatchObject({ variant: "empty-list" });
   });
+
+  it("P1 UX-1: 冷启动无缓存会话时 loading 渲染 5 行骨架不闪现 empty-all，error 展示失败与重试提示", () => {
+    const loadingItems = flattenSidebarItems({
+      ...base,
+      viewMode: "recent",
+      projects: [],
+      sessions: [],
+      localEmpty: true,
+      initialListStatus: "loading",
+    });
+    expect(loadingItems.every((i) => i.kind === "skeleton")).toBe(true);
+    expect(loadingItems).toHaveLength(5);
+    expect(loadingItems.some((i) => i.kind === "hint" && i.variant === "empty-all")).toBe(false);
+
+    const errorItems = flattenSidebarItems({
+      ...base,
+      viewMode: "recent",
+      projects: [],
+      sessions: [],
+      localEmpty: true,
+      initialListStatus: "error",
+    });
+    expect(errorItems.map((i) => i.kind)).toEqual(["hint", "archivedToggle"]);
+    expect(errorItems[0]).toMatchObject({
+      kind: "hint",
+      key: "initial-error",
+      variant: "initial-error",
+      text: "会话列表加载失败",
+    });
+  });
 });

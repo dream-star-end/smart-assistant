@@ -15,6 +15,7 @@ import * as net from 'node:net'
 import { extname } from 'node:path'
 import { type Duplex, Readable } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
+export { detectBlockedContent } from './webContextBlockDetect.js'
 
 export type WebContextKind = 'html' | 'text' | 'pdf' | 'docx' | 'pptx' | 'xlsx'
 
@@ -395,30 +396,6 @@ export function sniffWebContextContent(
   if (!mime && looksHtml(body)) return { kind: 'html', reason: 'html_magic_no_mime' }
   if (!mime && isUtf8Textish(body)) return { kind: 'text', reason: 'textish_no_mime' }
   return { kind: null, reason: mime ? `unsupported_mime:${mime}` : 'unsupported_unknown_content' }
-}
-
-export function detectBlockedContent(status: number, body: Buffer): string | null {
-  if (status === 403) return 'http_403'
-  if (status === 429) return 'http_429'
-  if (status === 503) return 'http_503'
-  const sample = body
-    .subarray(0, Math.min(body.length, 16 * 1024))
-    .toString('utf8')
-    .toLowerCase()
-  const phrases = [
-    'captcha',
-    'cloudflare',
-    'checking your browser',
-    'access denied',
-    'bot detection',
-    'are you a human',
-    'will be right back',
-    'temporarily unavailable',
-  ]
-  for (const p of phrases) {
-    if (sample.includes(p)) return `blocked_phrase:${p}`
-  }
-  return null
 }
 
 function collectWithCap(stream: Readable, maxBytes: number): Promise<Buffer> {

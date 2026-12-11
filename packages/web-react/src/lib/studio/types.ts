@@ -129,7 +129,7 @@ export interface StudioProjectView {
 /** A sent annotation and what the director agent made of it (OCV5-593 FE-7b). */
 export interface StudioAnnotation {
   id: string
-  targetKind: 'shot' | 'line' | 'music' | 'final' | 'asset'
+  targetKind: 'shot' | 'line' | 'music' | 'final' | 'asset' | 'project'
   targetId: string
   takeId: string | null
   kind: 'point' | 'box' | 'range' | 'text'
