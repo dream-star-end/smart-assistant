@@ -32,6 +32,21 @@ describe('modelSwitchCompactionReason', () => {
     expect(modelSwitchCompactionReason(models, 'vision-long', 'text-short', false)).toBeNull()
     expect(modelSwitchCompactionReason(models, 'vision-long', 'vision-long-2', true)).toBeNull()
   })
+  it('uses estimatedContextTokens watermark (75% of targetWindow) to avoid needless compaction on short chats', () => {
+    expect(
+      modelSwitchCompactionReason(models, 'gpt-5.6-sol-1m', 'gpt-5.6-sol', true, {
+        estimatedContextTokens: 80,
+      }),
+    ).toBeNull()
+    expect(
+      modelSwitchCompactionReason(models, 'gpt-5.6-sol-1m', 'gpt-5.6-sol', true, {
+        estimatedContextTokens: 160_000,
+      }),
+    ).toEqual({
+      visionDowngrade: false,
+      contextDowngrade: true,
+    })
+  })
 })
 
 describe('freshSessionRequiredForSwitch (Opus / Fable 只能新会话起手)', () => {
@@ -69,5 +84,19 @@ describe('freshSessionRequiredForSwitch (Opus / Fable 只能新会话起手)', (
     expect(freshSessionSwitchNotice('unknown-id', 'Some Model').title).toBe(
       '「Some Model」仅支持在新会话中使用',
     )
+  })
+  it('allows switching short conversations to opus/fable when estimatedContextTokens <= targetWindow * 0.75', () => {
+    expect(
+      freshSessionRequiredForSwitch('gpt-5.6-sol', 'cursor-opus-5-high', true, {
+        estimatedContextTokens: 50,
+        targetWindow: 200_000,
+      }),
+    ).toBe(false)
+    expect(
+      freshSessionRequiredForSwitch('gpt-5.6-sol', 'cursor-opus-5-high', true, {
+        estimatedContextTokens: 160_000,
+        targetWindow: 200_000,
+      }),
+    ).toBe(true)
   })
 })

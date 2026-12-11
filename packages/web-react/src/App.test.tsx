@@ -1645,11 +1645,20 @@ describe('Aurora v5 — P6 历史会话加载', () => {
     await waitFor(() => expect(screen.getByText('历史答复正文')).toBeInTheDocument())
   })
 
-  test('已有会话(非 Opus/Fable)切 Opus → 弹「仅新会话可用」说明;留在当前会话不切;新建会话以 Opus 起手', async () => {
+  test('已有会话(非 Opus/Fable)超上下文水位切 Opus → 弹「仅新会话可用」说明;留在当前会话不切;新建会话以 Opus 起手', async () => {
     const MODELS_WITH_OPUS = {
       models: [
         ...MODELS.models,
         { id: 'cursor-opus-5-high', display_name: 'Opus 5 High' },
+      ],
+    }
+    const HEAVY_HIST_DETAIL = {
+      ...HIST_DETAIL,
+      messages: [
+        {
+          ...HIST_DETAIL.messages[0],
+          usage: { inputTokens: 165_000, outputTokens: 2_000 },
+        },
       ],
     }
     fetchMock = vi.fn(async (url: string) => {
@@ -1659,7 +1668,7 @@ describe('Aurora v5 — P6 历史会话加载', () => {
       if (u.includes('/api/public/config')) return okJson({ turnstile_bypass: true })
       if (u.includes('/api/public/models')) return okJson(MODELS_WITH_OPUS)
       if (u.includes('/api/sessions/list')) return okJson(HIST_META)
-      if (/\/api\/sessions\/webhist01/.test(u)) return okJson(HIST_DETAIL)
+      if (/\/api\/sessions\/webhist01/.test(u)) return okJson(HEAVY_HIST_DETAIL)
       if (u.includes('/api/agent/status')) return okJson(AGENT_READY)
       if (u.includes('/api/me/preferences')) return okJson({ prefs: {} })
       if (u.includes('/api/me'))

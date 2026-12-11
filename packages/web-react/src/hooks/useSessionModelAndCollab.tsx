@@ -12,6 +12,11 @@ import type {ModelSwitchCostRequest} from '@openclaude/protocol/browser';
 import { useEffect, useRef, useCallback, useState } from "react";
 import { resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
 import { freshSessionRequiredForSwitch, freshSessionSwitchNotice, modelSwitchCompactionReason } from "../lib/modelSwitch";
+import {
+  beginModelSwitchQuoting,
+  estimateSessionContextTokens,
+  useModelSwitchQuoting,
+} from "./sessionModelSwitchHelpers";
 import { readSessionServiceTier, writeSessionServiceTier } from "../lib/sessionServiceTier";
 import {
   clearSessionSwarmMode,
@@ -194,6 +199,9 @@ export function useSessionModelAndCollab({
   // 不表态,本地意图保留 —— 两种失败面都可自愈。新会话行未建 404 同吞,由建行 PUT/建行后
   // 收敛 PATCH 落地。无活动会话(空会话态)仅更新选择器,作为下一会话意图。
   const modelSelectionEpochRef=useRef(0);
+  const activeQuoteReleaseRef = useRef<(() => void) | null>(null);
+  const modelSwitchQuoting = useModelSwitchQuoting(activeId);
+  useEffect(() => () => { activeQuoteReleaseRef.current?.(); activeQuoteReleaseRef.current = null; }, []);
   const modelSwitchSessionRef = useRef<string | undefined>(undefined);
   const activeModelSwitchSessionRef = useRef(activeId);
   activeModelSwitchSessionRef.current = activeId;
@@ -268,14 +276,18 @@ export function useSessionModelAndCollab({
         commit();
         return;
       }
+      const currentSession = sockRef.current?.getSession?.(activeId);
       const currentMessages = sockRef.current?.getMessages(activeId) ?? [];
-      const hasContent = (sessions.find((session) => session.id === activeId)?.messageCount ?? 0) > 0 ||
+      const activeMeta = sessions.find((session) => session.id === activeId);
+      const hasContent = (activeMeta?.messageCount ?? 0) > 0 ||
         currentMessages.some((message) =>
           message.role === "user" || message.role === "assistant" ||
           message.role === "tool" || message.role === "agent-group");
-      // Opus / Fable 只能新会话起手(见 lib/modelSwitch):已有上下文的非 Opus/Fable 会话
-      // 不切换,先说明原因(初始上下文过大 + 吃不到缓存),给「新建会话」快捷入口。
-      if (freshSessionRequiredForSwitch(modelId, id, hasContent)) {
+      const estimatedContextTokens = hasContent
+        ? estimateSessionContextTokens(currentSession, currentMessages, activeMeta)
+        : 0;
+      // Opus / Fable 仅在上下文超出安全水位时拦截并给「新建会话」快捷入口（1 句话短对话直接放行）。
+      if (freshSessionRequiredForSwitch(modelId, id, hasContent, { estimatedContextTokens, models })) {
         const targetName = models.find((m) => m.id === id)?.display_name;
         const notice = freshSessionSwitchNotice(id, typeof targetName === "string" ? targetName : undefined);
         const go = await confirmDialog({
@@ -292,7 +304,7 @@ export function useSessionModelAndCollab({
         handleNew();
         return;
       }
-      const reason = modelSwitchCompactionReason(models, modelId, id, hasContent);
+      const reason = modelSwitchCompactionReason(models, modelId, id, hasContent, { estimatedContextTokens });
       const details = [
         reason?.visionDowngrade ? "目标模型不支持当前会话的多模态上下文，图片等内容将转换为文字交接。" : null,
         reason?.contextDowngrade ? "目标模型的上下文窗口更短，需要先压缩当前会话。" : null,
@@ -305,12 +317,21 @@ export function useSessionModelAndCollab({
         </div>,confirmText:"压缩并切换",altText:"直接切换",
       }:undefined;
       const options=getSwitchOptions?.();
-      const authorization=authorizeSwitch?await authorizeSwitch({sessionId:activeId,requestId:mintMsgId(),targetModel:id,agentId:agent.id,teamMode:options?.teamMode,
-        ...(options?.collabMode?{collabMode:options.collabMode}:{}),
-        ...(options?.advisorModel?{advisorModel:options.advisorModel}:{}),
-        ...(cursorModelSupportsContextTier(id)&&options?.contextTier?{contextTier:options.contextTier}:{}),
-        ...(() => { const st = normalizeServiceTierForModel(id, options?.serviceTier); return st ? { serviceTier: st } : {}; })()},
-        {notice,primeNextTurn:true,isCurrent:()=>activeModelSwitchSessionRef.current===sid&&modelSelectionEpochRef.current===selectionEpoch}):undefined;
+      activeQuoteReleaseRef.current?.();
+      const releaseQuoting = authorizeSwitch ? beginModelSwitchQuoting(activeId) : null;
+      activeQuoteReleaseRef.current = releaseQuoting;
+      let authorization: Awaited<ReturnType<AuthorizeSwitch>> | undefined;
+      try {
+        authorization=authorizeSwitch?await authorizeSwitch({sessionId:activeId,requestId:mintMsgId(),targetModel:id,agentId:agent.id,teamMode:options?.teamMode,
+          ...(options?.collabMode?{collabMode:options.collabMode}:{}),
+          ...(options?.advisorModel?{advisorModel:options.advisorModel}:{}),
+          ...(cursorModelSupportsContextTier(id)&&options?.contextTier?{contextTier:options.contextTier}:{}),
+          ...(() => { const st = normalizeServiceTierForModel(id, options?.serviceTier); return st ? { serviceTier: st } : {}; })()},
+          {notice,primeNextTurn:true,isCurrent:()=>activeModelSwitchSessionRef.current===sid&&modelSelectionEpochRef.current===selectionEpoch}):undefined;
+      } finally {
+        releaseQuoting?.();
+        if (activeQuoteReleaseRef.current === releaseQuoting) activeQuoteReleaseRef.current = null;
+      }
       const confirmed=authorizeSwitch?authorization?.choice??false:notice?await confirmDialog({...notice,body:<>{SWITCH_COST_WARNING}{notice.body}</>}):true;
       if(confirmed===false||activeModelSwitchSessionRef.current!==sid||modelSelectionEpochRef.current!==selectionEpoch)return;
       if(!reason||!modelId||confirmed==='alt'){commit();return;}
@@ -754,6 +775,7 @@ export function useSessionModelAndCollab({
     collabMode,
     collabSaveError,
     collabUi,
+    modelSwitchQuoting,
     persistCollab,
     promoteDraftCollab,
     selectModel,
