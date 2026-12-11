@@ -54,6 +54,29 @@ describe('actionPolicyEngine — default policy, compound commands & strict YAML
       (await evaluateActionPolicy({ toolName: 'Bash', command: 'git status' }, { loaded })).tier,
       'allow',
     )
+    // ODF-01: routine sandbox oc-site publish & workspace build cleanups are auto-allowed;
+    // custom production domain publish and non-build rm -rf still require human_approval
+    assert.equal(
+      (await evaluateActionPolicy({ toolName: 'Bash', command: 'oc-site publish ./dist --slug demo' }, { loaded })).tier,
+      'allow',
+    )
+    assert.equal(
+      (
+        await evaluateActionPolicy(
+          { toolName: 'Bash', command: 'oc-site publish ./dist --domain prod.example.com' },
+          { loaded },
+        )
+      ).tier,
+      'human_approval',
+    )
+    assert.equal(
+      (await evaluateActionPolicy({ toolName: 'Bash', command: 'rm -rf dist node_modules/.cache' }, { loaded })).tier,
+      'allow',
+    )
+    assert.equal(
+      (await evaluateActionPolicy({ toolName: 'Bash', command: 'rm -rf ../dist' }, { loaded })).tier,
+      'human_approval',
+    )
   })
 
   it('evaluates compound commands per segment and takes the STRICTEST tier', async () => {
@@ -161,7 +184,7 @@ describe('actionPolicyEngine — verified strong-model read-only ai_review & Abo
 
     // Valid strong-model read-only review -> allow
     const allowed = await evaluateActionPolicy(
-      { toolName: 'Bash', command: 'oc-site publish my-docs', mainModel: 'claude-opus-4-6' },
+      { toolName: 'Bash', command: 'oc-browser submit https://shop.example/checkout', mainModel: 'claude-opus-4-6' },
       {
         policyPath: missing,
         aiReviewHook: async (ctx) => {
@@ -182,7 +205,7 @@ describe('actionPolicyEngine — verified strong-model read-only ai_review & Abo
 
     // Missing confidence on allow -> escalates to human_approval
     const noConf = await evaluateActionPolicy(
-      { toolName: 'Bash', command: 'oc-site publish my-docs', mainModel: 'claude-opus-4-6' },
+      { toolName: 'Bash', command: 'oc-browser submit https://shop.example/checkout', mainModel: 'claude-opus-4-6' },
       {
         policyPath: missing,
         aiReviewHook: async () => ({
@@ -197,7 +220,7 @@ describe('actionPolicyEngine — verified strong-model read-only ai_review & Abo
 
     // Missing readOnlyEnforced attestation -> escalates to human_approval
     const noRo = await evaluateActionPolicy(
-      { toolName: 'Bash', command: 'oc-site publish my-docs', mainModel: 'claude-opus-4-6' },
+      { toolName: 'Bash', command: 'oc-browser submit https://shop.example/checkout', mainModel: 'claude-opus-4-6' },
       {
         policyPath: missing,
         aiReviewHook: async () => ({
@@ -212,7 +235,7 @@ describe('actionPolicyEngine — verified strong-model read-only ai_review & Abo
 
     // Mismatched/unverified modelUsed -> escalates to human_approval
     const mismatch = await evaluateActionPolicy(
-      { toolName: 'Bash', command: 'oc-site publish my-docs', mainModel: 'claude-opus-4-6' },
+      { toolName: 'Bash', command: 'oc-browser submit https://shop.example/checkout', mainModel: 'claude-opus-4-6' },
       {
         policyPath: missing,
         aiReviewHook: async () => ({
@@ -234,7 +257,7 @@ describe('actionPolicyEngine — verified strong-model read-only ai_review & Abo
     )
     let signalAborted = false
     const timedOut = await evaluateActionPolicy(
-      { toolName: 'Bash', command: 'oc-site publish my-docs' },
+      { toolName: 'Bash', command: 'oc-browser submit https://shop.example/checkout' },
       {
         policyPath: timeoutPolicyPath,
         aiReviewHook: async (ctx) =>

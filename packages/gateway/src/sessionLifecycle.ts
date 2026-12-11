@@ -83,6 +83,7 @@ import { ENGINE_PREHEAT_DEADLINE_DEFAULT_MS } from './session/sessionUtils.js'
 import { exportSessionCapsuleOnSafeBoundary } from './sessionAuthorityHook.js'
 import { resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { armHostRuntimeRecycleDrain, retireHostRuntimeRecycleDrain } from './session/managerHelpers.js'
+import { buildModelSwitchCheckpointHandoff, type PrepareModelSwitchOptions } from './session/modelSwitchCheckpointHandoff.js'
 
 const fallbackIsTempSessionKey = (sessionKey: string): boolean =>
   sessionKey.includes(':cron:') ||
@@ -1177,6 +1178,7 @@ export async function prepareModelSwitch(
   expectedSourceModel: string,
   targetModel: string,
   switchId: string,
+  opts?: PrepareModelSwitchOptions,
 ): Promise<{ sourceModel: string; targetModel: string }> {
   if (!/^[A-Za-z0-9:_-]{8,128}$/.test(switchId)) throw new Error('MODEL_SWITCH_ID_INVALID')
   if (
@@ -1202,38 +1204,31 @@ export async function prepareModelSwitch(
   }
   session._modelSwitchTransition = transition
   try {
-    // biome-ignore lint/suspicious/noImplicitAnyLet: moved verbatim from sessionManager.ts (OCV5-480); pre-existing there
-    let artifact
-    const compactMode = resolveNativeCompactMode(session.runner.capabilities, session.providerTag)
+    let artifact: { summaryText?: string } | undefined
+    const engine = session.providerTag || session.runner.engineId || 'unknown'
+    const compactMode = resolveNativeCompactMode(session.runner.capabilities, engine)
+    const supportsNativeCompact =
+      session.runner.capabilities?.supportsNativeCompact ?? getEngineCapabilities(engine)?.supportsNativeCompact ?? false
     if (session.runner.compactForHandoff) {
       artifact = await session.runner.compactForHandoff()
-    } else if (
-      compactMode === 'slash_compact' ||
-      typeof session.runner.readCompactionHandoffSince === 'function'
-    ) {
+    } else if (compactMode === 'slash_compact' || typeof session.runner.readCompactionHandoffSince === 'function') {
       const compactStartedAt = Date.now()
       session._lastNativeCompactionSummary = undefined
       await this.submit(
         session,
         '/compact preserve the user goal, decisions, constraints, current work, files, errors, and next steps',
         () => {},
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
+        undefined, undefined, undefined, undefined, undefined,
         { modelSwitchInternal: switchId },
       )
       artifact =
         typeof session.runner.readCompactionHandoffSince === 'function'
           ? await session.runner.readCompactionHandoffSince(compactStartedAt)
           : session._lastNativeCompactionSummary
-            ? {
-                summaryText: session._lastNativeCompactionSummary,
-                source: 'ccb' as const,
-                compactStartedAt,
-              }
+            ? { summaryText: session._lastNativeCompactionSummary }
             : undefined
+    } else if (!supportsNativeCompact || compactMode === 'none') {
+      artifact = await buildModelSwitchCheckpointHandoff(session, engine, opts)
     }
     if (!artifact?.summaryText?.trim())
       throw new Error('MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE')

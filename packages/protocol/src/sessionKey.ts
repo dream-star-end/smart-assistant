@@ -7,6 +7,25 @@
 export type SessionKey = string
 
 /**
+ * Canonical session identifier contract shared across protocol, gateway, and commercial routes.
+ * Permits plain session ids and composite session keys (with `.` and `:`) up to 128 characters.
+ */
+export const CANONICAL_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+
+/**
+ * Validate a canonical session identifier while rejecting path-traversal dot segments (`.` / `..`).
+ */
+export function isCanonicalSessionId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('..') &&
+    CANONICAL_SESSION_ID_RE.test(value)
+  )
+}
+
+/**
  * engine-reported delegate billing 专用 sessionKey 长度上限，不是全局
  * sessionKey 契约。prompt_queue VARCHAR(512) 只是 PG 列宽，不能当 admit 上限：
  * `paths.sessionLog` 把 sessionKey 只替换 `:/` 后写成 `${key}.jsonl`，Linux

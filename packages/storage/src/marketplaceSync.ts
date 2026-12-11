@@ -347,24 +347,45 @@ async function reconcileAgents(installed: SyncAgent[]): Promise<void> {
   //  to avoid any risk of deleting a platform/user agent's files.)
 }
 
-// ── 单飞 + 短 TTL 收口 ──
-// gateway turn 级 + 两个管理读接口都会裸调本函数;不去重的话,每次管理页打开
-// 都对 master 全量拉一遍,并发打开还会重复 reconcile。收口全部内聚在这里,
-// 调用点不动:
+// ── 单飞 + 短 TTL + 失败负缓存 + 温态 SWR 收口 ──
+// gateway turn 级 + 两个管理读接口都会调本函数;收口全部内聚在这里:
 //   1. 单飞:并发调用共享同一个 in-flight promise;
-//   2. 短 TTL:距上次【成功】sync < SYNC_TTL_MS 直接返回(跳过网络)。失败
-//      不进 TTL —— 下次调用仍会重试,不会把故障"缓存"住;
-//   3. opts.force 逃生口:绕过 TTL(仍参与单飞),留给未来"装完立刻刷新"
-//      这类必须见最新的调用方。
-const SYNC_TTL_MS = 5_000
+//   2. 成功短 TTL(5s):距上次成功 < SYNC_TTL_MS 直接返回;
+//   3. 失败负缓存窗口(20s):fetch 失败/超时后写入 _lastFailureAt,窗口内非 force 调用
+//      直接毫秒返回现有本地状态,消除 Hub 抖动期间每轮 4s 首字阻塞;
+//   4. 温态 stale-while-revalidate:首次同步完成后(_lastSuccessAt > 0),常规调用不再阻塞
+//      主路径等待网络 RTT,直接触发后台异步刷新并立即返回;
+//   5. opts.force 逃生口:绕过成功 TTL 与失败负缓存并同步等待完成(用于装完技能立刻刷新)。
+export const MARKETPLACE_SYNC_TTL_MS = 5_000
+export const MARKETPLACE_SYNC_FAILURE_BACKOFF_MS = 20_000
 let _inflight: Promise<void> | null = null
 let _lastSuccessAt = 0
+let _lastFailureAt = 0
 
-/** Tests only — clear singleflight/TTL/warn-rate-limit state between cases. */
+/** Tests only — clear singleflight/TTL/negative-cache/warn-rate-limit state between cases. */
 export function _resetMarketplaceSyncStateForTest(): void {
   _inflight = null
   _lastSuccessAt = 0
+  _lastFailureAt = 0
   _lastWarnAt.clear()
+}
+
+/** Tests only — await any in-flight background SWR sync. */
+export async function _waitForMarketplaceSyncIdleForTest(): Promise<void> {
+  if (_inflight) await _inflight
+}
+
+export interface SyncMarketplaceHubOptions {
+  timeoutMs?: number
+  force?: boolean
+  /**
+   * When true (default) and at least one sync has already succeeded, stale refreshes run
+   * in the background (stale-while-revalidate) so hot turns never pay Hub RTT/timeout.
+   * Ignored when `force: true`.
+   */
+  staleWhileRevalidate?: boolean
+  /** Optional clock seam for deterministic TTL / negative-cache tests. */
+  now?: () => number
 }
 
 /**
@@ -372,31 +393,54 @@ export function _resetMarketplaceSyncStateForTest(): void {
  *
  * `timeoutMs` bounds the master fetch — latency-sensitive callers (runner
  * pre-prompt / agent resolution) pass a small value; the background mcp-memory
- * startup hook uses the default. `force` bypasses the success-TTL (still
- * coalesces with an in-flight sync).
+ * startup hook uses the default. `force` bypasses both success TTL and failure
+ * negative backoff and awaits completion synchronously.
  */
-export async function syncMarketplaceHub(opts?: { timeoutMs?: number; force?: boolean }): Promise<void> {
+export async function syncMarketplaceHub(opts?: SyncMarketplaceHubOptions): Promise<void> {
   const base = process.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const token = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   if (!base || !token) return // not a commercial container → nothing to sync
 
-  // 单飞:已有同步在跑 → 共享它(即使本次带 force,in-flight 本身就是在拉最新)。
-  if (_inflight) return _inflight
-  // 短 TTL:刚成功同步过 → 直接返回,省掉 turn 级/管理页高频重复拉取。
-  if (!opts?.force && _lastSuccessAt > 0 && Date.now() - _lastSuccessAt < SYNC_TTL_MS) return
+  const nowFn = opts?.now ?? Date.now
+  const now = nowFn()
+  const force = opts?.force === true
+  const warmSwr = !force && _lastSuccessAt > 0 && opts?.staleWhileRevalidate !== false
+
+  // 成功短 TTL:刚成功同步过 → 直接返回,省掉 turn 级/管理页高频重复拉取。
+  if (!force && _lastSuccessAt > 0 && now - _lastSuccessAt < MARKETPLACE_SYNC_TTL_MS) return
+  // 失败负缓存窗口(20s):Hub 抖动/超时后短期内直接退避返回,避免每轮卡死 4s。
+  if (!force && _lastFailureAt > 0 && now - _lastFailureAt < MARKETPLACE_SYNC_FAILURE_BACKOFF_MS) return
+
+  // 单飞:已有同步在跑 → 温态 SWR 立即返回,冷启动/force 共享并等待同一 flight。
+  if (_inflight) {
+    if (warmSwr) return
+    return _inflight
+  }
 
   const flight = (async () => {
-    const installed = await fetchInstalled(base, token, opts?.timeoutMs ?? 8000)
-    if (installed === null) return // fetch failed → leave everything as-is(不进 TTL)
-
-    await reconcileSkills(installed.skills)
-    await reconcileAgents(installed.agents)
-    _lastSuccessAt = Date.now()
+    try {
+      const installed = await fetchInstalled(base, token, opts?.timeoutMs ?? 8000)
+      if (installed === null) {
+        _lastFailureAt = nowFn()
+        return
+      }
+      await reconcileSkills(installed.skills)
+      await reconcileAgents(installed.agents)
+      _lastSuccessAt = nowFn()
+      _lastFailureAt = 0
+    } catch (e) {
+      _lastFailureAt = nowFn()
+      const msg = e instanceof Error ? `${e.name}: ${e.message}` : String(e)
+      warnRateLimited('sync', `sync flight failed: ${msg}`)
+    }
   })()
   _inflight = flight
-  try {
-    await flight
-  } finally {
-    _inflight = null
+  const cleanup = flight.finally(() => {
+    if (_inflight === flight) _inflight = null
+  })
+  if (warmSwr) {
+    void cleanup
+    return
   }
+  await cleanup
 }

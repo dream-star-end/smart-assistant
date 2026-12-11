@@ -26,6 +26,7 @@ import {
   shouldFireTurnIdleTimeout,
   shouldTripIdleWatchdog,
 } from "../sessionManager.js";
+import { ENGINE_IDLE_TIMEOUT_MS } from "../engine/engineIdleTimeouts.js";
 
 describe("pickIdleTimeoutMs", () => {
   test("box-gpt-6-astra-pro keeps both silence clocks past 6h (6h 15m)", () => {
@@ -100,6 +101,15 @@ describe("pickIdleTimeoutMs", () => {
     assert.equal(pickIdleTimeoutMs(null, 0, "codex-native"), IDLE_TIMEOUT_DEFAULT_MS);
     // 真实科研/编码 turn 已证明 CCB 一次模型请求可合法静默超过 5min。
     assert.equal(pickIdleTimeoutMs(null, 0, "ccb"), IDLE_TIMEOUT_TOOL_MS);
+  });
+
+  test("ODF-18: ENGINE_IDLE_TIMEOUT_MS 显式覆盖全部 7 个标准引擎，且不命中原型链键", () => {
+    const engines = ["ccb", "codex", "grok", "cursor", "zcode", "antigravity", "pi"] as const;
+    for (const engine of engines) {
+      assert.equal(ENGINE_IDLE_TIMEOUT_MS[engine], IDLE_TIMEOUT_TOOL_MS);
+      assert.equal(pickIdleTimeoutMs(null, 0, engine), IDLE_TIMEOUT_TOOL_MS);
+    }
+    assert.equal(pickIdleTimeoutMs(null, 0, "toString"), IDLE_TIMEOUT_DEFAULT_MS);
   });
 
   test("两档常量值正确(防止有人随手调小 DEFAULT)", () => {

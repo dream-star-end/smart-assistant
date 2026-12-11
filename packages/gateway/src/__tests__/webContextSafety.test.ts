@@ -143,12 +143,52 @@ describe('webContextSafety', () => {
     )
   })
 
-  it('detects common anti-bot blocks without bypassing them', () => {
+  it('detects real anti-bot blocks without falsely blocking HTTP 200 public pages mentioning cloudflare/captcha/access denied', () => {
+    // Non-2xx status blocks preserved
     assert.equal(detectBlockedContent(403, Buffer.from('ok')), 'http_403')
+    assert.equal(detectBlockedContent(429, Buffer.from('ok')), 'http_429')
+    assert.equal(detectBlockedContent(503, Buffer.from('ok')), 'http_503')
+
+    // Real HTTP 200 challenge interstitials MUST still be flagged
     assert.equal(
       detectBlockedContent(200, Buffer.from('Checking your browser before accessing')),
       'blocked_phrase:checking your browser',
     )
+    assert.ok(
+      detectBlockedContent(200, Buffer.from('<html><head><title>Just a moment...</title></head><body></body></html>')),
+    )
+    assert.ok(
+      detectBlockedContent(200, Buffer.from('<html><body><div id="challenge-running"></div></body></html>')),
+    )
+    assert.ok(
+      detectBlockedContent(200, Buffer.from('<html><head><script src="/_cf_chl_opt"></script></head><body></body></html>')),
+    )
+    assert.ok(
+      detectBlockedContent(200, Buffer.from('<html><body><a href="?cf-chl-bypass=1">retry</a></body></html>')),
+    )
+    assert.ok(
+      detectBlockedContent(
+        200,
+        Buffer.from('<html><head><title>Attention Required! | Cloudflare</title></head><body>Blocked</body></html>'),
+      ),
+    )
+    assert.ok(
+      detectBlockedContent(
+        200,
+        Buffer.from('<html><head><title>Access Denied</title></head><body>Permission denied</body></html>'),
+      ),
+    )
+
+    // Public HTTP 200 pages with cdnjs.cloudflare.com, reCAPTCHA script, or technical discussion MUST NOT be blocked
+    const cdnBlog = `<!doctype html><html><head>
+      <title>MathJax & Cloudflare Workers Guide</title>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.js"></script>
+      <script defer src="https://static.cloudflareinsights.com/beacon.min.js"></script>
+      <script src="https://www.google.com/recaptcha/api.js"></script>
+    </head><body><article><h1>Debugging AWS Access Denied & CAPTCHA Flows</h1>
+      <p>${'Detailed public technical documentation explaining how Cloudflare Workers, CDN caching, and S3 Access Denied policies work in production. '.repeat(4)}</p>
+    </article></body></html>`
+    assert.equal(detectBlockedContent(200, Buffer.from(cdnBlog)), null)
   })
 
   it('refuses to fetch a host that resolves to a private address', async () => {

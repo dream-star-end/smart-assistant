@@ -19,6 +19,7 @@ import {
   parseBoundedInt,
 } from './webContextSafety.js'
 import { checkWebContextBrowserHealth, renderWebContextUrlWithBrowser } from './webContextBrowser.js'
+import { isFileBlocked } from './gatewayFilePolicy.js'
 import { offloadPayloadIfOversized } from './payloadOffloadGate.js'
 
 export const OPENCLAUDE_WEB_CONTEXT_MCP_ID = 'web-context'
@@ -43,10 +44,11 @@ const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024
 const HARD_MAX_FILE_BYTES = 100 * 1024 * 1024
 const CHILD_STDOUT_CAP = 4 * 1024 * 1024
 const CHILD_STDERR_CAP = 64 * 1024
-const DEFAULT_SAFE_ROOTS = [
+export const DEFAULT_SAFE_ROOTS = [
   '/home/agent/.openclaude/uploads',
   '/home/agent/.openclaude/generated',
-  '/home/agent/.local/share/scansci-pdf/papers',
+  '/home/agent/.openclaude/workspace',
+  '/home/agent/repos',
 ]
 const ALLOWED_PARSE_EXTS = new Set([
   '.html',
@@ -125,7 +127,7 @@ function assertInsideSafeRoots(realPath: string): void {
     const normalized = root.endsWith('/') ? root : `${root}/`
     if (realPath === root || realPath.startsWith(normalized)) return
   }
-  throw new Error('file_path must be under uploads, generated, or ScanSci papers')
+  throw new Error('file_path must be under uploads, generated, workspace, or repos')
 }
 
 export function resolveSafeParseFile(args: WebContextParseFileArgs): {
@@ -138,6 +140,9 @@ export function resolveSafeParseFile(args: WebContextParseFileArgs): {
   if (!raw.startsWith('/')) throw new Error('file_path must be an absolute path')
   const real = realpathSync(raw)
   assertInsideSafeRoots(real)
+  if (isFileBlocked(real)) {
+    throw new Error('file_path points to a sensitive file and cannot be parsed')
+  }
   const st = statSync(real)
   if (!st.isFile()) throw new Error('file_path must point to a regular file')
   if (st.size <= 0) throw new Error('file is empty')

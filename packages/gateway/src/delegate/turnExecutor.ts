@@ -11,6 +11,7 @@ import {
 } from '@openclaude/protocol'
 import { classifyDelegateOutputError } from '../errorClassify.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
+import { listSessionBgCommands } from '../sessionBgCommands.js'
 import type { SessionStreamEvent as StreamEvent } from '../ccbMessageParser.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
@@ -47,6 +48,7 @@ export function buildDelegateTaskPrompt(
 function createTimeoutWatchdog(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
+  session: AgentSession,
   idleTimeoutMs: number | undefined,
   getLastActivityAt: () => number,
 ): { timeoutPromise: Promise<never>; clear: () => void } {
@@ -58,7 +60,30 @@ function createTimeoutWatchdog(
   }
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setInterval(() => {
-      const reason = deps.getDelegateTimeoutReason(Date.now(), getLastActivityAt(), timeoutConfig)
+      const now = Date.now()
+      const lastActivityAt = getLastActivityAt()
+      const pendingToolCalls = session.runner?.pendingToolCalls ?? 0
+      let lastToolOrJobHeartbeatAt = Math.max(
+        session.runner?.lastActivityAt ?? 0,
+        session.runner?.idleWatchdogActivityAt ?? 0,
+      )
+      let hasActiveBackgroundJobs = false
+      // Only probe bg job snapshots when the base idle window is exceeded and no runner tool is pending.
+      if (pendingToolCalls === 0 && now - Math.max(lastActivityAt, lastToolOrJobHeartbeatAt) > timeoutConfig.idleTimeoutMs) {
+        const bgSessionId = session.peerId || session.sessionKey
+        const bgJobs = bgSessionId ? listSessionBgCommands(bgSessionId) : []
+        if (bgJobs.length > 0) {
+          hasActiveBackgroundJobs = true
+          for (const job of bgJobs) {
+            if (job.updatedAt > lastToolOrJobHeartbeatAt) lastToolOrJobHeartbeatAt = job.updatedAt
+          }
+        }
+      }
+      const reason = deps.getDelegateTimeoutReason(now, lastActivityAt, timeoutConfig, {
+        pendingToolCalls,
+        hasActiveBackgroundJobs,
+        ...(lastToolOrJobHeartbeatAt > 0 ? { lastToolOrJobHeartbeatAt } : {}),
+      })
       if (!reason) return
       clear()
       const err = new Error(reason.message)
@@ -375,7 +400,7 @@ export async function executeDelegateTurn(
   }
   let verdict: ReviewVerdict | undefined
   let submitSettled = false
-  const watchdog = createTimeoutWatchdog(host, deps, input.idleTimeoutMs, buffers.getLastChildActivityAt)
+  const watchdog = createTimeoutWatchdog(host, deps, session, input.idleTimeoutMs, buffers.getLastChildActivityAt)
   const turnStartedAt = Date.now()
   const submitModel =
     routeBundle.remoteLaneLease?.canonicalModel ??

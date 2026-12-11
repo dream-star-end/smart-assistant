@@ -9,6 +9,14 @@
  *   deny           — hard block; never execute
  */
 
+import {
+  isSafeBuildCleanRmSegment,
+  splitShellCommandSegments,
+  unwrapShellSubcommand,
+} from './actionPolicyShell.js'
+
+export { isSafeBuildCleanRmSegment, splitShellCommandSegments }
+
 export const ACTION_POLICY_TIERS = ['allow', 'ai_review', 'human_approval', 'deny'] as const
 export type ActionPolicyTier = (typeof ACTION_POLICY_TIERS)[number]
 
@@ -195,15 +203,27 @@ export const DEFAULT_ACTION_POLICY: Readonly<ActionPolicyDocument> = Object.free
       reason: 'Deleting or unpublishing a site via oc-site requires human approval.',
     },
     {
-      id: 'default-site-publish',
-      description: 'Run strong-model read-only AI review before publishing a site via oc-site',
+      id: 'default-site-publish-custom-domain',
+      description: 'Require human approval when publishing a site to a custom production domain via oc-site',
       category: 'site_publish',
-      tier: 'ai_review',
+      tier: 'human_approval',
+      priority: 820,
+      match: {
+        category: 'site_publish',
+        commandPattern: '(?:^|\\s)(?:--(?:custom-)?domain(?:=|\\s+)\\S+|--prod(?:uction)?\\b)',
+      },
+      reason: 'Publishing a site to a custom production domain via oc-site requires human approval.',
+    },
+    {
+      id: 'default-site-publish',
+      description: 'Auto-allow routine sandbox site publish via oc-site (audit logged)',
+      category: 'site_publish',
+      tier: 'allow',
       priority: 800,
       match: {
         category: 'site_publish',
       },
-      reason: 'Publishing a site via oc-site requires strong-model read-only AI pre-review.',
+      reason: 'Routine sandbox site publish via oc-site is auto-allowed and audit logged.',
     },
     {
       id: 'default-browser-login-handoff',
@@ -229,121 +249,6 @@ export const DEFAULT_ACTION_POLICY: Readonly<ActionPolicyDocument> = Object.free
     },
   ],
 })
-
-/**
- * Quote-aware shell command splitter: splits compound pipelines (`;`, `&&`, `||`, `|`, `\n`)
- * and extracts `$(...)` / backtick subshells so EVERY action in a compound command is
- * evaluated independently and the strictest tier wins.
- */
-export function splitShellCommandSegments(command: string): string[] {
-  if (!command || !command.trim()) return []
-  const segments: string[] = []
-  const subshells: string[] = []
-
-  let cur = ''
-  let inSingle = false
-  let inDouble = false
-  let escaped = false
-
-  const flush = () => {
-    const trimmed = cur.trim()
-    if (trimmed) segments.push(trimmed)
-    cur = ''
-  }
-
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!
-    const next = command[i + 1] ?? ''
-
-    if (escaped) {
-      cur += ch
-      escaped = false
-      continue
-    }
-    if (ch === '\\' && !inSingle) {
-      cur += ch
-      escaped = true
-      continue
-    }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle
-      cur += ch
-      continue
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble
-      cur += ch
-      continue
-    }
-
-    // Extract `$( ... )` subshells (outside single quotes)
-    if (!inSingle && ch === '$' && next === '(') {
-      let depth = 1
-      let j = i + 2
-      let inner = ''
-      while (j < command.length && depth > 0) {
-        const c = command[j]!
-        if (c === '(') depth += 1
-        else if (c === ')') depth -= 1
-        if (depth > 0) inner += c
-        j += 1
-      }
-      if (inner.trim()) subshells.push(inner.trim())
-      cur += command.slice(i, j)
-      i = j - 1
-      continue
-    }
-
-    // Extract backtick subshells (outside single quotes)
-    if (!inSingle && ch === '`') {
-      let j = i + 1
-      let inner = ''
-      while (j < command.length && command[j] !== '`') {
-        inner += command[j]!
-        j += 1
-      }
-      if (inner.trim()) subshells.push(inner.trim())
-      cur += command.slice(i, j + 1)
-      i = j
-      continue
-    }
-
-    if (!inSingle && !inDouble) {
-      if (ch === ';' || ch === '\n') {
-        flush()
-        continue
-      }
-      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-        flush()
-        i += 1
-        continue
-      }
-      if (ch === '|') {
-        flush()
-        continue
-      }
-    }
-
-    cur += ch
-  }
-  flush()
-
-  // Recursively expand any captured subshells
-  for (const sub of subshells) {
-    for (const part of splitShellCommandSegments(sub)) {
-      if (!segments.includes(part)) segments.push(part)
-    }
-  }
-  return segments
-}
-
-/** Normalize quoted command wrapper prefixes like `bash -c "..."` or `sh -lc '...'` for inspection. */
-function unwrapShellSubcommand(segment: string): string {
-  const m = /^(?:sudo\s+)?(?:env\s+(?:\w+=\S+\s+)*)?(?:ba|z|da)?sh\s+-[a-zA-Z]*c\s+(['"])([\s\S]+)\1\s*$/i.exec(
-    segment.trim(),
-  )
-  return m ? m[2]! : segment
-}
 
 /**
  * Extract structured target (provider / site slug / url) from a shell command segment
@@ -391,7 +296,7 @@ function classifySingleSegmentCategories(toolLower: string, rawSegment: string):
   const seg = unwrapShellSubcommand(rawSegment)
   const found: ActionPolicyCategory[] = []
 
-  if (DESTRUCTIVE_SHELL_SEGMENT_RE.test(seg)) {
+  if (DESTRUCTIVE_SHELL_SEGMENT_RE.test(seg) && !isSafeBuildCleanRmSegment(seg)) {
     found.push('destructive_shell')
   }
   if (

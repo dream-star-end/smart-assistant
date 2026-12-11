@@ -444,7 +444,7 @@ export function listSessionBgCommands(
   registryDir?: string,
   ops: SessionBgCommandsOps = {},
 ): SessionBgCommandItem[] {
-  const sid = sessionId.trim()
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
   if (!sid) return []
   const dir = registryDir ?? resolveSessionBgCommandsRegistryDir()
   let names: string[]

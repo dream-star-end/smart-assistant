@@ -9,6 +9,7 @@ import { GUARDRAIL_DEFAULTS } from '../domain.js'
 import {
   IdleBackoffState,
   PatrolSlotCounter,
+  UNPRICED_RUN_FALLBACK_COST_USD,
   checkCircuitBreaker,
   checkConcurrency,
   checkDailyBudget,
@@ -69,24 +70,46 @@ describe('2. 每日预算', () => {
     assert.equal(ok.ok, true)
   })
 
-  it('设了美元顶且有缺价 run → 失败关闭；未设美元顶则放过', () => {
+  it('ODF-13: 缺价 run 按保守兜底单价估算并发 pricing_missing_warning，仅估算超限时才熔断', () => {
     const withCost = settingsFromDefaults({ maxCostPerDayUsd: 10 })
-    const hit = checkDailyBudget(
-      { runsToday: 1, costTodayUsd: 0, activeRuns: 0, unpricedRunsToday: 1 },
+    // 1 unpriced run ($0.05 fallback) + $0.02 = $0.07 << $10 -> allowed with pricing_missing_warning
+    const warned = checkDailyBudget(
+      { runsToday: 1, costTodayUsd: 0.02, activeRuns: 0, unpricedRunsToday: 1 },
       withCost,
+      now,
+    )
+    assert.equal(warned.ok, true)
+    if (warned.ok) {
+      assert.equal(warned.pricingMissingWarning, true)
+      assert.equal(warned.warningAlert?.kind, 'pricing_missing_warning')
+      assert.equal(warned.warningAlert?.outboundId, 'taskboard-pricing-warning:2026-08-17')
+      assert.ok(Math.abs(warned.estimatedCostTodayUsd - (0.02 + UNPRICED_RUN_FALLBACK_COST_USD)) < 1e-9)
+    }
+
+    // When actual + unpriced fallback reaches maxCostPerDayUsd -> trips budget_exhausted
+    const smallCap = settingsFromDefaults({ maxCostPerDayUsd: 1 })
+    const hit = checkDailyBudget(
+      { runsToday: 3, costTodayUsd: 0.9, activeRuns: 0, unpricedRunsToday: 2 },
+      smallCap,
       now,
     )
     assert.equal(hit.ok, false)
     if (!hit.ok) {
       assert.equal(hit.skipReason, 'budget_exhausted')
+      assert.equal(hit.pricingMissingWarning, true)
       assert.match(hit.alert.message, /缺价/)
     }
+
+    // Uncapped cost ignores pricing_missing_warning
     const ok = checkDailyBudget(
       { runsToday: 1, costTodayUsd: 0, activeRuns: 0, unpricedRunsToday: 2 },
       settingsFromDefaults({ maxCostPerDayUsd: null, maxRunsPerDay: 200 }),
       now,
     )
     assert.equal(ok.ok, true)
+    if (ok.ok) {
+      assert.equal(ok.pricingMissingWarning, undefined)
+    }
   })
 })
 
