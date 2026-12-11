@@ -36,9 +36,12 @@ const {
 type EfficiencySessionState = import('../agentEfficiencyGuard.js').EfficiencySessionState
 
 const ORIG_GUARD = process.env.OPENCLAUDE_EFFICIENCY_GUARD
+const ORIG_DOGFOOD = process.env.OC_SELFHOST_DOGFOOD
 afterEach(() => {
   if (ORIG_GUARD === undefined) delete process.env.OPENCLAUDE_EFFICIENCY_GUARD
   else process.env.OPENCLAUDE_EFFICIENCY_GUARD = ORIG_GUARD
+  if (ORIG_DOGFOOD === undefined) delete process.env.OC_SELFHOST_DOGFOOD
+  else process.env.OC_SELFHOST_DOGFOOD = ORIG_DOGFOOD
 })
 
 function codes(cmd: string, mode: 'warn' | 'deny' | 'off' = 'warn') {
@@ -206,15 +209,17 @@ describe('lintBashCommand — false positives (must not fire)', () => {
 })
 
 describe('observeToolUse — fan-out + counters', () => {
-  it('suggests delegate_tasks after consecutive independent read probes', () => {
+  it('suggests delegate_tasks only after FANOUT_READ_PROBE_THRESHOLD (15) consecutive read probes', () => {
+    assert.equal(FANOUT_READ_PROBE_THRESHOLD, 15)
     const state = createTurnGuardState()
-    const a = observeToolUse(state, { name: 'Read', input: { file_path: '/a.ts' } })
-    const b = observeToolUse(state, { name: 'Grep', input: { pattern: 'x' } })
-    const c = observeToolUse(state, { name: 'Glob', input: { glob_pattern: '*.ts' } })
-    assert.deepEqual(a, [])
-    assert.deepEqual(b, [])
-    assert.equal(c[0]?.code, 'fanout')
-    assert.match(c[0]?.message ?? '', /delegate_tasks/)
+    const tools = ['Read', 'Grep', 'Glob']
+    for (let i = 0; i < FANOUT_READ_PROBE_THRESHOLD - 1; i++) {
+      const hits = observeToolUse(state, { name: tools[i % tools.length]!, input: { i } })
+      assert.deepEqual(hits, [], `probe ${i + 1} should not trigger fanout`)
+    }
+    const trigger = observeToolUse(state, { name: 'Read', input: { file_path: '/last.ts' } })
+    assert.equal(trigger[0]?.code, 'fanout')
+    assert.match(trigger[0]?.message ?? '', /delegate_tasks/)
     assert.equal(state.consecutiveReadProbes, FANOUT_READ_PROBE_THRESHOLD)
   })
 
@@ -265,37 +270,19 @@ describe('observeToolUse — fan-out + counters', () => {
     assert.equal(hits.some((h) => h.code === 'tool_count'), true)
   })
 
-  it('warns Fable/Opus after 3 Edit/Write and asks for grok-build', () => {
-    const state = createTurnGuardState()
-    const model = 'cursor-fable-5.1-high'
-    assert.deepEqual(observeToolUse(state, { name: 'Edit', input: {} }, 'warn', model), [])
-    assert.deepEqual(observeToolUse(state, { name: 'Write', input: {} }, 'warn', model), [])
-    const third = observeToolUse(state, { name: 'StrReplace', input: {} }, 'warn', model)
-    assert.equal(third[0]?.code, 'fable_direct_edit')
-    assert.match(third[0]?.message ?? '', /delegate grok-build/)
-    const again = observeToolUse(state, { name: 'Edit', input: {} }, 'warn', model)
-    assert.equal(again.some((h) => h.code === 'fable_direct_edit'), false)
-  })
-
-  it('does not flag grok-build or glm Edit/Write', () => {
-    const grok = createTurnGuardState()
-    for (let i = 0; i < 5; i++) {
-      const hits = observeToolUse(grok, { name: 'Write', input: {} }, 'warn', 'grok-build')
-      assert.equal(hits.some((h) => h.code === 'fable_direct_edit'), false)
+  it('never emits retired grok-build / fable_direct_edit reprimands for Opus or Fable models', () => {
+    for (const model of ['cursor-fable-5.1-high', 'claude-opus-4-6', 'cursor-opus-5-high']) {
+      const state = createTurnGuardState()
+      for (let i = 0; i < 6; i++) {
+        const hits = observeToolUse(state, { name: i % 2 === 0 ? 'Edit' : 'Write', input: {} }, 'warn', model)
+        assert.deepEqual(hits, [], `unexpected hit for ${model} edit #${i + 1}`)
+      }
     }
-    const glm = createTurnGuardState()
-    for (let i = 0; i < 5; i++) {
-      const hits = observeToolUse(glm, { name: 'Write', input: {} }, 'warn', 'glm-5.3-zai')
-      assert.equal(hits.some((h) => h.code === 'fable_direct_edit'), false)
+    const session: EfficiencySessionState = { model: 'claude-opus-4-6' }
+    for (let i = 1; i <= 5; i++) {
+      applyEfficiencyToolObservation(session, { name: 'Edit', input: {} }, i)
     }
-  })
-
-  it('applyEfficiencyToolObservation reads session.model for the Fable rule', () => {
-    const session: EfficiencySessionState = { model: 'cursor-opus-5-high' }
-    applyEfficiencyToolObservation(session, { name: 'Edit', input: {} }, 1)
-    applyEfficiencyToolObservation(session, { name: 'Write', input: {} }, 2)
-    applyEfficiencyToolObservation(session, { name: 'Edit', input: {} }, 3)
-    assert.equal(session._efficiencyPendingHits?.[0]?.code, 'fable_direct_edit')
+    assert.equal(session._efficiencyPendingHits?.length ?? 0, 0)
   })
 })
 
@@ -314,29 +301,37 @@ describe('verification budget', () => {
     assert.equal(classifyUserEfficiencyIntent('跨包协议变更').tier, 'T2')
   })
 
-  it('asks for upgrade after 15 minutes on T0/T1, but not when waived', () => {
+  it('gates 15-minute T0/T1 dogfood upgrade prompt behind OC_SELFHOST_DOGFOOD=1', () => {
     const t0 = Date.now()
     let budget = beginTurnBudget(null, '改一下 catalog', t0)
     budget = endTurnBudget(budget, t0 + 15 * 60_000)
-    assert.equal(shouldAskVerificationUpgrade(budget), true)
+
+    // External/commercial default: never emits internal T0/T1 dogfood upgrade alert
+    delete process.env.OC_SELFHOST_DOGFOOD
+    assert.equal(shouldAskVerificationUpgrade(budget), false)
+    assert.equal(shouldAskVerificationUpgrade(budget, undefined, {}), false)
+
+    // Selfhost dogfood opt-in: still asks after 15m unless waived
+    assert.equal(shouldAskVerificationUpgrade(budget, undefined, { OC_SELFHOST_DOGFOOD: '1' }), true)
 
     let waived = beginTurnBudget(null, '上线就行,本次不用你验证', t0)
     waived = endTurnBudget(waived, t0 + 15 * 60_000)
-    assert.equal(shouldAskVerificationUpgrade(waived), false)
+    assert.equal(shouldAskVerificationUpgrade(waived, undefined, { OC_SELFHOST_DOGFOOD: '1' }), false)
   })
 
-  it('T2 and explicit upgrade skip the 15-minute ask', () => {
+  it('T2 and explicit upgrade skip the 15-minute ask even in dogfood mode', () => {
     const t0 = Date.now()
     let budget = beginTurnBudget(null, '跨包协议变更', t0)
     budget = endTurnBudget(budget, t0 + 20 * 60_000)
-    assert.equal(shouldAskVerificationUpgrade(budget), false)
+    assert.equal(shouldAskVerificationUpgrade(budget, undefined, { OC_SELFHOST_DOGFOOD: '1' }), false)
 
     let upgraded = beginTurnBudget(null, '升级到全量门', t0)
     upgraded = endTurnBudget(upgraded, t0 + 20 * 60_000)
-    assert.equal(shouldAskVerificationUpgrade(upgraded), false)
+    assert.equal(shouldAskVerificationUpgrade(upgraded, undefined, { OC_SELFHOST_DOGFOOD: '1' }), false)
   })
 
-  it('persists budget across prepare/finalize for a session', async () => {
+  it('persists budget across prepare/finalize and only injects T0/T1 15m note when OC_SELFHOST_DOGFOOD=1', async () => {
+    delete process.env.OC_SELFHOST_DOGFOOD
     const session = { sessionKey: 'agent:main:webchat:dm:sess-budget-1' }
     const note = await prepareEfficiencyTurnNote(session, '改一下 catalog', 1_000)
     assert.equal(note, null)
@@ -345,15 +340,34 @@ describe('verification budget', () => {
     assert.ok(stored)
     assert.equal(stored?.tier, 'T0')
     assert.ok((stored?.accumulatedMs ?? 0) >= 15 * 60_000)
-    const again = await prepareEfficiencyTurnNote(session, '继续', 1_000 + 16 * 60_000)
-    assert.match(again ?? '', /超过 15 分钟/)
-    assert.match(again ?? '', /不用验证\/直接上/)
+
+    const nonDogfood = await prepareEfficiencyTurnNote(session, '继续', 1_000 + 16 * 60_000)
+    assert.equal(nonDogfood, null)
+
+    process.env.OC_SELFHOST_DOGFOOD = '1'
+    const dogfood = await prepareEfficiencyTurnNote(session, '继续', 1_000 + 16 * 60_000)
+    assert.match(dogfood ?? '', /超过 15 分钟/)
+    assert.match(dogfood ?? '', /不用验证\/直接上/)
   })
 
-  it('verify-only user text injects 只验不修', async () => {
-    const session = { sessionKey: 'agent:main:webchat:dm:sess-verify-only' }
-    const note = await prepareEfficiencyTurnNote(session, '你实际去验下', 2_000)
-    assert.match(note ?? '', /只验不修/)
+  it('verify-only applies only to the current turn and resets to false on subsequent edit turns', async () => {
+    const session: EfficiencySessionState & { sessionKey: string } = {
+      sessionKey: 'agent:main:webchat:dm:sess-verify-only',
+    }
+    const turn1 = await prepareEfficiencyTurnNote(session, '先验证一下这个改动', 2_000)
+    assert.match(turn1 ?? '', /只验不修/)
+    assert.equal(session._efficiencyBudget?.verifyOnly, true)
+
+    // Subsequent turn requesting an edit MUST clear verifyOnly instead of locking the session forever
+    const turn2 = await prepareEfficiencyTurnNote(session, '好，现在帮我修掉这个 bug', 3_000)
+    assert.equal(turn2, null)
+    assert.equal(session._efficiencyBudget?.verifyOnly, false)
+
+    // Verify pure beginTurnBudget also resets verifyOnly across turns
+    const b1 = beginTurnBudget(null, '你实际去验下', 1000)
+    assert.equal(b1.verifyOnly, true)
+    const b2 = beginTurnBudget(b1, '现在把这段逻辑改掉', 2000)
+    assert.equal(b2.verifyOnly, false)
   })
 })
 

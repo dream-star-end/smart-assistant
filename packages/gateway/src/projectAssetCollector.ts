@@ -43,7 +43,7 @@ import {
   PROJECT_ASSET_EXCERPT_MAX,
   PROJECT_ASSET_URL_RE,
 } from '@openclaude/storage'
-import { PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
+import { isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
 import { parseDocument } from './documentParser.js'
 import { createLogger } from './logger.js'
@@ -63,7 +63,6 @@ const GENERATED_PREFIX = '/home/agent/.openclaude/generated/'
 const WORKSPACE_SESSIONS_PREFIX = '/home/agent/.openclaude/workspace/sessions/'
 /** Promoted copies of workspace session files live here so register stays on generated/. */
 const GENERATED_SESSION_WS_REL = 'session-ws/'
-const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 const COPY_CHUNK_BYTES = 1024 * 1024
 const EXCERPT_PARSE_TIMEOUT_MS = 8_000
 const EXCERPT_TEXT_BYTES_MAX = 16 * 1024
@@ -124,7 +123,7 @@ export function extractGeneratedOutputPaths(text: string): string[] {
 
 /** Absolute container path for one session's isolated workspace cwd. */
 export function sessionWorkspaceContainerDir(sessionId: string): string | null {
-  if (!SESSION_ID_RE.test(sessionId)) return null
+  if (!isCanonicalSessionId(sessionId)) return null
   return `${WORKSPACE_SESSIONS_PREFIX}${sessionId}`
 }
 

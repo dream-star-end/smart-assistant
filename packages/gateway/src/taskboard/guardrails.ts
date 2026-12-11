@@ -29,6 +29,7 @@ import { isInQuietHours } from './patrolWindow.js'
 
 export type GuardrailAlertKind =
   | 'budget_exhausted'
+  | 'pricing_missing_warning'
   | 'circuit_open'
   | 'loop_guard'
   | 'patrol_paused'
@@ -134,25 +135,61 @@ export function resetSharedPatrolSlots(): void {
 
 // ── 2. 每日预算 ─────────────────────────────────────────────────────────────
 
+/** Conservative fallback estimate per unpriced run so missing pricing never hard-blocks a full day. */
+export const UNPRICED_RUN_FALLBACK_COST_USD = 0.05
+
+export type DailyBudgetResult =
+  | {
+      ok: true
+      estimatedCostTodayUsd: number
+      pricingMissingWarning?: boolean
+      warningAlert?: GuardrailAlert
+    }
+  | {
+      ok: false
+      skipReason: RunSkipReason
+      alert: GuardrailAlert
+      estimatedCostTodayUsd: number
+      pricingMissingWarning?: boolean
+    }
+
 export function checkDailyBudget(
   usage: TaskboardUsage,
   settings: TaskboardSettings,
   now = Date.now(),
-): { ok: true } | { ok: false; skipReason: RunSkipReason; alert: GuardrailAlert } {
+): DailyBudgetResult {
+  const unpricedRuns = Math.max(0, usage.unpricedRunsToday ?? 0)
+  const estimatedCostTodayUsd =
+    usage.costTodayUsd + unpricedRuns * UNPRICED_RUN_FALLBACK_COST_USD
+  const hasPricingMissingWarning = settings.maxCostPerDayUsd != null && unpricedRuns > 0
   const runsHit = usage.runsToday >= settings.maxRunsPerDay
   const costHit =
-    settings.maxCostPerDayUsd != null && usage.costTodayUsd >= settings.maxCostPerDayUsd
-  const unpricedHit =
-    settings.maxCostPerDayUsd != null && (usage.unpricedRunsToday ?? 0) > 0
-  if (!runsHit && !costHit && !unpricedHit) return { ok: true }
+    settings.maxCostPerDayUsd != null && estimatedCostTodayUsd >= settings.maxCostPerDayUsd
+  if (!runsHit && !costHit) {
+    if (!hasPricingMissingWarning) {
+      return { ok: true, estimatedCostTodayUsd }
+    }
+    return {
+      ok: true,
+      estimatedCostTodayUsd,
+      pricingMissingWarning: true,
+      warningAlert: {
+        kind: 'pricing_missing_warning',
+        outboundId: `taskboard-pricing-warning:${ymd(now)}`,
+        message: `今日有 ${unpricedRuns} 次缺价 run，已按兜底估算单价 $${UNPRICED_RUN_FALLBACK_COST_USD.toFixed(2)}/run 计入估算成本（累计约 $${estimatedCostTodayUsd.toFixed(4)} / 上限 $${settings.maxCostPerDayUsd}）。`,
+      },
+    }
+  }
   const why = runsHit
     ? `今日 run 数 ${usage.runsToday} 已达上限 ${settings.maxRunsPerDay}`
-    : unpricedHit && !costHit
-      ? `今日有 ${usage.unpricedRunsToday} 次缺价 run，美元预算无法生效，已暂停巡检`
+    : hasPricingMissingWarning
+      ? `今日估算成本 $${estimatedCostTodayUsd.toFixed(4)}（实测 $${usage.costTodayUsd.toFixed(4)} + ${unpricedRuns} 次缺价 run 按 $${UNPRICED_RUN_FALLBACK_COST_USD.toFixed(2)}/run 兜底估算）已达上限 $${settings.maxCostPerDayUsd}`
       : `今日成本 $${usage.costTodayUsd.toFixed(4)} 已达上限 $${settings.maxCostPerDayUsd}`
   return {
     ok: false,
     skipReason: 'budget_exhausted',
+    estimatedCostTodayUsd,
+    ...(hasPricingMissingWarning ? { pricingMissingWarning: true } : {}),
     alert: {
       kind: 'budget_exhausted',
       outboundId: `taskboard-budget:${ymd(now)}`,

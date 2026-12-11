@@ -30,7 +30,6 @@ export type LintCode =
   | 'bash_count'
   | 'tool_count'
   | 'fanout'
-  | 'fable_direct_edit'
 
 export interface LintHit {
   code: LintCode
@@ -43,7 +42,6 @@ export interface TurnGuardState {
   bashCount: number
   consecutiveReadProbes: number
   delegatedThisTurn: boolean
-  editWriteCount: number
   emitted: Set<LintCode>
 }
 
@@ -71,20 +69,7 @@ export interface EfficiencySessionState {
 export const DEFAULT_VERIFICATION_BUDGET_MS = 15 * 60_000
 export const DEFAULT_BASH_COUNT_WARN = 24
 export const DEFAULT_TOOL_COUNT_WARN = 80
-export const FANOUT_READ_PROBE_THRESHOLD = 3
-/** Fable/Opus Edit+Write count in one turn before reminding to delegate grok-build. */
-export const DEFAULT_FABLE_MUTATION_WARN = 3
-const EDIT_WRITE_TOOLS = new Set([
-  'Write',
-  'Edit',
-  'StrReplace',
-  'NotebookEdit',
-  'MultiEdit',
-  'write',
-  'edit',
-  'search_replace',
-  'str_replace',
-])
+export const FANOUT_READ_PROBE_THRESHOLD = 15
 /** 命令中带此标记则单次豁免拦截(仍写审计日志)。 */
 export const EFFICIENCY_ESCAPE_TOKEN = 'OC_EFFICIENCY_ALLOW'
 
@@ -129,42 +114,18 @@ export function verificationBudgetMs(env: NodeJS.ProcessEnv = process.env): numb
   return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_VERIFICATION_BUDGET_MS
 }
 
+export function isSelfhostDogfoodEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OC_SELFHOST_DOGFOOD === '1'
+}
+
 export function createTurnGuardState(): TurnGuardState {
   return {
     toolCount: 0,
     bashCount: 0,
     consecutiveReadProbes: 0,
     delegatedThisTurn: false,
-    editWriteCount: 0,
     emitted: new Set(),
   }
-}
-
-export function fableMutationWarnThreshold(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = Number(env.OPENCLAUDE_FABLE_MUTATION_WARN)
-  return Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : DEFAULT_FABLE_MUTATION_WARN
-}
-
-/** Fable/Opus family models that must delegate write work to grok-build. */
-export function isDesignFamilyModel(model: string | undefined | null): boolean {
-  if (!model) return false
-  const m = model.toLowerCase()
-  if (m.includes('grok')) return false
-  return (
-    /(?:^|[/._-])(?:cursor-)?fable(?:[/._-]|$)/.test(m) ||
-    /(?:^|[/._-])(?:cursor-|claude-)?opus(?:[/._-]|$)/.test(m)
-  )
-}
-
-function isEditWriteTool(tool: { name: string; input?: Record<string, unknown> }): boolean {
-  let name = tool.name
-  if (/^execute[-_]?extra[-_]?tool$/i.test(name)) {
-    const inner = tool.input?.tool_name ?? tool.input?.toolName
-    if (typeof inner === 'string' && inner) name = inner
-  }
-  const bare = name.startsWith('mcp__') ? name.slice(name.lastIndexOf('__') + 2) : name
-  if (EDIT_WRITE_TOOLS.has(bare)) return true
-  return /^(Write|Edit|StrReplace|NotebookEdit|MultiEdit|write|search_replace)$/i.test(bare)
 }
 
 export function emptyVerificationBudget(): VerificationBudget {
@@ -279,8 +240,6 @@ export function suggestAlternative(
         return '替代: MCP `oc_grep` / `oc_glob`（call_mcp_tool, ServerName `openclaude-memory`）读容器内文件;宿主文件才用 `host cat/rg`;长命令用 `oc_bash`'
       }
       return '替代: 用原生 Read/Grep/Glob 读容器内文件;宿主文件才用 `host cat/rg`'
-    case 'fable_direct_edit':
-      return '替代: `delegate_task`/`oc-memory delegate --model grok-build --allow-self` 把写码交给 Grok Build'
     default:
       return hit.message
   }
@@ -392,7 +351,7 @@ export function observeToolUse(
   state: TurnGuardState,
   tool: { name: string; input?: Record<string, unknown> },
   mode: GuardMode = 'warn',
-  model?: string,
+  _model?: string,
   engine?: string,
 ): LintHit[] {
   if (mode === 'off') return []
@@ -403,22 +362,6 @@ export function observeToolUse(
   if (command) {
     state.bashCount++
     hits.push(...lintBashCommand(command, mode, engine))
-  }
-
-  if (isEditWriteTool(tool) && isDesignFamilyModel(model)) {
-    state.editWriteCount++
-    if (
-      state.editWriteCount >= fableMutationWarnThreshold() &&
-      !state.emitted.has('fable_direct_edit')
-    ) {
-      state.emitted.add('fable_direct_edit')
-      hits.push({
-        code: 'fable_direct_edit',
-        action: 'warn',
-        message:
-          `Fable/Opus 本轮已 ${state.editWriteCount} 次 Edit/Write。按委派纪律应 delegate grok-build 执行写码，不要继续本模型落地。`,
-      })
-    }
   }
 
   if (isDelegateTool(tool)) {
@@ -494,7 +437,8 @@ export function beginTurnBudget(
     next.upgradeConfirmed = true
     next.tier = 'T2'
   }
-  if (intent.verifyOnly) next.verifyOnly = true
+  // Recompute verifyOnly per turn from current userText so an early "验一下" never locks later edit turns.
+  next.verifyOnly = Boolean(userText && VERIFY_ONLY_RE.test(userText))
   if (!next.waived && !next.upgradeConfirmed && (next.tier === 'T0' || next.tier === 'T1')) {
     if (next.startedAt == null) next.startedAt = now
     next.lastTurnStartedAt = now
@@ -515,7 +459,9 @@ export function endTurnBudget(budget: VerificationBudget, now = Date.now()): Ver
 export function shouldAskVerificationUpgrade(
   budget: VerificationBudget,
   limitMs = DEFAULT_VERIFICATION_BUDGET_MS,
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  if (!isSelfhostDogfoodEnabled(env)) return false
   if (budget.waived || budget.upgradeConfirmed) return false
   if (budget.tier !== 'T0' && budget.tier !== 'T1') return false
   return budget.accumulatedMs >= limitMs

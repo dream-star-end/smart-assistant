@@ -141,9 +141,9 @@ export async function resolveAgentAndModelRoute(
   deps: ResolveAgentRouteDeps,
 ): Promise<{ agent: AgentDef; sessionKey: string; safeModelForRouting: string | undefined } | null> {
   try {
-    await syncMarketplaceHub({ timeoutMs: 4000 })
+    await syncMarketplaceHub({ timeoutMs: 4000, staleWhileRevalidate: true })
   } catch (err) {
-    void err
+    host.log.warn('syncMarketplaceHub failed in inbound precheck', { err: String(err) })
   }
   const cfg = await host._getAgentsConfig()
   const initial = await resolveInitialAgentAndSessionKey(host, frame, cfg, deps)

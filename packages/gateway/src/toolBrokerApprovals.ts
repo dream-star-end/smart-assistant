@@ -287,7 +287,7 @@ export class ToolBrokerApprovalCoordinator {
   private readonly activeApprovalWaiters = new Map<string, ActiveApprovalWaiter>()
   private readonly detachedApprovalIds = new Map<
     string,
-    { readonly sessionKey: string; readonly card: DetachedApprovalCard }
+    { readonly sessionKey: string; readonly card: DetachedApprovalCard; settled: boolean }
   >()
 
   constructor(
@@ -316,7 +316,10 @@ export class ToolBrokerApprovalCoordinator {
     const detached = this.detachedApprovalIds.get(input.requestId)
     if (detached) {
       this.detachedApprovalIds.delete(input.requestId)
-      this.settleCardBestEffort(input.requestId, detached.sessionKey, 'deny', 'timeout', 'detached settleApprovalCard')
+      if (!detached.settled) {
+        detached.settled = true
+        this.settleCardBestEffort(input.requestId, detached.sessionKey, 'deny', 'timeout', 'detached settleApprovalCard')
+      }
       return true
     }
     return false
@@ -396,19 +399,21 @@ export class ToolBrokerApprovalCoordinator {
       params.signal,
     )
     if (outcome.kind === 'detached') {
+      const timeoutSec = Math.max(1, Math.round(this.deps.detachedFallbackAfterMs / 1000))
+      const timeoutMessage = `审批等待已超时（${timeoutSec}s），当前工具调用已中止；请重试或发送消息继续该回合。`
       const card: DetachedApprovalCard = {
         approvalId,
         leaseId: params.lease.leaseId,
         callId: params.callId,
         toolName: params.effectiveName,
-        reason: params.policyEval.reason,
+        reason: timeoutMessage,
         evaluation: params.policyEval,
         createdAtMs: this.deps.clock(),
       }
       this.handleDetachedApprovalCard(card, params.sessionKey)
       return denyHookResponse(
         'APPROVAL_DEFERRED_DETACHED',
-        `Human approval timed out after ${this.deps.detachedFallbackAfterMs}ms; downgraded to async approval card ${approvalId}`,
+        `Human approval timed out after ${this.deps.detachedFallbackAfterMs}ms; tool call cancelled. Retry or continue the turn to re-run (${approvalId}).`,
         { approvalStatus: 'detached_pending', evaluation: params.policyEval, detachedCard: card },
       )
     }
@@ -467,7 +472,7 @@ export class ToolBrokerApprovalCoordinator {
           ...(req.command ? { command: req.command } : {}),
           reason: req.evaluation.reason,
           evaluation: req.evaluation,
-          expiresAt: this.deps.clock() + 24 * 60 * 60_000,
+          expiresAt: this.deps.clock() + this.deps.detachedFallbackAfterMs,
         }),
       ).catch((err) => {
         const entry = this.activeApprovalWaiters.get(requestId)
@@ -484,7 +489,10 @@ export class ToolBrokerApprovalCoordinator {
   handleDetachedApprovalCard(card: DetachedApprovalCard, explicitSessionKey?: string): void {
     const requestId = `${TOOL_BROKER_APPROVAL_REQUEST_PREFIX}${card.approvalId}`
     const sessionKey = explicitSessionKey ?? this.deps.leaseManager.getLease(card.leaseId)?.sessionKey ?? ''
-    this.detachedApprovalIds.set(requestId, { sessionKey, card })
+    this.detachedApprovalIds.set(requestId, { sessionKey, card, settled: true })
+    // Immediately settle the timed-out approval card so the UI transitions to an explicit
+    // timed-out state (guiding the user to retry/continue) instead of showing a fake 24h Approve button.
+    this.settleCardBestEffort(requestId, sessionKey, 'deny', 'timeout', 'timeout settleApprovalCard')
     void Promise.resolve(this.deps.approvalBridge?.markDetachedCard?.({ ...card, requestId, sessionKey })).catch(
       (err) => {
         this.deps.log?.warn('tool-broker markDetachedCard failed', { err: String(err) })

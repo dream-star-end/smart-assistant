@@ -64,16 +64,24 @@ const {
 } = await import('../projectAssetCollector.js')
 
 describe('sessionWorkspaceContainerDir', () => {
-  it('accepts webchat session ids', () => {
+  it('accepts canonical webchat and composite session ids up to 128 chars', () => {
     assert.equal(
       sessionWorkspaceContainerDir('webmvosf7p0p5zx6p'),
       '/home/agent/.openclaude/workspace/sessions/webmvosf7p0p5zx6p',
     )
+    const longId = 'agent:main:webchat:dm:' + 'a'.repeat(80)
+    assert.equal(
+      sessionWorkspaceContainerDir(longId),
+      `/home/agent/.openclaude/workspace/sessions/${longId}`,
+    )
   })
-  it('rejects path-like ids', () => {
+  it('rejects path-like, traversal, empty, and >128 char ids', () => {
     assert.equal(sessionWorkspaceContainerDir('../etc'), null)
+    assert.equal(sessionWorkspaceContainerDir('..'), null)
+    assert.equal(sessionWorkspaceContainerDir('.'), null)
     assert.equal(sessionWorkspaceContainerDir('a/b'), null)
-    assert.equal(sessionWorkspaceContainerDir('short'), null)
+    assert.equal(sessionWorkspaceContainerDir(''), null)
+    assert.equal(sessionWorkspaceContainerDir('a'.repeat(129)), null)
   })
 })
 

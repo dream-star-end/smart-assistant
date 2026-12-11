@@ -1,4 +1,9 @@
-import { isHiddenSystemAgentId, parseSessionWorkspaceMode, type SessionWorkspaceMode } from '@openclaude/protocol'
+import {
+  isCanonicalSessionId,
+  isHiddenSystemAgentId,
+  parseSessionWorkspaceMode,
+  type SessionWorkspaceMode,
+} from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 import { isRemoteChatModel } from './cc5SessionBackend.js'
 import { getSharedStandbyToolHostPool } from './execEnv/remoteToolHostPool.js'
@@ -7,7 +12,6 @@ import { resolveEngine } from './engine/registry.js'
 import { _buildSafeCodexRouteOverride } from './routeOverrides.js'
 import type { PreheatPreparation } from './speculativePreheat.js'
 
-const ENGINE_PREHEAT_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,50}$/
 const ENGINE_PREHEAT_AGENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
 const ENGINE_PREHEAT_REASON_RE = /^[a-zA-Z0-9._:-]{1,64}$/
 const DEFAULT_REMOTE_TOOLHOST_ROOT = '/home/agent/.openclaude/.cc5-native-tools'
@@ -32,7 +36,7 @@ export function validateEnginePreheatBody(parsed: unknown): EnginePreheatValidat
   }
   const body = parsed as Record<string, unknown>
   const sessionId = body.sessionId
-  if (typeof sessionId !== 'string' || !ENGINE_PREHEAT_SESSION_ID_RE.test(sessionId)) {
+  if (!isCanonicalSessionId(sessionId)) {
     return { ok: false, error: 'sessionId required' }
   }
   const agentId = body.agentId

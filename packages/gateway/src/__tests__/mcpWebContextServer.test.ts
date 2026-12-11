@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it } from 'node:test'
-import { extractUrl, resolveSafeParseFile } from '../mcpWebContextServer.js'
+import { DEFAULT_SAFE_ROOTS, extractUrl, resolveSafeParseFile } from '../mcpWebContextServer.js'
 import { resolveWebContextBrowserExecutable } from '../webContextBrowser.js'
 
 function isProcessAlive(pid: number): boolean {
@@ -96,6 +96,25 @@ describe('mcpWebContextServer safe parse file resolution', () => {
     writeFileSync(file, 'outside')
     await withEnv({ OPENCLAUDE_WEB_CONTEXT_SAFE_ROOTS: root }, () => {
       assert.throws(() => resolveSafeParseFile({ file_path: file }), /under uploads, generated/)
+    })
+  })
+
+  it('ODF-10: includes workspace and repos in DEFAULT_SAFE_ROOTS, drops scansci-pdf, and blocks sensitive files', async () => {
+    assert.ok(DEFAULT_SAFE_ROOTS.includes('/home/agent/.openclaude/workspace'))
+    assert.ok(DEFAULT_SAFE_ROOTS.includes('/home/agent/repos'))
+    assert.equal(
+      DEFAULT_SAFE_ROOTS.some((r) => r.includes('scansci-pdf')),
+      false,
+    )
+    const root = mkdtempSync(join(tmpdir(), 'oc-webctx-sensitive-'))
+    dirs.push(root)
+    const secretFile = join(root, 'auth_token.json')
+    writeFileSync(secretFile, '{"token":"secret"}')
+    const safeDoc = join(root, 'spec.md')
+    writeFileSync(safeDoc, '# Spec')
+    await withEnv({ OPENCLAUDE_WEB_CONTEXT_SAFE_ROOTS: root }, () => {
+      assert.equal(resolveSafeParseFile({ file_path: safeDoc }).filePath, safeDoc)
+      assert.throws(() => resolveSafeParseFile({ file_path: secretFile }), /sensitive file/)
     })
   })
 })

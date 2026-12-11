@@ -19,6 +19,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
+import { isCanonicalSessionId } from '@openclaude/protocol'
 import { antigravityRoot, antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
 import {
   type RemoteSwarmRuntime,
@@ -48,7 +49,6 @@ export const INTERNAL_SWARM_COMMAND_PATH_RE = /^\/internal\/swarm\/command(?:\/(
 export const INTERNAL_SWARM_USER_ID_HEADER = 'x-openclaude-user-id'
 
 const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const SAFE_USER_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
 const MAX_INTERNAL_SWARM_BODY_BYTES = 32 * 1024
 
@@ -132,7 +132,7 @@ export function resolveAuthoritativeSwarmBinding(
   sessionId: string,
   deps: Pick<InternalSwarmCommandDeps, 'lookupSessionTarget' | 'antigravityRootDir'> = {},
 ): AuthoritativeSwarmBinding | null {
-  if (!SAFE_SESSION_ID_RE.test(sessionId)) return null
+  if (!isCanonicalSessionId(sessionId)) return null
   const lookedUp = deps.lookupSessionTarget?.(sessionId) ?? null
   if (!lookedUp) return null
 
@@ -334,7 +334,7 @@ export async function handleInternalSwarmCommand(
   }
 
   const sessionId = extractSessionId(url)
-  if (!sessionId || !SAFE_SESSION_ID_RE.test(sessionId)) {
+  if (!isCanonicalSessionId(sessionId)) {
     sendJson(res, 400, { ok: false, code: 'INVALID_SESSION_ID', error: 'valid sessionId is required' })
     return
   }

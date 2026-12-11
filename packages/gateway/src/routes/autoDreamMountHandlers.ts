@@ -232,7 +232,7 @@ export function createGatewayToolBrokerApprovalBridge(
         channel: t.channel,
         peer: t.peer,
         expiresAt: ctx.expiresAt,
-        detachedAskUser: true,
+        detachedAskUser: false,
       })
       await host.persistDetachedAskUserCard({
         requestId: ctx.requestId,
@@ -254,7 +254,7 @@ export function createGatewayToolBrokerApprovalBridge(
         inputPreview: JSON.stringify(input).slice(0, 400),
         inputJson: input,
         expiresAt: ctx.expiresAt,
-        detachedAskUser: true,
+        detachedAskUser: false,
       })
     },
     settleApprovalCard: async (s) => {

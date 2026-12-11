@@ -454,13 +454,12 @@ export class PatrolEngine {
       return { reaped, paused: true, started: 0, skipped: 0, settled: 0 }
     }
 
-    const usage = getUsage(db, now)
-    const budget = checkDailyBudget(usage, settings, now)
+    const budget = checkDailyBudget(getUsage(db, now), settings, now)
     if (!budget.ok) {
       emitGuardrailAlert(this.onAlert, budget.alert)
       updateSettings(db, { patrolPaused: true })
       return { reaped, paused: true, started: 0, skipped: 0, settled: 0 }
-    }
+    } else if (budget.warningAlert) emitGuardrailAlert(this.onAlert, budget.warningAlert)
 
     const stages = listPatrolEnabledStages(db)
     const readyStages = new Set(listReadyStageIds(db))
@@ -478,7 +477,7 @@ export class PatrolEngine {
       emitGuardrailAlert(this.onAlert, freshBudget.alert)
       updateSettings(db, { patrolPaused: true })
       return { reaped, paused: true, started: 0, skipped: 0, settled: 0 }
-    }
+    } else if (freshBudget.warningAlert) emitGuardrailAlert(this.onAlert, freshBudget.warningAlert)
     let started = 0
     let skipped = 0
     let settled = 0

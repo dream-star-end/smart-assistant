@@ -1,6 +1,17 @@
 export type DelegateTimeoutConfig = {
   idleTimeoutMs: number
   checkIntervalMs: number
+  /** Optional override for relaxed idle threshold while tools or background jobs are active. */
+  activeToolIdleTimeoutMs?: number
+}
+
+export type DelegateActivityState = {
+  /** Number of currently running/pending tool calls in the child runner. */
+  pendingToolCalls?: number
+  /** Whether the child session has live background commands (`oc_bash`). */
+  hasActiveBackgroundJobs?: boolean
+  /** Latest heartbeat timestamp from active tool execution or background job updates. */
+  lastToolOrJobHeartbeatAt?: number
 }
 
 export type DelegateTimeoutReason = {
@@ -10,6 +21,8 @@ export type DelegateTimeoutReason = {
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 300_000
+/** Aligned with main engine `IDLE_TIMEOUT_TOOL_MS` (15m) so long builds/tests are not cut off at 5m. */
+export const ACTIVE_TOOL_IDLE_TIMEOUT_MS = 15 * 60_000
 const MAX_IDLE_TIMEOUT_MS = 45 * 60_000
 const DEFAULT_CHECK_INTERVAL_MS = 5_000
 
@@ -47,9 +60,23 @@ export function getDelegateTimeoutReason(
   now: number,
   lastActivityAt: number,
   config: DelegateTimeoutConfig,
+  activity?: DelegateActivityState,
 ): DelegateTimeoutReason | null {
-  const idleMs = Math.max(0, now - lastActivityAt)
-  if (idleMs > config.idleTimeoutMs) {
+  const heartbeatAt =
+    typeof activity?.lastToolOrJobHeartbeatAt === 'number' &&
+    Number.isFinite(activity.lastToolOrJobHeartbeatAt)
+      ? Math.max(lastActivityAt, activity.lastToolOrJobHeartbeatAt)
+      : lastActivityAt
+  const hasActiveExecution =
+    (activity?.pendingToolCalls ?? 0) > 0 || activity?.hasActiveBackgroundJobs === true
+  const effectiveIdleTimeoutMs = hasActiveExecution
+    ? Math.min(
+        MAX_IDLE_TIMEOUT_MS,
+        Math.max(config.idleTimeoutMs, config.activeToolIdleTimeoutMs ?? ACTIVE_TOOL_IDLE_TIMEOUT_MS),
+      )
+    : config.idleTimeoutMs
+  const idleMs = Math.max(0, now - heartbeatAt)
+  if (idleMs > effectiveIdleTimeoutMs) {
     return {
       kind: 'idle',
       idleMs,

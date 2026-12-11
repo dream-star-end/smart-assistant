@@ -129,6 +129,27 @@ describe('T01: isFileBlocked — sensitive file blocking', () => {
   it('allows screenshot files', () => {
     assert.ok(!isFileBlocked('/root/.openclaude/agents/main/screenshots/page.png'))
   })
+  it('ODF-04: allows user business code & docs without false positives while keeping platform config blocked', () => {
+    // Previously false-positive paths that MUST now be allowed
+    assert.ok(!isFileBlocked('/home/agent/workspace/oauth-demo/src/styles/design-tokens.css'))
+    assert.ok(!isFileBlocked('/home/agent/workspace/auth-service/src/tokenizer.ts'))
+    assert.ok(!isFileBlocked('/home/agent/workspace/docs/author-guide/token-economy.png'))
+    assert.ok(!isFileBlocked('/home/agent/workspace/my-app/src/components/credentials/LoginForm.tsx'))
+    assert.ok(!isFileBlocked('/home/agent/.openclaude/workspace/my-repo/CLAUDE.md'))
+    assert.ok(!isFileBlocked('/home/agent/.openclaude/workspace/my-repo/docs/user.md'))
+    assert.ok(!isFileBlocked('/home/agent/.openclaude/workspace/my-repo/fixtures/auth.json'))
+    assert.ok(!isFileBlocked('/home/agent/repos/app/MEMORY.md'))
+    assert.ok(!isFileBlocked('/home/agent/repos/app/USER.md'))
+    // Platform config & credential baselines MUST remain blocked
+    assert.ok(isFileBlocked('/home/agent/.openclaude/user.md'))
+    assert.ok(isFileBlocked('/home/agent/.openclaude/agents/main/CLAUDE.md'))
+    assert.ok(isFileBlocked('/home/agent/.claude/CLAUDE.md'))
+    assert.ok(isFileBlocked('/home/agent/.codex/auth.json'))
+    assert.ok(isFileBlocked('/home/agent/.cursor/auth.json'))
+    assert.ok(isFileBlocked('/home/agent/.openclaude/credentials/token.json'))
+    assert.ok(isFileBlocked('/home/agent/workspace/app/credentials.json'))
+    assert.ok(isFileBlocked('/home/agent/workspace/app/.env'))
+  })
 })
 
 // ── T01b: isFileAllowed — allowlist directory check ──

@@ -23,9 +23,13 @@ process.env.OPENCLAUDE_HOME = testHome
 process.env.OPENCLAUDE_V3_MASTER_BASE_URL = 'http://master.internal'
 process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'tok-test'
 
-const { _resetMarketplaceSyncStateForTest, syncMarketplaceHub } = await import(
-  '../marketplaceSync.js'
-)
+const {
+  MARKETPLACE_SYNC_FAILURE_BACKOFF_MS,
+  MARKETPLACE_SYNC_TTL_MS,
+  _resetMarketplaceSyncStateForTest,
+  _waitForMarketplaceSyncIdleForTest,
+  syncMarketplaceHub,
+} = await import('../marketplaceSync.js')
 const { marketplaceArtifactHash } = await import('../skillEmbedding.js')
 const { buildAgentSkillStore } = await import('../skillStore.js')
 const { readAgentsConfig } = await import('../config.js')
@@ -79,10 +83,12 @@ function syncPayload(skills: Array<{ slug: string; md: string; hash?: string; ag
 let fetchPayload: unknown = { skills: [] }
 let fetchStatus = 200 // 非 200 时模拟 master 侧失败(fetchInstalled → null)
 let fetchCalls = 0 // 单飞/TTL 断言用:实际打到 mock 的 sync 请求数
+let fetchBarrier: (() => Promise<void>) | null = null
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (url: string) => {
   if (String(url).includes('/internal/v3/marketplace/sync')) {
     fetchCalls++
+    if (fetchBarrier) await fetchBarrier()
     if (fetchStatus !== 200) return new Response('boom', { status: fetchStatus })
     return new Response(JSON.stringify(fetchPayload), {
       status: 200,
@@ -92,12 +98,13 @@ globalThis.fetch = (async (url: string) => {
   return new Response('not found', { status: 404 })
 }) as typeof fetch
 
-afterEach(() => {
+afterEach(async () => {
+  fetchBarrier = null
+  await _waitForMarketplaceSyncIdleForTest()
   fetchPayload = { skills: [] }
   fetchStatus = 200
   fetchCalls = 0
-  // 清掉单飞/成功 TTL/告警限频状态 —— 否则上一个用例的成功 sync 会让下一个
-  // 用例的调用被 TTL 短路。
+  // 清掉单飞/成功 TTL/负缓存/告警限频状态 —— 否则上一个用例的状态会影响下一个用例。
   _resetMarketplaceSyncStateForTest()
 })
 
@@ -266,21 +273,67 @@ describe('syncMarketplaceHub — 单飞 + 成功 TTL 收口', () => {
     assert.equal(fetchCalls, 2, 'force must bypass the TTL')
   })
 
-  it('a failed sync does not arm the TTL (next call retries)', async () => {
+  it('arms a 20s negative backoff window on failure, bypassed by force: true, and recovers after backoff', async () => {
+    let clock = 100_000
+    const now = () => clock
     fetchStatus = 500
-    await syncMarketplaceHub() // 失败,fail-soft 不抛
+    await syncMarketplaceHub({ now }) // 失败,fail-soft 不抛,武装 20s 负缓存
     assert.equal(fetchCalls, 1)
-    await syncMarketplaceHub() // 失败不进 TTL → 立刻重试
-    assert.equal(fetchCalls, 2, 'failure must not be cached by the TTL')
 
-    // master 恢复后照常同步成功,并重新武装 TTL
+    // 20s 负缓存窗口内非 force 调用立即返回,不再打 Hub
+    clock += 10_000
+    await syncMarketplaceHub({ now })
+    assert.equal(fetchCalls, 1, 'failure negative backoff must suppress retries within 20s')
+
+    // force: true 可显式绕过负缓存窗口
+    await syncMarketplaceHub({ force: true, now })
+    assert.equal(fetchCalls, 2, 'force: true must bypass failure negative backoff')
+
+    // 超过 20s 负缓存窗口且 Hub 恢复后,自动重试并成功、清除负缓存、武装成功 TTL
+    clock += MARKETPLACE_SYNC_FAILURE_BACKOFF_MS + 1
     fetchStatus = 200
     fetchPayload = syncPayload([{ slug: 'recover-skill', md: skillMd('recover-skill', 'ok') }])
-    await syncMarketplaceHub()
+    await syncMarketplaceHub({ now })
     assert.equal(fetchCalls, 3)
     assert.ok(existsSync(paths.hubSkillMd('recover-skill')))
-    await syncMarketplaceHub()
-    assert.equal(fetchCalls, 3, 'success re-arms the TTL')
+
+    await syncMarketplaceHub({ now })
+    assert.equal(fetchCalls, 3, 'success re-arms the 5s success TTL')
+  })
+
+  it('uses stale-while-revalidate after initial sync so warm calls never block on slow Hub refreshes', async () => {
+    let clock = 200_000
+    const now = () => clock
+    fetchPayload = syncPayload([{ slug: 'swr-v1', md: skillMd('swr-v1', 'v1') }])
+    await syncMarketplaceHub({ now })
+    assert.equal(fetchCalls, 1)
+    assert.ok(existsSync(paths.hubSkillMd('swr-v1')))
+
+    // 超过 5s 成功 TTL 后,模拟 Hub 挂住:温态常规调用应立即返回,后台刷新完成后落盘新技能
+    clock += MARKETPLACE_SYNC_TTL_MS + 100
+    let releaseSlowFetch!: () => void
+    const slowFetchStarted = new Promise<void>((resolve) => {
+      fetchBarrier = () => {
+        resolve()
+        return new Promise<void>((r) => {
+          releaseSlowFetch = r
+        })
+      }
+    })
+    fetchPayload = syncPayload([{ slug: 'swr-v2', md: skillMd('swr-v2', 'v2') }])
+
+    const swrReturned = await Promise.race([
+      syncMarketplaceHub({ now }).then(() => 'returned'),
+      new Promise<string>((r) => setTimeout(() => r('blocked'), 100)),
+    ])
+    assert.equal(swrReturned, 'returned', 'warm stale-while-revalidate must return without blocking on Hub')
+    await slowFetchStarted
+    assert.equal(fetchCalls, 2)
+    assert.ok(!existsSync(paths.hubSkillMd('swr-v2')), 'background refresh still in flight')
+
+    releaseSlowFetch()
+    await _waitForMarketplaceSyncIdleForTest()
+    assert.ok(existsSync(paths.hubSkillMd('swr-v2')), 'background refresh materialized new skill')
   })
 
   it('rate-limits fetch-failure warnings to ≤1 per window, with a reason summary', async () => {
@@ -292,7 +345,7 @@ describe('syncMarketplaceHub — 单飞 + 成功 TTL 收口', () => {
     try {
       fetchStatus = 500
       await syncMarketplaceHub()
-      await syncMarketplaceHub() // 同一 60s 窗口内的第二次失败 → 不再告警
+      await syncMarketplaceHub({ force: true }) // force 穿透负缓存,同一 60s 窗口内第二次失败 → 不再告警
     } finally {
       console.warn = realWarn
     }
