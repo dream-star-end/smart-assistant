@@ -438,6 +438,7 @@ describe("OCV5-40 first-text paint visibility context", () => {
       visibleLatencyMs: 2_020,
       visibilityPath: "hidden_during_wait",
       visibilityReason: "hidden_2m_15m_mostly_hidden",
+      deviceClass: "desktop",
     });
     socket.stop();
   });
@@ -556,5 +557,62 @@ describe("OCV5-40 first-text paint visibility context", () => {
       path: "hidden_during_paint",
       reason: "hidden_15m_60m_mostly_hidden",
     });
+  });
+
+  test("OCV5-1154: FirstTextPaintCommitProbe forwards turn-start deviceClass so FIRST_TEXT_PAINT matches chat.send even after window resize", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    // Current viewport is desktop (matches: false), while turn started on narrow tablet viewport.
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+    const auth = createMemoryAuthSession(() => {}, "tok-dc");
+    const input = {
+      authRef: { current: auth },
+      identity: resolveIdentity(captureIdentityAttempt(auth, "tok-dc"), "alice"),
+      demo: false,
+      activeId: "s-dc-parity",
+      communityBlogEnabled: true,
+      chat: {},
+      agent: { id: "main" },
+      loadExactUserMessage: vi.fn(),
+      setComposerPrefill: vi.fn(),
+      toast: vi.fn(),
+      openManage: vi.fn(),
+      openBlog: vi.fn(),
+      openPane: vi.fn(),
+      openSettings: vi.fn(),
+      setCollapsed: vi.fn(),
+      setBoardOpen: vi.fn(),
+    } as unknown as ChatCardActionsInput;
+    const { result } = renderHook(() => useChatCardActions(input));
+    const onFirstTextPaint = result.current.cardCallbacks.onFirstTextPaint!;
+
+    const flush = animationFrames();
+    const message: ChatMessage = {
+      id: "a-dc",
+      role: "assistant",
+      text: "painted answer",
+      ts: 1_200,
+      _clientMessageId: "u-dc",
+      _firstTextPaintProbe: {
+        traceId: "f".repeat(32),
+        sessionId: "s-dc-parity",
+        clientMessageId: "u-dc",
+        startedAt: 1_000,
+        frameAt: 1_150,
+        backgroundAtFrame: false,
+        hiddenBeforeFrame: false,
+        deviceClass: "tablet",
+      },
+    };
+    render(<FirstTextPaintCommitProbe message={message} onFirstTextPaint={onFirstTextPaint} />);
+    flush();
+    flush();
+
+    const body = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body)) as {
+      code: string;
+      device_class: string;
+    };
+    expect(body.code).toBe("FIRST_TEXT_PAINT");
+    expect(body.device_class).toBe("tablet");
   });
 });

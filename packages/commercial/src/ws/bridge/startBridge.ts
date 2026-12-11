@@ -7,7 +7,6 @@ import {
   FirstVisiblePersistGate,
   RemoteUpstreamPerformanceTracker,
   TurnResponseMilestoneTracker,
-  type TurnMilestoneRedisClient,
 } from "../turnPerformance.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 import { failAttestation, onContainerAttest } from "./connectionAuthority.js";
@@ -30,7 +29,7 @@ import type {
 import { closeWsSafely, terminateWsSafely } from "./wireHelpers.js";
 
 function createConnectionCollections(params: StartBridgeParams, shared: BridgeSharedState) {
-  const milestoneRedis = (shared.deps as { redis?: TurnMilestoneRedisClient }).redis;
+  const milestoneRedis = shared.deps.redis;
   return {
     firstVisiblePersist: new FirstVisiblePersistGate(),
     responseMilestoneTracker: new TurnResponseMilestoneTracker(2048, params.clientTelemetry, milestoneRedis),

@@ -461,14 +461,26 @@ export function handleInboundHelloFrame(
   parsed: Record<string, unknown>,
   passthrough: { data: RawData; len: number },
 ): void {
-  if (ctx.containerId === undefined) return;
   const peers = Array.isArray(parsed.peers) ? parsed.peers : [];
-  if (typeof parsed.clientBuild === "string" && /^[0-9a-f]{8,32}$/.test(parsed.clientBuild)) {
-    ctx.clientBuildForConnection = parsed.clientBuild;
-  }
   const visiblePeers = peers.filter(
     (p) => typeof p !== "object" || p === null || (p as { agentId?: unknown }).agentId !== HIDDEN_REVIEWER_AGENT_ID,
   );
+  if (typeof parsed.clientBuild === "string" && /^[0-9a-f]{8,32}$/.test(parsed.clientBuild)) {
+    ctx.clientBuildForConnection = parsed.clientBuild;
+  }
+  if (parsed.clientDeviceClass !== undefined) {
+    const devicePeerIds: string[] = [];
+    const seenDevicePeers = new Set<string>();
+    for (const rawPeer of visiblePeers) {
+      if (typeof rawPeer !== "object" || rawPeer === null) continue;
+      const pid = (rawPeer as { peerId?: unknown }).peerId;
+      if (typeof pid !== "string" || pid === "" || seenDevicePeers.has(pid)) continue;
+      seenDevicePeers.add(pid);
+      devicePeerIds.push(pid);
+    }
+    ctx.responseMilestoneTracker.reportClientDeviceClass(parsed.clientDeviceClass, devicePeerIds);
+  }
+  if (ctx.containerId === undefined) return;
   if (visiblePeers.length !== peers.length) {
     const sanitizedStr = JSON.stringify({ ...parsed, peers: visiblePeers });
     passthrough.data = Buffer.from(sanitizedStr, "utf8");

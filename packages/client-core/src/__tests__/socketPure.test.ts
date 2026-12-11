@@ -76,12 +76,18 @@ describe("migrated chat/socket/* pure modules (zero DOM)", () => {
           sessions: new Map(),
           activeSessionId: undefined,
           deps: { defaultAgentId: "main" },
+          host: { detectClientDeviceClass: () => "tablet" },
         } as never,
         false,
       );
-      const parsed = JSON.parse(hello.data) as { type: string; clientBuild?: string };
+      const parsed = JSON.parse(hello.data) as {
+        type: string;
+        clientBuild?: string;
+        clientDeviceClass?: string;
+      };
       assert.equal(parsed.type, "inbound.hello");
       assert.equal(parsed.clientBuild, "desktop-build-42");
+      assert.equal(parsed.clientDeviceClass, "tablet");
     } finally {
       setRuntimeEnv(null);
     }

@@ -121,6 +121,7 @@ function reportFirstTextPaintFriction(
       sessionId: input.sessionId,
       path: input.visibilityPath ?? (wasHidden ? "hidden_at_frame" : "visible"),
       reason: input.visibilityReason ?? (wasHidden ? "hidden_brief" : "hidden_0s"),
+      ...(input.deviceClass ? { deviceClass: input.deviceClass } : {}),
     },
     token,
   );

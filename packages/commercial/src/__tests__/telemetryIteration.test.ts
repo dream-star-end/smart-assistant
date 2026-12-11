@@ -326,4 +326,104 @@ describe("telemetry iteration primitives", () => {
     assert.equal(warns[0]!.msg, "turn upstream performance record failed");
     assert.equal(warns[1]!.msg, "turn upstream performance record failed");
   });
+
+  test("OCV5-1154 milestone tracker strictly prioritizes clientDeviceClass over UA and preserves it across absent-UA Redis reconnect", async () => {
+    const calls: Array<{ sql: string; params: readonly unknown[] }> = [];
+    const pool = {
+      query: async (sql: string, params: readonly unknown[]) => {
+        calls.push({ sql, params });
+        return { rows: [], rowCount: 1 };
+      },
+    } as never;
+    const kv = new Map<string, string>();
+    const hashes = new Map<string, Set<string>>();
+    const redis = {
+      async get(key: string) { return kv.get(key) ?? null; },
+      async set(key: string, value: string) { kv.set(key, value); return "OK"; },
+      async hsetnx(key: string, field: string) {
+        let set = hashes.get(key);
+        if (!set) { set = new Set(); hashes.set(key, set); }
+        if (set.has(field)) return 0;
+        set.add(field);
+        return 1;
+      },
+    };
+
+    // 1) Desktop UA + tablet viewport (narrow desktop window)
+    const desktopConn = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "chrome", deviceClass: "desktop" },
+      redis,
+    );
+    const tDesktopTablet = "a1".repeat(16);
+    desktopConn.begin({
+      traceId: tDesktopTablet,
+      sessionId: "sess_parity_1",
+      model: "gpt-6-astra",
+      userId: 11n,
+      startedAtMs: 1_000,
+      clientDeviceClass: "tablet",
+    });
+    desktopConn.observe({
+      type: "outbound.message",
+      traceId: tDesktopTablet,
+      peer: { id: "sess_parity_1" },
+      blocks: [{ kind: "text", text: "narrow desktop" }],
+      isFinal: true,
+    }, pool, undefined, 1_150);
+
+    // 2) Mobile iOS UA + tablet viewport
+    const mobileConn = new TurnResponseMilestoneTracker(
+      2048,
+      { browserFamily: "chrome_ios", deviceClass: "mobile" },
+      redis,
+    );
+    const tMobileTablet = "b2".repeat(16);
+    mobileConn.begin({
+      traceId: tMobileTablet,
+      sessionId: "sess_parity_2",
+      model: "gpt-6-astra",
+      userId: 11n,
+      startedAtMs: 2_000,
+      clientDeviceClass: "tablet",
+    });
+    mobileConn.observe({
+      type: "outbound.message",
+      traceId: tMobileTablet,
+      peer: { id: "sess_parity_2" },
+      blocks: [{ kind: "text", text: "ios tablet viewport" }],
+      isFinal: true,
+    }, pool, undefined, 2_180);
+
+    // 3) Reconnect with absent UA recovers in-flight turn from Redis L2 without NULL
+    const tReconnect = "c3".repeat(16);
+    desktopConn.begin({
+      traceId: tReconnect,
+      sessionId: "sess_parity_1",
+      model: "gpt-6-astra",
+      userId: 11n,
+      startedAtMs: 3_000,
+      clientDeviceClass: "desktop",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const noUaReconnectConn = new TurnResponseMilestoneTracker(2048, undefined, redis);
+    noUaReconnectConn.observe({
+      type: "outbound.message",
+      traceId: tReconnect,
+      peer: { id: "sess_parity_1" },
+      blocks: [{ kind: "text", text: "reconnected no UA" }],
+      isFinal: true,
+    }, pool, undefined, 3_400);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(
+      calls.map((c) => [c.params[4], c.params[11], c.params[12]]),
+      [
+        ["FIRST_TEXT_FRAME", "chrome", "tablet"],
+        ["FIRST_TEXT_FRAME", "chrome_ios", "tablet"],
+        ["FIRST_TEXT_FRAME", "chrome", "desktop"],
+      ],
+    );
+  });
 });

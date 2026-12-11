@@ -1,3 +1,5 @@
+import { detectClientDeviceClass, type ClientDeviceClass } from "./deviceClass";
+
 export type ClientFrictionPresentation =
   | "red"
   | "yellow"
@@ -23,6 +25,8 @@ export type ClientFrictionSignal = {
   model?: string;
   provider?: string;
   entitySlug?: string;
+  /** Optional turn-start device class override so `FIRST_TEXT_PAINT*` matches `chat.send` across window resizes (OCV5-1154). */
+  deviceClass?: ClientDeviceClass | "unknown";
   /** 0248 有界错误定位——只允许类名/bundle 基名/行列/派生指纹,绝不携带 message/stack。 */
   errorName?: string;
   scriptRef?: string;
@@ -282,11 +286,11 @@ function browserFamily(): string {
   return "other";
 }
 
-function deviceClass(): "desktop" | "mobile" | "tablet" | "unknown" {
-  if (typeof matchMedia !== "function") return "unknown";
-  if (matchMedia("(max-width: 640px)").matches) return "mobile";
-  if (matchMedia("(max-width: 1024px)").matches) return "tablet";
-  return "desktop";
+function resolveDeviceClass(override: unknown): "desktop" | "mobile" | "tablet" | "unknown" {
+  if (override === "desktop" || override === "tablet" || override === "mobile" || override === "unknown") {
+    return override;
+  }
+  return detectClientDeviceClass() ?? "unknown";
 }
 
 function wireSignal(signal: ClientFrictionSignal, eventId: string): Record<string, unknown> {
@@ -309,7 +313,7 @@ function wireSignal(signal: ClientFrictionSignal, eventId: string): Record<strin
     entity_slug: signal.entitySlug,
     client_build: clientBuild(),
     browser_family: browserFamily(),
-    device_class: deviceClass(),
+    device_class: resolveDeviceClass(signal.deviceClass),
     error_name: signal.errorName,
     script_ref: signal.scriptRef,
     line_no: signal.lineNo,

@@ -437,4 +437,40 @@ describe("client friction reporter", () => {
       scriptFrame: { scriptRef: "pd-1.js", lineNo: 9, colNo: 4 },
     });
   });
+
+  test("OCV5-1154: clientFriction shares exact <640/<1024 breakpoints with detectClientDeviceClass and honors turn-start deviceClass override", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const stubViewportWidth = (width: number) => {
+      vi.stubGlobal("matchMedia", vi.fn((query: string) => {
+        const match = /max-width:\s*([0-9.]+)px/.exec(query);
+        const max = match ? Number(match[1]) : -1;
+        return { matches: width <= max };
+      }));
+    };
+
+    // Exact boundary 640px must classify as tablet (not mobile); 1024px must classify as desktop (not tablet).
+    stubViewportWidth(639);
+    reportClientFriction({ surface: "webchat", stage: "first_text_paint", code: "FIRST_TEXT_PAINT", outcome: "succeeded" });
+    stubViewportWidth(640);
+    reportClientFriction({ surface: "webchat", stage: "first_text_paint", code: "FIRST_TEXT_PAINT", outcome: "succeeded" });
+    stubViewportWidth(1023);
+    reportClientFriction({ surface: "webchat", stage: "first_text_paint", code: "FIRST_TEXT_PAINT", outcome: "succeeded" });
+    stubViewportWidth(1024);
+    reportClientFriction({ surface: "webchat", stage: "first_text_paint", code: "FIRST_TEXT_PAINT", outcome: "succeeded" });
+    // Even if current viewport widened to 1440px (desktop), turn-start override "tablet" must win.
+    stubViewportWidth(1440);
+    reportClientFriction({
+      surface: "webchat",
+      stage: "first_text_paint",
+      code: "FIRST_TEXT_PAINT",
+      outcome: "succeeded",
+      deviceClass: "tablet",
+    });
+
+    const deviceClasses = fetchMock.mock.calls.map(
+      (call) => (JSON.parse(String((call[1] as RequestInit).body)) as { device_class: string }).device_class,
+    );
+    expect(deviceClasses).toEqual(["mobile", "tablet", "tablet", "desktop", "tablet"]);
+  });
 });

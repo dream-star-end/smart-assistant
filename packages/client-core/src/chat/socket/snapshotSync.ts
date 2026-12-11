@@ -104,12 +104,14 @@ export function composeHelloFramePayload(
     }
   }
   const clientBuild = getRuntimeEnv().clientBuildId;
+  const clientDeviceClass = ctx.host?.detectClientDeviceClass?.();
   return {
     data: JSON.stringify({
       type: "inbound.hello",
       channel: "webchat",
       automaticRecoveryOwner: "master-v1",
       clientBuild,
+      ...(clientDeviceClass ? { clientDeviceClass } : {}),
       peers,
     }),
     sessionIds,

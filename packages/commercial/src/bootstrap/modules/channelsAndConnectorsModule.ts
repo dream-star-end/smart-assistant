@@ -220,6 +220,7 @@ export function createChannelsAndConnectorsModule(args: {
         codexBinding,
         createCommercialCodexRoute: args.createCommercialCodexRoute,
         scheduler: ctx.scheduler!,
+        redis,
         preCheckRedis,
         selfHostUuid: ctx.selfHostUuid,
         appendCostCreditsForUser: ctx.appendCostCreditsForUser!,

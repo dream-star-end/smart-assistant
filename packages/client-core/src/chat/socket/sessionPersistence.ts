@@ -447,6 +447,7 @@ function reconstructSteerPendingOfflineItem(
   sess: ChatSession,
   user: ChatMessage,
   steerPendingKey: string,
+  fallbackDeviceClass?: "desktop" | "tablet" | "mobile",
 ): OfflineItem {
   const replay = exactUserReplayPayload(user);
   const routing = normalizeRetiredRouting(user._routing ?? sess._lastRouting);
@@ -455,6 +456,8 @@ function reconstructSteerPendingOfflineItem(
       ? user._sendAttempt
       : 0;
   const ts = Number.isFinite(user.ts) ? user.ts : Date.now();
+  const clientDeviceClass = user._clientDeviceClass ?? fallbackDeviceClass;
+  if (clientDeviceClass && !user._clientDeviceClass) user._clientDeviceClass = clientDeviceClass;
   return {
     sessId: sess.id,
     msgId: user.id,
@@ -476,6 +479,7 @@ function reconstructSteerPendingOfflineItem(
         ...(replay.replyTo ? { replyTo: replay.replyTo } : {}),
       },
       ...(replay.replyTo ? { replyToId: replay.replyTo.messageId } : {}),
+      ...(clientDeviceClass ? { clientDeviceClass } : {}),
       ...routingWireFields(routing, true),
       ts,
     },
@@ -527,7 +531,9 @@ function enqueueStoredPendingForSession(
     if (!steerKey) continue;
     user._steerPendingKey = steerKey;
     hasSteerPending = true;
-    ctx.offlineQueue.push(reconstructSteerPendingOfflineItem(s, user, steerKey));
+    ctx.offlineQueue.push(
+      reconstructSteerPendingOfflineItem(s, user, steerKey, ctx.host?.detectClientDeviceClass?.()),
+    );
     enqueuedIds.add(user.id);
   }
   return { hasSteerPending, prunedSettledSteer };
