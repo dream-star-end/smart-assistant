@@ -13,9 +13,12 @@ import type {
 import type { PendingDecisionBrowserHandoffOpenOpts } from "./PendingDecisionsDock";
 import type { SidebarViewMode } from "./flattenItems";
 
+export type InitialSessionListStatus = "loading" | "ready" | "error";
+
 export type SidebarSessionData = {
   sessions: Session[];
   activeId?: string;
+  initialListStatus?: InitialSessionListStatus;
   hasMore?: boolean;
   loadingMore?: boolean;
   /** 上一次「加载更早会话」失败：底部显示「加载失败，点击重试」，不再静默停止（S-08）。 */
@@ -38,6 +41,7 @@ export type SidebarSessionActions = {
   onBatch?: (ids: string[], action: SessionBatchAction, projectId?: string | null) => void;
   onLoadMore?: () => void;
   onLoadArchived?: () => void;
+  onRetryInitialList?: () => void;
   /** 第 4 参 `includeArchived` = 「已归档」是否展开：与标题本地过滤的范围保持一致（S-10）。 */
   onSearchMessages?: (
     q: string,

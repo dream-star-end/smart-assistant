@@ -197,10 +197,7 @@ export type UseSessionList = {
   /** 展开「已归档」时用 includeArchived=1 拉取并合并。 */
   loadArchivedSessions: () => Promise<void>;
   loadingArchived: boolean;
-  /**
-   * 服务端全文搜索（消息命中）。调用方负责防抖与 AbortController。
-   * `includeArchived` 跟随侧栏「已归档」展开态：标题本地过滤已含归档会话时，消息搜索也应能搜到它们（S-10）。
-   */
+  /** 服务端全文搜索（消息命中）。调用方负责防抖与 AbortController；`includeArchived` 跟随侧栏「已归档」展开态（S-10）。 */
   searchSessionMessages: (
     q: string,
     signal: AbortSignal,
@@ -216,6 +213,8 @@ export type UseSessionList = {
   reset: () => void;
   /** listSessions 已落定（成功或失败）：URL 深链恢复据此判定"会话确实不存在"。 */
   serverListSettled: boolean;
+  initialListStatus: "loading" | "ready" | "error";
+  retryInitialList: () => void;
   /** 当前活动会话的 canonical history 请求仍在途。用于避免慢响应期间误显空会话。 */
   historyLoading: boolean;
   /** 当前活动会话的 canonical history 请求已至少落定一次（成功或 404）。 */
@@ -508,9 +507,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
               /* hydrate degrades internally; a thrown first page must not resurrect the skeleton */
             });
         }
-        // 会话级模型选择的侧栏回填:detail 比 boot 时的 listSessions 新(他设备刚改过),
-        // 不回填则 App 恢复选择器仍读侧栏旧值。server-wins,detail 无值不清本地
-        // (服务端 NULL 只表示"从未显式选择",不存在"清除"流,缺席=不表态)。
+        // 会话级模型选择侧栏回填：server-wins，detail 无值不清本地。
         if (freshModelId) {
           setSessions((c) =>
             c.map((s) =>
@@ -533,9 +530,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
           return next;
         });
       } catch (e) {
-        // 404 = 本地新建/未同步会话，无 server 历史（正常）：打冷却戳，避免每次重选都空打 404，
-        // 但仍非永久（会话后续被 server 持久化后，冷却过去可正常增量拉到）。其他错误不打戳 →
-        // 允许下次重选立即重试。
+        // 404 = 本地新建/未同步会话，打冷却戳避免每次重选空打 404；其他错误不打戳允许立即重试。
         if (
           e instanceof ApiError &&
           e.status === 404 &&
@@ -615,15 +610,14 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
       return;
     }
     if (!userId) return;
-    // 非 demo：新建按钮只进入一个空白草稿态。真正会话由 App 首次发送时一次性创建，
-    // 避免连续点击在侧栏堆出多个没有消息、标题都叫「新对话」的假会话。
-    // 先封住迟到的 listSessions 自动选中，再清 activeId；否则历史列表会抢回空白态。
+    // 新建按钮只进入空白草稿态，首次发送再创建，先封住迟到 listSessions 自动选中。
     autoSelectedRef.current = true;
     setActiveId(undefined);
   }, [demo, userId]);
 
   // listSessions 是否已落定（成功或失败都算）：URL 深链恢复用它判定"等无可等"。
   const [serverListSettled, setServerListSettled] = useState(false);
+  const [rawInitialListStatus, setInitialListStatus] = useState<"loading" | "ready" | "error">("loading");
   const [hasMoreSessions, setHasMoreSessions] = useState(true);
   const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState(false);
@@ -674,12 +668,16 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
         }
         const server = mapListMetas(metas);
         setSessions((cur) => upsertSessions(cur, server, true, activeIdRef.current));
+        setInitialListStatus("ready");
         if (opts?.initial) {
           nextCursorRef.current = undefined;
           setHasMoreSessions(server.length > 0);
         }
       } catch {
-        /* 列表失败：保留本地会话，不打断工作区 */
+        // 首次拉取失败记 error（供无缓存侧栏展示重试），既有缓存会话照常保留。
+        if (isCurrent() && opts?.initial) {
+          setInitialListStatus((cur) => (cur === "ready" ? "ready" : "error"));
+        }
       } finally {
         if (listRefreshInflightRef.current === request) listRefreshInflightRef.current = null;
       }
@@ -688,8 +686,15 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     [demo, auth, userId, mapListMetas],
   );
 
-  // 历史会话列表：登录后用 listSessions 填侧栏（server canonical 元数据 server-wins）。
-  // 失败保留本地（IndexedDB 注水）会话，不阻断。仅依赖 userId 避免每轮扣费 refreshMe() 重拉。
+  const retryInitialList = useCallback(() => {
+    if (demo || !auth || !userId) return;
+    setInitialListStatus("loading");
+    void refreshSessionList({ initial: true }).then((settled) => {
+      if (settled) setServerListSettled(true);
+    });
+  }, [demo, auth, userId, refreshSessionList]);
+
+  // 登录后用 listSessions 填侧栏（server-wins），仅依赖 userId 避免每轮扣费 refreshMe() 重拉。
   useEffect(() => {
     if (demo || !auth || !userId) return;
     let cancelled = false;
@@ -727,16 +732,11 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     };
   }, [demo, auth, userId, refreshSessionList]);
 
-  // 登录后自动恢复"上次会话"：侧栏（IndexedDB 注水 / listSessions）填好且用户尚未选任何会话时，
-  // 选中最近一条（sessions 已按 updatedAt 倒序，[0]=最近）。仅做一次（autoSelectedRef）——
-  // 之后用户的新建/切换/删除都不被覆盖。修复"每次登录都默认开新会话"。
+  // 登录后自动恢复上次会话（[0]=最近），仅执行一次（autoSelectedRef），不覆盖后续新建/切换/删除。
   useEffect(() => {
-    if (demo || !auth) return;
-    // URL 深链恢复未决（P7 路由）：暂停自动选中 —— URL 指定 > 最近会话。
-    if (holdAutoSelect) return;
-    if (autoSelectedRef.current) return;
+    if (demo || !auth || holdAutoSelect || autoSelectedRef.current) return;
     if (activeId !== undefined) {
-      autoSelectedRef.current = true; // 用户已自行选中 → 标记完成，不再自动接管
+      autoSelectedRef.current = true;
       return;
     }
     if (sessions.length === 0) return;
@@ -770,9 +770,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     setSessions((c) => c.map((x) => (x.id === s.id ? { ...x, title: t } : x)));
     if (!demo) {
       cbRef.current.sockRef.current?.renameSession(s.id, t);
-      // 60s 轮询 / 窗口 focus 重拉随时可能在飞：PATCH 落地前带回的旧标题曾把乐观标题盖回去，
-      // 用户看到「第一次重命名没生效」(#1240)。落地前钉住本地标题，落地后按服务端 updatedAt 记为已确认，
-      // 更早的列表快照(updatedAt 更小)由 mapListMetas 的 confirmed 分支挡住。
+      // PATCH 落地前用 pendingTitles 钉住乐观标题，落地后按服务端 updatedAt 记入 confirmedMetadata（#1240）。
       pendingTitles.current.set(s.id, t);
       try {
         const res = await api.patchSessionTitle(authAtStart, s.id, t);
@@ -786,8 +784,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
       } catch (e) {
         if (!isOwnerCurrent()) return;
         if (pendingTitles.current.get(s.id) === t) pendingTitles.current.delete(s.id);
-        // 服务端失败：此前静默吞掉，60s 轮询 server-wins 后标题「自己变回去」（USL-01）。
-        // 现在立刻回滚三个持有方并告知，用户可重试。
+        // 服务端失败立即回滚三个持有方并告知用户可重试（USL-01）。
         setSessions((c) => c.map((x) => (x.id === s.id ? { ...x, title: s.title } : x)));
         cbRef.current.sockRef.current?.renameSession(s.id, s.title);
         console.warn("patchSessionTitle failed", e);
@@ -838,9 +835,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     if (!demo) {
       cbRef.current.sockRef.current?.removeSession(s.id);
       cbRef.current.sockRef.current?.removePersisted(s.id); // 清 IndexedDB 本地副本
-      // 服务端删除：失败此前静默（注释自认「reload 后会从 listSessions 复活」，USL-02）。
-      // 本地 socket/IndexedDB 副本已清、不做完整回滚；改为告知 + 立刻重拉列表让会话回到侧栏，
-      // 用户看到的是「删除失败、会话仍在」而不是刷新后诡异复活；再次选中会重拉服务端历史。
+      // 服务端删除失败立即重拉列表并提示，避免刷新后诡异复活（USL-02）。
       try {
         await api.deleteSession(authAtStart, s.id);
         if (!isOwnerCurrent()) return;
@@ -1155,7 +1150,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     setLoadingArchived(false);
     setSessions([]);
     setActiveId(undefined);
-    setServerListSettled(false); // 重新登录后 listSessions 重新落定
+    setServerListSettled(false);
+    setInitialListStatus("loading");
   }, []);
 
   return {
@@ -1184,6 +1180,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     applySessionTerminal,
     reset,
     serverListSettled,
+    initialListStatus: demo ? ("ready" as const) : rawInitialListStatus,
+    retryInitialList,
     historyLoading: activeId !== undefined && historyLoadingTokens.has(activeId),
     historySettled: activeId !== undefined && historySettledIds.has(activeId),
     historyError: activeId

@@ -12,8 +12,35 @@ import {
 } from "../lib/serverFeaturesSnapshot";
 import type { AuthSession } from "../lib/types";
 
+export type RuntimeOptionalFeatureKey = "sites" | "connectors" | "plugins" | "org";
+export type WebServerFeatures = ServerFeatures &
+  Partial<Record<RuntimeOptionalFeatureKey, boolean>>;
 export type { ServerFeatures };
 export { SERVER_FEATURES_OFF };
+
+const RUNTIME_OPTIONAL_FEATURE_KEYS: readonly RuntimeOptionalFeatureKey[] = [
+  "sites",
+  "connectors",
+  "plugins",
+  "org",
+];
+
+function parseWebServerFeatures(body: unknown): WebServerFeatures {
+  const base = parseServerFeatures(body);
+  const raw =
+    body && typeof body === "object"
+      ? (body as { features?: Record<string, unknown> }).features
+      : undefined;
+  if (!raw || typeof raw !== "object") return base;
+  let extra: Partial<Record<RuntimeOptionalFeatureKey, boolean>> | null = null;
+  for (const key of RUNTIME_OPTIONAL_FEATURE_KEYS) {
+    if (typeof raw[key] === "boolean") {
+      if (!extra) extra = {};
+      extra[key] = raw[key] as boolean;
+    }
+  }
+  return extra ? { ...base, ...extra } : base;
+}
 
 /** Active foreground low-frequency conditional polling interval (ETag 304 zero-render). */
 export const SERVER_FEATURES_POLL_INTERVAL_MS = 25_000;
@@ -177,7 +204,7 @@ function fetchStoreFeatures(store: SessionFeatureStore): Promise<ServerFeatures>
         return SERVER_FEATURES_OFF;
       }
 
-      const parsed = parseServerFeatures(body);
+      const parsed = parseWebServerFeatures(body);
       store.lastFetchedAt = Date.now();
       store.etag = res.headers.get("etag");
       store.hydrated = true;

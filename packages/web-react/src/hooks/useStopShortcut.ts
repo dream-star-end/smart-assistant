@@ -2,17 +2,27 @@ import { useEffect, useRef } from "react";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
 
-/** Esc only requests Stop. Confirmation belongs to the exact turn that opened it. */
-export function useStopShortcut({ enabled, turnKey, getStopAction }: {
+/**
+ * Esc requests Stop on active streaming turns.
+ * Normal single-turn streaming stops immediately (matching the bottom stop button);
+ * optional `requireConfirm` preserves turn-bound confirmation for heavy multi-agent orchestration.
+ */
+export function useStopShortcut({
+  enabled,
+  turnKey,
+  getStopAction,
+  requireConfirm = false,
+}: {
   enabled: boolean;
   turnKey: string;
   /** Capture an action bound to the live socket identity, not a render snapshot. */
   getStopAction: () => (() => void) | null;
+  requireConfirm?: boolean;
 }) {
   const [confirm, dialog] = useConfirm();
   const pending = useRef(false);
-  const current = useRef({ enabled, turnKey, getStopAction });
-  current.current = { enabled, turnKey, getStopAction };
+  const current = useRef({ enabled, turnKey, getStopAction, requireConfirm });
+  current.current = { enabled, turnKey, getStopAction, requireConfirm };
 
   useEffect(() => {
     let valid = true;
@@ -23,6 +33,10 @@ export function useStopShortcut({ enabled, turnKey, getStopAction }: {
       event.preventDefault();
       const stop = current.current.getStopAction();
       if (!stop) return;
+      if (!current.current.requireConfirm) {
+        stop();
+        return;
+      }
       pending.current = true;
       try {
         const choice = await confirm({

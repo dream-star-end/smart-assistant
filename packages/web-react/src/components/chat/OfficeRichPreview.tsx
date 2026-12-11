@@ -444,12 +444,12 @@ function OfficePagesView({
       {lightboxOpen && mainImg.phase === "ready" && (
         <RD.Root open onOpenChange={(o) => !o && setLightboxOpen(false)}>
           <RD.Portal>
-            <RD.Overlay className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out" />
+            <RD.Overlay className="fixed inset-0 z-[var(--z-viewer)] bg-black/75 backdrop-blur-sm data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out" />
             <RD.Content
               data-testid="office-stage-lightbox"
               aria-describedby={undefined}
               onKeyDown={handleKeyDown}
-              className="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] outline-none"
+              className="fixed inset-0 z-[var(--z-viewer)] flex flex-col items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] outline-none"
             >
               <RD.Title className="sr-only">
                 {name} 第 {activePage.index} 页全屏预览

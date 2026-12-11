@@ -22,7 +22,9 @@ export type SidebarViewMode = "projects" | "recent";
  * - `empty-list`：整个活动列表一条会话都没有但已有项目（全部归档 / 建了项目还没聊）——未分类空态叠大 CTA。
  * 空项目、别处有会话时的空未分类不再占「暂无会话」行（UI-1）：计数 0 已经说明，项目行自带新建入口。
  */
-export type EmptyHintVariant = "empty-all" | "empty-list";
+export type EmptyHintVariant = "empty-all" | "empty-list" | "initial-error";
+
+const INITIAL_SKELETON_ROWS = 5;
 
 export type FlatItem =
   | {
@@ -64,6 +66,7 @@ export type FlatItem =
       projectId?: string;
       variant?: EmptyHintVariant;
     }
+  | { kind: "skeleton"; key: string; index: number; height: number }
   | { kind: "searchHit"; key: string; hit: SessionSearchHit; height: number }
   | { kind: "archivedToggle"; key: string; count: number; expanded: boolean; height: number }
   /** 项目会话超过上限时的「查看全部」行（进项目主页）。 */
@@ -98,6 +101,8 @@ export type FlattenInput = {
   projectLimit?: number;
   /** 当前会话：所在项目收起或它排在上限之外时仍单独列出，选中态不会从侧栏消失。 */
   activeId?: string;
+  /** 首次会话列表拉取状态：冷启无本地缓存时渲染骨架或失败重试，避免闪现「还没有会话」。 */
+  initialListStatus?: "loading" | "ready" | "error";
   /** 「项目」整个大组是否收起（Manus 2.0 折叠分组；收起时仅保留标题行与右侧操作）。 */
   projectsSectionCollapsed?: boolean;
 };
@@ -184,6 +189,31 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
   }
 
   const isRecentView = input.viewMode === "recent";
+
+  const noCachedSessions = input.sessions.length === 0 && input.archived.length === 0;
+  if (noCachedSessions && input.initialListStatus === "loading") {
+    for (let i = 0; i < INITIAL_SKELETON_ROWS; i += 1) {
+      items.push({ kind: "skeleton", key: `init-skeleton-${i}`, index: i, height: SESSION_H });
+    }
+    return items;
+  }
+  if (noCachedSessions && input.initialListStatus === "error") {
+    items.push({
+      kind: "hint",
+      key: "initial-error",
+      text: "会话列表加载失败",
+      height: HINT_ROW_HEIGHT,
+      variant: "initial-error",
+    });
+    items.push({
+      kind: "archivedToggle",
+      key: "archived-toggle",
+      count: 0,
+      expanded: input.archivedExpanded,
+      height: PROJECT_H,
+    });
+    return items;
+  }
 
   if (input.pinned.length > 0) {
     items.push({ kind: "header", key: "h-pinned", label: "置顶", height: GROUP_HEADER_HEIGHT });

@@ -153,7 +153,7 @@ import { clearContextTierForSession } from "./lib/sessionContextTier";
 import { clearSessionEffort } from "./lib/sessionEffort";
 import { writeSessionServiceTier } from "./lib/sessionServiceTier";
 import { clearSessionSwarmMode } from "./lib/sessionSwarmMode";
-import { TASKBOARD_ENABLED } from "./lib/taskboardFeature";
+import { isTaskboardEnabled } from "./lib/taskboardFeature";
 import { clearTeamModeForSession } from "./lib/teamMode";
 import type { ChatProject, Message, ToolCard } from "./lib/types";
 
@@ -305,8 +305,7 @@ export function AuthenticatedWorkspace({
     resendVerification, requestReset, confirmReset, logout, refreshMe,
   } = authState;
 
-  // Consume any image-cache clear signal queued before AuthenticatedWorkspace mounted
-  // (e.g. loginViaUi -> persistent clear, F5 silent boot -> memory-only clear).
+  // Consume any image-cache clear signal queued before AuthenticatedWorkspace mounted.
   if (pendingImageCacheClearRef.current === "persistent") {
     pendingImageCacheClearRef.current = null;
     imageByteCache.clear({ clearPersistent: true });
@@ -497,7 +496,7 @@ export function AuthenticatedWorkspace({
   const activeProjectId = activeId ? sessions.find((s) => s.id === activeId)?.projectId : undefined;
   const activeChatProject = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
   const chipsBoardProjectId = projectChipsBoardId({
-    demo, taskboardEnabled: TASKBOARD_ENABLED, chipsFlag: featureProbes.serverFeatures.chips, project: activeChatProject,
+    demo, taskboardEnabled: isTaskboardEnabled(featureProbes.serverFeatures), chipsFlag: featureProbes.serverFeatures.chips, project: activeChatProject,
   });
   const chipsProjectName = activeChatProject?.name ?? "";
 
@@ -567,7 +566,7 @@ export function AuthenticatedWorkspace({
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,
-    preferenceEffort: catalog.preferenceEffort, projectHome, publicCfg: effectivePublicCfg,
+    preferenceEffort: catalog.preferenceEffort, persistCollab: modelCollab.persistCollab, projectHome, publicCfg: effectivePublicCfg,
     queueModelPatch: sessionList.queueModelPatch, selectedSessionIdRef, sendImplicitRatingRef,
     sendScrollRef, serviceTier, sessionEffort, sessions, setActiveId, setBoardOpen, setBusy,
     setChatError, setCollabSaveError: modelCollab.setCollabSaveError, setCollabUi: modelCollab.setCollabUi,
@@ -1102,7 +1101,7 @@ export function AuthenticatedWorkspace({
   );
   const cardActions = useChatCardActions({
     identity: resolvedIdentity, systemActions, activeId, agent, authRef, chat, chipsBoardProjectId,
-    chipsProjectName, communityBlogEnabled: publicFlags.communityBlogEnabled, demo,
+    chipsProjectName, communityBlogEnabled: publicFlags.communityBlogEnabled, confirmDialog, demo,
     onCompactSession: demo || !activeId ? undefined : () => void handleCompactSession(),
     loadExactUserMessage: navActions.loadExactUserMessage,
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
@@ -1147,7 +1146,7 @@ export function AuthenticatedWorkspace({
   sendScrollRef.current = archiveScroll.scrollToBottomOnSend;
 
   const stopShortcutDialog = useStopShortcut({
-    enabled: navActions.inWorkspace && sending,
+    enabled: navActions.inWorkspace && sending, requireConfirm: swarmRunning,
     turnKey: `${activeId ?? "demo"}:${activeSess?._activeClientMessageId ?? "demo"}`,
     getStopAction: () => {
       if (demo) return cardActions.stopTurn;
@@ -1206,6 +1205,7 @@ export function AuthenticatedWorkspace({
     pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
     theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
     mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
+    serverFeatures: featureProbes.serverFeatures,
     changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
     overlays, projectOverlays, navActions, sessionList, chatProjects,
     openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView,
@@ -1367,7 +1367,7 @@ export function AuthenticatedWorkspace({
           deleteProjectConfirm={chatProjects.deleteProjectConfirm}
           loadArchivedSessions={sessionList.loadArchivedSessions}
           loadingArchived={sessionList.loadingArchived} prepareProjectBoard={prepareProjectBoard}
-          recipeSchedule={featureProbes.serverFeatures.recipeSchedule} openManage={navActions.openManage}
+          recipeSchedule={featureProbes.serverFeatures.recipeSchedule} serverFeatures={featureProbes.serverFeatures} openManage={navActions.openManage}
           chatMain={chatMain}
         />
       </main>

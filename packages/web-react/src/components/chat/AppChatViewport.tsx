@@ -269,14 +269,14 @@ function AppChatTimeline(
             ) : undefined
           }
         >
-          {historyError?.message || "加载失败，请重试。不会把已有会话显示成空白欢迎页。"}
+          {historyError?.message || "历史记录暂时无法加载，请重试（已有内容已保留）。"}
         </Alert>
       </div>
     );
   }
   if (props.showEmpty || historySurface === "empty") {
     return (
-      <LazyBoundary fallback={<div className="min-h-12" />}>
+      <LazyBoundary fallback={<div className="min-h-[76px] sm:h-[68px] sm:min-h-[68px]" />}>
         <EmptyStateLazy
           agent={props.agent}
           user={props.demo ? null : props.user}
