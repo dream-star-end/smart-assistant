@@ -115,3 +115,98 @@ test('status preserves the policy failure code after the final port diagnostics'
   const r = statusWithPolicyResult(17)
   assert.equal(r.status, 17, r.stderr + r.stdout)
 })
+
+function runAssertPersonalAlive(opts: {
+  activeOut: string
+  activeExit?: number
+  enabledOut: string
+  enabledExit?: number
+  curlCode?: string
+}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ocv5-personal-retired-'))
+  try {
+    writeFileSync(
+      path.join(dir, 'systemctl'),
+      `#!/usr/bin/env bash
+case "$1" in
+  is-active)
+    printf '%s' ${JSON.stringify(opts.activeOut)}
+    ${opts.activeOut ? 'printf "\\n"' : ''}
+    exit ${opts.activeExit ?? (opts.activeOut === 'active' ? 0 : 3)}
+    ;;
+  is-enabled)
+    printf '%s' ${JSON.stringify(opts.enabledOut)}
+    ${opts.enabledOut ? 'printf "\\n"' : ''}
+    exit ${opts.enabledExit ?? (opts.enabledOut === 'enabled' ? 0 : 1)}
+    ;;
+esac
+exit 1
+`,
+    )
+    chmodSync(path.join(dir, 'systemctl'), 0o755)
+    writeFileSync(
+      path.join(dir, 'curl'),
+      `#!/usr/bin/env bash
+printf '%s' ${JSON.stringify(opts.curlCode ?? '200')}
+`,
+    )
+    chmodSync(path.join(dir, 'curl'), 0o755)
+
+    const prelude = `
+set -euo pipefail
+PERSONAL_UNIT=openclaude.service
+PERSONAL_PORT=18789
+log() { printf '%s\\n' "$*"; }
+die() { printf 'DIE:%s\\n' "$*" >&2; exit 1; }
+`
+    return spawnSync(
+      'bash',
+      [
+        '-c',
+        `${prelude}${fnBody('assert_personal_alive')}\nassert_personal_alive\nprintf 'RETIRED=%s\\n' "$PERSONAL_UNIT_RETIRED"`,
+      ],
+      { env: { PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' },
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+describe('deploy-v5-selfhost.sh assert_personal_alive', () => {
+  test('skips legacy healthz check when personal unit is explicitly retired (disabled/masked/not-found + inactive)', () => {
+    for (const enabledOut of ['disabled', 'masked', 'not-found']) {
+      const r = runAssertPersonalAlive({ activeOut: 'inactive', enabledOut, curlCode: '000' })
+      assert.equal(r.status, 0, `${enabledOut}: ${r.stderr}`)
+      assert.match(r.stdout, /已停用退役/)
+      assert.match(r.stdout, /RETIRED=1/)
+    }
+  })
+
+  test('fails closed when personal unit is still enabled but inactive', () => {
+    const r = runAssertPersonalAlive({ activeOut: 'inactive', enabledOut: 'enabled' })
+    assert.notEqual(r.status, 0)
+    assert.match(r.stderr, /不是 active/)
+  })
+
+  test('fails closed when personal unit is disabled but failed (dirty crash state)', () => {
+    const r = runAssertPersonalAlive({ activeOut: 'failed', enabledOut: 'disabled' })
+    assert.notEqual(r.status, 0)
+    assert.match(r.stderr, /不是 active/)
+  })
+
+  test('fails closed when systemctl returns empty output', () => {
+    const r = runAssertPersonalAlive({ activeOut: '', enabledOut: '' })
+    assert.notEqual(r.status, 0)
+    assert.match(r.stderr, /不是 active/)
+  })
+
+  test('still requires 200 healthz whenever personal unit is active (even if disabled)', () => {
+    const ok = runAssertPersonalAlive({ activeOut: 'active', enabledOut: 'disabled', curlCode: '200' })
+    assert.equal(ok.status, 0, ok.stderr)
+    assert.match(ok.stdout, /RETIRED=0/)
+
+    const bad = runAssertPersonalAlive({ activeOut: 'active', enabledOut: 'enabled', curlCode: '503' })
+    assert.notEqual(bad.status, 0)
+    assert.match(bad.stderr, /healthz 不是 200/)
+  })
+})

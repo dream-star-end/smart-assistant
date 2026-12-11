@@ -641,10 +641,18 @@ port_in_use() {
   ss -H -ltn "sport = :$port" 2>/dev/null | grep -q .
 }
 
+PERSONAL_UNIT_RETIRED=0
 assert_personal_alive() {
-  local st code
+  local st en code
+  PERSONAL_UNIT_RETIRED=0
   st="$(systemctl is-active "$PERSONAL_UNIT" 2>/dev/null || true)"
-  [[ "$st" == active ]] || die "个人版 $PERSONAL_UNIT 不是 active(当前=${st:-<none>})。部署不得在个人版掉线时继续。补救: systemctl start $PERSONAL_UNIT 并确认 127.0.0.1:$PERSONAL_PORT/healthz 为 200。"
+  en="$(systemctl is-enabled "$PERSONAL_UNIT" 2>/dev/null || true)"
+  if [[ "$st" == inactive ]] && [[ "$en" == disabled || "$en" == masked || "$en" == not-found ]]; then
+    PERSONAL_UNIT_RETIRED=1
+    log "  - 个人版 $PERSONAL_UNIT 已停用退役(enabled=$en, active=$st)，跳过旧个人版存活检查"
+    return 0
+  fi
+  [[ "$st" == active ]] || die "个人版 $PERSONAL_UNIT 不是 active(当前=${st:-<none>}, enabled=${en:-<none>})。部署不得在个人版掉线时继续。补救: systemctl start $PERSONAL_UNIT 并确认 127.0.0.1:$PERSONAL_PORT/healthz 为 200。"
   code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PERSONAL_PORT}/healthz" || true)"
   [[ "$code" == 200 ]] || die "个人版 127.0.0.1:${PERSONAL_PORT}/healthz 不是 200(got=${code:-<empty>})。补救: 先恢复个人版再部署。"
 }
