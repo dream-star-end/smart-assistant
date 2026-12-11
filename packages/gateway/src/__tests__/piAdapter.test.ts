@@ -59,17 +59,24 @@ function handleCommand(cmd) {
   record({ event: 'cmd', cmd });
   const id = cmd.id;
   if (cmd.type === 'get_state') {
-    send({
-      id,
-      type: 'response',
-      command: 'get_state',
-      success: true,
-      data: {
-        sessionId,
-        sessionFile: '/tmp/fake-session.jsonl',
-        isStreaming: false,
-      },
-    });
+    const respond = () => {
+      send({
+        id,
+        type: 'response',
+        command: 'get_state',
+        success: true,
+        data: {
+          sessionId,
+          sessionFile: '/tmp/fake-session.jsonl',
+          isStreaming: false,
+        },
+      });
+    };
+    if (mode === 'slow-init') {
+      setTimeout(respond, 120);
+      return;
+    }
+    respond();
     return;
   }
 
@@ -817,6 +824,143 @@ describe('PiAdapter & piPlatform', () => {
       assert.equal(existsSync(sessFile), true, 'cleanup must never delete persistent sessions')
     } finally {
       rmSync(sandbox, { recursive: true, force: true })
+    }
+  })
+
+  it('9. preheat boots warm process without prompt, defers session_id until turn 1, and turn 1 reuses same process (0 respawn)', async () => {
+    const h = createHarness({ FAKE_PI_SESSION_ID: 'pi-preheat-warm-001' })
+    const adapter = h.makeAdapter({ model: 'pi-gemini-4-neon', effortLevel: 'high' })
+    const sessionIds: string[] = []
+    const spawns: Array<Record<string, unknown>> = []
+    adapter.on('session_id', (id: string) => sessionIds.push(id))
+    adapter.on('spawn', (info: Record<string, unknown>) => spawns.push(info))
+
+    try {
+      assert.equal(adapter.hasWarmProcess, false)
+      assert.equal(adapter.isRunning, false)
+      assert.equal(adapter.hasNativeConversationHistory, false)
+
+      const firstOutcome = await adapter.preheat({
+        reason: 'composer_focus',
+        model: 'pi-gemini-4-neon',
+        effort: 'high',
+      })
+      assert.equal(firstOutcome, undefined)
+      assert.equal(adapter.hasWarmProcess, true)
+      assert.equal(adapter.isRunning, false)
+      // Fresh preheat must NOT announce session_id or claim native history before turn 1!
+      assert.equal(adapter.nativeSessionId, null)
+      assert.equal(adapter.hasNativeConversationHistory, false)
+      assert.deepEqual(sessionIds, [])
+      assert.equal(spawns.length, 1)
+      assert.equal(spawns[0]?.preheated, true)
+
+      // Zero prompt commands issued during preheat (only get_state)
+      const logsAfterPreheat = h.readLogs()
+      assert.equal(logsAfterPreheat.filter((e) => e.event === 'spawn').length, 1)
+      assert.equal(
+        logsAfterPreheat.filter(
+          (e) => e.event === 'cmd' && (e.cmd as Record<string, unknown>).type === 'prompt',
+        ).length,
+        0,
+      )
+
+      // Repeating preheat with same fingerprint is idempotent -> already_running, zero extra spawn
+      const secondOutcome = await adapter.preheat({
+        reason: 'composer_input',
+        model: 'pi-gemini-4-neon',
+        effort: 'high',
+      })
+      assert.equal(secondOutcome, 'already_running')
+      assert.equal(h.readLogs().filter((e) => e.event === 'spawn').length, 1)
+
+      // Turn 1 claims the warm process with zero respawn and publishes the deferred session_id
+      const turn = adapter.submitTurn({
+        input: 'First turn on preheated Pi',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await turn.submitted
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Hello from Pi!')
+      assert.equal(
+        h.readLogs().filter((e) => e.event === 'spawn').length,
+        1,
+        'turn 1 must reuse preheated Pi process without respawning',
+      )
+      assert.equal(adapter.nativeSessionId, 'pi-preheat-warm-001')
+      assert.equal(adapter.hasNativeConversationHistory, true)
+      assert.deepEqual(sessionIds, ['pi-preheat-warm-001'])
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('10. preheat returns skipped_engine cleanly when Google AI Ultra auth is missing', async () => {
+    const h = createHarness({ OC_PI_SKIP_AUTH_PRECHECK: '0' })
+    const adapter = h.makeAdapter()
+
+    try {
+      const outcome = await adapter.preheat({ reason: 'session_open' })
+      assert.equal(outcome, 'skipped_engine')
+      assert.equal(adapter.hasWarmProcess, false)
+      assert.equal(h.readLogs().length, 0, 'must not spawn Pi CLI when auth is missing')
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('11. concurrent preheat + submitTurn shares the single booting warm process without double spawn', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'slow-init', FAKE_PI_SESSION_ID: 'pi-race-001' })
+    const adapter = h.makeAdapter({ model: 'pi-gemini-4-neon', effortLevel: 'high' })
+    const sessionIds: string[] = []
+    adapter.on('session_id', (id: string) => sessionIds.push(id))
+
+    try {
+      const preheatP = adapter.preheat({ reason: 'composer_focus' })
+      await new Promise((r) => setTimeout(r, 25))
+      const turn = adapter.submitTurn({
+        input: 'Sent while preheat is still booting',
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await Promise.all([preheatP, turn.submitted])
+      const summary = await turn.summary
+      assert.ok(summary)
+      assert.equal(summary.isError, false)
+      assert.equal(summary.assistantText, 'Hello from Pi!')
+      assert.equal(
+        h.readLogs().filter((e) => e.event === 'spawn').length,
+        1,
+        'concurrent preheat + submitTurn must share the single warm process',
+      )
+      assert.deepEqual(sessionIds, ['pi-race-001'])
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('12. shutdown during in-flight preheat cancels cleanly and leaves no warm process alive', async () => {
+    const h = createHarness({ FAKE_PI_MODE: 'slow-init', FAKE_PI_SESSION_ID: 'pi-cancel-001' })
+    const adapter = h.makeAdapter()
+
+    try {
+      const preheatP = adapter.preheat({ reason: 'session_open' })
+      await new Promise((r) => setTimeout(r, 25))
+      await adapter.shutdown()
+      await preheatP.catch(() => {})
+      assert.equal(adapter.hasWarmProcess, false)
+      assert.equal(adapter.nativeSessionId, null)
+    } finally {
+      await adapter.shutdown()
+      h.cleanup()
     }
   })
 })

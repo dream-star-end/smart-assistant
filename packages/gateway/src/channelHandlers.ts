@@ -1106,6 +1106,7 @@ export async function handleEnginePreheat(
       ...(validated.payload.effortLevel !== undefined ? { effortLevel: validated.payload.effortLevel } : {}),
       ...(validated.payload.workspaceMode ? { workspaceMode: validated.payload.workspaceMode } : {}),
       ...(validated.payload.codexRouteHint ? { codexRouteHint: validated.payload.codexRouteHint } : {}),
+      ...(validated.payload.reason ? { reason: validated.payload.reason } : {}),
     },
   ).catch((err) => {
     this.log.warn(

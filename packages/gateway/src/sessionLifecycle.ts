@@ -12,6 +12,7 @@ import {
   resolveMaxUnusedPreheats,
   resolveUnusedPreheatTtlMs,
   isRemotePreheatRunner,
+  hasLiveLocalProcess,
   shouldSkipPreheatDebounce,
   recordPreheatAttempt,
 } from './speculativePreheat.js'
@@ -413,7 +414,7 @@ export async function recyclePeerForRepoChange(
   //   CCB(SubprocessRunner)是 long-running:!isRunning ⇒ 进程已死,
   //   下次 submit() 会读最新 snapshot 起一个新 spawn,无需重置任何 in-memory 状态。
   const isCodex = session.providerTag === 'codex'
-  if (!session.runner.isRunning && !isCodex) {
+  if (!hasLiveLocalProcess(session.runner) && !isCodex) {
     return // 没活进程且非 codex,下次 submit 会自然读最新 snapshot
   }
 
@@ -460,7 +461,7 @@ export async function recyclePeerForRepoChange(
     }
     // shutdown 只在子进程实际存活时调;codex per-turn 在 turn 间 isRunning=false
     // 是常态,这里不应再 shutdown(否则 stop() 会试图 kill 一个不存在的 pid 浪费日志)。
-    if (session.runner.isRunning) {
+    if (hasLiveLocalProcess(session.runner)) {
       try {
         await session.runner.shutdown()
       } catch (err) {
@@ -490,7 +491,7 @@ export async function recyclePeerForRepoUnbind(
   if (!sessionKey) return
   const session = this.sessions.get(sessionKey)
   if (!session) return
-  if (!session.runner.isRunning) return
+  if (!hasLiveLocalProcess(session.runner)) return
 
   const prev = session.lock
   let release!: () => void
@@ -625,7 +626,7 @@ export async function runEvictionPass(this: SessionLifecycleHost): Promise<Evict
 
   const resident: AgentSession[] = []
   for (const s of this.sessions.values()) {
-    if (s.runner.isRunning) resident.push(s)
+    if (hasLiveLocalProcess(s.runner)) resident.push(s)
   }
   let residentCount = resident.length
   const evictable = resident
@@ -654,7 +655,7 @@ export async function runEvictionPass(this: SessionLifecycleHost): Promise<Evict
     const cand = evictable.shift()!
     const current = this.sessions.get(cand.sessionKey)
     // Re-check right before retiring so a newly started turn is never interrupted.
-    if (!current || current !== cand || !current.runner.isRunning || isSessionInFlightOrBusy(this, current)) {
+    if (!current || current !== cand || !hasLiveLocalProcess(current.runner) || isSessionInFlightOrBusy(this, current)) {
       continue
     }
     const reason = overCap && overMem ? 'memory+runner_cap' : overMem ? 'memory' : 'runner_cap'
