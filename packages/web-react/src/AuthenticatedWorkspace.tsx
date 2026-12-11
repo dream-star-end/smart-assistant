@@ -1146,7 +1146,7 @@ export function AuthenticatedWorkspace({
   sendScrollRef.current = archiveScroll.scrollToBottomOnSend;
 
   const stopShortcutDialog = useStopShortcut({
-    enabled: navActions.inWorkspace && sending, requireConfirm: swarmRunning,
+    enabled: navActions.inWorkspace && sending,
     turnKey: `${activeId ?? "demo"}:${activeSess?._activeClientMessageId ?? "demo"}`,
     getStopAction: () => {
       if (demo) return cardActions.stopTurn;
