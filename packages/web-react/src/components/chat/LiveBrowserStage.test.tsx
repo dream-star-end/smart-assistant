@@ -906,7 +906,7 @@ describe("LiveBrowserStage", () => {
     sendActionMock.mockResolvedValueOnce({ ...ACTIVE_STATE, humanTakeover: false });
     fireEvent.click(screen.getByTestId("live-browser-takeover-btn"));
     await waitFor(() =>
-      expect(screen.getByTestId("live-browser-status")).toHaveTextContent("兼容接管（无独占锁）"),
+      expect(screen.getByTestId("live-browser-status")).toHaveTextContent("已接管（多人同时操作时可能互相覆盖）"),
     );
   });
 

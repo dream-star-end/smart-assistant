@@ -43,14 +43,8 @@ import {
   tryHandleControlReadOrOps,
 } from './edgeServerHandlers.js'
 import {
-  type EdgeMetaEnvelopeExt,
-  extractAllowIndexingFromHeader,
-  extractSubdomainSlug,
-  isSiteIndexingAllowed,
-  parseCookies,
-  renderStatusHtml,
-  renderUnlockHtml,
-  sanitizeRedirectTarget,
+  type EdgeMetaEnvelopeExt, SITE_DB_MAX_BACKUP_BYTES, extractAllowIndexingFromHeader, extractSubdomainSlug,
+  isSiteIndexingAllowed, parseCookies, renderStatusHtml, renderUnlockHtml, sanitizeRedirectTarget,
   sitePreviewBridgeScript,
 } from './edgeSharedTypes.js'
 import { computeEnvMapDigest, sealEdgeEnvMap, unsealEdgeEnvMap } from './envCrypto.js'
@@ -418,11 +412,13 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
     }
 
     const { slug, apiVersion, kind } = route
-    const isBundlePut = method === 'PUT' && kind === 'site'
-    const body = await readBodyLimited(
-      req,
-      isBundlePut ? maxSiteBytes + 4 * 1024 * 1024 : MAX_CONTROL_JSON_BYTES,
-    )
+    const maxBodyBytes =
+      method === 'PUT' && kind === 'site'
+        ? maxSiteBytes + 4 * 1024 * 1024
+        : method === 'POST' && kind === 'db-restore'
+          ? SITE_DB_MAX_BACKUP_BYTES
+          : MAX_CONTROL_JSON_BYTES
+    const body = await readBodyLimited(req, maxBodyBytes)
     const verified = verifyEdgeHeaders({
       secret: opts.secret,
       method,

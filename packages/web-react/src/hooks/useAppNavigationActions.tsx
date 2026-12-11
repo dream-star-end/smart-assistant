@@ -17,7 +17,7 @@ import type { PrefsView } from "../lib/modelPreferences";
 import { type ManageTab, normalizeManageTab } from "../lib/manageTabs";
 import type { OrgSection } from "../components/org/orgShared";
 import { type ProductFeatureId, type ProductCapability, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import { isTaskboardEnabled } from "../lib/taskboardFeature";
 import { resolveTutorialAction } from "../lib/tutorialActions";
 import type { TutorialCase } from "../lib/tutorialCaseCatalog";
 import type { Agent } from "../lib/agents";
@@ -374,7 +374,7 @@ export function useAppNavigationActions({
       orgRole: user?.org?.role ?? null,
       // 商业构建关掉任务面板时「任务面板」教程的 CTA 不再可点却什么都不发生（tutorials TU-32）；
       // 与下方 runTutorialAction 的 taskboard 分支同一开关。
-      taskboardEnabled: TASKBOARD_ENABLED,
+      taskboardEnabled: isTaskboardEnabled(),
     }),
     [inWorkspace, image2Available, user?.org?.role],
   );
@@ -459,7 +459,7 @@ export function useAppNavigationActions({
           openOrg(destination.section);
           break;
         case "taskboard":
-          if (TASKBOARD_ENABLED) {
+          if (isTaskboardEnabled()) {
             setCollapsed(false);
             setBoardOpen(true);
           }

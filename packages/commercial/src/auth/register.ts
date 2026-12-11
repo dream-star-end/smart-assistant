@@ -34,6 +34,7 @@ import { verifyTurnstile, TurnstileError, resolveTurnstileBypass } from "./turns
 import type { Mailer } from "./mail.js";
 import { renderVerifyEmail } from "./verifyEmailTemplate.js";
 import { claimRegistrationIpSlot } from "./registrationIpCap.js";
+import { validClientIp } from "./clientIp.js";
 
 /** RFC 5322 简化邮箱正则,长度 ≤ 254(05-SEC §7) */
 const emailSchema = z
@@ -130,6 +131,8 @@ export interface RegisterDeps {
    * 缺省(undefined / []) → 不做黑名单判定,放行所有合法域名。
    */
   emailDomainBlocklist?: readonly string[];
+  /** 企业邀请码注册标识:已校验邀请码时免除纯 IP 封顶限制。 */
+  enterpriseInvite?: boolean;
 }
 
 export interface RegisterResult {
@@ -205,6 +208,7 @@ export function isEmailDomainBlocked(
 /** Internal normal-registration core; register() owns validation, transaction and mail policy. */
 async function insertUnverifiedAccount(client: PoolClient, input: {
   remoteIp?: string;
+  enterpriseInvite?: boolean;
   email: string;
   passwordHash: string;
   verificationHash: string;
@@ -212,7 +216,11 @@ async function insertUnverifiedAccount(client: PoolClient, input: {
   display_name?: string;
   terms_version?: string;
 }): Promise<string> {
-  if (!(await claimRegistrationIpSlot(client, input.remoteIp))) {
+  if (
+    !(await claimRegistrationIpSlot(client, input.remoteIp, {
+      enterpriseInvite: input.enterpriseInvite,
+    }))
+  ) {
     throw new RegisterError("IP_REGISTRATION_LIMIT", "该网络注册的账号数已达上限");
   }
   // INSERT user;email UNIQUE 约束撞了会抛 23505。
@@ -229,7 +237,13 @@ async function insertUnverifiedAccount(client: PoolClient, input: {
      VALUES ($1, $2, $3, NOW(), 'migrated',
              $4, CASE WHEN $4::text IS NULL THEN NULL ELSE NOW() END, $5::inet)
      RETURNING id::text AS id`,
-    [input.email, input.passwordHash, input.display_name ?? null, input.terms_version ?? null, input.remoteIp],
+    [
+      input.email,
+      input.passwordHash,
+      input.display_name ?? null,
+      input.terms_version ?? null,
+      validClientIp(input.remoteIp),
+    ],
   );
   const uid = ins.rows[0].id;
   await client.query(
@@ -314,8 +328,14 @@ export async function register(
   let userId: string;
   try {
     userId = await tx<string>(async (client) => {
-      return insertUnverifiedAccount(client, { ...input, passwordHash,
-        verificationHash: verify.hash, expiresAtIso, remoteIp: deps.remoteIp });
+      return insertUnverifiedAccount(client, {
+        ...input,
+        passwordHash,
+        verificationHash: verify.hash,
+        expiresAtIso,
+        remoteIp: deps.remoteIp,
+        enterpriseInvite: deps.enterpriseInvite,
+      });
     });
   } catch (err) {
     // pg 唯一约束冲突

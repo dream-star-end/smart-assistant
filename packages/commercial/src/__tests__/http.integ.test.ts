@@ -341,21 +341,25 @@ describe("commercial HTTP router (integ)", () => {
     assert.equal(r.status, 401);
   });
 
-  test("POST /api/auth/register: 4th account from one client IP → 403 IP_REGISTRATION_LIMIT", async (t) => {
+  test("POST /api/auth/register: 21st account within 24h from one client IP → 403 IP_REGISTRATION_LIMIT", async (t) => {
     if (skipIfMissing(t)) return;
     const from = { "X-Forwarded-For": "203.0.113.50" };
+    for (let i = 1; i <= 19; i++) {
+      await query(
+        `INSERT INTO users(email, password_hash, registration_ip) VALUES ($1, 'x', $2::inet)`,
+        [`ipcap-seed-${i}@example.com`, "203.0.113.50"],
+      );
+    }
     const body = (n: number) => ({
       email: `ipcap${n}@example.com`,
       password: "ipcap good password",
       turnstile_token: "tok",
     });
-    for (const n of [1, 2, 3]) {
-      assert.equal((await postJson("/api/auth/register", body(n), from)).status, 201);
-    }
-    const refused = await postJson("/api/auth/register", body(4), from);
+    assert.equal((await postJson("/api/auth/register", body(20), from)).status, 201);
+    const refused = await postJson("/api/auth/register", body(21), from);
     assert.equal(refused.status, 403);
     assert.equal((refused.json.error as { code?: string }).code, "IP_REGISTRATION_LIMIT");
-    const otherIp = await postJson("/api/auth/register", body(5), { "X-Forwarded-For": "203.0.113.51" });
+    const otherIp = await postJson("/api/auth/register", body(22), { "X-Forwarded-For": "203.0.113.51" });
     assert.equal(otherIp.status, 201);
   });
 

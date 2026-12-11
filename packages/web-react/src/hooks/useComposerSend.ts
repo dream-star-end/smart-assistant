@@ -14,6 +14,7 @@ import type { RoundtableHandoffPayload } from "@openclaude/protocol/roundtableTy
 import { type ServiceTier, normalizeServiceTierForModel } from "@openclaude/protocol/serviceTiers";
 import { cursorModelSupportsContextTier, isCodexEngineModel } from "@openclaude/protocol/engineModels";
 import { parseSwarmSlashCommand } from "@openclaude/protocol/swarmTypes";
+import { parseCollabSlashCommand } from "../components/chat/composerSteeringHelper";
 import { canBypassSameModelSwitchAuthorization } from "../lib/chat/socket/pureHelpers";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
@@ -96,6 +97,7 @@ export type ComposerSendInput = {
   models: PublicModel[];
   newSessionInProject: (projectId: string) => void;
   preferenceEffort: PreferenceEffort | undefined;
+  persistCollab?: (mode: CollabMode) => Promise<void> | void;
   projectHome: ProjectRoute | null;
   promoteDraftCollab: (sessionId: string, state?: CollabUiState, persist?: boolean) => void;
   publicCfg: PublicConfig | null;
@@ -148,6 +150,7 @@ export function useComposerSend({
   models,
   newSessionInProject,
   preferenceEffort,
+  persistCollab,
   projectHome,
   promoteDraftCollab,
   publicCfg,
@@ -207,6 +210,26 @@ export function useComposerSend({
       roundtableHandoff?: RoundtableHandoffPayload,
     ) => {
       setChatError(null);
+      const collabSlash = !imageEdit ? parseCollabSlashCommand(text) : null;
+      if (collabSlash && !collabSlash.restText && !media?.length) {
+        if (!demo) {
+          if (persistCollab) void persistCollab(collabSlash.mode);
+          else setCollabUi((prev) => ({ ...prev, mode: collabSlash.mode }));
+        }
+        const label = collabSlash.mode === "advisor" ? "顾问模式" : collabSlash.mode === "team" ? "圆桌模式" : "单人模式";
+        toast(`已切换为${label}`, "info");
+        return true;
+      }
+      if (collabSlash) {
+        text = collabSlash.restText;
+        if (!demo) {
+          if (persistCollab) void persistCollab(collabSlash.mode);
+          else setCollabUi((prev) => ({ ...prev, mode: collabSlash.mode }));
+        }
+      }
+      const effectiveInitialCollab: CollabUiState = collabSlash
+        ? { ...collabUi, mode: collabSlash.mode }
+        : collabUi;
       const visibleText = displayText ?? text;
       const sessionTitle = sessionTitleFromText(visibleText);
 
@@ -244,9 +267,7 @@ export function useComposerSend({
         return false;
       }
       const sendProjectId = target ? target.projectId : draftProjectRef.current;
-      // 隐式负反馈（改写重发）：发送前用**当前会话**的现有消息判定「5min 内高相似改写」——
-      // 命中即对被改写轮的末条 assistant 静默记 implicit down（空会话无历史 → 命中不了）。
-      // 现场取消息（sockRef.current === chat，稳定句柄）而非捕获每帧刷新的 wsMessages。
+      // 隐式负反馈：发送前检查当前会话 5min 内高相似改写重发。
       if (!target) {
         const rewriteTarget = findRewriteTarget(
           sockRef.current?.getMessages(activeId) ?? [],
@@ -275,9 +296,9 @@ export function useComposerSend({
         recoveryIdentityIsCurrent();
       if (!originalSessionId) stopPreparing();
       const recovery = activeExpertTeam
-        ? { state: collabUi, recoveredAdvisor: false }
+        ? { state: effectiveInitialCollab, recoveredAdvisor: false }
         : await runPrepareAdvisorSend({
-            agentId: agent.id, original: collabUi, auth, sessionId: originalSessionId,
+            agentId: agent.id, original: effectiveInitialCollab, auth, sessionId: originalSessionId,
             parentEngine: models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine,
             isCurrent: recoveryIdentityIsCurrent,
             update: (state, recovered) => {
@@ -298,10 +319,8 @@ export function useComposerSend({
           ownerUserId: currentUser.id,
           updatedAt: new Date().toISOString(),
           messageCount: 0,
-          // 项目下新建：草稿建行即归属目标项目（侧栏首帧正确分组；服务端归属在下方首发收尾 PATCH）。
+          // 项目下新建：草稿建行即归属目标项目，首发定格会话模型。
           ...(sendProjectId ? { projectId: sendProjectId } : {}),
-          // 首发定格会话模型:当前有效模型(含空态显式选择)落为该会话的 per-session 选择,
-          // 之后 default_model 变更/其它会话换模都不影响它。
           ...(modelId ? { modelId } : {}),
         };
         // 显式档位选择存在才落地(未选择 = 继续继承全局偏好,不写键)。
@@ -492,13 +511,7 @@ export function useComposerSend({
         // 与 selectModel 共用 queueModelPatch 同会话单飞队列/水位，避免首发在途 PATCH 后落库覆盖用户随后的显式换模。
         if (!demo) queueModelPatch(sessionId, modelId);
       }
-      // model / effortLevel 都是 inbound.message 顶层路由字段。用户未设置 effort 或
-      // 当前模型不支持时省略(null=显式清除回模型默认),让模型沿用自身默认。
-      // effort 来源:本会话显式选择(sessionEffort,聊天头档位选择器)优先,缺省回落
-      // 用户全局偏好(preferences.default_effort);effortForModel 负责按当前执行模型
-      // 的支持集过滤(不支持 → null 发送,不硬塞)。
-      // media：已上传附件（图片/文件等），随 inbound.message.content.media 发送。
-      // teamMode 只对 main 队长生效(其它 agent 无委派语义),故非 main 恒 false。
+      // model / effortLevel / media / teamMode 随 inbound.message 发送（仅 main 队长启用 teamMode）。
       if (!target || target.sessionId === selectedSessionIdRef.current) {
         sendScrollRef?.current?.();
       }
@@ -587,41 +600,14 @@ export function useComposerSend({
     // teamMode 不再入依赖:自 08326136f 起 send 只从 collabUi/collabMode 取模式(sendCollabFields),
     // 不读 teamMode 本身(OCV5-376)。user / sessions 经 ref 读取以稳定 send 与下游 cardCallbacks 引用。
     [
-      activeExpertTeam,
-      activeId,
-      authorizeSwitch,
-      draftSessionId,
-      stopPreparing,
-      auth,
-      demo,
-      agent,
-      modelId,
-      swarmMode,
-      models,
-      preferenceEffort,
-      sessionEffort,
-      contextTier,
-      serviceTier,
-      collabUi,
-      collabAsDefault,
-      setSessions,
-      setActiveId,
-      applyCollabDoc,
-      promoteDraftCollab,
-      queueModelPatch,
-      toast,
-      setDraftProject,
+      activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
+      agent, modelId, swarmMode, models, preferenceEffort, persistCollab, sessionEffort,
+      contextTier, serviceTier, collabUi, collabAsDefault, setSessions, setActiveId,
+      applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,
     ],
   );
 
-  // 项目主页「在 X 里开始…」/ 快捷开始：先进入该项目的空白草稿，再在草稿就位后发送首条消息。
-  // 不能与 newSessionInProject 同一拍调用 send：send 同步读 draftProjectRef，但 activeId、模型、
-  // 思考档位、上下文档位、团队模式都取自闭包；它们由「activeId 变化」触发的 effect 重置为新会话
-  // 的默认值，同一轮 effect 里拿到的 send 仍是旧会话的配置(会把旧会话的模型定格进新会话)。
-  // 所以分两拍：①草稿就位(对话工作区 + 无选中 + 草稿归属该项目)时只「上膛」——此时各重置 effect
-  // 的 setState 与上膛同批提交；②下一次渲染后的 effect 用新的 send 发送，与手动新建会话后再发一致。
-  // nonce 保证只发一次；任一拍发现草稿不在(用户已走开 / 未登录 newSession 直接返回)即丢弃，
-  // 不把消息发进别的会话。
+  // 项目主页快捷开始：先进入该项目空白草稿，等 activeId 重置后再发送首条消息，避免沿用旧会话模型配置。
   const [pendingProjectStart, setPendingProjectStart] = useState<
     { projectId: string; text: string; nonce: number; armed: boolean } | null
   >(null);

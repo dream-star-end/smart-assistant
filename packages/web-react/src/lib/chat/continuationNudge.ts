@@ -9,14 +9,16 @@
 /** 原文(trim 后)超过这个长度就不当催促看,哪怕归一化后命中词表。 */
 export const NUDGE_MAX_CHARS = 20;
 
-const NUDGE_WORDS: ReadonlySet<string> = new Set([
+export const CONTINUATION_NUDGE_TOKENS: ReadonlySet<string> = new Set([
   "继续", "请继续", "继续吧", "继续啊", "继续呀", "接着", "接着来", "接着做", "接着写", "接着说",
   "往下", "往下写", "然后呢", "下一步",
   "go", "goon", "continue", "keepgoing", "next",
   "在吗", "还在吗", "在不在", "好了吗", "好了没", "完成了吗", "做完了吗", "怎么样了",
   "进度呢", "进度如何", "有结果吗",
-  "卡住了", "卡住了吗", "卡了吗", "动了吗", "还在跑吗", "人呢", "hello", "hi", "ping", "1",
+  "卡住了", "卡住了吗", "卡了吗", "动了吗", "还在跑吗", "人呢", "hello", "hi", "ping",
 ]);
+
+const NUDGE_WORDS = CONTINUATION_NUDGE_TOKENS;
 
 /** 纯标点催促:「？」「……」「!!」「~」。 */
 const PUNCT_ONLY = /^[?？.。…!！~～\s]+$/u;

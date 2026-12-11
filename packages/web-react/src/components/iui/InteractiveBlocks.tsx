@@ -266,7 +266,25 @@ export function FormBlock({ spec, notes, streaming, readOnly, nested }: BlockPro
   const [sent, setSent] = useState(false);
   const locked = sent || !!readOnly || streaming;
   const missing = spec.fields.filter((f) => f.required && !isFilled(values[f.id] ?? ""));
-  const canSend = !locked && !!sendUserText && !busy && missing.length === 0 && spec.fields.some((f) => isFilled(values[f.id] ?? ""));
+  const hasAnyFilled = spec.fields.some((f) => isFilled(values[f.id] ?? ""));
+  const canSend = !locked && !!sendUserText && !busy && missing.length === 0 && hasAnyFilled;
+  const disabledHint =
+    !sent && !readOnly && !streaming && !canSend
+      ? !sendUserText
+        ? reason
+          ? chatInteractionUnavailableText(reason)
+          : null
+        : busy
+          ? "等待当前回合结束后可提交"
+          : missing.length > 0
+            ? `请先填写必填项：${missing
+                .slice(0, 3)
+                .map((f) => f.label)
+                .join("、")}${missing.length > 3 ? ` 等 ${missing.length} 项` : ""}`
+            : !hasAnyFilled
+              ? "请至少填写一项内容后再提交"
+              : null
+      : null;
   const set = (id: string, v: FormValue) => setValues((s) => ({ ...s, [id]: v }));
   return (
     <Frame kind="form" title={spec.title} subtitle={spec.subtitle} notes={notes} streaming={streaming} nested={nested}>
@@ -379,7 +397,7 @@ export function FormBlock({ spec, notes, streaming, readOnly, nested }: BlockPro
               {spec.submit}
             </button>
           )}
-          {!sent && !readOnly && !streaming && !sendUserText && reason && <span className="oc-iui-hint">{chatInteractionUnavailableText(reason)}</span>}
+          {disabledHint && <span className="oc-iui-hint">{disabledHint}</span>}
         </div>
       </form>
     </Frame>

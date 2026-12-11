@@ -124,14 +124,15 @@ describe("Composer 两行式布局", () => {
 describe("Composer Esc 取消引用", () => {
   const replyTo = { messageId: "m1", role: "assistant" as const, text: "被引用的回答" };
 
-  test("textarea 内按 Esc 取消引用;生成中不拦截", () => {
+  test("textarea 内按 Esc 优先取消引用（生成中同样优先取消引用并阻止触发全局 stop）", () => {
     const onCancelReply = vi.fn();
     const { rerender } = render(<Composer onSend={() => {}} replyTo={replyTo} onCancelReply={onCancelReply} />);
     fireEvent.keyDown(screen.getByLabelText("消息输入框"), { key: "Escape" });
     expect(onCancelReply).toHaveBeenCalledTimes(1);
     rerender(<Composer busy onSend={() => {}} onStop={() => {}} replyTo={replyTo} onCancelReply={onCancelReply} />);
-    fireEvent.keyDown(screen.getByLabelText("消息输入框"), { key: "Escape" });
-    expect(onCancelReply).toHaveBeenCalledTimes(1);
+    const prevented = !fireEvent.keyDown(screen.getByLabelText("消息输入框"), { key: "Escape" });
+    expect(prevented).toBe(true);
+    expect(onCancelReply).toHaveBeenCalledTimes(2);
   });
 
   test("无引用时 Esc 不报错也不调用", () => {

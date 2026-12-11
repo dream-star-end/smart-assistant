@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
 import { resolveSiteEditTarget } from "../../hooks/useAppWorkspaceState";
 import { DEFAULT_AGENT } from "../../lib/agents";
-import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
+import {
+  isConnectorsFeatureEnabled,
+  isOrgFeatureEnabled,
+  isSitesFeatureEnabled,
+  isTaskboardEnabled,
+} from "../../lib/taskboardFeature";
 import { resolveTutorialAction } from "../../lib/tutorialActions";
 import type { ChatProject, Message, Session } from "../../lib/types";
 import type { ProjectRoute } from "../../hooks/useAppRoute";
@@ -143,7 +148,7 @@ function AppProjectHomeBranch(
         onOpenMobileNav={() => props.setMobileNavOpen(true)}
         onLoadArchived={() => void props.loadArchivedSessions()}
         onPrepareBoard={
-          demo || !TASKBOARD_ENABLED || !homeProject.boardProjectId
+          demo || !isTaskboardEnabled(props.serverFeatures) || !homeProject.boardProjectId
             ? undefined
             : () => props.prepareProjectBoard(homeProject.boardProjectId as string)
         }
@@ -243,8 +248,8 @@ function renderTaskboardOrSitesBranch(
   props: AppWorkspaceMainBranchProps,
   withBackToChat: (node: ReactNode) => ReactNode,
 ): ReactNode | null {
-  const { views, demo, auth, sessions, projects } = props;
-  if (TASKBOARD_ENABLED && props.boardOpen && !demo && auth) {
+  const { views, demo, auth, sessions, projects, serverFeatures } = props;
+  if (isTaskboardEnabled(serverFeatures) && props.boardOpen && !demo && auth) {
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.TaskboardView
@@ -280,7 +285,7 @@ function renderTaskboardOrSitesBranch(
       </LazyBoundary>,
     );
   }
-  if (props.sitesOpen && !demo && auth) {
+  if (isSitesFeatureEnabled(serverFeatures) && props.sitesOpen && !demo && auth) {
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.SitesWorkspaceView
@@ -382,6 +387,7 @@ function renderCatalogWorkspacesBranch(
         </LazyBoundary>,
       );
     }
+    if (!isConnectorsFeatureEnabled(props.serverFeatures)) return null;
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.PluginsWorkspaceView
@@ -425,7 +431,7 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
   const catalog = renderCatalogWorkspacesBranch(props, withBackToChat);
   if (catalog) return catalog;
 
-  if (props.orgOpen && !demo && views.OrgWorkspaceView) {
+  if (isOrgFeatureEnabled(props.serverFeatures) && props.orgOpen && !demo && views.OrgWorkspaceView) {
     const OrgView = views.OrgWorkspaceView;
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>

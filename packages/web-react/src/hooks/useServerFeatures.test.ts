@@ -3,7 +3,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../lib/authSession";
 import { fileCardSniffEnabled } from "../lib/chat/download";
 import { clearServerFeaturesSnapshot } from "../lib/serverFeaturesSnapshot";
-import { isTaskboardEnabled, TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import {
+  isConnectorsFeatureEnabled,
+  isOrgFeatureEnabled,
+  isSitesFeatureEnabled,
+  isTaskboardEnabled,
+  TASKBOARD_ENABLED,
+} from "../lib/taskboardFeature";
 import {
   SERVER_FEATURES_OFF,
   SERVER_FEATURES_POLL_INTERVAL_MS,
@@ -346,5 +352,30 @@ describe("useServerFeatures", () => {
     expect(h.result.current).toEqual(SERVER_FEATURES_OFF);
     expect(getServerFeaturesSnapshot()).toBeNull();
     expect(fileCardSniffEnabled()).toBe(false);
+  });
+
+  test("hydrates optional runtime capability gates (sites, connectors/plugins, org) for standalone Gateway", async () => {
+    const fetchMock = vi.fn(async () =>
+      json({
+        features: {
+          chips: false,
+          taskboard: false,
+          sites: false,
+          connectors: false,
+          org: false,
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const h = renderHook(() => useServerFeatures(auth, false));
+    await waitFor(() => expect(isSitesFeatureEnabled(h.result.current)).toBe(false));
+    expect(isTaskboardEnabled(h.result.current)).toBe(false);
+    expect(isConnectorsFeatureEnabled(h.result.current)).toBe(false);
+    expect(isOrgFeatureEnabled(h.result.current)).toBe(false);
+    // Snapshot readers with no argument also observe the hydrated runtime flags
+    expect(isSitesFeatureEnabled()).toBe(false);
+    expect(isConnectorsFeatureEnabled()).toBe(false);
+    expect(isOrgFeatureEnabled()).toBe(false);
   });
 });

@@ -729,7 +729,7 @@ describe('handleGetSessionGithubSelection', () => {
   test('invalid session_id → 400', async () => {
     const token = await signUserJwt('7')
     const req = makeReq({
-      url: '/api/me/sessions/short/github-selection',
+      url: '/api/me/sessions/bad$sid!/github-selection',
       authorization: `Bearer ${token}`,
     })
     const fakeRes = makeRes()
@@ -740,6 +740,29 @@ describe('handleGetSessionGithubSelection', () => {
       (err: unknown) =>
         err instanceof Error && (err as { code?: string }).code === 'INVALID_SESSION_ID',
     )
+  })
+
+  test('ODF-15: accepts colon/dot composite sessionId up to 128 chars', async () => {
+    const token = await signUserJwt('7')
+    const compositeSid = `agent:main:web:dm:${'x'.repeat(100)}.v1`
+    assert.ok(compositeSid.length <= 128)
+    const req = makeReq({
+      url: `/api/me/sessions/${encodeURIComponent(compositeSid)}/github-selection`,
+      authorization: `Bearer ${token}`,
+    })
+    const fakeRes = makeRes()
+    let seenSid = ''
+    await handleGetSessionGithubSelection(req, fakeRes.res, makeCtx(), makeDeps(), {
+      poolFactory: () =>
+        ({
+          query: async (_sql: string, params: unknown[]) => {
+            seenSid = String(params[1] ?? '')
+            return { rows: [], rowCount: 0 }
+          },
+        }) as unknown as Pool,
+    })
+    assert.equal(fakeRes.statusCode, 200)
+    assert.equal(seenSid, compositeSid)
   })
 })
 

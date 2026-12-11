@@ -13,7 +13,13 @@ import type { Agent } from "../lib/agents";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import type { ManageTab } from "../lib/manageTabs";
 import type { ProductCapability, ProductFeatureId } from "../lib/productCapabilities";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import {
+  type RuntimeCapabilityFlags,
+  isConnectorsFeatureEnabled,
+  isOrgFeatureEnabled,
+  isSitesFeatureEnabled,
+  isTaskboardEnabled,
+} from "../lib/taskboardFeature";
 import type { TutorialActionContext } from "../lib/tutorialActions";
 import type { TutorialCase, TutorialCaseId } from "../lib/tutorialCaseCatalog";
 import type { AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../lib/types";
@@ -365,19 +371,27 @@ export type AppWorkspaceMainBranchProps = {
   loadingArchived: boolean;
   prepareProjectBoard: (boardProjectId: string) => Promise<boolean>;
   recipeSchedule: boolean;
+  serverFeatures?: RuntimeCapabilityFlags | null;
   openManage: (tab: ManageTab) => void;
   chatMain: ReactNode;
 };
 
 function hasSecondaryWorkspaceView(props: AppWorkspaceMainBranchProps): boolean {
-  const { demo, auth, homeProject, projectHome } = props;
+  const { demo, auth, homeProject, projectHome, serverFeatures } = props;
   if (homeProject && projectHome) return true;
   if (demo) return false;
-  if (props.expertsOpen || props.pluginsSkillsOpen || props.orgOpen) return true;
+  if (props.expertsOpen) return true;
+  if (
+    props.pluginsSkillsOpen &&
+    (props.pluginsSkillsTab === "skills" || isConnectorsFeatureEnabled(serverFeatures))
+  ) {
+    return true;
+  }
+  if (props.orgOpen && isOrgFeatureEnabled(serverFeatures)) return true;
   if (!auth) return false;
   return Boolean(
-    (TASKBOARD_ENABLED && props.boardOpen) ||
-      props.sitesOpen ||
+    (isTaskboardEnabled(serverFeatures) && props.boardOpen) ||
+      (isSitesFeatureEnabled(serverFeatures) && props.sitesOpen) ||
       props.libraryOpen ||
       props.automationsOpen ||
       props.memoryOpen,

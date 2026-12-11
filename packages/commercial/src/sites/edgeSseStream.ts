@@ -549,6 +549,58 @@ async function runTask(initMsg) {
       }
     }
 
+    if (initMsg.mode === 'db-restore') {
+      const maxBackupBytes = Number(initMsg.maxBackupBytes) || ${SITE_DB_MAX_BACKUP_BYTES};
+      const maxPageCount = Number(initMsg.maxPageCount) || ${SITE_DB_MAX_PAGE_COUNT};
+      const uploadPath = '/site/data/upload.sqlite', cleanPath = '/site/data/site.db';
+      let st;
+      try { st = fs.lstatSync(uploadPath); } catch {
+        writeFrame({ type: 'error', code: 'INVALID_SQLITE', message: '未找到待恢复的数据库上传文件' }); process.exit(0);
+      }
+      if (st.isSymbolicLink() || !st.isFile() || st.size < 100 || st.size > maxBackupBytes) {
+        const over = st.size > maxBackupBytes;
+        writeFrame({ type: 'error', code: over ? 'BACKUP_TOO_LARGE' : 'INVALID_SQLITE', message: over ? '备份文件超出大小限制' : '无效的 SQLite 备份文件' });
+        process.exit(0);
+      }
+      const hdr = Buffer.alloc(16), rfd = fs.openSync(uploadPath, 'r');
+      try { fs.readSync(rfd, hdr, 0, 16, 0); } finally { fs.closeSync(rfd); }
+      if (!hdr.equals(Buffer.from('SQLite format 3\\0', 'ascii'))) {
+        writeFrame({ type: 'error', code: 'INVALID_SQLITE', message: '文件头魔数校验失败：非标准 SQLite 3 数据库' });
+        process.exit(0);
+      }
+      try {
+        const Ctor = loadSqliteCtor();
+        dbInstance = new Ctor(uploadPath, { readonly: true, fileMustExist: true, timeout: 5000 });
+        dbInstance.pragma('query_only = ON');
+        const pageCount = Number(dbInstance.pragma('page_count', { simple: true }));
+        const pageSize = Number(dbInstance.pragma('page_size', { simple: true }));
+        if (!Number.isFinite(pageCount) || pageCount < 0 || pageCount > maxPageCount || (Number.isFinite(pageSize) && pageCount * pageSize > maxBackupBytes)) {
+          writeFrame({ type: 'error', code: 'DB_TOO_LARGE', message: '数据库页数超过单站容量上限（最大 ' + maxPageCount + ' 页）' });
+          process.exit(0);
+        }
+        const qc = dbInstance.pragma('quick_check(1)');
+        const qcVal = Array.isArray(qc) && qc.length === 1 && qc[0] && typeof qc[0] === 'object' ? String(Object.values(qc[0])[0] || '').toLowerCase() : '';
+        if (qcVal !== 'ok') {
+          writeFrame({ type: 'error', code: 'DB_CORRUPT', message: '数据库完整性校验失败（文件可能已损坏）' });
+          process.exit(0);
+        }
+        const tableCount = Number(((dbInstance.prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get()) || {}).cnt || 0);
+        await dbInstance.backup(cleanPath);
+        dbInstance.close(); dbInstance = null;
+        const cleanSt = fs.lstatSync(cleanPath);
+        if (cleanSt.isSymbolicLink() || !cleanSt.isFile() || cleanSt.size > maxBackupBytes) {
+          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '恢复导出后的数据库超出大小限制' });
+          process.exit(0);
+        }
+        for (const suf of ['-wal', '-shm', '-journal']) { try { fs.unlinkSync(cleanPath + suf); } catch {} }
+        writeFrame({ type: 'result', payload: { ok: true, sizeBytes: cleanSt.size, pageCount, tableCount } });
+        process.exit(0);
+      } catch (err) {
+        writeFrame({ type: 'error', code: 'DB_CORRUPT', message: '无效或损坏的 SQLite 数据库: ' + String((err && err.message) || '校验失败') });
+        process.exit(0);
+      }
+    }
+
     globalThis.fetch = sandboxFetch;
     const unwrapParams = (p) => (p.length === 1 && Array.isArray(p[0]) ? p[0] : p);
     const dbHelper = {

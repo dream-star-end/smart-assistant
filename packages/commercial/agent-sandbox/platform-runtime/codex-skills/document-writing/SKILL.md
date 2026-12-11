@@ -3,9 +3,17 @@ name: document-writing
 description: Generate polished Word/DOCX documents through Pandoc/Quarto or structured YAML/JSON, then render and inspect every page and scrub private metadata before delivery. Use for reports, papers, proposals, Word files, DOCX export, or formula-heavy documents.
 ---
 
-# High-quality Word/DOCX authoring and page-by-page QA
+# High-quality Word/DOCX authoring and tiered QA
 
-A created `.docx` is only an intermediate artifact. Before delivery, always complete: **generate → render every page → structural inspection → visual review of every page → fix and re-render if needed → metadata scrub → final structural verification**. Never rename HTML/plain text to `.docx`, and never rasterize equations unless the user explicitly requests images.
+A created `.docx` is an intermediate artifact, but QA depth scales with document complexity and length rather than forcing full-page screenshot loops on simple memos or minor edits. Never rename HTML/plain text to `.docx`, and never rasterize equations unless the user explicitly requests images.
+
+## 0. Tiered QA routing (L1 fast lane vs L2 visual QA)
+
+- **L1 Fast Lane** (plain-text minutes, simple memos, `<= 3` pages with no equations and no complex tables):
+  `oc-docx build/convert` → `oc-docx check` / `oc-docx inspect` (structure, non-empty, and page count check) → `oc-docx scrub` → `oc-artifact-qa deliver`. **Skip** LibreOffice page rendering (`oc-docx render`) and multimodal visual `Read`.
+- **L2 Tiered Sampling QA** (formal reports, papers, contracts, docs with equations/charts/cover/TOC/complex tables, or user-supplied `reference.docx`):
+  - **`<= 10` pages (polished layout)**: retain full page-by-page `vision-page-*.jpg` visual `Read`.
+  - **`> 10` pages (long documents)**: run full-document static layout scan via `oc-docx check` + `oc-docx inspect --json`, and perform multimodal visual `Read` **only on cover / TOC / first & last pages + edited pages ±1 page** (inspect additional pages only if the static scan flags an anomaly).
 
 ## Choose the authoring path
 
@@ -81,9 +89,9 @@ oc-docx extract paper.docx --toc
 oc-docx extract paper.docx --section "3" --latex
 ```
 
-## Highlighted revision dual-delivery, structure conservation, and anti-AI style check
+## On-demand highlighted revision dual-delivery, structure conservation, and anti-AI style check
 
-When revising an existing `.docx`, produce both clean and yellow-highlighted revision copies, verify `structure_conservation` (to prevent accidentally dropping headings, table columns, or equations; pass `--strict-structure` for hard gating), and run `oc-stylecheck`:
+**Only when the user explicitly requests tracked-change comparison or formal contract review**, produce both clean and yellow-highlighted revision copies. For routine revisions or minor edits, regenerate a single clean `.docx` and run the matching L1/L2 QA tier—never force a 2x dual-document visual QA loop on routine tweaks. When producing a diff or major revision, verify `structure_conservation` (to prevent accidentally dropping headings, table columns, or equations; pass `--strict-structure` for hard gating), and run `oc-stylecheck`:
 
 ```bash
 oc-docx diff --base old.docx --revised new.docx \
@@ -96,9 +104,9 @@ oc-stylecheck /home/agent/.openclaude/generated/clean.docx \
   --style-file /home/agent/.openclaude/research/style/profile.md
 ```
 
-## Mandatory render and visual inspection
+## L2 render and tiered visual inspection
 
-The QA directory must be inside the vision-safe generated root:
+For L2 documents, the QA directory must be inside the vision-safe generated root:
 
 ```bash
 QA=/home/agent/.openclaude/generated/report-qa
@@ -107,17 +115,15 @@ oc-docx inspect /home/agent/.openclaude/generated/report-draft.docx \
   --render-dir "$QA" --json "$QA/report.json"
 ```
 
-For each page, `render` keeps the 160-DPI `page-N.png` and creates a matching, sub-4.5MB `vision-page-N.jpg`. Enumerate every vision copy in natural order, with no sampling or page limit:
+For each page, `render` keeps the 160-DPI `page-N.png` and creates a matching, sub-4.5MB `vision-page-N.jpg`. Inspect vision copies by page-count tier (do not call the retired `oc-vision` command):
 
-```bash
-find "$QA" -maxdepth 1 -type f -name 'vision-page-*.jpg' -print | sort -V
-# Inspect every vision-page-N.jpg with the current model's native image input
-# (for example, Read each path). Check for clipping, broken tables, odd page
-# breaks, missing glyphs, header/footer errors, blank pages, or overcrowding.
-# Do not call the retired oc-vision command.
-```
+- **`<= 10` pages**: enumerate all `vision-page-*.jpg` in natural order and `Read` each page:
+  ```bash
+  find "$QA" -maxdepth 1 -type f -name 'vision-page-*.jpg' -print | sort -V
+  ```
+- **`> 10` pages**: rely on `oc-docx inspect --json` for full-page static layout checks (widows/orphans, overflow, blank pages, missing glyphs) and `Read` **cover, TOC, first/last pages, and edited pages ±1 page** (plus any page flagged by `inspect`).
 
-If any page fails, edit the source, regenerate, re-render, re-run inspect, and visually review every page again. Automated warnings do not replace visual review.
+Check for clipping, broken tables, odd page breaks, missing glyphs, header/footer errors, blank pages, or overcrowding. If any inspected page fails, edit the source, regenerate, re-render, re-run inspect, and re-check the affected pages (`<= 10` pages may re-check all). Automated warnings do not replace visual review of the sampled pages, and dual-delivery runs visual QA once on the final deliverable rather than duplicating a 2x loop.
 
 ## Privacy cleanup and final validation
 

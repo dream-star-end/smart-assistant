@@ -564,21 +564,43 @@ describe("auth.register (integ)", () => {
 });
 
 // ─── isEmailDomainBlocked 纯函数单元测试(无 DB) ─────────────────────
-describe("auth.register same-IP account cap (integ)", () => {
+describe("auth.register same-IP 24h sliding-window account cap (integ)", () => {
   const ip = "203.0.113.7";
-  const registerFrom = (email: string, remoteIp: string | undefined, mailer = new CapturingMailer()) =>
+  const registerFrom = (
+    email: string,
+    remoteIp: string | undefined,
+    mailer = new CapturingMailer(),
+    extra?: { enterpriseInvite?: boolean },
+  ) =>
     register(
       { email, password: "supersecret", turnstile_token: "tok" },
-      { mailer, turnstileBypass: true, remoteIp },
+      { mailer, turnstileBypass: true, remoteIp, ...extra },
     );
+  const seedIpRows = async (
+    targetIp: string,
+    count: number,
+    opts?: { prefix?: string; ageHours?: number; deleted?: boolean },
+  ): Promise<void> => {
+    const prefix = opts?.prefix ?? "seed";
+    const createdExpr = opts?.ageHours ? `NOW() - INTERVAL '${opts.ageHours} hours'` : "NOW()";
+    const deletedExpr = opts?.deleted ? "NOW()" : "NULL";
+    for (let i = 0; i < count; i++) {
+      await query(
+        `INSERT INTO users(email, password_hash, registration_ip, created_at, deleted_at)
+         VALUES ($1, 'x', $2::inet, ${createdExpr}, ${deletedExpr})`,
+        [`${prefix}${i}@example.com`, targetIp],
+      );
+    }
+  };
   const countUsers = async (): Promise<number> =>
     (await query<{ n: number }>("SELECT COUNT(*)::int AS n FROM users")).rows[0].n;
   const isIpLimit = (err: unknown): boolean =>
     err instanceof RegisterError && err.code === "IP_REGISTRATION_LIMIT";
 
-  test("0/1/2/3 existing accounts: the first three pass, the fourth is refused without side effects", async (t) => {
+  test("20 active accounts within 24h allowed, 21st refused without side effects", async (t) => {
     if (skipIfNoPg(t)) return;
-    for (const n of [1, 2, 3]) {
+    await seedIpRows(ip, 18);
+    for (const n of [19, 20]) {
       await registerFrom(`cap${n}@example.com`, ip);
       const stored = await query<{ ip: string }>(
         "SELECT host(registration_ip) AS ip FROM users WHERE email = $1",
@@ -587,16 +609,33 @@ describe("auth.register same-IP account cap (integ)", () => {
       assert.equal(stored.rows[0].ip, ip);
     }
     const mailer = new CapturingMailer();
-    await assert.rejects(registerFrom("cap4@example.com", ip, mailer), isIpLimit);
-    assert.equal(await countUsers(), 3);
+    await assert.rejects(registerFrom("cap21@example.com", ip, mailer), isIpLimit);
+    assert.equal(await countUsers(), 20);
     assert.equal(mailer.sent.length, 0);
+  });
+
+  test("accounts older than 24h or soft-deleted do not consume the 24h quota", async (t) => {
+    if (skipIfNoPg(t)) return;
+    await seedIpRows(ip, 20, { prefix: "old", ageHours: 25 });
+    await seedIpRows(ip, 5, { prefix: "del", deleted: true });
+    await registerFrom("fresh_after_window@example.com", ip);
+    assert.equal(await countUsers(), 26);
+  });
+
+  test("enterprise invite registration is exempt from the pure IP cap", async (t) => {
+    if (skipIfNoPg(t)) return;
+    await seedIpRows(ip, 20);
+    const res = await registerFrom("invitee@example.com", ip, new CapturingMailer(), {
+      enterpriseInvite: true,
+    });
+    assert.ok(res.user_id);
   });
 
   test("a different IP keeps its own quota", async (t) => {
     if (skipIfNoPg(t)) return;
-    for (const n of [1, 2, 3]) await registerFrom(`full${n}@example.com`, ip);
+    await seedIpRows(ip, 20);
     await registerFrom("other@example.com", "203.0.113.8");
-    assert.equal(await countUsers(), 4);
+    assert.equal(await countUsers(), 21);
   });
 
   test("legacy rows with NULL registration_ip take no quota", async (t) => {
@@ -604,16 +643,17 @@ describe("auth.register same-IP account cap (integ)", () => {
     for (const n of [1, 2, 3, 4]) {
       await query("INSERT INTO users(email, password_hash) VALUES ($1, 'x')", [`legacy${n}@example.com`]);
     }
-    for (const n of [1, 2, 3]) await registerFrom(`fresh${n}@example.com`, ip);
-    await assert.rejects(registerFrom("fresh4@example.com", ip), isIpLimit);
+    await seedIpRows(ip, 19);
+    await registerFrom("fresh20@example.com", ip);
+    await assert.rejects(registerFrom("fresh21@example.com", ip), isIpLimit);
   });
 
   test("two spellings of one IPv6 address share a quota", async (t) => {
     if (skipIfNoPg(t)) return;
-    await registerFrom("v6a@example.com", "2001:db8::1");
-    await registerFrom("v6b@example.com", "2001:DB8:0:0::1");
-    await registerFrom("v6c@example.com", "2001:0db8::0001");
-    await assert.rejects(registerFrom("v6d@example.com", "2001:db8::1"), isIpLimit);
+    await seedIpRows("2001:db8::1", 18, { prefix: "v6seed" });
+    await registerFrom("v6a@example.com", "2001:DB8:0:0::1");
+    await registerFrom("v6b@example.com", "2001:0db8::0001");
+    await assert.rejects(registerFrom("v6c@example.com", "2001:db8::1"), isIpLimit);
   });
 
   test("no usable client IP fails closed", async (t) => {
@@ -625,6 +665,7 @@ describe("auth.register same-IP account cap (integ)", () => {
 
   test("concurrent registrations from one IP cannot overshoot the cap", async (t) => {
     if (skipIfNoPg(t)) return;
+    await seedIpRows(ip, 17);
     const results = await Promise.allSettled(
       [1, 2, 3, 4, 5, 6].map((n) => registerFrom(`race${n}@example.com`, ip)),
     );
@@ -632,7 +673,7 @@ describe("auth.register same-IP account cap (integ)", () => {
     for (const r of results) {
       if (r.status === "rejected") assert.ok(isIpLimit(r.reason));
     }
-    assert.equal(await countUsers(), 3);
+    assert.equal(await countUsers(), 20);
   });
 });
 

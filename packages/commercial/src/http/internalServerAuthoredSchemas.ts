@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LOSSLESS_TURN_TAPE_PART_BYTES } from "@openclaude/protocol";
+import { COMMERCIAL_SESSION_ID_RE } from "./util.js";
 
 /** Legacy-v1 request cap. Current v2 admits one fixed-size multipart envelope
  * per request and has no per-turn semantic content cap. */
@@ -152,7 +153,9 @@ const TextSegmentSchema = z
 
 const BodyObjectSchema = z
   .object({
-    sessionId: z.string().min(8).max(50),
+    sessionId: z.string().regex(COMMERCIAL_SESSION_ID_RE, {
+      message: "sessionId must match /^[A-Za-z0-9._:-]{1,128}$/",
+    }),
     agentId: z
       .string()
       .min(1)

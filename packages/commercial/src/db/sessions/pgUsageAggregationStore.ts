@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { LOSSLESS_TURN_TAPE_SHA256_RE } from "@openclaude/protocol";
+import { rootLogger } from "../../logging/logger.js";
 import type {
   AppendCostCreditsResult,
   ClientSessionsBackend,
@@ -167,12 +168,22 @@ function hasBackfillablePendingFields(
   );
 }
 
-function parseHotMessagesOrEmpty(raw: string): MessageLike[] {
+const log = rootLogger.child({ subsys: "pgUsageAggregationStore" });
+
+function parseHotMessagesOrEmpty(
+  raw: unknown,
+  context?: { sessionId?: string; userId?: string },
+): MessageLike[] {
+  if (Array.isArray(raw)) return raw as MessageLike[];
   try {
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(String(raw));
     return Array.isArray(parsed) ? (parsed as MessageLike[]) : [];
   } catch (err) {
-    void err;
+    log.warn("parseHotMessagesOrEmpty: JSON.parse failed", {
+      sessionId: context?.sessionId,
+      userId: context?.userId,
+      err,
+    });
     return [];
   }
 }
@@ -188,11 +199,16 @@ async function bumpSessionRowForExactCost(
 ): Promise<void> {
   let messages: MessageLike[] = [];
   try {
-    const parsed = JSON.parse(sess.messages);
+    const parsed = Array.isArray(sess.messages) ? sess.messages : JSON.parse(sess.messages);
     if (Array.isArray(parsed)) messages = parsed as MessageLike[];
   } catch (err) {
-    void err;
-    throw new Error("lossless turn billing target session row malformed");
+    log.error("bumpSessionRowForExactCost: malformed session messages JSON", {
+      sessionId: map.session_id,
+      userId,
+      tapeId: map.tape_id,
+      err,
+    });
+    throw new Error("lossless turn billing target session row malformed", { cause: err });
   }
   const archivedThroughSeq = bigIntNumOr(sess.archived_through_seq, 0);
   messages = deps.storage.normalizeAndAssignOrderSeqs(
@@ -413,7 +429,10 @@ async function tryApplyLegacyMapCost(
   }
   if (!sess || !mapRow) return null;
 
-  const msgs = parseHotMessagesOrEmpty(sess.messages);
+  const msgs = parseHotMessagesOrEmpty(sess.messages, {
+    sessionId: mapRow.session_id,
+    userId,
+  });
   const currentNextSeq = typeof sess.next_seq === "number" && sess.next_seq > 0 ? sess.next_seq : 1;
   const plan = deps.storage.planCostPatch(
     msgs,
@@ -572,7 +591,9 @@ async function applyDelegateCostPlan(
   pendings: DelegatePendingDbRow[],
   deps: PgSessionsDeps,
 ): Promise<DrainDelegateCostResult> {
-  const msgs = sess ? parseHotMessagesOrEmpty(sess.messages) : null;
+  const msgs = sess
+    ? parseHotMessagesOrEmpty(sess.messages, { sessionId: clientSessionId, userId })
+    : null;
   const currentNextSeq =
     sess && typeof sess.next_seq === "number" && sess.next_seq > 0 ? sess.next_seq : 1;
   const currentArchivedThroughSeq = sess ? bigIntNumOr(sess.archived_through_seq, 0) : 0;

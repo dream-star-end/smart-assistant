@@ -453,31 +453,33 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
         input.previousContentSummary && input.previousContentSummary.trim().length > 0,
       )
       const hasNewSummary = Boolean(input.contentSummary && input.contentSummary.trim().length > 0)
+      const hasServerSnippet = Boolean(
+        input.serverApiSnippet && input.serverApiSnippet.trim().length > 0,
+      )
+      const hasFileSummary = Boolean(input.fileSummary && input.fileSummary.length > 0)
       const prevScript = (input.previousScriptSha256 ?? '').trim()
       const nextScript = (input.scriptSha256 ?? '').trim()
-      const scriptUnchanged = prevScript === nextScript
+      const scriptChanged = Boolean(prevScript || nextScript) && prevScript !== nextScript
+      const serverApiChanged =
+        (input.previousServerApiSha256 ?? '').trim() !== (input.serverApiSha256 ?? '').trim()
 
-      // #06: Complete before/after evidence + controlled preview + unchanged script hash required for auto-renew
+      // Advisory-only patrol: run AI whenever any inspectable site/diff context exists.
       const hasSubstantiveEvidence =
-        hasPreview && hasPrevSummary && hasNewSummary && scriptUnchanged
+        hasPreview || hasNewSummary || hasServerSnippet || hasFileSummary
 
       if (!hasSubstantiveEvidence) {
-        const missingReasons: string[] = []
-        if (!hasPreview) missingReasons.push('未采集到受控平台域页面预览')
-        if (!hasPrevSummary) missingReasons.push('缺少上次核准版本内容摘要基线')
-        if (!hasNewSummary) missingReasons.push('缺少本次发版内容摘要')
-        if (!scriptUnchanged) missingReasons.push('检测到前端脚本或内联 <script> 指纹变化')
         return {
           model,
           riskLevel: 'yellow',
           recommendation: 'review',
-          plainSummary: `发版复检不满足自动续期证据门槛（${missingReasons.join('；')}），按安全红线禁止自动续期，已转管理员人工复核。`,
+          plainSummary:
+            '本次发版暂未采集到页面预览或变更摘要，站点收款不受影响；建议抽空打开站点确认一眼是否仍与原核准用途一致。',
           findings: [
             {
               severity: 'warn',
-              category: scriptUnchanged ? 'missing_evidence' : 'script_changed',
-              title: scriptUnchanged ? '缺少完整前后对比证据' : '前端脚本指纹发生变化',
-              detail: missingReasons.join('；'),
+              category: 'missing_evidence',
+              title: '未采集到页面预览或变更摘要',
+              detail: '建议人工打开站点页面核对一眼，无需担心——系统未中断收款。',
             },
           ],
           hasSubstantiveEvidence: false,
@@ -485,10 +487,12 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
       }
 
       const systemPrompt = [
-        '你是 OpenClaude 站点支付发版变更复检官。该站点之前已通过支付审批，现发布了新版本。',
-        '请对比原核准用途、旧版内容摘要与新版页面实质内容，判断本次更新是否仅为文案/样式/小功能微调且仍符合原核准用途，还是存在变更业务用途、接入违规商品/诱导欺诈/异常收款逻辑的风险。',
-        '只有确定安全且与原核准用途完全一致时，才返回 riskLevel="green" 且 recommendation="approve"；任何不确定情况均返回 yellow/red 与 review/reject。',
-        '严格输出 JSON：{ "riskLevel": "green"|"yellow"|"red", "recommendation": "approve"|"review"|"reject", "plainSummary": "白话中文结论", "findings": [{ "severity": "info"|"warn"|"high"|"critical", "category": "diff|compliance|security", "title": "...", "detail": "..." }] }',
+        '你是 OpenClaude 站点支付发版变更巡检助手。该站点此前已通过支付审批，现发布了新版本。',
+        '重要原则：你只负责给出简洁易懂的中文参考意见，系统不会自动暂停收款或冻结资金，所有处置都由管理员人工判断。',
+        '判断标准：常规功能迭代、修 bug、优化页面脚本或调整服务端接口，只要线上业务仍符合原核准用途、没有违规商品/欺诈/恶意引导收款等实质风险，请返回 riskLevel="green" 且 recommendation="approve"，避免误报打扰管理员。',
+        '只有在疑似偏离原核准用途、新增高风险违规内容或异常收款行为时，才返回 yellow/red 与 review/reject。',
+        '表达要求：plainSummary 用 1~2 句通俗易懂的大白话中文写清「这次大致改了什么 → 有无明显风险 → 建议管理员如何判断」，严禁出现 server_api_sha256、content_sha256、script_sha256、fail-closed、re_review_required、settlement_frozen 等代码变量或技术黑话。',
+        '严格输出 JSON：{ "riskLevel": "green"|"yellow"|"red", "recommendation": "approve"|"review"|"reject", "plainSummary": "1~2句简洁大白话建议", "findings": [{ "severity": "info"|"warn"|"high"|"critical", "category": "diff|compliance|security", "title": "简短中文要点", "detail": "白话说明" }] }',
       ].join('\n')
 
       const userPrompt = JSON.stringify(
@@ -496,18 +500,19 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
           slug: input.slug,
           title: input.title,
           approvedPurpose: input.approvedPurpose,
-          previousContentSha256: input.previousContentSha256,
-          contentSha256: input.contentSha256,
-          previousServerApiSha256: input.previousServerApiSha256,
-          serverApiSha256: input.serverApiSha256,
-          previousScriptSha256: prevScript || null,
-          scriptSha256: nextScript || null,
-          hasServerApi: input.hasServerApi,
+          changeFlags: {
+            contentChanged:
+              (input.previousContentSha256 ?? '').trim() !== (input.contentSha256 ?? '').trim(),
+            serverApiChanged,
+            scriptChanged,
+            hasServerApi: input.hasServerApi,
+            hasPreviousContentSummary: hasPrevSummary,
+          },
           fileSummary: input.fileSummary?.slice(0, 50) ?? [],
           serverApiSnippet: input.serverApiSnippet ? input.serverApiSnippet.slice(0, 3000) : null,
-          previousContentSummary: input.previousContentSummary!.slice(0, 3000),
-          contentSummary: input.contentSummary!.slice(0, 4000),
-          liveSitePreview: input.liveSitePreview!.slice(0, 4000),
+          previousContentSummary: hasPrevSummary ? input.previousContentSummary!.slice(0, 3000) : null,
+          contentSummary: hasNewSummary ? input.contentSummary!.slice(0, 4000) : null,
+          liveSitePreview: hasPreview ? input.liveSitePreview!.slice(0, 4000) : null,
         },
         null,
         2,
@@ -543,7 +548,7 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
         }
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
-        opts.logger?.warn('site_pay_ai_publish_diff_fail_closed', {
+        opts.logger?.warn('site_pay_ai_publish_diff_unavailable', {
           siteId: input.siteId,
           slug: input.slug,
           reason: reason.slice(0, 200),
@@ -553,13 +558,13 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
           riskLevel: 'unavailable',
           recommendation: 'review',
           plainSummary:
-            '站点新版本发版后 AI 自动复检未完成，为防止偷梁换柱，系统已自动将该站保持「需重新复审」并暂停新建收款单，等待管理员确认。',
+            '本次发版暂未能完成 AI 辅助检查，站点照常收款未受影响；如本次有较大改版，建议抽空人工看一眼。',
           findings: [
             {
               severity: 'warn',
               category: 'ai_unavailable',
-              title: '发版复检 AI 不可用（已 fail-closed 降级复审）',
-              detail: `原因：${reason.slice(0, 180)}`,
+              title: '本次发版 AI 检查暂不可用',
+              detail: '仅作提醒，系统未暂停收款；建议按需人工抽查。',
             },
           ],
           hasSubstantiveEvidence: true,
@@ -659,9 +664,11 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
 
     async reviewPatrol(input: PatrolAiReviewInput): Promise<PatrolAiReviewResult> {
       const systemPrompt = [
-        '你是 OpenClaude 站点支付 L3 定期巡检官。',
-        '请对比站点已核准用途、已核准指纹与当前线上内容、近期订单/退款指标，判断是否存在用途漂移、违规内容上线或异常欺诈迹象。',
-        '严格输出 JSON：{ "riskLevel": "green"|"yellow"|"red", "shouldAlert": boolean, "severity": "info"|"warn"|"high"|"critical", "shouldFreezeSettlement": boolean, "title": "告警简标题", "plainSummary": "通俗中文白话巡检结论", "findings": [{ "severity": "info"|"warn"|"high"|"critical", "category": "patrol", "title": "...", "detail": "..." }] }',
+        '你是 OpenClaude 站点支付定期巡检助手。',
+        '重要原则：你只提供简洁易懂的中文参考意见，系统不会自动冻结结算或暂停收款，是否采取操作完全由管理员人工判断。',
+        '请结合站点原核准用途、当前线上内容与近 30 天订单/退款情况，判断是否存在明显用途偏离、违规内容上线或异常交易风险；正常迭代且无风险时返回 riskLevel="green" 且 shouldAlert=false。',
+        '表达要求：title 控制在 24 字以内，plainSummary 用 1~2 句简洁大白话写清「发现了什么 → 风险点 → 建议人工怎么处理」，严禁堆砌哈希指纹或代码字段名；shouldFreezeSettlement 固定为 false。',
+        '严格输出 JSON：{ "riskLevel": "green"|"yellow"|"red", "shouldAlert": boolean, "severity": "info"|"warn"|"high"|"critical", "shouldFreezeSettlement": false, "title": "简短中文标题", "plainSummary": "1~2句简洁大白话建议", "findings": [{ "severity": "info"|"warn"|"high"|"critical", "category": "patrol", "title": "简短中文要点", "detail": "白话说明" }] }',
       ].join('\n')
 
       const userPrompt = JSON.stringify(
@@ -700,28 +707,25 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
         }
         const shouldAlert =
           typeof parsed.shouldAlert === 'boolean' ? parsed.shouldAlert : riskLevel !== 'green'
-        const shouldFreezeSettlement =
-          typeof parsed.shouldFreezeSettlement === 'boolean'
-            ? parsed.shouldFreezeSettlement
-            : riskLevel === 'red'
         return {
           model,
           riskLevel,
           shouldAlert,
           severity: normalizeSeverity(parsed.severity ?? (riskLevel === 'red' ? 'high' : 'warn')),
-          shouldFreezeSettlement,
+          // Advisory-only: patrol NEVER triggers automatic settlement freeze; human admin decides.
+          shouldFreezeSettlement: false,
           title:
             typeof parsed.title === 'string' && parsed.title.trim()
               ? parsed.title.trim().slice(0, 120)
               : riskLevel === 'green'
-                ? 'L3 巡检通过'
-                : 'L3 巡检发现风险信号',
+                ? '定期巡检未见异常'
+                : '巡检发现待关注情况，建议人工查看',
           plainSummary: plainSummary.slice(0, 600),
           findings: normalizeFindings(parsed.findings),
         }
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
-        opts.logger?.warn('site_pay_ai_patrol_fail_closed', {
+        opts.logger?.warn('site_pay_ai_patrol_unavailable', {
           siteId: input.siteId,
           slug: input.slug,
           reason: reason.slice(0, 200),
@@ -732,14 +736,15 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
           shouldAlert: true,
           severity: 'warn',
           shouldFreezeSettlement: false,
-          title: 'L3 定期巡检 AI 暂不可用（建议人工抽查）',
-          plainSummary: `定期巡检调用 AI 失败（${reason.slice(0, 140)}），已生成提醒告警单供管理员人工抽查。`,
+          title: '定期巡检暂未完成，建议人工抽查',
+          plainSummary:
+            '本次定期巡检暂未能完成 AI 分析，站点收款与结算均不受影响，建议抽空人工查看站点和近期订单。',
           findings: [
             {
               severity: 'warn',
               category: 'ai_unavailable',
-              title: 'AI 巡检不可用',
-              detail: reason.slice(0, 180),
+              title: '定期巡检 AI 暂不可用',
+              detail: '仅作提醒，未做任何自动处理。',
             },
           ],
         }

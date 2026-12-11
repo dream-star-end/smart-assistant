@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import type { AuthMode } from "../components/AuthGate";
 import type { OrgSection } from "../components/org/orgShared";
 import { normalizeManageTab } from "../lib/manageTabs";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import { isTaskboardEnabled } from "../lib/taskboardFeature";
 import type { Session, UserSiteItem } from "../lib/types";
 import {
   readLocationRoute,
@@ -36,9 +36,10 @@ export function useAppWorkspaceState() {
   const hasOrgInvite = Boolean(params.get("orgInvite")?.trim());
   const parsedOrgRoute = routingEnabled ? parseOrgPath(location.pathname) : null;
   const legacyOrgSection = routingEnabled ? resolveLegacyOrgRedirect(params) : null;
+  const taskboardEnabled = isTaskboardEnabled();
   const hasExplicitWorkspacePath =
     routingEnabled &&
-    ((TASKBOARD_ENABLED && location.pathname === "/board") ||
+    ((taskboardEnabled && location.pathname === "/board") ||
       parseSitesPath(location.pathname) !== null ||
       hasSiteInvite ||
       parsedOrgRoute !== null ||
@@ -75,7 +76,7 @@ export function useAppWorkspaceState() {
   // 「我的任务」并列工作区（整段替换 <main>）。boot 自 /board 或旧 /automations 定时入口。
   const [boardOpen, setBoardOpenState] = useState(
     () =>
-      TASKBOARD_ENABLED &&
+      taskboardEnabled &&
       routingEnabled &&
       (location.pathname === "/board" || legacyAutomationsEntry),
   );
@@ -110,7 +111,7 @@ export function useAppWorkspaceState() {
     () => initialPluginsTab ?? "plugins",
   );
   const [automationsOpen, setAutomationsOpenState] = useState(
-    () => !TASKBOARD_ENABLED && legacyAutomationsEntry,
+    () => !taskboardEnabled && legacyAutomationsEntry,
   );
   const [memoryOpen, setMemoryOpenState] = useState(false);
   // 组织独立工作台（/org 或 /org/<section> 或 ?panel=org 或 ?orgInvite=）：并列全屏工作区。
@@ -209,14 +210,14 @@ export function useAppWorkspaceState() {
     setPendingRouteProject(null);
   }, []);
   const [boardView, setBoardView] = useState<BoardViewParam>(() =>
-    TASKBOARD_ENABLED && legacyAutomationsEntry
+    taskboardEnabled && legacyAutomationsEntry
       ? "scheduled"
       : routingEnabled
         ? parseBoardView(params, preferredBoardView())
         : preferredBoardView(),
   );
   const openAutomations = useCallback(() => {
-    if (TASKBOARD_ENABLED) {
+    if (isTaskboardEnabled()) {
       setBoardView("scheduled");
       setBoardOpen(true);
       return;

@@ -76,6 +76,8 @@ export function useComposerPrefill(
 
 function useComposerSkillsCatalog(effectiveAuth: ComposerAuthInput, slashActive: boolean) {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const loadedOnceRef = useRef(false);
   const reqIdRef = useRef(0);
   const prevSlashActiveRef = useRef(false);
   const filterSkillsRef = useRef<typeof FilterComposerSkillsFn | null>(null);
@@ -83,23 +85,34 @@ function useComposerSkillsCatalog(effectiveAuth: ComposerAuthInput, slashActive:
   const refresh = useCallback(() => {
     if (!effectiveAuth) {
       setSkills([]);
+      setLoading(false);
+      loadedOnceRef.current = false;
       return;
     }
     const reqId = ++reqIdRef.current;
+    if (!loadedOnceRef.current) setLoading(true);
     void import("../../lib/composerSkillsHelper")
       .then(async (mod) => {
         filterSkillsRef.current = mod.filterComposerSkills;
         const list = await mod.fetchComposerSkillsWithAuth(effectiveAuth);
         if (reqIdRef.current !== reqId) return;
+        loadedOnceRef.current = true;
         setSkills(list);
+        setLoading(false);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (reqIdRef.current !== reqId) return;
+        loadedOnceRef.current = true;
+        setLoading(false);
+      });
   }, [effectiveAuth]);
 
   useEffect(() => () => { reqIdRef.current += 1; }, []);
   useEffect(() => {
     if (!effectiveAuth) {
       setSkills([]);
+      setLoading(false);
+      loadedOnceRef.current = false;
       return;
     }
     if (slashActive && !prevSlashActiveRef.current) refresh();
@@ -114,7 +127,7 @@ function useComposerSkillsCatalog(effectiveAuth: ComposerAuthInput, slashActive:
     return () => window.removeEventListener("openclaude:skills-changed", handler);
   }, [effectiveAuth, refresh]);
 
-  return [skills, filterSkillsRef] as const;
+  return [skills, filterSkillsRef, loading] as const;
 }
 
 function focusAtOffset(textareaRef: RefObject<HTMLTextAreaElement | null>, offset: number) {
@@ -131,7 +144,7 @@ export function useComposerSlashMenu(
   canGoal: boolean, swarmSupported: boolean, hasQuickAsk: boolean, hasCompact: boolean,
   hasContextHealth: boolean, textareaRef: RefObject<HTMLTextAreaElement | null>,
   setValue: (next: SetStateAction<string>) => void, addSkill: (skill: ComposerSkillRef) => void,
-  triggerGoalIntent: () => void,
+  triggerGoalIntent: () => void, hasCollab = false,
 ) {
   const [index, setIndex] = useState(0);
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
@@ -140,12 +153,17 @@ export function useComposerSlashMenu(
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value)
       ? value.toLowerCase()
       : null;
-  const [composerSkills, filterSkillsRef] = useComposerSkillsCatalog(effectiveAuth, query !== null);
+  const [composerSkills, filterSkillsRef, rawSkillsLoading] = useComposerSkillsCatalog(
+    effectiveAuth,
+    query !== null,
+  );
+  const dismissed = dismissedFor === value;
+  const skillsLoading = Boolean(rawSkillsLoading && query !== null && !dismissed);
 
   const matches: ComposerSlashItem[] = useMemo(() => {
-    if (query === null || dismissedFor === value) return [];
+    if (query === null || dismissed) return [];
     const commands: ComposerSlashItem[] = availableSlashCommands({
-      hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, hasGoal: canGoal,
+      hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, hasGoal: canGoal, hasCollab,
     })
       .filter((item) => item.cmd.startsWith(query))
       .map((item) => ({ kind: "command", ...item }));
@@ -156,12 +174,12 @@ export function useComposerSlashMenu(
       .map((item) => ({ kind: "skill", cmd: `/${item.slug}`, ...item }));
     return [...commands, ...skills];
   }, [
-    query, dismissedFor, value, hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, canGoal,
+    query, dismissed, hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, canGoal, hasCollab,
     composerSkills, filterSkillsRef,
   ]);
 
-  const open = matches.length > 0;
-  const activeIndex = open ? Math.min(index, matches.length - 1) : 0;
+  const open = matches.length > 0 || skillsLoading;
+  const activeIndex = matches.length > 0 ? Math.min(index, matches.length - 1) : 0;
 
   const applyItem = (item: ComposerSlashItem) => {
     setDismissedFor(null);
@@ -181,7 +199,7 @@ export function useComposerSlashMenu(
     focusAtOffset(textareaRef, next.length);
   };
 
-  return [menuId, matches, open, activeIndex, setIndex, setDismissedFor, applyItem] as const;
+  return [menuId, matches, open, activeIndex, setIndex, setDismissedFor, applyItem, skillsLoading] as const;
 }
 
 export type ComposerSlashMenuState = ReturnType<typeof useComposerSlashMenu>;
@@ -257,7 +275,7 @@ function handleSlashKeyDown(
 ): boolean {
   const [, matches, open, activeIndex, setIndex, setDismissedFor, applyItem] = slash;
   if (!open) return false;
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && matches.length > 0) {
     e.preventDefault();
     const step = e.key === "ArrowDown" ? 1 : -1;
     setIndex((i) => (i + step + matches.length) % matches.length);
@@ -284,7 +302,10 @@ function handleEnterKey(
   coarsePointer: boolean, hasRunningDraft: boolean, submitRunningQueue: () => void, submit: () => void,
 ) {
   if (coarsePointer) return;
-  const shouldSend = (p.sendKey ?? "enter") === "mod-enter" ? e.metaKey || e.ctrlKey : !e.shiftKey;
+  const shouldSend =
+    (p.sendKey ?? "enter") === "mod-enter"
+      ? e.metaKey || e.ctrlKey
+      : !e.shiftKey && !e.altKey;
   if (!shouldSend) return;
   e.preventDefault();
   if (p.busy) {
@@ -299,8 +320,9 @@ function handleDismissKey(
   pred: ComposerPredictionState, goalDraftActive: boolean, setGoalDraftArmed: (v: boolean) => void,
   value: string, noMod: boolean,
 ): boolean {
-  if (e.key === "Escape" && props.replyTo && props.onCancelReply && !props.busy) {
+  if (e.key === "Escape" && props.replyTo && props.onCancelReply) {
     e.preventDefault();
+    e.stopPropagation();
     props.onCancelReply();
     return true;
   }

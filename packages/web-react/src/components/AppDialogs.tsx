@@ -28,7 +28,7 @@ import type { ManageTab } from "../lib/manageTabs";
 import type { PrefsView } from "../lib/modelPreferences";
 import type { ProductFeatureId, SettingsDestinationSection } from "../lib/productCapabilities";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import { isSitesFeatureEnabled, isTaskboardEnabled } from "../lib/taskboardFeature";
 import type {
   AuthSession,
   ChatProject,
@@ -312,7 +312,17 @@ async function submitCreateProjectDialog(
     });
     if (result.aborted) return true;
     if (result.failed > 0) {
-      ui.toast(`有 ${result.failed} 个文件没有上传成功，可以在项目设置的「文件」里重新上传`, "error");
+      const detail = result.errors
+        .slice(0, 2)
+        .map((item) => `${item.fileName}（${item.reason}）`)
+        .join("、");
+      const suffix = result.errors.length > 2 ? ` 等 ${result.failed} 个文件` : "";
+      ui.toast(
+        detail
+          ? `文件上传失败：${detail}${suffix}，可在项目设置的「文件」中重新上传`
+          : `有 ${result.failed} 个文件没有上传成功，可以在项目设置的「文件」里重新上传`,
+        "error",
+      );
     }
   }
   const moving = from?.sessionId ? session.sessions.find((x) => x.id === from.sessionId) : undefined;
@@ -492,11 +502,17 @@ function buildPaletteActionCallbacks(props: DialogHostProps) {
   return {
     ...base,
     onOpenLibrary: navigation.openLibrary ? () => navigation.openLibrary?.() : undefined,
-    onOpenBoard: TASKBOARD_ENABLED ? () => navigation.setBoardOpen(true) : undefined,
-    onOpenSites: navigation.openSites ? () => navigation.openSites?.(null) : undefined,
+    onOpenBoard: isTaskboardEnabled() ? () => navigation.setBoardOpen(true) : undefined,
+    onOpenSites:
+      navigation.openSites && isSitesFeatureEnabled()
+        ? () => navigation.openSites?.(null)
+        : undefined,
     onOpenExperts: navigation.openExperts ? () => navigation.openExperts?.() : undefined,
-    sites: navigation.sites,
-    onOpenSite: navigation.openSites ? (slug: string) => navigation.openSites?.(slug) : undefined,
+    sites: isSitesFeatureEnabled() ? navigation.sites : undefined,
+    onOpenSite:
+      navigation.openSites && isSitesFeatureEnabled()
+        ? (slug: string) => navigation.openSites?.(slug)
+        : undefined,
     onOpenManage: (tab: ManageTab) => navigation.openManage(tab),
     onOpenGoal: navigation.onOpenGoal,
     onFindInSession: session.wsMessages.length > 0 ? navigation.onFindInSession : undefined,

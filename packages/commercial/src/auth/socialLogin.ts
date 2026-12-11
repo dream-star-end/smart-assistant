@@ -261,8 +261,8 @@ export async function socialLoginOrCreate(
       )
     }
 
-    // 同 IP 账号上限与邮箱注册共用名额,老用户登录(上面 3a)不受影响。
-    if (!(await claimRegistrationIpSlot(client, deps.registrationIp))) {
+    // 已完成第三方 OAuth 验证的建号免除纯 IP 死锁，仍记录有效 registration_ip 供审计。
+    if (!(await claimRegistrationIpSlot(client, deps.registrationIp, { oauthVerified: true }))) {
       throw new SocialLoginError('IP_REGISTRATION_LIMIT', 'registration ip account limit reached')
     }
 
@@ -285,7 +285,7 @@ export async function socialLoginOrCreate(
                            v5_migrated_at, v5_migration_status, registration_ip)
          VALUES ($1, $2, TRUE, $3, $4, NOW(), 'migrated', $5::inet)
          RETURNING id::text AS id`,
-        [synEmail, placeholderHash, input.username, input.avatarUrl, deps.registrationIp],
+        [synEmail, placeholderHash, input.username, input.avatarUrl, validClientIp(deps.registrationIp)],
       )
       newUserId = insUser.rows[0].id
       await client.query('RELEASE SAVEPOINT social_user_insert')

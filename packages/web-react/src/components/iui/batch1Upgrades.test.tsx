@@ -30,7 +30,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("batch 1 intelligent UI upgrades", () => {
-  it("OptionsBlock: allows attaching custom note before pick or sending free-form note directly", () => {
+  it("OptionsBlock: when custom note is expanded on single-select, selects first and sends on explicit confirm (or sends free-form note directly)", () => {
     const sendUserText = vi.fn();
     const code = j({ question: "发布环境?", options: [{ label: "灰度" }, { label: "全量" }] });
     render(
@@ -39,8 +39,11 @@ describe("batch 1 intelligent UI upgrades", () => {
       </ChatInteractionContext.Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "补充说明后再发" }));
-    fireEvent.change(screen.getByLabelText("补充说明"), { target: { value: "先只开白名单" } });
     fireEvent.click(screen.getByText("灰度"));
+    // 展开补充说明时点击单选项只记录选中态，绝不误触立即发送
+    expect(sendUserText).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("补充说明"), { target: { value: "先只开白名单" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送选择" }));
     expect(sendUserText).toHaveBeenCalledWith("我选择:灰度（补充：先只开白名单）");
 
     cleanup();
@@ -150,12 +153,42 @@ describe("batch 1 intelligent UI upgrades", () => {
     );
     const area = screen.getByLabelText(/详细说明/);
     expect(area.tagName).toBe("TEXTAREA");
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(screen.getByText("请先填写必填项：详细说明")).toBeInTheDocument();
     fireEvent.change(area, { target: { value: "需要支持导出 Excel" } });
+    expect(screen.queryByText("请先填写必填项：详细说明")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(sendUserText).toHaveBeenCalledWith("需求登记:\n- 详细说明:需要支持导出 Excel");
     fireEvent.click(screen.getByRole("button", { name: "修改重填" }));
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
     expect(screen.getByLabelText(/详细说明/)).toHaveValue("需要支持导出 Excel");
+
+    cleanup();
+    render(
+      <ChatInteractionContext.Provider value={{ sendUserText, busy: true }}>
+        <IuiBlock code={j({ type: "form", title: "需求登记", fields: [{ id: "desc", label: "详细说明", kind: "textarea", value: "已有草稿", required: true }] })} />
+      </ChatInteractionContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(screen.getByText("等待当前回合结束后可提交")).toBeInTheDocument();
+  });
+
+  it("DeliverablesBlock: surfaces user-friendly read-only download hint without internal container jargon", async () => {
+    render(
+      <IuiBlock
+        code={j({
+          type: "deliverables",
+          title: "报告产物",
+          items: [{ name: "report.pdf", path: "/workspace/report.pdf" }],
+        })}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "下载" }));
+    });
+    expect(
+      screen.getByText("当前预览或只读模式暂不支持下载该文件，请登录后在正式会话中下载"),
+    ).toBeInTheDocument();
   });
 
   it("QuizBlock: supports going back to previous question and renders full review on result", () => {

@@ -3,7 +3,12 @@ import { BootSplash } from "./components/BootSplash";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
 import { createRetryableLazy } from "./components/ui/retryableLazy";
 import { readNetworkInformation, shouldPrefetchCenters } from "./lib/prefetchPolicy";
-import { TASKBOARD_ENABLED } from "./lib/taskboardFeature";
+import {
+  isConnectorsFeatureEnabled,
+  isOrgFeatureEnabled,
+  isSitesFeatureEnabled,
+  isTaskboardEnabled,
+} from "./lib/taskboardFeature";
 
 // 首屏瘦身:营销首页 + 设置/管理/市场/组织/教程中心按需异步加载,移出 entry chunk。
 // 命名导出 → default 适配。渲染点各自套 LazyBoundary（= chunk 加载失败兜底 + Suspense：
@@ -159,7 +164,9 @@ export function prefetchLazyCentersOnIdle(): () => void {
     // 省流量模式 / 2G 下不在后台下完全部中心(shell 审计 S-16);API 缺席的浏览器照常预取。
     if (!shouldPrefetchCenters(readNetworkInformation())) return;
     void import("./components/SettingsCenter").catch(() => {});
-    void import("./components/org/OrgWorkspaceView").catch(() => {});
+    if (isOrgFeatureEnabled()) {
+      void import("./components/org/OrgWorkspaceView").catch(() => {});
+    }
     void import("./components/TutorialCenter").catch(() => {});
     void import("./components/MediaTaskCenter").catch(() => {});
     // 全屏图片查看器(含圈选编辑/评论/调整大小)也是懒块:时间线里点图即开,预热后首开零延迟。
@@ -169,12 +176,16 @@ export function prefetchLazyCentersOnIdle(): () => void {
     void import("./components/lazyModelSelectorPanel")
       .then((m) => m.preloadModelSelectorPanel())
       .catch(() => {});
-    void import("./components/sites/SitesWorkspaceView").catch(() => {});
+    if (isSitesFeatureEnabled()) {
+      void import("./components/sites/SitesWorkspaceView").catch(() => {});
+    }
     void import("./components/library/LibraryWorkspaceView").catch(() => {});
     void import("./components/manage/ExpertsWorkspaceView").catch(() => {});
     void import("./components/manage/SkillsWorkspaceView").catch(() => {});
-    void import("./components/manage/PluginsWorkspaceView").catch(() => {});
-    if (TASKBOARD_ENABLED) {
+    if (isConnectorsFeatureEnabled()) {
+      void import("./components/manage/PluginsWorkspaceView").catch(() => {});
+    }
+    if (isTaskboardEnabled()) {
       void import("./components/taskboard/TaskboardView").catch(() => {});
     }
   };

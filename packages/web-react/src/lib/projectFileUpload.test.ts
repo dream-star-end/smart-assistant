@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthEpochStaleError, api } from "./api";
+import { ApiError, AuthEpochStaleError, api } from "./api";
 import { uploadFilesToProject } from "./projectFileUpload";
 import type { AuthSession } from "./types";
 
@@ -14,7 +14,7 @@ describe("uploadFilesToProject", () => {
     const up = vi.spyOn(api, "uploadFile").mockResolvedValue(stored as never);
     const asset = vi.spyOn(api, "createProjectAsset").mockResolvedValue({} as never);
     const r = await uploadFilesToProject({ auth, projectId: "p1", files: [file("a"), file("b")], identityChanged: () => false });
-    expect(r).toEqual({ uploaded: 2, failed: 0, aborted: false });
+    expect(r).toEqual({ uploaded: 2, failed: 0, aborted: false, errors: [] });
     expect(up).toHaveBeenCalledTimes(2);
     expect(asset.mock.calls.every((c) => c[0] === auth && (c[1] as { projectId: string }).projectId === "p1")).toBe(true);
   });
@@ -36,14 +36,28 @@ describe("uploadFilesToProject", () => {
     vi.spyOn(api, "uploadFile").mockRejectedValueOnce(new AuthEpochStaleError()).mockResolvedValue(stored as never);
     vi.spyOn(api, "createProjectAsset").mockResolvedValue({} as never);
     const r = await uploadFilesToProject({ auth, projectId: "p1", files: [file("a"), file("b")], identityChanged: () => false });
-    expect(r).toEqual({ uploaded: 0, failed: 0, aborted: true });
+    expect(r).toEqual({ uploaded: 0, failed: 0, aborted: true, errors: [] });
     expect(api.uploadFile).toHaveBeenCalledTimes(1);
   });
 
-  it("an ordinary failure is counted and the rest still upload", async () => {
-    vi.spyOn(api, "uploadFile").mockRejectedValueOnce(new Error("413")).mockResolvedValue(stored as never);
+  it("an ordinary failure is counted, preserves concrete ApiError reasons, and the rest still upload", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(api, "uploadFile")
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 413,
+          message: "文件体积超过单文件上限",
+          code: "PAYLOAD_TOO_LARGE",
+        }),
+      )
+      .mockResolvedValue(stored as never);
     vi.spyOn(api, "createProjectAsset").mockResolvedValue({} as never);
-    const r = await uploadFilesToProject({ auth, projectId: "p1", files: [file("a"), file("b")], identityChanged: () => false });
-    expect(r).toEqual({ uploaded: 1, failed: 1, aborted: false });
+    const r = await uploadFilesToProject({ auth, projectId: "p1", files: [file("huge.zip"), file("b.txt")], identityChanged: () => false });
+    expect(r).toEqual({
+      uploaded: 1,
+      failed: 1,
+      aborted: false,
+      errors: [{ fileName: "huge.zip", reason: "文件体积超过单文件上限" }],
+    });
   });
 });
