@@ -375,6 +375,25 @@ describe("errorLabel / stripMarkdown", () => {
     expect(historical.waived).toBe(true);
     expect(historical.bodyText).toBe(answer);
   });
+  test("liveness_timeout / idle_timeout 保留已产出的正文(含 visible-fallback 未免单与已免单双分支)", () => {
+    const answer = "已为 Gmail 和 Google Drive 生成两份声明式插件草稿，均通过校验。";
+    for (const code of ["LIVENESS_TIMEOUT", "idle_timeout"]) {
+      const unwaived = errorPresentation(code, answer, undefined, false);
+      expect(unwaived.bodyText).toBe(answer);
+      expect(unwaived.waived).toBe(false);
+      expect(unwaived.title).toBe("任务未正常完成");
+
+      const waived = errorPresentation(code, `${answer}\n\n[turn failed: idle timeout (600s no output)]`, "idle timeout (600s no output)", true);
+      expect(waived.bodyText).toBe(answer);
+      expect(waived.waived).toBe(true);
+      expect(waived.title).toBe("本轮已自动免单");
+
+      expect(errorPresentation(code, "", undefined, false).bodyText).toBeUndefined();
+      expect(errorPresentation(code, code, code, false).bodyText).toBeUndefined();
+      expect(errorPresentation(code, "idle timeout (600s no output)", undefined, true).bodyText).toBeUndefined();
+      expect(errorPresentation(code, friendlyBridgeErrorMessage("liveness_timeout"), undefined, false).bodyText).toBeUndefined();
+    }
+  });
   test("ENGINE_ERROR 不把 JSON/英文堆栈作为正文或详情展示", () => {
     const raw = '{"error":"API Error","code":"UPSTREAM"}\n at run (/srv/app.js:1:2)';
     const presented = errorPresentation("ENGINE_ERROR", raw, raw);

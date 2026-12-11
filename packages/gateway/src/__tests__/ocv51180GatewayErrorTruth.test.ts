@@ -250,6 +250,54 @@ describe('OCV5-1180 — live wire and tape share single terminal error code sour
     void session
   })
 
+  it('persistCompletedTurnResult enforces monotonic turnIndex >= prevTurns + 1 when an adapter omits turns increment on error', async () => {
+    const webchatSession = makeDummySession()
+    webchatSession.turns = 1
+    const payloads: Array<Record<string, unknown>> = []
+    const events: Array<Record<string, unknown>> = []
+    const { deps } = makeTurnDeps(payloads)
+    const state = createTurnAttemptState(
+      () => {},
+      () => {},
+    )
+    const params = makeTurnParams(webchatSession, events, 'm-turn2-err')
+    params.prevTurns = 1
+
+    await persistCompletedTurnResult({
+      state,
+      params,
+      deps,
+      result: {
+        usage: {
+          cost: 0,
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          totalTokens: 150,
+        },
+        assistantText: 'completed answer before trailing error',
+        thinkingText: '',
+        assistantSegments: [],
+        thinkingSegments: [],
+        tools: [],
+        runtimeEvents: [],
+        stopReason: 'error',
+        numTurns: 1,
+        isError: true,
+        errorDetail: 'high demand',
+        staleResumeId: false,
+        phantomSignals: { apiState: 'called', skipReason: null },
+      },
+      terminalOverride: null,
+    })
+
+    assert.equal(webchatSession.turns, 2)
+    assert.equal(payloads.length, 1)
+    assert.equal(payloads[0]!.turnIndex, 2)
+    assert.equal((payloads[0]!.usage as { turn?: number }).turn, 2)
+  })
+
   it('NO_RESPONSE / LIVENESS_TIMEOUT terminalOverride propagates exact code to live client instead of degrading to undefined', async () => {
     for (const rawOverrideCode of [
       'NO_RESPONSE',
