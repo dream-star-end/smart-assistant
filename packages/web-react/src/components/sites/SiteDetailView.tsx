@@ -147,7 +147,16 @@ function SiteDetailActivePanel({
     );
   }
   if (tab === "pay") {
-    return <SitePayTab key={site.slug} auth={auth} site={site} readOnly={mutationsDisabled} />;
+    return (
+      <SitePayTab
+        key={site.slug}
+        auth={auth}
+        site={site}
+        baseDomain={baseDomain}
+        readOnly={mutationsDisabled}
+        onAskAgent={onAskAgent}
+      />
+    );
   }
   if (tab === "analytics") {
     return (

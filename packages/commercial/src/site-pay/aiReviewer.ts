@@ -20,6 +20,7 @@ import type { Logger } from '../logging/logger.js'
 import {
   SITE_PAY_ALLOWED_AI_MODELS,
   SITE_PAY_DEFAULT_AI_MODEL,
+  SITE_PAY_DEFAULT_FEE_BPS,
   SitePayError,
   type AiReviewFinding,
   type AiRiskLevel,
@@ -99,6 +100,7 @@ export interface PayoutAiReviewInput {
   requestNo: string
   userId: number
   grossCents: bigint
+  feeBps?: number
   feeCents: bigint
   netCents: bigint
   payeeType: string
@@ -566,6 +568,9 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
     },
 
     async reviewPayout(input: PayoutAiReviewInput): Promise<PayoutAiReviewResult> {
+      const feeBps = input.feeBps ?? SITE_PAY_DEFAULT_FEE_BPS
+      const feePctLabel =
+        feeBps % 100 === 0 ? String(feeBps / 100) : (feeBps / 100).toFixed(2)
       const systemPrompt = [
         '你是 OpenClaude 创作者提现放款前 AI 体检官（出口关）。',
         '请重点核查：1) 买家分散度（单一买家占比过高可能存在自刷/套现）；2) 近 30 天退款与告警情况；3) 收款人实名是否发生变更（payeeNameChanged=true 必须提醒人工重点核对）；4) 线上站点现况是否与核准用途一致。',
@@ -578,7 +583,8 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
           requestNo: input.requestNo,
           amounts: {
             gross: formatYuanPlain(input.grossCents),
-            fee15Pct: formatYuanPlain(input.feeCents),
+            feeRatePct: `${feePctLabel}%`,
+            fee: formatYuanPlain(input.feeCents),
             netToPay: formatYuanPlain(input.netCents),
           },
           payee: {
@@ -638,7 +644,7 @@ export function createSitePayAiReviewer(opts: CreateSitePayAiReviewerOpts = {}):
           riskLevel: 'unavailable',
           recommendation: 'review',
           plainSummary:
-            `AI 放款前体检暂不可用，已按安全策略转交管理员人工复核。本次申请 ${formatYuanPlain(input.grossCents)}（扣 15% 手续费 ${formatYuanPlain(input.feeCents)}，实付 ${formatYuanPlain(input.netCents)}）${input.payeeNameChanged ? '，注意：收款人实名与上次核验记录不一致，请务必核实！' : '。'}`,
+            `AI 放款前体检暂不可用，已按安全策略转交管理员人工复核。本次申请 ${formatYuanPlain(input.grossCents)}（扣 ${feePctLabel}% 手续费 ${formatYuanPlain(input.feeCents)}，实付 ${formatYuanPlain(input.netCents)}）${input.payeeNameChanged ? '，注意：收款人实名与上次核验记录不一致，请务必核实！' : '。'}`,
           findings: [
             {
               severity: 'warn',

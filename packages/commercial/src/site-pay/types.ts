@@ -10,7 +10,7 @@
  */
 
 export const SITE_PAY_MIN_WITHDRAWAL_CENTS = 10_000n // ¥100.00
-export const SITE_PAY_DEFAULT_FEE_BPS = 1500 // 15.00%
+export const SITE_PAY_DEFAULT_FEE_BPS = 2500 // 25.00%
 export const SITE_PAY_DEFAULT_SINGLE_LIMIT_CENTS = 20_000n // ¥200.00
 export const SITE_PAY_DEFAULT_DAILY_LIMIT_CENTS = 200_000n // ¥2,000.00
 /** Channel-safe single order & limit cap: ¥100,000.00 (10,000,000 cents). */
@@ -412,7 +412,7 @@ export function formatCentsToYuanDecimal(cents: bigint): string {
 
 /**
  * Exact integer-cent withdrawal fee calculation (half-up rounding).
- * Default 15% (1500 bps): `feeCents = (grossCents * 15n + 50n) / 100n`, `netCents = grossCents - feeCents`.
+ * Default 25% (2500 bps): `feeCents = (grossCents * 25n + 50n) / 100n`, `netCents = grossCents - feeCents`.
  */
 export function calculateWithdrawalFeeCents(
   grossCents: bigint,
@@ -424,10 +424,7 @@ export function calculateWithdrawalFeeCents(
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 5000) {
     throw new SitePayError(400, 'SITE_PAY_INVALID_FEE_BPS', '手续费比例不合法')
   }
-  const feeCents =
-    feeBps === 1500
-      ? (grossCents * 15n + 50n) / 100n
-      : (grossCents * BigInt(feeBps) + 5000n) / 10000n
+  const feeCents = (grossCents * BigInt(feeBps) + 5000n) / 10000n
   const netCents = grossCents - feeCents
   if (netCents <= 0n) {
     throw new SitePayError(400, 'SITE_PAY_INVALID_AMOUNT', '扣除手续费后实得金额必须大于 0')

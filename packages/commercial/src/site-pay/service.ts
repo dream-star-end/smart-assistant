@@ -557,26 +557,14 @@ export class SitePayService {
     ownerUserId: number,
     slug: string,
     input: {
-      businessSummary: string
-      pricingDesc: string
-      refundPolicy: string
-      contactInfo: string
-    },
+      businessSummary?: string
+      pricingDesc?: string
+      refundPolicy?: string
+      contactInfo?: string
+    } = {},
   ): Promise<SitePayApplicationDto> {
     this.assertEnabled()
     const { site } = await this.resolveSiteForAccess(ownerUserId, slug, true)
-
-    const businessSummary = (input.businessSummary ?? '').trim()
-    const pricingDesc = (input.pricingDesc ?? '').trim()
-    const refundPolicy = (input.refundPolicy ?? '').trim()
-    const contactInfo = (input.contactInfo ?? '').trim()
-    if (!businessSummary || !pricingDesc || !refundPolicy || !contactInfo) {
-      throw new SitePayError(
-        400,
-        'SITE_PAY_APPLICATION_INCOMPLETE',
-        '请完整填写业务用途说明、定价说明、退款承诺与实名联系方式',
-      )
-    }
 
     const existingConfig = await this.repo.getConfigBySiteId(site.siteId)
     if (existingConfig?.retiring) {
@@ -599,6 +587,23 @@ export class SitePayService {
     }
 
     const previousApp = await this.repo.getLatestApplicationBySiteId(site.siteId)
+    const businessSummary =
+      input.businessSummary?.trim() ||
+      previousApp?.businessSummary ||
+      `为站点「${site.title || site.slug}」提供在线数字服务或功能收款（由系统结合站点实际页面内容自动核验）`
+    const pricingDesc =
+      input.pricingDesc?.trim() ||
+      previousApp?.pricingDesc ||
+      '按站点页面实际展示价格收取（受平台单笔/单日限额约束）'
+    const refundPolicy =
+      input.refundPolicy?.trim() ||
+      previousApp?.refundPolicy ||
+      '数字服务交付异常或重复扣款，7 天内支持全额原路退款'
+    const contactInfo =
+      input.contactInfo?.trim() ||
+      previousApp?.contactInfo ||
+      `站点所有者账号（ID: ${site.ownerUserId}）`
+
     const now = this.nowFn()
     const created = await this.repo.createApplicationAndSetPending({
       siteId: site.siteId,
@@ -827,7 +832,7 @@ export class SitePayService {
     return res.order
   }
 
-  // ─── 2. Creator Earnings & Dual Exit (0% Credits / 15% Cash Withdrawal) ───
+  // ─── 2. Creator Earnings & Dual Exit (0% Credits / 25% Cash Withdrawal) ───
 
   async getCreatorEarnings(userId: number): Promise<{
     account: CreatorAccountDto
@@ -983,6 +988,7 @@ export class SitePayService {
       requestNo: payout.requestNo,
       userId: payout.userId,
       grossCents: payout.grossCents,
+      feeBps: payout.feeBps,
       feeCents: payout.feeCents,
       netCents: payout.netCents,
       payeeType: payout.payeeType,

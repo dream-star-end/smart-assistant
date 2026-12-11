@@ -273,9 +273,9 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
             <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
               <ShieldCheck size={15} aria-hidden="true" />
             </span>
-            <span>站点直付收银台</span>
+            <span>微信支付</span>
           </div>
-          <span className="text-caption text-faint">人民币原价支付</span>
+          <span className="text-caption text-faint">安全收款</span>
         </div>
 
         <Card padding="lg" className="space-y-5">
@@ -327,7 +327,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                 </div>
 
                 <div className="oc-surface-recessed flex items-baseline justify-between gap-2 rounded-xl px-3.5 py-2.5">
-                  <span className="text-caption text-muted">应付原价</span>
+                  <span className="text-caption text-muted">应付金额</span>
                   <span
                     className="text-xl font-semibold tracking-tight tabular-nums text-fg"
                     data-testid="checkout-amount"
@@ -406,7 +406,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                   <div className="space-y-1">
                     <h2 className="text-title font-semibold text-fg">退款处理中</h2>
                     <p className="text-meta leading-relaxed text-muted">
-                      退款申请正在支付渠道处理或等待平台核验退款凭证，尚未确认原路到账。
+                      退款申请正在处理中，完成后将原路退回您的付款账户。
                     </p>
                   </div>
                   <div className="flex w-full flex-col gap-2 pt-1">
@@ -509,8 +509,8 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                       <div className="oc-surface-recessed w-full space-y-2 rounded-xl border border-border/75 p-3">
                         <p className="text-caption font-medium text-muted">
                           {resolvedQr.isWeixinNative
-                            ? "微信 Native 支付链接（可扫码支付，或复制链接备用）"
-                            : "微信 Native 支付链接（可复制至微信内或由二维码工具扫码）"}
+                            ? "微信支付链接（可扫码支付，或复制链接备用）"
+                            : "微信支付链接（可复制至微信内打开或扫码支付）"}
                         </p>
                         <div className="flex items-center gap-2">
                           <code className="min-w-0 flex-1 truncate font-mono text-caption text-fg">
@@ -548,7 +548,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                         <span>本地开发模拟支付通道已启用</span>
                       </div>
                       <p className="text-caption leading-relaxed text-muted">
-                        仅在开发/测试环境可见，点击后将直接模拟支付回调成功并入账创作者冻结池。
+                        仅在开发/测试环境可见，点击后将直接模拟支付成功。
                       </p>
                       <Button
                         variant="primary"
@@ -592,7 +592,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
         </Card>
 
         <p className="px-2 text-center text-caption text-faint">
-          该收款由站点创作者提供数字服务，资金由平台托管并遵循 T+3 结算保障机制。
+          本订单由平台托管收款，保障交易安全。
         </p>
       </div>
     </div>

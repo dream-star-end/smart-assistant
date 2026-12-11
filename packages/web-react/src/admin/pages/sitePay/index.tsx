@@ -702,7 +702,7 @@ export function PayoutAiReviewCard({
         </Alert>
       )}
 
-      {/* 一行金额核对条：申请 / 15% 手续费 / 实付打款 */}
+      {/* 一行金额核对条：申请 / 手续费 / 实付打款 */}
       <div
         className="oc-surface-recessed grid grid-cols-1 gap-3 rounded-xl border border-border/75 p-3.5 sm:grid-cols-3"
         data-testid="admin-payout-reconcile"

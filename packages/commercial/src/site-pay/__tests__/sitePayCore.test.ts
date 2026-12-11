@@ -1665,19 +1665,26 @@ async function expectSitePayError(
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('SitePay Core — Fee precision, ledger (#22), audit actions (#15) & BigInt formatting (#21)', () => {
-  test('computes exact integer-cent 15% fee and formats yuan via pure BigInt', () => {
+  test('computes exact integer-cent 25% fee and formats yuan via pure BigInt', () => {
     const cases: Array<[bigint, bigint, bigint]> = [
-      [10_000n, 1_500n, 8_500n],
-      [10_001n, 1_500n, 8_501n],
-      [10_004n, 1_501n, 8_503n],
-      [999_999n, 150_000n, 849_999n],
+      [10_000n, 2_500n, 7_500n],
+      [10_001n, 2_500n, 7_501n],
+      [10_002n, 2_501n, 7_501n],
+      [10_003n, 2_501n, 7_502n],
+      [999_999n, 250_000n, 749_999n],
     ]
     for (const [gross, expectedFee, expectedNet] of cases) {
       const res = calculateWithdrawalFeeCents(gross)
+      assert.equal(res.feeBps, 2500)
       assert.equal(res.feeCents, expectedFee)
       assert.equal(res.netCents, expectedNet)
       assert.equal(res.feeCents + res.netCents, gross)
     }
+    // Explicit custom feeBps (e.g. legacy 15%) continues to compute accurately
+    const legacy = calculateWithdrawalFeeCents(10_004n, 1500)
+    assert.equal(legacy.feeBps, 1500)
+    assert.equal(legacy.feeCents, 1_501n)
+    assert.equal(legacy.netCents, 8_503n)
     assert.equal(formatCentsToYuanDecimal(5n), '0.05')
     assert.equal(formatCentsToYuanDecimal(1990n), '19.90')
     assert.equal(formatCentsToYuanDecimal(10_000_000n), '100000.00')
@@ -2548,6 +2555,80 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
     const devRes = resolveSitePaymentProvidersFromConfig({ NODE_ENV: 'test', SITE_PAY_DEV_MOCK_ENABLED: true })
     assert.equal(devRes.devMockEnabled, true)
     assert.equal(devRes.active?.name, 'dev_mock')
+  })
+
+  test('submitApplication autofills defaults for empty/partial input and reuses previousApp fields on resubmit', async () => {
+    const { repo, service } = createFixture()
+
+    // 1) Initial application with empty object {} autofills all 4 required fields
+    const initial = await service.submitApplication(101, 'demo-tool', {})
+    assert.equal(initial.triggerKind, 'initial')
+    assert.equal(initial.status, 'pending_admin')
+    assert.equal(
+      initial.businessSummary,
+      '为站点「演示数字工具站」提供在线数字服务或功能收款（由系统结合站点实际页面内容自动核验）',
+    )
+    assert.equal(
+      initial.pricingDesc,
+      '按站点页面实际展示价格收取（受平台单笔/单日限额约束）',
+    )
+    assert.equal(
+      initial.refundPolicy,
+      '数字服务交付异常或重复扣款，7 天内支持全额原路退款',
+    )
+    assert.equal(initial.contactInfo, '站点所有者账号（ID: 101）')
+
+    const savedInitial = await repo.getApplicationById(initial.id)
+    assert.equal(savedInitial?.businessSummary, initial.businessSummary)
+    assert.equal(savedInitial?.pricingDesc, initial.pricingDesc)
+    assert.equal(savedInitial?.refundPolicy, initial.refundPolicy)
+    assert.equal(savedInitial?.contactInfo, initial.contactInfo)
+
+    // Pending review conflict guard still holds
+    await expectSitePayError(
+      () => service.submitApplication(101, 'demo-tool', {}),
+      409,
+      'SITE_PAY_APPLICATION_CONFLICT',
+    )
+
+    // 2) Reject initial app, then resubmit with only partial field override -> reuses previousApp for omitted fields
+    await service.adminDecideApplication(1, initial.id, {
+      decision: 'reject',
+      note: '请补充收费项说明',
+    })
+    const resubmitPartial = await service.submitApplication(101, 'demo-tool', {
+      businessSummary: '  AI 公式模板永久解锁  ',
+      pricingDesc: '   ',
+    })
+    assert.equal(resubmitPartial.triggerKind, 'resubmit')
+    assert.equal(resubmitPartial.businessSummary, 'AI 公式模板永久解锁')
+    assert.equal(resubmitPartial.pricingDesc, initial.pricingDesc)
+    assert.equal(resubmitPartial.refundPolicy, initial.refundPolicy)
+    assert.equal(resubmitPartial.contactInfo, initial.contactInfo)
+
+    // 3) Reject again, then resubmit with explicit full fields -> preserves caller values verbatim
+    await service.adminDecideApplication(1, resubmitPartial.id, {
+      decision: 'reject',
+      note: '补充联系方式',
+    })
+    const resubmitFull = await service.submitApplication(101, 'demo-tool', {
+      businessSummary: '完整业务说明',
+      pricingDesc: '单次 ¥19.9',
+      refundPolicy: '7 天无理由退款',
+      contactInfo: 'owner@demo.example',
+    })
+    assert.equal(resubmitFull.businessSummary, '完整业务说明')
+    assert.equal(resubmitFull.pricingDesc, '单次 ¥19.9')
+    assert.equal(resubmitFull.refundPolicy, '7 天无理由退款')
+    assert.equal(resubmitFull.contactInfo, 'owner@demo.example')
+
+    // Approved conflict guard still holds
+    await service.adminDecideApplication(1, resubmitFull.id, { decision: 'approve' })
+    await expectSitePayError(
+      () => service.submitApplication(101, 'demo-tool', {}),
+      409,
+      'SITE_PAY_APPLICATION_CONFLICT',
+    )
   })
 })
 

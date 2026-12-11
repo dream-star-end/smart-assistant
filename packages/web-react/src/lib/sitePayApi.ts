@@ -284,10 +284,10 @@ export type SitePayOverviewResponse = {
 };
 
 export type SubmitSitePayApplicationInput = {
-  businessSummary: string;
-  pricingDesc: string;
-  refundPolicy: string;
-  contactInfo: string;
+  businessSummary?: string;
+  pricingDesc?: string;
+  refundPolicy?: string;
+  contactInfo?: string;
 };
 
 export type TransferToCreditsResponse = {
@@ -327,7 +327,8 @@ export type AdminReconcileStalePayoutInput = {
 // ─── 精确整数分工具（全程 BigInt，禁止浮点精度漂移） ────────────────────
 
 export const WITHDRAWAL_MIN_CENTS = 10000n;
-export const WITHDRAWAL_FEE_BPS = 1500;
+export const WITHDRAWAL_FEE_BPS = 2500;
+export const WITHDRAWAL_FEE_PERCENT = WITHDRAWAL_FEE_BPS / 100;
 
 /** 生成用于单向转算力重试保护的业务幂等键（UUID v4 优先）。 */
 export function generateSitePayIdempotencyKey(): string {
@@ -372,8 +373,8 @@ export function centsBigIntToYuanInput(cents: bigint): string {
 }
 
 /**
- * 15% 全包提现手续费精确整数分预览（严格对齐契约公式）：
- * `feeCents = (grossCents * 15n + 50n) / 100n`
+ * 25% 全包提现手续费精确整数分预览（严格对齐契约公式）：
+ * `feeCents = (grossCents * 25n + 50n) / 100n`
  * `netCents = grossCents - feeCents`
  */
 export function computeWithdrawalPreview(grossCents: bigint): {
@@ -385,7 +386,7 @@ export function computeWithdrawalPreview(grossCents: bigint): {
   if (grossCents <= 0n) {
     return { grossCents: 0n, feeCents: 0n, netCents: 0n, feeBps: WITHDRAWAL_FEE_BPS };
   }
-  const feeCents = (grossCents * 15n + 50n) / 100n;
+  const feeCents = (grossCents * BigInt(WITHDRAWAL_FEE_BPS) + 5000n) / 10000n;
   const netCents = grossCents - feeCents;
   return { grossCents, feeCents, netCents, feeBps: WITHDRAWAL_FEE_BPS };
 }
