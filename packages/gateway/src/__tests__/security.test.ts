@@ -137,10 +137,10 @@ describe('T01: isFileBlocked — sensitive file blocking', () => {
     assert.ok(!isFileBlocked('/home/agent/workspace/my-app/src/components/credentials/LoginForm.tsx'))
     assert.ok(!isFileBlocked('/home/agent/.openclaude/workspace/my-repo/CLAUDE.md'))
     assert.ok(!isFileBlocked('/home/agent/.openclaude/workspace/my-repo/docs/user.md'))
-    assert.ok(!isFileBlocked('/home/agent/.openclaude/workspace/my-repo/fixtures/auth.json'))
     assert.ok(!isFileBlocked('/home/agent/repos/app/MEMORY.md'))
     assert.ok(!isFileBlocked('/home/agent/repos/app/USER.md'))
     // Platform config & credential baselines MUST remain blocked
+    assert.ok(isFileBlocked('/home/agent/.openclaude/uploads/auth.json'))
     assert.ok(isFileBlocked('/home/agent/.openclaude/user.md'))
     assert.ok(isFileBlocked('/home/agent/.openclaude/agents/main/CLAUDE.md'))
     assert.ok(isFileBlocked('/home/agent/.claude/CLAUDE.md'))

@@ -64,8 +64,8 @@ export const FILE_BLOCKED_PATTERNS = [
   // Codex auth + runtime state. `~/.codex/auth.json` is a symlink to
   // `/run/oc/codex-auth/auth.json` (master-injected RO). `~/.codex/` also
   // accumulates sessions/memories/sqlite state — all sensitive.
-  // Codex/platform auth.json anchored to platform config/runtime dirs (allows user repo fixtures/auth.json)
-  /(^|\/)(?:\.(?:openclaude\/(?!workspace\/|repos\/)|(?:claude|codex|cursor|config)\/)|run\/oc\/)(?:[^/]+\/)*auth\.json$/i,
+  // Codex/platform auth.json (kept filename-bound so CAS alias/uploads/auth.json stays 403)
+  /(^|\/)auth\.json$/i,
   /\/\.codex\/sessions\//, // turn-by-turn rollout transcripts
   /\/\.codex\/memories\//, // codex persistent memory
   /\/\.codex\/logs_[^/]*\.sqlite(-wal|-shm)?$/,
