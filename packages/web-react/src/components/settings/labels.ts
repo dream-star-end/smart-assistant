@@ -29,6 +29,8 @@ export const LEDGER_REASON_LABEL: Record<string, string> = {
   subscription_expire: "周期额度结清",
   agent_open: "开通专家",
   muse_media: "Muse 图片/视频",
+  media_studio: "媒体工作台",
+  flow_media: "Google Flow 创作",
 };
 
 /** 退费 memo `waive:<code>;turn:<hash>` 的 code → 用户说明(#1237)。 */

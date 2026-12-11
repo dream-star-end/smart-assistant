@@ -63,6 +63,10 @@ export interface ProjectDraft {
   autonomy?: 'max' | 'confirm'
   /** Director model for the plan, annotation interpret, and visual QA. Default grok-build. */
   directorModel?: string | null
+  imageProvider?: string | null
+  imageModel?: string | null
+  videoProvider?: string | null
+  videoModel?: string | null
 }
 
 export const studioApi = {
@@ -303,6 +307,21 @@ export function studioErrorText(err: unknown): string {
         return '合成沙箱暂时没有运行'
       case 'STUDIO_NOT_DONE':
         return '成片完成后才能导出其他规格'
+      case 'FLOW_NOT_ENABLED':
+        return '当前账号未开通 Google Flow，请选择其他模型'
+      case 'FLOW_BRIDGE_OFFLINE':
+      case 'FLOW_BRIDGE_LOST':
+        return 'Google Flow 连接已断开，请稍后重试'
+      case 'FLOW_INSUFFICIENT_CREDITS':
+        return '积分不足，无法使用 Google Flow 生成，请补充积分或换用其他模型'
+      case 'FLOW_BUSY':
+        return 'Google Flow 正忙，请稍后重试'
+      case 'FLOW_QUOTE_EXCEEDS_CAP':
+        return 'Google Flow 的报价超过单次生成上限，请缩短视频或更换模型'
+      case 'FLOW_QUOTA_HOURLY':
+        return 'Google Flow 本小时的生成次数已用完，请稍后再试'
+      case 'FLOW_QUOTA_DAILY':
+        return 'Google Flow 今日的生成次数已用完，请明天再试'
       case 'STUDIO_QUOTA':
         return '工作台存储空间已满'
       case 'DIRECTOR_UNPRICED':

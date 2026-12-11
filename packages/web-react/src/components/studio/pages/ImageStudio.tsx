@@ -23,7 +23,13 @@ import {
   newDraftId,
   saveDrafts,
 } from '../../../lib/studio/annotations'
-import { UPLOAD_IMAGE_TYPES, studioApi, studioErrorText } from '../../../lib/studio/api'
+import {
+  type ProjectDraft,
+  StudioApiError,
+  UPLOAD_IMAGE_TYPES,
+  studioApi,
+  studioErrorText,
+} from '../../../lib/studio/api'
 import { qaScoreOf, takesOf } from '../../../lib/studio/model'
 import type {
   ProvidersView,
@@ -33,6 +39,7 @@ import type {
 } from '../../../lib/studio/types'
 import type { AuthSession } from '../../../lib/types'
 import { useToast } from '../../ui'
+import { MediaModelPicker } from '../MediaModelPicker'
 import { MediaThumb } from '../MediaThumb'
 import { AnnotationBubble } from './Review'
 
@@ -109,9 +116,23 @@ export function ImageStudioPage(props: {
   const boxRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
+  const [savingModel, setSavingModel] = useState(false)
   const imageKind = kindView(props.providers, 'image')
   const [aspect, setAspect] = useState<string>(view.project.aspect)
   const score = qaScoreOf(take)
+
+  const saveModel = async (patch: ProjectDraft) => {
+    setSavingModel(true)
+    try {
+      await studioApi.updateProject(auth, view.project.id, view.project.rev, patch)
+      await props.onReload()
+    } catch (err) {
+      toast(studioErrorText(err), 'error')
+      if (err instanceof StudioApiError && err.code === 'STUDIO_REV_CONFLICT') await props.onReload()
+    } finally {
+      setSavingModel(false)
+    }
+  }
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
     if (tool !== 'comment' || !take || compare) return
@@ -459,40 +480,16 @@ export function ImageStudioPage(props: {
           </div>
           <div>
             <div className="st-label" style={{ marginBottom: 8 }}>
-              模型 · Muse / GPT 可选（导演助手自动选可用）
+              图片模型{view.project.status === 'draft' ? '' : ' · 开拍后不可修改'}
             </div>
-            {imageKind.providers.length === 0 ? (
-              <div className="st-card st-model-row" data-state="unconfigured">
-                <div>
-                  <b>图片生成未配置</b>
-                  <div className="st-cap">管理员配置好供应商后会自动出现在这里。</div>
-                </div>
-              </div>
-            ) : (
-              imageKind.providers.map((p, i) => {
-                const usable = p.state === 'ready' || p.state === 'offline'
-                const first = imageKind.providers.findIndex((x) => x.state === 'ready')
-                return (
-                  <div
-                    key={p.id}
-                    className={`st-card st-model-row${usable && i === first ? ' on' : ''}`}
-                    data-state={p.state}
-                  >
-                    <span className="st-radio" aria-hidden="true" />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <b>{p.label}</b>
-                      <div className="st-cap">
-                        {p.state === 'ready'
-                          ? ((p.models.find((m) => m.isDefault) ?? p.models[0])?.label ?? '可用')
-                          : p.state === 'offline'
-                            ? '暂时不可用，恢复后会自动排队'
-                            : '未配置'}
-                      </div>
-                    </div>
-                  </div>
-                )
-              })
-            )}
+            <MediaModelPicker
+              expanded
+              kind="image"
+              providers={imageKind.providers}
+              project={view.project}
+              saving={savingModel}
+              onSave={(patch) => void saveModel(patch)}
+            />
           </div>
           <div>
             <div className="st-label" style={{ marginBottom: 8 }}>

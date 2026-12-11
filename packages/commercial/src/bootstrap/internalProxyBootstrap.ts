@@ -224,6 +224,7 @@ export async function bootstrapInternalProxyAndListeners(
             pool: getPool(),
             studio: deps.studioHttp,
             museHub: deps.museHub,
+            flowHub: deps.flowHub,
             push: (uid, frame) => deps.studioPushRef.current(uid, frame),
             grok: makeGrokRunner({
               getPool,

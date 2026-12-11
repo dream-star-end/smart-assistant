@@ -37,6 +37,7 @@ import type { MediaGenerationService } from "../../media-generation/service.js";
 import type { createStudioFromConfig } from "../../media-studio/assemble.js";
 import type { wrapIoredis } from "../../middleware/rateLimit.js";
 import type { createMuseFromConfig } from "../../muse/assemble.js";
+import type { createFlowFromConfig } from "../../flow/assemble.js";
 import type { PluginRuntimeFacade } from "../../plugins/runtime.js";
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import type { createSitesFromConfig } from "../../sites/assemble.js";
@@ -76,6 +77,7 @@ export interface InternalProxyBootstrapDeps {
   pluginFacade: PluginRuntimeFacade;
   mediaGenerationService: MediaGenerationService;
   museHub: Awaited<ReturnType<typeof createMuseFromConfig>>["hub"];
+  flowHub?: Awaited<ReturnType<typeof createFlowFromConfig>>["hub"];
   sitesService: ReturnType<typeof createSitesFromConfig>;
   studioHttp: Awaited<ReturnType<typeof createStudioFromConfig>>;
   allocateGrokRelayRoute: (args: {

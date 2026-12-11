@@ -589,7 +589,8 @@
   "muse": {
    "layer": "L3",
    "match": [
-    "packages/commercial/src/muse/**"
+    "packages/commercial/src/muse/**",
+    "packages/commercial/src/flow/**"
    ],
    "scope": [
     "master"
@@ -983,6 +984,9 @@
     "packages/commercial/src/muse/bridgeHttp.ts",
     "packages/commercial/src/muse/internalHttp.ts",
     "packages/commercial/src/muse/assemble.ts",
+    "packages/commercial/src/flow/bridgeHttp.ts",
+    "packages/commercial/src/flow/internalHttp.ts",
+    "packages/commercial/src/flow/assemble.ts",
     "packages/commercial/src/media-studio/http.ts",
     "packages/commercial/src/media-studio/assemble.ts",
     "packages/commercial/src/sites/browserHttp.ts",
@@ -1009,6 +1013,7 @@
      "rank": 1,
      "match": [
       "packages/commercial/src/muse/**",
+      "packages/commercial/src/flow/**",
       "packages/commercial/src/media-studio/**",
       "packages/commercial/src/sites/**",
       "packages/commercial/src/system-assistant/**",

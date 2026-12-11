@@ -39,7 +39,7 @@ import { audioDurationMs } from './music/audioLength.js'
 import type { ComposeRunnerLike } from './orchestrator/compose.js'
 import type { OrchestratorApi } from './orchestrator/service.js'
 import type { ProviderRegistry } from './providers/registry.js'
-import { MEDIA_KINDS, type MusicQuery } from './providers/types.js'
+import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
 import type { StudioStore } from './store.js'
 
 export const STUDIO_BROWSER_PREFIX = '/api/studio'
@@ -129,6 +129,18 @@ function bodyRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new HttpError(400, 'BAD_REQUEST', 'expected a JSON object')
   return value as Record<string, unknown>
+}
+
+/** Accept either flat draft fields or a settings envelope; never forward server-owned settings. */
+function projectFields(body: Record<string, unknown>): Record<string, unknown> {
+  const { settings, ...fields } = body
+  if (settings !== undefined) {
+    const nested = bodyRecord(settings)
+    for (const key of MEDIA_SELECTION_KEYS) {
+      if (fields[key] === undefined && nested[key] !== undefined) fields[key] = nested[key]
+    }
+  }
+  return fields
 }
 
 async function readUpload(req: IncomingMessage): Promise<Buffer> {
@@ -238,7 +250,7 @@ export async function dispatchStudioRoute(
   }
   if (path === '/projects' && method === 'POST') {
     sendJson(res, 201, {
-      project: await studio.store.createProject(uid, bodyRecord(await readJsonBody(req))),
+      project: await studio.store.createProject(uid, projectFields(bodyRecord(await readJsonBody(req)))),
     })
     return
   }
@@ -381,7 +393,7 @@ export async function dispatchStudioRoute(
     const body = bodyRecord(await readJsonBody(req))
     const { expectedRev, ...fields } = body
     sendJson(res, 200, {
-      project: await studio.store.updateProject(uid, projectId, Number(expectedRev), fields),
+      project: await studio.store.updateProject(uid, projectId, Number(expectedRev), projectFields(fields)),
     })
     return
   }

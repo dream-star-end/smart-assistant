@@ -862,6 +862,66 @@ export const commercialConfigSchema = z
      * /api/muse-bridge/* with the cert/key below, bypassing the Cloudflare tunnel. Unset = off.
      */
     OC_MUSE_PUBLIC_PORT: positiveInt(65_535),
+    /** OCV5-1206 Google Flow media bridge. Off unless "1": /api/flow-bridge/* answers 404. */
+    OC_FLOW_BRIDGE_ENABLED: z
+      .enum(["0", "1"])
+      .optional()
+      .transform((value) => value === "1"),
+    /** Decimal uids allowed to use Google Flow, or the single token `all`. Unset → "all" when enabled. */
+    OC_FLOW_ALLOWED_UIDS: z
+      .string()
+      .max(8192)
+      .optional()
+      .transform((value) =>
+        value === undefined
+          ? undefined
+          : Object.freeze(
+              value
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean),
+            ),
+      )
+      .refine(
+        (values) =>
+          values === undefined ||
+          (values.length === 1 && values[0] === "all") ||
+          values.every((value) => /^\d+$/.test(value)),
+        "user ids must be decimal, or the single token all",
+      ),
+    /** Google Flow staging root; default instanceStatePath('flow-media'). */
+    OC_FLOW_STATE_ROOT: absolutePath("OC_FLOW_STATE_ROOT"),
+    /** Site-wide concurrent Flow jobs across connected bridge workers (default 1, max 32). */
+    OC_FLOW_CONCURRENCY: positiveInt(32),
+    /** Site-wide queued Flow jobs cap (default 20, max 1000). */
+    OC_FLOW_QUEUE_MAX: positiveInt(1_000),
+    /** Longest wait in queue (seconds, default 600). */
+    OC_FLOW_QUEUE_WAIT_SEC: positiveInt(3_600),
+    /** Per-user hourly/daily quotas for Flow image & video jobs. */
+    OC_FLOW_IMAGE_PER_HOUR: positiveInt(10_000),
+    OC_FLOW_IMAGE_PER_DAY: positiveInt(100_000),
+    OC_FLOW_VIDEO_PER_HOUR: positiveInt(10_000),
+    OC_FLOW_VIDEO_PER_DAY: positiveInt(100_000),
+    /** Per-user inflight (queued+running) cap. */
+    OC_FLOW_USER_INFLIGHT_MAX: positiveInt(100),
+    /** Conversion ratio: platform credits per 1 Google Flow credit (default 10). */
+    OC_FLOW_CREDIT_MULTIPLIER: positiveInt(10_000),
+    /** Fixed platform credits charged per successful Flow image (default 10; 0 disables image billing). */
+    OC_FLOW_PRICE_IMAGE_CREDITS: z
+      .string()
+      .optional()
+      .transform((value) => {
+        if (value === undefined || value.trim() === "") return undefined
+        const n = Number(value.trim())
+        if (!Number.isInteger(n) || n < 0 || n > 1_000_000) {
+          throw new Error("OC_FLOW_PRICE_IMAGE_CREDITS must be an integer 0..1000000")
+        }
+        return n
+      }),
+    /** Max Google Flow credits allowed in a single video request (default 60 = 600 platform credits). */
+    OC_FLOW_MAX_VIDEO_FLOW_CREDITS: positiveInt(10_000),
+    /** Open rows another master process left behind are closed once this old (A/B slot grace). */
+    OC_FLOW_ORPHAN_GRACE_SEC: positiveInt(86_400),
     OC_MUSE_PUBLIC_TLS_CERT: absolutePath("OC_MUSE_PUBLIC_TLS_CERT"),
     OC_MUSE_PUBLIC_TLS_KEY: absolutePath("OC_MUSE_PUBLIC_TLS_KEY"),
     /**

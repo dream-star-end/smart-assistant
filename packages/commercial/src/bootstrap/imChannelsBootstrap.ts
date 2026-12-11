@@ -46,6 +46,7 @@ import {
 import { MediaGenerationService } from "../media-generation/service.js";
 import { createStudioFromConfig } from "../media-studio/assemble.js";
 import { createMuseFromConfig } from "../muse/assemble.js";
+import { createFlowFromConfig } from "../flow/assemble.js";
 import { selectOpenAiPlatformKey } from "../openai/openAiPlatformKey.js";
 import type { createCommercialPendingDecisionsRuntime } from "./pendingDecisionsBootstrap.js";
 import { readQqBotConfig } from "../qqbot/config.js";
@@ -121,9 +122,14 @@ export async function bootstrapMediaAndGoalServices(args: {
           }
         : undefined,
     );
+  const { hub: flowHub, bridgeHttp: flowBridgeHttp } = await createFlowFromConfig(
+    args.cfg,
+    getPool(),
+  );
   const studioHttp = await createStudioFromConfig(args.cfg, getPool(), {
     preCheckRedis: args.preCheckRedis,
     museHub,
+    flowHub,
   });
   const sitesService = createSitesFromConfig(args.cfg, getPool());
   const goalStateService = new GoalStateService({
@@ -142,6 +148,8 @@ export async function bootstrapMediaAndGoalServices(args: {
     museHub,
     museBridgeHttp,
     closeMusePublic,
+    flowHub,
+    flowBridgeHttp,
     studioHttp,
     sitesService,
     goalStateService,

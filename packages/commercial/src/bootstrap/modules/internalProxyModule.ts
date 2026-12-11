@@ -59,6 +59,7 @@ export function createInternalProxyModule(args: {
         pluginFacade: ctx.pluginsRuntime!.pluginFacade,
         mediaGenerationService: mediaAndGoal.mediaGenerationService,
         museHub: mediaAndGoal.museHub,
+        flowHub: mediaAndGoal.flowHub,
         sitesService: mediaAndGoal.sitesService,
         studioHttp: mediaAndGoal.studioHttp,
         allocateGrokRelayRoute: ctx.allocateGrokRelayRoute!,

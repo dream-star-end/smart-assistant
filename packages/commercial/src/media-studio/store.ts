@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../http/util.js'
+import { MEDIA_SELECTION_KEYS } from './providers/types.js'
 import { cancelQueuedStudioTasks } from './queue.js'
 
 type Db = Pool | PoolClient
@@ -59,7 +60,11 @@ const CURSOR_RE =
 
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'studio project not found')
 
-export interface ProjectPatch {
+const SETTING_KEYS = ['directorModel', ...MEDIA_SELECTION_KEYS] as const
+
+type MediaSelectionPatch = Partial<Record<(typeof MEDIA_SELECTION_KEYS)[number], string | null>>
+
+export interface ProjectPatch extends MediaSelectionPatch {
   title?: string
   brief?: string
   aspect?: string
@@ -107,16 +112,24 @@ function validatePatch(input: Record<string, unknown>): ProjectPatch {
     if (input.autonomy !== 'max' && input.autonomy !== 'confirm') throw bad('autonomy')
     out.autonomy = input.autonomy
   }
-  if (input.directorModel !== undefined) {
-    if (input.directorModel === null || input.directorModel === '') out.directorModel = null
-    else if (
-      typeof input.directorModel !== 'string' ||
-      !/^[A-Za-z0-9._:-]{1,64}$/.test(input.directorModel)
-    )
-      throw bad('directorModel')
-    else out.directorModel = input.directorModel
+  for (const key of SETTING_KEYS) {
+    const value = input[key]
+    if (value === undefined) continue
+    if (value === null || value === '') out[key] = null
+    else {
+      const pattern = key.endsWith('Provider')
+        ? /^[a-z0-9][a-z0-9-]{0,31}$/
+        : /^[A-Za-z0-9._:-]{1,64}$/
+      if (typeof value !== 'string' || !pattern.test(value)) throw bad(key)
+      out[key] = value
+    }
   }
   return out
+}
+
+function settingsToSet(patch: ProjectPatch) {
+  const keys = SETTING_KEYS.filter((key) => typeof patch[key] === 'string')
+  return JSON.stringify(Object.fromEntries(keys.map((key) => [key, patch[key]])))
 }
 
 export async function appendStudioEvent(
@@ -206,7 +219,7 @@ export class StudioStore {
       const row = await client.query<ProjectRow>(
         `INSERT INTO studio_projects(id, user_id, title, brief, aspect, target_sec, budget_credits, autonomy, settings)
          VALUES ($1, $2, $3, $4, COALESCE($5, '16:9'), COALESCE($6, 30), COALESCE($7, 2000), COALESCE($8, 'max'),
-                 CASE WHEN $9::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('directorModel', $9::text) END)
+                 $9::jsonb)
          RETURNING ${PROJECT_COLUMNS}`,
         [
           id,
@@ -217,7 +230,7 @@ export class StudioStore {
           patch.targetSec ?? null,
           patch.budgetCredits ?? null,
           patch.autonomy ?? null,
-          patch.directorModel ?? null,
+          settingsToSet(patch),
         ],
       )
       await appendStudioEvent(client, id, 'project.created')
@@ -378,11 +391,7 @@ export class StudioStore {
            title=COALESCE($3, title), brief=COALESCE($4, brief), aspect=COALESCE($5, aspect),
            target_sec=COALESCE($6, target_sec), budget_credits=COALESCE($7, budget_credits),
            autonomy=COALESCE($8, autonomy),
-           settings = CASE
-             WHEN $9::boolean IS NOT TRUE THEN settings
-             WHEN $10::text IS NULL THEN settings - 'directorModel'
-             ELSE settings || jsonb_build_object('directorModel', $10::text)
-           END,
+           settings = (settings - $9::text[]) || $10::jsonb,
            rev=rev+1, updated_at=NOW()
          WHERE id=$1 AND user_id=$2 RETURNING ${PROJECT_COLUMNS}`,
         [
@@ -394,8 +403,8 @@ export class StudioStore {
           patch.targetSec ?? null,
           patch.budgetCredits ?? null,
           patch.autonomy ?? null,
-          patch.directorModel !== undefined,
-          patch.directorModel ?? null,
+          SETTING_KEYS.filter((key) => patch[key] === null),
+          settingsToSet(patch),
         ],
       )
       await appendStudioEvent(client, id, 'project.updated', { fields: Object.keys(patch) })

@@ -26,6 +26,7 @@ export interface CommercialShutdownHandles {
   closeMusePublic?: () => Promise<void>;
   stopStudioOrchestrator?: () => Promise<void>;
   museHub?: { stop: () => Promise<void> };
+  flowHub?: { stop: () => Promise<void> };
   voiceTranscribeHandler: { shutdown: () => Promise<void> };
   userChatBridge: { shutdown: () => Promise<void> };
   cursorExternalRoute?: { close: () => Promise<void> };
@@ -92,6 +93,7 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
     try { await handles.closeMusePublic?.(); } catch { /* ignore */ }
     try { await handles.stopStudioOrchestrator?.(); } catch { /* ignore */ }
     try { await handles.museHub?.stop(); } catch { /* ignore */ }
+    try { await handles.flowHub?.stop(); } catch { /* ignore */ }
     try { await directPreview?.shutdown(); } catch { /* ignore */ }
     try { await previewBridge?.shutdown(); } catch { /* ignore */ }
     try { await handles.voiceTranscribeHandler.shutdown(); } catch { /* ignore */ }

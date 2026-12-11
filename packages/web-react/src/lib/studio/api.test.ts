@@ -45,6 +45,16 @@ describe('studioApi.uploadAsset (OCV5-593 FE-2c)', () => {
     })
   })
 
+  test.each([
+    ['FLOW_NOT_ENABLED', '未开通'],
+    ['FLOW_BRIDGE_OFFLINE', '连接已断开'],
+    ['FLOW_INSUFFICIENT_CREDITS', '积分不足'],
+    ['FLOW_BUSY', '正忙'],
+    ['FLOW_QUOTE_EXCEEDS_CAP', '报价超过单次生成上限'],
+  ])('explains %s without exposing a raw error code', (code, message) => {
+    expect(studioErrorText(new StudioApiError(503, code, 'raw error'))).toContain(message)
+  })
+
   test('error text by code', () => {
     expect(studioErrorText(new StudioApiError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'x'))).toBe(
       '文件格式不支持（图片用 PNG、JPEG、WebP；声音样本用 MP3、WAV）',

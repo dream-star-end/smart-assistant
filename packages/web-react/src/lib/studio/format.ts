@@ -1,10 +1,27 @@
 // OCV5-593 display helpers (credits, durations, time codes, relative time).
 
+import type { ProviderModelPricing } from './types'
+
 const nf = new Intl.NumberFormat('zh-CN')
 
 export function formatCredits(value: string | number | bigint): string {
   const n = typeof value === 'string' ? Number(value) : Number(value)
   return Number.isFinite(n) ? nf.format(n) : String(value)
+}
+
+export function formatModelPricing(
+  pricing?: ProviderModelPricing,
+  kind: 'image' | 'video' = 'image',
+): string {
+  if (!pricing) return '未提供单价'
+  switch (pricing.mode) {
+    case 'fixed':
+      return `${formatCredits(pricing.credits)} 积分/${kind === 'video' ? '条' : '张'}`
+    case 'per_second':
+      return `${formatCredits(pricing.creditsPerSec)} 积分/秒`
+    case 'quote':
+      return `约 ≤${formatCredits(pricing.maxCredits)} 积分/条`
+  }
 }
 
 /** 37 → "0:37", 75 → "1:15" */

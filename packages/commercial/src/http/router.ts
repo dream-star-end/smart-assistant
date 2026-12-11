@@ -18,6 +18,7 @@ import { verifyCommercialJwtSync } from '../auth/jwtSync.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { isActiveAdmin, isInMaintenance } from '../middleware/maintenanceMode.js'
 import { MUSE_BRIDGE_PREFIX } from '../muse/protocol.js'
+import { FLOW_BRIDGE_PREFIX } from '../flow/protocol.js'
 import {
   SELFHEAL_CANCEL_WEBHOOK_PATH,
   SELFHEAL_FUSE_CLEAR_WEBHOOK_PATH,
@@ -302,6 +303,7 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
   '/api/site-pay/',
   '/api/creator/earnings',
   MUSE_BRIDGE_PREFIX,
+  FLOW_BRIDGE_PREFIX,
   '/api/studio/',
   '/api/session-goals/',
   '/api/remote-hosts',

@@ -38,6 +38,8 @@ import type { SitesService } from "../../sites/service.js";
 import type { SitePayService } from "../../site-pay/service.js";
 import type { MuseBridgeHttpHandler } from "../../muse/bridgeHttp.js";
 import type { MuseBridgeHub } from "../../muse/hub.js";
+import type { FlowBridgeHttpHandler } from "../../flow/bridgeHttp.js";
+import type { FlowBridgeHub } from "../../flow/hub.js";
 import type { StudioHttpDeps } from "../../media-studio/http.js";
 import type { PendingDecisionsService } from "../../pendingDecisions/index.js";
 import type { ResearchLibraryRouteDeps } from "../../research/libraryRoutes.js";
@@ -105,6 +107,8 @@ export interface CommercialHttpDeps {
   siteEdgeSecret?: string;
   museBridgeHttp?: MuseBridgeHttpHandler;
   museHub?: MuseBridgeHub;
+  flowBridgeHttp?: FlowBridgeHttpHandler;
+  flowHub?: FlowBridgeHub;
   studio?: StudioHttpDeps;
   goalStateService?: GoalStateService;
   pendingDecisionsService?: PendingDecisionsService;

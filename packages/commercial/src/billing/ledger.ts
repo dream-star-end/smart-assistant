@@ -53,6 +53,8 @@ export const LEDGER_REASONS = [
   "media_studio",
   // 20261209141000 (OCV5-1172): 0% unidirectional transfer from creator site earnings (Pool B) into wallet credits (Pool A).
   "site_earnings_transfer",
+  // 20261211125513 (OCV5-1206): Google Flow image/video job charged on success (1 Flow credit = 10 platform credits; image = 10).
+  "flow_media",
 ] as const;
 export type LedgerReason = (typeof LEDGER_REASONS)[number];
 

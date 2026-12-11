@@ -117,6 +117,8 @@ import {
 } from "../../minimax/webSearchProxy.js";
 import { makeMuseInternalHandler } from "../../muse/internalHttp.js";
 import { MUSE_INTERNAL_PREFIX } from "../../muse/protocol.js";
+import { makeFlowInternalHandler } from "../../flow/internalHttp.js";
+import { FLOW_INTERNAL_PREFIX } from "../../flow/protocol.js";
 import { OCR_PREFIX, makeOcrProxyHandler, type OcrProxyHandler } from "../../ocr/ocrProxy.js";
 import { PgOcrJobStore } from "../../ocr/ocrStore.js";
 import { PREFS_PLUGIN_ENABLEMENT } from "../../plugins/enablement.js";
@@ -253,8 +255,10 @@ export function assembleAuxAndInboxHandlers(
       service: deps.mediaGenerationService,
     });
   const museInternalHandler = makeMuseInternalHandler({ identityRepo, hub: deps.museHub });
+  const flowInternalHandler = makeFlowInternalHandler({ identityRepo, hub: deps.flowHub });
   defaultCutoverInFlightTracker.setMuseJobsGetter(
-    () => deps.museHub?.activeNonDurableJobCount() ?? 0,
+    () =>
+      (deps.museHub?.activeNonDurableJobCount() ?? 0) + (deps.flowHub?.activeJobCount() ?? 0),
   );
   const sitesInternalHandler = makeSitesInternalHandler({
     identityRepo,
@@ -377,6 +381,9 @@ export function assembleAuxAndInboxHandlers(
     }
     if (path === MUSE_INTERNAL_PREFIX || path.startsWith(`${MUSE_INTERNAL_PREFIX}/`)) {
       return museInternalHandler(req, res, ctx);
+    }
+    if (path === FLOW_INTERNAL_PREFIX || path.startsWith(`${FLOW_INTERNAL_PREFIX}/`)) {
+      return flowInternalHandler(req, res, ctx);
     }
     if (path.startsWith(SITES_AGENT_INTERNAL_PREFIX)) {
       return sitesInternalHandler(req, res, ctx);

@@ -157,11 +157,17 @@ export interface StudioProjectPage {
 export type MediaKind = 'image' | 'video' | 'voice' | 'music'
 export type ProviderState = 'ready' | 'unconfigured' | 'disabled' | 'offline'
 
+export type ProviderModelPricing =
+  | { mode: 'fixed'; credits: number }
+  | { mode: 'per_second'; creditsPerSec: number; minSec?: number; maxSec?: number }
+  | { mode: 'quote'; maxCredits: number; note?: string }
+
 export interface ProviderModel {
   id: string
   label: string
   ops: string[]
   isDefault?: boolean
+  pricing?: ProviderModelPricing
 }
 
 export interface ProviderInfo {

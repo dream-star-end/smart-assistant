@@ -44,7 +44,7 @@ const providers: ProvidersView = {
           id: 'gpt-image',
           label: 'GPT Image',
           state: 'ready',
-          models: [{ id: 'gpt-image-2', label: 'gpt-image-2', ops: [], isDefault: true }],
+          models: [{ id: 'gpt-image-2', label: 'gpt-image-2', ops: ['image.generate'], isDefault: true }],
         },
         {
           id: 'grok',
@@ -59,7 +59,7 @@ const providers: ProvidersView = {
 }
 function view(): StudioProjectView {
   return {
-    project: { id: 'p', aspect: '16:9' } as never,
+    project: { id: 'p', aspect: '16:9', status: 'draft', rev: 1, settings: {} } as never,
     shots: [],
     lines: [],
     assets: [
@@ -112,13 +112,23 @@ describe('ImageStudioPage (OCV5-593 FE-2c)', () => {
     expect(screen.getAllByText('红狐「阿焰」').length).toBeGreaterThan(0)
     expect(screen.getAllByText('成年赤狐，橙红毛').length).toBeGreaterThan(0)
     expect(screen.getByText('2 个版本')).toBeInTheDocument()
-    expect(screen.getByText('GPT Image').closest('.st-model-row')).toHaveClass('on')
-    expect(screen.getByText('Grok Imagine').closest('.st-model-row')).toHaveAttribute(
-      'data-state',
-      'unconfigured',
-    )
+    expect(screen.getByRole('button', { name: '自动选择' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /GPT Image · gpt-image-2/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Grok Imagine 未配置/ })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /再生成/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /锁定为设定/ })).not.toBeInTheDocument()
+  })
+
+  test('a started project keeps its saved model visible even after the provider is removed', () => {
+    const v = view()
+    v.project.status = 'running'
+    v.project.settings = { imageProvider: 'retired-image', imageModel: 'old-model' }
+    render(<ImageStudioPage auth={auth} view={v} providers={providers} onReload={() => {}} />)
+    const saved = screen.getByRole('button', { name: /retired-image · old-model（已不可用）/ })
+    expect(saved).toHaveAttribute('aria-pressed', 'true')
+    expect(saved).toBeDisabled()
+    expect(screen.getByRole('button', { name: /GPT Image · gpt-image-2/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '自动选择' })).toBeDisabled()
   })
 
   test('uploading a reference calls the real endpoint and reloads', async () => {
