@@ -222,7 +222,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     ) {
       return false
     }
-    cfg.paymentStatus = 're_review_required'
+    // Advisory-only publish tracking: never auto-downgrade paymentStatus
     cfg.pendingReReviewRevision = input.edgeRevision
     cfg.pendingReReviewState = 'publishing'
     cfg.reReviewAttempts = 0
@@ -433,19 +433,16 @@ class InMemorySitePayRepo implements SitePayRepo {
     if (!cfg || cfg.retiring) {
       throw new SitePayError(409, 'SITE_PAY_SITE_RETIRING', '站点正在下线删除中，禁止下单')
     }
-    if (cfg.paymentStatus !== 'approved' || cfg.pendingReReviewRevision !== null) {
-      throw new SitePayError(403, 'SITE_PAY_RE_REVIEW_REQUIRED', '站点正在发版复检或未核准')
+    if (cfg.paymentStatus !== 'approved') {
+      throw new SitePayError(403, 'SITE_PAY_RE_REVIEW_REQUIRED', '站点尚未通过支付审批或已被暂停')
     }
     const site = this.sites.get(input.siteId)
     if (
       !site ||
-      !cfg.approvedContentSha256 ||
       site.edgeRevision !== input.edgeRevision ||
-      site.contentSha256 !== input.edgeContentSha256 ||
-      site.contentSha256 !== cfg.approvedContentSha256 ||
-      (cfg.approvedServerApiSha256 ?? '') !== site.serverApiSha256
+      site.contentSha256 !== input.edgeContentSha256
     ) {
-      throw new SitePayError(403, 'SITE_PAY_RE_REVIEW_REQUIRED', '站点版本指纹与核准版本不一致')
+      throw new SitePayError(403, 'SITE_PAY_RE_REVIEW_REQUIRED', '运行中的 Edge 版本与站点当前版本不一致')
     }
     if (input.amountCents > cfg.singleLimitCents) {
       throw new SitePayError(400, 'SITE_PAY_SINGLE_LIMIT_EXCEEDED', '超出单笔限额')
@@ -682,22 +679,17 @@ class InMemorySitePayRepo implements SitePayRepo {
     ord.l1CheckedAt = input.now
     ord.updatedAt = input.now
     if (!input.shouldAlert) return null
-    const cfg = this.configs.get(input.siteId)
-    if (cfg) {
-      cfg.settlementFrozen = true
-      cfg.frozenReason = input.freezeReason || 'L1 freeze'
-      cfg.updatedAt = input.now
-    }
+    // Advisory-only L1 alert: never auto-freeze settlement; admin decides manually.
     return this.createPatrolAlert({
       siteId: input.siteId,
       slug: input.slug,
       ownerUserId: input.ownerUserId,
       source: 'l1_realtime',
       severity: 'high',
-      title: input.alertTitle || 'L1 alert',
-      plainSummary: input.alertSummary || input.freezeReason || 'L1 alert',
+      title: input.alertTitle || '站点交易出现异常波动，建议人工核查',
+      plainSummary: input.alertSummary || '系统检测到交易波动，仅作提醒，未做任何自动处理。',
       evidence: input.alertEvidence ?? {},
-      autoAction: 'settlement_frozen',
+      autoAction: null,
       now: input.now,
     })
   }
@@ -1140,13 +1132,9 @@ class InMemorySitePayRepo implements SitePayRepo {
   async recordPatrolOutcomeTx(input: Parameters<SitePayRepo['recordPatrolOutcomeTx']>[0]): Promise<SitePayPatrolAlertRow | null> {
     const cfg = this.configs.get(input.siteId)
     if (!cfg) throw new SitePayError(404, 'SITE_PAY_CONFIG_NOT_FOUND', '配置不存在')
-    const freezeNow = Boolean(input.shouldFreezeSettlement || input.riskLevel === 'red')
+    // Advisory-only patrol: never auto-freeze settlement.
     cfg.lastPatrolAt = input.now
     cfg.lastPatrolStatus = input.riskLevel
-    if (freezeNow) {
-      cfg.settlementFrozen = true
-      cfg.frozenReason = `L3 巡检高危自动熔断：${input.title}`
-    }
     cfg.updatedAt = input.now
     let alert: SitePayPatrolAlertRow | null = null
     if (input.shouldAlert || input.riskLevel !== 'green') {
@@ -1159,7 +1147,7 @@ class InMemorySitePayRepo implements SitePayRepo {
         title: input.title,
         plainSummary: input.plainSummary,
         evidence: input.evidence,
-        autoAction: freezeNow ? 'settlement_frozen' : null,
+        autoAction: null,
         now: input.now,
       })
     }
@@ -1168,7 +1156,7 @@ class InMemorySitePayRepo implements SitePayRepo {
         adminId: input.adminId,
         action: 'site_pay.patrol.manual',
         target: `site:${input.siteId}`,
-        after: { riskLevel: input.riskLevel, alertId: alert?.id ?? null },
+        after: { riskLevel: input.riskLevel, settlementFrozen: cfg.settlementFrozen, alertId: alert?.id ?? null },
       })
     }
     return alert
@@ -1428,13 +1416,15 @@ class InMemorySitePayRepo implements SitePayRepo {
       if (cfg.retiring) {
         throw new SitePayError(409, 'SITE_PAY_SITE_RETIRING', '站点正在下线删除中，禁止恢复')
       }
-      if (!cfg.approvedApplicationId || !cfg.approvedContentSha256) {
+      if (!cfg.approvedApplicationId) {
         throw new SitePayError(409, 'SITE_PAY_RESTORE_NO_APPROVED_VERSION', '无已核准版本')
       }
       const site = this.sites.get(input.siteId)
-      if (!site || site.contentSha256 !== cfg.approvedContentSha256 || site.serverApiSha256 !== (cfg.approvedServerApiSha256 ?? '')) {
-        throw new SitePayError(409, 'SITE_PAY_RESTORE_HASH_MISMATCH', '当前版本与核准版本不一致')
+      if (!site) {
+        throw new SitePayError(404, 'SITE_NOT_FOUND', '站点不存在')
       }
+      cfg.approvedContentSha256 = site.contentSha256
+      cfg.approvedServerApiSha256 = site.serverApiSha256
     }
     if (input.action === 'suspend') cfg.paymentStatus = 'suspended'
     if (input.action === 'revoke') {
@@ -1573,45 +1563,16 @@ class InMemorySitePayRepo implements SitePayRepo {
       site!.edgeRevision === input.edgeRevision &&
       site!.contentSha256 === input.contentSha256 &&
       site!.serverApiSha256 === input.serverApiSha256
-    const canAutoRenew =
+    const canSyncBaseline =
       input.autoRenew &&
       versionCurrent &&
-      (cfg.paymentStatus === 'approved' || cfg.paymentStatus === 're_review_required')
+      cfg.paymentStatus === 'approved'
 
-    const app: SitePayApplicationRow = {
-      id: randomUUID(),
-      siteId: input.siteId,
-      slug: input.slug,
-      ownerUserId: input.ownerUserId,
-      triggerKind: 'publish_diff',
-      businessSummary: input.approvedPurpose || 'diff',
-      pricingDesc: '沿用',
-      refundPolicy: '沿用',
-      contactInfo: '沿用',
-      contentSha256: input.contentSha256,
-      serverApiSha256: input.serverApiSha256,
-      edgeRevision: input.edgeRevision,
-      reviewVersion: 1,
-      status: canAutoRenew ? 'auto_renewed' : 'pending_admin',
-      aiModel: input.aiModel,
-      aiRiskLevel: input.aiRiskLevel,
-      aiRecommendation: input.aiRecommendation,
-      aiSummary: input.aiSummary,
-      aiFindings: input.aiFindings,
-      aiSuggestedSingleLimitCents: null,
-      aiSuggestedDailyLimitCents: null,
-      aiReviewedAt: input.now,
-      adminUserId: null,
-      adminDecision: null,
-      adminNote: null,
-      decidedAt: null,
-      createdAt: input.now,
-      updatedAt: input.now,
-    }
-    this.applications.set(app.id, app)
     let alert: SitePayPatrolAlertRow | null = null
-    if (canAutoRenew) {
-      cfg.paymentStatus = 'approved'
+    if (!isLatestGeneration) {
+      return { config: cfg, application: null, alert: null }
+    }
+    if (canSyncBaseline) {
       cfg.approvedContentSha256 = input.contentSha256
       cfg.approvedServerApiSha256 = input.serverApiSha256
       if (input.contentSummary !== undefined) cfg.approvedContentSummary = input.contentSummary
@@ -1619,27 +1580,22 @@ class InMemorySitePayRepo implements SitePayRepo {
       cfg.pendingReReviewRevision = null
       cfg.pendingReReviewState = null
     } else {
-      if (cfg.paymentStatus !== 'suspended' && cfg.paymentStatus !== 'revoked') {
-        cfg.paymentStatus = 're_review_required'
-      }
-      if (isLatestGeneration) {
-        cfg.pendingReReviewRevision = null
-        cfg.pendingReReviewState = null
-      }
+      cfg.pendingReReviewRevision = null
+      cfg.pendingReReviewState = null
       alert = await this.createPatrolAlert({
         siteId: input.siteId,
         slug: input.slug,
         ownerUserId: input.ownerUserId,
         source: 'publish_diff',
         severity: input.aiRiskLevel === 'red' ? 'high' : 'warn',
-        title: input.alertTitle || 'diff downgrade',
+        title: input.alertTitle || '站点发版内容有变动，建议人工看一眼',
         plainSummary: input.alertSummary || input.aiSummary,
         evidence: input.alertEvidence ?? {},
-        autoAction: 'downgraded_to_re_review_required',
+        autoAction: null,
         now: input.now,
       })
     }
-    return { config: cfg, application: app, alert }
+    return { config: cfg, application: null, alert }
   }
 }
 
@@ -2470,20 +2426,23 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
     assert.equal(paidOrd.l1CheckedSeq, 1) // NOT overwritten; seq=2 still pending!
     assert.equal((await repo.findPendingL1Orders(10)).length, 1)
 
-    // #05: Pre-publish sets 'publishing' (sweeper does NOT pick up until 'ready')
+    // Advisory-only publish check: pre-publish tracks 'publishing' WITHOUT suspending paymentStatus
     await service.onSiteBeforePublish({
       siteId,
       slug: 'demo-tool',
       contentSha256: 'hash_content_v2',
-      serverApiSha256: 'hash_api_v1',
+      serverApiSha256: 'hash_api_v2',
       edgeRevision: 2,
     })
+    assert.equal(repo.configs.get(siteId)?.paymentStatus, 'approved')
     assert.equal(repo.configs.get(siteId)?.pendingReReviewState, 'publishing')
     assert.equal((await repo.listPendingReReviewSites(10)).length, 0)
 
-    // #06: Script hash changed -> MUST NOT auto_renew even when AI returns green!
+    // Script + server API changed & missing previousContentSummary: AI still runs, never pauses checkout!
     repo.sites.get(siteId)!.contentSha256 = 'hash_content_v2'
+    repo.sites.get(siteId)!.serverApiSha256 = 'hash_api_v2'
     repo.sites.get(siteId)!.edgeRevision = 2
+    repo.configs.get(siteId)!.approvedContentSummary = null
     await service.onSitePublished({
       siteId,
       slug: 'demo-tool',
@@ -2492,43 +2451,29 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
       previousContentSha256: 'hash_content_v1',
       previousServerApiSha256: 'hash_api_v1',
       contentSha256: 'hash_content_v2',
-      serverApiSha256: 'hash_api_v1',
-      contentSummary: 'v2 summary',
+      serverApiSha256: 'hash_api_v2',
+      contentSummary: 'v2 常规更新后端接口和脚本',
       previousScriptSha256: 'script_sha_v1',
       scriptSha256: 'script_sha_v2_CHANGED',
       edgeRevision: 2,
       hasServerApi: true,
     })
-    assert.equal(repo.configs.get(siteId)?.paymentStatus, 're_review_required')
-
-    // #06: Same scriptSha256 + non-empty previousContentSummary + contentSummary + liveSitePreview -> CAN auto_renew!
-    repo.sites.get(siteId)!.contentSha256 = 'hash_content_v3'
-    repo.sites.get(siteId)!.edgeRevision = 3
-    await service.onSiteBeforePublish({
-      siteId,
-      slug: 'demo-tool',
-      contentSha256: 'hash_content_v3',
-      serverApiSha256: 'hash_api_v1',
-      edgeRevision: 3,
-    })
-    await service.onSitePublished({
-      siteId,
-      slug: 'demo-tool',
-      ownerUserId: 101,
-      title: '演示数字工具站',
-      previousContentSha256: 'hash_content_v1',
-      previousServerApiSha256: 'hash_api_v1',
-      contentSha256: 'hash_content_v3',
-      serverApiSha256: 'hash_api_v1',
-      contentSummary: 'v3 文案微调',
-      previousScriptSha256: 'script_sha_v1',
-      scriptSha256: 'script_sha_v1',
-      edgeRevision: 3,
-      hasServerApi: true,
-    })
     assert.equal(repo.configs.get(siteId)?.paymentStatus, 'approved')
-    assert.equal(repo.configs.get(siteId)?.approvedContentSha256, 'hash_content_v3')
-    assert.equal(repo.configs.get(siteId)?.approvedContentSummary, 'v3 文案微调')
+    assert.equal(repo.configs.get(siteId)?.approvedContentSha256, 'hash_content_v2')
+    assert.equal(repo.configs.get(siteId)?.approvedServerApiSha256, 'hash_api_v2')
+    assert.equal(repo.configs.get(siteId)?.approvedContentSummary, 'v2 常规更新后端接口和脚本')
+
+    // Checkout immediately succeeds on newly published v2 revision
+    const v2Order = await service.createSiteCheckoutOrder({
+      slug: 'demo-tool',
+      edgeSiteId: siteId,
+      edgeRevision: 2,
+      edgeContentSha256: 'hash_content_v2',
+      title: '发版后正常收款单',
+      amountCents: 2_000n,
+      buyerUserId: 202,
+    })
+    assert.equal(v2Order.order.status, 'pending')
 
     // #19: Strict port check
     assert.throws(
@@ -2540,6 +2485,150 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
         ),
       SitePayError,
     )
+  })
+
+  test('advisory-only patrol & publish diff: zero auto-suspend, zero auto-freeze, plain-Chinese advice, manual restore works across hash drift', async () => {
+    const repo = new InMemorySitePayRepo()
+    repo.seedSite({
+      siteId,
+      slug: 'demo-tool',
+      ownerUserId: 101,
+      title: '演示数字工具站',
+      customDomain: null,
+      customDomainVerified: false,
+      contentSha256: 'hash_content_v1',
+      serverApiSha256: 'hash_api_v1',
+      hasServerApi: true,
+      edgeRevision: 1,
+      visibility: 'public',
+    })
+    const aiReviewer = createSitePayAiReviewer({
+      completeFn: async (prompt) => {
+        if (prompt.taskKind === 'publish_diff') {
+          return JSON.stringify({
+            riskLevel: 'yellow',
+            recommendation: 'review',
+            plainSummary: '本次发版调整了支付说明与服务端接口，建议打开站点核对一眼是否仍符合原核准用途。',
+            findings: [{ severity: 'warn', category: 'diff', title: '接口与文案有较大改动', detail: '建议抽空人工确认。' }],
+          })
+        }
+        if (prompt.taskKind === 'patrol') {
+          // Even if the model proposes shouldFreezeSettlement=true and red risk, system MUST NOT auto-freeze.
+          return JSON.stringify({
+            riskLevel: 'red',
+            shouldAlert: true,
+            severity: 'high',
+            shouldFreezeSettlement: true,
+            title: '站点内容疑似偏离原用途，建议人工核查',
+            plainSummary: '当前页面新增了未报备的代充服务入口，建议管理员打开核查并由人工决定是否暂停收款。',
+            findings: [{ severity: 'high', category: 'patrol', title: '疑似新增未报备类目', detail: '建议人工查看首页。' }],
+          })
+        }
+        return JSON.stringify({
+          riskLevel: 'green',
+          recommendation: 'approve',
+          plainSummary: '合规',
+          findings: [],
+        })
+      },
+    })
+    const prov = new DevMockSiteProvider()
+    const service = createSitePayService({
+      repo,
+      aiReviewer,
+      provider: prov,
+      providers: { [prov.name]: prov },
+      devMockEnabled: true,
+      publicBaseUrl: 'https://openclaude.example',
+      sitesBaseDomain: 'sites.openclaude.example',
+      fetchSitePreview: async () => '<html><body>演示数字工具站</body></html>',
+    })
+
+    const app = await service.submitApplication(101, 'demo-tool', {
+      businessSummary: '数字工具',
+      pricingDesc: '¥50',
+      refundPolicy: '7天',
+      contactInfo: 'a@b.com',
+    })
+    await service.adminDecideApplication(1, app.id, {
+      decision: 'approve',
+      singleLimitCents: 100_000n,
+      dailyLimitCents: 500_000n,
+    })
+    repo.sites.get(siteId)!.contentSha256 = 'hash_content_v2'
+    repo.sites.get(siteId)!.serverApiSha256 = 'hash_api_v2'
+    repo.sites.get(siteId)!.edgeRevision = 2
+    await service.onSiteBeforePublish({
+      siteId,
+      slug: 'demo-tool',
+      contentSha256: 'hash_content_v2',
+      serverApiSha256: 'hash_api_v2',
+      edgeRevision: 2,
+    })
+    await service.onSitePublished({
+      siteId,
+      slug: 'demo-tool',
+      ownerUserId: 101,
+      title: '演示数字工具站',
+      previousContentSha256: 'hash_content_v1',
+      previousServerApiSha256: 'hash_api_v1',
+      contentSha256: 'hash_content_v2',
+      serverApiSha256: 'hash_api_v2',
+      contentSummary: '调整支付说明',
+      edgeRevision: 2,
+      hasServerApi: true,
+    })
+    assert.equal(repo.configs.get(siteId)?.paymentStatus, 'approved')
+    assert.equal(repo.configs.get(siteId)?.settlementFrozen, false)
+    const publishAlerts = Array.from(repo.alerts.values()).filter((a) => a.source === 'publish_diff')
+    assert.equal(publishAlerts.length, 1)
+    assert.equal(publishAlerts[0]!.autoAction, null)
+    assert.equal(publishAlerts[0]!.plainSummary.includes('server_api_sha256'), false)
+    assert.equal(publishAlerts[0]!.plainSummary.includes('re_review_required'), false)
+
+    // Checkout still works after flagged publish diff!
+    const created = await service.createSiteCheckoutOrder({
+      slug: 'demo-tool',
+      edgeSiteId: siteId,
+      edgeRevision: 2,
+      edgeContentSha256: 'hash_content_v2',
+      title: '工具包',
+      amountCents: 60_000n, // >= ¥500 triggers L1 sameBuyerAmountCents24h threshold on pay!
+      buyerUserId: 301,
+    })
+    await service.simulateMockPaid(created.order.orderNo)
+
+    // 2) L1 real-time risk hit -> advisory alert ONLY, NEVER auto-freezes settlement!
+    assert.equal(repo.configs.get(siteId)?.settlementFrozen, false)
+    const l1Alerts = Array.from(repo.alerts.values()).filter((a) => a.source === 'l1_realtime')
+    assert.equal(l1Alerts.length, 1)
+    assert.equal(l1Alerts[0]!.autoAction, null)
+    assert.equal(l1Alerts[0]!.plainSummary.includes('settlement_frozen=true'), false)
+
+    // 3) L3 manual/periodic patrol returns red + shouldFreezeSettlement:true -> advisory alert ONLY, NEVER auto-freezes!
+    await service.adminRunSitePatrol(1, siteId)
+    assert.equal(repo.configs.get(siteId)?.settlementFrozen, false)
+    assert.equal(repo.configs.get(siteId)?.paymentStatus, 'approved')
+    const l3Alerts = Array.from(repo.alerts.values()).filter((a) => a.source === 'l3_periodic')
+    assert.equal(l3Alerts.length, 1)
+    assert.equal(l3Alerts[0]!.autoAction, null)
+
+    // 4) Manual admin suspend + restore works cleanly even after hashes drifted from initial approval
+    await service.adminUpdateSitePayStatus(1, siteId, { action: 'suspend', note: '人工暂停核查' })
+    assert.equal(repo.configs.get(siteId)?.paymentStatus, 'suspended')
+    await service.adminUpdateSitePayStatus(1, siteId, { action: 'restore', note: '人工核查通过恢复收款' })
+    assert.equal(repo.configs.get(siteId)?.paymentStatus, 'approved')
+    assert.equal(repo.configs.get(siteId)?.approvedContentSha256, 'hash_content_v2')
+    assert.equal(repo.configs.get(siteId)?.approvedServerApiSha256, 'hash_api_v2')
+
+    // 5) Guard real repo.ts never auto-downgrades publish_diff or auto-freezes L1/L3
+    const repoSource = readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../repo.ts'),
+      'utf8',
+    )
+    assert.equal(repoSource.includes("'downgraded_to_re_review_required'"), false)
+    assert.equal(repoSource.includes("SET payment_status = 're_review_required'"), false)
+    assert.equal(repoSource.includes('L3 巡检高危自动熔断'), false)
   })
 
   test('#20: resolveSitePaymentProvidersFromConfig enforces strict development|test allowlist for dev_mock', () => {

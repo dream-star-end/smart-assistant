@@ -309,10 +309,26 @@ const PAYEE_TYPE_LABELS: Record<PayeeType, string> = {
 };
 
 const ALERT_SOURCE_LABELS: Record<string, string> = {
-  l1_realtime: "L1 实时交易规则",
-  l2_withdrawal: "L2 提现前 AI 体检",
-  l3_periodic: "L3 定期巡检",
-  publish_diff: "发版代码 Diff 门禁",
+  l1_realtime: "交易波动巡检",
+  l2_withdrawal: "提现前 AI 体检",
+  l3_periodic: "定期巡检",
+  publish_diff: "发版变更巡检",
+};
+
+const AUTO_ACTION_LABELS: Record<string, string> = {
+  downgraded_to_re_review_required: "历史自动处置：曾暂停收款待复审（现已改为仅提醒）",
+  settlement_frozen: "历史自动处置：曾自动冻结结算（现已改为仅提醒）",
+  refund_reconciliation_required: "需人工核对渠道退款回执",
+  callback_rejected_conflict: "支付回调冲突，已留存待人工核对",
+  amount_mismatch_held: "实付金额与订单不一致，已留存待核对",
+  late_payment_compensated: "订单超时后到账，已补记待确认",
+};
+
+const RISK_LEVEL_LABELS: Record<string, string> = {
+  green: "低风险",
+  yellow: "中风险（建议关注）",
+  red: "高风险（建议核查）",
+  unavailable: "AI 检查暂不可用",
 };
 
 const ALERT_STATUS_META: Record<string, { label: string; tone: BadgeTone }> = {
@@ -407,6 +423,132 @@ function formatSnapshotEntries(snapshot: Record<string, unknown> | null | undefi
 function shortHash(hash: string | null | undefined): string {
   if (!hash) return "无";
   return hash.length > 14 ? `${hash.slice(0, 14)}…` : hash;
+}
+
+const ALERT_TECHNICAL_KEY_LABELS: Record<string, string> = {
+  contentSha256: "当前页面指纹",
+  previousContentSha256: "上次页面指纹",
+  serverApiSha256: "当前接口指纹",
+  previousServerApiSha256: "上次接口指纹",
+  scriptSha256: "当前脚本指纹",
+  previousScriptSha256: "上次脚本指纹",
+  hasSubstantiveEvidence: "发版比对材料完整",
+  orderNo: "触发订单号",
+  eventSeq: "风控序号",
+};
+
+export interface PartitionedAlertEvidence {
+  summaryItems: Array<{ key: string; label: string; value: string }>;
+  findings: Array<{ title: string; detail: string }>;
+  technicalItems: Array<{ key: string; label: string; value: string }>;
+}
+
+export function partitionAlertEvidence(
+  evidence: Record<string, unknown> | null | undefined,
+): PartitionedAlertEvidence {
+  const summaryItems: Array<{ key: string; label: string; value: string }> = [];
+  const findings: Array<{ title: string; detail: string }> = [];
+  const technicalItems: Array<{ key: string; label: string; value: string }> = [];
+  if (!evidence || typeof evidence !== "object") {
+    return { summaryItems, findings, technicalItems };
+  }
+
+  const pushSummary = (key: string, label: string, value: string) => {
+    summaryItems.push({ key, label, value });
+  };
+
+  for (const [key, raw] of Object.entries(evidence)) {
+    if (raw === null || raw === undefined || raw === "") continue;
+
+    if (key === "findings" && Array.isArray(raw)) {
+      for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const title = typeof rec.title === "string" ? rec.title.trim() : "";
+        const detail = typeof rec.detail === "string" ? rec.detail.trim() : "";
+        if (title || detail) {
+          findings.push({ title: title || "关注项", detail });
+        }
+      }
+      continue;
+    }
+
+    if (key === "metrics30d" && typeof raw === "object" && !Array.isArray(raw)) {
+      const m = raw as Record<string, unknown>;
+      if (typeof m.paidOrderCount === "number") {
+        pushSummary("m30_orders", "近 30 天订单", `${m.paidOrderCount} 笔`);
+      }
+      if (typeof m.paidGrossCents === "string" && /^-?\d+$/.test(m.paidGrossCents)) {
+        pushSummary("m30_gross", "近 30 天成交", formatCentsYuan(m.paidGrossCents));
+      }
+      if (typeof m.uniqueBuyerCount === "number") {
+        pushSummary("m30_buyers", "近 30 天买家", `${m.uniqueBuyerCount} 人`);
+      }
+      if (typeof m.refundOrderCount === "number") {
+        pushSummary("m30_refunds", "近 30 天退款", `${m.refundOrderCount} 笔`);
+      }
+      continue;
+    }
+
+    if (key === "aiRiskLevel" || key === "riskLevel") {
+      const val = String(raw);
+      pushSummary(key, "风险参考", RISK_LEVEL_LABELS[val] ?? val);
+      continue;
+    }
+    if (key === "contentChanged" && typeof raw === "boolean") {
+      pushSummary(key, "页面内容变更", raw ? "是" : "否");
+      continue;
+    }
+    if (key === "serverApiChanged" && typeof raw === "boolean") {
+      pushSummary(key, "服务端接口变更", raw ? "是" : "否");
+      continue;
+    }
+    if (key === "scriptChanged" && typeof raw === "boolean") {
+      pushSummary(key, "前端脚本变更", raw ? "是" : "否");
+      continue;
+    }
+    if (key === "sameBuyerCount24h" && typeof raw === "number") {
+      pushSummary(key, "同买家 24h 下单", `${raw} 笔`);
+      continue;
+    }
+    if (key === "sameBuyerAmountCents24h" && typeof raw === "string" && /^-?\d+$/.test(raw)) {
+      pushSummary(key, "同买家 24h 金额", formatCentsYuan(raw));
+      continue;
+    }
+    if (key === "todayPaidCents" && typeof raw === "string" && /^-?\d+$/.test(raw)) {
+      pushSummary(key, "今日成交额", formatCentsYuan(raw));
+      continue;
+    }
+    if (key === "prev7dDailyAvgCents" && typeof raw === "string" && /^-?\d+$/.test(raw)) {
+      pushSummary(key, "前 7 日日均", formatCentsYuan(raw));
+      continue;
+    }
+    if (key === "refundCount30d" && typeof raw === "number") {
+      pushSummary(key, "近 30 天退款", `${raw} 笔`);
+      continue;
+    }
+
+    const techLabel = ALERT_TECHNICAL_KEY_LABELS[key] ?? SNAPSHOT_KEY_LABELS[key] ?? key;
+    let techValue: string;
+    if (typeof raw === "boolean") {
+      techValue = raw ? "是" : "否";
+    } else if (typeof raw === "number") {
+      techValue = String(raw);
+    } else if (typeof raw === "string") {
+      if (/cents$/i.test(key) && /^-?\d+$/.test(raw)) {
+        techValue = formatCentsYuan(raw);
+      } else if (/sha256$/i.test(key)) {
+        techValue = shortHash(raw);
+      } else {
+        techValue = raw;
+      }
+    } else {
+      techValue = JSON.stringify(raw);
+    }
+    technicalItems.push({ key, label: techLabel, value: techValue });
+  }
+
+  return { summaryItems, findings, technicalItems };
 }
 
 // ─── AI 白话检视卡：入口关（站点支付申请） ───────────────────────────────
@@ -1881,7 +2023,7 @@ export function SitePayAdminPage() {
               <EmptyState
                 icon={Radar}
                 title="暂无匹配的巡检告警"
-                hint="L1 实时规则、L2 提现体检、L3 定期巡检与发版 diff 异常将统一汇入此队列。"
+                hint="发版变更巡检、交易波动与定期巡检提醒将统一汇入此队列；系统仅提供建议，所有操作均由人工判断。"
               />
             </Card>
           ) : (
@@ -1891,18 +2033,20 @@ export function SitePayAdminPage() {
                   label: alert.status,
                   tone: "neutral" as BadgeTone,
                 };
-                const evidenceItems = formatSnapshotEntries(alert.evidence);
+                const { summaryItems, findings, technicalItems } = partitionAlertEvidence(
+                  alert.evidence,
+                );
                 const isBusy = busyId === alert.id || busyId === alert.siteId;
 
                 return (
                   <Card
                     key={alert.id}
                     padding="lg"
-                    className="space-y-3"
+                    className="min-w-0 space-y-3 overflow-hidden"
                     data-testid="admin-patrol-alert-card"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <LevelBadge level={alert.severity} />
                           <Badge tone="info" size="sm">
@@ -1911,11 +2055,13 @@ export function SitePayAdminPage() {
                           <Badge tone={stMeta.tone} size="sm">
                             {stMeta.label}
                           </Badge>
-                          <span className="font-mono text-meta font-semibold text-fg">
+                          <span className="break-all font-mono text-meta font-semibold text-fg">
                             {alert.slug}
                           </span>
                         </div>
-                        <h3 className="text-section font-semibold text-fg">{alert.title}</h3>
+                        <h3 className="break-words text-section font-semibold text-fg">
+                          {alert.title}
+                        </h3>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         <span className="text-caption text-faint">
@@ -1934,23 +2080,59 @@ export function SitePayAdminPage() {
                       </div>
                     </div>
 
-                    <p className="text-body leading-relaxed text-muted">{alert.plainSummary}</p>
+                    <p className="break-words text-body leading-relaxed text-muted">
+                      {alert.plainSummary}
+                    </p>
 
                     {alert.autoAction && (
-                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-warning/30 bg-warning-soft/40 px-2.5 py-1 text-caption font-medium text-warning">
-                        <ShieldAlert size={13} aria-hidden="true" />
-                        自动处置：{alert.autoAction}
+                      <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-warning/30 bg-warning-soft/40 px-2.5 py-1 text-caption font-medium text-warning">
+                        <ShieldAlert size={13} className="shrink-0" aria-hidden="true" />
+                        <span className="break-words">
+                          {AUTO_ACTION_LABELS[alert.autoAction] ?? `系统记录：${alert.autoAction}`}
+                        </span>
                       </div>
                     )}
 
-                    {evidenceItems.length > 0 && (
-                      <div className="oc-surface-recessed flex flex-wrap gap-2 rounded-xl p-2.5">
-                        {evidenceItems.map((ev) => (
-                          <span key={ev.key} className="text-caption text-muted">
-                            {ev.label}：<strong className="font-mono text-fg">{ev.value}</strong>
+                    {summaryItems.length > 0 && (
+                      <div className="oc-surface-recessed flex flex-wrap gap-x-4 gap-y-1.5 rounded-xl p-2.5">
+                        {summaryItems.map((ev) => (
+                          <span
+                            key={ev.key}
+                            className="min-w-0 break-words text-caption text-muted"
+                          >
+                            {ev.label}：<strong className="text-fg">{ev.value}</strong>
                           </span>
                         ))}
                       </div>
+                    )}
+
+                    {findings.length > 0 && (
+                      <ul className="space-y-1 rounded-xl border border-border/60 bg-surface-subtle/60 px-3 py-2 text-caption text-muted">
+                        {findings.slice(0, 4).map((f, idx) => (
+                          <li key={`${alert.id}-finding-${idx}`} className="break-words">
+                            <strong className="text-fg">{f.title}</strong>
+                            {f.detail ? `：${f.detail}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {technicalItems.length > 0 && (
+                      <details className="rounded-xl border border-border/50 px-3 py-2 text-caption text-muted">
+                        <summary className="cursor-pointer select-none font-medium text-faint hover:text-muted">
+                          查看技术细节（{technicalItems.length} 项）
+                        </summary>
+                        <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {technicalItems.map((ev) => (
+                            <div
+                              key={ev.key}
+                              className="min-w-0 break-all text-caption text-muted"
+                            >
+                              {ev.label}：<strong className="font-mono text-fg">{ev.value}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
 
                     {alert.status === "open" ? (
@@ -2031,7 +2213,7 @@ export function SitePayAdminPage() {
         title="批准开通站点支付"
         description={
           approveAppTarget
-            ? `站点 ${approveAppTarget.slug} · 批准后将锁定当前静态与服务端代码指纹`
+            ? `站点 ${approveAppTarget.slug} · 批准后即可开始收款；后续发版与定期巡检仅提供建议，不自动暂停`
             : undefined
         }
         footer={
@@ -2258,7 +2440,7 @@ export function SitePayAdminPage() {
           )}
           {payoutActionModal?.decision === "freeze" && (
             <Alert tone="danger" density="compact" live="off">
-              高危风控操作：该笔资金将转入风控冻结池（risk_frozen_cents），并自动熔断关联站点结算！
+              高危风控操作：该笔资金将转入风控冻结池，并同步冻结关联站点结算。
             </Alert>
           )}
           <Field
