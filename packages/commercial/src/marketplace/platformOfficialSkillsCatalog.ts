@@ -357,20 +357,6 @@ export const PLATFORM_BASELINE_SKILL_DEFS: readonly Readonly<PlatformSkillDef>[]
     featuredRank: 23,
   },
   {
-    slug: 'flow-media',
-    version: '1.0.0',
-    name: 'Google Flow 影像工坊',
-    description: '通过平台内置 oc-flow 生成 Nano Banana 3 高清图像与 Omni 1.2 Flash / Veo 3.1 Lite 电影级视频，按实际消耗透明计费。',
-    category: 'design-creative',
-    useCases: [
-      '用 Nano Banana 3 生成高审美概念图、产品视觉与分镜首帧（10 积分/张）',
-      '将确认好的定妆图通过 Omni 1.2 Flash 转为 3-15 秒电影质感视频（30 积分/秒）',
-      '配合配乐与旁白工具批量制作横屏/竖屏品牌宣传片与分镜短片',
-    ],
-    tags: ['Google Flow', '视频生成', 'Omni', 'Veo', 'Nano Banana'],
-    featuredRank: 23,
-  },
-  {
     slug: 'multi-model-review',
     version: '1.0.0',
     name: '多模型交叉评审',

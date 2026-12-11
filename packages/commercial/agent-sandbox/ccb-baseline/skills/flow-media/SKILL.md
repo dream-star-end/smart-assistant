@@ -100,6 +100,6 @@ Never claim media was generated unless `oc-flow` exited 0 and printed the absolu
 ## 工具调用纪律（禁直连）
 
 - **只用 `oc-flow`**（及本 skill 列出的子命令与参数）。鉴权、扣费、队列、校验与文件落盘均由平台网关封装。
-- **严禁直连** Google Flow 上游服务（如 `labs.google`、`aisandbox-pa.googleapis.com`）、任何 bridge URL / 隧道域名 / 本地端口，**严禁**调用 `gflow-cli` 或自己拼 `curl` / `wget` / Python HTTP 请求访问 `/internal/v3/flow-media` 或 `/api/flow-bridge`。
+- **严禁直连** Google Flow 上游服务（如 `labs.google`、`aisandbox-pa.googleapis.com`）、任何 bridge URL / 隧道域名 / 本地端口，**严禁**调用 `gflow-cli` 或自己拼 `curl` / `wget` / Python HTTP 请求直接访问平台网关内部或桥接接口。
 - **严禁**读取、搜索或打印任何 Flow bridge token（`fbr_*`）、cookie、`.env` 或凭据文件。
 - 命令失败时按上表处理或如实告知用户，**绝不**绕过 `oc-flow` 直连兜底。
