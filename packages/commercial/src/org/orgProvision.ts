@@ -20,6 +20,7 @@
 
 import type { PoolClient } from "pg";
 import { createOrg } from "./orgs.js";
+import { recordOrgAuditEvent } from "./orgAudit.js";
 import { getOrgLedgerPort } from "../db/orgLedgerPort.js";
 import { grantOrgSubscriptionTx } from "./orgSubscriptions.js";
 import { enqueueAlert } from "../admin/alertOutbox.js";
@@ -101,6 +102,35 @@ export async function fulfillOrgProvisionTx(
     orgId: org.id,
     orderId: input.orderId,
   });
+
+  // 5) 写入组织开通计费审计(SAVEPOINT 容错:审计写入失败绝不回滚已支付开通事务)。
+  try {
+    await client.query("SAVEPOINT org_provision_audit");
+    await recordOrgAuditEvent(
+      {
+        orgId: org.id,
+        actorUserId: input.payerUserId,
+        action: "billing.org_provisioned",
+        targetType: "order",
+        targetId: input.orderNo,
+        summary: `自助开通企业组织「${input.orgName}」(${input.planCode} × ${input.seats} 席)`,
+        metadata: {
+          order_no: input.orderNo,
+          plan_code: input.planCode,
+          seats: input.seats,
+        },
+      },
+      client,
+    );
+    await client.query("RELEASE SAVEPOINT org_provision_audit");
+  } catch (err) {
+    await client.query("ROLLBACK TO SAVEPOINT org_provision_audit").catch(() => {});
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[org/provision] audit log failed order=${input.orderNo} org=${org.id}:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
 
   return { created: true, orgId: org.id };
 }

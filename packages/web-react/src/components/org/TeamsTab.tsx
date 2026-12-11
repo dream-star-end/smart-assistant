@@ -647,7 +647,9 @@ function AdminTeamsWorkspace({
                       />
                     )}
                     {bv.over && (
-                      <p className="mt-1 text-caption text-warning">已超出团队月度参考预算</p>
+                      <p className="mt-1 text-caption text-warning">
+                        已超出团队月度参考预算（软预算预警，不中断成员对话）
+                      </p>
                     )}
                   </div>
                 </div>

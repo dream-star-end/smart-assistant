@@ -39,6 +39,7 @@ import {
   type PaymentProvider,
 } from "../../payment/gateway.js";
 import { listOrgLedger, listOrgOrders, getOrgBalance } from "../../org/orgBilling.js";
+import { recordOrgAuditEvent, type RecordOrgAuditInput } from "../../org/orgAudit.js";
 import {
   getOrgSubscription,
   listOrgSubscriptionPlans,
@@ -207,6 +208,19 @@ function requireActivePaymentProvider(deps: CommercialHttpDeps): PaymentProvider
   return gateway.activeProvider;
 }
 
+/** 计费写操作成功后异步落审计(best-effort:审计写入失败不得破坏已成功的订单响应)。 */
+async function recordBillingAuditBestEffort(input: RecordOrgAuditInput): Promise<void> {
+  try {
+    await recordOrgAuditEvent(input);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[org/billing] audit log failed action=${input.action} org=${String(input.orgId)}:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
 // ─── POST /api/org/topup(owner — §14 收紧)────────────────────────────
 
 async function handleOrgTopup(
@@ -239,6 +253,20 @@ async function handleOrgTopup(
   const data = await issueOrderQr(deps, order, {
     title: `组织钱包充值 ¥${yuan}`,
     attach: `org:${orgId}:by:${userId}`,
+  });
+  await recordBillingAuditBestEffort({
+    orgId,
+    actorUserId: userId,
+    action: "billing.topup_order_created",
+    targetType: "order",
+    targetId: order.order_no,
+    summary: `发起组织钱包充值订单 ¥${yuan}（${order.credits.toString()} 积分）`,
+    metadata: {
+      order_no: order.order_no,
+      amount_cents: order.amount_cents.toString(),
+      credits: order.credits.toString(),
+      provider: order.provider,
+    },
   });
   sendJson(res, 200, { ok: true, data });
 }
@@ -277,6 +305,22 @@ async function handleOrgSubscribe(
     title: `企业订阅 ${planCode} × ${seats} 席`,
     attach: `org:${orgId}:sub:by:${userId}`,
   });
+  await recordBillingAuditBestEffort({
+    orgId,
+    actorUserId: userId,
+    action: "billing.subscription_order_created",
+    targetType: "subscription",
+    targetId: order.order_no,
+    summary: `发起企业订阅订单 ${planCode} × ${seats} 席`,
+    metadata: {
+      order_no: order.order_no,
+      plan_code: planCode,
+      seats,
+      amount_cents: order.amount_cents.toString(),
+      credits: order.credits.toString(),
+      provider: order.provider,
+    },
+  });
   sendJson(res, 200, { ok: true, data });
 }
 
@@ -311,6 +355,21 @@ async function handleOrgSeats(
   const data = await issueOrderQr(deps, order, {
     title: `企业加席 +${seats} 席`,
     attach: `org:${orgId}:seats:by:${userId}`,
+  });
+  await recordBillingAuditBestEffort({
+    orgId,
+    actorUserId: userId,
+    action: "billing.seats_order_created",
+    targetType: "subscription",
+    targetId: order.order_no,
+    summary: `发起企业扩容加席订单 +${seats} 席`,
+    metadata: {
+      order_no: order.order_no,
+      seats,
+      amount_cents: order.amount_cents.toString(),
+      credits: order.credits.toString(),
+      provider: order.provider,
+    },
   });
   sendJson(res, 200, { ok: true, data });
 }
@@ -378,6 +437,26 @@ async function handleOrgProvision(
     title: `创建企业组织「${orgName}」${planCode} × ${seats} 席`,
     attach: `org_provision:by:${userId}`,
   });
+  // 自助开通建单时 org 尚未创建(order.org_id=NULL),实际建组织后的 `billing.org_provisioned`
+  // 审计事件在 fulfillOrgProvisionTx 内落库;此处仅在 order.org_id 非空时兜底补记。
+  if (order.org_id !== null) {
+    await recordBillingAuditBestEffort({
+      orgId: order.org_id,
+      actorUserId: userId,
+      action: "billing.org_provisioned",
+      targetType: "order",
+      targetId: order.order_no,
+      summary: `发起自助开通企业组织订单「${orgName}」(${planCode} × ${seats} 席)`,
+      metadata: {
+        order_no: order.order_no,
+        plan_code: planCode,
+        seats,
+        amount_cents: order.amount_cents.toString(),
+        credits: order.credits.toString(),
+        provider: order.provider,
+      },
+    });
+  }
   sendJson(res, 200, { ok: true, data });
 }
 

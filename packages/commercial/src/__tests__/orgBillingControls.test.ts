@@ -25,7 +25,7 @@ import { query, tx } from "../db/queries.js";
 import { runMigrations } from "../db/migrate.js";
 import { signAccess } from "../auth/jwt.js";
 import { requireOrgRole } from "../org/requireOrgRole.js";
-import { createOrg } from "../org/orgs.js";
+import { createOrg, updateOrgSettings } from "../org/orgs.js";
 import { updateMember, listMembers } from "../org/memberships.js";
 import {
   resolveOrgBillingContext,
@@ -604,29 +604,43 @@ describe("§17.2 低水位预警 sweeper", () => {
     return r.rows[0].t;
   }
 
-  test("无订阅 org 阈值 2000:1999 触发,2000 不触发", async (t) => {
+  test("默认 low_balance_threshold=10000:9999 触发,10000 不触发", async (t) => {
     if (skipIfNoPg(t)) return;
-    const low = await makeOrg(1999n);
-    const boundary = await makeOrg(2000n);
+    const low = await makeOrg(9999n);
+    const boundary = await makeOrg(10_000n);
     const cap = captureMailer();
 
     const n = await sweepOrgLowBalance({ mailer: cap.mailer });
-    assert.equal(n, 1, "只有 1999 的 org 被预警");
+    assert.equal(n, 1, "只有 9999 的 org 被预警");
     assert.notEqual(await markedAt(low.orgId), null);
     assert.equal(await markedAt(boundary.orgId), null);
     assert.equal(await ownerInboxCount(low.orgId), 1);
     assert.equal(cap.sent.length, 1);
   });
 
-  test("带订阅阈值 = 10%×池满(seats×每席积分)", async (t) => {
+  test("low_balance_threshold = 0 明确关闭预警(即使余额为 0 也不发站内信/邮件)", async (t) => {
     if (skipIfNoPg(t)) return;
-    // org-max: 每席 35000。seats=10 → 池满 350000 → 阈值 35000。
-    // org 钱包 20000 + 期内池 10000 = 30000 < 35000 → 触发。
+    const disabled = await makeOrg(0n);
+    await query("UPDATE orgs SET low_balance_threshold = 0 WHERE id = $1::bigint", [disabled.orgId]);
+    const cap = captureMailer();
+
+    const n = await sweepOrgLowBalance({ mailer: cap.mailer });
+    assert.equal(n, 0, "阈值为 0 时不触发预警");
+    assert.equal(await markedAt(disabled.orgId), null);
+    assert.equal(await ownerInboxCount(disabled.orgId), 0);
+    assert.equal(cap.sent.length, 0);
+  });
+
+  test("自定义 low_balance_threshold 对齐总可用余额(org 钱包 + 有效期内池)", async (t) => {
+    if (skipIfNoPg(t)) return;
+    // 自定义阈值 50000:钱包 20000 + 期内池 25000 = 45000 < 50000 → 触发。
     const below = await makeOrg(20_000n);
-    await makeOrgSub(below.orgId, "org-max", 10, 10_000n);
-    // 另一 org:钱包 30000 + 期内池 10000 = 40000 > 35000 → 不触发。
+    await makeOrgSub(below.orgId, "org-max", 10, 25_000n);
+    await query("UPDATE orgs SET low_balance_threshold = 50000 WHERE id = $1::bigint", [below.orgId]);
+    // 另一 org:自定义阈值 50000,钱包 30000 + 期内池 20000 = 50000 >= 50000 → 不触发。
     const above = await makeOrg(30_000n);
-    await makeOrgSub(above.orgId, "org-max", 10, 10_000n);
+    await makeOrgSub(above.orgId, "org-max", 10, 20_000n);
+    await query("UPDATE orgs SET low_balance_threshold = 50000 WHERE id = $1::bigint", [above.orgId]);
 
     const cap = captureMailer();
     const n = await sweepOrgLowBalance({ mailer: cap.mailer });
@@ -650,12 +664,12 @@ describe("§17.2 低水位预警 sweeper", () => {
     const low = await makeOrg(1000n);
     const cap = captureMailer();
     assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
-    // 正向调额 +5000(> 阈值)→ 清戳 + 抬高余额;此时不再低于阈值
+    // 正向调额 +10000(11000 >= 10000 默认阈值)→ 清戳 + 抬高余额;此时不再低于阈值
     const owner = (await query<{ user_id: string }>(
       `SELECT user_id::text AS user_id FROM org_memberships WHERE org_id=$1::bigint AND org_role='owner'`,
       [low.orgId],
     )).rows[0].user_id;
-    await adjustOrgCredits({ orgId: low.orgId, delta: 5000n, memo: "top up", adminId: owner });
+    await adjustOrgCredits({ orgId: low.orgId, delta: 10_000n, memo: "top up", adminId: owner });
     assert.equal(await markedAt(low.orgId), null, "正向调额清戳");
     assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0, "余额已高于阈值,不预警");
 
@@ -663,6 +677,39 @@ describe("§17.2 低水位预警 sweeper", () => {
     await adjustOrgCredits({ orgId: low.orgId, delta: -5500n, memo: "spend down", adminId: owner });
     assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1, "跌破后再次预警");
     assert.equal(cap.sent.length, 2);
+  });
+
+  test("updateOrgSettings 修改 low_balance_threshold 时按口径重置 low_balance_notified_at", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const org = await makeOrg(5000n);
+    const owner = (await query<{ user_id: string }>(
+      `SELECT user_id::text AS user_id FROM org_memberships WHERE org_id=$1::bigint AND org_role='owner'`,
+      [org.orgId],
+    )).rows[0].user_id;
+    const cap = captureMailer();
+
+    // 1) 默认阈值 10000 下余额 5000 首次预警
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
+    assert.notEqual(await markedAt(org.orgId), null);
+
+    // 2) 调低至 8000 但余额 5000 仍低于新阈值:保留已通知戳,避免重复打扰
+    await updateOrgSettings(org.orgId, { low_balance_threshold: 8000n }, { userId: owner, role: "owner" });
+    assert.notEqual(await markedAt(org.orgId), null);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0);
+
+    // 3) 调高至 20000:重置去重戳并重新评估预警
+    await updateOrgSettings(org.orgId, { low_balance_threshold: 20_000n }, { userId: owner, role: "owner" });
+    assert.equal(await markedAt(org.orgId), null);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
+    assert.notEqual(await markedAt(org.orgId), null);
+
+    // 4) 设为 0 关闭预警(清戳),再重新开启为 10000 → 重新评估触发
+    await updateOrgSettings(org.orgId, { low_balance_threshold: 0n }, { userId: owner, role: "owner" });
+    assert.equal(await markedAt(org.orgId), null);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0);
+
+    await updateOrgSettings(org.orgId, { low_balance_threshold: 10_000n }, { userId: owner, role: "owner" });
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
   });
 
   test("suspended org 不预警(只扫 active)", async (t) => {

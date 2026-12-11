@@ -31,6 +31,7 @@ import {
 } from "../db/migrate.js";
 import { signAccess } from "../auth/jwt.js";
 import { createOrg } from "../org/orgs.js";
+import { grantOrgSubscriptionTx } from "../org/orgSubscriptions.js";
 import { dispatchOrgRoute } from "../http/org/routes.js";
 import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
 
@@ -821,6 +822,99 @@ describe("OCV5-1176: Audit Log & Usage Report by_team", () => {
     const memberCat = await callOrg("GET", "/api/org/audit?category=member", await token(memberA));
     assert.equal(memberCat.status, 200);
     assert.equal(memberCat.json.events[0].action, "member.owner_transferred");
+  });
+
+  test("OCV5-1190: 计费与发票写操作落审计日志(脱敏税号/邮箱)且可通过 category=billing 查回", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const owner = await createUser("finance-owner@billing-audit.com", "Finance Owner");
+    const orgId = await makeOrg(owner, "Billing Audit Org");
+    const ownerTok = await token(owner);
+
+    const billingDeps = {
+      ...noopDeps,
+      paymentGateway: {
+        activeProvider: "hupijiao",
+        ready: true,
+        createCheckoutQr: async () => ({
+          qrcodeUrl: "https://pay.test/qr/mock",
+          mobileUrl: null,
+          provider: "hupijiao",
+        }),
+      },
+    } as unknown as CommercialHttpDeps;
+
+    async function callWithBilling(method: string, pathStr: string, body?: unknown) {
+      const req = makeReq(method, pathStr, ownerTok, body) as never;
+      const res = makeRes();
+      await dispatchOrgRoute(req, res as never, fakeCtx, billingDeps);
+      return { status: res.statusCode, json: res._body ? JSON.parse(res._body) : undefined };
+    }
+
+    // 1) 充值下单
+    const topupRes = await callWithBilling("POST", "/api/org/topup", { amount_cents: 10000 });
+    assert.equal(topupRes.status, 200);
+
+    // 2) 订阅下单
+    const subRes = await callWithBilling("POST", "/api/org/subscribe", {
+      plan_code: "org-pro",
+      seats: 2,
+    });
+    assert.equal(subRes.status, 200);
+
+    // 3) 激活订阅后加席下单
+    await tx((c) =>
+      grantOrgSubscriptionTx(c, { orgId, planCode: "org-pro", seats: 2, operatorUserId: owner }),
+    );
+    const seatsRes = await callWithBilling("POST", "/api/org/seats", { seats: 1 });
+    assert.equal(seatsRes.status, 200);
+
+    // 4) 更新发票抬头(含敏感税号与邮箱)
+    const rawTaxId = "91110105MA01SECRET88";
+    const rawEmail = "secret-ap@billing-audit.com";
+    const profRes = await callWithBilling("PUT", "/api/org/invoice-profile", {
+      title: "启序智能科技有限公司",
+      tax_id: rawTaxId,
+      address: "北京市朝阳区机密地址 1 号",
+      email: rawEmail,
+    });
+    assert.equal(profRes.status, 200);
+
+    // 5) 写入一笔已付订单后提交开票申请
+    const paidOrderRes = await query<{ id: string }>(
+      `INSERT INTO orders(order_no, user_id, org_id, provider, amount_cents, credits, status, kind, expires_at, paid_at)
+       VALUES ('ord-audit-inv-1', $1::bigint, $2::bigint, 'hupijiao', 10000, 10000, 'paid', 'topup', NOW() + INTERVAL '1 day', NOW())
+       RETURNING id::text AS id`,
+      [owner, orgId],
+    );
+    const invRes = await callWithBilling("POST", "/api/org/invoices", {
+      order_ids: [paidOrderRes.rows[0]!.id],
+    });
+    assert.equal(invRes.status, 201);
+
+    // 6) 通过 GET /api/org/audit?category=billing 全部查回并核验脱敏
+    const billingAudit = await callOrg("GET", "/api/org/audit?category=billing&limit=20", ownerTok);
+    assert.equal(billingAudit.status, 200);
+    const actions = billingAudit.json.events.map((e: { action: string }) => e.action);
+    assert.deepEqual(actions, [
+      "invoice.request_created",
+      "invoice.profile_updated",
+      "billing.seats_order_created",
+      "billing.subscription_order_created",
+      "billing.topup_order_created",
+    ]);
+
+    // 核验发票抬头审计中不落明文税号/邮箱/地址
+    const profileEvent = billingAudit.json.events.find(
+      (e: { action: string }) => e.action === "invoice.profile_updated",
+    );
+    assert.ok(profileEvent);
+    const serializedProfileEvent = JSON.stringify(profileEvent);
+    assert.equal(serializedProfileEvent.includes(rawTaxId), false);
+    assert.equal(serializedProfileEvent.includes(rawEmail), false);
+    assert.equal(serializedProfileEvent.includes("机密地址"), false);
+    assert.equal(profileEvent.metadata.tax_id_masked, "91***88");
+    assert.equal(profileEvent.metadata.email_masked, "s***@billing-audit.com");
+    assert.equal(profileEvent.actor_user_id, owner);
   });
 
   test("GET /api/org/usage 返回准确的 by_team 团队成本聚合且保留全部既有字段", async (t) => {

@@ -151,7 +151,10 @@ export function TeamEditorModal({
           />
         </Field>
 
-        <Field label="团队月度参考预算（积分）" hint="用于团队卡片和报表进度对比，留空表示不限">
+        <Field
+          label="团队月度参考预算（积分）"
+          hint="软预算预警指标：用于部门用量看板与超支预警展示，不中断成员对话（成员硬限额请在成员列表设置）；留空表示不限"
+        >
           <Input
             value={monthlyBudget}
             onChange={(e) => setMonthlyBudget(e.target.value)}

@@ -151,8 +151,9 @@ describe("TeamsTab（角色自适应：member 通讯录 vs admin/owner 团队工
     expect(screen.getAllByText(/18,500/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByRole("progressbar", { name: "核心研发月度预算进度" })).toBeInTheDocument();
 
-    // 新建团队
+    // 新建团队弹窗明确提示团队月预算为软预算预警指标（不中断成员对话，硬限额在成员列表设置）
     fireEvent.click(screen.getByRole("button", { name: "新建团队" }));
+    expect(screen.getByText(/软预算预警指标.*不中断成员对话.*成员列表设置/)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/核心研发/), { target: { value: "设计体验" } });
     fireEvent.click(screen.getByRole("radio", { name: "梅紫" }));
     fireEvent.click(screen.getByRole("button", { name: "创建团队" }));
@@ -182,5 +183,15 @@ describe("TeamsTab（角色自适应：member 通讯录 vs admin/owner 团队工
         ]),
       ),
     );
+  });
+
+  test("超支团队卡片提示软预算预警且不中断成员对话", async () => {
+    vi.mocked(api.listOrgTeams).mockResolvedValue([
+      { ...teamEngineering, monthly_budget: "10000", month_org_spent: "18500" },
+    ]);
+    vi.mocked(api.listOrgMembers).mockResolvedValue(sampleMembers);
+
+    render(<TeamsTab auth={auth} callerRole="owner" />);
+    expect(await screen.findByText(/已超出团队月度参考预算（软预算预警，不中断成员对话）/)).toBeInTheDocument();
   });
 });
