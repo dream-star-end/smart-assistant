@@ -1305,4 +1305,45 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(screen.getByTestId("swarm-inline-card").textContent).toContain("1 异常");
     expect(within(screen.getByTestId("swarm-board-drawer")).getByTestId("swarm-alert-banner")).toBeTruthy();
   });
+
+  it("P1 UX-2 & P2 UX-1/3: humanizes dirty worktree label, renders mobile header summary, and prevents telemetry ticks from fighting upward scroll", () => {
+    const baseSnap = {
+      ...makeSnapshot({ phase: "running" }),
+      preservedDirtyWorktrees: ["wt-ux-1", "wt-ux-2"],
+    } as SwarmSnapshot;
+
+    const { rerender } = render(
+      <SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={baseSnap} />,
+    );
+    const drawer = screen.getByTestId("swarm-board-drawer");
+    const dirtyBadge = within(drawer).getByTestId("swarm-drawer-dirty-worktrees");
+    expect(dirtyBadge.textContent).toContain("2 项改动待合并");
+    expect(dirtyBadge.getAttribute("title")).toBe("wt-ux-1, wt-ux-2");
+
+    const mobileMeta = within(drawer).getByTestId("swarm-drawer-mobile-meta");
+    expect(mobileMeta.textContent).toContain("/3 活跃");
+    expect(within(mobileMeta).getByTestId("swarm-drawer-mobile-elapsed")).toBeTruthy();
+
+    const feed = within(drawer).getByTestId("swarm-board-feed");
+    Object.defineProperty(feed, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(feed, "clientHeight", { value: 300, configurable: true });
+    Object.defineProperty(feed, "scrollTop", { value: 700, writable: true, configurable: true });
+
+    // User wheels upward immediately after programmatic snap -> clears fence & pauses followLatest
+    fireEvent.wheel(feed, { deltaY: -80 });
+    feed.scrollTop = 200;
+    fireEvent.scroll(feed);
+
+    // Telemetry heartbeat produces a brand-new snapshot object without new posts -> must NOT snap back to 700
+    const telemetryHeartbeatSnap: SwarmSnapshot = {
+      ...baseSnap,
+      updatedAt: baseSnap.updatedAt + 1000,
+      members: baseSnap.members.map((m) => ({
+        ...m,
+        inputTokens: (m.inputTokens ?? 100) + 50,
+      })),
+    };
+    rerender(<SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={telemetryHeartbeatSnap} />);
+    expect(feed.scrollTop).toBe(200);
+  });
 });

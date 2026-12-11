@@ -281,7 +281,7 @@ describe('auth.socialLoginOrCreate (linuxdo, integ)', () => {
     )
   })
 
-  // ── 同 IP 账号上限(2026-11-06):社交建号与邮箱注册共用名额 ──────
+  // ── 同 IP 账号上限(ODF-02):已完成第三方 OAuth 验证的建号免除纯 IP 死锁 ──────
   const capIp = '203.0.113.9'
   const ldc = (id: string) => ({
     provider: 'linuxdo' as const,
@@ -299,38 +299,37 @@ describe('auth.socialLoginOrCreate (linuxdo, integ)', () => {
       )
     }
   }
-  const isIpLimit = (err: unknown): boolean =>
-    err instanceof SocialLoginError && err.code === 'IP_REGISTRATION_LIMIT'
 
-  test('new SSO account stores registration_ip and counts against the shared quota', async (t) => {
+  test('verified OAuth signup stores registration_ip and is exempt from pure IP cap', async (t) => {
     if (skipIfNoPg(t)) return
-    await seedIpAccounts(2)
+    await seedIpAccounts(20)
     const r = await socialLoginOrCreate(ldc('9001'), { jwtSecret: testJwtSecret, registrationIp: capIp })
+    assert.equal(r.isNew, true)
     const stored = await query<{ ip: string }>(
       'SELECT host(registration_ip) AS ip FROM users WHERE id = $1',
       [r.user.id],
     )
     assert.equal(stored.rows[0]?.ip, capIp)
-    await assert.rejects(
-      socialLoginOrCreate(ldc('9002'), { jwtSecret: testJwtSecret, registrationIp: capIp }),
-      isIpLimit,
-    )
-    const identities = await query(`SELECT 1 FROM oauth_identities WHERE provider_user_id = '9002'`)
-    assert.equal(identities.rows.length, 0)
   })
 
   test('existing SSO user still logs in from a full IP', async (t) => {
     if (skipIfNoPg(t)) return
     const first = await socialLoginOrCreate(ldc('9003'), { jwtSecret: testJwtSecret, registrationIp: nextTestIp() })
-    await seedIpAccounts(3)
+    await seedIpAccounts(20)
     const again = await socialLoginOrCreate(ldc('9003'), { jwtSecret: testJwtSecret, registrationIp: capIp })
     assert.equal(again.user.id, first.user.id)
     assert.equal(again.isNew, false)
   })
 
-  test('new SSO account without a usable client IP fails closed', async (t) => {
+  test('verified OAuth signup without a client IP stores NULL registration_ip without failing', async (t) => {
     if (skipIfNoPg(t)) return
-    await assert.rejects(socialLoginOrCreate(ldc('9004'), { jwtSecret: testJwtSecret, registrationIp: undefined }), isIpLimit)
+    const r = await socialLoginOrCreate(ldc('9004'), { jwtSecret: testJwtSecret, registrationIp: undefined })
+    assert.equal(r.isNew, true)
+    const stored = await query<{ ip: string | null }>(
+      'SELECT host(registration_ip) AS ip FROM users WHERE id = $1',
+      [r.user.id],
+    )
+    assert.equal(stored.rows[0]?.ip ?? null, null)
   })
 
   // ── allowCreate gate(2026-05-25 注册关停)─────────────────────────

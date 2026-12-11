@@ -14,11 +14,24 @@ loadBeforeAll(prefetchMarkdownImpl);
 
 const renderShareCard = vi.fn();
 const saveBlob = vi.fn();
+const printHtmlDocument = vi.fn((_html: string) => true);
+const createSessionShareMock = vi.fn();
+const listSessionSharesMock = vi.fn();
+const revokeSessionShareMock = vi.fn();
 vi.mock("../lib/chat/shareCard", async (orig) => ({
   ...(await orig<typeof import("../lib/chat/shareCard")>()),
   renderShareCard: (...args: unknown[]) => renderShareCard(...args),
 }));
 vi.mock("../lib/chat/download", () => ({ saveBlob: (...args: unknown[]) => saveBlob(...args) }));
+vi.mock("../lib/chat/exportHtml", async (orig) => ({
+  ...(await orig<typeof import("../lib/chat/exportHtml")>()),
+  printHtmlDocument: (html: string) => printHtmlDocument(html),
+}));
+vi.mock("../lib/api/sessionShareApi", () => ({
+  createSessionShare: (...args: unknown[]) => createSessionShareMock(...args),
+  listSessionShares: (...args: unknown[]) => listSessionSharesMock(...args),
+  revokeSessionShare: (...args: unknown[]) => revokeSessionShareMock(...args),
+}));
 
 import { ShareDialog } from "./ShareDialog";
 import { ToastProvider } from "./ui/Toast";
@@ -50,6 +63,11 @@ const writeText = vi.fn(async (_text: string) => {});
 beforeEach(() => {
   renderShareCard.mockReset();
   saveBlob.mockReset();
+  printHtmlDocument.mockClear();
+  createSessionShareMock.mockReset();
+  listSessionSharesMock.mockReset();
+  revokeSessionShareMock.mockReset();
+  listSessionSharesMock.mockResolvedValue([]);
   writeText.mockClear();
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 });
@@ -302,5 +320,65 @@ describe("ShareDialog", () => {
     fireEvent.click(link);
     expect(onExportMarkdown).toHaveBeenCalledTimes(1);
     expect(saveBlob).not.toHaveBeenCalled();
+  });
+
+  it("支持「导出 HTML」与「打印 / 另存为 PDF」入口", async () => {
+    renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
+    open();
+    await screen.findByRole("img", { name: "分享长图预览" });
+
+    fireEvent.click(screen.getByRole("button", { name: /导出 HTML/ }));
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
+    const [htmlBlob, htmlName] = saveBlob.mock.calls[0] as [Blob, string];
+    expect(htmlName).toBe("客户名单.html");
+    expect(htmlBlob.type).toBe("text/html;charset=utf-8");
+
+    fireEvent.click(screen.getByRole("button", { name: /打印 \/ 另存为 PDF/ }));
+    await waitFor(() => expect(printHtmlDocument).toHaveBeenCalledTimes(1));
+    expect(printHtmlDocument.mock.calls[0]?.[0]).toContain("<!DOCTYPE html>");
+  });
+
+  it("传入 auth 与 sessionId 时支持生成公开只读链接、复制与撤销管理", async () => {
+    renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
+    const fakeAuth = { snapshot: () => ({ token: "t", epoch: 1 }) } as never;
+    const shareItem = {
+      id: "share-uuid-1",
+      sessionId: "sess-1",
+      title: "客户名单",
+      expiresAt: "2027-01-10T00:00:00Z",
+      createdAt: "2026-12-11T00:00:00Z",
+      expired: false,
+    };
+    listSessionSharesMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([shareItem]);
+    createSessionShareMock.mockResolvedValue({
+      ...shareItem,
+      token: "tok-plain-1234567890",
+      url: "/share/tok-plain-1234567890",
+    });
+    revokeSessionShareMock.mockResolvedValue({
+      ok: true,
+      id: "share-uuid-1",
+      revokedAt: "2026-12-11T01:00:00Z",
+    });
+
+    open({ auth: fakeAuth, sessionId: "sess-1" });
+    expect(await screen.findByTestId("share-link-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("share-link-create-btn"));
+    await waitFor(() => expect(createSessionShareMock).toHaveBeenCalledTimes(1));
+
+    const urlInput = (await screen.findByLabelText("公开分享链接")) as HTMLInputElement;
+    expect(urlInput.value).toContain("/share/tok-plain-1234567890");
+
+    fireEvent.click(screen.getByTestId("share-link-copy-btn"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(urlInput.value));
+
+    const revokeBtn = await screen.findByTestId("share-link-revoke-share-uuid-1");
+    fireEvent.click(revokeBtn);
+    await waitFor(() =>
+      expect(revokeSessionShareMock).toHaveBeenCalledWith(fakeAuth, "sess-1", "share-uuid-1"),
+    );
   });
 });

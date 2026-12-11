@@ -13,6 +13,42 @@ export const SANDBOX_DEFAULT_API_TIMEOUT_MS = 8_000
 export const SANDBOX_MAX_API_TIMEOUT_MS = 60_000
 export const SANDBOX_MIN_API_TIMEOUT_MS = 1_000
 export const SANDBOX_DEFAULT_DB_TIMEOUT_MS = 5_000
+/** Single-site SQLite capacity cap: 51,200 pages × 4 KiB default page_size = 200 MiB. */
+export const SITE_DB_MAX_PAGE_COUNT = 51_200
+/** Online `.backup()` download cap (headroom above 200 MiB DB for WAL/page overhead). */
+export const SITE_DB_MAX_BACKUP_BYTES = 256 * 1024 * 1024
+export const SITE_DB_BACKUP_TIMEOUT_MS = 60_000
+/** Standard 16-byte SQLite 3 file header magic (`SQLite format 3\0`). */
+export const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii')
+/** Minimum valid SQLite 3 database header length in bytes. */
+export const SQLITE_MIN_VALID_BYTES = 100
+
+export interface SiteDbRestoreResult {
+  ok: true
+  sizeBytes: number
+  pageCount: number
+  tableCount: number
+}
+
+export function resolvePublicSiteOrigin(ctx: {
+  isHttps: boolean
+  hostHeader: string
+  slug: string
+  baseDomain: string
+}): string {
+  const rawHost = ctx.hostHeader.trim().replace(/\.+$/, '')
+  const host =
+    rawHost && !/[\r\n\s/@\\]/.test(rawHost) ? rawHost : `${ctx.slug}.${ctx.baseDomain}`
+  const hostNoPort = host.replace(/:\d+$/, '').toLowerCase()
+  const isLoopback =
+    hostNoPort === 'localhost' || hostNoPort === '127.0.0.1' || hostNoPort === '[::1]'
+  const scheme = ctx.isHttps ? 'https' : isLoopback ? 'http' : 'https'
+  try {
+    return new URL(`${scheme}://${host}`).origin
+  } catch {
+    return `${scheme}://${ctx.slug}.${ctx.baseDomain}`
+  }
+}
 
 export type SiteRuntimeLogStream = 'stdout' | 'stderr' | 'http'
 export type SiteRuntimeLogLevel = 'info' | 'warn' | 'error'

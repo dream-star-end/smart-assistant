@@ -12,11 +12,9 @@ import {
   signEdgeHeaders,
 } from './types.js'
 import type { EdgeDeploymentListResponse } from './edgeDeployments.js'
-import type {
-  EdgeHealthzResponse,
-  EnhancedSiteAnalyticsResponse,
-  SiteCronInvokeResult,
-  SiteLogsResponse,
+import {
+  type EdgeHealthzResponse, type EnhancedSiteAnalyticsResponse, SITE_DB_MAX_BACKUP_BYTES,
+  type SiteCronInvokeResult, type SiteDbRestoreResult, type SiteLogsResponse,
 } from './edgeSharedTypes.js'
 
 export interface EdgeSiteStatusMeta {
@@ -122,25 +120,10 @@ export interface SitesEdgeClient {
   }): Promise<SiteDbQueryResponse & { rowCount?: number; durationMs?: number }>
   getSiteStatus(args: { slug: string; siteId?: string }): Promise<EdgeSiteStatus>
   getHealthz?(args?: { probe?: boolean }): Promise<EdgeHealthzResponse>
-  getSiteLogs?(args: {
-    slug: string
-    siteId?: string
-    expectedRevision?: number
-    limit?: number
-    level?: 'all' | 'error' | 'warn' | 'info'
-  }): Promise<SiteLogsResponse>
-  downloadDbBackup?(args: {
-    slug: string
-    siteId?: string
-    expectedRevision?: number
-  }): Promise<Buffer>
-  invokeSiteCron?(args: {
-    slug: string
-    siteId?: string
-    expectedRevision?: number
-    path: string
-    jobId?: string
-  }): Promise<SiteCronInvokeResult>
+  getSiteLogs?(args: { slug: string; siteId?: string; expectedRevision?: number; limit?: number; level?: 'all' | 'error' | 'warn' | 'info' }): Promise<SiteLogsResponse>
+  downloadDbBackup?(args: { slug: string; siteId?: string; expectedRevision?: number }): Promise<Buffer>
+  restoreSiteDb?(args: { slug: string; siteId?: string; expectedRevision?: number; buffer: Buffer }): Promise<SiteDbRestoreResult>
+  invokeSiteCron?(args: { slug: string; siteId?: string; expectedRevision?: number; path: string; jobId?: string }): Promise<SiteCronInvokeResult>
   listDeployments?(args: {
     slug: string
     siteId?: string
@@ -161,7 +144,7 @@ export const EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS = 210_000
 export const EDGE_TRANSFER_REQUEST_TIMEOUT_MS = 120_000
 const MAX_RESPONSE_BODY_BYTES = 1024 * 1024
 const MAX_BUNDLE_RESPONSE_BYTES = 32 * 1024 * 1024
-const MAX_DB_BACKUP_RESPONSE_BYTES = 64 * 1024 * 1024
+const MAX_DB_BACKUP_RESPONSE_BYTES = SITE_DB_MAX_BACKUP_BYTES
 
 export function computeEdgeBundlePushTimeoutMs(bundleBytes: number): number {
   const safeBytes = Number.isFinite(bundleBytes) && bundleBytes > 0 ? bundleBytes : 0
@@ -800,6 +783,13 @@ export function createHttpSitesEdgeClient(opts: {
     getSiteLogs: (args) => fetchEdgeSiteLogs(sendSigned, args),
     downloadDbBackup: (args) =>
       fetchEdgeDbBackup(sendSignedBuffer, args, resolveEdgeTransferTimeoutMs(opts, EDGE_TRANSFER_REQUEST_TIMEOUT_MS)),
+    restoreSiteDb: async (args) =>
+      JSON.parse(await sendSigned({
+        method: 'POST', subPath: `/sites/${encodeURIComponent(args.slug)}/db/restore`, revision: 1,
+        body: args.buffer, contentType: 'application/x-sqlite3',
+        meta: makeIdentityMeta({ siteId: args.siteId, expectedRevision: args.expectedRevision }),
+        requestTimeoutMs: resolveEdgeTransferTimeoutMs(opts, EDGE_TRANSFER_REQUEST_TIMEOUT_MS),
+      })) as SiteDbRestoreResult,
     invokeSiteCron: (args) => triggerEdgeSiteCron(sendSigned, args),
     async listDeployments({ slug, siteId, expectedRevision }) {
       const raw = await sendSigned({

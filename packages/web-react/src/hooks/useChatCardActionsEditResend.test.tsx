@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMemoryAuthSession } from "../lib/authSession";
 import type { ChatMessage } from "../lib/chat/model";
+import { accountDraftKey, teardownComposerDrafts, writeDraft } from "../lib/composerDraft";
 import { captureIdentityAttempt, resolveIdentity } from "../lib/resolvedIdentity";
 import { type ChatCardActionsInput, useChatCardActions } from "./useChatCardActions";
 
@@ -17,7 +18,10 @@ const placeholder = {
   _deferredRetryEligible: true,
 } as ChatMessage;
 
-function setup(load: ChatCardActionsInput["loadExactUserMessage"]) {
+function setup(
+  load: ChatCardActionsInput["loadExactUserMessage"],
+  extra?: Partial<ChatCardActionsInput>,
+) {
   const auth = createMemoryAuthSession(() => {}, "alice-a");
   const input = {
     authRef: { current: auth },
@@ -29,15 +33,20 @@ function setup(load: ChatCardActionsInput["loadExactUserMessage"]) {
     agent: { id: "fixture" },
     loadExactUserMessage: vi.fn(load),
     setComposerPrefill: vi.fn(),
+    setMessageReplyTarget: vi.fn(),
     toast: vi.fn(),
     openManage: vi.fn(), openBlog: vi.fn(), openPane: vi.fn(), openSettings: vi.fn(),
     setCollapsed: vi.fn(), setBoardOpen: vi.fn(),
+    ...extra,
   } as unknown as ChatCardActionsInput;
   const { result, rerender } = renderHook((props) => useChatCardActions(props), { initialProps: input });
   return { input, switchSession: (activeId: string | undefined) => rerender({ ...input, activeId }), edit: (msg: ChatMessage) => result.current.cardCallbacks.onEditResend!(msg) };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  teardownComposerDrafts("alice");
+});
 
 it("「修改消息」遇到占位行:先取完整原文(与重试同一条水合路径)再填输入框", async () => {
   const { input, edit } = setup(async (m) => ({ ...m, text: "完整的超长原文", _userPayloadDeferred: undefined }));
@@ -79,4 +88,39 @@ it.each(["s2", undefined])("加载原文时切到 %s:丢弃迟到回填,保留�
     await pending;
   });
   expect(input.setComposerPrefill).not.toHaveBeenCalled();
+});
+
+it("P1 Interact-3: 输入框已有未发送草稿时先确认是否覆盖，恢复原引用并对原附件给出明确提示", async () => {
+  writeDraft(accountDraftKey("s1", "alice"), "正在编写的新草稿");
+  const confirmDialog = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const msgWithMediaAndReply = {
+    id: "u-media",
+    role: "user",
+    text: "带图与引用的原消息",
+    ts: 2,
+    _media: [{ kind: "image", url: "/api/media/shot.png" }],
+    _replyTo: { messageId: "a0", role: "assistant", text: "被引用的回复" },
+  } as ChatMessage;
+
+  const { input, edit } = setup(async (m) => m, { confirmDialog });
+
+  // 第一次取消覆盖 → 保留现有草稿
+  await edit(msgWithMediaAndReply);
+  expect(confirmDialog).toHaveBeenCalledTimes(1);
+  expect(input.setComposerPrefill).not.toHaveBeenCalled();
+
+  // 第二次确认覆盖 → 回填文字 + 恢复引用 + 提示重新添加附件
+  await edit(msgWithMediaAndReply);
+  expect(confirmDialog).toHaveBeenCalledTimes(2);
+  expect(input.setComposerPrefill).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "带图与引用的原消息" }),
+  );
+  expect(input.setMessageReplyTarget).toHaveBeenCalledWith({
+    sessionId: "s1",
+    quote: { messageId: "a0", role: "assistant", text: "被引用的回复" },
+  });
+  expect(input.toast).toHaveBeenCalledWith(
+    "原消息包含附件，文字已填入输入框，如需带附件发送请重新添加",
+    "info",
+  );
 });

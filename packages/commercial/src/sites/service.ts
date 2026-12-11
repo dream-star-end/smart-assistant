@@ -713,9 +713,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     return await this.attachThumbnailMeta(toUserSiteDto(row, this.baseDomain))
   }
 
@@ -1493,9 +1491,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertOwner(row, '查看或管理环境变量')
     const envRows = await repo.listSiteEnvRows(row.id, userId)
     return this.toEnvDtos(envRows)
@@ -1705,9 +1701,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     const analytics = await edge.getAnalytics({
       slug: row.slug,
       siteId: row.id,
@@ -1723,6 +1717,7 @@ export class SitesService {
   getSiteLogs(userId: number, slug: string, opts?: { limit?: number; level?: SiteLogsLevelFilter }): Promise<SiteRuntimeLogEntry[]> { return this.overhaul.getSiteLogs(userId, slug, opts) }
   queryDbReadOnly(userId: number, slug: string, input: { sql: string; limit?: number }): Promise<SiteReadOnlyDbQueryResult> { return this.overhaul.queryDbReadOnly(userId, slug, input) }
   downloadDbBackup(userId: number, slug: string): Promise<{ slug: string; filename: string; buffer: Buffer }> { return this.overhaul.downloadDbBackup(userId, slug) }
+  restoreDbBackup(userId: number, slug: string, buffer: Buffer) { return this.overhaul.restoreDbBackup(userId, slug, buffer) }
   probeSiteApi(userId: number, slug: string): Promise<SiteProbeApiResult> { return this.overhaul.probeSiteApi(userId, slug) }
   listCronJobs(userId: number, slug: string): Promise<SiteCronJobDto[]> { return this.overhaul.listCronJobs(userId, slug) }
   upsertCronJob(userId: number, slug: string, input: SiteCronUpsertInput): Promise<{ job: SiteCronJobDto; jobs: SiteCronJobDto[] }> { return this.overhaul.upsertCronJob(userId, slug, input) }
@@ -1753,9 +1748,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     return edge.inspectDb({
       slug: row.slug,
       siteId: row.id,
@@ -1774,9 +1767,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertCanEdit(row, '执行数据库 SQL')
     return edge.executeDbSql({
       slug: row.slug,
@@ -1798,9 +1789,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertCanEdit(row, '拉取站点代码')
     const gzippedBundle = await edge.pullBundle({
       slug: row.slug,
@@ -1873,9 +1862,7 @@ export class SitesService {
     const parentOrigin = normalizePreviewParentOrigin(parentOriginRaw)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertCanEdit(row, '使用实时预览编辑')
     const nowSec = Math.floor(Date.now() / 1000)
     const bootExpSec = nowSec + SITE_PREVIEW_BOOT_TTL_SEC
@@ -1956,9 +1943,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     if (!this.thumbnails) {
       return { status: 'unavailable' }
     }
@@ -1993,9 +1978,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertCanEdit(row, '刷新站点封面')
     if (row.visibility === 'disabled') {
       throw new SitesError('SITE_DISABLED', '已下线站点无法刷新封面，请先恢复上线', 409)
@@ -2027,9 +2010,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     const collaborators = repo.listCollaborators
       ? this.toCollaboratorDtos(await repo.listCollaborators(row.id))
       : []
@@ -2061,9 +2042,7 @@ export class SitesService {
     const role = parseSiteCollaboratorRole(input.role, 'editor')
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertOwner(row, '添加协作者')
     const saved = await repo.upsertCollaboratorByEmail({
       siteId: row.id,
@@ -2097,9 +2076,7 @@ export class SitesService {
     const role = parseSiteCollaboratorRole(rawRole)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertOwner(row, '修改协作者角色')
     const saved = await repo.updateCollaboratorRole({
       siteId: row.id,
@@ -2130,9 +2107,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertOwner(row, '移除协作者')
     await repo.removeCollaborator({ siteId: row.id, ownerUserId: userId, targetUserId })
     await this.syncPreviewAclToEdge(userId, slug)
@@ -2148,9 +2123,7 @@ export class SitesService {
     const slug = validateSiteSlug(rawSlug)
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     if ((row.accessRole ?? 'owner') === 'owner') {
       throw new SitesError('INVALID_INPUT', '站点所有者不能退出自己的站点', 400)
     }
@@ -2192,9 +2165,7 @@ export class SitesService {
     }
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertOwner(row, '创建协作邀请链接')
     const token = randomBytes(24).toString('base64url')
     const tokenHash = hashSiteInviteToken(token)
@@ -2230,9 +2201,7 @@ export class SitesService {
     }
     await this.reconcilePendingByUser(userId)
     const row = await repo.getByUserAndSlug(userId, slug)
-    if (!row) {
-      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
-    }
+    if (!row) throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     this.assertOwner(row, '撤销协作邀请链接')
     await repo.revokeInvite({ siteId: row.id, ownerUserId: userId, inviteId })
     const active = await repo.listActiveInvites(row.id, userId)

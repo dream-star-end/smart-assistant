@@ -5,6 +5,7 @@ import {
   ApplicationAiReviewCard,
   PayoutAiReviewCard,
   RefundVerifyCard,
+  partitionAlertEvidence,
 } from "../../../admin/pages/sitePay";
 import {
   type CreatorPayoutRequestDto,
@@ -1000,5 +1001,43 @@ describe("Admin AI 白话双关口检视卡", () => {
     expect(screen.getByTestId("admin-refund-auto-provider-notice")).toHaveTextContent("自动渠道");
     expect(screen.queryByTestId("admin-refund-confirm-btn")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /标记退款失败/ })).not.toBeInTheDocument();
+  });
+
+  test("巡检告警证据 partitionAlertEvidence 将核心指标白话化并折叠 64 位哈希指纹", () => {
+    const longHash = "28b64b3df44fca75c995a3f85ce0469f5d00e792c7bb396764afcc1fb91234567";
+    const parsed = partitionAlertEvidence({
+      aiRiskLevel: "yellow",
+      serverApiChanged: true,
+      contentChanged: true,
+      scriptSha256: longHash,
+      contentSha256: longHash,
+      previousServerApiSha256: longHash,
+      hasSubstantiveEvidence: false,
+      findings: [{ severity: "warn", title: "接口有调整", detail: "建议人工核对一眼" }],
+      metrics30d: {
+        paidOrderCount: 12,
+        paidGrossCents: "36800",
+        uniqueBuyerCount: 9,
+        refundOrderCount: 1,
+      },
+    });
+
+    expect(parsed.summaryItems.map((x) => `${x.label}:${x.value}`)).toEqual(
+      expect.arrayContaining([
+        "风险参考:中风险（建议关注）",
+        "服务端接口变更:是",
+        "页面内容变更:是",
+        "近 30 天订单:12 笔",
+        "近 30 天成交:¥368.00",
+        "近 30 天买家:9 人",
+        "近 30 天退款:1 笔",
+      ]),
+    );
+    // 64 位原始哈希不得出现在默认摘要里，必须缩短后归入可折叠技术细节
+    expect(parsed.summaryItems.some((x) => x.value.includes(longHash))).toBe(false);
+    expect(parsed.findings).toEqual([{ title: "接口有调整", detail: "建议人工核对一眼" }]);
+    const scriptTech = parsed.technicalItems.find((x) => x.key === "scriptSha256");
+    expect(scriptTech?.label).toBe("当前脚本指纹");
+    expect(scriptTech?.value).toBe("28b64b3df44fca…");
   });
 });

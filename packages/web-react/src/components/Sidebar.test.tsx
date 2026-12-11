@@ -61,6 +61,7 @@ function makeTestSidebarProps(extra: FlatSidebarTestProps = {}): SidebarProps {
     sessionData: {
       sessions: extra.sessions ?? sessions,
       activeId: extra.activeId,
+      initialListStatus: extra.initialListStatus,
       hasMore: extra.hasMore,
       loadingMore: extra.loadingMore,
       loadMoreError: extra.loadMoreError,
@@ -80,6 +81,7 @@ function makeTestSidebarProps(extra: FlatSidebarTestProps = {}): SidebarProps {
       onBatch: extra.onBatch,
       onLoadMore: extra.onLoadMore,
       onLoadArchived: extra.onLoadArchived,
+      onRetryInitialList: extra.onRetryInitialList,
       onSearchMessages: extra.onSearchMessages,
       onMarkRead: extra.onMarkRead,
     },
@@ -2928,5 +2930,30 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     const memberItem = screen.getByTestId("account-menu-org-item");
     expect(memberItem).toHaveTextContent("启序研究院");
     expect(memberItem).toHaveTextContent("成员");
+  });
+
+  it("P1 UX-1: 冷启动无本地缓存时 loading 展示轻量骨架不闪现「还没有会话」，error 展示失败与重试按钮", () => {
+    const onRetryInitialList = vi.fn();
+    const { unmount } = renderSidebar({
+      sessions: [],
+      projects: [],
+      initialListStatus: "loading",
+    });
+    expect(screen.getAllByTestId("sidebar-initial-skeleton-row")).toHaveLength(5);
+    expect(screen.queryByTestId("sidebar-empty-all")).toBeNull();
+    expect(screen.queryByText("还没有会话")).toBeNull();
+    unmount();
+
+    renderSidebar({
+      sessions: [],
+      projects: [],
+      initialListStatus: "error",
+      onRetryInitialList,
+    });
+    const errBox = screen.getByTestId("sidebar-initial-error");
+    expect(errBox).toHaveTextContent("会话列表加载失败");
+    expect(screen.queryByTestId("sidebar-empty-all")).toBeNull();
+    fireEvent.click(within(errBox).getByRole("button", { name: "重试" }));
+    expect(onRetryInitialList).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { parseSessionWorkspaceMode, type SessionWorkspaceMode } from "@openclaude/protocol";
+import { rootLogger } from "../../logging/logger.js";
 import type {
   AppendForRequestResult,
   ClientSession,
@@ -106,7 +107,7 @@ type ServerAuthoredMessageInput = {
 };
 
 type ExistingSessionUpsertRow = {
-  messages: string;
+  messages: unknown;
   updated_at: string;
   next_seq: number | null;
   archived_through_seq: number | null;
@@ -155,14 +156,51 @@ function toAppendForRequestResult(r: PgAppendCoreResult): AppendForRequestResult
   return res;
 }
 
-function parseExistingMessages(raw: string): MessageLike[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as MessageLike[]) : [];
-  } catch (err) {
-    void err;
-    return [];
+const log = rootLogger.child({ subsys: "pgSessionClaimAndMetaStore" });
+
+export function parseExistingMessages(
+  raw: unknown,
+  context?: { sessionId?: string; userId?: string },
+): MessageLike[] {
+  if (Array.isArray(raw)) return raw as MessageLike[];
+  if (typeof raw !== "string") {
+    const rawType = raw === null ? "null" : typeof raw;
+    log.error("parseExistingMessages: non-array non-string messages column; aborting upsert", {
+      sessionId: context?.sessionId,
+      userId: context?.userId,
+      rawType,
+    });
+    throw new Error(
+      `[pgSessions] corrupt client_sessions.messages (${rawType}) for session ${context?.sessionId ?? "<unknown>"}`,
+    );
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    log.error("parseExistingMessages: JSON.parse failed; aborting upsert to preserve history", {
+      sessionId: context?.sessionId,
+      userId: context?.userId,
+      rawBytes: Buffer.byteLength(raw, "utf8"),
+      err,
+    });
+    throw new Error(
+      `[pgSessions] corrupt client_sessions.messages JSON for session ${context?.sessionId ?? "<unknown>"}`,
+      { cause: err },
+    );
+  }
+  if (!Array.isArray(parsed)) {
+    const parsedType = parsed === null ? "null" : typeof parsed;
+    log.error("parseExistingMessages: parsed messages is not an array; aborting upsert", {
+      sessionId: context?.sessionId,
+      userId: context?.userId,
+      parsedType,
+    });
+    throw new Error(
+      `[pgSessions] corrupt client_sessions.messages (non-array JSON: ${parsedType}) for session ${context?.sessionId ?? "<unknown>"}`,
+    );
+  }
+  return parsed as MessageLike[];
 }
 
 async function runUpsertClientSessionTx(
@@ -181,7 +219,9 @@ async function runUpsertClientSessionTx(
   if (existing && bigIntNum(existing.updated_at, "updated_at") > baseSyncedAt) {
     return "rejected_stale";
   }
-  const oldMsgs = existing ? parseExistingMessages(existing.messages) : [];
+  const oldMsgs = existing
+    ? parseExistingMessages(existing.messages, { sessionId: session.id, userId: session.userId })
+    : [];
   const clientMsgsRaw = deps.storage._stripClientPutMessages(session.messages as unknown[], oldMsgs);
   const clientMsgs = await filterOutArchivedIncoming(client, session.id, clientMsgsRaw);
   const merged = deps.storage.mergePreservingServerAuthored(oldMsgs, clientMsgs) as MessageLike[];
@@ -354,7 +394,10 @@ function sumPendingCostCredits(pendings: ReadonlyArray<{ cost_credits: string }>
       const v = BigInt(p.cost_credits);
       if (v > 0n) sum += v;
     } catch (err) {
-      void err;
+      log.warn("sumPendingCostCredits: invalid cost_credits skipped", {
+        costCredits: p.cost_credits,
+        err,
+      });
     }
   }
   return sum;
@@ -371,7 +414,10 @@ function mergePendingCostSum(
   try {
     base = BigInt((existingUsage.costCredits as string) ?? "0");
   } catch (err) {
-    void err;
+    log.warn("mergePendingCostSum: invalid existing costCredits reset to 0", {
+      messageId: message.id,
+      err,
+    });
     base = 0n;
   }
   return { ...message, usage: { ...existingUsage, costCredits: (base + sum).toString() } };
@@ -478,14 +524,16 @@ async function patchClientSessionMetaImpl(
   });
 }
 
-function summarizeUnclaimedMessages(raw: string): string {
+function summarizeUnclaimedMessages(raw: unknown, sessionId?: string): string {
   try {
-    const msgs = JSON.parse(raw) as Array<{ role?: string; text?: string }>;
+    const parsed = Array.isArray(raw) ? raw : JSON.parse(String(raw));
+    if (!Array.isArray(parsed)) return "";
+    const msgs = parsed as Array<{ role?: string; text?: string }>;
     const userMsgs = msgs.filter((m) => m.role === "user").slice(0, 3);
     const summary = userMsgs.map((m) => (m.text || "").slice(0, 80)).join(" / ");
     return summary.length > 200 ? `${summary.slice(0, 200)}…` : summary;
   } catch (err) {
-    void err;
+    log.warn("summarizeUnclaimedMessages: JSON.parse failed", { sessionId, err });
     return "";
   }
 }
@@ -507,7 +555,7 @@ async function listUnclaimedSessionsImpl(pool: Pool) {
     createdAt: bigIntNum(r.created_at, "created_at"),
     lastAt: bigIntNum(r.last_at, "last_at"),
     messageCount: r.msg_count,
-    summary: summarizeUnclaimedMessages(r.messages),
+    summary: summarizeUnclaimedMessages(r.messages, r.id),
   }));
 }
 

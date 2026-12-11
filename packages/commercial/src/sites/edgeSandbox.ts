@@ -18,7 +18,7 @@ import { SitesError, type SiteDbInspectResponse, type SiteDbQueryResponse } from
 import {
   type EdgeSandboxLogSink, type EdgeSseStreamCallbacks,
   SANDBOX_DEFAULT_API_TIMEOUT_MS, SANDBOX_DEFAULT_DB_TIMEOUT_MS, SANDBOX_MAX_OUTPUT_BYTES,
-  assertReadOnlySiteSql, assertSafeSiteSql,
+  type SiteDbRestoreResult, assertReadOnlySiteSql, assertSafeSiteSql,
 } from './edgeSharedTypes.js'
 import { SANDBOX_CHILD_SCRIPT } from './edgeSseStream.js'
 import {
@@ -40,6 +40,8 @@ export {
 }
 
 const SANDBOX_MAX_RSS_BYTES = 256 * 1024 * 1024
+/** Online `.backup()` writes up to 256 MiB into `--tmpfs /tmp` (counted in cgroup memory.max); user code never runs in this mode. */
+const SANDBOX_BACKUP_MAX_MEMORY_BYTES = 512 * 1024 * 1024
 const SANDBOX_MAX_PIDS = 24
 const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = 16
 const SANDBOX_MAX_FETCH_BODY_BYTES = 1024 * 1024
@@ -67,7 +69,6 @@ export function runWithEdgeSecret<T>(
   return edgeRuntimeContext.run(ctx, fn)
 }
 
-const SENSITIVE_HEADER_NAME_RE = /(?:^x-|token|secret|auth|key|session|cookie|credential)/i
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(['accept', 'accept-language', 'user-agent'])
 
 export const GLOBAL_MAX_CONCURRENT = 16
@@ -467,7 +468,7 @@ async function pathExistsAsync(targetPath: string): Promise<boolean> {
   }
 }
 
-async function setupSandboxCgroup(): Promise<string | null> {
+async function setupSandboxCgroup(maxMemoryBytes = SANDBOX_MAX_RSS_BYTES): Promise<string | null> {
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
   const cgBase = '/sys/fs/cgroup'
   if (!(await pathExistsAsync(cgBase))) {
@@ -477,7 +478,7 @@ async function setupSandboxCgroup(): Promise<string | null> {
   const cgDir = `${cgBase}/oc-site-${randomBytes(8).toString('hex')}`
   try {
     await mkdir(cgDir)
-    await writeFile(`${cgDir}/memory.max`, String(SANDBOX_MAX_RSS_BYTES))
+    await writeFile(`${cgDir}/memory.max`, String(maxMemoryBytes))
     if (await pathExistsAsync(`${cgDir}/memory.swap.max`)) {
       await writeFile(`${cgDir}/memory.swap.max`, '0')
     }
@@ -794,10 +795,6 @@ async function executeTrustedOutboundFetch(
         }
         const sameOrigin = nextUrl.origin === currentUrl.origin
         if (!sameOrigin) {
-          const hasSensitive = Object.keys(headers).some((k) => SENSITIVE_HEADER_NAME_RE.test(k))
-          if (hasSensitive) {
-            throw new Error('CROSS_ORIGIN_REDIRECT_BLOCKED: refusing to forward sensitive or custom headers across origins')
-          }
           if ((out.status === 307 || out.status === 308) && (method !== 'GET' && method !== 'HEAD')) {
             throw new Error('CROSS_ORIGIN_REDIRECT_BLOCKED: non-idempotent 307/308 cross-origin redirect forbidden')
           }
@@ -1203,7 +1200,7 @@ export function buildBwrapArgs(opts: {
 }
 
 function isDbRequiredMode(mode: SandboxRunMode): boolean {
-  return mode === 'db-inspect' || mode === 'db-sql' || mode === 'db-backup'
+  return mode === 'db-inspect' || mode === 'db-sql' || mode === 'db-backup' || mode === 'db-restore'
 }
 
 function isWriteDataSandboxMode(opts: {
@@ -1299,6 +1296,7 @@ export async function runInSiteSandbox(opts: {
   | SandboxApiResult
   | SiteDbInspectResponse
   | SiteDbQueryResponse
+  | SiteDbRestoreResult
   | Buffer
   | null
   | { sandboxOk: boolean; sqliteOk: boolean }
@@ -1332,7 +1330,11 @@ export async function runInSiteSandbox(opts: {
       siteDataDir: opts.siteDataDir,
     })
 
-    cgDir = await setupSandboxCgroup()
+    const sandboxMaxMemoryBytes =
+      opts.mode === 'db-backup' || opts.mode === 'db-restore'
+        ? SANDBOX_BACKUP_MAX_MEMORY_BYTES
+        : SANDBOX_MAX_RSS_BYTES
+    cgDir = await setupSandboxCgroup(sandboxMaxMemoryBytes)
     const { spawnCmd, spawnArgs, maxFrameBytes } = buildSandboxSpawnSpec({
       mode: opts.mode,
       bwrapBin,
@@ -1460,7 +1462,7 @@ export async function runInSiteSandbox(opts: {
           rssTimer = setInterval(() => {
             if (settled) return
             const { rssBytes, procCount } = measureProcessTreeUsage(rootPid)
-            if (rssBytes > SANDBOX_MAX_RSS_BYTES || procCount > SANDBOX_MAX_PIDS) {
+            if (rssBytes > sandboxMaxMemoryBytes || procCount > SANDBOX_MAX_PIDS) {
               finishReject(new Error('SANDBOX_OOM'))
             }
           }, 120)

@@ -116,6 +116,8 @@ export type SiteDbQueryResult = {
   durationMs?: number;
 };
 
+export type SiteDbRestoreResult = { ok: boolean; sizeBytes: number; pageCount: number; tableCount: number };
+
 export type SiteRuntimeLogLevel = "all" | "error";
 
 export type SiteRuntimeLogEntry = {
@@ -450,6 +452,18 @@ export const sitesApi = {
     assertAuthResponseCurrent(res);
     return blob;
   },
+
+  restoreSiteDbBackup: (a: AuthSession, slug: string, file: Blob): Promise<SiteDbRestoreResult> =>
+    jsonOrThrow<SiteDbRestoreResult>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/db/restore`, {
+          method: "POST",
+          credentials: "include",
+          headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/x-sqlite3", Accept: "application/json" },
+          body: file,
+        }),
+      ),
+    ),
 
   getSiteLogs: (
     a: AuthSession,

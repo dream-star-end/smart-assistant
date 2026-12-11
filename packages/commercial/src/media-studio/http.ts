@@ -72,7 +72,7 @@ const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const PROJECT_RE = new RegExp(
-  `^/projects/(${UUID})(?:/(pause|resume|cancel|uploads|start|approve|voices|export|annotations))?$`,
+  `^/projects/(${UUID})(?:/(pause|resume|cancel|uploads|start|approve|voices|export|annotations|director-messages))?$`,
 )
 const TAKE_SELECT_RE = new RegExp(`^/takes/(${UUID})/select$`)
 const VOICE_NARRATION_RE = new RegExp(`^/assets/(${UUID})/narration$`)
@@ -413,6 +413,20 @@ export async function dispatchStudioRoute(
       res,
       201,
       await studio.orchestrator.annotations.create(
+        uid,
+        projectId,
+        bodyRecord(await readJsonBody(req)),
+      ),
+    )
+    return
+  }
+  if (action === 'director-messages' && method === 'POST') {
+    if (!studio.orchestrator)
+      throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'the director agent is not running')
+    sendJson(
+      res,
+      202,
+      await studio.orchestrator.sendDirectorMessage(
         uid,
         projectId,
         bodyRecord(await readJsonBody(req)),

@@ -263,6 +263,7 @@ const EVENT_TEXT: Record<string, string> = {
   'qa.needs_user': '质检后需要你看一下',
   'brief.moderation': '需求未通过内容审核',
   'brief.moderation_deferred': '需求审核待画面复核',
+  'director.message': '已向导演发送指令',
 }
 
 export function eventText(e: StudioEvent): string {

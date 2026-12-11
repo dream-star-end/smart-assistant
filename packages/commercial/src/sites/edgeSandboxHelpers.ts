@@ -2,6 +2,7 @@ import {
   type EdgeSandboxLogSink,
   type EdgeSseStartInfo,
   type EdgeSseStreamCallbacks,
+  SITE_DB_MAX_BACKUP_BYTES,
   clampSiteApiTimeoutMs,
 } from './edgeSharedTypes.js'
 import { validateApiResponseMeta, validateApiResultFrame } from './edgeSseStream.js'
@@ -13,7 +14,7 @@ const SANDBOX_MAX_STDIO_LOG_BYTES = 16 * 1024
 const VALID_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 export const SAFE_SITE_PAY_ORDER_NO_RE = /^[A-Za-z0-9_-]{1,64}$/
 
-export type SandboxRunMode = 'api' | 'db-inspect' | 'db-sql' | 'db-backup' | 'probe'
+export type SandboxRunMode = 'api' | 'db-inspect' | 'db-sql' | 'db-backup' | 'db-restore' | 'probe'
 
 export interface SandboxApiResult {
   status: number
@@ -90,8 +91,12 @@ export function buildSandboxSpawnSpec(args: {
   cgDir: string | null
   maxResponseBytes: number
 }): { spawnCmd: string; spawnArgs: string[]; maxFrameBytes: number } {
-  const cpuSec = args.mode === 'api' || args.mode === 'db-backup' ? 30 : 10
-  const fsizeLimit = args.mode === 'db-backup' ? 71303168 : 67108864
+  const cpuSec =
+    args.mode === 'api' || args.mode === 'db-backup' || args.mode === 'db-restore' ? 30 : 10
+  const fsizeLimit =
+    args.mode === 'db-backup' || args.mode === 'db-restore'
+      ? SITE_DB_MAX_BACKUP_BYTES + 8 * 1024 * 1024
+      : SITE_DB_MAX_BACKUP_BYTES
   const prlimitArgs = [
     `--cpu=${cpuSec}`,
     `--fsize=${fsizeLimit}`,
@@ -476,7 +481,8 @@ function dispatchDbBackupFrame(
     const part = typeof rec.dataBase64 === 'string' ? Buffer.from(rec.dataBase64, 'base64') : Buffer.alloc(0)
     state.backupTotalBytes += part.length
     if (state.backupTotalBytes > cfg.maxResponseBytes) {
-      cfg.finishReject(new SitesError('INVALID_INPUT', '站点数据库备份超出 64 MiB 大小限制', 413))
+      const limitMiB = Math.max(1, Math.round(cfg.maxResponseBytes / (1024 * 1024)))
+      cfg.finishReject(new SitesError('INVALID_INPUT', `站点数据库备份超出 ${limitMiB} MiB 大小限制`, 413))
       return 'handled-stop'
     }
     if (part.length > 0) state.backupChunks.push(part)
@@ -505,6 +511,9 @@ function dispatchTerminalFrame(rec: Record<string, unknown>, cfg: SandboxIpcSess
           ? new SitesError('INVALID_INPUT', msgText, 413)
           : new SitesError('INTERNAL', `SQLite 在线备份失败: ${msgText}`, 500),
       )
+    } else if (cfg.mode === 'db-restore') {
+      const status = rec.code === 'BACKUP_TOO_LARGE' || rec.code === 'DB_TOO_LARGE' ? 413 : 400
+      cfg.finishReject(new SitesError('INVALID_INPUT', msgText, status))
     } else {
       cfg.finishReject(new SitesError('INVALID_INPUT', msgText, 400))
     }

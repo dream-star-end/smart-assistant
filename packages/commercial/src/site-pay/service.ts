@@ -1438,7 +1438,7 @@ export class SitePayService {
         triggers.push(`近 30 天退款/争议达 ${metrics.refundCount30d} 笔`)
       }
 
-      const reason = triggers.length > 0 ? `L1 实时风控命中：${triggers.join('；')}` : undefined
+      const triggerSummary = triggers.length > 0 ? triggers.join('；') : undefined
       await this.repo.recordL1EvaluationTx({
         orderId: order.id,
         targetSeq,
@@ -1446,10 +1446,9 @@ export class SitePayService {
         slug: order.slug,
         ownerUserId: order.ownerUserId,
         shouldAlert: triggers.length > 0,
-        freezeReason: reason,
-        alertTitle: `L1 实时交易异常（站点 ${order.slug}）`,
-        alertSummary: reason
-          ? `${reason}。系统已自动冻结该站 T+3 结算解冻（settlement_frozen=true），请管理员核查交易真实性。`
+        alertTitle: `站点 ${order.slug} 近期交易出现异常波动，建议人工核查`,
+        alertSummary: triggerSummary
+          ? `${triggerSummary}。系统仅作提醒，未自动冻结结算或暂停收款，建议查看近期订单后再由人工决定是否处置。`
           : undefined,
         alertEvidence: {
           orderNo: order.orderNo,
@@ -1528,22 +1527,28 @@ export class SitePayService {
         liveSitePreview: livePreview,
       })
 
+      const scriptChanged =
+        Boolean((prevScriptSha ?? '').trim() || (input.scriptSha256 ?? '').trim()) &&
+        (prevScriptSha ?? '').trim() !== (input.scriptSha256 ?? '').trim()
+
+      // Advisory-only publish check: never auto-suspend or auto-downgrade checkout.
+      // When AI finds no risk, silently sync baseline hashes; otherwise raise a concise advisory alert for human review.
       const autoRenew =
-        !serverApiChanged &&
-        aiRes.hasSubstantiveEvidence &&
-        aiRes.model === 'antigravity-gemini-4-hydrogen' &&
-        aiRes.riskLevel === 'green' &&
-        aiRes.recommendation === 'approve'
+        aiRes.riskLevel === 'green' && aiRes.recommendation === 'approve'
 
-      const alertTitle = serverApiChanged
-        ? `站点 ${input.slug} 服务端 API 代码变更，已暂停收款待复审`
-        : !aiRes.hasSubstantiveEvidence
-          ? `站点 ${input.slug} 发版证据不满足自动续期门槛，已转人工复审`
-          : `站点 ${input.slug} 发版变更未通过自动续期（风险级别：${aiRes.riskLevel}）`
+      const alertTitle =
+        aiRes.riskLevel === 'red'
+          ? `站点 ${input.slug} 发版变更存在高风险信号，建议人工核查`
+          : aiRes.riskLevel === 'unavailable'
+            ? `站点 ${input.slug} 发版巡检暂未完成，建议人工抽查`
+            : serverApiChanged
+              ? `站点 ${input.slug} 更新了服务端接口，建议人工看一眼`
+              : `站点 ${input.slug} 发版内容有较大变动，建议人工看一眼`
 
-      const alertSummary = serverApiChanged
-        ? `检测到服务端代码指纹 server_api_sha256 发生变化，按安全红线禁止自动续期，系统已保持「需重新复审」。AI 意见：${aiRes.plainSummary}`
-        : aiRes.plainSummary
+      const alertSummary =
+        aiRes.plainSummary.includes('未') || aiRes.plainSummary.includes('不受影响')
+          ? aiRes.plainSummary
+          : `${aiRes.plainSummary}（仅作提醒，站点照常收款，是否需要处理请由管理员人工判断。）`
 
       await this.repo.applyPublishDiffDecisionTx({
         siteId: input.siteId,
@@ -1564,15 +1569,17 @@ export class SitePayService {
         alertTitle,
         alertSummary,
         alertEvidence: {
+          aiRiskLevel: aiRes.riskLevel,
+          contentChanged,
+          serverApiChanged,
+          scriptChanged,
+          findings: aiRes.findings,
           previousContentSha256: config.approvedContentSha256,
           contentSha256: input.contentSha256,
           previousServerApiSha256: config.approvedServerApiSha256,
           serverApiSha256: input.serverApiSha256,
           previousScriptSha256: prevScriptSha,
           scriptSha256: input.scriptSha256 ?? null,
-          serverApiChanged,
-          hasSubstantiveEvidence: aiRes.hasSubstantiveEvidence,
-          aiRiskLevel: aiRes.riskLevel,
         },
         now: this.nowFn(),
       })
@@ -1624,7 +1631,8 @@ export class SitePayService {
       riskLevel: aiRes.riskLevel,
       shouldAlert: aiRes.shouldAlert,
       severity: aiRes.severity,
-      shouldFreezeSettlement: aiRes.shouldFreezeSettlement,
+      // Advisory-only patrol: never auto-freeze settlement; admin decides manually.
+      shouldFreezeSettlement: false,
       title: aiRes.title,
       plainSummary: aiRes.plainSummary,
       evidence: {

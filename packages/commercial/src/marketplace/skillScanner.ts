@@ -110,15 +110,28 @@ const SECRET_RULES: Rule[] = [
     re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b/,
     block: true,
   },
-  {
-    category: 'secret',
-    severity: 'high',
-    code: 'kv_secret',
-    message: '内联密钥/密码赋值',
-    re: /\b(?:api[_-]?key|secret|password|passwd|token|access[_-]?token)\s*[:=]\s*["']?[A-Za-z0-9_\-+/=]{12,}/i,
-    block: true,
-  },
 ]
+
+const KV_SECRET_CANDIDATE_RE =
+  /\b(?:api[_-]?key|secret|password|passwd|token|access[_-]?token)\s*[:=]\s*(?:(["'])([^"'\r\n]{12,256})\1|([^\s,;'"`<>()[\]{}]{12,256}))/gi
+
+const KV_CODE_EXPR_PREFIX_RE =
+  /^(?:sessionStorage|localStorage|process\.env|import\.meta\.env|window|document|globalThis|os\.environ|os\.getenv|Deno\.env|Bun\.env|env|config|props|state|ctx|req|res|this|self|headers|cookies|params|query|body)\b/i
+
+const KV_PLACEHOLDER_TOKEN_RE =
+  /(?:^|[_-])(?:your|test|demo|sample|example|placeholder|changeme|replace|dummy|fake|mock|redacted|xxx+|todo|insert|enter)(?:[_-]|$)/i
+
+const KV_PLACEHOLDER_WHOLE_RE =
+  /^(?:<[^>]+>|\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^}]+\}\}|%[A-Za-z_]+%|x{8,}|\*{6,}|your[a-z0-9_-]*|example[a-z0-9_-]*|placeholder[a-z0-9_-]*)$/i
+
+const DB_CONN_SECRET_RE =
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/[^/\s:@"'`]+:([^/\s@"'`]+)@[^\s"'`]+/gi
+
+const DB_PASS_PLACEHOLDER_RE =
+  /^(?:<[^>]+>|\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^}]+\}\}|\.\.\.)$/
+
+const DANGEROUS_DESC_HTML_RE =
+  /<\s*\/?\s*(?:script|iframe|svg|object|embed|style|link|meta|base|form)\b|\bon[a-z]+\s*=|javascript:\s*[^\s]/i
 
 // ── Internal infrastructure references (block: cross-tenant / platform leak) ──
 const INTERNAL_RULES: Rule[] = [
@@ -127,7 +140,7 @@ const INTERNAL_RULES: Rule[] = [
     severity: 'high',
     code: 'container_token',
     message: '引用容器/平台内部 token',
-    re: /OPENCLAUDE_V3_CONTAINER_TOKEN|OPENCLAUDE_V3_MASTER_BASE_URL|SKILL_EMBEDDING_API_KEY|DASHSCOPE_API_KEY|OC_BRIDGE_NONCE|DATABASE_URL|OPENCLAUDE_KMS_KEY/,
+    re: /OPENCLAUDE_V3_CONTAINER_TOKEN|OPENCLAUDE_V3_MASTER_BASE_URL|SKILL_EMBEDDING_API_KEY|DASHSCOPE_API_KEY|OC_BRIDGE_NONCE|OPENCLAUDE_KMS_KEY/,
     block: true,
   },
   {
@@ -242,7 +255,7 @@ const HTML_RULES: Rule[] = [
   },
 ]
 
-const ALL_RULES = [...SECRET_RULES, ...INTERNAL_RULES, ...INJECTION_RULES, ...HTML_RULES]
+const NON_HTML_RULES = [...SECRET_RULES, ...INTERNAL_RULES, ...INJECTION_RULES]
 
 // zero-width + bidi control characters (used to hide injection text)
 const HIDDEN_CHARS = /[​-‏‪-‮⁠-⁤﻿]/
@@ -255,8 +268,159 @@ function redact(s: string): string {
   return t.length > 8 ? `${t.slice(0, 6)}…(${t.length})` : t
 }
 
-function applyRules(text: string, where: string, out: RiskFlag[]): void {
-  for (const r of ALL_RULES) {
+function shannonEntropy(value: string): number {
+  if (value.length === 0) return 0
+  const freq = new Map<string, number>()
+  for (const ch of value) freq.set(ch, (freq.get(ch) ?? 0) + 1)
+  let entropy = 0
+  for (const count of freq.values()) {
+    const p = count / value.length
+    entropy -= p * Math.log2(p)
+  }
+  return entropy
+}
+
+function charClassCount(value: string): number {
+  let n = 0
+  if (/[a-z]/.test(value)) n++
+  if (/[A-Z]/.test(value)) n++
+  if (/[0-9]/.test(value)) n++
+  if (/[^A-Za-z0-9]/.test(value)) n++
+  return n
+}
+
+function isLikelyRealSecretLiteral(value: string, quoted: boolean, nextChar: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length < 12) return false
+  if (KV_PLACEHOLDER_WHOLE_RE.test(trimmed)) return false
+  if (KV_PLACEHOLDER_TOKEN_RE.test(trimmed)) return false
+  if (/<[^>]+>|\$\{[^}]+\}/.test(trimmed)) return false
+  if (KV_CODE_EXPR_PREFIX_RE.test(trimmed) && (trimmed.includes('.') || trimmed.includes('('))) {
+    return false
+  }
+  if (!quoted) {
+    if (KV_CODE_EXPR_PREFIX_RE.test(trimmed)) return false
+    if (trimmed.includes('.') || trimmed.includes('(') || trimmed.includes('[')) return false
+    if (nextChar === '.' || nextChar === '(' || nextChar === '[') return false
+    if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(trimmed) && !/[0-9]/.test(trimmed)) return false
+  }
+  return charClassCount(trimmed) >= 2 && shannonEntropy(trimmed) >= 3.0
+}
+
+function scanKvSecrets(text: string, where: string, out: RiskFlag[]): void {
+  KV_SECRET_CANDIDATE_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = KV_SECRET_CANDIDATE_RE.exec(text)) !== null) {
+    const quoted = m[2] !== undefined
+    const value = quoted ? m[2] : (m[3] ?? '')
+    const nextChar = text[m.index + m[0].length] ?? ''
+    if (isLikelyRealSecretLiteral(value, quoted, nextChar)) {
+      out.push({
+        category: 'secret',
+        severity: 'high',
+        code: 'kv_secret',
+        message: `内联密钥/密码赋值(在${where})`,
+        sample: redact(m[0]),
+        block: true,
+      })
+      return
+    }
+  }
+}
+
+function scanDbConnectionSecrets(text: string, where: string, out: RiskFlag[]): void {
+  DB_CONN_SECRET_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = DB_CONN_SECRET_RE.exec(text)) !== null) {
+    const pass = m[1] ?? ''
+    if (DB_PASS_PLACEHOLDER_RE.test(pass)) continue
+    out.push({
+      category: 'secret',
+      severity: 'high',
+      code: 'db_connection_secret',
+      message: `疑似含密码的数据库连接串(在${where})`,
+      sample: redact(m[0]),
+      block: true,
+    })
+    return
+  }
+}
+
+function splitMarkdownCodeFences(text: string): { outside: string; inside: string } {
+  const lines = text.split('\n')
+  const outside: string[] = []
+  const inside: string[] = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i] ?? ''
+    const open = /^[ \t]*(`{3,}|~{3,})/.exec(line)
+    if (!open) {
+      outside.push(line)
+      i++
+      continue
+    }
+    const fenceChar = open[1]![0]!
+    const fenceLen = open[1]!.length
+    const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`)
+    const buf: string[] = []
+    let j = i + 1
+    let closed = false
+    while (j < lines.length) {
+      const cur = lines[j] ?? ''
+      if (closeRe.test(cur)) {
+        closed = true
+        break
+      }
+      buf.push(cur)
+      j++
+    }
+    if (closed) {
+      inside.push(...buf)
+      i = j + 1
+    } else {
+      // Unclosed fence fails safe: keep scanning as outside text.
+      outside.push(line)
+      i++
+    }
+  }
+  return { outside: outside.join('\n'), inside: inside.join('\n') }
+}
+
+function applyHtmlRules(text: string, where: string, allowCodeFences: boolean, out: RiskFlag[]): void {
+  const { outside, inside } = allowCodeFences
+    ? splitMarkdownCodeFences(text)
+    : { outside: text, inside: '' }
+  for (const r of HTML_RULES) {
+    const outerMatch = r.re.exec(outside)
+    if (outerMatch) {
+      out.push({
+        category: r.category,
+        severity: r.severity,
+        code: `${r.code}`,
+        message: `${r.message}(在${where})`,
+        sample: redact(outerMatch[0]),
+        block: r.block,
+      })
+      continue
+    }
+    if (inside) {
+      const innerMatch = r.re.exec(inside)
+      if (innerMatch) {
+        out.push({
+          category: r.category,
+          severity: 'low',
+          code: `${r.code}`,
+          message: `${r.message}(在${where}代码块示例)`,
+          sample: redact(innerMatch[0]),
+          block: false,
+        })
+      }
+    }
+  }
+}
+
+function applyRules(text: string, where: string, out: RiskFlag[], allowCodeFences = false): void {
+  for (const r of NON_HTML_RULES) {
     const m = r.re.exec(text)
     if (m) {
       out.push({
@@ -269,6 +433,9 @@ function applyRules(text: string, where: string, out: RiskFlag[]): void {
       })
     }
   }
+  scanKvSecrets(text, where, out)
+  scanDbConnectionSecrets(text, where, out)
+  applyHtmlRules(text, where, allowCodeFences, out)
 }
 
 /** Scan a skill artifact. Pure + deterministic. */
@@ -320,12 +487,12 @@ export function scanSkillArtifact(input: SkillScanInput): SkillScanResult {
       message: 'name 必须是纯文本(禁换行/HTML)',
       block: true,
     })
-  if (/[\r\n]/.test(description) || /<[a-z!/]/i.test(description))
+  if (/[\r\n]/.test(description) || DANGEROUS_DESC_HTML_RE.test(description))
     flags.push({
       category: 'metadata',
       severity: 'high',
       code: 'desc_not_plain',
-      message: 'description 必须是纯文本(禁换行/HTML)',
+      message: 'description 必须是纯文本(禁换行/危险 HTML)',
       block: true,
     })
   for (const t of tags)
@@ -364,12 +531,12 @@ export function scanSkillArtifact(input: SkillScanInput): SkillScanResult {
   // chars stripped, so e.g. `OPENCLAUDE_V3_<zwsp>CONTAINER_TOKEN` can't slip a
   // block pattern past the regex by splitting it with zero-width characters.
   const meta = `${name} ${description} ${tags.join(' ')}`
-  applyRules(meta, '元数据', flags)
-  applyRules(body, '正文', flags)
+  applyRules(meta, '元数据', flags, false)
+  applyRules(body, '正文', flags, true)
   const strippedMeta = stripHidden(meta)
   const strippedBody = stripHidden(body)
-  if (strippedMeta !== meta) applyRules(strippedMeta, '元数据', flags)
-  if (strippedBody !== body) applyRules(strippedBody, '正文', flags)
+  if (strippedMeta !== meta) applyRules(strippedMeta, '元数据', flags, false)
+  if (strippedBody !== body) applyRules(strippedBody, '正文', flags, true)
 
   // Combination escalation: reading credentials/env AND posting to an external
   // host together in one artifact form a suspected exfil chain. We surface this

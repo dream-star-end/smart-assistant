@@ -32,7 +32,7 @@ import {
 import { delegateInflightSurfaceAdvertised } from './handlers.js'
 import type { CommercialSessionBackgroundTasksDeps } from './routes/routeContext.js'
 import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
-import { HttpError, sendJson } from './util.js'
+import { COMMERCIAL_SESSION_ID_RE, HttpError, sendJson } from './util.js'
 
 const SESSION_BG_TASKS_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/background-tasks$/
 const SESSION_INFLIGHT_DELEGATES_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/inflight-delegates$/
@@ -41,7 +41,6 @@ const SESSION_DELEGATE_CANCEL_ROUTE_RE =
 const SESSION_MUSE_CANCEL_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/muse-jobs\/([^/]+)\/cancel$/
 const SESSION_BG_CMD_CANCEL_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/bg-commands\/([^/]+)\/cancel$/
 
-const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const SAFE_DELEGATE_JOB_ID_RE = /^[A-Za-z0-9._:-]{1,180}$/
 const SAFE_MUSE_JOB_ID_RE = /^mj_[0-9a-f-]{36}$/
 
@@ -84,7 +83,7 @@ function decodeSegment(raw: string, code: string, label: string): string {
 
 function parseSessionId(raw: string): string {
   const sid = decodeSegment(raw, 'INVALID_SESSION_ID', 'sessionId')
-  if (!SAFE_SESSION_ID_RE.test(sid)) {
+  if (!COMMERCIAL_SESSION_ID_RE.test(sid)) {
     throw new HttpError(400, 'INVALID_SESSION_ID', 'invalid sessionId')
   }
   return sid

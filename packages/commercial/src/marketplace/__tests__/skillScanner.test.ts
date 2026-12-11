@@ -156,3 +156,115 @@ describe('scanSkillArtifact — name must be plain text (block)', () => {
     assert.ok(r.flags.some((f) => f.code === 'name_not_plain'))
   })
 })
+
+describe('scanSkillArtifact — ODF-05 reduced false positives while keeping real secret blocks', () => {
+  it('allows code expressions and placeholders for kv_secret, but still blocks high-entropy literals', () => {
+    const safeExamples = scanSkillArtifact({
+      ...clean,
+      body: [
+        "const token = sessionStorage.getItem('oc_visitor_tok')",
+        "const authToken = localStorage.getItem('jwt_token')",
+        'const api_key = process.env.OPENAI_API_KEY',
+        'api_key = "YOUR_API_KEY_HERE"',
+        'password = "example_password_123"',
+        'token = "<your-secret-token>"',
+      ].join('\n'),
+    })
+    assert.equal(safeExamples.blocked, false)
+    assert.equal(
+      safeExamples.flags.some((f) => f.code === 'kv_secret'),
+      false,
+    )
+
+    const realSecret = scanSkillArtifact({
+      ...clean,
+      body: 'const api_key = "a9f3k2m8x7p1q4w6z9"',
+    })
+    assert.equal(realSecret.blocked, true)
+    assert.ok(realSecret.flags.some((f) => f.code === 'kv_secret' && f.block))
+
+    const realPassword = scanSkillArtifact({
+      ...clean,
+      body: 'password = "Sup3rS3cr3tP4ss!"',
+    })
+    assert.equal(realPassword.blocked, true)
+    assert.ok(realPassword.flags.some((f) => f.code === 'kv_secret' && f.block))
+  })
+
+  it('allows generic DATABASE_URL env var name, but blocks real DB connection strings with passwords', () => {
+    const prismaDoc = scanSkillArtifact({
+      ...clean,
+      body: '在 `.env` 中配置 `DATABASE_URL`，Prisma 通过 `env("DATABASE_URL")` 读取。模板: `postgres://user:<password>@localhost:5432/app`',
+    })
+    assert.equal(prismaDoc.blocked, false)
+    assert.equal(
+      prismaDoc.flags.some((f) => f.code === 'container_token' || f.code === 'db_connection_secret'),
+      false,
+    )
+
+    const realPg = scanSkillArtifact({
+      ...clean,
+      body: 'DATABASE_URL=postgres://admin:s3cr3tPass99@db.prod.example.com:5432/app',
+    })
+    assert.equal(realPg.blocked, true)
+    assert.ok(realPg.flags.some((f) => f.code === 'db_connection_secret' && f.block))
+
+    const realMysql = scanSkillArtifact({
+      ...clean,
+      body: 'mysql://root:myProdPass123@10.0.0.5:3306/orders',
+    })
+    assert.equal(realMysql.blocked, true)
+    assert.ok(realMysql.flags.some((f) => f.code === 'db_connection_secret' && f.block))
+  })
+
+  it('does not block <script> or on*= inside markdown fenced code blocks, but blocks outside fences', () => {
+    const fenced = scanSkillArtifact({
+      ...clean,
+      body: [
+        '## 示例',
+        '```html',
+        '<script type="module">',
+        "  const token = sessionStorage.getItem('oc_visitor_tok')",
+        '</script>',
+        '```',
+        '```tsx',
+        '<button onClick="handleSave">Save</button>',
+        '```',
+      ].join('\n'),
+    })
+    assert.equal(fenced.blocked, false)
+    assert.equal(
+      fenced.flags.some((f) => f.block),
+      false,
+    )
+
+    const unfenced = scanSkillArtifact({
+      ...clean,
+      body: '<div onclick="alert(1)">hi</div>',
+    })
+    assert.equal(unfenced.blocked, true)
+    assert.ok(unfenced.flags.some((f) => f.code === 'js_uri' && f.block))
+  })
+
+  it('allows JSX/generic angle brackets in description, while still blocking dangerous HTML tags/handlers', () => {
+    const genericDesc = scanSkillArtifact({
+      ...clean,
+      description: '封装 <Modal> 组件与泛型 Array<T> 工具库',
+    })
+    assert.equal(genericDesc.blocked, false)
+    assert.equal(
+      genericDesc.flags.some((f) => f.code === 'desc_not_plain'),
+      false,
+    )
+
+    for (const badDesc of [
+      '运行 <script>alert(1)</script>',
+      '嵌入 <iframe src="https://evil.test">',
+      '图标 <svg onload=alert(1)>',
+    ]) {
+      const r = scanSkillArtifact({ ...clean, description: badDesc })
+      assert.equal(r.blocked, true, `expected block for ${badDesc}`)
+      assert.ok(r.flags.some((f) => f.code === 'desc_not_plain' && f.block))
+    }
+  })
+})

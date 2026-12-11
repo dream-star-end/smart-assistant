@@ -196,6 +196,8 @@ export const DURABLE_TABLES: readonly string[] = [
   "selfheal_notice_approver_bindings",
   "selfheal_release_fuse",
   "server_authored_turn_anchor_map",
+  // User-created read-only session share links (FK cascade on users(id), explicit revoke/expiry).
+  "session_shares",
   "sessions_store_migration_state",
   "skill_embedding_cache",
   "skill_search_log",

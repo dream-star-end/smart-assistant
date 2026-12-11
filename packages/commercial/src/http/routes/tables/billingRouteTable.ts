@@ -27,6 +27,7 @@ import {
   handleSubscribe,
   handleUpgrade,
 } from '../../subscription.js'
+import { handleGetPublicSessionShare } from '../../sessionShareRoutes.js'
 import type { Route, RouteHandler } from '../shared.js'
 
 export interface BillingCoreHandlers {
@@ -42,6 +43,7 @@ export function buildBillingRoutes(core: BillingCoreHandlers): Route[] {
     { method: 'GET', path: '/api/changelog', handler: handleGetPublicChangelog },
     { method: 'GET', path: '/api/public/models', handler: core.handleListPublicModels },
     { method: 'GET', path: '/api/models', handler: core.handleListPublicModels },
+    { method: 'GET', pathPrefix: '/api/public/shares/', handler: handleGetPublicSessionShare },
     // Payments & callbacks (WeChat Pay V3 primary + Hupijiao fallback, v3 + dedicated v5 path)
     { method: 'GET', path: '/api/payment/plans', handler: handleListPlans },
     { method: 'POST', path: '/api/payment/create', handler: handleCreateHupi },

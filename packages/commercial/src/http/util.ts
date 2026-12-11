@@ -11,6 +11,17 @@ export const REQUEST_ID_HEADER = "x-request-id";
 export const MAX_BODY_BYTES = 64 * 1024; // 64 KiB,auth 入参不会大,挡 DoS
 
 /**
+ * Canonical commercial sessionId pattern aligned with protocol/gateway
+ * (`sessionBackgroundRoute.ts` / `swarmCommandRoute.ts`): allows `.` and `:`
+ * (e.g. `agent:main:web:dm:...`) and lengths 1..128.
+ */
+export const COMMERCIAL_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function isValidCommercialSessionId(value: unknown): value is string {
+  return typeof value === "string" && COMMERCIAL_SESSION_ID_RE.test(value);
+}
+
+/**
  * 生成或透传 request id。前端/CDN 传了就用,没传就生成。
  * 16 bytes hex → 32 字符,够了。
  */

@@ -4,9 +4,18 @@ description: Design, scaffold, retrofit, and craft distinctive, non-generic, hig
 priority: 12
 ---
 
-# Site Design Craft (`site-design-craft`) — 新建与改造双入口五步工艺闭环
+# Site Design Craft (`site-design-craft`) — 分级路由（微调快车道 vs 五步工艺闭环）
 
-每当为用户**从 0 到 1 新建**或**改造/升级已有**公网网站、实体门店官网、摄影/设计作品集、着陆页、活动报名页、交互工具或全栈应用（经 `oc-site` 发布至 `*.congjianai.com`）时，先按场景选择**双入口模式**，再严格走完**五步工艺闭环**——做到普通人一句 15–35 字大白话即可直出设计师级成品，国内直连秒开、零破图、零 AI 模板味、改造已有站零破坏回归。
+每当需要新建或改造网站、落地页、作品集或 `oc-site` Web 应用时，**先按场景走分级路由**，避免内部小工具与轻量微调陷入冗余流程：
+
+## 0. 分级路由：Lite / 微调快车道 vs 完整五步工艺
+
+- **Lite / 微调快车道**（满足任一即可直通，严禁强套重型仪式）：
+  - **单页内部小工具 / 交互原型**（如计算器、格式化器、内部表单面板）；或
+  - **既有站点轻量微调**（仅改文案、单色 Token、局部数据修复，且**无新增图片与字体**）。
+  - **快车道动作**：**跳过** `DESIGN.md`、`design_recommend.py`、AI 生图 / `optimize_images.py`、`pyftsubset` 字体子集化（`oc-site font-subset`）与多轮双视口视觉打分（`site_visual_qa.py` 多轮自纠）；改完后仅运行 `<200ms` 离线门禁 `oc-site audit ./dist` + 定向单视口冒烟（确认无布局溢出/控制台报错），即执行 `oc-site publish` 发布。
+- **完整五步工艺**（对外官网、着陆页、门店官网、作品集、全栈应用从 0 到 1 新建，或大布局重构 / 新增图片与字体）：
+  按下方**双入口模式 + 五步工艺闭环**执行——做到普通人一句 15–35 字大白话即可直出设计师级成品，国内直连秒开、零破图、零 AI 模板味、改造已有站零破坏回归。
 
 > 打包部署、SQLite、SSO、访客 AI、SSE、Realtime 与 Cron 能力见 `skill_view("site-publishing")`。以下脚本路径中 `$SDC` 默认为本技能目录（容器运行路径：`/run/oc/claude-config/skills/site-design-craft`）；`oc-site scaffold` 与 `oc-site font-subset` 已内置自动定位脚本并透传全部参数。
 
@@ -44,7 +53,7 @@ oc-site scaffold new ./my-site --prompt "<用户原话需求>" --font-subset aut
 
 ---
 
-## 五步建站工艺工作流（新建与改造共同遵守）
+## 五步建站工艺工作流（完整模式遵守；Lite 快车道按第 0 节豁免）
 
 ### Step 1：BM25 行业路由 → 锁定 `site-kind`、蓝图与差异化色板（`<100ms`）
 收到需求后先运行 `design_recommend.py`（纯 stdlib，支持连续建站传 `--avoid-group <上次 diversity_group>` 防撞车），按 `references/domain-blueprints.md` 与 `references/archetypes.md` 锁定：

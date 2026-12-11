@@ -198,4 +198,45 @@ describe("buildAppSidebarProps（A-P1-2 / A-P1-3）", () => {
     const demoProps = buildAppSidebarProps(makeInput({ demo: true }));
     expect(demoProps.account.onOpenOrg).toBeUndefined();
   });
+
+  it("P1 UX-1 & P0 Feature-5: 透传 initialListStatus / onRetryInitialList，并按运行时 serverFeatures 门控 taskboard / sites / connectors / org", () => {
+    const retryInitialList = vi.fn();
+    const base = makeInput();
+    const gated = buildAppSidebarProps({
+      ...base,
+      boardOpen: true,
+      sitesOpen: true,
+      pluginsSkillsOpen: true,
+      pluginsSkillsTab: "plugins",
+      orgOpen: true,
+      pluginsAlertCount: 3,
+      sessionNeedsYou: () => "approval",
+      serverFeatures: {
+        taskboard: false,
+        sites: false,
+        connectors: false,
+        org: false,
+      },
+      sessionList: {
+        ...base.sessionList,
+        initialListStatus: "error",
+        retryInitialList,
+      },
+    });
+
+    expect(gated.sessionData.initialListStatus).toBe("error");
+    expect(gated.sessionActions.onRetryInitialList).toBe(retryInitialList);
+    expect(gated.workspaceNav?.onOpenBoard).toBeUndefined();
+    expect(gated.workspaceNav?.boardActive).toBe(false);
+    expect(gated.workspaceNav?.tasksBadgeCount).toBe(0);
+    expect(gated.workspaceNav?.onOpenSites).toBeUndefined();
+    expect(gated.workspaceNav?.sitesActive).toBe(false);
+    expect(gated.workspaceNav?.onOpenPlugins).toBeUndefined();
+    expect(gated.workspaceNav?.isPluginsActive).toBe(false);
+    expect(gated.workspaceNav?.pluginsBadgeCount).toBe(0);
+    expect(gated.workspaceNav?.onOpenSkills).toBeTypeOf("function");
+    expect(gated.account.onOpenOrg).toBeUndefined();
+    // All gated secondary workspaces are treated as inactive so activeId remains highlighted in chat
+    expect(gated.sessionData.activeId).toBe("s1");
+  });
 });

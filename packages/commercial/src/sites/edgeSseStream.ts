@@ -1,5 +1,10 @@
 import type { ServerResponse } from 'node:http'
-import { type EdgeSseStartInfo, sanitizeSiteSetCookies } from './edgeSharedTypes.js'
+import {
+  type EdgeSseStartInfo,
+  SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_PAGE_COUNT,
+  sanitizeSiteSetCookies,
+} from './edgeSharedTypes.js'
 
 const SANDBOX_MAX_RESPONSE_HEADERS = 64
 const SANDBOX_MAX_RESPONSE_HEADER_BYTES = 8 * 1024
@@ -403,7 +408,7 @@ async function runTask(initMsg) {
     dbInstance.pragma('journal_mode = WAL');
     dbInstance.pragma('foreign_keys = ON');
     dbInstance.pragma('busy_timeout = 3000');
-    dbInstance.pragma('max_page_count = 13107');
+    dbInstance.pragma('max_page_count = ${SITE_DB_MAX_PAGE_COUNT}');
     return dbInstance;
   }
   const startSse = (status, headers, setCookies) => {
@@ -492,7 +497,8 @@ async function runTask(initMsg) {
     }
 
     if (initMsg.mode === 'db-backup') {
-      const maxBackupBytes = Number(initMsg.maxBackupBytes) || (64 * 1024 * 1024);
+      const maxBackupBytes = Number(initMsg.maxBackupBytes) || ${SITE_DB_MAX_BACKUP_BYTES};
+      const maxBackupMiB = Math.max(1, Math.round(maxBackupBytes / (1024 * 1024)));
       let st;
       try { st = fs.lstatSync('/site/data/site.db'); } catch (err) {
         if (err && err.code === 'ENOENT') { writeFrame({ type: 'db_backup_missing' }); process.exit(0); }
@@ -518,7 +524,7 @@ async function runTask(initMsg) {
         dbInstance = null;
         const bakStat = fs.statSync(tmpBackupPath);
         if (bakStat.size > maxBackupBytes) {
-          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 64 MiB 大小限制' });
+          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 ' + maxBackupMiB + ' MiB 大小限制' });
           process.exit(0);
         }
         fd = fs.openSync(tmpBackupPath, 'r');
@@ -529,7 +535,7 @@ async function runTask(initMsg) {
           if (n <= 0) break;
           totalSent += n;
           if (totalSent > maxBackupBytes) {
-            writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 64 MiB 大小限制' });
+            writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '站点数据库备份超出 ' + maxBackupMiB + ' MiB 大小限制' });
             process.exit(0);
           }
           writeFrame({ type: 'db_backup_chunk', dataBase64: chunkBuf.subarray(0, n).toString('base64') });
@@ -540,6 +546,58 @@ async function runTask(initMsg) {
         if (fd >= 0) { try { fs.closeSync(fd); } catch {} }
         if (dbInstance) { try { dbInstance.close(); } catch {} dbInstance = null; }
         for (const suf of ['', '-wal', '-shm']) { try { fs.unlinkSync(tmpBackupPath + suf); } catch {} }
+      }
+    }
+
+    if (initMsg.mode === 'db-restore') {
+      const maxBackupBytes = Number(initMsg.maxBackupBytes) || ${SITE_DB_MAX_BACKUP_BYTES};
+      const maxPageCount = Number(initMsg.maxPageCount) || ${SITE_DB_MAX_PAGE_COUNT};
+      const uploadPath = '/site/data/upload.sqlite', cleanPath = '/site/data/site.db';
+      let st;
+      try { st = fs.lstatSync(uploadPath); } catch {
+        writeFrame({ type: 'error', code: 'INVALID_SQLITE', message: '未找到待恢复的数据库上传文件' }); process.exit(0);
+      }
+      if (st.isSymbolicLink() || !st.isFile() || st.size < 100 || st.size > maxBackupBytes) {
+        const over = st.size > maxBackupBytes;
+        writeFrame({ type: 'error', code: over ? 'BACKUP_TOO_LARGE' : 'INVALID_SQLITE', message: over ? '备份文件超出大小限制' : '无效的 SQLite 备份文件' });
+        process.exit(0);
+      }
+      const hdr = Buffer.alloc(16), rfd = fs.openSync(uploadPath, 'r');
+      try { fs.readSync(rfd, hdr, 0, 16, 0); } finally { fs.closeSync(rfd); }
+      if (!hdr.equals(Buffer.from('SQLite format 3\\0', 'ascii'))) {
+        writeFrame({ type: 'error', code: 'INVALID_SQLITE', message: '文件头魔数校验失败：非标准 SQLite 3 数据库' });
+        process.exit(0);
+      }
+      try {
+        const Ctor = loadSqliteCtor();
+        dbInstance = new Ctor(uploadPath, { readonly: true, fileMustExist: true, timeout: 5000 });
+        dbInstance.pragma('query_only = ON');
+        const pageCount = Number(dbInstance.pragma('page_count', { simple: true }));
+        const pageSize = Number(dbInstance.pragma('page_size', { simple: true }));
+        if (!Number.isFinite(pageCount) || pageCount < 0 || pageCount > maxPageCount || (Number.isFinite(pageSize) && pageCount * pageSize > maxBackupBytes)) {
+          writeFrame({ type: 'error', code: 'DB_TOO_LARGE', message: '数据库页数超过单站容量上限（最大 ' + maxPageCount + ' 页）' });
+          process.exit(0);
+        }
+        const qc = dbInstance.pragma('quick_check(1)');
+        const qcVal = Array.isArray(qc) && qc.length === 1 && qc[0] && typeof qc[0] === 'object' ? String(Object.values(qc[0])[0] || '').toLowerCase() : '';
+        if (qcVal !== 'ok') {
+          writeFrame({ type: 'error', code: 'DB_CORRUPT', message: '数据库完整性校验失败（文件可能已损坏）' });
+          process.exit(0);
+        }
+        const tableCount = Number(((dbInstance.prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get()) || {}).cnt || 0);
+        await dbInstance.backup(cleanPath);
+        dbInstance.close(); dbInstance = null;
+        const cleanSt = fs.lstatSync(cleanPath);
+        if (cleanSt.isSymbolicLink() || !cleanSt.isFile() || cleanSt.size > maxBackupBytes) {
+          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '恢复导出后的数据库超出大小限制' });
+          process.exit(0);
+        }
+        for (const suf of ['-wal', '-shm', '-journal']) { try { fs.unlinkSync(cleanPath + suf); } catch {} }
+        writeFrame({ type: 'result', payload: { ok: true, sizeBytes: cleanSt.size, pageCount, tableCount } });
+        process.exit(0);
+      } catch (err) {
+        writeFrame({ type: 'error', code: 'DB_CORRUPT', message: '无效或损坏的 SQLite 数据库: ' + String((err && err.message) || '校验失败') });
+        process.exit(0);
       }
     }
 

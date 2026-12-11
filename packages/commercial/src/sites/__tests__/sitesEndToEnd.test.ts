@@ -2419,19 +2419,17 @@ export default async function handler(req, ctx) {
       assert.equal(escJson.netBlocked, 'ENETUNREACH')
       assert.equal(escJson.bigSecretLen, 16 * 1024)
 
-      // P1 #4: cross-origin redirect with Authorization header blocked by trusted parent proxy
+      // Cross-origin 302 with Authorization strips sensitive headers and follows; 307 POST remains blocked
       const redirEntryDir = join(workDir, 'redir-site-srv')
       mkdirSync(redirEntryDir, { recursive: true })
       const redirEntryPath = join(redirEntryDir, 'api.mjs')
       writeFileSync(
         redirEntryPath,
         `export default async function handler() {
-  try {
-    await fetch('http://127.0.0.1:${redirPort}/redir', { headers: { Authorization: 'Bearer secret-tok' } });
-    return { status: 200, body: { leaked: true } };
-  } catch (e) {
-    return { status: 403, body: { blocked: String(e.message || e) } };
-  }
+  const r = await fetch('http://127.0.0.1:${redirPort}/redir', {
+    headers: { Authorization: 'Bearer secret-tok', Accept: 'application/json' },
+  });
+  return { status: r.status, body: await r.json() };
 }
 `,
       )
@@ -2449,8 +2447,8 @@ export default async function handler(req, ctx) {
         env: {},
         allowPrivateFetchForTest: true,
       })
-      assert.equal(redirRes.status, 403, redirRes.body.toString('utf8'))
-      assert.match(redirRes.body.toString('utf8'), /CROSS_ORIGIN_REDIRECT_BLOCKED/)
+      assert.equal(redirRes.status, 200, redirRes.body.toString('utf8'))
+      assert.deepEqual(JSON.parse(redirRes.body.toString('utf8')), { auth: null })
 
       // P1 #14 & P1 #15: VACUUM main INTO rejected; large cells > 32 KiB produce valid truncated JSON
       await assert.rejects(
@@ -2535,16 +2533,24 @@ export default async function handler(req, ctx) {
     assert.equal(bigRes.status, 200, bigRes.body.toString('utf8').slice(0, 300))
     assert.equal(bigRes.body.length, 4 * 1024 * 1024)
 
-    // 2. P1 #7: Cross-origin redirect with custom X-Service-Token header is blocked
+    // 2. Cross-origin 302 strips custom X-Service-Token header instead of blocking; 307 POST stays blocked
     const customHdrRedirServer = createServer((req, res) => {
+      const port = (customHdrRedirServer.address() as { port: number }).port
       if (req.url === '/redir') {
         res.statusCode = 302
-        res.setHeader('Location', 'http://127.0.0.2:9/never')
+        res.setHeader('Location', `http://localhost:${port}/target`)
+        res.end()
+        return
+      }
+      if (req.url === '/redir-307') {
+        res.statusCode = 307
+        res.setHeader('Location', `http://localhost:${port}/target`)
         res.end()
         return
       }
       res.statusCode = 200
-      res.end('ok')
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ svcToken: req.headers['x-service-token'] ?? null }))
     })
     await new Promise<void>((done) => customHdrRedirServer.listen(0, '127.0.0.1', () => done()))
     const customRedirPort = (customHdrRedirServer.address() as { port: number }).port
@@ -2557,14 +2563,21 @@ export default async function handler(req, ctx) {
       writeFileSync(
         customRedirEntryPath,
         `export default async function handler() {
+  const r302 = await fetch('http://127.0.0.1:${customRedirPort}/redir', {
+    headers: { 'X-Service-Token': 'svc-secret' },
+  });
+  const body302 = await r302.json();
+  let blocked307 = '';
   try {
-    await fetch('http://127.0.0.1:${customRedirPort}/redir', {
+    await fetch('http://127.0.0.1:${customRedirPort}/redir-307', {
+      method: 'POST',
       headers: { 'X-Service-Token': 'svc-secret' },
+      body: 'payload',
     });
-    return { status: 200, body: { leaked: true } };
   } catch (e) {
-    return { status: 403, body: { blocked: String(e.message || e) } };
+    blocked307 = String(e.message || e);
   }
+  return { status: 200, body: { status302: r302.status, body302, blocked307 } };
 }
 `,
       )
@@ -2582,8 +2595,15 @@ export default async function handler(req, ctx) {
         env: {},
         allowPrivateFetchForTest: true,
       })
-      assert.equal(customRedirRes.status, 403, customRedirRes.body.toString('utf8'))
-      assert.match(customRedirRes.body.toString('utf8'), /CROSS_ORIGIN_REDIRECT_BLOCKED/)
+      assert.equal(customRedirRes.status, 200, customRedirRes.body.toString('utf8'))
+      const parsedCustom = JSON.parse(customRedirRes.body.toString('utf8')) as {
+        status302: number
+        body302: { svcToken: string | null }
+        blocked307: string
+      }
+      assert.equal(parsedCustom.status302, 200)
+      assert.equal(parsedCustom.body302.svcToken, null)
+      assert.match(parsedCustom.blocked307, /CROSS_ORIGIN_REDIRECT_BLOCKED/)
     } finally {
       await new Promise<void>((done) => customHdrRedirServer.close(() => done()))
     }

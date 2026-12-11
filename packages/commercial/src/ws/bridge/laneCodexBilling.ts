@@ -34,7 +34,7 @@ import {
 } from "../../billing/verificationSponsorship.js";
 import { casToManualReconcile } from "../../dispatch/turnDispatchStore.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
-import type { Logger } from "../../logging/logger.js";
+import { rootLogger, type Logger } from "../../logging/logger.js";
 import type { PromptQueueDispatchRequest } from "../promptQueueDispatchTypes.js";
 import { sealAuthorityFieldsOrReject } from "./connectionAuthority.js";
 import {
@@ -106,6 +106,20 @@ export interface PreparedCodexBillingContext {
   verificationSponsorship: VerificationSponsorshipSnapshot | null;
   authorityTurnId: string | null;
   preCheckResult: Awaited<ReturnType<typeof preCheckWithCost>>;
+}
+
+const fallbackLog = rootLogger.child({ subsys: "laneCodexBilling" });
+
+function resolveBillingLog(ctx: BridgeConnectionCtx, turnLog?: Logger | null): Logger {
+  return turnLog ?? ctx.bridgeLog ?? fallbackLog;
+}
+
+function billingTurnId(
+  codexTurnState: ActiveCodexTurnState,
+  authorityTurnId: string | null | undefined,
+  requestId: string,
+): string {
+  return authorityTurnId ?? codexTurnState.clientMessageId ?? requestId;
 }
 
 function failCodexBillingClose(
@@ -185,21 +199,39 @@ export function createCodexTurnSnapshot(args: {
       return handle;
     },
     async abandon(reason: string, failureCode = codexAbandonFailureCode(reason)): Promise<void> {
+      const log = resolveBillingLog(ctx);
+      const logFields = {
+        sessionId: codexTurnState.peerId,
+        turnId: billingTurnId(codexTurnState, args.authorityTurnId, requestId),
+        requestId,
+        reason,
+        failureCode,
+      };
       if (snapState !== null) {
         if (snapState.kind === "handle") {
           await snapState.handle.fail(reason, failureCode);
           return;
         }
-        await snapState.promise.catch((err) => { void err; });
+        await snapState.promise.catch((err) => {
+          log.warn("user-chat-bridge: codex abandon await failed", { ...logFields, err });
+        });
         return;
       }
       const promise = (async (): Promise<void> => {
         try {
           await abortInflightJournal(pgPool, requestId, permanentCodexWaiverReason(reason), failureCode);
         } catch (err) {
-          void err;
+          log.warn("user-chat-bridge: abortInflightJournal failed during abandon", {
+            ...logFields,
+            err,
+          });
         } finally {
-          await releasePreCheck(preCheckRedis, reservation).catch((err) => { void err; });
+          await releasePreCheck(preCheckRedis, reservation).catch((err) => {
+            log.warn("user-chat-bridge: releasePreCheck failed during abandon", {
+              ...logFields,
+              err,
+            });
+          });
         }
       })();
       snapState = { kind: "abandoned", promise };
@@ -330,7 +362,14 @@ export async function prepareCodexBillingAndPreCheck(
     return null;
   }
   if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
-    await releasePreCheck(preCheckRedis, preCheckResult.reservation).catch((err) => { void err; });
+    await releasePreCheck(preCheckRedis, preCheckResult.reservation).catch((err) => {
+      resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: releasePreCheck failed after stale turn check", {
+        sessionId: codexTurnState.peerId,
+        turnId: billingTurnId(codexTurnState, authorityTurnId, requestId),
+        requestId,
+        err,
+      });
+    });
     releaseOnFailure();
     return null;
   }
@@ -375,7 +414,15 @@ async function attemptCodexJournalTakeover(
   } else {
     void casToManualReconcile(pgPool, {
       dispatchId: dispatchRecordB.dispatchId, conflictReason: "journal_takeover_mismatch",
-    }).catch((err) => { void err; });
+    }).catch((err) => {
+      resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: casToManualReconcile failed", {
+        sessionId: args.codexTurnState.peerId,
+        turnId: billingTurnId(args.codexTurnState, billing.authorityTurnId, billing.requestId),
+        requestId: billing.requestId,
+        dispatchId: dispatchRecordB.dispatchId,
+        err,
+      });
+    });
     dropAdmittedDispatch(ctx, dispatchRecordB.clientMessageId);
   }
   return { reused: false };
@@ -428,7 +475,14 @@ export async function startOrReuseCodexInflightJournal(
       if (!takeover.reused) {
         turnLogCapture?.error("user-chat-bridge: request journal conflict", { requestId: billing.requestId });
         failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "journal unavailable", CLOSE_BRIDGE.INTERNAL, "journal unavailable");
-        await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((err) => { void err; });
+        await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((err) => {
+          resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: releasePreCheck failed after journal conflict", {
+            sessionId: codexTurnState.peerId,
+            turnId: billingTurnId(codexTurnState, billing.authorityTurnId, billing.requestId),
+            requestId: billing.requestId,
+            err,
+          });
+        });
         releaseOnFailure();
         return null;
       }
@@ -438,15 +492,32 @@ export async function startOrReuseCodexInflightJournal(
   } catch (err) {
     turnLogCapture?.error("user-chat-bridge: startInflightJournal failed", { requestId: billing.requestId, err });
     failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "journal unavailable", CLOSE_BRIDGE.INTERNAL, "journal unavailable");
-    await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((e) => { void e; });
+    await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((releaseErr) => {
+      resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: releasePreCheck failed after startInflightJournal error", {
+        sessionId: codexTurnState.peerId,
+        turnId: billingTurnId(codexTurnState, billing.authorityTurnId, billing.requestId),
+        requestId: billing.requestId,
+        err: releaseErr,
+      });
+    });
     releaseOnFailure();
     return null;
   }
   if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
+    const log = resolveBillingLog(ctx, turnLogCapture);
+    const cleanupFields = {
+      sessionId: codexTurnState.peerId,
+      turnId: billingTurnId(codexTurnState, billing.authorityTurnId, billing.requestId),
+      requestId: billing.requestId,
+    };
     await abortInflightJournal(
       pgPool, billing.requestId, permanentCodexWaiverReason("bridge_disconnect_before_finalize"), "CLIENT_ABORT",
-    ).catch((err) => { void err; });
-    await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((err) => { void err; });
+    ).catch((err) => {
+      log.warn("user-chat-bridge: abortInflightJournal failed after disconnect", { ...cleanupFields, err });
+    });
+    await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((err) => {
+      log.warn("user-chat-bridge: releasePreCheck failed after disconnect", { ...cleanupFields, err });
+    });
     releaseOnFailure();
     return null;
   }

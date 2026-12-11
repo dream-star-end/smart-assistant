@@ -29,7 +29,7 @@ import {
   resolveCursorPickerSelection,
 } from "../../lib/cursorModelPicker";
 import { demoReply } from "../../lib/demo";
-import { isDialogLayerOpen } from "../../lib/hotkeys";
+import { DIALOG_LAYER_SELECTOR } from "../../lib/hotkeys";
 import {
   cleanQuickAskTitle,
   genQuickAskSessionId,
@@ -447,7 +447,7 @@ export function QuickAskWindow({
     const el = sectionRef.current;
     if (!el || !open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !isDialogLayerOpen()) {
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !Array.from(document.querySelectorAll(DIALOG_LAYER_SELECTOR)).some((n) => n !== el)) {
         e.preventDefault();
         e.stopPropagation();
         if (sending) handleStop();
@@ -903,7 +903,7 @@ export function QuickAskWindow({
   return (
     <>
     <section
-      ref={sectionRef}
+      ref={sectionRef} role={open ? "dialog" : undefined}
       aria-label="快问小窗"
       data-testid="quick-ask-window"
       data-quick-ask-lane={laneKey}

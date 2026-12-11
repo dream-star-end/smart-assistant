@@ -21,7 +21,13 @@ import {
 } from "../auth/containerIdentity.js";
 import { applyTurnWaiver, ensurePendingTurnWaiver } from "../billing/refund.js";
 import { type Logger, rootLogger } from "../logging/logger.js";
-import { REQUEST_ID_HEADER, ensureRequestId, isObj, setSecurityHeaders } from "./util.js";
+import {
+  COMMERCIAL_SESSION_ID_RE,
+  REQUEST_ID_HEADER,
+  ensureRequestId,
+  isObj,
+  setSecurityHeaders,
+} from "./util.js";
 
 export const TURN_WAIVE_PATH = "/internal/v3/turn-waive";
 
@@ -31,7 +37,6 @@ const LEGACY_MAX_CLOCK_SKEW_MS = 60 * 1000;
 const LEGACY_TERMINAL_LOOKBACK_MS = 5 * 60 * 1000;
 const LEGACY_MAX_CANDIDATES = 8;
 const LEGACY_MAX_TAPE_BYTES = 16 * 1024 * 1024;
-const LEGACY_SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const WAIVE_REASONS = new Set<TurnWaiveReason>([
   "idle_timeout",
   "no_response",
@@ -172,7 +177,7 @@ export function makeTurnWaiveHandler(deps: TurnWaiveHandlerDeps): TurnWaiveHandl
       sendJson(res, 400, { error: { code: "INVALID_BODY", message: "reason not allowed" } });
       return;
     }
-    if (sessionId !== undefined && (typeof sessionId !== "string" || !LEGACY_SESSION_ID_RE.test(sessionId))) {
+    if (sessionId !== undefined && (typeof sessionId !== "string" || !COMMERCIAL_SESSION_ID_RE.test(sessionId))) {
       sendJson(res, 400, { error: { code: "INVALID_BODY", message: "sessionId malformed" } });
       return;
     }

@@ -220,6 +220,21 @@ export const studioApi = {
     call<{ ok: true }>(auth, `/annotations/${encodeURIComponent(id)}/${action}`, {
       method: 'POST',
     }),
+  /** Send a director instruction for the project (optionally targeting a shot). */
+  sendDirectorMessage: (
+    auth: AuthSession,
+    projectId: string,
+    text: string,
+    targetShotId?: string,
+  ) =>
+    call<{ eventId: string; annotationId: string; taskId: string }>(
+      auth,
+      `/projects/${encodeURIComponent(projectId)}/director-messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(targetShotId ? { text, targetShotId } : { text }),
+      },
+    ),
   /**
    * Adopt one finished take (POST /takes/:id/select). A video is kept and the shot is ready; a frame
    * sends the shot back to generating a new video from it. A project waiting on the user resumes.
@@ -290,6 +305,10 @@ export function studioErrorText(err: unknown): string {
         return '成片完成后才能导出其他规格'
       case 'STUDIO_QUOTA':
         return '工作台存储空间已满'
+      case 'DIRECTOR_UNPRICED':
+        return '导演模型暂时没法估价，请稍后再试'
+      case 'STUDIO_BUDGET_EXCEEDED':
+        return '项目预算不足，请先调高预算再发送指令'
       case 'ERR_INSUFFICIENT_CREDITS':
         return '积分不足'
       default:

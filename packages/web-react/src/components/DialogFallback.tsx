@@ -10,7 +10,7 @@ export function DialogFallback() {
       role="status"
       aria-live="polite"
       aria-busy="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/40 backdrop-blur-sm"
     >
       <Spinner size={22} />
       <span className="sr-only">加载中</span>

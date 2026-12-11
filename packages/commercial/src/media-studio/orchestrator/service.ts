@@ -12,9 +12,15 @@ import type { MediaRequest } from '../providers/types.js'
 import { enqueueStudioTask } from '../queue.js'
 import { STUDIO_MAX_TARGET_SEC, appendStudioEvent } from '../store.js'
 import { type AdvanceDeps, dispatchRequest } from './advance.js'
-import { type AnnotationApi, makeAnnotationApi } from './annotations.js'
+import {
+  type AnnotationApi,
+  MAX_ANNOTATIONS_PER_PROJECT,
+  MAX_INTERPRET_INFLIGHT,
+  makeAnnotationApi,
+} from './annotations.js'
 import { loadComposeInputs } from './compose.js'
 import { parseVariant, variantKey } from './composeJob.js'
+import { reserveDirectorStep } from './directorBudget.js'
 import { PAUSE_PROVIDER_CODES } from './providerFailure.js'
 
 export interface OrchestratorApi {
@@ -46,6 +52,12 @@ export interface OrchestratorApi {
     projectId: string,
     body: Record<string, unknown>,
   ): Promise<{ queued: true } | { reused: true; takeId: string }>
+  /** Send a project- or shot-level director instruction directly into the interpret pipeline. */
+  sendDirectorMessage(
+    userId: string,
+    projectId: string,
+    body: Record<string, unknown>,
+  ): Promise<{ eventId: string; annotationId: string; taskId: string }>
   /** Advance soon, off the request path. */
   kick(projectId: string): void
   /** OCV5-591 A2-1b-2: drafts, send → interpret, apply / reject. */
@@ -536,6 +548,102 @@ export function makeOrchestratorApi(
       })
       kick(projectId)
       return { projectId }
+    },
+    async sendDirectorMessage(userId, projectId, body) {
+      const rawText = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!rawText || rawText.length > 2000) {
+        throw new HttpError(400, 'BAD_REQUEST', 'text must be 1..2000 chars')
+      }
+      const rawShotId = body.targetShotId
+      let targetShotId: string | null = null
+      if (rawShotId !== undefined && rawShotId !== null && rawShotId !== '') {
+        if (
+          typeof rawShotId !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawShotId)
+        ) {
+          throw new HttpError(400, 'BAD_REQUEST', 'targetShotId must be a valid shot id')
+        }
+        targetShotId = rawShotId
+      }
+      const result = await inTx(pool, async (c) => {
+        const r = await c.query<{ status: string }>(
+          `SELECT status FROM studio_projects
+            WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+          [projectId, userId],
+        )
+        const p = r.rows[0]
+        if (!p) throw notFound()
+        if (['done', 'canceled', 'failed'].includes(p.status)) {
+          throw new HttpError(
+            409,
+            'STUDIO_BAD_TRANSITION',
+            `cannot message director on a ${p.status} project`,
+          )
+        }
+        if (targetShotId) {
+          const shot = await c.query(
+            'SELECT 1 FROM studio_shots WHERE id = $1 AND project_id = $2',
+            [targetShotId, projectId],
+          )
+          if (!shot.rowCount) {
+            throw new HttpError(400, 'BAD_REQUEST', 'targetShotId must belong to this project')
+          }
+        }
+        const count = await c.query<{ n: string }>(
+          'SELECT COUNT(*)::text AS n FROM studio_annotations WHERE project_id = $1',
+          [projectId],
+        )
+        if (Number(count.rows[0]?.n ?? 0) >= MAX_ANNOTATIONS_PER_PROJECT) {
+          throw new HttpError(409, 'ANNOTATION_LIMIT', 'too many annotations on this project')
+        }
+        const held = await reserveDirectorStep(c, deps?.qa, projectId)
+        if (held === 'unpriced') {
+          throw new HttpError(503, 'DIRECTOR_UNPRICED', '导演模型暂时没法估价，稍后再试。')
+        }
+        if (held === 'budget') {
+          throw new HttpError(409, 'STUDIO_BUDGET_EXCEEDED', '预算不够让导演处理这条指令，请先调高预算。')
+        }
+        const annotationId = randomUUID()
+        await c.query(
+          `INSERT INTO studio_annotations(id, project_id, target_kind, target_id, take_id, author, kind, text, status)
+           VALUES ($1, $2, $3, $4, NULL, 'user', 'text', $5, 'sent')`,
+          [
+            annotationId,
+            projectId,
+            targetShotId ? 'shot' : 'project',
+            targetShotId ?? projectId,
+            rawText,
+          ],
+        )
+        const inflight = await c.query<{ n: string }>(
+          `SELECT COUNT(*)::text AS n FROM studio_tasks
+            WHERE project_id = $1 AND kind = 'interpret' AND status IN ('queued','leased')`,
+          [projectId],
+        )
+        const enq = await enqueueStudioTask(c, {
+          projectId,
+          kind: 'interpret',
+          idempotencyKey: `interpret:${annotationId}:0`,
+          payload: { annotationId, booked: '0' },
+          reservedCredits: held.est,
+          runAfterSeconds: Number(inflight.rows[0]?.n ?? 0) >= MAX_INTERPRET_INFLIGHT ? 15 : 0,
+        })
+        if (!enq.created && held.est > 0n) {
+          await c.query(
+            'UPDATE studio_projects SET reserved_credits = GREATEST(0, reserved_credits - $2) WHERE id = $1',
+            [projectId, held.est.toString()],
+          )
+        }
+        const preview = rawText.length > 200 ? `${rawText.slice(0, 200)}…` : rawText
+        const eventId = await appendStudioEvent(c, projectId, 'director.message', {
+          annotationId,
+          ...(targetShotId ? { targetShotId } : {}),
+          message: `你对导演说：${preview}`,
+        })
+        return { eventId, annotationId, taskId: enq.id }
+      })
+      kick(projectId)
+      return result
     },
   }
 }

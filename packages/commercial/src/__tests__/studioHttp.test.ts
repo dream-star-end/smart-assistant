@@ -308,6 +308,10 @@ describe('dispatchStudioRoute', () => {
         return { projectId: PROJECT }
       },
       kick: (id) => void seen.push(`kick:${id}`),
+      sendDirectorMessage: async (uid, id, body) => {
+        seen.push(`director:${uid}:${id}:${String(body.text ?? '')}`)
+        return { eventId: 'e1', annotationId: 'a1', taskId: 't1' }
+      },
       selectMusic: async () => ({ queued: true as const }),
       setMusicEdit: async () => ({}),
       requestExport: async (uid, id, body) => {

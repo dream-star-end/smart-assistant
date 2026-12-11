@@ -39,7 +39,7 @@ import {
 import { getPool } from '../db/index.js'
 import { requireAuth } from './auth.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
-import { HttpError, readJsonBody, sendJson } from './util.js'
+import { COMMERCIAL_SESSION_ID_RE, HttpError, readJsonBody, sendJson } from './util.js'
 
 // ─── test overrides ───────────────────────────────────────────────────
 
@@ -62,7 +62,6 @@ function resolveDeps(overrides?: GithubApiHandlerOverrides): {
 
 const OWNER_RE = /^[A-Za-z0-9._-]+$/
 const REPO_RE = /^[A-Za-z0-9._-]+$/
-const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,80}$/
 const SORT_VALUES = new Set(['created', 'updated', 'pushed', 'full_name'])
 
 function parsePositiveInt(raw: string | null, def: number, max: number): number {
@@ -96,7 +95,7 @@ function validateBranch(branch: string): void {
 }
 
 function validateSessionId(sid: string): void {
-  if (!SESSION_ID_RE.test(sid)) {
+  if (!COMMERCIAL_SESSION_ID_RE.test(sid)) {
     throw new HttpError(400, 'INVALID_SESSION_ID', 'invalid session_id format')
   }
 }
@@ -306,7 +305,11 @@ export async function handleListMyGithubBranches(
 function parseSessionSelectionPath(rawPath: string): { sid: string } | null {
   const m = rawPath.match(/^\/api\/me\/sessions\/([^/]+)\/github-selection$/)
   if (!m) return null
-  return { sid: m[1] ?? '' }
+  try {
+    return { sid: decodeURIComponent(m[1] ?? '') }
+  } catch {
+    throw new HttpError(400, 'INVALID_SESSION_ID', 'invalid session_id encoding')
+  }
 }
 
 /** GET /api/me/sessions/:sid/github-selection */

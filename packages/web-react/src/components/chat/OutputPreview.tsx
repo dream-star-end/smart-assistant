@@ -8,23 +8,27 @@
  *  - HTML:沙盒 iframe(allow-scripts、无 same-origin)+ 与聊天里的 HTML 嵌入同一份 CSP(网络只认固定 CDN、禁表单)。
  *  - 源码 / 代码 / 文本:高亮渲染，走只读 Markdown,不执行内嵌 HTML、不自动探测语言。
  */
-import { AlertCircle, ChevronLeft, RotateCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertCircle, ChevronLeft, Download, Loader2, RotateCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { formatBytes } from "../../lib/chat/download";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Markdown } from "../Markdown";
 import { wrapWithCspOnly } from "../embedCsp";
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
+  TEXT_PREVIEW_CHUNK_BYTES,
+  TEXT_PREVIEW_CLIENT_MAX_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
   codeLanguageOf,
   decodeText,
+  decodeUtf8Chunk,
   fenceCode,
   fetchSignedCapped,
 } from "../project/outputPreview";
 import { Skeleton } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { classifyDeliverable } from "./deliverablePreview";
-import { SignedAudio, SignedImg, SignedVideo, useFreshSignedUrl } from "./media";
+import { SignedAudio, SignedImg, SignedVideo, useFreshSignedUrl, useSignedDownload } from "./media";
 import type { OutputKind } from "./workbench";
 
 const DeliverableRichPreview = createRetryableLazy(() =>
@@ -34,21 +38,30 @@ const DeliverableRichPreview = createRetryableLazy(() =>
 export type PreviewView = "preview" | "source";
 export type FilePreviewStatus = "loading" | "ready" | "error" | "unavailable";
 
+type ChunkedPreviewMeta = {
+  loadedBytes: number;
+  totalBytes: number | null;
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadMoreError: string | null;
+  reachedClientCap: boolean;
+};
+
 type TextState =
-  | { phase: "ready"; text: string; origin: "session" | "file"; truncated?: boolean }
+  | { phase: "ready"; text: string; origin: "session" | "file"; chunked?: ChunkedPreviewMeta }
   | { phase: "loading" }
   | { phase: "too-large" }
   | { phase: "binary" }
   | { phase: "failed"; message: string };
 
-/** 文件正文:会话回放优先,否则读容器里的当前文件。skip=true 时跳过网络拉取（如二进制 Office / PDF）。 */
+/** 文件正文:会话回放优先,否则读容器里的当前文件（>1 MB 自动切 200 KB 分片加载，客户端上限 2 MB）。skip=true 时跳过网络拉取。 */
 function useFileText(
   path: string,
   replayed: string | null,
   refreshKey: string,
   skip: boolean,
   onStatusChange?: (status: FilePreviewStatus) => void,
-): { state: TextState; retry: () => void } {
+): { state: TextState; retry: () => void; loadMore: () => void } {
   const { get } = useFreshSignedUrl(!skip && replayed === null ? path : null);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<TextState>(() =>
@@ -58,8 +71,17 @@ function useFileText(
         ? { phase: "ready", text: replayed, origin: "session" }
         : { phase: "loading" },
   );
+  const stateRef = useRef<TextState>(state);
+  stateRef.current = state;
+  const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const generationRef = useRef(0);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt 是「重试」、refreshKey 是「又有工具动过这个文件」的重读信号
   useEffect(() => {
+    generationRef.current += 1;
+    const gen = generationRef.current;
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
     if (skip) {
       setState({ phase: "binary" });
       onStatusChange?.("ready");
@@ -73,12 +95,49 @@ function useFileText(
     const controller = new AbortController();
     setState({ phase: "loading" });
     onStatusChange?.("loading");
-    fetchSignedCapped(get, TEXT_PREVIEW_MAX_BYTES, { signal: controller.signal })
-      .then((r) => {
-        if (controller.signal.aborted) return;
+    void (async () => {
+      try {
+        const r = await fetchSignedCapped(get, TEXT_PREVIEW_MAX_BYTES, { signal: controller.signal });
+        if (controller.signal.aborted || gen !== generationRef.current) return;
         if (r.kind === "too-large") {
-          setState({ phase: "too-large" });
-          onStatusChange?.("unavailable");
+          const first = await fetchSignedCapped(get, TEXT_PREVIEW_CHUNK_BYTES, {
+            signal: controller.signal,
+            truncate: true,
+            offset: 0,
+          });
+          if (controller.signal.aborted || gen !== generationRef.current) return;
+          if (first.kind !== "ok") {
+            setState({ phase: "too-large" });
+            onStatusChange?.("unavailable");
+            return;
+          }
+          const decoded = decodeUtf8Chunk(first.bytes, {
+            trimTrailingIncomplete: first.hasMore,
+            stripBom: true,
+          });
+          if (decoded === null) {
+            setState({ phase: "binary" });
+            onStatusChange?.("unavailable");
+            return;
+          }
+          const totalBytes = first.totalBytes ?? r.total;
+          const loadedBytes = decoded.consumedBytes;
+          const hasMore =
+            totalBytes !== null ? loadedBytes < totalBytes : first.hasMore;
+          setState({
+            phase: "ready",
+            text: decoded.text,
+            origin: "file",
+            chunked: {
+              loadedBytes,
+              totalBytes,
+              hasMore,
+              loadingMore: false,
+              loadMoreError: null,
+              reachedClientCap: loadedBytes >= TEXT_PREVIEW_CLIENT_MAX_BYTES,
+            },
+          });
+          onStatusChange?.("ready");
           return;
         }
         const text = decodeText(r.bytes);
@@ -89,15 +148,95 @@ function useFileText(
           setState({ phase: "ready", text, origin: "file" });
           onStatusChange?.("ready");
         }
-      })
-      .catch((e: unknown) => {
-        if (controller.signal.aborted) return;
+      } catch (e: unknown) {
+        if (controller.signal.aborted || gen !== generationRef.current) return;
         setState({ phase: "failed", message: e instanceof Error ? e.message : String(e) });
         onStatusChange?.("error");
-      });
-    return () => controller.abort();
+      }
+    })();
+    return () => {
+      controller.abort();
+      loadMoreControllerRef.current?.abort();
+    };
   }, [replayed, get, attempt, refreshKey, skip, onStatusChange]);
-  return { state, retry: () => setAttempt((n) => n + 1) };
+
+  const loadMore = useCallback(() => {
+    const cur = stateRef.current;
+    if (cur.phase !== "ready" || !cur.chunked) return;
+    const { loadedBytes, totalBytes, hasMore, loadingMore, reachedClientCap } = cur.chunked;
+    if (!hasMore || loadingMore || reachedClientCap) return;
+    const remainingBudget = TEXT_PREVIEW_CLIENT_MAX_BYTES - loadedBytes;
+    if (remainingBudget <= 0) return;
+    const nextCap = Math.min(TEXT_PREVIEW_CHUNK_BYTES, remainingBudget);
+    const gen = generationRef.current;
+    loadMoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+    setState((prev) =>
+      prev.phase === "ready" && prev.chunked
+        ? { ...prev, chunked: { ...prev.chunked, loadingMore: true, loadMoreError: null } }
+        : prev,
+    );
+    void fetchSignedCapped(get, nextCap, {
+      signal: controller.signal,
+      truncate: true,
+      offset: loadedBytes,
+    })
+      .then((res) => {
+        if (controller.signal.aborted || gen !== generationRef.current) return;
+        if (res.kind !== "ok") {
+          setState((prev) =>
+            prev.phase === "ready" && prev.chunked
+              ? { ...prev, chunked: { ...prev.chunked, loadingMore: false, loadMoreError: "加载下一片失败，请重试或下载完整文件" } }
+              : prev,
+          );
+          return;
+        }
+        const decoded = decodeUtf8Chunk(res.bytes, { trimTrailingIncomplete: res.hasMore });
+        if (decoded === null) {
+          setState((prev) =>
+            prev.phase === "ready" && prev.chunked
+              ? { ...prev, chunked: { ...prev.chunked, loadingMore: false, hasMore: false, loadMoreError: "后续内容包含二进制字节，请下载完整文件查看" } }
+              : prev,
+          );
+          return;
+        }
+        const nextTotal = res.totalBytes ?? totalBytes;
+        const nextLoaded = loadedBytes + decoded.consumedBytes;
+        const nextHasMore =
+          decoded.consumedBytes === 0
+            ? false
+            : nextTotal !== null
+              ? nextLoaded < nextTotal
+              : res.hasMore;
+        setState((prev) => {
+          if (prev.phase !== "ready" || !prev.chunked) return prev;
+          return {
+            ...prev,
+            text: prev.text + decoded.text,
+            chunked: {
+              loadedBytes: nextLoaded,
+              totalBytes: nextTotal,
+              hasMore: nextHasMore,
+              loadingMore: false,
+              loadMoreError: null,
+              reachedClientCap: nextLoaded >= TEXT_PREVIEW_CLIENT_MAX_BYTES,
+            },
+          };
+        });
+      })
+      .catch((e: unknown) => {
+        if (controller.signal.aborted || gen !== generationRef.current) return;
+        const message = e instanceof Error ? e.message : String(e);
+        setState((prev) =>
+          prev.phase === "ready" && prev.chunked
+            ? { ...prev, chunked: { ...prev.chunked, loadingMore: false, loadMoreError: message } }
+            : prev,
+        );
+      });
+  }, [get]);
+
+  return { state, retry: () => setAttempt((n) => n + 1), loadMore };
 }
 
 function PreviewSkeleton() {
@@ -160,12 +299,78 @@ function Notice({
 
 const FRAME_CLASS = "block h-[min(68vh,640px)] w-full border-0 bg-white";
 
+function ChunkBanner({
+  meta,
+  onLoadMore,
+  onDownload,
+  downloading,
+  position,
+}: {
+  meta: ChunkedPreviewMeta;
+  onLoadMore: () => void;
+  onDownload: () => void;
+  downloading: boolean;
+  position: "top" | "bottom";
+}) {
+  const shown = formatBytes(meta.loadedBytes);
+  const total = meta.totalBytes !== null ? `共 ${formatBytes(meta.totalBytes)}` : "大文件分片预览";
+  const summary = meta.hasMore
+    ? `当前仅显示前 ${shown}（${total}）`
+    : `已显示全部内容（${shown}）`;
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 border-y border-border/70 bg-surface-subtle/60 px-4 py-2 text-caption text-muted"
+      data-testid={`output-preview-chunk-${position}`}
+    >
+      <div className="min-w-0 space-y-0.5">
+        <span className="font-medium text-fg">{summary}</span>
+        {meta.reachedClientCap && meta.hasMore && (
+          <span className="ml-2 text-muted">已达在线预览上限 2 MB，请下载查看完整文件。</span>
+        )}
+        {meta.loadMoreError && (
+          <p role="alert" className="text-danger">
+            {meta.loadMoreError}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {meta.hasMore && !meta.reachedClientCap && (
+          <button
+            type="button"
+            disabled={meta.loadingMore}
+            onClick={onLoadMore}
+            data-testid={`output-preview-load-more-${position}`}
+            className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-caption font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          >
+            {meta.loadingMore && <Loader2 size={12} className="animate-spin" aria-hidden />}
+            {meta.loadingMore ? "正在加载下一片…" : "继续加载下一片（+200 KB）"}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={onDownload}
+          data-testid={`output-preview-download-${position}`}
+          className="oc-btn-tactile inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-caption font-medium text-accent outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          <Download size={12} aria-hidden />
+          {downloading ? "下载中…" : "下载完整文件"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function TextBody({
   path,
   text,
   kind,
   name,
   view,
+  chunked,
+  onLoadMore,
+  onDownload,
+  downloading,
   onAnnotateToComposer,
 }: {
   path: string;
@@ -173,8 +378,35 @@ function TextBody({
   kind: OutputKind;
   name: string;
   view: PreviewView;
+  chunked?: ChunkedPreviewMeta;
+  onLoadMore?: () => void;
+  onDownload?: () => void;
+  downloading?: boolean;
   onAnnotateToComposer?: (draft: string) => void;
 }) {
+  if (chunked && onLoadMore && onDownload) {
+    return (
+      <div data-testid="output-preview-chunked">
+        <ChunkBanner
+          meta={chunked}
+          onLoadMore={onLoadMore}
+          onDownload={onDownload}
+          downloading={Boolean(downloading)}
+          position="top"
+        />
+        <pre className="overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-xs leading-relaxed text-fg">
+          {text}
+        </pre>
+        <ChunkBanner
+          meta={chunked}
+          onLoadMore={onLoadMore}
+          onDownload={onDownload}
+          downloading={Boolean(downloading)}
+          position="bottom"
+        />
+      </div>
+    );
+  }
   if (view === "preview" && kind === "html") {
     // sandbox 不含 allow-same-origin:取不到父页 cookie / storage;CSP 放在第 0 个字节,模型的代码改不掉。
     return (
@@ -249,7 +481,8 @@ export function FilePreview({
 }) {
   const staticMeta = classifyDeliverable(path, replayed);
   const directRich = view === "preview" && (staticMeta.isBinaryOffice || staticMeta.format === "pdf");
-  const { state, retry } = useFileText(path, replayed, refreshKey, directRich, onStatusChange);
+  const { state, retry, loadMore } = useFileText(path, replayed, refreshKey, directRich, onStatusChange);
+  const download = useSignedDownload(path, name);
 
   if (directRich) {
     return (
@@ -292,6 +525,10 @@ export function FilePreview({
       kind={kind}
       name={name}
       view={view}
+      chunked={state.chunked}
+      onLoadMore={loadMore}
+      onDownload={() => void download.start()}
+      downloading={download.state.phase === "downloading"}
       onAnnotateToComposer={onAnnotateToComposer}
     />
   );

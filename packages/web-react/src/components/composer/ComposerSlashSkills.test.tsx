@@ -200,4 +200,81 @@ describe("Composer `/` 实时联想已启技能与 activePlugins 透传", () => 
     expect(sent).toContain("帮我查一下周报文档");
     expect(screen.queryByTestId("composer-plugin-chip-feishu-mcp")).toBeNull();
   });
+
+  test("首次异步加载技能期间展示「正在加载技能…」过渡态；busy 态按 Esc 优先取消引用且不冒泡全局 stop；Enter 模式忽略 Alt+Enter", async () => {
+    let resolveSkills!: (res: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((r) => {
+            resolveSkills = r;
+          }),
+      ),
+    );
+    const onSend = vi.fn();
+    const onCancelReply = vi.fn();
+    const winKeySpy = vi.fn();
+    window.addEventListener("keydown", winKeySpy);
+    try {
+      const { rerender } = render(
+        <ToastProvider>
+          <Composer
+            onSend={onSend}
+            busy
+            replyTo={{ messageId: "m1", role: "assistant", text: "上文结论" }}
+            onCancelReply={onCancelReply}
+            auth={{ Authorization: "Bearer tok" }}
+          />
+        </ToastProvider>,
+      );
+
+      const textarea = screen.getByLabelText("消息输入框");
+      // busy 状态下按 Esc：取消引用并阻止冒泡到 window stop
+      fireEvent.keyDown(textarea, { key: "Escape" });
+      expect(onCancelReply).toHaveBeenCalledTimes(1);
+      expect(winKeySpy).not.toHaveBeenCalled();
+
+      // 首次输入 `/` 异步加载技能期间显示过渡态
+      fireEvent.change(textarea, { target: { value: "/ custom-probe".replace(" ", "") } });
+      expect(await screen.findByTestId("composer-slash-skills-loading")).toHaveTextContent(
+        "正在加载技能…",
+      );
+      resolveSkills({
+        ok: true,
+        json: async () => ({ skills: [{ name: "custom-probe", description: "探测技能", agentIds: ["main"] }] }),
+      } as Response);
+      await waitFor(() => {
+        expect(screen.queryByTestId("composer-slash-skills-loading")).toBeNull();
+        expect(
+          screen.getByTestId("composer-slash-menu").querySelector('[data-slash-skill="custom-probe"]'),
+        ).not.toBeNull();
+      });
+
+      // 非 busy 默认 Enter 发送模式：Alt+Enter 不发送，纯 Enter 才发送；带 modelSlot 时斜杠菜单包含 /advisor /team /solo
+      rerender(
+        <ToastProvider>
+          <Composer
+            onSend={onSend}
+            sendKey="enter"
+            modelSlot={<span>model</span>}
+            auth={{ Authorization: "Bearer tok" }}
+          />
+        </ToastProvider>,
+      );
+      fireEvent.change(textarea, { target: { value: "/" } });
+      const collabMenu = await screen.findByTestId("composer-slash-menu");
+      expect(collabMenu.querySelector('[data-slash-cmd="/advisor"]')).not.toBeNull();
+      expect(collabMenu.querySelector('[data-slash-cmd="/team"]')).not.toBeNull();
+      expect(collabMenu.querySelector('[data-slash-cmd="/solo"]')).not.toBeNull();
+
+      fireEvent.change(textarea, { target: { value: "测试消息正文" } });
+      fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
+      expect(onSend).not.toHaveBeenCalled();
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith("测试消息正文", undefined, undefined);
+    } finally {
+      window.removeEventListener("keydown", winKeySpy);
+    }
+  });
 });
