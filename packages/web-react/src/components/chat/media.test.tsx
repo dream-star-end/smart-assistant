@@ -804,3 +804,43 @@ describe("切换会话图片不重加载与无灰骨架闪烁", () => {
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("窄屏长文件名附件容器与卡片不溢出", () => {
+  test("Media 容器锁定 w-full min-w-0 max-w-full，SignedFileCard 与兜底文件卡均具备 min-w-0/max-w-full/truncate", async () => {
+    const sign = makeSignMock();
+    const longName = "client_secret_987654321098-abcdefghijklmnopqrstuvwxyz1234a6n165r7e9d1e6.apps.googleusercontent.com.json";
+    const { container } = render(
+      <MediaSignProvider sign={sign}>
+        <Media
+          className="justify-end"
+          media={[
+            { kind: "file", url: `/home/agent/.openclaude/uploads/${longName}`, filename: longName },
+            { kind: "file", url: `https://example.test/${longName}`, filename: `direct-${longName}` },
+            { kind: "file", filename: `none-${longName}` },
+          ]}
+        />
+      </MediaSignProvider>,
+    );
+
+    await screen.findByTestId("signed-file-workbench-preview");
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.className).toContain("w-full");
+    expect(wrapper.className).toContain("min-w-0");
+    expect(wrapper.className).toContain("max-w-full");
+    expect(wrapper.className).toContain("justify-end");
+
+    const signedCard = screen.getByTestId("signed-file-workbench-preview").parentElement as HTMLElement;
+    expect(signedCard.className).toContain("min-w-0");
+    expect(signedCard.className).toContain("max-w-full");
+
+    const directLink = screen.getByTitle(`direct-${longName}`);
+    expect(directLink.className).toContain("min-w-0");
+    expect(directLink.className).toContain("max-w-full");
+    expect(directLink.querySelector("span.truncate")).toHaveTextContent(`direct-${longName}`);
+
+    const noneSpan = screen.getByTitle(`none-${longName}`);
+    expect(noneSpan.className).toContain("min-w-0");
+    expect(noneSpan.className).toContain("max-w-full");
+    expect(noneSpan.querySelector("span.truncate")).toHaveTextContent(`none-${longName}`);
+  });
+});
