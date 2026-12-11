@@ -4,26 +4,13 @@ import { afterEach, expect, test, vi } from "vitest";
 import { useStopShortcut } from "./useStopShortcut";
 
 afterEach(cleanup);
-function Harness(props: {
-  enabled: boolean;
-  turnKey: string;
-  onStop: () => void;
-  requireConfirm?: boolean;
-}) {
+function Harness(props: { enabled: boolean; turnKey: string; onStop: () => void }) {
   return useStopShortcut({ ...props, getStopAction: () => props.onStop });
 }
 
-test("normal streaming turn stops immediately on Esc without secondary confirmation modal", () => {
+test("Esc requests confirmation; cancel keeps running and explicit confirm stops once", async () => {
   const onStop = vi.fn();
   render(<Harness enabled turnKey="s1:turn1" onStop={onStop} />);
-  fireEvent.keyDown(window, { key: "Escape" });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(onStop).toHaveBeenCalledTimes(1);
-});
-
-test("requireConfirm=true requests confirmation; cancel keeps running and explicit confirm stops once", async () => {
-  const onStop = vi.fn();
-  render(<Harness enabled requireConfirm turnKey="s1:turn1" onStop={onStop} />);
   fireEvent.keyDown(window, { key: "Escape" });
   expect(await screen.findByRole("dialog", { name: "停止当前任务？" })).toBeInTheDocument();
   expect(onStop).not.toHaveBeenCalled();
@@ -39,10 +26,10 @@ test("requireConfirm=true requests confirmation; cancel keeps running and explic
 test.each([{ enabled: false, turnKey: "s1:turn1" }, { enabled: true, turnKey: "s1:turn2" }, { enabled: true, turnKey: "s2:turn1" }])(
   "a stale confirmation cannot stop a completed, replacement, or other session turn: %j", async (next) => {
     const onStop = vi.fn();
-    const { rerender } = render(<Harness enabled requireConfirm turnKey="s1:turn1" onStop={onStop} />);
+    const { rerender } = render(<Harness enabled turnKey="s1:turn1" onStop={onStop} />);
     fireEvent.keyDown(window, { key: "Escape" });
     await screen.findByRole("dialog");
-    rerender(<Harness {...next} requireConfirm onStop={onStop} />);
+    rerender(<Harness {...next} onStop={onStop} />);
     fireEvent.click(screen.getByRole("button", { name: "停止任务" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(onStop).not.toHaveBeenCalled();
