@@ -15,8 +15,12 @@ export const SANDBOX_MIN_API_TIMEOUT_MS = 1_000
 export const SANDBOX_DEFAULT_DB_TIMEOUT_MS = 5_000
 /** Single-site SQLite capacity cap: 51,200 pages × 4 KiB default page_size = 200 MiB. */
 export const SITE_DB_MAX_PAGE_COUNT = 51_200
+/** Effective single-site SQLite byte cap regardless of non-default page_size (200 MiB). */
+export const SITE_DB_MAX_DATA_BYTES = SITE_DB_MAX_PAGE_COUNT * 4096
 /** Online `.backup()` download cap (headroom above 200 MiB DB for WAL/page overhead). */
 export const SITE_DB_MAX_BACKUP_BYTES = 256 * 1024 * 1024
+/** Max concurrent large SQLite restore uploads buffered per process (prevents memory exhaustion). */
+export const SITE_DB_MAX_CONCURRENT_RESTORES = 2
 export const SITE_DB_BACKUP_TIMEOUT_MS = 60_000
 /** Standard 16-byte SQLite 3 file header magic (`SQLite format 3\0`). */
 export const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii')

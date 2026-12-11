@@ -99,6 +99,8 @@ export class EdgeSandboxAdmission {
   private globalActive = 0
   private readonly perSiteActive = new Map<string, number>()
   private readonly perSiteQueued = new Map<string, number>()
+  private readonly exclusiveSites = new Set<string>()
+  private readonly drainWaiters = new Map<string, Array<() => void>>()
   private readonly queue: QueuedWaiter[] = []
 
   constructor(
@@ -111,6 +113,13 @@ export class EdgeSandboxAdmission {
     },
   ) {}
 
+  private notifyDrained(slug: string): void {
+    const waiters = this.drainWaiters.get(slug)
+    if (!waiters || waiters.length === 0) return
+    this.drainWaiters.delete(slug)
+    for (const fn of waiters) fn()
+  }
+
   private makeRelease(slug: string): () => void {
     let released = false
     return () => {
@@ -118,16 +127,63 @@ export class EdgeSandboxAdmission {
       released = true
       this.globalActive = Math.max(0, this.globalActive - 1)
       const siteCur = this.perSiteActive.get(slug) ?? 0
-      if (siteCur <= 1) this.perSiteActive.delete(slug)
-      else this.perSiteActive.set(slug, siteCur - 1)
+      if (siteCur <= 1) {
+        this.perSiteActive.delete(slug)
+        this.notifyDrained(slug)
+      } else {
+        this.perSiteActive.set(slug, siteCur - 1)
+      }
       this.drainQueue()
     }
   }
 
   private canStart(slug: string): boolean {
+    if (this.exclusiveSites.has(slug)) return false
     if (this.globalActive >= this.limits.globalMaxConcurrent) return false
     const siteCur = this.perSiteActive.get(slug) ?? 0
     return siteCur < this.limits.perSiteMaxConcurrent
+  }
+
+  /**
+   * Pauses new sandbox admissions for `slug`, waits for all in-flight sandboxes
+   * (including their `cleanupSiteDataExtras` finalizers) to exit, runs `fn`
+   * exclusively, and then resumes queued admissions.
+   */
+  async runExclusiveForSite<T>(
+    slug: string,
+    fn: () => Promise<T>,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    if (this.exclusiveSites.has(slug)) {
+      throw new SitesError('SLUG_BUSY', '站点正在执行数据库恢复，请稍后重试', 409, true)
+    }
+    this.exclusiveSites.add(slug)
+    try {
+      if ((this.perSiteActive.get(slug) ?? 0) > 0) {
+        await new Promise<void>((resolveWait, rejectWait) => {
+          const onDrain = (): void => {
+            clearTimeout(timer)
+            resolveWait()
+          }
+          const timer = setTimeout(() => {
+            const list = this.drainWaiters.get(slug)
+            if (list) {
+              const idx = list.indexOf(onDrain)
+              if (idx >= 0) list.splice(idx, 1)
+              if (list.length === 0) this.drainWaiters.delete(slug)
+            }
+            rejectWait(new SitesError('SLUG_BUSY', '站点当前访问繁忙，请稍后重试数据库恢复', 503, true))
+          }, timeoutMs)
+          const list = this.drainWaiters.get(slug) ?? []
+          list.push(onDrain)
+          this.drainWaiters.set(slug, list)
+        })
+      }
+      return await fn()
+    } finally {
+      this.exclusiveSites.delete(slug)
+      this.drainQueue()
+    }
   }
 
   private grantSlot(slug: string): () => void {

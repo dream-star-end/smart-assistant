@@ -665,12 +665,11 @@ function parseEdgeMetaEnvelope(metaB64: string): EdgeMetaEnvelope {
   }
 }
 
-export function verifyEdgeHeaders(args: {
+export function verifyEdgeHeaderSignature(args: {
   secret: string
   method: string
   pathname: string
   headers: Record<string, string | string[] | undefined>
-  body: Buffer
   nowSec?: number
 }): { revision: number; nonce: string; bodySha256: string; meta: EdgeMetaEnvelope | null } {
   const get = (name: string): string => {
@@ -684,7 +683,13 @@ export function verifyEdgeHeaders(args: {
   const metaB64 = get('x-oc-sites-meta')
   const sig = get('x-oc-sites-signature')
 
-  if (!/^\d{9,15}$/.test(timestampStr) || !/^[a-f0-9]{16,64}$/.test(nonce) || !/^\d+$/.test(revisionStr) || !/^[a-f0-9]{64}$/.test(sig)) {
+  if (
+    !/^\d{9,15}$/.test(timestampStr) ||
+    !/^[a-f0-9]{16,64}$/.test(nonce) ||
+    !/^\d+$/.test(revisionStr) ||
+    !/^[a-f0-9]{64}$/.test(bodyShaHeader) ||
+    !/^[a-f0-9]{64}$/.test(sig)
+  ) {
     throw new SitesError('INVALID_INPUT', 'invalid edge signature headers', 401)
   }
   const nowSec = args.nowSec ?? Math.floor(Date.now() / 1000)
@@ -696,12 +701,8 @@ export function verifyEdgeHeaders(args: {
   if (!Number.isSafeInteger(revision) || revision <= 0) {
     throw new SitesError('INVALID_INPUT', 'invalid edge revision', 400)
   }
-  const actualSha = createHash('sha256').update(args.body).digest('hex')
-  if (actualSha !== bodyShaHeader) {
-    throw new SitesError('INVALID_INPUT', 'edge payload sha256 mismatch', 400)
-  }
 
-  const canonical = `${args.method.toUpperCase()}\n${args.pathname}\n${timestampStr}\n${nonce}\n${revisionStr}\n${metaB64}\n${actualSha}`
+  const canonical = `${args.method.toUpperCase()}\n${args.pathname}\n${timestampStr}\n${nonce}\n${revisionStr}\n${metaB64}\n${bodyShaHeader}`
   const expected = createHmac('sha256', args.secret).update(canonical).digest('hex')
   const a = Buffer.from(sig, 'hex')
   const b = Buffer.from(expected, 'hex')
@@ -710,7 +711,23 @@ export function verifyEdgeHeaders(args: {
   }
 
   const meta = metaB64.length > 0 ? parseEdgeMetaEnvelope(metaB64) : null
-  return { revision, nonce, bodySha256: actualSha, meta }
+  return { revision, nonce, bodySha256: bodyShaHeader, meta }
+}
+
+export function verifyEdgeHeaders(args: {
+  secret: string
+  method: string
+  pathname: string
+  headers: Record<string, string | string[] | undefined>
+  body: Buffer
+  nowSec?: number
+}): { revision: number; nonce: string; bodySha256: string; meta: EdgeMetaEnvelope | null } {
+  const verified = verifyEdgeHeaderSignature(args)
+  const actualSha = createHash('sha256').update(args.body).digest('hex')
+  if (actualSha !== verified.bodySha256) {
+    throw new SitesError('INVALID_INPUT', 'edge payload sha256 mismatch', 400)
+  }
+  return verified
 }
 
 export type CustomDomainStatus = 'none' | 'pending' | 'verified'

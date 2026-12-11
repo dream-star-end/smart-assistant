@@ -11,9 +11,15 @@ import {
 import { enforceRequestContract } from '../http/contractValidator.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import { readBodyLimited } from './edgeHealthAndDbBackup.js'
-import { SITE_DB_MAX_BACKUP_BYTES } from './edgeSharedTypes.js'
+import {
+  SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_CONCURRENT_RESTORES,
+  SQLITE_HEADER_MAGIC,
+} from './edgeSharedTypes.js'
 import type { SitesService } from './service.js'
 import { SitesError } from './types.js'
+
+let activeBrowserDbRestores = 0
 
 export interface SitesBrowserDeps {
   jwtSecret: string | Uint8Array
@@ -516,8 +522,34 @@ export async function dispatchSitesBrowserRoute(
         })
       }
       const slug = decodePathSegment(dbRestoreMatch[1]!)
-      const rawBuf = await readBodyLimited(req, SITE_DB_MAX_BACKUP_BYTES)
-      sendJson(res, 200, await deps.sites.restoreDbBackup(userId, slug, rawBuf))
+      const clRaw = req.headers['content-length']
+      const clNum = typeof clRaw === 'string' && /^\d+$/.test(clRaw.trim()) ? Number(clRaw.trim()) : NaN
+      if (Number.isFinite(clNum) && clNum > SITE_DB_MAX_BACKUP_BYTES) {
+        throw new HttpError(413, 'INVALID_BUNDLE', `payload exceeds ${SITE_DB_MAX_BACKUP_BYTES} bytes`)
+      }
+      // Authorize site membership & edit permission BEFORE buffering the upload body.
+      await deps.sites.assertCanRestoreDbBackup(userId, slug)
+      if (activeBrowserDbRestores >= SITE_DB_MAX_CONCURRENT_RESTORES) {
+        throw new HttpError(429, 'SLUG_BUSY', '当前数据库恢复任务较多，请稍后重试')
+      }
+      activeBrowserDbRestores += 1
+      try {
+        const rawBuf = await readBodyLimited(req, SITE_DB_MAX_BACKUP_BYTES, {
+          headBytes: SQLITE_HEADER_MAGIC.length,
+          validateHead: (head) => {
+            if (!SQLITE_HEADER_MAGIC.equals(head)) {
+              throw new SitesError(
+                'INVALID_INPUT',
+                '文件头魔数校验失败：仅支持标准 SQLite 3 (.sqlite / .db) 数据库备份文件',
+                400,
+              )
+            }
+          },
+        })
+        sendJson(res, 200, await deps.sites.restoreDbBackup(userId, slug, rawBuf))
+      } finally {
+        activeBrowserDbRestores = Math.max(0, activeBrowserDbRestores - 1)
+      }
       return
     }
 

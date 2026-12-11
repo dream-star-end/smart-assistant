@@ -1717,6 +1717,7 @@ export class SitesService {
   getSiteLogs(userId: number, slug: string, opts?: { limit?: number; level?: SiteLogsLevelFilter }): Promise<SiteRuntimeLogEntry[]> { return this.overhaul.getSiteLogs(userId, slug, opts) }
   queryDbReadOnly(userId: number, slug: string, input: { sql: string; limit?: number }): Promise<SiteReadOnlyDbQueryResult> { return this.overhaul.queryDbReadOnly(userId, slug, input) }
   downloadDbBackup(userId: number, slug: string): Promise<{ slug: string; filename: string; buffer: Buffer }> { return this.overhaul.downloadDbBackup(userId, slug) }
+  assertCanRestoreDbBackup(userId: number, slug: string): Promise<void> { return this.overhaul.assertCanRestoreDbBackup(userId, slug) }
   restoreDbBackup(userId: number, slug: string, buffer: Buffer) { return this.overhaul.restoreDbBackup(userId, slug, buffer) }
   probeSiteApi(userId: number, slug: string): Promise<SiteProbeApiResult> { return this.overhaul.probeSiteApi(userId, slug) }
   listCronJobs(userId: number, slug: string): Promise<SiteCronJobDto[]> { return this.overhaul.listCronJobs(userId, slug) }

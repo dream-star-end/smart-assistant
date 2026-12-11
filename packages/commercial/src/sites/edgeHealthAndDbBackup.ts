@@ -329,18 +329,42 @@ export function sendSiteHtml(
   res.end(html)
 }
 
-export async function readBodyLimited(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+export async function readBodyLimited(
+  req: IncomingMessage,
+  maxBytes: number,
+  opts?: { headBytes?: number; validateHead?: (head: Buffer) => void },
+): Promise<Buffer> {
+  const clRaw = req.headers['content-length']
+  const clNum = typeof clRaw === 'string' && /^\d+$/.test(clRaw.trim()) ? Number(clRaw.trim()) : NaN
+  if (Number.isFinite(clNum) && clNum > maxBytes) {
+    throw new SitesError('INVALID_BUNDLE', `payload exceeds ${maxBytes} bytes`, 413)
+  }
   const chunks: Buffer[] = []
   let total = 0
+  let headChecked = false
+  const headBytes = opts?.headBytes ?? 0
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     total += buf.length
     if (total > maxBytes) {
+      chunks.length = 0
       throw new SitesError('INVALID_BUNDLE', `payload exceeds ${maxBytes} bytes`, 413)
     }
     chunks.push(buf)
+    if (!headChecked && opts?.validateHead && headBytes > 0 && total >= headBytes) {
+      headChecked = true
+      const head = chunks.length === 1 ? chunks[0]!.subarray(0, headBytes) : Buffer.concat(chunks, total).subarray(0, headBytes)
+      try {
+        opts.validateHead(head)
+      } catch (err) {
+        chunks.length = 0
+        throw err
+      }
+    }
   }
-  return Buffer.concat(chunks)
+  const out = Buffer.concat(chunks, total)
+  chunks.length = 0
+  return out
 }
 
 export async function writeFileAtomic(targetPath: string, data: string): Promise<void> {

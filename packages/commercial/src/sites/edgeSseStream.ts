@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http'
 import {
   type EdgeSseStartInfo,
   SITE_DB_MAX_BACKUP_BYTES,
+  SITE_DB_MAX_DATA_BYTES,
   SITE_DB_MAX_PAGE_COUNT,
   sanitizeSiteSetCookies,
 } from './edgeSharedTypes.js'
@@ -551,6 +552,7 @@ async function runTask(initMsg) {
 
     if (initMsg.mode === 'db-restore') {
       const maxBackupBytes = Number(initMsg.maxBackupBytes) || ${SITE_DB_MAX_BACKUP_BYTES};
+      const maxDataBytes = Math.min(maxBackupBytes, Number(initMsg.maxDataBytes) || ${SITE_DB_MAX_DATA_BYTES});
       const maxPageCount = Number(initMsg.maxPageCount) || ${SITE_DB_MAX_PAGE_COUNT};
       const uploadPath = '/site/data/upload.sqlite', cleanPath = '/site/data/site.db';
       let st;
@@ -574,8 +576,8 @@ async function runTask(initMsg) {
         dbInstance.pragma('query_only = ON');
         const pageCount = Number(dbInstance.pragma('page_count', { simple: true }));
         const pageSize = Number(dbInstance.pragma('page_size', { simple: true }));
-        if (!Number.isFinite(pageCount) || pageCount < 0 || pageCount > maxPageCount || (Number.isFinite(pageSize) && pageCount * pageSize > maxBackupBytes)) {
-          writeFrame({ type: 'error', code: 'DB_TOO_LARGE', message: '数据库页数超过单站容量上限（最大 ' + maxPageCount + ' 页）' });
+        if (!Number.isFinite(pageCount) || pageCount < 0 || pageCount > maxPageCount || (Number.isFinite(pageSize) && pageCount * pageSize > maxDataBytes)) {
+          writeFrame({ type: 'error', code: 'DB_TOO_LARGE', message: '数据库容量超过单站上限（最大 ' + Math.max(1, Math.round(maxDataBytes / (1024 * 1024))) + ' MiB / ' + maxPageCount + ' 页）' });
           process.exit(0);
         }
         const qc = dbInstance.pragma('quick_check(1)');
@@ -588,8 +590,8 @@ async function runTask(initMsg) {
         await dbInstance.backup(cleanPath);
         dbInstance.close(); dbInstance = null;
         const cleanSt = fs.lstatSync(cleanPath);
-        if (cleanSt.isSymbolicLink() || !cleanSt.isFile() || cleanSt.size > maxBackupBytes) {
-          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '恢复导出后的数据库超出大小限制' });
+        if (cleanSt.isSymbolicLink() || !cleanSt.isFile() || cleanSt.size > maxDataBytes) {
+          writeFrame({ type: 'error', code: 'BACKUP_TOO_LARGE', message: '恢复导出后的数据库超出单站大小限制' });
           process.exit(0);
         }
         for (const suf of ['-wal', '-shm', '-journal']) { try { fs.unlinkSync(cleanPath + suf); } catch {} }
