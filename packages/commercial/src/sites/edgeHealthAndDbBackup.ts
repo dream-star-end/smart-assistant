@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync, statSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
@@ -67,6 +67,81 @@ let inflightHealthProbe: Promise<Omit<EdgeHealthzResponse, 'baseDomain'>> | null
 export function resetEdgeHealthCacheForTest(): void {
   cachedHealthProbe = null
   inflightHealthProbe = null
+  cachedControlOrigins = null
+}
+
+const CONTROL_ORIGINS_FILENAME = 'control-origins.json'
+
+interface CachedControlOrigins {
+  filePath: string
+  mtimeMs: number
+  size: number
+  map: Map<string, string>
+}
+
+let cachedControlOrigins: CachedControlOrigins | null = null
+
+function normalizeControlOriginOverride(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:') return parsed.origin
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1')
+    ) {
+      return parsed.origin
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function loadControlOriginsMap(filePath: string): Map<string, string> {
+  const nextMap = new Map<string, string>()
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return nextMap
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const normalized = normalizeControlOriginOverride(v)
+      if (normalized) nextMap.set(k.trim().toLowerCase(), normalized)
+    }
+  } catch {
+    return nextMap
+  }
+  return nextMap
+}
+
+export function resolveControlPlaneOriginForSlug(
+  dataRoot: string,
+  defaultOrigin: string,
+  slug: string,
+): string {
+  const filePath = join(dataRoot, CONTROL_ORIGINS_FILENAME)
+  let st: { mtimeMs: number; size: number }
+  try {
+    st = statSync(filePath)
+  } catch {
+    if (cachedControlOrigins?.filePath === filePath) cachedControlOrigins = null
+    return defaultOrigin
+  }
+  if (
+    !cachedControlOrigins ||
+    cachedControlOrigins.filePath !== filePath ||
+    cachedControlOrigins.mtimeMs !== st.mtimeMs ||
+    cachedControlOrigins.size !== st.size
+  ) {
+    cachedControlOrigins = {
+      filePath,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      map: loadControlOriginsMap(filePath),
+    }
+  }
+  return cachedControlOrigins.map.get(slug.trim().toLowerCase()) ?? defaultOrigin
 }
 
 function loadLocalBetterSqliteCtor(): BetterSqliteCtor | null {

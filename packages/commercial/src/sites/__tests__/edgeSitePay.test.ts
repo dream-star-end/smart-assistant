@@ -840,4 +840,56 @@ describe('OCV5-1172 Edge site pay security (#07/#09), ctx.pay IPC, and oc-site d
       await devSrv.close()
     }
   })
+
+  test('control-origins.json routes overridden slug to its control plane without affecting default slugs', async () => {
+    const overrideHits: string[] = []
+    const altControl = createServer((req, res) => {
+      overrideHits.push(`${req.method ?? 'GET'} ${req.url ?? '/'}`)
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
+      res.end(
+        JSON.stringify({
+          order: {
+            orderNo: 'sp_alt_1',
+            status: 'paid',
+            amountCents: 100,
+            title: 'Alt Control Order',
+            checkoutUrl: 'https://alt-control.example/sites/pay/sp_alt_1',
+            expiresAt: '2026-12-11T12:00:00.000Z',
+            paidAt: '2026-12-11T11:01:00.000Z',
+          },
+        }),
+      )
+    })
+    await new Promise<void>((r) => altControl.listen(0, '127.0.0.1', () => r()))
+    const altAddr = altControl.address()
+    const altPort = typeof altAddr === 'object' && altAddr ? altAddr.port : 0
+    const overrideFile = join(workDir, 'edge-data', 'control-origins.json')
+    try {
+      const { writeFileSync } = await import('node:fs')
+      writeFileSync(
+        overrideFile,
+        JSON.stringify({
+          payshop: `http://127.0.0.1:${altPort}`,
+          evil: 'javascript:alert(1)',
+        }),
+        'utf8',
+      )
+      const res = await sendHttp({
+        port: edgePort,
+        method: 'GET',
+        path: '/__oc_site_pay/orders/sp_alt_1',
+        headers: { Host: 'payshop.sites.test' },
+      })
+      assert.equal(res.status, 200, res.text)
+      assert.equal(overrideHits.length, 1)
+      assert.ok(overrideHits[0]!.includes('/api/sites/payshop/pay/runtime/orders/sp_alt_1'))
+      const parsed = JSON.parse(res.text) as { order: { orderNo: string; status: string } }
+      assert.equal(parsed.order.orderNo, 'sp_alt_1')
+      assert.equal(parsed.order.status, 'paid')
+    } finally {
+      rmSync(overrideFile, { force: true })
+      await new Promise<void>((r) => altControl.close(() => r()))
+    }
+  })
 })
