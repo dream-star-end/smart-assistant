@@ -3,6 +3,8 @@ import { apiRequestStatusLabel, ledgerReasonLabel, ledgerReasonView, ledgerRowVi
 
 describe("ledgerReasonView（审计 SET-16：未知 reason 显示「其他」并保留原值）", () => {
   test("已知 reason → 中文标签，raw 为 null", () => {
+    expect(ledgerReasonView("flow_media")).toEqual({ label: "Google Flow 创作", raw: null });
+    expect(ledgerReasonView("media_studio")).toEqual({ label: "媒体工作台", raw: null });
     expect(ledgerReasonView("topup")).toEqual({ label: "充值到账", raw: null });
     expect(ledgerReasonView("usage_charge")).toEqual({ label: "对话扣费", raw: null });
   });

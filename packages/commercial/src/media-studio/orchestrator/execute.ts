@@ -15,6 +15,7 @@ import { type StudioTask, finishStudioTask, retryStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import { bookTaskCharge, overBudget } from './budget.js'
 import { bookDirectorCharge, resettleStored } from './directorCharge.js'
+import { selectProjectMedia } from './mediaSelection.js'
 import { directorModelOf } from './directorModel.js'
 import { type ComposeRunnerLike, composePayload, failCompose, runCompose } from './compose.js'
 import { LeaseLostError, withLease } from './lease.js'
@@ -78,26 +79,29 @@ async function projectOf(pool: Pool, projectId: string) {
 // ── plan ────────────────────────────────────────────────────────────────────────────────────────
 
 /** Rough cost of the whole plan from the registry's own estimates (the model never prices). */
-function estimatePlan(
+export function estimatePlan(
   plan: StudioPlan,
   providers: ProviderRegistry,
   user: { id: string },
   aspect: MediaRequest['aspect'],
+  settings?: Record<string, unknown>,
 ): bigint {
-  const first = (
-    op: Parameters<ProviderRegistry['candidates']>[1],
-    kind: Parameters<ProviderRegistry['candidates']>[0],
-  ) => providers.candidates(kind, op, user, { includeOffline: true })[0]
-  const img = first('image.generate', 'image')
-  const vid = first('video.from_image', 'video')
-  const tts = first('voice.tts', 'voice')
+  const img = selectProjectMedia(providers, user, 'image.generate', settings)
+  const vid = selectProjectMedia(providers, user, 'video.from_image', settings)
+  const tts = selectProjectMedia(providers, user, 'voice.tts')?.provider
   let total = 0n
   if (img)
     total +=
-      img.estimateMaxCost({ op: 'image.generate', aspect }) *
+      img.provider.estimateMaxCost({ op: 'image.generate', aspect, model: img.model }) *
       BigInt(plan.bible.length + plan.shots.length)
   if (vid)
-    total += vid.estimateMaxCost({ op: 'video.from_image', aspect }) * BigInt(plan.shots.length)
+    for (const shot of plan.shots)
+      total += vid.provider.estimateMaxCost({
+        op: 'video.from_image',
+        aspect,
+        model: vid.model,
+        durationSec: shot.durationSec,
+      })
   if (tts)
     for (const s of plan.shots)
       if (s.dialogue) total += tts.estimateMaxCost({ op: 'voice.tts', text: s.dialogue })
@@ -294,7 +298,7 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
     return
   }
 
-  const estimate = estimatePlan(plan, deps.providers, user, p.aspect)
+  const estimate = estimatePlan(plan, deps.providers, user, p.aspect, p.settings)
   await withLease(deps.pool, task, async (c) => {
     signal.throwIfAborted()
     const status = await c.query<{ status: string }>(

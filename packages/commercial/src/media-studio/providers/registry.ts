@@ -58,6 +58,8 @@ export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
   { id: 'gpt-image', adapter: 'gpt-image', enabled: true, priority: 10 },
   { id: 'muse-image', adapter: 'muse-image', enabled: true, priority: 20 },
   { id: 'muse-video', adapter: 'muse-video', enabled: true, priority: 10 },
+  { id: 'flow-image', adapter: 'flow-image', enabled: true, priority: 30 },
+  { id: 'flow-video', adapter: 'flow-video', enabled: true, priority: 20 },
   { id: 'minimax-speech', adapter: 'minimax-speech', enabled: true, priority: 10 },
   // Music: no default *generation* provider (user decision 2026-10-23 09:44). The curated catalog and
   // the user's own tracks are sources, not paid services (MUSIC-PLAN, approved 14:11).
@@ -89,6 +91,8 @@ export interface AdapterFactory<D = unknown> {
   label: string
   /** Every model the adapter knows (may depend on deps, e.g. the Image 2 allowlist); config can only narrow it. */
   models(deps: D): readonly ModelInfo[]
+  /** Optional services may opt into the default catalog only when installed. */
+  includeByDefault?(deps: D): boolean
   optionsSchema?: z.ZodType
   /**
    * Key used when the entry names neither keyFile nor keyEnv. Return undefined when the adapter
@@ -383,6 +387,8 @@ export function createProviderRegistry<D>(input: {
       )
       continue
     }
+    if (input.entries === null && factory.includeByDefault?.(input.deps as never) === false)
+      continue
     const label = e.label ?? factory.label
     const models = narrowModels(factory.models(input.deps as never), e, input.warn)
     const unavailable = (why: ProviderStatus) =>
@@ -463,7 +469,11 @@ export function createProviderRegistry<D>(input: {
               label: p.label,
               state: st.state,
               ...(st.reason ? { reason: st.reason } : {}),
-              models: p.models().map((m) => ({ ...m, ops: [...m.ops] })),
+              models: p.models().map((m) => ({
+                ...m,
+                ops: [...m.ops],
+                ...(m.pricing ? { pricing: { ...m.pricing } } : {}),
+              })),
             }
           })
           if (list.length === 0) {

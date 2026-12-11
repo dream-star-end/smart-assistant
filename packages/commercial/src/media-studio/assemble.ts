@@ -11,6 +11,7 @@ import { parseImageModelPolicy } from '../billing/imageModels.js'
 import type { PreCheckRedis } from '../billing/preCheck.js'
 import type { CommercialConfig } from '../config.js'
 import { configRegistry } from '../configRegistry/index.js'
+import type { FlowBridgeHub } from '../flow/hub.js'
 import { rootLogger } from '../logging/logger.js'
 import { resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
 import type { MuseBridgeHub } from '../muse/hub.js'
@@ -30,6 +31,7 @@ export const STUDIO_DEFAULT_ROOT = '/var/lib/openclaude-v5/studio'
 export interface StudioProviderServices {
   preCheckRedis?: PreCheckRedis
   museHub?: MuseBridgeHub
+  flowHub?: FlowBridgeHub
 }
 
 function providerDeps(
@@ -38,7 +40,7 @@ function providerDeps(
   services: StudioProviderServices,
   warn: (msg: string) => void,
 ): BuiltinAdapterDeps {
-  const deps: BuiltinAdapterDeps = { pool }
+  const deps: BuiltinAdapterDeps = { pool, flowHub: services.flowHub }
   if (services.preCheckRedis) {
     const policy = parseImageModelPolicy(process.env, warn)
     deps.image2 = {

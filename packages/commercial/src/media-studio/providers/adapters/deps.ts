@@ -4,6 +4,7 @@
 import type { Pool } from 'pg'
 import type { Image2RunInput, Image2RunResult } from '../../../billing/image2Run.js'
 import type { ImageModelPolicy } from '../../../billing/imageModels.js'
+import type { FlowBridgeHub } from '../../../flow/hub.js'
 import type {
   MiniMaxClientDeps,
   cloneVoice,
@@ -27,6 +28,10 @@ export interface BuiltinAdapterDeps {
     policy: ImageModelPolicy
     run(input: Image2RunInput): Promise<Image2RunResult>
   }
+  flowHub?: Pick<
+    FlowBridgeHub,
+    'bridgeOnline' | 'isAllowed' | 'pricingSummary' | 'submit' | 'view' | 'fileFor'
+  >
   muse?: {
     hub: Pick<MuseBridgeHub, 'bridgeOnline' | 'isAllowed' | 'submit' | 'view' | 'fileFor'>
     prices: { image: bigint; video: bigint }

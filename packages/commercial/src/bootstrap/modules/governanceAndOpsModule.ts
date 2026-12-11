@@ -282,6 +282,7 @@ export function buildRegisterCommercialResult(
     closeMusePublic: mediaAndGoal.closeMusePublic,
     stopStudioOrchestrator: ctx.stopStudioOrchestrator,
     museHub: mediaAndGoal.museHub,
+    flowHub: mediaAndGoal.flowHub,
     voiceTranscribeHandler: ctx.voiceTranscribeHandler!,
     userChatBridge: ctx.userChatBridge!,
     cursorExternalRoute: ctx.cursorExternalRoute,

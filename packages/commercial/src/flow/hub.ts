@@ -1,0 +1,973 @@
+// Google Flow media bridge — hub state machine & job scheduler (OCV5-1206).
+//
+// Coordinates container/Studio submissions with one or more connected `flow_bridge.py` workers:
+//   queued -> dispatched -> running -> succeeded | failed | cancelled
+//
+// Billing guarantee: admission checks spendable balance against estimated credits + open jobs,
+// never holds funds upfront; atomic debit happens once inside `billing.settle()` when a job
+// finishes cleanly and its uploaded media bytes pass SHA-256 + magic-number MIME checks.
+
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { type Logger, rootLogger } from '../logging/logger.js'
+import type { FlowBilling } from './billing.js'
+import {
+  type FlowAllowedUids,
+  type FlowAspect,
+  FlowError,
+  type FlowJobStatus,
+  type FlowKind,
+  FLOW_LIMITS,
+  type FlowMode,
+  type FlowSubmission,
+  sha256Hex,
+  sniffMime,
+} from './protocol.js'
+import type { FlowFileRecord, FlowStore } from './store.js'
+
+const SESSION_STALE_MS = 60_000
+const DISPATCH_ACK_TIMEOUT_MS = 35_000
+const HEARTBEAT_TIMEOUT_MS = 90_000
+const TICK_INTERVAL_MS = 5_000
+const RESULT_RETENTION_MS = 2 * 60 * 60 * 1000
+
+export type FlowSessionCheck = 'ok' | 'superseded' | 'unknown'
+
+export interface FlowWireSourceRef {
+  idx: number
+  mime: string
+  bytes: number
+  sha256: string
+  role?: 'initial_frame' | 'end_frame' | 'ref'
+}
+
+export interface FlowWireJob {
+  job_id: string
+  job_nonce: string
+  kind: FlowKind
+  mode: FlowMode
+  model: string
+  prompt: string
+  aspect: FlowAspect
+  duration_sec: number | null
+  max_flow_credits: number
+  timeout_sec: number
+  source_refs: FlowWireSourceRef[]
+}
+
+export interface FlowJobView {
+  job_id: string
+  kind: FlowKind
+  mode: FlowMode | null
+  model: string | null
+  aspect: string | null
+  duration_sec: number | null
+  status: FlowJobStatus
+  queue_position: number | null
+  queue_depth: number
+  error_code: string | null
+  upstream_error_code: string | null
+  files: Array<{ idx: number; mime: string; bytes: number; sha256: string }>
+  flow_media_ids: string[]
+  flow_project_id: string | null
+  flow_credits: number | null
+  price_credits: number | null
+  cost_credits: number | null
+  debited_credits: number | null
+}
+
+export interface FlowResultBody {
+  job_nonce: string
+  ok: boolean
+  error_code?: string
+  upstream_error_code?: string
+  flow_credits?: number | null
+  flow_media_ids?: string[]
+  flow_project_id?: string | null
+  files?: Array<{ idx: number; mime: string; bytes: number; sha256: string; chunks: number }>
+}
+
+export interface FlowBridgeHubOptions {
+  store: FlowStore
+  billing: FlowBilling
+  stateRoot: string
+  allowedUids: FlowAllowedUids
+  concurrency: number
+  queueMax: number
+  queueWaitMs: number
+  userInflightMax: number
+  quotas: {
+    imagePerHour: number
+    imagePerDay: number
+    videoPerHour: number
+    videoPerDay: number
+  }
+  orphanGraceMs: number
+  logger?: Logger
+}
+
+interface BridgeSession {
+  sessionId: string
+  credentialId: string
+  bridgeVersion: string
+  hostnameHash: string | null
+  maxConcurrency: number
+  profiles: string[]
+  lastSeenAt: number
+  activeJobs: Set<string>
+}
+
+interface PollWaiter {
+  sessionId: string
+  resolve: (job: FlowWireJob | null) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface LiveJob {
+  id: string
+  userId: string
+  containerId: string | null
+  spec: FlowSubmission
+  estimatedFlowCredits: number
+  priceCredits: bigint
+  status: FlowJobStatus
+  nonce: string | null
+  sessionId: string | null
+  credentialId: string | null
+  queuedAt: number
+  dispatchedAt: number | null
+  startedAt: number | null
+  lastHeartbeatAt: number | null
+  finishedAt: number | null
+  errorCode: string | null
+  upstreamErrorCode: string | null
+  files: FlowFileRecord[]
+  filePaths: string[]
+  flowMediaIds: string[]
+  flowProjectId: string | null
+  flowCredits: number | null
+  costCredits: bigint | null
+  debitedCredits: bigint | null
+  /** Staged chunks: fileIdx -> Map<chunkIdx, Buffer> */
+  chunks: Map<number, Map<number, Buffer>>
+  waiters: Set<() => void>
+}
+
+export function deterministicFlowJobId(executionKey: string): string {
+  const h = createHash('sha256').update(`oc-flow-v1:${executionKey}`).digest('hex')
+  return `fj_${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
+export class FlowBridgeHub {
+  private readonly store: FlowStore
+  private readonly billing: FlowBilling
+  private readonly stateRoot: string
+  private readonly allowedUids: FlowAllowedUids
+  private readonly concurrency: number
+  private readonly queueMax: number
+  private readonly queueWaitMs: number
+  private readonly userInflightMax: number
+  private readonly quotas: FlowBridgeHubOptions['quotas']
+  private readonly orphanGraceMs: number
+  private readonly log: Logger
+
+  private readonly sessions = new Map<string, BridgeSession>()
+  private readonly credSession = new Map<string, string>()
+  private readonly superseded = new Set<string>()
+  private readonly pollWaiters: PollWaiter[] = []
+  private readonly jobs = new Map<string, LiveJob>()
+  private readonly queue: string[] = []
+  private tickTimer: ReturnType<typeof setInterval> | null = null
+  private stopped = false
+
+  constructor(opts: FlowBridgeHubOptions) {
+    this.store = opts.store
+    this.billing = opts.billing
+    this.stateRoot = opts.stateRoot
+    this.allowedUids = opts.allowedUids
+    this.concurrency = Math.max(1, opts.concurrency)
+    this.queueMax = Math.max(1, opts.queueMax)
+    this.queueWaitMs = Math.max(10_000, opts.queueWaitMs)
+    this.userInflightMax = Math.max(1, opts.userInflightMax)
+    this.quotas = opts.quotas
+    this.orphanGraceMs = Math.max(0, opts.orphanGraceMs)
+    this.log = (opts.logger ?? rootLogger).child({ subsys: 'flowHub' })
+  }
+
+  async start(): Promise<void> {
+    await mkdir(join(this.stateRoot, 'files'), { recursive: true })
+    const cleaned = await this.store.failOrphans(this.orphanGraceMs, [])
+    if (cleaned > 0) this.log.info('flow_orphans_cleaned', { cleaned })
+    this.tickTimer = setInterval(() => {
+      this.tick().catch((err) => {
+        this.log.warn('flow_tick_error', { error: err instanceof Error ? err.message : String(err) })
+      })
+    }, TICK_INTERVAL_MS)
+    this.tickTimer.unref?.()
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer)
+      this.tickTimer = null
+    }
+    while (this.pollWaiters.length > 0) {
+      const w = this.pollWaiters.shift()!
+      clearTimeout(w.timer)
+      w.resolve(null)
+    }
+    const openJobs = [...this.jobs.values()].filter(
+      (j) => j.status === 'queued' || j.status === 'dispatched' || j.status === 'running',
+    )
+    for (const job of openJobs) {
+      await this.terminateJob(job, 'failed', 'FLOW_MASTER_RESTARTED', null)
+    }
+  }
+
+  isAllowed(userId: string): boolean {
+    if (this.allowedUids === 'all') return true
+    return this.allowedUids.has(userId)
+  }
+
+  bridgeOnline(): boolean {
+    const now = Date.now()
+    for (const s of this.sessions.values()) {
+      if (now - s.lastSeenAt <= SESSION_STALE_MS) return true
+    }
+    return false
+  }
+
+  activeJobCount(): number {
+    let n = 0
+    for (const j of this.jobs.values()) {
+      if (j.status === 'queued' || j.status === 'dispatched' || j.status === 'running') n++
+    }
+    return n
+  }
+
+  pricingSummary() {
+    return {
+      credit_multiplier: this.billing.pricing.multiplier,
+      image_price_credits: this.billing.pricing.imagePriceCredits,
+      max_video_flow_credits: this.billing.pricing.maxVideoFlowCredits,
+      video_examples: {
+        'omni-1.2-flash_per_sec_credits': 3 * this.billing.pricing.multiplier,
+        'omni-1.2-flash_5s_credits': 15 * this.billing.pricing.multiplier,
+        'veo-lite_clip_max_credits': 10 * this.billing.pricing.multiplier,
+      },
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bridge-facing lifecycle
+  // ---------------------------------------------------------------------------
+
+  async hello(input: {
+    credentialId: string
+    bridgeVersion: string
+    hostnameHash: string | null
+    maxConcurrency?: number
+    profiles?: string[]
+  }): Promise<{
+    session_id: string
+    poll_hold_sec: number
+    heartbeat_sec: number
+    max_concurrency: number
+    limits: typeof FLOW_LIMITS
+  }> {
+    const prev = this.credSession.get(input.credentialId)
+    if (prev && this.sessions.has(prev)) {
+      this.sessions.delete(prev)
+      this.superseded.add(prev)
+      if (this.superseded.size > 256) {
+        const first = this.superseded.values().next().value
+        if (first) this.superseded.delete(first)
+      }
+      this.cancelWaitersForSession(prev)
+    }
+    const sessionId = `fbs_${randomBytes(16).toString('hex')}`
+    const maxConcurrency = Math.max(
+      1,
+      Math.min(this.concurrency, Math.floor(input.maxConcurrency ?? 1)),
+    )
+    this.sessions.set(sessionId, {
+      sessionId,
+      credentialId: input.credentialId,
+      bridgeVersion: input.bridgeVersion,
+      hostnameHash: input.hostnameHash,
+      maxConcurrency,
+      profiles: input.profiles ?? [],
+      lastSeenAt: Date.now(),
+      activeJobs: new Set(),
+    })
+    this.credSession.set(input.credentialId, sessionId)
+    await this.store.touchCredential(input.credentialId, input.bridgeVersion, input.hostnameHash)
+    this.log.info('flow_bridge_hello', {
+      credentialId: input.credentialId,
+      sessionId,
+      bridgeVersion: input.bridgeVersion,
+      maxConcurrency,
+    })
+    return {
+      session_id: sessionId,
+      poll_hold_sec: FLOW_LIMITS.poll_hold_sec,
+      heartbeat_sec: FLOW_LIMITS.heartbeat_sec,
+      max_concurrency: maxConcurrency,
+      limits: FLOW_LIMITS,
+    }
+  }
+
+  checkSession(sessionId: string, credentialId?: string): FlowSessionCheck {
+    if (this.superseded.has(sessionId)) return 'superseded'
+    const sess = this.sessions.get(sessionId)
+    if (!sess) return 'unknown'
+    if (credentialId && sess.credentialId !== credentialId) return 'unknown'
+    sess.lastSeenAt = Date.now()
+    return 'ok'
+  }
+
+  private runningTotal(): number {
+    let n = 0
+    for (const j of this.jobs.values()) {
+      if (j.status === 'dispatched' || j.status === 'running') n++
+    }
+    return n
+  }
+
+  private canDispatchTo(sess: BridgeSession): boolean {
+    if (this.stopped) return false
+    if (this.runningTotal() >= this.concurrency) return false
+    if (sess.activeJobs.size >= sess.maxConcurrency) return false
+    return true
+  }
+
+  private nextQueuedForSession(sess: BridgeSession): FlowWireJob | null {
+    if (!this.canDispatchTo(sess)) return null
+    while (this.queue.length > 0) {
+      const id = this.queue.shift()!
+      const job = this.jobs.get(id)
+      if (!job || job.status !== 'queued') continue
+      const nonce = randomBytes(16).toString('hex')
+      job.status = 'dispatched'
+      job.nonce = nonce
+      job.sessionId = sess.sessionId
+      job.credentialId = sess.credentialId
+      job.dispatchedAt = Date.now()
+      sess.activeJobs.add(job.id)
+      void this.store.markDispatched(job.id, sess.credentialId).catch((err) => {
+        this.log.warn('flow_mark_dispatched_failed', {
+          jobId: job.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+      this.notifyWaiters(job)
+      return this.toWireJob(job, nonce)
+    }
+    return null
+  }
+
+  private toWireJob(job: LiveJob, nonce: string): FlowWireJob {
+    return {
+      job_id: job.id,
+      job_nonce: nonce,
+      kind: job.spec.kind,
+      mode: job.spec.mode,
+      model: job.spec.model,
+      prompt: job.spec.prompt,
+      aspect: job.spec.aspect,
+      duration_sec: job.spec.durationSec,
+      max_flow_credits:
+        job.spec.kind === 'video'
+          ? Math.min(this.billing.pricing.maxVideoFlowCredits, Math.max(1, job.estimatedFlowCredits))
+          : 0,
+      timeout_sec: job.spec.timeoutSec,
+      source_refs: job.spec.sources.map((s, idx) => ({
+        idx,
+        mime: s.mime,
+        bytes: s.bytes.length,
+        sha256: s.sha256,
+        ...(s.role ? { role: s.role } : {}),
+      })),
+    }
+  }
+
+  async poll(sessionId: string, holdMs: number, signal?: AbortSignal): Promise<FlowWireJob | null> {
+    const sess = this.sessions.get(sessionId)
+    if (!sess) throw new FlowError(400, 'SESSION_UNKNOWN', 'unknown bridge session')
+    sess.lastSeenAt = Date.now()
+
+    const immediate = this.nextQueuedForSession(sess)
+    if (immediate) return immediate
+    if (holdMs <= 0 || this.stopped) return null
+
+    return new Promise<FlowWireJob | null>((resolve) => {
+      const cleanup = () => {
+        const idx = this.pollWaiters.indexOf(waiter)
+        if (idx >= 0) this.pollWaiters.splice(idx, 1)
+        clearTimeout(waiter.timer)
+      }
+      const waiter: PollWaiter = {
+        sessionId,
+        resolve: (job) => {
+          cleanup()
+          resolve(job)
+        },
+        timer: setTimeout(() => {
+          cleanup()
+          resolve(null)
+        }, holdMs),
+      }
+      if (signal) {
+        if (signal.aborted) {
+          clearTimeout(waiter.timer)
+          resolve(null)
+          return
+        }
+        signal.addEventListener(
+          'abort',
+          () => {
+            cleanup()
+            resolve(null)
+          },
+          { once: true },
+        )
+      }
+      this.pollWaiters.push(waiter)
+    })
+  }
+
+  undeliverable(jobId: string, nonce: string): void {
+    const job = this.jobs.get(jobId)
+    if (!job || job.nonce !== nonce || job.status !== 'dispatched') return
+    if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
+    job.status = 'queued'
+    job.nonce = null
+    job.sessionId = null
+    job.dispatchedAt = null
+    this.queue.unshift(job.id)
+    this.dispatchQueued()
+  }
+
+  private cancelWaitersForSession(sessionId: string): void {
+    for (let i = this.pollWaiters.length - 1; i >= 0; i--) {
+      if (this.pollWaiters[i].sessionId === sessionId) {
+        const w = this.pollWaiters.splice(i, 1)[0]
+        clearTimeout(w.timer)
+        w.resolve(null)
+      }
+    }
+  }
+
+  private dispatchQueued(): void {
+    if (this.queue.length === 0 || this.pollWaiters.length === 0) return
+    for (let i = 0; i < this.pollWaiters.length; ) {
+      const w = this.pollWaiters[i]
+      const sess = this.sessions.get(w.sessionId)
+      if (!sess) {
+        this.pollWaiters.splice(i, 1)
+        clearTimeout(w.timer)
+        w.resolve(null)
+        continue
+      }
+      const next = this.nextQueuedForSession(sess)
+      if (next) {
+        w.resolve(next)
+      } else {
+        i++
+      }
+      if (this.queue.length === 0) break
+    }
+  }
+
+  requireAssignment(jobId: string, nonce: string, sessionId: string): LiveJob {
+    const job = this.jobs.get(jobId)
+    if (!job || job.nonce !== nonce || job.sessionId !== sessionId) {
+      throw new FlowError(410, 'JOB_GONE', 'job is no longer assigned to this bridge session')
+    }
+    if (job.status !== 'dispatched' && job.status !== 'running') {
+      throw new FlowError(410, 'JOB_GONE', `job already finished (${job.status})`)
+    }
+    return job
+  }
+
+  sourceFor(jobId: string, nonce: string, sessionId: string, idx: number) {
+    const job = this.requireAssignment(jobId, nonce, sessionId)
+    const src = job.spec.sources[idx]
+    if (!src) throw new FlowError(404, 'SOURCE_NOT_FOUND', `source ${idx} not found`)
+    return src
+  }
+
+  async heartbeat(jobId: string, nonce: string, sessionId: string): Promise<{ cancel: boolean }> {
+    const job = this.jobs.get(jobId)
+    if (!job || job.nonce !== nonce || job.sessionId !== sessionId) {
+      return { cancel: true }
+    }
+    const sess = this.sessions.get(sessionId)
+    if (sess) sess.lastSeenAt = Date.now()
+
+    if (job.status === 'cancelled') return { cancel: true }
+    if (job.status !== 'dispatched' && job.status !== 'running') return { cancel: true }
+
+    job.lastHeartbeatAt = Date.now()
+    if (job.status === 'dispatched') {
+      job.status = 'running'
+      job.startedAt = Date.now()
+      if (job.credentialId) {
+        await this.store.markRunning(job.id, job.credentialId)
+      }
+      this.notifyWaiters(job)
+    }
+    return { cancel: false }
+  }
+
+  async putChunk(
+    jobId: string,
+    nonce: string,
+    sessionId: string,
+    fileIdx: number,
+    chunkIdx: number,
+    data: Buffer,
+    expectedSha256: string,
+  ): Promise<void> {
+    const job = this.requireAssignment(jobId, nonce, sessionId)
+    if (fileIdx < 0 || fileIdx >= FLOW_LIMITS.max_result_files) {
+      throw new FlowError(400, 'FLOW_INVALID_CHUNK', 'file index out of range')
+    }
+    if (chunkIdx < 0 || chunkIdx > 128) {
+      throw new FlowError(400, 'FLOW_INVALID_CHUNK', 'chunk index out of range')
+    }
+    if (data.length === 0 || data.length > FLOW_LIMITS.chunk_max_bytes) {
+      throw new FlowError(400, 'FLOW_INVALID_CHUNK', 'chunk size out of range')
+    }
+    const actualSha = sha256Hex(data)
+    if (actualSha !== expectedSha256.toLowerCase()) {
+      throw new FlowError(400, 'FLOW_CHUNK_CORRUPT', 'chunk sha256 mismatch')
+    }
+    let fileChunks = job.chunks.get(fileIdx)
+    if (!fileChunks) {
+      fileChunks = new Map()
+      job.chunks.set(fileIdx, fileChunks)
+    }
+    fileChunks.set(chunkIdx, data)
+    job.lastHeartbeatAt = Date.now()
+  }
+
+  async result(jobId: string, sessionId: string, body: FlowResultBody): Promise<void> {
+    const job = this.requireAssignment(jobId, body.job_nonce, sessionId)
+    const sess = this.sessions.get(sessionId)
+    if (sess) sess.lastSeenAt = Date.now()
+
+    if (!body.ok) {
+      const code = (body.error_code ?? 'FLOW_FAILED').trim() || 'FLOW_FAILED'
+      const upstream = body.upstream_error_code?.trim() || null
+      await this.terminateJob(job, 'failed', code, upstream)
+      return
+    }
+
+    const declared = body.files ?? []
+    if (declared.length === 0 || declared.length > FLOW_LIMITS.max_result_files) {
+      await this.terminateJob(job, 'failed', 'FLOW_RESULT_INVALID', 'missing result files')
+      return
+    }
+
+    // Reassemble uploaded chunks, verify SHA-256 and magic-number MIME, write to stateRoot.
+    const writtenPaths: string[] = []
+    const records: FlowFileRecord[] = []
+    const jobDir = join(this.stateRoot, 'files', job.id)
+    await mkdir(jobDir, { recursive: true })
+
+    try {
+      for (const spec of declared) {
+        const chunkMap = job.chunks.get(spec.idx)
+        if (!chunkMap || chunkMap.size !== spec.chunks) {
+          throw new FlowError(400, 'FLOW_RESULT_INCOMPLETE', `missing chunks for file ${spec.idx}`)
+        }
+        const parts: Buffer[] = []
+        let total = 0
+        for (let c = 0; c < spec.chunks; c++) {
+          const buf = chunkMap.get(c)
+          if (!buf) {
+            throw new FlowError(400, 'FLOW_RESULT_INCOMPLETE', `missing chunk ${c} for file ${spec.idx}`)
+          }
+          total += buf.length
+          if (total > FLOW_LIMITS.result_max_bytes) {
+            throw new FlowError(400, 'FLOW_RESULT_TOO_LARGE', 'result file exceeds max size')
+          }
+          parts.push(buf)
+        }
+        const full = Buffer.concat(parts, total)
+        if (full.length !== spec.bytes || sha256Hex(full) !== spec.sha256.toLowerCase()) {
+          throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `file ${spec.idx} checksum mismatch`)
+        }
+        const detectedMime = sniffMime(full)
+        if (!detectedMime) {
+          throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `file ${spec.idx} unrecognized media format`)
+        }
+        if (job.spec.kind === 'image' && !detectedMime.startsWith('image/')) {
+          throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `expected image, got ${detectedMime}`)
+        }
+        if (job.spec.kind === 'video' && !detectedMime.startsWith('video/')) {
+          throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `expected video, got ${detectedMime}`)
+        }
+        const ext = detectedMime.split('/')[1] === 'jpeg' ? 'jpg' : detectedMime.split('/')[1]
+        const tmpPath = join(jobDir, `file_${spec.idx}.${ext}.tmp`)
+        const finalPath = join(jobDir, `file_${spec.idx}.${ext}`)
+        const fh = await open(tmpPath, 'w', 0o600)
+        try {
+          await fh.writeFile(full)
+          await fh.sync()
+        } finally {
+          await fh.close()
+        }
+        await rename(tmpPath, finalPath)
+        writtenPaths.push(finalPath)
+        records.push({ mime: detectedMime, bytes: full.length, sha256: spec.sha256.toLowerCase() })
+      }
+    } catch (err) {
+      await rm(jobDir, { recursive: true, force: true }).catch((rmErr) => {
+        this.log.warn('flow_cleanup_failed', {
+          jobId: job.id,
+          error: rmErr instanceof Error ? rmErr.message : String(rmErr),
+        })
+      })
+      const code = err instanceof FlowError ? err.code : 'FLOW_RESULT_CORRUPT'
+      await this.terminateJob(job, 'failed', code, err instanceof Error ? err.message : String(err))
+      if (err instanceof FlowError) throw err
+      return
+    }
+
+    // Atomic settlement: marks DB row `succeeded` + debits 1 Flow credit = 10 platform credits (or 10/image).
+    const settled = await this.billing.settle({
+      jobId: job.id,
+      userId: job.userId,
+      kind: job.spec.kind,
+      model: job.spec.model,
+      durationSec: job.spec.durationSec,
+      reportedFlowCredits: body.flow_credits ?? null,
+      estimatedFlowCredits: job.estimatedFlowCredits,
+      files: records,
+      flowMediaIds: body.flow_media_ids ?? [],
+      flowProjectId: body.flow_project_id ?? null,
+    })
+
+    if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
+    job.status = 'succeeded'
+    job.files = records
+    job.filePaths = writtenPaths
+    job.flowMediaIds = body.flow_media_ids ?? []
+    job.flowProjectId = body.flow_project_id ?? null
+    job.flowCredits = settled.flowCredits
+    job.costCredits = settled.costCredits
+    job.debitedCredits = settled.debitedCredits
+    job.finishedAt = Date.now()
+    job.chunks.clear()
+    this.notifyWaiters(job)
+    this.dispatchQueued()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Container / Media Studio-facing lifecycle
+  // ---------------------------------------------------------------------------
+
+  async submit(
+    userId: string,
+    containerId: string | null,
+    spec: FlowSubmission,
+    opts?: { jobId?: string },
+  ): Promise<string> {
+    if (!this.isAllowed(userId)) {
+      throw new FlowError(403, 'FLOW_NOT_ENABLED', 'Google Flow is not enabled for this account')
+    }
+    if (!this.bridgeOnline()) {
+      throw new FlowError(503, 'FLOW_BRIDGE_OFFLINE', 'Google Flow bridge is offline', true)
+    }
+
+    // Idempotent return when deterministic jobId already exists for this user.
+    if (opts?.jobId) {
+      const existing = this.jobs.get(opts.jobId)
+      if (existing && existing.userId === userId) return existing.id
+      const fromDb = await this.store.findJob(userId, opts.jobId)
+      if (fromDb) return fromDb.id
+    }
+
+    const quote = this.billing.quote({
+      kind: spec.kind,
+      model: spec.model,
+      durationSec: spec.durationSec,
+    })
+    if (spec.kind === 'video' && quote.estimatedFlowCredits > this.billing.pricing.maxVideoFlowCredits) {
+      throw new FlowError(
+        400,
+        'FLOW_QUOTE_EXCEEDS_CAP',
+        `estimated Flow credits (${quote.estimatedFlowCredits}) exceeds limit (${this.billing.pricing.maxVideoFlowCredits})`,
+      )
+    }
+
+    // Per-user inflight cap + site queue cap.
+    let userInflight = 0
+    for (const j of this.jobs.values()) {
+      if (
+        j.userId === userId &&
+        (j.status === 'queued' || j.status === 'dispatched' || j.status === 'running')
+      ) {
+        userInflight++
+      }
+    }
+    if (userInflight >= this.userInflightMax) {
+      throw new FlowError(429, 'FLOW_BUSY', 'too many in-flight Flow jobs for this account', true)
+    }
+    if (this.queue.length >= this.queueMax) {
+      throw new FlowError(429, 'FLOW_BUSY', 'Google Flow queue is full; retry shortly', true)
+    }
+
+    // Per-user hourly/daily quota check.
+    const recent = await this.store.countRecent(userId, spec.kind)
+    const hourCap = spec.kind === 'image' ? this.quotas.imagePerHour : this.quotas.videoPerHour
+    const dayCap = spec.kind === 'image' ? this.quotas.imagePerDay : this.quotas.videoPerDay
+    if (recent.hour >= hourCap) {
+      throw new FlowError(429, 'FLOW_QUOTA_HOURLY', `hourly Flow ${spec.kind} quota reached (${hourCap})`, true)
+    }
+    if (recent.day >= dayCap) {
+      throw new FlowError(429, 'FLOW_QUOTA_DAILY', `daily Flow ${spec.kind} quota reached (${dayCap})`, false)
+    }
+
+    // Spendable balance check (this quote + open jobs). Nothing is held upfront.
+    const open = await this.store.openCredits(userId)
+    await this.billing.ensureBalance(userId, open + quote.estimatedPlatformCredits)
+
+    const id = opts?.jobId ?? `fj_${randomUUID()}`
+    await this.store.insertJob({
+      id,
+      userId,
+      containerId,
+      sessionKey: spec.sessionKey ?? null,
+      kind: spec.kind,
+      mode: spec.mode,
+      model: spec.model,
+      aspect: spec.aspect,
+      durationSec: spec.durationSec,
+      promptSha256: sha256Hex(spec.prompt),
+      sourceCount: spec.sources.length,
+      priceCredits: quote.estimatedPlatformCredits,
+    })
+
+    const live: LiveJob = {
+      id,
+      userId,
+      containerId,
+      spec,
+      estimatedFlowCredits: quote.estimatedFlowCredits,
+      priceCredits: quote.estimatedPlatformCredits,
+      status: 'queued',
+      nonce: null,
+      sessionId: null,
+      credentialId: null,
+      queuedAt: Date.now(),
+      dispatchedAt: null,
+      startedAt: null,
+      lastHeartbeatAt: null,
+      finishedAt: null,
+      errorCode: null,
+      upstreamErrorCode: null,
+      files: [],
+      filePaths: [],
+      flowMediaIds: [],
+      flowProjectId: null,
+      flowCredits: null,
+      costCredits: null,
+      debitedCredits: null,
+      chunks: new Map(),
+      waiters: new Set(),
+    }
+    this.jobs.set(id, live)
+    this.queue.push(id)
+    this.dispatchQueued()
+    return id
+  }
+
+  async view(userId: string, jobId: string, waitMs: number): Promise<FlowJobView | null> {
+    const live = this.jobs.get(jobId)
+    if (live) {
+      if (live.userId !== userId) return null
+      if (
+        waitMs > 0 &&
+        (live.status === 'queued' || live.status === 'dispatched' || live.status === 'running')
+      ) {
+        const startStatus = live.status
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(timer)
+            live.waiters.delete(onChange)
+            resolve()
+          }
+          const onChange = () => {
+            if (live.status !== startStatus) done()
+          }
+          const timer = setTimeout(done, waitMs)
+          live.waiters.add(onChange)
+        })
+      }
+      return this.toJobView(live)
+    }
+
+    const fromDb = await this.store.findJob(userId, jobId)
+    if (!fromDb) return null
+    return {
+      job_id: fromDb.id,
+      kind: fromDb.kind,
+      mode: fromDb.mode,
+      model: fromDb.model,
+      aspect: fromDb.aspect,
+      duration_sec: fromDb.durationSec,
+      status: fromDb.status,
+      queue_position: null,
+      queue_depth: this.queue.length,
+      error_code: fromDb.errorCode,
+      upstream_error_code: fromDb.upstreamErrorCode,
+      files: (fromDb.files ?? []).map((f, idx) => ({ idx, ...f })),
+      flow_media_ids: fromDb.flowMediaIds ?? [],
+      flow_project_id: fromDb.flowProjectId,
+      flow_credits: fromDb.flowCredits,
+      price_credits: fromDb.priceCredits !== null ? Number(fromDb.priceCredits) : null,
+      cost_credits: fromDb.costCredits !== null ? Number(fromDb.costCredits) : null,
+      debited_credits: fromDb.debitedCredits !== null ? Number(fromDb.debitedCredits) : null,
+    }
+  }
+
+  async cancel(userId: string, jobId: string): Promise<FlowJobView | null> {
+    const live = this.jobs.get(jobId)
+    if (!live || live.userId !== userId) return null
+    if (live.status === 'queued' || live.status === 'dispatched' || live.status === 'running') {
+      await this.terminateJob(live, 'cancelled', 'FLOW_CANCELLED', null)
+    }
+    return this.toJobView(live)
+  }
+
+  async fileFor(
+    userId: string,
+    jobId: string,
+    idx: number,
+  ): Promise<{ path: string; file: FlowFileRecord } | null> {
+    const live = this.jobs.get(jobId)
+    if (live) {
+      if (live.userId !== userId || live.status !== 'succeeded') return null
+      const file = live.files[idx]
+      const filePath = live.filePaths[idx]
+      if (!file || !filePath) return null
+      return { path: filePath, file }
+    }
+    const fromDb = await this.store.findJob(userId, jobId)
+    if (!fromDb || fromDb.status !== 'succeeded' || !fromDb.files?.[idx]) return null
+    const file = fromDb.files[idx]
+    const ext = file.mime.split('/')[1] === 'jpeg' ? 'jpg' : file.mime.split('/')[1]
+    const filePath = join(this.stateRoot, 'files', jobId, `file_${idx}.${ext}`)
+    try {
+      await stat(filePath)
+      return { path: filePath, file }
+    } catch {
+      return null
+    }
+  }
+
+  private toJobView(job: LiveJob): FlowJobView {
+    const qPos = job.status === 'queued' ? this.queue.indexOf(job.id) + 1 : null
+    return {
+      job_id: job.id,
+      kind: job.spec.kind,
+      mode: job.spec.mode,
+      model: job.spec.model,
+      aspect: job.spec.aspect,
+      duration_sec: job.spec.durationSec,
+      status: job.status,
+      queue_position: qPos && qPos > 0 ? qPos : null,
+      queue_depth: this.queue.length,
+      error_code: job.errorCode,
+      upstream_error_code: job.upstreamErrorCode,
+      files: job.files.map((f, idx) => ({ idx, ...f })),
+      flow_media_ids: job.flowMediaIds,
+      flow_project_id: job.flowProjectId,
+      flow_credits: job.flowCredits,
+      price_credits: Number(job.priceCredits),
+      cost_credits: job.costCredits !== null ? Number(job.costCredits) : null,
+      debited_credits: job.debitedCredits !== null ? Number(job.debitedCredits) : null,
+    }
+  }
+
+  private notifyWaiters(job: LiveJob): void {
+    for (const fn of [...job.waiters]) fn()
+  }
+
+  private async terminateJob(
+    job: LiveJob,
+    status: 'failed' | 'cancelled',
+    errorCode: string,
+    upstreamErrorCode: string | null,
+  ): Promise<void> {
+    if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') return
+    const qIdx = this.queue.indexOf(job.id)
+    if (qIdx >= 0) this.queue.splice(qIdx, 1)
+    if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
+    job.status = status
+    job.errorCode = errorCode
+    job.upstreamErrorCode = upstreamErrorCode
+    job.finishedAt = Date.now()
+    job.chunks.clear()
+    await this.store.finishJob(job.id, {
+      status,
+      errorCode,
+      upstreamErrorCode,
+      files: null,
+      flowMediaIds: null,
+      flowProjectId: null,
+      flowCredits: null,
+    })
+    this.notifyWaiters(job)
+    this.dispatchQueued()
+  }
+
+  async tick(): Promise<void> {
+    const now = Date.now()
+
+    for (const [sid, sess] of this.sessions) {
+      if (now - sess.lastSeenAt > SESSION_STALE_MS) {
+        this.sessions.delete(sid)
+        this.cancelWaitersForSession(sid)
+      }
+    }
+
+    for (const job of this.jobs.values()) {
+      if (job.status === 'queued' && now - job.queuedAt > this.queueWaitMs) {
+        await this.terminateJob(job, 'failed', 'FLOW_BUSY', 'queue wait timeout exceeded')
+      } else if (
+        job.status === 'dispatched' &&
+        job.dispatchedAt &&
+        now - job.dispatchedAt > DISPATCH_ACK_TIMEOUT_MS
+      ) {
+        if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
+        job.status = 'queued'
+        job.nonce = null
+        job.sessionId = null
+        job.dispatchedAt = null
+        this.queue.unshift(job.id)
+      } else if (job.status === 'running') {
+        const last = job.lastHeartbeatAt ?? job.startedAt ?? now
+        if (now - last > HEARTBEAT_TIMEOUT_MS) {
+          await this.terminateJob(job, 'failed', 'FLOW_BRIDGE_LOST', 'bridge heartbeat lost')
+        } else if (job.startedAt && now - job.startedAt > (job.spec.timeoutSec + 60) * 1000) {
+          await this.terminateJob(job, 'failed', 'FLOW_TIMEOUT', 'job execution timed out')
+        }
+      } else if (
+        (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') &&
+        job.finishedAt &&
+        now - job.finishedAt > RESULT_RETENTION_MS
+      ) {
+        this.jobs.delete(job.id)
+      }
+    }
+
+    this.dispatchQueued()
+  }
+}

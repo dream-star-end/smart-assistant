@@ -165,6 +165,7 @@ export const DURABLE_TABLES: readonly string[] = [
   "model_security_epoch",
   "model_visibility_grants",
   "muse_bridge_credentials",
+  "flow_bridge_credentials",
   "oauth_identities",
   "orders",
   "org_installs",

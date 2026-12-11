@@ -4,6 +4,7 @@
 
 import type { AdapterFactory } from '../registry.js'
 import type { BuiltinAdapterDeps } from './deps.js'
+import { flowImageAdapter, flowVideoAdapter } from './flow.js'
 import { gptImageAdapter } from './gptImage.js'
 import { minimaxSpeechAdapter } from './minimaxSpeech.js'
 import { museImageAdapter, museVideoAdapter } from './muse.js'
@@ -13,6 +14,8 @@ export const BUILTIN_ADAPTERS: readonly AdapterFactory<BuiltinAdapterDeps>[] = [
   gptImageAdapter,
   museImageAdapter,
   museVideoAdapter,
+  flowImageAdapter,
+  flowVideoAdapter,
   minimaxSpeechAdapter,
   curatedCatalogAdapter,
   userLibraryAdapter,

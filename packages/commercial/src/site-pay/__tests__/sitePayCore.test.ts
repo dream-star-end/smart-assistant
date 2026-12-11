@@ -1665,15 +1665,15 @@ describe('SitePay Core — Fee precision, ledger (#22), audit actions (#15) & Bi
 
     const dir = path.dirname(fileURLToPath(import.meta.url))
     const migSql = readFileSync(
-      path.resolve(dir, '../../db/migrations/20261209141001_site_pay_credit_ledger_add_check.sql'),
+      path.resolve(dir, '../../db/migrations/20261211125513_commercial_flow_media.sql'),
       'utf8',
     )
-    const match = /credit_ledger_reason_check_v2\s+CHECK\s*\(reason\s+IN\s*\(([\s\S]*?)\)\)/i.exec(migSql)
-    assert.ok(match, 'expected credit_ledger_reason_check_v2 in 141001 migration SQL')
+    const match = /credit_ledger_reason_check\s+CHECK\s*\(reason\s+IN\s*\(([\s\S]*?)\)\)/i.exec(migSql)
+    assert.ok(match, 'expected credit_ledger_reason_check in latest migration SQL')
     const sqlReasons = Array.from(match![1]!.matchAll(/'([a-z0-9_]+)'/g)).map((m) => m[1]!).sort()
     const tsReasons = [...LEDGER_REASONS].sort()
     assert.deepEqual(tsReasons, sqlReasons)
-    assert.equal(tsReasons.length, 15)
+    assert.equal(tsReasons.length, 16)
   })
 
   test('creditWalletFromSiteEarningsTx locks users FOR UPDATE, increments credits 1:1, and rejects <= 0n', async () => {

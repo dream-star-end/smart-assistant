@@ -317,6 +317,12 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     video: scriptProbe('oc-muse.py', ['video', '--help'], { code: 0, stdout: /--resume/ }),
     fetch: scriptProbe('oc-muse.py', ['fetch', '--help'], { code: 0, stdout: /job_id/ }),
   },
+  'oc-flow': {
+    status: scriptProbe('oc-flow.py', ['status', '--help'], { code: 0, stdout: /usage: oc-flow status/ }),
+    image: scriptProbe('oc-flow.py', ['image', '--help'], { code: 0, stdout: /--model/ }),
+    video: scriptProbe('oc-flow.py', ['video', '--help'], { code: 0, stdout: /--duration/ }),
+    fetch: scriptProbe('oc-flow.py', ['fetch', '--help'], { code: 0, stdout: /job_id/ }),
+  },
   'oc-site': {
     publish: scriptProbe('oc-site.py', ['publish', '--help'], { code: 0, stdout: /--api/ }),
     list: scriptProbe('oc-site.py', ['list', '--help'], { code: 0, stdout: /usage: oc-site list/ }),
@@ -982,6 +988,9 @@ function productionSurfaces(): Record<string, Set<string>> {
     ),
     'oc-muse': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-muse.py',
+    ),
+    'oc-flow': pythonArgparseCommands(
+      'packages/commercial/agent-sandbox/platform-runtime/bin/oc-flow.py',
     ),
     'oc-site': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-site.py',

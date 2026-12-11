@@ -59,6 +59,8 @@ export function createChannelsAndConnectorsModule(args: {
         siteEdgeSecret: cfg.OC_SITES_EDGE_SECRET,
         museBridgeHttp: mediaAndGoal.museBridgeHttp,
         museHub: mediaAndGoal.museHub,
+        flowBridgeHttp: mediaAndGoal.flowBridgeHttp,
+        flowHub: mediaAndGoal.flowHub,
         studio: mediaAndGoal.studioHttp,
         goalStateService: mediaAndGoal.goalStateService,
         pendingDecisionsService: pendingDecisionsRuntime.service,

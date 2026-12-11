@@ -1,0 +1,469 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, it } from 'node:test'
+
+import type { FlowBilling, FlowSettleInput, FlowSettleResult } from '../billing.js'
+import { makeFlowBridgeHttpHandler } from '../bridgeHttp.js'
+import { FlowBridgeHub } from '../hub.js'
+import {
+  FLOW_BRIDGE_API,
+  FlowError,
+  computeSettledPlatformCredits,
+  estimateFlowJobQuote,
+  parseFlowAllowedUids,
+  parseFlowSubmission,
+  resolveFlowPricingConfig,
+  sha256Bytes,
+  sha256Hex,
+} from '../protocol.js'
+import type { FlowJobFinish, FlowJobInsert, FlowJobRecord, FlowStore } from '../store.js'
+
+const TINY_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
+  'hex',
+)
+const TINY_MP4 = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from('ftypisom'),
+  Buffer.alloc(32, 0x11),
+])
+
+function makeMemoryStore(validToken: string): FlowStore & { jobs: Map<string, FlowJobRecord> } {
+  const credHash = sha256Bytes(validToken)
+  const jobs = new Map<string, FlowJobRecord>()
+  return {
+    jobs,
+    async insertJob(row: FlowJobInsert) {
+      if (jobs.has(row.id)) return
+      jobs.set(row.id, {
+        id: row.id,
+        userId: row.userId,
+        kind: row.kind,
+        mode: row.mode,
+        model: row.model,
+        aspect: row.aspect,
+        durationSec: row.durationSec,
+        status: 'queued',
+        errorCode: null,
+        upstreamErrorCode: null,
+        files: null,
+        flowMediaIds: null,
+        flowProjectId: null,
+        flowCredits: null,
+        priceCredits: row.priceCredits,
+        costCredits: null,
+        debitedCredits: null,
+        ledgerId: null,
+        queuedAt: new Date().toISOString(),
+        startedAt: null,
+        finishedAt: null,
+      })
+    },
+    async markDispatched(id) {
+      const r = jobs.get(id)
+      if (r && r.status === 'queued') r.status = 'dispatched'
+    },
+    async markRunning(id) {
+      const r = jobs.get(id)
+      if (r && (r.status === 'queued' || r.status === 'dispatched')) {
+        r.status = 'running'
+        r.startedAt = new Date().toISOString()
+      }
+    },
+    async finishJob(id, fin: FlowJobFinish) {
+      const r = jobs.get(id)
+      if (!r) return
+      if (r.status === 'succeeded' || r.status === 'failed' || r.status === 'cancelled') return
+      r.status = fin.status
+      r.errorCode = fin.errorCode
+      r.upstreamErrorCode = fin.upstreamErrorCode
+      r.files = fin.files
+      r.flowMediaIds = fin.flowMediaIds
+      r.flowProjectId = fin.flowProjectId
+      r.flowCredits = fin.flowCredits
+      r.finishedAt = new Date().toISOString()
+    },
+    async findJob(userId, id) {
+      const r = jobs.get(id)
+      return r && r.userId === userId ? r : null
+    },
+    async countRecent(userId, kind) {
+      let c = 0
+      for (const r of jobs.values()) {
+        if (r.userId === userId && r.kind === kind && r.status !== 'cancelled') c++
+      }
+      return { hour: c, day: c }
+    },
+    async openCredits(userId) {
+      let sum = 0n
+      for (const r of jobs.values()) {
+        if (
+          r.userId === userId &&
+          (r.status === 'queued' || r.status === 'dispatched' || r.status === 'running') &&
+          r.priceCredits !== null
+        ) {
+          sum += r.priceCredits
+        }
+      }
+      return sum
+    },
+    async failOrphans() {
+      return 0
+    },
+    async findCredential(hash) {
+      return hash.equals(credHash) ? { id: 'cred-1' } : null
+    },
+    async touchCredential() {
+      // noop
+    },
+  }
+}
+
+function makeFakeBilling(
+  store: FlowStore & { jobs: Map<string, FlowJobRecord> },
+  initialBalances: Record<string, bigint>,
+): FlowBilling & { balances: Map<string, bigint>; settledCalls: FlowSettleInput[] } {
+  const pricing = resolveFlowPricingConfig({
+    multiplier: 10,
+    imagePriceCredits: 10,
+    maxVideoFlowCredits: 60,
+  })
+  const balances = new Map<string, bigint>(Object.entries(initialBalances))
+  const settledCalls: FlowSettleInput[] = []
+  return {
+    pricing,
+    balances,
+    settledCalls,
+    quote(input) {
+      return estimateFlowJobQuote(input, pricing)
+    },
+    async ensureBalance(userId, required) {
+      const bal = balances.get(userId) ?? 0n
+      if (bal < required) {
+        throw new FlowError(402, 'FLOW_INSUFFICIENT_CREDITS', `balance=${bal} required=${required}`)
+      }
+    },
+    async settle(input): Promise<FlowSettleResult> {
+      settledCalls.push(input)
+      const { flowCredits, platformCredits } = computeSettledPlatformCredits(
+        {
+          kind: input.kind,
+          reportedFlowCredits: input.reportedFlowCredits,
+          estimatedFlowCredits: input.estimatedFlowCredits,
+        },
+        pricing,
+      )
+      const cur = balances.get(input.userId) ?? 0n
+      const debited = cur >= platformCredits ? platformCredits : cur
+      balances.set(input.userId, cur - debited)
+      const row = store.jobs.get(input.jobId)
+      if (row) {
+        row.status = 'succeeded'
+        row.files = input.files
+        row.flowMediaIds = input.flowMediaIds
+        row.flowProjectId = input.flowProjectId
+        row.flowCredits = flowCredits
+        row.costCredits = platformCredits
+        row.debitedCredits = debited
+        row.ledgerId = 9001n
+      }
+      return {
+        flowCredits,
+        costCredits: platformCredits,
+        debitedCredits: debited,
+        ledgerId: 9001n,
+        clamped: debited < platformCredits,
+      }
+    },
+    async outcome(jobId) {
+      const row = store.jobs.get(jobId)
+      const charged = row?.status === 'succeeded' && row.costCredits !== null
+      return {
+        charged,
+        costCredits: charged ? row.costCredits : null,
+        debitedCredits: charged ? row.debitedCredits : null,
+      }
+    },
+  }
+}
+
+describe('Flow protocol pricing & validation (OCV5-1206)', () => {
+  it('computes 1 Flow credit = 10 platform credits for videos and fixed 10 credits for images', () => {
+    const pricing = resolveFlowPricingConfig()
+    assert.deepEqual(estimateFlowJobQuote({ kind: 'image', model: 'nano3' }, pricing), {
+      estimatedFlowCredits: 0,
+      estimatedPlatformCredits: 10n,
+    })
+    assert.deepEqual(
+      estimateFlowJobQuote({ kind: 'video', model: 'omni-1.2-flash', durationSec: 5 }, pricing),
+      {
+        estimatedFlowCredits: 15,
+        estimatedPlatformCredits: 150n,
+      },
+    )
+    assert.deepEqual(
+      estimateFlowJobQuote({ kind: 'video', model: 'veo-lite', durationSec: 6 }, pricing),
+      {
+        estimatedFlowCredits: 10,
+        estimatedPlatformCredits: 100n,
+      },
+    )
+    // Actual upstream reported Flow credits override estimate on settlement (e.g. Ultra 5 credits for veo-lite -> 50 platform credits)
+    assert.deepEqual(
+      computeSettledPlatformCredits(
+        { kind: 'video', reportedFlowCredits: 5, estimatedFlowCredits: 10 },
+        pricing,
+      ),
+      { flowCredits: 5, platformCredits: 50n },
+    )
+    // Images always settle at fixed 10 platform credits even when Flow credits = 0
+    assert.deepEqual(
+      computeSettledPlatformCredits(
+        { kind: 'image', reportedFlowCredits: 0, estimatedFlowCredits: 0 },
+        pricing,
+      ),
+      { flowCredits: 0, platformCredits: 10n },
+    )
+  })
+
+  it('parses allowlist and rejects invalid aspect/duration combinations', () => {
+    assert.equal(parseFlowAllowedUids(undefined), 'all')
+    assert.equal(parseFlowAllowedUids(['all']), 'all')
+    const set = parseFlowAllowedUids(['3', '4', '42'])
+    assert.notEqual(set, 'all')
+    if (set !== 'all') {
+      assert.equal(set.has('3'), true)
+      assert.equal(set.has('4'), false)
+      assert.equal(set.has('42'), true)
+    }
+    assert.throws(
+      () =>
+        parseFlowSubmission({
+          kind: 'video',
+          prompt: 'test',
+          aspect: '1:1',
+        }),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_INVALID_REQUEST',
+    )
+  })
+})
+
+describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
+  const dirs: string[] = []
+  const servers: Server[] = []
+  const hubs: FlowBridgeHub[] = []
+
+  afterEach(async () => {
+    for (const h of hubs.splice(0)) await h.stop()
+    for (const s of servers.splice(0)) {
+      await new Promise<void>((resolve) => s.close(() => resolve()))
+    }
+    for (const d of dirs.splice(0)) {
+      await rm(d, { recursive: true, force: true })
+    }
+  })
+
+  it('runs video i2v end-to-end via bridge HTTP, charges reported Flow credits * 10, and never charges on failure', async () => {
+    const token = 'fbr_test_token_0123456789abcdef'
+    const dir = await mkdtemp(join(tmpdir(), 'flow-hub-test-'))
+    dirs.push(dir)
+
+    const store = makeMemoryStore(token)
+    const billing = makeFakeBilling(store, { '100': 500n, '200': 20n })
+    const hub = new FlowBridgeHub({
+      store,
+      billing,
+      stateRoot: dir,
+      allowedUids: 'all',
+      concurrency: 2,
+      queueMax: 10,
+      queueWaitMs: 60_000,
+      userInflightMax: 5,
+      quotas: { imagePerHour: 30, imagePerDay: 100, videoPerHour: 15, videoPerDay: 50 },
+      orphanGraceMs: 0,
+    })
+    await hub.start()
+    hubs.push(hub)
+
+    const handler = makeFlowBridgeHttpHandler({ store, hub })
+    const srv = createServer((req, res) => {
+      void handler(req, res, { clientIp: '127.0.0.1', requestId: 'req-1' })
+    })
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    servers.push(srv)
+    const port = (srv.address() as { port: number }).port
+    const base = `http://127.0.0.1:${port}${FLOW_BRIDGE_API}`
+
+    // 1. Invalid token rejected
+    const badRes = await fetch(`${base}/hello`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fbr_wrong_token_000000000000000' },
+      body: '{}',
+    })
+    assert.equal(badRes.status, 401)
+
+    // 2. Valid bridge hello
+    const helloRes = await fetch(`${base}/hello`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bridge_version: '0.1.0', hostname_hash: 'host1', max_concurrency: 2 }),
+    })
+    assert.equal(helloRes.status, 200)
+    const hello = (await helloRes.json()) as { session_id: string }
+    assert.ok(hello.session_id.startsWith('fbs_'))
+
+    // 3. Insufficient balance rejected (402) before enqueueing
+    const lowSpec = parseFlowSubmission({
+      kind: 'video',
+      model: 'omni-1.2-flash',
+      duration_sec: 5,
+      aspect: '16:9',
+      prompt: 'lighthouse',
+    })
+    await assert.rejects(
+      () => hub.submit('200', 'c2', lowSpec),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_INSUFFICIENT_CREDITS',
+    )
+    assert.equal(billing.balances.get('200'), 20n)
+
+    // 4. Submit i2v video (5s Omni = estimated 15 Flow credits = 150 platform credits)
+    const spec = parseFlowSubmission({
+      kind: 'video',
+      model: 'omni-1.2-flash',
+      duration_sec: 5,
+      aspect: '16:9',
+      prompt: 'slow push in toward glass lighthouse',
+      sources: [{ base64: TINY_PNG.toString('base64'), role: 'initial_frame' }],
+    })
+    const jobId = await hub.submit('100', 'c1', spec)
+
+    // 5. Bridge polls job
+    const pollRes = await fetch(`${base}/poll`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+      },
+      body: '{}',
+    })
+    assert.equal(pollRes.status, 200)
+    const { job } = (await pollRes.json()) as {
+      job: { job_id: string; job_nonce: string; max_flow_credits: number; source_refs: Array<{ idx: number }> }
+    }
+    assert.equal(job.job_id, jobId)
+    assert.equal(job.max_flow_credits, 15)
+    assert.equal(job.source_refs.length, 1)
+
+    // 6. Source download with Range support
+    const srcRes = await fetch(`${base}/jobs/${jobId}/sources/0`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+        'X-Job-Nonce': job.job_nonce,
+        Range: 'bytes=0-15',
+      },
+    })
+    assert.equal(srcRes.status, 206)
+    const part = Buffer.from(await srcRes.arrayBuffer())
+    assert.equal(part.length, 16)
+    assert.deepEqual(part, TINY_PNG.subarray(0, 16))
+
+    // 7. Heartbeat acks job -> running
+    const hbRes = await fetch(`${base}/jobs/${jobId}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ job_nonce: job.job_nonce }),
+    })
+    assert.equal(hbRes.status, 200)
+    assert.deepEqual(await hbRes.json(), { cancel: false })
+
+    // 8. Upload result chunk + commit result with reported flow_credits = 12 (=> 120 platform credits)
+    const mp4Sha = sha256Hex(TINY_MP4)
+    const putRes = await fetch(`${base}/jobs/${jobId}/files/0/chunks/0`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+        'X-Job-Nonce': job.job_nonce,
+        'X-Chunk-Sha256': mp4Sha,
+      },
+      body: TINY_MP4,
+    })
+    assert.equal(putRes.status, 200)
+
+    const doneRes = await fetch(`${base}/jobs/${jobId}/result`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        job_nonce: job.job_nonce,
+        ok: true,
+        flow_credits: 12,
+        flow_media_ids: ['media-uuid-1'],
+        flow_project_id: 'proj-uuid-1',
+        files: [{ idx: 0, mime: 'video/mp4', bytes: TINY_MP4.length, sha256: mp4Sha, chunks: 1 }],
+      }),
+    })
+    assert.equal(doneRes.status, 200)
+
+    // 9. Verify view, debited credits (500 - 120 = 380), and exact stored file bytes
+    const view = await hub.view('100', jobId, 0)
+    assert.equal(view?.status, 'succeeded')
+    assert.equal(view?.flow_credits, 12)
+    assert.equal(view?.cost_credits, 120)
+    assert.equal(view?.debited_credits, 120)
+    assert.equal(billing.balances.get('100'), 380n)
+
+    const stored = await hub.fileFor('100', jobId, 0)
+    assert.ok(stored)
+    const diskBytes = await readFile(stored.path)
+    assert.deepEqual(diskBytes, TINY_MP4)
+
+    // 10. Failed job charges 0 credits
+    const imgSpec = parseFlowSubmission({
+      kind: 'image',
+      model: 'nano3',
+      aspect: '16:9',
+      prompt: 'test failure',
+    })
+    const failId = await hub.submit('100', 'c1', imgSpec)
+    const poll2 = await fetch(`${base}/poll`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+      },
+      body: '{}',
+    })
+    const { job: job2 } = (await poll2.json()) as { job: { job_id: string; job_nonce: string } }
+    assert.equal(job2.job_id, failId)
+    await fetch(`${base}/jobs/${failId}/result`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Flow-Bridge-Session': hello.session_id,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        job_nonce: job2.job_nonce,
+        ok: false,
+        error_code: 'FLOW_UPSTREAM_REFUSED',
+      }),
+    })
+    const failView = await hub.view('100', failId, 0)
+    assert.equal(failView?.status, 'failed')
+    assert.equal(failView?.cost_credits, null)
+    assert.equal(billing.balances.get('100'), 380n)
+    assert.equal(billing.settledCalls.length, 1)
+  })
+})

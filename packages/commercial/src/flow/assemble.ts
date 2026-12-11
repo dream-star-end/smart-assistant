@@ -1,0 +1,69 @@
+// Google Flow media bridge — runtime assembly from CommercialConfig (OCV5-1206).
+
+import type { Pool } from 'pg'
+
+import type { CommercialConfig } from '../config.js'
+import { instanceStatePath } from '../configRegistry/instancePaths.js'
+import { rootLogger } from '../logging/logger.js'
+import { createFlowBilling } from './billing.js'
+import { type FlowBridgeHttpHandler, makeFlowBridgeHttpHandler } from './bridgeHttp.js'
+import { FlowBridgeHub } from './hub.js'
+import { parseFlowAllowedUids, resolveFlowPricingConfig } from './protocol.js'
+import { createPgFlowStore } from './store.js'
+
+export const FLOW_DEFAULT_STATE_ROOT = instanceStatePath('flow-media')
+
+export interface FlowRuntimeAssembly {
+  hub?: FlowBridgeHub
+  bridgeHttp?: FlowBridgeHttpHandler
+}
+
+export async function createFlowFromConfig(
+  cfg: CommercialConfig,
+  pool: Pool,
+): Promise<FlowRuntimeAssembly> {
+  if (!cfg.OC_FLOW_BRIDGE_ENABLED) return {}
+
+  const log = rootLogger.child({ subsys: 'flowAssemble' })
+  const store = createPgFlowStore(pool)
+  const pricing = resolveFlowPricingConfig({
+    multiplier: cfg.OC_FLOW_CREDIT_MULTIPLIER,
+    imagePriceCredits: cfg.OC_FLOW_PRICE_IMAGE_CREDITS,
+    maxVideoFlowCredits: cfg.OC_FLOW_MAX_VIDEO_FLOW_CREDITS,
+  })
+  const billing = createFlowBilling(pool, pricing)
+  const hub = new FlowBridgeHub({
+    store,
+    billing,
+    stateRoot: cfg.OC_FLOW_STATE_ROOT ?? FLOW_DEFAULT_STATE_ROOT,
+    allowedUids: parseFlowAllowedUids(cfg.OC_FLOW_ALLOWED_UIDS),
+    concurrency: cfg.OC_FLOW_CONCURRENCY ?? 1,
+    queueMax: cfg.OC_FLOW_QUEUE_MAX ?? 20,
+    queueWaitMs: (cfg.OC_FLOW_QUEUE_WAIT_SEC ?? 600) * 1000,
+    userInflightMax: cfg.OC_FLOW_USER_INFLIGHT_MAX ?? 5,
+    quotas: {
+      imagePerHour: cfg.OC_FLOW_IMAGE_PER_HOUR ?? 30,
+      imagePerDay: cfg.OC_FLOW_IMAGE_PER_DAY ?? 120,
+      videoPerHour: cfg.OC_FLOW_VIDEO_PER_HOUR ?? 15,
+      videoPerDay: cfg.OC_FLOW_VIDEO_PER_DAY ?? 60,
+    },
+    orphanGraceMs: (cfg.OC_FLOW_ORPHAN_GRACE_SEC ?? 300) * 1000,
+  })
+
+  try {
+    await hub.start()
+  } catch (err) {
+    log.error('flow_hub_start_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return {}
+  }
+
+  const bridgeHttp = makeFlowBridgeHttpHandler({ store, hub })
+  log.info('flow_bridge_ready', {
+    multiplier: pricing.multiplier,
+    imagePriceCredits: pricing.imagePriceCredits,
+    maxVideoFlowCredits: pricing.maxVideoFlowCredits,
+  })
+  return { hub, bridgeHttp }
+}

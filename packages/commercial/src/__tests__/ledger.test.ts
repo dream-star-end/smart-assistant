@@ -51,11 +51,13 @@ describe("LEDGER_REASONS (schema sync check)", () => {
       "media_studio",
       // 20261209141000 站点支付创作者收益单向转入算力钱包(OCV5-1172)
       "site_earnings_transfer",
+      // 20261211125513 Google Flow 图片/视频按成功扣费(OCV5-1206)
+      "flow_media",
     ]) {
       assert.ok(LEDGER_REASONS.includes(r as (typeof LEDGER_REASONS)[number]));
     }
-    // 与 SQL credit_ledger_reason_check 完整 15 项严格一致，且 admin/ledger.ts 共用同一常量。
-    assert.equal(LEDGER_REASONS.length, 15);
+    // 与 SQL credit_ledger_reason_check 完整 16 项严格一致，且 admin/ledger.ts 共用同一常量。
+    assert.equal(LEDGER_REASONS.length, 16);
     assert.deepEqual([...ADMIN_LEDGER_REASONS], [...LEDGER_REASONS]);
   });
 });

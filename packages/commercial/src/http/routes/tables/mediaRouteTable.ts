@@ -5,6 +5,8 @@ import { dispatchMediaGenerationRoute } from '../../../media-generation/http.js'
 import { dispatchStudioRoute } from '../../../media-studio/http.js'
 import { dispatchMuseBridgeRoute } from '../../../muse/bridgeHttp.js'
 import { MUSE_BRIDGE_PREFIX } from '../../../muse/protocol.js'
+import { dispatchFlowBridgeRoute } from '../../../flow/bridgeHttp.js'
+import { FLOW_BRIDGE_PREFIX } from '../../../flow/protocol.js'
 import {
   handleCommercialOfficePreview,
   handleCommercialOfficePreviewPage,
@@ -32,6 +34,8 @@ export function buildMediaRoutes(core: MediaCoreHandlers): Route[] {
     },
     // OCV5-561 Muse bridge (bridge-token auth in the handler).
     { method: ANY_METHOD, pathPrefix: MUSE_BRIDGE_PREFIX, handler: dispatchMuseBridgeRoute },
+    // OCV5-1206 Google Flow bridge (bridge-token auth in the handler).
+    { method: ANY_METHOD, pathPrefix: FLOW_BRIDGE_PREFIX, handler: dispatchFlowBridgeRoute },
     // OCV5-591 media studio (404 unless OC_STUDIO_ENABLED=1 and the user is allowed).
     { method: ANY_METHOD, pathPrefix: '/api/studio/', handler: dispatchStudioRoute },
     // Office zero-turn cached preview (OCV5-828 / OCV5-832).

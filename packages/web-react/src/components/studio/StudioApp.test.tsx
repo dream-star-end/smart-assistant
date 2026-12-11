@@ -307,6 +307,60 @@ describe('StudioApp (OCV5-593)', () => {
     expect(calls.every((c) => c.method === 'GET')).toBe(true)
   })
 
+  test('Flow model choices persist as provider/model pairs across the brief and image studio', async () => {
+    const catalog = structuredClone(PROVIDERS)
+    catalog.kinds[0].providers.push({
+      id: 'flow-image', label: 'Google Flow', state: 'ready',
+      models: [
+        { id: 'nano3', label: 'Nano Banana 3', ops: ['image.generate'], pricing: { mode: 'fixed', credits: 10 } },
+      ],
+    })
+    catalog.kinds[1].state = 'ready'
+    catalog.kinds[1].providers.push({
+      id: 'flow-video', label: 'Google Flow', state: 'ready',
+      models: [
+        { id: 'omni-1.2-flash', label: 'Omni 1.2 Flash', ops: ['video.from_image'], pricing: { mode: 'per_second', creditsPerSec: 30 } },
+        { id: 'veo-lite', label: 'Veo 3.1 Lite', ops: ['video.from_image'], pricing: { mode: 'quote', maxCredits: 100 } },
+      ],
+    })
+    let row = project()
+    routes['GET /api/studio/providers'] = () => ({ status: 200, body: catalog })
+    const path = `/api/studio/projects/${ID}`
+    routes[`GET ${path}`] = () => ({
+      status: 200, body: { project: row, shots: [], lines: [], assets: [], takes: [], events: [] },
+    })
+    routes[`PATCH ${path}`] = (init) => {
+      const { expectedRev, ...patch } = JSON.parse(String(init?.body))
+      if (expectedRev !== row.rev) return { status: 409, body: { error: { code: 'STUDIO_REV_CONFLICT' } } }
+      row = { ...row, rev: row.rev + 1, settings: { ...row.settings, ...patch } }
+      return { status: 200, body: { project: row } }
+    }
+    mount(`/studio/p/${ID}/brief`)
+    const image = await screen.findByRole('combobox', { name: '图片模型' })
+    fireEvent.click(image)
+    fireEvent.click(await screen.findByRole('option', { name: /Google Flow · Nano Banana 3 · 10 积分\/张/ }))
+    await waitFor(() => expect(image).toHaveTextContent('Nano Banana 3'))
+    const video = screen.getByRole('combobox', { name: '视频模型' })
+    fireEvent.click(video)
+    expect(await screen.findByRole('option', { name: /^Google Flow · Omni 1.2 Flash · 30 积分\/秒/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: /Google Flow · Veo 3.1 Lite · 约 ≤100 积分\/条/ }))
+    await waitFor(() => expect(video).toHaveTextContent('Veo 3.1 Lite'))
+    fireEvent.click(screen.getByRole('link', { name: /设定/ }))
+    expect(await screen.findByRole('button', { name: /Nano Banana 3/ })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: '自动选择' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '自动选择' })).toHaveAttribute('aria-pressed', 'true'))
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+      { expectedRev: 1, imageProvider: 'flow-image', imageModel: 'nano3' },
+      { expectedRev: 2, videoProvider: 'flow-video', videoModel: 'veo-lite' },
+      { expectedRev: 3, imageProvider: null, imageModel: null },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: /Nano Banana 3/ }))
+    await waitFor(() => expect(row.settings.imageModel).toBe('nano3'))
+    fireEvent.click(screen.getByRole('link', { name: /需求/ }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '图片模型' })).toHaveTextContent('Nano Banana 3'))
+    expect(screen.getByRole('combobox', { name: '视频模型' })).toHaveTextContent('Veo 3.1 Lite')
+  })
+
   test('brief page: 全自动开始 posts /start and reloads the project view', async () => {
     let status: StudioProject['status'] = 'draft'
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })

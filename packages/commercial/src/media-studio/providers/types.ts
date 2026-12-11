@@ -38,11 +38,19 @@ export interface ProviderStatus {
   reason?: ProviderReason
 }
 
+export const MEDIA_SELECTION_KEYS = ['imageProvider', 'imageModel', 'videoProvider', 'videoModel'] as const
+
+export type ModelPricing =
+  | { mode: 'fixed'; credits: number }
+  | { mode: 'per_second'; creditsPerSec: number; minSec?: number; maxSec?: number }
+  | { mode: 'quote'; maxCredits: number; note?: string }
+
 export interface ModelInfo {
   id: string
   label: string
   ops: MediaOp[]
   isDefault?: boolean
+  pricing?: ModelPricing
 }
 
 export interface StudioUser {

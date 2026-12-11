@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { budgetPercent, formatAgo, formatCredits, formatDuration, formatTimecode } from './format'
+import { budgetPercent, formatAgo, formatCredits, formatDuration, formatModelPricing, formatTimecode } from './format'
 
 describe('studio format (OCV5-593)', () => {
   test('credits, durations and time codes', () => {
@@ -8,6 +8,14 @@ describe('studio format (OCV5-593)', () => {
     expect(formatDuration(75)).toBe('1:15')
     expect(formatTimecode(2.4)).toBe('00:02.4')
     expect(formatTimecode(66)).toBe('01:06.0')
+  })
+
+  test('model pricing preserves the billing unit, quoted cap and unpriced legacy models', () => {
+    expect(formatModelPricing({ mode: 'fixed', credits: 10 })).toBe('10 积分/张')
+    expect(formatModelPricing({ mode: 'fixed', credits: 0 }, 'video')).toBe('0 积分/条')
+    expect(formatModelPricing({ mode: 'per_second', creditsPerSec: 30 })).toBe('30 积分/秒')
+    expect(formatModelPricing({ mode: 'quote', maxCredits: 100 })).toBe('约 ≤100 积分/条')
+    expect(formatModelPricing()).toBe('未提供单价')
   })
 
   test('relative time', () => {

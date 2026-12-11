@@ -37,6 +37,7 @@ import type {
 } from '../../../lib/studio/types'
 import type { AuthSession, PublicModel } from '../../../lib/types'
 import { Select, useConfirm, useToast } from '../../ui'
+import { MediaModelPicker } from '../MediaModelPicker'
 
 const ASPECTS: StudioAspect[] = ['16:9', '9:16', '1:1']
 const DURATIONS = [15, 30, 60]
@@ -150,8 +151,28 @@ export function ModelPlanRow(props: {
   kind: MediaKind
   label: string
   icon: ReactNode
+  project: StudioProject
+  saving: boolean
+  onSave: (patch: ProjectDraft) => void
 }) {
   const view = kindView(props.providers, props.kind)
+  if (props.kind === 'image' || props.kind === 'video') {
+    return (
+      <div data-testid={`plan-${props.kind}`}>
+        <div className="st-cap st-row" style={{ gap: 8, marginBottom: 4 }}>
+          {props.icon}
+          {props.label}
+        </div>
+        <MediaModelPicker
+          kind={props.kind}
+          providers={view.providers}
+          project={props.project}
+          saving={props.saving}
+          onSave={props.onSave}
+        />
+      </div>
+    )
+  }
   const ready = view.providers.find((p) => p.state === 'ready')
   const offline = view.providers.find((p) => p.state === 'offline')
   const pick = ready ?? offline
@@ -595,10 +616,17 @@ export function BriefPage(props: {
 
         <div className="st-divider" />
         <div>
-          <div className="st-label">模型安排 · 自动</div>
+          <div className="st-label">模型安排</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
             {PLAN_ROWS.map((r) => (
-              <ModelPlanRow key={r.kind} providers={providers} {...r} />
+              <ModelPlanRow
+                key={r.kind}
+                {...r}
+                providers={providers}
+                project={project}
+                saving={saving || starting}
+                onSave={(patch) => void save(patch)}
+              />
             ))}
           </div>
         </div>

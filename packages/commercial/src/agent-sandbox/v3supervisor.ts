@@ -171,7 +171,7 @@ export const V3_CCB_BASELINE_SKILL_NAMES = [
   "scheduled-tasks", "wechat-notify", "skill-management",
   "skill-search", "scansci-pdf", "web-context",
   "browser", "document-writing", "minimax-media",
-  "muse-media", "market", "oc-lit",
+  "muse-media", "flow-media", "market", "oc-lit",
   "oc-cite", "oc-ingest", "oc-litrag",
   "research-report", "scientific-writing", "scientific-figures",
   "research-slides", "research-tournament", "multi-model-review",

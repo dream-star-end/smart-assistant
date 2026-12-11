@@ -26,6 +26,7 @@ EXPECTED_SKILLS=(
   document-writing
   minimax-media
   muse-media
+  flow-media
   market
   oc-lit
   oc-cite

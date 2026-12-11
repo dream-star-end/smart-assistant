@@ -7,10 +7,11 @@ import type { Pool, PoolClient } from 'pg'
 
 import { MUSE_SOURCE_FAILED_TEXT, isMuseSourceFailure } from '../providers/museFailures.js'
 import type { ProviderRegistry } from '../providers/registry.js'
-import { type MediaOp, type MediaRequest, defaultModelFor, kindOf } from '../providers/types.js'
+import { type MediaOp, type MediaRequest, defaultModelFor } from '../providers/types.js'
 import { enqueueStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import { type ShotRedo, settleAnnotations } from './annotate.js'
+import { selectProjectMedia } from './mediaSelection.js'
 import { reserveBudget } from './budget.js'
 import { reserveDirectorStep } from './directorBudget.js'
 import { DEFAULT_VARIANT } from './composeJob.js'
@@ -313,7 +314,7 @@ async function dispatchOne(
   return dispatchRequest(
     client,
     deps,
-    { id: ctx.project.id, userId: ctx.project.user_id },
+    { id: ctx.project.id, userId: ctx.project.user_id, settings: ctx.project.settings },
     req.op === d.op ? d : { ...d, op: req.op },
     req,
   )
@@ -326,7 +327,7 @@ async function dispatchOne(
 export async function dispatchRequest(
   client: PoolClient,
   deps: AdvanceDeps,
-  project: { id: string; userId: string },
+  project: { id: string; userId: string; settings?: Record<string, unknown> },
   d: Pick<Dispatch, 'ownerKind' | 'ownerId' | 'op' | 'exclude'> & {
     /** Only this provider (the source the user picked); no fallback to another one. */
     only?: string
@@ -337,10 +338,12 @@ export async function dispatchRequest(
 ): Promise<'queued' | 'budget' | 'no_provider'> {
   const ctx = { project: { id: project.id, user_id: project.userId } }
   const user = { id: project.userId }
-  const provider = deps.providers
-    .candidates(kindOf(d.op), d.op, user, { includeOffline: true, exclude: d.exclude })
-    .filter((p) => !d.only || p.id === d.only)[0]
-  if (!provider) return 'no_provider'
+  const selection = selectProjectMedia(deps.providers, user, d.op, project.settings, {
+    exclude: d.exclude, only: d.only, model: req.model,
+  })
+  if (!selection) return 'no_provider'
+  const { provider } = selection
+  req = { ...req, model: selection.model }
   const est = provider.estimateMaxCost(req)
   if (!(await reserveBudget(client, ctx.project.id, est))) return 'budget'
   // Lock the owner so two dispatches can never compute the same next version (plan r1 P1-2).
