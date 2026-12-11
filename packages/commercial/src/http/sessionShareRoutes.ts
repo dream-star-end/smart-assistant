@@ -9,6 +9,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { query, type QueryRunner } from '../db/queries.js'
+import { loadOwnedSessionForShare } from '../db/sessions/pgSessionShareLookup.js'
 import { authenticateActiveCommercialUser } from './activeUserAuth.js'
 import {
   type AuthenticatedHttpUser,
@@ -161,19 +162,6 @@ async function authenticateUser(
   })
 }
 
-async function loadOwnedSession(
-  userId: string,
-  sessionId: string,
-  runner?: QueryRunner,
-): Promise<{ id: string; title: string; messages: string } | null> {
-  const res = await query<{ id: string; title: string; messages: string }>(
-    'SELECT id, title, messages FROM client_sessions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL LIMIT 1',
-    [sessionId, `c:${userId}`],
-    runner,
-  )
-  return res.rows[0] ?? null
-}
-
 /** POST /api/me/sessions/:id/shares */
 export async function handleCreateSessionShare(
   req: IncomingMessage,
@@ -187,7 +175,7 @@ export async function handleCreateSessionShare(
   if (!match) throw new HttpError(404, 'NOT_FOUND', 'endpoint not found')
   const user = await authenticateUser(req, deps, overrides)
   const sessionId = decodeSessionId(match[1]!)
-  const session = await loadOwnedSession(user.id, sessionId, overrides?.runner)
+  const session = await loadOwnedSessionForShare(user.id, sessionId, overrides?.runner)
   if (!session) throw new HttpError(404, 'NOT_FOUND', 'session not found')
 
   const rawBody = await readJsonBody(req, MAX_BODY_BYTES)
@@ -304,7 +292,7 @@ export async function handleListSessionShares(
   if (!match) throw new HttpError(404, 'NOT_FOUND', 'endpoint not found')
   const user = await authenticateUser(req, deps, overrides)
   const sessionId = decodeSessionId(match[1]!)
-  const session = await loadOwnedSession(user.id, sessionId, overrides?.runner)
+  const session = await loadOwnedSessionForShare(user.id, sessionId, overrides?.runner)
   if (!session) throw new HttpError(404, 'NOT_FOUND', 'session not found')
 
   const nowMs = (overrides?.now ? overrides.now() : new Date()).getTime()
