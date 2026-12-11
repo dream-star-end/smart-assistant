@@ -735,13 +735,17 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
       <FileText size={16} />
     </span>
   );
-  const nameLabel = <span className="min-w-0 flex-1 truncate text-body text-fg">{label ?? name}</span>;
+  const nameLabel = (
+    <span className="min-w-0 flex-1 truncate text-body text-fg" title={typeof label === "string" ? label : name}>
+      {label ?? name}
+    </span>
+  );
 
   // 未签名(容器冷启)：占位，不可点。
   if (!resolved) {
     return (
       <span
-        className="my-1.5 inline-flex max-w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2"
+        className="my-1.5 inline-flex min-w-0 max-w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2"
         title="文件准备中…(容器冷启时稍候)"
       >
         {fileIcon}
@@ -755,8 +759,8 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
   if (state.phase === "downloading") {
     const pct = downloadPercent(state.loaded, state.total);
     return (
-      <span className="my-1.5 inline-flex w-full max-w-[320px] flex-col gap-1.5 rounded-lg border border-border bg-surface px-3 py-2">
-        <span className="flex items-center gap-2.5">
+      <span className="my-1.5 inline-flex w-full min-w-0 max-w-[min(320px,100%)] flex-col gap-1.5 rounded-lg border border-border bg-surface px-3 py-2">
+        <span className="flex min-w-0 items-center gap-2.5">
           {fileIcon}
           {nameLabel}
           <button
@@ -790,8 +794,8 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
   // 失败：下载失败 + 重试 + 直接下载（原生兜底：iOS blob 异常等不可检测场景的逃生门）。
   if (state.phase === "error") {
     return (
-      <span className="my-1.5 inline-flex max-w-full flex-col gap-1.5 rounded-lg border border-danger/40 bg-surface px-3 py-2">
-        <span className="flex items-center gap-2.5">
+      <span className="my-1.5 inline-flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg border border-danger/40 bg-surface px-3 py-2">
+        <span className="flex min-w-0 items-center gap-2.5">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-danger/10 text-danger">
             <AlertCircle size={16} />
           </span>
@@ -842,7 +846,7 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
         onClick={beginDownload}
         onContextMenu={beginDownload}
         onAuxClick={beginDownload}
-        className="my-1.5 inline-flex max-w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 no-underline transition-colors hover:border-border-strong hover:bg-hover"
+        className="my-1.5 inline-flex min-w-0 max-w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 no-underline transition-colors hover:border-border-strong hover:bg-hover"
       >
         {fileIcon}
         {nameLabel}
@@ -851,7 +855,7 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
     );
   }
   return (
-    <span className="my-1.5 inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-surface pr-1.5 transition-colors hover:border-border-strong">
+    <span className="my-1.5 inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg border border-border bg-surface pr-1.5 transition-colors hover:border-border-strong">
       <a
         data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
         href="#"
@@ -903,8 +907,12 @@ function MediaItem({ item }: { item: ResolvedMedia }) {
   if (item.mode === "none") {
     // 不可下载(无 URL 也无可签路径):纯展示,用 span 而非无 href 的 <a>(a11y:假链接)。
     return (
-      <span className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-muted">
-        <FileText size={15} /> {item.filename || "附件"}
+      <span
+        className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-muted"
+        title={item.filename || "附件"}
+      >
+        <FileText size={15} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{item.filename || "附件"}</span>
       </span>
     );
   }
@@ -951,9 +959,11 @@ function MediaItem({ item }: { item: ResolvedMedia }) {
       href={url}
       target="_blank"
       rel="noreferrer"
-      className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg hover:bg-hover"
+      title={item.filename || "下载附件"}
+      className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg hover:bg-hover"
     >
-      <FileText size={15} /> {item.filename || "下载附件"}
+      <FileText size={15} className="shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{item.filename || "下载附件"}</span>
     </a>
   );
 }
@@ -962,7 +972,7 @@ function MediaItem({ item }: { item: ResolvedMedia }) {
 export function Media({ media, className }: { media: MediaRef[]; className?: string }) {
   if (!media || media.length === 0) return null;
   return (
-    <div className={cn("mt-2 flex flex-wrap gap-2", className)}>
+    <div className={cn("mt-2 flex w-full min-w-0 max-w-full flex-wrap gap-2", className)}>
       {media.map((m, i) => (
         <MediaItem key={i} item={classifyMediaRef(m)} />
       ))}
