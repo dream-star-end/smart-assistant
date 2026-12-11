@@ -28,7 +28,10 @@ export function validateApiResponseMeta(raw: Record<string, unknown>): EdgeSseSt
     throw new Error('INVALID_IPC_STATUS')
   }
   const rawHeaders = raw.headers
-  if (rawHeaders !== undefined && (typeof rawHeaders !== 'object' || rawHeaders === null || Array.isArray(rawHeaders))) {
+  if (
+    rawHeaders !== undefined &&
+    (typeof rawHeaders !== 'object' || rawHeaders === null || Array.isArray(rawHeaders))
+  ) {
     throw new Error('INVALID_IPC_HEADERS')
   }
   const headers: Record<string, string> = {}
@@ -98,12 +101,16 @@ export function applySiteApiResponseHeaders(
   if (opts.isProtected) res.setHeader('Vary', 'Cookie')
   if (opts.isSse) {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
-    res.setHeader('Cache-Control', opts.isProtected ? 'private, no-cache, no-transform' : 'no-cache, no-transform')
+    res.setHeader(
+      'Cache-Control',
+      opts.isProtected ? 'private, no-cache, no-transform' : 'no-cache, no-transform',
+    )
     res.setHeader('Connection', 'keep-alive')
     res.setHeader('X-Accel-Buffering', 'no')
   } else {
     res.setHeader('Cache-Control', opts.isProtected ? 'private, no-store' : 'no-store')
-    if (!res.hasHeader('content-type')) res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    if (!res.hasHeader('content-type'))
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
   }
 }
 
@@ -126,7 +133,12 @@ function resolveSseFrameParts(data: unknown, event?: unknown, id?: unknown): Sse
   if (event === undefined && id === undefined && isSseEnvelopeObject(data)) {
     return { ev: data.event, evId: data.id, evRetry: data.retry, payloadData: data.data }
   }
-  if (id === undefined && event !== undefined && typeof data === 'string' && typeof event !== 'string') {
+  if (
+    id === undefined &&
+    event !== undefined &&
+    typeof data === 'string' &&
+    typeof event !== 'string'
+  ) {
     return { ev: data, evId: id, evRetry: undefined, payloadData: event }
   }
   return { ev: event, evId: id, evRetry: undefined, payloadData: data }
@@ -137,9 +149,14 @@ export function formatSseFrame(data: unknown, event?: unknown, id?: unknown): st
   let frame = ''
   if (evId !== undefined && evId !== null) frame += `id: ${String(evId).replace(/[\r\n]/g, '')}\n`
   if (ev) frame += `event: ${String(ev).replace(/[\r\n]/g, '')}\n`
-  if (evRetry !== undefined && evRetry !== null) frame += `retry: ${String(evRetry).replace(/[\r\n]/g, '')}\n`
+  if (evRetry !== undefined && evRetry !== null)
+    frame += `retry: ${String(evRetry).replace(/[\r\n]/g, '')}\n`
   const payload =
-    payloadData === undefined ? '' : typeof payloadData === 'string' ? payloadData : JSON.stringify(payloadData)
+    payloadData === undefined
+      ? ''
+      : typeof payloadData === 'string'
+        ? payloadData
+        : JSON.stringify(payloadData)
   for (const line of String(payload).split(/\r?\n/)) frame += `data: ${line}\n`
   return `${frame}\n`
 }
@@ -259,6 +276,7 @@ let fetchSeq = 0, inBuf = Buffer.alloc(0), initHandled = false;
 const pendingFetches = new Map();
 const pendingAiCalls = new Map();
 const pendingPayCalls = new Map();
+const pendingPgCalls = new Map();
 
 function createAsyncChunkQueue() {
   const items = [];
@@ -310,6 +328,9 @@ process.stdin.on('data', (chunk) => {
     } else if (msg.type === 'pay_res') {
       const p = pendingPayCalls.get(msg.id);
       if (p) { pendingPayCalls.delete(msg.id); msg.error ? p.reject(new Error(msg.error)) : p.resolve(msg); }
+    } else if (msg.type === 'pg_res') {
+      const g = pendingPgCalls.get(msg.id);
+      if (g) { pendingPgCalls.delete(msg.id); msg.error ? g.reject(new Error(msg.error)) : g.resolve(msg); }
     }
   }
 });
@@ -698,6 +719,49 @@ async function runTask(initMsg) {
         return callSitePay('listOrders', payload);
       },
     };
+    const callSitePg = (op, payload) => {
+      return new Promise((resolve, reject) => {
+        const id = ++fetchSeq;
+        pendingPgCalls.set(id, {
+          resolve(res) {
+            const raw = Buffer.from(res.bodyBase64 || '', 'base64').toString('utf8');
+            let parsed = null;
+            try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+            if (res.status >= 400) {
+              const errCode = (parsed && parsed.error && parsed.error.code) || ('PG_HTTP_' + res.status);
+              const errMsg = (parsed && parsed.error && parsed.error.message) || raw.slice(0, 300) || ('Site PG request failed (' + res.status + ')');
+              const err = new Error(errCode + ': ' + errMsg);
+              err.status = res.status;
+              err.code = errCode;
+              reject(err);
+              return;
+            }
+            resolve(parsed !== null ? parsed : { raw });
+          },
+          reject,
+        });
+        writeFrame({ type: 'pg_req', id, op, payload: payload || {} });
+      });
+    };
+    const pgHelper = {
+      query(sql, params, opts) {
+        const cfg = opts && typeof opts === 'object' ? opts : {};
+        return callSitePg('query', {
+          sql: String(sql ?? ''),
+          ...(Array.isArray(params) ? { params } : {}),
+          ...(typeof cfg.timeoutMs === 'number' ? { timeoutMs: cfg.timeoutMs } : {}),
+          ...(typeof cfg.maxRows === 'number' ? { maxRows: cfg.maxRows } : {}),
+        });
+      },
+      tx(statements, opts) {
+        const cfg = opts && typeof opts === 'object' ? opts : {};
+        return callSitePg('tx', {
+          statements: Array.isArray(statements) ? statements : [],
+          ...(typeof cfg.timeoutMs === 'number' ? { timeoutMs: cfg.timeoutMs } : {}),
+          ...(typeof cfg.maxRows === 'number' ? { maxRows: cfg.maxRows } : {}),
+        });
+      },
+    };
     function createSseHelper(arg) {
       const isFn = typeof arg === 'function', isIter = isStreamLikeBody(arg);
       const optHeaders = !isFn && !isIter && arg && typeof arg === 'object' && arg.headers ? arg.headers : {};
@@ -743,7 +807,7 @@ async function runTask(initMsg) {
       req: { method: initMsg.method, url: initMsg.url, pathname: initMsg.pathname, query: initMsg.query, headers: initMsg.headers, body: rawBody, text() { return rawBody.toString('utf8'); }, json() { return rawBody.length ? JSON.parse(rawBody.toString('utf8')) : null; } },
       site: Object.freeze({ slug: initMsg.slug || '', revision: initMsg.revision }),
       env: Object.freeze({ ...(initMsg.env || {}) }),
-      db: dbHelper, ai: aiHelper, pay: payHelper, sse: createSseHelper,
+      db: dbHelper, pg: pgHelper, ai: aiHelper, pay: payHelper, sse: createSseHelper,
       json(data, status = 200, headers = {}) { return { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers }, body: JSON.stringify(data) }; },
       text(str, status = 200, headers = {}) { return { status, headers: { 'content-type': 'text/plain; charset=utf-8', ...headers }, body: String(str ?? '') }; },
     };
@@ -793,4 +857,4 @@ async function runTask(initMsg) {
     if (dbInstance) { try { dbInstance.close(); } catch {} }
   }
 }
-`;
+`

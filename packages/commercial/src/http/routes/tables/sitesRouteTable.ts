@@ -4,7 +4,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { SitePayError } from '../../../site-pay/types.js'
 import { dispatchSitesBrowserRoute } from '../../../sites/browserHttp.js'
-import { HttpError } from '../../util.js'
+import { tryDispatchSitePgSlugRoute } from '../../siteDbRoutes.js'
 import {
   handleGetCreatorEarnings,
   handlePublicSitePayCheckout,
@@ -14,12 +14,8 @@ import {
   handleTransferEarningsToCredits,
   tryDispatchSitePaySlugRoute,
 } from '../../sitePayRoutes.js'
-import {
-  ANY_METHOD,
-  type CommercialHttpDeps,
-  type RequestContext,
-  type Route,
-} from '../shared.js'
+import { HttpError } from '../../util.js'
+import { ANY_METHOD, type CommercialHttpDeps, type RequestContext, type Route } from '../shared.js'
 
 async function dispatchSitesOrSitePayRoute(
   req: IncomingMessage,
@@ -27,6 +23,9 @@ async function dispatchSitesOrSitePayRoute(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
+  if (await tryDispatchSitePgSlugRoute(req, res, ctx, deps)) {
+    return
+  }
   if (await tryDispatchSitePaySlugRoute(req, res, ctx, deps)) {
     return
   }
@@ -60,7 +59,11 @@ export function buildSitesRoutes(): Route[] {
     // Public visitor checkout & payment callbacks (unauthenticated)
     { method: 'GET', pathPrefix: '/api/site-pay/checkout/', handler: handlePublicSitePayCheckout },
     { method: 'POST', pathPrefix: '/api/site-pay/checkout/', handler: handlePublicSitePayCheckout },
-    { method: 'POST', path: '/api/site-pay/callbacks/wechat', handler: handleSitePayWechatCallback },
+    {
+      method: 'POST',
+      path: '/api/site-pay/callbacks/wechat',
+      handler: handleSitePayWechatCallback,
+    },
     {
       method: 'POST',
       path: '/api/site-pay/callbacks/hupijiao',

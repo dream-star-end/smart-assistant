@@ -1034,6 +1034,36 @@
   {
     "method": "GET",
     "pathKind": "path",
+    "pathValue": "/api/admin/v3/site-db-hosts",
+    "handler": "handleAdminListSiteDbHosts"
+  },
+  {
+    "method": "POST",
+    "pathKind": "path",
+    "pathValue": "/api/admin/v3/site-db-hosts/add",
+    "handler": "handleAdminAddSiteDbHost"
+  },
+  {
+    "method": "POST",
+    "pathKind": "path",
+    "pathValue": "/api/admin/v3/site-db-hosts/migrate-site",
+    "handler": "handleAdminMigrateSiteDb"
+  },
+  {
+    "method": "GET",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/v3/site-db-hosts/",
+    "handler": "handleAdminSiteDbHostGetSubresource"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/v3/site-db-hosts/",
+    "handler": "handleAdminSiteDbHostAction"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
     "pathValue": "/api/admin/orders",
     "handler": "handleAdminListOrders"
   },

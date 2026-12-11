@@ -142,6 +142,7 @@ const expectedSuffix = [
         '20261211120100_session_shares',
         '20261211121500_pi_engine_authority_checks',
         '20261211125513_commercial_flow_media',
+        '20261211160000_site_db_pool',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

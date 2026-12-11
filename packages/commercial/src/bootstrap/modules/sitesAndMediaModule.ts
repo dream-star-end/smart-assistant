@@ -32,6 +32,8 @@ import type { AgentHttpDeps } from "../../http/agent.js";
 import { rootLogger } from "../../logging/logger.js";
 import { wrapIoredis } from "../../middleware/rateLimit.js";
 import { wrapAppendCostCreditsWithSiteReferral } from "../../sites/assemble.js";
+import { createPgSiteDbPoolRepo } from "../../sites/db-pool/repo.js";
+import { createSiteDbPoolService } from "../../sites/db-pool/service.js";
 import { createSitePayAiReviewer } from "../../site-pay/aiReviewer.js";
 import { resolveSitePaymentProvidersFromConfig } from "../../site-pay/providers.js";
 import { createSitePayService } from "../../site-pay/service.js";
@@ -324,6 +326,12 @@ export function createSitesAndMediaModule(): CommercialBootstrapModule<Commercia
         logger: rootLogger.child({ subsys: "sitePay" }),
       });
       ctx.sitePayService = sitePayService;
+      if (cfg.OC_SITES_EDGE_SECRET) {
+        ctx.siteDbPoolService = createSiteDbPoolService({
+          repo: createPgSiteDbPoolRepo(getPool()),
+          masterSecret: cfg.OC_SITES_EDGE_SECRET,
+        });
+      }
       if (mediaAndGoal.sitesService.enabled) {
         // OCV5-1172 #18: ALWAYS wire site-pay delete guard independent of SITE_PAY_ENABLED
         // so turning off new site payments never allows deleting sites with historical orders/refunds.

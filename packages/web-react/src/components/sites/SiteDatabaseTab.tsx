@@ -1,10 +1,11 @@
-import { Database, FileSpreadsheet, RefreshCw, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { apiErrorMessage } from "../../lib/api";
-import { type SiteDbInspectData, type SiteItem, sitesApi } from "../../lib/sitesApi";
-import type { AuthSession } from "../../lib/types";
-import { cn } from "../../lib/utils";
-import { Alert, Button, EmptyState, Skeleton, StatusPill, useToast } from "../ui";
+import { Database, FileSpreadsheet, RefreshCw, Sparkles } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { apiErrorMessage } from '../../lib/api'
+import { type SiteDbInspectData, type SiteItem, sitesApi } from '../../lib/sitesApi'
+import type { AuthSession } from '../../lib/types'
+import { cn } from '../../lib/utils'
+import { Alert, Button, EmptyState, Skeleton, StatusPill, useToast } from '../ui'
+import { SiteCloudPgSection } from './SiteCloudPgSection'
 import {
   SiteDatabaseBackupButton,
   SiteDatabaseConsoleSection,
@@ -12,35 +13,35 @@ import {
   buildQueryResultCsv,
   formatDbCell,
   triggerBrowserDownload,
-} from "./SiteDatabaseConsoleSection";
-import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
+} from './SiteDatabaseConsoleSection'
+import { type SitePromptTarget, buildSiteAgentPrompt } from './siteAgentPrompts'
 
-export { buildQueryResultCsv };
+export { buildQueryResultCsv }
 
 function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
   return (
     site ?? {
       title: slug,
       slug,
-      url: "",
+      url: '',
       customDomain: null,
-      customDomainStatus: "none",
+      customDomainStatus: 'none',
       sourceDir: null,
     }
-  );
+  )
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
 function SiteDatabaseRowsTable({ data }: { data: SiteDbInspectData }) {
   if (data.columns.length === 0) {
-    return <p className="text-body text-muted">无字段</p>;
+    return <p className="text-body text-muted">无字段</p>
   }
-  const keyedRows = attachKeyedRows(data.rows);
+  const keyedRows = attachKeyedRows(data.rows)
   return (
     <table className="w-full border-collapse text-left text-body">
       <thead>
@@ -68,7 +69,7 @@ function SiteDatabaseRowsTable({ data }: { data: SiteDbInspectData }) {
           keyedRows.map(({ rowKey, row }) => (
             <tr key={rowKey} className="align-top transition-colors hover:bg-hover/40">
               {data.columns.map((col) => {
-                const display = formatDbCell(row[col.name]);
+                const display = formatDbCell(row[col.name])
                 return (
                   <td
                     key={col.name}
@@ -77,25 +78,25 @@ function SiteDatabaseRowsTable({ data }: { data: SiteDbInspectData }) {
                   >
                     {display}
                   </td>
-                );
+                )
               })}
             </tr>
           ))
         )}
       </tbody>
     </table>
-  );
+  )
 }
 
 type SiteDatabaseBrowserBodyProps = {
-  loading: boolean;
-  data: SiteDbInspectData | null;
-  selectedTable: string | undefined;
-  onSelectTable: (table: string) => void;
-  onExportTableCsv: () => void;
-  onAnalyzeWithAi?: (tableName: string | null) => void;
-  onAddFormWithAi?: () => void;
-};
+  loading: boolean
+  data: SiteDbInspectData | null
+  selectedTable: string | undefined
+  onSelectTable: (table: string) => void
+  onExportTableCsv: () => void
+  onAnalyzeWithAi?: (tableName: string | null) => void
+  onAddFormWithAi?: () => void
+}
 
 function SiteDatabaseBrowserBody({
   loading,
@@ -111,7 +112,7 @@ function SiteDatabaseBrowserBody({
       <div className="bg-surface p-6">
         <Skeleton className="h-44 w-full rounded-lg" />
       </div>
-    );
+    )
   }
   if (!data || data.tables.length === 0) {
     return (
@@ -128,14 +129,13 @@ function SiteDatabaseBrowserBody({
                 className="rounded-full"
                 onClick={onAddFormWithAi}
               >
-                <Sparkles size={14} aria-hidden="true" />
-                让 AI 帮我添加表单与数据收集
+                <Sparkles size={14} aria-hidden="true" />让 AI 帮我添加表单与数据收集
               </Button>
             ) : undefined
           }
         />
       </div>
-    );
+    )
   }
 
   return (
@@ -146,17 +146,17 @@ function SiteDatabaseBrowserBody({
         </p>
         <div className="flex flex-row gap-1 overflow-x-auto md:flex-col">
           {data.tables.map((tbl) => {
-            const active = (selectedTable ?? data.selectedTable) === tbl.name;
+            const active = (selectedTable ?? data.selectedTable) === tbl.name
             return (
               <button
                 key={tbl.name}
                 type="button"
                 onClick={() => onSelectTable(tbl.name)}
                 className={cn(
-                  "oc-btn-tactile flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  'oc-btn-tactile flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   active
-                    ? "oc-segmented-thumb font-medium text-fg"
-                    : "text-muted hover:bg-hover/60 hover:text-fg",
+                    ? 'oc-segmented-thumb font-medium text-fg'
+                    : 'text-muted hover:bg-hover/60 hover:text-fg',
                 )}
               >
                 <span className="truncate font-mono text-meta">{tbl.name}</span>
@@ -164,7 +164,7 @@ function SiteDatabaseBrowserBody({
                   {tbl.rowCount}
                 </span>
               </button>
-            );
+            )
           })}
         </div>
       </div>
@@ -174,7 +174,7 @@ function SiteDatabaseBrowserBody({
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="font-mono text-section font-semibold text-fg">{data.selectedTable}</h4>
             <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption tabular-nums text-muted">
-              显示最近 {data.rows.length} 行{data.truncated ? "（内容过大已截断）" : ""}
+              显示最近 {data.rows.length} 行{data.truncated ? '（内容过大已截断）' : ''}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -198,8 +198,7 @@ function SiteDatabaseBrowserBody({
                 className="rounded-full"
                 onClick={() => onAnalyzeWithAi(data.selectedTable)}
               >
-                <Sparkles size={14} aria-hidden="true" />
-                让 AI 分析数据
+                <Sparkles size={14} aria-hidden="true" />让 AI 分析数据
               </Button>
             )}
           </div>
@@ -209,16 +208,16 @@ function SiteDatabaseBrowserBody({
         </div>
       </div>
     </div>
-  );
+  )
 }
 
 export type SiteDatabaseTabProps = {
-  auth: AuthSession;
-  slug: string;
-  site?: SiteItem;
-  canEdit?: boolean;
-  onAskAgent?: (prompt: string) => void;
-};
+  auth: AuthSession
+  slug: string
+  site?: SiteItem
+  canEdit?: boolean
+  onAskAgent?: (prompt: string) => void
+}
 
 export function SiteDatabaseTab({
   auth,
@@ -227,96 +226,96 @@ export function SiteDatabaseTab({
   canEdit = true,
   onAskAgent,
 }: SiteDatabaseTabProps) {
-  const toast = useToast();
-  const [selectedTable, setSelectedTable] = useState<string | undefined>(undefined);
-  const [data, setData] = useState<SiteDbInspectData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+  const toast = useToast()
+  const [selectedTable, setSelectedTable] = useState<string | undefined>(undefined)
+  const [data, setData] = useState<SiteDbInspectData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState<string | null>(null)
 
-  const slugRef = useRef(slug);
-  slugRef.current = slug;
-  const reqIdRef = useRef(0);
+  const slugRef = useRef(slug)
+  slugRef.current = slug
+  const reqIdRef = useRef(0)
 
   useEffect(() => {
-    slugRef.current = slug;
-    setSelectedTable(undefined);
-    setData(null);
-    setErr(null);
-  }, [slug]);
+    slugRef.current = slug
+    setSelectedTable(undefined)
+    setData(null)
+    setErr(null)
+  }, [slug])
 
   const load = useCallback(
     async (table?: string) => {
-      const reqSlug = slug;
-      const reqId = ++reqIdRef.current;
-      setLoading(true);
-      setErr(null);
+      const reqSlug = slug
+      const reqId = ++reqIdRef.current
+      setLoading(true)
+      setErr(null)
       try {
         const res = await sitesApi.getSiteDbInspect(auth, reqSlug, {
           table,
           limit: 100,
-        });
-        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
-        setData(res.db);
+        })
+        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return
+        setData(res.db)
         if (!table && res.db.selectedTable) {
-          setSelectedTable(res.db.selectedTable);
+          setSelectedTable(res.db.selectedTable)
         }
       } catch (e) {
-        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
-        setErr(apiErrorMessage(e, "加载数据表失败"));
+        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return
+        setErr(apiErrorMessage(e, '加载数据表失败'))
       } finally {
         if (slugRef.current === reqSlug && reqIdRef.current === reqId) {
-          setLoading(false);
+          setLoading(false)
         }
       }
     },
     [auth, slug],
-  );
+  )
 
   useEffect(() => {
-    void load(undefined);
-  }, [load]);
+    void load(undefined)
+  }, [load])
 
   const handleSelectTable = useCallback(
     (tableName: string) => {
-      if (tableName === (selectedTable ?? data?.selectedTable)) return;
-      setSelectedTable(tableName);
-      void load(tableName);
+      if (tableName === (selectedTable ?? data?.selectedTable)) return
+      setSelectedTable(tableName)
+      void load(tableName)
     },
     [data?.selectedTable, load, selectedTable],
-  );
+  )
 
-  const activeTable = selectedTable ?? data?.selectedTable ?? null;
-  const hasDbFile = Boolean(data?.hasDatabaseFile);
+  const activeTable = selectedTable ?? data?.selectedTable ?? null
+  const hasDbFile = Boolean(data?.hasDatabaseFile)
 
   const handleExportCurrentTableCsv = () => {
-    if (!data || data.columns.length === 0) return;
+    if (!data || data.columns.length === 0) return
     const csv = buildQueryResultCsv({
       columns: data.columns.map((c) => c.name),
       rows: data.rows,
       rowCount: data.rows.length,
-    });
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const tablePart = (data.selectedTable || "table").replace(/[^a-zA-Z0-9_-]/g, "_");
-    const filename = `${slug}-${tablePart}.csv`;
-    triggerBrowserDownload(blob, filename);
-    toast(`已导出 ${filename}`, "success");
-  };
+    })
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const tablePart = (data.selectedTable || 'table').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const filename = `${slug}-${tablePart}.csv`
+    triggerBrowserDownload(blob, filename)
+    toast(`已导出 ${filename}`, 'success')
+  }
 
   const handleAnalyzeWithAi = onAskAgent
     ? (tableName: string | null) => {
         onAskAgent(
-          buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "analyze_data", {
+          buildSiteAgentPrompt(fallbackPromptTarget(slug, site), 'analyze_data', {
             tableName: tableName ?? undefined,
           }),
-        );
+        )
       }
-    : undefined;
+    : undefined
 
   const handleAddFormWithAi = onAskAgent
     ? () => {
-        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "add_form_db"));
+        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), 'add_form_db'))
       }
-    : undefined;
+    : undefined
 
   return (
     <div className="space-y-5">
@@ -325,8 +324,8 @@ export function SiteDatabaseTab({
           <h3 className="text-section font-semibold text-fg">数据表</h3>
           <p className="text-caption text-muted">
             {canEdit
-              ? "查看网站保存的表单、预约或业务记录，支持一键导出 CSV 与备份下载"
-              : "查看网站保存的表单、预约或业务记录，支持一键导出 CSV（仅所有者或可编辑成员可下载数据库备份）"}
+              ? '查看网站保存的表单、预约或业务记录，支持一键导出 CSV 与备份下载'
+              : '查看网站保存的表单、预约或业务记录，支持一键导出 CSV（仅所有者或可编辑成员可下载数据库备份）'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -344,8 +343,8 @@ export function SiteDatabaseTab({
             disabled={loading}
             onClick={() => void load(selectedTable)}
           >
-            <RefreshCw size={14} className={cn(loading && "animate-spin")} aria-hidden="true" />
-            {loading ? "正在刷新…" : "刷新"}
+            <RefreshCw size={14} className={cn(loading && 'animate-spin')} aria-hidden="true" />
+            {loading ? '正在刷新…' : '刷新'}
           </Button>
         </div>
       </div>
@@ -360,8 +359,8 @@ export function SiteDatabaseTab({
             </span>
             <StatusPill
               variant="pill"
-              tone={hasDbFile ? "done" : "idle"}
-              label={hasDbFile ? "已启用" : "待写入"}
+              tone={hasDbFile ? 'done' : 'idle'}
+              label={hasDbFile ? '已启用' : '待写入'}
               className="font-medium text-fg"
             />
           </div>
@@ -383,12 +382,13 @@ export function SiteDatabaseTab({
         />
       </div>
 
-      <SiteDatabaseConsoleSection
-        key={slug}
+      <SiteDatabaseConsoleSection key={slug} auth={auth} slug={slug} activeTable={activeTable} />
+
+      <SiteCloudPgSection
         auth={auth}
         slug={slug}
-        activeTable={activeTable}
+        isOwner={site?.accessRole === 'owner' || site?.accessRole === undefined}
       />
     </div>
-  );
+  )
 }

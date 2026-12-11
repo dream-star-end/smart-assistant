@@ -1,29 +1,37 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import dns from 'node:dns'
 import {
-  accessSync, chmodSync, closeSync, constants, cpSync, existsSync, fchmodSync, lstatSync,
-  mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, realpathSync,
-  statSync, unlinkSync,
+  constants,
+  accessSync,
+  chmodSync,
+  closeSync,
+  cpSync,
+  existsSync,
+  fchmodSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  unlinkSync,
 } from 'node:fs'
 import { mkdir, realpath, rmdir, stat, writeFile } from 'node:fs/promises'
 import { type ClientRequest, type IncomingMessage, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { spawn } from 'node:child_process'
-import dns from 'node:dns'
-import net from 'node:net'
 import { createRequire } from 'node:module'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { SitesError, type SiteDbInspectResponse, type SiteDbQueryResponse } from './types.js'
-import {
-  type EdgeSandboxLogSink, type EdgeSseStreamCallbacks,
-  SANDBOX_DEFAULT_API_TIMEOUT_MS, SANDBOX_DEFAULT_DB_TIMEOUT_MS, SANDBOX_MAX_OUTPUT_BYTES,
-  type SiteDbRestoreResult, assertReadOnlySiteSql, assertSafeSiteSql,
-} from './edgeSharedTypes.js'
-import { SANDBOX_CHILD_SCRIPT } from './edgeSseStream.js'
 import {
   type ControlPlaneAiChatArgs,
   type ControlPlaneSitePayArgs,
+  type ControlPlaneSitePgArgs,
   SAFE_SITE_PAY_ORDER_NO_RE,
   type SandboxApiResult,
   type SandboxRunMode,
@@ -32,11 +40,26 @@ import {
   createStdioLogCollector,
   writeLengthFrame,
 } from './edgeSandboxHelpers.js'
+import {
+  type EdgeSandboxLogSink,
+  type EdgeSseStreamCallbacks,
+  SANDBOX_DEFAULT_API_TIMEOUT_MS,
+  SANDBOX_DEFAULT_DB_TIMEOUT_MS,
+  SANDBOX_MAX_OUTPUT_BYTES,
+  type SiteDbRestoreResult,
+  assertReadOnlySiteSql,
+  assertSafeSiteSql,
+} from './edgeSharedTypes.js'
+import { SANDBOX_CHILD_SCRIPT } from './edgeSseStream.js'
+import { type SiteDbInspectResponse, type SiteDbQueryResponse, SitesError } from './types.js'
 
 export type { SandboxApiResult }
 export {
-  SANDBOX_DEFAULT_API_TIMEOUT_MS, SANDBOX_DEFAULT_DB_TIMEOUT_MS, SANDBOX_MAX_OUTPUT_BYTES,
-  assertReadOnlySiteSql, assertSafeSiteSql,
+  SANDBOX_DEFAULT_API_TIMEOUT_MS,
+  SANDBOX_DEFAULT_DB_TIMEOUT_MS,
+  SANDBOX_MAX_OUTPUT_BYTES,
+  assertReadOnlySiteSql,
+  assertSafeSiteSql,
 }
 
 const SANDBOX_MAX_RSS_BYTES = 256 * 1024 * 1024
@@ -48,6 +71,8 @@ const SANDBOX_MAX_FETCH_BODY_BYTES = 1024 * 1024
 const SANDBOX_MAX_FETCH_RESPONSE_BYTES = 2 * 1024 * 1024
 const SANDBOX_MAX_SITE_PAY_BODY_BYTES = 64 * 1024
 const SANDBOX_MAX_SITE_PAY_RESPONSE_BYTES = 512 * 1024
+const SANDBOX_MAX_SITE_PG_BODY_BYTES = 512 * 1024
+const SANDBOX_MAX_SITE_PG_RESPONSE_BYTES = 4 * 1024 * 1024
 
 export interface EdgeRuntimeSecretContext {
   edgeSecret: string
@@ -84,7 +109,12 @@ export const SANDBOX_SPAWN_ENV: Readonly<Record<string, string>> = Object.freeze
   NODE_PATH: '/sandbox/node_modules',
 })
 
-const ALLOWED_SITE_DATA_FILES = new Set(['site.db', 'site.db-wal', 'site.db-shm', 'site.db-journal'])
+const ALLOWED_SITE_DATA_FILES = new Set([
+  'site.db',
+  'site.db-wal',
+  'site.db-shm',
+  'site.db-journal',
+])
 
 interface QueuedWaiter {
   slug: string
@@ -149,11 +179,7 @@ export class EdgeSandboxAdmission {
    * (including their `cleanupSiteDataExtras` finalizers) to exit, runs `fn`
    * exclusively, and then resumes queued admissions.
    */
-  async runExclusiveForSite<T>(
-    slug: string,
-    fn: () => Promise<T>,
-    timeoutMs = 15_000,
-  ): Promise<T> {
+  async runExclusiveForSite<T>(slug: string, fn: () => Promise<T>, timeoutMs = 15_000): Promise<T> {
     if (this.exclusiveSites.has(slug)) {
       throw new SitesError('SLUG_BUSY', '站点正在执行数据库恢复，请稍后重试', 409, true)
     }
@@ -172,7 +198,9 @@ export class EdgeSandboxAdmission {
               if (idx >= 0) list.splice(idx, 1)
               if (list.length === 0) this.drainWaiters.delete(slug)
             }
-            rejectWait(new SitesError('SLUG_BUSY', '站点当前访问繁忙，请稍后重试数据库恢复', 503, true))
+            rejectWait(
+              new SitesError('SLUG_BUSY', '站点当前访问繁忙，请稍后重试数据库恢复', 503, true),
+            )
           }, timeoutMs)
           const list = this.drainWaiters.get(slug) ?? []
           list.push(onDrain)
@@ -230,13 +258,8 @@ export class EdgeSandboxAdmission {
       return Promise.resolve(this.grantSlot(slug))
     }
     const siteQ = this.perSiteQueued.get(slug) ?? 0
-    if (
-      this.queue.length >= this.limits.globalMaxQueue ||
-      siteQ >= this.limits.perSiteMaxQueue
-    ) {
-      return Promise.reject(
-        new SitesError('SLUG_BUSY', '站点请求并发已满，请稍后重试', 429, true),
-      )
+    if (this.queue.length >= this.limits.globalMaxQueue || siteQ >= this.limits.perSiteMaxQueue) {
+      return Promise.reject(new SitesError('SLUG_BUSY', '站点请求并发已满，请稍后重试', 429, true))
     }
     return new Promise<() => void>((resolvePromise, rejectPromise) => {
       const waiter: QueuedWaiter = {
@@ -284,10 +307,14 @@ function isExecutable(filePath: string): boolean {
 
 export function resolveBwrapBinary(): string {
   if (cachedBwrapBin !== undefined) {
-    if (!cachedBwrapBin) throw new SitesError('EDGE_UNAVAILABLE', '边缘安全沙箱 bwrap 不可用', 503, true)
+    if (!cachedBwrapBin)
+      throw new SitesError('EDGE_UNAVAILABLE', '边缘安全沙箱 bwrap 不可用', 503, true)
     return cachedBwrapBin
   }
-  const envPath = (process.env.PATH ?? '').split(':').filter(Boolean).map((d) => join(d, 'bwrap'))
+  const envPath = (process.env.PATH ?? '')
+    .split(':')
+    .filter(Boolean)
+    .map((d) => join(d, 'bwrap'))
   for (const cand of ['/usr/bin/bwrap', '/bin/bwrap', ...envPath]) {
     if (isExecutable(cand)) {
       cachedBwrapBin = cand
@@ -401,7 +428,11 @@ function resolveSqliteSandboxMounts(): Array<{ hostDir: string; containerDir: st
   const reqSqlite = createRequire(sqliteEntry)
   const sqliteRoot = findPackageRoot(sqliteEntry)
   const rawMounts: Array<{ pkgName: string; hostDir: string; containerDir: string }> = [
-    { pkgName: 'better-sqlite3', hostDir: sqliteRoot, containerDir: '/sandbox/node_modules/better-sqlite3' },
+    {
+      pkgName: 'better-sqlite3',
+      hostDir: sqliteRoot,
+      containerDir: '/sandbox/node_modules/better-sqlite3',
+    },
   ]
   try {
     const bindingsEntry = reqSqlite.resolve('bindings')
@@ -426,7 +457,10 @@ function resolveSqliteSandboxMounts(): Array<{ hostDir: string; containerDir: st
     return cachedSqliteMounts
   }
 
-  const stageRoot = join(tmpdir(), `oc-sites-sqlite-rt-${process.pid}-${randomBytes(4).toString('hex')}`)
+  const stageRoot = join(
+    tmpdir(),
+    `oc-sites-sqlite-rt-${process.pid}-${randomBytes(4).toString('hex')}`,
+  )
   mkdirSync(stageRoot, { recursive: true, mode: 0o755 })
   chmodSync(stageRoot, 0o755)
   const staged: Array<{ hostDir: string; containerDir: string }> = []
@@ -476,7 +510,11 @@ export function ensureSandboxDataDirWritable(siteDataDir: string): void {
     /* best effort when already owned by sandbox uid */
   } finally {
     if (fd >= 0) {
-      try { closeSync(fd) } catch (err) { void err }
+      try {
+        closeSync(fd)
+      } catch (err) {
+        void err
+      }
     }
   }
 }
@@ -489,7 +527,11 @@ export function cleanupSiteDataExtras(siteDataDir: string): void {
     return
   }
   if (dirSt.isSymbolicLink()) {
-    try { unlinkSync(siteDataDir) } catch (err) { void err }
+    try {
+      unlinkSync(siteDataDir)
+    } catch (err) {
+      void err
+    }
     return
   }
   if (!dirSt.isDirectory()) return
@@ -503,11 +545,19 @@ export function cleanupSiteDataExtras(siteDataDir: string): void {
         continue
       }
       if (st.isSymbolicLink()) {
-        try { unlinkSync(full) } catch (err) { void err }
+        try {
+          unlinkSync(full)
+        } catch (err) {
+          void err
+        }
         continue
       }
       if (!ALLOWED_SITE_DATA_FILES.has(name) || !st.isFile()) {
-        try { rmSync(full, { recursive: true, force: true }) } catch (err) { void err }
+        try {
+          rmSync(full, { recursive: true, force: true })
+        } catch (err) {
+          void err
+        }
       }
     }
   } catch (err) {
@@ -541,7 +591,11 @@ async function setupSandboxCgroup(maxMemoryBytes = SANDBOX_MAX_RSS_BYTES): Promi
     await writeFile(`${cgDir}/pids.max`, String(SANDBOX_MAX_PIDS))
     return cgDir
   } catch {
-    try { await rmdir(cgDir) } catch (err) { void err }
+    try {
+      await rmdir(cgDir)
+    } catch (err) {
+      void err
+    }
     if (isRoot) {
       throw new SitesError('EDGE_UNAVAILABLE', '无法创建沙箱 cgroup2 资源隔离组', 503, true)
     }
@@ -561,9 +615,13 @@ async function teardownSandboxCgroup(cgDir: string | null): Promise<void> {
   } catch {
     const retryTimer = setTimeout(() => {
       void writeFile(`${cgDir}/cgroup.kill`, '1')
-        .catch((err) => { void err })
+        .catch((err) => {
+          void err
+        })
         .finally(() => {
-          void rmdir(cgDir).catch((err) => { void err })
+          void rmdir(cgDir).catch((err) => {
+            void err
+          })
         })
     }, 80)
     retryTimer.unref()
@@ -635,14 +693,22 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
 }
 
 function isPrivateOrReservedIp(ip: string): boolean {
-  const clean = String(ip || '').toLowerCase().split('%')[0] ?? ''
+  const clean =
+    String(ip || '')
+      .toLowerCase()
+      .split('%')[0] ?? ''
   if (!clean) return true
   if (net.isIPv4(clean)) return isPrivateOrReservedIpv4(clean)
   if (net.isIPv6(clean)) {
     if (clean === '::' || clean === '::1') return true
     if (clean.startsWith('::ffff:')) return isPrivateOrReservedIpv4(clean.slice(7))
     if (clean.startsWith('fc') || clean.startsWith('fd')) return true
-    if (clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+    if (
+      clean.startsWith('fe8') ||
+      clean.startsWith('fe9') ||
+      clean.startsWith('fea') ||
+      clean.startsWith('feb')
+    ) {
       return true
     }
     if (clean.startsWith('ff')) return true
@@ -746,7 +812,10 @@ async function executeTrustedOutboundFetch(
           }
           finish(() => rejectPromise(new Error('FETCH_ABORTED')))
         }
-        const absTimer = setTimeout(() => req.destroy(new Error('FETCH_TIMEOUT')), hopTimeoutMs).unref()
+        const absTimer = setTimeout(
+          () => req.destroy(new Error('FETCH_TIMEOUT')),
+          hopTimeoutMs,
+        ).unref()
         opts.signal.addEventListener('abort', onParentAbort, { once: true })
 
         const req = mod(
@@ -767,10 +836,9 @@ async function executeTrustedOutboundFetch(
                 )
               }
               if (lookupOpts && typeof lookupOpts === 'object' && lookupOpts.all) {
-                return (cb as (err: null, addrs: Array<{ address: string; family: 4 | 6 }>) => void)(
-                  null,
-                  pinned,
-                )
+                return (
+                  cb as (err: null, addrs: Array<{ address: string; family: 4 | 6 }>) => void
+                )(null, pinned)
               }
               return (cb as (err: null, addr: string, fam: number) => void)(
                 null,
@@ -786,7 +854,8 @@ async function executeTrustedOutboundFetch(
             for (const [k, v] of Object.entries(res.headers)) {
               respHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '')
             }
-            const location = typeof res.headers.location === 'string' ? res.headers.location : undefined
+            const location =
+              typeof res.headers.location === 'string' ? res.headers.location : undefined
             if ([301, 302, 303, 307, 308].includes(status) && location) {
               res.destroy()
               finish(() =>
@@ -851,8 +920,10 @@ async function executeTrustedOutboundFetch(
         }
         const sameOrigin = nextUrl.origin === currentUrl.origin
         if (!sameOrigin) {
-          if ((out.status === 307 || out.status === 308) && (method !== 'GET' && method !== 'HEAD')) {
-            throw new Error('CROSS_ORIGIN_REDIRECT_BLOCKED: non-idempotent 307/308 cross-origin redirect forbidden')
+          if ((out.status === 307 || out.status === 308) && method !== 'GET' && method !== 'HEAD') {
+            throw new Error(
+              'CROSS_ORIGIN_REDIRECT_BLOCKED: non-idempotent 307/308 cross-origin redirect forbidden',
+            )
           }
           const safeAllowlistHeaders: Record<string, string> = {}
           for (const [k, v] of Object.entries(headers)) {
@@ -863,7 +934,10 @@ async function executeTrustedOutboundFetch(
           headers = safeAllowlistHeaders
           if (method !== 'HEAD') method = 'GET'
           bodyBuf = null
-        } else if (out.status === 303 || ((out.status === 301 || out.status === 302) && method === 'POST')) {
+        } else if (
+          out.status === 303 ||
+          ((out.status === 301 || out.status === 302) && method === 'POST')
+        ) {
           method = 'GET'
           bodyBuf = null
           headers = Object.fromEntries(
@@ -936,7 +1010,11 @@ function emitBufferedAiResponse(
     }
     args.onFrame({ type: 'ai_chat_start', id: args.reqId, status })
     if (bodyBuf.length > 0) {
-      args.onFrame({ type: 'ai_chat_chunk', id: args.reqId, dataBase64: bodyBuf.toString('base64') })
+      args.onFrame({
+        type: 'ai_chat_chunk',
+        id: args.reqId,
+        dataBase64: bodyBuf.toString('base64'),
+      })
     }
     args.onFrame({ type: 'ai_chat_end', id: args.reqId })
     return
@@ -977,7 +1055,10 @@ function collectBufferedAiResponse(
 }
 
 function executeControlPlaneAiChat(args: ControlPlaneAiChatArgs): void {
-  const target = new URL(`/api/sites/${encodeURIComponent(args.slug)}/visitor-ai`, args.controlPlaneOrigin)
+  const target = new URL(
+    `/api/sites/${encodeURIComponent(args.slug)}/visitor-ai`,
+    args.controlPlaneOrigin,
+  )
   const payloadBuf = Buffer.from(JSON.stringify(args.body), 'utf8')
   if (payloadBuf.length > 256 * 1024) {
     args.onFrame({ type: 'ai_chat_error', id: args.reqId, error: 'AI_REQUEST_TOO_LARGE' })
@@ -1074,7 +1155,10 @@ function buildControlPlaneSitePayRequest(
     target.searchParams.set('status', args.payload.status.trim().slice(0, 32))
   }
   if (typeof args.payload.limit === 'number' && Number.isFinite(args.payload.limit)) {
-    target.searchParams.set('limit', String(Math.max(1, Math.min(100, Math.trunc(args.payload.limit)))))
+    target.searchParams.set(
+      'limit',
+      String(Math.max(1, Math.min(100, Math.trunc(args.payload.limit)))),
+    )
   }
   return { method: 'GET', target, bodyBuf: null }
 }
@@ -1172,6 +1256,93 @@ export function executeControlPlaneSitePay(args: ControlPlaneSitePayArgs): void 
   req.end()
 }
 
+export function executeControlPlaneSitePg(args: ControlPlaneSitePgArgs): void {
+  const subPath = args.op === 'tx' ? 'tx' : 'query'
+  const target = new URL(
+    `/api/sites/${encodeURIComponent(args.slug)}/pg/runtime/${subPath}`,
+    args.controlPlaneOrigin,
+  )
+  const bodyBuf = Buffer.from(JSON.stringify(args.payload), 'utf8')
+  if (bodyBuf.length > SANDBOX_MAX_SITE_PG_BODY_BYTES) {
+    args.onFrame({ type: 'pg_res', id: args.reqId, error: 'PG_REQUEST_TOO_LARGE' })
+    return
+  }
+  const remainingMs = Math.max(200, Math.min(35_000, args.deadlineMs - Date.now()))
+  const mod = target.protocol === 'https:' ? httpsRequest : httpRequest
+  let finished = false
+  let upResRef: IncomingMessage | null = null
+  const finish = () => {
+    if (finished) return
+    finished = true
+    clearTimeout(timer)
+    args.signal.removeEventListener('abort', onAbort)
+  }
+  const onAbort = () => {
+    req.destroy(new Error('PG_ABORTED'))
+    upResRef?.destroy()
+    finish()
+  }
+  const timer = setTimeout(() => {
+    req.destroy(new Error('PG_TIMEOUT'))
+    upResRef?.destroy()
+  }, remainingMs)
+  timer.unref()
+  args.signal.addEventListener('abort', onAbort, { once: true })
+
+  const req = mod(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      method: 'POST',
+      path: target.pathname + target.search,
+      headers: {
+        'x-oc-site-edge-secret': args.edgeSecret,
+        'x-oc-site-slug': args.slug,
+        'x-oc-site-id': args.siteId,
+        accept: 'application/json',
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': String(bodyBuf.length),
+      },
+      signal: args.signal,
+    },
+    (res) => {
+      upResRef = res
+      const status = res.statusCode ?? 502
+      const chunks: Buffer[] = []
+      let total = 0
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.length
+        if (total > SANDBOX_MAX_SITE_PG_RESPONSE_BYTES) {
+          req.destroy(new Error('PG_RESPONSE_TOO_LARGE'))
+          res.destroy()
+          return
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        finish()
+        args.onFrame({
+          type: 'pg_res',
+          id: args.reqId,
+          status,
+          bodyBase64: Buffer.concat(chunks).toString('base64'),
+        })
+      })
+      res.on('error', (err) => {
+        finish()
+        args.onFrame({ type: 'pg_res', id: args.reqId, error: err.message })
+      })
+    },
+  )
+  req.on('error', (err) => {
+    finish()
+    args.onFrame({ type: 'pg_res', id: args.reqId, error: err.message })
+  })
+  req.write(bodyBuf)
+  req.end()
+}
+
 function sanitizeSitePaySandboxPayload(rawBuf: Buffer, status: number): Buffer {
   if (status < 200 || status >= 300 || rawBuf.length === 0) return rawBuf
   try {
@@ -1207,14 +1378,24 @@ export function buildBwrapArgs(opts: {
 }): string[] {
   const args: string[] = [
     '--unshare-all',
-    '--uid', '65534',
-    '--gid', '65534',
+    '--uid',
+    '65534',
+    '--gid',
+    '65534',
     '--die-with-parent',
     '--new-session',
-    '--setenv', 'PATH', '/usr/bin:/bin',
-    '--setenv', 'HOME', '/tmp',
-    '--setenv', 'TMPDIR', '/tmp',
-    '--setenv', 'NODE_PATH', '/sandbox/node_modules',
+    '--setenv',
+    'PATH',
+    '/usr/bin:/bin',
+    '--setenv',
+    'HOME',
+    '/tmp',
+    '--setenv',
+    'TMPDIR',
+    '/tmp',
+    '--setenv',
+    'NODE_PATH',
+    '/sandbox/node_modules',
   ]
 
   if (existsSync('/usr')) args.push('--ro-bind', '/usr', '/usr')
@@ -1275,11 +1456,21 @@ function isWriteDataSandboxMode(opts: {
 
 function killSandboxChildTree(child: ReturnType<typeof spawn>, cgDir: string | null): void {
   if (child.pid) {
-    try { process.kill(-child.pid, 'SIGKILL') } catch (err) { void err }
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch (err) {
+      void err
+    }
   }
-  try { child.kill('SIGKILL') } catch (err) { void err }
+  try {
+    child.kill('SIGKILL')
+  } catch (err) {
+    void err
+  }
   if (cgDir) {
-    void writeFile(`${cgDir}/cgroup.kill`, '1').catch((err) => { void err })
+    void writeFile(`${cgDir}/cgroup.kill`, '1').catch((err) => {
+      void err
+    })
   }
 }
 
@@ -1311,7 +1502,11 @@ async function drainAndReleaseSandboxChild(
     const streamObj = s as NodeJS.EventEmitter & { destroy?: () => void }
     streamObj.removeAllListeners('data')
     streamObj.on('error', () => {})
-    try { streamObj.destroy?.() } catch (err) { void err }
+    try {
+      streamObj.destroy?.()
+    } catch (err) {
+      void err
+    }
   }
   child.unref()
   await Promise.race([
@@ -1327,7 +1522,11 @@ async function drainAndReleaseSandboxChild(
     const streamObj = s as NodeJS.EventEmitter & { destroy?: () => void }
     streamObj.removeAllListeners('data')
     streamObj.on('error', () => {})
-    try { streamObj.destroy?.() } catch (err) { void err }
+    try {
+      streamObj.destroy?.()
+    } catch (err) {
+      void err
+    }
   }
 }
 
@@ -1362,7 +1561,9 @@ export async function runInSiteSandbox(opts: {
   const sqliteMounts = resolveSqliteSandboxMounts()
   const runtimeCtx = edgeRuntimeContext.getStore()
   const resolvedEdgeSecret =
-    opts.edgeSecret ?? runtimeCtx?.edgeSecret ?? (process.env.OC_SITES_EDGE_SECRET?.trim() || undefined)
+    opts.edgeSecret ??
+    runtimeCtx?.edgeSecret ??
+    (process.env.OC_SITES_EDGE_SECRET?.trim() || undefined)
   if (isDbRequiredMode(opts.mode) && sqliteMounts.length === 0) {
     throw new SitesError('INTERNAL', '内置站点数据库驱动 better-sqlite3 未就绪', 503)
   }
@@ -1423,7 +1624,9 @@ export async function runInSiteSandbox(opts: {
     const ipcStream = child.stdio[3] as NodeJS.ReadableStream | undefined
     if (!ipcStream) {
       killTree()
-      await drainAndReleaseSandboxChild(child, undefined, stdioDrainPromise, () => stdioCollector.flush())
+      await drainAndReleaseSandboxChild(child, undefined, stdioDrainPromise, () =>
+        stdioCollector.flush(),
+      )
       throw new Error('SANDBOX_IPC_MISSING')
     }
 
@@ -1462,9 +1665,12 @@ export async function runInSiteSandbox(opts: {
 
         const scheduleTimeout = (ms: number) => {
           if (timeoutTimer) clearTimeout(timeoutTimer)
-          timeoutTimer = setTimeout(() => {
-            finishReject(new Error(opts.mode === 'api' ? 'API_TIMEOUT' : 'DB_TIMEOUT'))
-          }, Math.max(50, ms))
+          timeoutTimer = setTimeout(
+            () => {
+              finishReject(new Error(opts.mode === 'api' ? 'API_TIMEOUT' : 'DB_TIMEOUT'))
+            },
+            Math.max(50, ms),
+          )
           timeoutTimer.unref()
         }
 
@@ -1500,6 +1706,7 @@ export async function runInSiteSandbox(opts: {
           executeFetch: executeTrustedOutboundFetch,
           executeAiChat: executeControlPlaneAiChat,
           executeSitePay: executeControlPlaneSitePay,
+          executeSitePg: executeControlPlaneSitePg,
         })
 
         const onAbort = () => finishReject(new Error('API_ABORTED'))
@@ -1526,13 +1733,19 @@ export async function runInSiteSandbox(opts: {
         }
 
         ipcStream.on('data', (chunk: Buffer) => ipcSession.onData(chunk))
-        ipcStream.on('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
-        child.once('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
+        ipcStream.on('error', (err) =>
+          finishReject(err instanceof Error ? err : new Error(String(err))),
+        )
+        child.once('error', (err) =>
+          finishReject(err instanceof Error ? err : new Error(String(err))),
+        )
         child.once('close', (code) => {
           if (!settled) {
             stdioCollector.flush()
             finishReject(
-              new Error(`Sandbox exited unexpectedly (${code}): ${stdioCollector.getStderrText().slice(0, 200)}`),
+              new Error(
+                `Sandbox exited unexpectedly (${code}): ${stdioCollector.getStderrText().slice(0, 200)}`,
+              ),
             )
           }
         })
@@ -1544,7 +1757,9 @@ export async function runInSiteSandbox(opts: {
         }
       })
     } finally {
-      await drainAndReleaseSandboxChild(child, ipcStream, stdioDrainPromise, () => stdioCollector.flush())
+      await drainAndReleaseSandboxChild(child, ipcStream, stdioDrainPromise, () =>
+        stdioCollector.flush(),
+      )
     }
   } finally {
     await teardownSandboxCgroup(cgDir)
