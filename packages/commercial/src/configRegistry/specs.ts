@@ -5,7 +5,6 @@
  * Sharded into domain modules under `./specs/{l0Secrets,systemSettings,runtimeKnobs,poolAndSchedulers,sitePay}.ts`.
  */
 
-import type { ConfigKeySpec } from './types.js'
 import {
   ADDITIONAL_L0_SECRET_SPECS,
   L0_NON_SECRET_SPECS,
@@ -24,6 +23,7 @@ import {
   identityAgentAliasSchema,
   identityAgentAliasesSchema,
 } from './specs/runtimeKnobs.js'
+import { SITE_DB_AGENT_SPECS } from './specs/siteDbAgent.js'
 import { SITE_PAY_SPECS } from './specs/sitePay.js'
 import {
   DEFAULT_LEGACY_RETIREMENT_STATE,
@@ -34,6 +34,7 @@ import {
   legacyRemoteTracksRetirementSchema,
   remoteDriverVerificationPolicySchema,
 } from './specs/systemSettings.js'
+import type { ConfigKeySpec } from './types.js'
 
 export {
   DEFAULT_LEGACY_RETIREMENT_STATE,
@@ -57,6 +58,7 @@ export const ALL_CONFIG_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
   ...RUNTIME_KNOB_L1_SPECS,
   ...RUNTIME_KNOB_L2_SPECS,
   ...POOL_AND_SCHEDULER_SPECS,
+  ...SITE_DB_AGENT_SPECS,
   ...SITE_PAY_SPECS,
 ])
 
