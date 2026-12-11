@@ -35,9 +35,9 @@ import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
-  'coding-assistant@1.0.6': '24b5cefd936163a7c5b92973f212d3e14b9b996ffe49896bbfee5b3d42388f64',
+  'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
-  'security-architect@1.0.0': '90c930c0b9246b59cb44165fa5b5ffe59c38c9e9cafb1f82577edde1ec97d032',
+  'security-architect@1.0.1': '4bd306acc715789c8f4577d549195eb17d14bc1c364ffa8ac4c2eb0c03071be6',
   'frontend-site-builder@1.0.0': 'e9d852979b71dc3728251bb162e5c51f8ea6b2e32f018c203550d167993fdb05',
   'product-manager@1.0.0': '4a20f441640b4e53b9739d0361696c2f09b58c3b15deda0a5f1b8313b268ae2d',
   'data-bi-analyst@1.0.0': '054021db52e62d7425cc438971c47289cd66b5df8422cf62f019c9827d9d1104',
@@ -132,7 +132,8 @@ test('OCV5-1098: 9 mature preset experts use model=auto, valid taxonomy/toolsets
   for (const slug of MATURE_PRESET_EXPERT_SLUGS) {
     const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === slug)
     assert.ok(def, `missing mature preset expert: ${slug}`)
-    assert.equal(def.body.version, '1.0.0', `${slug}: version must start at 1.0.0`)
+    const expectedVersion = slug === 'security-architect' ? '1.0.1' : '1.0.0'
+    assert.equal(def.body.version, expectedVersion, `${slug}: unexpected preset version`)
     assert.equal(def.body.model, AGENT_MODEL_AUTO, `${slug}: model must be auto`)
     assert.deepEqual(def.body.capabilities, [], `${slug}: capabilities must be empty`)
     assert.deepEqual(def.body.skillDeps, [], `${slug}: skillDeps must be empty`)
