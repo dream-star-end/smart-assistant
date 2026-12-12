@@ -46,9 +46,10 @@ ALLOWED_SSH_KEY_TYPES = frozenset({
 
 
 def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
-    if "\n" in raw_pubkey or "\r" in raw_pubkey or "\x00" in raw_pubkey:
+    trimmed = raw_pubkey.rstrip("\r\n")
+    if "\n" in trimmed or "\r" in trimmed or "\x00" in trimmed:
         raise ValueError("Invalid control character in SSH public key")
-    tokens = raw_pubkey.strip().split()
+    tokens = trimmed.strip().split()
     if len(tokens) < 2:
         raise ValueError("SSH public key must contain '<type> <base64>'")
     key_type, key_b64 = tokens[0], tokens[1]
@@ -307,7 +308,7 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
     os.chmod(master_pub, 0o644)
 
     priv_bytes = master_priv.read_bytes()
-    pub_text = normalize_managed_ssh_public_key(master_pub.read_text(encoding="utf-8"))
+    pub_text = normalize_managed_ssh_public_key(master_pub.read_text(encoding="utf-8").strip())
 
     for drv in PRODUCTION_DRIVERS:
         dst = exec_dir / f"v4_{drv}_id_ed25519"

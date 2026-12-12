@@ -238,4 +238,68 @@ describe("服务池(合并后的一个 tab)", () => {
     const grok = await section(/Grok Build 订阅账号/);
     expect(within(grok).getByText("账号未在调度中,不读取额度")).toBeTruthy();
   });
+
+  test("Gemini 远端异常成员展示待重验/探针过期/降级/需重新登录及错误原因,不误显可调度或停用", async () => {
+    adminGet.mockImplementation((path: string) => {
+      if (path === "/accounts") return Promise.resolve({ rows: ROWS });
+      if (path === "/accounts/stats") return Promise.resolve({ total: 4, active: 4, cooldown: 0, disabled: 0, banned: 0, expired_refreshable: 0, expired_unrefreshable: 0, expiring_24h: 0, today_requests: 0, today_errors: 0 });
+      if (path === "/stats/account-pool") return Promise.resolve({ total: 0, active: 0, cooldown: 0, disabled: 0, banned: 0, avg_health: 0, today_success_rate: 1 });
+      if (path === "/pools") {
+        return Promise.resolve({
+          ...POOLS,
+          pools: POOLS.pools.map((pool) =>
+            pool.service === "gemini"
+              ? {
+                  ...pool,
+                  counts: { active: 0, cooldown: 0, disabled: 0, total: 4 },
+                  members: [
+                    member({
+                      id: "r1",
+                      label: "remote-agy-reverify",
+                      status: "degraded",
+                      hints: { readiness: "reverify", execution_ready: "false" },
+                      lastError: "REMOTE_PROBE_CORE_DIGEST_MISMATCH",
+                    }),
+                    member({
+                      id: "r2",
+                      label: "remote-agy-stale",
+                      status: "degraded",
+                      hints: { readiness: "stale", execution_ready: "false" },
+                      lastError: "REMOTE_PROBE_STALE",
+                    }),
+                    member({
+                      id: "r3",
+                      label: "remote-agy-relogin",
+                      status: "needs_relogin",
+                      hints: {},
+                      lastError: "AUTH_EXPIRED",
+                    }),
+                    member({
+                      id: "r4",
+                      label: "remote-agy-degraded",
+                      status: "degraded",
+                      hints: {},
+                      lastError: "UPSTREAM_UNAVAILABLE",
+                    }),
+                  ],
+                }
+              : pool,
+          ),
+        });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    renderPage(<ServicePoolsPage />);
+    const gemini = await screen.findByTestId("pool-gemini");
+    const g = within(gemini);
+    expect(g.queryByText("可调度", { selector: "span.rounded-full" })).toBeNull();
+    expect(g.queryByText("管理员停用")).toBeNull();
+    expect(g.getByText("待重验").className).toContain("bg-warning-soft");
+    expect(g.getByText("探针过期").className).toContain("bg-warning-soft");
+    expect(g.getByText("需重新登录").className).toContain("bg-danger-soft");
+    expect(g.getByText("降级不可用").className).toContain("bg-danger-soft");
+    expect(g.getByText("REMOTE_PROBE_CORE_DIGEST_MISMATCH")).toBeTruthy();
+    expect(g.getByText(/4 个成员 · 可调度 0/)).toBeTruthy();
+    expect(g.getByText("异常 4")).toBeTruthy();
+  });
 });
