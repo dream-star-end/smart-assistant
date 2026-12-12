@@ -1,0 +1,24 @@
+:root{--_g:6.5%;--_t:var(--accent);--_bd:color-mix(in srgb,var(--fg) 7%,transparent);--_wb:color-mix(in srgb,var(--fg) 2.5%,var(--bg));--_ih:0 0 transparent}
+.dark{--_g:10.5%;--_bd:color-mix(in srgb,var(--fg) 10%,transparent);--_wb:color-mix(in srgb,var(--fg) 5%,var(--bg));--_ih:inset 0 1px 0 color-mix(in srgb,var(--fg) 7%,transparent)}
+[data-tone="success"]{--_t:var(--success)}
+[data-tone="warning"]{--_t:var(--warning)}
+[data-tone="danger"]{--_t:var(--danger)}
+[data-tone="info"]{--_t:var(--info)}
+.oc-swarm-studio-card{border:1px solid var(--border);background:var(--surface);box-shadow:var(--shadow-soft),0 12px 28px -22px color-mix(in srgb,var(--_ac,var(--fg)) 20%,transparent),var(--_ih)}
+.oc-swarm-studio-card:is([data-active="true"],[data-swarm-active="true"]){--_ac:var(--accent);border-color:color-mix(in srgb,var(--accent) 24%,var(--border))}
+.oc-swarm-studio-top{background:linear-gradient(180deg,color-mix(in srgb,var(--_t) var(--_g),var(--surface)),var(--surface))}
+.oc-swarm-studio-orb{box-shadow:0 2px 9px -2px color-mix(in srgb,var(--_t) 22%,transparent),var(--_ih)}
+.oc-swarm-studio-cta{box-shadow:0 1px 2px color-mix(in srgb,var(--fg) 6%,transparent),var(--_ih)}
+.oc-swarm-live-dot{background:var(--_t);box-shadow:0 0 0 3px color-mix(in srgb,var(--_t) 18%,transparent)}
+.oc-studio-well{border:1px solid var(--_bd);background:var(--_wb)}
+.oc-swarm-seat-working{background:var(--surface);box-shadow:0 5px 16px -10px color-mix(in srgb,var(--_t) 28%,transparent),var(--_ih)}
+.oc-swarm-seat-working,.oc-studio-tint{border:1px solid color-mix(in srgb,var(--_t) 22%,var(--border))}
+.oc-swarm-seat-working::before{content:"";position:absolute;top:0;left:14px;right:14px;height:2px;background:color-mix(in srgb,var(--_t) 52%,transparent)}
+.oc-swarm-seat-working[data-bar="left"]::before{top:10px;bottom:10px;left:0;right:auto;width:2.5px;height:auto}
+.oc-studio-tint{background:color-mix(in srgb,var(--_t) var(--_g),var(--surface))}
+.oc-studio-tint[data-edge="left"]{border-left:3px solid color-mix(in srgb,var(--_t) 66%,transparent)}
+.oc-swarm-wave span{width:2px;height:5px;border-radius:99px;background:currentColor;transform-origin:bottom;animation:oc-sw-w 1.25s ease-in-out infinite}
+.oc-swarm-wave span:nth-child(2){height:9px;animation-delay:.18s}
+.oc-swarm-wave span:nth-child(3){height:7px;animation-delay:.36s}
+@keyframes oc-sw-w{0%,100%{transform:scaleY(.55);opacity:.7}50%{transform:scaleY(1);opacity:1}}
+@media(prefers-reduced-motion:reduce){.oc-swarm-wave span{animation:none}}

@@ -9,7 +9,7 @@ import { cn } from "../../lib/utils";
 import { altKeyLabel } from "../ChatHeader";
 import { Badge, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
-import "./liveActivity.css";
+import "./swarmInlineStudio.css";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   isRoundtableSnapshot,
@@ -58,14 +58,17 @@ export function PinnedSwarmDock({
       data-testid="pinned-swarm-dock"
       data-board-mode={isRoundtable ? "roundtable" : "swarm"}
     >
-      <div className="oc-surface-glass oc-border-breathe oc-hover-lift flex min-h-11 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-2xl px-3 py-2 transition-all">
+      <div
+        data-active="true"
+        className="oc-swarm-studio-card oc-hover-lift relative flex min-h-11 min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-2xl px-3.5 py-2"
+      >
         {/* Main clickable area opens the immersive Swarm/Roundtable Board */}
         <button
           type="button"
           onClick={() => onOpenBoard({ snapshot, cardId, blockId })}
-          className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:rounded-lg"
+          className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:rounded-lg"
         >
-          <span className="oc-icon-badge oc-icon-badge-accent relative size-6 shrink-0 rounded-md">
+          <span className="oc-icon-badge oc-icon-badge-accent oc-swarm-studio-orb relative size-7 shrink-0 rounded-xl">
             <SolarIcon name={isRoundtable ? "team" : "swarm"} size={14} tone="inherit" />
           </span>
 
@@ -77,13 +80,20 @@ export function PinnedSwarmDock({
               <Badge
                 tone={isRoundtable && rtStage ? rtStage.tone : phase.tone}
                 size="sm"
-                className="shrink-0 gap-1 py-0 text-micro"
+                className="shrink-0 gap-1.5 rounded-full py-0 text-micro"
               >
-                {isRoundtable && rtStage
-                  ? `${rtStage.label}${rtMeta ? ` · 第 ${rtMeta.round} 轮` : ""}`
-                  : counts.working > 0
-                    ? `${counts.working} 运行中`
-                    : `${counts.live} 成员`}
+                <span
+                  className="oc-swarm-live-dot inline-block size-1.5 shrink-0 rounded-full"
+                  data-tone={isRoundtable && rtStage ? rtStage.tone : phase.tone}
+                  aria-hidden
+                />
+                <span>
+                  {isRoundtable && rtStage
+                    ? `${rtStage.label}${rtMeta ? ` · 第 ${rtMeta.round} 轮` : ""}`
+                    : counts.working > 0
+                      ? `${counts.working} 推进中`
+                      : `${counts.live} 成员`}
+                </span>
               </Badge>
               <SwarmElapsedTicker
                 startedAt={snapshot.startedAt}
@@ -94,7 +104,7 @@ export function PinnedSwarmDock({
 
             {latestPost ? (
               <div className="mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden text-caption text-muted">
-                <span className="shrink-0 font-mono text-micro text-faint">#{latestPost.seq}</span>
+                <span className="shrink-0 font-mono text-micro text-faint/80 tabular-nums">#{latestPost.seq}</span>
                 <span className="shrink-0 font-medium text-fg/80">{latestPost.agent}:</span>
                 <span className="min-w-0 flex-1 truncate">
                   {latestPostBlind
@@ -121,9 +131,9 @@ export function PinnedSwarmDock({
                     key={m.name}
                     title={`${isRoundtable ? labelName : `@${m.name}`} · ${swarmStatusLabel(m.status)}${m.activity ? ` · ${m.activity}` : ""}`}
                     className={cn(
-                      "relative flex size-6 items-center justify-center rounded-full border-2 border-elevated text-micro font-semibold",
+                      "relative flex size-6 items-center justify-center rounded-full border-2 border-surface text-micro font-semibold",
                       st.avatar,
-                      isWorking && "ring-1 ring-accent/45",
+                      isWorking && "ring-1 ring-accent/40",
                     )}
                   >
                     {memberInitial(labelName)}
@@ -131,7 +141,7 @@ export function PinnedSwarmDock({
                       <StatusPill
                         status="running"
                         decorative
-                        className="absolute -bottom-0.5 -right-0.5 ring-2 ring-elevated"
+                        className="absolute -bottom-0.5 -right-0.5 ring-2 ring-surface"
                       />
                     )}
                   </span>
@@ -140,15 +150,15 @@ export function PinnedSwarmDock({
             </div>
           )}
 
-          {/* Post counter + shortcut cue */}
-          <span className="oc-btn-tactile oc-spring-press oc-shimmer-sheen inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent-soft px-2.5 py-1 text-caption font-medium text-accent transition-colors hover:bg-accent/15">
-            <MessageSquare size={11} strokeWidth={1.75} className="shrink-0" />
+          {/* Post counter + shortcut cue (quiet Soft Studio outline CTA) */}
+          <span className="oc-swarm-studio-cta oc-spring-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated">
+            <MessageSquare size={11} strokeWidth={1.75} className="shrink-0 opacity-70" />
             <span className="tabular-nums">{snapshot.totalPosts}</span>
             <span className="hidden md:inline">{isRoundtable ? "圆桌" : "看板"}</span>
             <kbd className="oc-kbd hidden px-1 py-0 text-micro lg:inline">
               {altKeyLabel()}S
             </kbd>
-            <ArrowUpRight size={11} strokeWidth={1.75} className="shrink-0" />
+            <ArrowUpRight size={11} strokeWidth={1.75} className="shrink-0 opacity-70" />
           </span>
         </button>
       </div>

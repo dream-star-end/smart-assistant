@@ -31,6 +31,7 @@ import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
 import { Badge, useToast } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
+import "./swarmInlineStudio.css";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmPostQuoteAction } from "./SwarmPostQuoteAction";
 import {
@@ -235,7 +236,7 @@ function RosterMemberTelemetryStrip({
     >
       {hasElapsedSource && (
         <span
-          className="inline-flex items-center gap-0.5 rounded bg-hover px-1.5 py-0.5 font-mono tabular-nums"
+          className="oc-studio-well inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono tabular-nums"
           title="成员累计运行耗时"
         >
           <Clock3 size={9} aria-hidden className="text-faint" />
@@ -250,7 +251,7 @@ function RosterMemberTelemetryStrip({
       )}
       {tokensText && (
         <span
-          className="inline-flex items-center gap-0.5 rounded bg-hover px-1.5 py-0.5 font-mono tabular-nums"
+          className="oc-studio-well inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono tabular-nums"
           title="输入 / 输出 Token 用量"
         >
           <Activity size={9} aria-hidden className="text-faint" />
@@ -260,7 +261,7 @@ function RosterMemberTelemetryStrip({
       )}
       {typeof member.toolCalls === "number" && (
         <span
-          className="inline-flex items-center gap-0.5 rounded bg-hover px-1.5 py-0.5 font-mono tabular-nums"
+          className="oc-studio-well inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono tabular-nums"
           title="工具调用次数"
         >
           <Wrench size={9} aria-hidden className="text-faint" />
@@ -270,6 +271,14 @@ function RosterMemberTelemetryStrip({
       )}
     </div>
   );
+}
+
+function resolveRosterSeatTone(member: Pick<SwarmMemberSnapshot, "name" | "role">): "accent" | "info" | "success" | "warning" {
+  const lower = member.name.toLowerCase();
+  if (member.role === "coordinator" || lower === "coordinator") return "warning";
+  if (member.role === "verifier" || /verif|review|qa|test|check/i.test(lower)) return "success";
+  if (/(?:api|back|server|gateway|route|auth|scout|explore|research|scan|search)/i.test(lower)) return "info";
+  return "accent";
 }
 
 export const RosterMemberRow = memo(function RosterMemberRow({
@@ -294,6 +303,7 @@ export const RosterMemberRow = memo(function RosterMemberRow({
   const killed = member.status === "killed";
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
+  const seatTone = resolveRosterSeatTone(member);
   const modelText = humanizeSwarmModel(member.model);
   const wsBadge = swarmWorkspaceBadge(member.workspace);
   const hasElapsedSource =
@@ -306,20 +316,24 @@ export const RosterMemberRow = memo(function RosterMemberRow({
       type="button"
       onClick={() => onSelect(member.name)}
       aria-pressed={selected}
+      data-working={working ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+      data-bar={working ? "left" : undefined}
+      data-tone={working ? seatTone : undefined}
       className={cn(
-        "oc-stagger-in oc-spring-press flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-[background-color,border-color,color,opacity] duration-150",
+        "oc-stagger-in oc-spring-press relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,opacity] duration-150",
         "outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        selected
-          ? "border-accent/40 bg-accent-soft/55"
-          : killed
-            ? "border-transparent opacity-60 hover:bg-hover/60"
-            : "border-transparent hover:bg-hover",
+        working
+          ? "oc-swarm-seat-working"
+          : "border border-transparent hover:border-border/80 hover:bg-surface/75",
+        selected && "border-accent/45 bg-accent-soft/55 shadow-soft",
+        killed && !selected && "opacity-70 hover:opacity-100",
       )}
     >
       <span
         className={cn(
-          "relative mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg text-caption font-semibold",
-          style.avatar,
+          "relative mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-xl text-caption font-semibold",
+          killed ? "bg-hover text-muted" : style.avatar,
         )}
       >
         {memberInitial(member.name)}
@@ -334,34 +348,37 @@ export const RosterMemberRow = memo(function RosterMemberRow({
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-meta font-semibold text-fg">@{member.name}</span>
-          <span className="shrink-0 rounded bg-hover px-1 py-0 text-micro text-muted">
-            {swarmRoleLabel(member.role)}
-          </span>
+          <span className="min-w-0 flex-1 truncate text-meta font-semibold text-fg">@{member.name}</span>
           {stopRequested && !killed && (
             <Badge
               tone="warning"
               size="sm"
               data-testid={`swarm-member-stopping-${member.name}`}
-              className="shrink-0 py-0 text-micro"
+              className="shrink-0 rounded-full py-0 text-micro"
             >
               请求停止中
             </Badge>
           )}
-          {wsBadge && (
-            <span
-              title={member.workspaceBranch ? `${wsBadge.title} · 分支 ${member.workspaceBranch}` : wsBadge.title}
-              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info-soft px-1 py-0 text-micro font-medium text-info"
-            >
-              <GitBranch size={9} />
-              {wsBadge.label}
-            </span>
-          )}
-          {member.unreadCount > 0 && activeSwarm && (
-            <span className="ml-auto shrink-0 rounded-full bg-accent-soft px-1.5 py-0 font-mono text-micro font-medium text-accent tabular-nums">
-              +{member.unreadCount}
-            </span>
-          )}
+          <span className="flex shrink-0 items-center gap-1">
+            {working && !member.failed && (
+              <span
+                className="inline-flex items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-accent"
+                title="推进中"
+                aria-hidden
+              >
+                <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </span>
+            )}
+            {member.unreadCount > 0 && activeSwarm && (
+              <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0 font-mono text-micro font-medium text-accent tabular-nums">
+                +{member.unreadCount}
+              </span>
+            )}
+          </span>
         </div>
         <div
           className={cn("mt-0.5 truncate text-caption", rosterActivityColorClass(member.failed, effectivePhase, killed, working))}
@@ -369,10 +386,22 @@ export const RosterMemberRow = memo(function RosterMemberRow({
         >
           {visual.activityText}
         </div>
-        <div className="mt-1 flex items-center gap-2 text-micro text-faint">
+        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-micro text-faint">
+          <span className="shrink-0 rounded-full bg-hover px-1.5 py-0 text-micro text-muted">
+            {swarmRoleLabel(member.role)}
+          </span>
+          {wsBadge && (
+            <span
+              title={member.workspaceBranch ? `${wsBadge.title} · 分支 ${member.workspaceBranch}` : wsBadge.title}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-info-soft px-1.5 py-0 text-micro font-medium text-info"
+            >
+              <GitBranch size={9} />
+              {wsBadge.label}
+            </span>
+          )}
           {modelText && (
             <span className="inline-flex min-w-0 items-center gap-1 truncate">
-              <ModelFamilyIcon model={member.model ?? modelText} size={13} className="shrink-0 text-muted" />
+              <ModelFamilyIcon model={member.model ?? modelText} size={12} className="shrink-0 text-muted" />
               <span className="truncate">{modelText}</span>
             </span>
           )}
@@ -417,6 +446,7 @@ function PostRowMetaBadges({
   briefMeta,
   p2p,
   semantic,
+  hideSemanticBadge = false,
   optimistic,
   optimisticDelivery,
   expanded,
@@ -428,6 +458,7 @@ function PostRowMetaBadges({
   briefMeta: ReturnType<typeof detectSwarmBriefPost>;
   p2p: ReturnType<typeof detectSwarmP2PHandoff>;
   semantic: ReturnType<typeof classifySwarmPost>;
+  hideSemanticBadge?: boolean;
   optimistic: boolean;
   optimisticDelivery?: SwarmWakeDelivery;
   expanded: boolean;
@@ -442,7 +473,7 @@ function PostRowMetaBadges({
           type="button"
           data-testid={`swarm-post-brief-badge-${post.seq}`}
           onClick={() => (briefMeta.targetMember ? onMention(briefMeta.targetMember) : onToggleExpand())}
-          className="inline-flex items-center gap-1 rounded-md bg-accent-soft/80 px-2 py-0.5 text-caption font-semibold text-accent transition-colors hover:bg-accent/20"
+          className="inline-flex items-center gap-1 rounded-full bg-accent-soft/80 px-2.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent/20"
         >
           <FileText size={11} aria-hidden />
           <span>任务书</span>
@@ -460,7 +491,7 @@ function PostRowMetaBadges({
           data-testid={`swarm-p2p-badge-${post.seq}`}
           onClick={() => onMention(p2p.to)}
           title={`跨成员点对点交接：@${p2p.from} → @${p2p.to}`}
-          className="inline-flex items-center gap-1 rounded-md bg-info-soft/80 px-1.5 py-0.5 font-mono text-micro font-medium text-info transition-colors hover:bg-info/20"
+          className="inline-flex items-center gap-1 rounded-full bg-info-soft/80 px-2 py-0.5 font-mono text-micro font-medium text-info transition-colors hover:bg-info/20"
         >
           <span>@{p2p.from}</span>
           <ArrowRight size={9} aria-hidden />
@@ -471,17 +502,18 @@ function PostRowMetaBadges({
         <button
           type="button"
           onClick={() => onChannel(post.channel!)}
-          className="inline-flex items-center gap-0.5 rounded-md bg-info-soft px-1.5 py-0.5 text-caption font-medium text-info hover:bg-info/20"
+          className="inline-flex items-center gap-0.5 rounded-full bg-info-soft px-2 py-0.5 text-caption font-medium text-info hover:bg-info/20"
         >
           <Hash size={10} />
           {post.channel}
         </button>
       )}
-      {semantic && <Badge tone={semantic.tone}>{semantic.label}</Badge>}
+      {semantic && !hideSemanticBadge && <Badge tone={semantic.tone} className="rounded-full">{semantic.label}</Badge>}
       {optimistic && (
         <Badge
           tone={optimisticDelivery === "board_only_unwoken" ? "warning" : "info"}
           data-testid={`swarm-post-delivered-${post.seq}`}
+          className="rounded-full"
         >
           {optimisticDelivery === "board_only_unwoken" ? "已留言 · 待下次读板" : "已投递"}
         </Badge>
@@ -499,15 +531,32 @@ function PostRowMetaBadges({
   );
 }
 
-function postRowAppearanceClass(
+function resolvePostRowSurface(
   highlighted: boolean,
   semantic: ReturnType<typeof classifySwarmPost>,
   isBrief: boolean,
-): string {
-  if (highlighted) return "border-accent bg-accent-soft/40 ring-2 ring-accent/30";
-  if (semantic) return semantic.calloutClass;
-  if (isBrief) return "border-dashed border-border/85 bg-surface/65 hover:border-border-strong";
-  return "hover:border-border-strong";
+): { className: string; tone?: "accent" | "success" | "warning" | "danger" | "info"; edge?: "left" } {
+  if (highlighted) {
+    return {
+      className: "oc-swarm-studio-card rounded-xl border-accent/60 bg-accent-soft/45 ring-2 ring-accent/25",
+    };
+  }
+  if (isBrief) {
+    return { className: "oc-studio-well rounded-xl" };
+  }
+  if (semantic?.kind === "done") {
+    return { className: "oc-studio-tint rounded-xl", tone: "success", edge: "left" };
+  }
+  if (semantic?.kind === "steer") {
+    return { className: "oc-studio-tint rounded-xl", tone: "accent", edge: "left" };
+  }
+  if (semantic?.kind === "stall") {
+    return { className: "oc-studio-tint rounded-xl", tone: "warning", edge: "left" };
+  }
+  if (semantic?.kind === "control_kill") {
+    return { className: "oc-studio-well rounded-xl" };
+  }
+  return { className: "oc-swarm-studio-card rounded-xl hover:border-border-strong" };
 }
 
 function PostRowFoldableBody({
@@ -611,7 +660,7 @@ export const PostRow = memo(function PostRow({
     }
   };
 
-  const rowAppearance = postRowAppearanceClass(highlighted, semantic, briefMeta.isBrief);
+  const postSurface = resolvePostRowSurface(highlighted, semantic, briefMeta.isBrief);
 
   return (
     <div
@@ -619,16 +668,22 @@ export const PostRow = memo(function PostRow({
       data-swarm-post-seq={post.seq}
       data-swarm-post-kind={briefMeta.isBrief ? "brief" : (semantic?.kind ?? undefined)}
       data-swarm-optimistic={optimistic ? "true" : undefined}
-      className={cn("oc-stagger-in group rounded-2xl border border-border bg-surface px-3.5 py-2.5 transition-[background-color,border-color,color,opacity] duration-200", rowAppearance)}
+      data-tone={postSurface.tone}
+      data-edge={postSurface.edge}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "oc-stagger-in group px-4 py-3 transition-[background-color,border-color,box-shadow] duration-150",
+        postSurface.className,
+      )}
     >
       <div className={cn("flex flex-wrap items-center gap-1.5", (!briefMeta.isBrief || expanded) && "mb-2")}>
-        <span className="rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption font-semibold text-muted tabular-nums">
+        <span className="font-mono text-micro text-faint/80 tabular-nums">
           #{post.seq}
         </span>
         {display.isSystemSender ? (
           <span
             data-testid={`swarm-post-system-author-${post.seq}`}
-            className="inline-flex items-center rounded-lg border border-border bg-hover px-2 py-0.5 text-caption font-medium text-muted"
+            className="inline-flex items-center rounded-full border border-border bg-hover px-2.5 py-0.5 text-caption font-medium text-muted"
           >
             {display.senderLabel}
           </span>
@@ -637,7 +692,7 @@ export const PostRow = memo(function PostRow({
             type="button"
             data-testid={`swarm-post-member-author-${post.seq}`}
             onClick={() => onMention(post.agent)}
-            className={cn("inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-caption font-semibold transition-opacity hover:opacity-85", style.badge)}
+            className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-caption font-semibold transition-opacity hover:opacity-85", style.badge)}
           >
             <span>{display.senderLabel}</span>
           </button>
@@ -647,6 +702,7 @@ export const PostRow = memo(function PostRow({
           briefMeta={briefMeta}
           p2p={p2p}
           semantic={semantic}
+          hideSemanticBadge={Boolean(display.isSystemSender && semantic && display.senderLabel === semantic.label)}
           optimistic={optimistic}
           optimisticDelivery={optimisticDelivery}
           expanded={expanded}
@@ -660,7 +716,7 @@ export const PostRow = memo(function PostRow({
               type="button"
               data-testid={`swarm-post-expand-${post.seq}`}
               onClick={() => setExpanded((v) => !v)}
-              className="rounded-md px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft"
+              className="rounded-full px-2 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft"
             >
               {expanded ? "收起任务书" : `展开（${post.text.length} 字）`}
             </button>
@@ -672,7 +728,7 @@ export const PostRow = memo(function PostRow({
             onClick={() => void copy()}
             aria-label="复制讨论内容"
             title="复制"
-            className="flex size-7 items-center justify-center rounded-md text-faint opacity-0 transition-[background-color,border-color,color,opacity] hover:bg-hover hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:size-9 [@media(hover:none)]:opacity-100"
+            className="flex size-7 items-center justify-center rounded-full text-faint opacity-0 transition-[background-color,border-color,color,opacity] hover:bg-hover hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:size-9 [@media(hover:none)]:opacity-100"
           >
             {copied ? <Check size={12} className="oc-check-pop text-success" /> : <Copy size={12} />}
           </button>
