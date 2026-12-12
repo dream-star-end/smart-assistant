@@ -1358,6 +1358,27 @@ export function buildGatewayBridgeEntries(): ActionParityEntry[] {
       }
     }
 
+    if (rule.label.startsWith('/api/assistant/')) {
+      const isRead = methods.every((m) => m === 'GET' || m === 'HEAD')
+      return {
+        actionKey: `gateway_bridge:${rule.label}`,
+        sourceSurface: 'gateway_bridge',
+        method,
+        canonicalPath: rule.label,
+        operationIds: [],
+        subAction: null,
+        businessHandler: `bridgeAllowlist(proxy=true,methods=${methods.join(',')})`,
+        authoritativePolicyId: isRead
+          ? 'policy.assistant.orchestrator.read'
+          : 'policy.assistant.orchestrator.write',
+        coverageStatus: 'partial',
+        businessCapability: isRead ? 'readable' : 'direct_writable',
+        criticalDomain: false,
+        owner: 'personal-assistant',
+        targetMilestone: 'P2-B',
+      }
+    }
+
     return {
       actionKey: `gateway_bridge:${rule.label}`,
       sourceSurface: 'gateway_bridge',

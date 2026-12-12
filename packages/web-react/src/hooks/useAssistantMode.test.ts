@@ -111,7 +111,8 @@ describe('个人助理隔离', () => {
     await act(async () => {})
     expect(result.current.failed).toBe(true)
     expect(result.current.canSend('web-1')).toBe(false)
-    await act(async () => { result.current.retry() })
+    const { retry: retryConnect } = result.current
+    await act(async () => { retryConnect() })
     expect(result.current.canSend('web-1')).toBe(true)
     expect(fetcher.mock.calls.map(([, init]) => init.body)).toEqual(['{"enabled":true}', '{"enabled":true}'])
     const oldSend = result.current.canSend
