@@ -76,7 +76,7 @@ export const L0_SECRET_ENV_KEYS: ReadonlySet<string> = new Set(
   L0_SECRET_SPECS.map((s) => s.envKey!),
 )
 
-/** Additional L0 secret credentials added in OCV5-1185 (R2 cold CAS SigV4 keys). */
+/** Additional L0 secret credentials added post-inventory (OCV5-1185 R2 CAS, OCV5-1224 Gemini). */
 export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   l0SecretSpec(
     'COMMERCIAL_TAPE_COLD_R2_ACCESS_KEY_ID',
@@ -89,6 +89,12 @@ export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefin
     'Auth/Security/Secrets',
     'platform-pg',
     'S3/R2 SigV4 secret access key for cold turn tape CAS blob offloading',
+  ),
+  l0SecretSpec(
+    'GEMINI_API_KEY',
+    'Auth/Security/Secrets',
+    'adapters-gemini',
+    'Google Gemini platform API key',
   ),
 ]
 

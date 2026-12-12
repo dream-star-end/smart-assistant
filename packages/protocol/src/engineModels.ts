@@ -1852,3 +1852,6 @@ export function isCodexEngineModel(modelId: string | null | undefined): boolean 
     (CODEX_ENGINE_MODEL_IDS as readonly string[]).includes(modelId)
   )
 }
+
+/** Default Google Gemini multimodal embedding model (Phase 1.1 unified vector base). */
+export const GEMINI_EMBEDDING_2_MODEL = 'gemini-embedding-2'

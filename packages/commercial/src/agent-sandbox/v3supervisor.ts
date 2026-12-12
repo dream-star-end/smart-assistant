@@ -19,6 +19,7 @@ import {
   readCodexUpstreamBaseUrl,
   skillShadowContainerEnv,
 } from "./containerRuntimeEnvHelpers.js";
+import { selectGeminiPlatformKey } from "../gemini/geminiPlatformKey.js";
 import { selectOpenAiPlatformKey } from "../openai/openAiPlatformKey.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { capsuleRuntimeContainerEnv } from "./artifactCasEnv.js";
@@ -387,8 +388,11 @@ async function assembleMasterContainerEnv(opts: {
   }
   const procEnv = process.env;
   env.push(...buildCodexRelayContainerEnv(procEnv));
-  const openAiApiKey = await selectOpenAiPlatformKey("core-memory-embed");
-  appendCoreMemoryEmbeddingEnv(env, { openAiApiKey });
+  const [geminiApiKey, openAiApiKey] = await Promise.all([
+    selectGeminiPlatformKey("core-memory-embed"),
+    selectOpenAiPlatformKey("core-memory-embed"),
+  ]);
+  appendCoreMemoryEmbeddingEnv(env, { geminiApiKey, openAiApiKey });
   appendMasterFeatureAndObservabilityEnv(env);
 
   if (opts.deps.bridgeSecret) {

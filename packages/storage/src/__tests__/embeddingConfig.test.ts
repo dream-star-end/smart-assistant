@@ -2,8 +2,13 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 
 import {
+  GEMINI_EMBEDDING_2_DIMENSIONS,
+  GEMINI_EMBEDDING_2_MODEL,
+  GEMINI_EMBEDDING_BASE_URL,
+  GeminiEmbeddingProvider,
   configFromEnv,
   defaultEmbeddingBatchSize,
+  getEmbeddingProvider,
   isEmbeddingAvailable,
   resetEmbeddingProvider,
 } from '../embedding.js'
@@ -14,6 +19,7 @@ const KEYS = [
   'EMBEDDING_DIMENSIONS',
   'EMBEDDING_API_KEY',
   'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
   'EMBEDDING_BASE_URL',
   'EMBEDDING_BATCH_SIZE',
   'EMBEDDING_TIMEOUT_MS',
@@ -38,12 +44,13 @@ describe('embedding env config', () => {
   stashEnv()
   afterEach(restoreEnv)
 
-  it('defaults DashScope compatible-mode to batch size 10', () => {
+  it('defaults DashScope compatible-mode to batch size 10 and Gemini/OpenAI to 100', () => {
     assert.equal(
       defaultEmbeddingBatchSize('https://dashscope.aliyuncs.com/compatible-mode/v1'),
       10,
     )
     assert.equal(defaultEmbeddingBatchSize('https://api.openai.com/v1'), 100)
+    assert.equal(defaultEmbeddingBatchSize(GEMINI_EMBEDDING_BASE_URL), 100)
   })
 
   it('configFromEnv reads batch and timeout and DashScope default', () => {
@@ -76,6 +83,43 @@ describe('embedding env config', () => {
   it('invalid EMBEDDING_BATCH_SIZE makes the provider unavailable', () => {
     process.env.EMBEDDING_API_KEY = 'sk-test'
     process.env.EMBEDDING_BATCH_SIZE = '10abc'
+    assert.equal(isEmbeddingAvailable(), false)
+  })
+
+  it('configFromEnv supports EMBEDDING_PROVIDER=gemini defaults and GEMINI_API_KEY fallback', () => {
+    for (const key of [
+      'EMBEDDING_MODEL',
+      'EMBEDDING_DIMENSIONS',
+      'EMBEDDING_BASE_URL',
+      'EMBEDDING_API_KEY',
+      'EMBEDDING_BATCH_SIZE',
+      'EMBEDDING_TIMEOUT_MS',
+    ]) {
+      Reflect.deleteProperty(process.env, key)
+    }
+    process.env.EMBEDDING_PROVIDER = 'gemini'
+    process.env.GEMINI_API_KEY = 'AIzaSyEnvFallback'
+
+    const cfg = configFromEnv()
+    assert.equal(cfg.provider, 'gemini')
+    assert.equal(cfg.model, GEMINI_EMBEDDING_2_MODEL)
+    assert.equal(cfg.dimensions, GEMINI_EMBEDDING_2_DIMENSIONS)
+    assert.equal(cfg.baseUrl, GEMINI_EMBEDDING_BASE_URL)
+    assert.equal(cfg.apiKey, 'AIzaSyEnvFallback')
+    assert.equal(cfg.batchSize, 100)
+    assert.equal(isEmbeddingAvailable(), true)
+
+    const prov = getEmbeddingProvider()
+    assert.ok(prov instanceof GeminiEmbeddingProvider)
+    assert.equal(prov.providerId, 'gemini')
+    assert.equal(prov.modelId, GEMINI_EMBEDDING_2_MODEL)
+    assert.equal(prov.dimensions, GEMINI_EMBEDDING_2_DIMENSIONS)
+
+    process.env.EMBEDDING_API_KEY = 'AIzaSyExplicitOverride'
+    assert.equal(configFromEnv().apiKey, 'AIzaSyExplicitOverride')
+
+    Reflect.deleteProperty(process.env, 'EMBEDDING_API_KEY')
+    Reflect.deleteProperty(process.env, 'GEMINI_API_KEY')
     assert.equal(isEmbeddingAvailable(), false)
   })
 })

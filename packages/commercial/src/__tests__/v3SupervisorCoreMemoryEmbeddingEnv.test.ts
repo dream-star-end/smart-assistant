@@ -108,4 +108,102 @@ describe('buildCoreMemoryEmbeddingContainerEnv', () => {
     assert.ok(out.includes('EMBEDDING_BATCH_SIZE=100'))
     assert.equal(out.some((v) => v.startsWith('OPENAI_API_KEY=')), false)
   })
+
+  test('gemini key switches to gemini-embedding-2 at 1536 and takes priority over openai and dashscope', () => {
+    const geminiKey = 'AIzaSyTestGeminiKey9876'
+    const out = buildCoreMemoryEmbeddingContainerEnv(
+      {
+        OPENAI_API_KEY: 'sk-env-openai-should-not-win',
+        EMBEDDING_PROVIDER: 'dashscope',
+        EMBEDDING_MODEL: 'text-embedding-v4',
+        EMBEDDING_BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        EMBEDDING_API_KEY: 'dashscope-should-not-forward',
+      },
+      { geminiApiKey: geminiKey, openAiApiKey: 'sk-pool-openai-should-not-win' },
+    )
+    assert.deepEqual(out, [
+      'EMBEDDING_PROVIDER=gemini',
+      'EMBEDDING_MODEL=gemini-embedding-2',
+      'EMBEDDING_DIMENSIONS=1536',
+      'EMBEDDING_BASE_URL=https://generativelanguage.googleapis.com/v1beta',
+      `EMBEDDING_API_KEY=${geminiKey}`,
+      'EMBEDDING_BATCH_SIZE=100',
+      'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC=1',
+    ])
+    assert.equal(out.some((v) => v.includes('dashscope-should-not-forward')), false)
+    assert.equal(out.some((v) => v.includes('sk-env-openai-should-not-win')), false)
+    assert.equal(out.some((v) => v.includes('sk-pool-openai-should-not-win')), false)
+    assert.equal(out.filter((v) => v.includes(geminiKey)).length, 1)
+  })
+
+  test('GEMINI_API_KEY in source env switches to gemini-embedding-2 and respects explicit batch size', () => {
+    const out = buildCoreMemoryEmbeddingContainerEnv({
+      GEMINI_API_KEY: 'AIzaSyEnvGemini4321',
+      OPENAI_API_KEY: 'sk-env-openai-4321',
+      EMBEDDING_BATCH_SIZE: '64',
+    })
+    assert.deepEqual(out, [
+      'EMBEDDING_PROVIDER=gemini',
+      'EMBEDDING_MODEL=gemini-embedding-2',
+      'EMBEDDING_DIMENSIONS=1536',
+      'EMBEDDING_BASE_URL=https://generativelanguage.googleapis.com/v1beta',
+      'EMBEDDING_API_KEY=AIzaSyEnvGemini4321',
+      'EMBEDDING_BATCH_SIZE=64',
+      'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC=1',
+    ])
+    assert.equal(out.some((v) => v.startsWith('GEMINI_API_KEY=')), false)
+  })
+
+  test('explicit geminiApiKey null does not revive GEMINI_API_KEY and falls back to openai', () => {
+    const out = buildCoreMemoryEmbeddingContainerEnv(
+      {
+        GEMINI_API_KEY: 'AIzaSyEnvDisabled1234',
+        OPENAI_API_KEY: 'sk-env-openai-fallback',
+        DASHSCOPE_API_KEY: 'dash-key',
+      },
+      { geminiApiKey: null },
+    )
+    assert.deepEqual(out, [
+      'EMBEDDING_PROVIDER=openai',
+      'EMBEDDING_MODEL=text-embedding-3-large',
+      'EMBEDDING_DIMENSIONS=1024',
+      'EMBEDDING_BASE_URL=https://api.openai.com/v1',
+      'EMBEDDING_API_KEY=sk-env-openai-fallback',
+      'EMBEDDING_BATCH_SIZE=100',
+      'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC=1',
+    ])
+    assert.equal(out.some((v) => v.includes('AIzaSyEnvDisabled1234')), false)
+  })
+
+  test('explicit geminiApiKey null and openAiApiKey null fall back to DashScope without reviving either env key', () => {
+    const out = buildCoreMemoryEmbeddingContainerEnv(
+      {
+        GEMINI_API_KEY: 'AIzaSyEnvDisabled1234',
+        OPENAI_API_KEY: 'sk-env-disabled-1234',
+        EMBEDDING_PROVIDER: 'dashscope',
+        EMBEDDING_MODEL: 'text-embedding-v4',
+        EMBEDDING_API_KEY: 'dash-key',
+      },
+      { geminiApiKey: null, openAiApiKey: null },
+    )
+    assert.equal(out.some((v) => v.includes('AIzaSyEnvDisabled1234')), false)
+    assert.equal(out.some((v) => v.includes('sk-env-disabled-1234')), false)
+    assert.ok(out.includes('EMBEDDING_PROVIDER=dashscope'))
+    assert.ok(out.includes('EMBEDDING_MODEL=text-embedding-v4'))
+    assert.ok(out.includes('EMBEDDING_API_KEY=dash-key'))
+    assert.ok(out.includes('EMBEDDING_BATCH_SIZE=10'))
+    assert.ok(out.includes('OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC=1'))
+  })
+
+  test('blank or injected geminiApiKey is ignored and falls back to openai when present', () => {
+    const out = buildCoreMemoryEmbeddingContainerEnv(
+      { GEMINI_API_KEY: 'AIzaSyEnvShouldNotRevive', OPENAI_API_KEY: 'sk-env-openai-safe' },
+      { geminiApiKey: 'AIzaSyBad\nINJECT=1' },
+    )
+    assert.ok(out.includes('EMBEDDING_PROVIDER=openai'))
+    assert.ok(out.includes('EMBEDDING_MODEL=text-embedding-3-large'))
+    assert.ok(out.includes('EMBEDDING_API_KEY=sk-env-openai-safe'))
+    assert.equal(out.some((v) => v.includes('INJECT=1')), false)
+    assert.equal(out.some((v) => v.includes('AIzaSyEnvShouldNotRevive')), false)
+  })
 })

@@ -18,10 +18,13 @@ import { createHash } from 'node:crypto'
 import {
   type EmbeddingProvider,
   type EmbeddingProviderConfig,
+  GEMINI_EMBEDDING_2_DIMENSIONS,
+  GEMINI_EMBEDDING_2_MODEL,
+  GEMINI_EMBEDDING_BASE_URL,
   OPENAI_EMBEDDING_BASE_URL,
   OPENAI_LARGE_EMBEDDING_DIMENSIONS,
   OPENAI_LARGE_EMBEDDING_MODEL,
-  OpenAIEmbeddingProvider,
+  createEmbeddingProvider,
   defaultEmbeddingBatchSize,
 } from './embedding.js'
 
@@ -54,7 +57,7 @@ function parseDim(value: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 ? n : fallback
 }
 
-function cleanOpenAiKey(value: string | null | undefined): string {
+function cleanApiKey(value: string | null | undefined): string {
   const key = (value ?? '').trim()
   if (!key || /[\r\n\0]/.test(key)) return ''
   return key
@@ -63,30 +66,44 @@ function cleanOpenAiKey(value: string | null | undefined): string {
 /**
  * Skill embedding config.
  *
- * Default (no OpenAI key, or an explicit SKILL_EMBEDDING_MODEL / BASE_URL pin)
- * stays on DashScope text-embedding-v4. Batch size follows the base URL:
- * DashScope compatible-mode stays at 10, anything else uses the OpenAI default
- * (100) instead of a hardcoded DashScope cap.
+ * When unpinned (no SKILL_EMBEDDING_MODEL / SKILL_EMBEDDING_BASE_URL), priority is:
+ *   1. Gemini (`gemini-embedding-2`, 1536d on generativelanguage.googleapis.com)
+ *   2. OpenAI (`text-embedding-3-large`, 1024d on api.openai.com)
+ *   3. DashScope (`text-embedding-v4`, 1024d on dashscope.aliyuncs.com)
  *
- * An OpenAI key switches the unpinned config to text-embedding-3-large at
- * 1024 dimensions on api.openai.com. When `opts` includes `openAiApiKey`,
- * that value is the only authority: explicit null or blank (the pool has
- * members but none are usable) does not fall back to OPENAI_API_KEY. The env
- * key is read only when the override is omitted.
+ * When `opts` includes `geminiApiKey` or `openAiApiKey`, that value is the only
+ * authority for that provider: explicit null or blank (e.g. pool has members but
+ * none are usable) does not fall back to env. The env key is read only when the
+ * override property is omitted.
  */
 export function skillEmbeddingConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
-  opts: { openAiApiKey?: string | null } = {},
+  opts: { geminiApiKey?: string | null; openAiApiKey?: string | null } = {},
 ): EmbeddingProviderConfig {
+  const geminiKey = Object.prototype.hasOwnProperty.call(opts, 'geminiApiKey')
+    ? cleanApiKey(opts.geminiApiKey)
+    : cleanApiKey(env.GEMINI_API_KEY)
   const openAiKey = Object.prototype.hasOwnProperty.call(opts, 'openAiApiKey')
-    ? cleanOpenAiKey(opts.openAiApiKey)
-    : cleanOpenAiKey(env.OPENAI_API_KEY)
+    ? cleanApiKey(opts.openAiApiKey)
+    : cleanApiKey(env.OPENAI_API_KEY)
   const pinned = env.SKILL_EMBEDDING_MODEL !== undefined || env.SKILL_EMBEDDING_BASE_URL !== undefined
+  const rawDimensions = env.SKILL_EMBEDDING_DIMENSIONS
+  if (geminiKey && !pinned) {
+    return {
+      provider: 'gemini',
+      model: GEMINI_EMBEDDING_2_MODEL,
+      dimensions: parseDim(rawDimensions, GEMINI_EMBEDDING_2_DIMENSIONS),
+      apiKey: geminiKey,
+      baseUrl: GEMINI_EMBEDDING_BASE_URL,
+      batchSize: defaultEmbeddingBatchSize(GEMINI_EMBEDDING_BASE_URL),
+      timeoutMs: 3000,
+    }
+  }
   if (openAiKey && !pinned) {
     return {
       provider: 'openai',
       model: OPENAI_LARGE_EMBEDDING_MODEL,
-      dimensions: parseDim(env.SKILL_EMBEDDING_DIMENSIONS, OPENAI_LARGE_EMBEDDING_DIMENSIONS),
+      dimensions: parseDim(rawDimensions, OPENAI_LARGE_EMBEDDING_DIMENSIONS),
       apiKey: openAiKey,
       baseUrl: OPENAI_EMBEDDING_BASE_URL,
       batchSize: defaultEmbeddingBatchSize(OPENAI_EMBEDDING_BASE_URL),
@@ -97,7 +114,7 @@ export function skillEmbeddingConfigFromEnv(
   return {
     provider: 'openai', // OpenAI-compatible wire format; real backend tracked via skillEmbeddingBackendId()
     model: env.SKILL_EMBEDDING_MODEL ?? 'text-embedding-v4',
-    dimensions: parseDim(env.SKILL_EMBEDDING_DIMENSIONS, 1024),
+    dimensions: parseDim(rawDimensions, 1024),
     apiKey: env.SKILL_EMBEDDING_API_KEY ?? env.DASHSCOPE_API_KEY ?? '',
     baseUrl,
     batchSize: defaultEmbeddingBatchSize(baseUrl),
@@ -138,7 +155,7 @@ export function getSkillEmbeddingProvider(config?: EmbeddingProviderConfig): Emb
   const cfg = config ?? skillEmbeddingConfigFromEnv()
   const signature = skillProviderSignature(cfg)
   if (_provider && _providerSignature === signature) return _provider
-  _provider = new OpenAIEmbeddingProvider(cfg) // throws if apiKey missing
+  _provider = createEmbeddingProvider(cfg) // throws if apiKey missing
   _providerSignature = signature
   return _provider
 }
