@@ -1,3 +1,4 @@
+import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
 import { z } from 'zod'
 import { PLATFORM_DEFAULT_MODEL } from '../../platformDefaults.js'
 import type { ConfigKeySpec } from '../types.js'
@@ -748,7 +749,7 @@ export const RUNTIME_KNOB_L2_SPECS: readonly ConfigKeySpec<any>[] = [
     description: 'Max team member delegations per turn',
     min: 0,
     max: 64,
-    defaultValue: 4,
+    defaultValue: MEMBER_DELEGATIONS_PER_TURN_DEFAULT,
   }),
   l2RuntimeIntSpec({
     id: 'hidden_delegations_per_turn',

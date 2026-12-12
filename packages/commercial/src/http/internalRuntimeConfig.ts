@@ -235,10 +235,12 @@ export function makeInternalRuntimeConfigHandler(
       "Cache-Control": "no-store",
     };
 
-    // 3) Conditional 304 Not Modified via If-None-Match or since_epoch
-    const etagHit = matchesIfNoneMatch(req.headers["if-none-match"], etag);
-    const epochNotModified = sinceEpoch !== null && currentEpoch <= sinceEpoch;
-    if (etagHit || epochNotModified) {
+    // Deploying new defaults or changing env can change the projection without a DB
+    // epoch bump. At the same epoch prefer the ETag; never roll a newer client back.
+    const ifNoneMatch = req.headers["if-none-match"];
+    const clientAhead = sinceEpoch !== null && sinceEpoch > currentEpoch;
+    const epochOnlyHit = !ifNoneMatch && sinceEpoch === currentEpoch;
+    if (clientAhead || epochOnlyHit || matchesIfNoneMatch(ifNoneMatch, etag)) {
       for (const [k, v] of Object.entries(commonHeaders)) {
         res.setHeader(k, v);
       }
