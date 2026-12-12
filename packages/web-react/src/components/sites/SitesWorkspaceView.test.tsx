@@ -846,7 +846,7 @@ describe("SitesWorkspaceView", () => {
     const sentPrompt = onCreateInChat.mock.calls[0]?.[0] as string;
     expect(sentPrompt).toContain("窑火手作烘焙坊");
     expect(sentPrompt).toContain("改成杭州精品咖啡馆，主色调偏燕麦奶白与深焙棕");
-    expect(sentPrompt).toContain("#F8F4EC");
+    expect(sentPrompt).toContain("暖纸米白");
     expect(sentPrompt).toContain("实时出炉批次");
 
     // Modal closes and unmounts iframe

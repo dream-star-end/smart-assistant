@@ -18,7 +18,7 @@ export interface SiteTemplateItem {
   category: SiteTemplateCategoryId;
   tag: string;
   styleLabel: string;
-  palette: readonly [string, string, string];
+  paletteDescription: string;
   highlights: readonly [string, string, string];
   description: string;
   designBlueprint: string;
@@ -47,13 +47,12 @@ type SiteTemplateSeed = Omit<SiteTemplateItem, "previewPath" | "coverPath" | "pr
 
 function formatTemplatePromptBody(seed: SiteTemplateSeed, customNote?: string): string {
   const note = customNote?.trim() ?? "";
-  const [bgHex, accentHex, inkHex] = seed.palette;
   const lines = [
     `请参考「${seed.title}」（${seed.tag} · ${seed.styleLabel}风格）实景样板的视觉质感与交互完成度，为我打造一个同等水准的完整可交互网站，完成后直接发布上线并给出访问链接。`,
     ...(note ? [`\n【我的定制改造要求】\n${note}`] : []),
     "\n【视觉与配色规范】",
     `- 整体气质：${seed.styleLabel}，拒绝模板感与简陋线框，注重精致排版留白、层级对比与微动效细节。`,
-    `- 核心色板：主底色 ${bgHex}、强调色 ${accentHex}、正文/深色墨迹 ${inkHex}（若定制要求指定了新行业或配色，请在保持同等高级协调度的前提下自然替换）。`,
+    `- 核心色板：${seed.paletteDescription}（若定制要求指定了新行业或配色，请在保持同等高级协调度的前提下自然替换）。`,
     "\n【版式结构与设计蓝图】",
     seed.designBlueprint,
     "\n【必须落地的真实交互模块】",
@@ -81,7 +80,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "brand",
     tag: "烘焙门店",
     styleLabel: "自然手作",
-    palette: ["#F8F4EC", "#A44A21", "#1E1611"],
+    paletteDescription: "暖纸米白底、陶土赤强调、深焙炭褐正文",
     highlights: ["实时出炉批次", "分类菜单筛选", "自提袋结算"],
     description:
       "暖纸肌理与陶土赤色交织的独立烘焙门店官网，含每日出炉时刻表、风味菜单与门店自提预订。",
@@ -94,7 +93,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "brand",
     tag: "独立电商",
     styleLabel: "策展器物",
-    palette: ["#F7F6F2", "#26436E", "#141413"],
+    paletteDescription: "宣纸浅暖灰底、靛青釉强调、松烟炭黑正文",
     highlights: ["釉面配色切换", "商品快览弹窗", "购物袋结账"],
     description:
       "画廊策展式独立器物电商，支持多款釉色实时预览、精致单品快览与流畅购物袋结账体验。",
@@ -107,7 +106,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "brand",
     tag: "品牌官网",
     styleLabel: "工业极简",
-    palette: ["#EFEFED", "#D94A1E", "#151619"],
+    paletteDescription: "微冷铝灰底、国际橙强调、阳极氧化深灰正文",
     highlights: ["涂装版本切换", "动态声学频响", "序列号预订"],
     description:
       "克制精准的消费硬件品牌发布页，融合精密工业网格、动态声学频响曲线与限量版序列号预订。",
@@ -120,7 +119,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "event",
     tag: "个人作品集",
     styleLabel: "暗房画册",
-    palette: ["#0C0D0F", "#E0523C", "#F3F1EC"],
+    paletteDescription: "暗房深炭黑底、朱砂胶片红强调、柔白正文",
     highlights: ["暗房画廊排版", "全屏 Lightbox", "EXIF 与约拍"],
     description:
       "深邃暗房美学个人视觉作品集，支持多系列作品策展、沉浸式灯箱赏析与商业约拍档期咨询。",
@@ -133,7 +132,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "event",
     tag: "活动发布页",
     styleLabel: "瑞士网格",
-    palette: ["#F4F4F0", "#1B43D6", "#0F1115"],
+    paletteDescription: "微暖海报白底、克莱因钴蓝强调、墨黑正文",
     highlights: ["实时倒计时", "多日议程收藏", "电子参会证"],
     description:
       "高张力瑞士国际主义网格大会官网，覆盖开幕实时倒计时、多日分论坛议程收藏与专属电子参会证。",
@@ -146,7 +145,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "event",
     tag: "在线预约",
     styleLabel: "松林静谧",
-    palette: ["#F3F1EB", "#1F4A37", "#1A1D1B"],
+    paletteDescription: "温润宣纸米底、松林深绿强调、黛墨正文",
     highlights: ["7 日时段选座", "服务透明计价", "预约清单改期"],
     description:
       "松林木质调疗愈与静谧空间预约站，直观展示服务明码计价、7 日空余时段选座与便捷改期管理。",
@@ -159,7 +158,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "workspace",
     tag: "数据仪表盘",
     styleLabel: "黑曜石仪表",
-    palette: ["#0E1014", "#34D399", "#38BDF8"],
+    paletteDescription: "黑曜石深炭底、翡翠绿增长强调、天青数据辅助线",
     highlights: ["多周期联动图表", "悬浮精准浮窗", "交易表导出 CSV"],
     description:
       "高密度暗色 SaaS 经营数据驾驶舱，支持 7/30/90 天多周期指标联动、精准悬浮读数与明细导出。",
@@ -172,7 +171,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "workspace",
     tag: "团队协作",
     styleLabel: "纸感看板",
-    palette: ["#F6F7F9", "#0F766E", "#141821"],
+    paletteDescription: "浅雾纸灰底、青黛主强调、深石板墨正文",
     highlights: ["四列拖拽流转", "右侧编辑抽屉", "实时冲刺进度"],
     description:
       "清爽纸感团队敏捷协作看板，支持四列任务拖拽流转、右侧滑出式详情抽屉与冲刺燃尽进度追踪。",
@@ -185,7 +184,7 @@ const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
     category: "workspace",
     tag: "AI 工具站",
     styleLabel: "墨绿工坊",
-    palette: ["#F7F6F2", "#1B5E4B", "#18191B"],
+    paletteDescription: "暖宣灰白底、墨绿工坊强调、炭墨正文",
     highlights: ["四场景一键预设", "流式生成与导出", "历史记录回溯"],
     description:
       "温润墨绿工坊风 AI 内容创作台，内置四大高频写作预设、参数滑杆调优、流式输出与历史版本管理。",

@@ -78,25 +78,12 @@ export function SiteTemplatePreviewModal({
         >
           {/* 顶栏 Chrome */}
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-elevated px-3.5 py-2.5 sm:px-5">
-            {/* 左：标题 + 风格胶囊 + 3 色圆点 */}
+            {/* 左：标题 + 风格胶囊 */}
             <div className="flex min-w-0 items-center gap-2.5">
               <h2 className="truncate text-title font-semibold text-fg">{template.title}</h2>
               <span className="hidden shrink-0 rounded-full border border-border/80 bg-bg px-2.5 py-0.5 text-micro font-medium text-muted sm:inline-flex">
                 {template.styleLabel}
               </span>
-              <div
-                title={template.styleLabel}
-                aria-label={`配色方案：${template.styleLabel}`}
-                className="hidden shrink-0 items-center gap-1 sm:flex"
-              >
-                {template.palette.map((hex) => (
-                  <span
-                    key={hex}
-                    className="size-2.5 rounded-full ring-1 ring-black/10 dark:ring-white/15"
-                    style={{ backgroundColor: hex }}
-                  />
-                ))}
-              </div>
             </div>
 
             {/* 中：桌面/手机视口切换 + 刷新 + 新标签打开 */}
@@ -205,7 +192,7 @@ export function SiteTemplatePreviewModal({
                 "relative overflow-hidden bg-surface transition-all duration-300 ease-standard",
                 viewport === "desktop"
                   ? "h-full w-full"
-                  : "h-[min(780px,100%)] w-[390px] max-w-full rounded-[32px] border-[8px] border-fg/15 shadow-float",
+                  : "h-[min(780px,100%)] w-[390px] max-w-full rounded-xl2 border-8 border-fg/15 shadow-float",
               )}
             >
               {!iframeLoaded && (

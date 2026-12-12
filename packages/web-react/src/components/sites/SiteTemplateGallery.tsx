@@ -22,7 +22,6 @@ function TemplateCover({
   onPreview: () => void;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
-  const [bgHex, accentHex, inkHex] = template.palette;
 
   return (
     <button
@@ -34,27 +33,16 @@ function TemplateCover({
       {imgFailed ? (
         <div
           aria-hidden="true"
-          className="flex h-full w-full flex-col justify-between p-4 transition-transform duration-500 ease-standard group-hover/cover:scale-[1.02]"
-          style={{
-            background: `linear-gradient(135deg, ${bgHex} 0%, ${accentHex} 58%, ${inkHex} 100%)`,
-          }}
+          className="flex h-full w-full flex-col justify-between bg-elevated p-4 transition-transform duration-500 ease-standard group-hover/cover:scale-[1.02]"
         >
-          <div className="flex items-center gap-1.5">
-            {template.palette.map((color) => (
-              <span
-                key={color}
-                className="size-2.5 rounded-full ring-1 ring-white/40"
-                style={{ backgroundColor: color }}
-              />
-            ))}
-          </div>
+          <span className="inline-flex w-fit items-center rounded-full border border-border/70 bg-surface px-2.5 py-0.5 text-micro font-medium text-muted">
+            {template.styleLabel}
+          </span>
           <div className="space-y-1">
-            <span className="inline-block rounded-full bg-black/35 px-2.5 py-0.5 text-micro font-medium text-white backdrop-blur-sm">
-              {template.styleLabel}
-            </span>
-            <p className="text-base font-semibold tracking-tight text-white drop-shadow-xs">
+            <p className="text-base font-semibold tracking-tight text-fg">
               {template.title}
             </p>
+            <p className="line-clamp-1 text-micro text-muted">{template.paletteDescription}</p>
           </div>
         </div>
       ) : (
@@ -174,19 +162,9 @@ export function SiteTemplateGallery({
                   <h3 className="min-w-0 truncate text-section font-semibold text-fg">
                     {tpl.title}
                   </h3>
-                  <div
-                    title={tpl.styleLabel}
-                    aria-label={`视觉配色：${tpl.styleLabel}`}
-                    className="flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-bg/70 px-1.5 py-1"
-                  >
-                    {tpl.palette.map((hex) => (
-                      <span
-                        key={hex}
-                        className="size-2.5 rounded-full ring-1 ring-black/10 dark:ring-white/15"
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
-                  </div>
+                  <span className="shrink-0 rounded-full border border-border/70 bg-bg/70 px-2 py-0.5 text-micro font-medium text-muted">
+                    {tpl.styleLabel}
+                  </span>
                 </div>
 
                 <p className="line-clamp-2 text-meta leading-relaxed text-muted">
