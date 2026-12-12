@@ -261,8 +261,53 @@ describe("tapeColdArchiver (OCV5-1145 1.2 Phase B)", () => {
       assert.equal(called, 0);
       assert.equal(disabledRes.archivedTapes, 0);
       disabledHandle.stop();
+      const stopped = startTapeColdArchiver({
+        pool, store, enabled: true,
+        archiveFn: async () => { called++; throw new Error("stopped scheduler ran"); },
+      });
+      stopped.stop();
+      await stopped.runNow();
+      assert.equal(called, 0);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+test("wrong storage URI on record two preserves the whole hot tape and stops the batch", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "cold-receipt-"));
+  try {
+    const store = createLocalCasTapeColdBlobStore(root);
+    const write = store.storePhysicalObject.bind(store);
+    let writes = 0;
+    store.storePhysicalObject = async (bytes) => {
+      const receipt = await write(bytes);
+      return ++writes === 2 ? { ...receipt, storageUri: "cas://sha256/" + "0".repeat(64) } : receipt;
+    };
+    const rows = [0, 1].map((ordinal) => {
+      const payload = Buffer.from(JSON.stringify({ ordinal }));
+      return { ordinal, payload, content_sha256: sha256(payload), payload_encoding: "raw",
+        visible_payload: null, visible_payload_encoding: "raw", visible_content_sha256: null };
+    });
+    let selected = 0;
+    const pool = {
+      async query(sql: string) {
+        if (sql.includes("SELECT t.session_id")) return { rows: ["t1", "t2"].map(tape_id => ({
+          tape_id, session_id: "test", user_id: "c:1",
+        })) };
+        assert.match(sql, /SELECT ordinal/);
+        selected++;
+        return { rows };
+      },
+      connect() { throw new Error("must not enter the mutating transaction"); },
+    } as unknown as Pool;
+    const errors: unknown[] = [];
+    const out = await archiveColdTurnTapes(pool, { store, onError: (e) => errors.push(e) });
+    assert.equal(out.skippedRecords, 2);
+    assert.equal(out.archivedRecords, 0);
+    assert.equal(selected, 1);
+    assert.match(String(errors[0]), /invalid CAS receipt/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

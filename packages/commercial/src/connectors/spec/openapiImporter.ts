@@ -12,8 +12,8 @@ import { parse as parseYaml } from 'yaml'
 import {
   PluginBlueprintError,
   compilePluginBlueprint,
-} from '../../marketplace/pluginBlueprint.js'
-import { prepareConnectorPublish } from '../../marketplace/publishConnectorPipeline.js'
+} from './pluginBlueprint.js'
+import { prepareConnectorPublish } from './publishConnectorPipeline.js'
 import { ConnectorError } from '../errors.js'
 import {
   type PinnedFetchDeps,

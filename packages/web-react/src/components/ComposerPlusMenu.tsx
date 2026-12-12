@@ -45,13 +45,8 @@ export type ComposerSkillRef = {
   description?: string;
 };
 
-export type ComposerActivePluginSummary = {
-  id: string;
-  name: string;
-  kind: "mcp" | "connector" | "plugin";
-  status: "active" | "degraded" | "error";
-  toolCount?: number;
-};
+export { formatPluginKindLabel, type ComposerActivePluginSummary } from "./composer/pluginLabel";
+import type { ComposerActivePluginSummary } from "./composer/pluginLabel";
 
 export type ComposerLibraryFileRef = {
   id: string;
@@ -62,12 +57,6 @@ export type ComposerLibraryFileRef = {
   source?: "upload" | "output";
   sizeBytes?: number;
 };
-
-export function formatPluginKindLabel(kind: ComposerActivePluginSummary["kind"]): string {
-  if (kind === "mcp") return "MCP";
-  if (kind === "connector") return "连接器";
-  return "插件";
-}
 
 export interface ComposerPlusMenuProps {
   open: boolean;

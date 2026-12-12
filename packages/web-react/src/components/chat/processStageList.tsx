@@ -39,7 +39,7 @@ import {
   workSummary,
   type ProcessSection,
   type ToolInput,
-} from "./ProcessDisclosure";
+} from "./processPresentation";
 import {
   ProcessSolarIcon,
   resolveToolSolarKind,

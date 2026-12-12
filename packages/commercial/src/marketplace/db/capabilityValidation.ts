@@ -3,8 +3,7 @@ import {
   type MarketplacePluginType,
   marketplaceCapabilityStorageKind,
 } from '@openclaude/protocol'
-import { isAcceptedFunctionalVerificationState } from '../../connectors/spec/review.js'
-import { ConnectorSpecError } from '../../connectors/spec/types.js'
+import { ConnectorSpecError, hasTrustedConnectorReview } from '../../plugins/contracts/verification.js'
 import { getPool } from '../../db/index.js'
 import { type QueryRunner, query } from '../../db/queries.js'
 import { lockMarketplaceListing, lockMarketplaceVersion } from '../locking.js'
@@ -107,11 +106,9 @@ export async function validateCapabilityRequirements(
     if (!available)
       throw new MarketplaceError('INVALID_CAPABILITY', `必需能力尚未上架：${requirement.slug}`)
     if (requirement.kind === 'connector') {
-      if (
-        row.security_review_state !== 'security_approved' ||
-        !isAcceptedFunctionalVerificationState(row.functional_verify_state ?? '') ||
-        row.exec_revoked_at !== null
-      )
+      if (!hasTrustedConnectorReview(
+        row.security_review_state, row.functional_verify_state, row.exec_revoked_at,
+      ))
         throw new MarketplaceError(
           'INVALID_CAPABILITY',
           `必需插件尚未通过可信审核：${requirement.slug}`,
@@ -288,11 +285,9 @@ export async function validateLockedCapabilityRequirements(
     )
       throw new MarketplaceError('INVALID_CAPABILITY', `必需能力尚未上架：${requirement.slug}`)
     if (requirement.kind !== 'connector') continue
-    if (
-      version.securityReviewState !== 'security_approved' ||
-      !isAcceptedFunctionalVerificationState(version.functionalVerifyState) ||
-      version.execRevokedAt !== null
-    )
+    if (!hasTrustedConnectorReview(
+      version.securityReviewState, version.functionalVerifyState, version.execRevokedAt,
+    ))
       throw new MarketplaceError(
         'INVALID_CAPABILITY',
         `必需插件尚未通过可信审核：${requirement.slug}`,

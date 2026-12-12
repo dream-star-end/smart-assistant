@@ -7,8 +7,7 @@ import {
   isDefaultConnectorArtifact,
   isDefaultConnectorSlug,
 } from '../../connectors/defaults/index.js'
-import { isAcceptedFunctionalVerificationState } from '../../connectors/spec/review.js'
-import { ConnectorSpecError } from '../../connectors/spec/types.js'
+import { ConnectorSpecError, hasTrustedConnectorReview } from '../../plugins/contracts/verification.js'
 import { type QueryRunner, query, tx } from '../../db/queries.js'
 import { isPluginAvailable } from '../../plugins/catalogPolicy.js'
 import {
@@ -74,11 +73,9 @@ async function verifyLockedInstallTarget(
     throw new MarketplaceError('NOT_INSTALLABLE', 'connector 类市场仅在 v5 可用')
   if (isDefaultConnectorSlug(version.slug) && opts.allowPreinstalledConnector !== true)
     throw new MarketplaceError('NOT_INSTALLABLE', '官方预装插件，无需安装')
-  if (
-    version.securityReviewState !== 'security_approved' ||
-    !isAcceptedFunctionalVerificationState(version.functionalVerifyState) ||
-    version.execRevokedAt !== null
-  )
+  if (!hasTrustedConnectorReview(
+    version.securityReviewState, version.functionalVerifyState, version.execRevokedAt,
+  ))
     throw new MarketplaceError('NOT_INSTALLABLE', `插件尚未完成可信审核：${version.slug}`)
   try {
     await loadVerifiedMarketplacePlugin(Number(version.id), listing.pluginType, runner)
@@ -600,11 +597,9 @@ export async function getInstallableVersionTarget(
       throw new MarketplaceError('NOT_INSTALLABLE', 'connector 类市场仅在 v5 可用')
     if (isDefaultConnectorSlug(row.slug))
       throw new MarketplaceError('NOT_INSTALLABLE', '官方预装插件，无需安装')
-    if (
-      row.security_review_state !== 'security_approved' ||
-      !isAcceptedFunctionalVerificationState(row.functional_verify_state) ||
-      row.exec_revoked_at !== null
-    )
+    if (!hasTrustedConnectorReview(
+      row.security_review_state, row.functional_verify_state, row.exec_revoked_at,
+    ))
       throw new MarketplaceError('NOT_INSTALLABLE', 'connector 尚未完成安全与功能审核')
   }
   return { slug: row.slug, kind: row.kind as ArtifactKind, version: row.version }

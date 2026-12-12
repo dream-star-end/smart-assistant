@@ -206,6 +206,11 @@ function installFixtures() {
           ],
         },
       })
+    if (path === '/sessions/web-1/turns')
+      return { unknown: false, turns: [{
+        dispatchId: 'dispatch-for-diagnosis', model: 'test-model', status: 'terminal', attempt: 1,
+        firstVisibleMs: null, admissionMs: 0, materialization: 'complete', held: true,
+      }] }
     if (path === '/sessions/web-1/timeline')
       return Promise.resolve({
         session_id: 'web-1',
@@ -406,6 +411,11 @@ describe('UserDetailSheet — 会话只读查看器', () => {
     expect(await screen.findByText('管理员看到的用户问题')).toBeTruthy()
     expect(await screen.findByText('管理员看到的助手回答')).toBeTruthy()
     expect(screen.getByText('只读')).toBeTruthy()
+    expect(mockGet).not.toHaveBeenCalledWith('/sessions/web-1/turns', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: /回合诊断/ }))
+    expect(await screen.findByText('dispatch-for-diagnosis')).toBeTruthy()
+    expect(mockGet).toHaveBeenCalledWith('/sessions/web-1/turns', { user_id: '1' })
+    expect(screen.getByText(/等待接收 0 ms · 首响 未知 · 落库 完成 · 结算挂起/)).toBeTruthy()
     expect(screen.getByText(/只读查看 · 需由用户在原会话中处理/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: '允许' })).toBeNull()
     expect(mockGet).toHaveBeenCalledWith('/sessions/web-1', {

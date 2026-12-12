@@ -66,6 +66,7 @@ import {
 } from "@openclaude/storage";
 import { parseBigintIdParam } from "./_shared.js";
 import { getPool } from "../../db/index.js";
+import { readTurnDiagnostics } from "../../admin/turnDiagnostics.js";
 import { writeAdminAudit } from "../../admin/audit.js";
 import {
   authorizeTurnTapeRecovery,
@@ -89,7 +90,7 @@ const TAPE_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const COMMERCIAL_SESSION_USER_RE = /^c:[1-9][0-9]{0,18}$/;
 
 export type AdminSessionRoute =
-  | { sessionId: string; kind: "detail" | "archive" | "timeline" | "media-sign" }
+  | { sessionId: string; kind: "detail" | "archive" | "timeline" | "turns" | "media-sign" }
   | { sessionId: string; kind: "tape-records"; tapeId: string }
   | { sessionId: string; kind: "tape-payload"; tapeId: string; recordOrdinal: number }
   | { sessionId: string; kind: "tape-recovery"; tapeId: string }
@@ -106,6 +107,7 @@ export function parseAdminSessionRoute(url: URL): AdminSessionRoute {
   };
   if (!SESSION_ID_RE.test(sessionId)) invalid();
   if (parts.length === 1) return { sessionId, kind: "detail" };
+  if (parts.length === 2 && parts[1] === "turns") return { sessionId, kind: "turns" };
   if (parts.length === 2 && parts[1] === "archive") return { sessionId, kind: "archive" };
   if (parts.length === 2 && parts[1] === "timeline") return { sessionId, kind: "timeline" };
   if (parts.length === 2 && parts[1] === "media-sign") return { sessionId, kind: "media-sign" };
@@ -335,6 +337,26 @@ export async function handleAdminGetSession(
   const { scopedUserId } = scopedSessionUserId(url);
   if (route.kind !== "tape-payload" && route.kind !== "user-payload" && req.method !== "GET") {
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "admin session reads require GET");
+  }
+
+  if (route.kind === "turns") {
+    if (!scopedUserId) throw new HttpError(400, "VALIDATION", "user_id required");
+    const session = await getClientSession(sessionId, scopedUserId, { view: "timeline" });
+    if (!session || session.userId !== scopedUserId || session.id !== sessionId) {
+      throw new HttpError(404, "NOT_FOUND", "session not found");
+    }
+    const report = await readTurnDiagnostics(getPool(), session.userId, sessionId);
+    await writeAdminAudit(getPool(), {
+      adminId: admin.id, action: "sessions.read", target: `session:${sessionId}`, before: null,
+      after: {
+        mode: "turns", session_id: sessionId, target_user_id: session.userId,
+        returned_turns: report.turns.length, unknown: report.unknown, request_id: ctx.requestId,
+      },
+      ip: ctx.clientIp, userAgent: ctx.userAgent,
+    });
+    res.setHeader("Cache-Control", "private, no-store");
+    sendJson(res, 200, report);
+    return;
   }
 
   if (route.kind === "tape-records") {

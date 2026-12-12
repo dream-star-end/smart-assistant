@@ -43,7 +43,7 @@ import type {
   SessionRatingSnapshot,
   SessionRatingsMap,
 } from "../api";
-import { getExactDeferredPayload } from "../api";
+import { getExactDeferredPayload } from "./exactDeferredPayload";
 import {
   ApiError,
   bearerHeaders,
