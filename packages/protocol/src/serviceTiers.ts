@@ -15,6 +15,7 @@
  *   - Explicit standard turns on any GPT-6 local Codex model still state `"default"` so a
  *     catalog default never applies unexpectedly.
  */
+import { ACTIVE_CODEX_ENGINE_MODEL_IDS } from './engineModels.js'
 import { OPENCODE_GO_RESPONSES_MODELS } from './staticKeyProviders.js'
 
 /** Hello attestation capability confirming gateway enforces per-turn Codex speed tiers safely. */
@@ -31,21 +32,14 @@ export function isServiceTier(value: unknown): value is ServiceTier {
  * Codex engine (ChatGPT subscription) local GPT-6 ids whose catalog offers — or defaults to —
  * non-standard tiers. Explicit standard turns send `serviceTierForTurn: "default"`.
  */
-export const CODEX_EXPLICIT_STANDARD_MODELS: ReadonlySet<string> = new Set([
-  'gpt-6.2-astra',
-  'gpt-6.2-astra-1m',
-  'gpt-6.2-sol',
-  'gpt-6.2-sol-1m',
-  'gpt-6-astra',
-  'gpt-6-astra-1m',
-  'gpt-6.1-sol',
-  'gpt-6.1-sol-1m',
-  'gpt-6-luna',
-  'gpt-6-luna-1m',
-])
+export const CODEX_EXPLICIT_STANDARD_MODELS: ReadonlySet<string> = new Set(
+  ACTIVE_CODEX_ENGINE_MODEL_IDS,
+)
 
 /** Active local Codex GPT-6 ids that support Fast (`priority`, 2×). Excludes remote & retired ids. */
 export const CODEX_FAST_MODELS: ReadonlySet<string> = new Set([
+  'gpt-6.3-astra',
+  'gpt-6.3-astra-1m',
   'gpt-6.2-astra',
   'gpt-6.2-astra-1m',
   'gpt-6.2-sol',

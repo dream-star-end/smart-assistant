@@ -3025,7 +3025,7 @@ sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
     outer_ddl_locked=1
   fi
 
-  local default_model="${model:-${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}}"
+  local default_model="${model:-${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.3-astra}}"
   local audit_bin="" tmp_audit_out="" audit_rc=1 audit_missing=0
   tmp_audit_out="$(mktemp "${TMPDIR:-/tmp}/oc-gov-audit-out.XXXXXX")"
   audit_bin="$(_resolve_audit_script_path || true)"
@@ -3182,7 +3182,7 @@ import json, sys
 d = json.loads(sys.argv[1])
 vals = [
     str(d.get("verdict") or "error"),
-    str(d.get("model") or "gpt-6.2-astra"),
+    str(d.get("model") or "gpt-6.3-astra"),
     str(d.get("summary") or ""),
     str(d.get("reason") or ""),
     str(d.get("error") or ""),
@@ -4421,7 +4421,7 @@ PY
   fi
 
   # Rejected / 1+1 cap reached / error -> print readable blockers to stderr & single-line structured JSON to stdout, exit 1
-  python3 - "$aa_out" "$aa_err" "$approval_id" "$norm_br" "$norm_target" "$sha" "$resolved_base" "$ddl_files_json" "${model:-${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}}" <<'PY'
+  python3 - "$aa_out" "$aa_err" "$approval_id" "$norm_br" "$norm_target" "$sha" "$resolved_base" "$ddl_files_json" "${model:-${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.3-astra}}" <<'PY'
 import json, sys
 raw_out, raw_err, aid, br, tb, sha, bs, df_json, def_model = sys.argv[1:]
 ddl_files = json.loads(df_json)

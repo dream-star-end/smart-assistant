@@ -281,7 +281,7 @@ test('loopback relay hits InferenceService/Stream with Sand identity and emits A
     const headers = new Headers(init.headers)
     assert.equal(headers.get('x-cursor-client-type'), 'sand')
     assert.equal(headers.get('x-cursor-client-source'), CURSOR_SAND_DIRECT_CLIENT_SOURCE)
-    assert.equal(headers.get('x-cursor-client-version'), 'cli-2026.12.10-878bda3')
+    assert.equal(headers.get('x-cursor-client-version'), 'cli-2026.12.10-bbb5732')
     assert.equal(headers.get('content-type'), 'application/connect+proto')
     const body = Buffer.from(init.body as Uint8Array)
     const length = body.readUInt32BE(1)

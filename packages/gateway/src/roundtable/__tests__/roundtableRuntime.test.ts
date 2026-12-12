@@ -179,7 +179,7 @@ describe('Roundtable rosterBuilder', () => {
     const view = makeCatalogView([
       'antigravity-gemini-4-neon',
       'antigravity-gemini-4-carbon',
-      'gpt-6.2-astra',
+      'gpt-6.3-astra',
       'MiniMax-M4',
       'deepseek-v4-flash',
     ])
@@ -430,7 +430,7 @@ describe('RoundtableSession core state machine', () => {
     assert.equal(session.getStage(), 'paused_for_user')
   })
 
-  it('runs Carbon judge failover chain: carbon -> neon -> gpt-6.2-astra -> leaderModel', async () => {
+  it('runs Carbon judge failover chain: carbon -> neon -> gpt-6.3-astra -> leaderModel', async () => {
     const workspaceDir = makeTempDir()
     const judgeModelsTried: string[] = []
 
@@ -463,9 +463,9 @@ describe('RoundtableSession core state machine', () => {
     assert.deepEqual(judgeModelsTried, [
       'antigravity-gemini-4-carbon',
       'antigravity-gemini-4-neon',
-      'gpt-6.2-astra',
+      'gpt-6.3-astra',
     ])
-    assert.equal(session.buildSnapshot().roundtable?.judgeModel, 'gpt-6.2-astra')
+    assert.equal(session.buildSnapshot().roundtable?.judgeModel, 'gpt-6.3-astra')
   })
 
   it('prevents context explosion for dynamically added members (topic + whiteboard + last 1 round only)', async () => {

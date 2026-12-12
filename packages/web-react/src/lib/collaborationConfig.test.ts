@@ -18,15 +18,15 @@ import {
 const DOC: CollaborationConfigDoc = {
   rev: 4,
   defaultMode: "solo",
-  defaultAdvisorModel: "gpt-6.2-astra",
+  defaultAdvisorModel: "gpt-6.3-astra",
   session: {
     mode: "advisor",
-    advisorModel: "gpt-6.2-astra",
-    configVersion: "v1:advisor:gpt-6.2-astra",
+    advisorModel: "gpt-6.3-astra",
+    configVersion: "v1:advisor:gpt-6.3-astra",
     source: "session",
   },
   advisorModels: [
-    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", engine: "codex" },
+    { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", engine: "codex" },
   ],
 };
 
@@ -110,8 +110,8 @@ describe("sendCollabFields", () => {
       configVersion: DOC.session.configVersion,
     });
     expect(sent.collabMode).toBe("advisor");
-    expect(sent.advisorModel).toBe("gpt-6.2-astra");
-    expect(sent.collabConfigVersion).toBe("v1:advisor:gpt-6.2-astra");
+    expect(sent.advisorModel).toBe("gpt-6.3-astra");
+    expect(sent.collabConfigVersion).toBe("v1:advisor:gpt-6.3-astra");
     expect(sent.teamMode).toBe(false);
     expect(sent.blockedReason).toBeUndefined();
   });
@@ -370,12 +370,12 @@ describe("docToUiState advisor whitelist filtering", () => {
         { id: "antigravity-gemini-4-carbon", label: "Gemini 4 Carbon", engine: "antigravity" },
         { id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" },
         { id: "antigravity-gemini-4-neon", label: "Gemini 4 Neon", engine: "antigravity" },
-        { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", engine: "codex" },
-        { id: "gpt-6.2-astra", label: "GPT-6.2-Astra dup", engine: "codex" },
+        { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", engine: "codex" },
+        { id: "gpt-6.3-astra", label: "GPT-6.3-Astra dup", engine: "codex" },
       ],
     });
     expect(ui.advisorModels.map((m) => m.id)).toEqual([
-      "gpt-6.2-astra",
+      "gpt-6.3-astra",
       "antigravity-gemini-4-neon",
       "antigravity-gemini-4-carbon",
     ]);
@@ -383,19 +383,19 @@ describe("docToUiState advisor whitelist filtering", () => {
 });
 
 describe("recommendedAdvisorModel", () => {
-  it("prefers gpt-6.2-astra over other whitelisted models", () => {
+  it("prefers gpt-6.3-astra over other whitelisted models", () => {
     expect(
       recommendedAdvisorModel({
         ...docToUiState(DOC),
         advisorModels: [
           { id: "antigravity-gemini-4-neon", label: "Gemini 4 Neon", engine: "antigravity" },
-          { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", engine: "codex" },
+          { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", engine: "codex" },
         ],
       }),
-    ).toBe("gpt-6.2-astra");
+    ).toBe("gpt-6.3-astra");
   });
 
-  it("falls back to first available model when gpt-6.2-astra is absent", () => {
+  it("falls back to first available model when gpt-6.3-astra is absent", () => {
     expect(
       recommendedAdvisorModel({
         ...docToUiState(DOC),
@@ -437,7 +437,7 @@ describe("continuePrimaryWithoutAdvisor", () => {
     expect(continuePrimaryWithoutAdvisor(docToUiState({ ...DOC, advisorModels: undefined }))).toBe(false);
     expect(continuePrimaryWithoutAdvisor(docToUiState({ ...DOC, advisorModels: [], advisorUnavailableReason: "catalog unavailable: temporary" }))).toBe(false);
     expect(continuePrimaryWithoutAdvisor(docToUiState({ ...DOC, advisorModels: [], session: { ...DOC.session, mode: "solo" } }))).toBe(false);
-    expect(DOC.session.advisorModel).toBe("gpt-6.2-astra");
+    expect(DOC.session.advisorModel).toBe("gpt-6.3-astra");
   });
 });
 
@@ -458,7 +458,7 @@ describe("refreshOriginalAdvisorForSend", () => {
     }
     const restored = refreshOriginalAdvisorForSend(original, DOC);
     expect(restored.continueSolo).toBe(false);
-    expect(restored.state.advisorModel).toBe("gpt-6.2-astra");
+    expect(restored.state.advisorModel).toBe("gpt-6.3-astra");
     expect(restored.state.configVersion).toBe(DOC.session.configVersion);
     expect(original.advisorModels).toEqual([]);
   });

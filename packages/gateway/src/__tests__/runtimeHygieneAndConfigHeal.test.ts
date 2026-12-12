@@ -543,8 +543,12 @@ describe('configPointerSelfHeal', () => {
     assert.equal(legacy.to, 'gpt-6.2-sol')
     assert.equal(legacy.reason, 'legacy_alias')
 
-    // Built-in legacy alias whose target (`gpt-6.2-astra`) is NOT in catalog -> kept untouched!
-    assert.equal(LEGACY_MODEL_POINTER_ALIASES['gpt-6.1-astra'], 'gpt-6.2-astra')
+    // Built-in legacy alias whose target (`gpt-6.3-astra`) is NOT in catalog -> kept untouched!
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['gpt-6.1-astra'], 'gpt-6.3-astra')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['gpt-6.1-astra-1m'], 'gpt-6.3-astra-1m')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['gpt-6.2-astra'], 'gpt-6.3-astra')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['gpt-6.2-astra-1m'], 'gpt-6.3-astra-1m')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['gpt-6.2-astra-remote'], 'gpt-6.3-astra')
     const unroutableTarget = resolveHealedModelPointer('gpt-6.1-astra', catalog)
     assert.equal(unroutableTarget.changed, false)
     assert.equal(unroutableTarget.to, 'gpt-6.1-astra')
@@ -569,7 +573,7 @@ describe('configPointerSelfHeal', () => {
       const catalog = makeCatalog({
         models: [
           { modelId: 'gpt-6.2-sol', engine: 'ccb', providerId: 'openai' },
-          { modelId: 'gpt-6.2-astra', engine: 'ccb', providerId: null },
+          { modelId: 'gpt-6.3-astra', engine: 'ccb', providerId: null },
           { modelId: 'antigravity-gemini-4-neon', engine: 'antigravity', providerId: 'antigravity' },
           { modelId: 'claude-sonnet-4-6', engine: 'ccb', providerId: 'anthropic' },
         ],
@@ -682,8 +686,8 @@ describe('configPointerSelfHeal', () => {
       assert.equal(healedAgents.agents[0]!.provider, 'antigravity')
       assert.equal(healedAgents.agents[0]!.displayName, 'Main Agent')
       assert.deepEqual(healedAgents.agents[0]!.toolsets, ['coding'])
-      assert.equal(healedAgents.agents[1]!.model, 'gpt-6.2-astra')
-      // providerId is null on gpt-6.2-astra -> deprecated 'z.ai' cleared to default routing
+      assert.equal(healedAgents.agents[1]!.model, 'gpt-6.3-astra')
+      // providerId is null on gpt-6.3-astra -> deprecated 'z.ai' cleared to default routing
       assert.equal('provider' in healedAgents.agents[1]!, false)
       assert.equal(healedAgents.agents[2]!.model, 'claude-sonnet-4-6')
       assert.equal(healedAgents.agents[2]!.provider, 'anthropic')
@@ -693,7 +697,7 @@ describe('configPointerSelfHeal', () => {
       // Verify collaboration-config.json
       const healedCollab = store.read()
       assert.equal(healedCollab.rev, 4)
-      assert.equal(healedCollab.defaultAdvisorModel, 'gpt-6.2-astra')
+      assert.equal(healedCollab.defaultAdvisorModel, 'gpt-6.3-astra')
       assert.equal(healedCollab.sessions['web-1']?.advisorModel, 'antigravity-gemini-4-neon')
       assert.equal(healedCollab.sessions['web-2']?.advisorModel, 'gpt-6.2-sol')
 
@@ -816,7 +820,7 @@ describe('configPointerSelfHeal', () => {
       const collabPath = join(dir, 'collaboration-config.json')
       const catalog = makeCatalog({
         models: [
-          { modelId: 'gpt-6.2-astra', engine: 'ccb', providerId: 'openai' },
+          { modelId: 'gpt-6.3-astra', engine: 'ccb', providerId: 'openai' },
           { modelId: 'gpt-6.2-sol', engine: 'ccb', providerId: 'openai' },
         ],
       })
@@ -855,7 +859,7 @@ describe('configPointerSelfHeal', () => {
 
       const after1 = JSON.parse(await readFile(collabPath, 'utf8'))
       assert.equal(after1.rev, 8)
-      assert.equal(after1.defaultAdvisorModel, 'gpt-6.2-astra')
+      assert.equal(after1.defaultAdvisorModel, 'gpt-6.3-astra')
       assert.equal(after1.topLevelCustomFlag, true)
       assert.deepEqual(after1.topLevelMeta, { owner: 'ops', tags: ['v5', 'keep'] })
       assert.equal(after1.sessions['web-ext-1'].sessionCustomField, 'preserve-me')
@@ -1061,7 +1065,7 @@ describe('T2 audit regressions: symlink boundary (#3) and settled delivered cron
       const catalog = makeCatalog({
         models: [
           { modelId: 'gpt-6.2-sol', engine: 'codex', providerId: 'codex-native' },
-          { modelId: 'gpt-6.2-astra', engine: 'codex', providerId: 'codex-native' },
+          { modelId: 'gpt-6.3-astra', engine: 'codex', providerId: 'codex-native' },
         ],
       })
 
@@ -1088,7 +1092,7 @@ describe('T2 audit regressions: symlink boundary (#3) and settled delivered cron
         peer: { id: 'p1', kind: 'dm' },
         text: 'hi',
       } as any)
-      assert.equal(routed.agent.model, 'gpt-6.2-astra')
+      assert.equal(routed.agent.model, 'gpt-6.3-astra')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

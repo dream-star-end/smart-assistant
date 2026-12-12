@@ -16,6 +16,8 @@ import {
 
 describe('OCV5-1090 antigravityFailover', () => {
   it('maps flagship, balanced, fast, and local<->remote Antigravity models to capability-matched chains', () => {
+    assert.equal(resolveAntigravityFailoverTier('gpt-6.3-astra'), 'flagship')
+    assert.equal(resolveAntigravityFailoverTier('gpt-6.3-astra-1m'), 'flagship')
     assert.equal(resolveAntigravityFailoverTier('gpt-6.2-astra'), 'flagship')
     assert.equal(resolveAntigravityFailoverTier('MiniMax-M4'), 'flagship')
     assert.equal(resolveAntigravityFailoverTier('grok-build'), 'flagship')

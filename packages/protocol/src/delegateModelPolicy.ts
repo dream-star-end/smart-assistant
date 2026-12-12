@@ -26,7 +26,7 @@ const DELEGATE_ALLOWED_FAMILY_SET: ReadonlySet<string> = new Set(
 )
 
 export const SCIENTIFIC_AUDIT_STRONG_POOL_LABEL =
-  'antigravity-gemini-4-neon / antigravity-gemini-4-carbon、gpt-6.2-astra / gpt-6.2-sol、MiniMax-M4、deepseek-v4-flash、k3.1-pro / kimi-k3'
+  'antigravity-gemini-4-neon / antigravity-gemini-4-carbon、gpt-6.3-astra / gpt-6.2-sol、MiniMax-M4、deepseek-v4-flash、k3.1-pro / kimi-k3'
 
 export type ScientificAuditRejectReason = 'family_not_allowed' | 'non_strong_tier'
 
@@ -37,7 +37,7 @@ export interface ScientificAuditEligibility {
 }
 
 const STRONG_SCIENTIFIC_AUDIT_PATTERNS: Record<DelegateAllowedModelFamily, RegExp> = {
-  openai: /^gpt-6\.2-(?:astra|sol)(?:-(?:1m|remote))?$/,
+  openai: /^gpt-6\.(?:2|3)-(?:astra|sol)(?:-(?:1m|remote))?$/,
   google: /^(?:(?:antigravity|pi)-)?gemini-4-(?:neon|carbon)(?:-(?:medium|high|xhigh|remote))?$/,
   minimax: /^minimax-m4$/,
   deepseek: /^deepseek-v4-(?:flash|pro)$/,

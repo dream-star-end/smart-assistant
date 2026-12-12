@@ -24,6 +24,8 @@ export const ANTIGRAVITY_NATIVE_CLI_1_5_18_SHA256 = '7c96ad8c944c1a8d195ca34d204
 export const ANTIGRAVITY_NATIVE_CLI_1_5_26_SHA256 = '358f3aca9455c0694ae2d683de5bd6328ebb5e9f21c3e3cb0afa43627dfc73ea'
 /** Antigravity CLI 1.5.28 Linux x64 binary verified against SQLite trajectory layout & step_type 14/15/132 (OCV5-1196). */
 export const ANTIGRAVITY_NATIVE_CLI_1_5_28_SHA256 = 'ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16'
+/** Antigravity CLI 1.5.29 Linux x64 binary verified against SQLite trajectory layout & step_type 14/15/132. */
+export const ANTIGRAVITY_NATIVE_CLI_1_5_29_SHA256 = '1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608'
 /** Controlled compatible SHA-256 allowlist for pinned Antigravity native CLI builds. */
 export const ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST: readonly string[] = Object.freeze([
   ANTIGRAVITY_NATIVE_CLI_SHA256,
@@ -32,6 +34,7 @@ export const ANTIGRAVITY_NATIVE_CLI_SHA256_ALLOWLIST: readonly string[] = Object
   ANTIGRAVITY_NATIVE_CLI_1_5_18_SHA256,
   ANTIGRAVITY_NATIVE_CLI_1_5_26_SHA256,
   ANTIGRAVITY_NATIVE_CLI_1_5_28_SHA256,
+  ANTIGRAVITY_NATIVE_CLI_1_5_29_SHA256,
 ])
 export const ANTIGRAVITY_EXTRA_CLI_SHA256_ENV = 'OC_ANTIGRAVITY_EXTRA_CLI_SHA256'
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/

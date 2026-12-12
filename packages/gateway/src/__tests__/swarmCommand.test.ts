@@ -611,7 +611,7 @@ describe("Swarm playbook templates & command parser", () => {
     const expandedSci = expandSwarmPlaybook("零硬伤深审", "审查 128 页大地测量时空基准报告与 MATLAB 仿真代码");
     assert.ok(expandedSci);
     assert.ok(expandedSci.prompt.includes("oc-docx extract --latex"));
-    assert.ok(expandedSci.prompt.includes("gpt-6.2-astra"));
+    assert.ok(expandedSci.prompt.includes("gpt-6.3-astra"));
     assert.ok(expandedSci.prompt.includes("gpt-6.2-sol"));
     assert.ok(expandedSci.prompt.includes("antigravity-gemini-4-neon"));
     assert.ok(expandedSci.prompt.includes("antigravity-gemini-4-carbon"));

@@ -52,8 +52,8 @@ function catalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6.2-astra',
-      displayName: 'GPT-6.2-Astra',
+      modelId: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3-Astra',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 200000,
@@ -254,7 +254,7 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
         const cfg = await call('/api/collaboration-config', 'PUT', {
           sessionId: 'm12-fresh-session',
           mode: 'advisor',
-          advisorModel: 'gpt-6.2-astra',
+          advisorModel: 'gpt-6.3-astra',
           expectedRev: get.body.rev,
           asDefault: false,
         })
@@ -317,7 +317,7 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
         const unknownParent = await call('/api/collaboration-config', 'PUT', {
           sessionId: 'm12-unknown-parent',
           mode: 'advisor',
-          advisorModel: 'gpt-6.2-astra',
+          advisorModel: 'gpt-6.3-astra',
           expectedRev: 0,
         })
         assert.equal(unknownParent.status, 409)

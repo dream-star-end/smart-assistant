@@ -143,6 +143,7 @@ const expectedSuffix = [
         '20261211121500_pi_engine_authority_checks',
         '20261211125513_commercial_flow_media',
         '20261211160000_site_db_pool',
+        '20261212003000_gpt63_astra_onboard_retire_62_astra',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

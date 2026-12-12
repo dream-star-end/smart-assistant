@@ -7,9 +7,9 @@
 export const COLLABORATION_MODES = ['solo', 'advisor', 'team', 'swarm'] as const
 export type CollaborationMode = (typeof COLLABORATION_MODES)[number]
 
-export const DEFAULT_ADVISOR_MODEL = 'gpt-6.2-astra'
+export const DEFAULT_ADVISOR_MODEL = 'gpt-6.3-astra'
 export const ALLOWED_ADVISOR_MODEL_IDS = [
-  'gpt-6.2-astra',
+  'gpt-6.3-astra',
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
 ] as const

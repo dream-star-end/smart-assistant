@@ -52,7 +52,7 @@ after(() => {
 function ccbCatalogView() {
   const models = [
     {
-      modelId: 'gpt-6.2-astra',
+      modelId: 'gpt-6.3-astra',
       displayName: 'MiniMax M3',
       engine: 'ccb' as const,
       providerId: 'minimax',
@@ -236,7 +236,7 @@ async function consult(gw: any, invocation: string) {
     turnKey: TURN_KEY,
     turnIndex: 1,
     collabMode: 'advisor',
-    configVersion: 'v1:advisor:gpt-6.2-astra',
+    configVersion: 'v1:advisor:gpt-6.3-astra',
   })
   const req: any = {
     method: 'POST',
@@ -279,7 +279,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     const parent = {
       agentId: 'main',
       _collabModeTurn: 'advisor',
-      _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+      _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
       _currentTurnKey: TURN_KEY,
       _currentTurnUserText: 'fix the red test',
       _injectedTurnConstraints: '',
@@ -295,7 +295,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
       gateway: { bind: '127.0.0.1', port: 19102, accessToken: '' },
       auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
       sessions: { dbPath: join(dir, 'sessions.db') },
-      defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+      defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
       terminal: { type: 'local' },
     } as never)
     ;(sm as unknown as { _saveResumeMap: () => void })._saveResumeMap = () => {}
@@ -319,14 +319,14 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
         provider: 'anthropic',
         gateway: { bind: '127.0.0.1', port: 19102, accessToken: 'test' },
         auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
-        defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+        defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
         channels: { webchat: { enabled: true } },
         terminal: { type: 'local' },
       },
     }
     gw._getAgentsConfig = async () => ({
       default: 'main',
-      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.2-astra' }],
+      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.3-astra' }],
     })
     const admits: unknown[] = []
     gw._delegateEngineBilling = {
@@ -345,7 +345,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     const origGetByKey = sm.getByKey.bind(sm)
     sm.getByKey = ((key: string) => (key === PARENT_KEY ? parent : origGetByKey(key))) as typeof sm.getByKey
 
-    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'minimax' })
+    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'minimax' })
     const ok = await consult(gw, 'cinv-ccb-spawn-ok')
     assert.equal(ok.status, 200, JSON.stringify(ok.body))
     assert.equal(ok.body.status, 'completed', JSON.stringify(ok.body))
@@ -389,7 +389,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     const parent = {
       agentId: 'main',
       _collabModeTurn: 'advisor',
-      _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+      _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
       _currentTurnKey: TURN_KEY,
       _currentTurnUserText: 'fix the red test',
       _injectedTurnConstraints: '',
@@ -405,7 +405,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
       gateway: { bind: '127.0.0.1', port: 19103, accessToken: '' },
       auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
       sessions: { dbPath: join(dir, 'sessions.db') },
-      defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+      defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
       terminal: { type: 'local' },
     } as never)
     ;(sm as unknown as { _saveResumeMap: () => void })._saveResumeMap = () => {}
@@ -428,14 +428,14 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
         provider: 'anthropic',
         gateway: { bind: '127.0.0.1', port: 19103, accessToken: 'test' },
         auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
-        defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+        defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
         channels: { webchat: { enabled: true } },
         terminal: { type: 'local' },
       },
     }
     gw._getAgentsConfig = async () => ({
       default: 'main',
-      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.2-astra' }],
+      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.3-astra' }],
     })
     gw._delegateEngineBilling = {
       async admit() { throw new Error('CCB consult must not admit') },
@@ -445,7 +445,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     gw.sessions = sm
     const origGetByKey = sm.getByKey.bind(sm)
     sm.getByKey = ((key: string) => (key === PARENT_KEY ? parent : origGetByKey(key))) as typeof sm.getByKey
-    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'minimax' })
+    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'minimax' })
     const ok = await consult(gw, 'cinv-ccb-spawn-tool')
     assert.equal(ok.body.status, 'failed', JSON.stringify(ok.body))
     assert.match(String(ok.body.error ?? ''), /工具或权限/)
@@ -472,7 +472,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     const parent = {
       agentId: 'main',
       _collabModeTurn: 'advisor',
-      _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+      _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
       _currentTurnKey: TURN_KEY,
       _currentTurnUserText: 'fix the red test',
       _injectedTurnConstraints: '',
@@ -488,7 +488,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
       gateway: { bind: '127.0.0.1', port: 19104, accessToken: '' },
       auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
       sessions: { dbPath: join(dir, 'sessions.db') },
-      defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+      defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
       terminal: { type: 'local' },
     } as never)
     ;(sm as unknown as { _saveResumeMap: () => void })._saveResumeMap = () => {}
@@ -511,14 +511,14 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
         provider: 'anthropic',
         gateway: { bind: '127.0.0.1', port: 19104, accessToken: 'test' },
         auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
-        defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+        defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
         channels: { webchat: { enabled: true } },
         terminal: { type: 'local' },
       },
     }
     gw._getAgentsConfig = async () => ({
       default: 'main',
-      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.2-astra' }],
+      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.3-astra' }],
     })
     gw._delegateEngineBilling = {
       async admit() { throw new Error('CCB consult must not admit') },
@@ -528,7 +528,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     gw.sessions = sm
     const origGetByKey = sm.getByKey.bind(sm)
     sm.getByKey = ((key: string) => (key === PARENT_KEY ? parent : origGetByKey(key))) as typeof sm.getByKey
-    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'minimax' })
+    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'minimax' })
     const ok = await consult(gw, 'cinv-ccb-spawn-f429')
     assert.equal(ok.body.status, 'failed', JSON.stringify(ok.body))
     assert.equal(procs.length, 1, 'no automatic respawn')
@@ -553,7 +553,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     const parent = {
       agentId: 'main',
       _collabModeTurn: 'advisor',
-      _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+      _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
       _currentTurnKey: TURN_KEY,
       _currentTurnUserText: 'fix the red test',
       _injectedTurnConstraints: '',
@@ -569,7 +569,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
       gateway: { bind: '127.0.0.1', port: 19105, accessToken: '' },
       auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
       sessions: { dbPath: join(dir, 'sessions.db') },
-      defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+      defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
       terminal: { type: 'local' },
     } as never)
     ;(sm as unknown as { _saveResumeMap: () => void })._saveResumeMap = () => {}
@@ -592,14 +592,14 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
         provider: 'anthropic',
         gateway: { bind: '127.0.0.1', port: 19105, accessToken: 'test' },
         auth: { mode: 'subscription', claudeCodePath: CCB_BIN },
-        defaults: { model: 'gpt-6.2-astra', permissionMode: 'default' },
+        defaults: { model: 'gpt-6.3-astra', permissionMode: 'default' },
         channels: { webchat: { enabled: true } },
         terminal: { type: 'local' },
       },
     }
     gw._getAgentsConfig = async () => ({
       default: 'main',
-      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.2-astra' }],
+      agents: [{ id: 'main', provider: 'anthropic', model: 'gpt-6.3-astra' }],
     })
     gw._delegateEngineBilling = {
       async admit() { throw new Error('CCB consult must not admit') },
@@ -609,7 +609,7 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
     gw.sessions = sm
     const origGetByKey = sm.getByKey.bind(sm)
     sm.getByKey = ((key: string) => (key === PARENT_KEY ? parent : origGetByKey(key))) as typeof sm.getByKey
-    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'minimax' })
+    await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'minimax' })
     const ok = await consult(gw, 'cinv-ccb-spawn-phantom')
     assert.equal(ok.body.status === 'completed', false, JSON.stringify(ok.body))
     assert.equal(procs.length, 1)
@@ -623,10 +623,10 @@ describe('handleConsultAdvisor real CCB runner spawn', () => {
       sessionKey: 'advisor:lock-drift',
       agentId: 'advisor',
       agentBaseDir: '/tmp',
-      model: 'gpt-6.2-astra',
+      model: 'gpt-6.3-astra',
       hermeticNoTools: true,
       advisorExecutionLock: {
-        modelId: 'gpt-6.2-astra',
+        modelId: 'gpt-6.3-astra',
         engine: 'ccb',
         providerId: 'minimax',
         profileVersion: CCB_ADVISOR_PROFILE_VERSION,

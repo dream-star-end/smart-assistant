@@ -450,9 +450,9 @@ describe('fallback 常量 === bundle 文件(逐字同步门)', () => {
     assert.ok(codexTools.includes('WebFetch'))
     assert.ok(codexTools.includes('Read/Edit'))
   })
-  it('委派契约示例使用现役 gpt-6.2 且视频回退 oc-h3 仅在已开通 MiniMax 媒体服务时尝试(OCV5-882)', () => {
+  it('委派契约示例使用现役 gpt-6.3 且视频回退 oc-h3 仅在已开通 MiniMax 媒体服务时尝试(OCV5-882)', () => {
     const prompt = _platformPromptFallbacks.PLATFORM_CAPABILITIES_FALLBACK
-    assert.ok(prompt.includes('(`gpt-6.2` 不是 `gpt-6.2-astra`,缺省用绑定型号)'))
+    assert.ok(prompt.includes('(`gpt-6.3` 不是 `gpt-6.3-astra`,缺省用绑定型号)'))
     assert.ok(
       prompt.includes(
         '仅在当前实例已开通 MiniMax 媒体服务时再按 `skill_view("minimax-media")` 尝试 `oc-h3`（若返回 503/未配置则直接如实告知）',

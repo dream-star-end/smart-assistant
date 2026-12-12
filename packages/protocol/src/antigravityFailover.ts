@@ -9,7 +9,7 @@
  *
  * Design invariants:
  *   1. Capability-matched failover chains:
- *      - flagship (gpt-6.2-astra*, MiniMax-M4, k3.1-pro, retired cursor/grok)
+ *      - flagship (gpt-6.3-astra*, gpt-6.2-astra*, MiniMax-M4, k3.1-pro, retired cursor/grok)
  *        -> neon -> carbon -> neon-remote
  *      - balanced (gpt-6.2-sol*, kimi-k3, k3-256k, MiniMax-M3)
  *        -> neon -> hydrogen -> neon-remote

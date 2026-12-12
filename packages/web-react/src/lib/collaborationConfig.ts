@@ -179,7 +179,7 @@ export function isStaleCollabEpoch(started: number, current: number): boolean {
 export function recommendedAdvisorModel(state: CollabUiState): string | null {
   const listed = state.advisorModels;
   if (listed.length === 0) return null;
-  const preferred = listed.find((row) => row.id === "gpt-6.2-astra");
+  const preferred = listed.find((row) => row.id === "gpt-6.3-astra");
   return (preferred ?? listed[0]).id;
 }
 

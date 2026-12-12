@@ -127,6 +127,8 @@ export const CODEX_ENGINE_MODELS = [
   { id: 'gpt-6.2-astra-1m', displayName: 'GPT-6.2-Astra', defaultReasoningEffort: 'xhigh', cliModel: 'gpt-6.2-astra', longContext: true },
   { id: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', defaultReasoningEffort: 'medium', longContext: false },
   { id: 'gpt-6.2-sol-1m', displayName: 'GPT-6.2-Sol', defaultReasoningEffort: 'medium', cliModel: 'gpt-6.2-sol', longContext: true },
+  { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', defaultReasoningEffort: 'xhigh', longContext: false },
+  { id: 'gpt-6.3-astra-1m', displayName: 'GPT-6.3-Astra', defaultReasoningEffort: 'xhigh', cliModel: 'gpt-6.3-astra', longContext: true },
 ] as const satisfies readonly { id: string; displayName: string; defaultReasoningEffort: PlatformReasoningEffort; cliModel?: string; longContext?: boolean }[]
 
 export const ACTIVE_CODEX_ENGINE_MODEL_IDS = CODEX_ENGINE_MODELS.map((m) => m.id)
@@ -143,6 +145,13 @@ export type CodexEngineModel = (typeof CODEX_ENGINE_MODELS)[number] | (typeof RE
  * 当前选中模型落在折叠组时该组自动展开。不影响准入、计费与路由。
  */
 export const CONTEXT_TIER_FAMILIES = [
+  {
+    family: 'gpt-6.3-astra',
+    familyLabel: 'GPT-6.3-Astra',
+    standardId: 'gpt-6.3-astra',
+    longId: 'gpt-6.3-astra-1m',
+    collapsedByDefault: false,
+  },
   {
     family: 'gpt-6.2-astra',
     familyLabel: 'GPT-6.2-Astra',
@@ -340,7 +349,7 @@ export function zcodeTransportModelId(modelId: string | undefined): string | und
  *   only the route model's CLI ids plus ANTIGRAVITY_AUX_UPSTREAM_MODELS and
  *   meters every call it forwards.
  */
-export const ANTIGRAVITY_CLI_VERSION = '1.5.28'
+export const ANTIGRAVITY_CLI_VERSION = '1.5.29'
 /** Title generation (`requestType: checkpoint`) the CLI makes on every new
  * conversation. It is NOT included in the CLI's own `result.usage`, so CLI
  * usage alone under-bills. */
@@ -1754,7 +1763,7 @@ export function projectContextWindowForCursorTier(
 }
 
 /** codex seed agent(id='codex')的固定模型 —— entrypoint desiredCodexAgent 同值。 */
-export const DEFAULT_CODEX_ENGINE_MODEL: CodexEngineModelId = 'gpt-6.2-astra'
+export const DEFAULT_CODEX_ENGINE_MODEL: CodexEngineModelId = 'gpt-6.3-astra'
 export const DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME: string =
   CODEX_ENGINE_MODELS.find((model) => model.id === DEFAULT_CODEX_ENGINE_MODEL)!.displayName
 

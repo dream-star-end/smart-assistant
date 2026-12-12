@@ -20,7 +20,7 @@ export type { CatalogViewLike }
 export const ROUNDTABLE_PREFERRED_MODELS = [
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
-  'gpt-6.2-astra',
+  'gpt-6.3-astra',
   'MiniMax-M4',
   'deepseek-v4-flash',
   'k3.1-pro',
