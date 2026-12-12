@@ -76,6 +76,6 @@ test('each operation checks fresh consent; failure does not claim completion or 
     await assert.rejects(withFreshPromptPrivacy(runner, 'scope-a', async () => { effects++ }), /尚未生效/)
     assert.equal(effects, 0)
     assert.equal(runner.desired, undefined)
-    assert.equal(hits(), 2)
+    assert.equal(hits(), 3, 'one success and exactly two unavailable reads, no operation retry')
   })
 })
