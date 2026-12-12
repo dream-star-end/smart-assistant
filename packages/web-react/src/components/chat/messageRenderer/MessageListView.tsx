@@ -32,12 +32,14 @@ import {
 } from "./SessionFindBar";
 import {
   type FollowBottomControllerRef,
+  type ForcedPaintRangeState,
   type LiveUnitsViewportHold,
   type MessageListArchive,
   type MessageListProps,
   type MessageRendererComponent,
   type RenderItem,
   rowHeightBucket,
+  type SyncPaintRangeFn,
   TIMELINE_INITIAL_TAIL_ITEMS,
 } from "./types";
 import {
@@ -85,6 +87,8 @@ function useViewportGeometryRefs(
   const pinStartRef = useRef<number | undefined>(undefined);
   const blankDetectorRef = useRef(createBlankDetector());
   const blankProbeStateRef = useRef({ paintStart: 0, paintEnd: 0, sending: false, messagesLength: 0 });
+  const forcedPaintRangeRef = useRef<ForcedPaintRangeState | null>(null);
+  const syncPaintRangeRef = useRef<SyncPaintRangeFn | null>(null);
   const sessionIdRef = useRef(sessionId);
 
   const beginViewportPreserve = () => {
@@ -110,8 +114,8 @@ function useViewportGeometryRefs(
     viewportPreserveLockRef, liveUnitsHoldRef, liveUnitsSettleRef, listRootRef,
     didSnapToBottomRef, followBottomRefBox, lastViewportAnchorRef, rowHeightCacheRef,
     visibleKeysRef, eagerPayloadKeysRef, eagerMediaKeysRef, lastPaintSpanRef,
-    pinStartRef, blankDetectorRef, blankProbeStateRef, sessionIdRef,
-    beginViewportPreserve, endViewportPreserve,
+    pinStartRef, blankDetectorRef, blankProbeStateRef, forcedPaintRangeRef,
+    syncPaintRangeRef, sessionIdRef, beginViewportPreserve, endViewportPreserve,
   };
 }
 
@@ -124,12 +128,15 @@ function useMessageListSessionCore(props: MessageListProps) {
   );
   const [disclosureState, setDisclosureState] = useState<{
     session?: string;
+    version: number;
     values: Record<string, boolean>;
-  }>({ values: {} });
+  }>({ version: 0, values: {} });
   const disclosureValues = disclosureState.session === sessionId ? disclosureState.values : {};
+  const disclosureVersion = disclosureState.session === sessionId ? disclosureState.version : 0;
   const setDisclosure = (key: string, open: boolean) =>
     setDisclosureState((previous) => ({
       session: sessionId,
+      version: previous.version + 1,
       values: { ...(previous.session === sessionId ? previous.values : {}), [key]: open },
     }));
 
@@ -152,7 +159,7 @@ function useMessageListSessionCore(props: MessageListProps) {
   });
 
   return {
-    messages, disclosureValues, setDisclosure, pagingGeneration,
+    messages, disclosureValues, disclosureVersion, setDisclosure, pagingGeneration,
     processPaging, showScrollToBottom, setShowScrollToBottom, ...geometry,
   };
 }
@@ -177,6 +184,7 @@ function syncSessionSwitchRefs(
   core.eagerMediaKeysRef.current = null;
   core.lastViewportAnchorRef.current = null;
   core.lastPaintSpanRef.current = { start: -1, end: -1 };
+  core.forcedPaintRangeRef.current = null;
   findState.findGenRef.current += 1;
   findState.findPinRef.current = null;
 }
@@ -192,16 +200,19 @@ function useTimelineObserverEffects(props: MessageListProps, core: SessionCore):
   });
   useScrollPaintRangeEffect({
     scrollParent, windowVersion: core.windowVersion, sessionId, messagesLength,
-    visibleCountRef: core.visibleCountRef, visibleKeysRef: core.visibleKeysRef,
-    followBottomRefBox: core.followBottomRefBox, rowHeightCacheRef: core.rowHeightCacheRef,
-    pinStartRef: core.pinStartRef, lastViewportAnchorRef: core.lastViewportAnchorRef,
+    listRootRef: core.listRootRef, visibleCountRef: core.visibleCountRef,
+    visibleKeysRef: core.visibleKeysRef, followBottomRefBox: core.followBottomRefBox,
+    rowHeightCacheRef: core.rowHeightCacheRef, pinStartRef: core.pinStartRef,
+    lastViewportAnchorRef: core.lastViewportAnchorRef,
+    forcedPaintRangeRef: core.forcedPaintRangeRef,
+    syncPaintRangeRef: core.syncPaintRangeRef,
     setPaintRange: core.setPaintRange,
   });
   usePrefetchMarkdownEffect(scrollParent, sessionId);
   useTimelineBlankProbeEffect({
     scrollParent, sessionId, cb, listRootRef: core.listRootRef,
     blankDetectorRef: core.blankDetectorRef, blankProbeStateRef: core.blankProbeStateRef,
-    followBottomRefBox: core.followBottomRefBox,
+    followBottomRefBox: core.followBottomRefBox, syncPaintRangeRef: core.syncPaintRangeRef,
   });
   useRowGeometryWarmupEffect({
     scrollParent, sessionId, windowVersion: core.windowVersion, messagesLength,
@@ -246,6 +257,7 @@ function useTimelineDataAndViewport(
     scrollParent, followBottomRef, windowVersion: core.windowVersion, messagesLength,
     listRootRef: core.listRootRef, viewportPreserveLockRef: core.viewportPreserveLockRef,
     findPinRef: findState.findPinRef, lastViewportAnchorRef: core.lastViewportAnchorRef,
+    rowHeightCacheRef: core.rowHeightCacheRef, syncPaintRangeRef: core.syncPaintRangeRef,
   });
   useInitialBottomSnapLayoutEffect({
     scrollParent, windowVersion: core.windowVersion, messagesLength, sessionId,
@@ -267,6 +279,7 @@ function useTimelineDataAndViewport(
     visibleKeysRef: core.visibleKeysRef, startOverrideRef: core.startOverrideRef,
     eagerPayloadKeysRef: core.eagerPayloadKeysRef, eagerMediaKeysRef: core.eagerMediaKeysRef,
     pinStartRef: core.pinStartRef, rowHeightCacheRef: core.rowHeightCacheRef,
+    forcedPaintRangeRef: core.forcedPaintRangeRef,
   });
   core.blankProbeStateRef.current = {
     paintStart: paintWindow.paintStart, paintEnd: paintWindow.paintEnd, sending, messagesLength,
@@ -279,10 +292,12 @@ function useTimelineDataAndViewport(
   useRowMeasureAndSpanAnchorLayoutEffect({
     paintStart: paintWindow.paintStart, paintEnd: paintWindow.paintEnd,
     scrollParent, windowVersion: core.windowVersion, sessionId,
-    visibleItemsLength: paintWindow.visibleItems.length, listRootRef: core.listRootRef,
-    rowHeightCacheRef: core.rowHeightCacheRef, lastPaintSpanRef: core.lastPaintSpanRef,
-    followBottomRefBox: core.followBottomRefBox, viewportPreserveLockRef: core.viewportPreserveLockRef,
-    findPinRef: findState.findPinRef, lastViewportAnchorRef: core.lastViewportAnchorRef,
+    visibleItemsLength: paintWindow.visibleItems.length, sending,
+    disclosureVersion: core.disclosureVersion, listRootRef: core.listRootRef,
+    rowHeightCacheRef: core.rowHeightCacheRef, syncPaintRangeRef: core.syncPaintRangeRef,
+    lastPaintSpanRef: core.lastPaintSpanRef, followBottomRefBox: core.followBottomRefBox,
+    viewportPreserveLockRef: core.viewportPreserveLockRef, findPinRef: findState.findPinRef,
+    lastViewportAnchorRef: core.lastViewportAnchorRef,
   });
 
   return { projection, paging, pipeline, paintWindow };
@@ -317,7 +332,7 @@ function TimelineScrollViewport({
   return (
     <div
       ref={core.listRootRef}
-      className="mx-auto max-w-3xl space-y-4 px-5 py-8"
+      className="mx-auto max-w-3xl space-y-4 px-5 pt-8 pb-3 sm:pb-8 [@media(max-height:500px)]:pb-2"
       data-testid="timeline-short-list"
       data-timeline-window-count={paintWindow.visibleItems.length}
       data-timeline-paint-count={paintWindow.paintedItems.length}
@@ -571,7 +586,11 @@ export function MessageListView({
     timeline.paintWindow.visibleItems.length === 0 &&
     (sending || historyLoading || transientNotice)
   ) {
-    return <div className="mx-auto max-w-3xl px-5 py-8">{footer}</div>;
+    return (
+      <div className="mx-auto max-w-3xl px-5 pt-8 pb-3 sm:pb-8 [@media(max-height:500px)]:pb-2">
+        {footer}
+      </div>
+    );
   }
   return (
     <MessageListTranscript

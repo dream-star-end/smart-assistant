@@ -9,6 +9,10 @@
  */
 
 export const PAINT_ESTIMATE_PX = 200;
+/** Vertical gap between adjacent timeline rows (`space-y-4` = 16px). */
+export const ROW_GAP_PX = 16;
+/** Height delta (px) beyond which a re-measured row invalidates the paint window. */
+export const ROW_HEIGHT_DRIFT_THRESHOLD_PX = 4;
 /** Fewer measured rows than this and the median is too noisy to beat 200px. */
 export const ESTIMATE_MIN_SAMPLES = 4;
 /** Floor so a tiny viewport still mounts a usable neighborhood. */
@@ -72,7 +76,9 @@ export function rowHeightEstimatePx(
 
 /**
  * First index whose block contains `offsetPx`, or `count` when the offset is
- * at/past the total height. Unmeasured rows contribute 200px.
+ * at/past the total height. Unmeasured rows contribute `estimatePx`.
+ * When `gapPx > 0`, inter-row gaps (`space-y-4`) are included between rows so
+ * prefix sums stay aligned with real DOM layout across hundreds of rows.
  */
 export function indexAtOffsetPx(
   count: number,
@@ -80,13 +86,15 @@ export function indexAtOffsetPx(
   keyAt: (index: number) => string,
   heights: Map<string, number>,
   estimatePx: number = PAINT_ESTIMATE_PX,
+  gapPx: number = 0,
 ): number {
   if (count <= 0 || offsetPx <= 0) return 0;
+  const gap = Math.max(0, gapPx);
   let acc = 0;
   for (let i = 0; i < count; i += 1) {
     const height = itemHeightPx(keyAt(i), heights, estimatePx);
     if (acc + height > offsetPx) return i;
-    acc += height;
+    acc += height + (i < count - 1 ? gap : 0);
   }
   return count;
 }
@@ -119,9 +127,12 @@ export function computePaintRange(args: {
   pinStart?: number;
   /** Height assumed for unmeasured rows; see rowHeightEstimatePx. */
   estimatePx?: number;
+  /** Inter-row vertical gap (e.g. `ROW_GAP_PX` for `space-y-4`). Defaults to 0. */
+  gapPx?: number;
 }): { start: number; end: number } {
   const { count, scrollTop, clientHeight, followBottom, keyAt, heights, pinStart } = args;
   const estimatePx = args.estimatePx ?? PAINT_ESTIMATE_PX;
+  const gapPx = Math.max(0, args.gapPx ?? 0);
   if (count <= 0) return { start: 0, end: 0 };
   const extra = overscanPx(clientHeight);
 
@@ -133,18 +144,19 @@ export function computePaintRange(args: {
     const target = clientHeight + extra;
     while (start > 0 && acc < target) {
       start -= 1;
-      acc += itemHeightPx(keyAt(start), heights, estimatePx);
+      acc += itemHeightPx(keyAt(start), heights, estimatePx) + (start < count - 1 ? gapPx : 0);
     }
     start = Math.min(start, Math.max(0, count - PAINT_MIN_ITEMS));
     end = count;
   } else {
-    start = indexAtOffsetPx(count, Math.max(0, scrollTop - extra), keyAt, heights, estimatePx);
+    start = indexAtOffsetPx(count, Math.max(0, scrollTop - extra), keyAt, heights, estimatePx, gapPx);
     end = indexAtOffsetPx(
       count,
       Math.max(0, scrollTop) + clientHeight + extra,
       keyAt,
       heights,
       estimatePx,
+      gapPx,
     );
     if (end < count) end += 1;
     end = Math.min(count, Math.max(end, start + PAINT_MIN_ITEMS));
@@ -178,12 +190,16 @@ export function measuredRangePx(
   keyAt: (index: number) => string,
   heights: Map<string, number>,
   estimatePx: number = PAINT_ESTIMATE_PX,
+  gapPx: number = 0,
 ): number {
+  const span = Math.max(0, to - from);
+  if (span === 0) return 0;
   let height = 0;
   for (let i = from; i < to; i += 1) {
     height += itemHeightPx(keyAt(i), heights, estimatePx);
   }
-  return height;
+  const gap = Math.max(0, gapPx);
+  return height + Math.max(0, span - 1) * gap;
 }
 
 /** True when [start, end) still covers the viewport. Slack is 1px for subpixel clamp. */
@@ -196,13 +212,17 @@ export function paintRangeCoversViewport(args: {
   keyAt: (index: number) => string;
   heights: Map<string, number>;
   estimatePx?: number;
+  gapPx?: number;
 }): boolean {
   const { start, end, count, scrollTop, clientHeight, keyAt, heights } = args;
   const estimatePx = args.estimatePx ?? PAINT_ESTIMATE_PX;
+  const gapPx = Math.max(0, args.gapPx ?? 0);
   if (count <= 0 || end <= start) return false;
-  const top = measuredRangePx(0, start, keyAt, heights, estimatePx);
-  const painted = measuredRangePx(start, end, keyAt, heights, estimatePx);
-  const total = top + painted + measuredRangePx(end, count, keyAt, heights, estimatePx);
+  const top = start > 0
+    ? measuredRangePx(0, start, keyAt, heights, estimatePx, gapPx) + gapPx
+    : 0;
+  const painted = measuredRangePx(start, end, keyAt, heights, estimatePx, gapPx);
+  const total = measuredRangePx(0, count, keyAt, heights, estimatePx, gapPx);
   const viewEnd = Math.min(scrollTop + Math.max(0, clientHeight), total);
   return top <= scrollTop + 1 && top + painted >= viewEnd - 1;
 }
@@ -223,6 +243,7 @@ export function selectPaintRange(args: {
   heights: Map<string, number>;
   pinStart?: number;
   estimatePx?: number;
+  gapPx?: number;
 }): { start: number; end: number } {
   const { prev, next, followBottom, pinStart } = args;
   if (followBottom) return next;
@@ -235,9 +256,171 @@ export function selectPaintRange(args: {
     paintRangeCoversViewport({ ...args, start: prev.start, end: prev.end }) &&
     paintRangeSettled(prev, next)
   ) {
-    return { start: prev.start, end: Math.max(prev.end, next.end) };
+    const end = Math.max(prev.end, next.end);
+    return end === prev.end ? prev : { start: prev.start, end };
   }
   return next;
+}
+
+/**
+ * Re-measure all currently relevant (non-skipped) mounted rows and write updated
+ * heights into `cache`. Returns true when any cached height changed by more than
+ * `thresholdPx` or a previously uncached row was newly measured.
+ */
+export function syncMountedRowHeights(
+  root: ParentNode | null | undefined,
+  cache: Map<string, number>,
+  thresholdPx: number = ROW_HEIGHT_DRIFT_THRESHOLD_PX,
+): boolean {
+  if (!root) return false;
+  let changed = false;
+  for (const row of root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]")) {
+    const key = row.getAttribute("data-chat-virtual-key");
+    if (!key) continue;
+    const height = measureMountedRowHeight(row);
+    if (height === null) continue;
+    const prev = cache.get(key);
+    if (prev === undefined || Math.abs(prev - height) > thresholdPx) {
+      cache.set(key, height);
+      changed = true;
+    } else if (prev !== height) {
+      cache.set(key, height);
+    }
+  }
+  return changed;
+}
+
+export type DomPaintCoverage = {
+  desynced: boolean;
+  reason: "ok" | "top_spacer_in_viewport" | "bottom_spacer_in_viewport" | "rows_off_viewport";
+};
+
+/**
+ * Inspect live DOM geometry to verify whether mounted rows actually cover the
+ * scroller viewport, independent of `rowHeightCacheRef`. Catches stale-cache
+ * lockouts where `paintRangeCoversViewport` falsely reports coverage while a
+ * top or bottom spacer occupies the viewport.
+ */
+export function checkDomPaintCoverage(
+  scroller: HTMLElement | null | undefined,
+  root: ParentNode | null | undefined,
+): DomPaintCoverage {
+  if (!scroller || !root || scroller.clientHeight <= 0) {
+    return { desynced: false, reason: "ok" };
+  }
+  const sr = scroller.getBoundingClientRect();
+  if (sr.height <= 0) return { desynced: false, reason: "ok" };
+
+  const topSpacer = root.querySelector<HTMLElement>("[data-testid='timeline-paint-spacer-top']");
+  if (topSpacer) {
+    const tr = topSpacer.getBoundingClientRect();
+    const cssH = parseFloat(topSpacer.style.height) || 0;
+    const h = tr.height > 0 ? tr.height : cssH;
+    if (h > 0 && tr.top < sr.bottom - 1 && tr.top + h > sr.top + 1) {
+      return { desynced: true, reason: "top_spacer_in_viewport" };
+    }
+  }
+
+  const bottomSpacer = root.querySelector<HTMLElement>("[data-testid='timeline-paint-spacer-bottom']");
+  if (bottomSpacer) {
+    const br = bottomSpacer.getBoundingClientRect();
+    const cssH = parseFloat(bottomSpacer.style.height) || 0;
+    const h = br.height > 0 ? br.height : cssH;
+    if (h > 0 && br.top < sr.bottom - 1 && br.top + h > sr.top + 1) {
+      return { desynced: true, reason: "bottom_spacer_in_viewport" };
+    }
+  }
+
+  if (topSpacer || bottomSpacer) {
+    const rows = root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]");
+    if (rows.length > 0) {
+      const firstRect = rows[0]!.getBoundingClientRect();
+      const lastRect = rows[rows.length - 1]!.getBoundingClientRect();
+      if (firstRect.height > 0 || lastRect.height > 0) {
+        if (bottomSpacer && lastRect.bottom <= sr.top + 1) {
+          return { desynced: true, reason: "rows_off_viewport" };
+        }
+        if (topSpacer && firstRect.top >= sr.bottom - 1) {
+          return { desynced: true, reason: "rows_off_viewport" };
+        }
+      }
+    }
+  }
+
+  return { desynced: false, reason: "ok" };
+}
+
+/**
+ * When real DOM geometry shows a spacer intruding into the viewport and
+ * cache-based `next` failed to advance past that spacer (for instance because
+ * an offscreen skipped row still holds a stale oversized height in cache),
+ * compute a recovery paint range directly from the intruding spacer's live DOM
+ * offset relative to the scroller viewport.
+ */
+export function computeSpacerRecoveryRange(args: {
+  prev: { start: number; end: number };
+  next: { start: number; end: number };
+  count: number;
+  scroller: HTMLElement;
+  root: ParentNode | null | undefined;
+  domCoverage: DomPaintCoverage;
+  keyAt: (index: number) => string;
+  heights: Map<string, number>;
+  pinStart?: number;
+  estimatePx?: number;
+  gapPx?: number;
+}): { start: number; end: number } {
+  const { prev, next, count, scroller, root, domCoverage, keyAt, heights, pinStart } = args;
+  if (!domCoverage.desynced || !root || count <= 0) return next;
+  const estimatePx = args.estimatePx ?? PAINT_ESTIMATE_PX;
+  const gapPx = Math.max(0, args.gapPx ?? 0);
+  const sr = scroller.getBoundingClientRect();
+  const vh = scroller.clientHeight > 0 ? scroller.clientHeight : sr.height;
+  const extra = overscanPx(vh);
+
+  let start = next.start;
+  let end = next.end;
+
+  if (domCoverage.reason === "bottom_spacer_in_viewport" && next.end <= prev.end && prev.end < count) {
+    const bottomSpacer = root.querySelector<HTMLElement>("[data-testid='timeline-paint-spacer-bottom']");
+    if (bottomSpacer) {
+      const br = bottomSpacer.getBoundingClientRect();
+      const tailCount = count - prev.end;
+      const tailKeyAt = (i: number) => keyAt(prev.end + i);
+      const startOffsetInTail = sr.top - br.top - extra;
+      const endOffsetInTail = Math.max(0, sr.bottom - br.top + extra);
+      const relEnd = indexAtOffsetPx(tailCount, endOffsetInTail, tailKeyAt, heights, estimatePx, gapPx);
+      end = Math.min(count, prev.end + (relEnd < tailCount ? relEnd + 1 : tailCount));
+      if (startOffsetInTail >= 0) {
+        const relStart = indexAtOffsetPx(tailCount, startOffsetInTail, tailKeyAt, heights, estimatePx, gapPx);
+        start = Math.min(prev.end + relStart, Math.max(0, count - PAINT_MIN_ITEMS));
+      } else {
+        start = Math.min(prev.start, Math.max(0, end - PAINT_MIN_ITEMS));
+      }
+      end = Math.min(count, Math.max(end, start + PAINT_MIN_ITEMS));
+    }
+  } else if (domCoverage.reason === "top_spacer_in_viewport" && next.start >= prev.start && prev.start > 0) {
+    const topSpacer = root.querySelector<HTMLElement>("[data-testid='timeline-paint-spacer-top']");
+    if (topSpacer) {
+      const tr = topSpacer.getBoundingClientRect();
+      const headCount = prev.start;
+      const startOffsetInHead = Math.max(0, sr.top - tr.top - extra);
+      const endOffsetInHead = Math.max(0, sr.bottom - tr.top + extra);
+      const relStart = indexAtOffsetPx(headCount, startOffsetInHead, keyAt, heights, estimatePx, gapPx);
+      const relEnd = indexAtOffsetPx(headCount, endOffsetInHead, keyAt, heights, estimatePx, gapPx);
+      start = Math.min(relStart, Math.max(0, prev.start - 1));
+      end = Math.min(count, Math.max(relEnd < headCount ? relEnd + 1 : prev.end, start + PAINT_MIN_ITEMS));
+    }
+  }
+
+  if (typeof pinStart === "number" && Number.isFinite(pinStart)) {
+    const pin = Math.max(0, Math.min(Math.floor(pinStart), count - 1));
+    if (pinNearPaintRange(pin, start, end)) {
+      start = Math.min(start, pin);
+      end = Math.max(end, pin + 1);
+    }
+  }
+  return { start, end };
 }
 
 /**

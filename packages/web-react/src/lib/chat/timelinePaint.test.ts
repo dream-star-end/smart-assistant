@@ -2,7 +2,10 @@ import { describe, expect, test } from "vitest";
 import {
   PAINT_ESTIMATE_PX,
   PAINT_MIN_ITEMS,
+  ROW_GAP_PX,
+  checkDomPaintCoverage,
   computePaintRange,
+  computeSpacerRecoveryRange,
   createRowGeometryWarmup,
   indexAtOffsetPx,
   measureMountedRowHeight,
@@ -13,6 +16,7 @@ import {
   revealWarmupSlice,
   rowHeightEstimatePx,
   selectPaintRange,
+  syncMountedRowHeights,
 } from "./timelinePaint";
 
 function keys(count: number): string[] {
@@ -428,5 +432,226 @@ describe("idle row-geometry warmup", () => {
       checkVisibility: () => true,
     } as unknown as HTMLElement;
     expect(measureMountedRowHeight(relevant)).toBe(480);
+  });
+});
+
+describe("ROW_GAP_PX alignment, live height cache sync, and spacer lockout recovery", () => {
+  test("ROW_GAP_PX prefix sums stay exact across 150 rows without drift", () => {
+    const count = 150;
+    const ids = keys(count);
+    const heights = new Map<string, number>(ids.map((id, i) => [id, 80 + (i % 5) * 20]));
+    const at = keyAt(ids);
+
+    // Total DOM height: sum(h[i]) + (count - 1) * ROW_GAP_PX
+    const expectedTotal =
+      ids.reduce((acc, id) => acc + heights.get(id)!, 0) + (count - 1) * ROW_GAP_PX;
+    expect(measuredRangePx(0, count, at, heights, PAINT_ESTIMATE_PX, ROW_GAP_PX)).toBe(expectedTotal);
+
+    // Exact top offset of row 120 in DOM: sum(h[0..119]) + 120 * ROW_GAP_PX
+    const row120Top =
+      ids.slice(0, 120).reduce((acc, id) => acc + heights.get(id)!, 0) + 120 * ROW_GAP_PX;
+    expect(indexAtOffsetPx(count, row120Top, at, heights, PAINT_ESTIMATE_PX, ROW_GAP_PX)).toBe(120);
+    // Without gapPx, 120 gaps (1,920px) would drift indexAtOffsetPx far past row 120
+    expect(indexAtOffsetPx(count, row120Top, at, heights, PAINT_ESTIMATE_PX, 0)).toBeGreaterThan(130);
+
+    // Spacer + gap + painted + gap + spacer must equal total height for any interior slice
+    const start = 40;
+    const end = 85;
+    const topSpacer = measuredRangePx(0, start, at, heights, PAINT_ESTIMATE_PX, ROW_GAP_PX);
+    const painted = measuredRangePx(start, end, at, heights, PAINT_ESTIMATE_PX, ROW_GAP_PX);
+    const bottomSpacer = measuredRangePx(end, count, at, heights, PAINT_ESTIMATE_PX, ROW_GAP_PX);
+    expect(topSpacer + ROW_GAP_PX + painted + ROW_GAP_PX + bottomSpacer).toBe(expectedTotal);
+
+    // Viewport coverage with ROW_GAP_PX aligns precisely with row 120
+    expect(
+      paintRangeCoversViewport({
+        start: 110,
+        end: 135,
+        count,
+        scrollTop: row120Top,
+        clientHeight: 600,
+        keyAt: at,
+        heights,
+        gapPx: ROW_GAP_PX,
+      }),
+    ).toBe(true);
+    expect(
+      paintRangeCoversViewport({
+        start: 80,
+        end: 100,
+        count,
+        scrollTop: row120Top,
+        clientHeight: 600,
+        keyAt: at,
+        heights,
+        gapPx: ROW_GAP_PX,
+      }),
+    ).toBe(false);
+  });
+
+  test("15,000px expanded process card collapsing to 48px updates cache and breaks bottom-spacer lockout", () => {
+    const count = 120;
+    const ids = keys(count);
+    const at = keyAt(ids);
+    const heights = new Map<string, number>(ids.map((id) => [id, 120]));
+    // Active turn process card at row-45 was expanded to 15,000px and cached
+    heights.set("row-45", 15_000);
+
+    // Previous paint window [40, 53) was around row-45
+    const prev = { start: 40, end: 53 };
+    const scrollTop = 12_000;
+    const clientHeight = 600;
+
+    // With stale 15,000px cache, paintRangeCoversViewport falsely thinks [40, 53) covers scrollTop=12,000
+    expect(
+      paintRangeCoversViewport({
+        start: prev.start,
+        end: prev.end,
+        count,
+        scrollTop,
+        clientHeight,
+        keyAt: at,
+        heights,
+        gapPx: ROW_GAP_PX,
+      }),
+    ).toBe(true);
+
+    // Now simulate DOM re-measure after row-45 collapses to 48px
+    const root = document.createElement("div");
+    const collapsedRow = document.createElement("div");
+    collapsedRow.setAttribute("data-chat-virtual-key", "row-45");
+    Object.defineProperty(collapsedRow, "offsetHeight", { configurable: true, value: 48 });
+    (collapsedRow as HTMLElement & { checkVisibility: () => boolean }).checkVisibility = () => true;
+    root.appendChild(collapsedRow);
+
+    expect(syncMountedRowHeights(root, heights)).toBe(true);
+    expect(heights.get("row-45")).toBe(48);
+    // Re-measuring the exact same height reports no drift (prevents ResizeObserver loops)
+    expect(syncMountedRowHeights(root, heights)).toBe(false);
+
+    // After cache refresh, paintRangeCoversViewport recognizes [40, 53) no longer covers scrollTop=12,000
+    expect(
+      paintRangeCoversViewport({
+        start: prev.start,
+        end: prev.end,
+        count,
+        scrollTop,
+        clientHeight,
+        keyAt: at,
+        heights,
+        gapPx: ROW_GAP_PX,
+      }),
+    ).toBe(false);
+
+    const next = computePaintRange({
+      count,
+      scrollTop,
+      clientHeight,
+      followBottom: false,
+      keyAt: at,
+      heights,
+      gapPx: ROW_GAP_PX,
+    });
+    const chosen = selectPaintRange({
+      prev,
+      next,
+      followBottom: false,
+      count,
+      scrollTop,
+      clientHeight,
+      keyAt: at,
+      heights,
+      gapPx: ROW_GAP_PX,
+    });
+    expect(chosen.start).toBeGreaterThan(prev.end);
+    expect(chosen.end).toBeGreaterThan(80);
+  });
+
+  test("checkDomPaintCoverage + computeSpacerRecoveryRange break lockout even when an offscreen row stays stale in cache", () => {
+    const count = 160;
+    const ids = keys(count);
+    const at = keyAt(ids);
+    const heights = new Map<string, number>(ids.map((id) => [id, 120]));
+    // Offscreen row-10 (inside top spacer) holds a stale 25,000px cached height
+    heights.set("row-10", 25_000);
+
+    const prev = { start: 20, end: 34 };
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 700 });
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 700, left: 0, right: 800, width: 800, height: 700, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    const root = document.createElement("div");
+    const rowEl = document.createElement("div");
+    rowEl.setAttribute("data-chat-virtual-key", "row-33");
+    rowEl.getBoundingClientRect = () =>
+      ({ top: -4200, bottom: -4080, left: 0, right: 800, width: 800, height: 120, x: 0, y: -4200, toJSON: () => ({}) }) as DOMRect;
+    const bottomSpacer = document.createElement("div");
+    bottomSpacer.setAttribute("data-testid", "timeline-paint-spacer-bottom");
+    bottomSpacer.style.height = "16000px";
+    bottomSpacer.getBoundingClientRect = () =>
+      ({ top: -4064, bottom: 11936, left: 0, right: 800, width: 800, height: 16000, x: 0, y: -4064, toJSON: () => ({}) }) as DOMRect;
+    root.append(rowEl, bottomSpacer);
+
+    const domCoverage = checkDomPaintCoverage(scroller, root);
+    expect(domCoverage).toEqual({ desynced: true, reason: "bottom_spacer_in_viewport" });
+
+    // Suppose stale cache computed a stuck `next` that did not advance past prev.end (34)
+    const recovered = computeSpacerRecoveryRange({
+      prev,
+      next: { start: 20, end: 34 },
+      count,
+      scroller,
+      root,
+      domCoverage,
+      keyAt: at,
+      heights,
+      estimatePx: 120,
+      gapPx: ROW_GAP_PX,
+    });
+    // 4064px into bottom spacer at 136px/row ≈ +30 rows beyond prev.end=34 -> ~64
+    expect(recovered.end).toBeGreaterThan(prev.end + 20);
+    expect(recovered.start).toBeGreaterThanOrEqual(prev.end);
+    expect(recovered.end).toBeLessThanOrEqual(count);
+  });
+
+  test("checkDomPaintCoverage + computeSpacerRecoveryRange also recover top spacer intrusion", () => {
+    const count = 160;
+    const ids = keys(count);
+    const at = keyAt(ids);
+    const heights = new Map<string, number>(ids.map((id) => [id, 120]));
+    const prev = { start: 100, end: 116 };
+
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    const root = document.createElement("div");
+    const topSpacer = document.createElement("div");
+    topSpacer.setAttribute("data-testid", "timeline-paint-spacer-top");
+    topSpacer.style.height = "13600px";
+    topSpacer.getBoundingClientRect = () =>
+      ({ top: -5000, bottom: 8600, left: 0, right: 800, width: 800, height: 13600, x: 0, y: -5000, toJSON: () => ({}) }) as DOMRect;
+    root.append(topSpacer);
+
+    const domCoverage = checkDomPaintCoverage(scroller, root);
+    expect(domCoverage).toEqual({ desynced: true, reason: "top_spacer_in_viewport" });
+
+    const recovered = computeSpacerRecoveryRange({
+      prev,
+      next: { start: 100, end: 116 },
+      count,
+      scroller,
+      root,
+      domCoverage,
+      keyAt: at,
+      heights,
+      estimatePx: 120,
+      gapPx: ROW_GAP_PX,
+    });
+    expect(recovered.start).toBeLessThan(prev.start);
+    expect(recovered.start).toBeLessThan(50);
+    expect(recovered.end - recovered.start).toBeGreaterThanOrEqual(PAINT_MIN_ITEMS);
   });
 });

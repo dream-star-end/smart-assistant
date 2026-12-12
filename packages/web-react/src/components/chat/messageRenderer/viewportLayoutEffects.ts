@@ -1,6 +1,6 @@
 import { type MutableRefObject, useLayoutEffect } from "react";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
-import { measureMountedRowHeight } from "../../../lib/chat/timelinePaint";
+import { syncMountedRowHeights } from "../../../lib/chat/timelinePaint";
 import {
   captureVisibleVirtualRowAnchor,
   correctedScrollTop,
@@ -12,6 +12,7 @@ import type {
   FindPinState,
   FollowBottomControllerRef,
   LiveUnitsViewportHold,
+  SyncPaintRangeFn,
 } from "./types";
 import { restoreLiveUnitsAnchor } from "./viewportScrollEffects";
 
@@ -77,12 +78,15 @@ export type ListResizeFollowParams = {
   viewportPreserveLockRef: MutableRefObject<boolean>;
   findPinRef: MutableRefObject<FindPinState | null>;
   lastViewportAnchorRef: MutableRefObject<VisibleVirtualRowAnchor | null>;
+  rowHeightCacheRef: MutableRefObject<Map<string, number>>;
+  syncPaintRangeRef: MutableRefObject<SyncPaintRangeFn | null>;
 };
 
 export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams): void {
   const {
     scrollParent, followBottomRef, windowVersion, messagesLength,
     listRootRef, viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
+    rowHeightCacheRef, syncPaintRangeRef,
   } = params;
   useLayoutEffect(() => {
     void windowVersion;
@@ -94,6 +98,10 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
       lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(scroller);
     };
     const follow = () => {
+      const heightsChanged = syncMountedRowHeights(root, rowHeightCacheRef.current);
+      if (heightsChanged) {
+        syncPaintRangeRef.current?.();
+      }
       if (viewportPreserveLockRef.current || findPinRef.current) return;
       if (followBottomRef.current) {
         followBottomRef.scrollToBottom?.(scroller);
@@ -113,6 +121,7 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
   }, [
     scrollParent, followBottomRef, windowVersion, messagesLength,
     listRootRef, viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
+    rowHeightCacheRef, syncPaintRangeRef,
   ]);
 }
 
@@ -184,8 +193,11 @@ export type RowMeasureAndSpanAnchorParams = {
   windowVersion: number;
   sessionId: string | undefined;
   visibleItemsLength: number;
+  sending?: boolean;
+  disclosureVersion?: number;
   listRootRef: MutableRefObject<HTMLDivElement | null>;
   rowHeightCacheRef: MutableRefObject<Map<string, number>>;
+  syncPaintRangeRef?: MutableRefObject<SyncPaintRangeFn | null>;
   lastPaintSpanRef: MutableRefObject<{ start: number; end: number }>;
   followBottomRefBox: MutableRefObject<FollowBottomControllerRef | undefined>;
   viewportPreserveLockRef: MutableRefObject<boolean>;
@@ -196,26 +208,25 @@ export type RowMeasureAndSpanAnchorParams = {
 export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpanAnchorParams): void {
   const {
     paintStart, paintEnd, scrollParent, windowVersion, sessionId, visibleItemsLength,
-    listRootRef, rowHeightCacheRef, lastPaintSpanRef, followBottomRefBox,
-    viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
+    sending, disclosureVersion, listRootRef, rowHeightCacheRef, syncPaintRangeRef,
+    lastPaintSpanRef, followBottomRefBox, viewportPreserveLockRef, findPinRef,
+    lastViewportAnchorRef,
   } = params;
   useLayoutEffect(() => {
     void windowVersion;
     void sessionId;
     void visibleItemsLength;
-    const root = listRootRef.current;
-    if (root) {
-      for (const row of root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]")) {
-        const key = row.getAttribute("data-chat-virtual-key");
-        const height = measureMountedRowHeight(row);
-        if (key && height !== null) rowHeightCacheRef.current.set(key, height);
-      }
-    }
+    void sending;
+    void disclosureVersion;
+    const heightsChanged = syncMountedRowHeights(listRootRef.current, rowHeightCacheRef.current);
     const el = scrollParent;
     if (!el) return;
     const spanChanged =
       lastPaintSpanRef.current.start !== paintStart || lastPaintSpanRef.current.end !== paintEnd;
     lastPaintSpanRef.current = { start: paintStart, end: paintEnd };
+    if (heightsChanged && !spanChanged) {
+      syncPaintRangeRef?.current?.();
+    }
     const follow = followBottomRefBox.current;
     let raf1 = 0;
     let raf2 = 0;
@@ -256,7 +267,8 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
     };
   }, [
     paintStart, paintEnd, scrollParent, windowVersion, sessionId, visibleItemsLength,
-    listRootRef, rowHeightCacheRef, lastPaintSpanRef, followBottomRefBox,
-    viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
+    sending, disclosureVersion, listRootRef, rowHeightCacheRef, syncPaintRangeRef,
+    lastPaintSpanRef, followBottomRefBox, viewportPreserveLockRef, findPinRef,
+    lastViewportAnchorRef,
   ]);
 }

@@ -1,12 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BLANK_CONFIRM_SAMPLES,
   buildSnapshot,
   classifyBlank,
   collectProbeInput,
   createBlankDetector,
+  isHealableSpacerBlank,
   type BlankClassification,
   type BlankProbeInput,
+  type BlankProbeReport,
   type RowGeometry,
 } from "./timelineBlankProbe";
 
@@ -98,6 +100,60 @@ describe("classifyBlank", () => {
       footer: { top: 274, height: 38 },
     }))).toBe("ok");
   });
+
+  it("does not flag a single 48px short message in a 900px viewport", () => {
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 0, scrollHeight: 900, clientHeight: 900 },
+      rows: [row({ top: 32, height: 48 })],
+      windowCount: 1,
+      paintCount: 1,
+      paintEnd: 1,
+      messagesLength: 1,
+    }))).toBe("ok");
+  });
+
+  it("exempts tiny soft-keyboard viewport (<160px) pinned at true bottom, while still flagging real blanks", () => {
+    // Tablet soft keyboard shrinks scroller to 90px; at true bottom, last row ends right above 12px padding.
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 1910, scrollHeight: 2000, clientHeight: 90 },
+      rows: [row({ top: -180, height: 168 })],
+      windowCount: 12,
+      paintCount: 12,
+      paintStart: 0,
+      paintEnd: 12,
+    }))).toBe("ok");
+
+    // Counter-example 1: real past-content blank (last row is 600px above viewport) MUST still trigger!
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 1910, scrollHeight: 2000, clientHeight: 90 },
+      rows: [row({ top: -900, height: 300 })],
+      windowCount: 12,
+      paintCount: 12,
+      paintStart: 0,
+      paintEnd: 12,
+    }))).toBe("viewport_past_content");
+
+    // Counter-example 2: real bottom-spacer blank in tiny viewport MUST still trigger!
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 1910, scrollHeight: 2000, clientHeight: 90 },
+      rows: [row({ top: -200, height: 180 })],
+      spacerBottom: { cssHeight: 500, top: 0 },
+      windowCount: 100,
+      paintCount: 12,
+      paintStart: 0,
+      paintEnd: 12,
+    }))).toBe("viewport_in_bottom_spacer");
+
+    // Counter-example 3: normal viewport (>=160px) scrolled past content MUST still trigger!
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 1800, scrollHeight: 2000, clientHeight: 200 },
+      rows: [row({ top: -180, height: 168 })],
+      windowCount: 12,
+      paintCount: 12,
+      paintStart: 0,
+      paintEnd: 12,
+    }))).toBe("viewport_past_content");
+  });
 });
 
 describe("createBlankDetector", () => {
@@ -156,6 +212,52 @@ describe("createBlankDetector", () => {
     expect(detector.sample(blank, 5000)).toBeNull();
     expect(detector.lastSnapshot()?.at).toBe(5000);
     expect(detector.sample(blank, 10_000)?.durationMs).toBe(10_000);
+  });
+
+  it("triggers bounded spacer self-heal once per cooldown and reports recovered when healed", () => {
+    expect(isHealableSpacerBlank("viewport_in_bottom_spacer")).toBe(true);
+    expect(isHealableSpacerBlank("viewport_in_top_spacer")).toBe(true);
+    expect(isHealableSpacerBlank("viewport_past_content")).toBe(false);
+
+    const onSpacerBlankHeal = vi.fn();
+    const recovered: BlankProbeReport[] = [];
+    const detector = createBlankDetector({
+      healCooldownMs: 15_000,
+      onSpacerBlankHeal,
+      onHealRecovered: (report) => recovered.push(report),
+    });
+
+    const spacerBlank = input({
+      rows: [row({ top: -2000, height: 300 })],
+      spacerBottom: { cssHeight: 4000, top: -1600 },
+    });
+
+    // Sample 1 fires heal; sample 2 recovers to ok -> emits recovered report, never confirms failure
+    expect(detector.sample(spacerBlank, 1_000)).toBeNull();
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(1);
+    expect(onSpacerBlankHeal).toHaveBeenCalledWith("viewport_in_bottom_spacer", expect.any(Object));
+    expect(detector.sample(input(), 2_000)).toBeNull();
+    expect(detector.isConfirmed()).toBe(false);
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]).toMatchObject({
+      code: "TIMELINE_BLANK_VIEWPORT",
+      classification: "viewport_in_bottom_spacer",
+      outcome: "recovered",
+      durationMs: 1_000,
+    });
+
+    // Within heal cooldown, another spacer blank does not re-trigger heal and still confirms real failure!
+    expect(detector.sample(spacerBlank, 5_000)).toBeNull();
+    expect(detector.sample(spacerBlank, 6_000)).toBeNull();
+    const failed = detector.sample(spacerBlank, 7_000);
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(1);
+    expect(failed?.classification).toBe("viewport_in_bottom_spacer");
+    expect(failed?.outcome).toBe("failed");
+
+    // After cooldown expires, heal can trigger again
+    expect(detector.sample(input(), 20_000)).toBeNull();
+    expect(detector.sample(spacerBlank, 21_000)).toBeNull();
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(2);
   });
 });
 

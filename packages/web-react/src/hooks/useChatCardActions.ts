@@ -145,19 +145,20 @@ function reportTimelineBlankFriction(
     probe.frameAt != null && probe.frameAt >= startedAt && probe.frameAt <= snap.at
       ? probe.traceId
       : undefined;
+  const outcome = payload.report.outcome ?? "failed";
   reportClientFriction(
     {
       surface: "webchat",
       stage: "timeline_paint",
       code: `TIMELINE_BLANK_${payload.report.classification.toUpperCase()}`,
-      outcome: "failed",
+      outcome,
       latencyMs: durationMs,
       traceId,
       sessionId: payload.sessionId,
     },
     token,
   );
-  if (typeof console !== "undefined") {
+  if (outcome !== "recovered" && typeof console !== "undefined") {
     console.warn("[oc-timeline] blank viewport detected", payload.report.classification, snap);
   }
 }
