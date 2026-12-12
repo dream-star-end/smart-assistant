@@ -1,6 +1,12 @@
 import type { ChatMessage, LiveTurnTokenUsageSnapshot } from "../../../lib/chat/model";
 import { isPlatedAssistantMessage } from "../../../lib/chat/pure";
-import { isErrorCardHeldWithAnswer } from "../../../lib/chat/render";
+import {
+  isErrorCardHeld,
+  isErrorCardHeldWithAnswer,
+  isRedundantRuntimeEnvelope,
+  messageKind,
+} from "../../../lib/chat/render";
+import { isSilentSystemMessage } from "../timelineProjection";
 import { processSwarmSnapshot } from "../../../lib/chat/swarmBoardEvidence";
 import { coalesceTaskApprovalGroups } from "../../tool/taskApprovalCoalesce";
 import {
@@ -443,7 +449,6 @@ export function discloseProcess(
     const rows = itemMessages(item);
     if (rows.length > 0 && rows.every(isClearedGoalRecord)) continue;
     if (rows.length > 0 && rows.every((message) => message.role === "goal" && !isHistoricalGoalRecord(message))) {
-      acc.out.push(item);
       continue;
     }
     const advanced = advanceDisclosureBoundary(rows, acc.owner);
@@ -571,6 +576,49 @@ export function filterTimelineInputMessages(
   return next;
 }
 
+/**
+ * Returns true when a top-level `RenderItem` would statically render `null` in
+ * `MessageRendererInner` / card components, preventing `PaintedTimelineRows`
+ * from mounting zero-height `[data-chat-virtual-key]` wrapper shells.
+ */
+export function isSuppressedTopLevelRenderItem(
+  item: RenderItem,
+  turnStart: number,
+  sending: boolean,
+): boolean {
+  if (item.kind !== "single") return false;
+  const m = item.m;
+  if (m._genPlaceholder) return false;
+  if (
+    m._timelineAuxiliary ||
+    m.role === "runtime-event" ||
+    isRedundantRuntimeEnvelope(m) ||
+    Boolean(m._turnTapeProcess)
+  ) {
+    return true;
+  }
+  if (m._payloadDeferred || m._turnStatusRecord) return false;
+  const inActiveTurn = item.idx >= turnStart;
+  switch (messageKind(m)) {
+    case "assistant":
+      if (m._hideUnpublishedFallback === true) return true;
+      if (isErrorCardHeld(m) && !isErrorCardHeldWithAnswer(m)) return true;
+      return false;
+    case "tool":
+      return m.toolName === "TodoWrite" && inActiveTurn && sending;
+    case "plan":
+      return (m.steps?.length ?? 0) > 0 && inActiveTurn && sending;
+    case "goal":
+      return isClearedGoalRecord(m) || !isHistoricalGoalRecord(m);
+    case "system":
+      return isSilentSystemMessage(m);
+    case "unknown":
+      return m._timelineRecord !== true && !m._turnTapeId;
+    default:
+      return false;
+  }
+}
+
 export function buildTimelineRenderPipeline(
   renderableMessages: ChatMessage[],
   turnLineageParents: ReadonlyMap<string, string>,
@@ -599,6 +647,9 @@ export function buildTimelineRenderPipeline(
   nextRenderItems = coalesceTaskApprovalGroups<SingleRenderItem, RenderItem>(
     nextRenderItems,
     renderItemKey,
+  );
+  nextRenderItems = nextRenderItems.filter(
+    (item) => !isSuppressedTopLevelRenderItem(item, nextTurnStart, sending),
   );
   const nextActionRowFinal = turnRatingFlags(renderableMessages, nextRatingFinal, turnLineageParents);
   return {

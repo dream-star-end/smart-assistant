@@ -13,11 +13,15 @@ import {
   readPersistedSnapshot,
 } from "../../../lib/chat/timelineBlankProbe";
 import {
+  checkDomPaintCoverage,
   computePaintRange,
+  computeSpacerRecoveryRange,
   createRowGeometryWarmup,
   paintWindowEnabled,
+  ROW_GAP_PX,
   rowHeightEstimatePx,
   selectPaintRange,
+  syncMountedRowHeights,
 } from "../../../lib/chat/timelinePaint";
 import { prefetchMarkdownImpl } from "../../Markdown";
 import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
@@ -26,8 +30,10 @@ import {
   defaultTailStart,
   escapeFindSelector,
   type FollowBottomControllerRef,
+  type ForcedPaintRangeState,
   type LiveUnitsViewportAnchor,
   type LiveUnitsViewportHold,
+  type SyncPaintRangeFn,
   TIMELINE_EXPAND_NEAR_TOP_PX,
   TIMELINE_WINDOW_EXPAND_ITEMS,
 } from "./types";
@@ -261,20 +267,24 @@ export type ScrollPaintRangeParams = {
   windowVersion: number;
   sessionId: string | undefined;
   messagesLength: number;
+  listRootRef: MutableRefObject<HTMLDivElement | null>;
   visibleCountRef: MutableRefObject<number>;
   visibleKeysRef: MutableRefObject<string[]>;
   followBottomRefBox: MutableRefObject<FollowBottomControllerRef | undefined>;
   rowHeightCacheRef: MutableRefObject<Map<string, number>>;
   pinStartRef: MutableRefObject<number | undefined>;
   lastViewportAnchorRef: MutableRefObject<VisibleVirtualRowAnchor | null>;
+  forcedPaintRangeRef: MutableRefObject<ForcedPaintRangeState | null>;
+  syncPaintRangeRef: MutableRefObject<SyncPaintRangeFn | null>;
   setPaintRange: Dispatch<SetStateAction<{ start: number; end: number }>>;
 };
 
 export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void {
   const {
-    scrollParent, windowVersion, sessionId, messagesLength, visibleCountRef,
-    visibleKeysRef, followBottomRefBox, rowHeightCacheRef, pinStartRef,
-    lastViewportAnchorRef, setPaintRange,
+    scrollParent, windowVersion, sessionId, messagesLength, listRootRef,
+    visibleCountRef, visibleKeysRef, followBottomRefBox, rowHeightCacheRef,
+    pinStartRef, lastViewportAnchorRef, forcedPaintRangeRef, syncPaintRangeRef,
+    setPaintRange,
   } = params;
   useEffect(() => {
     void windowVersion;
@@ -283,41 +293,101 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
     const el = scrollParent;
     if (!el) return;
     let raf = 0;
-    const update = () => {
+    const update = (force = false) => {
       raf = 0;
       const count = visibleCountRef.current;
       if (!paintWindowEnabled(el, count)) return;
       const keys = visibleKeysRef.current;
       const followBottom = followBottomRefBox.current?.current === true;
+      const root = listRootRef.current;
+      const domCoverage = checkDomPaintCoverage(el, root);
+      if (force || domCoverage.desynced) {
+        syncMountedRowHeights(root, rowHeightCacheRef.current);
+      }
       const estimatePx = rowHeightEstimatePx(rowHeightCacheRef.current);
       const keyAt = (index: number) => keys[index] ?? "";
       const next = computePaintRange({
         count, scrollTop: el.scrollTop, clientHeight: el.clientHeight,
         followBottom, keyAt, heights: rowHeightCacheRef.current,
-        pinStart: pinStartRef.current, estimatePx,
+        pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
       });
-      setPaintRange((prev) => selectPaintRange({
-        prev, next, followBottom, count,
-        scrollTop: el.scrollTop, clientHeight: el.clientHeight,
-        keyAt, heights: rowHeightCacheRef.current,
-        pinStart: pinStartRef.current, estimatePx,
-      }));
+      setPaintRange((prev) => {
+        let chosen: { start: number; end: number };
+        if (force || domCoverage.desynced) {
+          chosen = domCoverage.desynced && !followBottom
+            ? computeSpacerRecoveryRange({
+                prev,
+                next,
+                count,
+                scroller: el,
+                root,
+                domCoverage,
+                keyAt,
+                heights: rowHeightCacheRef.current,
+                pinStart: pinStartRef.current,
+                estimatePx,
+                gapPx: ROW_GAP_PX,
+              })
+            : next;
+          if (chosen.start !== next.start || chosen.end !== next.end) {
+            forcedPaintRangeRef.current = {
+              start: chosen.start,
+              end: chosen.end,
+              scrollTop: el.scrollTop,
+              count,
+            };
+          } else {
+            forcedPaintRangeRef.current = null;
+          }
+        } else {
+          forcedPaintRangeRef.current = null;
+          chosen = selectPaintRange({
+            prev, next, followBottom, count,
+            scrollTop: el.scrollTop, clientHeight: el.clientHeight,
+            keyAt, heights: rowHeightCacheRef.current,
+            pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
+          });
+        }
+        return chosen.start === prev.start && chosen.end === prev.end ? prev : chosen;
+      });
     };
+    const scheduleUpdate = (opts?: { force?: boolean }) => {
+      if (opts?.force) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        update(true);
+        return;
+      }
+      if (!raf) {
+        if (typeof requestAnimationFrame === "function") {
+          raf = requestAnimationFrame(() => update(false));
+        } else {
+          update(false);
+        }
+      }
+    };
+    syncPaintRangeRef.current = scheduleUpdate;
     const onScroll = () => {
       lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
-      if (!raf) raf = requestAnimationFrame(update);
+      scheduleUpdate();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
-    update();
+    update(false);
     return () => {
+      if (syncPaintRangeRef.current === scheduleUpdate) {
+        syncPaintRangeRef.current = null;
+      }
       el.removeEventListener("scroll", onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
   }, [
-    scrollParent, windowVersion, sessionId, messagesLength,
+    scrollParent, windowVersion, sessionId, messagesLength, listRootRef,
     visibleCountRef, visibleKeysRef, followBottomRefBox,
-    rowHeightCacheRef, pinStartRef, lastViewportAnchorRef, setPaintRange,
+    rowHeightCacheRef, pinStartRef, lastViewportAnchorRef,
+    forcedPaintRangeRef, syncPaintRangeRef, setPaintRange,
   ]);
 }
 
@@ -345,17 +415,25 @@ export type TimelineBlankProbeParams = {
     messagesLength: number;
   }>;
   followBottomRefBox: MutableRefObject<FollowBottomControllerRef | undefined>;
+  syncPaintRangeRef: MutableRefObject<SyncPaintRangeFn | null>;
 };
 
 export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): void {
   const {
     scrollParent, sessionId, cb, listRootRef,
-    blankDetectorRef, blankProbeStateRef, followBottomRefBox,
+    blankDetectorRef, blankProbeStateRef, followBottomRefBox, syncPaintRangeRef,
   } = params;
   useEffect(() => {
     const scroller = scrollParent;
     if (!scroller || typeof window === "undefined") return;
-    blankDetectorRef.current = createBlankDetector();
+    blankDetectorRef.current = createBlankDetector({
+      onSpacerBlankHeal: () => {
+        syncPaintRangeRef.current?.({ force: true });
+      },
+      onHealRecovered: (report) => {
+        cb.onTimelineBlank?.({ sessionId, report });
+      },
+    });
     let lastSampleAt = 0;
     let disposed = false;
     const collect = () => collectProbeInput({
@@ -406,7 +484,7 @@ export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): v
       if (w.__ocTimelineDump) Reflect.deleteProperty(w, "__ocTimelineDump");
       if (w.__ocTimelineBlankLast) Reflect.deleteProperty(w, "__ocTimelineBlankLast");
     };
-  }, [scrollParent, sessionId, cb, listRootRef, blankDetectorRef, blankProbeStateRef, followBottomRefBox]);
+  }, [scrollParent, sessionId, cb, listRootRef, blankDetectorRef, blankProbeStateRef, followBottomRefBox, syncPaintRangeRef]);
 }
 
 export type RowGeometryWarmupParams = {

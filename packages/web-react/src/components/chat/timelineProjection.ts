@@ -16,6 +16,7 @@ import {
   isErrorCardSupersededByTurnStatus,
   isRedundantRuntimeEnvelope,
   isTurnStatusSuppressedByTape,
+  messageKind,
 } from "../../lib/chat/render";
 import {
   isSyntheticEmptyTurnNotice,
@@ -199,6 +200,23 @@ function isInvisibleSilentAssistantErrorRow(m: ChatMessage): boolean {
   return !positiveCharge;
 }
 
+/**
+ * System rows that `SystemCard` suppresses (empty text or silent automatic
+ * context compaction receipts) must not mount zero-height virtual shells.
+ */
+export function isSilentSystemMessage(m: ChatMessage): boolean {
+  if (m._genPlaceholder || m._payloadDeferred || m._turnStatusRecord) return false;
+  if (messageKind(m) !== "system") return false;
+  if (!m.text) return true;
+  if (m._contextCompaction) {
+    const isManual =
+      (typeof m.id === "string" && m.id.includes("-rcompact:")) ||
+      !m.text.includes("已自动整理");
+    if (!isManual) return true;
+  }
+  return false;
+}
+
 function isRenderableProjectedRow(
   m: ChatMessage,
   opts: {
@@ -228,6 +246,7 @@ function isRenderableProjectedRow(
   }
   if (isErrorCardHeld(m) && !isErrorCardHeldWithAnswer(m)) return false;
   if (isInvisibleSilentAssistantErrorRow(m)) return false;
+  if (isSilentSystemMessage(m)) return false;
   return (
     !isRedundantRuntimeEnvelope(m) &&
     !opts.recoveredStatusRecordIds.has(m.id) &&

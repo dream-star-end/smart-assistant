@@ -2,7 +2,7 @@ import { render } from '@testing-library/react'
 import { useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { VisibleVirtualRowAnchor } from '../../../lib/chat/archivePaging'
-import type { FindPinState, FollowBottomControllerRef } from './types'
+import type { FindPinState, FollowBottomControllerRef, SyncPaintRangeFn } from './types'
 import { useRowMeasureAndSpanAnchorLayoutEffect } from './viewportLayoutEffects'
 
 function Harness({
@@ -12,6 +12,11 @@ function Harness({
   followBottomRef,
   preserveLock = false,
   findPin = null,
+  sending = false,
+  disclosureVersion = 0,
+  onSyncPaintRange,
+  cache,
+  rowHeight,
 }: {
   paintStart: number
   paintEnd: number
@@ -19,9 +24,17 @@ function Harness({
   followBottomRef: FollowBottomControllerRef
   preserveLock?: boolean
   findPin?: FindPinState | null
+  sending?: boolean
+  disclosureVersion?: number
+  onSyncPaintRange?: SyncPaintRangeFn
+  cache?: Map<string, number>
+  rowHeight?: number
 }) {
   const listRootRef = useRef<HTMLDivElement | null>(null)
-  const rowHeightCacheRef = useRef<Map<string, number>>(new Map())
+  const rowHeightCacheRef = useRef<Map<string, number>>(cache ?? new Map())
+  if (cache && rowHeightCacheRef.current !== cache) rowHeightCacheRef.current = cache
+  const syncPaintRangeRef = useRef<SyncPaintRangeFn | null>(onSyncPaintRange ?? null)
+  syncPaintRangeRef.current = onSyncPaintRange ?? null
   const lastPaintSpanRef = useRef({ start: 0, end: 34 })
   const followBottomRefBox = useRef<FollowBottomControllerRef | undefined>(followBottomRef)
   followBottomRefBox.current = followBottomRef
@@ -38,8 +51,11 @@ function Harness({
     windowVersion: 0,
     sessionId: 's-follow',
     visibleItemsLength: 2000,
+    sending,
+    disclosureVersion,
     listRootRef,
     rowHeightCacheRef,
+    syncPaintRangeRef,
     lastPaintSpanRef,
     followBottomRefBox,
     viewportPreserveLockRef,
@@ -47,7 +63,19 @@ function Harness({
     lastViewportAnchorRef,
   })
 
-  return <div ref={listRootRef} />
+  return (
+    <div ref={listRootRef}>
+      {typeof rowHeight === 'number' ? (
+        <div
+          data-chat-virtual-key="process:turn-1"
+          ref={(el) => {
+            if (!el) return
+            Object.defineProperty(el, 'offsetHeight', { configurable: true, value: rowHeight })
+          }}
+        />
+      ) : null}
+    </div>
+  )
 }
 
 describe('useRowMeasureAndSpanAnchorLayoutEffect', () => {
@@ -141,5 +169,62 @@ describe('useRowMeasureAndSpanAnchorLayoutEffect', () => {
       />,
     )
     expect(scrollToBottom).not.toHaveBeenCalled()
+  })
+
+  it('re-measures mounted rows and schedules paint sync when sending or disclosureVersion changes', () => {
+    const scrollParent = document.createElement('div')
+    const followBottomRef: FollowBottomControllerRef = { current: false }
+    const cache = new Map<string, number>()
+    const onSyncPaintRange = vi.fn()
+
+    const { rerender } = render(
+      <Harness
+        paintStart={0}
+        paintEnd={34}
+        scrollParent={scrollParent}
+        followBottomRef={followBottomRef}
+        sending
+        disclosureVersion={0}
+        cache={cache}
+        rowHeight={15_000}
+        onSyncPaintRange={onSyncPaintRange}
+      />,
+    )
+    expect(cache.get('process:turn-1')).toBe(15_000)
+    onSyncPaintRange.mockClear()
+
+    // Turn ends (sending true -> false): collapsed height 48px overwrites 15,000px and schedules paint sync
+    rerender(
+      <Harness
+        paintStart={0}
+        paintEnd={34}
+        scrollParent={scrollParent}
+        followBottomRef={followBottomRef}
+        sending={false}
+        disclosureVersion={0}
+        cache={cache}
+        rowHeight={48}
+        onSyncPaintRange={onSyncPaintRange}
+      />,
+    )
+    expect(cache.get('process:turn-1')).toBe(48)
+    expect(onSyncPaintRange).toHaveBeenCalledTimes(1)
+
+    // User manually re-expands (disclosureVersion 0 -> 1): height updates and schedules paint sync
+    rerender(
+      <Harness
+        paintStart={0}
+        paintEnd={34}
+        scrollParent={scrollParent}
+        followBottomRef={followBottomRef}
+        sending={false}
+        disclosureVersion={1}
+        cache={cache}
+        rowHeight={3200}
+        onSyncPaintRange={onSyncPaintRange}
+      />,
+    )
+    expect(cache.get('process:turn-1')).toBe(3200)
+    expect(onSyncPaintRange).toHaveBeenCalledTimes(2)
   })
 })

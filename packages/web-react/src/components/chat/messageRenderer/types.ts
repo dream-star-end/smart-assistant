@@ -126,6 +126,15 @@ export type FindPinState = {
   memberKey?: string;
 };
 
+export type SyncPaintRangeFn = (opts?: { force?: boolean }) => void;
+
+export type ForcedPaintRangeState = {
+  start: number;
+  end: number;
+  scrollTop: number;
+  count: number;
+};
+
 export type ScrollerGeometryTarget = {
   scrollTop: number;
   scrollHeight: number;

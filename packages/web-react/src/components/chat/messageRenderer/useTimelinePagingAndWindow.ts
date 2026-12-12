@@ -15,6 +15,7 @@ import {
   EAGER_PAYLOAD_TAIL_ITEMS,
   measuredRangePx,
   paintWindowEnabled,
+  ROW_GAP_PX,
   rowHeightEstimatePx,
   selectPaintRange,
 } from "../../../lib/chat/timelinePaint";
@@ -24,6 +25,7 @@ import {
   defaultTailStart,
   type FindPinState,
   type FollowBottomControllerRef,
+  type ForcedPaintRangeState,
   lastUserItemIndex,
   LIVE_UNITS_AUTO_PAGE_CAP,
   type LiveUnitsViewportHold,
@@ -298,6 +300,7 @@ export type ComputePaintWindowParams = {
   eagerMediaKeysRef: MutableRefObject<Set<string> | null>;
   pinStartRef: MutableRefObject<number | undefined>;
   rowHeightCacheRef: MutableRefObject<Map<string, number>>;
+  forcedPaintRangeRef?: MutableRefObject<ForcedPaintRangeState | null>;
 };
 
 export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
@@ -305,7 +308,7 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
     renderItems, scrollParent, sending, archiveLoading, archiveQueued,
     findPin, paintRange, followBottomRef, itemCountRef, visibleCountRef,
     visibleKeysRef, startOverrideRef, eagerPayloadKeysRef, eagerMediaKeysRef,
-    pinStartRef, rowHeightCacheRef,
+    pinStartRef, rowHeightCacheRef, forcedPaintRangeRef,
   } = params;
   itemCountRef.current = renderItems.length;
   if (scrollParent && renderItems.length > 0 && startOverrideRef.current === null) {
@@ -339,26 +342,42 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
       paintEnd = Math.min(visibleItems.length, visIdx + 1 + extra);
     } else {
       const followBottom = followBottomRef?.current === true;
-      const desired = computePaintRange({
-        count: visibleItems.length, scrollTop: scrollParent.scrollTop,
-        clientHeight: scrollParent.clientHeight, followBottom, keyAt,
-        heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
-      });
-      const chosen = selectPaintRange({
-        prev: paintRange, next: desired, followBottom, count: visibleItems.length,
-        scrollTop: scrollParent.scrollTop, clientHeight: scrollParent.clientHeight,
-        keyAt, heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
-      });
-      paintStart = chosen.start;
-      paintEnd = chosen.end;
+      const forced = forcedPaintRangeRef?.current ?? null;
+      const honorForced =
+        !followBottom &&
+        forced !== null &&
+        forced.count === visibleItems.length &&
+        forced.start === paintRange.start &&
+        forced.end === paintRange.end &&
+        Math.abs(scrollParent.scrollTop - forced.scrollTop) <= 2;
+      if (honorForced) {
+        paintStart = Math.max(0, Math.min(forced.start, visibleItems.length));
+        paintEnd = Math.max(paintStart, Math.min(forced.end, visibleItems.length));
+      } else {
+        if (forcedPaintRangeRef && forced) forcedPaintRangeRef.current = null;
+        const desired = computePaintRange({
+          count: visibleItems.length, scrollTop: scrollParent.scrollTop,
+          clientHeight: scrollParent.clientHeight, followBottom, keyAt,
+          heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
+          gapPx: ROW_GAP_PX,
+        });
+        const chosen = selectPaintRange({
+          prev: paintRange, next: desired, followBottom, count: visibleItems.length,
+          scrollTop: scrollParent.scrollTop, clientHeight: scrollParent.clientHeight,
+          keyAt, heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
+          gapPx: ROW_GAP_PX,
+        });
+        paintStart = chosen.start;
+        paintEnd = chosen.end;
+      }
     }
   }
   const paintedItems = visibleItems.slice(paintStart, paintEnd);
   const topSpacerPx = paintStart > 0
-    ? measuredRangePx(0, paintStart, keyAt, rowHeightCacheRef.current, estimatePx)
+    ? measuredRangePx(0, paintStart, keyAt, rowHeightCacheRef.current, estimatePx, ROW_GAP_PX)
     : 0;
   const bottomSpacerPx = paintEnd < visibleItems.length
-    ? measuredRangePx(paintEnd, visibleItems.length, keyAt, rowHeightCacheRef.current, estimatePx)
+    ? measuredRangePx(paintEnd, visibleItems.length, keyAt, rowHeightCacheRef.current, estimatePx, ROW_GAP_PX)
     : 0;
 
   return {

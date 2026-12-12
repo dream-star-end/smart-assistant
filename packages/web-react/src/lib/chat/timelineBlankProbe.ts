@@ -23,7 +23,24 @@ export const BLANK_SAMPLE_INTERVAL_MS = 1000;
 export const BLANK_CONFIRM_SAMPLES = 3;
 /** At most one report per session per this window; the snapshot still updates locally. */
 export const BLANK_REPORT_COOLDOWN_MS = 5 * 60_000;
+/** Minimum interval between bounded self-heal attempts for spacer blank states. */
+export const BLANK_HEAL_COOLDOWN_MS = 15_000;
+/** Tiny viewport ceiling (e.g. mobile/tablet soft keyboard open) where bottom padding can eclipse 75% of height. */
+export const BLANK_TINY_VIEWPORT_PX = 160;
 export const BLANK_STORAGE_KEY = "oc.timelineBlank.last";
+
+export type HealableSpacerBlankClassification =
+  | "viewport_in_top_spacer"
+  | "viewport_in_bottom_spacer";
+
+export function isHealableSpacerBlank(
+  classification: BlankClassification,
+): classification is HealableSpacerBlankClassification {
+  return (
+    classification === "viewport_in_top_spacer" ||
+    classification === "viewport_in_bottom_spacer"
+  );
+}
 
 export type RowGeometry = {
   key: string;
@@ -127,6 +144,19 @@ export function classifyBlank(input: BlankProbeInput): BlankClassification {
   if (spacerCovers(spacerTop)) return "viewport_in_top_spacer";
   if (spacerCovers(spacerBottom)) return "viewport_in_bottom_spacer";
   const lastRow = rows[rows.length - 1];
+  const distBottom = scroller.scrollHeight - vh - scroller.scrollTop;
+  const atTrueBottom =
+    distBottom <= 16 &&
+    (input.windowCount === 0 || input.paintEnd >= input.windowCount);
+  const tinyViewportBottomSlack =
+    vh < BLANK_TINY_VIEWPORT_PX &&
+    atTrueBottom &&
+    Boolean(lastRow) &&
+    lastRow!.height > 0 &&
+    lastRow!.innerHeight > 0 &&
+    !lastRow!.skipped &&
+    lastRow!.top + lastRow!.height >= -(40 + (footer?.height ?? 0));
+  if (tinyViewportBottomSlack) return "ok";
   if (lastRow && lastRow.top + lastRow.height <= 0) return "viewport_past_content";
   // Low coverage is normal when the entire projected window fits and is painted.
   // Raw messages may collapse into a single card; compare against render items.
@@ -179,6 +209,8 @@ export type BlankProbeReport = {
   classification: BlankClassification;
   /** Wall time since the first blank sample in this uninterrupted streak. */
   durationMs: number;
+  /** Defaults to `"failed"` on confirmed blanks; `"recovered"` when bounded spacer heal restored content. */
+  outcome?: "failed" | "recovered";
   snapshot: BlankSnapshot;
 };
 
@@ -186,22 +218,48 @@ export type BlankProbeReport = {
  * Debounce blank samples into confirmed incidents. Pure state machine; the
  * caller feeds one classification per sample and receives a report only on the
  * transition into a confirmed blank (and again after cooldown if still blank).
+ * When `onSpacerBlankHeal` is supplied, spacer-blank detections trigger at most
+ * one bounded self-heal per `healCooldownMs` before confirming an incident.
  */
 export function createBlankDetector(opts: {
   confirmSamples?: number;
   reportCooldownMs?: number;
+  healCooldownMs?: number;
+  onSpacerBlankHeal?: (
+    classification: HealableSpacerBlankClassification,
+    snapshot: BlankSnapshot,
+  ) => void;
+  onHealRecovered?: (report: BlankProbeReport) => void;
 } = {}) {
   const confirmSamples = opts.confirmSamples ?? BLANK_CONFIRM_SAMPLES;
   const cooldown = opts.reportCooldownMs ?? BLANK_REPORT_COOLDOWN_MS;
+  const healCooldown = opts.healCooldownMs ?? BLANK_HEAL_COOLDOWN_MS;
   let streak = 0;
   let streakStartedAt = 0;
   let lastReportAt = -Infinity;
+  let lastHealAt = -Infinity;
+  let pendingHeal: {
+    classification: HealableSpacerBlankClassification;
+    at: number;
+    snapshot: BlankSnapshot;
+  } | null = null;
   let confirmed = false;
   let lastSnapshot: BlankSnapshot | null = null;
   return {
     sample(input: BlankProbeInput, now: number): BlankProbeReport | null {
       const classification = classifyBlank(input);
       if (classification === "ok") {
+        if (pendingHeal) {
+          const recovered = pendingHeal;
+          pendingHeal = null;
+          opts.onHealRecovered?.({
+            code: "TIMELINE_BLANK_VIEWPORT",
+            classification: recovered.classification,
+            durationMs: Math.max(0, now - recovered.at),
+            outcome: "recovered",
+            snapshot: recovered.snapshot,
+          });
+        }
         streak = 0;
         confirmed = false;
         return null;
@@ -210,13 +268,27 @@ export function createBlankDetector(opts: {
       streak += 1;
       const snapshot = buildSnapshot(input, classification, now);
       lastSnapshot = snapshot;
+      if (
+        opts.onSpacerBlankHeal &&
+        isHealableSpacerBlank(classification) &&
+        now - lastHealAt >= healCooldown
+      ) {
+        lastHealAt = now;
+        pendingHeal = { classification, at: now, snapshot };
+        try {
+          opts.onSpacerBlankHeal(classification, snapshot);
+        } catch {
+          /* never let a heal hook break probe sampling */
+        }
+      }
       if (streak < confirmSamples) return null;
       const dueToReport = !confirmed || now - lastReportAt >= cooldown;
       confirmed = true;
       if (!dueToReport || now - lastReportAt < cooldown) return null;
       lastReportAt = now;
+      pendingHeal = null;
       const durationMs = Math.max(0, now - streakStartedAt);
-      return { code: "TIMELINE_BLANK_VIEWPORT", classification, durationMs, snapshot };
+      return { code: "TIMELINE_BLANK_VIEWPORT", classification, durationMs, outcome: "failed", snapshot };
     },
     lastSnapshot: () => lastSnapshot,
     isConfirmed: () => confirmed,
@@ -272,7 +344,7 @@ export function collectProbeInput(args: {
     footer = { top: Math.round(top - sr.top), height: Math.round(bottom - top) };
   } else if (noticeRect && noticeRect.height > 0) {
     footer = { top: Math.round(noticeRect.top - sr.top), height: Math.round(noticeRect.height) };
-  } else if (activityRect) {
+  } else if (activityRect && activityRect.height > 0) {
     footer = { top: Math.round(activityRect.top - sr.top), height: Math.round(activityRect.height) };
   }
   return {

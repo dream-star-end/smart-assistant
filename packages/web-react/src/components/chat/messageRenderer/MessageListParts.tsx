@@ -435,6 +435,21 @@ export function TimelineFooter({
       {MODEL_SWITCH_CONFIRMATION_CTA_LABEL}
     </Button>
   ) : undefined;
+  const hasVisibleContent = showTurnActivity || Boolean(transientNotice) || historyLoading;
+  if (!hasVisibleContent && !sending) {
+    return null;
+  }
+  if (!hasVisibleContent) {
+    return (
+      <div
+        className="hidden !mt-0 h-0 w-full overflow-hidden !py-0"
+        data-testid="timeline-footer"
+        data-empty="true"
+      >
+        <div data-testid="turn-activity-footer" />
+      </div>
+    );
+  }
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pb-8 pt-4" data-testid="timeline-footer">
       <div data-testid="turn-activity-footer">
