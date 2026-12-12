@@ -94,7 +94,7 @@ import {
 import {
   LOSSLESS_TURN_RECORD_STAGE_BATCH_BYTES, LOSSLESS_TURN_RECORD_STAGE_BATCH_SIZE,
   _losslessTurnRecordStageBatches, _losslessTurnRecordWriteChunks,
-  _setAfterLosslessStageBatch, _setPhaseASqlObserver, _stagePreparedLosslessTurnRecords,
+  _setPhaseASqlObserver, _stagePreparedLosslessTurnRecords,
   createPgTurnTapeStageStore,
 } from "./sessions/pgTurnTapeStageStore.js";
 import {
@@ -286,7 +286,6 @@ export {
   _createPhysicalFinalizeAdmission,
   LOSSLESS_TURN_RECORD_STAGE_BATCH_SIZE,
   LOSSLESS_TURN_RECORD_STAGE_BATCH_BYTES,
-  _setAfterLosslessStageBatch,
   _setPhaseASqlObserver,
   _losslessTurnRecordStageBatches,
   _losslessTurnRecordWriteChunks,

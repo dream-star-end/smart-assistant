@@ -13,6 +13,8 @@ describe("jobBackoffMs", () => {
 
 describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
   test("stop does not resolve until the current claim finishes", async () => {
+    let claims = 0;
+    let settlements = 0;
     let tickEntered = false;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -21,7 +23,9 @@ describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
     const pool = {
       async query(sql: string) {
         const s = sql.replace(/\s+/g, " ");
+        if (s.includes("turn_tape_settlement_jobs") && s.includes("SKIP LOCKED")) settlements++;
         if (s.includes("FROM turn_tape_materialization_jobs") && s.includes("FOR UPDATE SKIP LOCKED")) {
+          claims += 1;
           tickEntered = true;
           await gate;
           return { rows: [] };
@@ -39,6 +43,7 @@ describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
       await new Promise((r) => setTimeout(r, 5));
     }
     assert.equal(tickEntered, true, "runOnStart should claim immediately");
+    const backlog = Array.from({ length: 100 }, () => handle.runNow());
     let stopped = false;
     const stopP = handle.stop().then(() => {
       stopped = true;
@@ -46,8 +51,11 @@ describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(stopped, false, "stop must wait for in-flight tick");
     release();
-    await stopP;
+    await Promise.all([stopP, ...backlog]);
+    await handle.runNow();
     assert.equal(stopped, true);
+    assert.equal(claims, 1, "manual ticks must not queue or restart a stopped worker");
+    assert.equal(settlements, 0, "draining must not acquire another batch");
   });
 });
 

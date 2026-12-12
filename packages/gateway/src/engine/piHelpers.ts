@@ -2,6 +2,7 @@
  * Pure types and helper functions shared across Pi adapter modules (`gateway-engines`, L2).
  */
 import type { GoalStateSnapshot, TurnTokenUsageSnapshot } from '@openclaude/protocol'
+import type { PassiveStageTiming } from '../passiveStageTiming.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
 import { renderCcbGoalPrompt } from '../goalPrompt.js'
 import type { TurnParams } from './engineAdapter.js'
@@ -43,6 +44,7 @@ export interface PiUsageTotals {
 }
 
 export interface PiTurnContext {
+  timing: PassiveStageTiming
   params: TurnParams
   startedAt: number
   turnSeq: number

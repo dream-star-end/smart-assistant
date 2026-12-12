@@ -1,3 +1,4 @@
+import type { ZcodeRouteOverride } from './routeOverrides.js'
 import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
 import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
 /**
@@ -74,10 +75,7 @@ const ZCODE_IMAGE_BIN = '/opt/zcode-cli/versions/0.18.4/zcode.cjs'
 /** Previous image's CLI: a container keeps its image until recycled while this code arrives first. */
 const ZCODE_PREVIOUS_IMAGE_BIN = '/opt/zcode-cli/versions/0.18.3/zcode.cjs'
 
-export interface ZcodeRouteOverride {
-  baseUrl: string
-  routeToken: string
-}
+export type { ZcodeRouteOverride } from './routeOverrides.js'
 
 export const ZCODE_MAX_PROMPT_ARG_BYTES = 96 * 1024
 

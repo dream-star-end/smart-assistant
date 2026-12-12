@@ -261,7 +261,7 @@ process.stdin.on('end', () => process.exit(0))
 async function runAdapterTurn(
   adapter: AntigravityAdapter,
   input: string,
-  extra: { readOnly?: boolean; traceId?: string } = {},
+  extra: { readOnly?: boolean; traceId?: string; attemptNo?: number } = {},
 ): Promise<{ summary: TurnSummary | null; events: EngineEvent[]; elapsedMs: number }> {
   const events: EngineEvent[] = []
   const startedAt = Date.now()
@@ -269,6 +269,8 @@ async function runAdapterTurn(
     input,
     readOnly: extra.readOnly,
     traceId: extra.traceId,
+    timingDispatch: extra.attemptNo ? { dispatchId: 'agy-trace-dispatch', attemptNo: extra.attemptNo } : undefined,
+    engineAttempt: 1,
     requestId: 'd'.repeat(32),
     assistantMessageId: 'asst-msg',
     thinkingMessageId: 'think-msg',
@@ -506,7 +508,7 @@ describe('OCV5-1133 Wave 3: Persistent CLI Warm Pool & Preheat', () => {
 
       // Turn 1 -> route A, accessToken-1
       h.adapter.setAntigravityRoute(makeRoute(portA, 'a', 'ya29.turn-1-token'))
-      const t1 = await runAdapterTurn(h.adapter, 'turn one prompt')
+      const t1 = await runAdapterTurn(h.adapter, 'turn one prompt', { traceId: 'agy-cold', attemptNo: 1 })
       assert.equal(t1.summary?.isError, false, t1.summary?.errorDetail)
       assert.match(t1.summary?.assistantText ?? '', /^reply-1-pid-/)
       const pid1 = h.adapter.persistentProcessPid
@@ -515,7 +517,7 @@ describe('OCV5-1133 Wave 3: Persistent CLI Warm Pool & Preheat', () => {
 
       // Turn 2 -> route B, accessToken-2: MUST reuse the EXACT SAME PID without spawning!
       h.adapter.setAntigravityRoute(makeRoute(portB, 'b', 'ya29.turn-2-token'))
-      const t2 = await runAdapterTurn(h.adapter, 'turn two prompt')
+      const t2 = await runAdapterTurn(h.adapter, 'turn two prompt', { traceId: 'agy-warm', attemptNo: 2 })
       assert.equal(t2.summary?.isError, false, t2.summary?.errorDetail)
       assert.equal(t2.summary?.assistantText, `reply-2-pid-${pid1}`)
       assert.equal(h.adapter.persistentProcessPid, pid1, 'turn 2 must reuse same persistent PID')

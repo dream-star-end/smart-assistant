@@ -376,6 +376,11 @@ function submitEngineTurnAttempt(args: {
         ? { grokExecutionDescriptor: params.grokExecutionDescriptor }
         : {}),
       traceId: params.traceId,
+      ...(session._currentDispatch ? { timingDispatch: {
+        dispatchId: session._currentDispatch.dispatchId,
+        attemptNo: session._currentDispatch.attemptNo,
+      } } : {}),
+      engineAttempt: params.attemptOrdinal + 1,
       assistantMessageId: params.assistantMessageId,
       thinkingMessageId: params.thinkingMessageId,
       toolMessageIdFactory: params.toolMessageIdFactory,

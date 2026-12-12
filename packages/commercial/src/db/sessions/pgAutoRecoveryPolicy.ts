@@ -1,23 +1,14 @@
 import type { Pool, PoolClient } from "pg";
 import {
   AUTOMATIC_TURN_RETRY_MAX,
-  AUTOMATIC_TURN_RETRY_LIMIT,
   AUTOMATIC_TURN_RETRY_DELAY_MS,
-  SETTLED_TOOLS_CHECKPOINT_RETRY_MAX,
   SWARM_BOARD_TOOL_NAME,
-  allowUnsafeAutomaticCheckpoint,
   automaticRetryStatus,
-  emptyRecoveryRepeatsModelPlaneFailure,
-  hasMeaningfulAutomaticRecoveryProgress,
   isClientMessageId,
   isCollaborationMode,
-  maxAutomaticTurnRetryAttempt,
-  modelPlaneFailureAfterSettledTools,
   normalizeTurnErrorCode,
   parseSwarmSlashCommand,
-  shouldDeclineLiveServiceRestartRecovery,
   shouldPauseSilentAutomaticRecovery,
-  shouldReplayOriginalAfterEmptyExecution,
   shouldResetNativeSessionForRecovery,
   supportsAutomaticTurnRecovery,
   turnRecoveryAttemptIdentity,
@@ -44,20 +35,19 @@ import {
   hydrateRecoverySourceUser,
 } from "./sqlHelpers.js";
 import type { AutomaticRecoveryDecision, PgSessionsBackendOptions } from "./types.js";
+import {
+  decideRecoveryEligibility,
+  resolveLineageAndBudget,
+  type DeclineReason,
+  type RecoveryEligibility,
+  type RecoveryAssessmentResult,
+} from "./automaticRecoveryDecision.js";
+export { recoveryWithoutCheckpointIsProven } from "./automaticRecoveryDecision.js";
 
 // ── Recovery policy constants & admission-restart source loader ──────────────
 
 const AUTOMATIC_RECOVERY_CONTINUE_PROMPT =
   "继续完成刚才因临时异常中断的任务。以本会话中已经生成并持久化的思考、工具结果和部分回答为依据，从断点继续。这是一条断点续接指令，不是重放原始请求：不要重新执行已经完成的步骤，不要重复已经输出的内容。若中断前有外部写操作或部署操作，先查询其当前可观察状态（如 release 指针、进程、日志、健康检查或目标资源）并据此继续。只有在无法通过查询区分成功或失败、且重复执行可能造成不可逆后果时，才明确说明具体无法确认的操作和风险，并仅询问完成任务所必需的决定；不要泛泛要求用户再说“继续”。";
-
-const PRE_EXECUTION_RECOVERY_CODES = new Set([
-  "model_authority_unavailable",
-  "model_catalog_unavailable",
-  "codex_pool_busy",
-  "codex_route_unavailable",
-  "codex_container_recycled",
-  "admission_restart_unexecuted",
-]);
 
 const SWARM_TOOL_NAMES = new Set([
   SWARM_BOARD_TOOL_NAME,
@@ -71,10 +61,6 @@ const SELECT_ADMISSION_SOURCE_SQL =
   "SELECT messages,deleted_at FROM client_sessions WHERE id=$1 AND user_id=$2";
 const SELECT_ADMISSION_SOURCE_LOCK_SQL =
   "SELECT messages,deleted_at FROM client_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE";
-
-export function recoveryWithoutCheckpointIsProven(code: string): boolean {
-  return PRE_EXECUTION_RECOVERY_CODES.has(normalizeTurnErrorCode(code));
-}
 
 function replayMediaIsDurable(media: unknown[]): boolean {
   return media.every((item) => {
@@ -236,15 +222,6 @@ async function hasConfirmedDockerContainerRebuildEvidence(
   return row.has_replacement_docker_container === true;
 }
 
-type DeclineReason = Extract<AutomaticRecoveryDecision, { scheduled: false }>["reason"];
-
-type RecoveryEligibility = {
-  mode: "checkpoint" | "replay";
-  assessment: ReturnType<typeof mergeTapeAndLeftoverRecoveryAssessment>;
-  recoveryRecords: MessageLike[];
-  combinedRecords: unknown[];
-};
-
 function makeDeclinedDecision(
   sourceClientMessageId: string,
   reason: DeclineReason,
@@ -291,7 +268,7 @@ async function evaluateRecoveryEligibility(
   clientMessageId: string,
   source: MessageLike,
   errorCode: string,
-): Promise<{ ok: true; eligibility: RecoveryEligibility } | { ok: false; reason: DeclineReason }> {
+): Promise<RecoveryAssessmentResult> {
   const status = input.turn.payload.status;
   const recoveryRecords = input.turn.records.map((record) => record.payload);
   const leftoverRecords = await loadLeftoverRecoveryRecords(
@@ -306,17 +283,8 @@ async function evaluateRecoveryEligibility(
     input.uid,
     input.turn.payload.turnKey,
   );
-  const combinedRecords = [...recoveryRecords, ...leftoverRecords];
-  const emptyOriginalReplay = shouldReplayOriginalAfterEmptyExecution({
-    errorCode,
-    records: combinedRecords,
-    sourceIsAutomaticRecovery: source._automaticRecovery === true,
-    hasSuccessfulUpstreamUsage,
-  });
-  if (status === "completed" && assessment.mode !== "checkpoint") {
-    return { ok: false, reason: "completed_without_checkpoint" };
-  }
   const confirmedContainerRebuildServiceRestart =
+    (status !== "completed" || assessment.mode === "checkpoint") &&
     input.allowConfirmedContainerRebuildAutoResume === true &&
     normalizeTurnErrorCode(errorCode) === "service_restart" &&
     (await hasConfirmedDockerContainerRebuildEvidence(
@@ -325,100 +293,12 @@ async function evaluateRecoveryEligibility(
       input.sessionId,
       clientMessageId,
     ));
-  if (
-    !confirmedContainerRebuildServiceRestart &&
-    shouldDeclineLiveServiceRestartRecovery({
-      errorCode,
-      records: recoveryRecords,
-      leftoverRecords,
-      hasSuccessfulUpstreamUsage,
-    })
-  ) {
-    return { ok: false, reason: "checkpoint_unsafe" };
-  }
-  const replayOverSyntheticCheckpoint = emptyOriginalReplay && assessment.mode === "checkpoint";
-  const checkpointUnsafe =
-    !confirmedContainerRebuildServiceRestart &&
-    assessment.mode === "checkpoint" &&
-    !assessment.checkpointSafe &&
-    !replayOverSyntheticCheckpoint &&
-    (isLeftoverRecoveryRecordsTruncated(leftoverRecords) ||
-      !allowUnsafeAutomaticCheckpoint({
-        status,
-        errorCode,
-        leftoverBacked: assessment.leftoverBacked,
-        records: combinedRecords,
-      }));
-  if (checkpointUnsafe) return { ok: false, reason: "checkpoint_unsafe" };
-
-  const replayUnproven =
-    !confirmedContainerRebuildServiceRestart &&
-    assessment.mode === "replay" &&
-    !emptyOriginalReplay &&
-    (!assessment.checkpointSafe || !recoveryWithoutCheckpointIsProven(errorCode));
-  if (replayUnproven) return { ok: false, reason: "replay_not_proven" };
-
-  const resolvedMode: "checkpoint" | "replay" = confirmedContainerRebuildServiceRestart
-    ? assessment.mode === "checkpoint" ||
-      hasSuccessfulUpstreamUsage ||
-      hasMeaningfulAutomaticRecoveryProgress(combinedRecords)
-      ? "checkpoint"
-      : "replay"
-    : replayOverSyntheticCheckpoint
-      ? "replay"
-      : assessment.mode;
-
-  return {
-    ok: true,
-    eligibility: {
-      mode: resolvedMode,
-      assessment,
-      recoveryRecords,
-      combinedRecords,
-    },
-  };
-}
-
-function resolveLineageAndBudget(
-  source: MessageLike,
-  clientMessageId: string,
-  errorCode: string,
-  eligibility: RecoveryEligibility,
-): { rootClientMessageId: string; currentAttempt: number; retryLimit: number } {
-  const rootClientMessageId = isClientMessageId(source._automaticRecoveryRootClientMessageId)
-    ? source._automaticRecoveryRootClientMessageId
-    : source._automaticRecovery === true && isClientMessageId(source._recoveryOfClientMessageId)
-      ? source._recoveryOfClientMessageId
-      : clientMessageId;
-  const sourceAttempt =
-    typeof source._automaticRecoveryAttempt === "number" &&
-    Number.isSafeInteger(source._automaticRecoveryAttempt) &&
-    source._automaticRecoveryAttempt >= 1
-      ? source._automaticRecoveryAttempt
-      : source._automaticRecovery === true
-        ? 1
-        : 0;
-  const currentAttempt = Math.max(
-    sourceAttempt,
-    maxAutomaticTurnRetryAttempt(eligibility.recoveryRecords, rootClientMessageId),
-  );
-  const shortBudget =
-    (eligibility.assessment.mode === "checkpoint" &&
-      !eligibility.assessment.checkpointSafe &&
-      modelPlaneFailureAfterSettledTools(errorCode, eligibility.combinedRecords)) ||
-    // An upstream refusal (429, capacity, network...) normally has no output.
-    // Keep the shorter guard for opaque deterministic engine failures (OCV5-322).
-    (normalizeTurnErrorCode(errorCode) === "engine_error" &&
-      emptyRecoveryRepeatsModelPlaneFailure({
-        errorCode,
-        currentAttempt,
-        records: eligibility.combinedRecords,
-      }));
-  return {
-    rootClientMessageId,
-    currentAttempt,
-    retryLimit: shortBudget ? SETTLED_TOOLS_CHECKPOINT_RETRY_MAX : AUTOMATIC_TURN_RETRY_LIMIT,
-  };
+  return decideRecoveryEligibility({
+    status, errorCode, recoveryRecords, leftoverRecords, assessment,
+    sourceIsAutomaticRecovery: source._automaticRecovery === true,
+    hasSuccessfulUpstreamUsage, confirmedContainerRebuildServiceRestart,
+    leftoverTruncated: isLeftoverRecoveryRecordsTruncated(leftoverRecords),
+  });
 }
 
 function resolveSwarmModeForRecovery(

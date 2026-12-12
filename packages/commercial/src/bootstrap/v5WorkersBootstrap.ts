@@ -21,7 +21,6 @@ import { createPool, getPool } from "../db/index.js";
 
 installPgSessionsRuntimeDeps();
 import {
-  _setAfterLosslessStageBatch,
   commitVisibleLosslessTurnPhaseA,
   createPgSessionsBackend,
   type AutomaticRecoveryDecision,
@@ -144,67 +143,62 @@ export function buildTapeJobSchedulerSetup(deps: {
           err: (err as Error)?.message ?? String(err),
         }),
       materializeTape: async (
-        job: { sessionId: string; userId: string; tapeId: string },
+        job: import("../db/turnTapeJobs.js").MaterializationJob,
         renew: () => Promise<void>,
       ) => {
-        _setAfterLosslessStageBatch(renew);
-        try {
-          const header = await getPool().query<{
-            agent_id: string;
-            turn_index: number;
-            status: "completed" | "interrupted" | "crashed";
-            turn_key: string;
-            tape_sha256: string;
-            total_bytes: string;
-            part_count: number;
-            created_at: string;
-            waive_reason: string | null;
-            model: string | null;
-            dispatch_id: string | null;
-            attempt_no: number | null;
-            materialized: boolean;
-          }>(
-            `SELECT agent_id, turn_index, status, turn_key, tape_sha256, total_bytes::text,
-                    part_count, created_at::text, waive_reason, NULL::text AS model,
-                    dispatch_id::text, attempt_no,
-                    (materialization_status='complete' OR finalized_at IS NOT NULL) AS materialized
-               FROM client_session_turn_tapes
-              WHERE session_id=$1 AND user_id=$2 AND tape_id=$3`,
-            [job.sessionId, job.userId, job.tapeId],
-          );
-          const row = header.rows[0];
-          if (!row) throw new Error("tape header missing for materialization job");
-          if (row.materialized) return;
-          const result = await materializeBackend.finalizeLosslessTurnTape(job.userId, {
-            protocolVersion: 2,
-            action: "finalize",
-            sessionId: job.sessionId,
-            agentId: row.agent_id,
-            turnIndex: row.turn_index,
-            status: row.status,
-            turnKey: row.turn_key,
-            tapeId: job.tapeId,
-            tapeSha256: row.tape_sha256,
-            totalBytes: Number(row.total_bytes),
-            partCount: row.part_count,
-            createdAt: Number(row.created_at),
-            ...(row.waive_reason ? { waiveReason: row.waive_reason as "idle_timeout" } : {}),
-            ...(row.dispatch_id ? { dispatchId: row.dispatch_id, attemptNo: row.attempt_no ?? 1 } : {}),
-          });
-          if (result.applied === "incomplete") {
-            throw new Error("tape materialization still incomplete");
-          }
-          const done = await getPool().query<{ ok: boolean }>(
-            `SELECT (materialization_status='complete' OR finalized_at IS NOT NULL) AS ok
-               FROM client_session_turn_tapes
-              WHERE session_id=$1 AND user_id=$2 AND tape_id=$3`,
-            [job.sessionId, job.userId, job.tapeId],
-          );
-          if (done.rows[0]?.ok !== true) {
-            throw new Error("tape materialization pending after finalize");
-          }
-        } finally {
-          _setAfterLosslessStageBatch(null);
+        const header = await getPool().query<{
+          agent_id: string;
+          turn_index: number;
+          status: "completed" | "interrupted" | "crashed";
+          turn_key: string;
+          tape_sha256: string;
+          total_bytes: string;
+          part_count: number;
+          created_at: string;
+          waive_reason: string | null;
+          model: string | null;
+          dispatch_id: string | null;
+          attempt_no: number | null;
+          materialized: boolean;
+        }>(
+          `SELECT agent_id, turn_index, status, turn_key, tape_sha256, total_bytes::text,
+                  part_count, created_at::text, waive_reason, NULL::text AS model,
+                  dispatch_id::text, attempt_no,
+                  (materialization_status='complete' OR finalized_at IS NOT NULL) AS materialized
+             FROM client_session_turn_tapes
+            WHERE session_id=$1 AND user_id=$2 AND tape_id=$3`,
+          [job.sessionId, job.userId, job.tapeId],
+        );
+        const row = header.rows[0];
+        if (!row) throw new Error("tape header missing for materialization job");
+        if (row.materialized) return;
+        const result = await materializeBackend.finalizeLosslessTurnTape(job.userId, {
+          protocolVersion: 2,
+          action: "finalize",
+          sessionId: job.sessionId,
+          agentId: row.agent_id,
+          turnIndex: row.turn_index,
+          status: row.status,
+          turnKey: row.turn_key,
+          tapeId: job.tapeId,
+          tapeSha256: row.tape_sha256,
+          totalBytes: Number(row.total_bytes),
+          partCount: row.part_count,
+          createdAt: Number(row.created_at),
+          ...(row.waive_reason ? { waiveReason: row.waive_reason as "idle_timeout" } : {}),
+          ...(row.dispatch_id ? { dispatchId: row.dispatch_id, attemptNo: row.attempt_no ?? 1 } : {}),
+        }, { afterStageBatch: renew, materializationLease: job });
+        if (result.applied === "incomplete") {
+          throw new Error("tape materialization still incomplete");
+        }
+        const done = await getPool().query<{ ok: boolean }>(
+          `SELECT (materialization_status='complete' OR finalized_at IS NOT NULL) AS ok
+             FROM client_session_turn_tapes
+            WHERE session_id=$1 AND user_id=$2 AND tape_id=$3`,
+          [job.sessionId, job.userId, job.tapeId],
+        );
+        if (done.rows[0]?.ok !== true) {
+          throw new Error("tape materialization pending after finalize");
         }
       },
       settleJob: async (job: { userId: string; kind: string; payload: unknown }) => {

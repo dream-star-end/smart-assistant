@@ -592,6 +592,7 @@ export function spawnAntigravityChild(
   host.emitAdapterEvent('spawn', { resumed: spec.args.includes('--conversation'), argv: [...spec.args] })
   ensureAntigravityKeepalive(ctx, host)
   proc.stdin.on('error', (err) => { void err })
+  ctx.timing.once('prompt_requested')
   proc.stdin.write(spec.line)
 
   let stdoutBuffer = ''

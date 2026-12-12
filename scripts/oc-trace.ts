@@ -395,11 +395,16 @@ function print(r: Awaited<ReturnType<typeof trace>>, verbose: boolean) {
   if (!r.events.length)
     out.push('  no collected events (check the id, incomplete reads and observed evidence windows)')
   for (const e of r.events) {
+    const t = e.timing
+    const timing = t
+      ? ` ${t.engine}/${t.stage} +${t.elapsedMs.toFixed(1)}ms attempt=${t.attemptNo}` +
+        (t.engineAttempt ? ` engineAttempt=${t.engineAttempt} gen=${t.generation}` : '')
+      : ''
     const ids = Object.entries(e.ids)
       .map(([k, v]) => `${k}=${v.slice(0, 12)}`)
       .join(' ')
     out.push(
-      `  ${e.at}  ${e.source.padEnd(25)} ${e.event}${e.code ? `  [${e.code}]` : ''}${e.count ? `  ×${e.count} until ${e.until}` : ''}${e.level === 'error' ? '  ERROR' : ''}  ${ids}${verbose && e.message ? `  — ${e.message}` : ''}`,
+      `  ${e.at}  ${e.source.padEnd(25)} ${e.event}${timing}${e.code ? `  [${e.code}]` : ''}${e.count ? `  ×${e.count} until ${e.until}` : ''}${e.level === 'error' ? '  ERROR' : ''}  ${ids}${verbose && e.message ? `  — ${e.message}` : ''}`,
     )
   }
   const f = r.firstError

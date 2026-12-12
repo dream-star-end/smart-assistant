@@ -31,11 +31,6 @@ import type {
 export const LOSSLESS_TURN_RECORD_STAGE_BATCH_SIZE = 128;
 export const LOSSLESS_TURN_RECORD_STAGE_BATCH_BYTES = 512 * 1024;
 
-let afterLosslessStageBatch: (() => Promise<void> | void) | null = null;
-export function _setAfterLosslessStageBatch(hook: (() => Promise<void> | void) | null): void {
-  afterLosslessStageBatch = hook;
-}
-
 let phaseASqlObserver: ((sql: string) => void) | null = null;
 export function _setPhaseASqlObserver(observer: ((sql: string) => void) | null): void {
   phaseASqlObserver = observer;
@@ -525,6 +520,7 @@ export async function _stagePreparedLosslessTurnRecords(
   userId: string,
   request: LosslessTurnTapeFinalizeRequest,
   prepared: PreparedLosslessTurnTape,
+  afterLosslessStageBatch?: () => Promise<void> | void,
 ): Promise<void> {
   const exactOrdinals = await readExactPreparedLosslessTurnOrdinals(pool, userId, request, prepared);
   const allSidecars = prepared.turn.records.map((rec, ordinal) =>

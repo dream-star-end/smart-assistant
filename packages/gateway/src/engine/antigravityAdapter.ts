@@ -2,7 +2,7 @@ import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
 import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
-import { PassiveStageTiming } from '../passiveStageTiming.js'
+import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
 import { identityCompatEnvironment } from '@openclaude/storage'
 /**
  * Official Google Antigravity CLI adapter (OCV5-415, experimental, hidden).
@@ -263,9 +263,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       (phase) => this.emit('model_progress', phase),
       { isFinalized: () => Boolean(ctxRef && (ctxRef.terminal || ctxRef.abandoned || this.active !== ctxRef)) },
     )
+    const timing = startTurnTiming('antigravity', params, this.currentModel, this.opts.sessionKey,
+      fields => log.info('engine_turn_timing', { ...fields }))
     const wrappedParams: TurnParams = {
       ...params,
       onEvent: (event: EngineEvent) => {
+        markFirstDisplayable(ctxRef?.timing ?? timing, event)
         if (event.kind === 'block') {
           if (event.block.kind === 'thinking') {
             modelProgress.markThinkingStart()
@@ -284,10 +287,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       },
     }
     const ctx: TurnContext = {
-      timing: new PassiveStageTiming(
-        { engine: 'antigravity', generation: 1, traceId: params.traceId, sessionKey: this.opts.sessionKey, model: this.currentModel },
-        (fields) => log.info('engine_turn_timing', { ...fields }),
-      ),
+      timing,
       params: wrappedParams, startedAt: Date.now(), proc: null, projection: null,
       assistantText: '', answerText: '', assistantSegments: [], lastWasText: false,
       thinkingText: '', thinkingSegments: [], lastWasThinking: false,
@@ -460,6 +460,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const hermeticNoTools = this.opts.hermeticNoTools === true
     const readOnly = ctx.params.readOnly === true || hermeticNoTools
     const route = validateAntigravityRoute(this.route)
+    ctx.timing.once('route_validated')
     const cliModel = antigravityCliModelId(this.currentModel, this.currentEffort)
     if (!cliModel) throw new Error(`ANTIGRAVITY_MODEL_UNSUPPORTED: ${String(this.currentModel)}`)
     emitOmittedBinaryNotice(ctx)
@@ -500,12 +501,14 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       ? reusablePersistent.projection
       : this.buildTurnProjection(ctx, route, readOnly, hermeticNoTools, cwdDecision.cwd)
     ctx.projection = projection
+    ctx.timing.once('context_start')
     const composed = await this.composePlatformContent(repoSnapshot, projection.advertisedMcpTools, cwdDecision, readOnly)
     if (this.retireIfAborted(ctx)) return
     const line = await this.prepareBoundedTurnLine(ctx, projection, composed, cwdDecision.cwd, hermeticNoTools)
     if (this.retireIfAborted(ctx)) return
 
     const conversationsDir = join(projection.root, 'home', '.gemini', 'antigravity-cli', 'conversations')
+    ctx.timing.once('context_ready')
     ctx.nativeBinding = await prepareNativeTrajectoryForTurn(this.dispatchHost, ctx, bin, conversationsDir, line)
     if (this.retireIfAborted(ctx)) return
     if (ctx.requestedConversationId && ctx.nativeBinding.baseline === null) {
@@ -516,6 +519,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     ctx.routeToken = route.routeToken
     ctx.routeRenewAt = Date.now()
     ctx.releaseRelayTrace = bindRouteTrace(route.routeToken, this.traceId)
+    ctx.timing.once('slot_wait')
     await awaitLocalAntigravitySwarmSlotIfActive({
       compactionMode: readOnly ? undefined : ctx.params.antigravitySwarmCompaction?.appliedMode,
       keepaliveMs: timingTestHooks?.keepaliveMs ?? KEEPALIVE_INTERVAL_MS,
@@ -535,6 +539,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       setRelease: (fn) => { ctx.releaseSwarmSlot = fn },
     })
     if (this.retireIfAborted(ctx)) return
+    ctx.timing.once('slot_ready')
     await awaitPendingNativeRosterWriteAsync(projection.sessionBrainDir, ctx.requestedConversationId)
     if (this.retireIfAborted(ctx)) return
 

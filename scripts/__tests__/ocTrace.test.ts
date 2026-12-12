@@ -342,3 +342,23 @@ describe('oc-trace lib', () => {
     assert.ok(isRelatedLogRecord({ clientTraceId: 'original-client' }, ids, 'original-client'))
   })
 })
+
+test('preserves adapter clocks across attempts without treating identifiers as stages', () => {
+  const raw = {
+    ts: '2026-12-12T12:00:00Z', msg: 'engine_turn_timing', traceId: T, dispatchId: D,
+    attemptNo: 2, engineAttempt: 3, generation: 1, engine: 'pi', elapsedMs: 42,
+    stage: 'first_displayable', prompt: 'never-print', routeToken: 'never-print',
+  }
+  const parse = (extra = {}) => eventFromLogRecord('container-log', { ...raw, ...extra })!
+  const run = collapseRuns([parse(), parse({ generation: 2 }), parse({ attemptNo: 3 })])
+  assert.equal(run.length, 3)
+  assert.deepEqual(run[0]?.timing, {
+    engine: 'pi', stage: 'first_displayable', elapsedMs: 42, attemptNo: 2, engineAttempt: 3, generation: 1,
+  })
+  assert.doesNotMatch(JSON.stringify(run), /never-print/)
+  for (const invalid of [{ dispatchId: '' }, { attemptNo: 0 }, { engineAttempt: null },
+    { generation: -1 }, { stage: 'never-print' }, { elapsedMs: NaN }]) assert.equal(parse(invalid).timing, undefined)
+  assert.equal(eventFromLogRecord('master-log', raw)?.timing, undefined)
+  const pipeline = parse({ msg: 'turn_pipeline_timing', stage: 'submit_lock_acquired' })
+  assert.deepEqual(pipeline.timing, { engine: 'pi', stage: 'submit_lock_acquired', elapsedMs: 42, attemptNo: 2 })
+})

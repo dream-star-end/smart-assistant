@@ -252,10 +252,7 @@ export async function preheatRunner(
         return 'skipped_busy'
       }
       if (preparation?.codexRoute) {
-        const configurable = session.runner as typeof session.runner & {
-          effortLevel?: string
-          setCodexRoute?: (route: NonNullable<PreheatPreparation['codexRoute']>) => void
-        }
+        const configurable = session.runner
         const resumeKind =
           configurable.capabilities?.resumeKind ??
           getEngineCapabilities(configurable.engineId)?.resumeKind

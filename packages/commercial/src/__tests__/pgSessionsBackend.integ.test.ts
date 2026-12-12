@@ -36,7 +36,6 @@ import "../bootstrap/pgSessionsRuntimeDeps.js";
 import {
   createPgSessionsBackend,
   startSessionsGcSweeper,
-  _setAfterLosslessStageBatch,
   _setPhaseASqlObserver,
   _resetAutomaticRecoveryReconcileSkipsForTest,
   _prepareLosslessTurnTapeOutsideLocks,
@@ -3604,7 +3603,7 @@ describe("pgSessionsBackend lossless turn tape", () => {
       // Phase A also locks this header before the format claim. Observing a
       // queued header query alone cannot identify the claimant's phase.
       // Pause between committed batches, not on scheduler/lock FIFO timing.
-      _setAfterLosslessStageBatch(async () => {
+      const afterStageBatch = async () => {
         const batch = ++completedBatches;
         assert.ok(batch <= 2, "the stale writer must not commit a second batch");
         const observed = (await pool.query<{
@@ -3642,7 +3641,7 @@ describe("pgSessionsBackend lossless turn tape", () => {
           assert.ok(staleFinalize);
           await Promise.allSettled([staleFinalize]);
         }
-      });
+      };
       await locker.query("SELECT pg_advisory_lock($1)", [advisoryKey]);
       await pool.query(`
         CREATE OR REPLACE FUNCTION oc_test_pause_stale_format_two()
@@ -3658,7 +3657,7 @@ describe("pgSessionsBackend lossless turn tape", () => {
         FOR EACH ROW EXECUTE FUNCTION oc_test_pause_stale_format_two();
       `);
 
-      staleFinalize = staleBackend.finalizeLosslessTurnTape(userId, tape.finalize);
+      staleFinalize = staleBackend.finalizeLosslessTurnTape(userId, tape.finalize, { afterStageBatch });
       for (let attempt = 0; attempt < 100; attempt++) {
         const waiting = Number((await pool.query<{ count: string }>(
           `SELECT COUNT(*)::text AS count FROM pg_locks
@@ -3676,7 +3675,7 @@ describe("pgSessionsBackend lossless turn tape", () => {
         staleFinalize.then(() => assert.fail("stale writer finished before the first-batch barrier")),
       ]);
       process.env.LOSSLESS_TURN_TAPE_RUNTIME_BATCHING = "1";
-      convertingFinalize = convertingBackend.finalizeLosslessTurnTape(userId, tape.finalize);
+      convertingFinalize = convertingBackend.finalizeLosslessTurnTape(userId, tape.finalize, { afterStageBatch });
       const [staleResult, convertingResult] = await Promise.allSettled([
         staleFinalize,
         convertingFinalize,
@@ -3703,7 +3702,6 @@ describe("pgSessionsBackend lossless turn tape", () => {
         { record_storage_format: 3, records: "4" },
       );
     } finally {
-      _setAfterLosslessStageBatch(null);
       resumeStaleAfterConversion();
       await locker.query("SELECT pg_advisory_unlock($1)", [advisoryKey]).catch(() => undefined);
       locker.release();
@@ -10121,23 +10119,15 @@ describe("rev2 visible finalize decoupling", () => {
       )
     ).rows[0]?.n ?? "0");
     assert.ok(partsBefore > 0);
-    _setAfterLosslessStageBatch(() => {
-      throw new Error("materialization killed");
-    });
-    let first: Awaited<ReturnType<typeof backend.finalizeLosslessTurnTape>>;
-    try {
-      first = await backend.finalizeLosslessTurnTape(userId, {
-        ...tape.finalize,
-        settlement: {
-          billingAnchorId: `srv-${sessionId}-main-t3`,
-          engineBillings: [],
-          text: "visible before records",
-          ts: 1_700_000_000_100,
-        },
-      });
-    } finally {
-      _setAfterLosslessStageBatch(null);
-    }
+    const first = await backend.finalizeLosslessTurnTape(userId, {
+      ...tape.finalize,
+      settlement: {
+        billingAnchorId: `srv-${sessionId}-main-t3`,
+        engineBillings: [],
+        text: "visible before records",
+        ts: 1_700_000_000_100,
+      },
+    }, { afterStageBatch() { throw new Error("materialization killed"); } });
     assert.equal(first.applied, "finalized");
     const partsAfterKill = Number((
       await pool.query<{ n: string }>(
@@ -10215,18 +10205,15 @@ describe("rev2 visible finalize decoupling", () => {
       )
     ).rows[0]?.n ?? "0");
     assert.ok(parts > 0);
-    _setAfterLosslessStageBatch(() => {
-      const err = new Error("statement timeout");
-      (err as { code?: string }).code = "57014";
-      throw err;
-    });
     try {
-      const second = await backend.finalizeLosslessTurnTape(userId, tape.finalize);
+      const second = await backend.finalizeLosslessTurnTape(userId, tape.finalize, {
+        afterStageBatch() {
+          throw Object.assign(new Error("statement timeout"), { code: "57014" });
+        },
+      });
       assert.equal(second.applied, "finalized");
     } catch (err) {
       assert.match(String((err as Error).message ?? err), /statement timeout|57014|pending|killed/i);
-    } finally {
-      _setAfterLosslessStageBatch(null);
     }
     const partsAfter = Number((
       await pool.query<{ n: string }>(
@@ -10616,6 +10603,67 @@ describe("rev2 visible finalize decoupling", () => {
     );
   });
 
+  maybe("job-local staging isolates interleaved tapes and fences a replacement lease on exact replay", async () => {
+    const userId = "c:1";
+    async function prepare(sessionId: string, digit: string) {
+      await backend.upsertClientSession(mkSession({ id: sessionId, userId }));
+      const tape = buildTape({
+        sessionId, agentId: "main", turnIndex: 21, status: "completed",
+        turnKey: digit.repeat(64), text: sessionId, createdAt: 1_700_000_500_000,
+      });
+      for (const part of tape.parts) {
+        await backend.stageLosslessTurnTapePart(userId, part.request, part.bytes);
+      }
+      await backend.finalizeLosslessTurnTape(userId, {
+        ...tape.finalize, settlement: {
+          billingAnchorId: `srv-${sessionId}-main-t21`,
+          engineBillings: [], text: sessionId, ts: 1_700_000_500_000,
+        },
+      }, { materialize: false });
+      const [job] = await claimDueMaterializationJobs(pool, { ownerId: sessionId, limit: 1 });
+      assert.equal(job?.sessionId, sessionId);
+      return { request: tape.finalize, job: job! };
+    }
+    const a = await prepare("s-heartbeat-a", "2");
+    const b = await prepare("s-heartbeat-b", "3");
+    const calls: string[] = [];
+    const old = backend.finalizeLosslessTurnTape(userId, a.request, {
+      materializationLease: a.job,
+      async afterStageBatch() {
+        calls.push("a");
+        assert.ok(await renewMaterializationLease(pool, a.job));
+        const other = await backend.finalizeLosslessTurnTape(userId, b.request, {
+          materializationLease: b.job,
+          async afterStageBatch() {
+            calls.push("b");
+            assert.ok(await renewMaterializationLease(pool, b.job));
+          },
+        });
+        assert.equal(other.applied, "finalized");
+        await pool.query("UPDATE turn_tape_materialization_jobs SET lease_until=NOW()-interval '1 second' WHERE job_id=$1", [a.job.jobId]);
+        assert.equal(await renewMaterializationLease(pool, a.job), false, "an expired heartbeat cannot resurrect a lease");
+        const [replacement] = await claimDueMaterializationJobs(pool, { ownerId: "successor", limit: 1 });
+        assert.equal(replacement?.jobId, a.job.jobId);
+        assert.equal(await renewMaterializationLease(pool, a.job), false);
+        // Same backend, same key, while the original finalize is still active:
+        // all rows now exist. The old owner must not share this successful result.
+        const replay = await backend.finalizeLosslessTurnTape(userId, a.request, {
+          materializationLease: replacement!,
+          afterStageBatch() { assert.fail("exact replay must not rewrite staged rows"); },
+        });
+        assert.equal(replay.applied, "finalized");
+      },
+    });
+    await assert.rejects(old, /materialization lease lost before publication/);
+    assert.deepEqual(calls, ["a", "b"]);
+    const rows = await pool.query(
+      `SELECT session_id FROM client_session_turn_tapes WHERE session_id=ANY($1)
+        AND finalized_at IS NOT NULL AND materialization_status='complete' ORDER BY session_id`,
+      [[a.job.sessionId, b.job.sessionId]],
+    );
+    assert.deepEqual(rows.rows.map((r) => r.session_id), [a.job.sessionId, b.job.sessionId]);
+  });
+
   maybe("Phase B materialize does not re-enqueue an in-flight leased job; batch renew still holds", async () => {
     const sessionId = "s-rev5-phaseb-no-reenqueue";
     const userId = "c:1";
@@ -10653,15 +10701,16 @@ describe("rev2 visible finalize decoupling", () => {
       if (/INSERT INTO turn_tape_materialization_jobs/i.test(sql)) enqueueSql += 1;
     });
     try {
-      _setAfterLosslessStageBatch(async () => {
-        const held = await renewMaterializationLease(pool, job);
-        assert.equal(held, true, "Phase B re-enqueue must not evict the in-flight lease");
+      const result = await backend.finalizeLosslessTurnTape(userId, tape.finalize, {
+        materializationLease: job,
+        async afterStageBatch() {
+          const held = await renewMaterializationLease(pool, job);
+          assert.equal(held, true, "Phase B re-enqueue must not evict the in-flight lease");
+        },
       });
-      const result = await backend.finalizeLosslessTurnTape(userId, tape.finalize);
       assert.equal(result.applied, "finalized");
     } finally {
       _setPhaseASqlObserver(null);
-      _setAfterLosslessStageBatch(null);
     }
     assert.equal(enqueueSql, 0, "worker Phase B must not call enqueueMaterializationJob");
     const after = (

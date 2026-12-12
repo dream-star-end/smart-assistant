@@ -295,7 +295,8 @@ export async function renewMaterializationLease(
   const result = await q.query(
     `UPDATE turn_tape_materialization_jobs
         SET lease_until=NOW()+($4::bigint * INTERVAL '1 millisecond'), updated_at=NOW()
-      WHERE job_id=$1 AND lease_owner=$2 AND lease_epoch=$3 AND status='leased'`,
+      WHERE job_id=$1 AND lease_owner=$2 AND lease_epoch=$3 AND status='leased'
+        AND lease_until > clock_timestamp()`,
     [job.jobId, job.leaseOwner, job.leaseEpoch, Math.max(5_000, leaseMs)],
   );
   return (result.rowCount ?? 0) === 1;
