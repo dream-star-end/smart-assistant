@@ -11,9 +11,11 @@ import type { GoalStateSnapshot } from '@openclaude/protocol/goalState'
 import { AgentGate } from '../../src/components/AgentGate'
 import { AgentScopePicker, AgentScopeSummary } from '../../src/components/AgentScopePicker'
 import { ChatHeader } from '../../src/components/ChatHeader'
+import { ModelSelector } from '../../src/components/ModelSelector'
 import { Composer } from '../../src/components/Composer'
 import { AttachChip } from '../../src/components/ComposerAttachChip'
-import { GoalDialog } from '../../src/components/GoalDialog'
+import { useState } from 'react'
+import { ComposerGoalCard, type ComposerGoalCardMode } from '../../src/components/composer/ComposerGoalCard'
 import { QueuedSendList } from '../../src/components/chat/QueuedSendList'
 import {
   LONG_CONTEXT_CONFIRM_TITLE,
@@ -72,6 +74,23 @@ const activeGoal: GoalStateSnapshot = {
   createdAt: new Date(Date.now() - 7200_000).toISOString(),
   updatedAt: new Date().toISOString(),
   statusChangedAt: new Date(Date.now() - 7200_000).toISOString(),
+}
+
+function GoalCardPreview() {
+  const [mode, setMode] = useState<ComposerGoalCardMode>('expanded')
+  return (
+    <div className="min-h-screen bg-bg px-3 py-6 text-fg">
+      <div className="mx-auto max-w-3xl rounded-2xl border border-border bg-surface">
+        <ComposerGoalCard
+          mode={mode}
+          onModeChange={setMode}
+          goal={activeGoal}
+          onSet={async () => {}}
+          onAction={async () => {}}
+        />
+      </div>
+    </div>
+  )
 }
 
 const LONG_DRAFT = `帮我把这份审计报告整理成可执行的修复计划：\n${'先按模块列出问题，再按严重度排序，最后给出每条问题的改动文件、做法与验证方式。'.repeat(
@@ -317,9 +336,23 @@ export const composerScenes: Scene[] = [
     viewports: ['desktop', 'mobile'],
     api: {},
     render: () => (
-      <div className="min-h-screen bg-bg pt-2 text-fg">
-        <ChatHeader {...headerProps()} modelPickerOpen onModelPickerOpenChange={() => {}} />
-      </div>
+      <ChatShell header={<ChatHeader {...headerProps()} />}>
+        <div className="mx-auto flex max-w-3xl justify-end px-4">
+          <ModelSelector
+            placement="composer"
+            models={models.map((m) => m.id === 'cursor-opus-5-high'
+              ? { ...m, supports_vision: true, context_window: 300_000 } : m)}
+            lockedModels={lockedModels}
+            selectedId="cursor-opus-5-high"
+            contextTier="300k"
+            open
+            onOpenChange={() => {}}
+            onSelect={() => {}}
+            onLockedSelect={() => {}}
+            onSelectContextTier={() => {}}
+          />
+        </div>
+      </ChatShell>
     ),
   },
   {
@@ -328,17 +361,7 @@ export const composerScenes: Scene[] = [
     group: '工作区',
     viewports: ['desktop', 'mobile'],
     api: {},
-    render: () => (
-      <div className="min-h-screen bg-bg text-fg">
-        <GoalDialog
-          open
-          onOpenChange={() => {}}
-          goal={activeGoal}
-          onSet={async () => {}}
-          onAction={async () => {}}
-        />
-      </div>
-    ),
+    render: () => <GoalCardPreview />,
   },
   {
     id: 'composer-agent-gate',

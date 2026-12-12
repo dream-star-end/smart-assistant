@@ -5,7 +5,7 @@ import {
   createSiteDbAgentClient,
 } from './agentClient.js'
 import type { SitePgQuotaEntitlement } from './quotaPolicy.js'
-import type { SiteDbPoolRepo } from './repo.js'
+import type { OwnerQuotaScope, SiteDbPoolRepo } from './repo.js'
 import {
   type AddSiteDbHostInput,
   type ProvisionSiteDbResult,
@@ -27,6 +27,21 @@ import {
   validateHostRegion,
 } from './types.js'
 
+function quotaExceeded(): SiteDbPoolError {
+  return new SiteDbPoolError(
+    'QUOTA_EXCEEDED',
+    '该账户所有站点共享的 PostgreSQL 空间不足，请释放空间或升级套餐',
+    413,
+  )
+}
+
+function withUsage(plan: SitePgQuotaEntitlement, usedBytes: number, siteCount: number) {
+  return {
+    ...plan,
+    sharedUsage: { usedBytes, siteCount, remainingBytes: Math.max(0, plan.maxBytes - usedBytes) },
+  }
+}
+
 const ROUTE_CACHE_TTL_MS = 2_000
 const DEFAULT_SITE_QUOTA_BYTES = 1024 * 1024 * 1024 // 1 GiB
 
@@ -40,14 +55,20 @@ export interface SiteDbPoolServiceDeps {
   repo: SiteDbPoolRepo
   masterSecret: string
   agentClient?: SiteDbAgentClient
-  resolveUserQuota?: (userId: number) => Promise<SitePgQuotaEntitlement>
+  resolveUserQuota?: (
+    userId: number,
+    runner?: OwnerQuotaScope['client'],
+  ) => Promise<SitePgQuotaEntitlement>
 }
 
 export class SiteDbPoolService {
   private readonly repo: SiteDbPoolRepo
   private readonly masterSecret: string
   private readonly client: SiteDbAgentClient
-  private readonly resolveUserQuota?: (userId: number) => Promise<SitePgQuotaEntitlement>
+  private readonly resolveUserQuota?: (
+    userId: number,
+    runner?: OwnerQuotaScope['client'],
+  ) => Promise<SitePgQuotaEntitlement>
   private readonly routeCache = new Map<string, CachedSiteRoute>()
 
   constructor(deps: SiteDbPoolServiceDeps) {
@@ -264,7 +285,50 @@ export class SiteDbPoolService {
 
   // ─── Per-Site DB Provisioning & Cross-Host Live Migration ────────
 
+  // size_bytes in the registry is only a creation/migration snapshot. Match live
+  // agent measurements by BOTH host and site key, never sum another user's DBs.
+  private async ownerUsage(scope: OwnerQuotaScope) {
+    if (!this.resolveUserQuota) throw new SiteDbPoolError('INTERNAL', '未配置账户额度', 503)
+    const plan = await this.resolveUserQuota(scope.ownerId, scope.client)
+    const sizes = new Map<string, number>()
+    const hosts = new Set(scope.databases.map((db) => db.hostId))
+    await Promise.all(
+      [...hosts].map(async (hostId) => {
+        const host = await scope.repo.getHostById(hostId)
+        if (!host) throw new SiteDbPoolError('HOST_UNREACHABLE', '无法定位数据库节点', 503)
+        const info = await this.client.listDbs(this.toEndpoint(host))
+        const live = new Map(info.map((row) => [row.siteId, row.sizeBytes]))
+        for (const db of scope.databases) {
+          if (db.hostId !== hostId) continue
+          const size = live.get(db.siteKey)
+          if (size === undefined || !Number.isSafeInteger(size) || size < 0)
+            throw new SiteDbPoolError('HOST_UNREACHABLE', '无法核实共享存储用量，请稍后重试', 503)
+          sizes.set(db.siteId, size)
+        }
+      }),
+    )
+    const used = [...sizes.values()].reduce((a, b) => a + b, 0)
+    return { sizes, entitlement: withUsage(plan, used, sizes.size) }
+  }
+
   async getSitePgOverview(siteId: string, userId?: number): Promise<SitePgOverviewDto> {
+    if (this.repo.withOwnerLock) {
+      return this.repo.withOwnerLock(siteId, async (scope) => {
+        const existing = await scope.repo.getSiteDatabase(siteId)
+        const poolAvailable = Boolean(existing || (await scope.repo.pickHostForNewSite()))
+        const database = existing ? toSiteDatabaseDto(existing) : null
+        const result = { poolAvailable, provisioned: Boolean(existing), database }
+        // A collaborator may see this DB but not the owner's other sites or plan.
+        if (scope.ownerId !== userId) return result
+        const { sizes, entitlement } = await this.ownerUsage(scope)
+        if (database) database.sizeBytes = sizes.get(siteId) ?? database.sizeBytes
+        return {
+          ...result,
+          entitlement,
+          canSyncQuota: Boolean(existing && entitlement.maxBytes > existing.maxBytes),
+        }
+      })
+    }
     const [existing, candidate, entitlement] = await Promise.all([
       this.repo.getSiteDatabase(siteId),
       this.repo.pickHostForNewSite(),
@@ -287,24 +351,50 @@ export class SiteDbPoolService {
     siteId: string,
     opts?: { preferredRegion?: string; maxBytes?: number; userId?: number },
   ): Promise<ProvisionSiteDbResult> {
-    let entitlement: SitePgQuotaEntitlement | undefined
-    if (opts?.userId !== undefined && this.resolveUserQuota) {
-      entitlement = await this.resolveUserQuota(opts.userId)
-      if (!entitlement.eligible) {
-        throw new SiteDbPoolError(
-          'PLAN_UPGRADE_REQUIRED',
-          '云端 PostgreSQL 为会员专属能力（Lite 500 MiB / Pro 1 GiB / Max 2 GiB / Ultra 5 GiB），请先升级至 Lite 或以上会员',
-          403,
-        )
-      }
+    if (this.repo.withOwnerLock) {
+      return this.repo.withOwnerLock(siteId, async (scope) => {
+        if (opts?.userId !== undefined && opts.userId !== scope.ownerId)
+          throw new SiteDbPoolError('INVALID_INPUT', '仅站点所有者可以开通数据库', 403)
+        const { entitlement, sizes } = await this.ownerUsage(scope)
+        const out = await this.provisionLocked(scope.repo, siteId, opts, entitlement)
+        const previous = sizes.get(siteId)
+        if (previous === undefined) {
+          out.entitlement = withUsage(
+            entitlement,
+            entitlement.sharedUsage.usedBytes + out.database.sizeBytes,
+            sizes.size + 1,
+          )
+        } else {
+          out.database.sizeBytes = previous
+        }
+        return out
+      })
     }
+    const entitlement =
+      opts?.userId !== undefined && this.resolveUserQuota
+        ? await this.resolveUserQuota(opts.userId)
+        : undefined
+    return this.provisionLocked(this.repo, siteId, opts, entitlement)
+  }
 
-    const existing = await this.repo.getSiteDatabase(siteId)
-    const desiredMaxBytes = opts?.maxBytes ?? entitlement?.maxBytes
+  private async provisionLocked(
+    repo: SiteDbPoolRepo,
+    siteId: string,
+    opts?: { preferredRegion?: string; maxBytes?: number; userId?: number },
+    entitlement?: SitePgQuotaEntitlement,
+  ): Promise<ProvisionSiteDbResult> {
+    if (entitlement && !entitlement.eligible)
+      throw new SiteDbPoolError(
+        'PLAN_UPGRADE_REQUIRED',
+        '云端 PostgreSQL 为会员专属能力，请先升级至 Lite 或以上会员',
+        403,
+      )
+    const existing = await repo.getSiteDatabase(siteId)
+    const desiredMaxBytes = entitlement?.maxBytes ?? opts?.maxBytes
 
     if (existing) {
       if (desiredMaxBytes !== undefined && desiredMaxBytes > existing.maxBytes) {
-        const found = await this.repo.getSiteDatabaseWithHost(siteId)
+        const found = await repo.getSiteDatabaseWithHost(siteId)
         if (!found) {
           throw new SiteDbPoolError('INTERNAL', '无法定位站点数据库所在节点', 500)
         }
@@ -313,7 +403,7 @@ export class SiteDbPoolService {
           maxBytes: desiredMaxBytes,
         })
         const effectiveMaxBytes = synced.maxBytes || desiredMaxBytes
-        const updated = await this.repo.updateSiteDatabaseQuota(siteId, effectiveMaxBytes)
+        const updated = await repo.updateSiteDatabaseQuota(siteId, effectiveMaxBytes)
         this.invalidateRoute(siteId)
         return {
           database: toSiteDatabaseDto(updated ?? { ...existing, maxBytes: effectiveMaxBytes }),
@@ -328,7 +418,9 @@ export class SiteDbPoolService {
       }
     }
 
-    const host = await this.repo.pickHostForNewSite(opts?.preferredRegion)
+    const remaining = entitlement?.sharedUsage?.remainingBytes
+    if (remaining !== undefined && remaining <= 0) throw quotaExceeded()
+    const host = await repo.pickHostForNewSite(opts?.preferredRegion)
     if (!host) {
       throw new SiteDbPoolError(
         'NO_READY_HOST',
@@ -342,7 +434,13 @@ export class SiteDbPoolService {
       siteId: siteKey,
       maxBytes,
     })
-    const saved = await this.repo.insertSiteDatabase({
+    // Empty PostgreSQL databases already occupy space. Only compensate a DB
+    // created by this request, never a pre-existing remote database.
+    if (remaining !== undefined && created.sizeBytes > remaining) {
+      if (created.created) await this.client.deleteDb(this.toEndpoint(host), siteKey)
+      throw quotaExceeded()
+    }
+    const saved = await repo.insertSiteDatabase({
       siteId,
       hostId: host.id,
       siteKey,
@@ -368,10 +466,16 @@ export class SiteDbPoolService {
   }
 
   async destroySiteDb(siteId: string): Promise<{ deleted: boolean }> {
-    const found = await this.repo.getSiteDatabaseWithHost(siteId)
+    if (this.repo.withOwnerLock)
+      return this.repo.withOwnerLock(siteId, (scope) => this.destroyLocked(scope.repo, siteId))
+    return this.destroyLocked(this.repo, siteId)
+  }
+
+  private async destroyLocked(repo: SiteDbPoolRepo, siteId: string) {
+    const found = await repo.getSiteDatabaseWithHost(siteId)
     if (!found) return { deleted: false }
     await this.client.deleteDb(this.toEndpoint(found.host), found.db.siteKey)
-    await this.repo.deleteSiteDatabase(siteId)
+    await repo.deleteSiteDatabase(siteId)
     this.invalidateRoute(siteId)
     return { deleted: true }
   }
@@ -455,10 +559,106 @@ export class SiteDbPoolService {
 
   // ─── Edge Runtime Proxy (ctx.pg) ─────────────────────────────────
 
+  private async executeSharedTx(
+    siteId: string,
+    scope: OwnerQuotaScope,
+    input: {
+      statements: Array<{ sql: string; params?: unknown[] }>
+      timeoutMs?: number
+      maxRows?: number
+    },
+  ): Promise<SiteSqlTxResult> {
+    const db = scope.databases.find((row) => row.siteId === siteId)
+    if (!db)
+      throw new SiteDbPoolError('SITE_DB_NOT_PROVISIONED', '该站点尚未开通云端 PostgreSQL', 404)
+    if (db.status !== 'active')
+      throw new SiteDbPoolError('SITE_DB_MIGRATING', '站点数据库暂时只读', 503)
+    const statements = input.statements
+    if (!Array.isArray(statements) || !statements.length)
+      throw new SiteDbPoolError('INVALID_INPUT', 'statements 不能为空数组', 400)
+    // The agent owns BEGIN/COMMIT. Never allow an early commit or multiple
+    // commands in a step before the final in-transaction quota check.
+    for (const step of statements) {
+      const sql = step?.sql
+      if (
+        typeof sql !== 'string' ||
+        !sql.trim() ||
+        sql.trimEnd().replace(/;$/, '').includes(';') ||
+        !/^\s*(?:select|with|show|explain|values|table|insert|update|delete|merge|create|alter|drop|truncate|grant|revoke|comment|analyze|refresh|reindex|lock|set|reset|notify|call)\b/i.test(
+          sql,
+        )
+      )
+        throw new SiteDbPoolError('INVALID_INPUT', '请使用单条 SQL，批量操作请使用 pg.tx', 400)
+    }
+    const { sizes, entitlement } = await this.ownerUsage(scope)
+    const current = sizes.get(siteId)!
+    const { remainingBytes } = entitlement.sharedUsage
+    const full = remainingBytes === 0
+    if (
+      full &&
+      !statements.every((step) =>
+        /^\s*(?:select|show|values|table|delete|drop|truncate)\b/i.test(step.sql),
+      )
+    )
+      throw quotaExceeded()
+    const host = await scope.repo.getHostById(db.hostId)
+    if (!host) throw new SiteDbPoolError('HOST_UNREACHABLE', '无法定位数据库节点', 503)
+    const endpoint = this.toEndpoint(host)
+    // The node rejects tx at its legacy physical ceiling. Keep ordinary
+    // reads available for pre-existing databases at that ceiling.
+    if (
+      current >= db.maxBytes &&
+      statements.length === 1 &&
+      /^\s*(select|show)\b/i.test(statements[0]!.sql) &&
+      !/\binto\b/i.test(statements[0]!.sql)
+    ) {
+      const result = await this.client.query(endpoint, {
+        siteId: db.siteKey,
+        sql: statements[0]!.sql,
+        params: statements[0]!.params,
+        timeoutMs: input.timeoutMs,
+        maxRows: input.maxRows,
+      })
+      return { results: [result], durationMs: result.durationMs }
+    }
+    // All other sites are fenced by the owner lock. Check the actual
+    // PostgreSQL size *before* COMMIT, even for CTEs and function calls.
+    const ceiling = current + remainingBytes
+    if (!Number.isSafeInteger(ceiling)) throw quotaExceeded()
+    const guard = {
+      sql: `DO $quota$ BEGIN
+      IF pg_catalog.pg_database_size(pg_catalog.current_database()) OPERATOR(pg_catalog.>) ${ceiling}
+      THEN RAISE EXCEPTION 'SITE_OWNER_QUOTA' USING ERRCODE = 'P5121'; END IF;
+    END $quota$`,
+    }
+    try {
+      const out = await this.client.tx(endpoint, {
+        siteId: db.siteKey,
+        statements: [...statements, guard],
+        timeoutMs: input.timeoutMs,
+        maxRows: input.maxRows,
+      })
+      return { ...out, results: out.results.slice(0, statements.length) }
+    } catch (err) {
+      if (err instanceof SiteDbPoolError && err.pgCode === 'P5121') throw quotaExceeded()
+      throw err
+    }
+  }
+
   async executeRuntimeQuery(
     siteId: string,
     input: { sql: string; params?: unknown[]; timeoutMs?: number; maxRows?: number },
   ): Promise<SiteSqlQueryResult> {
+    if (this.repo.withOwnerLock) {
+      const result = await this.repo.withOwnerLock(siteId, (scope) =>
+        this.executeSharedTx(siteId, scope, {
+          statements: [{ sql: input.sql, params: input.params }],
+          timeoutMs: input.timeoutMs,
+          maxRows: input.maxRows,
+        }),
+      )
+      return result.results[0]!
+    }
     const route = await this.resolveRuntimeRoute(siteId)
     if (route.db.status === 'migrating') {
       throw new SiteDbPoolError(
@@ -484,6 +684,8 @@ export class SiteDbPoolService {
       maxRows?: number
     },
   ): Promise<SiteSqlTxResult> {
+    if (this.repo.withOwnerLock)
+      return this.repo.withOwnerLock(siteId, (scope) => this.executeSharedTx(siteId, scope, input))
     const route = await this.resolveRuntimeRoute(siteId)
     if (route.db.status === 'migrating') {
       throw new SiteDbPoolError(

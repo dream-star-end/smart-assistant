@@ -40,7 +40,6 @@ import {
   ModelPickerDoneBar,
   ModelPickerSearchBox,
   ModelPickerSearchEmpty,
-  ModelPickerSheetHeader,
   PickerItem,
   PickerLabel,
   PickerSeparator,
@@ -54,6 +53,7 @@ import {
   rowFamily,
   rowKey,
 } from './ModelSelectorSearch'
+import { ModelPickerSheetHeader } from './ModelSelectorSheetHeader'
 import './modelSelector.css'
 import {
   Badge,
@@ -625,6 +625,12 @@ export function ModelSelectorPanel({
     />
   )
 
+  // Catalog hints only. Never infer capabilities from the model ID or change routing here.
+  const hints = [
+    selected?.supports_vision === true ? '支持图片' : selected?.supports_vision === false ? '不支持图片' : null,
+    selected?.context_window && selected.context_window > 0
+      ? `上下文 ${selected.context_window.toLocaleString('zh-CN')} tokens` : null,
+  ].filter(Boolean)
   const notes = selectedDegraded ? (
     <div
       role="note"
@@ -639,6 +645,10 @@ export function ModelSelectorPanel({
           : '该服务商暂时降级，暂无同类可用模型，请稍后重试。'}
       </span>
     </div>
+  ) : hints.length ? (
+    <p className="mx-3 my-1 shrink-0 text-caption leading-relaxed text-muted" data-testid="model-capabilities">
+      当前模型 · {hints.join(' · ')}
+    </p>
   ) : null
 
   const list = searchEmpty ? (

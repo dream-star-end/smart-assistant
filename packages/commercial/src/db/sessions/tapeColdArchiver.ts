@@ -5,6 +5,7 @@ import {
   decodeColdCasEnvelope,
   decodeTapePayload,
   encodeColdCasEnvelope,
+  parseColdCasBlobRef,
 } from '../tapePayloadCodec.js'
 import { sha256Bytes, withTx } from './sqlHelpers.js'
 
@@ -175,7 +176,7 @@ interface ColdCandidateTapeRow {
   tape_id: string
 }
 
-interface ColdCandidateRecordRow {
+export interface ColdCandidateRecordRow {
   ordinal: number
   content_sha256: string
   payload: Buffer
@@ -193,7 +194,8 @@ interface VerifiedColdOffload {
   reclaimedBytes: number
 }
 
-async function prepareAndVerifyRecordOffload(
+/** Copy only. No database writes or read-path changes; also used by the isolated drill. */
+export async function prepareAndVerifyRecordOffload(
   record: ColdCandidateRecordRow,
   store: TapeColdBlobStore,
 ): Promise<VerifiedColdOffload> {
@@ -222,6 +224,11 @@ async function prepareAndVerifyRecordOffload(
     visibleContentSha256: record.visible_content_sha256,
   })
   const stored = await store.storePhysicalObject(envelope)
+  // Verify the pointer we would actually persist, not just a separate receipt hash.
+  if (parseColdCasBlobRef(stored.storageUri) !== stored.sha256 ||
+      stored.sha256 !== sha256Bytes(envelope) || stored.sizeBytes !== envelope.length) {
+    throw new Error(`[tapeColdArchiver] invalid CAS receipt at ordinal=${record.ordinal}`)
+  }
   const targetVerifier = (
     store as TapeColdBlobStore & {
       verifyTargetPhysicalObject?: (sha256: string) => Promise<Buffer | null>
@@ -238,7 +245,9 @@ async function prepareAndVerifyRecordOffload(
     throw new Error(`[tapeColdArchiver] CAS read-back SHA-256 mismatch for ${stored.sha256}`)
   }
   const decoded = decodeColdCasEnvelope(readBack)
-  if (decoded.payloadSha256 !== record.content_sha256) {
+  if (decoded.payloadSha256 !== record.content_sha256 ||
+      !decoded.payload.equals(rawPayload) ||
+      (rawVisible === null ? decoded.visiblePayload !== null : !decoded.visiblePayload?.equals(rawVisible))) {
     throw new Error(`[tapeColdArchiver] CAS envelope payload hash mismatch for ${stored.sha256}`)
   }
   const reclaimedBytes =
@@ -278,18 +287,16 @@ async function archiveSingleColdTape(
     return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords: 0 }
   }
 
-  let skippedRecords = 0
+  const skippedRecords = 0
   const verified: VerifiedColdOffload[] = []
   for (const rec of records) {
     try {
       verified.push(await prepareAndVerifyRecordOffload(rec, options.store))
     } catch (err) {
-      skippedRecords += 1
+      // A partially readable target is not evidence that this tape can be recovered.
       options.onError?.(err)
+      return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords: records.length }
     }
-  }
-  if (verified.length === 0) {
-    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords }
   }
 
   let tapeArchived = 0
@@ -386,6 +393,7 @@ export async function archiveColdTurnTapes(
   for (const tape of candidateTapes) {
     const res = await archiveSingleColdTape(pool, tape, options)
     skippedRecords += res.skippedRecords
+    if (res.skippedRecords > 0) break
     if (res.archivedRecords > 0) {
       archivedTapes += 1
       archivedRecords += res.archivedRecords
@@ -446,7 +454,7 @@ export function startTapeColdArchiver(
   let archivedRecordsSinceLastVacuum = 0
 
   async function runOneTick(): Promise<ArchiveColdTurnTapesResult> {
-    if (running) return { ...EMPTY_RESULT }
+    if (stopped || running) return { ...EMPTY_RESULT }
     running = true
     try {
       const res = await archiveFn(opts.pool, {

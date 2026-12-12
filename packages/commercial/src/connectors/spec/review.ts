@@ -15,6 +15,7 @@
  * 任一不满足 **抛 fail-closed 错误**,绝不返回可执行 contract。
  */
 
+import { isAcceptedFunctionalVerificationState } from '../../plugins/contracts/verification.js'
 import { isMarketplacePluginType } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
 import type { Pool } from 'pg'
@@ -36,14 +37,7 @@ import { ConnectorSpecError, ExecContract, type ExecContractT } from './types.js
  */
 export const CURRENT_SECURITY_POLICY_VERSION = 1
 
-/**
- * `verified` = 管理员使用隔离账号做过真实功能验收；`declarative_verified` = AI 仅对
- * 完整声明、编译产物与安全决定做过自动验证，真实凭据有效性在用户 bind 时由 identity
- * probe 强制验证。两者都可签发执行契约，但审计语义不能混写。
- */
-export function isAcceptedFunctionalVerificationState(state: string): boolean {
-  return state === 'verified' || state === 'declarative_verified'
-}
+export { isAcceptedFunctionalVerificationState }
 
 export interface SecurityApproveInput {
   versionId: number

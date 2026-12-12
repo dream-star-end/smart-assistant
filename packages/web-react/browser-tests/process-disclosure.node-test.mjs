@@ -257,7 +257,16 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       await stream.page.getByText("STREAM_TAIL_MARKER").waitFor();
       assert.equal(await stream.page.getByTestId("process-disclosure").count(), 1, "streaming turn split into more than one shell");
       assert.equal(await stream.page.getByTestId("process-toggle").getAttribute("aria-expanded"), "true", "active turn hides the current stage");
-      const clipped = await stream.page.getByText("STREAM_TAIL_MARKER").evaluate((node) => {
+      // A streaming re-render can detach a locator handle before evaluate runs.
+      // Sample the live DOM in one task, without waiting for any particular parent or style.
+      const clipped = await stream.page.evaluate(() => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const hits = [];
+        while (walker.nextNode()) {
+          if (walker.currentNode.textContent.includes("STREAM_TAIL_MARKER")) hits.push(walker.currentNode.parentElement);
+        }
+        if (hits.length !== 1) throw new Error(`expected one live streaming body, got ${hits.length}`);
+        const node = hits[0];
         const inProcess = !!node.closest("[data-testid=process-disclosure]");
         const inAnswer = !!node.closest("[data-testid=assistant-row]");
         let lineClamp = false;
@@ -620,7 +629,7 @@ test("live status is single and readable in both themes and accessibility media"
     .update([
       readModuleFamilySource(join(here, "../src/styles.css")),
       readModuleFamilySource(join(here, "../src/components/ToolCard.tsx"), [join(here, "../src/components/tool")]),
-      readModuleFamilySource(join(here, "../src/components/chat/ProcessDisclosure.tsx"), [join(here, "../src/components/chat/processStageList.tsx")]),
+      readModuleFamilySource(join(here, "../src/components/chat/ProcessDisclosure.tsx"), [join(here, "../src/components/chat/processStageList.tsx"), join(here, "../src/components/chat/processClassification.ts"), join(here, "../src/components/chat/processPresentation.ts")]),
       readModuleFamilySource(join(here, "../src/components/chat/cards.tsx"), [join(here, "../src/components/chat/cards")]),
     ].join("\n"))
     .digest("hex");

@@ -9,7 +9,7 @@ import {
   toolChangedFileCount,
   type StepTiming,
   type ToolInput,
-} from "./ProcessDisclosure";
+} from "./processPresentation";
 
 /**
  * Semantic phase kinds for grouping long multi-step turns into an executive timeline.

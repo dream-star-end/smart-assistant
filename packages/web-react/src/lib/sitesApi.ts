@@ -274,6 +274,7 @@ export interface SitePgTierSpec {
 }
 
 export interface SitePgQuotaEntitlement {
+  sharedUsage?: { usedBytes: number; remainingBytes: number; siteCount: number }
   eligible: boolean
   planCode: string
   tierKey: SitePgTierKey

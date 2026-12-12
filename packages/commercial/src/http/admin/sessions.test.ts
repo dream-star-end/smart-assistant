@@ -352,6 +352,23 @@ describe('admin session chat/archive/media handlers', () => {
     )
   })
 
+  test('turn diagnostics require explicit owner; unavailable telemetry is audited, never healthy', async () => {
+    for (const [query, status] of [['', 400], ['?user_id=2', 404]] as const) {
+      await assert.rejects(
+        handleAdminGetSession(makeReq('GET', '/api/admin/sessions/web-1/turns' + query), makeRes().res, ctx, deps),
+        (err: unknown) => err instanceof HttpError && err.status === status,
+      )
+    }
+    assert.equal(auditAfter.length, 0)
+    const out = makeRes()
+    await handleAdminGetSession(makeReq('GET', '/api/admin/sessions/web-1/turns?user_id=1'), out.res, ctx, deps)
+    assert.deepEqual(out.read().body, { unknown: true, turns: [] })
+    assert.deepEqual(auditAfter, [{
+      mode: 'turns', session_id: 'web-1', target_user_id: 'c:1',
+      returned_turns: 0, unknown: true, request_id: 'req-admin-session',
+    }])
+  })
+
   test('timeline view 返回真实终态与 process cursor，不受 legacy limit 切片', async () => {
     const out = makeRes()
     await handleAdminGetSession(

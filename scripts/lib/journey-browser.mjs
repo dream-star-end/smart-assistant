@@ -40,6 +40,14 @@ export async function selectJourneyModel(page, id, { requireCollapsed = false, t
     const actual = await trigger.textContent();
     throw new Error(`Model trigger did not settle: id=${id}, expected=${visibleLabel}, actual=${actual}`);
   });
+  // The picker can deliberately stay open for parameter edits. Switching to a
+  // model without parameters replaces the two-column menu and removes Done.
+  const openPicker = page.locator('[role="menu"][data-state="open"]:is([data-testid="model-picker-two-col"],[data-testid="model-picker-single-col"])');
+  if (await openPicker.isVisible()) {
+    const done = openPicker.getByTestId("model-picker-done");
+    if (await done.isVisible()) await done.click({ timeout });
+    else await openPicker.press("Escape", { timeout });
+  }
   // Wait for Radix DropdownMenu exit animation (oc-pop-out 120ms) to finish unmounting
   // (or hiding via hidden/display:none in test fixtures) before subsequent UI steps open
   // another menu — avoids overlapping FocusScope unmount with J3's '+' menu.

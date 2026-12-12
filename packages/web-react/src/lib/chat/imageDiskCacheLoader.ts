@@ -6,35 +6,21 @@
  * 按需加载 `imageDiskCache.ts` 单例。
  */
 
-export interface ImageDiskCacheApi {
-  isAvailable(): boolean;
-  captureDiskEpoch(): number;
-  get(key: string | null | undefined): Promise<Blob | null>;
-  putIfCurrentEpoch(
-    key: string | null | undefined,
-    blob: Blob,
-    epoch: number,
-  ): Promise<boolean>;
-  delete(key: string | null | undefined): Promise<void>;
-  clear(): Promise<void>;
-}
+import { loadedInstance, type ImageDiskCacheApi } from "./imageDiskCacheRegistry";
+export type { ImageDiskCacheApi } from "./imageDiskCacheRegistry";
 
-let loadedInstance: ImageDiskCacheApi | null = null;
 let loadingPromise: Promise<ImageDiskCacheApi> | null = null;
 let bridgeEpoch = 0;
-
-/** 由 `imageDiskCache.ts` 模块加载时自动注册单例（含测试静态 import 场景）。 */
-export function registerImageDiskCache(instance: ImageDiskCacheApi): void {
-  loadedInstance = instance;
-}
 
 /** 按需加载并返回共享 `imageDiskCache` 单例。 */
 export function loadImageDiskCache(): Promise<ImageDiskCacheApi> {
   if (loadedInstance) return Promise.resolve(loadedInstance);
   if (!loadingPromise) {
     loadingPromise = import("./imageDiskCache").then((mod) => {
-      loadedInstance = mod.imageDiskCache;
       return mod.imageDiskCache;
+    }, (error) => {
+      loadingPromise = null;
+      throw error;
     });
   }
   return loadingPromise;

@@ -2400,6 +2400,21 @@ describe('ModelSelector Pi 引擎支持', () => {
     })
   })
 
+  it('能力只取当前目录；同 ID 动态降级不再展示可用提示，不私自切换', async () => {
+    const onSelect = vi.fn()
+    const view = (models: PublicModel[]) =>
+      <ModelSelector models={models} selectedId="pi-gemini-4-neon" onSelect={onSelect} />
+    const { rerender } = render(view(PI_MODELS))
+    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
+    expect((await screen.findByTestId('model-capabilities')).textContent).toContain('支持图片 · 上下文 500,000 tokens')
+    rerender(view(PI_MODELS.map((m) => ({ ...m, supports_vision: false }))))
+    expect((await screen.findByTestId('model-capabilities')).textContent).toContain('不支持图片')
+    rerender(view(PI_MODELS.map((m) => ({ ...m, degraded: true }))))
+    expect((await screen.findByRole('note')).textContent).toContain('暂不可用')
+    expect(screen.queryByTestId('model-capabilities')).toBeNull()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it('渲染并可选择 pi 引擎模型', async () => {
     const onSelect = vi.fn()
     render(<ModelSelector models={PI_MODELS} selectedId="pi-gemini-4-neon" onSelect={onSelect} />)

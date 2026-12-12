@@ -130,7 +130,7 @@ describe("SiteCloudPgSection", () => {
     expect(await screen.findByText(/已为你预选 Lite 套餐/)).toBeInTheDocument();
   });
 
-  test("Pro member highlights current tier, shows quota on provision button, and provisions database", async () => {
+  test("Pro member highlights current tier, shows account usage separately from site size, and provisions database", async () => {
     const proEntitlement = {
       eligible: true,
       planCode: "pro",
@@ -138,6 +138,7 @@ describe("SiteCloudPgSection", () => {
       planName: "Pro",
       maxBytes: 1024 * 1024 * 1024,
       quotaLabel: "1 GiB",
+      sharedUsage: { usedBytes: 268435456, remainingBytes: 805306368, siteCount: 2 },
       isAdmin: false,
       tiers: TIERS,
     };
@@ -165,7 +166,7 @@ describe("SiteCloudPgSection", () => {
 
     renderSection();
 
-    const provisionBtn = await screen.findByRole("button", { name: /一键开通云端 PG \(1 GiB\)/ });
+    const provisionBtn = await screen.findByRole("button", { name: /一键开通云端 PG/ });
     expect(provisionBtn).toBeInTheDocument();
     expect(screen.getByText("当前档位")).toBeInTheDocument();
     const proCard = screen.getByText("当前档位").closest("[data-current-tier]");
@@ -177,8 +178,26 @@ describe("SiteCloudPgSection", () => {
     await waitFor(() => expect(provisionCalls).toHaveLength(1));
     expect(await screen.findByText("已开通")).toBeInTheDocument();
     expect(screen.getByText("pg-sg-01 (ap-sg)")).toBeInTheDocument();
-    expect(screen.getByText("0 B / 1 GiB")).toBeInTheDocument();
+    expect(screen.getByText("0 B")).toBeInTheDocument();
+    expect(screen.getByText("账户共享用量：256 MiB / 1 GiB")).toBeInTheDocument();
+    expect(screen.getByText(/2 个站点共用 · 剩余 768 MiB/)).toBeInTheDocument();
     expect(screen.getByText(/oc-site pg/)).toBeInTheDocument();
+  });
+
+  test("existing sites can exhaust the shared quota before this site is provisioned", async () => {
+    const total = 1024 * 1024 * 1024;
+    const overview: SitePgOverview = {
+      poolAvailable: true, provisioned: false, database: null,
+      entitlement: {
+        eligible: true, planCode: "pro", tierKey: "pro", planName: "Pro", maxBytes: total,
+        quotaLabel: "1 GiB", isAdmin: false, tiers: TIERS,
+        sharedUsage: { usedBytes: total, remainingBytes: 0, siteCount: 3 },
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => okJson(overview)));
+    renderSection();
+    expect(await screen.findByRole("button", {name: /一键开通云端 PG/})).toBeDisabled();
+    expect(screen.getByText(/3 个站点共用 · 剩余 0 B/)).toBeInTheDocument();
   });
 
   test("provisioned database with upgraded plan shows sync quota banner & button and updates quota on click", async () => {
@@ -222,13 +241,13 @@ describe("SiteCloudPgSection", () => {
     const syncBtn = await screen.findByRole("button", { name: /扩容至 2 GiB/ });
     expect(syncBtn).toBeInTheDocument();
     expect(
-      screen.getByText(/你的会员等级已升级至 Max，可免费将当前库配额从 500 MiB 升级至 2 GiB/),
+      screen.getByText(/你的会员等级已升级至 Max，可将当前库上限从 500 MiB 升级至 2 GiB/),
     ).toBeInTheDocument();
-    expect(screen.getByText("120 MiB / 500 MiB")).toBeInTheDocument();
+    expect(screen.getByText("120 MiB")).toBeInTheDocument();
 
     fireEvent.click(syncBtn);
 
-    expect(await screen.findByText("120 MiB / 2 GiB")).toBeInTheDocument();
+    expect(await screen.findByText("120 MiB")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /扩容至 2 GiB/ })).not.toBeInTheDocument(),
     );

@@ -9,7 +9,7 @@
  *   - 优雅降级：无 `indexedDB`（SSR / jsdom / Safari 隐私模式）、`QuotaExceededError` 或任意 IDB 异常均静默降级为 null/no-op，绝不抛未捕获错误。
  */
 
-import { registerImageDiskCache } from "./imageDiskCacheLoader";
+import { registerImageDiskCache } from "./imageDiskCacheRegistry";
 
 export const IMAGE_DISK_CACHE_DB_NAME = "openclaude-image-cache-v1";
 export const IMAGE_DISK_CACHE_DB_VERSION = 1;

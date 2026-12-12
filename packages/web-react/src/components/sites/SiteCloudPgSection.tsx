@@ -70,6 +70,7 @@ export function SiteCloudPgSection({
   }
 
   const entitlement = overview.entitlement
+  const usage = isOwner ? entitlement?.sharedUsage : undefined
   const tiers = entitlement?.tiers?.length ? entitlement.tiers : DEFAULT_PG_TIERS
   const isEligible = !entitlement || entitlement.eligible
 
@@ -114,7 +115,7 @@ export function SiteCloudPgSection({
           : false,
       }))
       toast(
-        `云端 PostgreSQL 配额已扩容至 ${formatStorageSize(res.database.maxBytes)}`,
+        `本站已同步账户共享上限至 ${formatStorageSize(res.database.maxBytes)}`,
         'success',
       )
     } catch (error) {
@@ -136,9 +137,7 @@ export function SiteCloudPgSection({
     setErr(null)
     try {
       await sitesApi.destroySitePg(auth, slug)
-      setOverview((prev) =>
-        prev ? { ...prev, provisioned: false, database: null, canSyncQuota: false } : null,
-      )
+      await load()
       toast('已删除该站点的云端 PostgreSQL 数据库', 'success')
     } catch (error) {
       setErr(apiErrorMessage(error, '删除云端数据库失败'))
@@ -181,8 +180,7 @@ export function SiteCloudPgSection({
               />
             </div>
             <p className="text-caption text-muted">
-              突破内置 200 MiB SQLite 上限，独立隔离 PostgreSQL 16 数据库（按会员等级配额：500M /
-              1G / 2G / 5G）与跨节点热迁移能力
+              每个站点使用独立的 PostgreSQL 16 数据库。所有站点共享站点所有者的套餐容量，按实际占用计量，不影响内置 SQLite。
             </p>
           </div>
         </div>
@@ -218,13 +216,13 @@ export function SiteCloudPgSection({
                 type="button"
                 size="sm"
                 className="rounded-full"
-                disabled={busy}
+                disabled={busy || usage?.remainingBytes === 0}
                 onClick={() => void handleProvision()}
               >
                 <Sparkles size={13} aria-hidden="true" />
                 {busy
                   ? '正在分配节点…'
-                  : `一键开通云端 PG${entitlement ? ` (${entitlement.quotaLabel})` : ''}`}
+                  : '一键开通云端 PG'}
               </Button>
               {onAskAgent && (
                 <Button
@@ -261,6 +259,17 @@ export function SiteCloudPgSection({
       )}
 
       <div className="space-y-3 p-4">
+        {usage && entitlement && (entitlement.eligible || usage.siteCount > 0) && (
+          <div className="space-y-1 text-caption text-muted">
+            <div className="font-medium tabular-nums text-fg">
+              账户共享用量：{formatStorageSize(usage.usedBytes)} / {formatStorageSize(entitlement.maxBytes)}
+            </div>
+            <div>
+              {usage.siteCount} 个站点共用 · 剩余 {formatStorageSize(usage.remainingBytes)}
+              {usage.remainingBytes === 0 && '。空间已用完，请释放空间或升级套餐。'}
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {tiers.map((tier) => {
             const isCurrent = entitlement?.tierKey === tier.planCode
@@ -317,8 +326,8 @@ export function SiteCloudPgSection({
           <div className="space-y-3">
             {overview.canSyncQuota && entitlement && (
               <Alert tone="info" density="compact">
-                你的会员等级已升级至 {entitlement.planName}，可免费将当前库配额从{' '}
-                {formatStorageSize(db.maxBytes)} 升级至 {entitlement.quotaLabel}（数据无损）。
+                你的会员等级已升级至 {entitlement.planName}，可将当前库上限从{' '}
+                {formatStorageSize(db.maxBytes)} 升级至 {entitlement.quotaLabel}（不增加账户共享总额）。
               </Alert>
             )}
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-bg/60 p-3 text-caption sm:grid-cols-4">
@@ -333,9 +342,9 @@ export function SiteCloudPgSection({
                 <div className="mt-0.5 truncate font-mono font-medium text-fg">{db.dbName}</div>
               </div>
               <div>
-                <div className="text-faint">已用 / 配额</div>
+                <div className="text-faint">本站占用</div>
                 <div className="mt-0.5 font-mono font-medium tabular-nums text-fg">
-                  {formatStorageSize(db.sizeBytes)} / {formatStorageSize(db.maxBytes)}
+                  {formatStorageSize(db.sizeBytes)}
                 </div>
               </div>
               <div>

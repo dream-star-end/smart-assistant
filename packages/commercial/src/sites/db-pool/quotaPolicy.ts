@@ -10,6 +10,8 @@ export interface SitePgTierSpec {
 }
 
 export interface SitePgQuotaEntitlement {
+  /** Only visible to the owner; all of their sites, across every pool node. */
+  sharedUsage?: { usedBytes: number; remainingBytes: number; siteCount: number }
   eligible: boolean
   planCode: string
   tierKey: SitePgTierKey
@@ -162,13 +164,16 @@ export function resolveSitePgEntitlementFromPlans(input: {
 
 export function createPgSitePgQuotaResolver(
   pool: Pool,
-): (userId: number) => Promise<SitePgQuotaEntitlement> {
-  return async (userId: number): Promise<SitePgQuotaEntitlement> => {
+): (userId: number, runner?: Pick<Pool, 'query'>) => Promise<SitePgQuotaEntitlement> {
+  return async (
+    userId: number,
+    runner: Pick<Pool, 'query'> = pool,
+  ): Promise<SitePgQuotaEntitlement> => {
     if (!Number.isSafeInteger(userId) || userId <= 0) {
       return resolveSitePgEntitlementFromPlans({})
     }
     try {
-      const { rows } = await pool.query<{
+      const { rows } = await runner.query<{
         role: string | null
         user_plan_code: string | null
         org_plan_code: string | null
