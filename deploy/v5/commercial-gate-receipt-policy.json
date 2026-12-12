@@ -18,6 +18,14 @@
     { "id": "system-approval-fencing", "script": "scripts/check-v5-system-approval-proofs.ts" },
     { "id": "prompt-privacy-lifecycle", "script": "scripts/check-v5-prompt-privacy-proofs.ts" },
     { "id": "system-executor-fencing", "script": "scripts/check-v5-system-executor-proofs.ts" },
-    { "id": "upload-retention-http", "script": "scripts/check-v5-upload-retention-proof.ts" }
+    { "id": "upload-retention-http", "script": "scripts/check-v5-upload-retention-proof.ts" },
+    { "id": "box-continuation", "script": "scripts/check-v5-box-continuation.ts" },
+    { "id": "box-terminal-unproven", "script": "scripts/check-v5-box-terminal-unproven-probe.ts" },
+    { "id": "grok-cli-compatibility", "script": "scripts/check-v5-grok-cli-compatibility.ts" },
+    { "id": "codex-late-stop-closure", "script": "scripts/check-v5-codex-late-stop-proof.sh" },
+    { "id": "queued-consumer", "script": "scripts/check-v5-queued-consumer.ts" },
+    { "id": "master-incident-proofs", "script": "scripts/check-v5-master-incident-proofs.ts" },
+    { "id": "box-incident-proofs", "script": "scripts/run-v5-box-incident-proofs.mjs" },
+    { "id": "box-longtask", "script": "scripts/check-v5-box-longtask.ts" }
   ]
 }

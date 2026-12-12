@@ -283,10 +283,10 @@ commercial_gate_cache_prepare() { # <exact-sha> <work-tmpdir> <remote-node-ver>
   commercial_gate_cache_reset
   [[ "${DRY:-0}" != 1 ]] || return 0
   [[ -n "${REPO_ROOT:-}" && -n "$tmpdir" && -d "$tmpdir" ]] || return 0
-  # OCV5-962: Optional CI OIDC SLSA signed gate receipt fast-path (default OFF = 0; opt-in = 1).
+  # OCV5-962: CI OIDC SLSA signed gate receipt fast-path (default ON = 1; escape hatch = 0).
   # Fail-closed: any timeout, signature error, policy drift or fork mismatch falls back to local.
   # Target repository is locked to deploy/v5/commercial-gate-receipt-policy.json (no env redirect).
-  if [[ "${OC_V5_CI_GATE_RECEIPTS:-0}" == 1 && "${OC_V5_FORCE_LOCAL_GATES:-0}" != 1 ]]; then
+  if [[ "${OC_V5_CI_GATE_RECEIPTS:-1}" == 1 && "${OC_V5_FORCE_LOCAL_GATES:-0}" != 1 ]]; then
     if [[ -f "$REPO_ROOT/scripts/v5-commercial-gate-receipts.ts" ]] \
       && ci_receipt="$(cd "$REPO_ROOT" && TMPDIR="$tmpdir" \
           OC_V5_CI_GATE_RECEIPTS=1 \
@@ -677,29 +677,60 @@ except BaseException:
 PY
 }
 
-# OCV5-962 (B1): Shared same-tree full-coverage CI evidence verifier for deploy-v5.sh.
-# Mirrors .github/scripts/ci-same-tree-evidence.sh:
-#   1. Target commit and candidate evidence commit share identical git tree SHA;
+# OCV5-962 (B1): Shared same-tree full-coverage CI evidence verifier for deploy-v5.sh & preflight.
+# Mirrors .github/scripts/ci-same-tree-evidence.sh (incl. OCV5-1141 rerun --failed):
+#   1. Target commit's git tree SHA is verified byte-for-byte against the candidate PR run's
+#      ci-tested-tree/tree artifact (supports Squash-merged PR heads not in local git objects);
 #   2. Candidate has a latest completed/success pull_request run of v5-ci.yml (rid, attempt);
 #   3. That run's ci-tested-tree artifact proves tested tree == target_tree, coverage == full,
-#      and (when recorded) run_id == rid & run_attempt == attempt;
+#      run_id == rid, and valid positive run_attempt <= attempt. When art_attempt < attempt
+#      (gh run rerun --failed), verifies latest runs/{rid}/jobs has a single completed/success
+#      tested-tree matching attempts/{art_attempt}/jobs timestamps (since GitHub API marks
+#      inherited jobs with run_attempt=attempt while preserving started_at/completed_at) and
+#      zero skipped/failed non-meta jobs;
 #   4. Every required context from branch protection is completed with conclusion success|neutral
 #      inside THAT EXACT run/attempt's jobs (never skipped, never mingled across older runs).
 commercial_verify_same_tree_ci_evidence() { # <target_sha> <evidence_sha> <required_contexts>
   local target_sha="$1" evidence_sha="$2" required_contexts="$3"
   local workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
-  local target_tree ev_tree latest st concl rid attempt work tested coverage art_rid art_attempt jobs ctx line name jst jconcl dl_rc=0
+  local target_tree latest st concl rid attempt work tested coverage art_rid art_attempt
+  local rerun_jobs_ok="" has_art_jobs="false" ctx ctx_status jst jconcl dl_rc=0
   [[ "$target_sha" =~ ^[0-9a-f]{40}$ && "$evidence_sha" =~ ^[0-9a-f]{40}$ && -n "$required_contexts" ]] || return 1
   target_tree="$(git -C "$REPO_ROOT" rev-parse "${target_sha}^{tree}" 2>/dev/null)" || return 1
-  ev_tree="$(git -C "$REPO_ROOT" rev-parse "${evidence_sha}^{tree}" 2>/dev/null)" || return 1
-  [[ "$target_tree" =~ ^[0-9a-f]{40}$ && "$ev_tree" == "$target_tree" ]] || return 1
+  [[ "$target_tree" =~ ^[0-9a-f]{40}$ ]] || return 1
+
+  _same_tree_fetch_jobs_json() { # <api_path> <dest_file>
+    local api_path="$1" dest="$2" raw
+    raw="$(_ci_gh_api_retry --paginate "$api_path" 2>/dev/null)" || return 1
+    [[ -n "$raw" ]] || return 1
+    jq -s '
+      if length == 0 then error("empty response")
+      elif (all(.[]; type == "object" and (.jobs | type == "array")) | not) then error("invalid jobs page")
+      else
+        ([.[].jobs[]]) as $raw
+        | if any(.[]; has("total_count")) then
+            if (all(.[]; (.total_count | type == "number" and . >= 0 and floor == .)) | not) then error("invalid total_count")
+            elif (.[0].total_count) as $tc | (all(.[]; .total_count == $tc) | not) then error("total_count mismatch across pages")
+            elif ($raw | length) != .[0].total_count then error("incomplete pagination")
+            elif any($raw[]; has("id")) and (
+              (all($raw[]; (.id | type == "number" and . > 0 and floor == .)) | not)
+              or ([$raw[].id] | unique | length) != .[0].total_count
+            ) then error("invalid or duplicate job id across pages")
+            else $raw
+            end
+          else
+            $raw
+          end
+      end
+    ' <<<"$raw" >"$dest" 2>/dev/null
+  }
 
   latest="$(_ci_gh_api_retry "repos/{owner}/{repo}/actions/workflows/${workflow}/runs?head_sha=${evidence_sha}&event=pull_request&per_page=50" \
-    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0) | tostring), ((.run_attempt // 1) | tostring)] | @tsv end')" || return 1
+    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0) | tostring), ((.run_attempt // "missing") | tostring)] | @tsv end')" || return 1
   [[ -n "$latest" ]] || return 1
   IFS=$'\t' read -r st concl rid attempt <<<"$latest"
-  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:最新 pull_request 运行未全绿(${st:-none}/${concl:-none}),拒绝复用" >&2
+  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[1-9][0-9]*$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:最新 pull_request 运行未全绿或缺少合法 run_attempt(${st:-none}/${concl:-none} attempt=${attempt:-missing}),拒绝复用" >&2
     return 1
   fi
 
@@ -718,41 +749,119 @@ commercial_verify_same_tree_ci_evidence() { # <target_sha> <evidence_sha> <requi
   coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
   art_rid="$(tr -d '[:space:]' <"$work/a/run_id" 2>/dev/null || true)"
   art_attempt="$(tr -d '[:space:]' <"$work/a/run_attempt" 2>/dev/null || true)"
-  rm -rf "$work"
 
   if [[ "$tested" != "$target_tree" ]]; then
+    rm -rf "$work"
     echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 目标 tree=$target_tree,拒绝复用" >&2
     return 1
   fi
   if [[ "$coverage" != "full" ]]; then
+    rm -rf "$work"
     echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 为裁剪运行(coverage=${coverage:-missing}),拒绝复用" >&2
     return 1
   fi
-  if [[ -n "$art_rid" && "$art_rid" != "$rid" ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_id=$art_rid ≠ $rid,拒绝复用" >&2
+  if [[ -z "$art_rid" || "$art_rid" != "$rid" ]]; then
+    rm -rf "$work"
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_id=${art_rid:-missing} ≠ $rid,拒绝复用" >&2
     return 1
   fi
-  if [[ -n "$art_attempt" && "$art_attempt" != "$attempt" ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt ≠ $attempt,拒绝复用" >&2
+  if [[ ! "$art_attempt" =~ ^[1-9][0-9]*$ ]]; then
+    rm -rf "$work"
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=${art_attempt:-missing} 非法或缺失,拒绝复用" >&2
     return 1
+  fi
+  if [[ "$art_attempt" != "$attempt" ]]; then
+    if (( art_attempt > attempt )); then
+      rm -rf "$work"
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt > $attempt,拒绝复用" >&2
+      return 1
+    fi
+    if ! _same_tree_fetch_jobs_json "repos/{owner}/{repo}/actions/runs/${rid}/jobs?per_page=100" "$work/latest-jobs.json"; then
+      rm -rf "$work"
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt < $attempt 且无法核验 runs/$rid/jobs 分页完整性,拒绝复用" >&2
+      return 1
+    fi
+    if _same_tree_fetch_jobs_json "repos/{owner}/{repo}/actions/runs/${rid}/attempts/${art_attempt}/jobs?per_page=100" "$work/art-jobs.json"; then
+      has_art_jobs="true"
+    else
+      printf '[]\n' >"$work/art-jobs.json"
+      has_art_jobs="false"
+    fi
+    rerun_jobs_ok="$(jq -n -r \
+      --arg art_att "$art_attempt" \
+      --arg run_att "$attempt" \
+      --arg has_art "$has_art_jobs" \
+      --slurpfile latest_wrap "$work/latest-jobs.json" \
+      --slurpfile art_wrap "$work/art-jobs.json" '
+        ($latest_wrap[0] // []) as $jobs
+        | ($art_wrap[0] // []) as $art_jobs
+        | ([$jobs[] | select(.name == "tested-tree")]) as $cur_tt_all
+        | ($jobs | type == "array" and length > 0)
+        and ($cur_tt_all | length == 1)
+        and ($cur_tt_all[0] as $cur_tt |
+          $cur_tt.status == "completed"
+          and $cur_tt.conclusion == "success"
+          and (
+            if $has_art == "true" then
+              ($art_jobs | type == "array" and length > 0)
+              and ([$art_jobs[] | select(.name == "tested-tree")] as $art_tt_all |
+                ($art_tt_all | length == 1)
+                and ($art_tt_all[0] as $art_tt |
+                  $art_tt.status == "completed"
+                  and $art_tt.conclusion == "success"
+                  and ((($art_tt.run_attempt // "") | tostring) == $art_att)
+                  and ($art_tt.started_at | type == "string" and length > 0)
+                  and ($art_tt.completed_at | type == "string" and length > 0)
+                  and (
+                    ((($cur_tt.run_attempt // "") | tostring) == $art_att)
+                    or ((($cur_tt.run_attempt // "") | tostring) == $run_att)
+                  )
+                  and $cur_tt.started_at == $art_tt.started_at
+                  and $cur_tt.completed_at == $art_tt.completed_at
+                )
+              )
+            else
+              ((($cur_tt.run_attempt // "") | tostring) == $art_att)
+            end
+          )
+        )
+        and ([$jobs[] | select(.name != "same-tree-evidence" and .name != "tested-tree")] | length > 0)
+        and ([$jobs[] | select(.name != "same-tree-evidence") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral"))] | length == 0)
+      ' 2>/dev/null || echo false)"
+    if [[ "$rerun_jobs_ok" != "true" ]]; then
+      rm -rf "$work"
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt < $attempt 且无法核验 rerun --failed tested-tree 与全部非 skip job 绿态,拒绝复用" >&2
+      return 1
+    fi
   fi
 
-  jobs="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/actions/runs/${rid}/attempts/${attempt}/jobs" \
-    --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
-  [[ -n "$jobs" ]] || return 1
+  if ! _same_tree_fetch_jobs_json "repos/{owner}/{repo}/actions/runs/${rid}/attempts/${attempt}/jobs" "$work/attempt-jobs.json"; then
+    rm -rf "$work"
+    return 1
+  fi
   while IFS= read -r ctx; do
     [[ -n "$ctx" ]] || continue
-    line="$(awk -F'\t' -v n="$ctx" '$1==n{print; exit}' <<<"$jobs")"
-    if [[ -z "$line" ]]; then
+    ctx_status="$(jq -r --arg n "$ctx" '
+      [.[] | select(.name == $n)] as $matches
+      | if ($matches | length) == 0 then "MISSING"
+        elif any($matches[]; .status != "completed" or (.conclusion != "success" and .conclusion != "neutral")) then
+          ($matches[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral")) | "BAD\t\(.status // "")\t\(.conclusion // "")")
+        else "OK"
+        end
+    ' "$work/attempt-jobs.json" 2>/dev/null | head -n 1)"
+    if [[ "$ctx_status" == "MISSING" || -z "$ctx_status" ]]; then
+      rm -rf "$work"
       echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 缺失必需 job '$ctx',拒绝复用" >&2
       return 1
     fi
-    IFS=$'\t' read -r name jst jconcl <<<"$line"
-    if [[ "$jst" != completed || ! "$jconcl" =~ ^(success|neutral)$ ]]; then
+    if [[ "$ctx_status" != "OK" ]]; then
+      IFS=$'\t' read -r _ jst jconcl <<<"$ctx_status"
+      rm -rf "$work"
       echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 必需 job '$ctx' 状态异常(${jst}/${jconcl}),拒绝复用" >&2
       return 1
     fi
   done <<<"$required_contexts"
+  rm -rf "$work"
   return 0
 }
 

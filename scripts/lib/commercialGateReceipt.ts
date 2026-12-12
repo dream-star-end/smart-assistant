@@ -126,10 +126,49 @@ function validIdentity(i: Identity): void {
   assert.ok(Number.isSafeInteger(i.runAttempt) && i.runAttempt > 0, 'invalid run attempt')
 }
 
+export interface GateOutcome {
+  outcome: string
+  conclusion: string
+}
+
+export interface GateJobNeed {
+  result?: unknown
+  outputs?: { gate_results?: unknown }
+}
+
+export function mergeJobGateOutcomes(
+  needs: Record<string, GateJobNeed>,
+): Record<string, GateOutcome> {
+  const entries = Object.entries(needs)
+  assert.ok(entries.length > 0, 'nonempty gate job needs required')
+  const merged: Record<string, GateOutcome> = {}
+  for (const [jobId, job] of entries) {
+    assert.equal(job?.result, 'success', `gate job did not succeed: ${jobId}`)
+    const rawResults = job?.outputs?.gate_results
+    assert.ok(typeof rawResults === 'string', `missing gate_results output for job: ${jobId}`)
+    const parsed: unknown = JSON.parse(rawResults)
+    assert.ok(
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed),
+      `invalid gate_results payload for job: ${jobId}`,
+    )
+    const stepEntries = Object.entries(parsed as Record<string, unknown>)
+    assert.ok(stepEntries.length > 0, `empty gate_results payload for job: ${jobId}`)
+    for (const [stepId, rawStep] of stepEntries) {
+      assert.ok(stepId.startsWith('gate_'), `unexpected non-gate step in ${jobId}: ${stepId}`)
+      assert.ok(!(stepId in merged), `duplicate gate step across jobs: ${stepId}`)
+      const step = rawStep as Partial<GateOutcome>
+      assert.ok(typeof step?.outcome === 'string', `invalid outcome for ${stepId}`)
+      assert.ok(typeof step?.conclusion === 'string', `invalid conclusion for ${stepId}`)
+      merged[stepId] = { outcome: step.outcome, conclusion: step.conclusion }
+    }
+  }
+  return merged
+}
+
 export function makeReceipt(
   i: Identity,
   data: PolicyInputs,
-  outcomes: Record<string, { outcome: string; conclusion: string }>,
+  outcomes: Record<string, GateOutcome>,
 ): Receipt {
   validIdentity(i)
   assert.equal(i.repository, data.repository, 'receipt repository must match policy repository')
