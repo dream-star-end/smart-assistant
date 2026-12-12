@@ -1,0 +1,207 @@
+/**
+ * Adapter that bridges Media Studio's director / visual-QA runner (`GrokRunner` in `visionProxy.ts`)
+ * onto the existing master-side Antigravity driver (`makeAntigravityDriver`), enabling flagship
+ * Gemini 4 Neon (`antigravity-gemini-4-neon`) execution with:
+ *   - official Gemini API-key pool or Antigravity OAuth account pool + per-account egress proxy
+ *   - real SSE text streaming (`onDelta`) and base64 image understanding (`inlineData`)
+ *   - disjoint `GrokVisionUsage` conversion (never double-counting `thoughtsTokens` on settle)
+ */
+
+import { antigravityModelCoolingUntil } from '../../account-pool/antigravityModelCooldown.js'
+import { pickAntigravityAccount } from '../../account-pool/antigravityPool.js'
+import { apiKeyPoolShouldQuery } from '../../account-pool/apiKeyPool.js'
+import { ResponsesDeltaError } from '../../grok/responsesStream.js'
+import {
+  type AntigravityDirectorInput,
+  type AntigravityDirectorResult,
+  GrokRunError,
+  type GrokVisionUsage,
+} from '../../grok/visionProxy.js'
+import type { CanonicalContentPart, CanonicalRequest, CanonicalUsage } from './canonicalIr/index.js'
+import {
+  type AntigravityDriverDeps,
+  makeAntigravityDriver,
+} from './externalGateway/drivers/antigravityDriver.js'
+
+/**
+ * Gemini 4 Neon is a thinking model whose thoughts count against `maxOutputTokens`.
+ * Reserve enough room for both internal reasoning and multi-shot JSON storyboards / QA verdicts.
+ */
+const ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS = 8_192
+
+export interface AntigravityDirectorAdapterDeps {
+  clientSecret: () => string
+  driver?: ReturnType<typeof makeAntigravityDriver>
+  driverDeps?: Omit<AntigravityDriverDeps, 'clientSecret'>
+  pickAccount?: typeof pickAntigravityAccount
+  modelCoolingUntil?: typeof antigravityModelCoolingUntil
+  apiKeyPoolShouldQueryFn?: typeof apiKeyPoolShouldQuery
+}
+
+export interface AntigravityDirectorAdapter {
+  hasAntigravityDirectorAccount: (canonicalModel: string) => Promise<boolean>
+  runAntigravityDirector: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>
+}
+
+/**
+ * Converts `CanonicalUsage` (where `outputTokens = candidates + thoughts`) into the disjoint
+ * `GrokVisionUsage` counters expected by `settleDurableCodexBilling` (which adds
+ * `reasoning_output_tokens` back onto `output_tokens`).
+ */
+export function canonicalUsageToGrokVisionUsage(usage: Partial<CanonicalUsage>): GrokVisionUsage {
+  const inputTokens = Math.max(0, Math.trunc(usage.inputTokens ?? 0))
+  const totalOutput = Math.max(0, Math.trunc(usage.outputTokens ?? 0))
+  const thoughts = Math.min(Math.max(0, Math.trunc(usage.thoughtsTokens ?? 0)), totalOutput)
+  const cacheRead = Math.max(0, Math.trunc(usage.cacheReadTokens ?? 0))
+  const cacheWrite = Math.max(0, Math.trunc(usage.cacheWriteTokens ?? 0))
+  return {
+    input_tokens: inputTokens,
+    output_tokens: totalOutput - thoughts,
+    reasoning_output_tokens: thoughts,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
+  }
+}
+
+export function createAntigravityDirectorAdapter(
+  deps: AntigravityDirectorAdapterDeps,
+): AntigravityDirectorAdapter {
+  const driver =
+    deps.driver ??
+    makeAntigravityDriver({
+      clientSecret: deps.clientSecret,
+      ...(deps.driverDeps ?? {}),
+    })
+  const pickAccount = deps.pickAccount ?? pickAntigravityAccount
+  const modelCoolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
+  const shouldQueryGeminiKeys = deps.apiKeyPoolShouldQueryFn ?? apiKeyPoolShouldQuery
+
+  async function hasAntigravityDirectorAccount(canonicalModel: string): Promise<boolean> {
+    if (shouldQueryGeminiKeys('gemini')) return true
+    if (!deps.clientSecret().trim()) return false
+    const picked = await pickAccount({
+      modelId: canonicalModel,
+      skip: async (aid) =>
+        (await modelCoolingUntil(aid, canonicalModel).catch(() => null)) !== null,
+    }).catch(() => null)
+    return picked !== null
+  }
+
+  async function runAntigravityDirector(
+    input: AntigravityDirectorInput,
+  ): Promise<AntigravityDirectorResult> {
+    input.signal?.throwIfAborted()
+    const content: CanonicalContentPart[] = []
+    if (input.image) {
+      content.push({
+        type: 'image',
+        mediaType: input.image.mediaType,
+        data: input.image.data,
+      })
+    }
+    content.push({ type: 'text', text: input.prompt })
+
+    const canonicalRequest: CanonicalRequest = {
+      model: input.canonicalModel,
+      system: [],
+      messages: [{ role: 'user', content }],
+      tools: [],
+      stream: true,
+      maxTokens: ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS,
+      thinking: { enabled: true, effort: 'medium' },
+    }
+
+    const res = await driver({
+      requestId: input.requestId,
+      userId: input.userId,
+      apiKeyId: null,
+      canonicalModel: input.canonicalModel,
+      publicModel: input.canonicalModel,
+      upstreamModel: input.upstreamModel,
+      providerId: 'antigravity',
+      engine: 'antigravity',
+      inboundProtocol: 'gemini',
+      canonicalRequest,
+      rawBody: {},
+      stream: true,
+      signal: input.signal,
+      logger: input.logger,
+    })
+
+    if (!res.ok) {
+      if (res.code === 'ANTIGRAVITY_NOT_CONFIGURED' || res.code === 'UPSTREAM_POOL_UNAVAILABLE') {
+        throw new GrokRunError(503, 'GROK_VISION_MODEL_UNAVAILABLE', res.message)
+      }
+      if (res.status === 429) {
+        throw new GrokRunError(429, 'RATE_LIMITED', res.message)
+      }
+      throw new GrokRunError(502, 'GROK_UPSTREAM_ERROR', res.message)
+    }
+
+    let text = ''
+    let lastUsage: Partial<CanonicalUsage> | null = null
+
+    if (res.mode === 'canonical_response') {
+      try {
+        for (const part of res.response.content) {
+          if (part.type === 'text' && part.text) {
+            text += part.text
+            if (input.onDelta) {
+              try {
+                await input.onDelta(part.text)
+              } catch (err) {
+                throw new ResponsesDeltaError(err)
+              }
+            }
+          }
+        }
+        lastUsage = res.response.usage
+      } finally {
+        await res.cleanup?.()
+      }
+    } else {
+      try {
+        for await (const ev of res.events) {
+          input.signal?.throwIfAborted()
+          if (ev.type === 'error') {
+            throw new GrokRunError(502, 'GROK_UPSTREAM_ERROR', ev.message)
+          }
+          if (ev.type === 'text_delta' && ev.text) {
+            text += ev.text
+            if (input.onDelta) {
+              try {
+                await input.onDelta(ev.text)
+              } catch (err) {
+                throw new ResponsesDeltaError(err)
+              }
+            }
+          } else if (ev.type === 'usage') {
+            lastUsage = { ...(lastUsage ?? {}), ...ev.usage }
+          } else if (ev.type === 'message_end' && ev.usage) {
+            lastUsage = { ...(lastUsage ?? {}), ...ev.usage }
+          }
+        }
+      } finally {
+        await res.cleanup?.()
+      }
+    }
+
+    input.signal?.throwIfAborted()
+    const answer = text.trim()
+    if (!answer) {
+      throw new GrokRunError(502, 'GROK_BAD_RESPONSE', 'antigravity director returned no text')
+    }
+    if (!lastUsage) {
+      throw new GrokRunError(502, 'GROK_BAD_RESPONSE', 'antigravity director returned no usage')
+    }
+    return {
+      text: answer,
+      usage: canonicalUsageToGrokVisionUsage(lastUsage),
+    }
+  }
+
+  return {
+    hasAntigravityDirectorAccount,
+    runAntigravityDirector,
+  }
+}

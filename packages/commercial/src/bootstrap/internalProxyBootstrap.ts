@@ -35,6 +35,7 @@ import type { ControlListener } from "../deploy/controlListener.js";
 import {
   GROK_VISION_PATH,
   grokRunMaxCost,
+  listAvailableDirectorModels,
   makeGrokRunner,
   makeGrokVisionHandler,
   resettleGrokRun,
@@ -68,6 +69,10 @@ import {
   assertPlatformDefaultModelConfigured,
   staticProviderKeysFromConfig,
 } from "../http/proxy/staticProviderMeta.js";
+import {
+  createAntigravityDirectorAdapter,
+  type AntigravityDirectorAdapter,
+} from "../http/proxy/antigravityDirectorAdapter.js";
 import { sendJson } from "../http/util.js";
 import { rootLogger } from "../logging/logger.js";
 import {
@@ -98,6 +103,71 @@ export {
   bootstrapExternalApiKeyProxy,
   bootstrapExternalMtlsListener,
 } from "./proxy/externalApiListeners.js";
+
+function wireStudioOrchestrator(
+  deps: InternalProxyBootstrapDeps,
+  modelCatalogForProxy: ReturnType<typeof peekModelCatalogCache> | undefined,
+  visionStaticProviderKeys: ReturnType<typeof staticProviderKeysFromConfig>,
+  antigravityDirector: AntigravityDirectorAdapter,
+): void {
+  if (!deps.studioHttp) return;
+  const studioGrokCatalog = {
+    async assertFresh() {
+      const cache = modelCatalogForProxy ?? peekModelCatalogCache();
+      if (!cache) throw new Error("GROK_VISION_CATALOG_UNAVAILABLE");
+      return cache.assertFresh();
+    },
+  };
+  const resolveStaticApiKey = async (
+    providerId: Parameters<typeof selectApiKey>[0],
+    userId: bigint,
+  ) => {
+    const picked = await selectApiKey(providerId, `studio:u:${userId.toString()}`, undefined, {
+      userId,
+    });
+    return picked?.apiKey ?? null;
+  };
+  const studioDirectorDeps = {
+    staticProviderKeys: visionStaticProviderKeys,
+    resolveStaticApiKey,
+    apiKeyPoolHasMembers: (providerId: Parameters<typeof apiKeyPoolHasMembers>[0]) =>
+      apiKeyPoolHasMembers(providerId),
+    ...antigravityDirector,
+  };
+  deps.studioHttp.directorModels = (user) =>
+    listAvailableDirectorModels(
+      {
+        catalog: studioGrokCatalog,
+        loadUserModelAuthz: deps.loadUserModelAuthz,
+        ...studioDirectorDeps,
+      },
+      BigInt(user.id),
+    );
+  deps.setStopStudioOrchestrator(
+    startStudioOrchestrator({
+      cfg: deps.cfg,
+      pool: getPool(),
+      studio: deps.studioHttp,
+      museHub: deps.museHub,
+      push: (uid, frame) => deps.studioPushRef.current(uid, frame),
+      grok: makeGrokRunner({
+        getPool,
+        preCheckRedis: deps.preCheckRedis,
+        pricing: deps.pricing,
+        catalog: studioGrokCatalog,
+        loadUserModelAuthz: deps.loadUserModelAuthz,
+        recordStatus: makeGrokRelayHealthRecorder({ health: deps.healthTracker }),
+        ...studioDirectorDeps,
+      }),
+      grokMaxCost: (model) => grokRunMaxCost(studioGrokCatalog, model),
+      grokResettle: (i) =>
+        resettleGrokRun(
+          { getPool, preCheckRedis: deps.preCheckRedis, pricing: deps.pricing },
+          { ...i, containerId: null, durationMs: 0 },
+        ),
+    })?.stop,
+  );
+}
 
 export async function bootstrapInternalProxyAndListeners(
   deps: InternalProxyBootstrapDeps,
@@ -186,6 +256,9 @@ export async function bootstrapInternalProxyAndListeners(
 
       const grokWebSearchHandler: GrokWebSearchHandler = makeGrokWebSearchHandler({ identityRepo });
       const visionStaticProviderKeys = staticProviderKeysFromConfig(deps.cfg);
+      const antigravityDirector = createAntigravityDirectorAdapter({
+        clientSecret: () => deps.cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
+      });
       const grokVisionHandler: GrokVisionHandler = makeGrokVisionHandler({
         identityRepo,
         getPool,
@@ -209,39 +282,9 @@ export async function bootstrapInternalProxyAndListeners(
           return picked?.apiKey ?? null;
         },
         apiKeyPoolHasMembers: (providerId) => apiKeyPoolHasMembers(providerId),
+        ...antigravityDirector,
       });
-      if (deps.studioHttp) {
-        const studioGrokCatalog = {
-          async assertFresh() {
-            const cache = modelCatalogForProxy ?? peekModelCatalogCache();
-            if (!cache) throw new Error("GROK_VISION_CATALOG_UNAVAILABLE");
-            return cache.assertFresh();
-          },
-        };
-        deps.setStopStudioOrchestrator(
-          startStudioOrchestrator({
-            cfg: deps.cfg,
-            pool: getPool(),
-            studio: deps.studioHttp,
-            museHub: deps.museHub,
-            push: (uid, frame) => deps.studioPushRef.current(uid, frame),
-            grok: makeGrokRunner({
-              getPool,
-              preCheckRedis: deps.preCheckRedis,
-              pricing: deps.pricing,
-              catalog: studioGrokCatalog,
-              loadUserModelAuthz: deps.loadUserModelAuthz,
-              recordStatus: makeGrokRelayHealthRecorder({ health: deps.healthTracker }),
-            }),
-            grokMaxCost: (model) => grokRunMaxCost(studioGrokCatalog, model),
-            grokResettle: (i) =>
-              resettleGrokRun(
-                { getPool, preCheckRedis: deps.preCheckRedis, pricing: deps.pricing },
-                { ...i, containerId: null, durationMs: 0 },
-              ),
-          })?.stop,
-        );
-      }
+      wireStudioOrchestrator(deps, modelCatalogForProxy, visionStaticProviderKeys, antigravityDirector);
 
       const relayRoutes = assembleInternalRelayRoutes(deps, shared);
       const grokRelayHandler = deps.createGrokRelayHandler(identityRepo);

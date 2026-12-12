@@ -28,6 +28,7 @@ import {
 } from '../../../lib/studio/api'
 import { formatCredits } from '../../../lib/studio/format'
 import type {
+  DirectorModelOption,
   MediaKind,
   ProvidersView,
   StudioAspect,
@@ -51,29 +52,42 @@ const PLAN_ROWS: Array<{ kind: MediaKind; label: string; icon: ReactNode }> = [
 
 function DirectorModel(props: {
   saving: boolean
-  current: string
+  selected: string | null
+  directorModels?: DirectorModelOption[]
   models: PublicModel[]
   onPick: (id: string) => void
 }) {
-  const ids = ['grok-build', ...props.models.map((m) => m.id)]
-  if (!ids.includes(props.current)) ids.push(props.current)
-  const options = [...new Set(ids)]
+  const fromServer = props.directorModels && props.directorModels.length > 0 ? props.directorModels : null
+  const baseOptions: DirectorModelOption[] = fromServer
+    ? fromServer
+    : [
+        { id: 'grok-build', label: 'grok-build' },
+        ...props.models.map((m) => ({ id: m.id, label: m.id })),
+      ]
+  const deduped = new Map<string, string>()
+  for (const opt of baseOptions) {
+    if (!deduped.has(opt.id)) deduped.set(opt.id, opt.label)
+  }
+  const defaultId = baseOptions[0]?.id ?? 'grok-build'
+  const current = props.selected || defaultId
+  if (!deduped.has(current)) deduped.set(current, current)
+  const options = [...deduped.entries()]
   return (
     <div style={{ marginTop: 12 }}>
       <div className="st-label">导演模型</div>
       <div className="st-cap" style={{ margin: '6px 0 8px' }}>
-        分镜、批注理解和画面质检用这个模型，按它的价格从你的账户扣费。默认 grok-build。
+        分镜、批注理解和画面质检用这个模型，按它的价格从你的账户扣费。默认 {defaultId}。
       </div>
       <Select
         aria-label="导演模型"
         inputSize="sm"
         disabled={props.saving}
-        value={props.current}
+        value={current}
         onValueChange={props.onPick}
         className="max-w-[360px]"
-        options={options.map((id) => ({
+        options={options.map(([id, label]) => ({
           value: id,
-          label: id === 'grok-build' ? 'grok-build（默认）' : id,
+          label: id === defaultId ? `${label}（默认）` : label,
         }))}
       />
     </div>
@@ -573,11 +587,12 @@ export function BriefPage(props: {
           </div>
           <DirectorModel
             saving={saving}
-            current={
+            selected={
               typeof project.settings.directorModel === 'string' && project.settings.directorModel
                 ? project.settings.directorModel
-                : 'grok-build'
+                : null
             }
+            directorModels={providers.directorModels}
             models={grokModels}
             onPick={(id) => void save({ directorModel: id })}
           />

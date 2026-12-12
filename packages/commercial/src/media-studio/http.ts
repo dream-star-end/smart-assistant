@@ -55,6 +55,26 @@ export interface StudioHttpDeps {
   orchestrator?: OrchestratorApi
   /** OCV5-591 A2-1c: the compose sandbox (OCV5-588), when OC_STUDIO_FFMPEG_IMAGE_ID is set. */
   compose?: ComposeRunnerLike
+  /** Available director models for this user (Grok + flagship static vision fallbacks). */
+  directorModels?: (user: { id: string; role?: string }) => Promise<Array<{ id: string; label: string }>>
+}
+
+async function describeProvidersResponse(
+  studio: StudioHttpDeps,
+  user: { id: string; role?: string },
+): Promise<Record<string, unknown>> {
+  const base = studio.providers?.describe(user) ?? {
+    kinds: MEDIA_KINDS.map((kind) => ({
+      kind,
+      state: 'unconfigured',
+      reason: 'NO_PROVIDER',
+      providers: [],
+    })),
+  }
+  const directorModels = studio.directorModels
+    ? await studio.directorModels(user).catch(() => undefined)
+    : undefined
+  return directorModels ? { ...base, directorModels } : { ...base }
 }
 
 const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
@@ -221,18 +241,7 @@ export async function dispatchStudioRoute(
   }
 
   if (path === '/providers' && method === 'GET') {
-    sendJson(
-      res,
-      200,
-      studio.providers?.describe(user) ?? {
-        kinds: MEDIA_KINDS.map((kind) => ({
-          kind,
-          state: 'unconfigured',
-          reason: 'NO_PROVIDER',
-          providers: [],
-        })),
-      },
-    )
+    sendJson(res, 200, await describeProvidersResponse(studio, user))
     return
   }
 

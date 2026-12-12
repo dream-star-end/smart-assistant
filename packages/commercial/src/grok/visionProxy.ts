@@ -23,6 +23,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  ANTIGRAVITY_DEFAULT_STRONG_MODEL,
   GROK_VISION_PATH,
   findRouteProviderForModel,
   grokExecutionUpstream,
@@ -80,8 +81,14 @@ export const GROK_VISION_UPSTREAM = "https://cli-chat-proxy.grok.com/v1/response
 /** Product model the vision backend runs on and is billed as. */
 export const GROK_VISION_MODEL = "grok-build";
 /**
- * Flagship vision models allowed for automatic failover when `grok-build` is unavailable
- * (e.g. selfhost with `grokEnabled: false` or no active Grok account). Ordered by capability;
+ * Flagship Antigravity vision models allowed as director/vision models (both explicit selection
+ * and primary automatic failover when `grok-build` is unavailable, prioritized before static-key
+ * fallbacks). Weak/flash/free models must never be added here.
+ */
+export const FALLBACK_FLAGSHIP_ANTIGRAVITY_MODELS = [ANTIGRAVITY_DEFAULT_STRONG_MODEL] as const;
+/**
+ * Flagship static-key vision models allowed as secondary automatic failover when neither
+ * `grok-build` nor an Antigravity flagship model is available. Ordered by capability;
  * weak/flash/free models must never be added here.
  */
 export const FALLBACK_FLAGSHIP_VISION_MODELS = ["k3.1-pro", "kimi-k3", "k3-256k"] as const;
@@ -174,6 +181,27 @@ export interface GrokVisionHandlerDeps {
   resolveStaticApiKey?: (providerId: StaticProviderId, userId: bigint) => Promise<string | null>;
   /** Reports whether the provider's API-key pool has any members (disabled/cooling included). */
   apiKeyPoolHasMembers?: (providerId: StaticProviderId) => boolean;
+  /** Optional Antigravity director/vision executor (e.g. antigravity-gemini-4-neon). */
+  runAntigravityDirector?: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>;
+  /** Reports whether at least one selectable Antigravity account/key can serve this model. */
+  hasAntigravityDirectorAccount?: (canonicalModel: string) => Promise<boolean>;
+}
+
+export interface AntigravityDirectorInput {
+  userId: bigint;
+  requestId: string;
+  canonicalModel: string;
+  upstreamModel: string;
+  prompt: string;
+  image?: { mediaType: VisionMediaType; data: string };
+  onDelta?: (delta: string) => Promise<void>;
+  signal?: AbortSignal;
+  logger?: Logger;
+}
+
+export interface AntigravityDirectorResult {
+  text: string;
+  usage: GrokVisionUsage;
 }
 
 export type GrokVisionHandler = (
@@ -401,55 +429,237 @@ function anthropicVisionHeaders(spec: StaticKeyProviderSpec, apiKey: string): Re
   };
 }
 
-async function resolveFlagshipStaticVisionFallback(
-  snapshot: ModelCatalogSnapshot,
-  scope: ReturnType<typeof scopeFromAuthz>,
-  billTo: "user" | "platform",
-  userId: bigint,
-  deps: Pick<GrokVisionHandlerDeps, "staticProviderKeys" | "resolveStaticApiKey" | "apiKeyPoolHasMembers">,
-): Promise<{
+type StaticVisionTarget = {
   canonical: string;
   upstreamModel: string;
   spec: StaticKeyProviderSpec;
   apiKey: string;
-} | null> {
-  if (!deps.staticProviderKeys && !deps.resolveStaticApiKey) return null;
-  for (const candidate of FALLBACK_FLAGSHIP_VISION_MODELS) {
-    const canonical = snapshot.aliasToCanonical(candidate);
-    let descriptor: ReturnType<ModelCatalogSnapshot["resolve"]>;
-    try {
-      descriptor = snapshot.resolve(canonical);
-    } catch {
-      continue;
-    }
-    if (!descriptor || descriptor.capabilityProfile.supportsVision !== true) continue;
-    if (!snapshot.canUseModel(scope, canonical)) continue;
-    if (billTo === "user" && !snapshot.billingPricingFor(canonical)) continue;
-    const spec = findRouteProviderForModel(canonical);
-    if (!spec || spec.supportsVision !== true) continue;
-    let apiKey = "";
-    if (deps.resolveStaticApiKey) {
-      const pooled = await deps.resolveStaticApiKey(spec.id, userId).catch(() => null);
-      if (pooled && pooled.trim()) {
-        apiKey = pooled.trim();
-      } else if (deps.apiKeyPoolHasMembers?.(spec.id) === true) {
-        // Pool has members (including any imported env key) but none are usable (disabled/cooling):
-        // never fall back to staticProviderKeys, which would bypass admin disable/cooldown policy.
-        continue;
-      }
-    }
-    if (!apiKey) {
-      apiKey = (deps.staticProviderKeys?.[spec.id] ?? "").trim();
-    }
-    if (!apiKey) continue;
-    return {
+};
+
+type AntigravityVisionTarget = {
+  canonical: string;
+  upstreamModel: string;
+};
+
+type StaticVisionCandidateResult =
+  | { status: "ok"; target: StaticVisionTarget }
+  | { status: "unauthorized" }
+  | { status: "unavailable" };
+
+type AntigravityVisionCandidateResult =
+  | { status: "ok"; target: AntigravityVisionTarget }
+  | { status: "unauthorized" }
+  | { status: "unavailable" };
+
+const FLAGSHIP_ANTIGRAVITY_VISION_SET: ReadonlySet<string> = new Set(
+  FALLBACK_FLAGSHIP_ANTIGRAVITY_MODELS,
+);
+const FLAGSHIP_STATIC_VISION_SET: ReadonlySet<string> = new Set(FALLBACK_FLAGSHIP_VISION_MODELS);
+
+type FlagshipFallbackDeps = Pick<
+  GrokVisionHandlerDeps,
+  | "staticProviderKeys"
+  | "resolveStaticApiKey"
+  | "apiKeyPoolHasMembers"
+  | "runAntigravityDirector"
+  | "hasAntigravityDirectorAccount"
+>;
+
+async function resolveAntigravityVisionCandidate(
+  snapshot: ModelCatalogSnapshot,
+  scope: ReturnType<typeof scopeFromAuthz>,
+  billTo: "user" | "platform",
+  candidate: string,
+  deps: Pick<GrokVisionHandlerDeps, "runAntigravityDirector" | "hasAntigravityDirectorAccount">,
+): Promise<AntigravityVisionCandidateResult> {
+  if (!deps.runAntigravityDirector) return { status: "unavailable" };
+  const canonical = snapshot.aliasToCanonical(candidate);
+  let descriptor: ReturnType<ModelCatalogSnapshot["resolve"]>;
+  try {
+    descriptor = snapshot.resolve(canonical);
+  } catch {
+    return { status: "unavailable" };
+  }
+  if (
+    !descriptor ||
+    descriptor.engine !== "antigravity" ||
+    descriptor.capabilityProfile.supportsVision !== true
+  ) {
+    return { status: "unavailable" };
+  }
+  if (!snapshot.canUseModel(scope, canonical)) return { status: "unauthorized" };
+  if (billTo === "user" && !snapshot.billingPricingFor(canonical)) return { status: "unavailable" };
+  if (deps.hasAntigravityDirectorAccount) {
+    const hasAccount = await deps.hasAntigravityDirectorAccount(canonical).catch(() => false);
+    if (!hasAccount) return { status: "unavailable" };
+  }
+  return {
+    status: "ok",
+    target: {
       canonical,
-      upstreamModel: descriptor.upstreamModelId,
+      upstreamModel: descriptor.upstreamModelId || canonical,
+    },
+  };
+}
+
+async function resolveStaticVisionCandidate(
+  snapshot: ModelCatalogSnapshot,
+  scope: ReturnType<typeof scopeFromAuthz>,
+  billTo: "user" | "platform",
+  userId: bigint,
+  candidate: string,
+  deps: Pick<GrokVisionHandlerDeps, "staticProviderKeys" | "resolveStaticApiKey" | "apiKeyPoolHasMembers">,
+): Promise<StaticVisionCandidateResult> {
+  if (!deps.staticProviderKeys && !deps.resolveStaticApiKey) return { status: "unavailable" };
+  const canonical = snapshot.aliasToCanonical(candidate);
+  let descriptor: ReturnType<ModelCatalogSnapshot["resolve"]>;
+  try {
+    descriptor = snapshot.resolve(canonical);
+  } catch {
+    return { status: "unavailable" };
+  }
+  if (!descriptor || descriptor.capabilityProfile.supportsVision !== true) {
+    return { status: "unavailable" };
+  }
+  if (!snapshot.canUseModel(scope, canonical)) return { status: "unauthorized" };
+  if (billTo === "user" && !snapshot.billingPricingFor(canonical)) return { status: "unavailable" };
+  const spec = findRouteProviderForModel(canonical);
+  if (!spec || spec.supportsVision !== true) return { status: "unavailable" };
+  let apiKey = "";
+  if (deps.resolveStaticApiKey) {
+    const pooled = await deps.resolveStaticApiKey(spec.id, userId).catch(() => null);
+    if (pooled && pooled.trim()) {
+      apiKey = pooled.trim();
+    } else if (deps.apiKeyPoolHasMembers?.(spec.id) === true) {
+      // Pool has members (including any imported env key) but none are usable (disabled/cooling):
+      // never fall back to staticProviderKeys, which would bypass admin disable/cooldown policy.
+      return { status: "unavailable" };
+    }
+  }
+  if (!apiKey) {
+    apiKey = (deps.staticProviderKeys?.[spec.id] ?? "").trim();
+  }
+  if (!apiKey) return { status: "unavailable" };
+  return {
+    status: "ok",
+    target: {
+      canonical,
+      upstreamModel: descriptor.upstreamModelId || canonical,
       spec,
       apiKey,
-    };
+    },
+  };
+}
+
+type FlagshipFallbackTarget =
+  | { kind: "antigravity"; target: AntigravityVisionTarget }
+  | { kind: "static"; target: StaticVisionTarget };
+
+async function resolveFlagshipVisionFallback(
+  snapshot: ModelCatalogSnapshot,
+  scope: ReturnType<typeof scopeFromAuthz>,
+  billTo: "user" | "platform",
+  userId: bigint,
+  deps: FlagshipFallbackDeps,
+): Promise<FlagshipFallbackTarget | null> {
+  if (deps.runAntigravityDirector) {
+    for (const candidate of FALLBACK_FLAGSHIP_ANTIGRAVITY_MODELS) {
+      const resolved = await resolveAntigravityVisionCandidate(snapshot, scope, billTo, candidate, deps);
+      if (resolved.status === "ok") return { kind: "antigravity", target: resolved.target };
+    }
+  }
+  if (deps.staticProviderKeys || deps.resolveStaticApiKey) {
+    for (const candidate of FALLBACK_FLAGSHIP_VISION_MODELS) {
+      const resolved = await resolveStaticVisionCandidate(snapshot, scope, billTo, userId, candidate, deps);
+      if (resolved.status === "ok") return { kind: "static", target: resolved.target };
+    }
   }
   return null;
+}
+
+export interface StudioDirectorModelOption {
+  id: string;
+  label: string;
+}
+
+/**
+ * Lists director models currently usable by this user (active Grok models, flagship Antigravity
+ * models such as Gemini 4 Neon, and available flagship static vision models). Used by
+ * /api/studio/providers so the UI mirrors actual runner support.
+ */
+export async function listAvailableDirectorModels(
+  deps: Pick<
+    GrokVisionHandlerDeps,
+    | "catalog"
+    | "loadUserModelAuthz"
+    | "staticProviderKeys"
+    | "resolveStaticApiKey"
+    | "apiKeyPoolHasMembers"
+    | "runAntigravityDirector"
+    | "hasAntigravityDirectorAccount"
+  >,
+  userId: bigint,
+): Promise<StudioDirectorModelOption[]> {
+  let snapshot: ModelCatalogSnapshot;
+  try {
+    snapshot = await deps.catalog.assertFresh();
+  } catch {
+    return [];
+  }
+  let scope: ReturnType<typeof scopeFromAuthz>;
+  try {
+    scope = scopeFromAuthz(userId, await deps.loadUserModelAuthz(userId, snapshot.securityEpoch));
+  } catch {
+    return [];
+  }
+  const out: StudioDirectorModelOption[] = [];
+  const seen = new Set<string>();
+  const userRows = snapshot.listForUser(scope);
+  const grokRows = userRows
+    .filter((r) => r.engine === "grok")
+    .sort((a, b) => (a.modelId === GROK_VISION_MODEL ? -1 : b.modelId === GROK_VISION_MODEL ? 1 : 0));
+  for (const row of grokRows) {
+    if (seen.has(row.modelId)) continue;
+    seen.add(row.modelId);
+    out.push({ id: row.modelId, label: row.displayName || row.modelId });
+  }
+  for (const candidate of FALLBACK_FLAGSHIP_ANTIGRAVITY_MODELS) {
+    const resolved = await resolveAntigravityVisionCandidate(snapshot, scope, "user", candidate, deps);
+    if (resolved.status !== "ok" || seen.has(resolved.target.canonical)) continue;
+    seen.add(resolved.target.canonical);
+    const pricing = snapshot.billingPricingFor(resolved.target.canonical);
+    out.push({
+      id: resolved.target.canonical,
+      label: pricing?.display_name || resolved.target.canonical,
+    });
+  }
+  const providerKeyCache = new Map<StaticProviderId, Promise<string | null>>();
+  const cachedDeps = {
+    ...deps,
+    ...(deps.resolveStaticApiKey
+      ? {
+          resolveStaticApiKey: (providerId: StaticProviderId, uid: bigint) => {
+            let p = providerKeyCache.get(providerId);
+            if (!p) {
+              p = deps.resolveStaticApiKey!(providerId, uid);
+              providerKeyCache.set(providerId, p);
+            }
+            return p;
+          },
+        }
+      : {}),
+  };
+  for (const candidate of FALLBACK_FLAGSHIP_VISION_MODELS) {
+    const resolved = await resolveStaticVisionCandidate(snapshot, scope, "user", userId, candidate, cachedDeps);
+    if (resolved.status !== "ok" || seen.has(resolved.target.canonical)) continue;
+    seen.add(resolved.target.canonical);
+    const pricing = snapshot.billingPricingFor(resolved.target.canonical);
+    out.push({
+      id: resolved.target.canonical,
+      label: pricing?.display_name || resolved.target.canonical,
+    });
+  }
+  return out;
 }
 
 async function defaultPickAccountId(): Promise<bigint | null> {
@@ -558,11 +768,216 @@ export async function grokRunMaxCost(
 ): Promise<bigint | null> {
   try {
     const snapshot = await catalog.assertFresh();
-    const pricing = snapshot.billingPricingFor(snapshot.aliasToCanonical(model));
-    return pricing ? estimateMaxCost(PRECHECK_TOKEN_ESTIMATE, pricing) : null;
+    const canonical = snapshot.aliasToCanonical(model);
+    const pricing = snapshot.billingPricingFor(canonical);
+    if (pricing) return estimateMaxCost(PRECHECK_TOKEN_ESTIMATE, pricing);
+    if (canonical === GROK_VISION_MODEL) {
+      for (const candidate of [
+        ...FALLBACK_FLAGSHIP_ANTIGRAVITY_MODELS,
+        ...FALLBACK_FLAGSHIP_VISION_MODELS,
+      ]) {
+        const fbCanonical = snapshot.aliasToCanonical(candidate);
+        let descriptor: ReturnType<ModelCatalogSnapshot["resolve"]>;
+        try {
+          descriptor = snapshot.resolve(fbCanonical);
+        } catch {
+          continue;
+        }
+        if (!descriptor || descriptor.capabilityProfile.supportsVision !== true) continue;
+        const fbPricing = snapshot.billingPricingFor(fbCanonical);
+        if (fbPricing) return estimateMaxCost(PRECHECK_TOKEN_ESTIMATE, fbPricing);
+      }
+    }
+    return null;
   } catch {
     return null;
   }
+}
+
+function targetFromFlagshipFallback(fallback: FlagshipFallbackTarget): {
+  canonical: string;
+  upstreamModel: string;
+  antigravityTarget: AntigravityVisionTarget | null;
+  staticFallback: StaticVisionTarget | null;
+  prePickedAccountId: bigint | null | undefined;
+} {
+  if (fallback.kind === "antigravity") {
+    return {
+      canonical: fallback.target.canonical,
+      upstreamModel: fallback.target.upstreamModel,
+      antigravityTarget: fallback.target,
+      staticFallback: null,
+      prePickedAccountId: undefined,
+    };
+  }
+  return {
+    canonical: fallback.target.canonical,
+    upstreamModel: fallback.target.upstreamModel,
+    antigravityTarget: null,
+    staticFallback: fallback.target,
+    prePickedAccountId: undefined,
+  };
+}
+
+async function resolveRunnerModelTarget(input: {
+  snapshot: ModelCatalogSnapshot;
+  scope: ReturnType<typeof scopeFromAuthz>;
+  requested: string;
+  billTo: "user" | "platform";
+  userId: bigint;
+  pickAccountId: () => Promise<bigint | null>;
+  deps: FlagshipFallbackDeps;
+}): Promise<{
+  canonical: string;
+  upstreamModel: string;
+  antigravityTarget: AntigravityVisionTarget | null;
+  staticFallback: StaticVisionTarget | null;
+  prePickedAccountId: bigint | null | undefined;
+}> {
+  const { snapshot, scope, requested, billTo, userId, pickAccountId, deps } = input;
+  const canonical = snapshot.aliasToCanonical(requested || GROK_VISION_MODEL);
+  const allowDefaultFallback = !requested || canonical === GROK_VISION_MODEL;
+  const hasFallbackDeps = Boolean(
+    deps.runAntigravityDirector || deps.staticProviderKeys || deps.resolveStaticApiKey,
+  );
+
+  let grokUpstream: string | null = null;
+  try {
+    const descriptor = snapshot.resolve(canonical);
+    if (descriptor && descriptor.engine === "grok") {
+      grokUpstream = grokExecutionUpstream(canonical, descriptor.upstreamModelId);
+    }
+  } catch {
+    grokUpstream = null;
+  }
+
+  if (grokUpstream !== null) {
+    if (!snapshot.canUseModel(scope, canonical)) {
+      if (allowDefaultFallback && hasFallbackDeps) {
+        const fallback = await resolveFlagshipVisionFallback(snapshot, scope, billTo, userId, deps);
+        if (fallback) return targetFromFlagshipFallback(fallback);
+      }
+      throw new GrokRunError(403, "GROK_VISION_NOT_AUTHORIZED", "this model is not available to this user");
+    }
+    // Check Grok account availability first so healthy Grok calls never touch fallback pools
+    // or pollute pool_user_affinity; only resolve flagship failover when no Grok account exists.
+    if (allowDefaultFallback && hasFallbackDeps) {
+      const acct = await pickAccountId().catch(() => null);
+      if (acct === null) {
+        const fallback = await resolveFlagshipVisionFallback(snapshot, scope, billTo, userId, deps);
+        if (fallback) return targetFromFlagshipFallback(fallback);
+      } else {
+        return {
+          canonical,
+          upstreamModel: grokUpstream,
+          antigravityTarget: null,
+          staticFallback: null,
+          prePickedAccountId: acct,
+        };
+      }
+    }
+    return {
+      canonical,
+      upstreamModel: grokUpstream,
+      antigravityTarget: null,
+      staticFallback: null,
+      prePickedAccountId: undefined,
+    };
+  }
+
+  if (requested && FLAGSHIP_ANTIGRAVITY_VISION_SET.has(canonical)) {
+    const resolved = await resolveAntigravityVisionCandidate(snapshot, scope, billTo, canonical, deps);
+    if (resolved.status === "ok") {
+      return targetFromFlagshipFallback({ kind: "antigravity", target: resolved.target });
+    }
+    if (resolved.status === "unauthorized") {
+      throw new GrokRunError(403, "GROK_VISION_NOT_AUTHORIZED", "this model is not available to this user");
+    }
+    throw new GrokRunError(503, "GROK_VISION_MODEL_UNAVAILABLE", "vision model is not available");
+  }
+
+  if (requested && FLAGSHIP_STATIC_VISION_SET.has(canonical)) {
+    const resolved = await resolveStaticVisionCandidate(snapshot, scope, billTo, userId, canonical, deps);
+    if (resolved.status === "ok") {
+      return targetFromFlagshipFallback({ kind: "static", target: resolved.target });
+    }
+    if (resolved.status === "unauthorized") {
+      throw new GrokRunError(403, "GROK_VISION_NOT_AUTHORIZED", "this model is not available to this user");
+    }
+    throw new GrokRunError(503, "GROK_VISION_MODEL_UNAVAILABLE", "vision model is not available");
+  }
+
+  if (allowDefaultFallback) {
+    const fallback = await resolveFlagshipVisionFallback(snapshot, scope, billTo, userId, deps);
+    if (fallback) return targetFromFlagshipFallback(fallback);
+  }
+  throw new GrokRunError(503, "GROK_VISION_MODEL_UNAVAILABLE", "vision model is not available");
+}
+
+async function executeStaticVisionFallback(input: {
+  requestFn: NonNullable<GrokVisionHandlerDeps["requestFn"]>;
+  target: StaticVisionTarget;
+  canonical: string;
+  upstreamModel: string;
+  prompt: string;
+  image?: { mediaType: VisionMediaType; data: string };
+  signal?: AbortSignal;
+  reqLog: Logger;
+}): Promise<{ text: string; usage: GrokVisionUsage }> {
+  input.signal?.throwIfAborted();
+  const upstream = await input.requestFn(input.target.spec.upstreamEndpoint, {
+    method: "POST",
+    dispatcher: directEgressDispatcher(),
+    headersTimeout: UPSTREAM_TIMEOUT_MS,
+    bodyTimeout: UPSTREAM_TIMEOUT_MS,
+    signal: input.signal,
+    headers: anthropicVisionHeaders(input.target.spec, input.target.apiKey),
+    body: anthropicVisionBody({
+      upstreamModel: input.upstreamModel,
+      spec: input.target.spec,
+      prompt: input.prompt,
+      image: input.image,
+    }),
+  });
+  const rawText = await upstream.body.text();
+  if (upstream.statusCode >= 400) {
+    input.reqLog.warn("grok_vision_fallback_upstream_status", {
+      model: input.canonical,
+      status: upstream.statusCode,
+    });
+    throw new GrokRunError(502, "GROK_UPSTREAM_ERROR", "vision fallback upstream rejected the request");
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(rawText);
+  } catch {
+    throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned invalid JSON");
+  }
+  input.signal?.throwIfAborted();
+  const answer = textFromAnthropicVisionResponse(json);
+  if (!answer) {
+    const rec = isObj(json) ? json : null;
+    const contentTypes = Array.isArray(rec?.content)
+      ? rec.content
+          .map((b) => (isObj(b) && typeof b.type === "string" ? b.type : "unknown"))
+          .slice(0, 8)
+      : [];
+    const stopReason = typeof rec?.stop_reason === "string" ? rec.stop_reason : null;
+    const outTokens =
+      isObj(rec?.usage) && typeof rec.usage.output_tokens === "number"
+        ? rec.usage.output_tokens
+        : null;
+    input.reqLog.warn("grok_vision_fallback_no_text", {
+      model: input.canonical,
+      stopReason,
+      contentTypes,
+      outputTokens: outTokens,
+    });
+    throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned no text");
+  }
+  const metered = usageFromAnthropicVisionResponse(json);
+  if (!metered) throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned no usage");
+  return { text: answer, usage: metered };
 }
 
 /**
@@ -634,56 +1049,16 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
       throw new GrokRunError(503, "GROK_VISION_AUTHZ_UNAVAILABLE", "model authorization unavailable");
     }
 
-    let canonical = snapshot.aliasToCanonical(requested || GROK_VISION_MODEL);
-    let upstreamModel = "";
-    let staticFallback: {
-      canonical: string;
-      upstreamModel: string;
-      spec: StaticKeyProviderSpec;
-      apiKey: string;
-    } | null = null;
-    let prePickedAccountId: bigint | null | undefined;
-
-    let grokResolved = false;
-    try {
-      const descriptor = snapshot.resolve(canonical);
-      if (!descriptor || descriptor.engine !== "grok") throw new Error("not a grok model");
-      upstreamModel = grokExecutionUpstream(canonical, descriptor.upstreamModelId);
-      grokResolved = true;
-    } catch {
-      grokResolved = false;
-    }
-
-    if (grokResolved) {
-      if (!snapshot.canUseModel(scope, canonical)) {
-        throw new GrokRunError(403, "GROK_VISION_NOT_AUTHORIZED", "this model is not available to this user");
-      }
-      // Check Grok account availability first so healthy Grok calls never touch static key pools
-      // or pollute pool_user_affinity; only resolve flagship static failover when no Grok account exists.
-      if (!requested && (deps.staticProviderKeys || deps.resolveStaticApiKey)) {
-        const acct = await pickAccountId().catch(() => null);
-        if (acct === null) {
-          const candidate = await resolveFlagshipStaticVisionFallback(snapshot, scope, billTo, userId, deps);
-          if (candidate) {
-            staticFallback = candidate;
-            canonical = candidate.canonical;
-            upstreamModel = candidate.upstreamModel;
-          }
-        } else {
-          prePickedAccountId = acct;
-        }
-      }
-    } else {
-      if (!requested) {
-        staticFallback = await resolveFlagshipStaticVisionFallback(snapshot, scope, billTo, userId, deps);
-      }
-      if (staticFallback) {
-        canonical = staticFallback.canonical;
-        upstreamModel = staticFallback.upstreamModel;
-      } else {
-        throw new GrokRunError(503, "GROK_VISION_MODEL_UNAVAILABLE", "vision model is not available");
-      }
-    }
+    const { canonical, upstreamModel, antigravityTarget, staticFallback, prePickedAccountId } =
+      await resolveRunnerModelTarget({
+        snapshot,
+        scope,
+        requested,
+        billTo,
+        userId,
+        pickAccountId,
+        deps,
+      });
 
     const reservation = { userId: userId.toString(), requestId: billingRequestId };
     const engineSessionId = deriveEngineSessionId(
@@ -780,61 +1155,33 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
     let usage: GrokVisionUsage;
     let accessToken: Buffer | null = null;
     try {
-      if (staticFallback) {
-        input.signal?.throwIfAborted();
-        const upstream = await requestFn(staticFallback.spec.upstreamEndpoint, {
-          method: "POST",
-          dispatcher: directEgressDispatcher(),
-          headersTimeout: UPSTREAM_TIMEOUT_MS,
-          bodyTimeout: UPSTREAM_TIMEOUT_MS,
+      if (antigravityTarget) {
+        const res = await deps.runAntigravityDirector!({
+          userId,
+          requestId: billingRequestId,
+          canonicalModel: canonical,
+          upstreamModel,
+          prompt: input.prompt,
+          image: input.image,
+          onDelta: !input.image ? input.onDelta : undefined,
           signal: input.signal,
-          headers: anthropicVisionHeaders(staticFallback.spec, staticFallback.apiKey),
-          body: anthropicVisionBody({
-            upstreamModel,
-            spec: staticFallback.spec,
-            prompt: input.prompt,
-            image: input.image,
-          }),
+          logger: reqLog,
         });
-        const rawText = await upstream.body.text();
-        if (upstream.statusCode >= 400) {
-          reqLog.warn("grok_vision_fallback_upstream_status", {
-            model: canonical,
-            status: upstream.statusCode,
-          });
-          throw new GrokRunError(502, "GROK_UPSTREAM_ERROR", "vision fallback upstream rejected the request");
-        }
-        let json: unknown;
-        try {
-          json = JSON.parse(rawText);
-        } catch {
-          throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned invalid JSON");
-        }
-        input.signal?.throwIfAborted();
-        answer = textFromAnthropicVisionResponse(json);
-        if (!answer) {
-          const rec = isObj(json) ? json : null;
-          const contentTypes = Array.isArray(rec?.content)
-            ? rec.content
-                .map((b) => (isObj(b) && typeof b.type === "string" ? b.type : "unknown"))
-                .slice(0, 8)
-            : [];
-          const stopReason = typeof rec?.stop_reason === "string" ? rec.stop_reason : null;
-          const outTokens =
-            isObj(rec?.usage) && typeof rec.usage.output_tokens === "number"
-              ? rec.usage.output_tokens
-              : null;
-          reqLog.warn("grok_vision_fallback_no_text", {
-            model: canonical,
-            stopReason,
-            contentTypes,
-            outputTokens: outTokens,
-          });
-          throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned no text");
-        }
-        const metered = usageFromAnthropicVisionResponse(json);
-        if (!metered) throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned no usage");
-        usage = metered;
+        answer = res.text;
+        usage = res.usage;
+      } else if (staticFallback) {
+        const res = await executeStaticVisionFallback({
+          requestFn,
+          target: staticFallback,
+          canonical,
+          upstreamModel,
+          prompt: input.prompt,
+          image: input.image,
+          signal: input.signal,
+          reqLog,
+        });
+        answer = res.text;
+        usage = res.usage;
       } else {
         const accountId =
           prePickedAccountId !== undefined ? prePickedAccountId : await pickAccountId().catch(() => null);
