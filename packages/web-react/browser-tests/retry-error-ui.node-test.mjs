@@ -142,6 +142,7 @@ test("INC-20261019-RECOVERABLE-ERROR-RED-CARD: real App retries stay soft and on
         });
         const shot = (stage) => page.screenshot({ path: join(shots, `retry-error-${red || "green"}-${width}-${mode}-${stage}.png`), fullPage: true });
         try {
+          if (mode === "success") await page.clock.install();
           await page.goto(preview.url);
           if (!historyMode(mode)) {
             await page.getByPlaceholder(/对话/).fill("请完成核验任务");
@@ -173,6 +174,9 @@ test("INC-20261019-RECOVERABLE-ERROR-RED-CARD: real App retries stay soft and on
             await page.reload();
           }
           if (mode === "success") {
+            await page.locator("[data-retry-count]", { hasText: "1/5" }).waitFor();
+            assert.equal(scenario.sends, 1, "no resend before the scheduled checkpoint");
+            await page.clock.fastForward(30_000);
             await page.getByText("恢复后任务已完成", { exact: true }).waitFor();
             assert.equal(scenario.sends, 2, "one source plus one existing checkpoint recovery");
             await page.reload();

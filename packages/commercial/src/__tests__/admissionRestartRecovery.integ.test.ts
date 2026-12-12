@@ -591,6 +591,12 @@ test('OCV5-1004 real PG finalize + reconcile auto-resumes progressed SERVICE_RES
   const queued = await jobs()
   assert.equal(queued.length, 1)
   assert.equal(queued[0]!.recovery_mode, 'checkpoint')
+  // Unlike an unexecuted handoff, a progressed checkpoint must wait before waking a carrier.
+  assert.deepEqual(await listDueRecoveryCarrierContainers(pool, uid, 'v5'), [])
+  const due = await pool.query(`UPDATE turn_recovery_jobs SET next_attempt_at=NOW()
+    WHERE user_id=$1 AND session_id=$2 AND status='queued' AND next_attempt_at>NOW()`,
+    [uid.toString(), sessionId])
+  assert.equal(due.rowCount, 1)
   assert.deepEqual(await listDueRecoveryCarrierContainers(pool, uid, 'v5'), [{ container_id: 515 }])
 })
 
@@ -845,6 +851,11 @@ test('OCV5-887 P1-07: restart & checkpoint recovery preserve tri-state swarmMode
     tools: [{ blockId: 'blk-swarm-1', toolName: 'SwarmBoard', output: 'ok', completed: true }],
   })
 
+  // Advance only the four scheduled checkpoints; both unexecuted restarts must be due already.
+  const due = await getPool().query(`UPDATE turn_recovery_jobs SET next_attempt_at=NOW()
+    WHERE user_id=$1 AND recovery_mode='checkpoint' AND status='queued' AND next_attempt_at>NOW()`,
+    [uid.toString()])
+  assert.equal(due.rowCount, 4)
   const claimed = await claimDueRecoveryJobs(getPool(), {
     userId: uid,
     ownerId: 'tri-state-master',

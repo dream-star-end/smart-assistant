@@ -7,7 +7,7 @@
  * the instance as `this`.
  */
 import {
-  AUTOMATIC_TURN_RETRY_MAX,
+  AUTOMATIC_TURN_RETRY_LIMIT,
   type ServiceTier,
   turnErrorSemantics,
 } from '@openclaude/protocol'
@@ -290,7 +290,7 @@ export function shouldRetryTurnStart(
   err: unknown,
   retryState: AutomaticRetryState,
 ): boolean {
-  if (retryState.attempt >= retryState.max) return false
+  if (retryState.attempt >= Math.min(retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)) return false
   const e = err as Partial<JsonRpcCallError> | null | undefined
   if (
     !e ||
@@ -391,7 +391,7 @@ export async function runTurn(
   const retryState = automaticRetryState ?? {
     rootClientMessageId: `local-${this.opts.sessionKey}`,
     attempt: 0,
-    max: AUTOMATIC_TURN_RETRY_MAX,
+    max: AUTOMATIC_TURN_RETRY_LIMIT,
   }
   try {
     if (
@@ -604,7 +604,7 @@ export async function runTurn(
           })
           this.emitRetryingStatus({
             attempt: nextAttempt,
-            max: retryState.max,
+            max: Math.min(retryState.max, AUTOMATIC_TURN_RETRY_LIMIT),
             delayMs,
             retryAt: Date.now() + delayMs,
           })

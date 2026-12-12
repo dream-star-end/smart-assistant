@@ -1,4 +1,4 @@
-import { AUTOMATIC_TURN_RETRY_MAX, assessTurnRecoveryTape, maxAutomaticTurnRetryAttempt, normalizeTurnErrorCode, shouldPauseSilentAutomaticRecovery, supportsAutomaticTurnRecovery, turnRecoveryAttemptIdentity, turnRecoveryIdentity } from "@openclaude/protocol/turnErrorTaxonomy";
+import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, assessTurnRecoveryTape, maxAutomaticTurnRetryAttempt, normalizeTurnErrorCode, shouldPauseSilentAutomaticRecovery, supportsAutomaticTurnRecovery, turnRecoveryAttemptIdentity, turnRecoveryIdentity } from "@openclaude/protocol/turnErrorTaxonomy";
 import { collabModeToSwarmMode, collabModeToTeamMode, type CollaborationMode } from "@openclaude/protocol/collaboration";
 import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
@@ -155,7 +155,7 @@ function isRecoveryAssessmentEligible(
   return true;
 }
 
-/** Automatic recovery rechecks exact durable rows and advances one shared 1..10 lineage. */
+/** Automatic recovery rechecks exact durable rows and advances the shared root budget. */
 export function automaticTurnRecoveryTarget(
   messages: ChatMessage[],
   error: ChatMessage,
@@ -183,7 +183,7 @@ export function automaticTurnRecoveryTarget(
       currentAttempt,
       records: durableRows,
     }) ||
-    currentAttempt >= AUTOMATIC_TURN_RETRY_MAX
+    currentAttempt >= AUTOMATIC_TURN_RETRY_LIMIT
   ) {
     return undefined;
   }

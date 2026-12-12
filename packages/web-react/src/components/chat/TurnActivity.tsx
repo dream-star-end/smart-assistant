@@ -243,7 +243,9 @@ export function TurnActivity({ info }: { info: TurnActivityInfo }) {
     const retryStarted = info.statusSince ?? info.startedAt ?? info.lastFrameAt ?? null;
     const retrySecs =
       typeof retryStarted === "number" ? Math.max(0, Math.round((effectiveNow - retryStarted) / 1000)) : 0;
-    const retryElapsed = retrySecs >= 1 ? `${retrySecs}s` : null;
+    const deadline = retry.retryStatus?.retryAt;
+    const remaining = retryDisplay.scheduled && deadline ? Math.ceil((deadline - effectiveNow) / 1000) : 0;
+    const retryElapsed = remaining > 0 ? `${remaining} 秒后重试` : retrySecs >= 1 ? `${retrySecs}s` : null;
     const dotCount =
       retryDisplay.progress && retryDisplay.progress.maxAttempts <= 5 ? retryDisplay.progress.maxAttempts : 0;
 

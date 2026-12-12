@@ -1134,7 +1134,7 @@ console.log('[cursor-external-billing] PASS — exact 28 no-PG FS/relay leaves; 
 
 // OCV5-407: Codex "Selected model is at capacity. Please try a different model."
 // is a capacity burst. It must classify as model_capacity and get the bounded
-// silent retry (3 attempts) on both delivery shapes; only wording without any
+// silent retry (original + five retries) on both delivery shapes; only wording without any
 // capacity word stays model_not_available (1 attempt, switch-model card).
 const CODEX_CAPACITY_CLASSIFY_LEAVES = [
   'OCV5-407: Codex at-capacity + try a different model is model_capacity (bare + JSON wrap)',
@@ -1150,7 +1150,7 @@ await runTapProof({
   leafIndent: 4,
 })
 const CODEX_CAPACITY_RETRY_LEAVES = [
-  'model_capacity: 两种投递形态都恰好 3 次尝试',
+  'model_capacity: 两种投递形态都恰好 6 次尝试',
   'model_not_available: 两种投递形态都恰好 1 次尝试',
 ] as const
 await runTapProof({
@@ -1163,7 +1163,7 @@ await runTapProof({
   leafIndent: 4,
 })
 console.log(
-  '[codex-capacity-retry] PASS — INC-20261013-CODEX-CAPACITY-NOT-AVAILABLE executed at-capacity classify and 3-attempt silent retry on throw and resolved shapes',
+  '[codex-capacity-retry] PASS — INC-20261013-CODEX-CAPACITY-NOT-AVAILABLE executed at-capacity classify and 6-attempt silent retry on throw and resolved shapes',
 )
 
 // OCV5-655: run real catalog/emitter/switch gates with synthetic runners, no paid turns.

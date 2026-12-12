@@ -24,6 +24,7 @@ export interface AutomaticRetryStatus {
   /** Omitted on old jobs/early refusals when the server has no proven count. */
   attempt?: number
   maxAttempts?: number
+  retryAt?: number
   message: string
   actions: readonly UserErrorAction[]
 }

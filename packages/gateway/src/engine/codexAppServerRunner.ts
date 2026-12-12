@@ -26,6 +26,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  AUTOMATIC_TURN_RETRY_DELAY_MS,
   type GoalStateSnapshot,
   type ServiceTier,
   type ToolTerminationReason,
@@ -138,11 +139,6 @@ export {
 } from './codexAppServerProtocol.js'
 export type { JsonRpcCallError, RuntimeRateLimits } from './codexAppServerProtocol.js'
 export { log }
-
-// ── turn/start 窄路径自动重试(turn-retry 批,2026-07-18)──────────────────
-/** 第 N 次失败后、第 N+1 次尝试前的基础退避(index = 失败的 attempt 序号 − 1)。 */
-const RETRY_BACKOFFS_MS = [2_000, 5_000] as const
-const RETRY_JITTER_MS = 500
 
 
 // ───────────────────────────────────────────────
@@ -1473,12 +1469,8 @@ export class CodexAppServerRunner extends EventEmitter {
     return this._isZeroBreakdown(delta)
   }
 
-  /** 退避基础延迟(index = 失败的 attempt 序号 − 1)+ 0..RETRY_JITTER_MS 抖动。
-   *  抽成方法便于测试 override(与既有 ensureSpawned/sendRequest override 同模式)。 */
-  private computeRetryDelayMs(failedAttempt: number): number {
-    const base =
-      RETRY_BACKOFFS_MS[failedAttempt - 1] ?? RETRY_BACKOFFS_MS[RETRY_BACKOFFS_MS.length - 1]
-    return base + Math.floor(Math.random() * (RETRY_JITTER_MS + 1))
+  private computeRetryDelayMs(_failedAttempt: number): number {
+    return AUTOMATIC_TURN_RETRY_DELAY_MS
   }
 
   /** 可中断退避 sleep。resolve(true)=被 interrupt() abort;resolve(false)=正常睡满。 */

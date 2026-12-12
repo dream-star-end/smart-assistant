@@ -164,7 +164,7 @@ export class ChatSocketCore implements SocketCoreCtx {
   private readonly publishedSessions = new Map<string, ChatSession>()
   readonly serverSessionEnsured = new Set<string>()
   readonly serverSessionInflight = new Map<string, Promise<boolean>>()
-  readonly automaticRecoveryPending = new Set<string>()
+  readonly automaticRecoveryPending = new Map<string, symbol>()
 
   private listeners = new Set<() => void>()
   private version = 0

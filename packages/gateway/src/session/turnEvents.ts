@@ -3,7 +3,7 @@
  * tool detection hooks, context pressure enrichment, and parse error capture.
  */
 import { resolve as resolvePath } from 'node:path'
-import type { CallTokenUsageSnapshot, OutboundContentBlock } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_MAX, type CallTokenUsageSnapshot, type OutboundContentBlock } from '@openclaude/protocol'
 import { paths, recordMemoryUsageEvent } from '@openclaude/storage'
 import type { ModelProgressPhase } from '../ccbMessageParser.js'
 import type {
@@ -92,7 +92,7 @@ function handleRetryingTurnStatus(
       code: session.providerTag === 'codex' ? 'CODEX_TURN_START_RETRY' : 'CCB_API_RETRY',
       rootClientMessageId: shared.rootClientMessageId,
       attempt: retry.attempt,
-      max: retry.max,
+      max: AUTOMATIC_TURN_RETRY_MAX,
     },
   })
   onEvent({ kind: 'turn_status', status: { status: 'retrying', retry } })

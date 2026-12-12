@@ -6507,7 +6507,7 @@
         {
           "layer": "browser",
           "path": "packages/web-react/browser-tests/double-failure-card.node-test.mjs",
-          "assertion": "automatic retry lineage climbs 1..10 and stops"
+          "assertion": "automatic retry lineage climbs 1..5 and stops"
         }
       ]
     },
@@ -7279,7 +7279,7 @@
         {
           "layer": "deploy-gate",
           "path": "scripts/check-v5-session-unavailable-rootfix.ts",
-          "assertion": "[codex-capacity-retry] PASS — INC-20261013-CODEX-CAPACITY-NOT-AVAILABLE executed at-capacity classify and 3-attempt silent retry on throw and resolved shapes"
+          "assertion": "[codex-capacity-retry] PASS — INC-20261013-CODEX-CAPACITY-NOT-AVAILABLE executed at-capacity classify and 6-attempt silent retry on throw and resolved shapes"
         },
         {
           "layer": "unit",

@@ -1,7 +1,8 @@
 /**
  * Live token/byte usage estimator + turn_status / turn_usage / call_usage / context_pressure reducers.
  */
-import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
+import { automaticRetryStatus } from "@openclaude/protocol/automaticRetryStatus";
+import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
 import {
   buildContextPressureState,
   contextCompactedRow,
@@ -237,6 +238,9 @@ function applyTurnStatusPhase(sess: ChatSession, frame: OutboundTurnStatusWire):
       attempt: frame.retry.attempt,
       max: AUTOMATIC_TURN_RETRY_MAX,
       retryAt: frame.retry.retryAt,
+      ...(frame.retry.max === AUTOMATIC_TURN_RETRY_LIMIT && frame.retry.attempt <= frame.retry.max
+        ? { retryStatus: automaticRetryStatus("scheduled", frame.retry.attempt, frame.retry.max, frame.retry.retryAt) }
+        : {}),
     };
   } else if (frame.status === "working") {
     const detail = typeof frame.detail === "string" ? frame.detail.trim() : "";

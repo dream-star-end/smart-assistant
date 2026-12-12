@@ -128,27 +128,35 @@ test("INC-20261006-DOUBLE-FAILURE-CARD: real App shows one failure card and one 
       const page = await context.newPage(); const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
       try {
+        await page.clock.install();
         await page.goto(preview.url);
         await page.getByPlaceholder(/对话/).fill("DOUBLE_CARD_REQUEST");
         await page.getByRole("button", { name: "发送", exact: true }).click();
+        // Old relay (no master-v1): advance the real App clock for each scheduled attempt.
+        // OCV5-355: losing the root on a server echo restarted this sequence at attempt 2.
+        const attempts = [1, 2, 3, 4, 5];
+        for (const attempt of attempts) {
+          await page.locator("[data-retry-count]", { hasText: `${attempt}/5` }).waitFor();
+          assert.equal(await page.getByText("消息未开始处理", { exact: true }).count(), 0, "no premature failure card");
+          assert.equal(scenario.sent.length, attempt, "no immediate browser replay");
+          await page.clock.fastForward(30_000);
+          await until(`attempt ${attempt}`, () => scenario.attempts.length >= attempt);
+        }
         await page.getByText("消息未开始处理", { exact: true }).waitFor();
-        // Every replay fails again, so the shared automatic lineage must run 1..10 and stop. Judge
-        // the cards only after it has settled; a fixed 1.5s sample landed mid-retry (OCV5-355).
-        // Before the fix the lineage restarted at attempt 2 after each server echo: 80 sends in 10s.
-        const deadline = Date.now() + 20_000;
-        while (scenario.attempts.length < 10 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 100));
+        await page.getByRole("button", { name: "继续", exact: true }).waitFor();
+        await page.clock.fastForward(31_000);
         await new Promise((done) => setTimeout(done, 1500));
-        assert.deepEqual(scenario.attempts, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "automatic retry lineage climbs 1..10 and stops");
-        assert.equal(scenario.sent.length, 11, "the original send plus exactly ten automatic retries");
-        assert.equal(preview.store.board.length, 33, "all eleven raw user/status/error triplets survive server echoes");
+        assert.deepEqual(scenario.attempts, attempts, "automatic retry lineage climbs 1..5 and stops");
+        assert.equal(scenario.sent.length, 6, "the original send plus exactly five automatic retries");
+        assert.equal(preview.store.board.length, 18, "all six raw user/status/error triplets survive server echoes");
         assert.equal(preview.store.board[0].id, scenario.sent[0], "the original human goal is retained");
         assert.equal(preview.store.board[0].text, "DOUBLE_CARD_REQUEST");
         const recoveredUsers = preview.store.board.filter((row) => row.role === "user" && row._automaticRecovery === true);
-        assert.deepEqual(recoveredUsers.map((row) => row._automaticRecoveryAttempt), [1,2,3,4,5,6,7,8,9,10]);
+        assert.deepEqual(recoveredUsers.map((row) => row._automaticRecoveryAttempt), attempts);
         for (const row of recoveredUsers) {
           assert.ok(scenario.sent.includes(row._recoveryOfClientMessageId), "recovery source is a retained admitted user");
           assert.equal(row._automaticRecoveryRootClientMessageId, scenario.sent[0]);
-          assert.equal(row._automaticRecoveryMax, 10);
+          assert.equal(row._automaticRecoveryMax, 10, "legacy envelope discriminator stays readable");
           assert.ok(row._recoveryMode === "replay" || row._recoveryMode === "checkpoint");
         }
         const body = await page.locator("body").innerText();
@@ -170,8 +178,8 @@ test("INC-20261006-DOUBLE-FAILURE-CARD: real App shows one failure card and one 
         assert.match(continuation.content.text, /不要重新执行已经完成的步骤/);
         assert.equal(continuation.content.recovery, undefined, "explicit human continuation uses normal admission");
         assert.deepEqual(preview.store.board.slice(0, sourceRows.length), sourceRows, "failed task context remains intact");
-        assert.equal(scenario.sent.length, 12);
-        assert.deepEqual(scenario.attempts, [1,2,3,4,5,6,7,8,9,10]);
+        assert.equal(scenario.sent.length, 7);
+        assert.deepEqual(scenario.attempts, attempts);
         assert.deepEqual(errors, []);
         console.log("DOUBLE_CARD_RECEIPT", JSON.stringify({ width, cards: 1, continueButtons: 1, red, transformCount }));
       } catch (error) {

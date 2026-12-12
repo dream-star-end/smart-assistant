@@ -191,6 +191,25 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
     expect(elapsed?.textContent).toContain("8s");
   });
 
+  test("OCV5-1215: scheduled 用服务端截止时间倒计时，不在浏览器重新发起请求", () => {
+    vi.useFakeTimers();
+    const retryAt = Date.now() + 30_000;
+    renderTA({
+      startedAt: Date.now(),
+      turnStatus: {
+        kind: "retrying", attempt: 5, max: 10, retryAt,
+        retryStatus: { state: "scheduled", attempt: 5, maxAttempts: 5, retryAt, message: "等待自动重试", actions: [] },
+      },
+    });
+    const node = screen.getByTestId("automatic-retry-status");
+    expect(node).toHaveTextContent("30 秒后重试");
+    expect(node).toHaveTextContent("5/5");
+    act(() => vi.advanceTimersByTime(29_000));
+    expect(node).toHaveTextContent("1 秒后重试");
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(node).not.toHaveTextContent("秒后重试");
+  });
+
   test("W3: scheduled 等待退避态 → 「等待自动重试」+ 对应进度点与微呼吸图标", () => {
     renderTA({
       startedAt: Date.now() - 3_000,

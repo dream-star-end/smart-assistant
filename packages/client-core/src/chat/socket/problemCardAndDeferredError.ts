@@ -176,7 +176,7 @@ export function applyRecoveryDecisionFrame(ctx: SocketCtx, frame: RecoveryDecisi
       pending.decided = true;
       pending.timer = setTimeout(
         () => ctx.verifyDeferredRecovery(sessId, "adoption_timeout"),
-        RECOVERY_ADOPTION_GRACE_MS,
+        RECOVERY_ADOPTION_GRACE_MS + Math.max(0, (sess._automaticRetryStatus?.status.retryAt ?? 0) - Date.now()),
       );
     }
     if (
@@ -285,7 +285,8 @@ export function verifyDeferredRecoveryTimeout(
       Boolean(d) &&
       d?.clientMessageId !== pending.clientMessageId &&
       (d?.status === "admitted" || d?.status === "accepted" || d?.status === "rejecting");
-    if (snap === undefined || childRunning) {
+    // A queued child is intentionally absent from dispatches until its deadline.
+    if (snap === undefined || childRunning || snap?.recovery?.status === "queued" || snap?.recovery?.status === "leased") {
       pending.timer = setTimeout(
         () => ctx.verifyDeferredRecovery(sessId, cause),
         RECOVERY_ADOPTION_GRACE_MS,

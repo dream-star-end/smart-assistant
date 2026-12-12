@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg'
 
-import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_LIMIT, normalizeTurnErrorCode } from '@openclaude/protocol'
 
 import {
   isContainerStopFenced,
@@ -213,6 +213,8 @@ export async function hasCrashFencedDueRecoveryCarrier(
 }
 
 export interface AutomaticRecoveryJobInput {
+  /** Absent for restart handoffs proven never executed. */
+  retryAt?: number
   userId: bigint
   sessionId: string
   rootClientMessageId: string
@@ -270,16 +272,16 @@ export async function enqueueAutomaticRecoveryJob(
   if (
     !Number.isSafeInteger(input.semanticRecoveryAttempt) ||
     input.semanticRecoveryAttempt < 1 ||
-    input.semanticRecoveryAttempt > AUTOMATIC_TURN_RETRY_MAX
+    input.semanticRecoveryAttempt > AUTOMATIC_TURN_RETRY_LIMIT
   ) return false
   await lockRecoveryRoot(q, input)
   const result = await q.query(
     `INSERT INTO turn_recovery_jobs (
        user_id,session_id,root_client_message_id,source_client_message_id,
        source_turn_key,error_code,recovery_mode,semantic_recovery_attempt,
-       request_json,tape_sha256
+       request_json,tape_sha256,next_attempt_at
      )
-     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,COALESCE($11::timestamptz,NOW())
      WHERE NOT EXISTS (
         SELECT 1 FROM turn_control_requests c
          WHERE c.user_id=$1 AND c.session_id=$2 AND c.kind='stop'
@@ -296,7 +298,7 @@ export async function enqueueAutomaticRecoveryJob(
       input.userId.toString(), input.sessionId, input.rootClientMessageId,
       input.sourceClientMessageId, input.sourceTurnKey, input.errorCode,
       input.recoveryMode, input.semanticRecoveryAttempt,
-      JSON.stringify(input.request), input.tapeSha256,
+      JSON.stringify(input.request), input.tapeSha256, input.retryAt ? new Date(input.retryAt) : null,
     ],
   )
   return result.rowCount === 1
@@ -760,7 +762,7 @@ export async function settleRecoveryJobForTape(
         )
         AND status IN ('queued','leased','sent','forwarded')
       RETURNING root_client_message_id, error_code, semantic_recovery_attempt, status, pause_reason`,
-    [input.userId.toString(), input.sessionId, input.clientMessageId, input.outcome, AUTOMATIC_TURN_RETRY_MAX],
+    [input.userId.toString(), input.sessionId, input.clientMessageId, input.outcome, AUTOMATIC_TURN_RETRY_LIMIT],
   )
   return mapRecoveryJobTerminalRows(result.rows as Array<{
     root_client_message_id: string

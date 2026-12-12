@@ -751,9 +751,13 @@ function stableTurnRecoveryHash(value: string): string {
   return hash.toString(36)
 }
 
-/** First user execution is attempt 0; the platform may schedule at most ten
- * additional, evidence-backed automatic recoveries. All retrying layers use
- * this one wire/persistence authority so the UI never restarts at 1/10. */
+/** Attempt zero is the original submission. Gateway and durable recovery
+ * consume the same root counter, never five attempts per layer. */
+export const AUTOMATIC_TURN_RETRY_LIMIT = 5
+export const AUTOMATIC_TURN_RETRY_DELAY_MS = 30_000
+
+/** Legacy wire/tape discriminator. Preserve it for old clients and history;
+ * never use this compatibility ceiling as the scheduling budget. */
 export const AUTOMATIC_TURN_RETRY_MAX = 10
 
 export function turnRecoveryAttemptIdentity(
