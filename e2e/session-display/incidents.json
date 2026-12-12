@@ -9507,10 +9507,31 @@
           "layer": "deploy-gate",
           "path": "scripts/check-v5-box-incident-proofs.ts",
           "assertion": "[ocv5-663-tape-job-terminals] PASS — failed tape jobs stop at 8/30, held jobs stay fenced and alerts share one daily job key"
+        },
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/turnTapeJobs.integ.test.ts",
+          "assertion": "real authority mismatch is quarantined on attempt one, settlement remains held"
+        },
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/turnTapeJobs.integ.test.ts",
+          "assertion": "a rejected header write rolls back the terminal job transition"
+        },
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/turnTapeJobs.integ.test.ts",
+          "assertion": "a late failure cannot downgrade a published header"
+        },
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/turnTapeJobs.integ.test.ts",
+          "assertion": "a stale worker cannot poison a newer lease and a transient lookalike retries"
         }
       ],
       "coverageCommits": [
-        "f978157d"
+        "f978157d",
+        "93a717c5"
       ]
     },
     {
