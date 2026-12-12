@@ -11310,7 +11310,7 @@ recover_canary_prep() {
     echo "✗ candidate 临时 symlink 清理失败，保持 canary 准备态" >&2
     return 1
   fi
-  _clear_prewarm_only_state
+  _clear_prewarm_only_state; clear_pending_dual_slot_bundle_transition_if_present "${DS_generation:-0}"
   ds_cas_or_die "phase='stable', candidate_slot=NULL, candidate_release=NULL, transition_step=0, operation_id=NULL" 0 "recovered canary<READY → stable" || return 1
   CANDIDATE_PREP_RECOVERED=1; mark_gate_waivers_revoked; cleanup_uncommitted_gate_waivers || true
   echo "  ✓ 已回 stable(零流量影响)"
@@ -11467,6 +11467,7 @@ finalize() {
             require_mutation_lease_for_compensation "finalize-baseline-recovery" || exit 86
             local _res_exposed=0; (( DS_transition_step >= 2 )) && _res_exposed=1
             ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize resume: egress baseline unrecoverable → aborting"
+            rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
             sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
             abort_continue "$old" "$cand" "$_res_exposed"
             exit 1
@@ -11541,6 +11542,7 @@ finalize_run_steps() {
       require_mutation_lease_for_compensation "finalize-step2-compensation" || exit 86
       unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
       ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize step2 verify FAILED → aborting"
+      rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
       sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
       abort_continue "$old" "$cand" 1
       exit 1
@@ -11573,6 +11575,7 @@ finalize_run_steps() {
       require_mutation_lease_for_compensation "finalize-gate-compensation" || exit 86
       unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
       ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize gate FAILED → compensate → aborting"
+      rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
       sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
       abort_continue "$old" "$cand" 1
       exit 1
@@ -11593,10 +11596,23 @@ finalize_run_steps() {
         require_mutation_lease_for_compensation "finalize-step6-compensation" || exit 86
         unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
         ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize resume step6 candidate UNHEALTHY → aborting"
+        rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
         sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
         abort_continue "$old" "$cand" 1
         exit 1
       fi
+    fi
+    local _bundle_apply_rc=0
+    apply_dual_slot_bundle_transition_if_pending "$cand" "$DS_generation" || _bundle_apply_rc=$?
+    if [[ "$_bundle_apply_rc" != 0 ]]; then
+      [[ "$_bundle_apply_rc" == 86 ]] && exit 86
+      require_mutation_lease_for_compensation "finalize-bundle-compensation" || exit 86
+      unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
+      ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize bundle transition FAILED → aborting"
+      rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
+      sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
+      abort_continue "$old" "$cand" 1
+      exit 1
     fi
     # fresh step5 与 resume step6 都在 commit stable 前跑完整 leader smoke + release/dist 握手。
     # 任一失败都保留/拉起旧 slot 并进入 aborting，不制造“已切换但命令判失败”的终态。
@@ -11614,6 +11630,7 @@ finalize_run_steps() {
         require_mutation_lease_for_compensation "finalize-precommit-compensation" || exit 86
         unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
         ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize precommit functional gate FAILED → aborting"
+        rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
         sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
         abort_continue "$old" "$cand" 1
         exit 1
@@ -11643,6 +11660,7 @@ finalize_run_steps() {
     #    PG SET 表达式全引用 OLD 行 → previous←旧 active、active←旧 candidate,一次原子对调)。
     ds_cas_or_die "active_slot='$cand', previous_active_release=active_release, active_release=candidate_release, candidate_slot=NULL, candidate_release=NULL, phase='stable', transition_step=0, cohort_percent=0" 7 "finalize commit active_slot=$cand phase=stable (previous←old active)"
     _clear_prewarm_only_state; mark_gate_waivers_committed
+    commit_dual_slot_bundle_transition_history "${candidate_release:-${DS_active_release:-}}" "${old_release:-${DS_previous_active_release:-}}" "$DS_generation" || exit 1
     # 收敛后 Caddy re-render(此刻 active=cand,无 candidate → 回 seed 形态,默认→新 active + preview-host 同步)
     caddy_render_reload
   fi
@@ -11671,6 +11689,7 @@ abort() {
   [[ "$DS_phase" == "aborting" ]] || ds_cas_or_die "phase='aborting', transition_step=0, operation_id='$OP'" 0 "abort-begin candidate=$cand"
   echo "── 恢复前置:确保旧 slot($old)running + 健康 + 正向 unfenced(绝不在旧 slot 仍 fenced 或未健康时先切流)──"
   cancel_slot_standby_stop_timer "$old" || { echo "✗ 取消旧槽($old)热备停机 timer 失败，中止 abort" >&2; exit 1; }
+  rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
   sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
   run "sleep 4"
   if [[ "$DRY" != 1 ]]; then
@@ -11698,6 +11717,7 @@ abort_continue() {
   require_mutation_lease_for_compensation "abort-continue" || exit 86
   cancel_slot_standby_stop_timer "$old" || { echo "✗ 取消旧槽($old)热备停机 timer 失败，中止 abort" >&2; exit 1; }
   unfence_cutover_slot_if_needed "$old" "" 1 || { echo "✗ 旧槽($old) cutover-fence 未确认解除(fencing!=false)，禁止 Caddy 回切流量！" >&2; exit 1; }
+  rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || return 1
   assert_web_storage_rollback_transition \
     "$old_release" "${DS_previous_active_release:-}" "$old_release" "canary abort" || return 1
   assert_lossless_turn_tape_floor "$old_src"
@@ -11760,6 +11780,7 @@ recover() {
   fi
   case "$p" in
     stable)
+      reconcile_dual_slot_bundle_transition_on_stable || return 1
       finalize_ready_egress_transition || return 1
       if [[ "$DRY" == 1 ]]; then
         echo "  [dry-run] full stable smoke then fsync-clear manual recovery marker"

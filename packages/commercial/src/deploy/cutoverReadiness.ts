@@ -1,14 +1,16 @@
 /**
  * Master dual-slot cutover readiness tracker, admission fence & private control-port handlers (OCV5-854).
  *
- * Exposes four authenticated private-port endpoints (x-oc-egress-secret):
+ * Exposes five authenticated private-port endpoints (x-oc-egress-secret):
  *   - POST /internal/v5/deploy/refresh-desired
  *   - GET  /internal/v5/cutover-readiness
  *   - POST /internal/v5/cutover-fence
  *   - POST /internal/v5/drain-ws
+ *   - POST /internal/v5/refresh-platform-bundle
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isRecord, readBoundedJson, sendJson } from '@openclaude/kernel'
+import { SupervisorError } from '../agent-sandbox/types.js'
 import {
   CUTOVER_FENCING_ERROR_CODE,
   type CutoverFenceOptions,
@@ -47,11 +49,13 @@ export {
 }
 
 const FENCE_OWNER_RE = /^[A-Za-z0-9._:@/-]{1,128}$/
+const BUNDLE_PATH_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
 export const DEPLOY_REFRESH_DESIRED_PATH = '/internal/v5/deploy/refresh-desired'
 export const CUTOVER_READINESS_PATH = '/internal/v5/cutover-readiness'
 export const CUTOVER_FENCE_PATH = '/internal/v5/cutover-fence'
 export const DRAIN_WS_PATH = '/internal/v5/drain-ws'
+export const REFRESH_PLATFORM_BUNDLE_PATH = '/internal/v5/refresh-platform-bundle'
 
 const MAX_FENCE_BODY_BYTES = 4_096
 
@@ -62,6 +66,21 @@ export interface RemoteRelayReadinessSnapshot {
   readonly slot: 'A' | 'B' | null
   readonly instanceId: string | null
   readonly activeCount: number
+}
+
+export interface PlatformBundleSnapshot {
+  bundlePath: string | null
+  bundleResolvedPath: string | null
+  bundleRev: string | null
+  bootHash: string | null
+}
+
+export interface PlatformBundleRefreshResult {
+  bundlePath: string
+  bundleResolvedPath: string
+  bundleRev: string
+  bootHash: string
+  previousBundleRev: string | null
 }
 
 export interface CutoverControlDeps {
@@ -82,6 +101,10 @@ export interface CutoverControlDeps {
   probeRemoteRelayReadiness?: () => Promise<RemoteRelayReadinessSnapshot>
   /** Optional observational active turn dispatches count (never blocks cutover drain). */
   getActiveTurnDispatches?: () => number
+  /** Current in-memory platform bundle tuple snapshot for cutover readiness reporting. */
+  getPlatformBundleSnapshot?: () => PlatformBundleSnapshot
+  /** Hot-refresh in-memory platform bundle tuple after MANIFEST + current symlink verification. */
+  refreshPlatformBundle?: (bundlePath: string) => PlatformBundleRefreshResult
 }
 
 function authorizePrivateControl(
@@ -217,6 +240,71 @@ function handleCutoverFencePost(
   return true
 }
 
+function isValidBundlePathInput(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 1 &&
+    value.startsWith('/') &&
+    value.trim() === value &&
+    !BUNDLE_PATH_CONTROL_CHAR_RE.test(value)
+  )
+}
+
+function handleRefreshPlatformBundlePost(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CutoverControlDeps,
+): boolean {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' })
+    return true
+  }
+  if (!authorizePrivateControl(req, res, deps)) return true
+  const refresh = deps.refreshPlatformBundle
+  if (!refresh) {
+    sendJson(res, 501, { ok: false, error: 'PLATFORM_BUNDLE_REFRESH_UNSUPPORTED' })
+    return true
+  }
+  void readSmallJsonObject(req)
+    .then((body) => {
+      const bundlePath = body?.bundlePath
+      if (!isValidBundlePathInput(bundlePath)) {
+        sendJson(res, 400, { ok: false, error: 'INVALID_BUNDLE_PATH' })
+        return
+      }
+      try {
+        const refreshed = refresh(bundlePath)
+        sendJson(res, 200, {
+          ok: true,
+          slot: deps.slot,
+          bundlePath: refreshed.bundlePath,
+          bundleResolvedPath: refreshed.bundleResolvedPath,
+          bundleRev: refreshed.bundleRev,
+          bootHash: refreshed.bootHash,
+          previousBundleRev: refreshed.previousBundleRev,
+        })
+      } catch (err) {
+        const isActivationInProgress =
+          err instanceof SupervisorError && err.code === 'RuntimeActivationInProgress'
+        const rawCode = (err as { code?: unknown } | null)?.code
+        const code =
+          typeof rawCode === 'string' && rawCode.length > 0
+            ? rawCode
+            : 'PLATFORM_BUNDLE_REFRESH_FAILED'
+        const message = err instanceof Error ? err.message : String(err)
+        sendJson(res, isActivationInProgress ? 409 : 400, {
+          ok: false,
+          error: code,
+          message,
+        })
+      }
+    })
+    .catch(() => {
+      sendJson(res, 400, { ok: false, error: 'INVALID_BUNDLE_PATH' })
+    })
+  return true
+}
+
 export function handleCutoverControlRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -228,7 +316,8 @@ export function handleCutoverControlRequest(
     urlPath !== DEPLOY_REFRESH_DESIRED_PATH &&
     urlPath !== CUTOVER_READINESS_PATH &&
     urlPath !== CUTOVER_FENCE_PATH &&
-    urlPath !== DRAIN_WS_PATH
+    urlPath !== DRAIN_WS_PATH &&
+    urlPath !== REFRESH_PLATFORM_BUNDLE_PATH
   ) {
     return false
   }
@@ -292,16 +381,24 @@ export function handleCutoverControlRequest(
       if (typeof deps.getActiveTurnDispatches === 'function') {
         body.activeTurnDispatches = Math.max(0, deps.getActiveTurnDispatches())
       }
+      if (typeof deps.getPlatformBundleSnapshot === 'function') {
+        const bundleSnap = deps.getPlatformBundleSnapshot()
+        body.platformBundleRev = bundleSnap.bundleRev ?? null
+        body.platformBundleBootHash = bundleSnap.bootHash ?? null
+      }
       if (includeCapabilities) {
+        const platformBundleRefreshSupported = Boolean(deps.refreshPlatformBundle)
         body.fenceOwnerSupported = true
         body.fenceTtlSupported = true
         body.fenceEpochSupported = true
         body.inFlightTrackerV2 = true
+        body.platformBundleRefreshSupported = platformBundleRefreshSupported
         body.capabilities = {
           fenceOwnerSupported: true,
           fenceTtlSupported: true,
           fenceEpochSupported: true,
           inFlightTrackerV2: true,
+          platformBundleRefreshSupported,
         }
       }
       if (fenceState.fencing) {
@@ -351,6 +448,10 @@ export function handleCutoverControlRequest(
 
   if (urlPath === CUTOVER_FENCE_PATH) {
     return handleCutoverFencePost(req, res, deps, tracker)
+  }
+
+  if (urlPath === REFRESH_PLATFORM_BUNDLE_PATH) {
+    return handleRefreshPlatformBundlePost(req, res, deps)
   }
 
   if (urlPath === DRAIN_WS_PATH) {

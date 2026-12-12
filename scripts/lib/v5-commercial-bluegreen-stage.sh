@@ -7,6 +7,7 @@
 # Sourced by scripts/deploy-v5.sh (not executed directly).
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-egress.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-bundle.sh"
 
 print_deploy_usage() {
   cat <<'USAGE'
@@ -353,7 +354,7 @@ slot_priv_control_call() { # <slot> <method> <path> [json_body] [timeout_sec]
         ;;
       /internal/v5/cutover-readiness*)
         if [[ "$path" == *"capabilities=1"* ]]; then
-          printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"capabilities":{"inFlightTrackerV2":true},"activeFlow":0,"activeTurnDispatches":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot"
+          printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"platformBundleRefreshSupported":true,"capabilities":{"inFlightTrackerV2":true,"platformBundleRefreshSupported":true},"activeFlow":0,"activeTurnDispatches":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot"
         elif [[ -n "${CUTOVER_FENCED_SLOT:-}" && "${CUTOVER_FENCED_SLOT:-}" == "$slot" ]]; then
           printf '{"ok":true,"slot":"%s","fencing":true,"fenceOwnerId":"%s","fenceExpiresAtMs":9999999999999,"inFlightTrackerV2":true,"activeFlow":0,"activeTurnDispatches":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot" "${CUTOVER_FENCE_OWNER_ID:-dry-owner}"
         else
@@ -1487,6 +1488,7 @@ finalize_graceful_drain_or_abort() { # <old_slot> <cand_slot>
     exit 1
   }
   ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize graceful_drain_old_slot FAILED(rc=$drain_rc) → aborting"
+  rollback_dual_slot_bundle_transition_if_present "${DS_generation:-0}" || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
   sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
   abort_continue "$old" "$cand" 1
   exit 1
@@ -1516,6 +1518,7 @@ commercial_graceful_drain_cutover_enabled() {
 
 commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_release> <hc_any> <hc_bundle> <hc_release>
   local prev_rel="$1" target_rel="$2" hc_any="${3:-0}" hc_bundle="${4:-0}" hc_release="${5:-0}"
+  _reset_commercial_bundle_dual_slot_state
   commercial_graceful_drain_cutover_enabled || { echo "  · 普通 deploy 已显式指定单槽强空窗(--single-slot-idle 或 OC_V5_COMMERCIAL_GRACEFUL_DRAIN_CUTOVER=0)→ 回退 commercial_wait_for_cutover_idle"; return 1; }
   if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
     commercial_assert_egress_dual_slot_ready "$target_rel" "${CAPTURED_EGRESS_PREDECESSOR:-}" || return 1
@@ -1530,11 +1533,15 @@ commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_relea
     if [[ "$hc_bundle" == 1 ]]; then
       local cur_bundle want_bundle="${OC_HOTCFG_PLATFORM_ROOT}/bundles/${BUILT_BUNDLE_REV:-}"
       cur_bundle="$(remote_env_get OC_PLATFORM_BUNDLE 2>/dev/null || true)"
-      [[ -n "${BUILT_BUNDLE_REV:-}" && "$cur_bundle" == "$want_bundle" ]] || { echo "  · 检测到 OC_PLATFORM_BUNDLE 变更(cur=${cur_bundle:-<none>} want=$want_bundle)→ 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
+      if [[ -z "${BUILT_BUNDLE_REV:-}" || "$cur_bundle" != "$want_bundle" ]]; then
+        commercial_assert_bundle_dual_slot_ready "$target_rel" "$cur_bundle" "$want_bundle" || return 1
+      else
+        _reset_commercial_bundle_dual_slot_state
+      fi
     fi
     if [[ "$hc_release" == 1 ]]; then
       local cur_rel cur_img; cur_rel="$(remote_env_get OC_RUNTIME_RELEASE 2>/dev/null || true)"; cur_img="$(remote_env_get OC_RUNTIME_IMAGE_ID 2>/dev/null || true)"
-      [[ -n "${BUILT_RUNTIME_RELEASE:-}" && "$cur_rel" == "$BUILT_RUNTIME_RELEASE" && ( -z "${RUNTIME_IMAGE_ID:-}" || "$cur_img" == "$RUNTIME_IMAGE_ID" ) ]] || { echo "  · 检测到 OC_RUNTIME_RELEASE/IMAGE 变更(cur_rel=${cur_rel:-<none>} want_rel=${BUILT_RUNTIME_RELEASE:-<none>})→ 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
+      [[ -n "${BUILT_RUNTIME_RELEASE:-}" && "$cur_rel" == "$BUILT_RUNTIME_RELEASE" && ( -z "${RUNTIME_IMAGE_ID:-}" || "$cur_img" == "$RUNTIME_IMAGE_ID" ) ]] || { _reset_commercial_bundle_dual_slot_state; echo "  · 检测到 OC_RUNTIME_RELEASE/IMAGE 变更(cur_rel=${cur_rel:-<none>} want_rel=${BUILT_RUNTIME_RELEASE:-<none>})→ 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
     fi
   fi
   local cur_slot="${ACTIVE_SLOT:-}" cand="" cand_unit=""
@@ -1554,11 +1561,10 @@ commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_relea
   capability_matrix_preflight "$prev_rel" "$target_rel" >/dev/null 2>&1 || { echo "  · 双槽 capability matrix preflight 未通过 → fail-closed 回退单槽强空窗"; return 1; }
   assert_slot_owned_fence_capability "$cur_slot" 1 || { echo "  · 旧槽($cur_slot) 缺失 owner+TTL cutover-fence 或 inFlightTrackerV2=true 能力 → fail-closed 回退单槽强空窗 commercial_wait_for_cutover_idle"; return 1; }
   commercial_assert_no_active_flow_jobs "$cur_slot" "${LAST_CUTOVER_CAPABILITIES_JSON:-}" || return 1
-  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
-    echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand;egress=${COMMERCIAL_EGRESS_DUAL_SLOT_CUR:-?}=>${COMMERCIAL_EGRESS_DUAL_SLOT_IDLE:-?};trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
-  else
-    echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand;trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
-  fi
+  local _ds_extra=""
+  [[ "${COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE:-0}" == 1 ]] && _ds_extra+=";bundle=${COMMERCIAL_BUNDLE_DUAL_SLOT_OLD_REV:-?}=>${COMMERCIAL_BUNDLE_DUAL_SLOT_NEW_REV:-?}"
+  [[ "${RESTART_EGRESS:-0}" == 1 ]] && _ds_extra+=";egress=${COMMERCIAL_EGRESS_DUAL_SLOT_CUR:-?}=>${COMMERCIAL_EGRESS_DUAL_SLOT_IDLE:-?}"
+  echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand${_ds_extra};trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
   return 0
 }
 
@@ -1631,6 +1637,7 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   start_candidate_unit_and_wait "$cand" || _deploy_bg_prep_recover "candidate unit 启动或私有口自检失败"
   verify_slot_running_release "$cand" "$reldir" || _deploy_bg_prep_recover "candidate 进程 release 绑定校验失败"
   smoke_candidate_healthz "$(slot_port "$cand")" "$cand" || _deploy_bg_prep_recover "candidate 公口 /healthz 深度健康未过"
+  verify_candidate_bundle_refresh_ready "$cand" || _deploy_bg_prep_recover "candidate platform bundle 热刷新能力或新 bundle canary_boot 校验未过"
   ds_cas_or_die "transition_step=3" 3 "ordinary dual-slot candidate unit started + verified"
 
   capability_matrix_preflight "$prev" "$reldir" || _deploy_bg_prep_recover "capability matrix preflight 失败"
@@ -1656,6 +1663,8 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     exit 86
   }
   verify_slot_running_release "$cand" "$reldir" || _deploy_bg_prep_recover "发布 READY 前进程 release 漂移"
+  register_dual_slot_pending_bundle_transition "$reldir" "$prev" "$DS_generation" "$cand" "$old" \
+    || _deploy_bg_prep_recover "登记 durable dual-slot bundle transition(pending) 失败"
   _write_prewarm_only_state "$DS_generation" "$cand" "$reldir" || _deploy_bg_prep_recover "写入 .prewarm-only.state 失败"
   ds_cas_or_die "cohort_percent=0, cohort_allowlist='{}'::bigint[], transition_step=$DS_STEP_CANARY_READY" "$DS_STEP_CANARY_READY" "ordinary dual-slot candidate READY"
 
@@ -1704,7 +1713,7 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   mark_gate_waivers_committed
   gc_releases
   [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
-  echo "✓ deploy 完成(双槽优雅排空切流, release=$reldir, active_slot=$cand, old_slot=$old, standby=${KEEP_OLD_STANDBY_SEC}s$([[ "${RESTART_EGRESS:-0}" == 1 ]] && echo ', egress=dual-slot'))。"
+  echo "✓ deploy 完成(双槽优雅排空切流, release=$reldir, active_slot=$cand, old_slot=$old, standby=${KEEP_OLD_STANDBY_SEC}s$([[ "${COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE:-0}" == 1 ]] && echo ', bundle=dual-slot')$([[ "${RESTART_EGRESS:-0}" == 1 ]] && echo ', egress=dual-slot'))。"
   return 0
 }
 
