@@ -126,23 +126,16 @@ export type ComposerActiveExpert = {
 export const ENV_PREP_EXPECTED_MS = 20_000;
 
 type TrayBarModule = typeof import("../chat/ComposerTrayBar");
-let loadedTrayBarMod: TrayBarModule | null = null;
-let pendingTrayBarMod: Promise<TrayBarModule> | null = null;
-
-export function preloadComposerTrayBar(): Promise<TrayBarModule> {
-  if (loadedTrayBarMod) return Promise.resolve(loadedTrayBarMod);
-  if (!pendingTrayBarMod) {
-    pendingTrayBarMod = import("../chat/ComposerTrayBar").then((mod) => {
-      loadedTrayBarMod = mod;
-      return mod;
-    });
-  }
-  return pendingTrayBarMod;
-}
 
 const LazyComposerTrayBar = createRetryableLazy(() =>
-  preloadComposerTrayBar().then((module) => ({ default: module.ComposerTrayBar })),
+  import("../chat/ComposerTrayBar").then((module) => ({ default: module.ComposerTrayBar })),
 );
+
+export function preloadComposerTrayBar(): Promise<{
+  default: TrayBarModule["ComposerTrayBar"];
+}> {
+  return LazyComposerTrayBar.preload();
+}
 const ComposerGoalCard = createRetryableLazy(() =>
   import("./ComposerGoalCard").then((module) => ({ default: module.ComposerGoalCard })),
 );
@@ -520,7 +513,6 @@ export function renderTrayShell(
   const dragActive = att[9];
   const dragProps = att[10];
   const swarmAttr = swarmMode ? "true" : undefined;
-  const TrayBar = loadedTrayBarMod?.ComposerTrayBar ?? LazyComposerTrayBar;
   if (!hasTray) {
     return (
       <div
@@ -563,7 +555,7 @@ export function renderTrayShell(
               )
             }
           >
-            <TrayBar
+            <LazyComposerTrayBar
               items={resolvedTrayItems}
               expanded={trayExpanded}
               onExpandedChange={setTrayExpanded}

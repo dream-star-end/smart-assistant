@@ -344,11 +344,11 @@ try {
   // sending J2's probe attachment with the goal turn and ensures a single composer
   // Stop/Send control while settling the goal turn.
   await step("J3 目标全链:菜单→创建→active 可见→清除", async () => {
-    await page.getByRole("button", { name: "更多选项" }).click();
+    await page.getByRole("button", { name: "更多选项" }).click({ timeout: STEP_TIMEOUT });
     // ComposerPlusMenuContent: inline goal trigger is menuitem「会话目标」(data-testid="composer-menu-goal").
     const goalItem = page.getByRole("menuitem", { name: "会话目标", exact: true });
     await goalItem.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await goalItem.click();
+    await goalItem.click({ timeout: STEP_TIMEOUT });
     await page.getByTestId("composer-goal-draft-chip").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     const goalMarker = `e2e-goal-${Date.now().toString(36)}`;
     const input = page.locator("textarea").first();
