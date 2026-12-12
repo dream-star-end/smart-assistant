@@ -69,6 +69,10 @@ import {
   assertPlatformDefaultModelConfigured,
   staticProviderKeysFromConfig,
 } from "../http/proxy/staticProviderMeta.js";
+import {
+  createAntigravityDirectorAdapter,
+  type AntigravityDirectorAdapter,
+} from "../http/proxy/antigravityDirectorAdapter.js";
 import { sendJson } from "../http/util.js";
 import { rootLogger } from "../logging/logger.js";
 import {
@@ -104,6 +108,7 @@ function wireStudioOrchestrator(
   deps: InternalProxyBootstrapDeps,
   modelCatalogForProxy: ReturnType<typeof peekModelCatalogCache> | undefined,
   visionStaticProviderKeys: ReturnType<typeof staticProviderKeysFromConfig>,
+  antigravityDirector: AntigravityDirectorAdapter,
 ): void {
   if (!deps.studioHttp) return;
   const studioGrokCatalog = {
@@ -122,18 +127,19 @@ function wireStudioOrchestrator(
     });
     return picked?.apiKey ?? null;
   };
-  const studioStaticDeps = {
+  const studioDirectorDeps = {
     staticProviderKeys: visionStaticProviderKeys,
     resolveStaticApiKey,
     apiKeyPoolHasMembers: (providerId: Parameters<typeof apiKeyPoolHasMembers>[0]) =>
       apiKeyPoolHasMembers(providerId),
+    ...antigravityDirector,
   };
   deps.studioHttp.directorModels = (user) =>
     listAvailableDirectorModels(
       {
         catalog: studioGrokCatalog,
         loadUserModelAuthz: deps.loadUserModelAuthz,
-        ...studioStaticDeps,
+        ...studioDirectorDeps,
       },
       BigInt(user.id),
     );
@@ -151,7 +157,7 @@ function wireStudioOrchestrator(
         catalog: studioGrokCatalog,
         loadUserModelAuthz: deps.loadUserModelAuthz,
         recordStatus: makeGrokRelayHealthRecorder({ health: deps.healthTracker }),
-        ...studioStaticDeps,
+        ...studioDirectorDeps,
       }),
       grokMaxCost: (model) => grokRunMaxCost(studioGrokCatalog, model),
       grokResettle: (i) =>
@@ -250,6 +256,9 @@ export async function bootstrapInternalProxyAndListeners(
 
       const grokWebSearchHandler: GrokWebSearchHandler = makeGrokWebSearchHandler({ identityRepo });
       const visionStaticProviderKeys = staticProviderKeysFromConfig(deps.cfg);
+      const antigravityDirector = createAntigravityDirectorAdapter({
+        clientSecret: () => deps.cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
+      });
       const grokVisionHandler: GrokVisionHandler = makeGrokVisionHandler({
         identityRepo,
         getPool,
@@ -273,8 +282,9 @@ export async function bootstrapInternalProxyAndListeners(
           return picked?.apiKey ?? null;
         },
         apiKeyPoolHasMembers: (providerId) => apiKeyPoolHasMembers(providerId),
+        ...antigravityDirector,
       });
-      wireStudioOrchestrator(deps, modelCatalogForProxy, visionStaticProviderKeys);
+      wireStudioOrchestrator(deps, modelCatalogForProxy, visionStaticProviderKeys, antigravityDirector);
 
       const relayRoutes = assembleInternalRelayRoutes(deps, shared);
       const grokRelayHandler = deps.createGrokRelayHandler(identityRepo);

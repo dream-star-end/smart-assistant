@@ -848,4 +848,269 @@ describe("grok vision handler", () => {
     );
     assert.deepEqual(listed, [{ id: "k3.1-pro", label: "Kimi K3.1 Pro" }]);
   });
+
+  it("prioritizes antigravity-gemini-4-neon over static fallbacks for Media Studio director & QA", async () => {
+    const neonAndMoonshotSnapshot = new ModelCatalogSnapshot({
+      entries: [
+        {
+          entryId: 40,
+          modelId: "antigravity-gemini-4-neon",
+          engine: "antigravity",
+          providerId: "antigravity",
+          upstreamModelId: "gemini-4-neon-high",
+          contextWindow: 1_000_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["low", "medium", "high", "xhigh"] as const, codexModelDefault: null },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+        {
+          entryId: 41,
+          modelId: "antigravity-gemini-3.8-flash",
+          engine: "antigravity",
+          providerId: "antigravity",
+          upstreamModelId: "gemini-3.8-flash",
+          contextWindow: 1_000_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["low", "medium", "high"] as const, codexModelDefault: null },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+        {
+          entryId: 42,
+          modelId: "k3.1-pro",
+          engine: "ccb",
+          providerId: "moonshot",
+          upstreamModelId: "k3.1-pro",
+          contextWindow: 256_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["low", "high", "max"] as const, codexModelDefault: null },
+            ccb: { capabilityZero: true, supportsThinking: true },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+      ],
+      aliases: new Map(),
+      pricing: new Map([
+        [
+          "antigravity-gemini-4-neon",
+          {
+            modelId: "antigravity-gemini-4-neon",
+            displayName: "Gemini 4 Neon (Antigravity)",
+            inputPerMtok: 600n,
+            outputPerMtok: 3_000n,
+            cacheReadPerMtok: 15n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 10,
+            defaultEffort: "high",
+          },
+        ],
+        [
+          "antigravity-gemini-3.8-flash",
+          {
+            modelId: "antigravity-gemini-3.8-flash",
+            displayName: "Gemini 3.8 Flash",
+            inputPerMtok: 50n,
+            outputPerMtok: 200n,
+            cacheReadPerMtok: 5n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 20,
+            defaultEffort: "medium",
+          },
+        ],
+        [
+          "k3.1-pro",
+          {
+            modelId: "k3.1-pro",
+            displayName: "Kimi K3.1 Pro",
+            inputPerMtok: 609n,
+            outputPerMtok: 3_046n,
+            cacheReadPerMtok: 61n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 89,
+            defaultEffort: "max",
+          },
+        ],
+      ]),
+      securityEpoch: 13n,
+    });
+
+    const catalog = { async assertFresh() { return neonAndMoonshotSnapshot; } };
+    const agCalls: Array<{ canonicalModel: string; hasImage: boolean; hasOnDelta: boolean }> = [];
+    const staticCalls: string[] = [];
+    const journalModels: string[] = [];
+    let antigravityAccountAvailable = true;
+
+    const runner = makeGrokRunner({
+      getPool: () => ({}) as Pool,
+      preCheckRedis: new InMemoryPreCheckRedis(),
+      pricing: new PricingCache(),
+      catalog,
+      loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+      pickAccountId: async () => null,
+      freshToken: async () => Buffer.from(GROK_TOKEN_BYTES),
+      staticProviderKeys: { moonshot: "ms-studio-key" },
+      hasAntigravityDirectorAccount: async () => antigravityAccountAvailable,
+      runAntigravityDirector: async (input) => {
+        agCalls.push({
+          canonicalModel: input.canonicalModel,
+          hasImage: Boolean(input.image),
+          hasOnDelta: Boolean(input.onDelta),
+        });
+        if (input.onDelta) await input.onDelta('{"shots":[]}');
+        return {
+          text: '{"shots":[]}',
+          usage: {
+            input_tokens: 150,
+            output_tokens: 45,
+            reasoning_output_tokens: 20,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        };
+      },
+      requestFn: async (url) => {
+        staticCalls.push(url);
+        return {
+          statusCode: 200,
+          body: {
+            text: async () =>
+              JSON.stringify({
+                content: [{ type: "text", text: '{"fallback":"kimi"}' }],
+                usage: { input_tokens: 100, output_tokens: 30 },
+              }),
+          },
+        };
+      },
+      preCheckWithCostFn: (async (_r: unknown, input: any) => ({
+        maxCost: input.maxCost,
+        balance: 5000n,
+        capped: false,
+        originalMaxCost: input.maxCost,
+        reservation: { userId: String(input.userId), requestId: input.requestId },
+      })) as any,
+      startInflightJournalFn: (async (_p: unknown, ctx: any) => {
+        journalModels.push(ctx.model);
+        return true;
+      }) as any,
+      settleDurableCodexBillingFn: (async () => "committed") as any,
+      abortInflightJournalFn: (async () => true) as any,
+      releasePreCheckFn: (async () => {}) as any,
+    });
+
+    // 1) Default 'grok-build' falls back to antigravity-gemini-4-neon first (with streaming onDelta)
+    const deltas: string[] = [];
+    const fallbackRes = await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "studio-neon-1",
+      prompt: "写一个30秒短片分镜",
+      model: "grok-build",
+      billTo: "user",
+      onDelta: async (d) => {
+        deltas.push(d);
+      },
+    });
+    assert.equal(fallbackRes.model, "antigravity-gemini-4-neon");
+    assert.deepEqual(deltas, ['{"shots":[]}']);
+    assert.equal(journalModels[0], "antigravity-gemini-4-neon");
+    assert.deepEqual(agCalls[0], {
+      canonicalModel: "antigravity-gemini-4-neon",
+      hasImage: false,
+      hasOnDelta: true,
+    });
+    assert.equal(staticCalls.length, 0);
+
+    // 2) Explicit antigravity-gemini-4-neon visual QA call passes image bytes
+    const qaRes = await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "studio-neon-qa-1",
+      prompt: "检查画面质量",
+      image: { mediaType: "image/png", data: PNG_BASE64 },
+      model: "antigravity-gemini-4-neon",
+      billTo: "user",
+    });
+    assert.equal(qaRes.model, "antigravity-gemini-4-neon");
+    assert.deepEqual(agCalls[1], {
+      canonicalModel: "antigravity-gemini-4-neon",
+      hasImage: true,
+      hasOnDelta: false,
+    });
+
+    // 3) Weak/flash Antigravity model is still rejected
+    await assert.rejects(
+      () =>
+        runner({
+          userId: 3n,
+          containerId: null,
+          requestId: "studio-neon-weak-1",
+          prompt: "test",
+          model: "antigravity-gemini-3.8-flash",
+          billTo: "user",
+        }),
+      (err: any) => err?.code === "GROK_VISION_MODEL_UNAVAILABLE" && err?.status === 503,
+    );
+
+    // 4) listAvailableDirectorModels puts antigravity-gemini-4-neon first (default in UI)
+    const listed = await listAvailableDirectorModels(
+      {
+        catalog,
+        loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+        staticProviderKeys: { moonshot: "ms-studio-key" },
+        hasAntigravityDirectorAccount: async () => true,
+        runAntigravityDirector: async () => ({
+          text: "ok",
+          usage: {
+            input_tokens: 1,
+            output_tokens: 1,
+            reasoning_output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        }),
+      },
+      3n,
+    );
+    assert.deepEqual(listed, [
+      { id: "antigravity-gemini-4-neon", label: "Gemini 4 Neon (Antigravity)" },
+      { id: "k3.1-pro", label: "Kimi K3.1 Pro" },
+    ]);
+
+    // 5) When Antigravity has no selectable account, automatic fallback falls through to k3.1-pro
+    antigravityAccountAvailable = false;
+    const secondaryRes = await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "studio-neon-fallback-kimi",
+      prompt: "写分镜",
+      model: "grok-build",
+      billTo: "user",
+    });
+    assert.equal(secondaryRes.model, "k3.1-pro");
+    assert.equal(staticCalls.length, 1);
+
+    // 6) grokRunMaxCost uses antigravity-gemini-4-neon pricing first when grok-build is absent
+    const neonCost = await grokRunMaxCost(catalog, "antigravity-gemini-4-neon");
+    const defaultFallbackCost = await grokRunMaxCost(catalog, "grok-build");
+    assert.ok(neonCost !== null && neonCost > 0n);
+    assert.equal(defaultFallbackCost, neonCost);
+  });
 });
