@@ -4,9 +4,11 @@ import {
   type SiteDbAgentEndpoint,
   createSiteDbAgentClient,
 } from './agentClient.js'
+import type { SitePgQuotaEntitlement } from './quotaPolicy.js'
 import type { SiteDbPoolRepo } from './repo.js'
 import {
   type AddSiteDbHostInput,
+  type ProvisionSiteDbResult,
   type SiteDatabaseDto,
   type SiteDbHostDto,
   type SiteDbHostStatus,
@@ -38,18 +40,21 @@ export interface SiteDbPoolServiceDeps {
   repo: SiteDbPoolRepo
   masterSecret: string
   agentClient?: SiteDbAgentClient
+  resolveUserQuota?: (userId: number) => Promise<SitePgQuotaEntitlement>
 }
 
 export class SiteDbPoolService {
   private readonly repo: SiteDbPoolRepo
   private readonly masterSecret: string
   private readonly client: SiteDbAgentClient
+  private readonly resolveUserQuota?: (userId: number) => Promise<SitePgQuotaEntitlement>
   private readonly routeCache = new Map<string, CachedSiteRoute>()
 
   constructor(deps: SiteDbPoolServiceDeps) {
     this.repo = deps.repo
     this.masterSecret = deps.masterSecret
     this.client = deps.agentClient ?? createSiteDbAgentClient()
+    this.resolveUserQuota = deps.resolveUserQuota
   }
 
   private toEndpoint(host: StoredSiteDbHostRow): SiteDbAgentEndpoint {
@@ -259,24 +264,69 @@ export class SiteDbPoolService {
 
   // ─── Per-Site DB Provisioning & Cross-Host Live Migration ────────
 
-  async getSitePgOverview(siteId: string): Promise<SitePgOverviewDto> {
-    const [existing, candidate] = await Promise.all([
+  async getSitePgOverview(siteId: string, userId?: number): Promise<SitePgOverviewDto> {
+    const [existing, candidate, entitlement] = await Promise.all([
       this.repo.getSiteDatabase(siteId),
       this.repo.pickHostForNewSite(),
+      userId !== undefined && this.resolveUserQuota
+        ? this.resolveUserQuota(userId)
+        : Promise.resolve(undefined),
     ])
+    const canSyncQuota = Boolean(
+      existing && entitlement && entitlement.eligible && entitlement.maxBytes > existing.maxBytes,
+    )
     return {
       poolAvailable: Boolean(existing || candidate),
       provisioned: Boolean(existing),
       database: existing ? toSiteDatabaseDto(existing) : null,
+      ...(entitlement ? { entitlement, canSyncQuota } : {}),
     }
   }
 
-  async provisionSiteDb(
+  async provisionSiteDbWithEntitlement(
     siteId: string,
-    opts?: { preferredRegion?: string; maxBytes?: number },
-  ): Promise<SiteDatabaseDto> {
+    opts?: { preferredRegion?: string; maxBytes?: number; userId?: number },
+  ): Promise<ProvisionSiteDbResult> {
+    let entitlement: SitePgQuotaEntitlement | undefined
+    if (opts?.userId !== undefined && this.resolveUserQuota) {
+      entitlement = await this.resolveUserQuota(opts.userId)
+      if (!entitlement.eligible) {
+        throw new SiteDbPoolError(
+          'PLAN_UPGRADE_REQUIRED',
+          '云端 PostgreSQL 为会员专属能力（Lite 500 MiB / Pro 1 GiB / Max 2 GiB / Ultra 5 GiB），请先升级至 Lite 或以上会员',
+          403,
+        )
+      }
+    }
+
     const existing = await this.repo.getSiteDatabase(siteId)
-    if (existing) return toSiteDatabaseDto(existing)
+    const desiredMaxBytes = opts?.maxBytes ?? entitlement?.maxBytes
+
+    if (existing) {
+      if (desiredMaxBytes !== undefined && desiredMaxBytes > existing.maxBytes) {
+        const found = await this.repo.getSiteDatabaseWithHost(siteId)
+        if (!found) {
+          throw new SiteDbPoolError('INTERNAL', '无法定位站点数据库所在节点', 500)
+        }
+        const synced = await this.client.createDb(this.toEndpoint(found.host), {
+          siteId: found.db.siteKey,
+          maxBytes: desiredMaxBytes,
+        })
+        const effectiveMaxBytes = synced.maxBytes || desiredMaxBytes
+        const updated = await this.repo.updateSiteDatabaseQuota(siteId, effectiveMaxBytes)
+        this.invalidateRoute(siteId)
+        return {
+          database: toSiteDatabaseDto(updated ?? { ...existing, maxBytes: effectiveMaxBytes }),
+          ...(entitlement ? { entitlement } : {}),
+          quotaUpgraded: true,
+        }
+      }
+      return {
+        database: toSiteDatabaseDto(existing),
+        ...(entitlement ? { entitlement } : {}),
+        quotaUpgraded: false,
+      }
+    }
 
     const host = await this.repo.pickHostForNewSite(opts?.preferredRegion)
     if (!host) {
@@ -287,7 +337,7 @@ export class SiteDbPoolService {
       )
     }
     const siteKey = siteKeyFromSiteId(siteId)
-    const maxBytes = opts?.maxBytes ?? DEFAULT_SITE_QUOTA_BYTES
+    const maxBytes = desiredMaxBytes ?? DEFAULT_SITE_QUOTA_BYTES
     const created = await this.client.createDb(this.toEndpoint(host), {
       siteId: siteKey,
       maxBytes,
@@ -302,7 +352,19 @@ export class SiteDbPoolService {
       sizeBytes: created.sizeBytes,
     })
     this.invalidateRoute(siteId)
-    return toSiteDatabaseDto(saved)
+    return {
+      database: toSiteDatabaseDto(saved),
+      ...(entitlement ? { entitlement } : {}),
+      quotaUpgraded: false,
+    }
+  }
+
+  async provisionSiteDb(
+    siteId: string,
+    opts?: { preferredRegion?: string; maxBytes?: number; userId?: number },
+  ): Promise<SiteDatabaseDto> {
+    const res = await this.provisionSiteDbWithEntitlement(siteId, opts)
+    return res.database
   }
 
   async destroySiteDb(siteId: string): Promise<{ deleted: boolean }> {

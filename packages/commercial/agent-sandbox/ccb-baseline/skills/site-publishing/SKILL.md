@@ -25,6 +25,7 @@ Use `oc-site` whenever the user asks for a **shareable public website, web app, 
 | **SPA `/api/*` 隔离** | 无后端时访问 `/api` 或 `/api/*` 固定 `404 JSON` | 返回 `{"error":{"code":"API_NOT_CONFIGURED"}}`，**绝不**假阳性回退 `index.html` |
 | **SEO 收录** | 自动生成 `/robots.txt` + `X-Robots-Tag` | 公开站默认允许（`--allow-indexing` / `--no-indexing`）；`password`/`disabled` 强制禁止索引 |
 | **内置 SQLite** | 每站点独立持久化 WAL `site.db` | 后端用 `ctx.db`；工作台与 `oc-site db-sql` / `db-backup` 支持只读查询与 `.backup()` 在线快照下载 |
+| **云端 PostgreSQL** | 独立隔离 PostgreSQL 16（`ctx.pg.query` / `ctx.pg.tx`） | 按会员等级配额绑定（**Lite 500 MiB / Pro 1 GiB / Max 2 GiB / Ultra 5 GiB**，免费版默认内置 200 MiB SQLite）；支持会话中通过 `oc-site pg provision <slug>` 自助开通与升档扩容 |
 | **源码防覆盖** | 自动记录 `sourceDir` & 保护 `origin_session_id` | 发布 `./dist` 时自动记录源码工程根；后续更新默认不覆写原绑定会话，传 `--bind-origin` 才重绑 |
 
 ## 1. Quick Commands (`oc-site`)
@@ -70,6 +71,12 @@ oc-site cron upsert my-app --name sync --expr "0 */6 * * *" --path /api/__cron/s
 oc-site cron run my-app <jobId>
 oc-site cron delete my-app <jobId>
 
+# 云端 PostgreSQL 自助开通、SQL 执行与销毁
+oc-site pg status my-app
+oc-site pg provision my-app
+oc-site pg sql my-app "CREATE TABLE IF NOT EXISTS items (id SERIAL PRIMARY KEY, name TEXT NOT NULL)"
+oc-site pg delete my-app --yes
+
 # 环境变量、协作拉取与域名管理
 oc-site list
 oc-site info my-app
@@ -91,7 +98,7 @@ Rules:
 - Collaborators (`editor`) can update static assets while keeping an existing owner-approved `server/api.mjs` unchanged, but cannot introduce or modify server code.
 - If post-publish probe reports `500`/`502`, inspect `oc-site logs <slug>` and fix the handler instead of blindly rewriting/deleting the site.
 
-## 2. 6 套即抄即用标准模板
+## 2. 7 套即抄即用标准模板
 
 ### 模板 ①：`esbuild` 单文件打包（TypeScript / 第三方 npm 依赖）
 
@@ -291,6 +298,33 @@ oc-site cron upsert my-app --name cache-cleanup --expr "0 */4 * * *" --path /api
   - 浏览器直连 `POST /__oc_site_pay/orders` 已禁用（返回 `403 SITE_PAY_SERVER_API_REQUIRED`），所有下单必须由 `server/api.mjs` 调用 `ctx.pay.createOrder(...)` 按服务端目录权威定价创建，并绑定 `pay_claim` 等购买意图凭证。
   - 公网 `GET /__oc_site_pay/orders/:orderNo` 仅返回极简访客态；发货前必须核验 `order.status === 'paid'`、预期 SKU、预期金额（分）及买家归属/凭证。
 - **详细参考与完整代码模板**：见 [references/site-pay.md](references/site-pay.md)（含 `ctx.pay` 签名、服务端核价幂等发货完整模板，以及 `oc-site dev` + `/__oc_site_pay/checkout/:orderNo` 本地 Mock 调试闭环）。
+
+### 模板 ⑦：云端 PostgreSQL（`ctx.pg`）自助开通与使用
+
+- **开通与升档扩容**：用户在会话要求开通云端 PG / 升级 PostgreSQL 时，先执行 `oc-site pg status <slug>` 查看当前状态与配额，或直接执行 `oc-site pg provision <slug>`（已开通且会员升档时同样可调用以同步扩容）。
+- **免费版拦截处理**：若返回 `PLAN_UPGRADE_REQUIRED`，清晰告知用户当前为免费版（默认内置 200 MiB SQLite），列出 **Lite 500 MiB / Pro 1 GiB / Max 2 GiB / Ultra 5 GiB** 四档配额并引导升级会员。
+- **表结构初始化与验数**：开通后可直接用 `oc-site pg sql <slug> "CREATE TABLE IF NOT EXISTS ..."` 执行建表与查询验数。
+- **销毁安全确认**：删除云端库不可逆，**必须经用户明确确认后**再执行 `oc-site pg delete <slug> --yes`。
+- **服务端用法**（开通后在 `server/api.mjs` 直接调用 `ctx.pg.query` / `ctx.pg.tx`，无需连接串）：
+
+```js
+// server/api.mjs
+export default async function handler(ctx) {
+  if (ctx.req.pathname === '/api/items' && ctx.req.method === 'POST') {
+    const body = ctx.req.json() ?? {}
+    const res = await ctx.pg.query('INSERT INTO items (name) VALUES ($1) RETURNING id, name', [String(body.name ?? '')])
+    return ctx.json({ item: res.rows[0] }, 201)
+  }
+  if (ctx.req.pathname === '/api/items/batch' && ctx.req.method === 'POST') {
+    const results = await ctx.pg.tx([
+      { sql: 'INSERT INTO items (name) VALUES ($1) RETURNING id', params: ['alpha'] },
+      { sql: 'INSERT INTO items (name) VALUES ($1) RETURNING id', params: ['beta'] },
+    ])
+    return ctx.json({ results })
+  }
+  return ctx.json({ error: 'Not found' }, 404)
+}
+```
 
 ## 3. External Supabase / MemFire Cloud ("前端即全栈")
 

@@ -52,6 +52,7 @@ export const PLANS: Plan[] = [
       "解锁 Cursor 专享模型",
       "文件 / 图片上传识别",
       "联网搜索 · 定时任务",
+      "站点云端 PostgreSQL（500 MB）",
     ],
   },
   {
@@ -67,6 +68,7 @@ export const PLANS: Plan[] = [
       "标准响应速度",
       "文件 / 图片上传识别",
       "联网搜索 · 定时任务",
+      "站点云端 PostgreSQL（1 GB）",
     ],
   },
   {
@@ -84,6 +86,7 @@ export const PLANS: Plan[] = [
       "更长上下文记忆",
       "GitHub 仓库直连",
       "优先体验新模型与新专家",
+      "站点云端 PostgreSQL（2 GB）",
     ],
   },
   {
@@ -99,6 +102,7 @@ export const PLANS: Plan[] = [
       "最高优先级算力",
       "超长上下文",
       "专属客服支持",
+      "站点云端 PostgreSQL（5 GB）",
     ],
   },
 ];

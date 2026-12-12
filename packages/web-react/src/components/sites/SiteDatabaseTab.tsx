@@ -388,6 +388,7 @@ export function SiteDatabaseTab({
         auth={auth}
         slug={slug}
         isOwner={site?.accessRole === 'owner' || site?.accessRole === undefined}
+        onAskAgent={onAskAgent}
       />
     </div>
   )

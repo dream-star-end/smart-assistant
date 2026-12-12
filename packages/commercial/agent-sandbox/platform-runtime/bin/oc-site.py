@@ -799,6 +799,27 @@ def build_parser() -> argparse.ArgumentParser:
             cp.add_argument("--disabled", action="store_true", help="Create/update disabled")
         elif c_act in ("delete", "run"):
             cp.add_argument("job_id", help="Cron job ID")
+
+    p_pg = subparsers.add_parser("pg", help="Provision and manage cloud PostgreSQL for a site")
+    pg_actions = p_pg.add_subparsers(dest="pg_action")
+    for pg_act, pg_help in (
+        ("status", "Check cloud PostgreSQL provisioning status and quota"),
+        ("provision", "Provision or sync quota for cloud PostgreSQL"),
+        ("sql", "Execute a SQL statement against the site cloud PostgreSQL"),
+        ("delete", "Destroy the site cloud PostgreSQL database permanently"),
+    ):
+        pp = pg_actions.add_parser(pg_act, help=pg_help)
+        pp.add_argument("slug", help="Site subdomain slug")
+        if pg_act == "provision":
+            pp.add_argument("--region", help="Preferred cloud region")
+        elif pg_act == "sql":
+            pp.add_argument("sql", help="SQL statement")
+            pp.add_argument("--param", action="append", default=[], help="Positional string parameter (repeatable)")
+            pp.add_argument("--params-json", dest="params_json", help="JSON array of SQL parameters")
+            pp.add_argument("--timeout-ms", dest="timeout_ms", type=int, help="Statement timeout in milliseconds")
+            pp.add_argument("--max-rows", dest="max_rows", type=int, help="Max rows to return")
+        elif pg_act == "delete":
+            pp.add_argument("--yes", action="store_true", help="Confirm irreversible cloud PostgreSQL deletion")
     return parser
 
 def main(argv: list[str] | None = None) -> int:
@@ -830,16 +851,20 @@ def main(argv: list[str] | None = None) -> int:
             return _audit().run_audit_command(ns)
         if ns.command == "dev":
             return _ext().run_dev_command(SELF_ROOT, ns)
-        if ns.command in ("logs", "db-backup", "cron"):
+        if ns.command in ("logs", "db-backup", "cron", "pg"):
             ext = _ext()
             if ns.command == "logs":
                 out = ext.run_logs_command(call, ns)
             elif ns.command == "db-backup":
                 out = ext.run_db_backup_command(call_raw, ns, SiteCliError)
-            else:
+            elif ns.command == "cron":
                 if not ns.cron_action:
                     raise SiteCliError("INVALID_INPUT", "usage: oc-site cron <list|upsert|delete|run> <slug> ...")
                 out = ext.run_cron_command(call, ns, SiteCliError)
+            else:
+                if not ns.pg_action:
+                    raise SiteCliError("INVALID_INPUT", "usage: oc-site pg <status|provision|sql|delete> <slug> ...")
+                out = ext.run_pg_command(call, ns, SiteCliError)
             print(json.dumps({"ok": True, **out}, ensure_ascii=False))
             return 0
         parser.print_help()

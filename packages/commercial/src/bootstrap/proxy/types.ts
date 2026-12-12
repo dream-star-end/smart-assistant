@@ -41,6 +41,7 @@ import type { createFlowFromConfig } from "../../flow/assemble.js";
 import type { PluginRuntimeFacade } from "../../plugins/runtime.js";
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import type { createSitesFromConfig } from "../../sites/assemble.js";
+import type { SiteDbPoolService } from "../../sites/db-pool/service.js";
 import type { assembleSystemActions } from "../../system-assistant/assemble.js";
 import type { WechatBroker } from "../../wechat/broker.js";
 import type { ProactiveReceiverHandler } from "../../wechat/proactiveReceiver.js";
@@ -79,6 +80,7 @@ export interface InternalProxyBootstrapDeps {
   museHub: Awaited<ReturnType<typeof createMuseFromConfig>>["hub"];
   flowHub?: Awaited<ReturnType<typeof createFlowFromConfig>>["hub"];
   sitesService: ReturnType<typeof createSitesFromConfig>;
+  siteDbPoolService?: SiteDbPoolService;
   studioHttp: Awaited<ReturnType<typeof createStudioFromConfig>>;
   allocateGrokRelayRoute: (args: {
     containerId: number;

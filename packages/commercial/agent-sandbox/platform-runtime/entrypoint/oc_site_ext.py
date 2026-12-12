@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from http import client as http_client
+import json
 import os
 from pathlib import Path
 import re
@@ -508,6 +509,40 @@ def run_cron_command(call_fn, ns, error_cls: type[Exception]) -> dict:
         job_q = parse.quote(ns.job_id, safe="")
         return call_fn("POST", f"/{slug_q}/cron/{job_q}/run", json_body={})
     raise error_cls("INVALID_INPUT", f"unsupported cron action: {ns.cron_action}")
+
+
+def run_pg_command(call_fn, ns, error_cls: type[Exception]) -> dict:
+    slug_q = parse.quote(ns.slug, safe="")
+    if ns.pg_action == "status":
+        return call_fn("GET", f"/{slug_q}/pg")
+    if ns.pg_action == "provision":
+        payload: dict = {}
+        if getattr(ns, "region", None):
+            payload["preferredRegion"] = ns.region
+        return call_fn("POST", f"/{slug_q}/pg/provision", json_body=payload, timeout=60)
+    if ns.pg_action == "sql":
+        sql_params: list = []
+        if getattr(ns, "params_json", None) is not None:
+            try:
+                loaded = json.loads(ns.params_json)
+            except ValueError as exc:
+                raise error_cls("INVALID_INPUT", f"--params-json is not valid JSON: {exc}") from None
+            if not isinstance(loaded, list):
+                raise error_cls("INVALID_INPUT", "--params-json must be a JSON array")
+            sql_params = loaded
+        elif getattr(ns, "param", None):
+            sql_params = list(ns.param)
+        payload = {"sql": ns.sql, "params": sql_params}
+        if getattr(ns, "timeout_ms", None) is not None:
+            payload["timeoutMs"] = int(ns.timeout_ms)
+        if getattr(ns, "max_rows", None) is not None:
+            payload["maxRows"] = int(ns.max_rows)
+        return call_fn("POST", f"/{slug_q}/pg/sql", json_body=payload, timeout=60)
+    if ns.pg_action == "delete":
+        if not getattr(ns, "yes", False):
+            raise error_cls("CONFIRMATION_REQUIRED", "Destroying cloud PostgreSQL is irreversible; pass --yes to confirm")
+        return call_fn("DELETE", f"/{slug_q}/pg", timeout=60)
+    raise error_cls("INVALID_INPUT", f"unsupported pg action: {ns.pg_action}")
 
 
 def build_publish_headers(target_path: Path, ns, meta: dict) -> dict[str, str]:
