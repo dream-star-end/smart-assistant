@@ -1,24 +1,26 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { IncomingMessage, ServerResponse } from 'node:http'
-import { Readable } from 'node:stream'
 import { mkdtemp, rm } from 'node:fs/promises'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { it } from 'node:test'
 import type { Pool, PoolClient } from 'pg'
 
 import { signAccess } from '../../auth/jwt.js'
-import { dispatchStudioRoute } from '../http.js'
-import { StudioStore } from '../store.js'
 import { FlowBridgeHub, deterministicFlowJobId } from '../../flow/hub.js'
 import { estimateFlowJobQuote, resolveFlowPricingConfig, sha256Hex } from '../../flow/protocol.js'
+import { dispatchStudioRoute } from '../http.js'
 import { dispatchRequest } from '../orchestrator/advance.js'
 import { estimatePlan } from '../orchestrator/execute.js'
+import { parseStudioFlow } from '../orchestrator/flowStudio.js'
+import { makeOrchestratorApi } from '../orchestrator/service.js'
 import type { BuiltinAdapterDeps } from '../providers/adapters/deps.js'
 import { flowImageAdapter, flowVideoAdapter } from '../providers/adapters/flow.js'
 import { type AdapterFactory, createProviderRegistry } from '../providers/registry.js'
 import type { MediaRunContext } from '../providers/types.js'
+import { StudioStore } from '../store.js'
 
 const user = { id: '247' }
 const context: MediaRunContext = {
@@ -110,12 +112,12 @@ function registry(hub: FlowBridgeHub, pool?: Pool) {
   })
 }
 
-it('quotes both image models, per-second clips and the Veo ceiling; plans use individual shot durations', async () => {
+it('quotes catalog image models, per-second clips and the Veo ceiling; plans use individual shot durations', async () => {
   const { hub, online } = bridge()
   await online()
   const r = registry(hub)
   const img = r.get('flow-image')!
-  for (const model of ['nano3', 'nano-pro']) {
+  for (const model of ['nano3', 'nano-pro', 'nano2', 'imagen4']) {
     assert.equal(img.estimateMaxCost({ op: 'image.generate', model }), 10n)
   }
   const video = r.get('flow-video')!
@@ -281,8 +283,8 @@ it('binds whitelisted POST/PATCH selections, distinguishing omission from an exp
   const send = async (method: 'PATCH' | 'POST', body: unknown) => {
     const req = Object.assign(Readable.from([JSON.stringify(body)]), {
       method,
-      url: '/api/studio/projects' + (method === 'PATCH' ? '/' + id : ''),
-      headers: { authorization: 'Bearer ' + token },
+      url: `/api/studio/projects${method === 'PATCH' ? `/${id}` : ''}`,
+      headers: { authorization: `Bearer ${token}` },
     })
     await dispatchStudioRoute(
       req as unknown as IncomingMessage,
@@ -306,4 +308,217 @@ it('binds whitelisted POST/PATCH selections, distinguishing omission from an exp
     code: 'BAD_REQUEST',
   })
   assert.deepEqual(writes, [selections, [['videoModel'], { imageModel: 'nano3' }]])
+})
+
+const direct = {
+  requestId: randomUUID(),
+  mode: 'i2v',
+  model: 'omni-1.2-flash',
+  durationSec: 5,
+  aspect: '9:16',
+  prompt: 'pull back',
+  maxCredits: 150,
+  targetShotId: randomUUID(),
+  sources: [{ assetId: randomUUID() }, { takeId: randomUUID() }],
+}
+
+it('validates all five Flow modes, exact CLI durations and source bounds before a job exists', () => {
+  const refs = Array.from({ length: 7 }, () => ({ assetId: randomUUID() }))
+  const image = {
+    ...direct,
+    mode: 't2i',
+    model: 'nano2',
+    aspect: '4:3',
+    durationSec: undefined,
+    sources: [],
+  }
+  const veo = { ...direct, mode: 'r2v', model: 'veo-lite', durationSec: 6 }
+  for (const body of [
+    direct,
+    image,
+    { ...image, model: 'imagen4' },
+    { ...image, model: 'imagen4', mode: 'i2i', sources: refs.slice(0, 3) },
+    { ...image, model: 'nano-pro', mode: 'i2i', sources: refs },
+    { ...direct, mode: 't2v', durationSec: 15, sources: [] },
+    { ...direct, mode: 'r2v', sources: refs },
+    { ...veo, sources: refs.slice(0, 3) },
+  ]) {
+    assert.equal(parseStudioFlow(body).input.mode, body.mode)
+  }
+  for (const body of [
+    { ...direct, durationSec: 11 },
+    { ...direct, aspect: '1:1' },
+    { ...direct, sources: [] },
+    { ...direct, mode: 't2v' },
+    { ...direct, model: 'nano3' },
+    { ...direct, prompt: '   ' },
+    { ...direct, sources: [{ blobSha: 'untrusted' }] },
+    { ...direct, sources: [{ assetId: randomUUID(), takeId: randomUUID() }] },
+    { ...direct, mode: 'r2v', sources: [...refs, ...refs] },
+    { ...veo, durationSec: 5 },
+    { ...veo, sources: refs.slice(0, 4) },
+    { ...image, mode: 'i2i' },
+    { ...image, model: 'imagen4', mode: 'i2i', sources: refs.slice(0, 4) },
+    { ...direct, requestId: 'not-an-id' },
+    { ...direct, maxCredits: -1 },
+  ]) {
+    assert.throws(() => parseStudioFlow(body), { code: 'STUDIO_FLOW_INPUT' })
+  }
+})
+
+it('pins model, ordered frames, tenant, budget and request identity on the real dispatch path', async () => {
+  const { hub, online } = bridge()
+  await online()
+  const project = randomUUID()
+  const clientQueries: string[] = []
+  const queued: unknown[][] = []
+  const [a, b] = direct.sources
+  let saved: { id: string; flow: unknown } | undefined
+  let missing = true
+  let funded = false
+  const pool = {
+    connect: async () => ({
+      release() {},
+      async query(sql: string, args: unknown[] = []) {
+        clientQueries.push(sql)
+        if (sql.includes('FROM studio_projects')) {
+          assert.deepEqual(args, [project, user.id])
+          return { rows: [{ status: 'running' }] }
+        }
+        if (sql.includes('AS same')) {
+          assert.deepEqual(args.slice(0, 3), [project, user.id, direct.requestId])
+          return {
+            rows: saved ? [{ id: saved.id, same: JSON.stringify(saved.flow) === args[3] }] : [],
+          }
+        }
+        if (sql.includes('FROM studio_shots')) {
+          assert.deepEqual(args, [direct.targetShotId, project])
+          return { rowCount: 1 }
+        }
+        if (sql.includes('FROM studio_tasks')) return { rowCount: 0 }
+        if (sql.includes('JOIN studio_blobs')) {
+          assert.deepEqual(args, [project, user.id, [a.assetId], [b.takeId]])
+          const frame = { mime: 'image/png', bytes: '12' }
+          return {
+            rows: missing
+              ? []
+              : [
+                  { ...frame, ref: `t:${b.takeId}`, sha: 'last' },
+                  { ...frame, ref: `a:${a.assetId}`, sha: 'first' },
+                ],
+          }
+        }
+        if (sql.includes('INSERT INTO studio_assets') && funded)
+          saved = { id: String(args[0]), flow: JSON.parse(String(args[4])).flow }
+        if (sql.includes('SET reserved_credits')) {
+          assert.deepEqual(args, [project, '150'])
+          return { rowCount: funded ? 1 : 0 }
+        }
+        if (sql.includes('INSERT INTO studio_tasks')) queued.push(args)
+        return { rows: [{ next: 1 }], rowCount: 1 }
+      },
+    }),
+  } as unknown as Pool
+  const api = makeOrchestratorApi(pool, () => {}, { pool, providers: registry(hub) })
+  const send = (over = {}) => api.generateFlow(user.id, project, { ...direct, ...over })
+  await assert.rejects(send(), { code: 'STUDIO_FLOW_GONE' })
+  missing = false
+  await assert.rejects(send({ maxCredits: 149 }), { code: 'STUDIO_FLOW_PRICE_CHANGED' })
+  await assert.rejects(send(), { code: 'STUDIO_BUDGET_EXCEEDED' })
+  assert.equal(clientQueries.filter((q) => q === 'ROLLBACK').length, 3)
+  assert.equal(queued.length, 0)
+  funded = true
+  const result = await send()
+  assert.equal(result.assetId, saved?.id)
+  assert.deepEqual(await send(), result)
+  await assert.rejects(send({ prompt: 'different' }), { code: 'STUDIO_FLOW_CONFLICT' })
+  assert.equal(queued.length, 1)
+  const task = JSON.parse(String(queued[0][3]))
+  assert.deepEqual(
+    [task.ownerKind, task.ownerId, task.providerId, task.request.model, queued[0][8]],
+    ['bible', result.assetId, 'flow-video', 'omni-1.2-flash', '150'],
+  )
+  assert.deepEqual(task.request.inputs, [
+    { role: 'first_frame', blobSha: 'first' },
+    { role: 'last_frame', blobSha: 'last' },
+  ])
+  assert.deepEqual(task.request.flow, { mode: 'i2v', aspect: '9:16' })
+  assert.ok(!clientQueries.some((q) => q.includes('UPDATE studio_shots')))
+})
+
+it('applies a Flow result to the explicitly chosen shot, links its blob, never rebills on retry', async () => {
+  const project = randomUUID()
+  const shotId = randomUUID()
+  const assetId = randomUUID()
+  for (const video of [true, false]) {
+    let linked = false
+    let copied = ''
+    let current = true
+    let picks = 0
+    const pool = {
+      connect: async () => ({
+        release() {},
+        async query(sql: string, args: unknown[] = []) {
+          if (sql.includes('FROM studio_projects')) return { rows: [{ status: 'running' }] }
+          if (sql.includes('FROM studio_shots WHERE id=$1')) {
+            assert.deepEqual(args, [shotId, project])
+            return { rowCount: 1 }
+          }
+          if (sql.includes("meta->>'flowAssetId'"))
+            return { rows: copied ? [{ id: copied, current }] : [] }
+          if (sql.includes('FROM studio_assets a JOIN studio_takes')) {
+            assert.deepEqual(args, [assetId, user.id, project])
+            return { rows: [{ id: 'original', blob_sha: 'a'.repeat(64), video }] }
+          }
+          if (sql.includes('INSERT INTO studio_blob_refs')) {
+            linked = true
+            return { rowCount: 1 }
+          }
+          if (sql.includes('INSERT INTO studio_takes')) {
+            assert.ok(linked)
+            assert.deepEqual(args.slice(1), [
+              video ? 'shot_video' : 'shot_frame',
+              shotId,
+              assetId,
+              'original',
+              project,
+            ])
+            copied = String(args[0])
+          }
+          if (sql.includes('JOIN studio_projects p'))
+            return {
+              rows: [
+                {
+                  status: 'succeeded',
+                  pstatus: 'running',
+                  blob_sha: 'a'.repeat(64),
+                  project_id: project,
+                  owner_id: shotId,
+                  owner_kind: video ? 'shot_video' : 'shot_frame',
+                },
+              ],
+            }
+          if (sql.includes('UPDATE studio_shots')) {
+            assert.deepEqual(args, [shotId, copied])
+            assert.ok(sql.includes(video ? "status = 'ready'" : "status = 'generating'"))
+            picks++
+          }
+          assert.ok(
+            !sql.includes('SET reserved_credits') && !sql.includes('INSERT INTO studio_tasks'),
+          )
+          return { rowCount: 1, rows: [] }
+        },
+      }),
+    } as unknown as Pool
+    const api = makeOrchestratorApi(pool, () => {})
+    for (let i = 0; i < 2; i++) {
+      const r = await api.applyFlow(user.id, project, { assetId, shotId })
+      assert.equal(r.takeId, copied)
+    }
+    current = false
+    await assert.rejects(api.applyFlow(user.id, project, { assetId, shotId }), {
+      code: 'STUDIO_FLOW_IN_HISTORY',
+    })
+    assert.equal(picks, 1)
+  }
 })

@@ -74,6 +74,8 @@ export interface MediaRequest {
   durationSec?: number
   aspect?: '16:9' | '9:16' | '1:1'
   inputs?: MediaInput[]
+  /** Explicit one-off Flow asset. Does not change the project's composition ratio. */
+  flow?: { mode: import('../../flow/protocol.js').FlowMode; aspect: import('../../flow/protocol.js').FlowAspect }
   /** Muse continuation (video.extend). */
   resumeSnapshotId?: string
   /** voice.design / voice.clone: a label for the new voice. */

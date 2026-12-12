@@ -81,9 +81,11 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   }] : []
   await buildHarnessPage({ harness: 'studio-step-follow-harness.tsx', assetDir: dir, plugins })
   assert.equal(swapped, redRef ? 1 : 0, 'the negative control replaces exactly the original shell')
-  appendFileSync(join(dir, 'styles.css'), `\n${readFileSync(
-    new URL('../src/components/studio/studio.css', import.meta.url), 'utf8',
-  )}`)
+  for (const sheet of ['studio','StudioWorkspace','StudioDirector','StudioCut','StudioCanvas','StudioFlow','StudioFlowComposer','StudioFlowLibrary','StudioFlowSources']) {
+    appendFileSync(join(dir, 'styles.css'), `\n${readFileSync(
+      new URL(`../src/components/studio/${sheet}.css`, import.meta.url), 'utf8',
+    )}`)
+  }
   const server = await serveHarnessPage(dir)
   t.after(() => server.close())
   const browser = await chromium.launch({
@@ -92,7 +94,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   t.after(() => browser.close())
   const origin = new URL(server.url).origin
 
-  async function scenario(stage, firstPage, run) {
+  async function scenario(stage, firstPage, run, providers = PROVIDERS) {
     let aggregate = view(stage)
     const writes = []
     const unexpectedApi = []
@@ -114,7 +116,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
           return route.abort('blockedbyclient')
         }
         let body
-        if (url.pathname === '/api/studio/providers') body = PROVIDERS
+        if (url.pathname === '/api/studio/providers') body = providers
         else if (url.pathname === PROJECT_PATH) body = aggregate
         else if (url.pathname === '/api/public/models') body = {
           models: [{ id: 'grok-build', display_name: 'grok-build', engine: 'grok', degraded: false }],
@@ -171,6 +173,203 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       assert.equal(await dialog.isVisible(), true)
       assert.equal(await dialog.getByLabel('声音描述').inputValue(), '沉稳温暖的纪录片旁白')
     })
+  })
+
+  await t.test('the shot, draft and live progress stay linked in one desktop/mobile workspace', async () => {
+    await scenario('brief', 'brief', async (page, advance) => {
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      const frame = page.getByRole('button', { name: /^镜头 01 · 晨雾/ })
+      await frame.click()
+      const draft = page.getByLabel('导演指令')
+      await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
+      await draft.fill('镜头拉远，人物不变')
+      const frameRect = await frame.boundingBox()
+      assert.ok(frameRect)
+      const x = frameRect.x + frameRect.width / 2
+      const y = frameRect.y + frameRect.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 60, y + 15, { steps: 6 })
+      await page.mouse.up()
+      const undo = page.getByRole('button', { name: '撤销', exact: true })
+      assert.equal(await undo.isEnabled(), true)
+      await page.getByRole('link', { name: /需求/ }).click()
+      await page.getByLabel('调整上限').waitFor()
+      await page.getByRole('button', { name: '画布', exact: true }).click()
+      await undo.click()
+      assert.equal(await undo.isEnabled(), false)
+      assert.equal(await page.getByRole('button', { name: '重做' }).isEnabled(), true)
+      await page.getByRole('button', { name: '分镜', exact: true }).click()
+      await page.getByRole('region', { name: '分镜脚本' }).waitFor()
+      await page.getByRole('button', { name: '剪辑', exact: true }).click()
+      await page.getByText('分镜预览 · 非成片').waitFor()
+      await page.getByRole('button', { name: '画布', exact: true }).click()
+      await advance('voice')
+      assert.equal(await frame.getAttribute('aria-pressed'), 'true')
+      assert.equal(await draft.inputValue(), '镜头拉远，人物不变')
+      assert.equal(new URL(page.url()).pathname, `/studio/p/${ID}`)
+      for (const width of [390,320]) {
+        await page.setViewportSize({ width, height: 800 })
+        await page.getByRole('button', { name: '展开导演会话' }).click()
+        assert.equal(await draft.inputValue(), '镜头拉远，人物不变')
+        await page.getByRole('button', { name: '收起导演会话' }).click()
+        await frame.waitFor()
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      }
+    })
+  })
+
+  await t.test('director: explicitly apply a selected-shot instruction and repaint both views', async () => {
+    await scenario('brief', 'brief', async (page, advance) => {
+      // Intercept just these three requests locally. The context still rejects all other writes.
+      const state = view('board')
+      const shotId = '33333333-3333-4333-8333-333333333333'
+      const noteId = '44444444-4444-4444-8444-444444444444'
+      const text = '把这一镜改为六秒'
+      state.project.autonomy = 'confirm'
+      state.shots[0].id = shotId
+      state.shots.push({ ...state.shots[0], id: ID, ordinal: 1, spec: { title: '日出', durationSec: 4 } })
+      const calls = []
+      const originPath = `${origin}${PROJECT_PATH}`
+      await page.route(originPath, route => route.request().method() === 'GET'
+        ? route.fulfill({ json: state }) : route.fallback())
+      await page.route(`${originPath}/director-messages`, route => {
+        const req = route.request()
+        calls.push([req.method(), 'send', req.postDataJSON()])
+        state.annotations = [{
+          id: noteId, text, targetKind: 'shot', targetId: shotId, kind: 'text',
+          status: 'sent', takeId: null, createdAt: state.project.createdAt,
+          interpretation: { op: 'retime_shot', state: null, explanation: '延长到六秒', confidence: 0.9 },
+        }]
+        return route.fulfill({ json: { annotationId: noteId, eventId: 'event', taskId: 'task' } })
+      })
+      await page.route(`${origin}/api/studio/annotations/${noteId}/apply`, route => {
+        calls.push([route.request().method(), 'apply'])
+        state.annotations[0].status = 'applied'
+        state.shots[0].spec.durationSec = 6
+        return route.fulfill({ json: { ok: true } })
+      })
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      await page.getByLabel('导演指令').fill(text)
+      await page.getByRole('button', { name: '发送', exact: true }).click()
+      const confirm = page.getByRole('button', { name: '确认执行' })
+      await confirm.waitFor()
+      assert.deepEqual(calls, [['POST', 'send', { text, targetShotId: shotId }]])
+      const times = page.getByTestId('studio-canvas').locator('.sc-time')
+      assert.deepEqual(await times.allTextContents(), ['0:05', '0:04'])
+      await confirm.click()
+      await page.getByText('已执行', { exact: true }).waitFor()
+      assert.deepEqual(calls, [['POST', 'send', { text, targetShotId: shotId }], ['POST', 'apply']])
+      assert.deepEqual(await times.allTextContents(), ['0:06', '0:04'])
+      await page.getByRole('button', { name: /时间轴 #1 晨雾 · 6 秒/ }).waitFor()
+      await page.getByRole('button', { name: /时间轴 #2 日出/ }).click()
+      await page.getByRole('button', { name: '移除镜头 02引用' }).waitFor()
+      await page.getByRole('region', { name: '导演消息' })
+        .getByRole('button', { name: '定位到镜头 01', exact: true }).click()
+      await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
+    })
+  })
+
+  await t.test('Flow: a director draft becomes an isolated asset before an explicit pick', async () => {
+    const providers = { kinds: [
+      ...PROVIDERS.kinds.filter(k => k.kind !== 'image' && k.kind !== 'video'),
+      { kind: 'image', state: 'ready', providers: [{ id: 'flow-image', state: 'ready', label: 'Google Flow',
+        models: ['nano3', 'nano-pro', 'nano2', 'imagen4'].map(id => ({
+          id, label: id, ops: ['image.generate', 'image.edit'], pricing: { mode: 'fixed', credits: 10 },
+        })) }] },
+      { kind: 'video', state: 'ready', providers: [{ id: 'flow-video', state: 'ready', label: 'Google Flow',
+        models: [
+          { id: 'omni-1.2-flash', label: 'Gemini Omni 1.2 Flash', ops: ['video.from_text','video.from_image'],
+            pricing: { mode: 'per_second', creditsPerSec: 30, minSec: 3, maxSec: 15 } },
+          { id: 'veo-lite', label: 'Veo 3.1 Lite', ops: ['video.from_text','video.from_image'],
+            pricing: { mode: 'quote', maxCredits: 100 } },
+        ] }] },
+    ] }
+    await scenario('brief', 'brief', async (page, advance) => {
+      const project = view('board')
+      const shotId = '55555555-3333-4333-8333-333333333333'
+      project.shots[0].id = shotId
+      project.shots.push({ ...project.shots[0], id: ID, ordinal: 1, spec: { title: '日出', durationSec: 4 } })
+      const path = `${origin}${PROJECT_PATH}`
+      const calls = []
+      const assetId = '22222222-2222-4222-8222-222222222222'
+      await page.route(path, r => r.request().method() === 'GET'
+        ? r.fulfill({ json: project }) : r.fallback())
+      await page.route(`${path}/flow`, r => {
+        const body = r.request().postDataJSON()
+        calls.push([r.request().method(), body])
+        project.assets.push({ id: assetId, name: body.prompt, kind: 'reference',
+          meta: { source: 'google_flow', flow: body, mime: 'image/png' },
+          blobSha: 'generated', createdAt: project.project.createdAt })
+        project.takes.push({ id: 't1', ownerId: assetId, ownerKind: 'bible', version: 1,
+          status: 'succeeded', blobSha: 'generated', costCredits: '10', provider: 'flow-image',
+          model: body.model, op: 'image.generate', createdAt: project.project.createdAt })
+        return r.fulfill({ json: { assetId }, status: 202 })
+      })
+      await page.route(`${origin}/api/studio/blobs/generated/ticket`, r => r.fulfill({ json: {
+        url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3MYAAAAASUVORK5CYII=',
+        expiresInSeconds: 900,
+      } }))
+      await page.route(`${path}/flow-apply`, r => {
+        calls.push([r.request().method(), r.request().postDataJSON()])
+        project.takes.push({ ...project.takes[0], id: 't2', ownerKind: 'shot_frame', ownerId: shotId })
+        project.shots[0].status = 'generating'
+        return r.fulfill({ json: { takeId: 't2' } })
+      })
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      const prompt = '清晨，一只红狐在雾中回首'
+      await page.getByLabel('导演指令').fill(prompt)
+      await page.getByRole('button', { name: '用 Google Flow 创作' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Google Flow' })
+      await dialog.getByRole('textbox', { name: 'Flow 提示词' }).waitFor()
+      assert.equal(await dialog.getByLabel('Flow 提示词').inputValue(), prompt)
+      const canvas = page.getByTestId('studio-canvas')
+      await canvas.getByRole('button', { name: /^镜头 02 · 日出/ }).click()
+      await dialog.getByRole('button', { name: '镜头 02', pressed: true }).waitFor()
+      await canvas.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      await dialog.getByRole('button', { name: '镜头 01', pressed: true }).waitFor()
+      assert.equal(await dialog.getByLabel('Flow 提示词').inputValue(), prompt)
+      await dialog.getByRole('button', { name: /^图生图/ }).click()
+      await dialog.getByRole('button', { name: /imagen4/ }).click()
+      await dialog.getByText('已选 0 / 3 张（至少 1 张）', { exact: true }).waitFor()
+      assert.equal(await dialog.getByRole('button', { name: /生成图片/ }).isDisabled(), true)
+      await dialog.getByRole('button', { name: /文生视频/ }).click()
+      await dialog.getByRole('button', { name: /Veo 3.1 Lite/ }).click()
+      assert.equal(await dialog.getByRole('slider').getAttribute('step'), '2')
+      await dialog.getByRole('button', { name: /^文生图/ }).click()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForFunction(() => document.querySelector('.sf-drawer')?.matches(':modal'))
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      assert.ok(await dialog.getByRole('button', { name: /生成图片/ }).evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        return rect.bottom <= innerHeight && rect.top >= 0
+      }), 'price and action stay on-screen in a narrow editor')
+      assert.equal(calls.length, 0)
+      await dialog.getByRole('button', { name: /生成图片/ }).click()
+      const pick = dialog.getByRole('button', { name: '采用到镜头' })
+      await pick.click()
+      const confirm = dialog.getByRole('button', { name: '确认采用并重拍' })
+      await confirm.waitFor()
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0][0], 'POST')
+      const { requestId, ...body } = calls[0][1]
+      assert.match(requestId, /^[0-9a-f-]{36}$/)
+      assert.deepEqual(body, { mode: 't2i', model: 'nano3', sources: [], prompt, targetShotId: shotId,
+        maxCredits: 10, aspect: '16:9' })
+      assert.equal(project.shots[0].status, 'planned')
+      await confirm.click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.deepEqual(calls[1], ['POST', { assetId, shotId }])
+      await page.getByTestId('studio-canvas').getByText('生成中').waitFor()
+      await page.setViewportSize({ width: 1320, height: 900 })
+      assert.equal(await page.getByLabel('导演指令').inputValue(), prompt)
+      assert.equal(calls.length, 2)
+    }, providers)
   })
 
   await t.test('no edit: completed planning still follows to the shot board', async () => {

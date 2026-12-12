@@ -3,15 +3,7 @@
 // /providers. Regenerate and lock need the orchestrator (A2-1) and stay disabled; uploading
 // references works now (POST /projects/:id/uploads).
 
-import {
-  Columns2,
-  Download,
-  Info,
-  Lock,
-  MessageCircle,
-  MousePointer2,
-  Plus,
-} from 'lucide-react'
+import { Columns2, Download, Info, Lock, MessageCircle, MousePointer2, Plus } from 'lucide-react'
 import { type ChangeEvent, type PointerEvent, useCallback, useMemo, useRef, useState } from 'react'
 
 import { useBlobUrl } from '../../../hooks/useBlobUrl'
@@ -83,7 +75,13 @@ export function ImageStudioPage(props: {
   const [kind, setKind] = useState<BibleKind>('character')
   const bible = useMemo(() => view.assets.filter((a) => a.kind === kind), [view.assets, kind])
   const refs = useMemo(
-    () => view.assets.filter((a) => (a.kind === 'reference' || a.kind === 'upload') && a.blobSha),
+    () =>
+      view.assets.filter(
+        (a) =>
+          (a.kind === 'reference' || a.kind === 'upload') &&
+          a.blobSha &&
+          (!a.meta?.mime || String(a.meta.mime).startsWith('image/')),
+      ),
     [view.assets],
   )
   const [assetId, setAssetId] = useState<string | null>(null)
@@ -128,7 +126,8 @@ export function ImageStudioPage(props: {
       await props.onReload()
     } catch (err) {
       toast(studioErrorText(err), 'error')
-      if (err instanceof StudioApiError && err.code === 'STUDIO_REV_CONFLICT') await props.onReload()
+      if (err instanceof StudioApiError && err.code === 'STUDIO_REV_CONFLICT')
+        await props.onReload()
     } finally {
       setSavingModel(false)
     }

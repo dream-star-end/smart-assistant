@@ -21,6 +21,7 @@ import {
   autoApply,
   buildInterpretPrompt,
   parseInterpretation,
+  selectedShotContext,
 } from './interpret.js'
 import { bookDirectorCharge, resettleStored } from './directorCharge.js'
 import { directorModelOf } from './directorModel.js'
@@ -246,7 +247,11 @@ export async function runInterpret(
         )
       ).rows[0] ?? null)
     : null
-  const ctx = await context(deps, a, take)
+  const projectContext = await context(deps, a, take)
+  const ctx =
+    a.target_kind === 'shot' && a.take_id === null
+      ? selectedShotContext(projectContext)
+      : projectContext
 
   const stored = await deps.pool.query<{
     output: { text?: string; frameSha?: string | null; usage?: unknown; requestId?: string }

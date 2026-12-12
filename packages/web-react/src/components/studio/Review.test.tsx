@@ -91,6 +91,16 @@ function box() {
 }
 
 describe('ReviewPage (OCV5-593 FE-2b)', () => {
+  test('dragging the version wipe compares real stills but never commits a take', () => {
+    selectTake.mockClear()
+    render(<ReviewPage auth={auth} view={view()} onBack={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '对比 v1' }))
+    const slider = screen.getByRole('slider', { name: '滑动对比版本' })
+    fireEvent.change(slider, { target: { value: '68' } })
+    expect(slider).toHaveValue('68')
+    expect(slider.parentElement?.querySelectorAll('.st-media')).toHaveLength(2)
+    expect(selectTake).not.toHaveBeenCalled()
+  })
   test('opens the needs-you shot by default; QA report shows the scores', async () => {
     render(<ReviewPage auth={auth} view={view()} onBack={() => {}} />)
     expect(screen.getByText('#2 起跑')).toBeInTheDocument()

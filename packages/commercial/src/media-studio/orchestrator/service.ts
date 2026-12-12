@@ -21,12 +21,15 @@ import {
 import { loadComposeInputs } from './compose.js'
 import { parseVariant, variantKey } from './composeJob.js'
 import { reserveDirectorStep } from './directorBudget.js'
+import { applyStudioFlow, queueStudioFlow } from './flowStudio.js'
 import { PAUSE_PROVIDER_CODES } from './providerFailure.js'
 
 export interface OrchestratorApi {
   start(userId: string, projectId: string): Promise<void>
   approve(userId: string, projectId: string): Promise<void>
   selectTake(userId: string, takeId: string): Promise<{ projectId: string }>
+  generateFlow(userId: string, projectId: string, body: Record<string, unknown>): Promise<{ assetId: string }>
+  applyFlow(userId: string, projectId: string, body: Record<string, unknown>): Promise<{ takeId: string }>
   /** Design or clone a voice with MiniMax (user decision 2026-10-23 13:03); runs as a studio task. */
   createVoice(
     userId: string,
@@ -455,96 +458,20 @@ export function makeOrchestratorApi(
       kick(projectId)
       return { projectId }
     },
+    async generateFlow(userId, projectId, body) {
+      // The durable generation queue is picked up by the normal worker, also in drafts.
+      return inTx(pool, (c) => queueStudioFlow(c, deps, userId, projectId, body))
+    },
+    async applyFlow(userId, projectId, body) {
+      const result = await inTx(pool, (c) =>
+        applyStudioFlow(c, userId, projectId, body, selectTakeLocked),
+      )
+      kick(projectId)
+      return result
+    },
     async selectTake(userId, takeId) {
       const projectId = await inTx(pool, async (c) => {
-        const r = await c.query<{
-          project_id: string
-          owner_kind: string
-          owner_id: string
-          status: string
-          blob_sha: string | null
-          pstatus: string
-          reason: string | null
-        }>(
-          `SELECT t.project_id::text AS project_id, t.owner_kind, t.owner_id::text AS owner_id, t.status, t.blob_sha,
-                  p.status AS pstatus, p.settings->>'awaitingReason' AS reason
-             FROM studio_takes t JOIN studio_projects p ON p.id = t.project_id
-            WHERE t.id = $1 AND p.user_id = $2 AND p.deleted_at IS NULL
-            FOR UPDATE OF p`,
-          [takeId, userId],
-        )
-        const t = r.rows[0]
-        if (!t) throw notFound()
-        if (t.status !== 'succeeded' || !t.blob_sha)
-          throw new HttpError(409, 'STUDIO_TAKE_NOT_READY', 'only a finished take can be chosen')
-        if (['done', 'canceled', 'failed'].includes(t.pstatus)) {
-          throw new HttpError(409, 'STUDIO_BAD_TRANSITION', `cannot change a ${t.pstatus} project`)
-        }
-        if (t.owner_kind === 'shot_video') {
-          await c.query(
-            `UPDATE studio_shots SET active_take_id = $2, status = 'ready', spec = spec - 'frameTakeId' WHERE id = $1`,
-            [t.owner_id, takeId],
-          )
-        } else if (t.owner_kind === 'shot_frame') {
-          // A frame is only the start of a new video (plan r1 P1-3): the shot goes back to work.
-          // The pick is the user's retry: like an annotation's redo it opens a new video window
-          // (redo.video = next version), so a provider that failed this shot's earlier videos is
-          // tried again instead of excluded for good — the only video provider (Muse) once failed
-          // left the shot unable to ever get a video (INC-20261027-STUDIO-RETRY-PROVIDER-EXCLUDED).
-          await c.query(
-            `UPDATE studio_shots
-                SET status = 'generating', active_take_id = NULL,
-                    spec = jsonb_set(spec, '{frameTakeId}', to_jsonb($2::text))
-                      || jsonb_build_object('redo', COALESCE(spec->'redo', '{"frame":0}'::jsonb)
-                           || jsonb_build_object('video', (SELECT COALESCE(MAX(version), 0) + 1 FROM studio_takes
-                                                            WHERE owner_kind = 'shot_video' AND owner_id = $1)))
-              WHERE id = $1`,
-            [t.owner_id, takeId],
-          )
-        } else if (t.owner_kind === 'line') {
-          await c.query(
-            `UPDATE studio_lines SET active_take_id = $2, status = 'ready' WHERE id = $1`,
-            [t.owner_id, takeId],
-          )
-        } else if (t.owner_kind === 'bible') {
-          await c.query('UPDATE studio_assets SET blob_sha = $2, locked = TRUE WHERE id = $1', [
-            t.owner_id,
-            t.blob_sha,
-          ])
-        } else {
-          throw new HttpError(409, 'STUDIO_BAD_TRANSITION', 'this take cannot be chosen yet')
-        }
-        // Picking a version while the project is waiting on a provider outage is the same
-        // continuation as approve(): acknowledge those failures first. Otherwise decide()
-        // sees an older shot's unacked MUSE_BRIDGE_LOST and pauses again before the new
-        // video is queued (the pick already opened a fresh window on this shot only).
-        if (t.pstatus === 'awaiting_user' && t.reason === 'provider_failure') {
-          await c.query(
-            `UPDATE studio_takes SET meta = meta || '{"providerFailureAcknowledged":true}'::jsonb
-              WHERE project_id = $1 AND status = 'failed' AND error_code = ANY($2::text[])`,
-            [t.project_id, PAUSE_PROVIDER_CODES],
-          )
-        }
-        // A new choice returns composition to the director, which dispatches any replacement
-        // video before composing again. Keep budget/plan approval and user pauses intact.
-        await c.query(
-          `UPDATE studio_projects SET status = 'running', settings = settings - 'awaitingReason', rev = rev + 1, updated_at = NOW()
-            WHERE id = $1 AND (status = 'composing' OR (status = 'awaiting_user'
-              AND settings->>'awaitingReason' IN ('needs_user', 'compose_pending', 'provider_failure')))`,
-          [t.project_id],
-        )
-        await c.query(
-          `UPDATE studio_projects SET settings = settings || '{"resumeTo":"running"}'::jsonb
-            WHERE id = $1 AND status = 'paused' AND settings->>'resumeTo' = 'composing'`,
-          [t.project_id],
-        )
-        await appendStudioEvent(c, t.project_id, 'take.selected', {
-          takeId,
-          ownerKind: t.owner_kind,
-          ownerId: t.owner_id,
-          message: '已采用你选的版本。',
-        })
-        return t.project_id
+        return selectTakeLocked(c, userId, takeId)
       })
       kick(projectId)
       return { projectId }
@@ -646,4 +573,96 @@ export function makeOrchestratorApi(
       return result
     },
   }
+}
+
+/** Both routes must use identical owner, version and project transition semantics. */
+async function selectTakeLocked(c: PoolClient, userId: string, takeId: string): Promise<string> {
+  const r = await c.query<{
+    project_id: string
+    owner_kind: string
+    owner_id: string
+    status: string
+    blob_sha: string | null
+    pstatus: string
+    reason: string | null
+  }>(
+    `SELECT t.project_id::text AS project_id, t.owner_kind, t.owner_id::text AS owner_id, t.status, t.blob_sha,
+            p.status AS pstatus, p.settings->>'awaitingReason' AS reason
+       FROM studio_takes t JOIN studio_projects p ON p.id = t.project_id
+      WHERE t.id = $1 AND p.user_id = $2 AND p.deleted_at IS NULL
+      FOR UPDATE OF p`,
+    [takeId, userId],
+  )
+  const t = r.rows[0]
+  if (!t) throw notFound()
+  if (t.status !== 'succeeded' || !t.blob_sha)
+    throw new HttpError(409, 'STUDIO_TAKE_NOT_READY', 'only a finished take can be chosen')
+  if (['done', 'canceled', 'failed'].includes(t.pstatus)) {
+    throw new HttpError(409, 'STUDIO_BAD_TRANSITION', `cannot change a ${t.pstatus} project`)
+  }
+  if (t.owner_kind === 'shot_video') {
+    await c.query(
+      `UPDATE studio_shots SET active_take_id = $2, status = 'ready', spec = spec - 'frameTakeId' WHERE id = $1`,
+      [t.owner_id, takeId],
+    )
+  } else if (t.owner_kind === 'shot_frame') {
+    // A frame is only the start of a new video (plan r1 P1-3): the shot goes back to work.
+    // The pick is the user's retry: like an annotation's redo it opens a new video window
+    // (redo.video = next version), so a provider that failed this shot's earlier videos is
+    // tried again instead of excluded for good — the only video provider (Muse) once failed
+    // left the shot unable to ever get a video (INC-20261027-STUDIO-RETRY-PROVIDER-EXCLUDED).
+    await c.query(
+      `UPDATE studio_shots
+          SET status = 'generating', active_take_id = NULL,
+              spec = jsonb_set(spec, '{frameTakeId}', to_jsonb($2::text))
+                || jsonb_build_object('redo', COALESCE(spec->'redo', '{"frame":0}'::jsonb)
+                     || jsonb_build_object('video', (SELECT COALESCE(MAX(version), 0) + 1 FROM studio_takes
+                                                      WHERE owner_kind = 'shot_video' AND owner_id = $1)))
+        WHERE id = $1`,
+      [t.owner_id, takeId],
+    )
+  } else if (t.owner_kind === 'line') {
+    await c.query(
+      `UPDATE studio_lines SET active_take_id = $2, status = 'ready' WHERE id = $1`,
+      [t.owner_id, takeId],
+    )
+  } else if (t.owner_kind === 'bible') {
+    await c.query('UPDATE studio_assets SET blob_sha = $2, locked = TRUE WHERE id = $1', [
+      t.owner_id,
+      t.blob_sha,
+    ])
+  } else {
+    throw new HttpError(409, 'STUDIO_BAD_TRANSITION', 'this take cannot be chosen yet')
+  }
+  // Picking a version while the project is waiting on a provider outage is the same
+  // continuation as approve(): acknowledge those failures first. Otherwise decide()
+  // sees an older shot's unacked MUSE_BRIDGE_LOST and pauses again before the new
+  // video is queued (the pick already opened a fresh window on this shot only).
+  if (t.pstatus === 'awaiting_user' && t.reason === 'provider_failure') {
+    await c.query(
+      `UPDATE studio_takes SET meta = meta || '{"providerFailureAcknowledged":true}'::jsonb
+        WHERE project_id = $1 AND status = 'failed' AND error_code = ANY($2::text[])`,
+      [t.project_id, PAUSE_PROVIDER_CODES],
+    )
+  }
+  // A new choice returns composition to the director, which dispatches any replacement
+  // video before composing again. Keep budget/plan approval and user pauses intact.
+  await c.query(
+    `UPDATE studio_projects SET status = 'running', settings = settings - 'awaitingReason', rev = rev + 1, updated_at = NOW()
+      WHERE id = $1 AND (status = 'composing' OR (status = 'awaiting_user'
+        AND settings->>'awaitingReason' IN ('needs_user', 'compose_pending', 'provider_failure')))`,
+    [t.project_id],
+  )
+  await c.query(
+    `UPDATE studio_projects SET settings = settings || '{"resumeTo":"running"}'::jsonb
+      WHERE id = $1 AND status = 'paused' AND settings->>'resumeTo' = 'composing'`,
+    [t.project_id],
+  )
+  await appendStudioEvent(c, t.project_id, 'take.selected', {
+    takeId,
+    ownerKind: t.owner_kind,
+    ownerId: t.owner_id,
+    message: '已采用你选的版本。',
+  })
+  return t.project_id
 }

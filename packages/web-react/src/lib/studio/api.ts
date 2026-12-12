@@ -4,6 +4,7 @@
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from '../api'
 import type { AuthSession } from '../types'
 import type { AnnotationBody } from './annotations'
+import type { FlowGenerate } from './flow'
 import type { MusicEdit, MusicQuery, MusicSearchResult } from './music'
 import type {
   ExportVariant,
@@ -138,6 +139,16 @@ export const studioApi = {
       )
     ).asset
   },
+  generateFlow: (auth: AuthSession, projectId: string, body: FlowGenerate) =>
+    call<{ assetId: string }>(auth, `/projects/${encodeURIComponent(projectId)}/flow`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  applyFlow: (auth: AuthSession, projectId: string, body: { assetId: string; shotId: string }) =>
+    call<{ takeId: string }>(auth, `/projects/${encodeURIComponent(projectId)}/flow-apply`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /** Design or clone a voice with MiniMax; it runs as a studio task (watch the voice asset). */
   createVoice: (
     auth: AuthSession,
@@ -257,6 +268,20 @@ export const studioApi = {
 export function studioErrorText(err: unknown): string {
   if (err instanceof StudioApiError) {
     switch (err.code) {
+      case 'STUDIO_FLOW_INPUT':
+        return '检查提示词、比例、时长和参考图。仅支持当前项目中 10 MB 以内的 PNG、JPEG 或 WebP。'
+      case 'STUDIO_FLOW_GONE':
+        return '镜头或素材已失效，请刷新后重新选择。'
+      case 'STUDIO_FLOW_PRICE_CHANGED':
+        return '生成价格已变化，请刷新后重新确认。'
+      case 'STUDIO_FLOW_UNAVAILABLE':
+        return '所选 Google Flow 模型暂不可用。未切换服务，请稍后再试。'
+      case 'STUDIO_FLOW_CONFLICT':
+        return '这次请求的参数已变更，请重新提交。'
+      case 'STUDIO_FLOW_IN_HISTORY':
+        return '这个素材已加入镜头版本，当前镜头后来有过修改。请在审阅中切换已有版本。'
+      case 'STUDIO_FLOW_LIMIT':
+        return '项目已有多项 Flow 任务，请等当前任务结束再生成。'
       case 'STUDIO_REV_CONFLICT':
         return '项目已在别处更新，已为你刷新'
       case 'STUDIO_NOT_DRAFT':

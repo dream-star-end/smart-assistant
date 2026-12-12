@@ -267,6 +267,8 @@ describe('dispatchStudioRoute', () => {
       `/projects/${PROJECT}/start`,
       `/projects/${PROJECT}/approve`,
       `/projects/${PROJECT}/voices`,
+      `/projects/${PROJECT}/flow`,
+      `/projects/${PROJECT}/flow-apply`,
       `/takes/${TAKE}/select`,
       `/assets/${ASSET}/narration`,
       `/projects/${PROJECT}/annotations`,
@@ -281,7 +283,16 @@ describe('dispatchStudioRoute', () => {
 
     const seen: string[] = []
     const notes: string[] = []
+    const flow: unknown[] = []
     orchestrator = {
+      generateFlow: async (uid, id, body) => {
+        flow.push(['request', uid, id, body])
+        return { assetId: ASSET }
+      },
+      applyFlow: async (uid, id, body) => {
+        flow.push(['apply', uid, id, body])
+        return { takeId: TAKE }
+      },
       annotations: {
         create: async (uid, id, body) => {
           notes.push(`create:${uid}:${id}:${body.kind}:${body.text}`)
@@ -327,6 +338,21 @@ describe('dispatchStudioRoute', () => {
         assert.equal(res.status, 200, r)
         assert.deepEqual(await res.json(), { project: { id: PROJECT } })
       }
+      const draft = { mode: 't2i', prompt: '窗外的落日' }
+      const generated = await post(`/projects/${PROJECT}/flow`, draft)
+      assert.equal(generated.status, 202)
+      assert.deepEqual(await generated.json(), { assetId: ASSET })
+      const selection = { assetId: ASSET, shotId: TAKE }
+      const applied = await post(`/projects/${PROJECT}/flow-apply`, selection)
+      assert.equal(applied.status, 200)
+      assert.deepEqual(await applied.json(), { takeId: TAKE })
+      for (const action of ['flow', 'flow-apply']) {
+        assert.equal((await post(`/projects/${PROJECT}/${action}`, draft, await bearer('3'))).status, 404)
+      }
+      assert.deepEqual(flow, [
+        ['request', '247', PROJECT, draft],
+        ['apply', '247', PROJECT, selection],
+      ])
       const voice = await post(`/projects/${PROJECT}/voices`, { mode: 'design', name: '旁白' })
       assert.equal(voice.status, 201)
       assert.deepEqual(await voice.json(), { assetId: ASSET })

@@ -426,6 +426,13 @@ async function adopt(
       assetId: g.ownerId,
       message: '新音色已就绪，可以试听，也可以设为旁白。',
     })
+  } else if (g.ownerKind === 'bible' && g.request.flow) {
+    // An explicit Flow experiment is a reference, never a cast/scene lock or an auto-pick.
+    await c.query(
+      `UPDATE studio_assets SET blob_sha = $2, meta = meta || jsonb_build_object('mime', $4::text)
+        WHERE id = $1 AND project_id = $3 AND kind = 'reference' AND meta->>'source' = 'google_flow'`,
+      [g.ownerId, sha, projectId, out.outputs[0]?.mime],
+    )
   } else if (g.ownerKind === 'bible') {
     if (gated) return
     await c.query(
@@ -610,7 +617,7 @@ async function runGen(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal):
   // A2-1b-1: which takes QA judges before use; a gateable take QA does not judge says so.
   const gates = qaGates(deps)
   const gateable =
-    (g.ownerKind === 'bible' && !newVoice) ||
+    (g.ownerKind === 'bible' && !newVoice && !g.request.flow) ||
     g.ownerKind === 'shot_frame' ||
     g.ownerKind === 'shot_video'
   const gated =
@@ -690,7 +697,8 @@ async function failGen(
       ownerId: g.ownerId,
       takeId: g.takeId,
       code: e.code,
-      message: pausesProvider(e.code) ? providerPauseMessage(e.code) : isMuseSourceFailure(g.providerId, g.request.op, e.code)
+      message: g.request.flow ? `Google Flow 生成失败（${e.code}），原镜头未改动。`
+        : pausesProvider(e.code) ? providerPauseMessage(e.code) : isMuseSourceFailure(g.providerId, g.request.op, e.code)
         ? `${MUSE_SOURCE_FAILED_TEXT}（${e.code}），会自动换下一个可用的服务。`
         : `${g.providerId} 失败（${e.code}），会自动换下一个可用的服务。`,
     })

@@ -6,6 +6,7 @@
 
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   Columns2,
   MapPin,
@@ -121,7 +122,8 @@ function ShotReview(props: {
   )
   const [takeId, setTakeId] = useState<string | null>(card.shown?.id ?? versions[0]?.id ?? null)
   const take = versions.find((t) => t.id === takeId) ?? card.shown ?? versions[0] ?? null
-  const compareWith = versions.find((t) => t.id !== take?.id) ?? null
+  const compareWith = versions.find((t) => t.id !== take?.id && t.ownerKind === take?.ownerKind)
+    ?? versions.find((t) => t.id !== take?.id) ?? null
   const [tool, setTool] = useState<Tool>('view')
   const [compare, setCompare] = useState(false)
   const [tab, setTab] = useState<Tab>('notes')
@@ -283,7 +285,7 @@ function ShotReview(props: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
-      if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable))
+      if (compare || el?.closest('textarea, input, select, button, [contenteditable=true]'))
         return
       if (e.key === ',') seekTo(time - STEP)
       else if (e.key === '.') seekTo(time + STEP)
@@ -294,7 +296,7 @@ function ShotReview(props: {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [seekTo, time, togglePlay, video])
+  }, [compare, seekTo, time, togglePlay, video])
 
   // drawing on the media box
   const boxRef = useRef<HTMLDivElement>(null)
@@ -402,6 +404,7 @@ function ShotReview(props: {
               <button
                 key={t}
                 type="button"
+                aria-label={label}
                 className={`st-glass-t${tool === t && !compare ? ' on' : ''}`}
                 aria-pressed={tool === t && !compare}
                 onClick={() => {
@@ -416,10 +419,14 @@ function ShotReview(props: {
             <span className="st-glass-sep st-hide-sm" />
             <button
               type="button"
-              className={`st-glass-t st-hide-sm${compare ? ' on' : ''}`}
+              className={`st-glass-t${compare ? ' on' : ''}`}
               aria-pressed={compare}
               disabled={!compareWith}
-              onClick={() => setCompare((c) => !c)}
+              onClick={() => {
+                videoRef.current?.pause()
+                setPlaying(false)
+                setCompare((c) => !c)
+              }}
             >
               <Columns2 />
               {compareWith ? `对比 v${compareWith.version}` : '对比'}
@@ -428,24 +435,8 @@ function ShotReview(props: {
         </div>
 
         <div className="st-review-stage">
-          {compare && compareWith ? (
-            <div className="st-compare">
-              {[take, compareWith].map((t) =>
-                t ? (
-                  <figure key={t.id} className="st-compare-cell">
-                    <MediaThumb
-                      auth={auth}
-                      take={t}
-                      style={{ aspectRatio: ratio, borderRadius: 14 }}
-                    />
-                    <figcaption className="st-cap">
-                      v{t.version}
-                      {qaScoreOf(t) !== null ? ` · QA ${qaScoreOf(t)!.toFixed(2)}` : ''}
-                    </figcaption>
-                  </figure>
-                ) : null,
-              )}
-            </div>
+          {compare && compareWith && take ? (
+            <TakeComparison auth={auth} current={take} other={compareWith} ratio={ratio} />
           ) : (
             <div
               ref={boxRef}
@@ -554,7 +545,7 @@ function ShotReview(props: {
           )}
         </div>
 
-        {video ? (
+        {video && !compare ? (
           <div className="st-review-strip">
             <div
               ref={stripRef}
@@ -1027,5 +1018,31 @@ function VersionStrip(props: {
         )
       })}
     </fieldset>
+  )
+}
+
+
+/** Compare the actual frames, never dispatch selectTake on a scrub or version change. */
+function TakeComparison({ auth, current, other, ratio }: {
+  auth: AuthSession
+  current: StudioTake
+  other: StudioTake
+  ratio: string
+}) {
+  const [split, setSplit] = useState(50)
+  const label = (t: StudioTake) => {
+    const score = qaScoreOf(t)
+    return `${isVideoTake(t) ? '视频' : '首帧'} v${t.version}${score === null ? '' : ` · QA ${score.toFixed(2)}`}`
+  }
+  return (
+    <div className="sw-compare" style={{ aspectRatio: ratio }}>
+      <MediaThumb auth={auth} take={current}><span>所选 · {label(current)}</span></MediaThumb>
+      <MediaThumb auth={auth} take={other} style={{ clipPath: `inset(0 ${100-split}% 0 0)` }}>
+        <span>{label(other)}</span>
+      </MediaThumb>
+      <div className="sw-wipe" style={{ left: `${split}%` }}><ArrowLeftRight size={32} /></div>
+      <input type="range" min={0} max={100} aria-label="滑动对比版本" value={split}
+        onChange={e => setSplit(Number(e.target.value))} />
+    </div>
   )
 }
