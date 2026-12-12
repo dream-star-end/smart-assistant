@@ -48,6 +48,12 @@ export type {
 export const DISPATCH_LEASE_TTL_MS = 90_000
 /** 心跳间隔:约 TTL 的 1/3,连丢两拍才判过期。 */
 export const DISPATCH_LEASE_HEARTBEAT_MS = 30_000
+/**
+ * 路由心跳/实时推理续约 TTL(3min = 3 × 60s Antigravity 路由心跳):
+ * 既与「连丢两拍才判过期」的 3× 裕度一致(兼容已有容器 60s 心跳与 timer 抖动),
+ * 又保持短界(< 5min rejectMinAge),真死进程仍会在 3 分钟内确定性过期回收。
+ */
+export const DISPATCH_ROUTE_RENEW_LEASE_TTL_MS = 180_000
 /** reconciler 接管 admitted∧租约过期行的最小 age(自 admitted_at):max(120s,5min)=5min。 */
 export const DISPATCH_REJECT_MIN_AGE_MS = 300_000
 /** open 行超龄告警门(RFC §2:open>7d 告警,永不 GC)。 */
@@ -231,12 +237,53 @@ export async function touchDispatchLeaseOnLiveFrame(
   const ttl = Math.max(1_000, Math.trunc(input.leaseTtlMs ?? DISPATCH_LEASE_TTL_MS))
   const res = await q.query(
     `UPDATE turn_dispatches
-        SET lease_until = NOW() + ($4::bigint * INTERVAL '1 millisecond'),
+        SET lease_until = GREATEST(
+              COALESCE(lease_until, NOW()),
+              NOW() + ($4::bigint * INTERVAL '1 millisecond')
+            ),
             last_attempt_at = NOW()
       WHERE user_id = $1 AND session_id = $2 AND client_message_id = $3
         AND status IN ('admitted', 'accepted')
-        AND terminal_at IS NULL`,
+        AND terminal_at IS NULL
+        AND producer_fenced_at IS NULL`,
     [input.userId.toString(), input.sessionId, input.clientMessageId, ttl],
+  )
+  return (res.rowCount ?? 0) === 1
+}
+
+export interface TouchDispatchLeaseByBillingRequestIdInput {
+  billingRequestId: string
+  userId: bigint
+  containerId: number
+  leaseTtlMs?: number
+}
+
+/**
+ * Executor-proven liveness renewal by unique `billing_request_id` (used by
+ * Antigravity route-lease heartbeats and live relay traffic). Strictly scoped to
+ * verified `(userId, containerId)` ownership and open, non-terminal, unfenced
+ * rows; uses `GREATEST` so a longer lease is never shortened, and never bumps
+ * `lease_epoch` or revives `rejecting` / `terminal` / `manual_reconcile` / fenced rows.
+ */
+export async function touchDispatchLeaseByBillingRequestId(
+  q: Queryable,
+  input: TouchDispatchLeaseByBillingRequestIdInput,
+): Promise<boolean> {
+  const ttl = Math.max(1_000, Math.trunc(input.leaseTtlMs ?? DISPATCH_ROUTE_RENEW_LEASE_TTL_MS))
+  const res = await q.query(
+    `UPDATE turn_dispatches
+        SET lease_until = GREATEST(
+              COALESCE(lease_until, NOW()),
+              NOW() + ($4::bigint * INTERVAL '1 millisecond')
+            ),
+            last_attempt_at = NOW()
+      WHERE billing_request_id = $1
+        AND user_id = $2
+        AND (agent_container_id IS NULL OR agent_container_id = $3)
+        AND status IN ('admitted', 'accepted')
+        AND terminal_at IS NULL
+        AND producer_fenced_at IS NULL`,
+    [input.billingRequestId, input.userId.toString(), input.containerId, ttl],
   )
   return (res.rowCount ?? 0) === 1
 }

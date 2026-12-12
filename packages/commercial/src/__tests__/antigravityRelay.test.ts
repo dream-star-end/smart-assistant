@@ -52,7 +52,13 @@ import {
   _antigravityInflightForTests,
   makeAntigravityRelayHandler,
 } from '../http/internalAntigravityRelay.js'
-import { antigravityRelayConcurrencyFromConfig } from '../http/antigravityRouteRuntime.js'
+import {
+  DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+} from '../dispatch/turnDispatchStore.js'
+import {
+  antigravityRelayConcurrencyFromConfig,
+  createAntigravityRouteRuntime,
+} from '../http/antigravityRouteRuntime.js'
 
 const SECRET = 'b'.repeat(64)
 const CONTAINER_TOKEN = `oc-v3.11.${SECRET}`
@@ -2301,5 +2307,141 @@ describe('Antigravity aux/monitoring billing attribution & concurrency slot deco
     )
     assert.equal(res.status, 200)
     assert.equal(res.captured.headers?.['accept-language'], 'de-DE,de;q=0.9,en;q=0.8')
+  })
+
+  test('live streamGenerateContent relay traffic slides turn_dispatches.lease_until with throttling, transient-error retry, and fail-closed expiry', async () => {
+    const token = await mintRoute('antigravity-gemini-4-neon')
+    let clockMs = Date.parse('2026-12-12T02:04:00.000Z')
+    let leaseUntilMs = Date.parse('2026-12-12T02:04:53.978Z')
+    let failOnce = false
+    const touches: Array<{ sql: string; params: unknown[] }> = []
+    const pool = {
+      async query(sql: string, params: unknown[] = []) {
+        touches.push({ sql, params })
+        if (failOnce) {
+          failOnce = false
+          throw new Error('pg_busy')
+        }
+        const ttl = Number(params[3] ?? 0)
+        leaseUntilMs = Math.max(leaseUntilMs, clockMs + ttl)
+        return { rows: [], rowCount: 1 }
+      },
+    }
+    const warnings: Array<{ msg: string; fields?: Record<string, unknown> }> = []
+    const handler = makeAntigravityRelayHandler({
+      identityRepo: repo(),
+      pool: pool as never,
+      now: () => clockMs,
+      dispatchLeaseTouchMinIntervalMs: 15_000,
+      logger: {
+        info: () => {},
+        warn: (msg, fields) => warnings.push({ msg, fields }),
+      },
+      clientSecret: 'GOCSPX-test-secret-not-real-000',
+      freshToken: async () => Buffer.from(FULL_TOKEN, 'utf8'),
+      reportOutcome: async () => {},
+      reportModelOutcome: async () => {},
+      recordUsage: async () => {},
+      meteredCost: async () => 0n,
+      estimateCost: () => 0n,
+      requestFn: (async () => ({
+        statusCode: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: Readable.from([Buffer.from(SSE.join(''))]),
+      })) as never,
+    })
+    const server = createServer((req, res) => void handler(req, res, CTX))
+    const port = await listen(server)
+    const callStream = async () => {
+      const r = await fetch(
+        `http://127.0.0.1:${port}${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${CONTAINER_TOKEN}`, 'content-type': 'application/json' },
+          body: generateBody('gemini-4-neon-xhigh'),
+        },
+      )
+      return { status: r.status, text: await r.text() }
+    }
+    try {
+      // 1) First live streamGenerateContent slides lease_until past 02:04:53Z -> +180s.
+      const first = await callStream()
+      assert.equal(first.status, 200)
+      assert.equal(touches.length, 1)
+      assert.deepEqual(touches[0]!.params, [REQUEST_ID, '42', 11, DISPATCH_ROUTE_RENEW_LEASE_TTL_MS])
+      assert.equal(leaseUntilMs, clockMs + DISPATCH_ROUTE_RENEW_LEASE_TTL_MS)
+
+      // 2) Rapid burst within 15s throttle window does not amplify PG UPDATEs.
+      clockMs += 5_000
+      const burst = await callStream()
+      assert.equal(burst.status, 200)
+      assert.equal(touches.length, 1, 'calls inside throttle interval skip duplicate PG touch')
+
+      // 3) After throttle interval, transient PG error logs warning, does NOT fail 200 OK,
+      //    and does NOT poison the throttle so the immediate next call retries and succeeds.
+      clockMs += 15_000
+      failOnce = true
+      const duringErr = await callStream()
+      assert.equal(duringErr.status, 200)
+      assert.equal(touches.length, 2)
+      assert.equal(warnings.length, 1)
+      assert.equal(warnings[0]!.msg, 'antigravity_relay_dispatch_lease_renew_failed')
+
+      clockMs += 1_000
+      const retryAfterErr = await callStream()
+      assert.equal(retryAfterErr.status, 200)
+      assert.equal(touches.length, 3, 'failed touch must not poison throttle window')
+      assert.equal(leaseUntilMs, clockMs + DISPATCH_ROUTE_RENEW_LEASE_TTL_MS)
+
+      // 4) Expired/revoked route returns 404 and never touches turn_dispatches.
+      await expireAntigravityRelayRoute(token)
+      clockMs += 20_000
+      const expired = await callStream()
+      assert.equal(expired.status, 404)
+      assert.equal(touches.length, 3, 'revoked route must not touch turn_dispatches')
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('createAntigravityRouteRuntime wires pool into relayHandler for dispatch lease renewal', async () => {
+    const token = await mintRoute('antigravity-gemini-4-neon')
+    let touched = 0
+    const pool = {
+      async query(sql: string) {
+        if (sql.includes('UPDATE turn_dispatches') && sql.includes('billing_request_id = $1')) {
+          touched += 1
+          return { rows: [], rowCount: 1 }
+        }
+        return { rows: [], rowCount: 0 }
+      },
+    }
+    const runtime = createAntigravityRouteRuntime({
+      identityRepo: repo(),
+      pool: pool as never,
+      relayPort: 18789,
+      clientSecret: '',
+      readBalance: async () => 1_000n,
+      rootLogger: { child: () => ({ info: () => {}, warn: () => {}, error: () => {} }) } as never,
+      pricing: { get: () => null } as never,
+    })
+    const server = createServer((req, res) => void runtime.relayHandler(req, res, CTX))
+    const port = await listen(server)
+    try {
+      // clientSecret is empty so handler returns 503 after route verification + lease touch,
+      // proving createAntigravityRouteRuntime wired `pool` into makeAntigravityRelayHandler.
+      const r = await fetch(
+        `http://127.0.0.1:${port}${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${CONTAINER_TOKEN}`, 'content-type': 'application/json' },
+          body: generateBody('gemini-4-neon-xhigh'),
+        },
+      )
+      assert.equal(r.status, 503)
+      assert.equal(touched, 1)
+    } finally {
+      await close(server)
+    }
   })
 })

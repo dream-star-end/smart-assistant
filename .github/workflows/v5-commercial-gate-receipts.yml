@@ -188,7 +188,7 @@ jobs:
     env:
       CI: 'true'
       TEST_DATABASE_URL: postgres://test:test@127.0.0.1:55432/openclaude_test
-      OC_V5_GATE_DB_REGISTRY: ${{ runner.temp }}/gate-db-registry
+      OC_V5_GATE_DB_REGISTRY: /tmp/oc-v5-gate-db-registry
     steps:
       - uses: actions/checkout@v4
         with:

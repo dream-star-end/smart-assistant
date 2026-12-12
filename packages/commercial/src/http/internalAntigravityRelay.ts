@@ -62,6 +62,12 @@ import { parseBillingPricing } from '../billing/persistedBillingPricing.js'
 import type { ModelPricing, PricingCache } from '../billing/pricing.js'
 import { getPool } from '../db/index.js'
 import { query } from '../db/queries.js'
+import {
+  DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+  type Queryable,
+  type TouchDispatchLeaseByBillingRequestIdInput,
+  touchDispatchLeaseByBillingRequestId,
+} from '../dispatch/turnDispatchStore.js'
 import type { Logger } from '../logging/logger.js'
 import {
   accumulateAntigravityRecordedUsage,
@@ -109,6 +115,8 @@ export const ANTIGRAVITY_AUX_MAX_INFLIGHT_PER_ROUTE = 128
 /** Output tokens assumed for an in-flight reservation (input comes from the body size). */
 const RESERVED_OUTPUT_TOKENS = 2048
 const MAX_METADATA_BODY = 1024 * 1024
+const DISPATCH_LEASE_TOUCH_MIN_INTERVAL_MS = 15_000
+const DISPATCH_LEASE_TOUCH_CACHE_CAP = 4_096
 const FORWARD_REQUEST_HEADERS = ['content-type', 'accept', 'user-agent']
 const HOP = new Set([
   'connection',
@@ -149,8 +157,10 @@ export interface AntigravityUsageRow {
 }
 
 export interface AntigravityRelayDeps {
-  logger?: Pick<Logger, 'info'>
+  logger?: Pick<Logger, 'info'> & Partial<Pick<Logger, 'warn'>>
   identityRepo: ContainerIdentityRepo
+  /** Optional PG query runner for sliding `turn_dispatches.lease_until` on verified live relay calls. */
+  pool?: Queryable
   /** OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET; empty → 503 ANTIGRAVITY_NOT_CONFIGURED. */
   clientSecret: string
   pricing?: Pick<PricingCache, 'get'> | null
@@ -164,6 +174,8 @@ export interface AntigravityRelayDeps {
   >
   resolveRoute?: typeof resolveAntigravityRelayRoute
   renewInflightFn?: typeof renewInflight
+  touchDispatchLease?: (input: TouchDispatchLeaseByBillingRequestIdInput) => Promise<boolean>
+  dispatchLeaseTouchMinIntervalMs?: number
   freshToken?: (accountId: bigint) => Promise<Buffer>
   reportOutcome?: (
     accountId: bigint,
@@ -564,6 +576,56 @@ function defaultEstimateAntigravityCost(
 
 export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): AntigravityRelayHandler {
   const now = deps.now ?? Date.now
+  const runTouchDispatchLease =
+    deps.touchDispatchLease ??
+    (deps.pool
+      ? (input: TouchDispatchLeaseByBillingRequestIdInput) =>
+          touchDispatchLeaseByBillingRequestId(deps.pool!, input)
+      : null)
+  const dispatchLeaseTouchMinIntervalMs = Math.max(
+    0,
+    Math.trunc(deps.dispatchLeaseTouchMinIntervalMs ?? DISPATCH_LEASE_TOUCH_MIN_INTERVAL_MS),
+  )
+  const lastDispatchLeaseTouchAt = new Map<string, number>()
+  const inFlightDispatchLeaseTouch = new Set<string>()
+  const maybeTouchDispatchLease = async (
+    route: AntigravityRelayRoute,
+    identity: { userId: number; containerId: number },
+    requestId: string,
+  ): Promise<void> => {
+    if (!runTouchDispatchLease) return
+    const key = route.requestId
+    if (inFlightDispatchLeaseTouch.has(key)) return
+    const currentNow = now()
+    const prev = lastDispatchLeaseTouchAt.get(key)
+    if (prev !== undefined && currentNow - prev < dispatchLeaseTouchMinIntervalMs) return
+    inFlightDispatchLeaseTouch.add(key)
+    try {
+      await runTouchDispatchLease({
+        billingRequestId: key,
+        userId: BigInt(identity.userId),
+        containerId: identity.containerId,
+        leaseTtlMs: DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+      })
+      lastDispatchLeaseTouchAt.delete(key)
+      lastDispatchLeaseTouchAt.set(key, now())
+      while (lastDispatchLeaseTouchAt.size > DISPATCH_LEASE_TOUCH_CACHE_CAP) {
+        const oldest = lastDispatchLeaseTouchAt.keys().next().value as string | undefined
+        if (oldest === undefined) break
+        lastDispatchLeaseTouchAt.delete(oldest)
+      }
+    } catch (err) {
+      deps.logger?.warn?.('antigravity_relay_dispatch_lease_renew_failed', {
+        requestId,
+        turnRequestId: key,
+        uid: String(identity.userId),
+        containerId: identity.containerId,
+        err: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      inFlightDispatchLeaseTouch.delete(key)
+    }
+  }
   const freshToken =
     deps.freshToken ??
     ((accountId: bigint) =>
@@ -688,6 +750,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       return
     }
     ;(deps.renewInflightFn ?? renewInflight)(route.requestId, now())
+    await maybeTouchDispatchLease(route, identity, requestId)
     const relayIdentity = {
       engine: 'antigravity',
       requestId,

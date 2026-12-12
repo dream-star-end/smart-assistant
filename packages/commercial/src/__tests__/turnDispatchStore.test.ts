@@ -7,12 +7,14 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import {
+  DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
   type Queryable,
   admitDispatch,
   backfillDispatchTraceId,
   casAdmittedToAccepted,
   casToTerminal,
   heartbeatLease,
+  touchDispatchLeaseByBillingRequestId,
   touchDispatchLeaseOnLiveFrame,
 } from '../dispatch/turnDispatchStore.js'
 
@@ -229,6 +231,8 @@ describe('CAS helpers', () => {
     )
     assert.ok(captured[0]!.includes("status IN ('admitted', 'accepted')"))
     assert.ok(captured[0]!.includes('terminal_at IS NULL'))
+    assert.ok(captured[0]!.includes('producer_fenced_at IS NULL'))
+    assert.ok(captured[0]!.includes('GREATEST('), 'must not shorten an already-longer lease')
     assert.equal(captured[0]!.includes('owner_id'), false, 'must not require the original WS owner')
     assert.equal(captured[0]!.includes('lease_epoch'), false)
     assert.deepEqual(params[0]!.slice(0, 3), ['3', 'sess-a', 'cm-live'])
@@ -241,6 +245,48 @@ describe('CAS helpers', () => {
         userId: 3n,
         sessionId: 'sess-a',
         clientMessageId: 'cm-done',
+      }),
+      false,
+    )
+  })
+
+  test('touchDispatchLeaseByBillingRequestId slides accepted lease monotonically with ownership and fence guards', async () => {
+    const captured: string[] = []
+    const params: unknown[][] = []
+    const q = {
+      async query(sql: string, p: unknown[]) {
+        captured.push(sql)
+        params.push(p)
+        return { rows: [], rowCount: 1 }
+      },
+    }
+    assert.equal(
+      await touchDispatchLeaseByBillingRequestId(asQ(q), {
+        billingRequestId: 'br-agy-long',
+        userId: 4n,
+        containerId: 44,
+      }),
+      true,
+    )
+    const sql = captured[0]!
+    assert.ok(sql.includes('billing_request_id = $1'))
+    assert.ok(sql.includes('user_id = $2'))
+    assert.ok(sql.includes('(agent_container_id IS NULL OR agent_container_id = $3)'))
+    assert.ok(sql.includes("status IN ('admitted', 'accepted')"))
+    assert.ok(sql.includes('terminal_at IS NULL'))
+    assert.ok(sql.includes('producer_fenced_at IS NULL'))
+    assert.ok(sql.includes('GREATEST('), 'must not shorten an already-longer lease')
+    assert.equal(sql.includes('lease_epoch'), false, 'liveness touch must not bump lease_epoch')
+    assert.deepEqual(params[0], ['br-agy-long', '4', 44, DISPATCH_ROUTE_RENEW_LEASE_TTL_MS])
+  })
+
+  test('touchDispatchLeaseByBillingRequestId returns false when dispatch is terminal, fenced, or unowned', async () => {
+    const q = { async query() { return { rows: [], rowCount: 0 } } }
+    assert.equal(
+      await touchDispatchLeaseByBillingRequestId(asQ(q), {
+        billingRequestId: 'br-dead',
+        userId: 4n,
+        containerId: 44,
       }),
       false,
     )

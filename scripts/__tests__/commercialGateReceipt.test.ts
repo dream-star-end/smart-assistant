@@ -487,11 +487,10 @@ test('policy, workflow, local gate cache scopes, and deploy-v5.sh stay strictly 
     }
   }
 
-  // Verify master-db job supplies explicit OC_V5_GATE_DB_REGISTRY so non-root runs parallel ephemeral DBs cleanly
-  assert.ok(
-    wf.jobs['gates-master-db']?.env?.OC_V5_GATE_DB_REGISTRY,
-    'gates-master-db must set OC_V5_GATE_DB_REGISTRY for non-root runner parity',
-  )
+  // Verify master-db job supplies explicit OC_V5_GATE_DB_REGISTRY without invalid job-level runner.* context
+  const dbRegEnv = wf.jobs['gates-master-db']?.env?.OC_V5_GATE_DB_REGISTRY ?? ''
+  assert.ok(dbRegEnv, 'gates-master-db must set OC_V5_GATE_DB_REGISTRY for non-root runner parity')
+  assert.ok(!dbRegEnv.includes('runner.'), 'job-level env must not reference runner.* context (rejected by GitHub Actions)')
 
   // Every policy gate matches exactly one workflow gate_* step whose run invokes its pinned script
   assert.equal(seenGateSteps.size, data.gates.length, 'workflow gate_* step count must match policy gate count')
