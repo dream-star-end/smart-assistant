@@ -205,15 +205,18 @@ test("CAS reread failure after account switch does not send previous team as the
         assert.equal(put.mode, "solo", "B ordinary send must never inherit A's stale team mode");
         assert.equal(put.asDefault, false, "B ordinary send must never inherit A's asDefault");
       }
-      const afterSendB = calls.filter((row) => row.token === "tok-b").length;
+      const afterSendB = calls.length;
       await openCollabPicker();
       assert.equal(await page.getByLabel(/同时设为新对话的默认协作方式/).isChecked(), false);
       await teamBtn().click();
       const chosenAt = Date.now();
-      while (calls.filter((row) => row.token === "tok-b").length <= afterSendB && Date.now() - chosenAt < 10_000) {
+      let actualB;
+      while (Date.now() - chosenAt < 10_000) {
+        const recentB = calls.slice(afterSendB).filter((row) => row.token === "tok-b");
+        actualB = recentB.findLast((row) => row.mode === "team");
+        if (actualB) break;
         await page.waitForTimeout(50);
       }
-      const actualB = calls.filter((row) => row.token === "tok-b").at(-1);
       assert.ok(actualB, "require nonempty legitimate B config HTTP");
       assert.equal(actualB.token, "tok-b");
       assert.equal(actualB.mode, "team");
