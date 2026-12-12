@@ -48,9 +48,9 @@ seed_cgroup_valid() {
     "${cg}/user.slice" \
     "${cg}/user.slice/user-0.slice"
 
-  # system.slice: 2304 MiB min, 4608 MiB low, cpu 800
+  # system.slice: 2304 MiB min, 5632 MiB low, cpu 800
   printf '2415919104\n' >"${cg}/system.slice/memory.min"
-  printf '4831838208\n' >"${cg}/system.slice/memory.low"
+  printf '5905580032\n' >"${cg}/system.slice/memory.low"
   printf '800\n'        >"${cg}/system.slice/cpu.weight"
 
   # system-openclaude\x2dv5\x2dselfhost.slice: 1024 MiB min, 1536 MiB low, cpu 1000
@@ -512,7 +512,7 @@ assert_eq "verify (red): leftover registered legacy runtime QoS file fails" "1" 
 rm -rf -- "${BOX1}/runtime/openclaude-v5-selfhost@A.service.d"
 
 # Counterexample I: legacy single-slot openclaude-v5-selfhost.service coexisting with dual-slot slices
-# pushes system.slice direct children sum to 5248 MiB > 4608 MiB (and 2688 MiB > 2304 MiB) -> MUST FAIL
+# Including the chat allowance, 6272 MiB > 5632 MiB (and 2688 MiB > 2304 MiB) -> MUST FAIL
 write_leaf_cg "${BOX1}/cgroup/system.slice/openclaude-v5-selfhost.service" 536870912 805306368 1000
 rc=0
 PATH="${TMP}/fakebin:${PATH}" bash "$INSTALLER" --verify \

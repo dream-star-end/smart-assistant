@@ -20,6 +20,7 @@ export interface EnginePreheatClientDeps {
   bridgeSecret: string
   /** 只解析当前 running 容器;不在跑 → null(绝不 provision)。 */
   resolveRunningEndpoint: (uid: bigint) => Promise<RunningContainerEndpoint | null>
+  loadWorkspaceMode?: (uid: bigint, sessionId: string) => Promise<SessionWorkspaceMode | null>
   resolvePreparation?: (uid: bigint, args: EnginePreheatRequest) => Promise<EnginePreheatPreparation | null>
   timeoutMs?: number
 }
@@ -77,6 +78,14 @@ export function makeEnginePreheatClient(
     if (!endpoint) return
     if (endpoint.tunnel !== undefined && !deps.transport.supportsTunnel) return
 
+    // Only draft preparation can supply a mode directly. Never infer it from a
+    // browser hint. A lookup failure skips speculation, not the real dispatch.
+    let workspaceMode = args.workspaceMode
+    if (workspaceMode === undefined && deps.loadWorkspaceMode) {
+      try {
+        workspaceMode = (await deps.loadWorkspaceMode(uid, args.sessionId)) ?? 'isolated_v1'
+      } catch { return }
+    }
     if (args.isCurrent?.() === false) return
     const nonce = computeInboundNonce(deps.bridgeSecret, endpoint.containerId)
     const headers: Record<string, string> = {
@@ -89,7 +98,7 @@ export function makeEnginePreheatClient(
       sessionId: args.sessionId,
       agentId: args.agentId,
       ...(args.effortLevel !== undefined ? { effortLevel: args.effortLevel } : {}),
-      ...(args.workspaceMode ? { workspaceMode: args.workspaceMode } : {}),
+      ...(workspaceMode ? { workspaceMode } : {}),
       ...(preparation.modelId ? { modelId: preparation.modelId } : {}),
       ...(preparation.codexRouteHint?.kind === 'official_oauth'
         ? { codexRouteHint: { kind: 'official_oauth' } } : {}),

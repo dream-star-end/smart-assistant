@@ -1720,3 +1720,60 @@ test('replay-consumed privacy error survives live error frame and durable reject
   assert.equal(row?.outcome, 'not_accepted')
   assert.equal(buildTurnDispatchStateResponse(row).userFailureCode, 'PROMPT_PRIVACY_UNAVAILABLE')
 })
+
+test('100 signed turns: transient privacy errors recover once, replay never double-executes or reuses consent', async t => {
+  const { createServer } = await import('node:http')
+  const { getDesiredPromptPrivacy } = await import('../promptPrivacyDesired.js')
+  const consumer = new DispatchAuthorityConsumer({ keyring, uid: UID, containerId: CID })
+  const reads = new Map<string, number>()
+  const starts = new Set<string>()
+  const server = createServer((req, res) => {
+    const query = new URL(req.url!, 'http://localhost').searchParams
+    const sid = query.get('sessionId')!
+    const n = (reads.get(sid) ?? 0) + 1
+    reads.set(sid, n)
+    if (query.get('privacyOnly') !== '1') { res.writeHead(400).end(); return }
+    if (n === 1) { res.writeHead(503).end(); return }
+    // Five concurrent sessions, twenty consecutive turns each. Revoke after
+    // the first turn; subsequent turns must not inherit the previous name.
+    const profile = n === 2 ? { nickname: 'fixture', sessionId: sid } : null
+    res.end(JSON.stringify({ slots: [], promptPolicy: { schemaVersion: 1, profile } }))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const port = (server.address() as { port: number }).port
+  const env = { OPENCLAUDE_V3_MASTER_BASE_URL: 'http://127.0.0.1:' + port, OPENCLAUDE_V3_CONTAINER_TOKEN: 'synthetic-fixture-only' }
+  const lane = async (i: number) => {
+    const sessionId = 'web-pressure-' + i
+    for (let seq = 1; seq <= 20; seq++) {
+      const id = i * 20 + seq
+      const clientMessageId = 'cm-pressure-' + id
+      const billingRequestId = id.toString(16).padStart(32, '0')
+      const envelope = signDispatch({ sessionId, clientMessageId, dispatchId: 'dp-pressure-' + id, billingRequestId })
+      const frame = frameWith(envelope, { peer: { id: sessionId, kind: 'dm' }, clientMessageId })
+      const deliver = () => runDurableDispatchAdmission({
+        ctx: consumer.consume(frame, CHALLENGE, { text: 'hi' }, { now: 2000 }),
+        sendReceipt(row) { assert.ok(row) },
+        dispatch: async () => {
+          const policy = await getDesiredPromptPrivacy(sessionId, { env })
+          assert.deepEqual(policy.profile, seq === 1 ? { nickname: 'fixture', sessionId } : null)
+          const key = { userId: UID, sessionId, clientMessageId }
+          await recordTurnDispatchRunning({ ...key, agentId: 'main', turnIndex: seq,
+            turnKey: 'tk-pressure-' + id, requestId: billingRequestId, createdAt: Date.now() })
+          // Boundary only: do not call a paid provider or write a real ledger.
+          assert.ok(!starts.has(billingRequestId))
+          starts.add(billingRequestId)
+          await inboxSinkStaged(key)
+          await inboxTerminal(key, 'completed')
+        },
+      })
+      assert.deepEqual((await Promise.all([deliver(), deliver()])).sort(), ['duplicate', 'executed'])
+      const row = await getTurnDispatchByLogicalKey(UID, sessionId, clientMessageId)
+      assert.equal(row?.state, 'terminal')
+      assert.equal(row?.outcome, 'completed')
+    }
+    assert.equal(reads.get(sessionId), 21)
+  }
+  await Promise.all(Array.from({ length: 5 }, (_, i) => lane(i)))
+  assert.equal(starts.size, 100)
+})
