@@ -2,15 +2,15 @@ export type SiteTemplateCategory = "all" | "brand" | "event" | "workspace";
 export type SiteTemplateCategoryId = Exclude<SiteTemplateCategory, "all">;
 
 export type SiteTemplateId =
-  | "bakery-atelier"
-  | "curated-goods"
-  | "editorial-brand"
-  | "monograph-portfolio"
-  | "design-summit"
-  | "wellness-booking"
-  | "saas-dashboard"
-  | "team-kanban"
-  | "ai-studio";
+  | "vetra-ai-saas"
+  | "positivus-agency"
+  | "nearme-arch-studio"
+  | "photo-folio"
+  | "bento-portfolio"
+  | "summit-events"
+  | "shadcn-admin"
+  | "circle-workspace"
+  | "chatllm-studio";
 
 export interface SiteTemplateItem {
   id: SiteTemplateId;
@@ -22,6 +22,9 @@ export interface SiteTemplateItem {
   highlights: readonly [string, string, string];
   description: string;
   designBlueprint: string;
+  sourceRepo: string;
+  sourceUrl: string;
+  license: "MIT";
   previewPath: string;
   coverPath: string;
   prompt: string;
@@ -33,7 +36,7 @@ export const SITE_TEMPLATE_CATEGORIES: ReadonlyArray<{
 }> = [
   { id: "all", label: "全部" },
   { id: "brand", label: "商业与品牌" },
-  { id: "event", label: "展示与预约" },
+  { id: "event", label: "展示与作品集" },
   { id: "workspace", label: "数据与工具" },
 ];
 
@@ -48,7 +51,7 @@ type SiteTemplateSeed = Omit<SiteTemplateItem, "previewPath" | "coverPath" | "pr
 function formatTemplatePromptBody(seed: SiteTemplateSeed, customNote?: string): string {
   const note = customNote?.trim() ?? "";
   const lines = [
-    `请参考「${seed.title}」（${seed.tag} · ${seed.styleLabel}风格）实景样板的视觉质感与交互完成度，为我打造一个同等水准的完整可交互网站，完成后直接发布上线并给出访问链接。`,
+    `请参考「${seed.title}」（${seed.tag} · ${seed.styleLabel}风格，开源参考 ${seed.sourceRepo}）实景样板的视觉质感与交互完成度，为我打造一个同等水准的完整可交互网站，完成后直接发布上线并给出访问链接。`,
     ...(note ? [`\n【我的定制改造要求】\n${note}`] : []),
     "\n【视觉与配色规范】",
     `- 整体气质：${seed.styleLabel}，拒绝模板感与简陋线框，注重精致排版留白、层级对比与微动效细节。`,
@@ -75,121 +78,148 @@ export function buildSiteTemplatePrompt(template: SiteTemplateItem, customNote?:
 
 const TEMPLATE_SEEDS: ReadonlyArray<SiteTemplateSeed> = [
   {
-    id: "bakery-atelier",
-    title: "窑火手作烘焙坊",
+    id: "vetra-ai-saas",
+    title: "星穹智联 · AI 营销官网",
     category: "brand",
-    tag: "烘焙门店",
-    styleLabel: "自然手作",
-    paletteDescription: "暖纸米白底、陶土赤强调、深焙炭褐正文",
-    highlights: ["实时出炉批次", "分类菜单筛选", "自提袋结算"],
+    tag: "智能营销",
+    styleLabel: "深空流光",
+    paletteDescription: "深空黑与冷白构建基底，电光蓝与青紫渐变勾勒轨道和光晕",
+    highlights: ["星轨与数据看板", "聚光卡片与渠道集成", "月年付数字滚动定价"],
     description:
-      "暖纸肌理与陶土赤色交织的独立烘焙门店官网，含每日出炉时刻表、风味菜单与门店自提预订。",
+      "面向成长型团队的 AI 营销与智能体 SaaS 旗舰官网，覆盖内容策划、渠道分发与增长复盘。",
     designBlueprint:
-      "顶部品牌导航与门店营业状态条；首屏左右不对称画报呈现当日主打酸种面包与「下一炉出炉倒计时」徽章；中段为可按欧包/可颂/特调切换的品类菜单网格，每款标注烘焙温度、麦粉风味与余量；右侧/底部可呼出滑出式自提袋抽屉，支持数量增减、选择取货时段并生成自提单号。",
+      "深色磨砂吸顶导航下以星轨环绕大字主张，电光蓝辉光衬托控制台预览。中段排布鼠标聚光功能卡、双列数据对比看板与波纹生态集成图，下接支持月付/年付数字滚动切换的双栏定价卡与试用弹窗。",
+    sourceRepo: "Shreyas-29/vetra",
+    sourceUrl: "https://github.com/Shreyas-29/vetra",
+    license: "MIT",
   },
   {
-    id: "curated-goods",
-    title: "器物美学买手店",
+    id: "positivus-agency",
+    title: "奇点创意 · 品牌增长机构",
     category: "brand",
-    tag: "独立电商",
-    styleLabel: "策展器物",
-    paletteDescription: "宣纸浅暖灰底、靛青釉强调、松烟炭黑正文",
-    highlights: ["釉面配色切换", "商品快览弹窗", "购物袋结账"],
+    tag: "品牌营销",
+    styleLabel: "波普编辑风",
+    paletteDescription: "亮白底色搭配酸橙绿高光、墨黑硬边与雾灰色块",
+    highlights: ["硬边描边服务矩阵", "六步流程手风琴", "客户证言轮播与报价"],
     description:
-      "画廊策展式独立器物电商，支持多款釉色实时预览、精致单品快览与流畅购物袋结账体验。",
+      "高辨识度数字营销与品牌创意机构官网，串联增长服务、暗色案例、流程折叠与在线报价。",
     designBlueprint:
-      "极简留白顶栏与策展主视觉大图；分类筛选与排序工具栏下方排布高呼吸感器物商品卡片，卡片内置釉面/材质色点可即时切换商品外观与库存；点击进入商品快览弹窗查看工艺说明与尺寸参数；配套右侧购物袋抽屉，自动计算满额包邮进度并支持模拟下单确认。",
+      "亮白底色配粗体双栏大标题与酸橙绿矢量插画开场，分节标题采用荧光底标强化视觉节奏。服务卡交替使用黑白绿底色与硬朗黑边投影，依次衔接着力案例、六步流程手风琴、团队网格、Swiper 证言轮播与咨询报价表单。",
+    sourceRepo: "manulthanura/Positivus",
+    sourceUrl: "https://github.com/manulthanura/Positivus",
+    license: "MIT",
   },
   {
-    id: "editorial-brand",
-    title: "声物硬件官网",
+    id: "nearme-arch-studio",
+    title: "境筑空间 · 建筑设计事务所",
     category: "brand",
-    tag: "品牌官网",
-    styleLabel: "工业极简",
-    paletteDescription: "微冷铝灰底、国际橙强调、阳极氧化深灰正文",
-    highlights: ["涂装版本切换", "动态声学频响", "序列号预订"],
+    tag: "建筑空间",
+    styleLabel: "建筑画报",
+    paletteDescription: "瓷白与深海蓝交替，钴蓝点亮交互，浅灰承托建筑摄影",
+    highlights: ["全幅建筑摄影宣言", "六类作品筛选灯箱", "明暗切换与项目咨询"],
     description:
-      "克制精准的消费硬件品牌发布页，融合精密工业网格、动态声学频响曲线与限量版序列号预订。",
+      "以全幅实景摄影呈现住宅、商业与公共空间设计语言，从精选案例自然过渡到理念与洽谈。",
     designBlueprint:
-      "瑞士工业风顶部规格导航；首屏展示旗舰音频设备高光主图与阳极氧化涂装色板切换器，联动整机外观与金属材质说明；技术规格区内置可交互的声学频响曲线画布与模式对比开关；底部提供带批次编号选择的限量序列号预订表单与即时预订凭证。",
+      "固定磨砂顶栏下铺满全屏建筑实景摄影，居中双行巨幅标题配主次行动按钮。中段提供六大空间分类筛选与悬停放大作品网格，点击打开高清作品大图，随后以图文对分讲述设计方法论并以项目咨询表单收尾。",
+    sourceRepo: "nearmelab/3dinterior",
+    sourceUrl: "https://github.com/nearmelab/3dinterior",
+    license: "MIT",
   },
   {
-    id: "monograph-portfolio",
-    title: "光影视觉作品集",
+    id: "photo-folio",
+    title: "素影志 · 极简摄影画廊",
+    category: "event",
+    tag: "摄影策展",
+    styleLabel: "留白画册",
+    paletteDescription: "纸白、墨黑、石灰色与朱砂红印记",
+    highlights: ["十二月摄影日历", "全屏键盘滑动灯箱", "明暗两套画册主题"],
+    description:
+      "固定左栏朱砂印章配双列画幅的极简摄影策展站，支持按系列浏览、月度日历回看与全屏赏析。",
+    designBlueprint:
+      "宣纸白底搭配固定左侧目录栏、朱砂印章标识与典雅宋体标题，右侧以高呼吸感双列画廊陈列十二幅摄影作品；支持按专题系列筛选或切换十二个月摄影日历，点击任意作品进入支持滑动与键盘翻页的全屏灯箱，并内置明暗双主题切换。",
+    sourceRepo: "XD-QIN/astro-photo-folio",
+    sourceUrl: "https://github.com/XD-QIN/astro-photo-folio",
+    license: "MIT",
+  },
+  {
+    id: "bento-portfolio",
+    title: "林川 · 创意工程师主页",
     category: "event",
     tag: "个人作品集",
-    styleLabel: "暗房画册",
-    paletteDescription: "暗房深炭黑底、朱砂胶片红强调、柔白正文",
-    highlights: ["暗房画廊排版", "全屏 Lightbox", "EXIF 与约拍"],
+    styleLabel: "像素便当盒",
+    paletteDescription: "炭黑底与石墨灰卡片，点缀朱红、金黄、天蓝、紫罗兰与草绿",
+    highlights: ["五色主题与旋转头像", "可拖动像素地球仪", "双时区时钟与互动实验"],
     description:
-      "深邃暗房美学个人视觉作品集，支持多系列作品策展、沉浸式灯箱赏析与商业约拍档期咨询。",
+      "经典 Bento Grid 便当盒创意个人主页，聚合个人介绍、交互地球仪、插画集、像素画板与留言互动。",
     designBlueprint:
-      "深黑炭纸底色搭配朱砂红胶片标识，首屏以大幅摄影代表作与摄影师简介定调；主体采用非对称暗房画廊网格并支持按专题系列筛选；点击任意作品打开全屏 Lightbox 灯箱，支持键盘左右切换并呈现相机机身、镜头、光圈快门等 EXIF 拍摄参数；页尾附带商业约拍档期表单。",
+      "深炭网格画布上错落排布四列圆角便当盒卡片：左上大卡呈现人物宣言与悬浮像素头像，周围分布技能标签、双时区实时时钟、可拖动缩放的 D3 像素地球仪、互动插画集、像素实验室画板与五色强调主题切换条。",
+    sourceRepo: "Ladvace/astro-bento-portfolio",
+    sourceUrl: "https://github.com/Ladvace/astro-bento-portfolio",
+    license: "MIT",
   },
   {
-    id: "design-summit",
-    title: "未来设计大会",
+    id: "summit-events",
+    title: "声浪现场 · 演出与峰会日程",
     category: "event",
-    tag: "活动发布页",
-    styleLabel: "瑞士网格",
-    paletteDescription: "微暖海报白底、克莱因钴蓝强调、墨黑正文",
-    highlights: ["实时倒计时", "多日议程收藏", "电子参会证"],
+    tag: "音乐与活动",
+    styleLabel: "黑金现场",
+    paletteDescription: "舞台黑、荧光柠檬黄、暖白与随海报变化的霓虹色光",
+    highlights: ["海报轮播与悬停变色", "月份类型组合筛选", "场次收藏与日历导出"],
     description:
-      "高张力瑞士国际主义网格大会官网，覆盖开幕实时倒计时、多日分论坛议程收藏与专属电子参会证。",
+      "高张力暗黑大型演出与创意峰会发布页，支持海报悬停氛围变色、多维日程筛选与导出个人日历。",
     designBlueprint:
-      "鲜明克莱因蓝与粗线网格构图，首屏大字报排版配实时精确到秒的开幕倒计时模块；嘉宾矩阵展示演讲主题与机构头衔；多日分论坛议程支持按 Day 1/2/3 与赛道筛选，并可一键收藏生成「我的日程」；在线报名后即时渲染带参会人姓名、票种与二维码的专属电子参会证。",
+      "舞台黑背景叠加现场摄影与荧光柠檬黄大字报主标题，四幅横排活动海报以 Swiper 轮播展开且悬停实时切换背景色光；亮黄滚动文字条分隔下方月份与类型筛选栏及双栏日程表，支持原位展开活动详情、收藏场次与导出 ICS 日历。",
+    sourceRepo: "99points/astrojs-event-template",
+    sourceUrl: "https://github.com/99points/astrojs-event-template",
+    license: "MIT",
   },
   {
-    id: "wellness-booking",
-    title: "栖木空间预约",
-    category: "event",
-    tag: "在线预约",
-    styleLabel: "松林静谧",
-    paletteDescription: "温润宣纸米底、松林深绿强调、黛墨正文",
-    highlights: ["7 日时段选座", "服务透明计价", "预约清单改期"],
-    description:
-      "松林木质调疗愈与静谧空间预约站，直观展示服务明码计价、7 日空余时段选座与便捷改期管理。",
-    designBlueprint:
-      "温润宣纸底与松针深绿点缀，营造舒缓沉浸的到店前体验；核心区域采用双栏交互预约台：左侧挑选理疗/茶室/冥想等服务项目并即时透明计算时长与费用，右侧提供未来 7 日日期条与实时余位时段格子；提交后生成本地持久化的「我的预约清单」，支持查看详情、改期与取消。",
-  },
-  {
-    id: "saas-dashboard",
-    title: "经营数据驾驶舱",
+    id: "shadcn-admin",
+    title: "星云中台 · SaaS 经营驾驶舱",
     category: "workspace",
-    tag: "数据仪表盘",
-    styleLabel: "黑曜石仪表",
-    paletteDescription: "黑曜石深炭底、翡翠绿增长强调、天青数据辅助线",
-    highlights: ["多周期联动图表", "悬浮精准浮窗", "交易表导出 CSV"],
+    tag: "经营分析",
+    styleLabel: "极简中台",
+    paletteDescription: "瓷白与雾灰为底，墨蓝文字搭配靛蓝、薄荷绿与琥珀色",
+    highlights: ["交互营收与渠道图表", "客户订单检索分页", "快捷指令与明暗切换"],
     description:
-      "高密度暗色 SaaS 经营数据驾驶舱，支持 7/30/90 天多周期指标联动、精准悬浮读数与明细导出。",
+      "高完成度现代化 SaaS 经营数据中台，涵盖关键营收指标、交互图表、客户订单检索、详情抽屉与数据导出。",
     designBlueprint:
-      "黑曜石深色精密界面搭配翡翠绿增长色与天青指标线；顶部提供时间周期切换（近 7 天/30 天/90 天）与渠道筛选器；核心 KPI 卡片以等宽数字展示营收、留存与转化环比；中间嵌入高清晰 SVG 联动趋势折线/面积图与悬浮十字准星浮窗；底部为可搜索排序的交易明细表，支持一键导出真实 CSV 文件。",
+      "可折叠左侧业务导航配顶部全局搜索与明暗切换开关；首屏四张 KPI 卡片直观展示本月营收、付费订阅、订单与实时在线，下接宽幅月度营收趋势图与最近成交动态；客户及订单页支持多条件检索、分页与右侧详情抽屉，并支持一键导出明细。",
+    sourceRepo: "satnaing/shadcn-admin",
+    sourceUrl: "https://github.com/satnaing/shadcn-admin",
+    license: "MIT",
   },
   {
-    id: "team-kanban",
-    title: "敏捷项目看板",
+    id: "circle-workspace",
+    title: "脉搏协作 · 敏捷研发工作台",
     category: "workspace",
-    tag: "团队协作",
-    styleLabel: "纸感看板",
-    paletteDescription: "浅雾纸灰底、青黛主强调、深石板墨正文",
-    highlights: ["四列拖拽流转", "右侧编辑抽屉", "实时冲刺进度"],
+    tag: "研发协作",
+    styleLabel: "暗色看板",
+    paletteDescription: "石墨黑底与深灰卡片，紫蓝强调色搭配彩色状态环",
+    highlights: ["跨列拖拽与列表切换", "多维筛选与分诊流转", "议题抽屉与迭代助手"],
     description:
-      "清爽纸感团队敏捷协作看板，支持四列任务拖拽流转、右侧滑出式详情抽屉与冲刺燃尽进度追踪。",
+      "高密度 Linear 风格研发协作工作台，支持看板拖拽流转、分诊收件箱、多维筛选与内置迭代助手。",
     designBlueprint:
-      "浅雾灰纸感画布与青黛主色，顶部展示当前 Sprint 冲刺进度条、成员头像筛选与快捷新建任务按钮；主体为「待规划 / 进行中 / 评审中 / 已完成」四列泳道，支持拖拽卡片或一键流转状态并自动更新冲刺完成率；点击任务卡片滑出右侧编辑抽屉，可修改优先级、负责人、截止日与子任务清单。",
+      "左侧导航聚合全部议题、我的议题、分诊台与项目标签，顶部双层工具栏承载多维筛选、看板/列表视图切换与新建议题按钮；主画布按待处理/进行中/待审查/已完成四列排布高信噪比卡片并支持拖拽流转，右侧可滑出议题详情抽屉与迭代摘要助手。",
+    sourceRepo: "ln-dev7/circle",
+    sourceUrl: "https://github.com/ln-dev7/circle",
+    license: "MIT",
   },
   {
-    id: "ai-studio",
-    title: "墨韵 AI 创作台",
+    id: "chatllm-studio",
+    title: "灵犀工坊 · AI 智能体创作台",
     category: "workspace",
-    tag: "AI 工具站",
-    styleLabel: "墨绿工坊",
-    paletteDescription: "暖宣灰白底、墨绿工坊强调、炭墨正文",
-    highlights: ["四场景一键预设", "流式生成与导出", "历史记录回溯"],
+    tag: "智能创作",
+    styleLabel: "极简对话台",
+    paletteDescription: "冰川灰与象牙白分层，电光蓝强调交互，翠绿标记完成状态",
+    highlights: ["双模式中文流式演示", "可展开工具调用轨迹", "模型目录与公式高亮"],
     description:
-      "温润墨绿工坊风 AI 内容创作台，内置四大高频写作预设、参数滑杆调优、流式输出与历史版本管理。",
+      "克制留白的 AI 对话与智能体创作工坊，支持对话/智能体双模式、实时执行轨迹、表格代码渲染与模型切换。",
     designBlueprint:
-      "左侧配置栏提供四大创作场景一键预设（品牌文案、周报提炼、社媒脚本、英文润色）、语气风格胶囊与创意度参数调节；右侧主舞台呈现流畅打字机式流式生成结果，附带字数统计、一键复制与 Markdown 导出；底部/侧栏沉淀每次生成的历史记录卡片，支持随时点击回溯与二次润色。",
+      "左侧分组展示历史会话与模型目录入口，中央主舞台以舒朗留白呈现对话气泡、可展开的智能体工具调用时间线（读取/计算/撰写）及 Markdown 表格、数学公式与代码高亮；底部悬浮输入区整合模式切换、快捷场景预设与参数控制。",
+    sourceRepo: "Ryan-yang125/ChatLLM-Web",
+    sourceUrl: "https://github.com/Ryan-yang125/ChatLLM-Web",
+    license: "MIT",
   },
 ];
 
