@@ -6,6 +6,8 @@
 #
 # Sourced by scripts/deploy-v5.sh (not executed directly).
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-egress.sh"
+
 print_deploy_usage() {
   cat <<'USAGE'
 用法: scripts/deploy-v5.sh [选项]
@@ -1515,7 +1517,9 @@ commercial_graceful_drain_cutover_enabled() {
 commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_release> <hc_any> <hc_bundle> <hc_release>
   local prev_rel="$1" target_rel="$2" hc_any="${3:-0}" hc_bundle="${4:-0}" hc_release="${5:-0}"
   commercial_graceful_drain_cutover_enabled || { echo "  · 普通 deploy 已显式指定单槽强空窗(--single-slot-idle 或 OC_V5_COMMERCIAL_GRACEFUL_DRAIN_CUTOVER=0)→ 回退 commercial_wait_for_cutover_idle"; return 1; }
-  [[ "${RESTART_EGRESS:-0}" != 1 ]] || { echo "  · 本次 deploy 带 --egress → fail-closed 回退单槽强空窗 + master/egress 对称联合验证与补偿路径"; return 1; }
+  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+    commercial_assert_egress_dual_slot_ready "$target_rel" "${CAPTURED_EGRESS_PREDECESSOR:-}" || return 1
+  fi
   [[ -z "${EMERGENCY_INCIDENT:-}" && "${HOT_CONFIG:-0}" != 1 && "${DEFER_KNOWLEDGE_PLANET_UPGRADE:-0}" != 1 && -z "${RESUME_BUILT_RELEASE:-}" ]] || { echo "  · 特殊发布 lane(emergency/hot-config/setup-first/resume-built-release)→ 保持单槽强空窗路径"; return 1; }
   if declare -F commercial_policy_enabled >/dev/null 2>&1 && commercial_policy_enabled; then
     echo "  · commercial failure-policy 需要 runtime saga → 保持单槽强空窗路径"; return 1
@@ -1550,16 +1554,22 @@ commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_relea
   capability_matrix_preflight "$prev_rel" "$target_rel" >/dev/null 2>&1 || { echo "  · 双槽 capability matrix preflight 未通过 → fail-closed 回退单槽强空窗"; return 1; }
   assert_slot_owned_fence_capability "$cur_slot" 1 || { echo "  · 旧槽($cur_slot) 缺失 owner+TTL cutover-fence 或 inFlightTrackerV2=true 能力 → fail-closed 回退单槽强空窗 commercial_wait_for_cutover_idle"; return 1; }
   commercial_assert_no_active_flow_jobs "$cur_slot" "${LAST_CUTOVER_CAPABILITIES_JSON:-}" || return 1
-  echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand;trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
+  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+    echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand;egress=${COMMERCIAL_EGRESS_DUAL_SLOT_CUR:-?}=>${COMMERCIAL_EGRESS_DUAL_SLOT_IDLE:-?};trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
+  else
+    echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand;trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
+  fi
   return 0
 }
 
-# 普通商业版 deploy 的双槽优雅排空切流执行器(C1/C6/W10):
+# 普通商业版 deploy 的双槽优雅排空切流执行器(C1/C6/W10; 支持 --egress 双槽联合切流):
 deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_prev_release> <hc_any>
   local reldir="$1" prev="$2" egress_prev="$3" hc_any="${4:-0}"
   if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
-    echo "✗ deploy_dual_slot_graceful_cutover 禁止在 RESTART_EGRESS=1 时调用(必须走单槽 master+egress 对称联合 saga)" >&2
-    return 1
+    commercial_assert_egress_dual_slot_ready "$reldir" "$egress_prev" || {
+      echo "✗ deploy_dual_slot_graceful_cutover 拒绝在未满足双槽 egress 前提时执行 --egress" >&2
+      return 1
+    }
   fi
   local old="$ACTIVE_SLOT" cand=""
   cand="$(slot_other "$old")" || return 1
@@ -1653,10 +1663,16 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   if declare -F weibo_plugin_pre_activation_bracket >/dev/null 2>&1; then
     weibo_plugin_pre_activation_bracket "$reldir" "$prev" || _deploy_bg_prep_recover "Weibo 零接触预检失败"
   fi
-  begin_planned_maintenance deploy 0
+  begin_planned_maintenance deploy "${RESTART_EGRESS:-0}"
   if ! assert_mutation_lease_alive "deploy-master-flip"; then
     echo "✗ production-mutation lease 失活;跳过 maintenance cleanup，crash-stop(live 未改)" >&2
     exit 86
+  fi
+  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+    if ! register_dual_slot_ready_egress_transition "$reldir" "$DS_generation" "$egress_prev"; then
+      end_planned_maintenance || true
+      _deploy_bg_prep_recover "登记 durable release_egress_transitions(ready) 失败"
+    fi
   fi
 
   ds_cas_or_die "phase='finalizing', transition_step=0, operation_id='$OP'" 0 "ordinary dual-slot finalize-begin candidate=$cand $(egress_baseline_journal_fragment)"
@@ -1676,7 +1692,9 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     echo "✗ commit stable 后 active lane 未指向新槽(got=${ACTIVE_SLOT:-<none>}:${ACTIVE_PORT:-<none>} want=$cand:$(slot_port "$cand"))" >&2
     exit 1
   fi
-  if [[ "$DRY" != 1 ]] && ! verify_public_surface deploy; then
+  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+    deploy_dual_slot_activate_egress_or_rollback "$reldir" "$egress_prev" "$DS_generation"
+  elif [[ "$DRY" != 1 ]] && ! verify_public_surface deploy; then
     end_planned_maintenance || true
     echo "✗ 双槽切流后公网面/资产面校验失败" >&2
     exit 1
@@ -1686,7 +1704,7 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   mark_gate_waivers_committed
   gc_releases
   [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
-  echo "✓ deploy 完成(双槽优雅排空切流, release=$reldir, active_slot=$cand, old_slot=$old, standby=${KEEP_OLD_STANDBY_SEC}s)。"
+  echo "✓ deploy 完成(双槽优雅排空切流, release=$reldir, active_slot=$cand, old_slot=$old, standby=${KEEP_OLD_STANDBY_SEC}s$([[ "${RESTART_EGRESS:-0}" == 1 ]] && echo ', egress=dual-slot'))。"
   return 0
 }
 
