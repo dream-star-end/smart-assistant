@@ -93,7 +93,7 @@ async function consult(gw: any, invocation: string) {
     turnKey: TURN_KEY,
     turnIndex: 1,
     collabMode: 'advisor',
-    configVersion: 'v1:advisor:gpt-6.2-astra',
+    configVersion: 'v1:advisor:gpt-6.3-astra',
   })
   const req: any = {
     method: 'POST',
@@ -144,7 +144,7 @@ describe('handleConsultAdvisor real runner spawn', () => {
     const parent = {
       agentId: 'main',
       _collabModeTurn: 'advisor',
-      _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+      _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
       _currentTurnKey: TURN_KEY,
       _currentTurnUserText: 'fix the red test',
       _injectedTurnConstraints: '',
@@ -232,7 +232,7 @@ describe('handleConsultAdvisor real runner spawn', () => {
         agentId: 'advisor',
         agentBaseDir: dir,
         cwd: dir,
-        model: 'gpt-6.2-astra',
+        model: 'gpt-6.3-astra',
         hermeticNoTools: true,
         config: gw.deps.config,
       } as never)

@@ -57,7 +57,7 @@ describe("model preferences", () => {
   test("team leader effort follows the user selected model and only falls back when none is chosen", () => {
     expect(effectiveEffortModelId("MiniMax-M3", true)).toBe("MiniMax-M3");
     expect(effectiveEffortModelId("gpt-5.6-terra", false)).toBe("gpt-5.6-terra");
-    expect(effectiveEffortModelId(undefined, true)).toBe("gpt-6.2-astra");
+    expect(effectiveEffortModelId(undefined, true)).toBe("gpt-6.3-astra");
   });
 
   test("无 default_model 时优先 deepseek-v4-flash（已选模型不动）", () => {

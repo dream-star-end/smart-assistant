@@ -20,7 +20,13 @@
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { isCollaborationMode } from '@openclaude/protocol'
+import {
+  ANTIGRAVITY_DEFAULT_ARCHITECT_MODEL,
+  ANTIGRAVITY_DEFAULT_FAST_MODEL,
+  ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  DEFAULT_CODEX_ENGINE_MODEL,
+  isCollaborationMode,
+} from '@openclaude/protocol'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { acquireKernelFileLock } from './kernelFileLock.js'
@@ -45,28 +51,42 @@ export interface ModelCatalogHealView {
   resolve(modelId: string): ModelCatalogHealModel | null
 }
 
+const DEFAULT_ASTRA_MODEL = DEFAULT_CODEX_ENGINE_MODEL
+const DEFAULT_ASTRA_1M_MODEL = `${DEFAULT_CODEX_ENGINE_MODEL}-1m`
+
+function retiredAstraAliases(generations: readonly string[]): Record<string, string> {
+  const entries: Record<string, string> = {}
+  for (const gen of generations) {
+    entries[`gpt-${gen}-astra`] = DEFAULT_ASTRA_MODEL
+    entries[`gpt-${gen}-astra-1m`] = DEFAULT_ASTRA_1M_MODEL
+    if (gen === '6.2') {
+      entries[`gpt-${gen}-astra-remote`] = DEFAULT_ASTRA_MODEL
+    }
+  }
+  return entries
+}
+
 export const LEGACY_MODEL_POINTER_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   'gpt-6.1-sol': 'gpt-6.2-sol',
   'gpt-6.1-sol-1m': 'gpt-6.2-sol-1m',
-  'gpt-6.1-astra': 'gpt-6.2-astra',
-  'gpt-6.1-astra-1m': 'gpt-6.2-astra-1m',
+  ...retiredAstraAliases(['6.1', '6.2']),
   // OCV5-1090: retired Grok / Cursor / unapproved AGY Claude pointers heal to Antigravity Gemini 4
-  'grok-build': 'antigravity-gemini-4-neon',
-  'grok-build-fast': 'antigravity-gemini-4-hydrogen',
-  'box-gpt-6-astra-pro': 'antigravity-gemini-4-neon',
-  'cursor-auto': 'antigravity-gemini-4-hydrogen',
-  'cursor-grok-4.6-low': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.6-medium': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.6-high': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.6-xhigh': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.6-high-fast': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.7-low': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.7-medium': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.7-high': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.7-xhigh': 'antigravity-gemini-4-neon',
-  'cursor-grok-4.7-max': 'antigravity-gemini-4-neon',
-  'antigravity-claude-sonnet-5.5': 'antigravity-gemini-4-neon',
-  'antigravity-claude-opus-5.5': 'antigravity-gemini-4-carbon',
+  'grok-build': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'grok-build-fast': ANTIGRAVITY_DEFAULT_FAST_MODEL,
+  'box-gpt-6-astra-pro': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-auto': ANTIGRAVITY_DEFAULT_FAST_MODEL,
+  'cursor-grok-4.6-low': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.6-medium': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.6-high': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.6-xhigh': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.6-high-fast': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.7-low': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.7-medium': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.7-high': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.7-xhigh': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'cursor-grok-4.7-max': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'antigravity-claude-sonnet-5.5': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  'antigravity-claude-opus-5.5': ANTIGRAVITY_DEFAULT_ARCHITECT_MODEL,
 })
 
 export const DEPRECATED_PROVIDERS: ReadonlySet<string> = new Set([

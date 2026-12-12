@@ -109,3 +109,16 @@ test('Cursor Agent Sand patch matches the 2026.12.10-878bda3 build anchor', asyn
   assert.match(patched, /e&&i\.header\.set\(\"x-sand-box-namespace\",\"prod\"\)/)
   assert.match(patched, /e\?\"sand\":l\)\}\)\(\)\/\*OPENCLAUDE_SCOPED_SAND_V1\*\/;after$/)
 })
+
+test('Cursor Agent Sand patch matches the 2026.12.10-bbb5732 build anchor', async () => {
+  const patcher = await import(patcherUrl) as {
+    SAND_PATCH_MARKER: string
+    patchCursorAgentSource(source: string): string
+  }
+  const anchor = 'i.header.set("x-cursor-client-version",`cli-2026.12.10-bbb5732${m}`),i.header.set("x-cursor-client-type",l)'
+  const patched = patcher.patchCursorAgentSource(`before;${anchor};after`)
+  assert.match(patched, /^before;\(\(\)=>\{const e=process\.env\.OPENCLAUDE_CURSOR_SAND_MODE===\"1\"/)
+  assert.match(patched, /e\?\(process\.env\.OPENCLAUDE_CURSOR_SAND_CLIENT_VERSION\|\|\"0\.30\.0\"\):`cli-2026\.12\.10-bbb5732\$\{m\}`/)
+  assert.match(patched, /e&&i\.header\.set\(\"x-sand-box-namespace\",\"prod\"\)/)
+  assert.match(patched, /e\?\"sand\":l\)\}\)\(\)\/\*OPENCLAUDE_SCOPED_SAND_V1\*\/;after$/)
+})

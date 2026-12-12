@@ -32,7 +32,7 @@ SUMMARY=""
 CONVERGENCE_KEY=""
 TICKET_ID=""
 TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-240}"
-MODEL="${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}"
+MODEL="${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.3-astra}"
 
 _gov_root_is_opt() {
   case "${GOV_ROOT:-/opt/openclaude/harness-gate}" in

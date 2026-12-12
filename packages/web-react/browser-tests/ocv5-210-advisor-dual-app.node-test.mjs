@@ -33,14 +33,14 @@ function collabDoc(over = {}) {
   return {
     rev: 0,
     defaultMode: "solo",
-    defaultAdvisorModel: "gpt-6.2-astra",
+    defaultAdvisorModel: "gpt-6.3-astra",
     session: {
       mode: "solo",
       advisorModel: null,
       configVersion: "v1:solo:",
       source: "default",
     },
-    advisorModels: [{ id: "gpt-6.2-astra", label: "GPT-6-Astra", engine: "codex" }],
+    advisorModels: [{ id: "gpt-6.3-astra", label: "GPT-6-Astra", engine: "codex" }],
     advisorConsultParents: ["ccb"],
     advisorConsultParentReason: PARENT_REASON,
     advisorConsultAllowed: true,
@@ -80,7 +80,7 @@ function startFixture({ defaultMode = "solo", holdFinals = false } = {}) {
   };
   const models = [
     { id: "glm-5.2", display_name: "GLM-5.2", engine: "ccb", available: true },
-    { id: "gpt-6.2-astra", display_name: "GPT-6 Astra", engine: "codex", available: true },
+    { id: "gpt-6.3-astra", display_name: "GPT-6 Astra", engine: "codex", available: true },
   ];
 
   const sessionDetail = (id) => {
@@ -174,7 +174,7 @@ function startFixture({ defaultMode = "solo", holdFinals = false } = {}) {
       if (data.sessionId && !sessions.has(data.sessionId)) return json(404, { error: "session not found" });
       const prev = (data.sessionId && sessionCollab.get(data.sessionId)) || defaultCollab;
       const mode = data.mode || "solo";
-      const advisorModel = mode === "advisor" ? data.advisorModel || "gpt-6.2-astra" : null;
+      const advisorModel = mode === "advisor" ? data.advisorModel || "gpt-6.3-astra" : null;
       const next = collabDoc({
         rev: (prev.rev || 0) + 1,
         defaultMode: data.asDefault ? mode : prev.defaultMode,
@@ -377,7 +377,7 @@ function startFixture({ defaultMode = "solo", holdFinals = false } = {}) {
               output: JSON.stringify({
                 advice: ADVICE,
                 status: "settled",
-                advisorModel: f.advisorModel || "gpt-6.2-astra",
+                advisorModel: f.advisorModel || "gpt-6.3-astra",
               }),
             },
           ],
@@ -525,15 +525,15 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     const cardText = await a.page.locator("body").innerText();
     // 合并取舍(发布准备 t-1268 / 集成⑤收尾):卡片文案以 canonical OCV5-220 为准(顾问 <型号> · 状态 · 时长),
     // 与 bodyCards.test 同口径;canonical 自带的「实际顾问型号」旧断言随之对齐。
-    assert.match(cardText, /顾问 gpt-6.2-astra/);
+    assert.match(cardText, /顾问 gpt-6.3-astra/);
     assert.match(cardText, /用量未返回/);
     assert.equal(cardText.includes("input_tokens"), false);
     assert.match(cardText, /GLM-5\.2/);
     const inbound = inbounds.at(-1);
     assert.ok(inbound, "loopback WS must receive inbound.message");
     assert.equal(inbound.collabMode, "advisor");
-    assert.equal(inbound.advisorModel, "gpt-6.2-astra");
-    assert.match(String(inbound.collabConfigVersion || ""), /v1:advisor:gpt-6.2-astra/);
+    assert.equal(inbound.advisorModel, "gpt-6.3-astra");
+    assert.match(String(inbound.collabConfigVersion || ""), /v1:advisor:gpt-6.3-astra/);
     const sessionId = inbound.peer.id;
     // Every consult/card/unique Stop assertion above must observe the live turn.
     // Final is a real WS frame, released by actual inbound identity, not a timer.
@@ -550,7 +550,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     const failedInbound = inbounds.at(-1);
     assert.equal(failedInbound.content?.text, RETRY_TEXT);
     assert.equal(failedInbound.collabMode, "advisor");
-    assert.equal(failedInbound.advisorModel, "gpt-6.2-astra");
+    assert.equal(failedInbound.advisorModel, "gpt-6.3-astra");
 
     const b = await bootPage(ctxB, origin, js);
     const sessionBtn = b.page.getByRole("button", { name: new RegExp(USER_TEXT) });
@@ -575,7 +575,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     await expandConsultCard(a.page);
     const afterTeamSwitch = await a.page.locator("body").innerText();
     assert.match(afterTeamSwitch, new RegExp(ADVICE));
-    assert.match(afterTeamSwitch, /顾问 gpt-6.2-astra/);
+    assert.match(afterTeamSwitch, /顾问 gpt-6.3-astra/);
 
     const beforeRetry = inbounds.length;
     await a.page.getByRole("button", { name: "继续", exact: true }).first().click();
@@ -593,8 +593,8 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     assert.equal(retried.peer.id, failedInbound.peer.id);
     assert.notEqual(retried.clientMessageId, failedInbound.clientMessageId);
     assert.equal(retried.collabMode, "advisor", "Continue must keep original advisor snapshot, not later team pref");
-    assert.equal(retried.advisorModel, "gpt-6.2-astra");
-    assert.match(String(retried.collabConfigVersion || ""), /v1:advisor:gpt-6.2-astra/);
+    assert.equal(retried.advisorModel, "gpt-6.3-astra");
+    assert.match(String(retried.collabConfigVersion || ""), /v1:advisor:gpt-6.3-astra/);
     await a.page.getByText("ADVISOR_TASK_CONTINUED", { exact: true }).waitFor();
     await expandConsultCard(a.page);
     // UI-3:同一条顾问工具展开后是人话步骤行,技术详情里还有原卡。两枚按钮是这一条,不是续跑复制的第二条。
@@ -613,7 +613,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
       throw new Error(`${err.message}\n${await dumpPage(a2.page, inbounds, "after-reload")}`);
     }
     const afterReload = await a2.page.locator("body").innerText();
-    assert.match(afterReload, /顾问 gpt-6.2-astra/);
+    assert.match(afterReload, /顾问 gpt-6.3-astra/);
     assert.match(afterReload, new RegExp(ADVICE));
     assert.match(afterReload, /用量未返回/);
 

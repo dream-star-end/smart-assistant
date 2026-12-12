@@ -1,7 +1,7 @@
 /**
  * Independent neutral Carbon judge runner with deterministic Failover chain:
  * `antigravity-gemini-4-carbon` (or `-remote`) -> `antigravity-gemini-4-neon`
- * -> `gpt-6.2-astra` -> current leader model.
+ * -> `gpt-6.3-astra` -> current leader model.
  */
 import type { RoundtableJudgeVerdict, RoundtableWhiteboard } from '@openclaude/protocol'
 import { parseJudgeVerdictJson } from './parser.js'
@@ -86,7 +86,7 @@ export const CARBON_JUDGE_REMOTE_MODEL = 'antigravity-gemini-4-carbon-remote'
 export const CARBON_JUDGE_FAILOVER_MODELS = [
   CARBON_JUDGE_PRIMARY_MODEL,
   'antigravity-gemini-4-neon',
-  'gpt-6.2-astra',
+  'gpt-6.3-astra',
 ] as const
 
 export function resolveJudgeCandidateChain(opts: {

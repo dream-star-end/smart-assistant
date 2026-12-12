@@ -116,10 +116,10 @@ describe('ModelSelector 团队模式诚信显示', () => {
       ),
     ).toBe('GPT-7 Nova 旗舰')
     expect(teamEngineLabel([{ id: 'glm-5.2' }], 'gpt-8-server-only')).toBe('gpt-8-server-only')
-    expect(teamEngineLabel([{ id: 'gpt-6.2-astra', display_name: 'GPT-6.2-Astra 旗舰' }])).toBe(
-      'GPT-6.2-Astra 旗舰',
+    expect(teamEngineLabel([{ id: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra 旗舰' }])).toBe(
+      'GPT-6.3-Astra 旗舰',
     )
-    expect(teamEngineLabel([{ id: 'glm-5.2' }])).toBe('GPT-6.2-Astra')
+    expect(teamEngineLabel([{ id: 'glm-5.2' }])).toBe('GPT-6.3-Astra')
     expect(modelLabel({ id: 'x' })).toBe('x')
   })
 })
@@ -1718,7 +1718,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     const onCollabAsDefaultChange = vi.fn()
     const advisorModels = [
       { id: 'antigravity-gemini-4-carbon', label: 'Gemini 4 Carbon', engine: 'antigravity' },
-      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', engine: 'codex' },
       { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
       { id: 'kimi-k2.7-code', label: 'Kimi', engine: 'ccb' },
     ]
@@ -1812,7 +1812,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     fireEvent.click(select)
     const options = screen.getAllByRole('option')
     expect(options.map((o) => o.getAttribute('data-value'))).toEqual([
-      'gpt-6.2-astra',
+      'gpt-6.3-astra',
       'antigravity-gemini-4-neon',
       'antigravity-gemini-4-carbon',
     ])
@@ -1838,7 +1838,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
         collabMode="advisor"
         onSelectCollabMode={onSelectCollabMode}
         advisorModels={advisorModels}
-        advisorModel="gpt-6.2-astra"
+        advisorModel="gpt-6.3-astra"
         onSelectAdvisorModel={onSelectAdvisorModel}
         collabAsDefault={false}
         onCollabAsDefaultChange={onCollabAsDefaultChange}
@@ -1846,7 +1846,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       />,
     )
     const selectedTrigger = screen.getByRole('combobox', { name: '选择顾问型号' })
-    expect(selectedTrigger).toHaveTextContent('GPT-6.2-Astra')
+    expect(selectedTrigger).toHaveTextContent('GPT-6.3-Astra')
     expect(selectedTrigger.textContent).not.toMatch(/（codex）|\(codex\)/i)
 
     // 切到支持蜂群的 Antigravity 模型后蜂群按钮可点击

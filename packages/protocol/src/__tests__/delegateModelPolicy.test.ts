@@ -29,7 +29,7 @@ describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
       'moonshot',
     ])
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /antigravity-gemini-4-neon/)
-    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /gpt-6\.2-astra/)
+    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /gpt-6\.3-astra/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /MiniMax-M4/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /deepseek-v4-flash/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /k3\.1-pro/)
@@ -78,6 +78,10 @@ describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
 
   it('admits exact frozen strong-tier variants and matching provider prefixes (B8 / OCV5-1090)', () => {
     const admitted: Array<[string, string]> = [
+      ['gpt-6.3-astra', 'openai'],
+      ['gpt-6.3-astra-1m', 'openai'],
+      ['gpt-6.3-astra-remote', 'openai'],
+      ['codex/gpt-6.3-astra', 'openai'],
       ['gpt-6.2-astra', 'openai'],
       ['gpt-6.2-sol', 'openai'],
       ['gpt-6.2-astra-1m', 'openai'],

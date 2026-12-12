@@ -55,14 +55,14 @@ test('collabConfigVersionOf is stable and ignores advisor model outside advisor 
   assert.equal(collabConfigVersionOf({ mode: 'swarm', advisorModel: 'x' }), 'v1:swarm:')
 })
 
-test('DEFAULT_ADVISOR_MODEL points to gpt-6.2-astra', () => {
-  assert.equal(DEFAULT_ADVISOR_MODEL, 'gpt-6.2-astra')
+test('DEFAULT_ADVISOR_MODEL points to gpt-6.3-astra', () => {
+  assert.equal(DEFAULT_ADVISOR_MODEL, 'gpt-6.3-astra')
   assert.equal(isAllowedAdvisorModelId(DEFAULT_ADVISOR_MODEL), true)
 })
 
 test('ALLOWED_ADVISOR_MODEL_IDS and isAllowedAdvisorModelId strictly allow only the three strong models', () => {
   assert.deepEqual(ALLOWED_ADVISOR_MODEL_IDS, [
-    'gpt-6.2-astra',
+    'gpt-6.3-astra',
     'antigravity-gemini-4-neon',
     'antigravity-gemini-4-carbon',
   ])
@@ -73,6 +73,9 @@ test('ALLOWED_ADVISOR_MODEL_IDS and isAllowedAdvisorModelId strictly allow only 
   for (const rejected of [
     '',
     '   ',
+    'gpt-6.3-astra-1m',
+    'gpt-6.3-astra-remote',
+    'gpt-6.2-astra',
     'gpt-6.2-astra-1m',
     'gpt-6.2-astra-remote',
     'gpt-6.2-sol',

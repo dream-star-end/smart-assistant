@@ -1173,7 +1173,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
     const schema = JSON.parse(schemaRes.stdout)
     assert.match(
       schema.properties.reviewer.properties.model.description,
-      /gpt-6\.2-astra.*antigravity-gemini-4-neon.*MiniMax-M4.*deepseek-v4-flash/,
+      /gpt-6\.3-astra.*antigravity-gemini-4-neon.*MiniMax-M4.*deepseek-v4-flash/,
     )
     assert.equal(schema.properties.reviewer.properties.model_family.type, 'string')
     const fProps = schema.properties.findings.items.properties
@@ -2041,7 +2041,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
     ])
     assert.equal(excludedMix.gate.status, 'INSUFFICIENT_COVERAGE')
     assert.match(excludedMix.gate.message, /已排除 9 位非四大家族或非强档评审员/)
-    assert.match(excludedMix.gate.message, /gpt-6\.2-astra \/ gpt-6\.2-sol/)
+    assert.match(excludedMix.gate.message, /gpt-6\.3-astra \/ gpt-6\.2-sol/)
     assert.match(excludedMix.gate.message, /antigravity-gemini-4-neon \/ antigravity-gemini-4-carbon/)
 
     const excludedMd = renderSummaryMd(excludedMix)

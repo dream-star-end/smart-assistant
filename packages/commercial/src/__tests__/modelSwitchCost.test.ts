@@ -469,7 +469,7 @@ test('teamMode falls back to gpt-6-astra during Phase A when gpt-6.2-astra is ad
       },
       {
         entryId: 2,
-        modelId: 'gpt-6.2-astra',
+        modelId: 'gpt-6.3-astra',
         engine: 'codex',
         providerId: 'codex',
         upstreamModelId: null,
@@ -502,10 +502,10 @@ test('teamMode falls back to gpt-6-astra during Phase A when gpt-6.2-astra is ad
         },
       ],
       [
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
         {
-          modelId: 'gpt-6.2-astra',
-          displayName: 'GPT-6.2-Astra',
+          modelId: 'gpt-6.3-astra',
+          displayName: 'GPT-6.3-Astra',
           inputPerMtok: 598n,
           outputPerMtok: 3598n,
           cacheReadPerMtok: 60n,
@@ -531,20 +531,20 @@ test('teamMode falls back to gpt-6-astra during Phase A when gpt-6.2-astra is ad
     () => fakeCache,
   )
 
-  const resolvedUser = await resolver('42', 'gpt-6.2-astra', undefined, {
+  const resolvedUser = await resolver('42', 'gpt-6.3-astra', undefined, {
     allowLegacyTeamLeaderFallback: true,
   })
   assert.equal(resolvedUser.pricing.model_id, 'gpt-6-astra')
 
   await assert.rejects(
-    resolver('42', 'gpt-6.2-astra', undefined, { allowLegacyTeamLeaderFallback: false }),
+    resolver('42', 'gpt-6.3-astra', undefined, { allowLegacyTeamLeaderFallback: false }),
     (e) => e instanceof ModelSwitchCostError && e.code === 'UNAUTHORIZED_MODEL',
   )
 
-  const resolvedAdmin = await resolver('1', 'gpt-6.2-astra', undefined, {
+  const resolvedAdmin = await resolver('1', 'gpt-6.3-astra', undefined, {
     allowLegacyTeamLeaderFallback: true,
   })
-  assert.equal(resolvedAdmin.pricing.model_id, 'gpt-6.2-astra')
+  assert.equal(resolvedAdmin.pricing.model_id, 'gpt-6.3-astra')
 })
 
 test('same logical model cross-pool fallback exempts unchanged user selection without waiving manual local-to-remote switch (OCV5-1010)', async () => {
@@ -637,7 +637,7 @@ test('teamMode and collabMode=team preserve explicit targetModel and keep unauth
   )
   assert.equal(
     effectiveSwitchCostModel({ targetModel: '', agentId: 'main', collabMode: 'team' }),
-    'gpt-6.2-astra',
+    'gpt-6.3-astra',
   )
 
   const f = fixture()

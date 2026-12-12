@@ -167,7 +167,7 @@ const PLATFORM_CAPABILITIES_FALLBACK = `# Platform capabilities
 - Cursor 同步委派走 Bash \`oc-memory delegate --goal "..." [--agent-id ID] [--model SLUG] [--allow-self]\`;并行就在同一回合并发多条。CLI 每段前台等待会在 Cursor 约 60 分钟改挂前安全返回;若 stdout 报 \`status=running jobId=...\`,立即运行 \`oc-memory delegate-wait <jobId>\` 继续原任务,不要重新委派,不要使用 Cursor \`TaskOutput\`。不要用 MCP \`delegate_task\` / \`delegate_tasks\`(Cursor \`tools/call\` 60 秒硬超时)。质量审查用 \`oc-memory request-review --draft "..."\`。
 <!-- oc-engine:cursor:end -->
 
-委派参数契约:唯一必填字段是 \`goal\`(不是 task/message/prompt);\`agentId\` 是平台成员 id(缺省 \`main\`),\`model\` 是「委派可用型号」精确 slug(\`gpt-6.2\` 不是 \`gpt-6.2-astra\`,缺省用绑定型号),派给自己需传 \`allowSelf: true\`(CLI \`--allow-self\`)。例:\`delegate_task({ goal: "...", agentId: "coding-assistant" })\`。
+委派参数契约:唯一必填字段是 \`goal\`(不是 task/message/prompt);\`agentId\` 是平台成员 id(缺省 \`main\`),\`model\` 是「委派可用型号」精确 slug(\`gpt-6.3\` 不是 \`gpt-6.3-astra\`,缺省用绑定型号),派给自己需传 \`allowSelf: true\`(CLI \`--allow-self\`)。例:\`delegate_task({ goal: "...", agentId: "coding-assistant" })\`。
 
 授权内仅委派边界清晰或并行的子任务,简单/强依赖步骤自己做;你负责核对与交付,子 agent 上下文隔离。既定独立审计要求不省略。
 

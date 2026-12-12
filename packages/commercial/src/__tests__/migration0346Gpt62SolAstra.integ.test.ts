@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { runMigrations } from '../db/migrate.js'
 import { query } from '../db/queries.js'
-import { resetAndMigrateBefore, useDedicatedTestDatabase } from './helpers/db.js'
+import { migrationsDirBefore, resetAndMigrateBefore, useDedicatedTestDatabase } from './helpers/db.js'
 
 const db = useDedicatedTestDatabase('models_0346_gpt62_sol_astra_test')
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -360,7 +360,8 @@ describe(isSelfhost ? '0346_selfhost_gpt62_sol_astra_retire_legacy' : '0343_comm
       }
 
       const epochBefore = BigInt((await query<{ epoch: string }>('SELECT epoch::text AS epoch FROM model_security_epoch')).rows[0]!.epoch)
-      const applied = await runMigrations()
+      const dirUpTo0343 = await migrationsDirBefore('0344')
+      const applied = await runMigrations({ dir: dirUpTo0343, allowUnmanagedForTest: true, testCatalogMode: 'legacy-subset' })
       assert.equal(applied.applied[0], '0343_commercial_gpt62_sol_astra_models')
       assert.equal(
         applied.applied.filter((m) => m === '0343_commercial_gpt62_sol_astra_models').length,

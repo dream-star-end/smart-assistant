@@ -42,6 +42,7 @@ function view(models: Array<Record<string, unknown>>): LocalCatalogView {
 
 const FULL = view([
   row('glm-5.3-zai', 'ccb'),
+  row('gpt-6.3-astra', 'codex'),
   row('gpt-6.2-astra', 'codex'),
   row('gpt-6.2-sol', 'codex'),
   row('gpt-6-astra', 'codex'),
@@ -84,13 +85,13 @@ describe('pickDeliberationPanel', () => {
     assert.ok(!panel.some((p) => p.engine === 'cursor'))
     assert.deepEqual(
       panel.map((p) => p.modelId),
-      ['antigravity-gemini-4-neon', 'gpt-6.2-astra', 'MiniMax-M4'],
+      ['antigravity-gemini-4-neon', 'gpt-6.3-astra', 'MiniMax-M4'],
     )
   })
 
   it('requireLocalEngines(商业生产非豁免)可选用全部商业可委派四大家族引擎(codex/antigravity/ccb)并排除 cursor 与退役 Grok', () => {
     const panel = pickDeliberationPanel(FULL, {
-      excludeModel: 'gpt-6.2-astra',
+      excludeModel: 'gpt-6.3-astra',
       requireLocalEngines: true,
     })
     assert.ok(!panel.some((p) => p.engine === 'cursor'))
@@ -118,7 +119,7 @@ describe('pickDeliberationPanel', () => {
     assert.deepEqual([...DELIBERATION_PANEL_PREFERENCE], [
       'antigravity-gemini-4-neon',
       'antigravity-gemini-4-carbon',
-      'gpt-6.2-astra',
+      'gpt-6.3-astra',
       'gpt-6.2-sol',
       'MiniMax-M4',
       'deepseek-v4-flash',
@@ -149,17 +150,18 @@ describe('pickReviewerModel', () => {
     assert.ok(r && modelFamily(r) !== 'openai')
   })
 
-  it('同时存在 gpt-6.2-astra 与 gpt-6-astra 时审议/审查优先选择 gpt-6.2-astra', () => {
-    const with62 = view([
+  it('同时存在 gpt-6.3-astra、gpt-6.2-astra 与 gpt-6-astra 时审议/审查优先选择 gpt-6.3-astra', () => {
+    const with63 = view([
       row('glm-5.3-zai', 'ccb'),
       row('gpt-6-astra', 'codex'),
       row('gpt-6.2-astra', 'codex'),
+      row('gpt-6.3-astra', 'codex'),
       row('grok-build', 'grok'),
       row('deepseek-v4-flash', 'ccb'),
     ])
-    const panel = pickDeliberationPanel(with62, { excludeModel: 'glm-5.3-zai' })
-    assert.equal(panel[0]?.modelId, 'gpt-6.2-astra')
-    assert.equal(pickReviewerModel(with62, { leaderModel: 'glm-5.3-zai' }), 'gpt-6.2-astra')
+    const panel = pickDeliberationPanel(with63, { excludeModel: 'glm-5.3-zai' })
+    assert.equal(panel[0]?.modelId, 'gpt-6.3-astra')
+    assert.equal(pickReviewerModel(with63, { leaderModel: 'glm-5.3-zai' }), 'gpt-6.3-astra')
   })
 
   it('家族全被占时退化为只避开精确型号;彻底选不出(或只剩非四大家族)→ undefined', () => {
@@ -293,7 +295,7 @@ describe('buildTeamPreamble', () => {
     assert.match(p, /审议类/)
     assert.match(p, /执行类/)
     assert.match(p, /`antigravity-gemini-4-neon`（google）/)
-    assert.match(p, /`gpt-6\.2-astra`（openai）/)
+    assert.match(p, /`gpt-6\.3-astra`（openai）/)
     assert.match(p, /delegate_tasks\(\{ tasks: \[\{ model: "antigravity-gemini-4-neon", goal: "<同一个问题>" \}/)
     assert.match(p, /request_review\(draft, mode="deliberation"\)/)
     assert.match(p, /request_review\(draft, mode="execution"\)/)
@@ -305,7 +307,7 @@ describe('buildTeamPreamble', () => {
 
   it('Cursor 版:走 oc-memory CLI,panel 用 --allow-self --model', () => {
     const p = buildTeamPreamble({ ...base, cursorEngine: true })
-    assert.match(p, /oc-memory delegate --allow-self --model gpt-6\.2-astra --goal "<同一个问题>"/)
+    assert.match(p, /oc-memory delegate --allow-self --model gpt-6\.3-astra --goal "<同一个问题>"/)
     assert.match(p, /oc-memory request-review --mode deliberation --draft/)
     assert.doesNotMatch(p, /delegate_tasks\(/)
   })
@@ -371,12 +373,12 @@ describe('OCV5-882 Antigravity & Box family grouping', () => {
       row('antigravity-gemini-4-hydrogen', 'antigravity'),
       row('antigravity-orchestrator-neon', 'antigravity'),
       row('box-claude-opus-5-5', 'ccb'),
-      row('gpt-6.2-astra', 'codex'),
+      row('gpt-6.3-astra', 'codex'),
       row('MiniMax-M4', 'ccb'),
       row('grok-build', 'grok'),
       row('deepseek-v4-flash', 'ccb'),
     ])
-    const panelForGpt = pickDeliberationPanel(modern, { excludeModel: 'gpt-6.2-astra' })
+    const panelForGpt = pickDeliberationPanel(modern, { excludeModel: 'gpt-6.3-astra' })
     assert.deepEqual(
       panelForGpt.map((p) => p.modelId),
       ['antigravity-gemini-4-neon', 'MiniMax-M4', 'deepseek-v4-flash'],
@@ -388,7 +390,7 @@ describe('OCV5-882 Antigravity & Box family grouping', () => {
     })
     assert.deepEqual(
       panelForGemini.map((p) => p.modelId),
-      ['gpt-6.2-astra', 'MiniMax-M4', 'deepseek-v4-flash'],
+      ['gpt-6.3-astra', 'MiniMax-M4', 'deepseek-v4-flash'],
     )
     assert.equal(
       panelForGemini.some((p) => p.family === 'google' || p.family === 'anthropic' || p.family === 'xai'),

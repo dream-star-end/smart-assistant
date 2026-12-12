@@ -50,15 +50,15 @@ tags: [research, scientific-audit, physics, verification, multi-model, swarm]
 
 ### Step 3：第三层——真跨家族强档盲审红队
 1. 使用 `delegate_tasks`（同一批不超过 4 路）并行委派 **四大家族强档模型**进行只读盲审，输出落盘至 `/home/agent/.openclaude/generated/review-<ts>/reviews-<family>.json`（遵循 `oc-review schema`，显式填写 `model_family` 与 `repro_script`）：
-   - 推荐异构强档组合：`gpt-6.2-astra`（OpenAI/GPT） + `antigravity-gemini-4-neon`（Google/Gemini） + `grok-build`（xAI/Grok） + `deepseek-v4-flash`（DeepSeek）；同家族强档替补：`gpt-6.2-sol`（GPT）、`antigravity-gemini-4-carbon`（Gemini）。
+   - 推荐异构强档组合：`gpt-6.3-astra`（OpenAI/GPT） + `antigravity-gemini-4-neon`（Google/Gemini） + `grok-build`（xAI/Grok） + `deepseek-v4-flash`（DeepSeek）；同家族强档替补：`gpt-6.2-sol`（GPT）、`antigravity-gemini-4-carbon`（Gemini）。
 2. **上游 500/429 自动替补表**（全部限定于四大家族强档池，遇故障立即切换备选，禁止原地反复重试烧光轮次配额，亦不得降级到弱档/非四大家族模型）：
 
 | 主选模型 | 故障类型 | 第一替补（同家族强档优先） | 第二替补（跨家族强档互替） |
 | :--- | :--- | :--- | :--- |
-| `gpt-6.2-astra` | 429 / 超时 / 不可用 | `gpt-6.2-sol` | `antigravity-gemini-4-neon` / `grok-build` / `deepseek-v4-flash` |
-| `antigravity-gemini-4-neon` | 500 / 429 / 上游熔断 | `antigravity-gemini-4-carbon` | `gpt-6.2-astra` / `grok-build` / `deepseek-v4-flash` |
+| `gpt-6.3-astra` | 429 / 超时 / 不可用 | `gpt-6.2-sol` | `antigravity-gemini-4-neon` / `grok-build` / `deepseek-v4-flash` |
+| `antigravity-gemini-4-neon` | 500 / 429 / 上游熔断 | `antigravity-gemini-4-carbon` | `gpt-6.3-astra` / `grok-build` / `deepseek-v4-flash` |
 | `grok-build` | 429 / 超时 | — | `gpt-6.2-sol` / `antigravity-gemini-4-carbon` / `deepseek-v4-flash` |
-| `deepseek-v4-flash` | 429 / 超时 | — | `gpt-6.2-astra` / `antigravity-gemini-4-neon` / `grok-build` |
+| `deepseek-v4-flash` | 429 / 超时 | — | `gpt-6.3-astra` / `antigravity-gemini-4-neon` / `grok-build` |
 
 ### Step 4：第四层——机器反例法庭与 Chao1 停机闸门
 1. **运行机器反例法庭（`oc-review verify` 安全边界与诚实隔离契约）**：
@@ -97,7 +97,7 @@ tags: [research, scientific-audit, physics, verification, multi-model, swarm]
      --scientific-gate
    ```
 3. **量化封版停机条件（四大家族强档硬门禁）**：
-   `oc-review collate --scientific-gate` 硬门禁**仅认四大家族强档池**（`gpt-6.2-astra` / `gpt-6.2-sol`、`antigravity-gemini-4-neon` / `antigravity-gemini-4-carbon`、`grok-build`、`deepseek-v4-flash`）：弱档/轻量档模型（如 `gpt-6-luna`、`antigravity-gemini-4-hydrogen`、`antigravity-orchestrator-*`、`grok-build-fast`）与非四大家族模型（Claude / GLM / Qwen / Kimi / MiniMax 等）会被记入 `excludedReviewers`，**不计入 `familyCount` 与 Chao1 捕获矩阵**（但其报出的 P0 硬伤仍按 fail-closed 铁律触发 `FIX_REQUIRED` 绝不静默吞掉）。
+   `oc-review collate --scientific-gate` 硬门禁**仅认四大家族强档池**（`gpt-6.3-astra` / `gpt-6.2-sol`、`antigravity-gemini-4-neon` / `antigravity-gemini-4-carbon`、`grok-build`、`deepseek-v4-flash`）：弱档/轻量档模型（如 `gpt-6-luna`、`antigravity-gemini-4-hydrogen`、`antigravity-orchestrator-*`、`grok-build-fast`）与非四大家族模型（Claude / GLM / Qwen / Kimi / MiniMax 等）会被记入 `excludedReviewers`，**不计入 `familyCount` 与 Chao1 捕获矩阵**（但其报出的 P0 硬伤仍按 fail-closed 铁律触发 `FIX_REQUIRED` 绝不静默吞掉）。
    仅当同时满足 **`confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`** 时，`gate.status` 达到 **`PASS_READY`** 方可封版交付：
    - `FIX_REQUIRED`：存在已实证 `confirmedP0` 或待核验 `unverifiedP0`，必须修稿/补证人并同步重跑 Step 1 调用链影响面回归；
    - `INSUFFICIENT_COVERAGE`：活跃 P0 已清零但有效强档独立家族数 `< 2`，需按 Step 3 四大家族强档替补表补足异构盲审；

@@ -48,7 +48,7 @@ function restoreEnv(): void {
   }
 }
 
-/** Minimal gpt-6.2-astra/codex catalog; same shape as collaborationConfigHttp.test.ts. */
+/** Minimal gpt-6.3-astra/codex catalog; same shape as collaborationConfigHttp.test.ts. */
 function advisorCatalogView() {
   const models = [
     {
@@ -65,7 +65,7 @@ function advisorCatalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6.2-astra',
+      modelId: 'gpt-6.3-astra',
       displayName: 'GPT-6-Astra',
       engine: 'codex' as const,
       providerId: 'codex',
@@ -195,7 +195,7 @@ async function makeGateway(opts?: {
   const parent = {
     agentId: 'main',
     _collabModeTurn: 'advisor',
-    _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+    _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
     _currentTurnKey: opts?.turnKey ?? TURN_KEY,
     _currentTurnUserText: 'fix the red test',
     _injectedTurnConstraints: 'keep the public API',
@@ -302,7 +302,7 @@ function consultHeaders(
     turnKey,
     turnIndex: 1,
     collabMode: 'advisor',
-    configVersion: 'v1:advisor:gpt-6.2-astra',
+    configVersion: 'v1:advisor:gpt-6.3-astra',
   })
   return {
     [DELEGATE_CONTEXT_HEADER]: token,
@@ -451,7 +451,7 @@ describe('advisor consult route lifecycle', () => {
         assert.doesNotMatch(String(listed.body.advisorUnavailableReason ?? ''), /catalog unavailable/i)
         const r = await http(gw, 'PUT', '/api/collaboration-config', {
           mode: 'advisor',
-          advisorModel: 'gpt-6.2-astra',
+          advisorModel: 'gpt-6.3-astra',
           expectedRev: 0,
           asDefault: true,
         })
@@ -479,7 +479,7 @@ describe('advisor consult route lifecycle', () => {
       assert.equal(listed.status, 200, JSON.stringify(listed.body))
       assert.deepEqual(
         listed.body.advisorModels.map((row: { id: string }) => row.id),
-        ['gpt-6.2-astra'],
+        ['gpt-6.3-astra'],
       )
       const r = await http(gw, 'PUT', '/api/collaboration-config', {
         mode: 'advisor',
@@ -536,7 +536,7 @@ describe('advisor consult route lifecycle', () => {
       turnKey: TURN_KEY,
       turnIndex: 1,
       collabMode: 'advisor',
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
     })
     const r = await http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, {
       [DELEGATE_CONTEXT_HEADER]: token,
@@ -582,7 +582,7 @@ describe('advisor consult route lifecycle', () => {
     assert.equal(gw._spawnCount ?? 0, 0)
   })
 
-  it('PUT advisor without a model does not fill gpt-6.2-astra', async () => {
+  it('PUT advisor without a model does not fill gpt-6.3-astra', async () => {
     const { gw } = await makeGateway()
     const r = await http(gw, 'PUT', '/api/collaboration-config', {
       mode: 'advisor',
@@ -693,7 +693,7 @@ describe('advisor consult route lifecycle', () => {
 
   it('OCV5-935 P1-3: same-turn renewed v2 consult tokens carrying HMAC-signed receipt replay invocationId (200), while forged/cross-turn tokens return 401', async () => {
     const { gw, billing } = await makeGateway()
-    const cfgVer = 'v1:advisor:gpt-6.2-astra'
+    const cfgVer = 'v1:advisor:gpt-6.3-astra'
     const initialToken = issueConsultTurnToken({
       agentId: 'main',
       sessionKey: PARENT_KEY,
@@ -1178,7 +1178,7 @@ describe('M4c recovery contracts', () => {
       const put = await http(gw, 'PUT', '/api/collaboration-config', {
         sessionId: 'wsess-advisor-route',
         mode: 'advisor',
-        advisorModel: 'gpt-6.2-astra',
+        advisorModel: 'gpt-6.3-astra',
         expectedRev: 0,
       })
       assert.equal(put.status, 200, JSON.stringify(put.body))
@@ -1187,7 +1187,7 @@ describe('M4c recovery contracts', () => {
       const denied = await http(gw, 'PUT', '/api/collaboration-config', {
         sessionId: 'wsess-advisor-route',
         mode: 'advisor',
-        advisorModel: 'gpt-6.2-astra',
+        advisorModel: 'gpt-6.3-astra',
         expectedRev: put.body.rev,
       })
       assert.equal(denied.status, 409, JSON.stringify(denied.body))
@@ -1203,7 +1203,7 @@ describe('M4c recovery contracts', () => {
     const put = await http(gw, 'PUT', '/api/collaboration-config', {
       sessionId: 'wsess-advisor-route',
       mode: 'advisor',
-      advisorModel: 'gpt-6.2-astra',
+      advisorModel: 'gpt-6.3-astra',
       expectedRev: 0,
     })
     assert.equal(put.status, 409, JSON.stringify(put.body))
@@ -1346,9 +1346,9 @@ describe('M4c recovery contracts', () => {
       clientSessionId: 'wsess-advisor-route',
       originTurnKey: TURN_KEY,
       originTurnIndex: 1,
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
       evidenceVersion: 'e'.repeat(64),
-      advisorModel: 'gpt-6.2-astra',
+      advisorModel: 'gpt-6.3-astra',
       question: 'why red?',
       concern: '',
       snapshotJson: '{}',
@@ -1400,9 +1400,9 @@ describe('M4c recovery contracts', () => {
       clientSessionId: 'wsess-advisor-route',
       originTurnKey: TURN_KEY,
       originTurnIndex: 1,
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
       evidenceVersion: 'f'.repeat(64),
-      advisorModel: 'gpt-6.2-astra',
+      advisorModel: 'gpt-6.3-astra',
       question: 'why red?',
       concern: '',
       snapshotJson: '{}',
@@ -1599,9 +1599,9 @@ describe('M4c recovery contracts', () => {
       clientSessionId: 'wsess-advisor-route',
       originTurnKey: TURN_KEY,
       originTurnIndex: 1,
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
       evidenceVersion: 'e'.repeat(64),
-      advisorModel: 'gpt-6.2-astra',
+      advisorModel: 'gpt-6.3-astra',
       concern: '',
       snapshotJson: '{}',
       jobId: null,
@@ -2023,7 +2023,7 @@ describe('OCV5-210 M15 advisor master route', () => {
     const expertParent = {
       agentId: 'coding-assistant',
       _collabModeTurn: 'advisor',
-      _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
+      _advisorTurn: { advisorModel: 'gpt-6.3-astra', configVersion: 'v1:advisor:gpt-6.3-astra' },
       _currentTurnKey: TURN_KEY,
       _currentTurnUserText: 'debug the race condition',
       _injectedTurnConstraints: '',
@@ -2061,7 +2061,7 @@ describe('OCV5-210 M15 advisor master route', () => {
       turnKey: TURN_KEY,
       turnIndex: 1,
       collabMode: 'advisor',
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
     })
     const okExpert = await http(
       gw,
@@ -2082,7 +2082,7 @@ describe('OCV5-210 M15 advisor master route', () => {
       turnKey: TURN_KEY,
       turnIndex: 1,
       collabMode: 'advisor',
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
     })
     const deniedDepth = await http(
       gw,
@@ -2103,7 +2103,7 @@ describe('OCV5-210 M15 advisor master route', () => {
       turnKey: TURN_KEY,
       turnIndex: 1,
       collabMode: 'advisor',
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
     })
     const deniedDelegate = await http(
       gw,
@@ -2124,7 +2124,7 @@ describe('OCV5-210 M15 advisor master route', () => {
       turnKey: TURN_KEY,
       turnIndex: 1,
       collabMode: 'advisor',
-      configVersion: 'v1:advisor:gpt-6.2-astra',
+      configVersion: 'v1:advisor:gpt-6.3-astra',
     })
     const deniedHidden = await http(
       gw,

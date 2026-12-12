@@ -199,7 +199,7 @@ function ApprovalPolicyStrip({ policy }: { policy?: GovernanceApprovalPolicy }) 
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge tone="neutral" size="sm" className="font-mono">
-          独立审计模型：{policy.auditModel || "gpt-6.2-astra"}
+          独立审计模型：{policy.auditModel || "gpt-6.3-astra"}
         </Badge>
         {policy.strictFailClosed && (
           <Badge tone="warning" size="sm">严格 fail-closed 拦截</Badge>

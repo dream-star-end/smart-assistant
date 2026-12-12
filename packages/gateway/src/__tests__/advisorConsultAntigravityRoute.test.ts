@@ -114,8 +114,8 @@ function fullCatalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6.2-astra-1m',
-      displayName: 'GPT-6.2-Astra (1M)',
+      modelId: 'gpt-6.3-astra-1m',
+      displayName: 'GPT-6.3-Astra (1M)',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 1_000_000,
@@ -127,8 +127,8 @@ function fullCatalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6.2-astra-remote',
-      displayName: 'GPT-6.2-Astra Remote',
+      modelId: 'gpt-6.3-astra-remote',
+      displayName: 'GPT-6.3-Astra Remote',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 200_000,
@@ -140,8 +140,8 @@ function fullCatalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6.2-astra',
-      displayName: 'GPT-6.2-Astra',
+      modelId: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3-Astra',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 200_000,
@@ -432,7 +432,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
     assert.deepEqual(
       listed.body.advisorModels,
       [
-        { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+        { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', engine: 'codex' },
         { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
         { id: 'antigravity-gemini-4-carbon', label: 'Gemini 4 Carbon', engine: 'antigravity' },
       ],

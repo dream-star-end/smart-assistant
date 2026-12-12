@@ -290,7 +290,7 @@ RUN printf '%s\n' 'deb http://deb.debian.org/debian bookworm-backports main' \
 # P1d / v5 ccb 单底座:OC_INCLUDE_CODEX=0 → 不装 codex CLI(镜像更小、冷启更快;v5 runner
 # seam 永不走 codex、模型面无 gpt-*,故 codex 二进制对 v5 是纯死重)。v3 默认 1,行为不变。
 ARG OC_INCLUDE_CODEX=1
-ARG OC_CODEX_VERSION=0.175.0
+ARG OC_CODEX_VERSION=0.177.3
 RUN if [ "$OC_INCLUDE_CODEX" = "1" ]; then \
       npm install -g "@openai/codex@${OC_CODEX_VERSION}" --no-audit --no-fund \
       && test "$(codex --version)" = "codex-cli ${OC_CODEX_VERSION}" \
@@ -317,8 +317,8 @@ RUN if [ "$OC_INCLUDE_OFFICIAL_CLAUDE" = "1" ]; then set -eux; \
 # account-scoped wrapper always resolves this exact, checksum-pinned build.
 # Opt-in keeps ordinary V3/runtime rebuilds unchanged. A Cursor-enabled V5
 # candidate must build with OC_INCLUDE_CURSOR=1 and retain the matching label.
-ARG OC_CURSOR_AGENT_VERSION=2026.12.10-878bda3
-ARG OC_CURSOR_AGENT_SHA256=e825944a69de0fdc769255a6eecd45c59f803b079019113eb8c2384b9ea2fa5b
+ARG OC_CURSOR_AGENT_VERSION=2026.12.10-bbb5732
+ARG OC_CURSOR_AGENT_SHA256=05cc4609d415b89d2ef087739d98c08c1cef8e01f96ffaf8ead766bab7794df5
 ARG OC_INCLUDE_CURSOR=0
 COPY --chown=root:root ./scripts/patch-cursor-agent-sand.mjs /usr/local/lib/openclaude/patch-cursor-agent-sand.mjs
 RUN if [ "$OC_INCLUDE_CURSOR" = "1" ]; then set -eux; \
@@ -883,9 +883,9 @@ RUN set -eux; \
 # 1.5.0 (docs/antigravity-large-history-resume.md). No Node dependency. Auto-update
 # is disabled at runtime by the adapter (AGY_CLI_DISABLE_AUTO_UPDATE=true).
 ARG OC_INCLUDE_ANTIGRAVITY=0
-ARG OC_ANTIGRAVITY_CLI_VERSION=1.5.28
-ARG OC_ANTIGRAVITY_CLI_BUILD=1.5.28-5974023193100288
-ARG OC_ANTIGRAVITY_CLI_SHA512=011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11
+ARG OC_ANTIGRAVITY_CLI_VERSION=1.5.29
+ARG OC_ANTIGRAVITY_CLI_BUILD=1.5.29-4984632496750592
+ARG OC_ANTIGRAVITY_CLI_SHA512=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
 RUN if [ "$OC_INCLUDE_ANTIGRAVITY" = "1" ]; then set -eux; \
       test "$(dpkg --print-architecture)" = amd64; \
       archive=/tmp/antigravity-cli-${OC_ANTIGRAVITY_CLI_VERSION}.tar.gz; \
@@ -907,7 +907,7 @@ RUN if [ "$OC_INCLUDE_ANTIGRAVITY" = "1" ]; then set -eux; \
 # Official Pi Coding Agent CLI (@earendil-works/pi-coding-agent)
 # ------------------------------------------------------------
 ARG OC_INCLUDE_PI=1
-ARG OC_PI_CODING_AGENT_VERSION=1.9.0
+ARG OC_PI_CODING_AGENT_VERSION=1.10.0
 RUN if [ "$OC_INCLUDE_PI" = "1" ]; then set -eux; \
       npm install -g "@earendil-works/pi-coding-agent@${OC_PI_CODING_AGENT_VERSION}" --no-audit --no-fund; \
       test -x /usr/local/bin/pi; \

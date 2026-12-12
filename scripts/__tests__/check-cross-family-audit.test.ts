@@ -99,7 +99,7 @@ describe('check-cross-family-audit: policy enforcement (red & green)', () => {
       ['CROSS-FAMILY-SAME-FAMILY-AUDIT'],
     )
     const errGem = formatCrossFamilyError(rGem)
-    assert.match(errGem, /gpt-6\.2-astra/)
+    assert.match(errGem, /gpt-6\.3-astra/)
 
     const rOrchSame = verifyCrossFamilyAudit(
       'antigravity-orchestrator-carbon',

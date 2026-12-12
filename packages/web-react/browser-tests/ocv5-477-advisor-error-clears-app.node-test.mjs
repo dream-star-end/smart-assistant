@@ -88,7 +88,7 @@ test("a failed advisor save shows inline only and no error is left after a later
           defaultMode: "solo",
           defaultAdvisorModel: null,
           session: { mode, advisorModel: null, configVersion: `v1:${mode}:`, source: "session" },
-          advisorModels: [{ id: "gpt-6.2-astra", label: "GPT-6-Astra", engine: "codex" }],
+          advisorModels: [{ id: "gpt-6.3-astra", label: "GPT-6-Astra", engine: "codex" }],
           advisorConsultParents: ["ccb"],
           advisorConsultAllowed: true,
           parentEngine: "ccb",

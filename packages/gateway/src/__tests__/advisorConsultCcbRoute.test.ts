@@ -43,8 +43,8 @@ after(() => {
 function ccbCatalogView() {
   const models = [
     {
-      modelId: 'gpt-6.2-astra',
-      displayName: 'GPT-6.2-Astra (CCB)',
+      modelId: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3-Astra (CCB)',
       engine: 'ccb' as const,
       providerId: 'openai',
       contextWindow: 200000,
@@ -141,7 +141,7 @@ async function http(
 
 async function makeCcbGateway(opts?: { advisorModel?: string; emitTool?: boolean; emptyAdvice?: boolean }) {
   const dir = await mkdtemp(join(tmpdir(), 'oc-adv-ccb-'))
-  const advisorModel = opts?.advisorModel ?? 'gpt-6.2-astra'
+  const advisorModel = opts?.advisorModel ?? 'gpt-6.3-astra'
   const parent = {
     agentId: 'main',
     _collabModeTurn: 'advisor',
@@ -249,7 +249,7 @@ async function makeCcbGateway(opts?: { advisorModel?: string; emitTool?: boolean
   return { gw, admits, settles, abandons, dir }
 }
 
-function consultHeaders(over: Record<string, string> = {}, advisorModel = 'gpt-6.2-astra') {
+function consultHeaders(over: Record<string, string> = {}, advisorModel = 'gpt-6.3-astra') {
   const token = issueConsultTurnToken({
     agentId: 'main',
     sessionKey: PARENT_KEY,
@@ -279,13 +279,13 @@ describe('CCB advisor consult route', () => {
       )
       assert.equal(red.status, 503, JSON.stringify(red.body))
       assert.equal(admits.length, 0)
-      await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'openai' })
+      await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'openai' })
       await gw._advisorConfig.markProvenCcbModel({ modelId: 'MiniMax-M3', providerId: 'minimax' })
       const listed = await http(gw, 'GET', '/api/collaboration-config')
       assert.equal(listed.status, 200)
       assert.deepEqual(
         listed.body.advisorModels.map((row: { id: string }) => row.id),
-        ['gpt-6.2-astra'],
+        ['gpt-6.3-astra'],
       )
       assert.equal(
         listed.body.advisorModels.some((row: { id: string }) => row.id === 'MiniMax-M3' || row.id === 'glm-5.3-zai'),
@@ -330,7 +330,7 @@ describe('CCB advisor consult route', () => {
   it('empty advice and tool events cannot complete; same invocation does not respawn', async () => {
     await withCcbCatalog(async () => {
       const empty = await makeCcbGateway({ emptyAdvice: true })
-      await empty.gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'openai' })
+      await empty.gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'openai' })
       const failed = await http(
         empty.gw,
         'POST',
@@ -340,7 +340,7 @@ describe('CCB advisor consult route', () => {
       )
       assert.equal(failed.body.status, 'failed')
       const tools = await makeCcbGateway({ emitTool: true })
-      await tools.gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'openai' })
+      await tools.gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'openai' })
       const toolFail = await http(
         tools.gw,
         'POST',
@@ -350,7 +350,7 @@ describe('CCB advisor consult route', () => {
       )
       assert.equal(toolFail.body.status, 'failed')
       const { gw } = await makeCcbGateway()
-      await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'openai' })
+      await gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'openai' })
       const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-ccb-reuse' })
       const first = await http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, headers)
       const second = await http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, headers)
@@ -391,7 +391,7 @@ describe('CCB advisor consult route', () => {
       hit.interrupt += gw._interruptCount ?? 0
       return { r, admits, spawn: gw._spawnCount ?? 0 }
     }
-    const a1 = await runOutage('1', 'gpt-6.2-astra')
+    const a1 = await runOutage('1', 'gpt-6.3-astra')
     assert.equal(a1.r.status, 503, JSON.stringify(a1.r.body))
     assert.match(String(a1.r.body.error), /catalog unavailable/)
     assert.equal(a1.admits.length, 0)
@@ -406,25 +406,25 @@ describe('CCB advisor consult route', () => {
     assert.equal(unknown.admits.length, 0)
     assert.equal(unknown.spawn, 0)
     process.env.OC_MODEL_AUTHORITY = '0'
-    const { gw: codexGw, admits: codexAdmits } = await makeCcbGateway({ advisorModel: 'gpt-6.2-astra' })
+    const { gw: codexGw, admits: codexAdmits } = await makeCcbGateway({ advisorModel: 'gpt-6.3-astra' })
     await codexGw._advisorConfig.markEngineProven('codex')
     const baked = await http(
       codexGw,
       'POST',
       '/api/agents/advisor/consult',
       { question: 'why red?' },
-      consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-outage-codex' }, 'gpt-6.2-astra'),
+      consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-outage-codex' }, 'gpt-6.3-astra'),
     )
     assert.equal(codexAdmits.length, 1, JSON.stringify({ baked: baked.body, admits: codexAdmits }))
     assert.equal((codexAdmits[0] as { engine?: string; model?: string }).engine, 'codex')
-    assert.equal((codexAdmits[0] as { engine?: string; model?: string }).model, 'gpt-6.2-astra')
+    assert.equal((codexAdmits[0] as { engine?: string; model?: string }).model, 'gpt-6.3-astra')
     assert.ok(hit.spawn === 0)
   })
 
   it('first tool event interrupts immediately and trailing text cannot complete', async () => {
     await withCcbCatalog(async () => {
       const tools = await makeCcbGateway({ emitTool: true })
-      await tools.gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.2-astra', providerId: 'openai' })
+      await tools.gw._advisorConfig.markProvenCcbModel({ modelId: 'gpt-6.3-astra', providerId: 'openai' })
       const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-ccb-tool-interrupt' })
       const toolFail = await http(
         tools.gw,

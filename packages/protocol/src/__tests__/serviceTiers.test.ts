@@ -31,6 +31,8 @@ import { OPENCODE_GO_RESPONSES_MODELS } from '../staticKeyProviders.js'
 describe('OCV5-434 / OCV5-798 service tiers', () => {
   it('routes OpenCode Go Fast models and active local Codex GPT-6 models, never remote or retired', () => {
     for (const id of [
+      'gpt-6.3-astra',
+      'gpt-6.3-astra-1m',
       'gpt-6.2-astra',
       'gpt-6.2-astra-1m',
       'gpt-6.2-sol',
@@ -71,11 +73,12 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
       assert.equal(supportsServiceTier(id, 'ultrafast'), true, id)
       assert.equal(normalizeServiceTierForModel(id, 'ultrafast'), 'ultrafast', id)
     }
-    for (const id of ['gpt-6.2-astra', 'gpt-6.2-astra-1m', 'gpt-6-luna', 'gpt-6-luna-remote', 'opencode-gpt-6-luna']) {
+    for (const id of ['gpt-6.3-astra', 'gpt-6.3-astra-1m', 'gpt-6.2-astra', 'gpt-6.2-astra-1m', 'gpt-6-luna', 'gpt-6-luna-remote', 'opencode-gpt-6-luna']) {
       assert.equal(supportsUltrafastServiceTier(id), false, id)
       assert.equal(supportsServiceTier(id, 'ultrafast'), false, id)
       assert.equal(normalizeServiceTierForModel(id, 'ultrafast'), null, id)
     }
+    assert.deepEqual(supportedServiceTiers('gpt-6.3-astra'), ['fast'])
     assert.deepEqual(supportedServiceTiers('gpt-6.2-astra'), ['fast'])
     assert.deepEqual(supportedServiceTiers('opencode-gpt-6-luna'), ['fast'])
     assert.deepEqual(supportedServiceTiers('gpt-6-luna-remote'), [])
@@ -102,6 +105,8 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-sol', 'ultrafast'), '6.000')
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-sol-1m', 'ultrafast'), '6.000')
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-sol', null), null)
+    assert.equal(codexServiceTierBillingMultiplier('gpt-6.3-astra', 'ultrafast'), null)
+    assert.equal(codexServiceTierBillingMultiplier('gpt-6.3-astra', 'fast'), '2.000')
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-astra', 'ultrafast'), null)
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-astra', 'fast'), '2.000')
     assert.equal(codexServiceTierBillingMultiplier('gpt-6-luna-remote', 'fast'), null)
@@ -116,6 +121,9 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
     assert.equal(codexTurnServiceTierValue('gpt-6.2-sol', 'fast'), 'priority')
     assert.equal(codexTurnServiceTierValue('gpt-6.2-sol', 'ultrafast'), 'ultrafast')
     assert.equal(codexTurnServiceTierValue('gpt-6.2-sol-1m', 'ultrafast'), 'ultrafast')
+    assert.equal(codexTurnServiceTierValue('gpt-6.3-astra', 'fast'), 'priority')
+    assert.equal(codexTurnServiceTierValue('gpt-6.3-astra', 'ultrafast'), 'default')
+    assert.equal(codexTurnServiceTierValue('gpt-6.3-astra', null), 'default')
     assert.equal(codexTurnServiceTierValue('gpt-6.2-astra', 'fast'), 'priority')
     assert.equal(codexTurnServiceTierValue('gpt-6.2-astra', 'ultrafast'), 'default')
     assert.equal(codexTurnServiceTierValue('gpt-6.1-sol', 'fast'), 'default')

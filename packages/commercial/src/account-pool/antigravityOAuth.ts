@@ -31,7 +31,7 @@ export const ANTIGRAVITY_OAUTH_AUTH_ENDPOINT = 'https://accounts.google.com/o/oa
 export const ANTIGRAVITY_OAUTH_REDIRECT_URI = 'https://antigravity.google/oauth-callback'
 /** Keep in sync with ANTIGRAVITY_QUOTA_USER_AGENT in antigravityQuota.ts (avoid circular import). */
 export const ANTIGRAVITY_OAUTH_USER_AGENT =
-  'antigravity/cli/1.5.28 (aidev_client; os_type=linux; arch=amd64; cl=1040625269; auth_method=consumer)'
+  'antigravity/cli/1.5.29 (aidev_client; os_type=linux; arch=amd64; cl=1041714785; auth_method=consumer)'
 export const ANTIGRAVITY_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',
   'https://www.googleapis.com/auth/userinfo.email',

@@ -44,6 +44,8 @@ SERVICE_TIER_WIRE_MAP: Dict[str, str] = dict(_CONTRACT["serviceTiers"]["wireMaps
 EXCLUDED_UPSTREAM_EFFORTS = frozenset(_CONTRACT["efforts"]["excludedUpstream"])
 CODEX_EXPLICIT_STANDARD_MODELS = frozenset(
     {
+        "gpt-6.3-astra",
+        "gpt-6.3-astra-1m",
         "gpt-6.2-astra",
         "gpt-6.2-astra-1m",
         "gpt-6.2-sol",

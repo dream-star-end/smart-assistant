@@ -12,6 +12,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ANTIGRAVITY_ENGINE_MODELS,
+  CODEX_ENGINE_MODEL_IDS,
   CURSOR_ENGINE_MODEL_IDS,
   STATIC_KEY_INBOUND_MODEL_IDS,
   cursorFamilyPublicLabel,
@@ -466,11 +467,10 @@ export function projectDeveloperApiModels(
       }
     } else {
       for (const id of CURSOR_ENGINE_MODEL_IDS) candidateIds.add(id);
+      for (const id of CODEX_ENGINE_MODEL_IDS) candidateIds.add(id);
       for (const m of ANTIGRAVITY_ENGINE_MODELS) candidateIds.add(m.id);
       for (const id of STATIC_KEY_INBOUND_MODEL_IDS) candidateIds.add(id);
       for (const id of [
-        "gpt-6.2-astra",
-        "gpt-6-astra",
         "gpt-5.6-astra",
         "gpt-5.4",
         "gpt-5.3-codex",

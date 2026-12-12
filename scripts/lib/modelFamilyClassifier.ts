@@ -158,7 +158,7 @@ export function isWeakAuditModel(rawSlug: string): boolean {
 
 /** Return the recommended T2/steward audit model per `memory/2026-11-04-delegate-model-pool.md`. */
 export function recommendAuditModelFor(devFamily: ModelFamily | null): string {
-  return devFamily === 'openai-gpt' ? 'antigravity-gemini-4-carbon' : 'gpt-6.2-astra'
+  return devFamily === 'openai-gpt' ? 'antigravity-gemini-4-carbon' : 'gpt-6.3-astra'
 }
 
 export function verifyCrossFamilyAudit(
@@ -252,7 +252,7 @@ export function formatCrossFamilyError(res: CrossFamilyAuditResult): string {
   lines.push(
     '    - GPT development (openai-gpt) -> use `antigravity-gemini-4-carbon` for T2 audit',
   )
-  lines.push('    - All other families           -> use `gpt-6.2-astra` for T2 audit')
+  lines.push('    - All other families           -> use `gpt-6.3-astra` for T2 audit')
   lines.push(`  Recommended T2 audit model for this change: ${res.recommendedAuditModel}`)
   return lines.join('\n')
 }

@@ -61,7 +61,7 @@ export const DELIBERATION_PANEL_SIZE_DEFAULT = 3
 export const DELIBERATION_PANEL_PREFERENCE = [
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
-  'gpt-6.2-astra',
+  'gpt-6.3-astra',
   'gpt-6.2-sol',
   'MiniMax-M4',
   'deepseek-v4-flash',

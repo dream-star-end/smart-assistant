@@ -70,9 +70,10 @@ export const PLATFORM_RESEARCH_AGENTS: PlatformAgentDef[] = [
       // 1.0.2:承接模型从 deepseek-v4-pro 切到 deepseek-v4-flash。seed 按 (slug,version)
       // 幂等 + approvePlatformVersion 校验 hash,改 body 必须 bump,否则同版本 hash 不一致会拒批。
       // 1.0.3(OCV5-865):终结弱模型绑定,升级为平台旗舰强推理模型 DEFAULT_CODEX_ENGINE_MODEL
-      // (gpt-6.2-astra,与 model_catalog active/default_codex_engine 对齐),并补全全链路科研工具指引。
+      // (与 model_catalog active/default_codex_engine 对齐),并补全全链路科研工具指引。
       // 1.0.4(OCV5-1072):与前端 expertCatalog 预设展示名收口统一为「科研专家」。
-      version: '1.0.4',
+      // 1.0.5:DEFAULT_CODEX_ENGINE_MODEL 升级至 gpt-6.3-astra，bump version 避免 approvePlatformVersion hash 冲突。
+      version: '1.0.5',
       // 端到端科研的核心难点是复杂文献推理、方法学批判与引用接地严谨性,固定绑定旗舰强模型。
       model: DEFAULT_CODEX_ENGINE_MODEL,
       toolsets: ['core', 'research'],
