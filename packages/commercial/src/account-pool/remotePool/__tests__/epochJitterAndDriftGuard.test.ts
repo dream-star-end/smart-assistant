@@ -432,27 +432,35 @@ function createMockEpochDb(options: {
       const body = String(params[3])
       const payload = JSON.parse(String(params[4]))
       const isSkipped = sql.includes("'skipped'")
-      const channelId = isSkipped ? null : String(params[5])
       const status = isSkipped ? 'skipped' : 'pending'
-      if (!isSkipped) {
-        const dup = alertOutbox.some(
-          (row) =>
-            row.channel_id === channelId &&
-            row.dedupe_key === dedupeKey &&
-            (row.status === 'pending' || row.status === 'failed'),
-        )
-        if (dup) return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
+      const channelIds: Array<string | null> = isSkipped
+        ? [null]
+        : Array.isArray(params[5])
+          ? params[5].map((id: unknown) => String(id))
+          : [String(params[5])]
+      let inserted = 0
+      for (const channelId of channelIds) {
+        if (!isSkipped) {
+          const dup = alertOutbox.some(
+            (row) =>
+              row.channel_id === channelId &&
+              row.dedupe_key === dedupeKey &&
+              (row.status === 'pending' || row.status === 'failed'),
+          )
+          if (dup) continue
+        }
+        alertOutbox.push({
+          event_type: eventType,
+          dedupe_key: dedupeKey,
+          title,
+          body,
+          payload,
+          channel_id: channelId,
+          status,
+        })
+        inserted += 1
       }
-      alertOutbox.push({
-        event_type: eventType,
-        dedupe_key: dedupeKey,
-        title,
-        body,
-        payload,
-        channel_id: channelId,
-        status,
-      })
-      return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
+      return { rows: [], rowCount: inserted } as unknown as QueryResult<any>
     }
 
     // recordDriverProbeSnapshotInternal profile lock

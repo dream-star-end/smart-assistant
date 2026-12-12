@@ -1501,24 +1501,23 @@ async function emitDeduplicatedProbeFailureAlert(
     return
   }
 
-  for (const ch of channels) {
-    await client.query(
-      `INSERT INTO admin_alert_outbox
-         (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
-       VALUES ($1, 'warning', $2, $3, $4, $5::jsonb, $6::bigint, 'pending', 0)
-       ON CONFLICT (channel_id, dedupe_key)
-         WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'failed')
-       DO NOTHING`,
-      [
-        EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED,
-        dedupeKey,
-        title,
-        body,
-        JSON.stringify(payload),
-        ch.id,
-      ],
-    )
-  }
+  await client.query(
+    `INSERT INTO admin_alert_outbox
+       (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
+     SELECT $1, 'warning', $2, $3, $4, $5::jsonb, ch_id, 'pending', 0
+       FROM UNNEST($6::bigint[]) AS ch_id
+     ON CONFLICT (channel_id, dedupe_key)
+       WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'failed')
+     DO NOTHING`,
+    [
+      EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED,
+      dedupeKey,
+      title,
+      body,
+      JSON.stringify(payload),
+      channels.map((ch) => ch.id),
+    ],
+  )
 }
 
 export interface RecordProductionDriverProbeFailureInput {
