@@ -1,11 +1,10 @@
 import { DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME } from '@openclaude/protocol/engineModels'
 import { CircleAlert, Info } from 'lucide-react'
-import { useContext, type ReactNode, useId, useState } from 'react'
+import { useContext, type ReactNode, useEffect, useId, useState } from 'react'
 import {
   ADVISOR_UNAVAILABLE_REASON,
   ALLOWED_ADVISOR_MODEL_IDS,
   type AdvisorModelOption,
-  type CollabMode,
 } from '../lib/collaborationConfig'
 import { SwarmFamilyContext } from '../hooks/useSwarmUi'
 import { parseModelDisplayMeta } from '../lib/modelDisplayMeta'
@@ -23,13 +22,6 @@ export const TEAM_MODE_DETAIL =
 export const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号计费。'
 export const ADVISOR_MODE_DETAIL =
   '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
-
-export const COLLAB_MODE_LABELS: Record<CollabMode, string> = {
-  solo: '单人',
-  advisor: '顾问',
-  team: '圆桌',
-  swarm: '蜂群',
-}
 
 type AdvisorModelPreset = {
   label: string
@@ -227,42 +219,70 @@ export function AdvisorModelPickerBlock({
   )
 }
 
-export function SwarmFamilySetting() {
+export function SwarmOptions() {
+  return (
+    <div className="space-y-2.5 px-1">
+      <p data-testid="model-picker-swarm-tiering-hint" className="text-meta leading-snug text-muted">
+        多位智能体并行处理，由主模型汇总。
+      </p>
+      <SwarmFamilySetting />
+    </div>
+  )
+}
+
+function SwarmFamilySetting() {
   const policy = useContext(SwarmFamilyContext)
   const [showCost, setShowCost] = useState(false)
   const hintId = useId()
+  const descriptionId = useId()
+  useEffect(() => {
+    if (!showCost) return
+    // Radix dismisses the picker at document capture, before the button's key handler.
+    const closeHint = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setShowCost(false)
+    }
+    window.addEventListener('keydown', closeHint, true)
+    return () => window.removeEventListener('keydown', closeHint, true)
+  }, [showCost])
   if (!policy) return null
   return (
-    <div className="flex min-h-11 items-center justify-between gap-2 rounded-lg bg-accent-soft px-2.5 text-meta text-fg">
-      <div className="relative inline-flex items-center">
-        <span>允许跨家族调用</span>
-        <button
-          type="button"
-          aria-label="跨家族调用费用说明"
-          aria-describedby={showCost ? hintId : undefined}
-          aria-expanded={showCost}
-          className="inline-flex size-7 items-center justify-center rounded-full text-muted hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
-          onPointerEnter={(event) => { if (event.pointerType === 'mouse') setShowCost(true) }}
-          onPointerLeave={(event) => { if (event.pointerType === 'mouse') setShowCost(false) }}
-          onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) setShowCost(true) }}
-          onBlur={() => setShowCost(false)}
-          onClick={(event) => { event.currentTarget.focus(); setShowCost(true) }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && showCost) {
-              event.stopPropagation()
-              setShowCost(false)
-            }
-          }}
-        >
-          <CircleAlert size={15} aria-hidden="true" />
-        </button>
-        {showCost && (
-          <span id={hintId} role="tooltip" className="oc-tooltip-card pointer-events-none absolute bottom-full left-0 z-[var(--z-tooltip)] mb-1 w-max max-w-[min(15rem,70vw)] rounded-md px-2.5 py-1.5 text-meta font-medium leading-snug">
-            跨家族调用可能会产生更高费用
-          </span>
-        )}
+    <div className="grid grid-cols-[1fr_auto] items-center gap-x-1 border-t border-border pt-2">
+      <div className="flex items-center text-body font-semibold text-fg">
+        允许跨家族调用
+        <span className="relative inline-flex shrink-0">
+          <button
+            type="button"
+            aria-label="跨家族调用费用说明"
+            aria-describedby={showCost ? hintId : undefined}
+            aria-expanded={showCost}
+            className="inline-flex size-7 items-center justify-center rounded-full text-muted hover:text-accent focus-visible:ring-2 focus-visible:ring-ring aria-expanded:text-accent [@media(hover:none)]:size-11"
+            onPointerEnter={(event) => { if (event.pointerType === 'mouse') setShowCost(true) }}
+            onPointerLeave={(event) => { if (event.pointerType === 'mouse') setShowCost(false) }}
+            onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) setShowCost(true) }}
+            onBlur={() => setShowCost(false)}
+            onClick={(event) => { event.currentTarget.focus(); setShowCost(true) }}
+          >
+            <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          {showCost && (
+            <span id={hintId} role="tooltip" className="oc-tooltip-card pointer-events-none absolute bottom-full left-1/2 z-[var(--z-tooltip)] mb-1 w-max max-w-[min(13rem,70vw)] -translate-x-1/2 rounded-md px-2.5 py-1.5 text-meta font-medium leading-snug after:absolute after:left-1/2 after:top-full after:size-2 after:-translate-x-1/2 after:-translate-y-1/2 after:rotate-45 after:bg-inherit">
+              跨家族调用可能会产生更高费用
+            </span>
+          )}
+        </span>
       </div>
-      <Switch aria-label="允许跨家族调用" data-product-control checked={policy.allowed} onCheckedChange={policy.setAllowed} />
+      <Switch
+        aria-label="允许跨家族调用"
+        aria-describedby={descriptionId}
+        data-product-control
+        checked={policy.allowed}
+        onCheckedChange={policy.setAllowed}
+      />
+      <p id={descriptionId} className="col-span-2 text-caption leading-snug text-muted">
+        {policy.allowed ? '开启时，可使用其他家族的模型。' : '关闭时，仅使用同家族模型。'}
+      </p>
     </div>
   )
 }
@@ -307,7 +327,7 @@ export function LegacySwarmExtrasSection({
         summaryAccent={previewLabel ? previewLabel === '蜂群' : swarmMode}
         compact={compact}
       />
-      {!compact && (
+      {!compact && !swarmMode && (
         <p data-testid="model-picker-swarm-tiering-hint" className="px-1 pb-2 text-caption leading-relaxed text-muted">
           多智能体并行拆解与讨论板；主控重推理统筹，侦察/校验自动分层轻量快模省配额，按各成员档位实扣。
         </p>
@@ -321,12 +341,7 @@ export function LegacySwarmExtrasSection({
         onChange={(next) => onSelectSwarmMode(next === 'swarm')}
         testId="model-picker-swarm-slider"
       />
-      {swarmMode && <SwarmFamilySetting />}
-      {compact && swarmMode && (
-        <p data-testid="model-picker-swarm-tiering-hint" className="mt-1.5 px-1 text-caption leading-relaxed text-muted">
-          主控重推理统筹，侦察/校验分层轻量快模省配额，按各成员档位实扣。
-        </p>
-      )}
+      {swarmMode && <div className="mt-2"><SwarmOptions /></div>}
       {swarmRunning && (
         <p data-testid="model-picker-swarm-running-hint" className="mt-1.5 px-1 text-caption leading-relaxed text-muted">
           当前蜂群运行中；切回单人将在下一条消息生效，不影响看板查看。

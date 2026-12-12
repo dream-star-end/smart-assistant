@@ -2083,6 +2083,10 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     const view = render(<Picker mode="swarm" />)
     const toggle = await screen.findByRole('switch', { name: '允许跨家族调用' })
     expect(toggle).not.toBeChecked()
+    expect(toggle).toHaveAccessibleDescription('关闭时，仅使用同家族模型。')
+    const summary = screen.getByTestId('model-picker-swarm-tiering-hint')
+    expect(summary).toHaveTextContent('多位智能体并行处理，由主模型汇总。')
+    expect(summary.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const info = screen.getByRole('button', { name: '跨家族调用费用说明' })
     fireEvent.pointerOver(info, { pointerType: 'mouse' })
     expect(screen.getByRole('tooltip')).toHaveTextContent('跨家族调用可能会产生更高费用')
@@ -2090,15 +2094,21 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.click(info)
     expect(screen.getByRole('tooltip')).toBeVisible()
+    fireEvent.keyDown(info, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(info)
     fireEvent.blur(info)
+    expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.click(toggle)
     expect(toggle).toBeChecked()
+    expect(toggle).toHaveAccessibleDescription('开启时，可使用其他家族的模型。')
     expect(select).not.toHaveBeenCalled()
     view.rerender(<Picker mode="solo" />)
     expect(screen.queryByRole('switch', { name: '允许跨家族调用' })).toBeNull()
   })
 
-  it('OCV5-1086: 触发器与协作模式分段/摘要标签统一使用 Solar 双色图标', async () => {
+  it('协作方式四项均有图标和文字，选中态不重复显示摘要，触发器保留模式图标', async () => {
     const { rerender } = render(
       <ModelSelector
         models={[
@@ -2122,12 +2132,13 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     ).toHaveClass('oc-solar-icon', 'oc-solar-swarm')
 
     const collabSection = await screen.findByTestId('model-picker-collab-section')
-    expect(collabSection.querySelector('[data-collab-mode="advisor"] svg[data-solar-icon="advisor"]')).toHaveClass(
-      'oc-solar-advisor',
-    )
-    expect(collabSection.querySelector('[data-collab-mode="team"] svg[data-solar-icon="team"]')).toHaveClass(
-      'oc-solar-team',
-    )
+    const modes = collabSection.querySelectorAll('button[data-collab-mode]')
+    expect(Array.from(modes, button => button.textContent)).toEqual(['单人', '顾问', '圆桌', '蜂群'])
+    for (const button of modes) {
+      expect(button.querySelector('svg')).toBeInTheDocument()
+      expect(button).toHaveAttribute('aria-pressed', String(button.textContent === '蜂群'))
+    }
+    expect(collabSection.textContent?.match(/蜂群/g)).toHaveLength(1)
     const activeSwarmSegIcon = collabSection.querySelector('[data-collab-mode="swarm"] svg[data-solar-icon="swarm"]')
     expect(activeSwarmSegIcon).toHaveClass('oc-solar-icon')
     expect(activeSwarmSegIcon).not.toHaveClass('oc-solar-swarm')
