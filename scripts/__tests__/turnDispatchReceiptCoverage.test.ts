@@ -91,6 +91,17 @@ describe('extracted turn dispatch receipt source guard', () => {
     const helper = readFileSync(join(process.cwd(), 'packages/commercial/src/dispatch/attachmentTotalFailure.ts'), 'utf8')
     assert.throws(() => assertRejectedDispatchFailureHelper(
       mutate(helper, "return 'DISPATCH_NOT_ACCEPTED'", "return 'OTHER_REJECTION'")), pattern)
+    const code = 'PROMPT_PRIVACY_UNAVAILABLE'
+    const branch = `if (res.userFailureCode === ${code}) return ${code}`
+    for (const invalid of [
+      mutate(helper, branch, ''),
+      mutate(helper, branch, `return ${code}`),
+      mutate(helper, branch, `if (res.userFailureCode) return ${code}`),
+      mutate(helper, branch, `if (res.userFailureCode === ${code}) return res.userFailureCode`),
+      mutate(helper, "res.kind === 'ok'", "res.kind !== 'ok'"),
+      mutate(helper, `  ${code},`, ''),
+      mutate(helper, branch, `const ${code} = 'OTHER_REJECTION'; ${branch}`),
+    ]) assert.throws(() => assertRejectedDispatchFailureHelper(invalid), pattern)
   })
   it('rejects an attachment code that is not the parsed byte count', () => {
     const helper = readFileSync(join(process.cwd(), 'packages/commercial/src/dispatch/attachmentTotalFailure.ts'), 'utf8')

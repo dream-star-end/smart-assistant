@@ -12,13 +12,10 @@ import { createRetryableLazy } from "../ui/retryableLazy";
 import type { SidebarAccountProps } from "./sidebarTypes";
 
 type AccountMenuModule = typeof import("./AccountMenuContent");
-let loadedAccountMenu: AccountMenuModule["AccountMenuContent"] | null = null;
 
+// 始终保持单一 createRetryableLazy 组件身份，避免首次展开后因父级重渲染切换组件类型导致菜单卸载关闭。
 const LazyAccountMenuContent = createRetryableLazy(() =>
-  import("./AccountMenuContent").then((mod) => {
-    loadedAccountMenu = mod.AccountMenuContent;
-    return { default: mod.AccountMenuContent };
-  }),
+  import("./AccountMenuContent").then((mod) => ({ default: mod.AccountMenuContent })),
 );
 
 /** 账号下拉菜单懒块预热：移出首屏同步入口闭包，就绪后同步解析零闪烁。 */
@@ -193,8 +190,6 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
     </button>
   );
 
-  const AccountMenuComp = loadedAccountMenu ?? LazyAccountMenuContent;
-
   return (
     <div className="shrink-0 border-t border-border/60 px-2.5 pt-2 sidebar-foot-safe-b">
       <div className="flex items-center gap-0.5" data-product-entry-scope="sidebar-account">
@@ -210,7 +205,7 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
             <DropdownMenuTrigger asChild>{userChip}</DropdownMenuTrigger>
             {accountMenuOpened && (
               <LazyBoundary fallback={null}>
-                <AccountMenuComp
+                <LazyAccountMenuContent
                   displayName={displayName}
                   email={email}
                   showSecondaryEmail={showSecondaryEmail}

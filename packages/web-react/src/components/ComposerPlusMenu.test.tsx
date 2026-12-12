@@ -690,4 +690,41 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
       installSpy.mockRestore();
     }
   });
+
+  test("冷启动首次打开后并发 recentSessions 重渲染不会卸载重建或关闭「+」菜单", async () => {
+    vi.resetModules();
+    const { ComposerPlusMenu: ColdComposerPlusMenu } = await import("./ComposerPlusMenu");
+    const onOpenChange = vi.fn();
+    const onOpenGoal = vi.fn();
+    const { rerender } = render(
+      <ColdComposerPlusMenu
+        open
+        onOpenChange={onOpenChange}
+        canGoal
+        visibleGoal={null}
+        onOpenGoal={onOpenGoal}
+        recentSessions={[]}
+      />,
+    );
+
+    const contentBefore = await screen.findByTestId("composer-plus-menu-content");
+    const goalBefore = screen.getByTestId("composer-menu-goal");
+    expect(goalBefore).toBeVisible();
+
+    // 模拟并行 smoke turn 推送新会话列表触发父级重渲染
+    rerender(
+      <ColdComposerPlusMenu
+        open
+        onOpenChange={onOpenChange}
+        canGoal
+        visibleGoal={null}
+        onOpenGoal={onOpenGoal}
+        recentSessions={[{ id: "smoketurn1", title: "deploy smoke turn canary" }]}
+      />,
+    );
+
+    expect(screen.getByTestId("composer-plus-menu-content")).toBe(contentBefore);
+    expect(screen.getByTestId("composer-menu-goal")).toBe(goalBefore);
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
 });

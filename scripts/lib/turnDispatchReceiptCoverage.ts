@@ -161,8 +161,25 @@ function hasIdleMinutesBinding(statement: ts.ReturnStatement, fnBody: ts.Block):
   return false
 }
 
+// A privacy refusal may not be inferred from text or returned on transport failure.
+// Check both enclosing conditions and the actual protocol constant, not just its spelling.
+const privacyCode = 'PROMPT_PRIVACY_UNAVAILABLE'
+function isConfirmedPrivacyRefusal(statement: ts.ReturnStatement, body: ts.Block): boolean {
+  const check = statement.parent
+  if (!ts.isIfStatement(check) || check.thenStatement !== statement ||
+    !ts.isBinaryExpression(check.expression) || check.expression.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken ||
+    text(check.expression.left) !== 'res.userFailureCode' || !ts.isIdentifier(check.expression.right) ||
+    check.expression.right.text !== privacyCode) return false
+  const block = check.parent
+  const response = block.parent
+  return ts.isBlock(block) && ts.isIfStatement(response) && response.parent === body && response.thenStatement === block &&
+    ts.isBinaryExpression(response.expression) && response.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+    text(response.expression.left) === 'res.kind' && ts.isStringLiteral(response.expression.right) &&
+    response.expression.right.text === 'ok'
+}
+
 /** Reachable returns may only be DISPATCH_NOT_ACCEPTED, the parsed byte count,
- * or an idle-recovery pending interval parsed by the protocol helper.
+ * the protocol idle-recovery interval or an exact, confirmed privacy refusal.
  * Dead returns and local shadows of the protocol helpers do not count. */
 export function assertRejectedDispatchFailureHelper(source: string): void {
   const file = parse('attachmentTotalFailure.ts', source)
@@ -173,6 +190,7 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
     'attachmentTotalExceededFailureCode',
     'parseAttachmentTotalExceeded',
     'parseIdleRecoveryPending',
+    privacyCode,
   ])
   let shadow = false
   function see(node: ts.Node): void {
@@ -203,6 +221,7 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
   let sawHistorical = false
   let sawAttachment = false
   let sawIdleRecovery = false
+  let sawPrivacy = false
   for (const statement of reachable.returns) {
     const expr = statement.expression
     if (expr && ts.isStringLiteral(expr) && expr.text === 'DISPATCH_NOT_ACCEPTED') {
@@ -214,6 +233,10 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
       sawAttachment = true
       continue
     }
+    if (expr && ts.isIdentifier(expr) && expr.text === privacyCode && isConfirmedPrivacyRefusal(statement, fn.body)) {
+      sawPrivacy = true
+      continue
+    }
     if (expr && isIdleRecoveryTemplate(expr) && hasIdleMinutesBinding(statement, fn.body)) {
       sawIdleRecovery = true
       continue
@@ -221,6 +244,9 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
     fail('rejectedDispatchFailureCode must return only terminal codes')
   }
   if (!sawHistorical || !sawAttachment) fail('rejectedDispatchFailureCode must keep both terminal returns')
+  if (!sawPrivacy || !importsFromProtocol(file, privacyCode)) {
+    fail('confirmed privacy rejection must retain the exact protocol code')
+  }
   if (sawIdleRecovery && !importsFromProtocol(file, 'parseIdleRecoveryPending')) {
     fail('idle-recovery codes must be imported from protocol')
   }
