@@ -77,6 +77,8 @@ import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
 
 export type ComposerSendInput = {
+  assistantMode?: boolean;
+  canSendInMode?: (sessionId: string) => boolean;
   activeExpertTeam?: ExpertTeamPreset | null;
   activeId: string | undefined;
   authorizeSwitch?: AuthorizeSwitch;
@@ -131,7 +133,7 @@ export type ComposerSendInput = {
 };
 
 export function useComposerSend({
-  activeExpertTeam = null,
+  assistantMode = false, canSendInMode, activeExpertTeam = null,
   activeId,
   authorizeSwitch,
   agent,
@@ -211,8 +213,9 @@ export function useComposerSend({
       target?: { sessionId: string; projectId?: string | null },
       roundtableHandoff?: RoundtableHandoffPayload,
     ) => {
+      if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       setChatError(null);
-      const collabSlash = !imageEdit ? parseCollabSlashCommand(text) : null;
+      const collabSlash = !assistantMode && !imageEdit ? parseCollabSlashCommand(text) : null;
       if (collabSlash && !collabSlash.restText && !media?.length) {
         if (!demo) {
           if (persistCollab) void persistCollab(collabSlash.mode);
@@ -229,7 +232,7 @@ export function useComposerSend({
           else setCollabUi((prev) => ({ ...prev, mode: collabSlash.mode }));
         }
       }
-      const effectiveInitialCollab: CollabUiState = collabSlash
+      const effectiveInitialCollab: CollabUiState = assistantMode ? { ...collabUi, mode: "solo" } : collabSlash
         ? { ...collabUi, mode: collabSlash.mode }
         : collabUi;
       const visibleText = displayText ?? text;
@@ -331,7 +334,7 @@ export function useComposerSend({
         writeSessionServiceTier(sessionId, normalizeServiceTierForModel(modelId, serviceTier));
         sockRef.current?.ensureSession(sessionId, agent.id, sessionTitle);
         if (modelId) sockRef.current?.setSessionModel(sessionId, modelId);
-        if (auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor && !activeExpertTeam) {
+        if (!assistantMode && auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor && !activeExpertTeam) {
           const keepCollab = keepCollabChoiceOnSaveFailure(latestCollab.mode);
           persistInitialCollab = async () => {
             try {
@@ -379,7 +382,7 @@ export function useComposerSend({
           if (!keepCollab && !(await persistInitialCollab())) return false;
         }
       }
-      const slashSwarm = parseSwarmSlashCommand(text);
+      const slashSwarm = assistantMode ? null : parseSwarmSlashCommand(text);
       const modelIsAntigravity = isAntigravityModelForUi(modelId, models);
       if (slashSwarm?.matched && !modelIsAntigravity) {
         toast("蜂群模式仅支持 Antigravity 模型，请先在输入框底部切换至 Gemini 4 / Antigravity 模型", "info");
@@ -389,14 +392,14 @@ export function useComposerSend({
         ...latestCollab,
         agentId: agent.id,
         parentEngine: models.find((row) => row.id === modelId)?.engine ?? latestCollab.parentEngine,
-        expertTeam: activeExpertTeam,
+        expertTeam: assistantMode ? null : activeExpertTeam,
         swarmSupported: modelIsAntigravity,
       });
       if (sendCollab.blockedReason) {
         toast(sendCollab.blockedReason, "error");
         return false;
       }
-      const activeSwarmMode = getSwarmMode ? getSwarmMode() : swarmMode;
+      const activeSwarmMode = !assistantMode && (getSwarmMode ? getSwarmMode() : swarmMode);
       const effectiveCollabMode: CollabMode =
         slashSwarm?.matched && modelIsAntigravity
           ? "swarm"
@@ -478,14 +481,14 @@ export function useComposerSend({
       if (!imageEdit && modelId && authorizeSwitch && !bypassSwitchAuth && !authorization) {
         return false;
       }
-      if (!recoveryIdentityIsCurrent()) return false;
+      if (!recoveryIdentityIsCurrent() || (canSendInMode && !canSendInMode(sessionId))) return false;
       if (sendCollab.swarmFallbackToSolo && !slashSwarm?.matched) {
         toast("当前模型暂不支持蜂群模式，本次已按单人模式发送", "info");
       }
       if (persistInitialCollab && keepCollabChoiceOnSaveFailure(latestCollab.mode)) void persistInitialCollab();
       const currentSessions = sessionsRef.current;
       const materializedDraft =
-        !createdSession && (
+        (assistantMode && !!createdSession) || !createdSession && (
           currentSessions.some((session) => session.id === sessionId && session.messageCount === 0) ||
           (!!target && (sockRef.current?.getMessages(sessionId).length ?? 0) === 0)
         );
@@ -538,7 +541,7 @@ export function useComposerSend({
           ? { swarmAllowCrossFamily: true } : {}),
         collabMode: effectiveCollabMode,
         ...(sendCollab.expertTeam ? { expertTeam: sendCollab.expertTeam } : {}),
-        ...(roundtableHandoff ? { roundtableHandoff } : {}),
+        ...(!assistantMode && roundtableHandoff ? { roundtableHandoff } : {}),
         ...(effectiveCollabMode === "advisor"
           ? {
               advisorModel: sendCollab.advisorModel,
@@ -604,7 +607,7 @@ export function useComposerSend({
     // teamMode 不再入依赖:自 08326136f 起 send 只从 collabUi/collabMode 取模式(sendCollabFields),
     // 不读 teamMode 本身(OCV5-376)。user / sessions 经 ref 读取以稳定 send 与下游 cardCallbacks 引用。
     [
-      activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
+      assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
       agent, modelId, swarmMode, swarmAllowCrossFamily, models, preferenceEffort, persistCollab, sessionEffort,
       contextTier, serviceTier, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,

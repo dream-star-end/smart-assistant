@@ -15,7 +15,7 @@ import type { McpSessionContext } from './sessionContext.js'
 import { filterSkillEvalTools, isSkillEvalBlockedTool } from './skillEvalToolPolicy.js'
 import { filterAdvisorReadOnlyMcpTools, isAdvisorReadOnlyMcpTool } from './advisorReadOnlyPolicy.js'
 import { handleTaskApprove, handleTaskComment, handleTaskCreate, handleTaskGet, handleTaskList, handleTaskUpdate } from './taskboardMcp.js'
-import { SKILL_PROPOSE_TOOL, TASKBOARD_MCP_TOOLS, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
+import { ASSISTANT_MCP_TOOLS, SKILL_PROPOSE_TOOL, TASKBOARD_MCP_TOOLS, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
 import { handleRemoteSwarmTool, isRemoteSwarmEnabled, isRemoteSwarmToolName } from './remoteSwarmMcp.js'
 import { handlePresentOptions, shouldListPresentOptions } from './presentOptions.js'
 import { handlePresentTaskApproval, shouldListPresentTaskApproval } from './presentTaskApproval.js'
@@ -23,6 +23,17 @@ import { createMcpMemorySession, toolError, toolOk, type McpCallToolRequest, typ
 import { handleSkillDelete, handleSkillList, handleSkillPropose, handleSkillSave, handleSkillSearch, handleSkillView } from './memoryServerSkills.js'
 import { handleConsultAdvisor, handleDelegateTask, handleDelegateTasks, handleDelegateWait, handleRequestReview, handleSendToAgent } from './memoryServerDelegate.js'
 import { handleCreateReminder, handleDeleteReminder, handleListReminders, handleUpdateReminder } from './memoryServerReminders.js'
+import {
+  handleAssistantDispatchAsync,
+  handleAssistantSessionArchive,
+  handleAssistantSessionCreate,
+  handleAssistantSessionList,
+  handleAssistantSessionPeek,
+  handleAssistantSessionSendAsync,
+  handleAssistantWorkerCancel,
+  handleAssistantWorkerStatus,
+  isAssistantToolName,
+} from './memoryServerAssistant.js'
 
 function localCliDeps(s: McpMemorySession, identity: ReturnType<typeof extractMcpToolCallIdentity>) {
   return { ...identity, env: s.ctx.env, cwd: s.ctx.cwd, localSession: s.localCli }
@@ -105,6 +116,9 @@ async function handleListTools(s: McpMemorySession) {
   if (isRemoteSwarmEnabled(s.ctx.env) && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
     base = [...base, ...REMOTE_SWARM_TOOLS]
   }
+  if (s.ctx.delegationDepth === 0 && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
+    base = [...base, ...ASSISTANT_MCP_TOOLS]
+  }
   // delegate_wait was only ever exposed for the retired Cursor MCP engine.
   const listed = base.filter((t) => t.name !== 'delegate_wait')
   const policyFiltered = filterAdvisorReadOnlyMcpTools(
@@ -150,7 +164,7 @@ async function handleCallTool(
     // Discovery filtering is not an authorization boundary: an MCP client can
     // still call a hidden tool by name. Reject before any gateway request,
     // persistent write, or delegation starts.
-    if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name))) {
+    if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name) || isAssistantToolName(name))) {
       return toolError(`tool "${name}" is disabled in eval sessions`)
     }
     if (s.ctx.env.OC_TASKBOARD_ENABLED === '0' && TASKBOARD_MCP_TOOLS.has(name)) {
@@ -225,6 +239,22 @@ async function handleCallTool(
       case 'read_board':
       case 'swarm_wait':
         return await handleRemoteSwarmTool(name, args as Record<string, unknown> | undefined, s.ctx.env)
+      case 'assistant_dispatch_async':
+        return await handleAssistantDispatchAsync(s, args)
+      case 'assistant_worker_status':
+        return await handleAssistantWorkerStatus(s, args)
+      case 'assistant_worker_cancel':
+        return await handleAssistantWorkerCancel(s, args)
+      case 'assistant_session_list':
+        return await handleAssistantSessionList(s, args)
+      case 'assistant_session_peek':
+        return await handleAssistantSessionPeek(s, args)
+      case 'assistant_session_create':
+        return await handleAssistantSessionCreate(s, args)
+      case 'assistant_session_send_async':
+        return await handleAssistantSessionSendAsync(s, args)
+      case 'assistant_session_archive':
+        return await handleAssistantSessionArchive(s, args)
       case 'ask_user':
         return await handleAskUser(s, args as any)
       case 'present_options': {

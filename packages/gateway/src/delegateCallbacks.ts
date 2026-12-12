@@ -6,6 +6,7 @@
  * `this.x` reads/writes are unchanged. DelegateCallbacksHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { managedCallback, type AssistantCallbackDelivery } from './assistant/callbackDelivery.js'
 import { clientSessionIsActive } from './routes/clientSessions.js'
 import { isDelegateTerminalState } from '@openclaude/protocol'
 import { appendServerAuthoredMessage } from '@openclaude/storage'
@@ -62,6 +63,7 @@ import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { RunDelegateInput } from './delegatePolicy.js'
 
 export interface DelegateCallbacksHost {
+  assistantRoutesIo?: { delivery?: AssistantCallbackDelivery }
   _acquireSyntheticTurnBarrier: Gateway['_acquireSyntheticTurnBarrier']
   _activeSendToAgentCallbacks: Gateway['_activeSendToAgentCallbacks']
   _armNotifyRetryScheduler: Gateway['_armNotifyRetryScheduler']
@@ -799,14 +801,8 @@ export async function injectSendToAgentCallback(
   })
   const clientMessageId = args.clientMessageId || sendToAgentCallbackClientMessageId(args.jobId)
   const tryOnce = async (): Promise<CronOriginFireResult> => {
-    // Billing parity with cron-origin-inject (2026-09-05): when a master is
-    // reachable the callback turn MUST be admitted by master (admitUserTurn →
-    // turn_dispatches row + billingRequestId) and come back down as a durable
-    // frame. The local dispatchInbound path below builds a frame with no
-    // requestId, so cursorAdapter.finish() never emits external_billing /
-    // durable billing — the parent's callback turn ran for free and
-    // turn_traces had no row (master logged "first-visible record failed").
-    // Only the legacy no-master (standalone) deployment keeps the local path.
+    // Admit via master for durable billing and tracing. Local dispatch lacks a requestId
+    // and is therefore reserved for standalone deployments without a master.
     const masterCfg = readV3CronOriginInjectConfig()
     if (masterCfg) {
       const posted = await postCronOriginInject(
@@ -858,6 +854,8 @@ export async function injectSendToAgentCallback(
       if (!queued) barrier.release()
     }
   }
+  const managed = managedCallback(this.assistantRoutesIo?.delivery, args, origin.sessionKey, tryOnce)
+  if (managed) return managed
   if (args.once) return tryOnce()
   return runBoundedOriginInjectBackoff({
     isShuttingDown: () => this._shuttingDown,

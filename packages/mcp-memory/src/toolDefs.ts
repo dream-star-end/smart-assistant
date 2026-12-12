@@ -780,3 +780,5 @@ export const REMOTE_SWARM_TOOLS = [
     },
   },
 ]
+
+export { ASSISTANT_MCP_TOOLS } from './assistantToolDefs.js'

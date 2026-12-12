@@ -1,3 +1,4 @@
+import { buildAssistantRoutesIo, loadDecisionRouter } from './assistant/runtime.js'
 import { withUserError } from '@openclaude/protocol'
 import { activeSystemHelpAttemptContextFile, getSystemHelpRelay, installSystemHelpRelay } from './systemHelpRelay.js'
 import { resolveGatewayListen } from './gatewayBind.js'
@@ -9,11 +10,7 @@ import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
 import { runSessionPreheat, validateEnginePreheatBody } from './sessionPreheat.js'
 export { runSessionPreheat, validateEnginePreheatBody }
 export type { EnginePreheatBody, EnginePreheatValidation, SessionPreheatHost } from './sessionPreheat.js'
-import type {
-  GatewayFilePolicyPort,
-  LocalExecutionPort,
-  SessionPreheatPort,
-} from './contracts/gatewayPorts.js'
+import type { GatewayFilePolicyPort, LocalExecutionPort, SessionPreheatPort } from './contracts/gatewayPorts.js'
 import type { GatewayHttpIo } from './routes/httpIo.js'
 export { _buildHealthzDeps } from './routes/system.js'
 import type { PreAuthRoutesIo } from './routes/preAuth.js'
@@ -367,6 +364,7 @@ export class Gateway {
       blockingUserInput?: boolean
     }
   >()
+  private readonly assistantRoutesIo: ReturnType<typeof buildAssistantRoutesIo>
   private readonly clientSessionsIo: ClientSessionsHttpIo = buildClientSessionsIo(this)
   private _askUserWaiters = new Map<string, AskUserWaiter>()
   private static readonly PENDING_PERMISSION_TTL_MS = GATEWAY_PENDING_PERMISSION_TTL_MS
@@ -412,6 +410,8 @@ export class Gateway {
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     this.router = new Router(deps.agentsConfig)
     this.sessions = new SessionManager(deps.config)
+    this.assistantRoutesIo = buildAssistantRoutesIo(this, { uid: process.env.OC_USER_ID, port: () => this._resolveToolBrokerGatewayPort(),
+      router: loadDecisionRouter('/home/agent/.openclaude/config/gcli.json'), replay: args => this.injectSendToAgentCallback(args), sendLocal: args => this.trySendToAgentCallbackDispatch(args) })
     this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
     installSystemHelpRelay(this.sessions)
     this.sessions.onCcbTaskNotification = (session, payload) => {
@@ -616,9 +616,9 @@ export class Gateway {
     await disposeStandbyCc5ToolHostPool().catch((err) => {
       this.log.warn('standby cc5 toolhost dispose failed', undefined, err)
     })
-    return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit)
+    this.assistantRoutesIo.delivery?.stop()
+    return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit).finally(() => this.assistantRoutesIo.inbox.close())
   }
-
   // ───────── HTTP ─────────
   private handleHttp(req: IncomingMessage, res: ServerResponse): void { handleHttpImpl.call(this as unknown as GatewayHttpHost, req, res) }
   /** @internal */ _delegateCancelHost(): import('./delegateCancel.js').DelegateCancelHost {

@@ -72,6 +72,43 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: false,
   },
 
+  {
+    label: '/api/assistant/inflight',
+    re: /^\/api\/assistant\/inflight$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/dispatch',
+    re: /^\/api\/assistant\/dispatch$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/workers/:jobId/cancel',
+    re: /^\/api\/assistant\/workers\/[a-zA-Z0-9_-]+\/cancel$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/sessions',
+    re: /^\/api\/assistant\/sessions$/,
+    methods: M('GET', 'POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/sessions/:id/peek',
+    re: /^\/api\/assistant\/sessions\/[a-zA-Z0-9_-]+\/peek$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/sessions/:id/actions',
+    re: /^\/api\/assistant\/sessions\/[a-zA-Z0-9_-]+\/(?:send-async|archive|orchestrator-mode)$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+
   // P0/P1 commercial-safe user-container management APIs. These are host-dangerous
   // only when served by the master singleton; proxied to a user's own container they
   // operate on that user's isolated volume/session state.
