@@ -1094,8 +1094,7 @@ describe("crash/interrupt partial persistence", () => {
   test("capacity failure succeeds within the shared 3-failure circuit and persists one exact paid turn", async () => {
     const captured = makeCapturingSink();
     setV3MasterSinkSingleton(captured.sink);
-    // The same-class breaker (3, transientRetryCircuitBreaker.test.ts) would open
-    // first; this case pins the shared 10-retry budget underneath it.
+    // Isolate the shared five-retry budget from custom breaker overrides.
     const breakerEnv = process.env.OPENCLAUDE_TRANSIENT_BREAKER;
     process.env.OPENCLAUDE_TRANSIENT_BREAKER = "100";
     try {
@@ -1218,11 +1217,10 @@ describe("crash/interrupt partial persistence", () => {
     }
   });
 
-  test("capacity failure stops after ten retries and emits only the terminal error billing", async () => {
+  test("capacity failure stops after five retries and emits only the terminal error billing", async () => {
     const captured = makeCapturingSink();
     setV3MasterSinkSingleton(captured.sink);
-    // The same-class breaker (3, transientRetryCircuitBreaker.test.ts) would open
-    // first; this case pins the shared 10-retry budget underneath it.
+    // Isolate the shared five-retry budget from custom breaker overrides.
     const breakerEnv = process.env.OPENCLAUDE_TRANSIENT_BREAKER;
     process.env.OPENCLAUDE_TRANSIENT_BREAKER = "100";
     try {
@@ -1268,12 +1266,12 @@ describe("crash/interrupt partial persistence", () => {
         requestId,
       );
 
-      assert.equal(submits, 11);
-      assert.deepEqual(runner.submittedInputs, ["finish the task", ...Array(10).fill(TRANSIENT_RETRY_INPUT)]);
+      assert.equal(submits, 6);
+      assert.deepEqual(runner.submittedInputs, ["finish the task", ...Array(5).fill(TRANSIENT_RETRY_INPUT)]);
       assert.equal(captured.payloads.length, 1);
       const payload = captured.payloads[0]!;
       assert.equal(payload.errorCode, "model_capacity");
-      assert.equal(payload.engineBilling?.engineSessionId, `oceng-${"11".repeat(48)}`);
+      assert.equal(payload.engineBilling?.engineSessionId, `oceng-${"6".repeat(48)}`);
       assert.equal(events.filter((event) => event.kind === "codex_billing").length, 1);
       assert.equal(events.filter((event) => event.kind === "error").length, 1);
       assert.deepEqual(session._durableDelegateEngineBillings, [payload.engineBilling]);
@@ -1603,7 +1601,7 @@ describe("crash/interrupt partial persistence", () => {
       assert.ok(events.some((event) =>
         event.kind === "turn_status" && typeof event.status === "object" &&
         event.status?.status === "retrying" && event.status.retry.attempt === 1 &&
-        event.status.retry.max === 10
+        event.status.retry.max === 5
       ));
       assert.equal(events.filter((event) => event.kind === "error").length, 0);
       assert.equal(captured.payloads.length, 1);
@@ -5507,7 +5505,9 @@ for (const succeedsAfter of [4, Number.POSITIVE_INFINITY]) {
     setV3MasterSinkSingleton(captured.sink);
     try {
       const sm = new SessionManager(makeConfigStub());
-      (sm as unknown as { _transientRetryDelayMs: () => number })._transientRetryDelayMs = () => 0;
+      const delay = (sm as unknown as { _transientRetryDelayMs: (n: number) => number });
+      assert.deepEqual([0, 1, 4].map(n => delay._transientRetryDelayMs(n)), [30_000, 30_000, 30_000]);
+      delay._transientRetryDelayMs = () => 0;
       let submits = 0;
       const runner = new FakeCcbRunner(r => {
         submits++;
@@ -5521,7 +5521,7 @@ for (const succeedsAfter of [4, Number.POSITIVE_INFINITY]) {
       const events: SessionStreamEvent[] = [];
       await sm.submit(session, 'finish', e => events.push(e));
       const retries = events.filter(e => e.kind === 'turn_status' && typeof e.status === 'object' && e.status?.status === 'retrying');
-      assert.equal(submits, succeedsAfter === Number.POSITIVE_INFINITY ? 11 : 5);
+      assert.equal(submits, succeedsAfter === Number.POSITIVE_INFINITY ? 6 : 5);
       assert.equal(retries.length, submits - 1);
       assert.deepEqual(runner.submittedInputs, ['finish', ...Array(submits - 1).fill(TRANSIENT_RETRY_INPUT)]);
       assert.equal(captured.payloads.length, 1);

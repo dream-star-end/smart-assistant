@@ -6840,6 +6840,36 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
     });
   });
 
+  for (const spent of [4, 5]) {
+    maybe(`OCV5-1215 durable recovery shares gateway budget after ${spent} retries`, async () => {
+      const sessionId = `s-retry-budget-${spent}`;
+      const root = `cm-retry-budget-${spent}`;
+      const admission = await backend.admitUserTurn(admitInput({
+        sessionId, clientMessageId: root, billingRequestId: `brq-${root}`,
+        message: {
+          id: root, role: "user", text: "resume", ts: 1,
+          _routing: { model: "gpt-5.6-sol", effortLevel: null, teamMode: false },
+        } as MessageLike & { id: string },
+      }));
+      assert.equal(admission.kind, "admitted");
+      await stageAndFinalize(CUSER, buildTape({
+        sessionId, agentId: "main", turnIndex: 1, status: "crashed",
+        turnKey: String(spent).repeat(64), clientMessageId: root,
+        text: "temporary upstream failure", errorCode: "rate_limited",
+        createdAt: 1_783_950_200_000, usage: { inputTokens: 0, outputTokens: 0 },
+        runtimeEvents: [{
+          ordinal: 1, observedAt: 1_783_950_200_001, source: "gateway",
+          payload: { type: "retry_status", code: "TRANSIENT_RETRY", rootClientMessageId: root, attempt: spent, max: 10 },
+        }],
+      }));
+      const jobs = await pool.query(
+        "SELECT semantic_recovery_attempt FROM turn_recovery_jobs WHERE user_id=$1 AND session_id=$2",
+        [UID, sessionId],
+      );
+      assert.deepEqual(jobs.rows.map(row => row.semantic_recovery_attempt), spent === 4 ? [5] : []);
+    });
+  }
+
   maybe("finalize schedules completed-error checkpoint despite uncertain Bash outcome", async () => {
     const sessionId = "s-dd-recovery-completed-auto";
     const sourceClientMessageId = "cm-dd-recovery-completed-auto-source";
@@ -6906,8 +6936,9 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
       error_code: string;
       semantic_recovery_attempt: number;
       request_json: Record<string, unknown>;
+      next_attempt_at: Date;
     }>(
-      `SELECT recovery_mode,error_code,semantic_recovery_attempt,request_json
+      `SELECT recovery_mode,error_code,semantic_recovery_attempt,request_json,next_attempt_at
          FROM turn_recovery_jobs
         WHERE user_id=$1 AND session_id=$2 AND source_client_message_id=$3`,
       [UID, sessionId, sourceClientMessageId],
@@ -6924,11 +6955,13 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
     assert.doesNotMatch(request.content?.text ?? "", /deploy\.sh/);
     // INC-20261019-RECOVERABLE-ERROR-RED-CARD: a cold browser reads recovery
     // authority in the same timeline snapshot, before the child is admitted.
+    const retryAt = jobs.rows[0]!.next_attempt_at.getTime();
+    assert.ok(retryAt > Date.now() + 20_000 && retryAt <= Date.now() + 30_000);
     const expected = [{
       sourceClientMessageId, rootClientMessageId: sourceClientMessageId,
       clientMessageId: jobs.rows[0]!.request_json.clientMessageId,
       errorCode: "upstream_failed", mode: "checkpoint", attempt: 1,
-      retryStatus: automaticRetryStatus("scheduled", 1, 10),
+      retryStatus: automaticRetryStatus("scheduled", 1, 5, retryAt),
     }];
     const full = await backend.getClientSession(sessionId, CUSER, { view: "timeline" });
     assert.ok((full?.messages as MessageLike[]).some((row) =>
@@ -6947,7 +6980,7 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
       const snapshot = await backend.getClientSessionPartial(sessionId, CUSER, 0, { view: "timeline" });
       assert.deepEqual(snapshot?.automaticRecoveries,
         ["leased", "sent", "forwarded"].includes(status)
-          ? expected.map((entry) => ({ ...entry, retryStatus: automaticRetryStatus(status === "forwarded" ? "running" : "scheduled", 1, 10) }))
+          ? expected.map((entry) => ({ ...entry, retryStatus: automaticRetryStatus(status === "forwarded" ? "running" : "scheduled", 1, 5) }))
           : [], status);
       assert.ok((snapshot?.messages as MessageLike[]).some((row) => row._clientMessageId === sourceClientMessageId && row._errorCode),
         "the source terminal stays immutable while the recovery job changes");
@@ -6998,8 +7031,8 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
       createdAt: 1_783_950_150_000,
       usage: { inputTokens: 6, outputTokens: 872 },
     }));
-    const jobs = await pool.query<{ recovery_mode: string; semantic_recovery_attempt: number; request_json: Record<string, unknown> }>(
-      `SELECT recovery_mode,semantic_recovery_attempt,request_json
+    const jobs = await pool.query<{ recovery_mode: string; semantic_recovery_attempt: number; request_json: Record<string, unknown>; next_attempt_at: Date }>(
+      `SELECT recovery_mode,semantic_recovery_attempt,request_json,next_attempt_at
          FROM turn_recovery_jobs
         WHERE user_id=$1 AND session_id=$2 AND source_client_message_id=$3`,
       [UID, sessionId, sourceClientMessageId],
@@ -7013,7 +7046,7 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
     assert.equal(recovery.max, 10);
     assert.equal(recovery.retryLimit, undefined);
     const snapshot = await backend.getClientSession(sessionId, CUSER, { view: "timeline" });
-    assert.deepEqual(snapshot?.automaticRecoveries?.[0]?.retryStatus, automaticRetryStatus("scheduled", 1, 3),
+    assert.deepEqual(snapshot?.automaticRecoveries?.[0]?.retryStatus, automaticRetryStatus("scheduled", 1, 3, jobs.rows[0]!.next_attempt_at.getTime()),
       "actual settled-tools retry budget is 3 while legacy max remains 10");
   });
 
@@ -7190,6 +7223,11 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
       }],
     }));
 
+    const early = await claimDueRecoveryJobs(pool, {
+      userId: UID, ownerId: "master-before-retry", leaseMs: 120_000, limit: 20,
+    });
+    assert.ok(!early.some((candidate) => candidate.sessionId === sessionId));
+    await pool.query("UPDATE turn_recovery_jobs SET next_attempt_at=NOW() WHERE session_id=$1 AND user_id=$2", [sessionId, UID]);
     const claimed = await claimDueRecoveryJobs(pool, {
       userId: UID,
       ownerId: "master-silent-test",

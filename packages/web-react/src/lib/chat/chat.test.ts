@@ -520,6 +520,12 @@ function callUsageFrame(over: AnyFrame): Parameters<typeof applyCallUsage>[1] {
 }
 
 describe("applyTurnStatus retrying 判别联合", () => {
+  test("OCV5-1215: gateway retry uses real scheduled count and deadline, not legacy max", () => {
+    const s = sess();
+    const retryAt = Date.now() + 30_000;
+    applyTurnStatus(s, turnStatusFrame({ status: "retrying", retry: { attempt: 4, max: 5, delayMs: 30_000, retryAt } }));
+    expect(s._turnStatus).toMatchObject({ retryStatus: { state: "scheduled", attempt: 4, maxAttempts: 5, retryAt } });
+  });
   test("status=retrying → _turnStatus 建模为 {kind,attempt,max,retryAt}", () => {
     const s = sess();
     const retryAt = Date.now() + 5000;
@@ -7768,6 +7774,30 @@ describe("ChatSocket deferred terminal error (master 自动恢复裁决,红卡�
     expect(session._sendingInFlight).toBe(false);
     expect(session._deferredTerminalErrorClientMessageId).toBeUndefined();
     expect(errorCards(session)).toHaveLength(0);
+    sock.stop();
+  });
+
+  test("OCV5-1215: no browser resend or premature error during the server wait; Stop fences the root", () => {
+    const { sock, ws, session, user } = deferredErrorFixture("s-retry-deadline");
+    const retryAt = Date.now() + 30_000;
+    const sends = () => ws.sent.filter(raw => JSON.parse(raw).type === "inbound.message").length;
+    const initial = sends();
+    ws.onmessage?.({ data: JSON.stringify({
+      type: "sys.recovery_decision", peer: { id: session.id, kind: "dm" },
+      sourceClientMessageId: user.id, errorCode: "rate_limited", scheduled: true,
+      rootClientMessageId: user.id, mode: "checkpoint", attempt: 1, max: 10,
+      retryStatus: { state: "scheduled", attempt: 1, maxAttempts: 5, retryAt },
+    }) });
+    expect(session._automaticRetryStatus?.status).toMatchObject({ retryAt, maxAttempts: 5 });
+    vi.advanceTimersByTime(31_000);
+    expect(session._sendingInFlight).toBe(true);
+    expect(errorCards(session)).toHaveLength(0);
+    expect(sends()).toBe(initial);
+    sock.stopTurn(session.id);
+    vi.advanceTimersByTime(60_000);
+    expect(session._sendingInFlight).toBe(false);
+    expect(session._cancelledAutomaticRecoveryIds?.[user.id]).toBe(true);
+    expect(sends()).toBe(initial);
     sock.stop();
   });
 

@@ -1353,6 +1353,7 @@ export const RetryStatus = Type.Object({
   state: Type.Union(['scheduled', 'running', 'paused', 'exhausted', 'declined'].map(s => Type.Literal(s))),
   attempt: Type.Optional(Type.Integer({ minimum: 0 })),
   maxAttempts: Type.Optional(Type.Integer({ minimum: 1 })),
+  retryAt: Type.Optional(Type.Integer({ minimum: 0 })),
   message: Type.String(),
   actions: Type.Array(Type.String()),
 })

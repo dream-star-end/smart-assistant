@@ -6,6 +6,7 @@ export function automaticRetryStatus(
   state: AutomaticRetryStatus['state'],
   attempt?: number,
   maxAttempts?: number,
+  retryAt?: number,
 ): AutomaticRetryStatus {
   const hasAttempt = Number.isSafeInteger(attempt) && attempt! >= 0
   const hasMax = Number.isSafeInteger(maxAttempts) && maxAttempts! > 0 &&
@@ -21,6 +22,7 @@ export function automaticRetryStatus(
   }
   return {
     state,
+    ...(state === 'scheduled' && Number.isSafeInteger(retryAt) && retryAt! > 0 ? { retryAt } : {}),
     ...(hasAttempt ? { attempt } : {}),
     ...(hasMax ? { maxAttempts } : {}),
     message: messages[state],

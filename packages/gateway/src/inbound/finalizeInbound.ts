@@ -4,7 +4,7 @@
  */
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
-  AUTOMATIC_TURN_RETRY_MAX,
+  AUTOMATIC_TURN_RETRY_LIMIT,
   type freezeGrokExecutionDescriptor,
   type OutboundMessage,
 } from '@openclaude/protocol'
@@ -38,14 +38,14 @@ function buildAutomaticRetryState(
           ? inboundRecovery.rootClientMessageId
           : inboundRecovery.sourceClientMessageId,
       attempt: 'attempt' in inboundRecovery ? inboundRecovery.attempt : 1,
-      max: AUTOMATIC_TURN_RETRY_MAX,
+      max: AUTOMATIC_TURN_RETRY_LIMIT,
     }
   }
   if (safeClientMessageId) {
     return {
       rootClientMessageId: safeClientMessageId,
       attempt: 0,
-      max: AUTOMATIC_TURN_RETRY_MAX,
+      max: AUTOMATIC_TURN_RETRY_LIMIT,
     }
   }
   return undefined

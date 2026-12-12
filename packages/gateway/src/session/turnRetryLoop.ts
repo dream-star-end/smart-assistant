@@ -2,7 +2,7 @@
  * Logical turn reservation, inbox activation, and automatic retry loop
  * extracted from `runOneTurnWithRetry`.
  */
-import { AUTOMATIC_TURN_RETRY_MAX, type GrokExecutionDescriptor } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,
   recordTurnDispatchRunning,
@@ -366,7 +366,7 @@ async function handleTransientBackoffRetry(args: {
       errorClass,
       deps.resolveTransientBreakerThreshold(),
     )
-    if (breaker.open && errorClass !== 'rate_limited') {
+    if (breaker.open) {
       log.warn('transient retry circuit open', {
         sessionKey: session.sessionKey, errorClass, consecutive: breaker.consecutive,
         attempt: loop.retryState.attempt, ...(traceId ? { traceId } : {}),
@@ -442,7 +442,7 @@ function createRetryLoopState(
     retryState: automaticRetryState ?? {
       rootClientMessageId: clientMessageId ?? session.sessionKey,
       attempt: 0,
-      max: AUTOMATIC_TURN_RETRY_MAX,
+      max: AUTOMATIC_TURN_RETRY_LIMIT,
     },
     phantomRetryUsed: false,
     retryInput: userTextOrBlocks,
@@ -475,7 +475,7 @@ function createRetryStatusEmitter(
         code,
         rootClientMessageId: loop.retryState.rootClientMessageId,
         attempt: loop.retryState.attempt,
-        max: loop.retryState.max,
+        max: AUTOMATIC_TURN_RETRY_MAX,
       },
     })
     onEvent({
@@ -516,7 +516,7 @@ export async function executeTurnWithRetryLoop(args: {
   })
   if (!reserved) return
   const loop = createRetryLoopState(session, args.userTextOrBlocks, args.clientMessageId, args.automaticRetryState)
-  const canRetry = (): boolean => !session.runner.executionBackend && loop.retryState.attempt < loop.retryState.max
+  const canRetry = (): boolean => !session.runner.executionBackend && loop.retryState.attempt < Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)
   const emitRetryStatus = createRetryStatusEmitter(session, loop, onEvent, canRetry)
   const clearRetryStatus = (): void => onEvent({ kind: 'turn_status', status: null })
   const cancelCtx: RetryLoopCancelContext = {

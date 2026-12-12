@@ -17,15 +17,15 @@ function freshState(): AutomaticRetryState {
 }
 
 describe('advanceTransientBreaker', () => {
-  it('opens after 3 consecutive upstream_failed', () => {
+  it('explicit threshold opens after 3 consecutive upstream_failed', () => {
     const state = freshState()
-    const first = advanceTransientBreaker(state, 'upstream_failed', TRANSIENT_SAME_CLASS_BREAKER)
+    const first = advanceTransientBreaker(state, 'upstream_failed', 3)
     assert.equal(first.open, false)
     assert.equal(first.consecutive, 1)
-    const second = advanceTransientBreaker(state, 'upstream_failed', TRANSIENT_SAME_CLASS_BREAKER)
+    const second = advanceTransientBreaker(state, 'upstream_failed', 3)
     assert.equal(second.open, false)
     assert.equal(second.consecutive, 2)
-    const third = advanceTransientBreaker(state, 'upstream_failed', TRANSIENT_SAME_CLASS_BREAKER)
+    const third = advanceTransientBreaker(state, 'upstream_failed', 3)
     assert.equal(third.open, true)
     assert.equal(third.consecutive, 3)
     assert.equal(state.consecutiveSameClass, 3)
@@ -34,8 +34,8 @@ describe('advanceTransientBreaker', () => {
 
   it('resets when the error class changes', () => {
     const state = freshState()
-    assert.equal(advanceTransientBreaker(state, 'upstream_failed', TRANSIENT_SAME_CLASS_BREAKER).open, false)
-    assert.equal(advanceTransientBreaker(state, 'upstream_failed', TRANSIENT_SAME_CLASS_BREAKER).open, false)
+    assert.equal(advanceTransientBreaker(state, 'upstream_failed', 3).open, false)
+    assert.equal(advanceTransientBreaker(state, 'upstream_failed', 3).open, false)
     const switched = advanceTransientBreaker(state, 'rate_limited', TRANSIENT_SAME_CLASS_BREAKER)
     assert.equal(switched.open, false)
     assert.equal(switched.consecutive, 1)
@@ -63,7 +63,7 @@ describe('resolveTransientBreakerThreshold', () => {
     assert.equal(third.consecutive, 3)
   })
 
-  it('falls back to 3 for missing or illegal env', () => {
+  it('falls back to original plus five retries for missing or illegal env', () => {
     assert.equal(resolveTransientBreakerThreshold({}), TRANSIENT_SAME_CLASS_BREAKER)
     assert.equal(
       resolveTransientBreakerThreshold({ OPENCLAUDE_TRANSIENT_BREAKER: 'nope' }),
@@ -81,6 +81,6 @@ describe('resolveTransientBreakerThreshold', () => {
       resolveTransientBreakerThreshold({ OPENCLAUDE_TRANSIENT_BREAKER: '' }),
       TRANSIENT_SAME_CLASS_BREAKER,
     )
-    assert.equal(TRANSIENT_SAME_CLASS_BREAKER, 3)
+    assert.equal(TRANSIENT_SAME_CLASS_BREAKER, 6)
   })
 })

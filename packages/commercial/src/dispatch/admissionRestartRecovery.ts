@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import {
-  AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId, isCollaborationMode,
+  AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId, isCollaborationMode,
   sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload, turnRecoveryAttemptIdentity, type DispatchRequestContent,
 } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
@@ -148,7 +148,7 @@ export async function recoverAdmissionAfterRestart(pool: Pool, dispatchId: strin
         AND (root_client_message_id=$3 OR (root_client_message_id IS NULL AND created_at >= $4)) LIMIT 1`,
       [row.userId.toString(), row.sessionId, next.root, row.admittedAt],
     )
-    if (!stopped.rowCount && next.attempt <= AUTOMATIC_TURN_RETRY_MAX) {
+    if (!stopped.rowCount && next.attempt <= AUTOMATIC_TURN_RETRY_LIMIT) {
       const identity = turnRecoveryAttemptIdentity(row.sessionId, next.root, next.attempt)
       const content = request.content as Record<string, unknown>
       request.content = { ...content, recovery: {
@@ -175,7 +175,7 @@ export async function recoverAdmissionAfterRestart(pool: Pool, dispatchId: strin
         tapeSha256: proofDigest,
       })
     }
-    if (inserted || next.attempt > AUTOMATIC_TURN_RETRY_MAX) {
+    if (inserted || next.attempt > AUTOMATIC_TURN_RETRY_LIMIT) {
       // Retire only the exact proven rejected delivery. Root/Stop locks make
       // retirement and successor publication one atomic handoff. Completed /
       // interrupted is delivery settlement, not a claim the user's task ended.

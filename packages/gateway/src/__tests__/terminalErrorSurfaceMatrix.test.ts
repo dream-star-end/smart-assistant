@@ -47,8 +47,7 @@ import { readClassifiedErrorCodes } from './helpers/classifiedErrorCodes.js'
 
 // ── 期望决策表(每个引擎可产出的 errorClass 都必须在此回答"该不该自动重试")──────
 //
-// attempts = 用户这一条消息实际发生的引擎尝试次数(1 = 不重试;同类瞬时故障被
-// same-class breaker 截到 3 = 初次 + 2 次自动重试后熔断,见 TRANSIENT_SAME_CLASS_BREAKER)。
+// attempts = 用户这一条消息实际发生的引擎尝试次数(1 = 不重试;瞬时故障统一为初次 + 最多 5 次自动重试)。
 // 这张表是**声明**,不是从实现读的镜子:改了实现的重试集合而不改这里
 // 就会红,改了这里则两种投递形态必须同时满足 —— 两处判定漂移由此暴露。
 interface Scenario {
@@ -79,18 +78,18 @@ const SCENARIOS: readonly Scenario[] = [
   {
     code: 'rate_limited',
     sample: '429 Too Many Requests',
-    attempts: 11,
+    attempts: 6,
     persistEngineClass: true,
-    why: '429 透明自动续跑,遵守共享预算：首次加最多10次重试；5xx仍保留三次熔断',
+    why: '429 透明自动续跑,遵守共享预算：首次加最多 5 次重试',
   },
   {
     code: 'model_capacity',
     // OCV5-407: the real Codex text. It also says "try a different model",
     // which used to send it to model_not_available (no retry, red card).
     sample: 'Selected model is at capacity. Please try a different model.',
-    attempts: 3,
-    persistEngineClass: false,
-    why: '#229 本体仍自动重试容量故障;同类连续 3 次后熔断并引导换引擎',
+    attempts: 6,
+    persistEngineClass: true,
+    why: '#229 本体仍自动重试容量故障;共享 5 次重试耗尽后停止并引导换引擎',
   },
   {
     code: 'model_not_available',
@@ -101,23 +100,23 @@ const SCENARIOS: readonly Scenario[] = [
   {
     code: 'upstream_failed',
     sample: 'Anthropic returned 502 Bad Gateway',
-    attempts: 3,
-    persistEngineClass: false,
-    why: '上游 5xx 属瞬时故障,同类连续 3 次后熔断,避免空烧重试风暴',
+    attempts: 6,
+    persistEngineClass: true,
+    why: '上游 5xx 属瞬时故障,共享 5 次重试耗尽后停止,避免空烧重试风暴',
   },
   {
     code: 'upstream_timeout',
     sample: 'Request timed out after 30s (UPSTREAM_TIMEOUT)',
-    attempts: 3,
-    persistEngineClass: false,
-    why: '上游超时属瞬时故障,同类连续 3 次后熔断',
+    attempts: 6,
+    persistEngineClass: true,
+    why: '上游超时属瞬时故障,共享 5 次重试耗尽后停止',
   },
   {
     code: 'network_error',
     sample: 'getaddrinfo ENOTFOUND api.anthropic.com',
-    attempts: 3,
-    persistEngineClass: false,
-    why: '网络传输故障属瞬时故障,同类连续 3 次后熔断',
+    attempts: 6,
+    persistEngineClass: true,
+    why: '网络传输故障属瞬时故障,共享 5 次重试耗尽后停止',
   },
   {
     code: 'insufficient_credits',

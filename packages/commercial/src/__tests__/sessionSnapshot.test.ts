@@ -57,7 +57,7 @@ before(async () => {
       tool_use_id text,tool_name text,input_json jsonb,expires_at timestamptz,status text,created_at timestamptz DEFAULT now());
     CREATE TABLE turn_control_requests(user_id bigint,session_id text,kind text,status text,root_client_message_id text,created_at timestamptz);
     CREATE TABLE turn_recovery_jobs(job_id bigserial PRIMARY KEY,user_id bigint,session_id text,status text,
-      semantic_recovery_attempt int,request_json jsonb,created_at timestamptz DEFAULT now());
+      semantic_recovery_attempt int,request_json jsonb,next_attempt_at timestamptz,created_at timestamptz DEFAULT now());
   `)
 })
 after(async () => {
@@ -218,14 +218,16 @@ describe('PG session snapshot transport contract', () => {
   for (const status of ['queued', 'leased', 'sent', 'forwarded']) {
     test(`${status} recovery survives reconnect and suppresses the interrupted parent verdict`, async () => {
       await db.query("UPDATE turn_dispatches SET status='terminal',outcome='interrupted',terminal_at=now()")
-      await db.query(`INSERT INTO turn_recovery_jobs(user_id,session_id,status,semantic_recovery_attempt,request_json)
-        VALUES(3,$1,$2,2,'{"_automaticRecoveryRetryLimit":3}')`, [sessionId, status])
+      const due = new Date(Date.now() + 30_000)
+      await db.query(`INSERT INTO turn_recovery_jobs(user_id,session_id,status,semantic_recovery_attempt,request_json,next_attempt_at)
+        VALUES(3,$1,$2,2,'{"_automaticRecoveryRetryLimit":3}',$3)`, [sessionId, status, due])
       const snapshot = (await readSessionSnapshot(pool, '3', sessionId, { clientMessageId: cmid }))!
       assert.equal(snapshot.dispatch?.status, 'terminal')
       assert.equal(snapshot.reconcile, null)
       assert.deepEqual(snapshot.recovery, {
         status, attempt: 2, maxAttempts: 3,
         retryStatus: {
+          ...(status === 'queued' ? { retryAt: due.getTime() } : {}),
           state: status === 'forwarded' ? 'running' : 'scheduled', attempt: 2, maxAttempts: 3,
           message: status === 'forwarded' ? '正在自动重试（2/3）。' : '正在等待自动重试（2/3），请稍候。', actions: [],
         },

@@ -1,4 +1,4 @@
-import { AUTOMATIC_TURN_RETRY_MAX, assessTurnRecoveryTape, maxAutomaticTurnRetryAttempt, normalizeTurnErrorCode, shouldPauseSilentAutomaticRecovery, supportsAutomaticTurnRecovery, turnRecoveryAttemptIdentity, turnRecoveryIdentity } from "@openclaude/protocol/turnErrorTaxonomy";
+import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, assessTurnRecoveryTape, maxAutomaticTurnRetryAttempt, normalizeTurnErrorCode, shouldPauseSilentAutomaticRecovery, supportsAutomaticTurnRecovery, turnRecoveryAttemptIdentity, turnRecoveryIdentity } from "@openclaude/protocol/turnErrorTaxonomy";
 import { collabModeToSwarmMode, collabModeToTeamMode, type CollaborationMode } from "@openclaude/protocol/collaboration";
 import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
@@ -183,7 +183,7 @@ export function automaticTurnRecoveryTarget(
       currentAttempt,
       records: durableRows,
     }) ||
-    currentAttempt >= AUTOMATIC_TURN_RETRY_MAX
+    currentAttempt >= AUTOMATIC_TURN_RETRY_LIMIT
   ) {
     return undefined;
   }

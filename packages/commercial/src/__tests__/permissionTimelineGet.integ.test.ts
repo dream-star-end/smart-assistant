@@ -102,6 +102,7 @@ before(async () => {
       error_code TEXT NOT NULL,
       recovery_mode TEXT NOT NULL,
       semantic_recovery_attempt INTEGER NOT NULL,
+      next_attempt_at TIMESTAMPTZ,
       status TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
