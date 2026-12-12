@@ -1534,6 +1534,71 @@ echo "merged #1401"`,
     assert.equal(f.sqlVal(`SELECT COUNT(*) FROM event WHERE subject_id='${lid}' AND event='pr-automerge-relocked';`), '1')
   })
 
+  // The status hook executes after the worker snapshots waiting rows but before
+  // it receives the API response. Use the real CLI + SQLite, not timing sleeps.
+  for (const race of ['drift', 'clean', 'ci', 'merged', 'promotion', 'aba', 'merge-rejected'] as const) {
+    test(`OCV5-1222: relock during ${race} discards the old poll without losing the subscription`, async (t) => {
+      const f = await createPrFixture(t)
+      const h1 = 'a'.repeat(40)
+      const h2 = 'b'.repeat(40)
+      const session = 'agent:main:webchat:dm:sess_relock'
+      const args = ['register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--pr', '1222',
+        '--auto-merge', '--ticket', 'OCV5-1222']
+      const open = (sha: string, state = 'clean') => ({
+        number: 1222, state: 'open', merged: false, merged_at: null, draft: false, mergeable: true,
+        mergeable_state: state, base: { ref: 'feat/v5-aurora-rewrite' }, head: { ref: 'feat/relock', sha },
+      })
+      f.setPr(1222, open(h1))
+      const r = await f.runCli([...args, '--lock-head', h1], { OC_SESSION_KEY: session })
+      assert.equal(r.status, 0, r.stderr)
+      const id = f.sqlVal('SELECT id FROM pr_lease WHERE want_pr=1222;')
+      const intent = () => f.sqlVal(`SELECT json_extract(result_json,'$.prAutoMerge.intentId') FROM pr_lease WHERE id='${id}'`)
+      const before = intent()
+      if (race === 'drift') {
+        // The deployed CLI had no intentId. Its existing row must also be protected.
+        f.sqlVal(`UPDATE pr_lease SET result_json=json_remove(result_json,'$.prAutoMerge.intentId') WHERE id='${id}'`)
+      }
+      const relock = (sha: string) => {
+        const file = join(f.dir, sha + '.json')
+        writeFileSync(file, JSON.stringify(open(sha)))
+        return `OC_SESSION_KEY=${q(session)} OC_V5_LEASE_PR_STATUS_CMD=${q('cat ' + q(file))} bash ${q(LEASE_CLI)} ${args.join(' ')} --lock-head ${sha} >/dev/null 2>&1`
+      }
+      const wanted = race === 'aba' ? h1 : h2
+      const hook = ['set -eu', relock(h2), ...(race === 'aba' ? [relock(h1)] : [])].join('\n')
+      const mergeSha = race === 'promotion' ? f.pushCommit('stale merge', 'docs/old.md') : f.c0
+      f.setPr(1222, race === 'merged' || race === 'promotion'
+        ? { ...open(h1), state: 'closed', merged: true, merged_at: '2026-12-12T12:00:00Z', merge_commit_sha: mergeSha }
+        : open(race === 'drift' ? h2 : h1, race === 'ci' ? 'blocked' : 'clean'))
+      if (race === 'merge-rejected') {
+        f.setPrMergeHook(1222, hook + '\necho "Head branch was modified" >&2; exit 1')
+      } else {
+        f.setPrHook(1222, hook)
+      }
+      f.setCiStatus('failed\tv5-ci=failure')
+      const tick = await f.runWorker({ OC_V5_LEASE_PR_QUERY_TIMEOUT_SEC: '20' })
+      assert.equal(tick.status, 0, tick.stderr)
+      assert.equal(f.sqlVal(`SELECT COUNT(*) FROM event WHERE subject_id='${id}' AND event='pr-automerge-relocked'`),
+        race === 'aba' ? '2' : '1', tick.stderr)
+      assert.equal(f.sqlVal(`SELECT status, json_extract(result_json,'$.prAutoMerge.lockedHeadSha'),
+        poll_attempts, last_error, last_poll_at FROM pr_lease WHERE id='${id}'`), `waiting|${wanted}|0||`)
+      assert.equal(f.sqlVal(`SELECT COUNT(*) FROM lease WHERE id='${id}'`), '0')
+      assert.equal(f.sqlVal(`SELECT COUNT(*) FROM outbox WHERE lease_id='${id}'`), '0')
+      assert.equal(f.sessionDeliveries.length, 0)
+      assert.ok(intent() && intent() !== before, 'relock must change the intent even on A → B → A')
+      assert.equal(f.mergeCalls().length, race === 'merge-rejected' ? 1 : 0)
+      assert.deepEqual(f.deployStarts(), [])
+      if (race === 'drift') {
+        f.setPr(1222, open(h2)) // remove the hook; only the next poll can act on H2
+        const current = intent()
+        assert.equal((await f.runCli([...args, '--lock-head', h2], { OC_SESSION_KEY: session })).status, 0)
+        assert.equal(intent(), current, 'same-head registration must be idempotent')
+        assert.equal((await f.runWorker()).status, 0)
+        assert.equal(f.mergeCalls().length, 1)
+        assert.equal(f.mergeCalls()[0]!.split(' ')[1], h2)
+      }
+    })
+  }
+
   test('16. Anti-TOCTOU: headSha drift after registration fails closed with 0 merge calls and notifies session', async (t) => {
     const f = await createPrFixture(t)
     const h1 = 'd'.repeat(40)

@@ -284,12 +284,15 @@ cmd_register() {
     local id now receipt selected_id inserted upgraded_full upgraded_am relocked_am pr_am_json="" pr_am_sql_json="{}" pr_draft_json="false"
     [[ "$pr_draft" == "true" ]] && pr_draft_json="true"
     id="$(lease_new_id ls)"; now="$(lease_now)"
+    # Fresh nonce for each enable/relock, including A→B→A within one second.
+    # Idempotent same-head registrations leave the stored intent untouched.
     if (( pr_auto_merge_req == 1 )); then
       pr_am_json="$(jq -cn \
+        --arg intentId "$id" \
         --arg lockedSha "$pr_head_sha" \
         --arg method "$pr_merge_method" \
         --arg requestedAt "$now" \
-        '{schema:1,enabled:true,lockedHeadSha:$lockedSha,mergeMethod:$method,deleteBranch:true,requestedAt:$requestedAt}')" || lease_die 'prAutoMerge metadata 创建失败'
+        '{schema:1,enabled:true,intentId:$intentId,lockedHeadSha:$lockedSha,mergeMethod:$method,deleteBranch:true,requestedAt:$requestedAt}')" || lease_die 'prAutoMerge metadata 创建失败'
       pr_am_sql_json="$pr_am_json"
       result_meta="$(jq -cn \
         --argjson prNum "$pr_num" \

@@ -342,22 +342,24 @@ pr_lease_callback_target() { # <pr_lease_id> → 打印 "kind\ttarget"
 # 同 lease_outbox_sql，但当 target_kind='session' 且指定 session_id_like 时，
 # 若该 session 已存在匹配该模式的 pending/delivered outbox（即使属于同会话另一条旧 lease_id），
 # 则不再重复插入，防止按 (session_key, tip/hour) 维度的重复唤醒。
-lease_outbox_deduped_sql() { # <db-key> <lease_id> <kind> <target_kind> <target> <body> [session_id_like]
+lease_outbox_deduped_sql() { # <db-key> <lease_id> <kind> <target_kind> <target> <body> [session_id_like] [after-update]
   local key="$1" lid="$2" kind="$3" tkind="$4" target="$5" body="$6" dedupe_like="${7:-}"
-  local tid
+  local tid guard='1'
+  # Optional transaction-local CAS: insert only if the preceding UPDATE won.
+  [[ "${8:-}" != after-update ]] || guard='changes()=1'
   tid="$(lease_transport_id "$key")"
-  if [[ "$tkind" == "session" && -n "$dedupe_like" ]]; then
+  if [[ "$tkind" == "session" && -n "$dedupe_like" ]] || [[ "$guard" != 1 ]]; then
     printf "INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
 SELECT '%s','%s','%s','%s','%s','%s','%s','pending',0,strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ','now'),
        strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ','now','+%d seconds'),'%s'
- WHERE NOT EXISTS (
+ WHERE $guard AND NOT EXISTS (
    SELECT 1 FROM outbox
-    WHERE target_kind='session' AND target='%s' AND id LIKE '%s'
+    WHERE '%s'='session' AND target_kind='session' AND target='%s' AND id LIKE '%s'
       AND status IN ('pending','delivered')
  );" \
       "$(lease_q "$key")" "$tid" "$(lease_q "$lid")" "$(lease_q "$kind")" "$(lease_q "$tkind")" \
       "$(lease_q "$target")" "$(lease_q "$body")" "$LEASE_NOTIFY_DEADLINE_SECONDS" "$(lease_now)" \
-      "$(lease_q "$target")" "$(lease_q "$dedupe_like")"
+      "$(lease_q "$tkind")" "$(lease_q "$target")" "$(lease_q "$dedupe_like")"
   else
     lease_outbox_sql "$key" "$lid" "$kind" "$tkind" "$target" "$body"
   fi
