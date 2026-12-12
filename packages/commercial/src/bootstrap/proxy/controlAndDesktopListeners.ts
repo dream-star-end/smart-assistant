@@ -5,6 +5,12 @@ import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node
 import { listEnabledGroupsForModel } from "../../account-pool/groups.js";
 import { getPhase6AccountUuidEnforce, getSessionPinMode } from "../../admin/runtimeFlags.js";
 import { probeMasterCc5RemoteRelayReadiness } from "../../agent-sandbox/cc5Runtime.js";
+import {
+  assertCurrentMatches,
+  resolvePlatformBundleMount,
+} from "../../agent-sandbox/platformBundle.js";
+import { SupervisorError } from "../../agent-sandbox/types.js";
+import type { V3RuntimeTuple } from "../../agent-sandbox/v3RuntimeTupleTypes.js";
 import { makeDesktopIdentityStrategy } from "../../auth/desktopIdentity.js";
 import { stubMailer } from "../../auth/mail.js";
 import { authorityKeyringProvider } from "../../billing/modelCatalogRuntime.js";
@@ -15,7 +21,11 @@ import {
   privatePortForSlot,
   type ControlListener,
 } from "../../deploy/controlListener.js";
-import { handleCutoverControlRequest } from "../../deploy/cutoverReadiness.js";
+import {
+  handleCutoverControlRequest,
+  type PlatformBundleRefreshResult,
+  type PlatformBundleSnapshot,
+} from "../../deploy/cutoverReadiness.js";
 import type { LeadershipStatus } from "../../deploy/leaderLease.js";
 import { handleSlotRelayRequest } from "../../deploy/slotRelay.js";
 import { getDesktopFlagSnapshot } from "../../desktop/flags.js";
@@ -166,6 +176,67 @@ export function startDesktopTlsListenerInBackground(args: {
   });
 }
 
+export function createPlatformBundleControlHooks(args: {
+  getRuntimeTuple?: () => V3RuntimeTuple | undefined;
+  env?: NodeJS.ProcessEnv;
+}): {
+  getPlatformBundleSnapshot: () => PlatformBundleSnapshot;
+  refreshPlatformBundle: (bundlePath: string) => PlatformBundleRefreshResult;
+} {
+  return {
+    getPlatformBundleSnapshot: (): PlatformBundleSnapshot => {
+      const tuple = args.getRuntimeTuple?.();
+      return {
+        bundlePath: tuple?.bundlePath ?? null,
+        bundleResolvedPath: tuple?.bundleResolvedPath ?? null,
+        bundleRev: tuple?.bundleRev ?? null,
+        bootHash: tuple?.bootHash ?? null,
+      };
+    },
+    refreshPlatformBundle: (bundlePath: string): PlatformBundleRefreshResult => {
+      const tuple = args.getRuntimeTuple?.();
+      const platformRoot = tuple?.platformRoot?.trim();
+      const existingBundlePath = tuple?.bundlePath?.trim();
+      if (!tuple || !platformRoot || !existingBundlePath) {
+        throw new SupervisorError(
+          "PlatformBundleInvalid",
+          "platform bundle hot-refresh requires an active runtimeTuple with bundle axis and platformRoot configured",
+        );
+      }
+      const resolved = resolvePlatformBundleMount(bundlePath, {
+        ancestorRoot: platformRoot,
+        platformRoot,
+      });
+      assertCurrentMatches(platformRoot, bundlePath);
+
+      const previousBundleRev = tuple.bundleRev ?? null;
+      tuple.bundlePath = bundlePath;
+      tuple.bundleResolvedPath = resolved.resolvedPath;
+      tuple.bundleRev = resolved.bundleRev;
+      tuple.bootHash = resolved.bootHash;
+      process.env.OC_PLATFORM_BUNDLE = bundlePath;
+      if (args.env && args.env !== process.env) {
+        args.env.OC_PLATFORM_BUNDLE = bundlePath;
+      }
+      // eslint-disable-next-line no-console
+      console.log("[commercial] v5 platform bundle hot-refreshed", {
+        bundlePath,
+        bundleResolvedPath: resolved.resolvedPath,
+        bundleRev: resolved.bundleRev,
+        bootHash: resolved.bootHash,
+        previousBundleRev,
+      });
+      return {
+        bundlePath,
+        bundleResolvedPath: resolved.resolvedPath,
+        bundleRev: resolved.bundleRev,
+        bootHash: resolved.bootHash,
+        previousBundleRev,
+      };
+    },
+  };
+}
+
 export async function startInternalControlAndProxyListener(args: {
   deps: InternalProxyBootstrapDeps;
   internalProxyHandler: AnthropicProxyHandler;
@@ -178,6 +249,10 @@ export async function startInternalControlAndProxyListener(args: {
 }> {
   const { deps, internalProxyHandler, dispatchInternal, onControlListenerCreated } = args;
   let controlListener: ControlListener | undefined;
+  const platformBundleHooks = createPlatformBundleControlHooks({
+    getRuntimeTuple: deps.getRuntimeTuple,
+    env: deps.env,
+  });
 
   const currentLeadership = (): LeadershipStatus =>
     deps.leaderLease
@@ -286,6 +361,8 @@ export async function startInternalControlAndProxyListener(args: {
         getContainerLinkEnabled: () => deps.getCronOriginBridge()?.containerLinkEnabled === true,
         probeRemoteRelayReadiness: () =>
           probeMasterCc5RemoteRelayReadiness(deps.cc5RuntimeRef.current),
+        getPlatformBundleSnapshot: platformBundleHooks.getPlatformBundleSnapshot,
+        refreshPlatformBundle: platformBundleHooks.refreshPlatformBundle,
       })
     ) {
       return;

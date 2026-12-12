@@ -408,7 +408,7 @@ export interface RuntimeStaleResult {
 }
 
 /**
- * desired runtime 三元组(makeV3EnsureRunning 闭包 setup 或 idleSweep tick 时从 deps.runtimeTuple 派生)。
+ * desired runtime 三元组(ensureRunning 或 idleSweep tick 时从 deps.runtimeTuple 动态派生)。
  * 纯字符串派生,无 IO —— bootHash/imageId 直取,release 取 releasePath 的 basename。
  * 昂贵的 bundle 全量校验在 index.ts 启动期做,这里只消费其结果。
  */
@@ -773,8 +773,6 @@ export function makeV3EnsureRunning(
   const applyV5StalePolicy = options.runtimeChannelForTest
     ? options.runtimeChannelForTest === "v5"
     : isV5Channel();
-  // desired runtime 三元组:闭包 setup 时一次性算出(纯字符串派生,无 IO)。
-  const desiredRuntime = deriveDesiredRuntime(deps);
   const clock = options.now ?? Date.now;
   const healthzSelfHeal = new V3HealthzSelfHealTracker(options.healthzSelfHeal);
 
@@ -839,6 +837,8 @@ export function makeV3EnsureRunning(
 
     // runtime 滚动回收(plan §1.4):image_id / release / boot_hash 任一 != desired 视作过期,
     // v5 经 drain 三闸确认无在途工作后落 (2b) stopAndRemove + 新版重建。
+    // 动态从 deps.runtimeTuple 派生(纯字符串派生,无 IO),使原地热刷新的新 bundle bootHash 立即生效。
+    const desiredRuntime = deriveDesiredRuntime(deps);
     const runtimeStale = status
       ? computeRuntimeStale(status, deps, desiredRuntime)
       : { stale: false, reasons: [] as string[] };

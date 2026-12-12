@@ -14,9 +14,12 @@ import {
   DEPLOY_REFRESH_DESIRED_PATH,
   DRAIN_WS_PATH,
   handleCutoverControlRequest,
+  REFRESH_PLATFORM_BUNDLE_PATH,
   rejectIfCutoverFencing,
   type CutoverControlDeps,
+  type PlatformBundleSnapshot,
 } from "../deploy/cutoverReadiness.js";
+import { SupervisorError } from "../agent-sandbox/types.js";
 import type { DesiredSnapshot } from "../deploy/deployState.js";
 import { ContainerLinkControls } from "../ws/containerLinkControls.js";
 import { hashSecret } from "../auth/containerIdentity.js";
@@ -556,11 +559,13 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
     assert.equal(capProbe.json.fenceTtlSupported, true);
     assert.equal(capProbe.json.fenceEpochSupported, true);
     assert.equal(capProbe.json.inFlightTrackerV2, true);
+    assert.equal(capProbe.json.platformBundleRefreshSupported, false);
     assert.deepEqual(capProbe.json.capabilities, {
       fenceOwnerSupported: true,
       fenceTtlSupported: true,
       fenceEpochSupported: true,
       inFlightTrackerV2: true,
+      platformBundleRefreshSupported: false,
     });
 
     const conflict = await httpJson(
@@ -1281,5 +1286,237 @@ test("C8: media-generation result download never leaks activeMedia when client d
   } finally {
     tracker.reset();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 activation guard, 501 unsupported, and preserves state on failure", async () => {
+  assert.equal(REFRESH_PLATFORM_BUNDLE_PATH, "/internal/v5/refresh-platform-bundle");
+
+  let secret: string | undefined = "bundle-refresh-secret";
+  let bundleState: PlatformBundleSnapshot = {
+    bundlePath: "/var/lib/openclaude-v5/platform/bundles/aaaaaaaaaaaa",
+    bundleResolvedPath: "/var/lib/openclaude-v5/platform/bundles/aaaaaaaaaaaa",
+    bundleRev: "aaaaaaaaaaaa",
+    bootHash: "111111111111",
+  };
+  let refreshSupported = false;
+  let refreshCalls = 0;
+  let nextError: Error | null = null;
+
+  const deps: CutoverControlDeps = {
+    slot: "B",
+    get secret() {
+      return secret;
+    },
+    verifySecret: (a, b) => a === b,
+    getLeadership: () => ({ state: "standby", slot: "B", generation: 7, leasePid: null }),
+    getControlListener: () => ({
+      status: () => ({ privateBound: true, vipBound: false, vipDesired: false }),
+      isVipOwner: () => false,
+    }),
+    getPlatformBundleSnapshot: () => ({ ...bundleState }),
+    get refreshPlatformBundle() {
+      if (!refreshSupported) return undefined;
+      return (bundlePath: string) => {
+        refreshCalls += 1;
+        if (nextError) throw nextError;
+        const previousBundleRev = bundleState.bundleRev;
+        const rev = bundlePath.split("/").filter(Boolean).pop() ?? "bbbbbbbbbbbb";
+        bundleState = {
+          bundlePath,
+          bundleResolvedPath: bundlePath,
+          bundleRev: rev,
+          bootHash: "222222222222",
+        };
+        return {
+          bundlePath,
+          bundleResolvedPath: bundlePath,
+          bundleRev: rev,
+          bootHash: "222222222222",
+          previousBundleRev,
+        };
+      };
+    },
+  };
+
+  const server = createServer((req, res) => {
+    if (!handleCutoverControlRequest(req, res, deps)) {
+      res.statusCode = 404;
+      res.end("{}");
+    }
+  });
+  const port = await listen(server);
+  const authHeaders = {
+    "x-oc-egress-secret": "bundle-refresh-secret",
+    "content-type": "application/json",
+  };
+
+  try {
+    // 1. Auth & method enforcement
+    const unauth = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      { "content-type": "application/json" },
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    );
+    assert.equal(unauth.status, 401);
+    assert.equal(unauth.json.error, "UNAUTHORIZED");
+
+    const badSecret = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      { "x-oc-egress-secret": "wrong", "content-type": "application/json" },
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    );
+    assert.equal(badSecret.status, 401);
+    assert.equal(badSecret.json.error, "UNAUTHORIZED");
+
+    const wrongMethod = await httpJson(port, "GET", REFRESH_PLATFORM_BUNDLE_PATH, {
+      "x-oc-egress-secret": "bundle-refresh-secret",
+    });
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.json.error, "METHOD_NOT_ALLOWED");
+
+    secret = undefined;
+    const unsetSecret = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      authHeaders,
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    );
+    assert.equal(unsetSecret.status, 503);
+    assert.equal(unsetSecret.json.error, "EGRESS_SECRET_UNSET");
+    secret = "bundle-refresh-secret";
+
+    // 2. Unsupported (501) + capabilities=1 reports false + snapshot fields present
+    const capUnsupported = await httpJson(port, "GET", `${CUTOVER_READINESS_PATH}?capabilities=1`, {
+      "x-oc-egress-secret": "bundle-refresh-secret",
+    });
+    assert.equal(capUnsupported.status, 200);
+    assert.equal(capUnsupported.json.platformBundleRev, "aaaaaaaaaaaa");
+    assert.equal(capUnsupported.json.platformBundleBootHash, "111111111111");
+    assert.equal(capUnsupported.json.platformBundleRefreshSupported, false);
+    assert.equal(
+      (capUnsupported.json.capabilities as Record<string, unknown>).platformBundleRefreshSupported,
+      false,
+    );
+
+    const unsupportedRes = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      authHeaders,
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    );
+    assert.equal(unsupportedRes.status, 501);
+    assert.deepEqual(unsupportedRes.json, {
+      ok: false,
+      error: "PLATFORM_BUNDLE_REFRESH_UNSUPPORTED",
+    });
+
+    // 3. Enable refresh support -> capabilities=1 reports true
+    refreshSupported = true;
+    const capSupported = await httpJson(port, "GET", `${CUTOVER_READINESS_PATH}?capabilities=1`, {
+      "x-oc-egress-secret": "bundle-refresh-secret",
+    });
+    assert.equal(capSupported.status, 200);
+    assert.equal(capSupported.json.platformBundleRefreshSupported, true);
+    assert.equal(
+      (capSupported.json.capabilities as Record<string, unknown>).platformBundleRefreshSupported,
+      true,
+    );
+
+    // 4. Invalid bundlePath inputs -> 400 INVALID_BUNDLE_PATH without calling refreshPlatformBundle
+    const invalidBodies = [
+      "{not-json",
+      JSON.stringify({}),
+      JSON.stringify({ bundlePath: 123 }),
+      JSON.stringify({ bundlePath: "" }),
+      JSON.stringify({ bundlePath: "/" }),
+      JSON.stringify({ bundlePath: "bundles/bbbbbbbbbbbb" }),
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbb\u0000bbbb" }),
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbb\nbbbb" }),
+      JSON.stringify({ bundlePath: " /var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    ];
+    for (const rawBody of invalidBodies) {
+      const badRes = await httpJson(
+        port,
+        "POST",
+        REFRESH_PLATFORM_BUNDLE_PATH,
+        authHeaders,
+        rawBody,
+      );
+      assert.equal(badRes.status, 400, `expected 400 for body ${rawBody}`);
+      assert.deepEqual(badRes.json, { ok: false, error: "INVALID_BUNDLE_PATH" });
+    }
+    assert.equal(refreshCalls, 0);
+
+    // 5. SupervisorError("RuntimeActivationInProgress") -> 409, state untouched
+    nextError = new SupervisorError(
+      "RuntimeActivationInProgress",
+      "platform current symlink still points to bundles/aaaaaaaaaaaa",
+    );
+    const conflictRes = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      authHeaders,
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    );
+    assert.equal(conflictRes.status, 409);
+    assert.equal(conflictRes.json.ok, false);
+    assert.equal(conflictRes.json.error, "RuntimeActivationInProgress");
+    assert.match(String(conflictRes.json.message), /aaaaaaaaaaaa/);
+    assert.equal(bundleState.bundleRev, "aaaaaaaaaaaa");
+    assert.equal(bundleState.bootHash, "111111111111");
+
+    // 6. Other validation error (PlatformBundleInvalid) -> 400, state untouched
+    nextError = new SupervisorError("PlatformBundleInvalid", "sha256 mismatch for entrypoint.ts");
+    const invalidBundleRes = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      authHeaders,
+      JSON.stringify({ bundlePath: "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb" }),
+    );
+    assert.equal(invalidBundleRes.status, 400);
+    assert.equal(invalidBundleRes.json.ok, false);
+    assert.equal(invalidBundleRes.json.error, "PlatformBundleInvalid");
+    assert.match(String(invalidBundleRes.json.message), /sha256 mismatch/);
+    assert.equal(bundleState.bundleRev, "aaaaaaaaaaaa");
+    assert.equal(bundleState.bootHash, "111111111111");
+
+    // 7. Successful hot-refresh -> 200 + readiness reflects new rev and bootHash
+    nextError = null;
+    const targetPath = "/var/lib/openclaude-v5/platform/bundles/bbbbbbbbbbbb";
+    const okRes = await httpJson(
+      port,
+      "POST",
+      REFRESH_PLATFORM_BUNDLE_PATH,
+      authHeaders,
+      JSON.stringify({ bundlePath: targetPath }),
+    );
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(okRes.json, {
+      ok: true,
+      slot: "B",
+      bundlePath: targetPath,
+      bundleResolvedPath: targetPath,
+      bundleRev: "bbbbbbbbbbbb",
+      bootHash: "222222222222",
+      previousBundleRev: "aaaaaaaaaaaa",
+    });
+
+    const readyAfter = await httpJson(port, "GET", CUTOVER_READINESS_PATH, {
+      "x-oc-egress-secret": "bundle-refresh-secret",
+    });
+    assert.equal(readyAfter.status, 200);
+    assert.equal(readyAfter.json.platformBundleRev, "bbbbbbbbbbbb");
+    assert.equal(readyAfter.json.platformBundleBootHash, "222222222222");
+  } finally {
+    await close(server);
   }
 });

@@ -89,6 +89,7 @@ export function createInternalProxyModule(args: {
         getArtifactBlobStore: () => ctx.artifactBlobStore,
         getCronOriginBridge: () => ctx.cronOriginBridgeRef,
         getSystemActions: () => ctx.systemActions,
+        getRuntimeTuple: () => ctx.v3Deps?.runtimeTuple,
         setDesktopTlsClose: (fn) => {
           ctx.desktopTlsClose = fn;
         },

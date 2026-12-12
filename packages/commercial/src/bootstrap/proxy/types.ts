@@ -8,6 +8,7 @@ import type { AccountHealthTracker } from "../../account-pool/health.js";
 import type { AccountScheduler } from "../../account-pool/scheduler.js";
 import type { LocalCasArtifactBlobStore } from "../../agent-sandbox/artifactBlobStore.js";
 import type { createMasterCc5Runtime } from "../../agent-sandbox/cc5Runtime.js";
+import type { V3RuntimeTuple } from "../../agent-sandbox/v3RuntimeTupleTypes.js";
 import type { createPgIdentityRepo } from "../../auth/containerIdentity.js";
 import type { makeLoadUserModelAuthz } from "../../auth/userModelAuthz.js";
 import type { AdvisorCodexSelectorDecision } from "../../billing/advisorCodexAdmitRoute.js";
@@ -120,6 +121,7 @@ export interface InternalProxyBootstrapDeps {
   getArtifactBlobStore?: () => LocalCasArtifactBlobStore | undefined;
   getCronOriginBridge: () => UserChatBridgeHandler | null;
   getSystemActions: () => ReturnType<typeof assembleSystemActions> | undefined;
+  getRuntimeTuple?: () => V3RuntimeTuple | undefined;
   setDesktopTlsClose: (fn: () => Promise<void>) => void;
   setSeedPlatformAgentsForLeadership: (fn: () => Promise<void>) => void;
   setStopStudioOrchestrator: (fn: (() => Promise<void>) | undefined) => void;

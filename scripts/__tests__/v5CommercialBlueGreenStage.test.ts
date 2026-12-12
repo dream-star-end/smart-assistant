@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -2013,5 +2013,894 @@ deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
     assert.match(rbExitLog, /ROLLBACK_HARD_EXIT:N=1/)
     assert.match(rbExitLog, /RECOVERY_REQUIRED:.*master rollback failed/)
     assert.doesNotMatch(rbExitLog, /PG_EGRESS_ROLLED_BACK:/)
+  })
+
+  test('dual-slot platform bundle (hc_bundle=1): routes standalone & joint --egress bundle deploys, fails closed on precheck violations, enforces exact Step 5 -> hot-refresh -> Step 6 -> joint history -> egress order, and rolls back / reconciles on failure or crash', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-bundle-dual-'))
+    tempDirs.push(dir)
+    const oldRev = 'aaaaaaaaaaaa'
+    const newRev = 'bbbbbbbbbbbb'
+    const platformRoot = path.join(dir, 'platform')
+    const oldBundle = path.join(platformRoot, 'bundles', oldRev)
+    const newBundle = path.join(platformRoot, 'bundles', newRev)
+    await mkdir(oldBundle, { recursive: true })
+    await mkdir(newBundle, { recursive: true })
+    await writeFile(path.join(oldBundle, 'MANIFEST.json'), JSON.stringify({ schemaVersion: 1, digest: oldRev }) + '\n')
+    await writeFile(path.join(newBundle, 'MANIFEST.json'), JSON.stringify({ schemaVersion: 1, digest: newRev }) + '\n')
+    await symlink(`bundles/${oldRev}`, path.join(platformRoot, 'current'))
+
+    const relOld = path.join(dir, 'rel-old')
+    const relNew = path.join(dir, 'rel-new')
+    const relNoRefresh = path.join(dir, 'rel-no-refresh')
+    for (const rel of [relOld, relNew, relNoRefresh]) {
+      const deployDir = path.join(rel, 'deploy', 'v5')
+      await mkdir(deployDir, { recursive: true })
+      await writeFile(path.join(deployDir, 'openclaude-v5-egress.service'), '[Unit]\n')
+      await writeFile(path.join(deployDir, 'openclaude-v5-egress@.service'), '[Unit]\n')
+      await writeFile(path.join(deployDir, 'openclaude-v5-egress@.socket'), '[Socket]\n')
+      await writeFile(path.join(deployDir, '99-openclaude-v5-egress.sysctl.conf'), 'net.ipv4.tcp_migrate_req=1\n')
+      await mkdir(path.join(rel, 'packages/web-react/dist'), { recursive: true })
+      await writeFile(
+        path.join(rel, 'packages/web-react/dist/index.html'),
+        '<meta name="oc-build" content="abcdef123456">',
+      )
+      await mkdir(path.join(rel, 'packages/commercial/src/deploy'), { recursive: true })
+    }
+    await writeFile(
+      path.join(relOld, 'packages/commercial/src/deploy/cutoverReadiness.ts'),
+      "export const REFRESH_PLATFORM_BUNDLE_PATH = '/internal/v5/refresh-platform-bundle'\n",
+    )
+    await writeFile(
+      path.join(relNew, 'packages/commercial/src/deploy/cutoverReadiness.ts'),
+      "export const REFRESH_PLATFORM_BUNDLE_PATH = '/internal/v5/refresh-platform-bundle'\n",
+    )
+    await writeFile(
+      path.join(relNoRefresh, 'packages/commercial/src/deploy/cutoverReadiness.ts'),
+      '// legacy cutoverReadiness without bundle refresh endpoint\n',
+    )
+
+    const envFile = path.join(dir, 'commercial-v5.env')
+    const histFile = path.join(dir, 'runtime-tuple.history')
+    const remoteLibFile = path.join(dir, 'v5-runtime-release-lib.sh')
+    const transFile = path.join(dir, '.dual-slot-bundle-transition.json')
+    const remoteFenceState = path.join(dir, '.cutover-fence.state')
+    const prewarmState = path.join(dir, '.prewarm-only.state')
+    const writeInitialEnv = async () => {
+      await writeFile(
+        envFile,
+        [
+          'OC_EGRESS_SECRET=p2b-test-secret-555',
+          'OC_RUNTIME_IMAGE=openclaude/runtime:v5-slim',
+          'OC_RUNTIME_IMAGE_ID=sha256:1111222233334444',
+          'OC_RUNTIME_RELEASE=/var/lib/openclaude-v5/runtime-releases/rel-rt-keep',
+          `OC_PLATFORM_BUNDLE=${oldBundle}`,
+          '',
+        ].join('\n'),
+      )
+    }
+    await writeInitialEnv()
+
+    const fakeBin = path.join(dir, 'bin')
+    await mkdir(fakeBin, { recursive: true })
+    await writeFile(
+      path.join(fakeBin, 'ssh'),
+      '#!/usr/bin/env bash\nset -euo pipefail\nshift\nexec sh -c "$*"\n',
+    )
+    await chmod(path.join(fakeBin, 'ssh'), 0o755)
+    await writeFile(
+      path.join(fakeBin, 'systemctl'),
+      '#!/usr/bin/env bash\nset -euo pipefail\nif [[ "${1:-}" == "is-active" ]]; then echo "inactive"; exit 0; fi\nexit 0\n',
+    )
+    await chmod(path.join(fakeBin, 'systemctl'), 0o755)
+    await writeFile(path.join(fakeBin, 'sysctl'), '#!/usr/bin/env bash\necho 1\n')
+    await chmod(path.join(fakeBin, 'sysctl'), 0o755)
+
+    // ── 1) Positive routing: hc_bundle=1 bundle changed (standalone & joint --egress) + unchanged resets CHANGE=0 ──
+    const routeStubs = `
+export PATH='${fakeBin}':"$PATH"
+DRY=0; KL_HOST=fake
+V5_ENV='${envFile}'; OC_HOTCFG_PLATFORM_ROOT='${platformRoot}'; OC_HOTCFG_HISTORY='${histFile}'; HOTCFG_REMOTE_LIB='${remoteLibFile}'
+DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service
+CAPTURED_EGRESS_PREDECESSOR='${relOld}'
+assert_overrides_no_remove_keys() { :; }
+assert_no_rollout_in_progress() { :; }
+resolve_active_lane() { ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service; }
+assert_bluegreen_layout() { :; }
+assert_target_runtime_image_ready() { :; }
+bg_current_release() { echo '${relOld}'; }
+egress_running_cwd() { echo '${relOld}'; }
+egress_slots_remote() { echo "openclaude-v5-egress@A.service 23456 ${relOld}"; }
+assert_release_marker() { :; }
+assert_runtime_channel_column() { :; }
+build_release() { BUILT_RELEASE='${relNew}'; }
+prepare_live_baseline_safety() { :; }
+knowledge_planet_plugin_advisory_gate() { KP_PLUGIN_PROMOTE=0; }
+weibo_plugin_advisory_gate() { WB_PLUGIN_PROMOTE=0; }
+hotcfg_bundle_axis_on() { return 0; }
+hotcfg_release_axis_on() { return 1; }
+build_platform_bundle() { BUILT_BUNDLE_REV='${newRev}'; }
+sync_assets_to_pool() { :; }
+ds_load() { DS_phase=stable; DS_active_slot=A; DS_active_release='${relOld}'; DS_previous_active_release=''; DS_generation=50; return 0; }
+ds_exec() {
+  local sql; sql="$(cat)"
+  if [[ "$sql" == *"to_regclass('public.flow_media_jobs')"* ]]; then echo 'flow_media_jobs'
+  elif [[ "$sql" == *"to_regclass('public.release_egress_transitions')"* ]]; then echo 'release_egress_transitions'
+  else echo 0
+  fi
+}
+assert_direct_turn_timeline_pair() { return 0; }
+assert_web_storage_rollback_transition() { return 0; }
+capability_matrix_preflight() { return 0; }
+slot_priv_control_call() {
+  printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"capabilities":{"inFlightTrackerV2":true,"platformBundleRefreshSupported":true},"activeFlow":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$1"
+}
+`
+    for (const cliArgs of ['--with-dist', '--with-dist --egress']) {
+      const rTrace = path.join(dir, `bundle-route-${cliArgs.includes('egress') ? 'egress' : 'plain'}.trace`)
+      const rRes = runBash(`
+set -euo pipefail
+set -- ${cliArgs}
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${routeStubs}
+deploy_dual_slot_graceful_cutover() {
+  printf 'DUAL_BUNDLE:change=%s:old=%s:new=%s:egress=%s:hc=%s\n' \
+    "$COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE" "$COMMERCIAL_BUNDLE_DUAL_SLOT_OLD_REV" "$COMMERCIAL_BUNDLE_DUAL_SLOT_NEW_REV" "$RESTART_EGRESS" "$4" >> '${rTrace}'
+  return 0
+}
+commercial_wait_for_cutover_idle() { printf 'FORBIDDEN_SINGLE_SLOT\n' >> '${rTrace}'; return 99; }
+deploy
+`)
+      assert.equal(rRes.status, 0, rRes.stderr || rRes.stdout)
+      const out = await readFile(rTrace, 'utf8')
+      const wantEgress = cliArgs.includes('--egress') ? '1' : '0'
+      assert.match(out, new RegExp(`DUAL_BUNDLE:change=1:old=${oldRev}:new=${newRev}:egress=${wantEgress}:hc=1`))
+      assert.doesNotMatch(out, /FORBIDDEN_SINGLE_SLOT/)
+    }
+
+    // Unchanged bundle with hc_bundle=1 keeps COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE=0 and still enters dual-slot
+    const unchTrace = path.join(dir, 'bundle-unchanged.trace')
+    const unchRes = runBash(`
+set -euo pipefail
+set -- --with-dist
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${routeStubs}
+build_platform_bundle() { BUILT_BUNDLE_REV='${oldRev}'; }
+deploy_dual_slot_graceful_cutover() {
+  printf 'UNCHANGED_BUNDLE:change=%s\n' "$COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE" >> '${unchTrace}'
+  return 0
+}
+commercial_wait_for_cutover_idle() { return 99; }
+deploy
+`)
+    assert.equal(unchRes.status, 0, unchRes.stderr || unchRes.stdout)
+    assert.match(await readFile(unchTrace, 'utf8'), /UNCHANGED_BUNDLE:change=0/)
+
+    // ── 2) Fail-closed fallbacks to single-slot commercial_wait_for_cutover_idle ──
+    const bundleFallbacks: Array<{
+      name: string
+      setup?: () => Promise<void>
+      teardown?: () => Promise<void>
+      extra: string
+    }> = [
+      {
+        name: 'target-missing-refresh-endpoint',
+        extra: `build_release() { BUILT_RELEASE='${relNoRefresh}'; }`,
+      },
+      {
+        name: 'current-symlink-drift',
+        setup: async () => {
+          await rm(path.join(platformRoot, 'current'), { force: true })
+          await symlink('bundles/cccccccccccc', path.join(platformRoot, 'current'))
+        },
+        teardown: async () => {
+          await rm(path.join(platformRoot, 'current'), { force: true })
+          await symlink(`bundles/${oldRev}`, path.join(platformRoot, 'current'))
+        },
+        extra: '',
+      },
+      {
+        name: 'unresolved-applying-transition',
+        setup: async () => {
+          await writeFile(transFile, JSON.stringify({ schemaVersion: 1, status: 'applying', generation: 49 }) + '\n')
+        },
+        teardown: async () => {
+          await rm(transFile, { force: true })
+        },
+        extra: '',
+      },
+      {
+        name: 'unresolved-applied-transition',
+        setup: async () => {
+          await writeFile(transFile, JSON.stringify({ schemaVersion: 1, status: 'applied', generation: 49 }) + '\n')
+        },
+        teardown: async () => {
+          await rm(transFile, { force: true })
+        },
+        extra: '',
+      },
+      {
+        name: 'invalid-bundle-rev',
+        extra: `build_platform_bundle() { BUILT_BUNDLE_REV='not-12-hex!!'; }`,
+      },
+      {
+        name: 'missing-new-manifest',
+        extra: `build_platform_bundle() { BUILT_BUNDLE_REV='dddddddddddd'; }`,
+      },
+      {
+        name: 'hc-release-changed',
+        extra: `
+hotcfg_release_axis_on() { return 0; }
+build_runtime_release() { BUILT_RUNTIME_RELEASE='/var/lib/openclaude-v5/runtime-releases/rel-rt-CHANGED'; RUNTIME_IMAGE_ID='sha256:1111222233334444'; }
+`,
+      },
+    ]
+
+    for (const tc of bundleFallbacks) {
+      if (tc.setup) await tc.setup()
+      try {
+        const fbTrace = path.join(dir, `bundle-fb-${tc.name}.trace`)
+        const fbRes = runBash(`
+set -euo pipefail
+set -- --with-dist
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${routeStubs}
+${tc.extra}
+deploy_dual_slot_graceful_cutover() { printf 'UNEXPECTED_DUAL\n' >> '${fbTrace}'; return 98; }
+commercial_wait_for_cutover_idle() { printf 'FELL_BACK:change=%s\n' "$COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE" >> '${fbTrace}'; return 44; }
+deploy
+`)
+        assert.equal(fbRes.status, 44, `${tc.name} expected fallback rc=44, got ${fbRes.status}: ${fbRes.stderr}`)
+        const tr = await readFile(fbTrace, 'utf8')
+        assert.match(tr, /FELL_BACK:change=0/, `${tc.name} must reset change=0 and fall back to single-slot`)
+        assert.doesNotMatch(tr, /UNEXPECTED_DUAL/)
+      } finally {
+        if (tc.teardown) await tc.teardown()
+      }
+    }
+
+    // ── 3) Full end-to-end orchestration order (verify -> register -> Step 5 -> apply before smoke/MFC -> Step 7 -> commit history before egress) ──
+    const { tracker: oldSlotTracker, privPort: oldPrivPort } = await startRealOldSlotControlServer({
+      slot: 'A',
+      onRequest: (method, url) => {
+        if (activeTraceFile) appendFileSync(activeTraceFile, `OLD_HTTP:${method}:${url}\n`)
+      },
+    })
+
+    let activeTraceFile = ''
+    let candRefreshShouldFail = false
+    let candRefreshSupported = true
+    let refreshedInMemoryRev = oldRev
+    const candTracker = createCutoverInFlightTracker()
+    const candServer = createServer((req, res) => {
+      const method = req.method ?? 'GET'
+      const url = req.url ?? ''
+      if (activeTraceFile) appendFileSync(activeTraceFile, `CAND_HTTP:${method}:${url}\n`)
+      if (url === '/healthz') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            ok: true,
+            channel: 'v5',
+            slot: 'B',
+            leadership: { state: 'leader', slot: 'B' },
+            vip: 'owner',
+          }),
+        )
+        return
+      }
+      if (url === '/internal/v5/control-probe') {
+        if (req.headers['x-oc-egress-secret'] !== 'p2b-test-secret-555') {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: false, error: 'UNAUTHORIZED' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, slot: 'B' }))
+        return
+      }
+      if (url.startsWith('/internal/v5/cutover-readiness')) {
+        if (req.headers['x-oc-egress-secret'] !== 'p2b-test-secret-555') {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: false, error: 'UNAUTHORIZED' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            ok: true,
+            slot: 'B',
+            fencing: candTracker.isFencing(),
+            fenceOwnerSupported: true,
+            fenceTtlSupported: true,
+            inFlightTrackerV2: true,
+            platformBundleRefreshSupported: candRefreshSupported,
+            platformBundleRev: refreshedInMemoryRev,
+            capabilities: {
+              inFlightTrackerV2: true,
+              platformBundleRefreshSupported: candRefreshSupported,
+            },
+            activeFlow: 0,
+            activeTurnDispatches: 0,
+            nonSurvivableInFlight: 0,
+            activeBrowserWs: 0,
+          }),
+        )
+        return
+      }
+      if (url === '/internal/v5/cutover-fence' && method === 'POST') {
+        let raw = ''
+        req.on('data', (c) => {
+          raw += String(c)
+        })
+        req.on('end', () => {
+          const parsed = JSON.parse(raw || '{}')
+          if (parsed.enabled) {
+            candTracker.setFencing(true, { ownerId: parsed.ownerId ?? 'abort', ttlMs: parsed.ttlMs ?? 60_000 })
+          } else {
+            candTracker.reset()
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              ok: true,
+              slot: 'B',
+              fencing: candTracker.isFencing(),
+              ownerId: parsed.ownerId ?? '',
+              fenceOwnerId: parsed.ownerId ?? '',
+            }),
+          )
+        })
+        return
+      }
+      if (url === '/internal/v5/refresh-platform-bundle' && method === 'POST') {
+        if (req.headers['x-oc-egress-secret'] !== 'p2b-test-secret-555') {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: false, error: 'UNAUTHORIZED' }))
+          return
+        }
+        let raw = ''
+        req.on('data', (c) => {
+          raw += String(c)
+        })
+        req.on('end', async () => {
+          const parsed = JSON.parse(raw || '{}')
+          const curTarget = await readlink(path.join(platformRoot, 'current'))
+          const envNow = await readFile(envFile, 'utf8')
+          if (activeTraceFile) {
+            appendFileSync(
+              activeTraceFile,
+              `REFRESH_HANDLER:bundlePath=${parsed.bundlePath}:current=${curTarget}:envHasNew=${envNow.includes(`OC_PLATFORM_BUNDLE=${newBundle}`)}\n`,
+            )
+          }
+          if (candRefreshShouldFail || curTarget !== `bundles/${newRev}` || parsed.bundlePath !== newBundle) {
+            res.writeHead(409, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ ok: false, error: 'RuntimeActivationInProgress' }))
+            return
+          }
+          refreshedInMemoryRev = newRev
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              ok: true,
+              slot: 'B',
+              bundlePath: newBundle,
+              bundleRev: newRev,
+              bootHash: 'boot-hash-new',
+            }),
+          )
+        })
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, slot: 'B' }))
+    })
+    await new Promise<void>((resolve) => candServer.listen(0, '127.0.0.1', resolve))
+    const candPrivPort = (candServer.address() as AddressInfo).port
+    closeables.push(() => new Promise<void>((resolve) => candServer.close(() => resolve())))
+
+    const buildFullOrchScript = (tracePath: string, extraOverrides = '') => `
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; WITH_DIST=1; RESTART_EGRESS=1
+V5_ENV='${envFile}'; OC_HOTCFG_PLATFORM_ROOT='${platformRoot}'; OC_HOTCFG_HISTORY='${histFile}'; HOTCFG_REMOTE_LIB='${remoteLibFile}'
+DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+PREWARM_ONLY_STATE_FILE='${prewarmState}'
+MUTATION_DEPLOY_ID='dep-bundle-e2e'; OP='op-bundle-e2e'
+ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service
+ACTIVE_STATE_LOADED=1
+DS_phase=stable; DS_active_slot=A; DS_active_release='${relOld}'; DS_previous_active_release=''; DS_generation=60; DS_transition_step=0; DS_lock_version=5
+KEEP_OLD_STANDBY_SEC=900; OC_V5_CUTOVER_DRAIN_WAIT_SEC=10; OC_V5_CUTOVER_DRAIN_POLL_SEC=1
+BUILT_BUNDLE_REV='${newRev}'; RUNTIME_IMAGE_ID='sha256:1111222233334444'
+
+slot_priv() { [[ "$1" == B ]] && echo '${candPrivPort}' || echo '${oldPrivPort}'; }
+slot_port() { [[ "$1" == B ]] && echo 18795 || echo 18790; }
+bg_current_release() { [[ "$1" == *"v5-b"* ]] && echo '${relNew}' || echo '${relOld}'; }
+assert_commercial_flavor_on_target() { :; }
+assert_release_marker() { :; }
+assert_release_required_migrations() { :; }
+assert_release_baseline_security() { :; }
+assert_release_capability_for_sessions_pg() { :; }
+assert_lossless_turn_tape_floor() { :; }
+assert_lossless_runtime_tuple_floor() { :; }
+assert_model_authority_floor() { :; }
+assert_direct_turn_timeline_pair() { :; }
+assert_web_storage_rollback_transition() { :; }
+sync_assets_to_pool() { :; }
+ds_snapshot() { :; }
+ds_assert_phase() { :; }
+cancel_slot_standby_stop_timer() { :; }
+prepare_idle_candidate_slot_for_release() { :; }
+init_candidate_slot() { :; }
+start_candidate_unit_and_wait() { printf 'START_CAND:%s\n' "$1" >> '${tracePath}'; return 0; }
+verify_slot_running_release() { return 0; }
+smoke_candidate_healthz() { printf 'SMOKE_CAND_HZ:%s:%s\n' "$1" "$2" >> '${tracePath}'; return 0; }
+capability_matrix_preflight() { return 0; }
+hotcfg_rmt() {
+  local fn="$1"; shift
+  if [[ "$fn" == "oc_hotcfg_canary_boot" ]]; then
+    printf 'CANARY_BOOT:img=%s:rev=%s:cur=%s\n' "$1" "$3" "$(readlink '${platformRoot}/current')" >> '${tracePath}'
+    return 0
+  fi
+  export OC_HOTCFG_PLATFORM_ROOT='${platformRoot}' OC_HOTCFG_ENV_FILE='${envFile}' OC_HOTCFG_HISTORY='${histFile}'
+  "$fn" "$@"
+}
+run_candidate_release_verification() {
+  printf 'CAND_MATRIX_VERIFY:cur=%s\n' "$(readlink '${platformRoot}/current')" >> '${tracePath}'
+  return 0
+}
+assert_release_verification_evidence() { return 0; }
+egress_slots_remote() { echo "openclaude-v5-egress@A.service 23456 ${relOld}"; }
+egress_running_cwd() { echo '${relOld}'; }
+egress_gate_prelude() { return 0; }
+egress_gate_conservation() { return 0; }
+wait_for_slot_leadership() { printf 'WAIT_LEADER:%s\n' "$1" >> '${tracePath}'; return 0; }
+weibo_plugin_pre_activation_bracket() { return 0; }
+begin_planned_maintenance() { PLANNED_MAINTENANCE_ACTIVE=1; return 0; }
+end_planned_maintenance() { PLANNED_MAINTENANCE_ACTIVE=0; return 0; }
+assert_mutation_lease_alive() { printf 'LEASE_ALIVE:%s\n' "$1" >> '${tracePath}'; return 0; }
+require_mutation_lease_for_compensation() { printf 'LEASE_COMP:%s\n' "$1" >> '${tracePath}'; return 0; }
+mutation_lease_live() { return 0; }
+caddy_render_reload() {
+  printf 'CADDY_RENDER:override=%s:phase=%s:cur=%s\n' "\${DS_RENDER_STEP_OVERRIDE:-none}" "$DS_phase" "$(readlink '${platformRoot}/current')" >> '${tracePath}'
+  return 0
+}
+bash() {
+  if [[ "$*" == *"v5-caddy-apply.sh"*"--verify"* ]]; then return 0; fi
+  command bash "$@"
+}
+schedule_old_slot_standby_stop() { return 0; }
+sshk() {
+  if [[ "$*" == *"systemctl start openclaude-v5.service"* ]]; then
+    printf 'START_OLD_UNIT:cur=%s:env=%s\n' "$(readlink '${platformRoot}/current')" "$(grep '^OC_PLATFORM_BUNDLE=' '${envFile}' | tail -n1 | cut -d= -f2-)" >> '${tracePath}'
+  fi
+  printf 'SSHK:%s\n' "$*" >> '${tracePath}'
+  return 0
+}
+ds_cas_or_die() {
+  if [[ "$2" == "10" ]]; then
+    printf 'CANARY_READY_CAS:transStatus=%s\n' "$(test -f '${transFile}' && jq -r .status '${transFile}' || echo missing)" >> '${tracePath}'
+  fi
+  printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${tracePath}'
+  if [[ "$1" == *"generation=61"* ]]; then DS_generation=61; fi
+  if [[ "$1" == *"phase='finalizing'"* ]]; then DS_phase=finalizing; DS_candidate_slot=B; DS_candidate_release='${relNew}'; DS_transition_step=0; return 0; fi
+  if [[ "$1" == *"phase='aborting'"* ]]; then DS_phase=aborting; DS_transition_step=0; return 0; fi
+  if [[ "$1" == *"active_slot='B'"*"phase='stable'"* ]]; then
+    DS_active_slot=B; DS_phase=stable; DS_previous_active_release="$DS_active_release"; DS_active_release='${relNew}'
+    DS_candidate_slot=''; DS_candidate_release=''; DS_transition_step=0; return 0
+  fi
+  if [[ "$1" == *"phase='stable'"* ]]; then
+    DS_phase=stable; DS_candidate_slot=''; DS_candidate_release=''; DS_transition_step=0; return 0
+  fi
+  DS_transition_step="$2"
+}
+ds_load() { return 0; }
+ds_exec() {
+  local sql; sql="$(cat)"
+  if [[ "$sql" == *"to_regclass('public.release_egress_transitions')"* ]]; then echo 'release_egress_transitions'
+  elif [[ "$sql" == *"INSERT INTO release_egress_transitions"* ]]; then
+    printf 'PG_EGRESS_READY:transExists=%s\n' "$(test -f '${transFile}' && jq -r .status '${transFile}' || echo missing)" >> '${tracePath}'
+    echo '1'
+  elif [[ "$sql" == *"SET status='active'"* ]]; then echo '1'
+  elif [[ "$sql" == *"SET status='rolled_back'"* ]]; then echo '1'
+  else echo '0'
+  fi
+}
+smoke() {
+  printf 'SMOKE:port=%s:cur=%s:memRev=%s\n' "$1" "$(readlink '${platformRoot}/current')" "$(grep '^OC_PLATFORM_BUNDLE=' '${envFile}' | tail -n1 | cut -d= -f2-)" >> '${tracePath}'
+  return 0
+}
+minimum_functional_core() {
+  printf 'MFC:lane=%s:port=%s:cur=%s\n' "$1" "$3" "$(readlink '${platformRoot}/current')" >> '${tracePath}'
+  return 0
+}
+dist_handshake_smoke() { return 0; }
+activate_egress_release() {
+  local hist_cnt=0
+  [[ -f '${histFile}' ]] && hist_cnt="$(wc -l < '${histFile}' | tr -d '[:space:]')"
+  printf 'ACTIVATE_EGRESS:%s<-%s:histLines=%s:transGone=%s\n' "$1" "$2" "$hist_cnt" "$(test ! -e '${transFile}' && echo yes || echo no)" >> '${tracePath}'
+  return 0
+}
+verify_public_surface() { return 0; }
+smoke_sourcemap_sealed() { return 0; }
+gc_releases() { :; }
+gc_runtime_artifacts() { printf 'GC_RUNTIME_ARTIFACTS\n' >> '${tracePath}'; return 0; }
+mark_deploy_recovery_required() { printf 'RECOVERY_REQUIRED:%s\n' "$1" >> '${tracePath}'; return 0; }
+${extraOverrides}
+commercial_assert_bundle_dual_slot_ready '${relNew}' '${oldBundle}' '${newBundle}'
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 1
+`
+
+    activeTraceFile = path.join(dir, 'bundle-e2e-ok.trace')
+    const e2eOk = await runBashAsync(buildFullOrchScript(activeTraceFile))
+    assert.equal(e2eOk.status, 0, e2eOk.stderr || e2eOk.stdout)
+    assert.match(e2eOk.stdout, /bundle=dual-slot, egress=dual-slot/)
+    assert.equal(await readlink(path.join(platformRoot, 'current')), `bundles/${newRev}`)
+    assert.match(await readFile(envFile, 'utf8'), new RegExp(`^OC_PLATFORM_BUNDLE=${newBundle}$`, 'm'))
+    let transStillExists = true
+    try {
+      await readFile(transFile)
+    } catch {
+      transStillExists = false
+    }
+    assert.equal(transStillExists, false, 'transition file MUST be deleted after joint history commit')
+
+    // Verify runtime-tuple.history contains prestate (seq=1, oldBundle, relOld) + joint (seq=2, newBundle, relNew, parent=relOld)
+    const histLines = (await readFile(histFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    assert.equal(histLines.length, 2, `expected prestate + joint in history, got ${histLines.length}`)
+    assert.equal(histLines[0].transitionKind, 'prestate')
+    assert.equal(histLines[0].bundle, oldBundle)
+    assert.equal(histLines[0].masterRelease, relOld)
+    assert.equal(histLines[1].transitionKind, 'joint')
+    assert.equal(histLines[1].bundle, newBundle)
+    assert.equal(histLines[1].masterRelease, relNew)
+    assert.equal(histLines[1].previousMasterRelease, relOld)
+
+    const e2eLog = await readFile(activeTraceFile, 'utf8')
+    const expectedOrder = [
+      'SMOKE_CAND_HZ:18795:B',
+      'CAND_HTTP:GET:/internal/v5/cutover-readiness?capabilities=1',
+      `CANARY_BOOT:img=sha256:1111222233334444:rev=${newRev}:cur=bundles/${oldRev}`,
+      `CAND_MATRIX_VERIFY:cur=bundles/${oldRev}`,
+      'CANARY_READY_CAS:transStatus=pending',
+      'PG_EGRESS_READY:transExists=pending',
+      'CAND_HTTP:GET:/internal/v5/control-probe',
+      'LEASE_ALIVE:finalize-bundle-flip',
+      `REFRESH_HANDLER:bundlePath=${newBundle}:current=bundles/${newRev}:envHasNew=true`,
+      `SMOKE:port=18795:cur=bundles/${newRev}:memRev=${newBundle}`,
+      `MFC:lane=finalize-precommit:port=18795:cur=bundles/${newRev}`,
+      `ACTIVATE_EGRESS:${relNew}<-${relOld}:histLines=2:transGone=yes`,
+      'GC_RUNTIME_ARTIFACTS',
+    ]
+    let posCursor = -1
+    for (const marker of expectedOrder) {
+      const idx = e2eLog.indexOf(marker)
+      assert.ok(idx > posCursor, `Expected '${marker}' after ${posCursor}, full trace:\n${e2eLog}`)
+      posCursor = idx
+    }
+
+    // ── 4a) Failure compensation: refresh-platform-bundle fails in apply -> immediately restores .env + current and aborts to old slot A ──
+    const resetToOldLiveState = async () => {
+      await rm(path.join(platformRoot, 'current'), { force: true })
+      await symlink(`bundles/${oldRev}`, path.join(platformRoot, 'current'))
+      await writeInitialEnv()
+      await rm(histFile, { force: true })
+      await rm(transFile, { force: true })
+      oldSlotTracker.reset()
+      candTracker.reset()
+      refreshedInMemoryRev = oldRev
+    }
+    await resetToOldLiveState()
+    candRefreshShouldFail = true
+    activeTraceFile = path.join(dir, 'bundle-apply-fail.trace')
+    const applyFailRes = await runBashAsync(buildFullOrchScript(activeTraceFile))
+    candRefreshShouldFail = false
+    assert.equal(applyFailRes.status, 1, 'apply failure must abort and exit 1')
+    assert.equal(
+      await readlink(path.join(platformRoot, 'current')),
+      `bundles/${oldRev}`,
+      'apply failure MUST restore platform/current to oldRev',
+    )
+    assert.match(
+      await readFile(envFile, 'utf8'),
+      new RegExp(`^OC_PLATFORM_BUNDLE=${oldBundle}$`, 'm'),
+      'apply failure MUST restore OC_PLATFORM_BUNDLE to oldBundle',
+    )
+    assert.equal(oldSlotTracker.isFencing(), false, 'old slot A MUST be positively unfenced on apply failure')
+    let transAfterApplyFail = true
+    try {
+      await readFile(transFile)
+    } catch {
+      transAfterApplyFail = false
+    }
+    assert.equal(transAfterApplyFail, false, 'abort_continue must clean up transition file after apply failure')
+
+    // ── 4b) Step 6 precommit failure AFTER apply succeeded -> abort_continue restores .env + current BEFORE reverting Caddy to old slot A ──
+    await resetToOldLiveState()
+    activeTraceFile = path.join(dir, 'bundle-step6-fail.trace')
+    const step6FailRes = await runBashAsync(
+      buildFullOrchScript(
+        activeTraceFile,
+        `
+minimum_functional_core() {
+  printf 'STEP6_MFC_FAIL:cur=%s\n' "$(readlink '${platformRoot}/current')" >> '${activeTraceFile}'
+  return 1
+}
+`,
+      ),
+    )
+    assert.equal(step6FailRes.status, 1, 'Step 6 failure must abort and exit 1')
+    assert.equal(
+      await readlink(path.join(platformRoot, 'current')),
+      `bundles/${oldRev}`,
+      'abort_continue MUST restore platform/current to oldRev after Step 6 failure',
+    )
+    assert.match(
+      await readFile(envFile, 'utf8'),
+      new RegExp(`^OC_PLATFORM_BUNDLE=${oldBundle}$`, 'm'),
+      'abort_continue MUST restore OC_PLATFORM_BUNDLE to oldBundle after Step 6 failure',
+    )
+    const step6Log = await readFile(activeTraceFile, 'utf8')
+    const mfcFailAt = step6Log.indexOf(`STEP6_MFC_FAIL:cur=bundles/${newRev}`)
+    const startOldUnitAt = step6Log.indexOf(`START_OLD_UNIT:cur=bundles/${oldRev}:env=${oldBundle}`)
+    const abortCaddyRevertAt = step6Log.indexOf(`CADDY_RENDER:override=none:phase=aborting:cur=bundles/${oldRev}`)
+    const oldSlotSmokeAt = step6Log.indexOf(`SMOKE:port=18790:cur=bundles/${oldRev}:memRev=${oldBundle}`)
+    assert.ok(
+      mfcFailAt >= 0 &&
+        startOldUnitAt > mfcFailAt &&
+        abortCaddyRevertAt > startOldUnitAt &&
+        oldSlotSmokeAt > abortCaddyRevertAt,
+      `Step 6 compensation MUST restore current/.env to oldRev BEFORE systemctl start old unit AND BEFORE Caddy revert, got:\n${step6Log}`,
+    )
+
+    // ── 4c) Canary prep failure & lease loss (rc=86) ──
+    await resetToOldLiveState()
+    candRefreshSupported = false
+    activeTraceFile = path.join(dir, 'bundle-cap-fail.trace')
+    const capFailRes = await runBashAsync(buildFullOrchScript(activeTraceFile))
+    candRefreshSupported = true
+    assert.equal(capFailRes.status, 1, 'candidate missing platformBundleRefreshSupported must fail closed in canary')
+    assert.doesNotMatch(
+      await readFile(activeTraceFile, 'utf8'),
+      /REFRESH_HANDLER:/,
+      'must never enter finalizing or flip bundle when candidate lacks capability',
+    )
+
+    // Lease loss right before bundle flip exits 86 without touching .env/current or compensating
+    await resetToOldLiveState()
+    activeTraceFile = path.join(dir, 'bundle-lease-86.trace')
+    const lease86Res = await runBashAsync(
+      buildFullOrchScript(
+        activeTraceFile,
+        `
+assert_mutation_lease_alive() {
+  [[ "$1" != "finalize-bundle-flip" ]]
+}
+`,
+      ),
+    )
+    assert.equal(lease86Res.status, 86, 'lease loss at finalize-bundle-flip must crash-stop with rc=86')
+    assert.equal(await readlink(path.join(platformRoot, 'current')), `bundles/${oldRev}`)
+    assert.match(await readFile(envFile, 'utf8'), new RegExp(`^OC_PLATFORM_BUNDLE=${oldBundle}$`, 'm'))
+
+    // ── 4d) --recover on stable: idempotently appends missing joint history, avoids duplicates, cleans stale pending, and fails closed on inconsistent state ──
+    await resetToOldLiveState()
+    const appliedPayload = {
+      schemaVersion: 1,
+      status: 'applied',
+      generation: 77,
+      candidateSlot: 'B',
+      oldSlot: 'A',
+      candidateRelease: relNew,
+      previousRelease: relOld,
+      oldBundle,
+      oldBundleRev: oldRev,
+      newBundle,
+      newBundleRev: newRev,
+      image: 'openclaude/runtime:v5-slim',
+      imageId: 'sha256:1111222233334444',
+      runtimeRelease: '/var/lib/openclaude-v5/runtime-releases/rel-rt-keep',
+    }
+    await writeFile(transFile, JSON.stringify(appliedPayload) + '\n')
+
+    const stableRecoverTrace = path.join(dir, 'stable-recover.trace')
+    const runStableRecover = (activeSlot: string, activeRel: string) =>
+      runBash(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake
+V5_ENV='${envFile}'; OC_HOTCFG_PLATFORM_ROOT='${platformRoot}'; OC_HOTCFG_HISTORY='${histFile}'; HOTCFG_REMOTE_LIB='${remoteLibFile}'
+DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+DS_phase=stable; DS_transition_step=0; DS_active_slot='${activeSlot}'; DS_active_release='${activeRel}'; DS_candidate_slot=''; DS_generation=77
+ds_snapshot() { :; }
+finalize_ready_egress_transition() {
+  local hcnt=0
+  [[ -f '${histFile}' ]] && hcnt="$(wc -l < '${histFile}' | tr -d '[:space:]')"
+  printf 'FINALIZE_READY_EGRESS:histLines=%s:transGone=%s\n' "$hcnt" "$(test ! -e '${transFile}' && echo yes || echo no)" >> '${stableRecoverTrace}'
+  return 0
+}
+resolve_active_lane() { ACTIVE_SLOT='${activeSlot}'; ACTIVE_PORT=18795; }
+smoke() { return 0; }
+clear_deploy_recovery_marker_after_stable_recover() { return 0; }
+recover
+`)
+
+    // First recover on stable appends 1 joint row BEFORE finalize_ready_egress_transition and deletes transition file
+    const rec1 = runStableRecover('B', relNew)
+    assert.equal(rec1.status, 0, rec1.stderr || rec1.stdout)
+    let recHist = (await readFile(histFile, 'utf8')).trim().split('\n')
+    assert.equal(recHist.length, 1)
+    assert.equal(JSON.parse(recHist[0]).bundle, newBundle)
+    assert.equal(JSON.parse(recHist[0]).masterRelease, relNew)
+    assert.match(
+      await readFile(stableRecoverTrace, 'utf8'),
+      /FINALIZE_READY_EGRESS:histLines=1:transGone=yes/,
+      'recover(stable) MUST reconcile bundle history BEFORE finalize_ready_egress_transition',
+    )
+
+    // Re-writing the exact same applied transition file and running recover again MUST NOT duplicate the history row!
+    await writeFile(transFile, JSON.stringify(appliedPayload) + '\n')
+    const rec2 = runStableRecover('B', relNew)
+    assert.equal(rec2.status, 0, rec2.stderr || rec2.stdout)
+    recHist = (await readFile(histFile, 'utf8')).trim().split('\n')
+    assert.equal(recHist.length, 1, 'stable recover must be idempotent and not duplicate joint history entry')
+
+    // Stale pending file (active_release != candidateRelease) is safely cleaned up
+    await writeFile(transFile, JSON.stringify({ ...appliedPayload, status: 'pending' }) + '\n')
+    const recPending = runStableRecover('A', relOld)
+    assert.equal(recPending.status, 0, recPending.stderr || recPending.stdout)
+
+    // Inconsistent applied file when active_slot/release is still old A/relOld MUST fail closed!
+    await writeFile(transFile, JSON.stringify(appliedPayload) + '\n')
+    const recInconsistent = runStableRecover('A', relOld)
+    assert.notEqual(recInconsistent.status, 0, 'stable recover must fail closed when status=applied but active!=candidate')
+
+    // ── 4e) Strict single-SSH tuple validation on pending registration, pre-apply tuple drift guard, & running old-slot rev heal ──
+    await resetToOldLiveState()
+    // Empty OC_RUNTIME_IMAGE_ID in V5_ENV -> register_dual_slot_pending_bundle_transition fails closed
+    await writeFile(
+      envFile,
+      `OC_EGRESS_SECRET=p2b-test-secret-555\nOC_RUNTIME_IMAGE=openclaude/runtime:v5-slim\nOC_RUNTIME_IMAGE_ID=\nOC_PLATFORM_BUNDLE=${oldBundle}\n`,
+    )
+    const regMissingId = runBash(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'; DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE=1
+COMMERCIAL_BUNDLE_DUAL_SLOT_OLD='${oldBundle}'; COMMERCIAL_BUNDLE_DUAL_SLOT_OLD_REV='${oldRev}'
+COMMERCIAL_BUNDLE_DUAL_SLOT_NEW='${newBundle}'; COMMERCIAL_BUNDLE_DUAL_SLOT_NEW_REV='${newRev}'
+register_dual_slot_pending_bundle_transition '${relNew}' '${relOld}' 81 B A
+`)
+    assert.notEqual(regMissingId.status, 0, 'register_dual_slot_pending_bundle_transition must reject empty OC_RUNTIME_IMAGE_ID')
+
+    // hc_release=1 with empty OC_RUNTIME_RELEASE -> register_dual_slot_pending_bundle_transition fails closed
+    await writeFile(
+      envFile,
+      `OC_EGRESS_SECRET=p2b-test-secret-555\nOC_RUNTIME_IMAGE=openclaude/runtime:v5-slim\nOC_RUNTIME_IMAGE_ID=sha256:1111\nOC_RUNTIME_RELEASE=\nOC_PLATFORM_BUNDLE=${oldBundle}\n`,
+    )
+    const regMissingRt = runBash(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'; DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+hc_release=1
+COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE=1
+COMMERCIAL_BUNDLE_DUAL_SLOT_OLD='${oldBundle}'; COMMERCIAL_BUNDLE_DUAL_SLOT_OLD_REV='${oldRev}'
+COMMERCIAL_BUNDLE_DUAL_SLOT_NEW='${newBundle}'; COMMERCIAL_BUNDLE_DUAL_SLOT_NEW_REV='${newRev}'
+register_dual_slot_pending_bundle_transition '${relNew}' '${relOld}' 81 B A
+`)
+    assert.notEqual(regMissingRt.status, 0, 'register_dual_slot_pending_bundle_transition must reject empty OC_RUNTIME_RELEASE when hc_release=1')
+
+    // Pre-apply tuple drift in V5_ENV -> apply fails closed BEFORE changing status to applying or overwriting drifted V5_ENV
+    await resetToOldLiveState()
+    await writeFile(
+      transFile,
+      JSON.stringify({ ...appliedPayload, status: 'pending', generation: 82 }) + '\n',
+    )
+    await writeFile(
+      envFile,
+      [
+        'OC_EGRESS_SECRET=p2b-test-secret-555',
+        'OC_RUNTIME_IMAGE=openclaude/runtime:v5-slim',
+        'OC_RUNTIME_IMAGE_ID=sha256:DRIFTED_OUT_OF_BAND_9999',
+        'OC_RUNTIME_RELEASE=/var/lib/openclaude-v5/runtime-releases/rel-rt-keep',
+        `OC_PLATFORM_BUNDLE=${oldBundle}`,
+        '',
+      ].join('\n'),
+    )
+    const driftRes = runBash(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'; OC_HOTCFG_PLATFORM_ROOT='${platformRoot}'; OC_HOTCFG_HISTORY='${histFile}'; HOTCFG_REMOTE_LIB='${remoteLibFile}'
+DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+assert_mutation_lease_alive() { return 0; }
+slot_priv() { echo '${candPrivPort}'; }
+apply_dual_slot_bundle_transition_if_pending B 82
+`)
+    assert.notEqual(driftRes.status, 0, 'apply must fail closed when live V5_ENV tuple drifted from pending snapshot')
+    assert.equal(
+      JSON.parse(await readFile(transFile, 'utf8')).status,
+      'pending',
+      'drift failure must leave transition status=pending so rollback will not clobber drifted env',
+    )
+    assert.match(await readFile(envFile, 'utf8'), /OC_RUNTIME_IMAGE_ID=sha256:DRIFTED_OUT_OF_BAND_9999/)
+
+    // Running old slot with drifted in-memory platformBundleRev (!= oldRev) is refreshed back to oldBundle (and fails closed if refresh fails)
+    await resetToOldLiveState()
+    await rm(path.join(platformRoot, 'current'), { force: true })
+    await symlink(`bundles/${newRev}`, path.join(platformRoot, 'current'))
+    await writeFile(transFile, JSON.stringify({ ...appliedPayload, status: 'applied', generation: 83 }) + '\n')
+    const healTrace = path.join(dir, 'old-slot-heal.trace')
+    const healOk = runBash(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'; OC_HOTCFG_PLATFORM_ROOT='${platformRoot}'; OC_HOTCFG_HISTORY='${histFile}'; HOTCFG_REMOTE_LIB='${remoteLibFile}'
+DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+slot_priv_control_call() {
+  local slot="$1" method="$2" path="$3" body="\${4:-}"
+  printf 'OLD_PRIV:%s:%s:%s:%s\n' "$slot" "$method" "$path" "$body" >> '${healTrace}'
+  if [[ "$method" == "GET" ]]; then
+    printf '{"ok":true,"slot":"A","fencing":false,"platformBundleRev":"${newRev}"}\n'
+  else
+    printf '{"ok":true,"slot":"A","bundleRev":"${oldRev}"}\n'
+  fi
+}
+mark_deploy_recovery_required() { printf 'HEAL_RECOVERY_REQ:%s\n' "$1" >> '${healTrace}'; }
+rollback_dual_slot_bundle_transition_if_present 83
+`)
+    assert.equal(healOk.status, 0, healOk.stderr || healOk.stdout)
+    const healLog = await readFile(healTrace, 'utf8')
+    assert.match(healLog, new RegExp(`OLD_PRIV:A:POST:/internal/v5/refresh-platform-bundle:\\{"bundlePath":"${oldBundle}"\\}`))
+    assert.doesNotMatch(healLog, /HEAL_RECOVERY_REQ:/)
+
+    await writeFile(transFile, JSON.stringify({ ...appliedPayload, status: 'applied', generation: 84 }) + '\n')
+    const healFail = runBash(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'; OC_HOTCFG_PLATFORM_ROOT='${platformRoot}'; OC_HOTCFG_HISTORY='${histFile}'; HOTCFG_REMOTE_LIB='${remoteLibFile}'
+DUAL_SLOT_BUNDLE_TRANSITION_FILE='${transFile}'
+slot_priv_control_call() {
+  local slot="$1" method="$2"
+  if [[ "$method" == "GET" ]]; then
+    printf '{"ok":true,"slot":"A","fencing":false,"platformBundleRev":"${newRev}"}\n'
+  else
+    return 1
+  fi
+}
+mark_deploy_recovery_required() { printf 'HEAL_FAIL_RECOVERY:%s\n' "$1" >> '${healTrace}'; }
+rollback_dual_slot_bundle_transition_if_present 84
+`)
+    assert.notEqual(healFail.status, 0, 'rollback must fail closed when drifted running old slot refresh fails')
+    assert.match(await readFile(healTrace, 'utf8'), /HEAL_FAIL_RECOVERY:/)
   })
 })
