@@ -461,3 +461,36 @@ test('OCV5-952: selectJourneyModel returns full raw display_name for tagged mode
     })
   } finally { await browser.close() }
 })
+
+test('selectJourneyModel waits for Radix-style closing menu unmount before returning', { timeout: 60_000 }, async () => {
+  const { selectJourneyModel } = await import('../lib/journey-browser.mjs')
+  const browser = await launchJourneyBrowser()
+  try {
+    const p = await browser.newPage()
+    try {
+      await p.setContent(`<!doctype html>
+        <button aria-label="选择对话模型">默认</button>
+        <div id="portal"></div>
+        <script>
+        const trigger = document.querySelector('[aria-label="选择对话模型"]');
+        const portal = document.querySelector('#portal');
+        trigger.onclick = () => {
+          portal.innerHTML = '<div role="menu" data-state="open"><button data-model-id="deepseek-v4-flash"><span class="truncate">DeepSeek V4.1 Flash</span></button></div>';
+          const menu = portal.querySelector('[role="menu"]');
+          menu.querySelector('[data-model-id]').onclick = () => {
+            trigger.textContent = 'DeepSeek V4.1 Flash';
+            menu.setAttribute('data-state', 'closed');
+            // 模拟 oc-pop-out 120ms 退场动画结束后才从 DOM 卸载
+            setTimeout(() => { menu.remove(); }, 150);
+          };
+        };
+        </script>`)
+      const started = Date.now()
+      const label = await selectJourneyModel(p, 'deepseek-v4-flash', { timeout: 3_000 })
+      const elapsed = Date.now() - started
+      assert.equal(label, 'DeepSeek V4.1 Flash')
+      assert.equal(await p.locator('[role="menu"]').count(), 0, 'closing menu must be unmounted before returning')
+      assert.ok(elapsed >= 120, `expected wait for closing animation, elapsed=${elapsed}ms`)
+    } finally { await p.close() }
+  } finally { await browser.close() }
+})

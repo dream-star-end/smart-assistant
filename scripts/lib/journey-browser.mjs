@@ -40,6 +40,13 @@ export async function selectJourneyModel(page, id, { requireCollapsed = false, t
     const actual = await trigger.textContent();
     throw new Error(`Model trigger did not settle: id=${id}, expected=${visibleLabel}, actual=${actual}`);
   });
+  // Wait for Radix DropdownMenu exit animation (oc-pop-out 120ms) to finish unmounting
+  // (or hiding via hidden/display:none in test fixtures) before subsequent UI steps open
+  // another menu — avoids overlapping FocusScope unmount with J3's '+' menu.
+  await page.waitForFunction(() => {
+    const menus = [...document.querySelectorAll('[role="menu"]')];
+    return menus.every((el) => el.hidden || getComputedStyle(el).display === "none");
+  }, null, { timeout, polling: 25 });
   return label;
 }
 

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Button } from "./Button";
@@ -326,6 +326,47 @@ test("Select 嵌套在 DropdownMenu 内点击选项不会误关外层菜单", ()
   fireEvent.click(optY);
   expect(screen.getByRole("menu")).toBeInTheDocument();
   expect(menuSelect).toHaveAttribute("data-value", "y");
+});
+
+test("DropdownMenu 关闭时若焦点已主动移至其它交互控件则不抢焦，常规关闭仍正常回焦触发器", async () => {
+  function TwoControlHarness({ openA }: { openA: boolean }) {
+    return (
+      <div>
+        <DropdownMenu modal={false} open={openA} onOpenChange={() => {}}>
+          <DropdownMenuTrigger asChild>
+            <button type="button">触发器A</button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <button type="button" role="menuitem">
+              选项A
+            </button>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <button type="button">另一个控件</button>
+      </div>
+    );
+  }
+
+  // 场景 1：退场/关闭前焦点已主动切到「另一个控件」（如刚选完模型立刻点「+」菜单），禁止回抢给触发器A
+  const { rerender } = render(<TwoControlHarness openA={false} />);
+  const triggerA = screen.getByRole("button", { name: "触发器A" });
+  const otherBtn = screen.getByRole("button", { name: "另一个控件" });
+  triggerA.focus();
+  rerender(<TwoControlHarness openA />);
+  otherBtn.focus();
+  expect(document.activeElement).toBe(otherBtn);
+  rerender(<TwoControlHarness openA={false} />);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(document.activeElement).toBe(otherBtn);
+
+  // 场景 2：焦点仍在菜单内时正常关闭，仍按 WAI-ARIA 回焦触发器A
+  triggerA.focus();
+  rerender(<TwoControlHarness openA />);
+  const itemA = screen.getByRole("menuitem", { name: "选项A" });
+  itemA.focus();
+  expect(document.activeElement).toBe(itemA);
+  rerender(<TwoControlHarness openA={false} />);
+  await waitFor(() => expect(document.activeElement).toBe(triggerA));
 });
 
 test("Field 自动接 label / describedby / invalid / required", () => {

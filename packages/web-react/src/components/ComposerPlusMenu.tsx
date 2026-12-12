@@ -1,6 +1,6 @@
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Plus } from "lucide-react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Agent } from "../lib/agents";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { goalNearBudget } from "../lib/goalPresentation";
@@ -9,25 +9,24 @@ import type { AuthSession, RepoSelection } from "../lib/types";
 import { cn } from "../lib/utils";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { DropdownMenu, DropdownMenuTrigger } from "./ui";
+import { createRetryableLazy } from "./ui/retryableLazy";
 
 type PlusMenuContentModule = typeof import("./composer/ComposerPlusMenuContent");
-let loadedContentMod: PlusMenuContentModule | null = null;
-let pendingContentMod: Promise<PlusMenuContentModule> | null = null;
 
-export function preloadComposerPlusMenuContent(): Promise<PlusMenuContentModule> {
-  if (loadedContentMod) return Promise.resolve(loadedContentMod);
-  if (!pendingContentMod) {
-    pendingContentMod = import("./composer/ComposerPlusMenuContent").then((mod) => {
-      loadedContentMod = mod;
-      return mod;
-    });
-  }
-  return pendingContentMod;
-}
-
-const LazyComposerPlusMenuContent = lazy(() =>
-  preloadComposerPlusMenuContent().then((mod) => ({ default: mod.ComposerPlusMenuContent })),
+// 始终通过稳定的 createRetryableLazy 壳渲染内容，禁止在 chunk 就绪后把组件类型从
+// React.lazy 切为直引组件：否则首次打开后若父级因并行的会话/WS 推送重渲染，React 会
+// 卸载并重建整个 DropdownMenuContent，触发 Radix FocusScope 失焦自动关闭菜单。
+const LazyComposerPlusMenuContent = createRetryableLazy(() =>
+  import("./composer/ComposerPlusMenuContent").then((mod) => ({
+    default: mod.ComposerPlusMenuContent,
+  })),
 );
+
+export function preloadComposerPlusMenuContent(): Promise<{
+  default: PlusMenuContentModule["ComposerPlusMenuContent"];
+}> {
+  return LazyComposerPlusMenuContent.preload();
+}
 
 const CIRCLE_TRIGGER_CLASS =
   "oc-btn-tactile oc-spring-press relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-9 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-[''] [&_svg]:shrink-0";
@@ -136,8 +135,6 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     />
   ) : null;
 
-  const ContentComp = loadedContentMod?.ComposerPlusMenuContent ?? LazyComposerPlusMenuContent;
-
   return (
     <DropdownMenu open={open} modal={false} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -168,9 +165,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
       </DropdownMenuTrigger>
       {(open || contentMounted) && (
         <LazyBoundary fallback={null}>
-          <Suspense fallback={null}>
-            <ContentComp {...props} />
-          </Suspense>
+          <LazyComposerPlusMenuContent {...props} />
         </LazyBoundary>
       )}
     </DropdownMenu>

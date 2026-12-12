@@ -1,6 +1,13 @@
 import * as RD from "@radix-ui/react-dropdown-menu";
 import { ChevronRight } from "lucide-react";
-import { type ComponentPropsWithoutRef, type ComponentRef, forwardRef } from "react";
+import {
+  type ComponentPropsWithoutRef,
+  type ComponentRef,
+  type ForwardedRef,
+  forwardRef,
+  useCallback,
+  useRef,
+} from "react";
 import { cn } from "../../lib/utils";
 import { guardSelectPortalOutside } from "./selectPortal";
 
@@ -12,6 +19,12 @@ const DEFAULT_DROPDOWN_MAX_H =
   "max-h-[min(80dvh,var(--radix-dropdown-menu-content-available-height))]";
 const hasUnprefixedMaxH = (className?: string) =>
   typeof className === "string" && /(?:^|\s)max-h-/.test(className);
+
+function assignRef<T>(ref: ForwardedRef<T> | undefined, value: T | null) {
+  if (!ref) return;
+  if (typeof ref === "function") ref(value);
+  else ref.current = value;
+}
 
 export const DropdownMenuContent = forwardRef<
   ComponentRef<typeof RD.Content>,
@@ -25,31 +38,63 @@ export const DropdownMenuContent = forwardRef<
       onPointerDownOutside,
       onFocusOutside,
       onInteractOutside,
+      onCloseAutoFocus,
       ...props
     },
     ref,
-  ) => (
-    <RD.Portal>
-      <RD.Content
-        ref={ref}
-        sideOffset={sideOffset}
-        collisionPadding={collisionPadding}
-        onPointerDownOutside={guardSelectPortalOutside(onPointerDownOutside)}
-        onFocusOutside={guardSelectPortalOutside(onFocusOutside)}
-        onInteractOutside={guardSelectPortalOutside(onInteractOutside)}
-        className={cn(
-          // 矮视口（如手机横屏）下按 min(80dvh, Radix 可用高) 封顶并开启纵向滚动（OCV5-778 / OCV5-820）；
-          // oc-dropdown-max-h 提供老 WebView 的 80vh 回退，调用方传自定义 max-h-* 时自动让位不冲突。
-          !hasUnprefixedMaxH(className) && "oc-dropdown-max-h",
-          "oc-surface-popover z-[var(--z-popover-portal)] min-w-[11.5rem] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl p-1.5 text-fg outline-none",
-          DEFAULT_DROPDOWN_MAX_H,
-          "origin-[var(--radix-popper-transform-origin)] data-[state=open]:animate-pop data-[state=closed]:oc-pop-out",
-          className,
-        )}
-        {...props}
-      />
-    </RD.Portal>
-  ),
+  ) => {
+    const contentElRef = useRef<ComponentRef<typeof RD.Content> | null>(null);
+    const mergedRef = useCallback(
+      (node: ComponentRef<typeof RD.Content> | null) => {
+        contentElRef.current = node;
+        assignRef(ref, node);
+      },
+      [ref],
+    );
+
+    return (
+      <RD.Portal>
+        <RD.Content
+          ref={mergedRef}
+          sideOffset={sideOffset}
+          collisionPadding={collisionPadding}
+          onPointerDownOutside={guardSelectPortalOutside(onPointerDownOutside)}
+          onFocusOutside={guardSelectPortalOutside(onFocusOutside)}
+          onInteractOutside={guardSelectPortalOutside(onInteractOutside)}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            // 若在 120ms 退场动画结束前焦点已主动移向菜单外的其它可交互元素（如紧接着
+            // 点开另一个菜单或点击输入框），禁止迟到的 FocusScope 把焦点抢回旧触发器并触发
+            // 新菜单的 focusOutside 误关。焦点仍在菜单内或落回 body 时仍正常恢复给触发器。
+            // 注意：React 卸载时 ref(null) 早于 FocusScope cleanup，优先取 event.target（即
+            // 派发 unmountEvent 的菜单容器本身）以免把菜单内元素误判为外部元素。
+            const active = typeof document !== "undefined" ? document.activeElement : null;
+            const content =
+              (event.target instanceof Node ? event.target : null) ?? contentElRef.current;
+            if (
+              active &&
+              active !== document.body &&
+              active !== document.documentElement &&
+              !content?.contains(active)
+            ) {
+              event.preventDefault();
+            }
+          }}
+          className={cn(
+            // 矮视口（如手机横屏）下按 min(80dvh, Radix 可用高) 封顶并开启纵向滚动（OCV5-778 / OCV5-820）；
+            // oc-dropdown-max-h 提供老 WebView 的 80vh 回退，调用方传自定义 max-h-* 时自动让位不冲突。
+            !hasUnprefixedMaxH(className) && "oc-dropdown-max-h",
+            "oc-surface-popover z-[var(--z-popover-portal)] min-w-[11.5rem] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl p-1.5 text-fg outline-none",
+            DEFAULT_DROPDOWN_MAX_H,
+            "origin-[var(--radix-popper-transform-origin)] data-[state=open]:animate-pop data-[state=closed]:oc-pop-out",
+            className,
+          )}
+          {...props}
+        />
+      </RD.Portal>
+    );
+  },
 );
 DropdownMenuContent.displayName = "DropdownMenuContent";
 
