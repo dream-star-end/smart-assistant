@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../../delegateContext.js'
 import { hasRemoteMcpBridgeEndpoint } from '../../mcpRemoteBridgeEntry.js'
-import { resolveActiveAntigravityBrokerHook } from '../antigravityBrokerHook.js'
+import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
 import {
   isAntigravityLaunchLeaseActive,
   type AntigravityPlatformInput,
@@ -66,14 +66,9 @@ export function buildAntigravityProjectionFingerprint(
   const gatewayTokenHash = input.gatewayToken
     ? createHash('sha256').update(input.gatewayToken, 'utf8').digest('hex').slice(0, 16)
     : ''
-  const brokerBinding = input.brokerHook !== undefined
-    ? input.brokerHook
-    : resolveActiveAntigravityBrokerHook({
-        sessionKey: input.sessionKey,
-        gatewayPort: input.gatewayPort,
-        mode: hermeticNoTools ? 'hermetic_no_tools' : readOnly ? 'read_only' : 'normal',
-        ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
-      })
+  const hasBrokerHook = input.brokerHook !== undefined
+    ? Boolean(input.brokerHook)
+    : hasActiveAntigravityBrokerHookProvider()
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -101,7 +96,7 @@ export function buildAntigravityProjectionFingerprint(
         env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || null,
         env.OC_MAX_CONCURRENT_LOCAL_SWARMS ?? null,
         remoteMcpEnabled,
-        Boolean(brokerBinding),
+        hasBrokerHook,
       ]),
       'utf8',
     )
@@ -135,10 +130,14 @@ export function updateAntigravityProjectionForTurn(
       consultReceipt = input.consultTurn?.turnKey ? hashConsultTurnToken(nextDelegateToken) : undefined
       atomicWritePrivateSync(projection.delegateContextFile, `${nextDelegateToken}\n`)
     }
-    try {
-      projection.renewBrokerTokens?.()
-    } catch {
-      /* fail-open on optional broker renew */
+    if (projection.renewBrokerTokens) {
+      let renewed = false
+      try {
+        renewed = projection.renewBrokerTokens() === true
+      } catch {
+        return false
+      }
+      if (!renewed) return false
     }
     projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
       launchHome: projection.launchHome,

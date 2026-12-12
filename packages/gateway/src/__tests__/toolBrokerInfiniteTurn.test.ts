@@ -533,11 +533,18 @@ test('oc_bash injects session/agent/home env and /run/oc/platform/current/bin PA
   assert.equal('OC_TOOL_BROKER_SECRET' in scrubbed, false)
 
   const explicitAgentEnv = buildScrubbedSessionToolEnv(
-    { ...defaultEnv, OPENCLAUDE_AGENT_ID: 'explicit-agent', OC_AGENT_ID: 'explicit-oc' },
+    { ...defaultEnv, OPENCLAUDE_AGENT_ID: 'spoofed-agent', OC_AGENT_ID: 'spoofed-oc' },
     'agent:researcher:webchat:dm:peer-42',
   )
-  assert.equal(explicitAgentEnv.OPENCLAUDE_AGENT_ID, 'explicit-agent')
-  assert.equal(explicitAgentEnv.OC_AGENT_ID, 'explicit-oc')
+  assert.equal(explicitAgentEnv.OPENCLAUDE_AGENT_ID, 'researcher')
+  assert.equal(explicitAgentEnv.OC_AGENT_ID, 'researcher')
+
+  const nonAgentSessionEnv = buildScrubbedSessionToolEnv(
+    { ...defaultEnv, OPENCLAUDE_AGENT_ID: 'fallback-agent', OC_AGENT_ID: 'fallback-oc' },
+    'custom-non-agent-session',
+  )
+  assert.equal(nonAgentSessionEnv.OPENCLAUDE_AGENT_ID, 'fallback-agent')
+  assert.equal(nonAgentSessionEnv.OC_AGENT_ID, 'fallback-oc')
 
   // Create real wrapper invoking built oc-memory.cjs (or tsx fallback) under OC_MANAGED_AGENT_RUNTIME=1
   const distOcMemory = join(REPO_ROOT, 'packages', 'mcp-memory', 'dist', 'oc-memory.cjs')

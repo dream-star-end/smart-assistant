@@ -38,7 +38,7 @@ import {
 } from './toolBrokerApprovals.js'
 import { BrokerBashJobManager } from './toolBrokerBashJobs.js'
 import {
-  ActiveTurnKeepaliveRegistry, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS, TurnRuntimeEnvRegistry,
+  ActiveTurnKeepaliveRegistry, CallScopedOwnerMap, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS, TurnRuntimeEnvRegistry,
   buildDefaultBrokerToolEnv, buildScrubbedSessionToolEnv, registerDefaultBrokerLocalTools,
 } from './toolBrokerLocalTools.js'
 import {
@@ -115,7 +115,7 @@ export class GatewayToolBrokerRuntime {
   private readonly pendingHooks = new PendingHookEvaluationTracker()
   private readonly turnKeepalives: ActiveTurnKeepaliveRegistry
   private readonly turnRuntimeEnv: TurnRuntimeEnvRegistry
-  private readonly activeCallWorkspaceCwd = new Map<string, string>()
+  private readonly activeCallWorkspaceCwd = new CallScopedOwnerMap<string>()
   private unregisterAntigravityHook: (() => void) | null = null
   private unregisterEfficiencyHook: (() => void) | null = null
   private unregisterRemoteLaneBroker: (() => void) | null = null
@@ -209,7 +209,7 @@ export class GatewayToolBrokerRuntime {
         homeDir,
         hostBin: opts.hostBin,
         resolveWorkspaceCwd: (ctx) =>
-          this.activeCallWorkspaceCwd.get(`${ctx.leaseId}\u0000${ctx.callId}`) ??
+          this.activeCallWorkspaceCwd.get(ctx.leaseId, ctx.callId) ??
           this.sessionLeases.getWorkspaceCwd(ctx.sessionKey),
         resolveTurnEnv: (ctx) => this.turnRuntimeEnv.resolveForExecution(ctx),
         resolveGatewayPort: () => this.turnRuntimeEnv.resolveGatewayPort(),
@@ -226,23 +226,28 @@ export class GatewayToolBrokerRuntime {
   }
 
   get activeTurnKeepaliveCount(): number { return this.turnKeepalives.activeCount }
+  get activeTurnEnvBindingCount(): number { return this.turnRuntimeEnv.activeBindingCount }
 
   registerAsAntigravityHookProvider(): () => void {
     this.unregisterAntigravityHook?.()
     this.unregisterAntigravityHook = registerAntigravityBrokerHookProvider(
       (req): AntigravityBrokerHookBinding => {
         const scope = this.turnTokens.allocateTurnScope(req.sessionKey)
+        const effectiveGatewayPort = this.turnRuntimeEnv.resolveAuthoritativeGatewayPort(req.gatewayPort) ?? req.gatewayPort
         const base = {
           sessionKey: req.sessionKey, mode: req.mode, turnEpoch: scope.turnEpoch,
           turnId: scope.turnId, workspaceCwd: req.workspaceCwd,
-          systemHelpContextFile: req.systemHelpContextFile, gatewayPort: req.gatewayPort,
+          systemHelpContextFile: req.systemHelpContextFile, gatewayPort: effectiveGatewayPort,
         }
         const hook = this.issueTurnHookToken(base)
-        const mcp = req.mode === 'hermetic_no_tools' ? null : this.issueTurnMcpToken(base)
+        let mcp: ReturnType<GatewayToolBrokerRuntime['issueTurnMcpToken']> | null = null
+        if (req.mode !== 'hermetic_no_tools') {
+          try { mcp = this.issueTurnMcpToken(base) } catch (err) { hook.revoke(); throw err }
+        }
         const renew = () => this.renewActiveTurnToken(hook.claims.tokenId) !== null
         const stopKeepalive = this.turnKeepalives.start(req.sessionKey, scope.turnId, renew)
         return {
-          brokerUrl: `http://127.0.0.1:${req.gatewayPort}`, hookToken: hook.token,
+          brokerUrl: `http://127.0.0.1:${effectiveGatewayPort}`, hookToken: hook.token,
           ...(mcp ? { mcpToken: mcp.token } : {}),
           leaseId: hook.lease.leaseId, turnId: scope.turnId, credDir: this.credDir, mode: hook.claims.mode,
           trackCredFile: (p: string) => { hook.trackCredFile(p); mcp?.trackCredFile(p) },
@@ -260,7 +265,8 @@ export class GatewayToolBrokerRuntime {
     this.unregisterEfficiencyHook = registerEfficiencyBrokerHookProvider(
       async (req): Promise<EfficiencyBrokerHookBinding> => {
         const mode: ExecutionPolicyMode = req.hermeticNoTools ? 'hermetic_no_tools' : req.readOnly ? 'read_only' : 'normal'
-        const issued = this.issueTurnHookToken({ sessionKey: req.sessionKey, mode, workspaceCwd: req.workspaceCwd, gatewayPort: req.gatewayPort })
+        const effectiveGatewayPort = this.turnRuntimeEnv.resolveAuthoritativeGatewayPort(req.gatewayPort) ?? req.gatewayPort
+        const issued = this.issueTurnHookToken({ sessionKey: req.sessionKey, mode, workspaceCwd: req.workspaceCwd, gatewayPort: effectiveGatewayPort })
         let hookTokenFile = join(this.credDir, `${issued.claims.tokenId}.tok`)
         if (req.tokenFilePath) {
           const candidate = resolve(req.tokenFilePath)
@@ -278,7 +284,7 @@ export class GatewayToolBrokerRuntime {
           req.sessionKey, issued.claims.turnId, () => this.renewActiveTurnToken(issued.claims.tokenId) !== null,
         )
         return {
-          brokerUrl: `http://127.0.0.1:${req.gatewayPort}`, hookTokenFile,
+          brokerUrl: `http://127.0.0.1:${effectiveGatewayPort}`, hookTokenFile,
           revoke: () => { stopKeepalive(); issued.revoke() },
         }
       },
@@ -320,21 +326,11 @@ export class GatewayToolBrokerRuntime {
     return lease
   }
 
-  setSessionWorkspaceCwd(sessionKey: string, workspaceCwd: string): string | undefined {
-    return this.sessionLeases.setWorkspaceCwd(sessionKey, workspaceCwd)
-  }
-  getSessionWorkspaceCwd(sessionKey: string): string | undefined {
-    return this.sessionLeases.getWorkspaceCwd(sessionKey)
-  }
-  getSessionLease(sessionKey: string): ExecEnvLeaseRecord | null {
-    return this.sessionLeases.getSessionLease(sessionKey)
-  }
-  setSessionPolicy(sessionKey: string, policy: ExecutionPolicyEnvelope): ExecutionPolicyEnvelope {
-    return this.sessionLeases.setBaselinePolicy(sessionKey, policy)
-  }
-  tightenSessionMode(sessionKey: string, mode: ExecutionPolicyMode): ExecutionPolicyEnvelope {
-    return this.sessionLeases.tightenBaselineMode(sessionKey, mode)
-  }
+  setSessionWorkspaceCwd(sessionKey: string, workspaceCwd: string): string | undefined { return this.sessionLeases.setWorkspaceCwd(sessionKey, workspaceCwd) }
+  getSessionWorkspaceCwd(sessionKey: string): string | undefined { return this.sessionLeases.getWorkspaceCwd(sessionKey) }
+  getSessionLease(sessionKey: string): ExecEnvLeaseRecord | null { return this.sessionLeases.getSessionLease(sessionKey) }
+  setSessionPolicy(sessionKey: string, policy: ExecutionPolicyEnvelope): ExecutionPolicyEnvelope { return this.sessionLeases.setBaselinePolicy(sessionKey, policy) }
+  tightenSessionMode(sessionKey: string, mode: ExecutionPolicyMode): ExecutionPolicyEnvelope { return this.sessionLeases.tightenBaselineMode(sessionKey, mode) }
 
   async rebindSessionBrain(
     sessionKey: string,
@@ -389,9 +385,11 @@ export class GatewayToolBrokerRuntime {
       kind, sessionKey: input.sessionKey, lease, mode: effectiveMode,
       turnEpoch: input.turnEpoch, turnId: input.turnId, ttlMs: input.ttlMs, workspaceCwd: resolvedCwd,
     })
-    this.turnRuntimeEnv.bindIssuedToken(issued.claims.tokenId, input.sessionKey, issued.claims.turnId, {
-      systemHelpContextFile: input.systemHelpContextFile, gatewayPort: input.gatewayPort,
-    })
+    try {
+      this.turnRuntimeEnv.bindIssuedToken(issued.claims.tokenId, input.sessionKey, issued.claims.turnId, {
+        systemHelpContextFile: input.systemHelpContextFile, gatewayPort: input.gatewayPort,
+      })
+    } catch (err) { issued.revoke(); throw err }
     return { ...issued, lease }
   }
 
@@ -607,10 +605,11 @@ export class GatewayToolBrokerRuntime {
     const argsSha256 = computeSchemaFilteredArgsSha256(args, catalogEntry?.inputSchema ?? null)
     const cap = this.capabilityAuthority.issueToken({ callId, toolName: input.toolName, sessionKey: claims.sessionKey, leaseId: lease.leaseId, brainGen: lease.brainGen })
     const effectiveTimeoutMs = computeMcpEffectiveTimeout(input.toolName, args, input.timeoutMs)
-    const callCwdKey = `${lease.leaseId}\u0000${callId}`
     const turnWorkspaceCwd = claims.workspaceCwd ?? this.sessionLeases.getWorkspaceCwd(claims.sessionKey)
-    if (turnWorkspaceCwd) this.activeCallWorkspaceCwd.set(callCwdKey, turnWorkspaceCwd)
-    const releaseCallEnv = this.turnRuntimeEnv.bindActiveCallForToken(lease.leaseId, callId, claims.tokenId, claims.sessionKey, turnId)
+    const releaseCallCwd = turnWorkspaceCwd
+      ? this.activeCallWorkspaceCwd.acquire(lease.leaseId, callId, turnWorkspaceCwd)
+      : () => {}
+    const releaseCallEnv = this.turnRuntimeEnv.bindActiveCallForToken(lease.leaseId, callId, claims.tokenId)
 
     let result: ToolBrokerResultEnvelope
     try {
@@ -637,7 +636,7 @@ export class GatewayToolBrokerRuntime {
         ...(input.mainModel ? { mainModel: input.mainModel } : {}),
       })
     } finally {
-      this.activeCallWorkspaceCwd.delete(callCwdKey)
+      releaseCallCwd()
       releaseCallEnv()
     }
 
@@ -781,8 +780,7 @@ export class GatewayToolBrokerRuntime {
   }
 
   dispose(): void {
-    this.turnKeepalives.disposeAll()
-    this.turnRuntimeEnv.disposeAll()
+    this.turnKeepalives.disposeAll(); this.turnRuntimeEnv.disposeAll(); this.activeCallWorkspaceCwd.clear()
     this.unregisterAntigravityHook?.(); this.unregisterAntigravityHook = null
     this.unregisterEfficiencyHook?.(); this.unregisterEfficiencyHook = null
     this.unregisterRemoteLaneBroker?.(); this.unregisterRemoteLaneBroker = null

@@ -30,6 +30,15 @@ const VALID_LIFECYCLE_CLASSES: ReadonlySet<string> = new Set([
   'managed_job',
   'daemon_service',
 ])
+const SENSITIVE_BROKER_TOOL_ENV_KEYS: ReadonlySet<string> = new Set([
+  'OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE',
+  'OPENCLAUDE_GATEWAY_TOKEN',
+  'OPENCLAUDE_GATEWAY_TOKEN_FILE',
+  'OPENCLAUDE_V3_CONTAINER_TOKEN',
+  'OPENCLAUDE_V3_CONTAINER_TOKEN_FILE',
+  'OPENCLAUDE_DELEGATE_TOKEN',
+  'OPENCLAUDE_DELEGATE_CONTEXT_FILE',
+])
 
 export interface TurnBrokerRuntimeEnv {
   readonly systemHelpContextFile?: string
@@ -69,12 +78,39 @@ function normalizeTurnBrokerRuntimeEnv(raw?: TurnBrokerRuntimeEnv): TurnBrokerRu
 
 const EMPTY_TURN_RUNTIME_ENV: TurnBrokerRuntimeEnv = Object.freeze({})
 
+export class CallScopedOwnerMap<T> {
+  private readonly entries = new Map<string, { readonly owner: symbol; readonly value: T }>()
+
+  private static makeKey(leaseId: string, callId: string): string {
+    return `${leaseId}\u0000${callId}`
+  }
+
+  acquire(leaseId: string, callId: string, value: T): () => void {
+    const key = CallScopedOwnerMap.makeKey(leaseId, callId)
+    if (this.entries.has(key)) return () => {}
+    const owner = Symbol('callScopedOwner')
+    this.entries.set(key, { owner, value })
+    return () => {
+      const current = this.entries.get(key)
+      if (current && current.owner === owner) this.entries.delete(key)
+    }
+  }
+
+  get(leaseId: string, callId: string): T | undefined {
+    return this.entries.get(CallScopedOwnerMap.makeKey(leaseId, callId))?.value
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+}
+
 export class TurnRuntimeEnvRegistry {
   private readonly byTokenId = new Map<string, TurnBrokerRuntimeEnv>()
-  private readonly byTurnKey = new Map<string, TurnBrokerRuntimeEnv>()
-  private readonly byCallKey = new Map<string, TurnBrokerRuntimeEnv>()
+  private readonly byCallKey = new CallScopedOwnerMap<TurnBrokerRuntimeEnv>()
   private readonly tokenTurnKey = new Map<string, string>()
-  private readonly gatewayPortResolver?: () => number | undefined
+  private readonly liveGatewayPortResolver?: () => number | undefined
+  private readonly staticGatewayPort?: number
   private readonly systemHelpContextFileResolver?: (sessionKey: string) => string | undefined
 
   constructor(opts?: {
@@ -82,8 +118,8 @@ export class TurnRuntimeEnvRegistry {
     readonly resolveGatewayPort?: () => number | undefined
     readonly resolveSystemHelpContextFile?: (sessionKey: string) => string | undefined
   }) {
-    const staticPort = normalizeValidGatewayPort(opts?.gatewayPort)
-    this.gatewayPortResolver = opts?.resolveGatewayPort ?? (staticPort !== undefined ? () => staticPort : undefined)
+    this.staticGatewayPort = normalizeValidGatewayPort(opts?.gatewayPort)
+    this.liveGatewayPortResolver = opts?.resolveGatewayPort
     this.systemHelpContextFileResolver = opts?.resolveSystemHelpContextFile
   }
 
@@ -91,61 +127,74 @@ export class TurnRuntimeEnvRegistry {
     return `${sessionKey}\u0000${turnId}`
   }
 
-  private static makeCallKey(leaseId: string, callId: string): string {
-    return `${leaseId}\u0000${callId}`
+  private safeResolveLiveGatewayPort(): number | undefined {
+    if (!this.liveGatewayPortResolver) return undefined
+    try {
+      return normalizeValidGatewayPort(this.liveGatewayPortResolver())
+    } catch (err) {
+      void err
+      return undefined
+    }
+  }
+
+  private safeResolveLiveSystemHelpContextFile(sessionKey: string): string | undefined {
+    if (!this.systemHelpContextFileResolver) return undefined
+    try {
+      return normalizeSafeAbsolutePath(this.systemHelpContextFileResolver(sessionKey))
+    } catch (err) {
+      void err
+      return undefined
+    }
   }
 
   resolveGatewayPort(): number | undefined {
-    return normalizeValidGatewayPort(this.gatewayPortResolver?.())
+    return this.safeResolveLiveGatewayPort() ?? this.staticGatewayPort
+  }
+
+  resolveAuthoritativeGatewayPort(fallbackPort?: number): number | undefined {
+    const live = this.safeResolveLiveGatewayPort()
+    if (live !== undefined) return live
+    return normalizeValidGatewayPort(fallbackPort) ?? this.staticGatewayPort
   }
 
   bindIssuedToken(tokenId: string, sessionKey: string, turnId: string, input: TurnBrokerRuntimeEnv): void {
-    const rawHelpFile =
-      input.systemHelpContextFile !== undefined
-        ? input.systemHelpContextFile
-        : this.systemHelpContextFileResolver?.(sessionKey)
-    const rawPort = input.gatewayPort !== undefined ? input.gatewayPort : this.resolveGatewayPort()
-    const normalized = normalizeTurnBrokerRuntimeEnv({
-      systemHelpContextFile: rawHelpFile,
-      gatewayPort: rawPort,
-    })
+    const rawHelpFile = this.systemHelpContextFileResolver
+      ? this.systemHelpContextFileResolver(sessionKey)
+      : input.systemHelpContextFile
+    const livePort = this.liveGatewayPortResolver
+      ? normalizeValidGatewayPort(this.liveGatewayPortResolver())
+      : undefined
+    const rawPort = livePort ?? normalizeValidGatewayPort(input.gatewayPort) ?? this.staticGatewayPort
+    const normalized =
+      normalizeTurnBrokerRuntimeEnv({
+        systemHelpContextFile: rawHelpFile,
+        gatewayPort: rawPort,
+      }) ?? EMPTY_TURN_RUNTIME_ENV
     const turnKey = TurnRuntimeEnvRegistry.makeTurnKey(sessionKey, turnId)
-    if (!normalized) {
-      if (this.byTurnKey.has(turnKey)) {
-        this.byTokenId.set(tokenId, EMPTY_TURN_RUNTIME_ENV)
-        this.tokenTurnKey.set(tokenId, turnKey)
-      }
-      return
-    }
     this.byTokenId.set(tokenId, normalized)
     this.tokenTurnKey.set(tokenId, turnKey)
-    this.byTurnKey.set(turnKey, normalized)
   }
 
-  bindActiveCallForToken(
-    leaseId: string,
-    callId: string,
-    tokenId: string,
-    sessionKey: string,
-    turnId: string,
-  ): () => void {
-    const env = this.byTokenId.has(tokenId)
-      ? this.byTokenId.get(tokenId)!
-      : this.byTurnKey.get(TurnRuntimeEnvRegistry.makeTurnKey(sessionKey, turnId))
+  bindActiveCallForToken(leaseId: string, callId: string, tokenId: string): () => void {
+    const env = this.byTokenId.get(tokenId)
     if (!env) return () => {}
-    const key = TurnRuntimeEnvRegistry.makeCallKey(leaseId, callId)
-    this.byCallKey.set(key, env)
-    return () => {
-      this.byCallKey.delete(key)
-    }
+    return this.byCallKey.acquire(leaseId, callId, env)
   }
 
   resolveForExecution(
     ctx: Pick<ToolExecutionContext, 'leaseId' | 'callId' | 'sessionKey' | 'turnId'>,
   ): TurnBrokerRuntimeEnv | undefined {
-    const callKey = TurnRuntimeEnvRegistry.makeCallKey(ctx.leaseId, ctx.callId)
-    if (this.byCallKey.has(callKey)) return this.byCallKey.get(callKey)
-    return this.byTurnKey.get(TurnRuntimeEnvRegistry.makeTurnKey(ctx.sessionKey, ctx.turnId))
+    const bound = this.byCallKey.get(ctx.leaseId, ctx.callId)
+    if (!bound) return undefined
+    const effectivePort = this.resolveAuthoritativeGatewayPort(bound.gatewayPort)
+    const effectiveHelpFile = this.systemHelpContextFileResolver
+      ? this.safeResolveLiveSystemHelpContextFile(ctx.sessionKey)
+      : bound.systemHelpContextFile
+    if (effectiveHelpFile === undefined && effectivePort === undefined) return EMPTY_TURN_RUNTIME_ENV
+    return Object.freeze({
+      ...(effectiveHelpFile !== undefined ? { systemHelpContextFile: effectiveHelpFile } : {}),
+      ...(effectivePort !== undefined ? { gatewayPort: effectivePort } : {}),
+    })
   }
 
   handleTurnRevoked(scope: {
@@ -156,23 +205,18 @@ export class TurnRuntimeEnvRegistry {
     readonly turnFullyRevoked: boolean
     readonly kindFullyRevoked: boolean
   }): void {
-    const dropTurn = scope.turnFullyRevoked || (scope.kind === 'mcp' && scope.kindFullyRevoked)
     if (scope.tokenId) {
-      const recordedTurnKey = this.tokenTurnKey.get(scope.tokenId)
       this.byTokenId.delete(scope.tokenId)
       this.tokenTurnKey.delete(scope.tokenId)
-      if (dropTurn) {
-        if (recordedTurnKey) this.byTurnKey.delete(recordedTurnKey)
-        this.byTurnKey.delete(TurnRuntimeEnvRegistry.makeTurnKey(scope.sessionKey, scope.turnId))
-      }
       return
     }
-    if (dropTurn) this.revokeTurn(scope.sessionKey, scope.turnId)
+    if (scope.turnFullyRevoked || (scope.kind === 'mcp' && scope.kindFullyRevoked)) {
+      this.revokeTurn(scope.sessionKey, scope.turnId)
+    }
   }
 
   revokeTurn(sessionKey: string, turnId: string): void {
     const turnKey = TurnRuntimeEnvRegistry.makeTurnKey(sessionKey, turnId)
-    this.byTurnKey.delete(turnKey)
     for (const [tokenId, tk] of [...this.tokenTurnKey]) {
       if (tk === turnKey) {
         this.tokenTurnKey.delete(tokenId)
@@ -183,9 +227,6 @@ export class TurnRuntimeEnvRegistry {
 
   revokeSession(sessionKey: string): void {
     const prefix = `${sessionKey}\u0000`
-    for (const turnKey of [...this.byTurnKey.keys()]) {
-      if (turnKey.startsWith(prefix)) this.byTurnKey.delete(turnKey)
-    }
     for (const [tokenId, tk] of [...this.tokenTurnKey]) {
       if (tk.startsWith(prefix)) {
         this.tokenTurnKey.delete(tokenId)
@@ -196,13 +237,12 @@ export class TurnRuntimeEnvRegistry {
 
   disposeAll(): void {
     this.byTokenId.clear()
-    this.byTurnKey.clear()
     this.byCallKey.clear()
     this.tokenTurnKey.clear()
   }
 
   get activeBindingCount(): number {
-    return this.byTokenId.size + this.byTurnKey.size
+    return this.byTokenId.size
   }
 }
 
@@ -230,9 +270,7 @@ export function buildScrubbedSessionToolEnv(
 ): Record<string, string> {
   const trimmedSession = sessionKey.trim()
   const parsedAgentId = SESSION_AGENT_ID_RE.exec(trimmedSession)?.[1]?.trim()
-  const hasExplicitOpenClaudeAgent = Boolean(baseToolEnv.OPENCLAUDE_AGENT_ID?.trim())
-  const hasExplicitOcAgent = Boolean(baseToolEnv.OC_AGENT_ID?.trim())
-  const scrubbed = scrubToolBrokerEnv({
+  const rawScrubbed = scrubToolBrokerEnv({
     ...baseToolEnv,
     ...(trimmedSession
       ? {
@@ -240,18 +278,24 @@ export function buildScrubbedSessionToolEnv(
           OC_SESSION_KEY: trimmedSession,
         }
       : {}),
-    ...(parsedAgentId && !hasExplicitOpenClaudeAgent ? { OPENCLAUDE_AGENT_ID: parsedAgentId } : {}),
-    ...(parsedAgentId && !hasExplicitOcAgent ? { OC_AGENT_ID: parsedAgentId } : {}),
+    ...(parsedAgentId
+      ? {
+          OPENCLAUDE_AGENT_ID: parsedAgentId,
+          OC_AGENT_ID: parsedAgentId,
+        }
+      : {}),
   })
-  // Never inherit per-turn system-help context files from shared runtime-wide baseToolEnv.
-  delete scrubbed.OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE
+  // Never inherit ambient per-turn context files or high-privilege gateway/container/delegate secrets from baseToolEnv.
+  const scrubbed: Record<string, string> = {}
+  for (const [key, value] of Object.entries(rawScrubbed)) {
+    if (key === 'OPENCLAUDE_GATEWAY_PORT' || SENSITIVE_BROKER_TOOL_ENV_KEYS.has(key)) continue
+    scrubbed[key] = value
+  }
   const effectivePort =
     normalizeValidGatewayPort(turnEnv?.gatewayPort) ??
-    normalizeValidGatewayPort(scrubbed.OPENCLAUDE_GATEWAY_PORT)
+    normalizeValidGatewayPort(rawScrubbed.OPENCLAUDE_GATEWAY_PORT)
   if (effectivePort !== undefined) {
     scrubbed.OPENCLAUDE_GATEWAY_PORT = String(effectivePort)
-  } else {
-    delete scrubbed.OPENCLAUDE_GATEWAY_PORT
   }
   const effectiveHelpFile = normalizeSafeAbsolutePath(turnEnv?.systemHelpContextFile)
   if (effectiveHelpFile !== undefined) {
@@ -536,8 +580,12 @@ function buildOcBashTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
       const effectiveGatewayPort =
         normalizeValidGatewayPort(turnEnv?.gatewayPort) ??
         normalizeValidGatewayPort(deps.resolveGatewayPort?.())
+      const effectiveSystemHelpContextFile =
+        lifecycleClass === 'ephemeral_turn' ? turnEnv?.systemHelpContextFile : undefined
       const env = buildScrubbedSessionToolEnv(deps.baseToolEnv, ctx.sessionKey, {
-        ...(turnEnv?.systemHelpContextFile ? { systemHelpContextFile: turnEnv.systemHelpContextFile } : {}),
+        ...(effectiveSystemHelpContextFile
+          ? { systemHelpContextFile: effectiveSystemHelpContextFile }
+          : {}),
         ...(effectiveGatewayPort !== undefined ? { gatewayPort: effectiveGatewayPort } : {}),
       })
       if (command && deps.hostBin) {
@@ -588,7 +636,7 @@ async function runBrokerRg(
 ): Promise<string | null> {
   const res = await runSpawnCaptured('rg', argv, {
     cwd: deps.resolveWorkspaceCwd(ctx),
-    env: scrubToolBrokerEnv(deps.baseToolEnv),
+    env: buildScrubbedSessionToolEnv(deps.baseToolEnv, ctx.sessionKey),
     signal: ctx.signal,
     timeoutMs: 60_000,
   })

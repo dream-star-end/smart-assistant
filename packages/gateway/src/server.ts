@@ -1,5 +1,5 @@
 import { withUserError } from '@openclaude/protocol'
-import { getSystemHelpRelay, installSystemHelpRelay, systemHelpContextFile } from './systemHelpRelay.js'
+import { activeSystemHelpAttemptContextFile, getSystemHelpRelay, installSystemHelpRelay } from './systemHelpRelay.js'
 import { resolveGatewayListen } from './gatewayBind.js'
 import { handleSystemHelpLocal } from './systemHelpHttp.js'
 import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
@@ -555,7 +555,7 @@ export class Gateway {
       defaultMainModel: this.deps.config.defaults.model,
       approvalBridge: this._toolBrokerApprovalBridge(),
       resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
-      resolveSystemHelpContextFile: (sessionKey) => systemHelpContextFile(this.sessions, sessionKey),
+      resolveSystemHelpContextFile: (sessionKey) => activeSystemHelpAttemptContextFile(this.sessions, sessionKey),
       ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
       registerAntigravityHook: true,
       registerEfficiencyHook: true,
