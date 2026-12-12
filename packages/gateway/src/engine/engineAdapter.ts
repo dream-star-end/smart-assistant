@@ -536,6 +536,8 @@ export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
   /** Optional native compact/export path. Engines without a stable export
    * surface must omit it; callers fail closed instead of inventing a summary. */
   compactForHandoff?(): Promise<NativeModelHandoffArtifact>
+  /** Positive evidence from a live local thread; never an estimate from cumulative usage. */
+  hasNativeFollowupRoom?(inputTokens: number, windowTokens: number, inputBytes: number): boolean
   /** Some CLIs are compacted through their ordinary slash-command turn and
    * only expose the cleaned artifact through durable session files. */
   readCompactionHandoffSince?(compactStartedAt: number): Promise<NativeModelHandoffArtifact>

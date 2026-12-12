@@ -231,3 +231,124 @@ test('a bounded shutdown returning before stdout close cannot finalize native co
   assert.equal(result.usage.total_tokens, 100)
   assert.equal(result.errorClass, 'context_too_long')
 })
+
+// Regress the observed input/cache totals through real notification, adapter and
+// session admission paths. The compact RPC is replaced, not the budget decision.
+test('short local follow-ups preserve the latest native context in the soft band; pressure still compacts', async (t) => {
+  const { CodexAdapter } = await import('../engine/codexAdapter.js')
+  const { maybeAutoCompactBeforeTurn, recordSessionContextWatermark, clearSessionAutoCompactState,
+    getSessionContextWatermark, canRunAutoCompact } = await import('../sessionAutoCompact.js')
+  const model = 'gpt-6.3-astra'
+  const sessionKey = 'agent:main:webchat:dm:compact-band-test'
+  const h = harness()
+  h.runner.setModel(model)
+  h.host.proc = {}
+  const adapter = new CodexAdapter({ sessionKey, agentId: 'main', model, resumeSessionId: 'thread-1' } as any, h.runner)
+  const session = { sessionKey, channel: 'webchat', providerTag: 'codex', agentId: 'main', peerId: 'compact-band-test',
+    runner: adapter, model, lock: Promise.resolve(), ccbSessionId: 'thread-1', turns: 2 } as any
+  let calls = 0
+  t.mock.method(h.runner, 'compactForHandoff', async () => {
+    calls++
+    return { source: 'codex' as const, compactStartedAt: Date.now(), summaryText: 'confirmed' }
+  })
+  const old = process.env.OC_AUTO_COMPACT_RATIO
+  delete process.env.OC_AUTO_COMPACT_RATIO
+  t.after(() => {
+    if (old === undefined) delete process.env.OC_AUTO_COMPACT_RATIO
+    else process.env.OC_AUTO_COMPACT_RATIO = old
+    clearSessionAutoCompactState(sessionKey)
+  })
+  async function run(input: number, output: number, text: string | {type: string}[], extra = {}, nativeWindow: number | null = 258400) {
+    clearSessionAutoCompactState(sessionKey)
+    h.record({ ...usage(input + output, 19000000, nativeWindow),
+      last: { ...tokens(input + output), inputTokens: input, cachedInputTokens: input - 120, outputTokens: output } })
+    recordSessionContextWatermark(sessionKey, { engine: 'codex', windowTokens: null, usedTokens: input })
+    const previous = calls
+    const events: string[] = []
+    const options = { modelAuthority: { executionDescriptor: { canonicalModel: model, contextWindow: null } }, ...extra }
+    const outcome = await maybeAutoCompactBeforeTurn({} as any, session, text, ev => events.push(ev.kind), options as any)
+    return { outcome, calls: calls - previous, events }
+  }
+  for (const [input, output] of [[202004, 172], [202519, 145]]) {
+    const r = await run(input, output, '继续。'.repeat(100))
+    assert.equal(r.calls, 0)
+    assert.equal(r.outcome.reason, 'native_headroom')
+    assert.deepEqual(r.events, [])
+    assert.equal(getSessionContextWatermark(sessionKey)?.usedTokens, input)
+    assert.equal(canRunAutoCompact(sessionKey), true)
+  }
+  for (const scenario of [
+    () => run(235669, 165, 'next'),
+    () => run(202519, 3300, 'next'),
+    () => run(202519, 145, '字'.repeat(700)),
+    () => run(202519, 145, [{ type: 'image' }]),
+    () => run(202519, 145, 'next', {}, null),
+    () => run(202519, 145, 'next', {}, 230000),
+    () => run(202519, 145, 'next', { historicalMessages: [{ role: 'assistant', id: 'other-provider' }] }),
+    () => run(202519, 145, 'next', { modelAuthority: { executionDescriptor: { canonicalModel: model, contextWindow: 200000 } } }),
+    () => run(202519, 145, 'next', { modelAuthority: { executionDescriptor: { canonicalModel: 'switched', contextWindow: null } } }),
+    () => run(202519, 145, 'next', { submittedModel: 'switched' }),
+    () => run(202519, 145, 'next', { modelAuthority: undefined }),
+  ]) {
+    const r = await scenario()
+    assert.equal(r.calls, 1)
+    assert.equal(r.outcome.compacted, true)
+    assert.deepEqual(r.events, ['context_compacted'])
+  }
+  process.env.OC_AUTO_COMPACT_RATIO = '0.75'
+  assert.equal((await run(202519, 145, 'next')).calls, 1)
+})
+
+test('only a verified native handoff retires the old measurement; never issue a second RPC for that pressure', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'oc-handoff-proof-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'rollout.jsonl')
+  const h = harness()
+  h.host.proc = {}
+  h.record(usage(870))
+  const requests: string[] = []
+  h.host.sendRequest = async (method: string) => {
+    requests.push(method)
+    if (method === 'thread/compact/start') {
+      if (h.host.nativeContext.running) throw new Error('duplicate compaction')
+      h.feed('item/completed', { item: { id: 'compacted', type: 'contextCompaction' } })
+      return {}
+    }
+    if (method === 'thread/read') return { thread: { path: file } }
+    if (method === 'turn/start') {
+      h.feed('turn/completed', { turn: { id: 'next', status: 'completed' } })
+      return { turn: { id: 'next' } }
+    }
+    throw new Error(method)
+  }
+  await writeFile(file, '{}\n')
+  await assert.rejects(h.host.compactCurrentThreadForHandoff(), /NOT_EXPORTED/)
+  let guardCalls = 0
+  await assert.rejects(h.host.nativeContext.compactIfNeeded({ threadId: 'thread-1', timeoutMs: 1000,
+    send: async () => { guardCalls++; throw new Error('still high') }, drainFailure: async () => {} }), /still high/)
+  assert.equal(guardCalls, 1)
+  await writeFile(file, JSON.stringify({ type: 'compacted', timestamp: new Date().toISOString(),
+    payload: { message: 'confirmed', replacement_history: [] } }))
+  requests.length = 0
+  assert.equal((await h.host.compactCurrentThreadForHandoff()).summaryText, 'confirmed')
+  await h.host.runTurn('continue', 'request-2')
+  assert.deepEqual(requests, ['thread/compact/start', 'thread/read', 'turn/start'])
+})
+
+test('stale handoff and usage cannot authorize a deferral on a different thread or turn', () => {
+  const ctx = new CodexNativeContext(() => {})
+  const room = () => ctx.hasFollowupRoom('t', 202519, 258400, 100)
+  ctx.observeUsage('t', { threadId: 't', tokenUsage: usage(202529, 9000000, 258400) })
+  assert.equal(room(), true)
+  assert.equal(ctx.hasFollowupRoom('other', 202519, 258400, 100), false)
+  assert.equal(ctx.hasFollowupRoom('t', 202518, 258400, 100), false)
+  const confirm = ctx.captureHandoff('t')
+  ctx.observeUsage('t', { threadId: 't', tokenUsage: usage(202530, 9000000, 258400) })
+  confirm()
+  assert.equal(ctx.hasFollowupRoom('t', 202520, 258400, 100), true)
+  ctx.beginTurn()
+  assert.equal(ctx.hasFollowupRoom('t', 202520, 258400, 100), false)
+})

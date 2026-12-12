@@ -261,6 +261,7 @@ export async function compactCurrentThreadForHandoff(
   if (this.processing || this.currentTurnCompleter || this.pendingNativeCompaction) {
     throw new Error('CODEX_NATIVE_COMPACTION_BUSY')
   }
+  const confirm = this.nativeContext.captureHandoff(this.threadId)
   const compactStartedAt = Date.now()
   const completed = new Promise<void>((resolvePromise, rejectPromise) => {
     const timer = setTimeout(() => {
@@ -287,7 +288,10 @@ export async function compactCurrentThreadForHandoff(
     if (typeof rolloutPath !== 'string' || !rolloutPath) {
       throw new Error('CODEX_NATIVE_COMPACTION_PATH_MISSING')
     }
-    return await readLatestCodexNativeHandoff(rolloutPath, compactStartedAt)
+    const artifact = await readLatestCodexNativeHandoff(rolloutPath, compactStartedAt)
+    // RPC acknowledgement alone is not a completed, readable summary.
+    confirm()
+    return artifact
   } catch (error) {
     this.clearPendingNativeCompaction(compactStartedAt)
     throw error

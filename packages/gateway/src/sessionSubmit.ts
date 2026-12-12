@@ -613,7 +613,14 @@ export async function submit(
     hasQueueExecutionKey: this._promptQueueExecutionKeys.has(session.sessionKey),
     hasDispatchFenceKey: this._promptQueueDispatchFences.has(session.sessionKey),
   })
-  await maybeAutoCompactBeforeTurn(this as unknown as import('./sessionLifecycle.js').SessionLifecycleHost, session, userTextOrBlocks, onEvent, opts)
+  pipeline.once('precompact_start')
+  const compact = await maybeAutoCompactBeforeTurn(
+    this as unknown as import('./sessionLifecycle.js').SessionLifecycleHost, session, userTextOrBlocks, onEvent,
+    model && model !== session.model ? { ...opts, submittedModel: model } : opts,
+  )
+  pipeline.once(compact.compacted ? 'precompact_completed' :
+    compact.reason === 'native_headroom' ? 'precompact_deferred' : 'precompact_exit')
+  pipeline.once('submit_lock_wait')
   const prev = session.lock
   let release: () => void = () => {}
   let memoryTurnBarrier: KernelFileLock | undefined

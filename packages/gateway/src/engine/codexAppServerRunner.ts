@@ -709,6 +709,7 @@ export class CodexAppServerRunner extends EventEmitter {
    *  接口名 / 语义与 SubprocessRunner.clearSessionId 对齐(symmetric polymorphism)。 */
   clearSessionId(): void {
     this.settleAllPendingUserInputs('session id cleared')
+    this.nativeContext.reset()
     this.threadId = null
     this.priorTurnTotal = null
     this.activeTurnTotal = null
@@ -794,6 +795,12 @@ export class CodexAppServerRunner extends EventEmitter {
 
   private emitUserInputWaitStatus(): void {
     this.emitTurnStatus(this.pendingUserInputs.size > 0 ? 'waiting_for_user' : null)
+  }
+
+  hasNativeFollowupRoom(thread: string, input: number, window: number, bytes: number): boolean {
+    if (this.opts.remote || !this.proc || !this.attached || thread !== this.threadId || this.shuttingDown ||
+        this.processing || this.currentTurnCompleter || this.pendingNativeCompaction || this.compactPrivacyPreparing) return false
+    return this.nativeContext.hasFollowupRoom(thread, input, window, bytes)
   }
 
   private compactPrivacyPreparing = false
