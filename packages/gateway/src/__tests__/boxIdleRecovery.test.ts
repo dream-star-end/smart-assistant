@@ -14,7 +14,13 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { BOX_NATIVE_CONTEXT_MODEL, BOX_NATIVE_CONTEXT_OWNER } from '@openclaude/protocol'
 import {
+  IDLE_APPLY_STUCK_MS,
+  IDLE_CANDIDATE_STUCK_MS,
   IDLE_STOPPED_GRACE_MS,
+  assembleIdleArtifact,
+  idleApplyStuckReason,
+  idleCandidateAgedOut,
+  idleHistoryStillBlocked,
   abandonAllIdle,
   idleAbandonReason,
   idleNativePath,
@@ -35,6 +41,10 @@ import {
 } from '../boxIdleCompact.js'
 import { IdleTurnTimeoutError, runBoxIdleTurn } from '../boxIdleTurn.js'
 import { fetchBoxIdleProof, type IdleProofResponse } from '../engine/boxIdleProofClient.js'
+import { CcbAdapter } from '../engine/ccbAdapter.js'
+import type { EngineTurnRun, TurnParams } from '../engine/engineAdapter.js'
+import type { EngineCreateOpts } from '../engine/registry.js'
+import type { SubprocessRunner } from '../subprocessRunner.js'
 import { SessionManager } from '../sessionManager.js'
 
 const finish = (SessionManager.prototype as unknown as {
@@ -342,5 +352,282 @@ describe('runBoxIdleTurn timeout', () => {
     runner.shutdown = async () => { throw new Error('shutdown failed') }
     await assert.rejects(runBoxIdleTurn(runner as never, params as never, { timeoutMs: 20, killGraceMs: 10 }),
       (error: unknown) => error instanceof IdleTurnTimeoutError && error.killed === false)
+  })
+})
+
+/**
+ * OCV5-620: idle apply-stuck (prepared summary + artifact, no receipt) and
+ * aged-out candidates must settle so submit is not pinned on IDLE_HISTORY_PENDING.
+ * Does not weaken idleAbandonReason's "prepared summary never abandoned" rule.
+ */
+describe('Box idle recovery: prepared summary without a receipt', () => {
+  const sessionId = 'native-620'
+  const sessionKey = 'agent:main:webchat:dm:ocv5620'
+
+  const dirs: string[] = []
+  async function tempDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'idle-620-'))
+    dirs.push(dir)
+    return dir
+  }
+  after(async () => { for (const dir of dirs) await rm(dir, { recursive: true, force: true }) })
+
+  function stuckOp(extra: Partial<IdleOp> = {}): IdleOp {
+    const artifact = assembleIdleArtifact({
+      opId: 'ff'.repeat(32),
+      summaryText: 'prepared idle summary for apply-stuck',
+      tail: [],
+      attachments: [],
+    })
+    return {
+      v: 1,
+      sessionKey,
+      sourceSessionId: sessionId,
+      sourceTurnKey: sourceTurn,
+      revision,
+      idleTurnKey: 'ff'.repeat(32),
+      frozenTail: [],
+      attachments: [],
+      summaryText: 'prepared idle summary for apply-stuck',
+      artifact,
+      ...extra,
+    }
+  }
+
+  describe('OCV5-620 idle apply-stuck (pure)', () => {
+    test('idleAbandonReason still refuses to abandon a prepared summary', () => {
+      const now = 2_000_000
+      assert.equal(
+        idleAbandonReason(
+          stuckOp(),
+          { status: 'failed', sessionId, turnKey: 'x', requestIds: ['x'] },
+          now,
+        ),
+        undefined,
+        'prepared summary is never abandoned via idleAbandonReason',
+      )
+    })
+
+    test('idleApplyStuckReason ages out summary+artifact without matching receipt', async () => {
+      const dir = await tempDir()
+      const op = stuckOp()
+      writeIdleOp(dir, op)
+      const path = join(dir, 'idle-ops', encodeURIComponent(sessionKey), `${revision}.json`)
+      const old = (Date.now() - IDLE_APPLY_STUCK_MS - 1_000) / 1000
+      utimesSync(path, old, old)
+      assert.equal(idleApplyStuckReason(dir, op, Date.now()), 'idle_apply_stuck')
+      assert.equal(
+        idleApplyStuckReason(dir, stuckOp({ receiptDigest: op.artifact!.digest }), Date.now()),
+        undefined,
+        'matching receipt is settled, not stuck',
+      )
+      // Fresh mtime: not stuck yet
+      writeIdleOp(dir, op)
+      assert.equal(idleApplyStuckReason(dir, op, Date.now()), undefined)
+      // OCV5-741: preservePreparedMtime keeps the original prepared mtime across
+      // failed apply retries so IDLE_APPLY_STUCK_MS is not reset on every retry
+      utimesSync(path, old, old)
+      writeIdleOp(dir, { ...op, runnerKilledAt: Date.now() }, { preservePreparedMtime: true })
+      assert.equal(idleApplyStuckReason(dir, op, Date.now()), 'idle_apply_stuck')
+    })
+
+    test('settling apply-stuck unblocks idleHistoryStillBlocked', async () => {
+      const dir = await tempDir()
+      const op = stuckOp()
+      writeIdleOp(dir, op)
+      const path = join(dir, 'idle-ops', encodeURIComponent(sessionKey), `${revision}.json`)
+      const old = (Date.now() - IDLE_APPLY_STUCK_MS - 1_000) / 1000
+      utimesSync(path, old, old)
+      assert.equal(idleApplyStuckReason(dir, op), 'idle_apply_stuck')
+      const abandoned: IdleOp = { ...op, disposition: 'abandoned', abandonReason: 'idle_apply_stuck' }
+      writeIdleOp(dir, abandoned)
+      assert.equal(idleOpSettled(abandoned), true)
+      assert.equal(
+        idleHistoryStillBlocked({ candidate: undefined, pending: op, recovered: abandoned }),
+        false,
+      )
+    })
+
+    test('idleCandidateAgedOut respects createdAt + IDLE_CANDIDATE_STUCK_MS', () => {
+      const now = 5_000_000
+      assert.equal(idleCandidateAgedOut({ v: 1, sessionKey, sessionId, turnKey: sourceTurn }, now), false)
+      assert.equal(
+        idleCandidateAgedOut({
+          v: 1, sessionKey, sessionId, turnKey: sourceTurn,
+          createdAt: now - IDLE_CANDIDATE_STUCK_MS + 1,
+        }, now),
+        false,
+      )
+      assert.equal(
+        idleCandidateAgedOut({
+          v: 1, sessionKey, sessionId, turnKey: sourceTurn,
+          createdAt: now - IDLE_CANDIDATE_STUCK_MS,
+        }, now),
+        true,
+      )
+    })
+
+    test('writeIdleCandidate round-trips createdAt for age-out', async () => {
+      const dir = await tempDir()
+      const createdAt = Date.now() - IDLE_CANDIDATE_STUCK_MS - 1
+      writeIdleCandidate(dir, { v: 1, sessionKey, sessionId, turnKey: sourceTurn, createdAt })
+      const read = readIdleCandidate(dir, sessionKey)
+      assert.equal(read?.createdAt, createdAt)
+      assert.equal(idleCandidateAgedOut(read!, Date.now()), true)
+    })
+  })
+
+  /** Local proof endpoint answering every lookup with the same body. */
+  async function pendingProofServer() {
+    const server: Server = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ status: 'pending', reason: 'unsettled' }))
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    const keys = ['ANTHROPIC_BASE_URL', 'OPENCLAUDE_V3_MASTER_BASE_URL', 'OPENCLAUDE_V3_CONTAINER_TOKEN',
+      'OC_BOX_IDLE_PROOF_WAIT_MS'] as const
+    const before = keys.map((key) => process.env[key])
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${address.port}/`
+    process.env.OPENCLAUDE_V3_MASTER_BASE_URL = process.env.ANTHROPIC_BASE_URL
+    process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'oc-v3.test-token'
+    process.env.OC_BOX_IDLE_PROOF_WAIT_MS = '0'
+    return async () => {
+      keys.forEach((key, i) => { if (before[i] === undefined) delete process.env[key]; else process.env[key] = before[i] })
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+
+  describe('OCV5-620 finishIdleUnderLock with a source proof that stays pending', () => {
+    test('OCV5-747: age alone cannot release a prepared op while shutdown and idle proof are unknown', async () => {
+      const dir = await tempDir()
+      const close = await pendingProofServer()
+      try {
+        const op = stuckOp()
+        writeIdleOp(dir, op)
+        const path = join(dir, 'idle-ops', encodeURIComponent(sessionKey), `${revision}.json`)
+        const age = (ms: number) => { const t = (Date.now() - ms) / 1000; utimesSync(path, t, t) }
+        age(IDLE_APPLY_STUCK_MS - 60_000)
+        writeIdleCandidate(dir, { v: 1, sessionKey, sessionId, turnKey: sourceTurn,
+          createdAt: Date.now() - IDLE_CANDIDATE_STUCK_MS - 60_000 })
+        const session = { sessionKey, runner: new EventEmitter() }
+        const source = { sessionId, turnKey: sourceTurn }
+
+        await finish.call({}, session, source, dir)
+        assert.equal(readIdleCandidate(dir, sessionKey), undefined, 'aged-out candidate cleared')
+        assert.equal(idleOpSettled(readIdleOp(dir, sessionKey, revision)!), false, 'op not stuck yet')
+
+        age(IDLE_APPLY_STUCK_MS + 60_000)
+        await finish.call({}, session, source, dir)
+        const settled = readIdleOp(dir, sessionKey, revision)!
+        assert.equal(settled.disposition, undefined, 'age is not proof that late apply cannot land')
+        assert.ok(readPendingIdle(dir, sessionKey), 'unknown runner/proof remains fenced')
+      } finally {
+        await close()
+      }
+    })
+  })
+})
+
+describe('Box idle turn: CCB transport lifecycle', () => {
+  class Transport extends EventEmitter {
+    model = 'box-api-claude-opus-5-5'
+    sessionId = 'idle-lifecycle-native'
+    submits = 0
+    action: () => Promise<void> = async () => {}
+    setConsultTurn(): void {}
+    submit(): Promise<void> { this.submits++; return this.action() }
+    result(): void {
+      this.emit('message', { type: 'result', is_error: false, stop_reason: 'end_turn',
+        total_cost_usd: 0, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } })
+    }
+    crash(): void { this.emit('exit', { code: null, signal: 'SIGKILL', crashed: true }) }
+  }
+
+  function setup() {
+    const transport = new Transport()
+    const adapter = new CcbAdapter({ harness: 'ccb' } as EngineCreateOpts, transport as unknown as SubprocessRunner)
+    const runs: EngineTurnRun[] = []
+    const original = adapter.submitTurn.bind(adapter)
+    adapter.submitTurn = (params) => { const run = original(params); runs.push(run); return run }
+    const listeners = { exit: adapter.listenerCount('exit'), error: adapter.listenerCount('error') }
+    const clean = () => {
+      assert.equal(adapter.listenerCount('exit'), listeners.exit)
+      assert.equal(adapter.listenerCount('error'), listeners.error)
+    }
+    const start = () => runBoxIdleTurn(adapter, {
+      input: '/compact', turnKey: 'ab'.repeat(32), onEvent: () => {},
+      sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map(),
+    } satisfies TurnParams)
+    return { transport, adapter, runs, clean, start }
+  }
+
+  for (const mode of ['submit-reject', 'sync-throw', 'sync-error', 'sync-exit', 'drained-exit', 'error', 'null-summary'] as const) {
+    test(`idle lifecycle rejects ${mode} without a model retry or listener leak`, { timeout: 2000 }, async () => {
+      const { transport, runs, clean, start } = setup()
+      if (mode === 'submit-reject') transport.action = () => Promise.reject(new Error('spawn rejected'))
+      if (mode === 'sync-throw') transport.action = () => { throw new Error('submit threw') }
+      if (mode === 'sync-error') transport.action = async () => { transport.emit('error', new Error('sync error')) }
+      if (mode === 'sync-exit') transport.action = async () => { transport.crash() }
+      const outcome = start()
+      const rejected = assert.rejects(outcome, /spawn rejected|submit threw|sync error|IDLE_TURN_EXIT|transport error|IDLE_TURN_NO_RESULT/)
+      if (mode === 'drained-exit') { await runs[0]!.submitted; transport.crash() }
+      if (mode === 'error') { await runs[0]!.submitted; transport.emit('error', new Error('transport error')) }
+      if (mode === 'null-summary') { await runs[0]!.submitted; runs[0]!.end() }
+      await rejected
+      assert.equal(transport.submits, 1)
+      if (mode !== 'sync-throw') assert.equal(runs[0]!.finalized, true)
+      clean()
+    })
+  }
+
+  for (const synchronous of [false, true]) {
+    test(`a real result wins over the following drained exit (synchronous=${synchronous})`, async () => {
+      const { transport, clean, start } = setup()
+      if (synchronous) transport.action = async () => { transport.result(); transport.crash() }
+      const outcome = start()
+      if (!synchronous) { transport.result(); transport.crash() }
+      assert.ok(await outcome)
+      clean()
+    })
+  }
+
+  test('expected clean replacement continues, but unexpected code zero exits fail', async () => {
+    const { transport, runs, clean, start } = setup()
+    transport.action = async () => { transport.emit('exit', { code: 0, signal: null, crashed: false }) }
+    const normal = start()
+    await runs[0]!.submitted
+    assert.equal(runs[0]!.finalized, false)
+    transport.result()
+    assert.ok(await normal)
+    clean()
+    transport.action = async () => { transport.emit('exit', { code: 0, signal: null, crashed: true }) }
+    await assert.rejects(start(), /IDLE_TURN_EXIT/)
+    clean()
+  })
+
+  test('late rejected submitted and an old end cannot terminate the successor', async () => {
+    const { transport, runs, clean, start } = setup()
+    let rejectOld!: (error: Error) => void
+    transport.action = () => new Promise<void>((_, reject) => { rejectOld = reject })
+    const first = start()
+    transport.result()
+    assert.ok(await first)
+    clean()
+    transport.action = async () => {}
+    const second = start()
+    await runs[1]!.submitted
+    rejectOld(new Error('late rejected submit'))
+    runs[0]!.end()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(runs[1]!.finalized, false)
+    transport.result()
+    assert.ok(await second)
+    assert.equal(transport.submits, 2)
+    clean()
   })
 })

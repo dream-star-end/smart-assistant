@@ -15,10 +15,24 @@ import * as assert from 'node:assert/strict'
  * ask-message ("Answer questions?") as the tool error — the exact bug this
  * fix is regression-protecting against.
  *
- * Run: npx tsx --test packages/gateway/src/__tests__/subprocessRunnerArgs.test.ts
+ * Run: npx tsx --test packages/gateway/src/__tests__/subprocessRunnerLaunch.test.ts
  */
-import { describe, it } from 'node:test'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, test } from 'node:test'
 import {
+  DELEGATE_CONTEXT_TTL_MS,
+  hashConsultTurnToken,
+  inspectConsultTurnToken,
+  resolveConsultTokenReceipt,
+  verifyDelegateContextToken,
+} from '../delegateContext.js'
+import {
+  SubprocessRunner,
+  appendCrashStderrTail,
+  buildCcbSpawnProcessEnv,
+  redactCrashStderrTail,
   buildCcbCliArgs,
   buildOfficialClaudeCliArgs,
   CCB_PLATFORM_DISALLOWED_TOOLS,
@@ -440,4 +454,198 @@ describe('advisor no-write CLI surface', () => {
       assert.equal(build(false).includes('--strict-mcp-config'), false)
     })
   }
+})
+
+describe('buildCcbSpawnProcessEnv', () => {
+  it('strips platform-only controls without changing ordinary inherited env', () => {
+    const got = buildCcbSpawnProcessEnv({
+      HOME: '/home/agent',
+      OPENCLAUDE_CCB_HTTPS_PROXY: '',
+      OPENCLAUDE_CCB_NO_PROXY: '',
+      OPENCLAUDE_CCB_TZ: '',
+    })
+    assert.equal(got.HOME, '/home/agent')
+    assert.equal('OPENCLAUDE_CCB_HTTPS_PROXY' in got, false)
+    assert.equal('OPENCLAUDE_CCB_NO_PROXY' in got, false)
+    assert.equal('OPENCLAUDE_CCB_TZ' in got, false)
+  })
+
+  it('routes external HTTPS through the stable proxy while pinning internal HTTP to NO_PROXY', () => {
+    const got = buildCcbSpawnProcessEnv({
+      ANTHROPIC_BASE_URL: 'http://172.31.0.1:18892',
+      OPENCLAUDE_CCB_HTTPS_PROXY: 'http://172.31.0.1:18991',
+      OPENCLAUDE_CCB_NO_PROXY: 'localhost,127.0.0.1,::1,172.31.0.1',
+      OPENCLAUDE_CCB_TZ: 'Asia/Tokyo',
+      HTTP_PROXY: 'http://legacy-http:8080',
+      ALL_PROXY: 'socks5://legacy-all:1080',
+    })
+    assert.equal(got.HTTPS_PROXY, 'http://172.31.0.1:18991')
+    assert.equal(got.https_proxy, 'http://172.31.0.1:18991')
+    assert.equal(got.NO_PROXY, 'localhost,127.0.0.1,::1,172.31.0.1')
+    assert.equal(got.no_proxy, got.NO_PROXY)
+    assert.equal(got.HTTP_PROXY, undefined)
+    assert.equal(got.ALL_PROXY, undefined)
+    assert.equal(got.TZ, undefined)
+    assert.equal('OPENCLAUDE_CCB_TZ' in got, false)
+  })
+
+  // OCV5-754: 不再注入 Asia/Tokyo 到子进程 TZ;OC_USER_TZ 原样透传、OPENCLAUDE_CCB_TZ 被剥离。
+  it('strips OPENCLAUDE_CCB_TZ without mutating TZ and preserves OC_USER_TZ', () => {
+    const got = buildCcbSpawnProcessEnv({
+      ANTHROPIC_BASE_URL: 'http://172.31.0.1:18892',
+      OPENCLAUDE_CCB_TZ: 'Asia/Tokyo',
+      OC_USER_TZ: 'America/New_York',
+    })
+    assert.equal(got.TZ, undefined)
+    assert.equal('OPENCLAUDE_CCB_TZ' in got, false)
+    assert.equal(got.OC_USER_TZ, 'America/New_York')
+  })
+
+  it('fails closed if proxy credentials or internal bypass are invalid', () => {
+    const base = {
+      ANTHROPIC_BASE_URL: 'http://172.31.0.1:18892',
+      OPENCLAUDE_CCB_NO_PROXY: 'localhost,127.0.0.1',
+    }
+    assert.throws(
+      () =>
+        buildCcbSpawnProcessEnv({
+          ...base,
+          OPENCLAUDE_CCB_HTTPS_PROXY: 'http://user:pass@172.31.0.1:18991',
+        }),
+      /credential-free/,
+    )
+    assert.throws(
+      () =>
+        buildCcbSpawnProcessEnv({
+          ...base,
+          OPENCLAUDE_CCB_HTTPS_PROXY: 'http://172.31.0.1:18991',
+        }),
+      /must include the ANTHROPIC_BASE_URL host/,
+    )
+  })
+})
+
+describe('SubprocessRunner: delegate and advisor lease renewal', () => {
+  test('successful same-turn lease renewal rolls the caller token beyond 24h without changing identity', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-lease-caller-'))
+    const originalNow = Date.now
+    let now = 1_780_000_000_000
+    Date.now = () => now
+    try {
+      const runner = new SubprocessRunner({
+        sessionKey: 'agent:main:webchat:dm:lease-context', agentId: 'main', agentBaseDir: dir,
+        harness: 'official-cc', boxResidentCc: true, config: {} as never,
+      } as never)
+      const internals = runner as unknown as {
+        delegateContextFile: string; delegateContextTraceId: string
+      }
+      internals.delegateContextFile = join(dir, 'delegate-context')
+      internals.delegateContextTraceId = 'a'.repeat(32)
+      await runner.updateTurnLease('first')
+      const firstToken = readFileSync(internals.delegateContextFile, 'utf8').trim()
+      const first = verifyDelegateContextToken(firstToken, now)!
+      assert.equal(first.v, 1)
+      now += 24 * 60 * 60_000
+      assert.equal(verifyDelegateContextToken(firstToken, now), null)
+      await runner.updateTurnLease('renewed')
+      const renewed = verifyDelegateContextToken(readFileSync(internals.delegateContextFile, 'utf8').trim(), now)!
+      assert.equal(renewed.exp, now + DELEGATE_CONTEXT_TTL_MS)
+      assert.equal(renewed.agentId, first.agentId)
+      assert.equal(renewed.sessionKey, first.sessionKey)
+      assert.equal(renewed.traceId, first.traceId)
+      assert.equal(renewed.v, 1)
+    } finally {
+      Date.now = originalNow
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('rolling lease renewal rolls v2 advisor token past 24h while preserving immutable turn receipt and traceId', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-lease-advisor-'))
+    const originalNow = Date.now
+    let now = 1_780_000_000_000
+    Date.now = () => now
+    try {
+      const runner = new SubprocessRunner({
+        sessionKey: 'agent:main:webchat:dm:lease-advisor', agentId: 'main', agentBaseDir: dir,
+        harness: 'official-cc', boxResidentCc: true, config: {} as never,
+      } as never)
+      const internals = runner as unknown as {
+        delegateContextFile: string; refreshDelegateContext(traceId: string): void
+      }
+      internals.delegateContextFile = join(dir, 'delegate-context')
+      runner.setConsultTurn({ turnKey: 'b'.repeat(64), turnIndex: 7, configVersion: 'config-v1' })
+      internals.refreshDelegateContext('a'.repeat(32))
+      const original = readFileSync(internals.delegateContextFile, 'utf8').trim()
+      const originalReceipt = hashConsultTurnToken(original)
+      now += 24 * 60 * 60_000
+      assert.equal(verifyDelegateContextToken(original, now), null)
+      await runner.updateTurnLease('renewed')
+      const renewedRaw = readFileSync(internals.delegateContextFile, 'utf8').trim()
+      const inspected = inspectConsultTurnToken(renewedRaw, now)!
+      assert.equal(inspected.hmacOk, true)
+      assert.equal(inspected.claims.v, 2)
+      assert.equal(inspected.claims.exp, now + DELEGATE_CONTEXT_TTL_MS)
+      assert.equal(inspected.claims.traceId, 'a'.repeat(32))
+      assert.equal(inspected.claims.turnKey, 'b'.repeat(64))
+      assert.equal(resolveConsultTokenReceipt(renewedRaw, inspected), originalReceipt)
+    } finally {
+      Date.now = originalNow
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+// OCV5-392: a CCB crash log carries a scrubbed stderr tail.
+describe('redactCrashStderrTail', () => {
+  it('keeps the error text and file paths', () => {
+    const out = redactCrashStderrTail(
+      'Error: --json-schema is invalid\n    at /opt/openclaude/claude-code-best/dist/cli.js:12:3\n',
+    )
+    assert.match(out, /--json-schema is invalid/)
+    assert.match(out, /\/opt\/openclaude\/claude-code-best\/dist\/cli\.js:12:3/)
+  })
+
+  it('scrubs credential-shaped values', () => {
+    const out = redactCrashStderrTail(
+      [
+        'Authorization: Bearer abcdefghijklmnop',
+        'ANTHROPIC_AUTH_TOKEN=supersecretvalue123',
+        'key sk-ant-api03-abcdefghijklmnop',
+        'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIzIn0.c2lnbmF0dXJl',
+        `digest ${'a1'.repeat(32)}`,
+      ].join('\n'),
+    )
+    for (const leaked of ['abcdefghijklmnop', 'supersecretvalue123', 'sk-ant', 'eyJhbGci', 'a1a1a1a1a1a1']) {
+      assert.ok(!out.includes(leaked), leaked)
+    }
+  })
+
+  it('keeps only the tail', () => {
+    const out = redactCrashStderrTail(`${'x '.repeat(5000)}LAST LINE`)
+    assert.ok(out.length <= 2000)
+    assert.ok(out.endsWith('LAST LINE'))
+  })
+})
+
+describe('appendCrashStderrTail', () => {
+  it('never keeps a credential value without its marker', () => {
+    let tail = appendCrashStderrTail('', 'TOKEN=shortsecret123456')
+    tail = appendCrashStderrTail(tail, '\n'.repeat(1983))
+    tail = appendCrashStderrTail(tail, 'x\n'.repeat(4000))
+    assert.ok(!tail.includes('shortsecret123456'))
+    assert.ok(!redactCrashStderrTail(tail).includes('shortsecret123456'))
+  })
+
+  it('drops a cut line rather than keeping half of it', () => {
+    const tail = appendCrashStderrTail('', `ANTHROPIC_AUTH_TOKEN=${'s'.repeat(7990)}secret\nlast\n`)
+    assert.equal(tail, 'last\n')
+  })
+
+  it('redacts a marker and value on one line even near the start of the tail', () => {
+    const tail = appendCrashStderrTail(`${'y'.repeat(7000)}\n`, `TOKEN=shortsecret123456\n${'z\n'.repeat(1000)}`)
+    const out = redactCrashStderrTail(tail)
+    assert.ok(!out.includes('shortsecret123456'))
+    assert.ok(out.length <= 2000)
+  })
 })

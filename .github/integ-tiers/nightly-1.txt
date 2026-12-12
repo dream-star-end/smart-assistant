@@ -4,7 +4,7 @@
 # 刷新与调度选路。挂了表现为"部分用户轮不到可用账号",严重但不即时,
 # 且这一片对外部上游最敏感(最容易 flaky),不适合放在 PR 阻塞路径。
 #
-# min-tests: 1
+# min-tests: 330
 # max-minutes: 30
 packages/commercial/src/__tests__/accountHealth.integ.test.ts
 packages/commercial/src/__tests__/accountPinnedUserId.integ.test.ts

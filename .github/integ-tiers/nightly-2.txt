@@ -4,7 +4,7 @@
 # selfhealUserNoticeApproval 是"会不会误给用户发消息"的最后一道闸,
 # 它必须真跑(此前无 REQUIRE_TEST_DB,缺 DB 时永远绿)。
 #
-# min-tests: 1
+# min-tests: 316
 # max-minutes: 30
 packages/commercial/src/__tests__/adminAccounts.integ.test.ts
 packages/commercial/src/__tests__/adminAgentAudit.integ.test.ts
@@ -19,7 +19,6 @@ packages/commercial/src/__tests__/communityTutorialRoutes.integ.test.ts
 packages/commercial/src/__tests__/communityBlog.integ.test.ts
 packages/commercial/src/__tests__/tutorialModeration.integ.test.ts
 packages/commercial/src/__tests__/tutorialRevisions.integ.test.ts
-packages/commercial/src/__tests__/migration0242.integ.test.ts
 packages/commercial/src/__tests__/tutorialSnapshots.integ.test.ts
 packages/commercial/src/__tests__/tutorialEval.integ.test.ts
 packages/commercial/src/__tests__/orgAuditRemediation.integ.test.ts

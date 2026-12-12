@@ -1,6 +1,6 @@
 # 夜跑梯队 · 分片 5 —— 会话周边 / 限流 / 偏好 / 容器供给 / 其它
 #
-# min-tests: 1
+# min-tests: 136
 # max-minutes: 30
 packages/commercial/src/__tests__/preferences.integ.test.ts
 packages/commercial/src/__tests__/pricing.integ.test.ts

@@ -1,6 +1,6 @@
 # 夜跑梯队 · 分片 3 —— 连接器 / 市场 / 科研 / 模型目录
 #
-# min-tests: 1
+# min-tests: 269
 # max-minutes: 30
 packages/commercial/src/__tests__/connectorsDeclarativeVertical.integ.test.ts
 packages/commercial/src/__tests__/connectorsMarketplace.integ.test.ts
