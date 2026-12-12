@@ -333,7 +333,7 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(onOpenBoard).toHaveBeenCalledWith({ snapshot: snap, cardId: "m-1", blockId: "b-1" });
 
     const grid = screen.getByTestId("swarm-member-grid");
-    fireEvent.click(within(grid).getByText("@parser"));
+    fireEvent.click(within(grid).getByText("parser"));
     expect(onOpenBoard).toHaveBeenLastCalledWith({ snapshot: snap, cardId: "m-1", blockId: "b-1", focusMember: "parser" });
   });
 
@@ -493,25 +493,25 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     render(<SwarmInlineCard snapshot={snap} cardId="m-k" blockId="b-k" onOpenBoard={onOpenBoard} />);
 
     const activeGrid = screen.getByTestId("swarm-member-grid");
-    expect(within(activeGrid).getByText("@parser")).toBeTruthy();
-    expect(within(activeGrid).queryByText("@worker-1")).toBeNull();
+    expect(within(activeGrid).getByText("parser")).toBeTruthy();
+    expect(within(activeGrid).queryByText("worker-1")).toBeNull();
 
     // Avatar status dot retains ring-2 ring-surface cutout border
     const parserDot = screen.getByTestId("swarm-member-dot-parser");
     expect(parserDot.className).toContain("ring-2");
     expect(parserDot.className).toContain("ring-surface");
 
-    // Killed members start folded into compact disclosure bar
+    // Killed members start folded into warm completed archive ribbon
     const killedToggle = screen.getByTestId("swarm-killed-toggle");
     expect(killedToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(killedToggle.textContent).toContain("已回收 3 名成员");
+    expect(killedToggle.textContent).toContain("已完工归档 3 位成员");
     expect(screen.queryByTestId("swarm-killed-grid")).toBeNull();
 
-    // Expanding reveals all killed cards and preserves member click focus
+    // Expanding reveals all archived cards and preserves member click focus
     fireEvent.click(killedToggle);
     expect(killedToggle.getAttribute("aria-expanded")).toBe("true");
     const killedGrid = screen.getByTestId("swarm-killed-grid");
-    fireEvent.click(within(killedGrid).getByText("@worker-1"));
+    fireEvent.click(within(killedGrid).getByText("worker-1"));
     expect(onOpenBoard).toHaveBeenCalledWith({
       snapshot: snap,
       cardId: "m-k",
@@ -520,32 +520,31 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     });
   });
 
-  it("OCV5-831 #9a & #10: replaces heavy black icon with semantic oc-icon-badge and restores CTA visual focus", () => {
+  it("OCV5-831 #9a & #10 / Soft Studio: uses semantic oc-icon-badge, calm studio surface, and quiet ghost CTA", () => {
     const { rerender } = render(
       <SwarmInlineCard snapshot={makeSnapshot({ phase: "running" })} cardId="m-v" blockId="b-v" onOpenBoard={vi.fn()} />,
     );
-    // OCV5-850: 卡片运行态收敛为外框柔和边框慢呼吸，去除多余水波红点与图标外扩光晕
+    // Soft Studio: calm ambient surface + semantic icon badge + quiet outline CTA (no saturated blue fill or breathing ring)
     const runCard = screen.getByTestId("swarm-inline-card");
-    expect(runCard.className).toContain("oc-border-breathe");
+    expect(runCard.className).toContain("oc-swarm-studio-card");
+    expect(runCard.getAttribute("data-active")).toBe("true");
     expect(runCard.querySelector(".oc-alive-dot")).toBeNull();
     const runIcon = screen.getByTestId("swarm-header-icon");
     expect(runIcon.className).toContain("oc-icon-badge");
     expect(runIcon.className).toContain("oc-icon-badge-accent");
     expect(runIcon.className).not.toContain("oc-breathe-aura");
     expect(runIcon.className).not.toContain("bg-primary");
-    expect(screen.getByTestId("swarm-open-board-btn").className).toContain("oc-btn-accent-craft");
+    expect(screen.getByTestId("swarm-open-board-btn").className).toContain("oc-swarm-studio-cta");
 
     rerender(
       <SwarmInlineCard snapshot={makeSnapshot({ phase: "completed" })} cardId="m-v" blockId="b-v" onOpenBoard={vi.fn()} />,
     );
-    expect(screen.getByTestId("swarm-inline-card").className).not.toContain("oc-border-breathe");
+    expect(screen.getByTestId("swarm-inline-card").getAttribute("data-active")).toBeNull();
     const doneIcon = screen.getByTestId("swarm-header-icon");
     expect(doneIcon.className).toContain("oc-icon-badge");
     expect(doneIcon.className).toContain("oc-icon-badge-success");
     expect(doneIcon.className).not.toContain("bg-primary");
-    const doneBtn = screen.getByTestId("swarm-open-board-btn");
-    expect(doneBtn.className).toContain("bg-accent-soft");
-    expect(doneBtn.className).toContain("text-accent");
+    expect(screen.getByTestId("swarm-open-board-btn").className).toContain("oc-swarm-studio-cta");
   });
 
   it("OCV5-836: SwarmBoardDrawer blocks auto-focus on search input, uses mobile bottom-sheet layout, and collapses mobile search by default", () => {
@@ -1365,5 +1364,60 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     };
     rerender(<SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={telemetryHeartbeatSnap} />);
     expect(feed.scrollTop).toBe(200);
+  });
+
+  it("Soft Studio multi-worker active-first partitioning, overflow expand, warm archive summary, and collapsible footer telemetry", () => {
+    const onOpenBoard = vi.fn();
+    const multiSnap = makeSnapshot({
+      phase: "running",
+      title: "商业盘 Tier0 安全清理与 WebChat 白屏修复",
+      members: [
+        { name: "coordinator", role: "coordinator", status: "waiting", model: "gemini-4-neon-high", stepCount: 12, activity: "等待结果汇总", unreadCount: 0 },
+        { name: "webchat-author", role: "worker", status: "working", model: "gemini-4-neon-high", stepCount: 44, activity: "修复时间线空态白屏", unreadCount: 0, inputTokens: 120_000, outputTokens: 20_000, cacheReadTokens: 300_000, toolCalls: 14 },
+        { name: "api-author", role: "worker", status: "working", model: "gemini-4-neon-high", stepCount: 31, activity: "补齐会话分页接口与单测", unreadCount: 0 },
+        { name: "disk-audit", role: "worker", status: "working", model: "gemini-4-hydrogen-medium", stepCount: 19, activity: "校验商业盘清理白名单", unreadCount: 0 },
+        { name: "ui-polish", role: "worker", status: "working", model: "gemini-4-hydrogen-medium", stepCount: 8, activity: "打磨暗色模式对比度", unreadCount: 0 },
+        { name: "webchat-verifier", role: "verifier", status: "waiting", model: "gemini-4-hydrogen-medium", stepCount: 22, activity: "等待修改后复核", unreadCount: 0 },
+        { name: "ops-disk-t0", role: "worker", status: "killed", model: "gemini-4-hydrogen-medium", stepCount: 15, activity: "已回收", unreadCount: 0 },
+      ],
+      posts: [
+        { seq: 4, agent: "ops-disk-t0", channel: "main", text: "@coordinator [done] kl-mirror Tier 0 零风险安全清理已完成", mentions: ["coordinator"] },
+        { seq: 5, agent: "webchat-author", channel: "main", text: "@webchat-verifier 已定位时间线白屏根因，提交修复复核", mentions: ["webchat-verifier"] },
+      ],
+      totalPosts: 6,
+    });
+
+    render(<SwarmInlineCard snapshot={multiSnap} cardId="m-studio" blockId="b-studio" onOpenBoard={onOpenBoard} />);
+
+    // Active-first grid shows first 3 working seats; standby & archived fold below without forming a 2-row box wall
+    const grid = screen.getByTestId("swarm-member-grid");
+    expect(within(grid).getByText("webchat-author")).toBeTruthy();
+    expect(within(grid).getByText("api-author")).toBeTruthy();
+    expect(within(grid).getByText("disk-audit")).toBeTruthy();
+    expect(within(grid).queryByText("ui-polish")).toBeNull();
+    expect(within(grid).queryByText("coordinator")).toBeNull();
+    expect(within(grid).queryByText("webchat-verifier")).toBeNull();
+
+    // Expanding overflow reveals the 4th active worker
+    const overflowBtn = screen.getByTestId("swarm-active-overflow-toggle");
+    expect(overflowBtn.textContent).toContain("还有 1 位成员并行推进中");
+    fireEvent.click(overflowBtn);
+    expect(within(screen.getByTestId("swarm-member-grid")).getByText("ui-polish")).toBeTruthy();
+
+    // Clicking demoted standby / archived chips still focuses that member on the board
+    fireEvent.click(screen.getByText("webchat-verifier"));
+    expect(onOpenBoard).toHaveBeenLastCalledWith({
+      snapshot: multiSnap,
+      cardId: "m-studio",
+      blockId: "b-studio",
+      focusMember: "webchat-verifier",
+    });
+
+    // Footer telemetry capsule expands detailed breakdown on click
+    expect(screen.queryByTestId("swarm-inline-telemetry-detail")).toBeNull();
+    fireEvent.click(screen.getByTestId("swarm-inline-telemetry-toggle"));
+    const detail = screen.getByTestId("swarm-inline-telemetry-detail");
+    expect(detail.textContent).toContain("工具调用 14 次");
+    expect(detail.textContent).toContain("缓存读取 300.0k");
   });
 });
