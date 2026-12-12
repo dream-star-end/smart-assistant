@@ -444,7 +444,7 @@ describe('sessionManager mount contract', () => {
     assert.match(src, /tool_use_detected/)
   })
 
-  it('does not tighten delegate limits without usage evidence', () => {
+  it('does not tighten delegate limits without usage evidence', async () => {
     // Cap literals live only in delegateCapacity.ts. Same protection as the old
     // server.ts `/MAX_CONCURRENT_DELEGATIONS = 5/` source match: bumping the
     // number without evidence fails this test. Gate + reject copy both call
@@ -457,10 +457,10 @@ describe('sessionManager mount contract', () => {
     assert.match(capSrc, /export const DELEGATE_MAX_CONCURRENT_DELEGATIONS = 6/)
     assert.match(capSrc, /export const DELEGATE_REVIEW_RESERVED_SLOTS = 1/)
     assert.match(capSrc, /export const DELEGATE_MAX_PER_PARENT_DEFAULT = 4/)
-    // Gateway source set (server.ts + split-out modules, FINDINGS §7/§10): the per-turn member default
-    // and the cap call moved to delegatePolicy.ts / delegateGuard.ts (OCV5-533).
+    // OCV5-1210: the registry's old default (4) overrode the gateway fallback (16).
+    const { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } = await import('../delegatePolicy.js')
+    assert.equal(MEMBER_DELEGATIONS_PER_TURN_DEFAULT, 32)
     const src = readGatewaySource()
-    assert.match(src, /MEMBER_DELEGATIONS_PER_TURN_DEFAULT = 16/)
     assert.match(src, /delegateConcurrencyCap\(/)
     assert.doesNotMatch(src, /MAX_CONCURRENT_DELEGATIONS\s*=\s*\d+/)
     assert.doesNotMatch(src, /DELEGATE_REVIEW_RESERVED_SLOTS\s*=\s*\d+/)

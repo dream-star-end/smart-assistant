@@ -129,14 +129,13 @@ export const MAX_HIDDEN_DELEGATIONS_PER_TURN = 3
 /** P2 批次4 — 普通成员(队长直接委派的已安装 agent,非 hidden 非 review)每 turn
  *  委派次数上限。消"串行无上限"债:队长可以持续 fan-out,但单 turn 不该无界地把
  *  同一批成员反复委派(失控的串行重试/发散拆分会烧钱且拖长 turn)。超限返回结构化
- *  错误引导队长收敛(见 _runDelegateTask member guard 分支),不是静默失败。默认 16
- *  (OCV5-895: 覆盖 R1+R2 双轮跨家族复审),env 可配(下限 1);比 hidden 熔断默认值宽,
- *  因为正常复杂任务的合理 fan-out 会多于审查。 */
-export const MEMBER_DELEGATIONS_PER_TURN_DEFAULT = 16
+ *  错误引导队长收敛(见 _runDelegateTask member guard 分支),不是静默失败。
+ *  与配置中心共用协议层默认值，避免 L2 下发覆盖网关时意外收紧配额。 */
+export { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
 
 /** 「每 turn、按父会话」的委派计数器 —— 一套通用机制,当前服务两条策略:
  *   1. hidden 审查员串行熔断(_hiddenDelegateGuard,上限 env 可配默认 MAX_HIDDEN_DELEGATIONS_PER_TURN);
- *   2. P2 批次4 普通成员每 turn 委派上限(_memberDelegateGuard,env 可配默认 16)。
+ *   2. P2 批次4 普通成员每 turn 委派上限(_memberDelegateGuard,默认 MEMBER_DELEGATIONS_PER_TURN_DEFAULT)。
  *  两者机制完全一致(仅上限值与计数范围不同),故复用同一个类而非另起并行实现。
  *
  *  计数键 = **父会话 sessionKey**,依据:delegate 请求(mcp-memory

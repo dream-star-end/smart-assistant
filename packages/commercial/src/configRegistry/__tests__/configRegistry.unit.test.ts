@@ -458,6 +458,24 @@ describe('ConfigRegistry — register() fail-closed invariants', () => {
 })
 
 describe('ConfigRegistry — precedence, l0GateEnvKey & invalid DB row fail-soft', () => {
+  test('projects 32 member delegations per turn by default and preserves explicit limits', () => {
+    const env: Record<string, string | undefined> = {}
+    const reg = createDefaultConfigRegistry({ envProvider: () => env })
+    const key = 'OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN'
+    const projectedLimit = () => reg.projectL2ForContainer({ uid: '3', role: 'user' }).runtime[key]
+
+    assert.equal(projectedLimit(), 32)
+    env[key] = '8'
+    assert.equal(projectedLimit(), 8)
+    reg.applyDbSnapshot(
+      new Map([
+        ['team_member_delegations_per_turn', { value: 4, updatedAt: '2026-12-12T00:00:00Z', updatedBy: '3' }],
+      ]),
+      1n,
+    )
+    assert.equal(projectedLimit(), 4)
+  })
+
   test('resolves DB override > env fallback > default and falls back on corrupt DB value', () => {
     const env: Record<string, string | undefined> = {}
     const reg = createDefaultConfigRegistry({ envProvider: () => env })
