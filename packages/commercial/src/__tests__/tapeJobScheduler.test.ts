@@ -85,7 +85,11 @@ function alertFixture() {
         errorClass = `${kind}_failed`;
         return { rows: [row] };
       }
-      if (sql.includes("SET status='failed'") || (sql.includes("SET status=CASE") && values?.[5] === true)) failed = true;
+      if (sql.includes("SELECT status FROM terminal")) {
+        failed = true;
+        return { rowCount: 1, rows: [{ status: "failed" }] };
+      }
+      if (sql.includes("SET status=CASE") && values?.[5] === true) failed = true;
       if (sql.includes("SET status='complete'")) completed.push(String(values?.[0]));
       return { rowCount: 1, rows: [] };
     },
@@ -133,7 +137,7 @@ describe("tape job alerts (OCV5-663)", () => {
           assert.equal(f.events[0]!.event_type, "ops.tape_job_stuck");
           assert.equal(f.events[0]!.dedupe_key, "ops.tape_job_stuck:summary:2026-10-30");
           assert.equal(f.events[0]!.dedupe_all_statuses, true);
-          assert.equal(f.events[0]!.title, "turn_tape 作业需要检查（1 个异常）");
+          assert.equal(f.events[0]!.title, "turn_tape 需要检查（1 条回合记录，1 个作业）");
           assert.equal(
             f.events[0]!.body,
             `异常分布: ${kind}_failed=1\nsession=session-1 tape=aaaaaaaaaaaa attempt=${kind === "materialization" ? 8 : 30} error_class=${kind}_failed`,
@@ -142,6 +146,7 @@ describe("tape job alerts (OCV5-663)", () => {
           assert.equal(JSON.stringify(f.events).includes("PRIVATE"), false);
           assert.deepEqual(f.events[0]!.payload, {
             count: 1,
+            affected_tapes: 1,
             by_error_class: { [`${kind}_failed`]: 1 },
             sample_job_ids: ["10000000-0000-0000-0000-000000000001"],
           });
@@ -178,11 +183,15 @@ describe("tape job alerts (OCV5-663)", () => {
     const events: import("../admin/alertOutbox.js").AlertEventInput[] = [];
     const candidates = Array.from({ length: 12 }, (_, idx) => ({
       job_id: `job-${idx + 1}`,
+      user_id: "c:1",
       session_id: `sess-${idx + 1}`,
       tape_id: `${String(idx + 1).padStart(2, "0")}${"b".repeat(62)}`,
       attempt: idx + 1,
       error_class: idx < 7 ? "materialization_failed" : "settlement_failed",
     }));
+    // Same tape, separate handoff. A different user's identical key must stay separate.
+    candidates[10] = { ...candidates[0]!, job_id: "job-11", error_class: "settlement_failed" };
+    candidates[11] = { ...candidates[10]!, job_id: "job-12", user_id: "c:2" };
     const pool = {
       async query(sql: string) {
         if (sql.includes("AS error_class")) return { rows: candidates };
@@ -216,7 +225,7 @@ describe("tape job alerts (OCV5-663)", () => {
       assert.equal(ev.severity, "warning");
       assert.equal(ev.dedupe_key, "ops.tape_job_stuck:summary:2026-10-30");
       assert.equal(ev.dedupe_all_statuses, true);
-      assert.equal(ev.title, "turn_tape 作业需要检查（12 个异常）");
+      assert.equal(ev.title, "turn_tape 需要检查（11 条回合记录，12 个作业）");
       const lines = ev.body.split("\n");
       assert.equal(lines[0], "异常分布: materialization_failed=7, settlement_failed=5");
       assert.equal(lines.length, 12, "1 header + 10 sample lines + 1 omission line");
@@ -225,6 +234,7 @@ describe("tape job alerts (OCV5-663)", () => {
       assert.equal(lines[11], "(另略 2 条)");
       assert.deepEqual(ev.payload, {
         count: 12,
+        affected_tapes: 11,
         by_error_class: { materialization_failed: 7, settlement_failed: 5 },
         sample_job_ids: candidates.slice(0, 10).map((c) => c.job_id),
       });

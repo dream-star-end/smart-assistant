@@ -1,6 +1,7 @@
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../lib/authSession'
+import { createBlankDetector } from '../lib/chat/timelineBlankProbe'
 import { captureIdentityAttempt, resolveIdentity } from '../lib/resolvedIdentity'
 import { useChatCardActions, type ChatCardActionsInput } from './useChatCardActions'
 const reply = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } })
@@ -111,4 +112,53 @@ it('confirmed Stop checks live identity before feedback and passes the frozen ta
   expect(input.stoppedTurnRef.current).toBe(false)
   action('turn-b')
   expect(stop).toHaveBeenCalledWith('s1', 'turn-b')
+})
+
+it('reports observed blank time, keeps geometry local and never borrows another turn’s trace', () => {
+  const { input, auth } = setup()
+  const fetcher = vi.fn<typeof fetch>(async () => reply({}))
+  vi.stubGlobal('fetch', fetcher)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const probe = { sessionId: 's1', clientMessageId: 'turn-a', traceId: 'a'.repeat(32), startedAt: 500, frameAt: 900, backgroundAtFrame: false }
+  const session = {
+    id: 's1', _activeClientMessageId: 'turn-a', _turnStartedAt: 500,
+    _streamingAssistant: { _firstTextPaintProbe: probe },
+  }
+  input.activeId = 's1'
+  input.chat = { isSending: () => true, getSession: () => session } as unknown as ChatCardActionsInput['chat']
+  input.sockRef = { current: input.chat }
+  const { result } = renderHook(() => useChatCardActions(input))
+  const detector = createBlankDetector()
+  const blank = {
+    scroller: { scrollTop: 200, scrollHeight: 15400, clientHeight: 800 },
+    rows: [{ key: 'local-only', top: 32, height: 80, skipped: false, innerHeight: 80, live: true, kind: 'tape' }],
+    windowCount: 80, paintCount: 1, paintStart: 0, paintEnd: 1, messagesLength: 80,
+    spacerTop: null, spacerBottom: null, footer: null, sending: true, followBottom: false,
+  }
+  detector.sample(blank, 1000)
+  detector.sample(blank, 2250)
+  const report = detector.sample(blank, 3900)!
+  expect(report.snapshot).toMatchObject({ distBottom: 14400, rowsMounted: 1 })
+  const send = () => {
+    fetcher.mockClear()
+    result.current.cardCallbacks.onTimelineBlank!({ sessionId: 's1', report })
+    return JSON.parse(String(fetcher.mock.calls[0]![1]!.body))
+  }
+  const body = send()
+  expect(body).toMatchObject({ stage: 'timeline_paint', code: 'TIMELINE_BLANK_VIEWPORT_GAP_UNKNOWN', session_id: 's1', latency_ms: 2900 })
+  expect(body).not.toHaveProperty('attempts')
+  expect(JSON.stringify(body)).not.toContain('local-only')
+  expect(body.trace_id).toBe(probe.traceId)
+  session._activeClientMessageId = 'turn-b'
+  expect(send()).not.toHaveProperty('trace_id')
+  probe.clientMessageId = 'turn-b'
+  session._turnStartedAt = 1500 // New turn began after the blank, before confirmation.
+  probe.frameAt = 2000
+  expect(send()).not.toHaveProperty('trace_id')
+  const stale = result.current.cardCallbacks.onTimelineBlank!
+  fetcher.mockClear()
+  stale({ sessionId: 'other', report })
+  auth.commitToken(auth.beginIdentity(), 'bob-b')
+  stale({ sessionId: 's1', report })
+  expect(fetcher).not.toHaveBeenCalled()
 })

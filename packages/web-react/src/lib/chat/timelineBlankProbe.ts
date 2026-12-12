@@ -10,8 +10,8 @@
  *   1. kept in memory + localStorage (`oc.timelineBlank.last`) for manual pull
  *      via `window.__ocTimelineDump()`;
  *   2. reported as a bounded product-friction signal (surface=webchat,
- *      stage=timeline_paint, code=TIMELINE_BLANK_VIEWPORT) — counts only, no
- *      conversation content ever leaves the browser.
+ *      stage=timeline_paint, code=TIMELINE_BLANK_*) — classification and
+ *      elapsed time, never row geometry or conversation content.
  *
  * The probe is passive: it never writes scrollTop, never changes layout, and is
  * throttled to one sample per SAMPLE_INTERVAL_MS via the scroll/RO/interval
@@ -128,6 +128,14 @@ export function classifyBlank(input: BlankProbeInput): BlankClassification {
   if (spacerCovers(spacerBottom)) return "viewport_in_bottom_spacer";
   const lastRow = rows[rows.length - 1];
   if (lastRow && lastRow.top + lastRow.height <= 0) return "viewport_past_content";
+  // Low coverage is normal when the entire projected window fits and is painted.
+  // Raw messages may collapse into a single card; compare against render items.
+  if (
+    scroller.scrollHeight <= vh && scroller.scrollTop === 0 &&
+    input.windowCount === rows.length && input.paintCount === rows.length &&
+    painted.length === rows.length &&
+    painted.every((row) => row.top >= 0 && row.top + row.height <= vh)
+  ) return "ok";
   return "viewport_gap_unknown";
 }
 
@@ -169,6 +177,8 @@ export function buildSnapshot(input: BlankProbeInput, classification: BlankClass
 export type BlankProbeReport = {
   code: "TIMELINE_BLANK_VIEWPORT";
   classification: BlankClassification;
+  /** Wall time since the first blank sample in this uninterrupted streak. */
+  durationMs: number;
   snapshot: BlankSnapshot;
 };
 
@@ -184,6 +194,7 @@ export function createBlankDetector(opts: {
   const confirmSamples = opts.confirmSamples ?? BLANK_CONFIRM_SAMPLES;
   const cooldown = opts.reportCooldownMs ?? BLANK_REPORT_COOLDOWN_MS;
   let streak = 0;
+  let streakStartedAt = 0;
   let lastReportAt = -Infinity;
   let confirmed = false;
   let lastSnapshot: BlankSnapshot | null = null;
@@ -195,6 +206,7 @@ export function createBlankDetector(opts: {
         confirmed = false;
         return null;
       }
+      if (streak === 0) streakStartedAt = now;
       streak += 1;
       const snapshot = buildSnapshot(input, classification, now);
       lastSnapshot = snapshot;
@@ -203,7 +215,8 @@ export function createBlankDetector(opts: {
       confirmed = true;
       if (!dueToReport || now - lastReportAt < cooldown) return null;
       lastReportAt = now;
-      return { code: "TIMELINE_BLANK_VIEWPORT", classification, snapshot };
+      const durationMs = Math.max(0, now - streakStartedAt);
+      return { code: "TIMELINE_BLANK_VIEWPORT", classification, durationMs, snapshot };
     },
     lastSnapshot: () => lastSnapshot,
     isConfirmed: () => confirmed,

@@ -4,6 +4,7 @@
  * expired lease; owner+epoch CAS; FOR UPDATE SKIP LOCKED.
  */
 import type { Pool, PoolClient } from "pg";
+import { ImmutableTurnTapeConflict, isVerifiedTapeConflict, TAPE_CONFLICT_CODES } from "./turnTapeConflict.js";
 
 export type Queryable = Pick<Pool | PoolClient, "query">;
 
@@ -316,27 +317,43 @@ export async function completeMaterializationJob(
 export async function failOrRequeueMaterializationJob(
   q: Queryable,
   job: MaterializationJob,
-  error: string,
+  error: unknown,
   maxAttempts = MATERIALIZATION_MAX_ATTEMPTS,
-): Promise<"failed" | "requeued" | "lost"> {
-  if (job.attempt >= maxAttempts) {
-    const result = await q.query(
-      `UPDATE turn_tape_materialization_jobs
-          SET status='failed', last_error=$4,
-              lease_owner=NULL, lease_until=NULL, updated_at=NOW()
-        WHERE job_id=$1 AND lease_owner=$2 AND lease_epoch=$3 AND status='leased'`,
-      [job.jobId, job.leaseOwner, job.leaseEpoch, error.slice(0, 2000)],
+): Promise<"failed" | "complete" | "requeued" | "lost"> {
+  const message = error instanceof ImmutableTurnTapeConflict ? error.code
+    : (error instanceof Error ? error.message : String(error)).slice(0, 2000);
+  if (job.attempt >= maxAttempts || isVerifiedTapeConflict(error)) {
+    // Match the publisher's header → job lock order. One statement is atomic
+    // even through Pool.query. Only the fenced winner may mirror an error.
+    // Only durable publication can turn an exception into success. A lone
+    // 'complete' flag without finalized_at is ambiguous: preserve the flag,
+    // fail the job and keep it visible to operators. Never release settlement.
+    const result = await q.query<{ status: "failed" | "complete" }>(
+      `WITH header AS MATERIALIZED (
+         SELECT finalized_at IS NOT NULL AS published
+           FROM client_session_turn_tapes
+          WHERE session_id=$5 AND user_id=$6 AND tape_id=$7 FOR UPDATE
+       ), terminal AS (
+         UPDATE turn_tape_materialization_jobs j
+            SET status=CASE WHEN h.published THEN 'complete' ELSE 'failed' END,
+                last_error=CASE WHEN h.published THEN NULL ELSE $4::text END,
+                lease_owner=NULL, lease_until=NULL, updated_at=NOW()
+           FROM (SELECT EXISTS (SELECT 1 FROM header WHERE published) AS published) h
+          WHERE j.job_id=$1 AND j.lease_owner=$2 AND j.lease_epoch=$3 AND j.status='leased'
+            AND j.session_id=$5 AND j.user_id=$6 AND j.tape_id=$7
+         RETURNING j.session_id, j.user_id, j.tape_id, j.attempt, j.last_error, j.status
+       ), mirrored AS (
+         UPDATE client_session_turn_tapes t
+            SET materialization_status='failed', materialization_attempts=j.attempt,
+                materialization_error=j.last_error
+           FROM terminal j
+          WHERE j.status='failed' AND t.session_id=j.session_id AND t.user_id=j.user_id
+            AND t.tape_id=j.tape_id AND t.finalized_at IS NULL AND t.materialization_status<>'complete'
+       )
+       SELECT status FROM terminal`,
+      [job.jobId, job.leaseOwner, job.leaseEpoch, message, job.sessionId, job.userId, job.tapeId],
     );
-    if ((result.rowCount ?? 0) !== 1) return "lost";
-    await q.query(
-      `UPDATE client_session_turn_tapes
-          SET materialization_status='failed',
-              materialization_attempts=$4,
-              materialization_error=$5
-        WHERE session_id=$1 AND user_id=$2 AND tape_id=$3`,
-      [job.sessionId, job.userId, job.tapeId, job.attempt, error.slice(0, 2000)],
-    );
-    return "failed";
+    return result.rows[0]?.status ?? "lost";
   }
   const result = await q.query(
     `UPDATE turn_tape_materialization_jobs
@@ -344,7 +361,7 @@ export async function failOrRequeueMaterializationJob(
             next_attempt_at=NOW()+($5::bigint * INTERVAL '1 millisecond'),
             lease_owner=NULL, lease_until=NULL, updated_at=NOW()
       WHERE job_id=$1 AND lease_owner=$2 AND lease_epoch=$3 AND status='leased'`,
-    [job.jobId, job.leaseOwner, job.leaseEpoch, error.slice(0, 2000), jobBackoffMs(job.attempt)],
+    [job.jobId, job.leaseOwner, job.leaseEpoch, message, jobBackoffMs(job.attempt)],
   );
   return (result.rowCount ?? 0) === 1 ? "requeued" : "lost";
 }
@@ -384,19 +401,22 @@ export async function failOrRequeueSettlementJob(
 
 export interface TapeJobAlertCandidate {
   job_id: string;
+  user_id: string;
   session_id: string;
   tape_id: string;
   attempt: number;
-  error_class: "materialization_failed" | "settlement_failed" | "awaiting_materialization" | "late_tape_after_fence";
+  error_class: "materialization_failed" | "settlement_failed" | "awaiting_materialization" | "late_tape_after_fence"
+    | (typeof TAPE_CONFLICT_CODES)[number];
 }
 
 /** Read-only: never release held jobs or expose their payload/raw error. */
 export async function listTapeJobAlertCandidates(q: Queryable): Promise<TapeJobAlertCandidate[]> {
   const result = await q.query<TapeJobAlertCandidate>(
-    `SELECT job_id, session_id, tape_id, attempt, 'materialization_failed'::text AS error_class
+    `SELECT job_id, user_id, session_id, tape_id, attempt,
+            CASE WHEN last_error=ANY($1::text[]) THEN last_error ELSE 'materialization_failed' END AS error_class
        FROM turn_tape_materialization_jobs WHERE status='failed'
      UNION ALL
-     SELECT job_id, session_id, tape_id, attempt,
+     SELECT job_id, user_id, session_id, tape_id, attempt,
             CASE WHEN status='failed' THEN 'settlement_failed' ELSE last_error END AS error_class
        FROM turn_tape_settlement_jobs
       WHERE status='failed'
@@ -404,6 +424,7 @@ export async function listTapeJobAlertCandidates(q: Queryable): Promise<TapeJobA
               (last_error='awaiting_materialization' AND created_at<NOW()-INTERVAL '1 hour')
            OR (last_error='late_tape_after_fence' AND created_at<NOW()-INTERVAL '24 hours')
          ))`,
+    [TAPE_CONFLICT_CODES],
   );
   // No LIMIT: already-alerted old jobs must not starve later candidates.
   // created_at is stable across idempotent enqueue, unlike updated_at.

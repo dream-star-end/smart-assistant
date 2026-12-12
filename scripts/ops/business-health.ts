@@ -64,6 +64,8 @@ export async function runBusinessHealthCli(
     const unknown =
       snapshot.tapeMaterialization.unknown ||
       snapshot.settlementHeld.unknown ||
+      snapshot.tapeTerminalMismatch.unknown ||
+      snapshot.materializationBlockingSettlement.unknown ||
       snapshot.cursorAuditSuccessWithoutUsage.unknown ||
       snapshot.liveFrames.unknown ||
       snapshot.retentionUnknown;

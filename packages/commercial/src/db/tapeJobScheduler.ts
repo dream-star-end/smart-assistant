@@ -61,7 +61,9 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
       if (candidates.length > 0) {
         const day = new Date(now()).toISOString().slice(0, 10);
         const byErrorClass: Record<string, number> = {};
+        const affectedTapes = new Set<string>();
         for (const job of candidates) {
+          affectedTapes.add(JSON.stringify([job.user_id, job.session_id, job.tape_id]));
           byErrorClass[job.error_class] = (byErrorClass[job.error_class] ?? 0) + 1;
         }
         const summaryParts = Object.entries(byErrorClass)
@@ -86,10 +88,11 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
             severity: "warning",
             dedupe_key: `${EVENTS.OPS_TAPE_JOB_STUCK}:summary:${day}`,
             dedupe_all_statuses: true,
-            title: `turn_tape 作业需要检查（${candidates.length} 个异常）`,
+            title: `turn_tape 需要检查（${affectedTapes.size} 条回合记录，${candidates.length} 个作业）`,
             body,
             payload: {
               count: candidates.length,
+              affected_tapes: affectedTapes.size,
               by_error_class: byErrorClass,
               sample_job_ids: candidates.slice(0, sampleLimit).map((c) => c.job_id),
             },
@@ -104,8 +107,8 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
     }
   }
 
-  async function failMaterialization(job: MaterializationJob, message: string): Promise<void> {
-    if (await failOrRequeueMaterializationJob(deps.pool, job, message) === "failed") nextAlertScanAt = 0;
+  async function failMaterialization(job: MaterializationJob, error: unknown): Promise<void> {
+    if (await failOrRequeueMaterializationJob(deps.pool, job, error) === "failed") nextAlertScanAt = 0;
   }
 
   async function failSettlement(job: SettlementJob, message: string): Promise<void> {
@@ -127,8 +130,7 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
         const done = await completeMaterializationJob(deps.pool, job);
         if (!done) onError(new Error(`materialization complete lost fencing ${job.jobId}`));
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        await failMaterialization(job, message);
+        await failMaterialization(job, err);
         onError(err);
       }
     }

@@ -24,6 +24,9 @@ export interface BusinessHealthSnapshot {
   limit: number;
   tapeMaterialization: BoundedCount;
   settlementHeld: BoundedCount;
+  /** Overlapping indicators, not additional incidents. Count one row per tape. */
+  tapeTerminalMismatch: BoundedCount;
+  materializationBlockingSettlement: BoundedCount;
   cursorAuditSuccessWithoutUsage: BoundedCount;
   liveFrames: LiveJournalClassification;
   retentionUnregistered: string[] | null;
@@ -58,13 +61,42 @@ async function boundedCount(
   }
 }
 
+/** On demand only. Never infer a successful settlement or mutate held jobs. */
+export async function readTapeConsistency(pool: Pool, timeoutMs: number) {
+  const [tapeTerminalMismatch, materializationBlockingSettlement] = await Promise.all([
+    boundedCount(
+      pool,
+      timeoutMs,
+      `SELECT COUNT(*)::bigint AS count, MIN(m.updated_at)::text AS oldest
+         FROM turn_tape_materialization_jobs m
+         LEFT JOIN client_session_turn_tapes t USING (session_id, user_id, tape_id)
+        WHERE (m.status='complete' AND
+               (t.materialization_status IS DISTINCT FROM 'complete' OR t.finalized_at IS NULL))
+           OR (m.status='failed' AND
+               (t.materialization_status IS DISTINCT FROM 'failed' OR t.finalized_at IS NOT NULL))`,
+    ),
+    boundedCount(
+      pool,
+      timeoutMs,
+      `SELECT COUNT(*)::bigint AS count, MIN(m.updated_at)::text AS oldest
+         FROM turn_tape_materialization_jobs m
+        WHERE m.status='failed' AND EXISTS (
+          SELECT 1 FROM turn_tape_settlement_jobs s
+           WHERE s.session_id=m.session_id AND s.user_id=m.user_id AND s.tape_id=m.tape_id
+             AND s.status='held' AND s.last_error='awaiting_materialization'
+        )`,
+    ),
+  ]);
+  return { tapeTerminalMismatch, materializationBlockingSettlement };
+}
+
 export async function collectBusinessHealthSnapshot(
   pool: Pool,
   options?: { statementTimeoutMs?: number; streamLimit?: number },
 ): Promise<BusinessHealthSnapshot> {
   const timeoutMs = options?.statementTimeoutMs ?? 5_000;
   const limit = options?.streamLimit ?? 50_000;
-  const [tapeMaterialization, settlementHeld, cursorAuditSuccessWithoutUsage, liveFrames, retention] =
+  const [tapeMaterialization, settlementHeld, cursorAuditSuccessWithoutUsage, liveFrames, retention, consistency] =
     await Promise.all([
       boundedCount(
         pool,
@@ -93,6 +125,7 @@ export async function collectBusinessHealthSnapshot(
       ),
       classifyRetiredLiveJournals(pool, { statementTimeoutMs: timeoutMs, streamLimit: limit }),
       auditLiveRetentionCoverage(pool, { statementTimeoutMs: timeoutMs }),
+      readTapeConsistency(pool, timeoutMs),
     ]);
   return {
     collectedAt: new Date().toISOString(),
@@ -100,6 +133,7 @@ export async function collectBusinessHealthSnapshot(
     limit,
     tapeMaterialization,
     settlementHeld,
+    ...consistency,
     cursorAuditSuccessWithoutUsage,
     liveFrames,
     retentionUnregistered: retention.unregistered,

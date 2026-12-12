@@ -19,6 +19,7 @@ import type { TurnWaiverInput, TurnWaiverResult } from "../billing/refund.js";
 import type { Logger } from "../logging/logger.js";
 import { enqueueAlert } from "../admin/alertOutbox.js";
 import { EVENTS } from "../admin/alertEvents.js";
+import { isVerifiedTapeConflict } from "../db/turnTapeConflict.js";
 import { REQUEST_ID_HEADER } from "./util.js";
 import type { V3SinkPersistOutcome, V3SinkPersistRole } from "../admin/metrics.js";
 
@@ -125,9 +126,8 @@ const IMMUTABLE_TURN_TAPE_CONFLICT_MESSAGE_RE =
   /immutable part (?:manifest )?conflict|finalize header conflict|immutable header conflict|dispatch identity conflict|settlement conflict|engineBillings mismatch|recovery (?:request|source) identity conflict|immutable record identity conflict|immutable model sidecar conflict|immutable lossless cost locator conflict|visible anchor is owned by another tape|part hash mismatch|aggregate (?:hash|length) mismatch|envelope\/payload identity mismatch|canonical JSON invalid|storage format is invalid|materialization format changed|derived record write changed|source parts changed during record staging/i;
 
 export function isImmutableTurnTapeConflict(err: unknown): boolean {
-  if (isPlainRecord(err) && err.immutableConflict === true) {
-    return true;
-  }
+  if (isVerifiedTapeConflict(err)) return true;
+  // Wire compatibility for old untagged writers only; not a worker retry policy.
   const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg !== "" && IMMUTABLE_TURN_TAPE_CONFLICT_MESSAGE_RE.test(msg);
 }

@@ -18,7 +18,7 @@ import type { ToolCardActions, SystemActionCardActions, ChatInteraction, Artifac
 import { isBrowserStepMessage } from "../components/tool/browserDetect";
 import type { LiveBrowserHandoffRequest, PaneTab } from "../components/InspectorPanel";
 import type { ToolLike } from "../components/tool/format";
-import type { ChatMessage } from "../lib/chat/model";
+import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { preciseRetryEligible } from "../lib/chat/socket";
 import { manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { CONTINUE_PROMPT } from "../lib/chat/render";
@@ -130,16 +130,28 @@ function reportFirstTextPaintFriction(
 function reportTimelineBlankFriction(
   payload: Parameters<NonNullable<CardCallbacks["onTimelineBlank"]>>[0],
   token: string | undefined,
+  session: ChatSession | undefined,
 ): void {
-  const snap = payload.report.snapshot;
+  const { snapshot: snap, durationMs } = payload.report;
+  // Only the live WS probe identifies both session and turn. Never borrow the
+  // last reply's trace, including when a new turn began during confirmation.
+  const probe = session?._streamingAssistant?._firstTextPaintProbe;
+  const startedAt = session?._turnStartedAt;
+  const traceId =
+    session && probe && session.id === payload.sessionId && probe.sessionId === session.id &&
+    session._activeClientMessageId && probe.clientMessageId === session._activeClientMessageId &&
+    startedAt != null && startedAt <= snap.at - durationMs &&
+    probe.frameAt != null && probe.frameAt >= startedAt && probe.frameAt <= snap.at
+      ? probe.traceId
+      : undefined;
   reportClientFriction(
     {
       surface: "webchat",
       stage: "timeline_paint",
       code: `TIMELINE_BLANK_${payload.report.classification.toUpperCase()}`,
       outcome: "failed",
-      attempts: snap.rowsMounted,
-      latencyMs: Math.max(0, Math.round(snap.distBottom)),
+      latencyMs: durationMs,
+      traceId,
       sessionId: payload.sessionId,
     },
     token,
@@ -515,7 +527,16 @@ export function useChatCardActions({
         : (input) => reportFirstTextPaintFriction(input, authRef.current?.snapshot().token),
       onTimelineBlank: demo
         ? undefined
-        : (payload) => reportTimelineBlankFriction(payload, authRef.current?.snapshot().token),
+        : (payload) => {
+            const id = payload.sessionId;
+            if (!identityIsCurrent(identity, authRef.current) || (id && id !== activeSessionRef.current)) return;
+            const socket = sockRef.current;
+            const session =
+              id && payload.report.snapshot.sending && socket?.isSending(id)
+                ? socket.getSession(id)
+                : undefined;
+            reportTimelineBlankFriction(payload, authRef.current?.snapshot().token, session);
+          },
       onRetrySend: demo ? undefined : retrySend,
       onRetryModelSwitchConfirmation: demo ? undefined : retryModelSwitchConfirmation,
       onEditResend: editResend,
@@ -593,6 +614,7 @@ export function useChatCardActions({
       regenerate,
       send,
       demo,
+      identity,
       openSettings,
       newSession,
       hasCompactSession,
