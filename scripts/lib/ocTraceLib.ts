@@ -217,6 +217,7 @@ export function eventFromLogLine(source: Source, line: string): TraceEvent | nul
 }
 
 const PIPELINE_STAGES = new Set([
+  'precompact_start', 'precompact_completed', 'precompact_deferred', 'precompact_exit', 'submit_lock_wait',
   'submit_lock_acquired', 'memory_barrier_acquired', 'runner_config_ready', 'context_ready',
 ])
 const ENGINE_STAGES = new Set([
@@ -232,7 +233,7 @@ interface ContainerStage {
   attemptNo: number
   engineAttempt?: number
   generation?: number
-  engine: 'pi' | 'antigravity'
+  engine: 'pi' | 'antigravity' | 'codex'
 }
 
 function positiveInt(value: unknown): value is number {
@@ -243,12 +244,12 @@ function positiveInt(value: unknown): value is number {
  * a retry can reuse a trace. The two clocks start at different boundaries. */
 function containerStage(o: Record<string, unknown>): ContainerStage | undefined {
   const { engine, stage, elapsedMs, attemptNo, dispatchId, engineAttempt, generation } = o
-  if ((engine !== 'pi' && engine !== 'antigravity') || typeof stage !== 'string' ||
+  if ((engine !== 'pi' && engine !== 'antigravity' && engine !== 'codex') || typeof stage !== 'string' ||
       typeof dispatchId !== 'string' || !dispatchId || !positiveInt(attemptNo) ||
       typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs < 0) return
   if (o.msg === 'turn_pipeline_timing' && PIPELINE_STAGES.has(stage))
     return { engine, stage, elapsedMs, attemptNo }
-  if (o.msg === 'engine_turn_timing' && ENGINE_STAGES.has(stage) &&
+  if (engine !== 'codex' && o.msg === 'engine_turn_timing' && ENGINE_STAGES.has(stage) &&
       positiveInt(engineAttempt) && positiveInt(generation))
     return { engine, stage, elapsedMs, attemptNo, engineAttempt, generation }
 }

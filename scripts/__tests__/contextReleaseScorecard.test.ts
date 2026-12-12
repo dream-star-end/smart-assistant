@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { gzipSync } from 'node:zlib'
+import { collectArmDataset } from '../lib/contextScorecardSql.js'
 import { describe, test } from 'node:test'
 import {
   type AntigravityRelayRow,
@@ -809,5 +811,35 @@ describe('DB collector read-only safety & context_eval_events graceful degradati
     const resolved = await resolveAutoCommits(q, 30)
     assert.equal(resolved.after.commitPrefix, 'cccccccccccc')
     assert.equal(resolved.before.commitPrefix, 'bbbbbbbbbbbb')
+  })
+})
+
+describe('scorecard inline tape decoding', () => {
+  const collect = async (rows: unknown[]) => {
+    const q: QueryFn = async (sql) => (sql.includes('webchat_tapes AS') ? rows : []) as never
+    const data = await collectArmDataset(q, { kind: 'commit', label: 'fixture', commitPrefix: 'aaabbcc' }, false)
+    return data.protocolTurns
+  }
+  const payload = (text: string) => Buffer.from(JSON.stringify({ text }))
+  const row = { dispatch_id: 'a', session_id: 's', assistant: true }
+
+  test('mixed raw and gzip records fold per dispatch, including turns without assistant text', async () => {
+    const turns = await collect([
+      { ...row, encoding: 'gzip', body: gzipSync(payload('```ui\n{"type":"next"}\n```\n```options\n["A","B"]\n```')) },
+      { ...row, dispatch_id: 'b', assistant: false, body: null },
+      { ...row, encoding: 'raw', body: payload('```ui\n{"type":"cards"}\n```\n```options\ninvalid\n```') },
+    ])
+    assert.deepEqual(turns, [
+      { dispatchId: 'a', sessionId: 's', hasRichUi: true, hasInputPrediction: true, optionsBlockCount: 2, optionsValidCount: 1 },
+      { dispatchId: 'b', sessionId: 's', hasRichUi: false, hasInputPrediction: false, optionsBlockCount: 0, optionsValidCount: 0 },
+    ])
+  })
+
+  test('never drops bad records or leaks their text in errors', async () => {
+    for (const encoding of ['raw', 'gzip', 'cold_cas', 'unknown']) {
+      await assert.rejects(collect([{ ...row, encoding, body: Buffer.from('{private-sample') }]),
+        { message: 'scorecard: invalid or unsupported assistant record' })
+    }
+    await assert.rejects(collect([{ ...row, over_budget: true }]), /narrow the window/)
   })
 })

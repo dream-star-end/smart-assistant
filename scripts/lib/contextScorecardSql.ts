@@ -2,6 +2,7 @@
  * contextScorecardSql.ts — Protocol parsers and read-only PostgreSQL collectors
  * for T-Canary context release scorecards (OCV5-885).
  */
+import { gunzipSync } from 'node:zlib'
 import type pg from 'pg'
 import {
   type AntigravityRelayRow,
@@ -430,6 +431,7 @@ export async function resolveAutoCommits(
   const synthDeployRow = (sha: string): CommitRow => ({
     commit: sha,
     obs_count: '0',
+    dispatches: '0',
     first_at: nowIso,
     last_at: nowIso,
   })
@@ -729,6 +731,57 @@ export async function collectContextEvalTelemetry(
   }
 }
 
+// Bound both the PG result and expansion of individual compressed messages.
+// Fail the whole comparison rather than dropping turns from the denominator.
+const MAX_PROTOCOL_BYTES = 32 * 1024 * 1024
+const MAX_PROTOCOL_ROWS = 50_000
+
+interface ProtocolRecord {
+  dispatch_id: string
+  session_id: string
+  assistant: boolean
+  body: Buffer | null
+  encoding: string | null
+  over_budget: boolean
+}
+
+function foldProtocolRecords(records: ProtocolRecord[]): ProtocolTurnRow[] {
+  const turns = new Map<string, ProtocolTurnRow>()
+  let remaining = MAX_PROTOCOL_BYTES * 4
+  for (const r of records) {
+    if (r.over_budget || records.length > MAX_PROTOCOL_ROWS) {
+      throw new Error('scorecard: protocol sample too large; narrow the window')
+    }
+    let turn = turns.get(r.dispatch_id)
+    if (!turn) {
+      turn = { dispatchId: r.dispatch_id, sessionId: r.session_id, ...analyzeAssistantProtocolBlocks([], []) }
+      turns.set(r.dispatch_id, turn)
+    }
+    if (!r.assistant) continue
+    try {
+      if (!r.body || (r.encoding != null && r.encoding !== 'raw' && r.encoding !== 'gzip')) throw new Error()
+      const bytes = r.encoding === 'gzip'
+        ? gunzipSync(r.body, { maxOutputLength: Math.min(remaining, 8 * 1024 * 1024) })
+        : r.body
+      remaining -= bytes.length
+      if (remaining < 0) throw new Error()
+      const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trimStart()
+      if (!json.startsWith('{')) continue // Same non-object exclusion as the SQL collector.
+      const { text } = JSON.parse(json)
+      if (typeof text !== 'string') continue
+      const flags = analyzeAssistantProtocolText(text)
+      turn.hasRichUi ||= flags.hasRichUi
+      turn.hasInputPrediction ||= flags.hasInputPrediction
+      turn.optionsBlockCount += flags.optionsBlockCount
+      turn.optionsValidCount += flags.optionsValidCount
+    } catch {
+      // JSON.parse errors can include message excerpts. Do not pass them to the CLI.
+      throw new Error('scorecard: invalid or unsupported assistant record')
+    }
+  }
+  return [...turns.values()]
+}
+
 export async function collectArmDataset(
   q: QueryFn,
   filter: ResolvedArmFilter,
@@ -914,13 +967,7 @@ export async function collectArmDataset(
     flashLiteCachedTokens: num(r.flash_lite_cached_tokens),
   }))
 
-  const protocolRaw = await q<{
-    dispatch_id: string
-    session_id: string
-    has_next_pattern: boolean
-    ui_blocks: string[] | null
-    options_blocks: string[] | null
-  }>(
+  const protocolRaw = await q<ProtocolRecord>(
     `WITH ${cte},
      webchat_tapes AS MATERIALIZED (
        SELECT DISTINCT ON (c.dispatch_id)
@@ -935,67 +982,29 @@ export async function collectArmDataset(
        WHERE t.status = 'completed'
        ORDER BY c.dispatch_id, t.attempt_no DESC NULLS LAST, t.created_at DESC
      ),
-     assistant_texts AS MATERIALIZED (
-       SELECT
-         wt.dispatch_id,
-         CASE
-           WHEN LEFT(LTRIM(convert_from(COALESCE(r.visible_payload, r.payload), 'UTF8')), 1) = '{'
-           THEN convert_from(COALESCE(r.visible_payload, r.payload), 'UTF8')::jsonb->>'text'
-           ELSE NULL
-         END AS txt
+     records AS (
+       SELECT wt.dispatch_id::text AS dispatch_id, wt.session_id,
+              r.role IS NOT NULL AS assistant,
+              COALESCE(r.visible_payload, r.payload) AS bytes,
+              CASE WHEN r.visible_payload IS NOT NULL OR r.visible_payload_encoding = 'cold_cas'
+                   THEN r.visible_payload_encoding ELSE r.payload_encoding END AS encoding
        FROM webchat_tapes wt
-       JOIN client_session_turn_tape_records r
+       LEFT JOIN client_session_turn_tape_records r
          ON r.session_id = wt.tape_session_id
         AND r.user_id = wt.tape_user_id
         AND r.tape_id = wt.tape_id
-       WHERE r.role = 'assistant'
-     ),
-     next_agg AS (
-       SELECT dispatch_id, BOOL_OR(txt ~ '"type"\\s*:\\s*"next"') AS has_next_pattern
-         FROM assistant_texts
-        WHERE txt IS NOT NULL
-        GROUP BY dispatch_id
-     ),
-     ui_agg AS (
-       SELECT dispatch_id, ARRAY_AGG(body) AS ui_blocks
-         FROM (
-           SELECT dispatch_id, (regexp_matches(txt, E'\`\`\`ui[^\\r\\n]*\\r?\\n(.*?)\`\`\`', 'g'))[1] AS body
-             FROM assistant_texts
-            WHERE txt IS NOT NULL AND strpos(txt, '\`\`\`ui') > 0
-         ) u
-        GROUP BY dispatch_id
-     ),
-     opt_agg AS (
-       SELECT dispatch_id, ARRAY_AGG(body) AS options_blocks
-         FROM (
-           SELECT dispatch_id, (regexp_matches(txt, E'\`\`\`options[^\\r\\n]*\\r?\\n(.*?)\`\`\`', 'g'))[1] AS body
-             FROM assistant_texts
-            WHERE txt IS NOT NULL AND strpos(txt, '\`\`\`options') > 0
-         ) o
-        GROUP BY dispatch_id
+        AND r.role = 'assistant'
+       LIMIT ${MAX_PROTOCOL_ROWS + 1}
+     ), bounded AS (
+       SELECT *, SUM(COALESCE(octet_length(bytes), 0)) OVER () > ${MAX_PROTOCOL_BYTES} AS over_budget
+       FROM records
      )
-     SELECT
-       wt.dispatch_id::text AS dispatch_id,
-       wt.session_id,
-       COALESCE(na.has_next_pattern, false) AS has_next_pattern,
-       ua.ui_blocks,
-       oa.options_blocks
-     FROM webchat_tapes wt
-     LEFT JOIN next_agg na ON na.dispatch_id = wt.dispatch_id
-     LEFT JOIN ui_agg ua ON ua.dispatch_id = wt.dispatch_id
-     LEFT JOIN opt_agg oa ON oa.dispatch_id = wt.dispatch_id`,
+     SELECT dispatch_id, session_id, assistant, encoding, over_budget,
+            CASE WHEN NOT over_budget THEN bytes END AS body
+     FROM bounded`,
     params,
   )
-
-  const protocolTurns: ProtocolTurnRow[] = protocolRaw.map((r) => ({
-    dispatchId: r.dispatch_id,
-    sessionId: r.session_id,
-    ...analyzeAssistantProtocolBlocks(
-      r.ui_blocks ?? [],
-      r.options_blocks ?? [],
-      Boolean(r.has_next_pattern),
-    ),
-  }))
+  const protocolTurns = foldProtocolRecords(protocolRaw)
 
   const contextEval = await collectContextEvalTelemetry(q, filter, evalTableExists, evalHasCommitCol)
 

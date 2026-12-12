@@ -362,3 +362,17 @@ test('preserves adapter clocks across attempts without treating identifiers as s
   const pipeline = parse({ msg: 'turn_pipeline_timing', stage: 'submit_lock_acquired' })
   assert.deepEqual(pipeline.timing, { engine: 'pi', stage: 'submit_lock_acquired', elapsedMs: 42, attemptNo: 2 })
 })
+
+test('Codex preflight has dispatch-bound compression and lock stages, not inferred engine timing', () => {
+  const raw = { ts: '2026-12-12T14:00:00Z', engine: 'codex', msg: 'turn_pipeline_timing',
+    dispatchId: D, attemptNo: 1, traceId: T, elapsedMs: 123, prompt: 'secret' }
+  for (const stage of ['precompact_start', 'precompact_completed', 'precompact_deferred', 'precompact_exit',
+    'submit_lock_wait', 'submit_lock_acquired']) {
+    const event = eventFromLogRecord('container-log', { ...raw, stage })
+    assert.deepEqual(event?.timing, { engine: 'codex', stage, elapsedMs: 123, attemptNo: 1 })
+    assert.doesNotMatch(JSON.stringify(event), /secret/)
+    assert.equal(eventFromLogRecord('container-log', { ...raw, stage, dispatchId: undefined })?.timing, undefined)
+  }
+  assert.equal(eventFromLogRecord('container-log', { ...raw, msg: 'engine_turn_timing',
+    stage: 'first_displayable', engineAttempt: 1, generation: 1 })?.timing, undefined)
+})

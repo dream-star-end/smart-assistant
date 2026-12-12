@@ -751,6 +751,10 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     return this.kernel.waitForOutputDrain()
   }
 
+  hasNativeFollowupRoom(input: number, window: number, bytes: number): boolean {
+    return !!this._threadId && this.kernel.hasNativeFollowupRoom(this._threadId, input, window, bytes)
+  }
+
   compactForHandoff(): Promise<NativeModelHandoffArtifact> {
     return this.kernel.compactForHandoff()
   }

@@ -34,8 +34,8 @@ import {
   type SessionCompactOptions,
   type SessionLifecycleHost,
 } from './sessionLifecycle.js'
-import { buildRollingCheckpointPayload } from './session/historyContext.js'
-import type { PromptQueueExecutionFence } from './session/types.js'
+import { buildRollingCheckpointPayload, historicalContextInjectionKey } from './session/historyContext.js'
+import type { PromptQueueExecutionFence, SubmitOpts } from './session/types.js'
 import {
   canRunLocalCcbNativeSlashCompact,
   clearSessionAutoCompactState,
@@ -160,10 +160,17 @@ export function isAutoCompactEnabled(): boolean {
 }
 
 /** Auto-compact trigger ratio (default 0.78, clamped to [0.5, 0.95]). */
+function readAutoCompactPolicy() {
+  const configured = process.env.OC_AUTO_COMPACT_RATIO
+  const raw = Number(configured)
+  return {
+    threshold: Number.isFinite(raw) ? Math.min(0.95, Math.max(0.5, raw)) : DEFAULT_AUTO_COMPACT_RATIO,
+    useNativeHeadroom: configured === undefined,
+  }
+}
+
 export function resolveAutoCompactRatio(): number {
-  const raw = Number(process.env.OC_AUTO_COMPACT_RATIO)
-  if (!Number.isFinite(raw)) return DEFAULT_AUTO_COMPACT_RATIO
-  return Math.min(0.95, Math.max(0.5, raw))
+  return readAutoCompactPolicy().threshold
 }
 
 /** Update per-session watermark from exact tokens or conservative byte delta. */
@@ -395,6 +402,10 @@ export async function maybeAutoCompactBeforeTurn(
   onEvent: (e: SessionStreamEvent) => void,
   opts?: {
     model?: string
+    submittedModel?: string
+    modelAuthority?: SubmitOpts['modelAuthority']
+    resetNativeSession?: boolean
+    modelSwitchId?: string
     executionDescriptor?: { contextOwner?: string }
     _internalCompact?: boolean
     modelSwitchInternal?: string
@@ -433,13 +444,34 @@ export async function maybeAutoCompactBeforeTurn(
   }
 
   const state = sessionAutoStates.get(session.sessionKey)
-  const threshold = resolveAutoCompactRatio()
+  const { threshold, useNativeHeadroom } = readAutoCompactPolicy()
   if (!state || state.watermark.usedRatio < threshold) {
     return { compacted: false, reason: 'below_threshold' }
   }
   const now = opts?.nowMs ?? Date.now()
   if (!canRunAutoCompact(session.sessionKey, now)) {
     return { compacted: false, reason: 'throttled' }
+  }
+
+  // Only delay *proactive* work in the narrow soft band. Never consume a
+  // cooldown, reset history or emit a compaction acknowledgement on deferral.
+  const descriptor = opts?.modelAuthority?.executionDescriptor
+  const runner = session.runner
+  if (useNativeHeadroom && (opts?.submittedModel ?? effectiveModel) === session.model &&
+      runner.hasNativeFollowupRoom && !runner.executionBackend && descriptor && !descriptor.executionBackend &&
+      descriptor.canonicalModel === session.model && runner.model === session.model &&
+      !session._modelSwitchTransition && !opts?.modelSwitchId && !opts?.resetNativeSession &&
+      !session._forceHistoricalContextOnFirstTurn && !session._pendingExternalExchanges?.length &&
+      typeof userTextOrBlocks === 'string' && userTextOrBlocks.length <= 2048) {
+    const bytes = Buffer.byteLength(userTextOrBlocks)
+    const budget = Math.min(state.watermark.windowTokens,
+      resolveEffectiveModelHistoryContextWindow(descriptor.contextWindow, runner.engineId))
+    if (bytes <= 2048 && runner.hasNativeFollowupRoom(state.watermark.usedTokens, budget, bytes) &&
+        !historicalContextInjectionKey({ messages: opts?.historicalMessages ? [...opts.historicalMessages] : null, peerId: session.peerId,
+          agentId: session.agentId, hasProviderResumeId: true }) &&
+        !peekPendingCheckpoint(session.sessionKey, opts?.checkpointDir)) {
+      return { compacted: false, reason: 'native_headroom' }
+    }
   }
 
   const loadHistoryMessages = resolveCompactHistoryLoader(session, {

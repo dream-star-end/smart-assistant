@@ -1,7 +1,8 @@
 import type { ContextObservation } from '@openclaude/protocol'
 import { adoptCodexTurnTrace, bindCodexThreadTrace } from '../relayTrace.js'
 
-type Measurement = { threadId: string; tokens: number; window: number }
+const NATIVE_COMPACT_RATIO = 0.8
+type Measurement = { threadId: string; tokens: number; window: number; input?: number }
 type Pending = {
   threadId: string
   turnId?: string
@@ -38,7 +39,29 @@ export class CodexNativeContext {
     this.completedItems.clear()
   }
 
-  beginTurn(): void { this.automatic.clear(); this.completedItems.clear() }
+  beginTurn(): void {
+    // Keep pressure for the native preflight; admission of the *next* turn
+    // needs a fresh per-call measurement, not a previous turn's proof.
+    if (this.measured) this.measured.input = undefined
+    this.automatic.clear()
+    this.completedItems.clear()
+  }
+
+  hasFollowupRoom(thread: string, input: number, budget: number, bytes: number): boolean {
+    const m = this.measured
+    if (!m || m.threadId !== thread || m.input !== input || this.running || this.automatic.size) return false
+    // Never enlarge a platform window with the upstream window. Count each
+    // UTF-8 byte as a token and reserve another 2 Ki tokens for turn framing.
+    return m.tokens + bytes + 2048 < Math.min(budget, m.window) * NATIVE_COMPACT_RATIO
+  }
+
+  /** Retire only the pressure observed before this particular handoff. */
+  captureHandoff(thread: string): () => void {
+    const before = this.measured
+    return () => {
+      if (before?.threadId === thread && before === this.measured) this.measured = undefined
+    }
+  }
 
   observeUsage(threadId: string | null, params: Record<string, unknown>): void {
     if (!threadId || params.threadId !== threadId) return
@@ -50,13 +73,14 @@ export class CodexNativeContext {
       this.measured = undefined
       return
     }
-    this.measured = { threadId, tokens, window }
+    const input = last?.inputTokens
+    this.measured = { threadId, tokens, window, input: count(input) && input <= tokens ? input : undefined }
     if (!this.running) this.pressure(this.measured)
   }
 
   private pressure(value: Measurement): void {
     const usedRatio = value.tokens / value.window
-    if (usedRatio < 0.8) return
+    if (usedRatio < NATIVE_COMPACT_RATIO) return
     this.emit({ kind: 'context_pressure', pressure: {
       engine: 'codex', scope: 'native_context', dimension: 'tokens',
       level: usedRatio >= 1 ? 'critical' : 'warning', usedRatio,
@@ -127,7 +151,7 @@ export class CodexNativeContext {
     drainFailure: () => Promise<void>
   }): Promise<void> {
     const measured = this.measured
-    if (!measured || measured.threadId !== opts.threadId || measured.tokens / measured.window < 0.8) return
+    if (!measured || measured.threadId !== opts.threadId || measured.tokens / measured.window < NATIVE_COMPACT_RATIO) return
     this.pressure(measured)
     const releaseTrace = bindCodexThreadTrace(measured.threadId, opts.traceId)
     let rejectWait!: (error: Error) => void

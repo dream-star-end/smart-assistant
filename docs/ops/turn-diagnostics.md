@@ -26,12 +26,13 @@
 
 空白探针的 `latency_ms` 在本次更新后表示从连续空白首次采样到确认上报的墙钟时间，不是用户全程可见的精确时长。旧构建用该字段承载距底部像素，不能混算。短对话绘制完整可自然留白；几何快照只保留在浏览器本地，不能仅凭告警数推导白屏率。
 
-## 容器内首响分段（Pi / Antigravity）
+## 容器内首响分段（Codex / Pi / Antigravity）
 
 只使用同一个 dispatchId + attemptNo；本地重试再区分 engineAttempt，预输出回退再区分 generation。oc-trace 从已有的容器日志证据读分段；容器未更新、尚无归档、日志已轮转或缺尝试号时，该段未知，并非 0。不要按会话、相近时间或当前模型猜配，更不要要求重发一次有副作用的请求。
 
-- turn_pipeline_timing 从 submit 开始计时。submit_lock_acquired 是拿到会话提交锁，memory_barrier_acquired 是拿到记忆屏障，runner_config_ready 包括路由应用和并行准备；context_ready 是交给逻辑回合前的准备边界。
-- engine_turn_timing 使用**另一只**进程内单调时钟，从创建适配器回合开始计时。Pi 有预热竞争才出现 preheat_wait → preheat_done。context_start → context_ready 是适配器上下文准备，process_cold / process_reused 区分新建与复用。AGY 的 route_validated 仅表示路由格式验证完成，slot_wait → slot_ready 为本地槽位检查与等待。pre_output_fallback 后的新 generation 从头计时，不合并耗时。
+- turn_pipeline_timing 从 submit 开始计时。precompact_start 到 precompact_completed 是自动整理上下文的耗时；precompact_deferred 表示原生短续聊有足够余量，precompact_exit 仅表示未确认压缩成功（包括无需压缩）。同一次 submit 的 submit_lock_wait → submit_lock_acquired 才是等锁区间。只有旧版 submit_lock_acquired 时，不能把累计值全算作锁竞争。memory_barrier_acquired 是拿到记忆屏障，runner_config_ready 包括路由应用和并行准备；context_ready 是交给逻辑回合前的准备边界。
+- Codex 本地默认策略只对同一模型、同一原生线程、无需补历史的纯文本短续聊延后主动压缩。上一调用实测输入必须匹配，连同输出、输入字节及 2048 token 余量，须小于平台和原生窗口较小值的 80%。显式 OC_AUTO_COMPACT_RATIO 保留原策略。已验证交接摘要只清除同一份旧压力，不清账务计数。Codex RPC 计时起点不同，不与提交计时相减。
+- Pi / Antigravity 的 engine_turn_timing 使用**另一只**进程内单调时钟，从创建适配器回合开始计时。Pi 有预热竞争才出现 preheat_wait → preheat_done。context_start → context_ready 是适配器上下文准备，process_cold / process_reused 区分新建与复用。AGY 的 route_validated 仅表示路由格式验证完成，slot_wait → slot_ready 为本地槽位检查与等待。pre_output_fallback 后的新 generation 从头计时，不合并耗时。
 - prompt_requested 是提交给本地 RPC/CLI 的尝试，不是上游网络请求时间。Pi 的 first_rpc_event 可包含控制帧；first_message_update 为首次消息更新。AGY 的 first_stdout 可能是初始化。first_displayable 是适配器首个非空思考、正文或工具调用块，不等同于服务端首次可见或浏览器首绘。相减仅限同一只钟、同一次尝试内的有序标记，不能跨进程相减或叠加分位数。
 - 只有白名单阶段、数字和关联字段参与分段。核账使用账本；模型执行以已授权路由为准。回滚采用旧版本，无 DDL 或历史数据重放。
 
