@@ -13,6 +13,7 @@ Verifies:
 """
 from __future__ import annotations
 
+import base64
 import copy
 import importlib.util
 import json
@@ -37,6 +38,14 @@ from drivers import antigravity, cc, codex, example_echo  # noqa: E402
 
 def _load_installer_module():
     spec = importlib.util.spec_from_file_location("install_v4_node", AGENT_REMOTE_DIR / "install-v4-node.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_sync_module():
+    spec = importlib.util.spec_from_file_location("sync_v4_nodes", AGENT_REMOTE_DIR / "sync-v4-nodes.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -243,6 +252,211 @@ class DriverContractDriftTests(unittest.TestCase):
                 contract.load_driver_contract(copy_path, allow_sandbox_override=False)
             loaded = contract.load_driver_contract(copy_path, allow_sandbox_override=True)
             self.assertEqual(loaded, baseline)
+
+    def test_06_normalize_managed_ssh_public_key_trailing_newline_and_injection_guard(self) -> None:
+        installer = _load_installer_module()
+        key_b64 = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+        expected = f"ssh-ed25519 {key_b64} {installer.KEY_COMMENT}"
+
+        self.assertEqual(installer.normalize_managed_ssh_public_key(f"ssh-ed25519 {key_b64} user@host\n"), expected)
+        self.assertEqual(installer.normalize_managed_ssh_public_key(f"ssh-ed25519 {key_b64} user@host\r\n"), expected)
+        self.assertEqual(installer.normalize_managed_ssh_public_key(f"ssh-ed25519 {key_b64}\n\n"), expected)
+
+        for bad in (
+            f"ssh-ed25519 {key_b64}\nssh-ed25519 {key_b64}",
+            f"ssh-ed25519 {key_b64} user@host\rcommand=\"id\"",
+            f"ssh-ed25519 {key_b64}\x00",
+            f"ssh-ed25519 {key_b64} user@host\x00\n",
+        ):
+            with self.assertRaisesRegex(ValueError, "Invalid control character in SSH public key"):
+                installer.normalize_managed_ssh_public_key(bad)
+
+    def test_07_sync_v4_nodes_idempotency_flags_and_prod_guard(self) -> None:
+        sync_mod = _load_sync_module()
+        sync_script = AGENT_REMOTE_DIR / "sync-v4-nodes.py"
+        expected_stamp = sync_mod.compute_bundle_stamp()["bundleStamp"]
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-sync-") as td:
+            td_path = Path(td)
+            state_path = td_path / "state.json"
+            missing_cfg = td_path / "does-not-exist.json"
+
+            # 1) Missing config exits 0 with expected JSON payload
+            proc_missing = subprocess.run(
+                [sys.executable, str(sync_script), "--config", str(missing_cfg), "--state-file", str(state_path)],
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc_missing.returncode, 0, proc_missing.stderr)
+            self.assertEqual(
+                json.loads(proc_missing.stdout.strip()),
+                {"ok": True, "skipped": "config_not_found", "results": []},
+            )
+
+            cfg_path = td_path / "nodes.json"
+            cfg_doc = {
+                "nodes": [
+                    {
+                        "label": "cc5-us",
+                        "host": "136.86.253.46",
+                        "port": 22,
+                        "sshUser": "box",
+                        "keyDir": "/etc/openclaude/remote-pool-keys",
+                        "keyId": "rpoolv4",
+                        "sourceIps": ["38.55.252.217"],
+                        "adminSsh": "ssh root@136.86.253.46",
+                        "useSudo": False,
+                        "verifyEngine": "antigravity",
+                    },
+                    {
+                        "label": "cc5-eu",
+                        "host": "198.51.100.20",
+                        "port": 2222,
+                        "sshUser": "box",
+                        "keyDir": "/etc/openclaude/remote-pool-keys",
+                        "publicKey": "ssh-ed25519 " + base64.b64encode(b"abcdef0123456789abcdef01").decode("ascii"),
+                        "adminSsh": "ssh root@198.51.100.20",
+                        "useSudo": True,
+                    },
+                ]
+            }
+            cfg_path.write_text(json.dumps(cfg_doc), encoding="utf-8")
+
+            # 2) --dry-run does not invoke installer or write state file
+            calls: list[list[str]] = []
+
+            def fake_runner(cmd: list[str]) -> tuple[int, str, str]:
+                calls.append(cmd)
+                return 0, json.dumps({"ok": True, "host": "mock"}), ""
+
+            rc, summary = sync_mod.sync_nodes(
+                cfg_path, state_path, dry_run=True, installer_runner=fake_runner
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 0)
+            self.assertFalse(state_path.exists())
+            self.assertEqual([r["status"] for r in summary["results"]], ["dry_run", "dry_run"])
+
+            # 3) --node filters to single node and passes --prepare-host-keys
+            rc, summary = sync_mod.sync_nodes(
+                cfg_path, state_path, node_filter="cc5-us", installer_runner=fake_runner
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--prepare-host-keys", calls[0])
+            self.assertIn("--verify-engine", calls[0])
+            self.assertEqual(summary["results"][0]["status"], "synced")
+            self.assertEqual(summary["results"][0]["bundleStamp"], expected_stamp)
+
+            saved_state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_state["nodes"]["cc5-us"]["bundleStamp"], expected_stamp)
+            self.assertNotIn("cc5-eu", saved_state["nodes"])
+
+            # 4) Re-running skips up-to-date node (cc5-us) and only syncs cc5-eu
+            calls.clear()
+            rc, summary = sync_mod.sync_nodes(cfg_path, state_path, installer_runner=fake_runner)
+            self.assertEqual(rc, 0)
+            self.assertEqual([r["status"] for r in summary["results"]], ["skipped_up_to_date", "synced"])
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--public-key", calls[0])
+            self.assertIn("--use-sudo", calls[0])
+            self.assertNotIn("--prepare-host-keys", calls[0])
+
+            # 5) Full up-to-date run makes zero installer calls; --force overrides skip
+            calls.clear()
+            rc, summary = sync_mod.sync_nodes(cfg_path, state_path, installer_runner=fake_runner)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 0)
+            self.assertEqual([r["status"] for r in summary["results"]], ["skipped_up_to_date", "skipped_up_to_date"])
+
+            rc, summary = sync_mod.sync_nodes(cfg_path, state_path, force=True, installer_runner=fake_runner)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual([r["status"] for r in summary["results"]], ["synced", "synced"])
+
+            # 6) Hard redline blocks kl-mirror / prod / 186.244.238.121 without blocking other nodes
+            blocked_cfg = td_path / "blocked.json"
+            blocked_cfg.write_text(
+                json.dumps({
+                    "nodes": [
+                        {"label": "kl-mirror-node", "host": "10.0.0.1", "keyId": "k", "adminSsh": "ssh root@10.0.0.1"},
+                        {"label": "my-prod-box", "host": "10.0.0.2", "keyId": "k", "adminSsh": "ssh root@10.0.0.2"},
+                        {"label": "innocent-label", "host": "186.244.238.121", "keyId": "k", "adminSsh": "ssh root@186.244.238.121"},
+                        {
+                            "label": "cc5-us",
+                            "host": "136.86.253.46",
+                            "port": 22,
+                            "sshUser": "box",
+                            "keyId": "rpoolv4",
+                            "adminSsh": "ssh root@136.86.253.46",
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            calls.clear()
+            rc, summary = sync_mod.sync_nodes(
+                blocked_cfg, state_path, force=True, installer_runner=fake_runner
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse(summary["ok"])
+            self.assertEqual(
+                [r["status"] for r in summary["results"]],
+                ["blocked", "blocked", "blocked", "synced"],
+            )
+            self.assertEqual(len(calls), 1)
+
+            # Verify CLI invocation also enforces redline and respects state vs --force
+            proc_blocked = subprocess.run(
+                [
+                    sys.executable,
+                    str(sync_script),
+                    "--config",
+                    str(blocked_cfg),
+                    "--state-file",
+                    str(state_path),
+                    "--dry-run",
+                    "--json",
+                ],
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc_blocked.returncode, 1)
+            cli_out = json.loads(proc_blocked.stdout)
+            self.assertFalse(cli_out["ok"])
+            self.assertEqual(
+                [r["status"] for r in cli_out["results"]],
+                ["blocked", "blocked", "blocked", "skipped_up_to_date"],
+            )
+
+            proc_blocked_force = subprocess.run(
+                [
+                    sys.executable,
+                    str(sync_script),
+                    "--config",
+                    str(blocked_cfg),
+                    "--state-file",
+                    str(state_path),
+                    "--dry-run",
+                    "--force",
+                    "--json",
+                ],
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc_blocked_force.returncode, 1)
+            cli_force_out = json.loads(proc_blocked_force.stdout)
+            self.assertFalse(cli_force_out["ok"])
+            self.assertEqual(
+                [r["status"] for r in cli_force_out["results"]],
+                ["blocked", "blocked", "blocked", "dry_run"],
+            )
 
 
 if __name__ == "__main__":

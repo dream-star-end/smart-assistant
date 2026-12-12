@@ -39,7 +39,7 @@ import { DEFAULT_MAX_PROBE_AGE_MS, verifyProfileReadyForV4 } from './remotePool/
 import { syncPoolBindingEnabledForCanonicalModel } from './remotePool/logicalModelBindingsSync.js'
 import { resolveProbedUpstreamModel } from './remotePool/modelResolution.js'
 import { measureNodeTransportRtt } from './remotePool/nodeRttProbe.js'
-import { loadRemoteDriverRegistry } from './remotePool/registry.js'
+import { loadRemoteDriverRegistry, type RemoteDriverRegistryEntry } from './remotePool/registry.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -363,7 +363,48 @@ function mapNodeRow(r: Record<string, any>): RemoteAgentNodeView {
   }
 }
 
-function mapProfileRow(r: Record<string, any>): RemoteAgentProfileView {
+function safeLoadRemoteDriverRegistry(): ReadonlyMap<string, RemoteDriverRegistryEntry> | null {
+  try {
+    return loadRemoteDriverRegistry()
+  } catch {
+    return null
+  }
+}
+
+function evaluateV4ProfileReadiness(
+  r: Record<string, any>,
+  regMap?: ReadonlyMap<string, RemoteDriverRegistryEntry> | null,
+  nowMs?: number,
+):
+  | { isV4: false }
+  | { isV4: true; ready: true }
+  | { isV4: true; ready: false; reason: 'reverify' | 'stale' } {
+  const driverId = typeof r.driver_id === 'string' ? r.driver_id.trim() : ''
+  if (!driverId) return { isV4: false }
+  const resolvedRegMap = regMap instanceof Map ? regMap : safeLoadRemoteDriverRegistry()
+  const reg = resolvedRegMap?.get(driverId)
+  if (!reg) {
+    return r.execution_ready === true
+      ? { isV4: true, ready: true }
+      : { isV4: true, ready: false, reason: 'reverify' }
+  }
+  const check = verifyProfileReadyForV4(
+    r,
+    reg.driverDigest,
+    reg.coreDigest,
+    nowMs ?? Date.now(),
+    DEFAULT_MAX_PROBE_AGE_MS,
+  )
+  if (check.ready) {
+    return { isV4: true, ready: true }
+  }
+  return { isV4: true, ready: false, reason: check.reason }
+}
+
+function mapProfileRow(
+  r: Record<string, any>,
+  regMap?: ReadonlyMap<string, RemoteDriverRegistryEntry> | null,
+): RemoteAgentProfileView {
   const discoveredRaw = Array.isArray(r.discovered_models) ? r.discovered_models : []
   const discovered: RemoteDiscoveredModel[] = discoveredRaw.map((m: any) => ({
     ...m,
@@ -379,6 +420,12 @@ function mapProfileRow(r: Record<string, any>): RemoteAgentProfileView {
     usedPct: typeof w?.usedPct === 'number' ? w.usedPct : null,
     resetsAt: typeof w?.resetsAt === 'string' ? w.resetsAt : null,
   }))
+  const v4Readiness = evaluateV4ProfileReadiness(r, regMap)
+  const executionReady = v4Readiness.isV4
+    ? v4Readiness.ready
+    : r.engine === 'codex'
+      ? codexExecutionReady(r)
+      : undefined
   return {
     id: String(r.id),
     node_id: String(r.node_id),
@@ -391,7 +438,7 @@ function mapProfileRow(r: Record<string, any>): RemoteAgentProfileView {
     cli_version: r.cli_version ?? null,
     runner_mode: r.runner_mode,
     probe_snapshot: r.probe_snapshot ?? null,
-    execution_ready: r.engine === 'codex' ? codexExecutionReady(r) : undefined,
+    execution_ready: executionReady,
     mod_digest: r.mod_digest ?? null,
     discovered_models: discovered,
     quota_windows: windows,
@@ -454,9 +501,13 @@ export async function listRemotePoolOverview(runner?: QueryRunner): Promise<{
     [],
     runner,
   )
+  const hasV4Profiles = profilesRes.rows.some(
+    (r: any) => typeof r.driver_id === 'string' && r.driver_id.trim().length > 0,
+  )
+  const regMap = hasV4Profiles ? safeLoadRemoteDriverRegistry() : null
   return {
     nodes: nodesRes.rows.map(mapNodeRow),
-    profiles: profilesRes.rows.map(mapProfileRow),
+    profiles: profilesRes.rows.map((r: any) => mapProfileRow(r, regMap)),
     offers: offersRes.rows.map((r: any) => ({
       id: String(r.id),
       profile_id: String(r.profile_id),
@@ -2645,7 +2696,7 @@ export async function revokeRemoteAgentBinding(
 }
 
 /** OCV5-424 `PoolAdapter` implementation for `remote_agent_profiles`. */
-export function createRemoteBrainPoolAdapter(): PoolAdapter {
+export function createRemoteBrainPoolAdapter(runner?: QueryRunner): PoolAdapter {
   return {
     name: 'remote-brain-pool',
     memberKind: 'remote_profile',
@@ -2661,6 +2712,8 @@ export function createRemoteBrainPoolAdapter(): PoolAdapter {
               AND cooldown_until IS NOT NULL
               AND cooldown_until <= NOW()
               AND (disabled_by IS NULL OR disabled_by <> 'admin')`,
+          [],
+          runner,
         )
         return res.rowCount ?? 0
       } catch {
@@ -2678,6 +2731,7 @@ export function createRemoteBrainPoolAdapter(): PoolAdapter {
             ORDER BY next_probe_at ASC
             LIMIT $1`,
           [limit],
+          runner,
         )
         return res.rows.map((r: any) => ({
           id: String(r.id),
@@ -2693,6 +2747,7 @@ export function createRemoteBrainPoolAdapter(): PoolAdapter {
         const res = await query<{ node_id: string; profile_name: string; engine: string }>(
           `SELECT node_id, profile_name, engine FROM remote_agent_profiles WHERE id = $1`,
           [member.id],
+          runner,
         )
         const row = res.rows[0]
         if (!row?.node_id) {
@@ -2726,6 +2781,7 @@ export function createRemoteBrainPoolAdapter(): PoolAdapter {
                   updated_at = NOW()
             WHERE id = $1`,
           [member.id],
+          runner,
         )
       }
     },
@@ -2736,28 +2792,59 @@ export function createRemoteBrainPoolAdapter(): PoolAdapter {
              FROM remote_agent_profiles p
              JOIN remote_agent_nodes n ON n.id = p.node_id
             ORDER BY n.label ASC, p.engine ASC, p.profile_name ASC`,
+          [],
+          runner,
         )
+        const hasV4Rows = res.rows.some(
+          (r: any) => typeof r.driver_id === 'string' && r.driver_id.trim().length > 0,
+        )
+        const regMap = hasV4Rows ? safeLoadRemoteDriverRegistry() : null
+        const nowMs = Date.now()
+        const serviceMap: Record<RemoteBrainEngine, string> = {
+          cc: 'claude',
+          codex: 'codex',
+          antigravity: 'gemini',
+          'grok-build': 'grok',
+        }
         return res.rows.map((r: any) => {
-          const prof = mapProfileRow(r)
-          const serviceMap: Record<RemoteBrainEngine, string> = {
-            cc: 'claude',
-            codex: 'codex',
-            antigravity: 'gemini',
-            'grok-build': 'grok',
+          const prof = mapProfileRow(r, regMap)
+          const v4Readiness = evaluateV4ProfileReadiness(r, regMap, nowMs)
+          let memberStatus: string = prof.status
+          let memberLastError: string | null = prof.last_error
+          const readinessHints: Record<string, string | number | null> = {}
+
+          if (v4Readiness.isV4) {
+            if (v4Readiness.ready) {
+              readinessHints.readiness = 'ready'
+              readinessHints.execution_ready = 'true'
+            } else {
+              readinessHints.readiness = v4Readiness.reason
+              readinessHints.execution_ready = 'false'
+              if (prof.status === 'active') {
+                memberStatus = 'degraded'
+              }
+              if ((prof.status === 'active' || prof.status === 'degraded') && !memberLastError) {
+                memberLastError =
+                  v4Readiness.reason === 'reverify'
+                    ? 'REMOTE_DRIVER_REVERIFY_REQUIRED（远端驱动待重验或驱动包摘要未同步）'
+                    : 'REMOTE_DRIVER_PROBE_STALE（远端探针已过期超过 10 分钟）'
+              }
+            }
           }
+
           return {
             service: serviceMap[prof.engine] ?? prof.engine,
             memberKind: 'remote_profile',
             id: prof.id,
             credentialType: 'subscription',
             label: `[远端:${String(r.node_label)}] ${prof.engine}/${prof.profile_name}`,
-            status: prof.status,
+            status: memberStatus,
             disabledBy: prof.disabled_by,
             healthScore: prof.health_score,
             cooldownReason: (prof.cooldown_reason as CooldownReason | null) ?? null,
             cooldownUntil: prof.cooldown_until,
             nextProbeAt: prof.next_probe_at,
-            lastError: prof.last_error,
+            lastError: memberLastError,
             lastUsedAt: prof.last_used_at,
             hints: {
               node: String(r.node_label),
@@ -2768,6 +2855,7 @@ export function createRemoteBrainPoolAdapter(): PoolAdapter {
               hot_slots: `${prof.hot_slots}/${prof.max_hot_slots}`,
               active_slots: `${prof.active_slots}/${prof.max_active_slots}`,
               rtt_ms: r.rtt_ms_p50 == null ? null : Number(r.rtt_ms_p50),
+              ...readinessHints,
             },
             quota: {
               windows: prof.quota_windows,

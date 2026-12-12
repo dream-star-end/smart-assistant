@@ -232,9 +232,18 @@ test('driftScheduler refreshes node rtt_ms_p50/p95/last_probe_at (deduped per no
     if (sql.includes('FROM remote_driver_verification_runs') && sql.includes("state = 'running'")) {
       return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
     }
-    if (sql.startsWith('SELECT p.id, p.execution_ready FROM remote_agent_profiles p')) {
+    if (
+      sql.startsWith('SELECT p.id, p.execution_ready') &&
+      sql.includes('FROM remote_agent_profiles p')
+    ) {
       return {
-        rows: [...profiles.values()].map((p) => ({ id: p.id, execution_ready: p.execution_ready })),
+        rows: [...profiles.values()].map((p) => ({
+          id: p.id,
+          execution_ready: p.execution_ready,
+          node_id: p.node_id,
+          node_label: p.node_id,
+          driver_id: p.driver_id,
+        })),
         rowCount: profiles.size,
       } as unknown as QueryResult<any>
     }

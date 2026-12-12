@@ -53,6 +53,26 @@ export function StatusChip({ m }: { m: PoolMember }) {
       </span>
     );
   }
+  if (m.status === "degraded") {
+    const readiness = m.hints?.readiness;
+    const label = readiness === "reverify" ? "待重验" : readiness === "stale" ? "探针过期" : "降级不可用";
+    const toneCls =
+      readiness === "reverify" || readiness === "stale" ? "bg-warning-soft text-warning" : "bg-danger-soft text-danger";
+    return (
+      <span
+        className={`oc-badge-craft inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${toneCls}`}
+      >
+        {label}
+      </span>
+    );
+  }
+  if (m.status === "needs_relogin") {
+    return (
+      <span className="oc-badge-craft inline-flex items-center whitespace-nowrap rounded-full bg-danger-soft px-2 py-0.5 text-xs font-medium text-danger">
+        需重新登录
+      </span>
+    );
+  }
   if (m.status === "cooldown") {
     return (
       <span className="oc-badge-craft inline-flex items-center whitespace-nowrap rounded-full bg-warning-soft px-2 py-0.5 text-xs font-medium text-warning">
@@ -159,6 +179,7 @@ export function PoolSection({
     },
   ];
   const c = pool.counts;
+  const degraded = Math.max(0, c.total - c.active - c.cooldown - c.disabled);
   if (bare) {
     return (
       <div className="flex flex-col gap-2" data-testid={`pool-${pool.service}-keys`}>
@@ -194,6 +215,12 @@ export function PoolSection({
                 {c.total} 个成员 · 可调度 {c.active}
                 {c.cooldown > 0 ? ` · 冷却 ${c.cooldown}` : ""}
                 {c.disabled > 0 ? ` · 停用 ${c.disabled}` : ""}
+                {degraded > 0 ? (
+                  <>
+                    {" · "}
+                    <span className="font-medium text-danger">异常 {degraded}</span>
+                  </>
+                ) : null}
               </span>
             </div>
             {desc ? <p className="text-caption leading-snug text-muted">{desc}</p> : null}

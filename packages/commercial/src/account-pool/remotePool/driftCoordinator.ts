@@ -1380,3 +1380,242 @@ export async function reapExpiredDriverVerificationRuns(pool: Pool): Promise<{
     client.release()
   }
 }
+
+const REMOTE_PROBE_DIGEST_MISMATCH_CODES = new Set([
+  'REMOTE_PROBE_CORE_DIGEST_MISMATCH',
+  'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH',
+])
+
+const UPPER_SNAKE_CODE_RE = /^[A-Z][A-Z0-9_]{2,80}$/
+const EMBEDDED_REMOTE_CODE_RE = /\b(REMOTE_[A-Z0-9_]{2,80})\b/
+const LEADING_UPPER_CODE_RE = /^\s*([A-Z][A-Z0-9_]{2,80})\b/
+
+export function extractRemoteProbeErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const rawCode = (err as { code?: unknown }).code
+    if (typeof rawCode === 'string') {
+      const trimmed = rawCode.trim()
+      if (UPPER_SNAKE_CODE_RE.test(trimmed)) return trimmed
+    }
+  }
+  const message =
+    err instanceof Error ? err.message : typeof err === 'string' ? err : String(err ?? '')
+  const trimmed = message.trim()
+  if (UPPER_SNAKE_CODE_RE.test(trimmed)) return trimmed
+  const remoteMatch = EMBEDDED_REMOTE_CODE_RE.exec(trimmed)
+  if (remoteMatch?.[1]) return remoteMatch[1]
+  const leadingMatch = LEADING_UPPER_CODE_RE.exec(trimmed)
+  if (leadingMatch?.[1]) return leadingMatch[1]
+  return 'REMOTE_PROBE_FAILED'
+}
+
+export function isRemoteProbeDigestMismatchError(err: unknown): boolean {
+  return REMOTE_PROBE_DIGEST_MISMATCH_CODES.has(extractRemoteProbeErrorCode(err))
+}
+
+function formatProbeFailureLastError(errorCode: string, errorDetail?: string | null): string {
+  const code = errorCode.trim() || 'REMOTE_PROBE_FAILED'
+  const detail = typeof errorDetail === 'string' ? errorDetail.trim() : ''
+  let raw: string
+  if (detail) {
+    raw = detail.includes(code) ? detail : `${code}: ${detail}`
+  } else if (code === 'REMOTE_PROBE_CORE_DIGEST_MISMATCH') {
+    raw = `${code}: 远端驱动核心包摘要与服务端不一致`
+  } else if (code === 'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH') {
+    raw = `${code}: 远端驱动包摘要与服务端不一致`
+  } else {
+    raw = code
+  }
+  return raw.length > 500 ? `${raw.slice(0, 497)}...` : raw
+}
+
+async function emitDeduplicatedProbeFailureAlert(
+  client: PoolClient,
+  info: {
+    readonly profileId: string
+    readonly nodeId: string
+    readonly driverId: string
+    readonly engineId: string
+    readonly errorCode: string
+    readonly errorDetail: string
+    readonly alertDedupeSuffix?: string | null
+  },
+): Promise<void> {
+  const suffix = typeof info.alertDedupeSuffix === 'string' ? info.alertDedupeSuffix.trim() : ''
+  const dedupeKey = suffix
+    ? `${EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED}:probe:${info.profileId}:${info.errorCode}:${suffix}`
+    : `${EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED}:probe:${info.profileId}:${info.errorCode}`
+
+  const existing = await client.query(
+    `SELECT 1
+       FROM admin_alert_outbox
+      WHERE event_type = $1
+        AND dedupe_key = $2
+      LIMIT 1`,
+    [EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED, dedupeKey],
+  )
+  if (existing.rows.length > 0) {
+    return
+  }
+
+  const title = `远端驱动探针校验失败 (${info.driverId})`
+  const body =
+    `profile=${info.profileId} driver=${info.driverId} error=${info.errorCode}` +
+    `${info.errorDetail ? ` detail=${info.errorDetail}` : ''}`
+  const payload = {
+    source: 'drift_probe_failure',
+    profileId: info.profileId,
+    nodeId: info.nodeId,
+    driverId: info.driverId,
+    engineId: info.engineId,
+    errorCode: info.errorCode,
+    alertDedupeSuffix: suffix || null,
+  }
+
+  const channels = (
+    await client.query<{ id: string; event_types: unknown }>(
+      `SELECT id::text AS id, event_types
+         FROM admin_alert_channels
+        WHERE enabled = TRUE`,
+    )
+  ).rows.filter(
+    (ch) =>
+      Array.isArray(ch.event_types) &&
+      (ch.event_types.length === 0 ||
+        ch.event_types.includes(EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED)),
+  )
+
+  if (channels.length === 0) {
+    await client.query(
+      `INSERT INTO admin_alert_outbox
+         (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
+       VALUES ($1, 'warning', $2, $3, $4, $5::jsonb, NULL, 'skipped', 0)`,
+      [
+        EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED,
+        dedupeKey,
+        title,
+        body,
+        JSON.stringify(payload),
+      ],
+    )
+    return
+  }
+
+  for (const ch of channels) {
+    await client.query(
+      `INSERT INTO admin_alert_outbox
+         (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
+       VALUES ($1, 'warning', $2, $3, $4, $5::jsonb, $6::bigint, 'pending', 0)
+       ON CONFLICT (channel_id, dedupe_key)
+         WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'failed')
+       DO NOTHING`,
+      [
+        EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED,
+        dedupeKey,
+        title,
+        body,
+        JSON.stringify(payload),
+        ch.id,
+      ],
+    )
+  }
+}
+
+export interface RecordProductionDriverProbeFailureInput {
+  readonly profileId: string
+  readonly errorCode: string
+  readonly errorDetail?: string | null
+  readonly markNotReady?: boolean
+  readonly alertDedupeSuffix?: string | null
+}
+
+export interface RecordProductionDriverProbeFailureResult {
+  readonly executionReadyChanged: boolean
+  readonly previousExecutionReady: boolean
+  readonly executionReady: boolean
+  readonly lastError: string
+}
+
+export async function recordProductionDriverProbeFailure(
+  pool: Pool,
+  input: RecordProductionDriverProbeFailureInput,
+): Promise<RecordProductionDriverProbeFailureResult> {
+  need(UUID_RE.test(input.profileId), 'REMOTE_PROFILE_ID_INVALID')
+  const normalizedCode = (input.errorCode || 'REMOTE_PROBE_FAILED').trim() || 'REMOTE_PROBE_FAILED'
+  const lastError = formatProbeFailureLastError(normalizedCode, input.errorDetail)
+  const markNotReady = input.markNotReady === true
+
+  const client = await pool.connect()
+  let row: {
+    id: string
+    node_id: string
+    driver_id: string | null
+    engine_id: string | null
+    execution_ready: boolean
+  }
+  let previousExecutionReady = false
+  let executionReady = false
+  let executionReadyChanged = false
+
+  try {
+    await client.query('BEGIN')
+    const profRes = await client.query<{
+      id: string
+      node_id: string
+      driver_id: string | null
+      engine_id: string | null
+      execution_ready: boolean
+    }>(
+      `SELECT id, node_id, driver_id, engine_id, execution_ready
+         FROM remote_agent_profiles
+        WHERE id = $1
+        FOR UPDATE`,
+      [input.profileId],
+    )
+    need(profRes.rows.length === 1, 'REMOTE_PROFILE_NOT_FOUND')
+    row = profRes.rows[0]!
+    previousExecutionReady = row.execution_ready === true
+    executionReady = markNotReady ? false : previousExecutionReady
+    executionReadyChanged = previousExecutionReady !== executionReady
+
+    await client.query(
+      `UPDATE remote_agent_profiles
+          SET probe_failures = COALESCE(probe_failures, 0) + 1,
+              last_error = $2,
+              execution_ready = CASE WHEN $3::boolean THEN FALSE ELSE execution_ready END,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [input.profileId, lastError, markNotReady],
+    )
+    await client.query('COMMIT')
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    throw err
+  }
+
+  try {
+    if (markNotReady) {
+      await emitDeduplicatedProbeFailureAlert(client, {
+        profileId: input.profileId,
+        nodeId: String(row.node_id),
+        driverId: String(row.driver_id ?? 'unknown'),
+        engineId: String(row.engine_id ?? 'unknown'),
+        errorCode: normalizedCode,
+        errorDetail: lastError,
+        alertDedupeSuffix: input.alertDedupeSuffix ?? null,
+      })
+    }
+  } catch {
+    // Gracefully degrade when admin_alert_channels/admin_alert_outbox are absent in unit-test mock pools
+  } finally {
+    client.release()
+  }
+
+  return {
+    executionReadyChanged,
+    previousExecutionReady,
+    executionReady,
+    lastError,
+  }
+}

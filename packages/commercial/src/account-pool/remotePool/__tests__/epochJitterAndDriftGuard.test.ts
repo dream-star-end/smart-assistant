@@ -2,14 +2,24 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool, PoolClient, QueryResult } from 'pg'
-import { computeProbeFingerprintTs } from '../driftCoordinator.js'
+import {
+  computeProbeFingerprintTs,
+  extractRemoteProbeErrorCode,
+  isRemoteProbeDigestMismatchError,
+  recordProductionDriverProbeFailure,
+} from '../driftCoordinator.js'
 import {
   isAntigravitySyntheticFallbackSnapshot,
   startRemoteDriverDriftScheduler,
 } from '../driftScheduler.js'
 import type { ExecuteLiveRemoteDriverProbeResult } from '../liveProbe.js'
 import { loadRemoteDriverRegistry } from '../registry.js'
-import { isPureRemoteAutoRecoveryTransition, publishRemoteModelOffers } from '../../remoteBrainPool.js'
+import {
+  createRemoteBrainPoolAdapter,
+  isPureRemoteAutoRecoveryTransition,
+  listRemotePoolOverview,
+  publishRemoteModelOffers,
+} from '../../remoteBrainPool.js'
 import { syncProfileOffersCatalogState } from '../verificationCatalog.js'
 
 const PROFILE_ID = '2eba9f14-b00c-4335-b846-20bcc682c6dc'
@@ -209,6 +219,7 @@ interface MockEpochDb {
   readonly bindings: Map<string, BindingRowState>
   readonly profile: Record<string, any>
   readonly verificationRuns: Array<Record<string, any>>
+  readonly alertOutbox: Array<Record<string, any>>
   readonly catalogUpdateSqls: string[]
   readonly notifications: string[]
   epoch: number
@@ -220,6 +231,8 @@ function createMockEpochDb(options: {
   initialBindingStates?: Partial<Record<string, Partial<BindingRowState>>>
   initialProfileReady?: boolean
   initialSnapshot?: RemoteProbeSnapshot
+  alertChannels?: Array<{ id: string; event_types: string[] }>
+  omitAlertTables?: boolean
 }): MockEpochDb {
   const reg = loadRemoteDriverRegistry().get('antigravity')!
   const snap = options.initialSnapshot ?? makeRealAntigravitySnapshot()
@@ -253,6 +266,7 @@ function createMockEpochDb(options: {
   const profile: Record<string, any> = {
     id: PROFILE_ID,
     node_id: NODE_ID,
+    node_label: 'cc5-us',
     engine: 'antigravity',
     driver_id: 'antigravity',
     engine_id: 'antigravity',
@@ -264,6 +278,8 @@ function createMockEpochDb(options: {
     verified_fingerprint: verifiedFp,
     auth_epoch: AUTH_EPOCH,
     last_probe_ok_at: new Date(),
+    probe_failures: 0,
+    last_error: null,
     probe_snapshot: snap,
     execution_manifest: {
       version: 4,
@@ -280,6 +296,8 @@ function createMockEpochDb(options: {
   }
 
   const verificationRuns: Array<Record<string, any>> = []
+  const alertOutbox: Array<Record<string, any>> = []
+  const alertChannels = options.alertChannels ?? [{ id: '1', event_types: [] }]
   const catalogUpdateSqls: string[] = []
   const notifications: string[] = []
   const db: MockEpochDb = {
@@ -288,6 +306,7 @@ function createMockEpochDb(options: {
     bindings,
     profile,
     verificationRuns,
+    alertOutbox,
     catalogUpdateSqls,
     notifications,
     epoch: 522,
@@ -334,11 +353,106 @@ function createMockEpochDb(options: {
     }
 
     // Drift scheduler profile listing
-    if (sql.startsWith('SELECT p.id, p.execution_ready FROM remote_agent_profiles p')) {
+    if (
+      sql.startsWith('SELECT p.id, p.execution_ready') &&
+      sql.includes('FROM remote_agent_profiles p')
+    ) {
       return {
-        rows: [{ id: profile.id, execution_ready: profile.execution_ready }],
+        rows: [
+          {
+            id: profile.id,
+            execution_ready: profile.execution_ready,
+            node_id: profile.node_id,
+            node_label: profile.node_label,
+            driver_id: profile.driver_id,
+          },
+        ],
         rowCount: 1,
       } as unknown as QueryResult<any>
+    }
+
+    // recordProductionDriverProbeFailure profile lock
+    if (
+      sql.startsWith('SELECT id, node_id, driver_id, engine_id, execution_ready FROM remote_agent_profiles') &&
+      sql.includes('FOR UPDATE')
+    ) {
+      return {
+        rows: [
+          {
+            id: profile.id,
+            node_id: profile.node_id,
+            driver_id: profile.driver_id,
+            engine_id: profile.engine_id,
+            execution_ready: profile.execution_ready,
+          },
+        ],
+        rowCount: 1,
+      } as unknown as QueryResult<any>
+    }
+
+    // recordProductionDriverProbeFailure profile update
+    if (sql.startsWith('UPDATE remote_agent_profiles SET probe_failures = COALESCE(probe_failures, 0) + 1')) {
+      profile.probe_failures = Number(profile.probe_failures ?? 0) + 1
+      profile.last_error = String(params[1])
+      if (params[2] === true) {
+        profile.execution_ready = false
+      }
+      return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
+    }
+
+    // admin_alert_outbox dedupe check
+    if (sql.startsWith('SELECT 1 FROM admin_alert_outbox')) {
+      if (options.omitAlertTables) {
+        throw new Error('relation "admin_alert_outbox" does not exist')
+      }
+      const eventType = String(params[0])
+      const dedupeKey = String(params[1])
+      const exists = alertOutbox.some(
+        (row) => row.event_type === eventType && row.dedupe_key === dedupeKey,
+      )
+      return { rows: exists ? [{ '?column?': 1 }] : [], rowCount: exists ? 1 : 0 } as unknown as QueryResult<any>
+    }
+
+    // admin_alert_channels lookup
+    if (sql.includes('FROM admin_alert_channels')) {
+      if (options.omitAlertTables) {
+        throw new Error('relation "admin_alert_channels" does not exist')
+      }
+      return { rows: alertChannels, rowCount: alertChannels.length } as unknown as QueryResult<any>
+    }
+
+    // admin_alert_outbox insert
+    if (sql.startsWith('INSERT INTO admin_alert_outbox')) {
+      if (options.omitAlertTables) {
+        throw new Error('relation "admin_alert_outbox" does not exist')
+      }
+      const eventType = String(params[0])
+      const dedupeKey = String(params[1])
+      const title = String(params[2])
+      const body = String(params[3])
+      const payload = JSON.parse(String(params[4]))
+      const isSkipped = sql.includes("'skipped'")
+      const channelId = isSkipped ? null : String(params[5])
+      const status = isSkipped ? 'skipped' : 'pending'
+      if (!isSkipped) {
+        const dup = alertOutbox.some(
+          (row) =>
+            row.channel_id === channelId &&
+            row.dedupe_key === dedupeKey &&
+            (row.status === 'pending' || row.status === 'failed'),
+        )
+        if (dup) return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
+      }
+      alertOutbox.push({
+        event_type: eventType,
+        dedupe_key: dedupeKey,
+        title,
+        body,
+        payload,
+        channel_id: channelId,
+        status,
+      })
+      return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
     }
 
     // recordDriverProbeSnapshotInternal profile lock
@@ -355,6 +469,8 @@ function createMockEpochDb(options: {
       profile.probe_snapshot = JSON.parse(String(params[4]))
       profile.execution_manifest = JSON.parse(String(params[5]))
       profile.last_probe_ok_at = new Date()
+      profile.probe_failures = 0
+      profile.last_error = null
       return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
     }
 
@@ -982,4 +1098,303 @@ test('OCV5-961: publishRemoteModelOffers suppresses global epoch bump on pure re
   assert.equal(catalogState, 'disabled')
   assert.equal(poolAutoDisabled, true)
   assert.equal(epoch, 601)
+})
+
+test('extractRemoteProbeErrorCode & isRemoteProbeDigestMismatchError classify probe errors accurately', () => {
+  assert.equal(
+    extractRemoteProbeErrorCode(new Error('REMOTE_PROBE_CORE_DIGEST_MISMATCH')),
+    'REMOTE_PROBE_CORE_DIGEST_MISMATCH',
+  )
+  assert.equal(
+    extractRemoteProbeErrorCode(new Error('probe failed: REMOTE_PROBE_DRIVER_DIGEST_MISMATCH on cc5-us')),
+    'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH',
+  )
+  assert.equal(
+    extractRemoteProbeErrorCode({ code: 'REMOTE_SSH_TIMEOUT', message: 'timed out' }),
+    'REMOTE_SSH_TIMEOUT',
+  )
+  assert.equal(extractRemoteProbeErrorCode(new Error('connection reset by peer')), 'REMOTE_PROBE_FAILED')
+
+  assert.equal(isRemoteProbeDigestMismatchError(new Error('REMOTE_PROBE_CORE_DIGEST_MISMATCH')), true)
+  assert.equal(isRemoteProbeDigestMismatchError(new Error('REMOTE_PROBE_DRIVER_DIGEST_MISMATCH')), true)
+  assert.equal(isRemoteProbeDigestMismatchError(new Error('REMOTE_SSH_TIMEOUT')), false)
+})
+
+test('driftScheduler auto-syncs v4 bundle on digest mismatch and self-heals via immediate in-tick probe retry', async () => {
+  const db = createMockEpochDb({ initialProfileReady: true })
+  const realSnap = makeRealAntigravitySnapshot()
+  let probeCalls = 0
+  const syncCalls: Array<{ nodeId: string; nodeLabel: string; profileId: string; errorCode: string }> = []
+  const infos: string[] = []
+
+  const sched = startRemoteDriverDriftScheduler({
+    pool: db.pool,
+    initialDelayMs: 600_000,
+    suiteDigest: SUITE_DIGEST,
+    log: { info: (msg) => infos.push(msg) },
+    bundleSyncer: async (input) => {
+      syncCalls.push(input)
+      return { synced: true, detail: 'synced' }
+    },
+    probeExecutor: async () => {
+      probeCalls += 1
+      if (probeCalls === 1) {
+        throw new Error('REMOTE_PROBE_CORE_DIGEST_MISMATCH')
+      }
+      return makeProbeResult(db, realSnap)
+    },
+  })
+
+  await sched.runOnce()
+  await sched.stop()
+
+  assert.equal(probeCalls, 2)
+  assert.equal(syncCalls.length, 1)
+  assert.deepEqual(syncCalls[0], {
+    nodeId: NODE_ID,
+    nodeLabel: 'cc5-us',
+    profileId: PROFILE_ID,
+    errorCode: 'REMOTE_PROBE_CORE_DIGEST_MISMATCH',
+  })
+  assert.equal(db.profile.execution_ready, true)
+  assert.equal(db.profile.probe_failures, 0)
+  assert.equal(db.profile.last_error, null)
+  assert.equal(db.alertOutbox.length, 0)
+  assert.equal(db.catalogUpdateSqls.length, 0)
+  assert.equal(db.epoch, 522)
+  assert.ok(infos.includes('remoteDriverDrift auto-synced remote v4 bundle; retrying probe'))
+})
+
+test('driftScheduler persists probe failure, disables execution_ready/catalog, enforces sync cooldown, and deduplicates alerts when auto-sync fails', async () => {
+  const db = createMockEpochDb({ initialProfileReady: true })
+  let probeCalls = 0
+  let syncCalls = 0
+  const warnings: string[] = []
+
+  const sched = startRemoteDriverDriftScheduler({
+    pool: db.pool,
+    initialDelayMs: 600_000,
+    suiteDigest: SUITE_DIGEST,
+    bundleSyncCooldownMs: 10 * 60_000,
+    log: { warn: (msg) => warnings.push(msg) },
+    bundleSyncer: async () => {
+      syncCalls += 1
+      return { synced: false, detail: 'ssh_unreachable' }
+    },
+    probeExecutor: async () => {
+      probeCalls += 1
+      throw new Error('REMOTE_PROBE_CORE_DIGEST_MISMATCH')
+    },
+  })
+
+  // First tick: attempts bundle sync (fails), marks execution_ready=false, disables catalog, emits 1 alert
+  await sched.runOnce()
+  assert.equal(probeCalls, 1)
+  assert.equal(syncCalls, 1)
+  assert.equal(db.profile.execution_ready, false)
+  assert.equal(db.profile.probe_failures, 1)
+  assert.ok(String(db.profile.last_error).includes('REMOTE_PROBE_CORE_DIGEST_MISMATCH'))
+  assert.ok(String(db.profile.last_error).includes('ssh_unreachable'))
+  assert.equal(db.alertOutbox.length, 1)
+  assert.equal(db.alertOutbox[0]?.event_type, 'ops.remote_driver_verification_failed')
+  const reg = loadRemoteDriverRegistry().get('antigravity')!
+  assert.ok(String(db.alertOutbox[0]?.dedupe_key).includes(reg.coreDigest))
+  for (const row of db.catalog.values()) {
+    assert.equal(row.state, 'disabled')
+    assert.equal(row.pool_auto_disabled, true)
+  }
+  assert.equal(db.epoch, 523)
+
+  // Simulate dispatcher already having sent the first alert:
+  db.alertOutbox[0]!.status = 'sent'
+
+  // Second tick within cooldown: skips bundleSyncer, increments probe_failures, MUST NOT spam duplicate alert
+  await sched.runOnce()
+  await sched.stop()
+
+  assert.equal(probeCalls, 2)
+  assert.equal(syncCalls, 1)
+  assert.equal(db.profile.execution_ready, false)
+  assert.equal(db.profile.probe_failures, 2)
+  assert.equal(db.alertOutbox.length, 1)
+  assert.ok(warnings.includes('remoteDriverDrift auto bundle sync failed'))
+  assert.ok(warnings.includes('remoteDriverDrift probe refresh failed'))
+})
+
+test('recordProductionDriverProbeFailure increments probe_failures, truncates last_error <= 500, and degrades gracefully without admin_alert_* tables', async () => {
+  const db = createMockEpochDb({ initialProfileReady: true, omitAlertTables: true })
+  const longDetail = 'X'.repeat(700)
+
+  // Non-digest failure keeps execution_ready=true
+  const transient = await recordProductionDriverProbeFailure(db.pool, {
+    profileId: PROFILE_ID,
+    errorCode: 'REMOTE_SSH_TIMEOUT',
+    errorDetail: longDetail,
+    markNotReady: false,
+  })
+  assert.equal(transient.executionReadyChanged, false)
+  assert.equal(transient.previousExecutionReady, true)
+  assert.equal(transient.executionReady, true)
+  assert.ok(transient.lastError.length <= 500)
+  assert.ok(transient.lastError.startsWith('REMOTE_SSH_TIMEOUT:'))
+  assert.equal(db.profile.probe_failures, 1)
+  assert.equal(db.profile.execution_ready, true)
+
+  // Digest mismatch marks not ready even when admin_alert_* tables are absent in mock pool
+  const fatal = await recordProductionDriverProbeFailure(db.pool, {
+    profileId: PROFILE_ID,
+    errorCode: 'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH',
+    markNotReady: true,
+    alertDedupeSuffix: 'deadbeef',
+  })
+  assert.equal(fatal.executionReadyChanged, true)
+  assert.equal(fatal.previousExecutionReady, true)
+  assert.equal(fatal.executionReady, false)
+  assert.ok(fatal.lastError.includes('REMOTE_PROBE_DRIVER_DIGEST_MISMATCH'))
+  assert.equal(db.profile.probe_failures, 2)
+  assert.equal(db.profile.execution_ready, false)
+})
+
+test('createRemoteBrainPoolAdapter.listMembers & listRemotePoolOverview project real v4 readiness (never report active when reverify or stale)', async () => {
+  const reg = loadRemoteDriverRegistry().get('antigravity')!
+  const snap = makeRealAntigravitySnapshot()
+  const verifiedFp = computeProbeFingerprintTs(snap, {
+    driverDigest: reg.driverDigest,
+    coreDigest: reg.coreDigest,
+    policySha256: POLICY_SHA,
+  })
+
+  const baseProfile = {
+    node_id: NODE_ID,
+    node_label: 'cc5-us',
+    ssh_host: '198.51.100.10',
+    rtt_ms_p50: 42,
+    engine: 'antigravity',
+    driver_id: 'antigravity',
+    engine_id: 'antigravity',
+    account_fingerprint: 'acct-fp-1',
+    account_hint: 'user@example.com',
+    plan_type: 'consumer',
+    cli_version: '1.5.18',
+    runner_mode: 'interactive',
+    discovered_models: [],
+    quota_windows: [],
+    quota_updated_at: null,
+    status: 'active',
+    disabled_by: null,
+    cooldown_reason: null,
+    cooldown_until: null,
+    next_probe_at: null,
+    probe_failures: 0,
+    health_score: 100,
+    weight: 100,
+    hot_slots: 0,
+    active_slots: 0,
+    max_hot_slots: 4,
+    max_active_slots: 2,
+    last_used_at: null,
+    probe_snapshot: snap,
+    execution_manifest: {
+      version: 4,
+      backendKind: 'remote-driver-v4',
+      driverId: 'antigravity',
+      engineId: 'antigravity',
+      driverVersion: '1.0.0',
+      driverDigest: reg.driverDigest,
+      coreDigest: reg.coreDigest,
+      policySha256: POLICY_SHA,
+      latestFingerprint: verifiedFp,
+      verifiedFingerprint: verifiedFp,
+    },
+  }
+
+  const rows = [
+    {
+      ...baseProfile,
+      id: '00000000-0000-4000-8000-000000000301',
+      profile_name: 'ready-prof',
+      execution_ready: true,
+      verified_fingerprint: verifiedFp,
+      last_probe_ok_at: new Date(),
+      last_error: null,
+    },
+    {
+      ...baseProfile,
+      id: '00000000-0000-4000-8000-000000000302',
+      profile_name: 'reverify-with-error',
+      execution_ready: false,
+      verified_fingerprint: verifiedFp,
+      last_probe_ok_at: new Date(),
+      last_error: 'REMOTE_PROBE_CORE_DIGEST_MISMATCH',
+    },
+    {
+      ...baseProfile,
+      id: '00000000-0000-4000-8000-000000000303',
+      profile_name: 'reverify-no-error',
+      execution_ready: true,
+      verified_fingerprint: '0'.repeat(64), // mismatched fingerprint -> reverify
+      last_probe_ok_at: new Date(),
+      last_error: null,
+    },
+    {
+      ...baseProfile,
+      id: '00000000-0000-4000-8000-000000000304',
+      profile_name: 'stale-prof',
+      execution_ready: true,
+      verified_fingerprint: verifiedFp,
+      last_probe_ok_at: new Date(Date.now() - 15 * 60_000), // > 10m -> stale
+      last_error: null,
+    },
+  ]
+
+  const mockRunner = {
+    query: async (rawSql: string) => {
+      const sql = rawSql.replace(/\s+/g, ' ').trim()
+      if (sql.includes('FROM remote_agent_profiles p')) {
+        return { rows, rowCount: rows.length } as unknown as QueryResult<any>
+      }
+      return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
+    },
+  }
+
+  const adapter = createRemoteBrainPoolAdapter(mockRunner)
+  const members = await adapter.listMembers!()
+  assert.equal(members.length, 4)
+
+  const byLabel = new Map(members.map((m) => [m.id, m]))
+
+  const ready = byLabel.get('00000000-0000-4000-8000-000000000301')!
+  assert.equal(ready.status, 'active')
+  assert.equal(ready.hints.readiness, 'ready')
+  assert.equal(ready.hints.execution_ready, 'true')
+  assert.equal(ready.lastError, null)
+
+  const reverifyWithErr = byLabel.get('00000000-0000-4000-8000-000000000302')!
+  assert.equal(reverifyWithErr.status, 'degraded')
+  assert.equal(reverifyWithErr.hints.readiness, 'reverify')
+  assert.equal(reverifyWithErr.hints.execution_ready, 'false')
+  assert.equal(reverifyWithErr.lastError, 'REMOTE_PROBE_CORE_DIGEST_MISMATCH')
+
+  const reverifyNoErr = byLabel.get('00000000-0000-4000-8000-000000000303')!
+  assert.equal(reverifyNoErr.status, 'degraded')
+  assert.equal(reverifyNoErr.hints.readiness, 'reverify')
+  assert.equal(reverifyNoErr.hints.execution_ready, 'false')
+  assert.equal(
+    reverifyNoErr.lastError,
+    'REMOTE_DRIVER_REVERIFY_REQUIRED（远端驱动待重验或驱动包摘要未同步）',
+  )
+
+  const stale = byLabel.get('00000000-0000-4000-8000-000000000304')!
+  assert.equal(stale.status, 'degraded')
+  assert.equal(stale.hints.readiness, 'stale')
+  assert.equal(stale.hints.execution_ready, 'false')
+  assert.equal(stale.lastError, 'REMOTE_DRIVER_PROBE_STALE（远端探针已过期超过 10 分钟）')
+
+  // Verify listRemotePoolOverview also projects real boolean execution_ready for antigravity v4 profiles
+  const overview = await listRemotePoolOverview(mockRunner)
+  const profById = new Map(overview.profiles.map((p) => [p.id, p]))
+  assert.equal(profById.get('00000000-0000-4000-8000-000000000301')?.execution_ready, true)
+  assert.equal(profById.get('00000000-0000-4000-8000-000000000302')?.execution_ready, false)
+  assert.equal(profById.get('00000000-0000-4000-8000-000000000303')?.execution_ready, false)
+  assert.equal(profById.get('00000000-0000-4000-8000-000000000304')?.execution_ready, false)
 })
