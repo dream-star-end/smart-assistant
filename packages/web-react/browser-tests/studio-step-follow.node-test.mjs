@@ -81,9 +81,11 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   }] : []
   await buildHarnessPage({ harness: 'studio-step-follow-harness.tsx', assetDir: dir, plugins })
   assert.equal(swapped, redRef ? 1 : 0, 'the negative control replaces exactly the original shell')
-  appendFileSync(join(dir, 'styles.css'), `\n${readFileSync(
-    new URL('../src/components/studio/studio.css', import.meta.url), 'utf8',
-  )}`)
+  for (const sheet of ['studio','StudioWorkspace','StudioDirector','StudioCut','StudioCanvas']) {
+    appendFileSync(join(dir, 'styles.css'), `\n${readFileSync(
+      new URL(`../src/components/studio/${sheet}.css`, import.meta.url), 'utf8',
+    )}`)
+  }
   const server = await serveHarnessPage(dir)
   t.after(() => server.close())
   const browser = await chromium.launch({
@@ -170,6 +172,104 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       assert.equal(new URL(page.url()).pathname, `/studio/p/${ID}/voice`)
       assert.equal(await dialog.isVisible(), true)
       assert.equal(await dialog.getByLabel('声音描述').inputValue(), '沉稳温暖的纪录片旁白')
+    })
+  })
+
+  await t.test('the shot, draft and live progress stay linked in one desktop/mobile workspace', async () => {
+    await scenario('brief', 'brief', async (page, advance) => {
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      const frame = page.getByRole('button', { name: /^镜头 01 · 晨雾/ })
+      await frame.click()
+      const draft = page.getByLabel('导演指令')
+      await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
+      await draft.fill('镜头拉远，人物不变')
+      const frameRect = await frame.boundingBox()
+      assert.ok(frameRect)
+      const x = frameRect.x + frameRect.width / 2
+      const y = frameRect.y + frameRect.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 60, y + 15, { steps: 6 })
+      await page.mouse.up()
+      const undo = page.getByRole('button', { name: '撤销', exact: true })
+      assert.equal(await undo.isEnabled(), true)
+      await page.getByRole('link', { name: /需求/ }).click()
+      await page.getByLabel('调整上限').waitFor()
+      await page.getByRole('button', { name: '画布', exact: true }).click()
+      await undo.click()
+      assert.equal(await undo.isEnabled(), false)
+      assert.equal(await page.getByRole('button', { name: '重做' }).isEnabled(), true)
+      await page.getByRole('button', { name: '分镜', exact: true }).click()
+      await page.getByRole('region', { name: '分镜脚本' }).waitFor()
+      await page.getByRole('button', { name: '剪辑', exact: true }).click()
+      await page.getByText('分镜预览 · 非成片').waitFor()
+      await page.getByRole('button', { name: '画布', exact: true }).click()
+      await advance('voice')
+      assert.equal(await frame.getAttribute('aria-pressed'), 'true')
+      assert.equal(await draft.inputValue(), '镜头拉远，人物不变')
+      assert.equal(new URL(page.url()).pathname, `/studio/p/${ID}`)
+      for (const width of [390,320]) {
+        await page.setViewportSize({ width, height: 800 })
+        await page.getByRole('button', { name: '展开导演会话' }).click()
+        assert.equal(await draft.inputValue(), '镜头拉远，人物不变')
+        await page.getByRole('button', { name: '收起导演会话' }).click()
+        await frame.waitFor()
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      }
+    })
+  })
+
+  await t.test('director: explicitly apply a selected-shot instruction and repaint both views', async () => {
+    await scenario('brief', 'brief', async (page, advance) => {
+      // Intercept just these three requests locally. The context still rejects all other writes.
+      const state = view('board')
+      const shotId = '33333333-3333-4333-8333-333333333333'
+      const noteId = '44444444-4444-4444-8444-444444444444'
+      const text = '把这一镜改为六秒'
+      state.project.autonomy = 'confirm'
+      state.shots[0].id = shotId
+      state.shots.push({ ...state.shots[0], id: ID, ordinal: 1, spec: { title: '日出', durationSec: 4 } })
+      const calls = []
+      const originPath = `${origin}${PROJECT_PATH}`
+      await page.route(originPath, route => route.request().method() === 'GET'
+        ? route.fulfill({ json: state }) : route.fallback())
+      await page.route(`${originPath}/director-messages`, route => {
+        const req = route.request()
+        calls.push([req.method(), 'send', req.postDataJSON()])
+        state.annotations = [{
+          id: noteId, text, targetKind: 'shot', targetId: shotId, kind: 'text',
+          status: 'sent', takeId: null, createdAt: state.project.createdAt,
+          interpretation: { op: 'retime_shot', state: null, explanation: '延长到六秒', confidence: 0.9 },
+        }]
+        return route.fulfill({ json: { annotationId: noteId, eventId: 'event', taskId: 'task' } })
+      })
+      await page.route(`${origin}/api/studio/annotations/${noteId}/apply`, route => {
+        calls.push([route.request().method(), 'apply'])
+        state.annotations[0].status = 'applied'
+        state.shots[0].spec.durationSec = 6
+        return route.fulfill({ json: { ok: true } })
+      })
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      await page.getByLabel('导演指令').fill(text)
+      await page.getByRole('button', { name: '发送', exact: true }).click()
+      const confirm = page.getByRole('button', { name: '确认执行' })
+      await confirm.waitFor()
+      assert.deepEqual(calls, [['POST', 'send', { text, targetShotId: shotId }]])
+      const times = page.getByTestId('studio-canvas').locator('.sc-time')
+      assert.deepEqual(await times.allTextContents(), ['0:05', '0:04'])
+      await confirm.click()
+      await page.getByText('已执行', { exact: true }).waitFor()
+      assert.deepEqual(calls, [['POST', 'send', { text, targetShotId: shotId }], ['POST', 'apply']])
+      assert.deepEqual(await times.allTextContents(), ['0:06', '0:04'])
+      await page.getByRole('button', { name: /时间轴 #1 晨雾 · 6 秒/ }).waitFor()
+      await page.getByRole('button', { name: /时间轴 #2 日出/ }).click()
+      await page.getByRole('button', { name: '移除镜头 02引用' }).waitFor()
+      await page.getByRole('region', { name: '导演消息' })
+        .getByRole('button', { name: '定位到镜头 01', exact: true }).click()
+      await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
     })
   })
 

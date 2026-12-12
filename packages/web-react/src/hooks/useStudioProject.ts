@@ -55,6 +55,10 @@ export function useStudioProject(auth: AuthSession, id: string) {
 
   useEffect(() => {
     void reload()
+    return () => {
+      ++seq.current
+      pushedDuring.current = false
+    }
   }, [reload])
 
   /**
@@ -78,7 +82,11 @@ export function useStudioProject(auth: AuthSession, id: string) {
   const active =
     state.state === 'ready' &&
     (ACTIVE_STATUSES.has(state.view.project.status) ||
-      state.view.takes.some((t) => t.status === 'queued' || t.status === 'running'))
+      state.view.takes.some((t) => t.status === 'queued' || t.status === 'running') ||
+      // A paused project can have an in-flight director interpretation but no active take.
+      state.view.annotations?.some(
+        (a) => a.status === 'sent' && (!a.interpretation || a.interpretation.state === 'running'),
+      ))
   useEffect(() => {
     if (!active) return
     const tick = window.setInterval(poll, STUDIO_POLL_MS)

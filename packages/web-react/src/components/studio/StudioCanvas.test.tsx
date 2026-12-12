@@ -1,0 +1,234 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { __resetBlobTickets } from '../../hooks/useBlobUrl'
+import { createMemoryAuthSession } from '../../lib/authSession'
+import { studioApi } from '../../lib/studio/api'
+import { shotCard } from '../../lib/studio/model'
+import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
+import { StudioCanvas } from './StudioCanvas'
+import { arrange, fitCamera, layoutKey, readLayout, zoomAt } from './StudioCanvasLayout'
+
+const size = { width: 1053, height: 642, compact: false }
+const token = (sub: string) => `header.${btoa(JSON.stringify({ sub }))}.signature`
+const project: StudioProjectView = {
+  project: {
+    id: 'canvas-test',
+    title: '试拍',
+    brief: '',
+    status: 'draft',
+    autonomy: 'max',
+    aspect: '16:9',
+    fps: 24,
+    targetSec: 30,
+    budgetCredits: '0',
+    spentCredits: '0',
+    reservedCredits: '0',
+    settings: {},
+    rev: 1,
+    createdAt: '',
+    updatedAt: '',
+  },
+  shots: Array.from({ length: 6 }, (_, ordinal) => ({
+    id: `s${ordinal}`,
+    ordinal,
+    spec: { title: `画面${ordinal}`, durationSec: 5 },
+    status: ordinal === 1 ? 'needs_user' : 'planned',
+    activeTakeId: null,
+  })),
+  assets: [],
+  lines: [],
+  takes: [],
+  events: [],
+}
+function props(view = project, sub = '101') {
+  return {
+    auth: createMemoryAuthSession(() => {}, token(sub)),
+    view,
+    cards: view.shots.map((s) => shotCard(view, s)),
+    selected: [] as string[],
+    onSelect: vi.fn(),
+    onOpenShot: vi.fn(),
+    onPreview: vi.fn(),
+    onTool: vi.fn(),
+    follow: false,
+    onFollow: vi.fn(),
+    focus: null,
+  }
+}
+const btn = (name: string | RegExp) => screen.getByRole('button', { name })
+const first = () => btn(/^镜头 01/)
+const viewport = () => screen.getByTestId('studio-canvas')
+const world = () => viewport().querySelector<HTMLElement>('.sc-world')!.style.transform
+const shot = (id: string) => viewport().querySelector<HTMLElement>(`[data-shot-id="${id}"]`)!
+const drag = (node: HTMLElement, x: number, y: number, endX: number, endY: number) => {
+  fireEvent.pointerDown(node, { clientX: x, clientY: y, pointerId: 1 })
+  fireEvent.pointerMove(viewport(), { clientX: endX, clientY: endY, pointerId: 1 })
+  fireEvent.pointerUp(viewport(), { pointerId: 1 })
+}
+
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, 0, size.width, size.height),
+  )
+})
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  __resetBlobTickets()
+  localStorage.removeItem(layoutKey(token('101'), project.project.id)!)
+})
+
+describe('StudioCanvas', () => {
+  test('real MediaThumb ticket paths, empty frame, status, review, preview and tool callbacks', async () => {
+    const take = (i: number): StudioTake => ({
+      id: `t${i}`,
+      ownerId: `s${i}`,
+      ownerKind: i ? 'shot_video' : 'shot_frame',
+      version: 1,
+      provider: 'test',
+      model: 'test',
+      op: 'test',
+      status: 'succeeded',
+      errorCode: null,
+      costCredits: '0',
+      qa: null,
+      blobSha: String(i).repeat(64),
+      createdAt: '',
+      finishedAt: null,
+    })
+    vi.spyOn(studioApi, 'blobTicket').mockImplementation(async (_, sha) => ({
+      url: `/media/${sha[0]}`,
+      expiresInSeconds: 900,
+    }))
+    const p = props({ ...project, takes: [take(0), take(1)] })
+    render(<StudioCanvas {...p} />)
+    await waitFor(() => expect(shot('s0').querySelector('img')).toHaveAttribute('src', '/media/0'))
+    expect(shot('s1').querySelector('video')).toHaveAttribute('src', '/media/1#t=0.1')
+    expect(shot('s1')).toHaveTextContent('需要你')
+    expect(shot('s2')).toHaveTextContent('暂无画面')
+    expect(shot('s2')).toHaveTextContent('0:05')
+    fireEvent.click(btn('审阅镜头 03'))
+    fireEvent.click(btn('从镜头 02 预览'))
+    expect(p.onOpenShot).toHaveBeenCalledWith('s2')
+    expect(p.onPreview).toHaveBeenCalledWith('s1')
+    for (const [name, tool] of [
+      ['画面设定', 'image'],
+      ['项目需求', 'brief'],
+      ['配音', 'voice'],
+      ['音乐', 'music'],
+      ['导演', 'director'],
+    ]) {
+      fireEvent.click(btn(name))
+      expect(p.onTool).toHaveBeenLastCalledWith(tool)
+    }
+  })
+
+  test('marquee, shift toggle, group movement, undo, redo and auto-arrange', () => {
+    const p = props()
+    function Controlled() {
+      const [selected, onSelect] = useState<string[]>([])
+      return <StudioCanvas {...p} selected={selected} onSelect={onSelect} />
+    }
+    render(<Controlled />)
+    drag(viewport(), 70, 100, 410, 200)
+    expect(first()).toHaveAttribute('aria-pressed', 'true')
+    expect(btn(/^镜头 02/)).toHaveAttribute('aria-pressed', 'true')
+    expect(btn(/^镜头 03/)).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(first(), { shiftKey: true })
+    expect(first()).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(first(), { shiftKey: true })
+    drag(first(), 100, 150, 194, 197)
+    expect(Number.parseFloat(shot('s0').style.left)).toBeCloseTo(102.4)
+    expect(Number.parseFloat(shot('s1').style.left)).toBeCloseTo(454.4)
+    expect(shot('s2').style.left).toBe('704px')
+    fireEvent.click(btn('撤销'))
+    expect(shot('s0').style.left).toBe('0px')
+    fireEvent.click(btn('重做'))
+    expect(Number.parseFloat(shot('s0').style.left)).toBeCloseTo(102.4)
+    fireEvent.click(btn('自动整理'))
+    expect(shot('s0').style.left).toBe('0px')
+    fireEvent.keyDown(viewport(), { key: 'z', ctrlKey: true })
+    expect(Number.parseFloat(shot('s0').style.left)).toBeCloseTo(102.4)
+  })
+
+  test('positions survive remount, never leak to another account or project; cancel does not write', () => {
+    const p = props()
+    const key = layoutKey(token('101'), project.project.id)!
+    localStorage.setItem(key, 'bad json')
+    expect(readLayout(key)).toBeNull()
+    expect(layoutKey('opaque', 'p')).toBeNull()
+    const mounted = render(<StudioCanvas {...p} />)
+    fireEvent.pointerDown(first(), { pointerId: 2, clientX: 100, clientY: 200 })
+    fireEvent.pointerMove(viewport(), { pointerId: 2, clientX: 250, clientY: 250 })
+    fireEvent.pointerCancel(viewport(), { pointerId: 2 })
+    expect(shot('s0').style.left).toBe('0px')
+    expect(btn('撤销')).toBeDisabled()
+    drag(first(), 100, 200, 200, 210)
+    const moved = shot('s0').style.left
+    expect(readLayout(key)?.get('s0')?.x).toBeGreaterThan(100)
+    expect(localStorage.getItem(key)).not.toContain('画面')
+    mounted.unmount()
+    const again = render(<StudioCanvas {...props()} />)
+    expect(shot('s0').style.left).toBe(moved)
+    again.rerender(<StudioCanvas {...props(project, '102')} />)
+    expect(shot('s0').style.left).toBe('0px')
+    again.rerender(
+      <StudioCanvas {...props({ ...project, project: { ...project.project, id: 'other' } })} />,
+    )
+    expect(shot('s0').style.left).toBe('0px')
+  })
+
+  test('explicit focus once per seq, pan exits follow, pinch and fit leave history intact', () => {
+    const p = props()
+    const focus = { id: 's4', seq: 1 }
+    const { rerender } = render(<StudioCanvas {...p} />)
+    const grid = world()
+    fireEvent.click(btn('跟随导演'))
+    expect(p.onFollow).toHaveBeenCalledWith(true)
+    rerender(<StudioCanvas {...p} focus={focus} />)
+    const focused = world()
+    expect(focused).not.toBe(grid)
+    rerender(<StudioCanvas {...p} follow focus={focus} />)
+    fireEvent.click(btn('移动画布'))
+    drag(viewport(), 200, 200, 400, 400)
+    const panned = world()
+    expect(panned).not.toBe(focused)
+    expect(p.onFollow).toHaveBeenLastCalledWith(false)
+    rerender(<StudioCanvas {...p} focus={{ ...focus }} />)
+    expect(world()).toBe(panned)
+    rerender(<StudioCanvas {...p} focus={{ ...focus, seq: 2 }} />)
+    expect(world()).toBe(focused)
+    const touch = (pointerId: number, clientX: number) => ({
+      pointerType: 'touch',
+      pointerId,
+      clientX,
+      clientY: 150,
+    })
+    fireEvent.pointerDown(viewport(), touch(1, 100))
+    fireEvent.pointerDown(viewport(), touch(2, 200))
+    fireEvent.pointerMove(viewport(), touch(2, 300))
+    fireEvent.pointerUp(viewport(), touch(2, 300))
+    fireEvent.pointerUp(viewport(), touch(1, 100))
+    expect(world()).toContain('scale(2.9)')
+    fireEvent.click(btn('适应画布'))
+    expect(world()).toBe(grid)
+    fireEvent.wheel(viewport(), { deltaY: -20, clientX: 500, clientY: 200 })
+    expect(world()).not.toBe(grid)
+    expect(btn('撤销')).toBeDisabled()
+  })
+
+  test('six-shot desktop geometry, gap filling and zoom anchor', () => {
+    const ids = project.shots.map((s) => s.id)
+    const grid = arrange(ids, size, null)
+    expect(grid.get('s3')).toEqual({ x: 0, y: 249 })
+    const fit = fitCamera(grid, size)
+    expect(fit.x).toBe(83)
+    expect(Math.round(fit.k * 100)).toBe(92)
+    const point = { x: 400, y: 225 }
+    const zoom = zoomAt(fit, point, point, 2, fit.k)
+    expect((point.x - zoom.x) / zoom.k).toBeCloseTo((point.x - fit.x) / fit.k)
+    expect(arrange(['new', 's0'], size, grid).get('new')).not.toEqual(grid.get('s0'))
+  })
+})

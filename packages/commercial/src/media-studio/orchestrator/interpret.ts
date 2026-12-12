@@ -94,6 +94,18 @@ export interface InterpretContext {
   }>
 }
 
+// Unlike a note on a take, a canvas selection is an explicit write boundary, not just
+// a hint for the model. Use the same reduced ID set for prompt AND response validation.
+export function selectedShotContext(ctx: InterpretContext): InterpretContext {
+  return {
+    ...ctx,
+    shots: ctx.shots.filter((s) => s.id === ctx.shotId),
+    lines: ctx.lines.filter((l) => ctx.shotId !== null && l.shotId === ctx.shotId),
+    voices: [], // swap_voice is project-wide
+    takes: [], // a text instruction without a take cannot implicitly adopt one
+  }
+}
+
 export function buildInterpretPrompt(ctx: InterpretContext, withImage: boolean): string {
   const a = ctx.annotation
   const where =

@@ -13,6 +13,7 @@ import {
   autoApply,
   buildInterpretPrompt,
   parseInterpretation,
+  selectedShotContext,
 } from '../media-studio/orchestrator/interpret.js'
 
 const ctx: InterpretContext = {
@@ -37,6 +38,31 @@ const answer = (o: Record<string, unknown>) =>
   JSON.stringify({ confidence: 0.9, explanation: '重画尾巴', ...o })
 
 describe('Interpret (OCV5-591 A2-1b-2)', () => {
+  it('canvas text may affect only its selected shot, even at high confidence', () => {
+    const selected = selectedShotContext({
+      ...ctx,
+      annotation: { ...ctx.annotation, kind: 'text', geom: null },
+      lines: [...ctx.lines, { id: 'l2', text: '别处', shotId: 's2' }],
+    })
+    const prompt = buildInterpretPrompt(selected, false)
+    assert.match(prompt, /shotId=s1/)
+    assert.doesNotMatch(prompt, /shotId=s2|lineId=l2|voiceId=male-qn-jingying|takeId=t9/)
+    for (const [op, args] of [
+      ['retime_shot', { shotId: 's2', durationSec: 6 }],
+      ['regenerate_shot', { shotId: 's2', promptDelta: '日落' }],
+      ['swap_voice', { voiceId: 'male-qn-jingying' }],
+      ['change_line', { lineId: 'l2', text: '越界' }],
+      ['adopt_take', { takeId: 't9' }],
+    ]) {
+      const result = parseInterpretation(answer({ op, args }), selected)
+      assert.equal(result.op, null)
+      assert.equal(autoApply(result, 'max'), false)
+    }
+    const update = answer({ op: 'retime_shot', args: { shotId: 's1', durationSec: 6 } })
+    assert.equal(autoApply(parseInterpretation(update, selected), 'max'), true)
+    assert.equal(parseInterpretation(update, selectedShotContext({ ...ctx, shotId: null })).op, null)
+  })
+
   it('accepts each whitelisted op with ids from this project', () => {
     const cases: Array<[string, unknown]> = [
       ['regenerate_shot', { shotId: 's1', promptDelta: '尾巴白色' }],

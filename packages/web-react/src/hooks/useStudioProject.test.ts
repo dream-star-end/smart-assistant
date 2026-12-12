@@ -61,6 +61,20 @@ describe('useStudioProject polling (OCV5-593 code r1 P1)', () => {
   })
 })
 
+describe('director activity in a paused project', () => {
+  test('refreshes a submitted instruction until it is interpreted, then stops', async () => {
+    project.mockResolvedValueOnce({ ...view('paused'), annotations: [{status:'sent', interpretation:null}] })
+      .mockResolvedValue({ ...view('paused'), annotations: [{status:'sent', interpretation:{op:'retime_shot',state:null}}] })
+    const auth = {} as never
+    renderHook(() => useStudioProject(auth,'p'))
+    await act(async () => {})
+    await act(async () => { await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS) })
+    expect(project).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS) })
+    expect(project).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('useStudioProject push (OCV5-593 FE-6)', () => {
   test('a push for this project reloads it; other projects do not; a reopened socket does', async () => {
     project.mockResolvedValue(view('done'))

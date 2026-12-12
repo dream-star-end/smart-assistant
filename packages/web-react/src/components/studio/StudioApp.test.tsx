@@ -658,6 +658,43 @@ describe('StudioApp (OCV5-593)', () => {
     expect(select).toHaveTextContent('Kimi K3.1 Pro（默认）')
   })
 
+  test('a selected shot stays targeted through refresh, confirmation is explicit and not a new instruction', async () => {
+    const state = progressingView('board')
+    const path = `/api/studio/projects/${ID}`
+    const shotId = '33333333-3333-4333-8333-333333333333'
+    state.shots[0].id = shotId
+    state.project.autonomy = 'confirm'
+    routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
+    routes[`GET ${path}`] = () => ({ status: 200, body: structuredClone(state) })
+    routes[`POST ${path}/director-messages`] = () => {
+      state.annotations = [{
+        id:'action', text:'时长调到六秒', status:'sent', targetKind:'shot', targetId:shotId, kind:'text',
+        takeId:null, tStartMs:null,tEndMs:null,geom:null,createdAt:state.project.createdAt,appliedTakeId:null,
+        interpretation:{ op:'retime_shot',state:null,error:null,explanation:'这一镜改为六秒',confidence:0.9 },
+      }]
+      return {status:200,body:{annotationId:'action',taskId:'task',eventId:'event'}}
+    }
+    routes['POST /api/studio/annotations/action/apply'] = () => {
+      state.annotations![0].status = 'applied'
+      state.shots[0].spec.durationSec = 6
+      return {status:200,body:{ok:true}}
+    }
+    mount(`/studio/p/${ID}`)
+    fireEvent.click(await screen.findByRole('button',{name:/^镜头 01 · 晨雾/}))
+    fireEvent.change(screen.getByLabelText('导演指令'),{target:{value:'时长调到六秒'}})
+    fireEvent.click(screen.getByRole('button',{name:'发送'}))
+    const approve = await screen.findByRole('button',{name:'确认执行'})
+    expect(calls.filter(c=>c.method==='POST')).toEqual([{
+      path:`${path}/director-messages`,method:'POST',body:{text:'时长调到六秒',targetShotId:shotId},
+    }])
+    fireEvent.click(approve)
+    expect(await screen.findByText('已执行')).toBeInTheDocument()
+    expect(screen.getByTestId('studio-canvas')).toHaveTextContent('0:06')
+    expect(calls.filter(c=>c.method==='POST').map(c=>c.path)).toEqual([
+      `${path}/director-messages`,'/api/studio/annotations/action/apply',
+    ])
+  })
+
   test('unknown studio URL shows not-found inside the studio', async () => {
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     mount('/studio/nope')

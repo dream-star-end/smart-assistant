@@ -44,37 +44,39 @@ export function StudioApp({ auth, theme, onCycleTheme }: StudioAppProps) {
 
   return (
     <div className="studio-root" data-testid="studio-root">
-      <nav className="st-rail" aria-label="工作台导航">
-        <div className="st-brand" aria-hidden="true">
-          从
-        </div>
-        <a className="st-ri" href="/" title="对话" aria-label="对话">
-          <MessageSquare />
-        </a>
-        <a
-          className="st-ri"
-          href="/studio"
-          title="媒体工作台"
-          aria-label="媒体工作台"
-          aria-current="page"
-          onClick={(e) => {
-            e.preventDefault()
-            navigate({ kind: 'home' })
-          }}
-        >
-          <Clapperboard />
-        </a>
-        <div style={{ flex: 1 }} />
-        <button
-          type="button"
-          className="st-ri"
-          onClick={onCycleTheme}
-          title="切换主题"
-          aria-label="切换主题"
-        >
-          {dark ? <Sun /> : <Moon />}
-        </button>
-      </nav>
+      {route?.kind !== 'project' || availability.state !== 'available' ? (
+        <nav className="st-rail" aria-label="工作台导航">
+          <div className="st-brand" aria-hidden="true">
+            从
+          </div>
+          <a className="st-ri" href="/" title="对话" aria-label="对话">
+            <MessageSquare />
+          </a>
+          <a
+            className="st-ri"
+            href="/studio"
+            title="媒体工作台"
+            aria-label="媒体工作台"
+            aria-current="page"
+            onClick={(e) => {
+              e.preventDefault()
+              navigate({ kind: 'home' })
+            }}
+          >
+            <Clapperboard />
+          </a>
+          <div style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="st-ri"
+            onClick={onCycleTheme}
+            title="切换主题"
+            aria-label="切换主题"
+          >
+            {dark ? <Sun /> : <Moon />}
+          </button>
+        </nav>
+      ) : null}
       <div className="st-main">
         {availability.state === 'checking' ? (
           <StateView kind="loading" />
@@ -96,7 +98,9 @@ export function StudioApp({ auth, theme, onCycleTheme }: StudioAppProps) {
           <StudioHome auth={auth} providers={availability.providers} navigate={navigate} />
         ) : (
           <ProjectShell
-            key={route.id}
+            key={`${auth.snapshot().epoch}:${route.id}`}
+            dark={dark}
+            onCycleTheme={onCycleTheme}
             shot={route.shot}
             auth={auth}
             projectId={route.id}
