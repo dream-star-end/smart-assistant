@@ -16,7 +16,7 @@ prebuilt_resume_read_record() { # <record> -- references/digests, never caller-s
     .schemaVersion == 1 and
     ((keys - ["schemaVersion","sourceCommit","originUnit","masterRelease","runtimeRelease","imageId","platformBundle","masterArtifactSha256","runtimeManifestSha256","bundleManifestSha256"])|length)==0 and
     (.sourceCommit|type=="string" and test("^[0-9a-f]{40}$")) and
-    (.originUnit|type=="string" and test("^openclaude-v5-deploy-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-with-dist\\.service$")) and
+    (.originUnit|type=="string" and test("^openclaude-v5-deploy-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-(with-dist|egress)\\.service$")) and
     (.masterRelease|type=="string" and test("^/[a-zA-Z0-9/_-]+/rel-[0-9a-f]{7,40}-[0-9]{8}-[0-9]{6}$")) and
     (.runtimeRelease|type=="string" and test("^/[a-zA-Z0-9/_-]+/rel-[0-9a-f]{12}$")) and
     (.imageId|type=="string" and test("^sha256:[0-9a-f]{64}$")) and
@@ -73,11 +73,20 @@ prebuilt_resume_origin_evidence() {
   journalctl -u "$PREBUILT_ORIGIN_UNIT" --all --no-pager -o json >"$temp/journal" || rc=1
   ssh "$KL_HOST" "cat '$PREBUILT_MASTER/.complete'" >"$temp/marker" || rc=1
   if [[ "$rc" == 0 ]]; then
-    result="$(node "$SCRIPT_DIR/lib/v5-prebuilt-resume.mjs" "$RESUME_BUILT_RELEASE" "$temp/unit" "$temp/journal" "$temp/marker" "$RELEASES_ROOT" "$OC_HOTCFG_RELEASES_ROOT")" || rc=1
+    result="$(node "$SCRIPT_DIR/lib/v5-prebuilt-resume.mjs" "$RESUME_BUILT_RELEASE" "$temp/unit" "$temp/journal" "$temp/marker" "$RELEASES_ROOT" "$OC_HOTCFG_RELEASES_ROOT" "${RESTART_EGRESS:-0}")" || rc=1
   fi
   rm -rf -- "$temp"
   [[ "$rc" == 0 ]] || return 1
-  jq -e --arg sha "$PREBUILT_MASTER_SHA" '.masterArtifactSha256==$sha and (.originPredecessor|type=="string") and (.originSlot=="A" or .originSlot=="B") and (.originStateLock|type=="string")' <<<"$result" >/dev/null || return 1
+  local want_egress=false
+  [[ "${RESTART_EGRESS:-0}" == 1 ]] && want_egress=true
+  jq -e --arg sha "$PREBUILT_MASTER_SHA" --argjson want_egress "$want_egress" '
+    .masterArtifactSha256==$sha
+    and (.originPredecessor|type=="string")
+    and (.originSlot=="A" or .originSlot=="B")
+    and (.originStateLock|type=="string")
+    and (.originEgress==$want_egress)
+    and (if $want_egress then (.originEgressPredecessor|type=="string") else true end)
+  ' <<<"$result" >/dev/null || return 1
   [[ -z "$PREBUILT_RESUME_EVIDENCE" || "$PREBUILT_RESUME_EVIDENCE" == "$result" ]] || { echo '✗ original build evidence changed' >&2; return 1; }
   PREBUILT_RESUME_EVIDENCE="$result"
 }
@@ -167,6 +176,11 @@ prebuilt_resume_recheck() { # cheap authority/fencing check, also immediately af
     && "$DS_active_slot" == "$(jq -r .originSlot <<<"$PREBUILT_RESUME_EVIDENCE")" \
     && "$DS_lock_version" == "$(jq -r .originStateLock <<<"$PREBUILT_RESUME_EVIDENCE")" \
     && "$CAPTURED_RELEASE_PREDECESSOR" == "$DS_active_release" ]] || { echo '✗ resume predecessor/authority drift' >&2; return 1; }
+  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+    [[ -n "${CAPTURED_EGRESS_PREDECESSOR:-}" \
+      && "$CAPTURED_EGRESS_PREDECESSOR" == "$(jq -r .originEgressPredecessor <<<"$PREBUILT_RESUME_EVIDENCE")" ]] \
+      || { echo '✗ resume egress predecessor drift' >&2; return 1; }
+  fi
 }
 
 prebuilt_resume_load() { # replaces only build_release, all later ordinary gates remain
@@ -195,4 +209,141 @@ prebuilt_resume_select_runtime() {
   [[ "$RUNTIME_IMAGE_ID" == "$PREBUILT_IMAGE_ID" && "$(remote_env_get OC_RUNTIME_IMAGE_ID)" == "$PREBUILT_IMAGE_ID" ]] || return 1
   BUILT_BUNDLE_REV="$PREBUILT_BUNDLE"
   prebuilt_resume_recheck || return $?
+}
+
+prebuilt_resume_detect_origin_unit() {
+  local unit="${OC_V5_DEPLOY_UNIT:-}"
+  if [[ -z "$unit" && -r /proc/self/cgroup ]]; then
+    unit="$(grep -Eo 'openclaude-v5-deploy-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-(with-dist|egress)\.service' /proc/self/cgroup 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ "$unit" =~ ^openclaude-v5-deploy-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-(with-dist|egress)\.service$ ]]; then
+    printf '%s\n' "$unit"
+    return 0
+  fi
+  return 1
+}
+
+prebuilt_resume_print_hint() { # <record-path>
+  local record_path="$1" egress_flag="" queue_prefix=""
+  [[ "${RESTART_EGRESS:-0}" == 1 ]] && egress_flag=" --egress"
+  [[ -n "${OC_V5_RELEASE_QUEUE_ID:-}" ]] && queue_prefix="OC_V5_RELEASE_QUEUE_ID=${OC_V5_RELEASE_QUEUE_ID} "
+  echo "  ▶ 空窗恢复后一键续发(免重构建): ${queue_prefix}scripts/v5-deploy-detached.sh start -- --with-dist${egress_flag} --resume-built-release=${record_path}" >&2
+}
+
+prebuilt_resume_record_idle_failure() { # [idle_rc]
+  local idle_rc="${1:-1}"
+  [[ "${DRY:-0}" != 1 && "$idle_rc" != 86 ]] || return 0
+  if [[ -n "${RESUME_BUILT_RELEASE:-}" ]]; then
+    echo "  · prebuilt resume record 仍可复用:$RESUME_BUILT_RELEASE" >&2
+    prebuilt_resume_print_hint "$RESUME_BUILT_RELEASE"
+    return 0
+  fi
+  # Only record when this invocation satisfies the exact ordinary --resume-built-release contract.
+  [[ "${MODE:-}" == deploy && "${WITH_DIST:-0}" == 1 \
+    && "${VALIDATION_PROFILE:-normal}" == normal \
+    && "${ALLOW_UNVERIFIED_CI:-0}" == 0 && "${ALLOW_LEGACY_MANIFEST_MISSING:-0}" == 0 \
+    && "${HOT_CONFIG:-0}" == 0 && "${DEFER_KNOWLEDGE_PLANET_UPGRADE:-0}" == 0 \
+    && "${V5_SMOKE_E2E:-1}" == 1 && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_CANARY_REQUIRE_COST:-1}" == 1 \
+    && "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 0 && "${OC_V5_SKIP_EGRESS_SURFACE_GATE:-0}" == 0 \
+    && "${OC_V5_SKIP_MUTATION_LEASE:-0}" == 0 && -z "${OC_CAPMATRIX_COMPAT:-}" \
+    && "${ENABLE_BUNDLE_FLAG:-0}${ENABLE_RELEASE_FLAG:-0}${DISABLE_BUNDLE_FLAG:-0}${DISABLE_RELEASE_FLAG:-0}" == 0000 \
+    && -z "${TARGET_RUNTIME_IMAGE:-}${TARGET_RUNTIME_IMAGE_ID:-}${EMERGENCY_INCIDENT:-}${EMERGENCY_APPROVAL:-}${EMERGENCY_COMMIT:-}" ]] || return 0
+
+  local source_sha="${BUILT_RELEASE_SOURCE_COMMIT:-}"
+  local master="${BUILT_RELEASE:-}"
+  local runtime="${BUILT_RUNTIME_RELEASE:-}"
+  local image_id="${RUNTIME_IMAGE_ID:-}"
+  local bundle="${BUILT_BUNDLE_REV:-}"
+  [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  [[ -n "$master" && "$(dirname "$master")" == "$RELEASES_ROOT" ]] || return 0
+  [[ -n "$runtime" && "$(dirname "$runtime")" == "$OC_HOTCFG_RELEASES_ROOT" ]] || return 0
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 0
+  [[ "$bundle" =~ ^[0-9a-f]{12}$ ]] || return 0
+
+  local origin_unit=""
+  if ! origin_unit="$(prebuilt_resume_detect_origin_unit)"; then
+    echo "  · 未检测到 detached deploy systemd unit，跳过自动落盘 prebuilt resume record" >&2
+    return 0
+  fi
+  if [[ "$origin_unit" != *"-${source_sha:0:8}-"* ]]; then
+    echo "  · origin unit($origin_unit) 与 sourceCommit(${source_sha:0:8}) 不一致，跳过自动落盘 prebuilt resume record" >&2
+    return 0
+  fi
+
+  local shas master_sha runtime_mf_sha bundle_mf_sha
+  shas="$(ssh "$KL_HOST" bash -s -- "$master" "$runtime" "$OC_HOTCFG_PLATFORM_ROOT/bundles/$bundle" <<'REMOTE'
+set -Eeuo pipefail
+m_sha="$(jq -er '.artifactSha256 | select(type=="string" and test("^[0-9a-f]{64}$"))' "$1/.complete")"
+r_sha="$(sha256sum "$2/MANIFEST.json" | cut -d' ' -f1)"
+b_sha="$(sha256sum "$3/MANIFEST.json" | cut -d' ' -f1)"
+printf '%s\t%s\t%s\n' "$m_sha" "$r_sha" "$b_sha"
+REMOTE
+  )" || { echo "  ⚠ 读取已构建 release/manifest sha256 失败，跳过自动落盘 prebuilt resume record" >&2; return 0; }
+  IFS=$'\t' read -r master_sha runtime_mf_sha bundle_mf_sha <<<"$shas"
+  [[ "$master_sha" =~ ^[0-9a-f]{64}$ && "$runtime_mf_sha" =~ ^[0-9a-f]{64}$ && "$bundle_mf_sha" =~ ^[0-9a-f]{64}$ ]] || {
+    echo "  ⚠ release/manifest sha256 格式异常，跳过自动落盘 prebuilt resume record" >&2
+    return 0
+  }
+
+  local resume_dir="${OC_V5_PREBUILT_RESUME_DIR:-/var/lib/openclaude-v5-commercial/prebuilt-resume}"
+  [[ -n "$resume_dir" && "$resume_dir" == /* && ! -L "$resume_dir" ]] || {
+    echo "  ⚠ prebuilt resume 目录非法或为 symlink:$resume_dir，跳过自动落盘" >&2
+    return 0
+  }
+  install -d -m 0700 "$resume_dir" || { echo "  ⚠ 无法创建 prebuilt resume 目录:$resume_dir" >&2; return 0; }
+  [[ -d "$resume_dir" && ! -L "$resume_dir" ]] || return 0
+  if [[ "$(id -u)" == 0 ]]; then
+    chown 0:0 "$resume_dir" 2>/dev/null || true
+  fi
+
+  local ts record_file tmp_file
+  ts="$(date -u +%Y%m%d-%H%M%S)"
+  record_file="${resume_dir}/${source_sha:0:12}-${ts}.json"
+  if [[ -e "$record_file" || -L "$record_file" ]]; then
+    record_file="${resume_dir}/${source_sha:0:12}-${ts}-$$.json"
+  fi
+  tmp_file="$(umask 077 && mktemp "$resume_dir/.record.XXXXXX")" || {
+    echo "  ⚠ 无法创建 prebuilt resume 临时文件" >&2
+    return 0
+  }
+  if ! jq -n \
+    --arg sourceCommit "$source_sha" \
+    --arg originUnit "$origin_unit" \
+    --arg masterRelease "$master" \
+    --arg runtimeRelease "$runtime" \
+    --arg imageId "$image_id" \
+    --arg platformBundle "$bundle" \
+    --arg masterArtifactSha256 "$master_sha" \
+    --arg runtimeManifestSha256 "$runtime_mf_sha" \
+    --arg bundleManifestSha256 "$bundle_mf_sha" \
+    '{
+      schemaVersion: 1,
+      sourceCommit: $sourceCommit,
+      originUnit: $originUnit,
+      masterRelease: $masterRelease,
+      runtimeRelease: $runtimeRelease,
+      imageId: $imageId,
+      platformBundle: $platformBundle,
+      masterArtifactSha256: $masterArtifactSha256,
+      runtimeManifestSha256: $runtimeManifestSha256,
+      bundleManifestSha256: $bundleManifestSha256
+    }' >"$tmp_file"; then
+    rm -f -- "$tmp_file"
+    return 0
+  fi
+  chmod 0600 "$tmp_file" || { rm -f -- "$tmp_file"; return 0; }
+  if [[ "$(id -u)" == 0 ]]; then
+    chown 0:0 "$tmp_file" || { rm -f -- "$tmp_file"; return 0; }
+  fi
+  if ! mv -n -- "$tmp_file" "$record_file" || [[ ! -f "$record_file" || -L "$record_file" ]]; then
+    rm -f -- "$tmp_file"
+    return 0
+  fi
+  if [[ "$(id -u)" == 0 ]] && ! ( prebuilt_resume_read_record "$record_file" ) >/dev/null 2>&1; then
+    rm -f -- "$record_file"
+    echo "  ⚠ 自动落盘的 prebuilt resume record 未通过自检，已删除" >&2
+    return 0
+  fi
+  echo "  ✓ 已自动写入 prebuilt resume record:$record_file" >&2
+  prebuilt_resume_print_hint "$record_file"
 }

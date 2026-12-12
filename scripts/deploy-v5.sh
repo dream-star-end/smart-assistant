@@ -522,11 +522,11 @@ if [[ "$DEFER_KNOWLEDGE_PLANET_UPGRADE" == 1 \
   exit 2
 fi
 if [[ -n "${RESUME_BUILT_RELEASE:-}" ]]; then
-  [[ "$MODE" == deploy && "$WITH_DIST" == 1 && "$DRY" == 0 && "$RESTART_EGRESS" == 0 && "$ALLOW_UNVERIFIED_CI" == 0 && "$ALLOW_LEGACY_MANIFEST_MISSING" == 0 && "$HOT_CONFIG" == 0 && "$DEFER_KNOWLEDGE_PLANET_UPGRADE" == 0 && "${V5_SMOKE_E2E:-1}" == 1 && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_CANARY_REQUIRE_COST:-1}" == 1 \
-    && "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 0 && "${OC_V5_SKIP_MUTATION_LEASE:-0}" == 0 && -z "${OC_CAPMATRIX_COMPAT:-}" \
+  [[ "$MODE" == deploy && "$WITH_DIST" == 1 && "$DRY" == 0 && "$ALLOW_UNVERIFIED_CI" == 0 && "$ALLOW_LEGACY_MANIFEST_MISSING" == 0 && "$HOT_CONFIG" == 0 && "$DEFER_KNOWLEDGE_PLANET_UPGRADE" == 0 && "${V5_SMOKE_E2E:-1}" == 1 && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_CANARY_REQUIRE_COST:-1}" == 1 \
+    && "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 0 && "${OC_V5_SKIP_EGRESS_SURFACE_GATE:-0}" == 0 && "${OC_V5_SKIP_MUTATION_LEASE:-0}" == 0 && -z "${OC_CAPMATRIX_COMPAT:-}" \
     && "$ENABLE_BUNDLE_FLAG$ENABLE_RELEASE_FLAG$DISABLE_BUNDLE_FLAG$DISABLE_RELEASE_FLAG" == 0000 \
     && -z "$TARGET_RUNTIME_IMAGE$TARGET_RUNTIME_IMAGE_ID$EMERGENCY_INCIDENT$EMERGENCY_APPROVAL$EMERGENCY_COMMIT" ]] || {
-    echo '✗ --resume-built-release requires ordinary --with-dist, all gates, existing axes; no force/waiver/image/egress/dry-run flags' >&2
+    echo '✗ --resume-built-release requires ordinary --with-dist (optional --egress), all gates, existing axes; no force/waiver/image/dry-run flags' >&2
     exit 2
   }
 fi
@@ -603,6 +603,127 @@ if [[ -n "$COMMERCIAL_FAILURE_POLICY" ]]; then
 fi
 
 [[ -z "$CP_USER_IMPACT_EVIDENCE" || ( "$MODE" == rollback && "$COMMERCIAL_FAILURE_POLICY" == user-impact-only && "$CP_USER_IMPACT_EVIDENCE" =~ ^[0-9a-f]{64}$ ) ]] || { echo "invalid operator user-impact evidence" >&2; exit 2; }
+
+# ── P1-4: 跨机 SSH ControlMaster 长连接复用 ──
+# 进程专属控制目录（mktemp -d，路径严格短于 Unix domain socket 104 字节上限），
+# 供短命令 ssh/scp/rsync 复用已认证通道；OC_V5_SSH_MUX=0 可完整关闭兜底。
+# 硬安全边界：后台长持锁 production-mutation lease SSH 与长阻塞交互 SSH 必须显式隔离
+# (-o ControlMaster=no -o ControlPath=none)，绝不与短命令共享复用通道。
+OC_V5_SSH_MUX="${OC_V5_SSH_MUX:-1}"
+OC_V5_SSH_MUX_PERSIST="${OC_V5_SSH_MUX_PERSIST:-300}"
+[[ "$OC_V5_SSH_MUX_PERSIST" =~ ^[1-9][0-9]*$ ]] || OC_V5_SSH_MUX_PERSIST=300
+DEPLOY_SSH_MUX_ACTIVE=0
+DEPLOY_SSH_MUX_DIR=""
+DEPLOY_SSH_MUX_PATH=""
+DEPLOY_SSH_MUX_HOST=""
+DEPLOY_SSH_MUX_RSYNC_SAVED=0
+DEPLOY_SSH_MUX_RSYNC_PREV=""
+
+_deploy_ssh_args_disables_mux() {
+  local opt_arg=0 a
+  for a in "$@"; do
+    if [[ "$opt_arg" == 1 ]]; then
+      opt_arg=0
+      case "$a" in
+        ControlMaster=*|ControlPath=*|controlmaster=*|controlpath=*) return 0 ;;
+      esac
+      continue
+    fi
+    case "$a" in
+      --) return 1 ;;
+      -o) opt_arg=1 ;;
+      -O|-O*|-N|-f|-L|-L*|-R|-R*|-D|-D*|-W|-W*) return 0 ;;
+      -oControlMaster=*|-oControlPath=*|-ocontrolmaster=*|-ocontrolpath=*) return 0 ;;
+      -[bcDEeFIiJLlmOpQRSWw]) opt_arg=1 ;;
+      -*) ;;
+      *) return 1 ;; # reached destination host; never inspect remote command args
+    esac
+  done
+  return 1
+}
+
+deploy_ssh_mux_init() {
+  [[ "${DEPLOY_SSH_MUX_ACTIVE:-0}" != 1 ]] || return 0
+  [[ "${DRY:-0}" != 1 && "${OC_V5_SSH_MUX:-1}" != 0 ]] || return 0
+  local base="${OC_V5_SSH_MUX_TMPDIR:-/tmp}" dir sock_path
+  base="${base%/}"
+  [[ -n "$base" ]] || base="/tmp"
+  dir="$(umask 077 && mktemp -d "${base}/ocv5-ssh-XXXXXX" 2>/dev/null)" || return 0
+  chmod 0700 "$dir" 2>/dev/null || true
+  # OpenSSH %C expands to a 40-char hash; enforce strict <104-byte sun_path budget.
+  if (( ${#dir} + 41 < 104 )); then
+    sock_path="${dir}/%C"
+  elif (( ${#dir} + 2 < 104 )); then
+    sock_path="${dir}/m"
+  else
+    rm -rf -- "$dir" 2>/dev/null || true
+    dir="$(umask 077 && mktemp -d /tmp/ocv5-ssh-XXXXXX 2>/dev/null)" || return 0
+    chmod 0700 "$dir" 2>/dev/null || true
+    sock_path="${dir}/%C"
+  fi
+  DEPLOY_SSH_MUX_DIR="$dir"
+  DEPLOY_SSH_MUX_PATH="$sock_path"
+  DEPLOY_SSH_MUX_HOST="${KL_HOST:-}"
+  DEPLOY_SSH_MUX_ACTIVE=1
+  if [[ "${RSYNC_RSH+x}" == x ]]; then
+    DEPLOY_SSH_MUX_RSYNC_SAVED=1
+    DEPLOY_SSH_MUX_RSYNC_PREV="$RSYNC_RSH"
+  else
+    DEPLOY_SSH_MUX_RSYNC_SAVED=0
+    DEPLOY_SSH_MUX_RSYNC_PREV=""
+  fi
+  export RSYNC_RSH="ssh -o ControlMaster=auto -o ControlPersist=${OC_V5_SSH_MUX_PERSIST} -o ControlPath=${DEPLOY_SSH_MUX_PATH}"
+}
+
+deploy_ssh_mux_cleanup() {
+  local dir="${DEPLOY_SSH_MUX_DIR:-}" path="${DEPLOY_SSH_MUX_PATH:-}" host="${DEPLOY_SSH_MUX_HOST:-${KL_HOST:-}}"
+  local was_active="${DEPLOY_SSH_MUX_ACTIVE:-0}"
+  DEPLOY_SSH_MUX_ACTIVE=0
+  DEPLOY_SSH_MUX_DIR=""
+  DEPLOY_SSH_MUX_PATH=""
+  DEPLOY_SSH_MUX_HOST=""
+  if [[ "$was_active" == 1 ]]; then
+    if [[ "${DEPLOY_SSH_MUX_RSYNC_SAVED:-0}" == 1 ]]; then
+      export RSYNC_RSH="$DEPLOY_SSH_MUX_RSYNC_PREV"
+    else
+      unset RSYNC_RSH
+    fi
+    DEPLOY_SSH_MUX_RSYNC_SAVED=0
+    DEPLOY_SSH_MUX_RSYNC_PREV=""
+  fi
+  if [[ "$was_active" == 1 && -n "$path" && -n "$host" ]]; then
+    command ssh -O exit -o "ControlPath=${path}" "$host" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$dir" && -d "$dir" ]]; then
+    rm -rf -- "$dir" 2>/dev/null || true
+  fi
+}
+
+ssh() {
+  if [[ "${DEPLOY_SSH_MUX_ACTIVE:-0}" == 1 && -n "${DEPLOY_SSH_MUX_PATH:-}" ]] \
+    && ! _deploy_ssh_args_disables_mux "$@"; then
+    command ssh \
+      -o ControlMaster=auto \
+      -o "ControlPersist=${OC_V5_SSH_MUX_PERSIST:-300}" \
+      -o "ControlPath=${DEPLOY_SSH_MUX_PATH}" \
+      "$@"
+  else
+    command ssh "$@"
+  fi
+}
+
+scp() {
+  if [[ "${DEPLOY_SSH_MUX_ACTIVE:-0}" == 1 && -n "${DEPLOY_SSH_MUX_PATH:-}" ]] \
+    && ! _deploy_ssh_args_disables_mux "$@"; then
+    command scp \
+      -o ControlMaster=auto \
+      -o "ControlPersist=${OC_V5_SSH_MUX_PERSIST:-300}" \
+      -o "ControlPath=${DEPLOY_SSH_MUX_PATH}" \
+      "$@"
+  else
+    command scp "$@"
+  fi
+}
 
 run() { if [[ "$DRY" == 1 ]]; then echo "  [dry-run] $*"; else eval "$@"; fi; }
 sshk() { if [[ "$DRY" == 1 ]]; then echo "  [dry-run] ssh $KL_HOST '$*'"; else ssh "$KL_HOST" "$@"; fi; }
@@ -1643,6 +1764,7 @@ cleanup_deploy_process() {
   # Restore apt-daily timers even on abnormal EXIT (OCV5-117). Idempotent; no-op
   # without a matching maint-suspended.json. set +e is already on.
   host_maint_restore_owned "${HOST_MAINT_DEPLOY_ID:-}"
+  deploy_ssh_mux_cleanup >/dev/null 2>&1 || true
   exit "$rc"
 }
 
@@ -1778,7 +1900,7 @@ done"
     if [[ -n "${OC_V5_DEPLOY_LOCK_FD:-}" && "${OC_V5_DEPLOY_LOCK_FD}" =~ ^[0-9]+$ ]]; then
       eval "exec ${OC_V5_DEPLOY_LOCK_FD}>&-"
     fi
-    exec setsid ssh -o ServerAliveInterval=2 -o ServerAliveCountMax=2 "$KL_HOST" "$remote_script"
+    exec setsid ssh -o ServerAliveInterval=2 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=none "$KL_HOST" "$remote_script"
   ) >"$out" 2>/dev/null &
   MUTATION_LEASE_PID=$!
   [[ "$lease_monitor_was_on" == 1 ]] && set -m
@@ -3123,102 +3245,6 @@ TRUSTED_LEGACY_EGRESS_ARTIFACT_SHA256=""
 
 source "$SCRIPT_DIR/lib/v5-release-artifacts.sh"
 source "$SCRIPT_DIR/lib/v5-commercial-gate-cache.sh"
-
-# P1-1: Enhance commercial_verify_same_tree_ci_evidence (without modifying gate-cache.sh):
-# 1) Support Squash-merged PR head SHAs whose commit may not be fetched locally or whose
-#    branch base differed from target_tree before GitHub's pull_request merge commit;
-#    security remains identical because ci-tested-tree/tree MUST equal target_tree byte-for-byte,
-#    coverage MUST equal full, and every required job on the latest run/attempt MUST be green.
-# 2) Support `gh run rerun --failed`: ci-tested-tree artifact may come from an earlier attempt
-#    of the SAME workflow run (art_rid == rid && 1 <= art_attempt <= attempt && tested == target_tree).
-commercial_verify_same_tree_ci_evidence() { # <target_sha> <evidence_sha> <required_contexts>
-  local target_sha="$1" evidence_sha="$2" required_contexts="$3"
-  local workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
-  local target_tree latest st concl rid attempt work tested coverage art_rid art_attempt jobs ctx line name jst jconcl dl_rc=0
-  [[ "$target_sha" =~ ^[0-9a-f]{40}$ && "$evidence_sha" =~ ^[0-9a-f]{40}$ && -n "$required_contexts" ]] || return 1
-  target_tree="$(git -C "$REPO_ROOT" rev-parse "${target_sha}^{tree}" 2>/dev/null)" || return 1
-  [[ "$target_tree" =~ ^[0-9a-f]{40}$ ]] || return 1
-
-  latest="$(_ci_gh_api_retry "repos/{owner}/{repo}/actions/workflows/${workflow}/runs?head_sha=${evidence_sha}&event=pull_request&per_page=50" \
-    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0) | tostring), ((.run_attempt // 1) | tostring)] | @tsv end')" || return 1
-  [[ -n "$latest" ]] || return 1
-  IFS=$'\t' read -r st concl rid attempt <<<"$latest"
-  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:最新 pull_request 运行未全绿(${st:-none}/${concl:-none}),拒绝复用" >&2
-    return 1
-  fi
-
-  work="$(mktemp -d)" || return 1
-  if [[ -n "${GH_REPO:-}" ]]; then
-    gh run download "$rid" -R "$GH_REPO" -n ci-tested-tree -D "$work/a" >/dev/null 2>&1 || dl_rc=$?
-  else
-    (cd "$REPO_ROOT" && gh run download "$rid" -n ci-tested-tree -D "$work/a") >/dev/null 2>&1 || dl_rc=$?
-  fi
-  if [[ "$dl_rc" -ne 0 ]]; then
-    rm -rf "$work"
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 缺少 ci-tested-tree 产物,拒绝复用" >&2
-    return 1
-  fi
-  tested="$(tr -d '[:space:]' <"$work/a/tree" 2>/dev/null || true)"
-  coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
-  art_rid="$(tr -d '[:space:]' <"$work/a/run_id" 2>/dev/null || true)"
-  art_attempt="$(tr -d '[:space:]' <"$work/a/run_attempt" 2>/dev/null || true)"
-  rm -rf "$work"
-
-  if [[ "$tested" != "$target_tree" ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 目标 tree=$target_tree,拒绝复用" >&2
-    return 1
-  fi
-  if [[ "$coverage" != "full" ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 为裁剪运行(coverage=${coverage:-missing}),拒绝复用" >&2
-    return 1
-  fi
-  if [[ -z "$art_rid" || "$art_rid" != "$rid" ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_id=${art_rid:-missing} ≠ $rid,拒绝复用" >&2
-    return 1
-  fi
-  if [[ ! "$art_attempt" =~ ^[1-9][0-9]*$ ]]; then
-    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=${art_attempt:-missing} 非法或缺失,拒绝复用" >&2
-    return 1
-  fi
-  if [[ "$art_attempt" != "$attempt" ]]; then
-    if (( art_attempt > attempt )); then
-      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt > $attempt,拒绝复用" >&2
-      return 1
-    fi
-    local rerun_jobs_ok=""
-    rerun_jobs_ok="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null \
-      | jq -s -r --arg art_att "$art_attempt" '
-          [.[].jobs[]?] as $jobs
-          | ($jobs | length > 0)
-          and ([$jobs[] | select(.name == "tested-tree" and .status == "completed" and .conclusion == "success" and (.run_attempt | tostring) == $art_att)] | length > 0)
-          and ([$jobs[] | select(.name != "same-tree-evidence" and .name != "tested-tree")] | length > 0)
-          and ([$jobs[] | select(.name != "same-tree-evidence") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral"))] | length == 0)
-        ' 2>/dev/null || echo false)"
-    if [[ "$rerun_jobs_ok" != "true" ]]; then
-      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt < $attempt 且无法核验 rerun --failed tested-tree 与全部非 skip job 绿态,拒绝复用" >&2
-      return 1
-    fi
-  fi
-
-  jobs="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/actions/runs/${rid}/attempts/${attempt}/jobs" \
-    --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
-  [[ -n "$jobs" ]] || return 1
-  while IFS= read -r ctx; do
-    [[ -n "$ctx" ]] || continue
-    line="$(awk -F'\t' -v n="$ctx" '$1==n{print; exit}' <<<"$jobs")"
-    if [[ -z "$line" ]]; then
-      echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 缺失必需 job '$ctx',拒绝复用" >&2
-      return 1
-    fi
-    IFS=$'\t' read -r name jst jconcl <<<"$line"
-    if [[ "$jst" != completed || ! "$jconcl" =~ ^(success|neutral)$ ]]; then
-      echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 必需 job '$ctx' 状态异常(${jst}/${jconcl}),拒绝复用" >&2
-      return 1
-    fi
-  done <<<"$required_contexts"
-  return 0
-}
 
 ci_same_tree_candidate_shas() { # <target-sha>
   local sha="$1" tree cand ct seen=""
@@ -7760,7 +7786,7 @@ knowledge_planet_plugin_verify_user() {
   local source_commit
   source_commit="$(knowledge_planet_candidate_commit)" || return 1
   echo "── 人工扫码验证窗(不持全局 lease;紧急自愈 host-action 此窗内可正常抢锁)──"
-  ssh "$KL_HOST" "set -a; . '$V5_ENV'; set +a
+  ssh -o ControlMaster=no -o ControlPath=none "$KL_HOST" "set -a; . '$V5_ENV'; set +a
     export OC_KNOWLEDGE_PLANET_SOURCE_COMMIT='$source_commit'
     cd '$BUILT_RELEASE'
     npx --no-install tsx packages/commercial/scripts/seed-knowledge-planet-plugin.ts '--verify-user=$KNOWLEDGE_PLANET_VERIFY_USER'"
@@ -9090,7 +9116,12 @@ deploy() {
     fi
     sync_assets_to_pool "$BUILT_RELEASE" || { echo "✗ assets 预同步失败(live 未改)" >&2; exit 1; }
   fi
-  commercial_wait_for_cutover_idle "$kp_previous_release" || { local idle_rc=$?; echo "✗ 未证明商业空窗,live 未切换" >&2; exit "$idle_rc"; }
+  commercial_wait_for_cutover_idle "$kp_previous_release" || {
+    local idle_rc=$?
+    echo "✗ 未证明商业空窗,live 未切换" >&2
+    prebuilt_resume_record_idle_failure "$idle_rc" || true
+    exit "$idle_rc"
+  }
   if [[ -n "${RESUME_BUILT_RELEASE:-}" ]]; then prebuilt_resume_recheck || exit $?; fi
   begin_planned_maintenance deploy "$RESTART_EGRESS"
   # RFC §1.2:进入不可逆翻转段(KP 门关闭 / release 激活 / egress)前活体断言远端 lease 仍持有。
@@ -12413,6 +12444,7 @@ fi
 DEPLOY_LOCK="${OC_V5_DEPLOY_LOCK_FILE:-/var/lock/oc-v5-deploy.lock}"
 KNOWLEDGE_PLANET_VERIFY_LOCK="${OC_V5_KP_VERIFY_LOCK_FILE:-/var/lock/oc-v5-knowledge-planet-verify.lock}"
 trap cleanup_deploy_process EXIT
+deploy_ssh_mux_init
 # One verifier at a time. It also takes the global deploy lock below because
 # build_release writes the shared immutable-release namespace; the human wait
 # therefore cannot race deploy/GC, while ordinary deploy never launches QR.

@@ -6,8 +6,11 @@ import {
   BASE_REF,
   loadPolicyInputs,
   makeReceipt,
+  mergeJobGateOutcomes,
   resolveTreeSha,
   verifyReceipt,
+  type GateJobNeed,
+  type GateOutcome,
 } from './lib/commercialGateReceipt.js'
 
 try {
@@ -22,16 +25,20 @@ try {
       sha,
     )
     const treeSha = resolveTreeSha(root, sha)
-    const raw = JSON.parse(process.env.GATE_RESULTS!) as Record<
-      string,
-      { outcome: string; conclusion: string }
-    >
-    const outcomes = Object.fromEntries(
-      Object.entries(raw).map(([id, step]) => [
-        id,
-        { outcome: step.outcome, conclusion: step.conclusion },
-      ]),
-    )
+    let outcomes: Record<string, GateOutcome>
+    if (process.env.GATE_JOB_RESULTS) {
+      outcomes = mergeJobGateOutcomes(
+        JSON.parse(process.env.GATE_JOB_RESULTS) as Record<string, GateJobNeed>,
+      )
+    } else {
+      const raw = JSON.parse(process.env.GATE_RESULTS!) as Record<string, GateOutcome>
+      outcomes = Object.fromEntries(
+        Object.entries(raw).map(([id, step]) => [
+          id,
+          { outcome: step.outcome, conclusion: step.conclusion },
+        ]),
+      )
+    }
     const receipt = makeReceipt(
       {
         repository: process.env.GITHUB_REPOSITORY!,

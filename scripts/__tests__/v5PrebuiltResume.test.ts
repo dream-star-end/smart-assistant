@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -46,7 +46,7 @@ function artifactFixture() {
   writeFileSync(path.join(master, 'package.json'), '{"type":"module"}\n')
   writeFileSync(path.join(master, 'VERSION.json'), JSON.stringify({ commit: source.slice(0, 9) }))
   writeFileSync(path.join(master, 'packages/web-react/dist/index.html'), '<meta name="oc-build" content="abcdef123456">\n')
-  cpSync(path.join(repo, 'node_modules/yaml'), path.join(master, 'node_modules/yaml'), { recursive: true })
+  cpSync(path.join(repo, 'node_modules/yaml'), path.join(master, 'node_modules/yaml'), { recursive: true, dereference: true })
   writeFileSync(path.join(dir, 'env'), 'DATABASE_URL=fixture-no-network\n')
   mkdirSync(path.join(dir, 'bin'))
   writeFileSync(path.join(dir, 'bin/psql'), `#!/usr/bin/env bash
@@ -120,7 +120,7 @@ build_release() { echo UNEXPECTED_BUILD_MASTER >>"$FIX/calls"; return 97; }
 build_runtime_release() { echo UNEXPECTED_BUILD_RUNTIME >>"$FIX/calls"; return 98; }
 build_platform_bundle() { echo UNEXPECTED_BUILD_PLATFORM >>"$FIX/calls"; return 99; }
 `
-  const run = (command: string, env: Record<string, string> = {}) => spawnSync('bash', ['-c', `${prelude}\n${command}`], {
+  const run = (command: string, env: Record<string, string | undefined> = {}) => spawnSync('bash', ['-c', `${prelude}\n${command}`], {
     cwd: repo, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ALLOW_ANY_BRANCH: '1', ...env },
   })
   const setup = run(`
@@ -294,6 +294,182 @@ deploy`, { LOSE_AFTER_ACTIVATION: lost })
       }
     } finally { fx.close() }
   })
+
+  test('egress resume captures egress predecessor, activates egress, enforces drift/compensation, and never bypasses egress surface gate', () => {
+    const fx = artifactFixture()
+    try {
+      const egressPrev = path.join(fx.dir, 'master', 'rel-999999999-20261101-120000')
+      const source = fx.record.sourceCommit
+      const unitWithEgress = readFileSync(path.join(fx.dir, 'unit'), 'utf8')
+        .replace('--with-dist ; ignore_errors=no ;', '--with-dist --egress ; ignore_errors=no ;')
+      writeFileSync(path.join(fx.dir, 'unit'), unitWithEgress)
+      const baseJournal = readFileSync(path.join(fx.dir, 'journal'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      baseJournal.splice(1, 0, row('2026-11-02T12:20:00Z', `  ✓ 已在 deploy+mutation lock 内捕获 egress predecessor(kind=strong path=${egressPrev})`))
+      writeFileSync(path.join(fx.dir, 'journal'), baseJournal.map(v => JSON.stringify(v)).join('\n'))
+
+      const egressFacts = `
+RESTART_EGRESS=1
+CAPTURED_EGRESS_PREDECESSOR=${quote(egressPrev)}
+egress_running_cwd() { printf '%s\\n' ${quote(egressPrev)}; }
+assert_release_marker() { return 0; }
+commercial_wait_for_cutover_idle() { echo IDLE_FREE >>"$FIX/calls"; }
+activate_runtime_tuple() { echo ACTIVATED_MASTER >>"$FIX/calls"; }
+activate_egress_release() { echo "ACTIVATED_EGRESS $1 $2" >>"$FIX/calls"; }
+smoke() { echo SMOKE >>"$FIX/calls"; }
+minimum_functional_core() { echo CORE >>"$FIX/calls"; }
+dist_handshake_smoke() { echo HANDSHAKE >>"$FIX/calls"; }
+verify_public_surface() { echo PUBLIC_SURFACE >>"$FIX/calls"; }
+knowledge_planet_plugin_seed() { :; }
+weibo_plugin_finish_or_seed() { :; }
+smoke_sourcemap_sealed() { :; }
+mark_gate_waivers_committed() { :; }
+mark_gate_waivers_revoked() { :; }
+cleanup_uncommitted_gate_waivers() { :; }
+commercial_policy_finish() { :; }
+gc_releases() { :; }
+gc_runtime_artifacts() { :; }
+knowledge_planet_plugin_open_gate_to_release() { echo "RESTORE_KP $2" >>"$FIX/calls"; }
+weibo_plugin_open_gate_to_release() { echo "RESTORE_WB $2" >>"$FIX/calls"; }
+weibo_compensate_deploy() { echo "COMPENSATE_WB $4 $5" >>"$FIX/calls"; }
+knowledge_planet_compensate_deploy() { echo "COMPENSATE_KP $4 $5" >>"$FIX/calls"; }
+`
+      // 1) Happy path with --egress: reuses prebuilt release, activates master + egress with exact predecessor, never rebuilds
+      const ok = fx.run(`RESTART_EGRESS=1\n${fx.ready}\n${fx.deploymentFacts}\n${egressFacts}\ndeploy`)
+      assert.equal(ok.status, 0, ok.stdout + ok.stderr)
+      const okCalls = fx.calls()
+      assert.ok(okCalls.includes('ACTIVATED_MASTER'), okCalls.join('\n'))
+      assert.ok(okCalls.includes(`ACTIVATED_EGRESS ${fx.master} ${egressPrev}`), okCalls.join('\n'))
+      assert.ok(!okCalls.some(v => v.startsWith('UNEXPECTED_BUILD_')), okCalls.join('\n'))
+
+      // 2) Egress predecessor drift fails closed before activation
+      writeFileSync(path.join(fx.dir, 'calls'), '')
+      const drift = fx.run(`RESTART_EGRESS=1\n${fx.ready}\nCAPTURED_EGRESS_PREDECESSOR=/alien-egress\nprebuilt_resume_recheck || exit 46; echo UNEXPECTED_ACTIVATION`)
+      assert.equal(drift.status, 46, drift.stdout + drift.stderr)
+      assert.doesNotMatch(drift.stdout, /UNEXPECTED_ACTIVATION/)
+
+      // 3) Origin had --egress, resuming WITHOUT --egress is rejected even before activation
+      const dropEgress = fx.run(`RESTART_EGRESS=0\n${fx.ready} || exit 47; echo UNEXPECTED_PREPARE`)
+      assert.equal(dropEgress.status, 47, dropEgress.stdout + dropEgress.stderr)
+      assert.doesNotMatch(dropEgress.stdout, /UNEXPECTED_PREPARE/)
+
+      // 4) Egress surface gate still blocks resume when RESTART_EGRESS=0 and egress surface changed
+      const lastEgress = spawnSync('git', ['-C', repo, 'log', '-1', '--format=%H', 'HEAD', '--', 'packages/commercial/src/egress'], { encoding: 'utf8' }).stdout.trim()
+      const beforeEgress = spawnSync('git', ['-C', repo, 'rev-parse', `${lastEgress}^`], { encoding: 'utf8' }).stdout.trim()
+      const surfaceBlocked = fx.run(`RESTART_EGRESS=0
+current_egress_release() { echo /opt/openclaude/openclaude-v5-releases/rel-old-egress; }
+egress_release_source_commit() { echo ${quote(beforeEgress)}; }
+assert_egress_surface_covered || exit 48
+echo UNEXPECTED_SURFACE_PASS`)
+      assert.equal(surfaceBlocked.status, 48, surfaceBlocked.stdout + surfaceBlocked.stderr)
+      assert.match(surfaceBlocked.stderr, /egress surface gate/)
+      assert.doesNotMatch(surfaceBlocked.stdout, /UNEXPECTED_SURFACE_PASS/)
+
+      // 5) Post-egress validation failure runs symmetric compensation with egress_switched=1 and exact predecessor
+      writeFileSync(path.join(fx.dir, 'calls'), '')
+      const comp = fx.run(`RESTART_EGRESS=1\n${fx.ready}\n${fx.deploymentFacts}\n${egressFacts}
+smoke() { return 1; }
+deploy`)
+      assert.notEqual(comp.status, 0, comp.stdout + comp.stderr)
+      const compCalls = fx.calls()
+      assert.ok(compCalls.includes(`COMPENSATE_WB 1 ${egressPrev}`), compCalls.join('\n'))
+      assert.ok(compCalls.includes(`COMPENSATE_KP 1 ${egressPrev}`), compCalls.join('\n'))
+      assert.equal(source.length, 40)
+    } finally { fx.close() }
+  })
+
+  test('idle-gate failure auto-writes root-owned 0600 resume record (ordinary and --egress) and prints one-click resume command', () => {
+    const fx = artifactFixture()
+    try {
+      const resumeDir = path.join(fx.dir, 'auto-resume')
+      const origin = fx.record.originUnit
+      for (const restartEgress of ['0', '1'] as const) {
+        const subDir = path.join(resumeDir, `e${restartEgress}`)
+        const res = fx.run(`
+RESUME_BUILT_RELEASE=""
+RESTART_EGRESS=${restartEgress}
+MODE=deploy; WITH_DIST=1; DRY=0
+BUILT_RELEASE=${quote(fx.master)}
+BUILT_RELEASE_SOURCE_COMMIT=${quote(fx.record.sourceCommit)}
+BUILT_RUNTIME_RELEASE=${quote(fx.runtime)}
+RUNTIME_IMAGE_ID=${quote(fx.record.imageId)}
+BUILT_BUNDLE_REV=${quote(fx.record.platformBundle)}
+export OC_V5_DEPLOY_UNIT=${quote(origin)}
+export OC_V5_PREBUILT_RESUME_DIR=${quote(subDir)}
+export OC_V5_RELEASE_QUEUE_ID=rq-auto-test
+prebuilt_resume_record_idle_failure 1
+`)
+        assert.equal(res.status, 0, res.stdout + res.stderr)
+        const files = readdirSync(subDir).filter(f => f.endsWith('.json'))
+        assert.equal(files.length, 1, `expected 1 record in ${subDir}: ${res.stderr}`)
+        const recordPath = path.join(subDir, files[0]!)
+        const st = statSync(recordPath)
+        assert.equal(st.mode & 0o777, 0o600, 'auto-written resume record must be 0600')
+        assert.equal(st.uid, 0, 'auto-written resume record must be root-owned')
+        const parsed = JSON.parse(readFileSync(recordPath, 'utf8'))
+        assert.deepEqual(Object.keys(parsed).sort(), [
+          'bundleManifestSha256', 'imageId', 'masterArtifactSha256', 'masterRelease',
+          'originUnit', 'platformBundle', 'runtimeManifestSha256', 'runtimeRelease',
+          'schemaVersion', 'sourceCommit',
+        ])
+        assert.equal(parsed.schemaVersion, 1)
+        assert.equal(parsed.sourceCommit, fx.record.sourceCommit)
+        assert.equal(parsed.originUnit, origin)
+        assert.equal(parsed.masterRelease, fx.master)
+        assert.equal(parsed.runtimeRelease, fx.runtime)
+        assert.equal(parsed.imageId, fx.record.imageId)
+        assert.equal(parsed.platformBundle, fx.record.platformBundle)
+        assert.equal(parsed.masterArtifactSha256, fx.record.masterArtifactSha256)
+        assert.equal(parsed.runtimeManifestSha256, fx.record.runtimeManifestSha256)
+        assert.equal(parsed.bundleManifestSha256, fx.record.bundleManifestSha256)
+        // Must pass real prebuilt_resume_read_record
+        const verified = fx.run(`prebuilt_resume_read_record ${quote(recordPath)} && echo RECORD_VALID`)
+        assert.equal(verified.status, 0, verified.stdout + verified.stderr)
+        assert.match(verified.stdout, /RECORD_VALID/)
+        // Hint command must include --egress iff RESTART_EGRESS=1
+        const expectedCmd = restartEgress === '1'
+          ? `OC_V5_RELEASE_QUEUE_ID=rq-auto-test scripts/v5-deploy-detached.sh start -- --with-dist --egress --resume-built-release=${recordPath}`
+          : `OC_V5_RELEASE_QUEUE_ID=rq-auto-test scripts/v5-deploy-detached.sh start -- --with-dist --resume-built-release=${recordPath}`
+        assert.ok(res.stderr.includes(expectedCmd), `missing hint ${expectedCmd}\nstderr:\n${res.stderr}`)
+      }
+
+      // Symlinked resume dir and lease-loss (rc=86) must never write records
+      const realTarget = path.join(fx.dir, 'real-target')
+      const linkDir = path.join(fx.dir, 'link-dir')
+      mkdirSync(realTarget)
+      symlinkSync(realTarget, linkDir)
+      const refusedLink = fx.run(`
+RESUME_BUILT_RELEASE=""
+RESTART_EGRESS=0; MODE=deploy; WITH_DIST=1; DRY=0
+BUILT_RELEASE=${quote(fx.master)}; BUILT_RELEASE_SOURCE_COMMIT=${quote(fx.record.sourceCommit)}
+BUILT_RUNTIME_RELEASE=${quote(fx.runtime)}; RUNTIME_IMAGE_ID=${quote(fx.record.imageId)}
+BUILT_BUNDLE_REV=${quote(fx.record.platformBundle)}
+export OC_V5_DEPLOY_UNIT=${quote(origin)}; export OC_V5_PREBUILT_RESUME_DIR=${quote(linkDir)}
+prebuilt_resume_record_idle_failure 1`)
+      assert.equal(refusedLink.status, 0)
+      assert.equal(readdirSync(realTarget).length, 0)
+
+      const leaseLostDir = path.join(fx.dir, 'lease-lost')
+      const refusedLease = fx.run(`
+RESUME_BUILT_RELEASE=""
+RESTART_EGRESS=0; MODE=deploy; WITH_DIST=1; DRY=0
+BUILT_RELEASE=${quote(fx.master)}; BUILT_RELEASE_SOURCE_COMMIT=${quote(fx.record.sourceCommit)}
+BUILT_RUNTIME_RELEASE=${quote(fx.runtime)}; RUNTIME_IMAGE_ID=${quote(fx.record.imageId)}
+BUILT_BUNDLE_REV=${quote(fx.record.platformBundle)}
+export OC_V5_DEPLOY_UNIT=${quote(origin)}; export OC_V5_PREBUILT_RESUME_DIR=${quote(leaseLostDir)}
+prebuilt_resume_record_idle_failure 86`)
+      assert.equal(refusedLease.status, 0)
+      assert.throws(() => statSync(leaseLostDir))
+
+      // Re-failing idle while already resuming prints existing record hint and does NOT write a new record
+      const existingHint = fx.run(`
+RESTART_EGRESS=1
+export OC_V5_PREBUILT_RESUME_DIR=${quote(leaseLostDir)}
+prebuilt_resume_record_idle_failure 1`)
+      assert.equal(existingHint.status, 0)
+      assert.ok(existingHint.stderr.includes(`--with-dist --egress --resume-built-release=${path.join(fx.dir, 'record')}`), existingHint.stderr)
+      assert.throws(() => statSync(leaseLostDir))
+    } finally { fx.close() }
+  })
 })
 test('actual controller gate accepts only protected clean ops descendants and independently checks controller CI', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'v5-resume-controller-'))
@@ -390,7 +566,51 @@ describe('formal prebuilt resume original-build evidence', () => {
     assert.equal(evidence.sourceCommit, sourceCommit)
     assert.equal(evidence.originUnit, originUnit)
     assert.equal(evidence.invocationId, invocationId)
+    assert.equal(evidence.originEgress, false)
     assert.match(evidence.journalSha256, /^[0-9a-f]{64}$/)
+  })
+
+  test('accepts exact failed --with-dist --egress origin and reused runtime release log, and enforces expectEgress match', () => {
+    const egressPrev = '/opt/openclaude/openclaude-v5-releases/rel-999999999-20261101-120000'
+    const input = originFixture()
+    input.unitProperties.ExecStart = input.unitProperties.ExecStart.replace(
+      '--with-dist ; ignore_errors=no ;',
+      '--with-dist --egress ; ignore_errors=no ;',
+    )
+    input.journal = [
+      row('2026-11-02T12:20:00Z', `  ✓ 已在 deploy+mutation lock 内捕获 egress predecessor(kind=legacy path=${egressPrev})`),
+      input.journal[0]!,
+      row('2026-11-02T12:58:17Z', `  ✓ runtime release=${runtimeRelease} image_id=${imageId} (reused)`),
+      input.journal[2]!,
+    ]
+    const ev = validateOriginBuildEvidence({ ...input, expectEgress: true })
+    assert.equal(ev.originEgress, true)
+    assert.equal(ev.originEgressPredecessor, egressPrev)
+    assert.throws(() => validateOriginBuildEvidence({ ...input, expectEgress: false }), /egress mode mismatch/)
+    assert.throws(() => validateOriginBuildEvidence({ ...originFixture(), expectEgress: true }), /egress mode mismatch/)
+
+    // --egress --with-dist with -egress.service unit is also accepted
+    const swapped = structuredClone(input)
+    swapped.originUnit = originUnit.replace('-with-dist.service', '-egress.service')
+    swapped.unitProperties.Id = swapped.originUnit
+    swapped.unitProperties.ExecStart = swapped.unitProperties.ExecStart.replace('--with-dist --egress', '--egress --with-dist')
+    assert.equal(validateOriginBuildEvidence({ ...swapped, expectEgress: true }).originEgress, true)
+
+    // Mismatched unit suffix vs argv or extra flags must still fail
+    assert.throws(() => validateOriginBuildEvidence({
+      ...swapped,
+      unitProperties: {
+        ...swapped.unitProperties,
+        ExecStart: originFixture().unitProperties.ExecStart,
+      },
+    }))
+    assert.throws(() => validateOriginBuildEvidence({
+      ...input,
+      unitProperties: {
+        ...input.unitProperties,
+        ExecStart: input.unitProperties.ExecStart.replace('--with-dist --egress', '--with-dist --egress --allow-unverified-ci'),
+      },
+    }))
   })
 
   test('accepts raw systemctl properties and JSON-line journal without manual PASS input', () => {
@@ -486,7 +706,7 @@ describe('formal prebuilt resume original-build evidence', () => {
 
 test('ordinary resume CLI keeps all live gates and rejects waiver or alternate lanes before side effects', () => {
   const command = 'if test "$FIXTURE_DETACHED_BRANCH" = 1; then git() { if test "$*" = "rev-parse --abbrev-ref HEAD"; then printf HEAD; else command git "$@"; fi; }; fi; V5_DEPLOY_SOURCE_ONLY=1 source scripts/deploy-v5.sh --with-dist --resume-built-release=/tmp/fixture-resume.json "$@"; printf PARSED'
-  const invoke = (env: Record<string, string> = {}, args: string[] = []) => spawnSync('bash', ['-c', command, 'fixture', ...args], {
+  const invoke = (env: Record<string, string | undefined> = {}, args: string[] = []) => spawnSync('bash', ['-c', command, 'fixture', ...args], {
     cwd: repo, env: { ...process.env, ALLOW_ANY_BRANCH: '1', FIXTURE_DETACHED_BRANCH: '0', V5_SMOKE_E2E: '1', V5_SMOKE_TURN: '1', V5_CANARY_REQUIRE_COST: '1', OC_FINALIZE_SKIP_EGRESS_GATE: '0', OC_V5_SKIP_MUTATION_LEASE: '0', OC_CAPMATRIX_COMPAT: '', ...env }, encoding: 'utf8', timeout: 10_000,
   })
   const valid = invoke()
@@ -496,13 +716,16 @@ test('ordinary resume CLI keeps all live gates and rejects waiver or alternate l
   const guarded = invoke({ FIXTURE_DETACHED_BRANCH: '1', ALLOW_ANY_BRANCH: '0' })
   assert.equal(guarded.status, 1, guarded.stdout + guarded.stderr)
   assert.doesNotMatch(guarded.stdout, /PARSED/)
+  const withEgress = invoke({}, ['--egress'])
+  assert.equal(withEgress.status, 0, withEgress.stdout + withEgress.stderr)
+  assert.match(withEgress.stdout, /PARSED/)
   for (const env of [{ V5_SMOKE_E2E: '0' }, { V5_SMOKE_E2E: '2' }, { V5_SMOKE_TURN: '0' },
-    { V5_CANARY_REQUIRE_COST: '0' }, { OC_FINALIZE_SKIP_EGRESS_GATE: '1' }, { OC_V5_SKIP_MUTATION_LEASE: '1' }, { OC_CAPMATRIX_COMPAT: 'fixture' }]) {
+    { V5_CANARY_REQUIRE_COST: '0' }, { OC_FINALIZE_SKIP_EGRESS_GATE: '1' }, { OC_V5_SKIP_EGRESS_SURFACE_GATE: '1' }, { OC_V5_SKIP_MUTATION_LEASE: '1' }, { OC_CAPMATRIX_COMPAT: 'fixture' }]) {
     const run = invoke(env)
     assert.equal(run.status, 2, run.stderr)
     assert.doesNotMatch(run.stdout, /PARSED/)
   }
-  for (const args of [['--egress'], ['--allow-unverified-ci'], ['--allow-legacy-manifest-missing'], ['--canary'], ['--hot-config'], ['--dry-run']]) {
+  for (const args of [['--allow-unverified-ci'], ['--allow-legacy-manifest-missing'], ['--canary'], ['--hot-config'], ['--dry-run']]) {
     const run = invoke({}, args)
     assert.equal(run.status, 2, run.stderr)
     assert.doesNotMatch(run.stdout, /PARSED/)

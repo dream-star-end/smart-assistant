@@ -108,6 +108,7 @@ start_run() {
     --setenv=XDG_CACHE_HOME=/root/.cache
     --setenv=GH_CONFIG_DIR=/root/.config/gh
     "--setenv=PATH=$STABLE_PATH"
+    "--setenv=OC_V5_DEPLOY_UNIT=$unit"
   )
   add_optional_env runner OC_V5_RELEASE_QUEUE_ID
   add_optional_env runner KL_HOST
@@ -117,6 +118,8 @@ start_run() {
   add_optional_env runner OC_V5_BASELINE_REMOUNT_TIMEOUT_SECONDS
   # build_release 的 Box 事故证明门要求显式测试库(回环 *_test);transient unit 不继承调用方环境。
   add_optional_env runner OC_V5_PROOF_TEST_DATABASE_URL
+  add_optional_env runner OC_V5_PREBUILT_RESUME_DIR
+  add_optional_env runner OC_V5_SSH_MUX
 
   runner+=(/usr/bin/bash "$SCRIPT_DIR/deploy-v5.sh" "$@")
   "${runner[@]}"
