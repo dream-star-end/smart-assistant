@@ -331,15 +331,11 @@ CUTOVER_NONCE=""; CUTOVER_TARGET_IMAGE=""
 RESUME_BUILT_RELEASE="" # ordinary-only sealed artifacts from an idle-gate failure
 CANARY_RELEASE=""     # --canary [<rel-*目录名>];空=从当前 HEAD build_release
 PROMOTE_PCT=""        # --promote <0..100>
-DRAIN_WS=0            # --finalize / --stage=cutover 时可选 WS drain(step3)
-DEPLOY_STAGE=""       # --stage=prewarm (L0) | --stage=cutover (L1)
-KEEP_OLD_STANDBY_SEC="" # --keep-old-standby-sec=<N>;cutover 默认 900,legacy finalize 默认 0
-OC_V5_CUTOVER_DRAIN_WAIT_SEC="${OC_V5_CUTOVER_DRAIN_WAIT_SEC:-600}"
-OC_V5_CUTOVER_DRAIN_POLL_SEC="${OC_V5_CUTOVER_DRAIN_POLL_SEC:-2}"
-CUTOVER_FENCED_SLOT=""
-CUTOVER_FENCE_OWNER_ID=""
-CUTOVER_FENCE_STATE_FILE=""
-CUTOVER_DRAIN_TIMED_OUT=0
+DRAIN_WS=0; DRAIN_WS_ON_TIMEOUT="${OC_V5_CUTOVER_DRAIN_WS_ON_TIMEOUT:-0}"; SINGLE_SLOT_IDLE=0 # --finalize/--stage=cutover/--single-slot-idle
+DEPLOY_STAGE=""; KEEP_OLD_STANDBY_SEC=""; KEEP_OLD_STANDBY_SEC_EXPLICIT=0 # --stage=prewarm|cutover & --keep-old-standby-sec=<N>
+OC_V5_CUTOVER_DRAIN_WAIT_SEC="${OC_V5_CUTOVER_DRAIN_WAIT_SEC:-600}"; OC_V5_CUTOVER_DRAIN_POLL_SEC="${OC_V5_CUTOVER_DRAIN_POLL_SEC:-2}"
+CUTOVER_FENCED_SLOT=""; CUTOVER_FENCE_OWNER_ID=""; CUTOVER_FENCE_STATE_FILE=""
+CUTOVER_DRAIN_TIMED_OUT=0; CUTOVER_DRAIN_OUTCOME=""; CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS=0
 DECLARED_WAIVER_KEYS=()
 WAIVER_COMMITTED=0; WAIVER_COMMITTED_FILE=""; WAIVER_REVOKED=0; WAIVER_REVOKED_FILE=""; WAIVER_TRACK_FILE=""
 WAIVER_PRESERVE_ON_UNCERTAIN=0; PENDING_CI_WAIVER_REASON=""; CANDIDATE_PREP_RECOVERED=0; PREWARM_SKIP_UNIT_STOP=0
@@ -405,7 +401,10 @@ for arg in "$@"; do
         *) echo "✗ 未知 --stage 参数: '$DEPLOY_STAGE'(仅支持 --stage=prewarm 或 --stage=cutover)" >&2; exit 2 ;;
       esac
       ;;
-    --keep-old-standby-sec=*) KEEP_OLD_STANDBY_SEC="${arg#*=}" ;;
+    --keep-old-standby-sec=*) KEEP_OLD_STANDBY_SEC="${arg#*=}"; KEEP_OLD_STANDBY_SEC_EXPLICIT=1 ;;
+    --single-slot-idle) SINGLE_SLOT_IDLE=1 ;;
+    --drain-ws-on-timeout) DRAIN_WS_ON_TIMEOUT=1 ;;
+    --no-drain-ws-on-timeout) DRAIN_WS_ON_TIMEOUT=0 ;;
     --help|-h)
       print_deploy_usage
       exit 0
@@ -501,13 +500,14 @@ fi
 if [[ -n "$KEEP_OLD_STANDBY_SEC" ]]; then
   [[ "$KEEP_OLD_STANDBY_SEC" =~ ^[0-9]+$ ]] && (( KEEP_OLD_STANDBY_SEC <= 86400 )) \
     || { echo "✗ --keep-old-standby-sec 必须为 0..86400 的非负整数(实得:$KEEP_OLD_STANDBY_SEC)" >&2; exit 2; }
-  [[ "$MODE" == "finalize" ]] \
-    || { echo "✗ --keep-old-standby-sec 仅允许与 --stage=cutover 或 --finalize 同用" >&2; exit 2; }
+  [[ "$MODE" == "finalize" || "$MODE" == "deploy" ]] \
+    || { echo "✗ --keep-old-standby-sec 仅允许与 --stage=cutover / --finalize / 普通 deploy 同用" >&2; exit 2; }
 elif [[ "$DEPLOY_STAGE" == "cutover" ]]; then
   KEEP_OLD_STANDBY_SEC=900
 else
   KEEP_OLD_STANDBY_SEC=0
 fi
+[[ "$SINGLE_SLOT_IDLE" != 1 || "$MODE" == "deploy" ]] || { echo "✗ --single-slot-idle 仅允许与普通 deploy 同用" >&2; exit 2; }
 if [[ "$DEPLOY_STAGE" == "prewarm" && "$RESTART_EGRESS" == 1 ]]; then
   echo "✗ --stage=prewarm(L0 零中断预热)禁止组合 --egress(共享 egress 尚未槽隔离，会切换线上 egress)" >&2
   exit 2
@@ -9116,6 +9116,10 @@ deploy() {
     fi
     sync_assets_to_pool "$BUILT_RELEASE" || { echo "✗ assets 预同步失败(live 未改)" >&2; exit 1; }
   fi
+  if commercial_can_use_dual_slot_graceful_cutover "$kp_previous_release" "$BUILT_RELEASE" "$hc_any" "$hc_bundle" "$hc_release"; then
+    deploy_dual_slot_graceful_cutover "$BUILT_RELEASE" "$kp_previous_release" "$egress_prev_release" "$hc_any"
+    return $?
+  fi
   commercial_wait_for_cutover_idle "$kp_previous_release" || {
     local idle_rc=$?
     echo "✗ 未证明商业空窗,live 未切换" >&2
@@ -11461,9 +11465,10 @@ finalize() {
           else
             echo "✗ finalize resume 无法恢复 step0 egress 原基线(journal 缺失/损坏)→ fail-closed 转 aborting(§8)" >&2
             require_mutation_lease_for_compensation "finalize-baseline-recovery" || exit 86
+            local _res_exposed=0; (( DS_transition_step >= 2 )) && _res_exposed=1
             ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize resume: egress baseline unrecoverable → aborting"
             sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
-            abort_continue "$old" "$cand"
+            abort_continue "$old" "$cand" "$_res_exposed"
             exit 1
           fi
         fi
@@ -11508,9 +11513,9 @@ finalize_run_steps() {
     echo "  · percent=100:活跃评估者全量迁 candidate(观察窗)"
   fi
 
-  # ② 旧槽 cutover-fence + cutover-readiness 优雅排空 + Caddy 默认 upstream 切 candidate + 硬验证,
-  #    **成功后才 CAS step=2**(MAJOR 2)。渲染用 DS_RENDER_STEP_OVERRIDE=2 表达 step2 语义(默认→candidate),
-  #    避免"记录 step2 但 Caddy 未真正切/验证未过"的状态-现实撕裂。任何失败路径必自动 unfence 后再转 aborting 补偿(§8)。
+  # ② 先给旧槽挂最小 cutover-fence(仅阻断旧 WS 新发 turn,不阻塞等待排空)→ 立即把 Caddy 默认 upstream 切到 candidate + 硬验证,
+  #    消除切流前 503 空窗;**成功后才 CAS step=2**(MAJOR 2)。旧槽在飞请求在 Step 5 四门槛通过后由 graceful_drain_old_slot 优雅排空。
+  #    任何失败路径必核验 lease 后正向 unfence 并转 aborting 补偿(§8)。
   CUTOVER_DRAIN_TIMED_OUT=0
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 2 ]]; then
     # RFC §1.2:默认流量 master 交接(step2)是 finalize 唯一用户可感翻转,交接前活体断言 lease。
@@ -11521,7 +11526,7 @@ finalize_run_steps() {
     if [[ "$DRY" != 1 ]]; then
       verify_slot_running_release "$cand" "$candidate_release" || exit 1
     fi
-    finalize_cutover_fence_and_drain_old_slot "$old" "$cand"
+    engage_old_slot_cutover_fence "$old" "$cand"
     echo "── ② 渲染默认→candidate(step2 语义)+ reload(含 preview-host 端口同步)+ 硬验证新请求全落 candidate ──"
     export DS_RENDER_STEP_OVERRIDE=2
     local step2_ok=1
@@ -11537,21 +11542,16 @@ finalize_run_steps() {
       unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
       ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize step2 verify FAILED → aborting"
       sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
-      abort_continue "$old" "$cand"
+      abort_continue "$old" "$cand" 1
       exit 1
     fi
     ds_cas_or_die "transition_step=2" 2 "default upstream → candidate (rendered+verified)"
   fi
 
-  # ③ 旧 WS 自然存活或有界 drain(step3)——仅 --drain-ws 时对旧 slot 发带鉴权 browser drain-ws
+  # ③ 保持既有 step3 状态推进:旧 WS 绝不在 nonSurvivableInFlight 归零前踢 4509,统一延后至 Step 5 后 graceful_drain_old_slot 静默迁移空闲 WS
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 3 ]]; then
-    if [[ "$DRAIN_WS" == 1 ]]; then
-      echo "── 有界 drain 旧 slot($old)浏览器 WS(drain_ws=$DRAIN_WS)──"
-      slot_drain_ws "$old" || true
-    else
-      echo "  · 旧 slot WS 自然存活(resume 权威=容器 ring+客户端游标,跨实例透明)"
-    fi
-    ds_cas_or_die "transition_step=3" 3 "ws drain (drain_ws=$DRAIN_WS)"
+    echo "  · 旧 slot($old)已有长连接自然存活至完成;空闲 WS 迁移延后至 graceful_drain_old_slot(nonSurvivableInFlight==0 后触发 4509)"
+    ds_cas_or_die "transition_step=3" 3 "ws drain deferred to graceful_drain_old_slot (drain_ws=$DRAIN_WS)"
   fi
 
   # ④ CAS desired_*=candidate(step4)→ 旧 master fence + close VIP;candidate 竞 lease + bind VIP + 立即 refresh-desired
@@ -11574,7 +11574,7 @@ finalize_run_steps() {
       unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
       ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize gate FAILED → compensate → aborting"
       sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
-      abort_continue "$old" "$cand"
+      abort_continue "$old" "$cand" 1
       exit 1
     fi
     if [[ "$DRY" == 1 || "$DS_transition_step" -lt 5 ]]; then
@@ -11594,7 +11594,7 @@ finalize_run_steps() {
         unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
         ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize resume step6 candidate UNHEALTHY → aborting"
         sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
-        abort_continue "$old" "$cand"
+        abort_continue "$old" "$cand" 1
         exit 1
       fi
     fi
@@ -11615,16 +11615,22 @@ finalize_run_steps() {
         unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
         ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize precommit functional gate FAILED → aborting"
         sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
-        abort_continue "$old" "$cand"
+        abort_continue "$old" "$cand" 1
         exit 1
       fi
     fi
-    # step<6:热备延时收口(--keep-old-standby-sec > 0)或立即停旧 unit(step6; B4: 停前续约围栏+复核 0 in-flight!)
+    # step<6:先优雅排空旧槽(有在飞不踢 4509,归零且无活跃回合才迁空闲 WS),再热备延时收口或立即停旧 unit
     if [[ "$DRY" == 1 || "$DS_transition_step" -lt 6 ]]; then
-      if (( KEEP_OLD_STANDBY_SEC > 0 )); then
+      finalize_graceful_drain_or_abort "$old" "$cand"
+      local eff_standby="$KEEP_OLD_STANDBY_SEC"
+      if [[ "${CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS:-0}" == 1 ]] && (( eff_standby <= 0 )); then
+        eff_standby="${OC_V5_DEPLOY_KEEP_OLD_STANDBY_SEC:-900}"
+        echo "  · 旧槽($old)仍有活跃 turn_dispatches(已跳过 4509)→ 自动转为热备 ${eff_standby}s 自然收口"
+      fi
+      if (( eff_standby > 0 )); then
         unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
-        schedule_old_slot_standby_stop "$old" "$KEEP_OLD_STANDBY_SEC" "$DS_generation" "$old_release" || exit 1
-        ds_cas_or_die "transition_step=6" 6 "old unit $old kept in hot standby (${KEEP_OLD_STANDBY_SEC}s)"
+        schedule_old_slot_standby_stop "$old" "$eff_standby" "$DS_generation" "$old_release" || exit 1
+        ds_cas_or_die "transition_step=6" 6 "old unit $old kept in hot standby (${eff_standby}s)"
       else
         renew_cutover_fence_and_verify_zero_inflight "$old" || exit 1
         echo "── stop 旧 unit $(slot_unit "$old")──"
@@ -11653,16 +11659,16 @@ abort() {
   ds_snapshot
   ds_assert_phase canary finalizing aborting
   require_mutation_lease_for_compensation "abort-entry" || exit 86
-  local cand="${DS_candidate_slot:-B}" old="$DS_active_slot"
-  # MINOR:aborting resume 沿用状态行原 operation_id(崩溃重跑不新造 OP;journal 归并同一操作)。
+  local cand="${DS_candidate_slot:-B}" old="$DS_active_slot" cand_exposed=0
+  if [[ "$DS_phase" == "aborting" || ( "$DS_phase" == "finalizing" && "$DS_transition_step" -ge 2 ) || ( "$DS_phase" == "canary" && ( "$DS_transition_step" -ge "$DS_STEP_CANARY_READY" || "${DS_cohort_percent:-0}" -gt 0 ) ) ]]; then
+    cand_exposed=1
+  fi
   if [[ "$DS_phase" == "aborting" && -n "${DS_operation_id:-}" ]]; then
     OP="$DS_operation_id"; echo "  · abort resume:沿用状态行原 operation_id=$OP"
   else
     new_operation_id abort
   fi
-  # 起手 CAS aborting(若已 aborting 幂等续作)
   [[ "$DS_phase" == "aborting" ]] || ds_cas_or_die "phase='aborting', transition_step=0, operation_id='$OP'" 0 "abort-begin candidate=$cand"
-  # 恢复前置(关键):若 finalize 已过 step6(旧 unit 已停)——先取消热备停机 timer、起旧 unit、核验私有口健康并正向解除 fence
   echo "── 恢复前置:确保旧 slot($old)running + 健康 + 正向 unfenced(绝不在旧 slot 仍 fenced 或未健康时先切流)──"
   cancel_slot_standby_stop_timer "$old" || { echo "✗ 取消旧槽($old)热备停机 timer 失败，中止 abort" >&2; exit 1; }
   sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
@@ -11673,14 +11679,12 @@ abort() {
     echo "$ohz" | grep -q '"ok":true' || { echo "✗ 旧 slot 未健康,中止 abort(人工介入;绝不切流到不健康旧 slot)" >&2; exit 1; }
   fi
   unfence_cutover_slot_if_needed "$old" "" 1 || { echo "✗ 旧槽($old) cutover-fence 未确认解除(fencing!=false)，禁止回流！" >&2; exit 1; }
-  abort_continue "$old" "$cand"
+  abort_continue "$old" "$cand" "$cand_exposed"
 }
 
-# abort ①→④ **按 step 幂等续作**(finalize 补偿与 --abort/--recover 共用)。$1=old(恢复目标) $2=candidate
-# BLOCKER 4:每步 `-lt N` 守卫 → resume(aborting 崩溃重跑)不回退已完成步;caddy 渲染/等旧 leader
-# 是幂等核验,总是执行。abort transition_step 序:0(begin)→2(desired 收回)→3(candidate 停)→commit。
+# abort ①→④ 按 step 幂等续作(finalize 补偿与 --abort/--recover 共用)。$1=old $2=candidate [$3=cand_exposed(默认1)]
 abort_continue() {
-  local old="$1" cand="$2" csrc; csrc="$(slot_src "$cand")"
+  local old="$1" cand="$2" cand_exposed="${3:-1}" csrc; csrc="$(slot_src "$cand")"
   local old_src old_release image_id runtime_release
   old_src="$(slot_src "$old")"
   old_release="$(bg_current_release "$old_src")"
@@ -11691,50 +11695,42 @@ abort_continue() {
   }
   image_id="$(remote_env_get OC_RUNTIME_IMAGE_ID)"
   runtime_release="$(remote_env_get OC_RUNTIME_RELEASE)"
-  # F7:abort/recover 是补偿/恢复路径(把公共流量与 leadership 收回旧 slot),恢复动作前
-  # 复核 lease；失活即 crash-stop，保留 aborting 状态供人工裁决后显式恢复。
   require_mutation_lease_for_compensation "abort-continue" || exit 86
   cancel_slot_standby_stop_timer "$old" || { echo "✗ 取消旧槽($old)热备停机 timer 失败，中止 abort" >&2; exit 1; }
   unfence_cutover_slot_if_needed "$old" "" 1 || { echo "✗ 旧槽($old) cutover-fence 未确认解除(fencing!=false)，禁止 Caddy 回切流量！" >&2; exit 1; }
-  # Must run before Caddy can route a single request back to old. The canary
-  # preflight already closes the first-tape race; this fresh fail-closed check
-  # also protects abort/recover after tapes exist.
   assert_web_storage_rollback_transition \
     "$old_release" "${DS_previous_active_release:-}" "$old_release" "canary abort" || return 1
   assert_lossless_turn_tape_floor "$old_src"
   assert_lossless_runtime_tuple_floor "$image_id" "$runtime_release"
-  # MAJOR 1:**先** Caddy 摘 matcher + 默认回旧 slot(aborting 态 default→old)+ reload + verify_routing 断言,
-  #         **再** CAS desired 收回 —— 消"CAS desired 先收回(candidate 失去 leader/VIP)但 Caddy 仍把公共流量
-  #         全落 candidate"的短窗。caddy_render_reload(--apply)内含 verify_routing;失败即中止,绝不带此窗收 desired。
-  #         幂等,总是执行(resume 也要确保路由已回 old 才继续)。
+  # C5: 若 candidate 曾接客，先挂 candidate cutover-fence → 回切 Caddy 到 old → 停 cand 前排空在飞流。
+  if [[ "$cand_exposed" == 1 && ( "$DRY" == 1 || "$DS_transition_step" -lt 3 ) ]]; then
+    abort_fence_candidate_before_revert "$cand"
+  fi
   caddy_render_reload || {
     echo "✗ Caddy 摘 matcher/默认回旧 slot($old)失败(reload/verify 未过)。中止 abort:绝不在公共流量仍落 candidate 时收回 desired(会造成 candidate 无 leader/VIP 却仍收全部流量)。停在 phase=aborting,人工介入。" >&2
     exit 1
   }
-  # ② CAS desired_*=old(旧 master 重竞 lease/VIP)——guard -lt 2(resume 已收回则不回退)。此刻 Caddy 已先回 old。
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 2 ]]; then
     echo "── ② CAS desired_*=old($old)(旧 master 重竞 lease/VIP;Caddy 已先摘 matcher + 默认回 $old)──"
     ds_cas_or_die "desired_leader_slot='$old', desired_control_slot='$old', transition_step=2" 2 "desired_* → old slot $old (reclaim lease/VIP; caddy already reverted first)"
   fi
-  # BLOCKER 5④+⑤:有界轮询等旧 master 重获 leadership+VIP;**未恢复则绝不前滚提交 stable**——停在
-  # aborting 告警人工介入(旧 leader 未确认时切流会全停)。取代固定 sleep + 仅告警的旧行为。幂等核验。
   if ! wait_for_slot_leadership "$old" 1 60; then
     echo "✗ 旧 slot($old)60s 内未重获 leadership=leader+VIP owner(lease/VIP 未回)。" >&2
     echo "  绝不在旧 leader 未确认时停 candidate/提交 stable(会全停)。停在 phase=aborting,人工介入:" >&2
     echo "  核查旧 slot lease 竞争 / desired 是否已=$old / 旧 unit 是否健康;修复后重跑 deploy-v5.sh --abort(或 --recover)。" >&2
     exit 1
   fi
-  # candidate 仍保持运行、phase 仍为 aborting 时先做完整旧 active smoke。任何不变量失败都
-  # 停在可恢复态并返回非零，绝不吞错后停 candidate / commit stable。
   if [[ "$DRY" != 1 ]] && ! smoke "$(slot_port "$old")"; then
     echo "✗ 旧 slot($old)完整 smoke 未过；保持 phase=aborting 且 candidate 继续运行，人工修复后重跑 --abort/--recover" >&2
     exit 1
   fi
-  # ③ stop candidate unit(仅在旧 slot 已确认 leader+VIP 后)——guard -lt 3
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 3 ]]; then
+    if [[ "$cand_exposed" == 1 ]]; then
+      abort_drain_candidate_before_stop "$cand" "${ABORT_CAND_FENCE_OWNER:-}" || exit 1
+    fi
     echo "── ③ stop candidate unit $(slot_unit "$cand")──"
     sshk "systemctl stop $(slot_unit "$cand") 2>/dev/null || true"
-    # 只清本 operation 产物(未激活 symlink);HOME 绝不递归删(§8 R4)
+    _clear_remote_cutover_fence_state "${ABORT_CAND_FENCE_OWNER:-}"
     sshk "rm -f '$csrc.newlink.'* 2>/dev/null || true"
     ds_cas_or_die "transition_step=3" 3 "candidate unit $cand stopped"
   fi

@@ -80,6 +80,8 @@ export interface CutoverControlDeps {
   onDesiredRefreshed?: () => Promise<void> | void
   /** Optional live readiness probe for the standalone external remote-relay daemon. */
   probeRemoteRelayReadiness?: () => Promise<RemoteRelayReadinessSnapshot>
+  /** Optional observational active turn dispatches count (never blocks cutover drain). */
+  getActiveTurnDispatches?: () => number
 }
 
 function authorizePrivateControl(
@@ -261,12 +263,25 @@ export function handleCutoverControlRequest(
         role: leadership.state,
         vipOwner: isVipOwned(deps),
         fencing: snap.fencing,
+        draining: snap.fencing,
         containerLinkEnabled: Boolean(deps.getContainerLinkEnabled?.()),
         activeExternalApi: snap.activeExternalApi,
         activeCursorExternal: snap.activeCursorExternal,
         activeMuse: snap.activeMuse,
+        activeFlow: snap.activeFlow,
+        activeMedia: snap.activeMedia,
+        activeStudio: snap.activeStudio,
         activeBrowserWs,
         nonSurvivableInFlight: snap.nonSurvivableInFlight,
+        inFlightByKind: {
+          externalApi: snap.activeExternalApi,
+          cursorExternal: snap.activeCursorExternal,
+          muse: snap.activeMuse,
+          flow: snap.activeFlow,
+          media: snap.activeMedia,
+          studio: snap.activeStudio,
+        },
+        inFlightTrackerV2: true,
         remoteRelayExternal: relay.external,
         remoteRelayHealthy: relay.healthy,
         remoteRelayDisabled: Boolean(relay.disabled),
@@ -274,10 +289,20 @@ export function handleCutoverControlRequest(
         remoteRelayInstanceId: relay.instanceId,
         remoteRelayActiveCount: Math.max(0, relay.activeCount),
       }
+      if (typeof deps.getActiveTurnDispatches === 'function') {
+        body.activeTurnDispatches = Math.max(0, deps.getActiveTurnDispatches())
+      }
       if (includeCapabilities) {
         body.fenceOwnerSupported = true
         body.fenceTtlSupported = true
         body.fenceEpochSupported = true
+        body.inFlightTrackerV2 = true
+        body.capabilities = {
+          fenceOwnerSupported: true,
+          fenceTtlSupported: true,
+          fenceEpochSupported: true,
+          inFlightTrackerV2: true,
+        }
       }
       if (fenceState.fencing) {
         body.fenceOwnerId = fenceState.ownerId

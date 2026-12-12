@@ -31,9 +31,10 @@ export interface CommercialShutdownHandles {
   userChatBridge: { shutdown: () => Promise<void> };
   cursorExternalRoute?: { close: () => Promise<void> };
   drainManagedWorkers: () => Array<Promise<unknown> | undefined>;
-  leaderLease?: { shutdown: () => Promise<void> };
-  leaderBundle: { stopAndDrain: () => Promise<unknown> };
+  leaderLease?: { shutdown: () => Promise<void>; status?: () => { state: string } };
+  leaderBundle: { stopAndDrain: () => Promise<unknown>; isRunning?: () => boolean };
   getTurnDispatchShutdownHandoff: () => (() => Promise<unknown>) | undefined;
+  markGatewayShutdownEvidence?: (input?: { now?: Date; reason?: string }) => Promise<number>;
   controlListener?: { close: () => Promise<void> };
   deployDesiredWatch?: { stop: () => void };
   lifecycleScheduler?: { stop: () => Promise<void> };
@@ -104,20 +105,32 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
     } catch {
       /* ignore */
     }
+    const wasActiveLeader = handles.leaderLease
+      ? typeof handles.leaderLease.status === "function"
+        ? handles.leaderLease.status().state === "leader"
+        : typeof handles.leaderBundle.isRunning === "function"
+          ? handles.leaderBundle.isRunning()
+          : Boolean(handles.getTurnDispatchShutdownHandoff())
+      : typeof handles.leaderBundle.isRunning === "function"
+        ? handles.leaderBundle.isRunning()
+        : true;
+    const handoff = wasActiveLeader ? handles.getTurnDispatchShutdownHandoff() : undefined;
     if (handles.leaderLease) {
       try { await handles.leaderLease.shutdown(); } catch { /* ignore */ }
     } else {
       try { await handles.leaderBundle.stopAndDrain(); } catch { /* ignore */ }
     }
-    try {
-      const handoff = handles.getTurnDispatchShutdownHandoff();
-      if (handoff) {
-        await handoff();
-      } else {
-        await markGatewayShutdownEvidence({ reason: "process_shutdown" });
+    if (wasActiveLeader) {
+      try {
+        if (handoff) {
+          await handoff();
+        } else {
+          const markEvidence = handles.markGatewayShutdownEvidence ?? markGatewayShutdownEvidence;
+          await markEvidence({ reason: "process_shutdown" });
+        }
+      } catch {
+        /* ignore — exit takes precedence; conservative thresholds cover missing evidence */
       }
-    } catch {
-      /* ignore — exit takes precedence; conservative thresholds cover missing evidence */
     }
     if (handles.controlListener) {
       try { await handles.controlListener.close(); } catch { /* ignore */ }

@@ -126,6 +126,16 @@ export function parseByteRange(
   return { start, end }
 }
 
+function isHttpDisconnected(req: IncomingMessage, res: ServerResponse): boolean {
+  return (
+    res.destroyed ||
+    res.writableEnded ||
+    res.closed ||
+    Boolean(res.socket?.destroyed) ||
+    Boolean(req.destroyed && !req.complete)
+  )
+}
+
 /** Streams a stored blob with Range support: 200, 206, or 416 with an unsatisfied Content-Range. */
 export async function sendBlobFile(
   req: IncomingMessage,
@@ -147,6 +157,7 @@ export async function sendBlobFile(
   }
   const start = range?.start ?? 0
   const end = range?.end ?? info.size - 1
+  if (isHttpDisconnected(req, res)) return
   res.statusCode = range ? 206 : 200
   if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${info.size}`)
   res.setHeader('Content-Type', file.mime)
@@ -160,13 +171,39 @@ export async function sendBlobFile(
     return
   }
   await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(file.path, { start, end })
-    stream.on('error', reject)
-    res.on('close', () => {
-      stream.destroy()
+    if (isHttpDisconnected(req, res)) {
       resolve()
-    })
-    res.on('finish', resolve)
+      return
+    }
+    const stream = createReadStream(file.path, { start, end })
+    let settled = false
+    const cleanup = (): void => {
+      stream.off('error', onStreamError)
+      res.off('close', onClose)
+      res.off('finish', onFinish)
+      res.off('error', onResError)
+      req.off('close', onReqClose)
+    }
+    const finish = (err?: unknown): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (!stream.destroyed) stream.destroy()
+      if (err) reject(err)
+      else resolve()
+    }
+    const onStreamError = (err: unknown): void => finish(err)
+    const onClose = (): void => finish()
+    const onFinish = (): void => finish()
+    const onResError = (): void => finish()
+    const onReqClose = (): void => {
+      if (isHttpDisconnected(req, res)) finish()
+    }
+    stream.once('error', onStreamError)
+    res.once('close', onClose)
+    res.once('finish', onFinish)
+    res.once('error', onResError)
+    req.once('close', onReqClose)
     stream.pipe(res)
   })
 }

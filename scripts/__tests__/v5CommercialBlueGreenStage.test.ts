@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { appendFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -720,5 +721,912 @@ echo "RB_PREV_MODE=\$(stat -c %a '${genRoot}/op-perm/preview-host.caddy')"
     const unitA = await readFile(unitAService, 'utf8')
     assert.match(unitA, /^Environment="OC_SLOT=A"$/m)
     assert.match(unitA, /^Environment="OC_PRIVATE_CONTROL_PORT=18896"$/m)
+  })
+})
+
+describe('P2-B commercial dual-slot graceful drain cutover', () => {
+  async function startRealOldSlotControlServer(opts: {
+    slot?: 'A' | 'B'
+    activeBrowserWs?: () => number
+    activeTurnDispatches?: () => number
+    onDrainWs?: () => number
+    onRequest?: (method: string, url: string) => void
+  } = {}) {
+    const slot = opts.slot ?? 'A'
+    const tracker = createCutoverInFlightTracker()
+    const deps: CutoverControlDeps = {
+      slot,
+      secret: 'p2b-test-secret-555',
+      verifySecret: (a, b) => a === b,
+      getLeadership: () => ({ state: 'standby', slot, generation: 11, leasePid: process.pid }),
+      getControlListener: () => ({
+        status: () => ({ privateBound: true, vipBound: false, vipDesired: false }),
+        isVipOwner: () => false,
+      }),
+      desiredWatch: {
+        current: () => ({
+          activeSlot: 'A',
+          desiredLeaderSlot: 'B',
+          desiredControlSlot: 'B',
+          phase: 'finalizing',
+          generation: 11,
+        }),
+        refreshNow: async () => ({
+          activeSlot: 'A',
+          desiredLeaderSlot: 'B',
+          desiredControlSlot: 'B',
+          phase: 'finalizing',
+          generation: 11,
+        }),
+      },
+      tracker,
+      getActiveBrowserWs: opts.activeBrowserWs ?? (() => 0),
+      getActiveTurnDispatches: opts.activeTurnDispatches,
+      drainBrowserWebSockets: opts.onDrainWs ?? (() => 0),
+      getContainerLinkEnabled: () => false,
+    }
+    const server = createServer((req, res) => {
+      opts.onRequest?.(req.method ?? 'GET', req.url ?? '')
+      if (!handleCutoverControlRequest(req, res, deps)) {
+        res.statusCode = 404
+        res.end('{}')
+      }
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const privPort = (server.address() as AddressInfo).port
+    closeables.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    return { tracker, privPort }
+  }
+
+  test('zero 503 vacuum: engage_old_slot_cutover_fence -> immediate Caddy step2 while nonSurvivableInFlight > 0 -> desired/4-gates -> graceful_drain_old_slot (no 4509 while inflight>0, idle WS drain after inflight==0, timeout fallback) -> Commit Stable', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-live-drain-'))
+    tempDirs.push(dir)
+    const envFile = path.join(dir, 'commercial-v5.env')
+    const remoteFenceState = path.join(dir, '.cutover-fence.state')
+    const traceFile = path.join(dir, 'live.trace')
+    const fakeBin = path.join(dir, 'bin')
+    const candRelease = path.join(dir, 'rel-cand')
+    await mkdir(fakeBin, { recursive: true })
+    await mkdir(path.join(candRelease, 'packages/web-react/dist'), { recursive: true })
+    await writeFile(envFile, 'OC_EGRESS_SECRET=p2b-test-secret-555\n')
+    await writeFile(
+      path.join(candRelease, 'packages/web-react/dist/index.html'),
+      '<meta name="oc-build" content="abcdef123456">',
+    )
+    const fakeSsh = path.join(fakeBin, 'ssh')
+    await writeFile(fakeSsh, '#!/usr/bin/env bash\nset -euo pipefail\nshift\nexec sh -c "$*"\n')
+    await chmod(fakeSsh, 0o755)
+
+    let activeWs = 3
+    let readinessPollsWhileInFlight = 0
+    let drainWsCalledWhileInFlight = 0
+    let drainWsTotalCalls = 0
+    const { tracker, privPort } = await startRealOldSlotControlServer({
+      activeBrowserWs: () => activeWs,
+      onRequest: (method, url) => {
+        appendFileSync(traceFile, `HTTP:${method}:${url}\n`)
+        if (method === 'GET' && url === '/internal/v5/cutover-readiness') {
+          if (tracker.snapshot().nonSurvivableInFlight > 0) {
+            readinessPollsWhileInFlight += 1
+            // Release in-flight after 2 polls during graceful_drain_old_slot!
+            if (readinessPollsWhileInFlight >= 2) {
+              releaseFlow()
+            }
+          }
+        }
+      },
+      onDrainWs: () => {
+        drainWsTotalCalls += 1
+        if (tracker.snapshot().nonSurvivableInFlight > 0) {
+          drainWsCalledWhileInFlight += 1
+        }
+        const closed = activeWs
+        activeWs = 0
+        return closed
+      },
+    })
+    const releaseFlow = tracker.begin('flow')
+
+    const res = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-live-1'
+OP='op-live-1'; DS_generation=11; DS_transition_step=0
+DS_phase=finalizing; DS_active_slot=A; DS_active_release='${dir}/rel-old'
+DS_candidate_slot=B; DS_candidate_release='${candRelease}'
+KEEP_OLD_STANDBY_SEC=900
+OC_V5_CUTOVER_DRAIN_WAIT_SEC=15
+OC_V5_CUTOVER_DRAIN_POLL_SEC=1
+
+slot_priv() { echo '${privPort}'; }
+slot_port() { [[ "$1" == B ]] && echo 18795 || echo 18790; }
+ds_exec() { echo 0; }
+assert_mutation_lease_alive() { return 0; }
+mutation_lease_live() { return 0; }
+verify_slot_running_release() { printf 'VERIFY_REL:%s\n' "$1" >> '${traceFile}'; return 0; }
+caddy_render_reload() { printf 'CADDY_RELOAD:override=%s:phase=%s\n' "\${DS_RENDER_STEP_OVERRIDE:-none}" "$DS_phase" >> '${traceFile}'; return 0; }
+bash() {
+  if [[ "$*" == *"v5-caddy-apply.sh"*"--verify"* ]]; then
+    printf 'CADDY_VERIFY:override=%s\n' "\${DS_RENDER_STEP_OVERRIDE:-none}" >> '${traceFile}'
+    return 0
+  fi
+  command bash "$@"
+}
+slot_refresh_desired() { printf 'REFRESH_DESIRED:%s\n' "$1" >> '${traceFile}'; return 0; }
+wait_for_slot_leadership() { printf 'WAIT_LEADER:%s\n' "$1" >> '${traceFile}'; return 0; }
+vip_control_gate() { printf 'VIP_GATE:%s\n' "$1" >> '${traceFile}'; return 0; }
+egress_gate_conservation() { printf 'EGRESS_CONSERVATION\n' >> '${traceFile}'; return 0; }
+smoke() { printf 'PRECOMMIT_SMOKE:%s\n' "$1" >> '${traceFile}'; return 0; }
+minimum_functional_core() { printf 'PRECOMMIT_MFC:%s\n' "$1" >> '${traceFile}'; return 0; }
+dist_handshake_smoke() { printf 'PRECOMMIT_DIST:%s\n' "$1" >> '${traceFile}'; return 0; }
+schedule_old_slot_standby_stop() { printf 'STANDBY_TIMER:%s:%s\n' "$1" "$2" >> '${traceFile}'; return 0; }
+_clear_prewarm_only_state() { :; }
+mark_gate_waivers_committed() { :; }
+ds_cas_or_die() {
+  printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${traceFile}'
+  if [[ "$1" == *"phase='stable'"* ]]; then DS_phase=stable; DS_transition_step=0; else DS_transition_step="$2"; fi
+}
+finalize_run_steps B A
+printf 'FINAL_OUTCOME=%s\n' "$CUTOVER_DRAIN_OUTCOME"
+`)
+    assert.equal(res.status, 0, res.stderr || res.stdout)
+    assert.match(res.stdout, /FINAL_OUTCOME=natural_zero/)
+    assert.equal(drainWsCalledWhileInFlight, 0, 'MUST NEVER call drain-ws (4509) while nonSurvivableInFlight > 0')
+    assert.equal(drainWsTotalCalls, 1, 'MUST call drain-ws exactly once to migrate idle browser WS after inflight==0')
+    assert.ok(readinessPollsWhileInFlight >= 2, 'graceful_drain_old_slot must poll until inflight drains naturally')
+    assert.equal(tracker.isFencing(), false, 'old slot must be unfenced before entering hot standby')
+
+    const trace = await readFile(traceFile, 'utf8')
+    const capProbe = trace.indexOf('HTTP:GET:/internal/v5/cutover-readiness?capabilities=1')
+    const engageFence = trace.indexOf('HTTP:POST:/internal/v5/cutover-fence')
+    const step2Caddy = trace.indexOf('CADDY_RELOAD:override=2')
+    const step4Desired = trace.indexOf('CAS:step=4:desired_leader_slot')
+    const step5Gates = trace.indexOf('VIP_GATE:B')
+    const precommitDist = trace.indexOf('PRECOMMIT_DIST:18795')
+    const firstDrainPoll = trace.indexOf('HTTP:GET:/internal/v5/cutover-readiness\n')
+    const idleDrainWs = trace.indexOf('HTTP:POST:/internal/v5/drain-ws')
+    const standbyTimer = trace.indexOf('STANDBY_TIMER:A:900')
+    const commitStable = trace.indexOf("CAS:step=7:active_slot='B'")
+    const finalCaddy = trace.indexOf('CADDY_RELOAD:override=none:phase=stable')
+    assert.ok(
+      capProbe >= 0 &&
+        engageFence > capProbe &&
+        step2Caddy > engageFence &&
+        step4Desired > step2Caddy &&
+        step5Gates > step4Desired &&
+        precommitDist > step5Gates &&
+        firstDrainPoll > precommitDist &&
+        idleDrainWs > firstDrainPoll &&
+        standbyTimer > idleDrainWs &&
+        commitStable > standbyTimer &&
+        finalCaddy > commitStable,
+      `expected exact cutover sequence (capabilities -> fence -> immediate step2 Caddy -> desired -> 4-gates -> precommit -> graceful drain -> idle drain-ws -> standby -> commit stable -> seed Caddy), got:\n${trace}`,
+    )
+
+    // Also verify zero drain-ws call when activeBrowserWs == 0 and nonSurvivableInFlight == 0
+    drainWsTotalCalls = 0
+    activeWs = 0
+    const zeroWsRes = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-zero-ws'; OP='op-zero-ws'; DS_generation=12
+slot_priv() { echo '${privPort}'; }
+ds_exec() { echo 0; }
+graceful_drain_old_slot A B 5
+printf 'OUTCOME=%s\n' "$CUTOVER_DRAIN_OUTCOME"
+`)
+    assert.equal(zeroWsRes.status, 0, zeroWsRes.stderr || zeroWsRes.stdout)
+    assert.match(zeroWsRes.stdout, /OUTCOME=immediate_zero/)
+    assert.equal(drainWsTotalCalls, 0, 'MUST NOT call drain-ws when activeBrowserWs == 0 and inflight == 0')
+
+    // C3: nonSurvivableInFlight == 0 + activeBrowserWs > 0, but PG turn_dispatches > 0 -> MUST NOT send 4509!
+    //     And finalize_run_steps with KEEP_OLD_STANDBY_SEC=0 auto-promotes to hot standby instead of stopping old slot!
+    tracker.reset()
+    drainWsTotalCalls = 0
+    activeWs = 3
+    const activeTurnTrace = path.join(dir, 'active-turns.trace')
+    const activeTurnsRes = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-active-turns'; OP='op-active-turns'; DS_generation=14; DS_transition_step=5
+DS_phase=finalizing; DS_active_slot=A; DS_active_release='${dir}/rel-old'
+DS_candidate_slot=B; DS_candidate_release='${candRelease}'
+KEEP_OLD_STANDBY_SEC=0
+OC_V5_DEPLOY_KEEP_OLD_STANDBY_SEC=900
+OC_V5_CUTOVER_DRAIN_WAIT_SEC=5
+slot_priv() { echo '${privPort}'; }
+slot_port() { [[ "$1" == B ]] && echo 18795 || echo 18790; }
+ds_exec() { echo 2; }
+mutation_lease_live() { return 0; }
+wait_for_slot_leadership() { return 0; }
+vip_control_gate() { return 0; }
+egress_gate_conservation() { return 0; }
+smoke() { return 0; }
+minimum_functional_core() { return 0; }
+dist_handshake_smoke() { return 0; }
+caddy_render_reload() { return 0; }
+schedule_old_slot_standby_stop() { printf 'STANDBY_PROMOTED:%s:%s\n' "$1" "$2" >> '${activeTurnTrace}'; return 0; }
+sshk() { printf 'SSHK:%s\n' "$*" >> '${activeTurnTrace}'; return 0; }
+_clear_prewarm_only_state() { :; }
+mark_gate_waivers_committed() { :; }
+ds_cas_or_die() { DS_transition_step="$2"; }
+finalize_run_steps B A
+printf 'SKIPPED_WS=%s\n' "$CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS"
+`)
+    assert.equal(activeTurnsRes.status, 0, activeTurnsRes.stderr || activeTurnsRes.stdout)
+    assert.equal(drainWsTotalCalls, 0, 'C3: MUST NOT send 4509 drain-ws while PG turn_dispatches > 0')
+    assert.match(activeTurnsRes.stdout, /SKIPPED_WS=1/)
+    const atTrace = await readFile(activeTurnTrace, 'utf8')
+    assert.match(atTrace, /STANDBY_PROMOTED:A:900/, 'C3: must keep old slot in standby instead of stopping when active turns skipped 4509')
+    assert.doesNotMatch(atTrace, /systemctl stop/, 'C3: must not immediately stop old slot when active turns exist')
+
+    // C3: readiness reports activeTurnDispatches > 0 -> MUST NOT send 4509 even if PG returns 0
+    let rdTurnsDrainCalls = 0
+    const { privPort: rdTurnsPort } = await startRealOldSlotControlServer({
+      activeBrowserWs: () => 2,
+      activeTurnDispatches: () => 1,
+      onDrainWs: () => {
+        rdTurnsDrainCalls += 1
+        return 2
+      },
+    })
+    const rdTurnsRes = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-rd-turns'; OP='op-rd-turns'; DS_generation=15
+slot_priv() { echo '${rdTurnsPort}'; }
+ds_exec() { echo 0; }
+graceful_drain_old_slot A B 5
+printf 'RD_SKIPPED=%s\n' "$CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS"
+`)
+    assert.equal(rdTurnsRes.status, 0, rdTurnsRes.stderr || rdTurnsRes.stdout)
+    assert.equal(rdTurnsDrainCalls, 0, 'C3: MUST NOT send 4509 when readiness activeTurnDispatches > 0')
+    assert.match(rdTurnsRes.stdout, /RD_SKIPPED=1/)
+
+    // C3: PG query failure in _can_safely_drain_idle_ws -> fail-closed (no 4509!)
+    tracker.reset()
+    drainWsTotalCalls = 0
+    activeWs = 2
+    const pgErrRes = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-pg-err'; OP='op-pg-err'; DS_generation=16
+slot_priv() { echo '${privPort}'; }
+ds_exec() { return 1; }
+graceful_drain_old_slot A B 5
+printf 'PG_ERR_SKIPPED=%s\n' "$CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS"
+`)
+    assert.equal(pgErrRes.status, 0, pgErrRes.stderr || pgErrRes.stdout)
+    assert.equal(drainWsTotalCalls, 0, 'C3: MUST fail-closed (0 drain-ws) when PG turn_dispatches query fails')
+    assert.match(pgErrRes.stdout, /PG_ERR_SKIPPED=1/)
+
+    // C3: Timeout while nonSurvivableInFlight > 0 -> STRICT fail-closed! MUST NEVER send 4509 even with DRAIN_WS_ON_TIMEOUT=1!
+    let timeoutDrainWsCalled = false
+    const { tracker: t2, privPort: port2 } = await startRealOldSlotControlServer({
+      activeBrowserWs: () => 2,
+      onDrainWs: () => {
+        timeoutDrainWsCalled = true
+        return 2
+      },
+    })
+    const releaseStuck2 = t2.begin('studio')
+    try {
+      const timeoutFc = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-fc'; OP='op-fc'; DS_generation=17
+DRAIN_WS_ON_TIMEOUT=1
+OC_V5_CUTOVER_DRAIN_POLL_SEC=1
+slot_priv() { echo '${port2}'; }
+ds_exec() { echo 0; }
+set +e
+graceful_drain_old_slot A B 1
+rc=$?
+set -e
+printf 'FC_RC=%s FC_OUTCOME=%s FC_TIMED_OUT=%s DEFAULT_FB=%s\n' "$rc" "$CUTOVER_DRAIN_OUTCOME" "$CUTOVER_DRAIN_TIMED_OUT" "$DRAIN_WS_ON_TIMEOUT"
+`)
+      assert.equal(timeoutFc.status, 0, timeoutFc.stderr || timeoutFc.stdout)
+      assert.equal(timeoutDrainWsCalled, false, 'C3: MUST NEVER call drain-ws (4509) on timeout while nonSurvivableInFlight > 0')
+      assert.match(timeoutFc.stdout, /FC_RC=2 FC_OUTCOME=timeout FC_TIMED_OUT=1/)
+    } finally {
+      releaseStuck2()
+    }
+  })
+
+  test('Step 2 and Step 5 failures positively unfence old slot and close rollback loop via aborting -> abort_continue', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-rollback-'))
+    tempDirs.push(dir)
+    const envFile = path.join(dir, 'commercial-v5.env')
+    const remoteFenceState = path.join(dir, '.cutover-fence.state')
+    const fakeBin = path.join(dir, 'bin')
+    const candRelease = path.join(dir, 'rel-cand')
+    await mkdir(fakeBin, { recursive: true })
+    await mkdir(path.join(candRelease, 'packages/web-react/dist'), { recursive: true })
+    await writeFile(envFile, 'OC_EGRESS_SECRET=p2b-test-secret-555\n')
+    await writeFile(
+      path.join(candRelease, 'packages/web-react/dist/index.html'),
+      '<meta name="oc-build" content="abcdef123456">',
+    )
+    const fakeSsh = path.join(fakeBin, 'ssh')
+    await writeFile(fakeSsh, '#!/usr/bin/env bash\nset -euo pipefail\nshift\nexec sh -c "$*"\n')
+    await chmod(fakeSsh, 0o755)
+
+    const { tracker, privPort } = await startRealOldSlotControlServer()
+
+    for (const failPoint of ['step2-caddy', 'step5-gates'] as const) {
+      tracker.reset()
+      const traceFile = path.join(dir, `${failPoint}.trace`)
+      const res = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-rb-${failPoint}'
+OP='op-rb-${failPoint}'; DS_generation=15; DS_transition_step=0
+DS_phase=finalizing; DS_active_slot=A; DS_active_release='${dir}/rel-old'
+DS_candidate_slot=B; DS_candidate_release='${candRelease}'
+KEEP_OLD_STANDBY_SEC=900
+
+slot_priv() { echo '${privPort}'; }
+slot_port() { [[ "$1" == B ]] && echo 18795 || echo 18790; }
+ds_exec() { echo 0; }
+assert_mutation_lease_alive() { return 0; }
+mutation_lease_live() { return 0; }
+require_mutation_lease_for_compensation() { printf 'LEASE_CHECK:%s\n' "$1" >> '${traceFile}'; return 0; }
+verify_slot_running_release() { return 0; }
+sshk() { printf 'SSHK:%s\n' "$*" >> '${traceFile}'; return 0; }
+caddy_render_reload() {
+  printf 'CADDY_RELOAD:%s\n' "\${DS_RENDER_STEP_OVERRIDE:-none}" >> '${traceFile}'
+  [[ '${failPoint}' == 'step2-caddy' ]] && return 1
+  return 0
+}
+bash() {
+  if [[ "$*" == *"v5-caddy-apply.sh"*"--verify"* ]]; then return 0; fi
+  command bash "$@"
+}
+slot_refresh_desired() { return 0; }
+wait_for_slot_leadership() { return 0; }
+vip_control_gate() {
+  [[ '${failPoint}' == 'step5-gates' ]] && return 1
+  return 0
+}
+egress_gate_conservation() { return 0; }
+ds_cas_or_die() { printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${traceFile}'; DS_transition_step="$2"; }
+abort_continue() { printf 'ABORT_CONTINUE:%s:%s\n' "$1" "$2" >> '${traceFile}'; return 0; }
+finalize_run_steps B A
+`)
+      assert.equal(res.status, 1, `${failPoint} must exit 1 after rollback`)
+      assert.equal(tracker.isFencing(), false, `${failPoint}: old slot MUST be positively unfenced!`)
+      const trace = await readFile(traceFile, 'utf8')
+      assert.match(trace, /LEASE_CHECK:/)
+      assert.match(trace, /CAS:step=0:phase='aborting', transition_step=0/)
+      assert.match(trace, /ABORT_CONTINUE:A:B/)
+      assert.doesNotMatch(trace, /phase='aborting'[^\n]*desired_leader_slot/)
+    }
+  })
+
+  test('ordinary deploy routes to dual-slot graceful drain cutover when eligible, and fails closed to commercial_wait_for_cutover_idle on --single-slot-idle, env=0, missing fence capability, or tuple/layout mismatch', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-deploy-'))
+    tempDirs.push(dir)
+
+    // 1) CLI parsing for --single-slot-idle and --keep-old-standby-sec on ordinary deploy
+    const cliOk = runBash(`
+set -euo pipefail
+set -- --with-dist --single-slot-idle --keep-old-standby-sec=300 --no-drain-ws-on-timeout
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+printf 'MODE=%s DIST=%s SINGLE=%s STANDBY=%s EXPLICIT=%s FB=%s\n' \
+  "$MODE" "$WITH_DIST" "$SINGLE_SLOT_IDLE" "$KEEP_OLD_STANDBY_SEC" "$KEEP_OLD_STANDBY_SEC_EXPLICIT" "$DRAIN_WS_ON_TIMEOUT"
+`)
+    assert.equal(cliOk.status, 0, cliOk.stderr)
+    assert.equal(cliOk.stdout.trim(), 'MODE=deploy DIST=1 SINGLE=1 STANDBY=300 EXPLICIT=1 FB=0')
+
+    const cliBad = runBash(`
+set -euo pipefail
+export V5_DEPLOY_SOURCE_ONLY=1
+bash '${deployScript}' --stage=cutover --single-slot-idle
+`)
+    assert.equal(cliBad.status, 2, '--single-slot-idle must be rejected outside ordinary deploy')
+
+    const commonStubs = `
+DRY=0; KL_HOST=fake
+ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service
+CAPTURED_EGRESS_PREDECESSOR='${dir}/rel-old'
+assert_overrides_no_remove_keys() { :; }
+assert_no_rollout_in_progress() { :; }
+resolve_active_lane() { ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service; }
+assert_bluegreen_layout() { :; }
+assert_target_runtime_image_ready() { :; }
+bg_current_release() { echo '${dir}/rel-old'; }
+egress_running_cwd() { echo '${dir}/rel-old'; }
+assert_release_marker() { :; }
+assert_runtime_channel_column() { :; }
+build_release() { BUILT_RELEASE='${dir}/rel-new'; }
+prepare_live_baseline_safety() { :; }
+knowledge_planet_plugin_advisory_gate() { KP_PLUGIN_PROMOTE=0; }
+weibo_plugin_advisory_gate() { WB_PLUGIN_PROMOTE=0; }
+hotcfg_bundle_axis_on() { return 1; }
+hotcfg_release_axis_on() { return 1; }
+ds_load() { DS_phase=stable; DS_active_slot=A; DS_active_release='${dir}/rel-old'; DS_previous_active_release=''; DS_generation=20; return 0; }
+ds_exec() {
+  local sql; sql="$(cat)"
+  if [[ "$sql" == *"to_regclass('public.flow_media_jobs')"* ]]; then echo 'flow_media_jobs'; else echo 0; fi
+}
+ssh() { return 0; }
+assert_direct_turn_timeline_pair() { return 0; }
+assert_web_storage_rollback_transition() { return 0; }
+capability_matrix_preflight() { return 0; }
+slot_priv_control_call() {
+  printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"capabilities":{"inFlightTrackerV2":true},"activeFlow":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$1"
+}
+`
+
+    // 2) Eligible ordinary deploy (without --egress, with inFlightTrackerV2=true & activeFlow=0) -> takes dual-slot graceful drain cutover!
+    const dualTrace = path.join(dir, 'dual.trace')
+    const dualRes = runBash(`
+set -euo pipefail
+set -- --with-dist
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${commonStubs}
+deploy_dual_slot_graceful_cutover() {
+  printf 'DUAL_SLOT_CUTOVER:target=%s:prev=%s:egress=%s:hc=%s\n' "$1" "$2" "$3" "$4" >> '${dualTrace}'
+  return 0
+}
+commercial_wait_for_cutover_idle() {
+  printf 'FORBIDDEN_SINGLE_SLOT_IDLE\n' >> '${dualTrace}'
+  return 99
+}
+deploy
+`)
+    assert.equal(dualRes.status, 0, dualRes.stderr || dualRes.stdout)
+    const dTrace = await readFile(dualTrace, 'utf8')
+    assert.match(dTrace, /DUAL_SLOT_CUTOVER:target=.*rel-new:prev=.*rel-old:egress=:hc=0/)
+    assert.doesNotMatch(dTrace, /FORBIDDEN_SINGLE_SLOT_IDLE/)
+
+    // Positive controls for C2 (flow_media_jobs table absent) and C4 (capabilities.inFlightTrackerV2 only)
+    const capOnlyTrace = path.join(dir, 'cap-only.trace')
+    const capOnlyRes = runBash(`
+set -euo pipefail
+set -- --with-dist
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${commonStubs}
+ds_exec() {
+  local sql; sql="$(cat)"
+  if [[ "$sql" == *"to_regclass('public.flow_media_jobs')"* ]]; then echo ''; else return 99; fi
+}
+slot_priv_control_call() {
+  printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"capabilities":{"inFlightTrackerV2":true},"activeFlow":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$1"
+}
+deploy_dual_slot_graceful_cutover() { printf 'DUAL_OK\n' >> '${capOnlyTrace}'; return 0; }
+commercial_wait_for_cutover_idle() { return 99; }
+deploy
+`)
+    assert.equal(capOnlyRes.status, 0, capOnlyRes.stderr || capOnlyRes.stdout)
+    assert.match(await readFile(capOnlyTrace, 'utf8'), /DUAL_OK/)
+
+    // 3) Fail-closed fallbacks to commercial_wait_for_cutover_idle (including C2, C4, C6):
+    const fallbackCases: Array<{ name: string; args: string; extra: string; env?: Record<string, string> }> = [
+      { name: 'cli-flag', args: '--with-dist --single-slot-idle', extra: '' },
+      { name: 'c6-with-egress', args: '--with-dist --egress', extra: '' },
+      {
+        name: 'env-disable',
+        args: '--with-dist',
+        extra: '',
+        env: { OC_V5_COMMERCIAL_GRACEFUL_DRAIN_CUTOVER: '0' },
+      },
+      {
+        name: 'no-fence-cap',
+        args: '--with-dist',
+        extra: `slot_priv_control_call() { printf '{"ok":true,"slot":"%s","fencing":false,"nonSurvivableInFlight":0}\n' "$1"; }`,
+      },
+      {
+        name: 'c4-missing-tracker-v2',
+        args: '--with-dist',
+        extra: `slot_priv_control_call() { printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"activeFlow":0,"nonSurvivableInFlight":0}\n' "$1"; }`,
+      },
+      {
+        name: 'c4-false-tracker-v2',
+        args: '--with-dist',
+        extra: `slot_priv_control_call() { printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":false,"capabilities":{"inFlightTrackerV2":false},"activeFlow":0,"nonSurvivableInFlight":0}\n' "$1"; }`,
+      },
+      {
+        name: 'c2-readiness-active-flow',
+        args: '--with-dist',
+        extra: `slot_priv_control_call() { printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"activeFlow":1,"nonSurvivableInFlight":1}\n' "$1"; }`,
+      },
+      {
+        name: 'c2-pg-active-flow-jobs',
+        args: '--with-dist',
+        extra: `ds_exec() { local sql; sql="$(cat)"; if [[ "$sql" == *"to_regclass"* ]]; then echo 'flow_media_jobs'; else echo 2; fi; }`,
+      },
+      {
+        name: 'c2-pg-flow-query-error',
+        args: '--with-dist',
+        extra: `ds_exec() { return 1; }`,
+      },
+      {
+        name: 'single-slot-no-ds',
+        args: '--with-dist',
+        extra: 'ds_load() { return 1; }',
+      },
+      {
+        name: 'timeline-upgrade',
+        args: '--with-dist',
+        extra: 'assert_direct_turn_timeline_pair() { return 1; }',
+      },
+      {
+        name: 'storage-upgrade',
+        args: '--with-dist',
+        extra: 'assert_web_storage_rollback_transition() { return 1; }',
+      },
+      {
+        name: 'runtime-tuple-changed',
+        args: '--with-dist',
+        extra: `
+hotcfg_release_axis_on() { return 0; }
+build_runtime_release() { BUILT_RUNTIME_RELEASE='/opt/openclaude/runtime-releases/rel-new-rt'; RUNTIME_IMAGE_ID='sha256:new'; }
+sync_assets_to_pool() { :; }
+remote_env_get() {
+  case "$1" in
+    OC_RUNTIME_RELEASE) echo '/opt/openclaude/runtime-releases/rel-old-rt' ;;
+    OC_RUNTIME_IMAGE_ID) echo 'sha256:old' ;;
+    *) echo '' ;;
+  esac
+}
+`,
+      },
+    ]
+
+    for (const tc of fallbackCases) {
+      const fbTrace = path.join(dir, `fb-${tc.name}.trace`)
+      const fbRes = runBash(
+        `
+set -euo pipefail
+set -- ${tc.args}
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${commonStubs}
+${tc.extra}
+deploy_dual_slot_graceful_cutover() {
+  printf 'UNEXPECTED_DUAL_SLOT\n' >> '${fbTrace}'
+  return 98
+}
+commercial_wait_for_cutover_idle() {
+  printf 'FELL_BACK_TO_SINGLE_SLOT_IDLE\n' >> '${fbTrace}'
+  return 44
+}
+deploy
+`,
+        tc.env ?? {},
+      )
+      assert.equal(fbRes.status, 44, `${tc.name} expected fallback idle rc=44, got ${fbRes.status}: ${fbRes.stderr}`)
+      const trace = await readFile(fbTrace, 'utf8')
+      assert.match(trace, /FELL_BACK_TO_SINGLE_SLOT_IDLE/, `${tc.name} must fall back to single-slot idle`)
+      assert.doesNotMatch(trace, /UNEXPECTED_DUAL_SLOT/, `${tc.name} must NOT enter dual-slot cutover`)
+    }
+
+    // C6 defensive guard: calling deploy_dual_slot_graceful_cutover directly with RESTART_EGRESS=1 fails closed
+    const directEgress = runBash(`
+set -euo pipefail
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+RESTART_EGRESS=1 ACTIVE_SLOT=A
+deploy_dual_slot_graceful_cutover '${dir}/rel-new' '${dir}/rel-old' '${dir}/rel-old' 0
+`)
+    assert.notEqual(directEgress.status, 0, 'C6: deploy_dual_slot_graceful_cutover must refuse RESTART_EGRESS=1')
+  })
+
+  test('C1 + W10: deploy_dual_slot_graceful_cutover runs candidate verification before READY (matching --recover) and refreshes resolve_active_lane cache so no-dist asset verification hits new slot port', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-c1-w10-'))
+    tempDirs.push(dir)
+    const traceFile = path.join(dir, 'c1-w10.trace')
+    const fakeBin = path.join(dir, 'bin')
+    await mkdir(fakeBin, { recursive: true })
+    await writeFile(path.join(fakeBin, 'ssh'), '#!/usr/bin/env bash\nset -euo pipefail\nshift\nexec sh -c "$*"\n')
+    await chmod(path.join(fakeBin, 'ssh'), 0o755)
+    const prewarmState = path.join(dir, '.prewarm-only.state')
+
+    const baseStubs = `
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; WITH_DIST=0; RESTART_EGRESS=0
+PREWARM_ONLY_STATE_FILE='${prewarmState}'
+ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service
+ACTIVE_STATE_LOADED=1
+DS_phase=stable; DS_active_slot=A; DS_active_release='${dir}/rel-old'; DS_previous_active_release=''; DS_generation=30; DS_transition_step=0; DS_lock_version=5
+assert_commercial_flavor_on_target() { :; }
+assert_release_marker() { :; }
+assert_release_required_migrations() { :; }
+assert_release_baseline_security() { :; }
+assert_release_capability_for_sessions_pg() { :; }
+assert_lossless_turn_tape_floor() { :; }
+assert_model_authority_floor() { :; }
+assert_direct_turn_timeline_pair() { :; }
+assert_web_storage_rollback_transition() { :; }
+sync_assets_to_pool() { :; }
+ds_snapshot() { :; }
+ds_assert_phase() { :; }
+cancel_slot_standby_stop_timer() { :; }
+prepare_idle_candidate_slot_for_release() { :; }
+init_candidate_slot() { :; }
+start_candidate_unit_and_wait() { :; }
+verify_slot_running_release() { :; }
+smoke_candidate_healthz() { :; }
+capability_matrix_preflight() { :; }
+assert_mutation_lease_alive() { return 0; }
+mutation_lease_live() { return 0; }
+egress_gate_prelude() { return 0; }
+weibo_plugin_pre_activation_bracket() { return 0; }
+begin_planned_maintenance() { :; }
+end_planned_maintenance() { :; }
+smoke_sourcemap_sealed() { return 0; }
+mark_gate_waivers_committed() { :; }
+gc_releases() { :; }
+`
+
+    // 1) Positive: C1 verification runs after gen=31 step=4 and BEFORE READY step=10 + finalize_run_steps;
+    //    W10 invalidates ACTIVE_STATE_LOADED=1 so load_active_lane_state_strict reloads active_slot=B (port 18795) before verify_public_surface!
+    const posRes = runBash(`
+set -euo pipefail
+${baseStubs}
+ds_cas_or_die() {
+  printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${traceFile}'
+  if [[ "$1" == *"generation=31"* ]]; then DS_generation=31; fi
+  DS_transition_step="$2"
+}
+run_candidate_release_verification() {
+  printf 'VERIFY_MATRIX:cand=%s:rel=%s:gen=%s\n' "$1" "$2" "$3" >> '${traceFile}'
+  return 0
+}
+assert_release_verification_evidence() {
+  printf 'ASSERT_EVIDENCE:rel=%s:gen=%s\n' "$DS_candidate_release" "$DS_generation" >> '${traceFile}'
+  return 0
+}
+finalize_run_steps() {
+  printf 'FINALIZE_STEPS:%s:%s\n' "$1" "$2" >> '${traceFile}'
+  # Simulate commit stable in PG deploy_state -> active_slot is now B!
+  DS_active_slot=B; DS_phase=stable; DS_active_release='${dir}/rel-new'; DS_candidate_slot=''; DS_candidate_release=''; DS_lock_version=9
+}
+ds_load() {
+  printf 'DS_LOAD_REFRESH:slot=%s\n' "$DS_active_slot" >> '${traceFile}'
+  return 0
+}
+bash() {
+  if [[ "$*" == *"v5-caddy-apply.sh"*"--verify"* ]]; then return 0; fi
+  command bash "$@"
+}
+verify_asset_surface() {
+  printf 'ASSET_VERIFY_PORT:%s:ACTIVE_SLOT=%s\n' "$1" "$ACTIVE_SLOT" >> '${traceFile}'
+  return 0
+}
+deploy_dual_slot_graceful_cutover '${dir}/rel-new' '${dir}/rel-old' '${dir}/rel-old' 0
+`)
+    assert.equal(posRes.status, 0, posRes.stderr || posRes.stdout)
+    const trace = await readFile(traceFile, 'utf8')
+    const step4At = trace.indexOf('CAS:step=4:generation=31')
+    const verifyAt = trace.indexOf(`VERIFY_MATRIX:cand=B:rel=${dir}/rel-new:gen=31`)
+    const evidenceAt = trace.indexOf(`ASSERT_EVIDENCE:rel=${dir}/rel-new:gen=31`)
+    const readyAt = trace.indexOf('CAS:step=10:')
+    const finalizeAt = trace.indexOf('FINALIZE_STEPS:B:A')
+    const refreshAt = trace.indexOf('DS_LOAD_REFRESH:slot=B')
+    const assetAt = trace.indexOf('ASSET_VERIFY_PORT:18795:ACTIVE_SLOT=B')
+    assert.ok(
+      step4At >= 0 &&
+        verifyAt > step4At &&
+        evidenceAt > verifyAt &&
+        readyAt > evidenceAt &&
+        finalizeAt > readyAt &&
+        refreshAt > finalizeAt &&
+        assetAt > refreshAt,
+      `C1+W10 expected exact order (step=4 -> verify -> assert_evidence -> READY -> finalize -> ds_load refresh -> asset verify port 18795), got:\n${trace}`,
+    )
+
+    // 2) Negative C1: verification failure closes run, recovers to stable, NEVER writes READY or enters finalize_run_steps!
+    const failTrace = path.join(dir, 'c1-fail.trace')
+    const failRes = runBash(`
+set -euo pipefail
+${baseStubs}
+ds_cas_or_die() { printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${failTrace}'; if [[ "$1" == *"generation=31"* ]]; then DS_generation=31; fi; }
+run_candidate_release_verification() { printf 'VERIFY_FAIL\n' >> '${failTrace}'; return 1; }
+close_release_verification_run() { printf 'CLOSE_RUN:%s\n' "$1" >> '${failTrace}'; }
+recover_canary_prep() { printf 'RECOVER_PREP:%s\n' "$1" >> '${failTrace}'; CANDIDATE_PREP_RECOVERED=1; }
+finalize_run_steps() { printf 'FORBIDDEN_FINALIZE\n' >> '${failTrace}'; return 99; }
+deploy_dual_slot_graceful_cutover '${dir}/rel-new' '${dir}/rel-old' '${dir}/rel-old' 0
+`)
+    assert.equal(failRes.status, 1)
+    const fTrace = await readFile(failTrace, 'utf8')
+    assert.match(fTrace, /VERIFY_FAIL/)
+    assert.match(fTrace, /CLOSE_RUN:failed/)
+    assert.match(fTrace, /RECOVER_PREP:B/)
+    assert.doesNotMatch(fTrace, /CAS:step=10:/)
+    assert.doesNotMatch(fTrace, /FORBIDDEN_FINALIZE/)
+  })
+
+  test('C5: Step 2+ abort_continue fences exposed candidate B before reverting Caddy, drains B nonSurvivableInFlight to 0 before systemctl stop, and fails closed on drain timeout', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-c5-abort-'))
+    tempDirs.push(dir)
+    const envFile = path.join(dir, 'commercial-v5.env')
+    const remoteFenceState = path.join(dir, '.cutover-fence.state')
+    const traceFile = path.join(dir, 'c5.trace')
+    const fakeBin = path.join(dir, 'bin')
+    await mkdir(fakeBin, { recursive: true })
+    await writeFile(envFile, 'OC_EGRESS_SECRET=p2b-test-secret-555\n')
+    await writeFile(path.join(fakeBin, 'ssh'), '#!/usr/bin/env bash\nset -euo pipefail\nshift\nexec sh -c "$*"\n')
+    await chmod(path.join(fakeBin, 'ssh'), 0o755)
+
+    let candPolls = 0
+    const { tracker: candTracker, privPort: candPort } = await startRealOldSlotControlServer({
+      slot: 'B',
+      onRequest: (method, url) => {
+        appendFileSync(traceFile, `CAND_HTTP:${method}:${url}\n`)
+        if (method === 'GET' && url === '/internal/v5/cutover-readiness') {
+          if (candTracker.snapshot().nonSurvivableInFlight > 0) {
+            candPolls += 1
+            if (candPolls >= 2) {
+              releaseCandStream()
+            }
+          }
+        }
+      },
+    })
+    const releaseCandStream = candTracker.begin('externalApi')
+
+    // 1) Positive C5: abort_continue A B 1 -> fences B BEFORE Caddy revert -> drains B -> stops B only after inflight == 0
+    const posRes = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-c5-1'; OP='op-c5-1'; DS_generation=21; DS_transition_step=0
+DS_phase=aborting; DS_active_slot=A; DS_candidate_slot=B
+OC_V5_ABORT_CAND_DRAIN_WAIT_SEC=10; OC_V5_CUTOVER_DRAIN_POLL_SEC=1
+slot_priv() { [[ "$1" == B ]] && echo '${candPort}' || echo 18896; }
+bg_current_release() { echo '${dir}/rel-old'; }
+assert_release_marker() { :; }
+assert_release_required_migrations() { :; }
+remote_env_get() { echo ''; }
+require_mutation_lease_for_compensation() { return 0; }
+mutation_lease_live() { return 0; }
+cancel_slot_standby_stop_timer() { return 0; }
+unfence_cutover_slot_if_needed() { printf 'UNFENCE_OLD:%s\n' "$1" >> '${traceFile}'; return 0; }
+assert_web_storage_rollback_transition() { return 0; }
+assert_lossless_turn_tape_floor() { return 0; }
+assert_lossless_runtime_tuple_floor() { return 0; }
+caddy_render_reload() { printf 'CADDY_REVERT_TO_OLD\n' >> '${traceFile}'; return 0; }
+ds_cas_or_die() { printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${traceFile}'; DS_transition_step="$2"; }
+wait_for_slot_leadership() { printf 'WAIT_OLD_LEADER:%s\n' "$1" >> '${traceFile}'; return 0; }
+smoke() { printf 'SMOKE_OLD:%s\n' "$1" >> '${traceFile}'; return 0; }
+sshk() { printf 'SSHK:%s\n' "$*" >> '${traceFile}'; return 0; }
+rollback_egress_transition_for_generation() { return 0; }
+_clear_prewarm_only_state() { :; }
+mark_gate_waivers_revoked() { :; }
+cleanup_uncommitted_gate_waivers() { :; }
+abort_continue A B 1
+`)
+    assert.equal(posRes.status, 0, posRes.stderr || posRes.stdout)
+    assert.ok(candPolls >= 2, 'C5: must poll candidate B readiness until nonSurvivableInFlight reaches 0')
+    const trace = await readFile(traceFile, 'utf8')
+    const fenceCand = trace.indexOf('CAND_HTTP:POST:/internal/v5/cutover-fence')
+    const caddyRevert = trace.indexOf('CADDY_REVERT_TO_OLD')
+    const smokeOld = trace.indexOf('SMOKE_OLD:18790')
+    const drainPoll = trace.indexOf('CAND_HTTP:GET:/internal/v5/cutover-readiness')
+    const stopCand = trace.indexOf('SSHK:systemctl stop openclaude-v5-b.service')
+    assert.ok(
+      fenceCand >= 0 &&
+        caddyRevert > fenceCand &&
+        smokeOld > caddyRevert &&
+        drainPoll > smokeOld &&
+        stopCand > drainPoll,
+      `C5 expected order (fence cand B -> revert Caddy -> old leader+smoke -> drain cand B -> stop B), got:\n${trace}`,
+    )
+
+    // 2) Negative C5: candidate B stays busy (nonSurvivableInFlight=1) past timeout -> MUST NOT stop B or commit stable!
+    const stuckTrace = path.join(dir, 'c5-stuck.trace')
+    const releaseStuckB = candTracker.begin('externalApi')
+    try {
+      const stuckRes = await runBashAsync(`
+set -euo pipefail
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; V5_ENV='${envFile}'
+CUTOVER_FENCE_REMOTE_STATE='${remoteFenceState}'
+MUTATION_DEPLOY_ID='dep-c5-2'; OP='op-c5-2'; DS_generation=22; DS_transition_step=0
+DS_phase=aborting; DS_active_slot=A; DS_candidate_slot=B
+OC_V5_ABORT_CAND_DRAIN_WAIT_SEC=1; OC_V5_CUTOVER_DRAIN_POLL_SEC=1
+slot_priv() { [[ "$1" == B ]] && echo '${candPort}' || echo 18896; }
+bg_current_release() { echo '${dir}/rel-old'; }
+assert_release_marker() { :; }
+assert_release_required_migrations() { :; }
+remote_env_get() { echo ''; }
+require_mutation_lease_for_compensation() { return 0; }
+mutation_lease_live() { return 0; }
+cancel_slot_standby_stop_timer() { return 0; }
+unfence_cutover_slot_if_needed() { return 0; }
+assert_web_storage_rollback_transition() { return 0; }
+assert_lossless_turn_tape_floor() { return 0; }
+assert_lossless_runtime_tuple_floor() { return 0; }
+caddy_render_reload() { printf 'CADDY_REVERT_TO_OLD\n' >> '${stuckTrace}'; return 0; }
+ds_cas_or_die() { printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${stuckTrace}'; DS_transition_step="$2"; }
+wait_for_slot_leadership() { return 0; }
+smoke() { return 0; }
+sshk() { printf 'SSHK:%s\n' "$*" >> '${stuckTrace}'; return 0; }
+abort_continue A B 1
+`)
+      assert.equal(stuckRes.status, 1, 'C5: abort_continue must exit 1 when candidate B fails to drain')
+      const sTrace = await readFile(stuckTrace, 'utf8')
+      assert.match(sTrace, /CADDY_REVERT_TO_OLD/, 'C5: Caddy must still have reverted to old A')
+      assert.doesNotMatch(sTrace, /systemctl stop openclaude-v5-b\.service/, 'C5: MUST NOT stop busy candidate B')
+      assert.doesNotMatch(sTrace, /phase='stable'/, 'C5: MUST NOT commit stable while candidate B is still draining')
+    } finally {
+      releaseStuckB()
+    }
+
+    // 3) abort() captures cand_exposed=1 BEFORE CAS resets transition_step=0 (finalizing step=2)
+    const abortCapture = runBash(`
+set -euo pipefail
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=1; KL_HOST=fake
+DS_phase=finalizing; DS_transition_step=2; DS_active_slot=A; DS_candidate_slot=B; DS_generation=23; DS_cohort_percent=100
+ds_snapshot() { :; }
+ds_assert_phase() { :; }
+require_mutation_lease_for_compensation() { return 0; }
+ds_cas_or_die() { DS_phase=aborting; DS_transition_step=0; }
+cancel_slot_standby_stop_timer() { return 0; }
+sshk() { :; }
+run() { :; }
+unfence_cutover_slot_if_needed() { return 0; }
+abort_continue() { printf 'ABORT_CALL:old=%s:cand=%s:exposed=%s:step=%s\n' "$1" "$2" "$3" "$DS_transition_step"; }
+abort
+`)
+    assert.equal(abortCapture.status, 0, abortCapture.stderr || abortCapture.stdout)
+    assert.match(abortCapture.stdout, /ABORT_CALL:old=A:cand=B:exposed=1:step=0/)
   })
 })

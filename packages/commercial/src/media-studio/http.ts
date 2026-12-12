@@ -28,6 +28,10 @@ import { requireAuth } from '../http/auth.js'
 import type { RequestContext } from '../http/routes/routeContext.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import {
+  type CutoverInFlightTracker,
+  defaultCutoverInFlightTracker,
+} from '../logging/cutoverInFlight.js'
+import {
   BLOB_TICKET_TTL_SECONDS,
   type StudioAccess,
   createBlobTicket,
@@ -57,6 +61,7 @@ export interface StudioHttpDeps {
   compose?: ComposeRunnerLike
   /** Available director models for this user (Grok + flagship static vision fallbacks). */
   directorModels?: (user: { id: string; role?: string }) => Promise<Array<{ id: string; label: string }>>
+  tracker?: CutoverInFlightTracker
 }
 
 async function describeProvidersResponse(
@@ -190,6 +195,16 @@ function mapStoreError(err: unknown): never {
   throw err
 }
 
+function isHttpDisconnected(req: IncomingMessage, res: ServerResponse): boolean {
+  return (
+    res.destroyed ||
+    res.writableEnded ||
+    res.closed ||
+    Boolean(res.socket?.destroyed) ||
+    Boolean(req.destroyed && !req.complete)
+  )
+}
+
 export async function dispatchStudioRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -198,6 +213,7 @@ export async function dispatchStudioRoute(
 ): Promise<void> {
   const studio = deps.studio
   if (!studio?.access.enabled) throw notFound()
+  const tracker = studio.tracker ?? defaultCutoverInFlightTracker
   const url = new URL(req.url ?? '/', 'http://studio.invalid')
   if (
     url.pathname !== STUDIO_BROWSER_PREFIX &&
@@ -213,12 +229,18 @@ export async function dispatchStudioRoute(
     const ticket = url.searchParams.get('ticket')
     if (!ticket) throw new HttpError(401, 'UNAUTHORIZED', 'blob ticket required')
     const userId = verifyBlobTicket(deps.jwtSecret, ticket, blob[1]!)
-    const file =
-      (await studio.blobs.open(BigInt(userId), blob[1]!)) ??
-      (await studio.blobs.openCatalog(blob[1]!))
-    if (!file) throw notFound()
-    await sendBlobFile(req, res, file)
-    return
+    if (isHttpDisconnected(req, res)) return
+    const release = tracker.begin('studio', res)
+    try {
+      const file =
+        (await studio.blobs.open(BigInt(userId), blob[1]!)) ??
+        (await studio.blobs.openCatalog(blob[1]!))
+      if (!file) throw notFound()
+      await sendBlobFile(req, res, file)
+      return
+    } finally {
+      release()
+    }
   }
 
   const user = await requireAuth(req, deps.jwtSecret)
@@ -292,44 +314,50 @@ export async function dispatchStudioRoute(
       .toLowerCase()
     if (!MUSIC_AUDIO_TYPES.has(mime) || !UPLOAD_TYPES[mime])
       throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'upload an MP3 or WAV file')
-    const body = await readUpload(req)
-    if (!UPLOAD_TYPES[mime]!(body))
-      throw new HttpError(
-        415,
-        'STUDIO_UNSUPPORTED_MEDIA',
-        'the file is not the audio type it claims',
-      )
-    const trackId = randomUUID()
-    const stored = await studio.blobs
-      .put({
-        userId: BigInt(uid),
-        mime,
-        maxBytes: body.length,
-        source: body,
-        ref: { kind: 'upload', id: trackId },
-      })
-      .catch(mapStoreError)
-    const track = await studio.store
-      .addUserTrack(uid, {
-        id: trackId,
-        title,
-        blobSha: stored.sha,
-        mime,
-        rights: {
-          statement: 'own_or_licensed',
-          acceptedAt: new Date().toISOString(),
-          ...(note ? { note } : {}),
-        },
-        // M1 follow-up: the real length, so length filters, the editor and compose can use it.
-        durationMs: audioDurationMs(mime, body),
-      })
-      .catch(async (err) => {
-        // No row holds the audio then: give the bytes back instead of leaving an orphan ref.
-        await studio.blobs.dropRefs(BigInt(uid), { kind: 'upload', id: trackId }).catch(() => {})
-        throw err
-      })
-    sendJson(res, 201, { track })
-    return
+    if (isHttpDisconnected(req, res)) return
+    const release = tracker.begin('studio', res)
+    try {
+      const body = await readUpload(req)
+      if (!UPLOAD_TYPES[mime]!(body))
+        throw new HttpError(
+          415,
+          'STUDIO_UNSUPPORTED_MEDIA',
+          'the file is not the audio type it claims',
+        )
+      const trackId = randomUUID()
+      const stored = await studio.blobs
+        .put({
+          userId: BigInt(uid),
+          mime,
+          maxBytes: body.length,
+          source: body,
+          ref: { kind: 'upload', id: trackId },
+        })
+        .catch(mapStoreError)
+      const track = await studio.store
+        .addUserTrack(uid, {
+          id: trackId,
+          title,
+          blobSha: stored.sha,
+          mime,
+          rights: {
+            statement: 'own_or_licensed',
+            acceptedAt: new Date().toISOString(),
+            ...(note ? { note } : {}),
+          },
+          // M1 follow-up: the real length, so length filters, the editor and compose can use it.
+          durationMs: audioDurationMs(mime, body),
+        })
+        .catch(async (err) => {
+          // No row holds the audio then: give the bytes back instead of leaving an orphan ref.
+          await studio.blobs.dropRefs(BigInt(uid), { kind: 'upload', id: trackId }).catch(() => {})
+          throw err
+        })
+      sendJson(res, 201, { track })
+      return
+    } finally {
+      release()
+    }
   }
   const projectMusic = PROJECT_MUSIC_RE.exec(path)
   if (
@@ -484,43 +512,49 @@ export async function dispatchStudioRoute(
     const sniff = UPLOAD_TYPES[mime]
     if (!sniff) throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'unsupported upload type')
     if (!(await studio.store.projectOwned(uid, projectId))) throw notFound()
-    const data = await readUpload(req)
-    if (!sniff(data))
-      throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'content does not match its type')
-    const rawName = String(req.headers['x-filename'] ?? '')
-    let name = 'upload'
+    if (isHttpDisconnected(req, res)) return
+    const release = tracker.begin('studio', res)
     try {
-      name =
-        decodeURIComponent(rawName)
-          .replace(/\p{Cc}/gu, '')
-          .slice(0, 200) || 'upload'
-    } catch {
-      /* keep default */
+      const data = await readUpload(req)
+      if (!sniff(data))
+        throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'content does not match its type')
+      const rawName = String(req.headers['x-filename'] ?? '')
+      let name = 'upload'
+      try {
+        name =
+          decodeURIComponent(rawName)
+            .replace(/\p{Cc}/gu, '')
+            .slice(0, 200) || 'upload'
+      } catch {
+        /* keep default */
+      }
+      const assetId = randomUUID()
+      const stored = await studio.blobs
+        .put({
+          userId: BigInt(uid),
+          mime,
+          maxBytes: data.length,
+          source: data,
+          ref: { kind: 'upload', id: assetId },
+        })
+        .catch(mapStoreError)
+      try {
+        const asset = await studio.store.addUploadAsset(uid, projectId, {
+          assetId,
+          name,
+          blobSha: stored.sha,
+          mime,
+          bytes: stored.bytes,
+        })
+        sendJson(res, 201, { asset })
+      } catch (err) {
+        await studio.blobs.dropRefs(BigInt(uid), { kind: 'upload', id: assetId }).catch(() => {})
+        throw err
+      }
+      return
+    } finally {
+      release()
     }
-    const assetId = randomUUID()
-    const stored = await studio.blobs
-      .put({
-        userId: BigInt(uid),
-        mime,
-        maxBytes: data.length,
-        source: data,
-        ref: { kind: 'upload', id: assetId },
-      })
-      .catch(mapStoreError)
-    try {
-      const asset = await studio.store.addUploadAsset(uid, projectId, {
-        assetId,
-        name,
-        blobSha: stored.sha,
-        mime,
-        bytes: stored.bytes,
-      })
-      sendJson(res, 201, { asset })
-    } catch (err) {
-      await studio.blobs.dropRefs(BigInt(uid), { kind: 'upload', id: assetId }).catch(() => {})
-      throw err
-    }
-    return
   }
   throw notFound()
 }

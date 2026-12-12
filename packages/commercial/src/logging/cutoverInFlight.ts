@@ -7,7 +7,13 @@
  */
 import type { ServerResponse } from 'node:http'
 
-export type NonSurvivableKind = 'externalApi' | 'cursorExternal' | 'muse'
+export type NonSurvivableKind =
+  | 'externalApi'
+  | 'cursorExternal'
+  | 'muse'
+  | 'flow'
+  | 'media'
+  | 'studio'
 
 export const DEFAULT_CUTOVER_FENCE_TTL_MS = 900_000
 export const MIN_CUTOVER_FENCE_TTL_MS = 1_000
@@ -49,13 +55,19 @@ export interface CutoverInFlightSnapshot {
   activeExternalApi: number
   activeCursorExternal: number
   activeMuse: number
+  activeFlow: number
+  activeMedia: number
+  activeStudio: number
   nonSurvivableInFlight: number
   fencing: boolean
 }
 
+export type CutoverResponseLike = Pick<ServerResponse, 'once'> &
+  Partial<Pick<ServerResponse, 'off' | 'destroyed' | 'writableEnded' | 'closed'>>
+
 export interface CutoverInFlightTracker {
   /** Increment in-flight count; returned release() is strictly idempotent. */
-  begin(kind: NonSurvivableKind, res?: Pick<ServerResponse, 'once'>): () => void
+  begin(kind: NonSurvivableKind, res?: CutoverResponseLike): () => void
   /** Authoritative provider for open non-durable Muse jobs (replaces HTTP polling count). */
   setMuseJobsGetter(getter: (() => number) | null): void
   /** Toggle cutover admission fence with optional ownerId + bounded TTL auto-expiry. */
@@ -209,14 +221,22 @@ function applyFenceDisable(
 function createInFlightRelease(
   counts: Record<NonSurvivableKind, number>,
   kind: NonSurvivableKind,
-  res?: Pick<ServerResponse, 'once'>,
+  res?: CutoverResponseLike,
 ): () => void {
+  // C8 defense-in-depth: never increment or attach finish/close listeners on an already-closed response.
+  if (res && (res.destroyed || res.writableEnded || res.closed)) {
+    return () => {}
+  }
   counts[kind] += 1
   let released = false
   const release = (): void => {
     if (released) return
     released = true
     counts[kind] = Math.max(0, counts[kind] - 1)
+    if (res && typeof res.off === 'function') {
+      res.off('finish', release)
+      res.off('close', release)
+    }
   }
   if (res) {
     res.once('finish', release)
@@ -233,11 +253,23 @@ function buildTrackerSnapshot(
   const activeExternalApi = counts.externalApi
   const activeCursorExternal = counts.cursorExternal
   const activeMuse = counts.muse + (museJobsGetter ? Math.max(0, museJobsGetter()) : 0)
+  const activeFlow = counts.flow
+  const activeMedia = counts.media
+  const activeStudio = counts.studio
   return {
     activeExternalApi,
     activeCursorExternal,
     activeMuse,
-    nonSurvivableInFlight: activeExternalApi + activeCursorExternal + activeMuse,
+    activeFlow,
+    activeMedia,
+    activeStudio,
+    nonSurvivableInFlight:
+      activeExternalApi +
+      activeCursorExternal +
+      activeMuse +
+      activeFlow +
+      activeMedia +
+      activeStudio,
     fencing,
   }
 }
@@ -261,6 +293,9 @@ export function createCutoverInFlightTracker(
     externalApi: 0,
     cursorExternal: 0,
     muse: 0,
+    flow: 0,
+    media: 0,
+    studio: 0,
   }
   let museJobsGetter: (() => number) | null = null
   const fence: InternalFenceState = {
@@ -329,6 +364,9 @@ export function createCutoverInFlightTracker(
       counts.externalApi = 0
       counts.cursorExternal = 0
       counts.muse = 0
+      counts.flow = 0
+      counts.media = 0
+      counts.studio = 0
       museJobsGetter = null
       fence.fencing = false
       fence.ownerId = null

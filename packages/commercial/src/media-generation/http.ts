@@ -15,6 +15,10 @@ import {
   sendJson,
   setSecurityHeaders,
 } from '../http/util.js'
+import {
+  type CutoverInFlightTracker,
+  defaultCutoverInFlightTracker,
+} from '../logging/cutoverInFlight.js'
 import type { MediaGenerationService } from './service.js'
 
 // Container-facing user operation: use the ordinary /internal/v3 namespace so
@@ -77,6 +81,7 @@ export function verifyMediaResultTicket(
 export interface MediaGenerationInternalDeps {
   identityRepo: ContainerIdentityRepo
   service: MediaGenerationService
+  tracker?: CutoverInFlightTracker
 }
 
 export type MediaGenerationInternalHandler = (
@@ -146,6 +151,16 @@ function mapError(error: unknown): HttpError {
   return new HttpError(500, 'INTERNAL', 'video generation operation failed')
 }
 
+function isHttpDisconnected(req: IncomingMessage, res: ServerResponse): boolean {
+  return (
+    res.destroyed ||
+    res.writableEnded ||
+    res.closed ||
+    Boolean(res.socket?.destroyed) ||
+    Boolean(req.destroyed && !req.complete)
+  )
+}
+
 async function sendResult(
   req: IncomingMessage,
   res: ServerResponse,
@@ -185,6 +200,7 @@ async function sendResult(
     status = 206
     res.setHeader('Content-Range', `bytes ${start}-${end}/${file.size}`)
   }
+  if (isHttpDisconnected(req, res)) return
   res.statusCode = status
   res.setHeader('Content-Type', 'video/mp4')
   res.setHeader('Accept-Ranges', 'bytes')
@@ -192,10 +208,39 @@ async function sendResult(
   res.setHeader('Content-Disposition', `inline; filename="openclaude-video-${jobId}.mp4"`)
   res.setHeader('X-Content-SHA256', result.sha256)
   await new Promise<void>((resolve, reject) => {
+    if (isHttpDisconnected(req, res)) {
+      resolve()
+      return
+    }
     const stream = createReadStream(result.path, { start, end })
-    stream.on('error', reject)
-    res.on('close', resolve)
-    res.on('finish', resolve)
+    let settled = false
+    const cleanup = (): void => {
+      stream.off('error', onStreamError)
+      res.off('close', onClose)
+      res.off('finish', onFinish)
+      res.off('error', onResError)
+      req.off('close', onReqClose)
+    }
+    const finish = (err?: unknown): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (!stream.destroyed) stream.destroy()
+      if (err) reject(err)
+      else resolve()
+    }
+    const onStreamError = (err: unknown): void => finish(err)
+    const onClose = (): void => finish()
+    const onFinish = (): void => finish()
+    const onResError = (): void => finish()
+    const onReqClose = (): void => {
+      if (isHttpDisconnected(req, res)) finish()
+    }
+    stream.once('error', onStreamError)
+    res.once('close', onClose)
+    res.once('finish', onFinish)
+    res.once('error', onResError)
+    req.once('close', onReqClose)
     stream.pipe(res)
   })
 }
@@ -206,6 +251,7 @@ async function dispatchForUser(
   service: MediaGenerationService,
   userId: string,
   prefix: string,
+  tracker: CutoverInFlightTracker = defaultCutoverInFlightTracker,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const path = url.pathname.slice(prefix.length) || '/'
@@ -216,21 +262,27 @@ async function dispatchForUser(
     return
   }
   if (method === 'PUT' && path === '/inputs') {
-    const size = Number(req.headers['x-content-size'])
-    const input = await service.ingestInput(userId, req, {
-      kind: String(req.headers['x-input-kind'] ?? ''),
-      filename: String(req.headers['x-input-filename'] ?? 'input.bin'),
-      mime: String(req.headers['content-type'] ?? 'application/octet-stream').split(';', 1)[0]!,
-      sha256: String(req.headers['x-content-sha256'] ?? '').toLowerCase(),
-      size,
-    })
-    sendJson(res, 201, {
-      inputId: input.id,
-      sha256: input.sha256,
-      size: input.sizeBytes,
-      kind: input.kind,
-    })
-    return
+    if (isHttpDisconnected(req, res)) return
+    const release = tracker.begin('media', res)
+    try {
+      const size = Number(req.headers['x-content-size'])
+      const input = await service.ingestInput(userId, req, {
+        kind: String(req.headers['x-input-kind'] ?? ''),
+        filename: String(req.headers['x-input-filename'] ?? 'input.bin'),
+        mime: String(req.headers['content-type'] ?? 'application/octet-stream').split(';', 1)[0]!,
+        sha256: String(req.headers['x-content-sha256'] ?? '').toLowerCase(),
+        size,
+      })
+      sendJson(res, 201, {
+        inputId: input.id,
+        sha256: input.sha256,
+        size: input.sizeBytes,
+        kind: input.kind,
+      })
+      return
+    } finally {
+      release()
+    }
   }
   if (method === 'POST' && path === '/jobs') {
     sendJson(res, 202, {
@@ -263,8 +315,14 @@ async function dispatchForUser(
     return
   }
   if (job && method === 'GET' && job[2] === 'result') {
-    await sendResult(req, res, service, userId, job[1]!)
-    return
+    if (isHttpDisconnected(req, res)) return
+    const release = tracker.begin('media', res)
+    try {
+      await sendResult(req, res, service, userId, job[1]!)
+      return
+    } finally {
+      release()
+    }
   }
   if (method === 'POST' && path === '/projects') {
     sendJson(res, 201, {
@@ -361,6 +419,7 @@ export function makeMediaGenerationInternalHandler(
         deps.service,
         String(identity.userId),
         MEDIA_GENERATION_INTERNAL_PREFIX,
+        deps.tracker,
       )
     } catch (error) {
       const mapped =
@@ -369,7 +428,9 @@ export function makeMediaGenerationInternalHandler(
           : error instanceof HttpError
             ? error
             : mapError(error)
-      sendError(res, mapped.status, mapped.code, mapped.message, requestId)
+      if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+        sendError(res, mapped.status, mapped.code, mapped.message, requestId)
+      }
     }
   }
 }
@@ -377,6 +438,7 @@ export function makeMediaGenerationInternalHandler(
 export interface MediaGenerationBrowserDeps {
   jwtSecret: string | Uint8Array
   mediaGeneration?: MediaGenerationService
+  tracker?: CutoverInFlightTracker
 }
 
 export async function dispatchMediaGenerationRoute(
@@ -396,7 +458,14 @@ export async function dispatchMediaGenerationRoute(
   const ticket = url.searchParams.get('ticket')
   if (req.method === 'GET' && resultPath && ticket) {
     const userId = verifyMediaResultTicket(deps.jwtSecret, ticket, resultPath[1]!)
-    await dispatchForUser(req, res, deps.mediaGeneration, userId, MEDIA_GENERATION_BROWSER_PREFIX)
+    await dispatchForUser(
+      req,
+      res,
+      deps.mediaGeneration,
+      userId,
+      MEDIA_GENERATION_BROWSER_PREFIX,
+      deps.tracker,
+    )
     return
   }
   const user = await requireAuth(req, deps.jwtSecret)
@@ -414,7 +483,14 @@ export async function dispatchMediaGenerationRoute(
     return
   }
   try {
-    await dispatchForUser(req, res, deps.mediaGeneration, user.id, MEDIA_GENERATION_BROWSER_PREFIX)
+    await dispatchForUser(
+      req,
+      res,
+      deps.mediaGeneration,
+      user.id,
+      MEDIA_GENERATION_BROWSER_PREFIX,
+      deps.tracker,
+    )
   } catch (error) {
     if (error instanceof HttpError) throw error
     throw mapError(error)

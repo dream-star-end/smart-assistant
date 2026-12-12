@@ -530,6 +530,15 @@ self_check() {
   grep -A6 'handle {' "$fin2" | grep -q 'localhost:18795' || { echo "  ✗ [finalizing-2] 默认应→candidate(18795)" >&2; ok=0; }
   # 支付回调是无 lane cookie 的外部请求，finalizing 默认切 candidate 后仍必须钉 active。
   grep -A2 'handle @v5pay' "$fin2" | grep -q 'localhost:18790' || { echo "  ✗ [finalizing-2] 支付回调必须恒→active(18790)" >&2; ok=0; }
+  # P2-B 优雅排空对齐断言:finalizing step2 默认块必须保留 WS stream_close_delay、HTTP read/write_timeout 与 lb_try_duration,
+  # 确保 reload 后旧槽已有长连接自然完成、新连接瞬间切往 candidate 无 503 空窗。
+  local fin2_default_block
+  fin2_default_block="$(awk '/^\thandle \{$/{f=1} f{print} f&&/^\t\}$/{exit}' "$fin2")"
+  grep -q 'stream_close_delay 5m' <<<"$fin2_default_block" || { echo "  ✗ [finalizing-2] 默认 WS 块缺 stream_close_delay 5m" >&2; ok=0; }
+  grep -q 'read_timeout 300s'     <<<"$fin2_default_block" || { echo "  ✗ [finalizing-2] 默认 HTTP 块缺 read_timeout 300s" >&2; ok=0; }
+  grep -q 'write_timeout 300s'    <<<"$fin2_default_block" || { echo "  ✗ [finalizing-2] 默认 HTTP 块缺 write_timeout 300s" >&2; ok=0; }
+  grep -q 'lb_try_duration 15s'   <<<"$fin2_default_block" || { echo "  ✗ [finalizing-2] 默认块缺 lb_try_duration 15s" >&2; ok=0; }
+  grep -q 'lb_try_interval 250ms' <<<"$fin2_default_block" || { echo "  ✗ [finalizing-2] 默认块缺 lb_try_interval 250ms" >&2; ok=0; }
   _deny "$abo" '@v5canary'                 'aborting'
   grep -A6 'handle {' "$abo" | grep -q 'localhost:18790' || { echo "  ✗ [aborting] 默认应回 active(18790)" >&2; ok=0; }
   echo "  ✓ finalizing step1 默认→active、step2 默认→candidate、aborting 摘 matcher 默认回 active"
