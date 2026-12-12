@@ -3,7 +3,15 @@ import { Button } from "../../../components/ui";
 import { type Column, DataTable, TimeAgo } from "../../components";
 import { apiErrorMessage } from "../../lib/adminApi";
 import { QuotaWindowsCell } from "./quota";
-import { type PoolMember, type PoolView, type PoolsResponse, cooldownLabel, remainingLabel, serviceLabel } from "./types";
+import {
+  type PoolMember,
+  type PoolView,
+  type PoolsResponse,
+  cooldownLabel,
+  remainingLabel,
+  serviceDescription,
+  serviceLabel,
+} from "./types";
 
 /** Members a pool section can enable/disable itself (subscription accounts of account-pool services have their own rows). */
 export function togglePath(m: PoolMember): string {
@@ -171,20 +179,24 @@ export function PoolSection({
       </div>
     );
   }
+  const desc = serviceDescription(pool.service);
   return (
     <section className="flex flex-col gap-2.5" data-testid={`pool-${pool.service}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg">
+        <div className="flex items-start gap-2.5">
+          <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-8 rounded-lg">
             <Boxes size={15} strokeWidth={1.9} />
           </span>
-          <div className="flex flex-wrap items-baseline gap-2">
-            <h2 className="text-base font-semibold tracking-tight text-fg">{title ?? serviceLabel(pool.service)}</h2>
-            <span className="text-meta text-muted tabular-nums">
-              {c.total} 个成员 · 可调度 {c.active}
-              {c.cooldown > 0 ? ` · 冷却 ${c.cooldown}` : ""}
-              {c.disabled > 0 ? ` · 停用 ${c.disabled}` : ""}
-            </span>
+          <div className="flex flex-col gap-0.5">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h2 className="text-base font-semibold tracking-tight text-fg">{title ?? serviceLabel(pool.service)}</h2>
+              <span className="text-meta text-muted tabular-nums">
+                {c.total} 个成员 · 可调度 {c.active}
+                {c.cooldown > 0 ? ` · 冷却 ${c.cooldown}` : ""}
+                {c.disabled > 0 ? ` · 停用 ${c.disabled}` : ""}
+              </span>
+            </div>
+            {desc ? <p className="text-caption leading-snug text-muted">{desc}</p> : null}
           </div>
         </div>
         {pool.accepts_api_keys ? (
@@ -201,9 +213,13 @@ export function PoolSection({
         emptyTitle={
           pool.service === "gemini"
             ? "尚无成员:Antigravity 订阅账号登录后出现在这里,也可添加 API key"
-            : pool.accepts_api_keys
-              ? "尚无成员,可添加 API key"
-              : "尚无成员"
+            : pool.service === "platform-gemini"
+              ? "尚无成员:在此添加专用 Gemini API key（仅用于向量/多模态，不参与会话 Agent）"
+              : pool.service === "platform-openai"
+                ? "尚无成员:在此添加专用 OpenAI API key（仅用于语音/向量/审核，不参与会话 Agent）"
+                : pool.accepts_api_keys
+                  ? "尚无成员,可添加 API key"
+                  : "尚无成员"
         }
       />
     </section>

@@ -388,9 +388,10 @@ async function assembleMasterContainerEnv(opts: {
   }
   const procEnv = process.env;
   env.push(...buildCodexRelayContainerEnv(procEnv));
+  const embedSticky = `core-memory-embed:u:${opts.uid.toString()}:${Math.floor(Date.now() / (5 * 60_000))}`;
   const [geminiApiKey, openAiApiKey] = await Promise.all([
-    selectGeminiPlatformKey("core-memory-embed"),
-    selectOpenAiPlatformKey("core-memory-embed"),
+    selectGeminiPlatformKey(embedSticky),
+    selectOpenAiPlatformKey(embedSticky),
   ]);
   appendCoreMemoryEmbeddingEnv(env, { geminiApiKey, openAiApiKey });
   appendMasterFeatureAndObservabilityEnv(env);

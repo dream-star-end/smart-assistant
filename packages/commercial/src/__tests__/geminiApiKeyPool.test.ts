@@ -11,18 +11,22 @@ import {
 } from '../account-pool/apiKeyPool.js'
 import { buildCoreMemoryEmbeddingContainerEnv } from '../agent-sandbox/coreMemoryEmbeddingEnv.js'
 import {
+  GEMINI_PLATFORM_POOL_SERVICE,
   resetGeminiPlatformKeyCacheForTests,
   selectGeminiPlatformKey,
 } from '../gemini/geminiPlatformKey.js'
 import { apiKeyServices } from '../http/admin/pools.js'
+import { createAntigravityDirectorAdapter } from '../http/proxy/antigravityDirectorAdapter.js'
 import { resetOpenAiPlatformKeyCacheForTests } from '../openai/openAiPlatformKey.js'
 import { resolvePlatformSkillEmbeddingConfig } from '../openai/platformSkillEmbedding.js'
 
 describe('gemini api key pool', () => {
-  test('apiKeyServices accepts gemini exactly once', () => {
+  test('apiKeyServices accepts gemini and isolated platform-gemini exactly once', () => {
     const services = apiKeyServices()
     assert.equal(services.filter((service) => service === 'gemini').length, 1)
+    assert.equal(services.filter((service) => service === GEMINI_PLATFORM_POOL_SERVICE).length, 1)
     assert.equal(API_KEY_SERVICE_RE.test('gemini'), true)
+    assert.equal(API_KEY_SERVICE_RE.test(GEMINI_PLATFORM_POOL_SERVICE), true)
   })
 
   test('hint shows only the last 4 characters', () => {
@@ -261,6 +265,56 @@ describe('gemini api key pool', () => {
         if (v === undefined) Reflect.deleteProperty(process.env, k)
         else process.env[k] = v
       }
+    }
+  })
+
+  test('isolated platform-gemini pool takes priority over gemini and never leaks to LLM chat/director', async () => {
+    resetGeminiPlatformKeyCacheForTests()
+    const queried: string[] = []
+    try {
+      const key = await selectGeminiPlatformKey('skill-embed', {
+        shouldQuery: (service) => service === GEMINI_PLATFORM_POOL_SERVICE || service === 'gemini',
+        hasMembers: (service) => service === GEMINI_PLATFORM_POOL_SERVICE || service === 'gemini',
+        selectKey: async (service) => {
+          queried.push(service)
+          if (service === GEMINI_PLATFORM_POOL_SERVICE) return { apiKey: 'AQ.DedicatedPlatformKey1' }
+          return { apiKey: 'AIzaSyChatPoolShouldNotWin' }
+        },
+        env: { GEMINI_API_KEY: 'AIzaSyEnvShouldNotWin' },
+      })
+      assert.equal(key, 'AQ.DedicatedPlatformKey1')
+      assert.deepEqual(queried, [GEMINI_PLATFORM_POOL_SERVICE])
+
+      // Disabled dedicated gemini-platform pool must NOT fall through to legacy gemini LLM pool or env
+      resetGeminiPlatformKeyCacheForTests()
+      const queriedOnDisabled: string[] = []
+      const disabledKey = await selectGeminiPlatformKey('skill-embed', {
+        shouldQuery: (service) => service === GEMINI_PLATFORM_POOL_SERVICE || service === 'gemini',
+        hasMembers: (service) => service === GEMINI_PLATFORM_POOL_SERVICE || service === 'gemini',
+        selectKey: async (service) => {
+          queriedOnDisabled.push(service)
+          if (service === GEMINI_PLATFORM_POOL_SERVICE) return null
+          return { apiKey: 'AIzaSyChatPoolMustStayIsolated' }
+        },
+        env: { GEMINI_API_KEY: 'AIzaSyEnvMustStayIsolated' },
+      })
+      assert.equal(disabledKey, null)
+      assert.deepEqual(queriedOnDisabled, [GEMINI_PLATFORM_POOL_SERVICE])
+
+      // Anti-leak proof: keys only in gemini-platform are invisible to LLM/Director gemini pool queries
+      installApiKeyPoolSnapshotForTests([
+        { id: 'gp-1', service: GEMINI_PLATFORM_POOL_SERVICE, status: 'active' },
+      ])
+      assert.equal(apiKeyPoolShouldQuery(GEMINI_PLATFORM_POOL_SERVICE), true)
+      assert.equal(apiKeyPoolShouldQuery('gemini'), false)
+      const director = createAntigravityDirectorAdapter({
+        clientSecret: () => '',
+        pickAccount: async () => null,
+      })
+      assert.equal(await director.hasAntigravityDirectorAccount('antigravity-gemini-4-neon'), false)
+    } finally {
+      resetGeminiPlatformKeyCacheForTests()
+      resetApiKeyPoolSnapshotForTests()
     }
   })
 })
