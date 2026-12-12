@@ -11013,6 +11013,50 @@
           "assertion": "synthetic CC verification_required API error classifies as non-recoverable AUTH_ERROR and settled turn clears lease timer + localStopped for clean cutover drain (INC-20261117-REMOTE-V4-DRAIN-CC-AUTH)"
         }
       ]
+    },
+    {
+      "id": "INC-20261213-CHAT-ADMISSION-PRESSURE",
+      "occurredAt": "2026-12-13",
+      "severity": "P1",
+      "symptom": "个人版宿主编译与换页高压时，旧容器在消息受理前读取助手隐私策略超时，用户看到 DISPATCH_NOT_ACCEPTED，未调用模型。预热工作区与真实会话不一致还会额外重建进程。按内存与 I/O 压力限制新编译、给本机管理员聊天容器内存软保护，统一服务端预热模式；隐私只读可重试，核验最终失败不得发送或沿用旧授权。",
+      "rootFixCommit": "3e7018c0",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/enginePreheatClient.test.ts",
+          "assertion": "open and composer preheat send the same server-owned mode as admission, never guess on error"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/identityCompat.test.ts",
+          "assertion": "unavailable preferences carry no proof and require a fresh privacy check, never a forged off state"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/enginePreheatPreparationLock.test.ts",
+          "assertion": "a delayed pressure read cannot preheat a replaced runner or consume the replacement slot"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/promptPrivacyRuntime.test.ts",
+          "assertion": "only matching proof reuses a name; revoke, rename, unavailable and cross-session never restore stale data"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/turnDispatchInbox.test.ts",
+          "assertion": "100 signed turns: transient privacy errors recover once, replay never double-executes or reuses consent"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/turnDispatchInbox.test.ts",
+          "assertion": "replay-consumed privacy error survives live error frame and durable rejected inbox lookup"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-prompt-privacy-proofs.ts",
+          "assertion": "[prompt-privacy-proofs] PASS fresh consent, operation lifetime and stopped-process boundary"
+        }
+      ]
     }
   ]
 }
