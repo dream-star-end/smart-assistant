@@ -17,6 +17,9 @@ import {
   GROK_VISION_MAX_IMAGE_BYTES,
   GROK_VISION_UPSTREAM,
   __resetGrokVisionRateState,
+  grokRunMaxCost,
+  listAvailableDirectorModels,
+  makeGrokRunner,
   makeGrokVisionHandler,
   textFromGrokVisionResponse,
   usageFromGrokVisionResponse,
@@ -674,5 +677,175 @@ describe("grok vision handler", () => {
     const out = await h.run();
     assert.equal(out.status, 429);
     assert.equal(h.calls.upstream.length, 30);
+  });
+
+  it("supports flagship static director fallback & explicit selection for Media Studio when grok-build is unavailable", async () => {
+    const moonshotOnlySnapshot = new ModelCatalogSnapshot({
+      entries: [
+        {
+          entryId: 30,
+          modelId: "k3.1-pro",
+          engine: "ccb",
+          providerId: "moonshot",
+          upstreamModelId: "k3.1-pro",
+          contextWindow: 256_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["low", "high", "max"] as const, codexModelDefault: null },
+            ccb: { capabilityZero: true, supportsThinking: true },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+        {
+          entryId: 31,
+          modelId: "deepseek-v4-flash",
+          engine: "ccb",
+          providerId: "opencodego",
+          upstreamModelId: "deepseek-v4.1-flash",
+          contextWindow: 128_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: [] as const, codexModelDefault: null },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+      ],
+      aliases: new Map(),
+      pricing: new Map([
+        [
+          "k3.1-pro",
+          {
+            modelId: "k3.1-pro",
+            displayName: "Kimi K3.1 Pro",
+            inputPerMtok: 609n,
+            outputPerMtok: 3_046n,
+            cacheReadPerMtok: 61n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 89,
+            defaultEffort: "max",
+          },
+        ],
+        [
+          "deepseek-v4-flash",
+          {
+            modelId: "deepseek-v4-flash",
+            displayName: "DeepSeek V4 Flash",
+            inputPerMtok: 50n,
+            outputPerMtok: 100n,
+            cacheReadPerMtok: 10n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 120,
+            defaultEffort: null,
+          },
+        ],
+      ]),
+      securityEpoch: 12n,
+    });
+
+    const catalog = { async assertFresh() { return moonshotOnlySnapshot; } };
+    const calls: Array<{ url: string; body: any }> = [];
+    const journalModels: string[] = [];
+    const runner = makeGrokRunner({
+      getPool: () => ({}) as Pool,
+      preCheckRedis: new InMemoryPreCheckRedis(),
+      pricing: new PricingCache(),
+      catalog,
+      loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+      pickAccountId: async () => null,
+      freshToken: async () => Buffer.from(GROK_TOKEN_BYTES),
+      staticProviderKeys: { moonshot: "ms-studio-key", opencodego: "go-key" },
+      requestFn: async (url, init) => {
+        calls.push({ url, body: JSON.parse(init.body) });
+        return {
+          statusCode: 200,
+          body: {
+            text: async () =>
+              JSON.stringify({
+                content: [{ type: "text", text: '{"shots":[]}' }],
+                usage: { input_tokens: 120, output_tokens: 40 },
+              }),
+          },
+        };
+      },
+      preCheckWithCostFn: (async (_r: unknown, input: any) => ({
+        maxCost: input.maxCost,
+        balance: 5000n,
+        capped: false,
+        originalMaxCost: input.maxCost,
+        reservation: { userId: String(input.userId), requestId: input.requestId },
+      })) as any,
+      startInflightJournalFn: (async (_p: unknown, ctx: any) => {
+        journalModels.push(ctx.model);
+        return true;
+      }) as any,
+      settleDurableCodexBillingFn: (async () => "committed") as any,
+      abortInflightJournalFn: (async () => true) as any,
+      releasePreCheckFn: (async () => {}) as any,
+    });
+
+    // 1) Explicit default 'grok-build' (as passed by Media Studio directorModelOf) falls back to k3.1-pro
+    const fallbackRes = await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "studio-plan-1",
+      prompt: "写一个30秒短片分镜",
+      model: "grok-build",
+      billTo: "user",
+    });
+    assert.equal(fallbackRes.model, "k3.1-pro");
+    assert.equal(fallbackRes.text, '{"shots":[]}');
+    assert.equal(journalModels[0], "k3.1-pro");
+    assert.equal(calls[0]!.url, "https://api.kimi.com/coding/v1/messages");
+    assert.equal(calls[0]!.body.model, "k3.1-pro");
+
+    // 2) Explicit flagship non-Grok model 'k3.1-pro' runs directly
+    const explicitRes = await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "studio-plan-2",
+      prompt: "写一个15秒短片分镜",
+      model: "k3.1-pro",
+      billTo: "user",
+    });
+    assert.equal(explicitRes.model, "k3.1-pro");
+    assert.equal(journalModels[1], "k3.1-pro");
+
+    // 3) Explicit weak/flash model is still refused
+    await assert.rejects(
+      () =>
+        runner({
+          userId: 3n,
+          containerId: null,
+          requestId: "studio-plan-3",
+          prompt: "test",
+          model: "deepseek-v4-flash",
+          billTo: "user",
+        }),
+      (err: any) => err?.code === "GROK_VISION_MODEL_UNAVAILABLE" && err?.status === 503,
+    );
+
+    // 4) grokRunMaxCost falls back to flagship static model pricing when grok-build is absent
+    const maxCost = await grokRunMaxCost(catalog, "grok-build");
+    assert.ok(maxCost !== null && maxCost > 0n);
+
+    // 5) listAvailableDirectorModels lists k3.1-pro when grok-build is absent
+    const listed = await listAvailableDirectorModels(
+      {
+        catalog,
+        loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+        staticProviderKeys: { moonshot: "ms-studio-key" },
+      },
+      3n,
+    );
+    assert.deepEqual(listed, [{ id: "k3.1-pro", label: "Kimi K3.1 Pro" }]);
   });
 });

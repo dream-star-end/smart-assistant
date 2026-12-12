@@ -637,6 +637,27 @@ describe('StudioApp (OCV5-593)', () => {
     expect(patch?.body).toEqual({ aspect: '9:16', expectedRev: 1 })
   })
 
+  test('brief page: renders server-provided non-Grok director models as default', async () => {
+    routes['GET /api/studio/providers'] = () => ({
+      status: 200,
+      body: {
+        ...PROVIDERS,
+        directorModels: [
+          { id: 'k3.1-pro', label: 'Kimi K3.1 Pro' },
+          { id: 'kimi-k3', label: 'Kimi K3' },
+        ],
+      },
+    })
+    routes[`GET /api/studio/projects/${ID}`] = () => ({
+      status: 200,
+      body: { project: project(), shots: [], lines: [], assets: [], takes: [], events: [] },
+    })
+    mount(`/studio/p/${ID}/brief`)
+    expect(await screen.findByText(/默认 k3\.1-pro/)).toBeInTheDocument()
+    const select = screen.getByRole('combobox', { name: '导演模型' })
+    expect(select).toHaveTextContent('Kimi K3.1 Pro（默认）')
+  })
+
   test('unknown studio URL shows not-found inside the studio', async () => {
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     mount('/studio/nope')

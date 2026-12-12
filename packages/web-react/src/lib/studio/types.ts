@@ -185,8 +185,14 @@ export interface ProviderKindView {
   providers: ProviderInfo[]
 }
 
+export interface DirectorModelOption {
+  id: string
+  label: string
+}
+
 export interface ProvidersView {
   kinds: ProviderKindView[]
+  directorModels?: DirectorModelOption[]
 }
 
 export const ACTIVE_STATUSES: ReadonlySet<StudioStatus> = new Set([
