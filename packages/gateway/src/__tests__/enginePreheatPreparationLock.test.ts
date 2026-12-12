@@ -11,9 +11,21 @@ function fixture() {
     setCodexRoute: () => events.push('route'), preheat: async () => { events.push('preheat') }, shutdown: async () => {} }
   const session = { sessionKey: 'fixture', runner, lock: Promise.resolve() } as unknown as AgentSession
   const host = { sessions: new Map([['fixture', session]]), _preheatActive: 0, _preheatInFlight: new Map(),
-    _promptQueueHolds: () => false } as unknown as SessionLifecycleHost
+    _promptQueueHolds: () => false, _readCgroupMemory: async () => null } as unknown as SessionLifecycleHost
   return { host, session, runner, events }
 }
+test('a delayed pressure read cannot preheat a replaced runner or consume the replacement slot', async () => {
+  const f = fixture()
+  let finish!: () => void
+  f.host._readCgroupMemory = () => new Promise(resolve => { finish = () => resolve(null) })
+  const work = preheatRunner.call(f.host, f.session, preparation)
+  f.session.runner = { ...f.runner } as unknown as AgentSession['runner']
+  finish()
+  assert.equal(await work, 'skipped_teardown')
+  assert.deepEqual(f.events, [])
+  assert.equal(f.host._preheatActive, 0)
+})
+
 test('route binding is inside the session lock and a changed model cancels speculative work', async () => {
   const f = fixture()
   let unlock = () => {}

@@ -387,6 +387,7 @@ export function assembleV3SupervisorCore(deps: {
   }
 
   const v3Deps: V3SupervisorDeps = {
+    ...(isSelfhostV5 ? { protectLocalAdminChat: true } : {}),
     ...(cc5Runtime ? { cc5: cc5Runtime } : {}),
     docker: v3Docker,
     pool: getPool(),
@@ -563,8 +564,16 @@ export function buildContainerHelpersAndPreview(deps: {
         }
       : undefined;
 
+  // GET/session-open, composer focus and draft must agree on the server-owned
+  // workspace before any process is spawned. A draft may not have a row yet.
+  const admission = deps.dispatchAdmissionBackend;
+  const loadWorkspaceMode = admission
+    ? (uid: bigint, sessionId: string) =>
+        admission.getClientSessionWorkspaceMode(sessionId, "c:".concat(uid.toString()))
+    : undefined;
   const preheatUserContainer = deps.bridgeSecret
     ? makeEnginePreheatClient({
+        loadWorkspaceMode,
         transport: makeNodeHttpContainerTransport(),
         bridgeSecret: deps.bridgeSecret,
         resolvePreparation: makeEnginePreheatPreparation({
@@ -652,13 +661,9 @@ export function buildContainerHelpersAndPreview(deps: {
         authorize: authorizePreparation,
         ensureReady: preparationReady,
         prepareEngine:
-          preheatUserContainer && deps.dispatchAdmissionBackend
+          preheatUserContainer && loadWorkspaceMode
             ? makeDraftEnginePreparation({
-                loadWorkspaceMode: (uid, sessionId) =>
-                  deps.dispatchAdmissionBackend!.getClientSessionWorkspaceMode(
-                    sessionId,
-                    "c:".concat(uid.toString()),
-                  ),
+                loadWorkspaceMode,
                 preheat: preheatUserContainer,
               })
             : async () => {},

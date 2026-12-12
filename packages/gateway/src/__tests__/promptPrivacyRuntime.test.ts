@@ -103,7 +103,7 @@ test('only matching proof reuses a name; revoke, rename, unavailable and cross-s
     assert.deepEqual(runner.desired, off)
     assert.equal(hits(), 2)
     set(null)
-    assert.equal(await check(renamed), true)
+    await assert.rejects(check(renamed), { code: 'PROMPT_PRIVACY_UNAVAILABLE' })
     assert.deepEqual(runner.desired, off)
     assert.equal(hits(), 4)
     set(on)

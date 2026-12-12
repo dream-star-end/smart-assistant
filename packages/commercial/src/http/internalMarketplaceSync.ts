@@ -62,10 +62,11 @@ function sendJson(res: ServerResponse, status: number, body: unknown, requestId:
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** No nickname, raw preferences or session ID in the identity response. */
-async function projectTurnPromptProof(uid: number, scope: string, raw: unknown): Promise<TurnPromptProof> {
+async function projectTurnPromptProof(uid: number, scope: string, raw: unknown): Promise<TurnPromptProof | undefined> {
   const [surface, sessionHash] = scope.split(':')
   const parsed = PreferencesSchema.safeParse(raw)
-  const prefs = parsed.success ? parsed.data : {}
+  if (!parsed.success) return undefined
+  const prefs = parsed.data
   const profile = prefs.system_assistant_profile
   let privacy: string | false = false
   if (profile?.enabled && digest(profile.sessionId) === sessionHash) {
@@ -135,9 +136,10 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
       if (identityOnly) {
         // Same authenticated readiness check; skip serializing the entire skill marketplace for each turn.
         res.setHeader('Cache-Control', 'no-store')
-        const turnPromptProof = !scope ? undefined : rawPrefs === undefined
-          ? { scope, privacy: false, intelligentUi: null }
-          : await projectTurnPromptProof(identity.userId, scope, rawPrefs)
+        // Missing evidence is not an authenticated "off". The gateway uses
+        // its bounded privacy-only read when no proof is available.
+        const turnPromptProof = scope && rawPrefs !== undefined
+          ? await projectTurnPromptProof(identity.userId, scope, rawPrefs) : undefined
         sendJson(res, 200, { identityCompat, turnPromptProof }, requestId)
         return
       }
