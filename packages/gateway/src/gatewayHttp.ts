@@ -370,15 +370,17 @@ export function _handleHttpAfterCommercial(
 }
 
 /**
- * Strict allowlist for repo-built tutorial showcase HTML pages that may be framed
- * inside the same-origin SPA showroom (OCV5-191, OCV5-154). Global responses keep
+ * Strict allowlist for repo-built static HTML pages that may be framed inside
+ * the same-origin SPA: tutorial showroom works/case dashboards (OCV5-191, OCV5-154)
+ * and live site template previews on `/sites` (OCV5-1221). Global responses keep
  * `X-Frame-Options: DENY`; ONLY verified regular static HTML files on disk inside
- * `webRoot` matching these two exact repo-built patterns in `spa` mode receive
+ * `webRoot` matching these exact repo-built patterns in `spa` mode receive
  * `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'`.
  */
 const TRUSTED_SHOWCASE_EMBED_PATTERNS: readonly RegExp[] = [
   /^\/tutorials\/showcase-works\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\/index\.html$/,
   /^\/tutorials\/cases\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\/showcase\/dashboard\.html$/,
+  /^\/site-templates\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\/index\.html$/,
 ]
 
 export const SHOWCASE_EMBED_CSP = "frame-ancestors 'self'"

@@ -1,0 +1,1579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>墨韵 · MOYUN 智能文案与创意工坊</title>
+  <style>
+    :root {
+      --bg-paper: #F7F6F2;
+      --bg-white: #FFFFFF;
+      --bg-linen: #ECEAE2;
+      --bg-linen-hover: #E4E1D6;
+      --hairline: #E2DFD6;
+      --hairline-strong: #D2CEC2;
+      --ink-primary: #18191B;
+      --ink-secondary: #52565C;
+      --ink-muted: #7B7E84;
+      --green: #1B5E4B;
+      --green-hover: #14493A;
+      --green-soft: #EBF3F0;
+      --green-border: #BDD9CF;
+      --ochre: #8C5E35;
+      --ochre-soft: #F6EFE7;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      background: var(--bg-paper);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    button, input, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      background: none;
+      border: none;
+    }
+
+    /* Top Bar */
+    .studio-header {
+      height: 56px;
+      background: var(--bg-white);
+      border-bottom: 1px solid var(--hairline);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .seal-logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      background: var(--green);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .brand-cn {
+      font-family: var(--font-serif);
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ink-primary);
+      letter-spacing: 0.08em;
+    }
+
+    .brand-en {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: var(--green);
+      text-transform: uppercase;
+    }
+
+    .brand-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--hairline-strong);
+      align-self: center;
+    }
+
+    .brand-desc {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      background: var(--bg-paper);
+      border: 1px solid var(--hairline);
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+
+    .kbd-hint {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      background: var(--bg-paper);
+      border: 1px solid var(--hairline);
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    /* Main Dual-Pane Workbench */
+    .workbench {
+      display: grid;
+      grid-template-columns: 416px minmax(0, 1fr);
+      min-height: calc(100vh - 56px);
+    }
+
+    /* Left Config Panel */
+    .config-panel {
+      background: var(--bg-paper);
+      border-right: 1px solid var(--hairline);
+      padding: 18px 22px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 15px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 7px;
+    }
+
+    .section-label {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--ink-primary);
+      letter-spacing: 0.02em;
+    }
+
+    .section-hint {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    /* 4 Scenario Pills */
+    .scenario-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .scenario-card {
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--bg-white);
+      border: 1px solid var(--hairline);
+      text-align: left;
+      transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .scenario-card:hover {
+      border-color: var(--hairline-strong);
+      background: #FCFBF9;
+    }
+
+    .scenario-card.active {
+      background: var(--green-soft);
+      border-color: var(--green);
+      box-shadow: 0 1px 3px rgba(27, 94, 75, 0.1);
+    }
+
+    .scenario-name {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--ink-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .scenario-card.active .scenario-name {
+      color: var(--green);
+    }
+
+    .scenario-sub {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    /* Topic Textarea */
+    .topic-input {
+      width: 100%;
+      min-height: 82px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--bg-white);
+      border: 1px solid var(--hairline-strong);
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--ink-primary);
+      resize: vertical;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .topic-input:focus {
+      border-color: var(--green);
+      box-shadow: 0 0 0 3px rgba(27, 94, 75, 0.09);
+    }
+
+    /* Segmented Selectors */
+    .seg-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      background: var(--bg-linen);
+      padding: 3px;
+      border-radius: 9px;
+      border: 1px solid var(--hairline);
+    }
+
+    .seg-option {
+      padding: 6px 8px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      text-align: center;
+      transition: all 0.15s ease;
+    }
+
+    .seg-option:hover {
+      color: var(--ink-primary);
+    }
+
+    .seg-option.active {
+      background: var(--bg-white);
+      color: var(--green);
+      font-weight: 650;
+      box-shadow: 0 1px 2px rgba(24, 25, 27, 0.08);
+    }
+
+    /* Keyword Chips */
+    .chip-box {
+      background: var(--bg-white);
+      border: 1px solid var(--hairline-strong);
+      border-radius: 9px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .kw-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px 3px 9px;
+      border-radius: 99px;
+      background: var(--bg-linen);
+      border: 1px solid var(--hairline);
+      font-size: 12px;
+      color: var(--ink-primary);
+    }
+
+    .kw-remove {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      color: var(--ink-muted);
+      font-size: 12px;
+      line-height: 1;
+    }
+
+    .kw-remove:hover {
+      background: var(--hairline-strong);
+      color: var(--ink-primary);
+    }
+
+    .kw-form {
+      display: flex;
+      gap: 6px;
+    }
+
+    .kw-input {
+      flex: 1;
+      height: 28px;
+      border: none;
+      border-top: 1px solid var(--bg-linen);
+      padding: 4px 2px 0;
+      font-size: 12.5px;
+      outline: none;
+      background: transparent;
+      color: var(--ink-primary);
+    }
+
+    .kw-input::placeholder {
+      color: var(--ink-muted);
+    }
+
+    .kw-add-btn {
+      padding: 0 9px;
+      height: 26px;
+      border-radius: 6px;
+      background: var(--bg-linen);
+      color: var(--ink-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      align-self: flex-end;
+    }
+
+    .kw-add-btn:hover {
+      background: var(--bg-linen-hover);
+      color: var(--ink-primary);
+    }
+
+    /* Primary Generate CTA */
+    .cta-wrap {
+      margin-top: 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .btn-generate {
+      width: 100%;
+      height: 44px;
+      border-radius: 10px;
+      background: var(--green);
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      box-shadow: 0 2px 8px rgba(27, 94, 75, 0.22);
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-generate:hover {
+      background: var(--green-hover);
+    }
+
+    .btn-generate:active {
+      transform: translateY(0.5px);
+    }
+
+    .btn-generate.streaming {
+      background: #2C3135;
+    }
+
+    .btn-kbd {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: rgba(255, 255, 255, 0.16);
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-weight: 500;
+    }
+
+    .tip-note {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      text-align: center;
+    }
+
+    /* Right Output & History Column */
+    .output-area {
+      background: var(--bg-white);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    /* Metrics & Export Toolbar */
+    .doc-toolbar {
+      padding: 12px 28px;
+      border-bottom: 1px solid var(--hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: #FDFCFA;
+    }
+
+    .metrics-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .metric-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 99px;
+      background: var(--bg-paper);
+      border: 1px solid var(--hairline);
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .metric-pill strong {
+      color: var(--ink-primary);
+      font-weight: 650;
+    }
+
+    .metric-pill.score {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+
+    .metric-pill.score strong {
+      color: var(--green);
+    }
+
+    .doc-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 7px;
+      background: var(--bg-white);
+      border: 1px solid var(--hairline-strong);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 550;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .btn-outline:hover {
+      background: var(--bg-paper);
+      border-color: #B8B3A6;
+    }
+
+    .btn-outline svg {
+      width: 14px;
+      height: 14px;
+      color: var(--green);
+    }
+
+    /* Split Inner: Editorial Canvas + History Rail */
+    .canvas-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 236px;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .editorial-sheet {
+      padding: 26px 36px 32px;
+      overflow-y: auto;
+      max-height: calc(100vh - 113px);
+    }
+
+    .sheet-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--green);
+      letter-spacing: 0.06em;
+      margin-bottom: 10px;
+    }
+
+    .kicker-sep {
+      color: var(--hairline-strong);
+    }
+
+    .sheet-body {
+      max-width: 680px;
+    }
+
+    .sheet-body h1 {
+      font-family: var(--font-serif);
+      font-size: 25px;
+      line-height: 1.34;
+      font-weight: 700;
+      color: var(--ink-primary);
+      letter-spacing: -0.01em;
+      margin-bottom: 12px;
+    }
+
+    .sheet-body .deck {
+      font-size: 14.5px;
+      color: var(--ink-secondary);
+      line-height: 1.68;
+      padding-left: 14px;
+      border-left: 2.5px solid var(--green);
+      margin-bottom: 20px;
+    }
+
+    .sheet-body h2 {
+      font-family: var(--font-serif);
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--ink-primary);
+      margin: 20px 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sheet-body h2::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 1.5px;
+      background: var(--green);
+      flex-shrink: 0;
+    }
+
+    .sheet-body p {
+      font-size: 14.5px;
+      line-height: 1.82;
+      color: #26292E;
+      margin-bottom: 12px;
+    }
+
+    .sheet-body ul {
+      margin: 8px 0 14px;
+      padding-left: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .sheet-body li {
+      position: relative;
+      padding-left: 16px;
+      font-size: 14px;
+      line-height: 1.68;
+      color: #2C2F35;
+    }
+
+    .sheet-body li::before {
+      content: "";
+      position: absolute;
+      left: 2px;
+      top: 10px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--ochre);
+    }
+
+    .sheet-body .closing-note {
+      margin-top: 18px;
+      padding: 13px 16px;
+      border-radius: 9px;
+      background: var(--bg-paper);
+      border: 1px solid var(--hairline);
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      line-height: 1.7;
+    }
+
+    .stream-cursor {
+      display: inline-block;
+      width: 2px;
+      height: 15px;
+      background: var(--green);
+      margin-left: 2px;
+      vertical-align: -2px;
+      animation: blinkCursor 0.85s steps(2) infinite;
+    }
+
+    @keyframes blinkCursor {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0; }
+    }
+
+    /* Right History Rail */
+    .history-rail {
+      background: #FAF9F6;
+      border-left: 1px solid var(--hairline);
+      padding: 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+      max-height: calc(100vh - 113px);
+    }
+
+    .history-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px 6px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .history-title {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--ink-primary);
+    }
+
+    .history-count {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      background: var(--bg-linen);
+      padding: 1px 7px;
+      border-radius: 99px;
+    }
+
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .history-item {
+      width: 100%;
+      text-align: left;
+      padding: 10px 11px;
+      border-radius: 9px;
+      background: var(--bg-white);
+      border: 1px solid var(--hairline);
+      transition: border-color 0.15s ease, background 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .history-item:hover {
+      border-color: var(--hairline-strong);
+    }
+
+    .history-item.active {
+      border-color: var(--green);
+      background: var(--green-soft);
+    }
+
+    .hist-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .hist-scene {
+      font-size: 10.5px;
+      font-weight: 650;
+      color: var(--green);
+      background: var(--bg-white);
+      border: 1px solid var(--green-border);
+      padding: 0.5px 6px;
+      border-radius: 4px;
+    }
+
+    .hist-time {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .hist-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      line-height: 1.38;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .hist-meta {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      background: var(--ink-primary);
+      color: #FFFFFF;
+      padding: 10px 15px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 12px 28px rgba(24, 25, 27, 0.24);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 60;
+      max-width: calc(100vw - 28px);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .toast-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4ADE80;
+      flex-shrink: 0;
+    }
+
+    /* Responsive */
+    @media (max-width: 1180px) {
+      .canvas-layout {
+        grid-template-columns: 1fr;
+      }
+      .editorial-sheet {
+        max-height: none;
+        padding: 22px 24px 26px;
+      }
+      .history-rail {
+        max-height: none;
+        border-left: none;
+        border-top: 1px solid var(--hairline);
+      }
+      .history-list {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 920px) {
+      .workbench {
+        grid-template-columns: 1fr;
+      }
+      .config-panel {
+        border-right: none;
+        border-bottom: 1px solid var(--hairline);
+        padding: 16px 16px 20px;
+      }
+      .history-list {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .studio-header {
+        padding: 0 14px;
+      }
+      .brand-sep, .brand-desc, .kbd-hint {
+        display: none;
+      }
+      .doc-toolbar {
+        padding: 10px 14px;
+      }
+      .doc-actions {
+        width: 100%;
+      }
+      .btn-outline {
+        flex: 1;
+        justify-content: center;
+      }
+      .editorial-sheet {
+        padding: 18px 16px 24px;
+      }
+      .sheet-body h1 {
+        font-size: 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="studio-header">
+    <div class="brand-group">
+      <div class="seal-logo" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M12.8 2.8C9.2 3.1 6.1 5.2 4.3 8.4L3.2 12.8L7.6 11.7C10.8 9.9 12.9 6.8 13.2 3.2L12.8 2.8Z" stroke="#FFFFFF" stroke-width="1.4" stroke-linejoin="round"/>
+          <path d="M4.2 11.8L8.4 7.6" stroke="#BDD9CF" stroke-width="1.3" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="brand-title-wrap">
+        <span class="brand-cn">墨韵</span>
+        <span class="brand-en">MOYUN</span>
+        <span class="brand-sep" aria-hidden="true"></span>
+        <span class="brand-desc">中文编辑室 · 智能文案与创意工坊</span>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <span class="status-chip"><span class="status-dot"></span>创作引擎就绪</span>
+      <span class="kbd-hint">⌘ / Ctrl + Enter 生成</span>
+    </div>
+  </header>
+
+  <div class="workbench">
+    <!-- Left Parameter Configuration Panel -->
+    <aside class="config-panel" aria-label="创作参数配置">
+      <div>
+        <div class="section-head">
+          <span class="section-label">创作场景</span>
+          <span class="section-hint">切换自动填入示范构思</span>
+        </div>
+        <div class="scenario-grid" id="scenarioGrid" role="radiogroup" aria-label="选择创作场景"></div>
+      </div>
+
+      <div>
+        <div class="section-head">
+          <label class="section-label" for="topicInput">创作主题与核心信息</label>
+          <span class="section-hint">越具体越精准</span>
+        </div>
+        <textarea class="topic-input" id="topicInput" placeholder="输入产品名称、目标受众或核心亮点..."></textarea>
+      </div>
+
+      <div>
+        <div class="section-head">
+          <span class="section-label">语气风格</span>
+          <span class="section-hint" id="toneHint">克制、有分寸的编辑质感</span>
+        </div>
+        <div class="seg-row" id="toneGroup" role="radiogroup" aria-label="语气风格">
+          <button class="seg-option active" data-tone="克制专业" type="button">克制专业</button>
+          <button class="seg-option" data-tone="温暖叙事" type="button">温暖叙事</button>
+          <button class="seg-option" data-tone="犀利洞察" type="button">犀利洞察</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head">
+          <span class="section-label">篇幅档位</span>
+          <span class="section-hint" id="lengthHint">约 480 – 620 字结构化正文</span>
+        </div>
+        <div class="seg-row" id="lengthGroup" role="radiogroup" aria-label="篇幅档位">
+          <button class="seg-option" data-length="精炼" type="button">精炼</button>
+          <button class="seg-option active" data-length="标准" type="button">标准</button>
+          <button class="seg-option" data-length="深度" type="button">深度</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head">
+          <span class="section-label">必含关键词</span>
+          <span class="section-hint tabular" id="kwCountHint">4 个标签</span>
+        </div>
+        <div class="chip-box">
+          <div class="chip-list" id="kwList"></div>
+          <form class="kw-form" id="kwForm">
+            <input class="kw-input" id="kwInput" type="text" maxlength="18" placeholder="输入关键词后回车添加..." aria-label="添加关键词" />
+            <button class="kw-add-btn" type="submit">添加</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="cta-wrap">
+        <button class="btn-generate" id="generateBtn" type="button">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.8L9.6 6.4L14.2 8L9.6 9.6L8 14.2L6.4 9.6L1.8 8L6.4 6.4L8 1.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <span id="generateBtnText">生成定制内容</span>
+          <span class="btn-kbd">⌘↵</span>
+        </button>
+        <p class="tip-note">每次生成将自动归档至右侧「创作历史」，可随时对照回看</p>
+      </div>
+    </aside>
+
+    <!-- Right Editorial Output & History -->
+    <section class="output-area" aria-label="成稿画布">
+      <div class="doc-toolbar">
+        <div class="metrics-group">
+          <span class="metric-pill tabular">字数 <strong id="metricWords">0</strong></span>
+          <span class="metric-pill tabular">阅读 <strong id="metricRead">0.0 分钟</strong></span>
+          <span class="metric-pill score tabular">语气契合 <strong id="metricScore">96%</strong></span>
+        </div>
+        <div class="doc-actions">
+          <button class="btn-outline" id="copyBtn" type="button">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M10.8 5.2V3.6C10.8 2.9 10.3 2.4 9.6 2.4H3.6C2.9 2.4 2.4 2.9 2.4 3.6V9.6C2.4 10.3 2.9 10.8 3.6 10.8H5.2" stroke="currentColor" stroke-width="1.4"/>
+            </svg>
+            <span>复制全文</span>
+          </button>
+          <button class="btn-outline" id="exportMdBtn" type="button">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.4V10.2M8 10.2L5 7.2M8 10.2L11 7.2M2.8 12V13.4H13.2V12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>导出 Markdown</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="canvas-layout">
+        <article class="editorial-sheet" id="editorialSheet">
+          <div class="sheet-kicker" id="sheetKicker">
+            <span>产品发布宣言</span>
+            <span class="kicker-sep">·</span>
+            <span>克制专业</span>
+            <span class="kicker-sep">·</span>
+            <span>标准篇幅</span>
+          </div>
+          <div class="sheet-body" id="sheetBody"></div>
+        </article>
+
+        <aside class="history-rail" aria-label="创作历史">
+          <div class="history-head">
+            <span class="history-title">创作历史</span>
+            <span class="history-count tabular" id="historyCount">3 篇</span>
+          </div>
+          <div class="history-list" id="historyList"></div>
+        </aside>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span class="toast-dot"></span>
+    <span id="toastText"></span>
+  </div>
+
+  <script>
+    (function () {
+      const SCENARIOS = [
+        {
+          id: '产品发布宣言',
+          sub: '新品首秀与品牌主张',
+          topic: '「静界 Pro」桌面无眩光台灯与声学专注伴侣——为夜间深度写作者与工程师打造的光影工作台',
+          keywords: ['无眩光光学', '专注仪式感', '低频白噪', '阳极氧化铝']
+        },
+        {
+          id: '深度种草笔记',
+          sub: '克制真实的生活体验',
+          topic: '连续使用 30 天「山岚陶瓷手冲壶」后，我对晨间 8 分钟咖啡仪式有了全新理解',
+          keywords: ['细腻水流', '景德镇白瓷', '保温手感', '晨间松弛感']
+        },
+        {
+          id: '商务合作邮件',
+          sub: '高回复率 B2B 建联信',
+          topic: '向国内头部智能制造软件团队提案「设计系统与文档门户联合升级」季度合作方案',
+          keywords: ['研发提效', '组件资产化', '双周交付', '案例背书']
+        },
+        {
+          id: '技术周报提炼',
+          sub: '面向管理层的研发进展',
+          topic: '平台架构组第 50 周进展：完成多区域只读副本切换、首屏加载缩短 34% 及监控告警收敛',
+          keywords: ['首屏提速', '读写分离', '告警降噪', '下周里程碑']
+        }
+      ];
+
+      const TONE_HINTS = {
+        '克制专业': '克制、有分寸的编辑质感',
+        '温暖叙事': '细腻克制，注重真实细节与共鸣',
+        '犀利洞察': '直击本质，观点鲜明不拖泥带水'
+      };
+
+      const LENGTH_HINTS = {
+        '精炼': '约 240 – 320 字凝练表达',
+        '标准': '约 480 – 620 字结构化正文',
+        '深度': '约 760 – 920 字完整深稿'
+      };
+
+      const state = {
+        scenario: '产品发布宣言',
+        topic: SCENARIOS[0].topic,
+        tone: '克制专业',
+        length: '标准',
+        keywords: [...SCENARIOS[0].keywords],
+        streaming: false,
+        streamTimer: null,
+        activeHistoryId: 'hist-1',
+        currentMarkdown: ''
+      };
+
+      const INITIAL_DOC_MD = `# 把注意力还给桌面：静界 Pro 正式发布
+
+> 在被弹窗、冷白屏与刺眼顶灯切割的夜晚，我们决定重新设计一张书桌应有的光线与秩序。
+
+## 一、重新定义夜间桌面的第一束光
+
+大多数工作灯只关心照度数字，却忽略了屏幕反光带来的隐性视觉疲劳。静界 Pro 采用全新非对称「无眩光光学」透镜组，将 97 Ra 高显色暖白光精准收束在键盘与纸张区域，屏幕表面零反射，让你在连续写作三小时后依然保持眼部松弛。
+
+## 二、克制的工业工艺与「专注仪式感」
+
+机身以整块航空级「阳极氧化铝」CNC 切削成型，表面经细微喷砂处理，触感温润而不留指纹。轻旋顶部无极阻尼旋钮，灯光在 2700K 与 5000K 之间如呼吸般过渡；同时内置轻柔的「低频白噪」声学模块，在开启工作的一刻自动隔绝外界杂音，建立属于创作者的专注边界。
+
+- **光学精度**：全光谱 RG0 豁免级无蓝光危害，显色指数稳定在 Ra 97.4 以上。
+- **声光联动**：内置 45 分钟番茄呼吸光提醒，以柔和色温变化替代刺耳闹铃。
+- **极简理线**：磁吸式桌面隐藏走线槽，让书桌只留下纸、笔与正在思考的问题。
+
+**结语**：好工具从不喧宾夺主。静界 Pro 今日起开放首批预订，愿每一盏亮起的灯，都陪伴一件值得被认真完成的作品。`;
+
+      const HISTORY_PRESET_2_MD = `# 关于「设计系统与研发文档门户」联合升级的合作提案
+
+> 王总您好，冒昧致信。持续关注贵司在工业互联网领域的快速迭代，特此附上我们在企业级组件资产化与研发提效方向的合作构想。
+
+## 合作切入点与核心价值
+
+随着产品线扩展至 6 个以上业务子系统，界面一致性与前端重复开发往往成为隐性成本。基于我们过去服务 12 家 B2B 研发团队的「案例背书」，建议采用「双周交付」的轻量共建模式，在不打断业务发版的前提下完成底层升级：
+
+- **组件资产化**：梳理高频表格、筛选器与表单模式，建立可追溯的设计令牌与代码规范。
+- **研发提效**：配套可交互文档门户与自动化巡检脚手架，预计将新页面联调周期缩短 35%。
+
+**下一步建议**：如您本周四或周五下午有 20 分钟空闲，我很乐意带一份针对贵司现有控制台的诊断简报与您线上对齐。期待回复。`;
+
+      const HISTORY_PRESET_3_MD = `# 平台架构组 · 第 50 周技术进展与稳定性周报
+
+> 本周核心聚焦访问性能与值班体验，三项关键架构升级均已平滑灰度放量，线上保持零 P1 故障。
+
+## 本周关键交付
+
+- **读写分离上线**：完成华东与华南多区域只读副本切换，高峰期主库 CPU 峰值由 76% 回落至 41%。
+- **首屏提速 34%**：通过关键路径资源内联与接口聚合裁剪，核心工作台 LCP 均值稳定在 1.18s。
+- **告警降噪治理**：合并 19 条重复抖动规则，本周夜间无效呼醒次数环比下降 72%。
+
+## 风险与「下周里程碑」
+
+当前冷数据归档作业在凌晨 03:00 存在短时 I/O 尖峰，预计下周二前完成分片限速改造。下周重点推进网关灰度回滚自动化脚本与全链路压测验收。`;
+
+      let historyItems = [
+        {
+          id: 'hist-1',
+          scenario: '产品发布宣言',
+          tone: '克制专业',
+          length: '标准',
+          time: '14:22',
+          score: 96,
+          title: '把注意力还给桌面：静界 Pro 正式发布',
+          markdown: INITIAL_DOC_MD
+        },
+        {
+          id: 'hist-2',
+          scenario: '商务合作邮件',
+          tone: '克制专业',
+          length: '精炼',
+          time: '11:45',
+          score: 94,
+          title: '关于「设计系统与研发文档门户」联合升级的合作提案',
+          markdown: HISTORY_PRESET_2_MD
+        },
+        {
+          id: 'hist-3',
+          scenario: '技术周报提炼',
+          tone: '犀利洞察',
+          length: '精炼',
+          time: '昨天',
+          score: 95,
+          title: '平台架构组 · 第 50 周技术进展与稳定性周报',
+          markdown: HISTORY_PRESET_3_MD
+        }
+      ];
+
+      const elScenarioGrid = document.getElementById('scenarioGrid');
+      const elTopicInput = document.getElementById('topicInput');
+      const elKwList = document.getElementById('kwList');
+      const elKwCountHint = document.getElementById('kwCountHint');
+      const elSheetKicker = document.getElementById('sheetKicker');
+      const elSheetBody = document.getElementById('sheetBody');
+      const elHistoryList = document.getElementById('historyList');
+      const elHistoryCount = document.getElementById('historyCount');
+      const elMetricWords = document.getElementById('metricWords');
+      const elMetricRead = document.getElementById('metricRead');
+      const elMetricScore = document.getElementById('metricScore');
+      const elGenerateBtn = document.getElementById('generateBtn');
+      const elGenerateBtnText = document.getElementById('generateBtnText');
+      const elToast = document.getElementById('toast');
+      const elToastText = document.getElementById('toastText');
+
+      let toastTimer = null;
+      function showToast(msg) {
+        elToastText.textContent = msg;
+        elToast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => elToast.classList.remove('show'), 2500);
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function inlineFormat(text) {
+        return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      }
+
+      function renderMarkdown(md, showCursor) {
+        const lines = md.split('\n');
+        let html = '';
+        let inList = false;
+
+        function closeList() {
+          if (inList) {
+            html += '</ul>';
+            inList = false;
+          }
+        }
+
+        lines.forEach((raw, idx) => {
+          const line = raw.trim();
+          const isLast = idx === lines.length - 1;
+          const cursor = showCursor && isLast ? '<span class="stream-cursor"></span>' : '';
+
+          if (!line) {
+            closeList();
+            return;
+          }
+          if (line.startsWith('# ')) {
+            closeList();
+            html += `<h1>${inlineFormat(line.slice(2))}${cursor}</h1>`;
+          } else if (line.startsWith('## ')) {
+            closeList();
+            html += `<h2>${inlineFormat(line.slice(3))}${cursor}</h2>`;
+          } else if (line.startsWith('> ')) {
+            closeList();
+            html += `<div class="deck">${inlineFormat(line.slice(2))}${cursor}</div>`;
+          } else if (line.startsWith('- ')) {
+            if (!inList) {
+              html += '<ul>';
+              inList = true;
+            }
+            html += `<li>${inlineFormat(line.slice(2))}${cursor}</li>`;
+          } else if (line.startsWith('**结语**') || line.startsWith('**下一步建议**') || line.startsWith('**编辑注**')) {
+            closeList();
+            html += `<div class="closing-note">${inlineFormat(line)}${cursor}</div>`;
+          } else {
+            closeList();
+            html += `<p>${inlineFormat(line)}${cursor}</p>`;
+          }
+        });
+        closeList();
+        return html;
+      }
+
+      function countChars(md) {
+        return md.replace(/[#>*`\-\s]/g, '').length;
+      }
+
+      function updateMetrics(md, score) {
+        const chars = countChars(md);
+        const mins = Math.max(0.4, chars / 300).toFixed(1);
+        elMetricWords.textContent = `${chars} 字`;
+        elMetricRead.textContent = `${mins} 分钟`;
+        if (score != null) {
+          elMetricScore.textContent = `${score}%`;
+        }
+      }
+
+      function renderScenarios() {
+        elScenarioGrid.innerHTML = SCENARIOS.map(s => `
+          <button class="scenario-card ${state.scenario === s.id ? 'active' : ''}" data-scene="${s.id}" type="button" role="radio" aria-checked="${state.scenario === s.id}">
+            <span class="scenario-name">${s.id}</span>
+            <span class="scenario-sub">${s.sub}</span>
+          </button>
+        `).join('');
+
+        elScenarioGrid.querySelectorAll('.scenario-card').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = SCENARIOS.find(x => x.id === btn.dataset.scene);
+            if (!target) return;
+            state.scenario = target.id;
+            state.topic = target.topic;
+            state.keywords = [...target.keywords];
+            elTopicInput.value = state.topic;
+            renderScenarios();
+            renderKeywords();
+            showToast(`已切换至「${target.id}」并加载示范参数`);
+          });
+        });
+      }
+
+      function renderKeywords() {
+        elKwCountHint.textContent = `${state.keywords.length} 个标签`;
+        elKwList.innerHTML = state.keywords.map((kw, i) => `
+          <span class="kw-chip">
+            <span>${escapeHtml(kw)}</span>
+            <button class="kw-remove" data-kw-del="${i}" type="button" aria-label="移除关键词 ${escapeHtml(kw)}">×</button>
+          </span>
+        `).join('');
+
+        elKwList.querySelectorAll('[data-kw-del]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.dataset.kwDel);
+            state.keywords.splice(idx, 1);
+            renderKeywords();
+          });
+        });
+      }
+
+      function renderHistory() {
+        elHistoryCount.textContent = `${historyItems.length} 篇`;
+        elHistoryList.innerHTML = historyItems.map(item => `
+          <button class="history-item ${state.activeHistoryId === item.id ? 'active' : ''}" data-hid="${item.id}" type="button">
+            <div class="hist-top">
+              <span class="hist-scene">${escapeHtml(item.scenario)}</span>
+              <span class="hist-time tabular">${escapeHtml(item.time)}</span>
+            </div>
+            <div class="hist-title">${escapeHtml(item.title)}</div>
+            <div class="hist-meta tabular">${escapeHtml(item.tone)} · ${countChars(item.markdown)} 字</div>
+          </button>
+        `).join('');
+
+        elHistoryList.querySelectorAll('.history-item').forEach(btn => {
+          btn.addEventListener('click', () => {
+            if (state.streaming) stopStreaming();
+            const found = historyItems.find(h => h.id === btn.dataset.hid);
+            if (!found) return;
+            state.activeHistoryId = found.id;
+            displayDocument(found);
+            renderHistory();
+          });
+        });
+      }
+
+      function displayDocument(doc) {
+        state.currentMarkdown = doc.markdown;
+        elSheetKicker.innerHTML = `
+          <span>${escapeHtml(doc.scenario)}</span>
+          <span class="kicker-sep">·</span>
+          <span>${escapeHtml(doc.tone)}</span>
+          <span class="kicker-sep">·</span>
+          <span>${escapeHtml(doc.length)}篇幅</span>
+        `;
+        elSheetBody.innerHTML = renderMarkdown(doc.markdown, false);
+        updateMetrics(doc.markdown, doc.score);
+      }
+
+      function composeContent() {
+        const rawTopic = (elTopicInput.value || state.topic).trim() || SCENARIOS[0].topic;
+        const shortSubject = rawTopic.split(/[——\-：:，,。]/)[0].trim().slice(0, 26) || rawTopic.slice(0, 22);
+        const kws = state.keywords.length ? state.keywords : ['核心体验', '长期价值', '克制设计'];
+        const kw0 = kws[0] || '核心能力';
+        const kw1 = kws[1] || kw0;
+        const kw2 = kws[2] || kw1;
+        const kw3 = kws[3] || '细节打磨';
+
+        const toneLead = {
+          '克制专业': '我们选择用清晰的事实、可验证的指标与克制的分寸，呈现真正值得投入关注的核心价值。',
+          '温暖叙事': '真正能留在日常里的好作品，往往不是靠喧嚣的口号，而是在某个安静的瞬间轻轻接住你的需求。',
+          '犀利洞察': '行业从不缺少堆砌概念的新品，缺的是敢于做减法、直击真实痛点并把一件事做到极致的产品。'
+        }[state.tone];
+
+        const toneClose = {
+          '克制专业': `**结语**：少一点浮夸修辞，多一分长期打磨。围绕「${shortSubject}」，我们期待与注重质感与效率的同行者共同验证这份答案。`,
+          '温暖叙事': `**结语**：如果你也在寻找一种更有秩序的日常节拍，不妨给「${shortSubject}」一点时间，让好体验慢慢沉淀为习惯。`,
+          '犀利洞察': `**结语**：真正拉开差距的从来不是参数表上的噱头，而是落地后的每一次稳定体验。是时候重新审视「${shortSubject}」的标准了。`
+        }[state.tone];
+
+        let title = '';
+        let sections = [];
+
+        if (state.scenario === '产品发布宣言') {
+          title = state.tone === '犀利洞察'
+            ? `告别冗余堆砌：为什么「${shortSubject}」要重写行业基准`
+            : state.tone === '温暖叙事'
+              ? `献给认真生活与创作的人：${shortSubject} 正式亮相`
+              : `以秩序与精度重构体验：${shortSubject} 正式发布`;
+
+          sections.push(
+            `## 一、从真实场景出发的底层重构\n\n围绕「${rawTopic}」，团队在过去数月反复回归第一线使用现场。我们发现，唯有将「${kw0}」作为设计原点，才能在高频使用中持续保持可靠与舒适，而非停留在展厅里的短暂惊艳。`,
+            `## 二、藏在细节里的「${kw1}」与「${kw2}」\n\n- **核心突破**：针对「${kw0}」进行全链路调校，显著降低长期使用中的隐性损耗。\n- **体验延伸**：将「${kw1}」融入日常交互节拍，让开启、切换与收尾自然流畅。\n- **材质与工艺**：在「${kw2}」与「${kw3}」之间取得平衡，确保经得起时间检验。`
+          );
+          if (state.length === '深度') {
+            sections.push(
+              `## 三、面向未来三年的演进路线\n\n一款值得信赖的产品不应止步于发布当天。我们将围绕「${shortSubject}」持续开放固件与生态能力，优先倾听核心创作者社区的真实反馈，让每一次迭代都精准落在提升效率与愉悦感的刀刃上。`
+            );
+          }
+        } else if (state.scenario === '深度种草笔记') {
+          title = state.tone === '犀利洞察'
+            ? `实测一个月不吹不黑：${shortSubject} 到底值不值得入手？`
+            : state.tone === '温暖叙事'
+              ? `用满三十天后的坦诚记录：${shortSubject} 如何悄悄改变我的日常`
+              : `理性评测与长期体验：关于「${shortSubject}」的四处细节观察`;
+
+          sections.push(
+            `## 一、初见之外，更打动我的是长期顺手\n\n最初被「${rawTopic}」吸引，其实只是抱着试试看的心态。真正连续使用下来才发现，它把最容易被忽略的「${kw0}」做到了挑不出毛病的程度，每次拿起来都有一种恰到好处的安定感。`,
+            `## 二、三个让我决定留下来继续用的理由\n\n- **${kw0}**：没有刻意炫技，但在每天最常用的五分钟里最能体现功力。\n- **${kw1}与${kw2}**：兼顾了审美耐看与实际耐用，放在桌面上像一件安静的器物。\n- **适合人群**：如果你看重「${kw3}」，且更偏爱经久耐看而非一时网红风，它会非常契合。`
+          );
+          if (state.length === '深度') {
+            sections.push(
+              `## 三、一点客观提醒与搭配建议\n\n当然它并非面向所有人：如果你追求极低预算或一步到位的全自动体验，或许不必盲目跟风。但如果你愿意为「${kw1}」多花一点心思，搭配简洁的收纳与固定使用节律，它会成为今年幸福感最高的一次升级。`
+            );
+          }
+        } else if (state.scenario === '商务合作邮件') {
+          title = `合作提案：关于「${shortSubject}」的轻量共建方案`;
+          sections.push(
+            `## 一、致信缘由与切入判断\n\n您好，持续关注贵团队近期的业务进展。结合「${rawTopic}」，我们梳理了一套低风险、可量化的协作路径，希望以「${kw0}」为切入口，在不大动干戈的前提下帮助团队拿到阶段性成果。`,
+            `## 二、建议推进节奏与交付保障\n\n- **聚焦「${kw1}」**：先从高频核心场景建立示范标杆，避免漫长的前期空转。\n- **强调「${kw2}」**：按清晰里程碑验收交付，每个阶段产出可复用的方法与资产。\n- **信任基础**：团队具备多个同量级项目的「${kw3}」，可直接复用成熟避坑清单。`
+          );
+          if (state.length === '深度') {
+            sections.push(
+              `## 三、投入边界与风险控制\n\n为降低贵司决策与沟通成本，首期建议控制在 4 至 6 周的试点窗口内，明确量化指标与双方接口人。若首期数据达成预期，再视业务需要平滑扩展至更多产线。`
+            );
+          }
+        } else {
+          title = `研发周报提炼 · ${shortSubject}`;
+          sections.push(
+            `## 一、本周核心进展与业务影响\n\n围绕「${rawTopic}」，本周团队聚焦高优先级稳定性与效率事项，重点围绕「${kw0}」与「${kw1}」完成灰度验证，线上核心指标均达到预期水位。`,
+            `## 二、关键数据与治理项\n\n- **${kw0}**：已完成生产环境放量，异常率与响应耗时同步改善。\n- **${kw1}**：补齐关键路径观测与回滚预案，消除历史单点隐患。\n- **${kw2}**：持续收敛低价值噪音，提升研发与值班响应效率。`
+          );
+          if (state.length === '深度') {
+            sections.push(
+              `## 三、风险跟踪与「${kw3}」\n\n目前仍有少量边缘依赖需要在下周窗口期内完成兼容验证，已安排专人跟进压测回归。下周将继续围绕「${kw3}」推进交付，并在周三前同步阶段性验收结论。`
+            );
+          }
+        }
+
+        const trimmedSections = state.length === '精炼' ? [sections[0], sections[1].split('\n\n').slice(0, 2).join('\n\n')] : sections;
+        const markdown = [
+          `# ${title}`,
+          `> ${toneLead}`,
+          ...trimmedSections,
+          state.scenario === '商务合作邮件'
+            ? `**下一步建议**：如您本周有 15 至 20 分钟方便沟通，我很乐意先发出一份一页纸诊断框架供内部传阅。期待您的回复。`
+            : toneClose
+        ].join('\n\n');
+
+        const score = 93 + ((rawTopic.length + kws.length) % 6);
+        return { title, markdown, score };
+      }
+
+      function stopStreaming() {
+        if (state.streamTimer) {
+          clearInterval(state.streamTimer);
+          state.streamTimer = null;
+        }
+        state.streaming = false;
+        elGenerateBtn.classList.remove('streaming');
+        elGenerateBtnText.textContent = '生成定制内容';
+      }
+
+      function startGeneration() {
+        if (state.streaming) {
+          stopStreaming();
+          elSheetBody.innerHTML = renderMarkdown(state.currentMarkdown, false);
+          showToast('已停止生成并保留当前内容');
+          return;
+        }
+
+        const result = composeContent();
+        state.streaming = true;
+        elGenerateBtn.classList.add('streaming');
+        elGenerateBtnText.textContent = '停止生成';
+
+        elSheetKicker.innerHTML = `
+          <span>${escapeHtml(state.scenario)}</span>
+          <span class="kicker-sep">·</span>
+          <span>${escapeHtml(state.tone)}</span>
+          <span class="kicker-sep">·</span>
+          <span>${escapeHtml(state.length)}篇幅</span>
+        `;
+
+        const full = result.markdown;
+        let cursor = 0;
+        const stepSize = state.length === '深度' ? 14 : 10;
+
+        state.streamTimer = setInterval(() => {
+          cursor = Math.min(full.length, cursor + stepSize);
+          const slice = full.slice(0, cursor);
+          state.currentMarkdown = slice;
+          elSheetBody.innerHTML = renderMarkdown(slice, cursor < full.length);
+          updateMetrics(slice, result.score);
+
+          if (cursor >= full.length) {
+            stopStreaming();
+            const now = new Date();
+            const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+            const newItem = {
+              id: 'hist-' + Date.now(),
+              scenario: state.scenario,
+              tone: state.tone,
+              length: state.length,
+              time: timeStr,
+              score: result.score,
+              title: result.title,
+              markdown: full
+            };
+            historyItems.unshift(newItem);
+            state.activeHistoryId = newItem.id;
+            renderHistory();
+            showToast('定制内容已生成并归档至创作历史');
+          }
+        }, 22);
+      }
+
+      // Copy with sandbox-safe fallback
+      function copyCurrentText() {
+        const text = state.currentMarkdown;
+        if (!text) return;
+
+        function fallbackCopy() {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          } catch (_) {
+            // graceful fallback in strict sandbox
+          }
+          showToast('已复制全文到剪贴板');
+        }
+
+        const canUseAsyncClipboard =
+          window.isSecureContext &&
+          window.origin &&
+          window.origin !== 'null' &&
+          navigator.clipboard &&
+          typeof navigator.clipboard.writeText === 'function';
+
+        if (canUseAsyncClipboard) {
+          navigator.clipboard.writeText(text)
+            .then(() => showToast('已复制全文到剪贴板'))
+            .catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+      }
+
+      // Export Markdown Blob Download
+      function exportMarkdown() {
+        const text = state.currentMarkdown;
+        if (!text) return;
+        const firstLine = (text.split('\n')[0] || '墨韵文稿').replace(/^#\s*/, '').replace(/[\\/:*?"<>|]/g, '').slice(0, 24);
+        const filename = `墨韵-${firstLine || '创作稿'}.md`;
+        const blob = new Blob([text], { type: 'text/markdown;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`已导出 ${filename}`);
+      }
+
+      // Bindings
+      elTopicInput.value = state.topic;
+      elTopicInput.addEventListener('input', () => {
+        state.topic = elTopicInput.value;
+      });
+
+      document.querySelectorAll('#toneGroup .seg-option').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.tone = btn.dataset.tone;
+          document.querySelectorAll('#toneGroup .seg-option').forEach(b => b.classList.toggle('active', b === btn));
+          document.getElementById('toneHint').textContent = TONE_HINTS[state.tone];
+        });
+      });
+
+      document.querySelectorAll('#lengthGroup .seg-option').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.length = btn.dataset.length;
+          document.querySelectorAll('#lengthGroup .seg-option').forEach(b => b.classList.toggle('active', b === btn));
+          document.getElementById('lengthHint').textContent = LENGTH_HINTS[state.length];
+        });
+      });
+
+      document.getElementById('kwForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = document.getElementById('kwInput');
+        const val = input.value.trim();
+        if (!val) return;
+        if (state.keywords.length >= 8) {
+          showToast('最多添加 8 个关键词标签');
+          return;
+        }
+        if (!state.keywords.includes(val)) {
+          state.keywords.push(val);
+          renderKeywords();
+        }
+        input.value = '';
+      });
+
+      elGenerateBtn.addEventListener('click', startGeneration);
+      document.getElementById('copyBtn').addEventListener('click', copyCurrentText);
+      document.getElementById('exportMdBtn').addEventListener('click', exportMarkdown);
+
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          startGeneration();
+        }
+      });
+
+      // Init
+      renderScenarios();
+      renderKeywords();
+      displayDocument(historyItems[0]);
+      renderHistory();
+    })();
+  </script>
+</body>
+</html>

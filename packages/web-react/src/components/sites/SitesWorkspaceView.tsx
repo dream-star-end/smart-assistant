@@ -25,6 +25,11 @@ import {
 } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
+import {
+  SITE_TEMPLATES,
+  type SiteTemplateItem,
+  buildSiteTemplatePrompt,
+} from "../../lib/siteTemplates";
 import { type SiteInvitePreview, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, SitesSummaryResponse, UserSiteItem, UserSiteVisibility } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -48,73 +53,16 @@ import { SiteDetailView } from "./SiteDetailView";
 import { SitePreviewThumb } from "./SitePreviewThumb";
 import { sharingLabel } from "./SiteSettingsTab";
 import { roleLabel } from "./SiteShareTab";
+import { SiteTemplateGallery } from "./SiteTemplateGallery";
+import { SiteTemplatePreviewModal } from "./SiteTemplatePreviewModal";
+
+export { SITE_TEMPLATES, type SiteTemplateItem };
 
 type SiteFilter = "all" | "shared" | UserSiteVisibility;
 type ViewMode = "list" | "grid";
 
 /** 网站列表桌面 3 列对齐轨道：表头与每一行严格共享同一套固定列宽，避免 auto 列导致表头错位。 */
 const SITES_LIST_DESKTOP_COLS = "xl:grid-cols-[minmax(0,1fr)_136px_268px]";
-
-type TemplateVisualKind = "dashboard" | "kanban" | "event" | "portfolio" | "booking" | "aitool";
-
-export interface SiteTemplateItem {
-  id: TemplateVisualKind;
-  title: string;
-  tag: string;
-  description: string;
-  prompt: string;
-}
-
-export const SITE_TEMPLATES: ReadonlyArray<SiteTemplateItem> = [
-  {
-    id: "dashboard",
-    title: "数据仪表盘",
-    tag: "数据看板",
-    description: "核心指标卡片与交互趋势图表，帮你一目了然地追踪业务动态。",
-    prompt:
-      "请帮我创建一个现代化业务数据仪表盘网站，包含关键指标卡片、折线与柱状趋势图、数据筛选与数据保存功能，完成后直接发布上线。",
-  },
-  {
-    id: "kanban",
-    title: "团队看板",
-    tag: "团队协作",
-    description: "多列任务泳道、优先级标签与状态流转，让团队进度清晰同步。",
-    prompt:
-      "请帮我创建一个团队项目看板网站，支持待办、进行中、已完成多列流转、新建与编辑任务、标签筛选并自动保存数据，完成后直接发布上线。",
-  },
-  {
-    id: "event",
-    title: "活动发布页",
-    tag: "活动报名",
-    description: "高颜值主视觉、议程时间轴、嘉宾介绍与在线报名收集。",
-    prompt:
-      "请帮我创建一个高质感的产品发布会或行业活动页，包含倒计时、议程时间轴、嘉宾卡片和可收集名单的在线报名表单，完成后直接发布上线。",
-  },
-  {
-    id: "portfolio",
-    title: "个人作品集",
-    tag: "个人展示",
-    description: "杂志感简约排版、精选项目画廊、个人简介与一键联系卡片。",
-    prompt:
-      "请帮我创建一个克制优雅的个人作品集展示网站，采用极简杂志感排版，包含关于我、精选作品案例卡片、擅长领域与联系方式，完成后直接发布上线。",
-  },
-  {
-    id: "booking",
-    title: "客户预约表",
-    tag: "在线预约",
-    description: "直观的时段选择、服务项展示、预约提交确认与预约清单管理。",
-    prompt:
-      "请帮我创建一个客户在线预约网站，支持选择日期与时间段、填写预约需求并保存预约记录，附带简洁的预约清单管理视图，完成后直接发布上线。",
-  },
-  {
-    id: "aitool",
-    title: "AI 工具站",
-    tag: "AI 小工具",
-    description: "打造专属 AI 助手小工具，支持输入配置、即时生成与历史记录导出。",
-    prompt:
-      "请帮我创建一个实用的 AI 小工具网站，包含清晰的输入配置区、即时生成结果区、历史记录保存与结果导出功能，完成后直接发布上线。",
-  },
-];
 
 const QUICK_CREATE_PROMPTS = [
   {
@@ -342,138 +290,6 @@ function SiteCreateComposer({
   );
 }
 
-function TemplateThumb({ kind }: { kind: TemplateVisualKind }) {
-  return (
-    <div
-      aria-hidden="true"
-      className="relative flex aspect-[16/10] w-full flex-col justify-between overflow-hidden rounded-xl border border-border/75 bg-bg/75 p-2.5 transition-colors duration-200 group-hover:border-border-strong/80"
-    >
-      <div className="flex h-full w-full flex-col transition-transform duration-300 ease-standard group-hover:scale-[1.02]">
-        {kind === "dashboard" && (
-          <div className="flex h-full flex-col gap-1.5">
-            <div className="grid grid-cols-3 gap-1.5">
-              <span className="flex flex-col gap-1 rounded-md border border-border/60 bg-surface p-1.5 shadow-2xs">
-                <span className="h-1 w-6 rounded-xs bg-border-strong/55" />
-                <span className="h-1.5 w-9 rounded-xs bg-accent/75" />
-              </span>
-              <span className="flex flex-col gap-1 rounded-md border border-border/60 bg-surface p-1.5 shadow-2xs">
-                <span className="h-1 w-5 rounded-xs bg-border-strong/55" />
-                <span className="h-1.5 w-7 rounded-xs bg-success/75" />
-              </span>
-              <span className="flex flex-col gap-1 rounded-md border border-border/60 bg-surface p-1.5 shadow-2xs">
-                <span className="h-1 w-6 rounded-xs bg-border-strong/55" />
-                <span className="h-1.5 w-8 rounded-xs bg-warning/70" />
-              </span>
-            </div>
-            <div className="flex flex-1 items-end gap-1.5 rounded-lg border border-border/60 bg-surface px-2.5 pb-2 pt-2.5 shadow-2xs">
-              <span className="h-[38%] flex-1 rounded-t-xs bg-accent/25" />
-              <span className="h-[62%] flex-1 rounded-t-xs bg-accent/45" />
-              <span className="h-[52%] flex-1 rounded-t-xs bg-accent/35" />
-              <span className="h-[90%] flex-1 rounded-t-xs bg-accent/80" />
-              <span className="h-[70%] flex-1 rounded-t-xs bg-accent/55" />
-              <span className="h-[82%] flex-1 rounded-t-xs bg-accent/70" />
-            </div>
-          </div>
-        )}
-
-        {kind === "kanban" && (
-          <div className="grid h-full grid-cols-3 gap-1.5">
-            {[
-              { id: "todo", bar: "bg-warning/75", rows: ["t1", "t2"] },
-              { id: "doing", bar: "bg-info/75", rows: ["d1", "d2", "d3"] },
-              { id: "done", bar: "bg-success/75", rows: ["c1", "c2"] },
-            ].map((col) => (
-              <div
-                key={col.id}
-                className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-surface p-1.5 shadow-2xs"
-              >
-                <span className={cn("h-1.5 w-8 rounded-xs", col.bar)} />
-                {col.rows.map((rowId) => (
-                  <span key={rowId} className="h-4 rounded-sm border border-border/55 bg-bg/85" />
-                ))}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {kind === "event" && (
-          <div className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-border/60 bg-surface p-3 text-center shadow-2xs">
-            <span className="h-1.5 w-11 rounded-xs bg-warning/70" />
-            <span className="h-2.5 w-28 rounded-xs bg-fg/60" />
-            <div className="flex items-center gap-1.5">
-              <span className="h-5 w-6 rounded-sm border border-border/65 bg-bg/90" />
-              <span className="h-5 w-6 rounded-sm border border-border/65 bg-bg/90" />
-              <span className="h-5 w-6 rounded-sm border border-border/65 bg-bg/90" />
-            </div>
-            <span className="mt-0.5 h-3.5 w-16 rounded-full bg-primary/85" />
-          </div>
-        )}
-
-        {kind === "portfolio" && (
-          <div className="flex h-full flex-col justify-between rounded-lg border border-border/60 bg-surface p-2.5 shadow-2xs">
-            <div className="flex items-center gap-2">
-              <span className="size-6 rounded-full border border-border-strong/70 bg-warning-soft" />
-              <div className="space-y-1">
-                <span className="block h-1.5 w-16 rounded-xs bg-fg/60" />
-                <span className="block h-1 w-24 rounded-xs bg-border-strong/60" />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex h-11 flex-col justify-end rounded-md border border-border/55 bg-bg/80 p-1.5">
-                <span className="h-1 w-10 rounded-xs bg-fg/35" />
-              </div>
-              <div className="flex h-11 flex-col justify-end rounded-md border border-border/55 bg-accent-soft/75 p-1.5">
-                <span className="h-1 w-12 rounded-xs bg-accent/55" />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {kind === "booking" && (
-          <div className="grid h-full grid-cols-[1fr_1.1fr] gap-1.5">
-            <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/60 bg-surface p-2 shadow-2xs">
-              {["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"].map((slotId) => (
-                <span
-                  key={slotId}
-                  className={cn(
-                    "rounded-sm",
-                    slotId === "s5" ? "bg-accent/80" : "border border-border/55 bg-bg/85",
-                  )}
-                />
-              ))}
-            </div>
-            <div className="flex flex-col justify-between rounded-lg border border-border/60 bg-surface p-2 shadow-2xs">
-              <div className="space-y-1.5">
-                <span className="block h-1.5 w-11 rounded-xs bg-fg/55" />
-                <span className="block h-3 w-full rounded-sm border border-border/55 bg-bg/85" />
-                <span className="block h-3 w-full rounded-sm border border-border/55 bg-bg/85" />
-              </div>
-              <span className="h-3 w-full rounded-full bg-success/75" />
-            </div>
-          </div>
-        )}
-
-        {kind === "aitool" && (
-          <div className="flex h-full flex-col justify-between rounded-lg border border-border/60 bg-surface p-2.5 shadow-2xs">
-            <div className="flex items-center gap-1.5">
-              <span className="size-4 rounded-full border border-accent/40 bg-accent-soft" />
-              <span className="h-1.5 w-20 rounded-xs bg-fg/55" />
-            </div>
-            <div className="space-y-1.5 rounded-md bg-accent-soft/80 p-2">
-              <span className="block h-1 w-full rounded-xs bg-accent/50" />
-              <span className="block h-1 w-4/5 rounded-xs bg-accent/35" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="h-3.5 flex-1 rounded-full border border-border/65 bg-bg/85" />
-              <span className="size-3.5 rounded-full bg-primary/85" />
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 const PUBLISH_WORKSPACE_PROMPT =
   "请查看当前工作区的网页项目，构建并发布上线，给我可分享的专属网址。";
 
@@ -515,6 +331,7 @@ export function SitesWorkspaceView({
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [draftPrompt, setDraftPrompt] = useState("");
   const [copiedSiteId, setCopiedSiteId] = useState<string | null>(null);
+  const [previewTemplate, setPreviewTemplate] = useState<SiteTemplateItem | null>(null);
 
   const [inviteToken, setInviteToken] = useState<string | null>(() => readSiteInviteParam());
   const [invitePreview, setInvitePreview] = useState<SiteInvitePreview | null>(null);
@@ -1343,57 +1160,18 @@ export function SitesWorkspaceView({
         ) : null}
 
         {!isWorkspaceDisabled && (
-          <section aria-label="从模板开始" className="flex flex-col gap-3.5 pt-2">
-            <div className="flex items-baseline justify-between gap-3">
-              <div>
-                <h2 className="text-title font-semibold text-fg">从模板开始</h2>
-                <p className="mt-0.5 text-caption text-muted">
-                  挑一个喜欢的场景，AI 立即帮你定制并发布上线
-                </p>
-              </div>
-            </div>
-
-            <div
-              data-testid="sites-templates-grid"
-              className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
-            >
-              {SITE_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  data-testid={`site-template-${tpl.id}`}
-                  onClick={() => onCreateInChat(tpl.prompt)}
-                  className="oc-surface-card oc-surface-card-hover group flex flex-col gap-3 rounded-2xl p-3.5 text-left transition-all duration-200 ease-standard hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <TemplateThumb kind={tpl.id} />
-                  <div className="flex flex-1 flex-col justify-between gap-2.5 px-0.5">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-section font-semibold text-fg">{tpl.title}</span>
-                        <span className="rounded-full bg-hover px-2 py-0.5 text-micro font-medium text-muted">
-                          {tpl.tag}
-                        </span>
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-meta leading-relaxed text-muted">
-                        {tpl.description}
-                      </p>
-                    </div>
-                    <span className="inline-flex items-center gap-1 text-caption font-medium text-accent">
-                      <span>使用此模板</span>
-                      <ArrowUpRight
-                        size={13}
-                        aria-hidden="true"
-                        className="transition-transform duration-200 ease-standard group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-                      />
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
+          <SiteTemplateGallery
+            onPreviewTemplate={setPreviewTemplate}
+            onUseTemplate={(tpl) => onCreateInChat(buildSiteTemplatePrompt(tpl))}
+          />
         )}
       </WorkspacePageShell>
       {inviteModal}
+      <SiteTemplatePreviewModal
+        template={previewTemplate}
+        onClose={() => setPreviewTemplate(null)}
+        onCreateFromTemplate={onCreateInChat}
+      />
     </>
   );
 }

@@ -2,6 +2,10 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  SITE_TEMPLATE_IFRAME_SANDBOX,
+  SITE_TEMPLATES,
+} from "../../lib/siteTemplates";
 import type { AuthSession, SitesSummaryResponse, UserSiteItem } from "../../lib/types";
 import { ToastProvider } from "../ui";
 import { SitesWorkspaceView } from "./SitesWorkspaceView";
@@ -687,7 +691,7 @@ describe("SitesWorkspaceView", () => {
     });
   });
 
-  test("defaults to grid gallery with Manus-style create composer, quick prompt pills, structured preview thumbs, quick actions, and 6 template cards", async () => {
+  test("defaults to grid gallery with Manus-style create composer, quick prompt pills, structured preview thumbs, quick actions, and 9 real-cover template cards", async () => {
     const onCreateInChat = vi.fn();
     const onSelectSlug = vi.fn();
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
@@ -765,13 +769,91 @@ describe("SitesWorkspaceView", () => {
     fireEvent.click(within(listRows[0]!).getByRole("button", { name: "管理" }));
     expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
 
-    // 6 template inspiration cards trigger onCreateInChat
+    // 9 real-cover template cards with zero nested buttons; clicking 「做个同款」 triggers onCreateInChat
     const templatesGrid = screen.getByTestId("sites-templates-grid");
-    expect(within(templatesGrid).getAllByRole("button")).toHaveLength(6);
-    fireEvent.click(screen.getByTestId("site-template-dashboard"));
-    expect(onCreateInChat).toHaveBeenLastCalledWith(expect.stringContaining("数据仪表盘"));
+    expect(templatesGrid.querySelector("button button")).toBeNull();
+    const templateCards = within(templatesGrid).getAllByRole("article");
+    expect(templateCards).toHaveLength(9);
+    for (const tpl of SITE_TEMPLATES) {
+      const card = screen.getByTestId(`site-template-${tpl.id}`);
+      const img = within(card).getByRole("img", { name: `${tpl.title} 实景预览` });
+      expect(img).toHaveAttribute("src", `/site-templates/${tpl.id}/cover.webp`);
+    }
+
+    const dashboardCard = screen.getByTestId("site-template-saas-dashboard");
+    fireEvent.click(within(dashboardCard).getByRole("button", { name: "做个同款" }));
+    expect(onCreateInChat).toHaveBeenLastCalledWith(expect.stringContaining("经营数据驾驶舱"));
 
     openSpy.mockRestore();
+  });
+
+  test("OCV5-1221: template gallery filters categories, opens live sandboxed preview modal with viewport toggle, and forwards custom note into prompt", async () => {
+    const onCreateInChat = vi.fn();
+    renderWorkspace({ onCreateInChat });
+
+    const templatesGrid = await screen.findByTestId("sites-templates-grid");
+    expect(document.querySelectorAll("iframe")).toHaveLength(0);
+    expect(templatesGrid.querySelector("button button")).toBeNull();
+    expect(within(templatesGrid).getAllByRole("article")).toHaveLength(9);
+
+    // Category filter: 商业与品牌 -> 3 cards
+    const brandFilterBtn = screen.getByTestId("site-template-category-brand");
+    expect(brandFilterBtn).toHaveTextContent("商业与品牌");
+    expect(brandFilterBtn).toHaveTextContent("3");
+    fireEvent.click(brandFilterBtn);
+    expect(brandFilterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(within(templatesGrid).getAllByRole("article")).toHaveLength(3);
+    expect(screen.getByTestId("site-template-bakery-atelier")).toBeInTheDocument();
+    expect(screen.getByTestId("site-template-curated-goods")).toBeInTheDocument();
+    expect(screen.getByTestId("site-template-editorial-brand")).toBeInTheDocument();
+    expect(screen.queryByTestId("site-template-saas-dashboard")).not.toBeInTheDocument();
+
+    // Switch back to 全部 -> 9 cards
+    fireEvent.click(screen.getByTestId("site-template-category-all"));
+    expect(within(templatesGrid).getAllByRole("article")).toHaveLength(9);
+
+    // Open live preview modal for bakery-atelier
+    const bakeryCard = screen.getByTestId("site-template-bakery-atelier");
+    fireEvent.click(within(bakeryCard).getByRole("button", { name: "实景预览" }));
+
+    const dialog = await screen.findByRole("dialog");
+    const iframe = within(dialog).getByTitle("窑火手作烘焙坊 实景交互预览") as HTMLIFrameElement;
+    expect(iframe).toHaveAttribute("src", "/site-templates/bakery-atelier/index.html");
+    expect(iframe).toHaveAttribute("sandbox", SITE_TEMPLATE_IFRAME_SANDBOX);
+    expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(iframe.getAttribute("sandbox")).not.toContain("allow-top-navigation");
+    expect(iframe).toHaveAttribute("referrerpolicy", "no-referrer");
+
+    // Toggle desktop -> mobile -> desktop viewport
+    const stage = within(dialog).getByTestId("template-preview-stage");
+    const desktopBtn = within(dialog).getByTestId("template-preview-viewport-desktop");
+    const mobileBtn = within(dialog).getByTestId("template-preview-viewport-mobile");
+    expect(desktopBtn).toHaveAttribute("aria-pressed", "true");
+    expect(mobileBtn).toHaveAttribute("aria-pressed", "false");
+    expect(stage).toHaveAttribute("data-viewport", "desktop");
+
+    fireEvent.click(mobileBtn);
+    expect(mobileBtn).toHaveAttribute("aria-pressed", "true");
+    expect(desktopBtn).toHaveAttribute("aria-pressed", "false");
+    expect(stage).toHaveAttribute("data-viewport", "mobile");
+
+    // Enter custom note and click 「做个同款」
+    const customInput = within(dialog).getByLabelText("自定义改造要求");
+    fireEvent.change(customInput, { target: { value: "改成杭州精品咖啡馆，主色调偏燕麦奶白与深焙棕" } });
+    fireEvent.click(within(dialog).getByTestId("template-preview-bottom-create"));
+
+    expect(onCreateInChat).toHaveBeenCalledTimes(1);
+    const sentPrompt = onCreateInChat.mock.calls[0]?.[0] as string;
+    expect(sentPrompt).toContain("窑火手作烘焙坊");
+    expect(sentPrompt).toContain("改成杭州精品咖啡馆，主色调偏燕麦奶白与深焙棕");
+    expect(sentPrompt).toContain("暖纸米白");
+    expect(sentPrompt).toContain("实时出炉批次");
+
+    // Modal closes and unmounts iframe
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(document.querySelectorAll("iframe")).toHaveLength(0);
   });
 
   test("renders hero create composer & unified 网站 empty state CTA when user has no sites", async () => {

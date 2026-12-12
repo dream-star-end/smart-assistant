@@ -1,0 +1,1921 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>素物集 · SUWU OBJECTS — 器物美学买手店</title>
+  <style>
+    :root {
+      --bg: #F7F6F2;
+      --surface: #FFFFFF;
+      --surface-subtle: #F0EFE9;
+      --ink: #141413;
+      --ink-muted: #55544E;
+      --ink-soft: #706F68;
+      --indigo: #26436E;
+      --indigo-dark: #1B3152;
+      --brass: #A67C37;
+      --brass-text: #7A5922;
+      --line: #DFDDD5;
+      --line-strong: #C6C3B8;
+      --font-serif: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    button, input {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      background: none;
+      border: none;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 0 36px;
+    }
+
+    /* Architectural Hairline Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(247, 246, 242, 0.94);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .header-inner {
+      height: 66px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 12px;
+      justify-self: start;
+    }
+
+    .brand-cn {
+      font-family: var(--font-serif);
+      font-size: 1.22rem;
+      font-weight: 700;
+      letter-spacing: 0.2em;
+    }
+
+    .brand-en {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.16em;
+      color: var(--ink-soft);
+    }
+
+    .top-nav {
+      display: flex;
+      align-items: center;
+      gap: 32px;
+      font-size: 0.88rem;
+      color: var(--ink-muted);
+    }
+
+    .top-nav a {
+      padding: 6px 0;
+      border-bottom: 1px solid transparent;
+      transition: color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .top-nav a:hover {
+      color: var(--ink);
+      border-bottom-color: var(--indigo);
+    }
+
+    .header-right {
+      justify-self: end;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .shipping-hint {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.06em;
+      color: var(--ink-soft);
+    }
+
+    .cart-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 16px;
+      border: 1px solid var(--ink);
+      background: var(--surface);
+      font-size: 0.84rem;
+      font-weight: 500;
+      transition: all 0.2s ease;
+    }
+
+    .cart-btn:hover {
+      background: var(--ink);
+      color: var(--surface);
+    }
+
+    .cart-badge {
+      display: inline-grid;
+      place-items: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 5px;
+      background: var(--indigo);
+      color: #FFFFFF;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+    }
+
+    /* Lookbook Asymmetric Hero — crafted for 1440x900 gallery cover */
+    .hero {
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero-frame {
+      display: grid;
+      grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
+      min-height: 760px;
+      border-left: 1px solid var(--line);
+      border-right: 1px solid var(--line);
+    }
+
+    .hero-left {
+      padding: 44px 44px 36px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border-right: 1px solid var(--line);
+      background: var(--bg);
+    }
+
+    .issue-tag {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.16em;
+      color: var(--indigo);
+    }
+
+    .hero-editorial {
+      padding: 34px 0 28px;
+    }
+
+    .hero-title {
+      font-family: var(--font-serif);
+      font-size: clamp(2.4rem, 3.8vw, 3.55rem);
+      font-weight: 600;
+      line-height: 1.24;
+      letter-spacing: 0.02em;
+      color: var(--ink);
+      margin-bottom: 22px;
+    }
+
+    .hero-desc {
+      font-size: 0.96rem;
+      line-height: 1.85;
+      color: var(--ink-muted);
+      max-width: 430px;
+      margin-bottom: 30px;
+    }
+
+    /* Interactive Material Palette Preview */
+    .material-preview {
+      border: 1px solid var(--line);
+      background: var(--surface);
+      padding: 16px 18px;
+      margin-bottom: 30px;
+    }
+
+    .material-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.12em;
+      color: var(--ink-soft);
+    }
+
+    .material-swatches {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .mat-swatch {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1px solid rgba(20, 20, 19, 0.18);
+      position: relative;
+      transition: transform 0.2s ease;
+    }
+
+    .mat-swatch.active {
+      outline: 2px solid var(--ink);
+      outline-offset: 3px;
+      transform: scale(1.04);
+    }
+
+    .material-caption {
+      font-size: 0.84rem;
+      color: var(--ink);
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .btn-indigo {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 13px 28px;
+      background: var(--indigo);
+      color: #FFFFFF;
+      font-size: 0.9rem;
+      font-weight: 500;
+      letter-spacing: 0.05em;
+      transition: background 0.2s ease;
+    }
+
+    .btn-indigo:hover {
+      background: var(--indigo-dark);
+    }
+
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border: 1px solid var(--ink);
+      background: transparent;
+      color: var(--ink);
+      font-size: 0.88rem;
+      font-weight: 500;
+      transition: all 0.2s ease;
+    }
+
+    .btn-outline:hover {
+      background: var(--ink);
+      color: var(--surface);
+    }
+
+    .hero-index-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--line);
+      padding-top: 18px;
+      gap: 14px;
+    }
+
+    .idx-label {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      letter-spacing: 0.12em;
+      color: var(--ink-soft);
+      margin-bottom: 4px;
+    }
+
+    .idx-val {
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .hero-right {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+    }
+
+    .hero-photo-stage {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+      min-height: 520px;
+    }
+
+    .hero-photo-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center;
+    }
+
+    .hero-caption-bar {
+      padding: 14px 24px;
+      border-top: 1px solid var(--line);
+      background: var(--surface);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.08em;
+      color: var(--ink-muted);
+    }
+
+    .hero-caption-bar strong {
+      color: var(--brass-text);
+      font-weight: 600;
+    }
+
+    /* Catalog Section */
+    .catalog-section {
+      padding: 80px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .section-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 24px;
+      margin-bottom: 32px;
+      flex-wrap: wrap;
+    }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.16em;
+      color: var(--indigo);
+      margin-bottom: 8px;
+    }
+
+    .section-heading {
+      font-family: var(--font-serif);
+      font-size: clamp(1.8rem, 2.7vw, 2.35rem);
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+
+    .cat-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      padding: 4px;
+    }
+
+    .cat-tab {
+      padding: 8px 18px;
+      font-size: 0.86rem;
+      color: var(--ink-muted);
+      transition: all 0.2s ease;
+    }
+
+    .cat-tab:hover {
+      color: var(--ink);
+    }
+
+    .cat-tab.active {
+      background: var(--ink);
+      color: var(--surface);
+    }
+
+    /* Architectural hairline product grid */
+    .product-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-top: 1px solid var(--line);
+      border-left: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .product-card {
+      border-right: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: var(--surface);
+      transition: background 0.2s ease;
+    }
+
+    .product-card:hover {
+      background: #FCFBF8;
+    }
+
+    .card-code-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.1em;
+      color: var(--ink-soft);
+    }
+
+    .card-plate {
+      position: relative;
+      aspect-ratio: 4 / 3;
+      overflow: hidden;
+      background: var(--surface-subtle);
+      margin-bottom: 16px;
+      border: 1px solid var(--line);
+      cursor: pointer;
+    }
+
+    .card-plate img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .product-card:hover .card-plate img {
+      transform: scale(1.04);
+    }
+
+    .plate-tint {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .plate-badge {
+      position: absolute;
+      left: 10px;
+      bottom: 10px;
+      padding: 3px 9px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      letter-spacing: 0.08em;
+      color: var(--ink);
+    }
+
+    .product-name {
+      font-family: var(--font-serif);
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .product-spec {
+      font-size: 0.8rem;
+      color: var(--ink-muted);
+      margin-bottom: 14px;
+    }
+
+    .swatch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .swatch-dots {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatch-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 1px solid rgba(20, 20, 19, 0.25);
+      transition: transform 0.15s ease;
+    }
+
+    .swatch-dot.active {
+      outline: 2px solid var(--indigo);
+      outline-offset: 2px;
+      transform: scale(1.06);
+    }
+
+    .variant-label {
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      text-align: right;
+    }
+
+    .card-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .product-price {
+      font-family: var(--font-mono);
+      font-size: 1.12rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .card-btns {
+      display: flex;
+      gap: 6px;
+    }
+
+    .btn-mini {
+      padding: 6px 10px;
+      border: 1px solid var(--line-strong);
+      font-size: 0.76rem;
+      color: var(--ink);
+      background: var(--surface);
+      transition: all 0.2s ease;
+    }
+
+    .btn-mini:hover {
+      border-color: var(--ink);
+      background: var(--surface-subtle);
+    }
+
+    .btn-mini-primary {
+      padding: 6px 12px;
+      border: 1px solid var(--indigo);
+      background: var(--indigo);
+      color: #FFFFFF;
+      font-size: 0.76rem;
+      font-weight: 500;
+      transition: background 0.2s ease;
+    }
+
+    .btn-mini-primary:hover {
+      background: var(--indigo-dark);
+    }
+
+    /* Editorial Feature Spread */
+    .feature-section {
+      padding: 80px 0;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      border: 1px solid var(--line);
+    }
+
+    .feature-media {
+      position: relative;
+      border-right: 1px solid var(--line);
+      min-height: 440px;
+      background: var(--surface-subtle);
+    }
+
+    .feature-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .feature-info {
+      padding: 44px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .spec-table {
+      border-top: 1px solid var(--line);
+      margin-top: 10px;
+    }
+
+    .spec-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 0.86rem;
+    }
+
+    .spec-row span:first-child {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.1em;
+      color: var(--ink-soft);
+    }
+
+    /* Atelier Footer Band */
+    .atelier-section {
+      padding: 64px 0;
+    }
+
+    .atelier-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .atelier-cell {
+      padding: 32px;
+      border-right: 1px solid var(--line);
+    }
+
+    .atelier-cell:last-child {
+      border-right: none;
+    }
+
+    .atelier-cell h3 {
+      font-family: var(--font-serif);
+      font-size: 1.15rem;
+      margin: 8px 0 10px;
+    }
+
+    .atelier-cell p {
+      font-size: 0.86rem;
+      color: var(--ink-muted);
+      line-height: 1.75;
+    }
+
+    .site-footer {
+      padding: 24px 0 42px;
+      border-top: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--ink-soft);
+    }
+
+    .footer-row {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    /* Quick View Modal */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      background: rgba(20, 20, 19, 0.56);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .modal-overlay.open {
+      display: flex;
+    }
+
+    .qv-modal {
+      width: 100%;
+      max-width: 820px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 64px rgba(20, 20, 19, 0.25);
+    }
+
+    .qv-close {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      z-index: 5;
+      width: 34px;
+      height: 34px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      display: grid;
+      place-items: center;
+      font-size: 1.1rem;
+    }
+
+    .qv-close:hover {
+      background: var(--ink);
+      color: var(--surface);
+    }
+
+    .qv-media {
+      background: var(--surface-subtle);
+      border-right: 1px solid var(--line);
+      min-height: 360px;
+    }
+
+    .qv-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .qv-body {
+      padding: 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .qv-title {
+      font-family: var(--font-serif);
+      font-size: 1.5rem;
+      margin: 6px 0 8px;
+    }
+
+    .qv-desc {
+      font-size: 0.88rem;
+      color: var(--ink-muted);
+      line-height: 1.75;
+    }
+
+    .qv-meta {
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      padding: 12px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    /* Shopping Bag Drawer */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(20, 20, 19, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .drawer-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 90;
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border-left: 1px solid var(--line-strong);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .drawer.open {
+      transform: translateX(0);
+    }
+
+    .drawer-head {
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .drawer-title {
+      font-family: var(--font-serif);
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    /* Free shipping progress */
+    .shipping-bar-wrap {
+      padding: 14px 24px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .shipping-bar-text {
+      font-size: 0.82rem;
+      color: var(--ink);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .shipping-track {
+      height: 5px;
+      background: var(--line);
+      overflow: hidden;
+    }
+
+    .shipping-fill {
+      height: 100%;
+      background: var(--indigo);
+      width: 0%;
+      transition: width 0.3s ease;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px;
+    }
+
+    .bag-row {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .bag-name {
+      font-family: var(--font-serif);
+      font-weight: 700;
+      font-size: 0.96rem;
+    }
+
+    .bag-variant {
+      font-size: 0.78rem;
+      color: var(--ink-soft);
+      margin-top: 2px;
+    }
+
+    .qty-box {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--line-strong);
+    }
+
+    .qty-box button {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      font-size: 0.9rem;
+    }
+
+    .qty-box button:hover {
+      background: var(--bg);
+    }
+
+    .qty-box span {
+      min-width: 28px;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+    }
+
+    .checkout-form {
+      margin-top: 22px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .field-label {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.1em;
+      color: var(--ink-soft);
+      margin-bottom: 5px;
+    }
+
+    .field-input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      font-size: 0.88rem;
+    }
+
+    .field-input:focus {
+      outline: none;
+      border-color: var(--indigo);
+      background: var(--surface);
+    }
+
+    .drawer-foot {
+      padding: 18px 24px 24px;
+      border-top: 1px solid var(--line);
+      background: var(--bg);
+    }
+
+    .summary-line {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.84rem;
+      color: var(--ink-muted);
+      margin-bottom: 6px;
+    }
+
+    .summary-total {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding-top: 10px;
+      margin-top: 8px;
+      border-top: 1px solid var(--line);
+      margin-bottom: 14px;
+    }
+
+    .summary-total strong {
+      font-family: var(--font-mono);
+      font-size: 1.35rem;
+    }
+
+    /* Order Confirmation Modal */
+    .order-card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border: 1px solid var(--ink);
+      padding: 32px 28px;
+    }
+
+    .order-no-box {
+      margin: 16px 0;
+      padding: 14px 16px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+    }
+
+    .order-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.86rem;
+      margin-bottom: 22px;
+    }
+
+    .order-row {
+      display: flex;
+      justify-content: space-between;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+      gap: 12px;
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%) translateY(18px);
+      z-index: 120;
+      background: var(--ink);
+      color: #FFFFFF;
+      padding: 10px 20px;
+      font-size: 0.84rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.25s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    @media (max-width: 1120px) {
+      .product-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .shipping-hint {
+        display: none;
+      }
+      .hero-frame {
+        min-height: auto;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .container {
+        padding: 0 18px;
+      }
+      .header-inner {
+        grid-template-columns: auto auto;
+      }
+      .top-nav {
+        display: none;
+      }
+      .hero-frame {
+        grid-template-columns: 1fr;
+        border-left: none;
+        border-right: none;
+      }
+      .hero-left {
+        padding: 28px 0;
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+      }
+      .hero-photo-stage {
+        min-height: 320px;
+      }
+      .feature-grid {
+        grid-template-columns: 1fr;
+      }
+      .feature-media {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        min-height: 280px;
+      }
+      .feature-info {
+        padding: 26px 20px;
+      }
+      .atelier-grid {
+        grid-template-columns: 1fr;
+      }
+      .atelier-cell {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+      }
+      .atelier-cell:last-child {
+        border-bottom: none;
+      }
+      .qv-modal {
+        grid-template-columns: 1fr;
+        max-height: 90vh;
+        overflow-y: auto;
+      }
+      .qv-media {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        min-height: 220px;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .product-grid {
+        grid-template-columns: 1fr;
+      }
+      .brand-en {
+        display: none;
+      }
+      .hero-title {
+        font-size: 2rem;
+      }
+      .hero-index-bar {
+        grid-template-columns: 1fr;
+      }
+      .catalog-section, .feature-section {
+        padding: 52px 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#issue" class="brand" aria-label="素物集首页">
+        <span class="brand-cn">素物集</span>
+        <span class="brand-en">SUWU OBJECTS</span>
+      </a>
+
+      <nav class="top-nav" aria-label="主导航">
+        <a href="#issue">本期特辑</a>
+        <a href="#catalog">选品目录</a>
+        <a href="#materials">材质志</a>
+        <a href="#atelier">安福路展厅</a>
+      </nav>
+
+      <div class="header-right">
+        <span class="shipping-hint tabular">满 ¥680 顺丰包邮</span>
+        <button type="button" class="cart-btn" id="openCartBtn">
+          <span>购物袋</span>
+          <span class="cart-badge tabular" id="headerCartCount">1</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" id="issue">
+      <div class="container">
+        <div class="hero-frame">
+          <div class="hero-left">
+            <div class="issue-tag">
+              <span>ISSUE 09 · AUTUMN OBJECTS</span>
+              <span class="tabular">2026 / SHANGHAI</span>
+            </div>
+
+            <div class="hero-editorial">
+              <h1 class="hero-title">以器物为尺度，<br>安放日常的静谧</h1>
+              <p class="hero-desc">
+                第九期「秋日器物志」甄选景德镇、京都与哥本哈根独立工作室的 8 件日常造物——凝视粗陶灰釉、拉丝阳极铝与未漂白亚麻在建筑自然光里的克制呼吸。
+              </p>
+
+              <div class="material-preview">
+                <div class="material-head">
+                  <span>CURATED PALETTE · 材质与釉色速览</span>
+                  <span id="materialCode">MAT-01</span>
+                </div>
+                <div class="material-swatches" role="group" aria-label="材质色块速览">
+                  <button type="button" class="mat-swatch active" style="background:#E8E4DA;" data-code="MAT-01" data-desc="荒土灰白 · 景德镇原矿高岭土，1300°C 柴烧自然落灰"></button>
+                  <button type="button" class="mat-swatch" style="background:#26436E;" data-code="MAT-02" data-desc="器物靛蓝 · 矿物氧化钴手绘灰釉，温润内敛的深邃光泽"></button>
+                  <button type="button" class="mat-swatch" style="background:#A67C37;" data-code="MAT-03" data-desc="原色黄铜 · 未电镀实心黄铜手工锻打，随触碰沉淀包浆"></button>
+                  <button type="button" class="mat-swatch" style="background:#C8BFA8;" data-code="MAT-04" data-desc="亚麻原胚 · 比利时雨露麻水洗织造，保留天然肌理与垂感"></button>
+                </div>
+                <p class="material-caption" id="materialCaption">荒土灰白 · 景德镇原矿高岭土，1300°C 柴烧自然落灰</p>
+              </div>
+
+              <div class="hero-actions">
+                <a href="#catalog" class="btn-indigo">探索本期目录 →</a>
+                <a href="#materials" class="btn-outline">阅读灯具材质志</a>
+              </div>
+            </div>
+
+            <div class="hero-index-bar">
+              <div>
+                <p class="idx-label">EDITION</p>
+                <p class="idx-val tabular">08 件独立工作室新作</p>
+              </div>
+              <div>
+                <p class="idx-label">ORIGINS</p>
+                <p class="idx-val">景德镇 · 京都 · 哥本哈根</p>
+              </div>
+              <div>
+                <p class="idx-label">SHIPPING</p>
+                <p class="idx-val tabular">满 ¥680 顺丰保价包邮</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-right">
+            <div class="hero-photo-stage">
+              <img src="./hero.webp" alt="极简日式粗陶茶器与亚麻织物陈列于洞石展台">
+            </div>
+            <div class="hero-caption-bar">
+              <span>FIG. 01 — 洞石展台静物 · 荒土急须茶壶与原胚亚麻</span>
+              <strong>ISSUE 09 COVER</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="catalog-section" id="catalog">
+      <div class="container">
+        <div class="section-top">
+          <div>
+            <p class="eyebrow">OBJECT CATALOG · 本期选品目录</p>
+            <h2 class="section-heading">点击色点切换釉面材质，或快速预览规格</h2>
+          </div>
+
+          <div class="cat-tabs" role="tablist" aria-label="器物分类">
+            <button type="button" class="cat-tab active" data-cat="全部" role="tab" aria-selected="true">全部</button>
+            <button type="button" class="cat-tab" data-cat="器物" role="tab" aria-selected="false">器物</button>
+            <button type="button" class="cat-tab" data-cat="灯具" role="tab" aria-selected="false">灯具</button>
+            <button type="button" class="cat-tab" data-cat="织物" role="tab" aria-selected="false">织物</button>
+            <button type="button" class="cat-tab" data-cat="香氛" role="tab" aria-selected="false">香氛</button>
+          </div>
+        </div>
+
+        <div class="product-grid" id="productGrid"></div>
+      </div>
+    </section>
+
+    <section class="feature-section" id="materials">
+      <div class="container">
+        <div class="feature-grid">
+          <div class="feature-media">
+            <img src="./feature.webp" alt="拉丝阳极氧化铝与磨砂玻璃台灯工作室静物摄影">
+          </div>
+          <div class="feature-info">
+            <div>
+              <p class="eyebrow">OBJECT IN FOCUS · OBJ-03 材质深读</p>
+              <h2 class="section-heading">阳极氧化铝磨砂玻璃台灯</h2>
+              <p style="margin-top:14px;font-size:0.92rem;color:var(--ink-muted);line-height:1.85;">
+                由哥本哈根灯具实验室与素物集联合定制。底座整块航空铝 CNC 切削后经细目手工拉丝处理，顶罩选用口吹双层酸蚀乳白玻璃，使 2700K 暖光在水泥与木桌面上化作柔和光晕。
+              </p>
+
+              <div class="spec-table">
+                <div class="spec-row"><span>DIMENSIONS</span><strong class="tabular">Ø 210 × H 315 mm</strong></div>
+                <div class="spec-row"><span>MATERIAL</span><strong>拉丝阳极氧化铝 / 双层磨砂玻璃</strong></div>
+                <div class="spec-row"><span>ILLUMINATION</span><strong class="tabular">2700K 暖白 · 无极旋钮调光</strong></div>
+                <div class="spec-row"><span>EDITION</span><strong>带独立黄铜编码铭牌</strong></div>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:12px;flex-wrap:wrap;">
+              <button type="button" class="btn-indigo" id="previewFeaturedLamp">打开快速预览</button>
+              <button type="button" class="btn-outline" id="addFeaturedLamp">+ 直接加入购物袋 (¥1,280)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="atelier-section" id="atelier">
+      <div class="container">
+        <div class="atelier-grid">
+          <div class="atelier-cell">
+            <p class="eyebrow">01 / GALLERY SPACE</p>
+            <h3>上海安福路展厅</h3>
+            <p>徐汇区安福路 275 弄 9 号庭院展陈空间，周二至周日 11:00–20:00 开放自由观展，全线器物皆可上手体验材质重量与光线质感。</p>
+          </div>
+          <div class="atelier-cell">
+            <p class="eyebrow">02 / PACKAGING</p>
+            <h3>画廊级防震木棉包装</h3>
+            <p>每件陶瓷与玻璃器物均采用 FSC 再生瓦楞箱与定制无酸棉纸独立封装，支持附赠手写贺卡，顺丰保价运输破损必赔。</p>
+          </div>
+          <div class="atelier-cell">
+            <p class="eyebrow">03 / CURATION NOTE</p>
+            <h3>手工器物的细微差异</h3>
+            <p>柴烧落灰、手绘釉色流动与天然亚麻棉结均为手作造物的生命印记，亦是每件编号器物独一无二之处。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <span>素物集 · SUWU OBJECTS — GALLERY OF EVERYDAY CRAFTS</span>
+      <span>ANFU RD. 275 · SHANGHAI · ISSUE 09</span>
+    </div>
+  </footer>
+
+  <!-- Product Quick View Modal -->
+  <div class="modal-overlay" id="qvModal" role="dialog" aria-modal="true" aria-labelledby="qvTitle">
+    <div class="qv-modal">
+      <button type="button" class="qv-close" id="closeQvBtn" aria-label="关闭快速预览">×</button>
+      <div class="qv-media">
+        <img id="qvImg" src="./hero.webp" alt="">
+      </div>
+      <div class="qv-body">
+        <div>
+          <p class="eyebrow" id="qvCode">OBJ-01</p>
+          <h2 class="qv-title" id="qvTitle"></h2>
+          <p class="qv-desc" id="qvDesc"></p>
+
+          <div class="qv-meta" id="qvMeta" style="margin-top:16px;"></div>
+
+          <div style="margin-top:16px;">
+            <span class="field-label">选择釉面 / 材质变体</span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px;">
+              <div class="swatch-dots" id="qvSwatches"></div>
+              <span style="font-size:0.84rem;color:var(--ink);" id="qvVariantLabel"></span>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding-top:14px;border-top:1px solid var(--line);">
+          <strong class="tabular" style="font-family:var(--font-mono);font-size:1.35rem;" id="qvPrice">¥420</strong>
+          <button type="button" class="btn-indigo" id="qvAddBtn">加入购物袋</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shopping Bag Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="cartDrawer" role="dialog" aria-modal="true" aria-labelledby="cartDrawerTitle">
+    <div class="drawer-head">
+      <h2 class="drawer-title" id="cartDrawerTitle">购物袋 · BAG</h2>
+      <button type="button" class="qv-close" style="position:static;" id="closeCartBtn" aria-label="关闭购物袋">×</button>
+    </div>
+
+    <div class="shipping-bar-wrap">
+      <div class="shipping-bar-text">
+        <span id="shippingMsg">再购 ¥220 即可享顺丰顺航包邮</span>
+        <span class="tabular" id="shippingPct">68%</span>
+      </div>
+      <div class="shipping-track">
+        <div class="shipping-fill" id="shippingFill"></div>
+      </div>
+    </div>
+
+    <div class="drawer-body">
+      <div id="cartItemsWrap"></div>
+
+      <form class="checkout-form" id="checkoutForm" novalidate>
+        <div>
+          <label class="field-label" for="buyerName">RECIPIENT · 收件人姓名</label>
+          <input class="field-input" id="buyerName" type="text" placeholder="请输入收件人姓名" autocomplete="off">
+        </div>
+        <div>
+          <label class="field-label" for="buyerCity">DESTINATION · 收件城市与地址</label>
+          <input class="field-input" id="buyerCity" type="text" placeholder="例如：上海市徐汇区安福路" autocomplete="off">
+        </div>
+        <p style="font-size:0.78rem;color:var(--brass-text);min-height:16px;" id="checkoutError" role="alert"></p>
+      </form>
+    </div>
+
+    <div class="drawer-foot">
+      <div class="summary-line"><span>器物小计</span><span class="tabular" id="subtotalText">¥460</span></div>
+      <div class="summary-line"><span>顺丰保价运费</span><span class="tabular" id="freightText">¥18</span></div>
+      <div class="summary-total">
+        <span>预估总计</span>
+        <strong class="tabular" id="grandTotalText">¥478</strong>
+      </div>
+      <button type="submit" form="checkoutForm" class="btn-indigo" style="width:100%;" id="checkoutSubmitBtn">模拟结账并生成订单单据</button>
+    </div>
+  </aside>
+
+  <!-- Order Confirmation Modal -->
+  <div class="modal-overlay" id="orderModal" role="dialog" aria-modal="true" aria-labelledby="orderModalTitle">
+    <div class="order-card">
+      <p class="eyebrow">ORDER CONFIRMED · 素物集出库单</p>
+      <h2 class="drawer-title" id="orderModalTitle" style="font-size:1.35rem;">感谢惠选，器物已进入质检封装</h2>
+      <div class="order-no-box">
+        <span style="font-size:0.72rem;color:var(--ink-soft);">ORDER NO.</span>
+        <strong class="tabular" id="orderNoValue">SW-2026-0942</strong>
+      </div>
+      <div class="order-rows" id="orderRows"></div>
+      <button type="button" class="btn-indigo" style="width:100%;" id="closeOrderBtn">返回选品目录</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const FREE_SHIPPING_THRESHOLD = 680;
+
+      const ITEMS = [
+        {
+          id: "obj-01",
+          code: "OBJ-01",
+          name: "荒土釉面急须茶壶",
+          category: "器物",
+          spec: "景德镇粗陶 · 手工拉坯 · 260ml",
+          origin: "中国景德镇 · 柴烧工作室",
+          dims: "L 142 × W 108 × H 84 mm",
+          desc: "选用含铁量适中的原矿陶泥手工拉坯，壶嘴断水利落。侧柄经过人体工学微倾，单手注茶轻盈稳当。",
+          img: "./hero.webp",
+          pos: "22% 45%",
+          variants: [
+            { label: "灰白粉引", color: "#E6E1D6", price: 420, tint: "rgba(247,246,242,0.04)" },
+            { label: "器物靛蓝", color: "#26436E", price: 460, tint: "rgba(38,67,110,0.14)" },
+            { label: "铁锈黑釉", color: "#2D2926", price: 440, tint: "rgba(20,20,19,0.16)" }
+          ]
+        },
+        {
+          id: "obj-02",
+          code: "OBJ-02",
+          name: "洞石纹手工抹茶碗",
+          category: "器物",
+          spec: "京都信乐陶土 · 缩釉质感 · 340ml",
+          origin: "日本京都 · 南禅窑",
+          dims: "Ø 122 × H 76 mm",
+          desc: "碗壁留存指腹捏塑与旋坯痕迹，缩釉纹理宛如天然洞石孔隙，捧于掌心温厚安定。",
+          img: "./hero.webp",
+          pos: "68% 58%",
+          variants: [
+            { label: "原矿米白", color: "#DDD8CC", price: 260, tint: "rgba(255,255,255,0.03)" },
+            { label: "深海靛釉", color: "#1E3B63", price: 290, tint: "rgba(38,67,110,0.16)" }
+          ]
+        },
+        {
+          id: "obj-03",
+          code: "OBJ-03",
+          name: "阳极氧化铝磨砂台灯",
+          category: "灯具",
+          spec: "拉丝航空铝 · 口吹乳白玻璃 · 2700K",
+          origin: "丹麦哥本哈根 · Atelier Nord",
+          dims: "Ø 210 × H 315 mm",
+          desc: "冷峻金属与温润酸蚀玻璃形成雕塑般几何比例，底座隐形旋钮支持无极调光，适合书房与床头。",
+          img: "./feature.webp",
+          pos: "50% 48%",
+          variants: [
+            { label: "拉丝银铝", color: "#C9CBC8", price: 1280, tint: "rgba(255,255,255,0)" },
+            { label: "哑光黄铜", color: "#A67C37", price: 1420, tint: "rgba(166,124,55,0.12)" },
+            { label: "曜石黑铝", color: "#242527", price: 1320, tint: "rgba(20,20,19,0.18)" }
+          ]
+        },
+        {
+          id: "obj-04",
+          code: "OBJ-04",
+          name: "褶皱宣纸漫射桌面灯",
+          category: "灯具",
+          spec: "泾县手工皮纸 · 黄铜支架 · 暖光",
+          origin: "中国安徽 × 上海设计室",
+          dims: "Ø 180 × H 280 mm",
+          desc: "将传统长纤维手工皮纸以建筑折纸工艺成型，点亮时呈现月光般的纸纹层次。",
+          img: "./feature.webp",
+          pos: "50% 20%",
+          variants: [
+            { label: "暖白宣纸", color: "#F1ECE1", price: 860, tint: "rgba(241,236,225,0.1)" },
+            { label: "茶染麻纸", color: "#CBB593", price: 920, tint: "rgba(166,124,55,0.16)" }
+          ]
+        },
+        {
+          id: "obj-05",
+          code: "OBJ-05",
+          name: "比利时水洗原胚亚麻桌旗",
+          category: "织物",
+          spec: "100% 长绒雨露麻 · 240g/m²",
+          origin: "比利时科特赖克",
+          dims: "380 × 2100 mm",
+          desc: "未经化学漂白，经三次酵素石洗达到柔和垂坠感，四角手工锁边，愈洗愈显柔韧光泽。",
+          img: "./hero.webp",
+          pos: "85% 78%",
+          variants: [
+            { label: "燕麦原胚", color: "#CFC6B4", price: 320, tint: "rgba(207,198,180,0.08)" },
+            { label: "石板青灰", color: "#7B858C", price: 340, tint: "rgba(123,133,140,0.14)" },
+            { label: "植物靛蓝", color: "#2A4770", price: 380, tint: "rgba(38,67,110,0.18)" }
+          ]
+        },
+        {
+          id: "obj-06",
+          code: "OBJ-06",
+          name: "重磅粗纺美利奴羊毛盖毯",
+          category: "织物",
+          spec: "未染色天然羊毛 · 手工穗边",
+          origin: "苏格兰高地工坊",
+          dims: "1400 × 1900 mm",
+          desc: "保留羊毛天然脂香与透气保暖性，宽幅几何平纹织法，适合沙发休憩或书房披搭。",
+          img: "./hero.webp",
+          pos: "15% 85%",
+          variants: [
+            { label: "画廊石白", color: "#EAE6DD", price: 680, tint: "rgba(234,230,221,0.08)" },
+            { label: "暖褐驼色", color: "#9C7E5E", price: 720, tint: "rgba(156,126,94,0.16)" }
+          ]
+        },
+        {
+          id: "obj-07",
+          code: "OBJ-07",
+          name: "锻打黄铜盘与雪松线香",
+          category: "香氛",
+          spec: "实心黄铜插槽 · 40 支天然木粉香",
+          origin: "日本淡路岛 × 富山铸造",
+          dims: "185 × 46 × 12 mm",
+          desc: "无化学助燃剂，点燃后释放清冽京都北山雪松与淡淡烟熏柏木气息，燃时约 25 分钟。",
+          img: "./hero.webp",
+          pos: "50% 82%",
+          variants: [
+            { label: "京都雪松", color: "#A67C37", price: 280, tint: "rgba(166,124,55,0.1)" },
+            { label: "雨后苔藓", color: "#526352", price: 310, tint: "rgba(82,99,82,0.14)" }
+          ]
+        },
+        {
+          id: "obj-08",
+          code: "OBJ-08",
+          name: "磨砂玻璃冷杉香氛蜡烛",
+          category: "香氛",
+          spec: "天然大豆椰子蜡 · 220g · 燃时 50h",
+          origin: "法国格拉斯调香 · 上海灌装",
+          dims: "Ø 82 × H 95 mm",
+          desc: "杯身采用与台灯同源的酸蚀磨砂玻璃，燃尽后可作水杯或花器二次使用。",
+          img: "./feature.webp",
+          pos: "64% 66%",
+          variants: [
+            { label: "冷杉琥珀", color: "#7B6148", price: 340, tint: "rgba(123,97,72,0.12)" },
+            { label: "白茶无花果", color: "#DCE0D9", price: 360, tint: "rgba(220,224,217,0.12)" }
+          ]
+        }
+      ];
+
+      // Pure in-memory state (sandbox safe)
+      const state = {
+        category: "全部",
+        selectedVariants: {
+          "obj-01": 1,
+          "obj-02": 0,
+          "obj-03": 0,
+          "obj-04": 0,
+          "obj-05": 0,
+          "obj-06": 0,
+          "obj-07": 0,
+          "obj-08": 0
+        },
+        cart: [
+          { itemId: "obj-01", variantIdx: 1, qty: 1 }
+        ],
+        qvItemId: null
+      };
+
+      const productGrid = document.getElementById("productGrid");
+      const headerCartCount = document.getElementById("headerCartCount");
+      const cartDrawer = document.getElementById("cartDrawer");
+      const drawerBackdrop = document.getElementById("drawerBackdrop");
+      const cartItemsWrap = document.getElementById("cartItemsWrap");
+      const shippingMsg = document.getElementById("shippingMsg");
+      const shippingPct = document.getElementById("shippingPct");
+      const shippingFill = document.getElementById("shippingFill");
+      const subtotalText = document.getElementById("subtotalText");
+      const freightText = document.getElementById("freightText");
+      const grandTotalText = document.getElementById("grandTotalText");
+      const checkoutSubmitBtn = document.getElementById("checkoutSubmitBtn");
+      const checkoutForm = document.getElementById("checkoutForm");
+      const checkoutError = document.getElementById("checkoutError");
+      const qvModal = document.getElementById("qvModal");
+      const orderModal = document.getElementById("orderModal");
+      const toastEl = document.getElementById("toast");
+
+      let toastTimer = null;
+
+      function showToast(text) {
+        toastEl.textContent = text;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2000);
+      }
+
+      function getItem(id) {
+        return ITEMS.find((i) => i.id === id);
+      }
+
+      function addToCart(itemId, variantIdx) {
+        const item = getItem(itemId);
+        if (!item) return;
+        const vIdx = typeof variantIdx === "number" ? variantIdx : (state.selectedVariants[itemId] || 0);
+        const existing = state.cart.find((c) => c.itemId === itemId && c.variantIdx === vIdx);
+        if (existing) {
+          existing.qty += 1;
+        } else {
+          state.cart.push({ itemId, variantIdx: vIdx, qty: 1 });
+        }
+        renderCart();
+        showToast("已加入购物袋：" + item.name + "（" + item.variants[vIdx].label + "）");
+      }
+
+      function renderCatalog() {
+        const list = state.category === "全部"
+          ? ITEMS
+          : ITEMS.filter((i) => i.category === state.category);
+
+        productGrid.innerHTML = list.map((item) => {
+          const vIdx = state.selectedVariants[item.id] || 0;
+          const variant = item.variants[vIdx];
+          return `
+            <article class="product-card">
+              <div>
+                <div class="card-code-row">
+                  <span>${item.code}</span>
+                  <span>${item.category}</span>
+                </div>
+                <div class="card-plate" data-qv-id="${item.id}" role="button" tabindex="0" aria-label="快速预览 ${item.name}">
+                  <img src="${item.img}" alt="${item.name}" style="object-position:${item.pos};">
+                  <div class="plate-tint" style="background:${variant.tint};"></div>
+                  <span class="plate-badge">${variant.label}</span>
+                </div>
+                <h3 class="product-name">${item.name}</h3>
+                <p class="product-spec">${item.spec}</p>
+              </div>
+              <div>
+                <div class="swatch-row">
+                  <div class="swatch-dots">
+                    ${item.variants.map((v, idx) => `
+                      <button
+                        type="button"
+                        class="swatch-dot ${idx === vIdx ? "active" : ""}"
+                        style="background:${v.color};"
+                        data-swatch-item="${item.id}"
+                        data-swatch-idx="${idx}"
+                        title="${v.label} ¥${v.price}"
+                        aria-label="选择${v.label}">
+                      </button>
+                    `).join("")}
+                  </div>
+                  <span class="variant-label">${variant.label}</span>
+                </div>
+                <div class="card-bottom">
+                  <span class="product-price tabular">¥${variant.price.toLocaleString("zh-CN")}</span>
+                  <div class="card-btns">
+                    <button type="button" class="btn-mini" data-qv-id="${item.id}">预览</button>
+                    <button type="button" class="btn-mini-primary" data-add-item="${item.id}">+ 购入</button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      function openQuickView(itemId) {
+        const item = getItem(itemId);
+        if (!item) return;
+        state.qvItemId = itemId;
+        renderQuickView();
+        qvModal.classList.add("open");
+      }
+
+      function renderQuickView() {
+        const item = getItem(state.qvItemId);
+        if (!item) return;
+        const vIdx = state.selectedVariants[item.id] || 0;
+        const variant = item.variants[vIdx];
+
+        const qvImg = document.getElementById("qvImg");
+        qvImg.src = item.img;
+        qvImg.alt = item.name;
+        qvImg.style.objectPosition = item.pos;
+        document.getElementById("qvCode").textContent = item.code + " · " + item.category;
+        document.getElementById("qvTitle").textContent = item.name;
+        document.getElementById("qvDesc").textContent = item.desc;
+        document.getElementById("qvMeta").innerHTML = `
+          <div><strong>产地工坊：</strong>${item.origin}</div>
+          <div><strong>器物规格：</strong>${item.spec}</div>
+          <div><strong>尺寸参数：</strong><span class="tabular">${item.dims}</span></div>
+        `;
+        document.getElementById("qvVariantLabel").textContent = variant.label;
+        document.getElementById("qvPrice").textContent = "¥" + variant.price.toLocaleString("zh-CN");
+
+        document.getElementById("qvSwatches").innerHTML = item.variants.map((v, idx) => `
+          <button
+            type="button"
+            class="swatch-dot ${idx === vIdx ? "active" : ""}"
+            style="background:${v.color};width:22px;height:22px;"
+            data-qv-swatch="${idx}"
+            title="${v.label}">
+          </button>
+        `).join("");
+      }
+
+      function renderCart() {
+        const totalQty = state.cart.reduce((s, c) => s + c.qty, 0);
+        const subtotal = state.cart.reduce((s, c) => {
+          const item = getItem(c.itemId);
+          return s + (item ? item.variants[c.variantIdx].price * c.qty : 0);
+        }, 0);
+
+        headerCartCount.textContent = String(totalQty);
+        checkoutSubmitBtn.disabled = totalQty === 0;
+
+        const pct = Math.min(100, Math.round((subtotal / FREE_SHIPPING_THRESHOLD) * 100));
+        shippingFill.style.width = pct + "%";
+        shippingPct.textContent = pct + "%";
+        if (subtotal >= FREE_SHIPPING_THRESHOLD) {
+          shippingMsg.textContent = "已享满 ¥680 顺丰保价包邮礼遇";
+        } else {
+          const diff = FREE_SHIPPING_THRESHOLD - subtotal;
+          shippingMsg.textContent = "再购 ¥" + diff + " 即可享顺丰保价包邮";
+        }
+
+        const freight = subtotal === 0 || subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : 18;
+        subtotalText.textContent = "¥" + subtotal.toLocaleString("zh-CN");
+        freightText.textContent = freight === 0 ? "免运费" : "¥" + freight;
+        grandTotalText.textContent = "¥" + (subtotal + freight).toLocaleString("zh-CN");
+
+        if (state.cart.length === 0) {
+          cartItemsWrap.innerHTML = `<p style="padding:36px 0;text-align:center;color:var(--ink-muted);font-size:0.88rem;">购物袋暂无器物，可在目录中自由挑选。</p>`;
+          return;
+        }
+
+        cartItemsWrap.innerHTML = state.cart.map((c, idx) => {
+          const item = getItem(c.itemId);
+          const v = item.variants[c.variantIdx];
+          return `
+            <div class="bag-row">
+              <div>
+                <div class="bag-name">${item.name}</div>
+                <div class="bag-variant tabular">${v.label} · ¥${v.price.toLocaleString("zh-CN")}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="qty-box">
+                  <button type="button" data-cart-idx="${idx}" data-delta="-1" aria-label="减少">−</button>
+                  <span class="tabular">${c.qty}</span>
+                  <button type="button" data-cart-idx="${idx}" data-delta="1" aria-label="增加">+</button>
+                </div>
+                <button type="button" data-cart-del="${idx}" style="font-size:0.74rem;color:var(--ink-soft);text-decoration:underline;">移除</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      function openCart() {
+        cartDrawer.classList.add("open");
+        drawerBackdrop.classList.add("open");
+        checkoutError.textContent = "";
+      }
+
+      function closeCart() {
+        cartDrawer.classList.remove("open");
+        drawerBackdrop.classList.remove("open");
+      }
+
+      // Material swatches in Hero
+      document.querySelectorAll(".mat-swatch").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".mat-swatch").forEach((b) => b.classList.toggle("active", b === btn));
+          document.getElementById("materialCode").textContent = btn.getAttribute("data-code");
+          document.getElementById("materialCaption").textContent = btn.getAttribute("data-desc");
+        });
+      });
+
+      // Category tabs
+      document.querySelectorAll(".cat-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.category = btn.getAttribute("data-cat");
+          document.querySelectorAll(".cat-tab").forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          renderCatalog();
+        });
+      });
+
+      // Product grid delegation
+      productGrid.addEventListener("click", (e) => {
+        const swatch = e.target.closest("[data-swatch-item]");
+        if (swatch) {
+          const id = swatch.getAttribute("data-swatch-item");
+          const idx = Number(swatch.getAttribute("data-swatch-idx"));
+          state.selectedVariants[id] = idx;
+          renderCatalog();
+          return;
+        }
+        const addBtn = e.target.closest("[data-add-item]");
+        if (addBtn) {
+          addToCart(addBtn.getAttribute("data-add-item"));
+          return;
+        }
+        const qvBtn = e.target.closest("[data-qv-id]");
+        if (qvBtn) {
+          openQuickView(qvBtn.getAttribute("data-qv-id"));
+        }
+      });
+
+      // Featured lamp triggers
+      document.getElementById("previewFeaturedLamp").addEventListener("click", () => openQuickView("obj-03"));
+      document.getElementById("addFeaturedLamp").addEventListener("click", () => addToCart("obj-03", 0));
+
+      // Quick view interactions
+      document.getElementById("qvSwatches").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-qv-swatch]");
+        if (!btn || !state.qvItemId) return;
+        state.selectedVariants[state.qvItemId] = Number(btn.getAttribute("data-qv-swatch"));
+        renderQuickView();
+        renderCatalog();
+      });
+
+      document.getElementById("qvAddBtn").addEventListener("click", () => {
+        if (!state.qvItemId) return;
+        addToCart(state.qvItemId);
+        qvModal.classList.remove("open");
+      });
+
+      document.getElementById("closeQvBtn").addEventListener("click", () => qvModal.classList.remove("open"));
+      qvModal.addEventListener("click", (e) => {
+        if (e.target === qvModal) qvModal.classList.remove("open");
+      });
+
+      // Cart drawer interactions
+      document.getElementById("openCartBtn").addEventListener("click", openCart);
+      document.getElementById("closeCartBtn").addEventListener("click", closeCart);
+      drawerBackdrop.addEventListener("click", closeCart);
+
+      cartItemsWrap.addEventListener("click", (e) => {
+        const qtyBtn = e.target.closest("[data-cart-idx]");
+        if (qtyBtn) {
+          const idx = Number(qtyBtn.getAttribute("data-cart-idx"));
+          const delta = Number(qtyBtn.getAttribute("data-delta"));
+          state.cart[idx].qty += delta;
+          if (state.cart[idx].qty <= 0) state.cart.splice(idx, 1);
+          renderCart();
+          return;
+        }
+        const delBtn = e.target.closest("[data-cart-del]");
+        if (delBtn) {
+          state.cart.splice(Number(delBtn.getAttribute("data-cart-del")), 1);
+          renderCart();
+        }
+      });
+
+      // Checkout submit
+      checkoutForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (state.cart.length === 0) return;
+
+        const name = document.getElementById("buyerName").value.trim();
+        const city = document.getElementById("buyerCity").value.trim();
+        if (!name || !city) {
+          checkoutError.textContent = "请完整填写收件人姓名与收件地址。";
+          return;
+        }
+        checkoutError.textContent = "";
+
+        const subtotal = state.cart.reduce((s, c) => s + getItem(c.itemId).variants[c.variantIdx].price * c.qty, 0);
+        const freight = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : 18;
+        const summary = state.cart.map((c) => {
+          const it = getItem(c.itemId);
+          return it.name + "（" + it.variants[c.variantIdx].label + "）×" + c.qty;
+        }).join("；");
+
+        const orderNo = "SW-2026-" + Math.floor(1000 + Math.random() * 8999);
+        document.getElementById("orderNoValue").textContent = orderNo;
+        document.getElementById("orderRows").innerHTML = `
+          <div class="order-row"><span>收件人</span><strong>${escapeHtml(name)}</strong></div>
+          <div class="order-row"><span>配送地址</span><strong>${escapeHtml(city)}</strong></div>
+          <div class="order-row"><span>选品明细</span><strong>${escapeHtml(summary)}</strong></div>
+          <div class="order-row"><span>运费方式</span><strong>${freight === 0 ? "顺丰保价包邮" : "顺丰保价 ¥" + freight}</strong></div>
+          <div class="order-row" style="border-bottom:none;"><span>实付总额</span><strong class="tabular">¥${(subtotal + freight).toLocaleString("zh-CN")}</strong></div>
+        `;
+
+        state.cart = [];
+        checkoutForm.reset();
+        renderCart();
+        closeCart();
+        orderModal.classList.add("open");
+      });
+
+      document.getElementById("closeOrderBtn").addEventListener("click", () => orderModal.classList.remove("open"));
+      orderModal.addEventListener("click", (e) => {
+        if (e.target === orderModal) orderModal.classList.remove("open");
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          qvModal.classList.remove("open");
+          orderModal.classList.remove("open");
+          closeCart();
+        }
+      });
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      renderCatalog();
+      renderCart();
+    })();
+  </script>
+</body>
+</html>
