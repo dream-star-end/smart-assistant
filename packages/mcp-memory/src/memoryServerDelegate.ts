@@ -3,7 +3,16 @@
  * Handlers take the per-connection `McpMemorySession`; they never read `process.env`.
  */
 import { type FanoutTask, aggregateDelegateFanoutResults, normalizeFanoutTasks } from './delegateFanout.js'
-import { normalizeDelegateAgentId, normalizeDelegateGoal, normalizeDelegateModel, parseDelegateAllowSelf, rewriteSelfDelegateErrorForMcp } from './delegateArgs.js'
+import {
+  type DelegateWorkspaceMode,
+  normalizeDelegateAgentId,
+  normalizeDelegateGoal,
+  normalizeDelegateMemberName,
+  normalizeDelegateModel,
+  normalizeDelegateWorkspace,
+  parseDelegateAllowSelf,
+  rewriteSelfDelegateErrorForMcp,
+} from './delegateArgs.js'
 import { delegateResumeIdempotencyKey } from './delegateStartCli.js'
 import { formatDelegateFanoutRunning, resolveCursorFastWaitMs, runCursorDelegateFastPath, type FanoutCursorItem, type FormattedDelegateResult } from './delegateCursorFastPath.js'
 import { formatSendToAgentStart } from './sendToAgent.js'
@@ -63,6 +72,8 @@ export async function handleDelegateTask(s: McpMemorySession, args: {
   toolsets?: string[]
   resumeSessionKey?: string
   allowSelf?: unknown
+  memberName?: unknown
+  workspace?: unknown
 }, deadlineAtMs?: number) {
   const goalNorm = normalizeDelegateGoal(args?.goal, args as Record<string, unknown>)
   if (!goalNorm.ok) return toolError(goalNorm.error)
@@ -70,6 +81,10 @@ export async function handleDelegateTask(s: McpMemorySession, args: {
   if (!agentNorm.ok) return toolError(agentNorm.error)
   const modelNorm = normalizeDelegateModel(args.model)
   if (!modelNorm.ok) return toolError(modelNorm.error)
+  const memberNorm = normalizeDelegateMemberName(args.memberName)
+  if (!memberNorm.ok) return toolError(memberNorm.error)
+  const workspaceNorm = normalizeDelegateWorkspace(args.workspace)
+  if (!workspaceNorm.ok) return toolError(workspaceNorm.error)
   const agentId = agentNorm.agentId || 'main'
   return handleDelegateTaskToAgent(s, agentId, {
     goal: goalNorm.goal,
@@ -79,8 +94,10 @@ export async function handleDelegateTask(s: McpMemorySession, args: {
     toolsets: args.toolsets,
     resumeSessionKey: args.resumeSessionKey,
     model: modelNorm.model,
-    label: agentNorm.agentId || 'main',
+    label: memberNorm.memberName || agentNorm.agentId || 'main',
     allowSelf: parseDelegateAllowSelf(args.allowSelf),
+    memberName: memberNorm.memberName,
+    workspace: workspaceNorm.workspace,
   })
 }
 
@@ -188,9 +205,10 @@ export async function handleRequestReview(s: McpMemorySession, args: {
 async function handleAsyncDelegateTasks(s: McpMemorySession, tasks: FanoutTask[], deadlineAtMs?: number) {
   const items = await Promise.all(
     tasks.map(async (t): Promise<FanoutCursorItem> => {
-      const label = t.agentId || 'main'
+      const targetAgent = t.agentId || 'main'
+      const label = t.memberName || t.agentId || 'main'
       try {
-        const r = await runAsyncDelegateToAgent(s, label, {
+        const r = await runAsyncDelegateToAgent(s, targetAgent, {
           goal: t.goal,
           deadlineAtMs,
           context: t.context,
@@ -200,6 +218,8 @@ async function handleAsyncDelegateTasks(s: McpMemorySession, tasks: FanoutTask[]
           model: t.model,
           label,
           allowSelf: t.allowSelf,
+          memberName: t.memberName,
+          workspace: t.workspace,
         })
         if (r.kind === 'running' || r.kind === 'deferred') {
           return {
@@ -255,6 +275,8 @@ async function runAsyncDelegateToAgent(
     reviewMode?: string
     label: string
     allowSelf?: boolean
+    memberName?: string
+    workspace?: DelegateWorkspaceMode
   },
 ): Promise<FormattedDelegateResult> {
   const sourceAgent = s.ctx.env.OPENCLAUDE_AGENT_ID || 'unknown'
@@ -275,6 +297,8 @@ async function runAsyncDelegateToAgent(
     toolsets: args.toolsets,
     async: true,
     ...(args.allowSelf ? { allowSelf: true } : {}),
+    ...(args.memberName ? { memberName: args.memberName } : {}),
+    ...(args.workspace ? { workspace: args.workspace } : {}),
     ...(args.resumeSessionKey ? { resumeSessionKey: args.resumeSessionKey } : {}),
     ...(args.resumeSessionKey
       ? {
@@ -341,6 +365,8 @@ async function handleDelegateTaskToAgent(
     reviewMode?: string
     label: string
     allowSelf?: boolean
+    memberName?: string
+    workspace?: DelegateWorkspaceMode
   },
 ) {
   try {

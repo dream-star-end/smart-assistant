@@ -8,6 +8,7 @@ import {
   buildDelegateStartBody,
   readDelegateContextToken,
   requestReviewArgs,
+  resolveDelegateCliArgs,
   runDelegateStartAndWait,
 } from '../delegateStartCli.js'
 
@@ -178,5 +179,115 @@ describe('delegateStartCli', () => {
   it('request-review no longer silently truncates long drafts (gateway marks truncation)', () => {
     const long = 'a'.repeat(20000)
     assert.equal(requestReviewArgs(long).context?.length, 20000)
+  })
+
+  it('buildDelegateStartBody forwards memberName and workspace without requiring resumeSessionKey', () => {
+    const body = buildDelegateStartBody({
+      agentId: 'coding-assistant',
+      goal: '实现功能',
+      memberName: 'worker-alpha',
+      workspace: 'branch',
+    })
+    assert.equal(body.memberName, 'worker-alpha')
+    assert.equal(body.workspace, 'branch')
+    assert.equal(Object.hasOwn(body, 'resumeSessionKey'), false)
+    assert.equal(Object.hasOwn(body, 'idempotencyKey'), false)
+
+    const plain = buildDelegateStartBody({ agentId: 'main', goal: 'plain' })
+    assert.equal(Object.hasOwn(plain, 'memberName'), false)
+    assert.equal(Object.hasOwn(plain, 'workspace'), false)
+  })
+
+  it('runDelegateStartAndWait surfaces memberName/workspacePath/workspaceBranch in receipt (from done or start)', async () => {
+    const fromDone = await runDelegateStartAndWait({
+      args: { agentId: 'coding-assistant', goal: 'g', memberName: 'worker-a', workspace: 'share' },
+      contextToken: 'tok',
+      pollWaitMs: 20,
+      start: async () => ({
+        statusCode: 200,
+        body: JSON.stringify({ status: 'running', jobId: 'job-done-meta' }),
+      }),
+      waitOnce: async () => ({
+        statusCode: 200,
+        body: JSON.stringify({
+          status: 'done',
+          jobId: 'job-done-meta',
+          httpStatus: 200,
+          ok: true,
+          output: '已完成',
+          memberName: 'worker-a',
+          workspacePath: '/tmp/wt-a',
+          workspaceBranch: 'oc-swarm/worker-a',
+        }),
+      }),
+    })
+    assert.equal(fromDone.exitCode, 0)
+    assert.match(fromDone.stdout, /\[member: worker-a\]/)
+    assert.match(fromDone.stdout, /\[worktree: \/tmp\/wt-a \(branch: oc-swarm\/worker-a\)\]/)
+
+    const fromStartFallback = await runDelegateStartAndWait({
+      args: { agentId: 'coding-assistant', goal: 'g', memberName: 'worker-b', workspace: 'branch' },
+      contextToken: 'tok',
+      pollWaitMs: 20,
+      start: async () => ({
+        statusCode: 200,
+        body: JSON.stringify({
+          status: 'running',
+          jobId: 'job-start-meta',
+          memberName: 'worker-b',
+          workspacePath: '/tmp/wt-b',
+          workspaceBranch: 'oc-swarm/worker-b',
+        }),
+      }),
+      waitOnce: async () => ({
+        statusCode: 200,
+        body: JSON.stringify({
+          status: 'done',
+          jobId: 'job-start-meta',
+          httpStatus: 200,
+          ok: true,
+          output: '已完成2',
+        }),
+      }),
+    })
+    assert.equal(fromStartFallback.exitCode, 0)
+    assert.match(fromStartFallback.stdout, /\[member: worker-b\]/)
+    assert.match(fromStartFallback.stdout, /\[worktree: \/tmp\/wt-b \(branch: oc-swarm\/worker-b\)\]/)
+  })
+
+  it('resolveDelegateCliArgs validates and forwards --member-name and --workspace', () => {
+    const ok = resolveDelegateCliArgs({
+      goal: '跑单测',
+      callerAgentId: 'main',
+      flags: {
+        'agent-id': 'coding-assistant',
+        'member-name': ' CLI-Worker ',
+        workspace: 'share',
+      },
+    })
+    assert.equal(ok.ok, true)
+    if (!ok.ok) return
+    assert.equal(ok.args.agentId, 'coding-assistant')
+    assert.equal(ok.args.memberName, 'cli-worker')
+    assert.equal(ok.args.workspace, 'share')
+    const body = buildDelegateStartBody(ok.args)
+    assert.equal(body.memberName, 'cli-worker')
+    assert.equal(body.workspace, 'share')
+
+    const badMember = resolveDelegateCliArgs({
+      goal: 'x',
+      callerAgentId: 'main',
+      flags: { 'agent-id': 'coding-assistant', 'member-name': 'coordinator' },
+    })
+    assert.equal(badMember.ok, false)
+    if (!badMember.ok) assert.match(badMember.error, /保留名/)
+
+    const badWs = resolveDelegateCliArgs({
+      goal: 'x',
+      callerAgentId: 'main',
+      flags: { 'agent-id': 'coding-assistant', workspace: 'bogus' },
+    })
+    assert.equal(badWs.ok, false)
+    if (!badWs.ok) assert.match(badWs.error, /workspace 无效/)
   })
 })

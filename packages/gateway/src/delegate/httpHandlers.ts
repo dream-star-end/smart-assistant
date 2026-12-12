@@ -24,6 +24,12 @@ import {
   type DelegateRuntimeHost,
   type DelegateTaskResult,
 } from './runtimeTypes.js'
+import {
+  lookupNamedDelegateBinding,
+  normalizeDelegateMemberName,
+  normalizeDelegateWorkspaceMode,
+  type DelegateWorkspaceMode,
+} from './swarmProjection.js'
 
 interface ParsedDelegateBody {
   goal?: unknown
@@ -41,6 +47,8 @@ interface ParsedDelegateBody {
   callbackOnComplete?: unknown
   streamProgress?: unknown
   reviewMode?: unknown
+  memberName?: unknown
+  workspace?: unknown
 }
 
 async function parseAndValidateDelegateBody(
@@ -50,7 +58,13 @@ async function parseAndValidateDelegateBody(
   res: ServerResponse,
   targetAgentId: string,
   taskboardControl?: TaskboardRunControl,
-): Promise<{ parsed: ParsedDelegateBody; goal: string; model?: string } | null> {
+): Promise<{
+  parsed: ParsedDelegateBody
+  goal: string
+  model?: string
+  memberName?: string
+  workspaceMode?: DelegateWorkspaceMode
+} | null> {
   const body = await deps.readTaskboardDelegateBody(
     req,
     (request) => host.readBody(request),
@@ -99,7 +113,11 @@ async function parseAndValidateDelegateBody(
       return null
     }
   }
-  return { parsed, goal: String(parsed.goal), model: modelNorm.model }
+  const memberNorm = normalizeDelegateMemberName(parsed.memberName)
+  if (!memberNorm.ok) { host.sendError(res, 400, memberNorm.error); return null }
+  const workspaceNorm = normalizeDelegateWorkspaceMode(parsed.workspace)
+  if (!workspaceNorm.ok) { host.sendError(res, 400, workspaceNorm.error); return null }
+  return { parsed, goal: String(parsed.goal), model: modelNorm.model, memberName: memberNorm.memberName, workspaceMode: workspaceNorm.workspace }
 }
 
 interface ResolvedDelegateAuth {
@@ -195,6 +213,8 @@ function preflightResumeAndBuildInput(
     targetAgentId: string
     goal: string
     model?: string
+    memberName?: string
+    workspaceMode?: DelegateWorkspaceMode
     parsed: ParsedDelegateBody
     auth: ResolvedDelegateAuth
     parentTraceId?: string
@@ -207,18 +227,23 @@ function preflightResumeAndBuildInput(
   callbackTarget?: { sessionKey: string; userId?: string }
   idempotencyKey?: string
 } | null {
-  const { targetAgentId, goal, model, parsed, auth, parentTraceId, taskboardControl } = opts
+  const { targetAgentId, goal, model, memberName, workspaceMode, parsed, auth, parentTraceId, taskboardControl } = opts
   const idempotencyKey = parseDelegateIdempotencyKey(parsed, req.headers)
   const registry = (host._delegateResume ??= deps.createDelegateResumeRegistry())
-  const resume = registry.preflight({
-    resumeSessionKey: typeof parsed.resumeSessionKey === 'string' ? parsed.resumeSessionKey : undefined,
-    parentSessionKey: auth.parentSessionKey,
-    targetAgentId,
-    sourceAgent: auth.sourceAgentId || 'system',
-    idempotencyKey,
-    identityProjection: auth.identityProjection,
-  })
+  const explicitResumeKey = typeof parsed.resumeSessionKey === 'string' && parsed.resumeSessionKey.trim() ? parsed.resumeSessionKey : undefined
+  const named = !explicitResumeKey && memberName ? lookupNamedDelegateBinding(auth.parentSessionKey, memberName) : null
+  const autoResumeKey =
+    named && named.targetAgentId === targetAgentId && (!model || named.model === model) ? named.sessionKey : undefined
+  const basePreflight = {
+    parentSessionKey: auth.parentSessionKey, targetAgentId,
+    sourceAgent: auth.sourceAgentId || 'system', idempotencyKey, identityProjection: auth.identityProjection,
+  }
+  let resume = registry.preflight({ ...basePreflight, resumeSessionKey: explicitResumeKey ?? autoResumeKey })
   host._forgetEvictedDelegateResumes(resume.evictedKeys)
+  if (!resume.ok && !explicitResumeKey && autoResumeKey && resume.httpStatus === 400) {
+    resume = registry.preflight(basePreflight)
+    host._forgetEvictedDelegateResumes(resume.evictedKeys)
+  }
   if (!resume.ok) {
     host.sendError(res, resume.httpStatus, resume.message)
     return null
@@ -260,6 +285,8 @@ function preflightResumeAndBuildInput(
     depth: auth.depth,
     effort: auth.effort,
     model,
+    ...(memberName ? { memberName } : {}),
+    ...(workspaceMode ? { workspaceMode } : {}),
     ...(typeof parsed.reviewMode === 'string' ? { reviewMode: parsed.reviewMode } : {}),
     sessionKey: resume.sessionKey,
     resumable: true,
@@ -532,6 +559,8 @@ export async function handleDelegateTaskOp(
       targetAgentId,
       goal: validated.goal,
       model: validated.model,
+      memberName: validated.memberName,
+      workspaceMode: validated.workspaceMode,
       parsed: validated.parsed,
       auth,
       parentTraceId: entryContext?.traceId,

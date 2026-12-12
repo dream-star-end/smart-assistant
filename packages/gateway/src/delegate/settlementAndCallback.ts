@@ -31,6 +31,10 @@ import {
   governDelegateTranscript,
   isRoundtableDelegateInput,
 } from './settlementTapeBudget.js'
+import {
+  finishProjectedDelegateMember,
+  recordNamedDelegateBinding,
+} from './swarmProjection.js'
 
 type ExternalTerminalCode =
   | 'USER_CANCELLED'
@@ -573,6 +577,43 @@ export async function emitAndBuildCompletedDelegateResult(
     })
     return { costUsd: null, costImprecise: true }
   })
+  const actualModel = session.runner.model || session.model || undefined
+  const tokensIn = computeTokenDelta(session.totalInputTokens, opts.ownBaseline?.input)
+  const tokensOut = computeTokenDelta(session.totalOutputTokens, opts.ownBaseline?.output)
+  const costUsd = counterRegressed ? null : priced.costUsd
+  const projectionParentKey =
+    input.parentSessionKey ?? delegateParent?.sessionKey ?? progressRouting?.target?.sessionKey
+  const isolatedWorkspacePath =
+    input.workspaceMode && input.workspaceMode !== 'inherit' ? input.workspaceCwd : undefined
+  const workspaceBranch =
+    input.workspaceMode && input.workspaceMode !== 'inherit' ? input.workspaceBranch : undefined
+  if (projectionParentKey) {
+    finishProjectedDelegateMember({
+      parentSessionKey: projectionParentKey,
+      runId: progressCtx.progressRunId,
+      ok: !outcome.error,
+      output: outcome.output.trim(),
+      error: outcome.error || undefined,
+      cancelled: outcome.cancelled,
+      actualModel,
+      tokensIn,
+      tokensOut,
+      costUsd,
+      workspacePath: isolatedWorkspacePath,
+      workspaceBranch,
+    })
+    if (input.memberName) {
+      recordNamedDelegateBinding(projectionParentKey, {
+        memberName: input.memberName,
+        sessionKey,
+        targetAgentId: input.targetAgentId,
+        model: input.model ?? actualModel,
+        workspaceMode: input.workspaceMode,
+        workspacePath: isolatedWorkspacePath,
+        workspaceBranch,
+      })
+    }
+  }
   return {
     kind: 'completed',
     ok: !outcome.error,
@@ -580,12 +621,15 @@ export async function emitAndBuildCompletedDelegateResult(
     error: outcome.error || undefined,
     timedOut: outcome.timedOut,
     cancelled: outcome.cancelled,
-    actualModel: session.runner.model || session.model || undefined,
+    actualModel,
     runId: progressCtx.progressRunId,
     verdict: outcome.verdict,
-    tokensIn: computeTokenDelta(session.totalInputTokens, opts.ownBaseline?.input),
-    tokensOut: computeTokenDelta(session.totalOutputTokens, opts.ownBaseline?.output),
-    costUsd: counterRegressed ? null : priced.costUsd,
+    tokensIn,
+    tokensOut,
+    costUsd,
     costImprecise: priced.costImprecise || opts.ownBaseline?.imprecise,
+    ...(input.memberName ? { memberName: input.memberName } : {}),
+    ...(isolatedWorkspacePath ? { workspacePath: isolatedWorkspacePath } : {}),
+    ...(workspaceBranch ? { workspaceBranch } : {}),
   }
 }

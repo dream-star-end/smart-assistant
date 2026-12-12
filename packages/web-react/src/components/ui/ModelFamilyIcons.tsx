@@ -21,7 +21,7 @@ const FAMILY_RULES: ReadonlyArray<readonly [ModelFamilyKind, RegExp]> = [
   ["gpt", /\bgpt\b|gpt-|openai|chatgpt|\bo[134](?:-mini|-pro|-preview)?\b|codex/i],
   ["grok", /grok|\bxai\b|x-ai/i],
   ["deepseek", /deepseek|\bds[-_ ]?[vr]\d/i],
-  ["kimi", /kimi|moonshot/i],
+  ["kimi", /kimi|moonshot|\bk3(?:\.\d+)?(?:-(?:pro|256k))?\b/i],
   ["qwen", /qwen|qwq|tongyi|千问|通义/i],
   ["glm", /\bglm\b|glm-|chatglm|zhipu|智谱/i],
   ["minimax", /minimax|abab/i],

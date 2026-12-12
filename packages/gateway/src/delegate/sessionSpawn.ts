@@ -53,6 +53,7 @@ export function resolveDelegateParentOp(
     workspaceMode: parent.workspaceMode,
     billingParentTurnKey: parent._billingParentTurnKey ?? parent._currentTurnKey,
     platformGoal: parent._platformGoal,
+    ...(parent.workspaceCwd ? { workspaceCwd: parent.workspaceCwd } : {}),
     ...(args.taskboardControl
       ? { workspaceCwd: parent.workspaceCwd, projectId: parent.projectId, frozenProjectContext: parent.frozenProjectContext }
       : {}),

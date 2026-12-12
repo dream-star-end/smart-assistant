@@ -253,16 +253,54 @@ export function truncateDelegateLeaderResult(
   return `${head}${note}${tail}`
 }
 
+export type DelegateMeta = {
+  memberName?: string
+  workspacePath?: string
+  workspaceBranch?: string
+}
+
+function nonEmptyString(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+}
+
+export function extractDelegateMeta(data: Record<string, unknown> | null | undefined): DelegateMeta {
+  if (!data) return {}
+  return {
+    memberName: nonEmptyString(data.memberName),
+    workspacePath: nonEmptyString(data.workspacePath),
+    workspaceBranch: nonEmptyString(data.workspaceBranch),
+  }
+}
+
+export function formatDelegateMetaTags(meta?: DelegateMeta): string {
+  if (!meta) return ''
+  const parts: string[] = []
+  if (meta.memberName) parts.push(`[member: ${meta.memberName}]`)
+  if (meta.workspacePath) {
+    parts.push(
+      meta.workspaceBranch
+        ? `[worktree: ${meta.workspacePath} (branch: ${meta.workspaceBranch})]`
+        : `[worktree: ${meta.workspacePath}]`,
+    )
+  } else if (meta.workspaceBranch) {
+    parts.push(`[branch: ${meta.workspaceBranch}]`)
+  }
+  return parts.join(' ')
+}
+
 export function formatDelegateSuccess(
   label: string,
   output: string,
   sessionKey?: string,
   maxChars?: number,
+  meta?: DelegateMeta,
 ): string {
   const shown = output
     ? truncateDelegateLeaderResult(output, resolveLeaderResultMax(maxChars))
     : '(无输出)'
-  const body = `✅ 委派完成 (agent: ${label})\n\n${shown}`
+  const tags = formatDelegateMetaTags(meta)
+  const header = tags ? `✅ 委派完成 (agent: ${label}) ${tags}` : `✅ 委派完成 (agent: ${label})`
+  const body = `${header}\n\n${shown}`
   if (!sessionKey) return body
   return `${body}\n\nsessionKey=${sessionKey}\n下次同一成员续跑请传 resumeSessionKey。`
 }
@@ -272,11 +310,14 @@ export function formatDelegateRunning(
   label: string,
   goal?: string,
   sessionKey?: string,
+  meta?: DelegateMeta,
 ): string {
   const goalBit = goal ? `, goal: ${goal}` : ''
   const keyBit = sessionKey ? ` sessionKey=${sessionKey}` : ''
+  const tags = formatDelegateMetaTags(meta)
+  const tagBit = tags ? ` ${tags}` : ''
   return [
-    `子任务仍在运行 (agent: ${label}${goalBit})。status=running jobId=${jobId}${keyBit}`,
+    `子任务仍在运行 (agent: ${label}${goalBit})${tagBit}。status=running jobId=${jobId}${keyBit}`,
     '前台工具等待窗口已结束。子任务会继续运行；请用 Bash 阻塞取回结果，不要结束当前回合、重复委派或轮询 MCP:',
     `  oc-memory delegate-wait ${jobId}`,
   ].join('\n')
@@ -347,6 +388,9 @@ function startHandleFromBody(data: Record<string, unknown>): {
   sessionKey?: string
   parentSessionKey?: string
   parentTurnKey?: string
+  memberName?: string
+  workspacePath?: string
+  workspaceBranch?: string
 } | null {
   const jobId = typeof data.jobId === 'string' ? data.jobId.trim() : ''
   const live = data.status === 'running' || data.status === 'queued'
@@ -363,18 +407,32 @@ function startHandleFromBody(data: Record<string, unknown>): {
     typeof data.parentTurnKey === 'string' && data.parentTurnKey.trim()
       ? data.parentTurnKey.trim()
       : undefined
+  const meta = extractDelegateMeta(data)
   return {
     jobId,
     ...(sessionKey ? { sessionKey } : {}),
     ...(parentSessionKey ? { parentSessionKey } : {}),
     ...(parentTurnKey ? { parentTurnKey } : {}),
+    ...(meta.memberName ? { memberName: meta.memberName } : {}),
+    ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
+    ...(meta.workspaceBranch ? { workspaceBranch: meta.workspaceBranch } : {}),
   }
 }
 
 export function interpretDelegateStartBody(
   statusCode: number,
   raw: string,
-): { jobId: string; sessionKey?: string; parentSessionKey?: string; parentTurnKey?: string } | { error: string } {
+):
+  | {
+      jobId: string
+      sessionKey?: string
+      parentSessionKey?: string
+      parentTurnKey?: string
+      memberName?: string
+      workspacePath?: string
+      workspaceBranch?: string
+    }
+  | { error: string } {
   const data = parseJsonObject(raw)
   if (data) {
     const handle = startHandleFromBody(data)
@@ -459,26 +517,29 @@ export function formatDelegateHttpResult(
   maxChars?: number,
 ): FormattedDelegateResult {
   const max = resolveLeaderResultMax(maxChars)
+  const meta = extractDelegateMeta(data)
+  const tags = formatDelegateMetaTags(meta)
+  const errTagSuffix = tags ? ` ${tags}` : ''
   if (httpStatus < 200 || httpStatus >= 300) {
     const err = typeof data.error === 'string' ? data.error : JSON.stringify(data)
-    return { kind: 'error', text: `委派失败: ${truncateDelegateLeaderResult(err, max)}` }
+    return { kind: 'error', text: `委派失败: ${truncateDelegateLeaderResult(err, max)}${errTagSuffix}` }
   }
   if (data.error || data.ok === false) {
     const err = String(data.error || data.output || 'unknown error')
-    return { kind: 'error', text: `子 agent 执行出错: ${truncateDelegateLeaderResult(err, max)}` }
+    return { kind: 'error', text: `子 agent 执行出错: ${truncateDelegateLeaderResult(err, max)}${errTagSuffix}` }
   }
   const output = typeof data.output === 'string' ? data.output : ''
   if (looksLikeDelegateApiError(output)) {
     return {
       kind: 'error',
-      text: `子 agent 执行出错: ${truncateDelegateLeaderResult(output, max)}`,
+      text: `子 agent 执行出错: ${truncateDelegateLeaderResult(output, max)}${errTagSuffix}`,
     }
   }
   const sessionKey =
     typeof data.sessionKey === 'string' && data.sessionKey.trim()
       ? data.sessionKey.trim()
       : undefined
-  return { kind: 'ok', text: formatDelegateSuccess(label, output, sessionKey, max) }
+  return { kind: 'ok', text: formatDelegateSuccess(label, output, sessionKey, max, meta) }
 }
 
 export type CursorDelegateTransport = {
@@ -523,7 +584,15 @@ export async function runCursorDelegateFastPath(
       }
       if (view.kind === 'expired') return { kind: 'error', text: `委派失败: ${view.error}` }
       if (view.kind === 'error' && waited.statusCode < 500) return { kind: 'error', text: view.error }
-      if (view.kind === 'result') return formatDelegateHttpResult(view.httpStatus, view.body, opts.label)
+      if (view.kind === 'result') {
+        const mergedBody = {
+          ...(start.memberName ? { memberName: start.memberName } : {}),
+          ...(start.workspacePath ? { workspacePath: start.workspacePath } : {}),
+          ...(start.workspaceBranch ? { workspaceBranch: start.workspaceBranch } : {}),
+          ...view.body,
+        }
+        return formatDelegateHttpResult(view.httpStatus, mergedBody, opts.label)
+      }
       // A running/queued round is healthy. Keep the model out of the wait loop.
     } catch (err) {
       if (!isTransientDelegateWaitError(err)) throw err
@@ -534,6 +603,10 @@ export async function runCursorDelegateFastPath(
   return {
     kind: 'running',
     jobId: start.jobId,
-    text: formatDelegateRunning(start.jobId, opts.label, opts.goal, start.sessionKey),
+    text: formatDelegateRunning(start.jobId, opts.label, opts.goal, start.sessionKey, {
+      memberName: start.memberName,
+      workspacePath: start.workspacePath,
+      workspaceBranch: start.workspaceBranch,
+    }),
   }
 }

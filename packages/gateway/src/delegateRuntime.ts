@@ -80,6 +80,12 @@ import {
 } from './delegate/sessionSpawn.js'
 import { executeDelegateTurn } from './delegate/turnExecutor.js'
 import { emitAndBuildCompletedDelegateResult, finalizeDelegateTurnResources } from './delegate/settlementAndCallback.js'
+import {
+  finishProjectedDelegateMember,
+  lookupNamedDelegateBinding,
+  startProjectedDelegateMember,
+} from './delegate/swarmProjection.js'
+import { resolveDelegateWorktree } from './delegate/worktree.js'
 
 export { SYNC_DELEGATE_INLINE_MAX_CHARS, boundSyncDelegateOutput } from './delegate/runtimeTypes.js'
 export type {
@@ -446,6 +452,32 @@ export async function _runDelegateTaskCore(
   const progressTarget = progressRouting?.target ?? null
   const rawDelegateParent = this._resolveDelegateParent({ taskboardControl: input.taskboardControl, parentSessionKey, sourceAgent })
   const delegateParent = mergeDelegateParentBillingKey(rawDelegateParent, launchOwner.turnKey)
+  const projectionParentKey = parentSessionKey ?? delegateParent?.sessionKey ?? progressTarget?.sessionKey
+  const existingNamedBinding = input.memberName
+    ? lookupNamedDelegateBinding(projectionParentKey, input.memberName)
+    : null
+  if (input.workspaceMode || existingNamedBinding?.workspacePath) {
+    const baseCwd = input.workspaceCwd ?? delegateParent?.workspaceCwd ?? process.cwd()
+    try {
+      const wt = resolveDelegateWorktree({
+        requestedWorkspace: input.workspaceMode,
+        baseCwd,
+        parentSessionKey: projectionParentKey,
+        memberName: input.memberName,
+        targetAgentId,
+        existingBinding: existingNamedBinding,
+        log: this.log,
+      })
+      input.workspaceMode = wt.workspaceMode
+      if (wt.workspaceMode !== 'inherit' || wt.reused) {
+        input.workspaceCwd = wt.workspaceCwd
+        input.workspaceBranch = wt.workspaceBranch
+      }
+    } catch (err) {
+      quota.refundMemberQuota()
+      return { kind: 'rejected', httpStatus: 400, message: err instanceof Error ? err.message : String(err) }
+    }
+  }
   const parentClientSessionId = input.taskboardControl?.rootSessionKey ?? resolveDelegateParentClientSessionId({
     progressPeerId: progressTarget?.peerId, parentRepoSessionId: delegateParent?.repoSessionId, parentSessionKey,
   })
@@ -514,11 +546,40 @@ export async function _runDelegateTaskCore(
     session,
     Boolean(input.taskboardControl || input.resumable),
   )
+  if (projectionParentKey) {
+    startProjectedDelegateMember({
+      parentSessionKey: projectionParentKey,
+      runId: progressCtx.progressRunId,
+      memberName: input.memberName,
+      targetAgentId,
+      model:
+        routeBundle.remoteLaneLease?.canonicalModel ??
+        routeBundle.delegateExec?.canonicalModel ??
+        modelRes.requestedModel ??
+        routeBundle.execAgent.model,
+      effort: input.effort,
+      goal,
+      workspaceMode: input.workspaceMode,
+      workspacePath: input.workspaceMode && input.workspaceMode !== 'inherit' ? input.workspaceCwd : undefined,
+      workspaceBranch: input.workspaceBranch,
+    })
+  }
   const execRes = await executeDelegateTurn(this, DELEGATE_RUNTIME_DEPS, {
     input, session, sessionKey, context, isReview, requestedModel: modelRes.requestedModel,
     routeBundle, progressCtx, buffers, detachAncestorActivity,
   })
-  if (execRes.abortedBeforeSubmit) return routeBundle.cancelPreparation()
+  if (execRes.abortedBeforeSubmit) {
+    if (projectionParentKey) {
+      finishProjectedDelegateMember({
+        parentSessionKey: projectionParentKey,
+        runId: progressCtx.progressRunId,
+        ok: false,
+        cancelled: true,
+        error: 'USER_CANCELLED: stopped before model execution',
+      })
+    }
+    return routeBundle.cancelPreparation()
+  }
   await finalizeDelegateTurnResources(this, {
     input, session, sessionKey, routeBundle, buffers, outcome: execRes.outcome,
     slotOpts, refundMemberQuota: quota.refundMemberQuota, detachAncestorActivity, unregister,

@@ -169,6 +169,9 @@ export type DelegateTaskResult =
       costUsd?: number | null
       costImprecise?: boolean
       sessionKey?: string
+      memberName?: string
+      workspacePath?: string
+      workspaceBranch?: string
     }
 
 export interface DelegateRuntimeDeps {
@@ -397,6 +400,9 @@ export function mapDelegateResultToHttp(
       ...(bounded.artifactPath ? { artifactPath: bounded.artifactPath } : {}),
       error: result.error || undefined,
       ...(result.sessionKey ? { sessionKey: result.sessionKey } : {}),
+      ...(result.memberName ? { memberName: result.memberName } : {}),
+      ...(result.workspacePath ? { workspacePath: result.workspacePath } : {}),
+      ...(result.workspaceBranch ? { workspaceBranch: result.workspaceBranch } : {}),
     },
   }
 }

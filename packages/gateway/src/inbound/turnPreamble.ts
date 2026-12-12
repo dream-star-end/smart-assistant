@@ -21,6 +21,10 @@ import {
 import { paths, type AgentDef, type AgentsConfig } from '@openclaude/storage'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import {
+  clearProjectedDelegatesForParent,
+  markParentSessionSwarmActive,
+} from '../delegate/swarmProjection.js'
+import {
   hasLiveCoreAntigravitySwarmWorkers,
   prepareAntigravitySwarmInboundDirective,
 } from '../engine/antigravitySwarmDirective.js'
@@ -505,6 +509,14 @@ export async function prepareSwarmAndTurnPayload(opts: {
   session._localSwarmPlaybookId = swarmCtx.swarmRequested
     ? antigravitySwarmCompactionCtx?.playbookPolicy?.playbookId
     : undefined
+  const isSwarmActive =
+    Boolean(swarmCtx.isAntigravitySwarmActive) || swarmDirectiveResult.mode === 'on'
+  if (sessionKey) {
+    markParentSessionSwarmActive(sessionKey, isSwarmActive)
+    if (!isSwarmActive) {
+      clearProjectedDelegatesForParent(sessionKey)
+    }
+  }
   const remoteCoordinatorReadOnly = Boolean(activeRemoteSwarmRuntime?.isCoordinatorReadOnly(sessionKey))
   const finalText = swarmDirectiveResult.text
   if (swarmDirectiveResult.mode === 'on') {
