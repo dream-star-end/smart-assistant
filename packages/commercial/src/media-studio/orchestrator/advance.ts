@@ -11,16 +11,17 @@ import { type MediaOp, type MediaRequest, defaultModelFor } from '../providers/t
 import { enqueueStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import { type ShotRedo, settleAnnotations } from './annotate.js'
-import { selectProjectMedia } from './mediaSelection.js'
 import { reserveBudget } from './budget.js'
-import { reserveDirectorStep } from './directorBudget.js'
 import { DEFAULT_VARIANT } from './composeJob.js'
 import { type Action, type DQa, type DState, type Dispatch, decide } from './decide.js'
+import { reserveDirectorStep } from './directorBudget.js'
+import { selectProjectMedia } from './mediaSelection.js'
 import { type BibleEntry, biblePrompt, framePrompt, videoPrompt, withAvoid } from './prompts.js'
-import { type StudioQaDeps, qaGates } from './qa.js'
 import { providerPauseMessage } from './providerFailure.js'
+import { type StudioQaDeps, qaGates } from './qa.js'
 
 export interface AdvanceDeps {
+  creative?: import('./creativeRunner.js').CreativeRunner
   pool: Pool
   providers: ProviderRegistry
   /** OCV5-591 A2-1c: the compose sandbox; absent or unconfigured → compose_pending. */
@@ -158,7 +159,7 @@ export async function loadState(
   }
   // A2-1b-1: QA calls count against the in-flight budget like generations.
   const inflight = tasks.rows
-    .filter((t) => t.kind === 'gen' || t.kind === 'qa')
+    .filter((t) => t.kind === 'gen' || t.kind === 'creative' || t.kind === 'qa')
     .reduce((s, t) => s + Number(t.n), 0)
   const settings = project.settings ?? {}
   const narration = settings.narration as { voiceId?: unknown } | null | undefined
@@ -339,7 +340,9 @@ export async function dispatchRequest(
   const ctx = { project: { id: project.id, user_id: project.userId } }
   const user = { id: project.userId }
   const selection = selectProjectMedia(deps.providers, user, d.op, project.settings, {
-    exclude: d.exclude, only: d.only, model: req.model,
+    exclude: d.exclude,
+    only: d.only,
+    model: req.model,
   })
   if (!selection) return 'no_provider'
   const { provider } = selection
@@ -633,8 +636,9 @@ async function apply(
       await appendStudioEvent(client, id, `project.${a.status}`, {
         reason: a.reason ?? null,
         ...(a.providerCode ? { code: a.providerCode } : {}),
-        message:
-          a.providerCode ? providerPauseMessage(a.providerCode) : a.status === 'composing'
+        message: a.providerCode
+          ? providerPauseMessage(a.providerCode)
+          : a.status === 'composing'
             ? '镜头和配音都好了，导演 agent 开始合成成片。'
             : a.reason === 'compose_pending'
               ? '镜头和配音都好了，等待合成（合成沙箱未配置）。'

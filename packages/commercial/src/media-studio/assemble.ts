@@ -1,3 +1,4 @@
+import { makePersonalRunner } from './orchestrator/creativeRunner.js'
 // OCV5-591 media studio — build the browser API deps and the GC tick from config (kept out of
 // index.ts). Off unless OC_STUDIO_ENABLED=1; a failed start leaves the feature off instead of
 // failing master boot.
@@ -29,6 +30,7 @@ export const STUDIO_DEFAULT_ROOT = '/var/lib/openclaude-v5/studio'
 
 /** Services the built-in media providers ride on; each one missing only disables its provider. */
 export interface StudioProviderServices {
+  personalStudio?: boolean
   preCheckRedis?: PreCheckRedis
   museHub?: MuseBridgeHub
   flowHub?: FlowBridgeHub
@@ -124,5 +126,16 @@ export async function createStudioFromConfig(
     void compose
       .sweepStale()
       .catch((err) => log.warn('studio_compose_sweep_failed', { err: err as Error }))
-  return { access, store: new StudioStore(pool), blobs, providers, ...(compose ? { compose } : {}) }
+  const creative =
+    services.personalStudio && services.flowHub
+      ? await makePersonalRunner(services.flowHub, cfg.ELEVENLABS_API_KEY)
+      : undefined
+  return {
+    access,
+    store: new StudioStore(pool),
+    blobs,
+    providers,
+    creative,
+    ...(compose ? { compose } : {}),
+  }
 }

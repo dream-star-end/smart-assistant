@@ -50,6 +50,7 @@ export const STUDIO_BROWSER_PREFIX = '/api/studio'
 export const STUDIO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
 
 export interface StudioHttpDeps {
+  creative?: import('./orchestrator/creativeRunner.js').CreativeRunner
   access: StudioAccess
   store: StudioStore
   blobs: StudioBlobStore
@@ -60,7 +61,9 @@ export interface StudioHttpDeps {
   /** OCV5-591 A2-1c: the compose sandbox (OCV5-588), when OC_STUDIO_FFMPEG_IMAGE_ID is set. */
   compose?: ComposeRunnerLike
   /** Available director models for this user (Grok + flagship static vision fallbacks). */
-  directorModels?: (user: { id: string; role?: string }) => Promise<Array<{ id: string; label: string }>>
+  directorModels?: (user: { id: string; role?: string }) => Promise<
+    Array<{ id: string; label: string }>
+  >
   tracker?: CutoverInFlightTracker
 }
 
@@ -79,7 +82,12 @@ async function describeProvidersResponse(
   const directorModels = studio.directorModels
     ? await studio.directorModels(user).catch(() => undefined)
     : undefined
-  return directorModels ? { ...base, directorModels } : { ...base }
+  const creative = studio.creative?.allowed(user.id) ? studio.creative.capabilities() : undefined
+  return {
+    ...base,
+    ...(directorModels ? { directorModels } : {}),
+    ...(creative ? { creative } : {}),
+  }
 }
 
 const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
@@ -97,7 +105,7 @@ const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const PROJECT_RE = new RegExp(
-  `^/projects/(${UUID})(?:/(pause|resume|cancel|uploads|start|approve|voices|export|annotations|director-messages|flow|flow-apply))?$`,
+  `^/projects/(${UUID})(?:/(pause|resume|cancel|uploads|start|approve|voices|export|annotations|director-messages|flow|flow-apply|creative|creative-place))?$`,
 )
 const TAKE_SELECT_RE = new RegExp(`^/takes/(${UUID})/select$`)
 const VOICE_NARRATION_RE = new RegExp(`^/assets/(${UUID})/narration$`)
@@ -281,7 +289,10 @@ export async function dispatchStudioRoute(
   }
   if (path === '/projects' && method === 'POST') {
     sendJson(res, 201, {
-      project: await studio.store.createProject(uid, projectFields(bodyRecord(await readJsonBody(req)))),
+      project: await studio.store.createProject(
+        uid,
+        projectFields(bodyRecord(await readJsonBody(req))),
+      ),
     })
     return
   }
@@ -430,7 +441,12 @@ export async function dispatchStudioRoute(
     const body = bodyRecord(await readJsonBody(req))
     const { expectedRev, ...fields } = body
     sendJson(res, 200, {
-      project: await studio.store.updateProject(uid, projectId, Number(expectedRev), projectFields(fields)),
+      project: await studio.store.updateProject(
+        uid,
+        projectId,
+        Number(expectedRev),
+        projectFields(fields),
+      ),
     })
     return
   }
@@ -445,11 +461,22 @@ export async function dispatchStudioRoute(
     sendJson(res, 200, { project: updated })
     return
   }
+  if ((action === 'creative' || action === 'creative-place') && method === 'POST') {
+    if (!studio.creative?.allowed(uid) || !studio.orchestrator?.creative) throw notFound()
+    const body = bodyRecord(await readJsonBody(req))
+    sendJson(
+      res,
+      action === 'creative' ? 202 : 200,
+      await studio.orchestrator.creative(uid, projectId, body, action === 'creative-place'),
+    )
+    return
+  }
   if ((action === 'flow' || action === 'flow-apply') && method === 'POST') {
     if (!studio.orchestrator)
       throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'the director agent is not running')
     const body = bodyRecord(await readJsonBody(req))
-    if (action === 'flow') sendJson(res, 202, await studio.orchestrator.generateFlow(uid, projectId, body))
+    if (action === 'flow')
+      sendJson(res, 202, await studio.orchestrator.generateFlow(uid, projectId, body))
     else sendJson(res, 200, await studio.orchestrator.applyFlow(uid, projectId, body))
     return
   }

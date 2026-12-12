@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useBlobUrl } from '../../hooks/useBlobUrl'
+import { tools } from '../../lib/studio/creative'
 import { formatTimecode } from '../../lib/studio/format'
 import {
   type ShotCardModel,
@@ -155,6 +156,18 @@ const Tracks = memo(function Tracks({
           ))}
         </div>
       )}
+      {model.layers?.map((l) => (
+        <div key={l.assetId} className="sw-cut-voice">
+          <button
+            type="button"
+            style={{ left: pct(l.start, total), width: pct(Math.max(0.1, l.end - l.start), total) }}
+            onClick={() => seek(l.start)}
+            title={l.name}
+          >
+            {l.name}
+          </button>
+        </div>
+      ))}
       <button
         type="button"
         className="sw-cut-music"
@@ -322,6 +335,13 @@ function Cut({
     [onTool, pause],
   )
   const hasLines = lines.length > 0
+  const layerRows = model.layers?.length
+    ? {
+        height: 'auto',
+        minHeight: '100%',
+        gridTemplateRows: `18px minmax(28px,1fr) repeat(${model.layers.length + (hasLines ? 1 : 0)},21px) 23px`,
+      }
+    : undefined
   return (
     <section className="studio-cut" data-editing={editing} aria-label="分镜剪辑">
       {editing && (
@@ -335,6 +355,7 @@ function Cut({
                   take={media.get(current) ?? null}
                   clip={clip}
                   cue={cue}
+                  layers={model.layers}
                   music={music}
                   edit={storedEdit(view)}
                   total={total}
@@ -428,8 +449,8 @@ function Cut({
         </div>
         {!folded &&
           (clip ? (
-            <div className="sw-cut-lanes">
-              <div className="sw-cut-labels">
+            <div className="sw-cut-lanes" data-layers={!!model.layers?.length}>
+              <div className="sw-cut-labels" style={layerRows}>
                 <span>
                   <Video size={15} />
                   <span>画面</span>
@@ -440,6 +461,16 @@ function Cut({
                     <span>配音</span>
                   </button>
                 )}
+                {model.layers?.map((l) => (
+                  <button
+                    type="button"
+                    key={l.assetId}
+                    title={l.name}
+                    onClick={() => seek(l.start)}
+                  >
+                    {l.kind === 'ambient' ? '环境音' : tools[l.kind].slice(-2)}
+                  </button>
+                ))}
                 <button type="button" aria-label="配乐" onClick={() => tool('music')}>
                   <Music2 size={15} />
                   <span>配乐</span>
@@ -448,7 +479,7 @@ function Cut({
               <div ref={rail} className="sw-cut-rail">
                 <div
                   className="sw-cut-tracks"
-                  style={{ minWidth: Math.max(260, clips.length * 66) }}
+                  style={{ ...layerRows, minWidth: Math.max(260, clips.length * 66) }}
                 >
                   <Tracks
                     auth={auth}

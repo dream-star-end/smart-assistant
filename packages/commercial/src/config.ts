@@ -862,6 +862,8 @@ export const commercialConfigSchema = z
      * /api/muse-bridge/* with the cert/key below, bypassing the Cloudflare tunnel. Unset = off.
      */
     OC_MUSE_PUBLIC_PORT: positiveInt(65_535),
+    /** Optional: personal Studio, passed only to a confirmed ElevenLabs sound effects job. */
+    ELEVENLABS_API_KEY: z.string().trim().max(512).optional(),
     /** OCV5-1206 Google Flow media bridge. Off unless "1": /api/flow-bridge/* answers 404. */
     OC_FLOW_BRIDGE_ENABLED: z
       .enum(["0", "1"])

@@ -130,6 +130,7 @@ export async function bootstrapMediaAndGoalServices(args: {
     preCheckRedis: args.preCheckRedis,
     museHub,
     flowHub,
+    personalStudio: args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity),
   });
   const sitesService = createSitesFromConfig(args.cfg, getPool());
   const goalStateService = new GoalStateService({
