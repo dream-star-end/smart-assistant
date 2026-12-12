@@ -32,15 +32,25 @@ import {
  * 管理员专属预设(platform-admin-ops)的可见/下发/执行门控共用此单一权威;
  * 任何异常/非法 id 一律 fail-closed 为 false(普通租户物理不可见)。
  */
-export async function isActiveAdminUser(userId: number | bigint | string): Promise<boolean> {
+export async function isActiveAdminUser(
+  userId: number | bigint | string,
+  receivePrefs?: (prefs: unknown) => void,
+): Promise<boolean> {
   const id = String(userId)
   if (!/^[1-9][0-9]{0,18}$/.test(id)) return false
   try {
-    const r = await query<{ ok: number }>(
-      "SELECT 1 AS ok FROM users WHERE id = $1::bigint AND role = 'admin' AND status = 'active' AND deleted_at IS NULL",
+    const activeAdmin = "SELECT 1 AS ok FROM users WHERE id = $1::bigint AND role = 'admin' AND status = 'active' AND deleted_at IS NULL"
+    if (!receivePrefs) return (await query<{ ok: number }>(activeAdmin, [id])).rows.length === 1
+    // Reuse the existing admission query. The active-admin predicate remains
+    // independent of preferences, even for a non-admin or missing prefs row.
+    const r = await query<{ is_admin: boolean; prefs: unknown }>(
+      `SELECT EXISTS (${activeAdmin}) AS is_admin,
+              (SELECT p.prefs FROM user_preferences p WHERE p.user_id = $1::bigint) AS prefs`,
       [id],
     )
-    return r.rows.length === 1
+    const row = r.rows[0]
+    if (row) receivePrefs(row.prefs ?? {})
+    return row?.is_admin === true
   } catch {
     return false
   }

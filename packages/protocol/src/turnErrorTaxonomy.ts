@@ -123,6 +123,8 @@ export const TURN_ERROR_TAXONOMY = {
    * hold again; a manual retry after it is released works. */
   box_capacity_held: { retryable: true, cta: 'retry' },
   service_restart: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true },
+  // Only retry the metadata read locally, never replay a turn without fresh consent.
+  prompt_privacy_unavailable: { retryable: true, cta: 'retry' },
   session_persist_unavailable: { retryable: true, cta: 'retry' },
   /** Soft-deleted conversation. Same-peer retry cannot revive it; restore from
    * the recycle bin (or start a new session) is the only recovery. */

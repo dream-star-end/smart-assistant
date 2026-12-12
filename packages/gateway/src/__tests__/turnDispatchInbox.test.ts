@@ -1682,3 +1682,41 @@ test('OCV5-933 R1 B10: user_failure_code enforces closed finite enum on write an
   const projectedReceipt = buildTurnDispatchReceiptFrame(k, dirtyRow, 120)
   assert.equal('userFailureCode' in projectedReceipt, false)
 })
+
+test('replay-consumed privacy error survives live error frame and durable rejected inbox lookup', async () => {
+  const { buildLeaderSubmitOptions } = await import('../inbound/finalizeInbound.js')
+  const { attachDispatchContext } = await import('../turnDispatchInbox.js')
+  const { PromptPrivacyUnavailableError } = await import('../promptPrivacyPolicy.js')
+  const { _buildEngineErrorFrame } = await import('../turnFrames.js')
+  const ctx = { uid: 'u1', sessionId: 'web-consent', clientMessageId: 'cm-consent', dispatchId: 'd-consent',
+    attemptNo: 1, payloadHash: 'h', billingRequestId: 'b' }
+  const frame = { content: { text: 'hi' } }
+  attachDispatchContext(frame, ctx)
+  const live: string[] = []
+  await runDurableDispatchAdmission({
+    ctx, sendReceipt() {},
+    dispatch: async () => {
+      const opts = buildLeaderSubmitOptions({
+        host: {} as never, frame: frame as never, agent: { id: 'main' } as never, session: {} as never,
+        sessionKey: 'agent:main:webchat:dm:web-consent', turnOpts: { safeClientMessageId: ctx.clientMessageId } as never,
+        teamMode: false, turnReadOnly: false, emitContextRebuilt() {},
+        onLeaderEvent(event) {
+          assert.equal(event.kind, 'error')
+          if (event.kind !== 'error') return
+          const out = _buildEngineErrorFrame({ sessionKey: 'web-consent', channel: 'webchat', peer: { kind: 'dm', id: ctx.sessionId } }, event)
+          live.push(out.code)
+          assert.match(out.message, /隐私设置/)
+        },
+        getTurnOutcome: () => ({ turnErrored: false, leaderFinalCount: 0 }),
+        markReplayTerminalized() {}, settleInboundTurnEndPermissions() {},
+      })
+      opts.replayLifecycle!.onBeforeRelease(new PromptPrivacyUnavailableError())
+      // Same as dispatchInbound after the replay handler consumed the error: resolve, do not rethrow.
+    },
+  })
+  assert.deepEqual(live, ['prompt_privacy_unavailable'])
+  const row = await getTurnDispatchByLogicalKey(ctx.uid, ctx.sessionId, ctx.clientMessageId)
+  assert.equal(row?.state, 'rejected')
+  assert.equal(row?.outcome, 'not_accepted')
+  assert.equal(buildTurnDispatchStateResponse(row).userFailureCode, 'PROMPT_PRIVACY_UNAVAILABLE')
+})

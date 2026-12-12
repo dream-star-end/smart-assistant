@@ -14,6 +14,7 @@ import {
   type DispatchAuthorityPayload,
   type DispatchRequestContent,
   MODEL_AUTHORITY_KEYRING_ENV,
+  PROMPT_PRIVACY_UNAVAILABLE,
   ModelAuthorityError,
   TURN_DISPATCH_STATE_PATH,
   TURN_TAPE_STATE_PATH,
@@ -91,6 +92,13 @@ export interface DispatchTurnContext {
 // ---------------------------------------------------------------------------
 
 const dispatchByFrame = new WeakMap<object, DispatchTurnContext>()
+// Replay-safe delivery consumes the exception before admission's catch. Retain
+// the reason on the verified local identity only, never on a wire field.
+const privacyRejected = new WeakSet<DispatchTurnContext>()
+export function notePrivacyRejection(frame: object): void {
+  const ctx = getDispatchContext(frame)
+  if (ctx) privacyRejected.add(ctx)
+}
 const dispatchReceiptSender = new WeakMap<object, (row: TurnDispatchInboxRow) => void>()
 
 export function attachDispatchContext(frame: object, ctx: DispatchTurnContext): void {
@@ -886,7 +894,7 @@ export async function runDurableDispatchAdmission(input: {
           clientMessageId: ctx.clientMessageId,
         },
         undefined,
-        dispatchFailureCode ?? input.userFailureCode?.(),
+        privacyRejected.has(ctx) ? PROMPT_PRIVACY_UNAVAILABLE : dispatchFailureCode ?? input.userFailureCode?.(),
       )
     } catch (err) {
       input.onOrphanRejectError?.(err)

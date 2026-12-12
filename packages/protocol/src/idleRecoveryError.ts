@@ -8,8 +8,12 @@ export function parseIdleRecoveryPending(code: unknown): number | undefined {
 export function idleRecoveryPendingMessage(minutes: number): string {
   return `正在整理长对话，约 ${minutes} 分钟后可继续。本条消息尚未处理，未计费。`
 }
+export const PROMPT_PRIVACY_UNAVAILABLE = 'PROMPT_PRIVACY_UNAVAILABLE'
+export const PROMPT_PRIVACY_MESSAGE = '暂时无法核验助手隐私设置。这条消息没有发送给模型，未计费。请稍后重试。'
+
 /** Narrow durable pre-start rejection allowlist, shared by container and master. */
 export function canonicalUserFailureCode(code: unknown): string | undefined {
+  if (code === PROMPT_PRIVACY_UNAVAILABLE) return code
   const minutes = parseIdleRecoveryPending(code)
   if (minutes) return `IDLE_RECOVERY_PENDING:${minutes}`
   const attachment = parseAttachmentTotalExceeded(code)

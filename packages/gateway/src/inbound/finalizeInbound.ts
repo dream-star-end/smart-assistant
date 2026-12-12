@@ -17,6 +17,8 @@ import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
 import type { ExternalTurnGuard, PromptQueueExecutionFence } from '../session/types.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { projectCcbExecutionDescriptor } from '../subprocessRunner.js'
+import { PromptPrivacyUnavailableError } from '../promptPrivacyPolicy.js'
+import { notePrivacyRejection } from '../turnDispatchInbox.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
 import type {
   ExtendedInboundMessage,
@@ -58,6 +60,7 @@ export interface FailoverReplayControl {
 }
 
 function buildReplayLifecycle(opts: {
+  frame: ExtendedInboundMessage
   host: InboundDispatchHost
   session: AgentSession
   sessionKey: string
@@ -82,7 +85,12 @@ function buildReplayLifecycle(opts: {
     }
     const detail =
       unhandledError instanceof Error ? unhandledError.message : String(unhandledError)
-    opts.onLeaderEvent({ kind: 'error', error: detail })
+    if (unhandledError instanceof PromptPrivacyUnavailableError) {
+      notePrivacyRejection(opts.frame)
+      opts.onLeaderEvent({ kind: 'error', error: detail, errorCode: 'prompt_privacy_unavailable' })
+    } else {
+      opts.onLeaderEvent({ kind: 'error', error: detail })
+    }
     opts.markReplayTerminalized()
   }
   const closeRing = () => {
@@ -266,6 +274,7 @@ export function buildLeaderSubmitOptions(opts: {
     ...(turnOpts.safeClientMessageId
       ? {
           replayLifecycle: buildReplayLifecycle({
+            frame,
             host: opts.host,
             session: opts.session,
             sessionKey: opts.sessionKey,

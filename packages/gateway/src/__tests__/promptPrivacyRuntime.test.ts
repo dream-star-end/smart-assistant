@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 process.env.OPENCLAUDE_HOME = mkdtempSync(join(tmpdir(), 'oc-privacy-boundary-proof-'))
-const { withFreshPromptPrivacy } = await import('../promptPrivacyRuntime.js')
+const { withFreshPromptPrivacy, prepareRunnerPromptPrivacy } = await import('../promptPrivacyRuntime.js')
 const { promptPrivacyFingerprint } = await import('../promptPrivacyPolicy.js')
 const on: PromptPrivacyPolicy = { schemaVersion: 1, profile: { nickname: 'fixture-only', sessionId: 'scope-a' } }
 const off: PromptPrivacyPolicy = { schemaVersion: 1, profile: null }
@@ -76,6 +76,43 @@ test('each operation checks fresh consent; failure does not claim completion or 
     await assert.rejects(withFreshPromptPrivacy(runner, 'scope-a', async () => { effects++ }), /尚未生效/)
     assert.equal(effects, 0)
     assert.equal(runner.desired, undefined)
+    assert.equal(hits(), 3, 'one success and exactly two unavailable reads, no operation retry')
+  })
+})
+
+test('only matching proof reuses a name; revoke, rename, unavailable and cross-session never restore stale data', async () => {
+  await withMaster(async (set, hits) => {
+    const runner = fixture()
+    const proof = (policy: PromptPrivacyPolicy) => ({
+      scope: 'webchat:scope-a', privacy: policy.profile ? promptPrivacyFingerprint(policy, 'scope-a') : false as const,
+      intelligentUi: false as const,
+    })
+    const check = (p: PromptPrivacyPolicy) => prepareRunnerPromptPrivacy(runner, 'scope-a', undefined, proof(p))
+    set(on)
+    assert.equal(await check(on), false)
+    runner.clearPromptPrivacy()
+    assert.equal(await check(on), false)
+    assert.deepEqual(runner.desired, on)
+    assert.equal(hits(), 1)
+    const renamed = { schemaVersion: 1 as const, profile: { nickname: '小林', sessionId: 'scope-a' } }
+    set(renamed)
+    assert.equal(await check(renamed), true)
+    assert.deepEqual(runner.desired, renamed)
+    runner.promptPolicyFingerprint = promptPrivacyFingerprint(renamed, 'scope-a')
+    assert.equal(await check(off), true)
+    assert.deepEqual(runner.desired, off)
     assert.equal(hits(), 2)
+    set(null)
+    assert.equal(await check(renamed), true)
+    assert.deepEqual(runner.desired, off)
+    assert.equal(hits(), 4)
+    set(on)
+    await check(renamed) // changed during the read
+    assert.deepEqual(runner.desired, off)
+    await check(on)
+    const other = fixture()
+    await prepareRunnerPromptPrivacy(other, 'scope-b', undefined, proof(on))
+    assert.deepEqual(other.desired, off)
+    assert.equal(hits(), 7)
   })
 })

@@ -272,7 +272,7 @@ async function makeLeaseMasterFixture(t: TestContext, status: 403 | 409) {
       const url = new URL(req.url ?? '', 'http://fixture');
       if (url.pathname === PLATFORM_PROMPT_SLOTS_PATH) {
         assert.equal(req.method, 'GET');
-        assert.deepEqual([...url.searchParams], [['sessionId', 'engine-peer']]);
+        assert.deepEqual([...url.searchParams], [['privacyOnly', '1'], ['sessionId', 'engine-peer']]);
         privacyReads++;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ slots: [], promptPolicy: { schemaVersion: 1, profile: null } }));

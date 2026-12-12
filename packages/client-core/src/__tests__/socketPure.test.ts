@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { errorPresentation, isDispatchLostCode } from "../chat/render";
 import { createSession } from "../chat/model";
 import {
   messageAttemptIdempotencyKey,
@@ -92,4 +93,16 @@ describe("migrated chat/socket/* pure modules (zero DOM)", () => {
       setRuntimeEnv(null);
     }
   });
+});
+
+it("privacy gate error is stable across live and durable replay; manual retry needs a new dispatch", () => {
+  for (const code of ["prompt_privacy_unavailable", "PROMPT_PRIVACY_UNAVAILABLE"]) {
+    const notice = errorPresentation(code, "private-raw-detail", "private-raw-detail");
+    assert.equal(notice.title, "助手隐私设置核验失败");
+    assert.match(notice.message, /没有发送给模型，未计费。请稍后重试/);
+    assert.equal(notice.fixedMessage, true);
+    assert.equal(notice.waived, true);
+    assert.doesNotMatch(JSON.stringify(notice), /private-raw-detail/);
+    assert.equal(isDispatchLostCode(code), true);
+  }
 });
