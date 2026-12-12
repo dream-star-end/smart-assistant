@@ -14,9 +14,11 @@ L0/L1 真蓝绿分级切流:
   --stage=prewarm                L0 预热:构建 + 空闲槽启动 + /healthz + 固定矩阵与最小功能核
                                  (全程直打候选槽端口,不改生产 Caddy/allowlist/egress,对在线槽零中断),
                                  通过后停在 phase=canary,step=10(READY),cohort_percent=0 并输出 CANDIDATE_READY
-  --stage=cutover                L1 切流:旧槽能力协商 + cutover-fence(ownerId+TTL) → cutover-readiness 优雅排空 →
-                                 Caddy 原子切流(同步 preview-host 端口) → desired CAS + refresh-desired + 四门槛 → 热备/stable
-  --keep-old-standby-sec=<N>     L1 切流后旧槽热备秒数(cutover 默认 900 即 15 分钟;传 0 立即停旧槽;legacy --finalize 默认 0)
+  --stage=cutover                L1 切流:旧槽能力协商 + cutover-fence(ownerId+TTL) → 立即 Caddy 原子切流(新连接落新槽) →
+                                 desired CAS + refresh-desired + 四门槛 → 旧槽优雅排空(有在飞不踢 4509,归零后静默迁移空闲 WS) → 热备/stable
+  --keep-old-standby-sec=<N>     切流后旧槽热备秒数(cutover/双槽 deploy 默认 900 即 15 分钟;传 0 立即停旧槽;legacy --finalize 默认 0)
+  --single-slot-idle             普通 deploy 显式禁用双槽优雅排空，回退原单槽原地重启 + 强空窗(commercial_wait_for_cutover_idle)
+  --drain-ws-on-timeout          已弃用(fail-closed:有在飞 nonSurvivableInFlight>0 时严禁强踢 4509,仅在归零且无活跃回合时迁移空闲 WS)
 
 常规与队列/灰度选项:
   --with-dist                    同时构建/复用前端 dist
@@ -349,11 +351,11 @@ slot_priv_control_call() { # <slot> <method> <path> [json_body] [timeout_sec]
         ;;
       /internal/v5/cutover-readiness*)
         if [[ "$path" == *"capabilities=1"* ]]; then
-          printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot"
+          printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"capabilities":{"inFlightTrackerV2":true},"activeFlow":0,"activeTurnDispatches":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot"
         elif [[ -n "${CUTOVER_FENCED_SLOT:-}" && "${CUTOVER_FENCED_SLOT:-}" == "$slot" ]]; then
-          printf '{"ok":true,"slot":"%s","fencing":true,"fenceOwnerId":"%s","fenceExpiresAtMs":9999999999999,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot" "${CUTOVER_FENCE_OWNER_ID:-dry-owner}"
+          printf '{"ok":true,"slot":"%s","fencing":true,"fenceOwnerId":"%s","fenceExpiresAtMs":9999999999999,"inFlightTrackerV2":true,"activeFlow":0,"activeTurnDispatches":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot" "${CUTOVER_FENCE_OWNER_ID:-dry-owner}"
         else
-          printf '{"ok":true,"slot":"%s","fencing":false,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot"
+          printf '{"ok":true,"slot":"%s","fencing":false,"inFlightTrackerV2":true,"activeFlow":0,"activeTurnDispatches":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$slot"
         fi
         ;;
       /internal/v5/drain-ws)
@@ -562,9 +564,10 @@ rm -f "$path"
 REMOTE
 }
 
-# B3b: 首次启用 L1 cutover-fence 前只读协商旧槽是否支持 owner+TTL 能力；不支持则 fail-closed 保持原状！
-assert_slot_owned_fence_capability() { # <slot>
-  local slot="$1" resp=""
+# B3b+C4: 首次启用 L1 cutover-fence 前只读协商旧槽 owner+TTL 能力(可选强制要求 inFlightTrackerV2=true)；不支持则 fail-closed！
+assert_slot_owned_fence_capability() { # <slot> [require_tracker_v2=0]
+  local slot="$1" require_v2="${2:-0}" resp=""
+  LAST_CUTOVER_CAPABILITIES_JSON=""
   echo "── 协商旧槽($slot) cutover-fence owner+TTL 能力(只读 GET ?capabilities=1)──"
   if ! resp="$(slot_priv_control_call "$slot" GET "/internal/v5/cutover-readiness?capabilities=1" "" 5)"; then
     echo "✗ 旧槽($slot) cutover-readiness 能力协商失败(端点不可达/鉴权失败) — 保持原状拒绝开围栏" >&2
@@ -575,7 +578,16 @@ assert_slot_owned_fence_capability() { # <slot>
     echo "✗ 旧槽($slot) 版本过旧，不支持 ownerId+TTL cutover-fence(缺 fenceOwnerSupported/fenceTtlSupported) — fail-closed 保持原状:$resp" >&2
     return 1
   fi
-  echo "  ✓ 旧槽($slot) 已确认支持 ownerId+TTL cutover-fence"
+  if [[ "$require_v2" == 1 ]] && ! _jq_object_match "$resp" \
+    '(.inFlightTrackerV2 == true) or ((.capabilities | type) == "object" and .capabilities.inFlightTrackerV2 == true)'; then
+    echo "✗ 旧槽($slot) 未宣告 inFlightTrackerV2=true(旧版 tracker 存在 MiniMax/媒体漏计风险) — fail-closed 回退单槽强空窗:$resp" >&2
+    return 1
+  fi
+  LAST_CUTOVER_CAPABILITIES_JSON="$resp"
+  local pre_inflight pre_ws
+  pre_inflight="$(jq -r '.nonSurvivableInFlight // 0' <<<"$resp" 2>/dev/null || echo 0)"
+  pre_ws="$(jq -r '.activeBrowserWs // 0' <<<"$resp" 2>/dev/null || echo 0)"
+  echo "  ✓ 旧槽($slot) 已确认支持 ownerId+TTL cutover-fence$([[ "$require_v2" == 1 ]] && echo '+inFlightTrackerV2')(当前 nonSurvivableInFlight=$pre_inflight activeBrowserWs=$pre_ws)"
   return 0
 }
 
@@ -1263,19 +1275,20 @@ prewarm_candidate_slot() {
   echo "✓ --stage=prewarm 完成(gen=$((DS_generation)) candidate=$cand percent=0 allowlist=空,生产 Caddy/egress 未改动)。"
 }
 
-# finalize step2 前置:先只读协商旧槽 owner+TTL 能力，再开启旧槽 cutover-fence 并优雅排空；
-# 任何失败必先校验 mutation lease 再正向 unfence 并转 aborting(B3a+B3b+B4)。
-finalize_cutover_fence_and_drain_old_slot() { # <old_slot> <cand_slot>
-  local old="$1" cand="$2" drain_rc=0 owner_id=""
+# Step 2 Caddy 切流前置:只读协商旧槽 owner+TTL 能力并挂上最小准入围栏(仅阻断旧 WS 新发 turn),
+# 不等待 nonSurvivableInFlight==0,使调用方紧接着执行 Caddy 原子切流(消除切流前 503 空窗)。
+# 任何失败必先校验 mutation lease 再正向 unfence 并转 aborting(B3a+B3b)。
+engage_old_slot_cutover_fence() { # <old_slot> <cand_slot>
+  local old="$1" cand="$2" owner_id=""
   owner_id="$(cutover_fence_owner_id)"
   if ! assert_slot_owned_fence_capability "$old"; then
     echo "✗ 旧槽($old) 不具备 owner+TTL cutover-fence 能力 → 保持原状不开启围栏，中止切流" >&2
     require_mutation_lease_for_compensation "finalize-fence-capability-compensation" || exit 86
     ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize old slot lacks owner+TTL fence capability → aborting"
-    abort_continue "$old" "$cand"
+    abort_continue "$old" "$cand" 0
     exit 1
   fi
-  echo "── ②a 旧槽($old)开启 cutover-fence(owner=$owner_id, x-oc-egress-secret)并轮询 cutover-readiness 优雅排空 ──"
+  echo "── ②a 旧槽($old)开启最小准入围栏 cutover-fence(owner=$owner_id;不阻塞切流,随后立即切 Caddy)──"
   if ! slot_set_cutover_fence "$old" true "$owner_id"; then
     echo "✗ 旧槽($old) cutover-fence 开启失败 → 核验 lease 后正向 unfence 并转 aborting 补偿(§8)" >&2
     require_mutation_lease_for_compensation "finalize-fence-compensation" || exit 86
@@ -1285,33 +1298,396 @@ finalize_cutover_fence_and_drain_old_slot() { # <old_slot> <cand_slot>
       exit 1
     }
     ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize cutover-fence FAILED → aborting"
-    abort_continue "$old" "$cand"
+    abort_continue "$old" "$cand" 0
     exit 1
   fi
-  wait_for_cutover_readiness_drain "$old" "$OC_V5_CUTOVER_DRAIN_WAIT_SEC" "$owner_id" || drain_rc=$?
-  if [[ "$drain_rc" == 2 ]]; then
-    echo "✗ 旧槽($old) cutover-readiness 优雅排空超时(nonSurvivableInFlight>0)→ 核验 lease 后正向 unfence 并回退(§8)" >&2
-    require_mutation_lease_for_compensation "finalize-drain-timeout-compensation" || exit 86
-    unfence_cutover_slot_if_needed "$old" "$owner_id" 1 || {
-      echo "✗ FATAL: 旧槽($old) 排空超时后 unfence 未确认，保留现场" >&2
-      WAIVER_PRESERVE_ON_UNCERTAIN=1
-      exit 1
-    }
-    ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize cutover-readiness timeout → aborting"
-    abort_continue "$old" "$cand"
+  return 0
+}
+
+# C3: 仅当共享库无活跃 turn_dispatches(admitted/accepted/rejecting==0)且 readiness 未报 activeTurnDispatches>0 时才发 4509 迁空闲 WS。
+_can_safely_drain_idle_ws() { # <readiness_json>
+  local resp="$1" rd_turns="" pg_turns=""
+  rd_turns="$(jq -er 'if (.activeTurnDispatches | type) == "number" and .activeTurnDispatches >= 0 and (.activeTurnDispatches | floor) == .activeTurnDispatches then .activeTurnDispatches else empty end' <<<"$resp" 2>/dev/null || true)"
+  [[ "$rd_turns" =~ ^[0-9]+$ ]] && (( rd_turns > 0 )) && return 1
+  [[ "$DRY" == 1 ]] && return 0
+  pg_turns="$(ds_exec <<<"SELECT count(*)::int FROM turn_dispatches WHERE status IN ('admitted','accepted','rejecting');" 2>/dev/null)" || return 1
+  [[ "$pg_turns" =~ ^[0-9]+$ ]] && (( pg_turns == 0 ))
+}
+
+# C5: Step 2 后 abort_continue 回滚前先给候选槽挂围栏(不阻塞 Caddy 回切)并在停机前有界排空候选槽在飞流。
+abort_fence_candidate_before_revert() { # <cand_slot>
+  local cand="$1" raw="abort-${OP:-${MUTATION_DEPLOY_ID:-op-$$}}:cand-${cand}:gen-${DS_generation:-0}"
+  raw="$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9._:@/-')"
+  ABORT_CAND_FENCE_OWNER="${raw:0:128}"; ABORT_CAND_FENCED=0
+  echo "── 回滚前置(C5):为已接客候选槽($cand)挂上 cutover-fence(owner=$ABORT_CAND_FENCE_OWNER)再回切 Caddy ──"
+  if slot_set_cutover_fence "$cand" true "$ABORT_CAND_FENCE_OWNER"; then
+    ABORT_CAND_FENCED=1
+  else
+    echo "  ⚠ 候选槽($cand) cutover-fence 开启失败或不可达，继续优先回切 Caddy 到旧槽" >&2
+  fi
+  return 0
+}
+
+abort_drain_candidate_before_stop() { # <cand_slot> [owner_id]
+  local cand="$1" owner_id="${2:-${ABORT_CAND_FENCE_OWNER:-}}"
+  local timeout_sec="${OC_V5_ABORT_CAND_DRAIN_WAIT_SEC:-120}" poll_sec="${OC_V5_CUTOVER_DRAIN_POLL_SEC:-2}" renew_interval="${OC_V5_CUTOVER_FENCE_RENEW_SEC:-60}"
+  [[ "$timeout_sec" =~ ^[0-9]+$ ]] || timeout_sec=120
+  [[ "$poll_sec" =~ ^[1-9][0-9]*$ ]] || poll_sec=2
+  [[ "$renew_interval" =~ ^[1-9][0-9]*$ ]] || renew_interval=60
+  if [[ "$DRY" == 1 ]]; then
+    echo "  [dry-run] 回滚停机前轮询候选槽($cand) cutover-readiness 等待 nonSurvivableInFlight==0(上限 ${timeout_sec}s)"
+    return 0
+  fi
+  echo "── 回滚排空(C5):等待候选槽($cand)在飞请求自然归零(上限 ${timeout_sec}s;绝不截断已接客长流)──"
+  local start_sec="$SECONDS" deadline=$((SECONDS + timeout_sec)) last_renew="$SECONDS" resp="" inflight="" remaining=0 req_t=5 step_sleep=0
+  while :; do
+    if [[ "${ABORT_CAND_FENCED:-0}" == 1 && -n "$owner_id" ]] && (( SECONDS - last_renew >= renew_interval )); then
+      slot_set_cutover_fence "$cand" true "$owner_id" || true; last_renew="$SECONDS"
+    fi
+    remaining=$((deadline - SECONDS)); req_t=5
+    (( timeout_sec > 0 && remaining > 0 && remaining < req_t )) && req_t="$remaining"; (( req_t < 1 )) && req_t=1
+    if ! resp="$(slot_priv_control_call "$cand" GET /internal/v5/cutover-readiness "" "$req_t" 2>/dev/null)"; then
+      local ustate; ustate="$(ssh "$KL_HOST" "systemctl is-active $(slot_unit "$cand") 2>/dev/null || true" 2>/dev/null || true)"
+      if [[ "${ABORT_CAND_FENCED:-0}" != 1 || "$ustate" != "active" ]]; then
+        echo "  ⚠ 候选槽($cand) 私有控制口不可达(unit=${ustate:-unknown})，视为已不可接客，继续停机清理" >&2
+        return 0
+      fi
+      echo "✗ 候选槽($cand) unit=active 但 cutover-readiness 不可达，fail-closed 拒绝强停；保持 aborting(step=2)" >&2
+      return 1
+    fi
+    if [[ "${ABORT_CAND_FENCED:-0}" != 1 && -n "$owner_id" ]]; then
+      slot_set_cutover_fence "$cand" true "$owner_id" && ABORT_CAND_FENCED=1 || true
+    fi
+    inflight="$(jq -er '.nonSurvivableInFlight | select(type == "number" and . >= 0 and floor == .)' <<<"$resp" 2>/dev/null || true)"
+    [[ "$inflight" =~ ^[0-9]+$ ]] || { echo "✗ 候选槽($cand) cutover-readiness 缺少合法 nonSurvivableInFlight:$resp" >&2; return 1; }
+    if [[ "$inflight" == 0 ]]; then
+      echo "  ✓ 候选槽($cand) 已排空(nonSurvivableInFlight=0, 等待 $((SECONDS - start_sec))s)→ 允许安全停机"
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then
+      echo "✗ 候选槽($cand) 回滚排空超时(${timeout_sec}s;仍余 nonSurvivableInFlight=$inflight)，拒绝强停截断在飞流！旧槽已恢复为主，保持 phase=aborting(step=2) 供稍后 --abort/--recover 收尾" >&2
+      return 1
+    fi
+    echo "  · 候选槽($cand) 回滚排空中:nonSurvivableInFlight=$inflight(已等 $((SECONDS - start_sec))s/${timeout_sec}s)..."
+    remaining=$((deadline - SECONDS)); step_sleep="$poll_sec"; (( step_sleep > remaining )) && step_sleep="$remaining"; (( step_sleep > 0 )) && sleep "$step_sleep"
+  done
+}
+
+# Step 5 Leader/VIP 交接与四门槛通过后、Step 6 停机/热备前:
+# 边续约 owner+TTL fence 边轮询旧槽 GET /internal/v5/cutover-readiness:
+# - nonSurvivableInFlight > 0 时静默等待自然完成(绝不踢 4509),上限 OC_V5_CUTOVER_DRAIN_WAIT_SEC(默认 600s);
+# - 归零后仅在确认无活跃 turn_dispatches 时才调用 POST /internal/v5/drain-ws 迁移纯空闲浏览器 WS;
+# - 超时仍有 nonSurvivableInFlight > 0 时严格 fail-closed(绝不强踢 4509),返回 2 交补偿处理。
+graceful_drain_old_slot() { # <old_slot> <cand_slot> [timeout_sec]
+  local old="$1" cand="$2" timeout_sec="${3:-$OC_V5_CUTOVER_DRAIN_WAIT_SEC}"
+  local poll_sec="${OC_V5_CUTOVER_DRAIN_POLL_SEC:-2}"
+  local renew_interval="${OC_V5_CUTOVER_FENCE_RENEW_SEC:-60}"
+  local owner_id="${CUTOVER_FENCE_OWNER_ID:-$(cutover_fence_owner_id)}"
+  [[ "$timeout_sec" =~ ^[0-9]+$ ]] || timeout_sec=600
+  [[ "$poll_sec" =~ ^[1-9][0-9]*$ ]] || poll_sec=2
+  [[ "$renew_interval" =~ ^[1-9][0-9]*$ ]] || renew_interval=60
+  CUTOVER_DRAIN_TIMED_OUT=0
+  CUTOVER_DRAIN_OUTCOME=""
+  CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS=0
+
+  echo "── ⑤b 旧槽($old)优雅排空(新连接已切至 $cand;有在飞不踢 4509,归零且无活跃回合后迁移空闲 WS,上限 ${timeout_sec}s)──"
+  if ! slot_set_cutover_fence "$old" true "$owner_id"; then
+    echo "✗ 旧槽($old) 优雅排空入口续约 cutover-fence(owner=$owner_id)失败" >&2
+    CUTOVER_DRAIN_OUTCOME="fence_renew_failed"
+    return 1
+  fi
+
+  local start_sec="$SECONDS" deadline=$((SECONDS + timeout_sec)) last_renew="$SECONDS" polls=0
+  local resp="" inflight="" active_ws="" kind_summary="" remaining=0 req_t=5 step_sleep=0
+  while :; do
+    polls=$((polls + 1))
+    if (( SECONDS - last_renew >= renew_interval )); then
+      if ! slot_set_cutover_fence "$old" true "$owner_id"; then
+        echo "✗ 旧槽($old) 优雅排空期间续约 cutover-fence(owner=$owner_id)失败" >&2
+        CUTOVER_DRAIN_OUTCOME="fence_renew_failed"
+        return 1
+      fi
+      last_renew="$SECONDS"
+    fi
+    remaining=$((deadline - SECONDS)); req_t=5
+    (( timeout_sec > 0 && remaining > 0 && remaining < req_t )) && req_t="$remaining"
+    (( req_t < 1 )) && req_t=1
+    if ! resp="$(slot_priv_control_call "$old" GET /internal/v5/cutover-readiness "" "$req_t")"; then
+      echo "✗ 旧槽($old) GET /internal/v5/cutover-readiness 调用失败(端点不可达/超时/鉴权失败)" >&2
+      CUTOVER_DRAIN_OUTCOME="readiness_error"
+      return 1
+    fi
+    if ! _jq_object_match "$resp" --arg slot "$old" --arg owner "$owner_id" '
+      .ok == true
+      and .slot == $slot
+      and .fencing == true
+      and ($owner == "" or (.fenceOwnerId // "") == $owner)
+    '; then
+      echo "✗ 旧槽($old) cutover-readiness 围栏/槽位/owner 校验失败(fencing 丢失或进程已重启!):$resp" >&2
+      CUTOVER_DRAIN_OUTCOME="fence_lost"
+      return 1
+    fi
+    inflight="$(jq -er '.nonSurvivableInFlight | select(type == "number" and . >= 0 and floor == .)' <<<"$resp" 2>/dev/null || true)"
+    if [[ ! "$inflight" =~ ^[0-9]+$ ]]; then
+      echo "✗ 旧槽($old) cutover-readiness 响应缺少合法 nonSurvivableInFlight:$resp" >&2
+      CUTOVER_DRAIN_OUTCOME="invalid_readiness"
+      return 1
+    fi
+    active_ws="$(jq -r 'if (.activeBrowserWs | type) == "number" and .activeBrowserWs >= 0 then (.activeBrowserWs | floor) else 0 end' <<<"$resp" 2>/dev/null || echo 0)"
+    [[ "$active_ws" =~ ^[0-9]+$ ]] || active_ws=0
+    kind_summary="$(jq -r 'if (.inFlightByKind | type) == "object" then ([.inFlightByKind | to_entries[] | select((.value | type) == "number" and .value > 0) | "\(.key)=\(.value)"] | join(",")) else "" end' <<<"$resp" 2>/dev/null || true)"
+
+    if [[ "$inflight" == 0 ]]; then
+      local outcome="natural_zero"
+      (( polls == 1 )) && outcome="immediate_zero"
+      if (( active_ws > 0 )) || [[ "${DRAIN_WS:-0}" == 1 ]]; then
+        if _can_safely_drain_idle_ws "$resp"; then
+          echo "  ✓ 旧槽($old) nonSurvivableInFlight=0 且无活跃 turn_dispatches(${outcome}, 等待 $((SECONDS - start_sec))s)→ 静默迁移 ${active_ws} 条空闲浏览器 WS 到 $cand"
+          slot_drain_ws "$old" || true
+        else
+          CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS=1
+          echo "  ✓ 旧槽($old) nonSurvivableInFlight=0(${outcome}, 等待 $((SECONDS - start_sec))s)，但存在活跃 turn_dispatches(或无法证明为 0)→ 跳过 4509 drain-ws，保留旧槽走延时热备"
+        fi
+      else
+        echo "  ✓ 旧槽($old) nonSurvivableInFlight=0 且 activeBrowserWs=0(${outcome}, 等待 $((SECONDS - start_sec))s, 0 次 4509 强踢)"
+      fi
+      CUTOVER_DRAIN_TIMED_OUT=0
+      CUTOVER_DRAIN_OUTCOME="$outcome"
+      return 0
+    fi
+
+    if (( SECONDS >= deadline )); then
+      CUTOVER_DRAIN_TIMED_OUT=1
+      CUTOVER_DRAIN_OUTCOME="timeout"
+      echo "  ✗ 旧槽($old) 优雅排空超时(${timeout_sec}s;仍余 nonSurvivableInFlight=$inflight activeBrowserWs=$active_ws${kind_summary:+ kinds=$kind_summary})→ fail-closed 严禁强踢 4509，转安全补偿" >&2
+      return 2
+    fi
+
+    echo "  · 旧槽($old) 优雅排空中(不踢 4509):nonSurvivableInFlight=$inflight activeBrowserWs=$active_ws${kind_summary:+ kinds=$kind_summary}(已等 $((SECONDS - start_sec))s/${timeout_sec}s)..."
+    remaining=$((deadline - SECONDS)); step_sleep="$poll_sec"
+    (( step_sleep > remaining )) && step_sleep="$remaining"
+    (( step_sleep > 0 )) && sleep "$step_sleep"
+  done
+}
+
+# Step 6 停机/热备前封装:调用 graceful_drain_old_slot,失败时持 lease 正向 unfence 并回退 aborting(§8)。
+finalize_graceful_drain_or_abort() { # <old_slot> <cand_slot>
+  local old="$1" cand="$2" drain_rc=0
+  graceful_drain_old_slot "$old" "$cand" "$OC_V5_CUTOVER_DRAIN_WAIT_SEC" || drain_rc=$?
+  if [[ "$drain_rc" == 0 ]]; then
+    return 0
+  fi
+  echo "✗ 旧槽($old) 优雅排空失败(rc=$drain_rc outcome=${CUTOVER_DRAIN_OUTCOME:-unknown})→ 核验 lease 后正向 unfence 并转 aborting 补偿(§8)" >&2
+  require_mutation_lease_for_compensation "finalize-graceful-drain-compensation" || exit 86
+  unfence_cutover_slot_if_needed "$old" "${CUTOVER_FENCE_OWNER_ID:-}" 1 || {
+    echo "✗ FATAL: 旧槽($old) 排空失败后 unfence 未确认，保留现场供人工/recover 处置" >&2
+    WAIVER_PRESERVE_ON_UNCERTAIN=1
     exit 1
-  elif [[ "$drain_rc" != 0 ]]; then
-    echo "✗ 旧槽($old) cutover-readiness 探活/围栏核验失败(rc=$drain_rc)→ 核验 lease 后正向 unfence 并转 aborting 补偿(§8)" >&2
-    require_mutation_lease_for_compensation "finalize-readiness-compensation" || exit 86
-    unfence_cutover_slot_if_needed "$old" "$owner_id" 1 || {
-      echo "✗ FATAL: 旧槽($old) readiness 失败后 unfence 未确认，保留现场" >&2
+  }
+  ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize graceful_drain_old_slot FAILED(rc=$drain_rc) → aborting"
+  sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
+  abort_continue "$old" "$cand" 1
+  exit 1
+}
+
+# C2: 启动候选槽前检查旧槽 readiness 与 PG flow_media_jobs 是否存在活跃 Flow 作业(fail-closed)。
+commercial_assert_no_active_flow_jobs() { # <slot> [readiness_json]
+  local slot="$1" rd_json="${2:-${LAST_CUTOVER_CAPABILITIES_JSON:-}}" active_flow="" pg_reg="" pg_cnt=""
+  [[ -n "${rd_json//[[:space:]]/}" ]] || rd_json="$(slot_priv_control_call "$slot" GET /internal/v5/cutover-readiness "" 5 2>/dev/null || true)"
+  active_flow="$(jq -er 'if (.activeFlow|type)=="number" and .activeFlow>=0 and (.activeFlow|floor)==.activeFlow then ([.activeFlow,(if (.inFlightByKind.flow?|type)=="number" and .inFlightByKind.flow>=0 then .inFlightByKind.flow else 0 end)]|max) elif (.inFlightByKind.flow?|type)=="number" and .inFlightByKind.flow>=0 and (.inFlightByKind.flow|floor)==.inFlightByKind.flow then .inFlightByKind.flow else empty end' <<<"$rd_json" 2>/dev/null || true)"
+  [[ "$active_flow" =~ ^[0-9]+$ ]] || { echo "  · 旧槽($slot) cutover-readiness 缺合法 activeFlow 计数 → fail-closed 回退单槽强空窗"; return 1; }
+  (( active_flow == 0 )) || { echo "  · 旧槽($slot) 存在活跃 Flow 作业(activeFlow=$active_flow > 0)→ fail-closed 回退单槽强空窗(杜绝候选清孤误杀与 bridge 错槽)"; return 1; }
+  [[ "$DRY" == 1 ]] && return 0
+  pg_reg="$(ds_exec <<<"SELECT coalesce(to_regclass('public.flow_media_jobs')::text, '');" 2>/dev/null)" || { echo "  · 查询 PG flow_media_jobs 表存在性失败 → fail-closed 回退单槽强空窗"; return 1; }
+  if [[ -n "${pg_reg//[[:space:]]/}" ]]; then
+    pg_cnt="$(ds_exec <<<"SELECT count(*)::int FROM flow_media_jobs WHERE status IN ('queued','dispatched','running');" 2>/dev/null)" || { echo "  · 查询 PG flow_media_jobs 活跃作业数失败 → fail-closed 回退单槽强空窗"; return 1; }
+    [[ "$pg_cnt" =~ ^[0-9]+$ ]] && (( pg_cnt == 0 )) || { echo "  · PG flow_media_jobs 存在活跃 Flow 作业(count=${pg_cnt:-<invalid>})→ fail-closed 回退单槽强空窗"; return 1; }
+  fi
+  return 0
+}
+
+# ── 普通 deploy 接入双槽优雅排空切流(Fail-Closed 门禁与自动回退强空窗) ──────────
+commercial_graceful_drain_cutover_enabled() {
+  [[ "${SINGLE_SLOT_IDLE:-0}" == 1 ]] && return 1
+  case "${OC_V5_COMMERCIAL_GRACEFUL_DRAIN_CUTOVER:-1}" in 0|false|FALSE|no|NO|off|OFF) return 1 ;; *) return 0 ;; esac
+}
+
+commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_release> <hc_any> <hc_bundle> <hc_release>
+  local prev_rel="$1" target_rel="$2" hc_any="${3:-0}" hc_bundle="${4:-0}" hc_release="${5:-0}"
+  commercial_graceful_drain_cutover_enabled || { echo "  · 普通 deploy 已显式指定单槽强空窗(--single-slot-idle 或 OC_V5_COMMERCIAL_GRACEFUL_DRAIN_CUTOVER=0)→ 回退 commercial_wait_for_cutover_idle"; return 1; }
+  [[ "${RESTART_EGRESS:-0}" != 1 ]] || { echo "  · 本次 deploy 带 --egress → fail-closed 回退单槽强空窗 + master/egress 对称联合验证与补偿路径"; return 1; }
+  [[ -z "${EMERGENCY_INCIDENT:-}" && "${HOT_CONFIG:-0}" != 1 && "${DEFER_KNOWLEDGE_PLANET_UPGRADE:-0}" != 1 && -z "${RESUME_BUILT_RELEASE:-}" ]] || { echo "  · 特殊发布 lane(emergency/hot-config/setup-first/resume-built-release)→ 保持单槽强空窗路径"; return 1; }
+  if declare -F commercial_policy_enabled >/dev/null 2>&1 && commercial_policy_enabled; then
+    echo "  · commercial failure-policy 需要 runtime saga → 保持单槽强空窗路径"; return 1
+  fi
+  [[ "${KP_PLUGIN_PROMOTE:-0}" != 1 && "${WB_PLUGIN_PROMOTE:-0}" != 1 ]] || { echo "  · 本次 deploy 含已审批插件版本升级(KP=${KP_PLUGIN_PROMOTE:-0} WB=${WB_PLUGIN_PROMOTE:-0})→ 保持单槽括号强空窗路径"; return 1; }
+  [[ "${ENABLE_BUNDLE_FLAG:-0}" != 1 && "${ENABLE_RELEASE_FLAG:-0}" != 1 && "${DISABLE_BUNDLE_FLAG:-0}" != 1 && "${DISABLE_RELEASE_FLAG:-0}" != 1 && -z "${TARGET_RUNTIME_IMAGE:-}" && -z "${TARGET_RUNTIME_IMAGE_ID:-}" ]] || { echo "  · 本次 deploy 含 runtime tuple 轴变更 → 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
+  if [[ "$hc_any" == 1 && "$DRY" != 1 ]]; then
+    if [[ "$hc_bundle" == 1 ]]; then
+      local cur_bundle want_bundle="${OC_HOTCFG_PLATFORM_ROOT}/bundles/${BUILT_BUNDLE_REV:-}"
+      cur_bundle="$(remote_env_get OC_PLATFORM_BUNDLE 2>/dev/null || true)"
+      [[ -n "${BUILT_BUNDLE_REV:-}" && "$cur_bundle" == "$want_bundle" ]] || { echo "  · 检测到 OC_PLATFORM_BUNDLE 变更(cur=${cur_bundle:-<none>} want=$want_bundle)→ 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
+    fi
+    if [[ "$hc_release" == 1 ]]; then
+      local cur_rel cur_img; cur_rel="$(remote_env_get OC_RUNTIME_RELEASE 2>/dev/null || true)"; cur_img="$(remote_env_get OC_RUNTIME_IMAGE_ID 2>/dev/null || true)"
+      [[ -n "${BUILT_RUNTIME_RELEASE:-}" && "$cur_rel" == "$BUILT_RUNTIME_RELEASE" && ( -z "${RUNTIME_IMAGE_ID:-}" || "$cur_img" == "$RUNTIME_IMAGE_ID" ) ]] || { echo "  · 检测到 OC_RUNTIME_RELEASE/IMAGE 变更(cur_rel=${cur_rel:-<none>} want_rel=${BUILT_RUNTIME_RELEASE:-<none>})→ 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
+    fi
+  fi
+  local cur_slot="${ACTIVE_SLOT:-}" cand="" cand_unit=""
+  [[ "$cur_slot" == A || "$cur_slot" == B ]] || { echo "  · 未解析出有效双槽 active_slot(${cur_slot:-<empty>})→ fail-closed 回退单槽强空窗"; return 1; }
+  cand="$(slot_other "$cur_slot" 2>/dev/null || true)"
+  [[ "$cand" == A || "$cand" == B ]] || { echo "  · 无法推导双槽候选槽位 → fail-closed 回退单槽强空窗"; return 1; }
+  cand_unit="$(slot_unit "$cand" 2>/dev/null || true)"
+  [[ -n "$cand_unit" && -f "$REPO_ROOT/deploy/v5/$cand_unit" ]] || { echo "  · 缺少候选槽 systemd unit 模板($REPO_ROOT/deploy/v5/${cand_unit:-<none>})→ fail-closed 回退单槽强空窗"; return 1; }
+  if [[ "$DRY" != 1 ]]; then
+    ds_load >/dev/null 2>&1 || { echo "  · 无法读取 PG deploy_state(单槽/未初始化环境)→ fail-closed 回退单槽强空窗"; return 1; }
+    [[ "${DS_phase:-}" == stable && "${DS_active_slot:-}" == "$cur_slot" && -n "${DS_active_release:-}" ]] || { echo "  · deploy_state 未满足双槽稳态前提(phase=${DS_phase:-<none>} active=${DS_active_slot:-<none>}/$cur_slot active_release=${DS_active_release:-<empty>})→ fail-closed 回退单槽强空窗"; return 1; }
+    local _ar="$DS_active_release"; [[ "$_ar" == /* ]] || _ar="$RELEASES_ROOT/$_ar"
+    ssh "$KL_HOST" "test -d '$_ar'" >/dev/null 2>&1 || { echo "  · deploy_state.active_release 目录不存在($_ar)→ fail-closed 回退单槽强空窗"; return 1; }
+  fi
+  assert_direct_turn_timeline_pair "$prev_rel" "$target_rel" "dual-slot deploy preflight" >/dev/null 2>&1 || { echo "  · 检测到 direct turn timeline 代次升级(禁止双槽共存)→ fail-closed 回退单槽强空窗"; return 1; }
+  assert_web_storage_rollback_transition "$prev_rel" "${DS_previous_active_release:-${ACTIVE_STATE_PREVIOUS_RELEASE:-}}" "$target_rel" "dual-slot deploy preflight" >/dev/null 2>&1 || { echo "  · 检测到不可回退 web storage 代次跨越 → fail-closed 回退单槽强空窗"; return 1; }
+  capability_matrix_preflight "$prev_rel" "$target_rel" >/dev/null 2>&1 || { echo "  · 双槽 capability matrix preflight 未通过 → fail-closed 回退单槽强空窗"; return 1; }
+  assert_slot_owned_fence_capability "$cur_slot" 1 || { echo "  · 旧槽($cur_slot) 缺失 owner+TTL cutover-fence 或 inFlightTrackerV2=true 能力 → fail-closed 回退单槽强空窗 commercial_wait_for_cutover_idle"; return 1; }
+  commercial_assert_no_active_flow_jobs "$cur_slot" "${LAST_CUTOVER_CAPABILITIES_JSON:-}" || return 1
+  echo "  ✓ 普通 deploy 已满足双槽优雅排空切流前提(active=$cur_slot → candidate=$cand;trackerV2=true,activeFlow=0;跳过全站 0 活跃强空窗)"
+  return 0
+}
+
+# 普通商业版 deploy 的双槽优雅排空切流执行器(C1/C6/W10):
+deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_prev_release> <hc_any>
+  local reldir="$1" prev="$2" egress_prev="$3" hc_any="${4:-0}"
+  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+    echo "✗ deploy_dual_slot_graceful_cutover 禁止在 RESTART_EGRESS=1 时调用(必须走单槽 master+egress 对称联合 saga)" >&2
+    return 1
+  fi
+  local old="$ACTIVE_SLOT" cand=""
+  cand="$(slot_other "$old")" || return 1
+  if [[ "$DRY" == 1 && -z "$reldir" ]]; then
+    reldir="$RELEASES_ROOT/rel-deploy-dry"
+  fi
+  if [[ "${KEEP_OLD_STANDBY_SEC_EXPLICIT:-0}" != 1 ]]; then
+    local default_standby="${OC_V5_DEPLOY_KEEP_OLD_STANDBY_SEC:-900}"
+    [[ "$default_standby" =~ ^[0-9]+$ ]] && (( default_standby <= 86400 )) || default_standby=900
+    KEEP_OLD_STANDBY_SEC="$default_standby"
+  fi
+
+  echo "══ 普通 deploy 双槽优雅排空切流(active=$old → candidate=$cand, release=$reldir, standby=${KEEP_OLD_STANDBY_SEC}s)══"
+  if [[ "$DRY" != 1 ]]; then
+    assert_commercial_flavor_on_target "$reldir" || return 1
+    assert_release_marker "$reldir" || return 1
+    assert_release_required_migrations "$reldir" || return 1
+    assert_release_baseline_security "$reldir" || return 1
+    assert_release_capability_for_sessions_pg "$reldir" || return 1
+    assert_lossless_turn_tape_floor "$reldir" || return 1
+    assert_model_authority_floor "$reldir" || return 1
+    assert_direct_turn_timeline_pair "$prev" "$reldir" "dual-slot deploy" || return 1
+    assert_web_storage_rollback_transition "$prev" "${DS_previous_active_release:-${ACTIVE_STATE_PREVIOUS_RELEASE:-}}" "$reldir" "dual-slot deploy" || return 1
+  fi
+  sync_assets_to_pool "$reldir" || return 1
+
+  ds_snapshot
+  ds_assert_phase stable
+  new_operation_id deploy-bg
+  PREWARM_SKIP_UNIT_STOP=1
+  ds_cas_or_die "phase='canary', candidate_slot='$cand', candidate_release='$(ds_lit "$reldir")', transition_step=1, operation_id='$OP'" 1 "ordinary dual-slot deploy begin candidate=$cand release=$reldir"
+
+  _deploy_bg_prep_recover() {
+    local msg="$1"
+    echo "✗ 普通 deploy 双槽预热失败: $msg → 持锁回正至 stable(在线槽 $old 零受影响)" >&2
+    if ! mutation_lease_live; then
       WAIVER_PRESERVE_ON_UNCERTAIN=1
-      exit 1
-    }
-    ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize cutover-readiness FAILED → aborting"
-    abort_continue "$old" "$cand"
+      if declare -F mark_deploy_recovery_required >/dev/null 2>&1; then
+        mark_deploy_recovery_required "普通 deploy 双槽预热失锁中断($msg);运行 --recover 回正" || true
+      fi
+      exit 86
+    fi
+    if [[ "${CANDIDATE_PREP_RECOVERED:-0}" != 1 ]]; then
+      recover_canary_prep "$cand" || {
+        WAIVER_PRESERVE_ON_UNCERTAIN=1
+        exit 1
+      }
+    fi
+    exit 1
+  }
+
+  cancel_slot_standby_stop_timer "$cand" || _deploy_bg_prep_recover "cancel_slot_standby_stop_timer 失败"
+  prepare_idle_candidate_slot_for_release "$cand" "$reldir" || _deploy_bg_prep_recover "prepare_idle_candidate_slot_for_release 拒绝复用繁忙槽"
+  init_candidate_slot "$cand" "$reldir" || _deploy_bg_prep_recover "init_candidate_slot 失败"
+  ds_cas_or_die "transition_step=2" 2 "ordinary dual-slot candidate slot $cand initialized"
+
+  PREWARM_SKIP_UNIT_STOP=0
+  CANDIDATE_PREP_RECOVERED=0
+  start_candidate_unit_and_wait "$cand" || _deploy_bg_prep_recover "candidate unit 启动或私有口自检失败"
+  verify_slot_running_release "$cand" "$reldir" || _deploy_bg_prep_recover "candidate 进程 release 绑定校验失败"
+  smoke_candidate_healthz "$(slot_port "$cand")" "$cand" || _deploy_bg_prep_recover "candidate 公口 /healthz 深度健康未过"
+  ds_cas_or_die "transition_step=3" 3 "ordinary dual-slot candidate unit started + verified"
+
+  capability_matrix_preflight "$prev" "$reldir" || _deploy_bg_prep_recover "capability matrix preflight 失败"
+  local salt target_gen
+  salt="$(openssl rand -hex 16 2>/dev/null || echo "salt-$OP")"
+  target_gen=$((DS_generation + 1))
+  ds_cas_or_die "generation=$target_gen, cohort_salt='$salt', cohort_percent=0, cohort_allowlist='{}'::bigint[], transition_step=4" 4 "ordinary dual-slot reserved gen=$target_gen"
+  [[ "$DRY" != 1 ]] || DS_generation="$target_gen"
+
+  if ! run_candidate_release_verification "$cand" "$reldir" "$DS_generation"; then
+    close_release_verification_run failed || true
+    _deploy_bg_prep_recover "candidate regression gate 失败"
+  fi
+  if [[ "$DRY" != 1 ]]; then
+    DS_candidate_release="$reldir"
+    if ! assert_release_verification_evidence; then
+      _deploy_bg_prep_recover "candidate 缺 exact release/generation fixed-matrix evidence"
+    fi
+  fi
+
+  assert_mutation_lease_alive "deploy-dual-slot-ready" || {
+    WAIVER_PRESERVE_ON_UNCERTAIN=1
+    exit 86
+  }
+  verify_slot_running_release "$cand" "$reldir" || _deploy_bg_prep_recover "发布 READY 前进程 release 漂移"
+  _write_prewarm_only_state "$DS_generation" "$cand" "$reldir" || _deploy_bg_prep_recover "写入 .prewarm-only.state 失败"
+  ds_cas_or_die "cohort_percent=0, cohort_allowlist='{}'::bigint[], transition_step=$DS_STEP_CANARY_READY" "$DS_STEP_CANARY_READY" "ordinary dual-slot candidate READY"
+
+  egress_gate_prelude || _deploy_bg_prep_recover "egress 前置门槛未过"
+  if declare -F weibo_plugin_pre_activation_bracket >/dev/null 2>&1; then
+    weibo_plugin_pre_activation_bracket "$reldir" "$prev" || _deploy_bg_prep_recover "Weibo 零接触预检失败"
+  fi
+  begin_planned_maintenance deploy 0
+  if ! assert_mutation_lease_alive "deploy-master-flip"; then
+    echo "✗ production-mutation lease 失活;跳过 maintenance cleanup，crash-stop(live 未改)" >&2
+    exit 86
+  fi
+
+  ds_cas_or_die "phase='finalizing', transition_step=0, operation_id='$OP'" 0 "ordinary dual-slot finalize-begin candidate=$cand $(egress_baseline_journal_fragment)"
+  if [[ "$DRY" == 1 ]]; then
+    DS_phase="finalizing"
+    DS_candidate_slot="$cand"
+    DS_candidate_release="$reldir"
+    DS_transition_step=0
+  fi
+  finalize_run_steps "$cand" "$old"
+
+  ACTIVE_STATE_LOADED=0
+  [[ "$DRY" != 1 ]] || DRY_DS_ACTIVE="$cand"
+  resolve_active_lane || { end_planned_maintenance || true; echo "✗ commit stable 后刷新 active lane 失败" >&2; exit 1; }
+  if [[ "$ACTIVE_SLOT" != "$cand" || "$ACTIVE_PORT" != "$(slot_port "$cand")" ]]; then
+    end_planned_maintenance || true
+    echo "✗ commit stable 后 active lane 未指向新槽(got=${ACTIVE_SLOT:-<none>}:${ACTIVE_PORT:-<none>} want=$cand:$(slot_port "$cand"))" >&2
     exit 1
   fi
+  if [[ "$DRY" != 1 ]] && ! verify_public_surface deploy; then
+    end_planned_maintenance || true
+    echo "✗ 双槽切流后公网面/资产面校验失败" >&2
+    exit 1
+  fi
+  end_planned_maintenance
+  smoke_sourcemap_sealed || exit 1
+  mark_gate_waivers_committed
+  gc_releases
+  [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
+  echo "✓ deploy 完成(双槽优雅排空切流, release=$reldir, active_slot=$cand, old_slot=$old, standby=${KEEP_OLD_STANDBY_SEC}s)。"
+  return 0
 }
 
 # ── 从 deploy-v5.sh 拆出的既有 P3 双槽纯助手(保持同语义,满足文件行数棘轮) ───────

@@ -367,7 +367,7 @@ export interface CoreOpsLeaderMembersDeps {
   dispatchAdmissionBackend: DispatchAdmissionBackend | undefined
   containerLinkOn: boolean
   userChatBridge: UserChatBridgeHandler
-  setTurnDispatchShutdownHandoff: (fn: () => Promise<unknown>) => void
+  setTurnDispatchShutdownHandoff: (fn: (() => Promise<unknown>) | undefined) => void
   durableCursorBillingDeps: () => Parameters<typeof startCursorAuditReconciler>[0] extends infer T
     ? Omit<T, 'pool' | 'zeroChargeBefore' | 'intervalMs' | 'runOnStart'>
     : never
@@ -681,7 +681,12 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
             limit: 8,
           }),
         )
-        return { stop: () => h.stop() }
+        return {
+          stop: async () => {
+            deps.setTurnDispatchShutdownHandoff(undefined)
+            await h.stop()
+          },
+        }
       },
     })
   }

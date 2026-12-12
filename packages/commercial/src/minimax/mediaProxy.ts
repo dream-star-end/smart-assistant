@@ -5,6 +5,10 @@ import { z } from "zod";
 import type { Dispatcher } from "undici";
 
 import { rootLogger, type Logger } from "../logging/logger.js";
+import {
+  type CutoverInFlightTracker,
+  defaultCutoverInFlightTracker,
+} from "../logging/cutoverInFlight.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
 import {
   REQUEST_ID_HEADER,
@@ -137,6 +141,7 @@ export interface MiniMaxMediaHandlerDeps {
   voices?: SystemVoiceCache;
   /** OC_MINIMAX_MEDIA_WINDOW_MAX_CALLS (5-hour global soft cap); unset = no cap. */
   windowCap?: number;
+  tracker?: CutoverInFlightTracker;
 }
 
 export type MiniMaxMediaHandler = (
@@ -260,6 +265,7 @@ async function ensureSufficientBalance(
 
 export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxMediaHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: "minimaxMediaProxy" });
+  const tracker = deps.tracker ?? defaultCutoverInFlightTracker;
   const fetchFn = deps.fetchImpl ?? fetch;
   const voices = deps.voices ?? new SystemVoiceCache(async () => {
     if (!deps.tokenPlanKey) throw new Error("minimax not configured");
@@ -322,6 +328,22 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
       throw err;
     }
 
+    if (res.destroyed || res.writableEnded || res.closed || Boolean(res.socket?.destroyed)) {
+      return;
+    }
+    const safeSendJson = (status: number, body: unknown): void => {
+      if (res.destroyed || res.writableEnded || res.headersSent) return;
+      sendJson(res, status, body);
+    };
+    const safeSendError = (status: number, code: string, message: string): void => {
+      if (res.destroyed || res.writableEnded || res.headersSent) return;
+      sendError(res, status, code, message, requestId);
+    };
+
+    // C7: Do NOT bind `res` to tracker.begin — if the client disconnects mid-request,
+    // the paid upstream MiniMax call continues and local billing settlement still runs.
+    // Keep activeMedia=1 until the entire upstream + settlement promise completes.
+    const release = tracker.begin("media");
     try {
       switch (parsed.kind) {
         case "image": {
@@ -350,7 +372,7 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
             upstream: { traceId: traceId(json) },
             outputMeta: { image_count: images.length },
           });
-          sendJson(res, 200, {
+          safeSendJson(200, {
             kind: "image",
             files: images.map((base64, i) => ({ filename: `minimax-image-${i + 1}.jpeg`, mime: "image/jpeg", base64 })),
             billing: costPayload(settled),
@@ -372,7 +394,7 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
               extra: p.extra,
             },
           );
-          sendJson(res, 200, {
+          safeSendJson(200, {
             kind: "speech",
             files: [{ filename: `minimax-speech.${p.format}`, mime: `audio/${p.format}`, base64: out.audio.toString("base64") }],
             billing: costPayload(out.settled),
@@ -402,7 +424,7 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
             upstream: { traceId: traceId(json) },
             outputMeta: { format: p.format },
           });
-          sendJson(res, 200, {
+          safeSendJson(200, {
             kind: "music",
             files: [{ filename: `minimax-music.${p.format}`, mime: `audio/${p.format}`, base64: hexToBase64(audioHex) }],
             billing: costPayload(settled),
@@ -426,7 +448,7 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
             upstream: { traceId: traceId(json) },
             outputMeta: { bytes: Buffer.byteLength(text, "utf8") },
           });
-          sendJson(res, 200, {
+          safeSendJson(200, {
             kind: "lyrics",
             text,
             raw: json,
@@ -465,12 +487,12 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
             upstream: { traceId: traceId(json), taskId },
             outputMeta: { resolution: p.resolution, duration: p.duration, image_mode: isImageMode },
           });
-          sendJson(res, 200, { kind: "video_generate", task_id: taskId, raw: json, billing: costPayload(settled) });
+          safeSendJson(200, { kind: "video_generate", task_id: taskId, raw: json, billing: costPayload(settled) });
           return;
         }
         case "video_query": {
           const json = await getJson(fetchFn, deps.tokenPlanKey, "/v1/query/video_generation", { task_id: parsed.payload.task_id });
-          sendJson(res, 200, { kind: "video_query", raw: json });
+          safeSendJson(200, { kind: "video_query", raw: json });
           return;
         }
         case "video_download": {
@@ -481,7 +503,7 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
             : null;
           if (!downloadUrl) throw new HttpError(502, "MINIMAX_BAD_RESPONSE", "minimax returned no download_url");
           const file = await downloadFile(fetchFn, downloadUrl);
-          sendJson(res, 200, {
+          safeSendJson(200, {
             kind: "video_download",
             file: { filename: "minimax-video.mp4", mime: file.contentType, base64: file.base64, bytes: file.bytes },
             raw: meta,
@@ -496,12 +518,14 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
           status: err.status,
           ...(err instanceof MiniMaxDownloadUrlError && err.downloadHost ? { downloadHost: err.downloadHost } : {}),
         });
-        sendError(res, err.status, err.code, err.message, requestId);
+        safeSendError(err.status, err.code, err.message);
         return;
       }
       reqLog.error("minimax_request_threw", { err: err instanceof Error ? err.message : String(err) });
-      sendError(res, 500, "INTERNAL", "internal error", requestId);
+      safeSendError(500, "INTERNAL", "internal error");
       return;
+    } finally {
+      release();
     }
   };
 }

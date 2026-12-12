@@ -20,7 +20,11 @@ import {
   verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
 import { REQUEST_ID_HEADER, ensureRequestId, sendJson, setSecurityHeaders } from '../http/util.js'
-import { rejectIfCutoverFencing } from '../logging/cutoverInFlight.js'
+import {
+  type CutoverInFlightTracker,
+  defaultCutoverInFlightTracker,
+  rejectIfCutoverFencing,
+} from '../logging/cutoverInFlight.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { readBodyBuffer } from '../muse/bridgeHttp.js'
 import type { FlowBridgeHub } from './hub.js'
@@ -41,6 +45,7 @@ export interface FlowInternalDeps {
   identityRepo: ContainerIdentityRepo
   hub?: FlowBridgeHub
   logger?: Logger
+  tracker?: CutoverInFlightTracker
 }
 
 export type FlowInternalHandler = (
@@ -49,7 +54,18 @@ export type FlowInternalHandler = (
   ctx: { hostUuid: string; boundIp: string },
 ) => Promise<void>
 
+function isHttpDisconnected(req: IncomingMessage, res: ServerResponse): boolean {
+  return (
+    res.destroyed ||
+    res.writableEnded ||
+    res.closed ||
+    Boolean(res.socket?.destroyed) ||
+    Boolean(req.destroyed && !req.complete)
+  )
+}
+
 function sendErr(res: ServerResponse, err: FlowError, requestId: string): void {
+  if (res.headersSent || res.destroyed || res.writableEnded) return
   sendJson(res, err.status, {
     error: {
       code: err.code,
@@ -62,6 +78,7 @@ function sendErr(res: ServerResponse, err: FlowError, requestId: string): void {
 
 export function makeFlowInternalHandler(deps: FlowInternalDeps): FlowInternalHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'flowInternal' })
+  const tracker = deps.tracker ?? defaultCutoverInFlightTracker
 
   return async function handle(req, res, ctx) {
     setSecurityHeaders(res)
@@ -109,32 +126,45 @@ export function makeFlowInternalHandler(deps: FlowInternalDeps): FlowInternalHan
       }
 
       if (method === 'POST' && sub === '/jobs') {
-        if (rejectIfCutoverFencing(res)) return
-        const raw = await readBodyBuffer(req, SUBMIT_MAX_BYTES)
-        const parsed = parseFlowSubmission(JSON.parse(raw.toString('utf8')))
-        const jobId = await hub.submit(userId, containerId, parsed)
-        const view = await hub.view(userId, jobId, 0)
-        sendJson(res, 202, {
-          job_id: jobId,
-          price_credits: view?.price_credits ?? null,
-          status: view?.status ?? 'queued',
-        })
-        return
+        if (rejectIfCutoverFencing(res, tracker)) return
+        if (isHttpDisconnected(req, res)) return
+        const release = tracker.begin('flow', res)
+        try {
+          const raw = await readBodyBuffer(req, SUBMIT_MAX_BYTES)
+          const parsed = parseFlowSubmission(JSON.parse(raw.toString('utf8')))
+          const jobId = await hub.submit(userId, containerId, parsed)
+          const view = await hub.view(userId, jobId, 0)
+          sendJson(res, 202, {
+            job_id: jobId,
+            price_credits: view?.price_credits ?? null,
+            status: view?.status ?? 'queued',
+          })
+          return
+        } finally {
+          release()
+        }
       }
 
       const fileMatch = /^\/jobs\/([^/]+)\/files\/(\d+)$/.exec(sub)
       if (method === 'GET' && fileMatch) {
         const [, jobId, idxStr] = fileMatch
         if (!FLOW_JOB_ID_RE.test(jobId)) throw new FlowError(400, 'INVALID_JOB_ID', 'invalid job id')
-        const found = await hub.fileFor(userId, jobId, Number(idxStr))
-        if (!found) throw new FlowError(404, 'FILE_NOT_FOUND', 'job file not found')
-        res.statusCode = 200
-        res.setHeader('Content-Type', found.file.mime)
-        res.setHeader('Content-Length', String(found.file.bytes))
-        res.setHeader('X-Content-SHA256', found.file.sha256)
-        res.setHeader('Content-Disposition', 'attachment')
-        await pipeline(createReadStream(found.path), res)
-        return
+        if (isHttpDisconnected(req, res)) return
+        const release = tracker.begin('flow', res)
+        try {
+          const found = await hub.fileFor(userId, jobId, Number(idxStr))
+          if (!found) throw new FlowError(404, 'FILE_NOT_FOUND', 'job file not found')
+          if (isHttpDisconnected(req, res)) return
+          res.statusCode = 200
+          res.setHeader('Content-Type', found.file.mime)
+          res.setHeader('Content-Length', String(found.file.bytes))
+          res.setHeader('X-Content-SHA256', found.file.sha256)
+          res.setHeader('Content-Disposition', 'attachment')
+          await pipeline(createReadStream(found.path), res)
+          return
+        } finally {
+          release()
+        }
       }
 
       const jobMatch = /^\/jobs\/([^/]+)$/.exec(sub)
@@ -146,10 +176,16 @@ export function makeFlowInternalHandler(deps: FlowInternalDeps): FlowInternalHan
           const waitSec = Number.isFinite(waitRaw)
             ? Math.max(0, Math.min(MAX_WAIT_SEC, Math.floor(waitRaw)))
             : 0
-          const view = await hub.view(userId, jobId, waitSec * 1000)
-          if (!view) throw new FlowError(404, 'JOB_NOT_FOUND', 'job not found')
-          sendJson(res, 200, view)
-          return
+          if (isHttpDisconnected(req, res)) return
+          const release = tracker.begin('flow', res)
+          try {
+            const view = await hub.view(userId, jobId, waitSec * 1000)
+            if (!view) throw new FlowError(404, 'JOB_NOT_FOUND', 'job not found')
+            sendJson(res, 200, view)
+            return
+          } finally {
+            release()
+          }
         }
         if (method === 'DELETE') {
           const view = await hub.cancel(userId, jobId)

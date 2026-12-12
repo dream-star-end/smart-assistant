@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { createServer, request as httpRequest, type Server } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, IncomingMessage, request as httpRequest, ServerResponse, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Duplex } from "node:stream";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import {
@@ -15,6 +19,12 @@ import {
 } from "../deploy/cutoverReadiness.js";
 import type { DesiredSnapshot } from "../deploy/deployState.js";
 import { ContainerLinkControls } from "../ws/containerLinkControls.js";
+import { hashSecret } from "../auth/containerIdentity.js";
+import { makeFlowInternalHandler } from "../flow/internalHttp.js";
+import { makeMediaGenerationInternalHandler } from "../media-generation/http.js";
+import { createBlobTicket } from "../media-studio/access.js";
+import { dispatchStudioRoute } from "../media-studio/http.js";
+import { makeMiniMaxMediaHandler } from "../minimax/mediaProxy.js";
 
 function listen(server: Server): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -65,12 +75,18 @@ test("cutoverInFlightTracker tracks counts idempotently across finish/close/manu
   const r1 = tracker.begin("externalApi", fakeRes as never);
   const r2 = tracker.begin("cursorExternal");
   const r3 = tracker.begin("muse");
+  const r4 = tracker.begin("flow");
+  const r5 = tracker.begin("media");
+  const r6 = tracker.begin("studio");
 
   assert.deepEqual(tracker.snapshot(), {
     activeExternalApi: 1,
     activeCursorExternal: 1,
     activeMuse: 1,
-    nonSurvivableInFlight: 3,
+    activeFlow: 1,
+    activeMedia: 1,
+    activeStudio: 1,
+    nonSurvivableInFlight: 6,
     fencing: false,
   });
 
@@ -81,11 +97,18 @@ test("cutoverInFlightTracker tracks counts idempotently across finish/close/manu
   r2();
   r2();
   r3();
+  r4();
+  r4();
+  r5();
+  r6();
 
   assert.deepEqual(tracker.snapshot(), {
     activeExternalApi: 0,
     activeCursorExternal: 0,
     activeMuse: 0,
+    activeFlow: 0,
+    activeMedia: 0,
+    activeStudio: 0,
     nonSurvivableInFlight: 0,
     fencing: false,
   });
@@ -165,12 +188,25 @@ test("cutover control endpoints enforce x-oc-egress-secret auth and serve readin
       role: "standby",
       vipOwner: false,
       fencing: false,
+      draining: false,
       containerLinkEnabled: false,
       activeExternalApi: 0,
       activeCursorExternal: 0,
       activeMuse: 1,
+      activeFlow: 0,
+      activeMedia: 0,
+      activeStudio: 0,
       activeBrowserWs: 3,
       nonSurvivableInFlight: 1,
+      inFlightByKind: {
+        externalApi: 0,
+        cursorExternal: 0,
+        muse: 1,
+        flow: 0,
+        media: 0,
+        studio: 0,
+      },
+      inFlightTrackerV2: true,
       remoteRelayExternal: false,
       remoteRelayHealthy: false,
       remoteRelayDisabled: false,
@@ -518,6 +554,14 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
     assert.equal(capProbe.status, 200);
     assert.equal(capProbe.json.fenceOwnerSupported, true);
     assert.equal(capProbe.json.fenceTtlSupported, true);
+    assert.equal(capProbe.json.fenceEpochSupported, true);
+    assert.equal(capProbe.json.inFlightTrackerV2, true);
+    assert.deepEqual(capProbe.json.capabilities, {
+      fenceOwnerSupported: true,
+      fenceTtlSupported: true,
+      fenceEpochSupported: true,
+      inFlightTrackerV2: true,
+    });
 
     const conflict = await httpJson(
       port,
@@ -601,5 +645,641 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
   } finally {
     tracker.reset();
     await close(server);
+  }
+});
+
+test("cutover-readiness surfaces per-category breakdown, draining flag, and observational activeTurnDispatches", async () => {
+  const tracker = createCutoverInFlightTracker();
+  let activeTurns = 4;
+  const deps: CutoverControlDeps = {
+    slot: "A",
+    secret: "diag-secret",
+    verifySecret: (a, b) => a === b,
+    getLeadership: () => ({ state: "leader", slot: "A", generation: 3, leasePid: process.pid }),
+    getControlListener: () => ({
+      status: () => ({ privateBound: true, vipBound: true, vipDesired: true }),
+      isVipOwner: () => true,
+    }),
+    tracker,
+    getActiveTurnDispatches: () => activeTurns,
+  };
+
+  const server = createServer((req, res) => {
+    if (!handleCutoverControlRequest(req, res, deps)) {
+      res.statusCode = 404;
+      res.end("{}");
+    }
+  });
+  const port = await listen(server);
+  const auth = { "x-oc-egress-secret": "diag-secret" };
+
+  try {
+    const rFlow = tracker.begin("flow");
+    const rMedia = tracker.begin("media");
+    const rStudio = tracker.begin("studio");
+    tracker.setFencing(true, { ownerId: "drain-op-1", ttlMs: 60_000 });
+
+    const res1 = await httpJson(port, "GET", CUTOVER_READINESS_PATH, auth);
+    assert.equal(res1.status, 200);
+    assert.equal(res1.json.draining, true);
+    assert.equal(res1.json.fencing, true);
+    assert.equal(res1.json.activeFlow, 1);
+    assert.equal(res1.json.activeMedia, 1);
+    assert.equal(res1.json.activeStudio, 1);
+    assert.equal(res1.json.nonSurvivableInFlight, 3);
+    assert.equal(res1.json.activeTurnDispatches, 4);
+    assert.deepEqual(res1.json.inFlightByKind, {
+      externalApi: 0,
+      cursorExternal: 0,
+      muse: 0,
+      flow: 1,
+      media: 1,
+      studio: 1,
+    });
+
+    // Releasing all non-survivable work drains nonSurvivableInFlight to 0 even while turns remain active
+    rFlow();
+    rMedia();
+    rStudio();
+    activeTurns = 2;
+    const res2 = await httpJson(port, "GET", CUTOVER_READINESS_PATH, auth);
+    assert.equal(res2.status, 200);
+    assert.equal(res2.json.nonSurvivableInFlight, 0);
+    assert.equal(res2.json.activeTurnDispatches, 2);
+  } finally {
+    tracker.reset();
+    await close(server);
+  }
+});
+
+test("flow/media/studio/minimax HTTP handlers track in-flight work and never leak on exceptions", async () => {
+  const tracker = createCutoverInFlightTracker();
+  const containerSecret = "a".repeat(64);
+  const containerAuth = `Bearer oc-v3.7.${containerSecret}`;
+  const containerSecretHash = hashSecret(containerSecret);
+  const fakeIdentityRepo = {
+    findActiveByHostAndBoundIp: async () => ({
+      id: 7,
+      user_id: 42,
+      bound_ip: "127.0.0.1",
+      host_uuid: "h1",
+      secret_hash: containerSecretHash,
+    }),
+  };
+
+  // 1. Flow internal HTTP: long-poll view tracks 'flow' while in-flight and releases on error
+  let observedFlowInFlight = -1;
+  const releaseViewRef: { current: (() => void) | null } = { current: null };
+  const viewStarted = new Promise<void>((resolve) => {
+    releaseViewRef.current = resolve;
+  });
+  const finishViewRef: { current: ((reject?: boolean) => void) | null } = { current: null };
+  const flowHandler = makeFlowInternalHandler({
+    identityRepo: fakeIdentityRepo as never,
+    tracker,
+    hub: {
+      isAllowed: () => true,
+      bridgeOnline: () => true,
+      pricingSummary: () => ({}),
+      submit: async () => {
+        observedFlowInFlight = tracker.snapshot().activeFlow;
+        throw new Error("boom_submit");
+      },
+      view: async () => {
+        observedFlowInFlight = tracker.snapshot().activeFlow;
+        releaseViewRef.current?.();
+        await new Promise<void>((resolve, reject) => {
+          finishViewRef.current = (shouldReject) =>
+            shouldReject ? reject(new Error("boom_view")) : resolve();
+        });
+        return { job_id: "fj_11111111-1111-1111-1111-111111111111", status: "queued" };
+      },
+      fileFor: async () => {
+        observedFlowInFlight = tracker.snapshot().activeFlow;
+        throw new Error("boom_file");
+      },
+      cancel: async () => null,
+    } as never,
+  });
+
+  const flowServer = createServer((req, res) => {
+    void flowHandler(req, res, { hostUuid: "h1", boundIp: "127.0.0.1" });
+  });
+  const flowPort = await listen(flowServer);
+  try {
+    // Long-poll view increments activeFlow while pending and decrements on throw
+    const pendingReq = httpJson(
+      flowPort,
+      "GET",
+      "/internal/v3/flow-media/jobs/fj_11111111-1111-1111-1111-111111111111?wait=5",
+      {
+        authorization: containerAuth,
+      },
+    );
+    await viewStarted;
+    assert.equal(observedFlowInFlight, 1);
+    assert.equal(tracker.snapshot().activeFlow, 1);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 1);
+    finishViewRef.current?.(true);
+    const viewRes = await pendingReq;
+    assert.equal(viewRes.status, 500);
+    assert.equal(tracker.snapshot().activeFlow, 0);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0);
+
+    // File download error path never leaks activeFlow
+    observedFlowInFlight = -1;
+    const fileRes = await httpJson(
+      flowPort,
+      "GET",
+      "/internal/v3/flow-media/jobs/fj_11111111-1111-1111-1111-111111111111/files/0",
+      {
+        authorization: containerAuth,
+      },
+    );
+    assert.equal(fileRes.status, 500);
+    assert.equal(observedFlowInFlight, 1);
+    assert.equal(tracker.snapshot().activeFlow, 0);
+
+    // POST /jobs rejected with 503 while fenced without incrementing activeFlow
+    tracker.setFencing(true);
+    const fencedPost = await httpJson(
+      flowPort,
+      "POST",
+      "/internal/v3/flow-media/jobs",
+      { authorization: containerAuth, "content-type": "application/json" },
+      JSON.stringify({ kind: "image", prompt: "a cat" }),
+    );
+    assert.equal(fencedPost.status, 503);
+    assert.equal(fencedPost.json.error, CUTOVER_FENCING_ERROR_CODE);
+    assert.equal(tracker.snapshot().activeFlow, 0);
+    tracker.setFencing(false);
+  } finally {
+    await close(flowServer);
+  }
+
+  // 2. Media-generation internal HTTP: PUT /inputs tracks 'media' and never leaks on error
+  let observedMediaInFlight = -1;
+  const mediaHandler = makeMediaGenerationInternalHandler({
+    identityRepo: fakeIdentityRepo as never,
+    tracker,
+    service: {
+      ingestInput: async () => {
+        observedMediaInFlight = tracker.snapshot().activeMedia;
+        throw new Error("input_size_exceeded");
+      },
+      result: async () => {
+        observedMediaInFlight = tracker.snapshot().activeMedia;
+        throw new Error("boom_result");
+      },
+    } as never,
+  });
+  const mediaServer = createServer((req, res) => {
+    void mediaHandler(req, res, { hostUuid: "h1", boundIp: "127.0.0.1" });
+  });
+  const mediaPort = await listen(mediaServer);
+  try {
+    const putRes = await httpJson(
+      mediaPort,
+      "PUT",
+      "/internal/v3/media-generation/inputs",
+      {
+        authorization: containerAuth,
+        "x-content-size": "4",
+        "x-input-kind": "image",
+        "x-content-sha256": "a".repeat(64),
+      },
+      "data",
+    );
+    assert.equal(putRes.status, 413);
+    assert.equal(observedMediaInFlight, 1);
+    assert.equal(tracker.snapshot().activeMedia, 0);
+
+    observedMediaInFlight = -1;
+    const resultRes = await httpJson(
+      mediaPort,
+      "GET",
+      "/internal/v3/media-generation/jobs/11111111-1111-1111-1111-111111111111/result",
+      { authorization: containerAuth },
+    );
+    assert.equal(resultRes.status, 500);
+    assert.equal(observedMediaInFlight, 1);
+    assert.equal(tracker.snapshot().activeMedia, 0);
+  } finally {
+    await close(mediaServer);
+  }
+
+  // 3. Studio HTTP: GET /api/studio/blobs/:sha?ticket= tracks 'studio' and never leaks on error
+  let observedStudioInFlight = -1;
+  const studioSecret = "studio-test-secret";
+  const sha = "b".repeat(64);
+  const ticket = createBlobTicket(studioSecret, "42", sha);
+  const studioServer = createServer((req, res) => {
+    void dispatchStudioRoute(req, res, {} as never, {
+      jwtSecret: studioSecret,
+      studio: {
+        access: { enabled: true, allows: () => true },
+        store: {} as never,
+        blobs: {
+          open: async () => {
+            observedStudioInFlight = tracker.snapshot().activeStudio;
+            throw new Error("boom_blob");
+          },
+          openCatalog: async () => null,
+        } as never,
+        tracker,
+      },
+    }).catch(() => {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ ok: false }));
+      }
+    });
+  });
+  const studioPort = await listen(studioServer);
+  try {
+    const blobRes = await httpJson(
+      studioPort,
+      "GET",
+      `/api/studio/blobs/${sha}?ticket=${encodeURIComponent(ticket)}`,
+    );
+    assert.equal(blobRes.status, 500);
+    assert.equal(observedStudioInFlight, 1);
+    assert.equal(tracker.snapshot().activeStudio, 0);
+  } finally {
+    await close(studioServer);
+  }
+
+  // 4. MiniMax media proxy: tracks 'media' during upstream call and never leaks on error
+  let observedMiniMaxInFlight = -1;
+  const miniMaxHandler = makeMiniMaxMediaHandler({
+    identityRepo: fakeIdentityRepo as never,
+    pgPool: { query: async () => ({ rows: [] }) } as never,
+    tokenPlanKey: "test-key",
+    tracker,
+    fetchImpl: (async () => {
+      observedMiniMaxInFlight = tracker.snapshot().activeMedia;
+      throw new Error("upstream_down");
+    }) as never,
+  });
+  const miniMaxServer = createServer((req, res) => {
+    void miniMaxHandler(req, res, { hostUuid: "h1", boundIp: "127.0.0.1" });
+  });
+  const miniMaxPort = await listen(miniMaxServer);
+  try {
+    const mmRes = await httpJson(
+      miniMaxPort,
+      "POST",
+      "/internal/v3/minimax",
+      { authorization: containerAuth, "content-type": "application/json" },
+      JSON.stringify({ kind: "video_query", payload: { task_id: "t-1" } }),
+    );
+    assert.equal(mmRes.status, 500);
+    assert.equal(observedMiniMaxInFlight, 1);
+    assert.equal(tracker.snapshot().activeMedia, 0);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0);
+  } finally {
+    tracker.reset();
+    await close(miniMaxServer);
+  }
+});
+
+test("C7: MiniMax keeps activeMedia=1 after early client disconnect until paid upstream and billing settle finish", async () => {
+  const tracker = createCutoverInFlightTracker();
+  const containerSecret = "c".repeat(64);
+  const containerAuth = `Bearer oc-v3.7.${containerSecret}`;
+  const containerSecretHash = hashSecret(containerSecret);
+  const fakeIdentityRepo = {
+    findActiveByHostAndBoundIp: async () => ({
+      id: 7,
+      user_id: 42,
+      bound_ip: "127.0.0.1",
+      host_uuid: "h1",
+      secret_hash: containerSecretHash,
+    }),
+  };
+
+  let upstreamStartedResolve!: () => void;
+  const upstreamStarted = new Promise<void>((r) => { upstreamStartedResolve = r; });
+  let releaseUpstream!: () => void;
+  const upstreamGate = new Promise<void>((r) => { releaseUpstream = r; });
+
+  let settleStartedResolve!: () => void;
+  const settleStarted = new Promise<void>((r) => { settleStartedResolve = r; });
+  let releaseSettle!: () => void;
+  const settleGate = new Promise<void>((r) => { releaseSettle = r; });
+  let settleCommitted = false;
+
+  const fakePgPool = {
+    query: async (sql: string) => {
+      if (sql.includes("FROM users")) {
+        return { rows: [{ credits: "1000000" }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    connect: async () => ({
+      query: async (sql: string) => {
+        const s = sql.trim();
+        if (s.includes("INSERT INTO minimax_media_usage_records")) {
+          settleStartedResolve();
+          await settleGate;
+          return { rows: [{ id: "101" }], rowCount: 1 };
+        }
+        if (s.includes("FROM users")) {
+          return { rows: [{ credits: "1000000" }], rowCount: 1 };
+        }
+        if (s.includes("INSERT INTO credit_ledger")) {
+          return { rows: [{ id: "201" }], rowCount: 1 };
+        }
+        if (s === "COMMIT") {
+          settleCommitted = true;
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => {},
+    }),
+  };
+
+  let resClosedResolve!: () => void;
+  const resClosed = new Promise<void>((r) => { resClosedResolve = r; });
+  let handlerDoneResolve!: () => void;
+  const handlerDone = new Promise<void>((r) => { handlerDoneResolve = r; });
+
+  const miniMaxHandler = makeMiniMaxMediaHandler({
+    identityRepo: fakeIdentityRepo as never,
+    pgPool: fakePgPool as never,
+    tokenPlanKey: "test-key",
+    tracker,
+    fetchImpl: (async () => {
+      upstreamStartedResolve();
+      await upstreamGate;
+      return new Response(
+        JSON.stringify({
+          base_resp: { status_code: 0, status_msg: "success" },
+          data: { image_base64: [Buffer.from("fake-jpeg").toString("base64")] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as never,
+  });
+
+  const server = createServer((req, res) => {
+    res.once("close", () => resClosedResolve());
+    void miniMaxHandler(req, res, { hostUuid: "h1", boundIp: "127.0.0.1" }).finally(() => {
+      handlerDoneResolve();
+    });
+  });
+  const port = await listen(server);
+
+  try {
+    const payload = JSON.stringify({
+      kind: "image",
+      payload: { model: "image-01", prompt: "sunset over mountains", n: 1 },
+    });
+    const clientReq = httpRequest({
+      host: "127.0.0.1",
+      port,
+      method: "POST",
+      path: "/internal/v3/minimax",
+      headers: {
+        authorization: containerAuth,
+        "content-type": "application/json",
+        "content-length": String(Buffer.byteLength(payload)),
+      },
+    });
+    clientReq.on("error", () => {});
+    clientReq.write(payload);
+    clientReq.end();
+
+    await upstreamStarted;
+    assert.equal(tracker.snapshot().activeMedia, 1);
+
+    // Client disconnects early while paid upstream request is still in-flight
+    clientReq.destroy();
+    await resClosed;
+
+    // Must remain 1 after downstream res.close while upstream is still pending
+    assert.equal(tracker.snapshot().activeMedia, 1);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 1);
+
+    // Finish upstream HTTP call; must still remain 1 while local billing settlement runs
+    releaseUpstream();
+    await settleStarted;
+    assert.equal(tracker.snapshot().activeMedia, 1);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 1);
+
+    // Finish billing settlement; handler completes and count drops cleanly to 0
+    releaseSettle();
+    await handlerDone;
+    assert.equal(settleCommitted, true);
+    assert.equal(tracker.snapshot().activeMedia, 0);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0);
+  } finally {
+    tracker.reset();
+    await close(server);
+  }
+});
+
+test("C8: media-generation result download never leaks activeMedia when client disconnects during async auth or before streaming", async () => {
+  const tracker = createCutoverInFlightTracker();
+  const dir = mkdtempSync(join(tmpdir(), "oc-c8-media-"));
+  const filePath = join(dir, "video.mp4");
+  const fileBytes = Buffer.from("0123456789abcdef".repeat(32));
+  writeFileSync(filePath, fileBytes);
+
+  const containerSecret = "d".repeat(64);
+  const containerAuth = `Bearer oc-v3.7.${containerSecret}`;
+  const containerSecretHash = hashSecret(containerSecret);
+
+  // Defense-in-depth check on tracker.begin with already-closed response
+  const deadRes = Object.assign(new EventEmitter(), { destroyed: true, writableEnded: false, closed: true });
+  const noopRelease = tracker.begin("media", deadRes as never);
+  assert.equal(tracker.snapshot().activeMedia, 0);
+  assert.equal(deadRes.listenerCount("close"), 0);
+  assert.equal(deadRes.listenerCount("finish"), 0);
+  noopRelease();
+  assert.equal(tracker.snapshot().activeMedia, 0);
+
+  try {
+    // Part 1: Exact memory-socket reproduction — client disconnects BEFORE async verifyContainerIdentity resolves
+    let authStartedResolve!: () => void;
+    const authStarted = new Promise<void>((r) => { authStartedResolve = r; });
+    let releaseAuth!: () => void;
+    const authGate = new Promise<void>((r) => { releaseAuth = r; });
+
+    const handler1 = makeMediaGenerationInternalHandler({
+      identityRepo: {
+        findActiveByHostAndBoundIp: async () => {
+          authStartedResolve();
+          await authGate;
+          return {
+            id: 7,
+            user_id: 42,
+            bound_ip: "127.0.0.1",
+            host_uuid: "h1",
+            secret_hash: containerSecretHash,
+          };
+        },
+      } as never,
+      tracker,
+      service: {
+        result: async () => ({
+          path: filePath,
+          size: fileBytes.length,
+          sha256: "e".repeat(64),
+        }),
+      } as never,
+    });
+
+    const memSocket = new Duplex({
+      read() {},
+      write(_chunk, _enc, cb) { cb(); },
+    });
+    const req = new IncomingMessage(memSocket as never);
+    req.method = "GET";
+    req.url = "/internal/v3/media-generation/jobs/11111111-1111-1111-1111-111111111111/result";
+    req.headers = { host: "127.0.0.1", authorization: containerAuth };
+    const res = new ServerResponse(req);
+    res.assignSocket(memSocket as never);
+
+    let closed = false;
+    res.once("close", () => { closed = true; });
+
+    let handlerCompleted = false;
+    const handlerPromise = handler1(req, res, { hostUuid: "h1", boundIp: "127.0.0.1" }).then(() => {
+      handlerCompleted = true;
+    });
+
+    await authStarted;
+    // Destroy the memory socket before auth resolves
+    memSocket.destroy();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(closed, true);
+
+    releaseAuth();
+    await Promise.race([
+      handlerPromise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("C8 handler hung forever")), 2_000)),
+    ]);
+    assert.equal(handlerCompleted, true);
+    assert.equal(tracker.snapshot().activeMedia, 0);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0);
+
+    // Part 2: Client disconnects AFTER auth, while service.result() is awaiting (before sendResult pipes stream)
+    let resultLookupStartedResolve!: () => void;
+    const resultLookupStarted = new Promise<void>((r) => { resultLookupStartedResolve = r; });
+    let releaseResultLookup!: () => void;
+    const resultLookupGate = new Promise<void>((r) => { releaseResultLookup = r; });
+
+    const handler2 = makeMediaGenerationInternalHandler({
+      identityRepo: {
+        findActiveByHostAndBoundIp: async () => ({
+          id: 7,
+          user_id: 42,
+          bound_ip: "127.0.0.1",
+          host_uuid: "h1",
+          secret_hash: containerSecretHash,
+        }),
+      } as never,
+      tracker,
+      service: {
+        result: async () => {
+          resultLookupStartedResolve();
+          await resultLookupGate;
+          return {
+            path: filePath,
+            size: fileBytes.length,
+            sha256: "e".repeat(64),
+          };
+        },
+      } as never,
+    });
+
+    const memSocket2 = new Duplex({
+      read() {},
+      write(_chunk, _enc, cb) { cb(); },
+    });
+    const req2 = new IncomingMessage(memSocket2 as never);
+    req2.method = "GET";
+    req2.url = "/internal/v3/media-generation/jobs/22222222-2222-2222-2222-222222222222/result";
+    req2.headers = { host: "127.0.0.1", authorization: containerAuth };
+    const res2 = new ServerResponse(req2);
+    res2.assignSocket(memSocket2 as never);
+
+    let handler2Completed = false;
+    const handler2Promise = handler2(req2, res2, { hostUuid: "h1", boundIp: "127.0.0.1" }).then(() => {
+      handler2Completed = true;
+    });
+
+    await resultLookupStarted;
+    assert.equal(tracker.snapshot().activeMedia, 1);
+    memSocket2.destroy();
+    await new Promise((r) => setTimeout(r, 10));
+    releaseResultLookup();
+
+    await Promise.race([
+      handler2Promise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("C8 post-auth handler hung")), 2_000)),
+    ]);
+    assert.equal(handler2Completed, true);
+    assert.equal(tracker.snapshot().activeMedia, 0);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0);
+
+    // Part 3: Sibling studio blob download — disconnect during blobs.open() before sendBlobFile streams
+    let studioOpenStartedResolve!: () => void;
+    const studioOpenStarted = new Promise<void>((r) => { studioOpenStartedResolve = r; });
+    let releaseStudioOpen!: () => void;
+    const studioOpenGate = new Promise<void>((r) => { releaseStudioOpen = r; });
+    const studioSecret = "studio-c8-secret";
+    const sha = "f".repeat(64);
+    const ticket = createBlobTicket(studioSecret, "42", sha);
+
+    const memSocket3 = new Duplex({
+      read() {},
+      write(_chunk, _enc, cb) { cb(); },
+    });
+    const req3 = new IncomingMessage(memSocket3 as never);
+    req3.method = "GET";
+    req3.url = `/api/studio/blobs/${sha}?ticket=${encodeURIComponent(ticket)}`;
+    req3.headers = { host: "127.0.0.1" };
+    const res3 = new ServerResponse(req3);
+    res3.assignSocket(memSocket3 as never);
+
+    let studioCompleted = false;
+    const studioPromise = dispatchStudioRoute(req3, res3, {} as never, {
+      jwtSecret: studioSecret,
+      studio: {
+        access: { enabled: true, allows: () => true },
+        store: {} as never,
+        blobs: {
+          open: async () => {
+            studioOpenStartedResolve();
+            await studioOpenGate;
+            return { path: filePath, bytes: fileBytes.length, mime: "video/mp4", sha };
+          },
+          openCatalog: async () => null,
+        } as never,
+        tracker,
+      },
+    }).then(() => {
+      studioCompleted = true;
+    });
+
+    await studioOpenStarted;
+    assert.equal(tracker.snapshot().activeStudio, 1);
+    memSocket3.destroy();
+    await new Promise((r) => setTimeout(r, 10));
+    releaseStudioOpen();
+
+    await Promise.race([
+      studioPromise,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("C8 studio handler hung")), 2_000)),
+    ]);
+    assert.equal(studioCompleted, true);
+    assert.equal(tracker.snapshot().activeStudio, 0);
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0);
+  } finally {
+    tracker.reset();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
