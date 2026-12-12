@@ -44,7 +44,10 @@ export async function selectJourneyModel(page, id, { requireCollapsed = false, t
   // Dismiss only that picker, never a confirmation dialog or a closing menu.
   const openPicker = page.locator('[role="menu"][data-state="open"]').filter({ has: item });
   if (await openPicker.isVisible() && !(await page.getByRole("dialog").count())) {
-    await page.keyboard.press("Escape");
+    // A model without tuning controls can replace the menu and remove Done.
+    const done = openPicker.getByTestId("model-picker-done");
+    if (await done.isVisible()) await done.click({ timeout });
+    else await page.keyboard.press("Escape");
   }
   // Wait for Radix DropdownMenu exit animation (oc-pop-out 120ms) to finish unmounting
   // (or hiding via hidden/display:none in test fixtures) before subsequent UI steps open

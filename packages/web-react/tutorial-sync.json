@@ -1,14 +1,14 @@
 {
   "capabilities": {
     "advisor-mode": {
-      "contentHash": "dc042a1d53420a00a131442ee488f55828882683e02bbb2e0801c7a0da8ea26b",
-      "contentVersion": 11,
+      "contentHash": "14dbfa6926f392e74423ab146c02465de267e5f17ea9bd5037c60ce7569d574c",
+      "contentVersion": 12,
       "entryIdentityHash": "307f15e58e0be16fb7d2f35fc18513efbaf6329d3a43c674fcd5787820757a89",
       "mediaHash": "e6998f7cc79f637834630076a07e5f2375b64f601d5c95502429aadac6dcd6d8",
       "mediaKey": "advisor-mode",
       "mediaVersion": 3,
       "registryHash": "a43187c6e5eaa5a81208f850c4bf9359b52c9b90471566fec12ec2a3a5989a8c",
-      "sourceHash": "70832c0f0d8431ee1a6d64a35cacfed6453dd89d9632253ae92acf0914708594"
+      "sourceHash": "f2cf9e8cfee2c39f45e50a1eb8df46842bc484070b12e95c6dad5f37f4eefff4"
     },
     "agents": {
       "contentHash": "74a84c2addb85d8714cc001c9a170a7c814df673ea023afdc26428705a60c0b6",
@@ -231,14 +231,14 @@
       "sourceHash": "92168f76326a943028d4610b0056aad0392301369d47ec75319ac681b8d9c8b5"
     },
     "team-mode": {
-      "contentHash": "7792a994a4b2e6dd4857ba7a1519c573f877ce6956b7c0ae1fbfd9f66f79edad",
-      "contentVersion": 10,
+      "contentHash": "ac7fa55f20a7dad34042c412471f57126df5b93311bd84bc61b05fb4943a9740",
+      "contentVersion": 11,
       "entryIdentityHash": "307f15e58e0be16fb7d2f35fc18513efbaf6329d3a43c674fcd5787820757a89",
       "mediaHash": "59799f775ac9d9d20c27485cf36c1a95c106f9e2c97d1814bf7b11606107b5f4",
       "mediaKey": "team-mode",
       "mediaVersion": 4,
       "registryHash": "2f9607e2eb7400ecd1b3c651e69f49d37bb2871feab00295ffd4e244fc3f80ba",
-      "sourceHash": "d75f600c879300c15ea57cf0c9fd3e361b0b8de50d95b742a562e8e4381c7f67"
+      "sourceHash": "bbe00903e897b650b5c28701ba1a9cd7847d1c39c231c45927be54c1b09c3b93"
     },
     "voice-input": {
       "contentHash": "2d5248871179b50fdacb841cc358b46c20dd380a8fc66b7fa23c1638231c443b",

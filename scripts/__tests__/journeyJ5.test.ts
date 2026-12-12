@@ -487,6 +487,26 @@ test('selectJourneyModel dismisses a persistent tuning menu only after model sel
   } finally { await browser.close() }
 })
 
+test('selectJourneyModel finishes an open parameter picker without clicking an unrelated Done', async () => {
+  const { selectJourneyModel } = await import('../lib/journey-browser.mjs')
+  const browser = await launchJourneyBrowser()
+  try {
+    const page = await browser.newPage()
+    await page.setContent(`<!doctype html>
+      <button aria-label="选择对话模型" onclick="document.querySelector('section').hidden=false">默认</button>
+      <button data-testid="model-picker-done" onclick="document.body.dataset.wrong='yes'">完成</button>
+      <section hidden role="menu" data-testid="model-picker-two-col" data-state="open">
+        <button data-model-id="model-a" onclick="document.querySelector('button').textContent='Model A'">
+          <span class="truncate">Model A</span>
+        </button>
+        <button data-testid="model-picker-done" onclick="this.parentElement.remove()">完成</button>
+      </section>`)
+    assert.equal(await selectJourneyModel(page, 'model-a', { timeout: 3_000 }), 'Model A')
+    assert.equal(await page.locator('[role="menu"]').count(), 0)
+    assert.equal(await page.locator('body').getAttribute('data-wrong'), null)
+  } finally { await browser.close() }
+})
+
 test('selectJourneyModel waits for Radix-style closing menu unmount before returning', { timeout: 60_000 }, async () => {
   const { selectJourneyModel } = await import('../lib/journey-browser.mjs')
   const browser = await launchJourneyBrowser()

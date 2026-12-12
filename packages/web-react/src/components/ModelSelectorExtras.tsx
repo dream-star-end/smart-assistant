@@ -5,7 +5,7 @@ import type {
   PlatformReasoningEffort,
   ServiceTier,
 } from '@openclaude/protocol/browser'
-import { Zap } from 'lucide-react'
+import { MessageSquareMore, UserRound, Zap } from 'lucide-react'
 import { useState } from 'react'
 import {
   ADVISOR_ENABLED_HINT,
@@ -40,10 +40,9 @@ import type { PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
 import {
   AdvisorModelPickerBlock,
-  COLLAB_MODE_LABELS,
   CollabModeHint,
   LegacySwarmExtrasSection,
-  SwarmFamilySetting,
+  SwarmOptions,
   SectionHeading,
   TEAM_MODE_DETAIL,
   TEAM_MODE_SUMMARY,
@@ -838,29 +837,24 @@ function CollaborationExtrasSection({
       ? advisorBlockReason
       : advisorUnavailableReason || ADVISOR_UNAVAILABLE_REASON
     const swarmDisabled = !swarmSupported
-    const segBtnClass = (active: boolean, isSolo = false) =>
+    const segBtnClass = (active: boolean) =>
       cn(
-        'oc-btn-tactile oc-spring-press inline-flex min-h-8 items-center justify-center gap-1 rounded-sm px-1.5 py-1 text-caption font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 [@media(hover:none)]:min-h-10',
+        'oc-btn-tactile oc-spring-press flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-lg py-1.5 text-meta leading-tight transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45',
         active
-          ? cn('oc-segmented-thumb font-semibold', isSolo ? 'text-fg' : 'text-accent')
-          : 'text-muted hover:text-fg',
+          ? 'oc-segmented-thumb font-semibold text-accent outline outline-1 -outline-offset-1 outline-accent/25'
+          : 'font-medium text-muted outline-none enabled:hover:text-fg',
       )
     const showInlineAdvisorDisabled =
       advisorDisabled && !(mode === 'advisor' && !advisorBlocked && visibleAdvisorModels.length === 0)
     const showInlineSwarmDisabled = swarmDisabled && mode !== 'swarm'
 
     return (
-      <div data-testid="model-picker-collab-section" className="space-y-2">
-        <SectionHeading
-          title="协作方式"
-          summary={COLLAB_MODE_LABELS[mode]}
-          summaryAccent={mode !== 'solo'}
-          compact={compact}
-        />
+      <div data-testid="model-picker-collab-section" className="flex flex-col gap-2.5">
+        <h3 className="px-1 text-body font-semibold text-fg">协作方式</h3>
         <fieldset
           aria-label="协作方式"
           data-testid="model-picker-collab-segments"
-          className="oc-surface-recessed m-0 grid min-w-0 grid-cols-4 gap-1 rounded-md border-0 p-1"
+          className="oc-surface-recessed m-0 grid min-w-0 grid-cols-4 gap-0.5 rounded-xl border-0 p-1"
         >
           <button
             type="button"
@@ -869,8 +863,9 @@ function CollaborationExtrasSection({
             data-collab-mode="solo"
             data-swarm-mode="solo"
             onClick={() => onSelectCollabMode('solo')}
-            className={segBtnClass(mode === 'solo', true)}
+            className={segBtnClass(mode === 'solo')}
           >
+            <UserRound size={18} strokeWidth={1.65} aria-hidden="true" />
             <span className="truncate">单人</span>
           </button>
           <button
@@ -887,7 +882,7 @@ function CollaborationExtrasSection({
             }}
             className={segBtnClass(mode === 'advisor')}
           >
-            <SolarIcon name="advisor" size={12} tone={mode === 'advisor' ? 'inherit' : 'semantic'} />
+            <MessageSquareMore size={18} strokeWidth={1.65} aria-hidden="true" />
             <span className="truncate">顾问</span>
           </button>
           <button
@@ -900,18 +895,14 @@ function CollaborationExtrasSection({
             onClick={() => onSelectCollabMode('team')}
             className={segBtnClass(mode === 'team')}
           >
-            <SolarIcon name="team" size={12} tone={mode === 'team' ? 'inherit' : 'semantic'} />
+            <SolarIcon name="team" size={18} tone="inherit" />
             <span className="truncate">圆桌</span>
           </button>
           <button
             type="button"
             aria-pressed={mode === 'swarm'}
             disabled={swarmDisabled}
-            title={
-              swarmDisabled
-                ? SWARM_UNSUPPORTED_REASON
-                : '主控重推理统筹，侦察/校验自动分层轻量快模省配额'
-            }
+            title={swarmDisabled ? SWARM_UNSUPPORTED_REASON : '多位智能体并行处理，按各成员实际调用计费。'}
             data-collab-mode="swarm"
             data-swarm-mode="swarm"
             onClick={() => {
@@ -920,7 +911,7 @@ function CollaborationExtrasSection({
             }}
             className={segBtnClass(mode === 'swarm')}
           >
-            <SolarIcon name="swarm" size={12} tone={mode === 'swarm' ? 'inherit' : 'semantic'} />
+            <SolarIcon name="swarm" size={18} tone="inherit" />
             <span className="truncate">蜂群</span>
           </button>
         </fieldset>
@@ -966,17 +957,9 @@ function CollaborationExtrasSection({
           />
         )}
 
-        {mode === 'swarm' && swarmSupported && <SwarmFamilySetting />}
         {mode === 'swarm' &&
           (swarmSupported ? (
-            <p
-              data-testid="model-picker-swarm-tiering-hint"
-              className="px-1 text-caption leading-relaxed text-muted"
-            >
-              {compact
-                ? '主控重推理统筹，侦察/校验分层轻量快模省配额，按各成员档位实扣。'
-                : '多智能体并行拆解与讨论板；主控重推理统筹，侦察/校验自动分层轻量快模省配额，按各成员档位实扣。'}
-            </p>
+            <SwarmOptions />
           ) : (
             <p
               data-testid="model-picker-swarm-unsupported-hint"
