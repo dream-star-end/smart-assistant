@@ -240,7 +240,7 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       if (!isRecord(value.requestedExecution)) {
         throw new InvalidPromptQueueBodyError('requestedExecution object required')
       }
-      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'])
+      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'])
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
       if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
@@ -248,6 +248,9 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       }
       if (value.requestedExecution.swarmMode !== undefined && typeof value.requestedExecution.swarmMode !== 'boolean') {
         throw new InvalidPromptQueueBodyError('swarmMode invalid')
+      }
+      if (value.requestedExecution.swarmAllowCrossFamily !== undefined && typeof value.requestedExecution.swarmAllowCrossFamily !== 'boolean') {
+        throw new InvalidPromptQueueBodyError('swarmAllowCrossFamily invalid')
       }
       if (value.requestedExecution.collabMode !== undefined && !isCollaborationMode(value.requestedExecution.collabMode)) {
         throw new InvalidPromptQueueBodyError('collabMode invalid')

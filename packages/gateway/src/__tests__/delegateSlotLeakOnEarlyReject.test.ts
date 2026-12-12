@@ -128,6 +128,34 @@ function counters(gw: any) {
 }
 
 describe('SM pre-reserved slot is released when core rejects before the gate', () => {
+  it('swarm checks resolved agent defaults and explicit models before spawning; same-family and opt-in remain usable', async () => {
+    const gw = makeGateway()
+    const parent = gw.sessions.getByKey(PARENT_KEY)
+    parent._teamModeTurn = false
+    parent._swarmRequiredFamily = 'google'
+    gw.sessions.getByKey = (key: string) => key === PARENT_KEY ? parent : undefined
+    gw._getAgentsConfig = async () => ({ default: 'main', agents: [
+      { id: 'main', model: 'antigravity-gemini-4-neon' },
+      { id: 'coding-assistant', model: 'gpt-6.3-astra' },
+    ] })
+    const run = (model?: string) => gw._runDelegateTaskCore({
+      goal: 'implement', sourceAgent: 'main', parentSessionKey: PARENT_KEY,
+      targetAgentId: 'coding-assistant', depth: 0, model,
+    })
+    for (const model of [undefined, 'gpt-6.3-astra']) {
+      const result = await run(model)
+      assert.equal(result.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED', JSON.stringify(result))
+      assert.equal(gw._created, undefined)
+    }
+    // Pi and CCB exercise actual spawn without an external Antigravity/Codex route.
+    const same = await run('pi-gemini-4-hydrogen')
+    assert.equal(gw._created?.[0]?.agent.model, 'pi-gemini-4-hydrogen', JSON.stringify(same))
+    parent._swarmRequiredFamily = undefined
+    const cross = await run('deepseek-v4-flash')
+    assert.equal(gw._created?.[1]?.agent.model, 'deepseek-v4-flash', JSON.stringify(cross))
+    assert.deepEqual(counters(gw), { active: 0, perParent: 0, waiters: 0 })
+  })
+
   it('depth limit reject (slot admitted) returns the slot and per-parent count', async () => {
     resetDelegateContextKeyForTests()
     process.env.OC_DELEGATE_SM = '1'

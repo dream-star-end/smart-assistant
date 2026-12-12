@@ -270,6 +270,7 @@ export const InboundMessage = Type.Object({
   /** Antigravity native swarm mode (OCV5-809). Turn-level opt-in for Antigravity
    * models; non-Antigravity engines ignore it. */
   swarmMode: Type.Optional(Type.Boolean()),
+  swarmAllowCrossFamily: Type.Optional(Type.Boolean()),
   // Platform collaboration mode. Wire name MUST stay `collabMode` (not
   // collaborationMode) so tape sanitizer private-field stripping cannot eat it.
   collabMode: Type.Optional(
@@ -440,6 +441,7 @@ export const PromptQueueItem = Type.Object({
     serviceTier: Type.Optional(Type.Union([Type.Null(), ...SERVICE_TIERS.map((tier) => Type.Literal(tier))])),
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
+    swarmAllowCrossFamily: Type.Optional(Type.Boolean()),
     collabMode: Type.Optional(
       Type.Union([
         Type.Literal('solo'),
@@ -542,6 +544,7 @@ export const InboundPromptQueueEnqueue = Type.Object({
     serviceTier: Type.Optional(Type.Union([Type.Null(), ...SERVICE_TIERS.map((tier) => Type.Literal(tier))])),
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
+    swarmAllowCrossFamily: Type.Optional(Type.Boolean()),
     collabMode: Type.Optional(
       Type.Union([
         Type.Literal('solo'),

@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { SwarmFamilyContext } from '../hooks/useSwarmUi'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom/vitest'
@@ -2061,6 +2063,39 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     } finally {
       restore()
     }
+  })
+
+  it('蜂群默认同家族，费用说明支持悬停和触摸，切换开关不切换模式', async () => {
+    const select = vi.fn()
+    function Picker({ mode }: { mode: 'solo' | 'swarm' }) {
+      const [allowed, setAllowed] = useState(false)
+      return (
+        <SwarmFamilyContext.Provider value={{ allowed, setAllowed }}>
+          <ModelSelector
+            models={[{ id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', cost_x: 1 }]}
+            selectedId="antigravity-gemini-4-neon" onSelect={() => {}}
+            collabMode={mode} onSelectCollabMode={select} swarmSupported
+            swarmMode={mode === 'swarm'} open onOpenChange={() => {}}
+          />
+        </SwarmFamilyContext.Provider>
+      )
+    }
+    const view = render(<Picker mode="swarm" />)
+    const toggle = await screen.findByRole('switch', { name: '允许跨家族调用' })
+    expect(toggle).not.toBeChecked()
+    const info = screen.getByRole('button', { name: '跨家族调用费用说明' })
+    fireEvent.pointerOver(info, { pointerType: 'mouse' })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('跨家族调用可能会产生更高费用')
+    fireEvent.pointerOut(info, { pointerType: 'mouse' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.click(info)
+    expect(screen.getByRole('tooltip')).toBeVisible()
+    fireEvent.blur(info)
+    fireEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(select).not.toHaveBeenCalled()
+    view.rerender(<Picker mode="solo" />)
+    expect(screen.queryByRole('switch', { name: '允许跨家族调用' })).toBeNull()
   })
 
   it('OCV5-1086: 触发器与协作模式分段/摘要标签统一使用 Solar 双色图标', async () => {

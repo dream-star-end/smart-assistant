@@ -13,6 +13,7 @@ import {
   isCursorEngineModel,
   isRemoteDriverExecutionBackend,
   parseSwarmSlashCommand,
+  resolveCanonicalModelFamily,
   sanitizeRoundtableHandoffPayload,
   type CollaborationMode as CollabMode,
   type ExpertTeamPayload,
@@ -478,6 +479,10 @@ export async function prepareSwarmAndTurnPayload(opts: {
   expertTeam?: ExpertTeamPayload
 }) {
   const { host, frame, agent, session, sessionKey, swarmCtx } = opts
+  // Recompute on every turn, including slash activation and warm-session reuse.
+  session._swarmRequiredFamily = swarmCtx.isAntigravitySwarmActive && frame.swarmAllowCrossFamily !== true
+    ? resolveCanonicalModelFamily(opts.turnAuthority?.canonicalModel ?? swarmCtx.effectiveModelForSwarm ?? '')
+    : undefined
   const activeRemoteSwarmRuntime = await prepareRemoteSwarmInboundTurn({
     sessionKey,
     isRemoteAntigravity: swarmCtx.isRemoteAntigravity,
@@ -503,6 +508,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
       boundSwarmConversationId: swarmCtx.boundSwarmConversationId,
       expectedPlaybookId: session._localSwarmPlaybookId,
       ...(opts.expertTeam ? { expertTeam: opts.expertTeam } : {}),
+      requiredFamily: session._swarmRequiredFamily,
       routeAllowedModelsRaw: frame._antigravitySwarmAllowedModels,
       loadLocalCatalogModels: async () => (await getLocalCatalogView()).models,
     })

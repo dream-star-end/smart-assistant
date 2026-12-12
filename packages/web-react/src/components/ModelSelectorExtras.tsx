@@ -43,6 +43,7 @@ import {
   COLLAB_MODE_LABELS,
   CollabModeHint,
   LegacySwarmExtrasSection,
+  SwarmFamilySetting,
   SectionHeading,
   TEAM_MODE_DETAIL,
   TEAM_MODE_SUMMARY,
@@ -965,6 +966,7 @@ function CollaborationExtrasSection({
           />
         )}
 
+        {mode === 'swarm' && swarmSupported && <SwarmFamilySetting />}
         {mode === 'swarm' &&
           (swarmSupported ? (
             <p

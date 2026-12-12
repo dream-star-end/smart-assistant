@@ -31,7 +31,7 @@ export type {
 export const ADMISSION_RESTART_UNEXECUTED = 'admission_restart_unexecuted'
 const REQUEST_FIELDS = [
   'type', 'idempotencyKey', 'channel', 'peer', 'agentId', 'replyToId', 'effortLevel',
-  'model', 'modelSwitchId', 'contextTier', 'serviceTier', 'teamMode', 'swarmMode', 'collabMode',
+  'model', 'modelSwitchId', 'contextTier', 'serviceTier', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode',
   'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'conversationMode', 'clientMessageId', 'ts',
 ] as const
 const CONTENT_FIELDS = ['text', 'displayText', 'media', 'replyTo', 'imageEdit'] as const

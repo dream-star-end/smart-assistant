@@ -272,6 +272,7 @@ function buildMasterUserRouting(
   modelSwitchId?: string;
   teamMode: boolean;
   swarmMode?: boolean;
+  swarmAllowCrossFamily?: boolean;
   collabMode?: CollaborationMode;
   advisorModel?: string;
   collabConfigVersion?: string;
@@ -285,6 +286,7 @@ function buildMasterUserRouting(
     ...(typeof frameObj.modelSwitchId === "string" ? { modelSwitchId: frameObj.modelSwitchId } : {}),
     teamMode: persistedTeamMode,
     ...(persistedSwarmMode !== undefined ? { swarmMode: persistedSwarmMode } : {}),
+    ...(persistedSwarmMode && frameObj.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
     ...(persistedCollabMode !== undefined ? { collabMode: persistedCollabMode } : {}),
     ...(typeof frameObj.advisorModel === "string" && frameObj.advisorModel !== ""
       ? { advisorModel: frameObj.advisorModel }

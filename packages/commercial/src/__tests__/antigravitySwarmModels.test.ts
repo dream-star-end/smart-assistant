@@ -127,6 +127,21 @@ afterEach(() => {
 })
 
 describe('OCV5-879: local native Antigravity swarm per-member built-in models', () => {
+  test('defaults to the coordinator family; opting in never bypasses catalog restrictions', () => {
+    const base = {
+      primaryModelId: 'antigravity-gemini-4-neon',
+      isAllowedForUser: (id: string) => !id.includes('sonnet'),
+      isCatalogRoutableLocal: () => true,
+      hasPricing: () => true,
+    }
+    const closed = resolveLocalSwarmAllowedAntigravityModels(base)!
+    assert.ok(closed.includes('antigravity-gemini-4-hydrogen'))
+    assert.ok(!closed.some(id => id.includes('claude') || id.includes('gpt')))
+    const open = resolveLocalSwarmAllowedAntigravityModels({ ...base, swarmAllowCrossFamily: true })!
+    assert.ok(open.includes('antigravity-claude-opus-5.5'))
+    assert.ok(!open.some(id => id.includes('sonnet')))
+  })
+
   test('BLOCKER-3 & BLOCKER-5: resolveLocalSwarmAllowedAntigravityModels fails closed on missing catalog/pricing/auth, rejects non-antigravity engines, and excludes composite orchestrators', () => {
     const allAllowed = () => true
     const allPriced = (id: string) => Boolean(PRICING_TABLE[id])

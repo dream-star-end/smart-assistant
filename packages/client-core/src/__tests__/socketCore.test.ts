@@ -126,6 +126,21 @@ function createHarness() {
 }
 
 describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
+  it('only forwards an explicit cross-family opt-in on a swarm message', async () => {
+    const h = createHarness()
+    h.socket.start()
+    for (const [id, mode, enabled] of [
+      ['one', 'swarm', undefined], ['two', 'swarm', true], ['three', 'solo', true],
+    ] as const) {
+      await h.socket.sendMessage({
+        sessId: id, agentId: 'main', text: id, collabMode: mode, swarmAllowCrossFamily: enabled,
+      })
+      const payload = h.socket.offlineQueue.at(-1)!.payload
+      assert.equal(payload.swarmAllowCrossFamily, id === 'two' ? true : undefined)
+    }
+    h.socket.stop()
+  })
+
   it('connects, pumps offline queued user dispatches on relay_ready, and claims/releases steer in bare Node', async () => {
     const h = createHarness()
     h.socket.start()

@@ -1,5 +1,5 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useState } from "react";
 import {
   findSwarmCardByIdentity,
   isAntigravityModelForUi,
@@ -17,6 +17,11 @@ import type { PublicModel } from "../lib/types";
 import { useAccountDefaultSwarmSync, usePersistDefaultSwarmMode } from "./useSwarmDefaultSync";
 
 export { usePersistDefaultSwarmMode };
+
+export const SwarmFamilyContext = createContext<{
+  allowed: boolean;
+  setAllowed: (enabled: boolean) => void;
+} | null>(null);
 
 export type SetSwarmModeOptions = {
   /** Persist as the account's default collaboration mode for future sessions/reloads (default: true). Pass false for automatic non-Antigravity fallback. */

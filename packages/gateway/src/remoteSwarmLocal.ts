@@ -14,7 +14,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { REMOTE_SWARM_LOCAL_PREFIX, type ExpertTeamPayload } from '@openclaude/protocol'
+import { resolveCanonicalModelFamily, REMOTE_SWARM_LOCAL_PREFIX, type ExpertTeamPayload } from '@openclaude/protocol'
 import type { AgentDef, AgentsConfig } from '@openclaude/storage'
 import { listClientSessions } from '@openclaude/storage'
 import type { GatewayStreamEvent } from './ccbMessageParser.js'
@@ -252,6 +252,11 @@ export function createGatewayRemoteSwarmExecutor(deps: {
 
       if (input.signal.aborted) return failEarly('aborted before start')
       const parent = deps.sessions.getByKey(input.coordinatorSessionKey)
+      // Also cover a worker restored from an earlier, less restrictive roster.
+      const requiredFamily = parent?._swarmRequiredFamily
+      if (requiredFamily && resolveCanonicalModelFamily(input.model) !== requiredFamily) {
+        return failEarly('SWARM_CROSS_FAMILY_DISABLED: 该成员与协调者不同家族，请改用同家族模型')
+      }
       const effectiveAgentId = (parent?.agentId ?? input.parentAgentId ?? '').trim()
       if (!effectiveAgentId) return failEarly('missing parent agent identity for swarm worker')
       const parentAgent = await deps.resolveAgent(effectiveAgentId)
@@ -323,6 +328,7 @@ export function createGatewayRemoteSwarmExecutor(deps: {
           delegationDepth: 1,
           usageAttribution: buildWorkerUsageAttribution(input.workerName, parent),
         })
+        session._swarmRequiredFamily = requiredFamily
         turnsBeforeSubmit = typeof session.turns === 'number' ? session.turns : 0
 
         if (input.readOnly && !canEnforceReadOnlyWorkerSession(session)) {

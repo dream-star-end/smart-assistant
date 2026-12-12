@@ -35,6 +35,7 @@ export interface PromptQueueDispatchRequest {
       effortLevel?: string | null;
       teamMode?: boolean;
       swarmMode?: boolean;
+      swarmAllowCrossFamily?: boolean;
       collabMode?: CollaborationMode;
       advisorModel?: string;
       collabConfigVersion?: string;

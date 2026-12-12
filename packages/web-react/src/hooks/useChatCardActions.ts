@@ -80,6 +80,7 @@ export type ChatCardActionsInput = {
   openSettings: (section?: SettingsDestinationSection) => void;
   onOpenSwarmBoard?: ToolCardActions["onOpenSwarmBoard"];
   swarmMode?: boolean;
+  swarmAllowCrossFamily?: boolean;
   onExitSwarmMode?: () => void;
   onRoundtableHandoff?: ToolCardActions["onRoundtableHandoff"];
   onSaveRoundtableTicket?: ToolCardActions["onSaveRoundtableTicket"];
@@ -183,6 +184,7 @@ export function useChatCardActions({
   openSettings,
   onOpenSwarmBoard,
   swarmMode,
+  swarmAllowCrossFamily,
   onExitSwarmMode,
   onRoundtableHandoff,
   onSaveRoundtableTicket,
@@ -209,6 +211,8 @@ export function useChatCardActions({
 }: ChatCardActionsInput) {
   const activeSessionRef = useRef(activeId);
   activeSessionRef.current = activeId;
+  const crossFamilyRef = useRef(swarmAllowCrossFamily);
+  crossFamilyRef.current = swarmAllowCrossFamily;
   const swarmModeRef = useRef(swarmMode);
   swarmModeRef.current = swarmMode;
   const onCompactSessionRef = useRef(onCompactSession);
@@ -480,7 +484,7 @@ export function useChatCardActions({
         return;
       }
       await action.continueManualTask({ activeId, demo, identity, authRef, sockRef, send,
-        swarmMode: swarmModeRef.current, error,
+        swarmMode: swarmModeRef.current, swarmAllowCrossFamily: crossFamilyRef.current, error,
         agentId: agent.id, activeSessionRef, pendingContinuations, loadExactOrToast });
     },
     [demo, activeId, agent.id, authRef, identity, loadExactOrToast, send, sockRef, toast],

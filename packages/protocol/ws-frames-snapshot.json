@@ -1100,6 +1100,9 @@
               }
             ]
           },
+          "swarmAllowCrossFamily": {
+            "type": "boolean"
+          },
           "swarmMode": {
             "type": "boolean"
           },
@@ -2273,6 +2276,9 @@
                     "type": "string"
                   }
                 ]
+              },
+              "swarmAllowCrossFamily": {
+                "type": "boolean"
               },
               "swarmMode": {
                 "type": "boolean"
@@ -5325,6 +5331,9 @@
                           "type": "string"
                         }
                       ]
+                    },
+                    "swarmAllowCrossFamily": {
+                      "type": "boolean"
                     },
                     "swarmMode": {
                       "type": "boolean"

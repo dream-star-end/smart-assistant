@@ -152,7 +152,7 @@ export function isValidatedAnnotatedImageInbound(frame: Record<string, unknown>)
 
 const PQ_EXECUTION_KEYS = [
   "agentId", "model", "modelSwitchId", "modelSwitchConsent", "effortLevel", "teamMode",
-  "swarmMode", "collabMode", "advisorModel", "collabConfigVersion", "expertTeam", "roundtableHandoff", "contextTier", "serviceTier",
+  "swarmMode", "swarmAllowCrossFamily", "collabMode", "advisorModel", "collabConfigVersion", "expertTeam", "roundtableHandoff", "contextTier", "serviceTier",
 ];
 
 function parsePromptQueueOwner(owner: unknown): PromptQueueDispatchRequest["owner"] | null {
@@ -209,6 +209,7 @@ function validatePromptQueueExecutionFields(
 function validatePromptQueueExecutionOptions(raw: Record<string, unknown>): boolean {
   if (raw.teamMode !== undefined && typeof raw.teamMode !== "boolean") return false;
   if (raw.swarmMode !== undefined && typeof raw.swarmMode !== "boolean") return false;
+  if (raw.swarmAllowCrossFamily !== undefined && typeof raw.swarmAllowCrossFamily !== "boolean") return false;
   if (raw.collabMode !== undefined && !isCollaborationMode(raw.collabMode)) return false;
   if (raw.advisorModel !== undefined && typeof raw.advisorModel !== "string") return false;
   if (raw.collabConfigVersion !== undefined && typeof raw.collabConfigVersion !== "string") return false;
@@ -232,6 +233,7 @@ function buildPromptQueueExecution(
   if (raw.effortLevel !== undefined) out.effortLevel = raw.effortLevel as string | null;
   if (typeof raw.teamMode === "boolean") out.teamMode = raw.teamMode;
   if (typeof raw.swarmMode === "boolean") out.swarmMode = raw.swarmMode;
+  if (typeof raw.swarmAllowCrossFamily === "boolean") out.swarmAllowCrossFamily = raw.swarmAllowCrossFamily;
   if (isCollaborationMode(raw.collabMode)) out.collabMode = raw.collabMode;
   if (typeof raw.advisorModel === "string") out.advisorModel = raw.advisorModel;
   if (typeof raw.collabConfigVersion === "string") out.collabConfigVersion = raw.collabConfigVersion;

@@ -154,6 +154,21 @@ test('OCV5-1209: prepareSwarmAndTurnPayload toggles parent swarm-active state an
     })
 
     assert.equal(isParentSessionSwarmActive(sessionKey), true)
+    assert.equal(fakeSession._swarmRequiredFamily, 'google')
+    for (const optIn of [true, 'true', false]) {
+      const turn = await prepareSwarmAndTurnPayload({
+        host: fakeHost, agent: fakeAgent, session: fakeSession, sessionKey,
+        frame: { ...fakeFrame, swarmAllowCrossFamily: optIn, _antigravitySwarmAllowedModels: [
+          'antigravity-gemini-4-neon', 'antigravity-claude-opus-5.5',
+        ] },
+        finalText: '继续', rawUserText: '继续', safeEffortLevel: undefined,
+        savedMedia: [], turnAuthority: undefined, swarmCtx: onSwarmCtx,
+      })
+      assert.equal(fakeSession._swarmRequiredFamily, optIn === true ? undefined : 'google')
+      assert.equal(turn.finalText.includes('混合跨家族编排'), optIn === true)
+      assert.equal(turn.finalText.includes('跨家族调用已关闭'), optIn !== true)
+      assert.equal(turn.antigravitySwarmCompactionCtx?.availableLocalSwarmModels?.length, optIn === true ? 2 : 1)
+    }
     const started = startProjectedDelegateMember({
       parentSessionKey: sessionKey,
       runId: 'run-preamble-1',
@@ -186,6 +201,7 @@ test('OCV5-1209: prepareSwarmAndTurnPayload toggles parent swarm-active state an
     })
 
     assert.equal(isParentSessionSwarmActive(sessionKey), false)
+    assert.equal(fakeSession._swarmRequiredFamily, undefined)
     assert.equal(hasProjectedDelegatesForParent(sessionKey), false)
   } finally {
     clearProjectedDelegatesForParent(sessionKey)
@@ -481,6 +497,7 @@ test('OCV5-1209: hybrid native + cross-family delegate swarm merges native delta
 
 test('OCV5-1209: local native swarm directive includes hybrid cross-family delegate_task/delegate_tasks + memberName guidance', () => {
   const localFresh = applyAntigravitySwarmTurnDirective({
+    allowCrossFamily: true,
     finalText: '混合模型并行实现与跨家族审计',
     rawUserText: '混合模型并行实现与跨家族审计',
     isAntigravityTurn: true,
@@ -501,6 +518,7 @@ test('OCV5-1209: local native swarm directive includes hybrid cross-family deleg
   assert.ok(localFresh.text.includes('SwarmBoard'))
 
   const localResumed = applyAntigravitySwarmTurnDirective({
+    allowCrossFamily: true,
     finalText: '继续下一轮',
     rawUserText: '继续下一轮',
     isAntigravityTurn: true,

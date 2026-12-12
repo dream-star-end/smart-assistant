@@ -110,13 +110,22 @@ describe('HttpPromptQueueClient strict P1 boundary', () => {
       contentHash: createHash('sha256').update(canonical).digest('hex'),
       contentBytes: String(Buffer.byteLength(canonical)),
       attachments: [],
-      requestedExecution: { agentId: 'main', collabMode: 'swarm', swarmMode: true },
+      requestedExecution: { agentId: 'main', collabMode: 'swarm', swarmMode: true, swarmAllowCrossFamily: true },
       createdAt: 1,
       updatedAt: 2,
     }
     response = { ok: true, detail: baseDetail }
     const detail = await client().detail(owner, 'item-swarm')
     assert.equal(detail.requestedExecution.collabMode, 'swarm')
+    assert.equal(detail.requestedExecution.swarmAllowCrossFamily, true)
+    response = {
+      ok: true,
+      detail: {
+        ...baseDetail,
+        requestedExecution: { ...baseDetail.requestedExecution, swarmAllowCrossFamily: 'true' },
+      },
+    }
+    await assert.rejects(client().detail(owner, 'item-swarm'), PromptQueueClientError)
 
     response = {
       ok: true,
