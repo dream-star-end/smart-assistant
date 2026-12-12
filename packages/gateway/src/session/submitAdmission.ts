@@ -9,6 +9,7 @@ import {
   resolveIdentityCompat,
   sameRemoteExecutionBackend,
   type IdentityCompatProfile,
+  type TurnPromptProof,
 } from '@openclaude/protocol'
 import {
   IdentityAssetsError,
@@ -22,6 +23,7 @@ import {
 import { resolveForcedUnattendedPermissionDegradation } from '../engine/engineAdapter.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
 import { log } from '../sessionManagerLog.js'
+import { isWebchatSessionKey, isWebRenderedIuiSessionKey } from '../promptSlots.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { getV3MasterSinkOrNull } from '../v3MasterSink.js'
 import { assertPromptQueueExecutionAdmission } from './sessionUtils.js'
@@ -351,14 +353,22 @@ export async function resolveCachedRuntimeExecutionAgent(
 /** Read-only identity resolution without session mutation or runner restart. */
 export async function resolveRuntimeIdentityAdmissionCandidate(
   session: AgentSession,
-): Promise<{ agent: AgentDef; context: IdentityCompatRuntimeContext }> {
+): Promise<{ agent: AgentDef; context: IdentityCompatRuntimeContext; promptProof?: TurnPromptProof }> {
   const hermeticNoTools = session._identityCreationOpts?.hermeticNoTools === true
   if (hermeticNoTools) {
     return { agent: session._identityCreationOpts?.agent ?? { id: session.agentId }, context: {} }
   }
-  return resolveCachedRuntimeExecutionAgent(
+  // Keep this turn's proof separate from the reusable identity assets cache.
+  let promptProof: TurnPromptProof | undefined
+  const surface = isWebchatSessionKey(session.sessionKey) ? 'webchat'
+    : isWebRenderedIuiSessionKey(session.sessionKey) ? 'taskboard' : 'other'
+  const resolved = await resolveCachedRuntimeExecutionAgent(
     session._identityCreationOpts?.agent ?? { id: session.agentId },
+    { fetchProjection: () => fetchIdentityCompatProjection({
+      sessionId: session.peerId, surface, receive: proof => { promptProof = proof },
+    }) },
   )
+  return promptProof ? { ...resolved, promptProof } : resolved
 }
 
 /** Apply validated admission candidate to session and restart runner if compat fingerprint drifted. */

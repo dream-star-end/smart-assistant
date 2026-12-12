@@ -11,6 +11,7 @@ import {
   isServiceTier,
   sameRemoteExecutionBackend,
   type ServiceTier,
+  type TurnPromptProof,
 } from '@openclaude/protocol'
 import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
 import { restartRunnerForConfigChange } from './runnerConfigRestart.js'
@@ -471,6 +472,7 @@ async function restartRunnerIfConfigChanged(args: {
 }
 
 async function syncRunnerConfigBeforeTurn(args: {
+  promptProof?: TurnPromptProof
   host: SessionSubmitHost
   session: AgentSession
   traceId: string | undefined
@@ -488,8 +490,9 @@ async function syncRunnerConfigBeforeTurn(args: {
   const [privacyChanged, desiredIui] = await Promise.all([
     prepareRunnerPromptPrivacy(session.runner, session.peerId, {
       assertCurrent: assertSessionCurrent,
-    }),
-    checkIui ? getDesiredIntelligentUi(session.sessionKey).catch(() => undefined) : Promise.resolve(undefined),
+    }, args.promptProof),
+    checkIui && !args.promptProof ? getDesiredIntelligentUi(session.sessionKey).catch(() => undefined)
+      : Promise.resolve(args.promptProof?.intelligentUi ?? undefined),
   ])
   applyEngineRoutes(session.runner, opts)
   const prevEffort = session.runner.effortLevel
@@ -680,7 +683,7 @@ export async function submit(
         : Promise.resolve(session.turns)
     const [, , parentMemoryPolicy, initialTurns] = await Promise.all([
       acquireBarrierPromise,
-      syncRunnerConfigBeforeTurn({ host: this, session, traceId, effortLevel, model, opts, assertSessionCurrent }),
+      syncRunnerConfigBeforeTurn({ host: this, session, traceId, effortLevel, model, opts, assertSessionCurrent, promptProof: admissionSettled.value.promptProof }),
       parentMemoryPolicyPromise,
       initialTurnsPromise,
     ])

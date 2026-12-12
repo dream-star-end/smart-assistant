@@ -31,7 +31,7 @@ export { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
  *   改这两段文案 = 改 platform-runtime/prompts/*.md **与** 本文件 fallback 常量两处
  *   同步(有 __tests__/platformPrompts.test.ts 的「文件 === 常量」断言把同步固化成门)。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import {
   type SkillStore,
@@ -1782,6 +1782,8 @@ export interface RemotePlatformSlot {
 }
 
 export interface FetchPlatformSlotsDeps {
+  /** Authenticated pre-submit read; never share a deadline with optional prompt rendering. */
+  privacyOnly?: boolean
   /** 测试用:覆盖 undici.request。生产走默认。 */
   fetcher?: typeof undiciRequest
   /** 测试用:覆盖 process.env。生产走默认。 */
@@ -1840,6 +1842,7 @@ export async function fetchPlatformSlotsFromMasterDetailed(
 
   let url = `${normalized}${PLATFORM_PROMPT_SLOTS_PATH}`
   const query = new URLSearchParams()
+  if (deps.privacyOnly) query.set('privacyOnly', '1')
   if (ctx.model) query.set('model', ctx.model)
   if (ctx.sessionId) query.set('sessionId', ctx.sessionId)
   if (isWebRenderedIuiSessionKey(ctx.sessionKey) && !isWebchatSessionKey(ctx.sessionKey)) query.set('surface', 'taskboard')
@@ -1853,24 +1856,32 @@ export async function fetchPlatformSlotsFromMasterDetailed(
     }
   }
 
-  const runFetch = async (): Promise<PlatformSlotsDetailedResult> => {
+  const attempt = async (budgetMs: number): Promise<PlatformSlotsDetailedResult & { transient?: true }> => {
+    const started = performance.now()
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const requestId = deps.privacyOnly ? randomUUID() : undefined
+    const timer = setTimeout(() => controller.abort(), budgetMs)
     let status: number
     let bodyText: string
     try {
       const res = await fetcher(url, {
         method: 'GET',
-        headers: { authorization: `Bearer ${bearer}` },
+        headers: { authorization: `Bearer ${bearer}`, ...(requestId ? { 'x-request-id': requestId } : {}) },
         signal: controller.signal,
       })
       status = res.statusCode
       bodyText = await readBoundedText(res.body, 256 * 1024)
     } catch (err) {
-      // 网络 / DNS / abort —— 容器 spawn 期间 master 出问题,fail-soft 返 [],
-      // 主流程照常推进。warn 不 error:slot 缺席不影响功能正确性。
-      slotsLog.warn('platform slot fetch failed, returning empty', undefined, err)
-      return { ok: false, slots: [] }
+      const code = (err as { code?: unknown } | null)?.code
+      const transient = controller.signal.aborted || (typeof code === 'string' && [
+        'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET',
+        'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+      ].includes(code))
+      slotsLog.warn('platform slot fetch failed', {
+        requestId, privacyOnly: !!deps.privacyOnly, timeout: controller.signal.aborted, budgetMs,
+        elapsedMs: Math.round(performance.now() - started),
+      })
+      return { ok: false, slots: [], ...(deps.privacyOnly && transient ? { transient: true as const } : {}) }
     } finally {
       clearTimeout(timer)
     }
@@ -1878,7 +1889,8 @@ export async function fetchPlatformSlotsFromMasterDetailed(
     if (status !== 200) {
       // 401/403 = 容器 token 不对或 bound_ip 不匹配(env 注错 / 容器迁移),
       // 5xx = master 本身出问题。两种都不在 spawn 路径上做花式重试。
-      slotsLog.warn('platform slot fetch non-200', { status })
+      slotsLog.warn('platform slot fetch non-200', { requestId, status, privacyOnly: !!deps.privacyOnly })
+      if (deps.privacyOnly && [502, 503, 504].includes(status)) return { ok: false, slots: [], transient: true }
       return { ok: false, slots: [] }
     }
 
@@ -1921,6 +1933,16 @@ export async function fetchPlatformSlotsFromMasterDetailed(
     }
     const promptPolicy = parsePromptPrivacyPolicy((parsed as Record<string, unknown>).promptPolicy)
     return { ok: true, slots: out, ...(promptPolicy ? { promptPolicy } : {}) }
+  }
+
+  // One fresh GET after a transient failure only. No retry of authorization,
+  // malformed policy or the actual user turn. Coalesced readers share both attempts.
+  const runFetch = async (): Promise<PlatformSlotsDetailedResult> => {
+    const first = await attempt(timeoutMs)
+    if (!first.transient) return first
+    const retry = await attempt(Math.min(timeoutMs, 2_000))
+    slotsLog.info('prompt privacy verification retry', { verified: !!retry.promptPolicy })
+    return retry
   }
 
   if (coalesceKey === undefined) {

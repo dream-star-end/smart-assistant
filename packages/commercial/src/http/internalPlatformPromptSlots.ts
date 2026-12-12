@@ -162,6 +162,7 @@ export function makePlatformPromptSlotsHandler(
       return;
     }
 
+    const started = performance.now();
     // 1) 容器身份双因子校验(同 anthropicProxy / serverAuthored)
     let containerUserId: number;
     try {
@@ -190,10 +191,13 @@ export function makePlatformPromptSlotsHandler(
     // 2) Parse ?model= query。空 / 缺省 → 不出 MODEL_HINT,合法。
     //    超长 → 静默截断;真实 model_id 远小于 cap。
     let modelId: string | undefined;
+    const identityMs = Math.round(performance.now() - started);
+    let privacyOnly = false;
     let surface: IntelligentUiSurface | undefined;
     let sessionId: string | undefined;
     try {
       const url = new URL(req.url ?? "/", "http://internal");
+      privacyOnly = url.searchParams.get("privacyOnly") === "1";
       if (url.searchParams.get("surface") === "taskboard") surface = "taskboard";
       const sid = url.searchParams.get("sessionId");
       if (sid && sid.length <= 256) sessionId = sid;
@@ -212,92 +216,101 @@ export function makePlatformPromptSlotsHandler(
       reqLog.warn("url_parse_failed", { err: errString(err) });
     }
 
-    // 3) 并行计算两个 slot。任一抛错 → 该 slot 静默不出现。
+    // The pre-submit gate needs only the authenticated, session-scoped policy.
+    // Optional prompt rendering must not spend its deadline or block withdrawal.
     const slots: PlatformSlotResponse[] = [];
-
-    // SKILLS_LITERATURE —— 只走 narrow view,不解密 token
-    try {
-      const cfg = await readLitCfg();
-      if (cfg.enabled && cfg.token_set) {
-        slots.push({
-          name: "SKILLS_LITERATURE",
-          content: LITERATURE_SKILL_POINTER,
-        });
-      }
-    } catch (err) {
-      // DB 抖动 / 表缺失等 —— 与原 provider hook fail-soft 语义一致。
-      // 选 warn 不 error:每次容器 spawn 都打日志,error 噪声会污染监控。
-      reqLog.warn("literature_skill_read_failed", { err: errString(err) });
-    }
-
-    // MODEL_HINT —— 两步:
-    //   ① alias → canonical:**catalog 单一权威**(deps.catalog 注入时)。legacy
-    //      canonicalizeModelId 只认 anthropic 日期后缀 / 静态 provider 前缀,不认识
-    //      model_aliases;用 alias 发起的 turn 会静默丢掉行为补丁。
-    //   ② canonical → 文案:model_pricing.extra_system_prompt(catalog 不持 prompt 文本)。
-    //
-    // 必须把 raw extra_system_prompt 包成与 personal hook 路径(promptSlots.ts
-    // buildModelHintSlot)完全一致的 markdown 段:`# 模型行为补丁` 标题 + "不要复述"
-    // 守则前缀 + trimmed text。容器侧把 content 当成最终 prompt 注入,不再做二次包装,
-    // 与 SKILLS_LITERATURE 走 renderLiteratureSkillContent 同型(master 出全渲染文本)。
-    if (modelId !== undefined) {
+    // Single snapshot for UI/prediction and privacy, scoped to this request.
+    let prefsRead: ReturnType<typeof getPreferences> | undefined;
+    const readPrefs = () => prefsRead ??= (deps.readPreferences ?? getPreferences)(String(containerUserId));
+    if (!privacyOnly) {
+      // SKILLS_LITERATURE —— 只走 narrow view,不解密 token
       try {
-        const resolved = await resolveHintModel(deps, modelId, reqLog);
-        if (resolved) {
-          const trimmed = resolved.text.trim();
-          if (trimmed) {
-            slots.push({
-              name: "MODEL_HINT",
-              content: renderModelHintContent(trimmed),
-              canonicalModelId: resolved.canonicalModelId,
-            });
-          }
+        const cfg = await readLitCfg();
+        if (cfg.enabled && cfg.token_set) {
+          slots.push({
+            name: "SKILLS_LITERATURE",
+            content: LITERATURE_SKILL_POINTER,
+          });
         }
       } catch (err) {
-        reqLog.warn("model_hint_compute_failed", {
-          err: errString(err),
-          model: modelId,
-        });
+        // DB 抖动 / 表缺失等 —— 与原 provider hook fail-soft 语义一致。
+        // 选 warn 不 error:每次容器 spawn 都打日志,error 噪声会污染监控。
+        reqLog.warn("literature_skill_read_failed", { err: errString(err) });
+      }
+
+      // MODEL_HINT —— 两步:
+      //   ① alias → canonical:**catalog 单一权威**(deps.catalog 注入时)。legacy
+      //      canonicalizeModelId 只认 anthropic 日期后缀 / 静态 provider 前缀,不认识
+      //      model_aliases;用 alias 发起的 turn 会静默丢掉行为补丁。
+      //   ② canonical → 文案:model_pricing.extra_system_prompt(catalog 不持 prompt 文本)。
+      //
+      // 必须把 raw extra_system_prompt 包成与 personal hook 路径(promptSlots.ts
+      // buildModelHintSlot)完全一致的 markdown 段:`# 模型行为补丁` 标题 + "不要复述"
+      // 守则前缀 + trimmed text。容器侧把 content 当成最终 prompt 注入,不再做二次包装,
+      // 与 SKILLS_LITERATURE 走 renderLiteratureSkillContent 同型(master 出全渲染文本)。
+      if (modelId !== undefined) {
+        try {
+          const resolved = await resolveHintModel(deps, modelId, reqLog);
+          if (resolved) {
+            const trimmed = resolved.text.trim();
+            if (trimmed) {
+              slots.push({
+                name: "MODEL_HINT",
+                content: renderModelHintContent(trimmed),
+                canonicalModelId: resolved.canonicalModelId,
+              });
+            }
+          }
+        } catch (err) {
+          reqLog.warn("model_hint_compute_failed", {
+            err: errString(err),
+            model: modelId,
+          });
+        }
+      }
+
+      // Intelligent UI(OCV5-361):总开关开 且 用户没关 → 下发组件协议。放在最后:
+      // 容器侧按自己的 slot 顺序落位,这里的数组顺序不影响最终位置。
+      try {
+        const resolveIui = deps.resolveIntelligentUi ?? ((uid: number, options?: { surface?: IntelligentUiSurface }) =>
+          resolveIntelligentUiSlot(uid, { ...options, readPrefs }));
+        const iui = surface === "taskboard" ? await resolveIui(containerUserId, { surface }) : await resolveIui(containerUserId);
+        if (iui && ALLOWED_SLOT_NAMES.has(iui.name)) slots.push(iui);
+      } catch (err) {
+        reqLog.warn("intelligent_ui_slot_failed", { err: errString(err) });
       }
     }
 
-    // 4) 响应。slot 数组顺序在 master 端固定为 [literature, model_hint],
-    //    但**容器侧不能依赖该顺序** —— gateway 端按 name 白名单 + 固定落位,
-    //    详见 promptSlots.ts buildPromptContext。
-    //
-    //    日志只打 name 列表 + 总数 + 总字节,**不打 content**(prompt 文本可能
-    //    被 admin 改成含敏感细节,日志后端可能持久化或外发监控)。
-    // Intelligent UI(OCV5-361):总开关开 且 用户没关 → 下发组件协议。放在最后:
-    // 容器侧按自己的 slot 顺序落位,这里的数组顺序不影响最终位置。
+    const beforePolicy = performance.now();
+    // Identity-derived uid only. Missing/failed consent never reads the legacy profile.
+    let promptPolicy: PromptPrivacyPolicy = { schemaVersion: 1, profile: null };
     try {
-      const resolveIui = deps.resolveIntelligentUi ?? resolveIntelligentUiSlot;
-      const iui = surface === "taskboard" ? await resolveIui(containerUserId, { surface }) : await resolveIui(containerUserId);
-      if (iui && ALLOWED_SLOT_NAMES.has(iui.name)) slots.push(iui);
-    } catch (err) {
-      reqLog.warn("intelligent_ui_slot_failed", { err: errString(err) });
+      const { prefs } = await readPrefs();
+      const profile = prefs.system_assistant_profile;
+      if (profile?.enabled === true) promptPolicy = effectivePromptPrivacy({ schemaVersion: 1, profile: { nickname: profile.nickname, sessionId: profile.sessionId } }, sessionId);
+    } catch {
+      // Privacy is fail-closed. Do not log any profile content or database error details here.
+      reqLog.warn("prompt_privacy_read_failed", { privacyOnly, identityMs, elapsedMs: Math.round(performance.now() - started) });
+      if (privacyOnly) {
+        sendJsonError(res, 503, "PROMPT_PRIVACY_UNAVAILABLE", "privacy settings unavailable", requestId);
+        return;
+      }
     }
-
     const totalBytes = slots.reduce(
       (acc, s) => acc + Buffer.byteLength(s.content, "utf-8"),
       0,
     );
     reqLog.info("served", {
+      privacyOnly,
+      identityMs,
+      policyMs: Math.round(performance.now() - beforePolicy),
+      elapsedMs: Math.round(performance.now() - started),
       slot_names: slots.map((s) => s.name),
       slot_count: slots.length,
       total_bytes: totalBytes,
       model_query: modelId ? "present" : "absent",
     });
 
-    // Identity-derived uid only. Missing/failed consent never reads the legacy profile.
-    let promptPolicy: PromptPrivacyPolicy = { schemaVersion: 1, profile: null };
-    try {
-      const { prefs } = await (deps.readPreferences ?? getPreferences)(String(containerUserId));
-      const profile = prefs.system_assistant_profile;
-      if (profile?.enabled === true) promptPolicy = effectivePromptPrivacy({ schemaVersion: 1, profile: { nickname: profile.nickname, sessionId: profile.sessionId } }, sessionId);
-    } catch {
-      // Privacy is fail-closed. Do not log any profile content or database error details here.
-      reqLog.warn("prompt_privacy_read_failed");
-    }
     const body: PlatformPromptSlotsResponseBody = { slots, promptPolicy };
     const json = JSON.stringify(body);
     res.statusCode = 200;

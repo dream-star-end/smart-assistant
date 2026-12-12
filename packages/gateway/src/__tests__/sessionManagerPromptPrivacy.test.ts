@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 
 let serial = 0
-async function run(t: TestContext, opts: { applied?: string; failShutdown?: boolean; stillAlive?: boolean; metadataFailure?: boolean; interruptDuringMetadata?: boolean }) {
+async function run(t: TestContext, opts: { proof?: true | 'unavailable'; applied?: string; failShutdown?: boolean; stillAlive?: boolean; metadataFailure?: boolean; interruptDuringMetadata?: boolean }) {
   const id = ++serial
   const dir = join(home, `fx-${id}`)
   await mkdir(dir, { recursive: true })
@@ -67,7 +67,10 @@ async function run(t: TestContext, opts: { applied?: string; failShutdown?: bool
   let metadataAvailable = opts.interruptDuringMetadata === true
   let interruptedAtMetadata = false
   let firstAttemptCalls: string[] | undefined
-  if (opts.metadataFailure || opts.interruptDuringMetadata) {
+  let slotReads = 0
+  let admissions = 0
+  if (opts.metadataFailure || opts.interruptDuringMetadata || opts.proof) {
+    if (opts.proof) Object.defineProperty(session.runner, 'promptIntelligentUi', { get: () => opts.proof === 'unavailable' ? ON : false, configurable: true })
     // Exercise the post-admission warm runner gate, without an identity factory replacing this fixture.
     session._identityCreationOpts = undefined
     const { setV3MasterSinkSingleton } = await import('../v3MasterSink.js')
@@ -76,9 +79,13 @@ async function run(t: TestContext, opts: { applied?: string; failShutdown?: bool
     const before = [process.env.OPENCLAUDE_V3_MASTER_BASE_URL, process.env.OPENCLAUDE_V3_CONTAINER_TOKEN, process.env.OC_USER_ID]
     const server = createServer((req, res) => {
       if (req.url?.startsWith('/internal/v3/marketplace/sync')) {
-        res.end(JSON.stringify({ identityCompat: { schema: 1, userId: '765', profiles: [] } })); return
+        admissions++
+        const scope = req.headers['x-oc-turn-prompt-scope']
+        const turnPromptProof = opts.proof ? { scope, privacy: false, intelligentUi: opts.proof === 'unavailable' ? null : false } : undefined
+        res.end(JSON.stringify({ identityCompat: { schema: 1, userId: '765', profiles: [] }, turnPromptProof })); return
       }
       if (!req.url?.startsWith('/internal/v3/platform-prompt-slots')) { res.statusCode = 404; res.end(); return }
+      slotReads++
       if (opts.interruptDuringMetadata) {
         const abort = session._externalTurnAbort
         assert.ok(abort, 'privacy await must already have the logical turn cancellation signal')
@@ -100,7 +107,7 @@ async function run(t: TestContext, opts: { applied?: string; failShutdown?: bool
       }
     })
     // Stop exactly at the model invocation boundary; engine/billing admission is covered independently.
-    if (opts.metadataFailure) t.mock.method(sm as unknown as { runOneTurnWithRetry: (...args: unknown[]) => Promise<void> }, 'runOneTurnWithRetry', async () => {
+    if (opts.metadataFailure || opts.proof) t.mock.method(sm as unknown as { runOneTurnWithRetry: (...args: unknown[]) => Promise<void> }, 'runOneTurnWithRetry', async () => {
       calls.push('submitTurn'); throw new Error('stop-at-model-boundary')
     })
     let model = 'fixture-old-model'
@@ -120,7 +127,12 @@ async function run(t: TestContext, opts: { applied?: string; failShutdown?: bool
   // The stub throws inside submitTurn, before the turn can settle, so the turn's 30-minute idle timer is
   // never cleared and kept this file's process alive (CI cancelled the gateway job, OCV5-380). Fake it.
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  if (opts.metadataFailure) {
+  if (opts.proof) {
+    for (let i = 0; i < 2; i++) {
+      await sm.submit(session, 'hi', onEvent, 'high', 'fixture-old-model', 'a'.repeat(32), undefined, undefined, { serviceTier: 'fast' }).catch(e => errors.push(String(e)))
+      await session.lock
+    }
+  } else if (opts.metadataFailure) {
     const attempt = () => sm.submit(session, 'hi', onEvent, 'low', 'grok-build', 'a'.repeat(32), undefined, undefined, { serviceTier: null, toolsets: ['Read'] }).catch(error => { errors.push(String(error)) })
     await attempt(); await session.lock
     firstAttemptCalls = [...calls]
@@ -130,7 +142,7 @@ async function run(t: TestContext, opts: { applied?: string; failShutdown?: bool
     await sm.submit(session, 'hi', onEvent, 'low', 'grok-build', 'b'.repeat(32)).catch(error => { errors.push(String(error)) })
   } else await sm.submit(session, 'hi', () => {}).catch(() => {})
   await session.lock
-  return { calls, frozen, firstAttemptCalls, errors, interruptedAtMetadata }
+  return { calls, frozen, firstAttemptCalls, errors, interruptedAtMetadata, slotReads, admissions }
 }
 
 test('privacy withdrawal restarts even with IUI and prediction off, then uses the frozen off snapshot', { timeout: 15000 }, async t => {
@@ -175,4 +187,27 @@ test('user interrupt during awaited privacy metadata cannot reach a model invoca
   const result = await run(t, { applied: 'previous-private-policy', interruptDuringMetadata: true })
   assert.equal(result.interruptedAtMetadata, true)
   assert.equal(result.calls.includes('submitTurn'), false)
+})
+
+test('two warm submits verify identity twice but make zero standalone UI or privacy requests', { timeout: 15000 }, async t => {
+  const { promptPrivacyFingerprint } = await import('../promptPrivacyPolicy.js')
+  const off = { schemaVersion: 1, profile: null }
+  const result = await run(t, { proof: true, applied: promptPrivacyFingerprint(off, undefined) })
+  assert.equal(result.calls.filter(c => c === 'submitTurn').length, 2, JSON.stringify(result.errors))
+  assert.equal(result.admissions, 2)
+  assert.equal(result.slotReads, 0)
+  assert.equal(fetches, 0)
+  assert.deepEqual(result.frozen, off)
+  assert.equal(result.calls.includes('shutdown'), false)
+})
+
+test('unavailable preferences keep warm UI without a fallback probe, and never inject a nickname', { timeout: 15000 }, async t => {
+  const { promptPrivacyFingerprint } = await import('../promptPrivacyPolicy.js')
+  const off = { schemaVersion: 1, profile: null }
+  const result = await run(t, { proof: 'unavailable', applied: promptPrivacyFingerprint(off, undefined) })
+  assert.equal(result.calls.filter(c => c === 'submitTurn').length, 2, JSON.stringify(result.errors))
+  assert.deepEqual(result.frozen, off)
+  assert.equal(result.slotReads, 0)
+  assert.equal(fetches, 0)
+  assert.equal(result.calls.includes('shutdown'), false)
 })

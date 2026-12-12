@@ -1,5 +1,6 @@
 /** A frozen policy belongs to one logical operation, while applied describes the actual warm process. */
-import type { PromptPrivacyPolicy } from '@openclaude/protocol'
+import { DEFAULT_PROMPT_PRIVACY, type PromptPrivacyPolicy, type TurnPromptProof } from '@openclaude/protocol'
+import { promptPrivacyFingerprint, PromptPrivacyUnavailableError } from './promptPrivacyPolicy.js'
 import { getDesiredPromptPrivacy, promptPrivacyNeedsRestart } from './promptPrivacyDesired.js'
 export interface PromptPrivacyLifecycle {
   assertCurrent(): void
@@ -20,10 +21,38 @@ export function assertRunnerPromptPrivacyStopped(runner: PromptPrivacyRunner): v
   if (!runner.assertPromptPrivacyStopped) throw new Error('无法核验旧进程是否已停止。')
   runner.assertPromptPrivacyStopped()
 }
-export async function prepareRunnerPromptPrivacy(runner: PromptPrivacyRunner, sessionId: string | undefined, lifecycle?: PromptPrivacyLifecycle): Promise<boolean> {
+// A cached nickname is data, never authority. Reuse only on a fresh proof for
+// this exact runner and session. No TTL, persistent cache, or invalidation race.
+const snapshots = new WeakMap<PromptPrivacyRunner, PromptPrivacyPolicy>()
+async function resolveTurnPrivacy(runner: PromptPrivacyRunner, sessionId: string | undefined, proof?: TurnPromptProof): Promise<PromptPrivacyPolicy> {
+  if (!proof) {
+    snapshots.delete(runner)
+    return getDesiredPromptPrivacy(sessionId) // older master, idle work or tools
+  }
+  const cached = snapshots.get(runner)
+  if (cached?.profile && cached.profile.sessionId === sessionId && promptPrivacyFingerprint(cached, sessionId) === proof.privacy) {
+    return structuredClone(cached)
+  }
+  snapshots.delete(runner)
+  if (!proof.privacy) return { ...DEFAULT_PROMPT_PRIVACY }
+  try {
+    const fresh = await getDesiredPromptPrivacy(sessionId)
+    if (fresh.profile && fresh.profile.sessionId === sessionId && promptPrivacyFingerprint(fresh, sessionId) === proof.privacy) {
+      snapshots.set(runner, structuredClone(fresh))
+      return fresh
+    }
+  } catch (err) {
+    if (!(err instanceof PromptPrivacyUnavailableError)) throw err
+  }
+  // Changed again during the read or unavailable: do not inject a name.
+  // The ordinary fingerprint/restart fence must still retire any old prompt.
+  return { ...DEFAULT_PROMPT_PRIVACY }
+}
+
+export async function prepareRunnerPromptPrivacy(runner: PromptPrivacyRunner, sessionId: string | undefined, lifecycle?: PromptPrivacyLifecycle, proof?: TurnPromptProof): Promise<boolean> {
   lifecycle?.assertCurrent()
   if (typeof runner.setPromptPrivacy !== 'function') return false
-  const policy = await getDesiredPromptPrivacy(sessionId)
+  const policy = await resolveTurnPrivacy(runner, sessionId, proof)
   lifecycle?.assertCurrent()
   const changed = promptPrivacyNeedsRestart(runner.promptPolicyFingerprint, policy, sessionId)
   runner.setPromptPrivacy(policy)

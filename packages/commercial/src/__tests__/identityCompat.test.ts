@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -119,24 +120,71 @@ describe('per-execution resolver authorization (also required for explicit model
 })
 
 describe('authenticated marketplace sync projection', () => {
-  async function rig(uid: number, identity: FlavorIdentity = selfhost) {
+  async function rig(uid: number, identity: FlavorIdentity = selfhost, prefs?: () => unknown) {
     const secret = 'ab'.repeat(32)
     const repo: ContainerIdentityRepo = { findActiveByHostAndBoundIp: async (host, ip) => ({ id: 19, user_id: uid, bound_ip: ip, host_uuid: host, secret_hash: hashSecret(secret) }) }
     let current = snapshot([agent('personal-butler')])
     let fail = false
     const reads: number[] = []
     const handler = makeMarketplaceSyncHandler({ identityRepo: repo, flavorIdentity: identity,
+      loadIsAdmin: async (id, receive) => {
+        assert.equal(String(id), String(uid))
+        if (prefs) receive?.(prefs())
+        return false
+      },
       loadPresetSlugs: async () => [], loadRuntimeSnapshot: async (userId) => { reads.push(userId); if (fail) throw new Error('snapshot failed'); return current },
     })
     const server = createServer((req: IncomingMessage, res: ServerResponse) => { void handler(req, res, { hostUuid: 'fixture', boundIp: '127.0.0.1' }) })
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/v3/marketplace/sync?userId=3`
-    return { reads, get: (authorized = true) => fetch(url, { headers: authorized ? { authorization: `Bearer oc-v3.19.${secret}` } : {} }),
+    return { reads, get: (authorized = true, headers: Record<string, string> = {}) => fetch(url, { headers: authorized ? { ...headers, authorization: `Bearer oc-v3.19.${secret}` } : {} }),
       set: (value: MarketplaceRuntimeSnapshot) => { current = value }, fail: () => { fail = true },
       close: () => new Promise<void>((resolve, reject) => { server.close((e) => e ? reject(e) : resolve()); server.closeAllConnections() }),
     }
   }
+  it('unavailable preferences deny profile reuse but do not claim IUI was switched off', async () => {
+    const r = await rig(4)
+    try {
+      const scope = 'webchat:' + 'a'.repeat(64)
+      const response = await r.get(true, { 'x-oc-identity-only': '1', 'x-oc-turn-prompt-scope': scope })
+      assert.deepEqual((await response.json()).turnPromptProof, { scope, privacy: false, intelligentUi: null })
+    } finally { await r.close() }
+  })
+  it('identity-only returns current scoped digests, never bundles, session IDs or nickname', async () => {
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+    const profile = { nickname: '小林', sessionId: 'private-scope-42' }
+    let enabled = true
+    let prediction = true
+    const r = await rig(4, selfhost, () => ({ system_assistant_profile: { ...profile, enabled }, intelligent_ui: true, input_prediction: prediction }))
+    const read = async (sid: string, surface = 'webchat') => {
+      const scope = surface + ':' + hash(sid)
+      const response = await r.get(true, { 'x-oc-identity-only': '1', 'x-oc-turn-prompt-scope': scope })
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      const body = await response.json()
+      assert.equal(body.identityCompat.userId, '4')
+      assert.equal(body.turnPromptProof.scope, scope)
+      assert.doesNotMatch(JSON.stringify(body), /小林|private-scope-42|"skills"|"agents"/)
+      return body.turnPromptProof
+    }
+    try {
+      const first = await read(profile.sessionId)
+      assert.equal(first.privacy, hash(JSON.stringify({ schemaVersion: 1, profile })))
+      assert.equal((await read('wrong')).privacy, false)
+      const task = await read('wrong', 'taskboard')
+      prediction = false
+      enabled = false
+      const next = await read(profile.sessionId)
+      assert.equal(next.privacy, false)
+      assert.equal(next.intelligentUi, task.intelligentUi)
+      if (process.env.OC_INPUT_PREDICTION === undefined) assert.notEqual(first.intelligentUi, next.intelligentUi)
+      const full = await (await r.get()).json()
+      assert.ok(Array.isArray(full.skills))
+      assert.equal('turnPromptProof' in full, false)
+    } finally { await r.close() }
+  })
+
   it('authenticated uid projection is fresh each request and survives uninstall', async () => {
     const r = await rig(3)
     try {

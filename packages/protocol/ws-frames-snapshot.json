@@ -3021,6 +3021,10 @@
                 "type": "string"
               },
               {
+                "const": "prompt_privacy_unavailable",
+                "type": "string"
+              },
+              {
                 "const": "session_persist_unavailable",
                 "type": "string"
               },
