@@ -780,9 +780,9 @@ describe("SitesWorkspaceView", () => {
       expect(img).toHaveAttribute("src", `/site-templates/${tpl.id}/cover.webp`);
     }
 
-    const dashboardCard = screen.getByTestId("site-template-saas-dashboard");
+    const dashboardCard = screen.getByTestId("site-template-shadcn-admin");
     fireEvent.click(within(dashboardCard).getByRole("button", { name: "做个同款" }));
-    expect(onCreateInChat).toHaveBeenLastCalledWith(expect.stringContaining("经营数据驾驶舱"));
+    expect(onCreateInChat).toHaveBeenLastCalledWith(expect.stringContaining("星云中台"));
 
     openSpy.mockRestore();
   });
@@ -803,22 +803,27 @@ describe("SitesWorkspaceView", () => {
     fireEvent.click(brandFilterBtn);
     expect(brandFilterBtn).toHaveAttribute("aria-pressed", "true");
     expect(within(templatesGrid).getAllByRole("article")).toHaveLength(3);
-    expect(screen.getByTestId("site-template-bakery-atelier")).toBeInTheDocument();
-    expect(screen.getByTestId("site-template-curated-goods")).toBeInTheDocument();
-    expect(screen.getByTestId("site-template-editorial-brand")).toBeInTheDocument();
-    expect(screen.queryByTestId("site-template-saas-dashboard")).not.toBeInTheDocument();
+    expect(screen.getByTestId("site-template-vetra-ai-saas")).toBeInTheDocument();
+    expect(screen.getByTestId("site-template-positivus-agency")).toBeInTheDocument();
+    expect(screen.getByTestId("site-template-nearme-arch-studio")).toBeInTheDocument();
+    expect(screen.queryByTestId("site-template-shadcn-admin")).not.toBeInTheDocument();
 
     // Switch back to 全部 -> 9 cards
     fireEvent.click(screen.getByTestId("site-template-category-all"));
     expect(within(templatesGrid).getAllByRole("article")).toHaveLength(9);
 
-    // Open live preview modal for bakery-atelier
-    const bakeryCard = screen.getByTestId("site-template-bakery-atelier");
-    fireEvent.click(within(bakeryCard).getByRole("button", { name: "实景预览" }));
+    // Open live preview modal for vetra-ai-saas
+    const vetraCard = screen.getByTestId("site-template-vetra-ai-saas");
+    fireEvent.click(within(vetraCard).getByRole("button", { name: "实景预览" }));
 
     const dialog = await screen.findByRole("dialog");
-    const iframe = within(dialog).getByTitle("窑火手作烘焙坊 实景交互预览") as HTMLIFrameElement;
-    expect(iframe).toHaveAttribute("src", "/site-templates/bakery-atelier/index.html");
+    const sourceLink = within(dialog).getByTestId("template-preview-source-link");
+    expect(sourceLink).toHaveAttribute("href", "https://github.com/Shreyas-29/vetra");
+    expect(sourceLink).toHaveTextContent("MIT");
+    expect(sourceLink).toHaveTextContent("Shreyas-29/vetra");
+
+    const iframe = within(dialog).getByTitle("星穹智联 · AI 营销官网 实景交互预览") as HTMLIFrameElement;
+    expect(iframe).toHaveAttribute("src", "/site-templates/vetra-ai-saas/index.html");
     expect(iframe).toHaveAttribute("sandbox", SITE_TEMPLATE_IFRAME_SANDBOX);
     expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
     expect(iframe.getAttribute("sandbox")).not.toContain("allow-top-navigation");
@@ -844,10 +849,11 @@ describe("SitesWorkspaceView", () => {
 
     expect(onCreateInChat).toHaveBeenCalledTimes(1);
     const sentPrompt = onCreateInChat.mock.calls[0]?.[0] as string;
-    expect(sentPrompt).toContain("窑火手作烘焙坊");
+    expect(sentPrompt).toContain("星穹智联");
+    expect(sentPrompt).toContain("Shreyas-29/vetra");
     expect(sentPrompt).toContain("改成杭州精品咖啡馆，主色调偏燕麦奶白与深焙棕");
-    expect(sentPrompt).toContain("暖纸米白");
-    expect(sentPrompt).toContain("实时出炉批次");
+    expect(sentPrompt).toContain("深空黑");
+    expect(sentPrompt).toContain("星轨与数据看板");
 
     // Modal closes and unmounts iframe
     await waitFor(() => {

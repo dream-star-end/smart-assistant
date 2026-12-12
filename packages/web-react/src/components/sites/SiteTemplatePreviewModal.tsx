@@ -78,12 +78,24 @@ export function SiteTemplatePreviewModal({
         >
           {/* 顶栏 Chrome */}
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-elevated px-3.5 py-2.5 sm:px-5">
-            {/* 左：标题 + 风格胶囊 */}
-            <div className="flex min-w-0 items-center gap-2.5">
+            {/* 左：标题 + 风格胶囊 + MIT 开源出处 */}
+            <div className="flex min-w-0 items-center gap-2">
               <h2 className="truncate text-title font-semibold text-fg">{template.title}</h2>
               <span className="hidden shrink-0 rounded-full border border-border/80 bg-bg px-2.5 py-0.5 text-micro font-medium text-muted sm:inline-flex">
                 {template.styleLabel}
               </span>
+              <a
+                href={template.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="template-preview-source-link"
+                title={`基于开源项目 ${template.sourceRepo} (${template.license} 协议) 清洗与中文化`}
+                className="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-bg/80 px-2.5 py-0.5 text-micro font-medium text-muted transition-colors hover:border-border hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring xl:inline-flex"
+              >
+                <span>{template.license}</span>
+                <span aria-hidden="true">·</span>
+                <span>{template.sourceRepo}</span>
+              </a>
             </div>
 
             {/* 中：桌面/手机视口切换 + 刷新 + 新标签打开 */}

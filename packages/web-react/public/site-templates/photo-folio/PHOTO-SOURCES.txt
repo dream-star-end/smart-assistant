@@ -1,0 +1,14 @@
+https://github.com/rudra-xi/memoir-veritas @ 9453c7946606a3f027b62c4f114cb8048298ef5a
+Copyright (c) 2025 rudra-xi · MIT · PHOTO-LICENSE.md
+12.webp ← public/images/hero_2.jpg
+11.webp ← public/images/hero_bg.jpg
+10.webp ← public/images/gallery_memoir_3.jpg
+9.webp ← public/images/gallery_memoir_4.jpg
+8.webp ← public/images/featured_memoir_3.jpg
+7.webp ← public/images/featured_memoir_6.jpg
+6.webp ← public/images/featured_memoir_4.jpg
+5.webp ← public/images/featured_memoir_5.jpg
+4.webp ← public/images/gallery_memoir_6.jpg
+3.webp ← public/images/services_2.jpg
+2.webp ← public/images/hero_1.jpg
+1.webp ← public/images/gallery_memoir_9.jpg
