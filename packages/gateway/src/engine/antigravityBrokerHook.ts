@@ -102,6 +102,8 @@ export function registerAntigravityBrokerHookProvider(
   }
 }
 
+export function hasActiveAntigravityBrokerHookProvider(): boolean { return activeBrokerHookProvider !== null }
+
 export function resolveActiveAntigravityBrokerHook(
   req: AntigravityBrokerHookProviderRequest,
 ): AntigravityBrokerHookBinding | null {

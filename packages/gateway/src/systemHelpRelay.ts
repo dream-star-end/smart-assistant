@@ -1,7 +1,7 @@
 import { SYSTEM_ACTIONS_INTERNAL_PATH } from '@openclaude/protocol'
 /** Logical-turn help relay: opaque bootstrap only, never a master signing key or browser approval. */
 import { randomUUID, timingSafeEqual } from 'node:crypto'
-import { mkdtempSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -22,11 +22,12 @@ export class SystemHelpRelayError extends Error {
 }
 interface Grant { token: string; expiresAt: number }
 interface Logical { bootstrap: string; closed: boolean; grant?: Grant; refreshing?: Promise<Grant> }
-interface Binding { logical: Logical; session: object; nonce: string; current(): boolean; closed: boolean }
+interface Binding { logical: Logical; session: object; sessionKey: string; nonce: string; attemptFile: string; current(): boolean; closed: boolean }
 export class SystemHelpRelay {
   readonly #logical = new WeakMap<object, Logical>()
   readonly #active = new Map<string, Binding>()
   readonly #bySession = new WeakMap<object, Binding>()
+  readonly #bySessionKey = new Map<string, Binding>()
   readonly #files = new Map<string, string>()
   #directory?: string
   constructor(readonly post: (body: unknown) => Promise<unknown>, readonly now: () => number = Date.now) {}
@@ -62,15 +63,29 @@ export class SystemHelpRelay {
   }
   openAttempt(session: object, sessionKey: string, current: () => boolean): () => void {
     this.endAttempt(session)
+    const previousForKey = this.#bySessionKey.get(sessionKey)
+    if (previousForKey) this.#close(previousForKey)
     const logical = this.#logical.get(session)
     const file = this.contextFile(sessionKey)
     if (!logical || logical.closed) { this.#write(file, { version: 1, available: false }); return () => {} }
-    const binding: Binding = { logical, session, current, nonce: randomUUID(), closed: false }
+    const nonce = randomUUID()
+    const attemptFile = join(this.#directory!, `attempt-${nonce}.json`)
+    const binding: Binding = { logical, session, sessionKey, nonce, attemptFile, current, closed: false }
     this.#active.set(binding.nonce, binding)
     this.#bySession.set(session, binding)
-    try { this.#write(file, { version: 1, context: logical.bootstrap, nonce: binding.nonce }) }
+    this.#bySessionKey.set(sessionKey, binding)
+    const payload = { version: 1, context: logical.bootstrap, nonce: binding.nonce }
+    try { this.#write(attemptFile, payload); this.#write(file, payload) }
     catch { this.#close(binding); throw new SystemHelpRelayError('UNAVAILABLE') }
     return () => this.#close(binding)
+  }
+  activeAttemptContextFile(sessionKey: string): string | undefined {
+    const binding = this.#bySessionKey.get(sessionKey)
+    if (!binding || binding.closed || binding.logical.closed) return undefined
+    if (this.#active.get(binding.nonce) !== binding || this.#bySession.get(binding.session) !== binding) return undefined
+    let current = false
+    try { current = binding.current() } catch { /* a removed session is never authority */ }
+    return current ? binding.attemptFile : undefined
   }
   endAttempt(session: object): void {
     const binding = this.#bySession.get(session)
@@ -80,6 +95,8 @@ export class SystemHelpRelay {
     binding.closed = true
     if (this.#active.get(binding.nonce) === binding) this.#active.delete(binding.nonce)
     if (this.#bySession.get(binding.session) === binding) this.#bySession.delete(binding.session)
+    if (this.#bySessionKey.get(binding.sessionKey) === binding) this.#bySessionKey.delete(binding.sessionKey)
+    try { rmSync(binding.attemptFile, { force: true }) } catch { /* ignore cleanup failure */ }
   }
   #assertCurrent(binding: Binding): void {
     let current = false
@@ -122,6 +139,9 @@ export function getSystemHelpRelay(owner: object): SystemHelpRelay | undefined {
 export function setSystemHelpRelay(owner: object, relay: SystemHelpRelay): void { relays.set(owner, relay) }
 export function systemHelpContextFile(owner: object, sessionKey: string): string | undefined {
   try { return relays.get(owner)?.contextFile(sessionKey) } catch { return undefined }
+}
+export function activeSystemHelpAttemptContextFile(owner: object, sessionKey: string): string | undefined {
+  try { return relays.get(owner)?.activeAttemptContextFile(sessionKey) } catch { return undefined }
 }
 /** Testable fixed-endpoint transport. No caller URL, approval command, bearer forwarding or automatic retry. */
 export function makeSystemHelpMasterClient(env: NodeJS.ProcessEnv = process.env, fetcher: typeof fetch = fetch): ((command: unknown) => Promise<unknown>) | undefined {

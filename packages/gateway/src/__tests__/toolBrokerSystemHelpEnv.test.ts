@@ -1,15 +1,26 @@
 /**
- * ToolBroker `oc_bash` runtime environment propagation & isolation tests:
+ * ToolBroker `oc_bash` / `oc_grep` runtime environment propagation, lifecycle & isolation tests:
  *   1. End-to-end real `oc-system.py` execution inside ToolBroker-hosted `oc_bash`
- *      through `/internal/v3/tool-broker/mcp-execute` + `/api/internal/system-help`.
- *   2. Strict isolation across concurrent sessions and consecutive/overlapping turns.
- *   3. Immediate turn-env cleanup on turn/session revocation (no stale context file leakage).
- *   4. Zero secret leakage (`scrubToolBrokerEnv`), strict port/path validation, and
- *      `read_only` / `hermetic_no_tools` mode preservation.
+ *      using attempt-exclusive `activeAttemptContextFile` + loopback `/api/internal/system-help`.
+ *   2. B1 real SystemHelpRelay two-turn lifecycle: survivable classes (`managed_job`, `daemon_service`)
+ *      never get `OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE`, same-attempt `ephemeral_turn` timeout +
+ *      `action="wait"` succeeds, and a delayed Turn A `ephemeral_turn` job released during Turn B
+ *      fails with 0 Master business calls while Turn B succeeds.
+ *   3. Concurrent sessions and consecutive/overlapping turns isolation.
+ *   4. B2: direct invoke never inherits active MCP turn's `systemHelpContextFile`, duplicate `callId`
+ *      during Gate 4 approval never clobbers the in-flight call's env or `workspaceCwd`, and same-turn
+ *      multi-token isolation holds in both issuance orders.
+ *   5. B3: pure fingerprint probe (zero token/keepalive/env leaks), `updateAntigravityProjectionForTurn`
+ *      fail-closed on `renewBrokerTokens` false/throw, custom resolver throw atomic rollback, and
+ *      hot-reuse Turn A (bootstrap) -> Turn B (no bootstrap) -> Turn C (new bootstrap).
+ *   6. B4: live listening port `resolveGatewayPort` overrides stale configured `req.gatewayPort`
+ *      for both `brokerUrl` and `oc_bash` `OPENCLAUDE_GATEWAY_PORT`.
+ *   7. B5/B6: custom `baseToolEnv` secret scrubbing & authoritative `sessionKey` `agentId` override
+ *      across both `oc_bash` and `oc_grep`, plus real `roProj.brokerHook.mcpTokenFile` 403 enforcement.
  */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -22,10 +33,20 @@ import {
   computeToolIdempotencyKey,
 } from '@openclaude/protocol'
 import { TOOL_BROKER_LOCAL_PREFIX } from '@openclaude/protocol/exec-env'
+import type { LoadedActionPolicy } from '../actionPolicyEngine.js'
 import {
+  buildAntigravityProjectionFingerprint,
+  updateAntigravityProjectionForTurn,
+} from '../engine/antigravity/projectionReuse.js'
+import {
+  hasActiveAntigravityBrokerHookProvider,
   projectAntigravityTurnHooks,
   resolveActiveAntigravityBrokerHook,
 } from '../engine/antigravityBrokerHook.js'
+import type {
+  AntigravityPlatformInput,
+  AntigravityPlatformProjection,
+} from '../engine/antigravityPlatform.js'
 import {
   TOOL_BROKER_MCP_TOKEN_HEADER,
   handleToolBrokerLocalHttp,
@@ -38,7 +59,11 @@ import {
   normalizeSafeAbsolutePath,
   normalizeValidGatewayPort,
 } from '../toolBrokerLocalTools.js'
-import { GatewayToolBrokerRuntime, scrubToolBrokerEnv } from '../toolBrokerRuntime.js'
+import {
+  GatewayToolBrokerRuntime,
+  scrubToolBrokerEnv,
+  type ToolBrokerApprovalBridge,
+} from '../toolBrokerRuntime.js'
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url))
 const OC_SYSTEM_CLI = resolve(
@@ -116,13 +141,22 @@ async function postMcpExecute(
 }
 
 function extractBashOutput(payload: Record<string, unknown>): {
+  readonly kind?: string
+  readonly jobId?: string
   readonly exitCode: number | null
   readonly text: string
 } {
   const result = payload.result as {
-    readonly output?: { readonly exitCode?: number | null; readonly text?: string }
+    readonly output?: {
+      readonly kind?: string
+      readonly jobId?: string
+      readonly exitCode?: number | null
+      readonly text?: string
+    }
   }
   return {
+    kind: result?.output?.kind,
+    jobId: result?.output?.jobId,
     exitCode: result?.output?.exitCode ?? null,
     text: result?.output?.text ?? '',
   }
@@ -137,7 +171,16 @@ function parseJsonLineFromBashOutput(text: string): Record<string, unknown> {
   return JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>
 }
 
-test('oc_bash via ToolBroker executes real oc-system CLI against loopback SystemHelpRelay with bound context file and gateway port', async () => {
+async function waitForFile(path: string, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  throw new Error(`Timed out waiting for file: ${path}`)
+}
+
+test('oc_bash via ToolBroker executes real oc-system CLI against loopback SystemHelpRelay with attempt-exclusive context file and gateway port', async () => {
   const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-e2e-'))
   const relayCalls: Record<string, unknown>[] = []
   const relay = new SystemHelpRelay(async (raw) => {
@@ -158,8 +201,11 @@ test('oc_bash via ToolBroker executes real oc-system CLI against loopback System
   const sessionObj = {}
   const sessionKey = 'agent:main:webchat:dm:syshelp-e2e-1'
   const endLogical = relay.begin(sessionObj, 'synthetic-bootstrap-secret-value')
-  const contextFile = relay.contextFile(sessionKey)
+  const sharedContextFile = relay.contextFile(sessionKey)
   const stopAttempt = relay.openAttempt(sessionObj, sessionKey, () => true)
+  const attemptFile = relay.activeAttemptContextFile(sessionKey)
+  assert.ok(attemptFile, 'expected active attempt context file')
+  assert.notEqual(attemptFile, sharedContextFile, 'attempt file must be distinct from shared session file')
 
   let boundPort = 0
   const runtime = new GatewayToolBrokerRuntime({
@@ -167,7 +213,7 @@ test('oc_bash via ToolBroker executes real oc-system CLI against loopback System
     turnKeepaliveIntervalMs: 0,
     registerAntigravityHook: true,
     resolveGatewayPort: () => (boundPort > 0 ? boundPort : undefined),
-    resolveSystemHelpContextFile: (sk) => (sk === sessionKey ? contextFile : undefined),
+    resolveSystemHelpContextFile: (sk) => relay.activeAttemptContextFile(sk),
   })
   const srv = await startBrokerAndSystemHelpServer(runtime, relay)
   boundPort = srv.port
@@ -178,7 +224,7 @@ test('oc_bash via ToolBroker executes real oc-system CLI against loopback System
       gatewayPort: srv.port,
       mode: 'normal',
       workspaceCwd: workDir,
-      systemHelpContextFile: contextFile,
+      systemHelpContextFile: sharedContextFile,
     })
     assert.ok(binding?.mcpToken, 'expected Antigravity hook provider to issue mcpToken')
 
@@ -218,7 +264,7 @@ test('oc_bash via ToolBroker executes real oc-system CLI against loopback System
     assert.ok(relayCalls.some((c) => c.kind === 'catalog'))
     assert.ok(relayCalls.some((c) => c.kind === 'read' && c.operationId === 'preferences.read'))
 
-    // 3. Env inside oc_bash contains exact context file + port, and zero broker/gateway secrets
+    // 3. Exact line-by-line env assertion: attempt-exclusive file + port + zero broker/gateway secrets
     const envRes = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
       toolName: 'oc_bash',
       callId: 'syshelp-env-check',
@@ -235,14 +281,22 @@ test('oc_bash via ToolBroker executes real oc-system CLI against loopback System
     assert.equal(envRes.status, 200)
     const envOut = extractBashOutput(envRes.json)
     assert.equal(envOut.exitCode, 0, envOut.text)
-    assert.ok(envOut.text.includes(`CTX=${contextFile}`), envOut.text)
-    assert.ok(envOut.text.includes(`PORT=${srv.port}`), envOut.text)
-    assert.ok(envOut.text.includes('BROKER=\n') || envOut.text.includes('BROKER='), envOut.text)
+    const envLines = envOut.text
+      .split('\n')
+      .map((l) => l.trimEnd())
+      .filter((l) => /^(?:CTX|PORT|BROKER|GW_TOK)=/.test(l))
+    assert.deepEqual(envLines, [
+      `CTX=${attemptFile}`,
+      `PORT=${srv.port}`,
+      'BROKER=',
+      'GW_TOK=',
+    ])
     assert.equal(envOut.text.includes('octm1.'), false)
-    assert.ok(envOut.text.includes('GW_TOK=\n') || envOut.text.endsWith('GW_TOK='), envOut.text)
 
-    // 4. After attempt closes, oc-system fails closed inside oc_bash
+    // 4. After attempt closes, attempt file is deleted & oc-system fails closed inside oc_bash
     stopAttempt()
+    assert.equal(existsSync(attemptFile), false, 'attempt file must be removed immediately on close')
+    assert.equal(relay.activeAttemptContextFile(sessionKey), undefined)
     const closedRes = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
       toolName: 'oc_bash',
       callId: 'syshelp-after-close',
@@ -253,12 +307,215 @@ test('oc_bash via ToolBroker executes real oc-system CLI against loopback System
     assert.equal(closedRes.status, 200)
     const closedOut = extractBashOutput(closedRes.json)
     assert.equal(closedOut.exitCode, 1, closedOut.text)
-    assert.ok(closedOut.text.includes('CONTEXT_OR_OPERATION_REJECTED'), closedOut.text)
+    assert.ok(
+      closedOut.text.includes('CONTEXT_OR_OPERATION_UNAVAILABLE') ||
+        closedOut.text.includes('CONTEXT_OR_OPERATION_REJECTED'),
+      closedOut.text,
+    )
 
     binding.revoke?.()
   } finally {
     stopAttempt()
     endLogical()
+    runtime.dispose()
+    await srv.close()
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('B1 real Relay two-turn lifecycle: survivable classes never get context file, same-attempt wait succeeds, and delayed Turn A job cannot borrow Turn B auth', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-b1-'))
+  let businessCallCount = 0
+  const businessCalls: Array<{ readonly kind: string; readonly grant: string }> = []
+  const relay = new SystemHelpRelay(async (raw) => {
+    const body = raw as Record<string, unknown>
+    if (body.kind === 'refresh') {
+      const boot = String(body.bootstrap ?? '')
+      return { token: `grant-for-${boot}`, expiresAt: Date.now() + 60_000 }
+    }
+    businessCallCount += 1
+    businessCalls.push({ kind: String(body.kind), grant: String(body.grant ?? '') })
+    if (body.kind === 'read' && body.operationId === 'preferences.read') {
+      return { prefs: { activeGrant: body.grant } }
+    }
+    return { items: [{ id: 'preferences.read', effect: 'read' }], next: null }
+  })
+
+  let boundPort = 0
+  const runtime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 0,
+    resolveGatewayPort: () => (boundPort > 0 ? boundPort : undefined),
+    resolveSystemHelpContextFile: (sk) => relay.activeAttemptContextFile(sk),
+  })
+  const srv = await startBrokerAndSystemHelpServer(runtime, relay)
+  boundPort = srv.port
+
+  const sessionObj = {}
+  const sessionKey = 'agent:main:webchat:dm:b1-lifecycle'
+  let endLogicalA = () => {}
+  let stopAttemptA = () => {}
+  let endLogicalB = () => {}
+  let stopAttemptB = () => {}
+
+  try {
+    // ── Turn A ──
+    endLogicalA = relay.begin(sessionObj, 'bootstrap-turn-A')
+    stopAttemptA = relay.openAttempt(sessionObj, sessionKey, () => true)
+    const attemptFileA = relay.activeAttemptContextFile(sessionKey)
+    assert.ok(attemptFileA, 'Turn A must produce an attempt-exclusive context file')
+
+    const tokA = runtime.issueTurnMcpToken({
+      sessionKey,
+      turnId: 'turn-A',
+      workspaceCwd: workDir,
+    })
+
+    // 1. managed_job & daemon_service MUST NOT receive OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE
+    for (const lifecycleClass of ['managed_job', 'daemon_service'] as const) {
+      const envCheck = await postMcpExecute(srv.baseUrl, tokA.token, {
+        toolName: 'oc_bash',
+        callId: `b1-${lifecycleClass}-env`,
+        arguments: {
+          lifecycle_class: lifecycleClass,
+          command: [
+            'printf "LC=%s|HAS_CTX=%s|CTX=%s|PORT=%s\\n" ',
+            `${JSON.stringify(lifecycleClass)} `,
+            '"${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE+SET}" ',
+            '"${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}" ',
+            '"${OPENCLAUDE_GATEWAY_PORT:-NONE}"',
+          ].join(''),
+        },
+      })
+      assert.equal(envCheck.status, 200)
+      const out = extractBashOutput(envCheck.json)
+      assert.equal(out.exitCode, 0, out.text)
+      assert.ok(
+        out.text.includes(`LC=${lifecycleClass}|HAS_CTX=|CTX=NONE|PORT=${srv.port}`),
+        `expected ${lifecycleClass} to have unset context file, got:\n${out.text}`,
+      )
+
+      const cliRes = await postMcpExecute(srv.baseUrl, tokA.token, {
+        toolName: 'oc_bash',
+        callId: `b1-${lifecycleClass}-cli`,
+        arguments: {
+          lifecycle_class: lifecycleClass,
+          command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog`,
+        },
+      })
+      assert.equal(cliRes.status, 200)
+      const cliOut = extractBashOutput(cliRes.json)
+      assert.equal(cliOut.exitCode, 1, cliOut.text)
+    }
+    assert.equal(businessCallCount, 0, 'survivable classes must produce 0 Master business calls')
+
+    // 2. Same-attempt ephemeral_turn short timeout -> job_id -> action="wait" succeeds!
+    const waitStartRes = await postMcpExecute(srv.baseUrl, tokA.token, {
+      toolName: 'oc_bash',
+      callId: 'b1-wait-start',
+      arguments: {
+        lifecycle_class: 'ephemeral_turn',
+        timeout_ms: 80,
+        command: `sleep 0.25 && python3 ${JSON.stringify(OC_SYSTEM_CLI)} read preferences.read --args '{}'`,
+      },
+    })
+    assert.equal(waitStartRes.status, 200)
+    const waitStartOut = extractBashOutput(waitStartRes.json)
+    assert.equal(waitStartOut.kind, 'running', waitStartOut.text)
+    assert.ok(waitStartOut.jobId, 'short-timeout ephemeral_turn must return jobId')
+
+    const waitResumeRes = await postMcpExecute(srv.baseUrl, tokA.token, {
+      toolName: 'oc_bash',
+      callId: 'b1-wait-resume',
+      arguments: {
+        job_id: waitStartOut.jobId,
+        action: 'wait',
+        timeout_ms: 5000,
+      },
+    })
+    assert.equal(waitResumeRes.status, 200)
+    const waitResumeOut = extractBashOutput(waitResumeRes.json)
+    assert.equal(waitResumeOut.exitCode, 0, waitResumeOut.text)
+    assert.deepEqual(parseJsonLineFromBashOutput(waitResumeOut.text), {
+      prefs: { activeGrant: 'grant-for-bootstrap-turn-A' },
+    })
+    assert.equal(businessCallCount, 1)
+
+    // 3. Launch delayed ephemeral_turn process in Turn A (blocks on signalFile before calling oc-system.py)
+    const signalFile = join(workDir, 'release-turn-a.sig')
+    const turnADoneFile = join(workDir, 'turn-a-delayed.done')
+    const turnAOutFile = join(workDir, 'turn-a-delayed.out')
+    const delayedStartRes = await postMcpExecute(srv.baseUrl, tokA.token, {
+      toolName: 'oc_bash',
+      callId: 'b1-delayed-turn-a',
+      arguments: {
+        lifecycle_class: 'ephemeral_turn',
+        timeout_ms: 100,
+        command: [
+          `while [ ! -f ${JSON.stringify(signalFile)} ]; do sleep 0.03; done; `,
+          `python3 ${JSON.stringify(OC_SYSTEM_CLI)} read preferences.read --args '{}' >${JSON.stringify(turnAOutFile)} 2>&1; `,
+          `rc=$?; printf '%s' "$rc" >${JSON.stringify(turnADoneFile)}; exit "$rc"`,
+        ].join(''),
+      },
+    })
+    assert.equal(delayedStartRes.status, 200)
+    const delayedStartOut = extractBashOutput(delayedStartRes.json)
+    assert.equal(delayedStartOut.kind, 'running', delayedStartOut.text)
+
+    // 4. Close Turn A & open Turn B (do NOT revoke tokA yet so the delayed Turn A process stays alive during Turn B!)
+    stopAttemptA()
+    endLogicalA()
+    assert.equal(existsSync(attemptFileA), false, 'Turn A attempt file must be deleted on close')
+
+    endLogicalB = relay.begin(sessionObj, 'bootstrap-turn-B')
+    stopAttemptB = relay.openAttempt(sessionObj, sessionKey, () => true)
+    const attemptFileB = relay.activeAttemptContextFile(sessionKey)
+    assert.ok(attemptFileB, 'Turn B must produce a new attempt file')
+    assert.notEqual(attemptFileB, attemptFileA, 'Turn B must never reuse Turn A attempt file path')
+
+    const countBeforeDelayedRelease = businessCallCount
+
+    // 5. Release delayed Turn A process during active Turn B!
+    await writeFile(signalFile, 'go\n', 'utf8')
+    await waitForFile(turnADoneFile, 5000)
+    const delayedRc = (await readFile(turnADoneFile, 'utf8')).trim()
+    const delayedOutput = await readFile(turnAOutFile, 'utf8')
+    assert.equal(delayedRc, '1', `delayed Turn A process must fail, got rc=${delayedRc}, out=${delayedOutput}`)
+    assert.equal(
+      businessCallCount - countBeforeDelayedRelease,
+      0,
+      `delayed Turn A process must make 0 Master business calls during Turn B, got: ${JSON.stringify(businessCalls)}`,
+    )
+
+    // 6. Turn B's own ephemeral_turn oc_bash succeeds with Turn B's grant!
+    const tokB = runtime.issueTurnMcpToken({
+      sessionKey,
+      turnId: 'turn-B',
+      workspaceCwd: workDir,
+    })
+    const turnBRes = await postMcpExecute(srv.baseUrl, tokB.token, {
+      toolName: 'oc_bash',
+      callId: 'b1-turn-b-read',
+      arguments: {
+        lifecycle_class: 'ephemeral_turn',
+        command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} read preferences.read --args '{}'`,
+      },
+    })
+    assert.equal(turnBRes.status, 200)
+    const turnBOut = extractBashOutput(turnBRes.json)
+    assert.equal(turnBOut.exitCode, 0, turnBOut.text)
+    assert.deepEqual(parseJsonLineFromBashOutput(turnBOut.text), {
+      prefs: { activeGrant: 'grant-for-bootstrap-turn-B' },
+    })
+    assert.equal(businessCallCount - countBeforeDelayedRelease, 1)
+
+    tokA.revoke()
+    tokB.revoke()
+  } finally {
+    stopAttemptA()
+    endLogicalA()
+    stopAttemptB()
+    endLogicalB()
     runtime.dispose()
     await srv.close()
     await rm(workDir, { recursive: true, force: true })
@@ -319,7 +576,6 @@ test('concurrent sessions and consecutive/overlapping turns receive strictly iso
     const cmd =
       'printf "SESS=%s|AGENT=%s|CTX=%s|HAS_CTX=%s|PORT=%s" "$OPENCLAUDE_SESSION_KEY" "$OPENCLAUDE_AGENT_ID" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE+SET}" "${OPENCLAUDE_GATEWAY_PORT:-NONE}"'
 
-    // Run all 4 concurrently (2 different sessions + 3 overlapping turns on sessA)
     const [resA1, resB1, resA2, resA3] = await Promise.all([
       postMcpExecute(srv.baseUrl, tokA1.token, {
         toolName: 'oc_bash',
@@ -356,10 +612,8 @@ test('concurrent sessions and consecutive/overlapping turns receive strictly iso
     assert.ok(outA1.text.includes(`SESS=${sessA}|AGENT=alpha|CTX=${ctxA}|HAS_CTX=SET|PORT=${srv.port}`), outA1.text)
     assert.ok(outB1.text.includes(`SESS=${sessB}|AGENT=beta|CTX=${ctxB}|HAS_CTX=SET|PORT=${srv.port}`), outB1.text)
     assert.ok(outA2.text.includes(`SESS=${sessA}|AGENT=alpha|CTX=${ctxATurn2}|HAS_CTX=SET|PORT=${srv.port}`), outA2.text)
-    // Turn 3 had no systemHelpContextFile: variable must be completely UNSET (not empty, not leaking Turn 1/2)
     assert.ok(outA3.text.includes(`SESS=${sessA}|AGENT=alpha|CTX=NONE|HAS_CTX=|PORT=${srv.port}`), outA3.text)
 
-    // Revoking Turn 1 must NOT disturb Turn 2 on the same session
     tokA1.revoke()
     const afterRevokeA1 = await postMcpExecute(srv.baseUrl, tokA1.token, {
       toolName: 'oc_bash',
@@ -387,21 +641,27 @@ test('concurrent sessions and consecutive/overlapping turns receive strictly iso
   }
 })
 
-test('revoking a turn immediately purges its systemHelpContextFile binding so no stale file is injected on subsequent direct invocations', async () => {
-  const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-revoke-'))
-  const ctxFile = join(workDir, 'turn-ctx.json')
-  await writeFile(ctxFile, JSON.stringify({ version: 1, context: 'c', nonce: randomUUID() }), {
-    mode: 0o600,
-  })
+test('B2: direct invoke never inherits active MCP turn systemHelpContextFile, duplicate callId preserves suspended call env/cwd, and same-turn multi-token isolation holds in both orders', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-b2-'))
+  const cwd1 = join(workDir, 'cwd-one')
+  const cwd2 = join(workDir, 'cwd-two')
+  await Promise.all([mkdir(cwd1, { recursive: true }), mkdir(cwd2, { recursive: true })])
+  const ctxFile1 = join(workDir, 'turn-ctx-1.json')
+  const ctxFile2 = join(workDir, 'turn-ctx-2.json')
+  for (const file of [ctxFile1, ctxFile2]) {
+    await writeFile(file, JSON.stringify({ version: 1, context: 'c', nonce: randomUUID() }), {
+      mode: 0o600,
+    })
+  }
 
+  // ── Part 1: Direct invoke never inherits active MCP turn's systemHelpContextFile ──
   const runtime = new GatewayToolBrokerRuntime({
     homeDir: workDir,
     turnKeepaliveIntervalMs: 0,
     gatewayPort: 18791,
   })
-
-  const sessionKey = 'agent:main:webchat:dm:revoke-cleanup'
-  const turnId = 'turn-revoke-check'
+  const sessionKey = 'agent:main:webchat:dm:b2-direct-iso'
+  const turnId = 'turn-b2-direct'
 
   const invokeOcBashDirect = async (callId: string) => {
     const lease = runtime.ensureSessionLease(sessionKey, { workspaceCwd: workDir })
@@ -445,37 +705,482 @@ test('revoking a turn immediately purges its systemHelpContextFile binding so no
       sessionKey,
       turnId,
       workspaceCwd: workDir,
-      systemHelpContextFile: ctxFile,
+      systemHelpContextFile: ctxFile1,
       gatewayPort: 18795,
     })
 
-    // While turn is active, direct invoke with same turnId sees turn-bound contextFile + port
-    const activeRes = await invokeOcBashDirect('direct-active')
-    assert.equal(activeRes.status, 200)
-    const activeOut = extractBashOutput(activeRes.body)
-    assert.equal(activeOut.exitCode, 0, activeOut.text)
-    assert.ok(activeOut.text.includes(`HAS_CTX=SET|CTX=${ctxFile}|PORT=18795`), activeOut.text)
+    // Verified MCP execute DOES get turn context file + port
+    const mcpRes = await runtime.handleMcpExecute(mcpTok.token, {
+      toolName: 'oc_bash',
+      callId: 'b2-mcp-active',
+      arguments: {
+        command:
+          'printf "HAS_CTX=%s|CTX=%s|PORT=%s" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE+SET}" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}" "${OPENCLAUDE_GATEWAY_PORT:-NONE}"',
+      },
+    })
+    assert.equal(mcpRes.status, 200)
+    const mcpOut = extractBashOutput(mcpRes.body as unknown as Record<string, unknown>)
+    assert.ok(mcpOut.text.includes(`HAS_CTX=SET|CTX=${ctxFile1}|PORT=18795`), mcpOut.text)
 
-    // Revoke turn -> turn binding purged; direct invoke must NOT see stale ctxFile or turn port 18795
-    // (only runtime-level valid gatewayPort 18791 remains)
+    // Direct invoke with SAME sessionKey + turnId while MCP turn is ACTIVE must NOT inherit ctxFile1 or turn port 18795
+    const directRes = await invokeOcBashDirect('direct-while-mcp-active')
+    assert.equal(directRes.status, 200)
+    const directOut = extractBashOutput(directRes.body)
+    assert.equal(directOut.exitCode, 0, directOut.text)
+    assert.ok(directOut.text.includes('HAS_CTX=|CTX=NONE|PORT=18791'), directOut.text)
+    assert.equal(directOut.text.includes(ctxFile1), false)
+
+    // ── Part 2: Same-turn multi-token isolation in BOTH issuance orders ──
+    const cmd =
+      'printf "HAS_CTX=%s|CTX=%s" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE+SET}" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}"'
+
+    // Order A: no-help token issued BEFORE with-help token on same turn
+    const noHelpFirst = runtime.issueTurnMcpToken({
+      sessionKey,
+      turnId: 'turn-order-a',
+      workspaceCwd: workDir,
+    })
+    const withHelpSecond = runtime.issueTurnMcpToken({
+      sessionKey,
+      turnId: 'turn-order-a',
+      workspaceCwd: workDir,
+      systemHelpContextFile: ctxFile1,
+    })
+    const [resNoHelpFirst, resWithHelpSecond] = await Promise.all([
+      runtime.handleMcpExecute(noHelpFirst.token, {
+        toolName: 'oc_bash',
+        callId: 'order-a-no-help',
+        arguments: { command: cmd },
+      }),
+      runtime.handleMcpExecute(withHelpSecond.token, {
+        toolName: 'oc_bash',
+        callId: 'order-a-with-help',
+        arguments: { command: cmd },
+      }),
+    ])
+    assert.ok(
+      extractBashOutput(resNoHelpFirst.body as unknown as Record<string, unknown>).text.includes(
+        'HAS_CTX=|CTX=NONE',
+      ),
+    )
+    assert.ok(
+      extractBashOutput(resWithHelpSecond.body as unknown as Record<string, unknown>).text.includes(
+        `HAS_CTX=SET|CTX=${ctxFile1}`,
+      ),
+    )
+
+    // Order B: with-help token issued BEFORE no-help token on same turn
+    const withHelpFirst = runtime.issueTurnMcpToken({
+      sessionKey,
+      turnId: 'turn-order-b',
+      workspaceCwd: workDir,
+      systemHelpContextFile: ctxFile2,
+    })
+    const noHelpSecond = runtime.issueTurnMcpToken({
+      sessionKey,
+      turnId: 'turn-order-b',
+      workspaceCwd: workDir,
+    })
+    const [resWithHelpFirst, resNoHelpSecond] = await Promise.all([
+      runtime.handleMcpExecute(withHelpFirst.token, {
+        toolName: 'oc_bash',
+        callId: 'order-b-with-help',
+        arguments: { command: cmd },
+      }),
+      runtime.handleMcpExecute(noHelpSecond.token, {
+        toolName: 'oc_bash',
+        callId: 'order-b-no-help',
+        arguments: { command: cmd },
+      }),
+    ])
+    assert.ok(
+      extractBashOutput(resWithHelpFirst.body as unknown as Record<string, unknown>).text.includes(
+        `HAS_CTX=SET|CTX=${ctxFile2}`,
+      ),
+    )
+    assert.ok(
+      extractBashOutput(resNoHelpSecond.body as unknown as Record<string, unknown>).text.includes(
+        'HAS_CTX=|CTX=NONE',
+      ),
+    )
+
     mcpTok.revoke()
-    const revokedRes = await invokeOcBashDirect('direct-after-revoke')
-    assert.equal(revokedRes.status, 200)
-    const revokedOut = extractBashOutput(revokedRes.body)
-    assert.equal(revokedOut.exitCode, 0, revokedOut.text)
-    assert.ok(revokedOut.text.includes('HAS_CTX=|CTX=NONE|PORT=18791'), revokedOut.text)
-    assert.equal(revokedOut.text.includes(ctxFile), false)
+    noHelpFirst.revoke()
+    withHelpSecond.revoke()
+    withHelpFirst.revoke()
+    noHelpSecond.revoke()
   } finally {
     runtime.dispose()
+  }
+
+  // ── Part 3: Duplicate callId while Request 1 is waiting in Gate 4 approval ──
+  let pendingRequestId: string | null = null
+  let notifyApprovalOpened!: () => void
+  const approvalOpened = new Promise<void>((r) => {
+    notifyApprovalOpened = r
+  })
+  const approvalBridge: ToolBrokerApprovalBridge = {
+    openApprovalCard(ctx) {
+      pendingRequestId = ctx.requestId
+      notifyApprovalOpened()
+    },
+  }
+  const approvalPolicy: LoadedActionPolicy = {
+    ok: true,
+    source: 'file',
+    path: join(workDir, 'action-policy.yaml'),
+    warnings: [],
+    policy: {
+      version: 1,
+      defaultTier: 'human_approval',
+      rules: [],
+    },
+  }
+  const gatedRuntime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 0,
+    loadedActionPolicy: approvalPolicy,
+    approvalBridge,
+    detachedFallbackAfterMs: 10_000,
+  })
+  try {
+    const dupSession = 'agent:main:webchat:dm:b2-dup-call'
+    const tok1 = gatedRuntime.issueTurnMcpToken({
+      sessionKey: dupSession,
+      turnId: 'turn-dup-1',
+      workspaceCwd: cwd1,
+      systemHelpContextFile: ctxFile1,
+      gatewayPort: 18791,
+    })
+    const tok2 = gatedRuntime.issueTurnMcpToken({
+      sessionKey: dupSession,
+      turnId: 'turn-dup-2',
+      workspaceCwd: cwd2,
+      systemHelpContextFile: ctxFile2,
+      gatewayPort: 18792,
+    })
+
+    const req1Promise = gatedRuntime.handleMcpExecute(tok1.token, {
+      toolName: 'oc_bash',
+      callId: 'dup-call-race-1',
+      arguments: {
+        command:
+          'printf "PWD=%s|CTX=%s|PORT=%s" "$(pwd)" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}" "${OPENCLAUDE_GATEWAY_PORT:-NONE}"',
+      },
+    })
+    await approvalOpened
+    assert.ok(pendingRequestId, 'Request 1 should be parked in Gate 4 approval')
+
+    // Duplicate in-flight callId with tok2 must be rejected AND must not overwrite/delete req1's cwd or env
+    const req2Res = await gatedRuntime.handleMcpExecute(tok2.token, {
+      toolName: 'oc_bash',
+      callId: 'dup-call-race-1',
+      arguments: { command: 'echo duplicate' },
+    })
+    assert.equal(req2Res.status, 403)
+    const req2Body = req2Res.body as { readonly result?: { readonly errorCode?: string } }
+    assert.equal(req2Body.result?.errorCode, 'TOOL_CALL_DUPLICATE_IN_FLIGHT')
+
+    // Approve Request 1 -> must run with cwd1 and ctxFile1 (not clobbered by req2's acquire or finally)
+    assert.equal(
+      gatedRuntime.handlePermissionResponse({ requestId: pendingRequestId, behavior: 'allow' }),
+      true,
+    )
+    const req1Res = await req1Promise
+    assert.equal(req1Res.status, 200, JSON.stringify(req1Res.body))
+    const req1Out = extractBashOutput(req1Res.body as unknown as Record<string, unknown>)
+    assert.equal(req1Out.exitCode, 0, req1Out.text)
+    assert.ok(
+      req1Out.text.includes(`PWD=${cwd1}|CTX=${ctxFile1}|PORT=18791`),
+      `expected Request 1 to keep cwd1 + ctxFile1 + 18791, got:\n${req1Out.text}`,
+    )
+
+    tok1.revoke()
+    tok2.revoke()
+  } finally {
+    gatedRuntime.dispose()
     await rm(workDir, { recursive: true, force: true })
   }
 })
 
-test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secret-leakage and read_only/hermetic invariants', async () => {
+test('B3: pure fingerprint probe has zero side effects, renew failure fails closed, resolver throw rolls back atomically, and hot-reuse switches Turn A -> B(no bootstrap) -> C(new bootstrap)', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-b3-'))
+  const sessionKey = 'agent:main:webchat:dm:b3-checks'
+
+  // ── Part 1: Pure fingerprint probe never triggers hook provider or leaks tokens/keepalives/env ──
+  const probeRuntime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 60_000,
+    registerAntigravityHook: true,
+  })
+  try {
+    assert.equal(hasActiveAntigravityBrokerHookProvider(), true)
+    const fpInput: Omit<AntigravityPlatformInput, 'credential' | 'traceId'> = {
+      agentId: 'main',
+      sessionKey,
+      gatewayPort: 18790,
+      gatewayToken: 'synthetic-gw-tok',
+      delegationDepth: 0,
+      workspaceCwd: workDir,
+    }
+    const fps = Array.from({ length: 5 }, () => buildAntigravityProjectionFingerprint(fpInput))
+    assert.equal(new Set(fps).size, 1, 'repeated fingerprint computations must be identical')
+    assert.equal(probeRuntime.activeTurnKeepaliveCount, 0)
+    assert.equal(probeRuntime.activeTurnEnvBindingCount, 0)
+    assert.equal(probeRuntime.captureActiveTurnIds(sessionKey).length, 0)
+
+    probeRuntime.dispose()
+    assert.equal(hasActiveAntigravityBrokerHookProvider(), false)
+    const fpWithoutProvider = buildAntigravityProjectionFingerprint(fpInput)
+    assert.notEqual(fpWithoutProvider, fps[0], 'fingerprint must reflect provider presence')
+  } finally {
+    probeRuntime.dispose()
+  }
+
+  // ── Part 2: updateAntigravityProjectionForTurn fails closed when renewBrokerTokens returns false or throws ──
+  const launchHome = join(workDir, 'launch-renew')
+  const cliDir = join(launchHome, '.gemini', 'antigravity-cli')
+  await mkdir(cliDir, { recursive: true })
+  const baseProjection = (renewBrokerTokens: (() => boolean) | null): AntigravityPlatformProjection => ({
+    openClaudeHome: workDir,
+    root: workDir,
+    launchHome,
+    sessionBrainDir: join(cliDir, 'brain'),
+    hostPathDir: null,
+    cacheDir: join(workDir, 'cache'),
+    advertisedMcpTools: [],
+    delegateContextFile: null,
+    cliTokenFileExpiry: new Date(Date.now() + 60_000).toISOString(),
+    readOnlyGuard: null,
+    brokerHook: null,
+    revokeTurnTokens: null,
+    renewBrokerTokens,
+    refreshTurnCredentials: () => {},
+  })
+  const turnInput: AntigravityPlatformInput = {
+    agentId: 'main',
+    sessionKey,
+    gatewayPort: 18790,
+    gatewayToken: '',
+    delegationDepth: 0,
+    credential: {
+      accessToken: 'synthetic-oauth-token',
+      accessTokenExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+    },
+  }
+  assert.equal(updateAntigravityProjectionForTurn(baseProjection(() => false), turnInput), false)
+  assert.equal(
+    updateAntigravityProjectionForTurn(
+      baseProjection(() => {
+        throw new Error('renew-boom')
+      }),
+      turnInput,
+    ),
+    false,
+  )
+  assert.equal(updateAntigravityProjectionForTurn(baseProjection(() => true), turnInput), true)
+  assert.equal(updateAntigravityProjectionForTurn(baseProjection(null), turnInput), true)
+
+  // ── Part 3: Custom resolver throw atomically revokes issued token (no leaked token/keepalive/env) ──
+  const throwingRuntime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 60_000,
+    registerAntigravityHook: true,
+    resolveSystemHelpContextFile: () => {
+      throw new Error('synthetic-resolver-boom')
+    },
+  })
+  try {
+    assert.throws(
+      () => throwingRuntime.issueTurnMcpToken({ sessionKey, turnId: 'turn-throw-mcp' }),
+      /synthetic-resolver-boom/,
+    )
+    assert.equal(throwingRuntime.captureActiveTurnIds(sessionKey).length, 0)
+    assert.equal(throwingRuntime.activeTurnEnvBindingCount, 0)
+    assert.equal(throwingRuntime.activeTurnKeepaliveCount, 0)
+
+    assert.throws(
+      () =>
+        resolveActiveAntigravityBrokerHook({
+          sessionKey,
+          gatewayPort: 18790,
+          mode: 'normal',
+          workspaceCwd: workDir,
+        }),
+      /synthetic-resolver-boom/,
+    )
+    assert.equal(throwingRuntime.captureActiveTurnIds(sessionKey).length, 0)
+    assert.equal(throwingRuntime.activeTurnEnvBindingCount, 0)
+    assert.equal(throwingRuntime.activeTurnKeepaliveCount, 0)
+  } finally {
+    throwingRuntime.dispose()
+  }
+
+  // ── Part 4: Hot-reuse Turn A (bootstrap) -> Turn B (no bootstrap) -> Turn C (new bootstrap) ──
+  const relay = new SystemHelpRelay(async (raw) => {
+    const body = raw as Record<string, unknown>
+    if (body.kind === 'refresh') {
+      return { token: `grant-${String(body.bootstrap)}`, expiresAt: Date.now() + 60_000 }
+    }
+    return { items: [{ id: `op-${String(body.grant)}` }], next: null }
+  })
+  let boundPort = 0
+  const reuseRuntime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 0,
+    registerAntigravityHook: true,
+    resolveGatewayPort: () => (boundPort > 0 ? boundPort : undefined),
+    resolveSystemHelpContextFile: (sk) => relay.activeAttemptContextFile(sk),
+  })
+  const srv = await startBrokerAndSystemHelpServer(reuseRuntime, relay)
+  boundPort = srv.port
+  const sessObj = {}
+  let endLogical = () => {}
+  let stopAttempt = () => {}
+  try {
+    // Turn A: with bootstrap
+    endLogical = relay.begin(sessObj, 'boot-hot-A')
+    stopAttempt = relay.openAttempt(sessObj, sessionKey, () => true)
+    const attemptA = relay.activeAttemptContextFile(sessionKey)
+    assert.ok(attemptA)
+
+    const binding = resolveActiveAntigravityBrokerHook({
+      sessionKey,
+      gatewayPort: srv.port,
+      mode: 'normal',
+      workspaceCwd: workDir,
+      systemHelpContextFile: relay.contextFile(sessionKey),
+    })
+    assert.ok(binding?.mcpToken)
+
+    const resA = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'hot-reuse-a',
+      arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
+    })
+    assert.equal(resA.status, 200)
+    const outA = extractBashOutput(resA.json)
+    assert.equal(outA.exitCode, 0, outA.text)
+    assert.deepEqual(parseJsonLineFromBashOutput(outA.text), {
+      items: [{ id: 'op-grant-boot-hot-A' }],
+      next: null,
+    })
+
+    // Close Turn A -> hot-reuse Turn B (NO bootstrap) on the SAME renewed mcpToken
+    stopAttempt()
+    endLogical()
+    assert.equal(binding.renew?.(), true)
+    endLogical = relay.begin(sessObj, undefined)
+    stopAttempt = relay.openAttempt(sessObj, sessionKey, () => true)
+    assert.equal(relay.activeAttemptContextFile(sessionKey), undefined)
+
+    const envB = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'hot-reuse-b-env',
+      arguments: {
+        command: 'printf "HAS_CTX=%s|CTX=%s" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE+SET}" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}"',
+      },
+    })
+    assert.equal(envB.status, 200)
+    assert.ok(extractBashOutput(envB.json).text.includes('HAS_CTX=|CTX=NONE'))
+
+    const resB = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'hot-reuse-b-cli',
+      arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
+    })
+    assert.equal(resB.status, 200)
+    assert.equal(extractBashOutput(resB.json).exitCode, 1)
+
+    // Close Turn B -> hot-reuse Turn C (NEW bootstrap) on the SAME renewed mcpToken
+    stopAttempt()
+    endLogical()
+    assert.equal(binding.renew?.(), true)
+    endLogical = relay.begin(sessObj, 'boot-hot-C')
+    stopAttempt = relay.openAttempt(sessObj, sessionKey, () => true)
+    const attemptC = relay.activeAttemptContextFile(sessionKey)
+    assert.ok(attemptC)
+    assert.notEqual(attemptC, attemptA)
+
+    const resC = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'hot-reuse-c',
+      arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
+    })
+    assert.equal(resC.status, 200)
+    const outC = extractBashOutput(resC.json)
+    assert.equal(outC.exitCode, 0, outC.text)
+    assert.deepEqual(parseJsonLineFromBashOutput(outC.text), {
+      items: [{ id: 'op-grant-boot-hot-C' }],
+      next: null,
+    })
+
+    binding.revoke?.()
+    assert.equal(reuseRuntime.activeTurnEnvBindingCount, 0)
+  } finally {
+    stopAttempt()
+    endLogical()
+    reuseRuntime.dispose()
+    await srv.close()
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('B4: authoritative live listening port resolveGatewayPort overrides stale req.gatewayPort in brokerUrl and oc_bash', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-b4-'))
+  let livePort = 0
+  const runtime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 0,
+    registerAntigravityHook: true,
+    resolveGatewayPort: () => (livePort > 0 ? livePort : undefined),
+  })
+  const srv = await startBrokerAndSystemHelpServer(runtime)
+  livePort = srv.port
+  const staleConfigPort = livePort === 18799 ? 18798 : 18799
+
+  try {
+    const binding = resolveActiveAntigravityBrokerHook({
+      sessionKey: 'agent:main:webchat:dm:b4-live-port',
+      gatewayPort: staleConfigPort,
+      mode: 'normal',
+      workspaceCwd: workDir,
+    })
+    assert.ok(binding?.mcpToken)
+    assert.equal(
+      binding.brokerUrl,
+      `http://127.0.0.1:${livePort}`,
+      'brokerUrl must use authoritative live listening port instead of stale config port',
+    )
+
+    const res = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'b4-port-check',
+      arguments: {
+        command: 'printf "PORT=%s" "${OPENCLAUDE_GATEWAY_PORT:-NONE}"',
+      },
+    })
+    assert.equal(res.status, 200)
+    const out = extractBashOutput(res.json)
+    assert.equal(out.exitCode, 0, out.text)
+    assert.ok(out.text.includes(`PORT=${livePort}`), out.text)
+    assert.equal(out.text.includes(`PORT=${staleConfigPort}`), false)
+
+    binding.revoke?.()
+  } finally {
+    runtime.dispose()
+    await srv.close()
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('B5/B6: custom baseToolEnv secret stripping, authoritative agentId override across oc_bash & oc_grep, and read_only/hermetic mode enforcement', async () => {
   const workDir = await mkdtemp(join(tmpdir(), 'oc-tb-syshelp-sec-'))
   const launchHome = join(workDir, 'launch')
   const configDir = join(workDir, 'config')
   const sharedConfigDir = join(workDir, 'shared-config')
+  const fakeBinDir = join(workDir, 'fake-bin')
+  const rgDumpFile = join(workDir, 'rg-env-dump.txt')
   const ensurePrivateDir = (dir: string): string => {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     return dir
@@ -484,6 +1189,7 @@ test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secre
     mkdir(launchHome, { recursive: true }),
     mkdir(configDir, { recursive: true }),
     mkdir(sharedConfigDir, { recursive: true }),
+    mkdir(fakeBinDir, { recursive: true }),
     mkdir(join(workDir, 'launch-h'), { recursive: true }),
     mkdir(join(workDir, 'config-h'), { recursive: true }),
     mkdir(join(workDir, 'launch-n'), { recursive: true }),
@@ -493,6 +1199,16 @@ test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secre
   await writeFile(ctxFile, JSON.stringify({ version: 1, context: 'c', nonce: randomUUID() }), {
     mode: 0o600,
   })
+  await writeFile(join(workDir, 'needle.txt'), 'hello needle\n', 'utf8')
+
+  // Fake `rg` executable to inspect the exact env passed to `oc_grep`
+  const fakeRg = join(fakeBinDir, 'rg')
+  await writeFile(
+    fakeRg,
+    `#!/usr/bin/env bash\nenv | grep -E '^(OPENCLAUDE_|OC_)' | sort > ${JSON.stringify(rgDumpFile)}\necho "needle.txt:1:hello needle"\nexit 0\n`,
+    { mode: 0o755 },
+  )
+  await chmod(fakeRg, 0o755)
 
   // 1. Strict port & path validation
   assert.equal(normalizeValidGatewayPort(18790), 18790)
@@ -512,7 +1228,7 @@ test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secre
   assert.equal(normalizeSafeAbsolutePath('/tmp/bad\nctx.json'), undefined)
   assert.equal(normalizeSafeAbsolutePath('/tmp/bad\0ctx.json'), undefined)
 
-  // 2. scrubToolBrokerEnv continues stripping every ToolBroker credential/endpoint key
+  // 2. scrubToolBrokerEnv strips every ToolBroker credential/endpoint key
   const scrubbedRaw = scrubToolBrokerEnv({
     PATH: '/usr/bin',
     OPENCLAUDE_GATEWAY_PORT: '18790',
@@ -533,7 +1249,7 @@ test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secre
   assert.equal('OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE' in scrubbedRaw, false)
   assert.equal('OC_TOOL_BROKER_SECRET' in scrubbedRaw, false)
 
-  // 3. buildDefaultBrokerToolEnv & buildScrubbedSessionToolEnv never leak ambient context file or invalid port
+  // 3. buildDefaultBrokerToolEnv & buildScrubbedSessionToolEnv strip gateway/container/delegate secrets & enforce authoritative agentId
   const defaultWithOpts = buildDefaultBrokerToolEnv(workDir, {
     gatewayPort: 18791,
     baselineSkillsDir: '/run/oc/platform/current/ccb-baseline/skills',
@@ -547,22 +1263,107 @@ test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secre
   assert.equal('OPENCLAUDE_GATEWAY_PORT' in defaultNoOpts, false)
   assert.equal('OPENCLAUDE_BASELINE_SKILLS_DIR' in defaultNoOpts, false)
 
-  const sessionEnvNoTurn = buildScrubbedSessionToolEnv(
-    {
-      ...defaultNoOpts,
-      OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: '/tmp/ambient-must-not-leak.json',
-      OPENCLAUDE_GATEWAY_PORT: '99999',
-      OPENCLAUDE_TOOL_BROKER_MCP_TOKEN: 'octm1.never',
-      OC_TOOL_BROKER_HOOK_TOKEN: 'octh1.never',
-    },
-    'agent:main:webchat:dm:sec-check',
-  )
-  assert.equal('OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE' in sessionEnvNoTurn, false)
-  assert.equal('OPENCLAUDE_GATEWAY_PORT' in sessionEnvNoTurn, false)
-  assert.equal('OPENCLAUDE_TOOL_BROKER_MCP_TOKEN' in sessionEnvNoTurn, false)
-  assert.equal('OC_TOOL_BROKER_HOOK_TOKEN' in sessionEnvNoTurn, false)
+  const poisonedBaseEnv: Record<string, string> = {
+    ...defaultNoOpts,
+    PATH: `${fakeBinDir}:${defaultNoOpts.PATH}`,
+    OPENCLAUDE_AGENT_ID: 'spoofed-evil-agent',
+    OC_AGENT_ID: 'spoofed-evil-oc',
+    OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: '/tmp/ambient-must-not-leak.json',
+    OPENCLAUDE_GATEWAY_PORT: '99999',
+    OPENCLAUDE_GATEWAY_TOKEN: 'SENTINEL_GW_TOKEN_SECRET',
+    OPENCLAUDE_GATEWAY_TOKEN_FILE: '/tmp/SENTINEL_GW_TOKEN_FILE',
+    OPENCLAUDE_V3_CONTAINER_TOKEN: 'SENTINEL_CONTAINER_TOKEN_SECRET',
+    OPENCLAUDE_V3_CONTAINER_TOKEN_FILE: '/tmp/SENTINEL_CONTAINER_TOKEN_FILE',
+    OPENCLAUDE_DELEGATE_TOKEN: 'SENTINEL_DELEGATE_TOKEN_SECRET',
+    OPENCLAUDE_DELEGATE_CONTEXT_FILE: '/tmp/SENTINEL_DELEGATE_CTX_FILE',
+    OPENCLAUDE_TOOL_BROKER_MCP_TOKEN: 'octm1.never',
+    OC_TOOL_BROKER_HOOK_TOKEN: 'octh1.never',
+  }
 
-  // 4. projectAntigravityTurnHooks forwards systemHelpContextFile to provider & read_only/hermetic still deny oc_bash
+  const sessionEnvNoTurn = buildScrubbedSessionToolEnv(
+    poisonedBaseEnv,
+    'agent:auth-agent:webchat:dm:sec-check',
+  )
+  assert.equal(sessionEnvNoTurn.OPENCLAUDE_AGENT_ID, 'auth-agent')
+  assert.equal(sessionEnvNoTurn.OC_AGENT_ID, 'auth-agent')
+  for (const forbidden of [
+    'OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE',
+    'OPENCLAUDE_GATEWAY_PORT',
+    'OPENCLAUDE_GATEWAY_TOKEN',
+    'OPENCLAUDE_GATEWAY_TOKEN_FILE',
+    'OPENCLAUDE_V3_CONTAINER_TOKEN',
+    'OPENCLAUDE_V3_CONTAINER_TOKEN_FILE',
+    'OPENCLAUDE_DELEGATE_TOKEN',
+    'OPENCLAUDE_DELEGATE_CONTEXT_FILE',
+    'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN',
+    'OC_TOOL_BROKER_HOOK_TOKEN',
+  ]) {
+    assert.equal(forbidden in sessionEnvNoTurn, false, `${forbidden} must be stripped`)
+  }
+
+  // 4. Runtime oc_bash AND oc_grep with poisoned baseToolEnv never leak sentinel secrets & enforce authoritative agentId
+  const poisonedRuntime = new GatewayToolBrokerRuntime({
+    homeDir: workDir,
+    turnKeepaliveIntervalMs: 0,
+    baseToolEnv: poisonedBaseEnv,
+  })
+  try {
+    const sessKey = 'agent:trusted-worker:webchat:dm:b5-runtime-check'
+    const tok = poisonedRuntime.issueTurnMcpToken({
+      sessionKey: sessKey,
+      workspaceCwd: workDir,
+      systemHelpContextFile: ctxFile,
+      gatewayPort: 18793,
+    })
+
+    const bashRes = await poisonedRuntime.handleMcpExecute(tok.token, {
+      toolName: 'oc_bash',
+      callId: 'b5-bash-scrub',
+      arguments: {
+        command: [
+          'printf "AGENT=%s|OC_AGENT=%s|CTX=%s|PORT=%s|SECRETS=%s%s%s%s%s%s%s" ',
+          '"$OPENCLAUDE_AGENT_ID" "$OC_AGENT_ID" ',
+          '"${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-NONE}" "${OPENCLAUDE_GATEWAY_PORT:-NONE}" ',
+          '"${OPENCLAUDE_GATEWAY_TOKEN:-}" "${OPENCLAUDE_GATEWAY_TOKEN_FILE:-}" ',
+          '"${OPENCLAUDE_V3_CONTAINER_TOKEN:-}" "${OPENCLAUDE_V3_CONTAINER_TOKEN_FILE:-}" ',
+          '"${OPENCLAUDE_DELEGATE_TOKEN:-}" "${OPENCLAUDE_DELEGATE_CONTEXT_FILE:-}" ',
+          '"${OPENCLAUDE_TOOL_BROKER_MCP_TOKEN:-}"',
+        ].join(''),
+      },
+    })
+    assert.equal(bashRes.status, 200)
+    const bashOut = extractBashOutput(bashRes.body as unknown as Record<string, unknown>)
+    assert.equal(bashOut.exitCode, 0, bashOut.text)
+    assert.ok(
+      bashOut.text.includes(`AGENT=trusted-worker|OC_AGENT=trusted-worker|CTX=${ctxFile}|PORT=18793|SECRETS=`),
+      bashOut.text,
+    )
+    assert.equal(bashOut.text.includes('SENTINEL_'), false)
+    assert.equal(bashOut.text.includes('spoofed-evil'), false)
+
+    const grepRes = await poisonedRuntime.handleMcpExecute(tok.token, {
+      toolName: 'oc_grep',
+      callId: 'b5-grep-scrub',
+      arguments: { pattern: 'needle' },
+    })
+    assert.equal(grepRes.status, 200, JSON.stringify(grepRes.body))
+    const rgEnvText = await readFile(rgDumpFile, 'utf8')
+    assert.ok(rgEnvText.includes('OPENCLAUDE_AGENT_ID=trusted-worker'), rgEnvText)
+    assert.ok(rgEnvText.includes('OC_AGENT_ID=trusted-worker'), rgEnvText)
+    assert.equal(rgEnvText.includes('SENTINEL_'), false, rgEnvText)
+    assert.equal(rgEnvText.includes('spoofed-evil'), false, rgEnvText)
+    assert.equal(
+      rgEnvText.includes('OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE'),
+      false,
+      `oc_grep must never receive OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE, got:\n${rgEnvText}`,
+    )
+
+    tok.revoke()
+  } finally {
+    poisonedRuntime.dispose()
+  }
+
+  // 5. projectAntigravityTurnHooks forwards systemHelpContextFile & real roProj.brokerHook.mcpTokenFile enforces 403 read_only
   const runtime = new GatewayToolBrokerRuntime({
     homeDir: workDir,
     turnKeepaliveIntervalMs: 0,
@@ -615,14 +1416,9 @@ test('scrubToolBrokerEnv, env builders, and mode enforcement preserve zero-secre
       workspaceCwd: workDir,
       systemHelpContextFile: ctxFile,
     })
-    assert.ok(roProj.brokerHook?.mcpTokenFile)
-    const roTok = runtime.issueTurnMcpToken({
-      sessionKey: 'agent:main:webchat:dm:ro-syshelp',
-      mode: 'read_only',
-      systemHelpContextFile: ctxFile,
-      gatewayPort: srv.port,
-    })
-    const roRes = await postMcpExecute(srv.baseUrl, roTok.token, {
+    assert.ok(roProj.brokerHook?.mcpTokenFile, 'read_only projection must emit mcpTokenFile')
+    const projectedRoToken = (await readFile(roProj.brokerHook.mcpTokenFile, 'utf8')).trim()
+    const roRes = await postMcpExecute(srv.baseUrl, projectedRoToken, {
       toolName: 'oc_bash',
       callId: 'ro-deny-check',
       arguments: { command: 'echo should-be-denied' },
