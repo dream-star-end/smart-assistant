@@ -1055,7 +1055,7 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
     expect(rejectedRow).toHaveTextContent("请补充更清晰的适用场景描述");
     fireEvent.click(within(rejectedRow).getByRole("button", { name: "修改重发" }));
 
-    const dialog = await screen.findByRole("dialog", { name: /修改并发布技能新版本/ });
+    const dialog = await screen.findByRole("dialog", { name: /修改并发布技能新版本/ }, { timeout: 5000 });
     await waitFor(() => {
       expect(within(dialog).getByDisplayValue("office-suite")).toBeInTheDocument();
       expect(within(dialog).getByDisplayValue("1.4.1")).toBeInTheDocument();

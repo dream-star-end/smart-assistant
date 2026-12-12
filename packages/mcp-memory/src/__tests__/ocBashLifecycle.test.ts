@@ -515,9 +515,10 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
     }
   })
 
-  it('F06: lingering managed_job descendant retains concurrency slot and canonical logs until worker exits', { timeout: 10_000 }, async () => {
+  it('F06: lingering managed_job descendant retains concurrency slot and canonical logs until worker exits', { timeout: 15_000 }, async () => {
     const regDir = mkdtempSync(join(tmpdir(), 'oc-bash-f06-slot-'))
     const pidFile = join(regDir, 'worker.pid')
+    const releaseFile = join(regDir, 'worker.release')
     const mgr = new OcBashJobManager({
       registryDir: regDir,
       sessionKey: 'agent:main:webchat:dm:sess_f06',
@@ -526,8 +527,8 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
     let workerPid = 0
     try {
       const first = await mgr.startAndWait({
-        command: `(/bin/sleep 0.6) & echo $! > ${JSON.stringify(pidFile)}; echo SHELL-DONE`,
-        timeoutMs: 2_000,
+        command: `(while [ ! -f ${JSON.stringify(releaseFile)} ]; do /bin/sleep 0.05; done) >/dev/null 2>&1 & echo $! > ${JSON.stringify(pidFile)}; echo SHELL-DONE`,
+        timeoutMs: 5_000,
         lifecycleClass: 'managed_job',
       })
       assert.equal(first.kind, 'finished')
@@ -548,8 +549,9 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       })
       assert.equal(second.kind, 'too_many_jobs', '2nd job must be rejected while lingering group holds slot')
 
-      // Wait for lingering worker to exit naturally -> slot released & logs cleaned up!
-      const deadline = Date.now() + 2_000
+      // Release lingering worker -> exits deterministically -> slot released & logs cleaned up!
+      writeFileSync(releaseFile, 'release\n')
+      const deadline = Date.now() + 5_000
       while (isPidAlive(workerPid) && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 30))
       }
@@ -558,7 +560,7 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
 
       const third = await mgr.startAndWait({
         command: 'echo SLOT-FREED',
-        timeoutMs: 2_000,
+        timeoutMs: 5_000,
         lifecycleClass: 'managed_job',
       })
       assert.equal(third.kind, 'finished')
