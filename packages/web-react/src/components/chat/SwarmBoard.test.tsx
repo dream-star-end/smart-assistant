@@ -472,6 +472,10 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
       />,
     );
     const dock = screen.getByTestId("pinned-swarm-dock");
+    expect(dock.querySelector(".oc-swarm-studio-card")).toBeTruthy();
+    expect(dock.querySelector(".oc-swarm-studio-cta")).toBeTruthy();
+    expect(dock.querySelector(".oc-border-breathe")).toBeNull();
+    expect(dock.querySelector(".oc-shimmer-sheen")).toBeNull();
     const titleEl = within(dock).getByText(longTitle);
     expect(titleEl.className).toContain("min-w-0");
     expect(titleEl.className).toContain("flex-1");
@@ -566,10 +570,16 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(drawer.className).toContain("sm:h-[84dvh]");
     expect(drawer.className).toContain("sm:rounded-2xl");
 
-    // OCV5-850: 抽屉顶栏保持清爽静默语义徽标，不再叠加水波红点与图标外扩光晕
+    // OCV5-850 & Soft Studio: 抽屉顶栏保持柔光渐变与静默语义徽标，不再叠加强蓝细条、水波红点与图标外扩光晕
     expect(drawer.getAttribute("data-swarm-active")).toBe("true");
+    expect(drawer.className).toContain("oc-swarm-studio-card");
+    expect(drawer.querySelector(".oc-swarm-studio-top")).toBeTruthy();
+    expect(drawer.querySelector(".bg-grad-cta")).toBeNull();
+    expect(within(drawer).getByTestId("swarm-roster-rail").className).toContain("oc-studio-well");
+    expect(within(drawer).getByTestId("swarm-command-bar").querySelector(".oc-studio-well")).toBeTruthy();
     const drawerIcon = within(drawer).getByTestId("swarm-drawer-icon");
     expect(drawerIcon.className).toContain("oc-icon-badge-accent");
+    expect(drawerIcon.className).toContain("oc-swarm-studio-orb");
     expect(drawerIcon.className).not.toContain("oc-breathe-aura");
     expect(drawer.querySelector(".oc-alive-dot")).toBeNull();
 
@@ -625,7 +635,7 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
 
     const toggle = within(roster).getByTestId("swarm-roster-killed-toggle");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toContain("已回收 2 名成员");
+    expect(toggle.textContent).toContain("已完工归档 2 名成员");
     expect(within(roster).queryByTestId("swarm-roster-killed-list")).toBeNull();
 
     fireEvent.click(toggle);

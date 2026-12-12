@@ -1,7 +1,5 @@
 /**
- * RoundtableSeatStrip — 圆桌横向席位胶囊条 + 「+ 邀人」弹层 + 「× 离席」二次确认（OCV5-1113）。
- *
- * 遵循 Clarvy Atelier 暖灰炭黑极简基调（禁高饱和蓝底）。
+ * RoundtableSeatStrip — Soft Studio 圆桌横向席位微卡条 + 「+ 邀人」弹层 + 「× 离席」二次确认（OCV5-1113）。
  */
 import {
   isAllowedDelegateModel,
@@ -15,7 +13,7 @@ import { apiErrorMessage } from "../../lib/api";
 import { addRoundtableMember, requestSwarmTerminate } from "../../lib/api/wave4Api";
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Spinner, StatusPill, useToast } from "../ui";
+import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Spinner, useToast } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import {
   formatRoundtableCostUsd,
@@ -23,7 +21,7 @@ import {
   publicModelDisplayName,
   roundtableMemberDisplayName,
 } from "./roundtableUtils";
-import { humanizeSwarmModel, memberInitial, swarmMemberStyle, swarmMemberVisualState } from "./swarmUtils";
+import { humanizeSwarmModel, isSwarmActive, memberInitial, swarmMemberStyle, swarmMemberVisualState } from "./swarmUtils";
 
 export type RoundtableSeatStripProps = {
   snapshot: SwarmSnapshot;
@@ -75,6 +73,8 @@ export function RoundtableSeatStrip({
   const [customDisplayName, setCustomDisplayName] = useState("");
   const [stance, setStance] = useState("");
   const [inviting, setInviting] = useState(false);
+
+  const active = isSwarmActive(snapshot.phase);
 
   const liveMembers = useMemo(
     () => snapshot.members.filter((m) => m.status !== "killed"),
@@ -183,7 +183,7 @@ export function RoundtableSeatStrip({
   return (
     <div
       data-testid="roundtable-seat-strip"
-      className="border-b border-border/75 bg-surface/65 px-3.5 py-2 sm:px-4"
+      className="border-b border-border/75 bg-bg/35 px-3.5 py-2.5 sm:px-5"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         {liveMembers.length === 0 && isPlanning ? (
@@ -191,13 +191,17 @@ export function RoundtableSeatStrip({
             data-testid="roundtable-seat-strip-planning"
             className="inline-flex shrink-0 items-center gap-1.5 pr-1 text-caption font-medium text-muted"
           >
-            <StatusPill tone="running" decorative className="animate-pulse" />
+            <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5 text-accent" aria-hidden>
+              <span />
+              <span />
+              <span />
+            </span>
             <span>主模型正在动态组建席位…</span>
           </span>
         ) : (
           <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-caption font-medium text-muted">
             <Users size={12} aria-hidden className="text-faint" />
-            <span>席位 {liveMembers.length}</span>
+            <span className="tabular-nums">席位 {liveMembers.length}</span>
           </span>
         )}
 
@@ -213,13 +217,15 @@ export function RoundtableSeatStrip({
           const isConfirmingThis = confirmRemove === member.name;
           const isFailed = isSeatFailed(member);
           const isTimedOut = isSeatTimedOut(member);
+          const isWorking = active && member.status === "working" && !isFailed;
           const failedLabel = isTimedOut ? "超时" : "异常";
           const isSilentConcluded =
             !isFailed &&
             member.status !== "working" &&
             snapshot.roundtable?.stage === "concluded" &&
             (member.stepCount ?? 0) === 0;
-          const errorDetail = member.lastError?.trim() || (isTimedOut ? "本轮思考或检索超时" : "本轮执行异常");
+          const errorDetail =
+            member.lastError?.trim() || (isTimedOut ? "本轮思考或检索超时" : "本轮执行异常");
 
           return (
             <div
@@ -228,15 +234,20 @@ export function RoundtableSeatStrip({
               data-selected={isSelected ? "true" : undefined}
               data-failed={isFailed ? "true" : undefined}
               data-timeout={isTimedOut ? "true" : undefined}
+              data-working={isWorking ? "true" : undefined}
+              data-tone={isSelected || isWorking ? "accent" : undefined}
               className={cn(
-                "group inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-1.5 pr-1 text-caption transition-colors",
+                "group inline-flex max-w-full items-center gap-1 rounded-full py-0.5 pl-1.5 pr-1.5 text-caption transition-[background-color,border-color,box-shadow] duration-150",
                 isFailed
-                  ? isSelected
-                    ? "oc-callout oc-callout-danger text-fg ring-1 ring-danger/30"
-                    : "oc-callout oc-callout-danger text-fg hover:border-status-failed/65"
+                  ? cn(
+                      "oc-callout oc-callout-danger text-fg",
+                      isSelected && "ring-1 ring-danger/30",
+                    )
                   : isSelected
-                    ? "border-accent/45 bg-accent-soft/80 text-fg"
-                    : "border-border bg-bg/85 text-fg hover:border-border-strong hover:bg-hover/70",
+                    ? "oc-studio-tint text-fg shadow-soft ring-1 ring-accent/25"
+                    : isWorking
+                      ? "border border-accent/35 bg-surface text-fg shadow-soft hover:border-accent/50"
+                      : "oc-studio-well text-fg hover:border-border-strong hover:bg-hover",
               )}
               title={[
                 displayName,
@@ -254,7 +265,7 @@ export function RoundtableSeatStrip({
                 type="button"
                 onClick={() => onSelectMember(isSelected ? null : member.name)}
                 data-testid={`roundtable-seat-focus-${member.name}`}
-                className="flex min-w-0 items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:rounded-full"
+                className="flex min-w-0 items-center gap-1.5 text-left outline-none focus-visible:rounded-full focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span
                   className={cn(
@@ -282,6 +293,12 @@ export function RoundtableSeatStrip({
                     <AlertTriangle size={10} aria-hidden />
                     <span>{failedLabel}</span>
                   </Badge>
+                ) : isWorking ? (
+                  <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5 text-accent" aria-hidden>
+                    <span />
+                    <span />
+                    <span />
+                  </span>
                 ) : isSilentConcluded ? (
                   <span
                     data-testid={`roundtable-seat-absent-tag-${member.name}`}
@@ -329,7 +346,7 @@ export function RoundtableSeatStrip({
         })}
 
         {removedMembers.length > 0 && (
-          <span className="inline-flex shrink-0 items-center rounded-full border border-border/60 bg-bg/50 px-2 py-0.5 text-micro text-faint">
+          <span className="oc-studio-well inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-micro text-faint tabular-nums">
             已离席 {removedMembers.length}
           </span>
         )}
@@ -344,7 +361,7 @@ export function RoundtableSeatStrip({
           </button>
         )}
 
-        {/* "+ 邀人" button + popover */}
+        {/* "+ 邀人" button + Soft Studio popover */}
         {canControl && (
           <Popover open={inviteOpen} onOpenChange={setInviteOpen}>
             <PopoverTrigger asChild>
@@ -352,7 +369,7 @@ export function RoundtableSeatStrip({
                 type="button"
                 disabled={!canDispatch}
                 data-testid="roundtable-invite-trigger"
-                className="oc-btn-tactile oc-spring-press ml-auto inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full border border-dashed border-border-strong bg-surface px-2.5 py-0.5 text-caption font-medium text-fg transition-colors hover:border-accent/50 hover:bg-accent-soft/60 hover:text-accent disabled:pointer-events-none disabled:opacity-50"
+                className="oc-spring-press ml-auto inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full border border-dashed border-border-strong bg-surface px-2.5 py-0.5 text-caption font-medium text-fg transition-colors hover:border-accent/50 hover:bg-accent-soft/60 hover:text-accent disabled:pointer-events-none disabled:opacity-50"
               >
                 <Plus size={12} strokeWidth={2.2} aria-hidden />
                 <span>邀人</span>
@@ -362,9 +379,9 @@ export function RoundtableSeatStrip({
               align="end"
               side="bottom"
               data-testid="roundtable-invite-popover"
-              className="w-80 max-w-[calc(100vw-2rem)] p-3"
+              className="w-80 max-w-[calc(100vw-2rem)] rounded-2xl p-3.5 shadow-pop"
             >
-              <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-meta font-semibold text-fg">
                   <UserPlus size={14} aria-hidden className="text-accent" />
                   邀请新成员入席
@@ -373,21 +390,21 @@ export function RoundtableSeatStrip({
                   type="button"
                   aria-label="关闭邀人面板"
                   onClick={() => setInviteOpen(false)}
-                  className="rounded p-0.5 text-faint hover:bg-hover hover:text-fg"
+                  className="rounded-full p-1 text-faint transition-colors hover:bg-hover hover:text-fg"
                 >
                   <X size={13} />
                 </button>
               </div>
 
               {/* Mode switcher: Installed Expert vs Model Family */}
-              <div className="oc-surface-recessed mb-2.5 grid grid-cols-2 gap-0.5 rounded-lg border border-border p-0.5">
+              <div className="oc-surface-recessed mb-3 grid grid-cols-2 gap-0.5 rounded-full border border-border/80 p-0.5">
                 <button
                   type="button"
                   data-testid="roundtable-invite-tab-agent"
                   disabled={selectableAgents.length === 0}
                   onClick={() => setInviteMode("agent")}
                   className={cn(
-                    "rounded-md px-2 py-1 text-caption font-medium transition-colors disabled:opacity-45",
+                    "rounded-full px-2 py-1 text-caption font-medium transition-colors disabled:opacity-45",
                     inviteMode === "agent" && selectableAgents.length > 0
                       ? "oc-segmented-thumb text-fg"
                       : "text-muted hover:text-fg",
@@ -400,7 +417,7 @@ export function RoundtableSeatStrip({
                   data-testid="roundtable-invite-tab-model"
                   onClick={() => setInviteMode("model")}
                   className={cn(
-                    "rounded-md px-2 py-1 text-caption font-medium transition-colors",
+                    "rounded-full px-2 py-1 text-caption font-medium transition-colors",
                     inviteMode === "model" || selectableAgents.length === 0
                       ? "oc-segmented-thumb text-fg"
                       : "text-muted hover:text-fg",
@@ -411,7 +428,7 @@ export function RoundtableSeatStrip({
               </div>
 
               {inviteMode === "agent" && selectableAgents.length > 0 ? (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <label className="block text-caption text-muted">
                     选择专家
                     <select
@@ -419,7 +436,7 @@ export function RoundtableSeatStrip({
                       data-testid="roundtable-invite-agent-select"
                       value={effectiveSelectedAgentId}
                       onChange={(e) => setSelectedAgentId(e.target.value)}
-                      className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
+                      className="oc-field-control mt-1 h-9 w-full rounded-xl border border-border-control/35 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
                     >
                       {selectableAgents.map((a) => (
                         <option key={a.id} value={a.id}>
@@ -436,7 +453,7 @@ export function RoundtableSeatStrip({
                         data-testid="roundtable-invite-model-select"
                         value={effectiveSelectedModelId}
                         onChange={(e) => setSelectedModelId(e.target.value)}
-                        className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
+                        className="oc-field-control mt-1 h-9 w-full rounded-xl border border-border-control/35 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
                       >
                         {inviteableModels.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -448,7 +465,7 @@ export function RoundtableSeatStrip({
                   )}
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <label className="block text-caption text-muted">
                     选择模型家族
                     <select
@@ -456,7 +473,7 @@ export function RoundtableSeatStrip({
                       data-testid="roundtable-invite-model-select"
                       value={effectiveSelectedModelId}
                       onChange={(e) => setSelectedModelId(e.target.value)}
-                      className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
+                      className="oc-field-control mt-1 h-9 w-full rounded-xl border border-border-control/35 bg-bg px-2.5 text-base text-fg outline-none focus:border-accent md:h-8 md:text-sm"
                     >
                       {inviteableModels.length > 0 ? (
                         inviteableModels.map((m) => (
@@ -478,13 +495,13 @@ export function RoundtableSeatStrip({
                       placeholder="例如：安全评审官"
                       aria-label="席位称呼"
                       data-testid="roundtable-invite-name-input"
-                      className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none placeholder:text-fg/40 focus:border-accent md:h-8 md:text-sm"
+                      className="oc-field-control mt-1 h-9 w-full rounded-xl border border-border-control/35 bg-bg px-2.5 text-base text-fg outline-none placeholder:text-fg/40 focus:border-accent md:h-8 md:text-sm"
                     />
                   </label>
                 </div>
               )}
 
-              <label className="mt-2 block text-caption text-muted">
+              <label className="mt-2.5 block text-caption text-muted">
                 临时视角 / 立场（可选）
                 <input
                   type="text"
@@ -493,11 +510,11 @@ export function RoundtableSeatStrip({
                   placeholder="例如：从安全合规与边界故障视角挑刺"
                   aria-label="临时视角或立场"
                   data-testid="roundtable-invite-stance-input"
-                  className="oc-field-control mt-1 h-9 w-full rounded-lg border border-border-control/40 bg-bg px-2.5 text-base text-fg outline-none placeholder:text-fg/40 focus:border-accent md:h-8 md:text-sm"
+                  className="oc-field-control mt-1 h-9 w-full rounded-xl border border-border-control/35 bg-bg px-2.5 text-base text-fg outline-none placeholder:text-fg/40 focus:border-accent md:h-8 md:text-sm"
                 />
               </label>
 
-              <p className="mt-2 text-micro leading-relaxed text-faint">
+              <p className="mt-2.5 text-micro leading-relaxed text-faint">
                 新席位入场仅同步「议题目标 + 最新活体白板 + 最近 1 轮发言」，防止上下文膨胀。
               </p>
 
@@ -508,6 +525,7 @@ export function RoundtableSeatStrip({
                   variant="ghost"
                   disabled={inviting}
                   onClick={() => setInviteOpen(false)}
+                  className="rounded-full"
                 >
                   取消
                 </Button>
@@ -518,6 +536,7 @@ export function RoundtableSeatStrip({
                   disabled={inviting || !canDispatch}
                   data-testid="roundtable-invite-submit"
                   onClick={() => void handleInviteSubmit()}
+                  className="rounded-full"
                 >
                   {inviting ? <Spinner size={12} /> : <Check size={12} aria-hidden />}
                   <span>邀请入席</span>
@@ -533,7 +552,7 @@ export function RoundtableSeatStrip({
         <div
           data-testid="roundtable-failed-seats-banner"
           role="alert"
-          className="oc-callout oc-callout-danger mt-2 rounded-xl px-3 py-2 text-caption"
+          className="oc-callout oc-callout-danger mt-2.5 rounded-xl px-3 py-2 text-caption"
         >
           <div className="mb-1 flex items-center gap-1.5 font-medium text-danger">
             <AlertTriangle size={13} aria-hidden className="shrink-0" />
@@ -550,12 +569,12 @@ export function RoundtableSeatStrip({
                   key={member.name}
                   type="button"
                   data-testid={`roundtable-failed-banner-item-${member.name}`}
+                  data-selected={isSelected ? "true" : undefined}
+                  data-tone={isSelected ? "danger" : undefined}
                   onClick={() => onSelectMember(member.name)}
                   className={cn(
                     "flex w-full flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 text-left transition-colors",
-                    isSelected
-                      ? "bg-danger-soft/80 text-fg ring-1 ring-danger/30"
-                      : "hover:bg-danger-soft/60",
+                    isSelected ? "oc-studio-tint ring-1 ring-danger/30" : "hover:bg-hover/60",
                   )}
                 >
                   <span className="shrink-0 font-semibold text-fg">
@@ -564,7 +583,10 @@ export function RoundtableSeatStrip({
                       <span className="ml-1 font-normal text-muted">（{modelLabel}）</span>
                     ) : null}
                     {(member.stepCount ?? 0) === 0 ? (
-                      <span className="ml-1 rounded bg-danger-soft/90 px-1 py-0 text-micro font-medium text-danger">
+                      <span
+                        data-tone="danger"
+                        className="oc-studio-tint ml-1 rounded px-1 py-0 text-micro font-medium text-danger"
+                      >
                         0 发言
                       </span>
                     ) : null}
@@ -586,7 +608,8 @@ export function RoundtableSeatStrip({
       {confirmRemove && canDispatch && (
         <div
           data-testid="roundtable-remove-confirm"
-          className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning-soft/75 px-3 py-1.5 text-caption"
+          data-tone="warning"
+          className="oc-studio-tint mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-caption"
         >
           <span className="inline-flex items-center gap-1.5 font-medium text-warning">
             <ShieldAlert size={13} aria-hidden />
@@ -599,6 +622,7 @@ export function RoundtableSeatStrip({
               variant="ghost"
               disabled={removing}
               onClick={() => setConfirmRemove(null)}
+              className="rounded-full"
             >
               取消
             </Button>
@@ -609,6 +633,7 @@ export function RoundtableSeatStrip({
               disabled={removing}
               data-testid="roundtable-remove-confirm-btn"
               onClick={() => void handleConfirmRemove(confirmRemove)}
+              className="rounded-full"
             >
               {removing ? <Spinner size={11} /> : null}
               确认离席

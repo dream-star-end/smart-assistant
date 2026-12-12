@@ -176,7 +176,7 @@ function SeatStatusTag({
   if (working && !failed) {
     return (
       <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-micro font-medium", SEAT_PILL_TONE[tone])}>
-        <span className="oc-swarm-wave" aria-hidden>
+        <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5" aria-hidden>
           <span />
           <span />
           <span />
@@ -237,10 +237,10 @@ export function StudioMemberSeatCard({
       type="button"
       onClick={onSelect}
       disabled={!clickable}
-      data-seat-tone={working ? roleMeta.tone : undefined}
+      data-tone={working ? roleMeta.tone : undefined}
       className={cn(
-        "oc-swarm-seat oc-stagger-in oc-spring-press flex flex-col justify-between gap-2 p-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        working && "oc-swarm-seat-working",
+        "oc-studio-well oc-stagger-in oc-spring-press relative flex flex-col justify-between gap-2 overflow-hidden rounded-xl p-3 text-left transition-[background-color,border-color,box-shadow] duration-150 hover:border-border-strong hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:hover:bg-transparent",
+        working && "oc-swarm-seat-working hover:bg-surface dark:bg-elevated dark:hover:bg-elevated",
         killed && "opacity-80 hover:opacity-100",
       )}
     >
@@ -368,7 +368,7 @@ export function StudioArchivedOrStandbyBar({
   if (hasStandbyDemoted) {
     return (
       <div className="space-y-2" data-testid={hasKilled ? "swarm-killed-section" : undefined}>
-        <div className="oc-swarm-standby-strip flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-caption">
+        <div className="oc-studio-well flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-caption">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             <span className="text-micro font-medium text-faint">其他成员</span>
             {standbyMembers.map((m) => (
@@ -433,7 +433,8 @@ export function StudioArchivedOrStandbyBar({
         data-testid="swarm-killed-toggle"
         aria-expanded={showKilled}
         onClick={onToggleKilled}
-        className="oc-swarm-archived-ribbon oc-spring-press flex w-full items-center gap-2 px-3 py-2 text-left text-caption text-success transition-opacity hover:opacity-90 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        data-tone="success"
+        className="oc-studio-tint oc-spring-press flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-caption text-success transition-opacity hover:opacity-90 outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-success text-success-fg" aria-hidden>
           <Check size={10} strokeWidth={2.8} />

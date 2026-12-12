@@ -14,6 +14,7 @@ import * as RD from "@radix-ui/react-dialog";
 import type { RoundtableHandoffPayload, SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
 import {
   ArrowDown,
+  Check,
   ChevronRight,
   Hash,
   MessageSquare,
@@ -30,6 +31,7 @@ import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner, useToast } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
+import "./swarmInlineStudio.css";
 import { RoundtableDrawerContent } from "./RoundtableDrawerContent";
 import { isRoundtableSnapshot } from "./roundtableUtils";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
@@ -39,6 +41,7 @@ import {
   SwarmDrawerAbortConfirmBar,
   SwarmDrawerAlertBanner,
   SwarmDrawerHeaderMetaRow,
+  drawerHeaderTone,
   drawerIconBadgeClass,
 } from "./SwarmDrawerHeaderParts";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
@@ -538,6 +541,7 @@ export function SwarmBoardDrawer({
   }
 
   const phase = swarmPhaseMeta(snapshot.phase);
+  const headerTone = drawerHeaderTone(active, snapshot.phase);
   const counts = summarizeSwarmCounts(snapshot.members);
   const showChannelBar = snapshot.channels.length > 1;
   const trimmedSearch = search.trim();
@@ -563,113 +567,113 @@ export function SwarmBoardDrawer({
             contentRef.current?.focus({ preventScroll: true });
           }}
           className={cn(
-            "oc-surface-popover fixed inset-x-0 bottom-0 top-auto z-[var(--z-drawer)] flex translate-x-0 translate-y-0 flex-col overflow-hidden text-fg outline-none",
+            "oc-surface-popover oc-swarm-studio-card fixed inset-x-0 bottom-0 top-auto z-[var(--z-drawer)] flex translate-x-0 translate-y-0 flex-col overflow-hidden text-fg outline-none",
             "h-[92dvh] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-1rem))] w-full rounded-t-2xl rounded-b-none pb-[env(safe-area-inset-bottom,0px)] oc-sheet-in-bottom",
             "sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2",
             "sm:h-[84dvh] sm:max-h-[min(84dvh,calc(var(--oc-visual-height,100dvh)-2rem))] sm:w-[calc(100vw-2.5rem)] sm:max-w-5xl sm:rounded-2xl sm:animate-in",
           )}
         >
-          {/* Top accent ribbon */}
-          <div
-            aria-hidden
-            className={cn("h-[2px] w-full shrink-0", active ? "bg-grad-cta" : "bg-border")}
-          />
-
-          {/* Mobile sheet grabber */}
-          <div aria-hidden className="flex justify-center bg-surface pt-2 pb-0.5 sm:hidden">
-            <span className="h-1 w-9 rounded-full bg-border-strong/70" />
-          </div>
-
-          {/* Row 1: Command Header */}
-          <div className="flex items-center gap-2 border-b border-border/80 bg-surface px-3.5 py-2 sm:gap-2.5 sm:px-4 sm:py-3">
-            <span
-              data-testid="swarm-drawer-icon"
-              className={cn("oc-icon-badge relative size-7 shrink-0 rounded-xl sm:size-8", drawerIconBadgeClass(active, snapshot.phase))}
-            >
-              <SolarIcon name="swarm" size={16} tone="inherit" />
-            </span>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                <RD.Title className="min-w-0 truncate text-section font-semibold tracking-[-0.015em] text-fg sm:text-title">
-                  {snapshot.title || "蜂群协作看板"}
-                </RD.Title>
-                <Badge tone={phase.tone} className="shrink-0">{phase.label}</Badge>
-                {syncStale && (
-                  <span data-testid="swarm-sync-reconnecting" className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-micro font-medium text-warning">
-                    <Spinner size={10} />同步重连中
-                  </span>
-                )}
-              </div>
-              <SwarmDrawerHeaderMetaRow
-                snapshot={snapshot} active={active} counts={counts} totalTokensLabel={totalTokensLabel}
-                cacheHitRatePct={telemetrySummary?.cacheHitRatePct} dirtyWorktrees={dirtyWorktrees}
-              />
+          {/* Soft Studio ambient top header (includes mobile sheet grabber) */}
+          <div className="oc-swarm-studio-top shrink-0 border-b border-border/70" data-tone={headerTone}>
+            <div aria-hidden className="flex justify-center pt-2 pb-0.5 sm:hidden">
+              <span className="h-1 w-9 rounded-full bg-border-strong/70" />
             </div>
 
-            {/* Desktop inline search (sm+) + Abort swarm + Mobile search toggle + Close */}
-            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-              {active && onStopSwarm && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid="swarm-abort-trigger"
-                  onClick={() => setConfirmAbort((v) => !v)}
-                  aria-label="中止整轮蜂群协作"
-                  title="中止整轮蜂群协作"
-                  className={cn(
-                    "oc-spring-press min-h-11 min-w-11 shrink-0 text-danger sm:min-h-8 sm:min-w-0",
-                    confirmAbort && "ring-2 ring-ring",
-                  )}
-                >
-                  <OctagonX size={13} aria-hidden />
-                  <span className="hidden sm:inline">中止蜂群</span>
-                </Button>
-              )}
-              <div className="relative hidden sm:block sm:w-48 lg:w-52">
-                <Search
-                  size={13}
-                  strokeWidth={1.75}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索讨论、@成员或 #序号"
-                  aria-label="搜索蜂群讨论"
-                  className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
-                />
-              </div>
-              <IconButton
-                onClick={() => {
-                  if (mobileSearchOpen) {
-                    setSearch("");
-                    setMobileSearchOpen(false);
-                  } else {
-                    setMobileSearchOpen(true);
-                  }
-                }}
-                aria-label="搜索讨论"
-                aria-expanded={mobileSearchOpen}
-                data-testid="swarm-mobile-search-toggle"
-                shape="square"
+            {/* Row 1: Command Header */}
+            <div className="flex items-center gap-2.5 px-3.5 py-2.5 sm:gap-3 sm:px-4 sm:py-3.5">
+              <span
+                data-testid="swarm-drawer-icon"
+                data-tone={headerTone}
                 className={cn(
-                  "oc-spring-press min-h-11 min-w-11 shrink-0 sm:hidden",
-                  (mobileSearchOpen || Boolean(trimmedSearch)) && "bg-accent-soft text-accent",
+                  "oc-icon-badge oc-swarm-studio-orb relative size-8 shrink-0 rounded-xl sm:size-9",
+                  drawerIconBadgeClass(active, snapshot.phase),
                 )}
               >
-                <Search size={15} strokeWidth={1.75} />
-              </IconButton>
-              <IconButton
-                onClick={() => onOpenChange(false)}
-                aria-label="关闭蜂群看板"
-                shape="square"
-                className="oc-spring-press min-h-11 min-w-11 shrink-0 sm:min-h-0 sm:min-w-0 sm:size-8"
-              >
-                <X size={16} strokeWidth={1.75} />
-              </IconButton>
+                <SolarIcon name="swarm" size={17} tone="inherit" />
+              </span>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                  <RD.Title className="min-w-0 truncate text-section font-semibold tracking-[-0.015em] text-fg sm:text-title">
+                    {snapshot.title || "蜂群协作看板"}
+                  </RD.Title>
+                  <Badge tone={phase.tone} className="shrink-0 rounded-full">{phase.label}</Badge>
+                  {syncStale && (
+                    <span data-testid="swarm-sync-reconnecting" className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-micro font-medium text-warning">
+                      <Spinner size={10} />同步重连中
+                    </span>
+                  )}
+                </div>
+                <SwarmDrawerHeaderMetaRow
+                  snapshot={snapshot} active={active} counts={counts} totalTokensLabel={totalTokensLabel}
+                  cacheHitRatePct={telemetrySummary?.cacheHitRatePct} dirtyWorktrees={dirtyWorktrees}
+                />
+              </div>
+
+              {/* Desktop inline search (sm+) + Abort swarm + Mobile search toggle + Close */}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {active && onStopSwarm && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="swarm-abort-trigger"
+                    onClick={() => setConfirmAbort((v) => !v)}
+                    aria-label="中止整轮蜂群协作"
+                    title="中止整轮蜂群协作"
+                    className={cn(
+                      "oc-spring-press min-h-11 min-w-11 shrink-0 rounded-full text-danger sm:min-h-8 sm:min-w-0",
+                      confirmAbort && "ring-2 ring-ring",
+                    )}
+                  >
+                    <OctagonX size={13} aria-hidden />
+                    <span className="hidden sm:inline">中止蜂群</span>
+                  </Button>
+                )}
+                <div className="relative hidden sm:block sm:w-48 lg:w-56">
+                  <Search
+                    size={13}
+                    strokeWidth={1.75}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+                  />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="搜索讨论、@成员或 #序号"
+                    aria-label="搜索蜂群讨论"
+                    className="oc-studio-well h-8 w-full rounded-full pl-8 pr-3 text-base text-fg outline-none transition-colors placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15 md:text-meta"
+                  />
+                </div>
+                <IconButton
+                  onClick={() => {
+                    if (mobileSearchOpen) {
+                      setSearch("");
+                      setMobileSearchOpen(false);
+                    } else {
+                      setMobileSearchOpen(true);
+                    }
+                  }}
+                  aria-label="搜索讨论"
+                  aria-expanded={mobileSearchOpen}
+                  data-testid="swarm-mobile-search-toggle"
+                  shape="round"
+                  className={cn(
+                    "oc-spring-press min-h-11 min-w-11 shrink-0 sm:hidden",
+                    (mobileSearchOpen || Boolean(trimmedSearch)) && "bg-accent-soft text-accent",
+                  )}
+                >
+                  <Search size={15} strokeWidth={1.75} />
+                </IconButton>
+                <IconButton
+                  onClick={() => onOpenChange(false)}
+                  aria-label="关闭蜂群看板"
+                  shape="round"
+                  className="oc-spring-press min-h-11 min-w-11 shrink-0 sm:min-h-0 sm:min-w-0 sm:size-8"
+                >
+                  <X size={16} strokeWidth={1.75} />
+                </IconButton>
+              </div>
             </div>
           </div>
 
@@ -705,13 +709,13 @@ export function SwarmBoardDrawer({
           {mobileSearchOpen && (
             <div
               data-testid="swarm-mobile-search-bar"
-              className="flex items-center gap-1.5 border-b border-border/70 bg-surface/90 px-3.5 py-2 sm:hidden"
+              className="flex items-center gap-1.5 border-b border-border/70 bg-surface/85 px-3.5 py-2 sm:hidden"
             >
               <div className="relative min-w-0 flex-1">
                 <Search
                   size={14}
                   strokeWidth={1.75}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
                 />
                 <input
                   ref={mobileSearchInputRef}
@@ -721,7 +725,7 @@ export function SwarmBoardDrawer({
                   placeholder="搜索讨论、@成员或 #序号"
                   aria-label="输入关键词搜索讨论"
                   data-testid="swarm-mobile-search-input"
-                  className="oc-field-control h-9 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
+                  className="oc-studio-well h-9 w-full rounded-full pl-8 pr-3 text-base text-fg outline-none transition-colors placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15"
                 />
               </div>
               <button
@@ -732,7 +736,7 @@ export function SwarmBoardDrawer({
                 }}
                 aria-label="收起搜索"
                 data-testid="swarm-mobile-search-close"
-                className="oc-spring-press min-h-11 shrink-0 rounded-lg px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+                className="oc-spring-press min-h-11 shrink-0 rounded-full px-3 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
               >
                 取消
               </button>
@@ -743,17 +747,17 @@ export function SwarmBoardDrawer({
           <div
             data-testid="swarm-subbar"
             className={cn(
-              "flex items-center gap-2 border-b border-border/70 bg-surface/60 px-3.5 py-1.5 sm:px-4",
+              "flex items-center gap-2 border-b border-border/70 bg-bg/50 px-3.5 py-1.5 sm:px-4",
               !showChannelBar && "md:hidden",
             )}
           >
             {/* Mobile Roster / Board tab switcher */}
-            <div className="oc-surface-recessed flex shrink-0 items-center rounded-lg border border-border p-0.5 md:hidden">
+            <div className="oc-studio-well flex shrink-0 items-center rounded-full p-0.5 md:hidden">
               <button
                 type="button"
                 onClick={() => setMobileTab("board")}
                 className={cn(
-                  "oc-spring-press flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 text-caption font-medium transition-all sm:min-h-8 [@media(hover:none)]:min-h-11",
+                  "oc-spring-press flex min-h-11 items-center gap-1 rounded-full px-3 py-1 text-caption font-medium transition-all sm:min-h-8 [@media(hover:none)]:min-h-11",
                   mobileTab === "board" ? "oc-segmented-thumb text-fg" : "text-muted",
                 )}
               >
@@ -764,7 +768,7 @@ export function SwarmBoardDrawer({
                 type="button"
                 onClick={() => setMobileTab("roster")}
                 className={cn(
-                  "oc-spring-press flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 text-caption font-medium transition-all sm:min-h-8 [@media(hover:none)]:min-h-11",
+                  "oc-spring-press flex min-h-11 items-center gap-1 rounded-full px-3 py-1 text-caption font-medium transition-all sm:min-h-8 [@media(hover:none)]:min-h-11",
                   mobileTab === "roster" ? "oc-segmented-thumb text-fg" : "text-muted",
                 )}
               >
@@ -782,7 +786,7 @@ export function SwarmBoardDrawer({
                   type="button"
                   onClick={() => setSelectedChannel(null)}
                   className={cn(
-                    "oc-spring-press min-h-11 shrink-0 rounded-lg px-2 py-1 text-caption font-medium transition-colors sm:min-h-0 [@media(hover:none)]:min-h-11",
+                    "oc-spring-press min-h-11 shrink-0 rounded-full px-2.5 py-1 text-caption font-medium transition-colors sm:min-h-0 [@media(hover:none)]:min-h-11",
                     selectedChannel === null
                       ? "bg-accent-soft text-accent"
                       : "text-muted hover:bg-hover hover:text-fg",
@@ -796,7 +800,7 @@ export function SwarmBoardDrawer({
                     type="button"
                     onClick={() => setSelectedChannel(selectedChannel === ch.name ? null : ch.name)}
                     className={cn(
-                      "oc-spring-press inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-lg px-2 py-1 text-caption font-medium transition-colors sm:min-h-0 [@media(hover:none)]:min-h-11",
+                      "oc-spring-press inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-full px-2.5 py-1 text-caption font-medium transition-colors sm:min-h-0 [@media(hover:none)]:min-h-11",
                       selectedChannel === ch.name
                         ? "bg-info-soft text-info"
                         : "text-muted hover:bg-hover hover:text-fg",
@@ -813,7 +817,7 @@ export function SwarmBoardDrawer({
             ) : (
               <div className="ml-auto flex items-center gap-2 text-micro text-faint tabular-nums md:hidden">
                 {counts.working > 0 ? (
-                  <span>{counts.working} 运行中</span>
+                  <span>{counts.working} 推进中</span>
                 ) : (
                   <span>{counts.live} 活跃</span>
                 )}
@@ -832,20 +836,20 @@ export function SwarmBoardDrawer({
             {/* Left Rail: Roster */}
             <aside
               className={cn(
-                "w-full shrink-0 flex-col overflow-y-auto border-r border-border bg-surface/50 p-3 md:flex md:w-72",
+                "oc-studio-well w-full shrink-0 flex-col overflow-y-auto rounded-none border-y-0 border-l-0 p-3 md:flex md:w-72",
                 mobileTab === "roster" ? "flex" : "hidden",
               )}
               data-testid="swarm-roster-rail"
             >
-              <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-caption font-semibold uppercase tracking-wider text-faint">
-                  蜂群花名册 · {snapshot.members.length}
+              <div className="mb-2.5 flex items-center justify-between px-1.5">
+                <span className="text-caption font-medium text-muted">
+                  协作成员 · {snapshot.members.length}
                 </span>
                 {selectedMember && (
                   <button
                     type="button"
                     onClick={() => setSelectedMember(null)}
-                    className="text-caption font-medium text-accent hover:underline"
+                    className="rounded-full px-2 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft"
                   >
                     重置筛选
                   </button>
@@ -853,7 +857,7 @@ export function SwarmBoardDrawer({
               </div>
 
               {liveMembers.length > 0 && (
-                <div className="space-y-1" data-testid="swarm-roster-live-list">
+                <div className="space-y-1.5" data-testid="swarm-roster-live-list">
                   {liveMembers.map((member) => (
                     <RosterMemberRow
                       key={member.name} member={member} activeSwarm={active} phase={snapshot.phase}
@@ -865,22 +869,26 @@ export function SwarmBoardDrawer({
               )}
 
               {killedMembers.length > 0 && (
-                <div className={cn("space-y-1", liveMembers.length > 0 && "mt-2")} data-testid="swarm-roster-killed-section">
+                <div className={cn("space-y-1.5", liveMembers.length > 0 && "mt-2.5")} data-testid="swarm-roster-killed-section">
                   <button
                     type="button"
                     data-testid="swarm-roster-killed-toggle"
+                    data-tone="success"
                     aria-expanded={showKilledRoster}
                     onClick={() => setShowKilledRoster((v) => !v)}
-                    className="oc-spring-press flex w-full items-center gap-2 rounded-xl border border-border/70 bg-surface/75 px-2.5 py-1.5 text-left text-caption text-muted outline-none transition-colors hover:border-border-strong hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+                    className="oc-studio-tint oc-spring-press flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-caption text-success transition-opacity hover:opacity-90 outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
+                    <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-success text-success-fg" aria-hidden>
+                      <Check size={10} strokeWidth={2.8} />
+                    </span>
                     <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden>
-                      {killedMembers.slice(0, 4).map((m) => {
+                      {killedMembers.slice(0, 3).map((m) => {
                         const st = swarmMemberStyle(m.name, m.role);
                         return (
                           <span
                             key={m.name}
                             className={cn(
-                              "flex size-5 items-center justify-center rounded-full text-micro font-semibold ring-2 ring-surface opacity-75",
+                              "flex size-5 items-center justify-center rounded-full text-micro font-semibold ring-2 ring-surface opacity-80",
                               st.avatar,
                             )}
                           >
@@ -890,18 +898,18 @@ export function SwarmBoardDrawer({
                       })}
                     </span>
                     <span className="min-w-0 flex-1 truncate font-medium">
-                      已回收 {killedMembers.length} 名成员
+                      已完工归档 {killedMembers.length} 名成员
                     </span>
                     <ChevronRight
                       size={13}
                       className={cn(
-                        "shrink-0 text-faint transition-transform duration-150",
+                        "shrink-0 opacity-75 transition-transform duration-150",
                         showKilledRoster && "rotate-90",
                       )}
                     />
                   </button>
                   {showKilledRoster && (
-                    <div className="space-y-1" data-testid="swarm-roster-killed-list">
+                    <div className="space-y-1.5" data-testid="swarm-roster-killed-list">
                       {killedMembers.map((member) => (
                         <RosterMemberRow key={member.name} member={member} activeSwarm={active} phase={snapshot.phase} selected={selectedMember?.toLowerCase() === member.name.toLowerCase()} onSelect={handleSelectRosterMember} />
                       ))}
@@ -911,7 +919,7 @@ export function SwarmBoardDrawer({
               )}
             </aside>
             {/* Right Stage: Board Feed */}
-            <section className={cn("relative min-w-0 flex-1 flex-col overflow-hidden md:flex", mobileTab === "board" ? "flex" : "hidden")}>
+            <section className={cn("relative min-w-0 flex-1 flex-col overflow-hidden bg-bg/40 md:flex", mobileTab === "board" ? "flex" : "hidden")}>
               {(selectedMember || selectedChannel || trimmedSearch) && (
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-surface/40 px-3.5 py-1.5 text-caption sm:px-4">
                   {selectedMember && (

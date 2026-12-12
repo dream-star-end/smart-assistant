@@ -18,6 +18,7 @@ import { memo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
+import "./swarmInlineStudio.css";
 import {
   formatCompactTokenCount,
   formatTelemetryDuration,
@@ -74,19 +75,19 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
   return (
     <div
       data-testid="swarm-member-profile-bar"
-      className="border-b border-border/70 bg-surface/75 px-3.5 py-2 sm:px-4"
+      className="oc-swarm-studio-top border-b border-border/70 px-3.5 py-2.5 sm:px-4"
     >
       <div className="flex items-center gap-2">
         <span
           className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md text-caption font-semibold",
+            "flex size-7 shrink-0 items-center justify-center rounded-xl text-caption font-semibold",
             style.avatar,
           )}
         >
           {memberInitial(member.name)}
         </span>
         <span className="truncate text-meta font-semibold text-fg">@{member.name}</span>
-        <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
+        <span className="oc-studio-well shrink-0 rounded-full px-2 py-0.5 text-micro text-muted">
           {swarmRoleLabel(member.role)}
         </span>
         <Badge tone={visual.badgeTone} size="sm" className="shrink-0">
@@ -103,7 +104,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
           data-testid="swarm-member-profile-toggle"
           aria-expanded={!collapsed}
           onClick={() => setCollapsed((v) => !v)}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-caption text-muted transition-colors hover:bg-hover hover:text-fg"
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-caption text-muted transition-colors hover:bg-hover hover:text-fg"
         >
           <span>{collapsed ? "展开档案" : "收起档案"}</span>
           <ChevronDown
@@ -119,7 +120,8 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
           {!killed && member.lastError && (
             <div
               data-testid="swarm-member-profile-error"
-              className="oc-callout oc-callout-danger flex items-start gap-2 rounded-xl px-2.5 py-2 text-danger"
+              data-tone="danger"
+              className="oc-studio-tint flex items-start gap-2 rounded-xl px-3 py-2 text-danger"
             >
               <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden />
               <span className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-relaxed">
@@ -141,7 +143,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
           {/* Metadata & telemetry chips */}
           <div className="flex flex-wrap items-center gap-1.5 text-micro text-muted">
             {modelText && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 sm:hidden">
+              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 sm:hidden">
                 <ModelFamilyIcon model={member.model ?? modelText} size={11} className="shrink-0" />
                 {modelText}
               </span>
@@ -150,7 +152,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
               <span
                 data-testid="swarm-member-profile-workspace"
                 title={member.workspacePath || member.workspaceBranch || wsBadge?.title}
-                className="inline-flex max-w-full items-center gap-1 rounded-md bg-info-soft px-2 py-0.5 font-mono text-info"
+                className="inline-flex max-w-full items-center gap-1 rounded-full bg-info-soft px-2.5 py-0.5 font-mono text-info"
               >
                 {member.workspacePath ? <FolderGit2 size={10} className="shrink-0" /> : <GitBranch size={10} className="shrink-0" />}
                 <span className="truncate">
@@ -161,14 +163,14 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
               </span>
             )}
             {elapsedText && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-mono tabular-nums">
+              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
                 <Clock3 size={10} aria-hidden className="text-faint" />
                 {approxPrefix}
                 {elapsedText}
               </span>
             )}
             {tokensText && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-mono tabular-nums">
+              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
                 <Activity size={10} aria-hidden className="text-faint" />
                 {approxPrefix}
                 {tokensText}
@@ -178,7 +180,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
               <span
                 data-testid="swarm-member-profile-cache"
                 title={`缓存读取 ${formatCompactTokenCount(cacheRead)} tokens`}
-                className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-mono tabular-nums"
+                className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums"
               >
                 缓存 {formatCompactTokenCount(cacheRead)}
                 {cacheRate !== null ? ` (${cacheRate}%)` : ""}
@@ -187,21 +189,21 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
             {thinkingTokens > 0 && (
               <span
                 title="思考过程 Token"
-                className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-mono tabular-nums"
+                className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums"
               >
                 <Cpu size={10} aria-hidden className="text-faint" />
                 思考 {formatCompactTokenCount(thinkingTokens)}
               </span>
             )}
             {typeof member.toolCalls === "number" && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-mono tabular-nums">
+              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
                 <Wrench size={10} aria-hidden className="text-faint" />
                 {approxPrefix}
                 {member.toolCalls} 次工具
               </span>
             )}
             {member.stepCount > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-mono tabular-nums">
+              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
                 {member.stepCount} 步
               </span>
             )}
@@ -209,7 +211,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
               <button
                 type="button"
                 onClick={() => onJumpSeq(member.lastPostSeq!)}
-                className="inline-flex items-center gap-0.5 rounded-md bg-accent-soft px-2 py-0.5 font-mono font-medium text-accent transition-colors hover:bg-accent/20"
+                className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-mono font-medium text-accent transition-colors hover:bg-accent/20"
               >
                 <Hash size={10} />
                 最近讨论 #{member.lastPostSeq}

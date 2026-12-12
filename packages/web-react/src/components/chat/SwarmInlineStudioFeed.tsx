@@ -231,7 +231,7 @@ export function StudioActivityFeed({
 }) {
   if (recentPosts.length === 0) return null;
   return (
-    <div className="oc-swarm-feed-well overflow-hidden">
+    <div className="oc-studio-well overflow-hidden rounded-xl">
       <div className="flex items-center justify-between px-3 pt-2.5 pb-1 text-micro text-faint">
         <span className="font-semibold text-muted">最新协作动态</span>
         {clickable && (
@@ -327,7 +327,7 @@ export function StudioQuietFooter({
           onClick={() => setShowTelemetryDetail((v) => !v)}
           aria-expanded={showTelemetryDetail}
           data-testid="swarm-inline-telemetry-toggle"
-          className="oc-swarm-telemetry-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 font-mono text-micro text-muted tabular-nums transition-colors hover:text-fg"
+          className="oc-studio-well inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-micro text-muted tabular-nums transition-colors hover:text-fg"
         >
           <SwarmElapsedTicker
             startedAt={snapshot.startedAt}

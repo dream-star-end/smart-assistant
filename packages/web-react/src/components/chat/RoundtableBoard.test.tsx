@@ -1960,4 +1960,62 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(concludeBtn).toBeDisabled();
     expect(concludeBtn).toHaveTextContent("结案中…");
   });
+
+  it("applies Soft Studio classes across RoundtableInlineCard and RoundtableDrawer without harsh legacy chrome", () => {
+    const runningSnap = makeRoundtableSnapshot();
+    render(
+      <ToastProvider>
+        <SwarmInlineCard snapshot={runningSnap} onOpenBoard={() => {}} />
+      </ToastProvider>,
+    );
+
+    const inlineCard = screen.getByTestId("swarm-inline-card");
+    expect(inlineCard.className).toContain("oc-swarm-studio-card");
+    expect(inlineCard.className).not.toContain("oc-border-breathe");
+
+    const openBtn = screen.getByTestId("swarm-open-board-btn");
+    expect(openBtn.className).toContain("oc-swarm-studio-cta");
+    expect(openBtn.className).not.toContain("oc-btn-accent-craft");
+
+    if (!screen.queryByTestId("roundtable-inline-seat-grid")) {
+      fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
+    }
+    const workingSeat = screen.getByTestId("roundtable-inline-seat-critic");
+    expect(workingSeat.className).toContain("oc-swarm-seat-working");
+
+    const idleSeat = screen.getByTestId("roundtable-inline-seat-architect");
+    expect(idleSeat.className).toContain("oc-studio-well");
+
+    cleanup();
+
+    const concludedSnap = makeRoundtableSnapshot({
+      phase: "completed",
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "concluded",
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={concludedSnap}
+          sessionId="sess-rt-studio"
+          auth={MOCK_AUTH}
+          onRoundtableHandoff={() => {}}
+        />
+      </ToastProvider>,
+    );
+
+    const drawer = screen.getByTestId("swarm-board-drawer");
+    expect(drawer.className).toContain("oc-swarm-studio-card");
+    expect(drawer.innerHTML).not.toContain("bg-grad-cta");
+    expect(screen.getByTestId("roundtable-header-bar").className).toContain("oc-swarm-studio-top");
+    expect(screen.getByTestId("roundtable-judge-hint").className).toContain("oc-studio-tint");
+    expect(screen.getByTestId("roundtable-judge-hint")).toHaveAttribute("data-edge", "left");
+    expect(screen.getByTestId("roundtable-handoff-bar").className).toContain("oc-studio-tint");
+    expect(screen.getByTestId("roundtable-handoff-bar")).toHaveAttribute("data-tone", "success");
+  });
 });

@@ -72,7 +72,7 @@ function HeaderStatusSubline({
     return (
       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-faint">
         <span className="inline-flex items-center gap-1.5 pl-0.5 font-medium text-accent">
-          <span className="oc-swarm-live-dot" data-tone={tintTone} aria-hidden />
+          <span className="oc-swarm-live-dot inline-block size-1.5 shrink-0 rounded-full" data-tone={tintTone} aria-hidden />
           <span>{counts.working > 0 ? `${counts.working} 人推进中` : phase.label}</span>
         </span>
         {counts.waiting > 0 && (
@@ -121,7 +121,7 @@ function HeaderStatusSubline({
               : "text-warning",
         )}
       >
-        <span className="oc-swarm-live-dot" data-tone={tintTone} aria-hidden />
+        <span className="oc-swarm-live-dot inline-block size-1.5 shrink-0 rounded-full" data-tone={tintTone} aria-hidden />
         <span>{phase.label}</span>
       </span>
       {counts.total > 0 && (
@@ -270,7 +270,10 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className={cn("@container oc-swarm-studio-card group", !active && "animate-in")}
+      className={cn(
+        "@container oc-swarm-studio-card group relative overflow-hidden rounded-2xl transition-[border-color,box-shadow,background-color] duration-200",
+        !active && "animate-in",
+      )}
     >
       {/* Top soft ambient header: wraps cleanly on narrow mobile so titles never clip to 6 chars */}
       <div
@@ -323,7 +326,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
               type="button"
               onClick={() => openWith()}
               data-testid="swarm-open-board-btn"
-              className="oc-swarm-studio-cta oc-spring-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-swarm-studio-cta oc-spring-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ExternalLink size={12} strokeWidth={1.85} className="opacity-70" aria-hidden />
               <span>沉浸看板</span>
