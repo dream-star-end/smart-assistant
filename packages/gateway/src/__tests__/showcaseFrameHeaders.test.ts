@@ -1,10 +1,10 @@
 /**
- * OCV5-191 & OCV5-154: Narrow iframe embedding headers for repo-built tutorial
- * showcase HTML pages.
+ * OCV5-191, OCV5-154 & OCV5-1221: Narrow iframe embedding headers for repo-built
+ * tutorial showcase HTML pages and live site template previews.
  *
  * Global gateway HTTP responses MUST keep `X-Frame-Options: DENY` untouched.
  * ONLY verified regular static files inside `webRoot` in `spa` mode matching
- * the two repo-built showcase HTML patterns receive:
+ * the exact repo-built showcase / site-template HTML patterns receive:
  *   - `X-Frame-Options: SAMEORIGIN`
  *   - `Content-Security-Policy: frame-ancestors 'self'`
  *
@@ -51,6 +51,9 @@ function createWebFixture(): { base: string; webRoot: string; overlayLink: strin
   mkdirSync(join(webRoot, 'tutorials', 'cases', 'general-meeting-actions', 'inputs'), {
     recursive: true,
   })
+  mkdirSync(join(webRoot, 'site-templates', 'bakery-atelier'), { recursive: true })
+  mkdirSync(join(webRoot, 'site-templates', 'saas-dashboard'), { recursive: true })
+  mkdirSync(join(webRoot, 'site-templates', 'escape'), { recursive: true })
 
   writeFileSync(join(webRoot, 'index.html'), '<html><body>SPA root</body></html>')
   writeFileSync(join(webRoot, 'admin.html'), '<html><body>Admin</body></html>')
@@ -85,12 +88,28 @@ function createWebFixture(): { base: string; webRoot: string; overlayLink: strin
     ),
     '<!doctype html><title>W3C Minutes</title>',
   )
+  writeFileSync(
+    join(webRoot, 'site-templates', 'bakery-atelier', 'index.html'),
+    '<!doctype html><title>窑火手作烘焙坊</title>',
+  )
+  writeFileSync(
+    join(webRoot, 'site-templates', 'bakery-atelier', 'cover.webp'),
+    'RIFF....WEBP',
+  )
+  writeFileSync(
+    join(webRoot, 'site-templates', 'saas-dashboard', 'index.html'),
+    '<!doctype html><title>经营数据驾驶舱</title>',
+  )
 
   // Symlink escaping webRoot to verify fail-closed realpath containment.
   writeFileSync(join(base, 'outside.html'), '<!doctype html><title>OUTSIDE</title>')
   symlinkSync(
     join(base, 'outside.html'),
     join(webRoot, 'tutorials', 'showcase-works', 'escape', 'index.html'),
+  )
+  symlinkSync(
+    join(base, 'outside.html'),
+    join(webRoot, 'site-templates', 'escape', 'index.html'),
   )
 
   // Overlay symlink (matches production P0-Web OC_V5_WEB_OVERLAY_ROOT/<rel>/current -> dist).
@@ -191,6 +210,10 @@ describe('isTrustedShowcaseEmbedPath', () => {
       '/tutorials/showcase-works/a/index.html',
       '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
       '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
+      '/site-templates/bakery-atelier/index.html',
+      '/site-templates/saas-dashboard/index.html',
+      '/site-templates/a/index.html',
+      `/site-templates/${'a'.repeat(64)}/index.html`,
     ]
     for (const p of valid) {
       assert.equal(isTrustedShowcaseEmbedPath(p), true, `expected allow: ${p}`)
@@ -230,6 +253,22 @@ describe('isTrustedShowcaseEmbedPath', () => {
       '/tutorials/cases/research-bike-demand/showcase/dashboard.html/',
       '/tutorials/cases/%2e%2e/showcase/dashboard.html',
       `/tutorials/showcase-works/${'a'.repeat(65)}/index.html`,
+      '/site-templates/bakery-atelier/cover.webp',
+      '/site-templates/bakery-atelier/other.html',
+      '/site-templates/Bakery-Atelier/index.html',
+      '/site-templates/bakery-atelier/INDEX.HTML',
+      '/site-templates/../index.html',
+      '/site-templates/%2e%2e/index.html',
+      '/site-templates/..%2findex.html',
+      '/site-templates/bakery-atelier/%2e%2e/index.html',
+      '/site-templates/-bakery/index.html',
+      '/site-templates/bakery-/index.html',
+      '/site-templates/a/b/index.html',
+      '/site-templates//bakery-atelier/index.html',
+      '/site-templates/bakery-atelier/index.html/',
+      '/site-templates/bakery-atelier/index.html?x=1',
+      '/site-templates/bakery-atelier\\..\\index.html',
+      `/site-templates/${'a'.repeat(65)}/index.html`,
     ]
     for (const p of rejected) {
       assert.equal(isTrustedShowcaseEmbedPath(p), false, `expected reject: ${p}`)
@@ -248,6 +287,8 @@ describe('real HTTP showcase frame headers (_handleHttpAfterCommercial + serveWe
         '/tutorials/showcase-works/gravity/index.html',
         '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
         '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
+        '/site-templates/bakery-atelier/index.html',
+        '/site-templates/saas-dashboard/index.html',
       ]
       for (const p of paths) {
         const res = await sendRawRequest(port, p)
@@ -294,10 +335,15 @@ describe('real HTTP showcase frame headers (_handleHttpAfterCommercial + serveWe
     // Overlay symlink webRoot (production P0-Web layout) works identically
     const overlayGw = createGatewayHost({ webRoot: overlayLink, staticMode: 'spa' })
     await withServer(overlayGw, async (port) => {
-      const res = await sendRawRequest(port, '/tutorials/showcase-works/planet/index.html')
-      assert.equal(res.status, 200)
-      assert.equal(res.headers['x-frame-options'], 'SAMEORIGIN')
-      assert.equal(res.headers['content-security-policy'], SHOWCASE_EMBED_CSP)
+      for (const p of [
+        '/tutorials/showcase-works/planet/index.html',
+        '/site-templates/bakery-atelier/index.html',
+      ]) {
+        const res = await sendRawRequest(port, p)
+        assert.equal(res.status, 200, p)
+        assert.equal(res.headers['x-frame-options'], 'SAMEORIGIN', p)
+        assert.equal(res.headers['content-security-policy'], SHOWCASE_EMBED_CSP, p)
+      }
     })
   })
 
@@ -326,6 +372,14 @@ describe('real HTTP showcase frame headers (_handleHttpAfterCommercial + serveWe
         { path: '/tutorials/showcase-works/%2e%2e/index.html', expectedStatus: 404 },
         { path: '/tutorials/showcase-works/..%2f..%2findex.html', expectedStatus: 404 },
         { path: '/tutorials/cases/%2e%2e/showcase/dashboard.html', expectedStatus: 404 },
+        { path: '/site-templates/bakery-atelier/cover.webp', expectedStatus: 200 },
+        { path: '/site-templates/nonexistent/index.html', expectedStatus: 404 },
+        { path: '/site-templates/escape/index.html', expectedStatus: 404 }, // symlink escape
+        { path: '/site-templates/../index.html', expectedStatus: 200 },
+        { path: '/site-templates/%2e%2e/index.html', expectedStatus: 200 },
+        { path: '/site-templates/bakery-atelier/%2e%2e/index.html', expectedStatus: 404 },
+        { path: '/site-templates/..%2findex.html', expectedStatus: 404 },
+        { path: '/site-templates/Bakery-Atelier/index.html', expectedStatus: 404 },
       ]
 
       for (const tc of denyCases) {
@@ -367,10 +421,15 @@ describe('real HTTP showcase frame headers (_handleHttpAfterCommercial + serveWe
     const vanillaGw = createGatewayHost({ webRoot, staticMode: 'vanilla' })
 
     await withServer(vanillaGw, async (port) => {
-      const res = await sendRawRequest(port, '/tutorials/showcase-works/planet/index.html')
-      assert.equal(res.status, 200)
-      assert.equal(res.headers['x-frame-options'], 'DENY')
-      assert.equal(res.headers['content-security-policy'], undefined)
+      for (const p of [
+        '/tutorials/showcase-works/planet/index.html',
+        '/site-templates/bakery-atelier/index.html',
+      ]) {
+        const res = await sendRawRequest(port, p)
+        assert.equal(res.status, 200, p)
+        assert.equal(res.headers['x-frame-options'], 'DENY', p)
+        assert.equal(res.headers['content-security-policy'], undefined, p)
+      }
     })
   })
 

@@ -1,0 +1,1920 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>麦屿 · MAIYU BAKEHOUSE — 窑火手作烘焙坊</title>
+  <style>
+    :root {
+      --bg: #F8F4EC;
+      --surface: #FFFDF9;
+      --surface-warm: #F2EBE0;
+      --ink: #1E1611;
+      --ink-muted: #5C4C42;
+      --ink-soft: #78665A;
+      --caramel: #A44A21;
+      --caramel-dark: #863A17;
+      --sage: #3B5B42;
+      --sage-soft: rgba(59, 91, 66, 0.1);
+      --border: rgba(30, 22, 17, 0.11);
+      --border-strong: rgba(30, 22, 17, 0.22);
+      --shadow-soft: 0 18px 48px rgba(30, 22, 17, 0.08);
+      --shadow-card: 0 8px 24px rgba(30, 22, 17, 0.05);
+      --font-serif: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    button, input, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      background: none;
+      border: none;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 0 36px;
+    }
+
+    /* Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(248, 244, 236, 0.92);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      height: 70px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      display: grid;
+      place-items: center;
+      color: var(--caramel);
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.1;
+    }
+
+    .brand-cn {
+      font-family: var(--font-serif);
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+    }
+
+    .brand-en {
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      letter-spacing: 0.18em;
+      color: var(--ink-muted);
+      margin-top: 3px;
+    }
+
+    .main-nav {
+      display: flex;
+      align-items: center;
+      gap: 36px;
+      font-size: 0.92rem;
+      color: var(--ink-muted);
+    }
+
+    .main-nav a {
+      position: relative;
+      padding: 6px 0;
+      transition: color 0.2s ease;
+    }
+
+    .main-nav a:hover {
+      color: var(--ink);
+    }
+
+    .main-nav a::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      width: 0;
+      height: 1px;
+      background: var(--caramel);
+      transition: width 0.25s ease;
+    }
+
+    .main-nav a:hover::after {
+      width: 100%;
+    }
+
+    .bag-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 18px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--surface);
+      font-size: 0.88rem;
+      font-weight: 500;
+      transition: background 0.2s ease, transform 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    .bag-trigger:hover {
+      background: var(--caramel);
+      transform: translateY(-1px);
+    }
+
+    .bag-count {
+      min-width: 22px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--caramel);
+      color: #FFFDF9;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      display: inline-grid;
+      place-items: center;
+    }
+
+    .bag-trigger:hover .bag-count {
+      background: var(--ink);
+    }
+
+    /* Hero - Sized for dramatic 1440x900 editorial cover */
+    .hero {
+      padding: 34px 0 46px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.14fr);
+      gap: 48px;
+      align-items: stretch;
+      min-height: 730px;
+    }
+
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 10px 0 4px;
+    }
+
+    .oven-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      align-self: flex-start;
+      padding: 7px 15px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid rgba(59, 91, 66, 0.28);
+      color: var(--sage);
+      font-size: 0.82rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      box-shadow: 0 4px 14px rgba(59, 91, 66, 0.07);
+    }
+
+    .oven-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--sage);
+      box-shadow: 0 0 0 4px rgba(59, 91, 66, 0.18);
+      flex-shrink: 0;
+    }
+
+    .hero-main {
+      margin: 28px 0;
+    }
+
+    .hero-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.16em;
+      color: var(--caramel);
+      margin-bottom: 18px;
+      text-transform: uppercase;
+    }
+
+    .hero-title {
+      font-family: var(--font-serif);
+      font-size: clamp(2.15rem, 3.45vw, 3.25rem);
+      font-weight: 700;
+      line-height: 1.24;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      margin-bottom: 22px;
+    }
+
+    .hero-title em {
+      font-style: normal;
+      color: var(--caramel);
+    }
+
+    .hero-lead {
+      font-size: 1.02rem;
+      line-height: 1.8;
+      color: var(--ink-muted);
+      max-width: 470px;
+      margin-bottom: 32px;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 14px 28px;
+      border-radius: 999px;
+      background: var(--caramel);
+      color: #FFFDF9;
+      font-size: 0.94rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      transition: background 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .btn-primary:hover {
+      background: var(--caramel-dark);
+      transform: translateY(-1px);
+      box-shadow: 0 10px 24px rgba(164, 74, 33, 0.22);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 13px 24px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.92rem;
+      font-weight: 500;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--ink);
+      background: var(--surface-warm);
+    }
+
+    .hero-meta-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+    }
+
+    .meta-cell-label {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.12em;
+      color: var(--ink-soft);
+      margin-bottom: 4px;
+    }
+
+    .meta-cell-val {
+      font-family: var(--font-serif);
+      font-size: 0.96rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* Hero Media */
+    .hero-visual {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      background: var(--surface-warm);
+      min-height: 540px;
+      box-shadow: var(--shadow-soft);
+    }
+
+    .hero-visual img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center;
+    }
+
+    .hero-visual::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(30, 22, 17, 0.04) 0%, rgba(30, 22, 17, 0.02) 55%, rgba(30, 22, 17, 0.32) 100%);
+      pointer-events: none;
+    }
+
+    .hero-float-card {
+      position: absolute;
+      left: 24px;
+      right: 24px;
+      bottom: 24px;
+      z-index: 2;
+      background: rgba(255, 253, 249, 0.94);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 253, 249, 0.7);
+      border-radius: 12px;
+      padding: 18px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      box-shadow: 0 14px 36px rgba(30, 22, 17, 0.18);
+    }
+
+    .float-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.14em;
+      color: var(--sage);
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .float-title {
+      font-family: var(--font-serif);
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .float-desc {
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+    }
+
+    .float-cta {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .float-price {
+      font-family: var(--font-mono);
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--caramel);
+    }
+
+    .float-add-btn {
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--surface);
+      font-size: 0.78rem;
+      font-weight: 600;
+      transition: background 0.2s ease;
+    }
+
+    .float-add-btn:hover {
+      background: var(--caramel);
+    }
+
+    /* Section Commons */
+    .section {
+      padding: 84px 0;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 36px;
+      flex-wrap: wrap;
+    }
+
+    .section-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.16em;
+      color: var(--caramel);
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-family: var(--font-serif);
+      font-size: clamp(1.85rem, 2.8vw, 2.5rem);
+      font-weight: 700;
+      line-height: 1.25;
+      color: var(--ink);
+    }
+
+    .section-note {
+      font-size: 0.92rem;
+      color: var(--ink-muted);
+      max-width: 420px;
+    }
+
+    /* Category Filter Bar */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 34px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .filter-tab {
+      padding: 9px 20px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-muted);
+      font-size: 0.88rem;
+      font-weight: 500;
+      transition: all 0.2s ease;
+    }
+
+    .filter-tab:hover {
+      border-color: var(--ink);
+      color: var(--ink);
+    }
+
+    .filter-tab.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--surface);
+    }
+
+    .filter-summary {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--ink-soft);
+    }
+
+    /* Menu Grid */
+    .menu-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 22px;
+    }
+
+    .menu-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+    }
+
+    .menu-card:hover {
+      transform: translateY(-3px);
+      box-shadow: var(--shadow-card);
+      border-color: var(--border-strong);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .card-cat {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.08em;
+      color: var(--ink-soft);
+    }
+
+    .card-bake-time {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--sage-soft);
+      color: var(--sage);
+    }
+
+    .card-visual-strip {
+      height: 6px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+      background: linear-gradient(90deg, var(--caramel) 0%, #D99B66 55%, #E8D5BD 100%);
+      opacity: 0.72;
+    }
+
+    .menu-card[data-cat="手冲咖啡"] .card-visual-strip {
+      background: linear-gradient(90deg, #3B5B42 0%, #7C9A7F 65%, #D8E0D6 100%);
+    }
+
+    .menu-card[data-cat="酥皮甜点"] .card-visual-strip {
+      background: linear-gradient(90deg, #C86D2D 0%, #E7AE66 65%, #F4DFB9 100%);
+    }
+
+    .menu-card[data-cat="礼盒"] .card-visual-strip {
+      background: linear-gradient(90deg, #1E1611 0%, #A44A21 55%, #D4A472 100%);
+    }
+
+    .card-name {
+      font-family: var(--font-serif);
+      font-size: 1.2rem;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 6px;
+      line-height: 1.35;
+    }
+
+    .card-en {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.06em;
+      color: var(--ink-soft);
+      margin-bottom: 12px;
+    }
+
+    .card-notes {
+      font-size: 0.86rem;
+      line-height: 1.65;
+      color: var(--ink-muted);
+      margin-bottom: 18px;
+    }
+
+    .card-specs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 0;
+      border-top: 1px dashed var(--border);
+      border-bottom: 1px dashed var(--border);
+      margin-bottom: 16px;
+      font-size: 0.8rem;
+      color: var(--ink-soft);
+    }
+
+    .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .card-price {
+      font-family: var(--font-mono);
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .card-add {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--ink);
+      background: transparent;
+      color: var(--ink);
+      font-size: 0.82rem;
+      font-weight: 600;
+      transition: all 0.2s ease;
+    }
+
+    .card-add:hover, .card-add.in-bag {
+      background: var(--caramel);
+      border-color: var(--caramel);
+      color: #FFFDF9;
+    }
+
+    /* Craft & Pairing Spread */
+    .story-section {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .story-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: 56px;
+      align-items: center;
+    }
+
+    .story-photo-wrap {
+      position: relative;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: var(--shadow-soft);
+      aspect-ratio: 4 / 3;
+    }
+
+    .story-photo-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .story-photo-caption {
+      position: absolute;
+      left: 16px;
+      bottom: 16px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(30, 22, 17, 0.76);
+      color: #FFFDF9;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.08em;
+    }
+
+    .timeline-list {
+      margin-top: 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .timeline-item {
+      display: grid;
+      grid-template-columns: 78px minmax(0, 1fr);
+      gap: 18px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .timeline-item:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .timeline-time {
+      font-family: var(--font-mono);
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--caramel);
+      padding-top: 2px;
+    }
+
+    .timeline-item h3 {
+      font-family: var(--font-serif);
+      font-size: 1.08rem;
+      margin-bottom: 4px;
+      color: var(--ink);
+    }
+
+    .timeline-item p {
+      font-size: 0.88rem;
+      color: var(--ink-muted);
+    }
+
+    /* Store Info Band */
+    .store-section {
+      padding: 68px 0 80px;
+    }
+
+    .store-band {
+      background: var(--ink);
+      color: var(--bg);
+      border-radius: 18px;
+      padding: 44px 48px;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr 1fr;
+      gap: 36px;
+      align-items: start;
+    }
+
+    .store-band h2 {
+      font-family: var(--font-serif);
+      font-size: 1.65rem;
+      margin: 10px 0 12px;
+      color: #FFFDF9;
+    }
+
+    .store-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.16em;
+      color: #E2A77C;
+    }
+
+    .store-text {
+      font-size: 0.9rem;
+      color: rgba(248, 244, 236, 0.78);
+      line-height: 1.75;
+    }
+
+    .store-col-title {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.14em;
+      color: #E2A77C;
+      margin-bottom: 12px;
+    }
+
+    .store-detail {
+      font-size: 0.92rem;
+      color: #FFFDF9;
+      margin-bottom: 6px;
+    }
+
+    .store-sub {
+      font-size: 0.84rem;
+      color: rgba(248, 244, 236, 0.7);
+      line-height: 1.7;
+    }
+
+    .site-footer {
+      padding: 24px 0 40px;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--ink-soft);
+    }
+
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    /* Drawer Overlay & Pickup Bag Drawer */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(30, 22, 17, 0.48);
+      backdrop-filter: blur(4px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .drawer-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 90;
+      width: 100%;
+      max-width: 450px;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+      box-shadow: -20px 0 50px rgba(30, 22, 17, 0.18);
+    }
+
+    .drawer.open {
+      transform: translateX(0);
+    }
+
+    .drawer-head {
+      padding: 22px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .drawer-title {
+      font-family: var(--font-serif);
+      font-size: 1.25rem;
+      font-weight: 700;
+    }
+
+    .close-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+      font-size: 1.15rem;
+      color: var(--ink);
+      transition: background 0.2s ease;
+    }
+
+    .close-btn:hover {
+      background: var(--surface-warm);
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px;
+    }
+
+    .bag-empty {
+      text-align: center;
+      padding: 56px 16px;
+      color: var(--ink-muted);
+    }
+
+    .bag-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .bag-item {
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .bag-item-name {
+      font-family: var(--font-serif);
+      font-weight: 700;
+      font-size: 0.98rem;
+      margin-bottom: 3px;
+    }
+
+    .bag-item-meta {
+      font-size: 0.78rem;
+      color: var(--ink-soft);
+    }
+
+    .bag-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .qty-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      display: grid;
+      place-items: center;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+
+    .qty-btn:hover {
+      background: var(--ink);
+      color: var(--surface);
+      border-color: var(--ink);
+    }
+
+    .qty-num {
+      min-width: 22px;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+
+    .remove-link {
+      font-size: 0.74rem;
+      color: var(--ink-soft);
+      margin-left: 4px;
+      text-decoration: underline;
+    }
+
+    .remove-link:hover {
+      color: var(--caramel);
+    }
+
+    .pickup-form {
+      border-top: 1px solid var(--border);
+      padding-top: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .form-label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 8px;
+    }
+
+    .slot-group {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .slot-btn {
+      padding: 10px 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      font-weight: 600;
+      text-align: center;
+      transition: all 0.2s ease;
+    }
+
+    .slot-btn.active {
+      background: var(--sage);
+      border-color: var(--sage);
+      color: #FFFDF9;
+    }
+
+    .input-field {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      font-size: 0.9rem;
+      color: var(--ink);
+    }
+
+    .input-field:focus {
+      outline: none;
+      border-color: var(--caramel);
+      background: var(--surface);
+    }
+
+    .form-error {
+      font-size: 0.8rem;
+      color: var(--caramel);
+      min-height: 18px;
+    }
+
+    .drawer-foot {
+      padding: 18px 24px 24px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .total-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 14px;
+    }
+
+    .total-label {
+      font-size: 0.88rem;
+      color: var(--ink-muted);
+    }
+
+    .total-amount {
+      font-family: var(--font-mono);
+      font-size: 1.4rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .submit-btn {
+      width: 100%;
+      padding: 14px 20px;
+      border-radius: 999px;
+      background: var(--caramel);
+      color: #FFFDF9;
+      font-size: 0.95rem;
+      font-weight: 600;
+      transition: background 0.2s ease;
+    }
+
+    .submit-btn:hover {
+      background: var(--caramel-dark);
+    }
+
+    .submit-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Receipt Modal */
+    .receipt-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(30, 22, 17, 0.58);
+      backdrop-filter: blur(5px);
+    }
+
+    .receipt-modal.open {
+      display: flex;
+    }
+
+    .receipt-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border-radius: 16px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 60px rgba(30, 22, 17, 0.3);
+      border: 1px solid var(--border);
+    }
+
+    .receipt-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--sage-soft);
+      color: var(--sage);
+      font-size: 0.78rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+
+    .receipt-code-box {
+      margin: 18px 0;
+      padding: 18px;
+      border-radius: 12px;
+      background: var(--bg);
+      border: 1px dashed var(--border-strong);
+      text-align: center;
+    }
+
+    .receipt-code-label {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.14em;
+      color: var(--ink-soft);
+      margin-bottom: 6px;
+    }
+
+    .receipt-code {
+      font-family: var(--font-mono);
+      font-size: 2.1rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--caramel);
+    }
+
+    .receipt-details {
+      font-size: 0.86rem;
+      color: var(--ink-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+
+    .receipt-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .receipt-row strong {
+      color: var(--ink);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%) translateY(20px);
+      z-index: 110;
+      background: var(--ink);
+      color: #FFFDF9;
+      padding: 11px 22px;
+      border-radius: 999px;
+      font-size: 0.86rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.25s ease;
+      box-shadow: 0 12px 30px rgba(30, 22, 17, 0.25);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Responsive */
+    @media (max-width: 1120px) {
+      .menu-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .hero-grid {
+        min-height: auto;
+        gap: 32px;
+      }
+      .store-band {
+        grid-template-columns: 1fr;
+        padding: 32px;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .container {
+        padding: 0 20px;
+      }
+      .main-nav {
+        display: none;
+      }
+      .hero {
+        padding: 24px 0 38px;
+      }
+      .hero-grid {
+        grid-template-columns: 1fr;
+      }
+      .hero-visual {
+        min-height: 360px;
+      }
+      .hero-float-card {
+        left: 14px;
+        right: 14px;
+        bottom: 14px;
+        padding: 14px 16px;
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      .float-cta {
+        width: 100%;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .story-grid {
+        grid-template-columns: 1fr;
+        gap: 28px;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .menu-grid {
+        grid-template-columns: 1fr;
+      }
+      .hero-meta-strip {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .hero-title {
+        font-size: 2rem;
+      }
+      .brand-en {
+        display: none;
+      }
+      .bag-trigger {
+        padding: 8px 14px;
+        font-size: 0.82rem;
+      }
+      .section {
+        padding: 56px 0;
+      }
+      .filter-summary {
+        width: 100%;
+        margin-left: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" aria-label="麦屿首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v18"></path>
+            <path d="M12 7c2.8 0 5-1.8 5-4-2.8 0-5 1.8-5 4Z"></path>
+            <path d="M12 12c-2.8 0-5-1.8-5-4 2.8 0 5 1.8 5 4Z"></path>
+            <path d="M12 16c2.8 0 5-1.8 5-4-2.8 0-5 1.8-5 4Z"></path>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-cn">麦屿</span>
+          <span class="brand-en">MAIYU BAKEHOUSE</span>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#menu">今日出炉菜单</a>
+        <a href="#story">麦田与窑火</a>
+        <a href="#store">愚园路门店</a>
+      </nav>
+
+      <button type="button" class="bag-trigger" id="openBagBtn" aria-label="打开自提袋">
+        <span>自提袋</span>
+        <span class="bag-count tabular" id="headerBagCount">2</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div>
+            <div class="oven-pill" id="ovenStatusPill">
+              <span class="oven-dot" aria-hidden="true"></span>
+              <span id="ovenStatusText">今日 14:30 第二炉出炉 · 余 18 份</span>
+            </div>
+
+            <div class="hero-main">
+              <p class="hero-kicker">YUYUAN RD. · NATURAL LEVAIN · EST. 2021</p>
+              <h1 class="hero-title">凌晨四点的天然酵种，<br>午后两点的<em>焦糖酥香</em></h1>
+              <p class="hero-lead">
+                坚持石磨 T65 全麦粉与 36 小时低温慢发酵，以 245°C 窑床直烤锁住湿润蜂巢麦芯。每日三炉现烤，搭配保山与埃塞浅烘手冲，留住愚园路洋房午后的余温。
+              </p>
+              <div class="hero-actions">
+                <a href="#menu" class="btn-primary">预订今日自提</a>
+                <button type="button" class="btn-secondary" id="jumpSourdoughBtn">直达天然酵种</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-meta-strip">
+            <div>
+              <p class="meta-cell-label">BAKING HOURS</p>
+              <p class="meta-cell-val tabular">08:30 / 14:30 / 17:30</p>
+            </div>
+            <div>
+              <p class="meta-cell-label">FLOUR &amp; STARTER</p>
+              <p class="meta-cell-val">石磨全麦 · 5 年鲁邦种</p>
+            </div>
+            <div>
+              <p class="meta-cell-label">ATELIER</p>
+              <p class="meta-cell-val">上海静安 · 愚园路 749 弄</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <img src="./hero.webp" alt="晨光橡木台面上的天然酵种乡村面包与金黄起酥可颂">
+          <div class="hero-float-card">
+            <div>
+              <p class="float-kicker">TODAY'S SIGNATURE · 14:30 窑床现烤</p>
+              <h2 class="float-title">红酒无花果核桃乡村欧包</h2>
+              <p class="float-desc">法国石磨 T65 · 36h 低温发酵 · 烤核桃仁与土耳其无花果</p>
+            </div>
+            <div class="float-cta">
+              <span class="float-price tabular">¥38 / 480g</span>
+              <button type="button" class="float-add-btn" id="heroQuickAdd">+ 加入自提袋</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="menu">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <p class="section-eyebrow">DAILY BAKE MENU · 今日现烤</p>
+            <h2 class="section-title">循着窑火时序，挑选今日风味</h2>
+          </div>
+          <p class="section-note">所有面包均于出炉后冷却 30 分钟切片或整颗装袋，预订后凭取餐码至愚园路前庭自提窗领取。</p>
+        </div>
+
+        <div class="filter-bar" role="tablist" aria-label="烘焙分类筛选">
+          <button type="button" class="filter-tab active" data-cat="全部" role="tab" aria-selected="true">全部</button>
+          <button type="button" class="filter-tab" data-cat="天然酵种" role="tab" aria-selected="false">天然酵种</button>
+          <button type="button" class="filter-tab" data-cat="酥皮甜点" role="tab" aria-selected="false">酥皮甜点</button>
+          <button type="button" class="filter-tab" data-cat="手冲咖啡" role="tab" aria-selected="false">手冲咖啡</button>
+          <button type="button" class="filter-tab" data-cat="礼盒" role="tab" aria-selected="false">礼盒</button>
+          <span class="filter-summary tabular" id="menuCountLabel">共 8 款今日供应</span>
+        </div>
+
+        <div class="menu-grid" id="menuGrid"></div>
+      </div>
+    </section>
+
+    <section class="section story-section" id="story">
+      <div class="container story-grid">
+        <div class="story-photo-wrap">
+          <img src="./feature.webp" alt="手冲浅烘咖啡与丹麦酥皮点心晨光静物">
+          <span class="story-photo-caption">POUR-OVER &amp; LAMINATED PASTRY · 14:30</span>
+        </div>
+
+        <div>
+          <p class="section-eyebrow">CRAFT &amp; PAIRING · 工艺手记</p>
+          <h2 class="section-title">时间是最安静的烘焙师</h2>
+          <p class="section-note" style="margin-top: 14px; max-width: none;">
+            我们不追求高糖重油的瞬时刺激，而是让面粉、水、海盐与野生酵母在低温中完成漫长对话。一块带着焦糖硬壳的酸种面包，最适合配一杯干净明亮的水洗浅烘手冲。
+          </p>
+
+          <div class="timeline-list">
+            <div class="timeline-item">
+              <div class="timeline-time tabular">04:00</div>
+              <div>
+                <h3>唤醒五年鲁邦天然酵种</h3>
+                <p>以黑麦粉与有机全麦粉按 1:3:3 比例续养，控制室温 24°C 激发果香与柔和乳酸风味。</p>
+              </div>
+            </div>
+            <div class="timeline-item">
+              <div class="timeline-time tabular">08:30</div>
+              <div>
+                <h3>第一炉开窑 · 乡村欧包与法式可颂</h3>
+                <p>27 层法国 AOP 发酵黄油手工折叠开酥，蒸汽石板烤炉烘出轻盈脆壳与蜂巢断面。</p>
+              </div>
+            </div>
+            <div class="timeline-item">
+              <div class="timeline-time tabular">14:30</div>
+              <div>
+                <h3>第二炉午后茶点 · 丹麦酥与单品手冲</h3>
+                <p>时令烤西洋梨开心果丹麦酥与蜂蜡可露丽出炉，吧台同步供应耶加雪菲手冲与海盐燕麦拿铁。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="store-section" id="store">
+      <div class="container">
+        <div class="store-band">
+          <div>
+            <p class="store-kicker">SHANGHAI JING'AN · FLAGSHIP ATELIER</p>
+            <h2>静安区愚园路洋房店</h2>
+            <p class="store-text">
+              藏于梧桐树影下的老洋房一楼前庭，设 12 席木质长桌与开放式石板烤窑。欢迎自带环保布袋或餐盒自提，每单立减 ¥3。
+            </p>
+          </div>
+          <div>
+            <p class="store-col-title">ADDRESS &amp; HOURS</p>
+            <p class="store-detail">上海市静安区愚园路 749 弄 18 号一楼</p>
+            <p class="store-sub tabular">周二至周日 08:30 – 19:30<br>周一全天养种店休（法定节假日照常）</p>
+          </div>
+          <div>
+            <p class="store-col-title">PICKUP &amp; CONTACT</p>
+            <p class="store-detail tabular">自提专线：021-6249-1830</p>
+            <p class="store-sub">线上下单预订当日 14:30 / 16:00 / 18:00 三个自提时段，凭取餐码免排队领取现烤点心。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>麦屿 · MAIYU BAKEHOUSE — 天然酵种与窑火手作烘焙坊</span>
+      <span class="tabular">YUYUAN RD. 749 · SHANGHAI</span>
+    </div>
+  </footer>
+
+  <!-- Pickup Bag Side Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+  <aside class="drawer" id="bagDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerHeading">
+    <div class="drawer-head">
+      <h2 class="drawer-title" id="drawerHeading">今日自提袋</h2>
+      <button type="button" class="close-btn" id="closeDrawerBtn" aria-label="关闭自提袋">×</button>
+    </div>
+
+    <div class="drawer-body">
+      <div id="bagItemsContainer"></div>
+
+      <form class="pickup-form" id="pickupForm" novalidate>
+        <div>
+          <span class="form-label">选择今日自提时段</span>
+          <div class="slot-group" role="radiogroup" aria-label="自提时段">
+            <button type="button" class="slot-btn active" data-slot="14:30">14:30</button>
+            <button type="button" class="slot-btn" data-slot="16:00">16:00</button>
+            <button type="button" class="slot-btn" data-slot="18:00">18:00</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="form-label" for="pickupName">取餐称呼</label>
+          <input class="input-field" id="pickupName" name="pickupName" type="text" placeholder="例如：林小姐 / 陈先生" autocomplete="off">
+        </div>
+
+        <div>
+          <label class="form-label" for="pickupPhone">联系手机号</label>
+          <input class="input-field tabular" id="pickupPhone" name="pickupPhone" type="tel" placeholder="例如：138 0012 4567" autocomplete="off">
+        </div>
+
+        <p class="form-error" id="formError" role="alert"></p>
+      </form>
+    </div>
+
+    <div class="drawer-foot">
+      <div class="total-row">
+        <span class="total-label" id="bagSummaryMeta">已选 2 件现烤点心</span>
+        <span class="total-amount tabular" id="bagTotalPrice">¥70</span>
+      </div>
+      <button type="submit" form="pickupForm" class="submit-btn" id="confirmPickupBtn">确认预订并生成取餐码</button>
+    </div>
+  </aside>
+
+  <!-- Pickup Confirmation Receipt Modal -->
+  <div class="receipt-modal" id="receiptModal" role="dialog" aria-modal="true" aria-labelledby="receiptTitle">
+    <div class="receipt-card">
+      <span class="receipt-badge">预订已确认 · 窑房留单</span>
+      <h2 class="drawer-title" id="receiptTitle">您的愚园路自提回执</h2>
+      <div class="receipt-code-box">
+        <p class="receipt-code-label">PICKUP CODE · 凭此码免排队取餐</p>
+        <p class="receipt-code tabular" id="receiptCode">#M208</p>
+      </div>
+      <div class="receipt-details" id="receiptDetails"></div>
+      <button type="button" class="submit-btn" id="closeReceiptBtn">完成并返回菜单</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const PRODUCTS = [
+        {
+          id: "sourdough-country",
+          name: "乡村酸种原味欧包",
+          en: "COUNTRY LEVAIN BOULE",
+          category: "天然酵种",
+          notes: "焦糖脆壳带淡淡榛果香，36 小时低温发酵形成柔润微酸的蜂巢气孔，越嚼麦香越长。",
+          weight: "500g",
+          price: 34,
+          bakeTime: "08:30 / 14:30",
+          stock: 6
+        },
+        {
+          id: "fig-walnut",
+          name: "红酒无花果核桃乡村包",
+          en: "RED WINE FIG & WALNUT",
+          category: "天然酵种",
+          notes: "以梅洛红酒慢渍土耳其无花果干，拌入低温烘烤核桃仁与黑麦老面，果香丰厚。",
+          weight: "480g",
+          price: 38,
+          bakeTime: "14:30 出炉",
+          stock: 5
+        },
+        {
+          id: "sea-salt-croissant",
+          name: "海盐焦糖法式可颂",
+          en: "AOP BUTTER CROISSANT",
+          category: "酥皮甜点",
+          notes: "27 层法国夏朗德发酵黄油手工开酥，底部微炙海盐焦糖，外层清脆如落叶。",
+          weight: "85g",
+          price: 24,
+          bakeTime: "08:30 / 14:30",
+          stock: 8
+        },
+        {
+          id: "pear-pistachio-danish",
+          name: "烤西洋梨开心果丹麦酥",
+          en: "ROASTED PEAR DANISH",
+          category: "酥皮甜点",
+          notes: "香草朗姆酒轻烤红啤梨，叠加西西里开心果卡仕达酱，奶香轻盈不腻。",
+          weight: "110g",
+          price: 32,
+          bakeTime: "14:30 出炉",
+          stock: 4
+        },
+        {
+          id: "sesame-canele",
+          name: "黑芝麻朗姆蜂蜡可露丽",
+          en: "BLACK SESAME CANELÉ",
+          category: "酥皮甜点",
+          notes: "纯铜模刷蜂蜡高温烘烤，深褐焦脆外壳包裹九蒸黑芝麻与马达加斯加香草软芯。",
+          weight: "65g",
+          price: 22,
+          bakeTime: "14:30 / 17:30",
+          stock: 9
+        },
+        {
+          id: "yirgacheffe-pourover",
+          name: "埃塞俄比亚耶加雪菲 · 手冲",
+          en: "WASHED YIRGACHEFFE",
+          category: "手冲咖啡",
+          notes: "水洗浅烘处理，入口呈现茉莉花茶、多汁白桃与佛手柑明亮酸质，尾韵清甜干净。",
+          weight: "260ml",
+          price: 38,
+          bakeTime: "现磨手冲",
+          stock: 15
+        },
+        {
+          id: "caramel-oat-latte",
+          name: "海盐焦糖燕麦拿铁",
+          en: "SEA SALT OAT LATTE",
+          category: "手冲咖啡",
+          notes: "门店自熬低甜海盐焦糖搭配坚果黑巧意式拼配与丝滑燕麦奶，可做热饮或去冰。",
+          weight: "300ml",
+          price: 36,
+          bakeTime: "全天供应",
+          stock: 20
+        },
+        {
+          id: "hearth-gift-box",
+          name: "午后窑火双人酥点礼盒",
+          en: "AFTERNOON ATELIER BOX",
+          category: "礼盒",
+          notes: "含海盐法式可颂×2、时令丹麦酥×2 及麦屿自烘耶加雪菲挂耳包×4，附棉绳手提盒。",
+          weight: "460g",
+          price: 138,
+          bakeTime: "限量预订",
+          stock: 3
+        }
+      ];
+
+      // Pure in-memory state (sandbox safe)
+      const state = {
+        activeCategory: "全部",
+        selectedSlot: "14:30",
+        remainingOvenLoaves: 18,
+        bag: [
+          { id: "fig-walnut", qty: 1 },
+          { id: "pear-pistachio-danish", qty: 1 }
+        ]
+      };
+
+      const menuGrid = document.getElementById("menuGrid");
+      const menuCountLabel = document.getElementById("menuCountLabel");
+      const headerBagCount = document.getElementById("headerBagCount");
+      const bagDrawer = document.getElementById("bagDrawer");
+      const drawerBackdrop = document.getElementById("drawerBackdrop");
+      const bagItemsContainer = document.getElementById("bagItemsContainer");
+      const bagTotalPrice = document.getElementById("bagTotalPrice");
+      const bagSummaryMeta = document.getElementById("bagSummaryMeta");
+      const confirmPickupBtn = document.getElementById("confirmPickupBtn");
+      const pickupForm = document.getElementById("pickupForm");
+      const formError = document.getElementById("formError");
+      const receiptModal = document.getElementById("receiptModal");
+      const receiptCode = document.getElementById("receiptCode");
+      const receiptDetails = document.getElementById("receiptDetails");
+      const ovenStatusText = document.getElementById("ovenStatusText");
+      const toastEl = document.getElementById("toast");
+
+      let toastTimer = null;
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastEl.classList.remove("show");
+        }, 2100);
+      }
+
+      function getProduct(id) {
+        return PRODUCTS.find((p) => p.id === id);
+      }
+
+      function getBagQty(id) {
+        const found = state.bag.find((item) => item.id === id);
+        return found ? found.qty : 0;
+      }
+
+      function addToBag(id) {
+        const product = getProduct(id);
+        if (!product) return;
+        const existing = state.bag.find((item) => item.id === id);
+        if (existing) {
+          existing.qty += 1;
+        } else {
+          state.bag.push({ id, qty: 1 });
+        }
+        renderMenu();
+        renderBag();
+        showToast("已加入自提袋：" + product.name);
+      }
+
+      function updateQty(id, delta) {
+        const idx = state.bag.findIndex((item) => item.id === id);
+        if (idx === -1) return;
+        state.bag[idx].qty += delta;
+        if (state.bag[idx].qty <= 0) {
+          state.bag.splice(idx, 1);
+        }
+        renderMenu();
+        renderBag();
+      }
+
+      function removeItem(id) {
+        state.bag = state.bag.filter((item) => item.id !== id);
+        renderMenu();
+        renderBag();
+      }
+
+      function renderMenu() {
+        const filtered = state.activeCategory === "全部"
+          ? PRODUCTS
+          : PRODUCTS.filter((p) => p.category === state.activeCategory);
+
+        menuCountLabel.textContent = "共 " + filtered.length + " 款今日供应";
+
+        menuGrid.innerHTML = filtered.map((item) => {
+          const qty = getBagQty(item.id);
+          return `
+            <article class="menu-card" data-cat="${item.category}">
+              <div>
+                <div class="card-top">
+                  <span class="card-cat">${item.category}</span>
+                  <span class="card-bake-time tabular">${item.bakeTime}</span>
+                </div>
+                <div class="card-visual-strip" aria-hidden="true"></div>
+                <h3 class="card-name">${item.name}</h3>
+                <p class="card-en">${item.en}</p>
+                <p class="card-notes">${item.notes}</p>
+              </div>
+              <div>
+                <div class="card-specs tabular">
+                  <span>规格 ${item.weight}</span>
+                  <span>本炉余 ${item.stock} 份</span>
+                </div>
+                <div class="card-footer">
+                  <span class="card-price tabular">¥${item.price}</span>
+                  <button type="button" class="card-add ${qty > 0 ? "in-bag" : ""}" data-add-id="${item.id}">
+                    ${qty > 0 ? "已选 " + qty + " · +1" : "+ 加入自提袋"}
+                  </button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      function renderBag() {
+        const totalCount = state.bag.reduce((sum, item) => sum + item.qty, 0);
+        const totalPrice = state.bag.reduce((sum, item) => {
+          const p = getProduct(item.id);
+          return sum + (p ? p.price * item.qty : 0);
+        }, 0);
+
+        headerBagCount.textContent = String(totalCount);
+        bagTotalPrice.textContent = "¥" + totalPrice;
+        bagSummaryMeta.textContent = totalCount > 0 ? "已选 " + totalCount + " 件现烤点心" : "自提袋暂为空";
+        confirmPickupBtn.disabled = totalCount === 0;
+
+        if (state.bag.length === 0) {
+          bagItemsContainer.innerHTML = `
+            <div class="bag-empty">
+              <p>自提袋里还没有面包或咖啡。</p>
+              <p style="margin-top:6px;font-size:0.84rem;">挑一款刚出炉的天然酵种或酥皮甜点吧。</p>
+            </div>
+          `;
+          return;
+        }
+
+        bagItemsContainer.innerHTML = `<div class="bag-list">` + state.bag.map((entry) => {
+          const p = getProduct(entry.id);
+          if (!p) return "";
+          return `
+            <div class="bag-item">
+              <div>
+                <div class="bag-item-name">${p.name}</div>
+                <div class="bag-item-meta tabular">¥${p.price} · ${p.weight} · ${p.bakeTime}</div>
+              </div>
+              <div class="bag-controls">
+                <button type="button" class="qty-btn" data-qty-id="${p.id}" data-delta="-1" aria-label="减少数量">−</button>
+                <span class="qty-num tabular">${entry.qty}</span>
+                <button type="button" class="qty-btn" data-qty-id="${p.id}" data-delta="1" aria-label="增加数量">+</button>
+                <button type="button" class="remove-link" data-remove-id="${p.id}">删除</button>
+              </div>
+            </div>
+          `;
+        }).join("") + `</div>`;
+      }
+
+      function openDrawer() {
+        bagDrawer.classList.add("open");
+        drawerBackdrop.classList.add("open");
+        formError.textContent = "";
+      }
+
+      function closeDrawer() {
+        bagDrawer.classList.remove("open");
+        drawerBackdrop.classList.remove("open");
+      }
+
+      // Filter tabs
+      document.querySelectorAll(".filter-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.activeCategory = btn.getAttribute("data-cat");
+          document.querySelectorAll(".filter-tab").forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          renderMenu();
+        });
+      });
+
+      // Jump to sourdough
+      document.getElementById("jumpSourdoughBtn").addEventListener("click", () => {
+        state.activeCategory = "天然酵种";
+        document.querySelectorAll(".filter-tab").forEach((b) => {
+          const active = b.getAttribute("data-cat") === "天然酵种";
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        renderMenu();
+        document.getElementById("menu").scrollIntoView({ behavior: "smooth" });
+      });
+
+      // Hero quick add
+      document.getElementById("heroQuickAdd").addEventListener("click", () => {
+        addToBag("fig-walnut");
+      });
+
+      // Menu add click delegation
+      menuGrid.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-add-id]");
+        if (btn) {
+          addToBag(btn.getAttribute("data-add-id"));
+        }
+      });
+
+      // Bag item controls delegation
+      bagItemsContainer.addEventListener("click", (e) => {
+        const qtyBtn = e.target.closest("[data-qty-id]");
+        if (qtyBtn) {
+          updateQty(qtyBtn.getAttribute("data-qty-id"), Number(qtyBtn.getAttribute("data-delta")));
+          return;
+        }
+        const rmBtn = e.target.closest("[data-remove-id]");
+        if (rmBtn) {
+          removeItem(rmBtn.getAttribute("data-remove-id"));
+        }
+      });
+
+      // Slot selection
+      document.querySelectorAll(".slot-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.selectedSlot = btn.getAttribute("data-slot");
+          document.querySelectorAll(".slot-btn").forEach((b) => {
+            b.classList.toggle("active", b === btn);
+          });
+        });
+      });
+
+      // Drawer triggers
+      document.getElementById("openBagBtn").addEventListener("click", openDrawer);
+      document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
+      drawerBackdrop.addEventListener("click", closeDrawer);
+
+      // Submit pickup form
+      pickupForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (state.bag.length === 0) return;
+
+        const name = document.getElementById("pickupName").value.trim();
+        const phone = document.getElementById("pickupPhone").value.trim();
+
+        if (!name) {
+          formError.textContent = "请填写您的取餐称呼。";
+          return;
+        }
+        const cleanPhone = phone.replace(/[\s-]/g, "");
+        if (cleanPhone.length < 7) {
+          formError.textContent = "请输入有效的联系手机号。";
+          return;
+        }
+
+        formError.textContent = "";
+        const randomNum = Math.floor(100 + Math.random() * 899);
+        const code = "#M" + randomNum;
+        const totalQty = state.bag.reduce((s, i) => s + i.qty, 0);
+        const totalPrice = state.bag.reduce((s, i) => {
+          const p = getProduct(i.id);
+          return s + (p ? p.price * i.qty : 0);
+        }, 0);
+        const itemSummary = state.bag.map((i) => {
+          const p = getProduct(i.id);
+          return p ? p.name + " ×" + i.qty : "";
+        }).filter(Boolean).join("、");
+
+        state.remainingOvenLoaves = Math.max(1, state.remainingOvenLoaves - totalQty);
+        ovenStatusText.textContent = "今日 14:30 第二炉出炉 · 余 " + state.remainingOvenLoaves + " 份";
+
+        receiptCode.textContent = code;
+        receiptDetails.innerHTML = `
+          <div class="receipt-row"><span>取餐人</span><strong>${escapeHtml(name)}（${escapeHtml(phone)}）</strong></div>
+          <div class="receipt-row"><span>自提时段</span><strong class="tabular">今日 ${state.selectedSlot}</strong></div>
+          <div class="receipt-row"><span>预订明细</span><strong>${escapeHtml(itemSummary)}</strong></div>
+          <div class="receipt-row"><span>应付金额（到店/扫码）</span><strong class="tabular">¥${totalPrice}</strong></div>
+          <div class="receipt-row" style="border-bottom:none;"><span>自提门店</span><strong>静安区愚园路 749 弄 18 号</strong></div>
+        `;
+
+        state.bag = [];
+        pickupForm.reset();
+        renderMenu();
+        renderBag();
+        closeDrawer();
+        receiptModal.classList.add("open");
+      });
+
+      document.getElementById("closeReceiptBtn").addEventListener("click", () => {
+        receiptModal.classList.remove("open");
+      });
+
+      receiptModal.addEventListener("click", (e) => {
+        if (e.target === receiptModal) {
+          receiptModal.classList.remove("open");
+        }
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          closeDrawer();
+          receiptModal.classList.remove("open");
+        }
+      });
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      renderMenu();
+      renderBag();
+    })();
+  </script>
+</body>
+</html>

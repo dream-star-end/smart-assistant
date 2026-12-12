@@ -1,0 +1,1557 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>栖木 · QIMU 空间茶疗与静息馆</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231F4A37'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #F3F1EB;
+      --card: #FFFDF9;
+      --pine: #1F4A37;
+      --pine-deep: #163728;
+      --pine-soft: #E5EFE9;
+      --ink: #1A1D1B;
+      --muted: #525954;
+      --border: #DDD6C7;
+      --border-strong: #C5BCA9;
+      --danger: #9F2D20;
+      --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      overflow-x: hidden;
+      line-height: 1.6;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Header */
+    .header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(243, 241, 235, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 14px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--ink);
+    }
+
+    .brand-seal {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--pine);
+      color: #FFFDF9;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-serif);
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .brand-text strong {
+      display: block;
+      font-size: 15px;
+      letter-spacing: 0.14em;
+      font-weight: 700;
+    }
+
+    .brand-text span {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+    }
+
+    .nav a {
+      text-decoration: none;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 500;
+      transition: color 0.15s ease;
+    }
+
+    .nav a:hover {
+      color: var(--pine);
+    }
+
+    .header-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--pine);
+      background: var(--card);
+      color: var(--pine);
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .header-cta:hover {
+      background: var(--pine);
+      color: #FFFDF9;
+    }
+
+    .count-badge {
+      display: inline-grid;
+      place-items: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--pine);
+      color: #FFFDF9;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .header-cta:hover .count-badge {
+      background: #FFFDF9;
+      color: var(--pine);
+    }
+
+    /* Hero + Live Quick Booking Above the Fold (1440x900) */
+    .hero-wrap {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 28px 32px 44px;
+      display: grid;
+      grid-template-columns: 1.16fr 0.84fr;
+      gap: 32px;
+      align-items: start;
+    }
+
+    .hero-editorial {
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      color: var(--pine);
+      font-weight: 600;
+    }
+
+    .eyebrow-line {
+      width: 28px;
+      height: 1px;
+      background: var(--pine);
+    }
+
+    .hero-title {
+      font-family: var(--font-serif);
+      font-size: clamp(32px, 3.3vw, 48px);
+      font-weight: 600;
+      line-height: 1.24;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .hero-subtitle {
+      font-size: 15px;
+      color: var(--muted);
+      max-width: 560px;
+      line-height: 1.75;
+    }
+
+    .trust-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+
+    .trust-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-right: 12px;
+      border-right: 1px solid var(--border);
+    }
+
+    .trust-item:last-child {
+      border-right: none;
+      padding-right: 0;
+    }
+
+    .trust-val {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--pine);
+      line-height: 1.2;
+    }
+
+    .trust-label {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .hero-photo-card {
+      position: relative;
+      border-radius: 18px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #E8E2D5;
+      aspect-ratio: 16 / 9.2;
+    }
+
+    .hero-photo-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .photo-pill {
+      position: absolute;
+      left: 16px;
+      bottom: 16px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(255, 253, 249, 0.92);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .photo-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--pine);
+    }
+
+    /* Interactive Quick Booking Card */
+    .booking-panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px 26px;
+      box-shadow: 0 12px 34px rgba(26, 29, 27, 0.05);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-head h2 {
+      font-family: var(--font-serif);
+      font-size: 21px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .panel-head p {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .availability-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--pine-soft);
+      color: var(--pine);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .step-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .service-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .service-opt {
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .service-opt:hover {
+      border-color: var(--pine);
+    }
+
+    .service-opt.active {
+      background: var(--pine);
+      border-color: var(--pine);
+      color: #FFFDF9;
+    }
+
+    .service-opt .s-name {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .service-opt .s-meta {
+      font-size: 11px;
+      margin-top: 4px;
+      opacity: 0.85;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* 7-Day Date Strip */
+    .day-strip {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 6px;
+    }
+
+    .day-btn {
+      padding: 8px 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .day-btn:hover {
+      border-color: var(--pine);
+    }
+
+    .day-btn.active {
+      background: var(--pine);
+      border-color: var(--pine);
+      color: #FFFDF9;
+    }
+
+    .day-wk {
+      font-size: 11px;
+      opacity: 0.78;
+    }
+
+    .day-num {
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    /* Time Slot Grid */
+    .slot-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .slot-btn {
+      padding: 9px 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .slot-btn:hover:not(:disabled) {
+      border-color: var(--pine);
+      background: var(--pine-soft);
+    }
+
+    .slot-btn.active {
+      background: var(--pine);
+      border-color: var(--pine);
+      color: #FFFDF9;
+    }
+
+    .slot-btn:disabled {
+      background: #ECE9E0;
+      border-color: #E0DACD;
+      color: #7D817C;
+      cursor: not-allowed;
+    }
+
+    .slot-full-tag {
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    /* Guest Inputs */
+    .form-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .input-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .input-wrap label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .input-wrap input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: #FFFFFF;
+      color: var(--ink);
+      font-size: 13px;
+      font-family: var(--font-sans);
+    }
+
+    .input-wrap input:focus {
+      outline: 2px solid var(--pine);
+      outline-offset: 1px;
+    }
+
+    .feedback-bar {
+      font-size: 12px;
+      min-height: 18px;
+      font-weight: 600;
+    }
+
+    .feedback-bar.error {
+      color: var(--danger);
+    }
+
+    .feedback-bar.success {
+      color: var(--pine);
+    }
+
+    .submit-btn {
+      width: 100%;
+      padding: 13px 18px;
+      border-radius: 12px;
+      border: none;
+      background: var(--pine);
+      color: #FFFDF9;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background 0.15s ease;
+    }
+
+    .submit-btn:hover {
+      background: var(--pine-deep);
+    }
+
+    /* Lower Sections */
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 40px 32px;
+      border-top: 1px solid var(--border);
+    }
+
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .sec-kicker {
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: var(--pine);
+      font-weight: 700;
+    }
+
+    .sec-title {
+      font-family: var(--font-serif);
+      font-size: 28px;
+      font-weight: 600;
+      margin-top: 4px;
+    }
+
+    .sec-note {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    /* My Bookings List */
+    .bookings-list {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .booking-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .booking-card.is-cancelled {
+      opacity: 0.68;
+      background: #EFECE4;
+    }
+
+    .bc-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .bc-code {
+      font-size: 12px;
+      color: var(--muted);
+      letter-spacing: 0.06em;
+    }
+
+    .bc-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-top: 2px;
+    }
+
+    .status-chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--pine-soft);
+      color: var(--pine);
+    }
+
+    .status-chip.cancelled {
+      background: #E7DDD6;
+      color: var(--muted);
+    }
+
+    .bc-meta {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px 16px;
+      padding: 12px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+
+    .bc-meta span {
+      color: var(--muted);
+      margin-right: 6px;
+    }
+
+    .bc-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn-outline {
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--pine);
+      background: transparent;
+      color: var(--pine);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .btn-outline:hover {
+      background: var(--pine);
+      color: #FFFDF9;
+    }
+
+    .btn-ghost-danger {
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: transparent;
+      color: var(--danger);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-ghost-danger:hover {
+      border-color: var(--danger);
+      background: #FBECE9;
+    }
+
+    /* Services Catalogue */
+    .catalogue-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+    }
+
+    .cat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .cat-tag {
+      font-size: 11px;
+      color: var(--pine);
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+
+    .cat-name {
+      font-family: var(--font-serif);
+      font-size: 19px;
+      font-weight: 600;
+      margin-top: 6px;
+    }
+
+    .cat-desc {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 8px;
+      line-height: 1.65;
+    }
+
+    .cat-foot {
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .cat-price {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .cat-dur {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Space Info Strip */
+    .space-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+      background: var(--pine);
+      color: #FFFDF9;
+      border-radius: 18px;
+      padding: 28px 32px;
+    }
+
+    .space-strip h3 {
+      font-family: var(--font-serif);
+      font-size: 18px;
+      margin-bottom: 6px;
+    }
+
+    .space-strip p {
+      font-size: 13px;
+      color: rgba(255, 253, 249, 0.84);
+      line-height: 1.7;
+    }
+
+    /* Reschedule Modal */
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(26, 29, 27, 0.56);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .modal-bg.open {
+      display: flex;
+    }
+
+    .modal-box {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-head h3 {
+      font-family: var(--font-serif);
+      font-size: 20px;
+    }
+
+    .close-x {
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+      font-size: 16px;
+    }
+
+    .footer {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 26px 32px 36px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    @media (max-width: 1080px) {
+      .hero-wrap {
+        grid-template-columns: 1fr;
+      }
+      .catalogue-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .bookings-list {
+        grid-template-columns: 1fr;
+      }
+      .space-strip {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .header-inner {
+        padding: 12px 16px;
+      }
+      .nav {
+        display: none;
+      }
+      .hero-wrap {
+        padding: 20px 16px 32px;
+        gap: 22px;
+      }
+      .trust-strip {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .trust-item {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding-right: 0;
+        padding-bottom: 8px;
+      }
+      .trust-item:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+      }
+      .booking-panel {
+        padding: 18px 16px;
+      }
+      .service-grid,
+      .form-row-2,
+      .catalogue-grid {
+        grid-template-columns: 1fr;
+      }
+      .day-strip {
+        gap: 4px;
+      }
+      .day-btn {
+        padding: 6px 2px;
+      }
+      .container {
+        padding: 32px 16px;
+      }
+      .bc-meta {
+        grid-template-columns: 1fr;
+      }
+      .space-strip {
+        padding: 22px 20px;
+      }
+      .footer {
+        padding: 20px 16px 28px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="header-inner">
+      <a class="brand" href="#top">
+        <span class="brand-seal">栖</span>
+        <span class="brand-text">
+          <strong>栖木 · QIMU</strong>
+          <span>空间茶疗与静息馆</span>
+        </span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#booking">快速预约</a>
+        <a href="#my-bookings">我的预约</a>
+        <a href="#services">茶疗与理疗项目</a>
+        <a href="#etiquette">空间须知</a>
+      </nav>
+      <a class="header-cta" href="#my-bookings">
+        <span>我的预约</span>
+        <span class="count-badge tabular" id="headerBookingCount">1</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero-wrap" aria-label="栖木空间主视觉与在线预约">
+      <div class="hero-editorial">
+        <div class="hero-eyebrow">
+          <span class="eyebrow-line"></span>
+          <span>安福路院落 · 预约制城市静息空间</span>
+        </div>
+
+        <h1 class="hero-title">留出九十分钟，<br />给身心一次安静校准</h1>
+
+        <p class="hero-subtitle">
+          以温润洞石、手工白橡木与天然草木香氛构筑低噪场域。在手工颂钵共振与高山单丛茶息间，暂时卸下屏幕与日程，让呼吸重新回到稳定的节律。
+        </p>
+
+        <div class="trust-strip tabular">
+          <div class="trust-item">
+            <span class="trust-val">4.9 / 5.0</span>
+            <span class="trust-label">680+ 位访客真实评价</span>
+          </div>
+          <div class="trust-item">
+            <span class="trust-val">每日限量 12 席</span>
+            <span class="trust-label">独立静室 · 互不打扰</span>
+          </div>
+          <div class="trust-item">
+            <span class="trust-val">免费改期</span>
+            <span class="trust-label">到店前 6 小时随时调整</span>
+          </div>
+        </div>
+
+        <div class="hero-photo-card">
+          <img src="./hero.webp" alt="栖木空间原木与洞石茶歇静息室，清晨自然窗光与橄榄枝影" />
+          <div class="photo-pill">
+            <span class="photo-dot"></span>
+            <span>二号庭院茶室 · 自然窗光实景</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Quick Booking Panel Above the Fold -->
+      <aside class="booking-panel" id="booking" aria-label="在线快速预约面板">
+        <div class="panel-head">
+          <div>
+            <h2>在线预约静息席位</h2>
+            <p>选择项目与时段，提交后即时锁定独立静室</p>
+          </div>
+          <span class="availability-pill tabular" id="slotsRemainingBadge">今日余 4 席</span>
+        </div>
+
+        <form id="bookingForm" novalidate style="display:flex;flex-direction:column;gap:15px;">
+          <div>
+            <div class="step-label">
+              <span>01 · 选择疗愈项目</span>
+              <span class="tabular" id="selectedServiceSummary">60min · ¥320</span>
+            </div>
+            <div class="service-grid" id="serviceSelector"></div>
+          </div>
+
+          <div>
+            <div class="step-label">
+              <span>02 · 选择到访日期</span>
+              <span class="tabular" id="selectedDateSummary">—</span>
+            </div>
+            <div class="day-strip tabular" id="dayStrip"></div>
+          </div>
+
+          <div>
+            <div class="step-label">
+              <span>03 · 选择预约时段</span>
+              <span id="selectedSlotSummary">请选择可用时段</span>
+            </div>
+            <div class="slot-grid tabular" id="slotGrid"></div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="input-wrap">
+              <label for="guestName">预约人姓名</label>
+              <input id="guestName" type="text" placeholder="例如：林晚舟" autocomplete="name" required />
+            </div>
+            <div class="input-wrap">
+              <label for="guestPhone">联系电话</label>
+              <input id="guestPhone" type="tel" placeholder="138 0000 0000" autocomplete="tel" required />
+            </div>
+          </div>
+
+          <div class="input-wrap">
+            <label for="guestNote">茶饮或理疗偏好（选填）</label>
+            <input id="guestNote" type="text" placeholder="例如：偏好无咖啡因花草茶、肩颈舒缓" />
+          </div>
+
+          <div class="feedback-bar" id="bookingFeedback" role="status"></div>
+
+          <button type="submit" class="submit-btn tabular" id="confirmBookingBtn">确认预约 · ¥320</button>
+        </form>
+      </aside>
+    </section>
+
+    <!-- My Bookings List -->
+    <section class="container" id="my-bookings" aria-label="我的预约清单">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">RESERVATIONS</div>
+          <h2 class="sec-title">我的预约清单</h2>
+        </div>
+        <div class="sec-note">新提交的预约会实时同步至此；支持一键改期或取消预约（自动释放对应时段）。</div>
+      </div>
+      <div class="bookings-list" id="bookingsList"></div>
+    </section>
+
+    <!-- Detailed Services Section -->
+    <section class="container" id="services" aria-label="疗愈项目详情">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">CURATED RITUALS</div>
+          <h2 class="sec-title">四项常设静息体验</h2>
+        </div>
+        <div class="sec-note">所有项目均包含时令热茶、定制雪松热巾与 15 分钟静默过渡时间。</div>
+      </div>
+      <div class="catalogue-grid" id="catalogueGrid"></div>
+    </section>
+
+    <!-- Space Etiquette & Address -->
+    <section class="container" id="etiquette" aria-label="空间须知与地址">
+      <div class="space-strip">
+        <div>
+          <h3>院落坐标与开放时间</h3>
+          <p>上海市徐汇区安福路 288 弄 7 号独栋院落。<br />每日 10:00 – 21:00 仅接受预约制入馆。</p>
+        </div>
+        <div>
+          <h3>低噪与气味礼仪</h3>
+          <p>入室后请将手机调至静音。空间使用纯天然冷压植物精油与手工线香，建议到访前避免浓烈香水。</p>
+        </div>
+        <div>
+          <h3>安心改期保障</h3>
+          <p>如需行程调整，可在到访前 6 小时通过页面一键免费改期或取消，已释放时段将即时开放予其他访客。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div>栖木 · QIMU 空间茶疗与静息馆 · 上海安福路</div>
+    <div class="tabular">预约专线：021-5404-8820 · 每日限量 12 席</div>
+  </footer>
+
+  <!-- Reschedule Modal -->
+  <div class="modal-bg" id="rescheduleModal" role="dialog" aria-modal="true" aria-labelledby="rescheduleTitle">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="rescheduleTitle">更改预约时间</h3>
+        <button type="button" class="close-x" id="closeRescheduleBtn" aria-label="关闭">×</button>
+      </div>
+      <p id="rescheduleInfo" style="font-size:13px;color:var(--muted);"></p>
+      <div>
+        <div class="step-label"><span>选择新日期</span></div>
+        <div class="day-strip tabular" id="rescheduleDays"></div>
+      </div>
+      <div>
+        <div class="step-label"><span>选择新时段</span></div>
+        <div class="slot-grid tabular" id="rescheduleSlots"></div>
+      </div>
+      <div class="feedback-bar error" id="rescheduleError"></div>
+      <button type="button" class="submit-btn" id="confirmRescheduleBtn">确认改期并更新席位</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const SERVICES = [
+        {
+          id: "singing-bowl",
+          tag: "声音共振",
+          name: "颂钵静心调理",
+          duration: "60min",
+          price: 320,
+          desc: "由认证音疗师以尼泊尔手工七金属颂钵引导深层放松，搭配白茶清饮，缓解久坐焦虑与浅眠。"
+        },
+        {
+          id: "aroma-blend",
+          tag: "嗅觉定制",
+          name: "一对一空间香氛定制",
+          duration: "75min",
+          price: 420,
+          desc: "品闻 24 款木质、草本与柑橘单方精油，调配一瓶 30ml 专属家居喷雾并享院落茶歇。"
+        },
+        {
+          id: "duo-tea",
+          tag: "双人静休",
+          name: "双人茶席静休",
+          duration: "90min",
+          price: 480,
+          desc: "独享二号洞石窗景茶室，品鉴两款时令炭焙乌龙与手作低糖和菓子，静享不受打扰的对谈。"
+        },
+        {
+          id: "deep-therapy",
+          tag: "深层舒缓",
+          name: "私享深度理疗",
+          duration: "90min",
+          price: 560,
+          desc: "结合温热玄武岩热敷与慢节奏经络按压，深度释放肩颈与下背部紧绷，含餐前暖姜饮。"
+        }
+      ];
+
+      const TIME_SLOTS = ["10:00", "11:30", "14:00", "15:30", "17:00", "19:00"];
+      const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+      // Build 7 consecutive calendar days starting from a clean anchored date
+      const baseDate = new Date();
+      const DAYS = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + i);
+        const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+        const label = (d.getMonth() + 1) + "月" + d.getDate() + "日";
+        DAYS.push({
+          key: key,
+          wk: i === 0 ? "今天" : WEEKDAYS[d.getDay()],
+          num: String(d.getDate()).padStart(2, "0"),
+          fullLabel: label + " (" + (i === 0 ? "今天" : WEEKDAYS[d.getDay()]) + ")"
+        });
+      }
+
+      // Pre-booked slots map: key = "YYYY-MM-DD|HH:MM" -> reason ("full" or bookingId)
+      const occupied = new Map();
+      // Seed realistic busy slots across the 7 days
+      occupied.set(DAYS[0].key + "|10:00", "preset");
+      occupied.set(DAYS[0].key + "|14:00", "preset");
+      occupied.set(DAYS[1].key + "|11:30", "preset");
+      occupied.set(DAYS[1].key + "|17:00", "preset");
+      occupied.set(DAYS[2].key + "|15:30", "preset");
+      occupied.set(DAYS[3].key + "|10:00", "preset");
+      occupied.set(DAYS[3].key + "|19:00", "preset");
+      occupied.set(DAYS[4].key + "|14:00", "preset");
+      occupied.set(DAYS[5].key + "|11:30", "preset");
+      occupied.set(DAYS[6].key + "|15:30", "preset");
+
+      let bookingSeq = 842;
+      const bookings = [
+        {
+          id: "QM-2026-0842",
+          serviceId: "duo-tea",
+          serviceName: "双人茶席静休",
+          duration: "90min",
+          price: 480,
+          dayKey: DAYS[1].key,
+          dayLabel: DAYS[1].fullLabel,
+          slot: "15:30",
+          guestName: "苏清晏",
+          guestPhone: "139 1820 4419",
+          note: "偏好清香型凤凰单丛",
+          status: "confirmed"
+        }
+      ];
+      occupied.set(DAYS[1].key + "|15:30", "QM-2026-0842");
+
+      let selectedServiceId = SERVICES[0].id;
+      let selectedDayKey = DAYS[0].key;
+      let selectedSlot = "";
+      let pendingCancelId = null;
+
+      // Reschedule state
+      let rescheduleBookingId = null;
+      let rescheduleDayKey = DAYS[0].key;
+      let rescheduleSlot = "";
+
+      function getService(id) {
+        return SERVICES.find(function (s) { return s.id === id; }) || SERVICES[0];
+      }
+
+      function getDay(key) {
+        return DAYS.find(function (d) { return d.key === key; }) || DAYS[0];
+      }
+
+      function getFirstAvailableSlot(dayKey) {
+        for (let i = 0; i < TIME_SLOTS.length; i++) {
+          if (!occupied.has(dayKey + "|" + TIME_SLOTS[i])) {
+            return TIME_SLOTS[i];
+          }
+        }
+        return "";
+      }
+
+      function countAvailable(dayKey) {
+        return TIME_SLOTS.filter(function (slot) {
+          return !occupied.has(dayKey + "|" + slot);
+        }).length;
+      }
+
+      selectedSlot = getFirstAvailableSlot(selectedDayKey);
+
+      function renderServices() {
+        const container = document.getElementById("serviceSelector");
+        container.innerHTML = SERVICES.map(function (s) {
+          const active = s.id === selectedServiceId;
+          return (
+            '<button type="button" class="service-opt' + (active ? " active" : "") + '" data-service="' + s.id + '">' +
+              '<div class="s-name">' + s.name + "</div>" +
+              '<div class="s-meta tabular"><span>' + s.duration + "</span><strong>¥" + s.price + "</strong></div>" +
+            "</button>"
+          );
+        }).join("");
+
+        const cur = getService(selectedServiceId);
+        document.getElementById("selectedServiceSummary").textContent = cur.duration + " · ¥" + cur.price;
+        document.getElementById("confirmBookingBtn").textContent = "确认预约 · ¥" + cur.price;
+      }
+
+      function renderCatalogue() {
+        const grid = document.getElementById("catalogueGrid");
+        grid.innerHTML = SERVICES.map(function (s) {
+          return (
+            '<article class="cat-card">' +
+              "<div>" +
+                '<div class="cat-tag">' + s.tag + "</div>" +
+                '<h3 class="cat-name">' + s.name + "</h3>" +
+                '<p class="cat-desc">' + s.desc + "</p>" +
+              "</div>" +
+              '<div class="cat-foot">' +
+                '<div class="tabular"><span class="cat-price">¥' + s.price + '</span> <span class="cat-dur">/ ' + s.duration + "</span></div>" +
+                '<button type="button" class="btn-outline" data-pick-service="' + s.id + '">预约此项</button>' +
+              "</div>" +
+            "</article>"
+          );
+        }).join("");
+      }
+
+      function renderDays() {
+        const strip = document.getElementById("dayStrip");
+        strip.innerHTML = DAYS.map(function (d) {
+          const active = d.key === selectedDayKey;
+          return (
+            '<button type="button" class="day-btn' + (active ? " active" : "") + '" data-day="' + d.key + '">' +
+              '<span class="day-wk">' + d.wk + "</span>" +
+              '<span class="day-num">' + d.num + "</span>" +
+            "</button>"
+          );
+        }).join("");
+
+        const curDay = getDay(selectedDayKey);
+        document.getElementById("selectedDateSummary").textContent = curDay.fullLabel;
+        const avail = countAvailable(selectedDayKey);
+        document.getElementById("slotsRemainingBadge").textContent = curDay.wk + "余 " + avail + " 席";
+      }
+
+      function renderSlots() {
+        const grid = document.getElementById("slotGrid");
+        if (selectedSlot && occupied.has(selectedDayKey + "|" + selectedSlot)) {
+          selectedSlot = getFirstAvailableSlot(selectedDayKey);
+        }
+
+        grid.innerHTML = TIME_SLOTS.map(function (slot) {
+          const isFull = occupied.has(selectedDayKey + "|" + slot);
+          const isActive = !isFull && slot === selectedSlot;
+          return (
+            '<button type="button" class="slot-btn' + (isActive ? " active" : "") + '" data-slot="' + slot + '"' + (isFull ? " disabled" : "") + ">" +
+              "<span>" + slot + "</span>" +
+              (isFull ? '<span class="slot-full-tag">已满</span>' : "") +
+            "</button>"
+          );
+        }).join("");
+
+        document.getElementById("selectedSlotSummary").textContent = selectedSlot
+          ? "已选 " + selectedSlot
+          : "当日已约满，请切换日期";
+      }
+
+      function renderBookings() {
+        const list = document.getElementById("bookingsList");
+        const activeCount = bookings.filter(function (b) { return b.status === "confirmed"; }).length;
+        document.getElementById("headerBookingCount").textContent = String(activeCount);
+
+        if (bookings.length === 0) {
+          list.innerHTML = '<div style="color:var(--muted);font-size:14px;">暂无预约记录，请在上方预约面板选择时段。</div>';
+          return;
+        }
+
+        list.innerHTML = bookings.map(function (b) {
+          const cancelled = b.status === "cancelled";
+          const confirmingCancel = pendingCancelId === b.id;
+          return (
+            '<article class="booking-card' + (cancelled ? " is-cancelled" : "") + '">' +
+              '<div class="bc-top">' +
+                "<div>" +
+                  '<div class="bc-code tabular">预约编号 · ' + b.id + "</div>" +
+                  '<h3 class="bc-title">' + b.serviceName + "</h3>" +
+                "</div>" +
+                '<span class="status-chip' + (cancelled ? " cancelled" : "") + '">' + (cancelled ? "已取消 · 时段已释放" : "已确认席位") + "</span>" +
+              "</div>" +
+              '<div class="bc-meta tabular">' +
+                "<div><span>到访日期</span><strong>" + b.dayLabel + "</strong></div>" +
+                "<div><span>预约时段</span><strong>" + b.slot + " (" + b.duration + ")</strong></div>" +
+                "<div><span>预约人</span><strong>" + b.guestName + "</strong></div>" +
+                "<div><span>费用</span><strong>¥" + b.price + "</strong></div>" +
+                '<div style="grid-column:1 / -1;"><span>联系电话</span>' + b.guestPhone + (b.note ? " · 备注：" + b.note : "") + "</div>" +
+              "</div>" +
+              '<div class="bc-actions">' +
+                (cancelled
+                  ? '<span style="font-size:12px;color:var(--muted);">该时段已恢复开放，如需体验可重新预约。</span>'
+                  : (confirmingCancel
+                      ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                          '<span style="font-size:12px;color:var(--danger);font-weight:700;">确认取消并释放 ' + b.slot + ' 时段？</span>' +
+                          '<button type="button" class="btn-ghost-danger" data-confirm-cancel="' + b.id + '">确认取消</button>' +
+                          '<button type="button" class="btn-outline" data-abort-cancel="' + b.id + '">保留预约</button>' +
+                        "</div>"
+                      : '<div style="display:flex;gap:10px;">' +
+                          '<button type="button" class="btn-outline" data-reschedule="' + b.id + '">一键改期</button>' +
+                          '<button type="button" class="btn-ghost-danger" data-ask-cancel="' + b.id + '">取消预约</button>' +
+                        "</div>" +
+                        '<span style="font-size:12px;color:var(--muted);">安福路 288 弄 7 号院落</span>')) +
+              "</div>" +
+            "</article>"
+          );
+        }).join("");
+      }
+
+      // Event Listeners: Booking Panel
+      document.getElementById("serviceSelector").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-service]");
+        if (!btn) return;
+        selectedServiceId = btn.getAttribute("data-service");
+        renderServices();
+      });
+
+      document.getElementById("catalogueGrid").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-pick-service]");
+        if (!btn) return;
+        selectedServiceId = btn.getAttribute("data-pick-service");
+        renderServices();
+        document.getElementById("booking").scrollIntoView({ behavior: "smooth" });
+      });
+
+      document.getElementById("dayStrip").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-day]");
+        if (!btn) return;
+        selectedDayKey = btn.getAttribute("data-day");
+        selectedSlot = getFirstAvailableSlot(selectedDayKey);
+        renderDays();
+        renderSlots();
+      });
+
+      document.getElementById("slotGrid").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-slot]");
+        if (!btn || btn.disabled) return;
+        selectedSlot = btn.getAttribute("data-slot");
+        renderSlots();
+      });
+
+      document.getElementById("bookingForm").addEventListener("submit", function (e) {
+        e.preventDefault();
+        const feedback = document.getElementById("bookingFeedback");
+        const name = document.getElementById("guestName").value.trim();
+        const phone = document.getElementById("guestPhone").value.trim();
+        const note = document.getElementById("guestNote").value.trim();
+
+        if (!selectedSlot) {
+          feedback.className = "feedback-bar error";
+          feedback.textContent = "当日时段已满，请先切换其他可用日期。";
+          return;
+        }
+        if (!name || phone.length < 7) {
+          feedback.className = "feedback-bar error";
+          feedback.textContent = "请填写预约人姓名与有效联系电话。";
+          return;
+        }
+
+        const slotKey = selectedDayKey + "|" + selectedSlot;
+        if (occupied.has(slotKey)) {
+          feedback.className = "feedback-bar error";
+          feedback.textContent = "该时段刚刚被预约，请选择其他时段。";
+          renderSlots();
+          return;
+        }
+
+        bookingSeq += 1;
+        const id = "QM-2026-" + String(bookingSeq).padStart(4, "0");
+        const srv = getService(selectedServiceId);
+        const day = getDay(selectedDayKey);
+
+        occupied.set(slotKey, id);
+        bookings.unshift({
+          id: id,
+          serviceId: srv.id,
+          serviceName: srv.name,
+          duration: srv.duration,
+          price: srv.price,
+          dayKey: day.key,
+          dayLabel: day.fullLabel,
+          slot: selectedSlot,
+          guestName: name,
+          guestPhone: phone,
+          note: note,
+          status: "confirmed"
+        });
+
+        feedback.className = "feedback-bar success";
+        feedback.textContent = "预约成功！编号 " + id + " 已写入下方「我的预约清单」。";
+        document.getElementById("guestName").value = "";
+        document.getElementById("guestPhone").value = "";
+        document.getElementById("guestNote").value = "";
+
+        selectedSlot = getFirstAvailableSlot(selectedDayKey);
+        renderDays();
+        renderSlots();
+        renderBookings();
+      });
+
+      // Bookings List Actions: Cancel & Reschedule
+      document.getElementById("bookingsList").addEventListener("click", function (e) {
+        const askCancel = e.target.closest("[data-ask-cancel]");
+        if (askCancel) {
+          pendingCancelId = askCancel.getAttribute("data-ask-cancel");
+          renderBookings();
+          return;
+        }
+        const abortCancel = e.target.closest("[data-abort-cancel]");
+        if (abortCancel) {
+          pendingCancelId = null;
+          renderBookings();
+          return;
+        }
+        const confirmCancel = e.target.closest("[data-confirm-cancel]");
+        if (confirmCancel) {
+          const id = confirmCancel.getAttribute("data-confirm-cancel");
+          const item = bookings.find(function (b) { return b.id === id; });
+          if (item && item.status === "confirmed") {
+            item.status = "cancelled";
+            occupied.delete(item.dayKey + "|" + item.slot);
+          }
+          pendingCancelId = null;
+          renderDays();
+          renderSlots();
+          renderBookings();
+          return;
+        }
+        const resch = e.target.closest("[data-reschedule]");
+        if (resch) {
+          openReschedule(resch.getAttribute("data-reschedule"));
+        }
+      });
+
+      // Reschedule Modal Logic
+      const resModal = document.getElementById("rescheduleModal");
+
+      function renderReschedulePicker() {
+        const dWrap = document.getElementById("rescheduleDays");
+        dWrap.innerHTML = DAYS.map(function (d) {
+          const active = d.key === rescheduleDayKey;
+          return (
+            '<button type="button" class="day-btn' + (active ? " active" : "") + '" data-rday="' + d.key + '">' +
+              '<span class="day-wk">' + d.wk + "</span>" +
+              '<span class="day-num">' + d.num + "</span>" +
+            "</button>"
+          );
+        }).join("");
+
+        const sWrap = document.getElementById("rescheduleSlots");
+        sWrap.innerHTML = TIME_SLOTS.map(function (slot) {
+          const owner = occupied.get(rescheduleDayKey + "|" + slot);
+          const isFull = Boolean(owner && owner !== rescheduleBookingId);
+          const isActive = !isFull && slot === rescheduleSlot;
+          return (
+            '<button type="button" class="slot-btn' + (isActive ? " active" : "") + '" data-rslot="' + slot + '"' + (isFull ? " disabled" : "") + ">" +
+              "<span>" + slot + "</span>" +
+              (isFull ? '<span class="slot-full-tag">已满</span>' : "") +
+            "</button>"
+          );
+        }).join("");
+      }
+
+      function openReschedule(id) {
+        const item = bookings.find(function (b) { return b.id === id; });
+        if (!item) return;
+        rescheduleBookingId = id;
+        rescheduleDayKey = item.dayKey;
+        rescheduleSlot = item.slot;
+        document.getElementById("rescheduleInfo").textContent =
+          item.serviceName + "（" + item.id + "）当前时段：" + item.dayLabel + " " + item.slot;
+        document.getElementById("rescheduleError").textContent = "";
+        renderReschedulePicker();
+        resModal.classList.add("open");
+      }
+
+      document.getElementById("closeRescheduleBtn").addEventListener("click", function () {
+        resModal.classList.remove("open");
+      });
+      resModal.addEventListener("click", function (e) {
+        if (e.target === resModal) resModal.classList.remove("open");
+      });
+
+      document.getElementById("rescheduleDays").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-rday]");
+        if (!btn) return;
+        rescheduleDayKey = btn.getAttribute("data-rday");
+        rescheduleSlot = "";
+        for (let i = 0; i < TIME_SLOTS.length; i++) {
+          const owner = occupied.get(rescheduleDayKey + "|" + TIME_SLOTS[i]);
+          if (!owner || owner === rescheduleBookingId) {
+            rescheduleSlot = TIME_SLOTS[i];
+            break;
+          }
+        }
+        renderReschedulePicker();
+      });
+
+      document.getElementById("rescheduleSlots").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-rslot]");
+        if (!btn || btn.disabled) return;
+        rescheduleSlot = btn.getAttribute("data-rslot");
+        renderReschedulePicker();
+      });
+
+      document.getElementById("confirmRescheduleBtn").addEventListener("click", function () {
+        const err = document.getElementById("rescheduleError");
+        if (!rescheduleSlot) {
+          err.textContent = "请选择一个可用时段。";
+          return;
+        }
+        const item = bookings.find(function (b) { return b.id === rescheduleBookingId; });
+        if (!item) return;
+        occupied.delete(item.dayKey + "|" + item.slot);
+        item.dayKey = rescheduleDayKey;
+        item.dayLabel = getDay(rescheduleDayKey).fullLabel;
+        item.slot = rescheduleSlot;
+        occupied.set(item.dayKey + "|" + item.slot, item.id);
+
+        resModal.classList.remove("open");
+        renderDays();
+        renderSlots();
+        renderBookings();
+      });
+
+      renderServices();
+      renderCatalogue();
+      renderDays();
+      renderSlots();
+      renderBookings();
+    })();
+  </script>
+</body>
+</html>

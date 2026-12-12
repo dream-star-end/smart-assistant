@@ -1,0 +1,1412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>林屿 · LIN YU VISUAL ARCHIVE — 光影视觉作品集</title>
+  <style>
+    :root {
+      --bg: #0C0D0F;
+      --surface: #16181D;
+      --surface-elevated: #1E2128;
+      --ink: #F3F1EC;
+      --ink-muted: #C2C0BA;
+      --mono-gray: #9A9EA8;
+      --vermilion: #E0523C;
+      --vermilion-deep: #C63E2A;
+      --line: rgba(243, 241, 236, 0.12);
+      --line-strong: rgba(243, 241, 236, 0.24);
+      --font-serif: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    button, input, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      background: none;
+      border: none;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1368px;
+      margin: 0 auto;
+      padding: 0 36px;
+    }
+
+    /* Minimalist Museum Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(12, 13, 15, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar-inner {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .identity {
+      display: flex;
+      align-items: baseline;
+      gap: 16px;
+    }
+
+    .identity-name {
+      font-family: var(--font-serif);
+      font-size: 1.12rem;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+    }
+
+    .identity-loc {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.14em;
+      color: var(--mono-gray);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+    }
+
+    .top-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      letter-spacing: 0.1em;
+      color: var(--mono-gray);
+    }
+
+    .top-links a:hover {
+      color: var(--ink);
+    }
+
+    .inquire-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 18px;
+      border: 1px solid var(--vermilion);
+      color: var(--ink);
+      font-size: 0.84rem;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      transition: background 0.2s ease;
+    }
+
+    .inquire-btn:hover {
+      background: var(--vermilion-deep);
+      border-color: var(--vermilion-deep);
+    }
+
+    .rec-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--vermilion);
+    }
+
+    /* Hero — Awwwards Monograph Cover crafted for 1440x900 */
+    .hero {
+      padding: 26px 0 34px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero-top-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 32px;
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+    }
+
+    .hero-meta-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.18em;
+      color: var(--vermilion);
+      margin-bottom: 10px;
+    }
+
+    .hero-display {
+      font-family: var(--font-serif);
+      font-size: clamp(2.8rem, 4.9vw, 4.75rem);
+      font-weight: 600;
+      line-height: 1.08;
+      letter-spacing: 0.02em;
+      color: var(--ink);
+    }
+
+    .hero-side-note {
+      max-width: 360px;
+      text-align: right;
+    }
+
+    .hero-side-note p {
+      font-size: 0.9rem;
+      color: var(--ink-muted);
+      line-height: 1.7;
+      margin-bottom: 10px;
+    }
+
+    .hero-exif-line {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.12em;
+      color: var(--mono-gray);
+    }
+
+    /* Widescreen Cinema Hero Plate */
+    .hero-plate-wrap {
+      position: relative;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      padding: 10px;
+      margin-bottom: 18px;
+    }
+
+    .hero-plate {
+      position: relative;
+      height: 492px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .hero-plate img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center;
+      transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .hero-plate:hover img {
+      transform: scale(1.025);
+    }
+
+    .hero-plate-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(12, 13, 15, 0.08) 0%, rgba(12, 13, 15, 0) 55%, rgba(12, 13, 15, 0.65) 100%);
+      pointer-events: none;
+    }
+
+    .hero-plate-bar {
+      position: absolute;
+      left: 20px;
+      right: 20px;
+      bottom: 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.12em;
+      color: var(--ink);
+    }
+
+    .plate-open-hint {
+      padding: 6px 14px;
+      background: rgba(12, 13, 15, 0.78);
+      border: 1px solid var(--line-strong);
+      color: var(--ink);
+    }
+
+    /* Project Index 01 - 06 inside the fold */
+    .index-strip {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      border-top: 1px solid var(--line);
+      border-left: 1px solid var(--line);
+    }
+
+    .index-item {
+      border-right: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      padding: 13px 14px;
+      text-align: left;
+      background: var(--bg);
+      transition: background 0.2s ease;
+    }
+
+    .index-item:hover {
+      background: var(--surface);
+    }
+
+    .index-num {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.12em;
+      color: var(--vermilion);
+      margin-bottom: 4px;
+    }
+
+    .index-title {
+      font-family: var(--font-serif);
+      font-size: 0.92rem;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Archive Gallery */
+    .archive-section {
+      padding: 84px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .archive-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 24px;
+      margin-bottom: 40px;
+      flex-wrap: wrap;
+    }
+
+    .section-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.18em;
+      color: var(--vermilion);
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-family: var(--font-serif);
+      font-size: clamp(1.9rem, 2.8vw, 2.6rem);
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .filter-pill {
+      padding: 8px 18px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--mono-gray);
+      font-size: 0.84rem;
+      transition: all 0.2s ease;
+    }
+
+    .filter-pill:hover {
+      border-color: var(--line-strong);
+      color: var(--ink);
+    }
+
+    .filter-pill.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--bg);
+      font-weight: 600;
+    }
+
+    /* Staggered Editorial Monograph Grid */
+    .monograph-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 28px;
+      align-items: start;
+    }
+
+    .work-card {
+      grid-column: span 6;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      padding: 14px;
+      cursor: pointer;
+      transition: border-color 0.25s ease, transform 0.25s ease;
+    }
+
+    .work-card.span-7 { grid-column: span 7; }
+    .work-card.span-5 { grid-column: span 5; }
+    .work-card.offset-top { margin-top: 36px; }
+
+    .work-card:hover {
+      border-color: var(--line-strong);
+      transform: translateY(-3px);
+    }
+
+    .work-frame {
+      position: relative;
+      overflow: hidden;
+      background: #08090B;
+      aspect-ratio: 16 / 10;
+      margin-bottom: 14px;
+    }
+
+    .work-card.span-5 .work-frame {
+      aspect-ratio: 4 / 3;
+    }
+
+    .work-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .work-card:hover .work-frame img {
+      transform: scale(1.04);
+    }
+
+    .film-mark {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 3px 9px;
+      background: rgba(12, 13, 15, 0.82);
+      border: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.12em;
+      color: var(--ink);
+    }
+
+    .work-meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 6px;
+    }
+
+    .work-title {
+      font-family: var(--font-serif);
+      font-size: 1.24rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .work-year {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--vermilion);
+    }
+
+    .work-sub {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--mono-gray);
+      padding-top: 10px;
+      border-top: 1px solid var(--line);
+      margin-top: 10px;
+    }
+
+    /* Statement & Exhibition Ledger */
+    .statement-section {
+      padding: 84px 0;
+    }
+
+    .statement-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+      gap: 64px;
+      align-items: start;
+    }
+
+    .statement-copy {
+      font-family: var(--font-serif);
+      font-size: 1.32rem;
+      line-height: 1.85;
+      color: var(--ink);
+      margin: 16px 0 24px;
+    }
+
+    .statement-note {
+      font-size: 0.92rem;
+      color: var(--ink-muted);
+      line-height: 1.8;
+      margin-bottom: 28px;
+    }
+
+    .ledger {
+      border-top: 1px solid var(--line);
+    }
+
+    .ledger-row {
+      display: grid;
+      grid-template-columns: 76px 1fr auto;
+      gap: 18px;
+      padding: 18px 0;
+      border-bottom: 1px solid var(--line);
+      align-items: baseline;
+    }
+
+    .ledger-year {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--vermilion);
+    }
+
+    .ledger-title {
+      font-size: 0.96rem;
+      color: var(--ink);
+    }
+
+    .ledger-place {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--mono-gray);
+    }
+
+    .site-footer {
+      padding: 28px 0 44px;
+      border-top: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--mono-gray);
+    }
+
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    /* Fullscreen Lightbox Viewer */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(8, 9, 11, 0.96);
+      backdrop-filter: blur(10px);
+      display: none;
+      flex-direction: column;
+      padding: 24px 32px;
+    }
+
+    .lightbox.open {
+      display: flex;
+    }
+
+    .lb-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--mono-gray);
+    }
+
+    .lb-close {
+      padding: 6px 14px;
+      border: 1px solid var(--line-strong);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+    }
+
+    .lb-close:hover {
+      background: var(--vermilion-deep);
+      border-color: var(--vermilion-deep);
+    }
+
+    .lb-stage {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(0, 0.75fr);
+      gap: 32px;
+      padding: 24px 0;
+      align-items: center;
+    }
+
+    .lb-img-frame {
+      height: 100%;
+      max-height: 68vh;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .lb-img-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .lb-info {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      overflow-y: auto;
+      max-height: 68vh;
+    }
+
+    .lb-title {
+      font-family: var(--font-serif);
+      font-size: 1.75rem;
+      color: var(--ink);
+    }
+
+    .lb-note {
+      font-size: 0.92rem;
+      line-height: 1.85;
+      color: var(--ink-muted);
+    }
+
+    .exif-box {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      padding: 16px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .exif-k {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      letter-spacing: 0.12em;
+      color: var(--mono-gray);
+      margin-bottom: 3px;
+    }
+
+    .exif-v {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--ink);
+    }
+
+    .lb-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+    }
+
+    .lb-nav-btn {
+      padding: 9px 18px;
+      border: 1px solid var(--line-strong);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      transition: background 0.2s ease;
+    }
+
+    .lb-nav-btn:hover {
+      background: var(--surface-elevated);
+    }
+
+    /* Commission Inquiry Drawer */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 85;
+      background: rgba(0, 0, 0, 0.65);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .drawer-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 95;
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border-left: 1px solid var(--line-strong);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .drawer.open {
+      transform: translateX(0);
+    }
+
+    .drawer-head {
+      padding: 22px 24px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 24px;
+    }
+
+    .form-block {
+      margin-bottom: 18px;
+    }
+
+    .form-label {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.14em;
+      color: var(--mono-gray);
+      margin-bottom: 8px;
+    }
+
+    .chip-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip-btn {
+      padding: 8px 13px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      color: var(--ink-muted);
+      font-size: 0.82rem;
+      transition: all 0.2s ease;
+    }
+
+    .chip-btn.active {
+      background: var(--vermilion-deep);
+      border-color: var(--vermilion-deep);
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .dark-input, .dark-textarea {
+      width: 100%;
+      padding: 11px 13px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 0.88rem;
+    }
+
+    .dark-input:focus, .dark-textarea:focus {
+      outline: none;
+      border-color: var(--vermilion);
+    }
+
+    .submit-vermilion {
+      width: 100%;
+      padding: 13px 20px;
+      background: var(--vermilion-deep);
+      color: var(--ink);
+      font-size: 0.92rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      transition: background 0.2s ease;
+    }
+
+    .submit-vermilion:hover {
+      background: var(--vermilion);
+    }
+
+    .receipt-box {
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      padding: 24px;
+    }
+
+    .receipt-ref {
+      font-family: var(--font-mono);
+      font-size: 1.55rem;
+      color: var(--vermilion);
+      margin: 12px 0 18px;
+      letter-spacing: 0.08em;
+    }
+
+    .receipt-line {
+      display: flex;
+      justify-content: space-between;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 0.84rem;
+      gap: 12px;
+    }
+
+    @media (max-width: 1080px) {
+      .index-strip {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .hero-plate {
+        height: 400px;
+      }
+      .lb-stage {
+        grid-template-columns: 1fr;
+      }
+      .lb-img-frame {
+        max-height: 42vh;
+      }
+      .statement-grid {
+        grid-template-columns: 1fr;
+        gap: 36px;
+      }
+    }
+
+    @media (max-width: 780px) {
+      .container {
+        padding: 0 20px;
+      }
+      .top-links, .identity-loc {
+        display: none;
+      }
+      .hero-side-note {
+        text-align: left;
+      }
+      .hero-plate {
+        height: 290px;
+      }
+      .hero-plate-bar {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .index-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .monograph-grid {
+        grid-template-columns: 1fr;
+      }
+      .work-card, .work-card.span-7, .work-card.span-5 {
+        grid-column: span 1;
+      }
+      .work-card.offset-top {
+        margin-top: 0;
+      }
+      .lightbox {
+        padding: 16px;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .hero-display {
+        font-size: 2.35rem;
+      }
+      .archive-section, .statement-section {
+        padding: 54px 0;
+      }
+      .ledger-row {
+        grid-template-columns: 60px 1fr;
+      }
+      .ledger-place {
+        grid-column: 2;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="identity">
+        <span class="identity-name">林屿 · LIN YU</span>
+        <span class="identity-loc tabular">SHANGHAI / KYOTO · 31°13'N</span>
+      </a>
+
+      <div class="topbar-right">
+        <nav class="top-links" aria-label="主导航">
+          <a href="#archive">ARCHIVE · 作品画廊</a>
+          <a href="#statement">MONOGRAPH · 展览与自述</a>
+        </nav>
+        <button type="button" class="inquire-btn" id="openInquiryBtn">
+          <span class="rec-dot" aria-hidden="true"></span>
+          <span>预约合作</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top-row">
+          <div>
+            <p class="hero-meta-kicker tabular">MONOGRAPH ARCHIVE · VOL. IV · 2019–2026</p>
+            <h1 class="hero-display">光影的建筑语法</h1>
+          </div>
+          <div class="hero-side-note">
+            <p>建筑空间与胶片纪实摄影师。以中画幅与 35mm 凝视混凝土、雨夜街巷与器物表面的静默明暗。</p>
+            <span class="hero-exif-line tabular">SELECTED PLATES 01—06 · CLICK ANY FRAME FOR EXIF LIGHTBOX</span>
+          </div>
+        </div>
+
+        <div class="hero-plate-wrap">
+          <div class="hero-plate" id="heroPlateTrigger" role="button" tabindex="0" aria-label="在全屏暗房查看器中打开代表作清水美术馆">
+            <img src="./hero.webp" alt="极简清水混凝土美术馆几何光影与日落暖光">
+            <div class="hero-plate-overlay"></div>
+            <div class="hero-plate-bar">
+              <span class="tabular">PLATE 01 / 06 — 西岸清水美术馆 · 夕照回廊</span>
+              <span class="plate-open-hint">进入暗房全屏查看 [EXIF]</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="index-strip" id="heroIndexStrip" aria-label="精选项目索引"></div>
+      </div>
+    </section>
+
+    <section class="archive-section" id="archive">
+      <div class="container">
+        <div class="archive-head">
+          <div>
+            <p class="section-kicker">SELECTED WORKS · 影像档案</p>
+            <h2 class="section-title">暗房印相与空间纪实</h2>
+          </div>
+
+          <div class="filter-pills" role="tablist" aria-label="作品类别筛选">
+            <button type="button" class="filter-pill active" data-cat="全部" role="tab" aria-selected="true">全部 (06)</button>
+            <button type="button" class="filter-pill" data-cat="建筑空间" role="tab" aria-selected="false">建筑空间 (02)</button>
+            <button type="button" class="filter-pill" data-cat="影像纪实" role="tab" aria-selected="false">影像纪实 (02)</button>
+            <button type="button" class="filter-pill" data-cat="品牌视觉" role="tab" aria-selected="false">品牌视觉 (02)</button>
+          </div>
+        </div>
+
+        <div class="monograph-grid" id="worksGrid"></div>
+      </div>
+    </section>
+
+    <section class="statement-section" id="statement">
+      <div class="container statement-grid">
+        <div>
+          <p class="section-kicker">ARTIST STATEMENT · 创作自述</p>
+          <p class="statement-copy">
+            “摄影不是填满画框，而是等待光线在墙面或石板上退去多余的喧嚣，只留下结构的骨相与时间的余温。”
+          </p>
+          <p class="statement-note">
+            林屿常驻上海与京都，长期受邀为美术馆建筑、独立器物品牌与人文杂志创作视觉年鉴。坚持在自然光窗与蓝调时刻拍摄，全部商业委托皆提供中画幅数码原片与手工银盐收藏版画选项。
+          </p>
+          <button type="button" class="inquire-btn" id="statementInquiryBtn">
+            <span class="rec-dot" aria-hidden="true"></span>
+            <span>发起项目档期预约</span>
+          </button>
+        </div>
+
+        <div>
+          <p class="section-kicker">EXHIBITIONS &amp; COMMISSIONS · 展览与委托年表</p>
+          <div class="ledger">
+            <div class="ledger-row">
+              <span class="ledger-year tabular">2026</span>
+              <span class="ledger-title">《静默斜面》混凝土建筑光影个展</span>
+              <span class="ledger-place">SHANGHAI · 西岸</span>
+            </div>
+            <div class="ledger-row">
+              <span class="ledger-year tabular">2025</span>
+              <span class="ledger-title">京都祇园雨季 35mm 胶片画册《夜灯录》</span>
+              <span class="ledger-place">KYOTO · 惠文社</span>
+            </div>
+            <div class="ledger-row">
+              <span class="ledger-year tabular">2024</span>
+              <span class="ledger-title">素物集 · 秋季器物年鉴视觉指导与静物摄影</span>
+              <span class="ledger-place">SHANGHAI</span>
+            </div>
+            <div class="ledger-row">
+              <span class="ledger-year tabular">2023</span>
+              <span class="ledger-title">直岛与濑户内海美术馆建筑测绘影像计划</span>
+              <span class="ledger-place">KAGAWA · JAPAN</span>
+            </div>
+            <div class="ledger-row">
+              <span class="ledger-year tabular">2021</span>
+              <span class="ledger-title">《蓝调余温》人文摄影群展入选作品</span>
+              <span class="ledger-place">TOKYO · 代官山</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>林屿 · LIN YU VISUAL ARCHIVE — ARCHITECTURAL &amp; DOCUMENTARY PHOTOGRAPHY</span>
+      <span class="tabular">SHANGHAI / KYOTO · ARCHIVE VOL. IV</span>
+    </div>
+  </footer>
+
+  <!-- Fullscreen Darkroom Lightbox Viewer -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lbTitle">
+    <div class="lb-top">
+      <span class="tabular" id="lbCounter">PLATE 01 / 06 · FRAME 01A</span>
+      <button type="button" class="lb-close" id="lbCloseBtn">关闭 ESC ×</button>
+    </div>
+
+    <div class="lb-stage">
+      <div class="lb-img-frame">
+        <img id="lbImg" src="./hero.webp" alt="">
+      </div>
+
+      <div class="lb-info">
+        <div>
+          <p class="section-kicker" id="lbCategory">建筑空间 · 2026</p>
+          <h2 class="lb-title" id="lbTitle"></h2>
+        </div>
+
+        <p class="lb-note" id="lbNote"></p>
+
+        <div class="exif-box" id="lbExif"></div>
+      </div>
+    </div>
+
+    <div class="lb-bottom">
+      <button type="button" class="lb-nav-btn" id="lbPrevBtn">← 上一张</button>
+      <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--mono-gray);">支持键盘 ← / → 切换 · ESC 退出</span>
+      <button type="button" class="lb-nav-btn" id="lbNextBtn">下一张 →</button>
+    </div>
+  </div>
+
+  <!-- Commission Inquiry Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="inquiryDrawer" role="dialog" aria-modal="true" aria-labelledby="inquiryTitle">
+    <div class="drawer-head">
+      <div>
+        <p class="section-kicker" style="margin-bottom:4px;">COMMISSION &amp; BOOKING</p>
+        <h2 style="font-family:var(--font-serif);font-size:1.25rem;" id="inquiryTitle">预约视觉合作</h2>
+      </div>
+      <button type="button" class="lb-close" id="closeInquiryBtn" aria-label="关闭预约抽屉">×</button>
+    </div>
+
+    <div class="drawer-body" id="inquiryDrawerBody">
+      <form id="inquiryForm" novalidate>
+        <div class="form-block">
+          <span class="form-label">01 / PROJECT TYPE · 项目类型</span>
+          <div class="chip-group" data-group="projectType">
+            <button type="button" class="chip-btn active" data-val="建筑空间摄影">建筑空间摄影</button>
+            <button type="button" class="chip-btn" data-val="品牌视觉年鉴">品牌视觉年鉴</button>
+            <button type="button" class="chip-btn" data-val="人文影像纪实">人文影像纪实</button>
+            <button type="button" class="chip-btn" data-val="限量版画收藏">限量版画收藏</button>
+          </div>
+        </div>
+
+        <div class="form-block">
+          <span class="form-label">02 / BUDGET RANGE · 预算区间</span>
+          <div class="chip-group" data-group="budget">
+            <button type="button" class="chip-btn" data-val="¥3万 – ¥6万">¥3万 – ¥6万</button>
+            <button type="button" class="chip-btn active" data-val="¥6万 – ¥12万">¥6万 – ¥12万</button>
+            <button type="button" class="chip-btn" data-val="¥12万以上">¥12万以上</button>
+          </div>
+        </div>
+
+        <div class="form-block">
+          <span class="form-label">03 / SCHEDULE · 预期档期</span>
+          <div class="chip-group" data-group="schedule">
+            <button type="button" class="chip-btn active" data-val="2026 Q2（4–6月）">2026 Q2（4–6月）</button>
+            <button type="button" class="chip-btn" data-val="2026 Q3（7–9月）">2026 Q3（7–9月）</button>
+            <button type="button" class="chip-btn" data-val="具体日期待议">具体日期待议</button>
+          </div>
+        </div>
+
+        <div class="form-block">
+          <label class="form-label" for="clientName">04 / CONTACT · 您的姓名与机构</label>
+          <input class="dark-input" id="clientName" type="text" placeholder="例如：周总监 · 某建筑事务所" autocomplete="off">
+        </div>
+
+        <div class="form-block">
+          <label class="form-label" for="clientEmail">05 / EMAIL OR WECHAT · 联系方式</label>
+          <input class="dark-input" id="clientEmail" type="text" placeholder="例如：studio@example.cn 或微信号" autocomplete="off">
+        </div>
+
+        <div class="form-block">
+          <label class="form-label" for="clientBrief">06 / BRIEF · 拍摄地点与简要说明</label>
+          <textarea class="dark-textarea" id="clientBrief" rows="3" placeholder="简述空间/品牌背景、拍摄天数或画册用途"></textarea>
+        </div>
+
+        <p style="font-size:0.8rem;color:var(--vermilion);min-height:18px;margin-bottom:12px;" id="inquiryError" role="alert"></p>
+
+        <button type="submit" class="submit-vermilion">提交合作委托单</button>
+      </form>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      const WORKS = [
+        {
+          id: "w-01",
+          index: "01",
+          frame: "FRAME 01A",
+          title: "西岸清水美术馆 · 夕照回廊",
+          category: "建筑空间",
+          year: "2026",
+          location: "上海 · 徐汇滨江",
+          img: "./hero.webp",
+          pos: "50% 50%",
+          filter: "none",
+          span: "span-7",
+          camera: "Hasselblad 907X 100C",
+          lens: "XCD 28mm f/4 P",
+          exposure: "f/8 · 1/125s · ISO 64",
+          medium: "中画幅数码 · 自然夕照",
+          note: "秋分前夕 16:40，西斜日落沿着天窗切入清水混凝土主厅。等待人群退去后的七分钟内，斜角光束在地面与梁柱之间划出近乎雕塑般的锋利明暗。"
+        },
+        {
+          id: "w-02",
+          index: "02",
+          frame: "FRAME 02B",
+          title: "祇园雨夜 · 纸灯倒影",
+          category: "影像纪实",
+          year: "2025",
+          location: "京都 · 东山区",
+          img: "./feature.webp",
+          pos: "50% 50%",
+          filter: "none",
+          span: "span-5 offset-top",
+          camera: "Leica M11-P",
+          lens: "Summilux-M 35mm f/1.4",
+          exposure: "f/1.4 · 1/60s · ISO 800",
+          medium: "35mm · 蓝调雨夜",
+          note: "骤雨停歇后的石板小巷，深青蓝调天色尚未完全沉入黑夜，檐下微暖的纸灯在湿润路面上拉出一条朱红与琥珀交错的光带。"
+        },
+        {
+          id: "w-03",
+          index: "03",
+          frame: "FRAME 03C",
+          title: "几何天光 · 混凝土结构测绘",
+          category: "建筑空间",
+          year: "2025",
+          location: "日本 · 香川直岛",
+          img: "./hero.webp",
+          pos: "18% 24%",
+          filter: "grayscale(92%) contrast(1.16)",
+          span: "span-5",
+          camera: "Leica Q3 Monochrom",
+          lens: "Summilux 28mm f/1.7",
+          exposure: "f/5.6 · 1/500s · ISO 100",
+          medium: "单色银盐暗房调性",
+          note: "剥离色彩干扰后，模板浇筑留下的细微木纹与螺杆孔洞在强侧光下显现出音乐般的节奏，建筑本身成为承接光线的容器。"
+        },
+        {
+          id: "w-04",
+          index: "04",
+          frame: "FRAME 04D",
+          title: "石板街巷 · 蓝调时刻的独行者",
+          category: "影像纪实",
+          year: "2024",
+          location: "京都 · 先斗町",
+          img: "./feature.webp",
+          pos: "30% 78%",
+          filter: "contrast(1.08) saturate(0.88)",
+          span: "span-7 offset-top",
+          camera: "Leica M6 TTL",
+          lens: "Summicron-M 50mm f/2",
+          exposure: "f/2 · 1/30s · Kodak Portra 800",
+          medium: "135 彩色负片手冲扫描",
+          note: "在木格拉门透出的微光里，潮湿空气放大了每一缕色彩颗粒。保持 50mm 标准视角，以克制距离记录城市入夜前最柔软的二十分钟。"
+        },
+        {
+          id: "w-05",
+          index: "05",
+          frame: "FRAME 05E",
+          title: "光影画册 · 器物与建筑展陈",
+          category: "品牌视觉",
+          year: "2024",
+          location: "上海 · 愚园路展厅",
+          img: "./hero.webp",
+          pos: "82% 68%",
+          filter: "contrast(1.06) brightness(0.95)",
+          span: "span-6",
+          camera: "Hasselblad 907X",
+          lens: "XCD 55mm f/2.5 V",
+          exposure: "f/4 · 1/200s · ISO 100",
+          medium: "商业空间年鉴委托",
+          note: "为独立设计品牌年度专刊打造的建筑化视觉叙事，将自然斜射光引入展陈动线，让空间与品牌气质融为一体。"
+        },
+        {
+          id: "w-06",
+          index: "06",
+          frame: "FRAME 06F",
+          title: "夜色茶寮 · 暖灯与木构氛围志",
+          category: "品牌视觉",
+          year: "2023",
+          location: "京都 · 岚山",
+          img: "./feature.webp",
+          pos: "74% 32%",
+          filter: "contrast(1.12) sepia(0.14)",
+          span: "span-6",
+          camera: "Leica SL2-S",
+          lens: "APO-Summicron 50mm f/2",
+          exposure: "f/2.8 · 1/80s · ISO 640",
+          medium: "旅宿品牌形象档案",
+          note: "以低照度环境光呈现传统木构茶寮的私密质感，放弃人工补光，让纸灯暖辉自然勾勒屋檐与湿润石阶的边界。"
+        }
+      ];
+
+      // Pure in-memory state (sandbox safe)
+      const state = {
+        activeCategory: "全部",
+        lightboxIdx: 0,
+        projectType: "建筑空间摄影",
+        budget: "¥6万 – ¥12万",
+        schedule: "2026 Q2（4–6月）"
+      };
+
+      const heroIndexStrip = document.getElementById("heroIndexStrip");
+      const worksGrid = document.getElementById("worksGrid");
+      const lightbox = document.getElementById("lightbox");
+      const inquiryDrawer = document.getElementById("inquiryDrawer");
+      const drawerBackdrop = document.getElementById("drawerBackdrop");
+      const inquiryDrawerBody = document.getElementById("inquiryDrawerBody");
+
+      function renderHeroIndex() {
+        heroIndexStrip.innerHTML = WORKS.map((w, idx) => `
+          <button type="button" class="index-item" data-open-lb="${idx}">
+            <div class="index-num tabular">
+              <span>${w.index}</span>
+              <span>${w.year}</span>
+            </div>
+            <div class="index-title">${w.title.split(" · ")[0]}</div>
+          </button>
+        `).join("");
+      }
+
+      function renderWorks() {
+        const list = state.activeCategory === "全部"
+          ? WORKS
+          : WORKS.filter((w) => w.category === state.activeCategory);
+
+        worksGrid.innerHTML = list.map((w) => {
+          const fullIdx = WORKS.findIndex((item) => item.id === w.id);
+          return `
+            <article class="work-card ${w.span}" data-open-lb="${fullIdx}" role="button" tabindex="0" aria-label="查看 ${w.title} EXIF 与详情">
+              <div class="work-frame">
+                <img src="${w.img}" alt="${w.title}" style="object-position:${w.pos};filter:${w.filter};">
+                <span class="film-mark tabular">${w.frame}</span>
+              </div>
+              <div class="work-meta-row">
+                <h3 class="work-title">${w.title}</h3>
+                <span class="work-year tabular">${w.index} / ${w.year}</span>
+              </div>
+              <div class="work-sub">
+                <span>${w.category} · ${w.location}</span>
+                <span class="tabular">${w.camera}</span>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      function openLightbox(idx) {
+        state.lightboxIdx = (idx + WORKS.length) % WORKS.length;
+        renderLightbox();
+        lightbox.classList.add("open");
+      }
+
+      function closeLightbox() {
+        lightbox.classList.remove("open");
+      }
+
+      function renderLightbox() {
+        const w = WORKS[state.lightboxIdx];
+        document.getElementById("lbCounter").textContent = "PLATE " + w.index + " / 06 · " + w.frame;
+        const img = document.getElementById("lbImg");
+        img.src = w.img;
+        img.alt = w.title;
+        img.style.objectPosition = w.pos;
+        img.style.filter = w.filter;
+
+        document.getElementById("lbCategory").textContent = w.category + " · " + w.location + " · " + w.year;
+        document.getElementById("lbTitle").textContent = w.title;
+        document.getElementById("lbNote").textContent = w.note;
+        document.getElementById("lbExif").innerHTML = `
+          <div><div class="exif-k">CAMERA BODY</div><div class="exif-v">${w.camera}</div></div>
+          <div><div class="exif-k">LENS FOCAL</div><div class="exif-v">${w.lens}</div></div>
+          <div><div class="exif-k">EXPOSURE</div><div class="exif-v tabular">${w.exposure}</div></div>
+          <div><div class="exif-k">MEDIUM</div><div class="exif-v">${w.medium}</div></div>
+        `;
+      }
+
+      function openInquiry() {
+        inquiryDrawer.classList.add("open");
+        drawerBackdrop.classList.add("open");
+      }
+
+      function closeInquiry() {
+        inquiryDrawer.classList.remove("open");
+        drawerBackdrop.classList.remove("open");
+      }
+
+      // Filter pills
+      document.querySelectorAll(".filter-pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          state.activeCategory = pill.getAttribute("data-cat");
+          document.querySelectorAll(".filter-pill").forEach((p) => {
+            const active = p === pill;
+            p.classList.toggle("active", active);
+            p.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          renderWorks();
+        });
+      });
+
+      // Open lightbox triggers
+      document.getElementById("heroPlateTrigger").addEventListener("click", () => openLightbox(0));
+      heroIndexStrip.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-open-lb]");
+        if (btn) openLightbox(Number(btn.getAttribute("data-open-lb")));
+      });
+      worksGrid.addEventListener("click", (e) => {
+        const card = e.target.closest("[data-open-lb]");
+        if (card) openLightbox(Number(card.getAttribute("data-open-lb")));
+      });
+
+      // Lightbox controls
+      document.getElementById("lbCloseBtn").addEventListener("click", closeLightbox);
+      document.getElementById("lbPrevBtn").addEventListener("click", () => openLightbox(state.lightboxIdx - 1));
+      document.getElementById("lbNextBtn").addEventListener("click", () => openLightbox(state.lightboxIdx + 1));
+
+      // Keyboard navigation for Lightbox & Drawer
+      document.addEventListener("keydown", (e) => {
+        if (lightbox.classList.contains("open")) {
+          if (e.key === "Escape") closeLightbox();
+          if (e.key === "ArrowLeft") openLightbox(state.lightboxIdx - 1);
+          if (e.key === "ArrowRight") openLightbox(state.lightboxIdx + 1);
+          return;
+        }
+        if (e.key === "Escape") {
+          closeInquiry();
+        }
+      });
+
+      // Drawer triggers
+      document.getElementById("openInquiryBtn").addEventListener("click", openInquiry);
+      document.getElementById("statementInquiryBtn").addEventListener("click", openInquiry);
+      document.getElementById("closeInquiryBtn").addEventListener("click", closeInquiry);
+      drawerBackdrop.addEventListener("click", closeInquiry);
+
+      // Inquiry form chips & submit
+      function bindInquiryForm() {
+        const form = document.getElementById("inquiryForm");
+        if (!form) return;
+
+        form.querySelectorAll(".chip-group").forEach((group) => {
+          const key = group.getAttribute("data-group");
+          group.addEventListener("click", (e) => {
+            const btn = e.target.closest(".chip-btn");
+            if (!btn) return;
+            state[key] = btn.getAttribute("data-val");
+            group.querySelectorAll(".chip-btn").forEach((b) => b.classList.toggle("active", b === btn));
+          });
+        });
+
+        form.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const name = document.getElementById("clientName").value.trim();
+          const contact = document.getElementById("clientEmail").value.trim();
+          const brief = document.getElementById("clientBrief").value.trim();
+          const errEl = document.getElementById("inquiryError");
+
+          if (!name || !contact) {
+            errEl.textContent = "请填写您的姓名/机构与有效联系方式。";
+            return;
+          }
+
+          const refCode = "LY-2026-" + Math.floor(100 + Math.random() * 899);
+          inquiryDrawerBody.innerHTML = `
+            <div class="receipt-box">
+              <p class="section-kicker">BOOKING RECEIVED · 预约回执</p>
+              <h3 style="font-family:var(--font-serif);font-size:1.35rem;margin-top:6px;">已收到您的合作委托</h3>
+              <p class="receipt-ref tabular">${refCode}</p>
+              <div class="receipt-line"><span>联系人</span><strong>${escapeHtml(name)}</strong></div>
+              <div class="receipt-line"><span>联系方式</span><strong>${escapeHtml(contact)}</strong></div>
+              <div class="receipt-line"><span>项目类型</span><strong>${escapeHtml(state.projectType)}</strong></div>
+              <div class="receipt-line"><span>预算区间</span><strong>${escapeHtml(state.budget)}</strong></div>
+              <div class="receipt-line"><span>预期档期</span><strong>${escapeHtml(state.schedule)}</strong></div>
+              ${brief ? `<div class="receipt-line" style="border-bottom:none;"><span>项目简述</span><strong>${escapeHtml(brief)}</strong></div>` : ""}
+              <p style="font-size:0.82rem;color:var(--mono-gray);margin:18px 0 20px;line-height:1.7;">
+                林屿工作室将在 48 小时内通过您预留的联系方式回复详细档期表与拍摄报价方案。
+              </p>
+              <button type="button" class="submit-vermilion" id="resetInquiryBtn">返回画廊</button>
+            </div>
+          `;
+          document.getElementById("resetInquiryBtn").addEventListener("click", closeInquiry);
+        });
+      }
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      renderHeroIndex();
+      renderWorks();
+      bindInquiryForm();
+    })();
+  </script>
+</body>
+</html>

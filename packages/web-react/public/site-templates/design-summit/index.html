@@ -1,0 +1,2194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FORMA 2026 · 未来界面与系统设计峰会</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231B43D6'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #F4F4F0;
+      --surface: #FFFFFF;
+      --cobalt: #1B43D6;
+      --cobalt-dark: #1331A3;
+      --ink: #0F1115;
+      --muted: #52565F;
+      --lime: #C7F249;
+      --line: #D4D3CC;
+      --line-strong: #0F1115;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      overflow-x: hidden;
+      line-height: 1.5;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Swiss 1px Ruler Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(244, 244, 240, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line-strong);
+    }
+
+    .topbar-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: stretch;
+      min-height: 58px;
+    }
+
+    .brand-cell {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 24px;
+      border-right: 1px solid var(--line);
+      text-decoration: none;
+      color: var(--ink);
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      background: var(--cobalt);
+      color: #FFFFFF;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: -0.04em;
+    }
+
+    .brand-name {
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      font-size: 15px;
+    }
+
+    .coord-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      gap: 16px;
+      border-right: 1px solid var(--line);
+    }
+
+    .coord-meta {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      transition: color 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--cobalt);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 24px;
+    }
+
+    .saved-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .saved-pill:hover {
+      background: var(--lime);
+    }
+
+    .saved-count {
+      display: inline-grid;
+      place-items: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 5px;
+      background: var(--ink);
+      color: #FFFFFF;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      background: var(--cobalt);
+      color: #FFFFFF;
+      border: 1px solid var(--cobalt);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+
+    .btn-primary:hover {
+      background: var(--cobalt-dark);
+      border-color: var(--cobalt-dark);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--line-strong);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s ease;
+    }
+
+    .btn-secondary:hover {
+      background: var(--ink);
+      color: #FFFFFF;
+    }
+
+    /* Coordinate Ruler Sub-bar */
+    .ruler-bar {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .ruler-tick {
+      padding: 6px 12px;
+      border-right: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .ruler-tick:last-child {
+      border-right: none;
+    }
+
+    /* Hero Section — Tuned for crisp 1440x900 Swiss Poster Above-the-Fold */
+    .hero {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 7fr 5fr;
+      border-bottom: 1px solid var(--line-strong);
+      background: var(--bg);
+    }
+
+    .hero-left {
+      padding: 34px 36px 32px;
+      border-right: 1px solid var(--line-strong);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .hero-tags {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .lime-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      background: var(--lime);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      border: 1px solid var(--ink);
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      background: var(--cobalt);
+      border-radius: 50%;
+    }
+
+    .edition-tag {
+      font-size: 12px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .hero-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .hero-en {
+      font-size: clamp(46px, 5.4vw, 76px);
+      font-weight: 900;
+      line-height: 0.94;
+      letter-spacing: -0.045em;
+      color: var(--ink);
+    }
+
+    .hero-en .accent-year {
+      color: var(--cobalt);
+    }
+
+    .hero-cn {
+      font-size: clamp(26px, 2.7vw, 38px);
+      font-weight: 800;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .hero-desc {
+      max-width: 600px;
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--muted);
+    }
+
+    /* Countdown Matrix */
+    .countdown-wrap {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+    }
+
+    .countdown-label {
+      padding: 14px 18px;
+      background: var(--ink);
+      color: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 4px;
+      min-width: 144px;
+    }
+
+    .countdown-label .kicker {
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      color: var(--lime);
+    }
+
+    .countdown-label .sub {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .countdown-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+
+    .cd-cell {
+      padding: 12px 14px;
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .cd-cell:last-child {
+      border-right: none;
+    }
+
+    .cd-num {
+      font-size: 30px;
+      font-weight: 800;
+      line-height: 1.05;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+    }
+
+    .cd-unit {
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      margin-top: 3px;
+    }
+
+    .hero-cta-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .hero-cta-row .btn-primary,
+    .hero-cta-row .btn-secondary {
+      padding: 13px 22px;
+      font-size: 14px;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--line);
+      padding-top: 18px;
+      gap: 16px;
+    }
+
+    .stat-val {
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--ink);
+      line-height: 1.1;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    /* Hero Right Column: Architectural Visual + Quick Ticket Entry */
+    .hero-right {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+    }
+
+    .hero-photo-stage {
+      position: relative;
+      flex: 1;
+      min-height: 360px;
+      overflow: hidden;
+      background: #14171D;
+      border-bottom: 1px solid var(--line-strong);
+    }
+
+    .hero-photo-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .photo-overlay-top {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+    }
+
+    .photo-tag {
+      padding: 5px 10px;
+      background: rgba(15, 17, 21, 0.84);
+      color: #FFFFFF;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    .photo-tag-blue {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+      font-weight: 700;
+    }
+
+    .photo-caption-bar {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      padding: 12px 18px;
+      background: linear-gradient(to top, rgba(15, 17, 21, 0.88), rgba(15, 17, 21, 0.15));
+      color: #FFFFFF;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+    }
+
+    .photo-caption-bar .venue-name {
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .photo-caption-bar .venue-sub {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.82);
+    }
+
+    .quick-ticket-box {
+      padding: 20px 24px 22px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .qt-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .qt-head h2 {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+
+    .qt-head span {
+      font-size: 11px;
+      color: var(--cobalt);
+      font-weight: 700;
+      letter-spacing: 0.06em;
+    }
+
+    .qt-tiers {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .qt-tier-btn {
+      padding: 10px 10px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .qt-tier-btn:hover {
+      border-color: var(--cobalt);
+      background: var(--surface);
+    }
+
+    .qt-tier-btn.is-featured {
+      border-color: var(--ink);
+      background: var(--lime);
+    }
+
+    .qt-tier-name {
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .qt-tier-price {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .qt-tier-note {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Section Shell */
+    .section {
+      max-width: 1440px;
+      margin: 0 auto;
+      border-bottom: 1px solid var(--line-strong);
+    }
+
+    .section-header {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+    }
+
+    .section-index {
+      padding: 28px 36px;
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .section-num {
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      color: var(--cobalt);
+      font-weight: 700;
+    }
+
+    .section-title {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+
+    .section-controls {
+      padding: 28px 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    /* Agenda Controls & List */
+    .tab-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+    }
+
+    .tab-btn {
+      padding: 10px 18px;
+      background: transparent;
+      color: var(--ink);
+      border: none;
+      border-right: 1px solid var(--line);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .tab-btn:last-child {
+      border-right: none;
+    }
+
+    .tab-btn.active {
+      background: var(--cobalt);
+      color: #FFFFFF;
+    }
+
+    .filter-saved-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+
+    .filter-saved-btn.active {
+      background: var(--lime);
+      color: var(--ink);
+    }
+
+    .agenda-list {
+      background: var(--surface);
+    }
+
+    .agenda-item {
+      display: grid;
+      grid-template-columns: 180px 140px 1fr 220px 140px;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      transition: background 0.15s ease;
+    }
+
+    .agenda-item:last-child {
+      border-bottom: none;
+    }
+
+    .agenda-item:hover {
+      background: #F9F9F6;
+    }
+
+    .agenda-cell {
+      padding: 20px 24px;
+    }
+
+    .agenda-time {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      border-right: 1px solid var(--line);
+    }
+
+    .agenda-hall {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .track-chip {
+      display: inline-block;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      color: var(--ink);
+    }
+
+    .track-chip.is-keynote {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+
+    .agenda-topic {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+
+    .agenda-summary {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .agenda-speaker-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .agenda-speaker-org {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .bookmark-btn {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .bookmark-btn:hover {
+      background: var(--bg);
+    }
+
+    .bookmark-btn.saved {
+      background: var(--lime);
+      color: var(--ink);
+      border-color: var(--ink);
+    }
+
+    .agenda-empty {
+      padding: 56px 24px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      color: var(--muted);
+    }
+
+    /* Speakers Grid */
+    .speakers-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--line);
+      gap: 1px;
+    }
+
+    .speaker-card {
+      background: var(--surface);
+      padding: 28px 30px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .speaker-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .speaker-avatar {
+      width: 64px;
+      height: 64px;
+      flex-shrink: 0;
+      border: 1px solid var(--line-strong);
+    }
+
+    .speaker-index {
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.1em;
+    }
+
+    .speaker-name {
+      font-size: 19px;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .speaker-role {
+      font-size: 13px;
+      color: var(--cobalt);
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    .speaker-org {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .speaker-talk {
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      color: var(--ink);
+      line-height: 1.55;
+    }
+
+    .speaker-talk strong {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      margin-bottom: 4px;
+    }
+
+    /* Tickets Section */
+    .tickets-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--line-strong);
+      gap: 1px;
+    }
+
+    .ticket-card {
+      background: var(--surface);
+      padding: 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .ticket-card.featured {
+      background: #0F1115;
+      color: #FFFFFF;
+    }
+
+    .ticket-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .ticket-tier-label {
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .ticket-card.featured .ticket-tier-label {
+      color: var(--lime);
+    }
+
+    .ticket-name {
+      font-size: 24px;
+      font-weight: 800;
+      margin-top: 6px;
+    }
+
+    .ticket-price-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      padding: 18px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .ticket-card.featured .ticket-price-row {
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+
+    .ticket-price {
+      font-size: 40px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+
+    .ticket-unit {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .ticket-card.featured .ticket-unit {
+      color: rgba(255, 255, 255, 0.72);
+    }
+
+    .ticket-perks {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 14px;
+    }
+
+    .ticket-perks li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .perk-bullet {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      margin-top: 3px;
+      background: var(--cobalt);
+      color: #FFFFFF;
+      font-size: 10px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+    }
+
+    .ticket-card.featured .perk-bullet {
+      background: var(--lime);
+      color: var(--ink);
+    }
+
+    .ticket-cta {
+      width: 100%;
+      padding: 14px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid var(--ink);
+      background: var(--bg);
+      color: var(--ink);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .ticket-cta:hover {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+
+    .ticket-card.featured .ticket-cta {
+      background: var(--lime);
+      border-color: var(--lime);
+      color: var(--ink);
+    }
+
+    .ticket-card.featured .ticket-cta:hover {
+      background: #FFFFFF;
+      border-color: #FFFFFF;
+    }
+
+    /* Footer */
+    .footer {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 28px 36px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Registration Modal & Digital Pass */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 17, 21, 0.68);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-panel {
+      width: 100%;
+      max-width: 580px;
+      max-height: 92vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 2px solid var(--ink);
+      box-shadow: 10px 10px 0 var(--cobalt);
+    }
+
+    .modal-header {
+      padding: 18px 24px;
+      background: var(--ink);
+      color: #FFFFFF;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-header h3 {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+
+    .modal-close {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      color: #FFFFFF;
+      width: 32px;
+      height: 32px;
+      font-size: 18px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+
+    .modal-close:hover {
+      background: var(--lime);
+      color: var(--ink);
+      border-color: var(--lime);
+    }
+
+    .modal-body {
+      padding: 24px;
+    }
+
+    .form-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .tier-selector-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .tier-opt {
+      padding: 10px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .tier-opt.selected {
+      border: 2px solid var(--cobalt);
+      background: #EEF2FF;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-group label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .field-group input {
+      padding: 11px 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 14px;
+      font-family: var(--font-sans);
+    }
+
+    .field-group input:focus {
+      outline: 2px solid var(--cobalt);
+      outline-offset: 1px;
+    }
+
+    .form-error {
+      font-size: 12px;
+      color: #B42318;
+      font-weight: 600;
+      min-height: 18px;
+    }
+
+    /* Digital Conference Pass */
+    .pass-card {
+      border: 2px solid var(--ink);
+      background: var(--bg);
+      overflow: hidden;
+    }
+
+    .pass-top {
+      background: var(--cobalt);
+      color: #FFFFFF;
+      padding: 20px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .pass-top .pass-brand {
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+
+    .pass-top .pass-sub {
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      opacity: 0.88;
+      margin-top: 2px;
+    }
+
+    .pass-tier-pill {
+      padding: 5px 10px;
+      background: var(--lime);
+      color: var(--ink);
+      font-size: 11px;
+      font-weight: 800;
+      border: 1px solid var(--ink);
+    }
+
+    .pass-main {
+      padding: 22px;
+      background: var(--surface);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      border-bottom: 1px dashed var(--line-strong);
+    }
+
+    .pass-kv .k {
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+    }
+
+    .pass-kv .v {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--ink);
+      margin-top: 3px;
+      word-break: break-word;
+    }
+
+    .pass-barcode-zone {
+      padding: 18px 22px;
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .pass-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 18px;
+      flex-wrap: wrap;
+    }
+
+    /* Responsive Mobile 390x844 */
+    @media (max-width: 1080px) {
+      .hero {
+        grid-template-columns: 1fr;
+      }
+      .hero-left {
+        border-right: none;
+        border-bottom: 1px solid var(--line-strong);
+      }
+      .section-header {
+        grid-template-columns: 1fr;
+      }
+      .section-index {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+      }
+      .agenda-item {
+        grid-template-columns: 1fr;
+        padding: 16px 20px;
+        gap: 10px;
+      }
+      .agenda-cell {
+        padding: 0;
+        border: none;
+      }
+      .speakers-grid,
+      .tickets-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 760px) {
+      .topbar-inner {
+        grid-template-columns: 1fr auto;
+      }
+      .coord-strip {
+        display: none;
+      }
+      .brand-cell {
+        padding: 0 14px;
+        border-right: none;
+      }
+      .topbar-actions {
+        padding: 0 14px;
+        gap: 8px;
+      }
+      .saved-pill span.hide-sm {
+        display: none;
+      }
+      .ruler-bar {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .ruler-tick:nth-child(n+4) {
+        display: none;
+      }
+      .hero-left {
+        padding: 24px 18px;
+        gap: 18px;
+      }
+      .countdown-wrap {
+        grid-template-columns: 1fr;
+      }
+      .countdown-label {
+        min-width: 0;
+        padding: 10px 14px;
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .cd-cell {
+        padding: 10px 8px;
+        justify-content: flex-start;
+      }
+      .cd-num {
+        font-size: 22px;
+      }
+      .cd-unit {
+        font-size: 10px;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+      }
+      .hero-stats {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+      }
+      .stat-val {
+        font-size: 17px;
+      }
+      .hero-photo-stage {
+        min-height: 240px;
+      }
+      .quick-ticket-box {
+        padding: 18px;
+      }
+      .qt-tiers,
+      .tier-selector-grid {
+        grid-template-columns: 1fr;
+      }
+      .section-index,
+      .section-controls {
+        padding: 20px 18px;
+      }
+      .tab-btn {
+        padding: 9px 12px;
+        font-size: 12px;
+      }
+      .speaker-card,
+      .ticket-card {
+        padding: 22px 18px;
+      }
+      .pass-main {
+        grid-template-columns: 1fr;
+      }
+      .pass-barcode-zone {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      .footer {
+        padding: 22px 18px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand-cell" href="#top">
+        <span class="brand-mark">F</span>
+        <span class="brand-name mono">FORMA 2026</span>
+      </a>
+      <div class="coord-strip">
+        <span class="coord-meta mono">SHANGHAI · OCT 24–25 · WEST BUND</span>
+        <nav class="nav-links" aria-label="主导航">
+          <a href="#agenda">峰会议程</a>
+          <a href="#speakers">主讲嘉宾</a>
+          <a href="#tickets">参会票种</a>
+        </nav>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="saved-pill" id="headerSavedBtn" aria-label="查看我的收藏日程">
+          <span class="hide-sm">我的日程</span>
+          <span class="saved-count tabular" id="headerSavedCount">0</span>
+        </button>
+        <button type="button" class="btn-primary" id="headerBuyBtn">立即购票</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="ruler-bar mono" aria-hidden="true">
+    <div class="ruler-tick"><span>01</span><span>31.178°N</span></div>
+    <div class="ruler-tick"><span>02</span><span>121.459°E</span></div>
+    <div class="ruler-tick"><span>03</span><span>HALL A/B</span></div>
+    <div class="ruler-tick"><span>04</span><span>GRID 12</span></div>
+    <div class="ruler-tick"><span>05</span><span>600 SEATS</span></div>
+    <div class="ruler-tick"><span>06</span><span>KEYNOTE</span></div>
+    <div class="ruler-tick"><span>07</span><span>SYSTEMS</span></div>
+    <div class="ruler-tick"><span>08</span><span>SPATIAL</span></div>
+    <div class="ruler-tick"><span>09</span><span>TYPE LAB</span></div>
+    <div class="ruler-tick"><span>10</span><span>WORKSHOP</span></div>
+    <div class="ruler-tick"><span>11</span><span>ROUNDTABLE</span></div>
+    <div class="ruler-tick"><span>12</span><span>OCT 24–25</span></div>
+  </div>
+
+  <main id="top">
+    <section class="hero" aria-label="峰会主视觉">
+      <div class="hero-left">
+        <div class="hero-tags">
+          <span class="lime-badge"><span class="live-dot"></span>2026 年度峰会 · 早鸟席位开放</span>
+          <span class="edition-tag mono">EDITION 06 · WEST BUND DOME</span>
+        </div>
+
+        <div class="hero-title-group">
+          <h1 class="hero-en">FORMA <span class="accent-year">2026</span></h1>
+          <p class="hero-cn">未来界面与系统设计峰会</p>
+          <p class="hero-desc">
+            聚焦生成式交互架构、空间计算界面、精密排版工程与多模态设计系统。两天主旨论坛、四场深度实操工坊与西岸夜间圆桌，与 18 位全球一线系统设计实践者共构下一代软件秩序。
+          </p>
+        </div>
+
+        <div class="countdown-wrap" aria-label="距离峰会开幕倒计时">
+          <div class="countdown-label">
+            <span class="kicker mono">COUNTDOWN</span>
+            <span class="sub">距主论坛开幕</span>
+          </div>
+          <div class="countdown-grid tabular">
+            <div class="cd-cell">
+              <span class="cd-num" id="cdDays">42</span>
+              <span class="cd-unit mono">DAYS / 天</span>
+            </div>
+            <div class="cd-cell">
+              <span class="cd-num" id="cdHours">14</span>
+              <span class="cd-unit mono">HRS / 时</span>
+            </div>
+            <div class="cd-cell">
+              <span class="cd-num" id="cdMins">28</span>
+              <span class="cd-unit mono">MIN / 分</span>
+            </div>
+            <div class="cd-cell">
+              <span class="cd-num" id="cdSecs">36</span>
+              <span class="cd-unit mono">SEC / 秒</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-cta-row">
+          <button type="button" class="btn-primary" id="heroTicketBtn">立即选票并生成电子证</button>
+          <a class="btn-secondary" href="#agenda">探索 2 日议程表</a>
+        </div>
+
+        <div class="hero-stats tabular">
+          <div>
+            <div class="stat-val">18 位</div>
+            <div class="stat-label">全球设计总监与系统学者</div>
+          </div>
+          <div>
+            <div class="stat-val">12 场</div>
+            <div class="stat-label">主旨演讲 · 工坊 · 夜间圆桌</div>
+          </div>
+          <div>
+            <div class="stat-val">600 席</div>
+            <div class="stat-label">上海西岸艺术中心限定席位</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-right">
+        <div class="hero-photo-stage">
+          <img src="./hero.webp" alt="FORMA 2026 上海西岸极简混凝土建筑演讲厅与钴蓝光线装置实景" />
+          <div class="photo-overlay-top mono">
+            <span class="photo-tag">FIG. 01 // ARCHITECTURAL VENUE</span>
+            <span class="photo-tag photo-tag-blue">HALL A · MAIN STAGE</span>
+          </div>
+          <div class="photo-caption-bar">
+            <div>
+              <div class="venue-name">上海西岸艺术中心 · 混凝土主演讲厅</div>
+              <div class="venue-sub mono">LONGTENG AVE 2555 · SHANGHAI · 09:30 DOORS OPEN</div>
+            </div>
+            <span class="lime-badge mono">LIVE 2026</span>
+          </div>
+        </div>
+
+        <div class="quick-ticket-box">
+          <div class="qt-head">
+            <h2>快速选票入口 · 实时出证</h2>
+            <span class="mono">INSTANT PASS</span>
+          </div>
+          <div class="qt-tiers">
+            <button type="button" class="qt-tier-btn" data-open-ticket="early">
+              <span class="qt-tier-name">早鸟标准票</span>
+              <span class="qt-tier-price tabular">¥680</span>
+              <span class="qt-tier-note">双日主论坛席位</span>
+            </button>
+            <button type="button" class="qt-tier-btn is-featured" data-open-ticket="all">
+              <span class="qt-tier-name">全通工坊票</span>
+              <span class="qt-tier-price tabular">¥1,280</span>
+              <span class="qt-tier-note">含实操工坊+圆桌</span>
+            </button>
+            <button type="button" class="qt-tier-btn" data-open-ticket="team">
+              <span class="qt-tier-name">团队 3 人席</span>
+              <span class="qt-tier-price tabular">¥2,980</span>
+              <span class="qt-tier-note">三人全通 · 省 ¥860</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Agenda Section -->
+    <section class="section" id="agenda" aria-label="交互议程表">
+      <div class="section-header">
+        <div class="section-index">
+          <span class="section-num mono">SECTION 01 // SCHEDULE</span>
+          <h2 class="section-title">峰会议程表</h2>
+        </div>
+        <div class="section-controls">
+          <div class="tab-group" role="tablist" aria-label="议程日期切换">
+            <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-day="day1">Day 1 主旨论坛</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-day="day2">Day 2 设计工坊</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-day="night">夜间圆桌</button>
+          </div>
+          <button type="button" class="filter-saved-btn" id="toggleSavedOnlyBtn" aria-pressed="false">
+            <span>只看已收藏</span>
+            <span class="saved-count tabular" id="agendaSavedCount">0</span>
+          </button>
+        </div>
+      </div>
+      <div class="agenda-list" id="agendaList"></div>
+    </section>
+
+    <!-- Speakers Section -->
+    <section class="section" id="speakers" aria-label="主讲嘉宾">
+      <div class="section-header">
+        <div class="section-index">
+          <span class="section-num mono">SECTION 02 // SPEAKERS</span>
+          <h2 class="section-title">主讲嘉宾矩阵</h2>
+        </div>
+        <div class="section-controls">
+          <p style="font-size:14px;color:var(--muted);max-width:620px;">
+            来自苏黎世、东京、斯德哥尔摩与上海的 6 位核心设计总监与系统学者，分享未经删节的架构实践、工具链设计与失败复盘。
+          </p>
+          <span class="edition-tag mono">06 FEATURED KEYNOTES</span>
+        </div>
+      </div>
+      <div class="speakers-grid" id="speakersGrid"></div>
+    </section>
+
+    <!-- Tickets Section -->
+    <section class="section" id="tickets" aria-label="参会票种">
+      <div class="section-header">
+        <div class="section-index">
+          <span class="section-num mono">SECTION 03 // PASSES</span>
+          <h2 class="section-title">参会票种与出证</h2>
+        </div>
+        <div class="section-controls">
+          <p style="font-size:14px;color:var(--muted);max-width:620px;">
+            所有席位均含纸质瑞士网格会议手册、茶歇与双语同声传译。填写信息后即时生成含独立席位号与条码的电子参会证。
+          </p>
+          <span class="lime-badge mono">支持企业对公发票</span>
+        </div>
+      </div>
+      <div class="tickets-grid">
+        <article class="ticket-card">
+          <div>
+            <div class="ticket-head">
+              <div>
+                <div class="ticket-tier-label mono">TIER 01 // STANDARD</div>
+                <h3 class="ticket-name">早鸟标准票</h3>
+              </div>
+              <span class="edition-tag mono">余 38 席</span>
+            </div>
+            <div class="ticket-price-row">
+              <span class="ticket-price tabular">¥680</span>
+              <span class="ticket-unit">/ 人 · 含税</span>
+            </div>
+            <ul class="ticket-perks">
+              <li><span class="perk-bullet">✓</span><span>Day 1 与 Day 2 主演讲厅全部主旨演讲席位</span></li>
+              <li><span class="perk-bullet">✓</span><span>《FORMA 2026 系统设计年鉴》实体印刷手册</span></li>
+              <li><span class="perk-bullet">✓</span><span>西岸主展厅交互原型展区自由通行权限</span></li>
+              <li><span class="perk-bullet">✓</span><span>全天手冲精品咖啡与轻食茶歇补给</span></li>
+            </ul>
+          </div>
+          <button type="button" class="ticket-cta" data-open-ticket="early">选择早鸟标准票</button>
+        </article>
+
+        <article class="ticket-card featured">
+          <div>
+            <div class="ticket-head">
+              <div>
+                <div class="ticket-tier-label mono">TIER 02 // ALL ACCESS · 推荐</div>
+                <h3 class="ticket-name">全通工坊票</h3>
+              </div>
+              <span class="lime-badge mono">最受欢迎</span>
+            </div>
+            <div class="ticket-price-row">
+              <span class="ticket-price tabular">¥1,280</span>
+              <span class="ticket-unit">/ 人 · 含税</span>
+            </div>
+            <ul class="ticket-perks">
+              <li><span class="perk-bullet">✓</span><span>涵盖早鸟标准票全部双日主旨权益</span></li>
+              <li><span class="perk-bullet">✓</span><span>任选 2 场 Day 2 小班实操工坊（限 30 人/场）</span></li>
+              <li><span class="perk-bullet">✓</span><span>夜间圆桌闭门交流优先入场与饮品券</span></li>
+              <li><span class="perk-bullet">✓</span><span>全套演讲高清录播与开源设计 Token 仓库</span></li>
+            </ul>
+          </div>
+          <button type="button" class="ticket-cta" data-open-ticket="all">选择全通工坊票</button>
+        </article>
+
+        <article class="ticket-card">
+          <div>
+            <div class="ticket-head">
+              <div>
+                <div class="ticket-tier-label mono">TIER 03 // STUDIO TEAM</div>
+                <h3 class="ticket-name">团队 3 人席</h3>
+              </div>
+              <span class="edition-tag mono">省 ¥860</span>
+            </div>
+            <div class="ticket-price-row">
+              <span class="ticket-price tabular">¥2,980</span>
+              <span class="ticket-unit">/ 3 人组 · 含税</span>
+            </div>
+            <ul class="ticket-perks">
+              <li><span class="perk-bullet">✓</span><span>3 位同机构成员全通工坊票完整权益</span></li>
+              <li><span class="perk-bullet">✓</span><span>主演讲厅前 5 排团队连座预留席位</span></li>
+              <li><span class="perk-bullet">✓</span><span>策展人专属导览与设计系统诊断 30 分钟</span></li>
+              <li><span class="perk-bullet">✓</span><span>统一开具增值税专用电子发票</span></li>
+            </ul>
+          </div>
+          <button type="button" class="ticket-cta" data-open-ticket="team">选择团队 3 人席</button>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="mono">FORMA 2026 · FUTURE INTERFACE &amp; SYSTEMS DESIGN SUMMIT</div>
+    <div>上海徐汇区龙腾大道 2555 号西岸艺术中心 · 2026.10.24–25 · 咨询联络：hello@forma-summit.design</div>
+  </footer>
+
+  <!-- Ticket Registration & Instant Digital Pass Modal -->
+  <div class="modal-backdrop" id="ticketModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="modalTitle">峰会席位登记 · 即时生成电子参会证</h3>
+        <button type="button" class="modal-close" id="closeModalBtn" aria-label="关闭窗口">×</button>
+      </div>
+      <div class="modal-body">
+        <form id="ticketForm" class="form-grid" novalidate>
+          <div class="field-group">
+            <label>选择参会票种</label>
+            <div class="tier-selector-grid" id="modalTierOptions">
+              <button type="button" class="tier-opt" data-tier="early">
+                <div style="font-size:12px;font-weight:700;">早鸟标准票</div>
+                <div class="tabular" style="font-size:16px;font-weight:800;margin-top:2px;">¥680</div>
+              </button>
+              <button type="button" class="tier-opt selected" data-tier="all">
+                <div style="font-size:12px;font-weight:700;">全通工坊票</div>
+                <div class="tabular" style="font-size:16px;font-weight:800;margin-top:2px;">¥1,280</div>
+              </button>
+              <button type="button" class="tier-opt" data-tier="team">
+                <div style="font-size:12px;font-weight:700;">团队 3 人席</div>
+                <div class="tabular" style="font-size:16px;font-weight:800;margin-top:2px;">¥2,980</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="attendeeName">参会人姓名</label>
+            <input id="attendeeName" name="name" type="text" placeholder="例如：陈屿安" autocomplete="name" required />
+          </div>
+
+          <div class="field-group">
+            <label for="attendeeOrg">所在机构 / 设计工作室</label>
+            <input id="attendeeOrg" name="org" type="text" placeholder="例如：矩构数字实验室" autocomplete="organization" required />
+          </div>
+
+          <div class="field-group">
+            <label for="attendeeEmail">电子邮箱（用于接收参会须知）</label>
+            <input id="attendeeEmail" name="email" type="email" placeholder="name@studio.design" autocomplete="email" required />
+          </div>
+
+          <div class="form-error" id="formError" role="alert"></div>
+
+          <button type="submit" class="btn-primary" style="width:100%;padding:14px;">确认登记并生成电子参会证</button>
+        </form>
+
+        <div id="passResult" style="display:none;">
+          <div class="pass-card">
+            <div class="pass-top">
+              <div>
+                <div class="pass-brand mono">FORMA 2026</div>
+                <div class="pass-sub mono">OFFICIAL DIGITAL PASS · WEST BUND SHANGHAI</div>
+              </div>
+              <span class="pass-tier-pill" id="passTierLabel">全通工坊票</span>
+            </div>
+            <div class="pass-main">
+              <div class="pass-kv">
+                <div class="k mono">ATTENDEE / 参会人</div>
+                <div class="v" id="passName">—</div>
+              </div>
+              <div class="pass-kv">
+                <div class="k mono">ORGANIZATION / 机构</div>
+                <div class="v" id="passOrg">—</div>
+              </div>
+              <div class="pass-kv">
+                <div class="k mono">SEAT &amp; GATE / 席位号</div>
+                <div class="v mono" id="passSeat" style="color:var(--cobalt);">A-04-18</div>
+              </div>
+              <div class="pass-kv">
+                <div class="k mono">PASS ID / 通行编号</div>
+                <div class="v mono" id="passCode">FRM26-8421</div>
+              </div>
+              <div class="pass-kv">
+                <div class="k mono">EMAIL / 联系邮箱</div>
+                <div class="v" id="passEmail" style="font-size:13px;font-weight:600;">—</div>
+              </div>
+              <div class="pass-kv">
+                <div class="k mono">VALID DATES / 日期</div>
+                <div class="v mono" style="font-size:14px;">2026.10.24–25</div>
+              </div>
+            </div>
+            <div class="pass-barcode-zone">
+              <div>
+                <div class="mono" style="font-size:11px;color:var(--muted);">CHECK-IN BARCODE · HALL A</div>
+                <div class="mono" id="passBarcodeText" style="font-size:13px;font-weight:700;margin-top:3px;">FRM26-8421-SH</div>
+              </div>
+              <svg id="passBarcodeSvg" width="210" height="48" viewBox="0 0 210 48" aria-label="参会证条码"></svg>
+            </div>
+          </div>
+
+          <div class="pass-actions">
+            <button type="button" class="btn-primary" id="downloadPassBtn">下载参会证凭证 (.svg)</button>
+            <button type="button" class="btn-secondary" id="resetPassBtn">为同伴继续登记</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const TIERS = {
+        early: { name: "早鸟标准票", price: "¥680", zone: "B" },
+        all: { name: "全通工坊票", price: "¥1,280", zone: "A" },
+        team: { name: "团队 3 人席", price: "¥2,980", zone: "VIP" }
+      };
+
+      const AGENDA_DATA = {
+        day1: [
+          {
+            id: "d1-1",
+            time: "09:30 – 10:15",
+            hall: "Hall A · 主演讲厅",
+            track: "开幕主旨",
+            keynote: true,
+            title: "后画布时代：当界面不再是静态矩形的集合",
+            summary: "探讨意图驱动界面（Intent-Driven UI）如何重构组件库边界与信息密度。",
+            speaker: "林栖原",
+            org: "FORMA 联合策展人 · 苏黎世设计研究所"
+          },
+          {
+            id: "d1-2",
+            time: "10:30 – 11:20",
+            hall: "Hall A · 主演讲厅",
+            track: "空间计算",
+            keynote: true,
+            title: "微米级景深与眼动礼仪：空间界面的认知负荷校准",
+            summary: "基于 14 项真实硬件原型测试，拆解三维信息层级的舒适阅读阈值。",
+            speaker: "Dr. Elena Rostova",
+            org: "Nordic Spatial Lab 首席架构师"
+          },
+          {
+            id: "d1-3",
+            time: "13:45 – 14:35",
+            hall: "Hall B · 系统剧场",
+            track: "排版工程",
+            keynote: false,
+            title: "中英混排的流体网格：可变字体与精密基线对齐实践",
+            summary: "在多端高刷屏上构建零抖动、强秩序的数据密集型排版引擎。",
+            speaker: "沈知行",
+            org: "字构工程实验室创始人"
+          },
+          {
+            id: "d1-4",
+            time: "15:10 – 16:00",
+            hall: "Hall A · 主演讲厅",
+            track: "AI 工具链",
+            keynote: false,
+            title: "从 Design Token 到可执行约束：为智能体建立审美护栏",
+            summary: "如何把品牌网格、对比度与动效曲线编码为机器可验证的系统契约。",
+            speaker: "许清澜",
+            org: "Kinetix Design 产品设计总监"
+          }
+        ],
+        day2: [
+          {
+            id: "d2-1",
+            time: "10:00 – 12:00",
+            hall: "Studio 01 · 工坊区",
+            track: "实操工坊",
+            keynote: false,
+            title: "瑞士网格与模块化仪表盘重构（30 人小班）",
+            summary: "现场拆解复杂 B 端业务界面，用 12 栏精密标尺重建视觉重心。",
+            speaker: "林栖原",
+            org: "FORMA 联合策展人"
+          },
+          {
+            id: "d2-2",
+            time: "13:30 – 15:30",
+            hall: "Studio 02 · 工坊区",
+            track: "动态语言",
+            keynote: false,
+            title: "物理弹簧与触觉微反馈：设计可信的非线性交互",
+            summary: "用阻尼曲线与声音反馈替代生硬过渡，建立高质感软件手感。",
+            speaker: "Kenji Takahashi",
+            org: "Tokyo Motion Foundry 主理人"
+          },
+          {
+            id: "d2-3",
+            time: "15:45 – 17:15",
+            hall: "Studio 03 · 硬件实验室",
+            track: "工业人机",
+            keynote: false,
+            title: "旋钮、指示灯与屏幕协同：软硬一体化界面设计准则",
+            summary: "从 Braun 与精密音频设备出发，探索实体阻尼与数字面板的无缝衔接。",
+            speaker: "Marcus Lindqvist",
+            org: "斯德哥尔摩人机工程顾问"
+          }
+        ],
+        night: [
+          {
+            id: "n-1",
+            time: "19:30 – 20:30",
+            hall: "西岸滨江露台 · 席位 A",
+            track: "夜间圆桌",
+            keynote: true,
+            title: "设计系统会不会杀死个性？6 位总监的闭门辩论",
+            summary: "在高度标准化的组件世界里，品牌识别度与手工温度应该留在哪里。",
+            speaker: "林栖原 / 许清澜 / 沈知行",
+            org: "圆桌联合主持"
+          },
+          {
+            id: "n-2",
+            time: "20:45 – 22:00",
+            hall: "西岸黑胶吧 · 席位 B",
+            track: "夜间圆桌",
+            keynote: false,
+            title: "工具塑造审美：未来五年独立设计师的工作台长什么样",
+            summary: "开放式自由对话，探讨开源工具、实时代码画布与跨学科协作。",
+            speaker: "Kenji Takahashi / Elena Rostova",
+            org: "开放麦克风对谈"
+          }
+        ]
+      };
+
+      const SPEAKERS = [
+        {
+          id: "SPK-01",
+          name: "林栖原",
+          role: "FORMA 联合策展人",
+          org: "前苏黎世设计研究所客座学者",
+          talk: "后画布时代：当界面不再是静态矩形的集合",
+          accent: "#1B43D6",
+          motif: "grid"
+        },
+        {
+          id: "SPK-02",
+          name: "Dr. Elena Rostova",
+          role: "空间交互首席架构师",
+          org: "Nordic Spatial Lab · 哥本哈根",
+          talk: "微米级景深与眼动礼仪：空间界面的认知负荷校准",
+          accent: "#0F1115",
+          motif: "orbit"
+        },
+        {
+          id: "SPK-03",
+          name: "沈知行",
+          role: "系统排版与字体工程师",
+          org: "字构工程实验室 · 上海",
+          talk: "中英混排的流体网格：可变字体与精密基线对齐实践",
+          accent: "#1B43D6",
+          motif: "bars"
+        },
+        {
+          id: "SPK-04",
+          name: "Kenji Takahashi",
+          role: "动态界面实验室主理人",
+          org: "Tokyo Motion Foundry · 东京",
+          talk: "物理弹簧与触觉微反馈：设计可信的非线性交互",
+          accent: "#0F1115",
+          motif: "wave"
+        },
+        {
+          id: "SPK-05",
+          name: "许清澜",
+          role: "AI 原生工具产品总监",
+          org: "Kinetix Design · 新加坡",
+          talk: "从 Design Token 到可执行约束：为智能体建立审美护栏",
+          accent: "#1B43D6",
+          motif: "diag"
+        },
+        {
+          id: "SPK-06",
+          name: "Marcus Lindqvist",
+          role: "工业人机与声学界面顾问",
+          org: "Form & Signal Studio · 斯德哥尔摩",
+          talk: "旋钮、指示灯与屏幕协同：软硬一体化界面设计准则",
+          accent: "#0F1115",
+          motif: "dial"
+        }
+      ];
+
+      let currentDay = "day1";
+      let savedOnly = false;
+      const savedIds = new Set();
+      let selectedTier = "all";
+      let latestPass = null;
+      let passCounter = 418;
+
+      // Live Countdown (dynamically 42 days ahead so it always ticks live)
+      const targetTs = Date.now() + ((42 * 86400 + 14 * 3600 + 28 * 60 + 36) * 1000);
+      function tickCountdown() {
+        const diff = Math.max(0, targetTs - Date.now());
+        const d = Math.floor(diff / 86400000);
+        const h = Math.floor((diff % 86400000) / 3600000);
+        const m = Math.floor((diff % 3600000) / 60000);
+        const s = Math.floor((diff % 60000) / 1000);
+        document.getElementById("cdDays").textContent = String(d).padStart(2, "0");
+        document.getElementById("cdHours").textContent = String(h).padStart(2, "0");
+        document.getElementById("cdMins").textContent = String(m).padStart(2, "0");
+        document.getElementById("cdSecs").textContent = String(s).padStart(2, "0");
+      }
+      tickCountdown();
+      setInterval(tickCountdown, 1000);
+
+      function renderSpeakerSvg(motif, accent) {
+        const shapes = {
+          grid: '<rect x="8" y="8" width="22" height="22" fill="' + accent + '"/><rect x="34" y="8" width="22" height="22" fill="#C7F249"/><rect x="8" y="34" width="22" height="22" fill="#0F1115"/><circle cx="45" cy="45" r="11" fill="none" stroke="#0F1115" stroke-width="3"/>',
+          orbit: '<circle cx="32" cy="32" r="22" fill="none" stroke="' + accent + '" stroke-width="2.5"/><circle cx="32" cy="32" r="11" fill="#1B43D6"/><circle cx="48" cy="18" r="5" fill="#C7F249" stroke="#0F1115" stroke-width="1.5"/>',
+          bars: '<rect x="8" y="10" width="9" height="44" fill="' + accent + '"/><rect x="22" y="20" width="9" height="34" fill="#0F1115"/><rect x="36" y="10" width="9" height="44" fill="#C7F249" stroke="#0F1115" stroke-width="1.5"/><rect x="50" y="28" width="6" height="26" fill="' + accent + '"/>',
+          wave: '<path d="M6 42 Q 19 10, 32 32 T 58 22" fill="none" stroke="#1B43D6" stroke-width="4"/><path d="M6 48 Q 19 20, 32 40 T 58 32" fill="none" stroke="#0F1115" stroke-width="2"/><circle cx="32" cy="32" r="5" fill="#C7F249" stroke="#0F1115" stroke-width="1.5"/>',
+          diag: '<polygon points="8,56 8,8 56,8" fill="' + accent + '"/><polygon points="56,56 26,56 56,26" fill="#C7F249" stroke="#0F1115" stroke-width="1.5"/>',
+          dial: '<circle cx="32" cy="32" r="22" fill="#0F1115"/><circle cx="32" cy="32" r="14" fill="#F4F4F0"/><line x1="32" y1="32" x2="43" y2="21" stroke="#1B43D6" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="32" r="4" fill="#C7F249" stroke="#0F1115" stroke-width="1.5"/>'
+        };
+        return '<svg class="speaker-avatar" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="#F4F4F0"/>' + shapes[motif] + "</svg>";
+      }
+
+      function renderSpeakers() {
+        const grid = document.getElementById("speakersGrid");
+        grid.innerHTML = SPEAKERS.map(function (s) {
+          return (
+            '<article class="speaker-card">' +
+              '<div class="speaker-top">' +
+                renderSpeakerSvg(s.motif, s.accent) +
+                '<span class="speaker-index mono">' + s.id + "</span>" +
+              "</div>" +
+              "<div>" +
+                '<h3 class="speaker-name">' + s.name + "</h3>" +
+                '<div class="speaker-role">' + s.role + "</div>" +
+                '<div class="speaker-org">' + s.org + "</div>" +
+              "</div>" +
+              '<div class="speaker-talk"><strong>TOPIC / 演讲主题</strong>' + s.talk + "</div>" +
+            "</article>"
+          );
+        }).join("");
+      }
+
+      function updateSavedBadges() {
+        const n = savedIds.size;
+        document.getElementById("headerSavedCount").textContent = String(n);
+        document.getElementById("agendaSavedCount").textContent = String(n);
+      }
+
+      function renderAgenda() {
+        const container = document.getElementById("agendaList");
+        let items = [];
+        if (savedOnly) {
+          Object.keys(AGENDA_DATA).forEach(function (dayKey) {
+            AGENDA_DATA[dayKey].forEach(function (item) {
+              if (savedIds.has(item.id)) items.push(item);
+            });
+          });
+        } else {
+          items = AGENDA_DATA[currentDay] || [];
+        }
+
+        if (items.length === 0) {
+          container.innerHTML =
+            '<div class="agenda-empty">' +
+              '<div style="font-size:16px;font-weight:700;color:var(--ink);">尚未收藏任何议程</div>' +
+              '<p style="font-size:13px;">点击任意场次右侧的「收藏议程」，即可在此集中规划您的专属参会路线。</p>' +
+              '<button type="button" class="btn-secondary" id="clearSavedFilterBtn">返回查看全部议程</button>' +
+            "</div>";
+          const clearBtn = document.getElementById("clearSavedFilterBtn");
+          if (clearBtn) {
+            clearBtn.addEventListener("click", function () {
+              savedOnly = false;
+              syncFilterButton();
+              renderAgenda();
+            });
+          }
+          return;
+        }
+
+        container.innerHTML = items.map(function (item) {
+          const isSaved = savedIds.has(item.id);
+          return (
+            '<div class="agenda-item">' +
+              '<div class="agenda-cell agenda-time mono">' +
+                '<div>' + item.time + '</div>' +
+                '<div class="agenda-hall">' + item.hall + '</div>' +
+              '</div>' +
+              '<div class="agenda-cell">' +
+                '<span class="track-chip' + (item.keynote ? " is-keynote" : "") + '">' + item.track + '</span>' +
+              '</div>' +
+              '<div class="agenda-cell">' +
+                '<div class="agenda-topic">' + item.title + '</div>' +
+                '<div class="agenda-summary">' + item.summary + '</div>' +
+              '</div>' +
+              '<div class="agenda-cell">' +
+                '<div class="agenda-speaker-name">' + item.speaker + '</div>' +
+                '<div class="agenda-speaker-org">' + item.org + '</div>' +
+              '</div>' +
+              '<div class="agenda-cell">' +
+                '<button type="button" class="bookmark-btn' + (isSaved ? " saved" : "") + '" data-bookmark="' + item.id + '" aria-pressed="' + (isSaved ? "true" : "false") + '">' +
+                  (isSaved ? "★ 已收藏" : "☆ 收藏议程") +
+                '</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join("");
+      }
+
+      function syncFilterButton() {
+        const btn = document.getElementById("toggleSavedOnlyBtn");
+        btn.classList.toggle("active", savedOnly);
+        btn.setAttribute("aria-pressed", savedOnly ? "true" : "false");
+      }
+
+      // Agenda tab events
+      document.querySelectorAll(".tab-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          currentDay = btn.getAttribute("data-day");
+          savedOnly = false;
+          syncFilterButton();
+          document.querySelectorAll(".tab-btn").forEach(function (b) {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          renderAgenda();
+        });
+      });
+
+      document.getElementById("toggleSavedOnlyBtn").addEventListener("click", function () {
+        savedOnly = !savedOnly;
+        syncFilterButton();
+        renderAgenda();
+      });
+
+      document.getElementById("headerSavedBtn").addEventListener("click", function () {
+        savedOnly = true;
+        syncFilterButton();
+        renderAgenda();
+        document.getElementById("agenda").scrollIntoView({ behavior: "smooth" });
+      });
+
+      document.getElementById("agendaList").addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-bookmark]");
+        if (!btn) return;
+        const id = btn.getAttribute("data-bookmark");
+        if (savedIds.has(id)) {
+          savedIds.delete(id);
+        } else {
+          savedIds.add(id);
+        }
+        updateSavedBadges();
+        renderAgenda();
+      });
+
+      // Modal & Pass Logic
+      const modal = document.getElementById("ticketModal");
+      const form = document.getElementById("ticketForm");
+      const passResult = document.getElementById("passResult");
+      const formError = document.getElementById("formError");
+
+      function selectTier(tierKey) {
+        selectedTier = TIERS[tierKey] ? tierKey : "all";
+        document.querySelectorAll("#modalTierOptions .tier-opt").forEach(function (opt) {
+          opt.classList.toggle("selected", opt.getAttribute("data-tier") === selectedTier);
+        });
+      }
+
+      function openTicketModal(tierKey) {
+        selectTier(tierKey || "all");
+        form.style.display = "flex";
+        passResult.style.display = "none";
+        formError.textContent = "";
+        modal.classList.add("open");
+      }
+
+      function closeTicketModal() {
+        modal.classList.remove("open");
+      }
+
+      document.querySelectorAll("[data-open-ticket]").forEach(function (el) {
+        el.addEventListener("click", function () {
+          openTicketModal(el.getAttribute("data-open-ticket"));
+        });
+      });
+
+      document.getElementById("headerBuyBtn").addEventListener("click", function () {
+        openTicketModal("all");
+      });
+
+      document.getElementById("heroTicketBtn").addEventListener("click", function () {
+        openTicketModal("all");
+      });
+
+      document.getElementById("closeModalBtn").addEventListener("click", closeTicketModal);
+      modal.addEventListener("click", function (e) {
+        if (e.target === modal) closeTicketModal();
+      });
+
+      document.querySelectorAll("#modalTierOptions .tier-opt").forEach(function (opt) {
+        opt.addEventListener("click", function () {
+          selectTier(opt.getAttribute("data-tier"));
+        });
+      });
+
+      function renderBarcode(seedStr) {
+        const svg = document.getElementById("passBarcodeSvg");
+        let hash = 2166136261;
+        for (let i = 0; i < seedStr.length; i++) {
+          hash ^= seedStr.charCodeAt(i);
+          hash = Math.imul(hash, 16777619);
+        }
+        let x = 4;
+        const bars = [];
+        for (let i = 0; i < 42 && x < 204; i++) {
+          hash = Math.imul(hash ^ (i * 31), 16777619);
+          const w = (Math.abs(hash) % 3) + 1.5;
+          const gap = ((Math.abs(hash >> 3) % 2) + 1.5);
+          const tall = (i % 7 === 0) ? 46 : 38;
+          bars.push('<rect x="' + x.toFixed(1) + '" y="2" width="' + w.toFixed(1) + '" height="' + tall + '" fill="#0F1115"/>');
+          x += w + gap;
+        }
+        svg.innerHTML = bars.join("");
+      }
+
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        const name = document.getElementById("attendeeName").value.trim();
+        const org = document.getElementById("attendeeOrg").value.trim();
+        const email = document.getElementById("attendeeEmail").value.trim();
+
+        if (!name || !org || !email || email.indexOf("@") < 1) {
+          formError.textContent = "请完整填写参会人姓名、所在机构与有效电子邮箱。";
+          return;
+        }
+
+        formError.textContent = "";
+        passCounter += 1;
+        const tier = TIERS[selectedTier];
+        const rowNum = String((passCounter % 12) + 1).padStart(2, "0");
+        const seatNum = String((passCounter % 28) + 1).padStart(2, "0");
+        const seatLabel = tier.zone + "-" + rowNum + "-" + seatNum;
+        const passCode = "FRM26-" + String(passCounter).padStart(4, "0");
+
+        latestPass = {
+          name: name,
+          org: org,
+          email: email,
+          tierName: tier.name,
+          seatLabel: seatLabel,
+          passCode: passCode
+        };
+
+        document.getElementById("passTierLabel").textContent = tier.name + " · " + tier.price;
+        document.getElementById("passName").textContent = name;
+        document.getElementById("passOrg").textContent = org;
+        document.getElementById("passSeat").textContent = seatLabel;
+        document.getElementById("passCode").textContent = passCode;
+        document.getElementById("passEmail").textContent = email;
+        document.getElementById("passBarcodeText").textContent = passCode + "-SH";
+        renderBarcode(passCode + name);
+
+        form.style.display = "none";
+        passResult.style.display = "block";
+      });
+
+      document.getElementById("resetPassBtn").addEventListener("click", function () {
+        form.reset();
+        form.style.display = "flex";
+        passResult.style.display = "none";
+      });
+
+      document.getElementById("downloadPassBtn").addEventListener("click", function () {
+        if (!latestPass) return;
+        const esc = function (s) {
+          return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        };
+        const svgText =
+          '<svg width="640" height="320" viewBox="0 0 640 320">' +
+            '<rect width="640" height="320" fill="#F4F4F0"/>' +
+            '<rect width="640" height="84" fill="#1B43D6"/>' +
+            '<text x="28" y="44" fill="#FFFFFF" font-family="sans-serif" font-size="24" font-weight="800">FORMA 2026 · DIGITAL PASS</text>' +
+            '<text x="28" y="68" fill="#C7F249" font-family="monospace" font-size="13">SHANGHAI · OCT 24–25 · WEST BUND</text>' +
+            '<text x="28" y="132" fill="#52565F" font-family="monospace" font-size="12">ATTENDEE</text>' +
+            '<text x="28" y="160" fill="#0F1115" font-family="sans-serif" font-size="24" font-weight="800">' + esc(latestPass.name) + "</text>" +
+            '<text x="28" y="190" fill="#52565F" font-family="sans-serif" font-size="15">' + esc(latestPass.org) + "</text>" +
+            '<text x="360" y="132" fill="#52565F" font-family="monospace" font-size="12">SEAT / PASS ID</text>' +
+            '<text x="360" y="162" fill="#1B43D6" font-family="monospace" font-size="24" font-weight="800">' + esc(latestPass.seatLabel) + "</text>" +
+            '<text x="360" y="190" fill="#0F1115" font-family="monospace" font-size="15">' + esc(latestPass.passCode) + " · " + esc(latestPass.tierName) + "</text>" +
+            '<rect x="28" y="230" width="584" height="1" fill="#0F1115"/>' +
+            '<text x="28" y="274" fill="#0F1115" font-family="monospace" font-size="14">HALL A CHECK-IN · ' + esc(latestPass.email) + "</text>" +
+          "</svg>";
+        const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = latestPass.passCode + ".svg";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      });
+
+      renderSpeakers();
+      renderAgenda();
+      updateSavedBadges();
+    })();
+  </script>
+</body>
+</html>
