@@ -140,6 +140,48 @@ describe("GET /internal/v3/runtime-config", () => {
     assert.equal(out.getStatus(), 405);
   });
 
+  test("refreshes a cached 4/turn limit when the default changes without a DB epoch bump", async () => {
+    const key = "OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN";
+    let env: Record<string, string> = { [key]: "4" };
+    const registry = createDefaultConfigRegistry({ envProvider: () => env });
+    const handler = makeInternalRuntimeConfigHandler({
+      registry,
+      verify: async () => ({
+        containerId: 10,
+        userId: 1001,
+        boundIp: DEFAULT_CTX.boundIp,
+        hostUuid: DEFAULT_CTX.hostUuid,
+      }),
+      loadUserRole: async () => "user",
+      logger: quietLogger,
+    });
+    const pull = async (epoch: string, etag?: string) => {
+      const res = makeMockRes();
+      await handler(
+        makeMockReq({ url: `${RUNTIME_CONFIG_PATH}?since_epoch=${epoch}`, headers: { "if-none-match": etag } }),
+        res.res,
+        DEFAULT_CTX,
+      );
+      return res;
+    };
+    const old = makeMockRes();
+    await handler(makeMockReq(), old.res, DEFAULT_CTX);
+    assert.equal(old.getJson<{ runtime: Record<string, unknown> }>().runtime[key], 4);
+    const epoch = old.getHeader(CONFIG_EPOCH_HEADER);
+    const oldTag = old.getHeader("etag");
+    assert.ok(epoch && oldTag);
+
+    env = {};
+    const fresh = await pull(epoch, oldTag);
+    assert.equal(fresh.getStatus(), 200);
+    assert.equal(fresh.getHeader(CONFIG_EPOCH_HEADER), epoch);
+    assert.equal(fresh.getJson<{ runtime: Record<string, unknown> }>().runtime[key], 32);
+    const newTag = fresh.getHeader("etag");
+    assert.ok(newTag && newTag !== oldTag);
+    assert.equal((await pull(epoch, newTag)).getStatus(), 304);
+    assert.equal((await pull(String(BigInt(epoch) + 1n), oldTag)).getStatus(), 304);
+  });
+
   test("returns 200 OK with ETag/epoch/no-store and 304 Not Modified on matching If-None-Match or since_epoch", async () => {
     const reg = createDefaultConfigRegistry({ envProvider: () => ({}) });
     reg.applyDbSnapshot(

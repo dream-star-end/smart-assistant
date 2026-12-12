@@ -330,20 +330,20 @@ describe('preflight quota preserves hidden and member limits', () => {
   })
 })
 
-describe('OCV5-895: 默认 16 配额 + 零输出失败/早退退还 + rawLimit 防风暴', () => {
-  it('默认上限为 16:前 16 次放行,第 17 次返回 429', async () => {
-    assert.equal(MEMBER_DELEGATIONS_PER_TURN_DEFAULT, 16)
+describe('OCV5-895: 默认配额 + 零输出失败/早退退还 + rawLimit 防风暴', () => {
+  it('默认上限为 32:前 32 次放行,第 33 次返回 429', async () => {
+    assert.equal(MEMBER_DELEGATIONS_PER_TURN_DEFAULT, 32)
     const gw = makeGateway()
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < MEMBER_DELEGATIONS_PER_TURN_DEFAULT; i++) {
       const r = await delegate(gw, 'coding-assistant', memberBody())
       assert.equal(r.status, 200, `第 ${i + 1} 次委派应放行`)
       assert.equal(r.body.ok, true)
     }
-    assert.equal(gw._memberDelegateGuard.countFor(PARENT_KEY), 16)
-    assert.equal(gw._memberDelegateGuard.rawAttemptsFor(PARENT_KEY), 16)
+    assert.equal(gw._memberDelegateGuard.countFor(PARENT_KEY), 32)
+    assert.equal(gw._memberDelegateGuard.rawAttemptsFor(PARENT_KEY), 32)
     const blocked = await delegate(gw, 'coding-assistant', memberBody())
     assert.equal(blocked.status, 429)
-    assert.match(blocked.body.error, /16 次/)
+    assert.match(blocked.body.error, /32 次\/turn/)
   })
 
   it('零输出上游失败(error 事件与抛错)及 getOrCreate/资源闸早退均退还额度,后续轮次不饿死', async () => {

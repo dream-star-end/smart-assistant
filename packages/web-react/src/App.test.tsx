@@ -32,6 +32,8 @@ loadBeforeAll(() =>
     import('./components/AccountSwitchNotice'),
     import('./components/SettingsCenter'),
     import('./components/OrgCenter'),
+    import('./components/org/OrgWorkspaceView'),
+    import('./lib/api/orgApiImpl'),
     import('./components/TutorialCenter'),
     import('./components/MediaTaskCenter'),
     import('./components/ImageViewer'),
@@ -370,6 +372,12 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     fetchMock = vi.fn(async (url: string) => {
       const u = String(url)
       if (u.includes('/api/auth/refresh')) return REFRESH_OK
+      if (u.includes('/api/org/invitations/preview?token=invite-token')) {
+        return okJson({
+          valid: true, kind: 'link', org_name: '邀请测试组织', org_role: 'member',
+          expires_at: '2099-12-31T00:00:00Z', allowed_email_domains: [],
+        })
+      }
       if (u.includes('/api/org/invitations/accept')) {
         return {
           ok: false,
@@ -392,7 +400,9 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     setAuthHint()
     // 连接状态也可合法使用 alert；邀请失败校验不能要求全页只有一个提示。
     render(<><div role="alert" aria-label="连接状态">连接中…</div><ToastProvider><App /></ToastProvider></>)
-    fireEvent.click(await screen.findByRole('button', { name: '接受邀请' }))
+    // 预览请求会用加载态替换首帧按钮，等名片就绪后再点当前挂载的按钮。
+    expect(await screen.findByText('邀请测试组织')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '接受邀请' }))
 
     const alert = (await screen.findByText('接受组织邀请失败')).closest('[role="alert"]')
     expect(alert).toBeInTheDocument()

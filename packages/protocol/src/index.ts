@@ -512,6 +512,7 @@ export { GOVERNANCE_APPROVAL_ID_RE } from './selfhostGovernance.js'
 export type { GovernanceMode, GovernanceEffectiveMode, SafetyLightLevel, GovernanceApprovalKind, GovernanceApprovalMode, GovernanceAgentAuditVerdict, GovernanceAgentAuditResult, GovernanceApprovalPolicy, GovernanceApprovalClassification, GovernanceRiskCategory, GovernanceApprovalRecommendation, GovernanceApprovalStatus, GovernanceSafetyLightKey, GovernanceResumeStatus, GovernanceSafetyLight, GovernanceStewardVerdict, GovernanceApprovalDecision, PendingGovernanceApproval, DecideGovernanceApprovalRequest, AutoAuditGovernanceApprovalRequest, GovernanceCockpitGauge, GovernanceAuditItem, GovernanceModeState, GovernanceBreakerState, GovernanceCockpitSummary, GovernanceOverviewResponse } from './selfhostGovernance.js'
 
 export {
+  MEMBER_DELEGATIONS_PER_TURN_DEFAULT,
   RUNTIME_CONFIG_SCHEMA_VERSION,
   SENSITIVE_KEY_RE,
 } from './configContracts.js'

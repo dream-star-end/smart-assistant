@@ -63,6 +63,9 @@ export interface ConfigPreviewResult {
 
 export const RUNTIME_CONFIG_SCHEMA_VERSION = 1 as const
 
+/** Shared by the master's L2 projection and the gateway's offline fallback. */
+export const MEMBER_DELEGATIONS_PER_TURN_DEFAULT = 32
+
 export interface RuntimeConfigWirePayload {
   readonly schema_version: typeof RUNTIME_CONFIG_SCHEMA_VERSION
   readonly config_epoch: string
