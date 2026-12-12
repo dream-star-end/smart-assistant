@@ -7,9 +7,12 @@
  */
 
 import {
+  type DelegateWorkspaceMode,
   goalRequiredError,
   normalizeDelegateAgentId,
+  normalizeDelegateMemberName,
   normalizeDelegateModel,
+  normalizeDelegateWorkspace,
   parseDelegateAllowSelf,
 } from './delegateArgs.js'
 
@@ -24,6 +27,8 @@ export interface FanoutTask {
   resumeSessionKey?: string
   /** 显式允许 agentId == 当前成员(同成员换 model 跑)。缺省 false → 网关 400 自委派拒绝。 */
   allowSelf?: boolean
+  memberName?: string
+  workspace?: DelegateWorkspaceMode
 }
 
 /** 一次 fan-out 中单个子任务的执行结果(供聚合)。 */
@@ -86,6 +91,10 @@ export function normalizeFanoutTasks(
     if (!agentNorm.ok) return { ok: false, error: `第 ${i + 1} 个子任务 ${agentNorm.error}` }
     const modelNorm = normalizeDelegateModel(item?.model)
     if (!modelNorm.ok) return { ok: false, error: `第 ${i + 1} 个子任务 ${modelNorm.error}` }
+    const memberNorm = normalizeDelegateMemberName(item?.memberName)
+    if (!memberNorm.ok) return { ok: false, error: `第 ${i + 1} 个子任务 ${memberNorm.error}` }
+    const workspaceNorm = normalizeDelegateWorkspace(item?.workspace)
+    if (!workspaceNorm.ok) return { ok: false, error: `第 ${i + 1} 个子任务 ${workspaceNorm.error}` }
     tasks.push({
       agentId: agentNorm.agentId,
       model: modelNorm.model,
@@ -95,6 +104,8 @@ export function normalizeFanoutTasks(
       toolsets: toolsets && toolsets.length > 0 ? toolsets : undefined,
       resumeSessionKey,
       ...(parseDelegateAllowSelf(item?.allowSelf) ? { allowSelf: true } : {}),
+      ...(memberNorm.memberName ? { memberName: memberNorm.memberName } : {}),
+      ...(workspaceNorm.workspace ? { workspace: workspaceNorm.workspace } : {}),
     })
   }
   return { ok: true, tasks }

@@ -182,6 +182,9 @@ export interface TurnContext {
   /** Live watcher for Antigravity native swarm dir (`<brain>/<conv>/.system_generated/swarm`). */
   swarmWatcher: AntigravitySwarmWatcher | null
   unregisterSwarmWake: (() => void) | null
+  unregisterProjectedDelegates?: (() => void) | null
+  projectedSessionKey?: string | null
+  model?: string
   swarmBlockId: string | null
   swarmEventOrdinal: number | undefined
   swarmCommitted: boolean

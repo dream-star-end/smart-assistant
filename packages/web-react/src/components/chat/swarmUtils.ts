@@ -137,34 +137,85 @@ export function memberInitial(name: string): string {
   return clean.slice(0, 1).toUpperCase();
 }
 
+function resolveBaseSwarmModelName(core: string, isPi: boolean): string | null {
+  const piTag = isPi ? " (Pi)" : "";
+  if (/gemini-4-neon/i.test(core)) return `Gemini 4 Neon${piTag}`;
+  if (/gemini-4-carbon/i.test(core)) return `Gemini 4 Carbon${piTag}`;
+  if (/gemini-4-hydrogen/i.test(core)) return `Gemini 4 Hydrogen${piTag}`;
+  if (/gemini-4-argon/i.test(core)) return `Gemini 4 Argon${piTag}`;
+  if (/gemini-3\.5-flash-lite/i.test(core)) return `Gemini 3.5 Flash Lite${piTag}`;
+  if (/gemini-3\.8-flash/i.test(core)) return `Gemini 3.8 Flash${piTag}`;
+  if (/claude-opus-5[-.]5/i.test(core)) return "Claude Opus 5.5";
+  if (/claude-sonnet-5[-.]5/i.test(core)) return "Claude Sonnet 5.5";
+  if (/claude-opus/i.test(core)) return "Claude Opus";
+  if (/claude-sonnet/i.test(core)) return "Claude Sonnet";
+  const gptCodename = /^(?:opencode-)?gpt-(\d+(?:\.\d+)?)-([a-z0-9]+)$/i.exec(core);
+  if (gptCodename) {
+    const ver = gptCodename[1]!;
+    const code = gptCodename[2]!;
+    return `GPT-${ver} ${code[0]!.toUpperCase()}${code.slice(1).toLowerCase()}`;
+  }
+  const dsMatch = /^deepseek-v(\d+(?:\.\d+)?)-(flash|pro)(?:-(?:opencode-go|go))?$/i.exec(core);
+  if (dsMatch) {
+    const tier = dsMatch[2]!.toLowerCase() === "pro" ? "Pro" : "Flash";
+    return `DeepSeek V${dsMatch[1]!} ${tier}`;
+  }
+  const minimaxMatch = /^minimax-m(\d+(?:\.\d+)?)$/i.exec(core);
+  if (minimaxMatch) return `MiniMax M${minimaxMatch[1]!}`;
+  const kimiFullMatch = /^kimi-k(\d+(?:\.\d+)?)(?:-(?:ark|go))?$/i.exec(core);
+  if (kimiFullMatch) return `Kimi K${kimiFullMatch[1]!}`;
+  const kimiProMatch = /^k(\d+(?:\.\d+)?)-pro$/i.exec(core);
+  if (kimiProMatch) return `K${kimiProMatch[1]!} Pro`;
+  const kimiCtxMatch = /^k(\d+(?:\.\d+)?)-(\d+)k$/i.exec(core);
+  if (kimiCtxMatch) return `K${kimiCtxMatch[1]!} ${kimiCtxMatch[2]!}K`;
+  return null;
+}
+
 export function humanizeSwarmModel(raw?: string): string {
   if (!raw) return "";
   const s = raw.trim();
   if (!s) return "";
-  const cleaned = s.replace(/^antigravity-/i, "");
-  const effortMatch = /-(low|medium|high|xhigh)$/i.exec(cleaned);
-  const effortLabel = effortMatch
-    ? effortMatch[1]!.toLowerCase() === "xhigh"
-      ? "XHigh"
-      : effortMatch[1]![0]!.toUpperCase() + effortMatch[1]!.slice(1).toLowerCase()
-    : "";
-  const suffix = effortLabel ? ` · ${effortLabel}` : "";
-  if (/gemini-pro-orchestrator-neon|orchestrator-neon/i.test(cleaned)) return "Orchestrator Neon";
-  if (/gemini-pro-orchestrator|orchestrator-carbon/i.test(cleaned)) return "Orchestrator Carbon";
-  if (/gemini-4-neon/i.test(cleaned)) return `Gemini 4 Neon${suffix}`;
-  if (/gemini-4-carbon/i.test(cleaned)) return `Gemini 4 Carbon${suffix}`;
-  if (/gemini-4-hydrogen/i.test(cleaned)) return `Gemini 4 Hydrogen${suffix}`;
-  if (/gemini-4-argon/i.test(cleaned)) return `Gemini 4 Argon${suffix}`;
-  if (/gemini-3\.8-flash/i.test(cleaned)) return `Gemini 3.8 Flash${suffix}`;
-  if (/claude-opus-5[-.]5/i.test(cleaned)) return `Claude Opus 5.5${suffix}`;
-  if (/claude-sonnet-5[-.]5/i.test(cleaned)) return `Claude Sonnet 5.5${suffix}`;
-  if (/claude-opus/i.test(cleaned)) return `Claude Opus${suffix}`;
-  if (/claude-sonnet/i.test(cleaned)) return `Claude Sonnet${suffix}`;
-  if (/gpt-oss-120b/i.test(cleaned)) return "GPT-OSS 120B";
-  return cleaned
-    .split(/[-_]+/)
-    .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : ""))
-    .join(" ");
+  const isAntigravity = /^antigravity-/i.test(s);
+  const isPi = !isAntigravity && /^pi-/i.test(s);
+  let core = s.replace(/^antigravity-/i, "").replace(/^pi-/i, "");
+  if (/gemini-pro-orchestrator-neon|orchestrator-neon/i.test(core)) return "Orchestrator Neon";
+  if (/gemini-pro-orchestrator|orchestrator-carbon/i.test(core)) return "Orchestrator Carbon";
+  if (/gpt-oss-120b/i.test(core)) return "GPT-OSS 120B";
+
+  let effortLabel = "";
+  let has1M = false;
+  let isRemote = false;
+  for (;;) {
+    const effortMatch = /-(low|medium|high|xhigh|max)$/i.exec(core);
+    if (effortMatch) {
+      const e = effortMatch[1]!.toLowerCase();
+      effortLabel = e === "xhigh" ? "XHigh" : e[0]!.toUpperCase() + e.slice(1);
+      core = core.slice(0, -effortMatch[0].length);
+      continue;
+    }
+    if (/-1m$/i.test(core)) {
+      has1M = true;
+      core = core.slice(0, -3);
+      continue;
+    }
+    if (/-remote$/i.test(core)) {
+      isRemote = true;
+      core = core.slice(0, -7);
+      continue;
+    }
+    break;
+  }
+
+  const baseName = resolveBaseSwarmModelName(core, isPi);
+  const fallbackBase =
+    baseName ??
+    `${core
+      .split(/[-_]+/)
+      .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : ""))
+      .join(" ")}${isPi ? " (Pi)" : ""}`;
+  const withContext = has1M ? `${fallbackBase} 1M` : fallbackBase;
+  const withRemote = isRemote && !isAntigravity ? `${withContext} · Remote` : withContext;
+  return effortLabel ? `${withRemote} · ${effortLabel}` : withRemote;
 }
 
 export function formatSwarmElapsed(startedAt?: number, nowMs: number = Date.now()): string {

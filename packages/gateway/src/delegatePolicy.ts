@@ -66,6 +66,12 @@ export interface RunDelegateInput {
   maxTurns?: number
   projectId?: string
   workspaceCwd?: string
+  /** Hybrid swarm: optional named worker identifier for SwarmBoard projection & named resume. */
+  memberName?: string
+  /** Hybrid swarm: requested or resolved workspace isolation mode ('inherit' | 'share' | 'branch'). */
+  workspaceMode?: import('./delegate/swarmProjection.js').DelegateWorkspaceMode
+  /** Hybrid swarm: resolved git worktree branch name (when workspaceMode === 'branch'). */
+  workspaceBranch?: string
   runContext?: import('./runContextPersist.js').RunContextDescriptor
   frozenProjectContext?: import('@openclaude/storage').FrozenProjectContext | null
   /** 覆盖默认 channel 'delegate'。taskboard 传 'taskboard',且不得加入

@@ -16,6 +16,11 @@ import {
   aggregateDelegateFanoutResults,
   normalizeFanoutTasks,
 } from '../delegateFanout.js'
+import {
+  formatDelegateHttpResult,
+  formatDelegateSuccess,
+  runCursorDelegateFastPath,
+} from '../delegateCursorFastPath.js'
 
 describe('normalizeFanoutTasks — 入参校验', () => {
   it('非数组 / 空数组 → 拒绝', () => {
@@ -164,5 +169,102 @@ describe('normalizeFanoutTasks — allowSelf 透传(2026-09-06 MCP 自委派缺�
     assert.equal(r.tasks[1].allowSelf, true)
     assert.equal(r.tasks[2].allowSelf, true)
     assert.equal('allowSelf' in r.tasks[3], false)
+  })
+})
+
+describe('normalizeFanoutTasks — memberName & workspace 校验与透传', () => {
+  it('合法 memberName(trim+小写) 与 workspace 透传;缺省不带字段', () => {
+    const r = normalizeFanoutTasks([
+      { goal: 'a', memberName: ' Worker-A ', workspace: 'share' },
+      { goal: 'b', memberName: 'worker_b', workspace: 'branch' },
+      { goal: 'c', workspace: 'inherit' },
+      { goal: 'd' },
+    ])
+    assert.equal(r.ok, true)
+    if (!r.ok) return
+    assert.equal(r.tasks[0].memberName, 'worker-a')
+    assert.equal(r.tasks[0].workspace, 'share')
+    assert.equal(r.tasks[1].memberName, 'worker_b')
+    assert.equal(r.tasks[1].workspace, 'branch')
+    assert.equal('memberName' in r.tasks[2], false)
+    assert.equal(r.tasks[2].workspace, 'inherit')
+    assert.equal('memberName' in r.tasks[3], false)
+    assert.equal('workspace' in r.tasks[3], false)
+  })
+
+  it('非法 memberName / workspace 拒绝并指出第几项', () => {
+    const badMember = normalizeFanoutTasks([{ goal: 'ok' }, { goal: 'bad', memberName: 'coordinator' }])
+    assert.equal(badMember.ok, false)
+    if (!badMember.ok) assert.match(badMember.error, /第 2 个.*保留名/)
+
+    const badWs = normalizeFanoutTasks([{ goal: 'bad', workspace: 'invalid-ws' }])
+    assert.equal(badWs.ok, false)
+    if (!badWs.ok) assert.match(badWs.error, /第 1 个.*workspace 无效/)
+  })
+})
+
+describe('delegateCursorFastPath — memberName / workspacePath / workspaceBranch 摘要展示', () => {
+  it('返回含 memberName / workspacePath / workspaceBranch 时附带 [member: ...] 与 [worktree: ... (branch: ...)]', async () => {
+    const r = await runCursorDelegateFastPath({
+      fastWaitMs: 40,
+      label: 'worker-a',
+      transport: {
+        start: async () => ({
+          statusCode: 200,
+          body: JSON.stringify({
+            status: 'running',
+            jobId: 'job-1',
+            memberName: 'worker-a',
+            workspacePath: '/tmp/wt-share',
+            workspaceBranch: 'oc-swarm/worker-a',
+          }),
+        }),
+        wait: async () => ({
+          statusCode: 200,
+          body: JSON.stringify({
+            status: 'done',
+            jobId: 'job-1',
+            httpStatus: 200,
+            ok: true,
+            output: '完成',
+            sessionKey: 'sk-1',
+          }),
+        }),
+      },
+    })
+    assert.equal(r.kind, 'ok')
+    assert.match(r.text, /^✅ 委派完成 \(agent: worker-a\) \[member: worker-a\] \[worktree: \/tmp\/wt-share \(branch: oc-swarm\/worker-a\)\]/)
+    assert.match(r.text, /sessionKey=sk-1/)
+
+    // 仅含 workspacePath 无 branch 时不打印空括号
+    const pathOnly = formatDelegateHttpResult(
+      200,
+      { ok: true, output: 'ok', workspacePath: '/tmp/wt-only' },
+      'main',
+    )
+    assert.equal(pathOnly.kind, 'ok')
+    assert.match(pathOnly.text, /\[worktree: \/tmp\/wt-only\]/)
+    assert.doesNotMatch(pathOnly.text, /branch:/)
+
+    // fanout 聚合时使用 memberName 作为 label
+    const agg = aggregateDelegateFanoutResults([
+      { label: 'worker-a', goal: '任务1', isError: false, text: r.text },
+      { label: 'main', goal: '任务2', isError: false, text: 'ok' },
+    ])
+    assert.match(agg, /### 1\. ✅ worker-a — 任务1/)
+    assert.match(agg, /\[worktree: \/tmp\/wt-share \(branch: oc-swarm\/worker-a\)\]/)
+    assert.match(agg, /### 2\. ✅ main — 任务2/)
+  })
+
+  it('不含 memberName/workspace 字段时保持原有格式不变', () => {
+    assert.equal(
+      formatDelegateSuccess('main', 'ok', 'sk'),
+      '✅ 委派完成 (agent: main)\n\nok\n\nsessionKey=sk\n下次同一成员续跑请传 resumeSessionKey。',
+    )
+    const plain = formatDelegateHttpResult(200, { ok: true, output: 'ok', sessionKey: 'sk' }, 'main')
+    assert.deepEqual(plain, {
+      kind: 'ok',
+      text: '✅ 委派完成 (agent: main)\n\nok\n\nsessionKey=sk\n下次同一成员续跑请传 resumeSessionKey。',
+    })
   })
 })

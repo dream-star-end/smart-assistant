@@ -5,8 +5,11 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  DELEGATE_MEMBER_NAME_RE,
   goalRequiredError,
   normalizeDelegateGoal,
+  normalizeDelegateMemberName,
+  normalizeDelegateWorkspace,
   SELF_DELEGATE_ERROR,
   normalizeDelegateAgentId,
   normalizeDelegateModel,
@@ -110,5 +113,65 @@ describe('normalizeDelegateGoal / goalRequiredError(缺 goal 自愈)', () => {
   it('goalRequiredError 无同义字段时不出现改名提示', () => {
     assert.doesNotMatch(goalRequiredError({ agentId: 'main' }), /请改名为/)
     assert.doesNotMatch(goalRequiredError(null), /请改名为/)
+  })
+})
+
+describe('normalizeDelegateMemberName', () => {
+  it('缺省 / 空串 / 空白 → 不指定', () => {
+    assert.deepEqual(normalizeDelegateMemberName(undefined), { ok: true })
+    assert.deepEqual(normalizeDelegateMemberName(null), { ok: true })
+    assert.deepEqual(normalizeDelegateMemberName(''), { ok: true })
+    assert.deepEqual(normalizeDelegateMemberName('   '), { ok: true })
+  })
+
+  it('trim 并转小写,满足 DELEGATE_MEMBER_NAME_RE', () => {
+    const r = normalizeDelegateMemberName('  Author-MCP_1 ')
+    assert.deepEqual(r, { ok: true, memberName: 'author-mcp_1' })
+    assert.equal(DELEGATE_MEMBER_NAME_RE.test('author-mcp_1'), true)
+    assert.deepEqual(normalizeDelegateMemberName('a'.repeat(32)), {
+      ok: true,
+      memberName: 'a'.repeat(32),
+    })
+  })
+
+  it('拒绝保留名 all / coordinator(含大小写)', () => {
+    for (const bad of ['all', 'ALL', 'coordinator', ' Coordinator ']) {
+      const r = normalizeDelegateMemberName(bad)
+      assert.equal(r.ok, false, `expected ${bad} to be rejected`)
+      if (!r.ok) assert.match(r.error, /保留名/)
+    }
+  })
+
+  it('拒绝非字符串、超长及不满足正则的字符', () => {
+    assert.equal(normalizeDelegateMemberName(123).ok, false)
+    for (const bad of ['-lead', '_lead', 'a.b', 'a b', '中文', 'a'.repeat(33)]) {
+      const r = normalizeDelegateMemberName(bad)
+      assert.equal(r.ok, false, `expected ${bad} to be rejected`)
+      if (!r.ok) assert.match(r.error, /memberName 无效/)
+    }
+  })
+})
+
+describe('normalizeDelegateWorkspace', () => {
+  it('缺省 / 空串 / 空白 → 不指定', () => {
+    assert.deepEqual(normalizeDelegateWorkspace(undefined), { ok: true })
+    assert.deepEqual(normalizeDelegateWorkspace(null), { ok: true })
+    assert.deepEqual(normalizeDelegateWorkspace(''), { ok: true })
+    assert.deepEqual(normalizeDelegateWorkspace('  '), { ok: true })
+  })
+
+  it('接受 inherit | share | branch(trim + 小写)', () => {
+    assert.deepEqual(normalizeDelegateWorkspace('inherit'), { ok: true, workspace: 'inherit' })
+    assert.deepEqual(normalizeDelegateWorkspace('share'), { ok: true, workspace: 'share' })
+    assert.deepEqual(normalizeDelegateWorkspace(' branch '), { ok: true, workspace: 'branch' })
+    assert.deepEqual(normalizeDelegateWorkspace('SHARE'), { ok: true, workspace: 'share' })
+  })
+
+  it('非法值 / 非字符串报错', () => {
+    const badStr = normalizeDelegateWorkspace('worktree')
+    assert.equal(badStr.ok, false)
+    if (!badStr.ok) assert.match(badStr.error, /inherit \| share \| branch/)
+    const badType = normalizeDelegateWorkspace(true)
+    assert.equal(badType.ok, false)
   })
 })

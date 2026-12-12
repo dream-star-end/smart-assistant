@@ -56,13 +56,16 @@ import {
 } from './delegateWaitCli.js'
 import {
   normalizeDelegateAgentId,
+  normalizeDelegateMemberName,
   normalizeDelegateModel,
+  normalizeDelegateWorkspace,
   parseDelegateAllowSelf,
   rejectSelfDelegate,
 } from './delegateArgs.js'
 import {
   readDelegateContextToken,
   requestReviewArgs,
+  resolveDelegateCliArgs,
   runDelegateStartAndWait,
   type DelegateCliArgs,
 } from './delegateStartCli.js'
@@ -129,7 +132,7 @@ const USAGE = [
   '  oc-memory archival-search "<query>" [--limit N]',
   '  oc-memory archival-delete <id>',
   '  oc-memory delegate-wait <jobId> [<jobId>...]',
-  '  oc-memory delegate --goal "<text>" [--agent-id ID] [--model SLUG] [--context "..."] [--effort low|medium|high] [--toolsets a,b] [--resume-session-key KEY] [--allow-self]',
+  '  oc-memory delegate --goal "<text>" [--agent-id ID] [--model SLUG] [--member-name NAME] [--workspace inherit|share|branch] [--context "..."] [--effort low|medium|high] [--toolsets a,b] [--resume-session-key KEY] [--allow-self]',
   '  oc-memory request-review --draft "<text>" [--mode execution|deliberation] [--revision-note "..."] [--resume-session-key KEY]',
   '  oc-memory consult-advisor --question "<text>" [--concern "..."]',
   '  oc-memory mcp-batch [--list-servers | --list-tools <id> | --script <code_or_@file>] [--mcp-config <path>] [--servers a,b]',
@@ -297,40 +300,13 @@ async function main(): Promise<void> {
         flags.mode,
       )
     } else {
-      if (!goal) fail('delegate requires --goal "<text>" (or a positional goal)')
-      const agentNorm = normalizeDelegateAgentId(flags['agent-id'] || flags.agentId)
-      if (!agentNorm.ok) fail(agentNorm.error)
-      const modelNorm = normalizeDelegateModel(flags.model)
-      if (!modelNorm.ok) fail(modelNorm.error)
-      const effortRaw = flags.effort
-      const effort =
-        effortRaw === 'low' || effortRaw === 'medium' || effortRaw === 'high'
-          ? effortRaw
-          : undefined
-      const toolsets = flags.toolsets
-        ? flags.toolsets
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : undefined
-      const targetAgentId = agentNorm.agentId || 'main'
-      const allowSelf = parseDelegateAllowSelf(flags['allow-self'])
-      const selfCheck = rejectSelfDelegate({
-        callerAgentId: agentId,
-        targetAgentId,
-        allowSelf,
-      })
-      if (!selfCheck.ok) fail(selfCheck.error)
-      args = {
-        agentId: targetAgentId,
+      const resolved = resolveDelegateCliArgs({
+        flags,
         goal,
-        context: flags.context,
-        effort,
-        model: modelNorm.model,
-        toolsets,
-        resumeSessionKey: flags['resume-session-key'],
-        allowSelf: allowSelf || undefined,
-      }
+        callerAgentId: agentId,
+      })
+      if (!resolved.ok) fail(resolved.error)
+      args = resolved.args
     }
     const base = gatewayBaseUrl()
     const headers = gatewayDelegateHeaders()

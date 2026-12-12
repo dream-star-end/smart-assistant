@@ -6,63 +6,35 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { mergeSwarmSnapshots, type SwarmPhase, type SwarmSnapshot } from '@openclaude/protocol'
+import {
+  hasProjectedDelegatesForParent, mergeProjectedDelegatesIntoSwarmSnapshot, subscribeProjectedDelegatesForParent,
+} from '../../delegate/swarmProjection.js'
 import { createLogger } from '../../logger.js'
 import {
-  detachChildStdio,
-  killProcessGroup,
-  killProcessTreeAsync,
-  shutdownTimeoutMs,
-  waitForCloseWithin,
+  detachChildStdio, killProcessGroup, killProcessTreeAsync, shutdownTimeoutMs, waitForCloseWithin,
 } from '../../processGroupShutdown.js'
 import type { AntigravityRouteRenewResult } from '../../delegateAntigravityRoute.js'
 import type { injectSwarmDirective } from '../../swarmCommand.js'
 import { cleanupAntigravityLaunch } from '../antigravityPlatform.js'
 import { writeAntigravityPromptState } from '../antigravityPromptState.js'
-import {
-  AntigravitySwarmWatcher,
-  formatSwarmWorkingDetail,
-  settleSwarmSnapshotTerminal,
-} from '../antigravitySwarmWatcher.js'
-import {
-  cleanupKilledNativeSwarmWorktreesAsync,
-  reconcileAndCleanupNativeSwarmOnTurnEndAsync,
-} from '../antigravitySwarmAsyncCleanup.js'
+import { AntigravitySwarmWatcher, formatSwarmWorkingDetail, settleSwarmSnapshotTerminal } from '../antigravitySwarmWatcher.js'
+import { cleanupKilledNativeSwarmWorktreesAsync, reconcileAndCleanupNativeSwarmOnTurnEndAsync } from '../antigravitySwarmAsyncCleanup.js'
 import { releaseSwarmSlotAfterBoundedReap } from '../antigravitySwarmConcurrency.js'
 import {
-  ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL,
-  advanceAntigravityRouteHeartbeatCounters,
-  awaitPendingTurnSettlement,
-  buildAntigravitySwarmTerminalToolEntry,
-  captureProcessTreeSnapshotAsync,
-  dispatchAntigravitySwarmStallAlert,
-  probeAntigravityRouteHeartbeat,
-  reapClosedTurnLingeringProcessGroup,
-  reapDeadlockedSwarmProcess,
-  scheduleAbnormalExitProcessTreeReap,
-  seedSpawnedTurnProcessIdentity,
+  ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL, advanceAntigravityRouteHeartbeatCounters, awaitPendingTurnSettlement,
+  buildAntigravitySwarmTerminalToolEntry, captureProcessTreeSnapshotAsync, dispatchAntigravitySwarmStallAlert,
+  probeAntigravityRouteHeartbeat, reapClosedTurnLingeringProcessGroup, reapDeadlockedSwarmProcess,
+  scheduleAbnormalExitProcessTreeReap, seedSpawnedTurnProcessIdentity,
 } from '../antigravityDeadlockGuard.js'
-import {
-  createNativeAntigravityWakeHandler,
-  registerActiveNativeSwarmWakeHandler,
-} from '../nativeSwarmWake.js'
+import { createNativeAntigravityWakeHandler, registerActiveNativeSwarmWakeHandler } from '../nativeSwarmWake.js'
 import { tickAntigravityTurnCredentialKeepalive } from '../antigravityTurnCredentials.js'
 import {
-  AUTH_PROMPT_RE,
-  CONVERSATION_ID_RE,
-  KEEPALIVE_INTERVAL_MS,
-  SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
-  SHUTDOWN_GRACE_DEFAULT_MS,
-  STDERR_MAX_CHARS,
-  type AntigravityTimingTestHooks,
-  type TurnContext,
+  AUTH_PROMPT_RE, CONVERSATION_ID_RE, KEEPALIVE_INTERVAL_MS, SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
+  SHUTDOWN_GRACE_DEFAULT_MS, STDERR_MAX_CHARS, type AntigravityTimingTestHooks, type TurnContext,
 } from './types.js'
 import {
-  appendAntigravityThinking,
-  finishAntigravityError,
-  finishAntigravityTurn,
-  handleAntigravityLine,
-  settleAntigravityResult,
-  type AntigravityStreamHost,
+  appendAntigravityThinking, finishAntigravityError, finishAntigravityTurn, handleAntigravityLine,
+  settleAntigravityResult, type AntigravityStreamHost,
 } from './streamProtocol.js'
 import { AntigravityThinkingWatcher } from './thinkingWatcher.js'
 
@@ -82,8 +54,14 @@ function clearSwarmWake(ctx: TurnContext): void {
   ctx.unregisterSwarmWake = null
 }
 
+function clearProjectedDelegatesSubscription(ctx: TurnContext): void {
+  ctx.unregisterProjectedDelegates?.()
+  ctx.unregisterProjectedDelegates = null
+}
+
 export function stopSwarmWatcher(ctx: TurnContext): void {
   clearSwarmWake(ctx)
+  clearProjectedDelegatesSubscription(ctx)
   if (!ctx.swarmWatcher) return
   ctx.swarmWatcher.stop()
   ctx.swarmWatcher = null
@@ -133,28 +111,64 @@ function swarmBlockIdFor(ctx: TurnContext, swarmId: string): string {
   return ctx.swarmBlockId
 }
 
+function coordinatorModelOf(ctx: TurnContext): string | undefined {
+  return ctx.model ?? ctx.params.modelAuthority?.executionDescriptor?.canonicalModel
+}
+
+function emitFinalizedSwarmSnapshot(
+  ctx: TurnContext,
+  wireSnapshot: SwarmSnapshot,
+  fullSnapshot: SwarmSnapshot,
+  host: AntigravityLifecycleHost,
+): void {
+  if (ctx.terminal || ctx.abandoned) return
+  let wire = wireSnapshot
+  let full = fullSnapshot
+  const prev = ctx.lastEmittedSwarmSnapshot
+  if (prev && prev.swarmId === wire.swarmId && wire.revision <= prev.revision) {
+    const nextRev = prev.revision + 1
+    wire = { ...wire, revision: nextRev }
+    full = { ...full, revision: Math.max(full.revision, nextRev) }
+  }
+  ctx.lastEmittedSwarmSnapshot = structuredClone(full)
+  if (!ctx.swarmWatcher?.isStallSuppressedAllParked()) host.markActivity()
+  const blockId = swarmBlockIdFor(ctx, wire.swarmId)
+  if (ctx.swarmEventOrdinal === undefined) {
+    ctx.swarmEventOrdinal = ctx.params.nextDurableEventOrdinal?.()
+  }
+  ctx.params.onEvent({ kind: 'block', block: { kind: 'swarm_snapshot', blockId, snapshot: wire } })
+  if (wire.phase === 'running' || wire.phase === 'starting') {
+    ctx.params.onEvent({
+      kind: 'turn_status',
+      status: { status: 'working', detail: formatSwarmWorkingDetail(wire) },
+    })
+  }
+}
+
 export function emitSwarmSnapshot(
   ctx: TurnContext,
   snapshot: SwarmSnapshot,
   host: AntigravityLifecycleHost,
 ): void {
   if (ctx.terminal || ctx.abandoned) return
-  ctx.lastEmittedSwarmSnapshot =
+  ctx.projectedSessionKey = host.sessionKey
+  if (hasProjectedDelegatesForParent(host.sessionKey)) {
+    const rawNativeBase =
+      snapshot.postsMode === 'delta' ? (ctx.swarmWatcher?.latestSnapshot() ?? snapshot) : snapshot
+    const merged = mergeProjectedDelegatesIntoSwarmSnapshot(host.sessionKey, rawNativeBase, {
+      fallbackSwarmId: ctx.conversationId ?? ctx.requestedConversationId ?? snapshot.swarmId,
+      coordinatorModel: coordinatorModelOf(ctx),
+      now: Date.now(),
+    })
+    if (!merged) return
+    emitFinalizedSwarmSnapshot(ctx, merged, merged, host)
+    return
+  }
+  const fullState =
     ctx.swarmWatcher?.latestSnapshot() ??
     mergeSwarmSnapshots(ctx.lastEmittedSwarmSnapshot, snapshot) ??
     structuredClone(snapshot)
-  if (!ctx.swarmWatcher?.isStallSuppressedAllParked()) host.markActivity()
-  const blockId = swarmBlockIdFor(ctx, snapshot.swarmId)
-  if (ctx.swarmEventOrdinal === undefined) {
-    ctx.swarmEventOrdinal = ctx.params.nextDurableEventOrdinal?.()
-  }
-  ctx.params.onEvent({ kind: 'block', block: { kind: 'swarm_snapshot', blockId, snapshot } })
-  if (snapshot.phase === 'running' || snapshot.phase === 'starting') {
-    ctx.params.onEvent({
-      kind: 'turn_status',
-      status: { status: 'working', detail: formatSwarmWorkingDetail(snapshot) },
-    })
-  }
+  emitFinalizedSwarmSnapshot(ctx, snapshot, fullState, host)
 }
 
 export function ensureSwarmWatcher(
@@ -162,8 +176,25 @@ export function ensureSwarmWatcher(
   conversationId: string,
   host: AntigravityLifecycleHost,
 ): void {
-  if (ctx.params.readOnly === true || ctx.swarmWatcher || ctx.terminal || ctx.abandoned || !ctx.projection) return
+  if (ctx.params.readOnly === true || ctx.swarmWatcher || ctx.terminal || ctx.abandoned) return
   if (!CONVERSATION_ID_RE.test(conversationId)) return
+  ctx.projectedSessionKey = host.sessionKey
+  clearProjectedDelegatesSubscription(ctx)
+  ctx.unregisterProjectedDelegates = subscribeProjectedDelegatesForParent(host.sessionKey, () => {
+    if (ctx.terminal || ctx.abandoned || ctx.swarmCommitted) return
+    const rawNativeBase =
+      ctx.swarmWatcher && ctx.swarmWatcher.hasTurnActivity?.() !== false
+        ? ctx.swarmWatcher.latestSnapshot()
+        : null
+    const merged = mergeProjectedDelegatesIntoSwarmSnapshot(host.sessionKey, rawNativeBase, {
+      fallbackSwarmId: conversationId,
+      coordinatorModel: coordinatorModelOf(ctx),
+      now: Date.now(),
+    })
+    if (!merged) return
+    emitFinalizedSwarmSnapshot(ctx, merged, merged, host)
+  })
+  if (!ctx.projection) return
   const brainDir = ctx.projection.sessionBrainDir
   const watcherHooks = host.getTimingHooks()?.swarmWatcher
   const wakeHandler = createNativeAntigravityWakeHandler({
@@ -220,19 +251,43 @@ export function ensureSwarmWatcher(
   watcher.start()
 }
 
+function mergeTerminalProjectedSwarm(
+  ctx: TurnContext,
+  sessionKey: string | undefined,
+  rawNativeBase: SwarmSnapshot | null,
+  phase: SwarmPhase,
+): SwarmSnapshot | null {
+  const merged = mergeProjectedDelegatesIntoSwarmSnapshot(sessionKey, rawNativeBase, {
+    fallbackSwarmId:
+      ctx.conversationId ?? ctx.requestedConversationId ?? ctx.lastEmittedSwarmSnapshot?.swarmId,
+    ...(ctx.lastEmittedSwarmSnapshot?.title ? { fallbackTitle: ctx.lastEmittedSwarmSnapshot.title } : {}),
+    coordinatorModel: coordinatorModelOf(ctx),
+    phase,
+    now: Date.now(),
+  })
+  return merged ? settleSwarmSnapshotTerminal(merged, phase) : null
+}
+
 function resolveTerminalFinalSwarm(
   ctx: TurnContext,
   watcher: AntigravitySwarmWatcher | null,
   phase: SwarmPhase,
   readDisk: boolean,
 ): SwarmSnapshot | null {
+  const sessionKey = ctx.projectedSessionKey ?? undefined
+  const hasProjected = hasProjectedDelegatesForParent(sessionKey)
   if (readDisk && watcher) {
     const snap = watcher.stopAndReadFinal(phase)
     ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
-    return snap
+    return hasProjected ? mergeTerminalProjectedSwarm(ctx, sessionKey, snap, phase) : snap
   }
   if (watcher) ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
   watcher?.stop()
+  if (hasProjected) {
+    const rawNativeBase =
+      watcher && watcher.hasTurnActivity?.() !== false ? watcher.latestSnapshot() : null
+    return mergeTerminalProjectedSwarm(ctx, sessionKey, rawNativeBase, phase)
+  }
   const hadActivity = (watcher?.hasTurnActivity() ?? false) || ctx.lastEmittedSwarmSnapshot !== null
   const base = ctx.lastEmittedSwarmSnapshot ?? (hadActivity ? watcher?.latestSnapshot() ?? null : null)
   return hadActivity && base ? settleSwarmSnapshotTerminal(base, phase) : null
@@ -259,10 +314,15 @@ export function commitTerminalSwarmBoard(
     return
   }
   clearSwarmWake(ctx)
+  clearProjectedDelegatesSubscription(ctx)
   const watcher = ctx.swarmWatcher
   ctx.swarmWatcher = null
-  const finalSwarm = resolveTerminalFinalSwarm(ctx, watcher, phase, opts.readDisk)
+  let finalSwarm = resolveTerminalFinalSwarm(ctx, watcher, phase, opts.readDisk)
   if (!finalSwarm) return
+  const prev = ctx.lastEmittedSwarmSnapshot
+  if (prev && prev.swarmId === finalSwarm.swarmId && finalSwarm.revision <= prev.revision) {
+    finalSwarm = { ...finalSwarm, revision: prev.revision + 1 }
+  }
   maybeAttachTurnEndSwarmCleanup(ctx, finalSwarm, opts.readDisk)
   ctx.swarmCommitted = true
   ctx.lastEmittedSwarmSnapshot = structuredClone(finalSwarm)

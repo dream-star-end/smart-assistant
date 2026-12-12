@@ -95,3 +95,41 @@ export function normalizeDelegateAgentId(
   }
   return { ok: true, agentId }
 }
+
+export type DelegateWorkspaceMode = 'inherit' | 'share' | 'branch'
+
+export const DELEGATE_MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+export function normalizeDelegateMemberName(
+  raw: unknown,
+): { ok: true; memberName?: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') return { ok: true }
+  if (typeof raw !== 'string') return { ok: false, error: 'memberName 必须是字符串' }
+  const memberName = raw.trim().toLowerCase()
+  if (!memberName) return { ok: true }
+  if (memberName === 'all' || memberName === 'coordinator') {
+    return { ok: false, error: `memberName 不能使用保留名 "${memberName}"` }
+  }
+  if (!DELEGATE_MEMBER_NAME_RE.test(memberName)) {
+    return {
+      ok: false,
+      error: 'memberName 无效:须为 1-32 位小写字母/数字开头,仅含 [a-z0-9_-]',
+    }
+  }
+  return { ok: true, memberName }
+}
+
+export function normalizeDelegateWorkspace(
+  raw: unknown,
+): { ok: true; workspace?: DelegateWorkspaceMode } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') return { ok: true }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'workspace 必须是字符串 (inherit | share | branch)' }
+  }
+  const workspace = raw.trim().toLowerCase()
+  if (!workspace) return { ok: true }
+  if (workspace === 'inherit' || workspace === 'share' || workspace === 'branch') {
+    return { ok: true, workspace }
+  }
+  return { ok: false, error: 'workspace 无效:仅支持 inherit | share | branch' }
+}

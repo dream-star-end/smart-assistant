@@ -913,6 +913,26 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(humanizeSwarmModel("gpt-oss-120b-medium")).toBe("GPT-OSS 120B");
   });
 
+  it("OCV5-1209: humanizeSwarmModel renders cross-family hybrid swarm models and context/remote/effort modifiers clearly", () => {
+    expect(humanizeSwarmModel("gpt-6.2-astra")).toBe("GPT-6.2 Astra");
+    expect(humanizeSwarmModel("gpt-6.2-astra-1m")).toBe("GPT-6.2 Astra 1M");
+    expect(humanizeSwarmModel("gpt-6.2-astra-remote")).toBe("GPT-6.2 Astra · Remote");
+    expect(humanizeSwarmModel("gpt-6.2-astra-xhigh")).toBe("GPT-6.2 Astra · XHigh");
+    expect(humanizeSwarmModel("gpt-6.2-astra-1m-high")).toBe("GPT-6.2 Astra 1M · High");
+    expect(humanizeSwarmModel("gpt-6.2-sol")).toBe("GPT-6.2 Sol");
+    expect(humanizeSwarmModel("gpt-6-luna")).toBe("GPT-6 Luna");
+    expect(humanizeSwarmModel("deepseek-v4-flash")).toBe("DeepSeek V4 Flash");
+    expect(humanizeSwarmModel("minimax-m4")).toBe("MiniMax M4");
+    expect(humanizeSwarmModel("MiniMax-M4")).toBe("MiniMax M4");
+    expect(humanizeSwarmModel("kimi-k3")).toBe("Kimi K3");
+    expect(humanizeSwarmModel("k3.1-pro")).toBe("K3.1 Pro");
+    expect(humanizeSwarmModel("k3-256k")).toBe("K3 256K");
+    expect(humanizeSwarmModel("pi-gemini-4-neon")).toBe("Gemini 4 Neon (Pi)");
+    expect(humanizeSwarmModel("pi-gemini-4-carbon")).toBe("Gemini 4 Carbon (Pi)");
+    expect(humanizeSwarmModel("pi-gemini-4-hydrogen")).toBe("Gemini 4 Hydrogen (Pi)");
+    expect(humanizeSwarmModel("pi-gemini-3.5-flash-lite")).toBe("Gemini 3.5 Flash Lite (Pi)");
+  });
+
   it("OCV5-932 Defect #3A: tokenizeSwarmInlineText and board views do not mis-tokenize @scope/pkg or inline code as mentions", () => {
     const tokens = tokenizeSwarmInlineText(
       "请 @b1-integrator 核对 @openclaude/protocol、`@worker`、a.b@example.com 与 #48 @#parser\n~~~sh\necho @bystander @all\n~~~\n```ts\nconst x = '@ghost'\n```",

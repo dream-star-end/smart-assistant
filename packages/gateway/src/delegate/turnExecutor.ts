@@ -24,6 +24,7 @@ import {
   type DelegateTurnBuffers,
   type DelegateTurnOutcome,
 } from './runtimeTypes.js'
+import { updateProjectedDelegateActivity } from './swarmProjection.js'
 
 const DELEGATE_INTERRUPT_DRAIN_DEFAULT_MS = 5_000
 const DELEGATE_SHUTDOWN_WAIT_DEFAULT_MS = 8_000
@@ -198,6 +199,42 @@ function recordStreamEventToTranscript(
   }
 }
 
+function reportProjectedDelegateStreamEvent(
+  input: RunDelegateInput,
+  session: AgentSession,
+  progressRunId: string,
+  e: StreamEvent,
+): void {
+  const parentKey = input.parentSessionKey
+  if (!parentKey) return
+  if (e.kind === 'block' && e.block.kind === 'tool_use') {
+    const activity = e.block.summary ? `${e.block.toolName}: ${e.block.summary}` : e.block.toolName
+    updateProjectedDelegateActivity({
+      parentSessionKey: parentKey,
+      runId: progressRunId,
+      activity,
+      ...(e.block.partial ? {} : { stepIncrement: 1, toolCallIncrement: 1 }),
+    })
+  } else if (e.kind === 'usage') {
+    updateProjectedDelegateActivity({
+      parentSessionKey: parentKey,
+      runId: progressRunId,
+      inputTokens: e.usage.inputTokens,
+      outputTokens: e.usage.outputTokens,
+      cacheReadTokens: e.usage.cacheReadTokens,
+    })
+  } else if (e.kind === 'final') {
+    updateProjectedDelegateActivity({
+      parentSessionKey: parentKey,
+      runId: progressRunId,
+      inputTokens: e.meta?.inputTokens,
+      outputTokens: e.meta?.outputTokens,
+      cacheReadTokens: e.meta?.cacheReadTokens,
+      model: session.runner?.model || session.model || undefined,
+    })
+  }
+}
+
 function handleDelegateStreamEvent(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
@@ -214,6 +251,7 @@ function handleDelegateStreamEvent(
 ): void {
   const { input, sessionKey, progressCtx, buffers, state } = opts
   recordStreamEventToTranscript(host, deps, opts, e)
+  reportProjectedDelegateStreamEvent(input, opts.session, progressCtx.progressRunId, e)
   const progressBlock =
     e.kind === 'usage'
       ? deps.makeDelegateUsageProgressBlock({
