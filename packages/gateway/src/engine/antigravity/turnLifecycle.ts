@@ -363,6 +363,7 @@ function tickRouteHeartbeat(ctx: TurnContext, host: AntigravityLifecycleHost): v
   ctx.routeRenewAt = Date.now()
   ctx.routeRenewBusy = true
   void probeAntigravityRouteHeartbeat(ctx.routeToken, host.renewRouteLease, host.getTimingHooks()?.renewRoute)
+    .catch(() => 'transient_error' as const)
     .then((outcome) => {
       if (host.getActive() !== ctx || ctx.terminal || ctx.abandoned || ctx.interrupted) return
       const { degraded, fastKillReason } = advanceAntigravityRouteHeartbeatCounters(

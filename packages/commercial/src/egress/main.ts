@@ -712,6 +712,7 @@ export async function startEgress(): Promise<void> {
   });
   const antigravityRelayHandler = makeAntigravityRelayHandler({
     identityRepo,
+    pool: getPool(),
     logger: log,
     clientSecret: cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
     pricing,

@@ -204,9 +204,9 @@ test("ContainerLink renews admitted/accepted only, fenced by user/carrier/attemp
     await client.query(`CREATE TEMP TABLE turn_dispatches (
       dispatch_id uuid PRIMARY KEY, user_id bigint, agent_container_id bigint,
       attempt_no int, lease_epoch bigint, status text, terminal_at timestamptz,
-      lease_until timestamptz, last_attempt_at timestamptz)`);
+      producer_fenced_at timestamptz, lease_until timestamptz, last_attempt_at timestamptz)`);
     const dispatchId = "11111111-1111-4111-8111-111111111111";
-    await client.query(`INSERT INTO turn_dispatches VALUES ($1, 42, 7, 2, 3, 'admitted', NULL, NULL, NULL)`, [dispatchId]);
+    await client.query(`INSERT INTO turn_dispatches VALUES ($1, 42, 7, 2, 3, 'admitted', NULL, NULL, NULL, NULL)`, [dispatchId]);
     const row = { dispatchId, attemptNo: 2, leaseEpoch: 3 } as TurnDispatchRow;
     for (const status of ["admitted", "accepted"]) {
       await client.query("UPDATE turn_dispatches SET status=$1, lease_until=NULL", [status]);
@@ -214,6 +214,11 @@ test("ContainerLink renews admitted/accepted only, fenced by user/carrier/attemp
       const result = await client.query("SELECT lease_until > NOW() AS renewed FROM turn_dispatches");
       assert.equal(result.rows[0].renewed, true);
     }
+    // Monotonic GREATEST: a longer route-renewed lease_until is never shortened by a 90s heartbeat.
+    await client.query("UPDATE turn_dispatches SET status='accepted', lease_until=NOW() + interval '10 minutes'");
+    assert.equal(await renewContainerLinkLease(client, 42n, 7, row), true);
+    const preserved = await client.query("SELECT lease_until > NOW() + interval '5 minutes' AS preserved FROM turn_dispatches");
+    assert.equal(preserved.rows[0].preserved, true);
     assert.equal(await renewContainerLinkLease(client, 43n, 7, row), false);
     assert.equal(await renewContainerLinkLease(client, 42n, 8, row), false);
     assert.equal(await renewContainerLinkLease(client, 42n, 7, { ...row, attemptNo: 1 }), false);
@@ -222,7 +227,9 @@ test("ContainerLink renews admitted/accepted only, fenced by user/carrier/attemp
       await client.query("UPDATE turn_dispatches SET status=$1, lease_until=NULL", [status]);
       assert.equal(await renewContainerLinkLease(client, 42n, 7, row), false);
     }
-    await client.query("UPDATE turn_dispatches SET status='accepted', terminal_at=NOW()");
+    await client.query("UPDATE turn_dispatches SET status='accepted', terminal_at=NOW(), producer_fenced_at=NULL");
+    assert.equal(await renewContainerLinkLease(client, 42n, 7, row), false);
+    await client.query("UPDATE turn_dispatches SET status='accepted', terminal_at=NULL, producer_fenced_at=NOW()");
     assert.equal(await renewContainerLinkLease(client, 42n, 7, row), false);
   } finally { await client.end(); }
 });

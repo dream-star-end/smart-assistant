@@ -23,6 +23,10 @@ import {
 import { AntigravityAdmissionError } from '../account-pool/antigravityAdmission.js'
 import { hashSecret, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import {
+  DISPATCH_LEASE_TTL_MS,
+  DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+} from '../dispatch/turnDispatchStore.js'
+import {
   DELEGATE_ANTIGRAVITY_ROUTE_MINT_PATH,
   DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH,
   DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH,
@@ -960,5 +964,106 @@ describe('internalDelegateAntigravityRoute', () => {
     } finally {
       _resetAntigravityRelayRoutesForTests()
     }
+  })
+
+  test('renew slides turn_dispatches.lease_until across >36m long Antigravity turns without WS live frames, survives transient DB errors, and still expires when dead/revoked', async () => {
+    // Reproduces the kl-mirror production bug: an accepted Antigravity turn runs >36m
+    // while browser WS is detached (OC_CONTAINER_LINK=false) so live-frame lease touches
+    // stop at ~24m. Periodic /renew heartbeats must keep turn_dispatches.lease_until fresh
+    // while live, and must stop renewing once revoked/fenced/terminal or process exits.
+    let nowMs = Date.parse('2026-12-12T01:39:21.827Z')
+    const dispatchRow = {
+      billing_request_id: REQUEST_ID,
+      user_id: '42',
+      agent_container_id: 11,
+      status: 'accepted' as 'admitted' | 'accepted' | 'terminal' | 'rejecting',
+      terminal_at: null as number | null,
+      producer_fenced_at: null as number | null,
+      lease_until_ms: nowMs + DISPATCH_LEASE_TTL_MS,
+    }
+    let failNextDispatchUpdate = false
+    let updateAttempts = 0
+    const pool = {
+      async query(sql: string, params: unknown[] = []) {
+        if (sql.includes('UPDATE turn_dispatches') && sql.includes('billing_request_id = $1')) {
+          updateAttempts += 1
+          if (failNextDispatchUpdate) {
+            failNextDispatchUpdate = false
+            throw new Error('transient PG lock timeout')
+          }
+          const [reqId, uid, cid, ttl] = params as [string, string, number, number]
+          const matches =
+            dispatchRow.billing_request_id === reqId &&
+            dispatchRow.user_id === uid &&
+            (dispatchRow.agent_container_id === null || dispatchRow.agent_container_id === cid) &&
+            (dispatchRow.status === 'admitted' || dispatchRow.status === 'accepted') &&
+            dispatchRow.terminal_at === null &&
+            dispatchRow.producer_fenced_at === null
+          if (!matches) return { rows: [], rowCount: 0 }
+          dispatchRow.lease_until_ms = Math.max(dispatchRow.lease_until_ms, nowMs + ttl)
+          return { rows: [], rowCount: 1 }
+        }
+        return { rows: [], rowCount: 0 }
+      },
+    }
+    let routeLive = true
+    const handler = makeHandler({
+      pool,
+      renewInflightFn: () => true,
+      resolveRoute: async () =>
+        routeLive
+          ? {
+              requestId: REQUEST_ID,
+              baseUrl: BASE_URL,
+              accessToken: 'A'.repeat(48),
+              accessTokenExpiresAt: '2026-12-12T03:00:00.000Z',
+            }
+          : null,
+    })
+
+    await withServer(handler, async (port) => {
+      // Simulate live frames stopping at 24m (lease_until frozen at 25m30s under old code).
+      nowMs = Date.parse('2026-12-12T02:03:23.978Z')
+      dispatchRow.lease_until_ms = nowMs + DISPATCH_LEASE_TTL_MS // 02:04:53.978Z
+
+      // Advance 60s at a time from 02:04:23Z through 02:16:23Z (37m into turn).
+      // Inject a transient PG failure on one tick to verify /renew does not falsely
+      // return ok:false (revoked) and subsequent ticks keep sliding lease_until.
+      for (let minute = 1; minute <= 13; minute += 1) {
+        nowMs += 60_000
+        if (minute === 5) failNextDispatchUpdate = true
+        const res = await call(port, DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH, {
+          routeToken: ROUTE_TOKEN,
+        })
+        assert.equal(res.status, 200)
+        assert.deepEqual(res.json, { ok: true })
+        assert.ok(
+          dispatchRow.lease_until_ms > nowMs,
+          `lease_until must stay ahead of now at minute +${minute} (even across one transient DB failure)`,
+        )
+      }
+      assert.equal(updateAttempts, 13)
+      assert.equal(
+        dispatchRow.lease_until_ms,
+        nowMs + DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+        'final healthy heartbeat slides lease_until by DISPATCH_ROUTE_RENEW_LEASE_TTL_MS',
+      )
+
+      // Revoked route (e.g., stopped or terminalized turn) must NOT renew turn_dispatches.
+      const leaseBeforeRevoke = dispatchRow.lease_until_ms
+      routeLive = false
+      nowMs += 60_000
+      const revoked = await call(port, DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH, {
+        routeToken: ROUTE_TOKEN,
+      })
+      assert.equal(revoked.status, 200)
+      assert.deepEqual(revoked.json, { ok: false, expired: true })
+      assert.equal(updateAttempts, 13, 'revoked route must not touch turn_dispatches')
+      assert.equal(dispatchRow.lease_until_ms, leaseBeforeRevoke)
+
+      // Dead process stops heartbeating: lease deterministically expires after TTL (3 min).
+      nowMs = leaseBeforeRevoke + 1
+      assert.ok(dispatchRow.lease_until_ms < nowMs, 'unrenewed dead turn expires deterministically')
+    })
   })
 })

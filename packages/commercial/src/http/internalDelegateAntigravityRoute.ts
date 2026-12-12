@@ -63,6 +63,11 @@ import {
   type ContainerIdentityRepo,
   verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
+import {
+  DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+  type TouchDispatchLeaseByBillingRequestIdInput,
+  touchDispatchLeaseByBillingRequestId,
+} from '../dispatch/turnDispatchStore.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { REQUEST_ID_HEADER, ensureRequestId, isObj, setSecurityHeaders } from './util.js'
 
@@ -101,6 +106,7 @@ export interface DelegateAntigravityRouteDeps {
   resolveRoute?: typeof resolveAntigravityRelayRoute
   releaseInflightFn?: typeof releaseInflight
   renewInflightFn?: typeof renewInflight
+  touchDispatchLease?: (input: TouchDispatchLeaseByBillingRequestIdInput) => Promise<boolean>
   /** Optional live spendable balance lookup; falls back to journal antigravityBudgetCredits / precheck_credits. */
   readBalance?: (userId: bigint) => Promise<bigint>
 }
@@ -135,6 +141,10 @@ export function makeDelegateAntigravityRouteHandler(
   const runExpire = deps.expireRoute ?? expireAntigravityRelayRoute
   const runReleaseInflight = deps.releaseInflightFn ?? releaseInflight
   const runRenewInflight = deps.renewInflightFn ?? renewInflight
+  const runTouchDispatchLease =
+    deps.touchDispatchLease ??
+    ((input: TouchDispatchLeaseByBillingRequestIdInput) =>
+      touchDispatchLeaseByBillingRequestId(deps.pool, input))
   const mintInFlight = new Set<string>()
 
   return async (req, res, ctx) => {
@@ -571,6 +581,22 @@ export function makeDelegateAntigravityRouteHandler(
         live = route !== null
         if (route?.requestId) {
           runRenewInflight(route.requestId)
+          try {
+            await runTouchDispatchLease({
+              billingRequestId: route.requestId,
+              userId,
+              containerId: identity.containerId,
+              leaseTtlMs: DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
+            })
+          } catch (err) {
+            log.warn('delegate_antigravity_route_dispatch_lease_renew_failed', {
+              requestId,
+              turnRequestId: route.requestId,
+              userId: String(identity.userId),
+              containerId: identity.containerId,
+              err: err instanceof Error ? err.message : String(err),
+            })
+          }
         }
       } catch (err) {
         log.error('delegate_antigravity_route_renew_failed', {

@@ -104,6 +104,7 @@ export function createAntigravityRouteRuntime(
 ): AntigravityRouteRuntime {
   const relayHandler = makeAntigravityRelayHandler({
     identityRepo: deps.identityRepo,
+    pool: deps.pool,
     logger: deps.rootLogger.child({ subsys: 'antigravityRelay' }),
     clientSecret: deps.clientSecret,
     pricing: deps.pricing,
