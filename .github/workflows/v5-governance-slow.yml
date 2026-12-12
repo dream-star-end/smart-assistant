@@ -1,8 +1,8 @@
 name: Aurora v5 Governance Slow
 
 # 每日慢速治理巡检（OCV5-1185）：
-# 运行全量历史治理/棘轮套件（`npm run check:governance:fast -- --legacy-all`）与死代码周检
-# （`scripts/check-dead-code-weekly.ts`），并产出 JSON 回执产物供审计。
+# 运行全量历史治理/棘轮套件；单项失败继续巡检，最终仍按退出码判失败。
+# 死代码清单（scripts/check-dead-code-weekly.ts）只报告发现，扫描异常才失败。
 # 快门（`check:governance:fast` + `check:route-sync` + `check:rest-contract` + `check:ui-gates`）
 # 留在 `.github/workflows/v5-ci.yml` 的 `lint` job 中作为 PR/push 阻断门。
 
@@ -31,6 +31,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          # schedule 使用默认分支的触发提交，手动运行使用所选 ref 的提交，与回执一致。
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Setup Node
@@ -48,7 +50,7 @@ jobs:
         run: |
           set +e
           started_at=$(date -u +%FT%TZ)
-          npm run check:governance:fast -- --legacy-all
+          npm run check:governance:fast -- --legacy-all --keep-going
           gov_rc=$?
           npx tsx scripts/check-dead-code-weekly.ts
           dead_rc=$?

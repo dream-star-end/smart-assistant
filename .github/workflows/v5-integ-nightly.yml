@@ -1,9 +1,9 @@
 name: Aurora v5 integ nightly
 
-# 夜跑梯队(.github/integ-tiers/nightly-*.txt)。
+# 夜跑梯队按 .github/integ-tiers/nightly-1..5.txt 分片,各自校验执行下界。
 #
-# 为什么跟 PR 门分开:这 87 个文件覆盖管理面、连接器、自愈、账号池、单条 migration
-# 回放等,价值真实但(a)墙钟太长、(b)对外部上游/docker 更敏感。放进 PR 阻塞路径
+# 五片覆盖账号池、管理与自愈、连接器与市场、迁移与桌面端、会话与容器等。
+# 迁移整链回放留在 PR 门。夜跑用时较长,也对外部上游/docker 更敏感,放进 PR 阻塞路径
 # 会重演 PR#131 —— integ job 撞 45min 全局 timeout,把合并卡死 8 天。
 # 这里失败 = 开工单,不阻塞任何 PR。
 #
@@ -37,7 +37,7 @@ env:
 
 jobs:
   nightly:
-    name: integ ${{ matrix.branch }} ${{ matrix.shard }}
+    name: integ ${{ github.event.inputs.ref || matrix.branch }} ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -81,7 +81,7 @@ jobs:
       TEST_REDIS_URL: redis://127.0.0.1:56379/0
 
     steps:
-      - name: Skip non-selected shard or branch
+      - name: Select shard and resolve checkout ref
         id: pick
         shell: bash
         env:

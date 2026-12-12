@@ -611,7 +611,7 @@ describe('oc-cursor wrapper', () => {
     chmodSync(proxySidecar, 0o600)
     const first = spawn(f.wrapper, ['--', 'slow selector'], {
       cwd: f.dir,
-      env: { ...f.env, OC_CURSOR_TEST_PROBE_SLEEP: '3' },
+      env: { ...f.env, OC_CURSOR_TEST_PROBE_SLEEP: '5' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const firstExit = new Promise<void>((resolve) => first.once('exit', () => resolve()))
@@ -621,9 +621,13 @@ describe('oc-cursor wrapper', () => {
     assert.equal(readFileSync(join(f.capture, 'direct-probe-count'), 'utf8').trim(), '1')
 
     const shortWrapper = join(f.dir, 'oc-cursor-short-budget')
+    // oc-cursor.sh computes selection deadline with integer `date +%s`; a 1s
+    // budget can expire before reaching `flock` when started near a second
+    // rollover. Using a 2s budget guarantees at least 1s remains for admission
+    // contention while still staying well below first's 5s probe sleep.
     writeFileSync(
       shortWrapper,
-      readFileSync(f.wrapper, 'utf8').replace('cursor_select_budget=45', 'cursor_select_budget=1'),
+      readFileSync(f.wrapper, 'utf8').replace('cursor_select_budget=45', 'cursor_select_budget=2'),
       { mode: 0o755 },
     )
     chmodSync(shortWrapper, 0o755)
@@ -632,12 +636,12 @@ describe('oc-cursor wrapper', () => {
       cwd: f.dir,
       env: f.env,
       encoding: 'utf8',
-      timeout: 3_000,
+      timeout: 4_500,
     })
     const elapsed = Date.now() - started
     assert.equal(blocked.status, 2, blocked.stderr)
     assert.match(blocked.stderr, /admission deadline exceeded/)
-    assert.ok(elapsed < 2_500, `selector exceeded bounded deadline: ${elapsed}ms`)
+    assert.ok(elapsed < 3_500, `selector exceeded bounded deadline: ${elapsed}ms`)
     assert.equal(readFileSync(join(f.capture, 'direct-probe-count'), 'utf8').trim(), '1')
     await firstExit
   })
