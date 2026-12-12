@@ -41,7 +41,6 @@ import type {
   SessionDetail,
   DurableLiveFramePage,
   SessionMeta,
-  TapeRecordPayload,
   User,
   VerifyEmailResult,
 } from "./types";
@@ -498,27 +497,7 @@ export type ChangelogResponse = {
   releases: ChangelogRelease[];
 };
 
-/** Resolve immutable metadata with a one-byte Range GET, then assemble the exact JSON via lazy range loader. */
-export async function getExactDeferredPayload(
-  a: AuthSession,
-  url: string,
-  signal?: AbortSignal,
-): Promise<TapeRecordPayload> {
-  if (signal?.aborted) throw new DOMException("aborted", "AbortError");
-  const startEpoch = a.snapshot().epoch;
-  const { getExactDeferredPayloadImpl } = await import("./api/deferredPayloadImpl");
-  if (a.snapshot().epoch !== startEpoch) throw new AuthEpochStaleError();
-  return getExactDeferredPayloadImpl(
-    a,
-    (token, range, s) =>
-      fetch(url, {
-        credentials: "include",
-        headers: { ...bearerHeaders(token), Range: range },
-        signal: s,
-      }),
-    signal,
-  );
-}
+export { getExactDeferredPayload } from "./api/exactDeferredPayload";
 
 /**
  * Fetch text preview from an asset/blob URL via the registered net authority.

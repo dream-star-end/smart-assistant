@@ -5,7 +5,7 @@ import {
   parseCodexTypeName,
   stripShellWrapperForDisplay,
   type ToolInput,
-} from "./ProcessDisclosure";
+} from "./processPresentation";
 
 /**
  * 展开态响应过程步骤条专用极简细线矢量图标（Claude / Linear / Codex 质感）。

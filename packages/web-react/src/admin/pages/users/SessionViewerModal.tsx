@@ -16,6 +16,7 @@ import { DeferredPayloadQueue } from '../../../lib/chat/deferredPayloadQueue'
 import { mergeTimelineHistoryPage } from '../../../lib/persist'
 import { parseTapeRecordPayload, type TapePayloadExpectation } from '../../../lib/chat/tapePayload'
 import { ApiError, adminGet, adminGetExactPayload, adminSend, apiErrorMessage } from '../../lib/adminApi'
+import { TurnDiagnostics } from './TurnDiagnostics'
 import { fmtInt } from './format'
 import type { UserSessionSummary } from './types'
 
@@ -437,8 +438,11 @@ export function SessionViewerModal({
       // 规则,其 max-height 打得过 @layer utilities 里的工具类,写 max-h-[56rem] 会被它
       // 压回 85dvh(会话查看器要的是接近全屏)。变量参与 min() 运算,可视区兜底仍生效。
       className="h-[calc(100dvh-2rem)] [--oc-center-max-h:56rem] max-w-5xl bg-bg sm:w-[calc(100vw-3rem)]"
-      bodyClassName="overflow-hidden p-0"
+      bodyClassName="flex flex-col overflow-hidden p-0"
     >
+      {sessionId && userId && (
+        <TurnDiagnostics key={JSON.stringify([userId, sessionId])} sessionId={sessionId} userId={userId} />
+      )}
       <MediaSignProvider
         sign={signMedia}
         authKey={sessionId && userId ? `admin-session:${userId}:${sessionId}` : null}

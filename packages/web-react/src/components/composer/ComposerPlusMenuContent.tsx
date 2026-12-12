@@ -27,7 +27,7 @@ import type {
   ComposerRecentSession,
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
-import { formatPluginKindLabel } from "../ComposerPlusMenu";
+import { formatPluginKindLabel } from "./pluginLabel";
 import { GithubMark } from "../github/GithubMark";
 import {
   DropdownMenuContent,

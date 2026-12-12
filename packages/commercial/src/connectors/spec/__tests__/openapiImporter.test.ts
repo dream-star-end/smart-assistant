@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { hasTrustedConnectorReview } from '../../../plugins/contracts/verification.js'
 import { compilePluginBlueprint } from '../../../marketplace/pluginBlueprint.js'
 import { prepareConnectorPublish } from '../../../marketplace/publishConnectorPipeline.js'
 import type { DnsResolver } from '../../outboundPolicy.js'
@@ -176,6 +177,17 @@ paths:
 `
 
 describe('openapiImporter', () => {
+  test('review contract accepts only approved, verified and unrevoked artifacts', () => {
+    for (const verification of ['verified', 'declarative_verified']) {
+      assert.equal(hasTrustedConnectorReview('security_approved', verification, null), true)
+      assert.equal(hasTrustedConnectorReview('pending', verification, null), false)
+      assert.equal(hasTrustedConnectorReview('security_approved', verification, new Date()), false)
+      assert.equal(hasTrustedConnectorReview('security_approved', verification, undefined), false)
+    }
+    assert.equal(hasTrustedConnectorReview('security_approved', null, null), false)
+    assert.equal(hasTrustedConnectorReview('security_approved', 'pending', null), false)
+  })
+
   test('imports OpenAPI 3.0 JSON into a publish-valid plugin-blueprint-v1 with $ref, params, body, and risk warnings', () => {
     const res = importOpenApiToBlueprint({ specText: SAMPLE_OPENAPI_3_JSON })
 
@@ -193,6 +205,11 @@ describe('openapiImporter', () => {
     const compiled = compilePluginBlueprint(res.blueprint)
     const prepared = prepareConnectorPublish(compiled)
     assert.equal(prepared.ok, true, prepared.ok ? undefined : prepared.message)
+
+    assert.deepEqual(res.compiledPublishBody, compiled)
+    assert.deepEqual(prepareConnectorPublish(res.compiledPublishBody!), prepared)
+    const changed = prepareConnectorPublish({ ...compiled, version: 'invalid' })
+    assert.equal(changed.ok, false, 'prior preview must not authorize a changed draft')
 
     // Identity probe selected `/me`
     const identity = res.blueprint.identity as { actionId: string; accountKeyPointer: string }

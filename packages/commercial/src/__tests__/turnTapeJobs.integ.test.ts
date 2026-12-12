@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { Pool } from "pg";
+import { readTurnDiagnostics } from "../admin/turnDiagnostics.js";
 import { readTapeConsistency } from "../admin/businessHealth.js";
 import { startTapeJobScheduler } from "../db/tapeJobScheduler.js";
 import { verifyCanonicalSettlementAuthority } from "../db/sessions/pgTurnTapeFinalizeVerify.js";
@@ -413,5 +414,40 @@ describe("turn tape terminal retry bounds (OCV5-663)", () => {
       await client.query("ROLLBACK");
       client.release();
     }
+  });
+});
+
+describe("session-scoped turn diagnostics (OCV5-1214)", () => {
+  maybe("first visible event belongs to the owner, missing stays unknown; no content leaves PG", async () => {
+    await pool.query(`
+      CREATE TABLE turn_dispatches (
+        dispatch_id uuid PRIMARY KEY, user_id bigint, session_id text, admitted_at timestamptz,
+        accepted_at timestamptz, model text, status text, attempt_no integer, body text
+      );
+      CREATE TABLE turn_traces (
+        dispatch_id uuid, user_id bigint, first_visible_at timestamptz, trace_id text,
+        runtime_source_commit text, control_plane_commit text, created_at timestamptz
+      );
+      INSERT INTO turn_dispatches VALUES
+        ('00000000-0000-0000-0000-000000000001',1,'web','2026-01-01T00:00:00Z','2026-01-01T00:00:01Z','chosen','terminal',2,'SECRET'),
+        ('00000000-0000-0000-0000-000000000002',2,'web',now(),now(),'other','terminal',1,'SECRET'),
+        ('00000000-0000-0000-0000-000000000003',1,'web',now(),NULL,'waiting','admitted',1,'SECRET');
+      INSERT INTO turn_traces VALUES
+        ('00000000-0000-0000-0000-000000000001',2,'2026-01-01T00:00:01Z','wrong','badbad1',NULL,now()),
+        ('00000000-0000-0000-0000-000000000001',1,'2026-01-01T00:00:04Z','later','bbbbbbb',NULL,now()),
+        ('00000000-0000-0000-0000-000000000001',1,'2026-01-01T00:00:03Z','first','aaaaaaa','bad!',now());
+    `);
+    const result = await readTurnDiagnostics(pool, "c:1", "web");
+    assert.equal(result.unknown, false);
+    assert.equal(result.turns.length, 2);
+    const [waiting, done] = result.turns;
+    assert.equal(waiting?.firstVisibleMs, null);
+    assert.equal(done?.admissionMs, 1000);
+    assert.equal(done?.firstVisibleMs, 2000);
+    assert.equal(done?.runtime, "aaaaaaa");
+    assert.equal(done?.host, null);
+    assert.equal(done?.held, null);
+    assert.doesNotMatch(JSON.stringify(result), /SECRET|other|badbad1/);
+    assert.deepEqual((await readTurnDiagnostics(pool, "c:1", "other")).turns, []);
   });
 });

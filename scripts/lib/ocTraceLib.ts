@@ -4,6 +4,9 @@
  * retention. No I/O here; scripts/oc-trace.ts does the queries and file reads.
  */
 
+import { toIso } from '../../packages/commercial/src/admin/turnTiming.ts'
+export { toIso }
+
 export type Source =
   | 'turn_traces'
   | 'turn_dispatches'
@@ -88,13 +91,6 @@ export function parseCsv(text: string): Record<string, string>[] {
   const [head, ...body] = rows
   if (!head) return []
   return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])))
-}
-
-/** psql timestamps ("2026-10-21 22:48:01.123+00") → ISO UTC; '' → undefined. */
-export function toIso(ts: string | undefined): string | undefined {
-  if (!ts) return undefined
-  const d = new Date(ts.includes('T') ? ts : ts.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00'))
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
 const pick = (r: Record<string, string>, keys: string[]) =>
