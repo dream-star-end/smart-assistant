@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
@@ -15,6 +15,7 @@ import type { SaveToProjectRequest } from "../components/project/SaveToProjectDi
 import type { ToolLike } from "../components/tool/format";
 import type { BlogViewRequest } from "../components/tutorials/blog/CommunityBlog";
 import type { ProductFeatureId } from "../lib/productCapabilities";
+import { readAssistantMode, subscribeAssistantMode, writeAssistantMode } from "../lib/assistantMode";
 import { readCollapsed, writeCollapsed } from "../lib/sidebarCollapsed";
 import type { TutorialCaseId } from "../lib/tutorialCaseCatalog";
 import type { AuthSession, ChatProject } from "../lib/types";
@@ -358,6 +359,12 @@ export function useCentersOverlayState(
   isMdViewport: boolean,
   initialSettingsMemory = false,
 ) {
+  const [assistantMode, setMode] = useState(readAssistantMode);
+  useEffect(() => subscribeAssistantMode(setMode), []);
+  const setAssistantMode = useCallback((enabled: boolean) => {
+    setMode(enabled);
+    writeAssistantMode(enabled);
+  }, []);
   const controllerRef = useRef<CentersOverlayController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createCentersOverlayController(urlRoute, initialSettingsMemory);
@@ -386,7 +393,7 @@ export function useCentersOverlayState(
   }, [isMdViewport, controller]);
 
   return {
-    controller,
+    controller, assistantMode, setAssistantMode,
     store: controller.store,
     actions: controller.actions,
     messageFeedbackTriggerRef: controller.messageFeedbackTriggerRef,

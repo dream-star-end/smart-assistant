@@ -528,3 +528,32 @@ export type {
   ConfigPreviewResult,
   RuntimeConfigWirePayload,
 } from './configContracts.js'
+
+export { DEFAULT_DECISION_ROUTER_MODEL } from './engineModels.js'
+export {
+  ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
+  ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS,
+  ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT,
+  ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
+  ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_SPECIALIST_AGENT_MAP,
+  isAssistantOrchestratorMcpTool,
+} from './assistantMode.js'
+export type {
+  AssistantComplexityTier,
+  AssistantDispatchRequest,
+  AssistantDispatchResponse,
+  AssistantExecMode,
+  AssistantInflightItem,
+  AssistantInflightItemKind,
+  AssistantInflightItemState,
+  AssistantInflightResponse,
+  AssistantManagedSessionSummary,
+  AssistantNotifyPolicy,
+  AssistantOrchestratorAllowedMcpTool,
+  AssistantOrchestratorMcpToolName,
+  AssistantRouteAction,
+  AssistantRouteDecision,
+  AssistantRouteDecisionSource,
+  AssistantSpecialistKey,
+} from './assistantMode.js'

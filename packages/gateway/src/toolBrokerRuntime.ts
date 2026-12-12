@@ -8,6 +8,7 @@
  * `BrokerBashJobManager` (S1 active/finished capacity separation), `ToolBrokerServer`,
  * bridge WS `ContainerLinkToolBrokerHost`, Antigravity/CCB/Cursor hook providers, and Gate 4 approval.
  */
+import { assistantInvokeDenial, assistantToolDenial } from './assistant/orchestratorGuard.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
 import {
@@ -424,6 +425,8 @@ export class GatewayToolBrokerRuntime {
     }
     try {
       const leaseId = input.leaseId ?? input.call.leaseId
+      const denial = assistantInvokeDenial(this.leaseManager.getLease(leaseId)?.sessionKey ?? input.sessionKey ?? '', input.call.canonicalName)
+      if (denial) return denial
       const result = await this.server.invoke({
         ...input.call,
         leaseId,
@@ -500,6 +503,8 @@ export class GatewayToolBrokerRuntime {
       (name, args) => isAllowedInReadOnlyTurn(name, args, { sessionKey: auth.claims.sessionKey }),
     )
     if (!validated.ok) return { ok: false, response: denyHookResponse(validated.code, validated.reason) }
+    const denial = assistantToolDenial(auth.claims.sessionKey, rawToolName, validated.effectiveName)
+    if (denial) return { ok: false, response: denyHookResponse(denial.code, denial.reason) }
     const listDenied = checkHookSessionPolicyList(sessionPolicy, rawToolName, validated.effectiveName)
     if (listDenied) return { ok: false, response: listDenied }
     return { ok: true, claims: auth.claims, lease: auth.lease, effectiveName: validated.effectiveName, effectiveArgs: validated.effectiveArgs }
@@ -555,10 +560,10 @@ export class GatewayToolBrokerRuntime {
   private checkMcpModeAccess(
     sessionKey: string, tokenMode: ExecutionPolicyMode, toolName: string, args: Readonly<Record<string, unknown>>,
   ): { readonly status: number; readonly body: { readonly ok: false; readonly errorCode: string; readonly errorMessage: string } } | null {
+    const denial = assistantInvokeDenial(sessionKey, toolName)
+    if (denial) return denial
     const effectiveMode = this.effectiveSessionMode(sessionKey, tokenMode)
-    if (effectiveMode === 'hermetic_no_tools') {
-      return { status: 403, body: { ok: false, errorCode: 'EXEC_POLICY_HERMETIC_NO_TOOLS', errorMessage: `Tool "${toolName}" blocked in hermetic_no_tools mode` } }
-    }
+    if (effectiveMode === 'hermetic_no_tools') return { status: 403, body: { ok: false, errorCode: 'EXEC_POLICY_HERMETIC_NO_TOOLS', errorMessage: `Tool "${toolName}" blocked in hermetic_no_tools mode` } }
     if (effectiveMode === 'read_only' && !isAllowedInReadOnlyTurn(toolName, args, { sessionKey })) {
       return { status: 403, body: { ok: false, errorCode: 'EXEC_POLICY_READ_ONLY_DENIED', errorMessage: `Tool "${toolName}" is forbidden in read_only mode` } }
     }
@@ -596,7 +601,6 @@ export class GatewayToolBrokerRuntime {
     const args = isPlainRecord(input.arguments) ? input.arguments : {}
     const modeDenied = this.checkMcpModeAccess(claims.sessionKey, claims.mode, input.toolName, args)
     if (modeDenied) return modeDenied
-
     // B02: Bind WAL identity to cryptographically verified claims.turnId (never untrusted body.turnId).
     const turnId = claims.turnId
     const callId = input.callId?.trim() || `mcp_call_${randomUUID().slice(0, 12)}`

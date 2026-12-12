@@ -1839,19 +1839,11 @@ export function modelReasoningPolicy(modelId: string): ModelReasoningPolicy {
   return { supported: PLATFORM_REASONING_EFFORTS, codexModelDefault: null }
 }
 
-/**
- * 该 model id 是否由 codex engine 承接(精确匹配,大小写敏感 —— 与
- * resolveEngine 的 MODEL_ENGINE_MAP key 查找逐字节一致)。
- * 注意:**不是** `gpt-` 前缀判定 —— 前缀在 resolveExecutionModel 白名单收敛后
- * 与精确集等价,但前缀判定会把「白名单外的 gpt-xxx(实际被收敛到平台默认、
- * 落 CCB)」误分类成 codex,破坏 master/容器判定同构。
- */
+/** 该 model id 是否由 codex engine 承接（精确匹配，大小写敏感，防 gpt- 前缀误分类破坏 master/容器同构）。 */
 export function isCodexEngineModel(modelId: string | null | undefined): boolean {
-  return (
-    typeof modelId === 'string' &&
-    (CODEX_ENGINE_MODEL_IDS as readonly string[]).includes(modelId)
-  )
+  return typeof modelId === 'string' && (CODEX_ENGINE_MODEL_IDS as readonly string[]).includes(modelId)
 }
-
 /** Default Google Gemini multimodal embedding model (Phase 1.1 unified vector base). */
 export const GEMINI_EMBEDDING_2_MODEL = 'gemini-embedding-2'
+/** Default Google Decisions API classifier model for Assistant Mode fast routing (OCV5-1228). */
+export const DEFAULT_DECISION_ROUTER_MODEL = 'gemini-decision-1' as const

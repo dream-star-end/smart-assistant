@@ -1,6 +1,7 @@
 // openclaude-memory MCP server 对模型暴露的工具名单一权威表。
 // 零依赖纯数据:index.ts 的 TOOLS 声明与 web-react 的 MCP_OP_META 锁步测试都从这里取名,
 // 新增工具漏改任何一侧都会被测试拦下(前端漏登记会渲染成「记忆: <英文>」兜底标签)。
+import { ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES } from '@openclaude/protocol'
 
 /** 常规会话注册的工具(index.ts TOOLS 声明顺序)。 */
 export const MEMORY_MCP_TOOL_NAMES = [
@@ -45,7 +46,11 @@ export const MEMORY_MCP_REMOTE_SWARM_TOOL_NAMES = [
   'swarm_wait',
 ] as const
 
+/** 个人助理总管模式(delegationDepth === 0)条件注册的瞬时受限编排工具。 */
+export const MEMORY_MCP_ASSISTANT_TOOL_NAMES = ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES
+
 export type MemoryMcpToolName =
   | (typeof MEMORY_MCP_TOOL_NAMES)[number]
   | (typeof MEMORY_MCP_TRAIN_ONLY_TOOL_NAMES)[number]
   | (typeof MEMORY_MCP_REMOTE_SWARM_TOOL_NAMES)[number]
+  | (typeof MEMORY_MCP_ASSISTANT_TOOL_NAMES)[number]

@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
+  ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS,
+  ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT,
+  ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
+  ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_SPECIALIST_AGENT_MAP,
+  type AssistantSpecialistKey,
+  isAssistantOrchestratorMcpTool,
+} from '../assistantMode.js'
+
+test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/approval tools and includes all 8 orchestrator tools', () => {
+  const allowed = new Set<string>(ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS)
+
+  for (const name of ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES) {
+    assert.equal(allowed.has(name), true, `allowed list must include ${name}`)
+    assert.equal(isAssistantOrchestratorMcpTool(name), true)
+  }
+
+  const forbidden = [
+    'oc_bash',
+    'oc_grep',
+    'oc_glob',
+    'delegate_task',
+    'delegate_tasks',
+    'task_approve',
+    'skill_save',
+    'skill_delete',
+  ] as const
+
+  for (const name of forbidden) {
+    assert.equal(allowed.has(name), false, `allowed list must NOT include ${name}`)
+    assert.equal(isAssistantOrchestratorMcpTool(name), false)
+  }
+
+  assert.equal(isAssistantOrchestratorMcpTool('nonexistent_tool'), false)
+})
+
+test('ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS is strictly empty (fail-closed)', () => {
+  assert.equal(ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS.length, 0)
+  assert.deepEqual([...ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS], [])
+})
+
+test('ASSISTANT_SPECIALIST_AGENT_MAP covers every AssistantSpecialistKey with non-empty agent ids', () => {
+  const expectedKeys: readonly AssistantSpecialistKey[] = [
+    'none',
+    'coding',
+    'frontend_site',
+    'research',
+    'business_bi',
+    'office_writer',
+    'ops_admin',
+  ]
+  assert.deepEqual(Object.keys(ASSISTANT_SPECIALIST_AGENT_MAP).sort(), [...expectedKeys].sort())
+  for (const key of expectedKeys) {
+    const target = ASSISTANT_SPECIALIST_AGENT_MAP[key]
+    assert.equal(typeof target, 'string')
+    assert.ok(target.trim().length > 0, `specialist key ${key} must map to non-empty agentId`)
+  }
+  assert.equal(Object.isFrozen(ASSISTANT_SPECIALIST_AGENT_MAP), true)
+  assert.equal(ASSISTANT_ORCHESTRATOR_MODE, 'assistant_orchestrator')
+  assert.equal(ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT, 1)
+})

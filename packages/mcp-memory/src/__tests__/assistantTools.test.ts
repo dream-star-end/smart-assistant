@@ -1,0 +1,445 @@
+/**
+ * OCV5-1228 Personal Assistant Orchestrator MCP tools unit tests.
+ * Covers all 8 tools via InMemoryTransport + mock gateway HTTP server,
+ * idempotent `operationId` derivation/passthrough (P0-3), `delegationDepth > 0`
+ * single-hop enforcement (P0-5), parameter validation, `session_archive`
+ * non-destructive semantics, and error formatting.
+ *
+ * Run: npx tsx --test packages/mcp-memory/src/__tests__/assistantTools.test.ts
+ */
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { after, before, describe, it } from 'node:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+
+import { createMcpMemoryServer } from '../memoryServer.js'
+import {
+  deriveAssistantOperationId,
+  handleAssistantDispatchAsync,
+  handleAssistantSessionArchive,
+  handleAssistantSessionCreate,
+  handleAssistantSessionList,
+  handleAssistantSessionPeek,
+  handleAssistantSessionSendAsync,
+  handleAssistantWorkerCancel,
+  handleAssistantWorkerStatus,
+} from '../memoryServerAssistant.js'
+import type { McpMemorySession } from '../memoryServerSession.js'
+import { createMcpSessionContext } from '../sessionContext.js'
+import { MEMORY_MCP_ASSISTANT_TOOL_NAMES } from '../toolNames.js'
+
+interface RecordedRequest {
+  method: string
+  url: string
+  headers: Record<string, string | string[] | undefined>
+  body: Record<string, unknown> | null
+}
+
+function parseTextJson(res: { content?: Array<{ type?: string; text?: string }> }): Record<string, unknown> {
+  const text = res.content?.[0]?.text ?? ''
+  return JSON.parse(text) as Record<string, unknown>
+}
+
+describe('assistant_* MCP tools (OCV5-1228)', () => {
+  const recorded: RecordedRequest[] = []
+  let nextResponse:
+    | ((req: RecordedRequest) => { status: number; body: Record<string, unknown> | string })
+    | null = null
+  let server: ReturnType<typeof createServer>
+  let port = 0
+
+  before(async () => {
+    server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c as Buffer))
+      req.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8')
+        let parsedBody: Record<string, unknown> | null = null
+        if (rawBody) {
+          try {
+            parsedBody = JSON.parse(rawBody) as Record<string, unknown>
+          } catch {
+            parsedBody = null
+          }
+        }
+        const entry: RecordedRequest = {
+          method: req.method ?? 'GET',
+          url: req.url ?? '/',
+          headers: req.headers,
+          body: parsedBody,
+        }
+        recorded.push(entry)
+        const reply = nextResponse
+          ? nextResponse(entry)
+          : { status: 200, body: { ok: true } }
+        res.writeHead(reply.status, { 'Content-Type': 'application/json' })
+        res.end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body))
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    port = (server.address() as AddressInfo).port
+  })
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  function makeSession(overrides: Record<string, string | undefined> = {}): McpMemorySession {
+    const ctx = createMcpSessionContext({
+      OPENCLAUDE_AGENT_ID: 'personal-butler',
+      OPENCLAUDE_SESSION_KEY: 'agent:personal-butler:webchat:dm:sess-root-1',
+      OPENCLAUDE_DELEGATION_DEPTH: '0',
+      OPENCLAUDE_ENGINE: 'antigravity',
+      OPENCLAUDE_GATEWAY_PORT: String(port),
+      OPENCLAUDE_GATEWAY_TOKEN: 'test-gw-token',
+      ...overrides,
+    })
+    return { ctx } as unknown as McpMemorySession
+  }
+
+  async function withInMemoryClient<T>(
+    overrides: Record<string, string | undefined>,
+    fn: (client: Client) => Promise<T>,
+  ): Promise<T> {
+    const ctx = createMcpSessionContext({
+      OPENCLAUDE_AGENT_ID: 'personal-butler',
+      OPENCLAUDE_SESSION_KEY: 'agent:personal-butler:webchat:dm:sess-root-1',
+      OPENCLAUDE_DELEGATION_DEPTH: '0',
+      OPENCLAUDE_ENGINE: 'antigravity',
+      OPENCLAUDE_GATEWAY_PORT: String(port),
+      OPENCLAUDE_GATEWAY_TOKEN: 'test-gw-token',
+      ...overrides,
+    })
+    const handle = createMcpMemoryServer(ctx)
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'assistant-tools-test', version: '1.0.0' }, { capabilities: {} })
+    await Promise.all([handle.server.connect(serverTransport), client.connect(clientTransport)])
+    try {
+      return await fn(client)
+    } finally {
+      await client.close()
+      await handle.server.close()
+      handle.dispose()
+    }
+  }
+
+  it('ListTools exposes all 8 assistant_* tools at delegationDepth=0 and hides them at delegationDepth=1', async () => {
+    await withInMemoryClient({ OPENCLAUDE_DELEGATION_DEPTH: '0' }, async (client) => {
+      const { tools } = await client.listTools()
+      const names = new Set(tools.map((t) => t.name))
+      for (const name of MEMORY_MCP_ASSISTANT_TOOL_NAMES) {
+        assert.equal(names.has(name), true, `expected ${name} in ListTools for root session`)
+      }
+    })
+
+    await withInMemoryClient({ OPENCLAUDE_DELEGATION_DEPTH: '1' }, async (client) => {
+      const { tools } = await client.listTools()
+      const names = new Set(tools.map((t) => t.name))
+      for (const name of MEMORY_MCP_ASSISTANT_TOOL_NAMES) {
+        assert.equal(names.has(name), false, `expected ${name} hidden when delegationDepth > 0`)
+      }
+    })
+  })
+
+  it('dispatches all 8 tools to gateway with correct methods, paths, payloads, and orchestratorHint', async () => {
+    recorded.length = 0
+    nextResponse = (req) => {
+      if (req.url === '/api/assistant/dispatch') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            operationId: req.body?.operationId,
+            reused: false,
+            jobId: 'dlgjob-101',
+            agentId: 'coding-assistant',
+            status: 'queued',
+            message: '已派发后台任务',
+          },
+        }
+      }
+      if (req.url.startsWith('/api/assistant/inflight')) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            health: 'ok',
+            runningCount: 1,
+            needsUserCount: 0,
+            unreadCompletedCount: 0,
+            items: [{ id: 'dlgjob-101', kind: 'worker', agentId: 'coding-assistant', title: '修测试', state: 'running', liveHint: '正在运行单测' }],
+            updatedAt: 1700000000000,
+          },
+        }
+      }
+      if (req.url === '/api/assistant/workers/dlgjob-101/cancel') {
+        return { status: 200, body: { ok: true, jobId: 'dlgjob-101', status: 'cancelled' } }
+      }
+      if (req.url.startsWith('/api/assistant/sessions?')) {
+        return { status: 200, body: { ok: true, sessions: [{ sessionId: 'sess-w1', title: '调研任务', archived: false }] } }
+      }
+      if (req.url === '/api/assistant/sessions/sess-w1/peek?limit=3') {
+        return { status: 200, body: { ok: true, sessionId: 'sess-w1', messages: [{ role: 'assistant', preview: '已完成初稿' }] } }
+      }
+      if (req.url === '/api/assistant/sessions') {
+        return { status: 201, body: { ok: true, sessionId: 'sess-w2', title: req.body?.title } }
+      }
+      if (req.url === '/api/assistant/sessions/sess-w2/send-async') {
+        return { status: 202, body: { ok: true, sessionId: 'sess-w2', operationId: req.body?.operationId, status: 'queued' } }
+      }
+      if (req.url === '/api/assistant/sessions/sess-w2/archive') {
+        return { status: 200, body: { ok: true, sessionId: 'sess-w2', archived: req.body?.archived, deleted: false } }
+      }
+      return { status: 404, body: { ok: false, error: 'unexpected path' } }
+    }
+
+    await withInMemoryClient({}, async (client) => {
+      const dispatchRes = await client.callTool({
+        name: 'assistant_dispatch_async',
+        arguments: {
+          goal: '帮我修复登录接口报错',
+          context: '用户反馈 500 错误',
+          targetAgentId: 'coding-assistant',
+          effort: 'high',
+          execMode: 'single_worker',
+          notifyPolicy: 'quiet_pill',
+          operationId: 'op-explicit-1',
+        },
+      })
+      assert.notEqual(dispatchRes.isError, true)
+      const dispatchJson = parseTextJson(dispatchRes as any)
+      assert.equal(dispatchJson.jobId, 'dlgjob-101')
+      assert.equal(dispatchJson.operationId, 'op-explicit-1')
+      assert.match(String(dispatchJson.orchestratorHint), /立即用极简人话回复用户并结束本回合/)
+
+      const statusRes = await client.callTool({
+        name: 'assistant_worker_status',
+        arguments: { jobId: 'dlgjob-101', includeCompleted: true },
+      })
+      assert.notEqual(statusRes.isError, true)
+      assert.equal(parseTextJson(statusRes as any).runningCount, 1)
+
+      const cancelRes = await client.callTool({
+        name: 'assistant_worker_cancel',
+        arguments: { jobId: 'dlgjob-101' },
+      })
+      assert.notEqual(cancelRes.isError, true)
+      assert.equal(parseTextJson(cancelRes as any).status, 'cancelled')
+
+      const listRes = await client.callTool({
+        name: 'assistant_session_list',
+        arguments: { includeArchived: false, limit: 10 },
+      })
+      assert.notEqual(listRes.isError, true)
+      assert.equal(Array.isArray(parseTextJson(listRes as any).sessions), true)
+
+      const peekRes = await client.callTool({
+        name: 'assistant_session_peek',
+        arguments: { sessionId: 'sess-w1', limit: 3 },
+      })
+      assert.notEqual(peekRes.isError, true)
+      assert.equal(parseTextJson(peekRes as any).sessionId, 'sess-w1')
+
+      const createRes = await client.callTool({
+        name: 'assistant_session_create',
+        arguments: {
+          title: '竞品调研工作流',
+          agentId: 'research-assistant',
+          initialPrompt: '先搜集最近三个月动态',
+          notifyPolicy: 'digest',
+        },
+      })
+      assert.notEqual(createRes.isError, true)
+      assert.equal(parseTextJson(createRes as any).sessionId, 'sess-w2')
+
+      const sendRes = await client.callTool({
+        name: 'assistant_session_send_async',
+        arguments: {
+          sessionId: 'sess-w2',
+          message: '补充对比表格',
+          notifyPolicy: 'immediate',
+          operationId: 'op-send-1',
+        },
+      })
+      assert.notEqual(sendRes.isError, true)
+      assert.equal(parseTextJson(sendRes as any).operationId, 'op-send-1')
+
+      // Default archived=true and never deletes data
+      const archiveRes = await client.callTool({
+        name: 'assistant_session_archive',
+        arguments: { sessionId: 'sess-w2' },
+      })
+      assert.notEqual(archiveRes.isError, true)
+      const archiveJson = parseTextJson(archiveRes as any)
+      assert.equal(archiveJson.archived, true)
+      assert.equal(archiveJson.deleted, false)
+
+      // Unarchive (archived=false) is also supported
+      const unarchiveRes = await client.callTool({
+        name: 'assistant_session_archive',
+        arguments: { sessionId: 'sess-w2', archived: false },
+      })
+      assert.notEqual(unarchiveRes.isError, true)
+      assert.equal(parseTextJson(unarchiveRes as any).archived, false)
+    })
+
+    assert.equal(recorded.length, 9)
+    assert.equal(recorded[0]!.method, 'POST')
+    assert.equal(recorded[0]!.headers.authorization, 'Bearer test-gw-token')
+    assert.equal(recorded[0]!.headers['x-delegation-depth'], '0')
+    assert.equal(recorded[0]!.body?.operationId, 'op-explicit-1')
+    assert.equal(recorded[1]!.method, 'GET')
+    assert.equal(recorded[1]!.url, '/api/assistant/inflight?jobId=dlgjob-101&includeCompleted=true')
+    assert.equal(recorded[2]!.url, '/api/assistant/workers/dlgjob-101/cancel')
+    assert.equal(recorded[3]!.url, '/api/assistant/sessions?includeArchived=false&limit=10')
+    assert.equal(recorded[4]!.url, '/api/assistant/sessions/sess-w1/peek?limit=3')
+    assert.equal(recorded[5]!.url, '/api/assistant/sessions')
+    assert.equal(recorded[6]!.url, '/api/assistant/sessions/sess-w2/send-async')
+    assert.deepEqual(recorded[7]!.body, { archived: true })
+    assert.deepEqual(recorded[8]!.body, { archived: false })
+  })
+
+  it('derives deterministic op-... operationId within 5s buckets and changes across buckets (P0-3)', async () => {
+    const a = deriveAssistantOperationId({
+      kind: 'dispatch',
+      parentSessionKey: 'sess-p1',
+      primaryText: '整理周报',
+      targetId: 'office-assistant',
+      nowMs: 10_100,
+    })
+    const b = deriveAssistantOperationId({
+      kind: 'dispatch',
+      parentSessionKey: 'sess-p1',
+      primaryText: '整理周报',
+      targetId: 'office-assistant',
+      nowMs: 14_999,
+    })
+    const c = deriveAssistantOperationId({
+      kind: 'dispatch',
+      parentSessionKey: 'sess-p1',
+      primaryText: '整理周报',
+      targetId: 'office-assistant',
+      nowMs: 15_000,
+    })
+    assert.equal(a.ok, true)
+    assert.equal(b.ok, true)
+    assert.equal(c.ok, true)
+    if (a.ok && b.ok && c.ok) {
+      assert.match(a.operationId, /^op-[0-9a-f]{24}$/)
+      assert.equal(a.operationId, b.operationId)
+      assert.notEqual(a.operationId, c.operationId)
+    }
+
+    // Also verify handler forwards identical derived operationId on retry within same 5s bucket
+    recorded.length = 0
+    nextResponse = (req) => ({
+      status: 200,
+      body: { ok: true, operationId: req.body?.operationId, reused: false },
+    })
+    const session = makeSession()
+    await handleAssistantDispatchAsync(session, { goal: '分析日志' }, { nowMs: 20_050 })
+    await handleAssistantDispatchAsync(session, { goal: '分析日志' }, { nowMs: 24_900 })
+    await handleAssistantSessionSendAsync(session, { sessionId: 'sess-w9', message: '继续' }, { nowMs: 20_050 })
+    await handleAssistantSessionSendAsync(session, { sessionId: 'sess-w9', message: '继续' }, { nowMs: 24_900 })
+
+    assert.equal(recorded.length, 4)
+    assert.equal(recorded[0]!.body?.operationId, recorded[1]!.body?.operationId)
+    assert.match(String(recorded[0]!.body?.operationId), /^op-/)
+    assert.equal(recorded[2]!.body?.operationId, recorded[3]!.body?.operationId)
+    assert.notEqual(recorded[0]!.body?.operationId, recorded[2]!.body?.operationId)
+  })
+
+  it('blocks ALL 8 assistant tools when delegationDepth > 0 without hitting gateway (P0-5)', async () => {
+    recorded.length = 0
+    nextResponse = () => ({ status: 200, body: { ok: true } })
+
+    const subSession = makeSession({ OPENCLAUDE_DELEGATION_DEPTH: '1' })
+    const directResults = await Promise.all([
+      handleAssistantDispatchAsync(subSession, { goal: 'nested' }),
+      handleAssistantWorkerStatus(subSession, {}),
+      handleAssistantWorkerCancel(subSession, { jobId: 'j1' }),
+      handleAssistantSessionList(subSession, {}),
+      handleAssistantSessionPeek(subSession, { sessionId: 's1' }),
+      handleAssistantSessionCreate(subSession, { title: 't1' }),
+      handleAssistantSessionSendAsync(subSession, { sessionId: 's1', message: 'hi' }),
+      handleAssistantSessionArchive(subSession, { sessionId: 's1' }),
+    ])
+    for (const res of directResults) {
+      assert.equal('isError' in res && res.isError, true)
+      assert.match(res.content[0]!.text, /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
+    }
+
+    // Also verify via MCP CallTool bypass attempt (hidden tool called by name directly)
+    await withInMemoryClient({ OPENCLAUDE_DELEGATION_DEPTH: '2' }, async (client) => {
+      for (const name of MEMORY_MCP_ASSISTANT_TOOL_NAMES) {
+        const res = await client.callTool({
+          name,
+          arguments: { goal: 'x', jobId: 'j1', sessionId: 's1', title: 't1', message: 'm1' },
+        })
+        assert.equal(res.isError, true, `CallTool(${name}) must be rejected at depth=2`)
+        assert.match(JSON.stringify(res.content), /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
+      }
+    })
+    assert.equal(recorded.length, 0, 'blocked depth > 0 calls must never reach gateway HTTP')
+  })
+
+  it('validates parameters and blocks self-session send-async without calling gateway', async () => {
+    recorded.length = 0
+    const s = makeSession()
+
+    const invalidCases = await Promise.all([
+      handleAssistantDispatchAsync(s, {}),
+      handleAssistantDispatchAsync(s, { task: 'misplaced' }),
+      handleAssistantDispatchAsync(s, { goal: 'ok', effort: 'turbo' }),
+      handleAssistantDispatchAsync(s, { goal: 'ok', execMode: 'direct' }),
+      handleAssistantDispatchAsync(s, { goal: 'ok', notifyPolicy: 'sms' }),
+      handleAssistantDispatchAsync(s, { goal: 'ok', operationId: 123 }),
+      handleAssistantWorkerStatus(s, { includeCompleted: 'yes' }),
+      handleAssistantWorkerCancel(s, { jobId: '  ' }),
+      handleAssistantSessionList(s, { limit: 0 }),
+      handleAssistantSessionList(s, { limit: 51 }),
+      handleAssistantSessionList(s, { includeArchived: 'true' }),
+      handleAssistantSessionPeek(s, { sessionId: '' }),
+      handleAssistantSessionPeek(s, { sessionId: 's1', limit: 11 }),
+      handleAssistantSessionCreate(s, { title: '   ' }),
+      handleAssistantSessionCreate(s, { title: 'ok', initialPrompt: 42 }),
+      handleAssistantSessionSendAsync(s, { sessionId: s.ctx.sessionKey, message: 'loop!' }),
+      handleAssistantSessionSendAsync(s, { sessionId: 's2', message: '' }),
+      handleAssistantSessionArchive(s, { sessionId: 's2', archived: 'false' }),
+    ])
+
+    for (const res of invalidCases) {
+      assert.equal('isError' in res && res.isError, true)
+    }
+    assert.equal(recorded.length, 0, 'validation errors must fail before HTTP call')
+  })
+
+  it('formats gateway HTTP errors, ok:false payloads, and transport errors cleanly', async () => {
+    const s = makeSession()
+
+    nextResponse = () => ({
+      status: 403,
+      body: { ok: false, code: 'ASSISTANT_SINGLE_HOP_FORBIDDEN', error: 'cross-session loop blocked' },
+    })
+    const err403 = await handleAssistantSessionSendAsync(s, { sessionId: 'sess-x', message: 'ping' })
+    assert.equal('isError' in err403 && err403.isError, true)
+    assert.match(err403.content[0]!.text, /ASSISTANT_SINGLE_HOP_FORBIDDEN/)
+    assert.match(err403.content[0]!.text, /HTTP 403/)
+
+    nextResponse = () => ({
+      status: 200,
+      body: { ok: false, error: 'operationId conflict with different goal' },
+    })
+    const errOkFalse = await handleAssistantDispatchAsync(s, { goal: 'conflict', operationId: 'op-dup' })
+    assert.equal('isError' in errOkFalse && errOkFalse.isError, true)
+    assert.match(errOkFalse.content[0]!.text, /operationId conflict with different goal/)
+
+    // Unreachable port -> transport error formatting with ECONNREFUSED
+    const deadSession = makeSession({ OPENCLAUDE_GATEWAY_PORT: '9' })
+    const errNet = await handleAssistantWorkerStatus(deadSession, {})
+    assert.equal('isError' in errNet && errNet.isError, true)
+    assert.match(errNet.content[0]!.text, /个人助理网关请求失败/)
+  })
+})

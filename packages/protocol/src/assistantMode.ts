@@ -1,0 +1,201 @@
+/**
+ * Shared protocol contracts for OCV5-1228 Chief-of-Staff Personal Assistant Mode.
+ *
+ * L0 leaf module: strictly zero `node:*` imports (enforced by check-architecture).
+ */
+
+export const ASSISTANT_ORCHESTRATOR_MODE = 'assistant_orchestrator' as const
+
+export const ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES = [
+  'assistant_dispatch_async',
+  'assistant_worker_status',
+  'assistant_worker_cancel',
+  'assistant_session_list',
+  'assistant_session_peek',
+  'assistant_session_create',
+  'assistant_session_send_async',
+  'assistant_session_archive',
+] as const
+
+export type AssistantOrchestratorMcpToolName =
+  (typeof ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES)[number]
+
+/**
+ * Memory/platform MCP tools allowed inside an `assistant_orchestrator` turn.
+ *
+ * Hard boundary (OCV5-1228 P0-1/P0-2):
+ * - Excludes ALL synchronous execution & blocking delegation tools:
+ *   `oc_bash`, `oc_grep`, `oc_glob`, `delegate_task`, `delegate_tasks`,
+ *   `task_approve` (no self-approval), `skill_save`, `skill_delete`.
+ * - Allows instant (<2s) orchestration, personal reminders, lightweight task
+ *   intake, and read-only skill/project discovery.
+ */
+export const ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS = [
+  ...ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
+  'send_to_agent',
+  'create_reminder',
+  'list_reminders',
+  'update_reminder',
+  'delete_reminder',
+  'task_create',
+  'task_list',
+  'task_get',
+  'task_update',
+  'present_task_approval',
+  'skill_search',
+  'skill_view',
+  'skill_list',
+  'project_search',
+] as const
+
+export type AssistantOrchestratorAllowedMcpTool =
+  (typeof ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS)[number]
+
+/**
+ * Native engine tools allowed inside an `assistant_orchestrator` turn.
+ * Strictly empty (fail-closed): orchestrator must never directly run shell,
+ * read/write/edit files, browse, or spawn native subagents/swarms.
+ */
+export const ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS = [] as const
+
+export function isAssistantOrchestratorMcpTool(name: string): boolean {
+  return (ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS as readonly string[]).includes(name)
+}
+
+export type AssistantRouteAction = 'direct_reply' | 'clarify_first' | 'delegate_async'
+
+export type AssistantComplexityTier = 'light' | 'standard' | 'heavy'
+
+/**
+ * Background topology choices (intentionally excludes `direct` so parallel
+ * decision scoring never conflicts with `routeAction === 'delegate_async'`).
+ */
+export type AssistantExecMode = 'single_worker' | 'swarm_parallel' | 'roundtable_debate'
+
+export type AssistantSpecialistKey =
+  | 'none'
+  | 'coding'
+  | 'frontend_site'
+  | 'research'
+  | 'business_bi'
+  | 'office_writer'
+  | 'ops_admin'
+
+export type AssistantNotifyPolicy = 'immediate' | 'quiet_pill' | 'digest'
+
+export type AssistantRouteDecisionSource =
+  | 'decision_api'
+  | 'explicit_override'
+  | 'fallback_timeout'
+  | 'fallback_error'
+  | 'fallback_disabled'
+
+export interface AssistantRouteDecision {
+  readonly source: AssistantRouteDecisionSource
+  readonly latencyMs: number
+  readonly routeAction: AssistantRouteAction
+  readonly routeActionConfidence: number
+  readonly specialistKey: AssistantSpecialistKey
+  readonly specialistConfidence: number
+  readonly targetAgentId: string
+  readonly complexityTier: AssistantComplexityTier
+  readonly complexityConfidence: number
+  readonly execMode: AssistantExecMode
+  readonly execModeConfidence: number
+  readonly recommendedModel: string | null
+  readonly recommendedEffort: 'low' | 'medium' | 'high' | 'xhigh'
+  readonly notifyPolicy: AssistantNotifyPolicy
+  readonly riskAlert: boolean
+  readonly riskProbability: number
+  readonly injectionRisk: boolean
+  readonly injectionProbability: number
+  readonly escalatedByConfidence: boolean
+  readonly inputTokens?: number
+}
+
+export type AssistantInflightItemKind = 'worker' | 'managed_session'
+
+export type AssistantInflightItemState =
+  | 'queued'
+  | 'running'
+  | 'needs_user'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export interface AssistantInflightItem {
+  readonly id: string
+  readonly kind: AssistantInflightItemKind
+  readonly jobId?: string
+  readonly sessionId?: string
+  readonly parentSessionId?: string
+  readonly agentId: string
+  readonly title: string
+  readonly state: AssistantInflightItemState
+  readonly liveHint: string
+  readonly needsUserReason?: string
+  readonly routeSummary?: string
+  readonly notifyPolicy?: AssistantNotifyPolicy
+  readonly startedAt: number
+  readonly updatedAt: number
+}
+
+export interface AssistantInflightResponse {
+  readonly ok: true
+  readonly health: 'ok' | 'degraded'
+  readonly runningCount: number
+  readonly needsUserCount: number
+  readonly unreadCompletedCount: number
+  readonly items: readonly AssistantInflightItem[]
+  readonly updatedAt: number
+}
+
+export interface AssistantDispatchRequest {
+  readonly operationId?: string
+  readonly goal: string
+  readonly context?: string
+  readonly targetAgentId?: string
+  readonly model?: string
+  readonly effort?: 'low' | 'medium' | 'high' | 'xhigh'
+  readonly execMode?: AssistantExecMode
+  readonly notifyPolicy?: AssistantNotifyPolicy
+  readonly parentSessionId?: string
+  readonly parentSessionKey?: string
+}
+
+export interface AssistantDispatchResponse {
+  readonly ok: true
+  readonly operationId: string
+  readonly reused: boolean
+  readonly jobId: string
+  readonly agentId: string
+  readonly sessionKey?: string
+  readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  readonly routeDecision?: AssistantRouteDecision
+  readonly message: string
+}
+
+export interface AssistantManagedSessionSummary {
+  readonly sessionId: string
+  readonly title: string
+  readonly agentId: string
+  readonly archived: boolean
+  readonly pinned: boolean
+  readonly messageCount: number
+  readonly lastMessagePreview?: string
+  readonly lastRole?: 'user' | 'assistant' | 'system'
+  readonly updatedAt: number
+}
+
+export const ASSISTANT_SPECIALIST_AGENT_MAP: Readonly<Record<AssistantSpecialistKey, string>> =
+  Object.freeze({
+    none: 'main',
+    coding: 'coding-assistant',
+    frontend_site: 'frontend-site-builder',
+    research: 'research-assistant',
+    business_bi: 'business-research-analyst',
+    office_writer: 'office-assistant',
+    ops_admin: 'platform-admin-ops',
+  })
+
+export const ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT = 1 as const

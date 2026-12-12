@@ -5,6 +5,7 @@
  * Extracted from `toolBrokerRuntime.ts` to keep both modules cleanly <= 800 lines.
  * Zero syncIo / process.env / emptyCatch / typeEscape.
  */
+import { assistantToolDenial } from './assistant/orchestratorGuard.js'
 import { randomUUID } from 'node:crypto'
 import type { ActionPolicyEvaluation, ExecEnvHostKind, ExecutionPolicyEnvelope } from '@openclaude/protocol'
 import type { FrameLinkLike, ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
@@ -584,6 +585,8 @@ export async function evaluateHookShellAndPolicy(params: {
   | { readonly denied: null; readonly command?: string; readonly effMessage?: string; readonly policyEval: ActionPolicyEvaluation }
 > {
   const { sessionKey, effectiveName, effectiveArgs, input } = params
+  const denial = assistantToolDenial(sessionKey, input.toolName, effectiveName)
+  if (denial) return { denied: denyHookResponse(denial.code, denial.reason) }
   const customAgentDenied = checkAntigravityCustomAgentGuard(effectiveName, effectiveArgs, input)
   if (customAgentDenied) return { denied: customAgentDenied }
   const shellTool = SHELL_TOOL_NAMES.has(effectiveName.toLowerCase())

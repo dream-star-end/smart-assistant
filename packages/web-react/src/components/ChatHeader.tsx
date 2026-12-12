@@ -27,6 +27,8 @@ import {
   PopoverTrigger,
 } from "./ui";
 import { SolarIcon } from "./ui/SolarIcons";
+import { AssistantHeader, type AssistantHeaderProps } from "./chat/AssistantStatusCapsule";
+import { AtelierIcon } from "./ui/AtelierIcons";
 import { WorkspaceShellHeader } from "./ui/WorkspaceShellHeader";
 
 /** 快捷键修饰键按平台显示:Mac 系 ⌘,其余 Ctrl(C-24:Windows/Linux 用户此前看到的是 Mac 符号)。 */
@@ -79,6 +81,7 @@ function buildSubscriptionEntryMeta(summary?: SubscriptionSummary | null): {
 }
 
 export type ChatHeaderProps = {
+  assistant?: AssistantHeaderProps;
   /** @deprecated OCV5-1068 顶栏不再展示专家选择按钮，保留可选类型兼容旧调用方。 */
   agent?: Agent;
   /** @deprecated OCV5-1068 顶栏不再展示专家选择按钮，保留可选类型兼容旧调用方。 */
@@ -176,8 +179,7 @@ export type ChatHeaderProps = {
 };
 
 export const ChatHeader = memo(function ChatHeader({
-  agent,
-  onAgentClick,
+  assistant, agent, onAgentClick,
   models,
   lockedModels,
   selectedModelId,
@@ -265,6 +267,7 @@ export const ChatHeader = memo(function ChatHeader({
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const [advisorPopoverOpen, setAdvisorPopoverOpen] = useState(false);
 
+  if (assistant?.session.enabled) return <AssistantHeader {...assistant} />;
   return (
     <WorkspaceShellHeader
       data-product-entry-scope="chat-header"
@@ -395,6 +398,14 @@ export const ChatHeader = memo(function ChatHeader({
 
       {/* 右侧当前会话操作区：桌面 [订阅] | [快问] [◫ 工作台] [···]；移动 [订阅] [◫ 工作台(对话态)] [···]（零红点）。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
+        {assistant && (
+          <button type="button" data-product-control data-testid="assistant-mode-toggle"
+            onClick={assistant.session.enter} aria-label="个人助理" title="个人助理"
+            className="oc-btn-tactile oc-spring-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full text-meta font-medium text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-8 @[550px]:px-2.5">
+            <AtelierIcon name="sparkles" size={16} className="text-accent" />
+            <span className="hidden @[550px]:inline">个人助理</span>
+          </button>
+        )}
         {onOpenSubscription && (
           <button
             type="button"

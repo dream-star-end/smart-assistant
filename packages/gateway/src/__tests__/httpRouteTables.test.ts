@@ -21,6 +21,7 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { AGENT_ROUTES } from '../routes/agents.js'
 import { APP_CONFIG_ROUTES } from '../routes/appConfig.js'
+import { ASSISTANT_ROUTES } from '../routes/assistant.js'
 import { PLATFORM_ROUTES } from '../routes/platform.js'
 import { PRE_AUTH_ROUTES } from '../routes/preAuth.js'
 import { dispatchRoutes, type HttpRoute, matchingRouteIds } from '../routes/routeTable.js'
@@ -318,6 +319,25 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       ],
     }
   })(),
+  ASSISTANT_ROUTES: (() => {
+    const ids = [
+      'GET /api/assistant/inflight', 'POST /api/assistant/dispatch',
+      'POST /api/assistant/workers/:jobId/cancel', 'GET /api/assistant/sessions',
+      'GET /api/assistant/sessions/:id/peek', 'POST /api/assistant/sessions',
+      'POST /api/assistant/sessions/:id/send-async', 'POST /api/assistant/sessions/:id/archive',
+      'POST /api/assistant/sessions/:id/orchestrator-mode',
+    ]
+    return {
+      lines: 'OCV5-1228',
+      routes: ids.map(id => {
+        const [method, path] = id.split(' ')
+        const pattern = new RegExp(`^${path.replace(/:(id|jobId)/, '[a-zA-Z0-9_-]+')}$`)
+        return { id, line: 0, calls: [], match: (req: { method?: string }, url: URL) =>
+          req.method === method && pattern.test(url.pathname) }
+      }),
+      samples: ids.map(id => id.split(' ')[1].replace(':id','web-test-1').replace(':jobId','dlgjob-abc')),
+    }
+  })(),
 }
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
@@ -330,6 +350,7 @@ const TABLES: [string, readonly HttpRoute<any>[]][] = [
   ['APP_CONFIG_ROUTES', APP_CONFIG_ROUTES],
   ['AGENT_ROUTES', AGENT_ROUTES],
   ['WORKSPACE_API_ROUTES', WORKSPACE_API_ROUTES],
+  ['ASSISTANT_ROUTES', ASSISTANT_ROUTES],
 ]
 
 const reqOf = (method: string) => ({ method, headers: {} }) as IncomingMessage
@@ -485,6 +506,7 @@ describe('server.ts wiring', () => {
       at(
         'if (dispatchRoutes(WORKSPACE_API_ROUTES, this.workspaceApiRoutesIo, req, res, url)) return',
       ),
+      at('if (dispatchRoutes(ASSISTANT_ROUTES, this.assistantRoutesIo, req, res, url)) return'),
       at("if (this.deps.staticMode === 'spa'"),
     ]
     assert.deepEqual(
