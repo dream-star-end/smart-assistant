@@ -1,7 +1,7 @@
 # PR 门 · 分片 5 —— OCV5-296 idle 其余 5 例（不含 grow2/seam）
 #
 # short / fresh / live2 / localAuth / barriers 仍在同一文件、同一清理语义。
-# grow2 与 seam 拆到 pr-7 / pr-6，避免一条活链被 name filter 跳过。
+# 原 grow2 与 seam 校准壳（pr-6 / pr-7）已按 R31 退役清理，本片保留现役 5 例。
 #
 # 文件级 --test-timeout 默认 180000 是父测试超时，不会被子用例 timeout 抬高。
 # 2026-09-30 宿主 16 核 / node 20 完整零 skip：tests 5 / pass 5 / fail 0 / skipped 0，

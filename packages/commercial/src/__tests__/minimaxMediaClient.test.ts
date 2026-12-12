@@ -11,7 +11,7 @@ import {
 import { resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
 import { SystemVoiceCache, generateVoiceId, isGeneratedVoiceId } from '../minimax/voices.js'
 
-describe('resolveMiniMaxMediaKey (OCV5-589 / D12)', () => {
+describe('minimaxMediaClient: resolveMiniMaxMediaKey (OCV5-589 / D12)', () => {
   const env = (v: Record<string, string>) => v as NodeJS.ProcessEnv
 
   test('no file configured keeps MINIMAX_TOKEN_PLAN_KEY exactly as before', () => {

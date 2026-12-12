@@ -5,8 +5,8 @@ Workflow:`.github/workflows/v5-ci.yml`
 调度分两梯队、`fail-fast: false`(一个套件失败不取消其余,永远看全量结果)。
 第一梯队立即入队:required 6 个 check(`typecheck` / `gateway` / `storage` /
 `web-react` / `commercial-unit (known-failures diff gate)` / `v5-ops`)以及轻量
-非 required(`lint` / `protocol` / `channels`),外加秒级 `ci-queue-sentinel`。
-第二梯队(`web-react-browser`、`commercial-integ` 三分片)`needs: [ci-queue-sentinel]`,
+非 required(`lint` / `protocol` / `client-core` / `channels`),外加秒级 `ci-queue-sentinel`。
+第二梯队(`web-react-browser`、`node-agent-go`、`commercial-integ` 7 个 PR 分片)`needs: [ci-queue-sentinel]`,
 等调度闸完成后再抢 runner,避免最重的 required job 被 integ/browser 挤到十几分钟后
 才开工。sentinel 失败会 skip 二梯队——它们本就不挡合并。required 6 job 之间不加
 `needs`。同一 PR / ref 的新 push 会取消上一轮(concurrency cancel-in-progress)。
@@ -26,12 +26,13 @@ containers 配置照抄 v3,端口/凭证/健康检查完全一致。
 | typecheck | `npm run typecheck && npm run check:ci-parity` | 全仓类型闭合;CI 门集合 ≡ `check:v5` 门集合(见下「CI parity 门」) | 20 min |
 | lint | `npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates` | 导出的调度器/轮询器真的被 start(HealthPoller 事故);读 `agent_containers` 显式带 state,vanished 行不渗进用户视图/计费聚合;禁止静默 test retry;核心安全快门(`check:governance:fast`)、多租户路由同步(`check:route-sync`)、核心 REST 契约(`check:rest-contract`)与 UI 硬门(`check:ui-gates`) | 10 min |
 | protocol | `npm run test:protocol && npm run test:kernel` | gateway↔web-react↔容器的帧与错误码单一权威(frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)未漂;kernel 脱敏/日志/trace 契约 | 10 min |
+| client-core | `npm run test:client-core` | Web/Desktop/Mobile 三端共享零 DOM 客户端核心（含 `typedRestClient`）契约 | 10 min |
 | channels | `npm run test:channels` | 企微 iLink 收发/媒体/配对链路契约 | 10 min |
-| gateway | `npm run build:gateway-test-artifacts && npm run test:gateway` | 锁定依赖构建真实 CCB/MCP 工具宿主后验证网关侧会话/工具/路由行为 | 25 min |
+| gateway | `npm run build:gateway-test-artifacts && npm run test:gateway && npm run test:cli` | 锁定依赖构建真实 CCB/MCP 工具宿主后验证网关侧会话/工具/路由行为及 CLI 入口契约 | 25 min |
 | storage | `npm run test:storage && npm run test:mcp-memory` | 持久化层与记忆子系统 | 15 min |
 | web-react | `bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run test:web-react' 'npm run build:web-react'`(三组并行,同一 required context) | 历史事故回归清单 + 教程 JSONL 只追加 + 前端组件单测(jsdom) + 正式构建首屏 gzip 预算硬门 | 30 min |
 | web-react-browser | `npm run test:browser` | 真 Chromium 受信点击:附件/选择器一类"jsdom 恒假阴性"的交互真的能点开 | 20 min |
-| node-agent-go | `npm run build:node-agent` | node-agent(Go)编译 + vet 闭合:容器资源限额/运维参数改动不能带着编译错误合入(2026-08 FormatFloat 事故) | 10 min |
+| node-agent-go | `npm run build:node-agent && npm run test:node-agent` | node-agent(Go)编译 + vet + `-race` 单测闭合:容器资源限额/运维参数改动不能带着编译错误或竞态合入(2026-08 FormatFloat 事故) | 10 min |
 | v5-ops | `npm run test:v5:ops` | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
 | commercial-unit | `npm run test:commercial:unit:gate` | 商业后端全量 unit(基线失败集 diff 门,见下) | 30 min |
 | integ-budget | `npx tsx .github/scripts/integ-shard-budget.ts check-workflow` | 分片 job 上限等于清单 max-minutes；file/mutex 超时不在 workflow 里再写一套 | 10 min |
@@ -49,8 +50,8 @@ check:ci-parity`(挂在 typecheck job 里)机器核对 —— 任一方向差集
 注意:`check:v5` 是 v5 的质量门,**不含** biome lint(`npm run lint`,当前 3657 error
 存量,见「已知风险」)与 `lint:undefined-refs`(仅用于遗留 vanilla 模块检查);v3 / 个人版的全量门仍是 `npm run check`。
 
-integ 分两档:**PR 门第一梯队**(22 文件 / 473 例,pr-1/2/3 三片)已在 `check:v5` 与 CI 里;
-**夜跑梯队**(其余 87 文件)走 `.github/workflows/v5-integ-nightly.yml`,失败开工单而非阻塞 PR。
+integ 分两档:**PR 门第一梯队**(116 文件,7 个分片 `pr-1`…`pr-5`、`pr-8`、`pr-9`,原 `pr-6`/`pr-7` 已随 R31 废弃校准壳退役)已在 `check:v5` 与 CI 里;
+**夜跑梯队**(158 文件,`nightly-1`…`nightly-5`)走 `.github/workflows/v5-integ-nightly.yml`,失败开工单而非阻塞 PR。
 梯队清单由 `npm run lint:integ-tiers` 强制:新增 `*.integ.test.ts` 不登记进任一梯队即红
 (近 30 天新增了 59 个 integ 文件,没有这条门一年后又会攒出一堆谁也不跑的用例)。
 
@@ -96,10 +97,9 @@ GitHub cancel,且 cancel 后没有任何栈可查(INC-20260906-COMMERCIAL-UNIT-H
 
 ## commercial-unit:基线失败集 diff 门
 
-商业 unit 套件(`test:commercial:unit`)存在**已知存量失败**(多为 v3 迁移
-ledger / v3Supervisor / userChatBridge 一带,尚未在 v5 轨修复)。为了让 CI 对
-**新增回归**敏感而不被存量失败刷屏,commercial-unit job 不直接看测试退出码,
-而是走基线 diff:
+商业 unit 套件(`test:commercial:unit`)早期曾存在存量失败，现经清债已将
+`.github/known-failures/commercial-unit.txt` 与 `.counts` **全部归零**（`fail_max = 0`）。
+为保留对截断/静默 skip/新增回归与临时豁免准入的严格防线，commercial-unit job 继续走基线 diff 门:
 
 1. `.github/scripts/commercial-unit-gate.sh` 跑套件并生成 TAP。为避免多 worktree /
    多 agent 并发互相截断,本地默认写到当前 worktree 的 Git 目录;可用
@@ -212,12 +212,9 @@ attempt 1 为 failed/infra-error 且末 attempt passed → 记 candidate JSONL�
   ```
 
   清单最初由该命令于 2026-07-05(HEAD=151f7b41)本机两次实跑取并集生成
-  (30 条稳定 + 1 条负载敏感 flaky)。2026-07-08 / 07-11 / 07-26 三轮清债后
-  **只剩 2 条**(见清单内注释)。07-26 一轮删了 24 条 —— 全部是夹具坏死而非
-  产品缺陷,顺带把"开会话 → 容器起来 → 挂对卷 → 注对 env → 停容器回收"这条
-  主路径的回归保护收回门内;同一轮另按主干 run 30190800591 的 TAP artifact
-  删掉 7 条 stale,并把 stale 从 warning 升级为 CI 硬红(此前文档写的
-  "31 条"早已陈旧)。
+  (30 条稳定 + 1 条负载敏感 flaky)。经多轮清债，当前 `commercial-unit.txt` 与
+  `commercial-integ-pr-1/2/3.txt` 存量条目**已全部归零**（`fail_max = 0`），
+  stale 检查在 CI 中保持硬红以防清单回涨。
 
 - 已知局限 ①(粒度):基线粒度是**顶层 suite/test**。若一个 suite 已在基线内,
   其内部新增的子测试失败不会被名字 diff 捕获。**这一条现在由判据 C 的
@@ -263,8 +260,8 @@ unit 套件只用到 PG(`TEST_REDIS_URL` 仅 integ 测试使用);测试代码内
 
 | 梯队 | 文件数 | 在哪跑 | 红了怎么办 |
 | --- | --- | --- | --- |
-| `pr-1` / `pr-2` / `pr-3` | 22 | `v5-ci.yml` 的 `commercial-integ` matrix,每 PR | 阻塞合并 |
-| `nightly-1` … `nightly-5` | 87 | `v5-integ-nightly.yml`,每日 03:00 沪时 | 开工单,不阻塞 PR |
+| `pr-1` … `pr-5`、`pr-8`、`pr-9`（7 片） | 116 | `v5-ci.yml` 的 `commercial-integ` matrix,每 PR | 阻塞合并 |
+| `nightly-1` … `nightly-5`（5 片） | 158 | `v5-integ-nightly.yml`,每日 03:00 沪时 | 开工单,不阻塞 PR |
 
 PR 门第一梯队绿 = **能注册、能收到验证信、能登录、refresh 家族被盗会整族吊销、
 下单加积分、同一 request_id 只扣一次钱、会话 tape 能落 PG 也能读回、迁移链能从零

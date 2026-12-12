@@ -16,6 +16,7 @@ AREAS=(
   web_react
   incidents
   protocol
+  client_core
   channels
   commercial_integ
   node_agent_go
@@ -80,10 +81,10 @@ classify_path() {
     docs/*|README.md|CHANGELOG.md|LICENSE|AGENTS.md|.gitignore|.editorconfig|\
     .claude/*|.github/CODEOWNERS|.github/ISSUE_TEMPLATE/*|\
     .github/PULL_REQUEST_TEMPLATE*|.github/pull_request_template*|\
-    evals/*|packages/web/*|apps/windows/*|apps/desktop/*|apps/mobile/*|\
+    evals/*|apps/desktop/*|apps/mobile/*|\
     .github/known-failures/*|.github/workflows/v5-commercial-gate-receipts.yml|\
-    .github/workflows/v5-selfhost-*.yml|.github/workflows/v5-integ-nightly.yml|\
-    .github/workflows/v5-windows-desktop.yml|.github/workflows/v5-desktop.yml|\
+    .github/workflows/v5-integ-nightly.yml|\
+    .github/workflows/v5-desktop.yml|\
     .github/workflows/v5-mobile.yml|.github/workflows/v5-server-release.yml|.github/scripts/*.test.*|\
     .github/scripts/ci-classify.mjs|.github/scripts/check-known-failures-policy.mjs|\
     .github/scripts/diff-known-failures.sh|.github/scripts/commercial-unit-gate.sh)
@@ -93,6 +94,7 @@ classify_path() {
     # 3. Scoped package & runtime dependency graph (transitive dependents included)
     packages/protocol/*)
       AREA_VAL[protocol]=true
+      AREA_VAL[client_core]=true
       AREA_VAL[storage]=true
       AREA_VAL[gateway]=true
       AREA_VAL[channels]=true
@@ -100,6 +102,12 @@ classify_path() {
       AREA_VAL[incidents]=true
       AREA_VAL[browser]=true
       AREA_VAL[commercial_integ]=true
+      ;;
+    packages/client-core/*)
+      AREA_VAL[client_core]=true
+      AREA_VAL[web_react]=true
+      AREA_VAL[incidents]=true
+      AREA_VAL[browser]=true
       ;;
     packages/kernel/*)
       AREA_VAL[protocol]=true
@@ -150,8 +158,17 @@ classify_path() {
       AREA_VAL[incidents]=true
       AREA_VAL[browser]=true
       ;;
-    packages/commercial/node-agent/*)
+    packages/commercial/node-agent/*.go|packages/commercial/node-agent/go.mod|packages/commercial/node-agent/go.sum)
+      # Pure Go node-agent sources/manifests only require the Go build/vet/race-test lane.
       AREA_VAL[node_agent_go]=true
+      ;;
+    packages/commercial/node-agent/*)
+      # Non-Go files under node-agent/ must not shadow commercial checks.
+      AREA_VAL[node_agent_go]=true
+      AREA_VAL[commercial_integ]=true
+      AREA_VAL[incidents]=true
+      AREA_VAL[gateway]=true
+      AREA_VAL[storage]=true
       ;;
     packages/commercial/agent-sandbox/*)
       # packages/gateway/src/__tests__/zcodeWrapper.test.ts and platform-runtime tests
@@ -159,6 +176,16 @@ classify_path() {
       AREA_VAL[gateway]=true
       AREA_VAL[commercial_integ]=true
       AREA_VAL[incidents]=true
+      ;;
+    packages/commercial/src/http/*|packages/commercial/src/routes/*|packages/commercial/src/*/routes/*)
+      # HTTP / route handlers also impact frontend API contracts and real browser flows
+      AREA_VAL[commercial_integ]=true
+      AREA_VAL[incidents]=true
+      AREA_VAL[gateway]=true
+      AREA_VAL[storage]=true
+      AREA_VAL[web_react]=true
+      AREA_VAL[browser]=true
+      AREA_VAL[client_core]=true
       ;;
     packages/commercial/*)
       # packages/gateway tests import commercial proxy helpers and
@@ -286,5 +313,5 @@ if [[ "$is_merge_checkout" -eq 1 ]]; then
   fi
 fi
 
-echo "[ci-paths-filter] PR diff (${pr_count} file(s)): gateway=${AREA_VAL[gateway]} storage=${AREA_VAL[storage]} web_react=${AREA_VAL[web_react]} incidents=${AREA_VAL[incidents]} protocol=${AREA_VAL[protocol]} channels=${AREA_VAL[channels]} commercial_integ=${AREA_VAL[commercial_integ]} node_agent_go=${AREA_VAL[node_agent_go]} browser=${AREA_VAL[browser]}" >&2
+echo "[ci-paths-filter] PR diff (${pr_count} file(s)): gateway=${AREA_VAL[gateway]} storage=${AREA_VAL[storage]} web_react=${AREA_VAL[web_react]} incidents=${AREA_VAL[incidents]} protocol=${AREA_VAL[protocol]} client_core=${AREA_VAL[client_core]} channels=${AREA_VAL[channels]} commercial_integ=${AREA_VAL[commercial_integ]} node_agent_go=${AREA_VAL[node_agent_go]} browser=${AREA_VAL[browser]}" >&2
 emit_current

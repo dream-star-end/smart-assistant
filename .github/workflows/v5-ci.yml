@@ -81,6 +81,7 @@ jobs:
           OUT_WEB_REACT: ${{ needs.changes.outputs.web_react }}
           OUT_INCIDENTS: ${{ needs.changes.outputs.incidents }}
           OUT_PROTOCOL: ${{ needs.changes.outputs.protocol }}
+          OUT_CLIENT_CORE: ${{ needs.changes.outputs.client_core }}
           OUT_CHANNELS: ${{ needs.changes.outputs.channels }}
           OUT_COMMERCIAL_INTEG: ${{ needs.changes.outputs.commercial_integ }}
           OUT_NODE_AGENT_GO: ${{ needs.changes.outputs.node_agent_go }}
@@ -95,7 +96,7 @@ jobs:
             coverage="full"
           elif [[ "$OUT_GATEWAY" == "true" && "$OUT_STORAGE" == "true" \
             && "$OUT_WEB_REACT" == "true" && "$OUT_INCIDENTS" == "true" \
-            && "$OUT_PROTOCOL" == "true" && "$OUT_CHANNELS" == "true" \
+            && "$OUT_PROTOCOL" == "true" && "$OUT_CLIENT_CORE" == "true" && "$OUT_CHANNELS" == "true" \
             && "$OUT_COMMERCIAL_INTEG" == "true" && "$OUT_NODE_AGENT_GO" == "true" \
             && "$OUT_BROWSER" == "true" ]]; then
             coverage="full"
@@ -128,6 +129,7 @@ jobs:
       web_react: ${{ steps.filter.outputs.web_react }}
       incidents: ${{ steps.filter.outputs.incidents }}
       protocol: ${{ steps.filter.outputs.protocol }}
+      client_core: ${{ steps.filter.outputs.client_core }}
       channels: ${{ steps.filter.outputs.channels }}
       commercial_integ: ${{ steps.filter.outputs.commercial_integ }}
       node_agent_go: ${{ steps.filter.outputs.node_agent_go }}
@@ -186,7 +188,7 @@ jobs:
             run: npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates
             timeout: 10
           - name: gateway
-            run: npm run build:gateway-test-artifacts && npm run test:gateway
+            run: npm run build:gateway-test-artifacts && npm run test:gateway && npm run test:cli
             timeout: 25
           - name: storage
             run: npm run test:storage && npm run test:mcp-memory
@@ -260,6 +262,8 @@ jobs:
            && needs.changes.result == 'success'
            && needs.changes.outputs.web_react == 'false'
            && needs.changes.outputs.incidents != 'false' }}
+        env:
+          OC_CI_SKIP_RECEIPTED_INCIDENTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/v5-aurora-rewrite' && '1' || '' }}
         run: |
           echo "Skipping web-react vitest/build (web_react=false); running cross-package incidents gate."
           npm run check:v5:incidents
@@ -273,6 +277,7 @@ jobs:
            || (matrix.name == 'web-react' && needs.changes.outputs.web_react != 'false') }}
         env:
           TUTORIAL_HISTORY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          OC_CI_SKIP_RECEIPTED_INCIDENTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/v5-aurora-rewrite' && '1' || '' }}
         run: |
           if [[ "${{ matrix.name }}" != "gateway" ]]; then
             ${{ matrix.run }}
@@ -317,6 +322,25 @@ jobs:
         # protocol = gateway↔web-react↔容器的帧与错误码单一权威
         # (frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)。
         run: npm run test:protocol && npm run test:kernel
+
+  client-core:
+    name: client-core
+    needs: [same-tree, changes]
+    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.client_core != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run client-core
+        run: npm run test:client-core
 
   channels:
     name: channels
@@ -456,8 +480,8 @@ jobs:
           go-version-file: packages/commercial/node-agent/go.mod
           cache-dependency-path: packages/commercial/node-agent/go.sum
 
-      - name: Build node-agent
-        run: npm run build:node-agent
+      - name: Build and test node-agent
+        run: npm run build:node-agent && npm run test:node-agent
 
   v5-ops:
     name: v5-ops
@@ -715,10 +739,6 @@ jobs:
             timeout: 30
           - shard: pr-5
             timeout: 70
-          - shard: pr-6
-            timeout: 40
-          - shard: pr-7
-            timeout: 90
           - shard: pr-8
             timeout: 25
           - shard: pr-9
@@ -778,13 +798,13 @@ jobs:
         run: npm ci
 
       - name: Setup Bun
-        if: contains(fromJSON('["pr-4","pr-5","pr-6","pr-7","pr-8","pr-9"]'), matrix.shard)
+        if: contains(fromJSON('["pr-4","pr-5","pr-8","pr-9"]'), matrix.shard)
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
 
       - name: Prepare Bun for the actual unprivileged CLI identity
-        if: contains(fromJSON('["pr-4","pr-5","pr-6","pr-7","pr-8","pr-9"]'), matrix.shard)
+        if: contains(fromJSON('["pr-4","pr-5","pr-8","pr-9"]'), matrix.shard)
         run: |
           set -euo pipefail
           tools="/tmp/oc-v5-ci-tools-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -802,7 +822,7 @@ jobs:
           dpkg-query -W redis-server
 
       - name: Install CCB from lockfile
-        if: contains(fromJSON('["pr-4","pr-5","pr-6","pr-7","pr-8","pr-9"]'), matrix.shard)
+        if: contains(fromJSON('["pr-4","pr-5","pr-8","pr-9"]'), matrix.shard)
         working-directory: claude-code-best
         run: bun install --frozen-lockfile --ignore-scripts
 
@@ -817,7 +837,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends redis-server
 
       - name: Prepare idle box project directory
-        if: contains(fromJSON('["pr-5","pr-6","pr-7"]'), matrix.shard)
+        if: matrix.shard == 'pr-5'
         run: sudo mkdir -p /home/box/.claude/projects
 
       - name: Tier manifest drift gate
@@ -891,6 +911,7 @@ jobs:
       - ci-queue-sentinel
       - suite
       - protocol
+      - client-core
       - channels
       - web-react-browser
       - node-agent-go

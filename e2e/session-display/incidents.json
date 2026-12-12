@@ -3800,11 +3800,6 @@
           "assertion": "弹窗一键创建（仅填名称）+ 一次性明文横幅自动带入快速接入示例"
         },
         {
-          "layer": "unit",
-          "path": "scripts/__tests__/incidentTrailerExactCompat.test.ts",
-          "assertion": "exact immutable SHA and original trailer normalize then complete incident closure"
-        },
-        {
           "layer": "browser",
           "path": "packages/web-react/browser-tests/cc-switch-ascii-name.node-test.mjs",
           "assertion": "new key: real create click exports exact Clarvy ASCII name and intact import contract"

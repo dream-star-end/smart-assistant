@@ -38,7 +38,7 @@ import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
 const BASE_URL =
   process.env.TEST_DATABASE_URL ?? "postgres://test:test@127.0.0.1:55432/openclaude_test";
 const MY_DB = "openclaude_org_ws_refactor_test";
-const REQUIRE_TEST_DB = process.env.CI === "true" || process.env.REQUIRE_TEST_DB === "1";
+const REQUIRE_TEST_DB = process.env.CI === "true" || process.env.REQUIRE_TEST_DB !== "0";
 const JWT_SECRET = "w".repeat(64);
 
 function withDb(url: string, db: string): string {

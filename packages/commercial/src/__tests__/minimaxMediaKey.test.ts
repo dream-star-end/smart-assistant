@@ -5,7 +5,7 @@ import { describe, test } from 'node:test'
 
 import { mediaProxyKey, resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
 
-describe('resolveMiniMaxMediaKey (OCV5-589 / D12)', () => {
+describe('minimaxMediaKey: resolveMiniMaxMediaKey (OCV5-589 / D12)', () => {
   const env = (v: Record<string, string>) => v as NodeJS.ProcessEnv
 
   test('no file configured keeps MINIMAX_TOKEN_PLAN_KEY exactly as before', () => {

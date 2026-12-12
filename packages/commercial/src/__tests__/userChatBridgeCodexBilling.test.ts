@@ -4596,13 +4596,20 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
 
   test("OCV5-935 P1-1: active Codex turn is NOT killed by CODEX_SESSION_MAX_MS and heartbeats both slot & api_relay route until terminal settlement", async () => {
     const prevMax = process.env.CODEX_SESSION_MAX_MS;
-    process.env.CODEX_SESSION_MAX_MS = "1000";
+    const SENTINEL_SESSION_MAX_MS = 1234;
+    process.env.CODEX_SESSION_MAX_MS = String(SENTINEL_SESSION_MAX_MS);
     const routeTok = "cd".repeat(32);
     const renewedRoutes: string[] = [];
     const expiredRoutes: string[] = [];
+    const scheduledTimeouts: number[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...rest: unknown[]) => {
+      if (typeof delay === "number") scheduledTimeouts.push(delay);
+      return origSetTimeout(fn, delay, ...rest);
+    }) as typeof setTimeout;
 
     const rigKeepalive = await startRig({
-      slotHeartbeatMs: 25,
+      slotHeartbeatMs: 15,
       createCodexRoute: async () => ({
         kind: "api_relay",
         engine: "codex",
@@ -4627,6 +4634,7 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       await waitOpen(ws);
       const containerWs = await containerOpenP;
 
+      scheduledTimeouts.length = 0;
       ws.send(JSON.stringify({
         type: "inbound.message",
         peer: { id: "codex-infinite-peer", kind: "dm" },
@@ -4639,9 +4647,14 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       const reqId = fwd.requestId as string;
       assert.ok(reqId);
 
-      // Hold the active turn past CODEX_SESSION_MAX_MS (1000ms): route must NOT expire!
-      await new Promise((r) => setTimeout(r, 1150));
-      assert.equal(expiredRoutes.length, 0, "active Codex route must NOT be expired by 10m/sessionMaxMs timeout");
+      // Verify no CODEX_SESSION_MAX_MS kill timer was armed and heartbeats renew while turn is live.
+      await waitUntil(() => renewedRoutes.length >= 5, 2_000);
+      assert.equal(
+        scheduledTimeouts.includes(SENTINEL_SESSION_MAX_MS),
+        false,
+        "active Codex turn must NOT arm a CODEX_SESSION_MAX_MS kill timer",
+      );
+      assert.equal(expiredRoutes.length, 0, "active Codex route must NOT be expired while turn is live");
       assert.ok(renewedRoutes.length >= 5, `expected periodic route renewals while turn is live, got ${renewedRoutes.length}`);
       assert.ok(renewedRoutes.every((t) => t === routeTok));
 
@@ -4658,24 +4671,31 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
 
       await waitUntil(() => expiredRoutes.includes(routeTok));
       const renewalsAtSettle = renewedRoutes.length;
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => origSetTimeout(r, 50));
       assert.equal(renewedRoutes.length, renewalsAtSettle, "slotHeartbeat must stop immediately upon turn release");
       ws.close();
     } finally {
+      globalThis.setTimeout = origSetTimeout;
       if (prevMax === undefined) Reflect.deleteProperty(process.env, "CODEX_SESSION_MAX_MS");
       else process.env.CODEX_SESSION_MAX_MS = prevMax;
       await stopRig(rigKeepalive);
     }
 
-    // Also verify OAuth-bound Codex turns (no api_relay route) renew codexBinding slot past CODEX_SESSION_MAX_MS without premature release!
-    process.env.CODEX_SESSION_MAX_MS = "1000";
-    const rigOauth = await startRig({ slotHeartbeatMs: 25 });
+    // Also verify OAuth-bound Codex turns (no api_relay route) renew codexBinding slot without arming a kill timer!
+    process.env.CODEX_SESSION_MAX_MS = String(SENTINEL_SESSION_MAX_MS);
+    scheduledTimeouts.length = 0;
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...rest: unknown[]) => {
+      if (typeof delay === "number") scheduledTimeouts.push(delay);
+      return origSetTimeout(fn, delay, ...rest);
+    }) as typeof setTimeout;
+    const rigOauth = await startRig({ slotHeartbeatMs: 15 });
     try {
       const containerOpenP = waitNextContainerSocket(rigOauth);
       const ws = openClient(rigOauth.gatewayPort, await makeJwt("11"));
       await waitOpen(ws);
       const containerWs = await containerOpenP;
 
+      scheduledTimeouts.length = 0;
       ws.send(JSON.stringify({
         type: "inbound.message",
         peer: { id: "codex-oauth-infinite-peer", kind: "dm" },
@@ -4687,8 +4707,13 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       const reqId = fwd.requestId as string;
       assert.equal(rigOauth.binding.acquireCalls, 1);
 
-      await new Promise((r) => setTimeout(r, 1150));
-      assert.equal(rigOauth.binding.releaseCalls, 0, "active OAuth Codex slot must NOT be released by 10m/sessionMaxMs timeout");
+      await waitUntil(() => rigOauth.binding.renewCalls >= 5, 2_000);
+      assert.equal(
+        scheduledTimeouts.includes(SENTINEL_SESSION_MAX_MS),
+        false,
+        "active OAuth Codex turn must NOT arm a CODEX_SESSION_MAX_MS kill timer",
+      );
+      assert.equal(rigOauth.binding.releaseCalls, 0, "active OAuth Codex slot must NOT be released while turn is live");
       assert.ok(rigOauth.binding.renewCalls >= 5, `expected slotHeartbeat renew calls, got ${rigOauth.binding.renewCalls}`);
 
       containerWs.send(JSON.stringify({
@@ -4702,6 +4727,7 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       await waitUntil(() => rigOauth.binding.releaseCalls === 1);
       ws.close();
     } finally {
+      globalThis.setTimeout = origSetTimeout;
       if (prevMax === undefined) Reflect.deleteProperty(process.env, "CODEX_SESSION_MAX_MS");
       else process.env.CODEX_SESSION_MAX_MS = prevMax;
       await stopRig(rigOauth);

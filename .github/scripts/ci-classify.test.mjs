@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   classifyRun,
+  extractNodeTestFirstFail,
+  extractRunParallelFirstFail,
   extractTapFirstNotOk,
   extractVitestFirstFail,
   isInfraStepName,
@@ -163,6 +165,74 @@ describe("ci-classify", () => {
       "src/foo.test.ts::gate::refuses skip",
     );
     assert.equal(extractTapFirstNotOk("not ok 3 - alpha — beta\n"), "alpha — beta");
+  });
+
+  test("extracts vitest signature from gh log + ANSI + run-parallel [N] prefix", () => {
+    const logsText = [
+      "web-react\tRun web-react\t2026-12-12T08:00:00.1234567Z [2] \x1b[31mFAIL\x1b[39m  src/App.test.tsx [ src/App.test.tsx ]",
+      "web-react\tRun web-react\t2026-12-12T08:00:01.0000000Z [2]  \x1b[31mFAIL\x1b[39m  src/App.test.tsx > 组织邀请 > 接受组织邀请失败走统一中文错误收口",
+      "web-react\tRun web-react\t2026-12-12T08:00:02.0000000Z ::error::并行组 [2] 失败(rc=1):npm run test:web-react",
+    ].join("\n");
+    const r = classifyRun({
+      jobs: [
+        job({
+          name: "web-react",
+          conclusion: "failure",
+          steps: failStep("Run web-react"),
+        }),
+      ],
+      logsText,
+    });
+    assert.equal(r.class, "failed");
+    assert.equal(
+      r.jobs[0].signature,
+      "web-react::Run web-react::src/App.test.tsx::组织邀请::接受组织邀请失败走统一中文错误收口",
+    );
+  });
+
+  test("extracts node:test spec/TAP signature from web-react-browser logs without TAP artifact", () => {
+    const logsText = [
+      "web-react-browser\tRun web-react-browser\t2026-12-12T08:10:00.100Z ✖ OCV5-512 unavailable advisor continues the same main task with its attachment (117234.5ms)",
+    ].join("\n");
+    assert.equal(
+      extractNodeTestFirstFail(logsText),
+      "OCV5-512 unavailable advisor continues the same main task with its attachment",
+    );
+    const r = classifyRun({
+      jobs: [
+        job({
+          name: "web-react-browser",
+          conclusion: "failure",
+          steps: failStep("Run web-react-browser"),
+        }),
+      ],
+      logsText,
+    });
+    assert.equal(r.class, "failed");
+    assert.equal(
+      r.jobs[0].signature,
+      "web-react-browser::Run web-react-browser::OCV5-512 unavailable advisor continues the same main task with its attachment",
+    );
+  });
+
+  test("falls back to run-parallel failing command when non-vitest parallel lane fails", () => {
+    const logsText = [
+      "web-react\tRun web-react\t2026-12-12T08:00:00.000Z [3] error TS2322: bad prop",
+      "web-react\tRun web-react\t2026-12-12T08:00:01.000Z ::error::并行组 [3] 失败(rc=1):npm run build:web-react",
+    ].join("\n");
+    assert.equal(extractRunParallelFirstFail(logsText), "run-parallel[3]: npm run build:web-react");
+    const r = classifyRun({
+      jobs: [
+        job({
+          name: "web-react",
+          conclusion: "failure",
+          steps: failStep("Run web-react"),
+        }),
+      ],
+      logsText,
+    });
+    assert.equal(r.class, "failed");
+    assert.equal(r.jobs[0].signature, "web-react::Run web-react::run-parallel[3]: npm run build:web-react");
   });
 
   test("CLI writes json + summary", () => {

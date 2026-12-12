@@ -408,10 +408,10 @@ export function isTrustedCurrentTaskFileTool(name?: string): boolean {
   return TRUSTED_FILE_TOOL_RE.test(String(name ?? '').trim())
 }
 
-export function trustedFileToolTargetPaths(input: unknown): string[] {
+export function trustedFileToolTargetPaths(input: unknown, generatedRoot?: string): string[] {
   if (typeof input === 'string') {
     const trimmed = input.trim()
-    const found = extractGeneratedPaths([trimmed])
+    const found = extractGeneratedPaths([trimmed], generatedRoot)
     return found.length === 1 && found[0] === trimmed ? found : []
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) return []
@@ -421,17 +421,18 @@ export function trustedFileToolTargetPaths(input: unknown): string[] {
     const value = rec[key]
     if (typeof value === 'string' && value.trim()) targets.push(value)
   }
-  return extractGeneratedPaths(targets)
+  return extractGeneratedPaths(targets, generatedRoot)
 }
 
 export function parentAuthorizedArtifactTexts(input: {
   userTask?: string
   currentTools?: Array<{ name?: string; result?: string; input?: unknown }>
+  generatedRoot?: string
 }): string[] {
-  const mentioned = extractGeneratedPaths([input.userTask])
+  const mentioned = extractGeneratedPaths([input.userTask], input.generatedRoot)
   for (const tool of input.currentTools ?? []) {
     if (!isTrustedCurrentTaskFileTool(tool.name)) continue
-    mentioned.push(...trustedFileToolTargetPaths(tool.input))
+    mentioned.push(...trustedFileToolTargetPaths(tool.input, input.generatedRoot))
   }
   return [...new Set(mentioned)]
 }
@@ -555,11 +556,22 @@ export function matchConsultIdentity(
   return existing.question === incoming.question && existing.concern === incoming.concern
 }
 
-export function extractGeneratedPaths(texts: Array<string | undefined>): string[] {
+function generatedPathRegexForRoot(generatedRoot?: string): RegExp {
+  if (!generatedRoot) return GENERATED_PATH_RE
+  const normalized = generatedRoot.replace(/\/+$/, '')
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`${escaped}/[A-Za-z0-9._@+=,-]{1,180}`, 'g')
+}
+
+export function extractGeneratedPaths(
+  texts: Array<string | undefined>,
+  generatedRoot?: string,
+): string[] {
+  const re = generatedPathRegexForRoot(generatedRoot)
   const found = new Set<string>()
   for (const text of texts) {
     if (!text) continue
-    for (const match of text.matchAll(GENERATED_PATH_RE)) found.add(match[0])
+    for (const match of text.matchAll(re)) found.add(match[0])
   }
   return [...found]
 }

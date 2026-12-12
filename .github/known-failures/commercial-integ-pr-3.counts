@@ -10,5 +10,6 @@
 # 注意:fail_max 比的是 TAP 汇总行 `# fail N`(**测试点**数),不是顶层 not ok 条数。
 # 2026-08-24 偿还 full migration suite 的腐化断言后,仅保留 retention
 #   反向对账门的 1 个失败测试点;基线同步收紧,防止新回归借旧额度漏过。
-fail_max = 1
+# 2026-12-12 对齐已归零的 commercial-integ-pr-3.txt,收紧 fail_max 为 0。
+fail_max = 0
 cancelled_max = 0

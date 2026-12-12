@@ -40,25 +40,80 @@ export function firstFailedStep(job) {
   return null;
 }
 
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s*/;
+const RUN_PARALLEL_PREFIX_RE = /^\[\d+\]\s*/;
+
+export function stripAnsi(text) {
+  return String(text || "").replace(ANSI_RE, "");
+}
+
+export function stripGhLogPrefix(line) {
+  let s = stripAnsi(line);
+  const parts = s.split("\t");
+  if (parts.length >= 3) s = parts.slice(2).join("\t");
+  else if (parts.length === 2) s = parts[1];
+  return s.replace(ISO_TS_RE, "");
+}
+
+export function normalizeLogLine(line) {
+  return stripGhLogPrefix(line).replace(RUN_PARALLEL_PREFIX_RE, "");
+}
+
 export function extractTapFirstNotOk(text) {
   if (!text) return null;
-  const m = String(text).match(/(?:^|\t)\s*not ok \d+ - (.+)$/m);
-  return m ? m[1].trim() : null;
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = normalizeLogLine(rawLine);
+    const m = line.match(/^\s*not ok \d+ - (.+)$/);
+    if (m) return m[1].trim();
+  }
+  return null;
 }
 
 export function extractVitestFirstFail(text) {
   if (!text) return null;
   const lines = String(text).split(/\r?\n/);
-  for (const line of lines) {
+  let fallback = null;
+  for (const rawLine of lines) {
+    const line = normalizeLogLine(rawLine);
     const failFile = line.match(/^\s*FAIL\s+(\S+\.(?:test|spec)\.\w+)(?:\s+>\s+(.+))?/);
     if (failFile) {
       const file = failFile[1];
-      const rest = (failFile[2] || "").trim();
+      const rest = (failFile[2] || "").replace(/\s+\[\s*\S+\s*\]\s*$/, "").trim();
       if (rest) return `${file}::${rest.replace(/\s+>\s+/g, "::")}`;
-      return file;
+      if (!fallback) fallback = file;
+      continue;
     }
     const times = line.match(/^\s*[×x✘]\s+(.+?)\s+\d+(?:\.\d+)?m?s\s*$/);
-    if (times) return times[1].trim();
+    if (times) {
+      const name = times[1].trim();
+      if (name.includes(" > ")) {
+        return name.replace(/\s+>\s+/g, "::");
+      }
+      if (!fallback) fallback = name;
+    }
+  }
+  return fallback;
+}
+
+export function extractNodeTestFirstFail(text) {
+  if (!text) return null;
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = normalizeLogLine(rawLine);
+    const m = line.match(/^\s*✖\s+(.+?)\s*\(\d+(?:\.\d+)?m?s\)\s*$/);
+    if (m) return m[1].trim();
+  }
+  return null;
+}
+
+export function extractRunParallelFirstFail(text) {
+  if (!text) return null;
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = stripGhLogPrefix(rawLine).trim();
+    const err = line.match(/^::error::并行组 \[(\d+)\] 失败\(rc=\d+\):(.+)$/);
+    if (err) return `run-parallel[${err[1]}]: ${err[2].trim()}`;
+    const summary = line.match(/^\[(\d+)\]\s+rc=[1-9]\d*\s+::\s+(.+)$/);
+    if (summary) return `run-parallel[${summary[1]}]: ${summary[2].trim()}`;
   }
   return null;
 }
@@ -125,7 +180,10 @@ export function logsForJob(jobName, logsText) {
 export function buildSignature(jobName, failedStep, tapText, logText) {
   const fromTap = extractTapFirstNotOk(tapText);
   const fromVitest = extractVitestFirstFail(logText) || extractVitestFirstFail(tapText);
-  const detail = fromTap || fromVitest || "unknown";
+  const fromLogTap = extractTapFirstNotOk(logText);
+  const fromNodeSpec = extractNodeTestFirstFail(logText);
+  const fromParallel = extractRunParallelFirstFail(logText);
+  const detail = fromTap || fromVitest || fromLogTap || fromNodeSpec || fromParallel || "unknown";
   const step = failedStep || "unknown";
   return `${jobName}::${step}::${detail}`;
 }

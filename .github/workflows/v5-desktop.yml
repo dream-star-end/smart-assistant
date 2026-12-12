@@ -31,6 +31,7 @@ jobs:
   scope:
     name: Desktop app scope
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       build: ${{ steps.scope.outputs.build }}
 
@@ -76,6 +77,31 @@ jobs:
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
+
+  conformance:
+    needs: scope
+    if: needs.scope.outputs.build == 'true'
+    name: Desktop client-core conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install workspace dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+        run: npm ci
+
+      - name: Run desktop client-core conformance tests
+        run: npm --prefix apps/desktop run test:conformance
 
   windows-nsis:
     needs: scope
@@ -369,8 +395,9 @@ jobs:
   gate:
     name: Desktop app gate
     if: ${{ always() }}
-    needs: [scope, windows-nsis, macos-build]
+    needs: [scope, conformance, windows-nsis, macos-build]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Verify required desktop results
@@ -378,6 +405,7 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           BUILD_REQUIRED: ${{ needs.scope.outputs.build }}
+          CONFORMANCE_RESULT: ${{ needs.conformance.result }}
           WINDOWS_RESULT: ${{ needs.windows-nsis.result }}
           MACOS_RESULT: ${{ needs.macos-build.result }}
         run: |
@@ -387,6 +415,10 @@ jobs:
             exit 1
           }
           if [[ "$BUILD_REQUIRED" == "true" ]]; then
+            [[ "$CONFORMANCE_RESULT" == "success" ]] || {
+              echo "Desktop client-core conformance did not succeed: $CONFORMANCE_RESULT" >&2
+              exit 1
+            }
             [[ "$WINDOWS_RESULT" == "success" ]] || {
               echo "Windows installer validation did not succeed: $WINDOWS_RESULT" >&2
               exit 1
@@ -396,6 +428,10 @@ jobs:
               exit 1
             }
           else
+            [[ "$CONFORMANCE_RESULT" == "skipped" ]] || {
+              echo "unexpected conformance result for an out-of-scope change: $CONFORMANCE_RESULT" >&2
+              exit 1
+            }
             [[ "$WINDOWS_RESULT" == "skipped" ]] || {
               echo "unexpected Windows installer result for an out-of-scope change: $WINDOWS_RESULT" >&2
               exit 1

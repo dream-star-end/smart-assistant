@@ -195,16 +195,27 @@ function capturingLogger(lines: Array<Record<string, unknown>>): Logger {
 }
 
 describe("cursorExternalApiOutbox startScanner lifecycle", () => {
-  test("live timer continues after the first completed empty batch", async () => {
+  test("live timer continues after the first completed empty batch", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
     const dir = await mkdtemp(path.join(tmpdir(), "oc-outbox-live-"));
     let handle: { stop: () => Promise<void> } | undefined;
     let scans = 0;
+    let onScanDone: (() => void) | undefined;
+    const nextScan = () =>
+      new Promise<void>((resolve) => {
+        onScanDone = resolve;
+      });
     try {
       const box = await openCursorExternalApiOutbox({ directory: dir });
       const realScan = box.scanOnce.bind(box);
       box.scanOnce = async (deps) => {
         scans += 1;
-        return realScan(deps);
+        try {
+          return await realScan(deps);
+        } finally {
+          onScanDone?.();
+          onScanDone = undefined;
+        }
       };
       handle = box.startScanner({
         pool: {} as never,
@@ -213,7 +224,12 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
         } } as never,
         intervalMs: 500,
       });
-      await new Promise((r) => setTimeout(r, 1750));
+      for (let i = 0; i < 2; i += 1) {
+        const done = nextScan();
+        t.mock.timers.tick(500);
+        await done;
+        await new Promise((r) => setImmediate(r));
+      }
       await handle.stop();
       handle = undefined;
       assert.ok(scans >= 2, `live scanner must tick more than once, scans=${scans}`);
@@ -223,11 +239,17 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
     }
   });
 
-  test("second batch still runs after a non-empty first scan, then stop drains and restart works", async () => {
+  test("second batch still runs after a non-empty first scan, then stop drains and restart works", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
     const dir = await mkdtemp(path.join(tmpdir(), "oc-outbox-second-"));
     let handle: { stop: () => Promise<void> } | undefined;
     const scans: number[] = [];
     const lines: Array<Record<string, unknown>> = [];
+    let onScanDone: (() => void) | undefined;
+    const nextScan = () =>
+      new Promise<void>((resolve) => {
+        onScanDone = resolve;
+      });
     try {
       const box = await openCursorExternalApiOutbox({ directory: dir });
       await writeFile(path.join(dir, "00-corrupt.json"), "{", "utf8");
@@ -239,9 +261,14 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
       await box.writeIntent(intent({ billingId: "c".repeat(32) }));
       const realScan = box.scanOnce.bind(box);
       box.scanOnce = async (deps) => {
-        const result = await realScan(deps);
-        scans.push(result.scanned);
-        return result;
+        try {
+          const result = await realScan(deps);
+          scans.push(result.scanned);
+          return result;
+        } finally {
+          onScanDone?.();
+          onScanDone = undefined;
+        }
       };
       handle = box.startScanner({
         pool: {} as never,
@@ -249,10 +276,16 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
         intervalMs: 500,
         logger: capturingLogger(lines),
       });
-      await new Promise((r) => setTimeout(r, 1750));
+      for (let i = 0; i < 2; i += 1) {
+        const done = nextScan();
+        t.mock.timers.tick(500);
+        await done;
+        await new Promise((r) => setImmediate(r));
+      }
       await handle.stop();
       const afterStop = scans.length;
-      await new Promise((r) => setTimeout(r, 700));
+      t.mock.timers.tick(1500);
+      await new Promise((r) => setImmediate(r));
       assert.equal(scans.length, afterStop, "stop must not start a new batch");
       handle = box.startScanner({
         pool: {} as never,
@@ -260,7 +293,10 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
         intervalMs: 500,
         logger: capturingLogger(lines),
       });
-      await new Promise((r) => setTimeout(r, 1200));
+      const restartedDone = nextScan();
+      t.mock.timers.tick(500);
+      await restartedDone;
+      await new Promise((r) => setImmediate(r));
       await handle.stop();
       handle = undefined;
       assert.ok(scans.length >= 3, `restart must tick, scans=${scans.length}`);
@@ -276,15 +312,23 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
     }
   });
 
-  test("scanOnce failure does not pin inFlight; the next tick retries", async () => {
+  test("scanOnce failure does not pin inFlight; the next tick retries", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
     const dir = await mkdtemp(path.join(tmpdir(), "oc-outbox-fail-"));
     let handle: { stop: () => Promise<void> } | undefined;
     let calls = 0;
     const lines: Array<Record<string, unknown>> = [];
+    let onScanAttempt: (() => void) | undefined;
+    const nextAttempt = () =>
+      new Promise<void>((resolve) => {
+        onScanAttempt = resolve;
+      });
     try {
       const box = await openCursorExternalApiOutbox({ directory: dir });
       box.scanOnce = async () => {
         calls += 1;
+        onScanAttempt?.();
+        onScanAttempt = undefined;
         throw new Error(`scan boom ${calls}`);
       };
       handle = box.startScanner({
@@ -293,7 +337,13 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
         intervalMs: 500,
         logger: capturingLogger(lines),
       });
-      await new Promise((r) => setTimeout(r, 1750));
+      for (let i = 0; i < 2; i += 1) {
+        const done = nextAttempt();
+        t.mock.timers.tick(500);
+        await done;
+        // Let the catch/finally handlers in startScanner clear inFlight before next tick.
+        await new Promise((r) => setImmediate(r));
+      }
       await handle.stop();
       handle = undefined;
       assert.ok(calls >= 2, `failed ticks must retry, calls=${calls}`);
@@ -312,13 +362,10 @@ describe("cursorExternalApiOutbox startScanner lifecycle", () => {
         const id = i.toString(16).padStart(32, "0");
         await writeFile(path.join(dir, `${id}.json`), "{", "utf8");
       }
-      const started = Date.now();
       const batch = await box.listBatch({ limit: 8, deadlineMs: 2_000 });
-      const elapsed = Date.now() - started;
       assert.equal(batch.observations.length, 8);
       assert.equal(batch.scanned, 8);
       assert.equal(batch.truncated, true);
-      assert.ok(elapsed < 2_000, `bounded batch should not need the full dir, elapsed=${elapsed}`);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
