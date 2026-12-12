@@ -380,22 +380,7 @@ export class StudioBlobStore {
     sha: string,
     ref: { kind: BlobRefKind; id: string },
   ): Promise<boolean> {
-    if (!SHA_RE.test(sha) || !UUID_RE.test(ref.id)) throw new Error('invalid blob ref')
-    return inTx(this.opts.pool, async (client) => {
-      // Same user-row lock as dropRefs: the existing ref cannot be released between the check and
-      // the insert, so the user's usage never drops to 0 while a ref survives (Codex code r1 P1).
-      await client.query('SELECT 1 FROM studio_quota WHERE scope=$1 FOR UPDATE', [
-        userScope(userId),
-      ])
-      const r = await client.query(
-        `INSERT INTO studio_blob_refs(user_id, sha256, ref_kind, ref_id)
-         SELECT $1, $2, $3, $4
-         WHERE EXISTS (SELECT 1 FROM studio_blob_refs WHERE user_id=$1 AND sha256=$2)
-         ON CONFLICT DO NOTHING`,
-        [userId.toString(), sha, ref.kind, ref.id],
-      )
-      return r.rowCount === 1
-    })
+    return inTx(this.opts.pool, (client) => addStudioBlobRef(client, userId, sha, ref))
   }
 
   /** The caller's transaction when given, else one of our own. */
@@ -544,4 +529,25 @@ export class StudioBlobStore {
     }
     return removed
   }
+}
+
+/** Reference an already-owned blob in the same transaction as the new take. */
+export async function addStudioBlobRef(
+  client: PoolClient,
+  userId: bigint,
+  sha: string,
+  ref: { kind: BlobRefKind; id: string },
+): Promise<boolean> {
+  if (!SHA_RE.test(sha) || !UUID_RE.test(ref.id)) throw new Error('invalid blob ref')
+  // Same user-row lock as dropRefs: the existing ref cannot be released between the check and
+  // the insert, so the user's usage never drops to 0 while a ref survives (Codex code r1 P1).
+  await client.query('SELECT 1 FROM studio_quota WHERE scope=$1 FOR UPDATE', [userScope(userId)])
+  const r = await client.query(
+    `INSERT INTO studio_blob_refs(user_id, sha256, ref_kind, ref_id)
+         SELECT $1, $2, $3, $4
+         WHERE EXISTS (SELECT 1 FROM studio_blob_refs WHERE user_id=$1 AND sha256=$2)
+         ON CONFLICT DO NOTHING`,
+    [userId.toString(), sha, ref.kind, ref.id],
+  )
+  return r.rowCount === 1
 }

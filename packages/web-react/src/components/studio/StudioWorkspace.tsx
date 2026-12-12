@@ -19,6 +19,7 @@ import {
   Sparkles,
   Sun,
   Video,
+  WandSparkles,
 } from 'lucide-react'
 import {
   Activity,
@@ -42,6 +43,7 @@ import { MediaThumb } from './MediaThumb'
 import { StudioCanvas } from './StudioCanvas'
 import { StudioCut } from './StudioCut'
 import { StudioDirector } from './StudioDirector'
+import { type FlowOpen, StudioFlow, flowStatus } from './StudioFlow'
 import { BriefPage } from './pages/Brief'
 import { FinalPage } from './pages/Final'
 import { ImageStudioPage } from './pages/ImageStudio'
@@ -87,6 +89,9 @@ export function StudioWorkspace(props: Props) {
   const { project } = view
   const size = useViewportClass()
   const compact = size === 'compact' || size === 'medium'
+  const [showFlow, setShowFlow] = useState(false)
+  const [flowRequest, setFlowRequest] = useState<FlowOpen | null>(null)
+  const flow = useMemo(() => flowStatus(view, providers), [view, providers])
   const [mode, setMode] = useState<Mode>('canvas')
   const [collapsed, setCollapsed] = useState(false)
   const [sheet, setSheet] = useState(false)
@@ -147,6 +152,7 @@ export function StudioWorkspace(props: Props) {
     setPreview((last) => ({ id, seq: (last?.seq ?? 0) + 1 }))
   }
   const openDirector = (focusInput: boolean) => {
+    setShowFlow(false)
     setCollapsed(false)
     if (compact) setSheet(true)
     if (focusInput) setFocusSeq((n) => n + 1)
@@ -160,6 +166,11 @@ export function StudioWorkspace(props: Props) {
   const tool = (kind: 'brief' | 'image' | 'voice' | 'music' | 'director') => {
     if (kind === 'director') openDirector(true)
     else setPage(kind)
+  }
+  const openFlow = (options?: Omit<FlowOpen, 'seq'>) => {
+    onEdit()
+    setShowFlow(true)
+    setFlowRequest((last) => ({ seq: (last?.seq ?? 0) + 1, ...options }))
   }
   const pointerResize = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
@@ -329,7 +340,7 @@ export function StudioWorkspace(props: Props) {
             <Download size={16} />
             <span>导出</span>
           </button>
-          {!compact && collapsed && (
+          {!compact && (collapsed || (showFlow && flow.enabled)) && (
             <button type="button" onClick={() => openDirector(false)} aria-label="展开导演会话">
               <PanelRightOpen size={17} />
             </button>
@@ -359,6 +370,18 @@ export function StudioWorkspace(props: Props) {
                 </a>
               ))}
             </nav>
+            {flow.enabled && (
+              <button
+                type="button"
+                className="sw-flow"
+                aria-label="打开 Google Flow"
+                title="Google Flow · 图片与视频"
+                onClick={() => openFlow()}
+              >
+                <WandSparkles size={15} /> Flow
+                {flow.busy > 0 && <small>{flow.busy} 进行中</small>}
+              </button>
+            )}
             <button
               type="button"
               className="sw-budget"
@@ -460,7 +483,7 @@ export function StudioWorkspace(props: Props) {
           className="sw-director"
           ref={director}
           tabIndex={-1}
-          hidden={!visible}
+          hidden={!visible || (!compact && showFlow && flow.enabled)}
           role={compact && sheet ? 'dialog' : undefined}
           aria-label="导演工作区"
           aria-modal={compact && sheet ? true : undefined}
@@ -498,11 +521,26 @@ export function StudioWorkspace(props: Props) {
             onLocate={locate}
             onClose={closeDirector}
             focusSeq={focusSeq}
+            onFlow={flow.enabled ? openFlow : undefined}
             briefOpen={page === 'brief'}
             onBrief={() => setPage('brief')}
             onReload={refresh}
           />
         </div>
+        {flowRequest && flow.enabled && (
+          <StudioFlow
+            compact={compact}
+            showing={showFlow}
+            onDismiss={() => setShowFlow(false)}
+            auth={auth}
+            view={view}
+            selected={selected}
+            providers={providers}
+            onRefresh={refresh}
+            onApplied={locate}
+            request={flowRequest}
+          />
+        )}
       </div>
     </div>
   )

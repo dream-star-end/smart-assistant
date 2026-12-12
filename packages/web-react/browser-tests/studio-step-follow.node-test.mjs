@@ -81,7 +81,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   }] : []
   await buildHarnessPage({ harness: 'studio-step-follow-harness.tsx', assetDir: dir, plugins })
   assert.equal(swapped, redRef ? 1 : 0, 'the negative control replaces exactly the original shell')
-  for (const sheet of ['studio','StudioWorkspace','StudioDirector','StudioCut','StudioCanvas']) {
+  for (const sheet of ['studio','StudioWorkspace','StudioDirector','StudioCut','StudioCanvas','StudioFlow','StudioFlowComposer','StudioFlowLibrary','StudioFlowSources']) {
     appendFileSync(join(dir, 'styles.css'), `\n${readFileSync(
       new URL(`../src/components/studio/${sheet}.css`, import.meta.url), 'utf8',
     )}`)
@@ -94,7 +94,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   t.after(() => browser.close())
   const origin = new URL(server.url).origin
 
-  async function scenario(stage, firstPage, run) {
+  async function scenario(stage, firstPage, run, providers = PROVIDERS) {
     let aggregate = view(stage)
     const writes = []
     const unexpectedApi = []
@@ -116,7 +116,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
           return route.abort('blockedbyclient')
         }
         let body
-        if (url.pathname === '/api/studio/providers') body = PROVIDERS
+        if (url.pathname === '/api/studio/providers') body = providers
         else if (url.pathname === PROJECT_PATH) body = aggregate
         else if (url.pathname === '/api/public/models') body = {
           models: [{ id: 'grok-build', display_name: 'grok-build', engine: 'grok', degraded: false }],
@@ -271,6 +271,105 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
         .getByRole('button', { name: '定位到镜头 01', exact: true }).click()
       await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
     })
+  })
+
+  await t.test('Flow: a director draft becomes an isolated asset before an explicit pick', async () => {
+    const providers = { kinds: [
+      ...PROVIDERS.kinds.filter(k => k.kind !== 'image' && k.kind !== 'video'),
+      { kind: 'image', state: 'ready', providers: [{ id: 'flow-image', state: 'ready', label: 'Google Flow',
+        models: ['nano3', 'nano-pro', 'nano2', 'imagen4'].map(id => ({
+          id, label: id, ops: ['image.generate', 'image.edit'], pricing: { mode: 'fixed', credits: 10 },
+        })) }] },
+      { kind: 'video', state: 'ready', providers: [{ id: 'flow-video', state: 'ready', label: 'Google Flow',
+        models: [
+          { id: 'omni-1.2-flash', label: 'Gemini Omni 1.2 Flash', ops: ['video.from_text','video.from_image'],
+            pricing: { mode: 'per_second', creditsPerSec: 30, minSec: 3, maxSec: 15 } },
+          { id: 'veo-lite', label: 'Veo 3.1 Lite', ops: ['video.from_text','video.from_image'],
+            pricing: { mode: 'quote', maxCredits: 100 } },
+        ] }] },
+    ] }
+    await scenario('brief', 'brief', async (page, advance) => {
+      const project = view('board')
+      const shotId = '55555555-3333-4333-8333-333333333333'
+      project.shots[0].id = shotId
+      project.shots.push({ ...project.shots[0], id: ID, ordinal: 1, spec: { title: '日出', durationSec: 4 } })
+      const path = `${origin}${PROJECT_PATH}`
+      const calls = []
+      const assetId = '22222222-2222-4222-8222-222222222222'
+      await page.route(path, r => r.request().method() === 'GET'
+        ? r.fulfill({ json: project }) : r.fallback())
+      await page.route(`${path}/flow`, r => {
+        const body = r.request().postDataJSON()
+        calls.push([r.request().method(), body])
+        project.assets.push({ id: assetId, name: body.prompt, kind: 'reference',
+          meta: { source: 'google_flow', flow: body, mime: 'image/png' },
+          blobSha: 'generated', createdAt: project.project.createdAt })
+        project.takes.push({ id: 't1', ownerId: assetId, ownerKind: 'bible', version: 1,
+          status: 'succeeded', blobSha: 'generated', costCredits: '10', provider: 'flow-image',
+          model: body.model, op: 'image.generate', createdAt: project.project.createdAt })
+        return r.fulfill({ json: { assetId }, status: 202 })
+      })
+      await page.route(`${origin}/api/studio/blobs/generated/ticket`, r => r.fulfill({ json: {
+        url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3MYAAAAASUVORK5CYII=',
+        expiresInSeconds: 900,
+      } }))
+      await page.route(`${path}/flow-apply`, r => {
+        calls.push([r.request().method(), r.request().postDataJSON()])
+        project.takes.push({ ...project.takes[0], id: 't2', ownerKind: 'shot_frame', ownerId: shotId })
+        project.shots[0].status = 'generating'
+        return r.fulfill({ json: { takeId: 't2' } })
+      })
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      const prompt = '清晨，一只红狐在雾中回首'
+      await page.getByLabel('导演指令').fill(prompt)
+      await page.getByRole('button', { name: '用 Google Flow 创作' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Google Flow' })
+      await dialog.getByRole('textbox', { name: 'Flow 提示词' }).waitFor()
+      assert.equal(await dialog.getByLabel('Flow 提示词').inputValue(), prompt)
+      const canvas = page.getByTestId('studio-canvas')
+      await canvas.getByRole('button', { name: /^镜头 02 · 日出/ }).click()
+      await dialog.getByRole('button', { name: '镜头 02', pressed: true }).waitFor()
+      await canvas.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      await dialog.getByRole('button', { name: '镜头 01', pressed: true }).waitFor()
+      assert.equal(await dialog.getByLabel('Flow 提示词').inputValue(), prompt)
+      await dialog.getByRole('button', { name: /^图生图/ }).click()
+      await dialog.getByRole('button', { name: /imagen4/ }).click()
+      await dialog.getByText('已选 0 / 3 张（至少 1 张）', { exact: true }).waitFor()
+      assert.equal(await dialog.getByRole('button', { name: /生成图片/ }).isDisabled(), true)
+      await dialog.getByRole('button', { name: /文生视频/ }).click()
+      await dialog.getByRole('button', { name: /Veo 3.1 Lite/ }).click()
+      assert.equal(await dialog.getByRole('slider').getAttribute('step'), '2')
+      await dialog.getByRole('button', { name: /^文生图/ }).click()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForFunction(() => document.querySelector('.sf-drawer')?.matches(':modal'))
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      assert.ok(await dialog.getByRole('button', { name: /生成图片/ }).evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        return rect.bottom <= innerHeight && rect.top >= 0
+      }), 'price and action stay on-screen in a narrow editor')
+      assert.equal(calls.length, 0)
+      await dialog.getByRole('button', { name: /生成图片/ }).click()
+      const pick = dialog.getByRole('button', { name: '采用到镜头' })
+      await pick.click()
+      const confirm = dialog.getByRole('button', { name: '确认采用并重拍' })
+      await confirm.waitFor()
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0][0], 'POST')
+      const { requestId, ...body } = calls[0][1]
+      assert.match(requestId, /^[0-9a-f-]{36}$/)
+      assert.deepEqual(body, { mode: 't2i', model: 'nano3', sources: [], prompt, targetShotId: shotId,
+        maxCredits: 10, aspect: '16:9' })
+      assert.equal(project.shots[0].status, 'planned')
+      await confirm.click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.deepEqual(calls[1], ['POST', { assetId, shotId }])
+      await page.getByTestId('studio-canvas').getByText('生成中').waitFor()
+      await page.setViewportSize({ width: 1320, height: 900 })
+      assert.equal(await page.getByLabel('导演指令').inputValue(), prompt)
+      assert.equal(calls.length, 2)
+    }, providers)
   })
 
   await t.test('no edit: completed planning still follows to the shot board', async () => {

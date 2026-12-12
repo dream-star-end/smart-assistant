@@ -10,10 +10,10 @@ import {
 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
-import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { sentState } from '../../lib/studio/annotations'
+import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { budgetPercent, formatCredits, formatDuration } from '../../lib/studio/format'
-import { clipSeconds, type ShotCardModel, shotLabel, takesOf } from '../../lib/studio/model'
+import { type ShotCardModel, clipSeconds, shotLabel, takesOf } from '../../lib/studio/model'
 import type { StudioAnnotation, StudioProjectView, StudioTake } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { Markdown } from '../Markdown'
@@ -29,6 +29,7 @@ import {
   directorStatus,
   shotNumber,
 } from './StudioDirectorModel'
+import { type FlowOpen, FlowResultLink } from './StudioFlow'
 import './StudioDirector.css'
 
 export interface StudioDirectorProps {
@@ -45,6 +46,7 @@ export interface StudioDirectorProps {
   /** The brief already owns these project controls. Don't enable duplicate mutations. */
   briefOpen?: boolean
   onBrief?: () => void
+  onFlow?: (options?: Omit<FlowOpen, 'seq'>) => void
 }
 
 type Context = Pick<StudioDirectorProps, 'auth' | 'onLocate'>
@@ -449,6 +451,28 @@ function Composer({
               ))}
             </select>
           </label>
+          {props.onFlow && (
+            <button
+              type="button"
+              className="sd-flow"
+              aria-label="用 Google Flow 创作"
+              title="把导演草稿带入 Flow，确认后才生成"
+              onClick={() => {
+                const id = ids.length === 1 ? ids[0] : undefined
+                const frame = cards.find((c) => c.shot.id === id)?.frame
+                props.onFlow?.({
+                  draft: {
+                    prompt: draft.trim(),
+                    targetShotId: id,
+                    mode: frame?.blobSha ? 'i2v' : 't2i',
+                    sources: frame?.blobSha ? [{ takeId: frame.id }] : [],
+                  },
+                })
+              }}
+            >
+              Flow
+            </button>
+          )}
           {ids.length > 0 && (
             <button
               type="button"
@@ -555,6 +579,9 @@ function DirectorPanel({
                   <Activity {...context} entry={latest} card={byId.get(latest.shotId ?? '')} />
                 )}
                 <BoardSummary {...context} cards={cards} view={view} />
+                {props.onFlow && (
+                  <FlowResultLink view={view} onOpen={(id) => props.onFlow?.({ showAsset: id })} />
+                )}
               </div>
               {turns.length > limit && (
                 <button type="button" className="sd-clear" onClick={() => setLimit(limit + 20)}>
@@ -582,10 +609,15 @@ function DirectorPanel({
                   />
                 )
               })}
-              {!props.briefOpen && props.onBrief && project.status === 'awaiting_user' &&
-                (project.settings?.awaitingReason === 'approve_plan' || project.settings?.awaitingReason === 'budget') && (
+              {!props.briefOpen &&
+                props.onBrief &&
+                project.status === 'awaiting_user' &&
+                (project.settings?.awaitingReason === 'approve_plan' ||
+                  project.settings?.awaitingReason === 'budget') && (
                   <button type="button" className="st-btn st-btn-primary" onClick={props.onBrief}>
-                    {project.settings.awaitingReason === 'budget' ? '查看预估，调整预算' : '查看预估，确认方案'}
+                    {project.settings.awaitingReason === 'budget'
+                      ? '查看预估，调整预算'
+                      : '查看预估，确认方案'}
                     <ChevronRight size={16} />
                   </button>
                 )}

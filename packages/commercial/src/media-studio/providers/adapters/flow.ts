@@ -42,9 +42,12 @@ function pricing(rule: FlowModelPricingRule, deps: BuiltinAdapterDeps): ModelPri
 // Round up and clamp once for both quote and submit (composition trims/places the resulting clip).
 function clipSeconds(model: string, requested?: number): number {
   const rule = FLOW_MODEL_CATALOG.find((r) => r.id === model)!
+  const whole = Math.ceil(requested ?? rule.defaultDurationSec!)
+  // The director can ask for e.g. a five-second shot. Veo accepts 4/6/8 s only,
+  // so request the next supported length and let composition trim it.
   return Math.max(
     rule.minDurationSec!,
-    Math.min(rule.maxDurationSec!, Math.ceil(requested ?? rule.defaultDurationSec!)),
+    Math.min(rule.maxDurationSec!, model === 'veo-lite' ? Math.ceil(whole / 2) * 2 : whole),
   )
 }
 
@@ -127,8 +130,8 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
                 kind,
                 model: model.id,
                 prompt: req.prompt,
-                aspect: req.aspect,
-                mode: req.op === 'image.edit' ? 'i2i' : undefined,
+                aspect: req.flow?.aspect ?? req.aspect,
+                mode: req.flow?.mode ?? (req.op === 'image.edit' ? 'i2i' : undefined),
                 duration_sec: kind === 'video' ? clipSeconds(model.id, req.durationSec) : undefined,
                 sources: await Promise.all(
                   inputs.map(async (input) => ({

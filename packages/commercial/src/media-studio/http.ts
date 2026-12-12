@@ -97,7 +97,7 @@ const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const PROJECT_RE = new RegExp(
-  `^/projects/(${UUID})(?:/(pause|resume|cancel|uploads|start|approve|voices|export|annotations|director-messages))?$`,
+  `^/projects/(${UUID})(?:/(pause|resume|cancel|uploads|start|approve|voices|export|annotations|director-messages|flow|flow-apply))?$`,
 )
 const TAKE_SELECT_RE = new RegExp(`^/takes/(${UUID})/select$`)
 const VOICE_NARRATION_RE = new RegExp(`^/assets/(${UUID})/narration$`)
@@ -443,6 +443,14 @@ export async function dispatchStudioRoute(
     const updated = await studio.store.transition(uid, projectId, action)
     if (action === 'resume') studio.orchestrator?.kick(projectId)
     sendJson(res, 200, { project: updated })
+    return
+  }
+  if ((action === 'flow' || action === 'flow-apply') && method === 'POST') {
+    if (!studio.orchestrator)
+      throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'the director agent is not running')
+    const body = bodyRecord(await readJsonBody(req))
+    if (action === 'flow') sendJson(res, 202, await studio.orchestrator.generateFlow(uid, projectId, body))
+    else sendJson(res, 200, await studio.orchestrator.applyFlow(uid, projectId, body))
     return
   }
   if (action === 'voices' && method === 'POST') {

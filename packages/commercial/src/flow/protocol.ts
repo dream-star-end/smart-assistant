@@ -84,6 +84,8 @@ export const FLOW_MODEL_CATALOG: readonly FlowModelPricingRule[] = [
     kind: 'image',
     label: 'Nano Banana Pro (Flow)',
   },
+  { id: 'nano2', kind: 'image', label: 'Nano Banana 2.1 (Flow)' },
+  { id: 'imagen4', kind: 'image', label: 'Imagen 4 (Flow)' },
   {
     id: 'omni-1.2-flash',
     kind: 'video',
