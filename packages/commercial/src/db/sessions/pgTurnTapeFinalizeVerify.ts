@@ -5,6 +5,7 @@ import {
   type LosslessTurnTapeFinalizeRequest,
 } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
+import { ImmutableTurnTapeConflict } from "../turnTapeConflict.js";
 import { reconcileLiveStreamWithFinalTape } from "../liveTurnFrames.js";
 import {
   assertSettlementMatchesCanonical,
@@ -367,7 +368,7 @@ export function verifyCanonicalSettlementAuthority(
     persistedBillings.length > 0 &&
     !settlementPayloadEqual(persistedBillings, turn.engineBillings)
   ) {
-    throw new Error("lossless turn tape engineBillings mismatch");
+    throw new ImmutableTurnTapeConflict("TAPE_ENGINE_BILLINGS_MISMATCH", "lossless turn tape engineBillings mismatch");
   }
   return canonicalSettlementHash;
 }
