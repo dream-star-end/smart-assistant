@@ -69,6 +69,7 @@ export interface AntigravityBrokerHookProviderRequest {
   readonly gatewayPort: number
   readonly mode: ExecutionPolicyMode
   readonly workspaceCwd?: string
+  readonly systemHelpContextFile?: string
 }
 
 export type AntigravityBrokerHookProvider = (
@@ -717,6 +718,7 @@ export function projectAntigravityTurnHooks(opts: {
   readonly readOnly: boolean
   readonly hermeticNoTools: boolean
   readonly workspaceCwd?: string
+  readonly systemHelpContextFile?: string
   readonly swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
   readonly sessionBrainDir?: string
   readonly knownRootConvId?: string
@@ -741,6 +743,7 @@ export function projectAntigravityTurnHooks(opts: {
           gatewayPort: opts.gatewayPort,
           mode,
           ...(opts.workspaceCwd ? { workspaceCwd: opts.workspaceCwd } : {}),
+          ...(opts.systemHelpContextFile ? { systemHelpContextFile: opts.systemHelpContextFile } : {}),
         })
 
   if (binding) return projectBoundAntigravityBrokerHook(opts, mode, binding)

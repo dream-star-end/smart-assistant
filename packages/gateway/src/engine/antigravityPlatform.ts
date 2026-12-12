@@ -788,6 +788,7 @@ function installAntigravityTurnHooks(
     : resolveActiveAntigravityBrokerHook({
         sessionKey: input.sessionKey, gatewayPort: input.gatewayPort, mode,
         ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+        ...(input.systemHelpContextFile ? { systemHelpContextFile: input.systemHelpContextFile } : {}),
       })
   const sessionBrainDir = readOnly ? undefined : antigravitySessionBrainDir(dirs.root, input.sessionKey)
   const swarmPlaybookPolicy = sessionBrainDir ? (input.swarmPlaybookPolicy ?? lookupActiveLocalSwarmPlaybookPolicy(sessionBrainDir)) : null
@@ -797,6 +798,7 @@ function installAntigravityTurnHooks(
     credDir: join(dirs.openClaudeHome, 'tool-broker-runtime', 'turn-creds'),
     ensurePrivateDir: privateDir, sessionKey: input.sessionKey, gatewayPort: input.gatewayPort,
     readOnly, hermeticNoTools, ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+    ...(input.systemHelpContextFile ? { systemHelpContextFile: input.systemHelpContextFile } : {}),
     swarmPlaybookPolicy, sessionBrainDir, knownRootConvId: input.requestedConversationId ?? undefined,
     explicitBrokerHook: binding,
   })
