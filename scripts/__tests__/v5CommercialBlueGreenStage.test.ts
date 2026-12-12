@@ -1244,7 +1244,16 @@ deploy
     // 3) Fail-closed fallbacks to commercial_wait_for_cutover_idle (including C2, C4, C6):
     const fallbackCases: Array<{ name: string; args: string; extra: string; env?: Record<string, string> }> = [
       { name: 'cli-flag', args: '--with-dist --single-slot-idle', extra: '' },
-      { name: 'c6-with-egress', args: '--with-dist --egress', extra: '' },
+      {
+        name: 'egress-legacy-unit',
+        args: '--with-dist --egress',
+        extra: `egress_slots_remote() { echo "openclaude-v5-egress.service 12345 ${dir}/rel-old"; }`,
+      },
+      {
+        name: 'egress-cwd-drift',
+        args: '--with-dist --egress',
+        extra: `egress_slots_remote() { echo "openclaude-v5-egress@A.service 12345 ${dir}/rel-other"; }`,
+      },
       {
         name: 'env-disable',
         args: '--with-dist',
@@ -1343,16 +1352,27 @@ deploy
       assert.doesNotMatch(trace, /UNEXPECTED_DUAL_SLOT/, `${tc.name} must NOT enter dual-slot cutover`)
     }
 
-    // C6 defensive guard: calling deploy_dual_slot_graceful_cutover directly with RESTART_EGRESS=1 fails closed
+    // Defensive guard: calling deploy_dual_slot_graceful_cutover directly with RESTART_EGRESS=1 fails closed when egress dual-slot precheck is not satisfied
     const directEgress = runBash(`
 set -euo pipefail
 export V5_DEPLOY_SOURCE_ONLY=1
 source '${deployScript}'
 unset V5_DEPLOY_SOURCE_ONLY
-RESTART_EGRESS=1 ACTIVE_SLOT=A
+DRY=0; RESTART_EGRESS=1; ACTIVE_SLOT=A
+egress_slots_remote() { echo "openclaude-v5-egress.service 12345 ${dir}/rel-old"; }
 deploy_dual_slot_graceful_cutover '${dir}/rel-new' '${dir}/rel-old' '${dir}/rel-old' 0
 `)
-    assert.notEqual(directEgress.status, 0, 'C6: deploy_dual_slot_graceful_cutover must refuse RESTART_EGRESS=1')
+    assert.notEqual(directEgress.status, 0, 'deploy_dual_slot_graceful_cutover must refuse RESTART_EGRESS=1 on legacy/unverified egress')
+
+    const directEgressNoPrev = runBash(`
+set -euo pipefail
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; RESTART_EGRESS=1; ACTIVE_SLOT=A
+deploy_dual_slot_graceful_cutover '${dir}/rel-new' '${dir}/rel-old' '' 0
+`)
+    assert.notEqual(directEgressNoPrev.status, 0, 'deploy_dual_slot_graceful_cutover must refuse RESTART_EGRESS=1 when egress_prev is empty')
   })
 
   test('C1 + W10: deploy_dual_slot_graceful_cutover runs candidate verification before READY (matching --recover) and refreshes resolve_active_lane cache so no-dist asset verification hits new slot port', async () => {
@@ -1628,5 +1648,370 @@ abort
 `)
     assert.equal(abortCapture.status, 0, abortCapture.stderr || abortCapture.stdout)
     assert.match(abortCapture.stdout, /ABORT_CALL:old=A:cand=B:exposed=1:step=0/)
+  })
+
+  test('dual-slot --egress: routes eligible dual-slot egress deploys, fails closed on busy/missing/dirty preconditions, executes single forward flip + joint verification, and enforces symmetric rollback order', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-p2b-egress-dual-'))
+    tempDirs.push(dir)
+    const relOld = path.join(dir, 'rel-old')
+    const relNew = path.join(dir, 'rel-new')
+    for (const rel of [relOld, relNew]) {
+      const deployDir = path.join(rel, 'deploy', 'v5')
+      await mkdir(deployDir, { recursive: true })
+      await writeFile(path.join(deployDir, 'openclaude-v5-egress.service'), '[Unit]\n')
+      await writeFile(path.join(deployDir, 'openclaude-v5-egress@.service'), '[Unit]\n')
+      await writeFile(path.join(deployDir, 'openclaude-v5-egress@.socket'), '[Socket]\n')
+      await writeFile(path.join(deployDir, '99-openclaude-v5-egress.sysctl.conf'), 'net.ipv4.tcp_migrate_req=1\n')
+    }
+
+    const fakeBin = path.join(dir, 'bin')
+    await mkdir(fakeBin, { recursive: true })
+    // Local ssh shim that preserves stdin for `bash -s -- <b64>` heredocs
+    await writeFile(
+      path.join(fakeBin, 'ssh'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+shift
+exec bash -c "$*"
+`,
+    )
+    await chmod(path.join(fakeBin, 'ssh'), 0o755)
+    await writeFile(
+      path.join(fakeBin, 'systemctl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "is-active" ]]; then
+  case "\${2:-}" in
+    openclaude-v5-egress@B.service) echo "\${FAKE_IDLE_EGRESS_STATE-inactive}" ;;
+    openclaude-v5-egress.service) echo "\${FAKE_LEGACY_EGRESS_STATE-inactive}" ;;
+    *) echo "inactive" ;;
+  esac
+  exit 0
+fi
+exit 0
+`,
+    )
+    await chmod(path.join(fakeBin, 'systemctl'), 0o755)
+    await writeFile(
+      path.join(fakeBin, 'sysctl'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+echo "\${FAKE_TCP_MIGRATE_REQ:-1}"
+`,
+    )
+    await chmod(path.join(fakeBin, 'sysctl'), 0o755)
+
+    const routingStubs = `
+export PATH='${fakeBin}':"$PATH"
+DRY=0; KL_HOST=fake
+ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service
+CAPTURED_EGRESS_PREDECESSOR='${relOld}'
+assert_overrides_no_remove_keys() { :; }
+assert_no_rollout_in_progress() { :; }
+resolve_active_lane() { ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service; }
+assert_bluegreen_layout() { :; }
+assert_target_runtime_image_ready() { :; }
+bg_current_release() { echo '${relOld}'; }
+egress_running_cwd() { echo '${relOld}'; }
+egress_slots_remote() { echo "openclaude-v5-egress@A.service 23456 ${relOld}"; }
+assert_release_marker() { :; }
+assert_runtime_channel_column() { :; }
+build_release() { BUILT_RELEASE='${relNew}'; }
+prepare_live_baseline_safety() { :; }
+knowledge_planet_plugin_advisory_gate() { KP_PLUGIN_PROMOTE=0; }
+weibo_plugin_advisory_gate() { WB_PLUGIN_PROMOTE=0; }
+hotcfg_bundle_axis_on() { return 1; }
+hotcfg_release_axis_on() { return 1; }
+ds_load() { DS_phase=stable; DS_active_slot=A; DS_active_release='${relOld}'; DS_previous_active_release=''; DS_generation=40; return 0; }
+ds_exec() {
+  local sql; sql="$(cat)"
+  if [[ "$sql" == *"to_regclass('public.flow_media_jobs')"* ]]; then echo 'flow_media_jobs'
+  elif [[ "$sql" == *"to_regclass('public.release_egress_transitions')"* ]]; then echo 'release_egress_transitions'
+  elif [[ "$sql" == *"FROM release_egress_transitions"* ]]; then echo "\${FAKE_DIRTY_EGRESS_ROWS:-0}"
+  else echo 0
+  fi
+}
+assert_direct_turn_timeline_pair() { return 0; }
+assert_web_storage_rollback_transition() { return 0; }
+capability_matrix_preflight() { return 0; }
+slot_priv_control_call() {
+  printf '{"ok":true,"slot":"%s","fencing":false,"fenceOwnerSupported":true,"fenceTtlSupported":true,"inFlightTrackerV2":true,"capabilities":{"inFlightTrackerV2":true},"activeFlow":0,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n' "$1"
+}
+`
+
+    // 1) Positive routing: --with-dist --egress with healthy dual-slot egress enters deploy_dual_slot_graceful_cutover!
+    const routeTrace = path.join(dir, 'route-pos.trace')
+    const routePos = runBash(`
+set -euo pipefail
+set -- --with-dist --egress
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${routingStubs}
+deploy_dual_slot_graceful_cutover() {
+  printf 'DUAL_EGRESS_CUTOVER:target=%s:prev=%s:egress=%s:cur=%s:idle=%s\n' "$1" "$2" "$3" "$COMMERCIAL_EGRESS_DUAL_SLOT_CUR" "$COMMERCIAL_EGRESS_DUAL_SLOT_IDLE" >> '${routeTrace}'
+  return 0
+}
+commercial_wait_for_cutover_idle() {
+  printf 'FORBIDDEN_SINGLE_SLOT\n' >> '${routeTrace}'
+  return 99
+}
+deploy
+`)
+    assert.equal(routePos.status, 0, routePos.stderr || routePos.stdout)
+    const routeOut = await readFile(routeTrace, 'utf8')
+    assert.match(routeOut, new RegExp(`DUAL_EGRESS_CUTOVER:target=${relNew}:prev=${relOld}:egress=${relOld}:cur=A:idle=B`))
+    assert.doesNotMatch(routeOut, /FORBIDDEN_SINGLE_SLOT/)
+
+    // 2) Negative precheck matrix (real remote probe): idle draining, legacy busy, tcp_migrate_req=0, dirty transition row, missing template -> all fall back to single-slot idle
+    const relNoTpl = path.join(dir, 'rel-no-tpl')
+    await mkdir(path.join(relNoTpl, 'deploy', 'v5'), { recursive: true })
+    await writeFile(path.join(relNoTpl, 'deploy', 'v5', 'openclaude-v5-egress.service'), '[Unit]\n')
+    const relPrevNoSysctl = path.join(dir, 'rel-prev-no-sysctl')
+    await mkdir(path.join(relPrevNoSysctl, 'deploy', 'v5'), { recursive: true })
+    await writeFile(path.join(relPrevNoSysctl, 'deploy', 'v5', 'openclaude-v5-egress.service'), '[Unit]\n')
+    await writeFile(path.join(relPrevNoSysctl, 'deploy', 'v5', 'openclaude-v5-egress@.service'), '[Unit]\n')
+    await writeFile(path.join(relPrevNoSysctl, 'deploy', 'v5', 'openclaude-v5-egress@.socket'), '[Socket]\n')
+    const egressFallbacks: Array<{ name: string; extra: string; env?: Record<string, string> }> = [
+      { name: 'idle-slot-draining', extra: '', env: { FAKE_IDLE_EGRESS_STATE: 'deactivating' } },
+      { name: 'both-slots-active', extra: '', env: { FAKE_IDLE_EGRESS_STATE: 'active' } },
+      { name: 'idle-slot-empty-systemctl-error', extra: '', env: { FAKE_IDLE_EGRESS_STATE: '' } },
+      { name: 'legacy-unit-active', extra: '', env: { FAKE_LEGACY_EGRESS_STATE: 'active' } },
+      { name: 'tcp-migrate-off', extra: '', env: { FAKE_TCP_MIGRATE_REQ: '0' } },
+      { name: 'dirty-transition-row', extra: '', env: { FAKE_DIRTY_EGRESS_ROWS: '1' } },
+      { name: 'target-missing-slot-tpl', extra: `build_release() { BUILT_RELEASE='${relNoTpl}'; }` },
+      {
+        name: 'prev-missing-sysctl',
+        extra: `CAPTURED_EGRESS_PREDECESSOR='${relPrevNoSysctl}'; egress_running_cwd() { echo '${relPrevNoSysctl}'; }; egress_slots_remote() { echo "openclaude-v5-egress@A.service 23456 ${relPrevNoSysctl}"; }`,
+      },
+    ]
+    for (const tc of egressFallbacks) {
+      const fbTrace = path.join(dir, `egress-fb-${tc.name}.trace`)
+      const fbRes = runBash(
+        `
+set -euo pipefail
+set -- --with-dist --egress
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+${routingStubs}
+${tc.extra}
+deploy_dual_slot_graceful_cutover() { printf 'UNEXPECTED_DUAL\n' >> '${fbTrace}'; return 98; }
+commercial_wait_for_cutover_idle() { printf 'FELL_BACK\n' >> '${fbTrace}'; return 44; }
+deploy
+`,
+        tc.env ?? {},
+      )
+      assert.equal(fbRes.status, 44, `${tc.name} expected rc=44, got ${fbRes.status}: ${fbRes.stderr}`)
+      const tr = await readFile(fbTrace, 'utf8')
+      assert.match(tr, /FELL_BACK/)
+      assert.doesNotMatch(tr, /UNEXPECTED_DUAL/)
+    }
+
+    // 3) Full end-to-end orchestration for deploy_dual_slot_graceful_cutover with RESTART_EGRESS=1
+    const prewarmState = path.join(dir, '.prewarm-only.state')
+    const orchStubs = (tracePath: string) => `
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; WITH_DIST=1; RESTART_EGRESS=1
+PREWARM_ONLY_STATE_FILE='${prewarmState}'
+ACTIVE_SLOT=A; ACTIVE_PORT=18790; ACTIVE_SRC=/opt/openclaude/openclaude-v5; ACTIVE_UNIT=openclaude-v5.service
+ACTIVE_STATE_LOADED=1
+DS_phase=stable; DS_active_slot=A; DS_active_release='${relOld}'; DS_previous_active_release=''; DS_generation=40; DS_transition_step=0; DS_lock_version=5
+assert_commercial_flavor_on_target() { :; }
+assert_release_marker() { :; }
+assert_release_required_migrations() { :; }
+assert_release_baseline_security() { :; }
+assert_release_capability_for_sessions_pg() { :; }
+assert_lossless_turn_tape_floor() { :; }
+assert_model_authority_floor() { :; }
+assert_direct_turn_timeline_pair() { :; }
+assert_web_storage_rollback_transition() { :; }
+sync_assets_to_pool() { :; }
+ds_snapshot() { :; }
+ds_assert_phase() { :; }
+cancel_slot_standby_stop_timer() { :; }
+prepare_idle_candidate_slot_for_release() { :; }
+init_candidate_slot() { :; }
+start_candidate_unit_and_wait() { :; }
+verify_slot_running_release() { :; }
+smoke_candidate_healthz() { :; }
+capability_matrix_preflight() { :; }
+run_candidate_release_verification() { return 0; }
+assert_release_verification_evidence() { return 0; }
+egress_slots_remote() { echo "openclaude-v5-egress@A.service 23456 ${relOld}"; }
+egress_running_cwd() { echo '${relOld}'; }
+egress_gate_prelude() { printf 'EGRESS_GATE_PRELUDE\n' >> '${tracePath}'; return 0; }
+weibo_plugin_pre_activation_bracket() { return 0; }
+begin_planned_maintenance() { printf 'MAINT_BEGIN:%s:%s\n' "$1" "$2" >> '${tracePath}'; PLANNED_MAINTENANCE_ACTIVE=1; return 0; }
+end_planned_maintenance() { printf 'MAINT_END\n' >> '${tracePath}'; PLANNED_MAINTENANCE_ACTIVE=0; return 0; }
+assert_mutation_lease_alive() { printf 'LEASE_ALIVE:%s\n' "$1" >> '${tracePath}'; return 0; }
+require_mutation_lease_for_compensation() { printf 'LEASE_COMP:%s\n' "$1" >> '${tracePath}'; return 0; }
+mutation_lease_live() { return 0; }
+ds_cas_or_die() {
+  printf 'CAS:step=%s:%s\n' "$2" "$1" >> '${tracePath}'
+  if [[ "$1" == *"generation=41"* ]]; then DS_generation=41; fi
+  DS_transition_step="$2"
+}
+ds_exec() {
+  local sql; sql="$(cat)"
+  if [[ "$sql" == *"to_regclass('public.release_egress_transitions')"* ]]; then echo 'release_egress_transitions'
+  elif [[ "$sql" == *"SELECT count(*)::int FROM release_egress_transitions"* ]]; then echo '0'
+  elif [[ "$sql" == *"INSERT INTO release_egress_transitions"* ]]; then
+    printf 'PG_EGRESS_READY_INSERT:gen=%s\n' "$DS_generation" >> '${tracePath}'
+    echo '1'
+  elif [[ "$sql" == *"SET status='active'"* ]]; then
+    printf 'PG_EGRESS_ACTIVE_CAS:gen=%s\n' "$DS_generation" >> '${tracePath}'
+    echo '1'
+  elif [[ "$sql" == *"SET status='rolled_back'"* ]]; then
+    printf 'PG_EGRESS_ROLLED_BACK:gen=%s\n' "$DS_generation" >> '${tracePath}'
+    echo '1'
+  else echo '0'
+  fi
+}
+finalize_run_steps() {
+  printf 'FINALIZE_STEPS:%s:%s\n' "$1" "$2" >> '${tracePath}'
+  DS_active_slot=B; DS_phase=stable; DS_active_release='${relNew}'; DS_previous_active_release='${relOld}'; DS_candidate_slot=''; DS_candidate_release=''; DS_lock_version=9
+}
+ds_load() { printf 'DS_LOAD_REFRESH:slot=%s\n' "$DS_active_slot" >> '${tracePath}'; return 0; }
+activate_egress_release() { printf 'EGRESS_ACTIVATE:%s<-%s\n' "$1" "$2" >> '${tracePath}'; return 0; }
+smoke() { printf 'SMOKE:%s\n' "$1" >> '${tracePath}'; return 0; }
+minimum_functional_core() { printf 'MIN_FUNC:%s:%s:%s\n' "$1" "$2" "$3" >> '${tracePath}'; return 0; }
+verify_public_surface() { printf 'PUBLIC_SURFACE:%s:slot=%s:port=%s\n' "$1" "$ACTIVE_SLOT" "$ACTIVE_PORT" >> '${tracePath}'; return 0; }
+rollback() { printf 'ROLLBACK:N=%s\n' "$ROLLBACK_N" >> '${tracePath}'; return 0; }
+mark_deploy_recovery_required() { printf 'RECOVERY_REQUIRED:%s\n' "$1" >> '${tracePath}'; return 0; }
+smoke_sourcemap_sealed() { return 0; }
+mark_gate_waivers_committed() { :; }
+gc_releases() { :; }
+`
+
+    // 3a) Positive: exact ordering across master finalize -> single forward egress flip -> joint smoke + functional core + public surface -> end maintenance
+    const okTrace = path.join(dir, 'orch-ok.trace')
+    const okRes = runBash(`
+set -euo pipefail
+${orchStubs(okTrace)}
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
+`)
+    assert.equal(okRes.status, 0, okRes.stderr || okRes.stdout)
+    const okLog = await readFile(okTrace, 'utf8')
+    const order = [
+      'EGRESS_GATE_PRELUDE',
+      'MAINT_BEGIN:deploy:1',
+      'LEASE_ALIVE:deploy-master-flip',
+      'PG_EGRESS_READY_INSERT:gen=41',
+      'FINALIZE_STEPS:B:A',
+      'DS_LOAD_REFRESH:slot=B',
+      'LEASE_ALIVE:deploy-dual-slot-egress-flip',
+      `EGRESS_ACTIVATE:${relNew}<-${relOld}`,
+      'PG_EGRESS_ACTIVE_CAS:gen=41',
+      'SMOKE:18795',
+      `MIN_FUNC:deploy:${relNew}:18795`,
+      'PUBLIC_SURFACE:deploy:slot=B:port=18795',
+      'MAINT_END',
+    ]
+    let cursor = -1
+    for (const marker of order) {
+      const idx = okLog.indexOf(marker)
+      assert.ok(idx > cursor, `Expected '${marker}' after index ${cursor}, full trace:\n${okLog}`)
+      cursor = idx
+    }
+    assert.doesNotMatch(okLog, /ROLLBACK:/)
+
+    // 3b) Negative: post-egress minimum_functional_core fails -> end_planned_maintenance BEFORE rollback, restore old egress BEFORE master rollback, mark rolled_back ONLY AFTER both succeed
+    const mfcFailTrace = path.join(dir, 'orch-mfc-fail.trace')
+    const mfcFailRes = runBash(`
+set -euo pipefail
+${orchStubs(mfcFailTrace)}
+minimum_functional_core() { printf 'MIN_FUNC_FAIL:%s:%s\n' "$1" "$3" >> '${mfcFailTrace}'; return 1; }
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
+`)
+    assert.equal(mfcFailRes.status, 1)
+    const mfcLog = await readFile(mfcFailTrace, 'utf8')
+    const mfcOrder = [
+      `EGRESS_ACTIVATE:${relNew}<-${relOld}`,
+      'PG_EGRESS_ACTIVE_CAS:gen=41',
+      'MIN_FUNC_FAIL:deploy:18795',
+      'LEASE_COMP:deploy-dual-slot-egress-compensation',
+      'MAINT_END',
+      `EGRESS_ACTIVATE:${relOld}<-${relNew}`,
+      'ROLLBACK:N=1',
+      'PG_EGRESS_ROLLED_BACK:gen=41',
+    ]
+    cursor = -1
+    for (const marker of mfcOrder) {
+      const idx = mfcLog.indexOf(marker)
+      assert.ok(idx > cursor, `Expected '${marker}' after index ${cursor} on post-egress failure, trace:\n${mfcLog}`)
+      cursor = idx
+    }
+
+    // 3c) Negative: activate_egress_release itself fails (and old egress cwd still confirmed on relOld) -> no second egress flip, end maintenance BEFORE master rollback, mark rolled_back AFTER rollback succeeds
+    const egFailTrace = path.join(dir, 'orch-eg-fail.trace')
+    const egFailRes = runBash(`
+set -euo pipefail
+${orchStubs(egFailTrace)}
+activate_egress_release() { printf 'EGRESS_ACTIVATE_FAIL:%s<-%s\n' "$1" "$2" >> '${egFailTrace}'; return 1; }
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
+`)
+    assert.equal(egFailRes.status, 1)
+    const egLog = await readFile(egFailTrace, 'utf8')
+    assert.match(egLog, /EGRESS_ACTIVATE_FAIL/)
+    assert.doesNotMatch(egLog, /PG_EGRESS_ACTIVE_CAS/)
+    const maintEndIdx = egLog.indexOf('MAINT_END')
+    const rollbackIdx = egLog.indexOf('ROLLBACK:N=1')
+    const rolledBackIdx = egLog.indexOf('PG_EGRESS_ROLLED_BACK:gen=41')
+    assert.ok(
+      maintEndIdx >= 0 && rollbackIdx > maintEndIdx && rolledBackIdx > rollbackIdx,
+      `Expected MAINT_END -> ROLLBACK:N=1 -> PG_EGRESS_ROLLED_BACK, trace:\n${egLog}`,
+    )
+    assert.doesNotMatch(egLog, /RECOVERY_REQUIRED:/)
+
+    // 3d) Negative: activate_egress_release fails AND old egress cwd NOT confirmed -> mark_deploy_recovery_required, do NOT blindly mark rolled_back
+    const egDirtyTrace = path.join(dir, 'orch-eg-dirty.trace')
+    const egDirtyRes = runBash(`
+set -euo pipefail
+${orchStubs(egDirtyTrace)}
+activate_egress_release() { printf 'EGRESS_ACTIVATE_FAIL\n' >> '${egDirtyTrace}'; return 1; }
+egress_running_cwd() { echo '/opt/openclaude/unknown'; }
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
+`)
+    assert.equal(egDirtyRes.status, 1)
+    const dirtyLog = await readFile(egDirtyTrace, 'utf8')
+    assert.match(dirtyLog, /RECOVERY_REQUIRED:/)
+    assert.doesNotMatch(dirtyLog, /PG_EGRESS_ROLLED_BACK:/)
+    assert.match(dirtyLog, /ROLLBACK:N=1/)
+
+    // 3e) Negative: mutation lease lost right before egress flip -> crash-stop rc=86, preserve ready row for --recover, never touch egress or rollback
+    const leaseLossTrace = path.join(dir, 'orch-lease-loss.trace')
+    const leaseLossRes = runBash(`
+set -euo pipefail
+${orchStubs(leaseLossTrace)}
+assert_mutation_lease_alive() {
+  printf 'LEASE_ALIVE:%s\n' "$1" >> '${leaseLossTrace}'
+  [[ "$1" != "deploy-dual-slot-egress-flip" ]]
+}
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
+`)
+    assert.equal(leaseLossRes.status, 86, `expected crash-stop rc=86 on lease loss, got ${leaseLossRes.status}`)
+    const leaseLog = await readFile(leaseLossTrace, 'utf8')
+    assert.match(leaseLog, /PG_EGRESS_READY_INSERT:gen=41/)
+    assert.doesNotMatch(leaseLog, /EGRESS_ACTIVATE:/)
+    assert.doesNotMatch(leaseLog, /ROLLBACK:/)
+
+    // 3f) Negative: rollback() terminates via internal `exit 1` -> subshell catches it, marks recovery required, and NEVER marks release_egress_transitions rolled_back
+    const rbExitTrace = path.join(dir, 'orch-rb-exit.trace')
+    const rbExitRes = runBash(`
+set -euo pipefail
+${orchStubs(rbExitTrace)}
+minimum_functional_core() { return 1; }
+rollback() { printf 'ROLLBACK_HARD_EXIT:N=%s\n' "$ROLLBACK_N" >> '${rbExitTrace}'; exit 1; }
+deploy_dual_slot_graceful_cutover '${relNew}' '${relOld}' '${relOld}' 0
+`)
+    assert.equal(rbExitRes.status, 1)
+    const rbExitLog = await readFile(rbExitTrace, 'utf8')
+    assert.match(rbExitLog, /ROLLBACK_HARD_EXIT:N=1/)
+    assert.match(rbExitLog, /RECOVERY_REQUIRED:.*master rollback failed/)
+    assert.doesNotMatch(rbExitLog, /PG_EGRESS_ROLLED_BACK:/)
   })
 })
