@@ -72,6 +72,19 @@ const POOLS: PoolsResponse = {
         member({ service: "box", memberKind: "box_profile", id: "25:account2", label: "account2" }),
       ],
     },
+    {
+      service: "platform-gemini", accepts_api_keys: true, counts: { active: 2, cooldown: 0, disabled: 0, total: 2 },
+      members: [
+        member({ service: "platform-gemini", memberKind: "api_key", credentialType: "api_key", id: "gp1", label: "Gemini 辅助池 #1", hints: { key: "…o-Xg" } }),
+        member({ service: "platform-gemini", memberKind: "api_key", credentialType: "api_key", id: "gp2", label: "Gemini 辅助池 #2", hints: { key: "…HAwg" } }),
+      ],
+    },
+    {
+      service: "platform-openai", accepts_api_keys: true, counts: { active: 1, cooldown: 0, disabled: 0, total: 1 },
+      members: [
+        member({ service: "platform-openai", memberKind: "api_key", credentialType: "api_key", id: "op1", label: "OpenAI 辅助池 #1", hints: { key: "…j_YA" } }),
+      ],
+    },
     { service: "deepseek", accepts_api_keys: true, counts: { active: 1, cooldown: 0, disabled: 0, total: 1 }, members: [member({ service: "deepseek", memberKind: "api_key", credentialType: "api_key", id: "k2", label: "deepseek-env", hints: { key: "…1234", source: "env" } })] },
   ],
   box_claude: {
@@ -158,6 +171,14 @@ describe("服务池(合并后的一个 tab)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "停用", hidden: false }));
     await waitFor(() => expect(adminSend).toHaveBeenCalledWith("PATCH", "/antigravity-accounts/2", { status: "disabled" }));
     expect(await screen.findByTestId("pool-deepseek")).toBeTruthy();
+    const gp = within(await screen.findByTestId("pool-platform-gemini"));
+    expect(gp.getByText("Gemini 辅助池（向量/多模态）")).toBeTruthy();
+    expect(gp.getByText(/绝不参与正常会话 Agent/)).toBeTruthy();
+    expect(gp.getByText("Gemini 辅助池 #1")).toBeTruthy();
+    expect(gp.getByText("Gemini 辅助池 #2")).toBeTruthy();
+    const op = within(await screen.findByTestId("pool-platform-openai"));
+    expect(op.getByText("OpenAI 辅助池（语音/向量/审核）")).toBeTruthy();
+    expect(op.getByText("OpenAI 辅助池 #1")).toBeTruthy();
   });
 
   test("手机宽度:状态徽标、名称、类型不换行", async () => {
