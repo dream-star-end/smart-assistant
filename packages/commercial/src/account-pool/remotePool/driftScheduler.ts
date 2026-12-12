@@ -11,6 +11,7 @@ import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gat
 import { type RemoteProbeSnapshot, validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { configRegistry } from '../../configRegistry/index.js'
+import { defaultCutoverInFlightTracker as cutover } from '../../logging/cutoverInFlight.js'
 import {
   claimDriverVerificationRun,
   extractRemoteProbeErrorCode,
@@ -242,6 +243,9 @@ export function startRemoteDriverDriftScheduler(
     Math.min(3, Math.floor(deps.driftConfirmRetries ?? DEFAULT_DRIFT_CONFIRM_RETRIES)),
   )
 
+  // Process-local probes and verifications cannot move to the other leader.
+  // Yield at work boundaries, but always finish/clean up an already claimed run.
+  const closing = () => stopped || cutover.isFencing()
   const tick = async (): Promise<void> => {
     if (stopped || configRegistry.get<boolean>('remote_driver_drift_disabled')) return
     const suiteDigest = deps.suiteDigest ?? computeProductionConformanceSuiteDigest()
@@ -270,7 +274,7 @@ export function startRemoteDriverDriftScheduler(
 
     const refreshedNodes = new Set<string>()
     for (const p of profiles) {
-      if (stopped) return
+      if (closing()) return
       let syncFailureDetail: string | undefined
       try {
         let probed: Awaited<ReturnType<typeof runProbe>>
@@ -300,7 +304,7 @@ export function startRemoteDriverDriftScheduler(
             const inCooldown =
               lastSyncAt !== undefined && nowMs - lastSyncAt < bundleSyncCooldownMs
 
-            if (activeBundleSyncer && !inCooldown && (nodeId || nodeLabel)) {
+            if (!closing() && activeBundleSyncer && !inCooldown && (nodeId || nodeLabel)) {
               lastNodeBundleSyncAt.set(cooldownKey, nowMs)
               let syncRes: { synced: boolean; detail?: string }
               try {
@@ -363,7 +367,7 @@ export function startRemoteDriverDriftScheduler(
           // `execution_ready = FALSE`, disabling `model_catalog`, and bumping security epoch.
           let confirmedConsistent = true
           for (let attempt = 1; attempt <= driftConfirmRetries; attempt += 1) {
-            if (stopped) return
+            if (closing()) return
             const retryProbed = await runProbe(
               deps.pool,
               {
@@ -494,10 +498,10 @@ export function startRemoteDriverDriftScheduler(
       }
     }
 
-    if (stopped || !deps.executorDeps) return
+    if (closing() || !deps.executorDeps) return
 
     const policy = await loadVerificationPolicy(deps.pool)
-    if (!policy.autoVerifyEnabled) return
+    if (closing() || !policy.autoVerifyEnabled) return
 
     const claimed = await claimDriverVerificationRun(deps.pool, {
       leaseOwner,
@@ -535,14 +539,18 @@ export function startRemoteDriverDriftScheduler(
   }
 
   const scheduleTick = (): Promise<void> => {
-    if (stopped) return Promise.resolve()
     if (inFlight) return inFlight
+    if (closing()) return Promise.resolve()
+    // Reserve synchronously before the first await: the fenced second readiness
+    // probe must also see a tick admitted between preflight and fence.
+    const release = cutover.begin('remoteDriverDrift')
     inFlight = tick()
       .catch((err) => {
         deps.log?.warn?.('remoteDriverDrift tick error', { error: String(err) })
       })
       .finally(() => {
         inFlight = null
+        release()
       })
     return inFlight
   }

@@ -187,6 +187,14 @@ if PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclau
   }
   PG_DB="$B05_DB"
 
+  b05_sql "CREATE TABLE remote_driver_verification_runs (state text, lease_owner text);"
+  b05_sql "INSERT INTO remote_driver_verification_runs VALUES ('running','drift-scheduler-123');"
+  selfhost_eval_pg_blocking_once
+  assert_eq "B05: legacy master cannot hand off an active drift verification" "1" "$SELFHOST_PG_BLOCKING_STRICT"
+  b05_sql "UPDATE remote_driver_verification_runs SET state='passed';"
+  selfhost_eval_pg_blocking_once
+  assert_eq "B05: completed verification no longer blocks" "0" "$SELFHOST_PG_BLOCKING_STRICT"
+
   # Counterexample 1: runtime_kind IS NULL (SQL 3-valued logic trap) -> MUST BLOCK
   b05_sql "INSERT INTO turn_dispatches VALUES ('11111111-1111-1111-1111-111111111111',3,'accepted',NULL,1,NULL);"
   rc=0; selfhost_cutover_wait_for_safe_window --slot=A || rc=$?
@@ -239,6 +247,12 @@ if PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclau
   PG_DB="openclaude_v5_selfhost"
 else
   selfhost_query_tiered_idle_pg() { printf '%s\n' "$MOCK_PG_ROW"; }
+  MOCK_PG_ROW="0|0|0|0|0||0|0||1"
+  selfhost_eval_pg_blocking_once
+  assert_eq "B05: running drift verification is strict even with remote relay" "1" "$SELFHOST_PG_BLOCKING_STRICT"
+  MOCK_PG_ROW="0|0|0|0|0||0|0||bad"
+  rc=0; selfhost_eval_pg_blocking_once || rc=$?
+  assert_eq "B05: malformed drift evidence fails closed" "1" "$rc"
   MOCK_PG_ROW="0|1|0|0|0|"
   rc=0; selfhost_cutover_wait_for_safe_window --slot=A || rc=$?
   assert_eq "B05 (hermetic): NULL/remote accepted dispatch blocks cutover" "1" "$rc"
@@ -405,6 +419,24 @@ assert_eq "B11: restart_or_flip refuses with rc=79 while recovery lock present" 
   && pass "B11: recovery lock prevented any secondary flip or systemctl call" \
   || fail "B11: executed actions despite recovery lock"
 rm -f -- "$V5_DUAL_SLOT_RECOVERY_LOCK"
+
+# Exercise only the pre-mutation prefix of the actual command; never execute
+# any deploy command or touch real live state in this test.
+cutover_prefix="$(awk '/^cmd_cutover\(\) \{/ {p=1} p && /CUTOVER_MUTATED=0/ {exit} p {print}' "$ROOT/scripts/deploy-v5-selfhost.sh")"
+check_cutover_prefix() (
+  DRY="$1"
+  die() { exit 1; }
+  eval "$cutover_prefix"$'\nreturn 0\n}'
+  cmd_cutover
+)
+printf 'blocked\n' >"$V5_DUAL_SLOT_RECOVERY_LOCK"
+rc=0; check_cutover_prefix 0 || rc=$?
+assert_eq "B11: existing recovery lock blocks before live or auxiliary slots change" "1" "$rc"
+rc=0; check_cutover_prefix 1 || rc=$?
+assert_eq "B11: dry diagnostics remain available while locked" "0" "$rc"
+rm -f -- "$V5_DUAL_SLOT_RECOVERY_LOCK"
+rc=0; check_cutover_prefix 0 || rc=$?
+assert_eq "B11: unlocked cutover may proceed to ordinary checks" "0" "$rc"
 
 # B11 Case C: Fault injection — cutover-fence(true) applies on server then drops ACK!
 # Subcase C1: unfence succeeds + readback confirms fencing==false -> stops @B safely, returns 1

@@ -89,6 +89,7 @@ test("cutoverInFlightTracker tracks counts idempotently across finish/close/manu
     activeFlow: 1,
     activeMedia: 1,
     activeStudio: 1,
+    activeRemoteDriverDrift: 0,
     nonSurvivableInFlight: 6,
     fencing: false,
   });
@@ -112,6 +113,7 @@ test("cutoverInFlightTracker tracks counts idempotently across finish/close/manu
     activeFlow: 0,
     activeMedia: 0,
     activeStudio: 0,
+    activeRemoteDriverDrift: 0,
     nonSurvivableInFlight: 0,
     fencing: false,
   });
@@ -199,6 +201,7 @@ test("cutover control endpoints enforce x-oc-egress-secret auth and serve readin
       activeFlow: 0,
       activeMedia: 0,
       activeStudio: 0,
+      activeRemoteDriverDrift: 0,
       activeBrowserWs: 3,
       nonSurvivableInFlight: 1,
       inFlightByKind: {
@@ -208,6 +211,7 @@ test("cutover control endpoints enforce x-oc-egress-secret auth and serve readin
         flow: 0,
         media: 0,
         studio: 0,
+        remoteDriverDrift: 0,
       },
       inFlightTrackerV2: true,
       remoteRelayExternal: false,
@@ -682,6 +686,7 @@ test("cutover-readiness surfaces per-category breakdown, draining flag, and obse
     const rFlow = tracker.begin("flow");
     const rMedia = tracker.begin("media");
     const rStudio = tracker.begin("studio");
+    const rDrift = tracker.begin("remoteDriverDrift");
     tracker.setFencing(true, { ownerId: "drain-op-1", ttlMs: 60_000 });
 
     const res1 = await httpJson(port, "GET", CUTOVER_READINESS_PATH, auth);
@@ -691,7 +696,8 @@ test("cutover-readiness surfaces per-category breakdown, draining flag, and obse
     assert.equal(res1.json.activeFlow, 1);
     assert.equal(res1.json.activeMedia, 1);
     assert.equal(res1.json.activeStudio, 1);
-    assert.equal(res1.json.nonSurvivableInFlight, 3);
+    assert.equal(res1.json.activeRemoteDriverDrift, 1);
+    assert.equal(res1.json.nonSurvivableInFlight, 4);
     assert.equal(res1.json.activeTurnDispatches, 4);
     assert.deepEqual(res1.json.inFlightByKind, {
       externalApi: 0,
@@ -700,12 +706,14 @@ test("cutover-readiness surfaces per-category breakdown, draining flag, and obse
       flow: 1,
       media: 1,
       studio: 1,
+      remoteDriverDrift: 1,
     });
 
     // Releasing all non-survivable work drains nonSurvivableInFlight to 0 even while turns remain active
     rFlow();
     rMedia();
     rStudio();
+    rDrift();
     activeTurns = 2;
     const res2 = await httpJson(port, "GET", CUTOVER_READINESS_PATH, auth);
     assert.equal(res2.status, 200);
