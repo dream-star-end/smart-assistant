@@ -157,8 +157,8 @@ SQL
 # P2 #5/#7: CAS 终态迁移（区分“正常 CAS 未命中”与“真 SQLite 错误”，绝不中止整个 tick）；
 # 并在同一事务内写入一条终态墓碑归属记录到 lease 表（status 为 failed/satisfied，绝非 ready），
 # 确保即便回滚到旧版 worker 消费共享 outbox，也能准确反查 owner_uid / ticket_ref 完成会话降级投递。
-transition_pr_lease_with_outbox() { # <id> <from> <to> <detail> <body> [extra_set_sql] [terminal_sha]
-  local id="$1" from="$2" to="$3" detail="$4" body="$5" extra_set="${6:-}" tsha="${7:-}" tk tt
+transition_pr_lease_with_outbox() { # <id> <waiting snapshot predicate> <to> <detail> <body> [extra_set_sql] [terminal_sha]
+  local id="$1" from=waiting pr_match="${2:?missing PR snapshot}" to="$3" detail="$4" body="$5" extra_set="${6:-}" tsha="${7:-}" tk tt
   IFS=$'\t' read -r tk tt < <(pr_lease_callback_target "$id")
   local result_patch result_merge now changed=""
   now="$(lease_now)"
@@ -170,7 +170,7 @@ BEGIN IMMEDIATE;
 CREATE TEMP TABLE _pr_cas(changed INTEGER);
 UPDATE pr_lease
    SET status='$to', result_json=$result_merge, updated_at='$now' $extra_set
- WHERE id='$(lease_q "$id")' AND status='$from';
+ WHERE $pr_match;
 INSERT INTO _pr_cas VALUES(changes());
 INSERT OR IGNORE INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,callback_agent_id,
                             want_sha,ticket_ref,notify_deadline,result_json,lane,created_at,updated_at)
@@ -197,7 +197,7 @@ SQL
   if [[ "$changed" == 1 ]]; then
     wlog "pr_lease $id $from→$to: $detail"
   else
-    wlog "· [pr-resolve] pr_lease $id $from→$to CAS 未命中(可能已被 cancel)，无副作用跳过"
+    wlog "· [pr-resolve] pr_lease $id $from→$to CAS 未命中(已取消或换锁)，无副作用跳过"
   fi
   return 0
 }
@@ -223,11 +223,17 @@ resolve_pr_leases() {
   [[ "$budget_sec" =~ ^[1-9][0-9]*$ ]] || budget_sec=35
   start_epoch="$(date -u +%s)"
 
+  # OCV5-1222: a relock retains both id and waiting, even within the same second.
+  # Snapshot the whole merge intent (including legacy rows without intentId).
+  # Hex keeps the pipe-delimited row unambiguous. Lane upgrades are independent.
+  local intent_sql="hex(CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.prAutoMerge') END)"
+  local intent_hex pr_match
   rows="$(lease_sql "SELECT id||'|'||want_pr||'|'||owner||'|'||owner_uid||'|'||COALESCE(callback_session_key,'')||'|'||COALESCE(ticket_ref,'')||'|'||COALESCE(lane,'auto')||'|'||poll_attempts
                           ||'|'||COALESCE(CASE WHEN json_valid(result_json) AND json_extract(result_json,'$.prAutoMerge.enabled')=1 THEN 1 ELSE 0 END, 0)
                           ||'|'||COALESCE(CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.prAutoMerge.lockedHeadSha') END, '')
                           ||'|'||COALESCE(CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.prAutoMerge.mergeMethod') END, 'squash')
                           ||'|'||COALESCE(CASE WHEN json_valid(result_json) AND json_extract(result_json,'$.prAutoMerge.deleteBranch')=0 THEN 0 ELSE 1 END, 1)
+                          ||'|'||$intent_sql
                        FROM pr_lease
                       WHERE resource='$RESOURCE'
                         AND status='waiting'
@@ -246,8 +252,10 @@ resolve_pr_leases() {
   local id pr_num owner uid sk tk lane poll_attempts am_enabled am_locked_sha am_method am_del_branch
   local pr_json pr_state pr_base pr_head_sha pr_draft pr_mergeable pr_mergeable_state pr_merge_sha pr_merged_at pr_url now backoff rem q_timeout eff_timeout
 
-  while IFS='|' read -r id pr_num owner uid sk tk lane poll_attempts am_enabled am_locked_sha am_method am_del_branch; do
+  while IFS='|' read -r id pr_num owner uid sk tk lane poll_attempts am_enabled am_locked_sha am_method am_del_branch intent_hex; do
     [[ -n "$id" && -n "$pr_num" ]] || continue
+    [[ "$intent_hex" =~ ^[0-9A-F]*$ ]] || continue
+    pr_match="id='$(lease_q "$id")' AND status='waiting' AND $intent_sql='$intent_hex'"
     # P1 #3: 每行（含缓存命中）均检查总时长与行数硬预算，确保绝不挤占发车、结算与 outbox 投递。
     rem=$(( budget_sec - ($(date -u +%s) - start_epoch) ))
     if (( processed_rows >= max_rows || rem <= 0 )); then
@@ -292,7 +300,7 @@ UPDATE pr_lease
        poll_attempts=poll_attempts+1,
        last_error='$(lease_q "${pr_cache_err[$pr_num]:-query failed}")',
        updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
       continue
@@ -310,7 +318,7 @@ SQL
     pr_url="$(jq -r '.url' <<<"$pr_json")"
 
     if [[ "$pr_base" != "$LEASE_BRANCH" ]]; then
-      transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 目标分支偏移($pr_base ≠ $LEASE_BRANCH)" \
+      transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num 目标分支偏移($pr_base ≠ $LEASE_BRANCH)" \
         "$(lease_body_pr_base_mismatch "$id" "$pr_num" "$pr_base" "$LEASE_BRANCH" "$pr_url")" || true
       continue
     fi
@@ -324,7 +332,7 @@ SQL
 BEGIN IMMEDIATE;
 UPDATE pr_lease
    SET last_poll_at='$now', next_poll_at='$now', poll_attempts=0, last_error=NULL, updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
         wlog "⏳ [pr-wait] pr_lease $id 等待 PR #$pr_num 合入 $LEASE_BRANCH"
@@ -332,12 +340,12 @@ SQL
       fi
 
       if ! lease_valid_sha "$am_locked_sha"; then
-        transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 自动代合元数据缺失合法 lockedHeadSha" \
+        transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num 自动代合元数据缺失合法 lockedHeadSha" \
           "$(lease_body_pr_merge_blocked "$id" "$pr_num" "${am_locked_sha:-missing}" "prAutoMerge.lockedHeadSha 非法或缺失" "$pr_url")" || true
         continue
       fi
       if [[ "$pr_head_sha" != "$am_locked_sha" ]]; then
-        transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num head SHA 漂移(locked=${am_locked_sha:0:12} actual=${pr_head_sha:0:12})" \
+        transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num head SHA 漂移(locked=${am_locked_sha:0:12} actual=${pr_head_sha:0:12})" \
           "$(lease_body_pr_head_drifted "$id" "$pr_num" "$am_locked_sha" "${pr_head_sha:-empty}" "$pr_url")" || true
         continue
       fi
@@ -346,14 +354,14 @@ SQL
 BEGIN IMMEDIATE;
 UPDATE pr_lease
    SET last_poll_at='$now', next_poll_at='$now', poll_attempts=0, last_error='waiting-pr-draft', updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
         wlog "⏳ [pr-automerge] pr_lease $id: PR #$pr_num 当前为 draft，暂不自动代合"
         continue
       fi
       if [[ "$pr_mergeable" == "false" || "$pr_mergeable_state" == "dirty" ]]; then
-        transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 存在合并冲突(mergeable=$pr_mergeable state=$pr_mergeable_state)" \
+        transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num 存在合并冲突(mergeable=$pr_mergeable state=$pr_mergeable_state)" \
           "$(lease_body_pr_merge_conflict "$id" "$pr_num" "$am_locked_sha" "$pr_url")" || true
         continue
       fi
@@ -390,6 +398,12 @@ SQL
           wlog "⏱ [pr-automerge] 达本 tick 代合预算(merged=${merged_prs}/${max_merges}, rem=${rem}s)，PR #$pr_num 留待下 tick 锁 SHA 代合"
           continue
         fi
+        # Never hold SQLite open across GitHub. Recheck local consent after
+        # remote checks; --match-head-commit still fences changes at GitHub.
+        if [[ "$(lease_sql "SELECT 1 FROM pr_lease WHERE $pr_match;")" != 1 ]]; then
+          wlog "· [pr-automerge] pr_lease $id 已取消、换锁或不可读，跳过本轮代合"
+          continue
+        fi
         merged_prs=$((merged_prs + 1))
         local merge_out="" merge_rc=0 merge_cls=""
         wlog "🔀 [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}, ${pr_merge_ready_note}) 绿灯就绪，执行锁 SHA 代合(${am_method})..."
@@ -411,7 +425,7 @@ SQL
               ;;
             permanent)
               wlog "✗ [pr-automerge] PR #$pr_num 锁 SHA 代合被拒绝(rc=$merge_rc): ${merge_out:0:240}"
-              transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 锁 SHA 代合被拒绝(rc=$merge_rc): ${merge_out:0:200}" \
+              transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num 锁 SHA 代合被拒绝(rc=$merge_rc): ${merge_out:0:200}" \
                 "$(lease_body_pr_merge_blocked "$id" "$pr_num" "$am_locked_sha" "${merge_out:0:360}" "$pr_url")" || true
               continue
               ;;
@@ -426,7 +440,7 @@ UPDATE pr_lease
        poll_attempts=poll_attempts+1,
        last_error='$(lease_q "automerge-transient(rc=$merge_rc): ${merge_out:0:180}")',
        updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
               continue
@@ -449,7 +463,7 @@ SQL
 BEGIN IMMEDIATE;
 UPDATE pr_lease
    SET last_poll_at='$now', next_poll_at='$now', poll_attempts=0, last_error='waiting-merge-visibility', updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
             wlog "⏳ [pr-automerge] PR #$pr_num 代合已提交但状态尚未同步为 MERGED(当前:$pr_state)，下 tick 重查升格"
@@ -460,7 +474,7 @@ SQL
 BEGIN IMMEDIATE;
 UPDATE pr_lease
    SET last_poll_at='$now', next_poll_at='$now', poll_attempts=0, last_error='waiting-post-merge-query', updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
           wlog "⏳ [pr-automerge] PR #$pr_num 代合后重查暂失败(${refreshed_json:0:160})，下 tick 重查升格"
@@ -468,21 +482,11 @@ SQL
         fi
       else
         # CI 仍在跑或尚未就绪：保持 waiting；如 CI 明确终态失败则按 (session, sha) 去重发一次告警（不取消 pr_lease）
-        local ci_note="waiting-ci:${pr_mergeable_state:-unknown}"
+        local ci_note="waiting-ci:${pr_mergeable_state:-unknown}" ci_alert="" ci_outbox=""
         if [[ "$pr_mergeable_state" == "unstable" && "$req_chk_st" == "failed" ]]; then
           ci_note="ci-failed:required-checks:${req_chk_detail:0:120}"
           if [[ "${OC_V5_LEASE_PR_CI_ALERT:-1}" != "0" ]]; then
-            local pr_tk="" pr_tt="" alert_key="lease:${id}:pr-ci-failed:${am_locked_sha}"
-            IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
-            lease_tx <<SQL || true
-.bail on
-BEGIN IMMEDIATE;
-$(lease_outbox_deduped_sql "$alert_key" "$id" alert "$pr_tk" "$pr_tt" \
-  "$(lease_body_pr_ci_failed "$id" "$pr_num" "$am_locked_sha" "required checks failed: ${req_chk_detail:-failed}" "$pr_url")" \
-  "lease:%:pr-ci-failed:${am_locked_sha}")
-COMMIT;
-SQL
-            wlog "⚠ [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}) required checks 终态失败(${req_chk_detail:0:120})，已发去重提醒并保持 waiting"
+            ci_alert="required checks failed: ${req_chk_detail:-failed}"
           fi
         elif [[ "$pr_mergeable_state" == "unstable" && "$req_chk_st" == "pending" ]]; then
           ci_note="waiting-required-checks:${req_chk_detail:0:120}"
@@ -505,36 +509,36 @@ SQL
               IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
               if [[ "$ci_st" == "failed" ]]; then
                 ci_note="ci-failed:${ci_detail:0:140}"
-                local pr_tk="" pr_tt="" alert_key="lease:${id}:pr-ci-failed:${am_locked_sha}"
-                IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
-                lease_tx <<SQL || true
-.bail on
-BEGIN IMMEDIATE;
-$(lease_outbox_deduped_sql "$alert_key" "$id" alert "$pr_tk" "$pr_tt" \
-  "$(lease_body_pr_ci_failed "$id" "$pr_num" "$am_locked_sha" "${ci_detail:-failed}" "$pr_url")" \
-  "lease:%:pr-ci-failed:${am_locked_sha}")
-COMMIT;
-SQL
-                wlog "⚠ [pr-automerge] pr_lease $id: PR #$pr_num (head=${am_locked_sha:0:12}) CI 终态失败(${ci_detail:0:120})，已发去重提醒并保持 waiting"
+                ci_alert="${ci_detail:-failed}"
               fi
             fi
           fi
         fi
+        if [[ -n "$ci_alert" ]]; then
+          local pr_tk="" pr_tt="" alert_key="lease:${id}:pr-ci-failed:${am_locked_sha}"
+          IFS=$'\t' read -r pr_tk pr_tt < <(pr_lease_callback_target "$id")
+          ci_outbox="$(lease_outbox_deduped_sql "$alert_key" "$id" alert "$pr_tk" "$pr_tt" \
+            "$(lease_body_pr_ci_failed "$id" "$pr_num" "$am_locked_sha" "$ci_alert" "$pr_url")" \
+            "lease:%:pr-ci-failed:${am_locked_sha}" after-update)" || continue
+        fi
+        # changes() gates the outbox on the immediately preceding snapshot CAS.
         lease_tx <<SQL || true
+.bail on
 BEGIN IMMEDIATE;
 UPDATE pr_lease
    SET last_poll_at='$now', next_poll_at='$now', poll_attempts=0, last_error='$(lease_q "$ci_note")', updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
+$ci_outbox
 COMMIT;
 SQL
-        wlog "⏳ [pr-automerge] pr_lease $id 等待 PR #$pr_num (head=${am_locked_sha:0:12}, mergeable=$pr_mergeable, state=${pr_mergeable_state:-unknown}${req_chk_st:+, req_checks=$req_chk_st})"
+        wlog "· [pr-automerge] pr_lease $id PR #$pr_num (head=${am_locked_sha:0:12}) 检查结果: $ci_note"
         continue
       fi
     fi
 
     case "$pr_state" in
       CLOSED)
-        transition_pr_lease_with_outbox "$id" waiting failed "PR #$pr_num 已关闭且未合入 $LEASE_BRANCH" \
+        transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num 已关闭且未合入 $LEASE_BRANCH" \
           "$(lease_body_pr_closed "$id" "$pr_num" "$LEASE_BRANCH" "$pr_url")" || true
         continue
         ;;
@@ -562,7 +566,7 @@ SQL
 BEGIN IMMEDIATE;
 UPDATE pr_lease
    SET last_poll_at='$now', next_poll_at='$now', last_error='waiting-origin-ref', updated_at='$now'
- WHERE id='$(lease_q "$id")' AND status='waiting';
+ WHERE $pr_match;
 COMMIT;
 SQL
           wlog "⏳ [pr-resolve] PR #$pr_num 已合并(${pr_merge_sha:0:12})，但 origin/$LEASE_BRANCH(tip ${tip:+${tip:0:12}}${tip:-?}) 尚未可见，下 tick 重试"
@@ -573,7 +577,7 @@ SQL
         local live_sha="" rel=""
         if live_sha="$(lease_live_committed_sha 2>/dev/null)" && lease_sha_contained "$pr_merge_sha" "$live_sha"; then
           rel="$(lease_live_rel_path)"
-          transition_pr_lease_with_outbox "$id" waiting satisfied \
+          transition_pr_lease_with_outbox "$id" "$pr_match" satisfied \
             "live=$rel sourceCommit=$live_sha ⊇ $pr_merge_sha (PR #$pr_num)" \
             "$(lease_body_satisfied "$id" "$pr_merge_sha" "$rel" "$live_sha" "${pr_merge_sha:0:7}")" \
             ", promoted_sha='$(lease_q "$pr_merge_sha")', last_poll_at='$now', last_error=NULL" \
@@ -621,7 +625,7 @@ CREATE TEMP TABLE _pr_cur AS
  SELECT id,resource,mode,owner,owner_uid,callback_session_key,callback_agent_id,ticket_ref,
         COALESCE(lane,'auto') AS lane,notify_deadline,COALESCE(result_json,'{}') AS result_json,created_at
    FROM pr_lease
-  WHERE id='$(lease_q "$id")' AND status='waiting';
+  WHERE $pr_match;
 
 CREATE TEMP TABLE _pr_dup AS
  SELECT id, COALESCE(lane,'auto') AS lane
@@ -786,7 +790,7 @@ SQL
           deferred_open_train)
             wlog "⏳ [pr-resolve] pr_lease $id (PR #$pr_num, lane=full) 暂缓并入非 full 在飞列车，等本班完成后再处理" ;;
           gone)
-            wlog "· [pr-resolve] pr_lease $id 已不在 waiting 状态，跳过" ;;
+            wlog "· [pr-resolve] pr_lease $id 已退出 waiting 或已换锁，跳过" ;;
         esac
         ;;
       *)
