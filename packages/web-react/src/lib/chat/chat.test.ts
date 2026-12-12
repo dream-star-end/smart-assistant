@@ -520,6 +520,12 @@ function callUsageFrame(over: AnyFrame): Parameters<typeof applyCallUsage>[1] {
 }
 
 describe("applyTurnStatus retrying 判别联合", () => {
+  test("OCV5-1215: gateway retry uses real scheduled count and deadline, not legacy max", () => {
+    const s = sess();
+    const retryAt = Date.now() + 30_000;
+    applyTurnStatus(s, turnStatusFrame({ status: "retrying", retry: { attempt: 4, max: 5, delayMs: 30_000, retryAt } }));
+    expect(s._turnStatus).toMatchObject({ retryStatus: { state: "scheduled", attempt: 4, maxAttempts: 5, retryAt } });
+  });
   test("status=retrying → _turnStatus 建模为 {kind,attempt,max,retryAt}", () => {
     const s = sess();
     const retryAt = Date.now() + 5000;
@@ -5637,6 +5643,7 @@ describe("ChatSocket interrupted continuation", () => {
   afterEach(() => {
     FakeWS.instances = [];
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   test("追加确定性 continuation，不改旧过程、不重传原 prompt/附件，重复点击只发一次", async () => {
@@ -6974,6 +6981,7 @@ describe("ChatSocket interrupted continuation", () => {
   });
 
   test("automatic checkpoint keeps the exact old tape and skipped ACK removes only its optimistic child", async () => {
+    vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
     const sock = makeSocket({ syncSession: async () => {} });
     sock.setGateReady(true);
@@ -7011,11 +7019,15 @@ describe("ChatSocket interrupted continuation", () => {
       },
     );
     const oldRows = structuredClone(session.messages);
-    await (sock as any).autoRecoverTerminalTurn(
+    const waiting = (sock as any).autoRecoverTerminalTurn(
       "s-auto-checkpoint",
       "u-auto-checkpoint",
     );
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(session.messages).toEqual(oldRows);
+    expect(ws.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await waiting;
 
     expect(session.messages.slice(0, oldRows.length)).toEqual([
       { ...oldRows[0], _automaticRecoveryAttempted: true },
@@ -7353,6 +7365,7 @@ describe("ChatSocket interrupted continuation", () => {
   });
 
   test("automatic replay uses the exact original prompt, attachment and reply only when no process exists", async () => {
+    vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
     const sock = makeSocket({ syncSession: async () => {} });
     sock.setGateReady(true);
@@ -7383,8 +7396,9 @@ describe("ChatSocket interrupted continuation", () => {
         _errorCode: "upstream_timeout",
       },
     );
-    await (sock as any).autoRecoverTerminalTurn("s-auto-replay", "u-auto-replay");
-    await Promise.resolve();
+    const waiting = (sock as any).autoRecoverTerminalTurn("s-auto-replay", "u-auto-replay");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await waiting;
     const wire = ws.sent
       .map((raw) => JSON.parse(raw) as Record<string, any>)
       .find((payload) => payload.type === "inbound.message");
@@ -7768,6 +7782,44 @@ describe("ChatSocket deferred terminal error (master 自动恢复裁决,红卡�
     expect(session._sendingInFlight).toBe(false);
     expect(session._deferredTerminalErrorClientMessageId).toBeUndefined();
     expect(errorCards(session)).toHaveLength(0);
+    sock.stop();
+  });
+
+  test.each(["stop", "master"] as const)("OCV5-1215: %s during a legacy retry cancels the pending browser dispatch", async (action) => {
+    const { sock, ws, session, user } = deferredErrorFixture("s-legacy-fence", { masterOwns: false });
+    user._source = "server";
+    session.messages.push({ id: "err-old", role: "assistant", text: "", ts: Date.now(),
+      _source: "server", _clientMessageId: user.id, _errorCode: "model_capacity", _turnTapeId: "old-tape" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(session._turnStatus).toMatchObject({ retryStatus: { state: "scheduled", attempt: 1, maxAttempts: 5 } });
+    if (action === "stop") sock.stopTurn(session.id);
+    else ws.onmessage?.({ data: JSON.stringify({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1" }) });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.sent.some(raw => JSON.parse(raw).type === "inbound.message")).toBe(false);
+    sock.stop();
+  });
+
+  test("OCV5-1215: no browser resend or premature error during the server wait; Stop fences the root", () => {
+    const { sock, ws, session, user } = deferredErrorFixture("s-retry-deadline");
+    const retryAt = Date.now() + 30_000;
+    const sends = () => ws.sent.filter(raw => JSON.parse(raw).type === "inbound.message").length;
+    const initial = sends();
+    ws.onmessage?.({ data: JSON.stringify({
+      type: "sys.recovery_decision", peer: { id: session.id, kind: "dm" },
+      sourceClientMessageId: user.id, errorCode: "rate_limited", scheduled: true,
+      rootClientMessageId: user.id, mode: "checkpoint", attempt: 1, max: 10,
+      retryStatus: { state: "scheduled", attempt: 1, maxAttempts: 5, retryAt },
+    }) });
+    expect(session._automaticRetryStatus?.status).toMatchObject({ retryAt, maxAttempts: 5 });
+    vi.advanceTimersByTime(31_000);
+    expect(session._sendingInFlight).toBe(true);
+    expect(errorCards(session)).toHaveLength(0);
+    expect(sends()).toBe(initial);
+    sock.stopTurn(session.id);
+    vi.advanceTimersByTime(60_000);
+    expect(session._sendingInFlight).toBe(false);
+    expect(session._cancelledAutomaticRecoveryIds?.[user.id]).toBe(true);
+    expect(sends()).toBe(initial);
     sock.stop();
   });
 
@@ -11453,9 +11505,9 @@ describe("ChatSocket auto-continue deterministic idempotencyKey (#3)", () => {
       _clientMessageId: source.id,
       _errorCode: "service_restart",
     });
-    vi.advanceTimersByTime(10);
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(ws.sent.some(raw => JSON.parse(raw).idempotencyKey?.startsWith("recover-turn-"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     const cont = ws.sent
       .map((d) => JSON.parse(d))
       .find((p) => typeof p.idempotencyKey === "string" && p.idempotencyKey.startsWith("recover-turn-"));

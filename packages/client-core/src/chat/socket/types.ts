@@ -332,7 +332,7 @@ export interface SocketCtx {
   readonly sessions: Map<string, ChatSession>;
   readonly serverSessionEnsured: Set<string>;
   readonly serverSessionInflight: Map<string, Promise<boolean>>;
-  readonly automaticRecoveryPending: Set<string>;
+  readonly automaticRecoveryPending: Map<string, symbol>;
   readonly transientNotices: Map<string, TransientNotice>;
   readonly firstTextPaintTraceIds: Set<string>;
   readonly lastSyncAt: Map<string, number>;

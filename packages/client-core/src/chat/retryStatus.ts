@@ -31,7 +31,7 @@ export function readRetryStatus(value: unknown): AutomaticRetryStatus | undefine
   if (!value || typeof value !== "object") return undefined;
   const v = value as Partial<AutomaticRetryStatus>;
   if (!v.state || !STATES.has(v.state)) return undefined;
-  const local = automaticRetryStatus(v.state, count(v.attempt), count(v.maxAttempts));
+  const local = automaticRetryStatus(v.state, count(v.attempt), count(v.maxAttempts), count(v.retryAt));
   return typeof v.message === "string" && v.message.trim() ? { ...local, message: v.message } : local;
 }
 
@@ -92,6 +92,8 @@ export function activeTurnStatus(sess: ChatSession): TurnStatusState | null {
   const status = sess._turnStatus ?? null;
   const retry = sess._automaticRetryStatus;
   if (!isRetryingTurnStatus(status) || !retry || !belongsToActiveTurn(sess, retry)) return status;
+  // A live retry inside the adopted child is newer than its master ACK.
+  if (status.retryStatus && status.attempt > (retry.status.attempt ?? 0)) return status;
   return { ...status, retryStatus: retry.status };
 }
 

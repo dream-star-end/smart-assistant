@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import {
-  AUTOMATIC_TURN_RETRY_MAX,
+  AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX,
   allowUnsafeAutomaticCheckpoint,
   maxAutomaticTurnRetryAttempt,
   shouldDeclineLiveServiceRestartRecovery,
@@ -339,13 +339,13 @@ async function validateNewRecoverySource(
   }
   if (
     recovery.automatic &&
-    (authoritativeRetryAttempt >= AUTOMATIC_TURN_RETRY_MAX ||
+    (authoritativeRetryAttempt >= AUTOMATIC_TURN_RETRY_LIMIT ||
       recovery.attempt !== authoritativeRetryAttempt + 1)
   ) {
     return {
       kind: "recovery_conflict",
       reason:
-        authoritativeRetryAttempt >= AUTOMATIC_TURN_RETRY_MAX
+        authoritativeRetryAttempt >= AUTOMATIC_TURN_RETRY_LIMIT
           ? "automatic_retry_exhausted"
           : "automatic_attempt_mismatch",
     };

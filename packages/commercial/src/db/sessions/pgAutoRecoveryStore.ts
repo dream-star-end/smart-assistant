@@ -153,12 +153,13 @@ export async function readAutomaticRecoveriesForSession(
     recovery_mode: "replay" | "checkpoint";
     semantic_recovery_attempt: number;
     status: string;
+    next_attempt_at: Date;
     retry_limit: number | null;
   }>(
     `SELECT source_client_message_id,root_client_message_id,
             request_json->>'clientMessageId' AS client_message_id,
             error_code,recovery_mode,semantic_recovery_attempt,status,
-            request_json->'_automaticRecoveryRetryLimit' AS retry_limit
+            next_attempt_at, request_json->'_automaticRecoveryRetryLimit' AS retry_limit
        FROM turn_recovery_jobs
       WHERE user_id=$1::bigint AND session_id=$2
         AND status IN ('queued','leased','sent','forwarded')
@@ -177,6 +178,7 @@ export async function readAutomaticRecoveriesForSession(
         row.status === "forwarded" ? "running" : "scheduled",
         row.semantic_recovery_attempt,
         row.retry_limit ?? undefined,
+        row.status === 'queued' ? row.next_attempt_at?.getTime() : undefined,
       ),
     })),
   };

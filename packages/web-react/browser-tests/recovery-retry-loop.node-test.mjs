@@ -174,9 +174,13 @@ test("INC-20260725-RECOVERY-RETRY-LOOP: real App REST and IndexedDB reload fence
       let detailResponses = 0;
       page.on("response", (response) => { if (new URL(response.url()).pathname === `/api/sessions/${BOARD_SESSION}` && response.status() === 200) detailResponses += 1; });
       try {
+        await page.clock.install();
         await page.goto(preview.url);
         await page.getByPlaceholder(/对话/).fill("RECOVERY_ORIGINAL_REQUEST");
         await page.getByRole("button", { name: "发送", exact: true }).click();
+        await page.locator("[data-retry-count]", { hasText: "1/5" }).waitFor();
+        assert.equal(scenario.children.length, 0, "checkpoint respects the shared delay");
+        await page.clock.fastForward(30_000);
         await until("real automatic checkpoint child", () => scenario.children.length===1);
         assert.equal(scenario.inbound.filter((f) => !f.content.recovery).length, 1);
         if (!reject) {
@@ -222,6 +226,7 @@ test("INC-20260725-RECOVERY-RETRY-LOOP: real App REST and IndexedDB reload fence
         // session title is the first message; an unscoped exact match is ambiguous after reload (OCV5-355).
         await page.getByTestId("user-row").getByTestId("message-text").filter({ hasText: /^RECOVERY_ORIGINAL_REQUEST$/ }).waitFor();
         await until("reload processed old REST", async () => (await stored(page))?._historyRevision===preview.store.revision);
+        await page.clock.fastForward(31_000);
         if (red) await until("RED observes second child after reload", () => scenario.children.length>=2);
         assert.equal(scenario.children.length, 1, "reload must not submit second recovery child");
         await resync();

@@ -1,5 +1,5 @@
 import type { PreheatPreparation } from './speculativePreheat.js'
-import type { GrokExecutionDescriptor } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_DELAY_MS, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { mkdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type OpenClaudeConfig, paths, reserveTurnIndex } from '@openclaude/storage'
@@ -805,8 +805,8 @@ export class SessionManager {
     )
   }
 
-  private _transientRetryDelayMs(attempt: number): number {
-    return Math.min(30_000, 2000 * 2 ** attempt) + Math.random() * 1000
+  private _transientRetryDelayMs(_attempt: number): number {
+    return AUTOMATIC_TURN_RETRY_DELAY_MS
   }
 
   private _awaitBoundedOutputDrain(

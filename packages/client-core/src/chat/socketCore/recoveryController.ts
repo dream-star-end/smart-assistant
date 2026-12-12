@@ -1,7 +1,12 @@
 import { isClientMessageId } from '@openclaude/protocol/framesTypes'
 import { formatMessageReplyPrompt } from '@openclaude/protocol/messageReplyTypes'
 import { normalizeServiceTierForModel } from '@openclaude/protocol/serviceTiers'
-import { AUTOMATIC_TURN_RETRY_MAX } from '@openclaude/protocol/turnErrorTaxonomy'
+import { automaticRetryStatus } from '@openclaude/protocol/automaticRetryStatus'
+import {
+  AUTOMATIC_TURN_RETRY_DELAY_MS,
+  AUTOMATIC_TURN_RETRY_LIMIT,
+  AUTOMATIC_TURN_RETRY_MAX,
+} from '@openclaude/protocol/turnErrorTaxonomy'
 import type { AckWire, InboundMessage } from '../frames'
 import {
   type ChatMessage,
@@ -29,7 +34,7 @@ import {
   normalizeRetiredRouting,
   routingWireFields,
 } from '../socket/pureHelpers'
-import type { InterruptedContinuationTarget, SocketCoreCtx } from './types'
+import { RECOVERY_DECISION_GRACE_MS, type InterruptedContinuationTarget, type SocketCoreCtx } from './types'
 
 function isLineageCancelledForAdoption(
   sess: ChatSession,
@@ -414,20 +419,14 @@ function checkPreSyncAutoRecoverySuperseded(
   return true
 }
 
-function executePostSyncAutoRecovery(
+function selectPostSyncAutoRecovery(
   ctx: SocketCoreCtx,
   sess: ChatSession,
   sessId: string,
   clientMessageId: string | undefined,
   ownsPending: () => boolean,
   decline: () => void,
-  dispatchRecovery: (
-    sess: ChatSession,
-    target: InterruptedContinuationTarget,
-    agentId: string,
-    automatic: boolean,
-  ) => boolean,
-): void {
+): { target: InterruptedContinuationTarget; ownsSoftTurn: boolean } | undefined {
   const ownsSoftTurn =
     ownsPending() &&
     (!sess._activeClientMessageId || sess._activeClientMessageId === clientMessageId)
@@ -455,24 +454,9 @@ function executePostSyncAutoRecovery(
     return
   }
   if (sess._cancelledAutomaticRecoveryIds?.[target.user.id] === true) return
+  if (target.rootClientMessageId && sess._cancelledAutomaticRecoveryIds?.[target.rootClientMessageId]) return
   if (sess._automaticRecoveryDecisions?.[target.user.id] === true) return
-  sess._automaticRecoveryDecisions = {
-    ...(sess._automaticRecoveryDecisions ?? {}),
-    [target.user.id]: true,
-  }
-  if (ownsSoftTurn) {
-    sess._sendingInFlight = false
-    sess._activeClientMessageId = undefined
-  }
-  const dispatched = dispatchRecovery(
-    sess,
-    target,
-    sess.agentId || ctx.deps.defaultAgentId || 'main',
-    true,
-  )
-  if (dispatched) ctx.settlePendingRecoveryError(sessId, clientMessageId, 'adopted')
-  else decline()
-  ctx.deps.persistSession?.(sess.id)
+  return { target, ownsSoftTurn }
 }
 
 export async function autoRecoverTerminalTurnFlow(
@@ -495,32 +479,64 @@ export async function autoRecoverTerminalTurnFlow(
 
   const pendingKey = `${sessId}\0${clientMessageId ?? 'tail'}`
   if (ctx.automaticRecoveryPending.has(pendingKey)) return
-  ctx.automaticRecoveryPending.add(pendingKey)
-  try {
+  // Only old relays without master-v1 need a local executor. Use the same
+  // policy, and re-read authority after waiting: Stop, new intent, reconnect
+  // or a master takeover must fence the stale timer.
+  const token = Symbol()
+  ctx.automaticRecoveryPending.set(pendingKey, token)
+  const current = () => ctx.automaticRecoveryPending.get(pendingKey) === token &&
+    !ctx.masterOwnsAutomaticRecovery && ctx.pendingRecoveryErrors.get(sessId) === expected &&
+    !expected?.decided
+  const readCandidate = async () => {
     const synced = await ctx.deps.syncSession?.(sessId, {
       ...(clientMessageId ? { clientMessageId } : {}),
-      isCurrent: () => !expected || ownsPending(),
+      isCurrent: current,
     })
+    if (!current()) return
     if (synced === false) {
       if (ownsPending()) ctx.syncHistory(sessId, { clientMessageId })
       return
     }
-    if (expected && !ownsPending()) return
     const sess = ctx.sessions.get(sessId)
     if (!sess) return
-    executePostSyncAutoRecovery(
-      ctx,
-      sess,
-      sessId,
-      clientMessageId,
-      ownsPending,
-      decline,
-      dispatchRecovery,
-    )
+    const candidate = selectPostSyncAutoRecovery(ctx, sess, sessId, clientMessageId, ownsPending, decline)
+    return candidate && { sess, ...candidate }
+  }
+  try {
+    const first = await readCandidate()
+    if (!first || !current()) return
+    if (expected && first.ownsSoftTurn) {
+      const retryAt = Date.now() + AUTOMATIC_TURN_RETRY_DELAY_MS
+      clearTimeout(expected.timer)
+      expected.timer = setTimeout(() => ctx.verifyDeferredRecovery(sessId, 'decision_timeout'),
+        AUTOMATIC_TURN_RETRY_DELAY_MS + RECOVERY_DECISION_GRACE_MS)
+      first.sess._turnStatus = {
+        kind: 'retrying', attempt: first.target.attempt!, max: AUTOMATIC_TURN_RETRY_MAX, retryAt,
+        retryStatus: automaticRetryStatus('scheduled', first.target.attempt, AUTOMATIC_TURN_RETRY_LIMIT, retryAt),
+      }
+      ctx.scheduleNotify()
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, AUTOMATIC_TURN_RETRY_DELAY_MS))
+    if (!current() || !ctx.relayReady || checkPreSyncAutoRecoverySuperseded(ctx, sessId, clientMessageId, decline)) return
+    const due = await readCandidate()
+    if (!due || !current() || !ctx.relayReady || due.target.clientMessageId !== first.target.clientMessageId) return
+    const { sess, target, ownsSoftTurn } = due
+    sess._automaticRecoveryDecisions = {
+      ...(sess._automaticRecoveryDecisions ?? {}),
+      [target.user.id]: true,
+    }
+    if (ownsSoftTurn) {
+      sess._sendingInFlight = false
+      sess._activeClientMessageId = undefined
+    }
+    const dispatched = dispatchRecovery(sess, target, sess.agentId || ctx.deps.defaultAgentId || 'main', true)
+    if (dispatched) ctx.settlePendingRecoveryError(sessId, clientMessageId, 'adopted')
+    else decline()
+    ctx.deps.persistSession?.(sess.id)
   } catch {
     if (ownsPending()) ctx.syncHistory(sessId, { clientMessageId })
   } finally {
-    ctx.automaticRecoveryPending.delete(pendingKey)
+    if (ctx.automaticRecoveryPending.get(pendingKey) === token) ctx.automaticRecoveryPending.delete(pendingKey)
   }
 }
 

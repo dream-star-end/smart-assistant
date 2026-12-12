@@ -6040,6 +6040,10 @@
                           "message": {
                             "type": "string"
                           },
+                          "retryAt": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
                           "state": {
                             "anyOf": [
                               {
@@ -7665,6 +7669,10 @@
               },
               "message": {
                 "type": "string"
+              },
+              "retryAt": {
+                "minimum": 0,
+                "type": "integer"
               },
               "state": {
                 "const": "running",

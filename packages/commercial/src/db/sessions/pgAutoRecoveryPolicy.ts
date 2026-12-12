@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import {
   AUTOMATIC_TURN_RETRY_MAX,
+  AUTOMATIC_TURN_RETRY_LIMIT,
+  AUTOMATIC_TURN_RETRY_DELAY_MS,
   SETTLED_TOOLS_CHECKPOINT_RETRY_MAX,
   SWARM_BOARD_TOOL_NAME,
   allowUnsafeAutomaticCheckpoint,
@@ -404,15 +406,18 @@ function resolveLineageAndBudget(
     (eligibility.assessment.mode === "checkpoint" &&
       !eligibility.assessment.checkpointSafe &&
       modelPlaneFailureAfterSettledTools(errorCode, eligibility.combinedRecords)) ||
-    emptyRecoveryRepeatsModelPlaneFailure({
-      errorCode,
-      currentAttempt,
-      records: eligibility.combinedRecords,
-    });
+    // An upstream refusal (429, capacity, network...) normally has no output.
+    // Keep the shorter guard for opaque deterministic engine failures (OCV5-322).
+    (normalizeTurnErrorCode(errorCode) === "engine_error" &&
+      emptyRecoveryRepeatsModelPlaneFailure({
+        errorCode,
+        currentAttempt,
+        records: eligibility.combinedRecords,
+      }));
   return {
     rootClientMessageId,
     currentAttempt,
-    retryLimit: shortBudget ? SETTLED_TOOLS_CHECKPOINT_RETRY_MAX : AUTOMATIC_TURN_RETRY_MAX,
+    retryLimit: shortBudget ? SETTLED_TOOLS_CHECKPOINT_RETRY_MAX : AUTOMATIC_TURN_RETRY_LIMIT,
   };
 }
 
@@ -685,7 +690,9 @@ async function enqueueAndFinalizeRecovery(
       terminals,
     };
   }
+  const retryAt = Date.now() + AUTOMATIC_TURN_RETRY_DELAY_MS;
   const enqueued = await deps.dispatch.enqueueAutomaticRecoveryJob(client, {
+    retryAt,
     userId: input.uid,
     sessionId: input.sessionId,
     rootClientMessageId,
@@ -706,7 +713,7 @@ async function enqueueAndFinalizeRecovery(
   return {
     decision: {
       scheduled: true,
-      retryStatus: automaticRetryStatus("scheduled", semanticRecoveryAttempt, retryLimit),
+      retryStatus: automaticRetryStatus("scheduled", semanticRecoveryAttempt, retryLimit, retryAt),
       sourceClientMessageId: clientMessageId,
       rootClientMessageId,
       errorCode,

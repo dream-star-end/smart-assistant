@@ -36,6 +36,7 @@ type Dispatch = {
 type RecoveryRow = {
   status: NonNullable<SessionSnapshot['recovery']>['status']
   semantic_recovery_attempt: number
+  next_attempt_at: Date
   retry_limit: number | null
 }
 
@@ -45,6 +46,7 @@ function buildRecoveryState(recovery: RecoveryRow | undefined): SessionSnapshot[
     recovery.status === 'forwarded' ? 'running' : 'scheduled',
     recovery.semantic_recovery_attempt,
     recovery.retry_limit ?? undefined,
+    recovery.status === 'queued' ? recovery.next_attempt_at?.getTime() : undefined,
   )
   return {
     status: recovery.status,
@@ -127,7 +129,7 @@ export async function buildSessionSnapshot(
   const recovery = (await q.query<RecoveryRow>(
     `/* session-snapshot-recovery */
      SELECT status,semantic_recovery_attempt,
-            request_json->'_automaticRecoveryRetryLimit' AS retry_limit
+            next_attempt_at, request_json->'_automaticRecoveryRetryLimit' AS retry_limit
        FROM turn_recovery_jobs
       WHERE user_id=$1::bigint AND session_id=$2
         AND status IN ('queued','leased','sent','forwarded')
@@ -531,7 +533,7 @@ export async function readSessionSnapshotsBatch(
         `/* session-snapshot-batch-recovery */
          SELECT DISTINCT ON (session_id)
                 session_id, status, semantic_recovery_attempt,
-                request_json->'_automaticRecoveryRetryLimit' AS retry_limit
+                next_attempt_at, request_json->'_automaticRecoveryRetryLimit' AS retry_limit
            FROM turn_recovery_jobs
           WHERE user_id=$1::bigint AND session_id=ANY($2::text[])
             AND status IN ('queued','leased','sent','forwarded')
