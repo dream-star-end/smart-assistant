@@ -99,6 +99,14 @@ export interface GatewayToolBrokerRuntimeOptions {
   readonly baseToolEnv?: Readonly<Record<string, string | undefined>>
   /** Selfhost host wrapper binary path (null/undefined on commercial containers). */
   readonly hostBin?: string | null
+  /** Optional static gateway loopback port (1-65535) for platform CLIs (oc-system/oc-task/oc-memory). */
+  readonly gatewayPort?: number
+  /** Lazy gateway loopback port resolver (preferred when runtime is assembled before httpServer.listen). */
+  readonly resolveGatewayPort?: () => number | undefined
+  /** Per-session SystemHelpRelay context file resolver captured strictly at turn issuance time. */
+  readonly resolveSystemHelpContextFile?: (sessionKey: string) => string | undefined
+  /** Optional read-only container baseline skills directory (passed from composition root). */
+  readonly baselineSkillsDir?: string
   readonly registerDefaultMcpTools?: boolean
   readonly registerAntigravityHook?: boolean
   readonly registerEfficiencyHook?: boolean

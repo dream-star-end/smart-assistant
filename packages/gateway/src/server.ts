@@ -1,5 +1,6 @@
 import { withUserError } from '@openclaude/protocol'
-import { getSystemHelpRelay, installSystemHelpRelay } from './systemHelpRelay.js'
+import { getSystemHelpRelay, installSystemHelpRelay, systemHelpContextFile } from './systemHelpRelay.js'
+import { resolveGatewayListen } from './gatewayBind.js'
 import { handleSystemHelpLocal } from './systemHelpHttp.js'
 import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
@@ -542,11 +543,20 @@ export class Gateway {
   private _isToolBrokerEnabled(): boolean {
     return isGatewayToolBrokerSelfhostEnabled(this.deps.toolBrokerSelfhostEnabled)
   }
+  private _resolveToolBrokerGatewayPort(): number | undefined {
+    const addr = this.httpServer?.address()
+    if (addr && typeof addr === 'object' && typeof addr.port === 'number') return addr.port
+    return resolveGatewayListen(this.deps.config.gateway.bind, this.deps.config.gateway.port).port
+  }
   private _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
+    const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
     return (this._toolBrokerRuntime ??= createGatewayToolBrokerRuntime({
       homeDir: paths.home,
       defaultMainModel: this.deps.config.defaults.model,
       approvalBridge: this._toolBrokerApprovalBridge(),
+      resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
+      resolveSystemHelpContextFile: (sessionKey) => systemHelpContextFile(this.sessions, sessionKey),
+      ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
       registerAntigravityHook: true,
       registerEfficiencyHook: true,
       registerRemoteLaneBroker: true,
