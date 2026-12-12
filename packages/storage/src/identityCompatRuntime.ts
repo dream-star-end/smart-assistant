@@ -1,11 +1,17 @@
 /** Per-admission authenticated identity authority. Never a display/sync cache. */
+import { createHash } from 'node:crypto'
+import { TURN_PROMPT_SCOPE_HEADER, parseTurnPromptProof, type TurnPromptProof } from '@openclaude/protocol'
 import { IdentityCompatError, parseIdentityCompatProjection, resolveIdentityCompat, assertIdentityCompatReady, type IdentityCompatProjection } from '@openclaude/protocol'
 import { readAgentsConfig, type AgentDef, type AgentsConfig } from './config.js'
 import { resolveIdentityCompatAssets, type IdentityCompatAssets } from './identityCompatAssets.js'
 
 export interface IdentityCompatRuntimeContext { assets?: IdentityCompatAssets; fingerprint?: string }
 
-export async function fetchIdentityCompatProjection(): Promise<IdentityCompatProjection | undefined> {
+export async function fetchIdentityCompatProjection(turn?: {
+  sessionId: string
+  surface: 'webchat' | 'taskboard' | 'other'
+  receive: (proof: TurnPromptProof) => void
+}): Promise<IdentityCompatProjection | undefined> {
   const base = process.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const token = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   const uid = process.env.OC_USER_ID?.trim()
@@ -13,12 +19,22 @@ export async function fetchIdentityCompatProjection(): Promise<IdentityCompatPro
   if (!base && !token && !uid) return undefined
   if (!base || !token || !uid) throw new IdentityCompatError('COMPAT_AUTHORITY_UNAVAILABLE', 'incomplete container identity')
   try {
+    const scope = turn && turn.surface + ':' + createHash('sha256').update(turn.sessionId).digest('hex')
     const response = await fetch(`${base.replace(/\/+$/, '')}/internal/v3/marketplace/sync`, {
-      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'x-oc-identity-only': '1',
+        ...(scope ? { [TURN_PROMPT_SCOPE_HEADER]: scope } : {}),
+      }, signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const body = await response.json() as { identityCompat?: unknown }
-    return parseIdentityCompatProjection(body.identityCompat, uid)
+    const body = await response.json() as { identityCompat?: unknown; turnPromptProof?: unknown }
+    const projection = parseIdentityCompatProjection(body.identityCompat, uid)
+    if (turn && scope) {
+      const proof = parseTurnPromptProof(body.turnPromptProof, scope)
+      if (proof) turn.receive(proof)
+    }
+    return projection
   } catch (error) {
     if (error instanceof IdentityCompatError) throw error
     throw new IdentityCompatError('COMPAT_AUTHORITY_UNAVAILABLE', 'identity compatibility authority unavailable')

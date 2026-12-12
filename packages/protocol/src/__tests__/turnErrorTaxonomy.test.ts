@@ -29,6 +29,7 @@ describe('automatic turn recovery policy', () => {
       'bad_sequence', // requires exact sync before any new dispatch
       'codex_turn_busy', // another turn owns the session; FIFO lifecycle owns it
       'codex_billing', // billing admission result is not a model continuation proof
+      'prompt_privacy_unavailable', // pre-submit privacy gate, no automatic turn replay
       'project_context_unavailable', // held before dispatch until the master answers; user retries
       'platform_credential_expired', // OCV5-556: replay reuses the dead launch credential; the next message gets a fresh one
       'box_capacity_held', // OCV5-649: refused before any model call; recovery only waits on the same held slot

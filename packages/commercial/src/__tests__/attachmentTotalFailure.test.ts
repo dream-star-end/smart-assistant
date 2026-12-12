@@ -20,3 +20,10 @@ it("idle rejection keeps its bounded remaining interval through the master allow
   assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode: "IDLE_RECOVERY_PENDING:7" }), "IDLE_RECOVERY_PENDING:7");
   assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode: "IDLE_RECOVERY_PENDING:999" }), "DISPATCH_NOT_ACCEPTED");
 });
+
+it("preserves only the exact privacy rejection on confirmed container responses", () => {
+  const userFailureCode = "PROMPT_PRIVACY_UNAVAILABLE";
+  assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode }), userFailureCode);
+  assert.equal(rejectedDispatchFailureCode({ kind: "unreachable", userFailureCode }), "DISPATCH_NOT_ACCEPTED");
+  assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode: userFailureCode + ":private" }), "DISPATCH_NOT_ACCEPTED");
+});

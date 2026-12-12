@@ -1,3 +1,4 @@
+import { PROMPT_PRIVACY_MESSAGE } from './idleRecoveryError.js'
 import { HTTP_ERROR_GROUPS } from './userErrorCodes.js'
 import { parseAttachmentTotalExceeded } from './uploadLimits.js'
 import {
@@ -49,6 +50,7 @@ const TURN_COPY: Record<TurnErrorCode, readonly [UserErrorCategory, string]> = {
   box_capacity_held: ['capacity', '当前会话的前一步执行仍在收尾，本轮暂时中断；已有进度已保留，请稍后继续。'],
   admission_restart_unexecuted: ['execution', '服务重启时任务尚未开始执行，请重新尝试。'],
   service_restart: ['execution', '服务重启打断了本轮任务，请继续。'],
+  prompt_privacy_unavailable: ['storage', PROMPT_PRIVACY_MESSAGE],
   session_persist_unavailable: ['storage', '本轮内容暂时未能安全保存，请稍后刷新确认结果。'],
   session_deleted: ['not_found', '这个会话已被删除，请从回收站恢复，或新建会话继续。'],
   new_session_required: ['state', '这个对话的历史无法接到当前模型上继续。本轮尚未开始，也不会计费。请新开一个对话再发送，或换回原来的模型。'],

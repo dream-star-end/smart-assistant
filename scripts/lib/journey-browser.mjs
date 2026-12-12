@@ -40,13 +40,14 @@ export async function selectJourneyModel(page, id, { requireCollapsed = false, t
     const actual = await trigger.textContent();
     throw new Error(`Model trigger did not settle: id=${id}, expected=${visibleLabel}, actual=${actual}`);
   });
-  // The picker can deliberately stay open for parameter edits. Switching to a
-  // model without parameters replaces the two-column menu and removes Done.
-  const openPicker = page.locator('[role="menu"][data-state="open"]:is([data-testid="model-picker-two-col"],[data-testid="model-picker-single-col"])');
-  if (await openPicker.isVisible()) {
+  // A picker with extra tuning controls intentionally stays open on selection.
+  // Dismiss only that picker, never a confirmation dialog or a closing menu.
+  const openPicker = page.locator('[role="menu"][data-state="open"]').filter({ has: item });
+  if (await openPicker.isVisible() && !(await page.getByRole("dialog").count())) {
+    // A model without tuning controls can replace the menu and remove Done.
     const done = openPicker.getByTestId("model-picker-done");
     if (await done.isVisible()) await done.click({ timeout });
-    else await openPicker.press("Escape", { timeout });
+    else await page.keyboard.press("Escape");
   }
   // Wait for Radix DropdownMenu exit animation (oc-pop-out 120ms) to finish unmounting
   // (or hiding via hidden/display:none in test fixtures) before subsequent UI steps open

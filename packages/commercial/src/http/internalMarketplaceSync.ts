@@ -9,6 +9,10 @@
  *
  * Auth reuses verifyContainerIdentity — identical to internalSkillEmbed.
  */
+import { createHash } from 'node:crypto'
+import { TURN_PROMPT_SCOPE_HEADER, type TurnPromptProof, effectivePromptPrivacy } from '@openclaude/protocol'
+import { PreferencesSchema } from '../user/preferences.js'
+import { resolveIntelligentUiSlot } from '../intelligentUi/index.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
@@ -48,11 +52,32 @@ export interface MarketplaceSyncDeps {
   loadRuntimeSnapshot?: typeof loadMarketplaceRuntimeSnapshot
   loadPresetSlugs?: typeof platformPresetAgentSlugs
   /** 实时核验 active admin(默认查 PG users);测试注入。仅管理员容器下发 platform-admin-ops。 */
-  loadIsAdmin?: (userId: number) => Promise<boolean>
+  loadIsAdmin?: typeof isActiveAdminUser
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
   kernelSendJson(res, status, { ...(body as object), requestId })
+}
+
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/** No nickname, raw preferences or session ID in the identity response. */
+async function projectTurnPromptProof(uid: number, scope: string, raw: unknown): Promise<TurnPromptProof> {
+  const [surface, sessionHash] = scope.split(':')
+  const parsed = PreferencesSchema.safeParse(raw)
+  const prefs = parsed.success ? parsed.data : {}
+  const profile = prefs.system_assistant_profile
+  let privacy: string | false = false
+  if (profile?.enabled && digest(profile.sessionId) === sessionHash) {
+    const { nickname, sessionId } = profile
+    const policy = effectivePromptPrivacy({ schemaVersion: 1, profile: { nickname, sessionId } }, sessionId)
+    if (policy.profile) privacy = digest(JSON.stringify(policy))
+  }
+  const iui = surface === 'other' ? null : await resolveIntelligentUiSlot(uid, {
+    surface: surface === 'taskboard' ? 'taskboard' : undefined,
+    readPrefs: async () => ({ prefs }),
+  })
+  return { scope, privacy, intelligentUi: iui ? digest(iui.content) : false }
 }
 
 export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): MarketplaceSyncHandler {
@@ -84,7 +109,14 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
       // 与 my-agents 的合并规则一致 —— 预设对所有用户容器恒下发,无需安装。
       // 管理员专属预设(platform-admin-ops)只下发给**实时核验为 active admin** 的用户容器;
       // 核验失败/异常一律按非管理员(fail-closed)。
-      const isAdmin = await (deps.loadIsAdmin ?? isActiveAdminUser)(identity.userId)
+      const identityOnly = req.headers['x-oc-identity-only'] === '1'
+      const header = req.headers[TURN_PROMPT_SCOPE_HEADER]
+      const scope = identityOnly && typeof header === 'string' && /^(webchat|taskboard|other):[a-f0-9]{64}$/.test(header)
+        ? header : undefined
+      let rawPrefs: unknown
+      const isAdmin = await (deps.loadIsAdmin ?? isActiveAdminUser)(
+        identity.userId, scope ? prefs => { rawPrefs = prefs } : undefined,
+      )
       const presetSlugs = await (deps.loadPresetSlugs ?? platformPresetAgentSlugs)({
         includeAdmin: isAdmin,
       })
@@ -100,6 +132,15 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
         registeredIdentityCompatProfiles(deps.flavorIdentity, identity.userId),
         snapshot,
       )
+      if (identityOnly) {
+        // Same authenticated readiness check; skip serializing the entire skill marketplace for each turn.
+        res.setHeader('Cache-Control', 'no-store')
+        const turnPromptProof = !scope ? undefined : rawPrefs === undefined
+          ? { scope, privacy: false, intelligentUi: null }
+          : await projectTurnPromptProof(identity.userId, scope, rawPrefs)
+        sendJson(res, 200, { identityCompat, turnPromptProof }, requestId)
+        return
+      }
       // bundle 完整性:master 侧对 canonical JSON 计算 hash,容器侧独立复算比对。
       const skillsOut = skills.map((sk) => {
         if (!sk.bundle) return sk

@@ -462,6 +462,31 @@ test('OCV5-952: selectJourneyModel returns full raw display_name for tagged mode
   } finally { await browser.close() }
 })
 
+test('selectJourneyModel dismisses a persistent tuning menu only after model selection', { timeout: 60_000 }, async () => {
+  const { selectJourneyModel } = await import('../lib/journey-browser.mjs')
+  const browser = await launchJourneyBrowser()
+  try {
+    const p = await browser.newPage()
+    await p.setContent(`<button aria-label="选择对话模型">默认</button>
+      <div role="menu" hidden data-state="open"><button data-model-id="tuned"><span class="truncate">Tuned</span></button></div>
+      <script>
+      const trigger = document.querySelector('[aria-label="选择对话模型"]');
+      const menu = document.querySelector('[role="menu"]');
+      trigger.onclick = () => { menu.hidden = false; };
+      menu.querySelector('button').onclick = () => { trigger.textContent = 'Tuned'; };
+      document.onkeydown = event => {
+        if (event.key === 'Escape' && trigger.textContent === 'Tuned') {
+          menu.dataset.state = 'closed';
+          setTimeout(() => menu.remove(), 120);
+        }
+      };
+      </script>`)
+    assert.equal(await selectJourneyModel(p, 'tuned', { timeout: 3_000 }), 'Tuned')
+    assert.equal(await p.locator('[role="menu"]').count(), 0)
+    assert.equal(await p.getByRole('button', { name: '选择对话模型' }).textContent(), 'Tuned')
+  } finally { await browser.close() }
+})
+
 test('selectJourneyModel finishes an open parameter picker without clicking an unrelated Done', async () => {
   const { selectJourneyModel } = await import('../lib/journey-browser.mjs')
   const browser = await launchJourneyBrowser()

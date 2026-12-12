@@ -1,4 +1,4 @@
-import { parseIdleRecoveryPending, idleRecoveryPendingMessage } from "@openclaude/protocol/idleRecoveryError";
+import { parseIdleRecoveryPending, idleRecoveryPendingMessage, PROMPT_PRIVACY_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
 /**
  * P5 渲染层**纯逻辑核心** —— 与 React 无关、可独立单测。
  *
@@ -32,6 +32,7 @@ import { readUserError } from "../userErrorView";
 export const DISPATCH_LOST_ERROR_CODES = new Set([
   "dispatch_lost",
   "dispatch_not_accepted",
+  "prompt_privacy_unavailable",
   "service_restart",
   "durable_dispatch_unavailable",
 ]);
@@ -640,6 +641,7 @@ const ERROR_LABELS: Record<string, string> = {
   session_deleted: "会话已删除",
   new_session_required: "需要新开对话",
   durable_dispatch_unavailable: "派发未能接入执行通道",
+  prompt_privacy_unavailable: "助手隐私设置核验失败",
   project_context_unavailable: "项目信息暂未加载",
   stopped: "已停止本轮生成",
   user_cancelled: "已取消本轮",
@@ -963,6 +965,10 @@ export function errorPresentation(
   // durable live-frame journal 保留此前所有已展示过程。
   // 均非平台内部错误,不甩堆栈。dispatch_not_accepted 是 reconciler 对「容器 rejected tombstone」
   // 铸的精确码(MIN2),与 dispatch_lost 同免单文案。
+  if (normalized === "prompt_privacy_unavailable") {
+    return { code: normalized, fixedMessage: true, title: ERROR_LABELS.prompt_privacy_unavailable,
+      message: PROMPT_PRIVACY_MESSAGE, waived: true };
+  }
   const idleMinutes = parseIdleRecoveryPending(code);
   if (idleMinutes) {
     return { code: "idle_recovery_pending", fixedMessage: true, title: "正在整理长对话",

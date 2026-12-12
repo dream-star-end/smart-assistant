@@ -32,3 +32,19 @@ export function parsePromptPrivacySupport(raw: unknown): PromptPrivacySupport | 
   if (Object.keys(p).sort().join(',') !== 'state,version' || p.version !== 1 || typeof p.state !== 'string' || !['ready', 'upgrade_required', 'unknown'].includes(p.state)) return null
   return { version: 1, state: p.state as PromptPrivacySupport['state'] }
 }
+
+/** Ephemeral proof, bound to this authenticated admission only. Never a prompt or a stored preference. */
+export interface TurnPromptProof {
+  scope: string
+  privacy: string | false
+  /** null = unavailable; unlike false it must not restart a warm runner. */
+  intelligentUi: string | false | null
+}
+export const TURN_PROMPT_SCOPE_HEADER = 'x-oc-turn-prompt-scope'
+export function parseTurnPromptProof(raw: unknown, scope: string): TurnPromptProof | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const p = raw as Record<string, unknown>
+  const valid = (v: unknown): v is string | false => v === false || (typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))
+  if (p.scope !== scope || !valid(p.privacy) || (p.intelligentUi !== null && !valid(p.intelligentUi))) return undefined
+  return { scope, privacy: p.privacy, intelligentUi: p.intelligentUi }
+}

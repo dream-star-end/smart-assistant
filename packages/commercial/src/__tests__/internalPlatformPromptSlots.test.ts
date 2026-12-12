@@ -847,3 +847,53 @@ describe('minimal prompt privacy metadata', () => {
     assert.doesNotMatch(res.body, /fixture-private-profile/)
   })
 })
+
+test('privacy-only skips optional providers, enforces identity/scope and rejects a failed preferences read', async () => {
+  const { repo, auth, id } = setupValidIdentity()
+  const seen: string[] = []
+  let optionalReads = 0
+  let unavailable = false
+  const handler = makePlatformPromptSlotsHandler({
+    identityRepo: repo, pricingCache: makePricing([]),
+    readLiteratureSkillConfig: async () => { optionalReads++; return litDisabled },
+    resolveIntelligentUi: async () => { optionalReads++; return { name: 'INTELLIGENT_UI', content: 'excluded' } },
+    readPreferences: async uid => {
+      seen.push(String(uid))
+      if (unavailable) throw new Error('fixture-private-profile')
+      return { prefs: { system_assistant_profile: { enabled: true, nickname: '小林', sessionId: 'scope-a' } }, updated_at: '2000-01-01T00:00:00Z' }
+    },
+  })
+  const read = async (sid: string, authorization = auth) => {
+    const res = makeRes()
+    await handler(makeReq({ authorization, url: PLATFORM_PROMPT_SLOTS_PATH + '?privacyOnly=1&uid=999&sessionId=' + sid }), res, { hostUuid: HOST, boundIp: IP })
+    return res
+  }
+  assert.equal((await read('scope-a', 'Bearer invalid')).statusCode, 401)
+  assert.deepEqual(seen, [])
+  assert.deepEqual(parseBody((await read('scope-a')).body), { slots: [], promptPolicy: { schemaVersion: 1, profile: { nickname: '小林', sessionId: 'scope-a' } } })
+  assert.equal(parseBody((await read('scope-b')).body).promptPolicy.profile, null)
+  unavailable = true
+  const failed = await read('scope-a')
+  assert.equal(failed.statusCode, 503)
+  assert.doesNotMatch(failed.body, /fixture-private-profile|小林/)
+  assert.deepEqual(seen, Array(3).fill(String(id.userId)))
+  assert.equal(optionalReads, 0)
+})
+
+test('cold prompt renders UI and scoped policy from one preferences read per request', async () => {
+  const { repo, auth } = setupValidIdentity()
+  let reads = 0
+  const handler = makePlatformPromptSlotsHandler({
+    identityRepo: repo, pricingCache: makePricing([]), readLiteratureSkillConfig: async () => litDisabled,
+    readPreferences: async () => {
+      reads++
+      return { prefs: { intelligent_ui: true, system_assistant_profile: { enabled: reads === 1, nickname: '小林', sessionId: 'a' } }, updated_at: '2000-01-01T00:00:00Z' }
+    },
+  })
+  for (const expected of [1, 2]) {
+    const res = makeRes()
+    await handler(makeReq({ authorization: auth, url: PLATFORM_PROMPT_SLOTS_PATH + '?sessionId=a' }), res, { hostUuid: HOST, boundIp: IP })
+    assert.equal(reads, expected)
+    assert.equal(parseBody(res.body).promptPolicy.profile?.nickname, expected === 1 ? '小林' : undefined)
+  }
+})
