@@ -68,7 +68,10 @@ const HARD_CALLED_MUTATORS = [
 ].sort()
 
 /** duck-typed 面:缺方法 = 静默跳过 = 用户拿到错模型/错工具集的回答。 */
+const ROUTE_MUTATORS = [...readFileSync(new URL('../engine/routeOverrides.ts', import.meta.url), 'utf8')
+  .matchAll(/runner\.(set[A-Za-z]+Route)\?\.\(/g)].map(m => m[1]!)
 const DUCK_TYPED_MUTATORS = [
+  ...ROUTE_MUTATORS,
   ...new Set(
     [...sessionManagerSource.matchAll(/\(session\.runner as any\)\.(set[A-Za-z0-9]*)/g)].map(
       (m) => m[1]!,
@@ -174,8 +177,9 @@ describe('runner mandatory-mutator parity — 权威源有效性', () => {
           '本门会静默变空,请修正正则(或把调用收口到显式清单后改为 import)',
       )
     }
+    assert.deepEqual(ROUTE_MUTATORS, ['setCodexRoute', 'setGrokRoute', 'setZcodeRoute', 'setAntigravityRoute'])
     assert.ok(
-      DUCK_TYPED_MUTATORS.length > 0,
+      DUCK_TYPED_MUTATORS.length > ROUTE_MUTATORS.length,
       'duck-typed(as any)mutator 提取结果为空 —— 锚点已失效',
     )
   })

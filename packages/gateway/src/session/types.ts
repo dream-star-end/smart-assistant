@@ -14,13 +14,10 @@ import type {
 import type { AgentDef, FrozenProjectContext } from '@openclaude/storage'
 import type { AdvisorConsultExecution } from '../advisorMode.js'
 import type { CrossPoolMigrationGrant } from '../cc5SessionBackend.js'
-import type { AntigravityRouteOverride } from '../engine/antigravityAdapter.js'
 import type { AntigravitySwarmCompactionContext } from '../engine/antigravitySwarmDirective.js'
-import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
 import type { AutomaticRetryState, CollabAgentPolicy, EnginePermissionMode } from '../engine/engineAdapter.js'
 import type { DurableRuntimeEvent, SessionStreamEvent } from '../engine/engineEvents.js'
-import type { GrokRouteOverride } from '../engine/grokAdapter.js'
-import type { ZcodeRouteOverride } from '../engine/zcodeAdapter.js'
+import type { EngineRouteOverrides } from '../engine/routeOverrides.js'
 import type { RunContextDescriptor } from '../runContextPersist.js'
 import type { TurnModelAuthority, UsageAttributionTag } from '../subprocessRunner.js'
 
@@ -193,14 +190,10 @@ export interface GetOrCreateOpts {
   permissionMode?: EnginePermissionMode
 }
 
-export interface SubmitOpts {
+export interface SubmitOpts extends EngineRouteOverrides {
   historicalMessages?: unknown[]
-  codexRoute?: CodexProviderConfigOverride | null
-  grokRoute?: GrokRouteOverride | null
   grokExecutionDescriptor?: GrokExecutionDescriptor
   resetNativeSession?: boolean
-  zcodeRoute?: ZcodeRouteOverride | null
-  antigravityRoute?: AntigravityRouteOverride | null
   antigravitySwarmCompaction?: AntigravitySwarmCompactionContext
   serviceTier?: ServiceTier | null
   platformGoal?: GoalStateSnapshot | null

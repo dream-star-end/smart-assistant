@@ -63,6 +63,7 @@ export type FinalizeTxInput = {
   request: LosslessTurnTapeFinalizeRequest;
   billingUserId: bigint | null;
   recoveryLockHint: TurnTapeRecoveryLinkRow | null;
+  materializationLease?: import("./types.js").LosslessFinalizeOptions["materializationLease"];
   phaseA: LosslessTurnTapeFinalizeResult | null;
   prepared: PreparedLosslessTurnTape | null;
   preparedModelRecordCount: number;
@@ -579,6 +580,19 @@ async function acquireFinalizeTxTarget(
   const loaded = await loadAndValidateFinalizeTapes(client, userId, request, recoveryLink, deps);
   if (!loaded) return { kind: "early", outcome: emptyFinalizeOutcome({ applied: "incomplete" }) };
   const { tape, recoverySourceTape } = loaded;
+  // Lock order: tape then job, like failOrRequeueMaterializationJob. A zero-batch
+  // retry also needs fencing, and a heartbeat alone leaves a publish race.
+  if (input.materializationLease) {
+    const lease = input.materializationLease;
+    const held = await client.query(
+      `SELECT 1 FROM turn_tape_materialization_jobs
+        WHERE job_id=$1 AND lease_owner=$2 AND lease_epoch=$3 AND status='leased'
+          AND session_id=$4 AND user_id=$5 AND tape_id=$6 AND lease_until > clock_timestamp()
+        FOR UPDATE`,
+      [lease.jobId, lease.leaseOwner, lease.leaseEpoch, request.sessionId, userId, request.tapeId],
+    );
+    if (held.rowCount !== 1) throw new Error("materialization lease lost before publication");
+  }
   if (tape.finalized_at !== null) {
     const replay = await handleAlreadyFinalizedTapeReplay(
       client,

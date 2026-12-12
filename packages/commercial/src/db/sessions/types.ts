@@ -128,6 +128,13 @@ export type LosslessTurnTapeFinalizeResult =
     }
   | { applied: "session_not_found" | "session_deleted" | "incomplete" };
 
+/** In-process only. Never deserialize callbacks or ownership from the HTTP request. */
+export interface LosslessFinalizeOptions {
+  materialize?: boolean;
+  afterStageBatch?: () => Promise<void> | void;
+  materializationLease?: Pick<import("../turnTapeJobs.js").MaterializationJob, "jobId" | "leaseOwner" | "leaseEpoch">;
+}
+
 export interface LosslessTurnTapeStorage {
   commitVisibleLosslessTurnTape?(
     userId: string,
@@ -142,7 +149,7 @@ export interface LosslessTurnTapeStorage {
   finalizeLosslessTurnTape(
     userId: string,
     request: LosslessTurnTapeFinalizeRequest,
-    options?: { materialize?: boolean },
+    options?: LosslessFinalizeOptions,
   ): Promise<LosslessTurnTapeFinalizeResult>;
 }
 

@@ -24,6 +24,7 @@ export interface TraceEvent {
   level?: 'error' | 'warn' | 'info'
   ids: Record<string, string>
   message?: string
+  timing?: ContainerStage
   /** A diagnostic code (e.g. user cancellation), rather than a failure. */
   isFailure?: boolean
   /** a run of identical consecutive events collapsed into this one (collapseRuns) */
@@ -219,11 +220,49 @@ export function eventFromLogLine(source: Source, line: string): TraceEvent | nul
   return eventFromLogRecord(source, o)
 }
 
+const PIPELINE_STAGES = new Set([
+  'submit_lock_acquired', 'memory_barrier_acquired', 'runner_config_ready', 'context_ready',
+])
+const ENGINE_STAGES = new Set([
+  'preheat_wait', 'preheat_done', 'route_validated', 'context_start', 'context_ready',
+  'slot_wait', 'slot_ready', 'process_cold', 'process_reused', 'process_ready', 'spawn_requested',
+  'spawned', 'prompt_requested', 'prompt_response', 'first_rpc_event', 'first_message_update',
+  'first_stdout', 'cli_init_received', 'first_thinking', 'first_text', 'first_displayable', 'pre_output_fallback',
+])
+
+interface ContainerStage {
+  stage: string
+  elapsedMs: number
+  attemptNo: number
+  engineAttempt?: number
+  generation?: number
+  engine: 'pi' | 'antigravity'
+}
+
+function positiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+/** Only expose vetted stage names and numeric durations. No trace-only inference:
+ * a retry can reuse a trace. The two clocks start at different boundaries. */
+function containerStage(o: Record<string, unknown>): ContainerStage | undefined {
+  const { engine, stage, elapsedMs, attemptNo, dispatchId, engineAttempt, generation } = o
+  if ((engine !== 'pi' && engine !== 'antigravity') || typeof stage !== 'string' ||
+      typeof dispatchId !== 'string' || !dispatchId || !positiveInt(attemptNo) ||
+      typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs < 0) return
+  if (o.msg === 'turn_pipeline_timing' && PIPELINE_STAGES.has(stage))
+    return { engine, stage, elapsedMs, attemptNo }
+  if (o.msg === 'engine_turn_timing' && ENGINE_STAGES.has(stage) &&
+      positiveInt(engineAttempt) && positiveInt(generation))
+    return { engine, stage, elapsedMs, attemptNo, engineAttempt, generation }
+}
+
 /** Reuse a parsed record during full-file scans (timestamps require parsing every JSON line). */
 export function eventFromLogRecord(source: Source, o: Record<string, unknown>): TraceEvent | null {
   if (!o || typeof o !== 'object') return null
   const at = typeof o.ts === 'string' ? toIso(o.ts) : undefined
   if (!at) return null
+  const timing = source === 'container-log' ? containerStage(o) : undefined
   const lvl = typeof o.level === 'string' ? o.level.toLowerCase() : 'info'
   const level = lvl === 'error' || lvl === 'fatal' ? 'error' : lvl === 'warn' ? 'warn' : 'info'
   const codeRaw = o.errorCode ?? o.code ?? o.failureCode ?? o.failure_code
@@ -244,6 +283,7 @@ export function eventFromLogRecord(source: Source, o: Record<string, unknown>): 
     at,
     source,
     event: typeof o.msg === 'string' ? o.msg : 'log',
+    ...(timing ? { timing } : {}),
     code: typeof codeRaw === 'string' ? codeRaw : undefined,
     level,
     ids,
@@ -319,6 +359,7 @@ export function collapseRuns(events: TraceEvent[]): TraceEvent[] {
       prev &&
       prev.source === e.source &&
       prev.event === e.event &&
+      !prev.timing && !e.timing &&
       prev.code === e.code &&
       prev.level === e.level &&
       prev.isFailure === e.isFailure &&

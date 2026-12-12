@@ -10,6 +10,7 @@
  *   - buildCodexEnv(env scrub —— 防 OpenClaude/Anthropic 凭证泄给 codex 进程)
  * 闭包只依赖 node 内建 + logger,与旧文件逐行为一致;exec 路径其余代码不进树。
  */
+import type { CodexProviderConfigOverride } from './routeOverrides.js'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import {
@@ -245,20 +246,7 @@ function envFlagDefaultTrue(value: string | undefined): boolean {
  * injected per spawn via `-c` overrides so user-writable config.toml cannot
  * accidentally route platform Codex traffic back to api.openai.com.
  */
-export interface CodexProviderConfigOverride {
-  modelProvider?: string
-  baseUrl?: string
-  providerName?: string | null
-  wireApi?: string | null
-  preferredAuthMethod?: string | null
-  disableResponseStorage?: boolean | null
-  /** v5 official_oauth relay override(方案 A2):true → 追加
-   *  `-c model_providers.<id>.requires_openai_auth=true`,让 codex CLI 对自定义
-   *  provider 仍走 auth.json 的 ChatGPT token(Authorization 发到容器 loopback
-   *  relay,由 master egress 强制代理转发)。仅 override 路径支持 —— env
-   *  OC_CODEX_* 六键属 api_relay 遗产(v5 部署已删),不为它新增第七键。 */
-  requiresOpenaiAuth?: boolean | null
-}
+export type { CodexProviderConfigOverride } from './routeOverrides.js'
 
 export function buildCodexProviderConfigArgs(
   env: NodeJS.ProcessEnv = process.env,

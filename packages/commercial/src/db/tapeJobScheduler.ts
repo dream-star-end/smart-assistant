@@ -49,7 +49,7 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
     console.error("[tapeJobScheduler] tick failed", err);
   });
   let stopped = false;
-  let inFlight: Promise<void> = Promise.resolve();
+  let inFlight: Promise<void> | null = null;
   const enqueue = deps._deps?.enqueueAlert ?? enqueueAlert;
   const now = deps._deps?.now ?? Date.now;
   let nextAlertScanAt = 0;
@@ -134,6 +134,7 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
         onError(err);
       }
     }
+    if (stopped) return; // drain claimed work, but do not start a new claim during shutdown
     const settleJobs = await claimDueSettlementJobs(deps.pool, { ownerId, limit: 4 });
     for (const job of settleJobs) {
       try {
@@ -160,18 +161,20 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
     }
   }
 
+  // Coalesce timer and manual wakeups during slow batches: no unbounded
+  // promise chain, and no burst of stale claims after a stall.
+  function runNow(): Promise<void> {
+    if (stopped) return Promise.resolve();
+    if (!inFlight) {
+      inFlight = Promise.resolve()
+        .then(() => stopped ? undefined : runOneTick())
+        .finally(() => { inFlight = null; });
+    }
+    return inFlight;
+  }
+
   function scheduleTick(): void {
-    if (stopped) return;
-    inFlight = inFlight
-      .catch(() => undefined)
-      .then(async () => {
-        if (stopped) return;
-        try {
-          await runOneTick();
-        } catch (err) {
-          onError(err);
-        }
-      });
+    if (!stopped && !inFlight) void runNow().catch(onError);
   }
 
   const timer = setInterval(scheduleTick, interval);
@@ -182,11 +185,8 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await inFlight.catch(() => undefined);
+      await inFlight?.catch(() => undefined);
     },
-    async runNow() {
-      inFlight = inFlight.catch(() => undefined).then(runOneTick);
-      await inFlight;
-    },
+    runNow,
   };
 }

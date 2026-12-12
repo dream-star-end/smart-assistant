@@ -119,6 +119,8 @@ import type {
   SubmitOpts,
   TurnUserInput,
 } from './session/types.js'
+import { dispatchTimingFields, PassiveStageTiming } from './passiveStageTiming.js'
+import { applyEngineRoutes } from './engine/routeOverrides.js'
 import {
   applyRuntimeIdentityAdmission,
   applySubmitTurnFlags,
@@ -400,19 +402,6 @@ async function resolveIdleRecoveryUnderLock(
   session._boxContextOwner = typeof execDesc?.contextOwner === 'string' ? execDesc.contextOwner : undefined
 }
 
-function applyRunnerRouteOverrides(session: AgentSession, opts: SubmitOpts | undefined): void {
-  const maybeSetCodexRoute = (session.runner as any).setCodexRoute
-  if (typeof maybeSetCodexRoute === 'function') maybeSetCodexRoute.call(session.runner, opts?.codexRoute ?? null)
-  const maybeSetGrokRoute = (session.runner as any).setGrokRoute
-  if (typeof maybeSetGrokRoute === 'function') maybeSetGrokRoute.call(session.runner, opts?.grokRoute ?? null)
-  const maybeSetZcodeRoute = (session.runner as any).setZcodeRoute
-  if (typeof maybeSetZcodeRoute === 'function') maybeSetZcodeRoute.call(session.runner, opts?.zcodeRoute ?? null)
-  const maybeSetAntigravityRoute = (session.runner as any).setAntigravityRoute
-  if (typeof maybeSetAntigravityRoute === 'function') {
-    maybeSetAntigravityRoute.call(session.runner, opts?.antigravityRoute ?? null)
-  }
-}
-
 function applyRunnerServiceTier(
   session: AgentSession,
   opts: SubmitOpts | undefined,
@@ -502,7 +491,7 @@ async function syncRunnerConfigBeforeTurn(args: {
     }),
     checkIui ? getDesiredIntelligentUi(session.sessionKey).catch(() => undefined) : Promise.resolve(undefined),
   ])
-  applyRunnerRouteOverrides(session, opts)
+  applyEngineRoutes(session.runner, opts)
   const prevEffort = session.runner.effortLevel
   const prevModel = session.runner.model
   const desiredEffort = effortLevel === null ? undefined : effortLevel
@@ -599,7 +588,10 @@ export async function submit(
   legacyOpts?: SubmitOpts,
 ): Promise<void> {
   const opts = optsArg ?? legacyOpts
-  const submitStartedAt = performance.now()
+  const pipeline = new PassiveStageTiming(
+    { engine: session.runner.engineId, traceId, ...dispatchTimingFields(opts?.dispatchContext) },
+    fields => log.info('turn_pipeline_timing', { ...fields }),
+  )
   if (shouldRefreshSessionIdentity(session, opts)) {
     session = await this.getOrCreate(buildIdentityRefreshOpts(session, model, opts))
   }
@@ -642,7 +634,7 @@ export async function submit(
     if (shouldBeginIdleWait(session, opts, model)) closeIdleWait = beginIdleWait(session, onEvent)
     await prev
     applySubmitTurnFlags(session, opts, onEvent)
-    log.info('turn_pipeline_timing', { traceId, stage: 'submit_lock_acquired', elapsedMs: performance.now() - submitStartedAt })
+    pipeline.once('submit_lock_acquired')
     await resolveIdleRecoveryUnderLock(this, session, opts, closeIdleWait, model)
     // Run cancel-check and read-only identity resolution in parallel; cancel short-circuits
     // immediately with zero mutation or runner-restart side effects.
@@ -670,7 +662,7 @@ export async function submit(
           totalBudgetMs: 60_000, perAttemptMs: 5_000, retryDelayMs: 100,
         })
       }
-      log.info('turn_pipeline_timing', { traceId, stage: 'memory_barrier_acquired', elapsedMs: performance.now() - submitStartedAt })
+      pipeline.once('memory_barrier_acquired')
     })()
     const parentMemoryPolicyPromise = session.parentSessionKey
       ? readMemoryTurnPolicy(session.parentSessionKey)
@@ -692,6 +684,7 @@ export async function submit(
       parentMemoryPolicyPromise,
       initialTurnsPromise,
     ])
+    pipeline.once('runner_config_ready')
     session.turnChatProjectId = Object.prototype.hasOwnProperty.call(opts ?? {}, 'turnChatProjectId') ? opts?.turnChatProjectId : undefined
     session.lastUsedAt = Date.now()
     session.toolUseIdToName.clear()
@@ -733,7 +726,7 @@ export async function submit(
     assertSessionCurrent()
     closeHelpLogical = getSystemHelpRelay(this)?.begin(session, opts?.systemHelpBootstrap)
     const watchdog = createTurnLivenessWatchdog({ session, logicalTurnAbort, pickIdleTimeoutMs })
-    log.info('turn_pipeline_timing', { traceId, stage: 'context_ready', elapsedMs: performance.now() - submitStartedAt })
+    pipeline.once('context_ready')
     beginTurnOverflowContext(session, userTextOrBlocks, pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
     const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
     logicalTurnRun = this.runOneTurnWithRetry(

@@ -4,6 +4,7 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/piAdapter.test.ts
  */
 import * as assert from 'node:assert/strict'
+import { getEngineCapabilities } from '../engine/engineAdapter.js'
 import {
   chmodSync,
   existsSync,
@@ -729,6 +730,9 @@ describe('PiAdapter & piPlatform', () => {
       const reqId = 'a'.repeat(32)
       const turn = adapter.submitTurn({
         input: 'Run echo hi and greet me',
+        traceId: 'pi-timing',
+        timingDispatch: { dispatchId: 'pi-trace-dispatch', attemptNo: 2 },
+        engineAttempt: 3,
         requestId: reqId,
         assistantMessageId: 'asst-1',
         thinkingMessageId: 'think-1',
@@ -740,6 +744,8 @@ describe('PiAdapter & piPlatform', () => {
       await turn.submitted
       const summary = await turn.summary
 
+      assert.equal(adapter.capabilities, getEngineCapabilities('pi'))
+      assert.ok(Object.isFrozen(adapter.capabilities))
       assert.ok(summary, 'summary should resolve')
       assert.equal(summary.isError, false)
       assert.equal(summary.assistantText, 'Hello from Pi!')

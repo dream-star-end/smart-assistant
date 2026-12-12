@@ -1,6 +1,7 @@
 /**
  * Shared types, constants, and pure helpers for AntigravityAdapter submodules (OCV5-928).
  */
+import type { AntigravityRouteOverride } from '../routeOverrides.js'
 import type { ChildProcessByStdio } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
 import {
@@ -43,14 +44,7 @@ export interface AntigravityDeliveryDependencies {
   }
 }
 
-export interface AntigravityRouteOverride {
-  baseUrl: string
-  routeToken: string
-  /** openid/userinfo-only Google token for the CLI token file. */
-  accessToken: string
-  accessTokenExpiresAt: string
-  idToken?: string
-}
+export type { AntigravityRouteOverride } from '../routeOverrides.js'
 
 export type AntigravityTimingTestHooks = {
   keepaliveMs?: number

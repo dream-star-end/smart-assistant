@@ -29,6 +29,7 @@ import {
 import {
   TurnTapeRecoveryLockUpgrade,
   type LosslessTurnTapeFinalizeResult,
+  type LosslessFinalizeOptions,
   type PgSessionsBackendOptions,
   type PreparedLosslessTurnTape,
 } from "./types.js";
@@ -47,6 +48,7 @@ async function prepareAndStageForFinalize(
   userId: string,
   request: LosslessTurnTapeFinalizeRequest,
   phaseA: LosslessTurnTapeFinalizeResult | null,
+  afterStageBatch?: LosslessFinalizeOptions["afterStageBatch"],
 ): Promise<PreparedStageOutcome> {
   let releaseAdmission: (() => void) | null = acquireFinalizeMemoryAdmission(request.totalBytes);
   try {
@@ -72,7 +74,7 @@ async function prepareAndStageForFinalize(
     }
     const preparedModelRecordCount = preparedModelSidecarManifest(prepared).length;
     await backfillEmptyVisibleHeadFromPrepared(ctx.pool, userId, request, prepared);
-    await _stagePreparedLosslessTurnRecords(ctx.pool, userId, request, prepared);
+    await _stagePreparedLosslessTurnRecords(ctx.pool, userId, request, prepared, afterStageBatch);
     return { kind: "ready", prepared, preparedModelRecordCount, releaseAdmission };
   } catch (err) {
     releaseAdmission?.();
@@ -100,6 +102,7 @@ async function executeFinalizeTxWithLockUpgrade(
     userId: string;
     request: LosslessTurnTapeFinalizeRequest;
     billingUserId: bigint | null;
+    materializationLease?: LosslessFinalizeOptions["materializationLease"];
     phaseA: LosslessTurnTapeFinalizeResult | null;
     prepared: PreparedLosslessTurnTape | null;
     preparedModelRecordCount: number;
@@ -118,6 +121,7 @@ async function executeFinalizeTxWithLockUpgrade(
           userId: input.userId,
           request: input.request,
           billingUserId: input.billingUserId,
+          materializationLease: input.materializationLease,
           recoveryLockHint,
           phaseA: input.phaseA,
           prepared: input.prepared,
@@ -190,7 +194,7 @@ async function runFinalizeLosslessTurnTape(
   ctx: PgSessionsCtx,
   userId: string,
   request: LosslessTurnTapeFinalizeRequest,
-  finalizeOptions?: { materialize?: boolean },
+  finalizeOptions?: LosslessFinalizeOptions,
 ): Promise<LosslessTurnTapeFinalizeResult> {
   // Personal/test namespaces also use this backend in some deployments,
   // but only `c:<uid>` sessions participate in commercial settlement.
@@ -234,7 +238,7 @@ async function runFinalizeLosslessTurnTape(
   let preparedModelRecordCount = 0;
   let releaseAdmission: (() => void) | null = null;
   if (readyForPreparation) {
-    const staged = await prepareAndStageForFinalize(ctx, userId, request, phaseA);
+    const staged = await prepareAndStageForFinalize(ctx, userId, request, phaseA, finalizeOptions?.afterStageBatch);
     if (staged.kind === "early") return staged.result;
     prepared = staged.prepared;
     preparedModelRecordCount = staged.preparedModelRecordCount;
@@ -247,6 +251,7 @@ async function runFinalizeLosslessTurnTape(
       userId,
       request,
       billingUserId,
+      materializationLease: finalizeOptions?.materializationLease,
       phaseA,
       prepared,
       preparedModelRecordCount,
@@ -262,14 +267,19 @@ export function createPgTurnTapeFinalizeStore(ctx: PgSessionsCtx): {
   finalizeLosslessTurnTape(
     userId: string,
     request: LosslessTurnTapeFinalizeRequest,
-    finalizeOptions?: { materialize?: boolean },
+    finalizeOptions?: LosslessFinalizeOptions,
   ): Promise<LosslessTurnTapeFinalizeResult>;
 } {
   return {
     async finalizeLosslessTurnTape(userId, request, finalizeOptions) {
+      const run = () => runFinalizeLosslessTurnTape(ctx, userId, request, finalizeOptions);
+      // A callback belongs to one invocation. Even a replacement owner of the
+      // same tape must never inherit a stalled owner's result or heartbeat.
+      if (finalizeOptions?.afterStageBatch || finalizeOptions?.materializationLease) return run();
+      const mode = finalizeOptions?.materialize === false ? "visible" : "full";
       const flight = ctx.finalizeSingleflight(
-        _losslessFinalizeSingleflightKey(userId, request),
-        () => runFinalizeLosslessTurnTape(ctx, userId, request, finalizeOptions),
+        mode + ":" + _losslessFinalizeSingleflightKey(userId, request),
+        run,
       );
       const completed = await flight.promise;
       return flight.shared && completed.applied === "finalized"

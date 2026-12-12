@@ -4,7 +4,6 @@
  * Thin EngineAdapter facade composing `PiRpcProcess` (JSONL RPC subprocess with strict
  * LF framing), `piProtocol.ts` (session event translation & settlement), and `piPlatform.ts`.
  */
-import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import {
   DEFAULT_PI_ENGINE_MODEL,
@@ -21,7 +20,7 @@ import { persistRunContextSnapshot } from '../runContextPersist.js'
 import {
   observeForcedUnattendedPermissionMode,
   type EngineAdapter,
-  type EngineCapabilities,
+  getEngineCapabilities,
   type EngineTurnRun,
   type NativeModelHandoffArtifact,
   type PermissionModeDegradationNotice,
@@ -58,6 +57,7 @@ import {
 import { finishPiTurnError, finishPiTurnSuccess, handlePiSessionEvent } from './piProtocol.js'
 import { PiRpcProcess } from './piRpcProcess.js'
 import { type EngineCreateOpts, registerEngine } from './registry.js'
+import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
 
 export { extractPiPromptInput, normalizePiEffort, type PiImageContent }
 
@@ -76,22 +76,7 @@ export interface PiPreheatOptions {
 
 export class PiAdapter extends EventEmitter implements EngineAdapter {
   readonly engineId = 'pi'
-  readonly capabilities: EngineCapabilities = {
-    billingMode: 'external',
-    supportsEffort: true,
-    resumeKind: 'pi-session',
-    needsServerRequestId: true,
-    historyMode: 'native-resume',
-    permissionModel: 'forced-unattended',
-    emitsCallUsage: true,
-    emitsToolInputDeltas: true,
-    supportsNativeCompact: true,
-    nativeCompactMode: 'rpc_handoff',
-    multimodalInput: 'native',
-    supportsAdvisor: false,
-    promptSlotProfile: 'pi',
-    supportsLiteratureSlot: true,
-  }
+  readonly capabilities = getEngineCapabilities(this.engineId)!
 
   private readonly opts: EngineCreateOpts
   private currentModel: string | undefined
@@ -147,6 +132,10 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       onEvent: (type, record) => {
         const ctx = this.active
         if (!ctx || ctx.terminal || ctx.abandoned) return
+        if (ctx.promptDispatched) {
+          ctx.timing.once('first_rpc_event')
+          if (type === 'message_update') ctx.timing.once('first_message_update')
+        }
         handlePiSessionEvent(ctx, type, record, this.settlementHost)
       },
       onParseError: (payload) => this.emit('parse_error', payload),
@@ -237,10 +226,8 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     })
 
     const platformContext = platform.content || ''
-    const contextHash = createHash('sha256')
-      .update(platformContext, 'utf8')
-      .digest('hex')
-      .slice(0, 16)
+    // buildPromptContext already hashes these exact UTF-8 bytes.
+    const contextHash = platform.contentSha256.slice(0, 16)
     const desiredFingerprint = [provider, upstreamModel, effort ?? '', cwd, contextHash].join('|')
 
     return {
@@ -313,8 +300,17 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       isFinalized: () =>
         Boolean(ctxRef && (ctxRef.terminal || ctxRef.abandoned || this.active !== ctxRef)),
     })
+    const timing = startTurnTiming('pi', params, this.currentModel, this.opts.sessionKey,
+      fields => log.info('engine_turn_timing', { ...fields }))
     const ctx: PiTurnContext = {
-      params,
+      timing,
+      params: {
+        ...params,
+        onEvent(event) {
+          markFirstDisplayable(timing, event)
+          params.onEvent(event)
+        },
+      },
       startedAt: Date.now(),
       turnSeq: ++this.turnSeq,
       assistantText: '',
@@ -542,11 +538,15 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
 
   private async dispatchTurn(ctx: PiTurnContext): Promise<void> {
     if (this.preheatInFlight) {
+      ctx.timing.once('preheat_wait')
       await this.preheatInFlight.catch(() => {})
+      ctx.timing.once('preheat_done')
     }
     if (this.settleIfInterrupted(ctx)) return
 
+    ctx.timing.once('context_start')
     const launch = await this.resolveLaunchContext()
+    ctx.timing.once('context_ready')
     if (this.settleIfInterrupted(ctx)) return
     await persistRunContextSnapshot({
       descriptor: this.opts.runContext,
@@ -559,6 +559,8 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     })
     if (this.settleIfInterrupted(ctx)) return
 
+    ctx.timing.once(this.rpc.isAlive && this.rpc.fingerprint === launch.desiredFingerprint
+      ? 'process_reused' : 'process_cold')
     const ready = await this.ensureSpawnedProcess({
       provider: launch.provider,
       upstreamModel: launch.upstreamModel,
@@ -578,14 +580,17 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       return
     }
 
+    ctx.timing.once('process_ready')
     const { message, images } = extractPiPromptInput(ctx.params.input, this.platformGoal)
     ctx.promptDispatched = true
+    ctx.timing.once('prompt_requested')
     const promptResp = await this.rpc.sendCommand(
       { type: 'prompt', message, ...(images.length > 0 ? { images } : {}) },
       envMs('OC_PI_PROMPT_ACK_TIMEOUT_MS', 30_000),
     )
     if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
 
+    ctx.timing.once('prompt_response')
     if (promptResp.success === false) {
       if (this.settleIfInterrupted(ctx)) return
       const errMsg =

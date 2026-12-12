@@ -362,6 +362,8 @@ export async function dispatchAntigravityTurnProcess(params: {
   const spawnSingleTurnFallback = (fallbackReason?: string): void => {
     if (ctx.terminal || ctx.abandoned) return
     if (fallbackReason) {
+      ctx.timing.once('pre_output_fallback')
+      ctx.timing = ctx.timing.fork(2)
       log.info('antigravity_single_turn_fallback_spawn', {
         sessionKey: host.opts.sessionKey,
         traceId: ctx.params.traceId,
@@ -378,6 +380,7 @@ export async function dispatchAntigravityTurnProcess(params: {
       ensureToolBackfiller(ctx)?.captureStartOffset()
     }
     const env = host.buildTurnSpawnEnv(activeProj, route.baseUrl, readOnly, hermeticNoTools, ctx.turnReapTag)
+    ctx.timing.once('process_cold')
     spawnAntigravityChild(ctx, { bin, args, env, cwd, line }, host.lifecycleHost)
   }
 

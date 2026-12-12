@@ -5,6 +5,10 @@ export interface StageIdentity {
   sessionKey?: string
   model?: string
   generation?: number
+  /** Master dispatch attempt and the independent in-process retry ordinal. */
+  dispatchId?: string
+  attemptNo?: number
+  engineAttempt?: number
 }
 
 export class PassiveStageTiming {
@@ -29,4 +33,12 @@ export class PassiveStageTiming {
       // Observability must not alter engine execution, stream delivery or billing.
     }
   }
+}
+
+/** Never spread a session dispatch: it also carries user and message identity. */
+export function dispatchTimingFields(
+  dispatch?: { dispatchId: string; attemptNo: number },
+): Pick<StageIdentity, 'dispatchId' | 'attemptNo'> {
+  if (!dispatch?.dispatchId || !Number.isSafeInteger(dispatch.attemptNo) || dispatch.attemptNo < 1) return {}
+  return { dispatchId: dispatch.dispatchId, attemptNo: dispatch.attemptNo }
 }

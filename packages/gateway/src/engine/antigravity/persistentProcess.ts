@@ -589,11 +589,13 @@ export class AntigravityPersistentProcess {
       ensureToolBackfiller(ctx)?.captureStartOffset()
     }
 
+    ctx.timing.once(isReusedTurn ? 'process_reused' : 'process_cold')
     ctx.timing.once('spawn_requested')
     ctx.timing.once('spawned')
     ensureAntigravityKeepalive(ctx, opts.host)
 
     try {
+      ctx.timing.once('prompt_requested')
       this.proc.stdin.write(opts.line)
     } catch (err) {
       if (isReusedTurn) {

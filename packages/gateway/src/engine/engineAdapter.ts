@@ -20,6 +20,7 @@ import type { GrokExecutionDescriptor, ServiceTier } from '@openclaude/protocol'
  * 硬约束:底座原生消息形状(CCB stream-json SdkMessage、codex fake-SDK
  * RunnerMessage)只允许存在于各 adapter 内部,不得跨出 engine/ 模块。
  */
+import type { EngineRouteSetters } from './routeOverrides.js'
 import type { EventEmitter } from 'node:events'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { RemoteExecutionBackend, GoalStateSnapshot, JobTerminal, OutboundContentBlock } from '@openclaude/protocol'
@@ -409,6 +410,9 @@ export interface TurnParams {
   /** Trusted per-turn Grok admission; same generation as frozen billing price. */
   grokExecutionDescriptor?: GrokExecutionDescriptor
   traceId?: string
+  /** Correlation only. Not a route, authorization or billing input. */
+  timingDispatch?: Readonly<{ dispatchId: string; attemptNo: number }>
+  engineAttempt?: number
   /** V3 v7 — canonical assistant/thinking row id(见 sessionManager.runOneTurnWithRetry)。 */
   assistantMessageId?: string
   thinkingMessageId?: string
@@ -481,7 +485,7 @@ export interface EngineTurnRun {
  * (effort/model/toolsets/executionTarget/lastActivityAt/repoBinding),
  * M0 保持与 SubprocessRunner 同名同语义,后续底座各自实现或声明不支持。
  */
-export interface EngineAdapter extends EventEmitter {
+export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
   readonly executionBackend?: RemoteExecutionBackend
   readonly engineId: string // 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   readonly capabilities: EngineCapabilities

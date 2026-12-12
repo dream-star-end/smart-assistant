@@ -1,3 +1,4 @@
+import type { GrokRouteOverride } from './routeOverrides.js'
 import { freezeGrokExecutionDescriptor } from '@openclaude/protocol'
 import { isV3ContainerRuntime } from '../hostStaticProviders.js'
 import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
@@ -256,10 +257,7 @@ const EMPTY_SIGNALS: Readonly<PhantomSignals> = Object.freeze({
   apiState: 'unknown',
   skipReason: null,
 })
-export interface GrokRouteOverride {
-  baseUrl: string
-  routeToken: string
-}
+export type { GrokRouteOverride } from './routeOverrides.js'
 
 type GrokEvent = Record<string, unknown> & { type?: unknown }
 
