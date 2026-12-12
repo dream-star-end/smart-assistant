@@ -279,6 +279,23 @@
     "platform-auth-crypto"
    ]
   },
+  "adapters-gemini": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/gemini/**"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "allow": [
+    "platform-config",
+    "storage"
+   ],
+   "note": "Gemini platform key adapter"
+  },
   "adapters-openai": {
    "layer": "L2",
    "match": [
@@ -291,6 +308,7 @@
     "net"
    ],
    "allow": [
+    "adapters-gemini",
     "platform-config",
     "storage"
    ],

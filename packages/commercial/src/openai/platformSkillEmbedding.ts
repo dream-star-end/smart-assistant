@@ -1,9 +1,16 @@
 import { type EmbeddingProviderConfig, skillEmbeddingConfigFromEnv } from "@openclaude/storage";
 
+import { selectGeminiPlatformKey } from "../gemini/geminiPlatformKey.js";
 import { selectOpenAiPlatformKey } from "./openAiPlatformKey.js";
 
-/** Skill-embedding config, switched to text-embedding-3-large only when an OpenAI key exists. */
+/**
+ * Skill-embedding config: prefers Gemini gemini-embedding-2 (1536d), falls back
+ * to OpenAI text-embedding-3-large (1024d), then DashScope text-embedding-v4.
+ */
 export async function resolvePlatformSkillEmbeddingConfig(): Promise<EmbeddingProviderConfig> {
-  const openAiApiKey = await selectOpenAiPlatformKey("skill-embed");
-  return skillEmbeddingConfigFromEnv(process.env, { openAiApiKey });
+  const [geminiApiKey, openAiApiKey] = await Promise.all([
+    selectGeminiPlatformKey("skill-embed"),
+    selectOpenAiPlatformKey("skill-embed"),
+  ]);
+  return skillEmbeddingConfigFromEnv(process.env, { geminiApiKey, openAiApiKey });
 }

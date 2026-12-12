@@ -207,3 +207,84 @@ test('selectLocalSemanticFiles uses cosine-scale floors, not the q8 0.82 gate', 
   ])
   assert.deepEqual(belowFloor, [])
 })
+
+test('provider path dispatches Gemini asymmetrically (query vs document)', async () => {
+  const keys = [
+    LOCAL_SEMANTIC_ENV,
+    'EMBEDDING_PROVIDER',
+    'EMBEDDING_MODEL',
+    'EMBEDDING_DIMENSIONS',
+    'EMBEDDING_BASE_URL',
+    'EMBEDDING_API_KEY',
+    'EMBEDDING_BATCH_SIZE',
+  ] as const
+  const saved = new Map(keys.map((key) => [key, process.env[key]]))
+  const originalFetch = globalThis.fetch
+
+  const seen: Array<{ url: string; apiKey: string; body: Record<string, unknown> }> = []
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = String(url)
+    const headers = new Headers(init?.headers)
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    seen.push({
+      url: urlStr,
+      apiKey: headers.get('x-goog-api-key') ?? '',
+      body,
+    })
+    if (urlStr.endsWith(':embedContent')) {
+      return new Response(JSON.stringify({ embedding: { values: [1, 0] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const reqs = body.requests as Array<{ content: { parts: Array<{ text: string }> } }>
+    return new Response(
+      JSON.stringify({
+        embeddings: reqs.map((req) => {
+          const text = req.content.parts[0]?.text ?? ''
+          return { values: /语义|记忆/.test(text) ? [1, 0] : [0, 1] }
+        }),
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  process.env[LOCAL_SEMANTIC_ENV] = '1'
+  process.env.EMBEDDING_PROVIDER = 'gemini'
+  process.env.EMBEDDING_MODEL = 'gemini-embedding-2'
+  process.env.EMBEDDING_DIMENSIONS = '2'
+  process.env.EMBEDDING_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
+  process.env.EMBEDDING_API_KEY = 'AIzaSyFakeLocalSemantic'
+  process.env.EMBEDDING_BATCH_SIZE = '100'
+
+  try {
+    const result = await rankCoreMemoryLocally('记忆功能', docs())
+    assert.equal(result?.length, 1)
+    assert.equal(result?.[0]?.path, '/memory/semantic.md')
+    assert.equal(seen.length, 2)
+    assert.ok(seen.every((call) => call.apiKey === 'AIzaSyFakeLocalSemantic'))
+    const queryCall = seen.find((call) => call.url.endsWith(':embedContent'))
+    const docCall = seen.find((call) => call.url.endsWith(':batchEmbedContents'))
+    assert.ok(queryCall, 'expected single query call via :embedContent')
+    assert.ok(docCall, 'expected batched document call via :batchEmbedContents')
+    assert.deepEqual(queryCall.body, {
+      model: 'models/gemini-embedding-2',
+      content: { parts: [{ text: 'task: search result | query: 记忆功能' }] },
+      output_dimensionality: 2,
+    })
+    const docRequests = docCall.body.requests as Array<{
+      content: { parts: Array<{ text: string }> }
+    }>
+    assert.equal(docRequests.length, 2)
+    assert.ok(
+      docRequests.every((req) => req.content.parts[0]?.text.startsWith('title: none | text: ')),
+      'document chunks must carry Gemini document prefix',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+    for (const [key, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key)
+      else process.env[key] = value
+    }
+  }
+})

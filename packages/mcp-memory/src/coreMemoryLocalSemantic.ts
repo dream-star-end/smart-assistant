@@ -10,16 +10,19 @@
  *   OPENCLAUDE_CORE_MEMORY_LLM_RERANK=1      + OPENCLAUDE_CORE_MEMORY_LLM_*
  */
 import {
-  OpenAIEmbeddingProvider,
+  type EmbeddingKind,
+  type EmbeddingProvider,
   configFromEnv,
   cosineSim,
+  createEmbeddingProvider,
+  isEmbeddingAvailable,
 } from '@openclaude/storage'
 
-import {
-  type CoreMemoryChunk,
-  type CoreMemoryDocument,
-  type CoreMemorySemanticFile,
-  type CoreMemorySemanticOptions,
+import type {
+  CoreMemoryChunk,
+  CoreMemoryDocument,
+  CoreMemorySemanticFile,
+  CoreMemorySemanticOptions,
 } from './coreMemorySemantic.js'
 
 export const LOCAL_SEMANTIC_ENV = 'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC'
@@ -193,27 +196,45 @@ function parseLlmRanked(text: string): RankedChunk[] | null {
   }
 }
 
-async function embedViaProvider(
+async function embedBatched(
+  provider: EmbeddingProvider,
   texts: string[],
-  timeoutMs: number,
+  batchSize: number,
+  kind: EmbeddingKind,
 ): Promise<Float32Array[] | null> {
+  if (texts.length === 0) return []
+  const tasks: Promise<Float32Array[]>[] = []
+  for (let i = 0; i < texts.length; i += batchSize) {
+    tasks.push(provider.embed(texts.slice(i, i + batchSize), kind))
+  }
+  const parts = await Promise.all(tasks)
+  const vectors: Float32Array[] = []
+  for (const part of parts) vectors.push(...part)
+  if (vectors.length !== texts.length) return null
+  return vectors
+}
+
+async function embedQueryAndDocsViaProvider(
+  query: string,
+  chunkTexts: string[],
+  timeoutMs: number,
+): Promise<{ queryVec: Float32Array; docVecs: Float32Array[] } | null> {
   try {
     const cfg = configFromEnv()
     if (!(cfg.apiKey ?? '').length) return null
-    const provider = new OpenAIEmbeddingProvider({
+    const provider = createEmbeddingProvider({
       ...cfg,
       timeoutMs,
     })
     const batchSize = cfg.batchSize ?? 10
-    const tasks: Promise<Float32Array[]>[] = []
-    for (let i = 0; i < texts.length; i += batchSize) {
-      tasks.push(provider.embed(texts.slice(i, i + batchSize)))
+    const [queryVecs, docVecs] = await Promise.all([
+      provider.embed([query], 'query'),
+      embedBatched(provider, chunkTexts, batchSize, 'document'),
+    ])
+    if (queryVecs.length !== 1 || !docVecs || docVecs.length !== chunkTexts.length) {
+      return null
     }
-    const parts = await Promise.all(tasks)
-    const vectors: Float32Array[] = []
-    for (const part of parts) vectors.push(...part)
-    if (vectors.length !== texts.length) return null
-    return vectors
+    return { queryVec: queryVecs[0], docVecs }
   } catch {
     return null
   }
@@ -282,13 +303,25 @@ async function rankByEmbeddings(
   options: CoreMemorySemanticOptions,
   timeoutMs: number,
 ): Promise<CoreMemorySemanticFile[] | null> {
-  const texts = [query, ...chunks.map((chunk) => chunk.text)]
-  const embed = options.localEmbed
-    ? async (input: string[]) => (await options.localEmbed!(input)).map(toFloat32)
-    : (input: string[]) => embedViaProvider(input, timeoutMs)
-  const vectors = await raceTimeout(embed(texts), timeoutMs)
-  if (!vectors || vectors.length !== texts.length) return null
-  const ranked = rankChunksByVectors(vectors[0], chunks, vectors.slice(1))
+  if (options.localEmbed) {
+    const texts = [query, ...chunks.map((chunk) => chunk.text)]
+    const vectors = await raceTimeout(
+      (async () => (await options.localEmbed!(texts)).map(toFloat32))(),
+      timeoutMs,
+    )
+    if (!vectors || vectors.length !== texts.length) return null
+    const ranked = rankChunksByVectors(vectors[0], chunks, vectors.slice(1))
+    if (!ranked) return null
+    return selectLocalSemanticFiles(query, chunks, ranked)
+  }
+
+  const chunkTexts = chunks.map((chunk) => chunk.text)
+  const embedded = await raceTimeout(
+    embedQueryAndDocsViaProvider(query, chunkTexts, timeoutMs),
+    timeoutMs,
+  )
+  if (!embedded) return null
+  const ranked = rankChunksByVectors(embedded.queryVec, chunks, embedded.docVecs)
   if (!ranked) return null
   return selectLocalSemanticFiles(query, chunks, ranked)
 }
@@ -318,11 +351,7 @@ async function rankByLlm(
 function embeddingPathEnabled(options: CoreMemorySemanticOptions): boolean {
   if (options.localEmbed) return true
   if (!envFlag(LOCAL_SEMANTIC_ENV)) return false
-  try {
-    return (configFromEnv().apiKey ?? '').length > 0
-  } catch {
-    return false
-  }
+  return isEmbeddingAvailable()
 }
 
 function llmPathEnabled(options: CoreMemorySemanticOptions): boolean {

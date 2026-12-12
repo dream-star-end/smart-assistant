@@ -165,6 +165,14 @@ describe('ConfigRegistry — default catalog completeness & L0 redlines', () => 
       assert.ok(KNOWN_ENV_KEYS.has(secretKey), `${secretKey} must be in KNOWN_ENV_KEYS`)
     }
 
+    const geminiKeySpec = configRegistry.getSpec('GEMINI_API_KEY')
+    assert.ok(geminiKeySpec, 'missing L0 secret spec: GEMINI_API_KEY')
+    assert.equal(geminiKeySpec.tier, 'L0')
+    assert.equal(geminiKeySpec.sensitivity, 'secret')
+    assert.equal(geminiKeySpec.settingKey, undefined)
+    assert.equal(geminiKeySpec.containerProjection, undefined)
+    assert.ok(KNOWN_ENV_KEYS.has('GEMINI_API_KEY'))
+
     assert.equal(SYSTEM_SETTING_SPECS.length, 28)
     for (const key of [
       'idle_sweep_min',
