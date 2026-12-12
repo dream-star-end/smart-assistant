@@ -854,6 +854,18 @@ describe("internalServerAuthored handler — lossless turn tape error classifica
     }
   });
 
+  test("finalize: structured conflict is permanent independent of error text, explicit retry still wins", async () => {
+    const conflict = (retryable: boolean) => handlerThrowing("finalize", () => {
+      throw Object.assign(new Error("localized verification error"), { immutableConflict: true, retryable });
+    });
+    const permanent = await run(conflict(false), finalizeBody);
+    assert.equal(permanent.status, 409);
+    assert.equal(permanent.code, "TURN_TAPE_CONFLICT");
+    const transient = await run(conflict(true), finalizeBody);
+    assert.equal(transient.status, 503);
+    assert.equal(transient.code, "TURN_TAPE_RETRYABLE");
+  });
+
   test("finalize: visible anchor 被其他 tape 占用（同 session+turnIndex 撞车）→ 409 永久冲突", async () => {
     const handler = handlerThrowing("finalize", () => {
       throw new Error("lossless turn tape visible anchor is owned by another tape");

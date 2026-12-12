@@ -2,6 +2,7 @@
  * Visible-head helpers for lossless turn finalize decoupling (design rev2/rev3).
  */
 import { createHash } from "node:crypto";
+import { ImmutableTurnTapeConflict } from "./turnTapeConflict.js";
 import type {
   DurableCodexBilling,
   LosslessTurnTapeFinalizeRequest,
@@ -164,12 +165,12 @@ export function assertSettlementMatchesCanonical(input: {
   });
   if (input.envelope) {
     if (input.envelope.billingAnchorId !== input.canonicalAnchorId) {
-      throw new Error("lossless turn tape billingAnchorId mismatch");
+      throw new ImmutableTurnTapeConflict("TAPE_BILLING_ANCHOR_MISMATCH", "lossless turn tape billingAnchorId mismatch");
     }
     const envelopeRequestId = input.envelope.requestId ?? null;
     const canonicalRequestId = input.canonicalRequestId ?? null;
     if (envelopeRequestId !== canonicalRequestId) {
-      throw new Error("lossless turn tape settlement requestId mismatch");
+      throw new ImmutableTurnTapeConflict("TAPE_REQUEST_ID_MISMATCH", "lossless turn tape settlement requestId mismatch");
     }
     const envelopeHash = settlementAuthorityHash({
       billingAnchorId: input.envelope.billingAnchorId,
@@ -177,7 +178,7 @@ export function assertSettlementMatchesCanonical(input: {
       engineBillings: input.envelope.engineBillings,
     });
     if (envelopeHash !== canonicalHash) {
-      throw new Error("lossless turn tape settlement envelope/canonical mismatch");
+      throw new ImmutableTurnTapeConflict("TAPE_SETTLEMENT_ENVELOPE_MISMATCH", "lossless turn tape settlement envelope/canonical mismatch");
     }
   }
   if (input.persistedHash && input.persistedHash !== canonicalHash) {
@@ -189,7 +190,7 @@ export function assertSettlementMatchesCanonical(input: {
         settlementAuthorityHash(authority) === input.persistedHash
       );
     if (persistedAuthorityHash !== canonicalHash && !acceptedLegacy) {
-      throw new Error("lossless turn tape settlement hash mismatch");
+      throw new ImmutableTurnTapeConflict("TAPE_SETTLEMENT_HASH_MISMATCH", "lossless turn tape settlement hash mismatch");
     }
   }
   return canonicalHash;

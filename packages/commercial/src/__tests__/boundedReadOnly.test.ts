@@ -69,6 +69,8 @@ describe("captain isolated reds (OCV5-180 C readonly bounds)", () => {
       const result = await collectBusinessHealthSnapshot(pool, { statementTimeoutMs: 1 });
       assert.equal(result.tapeMaterialization.unknown, true);
       assert.equal(result.tapeMaterialization.count, null);
+      assert.equal(result.tapeTerminalMismatch.unknown, true);
+      assert.equal(result.materializationBlockingSettlement.count, null);
       assert.equal(result.retentionUnknown, true);
     });
   });

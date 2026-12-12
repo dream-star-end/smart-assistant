@@ -7,10 +7,10 @@
  *
  * Root on v5-dev only. Database access is the local postgres role over the Unix socket (peer auth;
  * no DSN or password anywhere) in a read-only session with a 5 s statement timeout; every query is
- * by id with psql variables (never interpolated), one table at a time (no fan-out joins), capped at
+ * by id with psql variables (never interpolated), no fan-out joins, capped at
  * ROW_CAP rows. Host logs (master, egress, rotated and .gz) are searched for every id found, by
- * fixed string. Output: one UTC timeline, the first error with its stage, and which evidence is past
- * its retention. Default output has ids, events, codes and times only; --verbose adds the log
+ * structured fields. Output: one UTC timeline, first error, retention and per-dispatch server
+ * latency and tape/job state. No tape bodies or job payloads; --verbose adds the log
  * message. Everything printed goes through the kernel's redactText.
  */
 import { spawnSync } from 'node:child_process'
@@ -32,6 +32,7 @@ import {
 } from './lib/ocTraceLib.ts'
 
 import { type LogLocation, type LogReadResult, readLogEvents } from './lib/ocTraceLogs.ts'
+import { TIMING_NOTE, diagnoseTurns, formatTurn } from './lib/ocTraceTurn.ts'
 
 const ROW_CAP = 200
 const ID_CAP = 256
@@ -98,32 +99,41 @@ const asArray = (ids: Iterable<string>) => `{${[...ids].map((s) => `"${s}"`).joi
 interface Found {
   ids: Set<string>
   rows: Partial<Record<Source, Record<string, string>[]>>
-  truncated: Source[]
+  truncated: string[]
   incomplete: string[]
+}
+
+function boundedReader(
+  query: typeof psql,
+  deadline: number,
+  { incomplete, truncated }: Pick<Found, 'incomplete' | 'truncated'>,
+) {
+  return (source: string, sql: string, vars: Record<string, string>) => {
+    const remaining = Math.min(5000, deadline - Date.now())
+    if (remaining <= 0) {
+      incomplete.push('trace-deadline')
+      return
+    }
+    try {
+      const r = query(`${sql} LIMIT ${ROW_CAP + 1}`, vars, remaining)
+      if (r.length > ROW_CAP) truncated.push(source)
+      return r.slice(0, ROW_CAP)
+    } catch {
+      incomplete.push(`${source}:database-read-failed`)
+    }
+  }
 }
 
 /** Collect every id reachable from the input through traces and dispatches (bounded rounds). */
 function collect(seed: Iterable<string>, query: typeof psql, deadline: number): Found {
   const ids = new Set(seed)
   const rows: Found['rows'] = {}
-  const truncated: Source[] = []
+  const truncated: string[] = []
   const incomplete: string[] = []
-  const q = (source: Source, sql: string) => {
-    const remaining = Math.min(5000, deadline - Date.now())
-    if (remaining <= 0) {
-      incomplete.push('trace-deadline')
-      return rows[source] ?? []
-    }
-    let r: Record<string, string>[]
-    try {
-      r = query(`${sql} LIMIT ${ROW_CAP + 1}`, { ids: asArray(ids) }, remaining)
-    } catch {
-      incomplete.push(`${source}:database-read-failed`)
-      return rows[source] ?? []
-    }
-    if (r.length > ROW_CAP) truncated.push(source)
-    rows[source] = r.slice(0, ROW_CAP)
-    return rows[source]!
+  const read = boundedReader(query, deadline, { incomplete, truncated })
+  const q = (source: Source, sql: string, vars: Record<string, string> = { ids: asArray(ids) }) => {
+    const result = read(source, sql, vars)
+    if (result) rows[source] = result
   }
   // Every table can contribute ids (an upstream request id may appear only in the finalize journal
   // or upstream rows, and the egress log lines carry only that id), so all six are queried each
@@ -133,7 +143,8 @@ function collect(seed: Iterable<string>, query: typeof psql, deadline: number): 
     const before = ids.size
     q(
       'turn_traces',
-      `SELECT trace_id, dispatch_id, request_id, user_id, session_key, runtime_container_id, model, created_at, first_visible_at, first_visible_kind, runtime_observed_at
+      `SELECT trace_id, dispatch_id, request_id, user_id, session_key, runtime_container_id, model, created_at, first_visible_at, first_visible_kind, runtime_observed_at,
+              runtime_source_commit, control_plane_commit
          FROM turn_traces WHERE trace_id = ANY(:'ids'::text[]) OR request_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) ORDER BY created_at, trace_id`,
     )
     q(
@@ -174,29 +185,20 @@ function collect(seed: Iterable<string>, query: typeof psql, deadline: number): 
   const usageIds = (rows.usage_records ?? [])
     .map((r) => r.id ?? '')
     .filter((id) => /^\d+$/.test(id))
-  if (usageIds.length) {
-    const remaining = Math.min(5000, deadline - Date.now())
-    if (remaining <= 0) incomplete.push('trace-deadline')
-    else
-      try {
-        const r = query(
-          `SELECT id AS ledger_id, ref_id AS usage_id, reason, bucket, created_at
-             FROM credit_ledger WHERE ref_type = 'usage_record' AND ref_id = ANY(:'uids'::text[]) ORDER BY created_at, id LIMIT ${ROW_CAP + 1}`,
-          { uids: asArray(usageIds) },
-          remaining,
-        )
-        if (r.length > ROW_CAP) truncated.push('credit_ledger')
-        rows.credit_ledger = r.slice(0, ROW_CAP)
-      } catch {
-        incomplete.push('credit_ledger:database-read-failed')
-      }
-  }
+  if (usageIds.length)
+    q(
+      'credit_ledger',
+      `SELECT id AS ledger_id, ref_id AS usage_id, reason, bucket, created_at
+         FROM credit_ledger WHERE ref_type = 'usage_record' AND ref_id = ANY(:'uids'::text[]) ORDER BY created_at, id`,
+      { uids: asArray(usageIds) },
+    )
   return { ids, rows, truncated, incomplete }
 }
 
 export interface TraceIo {
   query?: typeof psql
   readLogs?: (ids: Set<string>, deadline: number, clientInput?: string) => Promise<LogReadResult>
+  timelineOnly?: boolean // --drill consumes no tape/job data
 }
 
 function mergeFound(previous: Found, next: Found): Found {
@@ -340,6 +342,18 @@ export async function trace(input: string, io: TraceIo = {}) {
     for (const error of found.incomplete) incomplete.add(error)
   }
   if (clientCandidates.size > 1) incomplete.add('ambiguous-client-trace-id')
+  // Leaf evidence only: never feed tape, recovery or job identities back into DB/log discovery.
+  const dispatches = io.timelineOnly
+    ? []
+    : (found.rows.turn_dispatches ?? []).filter((d) => found.ids.has(d.dispatch_id!))
+  const vars = { dispatch_ids: asArray(dispatches.map((d) => d.dispatch_id!)) }
+  const read = boundedReader(query, deadline, found)
+  const turnDiagnostics = diagnoseTurns(
+    dispatches,
+    found.rows.turn_traces ?? [],
+    (source, sql) => read(source, sql, vars) ?? [],
+  )
+  for (const error of found.incomplete) incomplete.add(error)
   const dbEvents = (Object.entries(found.rows) as [Source, Record<string, string>[]][]).flatMap(
     ([source, rows]) => eventsFromRows(source, rows),
   )
@@ -357,6 +371,10 @@ export async function trace(input: string, io: TraceIo = {}) {
     input,
     ids: [...found.ids],
     events,
+    timingNote: turnDiagnostics.length
+      ? TIMING_NOTE
+      : `${TIMING_NOTE}; timing gap: no matched dispatch`,
+    turnDiagnostics,
     firstError: first,
     firstUncodedError,
     clientCandidates: [...clientCandidates],
@@ -392,6 +410,8 @@ function print(r: Awaited<ReturnType<typeof trace>>, verbose: boolean) {
   )
   if (r.firstUncodedError && (!f || r.firstUncodedError.at < f.at))
     out.push(`earlier uncoded error: ${r.firstUncodedError.source} (${r.firstUncodedError.at})`)
+  out.push(r.timingNote)
+  for (const turn of r.turnDiagnostics) out.push(...formatTurn(turn))
   if (r.incomplete.length) out.push(`incomplete: ${r.incomplete.join(', ')}`)
   if (r.clientCandidates.length > 1)
     out.push(`ambiguous client id: ${r.clientCandidates.join(' ')}`)
@@ -423,7 +443,7 @@ async function drill(n: number, json: boolean, model = '') {
   )
   const results = []
   for (const r of rows) {
-    const t = await trace(r.dispatch_id!)
+    const t = await trace(r.dispatch_id!, { timelineOnly: true })
     results.push({
       dispatchId: r.dispatch_id,
       failureCode: r.failure_code,

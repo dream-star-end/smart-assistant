@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { Pool } from "pg";
+import { readTapeConsistency } from "../admin/businessHealth.js";
+import { startTapeJobScheduler } from "../db/tapeJobScheduler.js";
+import { verifyCanonicalSettlementAuthority } from "../db/sessions/pgTurnTapeFinalizeVerify.js";
+import { materializeLosslessTurn } from "../http/losslessTurnTape.js";
 import {
   claimDueMaterializationJobs,
   claimDueSettlementJobs,
@@ -195,6 +199,130 @@ describe("turn tape materialization job lease fencing", () => {
   });
 });
 
+
+describe("materialization failure consistency (OCV5-1212)", () => {
+  const key = { sessionId: "s-conflict", userId: "c:1", tapeId: "e".repeat(64) };
+
+  async function prepare() {
+    await pool.query(
+      "INSERT INTO client_session_turn_tapes(session_id,user_id,tape_id) VALUES ($1,$2,$3)",
+      [key.sessionId, key.userId, key.tapeId],
+    );
+    await enqueueMaterializationJob(pool, key);
+    await enqueueSettlementJob(pool, { ...key, kind: "billing", payload: {} });
+  }
+
+  maybe("real authority mismatch is quarantined on attempt one, settlement remains held", async () => {
+    await prepare();
+    const turn = materializeLosslessTurn({
+      sessionId: key.sessionId, agentId: "main", turnIndex: 1,
+      turnKey: "c".repeat(64), createdAt: 1787486000000,
+      text: "finished", status: "completed",
+    }, { runtimeBatching: true });
+    const errors: unknown[] = [];
+    const handle = startTapeJobScheduler({
+      pool, intervalMs: 60_000,
+      materializeTape: async () => {
+        // Only the persisted Phase A billing list differs from the verified payload.
+        verifyCanonicalSettlementAuthority({
+          engine_billings: [{ requestId: "a".repeat(32) }],
+          record_storage_format: 3, settlement_hash: null,
+        } as Parameters<typeof verifyCanonicalSettlementAuthority>[0],
+        {} as Parameters<typeof verifyCanonicalSettlementAuthority>[1], turn);
+      },
+      onError: (error) => { errors.push(error); },
+      _deps: { enqueueAlert: async () => ({
+        enqueued: 1, suppressed: 0, deduped: 0, skipped_no_channels: false,
+        silenceReason: null, inbox_fallback: false, inbox_mirror: false,
+      }) },
+    });
+    try {
+      await handle.runNow();
+      assert.match(String(errors[0]), /engineBillings mismatch/);
+      assert.deepEqual((await listTapeJobAlertCandidates(pool)).map(j => j.error_class),
+        ["TAPE_ENGINE_BILLINGS_MISMATCH"]);
+      const state = await pool.query(
+        `SELECT m.status, m.attempt, t.materialization_status, t.materialization_attempts,
+                s.status AS settlement, t.finalized_at, t.settlement_verified_at
+           FROM client_session_turn_tapes t
+           JOIN turn_tape_materialization_jobs m USING (session_id,user_id,tape_id)
+           JOIN turn_tape_settlement_jobs s USING (session_id,user_id,tape_id)`,
+      );
+      assert.deepEqual(state.rows, [{
+        status: "failed", attempt: 1, materialization_status: "failed",
+        materialization_attempts: 1, settlement: "held", finalized_at: null, settlement_verified_at: null,
+      }]);
+      await enqueueMaterializationJob(pool, key);
+      assert.deepEqual(await claimDueMaterializationJobs(pool, { ownerId: "worker-b" }), []);
+      assert.deepEqual(await claimDueSettlementJobs(pool, { ownerId: "worker-b" }), []);
+    } finally { await handle.stop(); }
+  });
+
+  maybe("health separates contradictory terminal states from held handoffs without double-counting", async () => {
+    await prepare();
+    await enqueueSettlementJob(pool, { ...key, kind: "waiver", payload: {} });
+    await pool.query("UPDATE turn_tape_materialization_jobs SET status='failed'");
+    await pool.query("UPDATE client_session_turn_tapes SET materialization_status='failed'");
+    await pool.query(`INSERT INTO client_session_turn_tapes
+      (session_id,user_id,tape_id,materialization_status,finalized_at)
+      VALUES ('another','c:1','a','failed',NULL), ('ok','c:1','a','complete',1)`);
+    await pool.query(`INSERT INTO turn_tape_materialization_jobs
+      (session_id,user_id,tape_id,status)
+      VALUES ('another','c:1','a','complete'), ('ok','c:1','a','complete')`);
+    const result = await readTapeConsistency(pool, 5_000);
+    assert.equal(result.tapeTerminalMismatch.count, 1);
+    assert.equal(result.materializationBlockingSettlement.count, 1);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM turn_tape_settlement_jobs WHERE status='held'")).rows[0].n, 2);
+  });
+
+  maybe("a rejected header write rolls back the terminal job transition", async () => {
+    await prepare();
+    const [job] = await claimDueMaterializationJobs(pool, { ownerId: "worker" });
+    await pool.query(`ALTER TABLE client_session_turn_tapes ADD CONSTRAINT injected_failure
+      CHECK (materialization_status <> 'failed')`);
+    try {
+      await assert.rejects(failOrRequeueMaterializationJob(pool, job!, "fault", 1),
+        (error: { code?: string }) => error.code === "23514");
+      assert.equal((await jobRow(key.sessionId, key.tapeId)).status, "leased");
+      assert.equal(await renewMaterializationLease(pool, job!), true);
+    } finally {
+      await pool.query("ALTER TABLE client_session_turn_tapes DROP CONSTRAINT injected_failure");
+    }
+  });
+
+  maybe("a late failure cannot downgrade a published header", async () => {
+    await prepare();
+    const [job] = await claimDueMaterializationJobs(pool, { ownerId: "worker" });
+    await pool.query("UPDATE client_session_turn_tapes SET materialization_status='complete', finalized_at=1");
+    assert.equal(await failOrRequeueMaterializationJob(pool, job!, "late failure", 1), "complete");
+    assert.equal((await pool.query("SELECT materialization_status FROM client_session_turn_tapes")).rows[0].materialization_status, "complete");
+    assert.equal((await jobRow(key.sessionId, key.tapeId)).status, "complete");
+    assert.equal((await pool.query("SELECT status FROM turn_tape_settlement_jobs")).rows[0].status, "held");
+  });
+
+  maybe("an ambiguous header is neither silently cleared nor overwritten on failure", async () => {
+    await prepare();
+    const [job] = await claimDueMaterializationJobs(pool, { ownerId: "worker" });
+    await pool.query("UPDATE client_session_turn_tapes SET materialization_status='complete'");
+    assert.equal(await failOrRequeueMaterializationJob(pool, job!, "hook missing", 1), "failed");
+    assert.equal((await pool.query("SELECT materialization_status FROM client_session_turn_tapes")).rows[0].materialization_status, "complete");
+    assert.equal((await jobRow(key.sessionId, key.tapeId)).status, "failed");
+  });
+
+  maybe("a stale worker cannot poison a newer lease and a transient lookalike retries", async () => {
+    await prepare();
+    const [old] = await claimDueMaterializationJobs(pool, { ownerId: "worker" });
+    await pool.query("UPDATE turn_tape_materialization_jobs SET lease_until=NOW()-INTERVAL '1 second'");
+    const [current] = await claimDueMaterializationJobs(pool, { ownerId: "worker" });
+    assert.ok(current!.leaseEpoch > old!.leaseEpoch);
+    assert.equal(await failOrRequeueMaterializationJob(pool, old!, { immutableConflict: true }), "lost");
+    assert.equal((await jobRow(key.sessionId, key.tapeId)).status, "leased");
+    const transient = Object.assign(new Error("lossless turn tape engineBillings mismatch"), { retryable: true });
+    assert.equal(await failOrRequeueMaterializationJob(pool, current!, transient), "requeued");
+    assert.equal((await jobRow(key.sessionId, key.tapeId)).status, "queued");
+    assert.equal((await pool.query("SELECT materialization_status FROM client_session_turn_tapes")).rows[0].materialization_status, "pending");
+  });
+});
 
 describe("turn tape terminal retry bounds (OCV5-663)", () => {
   maybe("materialization stops at eight attempts and old failed jobs are never reclaimed", async () => {

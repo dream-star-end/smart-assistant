@@ -5,6 +5,7 @@ import {
   classifyBlank,
   collectProbeInput,
   createBlankDetector,
+  type BlankClassification,
   type BlankProbeInput,
   type RowGeometry,
 } from "./timelineBlankProbe";
@@ -100,6 +101,35 @@ describe("classifyBlank", () => {
 });
 
 describe("createBlankDetector", () => {
+  const short = input({
+    scroller: { scrollTop: 0, scrollHeight: 800, clientHeight: 800 },
+    rows: [row({ top: 32, height: 80 })],
+    windowCount: 1, paintCount: 1, paintEnd: 1, messagesLength: 1,
+  });
+
+  it("does not confirm a fully painted 80px message after three samples in an 800px viewport", () => {
+    const detector = createBlankDetector();
+    for (const at of [1000, 2000, 3000]) expect(detector.sample(short, at)).toBeNull();
+    expect(detector.isConfirmed()).toBe(false);
+  });
+
+  const anomalies: [string, Partial<BlankProbeInput>, BlankClassification][] = [
+    ["scrollable gap", { scroller: { scrollTop: 3200, scrollHeight: 4000, clientHeight: 800 } }, "viewport_gap_unknown"],
+    ["missing rows", { windowCount: 80, paintCount: 80, paintEnd: 80, messagesLength: 80 }, "viewport_gap_unknown"],
+    ["clipped row", { rows: [row({ top: 790, height: 80 })] }, "viewport_gap_unknown"],
+    ["skipped card", { rows: [row({ top: 32, height: 80, skipped: true })] }, "rows_skipped_in_viewport"],
+    ["empty card", { rows: [row({ top: 32, height: 80, innerHeight: 0 })] }, "rows_zero_height_in_viewport"],
+    ["zero-height row", { rows: [row({ top: 32, height: 0 })] }, "rows_zero_height_in_viewport"],
+    ["spacer", { spacerBottom: { top: 128, cssHeight: 640 } }, "viewport_in_bottom_spacer"],
+  ];
+  it.each(anomalies)("still confirms one mounted row: %s", (_, change, classification) => {
+    const detector = createBlankDetector();
+    const blank = { ...short, ...change };
+    expect(detector.sample(blank, 1000)).toBeNull();
+    expect(detector.sample(blank, 2000)).toBeNull();
+    expect(detector.sample(blank, 3000)?.classification).toBe(classification);
+  });
+
   it("needs consecutive blank samples before reporting, and resets on ok", () => {
     const detector = createBlankDetector({ reportCooldownMs: 60_000 });
     const blank = input({ rows: [row({ top: 0, height: 700, skipped: true })] });
@@ -115,16 +145,17 @@ describe("createBlankDetector", () => {
     report = detector.sample(blank, 9000);
     expect(report?.code).toBe("TIMELINE_BLANK_VIEWPORT");
     expect(report?.classification).toBe("rows_skipped_in_viewport");
+    expect(report?.durationMs).toBe(3000); // From 6000, not the pre-reset samples or a fixed interval.
     expect(detector.isConfirmed()).toBe(true);
   });
 
   it("reports once per cooldown while the blank persists, snapshot keeps updating", () => {
     const detector = createBlankDetector({ confirmSamples: 1, reportCooldownMs: 10_000 });
     const blank = input({ rows: [row({ top: 0, height: 700, skipped: true })] });
-    expect(detector.sample(blank, 0)).not.toBeNull();
+    expect(detector.sample(blank, 0)?.durationMs).toBe(0);
     expect(detector.sample(blank, 5000)).toBeNull();
     expect(detector.lastSnapshot()?.at).toBe(5000);
-    expect(detector.sample(blank, 10_000)).not.toBeNull();
+    expect(detector.sample(blank, 10_000)?.durationMs).toBe(10_000);
   });
 });
 
