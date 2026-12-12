@@ -32,6 +32,7 @@ import type { AgentHttpDeps } from "../../http/agent.js";
 import { rootLogger } from "../../logging/logger.js";
 import { wrapIoredis } from "../../middleware/rateLimit.js";
 import { wrapAppendCostCreditsWithSiteReferral } from "../../sites/assemble.js";
+import { createPgSitePgQuotaResolver } from "../../sites/db-pool/quotaPolicy.js";
 import { createPgSiteDbPoolRepo } from "../../sites/db-pool/repo.js";
 import { createSiteDbPoolService } from "../../sites/db-pool/service.js";
 import { createSitePayAiReviewer } from "../../site-pay/aiReviewer.js";
@@ -327,9 +328,11 @@ export function createSitesAndMediaModule(): CommercialBootstrapModule<Commercia
       });
       ctx.sitePayService = sitePayService;
       if (cfg.OC_SITES_EDGE_SECRET) {
+        const pgPool = getPool();
         ctx.siteDbPoolService = createSiteDbPoolService({
-          repo: createPgSiteDbPoolRepo(getPool()),
+          repo: createPgSiteDbPoolRepo(pgPool),
           masterSecret: cfg.OC_SITES_EDGE_SECRET,
+          resolveUserQuota: createPgSitePgQuotaResolver(pgPool),
         });
       }
       if (mediaAndGoal.sitesService.enabled) {

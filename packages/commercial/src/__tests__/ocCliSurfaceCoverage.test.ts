@@ -345,6 +345,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     cron: scriptProbe('oc-site.py', ['cron', '--help'], { code: 0, stdout: /upsert/ }),
     scaffold: scriptProbe('oc-site.py', ['scaffold', '--help'], { code: 0, stdout: /retrofit/ }),
     'font-subset': scriptProbe('oc-site.py', ['font-subset', '--help'], { code: 0, stdout: /subset_cn_font/ }),
+    pg: scriptProbe('oc-site.py', ['pg', '--help'], { code: 0, stdout: /provision/ }),
   },
   'oc-h3': {
     generate: scriptProbe('oc-h3.py', ['generate', '--help'], {

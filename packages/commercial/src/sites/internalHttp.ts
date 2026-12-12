@@ -15,6 +15,8 @@ import {
   setSecurityHeaders,
 } from '../http/util.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
+import type { SiteDbPoolService } from './db-pool/service.js'
+import { SiteDbPoolError } from './db-pool/types.js'
 import type { SitesService } from './service.js'
 import type { SiteLogsLevelFilter } from './siteOverhaulTypes.js'
 import { SitesError, type SiteVisibility } from './types.js'
@@ -22,6 +24,7 @@ import { SitesError, type SiteVisibility } from './types.js'
 export interface SitesInternalDeps {
   identityRepo: ContainerIdentityRepo
   sites: SitesService
+  siteDbPool?: SiteDbPoolService
   logger?: Logger
 }
 
@@ -69,6 +72,22 @@ async function readJsonObject(req: IncomingMessage): Promise<Record<string, unkn
     if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
       throw new SitesError('INVALID_BUNDLE', `请求体超过 ${JSON_MAX_BYTES} 字节上限`, 413)
     }
+    throw new SitesError('INVALID_INPUT', '请求体必须是合法 JSON', 400)
+  }
+  if (!isRecord(raw)) {
+    throw new SitesError('INVALID_INPUT', '请求体必须是 JSON 对象', 400)
+  }
+  return raw
+}
+
+async function readOptionalJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const buf = await readBoundedBuffer(req, JSON_MAX_BYTES)
+  const trimmed = buf.toString('utf8').trim()
+  if (!trimmed) return {}
+  let raw: unknown
+  try {
+    raw = JSON.parse(trimmed)
+  } catch {
     throw new SitesError('INVALID_INPUT', '请求体必须是合法 JSON', 400)
   }
   if (!isRecord(raw)) {
@@ -344,6 +363,79 @@ async function tryDispatchInternalCronAndAttrRoute(
   return false
 }
 
+async function tryDispatchInternalPgRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sub: string,
+  userId: number,
+  sites: SitesService,
+  siteDbPool?: SiteDbPoolService,
+): Promise<boolean> {
+  const pgMatch = /^\/([^/]+)\/pg(\/.*)?$/.exec(sub)
+  if (!pgMatch) return false
+
+  if (!siteDbPool) {
+    throw new HttpError(503, 'SITE_DB_POOL_DISABLED', '云端站点 PostgreSQL 池尚未启用')
+  }
+
+  const slug = decodeInternalSeg(pgMatch[1]!)
+  const tail = pgMatch[2] ?? ''
+  const method = (req.method ?? 'GET').toUpperCase()
+  const site = await sites.getSite(userId, slug)
+
+  if (tail === '' && method === 'GET') {
+    sendJson(res, 200, await siteDbPool.getSitePgOverview(site.id, userId))
+    return true
+  }
+
+  if (tail === '/provision' && method === 'POST') {
+    if (site.accessRole !== 'owner') {
+      throw new HttpError(403, 'FORBIDDEN', '仅站点所有者可开通云端 PostgreSQL')
+    }
+    const body = await readOptionalJsonObject(req)
+    const out = await siteDbPool.provisionSiteDbWithEntitlement(site.id, {
+      userId,
+      ...(typeof body.preferredRegion === 'string' && body.preferredRegion.trim()
+        ? { preferredRegion: body.preferredRegion.trim() }
+        : {}),
+    })
+    sendJson(res, 200, out)
+    return true
+  }
+
+  if (tail === '/sql' && method === 'POST') {
+    if (site.accessRole !== 'owner') {
+      throw new HttpError(403, 'FORBIDDEN', '仅站点所有者可执行云端 PostgreSQL SQL')
+    }
+    const body = await readJsonObject(req)
+    if (typeof body.sql !== 'string' || !body.sql.trim()) {
+      throw new SitesError('INVALID_INPUT', 'sql 必须是非空字符串', 400)
+    }
+    const result = await siteDbPool.executeRuntimeQuery(site.id, {
+      sql: body.sql,
+      ...(Array.isArray(body.params) ? { params: body.params } : {}),
+      ...(typeof body.timeoutMs === 'number' ? { timeoutMs: body.timeoutMs } : {}),
+      ...(typeof body.maxRows === 'number' ? { maxRows: body.maxRows } : {}),
+    })
+    sendJson(res, 200, { result })
+    return true
+  }
+
+  if (tail === '' && method === 'DELETE') {
+    if (site.accessRole !== 'owner') {
+      throw new HttpError(403, 'FORBIDDEN', '仅站点所有者可删除云端 PostgreSQL')
+    }
+    const out = await siteDbPool.destroySiteDb(site.id)
+    sendJson(res, 200, out)
+    return true
+  }
+
+  if (tail === '' || tail === '/provision' || tail === '/sql') {
+    throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`)
+  }
+  throw new HttpError(404, 'NOT_FOUND', 'sites internal pg route not found')
+}
+
 async function tryDispatchInternalOverhaulRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -555,12 +647,20 @@ export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternal
         return
       }
 
+      if (await tryDispatchInternalPgRoute(req, res, sub, userId, deps.sites, deps.siteDbPool)) {
+        return
+      }
+
       if (await tryDispatchInternalOverhaulRoute(req, res, sub, url, userId, deps.sites)) {
         return
       }
 
       throw new HttpError(404, 'NOT_FOUND', 'sites internal route not found')
     } catch (err) {
+      if (err instanceof SiteDbPoolError) {
+        sendError(res, err.status, err.code, err.message, requestId)
+        return
+      }
       if (err instanceof SitesError) {
         sendError(
           res,

@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
 import { describe, test } from 'node:test'
+import { SITES_AGENT_INTERNAL_PREFIX } from '@openclaude/protocol'
+import type { Pool } from 'pg'
+import { type ContainerIdentityRepo, hashSecret } from '../../../auth/containerIdentity.js'
+import { makeSitesInternalHandler } from '../../internalHttp.js'
+import type { SitesService } from '../../service.js'
+import { SitesError } from '../../types.js'
 import type { SiteDbAgentClient, SiteDbAgentEndpoint } from '../agentClient.js'
+import {
+  SITE_PG_QUOTA_BYTES,
+  createPgSitePgQuotaResolver,
+  resolveSitePgEntitlementFromPlans,
+} from '../quotaPolicy.js'
 import type { SiteDbPoolRepo } from '../repo.js'
 import { createSiteDbPoolService } from '../service.js'
 import {
@@ -157,18 +170,35 @@ function createInMemoryRepo(): SiteDbPoolRepo {
     },
     async insertSiteDatabase(input) {
       const now = new Date()
-      const row: StoredSiteDatabaseRow = {
-        ...input,
-        status: 'active',
-        createdAt: now,
-        updatedAt: now,
-      }
+      const prev = dbs.get(input.siteId)
+      const row: StoredSiteDatabaseRow = prev
+        ? {
+            ...prev,
+            hostId: input.hostId,
+            maxBytes: input.maxBytes,
+            sizeBytes: input.sizeBytes,
+            status: 'active',
+            updatedAt: now,
+          }
+        : {
+            ...input,
+            status: 'active',
+            createdAt: now,
+            updatedAt: now,
+          }
       dbs.set(input.siteId, row)
       return (await this.getSiteDatabase(input.siteId))!
     },
     async updateSiteDatabaseStatus(siteId, status) {
       const d = dbs.get(siteId)
       if (d) d.status = status
+    },
+    async updateSiteDatabaseQuota(siteId, maxBytes) {
+      const d = dbs.get(siteId)
+      if (!d) return null
+      d.maxBytes = maxBytes
+      d.updatedAt = new Date()
+      return this.getSiteDatabase(siteId)
     },
     async updateSiteDatabaseHostAndSize(siteId, hostId, sizeBytes, status) {
       const d = dbs.get(siteId)
@@ -331,5 +361,498 @@ describe('SiteDbPoolService: host lifecycle, provisioning, runtime routing & cro
     // Now drained h1 is empty and can be safely removed
     const rem = await svc.removeHost(h1.id)
     assert.equal(rem.removed, true)
+  })
+})
+
+function makeFakeAgentClient(opts?: {
+  onCreateDb?: (input: { siteId: string; maxBytes?: number }) => void
+  onDeleteDb?: (siteKey: string) => void
+}): SiteDbAgentClient {
+  return {
+    async getHealth(ep: SiteDbAgentEndpoint) {
+      return {
+        ok: true,
+        version: '1.0.0',
+        nodeName: ep.agentUrl,
+        region: 'hk',
+        pgOk: true,
+        pgVersion: '16.16',
+        pgbouncerOk: true,
+        databaseCount: 0,
+        totalSiteDbBytes: 0,
+        disk: { totalBytes: 100e9, usedBytes: 5e9, availBytes: 95e9, usedPercent: 5 },
+        memoryTotalBytes: 16e9,
+        memoryFreeBytes: 12e9,
+        uptimeSec: 100,
+        backup: null,
+        checkedAt: new Date().toISOString(),
+      }
+    },
+    async listDbs() {
+      return []
+    },
+    async createDb(_ep, input) {
+      opts?.onCreateDb?.(input)
+      return {
+        siteId: input.siteId,
+        dbName: `site_${input.siteId}`,
+        roleName: `site_u_${input.siteId}`,
+        created: true,
+        sizeBytes: 8_388_608,
+        maxBytes: input.maxBytes ?? 1024 * 1024 * 1024,
+        readOnly: false,
+      }
+    },
+    async deleteDb(_ep, siteKey) {
+      opts?.onDeleteDb?.(siteKey)
+      return { deleted: true, dbName: `site_${siteKey}` }
+    },
+    async setFreeze(_ep, siteKey, readOnly) {
+      return { siteId: siteKey, dbName: `site_${siteKey}`, readOnly }
+    },
+    async query(ep, input) {
+      return {
+        columns: ['host', 'sql', 'params'],
+        rows: [{ host: ep.agentUrl, sql: input.sql, params: input.params ?? [] }],
+        rowCount: 1,
+        command: 'SELECT',
+        truncated: false,
+        durationMs: 2,
+      }
+    },
+    async tx() {
+      return { results: [], durationMs: 1 }
+    },
+    async triggerBackup() {
+      return {
+        lastRunAt: new Date().toISOString(),
+        ok: true,
+        remoteConfigured: false,
+        remoteTarget: null,
+        databaseCount: 0,
+        totalDumpBytes: 0,
+        durationMs: 10,
+        error: null,
+      }
+    },
+    async transferDump() {
+      return { tableCount: 0, sizeBytes: 0 }
+    },
+  }
+}
+
+describe('SitePg quotaPolicy', () => {
+  test('resolves all personal, org, combined, free, and admin tiers accurately', () => {
+    const free = resolveSitePgEntitlementFromPlans({})
+    assert.equal(free.eligible, false)
+    assert.equal(free.tierKey, 'free')
+    assert.equal(free.planCode, 'free')
+    assert.equal(free.planName, '免费版')
+    assert.equal(free.maxBytes, 0)
+    assert.equal(free.quotaLabel, '未包含')
+    assert.equal(free.isAdmin, false)
+    assert.equal(free.tiers.length, 4)
+
+    const lite = resolveSitePgEntitlementFromPlans({ userPlanCode: 'lite' })
+    assert.equal(lite.eligible, true)
+    assert.equal(lite.tierKey, 'lite')
+    assert.equal(lite.planCode, 'lite')
+    assert.equal(lite.maxBytes, SITE_PG_QUOTA_BYTES.lite)
+    assert.equal(lite.maxBytes, 500 * 1024 * 1024)
+    assert.equal(lite.quotaLabel, '500 MiB')
+    assert.equal(lite.isAdmin, false)
+
+    const pro = resolveSitePgEntitlementFromPlans({ userPlanCode: 'pro' })
+    assert.equal(pro.eligible, true)
+    assert.equal(pro.tierKey, 'pro')
+    assert.equal(pro.maxBytes, 1024 * 1024 * 1024)
+    assert.equal(pro.quotaLabel, '1 GiB')
+
+    const max = resolveSitePgEntitlementFromPlans({ userPlanCode: 'max' })
+    assert.equal(max.eligible, true)
+    assert.equal(max.tierKey, 'max')
+    assert.equal(max.maxBytes, 2 * 1024 * 1024 * 1024)
+    assert.equal(max.quotaLabel, '2 GiB')
+
+    const ultra = resolveSitePgEntitlementFromPlans({ userPlanCode: 'ultra' })
+    assert.equal(ultra.eligible, true)
+    assert.equal(ultra.tierKey, 'ultra')
+    assert.equal(ultra.maxBytes, 5 * 1024 * 1024 * 1024)
+    assert.equal(ultra.quotaLabel, '5 GiB')
+
+    const orgPro = resolveSitePgEntitlementFromPlans({ orgPlanCode: 'org-pro' })
+    assert.equal(orgPro.eligible, true)
+    assert.equal(orgPro.tierKey, 'pro')
+    assert.equal(orgPro.planCode, 'org-pro')
+    assert.equal(orgPro.maxBytes, 1024 * 1024 * 1024)
+
+    const orgMax = resolveSitePgEntitlementFromPlans({ orgPlanCode: 'org-max' })
+    assert.equal(orgMax.eligible, true)
+    assert.equal(orgMax.tierKey, 'max')
+    assert.equal(orgMax.planCode, 'org-max')
+    assert.equal(orgMax.maxBytes, 2 * 1024 * 1024 * 1024)
+
+    const orgUltra = resolveSitePgEntitlementFromPlans({ orgPlanCode: 'org-ultra' })
+    assert.equal(orgUltra.eligible, true)
+    assert.equal(orgUltra.tierKey, 'ultra')
+    assert.equal(orgUltra.planCode, 'org-ultra')
+    assert.equal(orgUltra.maxBytes, 5 * 1024 * 1024 * 1024)
+
+    // Personal + Org picks higher quota
+    const combinedOrgWins = resolveSitePgEntitlementFromPlans({
+      userPlanCode: 'lite',
+      orgPlanCode: 'org-max',
+    })
+    assert.equal(combinedOrgWins.tierKey, 'max')
+    assert.equal(combinedOrgWins.planCode, 'org-max')
+    assert.equal(combinedOrgWins.maxBytes, 2 * 1024 * 1024 * 1024)
+
+    const combinedPersonalWins = resolveSitePgEntitlementFromPlans({
+      userPlanCode: 'ultra',
+      orgPlanCode: 'org-pro',
+    })
+    assert.equal(combinedPersonalWins.tierKey, 'ultra')
+    assert.equal(combinedPersonalWins.planCode, 'ultra')
+    assert.equal(combinedPersonalWins.maxBytes, 5 * 1024 * 1024 * 1024)
+
+    // Admin always gets 5 GiB Ultra
+    const admin = resolveSitePgEntitlementFromPlans({ role: 'admin', userPlanCode: null })
+    assert.equal(admin.eligible, true)
+    assert.equal(admin.isAdmin, true)
+    assert.equal(admin.tierKey, 'ultra')
+    assert.equal(admin.planCode, 'admin')
+    assert.equal(admin.planName, '管理员 (Ultra)')
+    assert.equal(admin.maxBytes, 5 * 1024 * 1024 * 1024)
+    assert.equal(admin.quotaLabel, '5 GiB')
+  })
+
+  test('createPgSitePgQuotaResolver maps PG query rows and falls back to free on missing table', async () => {
+    const okPool = {
+      async query() {
+        return { rows: [{ role: 'user', user_plan_code: 'lite', org_plan_code: 'org-ultra' }] }
+      },
+    } as unknown as Pool
+    const resolveOk = createPgSitePgQuotaResolver(okPool)
+    const ent = await resolveOk(42)
+    assert.equal(ent.eligible, true)
+    assert.equal(ent.tierKey, 'ultra')
+    assert.equal(ent.maxBytes, 5 * 1024 * 1024 * 1024)
+
+    const missingTablePool = {
+      async query() {
+        const err = new Error('relation "org_subscriptions" does not exist') as Error & {
+          code: string
+        }
+        err.code = '42P01'
+        throw err
+      },
+    } as unknown as Pool
+    const resolveFallback = createPgSitePgQuotaResolver(missingTablePool)
+    const fallbackEnt = await resolveFallback(42)
+    assert.equal(fallbackEnt.eligible, false)
+    assert.equal(fallbackEnt.tierKey, 'free')
+  })
+})
+
+describe('SiteDbPoolService tier quota enforcement & idempotent upgrade', () => {
+  test('blocks free user, provisions lite at 500 MiB, upgrades to max 2 GiB, and never shrinks on downgrade', async () => {
+    const repo = createInMemoryRepo()
+    const createCalls: Array<{ siteId: string; maxBytes?: number }> = []
+    const deleteCalls: string[] = []
+    let currentPlan: string | null = null
+
+    const svc = createSiteDbPoolService({
+      repo,
+      masterSecret: MASTER_SECRET,
+      agentClient: makeFakeAgentClient({
+        onCreateDb: (input) => createCalls.push(input),
+        onDeleteDb: (siteKey) => deleteCalls.push(siteKey),
+      }),
+      resolveUserQuota: async () =>
+        resolveSitePgEntitlementFromPlans({ userPlanCode: currentPlan }),
+    })
+
+    await svc.addHost({
+      name: 'hk-tier-01',
+      region: 'hk',
+      agentUrl: 'https://10.0.1.1:18990',
+      agentSecret: NODE_SECRET,
+    })
+
+    const siteId = randomUUID()
+    const userId = 101
+
+    // 1. Free user blocked with 403 PLAN_UPGRADE_REQUIRED
+    await assert.rejects(
+      () => svc.provisionSiteDbWithEntitlement(siteId, { userId }),
+      (e: unknown) =>
+        e instanceof SiteDbPoolError && e.code === 'PLAN_UPGRADE_REQUIRED' && e.status === 403,
+    )
+    await assert.rejects(
+      () => svc.provisionSiteDb(siteId, { userId }),
+      (e: unknown) =>
+        e instanceof SiteDbPoolError && e.code === 'PLAN_UPGRADE_REQUIRED' && e.status === 403,
+    )
+    assert.equal(createCalls.length, 0)
+
+    // 2. Lite user provisions 500 MiB
+    currentPlan = 'lite'
+    const liteRes = await svc.provisionSiteDbWithEntitlement(siteId, { userId })
+    assert.equal(liteRes.quotaUpgraded, false)
+    assert.equal(liteRes.database.maxBytes, SITE_PG_QUOTA_BYTES.lite)
+    assert.equal(liteRes.entitlement?.tierKey, 'lite')
+    assert.equal(createCalls.length, 1)
+    assert.equal(createCalls[0]?.maxBytes, SITE_PG_QUOTA_BYTES.lite)
+
+    const ovLite = await svc.getSitePgOverview(siteId, userId)
+    assert.equal(ovLite.provisioned, true)
+    assert.equal(ovLite.canSyncQuota, false)
+    assert.equal(ovLite.entitlement?.tierKey, 'lite')
+
+    // 3. Upgrade to Max -> canSyncQuota=true, provision idempotently expands to 2 GiB
+    currentPlan = 'max'
+    const ovBeforeSync = await svc.getSitePgOverview(siteId, userId)
+    assert.equal(ovBeforeSync.canSyncQuota, true)
+    assert.equal(ovBeforeSync.entitlement?.maxBytes, SITE_PG_QUOTA_BYTES.max)
+
+    const maxRes = await svc.provisionSiteDbWithEntitlement(siteId, { userId })
+    assert.equal(maxRes.quotaUpgraded, true)
+    assert.equal(maxRes.database.maxBytes, SITE_PG_QUOTA_BYTES.max)
+    assert.equal(createCalls.length, 2)
+    assert.equal(createCalls[1]?.maxBytes, SITE_PG_QUOTA_BYTES.max)
+    assert.equal((await repo.getSiteDatabase(siteId))?.maxBytes, SITE_PG_QUOTA_BYTES.max)
+
+    const ovAfterSync = await svc.getSitePgOverview(siteId, userId)
+    assert.equal(ovAfterSync.canSyncQuota, false)
+
+    // 4. Downgrade to Lite -> idempotent return, never shrinks or deletes
+    currentPlan = 'lite'
+    const downRes = await svc.provisionSiteDbWithEntitlement(siteId, { userId })
+    assert.equal(downRes.quotaUpgraded, false)
+    assert.equal(downRes.database.maxBytes, SITE_PG_QUOTA_BYTES.max)
+    assert.equal(createCalls.length, 2)
+    assert.equal(deleteCalls.length, 0)
+    assert.equal((await repo.getSiteDatabase(siteId))?.maxBytes, SITE_PG_QUOTA_BYTES.max)
+  })
+})
+
+describe('Sites internal HTTP API for Agent cloud PostgreSQL (/internal/v3/sites/:slug/pg*)', () => {
+  const OWNER_SECRET = '1111111111111111111111111111111111111111111111111111111111111111'
+  const EDITOR_SECRET = '2222222222222222222222222222222222222222222222222222222222222222'
+  const HOST_UUID = 'host-test-01'
+
+  function makeMockIdentityRepo(): ContainerIdentityRepo {
+    const ownerHash = hashSecret(OWNER_SECRET)
+    const editorHash = hashSecret(EDITOR_SECRET)
+    return {
+      async findActiveByHostAndBoundIp(hostUuid, boundIp) {
+        if (hostUuid !== HOST_UUID) return null
+        if (boundIp === '10.10.0.1') {
+          return {
+            id: 1,
+            user_id: 1,
+            bound_ip: boundIp,
+            host_uuid: hostUuid,
+            secret_hash: ownerHash,
+          }
+        }
+        if (boundIp === '10.10.0.2') {
+          return {
+            id: 2,
+            user_id: 2,
+            bound_ip: boundIp,
+            host_uuid: hostUuid,
+            secret_hash: editorHash,
+          }
+        }
+        return null
+      },
+    }
+  }
+
+  async function invokeInternal(
+    handler: ReturnType<typeof makeSitesInternalHandler>,
+    opts: {
+      method: string
+      path: string
+      actor: 'owner' | 'editor'
+      body?: unknown
+    },
+  ): Promise<{ status: number; json: Record<string, unknown> }> {
+    const payload = opts.body !== undefined ? JSON.stringify(opts.body) : ''
+    const stream = Readable.from(payload ? [Buffer.from(payload, 'utf8')] : [])
+    const basePrefix = SITES_AGENT_INTERNAL_PREFIX.replace(/\/$/, '')
+    const req = Object.assign(stream, {
+      method: opts.method,
+      url: `${basePrefix}${opts.path}`,
+      headers: {
+        authorization:
+          opts.actor === 'owner'
+            ? `Bearer oc-v3.1.${OWNER_SECRET}`
+            : `Bearer oc-v3.2.${EDITOR_SECRET}`,
+        ...(payload ? { 'content-type': 'application/json' } : {}),
+      },
+    }) as unknown as IncomingMessage
+
+    const headers = new Map<string, string>()
+    let rawBody = ''
+    const res = {
+      statusCode: 200,
+      setHeader(k: string, v: string) {
+        headers.set(k.toLowerCase(), String(v))
+      },
+      getHeader(k: string) {
+        return headers.get(k.toLowerCase())
+      },
+      end(chunk?: string | Buffer) {
+        if (chunk) rawBody += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+      },
+    } as unknown as ServerResponse
+
+    await handler(req, res, {
+      hostUuid: HOST_UUID,
+      boundIp: opts.actor === 'owner' ? '10.10.0.1' : '10.10.0.2',
+    })
+    return {
+      status: res.statusCode,
+      json: rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {},
+    }
+  }
+
+  test('enforces owner vs editor permissions, free plan gate, provision, sql, delete, and disabled pool', async () => {
+    const siteId = randomUUID()
+    const repo = createInMemoryRepo()
+    let ownerPlan: string | null = null
+
+    const poolService = createSiteDbPoolService({
+      repo,
+      masterSecret: MASTER_SECRET,
+      agentClient: makeFakeAgentClient(),
+      resolveUserQuota: async (uid) =>
+        resolveSitePgEntitlementFromPlans({ userPlanCode: uid === 1 ? ownerPlan : 'pro' }),
+    })
+    await poolService.addHost({
+      name: 'hk-agent-01',
+      region: 'hk',
+      agentUrl: 'https://10.0.2.1:18990',
+      agentSecret: NODE_SECRET,
+    })
+
+    const mockSites = {
+      async getSite(userId: number, slug: string) {
+        if (slug !== 'demo-app') {
+          throw new SitesError('SITE_NOT_FOUND', 'site not found', 404)
+        }
+        return {
+          id: siteId,
+          slug: 'demo-app',
+          accessRole: userId === 1 ? 'owner' : 'editor',
+        }
+      },
+    } as unknown as SitesService
+
+    const handler = makeSitesInternalHandler({
+      identityRepo: makeMockIdentityRepo(),
+      sites: mockSites,
+      siteDbPool: poolService,
+    })
+
+    // 1. GET /:slug/pg works for both owner & editor
+    const gOwner = await invokeInternal(handler, {
+      method: 'GET',
+      path: '/demo-app/pg',
+      actor: 'owner',
+    })
+    assert.equal(gOwner.status, 200)
+    assert.equal(gOwner.json.provisioned, false)
+    assert.equal((gOwner.json.entitlement as { eligible: boolean }).eligible, false)
+
+    const gEditor = await invokeInternal(handler, {
+      method: 'GET',
+      path: '/demo-app/pg',
+      actor: 'editor',
+    })
+    assert.equal(gEditor.status, 200)
+    assert.equal(gEditor.json.provisioned, false)
+
+    // 2. Free owner cannot provision (403 PLAN_UPGRADE_REQUIRED)
+    const freeProv = await invokeInternal(handler, {
+      method: 'POST',
+      path: '/demo-app/pg/provision',
+      actor: 'owner',
+    })
+    assert.equal(freeProv.status, 403)
+    assert.equal((freeProv.json.error as { code: string }).code, 'PLAN_UPGRADE_REQUIRED')
+
+    // 3. Editor cannot provision, run SQL, or delete (403 FORBIDDEN)
+    const editorProv = await invokeInternal(handler, {
+      method: 'POST',
+      path: '/demo-app/pg/provision',
+      actor: 'editor',
+      body: { preferredRegion: 'hk' },
+    })
+    assert.equal(editorProv.status, 403)
+    assert.equal((editorProv.json.error as { code: string }).code, 'FORBIDDEN')
+
+    const editorSql = await invokeInternal(handler, {
+      method: 'POST',
+      path: '/demo-app/pg/sql',
+      actor: 'editor',
+      body: { sql: 'SELECT 1' },
+    })
+    assert.equal(editorSql.status, 403)
+
+    const editorDel = await invokeInternal(handler, {
+      method: 'DELETE',
+      path: '/demo-app/pg',
+      actor: 'editor',
+    })
+    assert.equal(editorDel.status, 403)
+
+    // 4. Paid owner provisions 1 GiB Pro DB & runs SQL & deletes
+    ownerPlan = 'pro'
+    const okProv = await invokeInternal(handler, {
+      method: 'POST',
+      path: '/demo-app/pg/provision',
+      actor: 'owner',
+      body: { preferredRegion: 'hk' },
+    })
+    assert.equal(okProv.status, 200)
+    assert.equal(okProv.json.quotaUpgraded, false)
+    assert.equal((okProv.json.database as { maxBytes: number }).maxBytes, SITE_PG_QUOTA_BYTES.pro)
+    assert.equal((okProv.json.entitlement as { tierKey: string }).tierKey, 'pro')
+
+    const okSql = await invokeInternal(handler, {
+      method: 'POST',
+      path: '/demo-app/pg/sql',
+      actor: 'owner',
+      body: { sql: 'SELECT $1::int AS n', params: [7] },
+    })
+    assert.equal(okSql.status, 200)
+    assert.equal(
+      (okSql.json.result as { rows: Array<{ sql: string }> }).rows[0]?.sql,
+      'SELECT $1::int AS n',
+    )
+
+    const okDel = await invokeInternal(handler, {
+      method: 'DELETE',
+      path: '/demo-app/pg',
+      actor: 'owner',
+    })
+    assert.equal(okDel.status, 200)
+    assert.equal(okDel.json.deleted, true)
+
+    // 5. Disabled pool returns 503 SITE_DB_POOL_DISABLED
+    const disabledHandler = makeSitesInternalHandler({
+      identityRepo: makeMockIdentityRepo(),
+      sites: mockSites,
+    })
+    const disabledRes = await invokeInternal(disabledHandler, {
+      method: 'GET',
+      path: '/demo-app/pg',
+      actor: 'owner',
+    })
+    assert.equal(disabledRes.status, 503)
+    assert.equal((disabledRes.json.error as { code: string }).code, 'SITE_DB_POOL_DISABLED')
   })
 })

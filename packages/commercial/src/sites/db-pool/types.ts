@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import type { SitePgQuotaEntitlement } from './quotaPolicy.js'
 
 export type SiteDbHostStatus = 'bootstrapping' | 'ready' | 'draining' | 'offline'
 export type SiteDatabaseStatus = 'active' | 'migrating' | 'readonly'
@@ -14,6 +15,7 @@ export type SiteDbPoolErrorCode =
   | 'SITE_DB_MIGRATING'
   | 'READ_ONLY'
   | 'QUOTA_EXCEEDED'
+  | 'PLAN_UPGRADE_REQUIRED'
   | 'TIMEOUT'
   | 'SQL_ERROR'
   | 'INTERNAL'
@@ -206,6 +208,14 @@ export interface SitePgOverviewDto {
   poolAvailable: boolean
   provisioned: boolean
   database: SiteDatabaseDto | null
+  entitlement?: SitePgQuotaEntitlement
+  canSyncQuota?: boolean
+}
+
+export interface ProvisionSiteDbResult {
+  database: SiteDatabaseDto
+  entitlement?: SitePgQuotaEntitlement
+  quotaUpgraded: boolean
 }
 
 export interface AddSiteDbHostInput {

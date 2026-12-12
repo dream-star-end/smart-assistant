@@ -1254,4 +1254,160 @@ fetch("http://localhost:8787/api/orders");
     })
     assert.equal(fallbackRes.status, 0, 'must fall back to built-in ccb-baseline scaffold_site.py when OC_SITE_CRAFT_DIR lacks it')
   })
+
+  it('parses and dispatches oc-site pg subcommands (status, provision, sql, delete with --yes guard)', async () => {
+    const requests: Array<{ method: string; url: string; body: unknown }> = []
+    let provisionFailFreeTier = false
+
+    const mockGw = createServer((req: IncomingMessage, res: ServerResponse) => {
+      void (async () => {
+        const rawBody = await readReqBody(req)
+        const parsedBody = rawBody.length > 0 ? JSON.parse(rawBody.toString('utf8')) : null
+        requests.push({ method: req.method ?? '', url: req.url ?? '', body: parsedBody })
+
+        if (req.url === '/internal/v3/sites/pg-demo/pg' && req.method === 'GET') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              poolAvailable: true,
+              provisioned: false,
+              database: null,
+              entitlement: { plan: 'pro', quotaMb: 1024 },
+              canSyncQuota: false,
+            }),
+          )
+          return
+        }
+        if (req.url === '/internal/v3/sites/pg-demo/pg/provision' && req.method === 'POST') {
+          if (provisionFailFreeTier) {
+            res.writeHead(403, { 'content-type': 'application/json' }).end(
+              JSON.stringify({ error: { code: 'PLAN_UPGRADE_REQUIRED', message: 'Free plan does not include cloud PostgreSQL' } }),
+            )
+            return
+          }
+          res.writeHead(200, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              database: { id: 'pg_1', status: 'ready', region: (parsedBody as { preferredRegion?: string })?.preferredRegion ?? 'cn-hangzhou' },
+              entitlement: { plan: 'pro', quotaMb: 1024 },
+              quotaUpgraded: false,
+            }),
+          )
+          return
+        }
+        if (req.url === '/internal/v3/sites/pg-demo/pg/sql' && req.method === 'POST') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              result: {
+                columns: ['id', 'name'],
+                rows: [{ id: 1, name: 'alice' }],
+                rowCount: 1,
+                command: 'SELECT',
+                truncated: false,
+                durationMs: 4,
+              },
+            }),
+          )
+          return
+        }
+        if (req.url === '/internal/v3/sites/pg-demo/pg' && req.method === 'DELETE') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ deleted: true }))
+          return
+        }
+        res.writeHead(404).end('not found')
+      })()
+    })
+    await new Promise<void>((r) => mockGw.listen(0, '127.0.0.1', () => r()))
+    cleanups.push(() => new Promise<void>((r) => mockGw.close(() => r())))
+    const gwPort = (mockGw.address() as { port: number }).port
+    const env = {
+      OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${gwPort}`,
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'tok-pg-cli-test',
+    }
+
+    // Missing pg action -> INVALID_INPUT
+    const noAction = await runOcSiteCli(['pg'], env)
+    assert.equal(noAction.status, 1)
+    assert.equal(JSON.parse(noAction.stderr.trim()).code, 'INVALID_INPUT')
+
+    // status
+    const st = await runOcSiteCli(['pg', 'status', 'pg-demo'], env)
+    assert.equal(st.status, 0, st.stderr)
+    const stJson = JSON.parse(st.stdout.trim())
+    assert.equal(stJson.ok, true)
+    assert.equal(stJson.poolAvailable, true)
+
+    // provision without and with --region
+    const prov1 = await runOcSiteCli(['pg', 'provision', 'pg-demo'], env)
+    assert.equal(prov1.status, 0, prov1.stderr)
+    assert.deepEqual(requests[requests.length - 1], {
+      method: 'POST',
+      url: '/internal/v3/sites/pg-demo/pg/provision',
+      body: {},
+    })
+
+    const prov2 = await runOcSiteCli(['pg', 'provision', 'pg-demo', '--region', 'cn-shanghai'], env)
+    assert.equal(prov2.status, 0, prov2.stderr)
+    assert.equal(JSON.parse(prov2.stdout.trim()).database.region, 'cn-shanghai')
+    assert.deepEqual(requests[requests.length - 1], {
+      method: 'POST',
+      url: '/internal/v3/sites/pg-demo/pg/provision',
+      body: { preferredRegion: 'cn-shanghai' },
+    })
+
+    // provision 403 PLAN_UPGRADE_REQUIRED
+    provisionFailFreeTier = true
+    const provFree = await runOcSiteCli(['pg', 'provision', 'pg-demo'], env)
+    assert.equal(provFree.status, 1)
+    assert.equal(JSON.parse(provFree.stderr.trim()).code, 'PLAN_UPGRADE_REQUIRED')
+    provisionFailFreeTier = false
+
+    // sql with --param, --timeout-ms, --max-rows
+    const sqlParam = await runOcSiteCli(
+      ['pg', 'sql', 'pg-demo', 'SELECT * FROM items WHERE id = $1', '--param', '42', '--timeout-ms', '5000', '--max-rows', '10'],
+      env,
+    )
+    assert.equal(sqlParam.status, 0, sqlParam.stderr)
+    assert.equal(JSON.parse(sqlParam.stdout.trim()).result.rowCount, 1)
+    assert.deepEqual(requests[requests.length - 1], {
+      method: 'POST',
+      url: '/internal/v3/sites/pg-demo/pg/sql',
+      body: { sql: 'SELECT * FROM items WHERE id = $1', params: ['42'], timeoutMs: 5000, maxRows: 10 },
+    })
+
+    // sql with --params-json
+    const sqlJson = await runOcSiteCli(
+      ['pg', 'sql', 'pg-demo', 'SELECT $1::int, $2::text', '--params-json', '[1, "alice"]'],
+      env,
+    )
+    assert.equal(sqlJson.status, 0, sqlJson.stderr)
+    assert.deepEqual(requests[requests.length - 1], {
+      method: 'POST',
+      url: '/internal/v3/sites/pg-demo/pg/sql',
+      body: { sql: 'SELECT $1::int, $2::text', params: [1, 'alice'] },
+    })
+
+    // sql with non-array --params-json -> INVALID_INPUT
+    const sqlBadJson = await runOcSiteCli(
+      ['pg', 'sql', 'pg-demo', 'SELECT 1', '--params-json', '{"a":1}'],
+      env,
+    )
+    assert.equal(sqlBadJson.status, 1)
+    assert.equal(JSON.parse(sqlBadJson.stderr.trim()).code, 'INVALID_INPUT')
+
+    // delete without --yes -> CONFIRMATION_REQUIRED, no HTTP request sent
+    const reqCountBeforeDel = requests.length
+    const delNoYes = await runOcSiteCli(['pg', 'delete', 'pg-demo'], env)
+    assert.equal(delNoYes.status, 1)
+    assert.equal(JSON.parse(delNoYes.stderr.trim()).code, 'CONFIRMATION_REQUIRED')
+    assert.equal(requests.length, reqCountBeforeDel)
+
+    // delete with --yes -> DELETE /internal/v3/sites/pg-demo/pg
+    const delYes = await runOcSiteCli(['pg', 'delete', 'pg-demo', '--yes'], env)
+    assert.equal(delYes.status, 0, delYes.stderr)
+    assert.equal(JSON.parse(delYes.stdout.trim()).deleted, true)
+    assert.deepEqual(requests[requests.length - 1], {
+      method: 'DELETE',
+      url: '/internal/v3/sites/pg-demo/pg',
+      body: null,
+    })
+  })
 })

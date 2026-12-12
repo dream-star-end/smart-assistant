@@ -136,7 +136,7 @@ export async function tryDispatchSitePgSlugRoute(
     const pool = requirePoolService(deps)
 
     if (tail === '' && method === 'GET') {
-      const overview = await pool.getSitePgOverview(site.id)
+      const overview = await pool.getSitePgOverview(site.id, userId)
       sendJson(res, 200, overview)
       return true
     }
@@ -146,12 +146,13 @@ export async function tryDispatchSitePgSlugRoute(
         throw new HttpError(403, 'FORBIDDEN', '仅站点所有者可开通云端 PostgreSQL')
       }
       const body = await readJsonObj(req)
-      const database = await pool.provisionSiteDb(site.id, {
+      const out = await pool.provisionSiteDbWithEntitlement(site.id, {
+        userId,
         ...(typeof body.preferredRegion === 'string' && body.preferredRegion.trim()
           ? { preferredRegion: body.preferredRegion.trim() }
           : {}),
       })
-      sendJson(res, 200, { database })
+      sendJson(res, 200, out)
       return true
     }
 

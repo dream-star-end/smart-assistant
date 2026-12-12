@@ -264,10 +264,32 @@ export interface SitePgDatabaseInfo {
   updatedAt: string
 }
 
+export type SitePgTierKey = 'free' | 'lite' | 'pro' | 'max' | 'ultra'
+
+export interface SitePgTierSpec {
+  planCode: 'lite' | 'pro' | 'max' | 'ultra'
+  label: string
+  maxBytes: number
+  quotaLabel: string
+}
+
+export interface SitePgQuotaEntitlement {
+  eligible: boolean
+  planCode: string
+  tierKey: SitePgTierKey
+  planName: string
+  maxBytes: number
+  quotaLabel: string
+  isAdmin: boolean
+  tiers: SitePgTierSpec[]
+}
+
 export interface SitePgOverview {
   poolAvailable: boolean
   provisioned: boolean
   database: SitePgDatabaseInfo | null
+  entitlement?: SitePgQuotaEntitlement
+  canSyncQuota?: boolean
 }
 
 export const sitesApi = {
@@ -824,8 +846,16 @@ export const sitesApi = {
     a: AuthSession,
     slug: string,
     preferredRegion?: string,
-  ): Promise<{ database: SitePgDatabaseInfo }> =>
-    jsonOrThrow<{ database: SitePgDatabaseInfo }>(
+  ): Promise<{
+    database: SitePgDatabaseInfo
+    entitlement?: SitePgQuotaEntitlement
+    quotaUpgraded?: boolean
+  }> =>
+    jsonOrThrow<{
+      database: SitePgDatabaseInfo
+      entitlement?: SitePgQuotaEntitlement
+      quotaUpgraded?: boolean
+    }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/pg/provision`, {
           method: 'POST',

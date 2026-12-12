@@ -1,0 +1,273 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { SitePgDatabaseInfo, SitePgOverview, SitePgTierSpec } from "../../lib/sitesApi";
+import { consumeSubscribeIntent, resetSubscribeUiState } from "../../lib/subscribeIntent";
+import type { AuthSession } from "../../lib/types";
+import { ToastProvider } from "../ui";
+import { SiteCloudPgSection } from "./SiteCloudPgSection";
+
+const AUTH: AuthSession = {
+  snapshot: () => ({
+    token: "tok-pg-test",
+    epoch: 1,
+    user: {
+      id: "1",
+      email: "owner@example.com",
+      emailVerified: true,
+      role: "user",
+      displayName: "Owner",
+      avatarUrl: null,
+      credits: "500",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  }),
+  getAccessGeneration: () => 1,
+  subscribeAccessGeneration: () => () => {},
+  beginIdentity: () => 1,
+  commitToken: () => true,
+  expire: () => true,
+};
+
+const TIERS: SitePgTierSpec[] = [
+  { planCode: "lite", label: "Lite", maxBytes: 500 * 1024 * 1024, quotaLabel: "500 MiB" },
+  { planCode: "pro", label: "Pro", maxBytes: 1024 * 1024 * 1024, quotaLabel: "1 GiB" },
+  { planCode: "max", label: "Max", maxBytes: 2 * 1024 * 1024 * 1024, quotaLabel: "2 GiB" },
+  { planCode: "ultra", label: "Ultra", maxBytes: 5 * 1024 * 1024 * 1024, quotaLabel: "5 GiB" },
+];
+
+function makeDb(overrides: Partial<SitePgDatabaseInfo> = {}): SitePgDatabaseInfo {
+  return {
+    siteId: "site-pg-1",
+    hostId: "host-1",
+    hostName: "pg-sg-01",
+    hostRegion: "ap-sg",
+    siteKey: "booking_app",
+    dbName: "site_booking_app",
+    roleName: "role_booking_app",
+    maxBytes: 1024 * 1024 * 1024,
+    sizeBytes: 12 * 1024 * 1024,
+    status: "active",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function okJson(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => "application/json" },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+describe("SiteCloudPgSection", () => {
+  beforeEach(() => {
+    resetSubscribeUiState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetSubscribeUiState();
+  });
+
+  function renderSection(props?: { isOwner?: boolean; onAskAgent?: (prompt: string) => void }) {
+    return render(
+      <ToastProvider>
+        <SiteCloudPgSection
+          auth={AUTH}
+          slug="booking-app"
+          isOwner={props?.isOwner ?? true}
+          onAskAgent={props?.onAskAgent}
+        />
+      </ToastProvider>,
+    );
+  }
+
+  test("free tier displays 4 tier quotas, hides direct provision button, and shows upgrade guidance", async () => {
+    const overview: SitePgOverview = {
+      poolAvailable: true,
+      provisioned: false,
+      database: null,
+      entitlement: {
+        eligible: false,
+        planCode: "free",
+        tierKey: "free",
+        planName: "免费版",
+        maxBytes: 0,
+        quotaLabel: "0",
+        isAdmin: false,
+        tiers: TIERS,
+      },
+      canSyncQuota: false,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/booking-app/pg") return okJson(overview);
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderSection({ onAskAgent: vi.fn() });
+
+    expect(await screen.findByText("500 MiB")).toBeInTheDocument();
+    expect(screen.getByText("1 GiB")).toBeInTheDocument();
+    expect(screen.getByText("2 GiB")).toBeInTheDocument();
+    expect(screen.getByText("5 GiB")).toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: /一键开通云端 PG/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/当前为免费版（默认内置 200 MiB SQLite）/)).toBeInTheDocument();
+
+    const upgradeBtn = screen.getByRole("button", { name: /仅会员可用 · 升级 Lite 起/ });
+    fireEvent.click(upgradeBtn);
+    expect(consumeSubscribeIntent()).toBe("lite");
+    expect(await screen.findByText(/已为你预选 Lite 套餐/)).toBeInTheDocument();
+  });
+
+  test("Pro member highlights current tier, shows quota on provision button, and provisions database", async () => {
+    const proEntitlement = {
+      eligible: true,
+      planCode: "pro",
+      tierKey: "pro" as const,
+      planName: "Pro",
+      maxBytes: 1024 * 1024 * 1024,
+      quotaLabel: "1 GiB",
+      isAdmin: false,
+      tiers: TIERS,
+    };
+    const overview: SitePgOverview = {
+      poolAvailable: true,
+      provisioned: false,
+      database: null,
+      entitlement: proEntitlement,
+      canSyncQuota: false,
+    };
+    const provisionedDb = makeDb({ maxBytes: 1024 * 1024 * 1024, sizeBytes: 0 });
+    const provisionCalls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites/booking-app/pg" && method === "GET") return okJson(overview);
+      if (url === "/api/sites/booking-app/pg/provision" && method === "POST") {
+        provisionCalls.push(url);
+        return okJson({ database: provisionedDb, entitlement: proEntitlement });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderSection();
+
+    const provisionBtn = await screen.findByRole("button", { name: /一键开通云端 PG \(1 GiB\)/ });
+    expect(provisionBtn).toBeInTheDocument();
+    expect(screen.getByText("当前档位")).toBeInTheDocument();
+    const proCard = screen.getByText("当前档位").closest("[data-current-tier]");
+    expect(proCard).toHaveAttribute("data-current-tier", "true");
+    expect(proCard).toHaveTextContent("Pro");
+
+    fireEvent.click(provisionBtn);
+
+    await waitFor(() => expect(provisionCalls).toHaveLength(1));
+    expect(await screen.findByText("已开通")).toBeInTheDocument();
+    expect(screen.getByText("pg-sg-01 (ap-sg)")).toBeInTheDocument();
+    expect(screen.getByText("0 B / 1 GiB")).toBeInTheDocument();
+    expect(screen.getByText(/oc-site pg/)).toBeInTheDocument();
+  });
+
+  test("provisioned database with upgraded plan shows sync quota banner & button and updates quota on click", async () => {
+    const maxEntitlement = {
+      eligible: true,
+      planCode: "max",
+      tierKey: "max" as const,
+      planName: "Max",
+      maxBytes: 2 * 1024 * 1024 * 1024,
+      quotaLabel: "2 GiB",
+      isAdmin: false,
+      tiers: TIERS,
+    };
+    const liteDb = makeDb({ maxBytes: 500 * 1024 * 1024, sizeBytes: 120 * 1024 * 1024 });
+    const upgradedDb = makeDb({ maxBytes: 2 * 1024 * 1024 * 1024, sizeBytes: 120 * 1024 * 1024 });
+    const overview: SitePgOverview = {
+      poolAvailable: true,
+      provisioned: true,
+      database: liteDb,
+      entitlement: maxEntitlement,
+      canSyncQuota: true,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites/booking-app/pg" && method === "GET") return okJson(overview);
+      if (url === "/api/sites/booking-app/pg/provision" && method === "POST") {
+        return okJson({
+          database: upgradedDb,
+          entitlement: maxEntitlement,
+          quotaUpgraded: true,
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderSection();
+
+    const syncBtn = await screen.findByRole("button", { name: /扩容至 2 GiB/ });
+    expect(syncBtn).toBeInTheDocument();
+    expect(
+      screen.getByText(/你的会员等级已升级至 Max，可免费将当前库配额从 500 MiB 升级至 2 GiB/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("120 MiB / 500 MiB")).toBeInTheDocument();
+
+    fireEvent.click(syncBtn);
+
+    expect(await screen.findByText("120 MiB / 2 GiB")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /扩容至 2 GiB/ })).not.toBeInTheDocument(),
+    );
+  });
+
+  test("clicking 让 AI 帮我开通 invokes onAskAgent with current slug", async () => {
+    const overview: SitePgOverview = {
+      poolAvailable: true,
+      provisioned: false,
+      database: null,
+      entitlement: {
+        eligible: true,
+        planCode: "lite",
+        tierKey: "lite",
+        planName: "Lite",
+        maxBytes: 500 * 1024 * 1024,
+        quotaLabel: "500 MiB",
+        isAdmin: false,
+        tiers: TIERS,
+      },
+      canSyncQuota: false,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/booking-app/pg") return okJson(overview);
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onAskAgent = vi.fn();
+    renderSection({ onAskAgent });
+
+    const askBtn = await screen.findByRole("button", { name: /让 AI 帮我开通/ });
+    fireEvent.click(askBtn);
+
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
+    expect(onAskAgent).toHaveBeenCalledWith(
+      "请帮我给站点 booking-app 开通云端 PostgreSQL 数据库，并说明如何在后端使用 ctx.pg 读写数据。",
+    );
+  });
+});

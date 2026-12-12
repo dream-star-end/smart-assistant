@@ -59,6 +59,7 @@ export interface SiteDbPoolRepo {
     sizeBytes: number
   }): Promise<StoredSiteDatabaseRow>
   updateSiteDatabaseStatus(siteId: string, status: SiteDatabaseStatus): Promise<void>
+  updateSiteDatabaseQuota(siteId: string, maxBytes: number): Promise<StoredSiteDatabaseRow | null>
   updateSiteDatabaseHostAndSize(
     siteId: string,
     hostId: string,
@@ -389,6 +390,7 @@ export function createPgSiteDbPoolRepo(pool: Pool): SiteDbPoolRepo {
          VALUES ($1,$2,$3,$4,$5,$6,$7,'active')
          ON CONFLICT (site_id) DO UPDATE
            SET host_id = EXCLUDED.host_id,
+               max_bytes = EXCLUDED.max_bytes,
                size_bytes = EXCLUDED.size_bytes,
                status = 'active',
                updated_at = NOW()`,
@@ -412,6 +414,17 @@ export function createPgSiteDbPoolRepo(pool: Pool): SiteDbPoolRepo {
         'UPDATE site_databases SET status = $2, updated_at = NOW() WHERE site_id = $1',
         [siteId, status],
       )
+    },
+
+    async updateSiteDatabaseQuota(siteId, maxBytes) {
+      const { rowCount } = await pool.query(
+        `UPDATE site_databases
+         SET max_bytes = $2, updated_at = NOW()
+         WHERE site_id = $1`,
+        [siteId, maxBytes],
+      )
+      if (!rowCount) return null
+      return this.getSiteDatabase(siteId)
     },
 
     async updateSiteDatabaseHostAndSize(siteId, hostId, sizeBytes, status) {

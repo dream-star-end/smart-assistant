@@ -61,6 +61,7 @@ export function createInternalProxyModule(args: {
         museHub: mediaAndGoal.museHub,
         flowHub: mediaAndGoal.flowHub,
         sitesService: mediaAndGoal.sitesService,
+        siteDbPoolService: ctx.siteDbPoolService,
         studioHttp: mediaAndGoal.studioHttp,
         allocateGrokRelayRoute: ctx.allocateGrokRelayRoute!,
         createGrokRelayHandler: (identityRepo) => args.createGrokRelayHandler(ctx, identityRepo),

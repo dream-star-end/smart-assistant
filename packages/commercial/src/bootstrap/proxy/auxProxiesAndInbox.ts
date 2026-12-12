@@ -263,6 +263,7 @@ export function assembleAuxAndInboxHandlers(
   const sitesInternalHandler = makeSitesInternalHandler({
     identityRepo,
     sites: deps.sitesService,
+    siteDbPool: deps.siteDbPoolService,
   });
   const remoteMcpInternalHandler = makeRemoteMcpInternalHandler({
     identityRepo,
