@@ -46,7 +46,7 @@ const PINNED: Record<string, string> = {
   'growth-marketing-expert@1.0.0': '0a7f3d6f086420919b0986f3801f270d32fb2eeee367585cccb49f843c27d623',
   'contract-compliance-reviewer@1.0.0': '858c428b0a978a008a1517ff1a469e94366f4cee902eb96c38204301847a48c9',
   'deep-writer-knowledge@1.0.0': '822d0f807f57af547cad5ff3a81a6c82b8408eea27d9098a3d9adc61260efb0f',
-  'research-assistant@1.0.4': '85a08274b4d59ce7fcef12ee6b4503401afea1a82ff79d3e123dc34fa6356079',
+  'research-assistant@1.0.5': 'ed02e7bb10ebafaba580d3b302470c9d9bc998aca236065530b490b34aab0c93',
   'platform-admin-ops@1.0.0': '31dcb39d8360aa51f1f3d652fcc910e4ef9a81b90f0537dbdc23955f2927ca48',
 }
 
@@ -102,7 +102,7 @@ test('INC-20261011-GENERAL-ASSISTANT-STALE-MODEL: general-assistant does not pin
 test('OCV5-865: research-assistant binds flagship model, documents full research toolchain, and passes static scanner', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'research-assistant')
   assert.ok(def)
-  assert.equal(def.body.version, '1.0.4')
+  assert.equal(def.body.version, '1.0.5')
   assert.equal(def.body.model, DEFAULT_CODEX_ENGINE_MODEL)
   assert.notEqual(def.body.model, 'deepseek-v4-flash')
   const persona = String(def.body.persona ?? '')

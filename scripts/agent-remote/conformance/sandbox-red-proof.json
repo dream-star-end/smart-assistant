@@ -5,7 +5,7 @@
     "codex": {
       "driverId": "codex",
       "engineId": "codex",
-      "driverDigest": "f94ebf664c24dff0c7737afb9be867bf3eb6b3752f213ec3001f1608ab73fb6c",
+      "driverDigest": "b36eb2c8a64aea62a4c98ac749249ec3fc97df667b23f764e7944528cec61c74",
       "coreDigest": "53a558aa8eb089bcdfbe60911c46cbc6ce7908300ad5b459d43868242e3413df",
       "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
       "policySha256": "c60d5a823a66d0dfc271fa601424dbb644a3bb80d69e6562768e67d33bb85aac",
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "17ad4a0212b6e6eaeb82292021b77fbe9a45ba1904a1058ec835c5a9bd209d79"
+  "proofSha256": "e2b4e2a61b10019f22d16f994c1df8060e312520d65091bfdd422e296aa99dd5"
 }
