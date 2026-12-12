@@ -15,7 +15,6 @@ const quota = readFileSync(resolve(root, 'packages/commercial/src/account-pool/c
 const bridge = readFileSync(resolve(root, 'packages/commercial/src/ws/userChatBridge.ts'), 'utf8')
 const frames = readFileSync(resolve(root, 'packages/protocol/src/frames.ts'), 'utf8')
 const commercialDeploy = readFileSync(resolve(root, 'scripts/deploy-v5.sh'), 'utf8')
-const selfhostRelease = readFileSync(resolve(root, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
 
 assert.match(relay, /\/aiserver\.v1\.InferenceService\/Stream/)
 assert.match(relay, /'x-cursor-client-type': 'sand'/)
@@ -53,7 +52,6 @@ assert.match(bridge, /stableAccountId: stableIdentityProvided \? cursorAccountId
 assert.match(bridge, /stableIdentityProvided && !stableIdentityComplete/)
 assert.match(frames, /CursorStablePoolIdentity/)
 assert.match(commercialDeploy, /check-v5-cursor-sand-inference\.ts/)
-assert.match(selfhostRelease, /check-v5-cursor-sand-inference\.ts/)
 
 // INC-20260904-OFFICIAL-CC-STOP-STALE-PROCESS: official Claude Code answers Stop with an
 // `aborted_streaming` result and exits 1 a few seconds later. The runner must retire that
@@ -179,7 +177,7 @@ try {
   // transitions and production provision path. Docker/PG are substituted here;
   // diagnostics/cursor-auth-mount-smoke.ts separately tests an actual Docker bind.
   // GitHub Actions (and any non-root CI) cannot chown or mkdir /run; skip the
-  // mount runner there. selfhost deploy-gate still executes it as root.
+  // mount runner there. Root host deploy gates still execute it as root.
   if (typeof process.getuid === "function" && process.getuid() !== 0) {
     console.log("[cursor-auth-mount] SKIP — mount contracts need root chown/bind; CI uid is unprivileged")
   } else {

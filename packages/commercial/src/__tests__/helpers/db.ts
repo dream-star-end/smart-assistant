@@ -156,13 +156,18 @@ export interface DedicatedTestDatabase {
  *   - after :closePool → DROP DATABASE(尽力而为,失败不影响退出码)
  *   - PG 不可达:REQUIRE_TEST_DB 下抛(fail-loud,不静默变绿);否则 available=false。
  */
-export function useDedicatedTestDatabase(dbName: string): DedicatedTestDatabase {
+export function useDedicatedTestDatabase(
+  dbName: string,
+  opts?: { requireByDefault?: boolean },
+): DedicatedTestDatabase {
   if (!DEDICATED_DB_NAME.test(dbName)) {
     throw new Error(
       `useDedicatedTestDatabase: 库名必须匹配 ${DEDICATED_DB_NAME} (小写 + _test 结尾),收到 ${JSON.stringify(dbName)}`,
     );
   }
   const url = withDatabase(BASE_TEST_DB_URL, dbName);
+  const mustHaveDb =
+    REQUIRE_TEST_DB || (opts?.requireByDefault === true && process.env.REQUIRE_TEST_DB !== "0");
   let available = false;
 
   const terminateBackends = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
@@ -176,9 +181,9 @@ export function useDedicatedTestDatabase(dbName: string): DedicatedTestDatabase 
       available = false;
     }
     if (!available) {
-      if (REQUIRE_TEST_DB) {
+      if (mustHaveDb) {
         throw new Error(
-          `Postgres test fixture required (${BASE_TEST_DB_URL}) —— REQUIRE_TEST_DB/CI 下不允许静默 skip`,
+          `Postgres test fixture required (${BASE_TEST_DB_URL}) —— 不允许无 PG 静默 skip（本地显式跳过需 REQUIRE_TEST_DB=0）`,
         );
       }
       return;

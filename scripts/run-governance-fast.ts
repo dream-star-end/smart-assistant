@@ -59,7 +59,7 @@ const RAW_LEGACY_GATES: readonly RawGateSpec[] = [
   ['ai-smells-ratchet', 'scripts/check-ai-smells-ratchet.ts', ['--enforce'], true],
   ['complexity-ratchet', 'scripts/check-complexity-ratchet.ts', ['--enforce'], true],
   ['clones-ratchet', 'scripts/check-clones-ratchet.ts', ['--enforce', '--changed-only'], true],
-  ['incident-regressions', 'scripts/check-v5-incident-regressions.ts', ['--edition=selfhost']],
+  ['incident-regressions', 'scripts/check-v5-incident-regressions.ts'],
   ['fix-trailers', 'scripts/check-v5-fix-trailers.sh', ['--repo', '.']],
   ['a0-monotonic', 'scripts/check-a0-monotonic.ts', [], true],
   ['cross-family-audit', 'scripts/check-cross-family-audit.ts', ['--enforce-commit'], true],

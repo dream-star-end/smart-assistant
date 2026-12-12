@@ -18,6 +18,7 @@ const ALL_AREAS = [
   'web_react',
   'incidents',
   'protocol',
+  'client_core',
   'channels',
   'commercial_integ',
   'node_agent_go',
@@ -256,13 +257,56 @@ test('PR diffs cover all real cross-package dependencies and unknown root config
     'web-react',
   )
 
-  // 8. Pure Go node-agent PR enables node_agent_go only
+  // 8. Pure Go node-agent PR enables node_agent_go only; non-Go file under node-agent/ does NOT shadow commercial
   const goHead = commitChange('packages/commercial/node-agent/main.go', 'package main\n// v2\n')
   expectAreas(
     runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: goHead }),
     ['node_agent_go'],
     'node-agent-go',
   )
+  const nonGoNodeAgentHead = commitChange('packages/commercial/node-agent/deploy.sh', '#!/bin/bash\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: nonGoNodeAgentHead }),
+    ['node_agent_go', 'commercial_integ', 'incidents', 'gateway', 'storage'],
+    'node-agent non-go does not shadow commercial',
+  )
+
+  // 9. packages/client-core/* enables client_core + web_react + incidents + browser
+  const clientCoreHead = commitChange('packages/client-core/src/api/typedRestClient.ts', 'export const x = 1\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: clientCoreHead }),
+    ['client_core', 'web_react', 'incidents', 'browser'],
+    'client-core',
+  )
+
+  // 10. Commercial HTTP / routes changes trigger browser + web_react + client_core in addition to backend
+  for (const routeFile of [
+    'packages/commercial/src/http/router.ts',
+    'packages/commercial/src/http/routes/org.ts',
+    'packages/commercial/src/routes/health.ts',
+  ]) {
+    const head = commitChange(routeFile, 'export const r = 1\n')
+    expectAreas(
+      runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: head }),
+      ['commercial_integ', 'incidents', 'gateway', 'storage', 'web_react', 'browser', 'client_core'],
+      routeFile,
+    )
+  }
+
+  // 11. Deleted legacy paths are no longer exempted and fail closed to ALL areas
+  for (const deadPath of [
+    'packages/web/index.html',
+    'apps/windows/main.js',
+    '.github/workflows/v5-selfhost-gates.yml',
+    '.github/workflows/v5-windows-desktop.yml',
+  ]) {
+    const head = commitChange(deadPath, 'removed\n')
+    expectAreas(
+      runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: head }),
+      [...ALL_AREAS],
+      `removed dead path ${deadPath} fails closed`,
+    )
+  }
 })
 
 test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and cross-package incidents (OCV5-962 B1/B2)', () => {
@@ -337,7 +381,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
       `${matrixName}: main run step must execute when changes fails`,
     )
   }
-  for (const jobKey of ['v5-ops', 'commercial-unit', 'protocol', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
+  for (const jobKey of ['v5-ops', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
     assert.equal(
       evalGhaExpr(jobs[jobKey]?.if, {
         scope: 'job',
@@ -381,6 +425,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
         web_react: 'false',
         incidents: 'true',
         protocol: 'false',
+        client_core: 'false',
         channels: 'false',
         commercial_integ: 'true',
         node_agent_go: 'false',

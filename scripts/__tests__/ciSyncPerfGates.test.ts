@@ -567,7 +567,7 @@ test("4. ci-commercial-paths-filter.sh scopes incident ledger/waivers and incide
   ]) {
     const out = evalTouch(incidentOnlyFile, "// updated\n");
     assert.equal(out.incidents, true, `${incidentOnlyFile} must trigger incidents=true`);
-    for (const heavy of ["gateway", "storage", "web_react", "protocol", "channels", "commercial_integ", "node_agent_go", "browser"]) {
+    for (const heavy of ["gateway", "storage", "web_react", "protocol", "client_core", "channels", "commercial_integ", "node_agent_go", "browser"]) {
       assert.equal(out[heavy], false, `${incidentOnlyFile} must NOT trigger ${heavy}`);
     }
   }

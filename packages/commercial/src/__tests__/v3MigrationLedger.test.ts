@@ -460,12 +460,5 @@ describe("v3migrationLedger — TERMINAL_PHASES 常量正确性(防 future bug)"
   });
 });
 
-// ───────────────────────────────────────────────────────────────────────
-// 留 todo:write-side 代码未存,无被测对象
-// ───────────────────────────────────────────────────────────────────────
-
-describe("v3 agent_migrations ledger — INV-8 留 placeholder", () => {
-  test.todo(
-    "INV-8(待 §14.2.4 ⑥f writer 落地后转 active):⑥f routing ACK 超时分支不回退 state / host_id;只 force-rm 旧 paused 容器,留 phase='attached_route' 等 §14.2.6 reconciler 推前。当下 writer 代码不存,无被测对象,转 active 会制造假覆盖。Phase 2 plan Codex review 第 6/7 点确认保留",
-  );
-});
+// Note: INV-8 (§14.2.4 ⑥f routing ACK timeout writer branch) is deferred until the
+// Phase 2.D write-side implementation lands; no production writer exists yet to test.

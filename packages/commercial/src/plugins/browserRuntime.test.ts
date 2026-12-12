@@ -85,6 +85,7 @@ async function fixture(
     close?: ManagedBrowserSession['close']
     removeProfile?: (path: string) => Promise<void>
     removeFails?: boolean
+    cleanupTimeoutMs?: number
     networkMethods?: Array<'GET' | 'POST'>
   } = {},
 ) {
@@ -136,9 +137,7 @@ async function fixture(
     profileRoot: root,
     expectedOwnerUid: process.getuid?.() ?? 0,
     resolver,
-    // Keep the barrier far below the 1 s assertion while avoiding filesystem
-    // scheduler flakes when this suite runs beside the broader Plugin matrix.
-    cleanupTimeoutMs: 250,
+    cleanupTimeoutMs: opts.cleanupTimeoutMs ?? 250,
     ...(opts.removeProfile ? { removeProfile: opts.removeProfile } : {}),
     ...(opts.removeFails
       ? {
@@ -457,8 +456,14 @@ describe('managed-browser Plugin runtime', () => {
   })
 
   test('a hanging profile remover is bounded and suppresses the business result', async () => {
-    const f = await fixture({ removeProfile: async () => await new Promise(() => {}) })
-    const started = Date.now()
+    let removeCalled = false
+    const f = await fixture({
+      cleanupTimeoutMs: 50,
+      removeProfile: async () => {
+        removeCalled = true
+        return await new Promise(() => {})
+      },
+    })
     await assert.rejects(
       f.runtime.runReadAction({
         contract,
@@ -470,7 +475,7 @@ describe('managed-browser Plugin runtime', () => {
       (error: unknown) =>
         error instanceof ManagedBrowserRuntimeError && error.code === 'CLEANUP_FAILED',
     )
-    assert.ok(Date.now() - started < 1000)
+    assert.equal(removeCalled, true)
     assert.equal(f.closed, 1)
     assert.equal(f.terminated, 1)
   })

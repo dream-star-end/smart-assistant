@@ -4,7 +4,7 @@
 # 的原子生命周期在真 SQL 下成立、每张新表都登记了保留策略(retentionRegistry)
 # —— 即"发版带的 schema 变更不会在生产上炸,也不会留下无人清理的表"。
 #
-# min-tests: 271
+# min-tests: 278
 # max-minutes: 20
 packages/commercial/src/__tests__/migrate.integ.test.ts
 packages/commercial/src/__tests__/migrate_full.integ.test.ts
@@ -59,3 +59,4 @@ packages/commercial/src/__tests__/remoteNativeNullReceiptRecovery.integ.test.ts
 packages/commercial/src/__tests__/migrationSyncCompat.integ.test.ts
 
 packages/commercial/src/__tests__/openTurnAttribution.integ.test.ts
+packages/commercial/src/__tests__/v3EnsureRunningMigrationGuard.integ.test.ts

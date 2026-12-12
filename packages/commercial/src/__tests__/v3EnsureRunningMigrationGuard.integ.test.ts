@@ -51,7 +51,7 @@ import { ContainerUnreadyError } from "../ws/userChatBridge.js";
  * 随竞态落点而变),before hookFailed → 整文件 cancelled(长期挂 known-failures)。
  * 改专属库后零共享面。
  */
-const db = useDedicatedTestDatabase("openclaude_v3erg_test");
+const db = useDedicatedTestDatabase("openclaude_v3erg_test", { requireByDefault: true });
 
 let hostUuid = ""; // self host(agent_container 落在这台)
 let hostUuidB = ""; // 迁移目标 host(给 createPlannedMigration 用)

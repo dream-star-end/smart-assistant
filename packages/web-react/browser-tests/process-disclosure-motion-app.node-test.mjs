@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,8 +14,8 @@ const require = createRequire(import.meta.url);
 const { build } = require("esbuild");
 const { chromium } = require("playwright-core");
 const here = dirname(fileURLToPath(import.meta.url));
-const shots = process.env.OC_PROCESS_SHOT_DIR || "/home/agent/.openclaude/generated";
-const assetDir = process.env.OC_PROCESS_MOTION_DIR || "/tmp/ocv5-265-motion-review-app";
+const shots = process.env.OC_PROCESS_SHOT_DIR || "";
+const customAssetDir = process.env.OC_PROCESS_MOTION_DIR || "";
 
 function oscillation(samples, key, epsilon = 1) {
   let flips = 0;
@@ -62,7 +63,8 @@ function summarize(samples) {
 }
 
 test("OCV5-265 motion review: current-turn prefix, desktop and 390", { timeout: 240000 }, async () => {
-  mkdirSync(shots, { recursive: true });
+  if (shots) mkdirSync(shots, { recursive: true });
+  const assetDir = customAssetDir || mkdtempSync(join(tmpdir(), "oc-process-motion-"));
   mkdirSync(assetDir, { recursive: true });
   await build({
     entryPoints: [join(here, "process-disclosure-app-harness.tsx")],
@@ -221,7 +223,7 @@ test("OCV5-265 motion review: current-turn prefix, desktop and 390", { timeout: 
       });
       assert.ok(proof.ok, `${file} anchor not in view: ${JSON.stringify(proof)}`);
       assert.match(proof.text, /REVIEW_ANCHOR/);
-      await page.screenshot({ path: join(shots, file) });
+      if (shots) await page.screenshot({ path: join(shots, file) });
       return proof;
     }
 
@@ -368,7 +370,7 @@ test("OCV5-265 motion review: current-turn prefix, desktop and 390", { timeout: 
       meta: "ocv5-265-motion-review-meta-390.png",
       switched: "ocv5-265-motion-review-switch-390.png",
     }));
-    writeFileSync(join(shots, "ocv5-265-motion-review-trajectory.json"), JSON.stringify(report, null, 2));
+    if (shots) writeFileSync(join(shots, "ocv5-265-motion-review-trajectory.json"), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report.viewports.map((item) => ({
       width: item.width,
       pausedAt: item.pausedAt,
@@ -381,5 +383,6 @@ test("OCV5-265 motion review: current-turn prefix, desktop and 390", { timeout: 
   } finally {
     await browser.close();
     await new Promise((done) => preview.server.close(done));
+    if (!customAssetDir) rmSync(assetDir, { recursive: true, force: true });
   }
 });

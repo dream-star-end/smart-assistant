@@ -46,8 +46,11 @@ test('real invocation runs codex read-only with the prompt on stdin, and refuses
  writeFileSync(join(r.dir,'a.txt'),'dirty\n');o=r.run('--base',r.base,'--round','1','--max-rounds','1','-o',out);
  assert.equal(o.status,2);assert.match(o.stderr,/工作树不干净/);
 });
-test('AGENTS.md carries the rubric and states that no gate changes',()=>{
+test('AGENTS.md carries the on-demand review rubric and states zero blocking LLM gates',()=>{
  const a=readFileSync(join(root,'AGENTS.md'),'utf8');
- const sec=a.slice(a.indexOf('## Codex review rubric'));
- for(const want of[/只审这次 diff/,/只有 P0\/P1 阻断合并/,/轮次记忆/,/轮次上限/,/只输出一行 `APPROVED`/,/不改任何门/,/check-v5-fix-trailers\.sh/])assert.match(sec,want);
+ const heading='## 6. 按需与 `prod` 高危红线审查规则';
+ const idx=a.indexOf(heading);
+ assert.ok(idx>=0,`missing section heading: ${heading}`);
+ const sec=a.slice(idx);
+ for(const want of[/仅审本次 diff/,/仅 \*\*P0\/P1\*\*[\s\S]*阻断/,/轮次记忆与上限/,/仅首行 `APPROVED`/,/严禁阻断式 LLM 门禁/,/scripts\/codex-review\.sh/])assert.match(sec,want);
 });

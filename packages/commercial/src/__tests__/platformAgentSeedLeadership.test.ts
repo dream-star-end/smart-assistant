@@ -1,40 +1,94 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import { describe, test } from 'node:test'
+import { finalizeLeadershipAndRuntimeStatus } from '../bootstrap/leaderBundleBootstrap.js'
+import type { LeaderBundle } from '../deploy/leaderBundle.js'
+import type { LeaderLeaseController } from '../deploy/leaderLease.js'
 
-const leaderBundleSource = readFileSync(new URL('../bootstrap/leaderBundleBootstrap.ts', import.meta.url), 'utf8')
-const bootstrapSource = readFileSync(new URL('../bootstrap/internalProxyBootstrap.ts', import.meta.url), 'utf8')
+function makeFakeBundle(events: string[]): LeaderBundle {
+  return {
+    register() {},
+    async start() {
+      events.push('bundle.start')
+    },
+    async stopAndDrain() {
+      events.push('bundle.stop')
+      return { stopped: [], timedOut: [] }
+    },
+  } as unknown as LeaderBundle
+}
 
-test('V5 platform preset seed follows leadership acquire instead of standby startup', () => {
-  assert.match(
-    leaderBundleSource,
-    /onAcquire: async \(\) => \{\s*await leaderBundle\.start\(\);\s*await args\.getSeedPlatformAgentsForLeadership\(\)\(\);/,
-    'dual-master acquire must await the idempotent platform preset seed',
-  )
-  assert.match(
-    bootstrapSource,
-    /if \(deps\.runtimeChannel === "v5"\) \{\s*deps\.setSeedPlatformAgentsForLeadership\(async \(\) => \{/,
-    'only V5 should install the marketplace preset seeder',
-  )
-  assert.match(
-    leaderBundleSource,
-    /else if \(args\.controlPlaneEnabled\) \{\s*await args\.leaderBundle\.start\(\);\s*await args\.seedPlatformAgentsForLeadership\(\);/,
-    'the legacy single-leader path must preserve leader-only seed semantics',
-  )
+function makeFakeLease(events: string[]): LeaderLeaseController {
+  return {
+    start() {
+      events.push('lease.start')
+    },
+    async stop() {
+      events.push('lease.stop')
+    },
+    status() {
+      return { state: 'standby', slot: 'A', generation: null, leasePid: null }
+    },
+  } as unknown as LeaderLeaseController
+}
 
-  assert.equal(
-    leaderBundleSource.match(/await args\.(?:getSeedPlatformAgentsForLeadership\(\)\(\)|seedPlatformAgentsForLeadership\(\));/g)?.length,
-    2,
-    'the seeder may run only from dual-master acquire or the single-leader path',
-  )
-  assert.equal(
-    bootstrapSource.match(/seedPlatformGeneralAgents\(\{/g)?.length,
-    1,
-    'general presets must have one leadership-gated seed call',
-  )
-  assert.equal(
-    bootstrapSource.match(/seedPlatformResearchAgents\(\{/g)?.length,
-    1,
-    'research presets must have one leadership-gated seed call',
-  )
+describe('platformAgentSeedLeadership (finalizeLeadershipAndRuntimeStatus)', () => {
+  test('dual-master standby starts lease without eagerly seeding presets at startup', async () => {
+    const events: string[] = []
+    await finalizeLeadershipAndRuntimeStatus({
+      runtimeChannel: 'v5',
+      controlPlaneEnabled: true,
+      autoMigrateEffective: false,
+      ocSlot: 'A',
+      dualMasterEnabled: true,
+      agentRuntimeEnabled: true,
+      containerRuntimeEnabled: true,
+      schedulerRegistry: [],
+      leaderLease: makeFakeLease(events),
+      leaderBundle: makeFakeBundle(events),
+      seedPlatformAgentsForLeadership: async () => {
+        events.push('seed')
+      },
+    })
+    assert.deepEqual(events, ['lease.start'])
+  })
+
+  test('single-leader control plane starts leader bundle then seeds presets in order', async () => {
+    const events: string[] = []
+    await finalizeLeadershipAndRuntimeStatus({
+      runtimeChannel: 'v3',
+      controlPlaneEnabled: true,
+      autoMigrateEffective: false,
+      ocSlot: 'A',
+      dualMasterEnabled: false,
+      agentRuntimeEnabled: true,
+      containerRuntimeEnabled: true,
+      schedulerRegistry: [],
+      leaderLease: undefined,
+      leaderBundle: makeFakeBundle(events),
+      seedPlatformAgentsForLeadership: async () => {
+        events.push('seed')
+      },
+    })
+    assert.deepEqual(events, ['bundle.start', 'seed'])
+  })
+
+  test('non-leader single instance neither starts bundle nor seeds presets', async () => {
+    const events: string[] = []
+    await finalizeLeadershipAndRuntimeStatus({
+      runtimeChannel: 'v3',
+      controlPlaneEnabled: false,
+      autoMigrateEffective: false,
+      ocSlot: 'A',
+      dualMasterEnabled: false,
+      agentRuntimeEnabled: true,
+      containerRuntimeEnabled: true,
+      schedulerRegistry: [],
+      leaderLease: undefined,
+      leaderBundle: makeFakeBundle(events),
+      seedPlatformAgentsForLeadership: async () => {
+        events.push('seed')
+      },
+    })
+    assert.deepEqual(events, [])
+  })
 })

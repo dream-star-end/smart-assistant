@@ -249,15 +249,14 @@ describe("per-member caps (Codex r1)", () => {
     const a = await createAccount({ runtime_channel: "v3", label: "fa", plan: "pro", token: "TA", egress_proxy_id: await insertTestEgressProxy(KEY) }, keyFn);
     const b = await createAccount({ runtime_channel: "v3", label: "fb", plan: "pro", token: "TB", egress_proxy_id: await insertTestEgressProxy(KEY) }, keyFn);
     const s = new AccountScheduler({ health: new AccountHealthTracker({ redis: new InMemoryHealthRedis() }), keyFn, maxConcurrent: 1 });
-    // A: its only slot is held (under the rate cap after this admission is forgotten); B: idle but over the cap.
-    const holdA = await s.pick({ mode: "agent", provider: "claude", sessionId: "hold", userId: 77n });
-    if (holdA.account_id !== a.id) {
-      await s.release({ account_id: holdA.account_id, slotId: holdA.slotId, result: { kind: "success" } } as never);
-      return t.skip("seed landed on B; covered by the symmetric case");
-    }
-    noteAdmission("claude", b.id.toString());
+    // Hold whichever account the first pick lands on (symmetric pair), reset its rate-cap
+    // counter so its slot is full while under the rate cap, and cap the other (idle) account.
+    const held = await s.pick({ mode: "agent", provider: "claude", sessionId: "hold", userId: 77n });
+    const idleId = held.account_id === a.id ? b.id : a.id;
+    _resetAffinityCapsForTest();
+    noteAdmission("claude", idleId.toString());
     const got = await s.pick({ mode: "agent", provider: "claude", sessionId: "new", userId: 78n });
-    assert.equal(got.account_id, b.id, "falls through to the idle account instead of AccountPoolBusyError");
+    assert.equal(got.account_id, idleId, "falls through to the idle account instead of AccountPoolBusyError");
   });
 });
 

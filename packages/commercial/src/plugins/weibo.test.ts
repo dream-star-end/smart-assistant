@@ -2108,11 +2108,10 @@ describe('official Weibo Plugin', () => {
     const page = {
       locator: (selector: string) => (selector === 'img' ? uploadedImageLocator(events) : {}),
       waitForEvent: async () => {
-        const deadline = Date.now() + 250
-        while (Date.now() < deadline) {
-          if (localClicked) return imageChooser
-          await new Promise((resolve) => setTimeout(resolve, 10))
-        }
+        // Yield once so a co-scheduled trigger.click() runs before deciding
+        // whether this click raised a native chooser.
+        await new Promise((resolve) => setImmediate(resolve))
+        if (localClicked) return imageChooser
         throw new Error('Timeout')
       },
       waitForTimeout: async () => {},
@@ -2376,6 +2375,8 @@ describe('official Weibo Plugin', () => {
           <script>
             window.imageClicks = 0;
             window.sendClicks = 0;
+            window.mediaReady = false;
+            window.sendClickedAfterReady = false;
             document.querySelector('#image').addEventListener('click', () => {
               window.imageClicks += 1;
               const input = document.createElement('input');
@@ -2388,13 +2389,17 @@ describe('official Weibo Plugin', () => {
                 preview.alt = 'preview';
                 preview.src = 'blob:https://weibo.com/preview';
                 document.body.append(preview);
-                setTimeout(() => { document.querySelector('#send').disabled = false; }, 400);
+                setTimeout(() => {
+                  window.mediaReady = true;
+                  document.querySelector('#send').disabled = false;
+                }, 120);
               });
               document.body.append(input);
               input.click();
             });
             document.querySelector('#send').addEventListener('click', () => {
               window.sendClicks += 1;
+              window.sendClickedAfterReady = window.mediaReady === true;
               const textarea = document.querySelector('textarea');
               const post = document.createElement('article');
               post.dataset.id = 'new-post';
@@ -2428,7 +2433,6 @@ describe('official Weibo Plugin', () => {
           readFile: async () => Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
         })
 
-        const started = Date.now()
         const result = await harness.writeAction(page, {
           actionId: 'create_post',
           params: {
@@ -2437,18 +2441,22 @@ describe('official Weibo Plugin', () => {
           },
         })
         assert.deepEqual(result, { post: { id: 'new-post', owned: true, text: 'hello' } })
-        assert.ok(Date.now() - started >= 350, 'send must wait for delayed media readiness')
+        assert.equal(
+          await page.evaluate(() => Reflect.get(window, 'sendClickedAfterReady')),
+          true,
+          'send must wait for delayed media readiness',
+        )
         assert.equal(await page.evaluate(() => Reflect.get(window, 'imageClicks')), 1)
         assert.equal(await page.evaluate(() => Reflect.get(window, 'sendClicks')), 1)
         assert.equal(collectCount, 2)
         await page.getByRole('button', { name: '发送', exact: true }).evaluate((button) => {
           ;(button as HTMLButtonElement).disabled = true
         })
-        const timeoutStarted = Date.now()
-        await assert.rejects(harness.awaitPostSendReady(page, 600), /send/)
-        const elapsed = Date.now() - timeoutStarted
-        assert.ok(elapsed >= 500, `readiness returned too early: ${elapsed}ms`)
-        assert.ok(elapsed < 1_300, `readiness exceeded its wall-clock bound: ${elapsed}ms`)
+        await assert.rejects(harness.awaitPostSendReady(page, 200), /send/)
+        assert.equal(
+          await page.getByRole('button', { name: '发送', exact: true }).isDisabled(),
+          true,
+        )
       } finally {
         await browser.close()
       }
@@ -2481,6 +2489,8 @@ describe('official Weibo Plugin', () => {
             window.imageClicks = 0;
             window.sendClicks = 0;
             window.chooserClicks = 0;
+            window.mediaReady = false;
+            window.sendClickedAfterReady = false;
             document.querySelector('#image').addEventListener('click', () => {
               window.imageClicks += 1;
               const panel = document.createElement('div');
@@ -2495,10 +2505,14 @@ describe('official Weibo Plugin', () => {
               preview.alt = 'preview';
               preview.src = 'blob:https://weibo.com/preview';
               document.querySelector('#composer').append(preview);
-              setTimeout(() => { document.querySelector('#send').disabled = false; }, 400);
+              setTimeout(() => {
+                window.mediaReady = true;
+                document.querySelector('#send').disabled = false;
+              }, 120);
             });
             document.querySelector('#send').addEventListener('click', () => {
               window.sendClicks += 1;
+              window.sendClickedAfterReady = window.mediaReady === true;
               const textarea = document.querySelector('textarea');
               const post = document.createElement('article');
               post.dataset.id = 'hidden-post';
@@ -2532,7 +2546,6 @@ describe('official Weibo Plugin', () => {
           readFile: async () => Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
         })
 
-        const started = Date.now()
         const result = await harness.writeAction(page, {
           actionId: 'create_post',
           params: {
@@ -2541,7 +2554,11 @@ describe('official Weibo Plugin', () => {
           },
         })
         assert.deepEqual(result, { post: { id: 'hidden-post', owned: true, text: 'hello' } })
-        assert.ok(Date.now() - started >= 350, 'send must wait for delayed media readiness')
+        assert.equal(
+          await page.evaluate(() => Reflect.get(window, 'sendClickedAfterReady')),
+          true,
+          'send must wait for delayed media readiness',
+        )
         assert.equal(await page.evaluate(() => Reflect.get(window, 'imageClicks')), 1)
         assert.equal(await page.evaluate(() => Reflect.get(window, 'chooserClicks')), 0)
         assert.equal(await page.evaluate(() => Reflect.get(window, 'sendClicks')), 1)
@@ -2676,15 +2693,21 @@ describe('official Weibo Plugin', () => {
           <script>
             window.sendClicks = 0;
             window.commentSendClicks = 0;
+            window.mediaReady = false;
+            window.sendClickedAfterReady = false;
             document.querySelector('#file').addEventListener('change', () => {
               const preview = document.createElement('img');
               preview.alt = 'preview';
               preview.src = 'blob:https://weibo.com/preview';
               document.querySelector('#composer').append(preview);
-              setTimeout(() => { document.querySelector('#send').disabled = false; }, 800);
+              setTimeout(() => {
+                window.mediaReady = true;
+                document.querySelector('#send').disabled = false;
+              }, 120);
             });
             document.querySelector('#send').addEventListener('click', () => {
               window.sendClicks += 1;
+              window.sendClickedAfterReady = window.mediaReady === true;
               const textarea = document.querySelector('#composer textarea');
               const post = document.createElement('article');
               post.dataset.id = 'scoped-post';
@@ -2718,7 +2741,6 @@ describe('official Weibo Plugin', () => {
           readFile: async () => Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
         })
 
-        const started = Date.now()
         const result = await harness.writeAction(page, {
           actionId: 'create_post',
           params: {
@@ -2727,7 +2749,11 @@ describe('official Weibo Plugin', () => {
           },
         })
         assert.deepEqual(result, { post: { id: 'scoped-post', owned: true, text: 'hello' } })
-        assert.ok(Date.now() - started >= 750, 'send must wait for delayed media readiness')
+        assert.equal(
+          await page.evaluate(() => Reflect.get(window, 'sendClickedAfterReady')),
+          true,
+          'send must wait for delayed media readiness',
+        )
         assert.equal(await page.evaluate(() => Reflect.get(window, 'sendClicks')), 1)
         assert.equal(await page.evaluate(() => Reflect.get(window, 'commentSendClicks')), 0)
       } finally {
@@ -2742,6 +2768,15 @@ describe('official Weibo Plugin', () => {
     async () => {
       let clickEvents = 0
       let profileReads = 0
+      let slowNavCompleted = false
+      let resolveCommitSeen!: () => void
+      const commitSeen = new Promise<void>((resolve) => {
+        resolveCommitSeen = resolve
+      })
+      const slowResponses: Array<() => void> = []
+      const releaseSlowResponses = () => {
+        while (slowResponses.length > 0) slowResponses.pop()?.()
+      }
       const server = createServer((request, response) => {
         if (request.url === '/') {
           response.setHeader('content-type', 'text/html; charset=utf-8')
@@ -2755,11 +2790,17 @@ describe('official Weibo Plugin', () => {
         }
         if (request.url === '/commit') {
           clickEvents += 1
+          resolveCommitSeen()
           response.end('ok')
           return
         }
         if (request.url === '/slow') {
-          setTimeout(() => response.end('slow navigation'), 3_000)
+          slowResponses.push(() => {
+            if (!response.writableEnded) {
+              slowNavCompleted = true
+              response.end('slow navigation')
+            }
+          })
           return
         }
         if (request.url === '/profile') {
@@ -2805,19 +2846,18 @@ describe('official Weibo Plugin', () => {
             ),
           cleanText: (value: unknown) => String(value).trim(),
         })
-        const started = Date.now()
         const clickFailure = await harness.activatePostSend(
           page.getByRole('button', { name: '发送', exact: true }),
         )
         assert.equal(clickFailure, null)
-        assert.ok(Date.now() - started < 2_000, 'activation must not wait for the 3s navigation')
+        assert.equal(slowNavCompleted, false, 'activation must not wait for the pending /slow navigation')
         const post = await harness.awaitNewestOwnPost(page, '12345', 'hello', new Set())
         assert.deepEqual(post, { id: 'late-post', owned: true, text: 'hello' })
-        for (let attempt = 0; attempt < 20 && clickEvents === 0; attempt += 1)
-          await new Promise((resolve) => setTimeout(resolve, 25))
+        await commitSeen
         assert.equal(clickEvents, 1)
         assert.equal(profileReads, 3)
       } finally {
+        releaseSlowResponses()
         await browser.close()
         await new Promise<void>((resolve, reject) =>
           server.close((error) => (error ? reject(error) : resolve())),

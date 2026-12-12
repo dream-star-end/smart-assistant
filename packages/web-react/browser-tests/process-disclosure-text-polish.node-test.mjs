@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,8 +14,8 @@ const require = createRequire(import.meta.url);
 const { build } = require("esbuild");
 const { chromium } = require("playwright-core");
 const here = dirname(fileURLToPath(import.meta.url));
-const shots = process.env.OC_PROCESS_SHOT_DIR || "/home/agent/.openclaude/generated";
-const assetDir = process.env.OC_PROCESS_APP_DIR || "/tmp/ocv5-265-text-polish-app";
+const shots = process.env.OC_PROCESS_SHOT_DIR || "";
+const customAssetDir = process.env.OC_PROCESS_APP_DIR || "";
 
 function styleSnapshot(root) {
   const keys = ["fontSize", "lineHeight", "fontFamily", "fontWeight", "color"];
@@ -38,7 +39,8 @@ function styleSnapshot(root) {
 
 test("OCV5-265 text polish: same markdown active to final, cleared goal gone, no footer token", { timeout: 240000 }, async () => {
   process.env.OC_E2E_STREAM_GAP_MS = "40";
-  mkdirSync(shots, { recursive: true });
+  if (shots) mkdirSync(shots, { recursive: true });
+  const assetDir = customAssetDir || mkdtempSync(join(tmpdir(), "oc-process-text-polish-"));
   mkdirSync(assetDir, { recursive: true });
   await build({
     entryPoints: [join(here, "process-disclosure-app-harness.tsx")],
@@ -154,10 +156,10 @@ test("OCV5-265 text polish: same markdown active to final, cleared goal gone, no
     assert.ok(activeStyles.p && activeStyles.strong && activeStyles.li && activeStyles.code && activeStyles.blockquote && activeStyles.td, JSON.stringify(activeStyles));
     evidence.active = activeStyles;
     await frameTarget(desktop.page, "[data-testid=process-stage]");
-    await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-desktop-active.png") });
+    if (shots) await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-desktop-active.png") });
     await desktop.page.setViewportSize({ width: 390, height: 844 });
     await frameTarget(desktop.page, "[data-testid=process-stage]");
-    await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-mobile390-active.png") });
+    if (shots) await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-mobile390-active.png") });
     await desktop.page.setViewportSize({ width: 1280, height: 1000 });
 
     const stepped = await fetch(new URL("/api/fixture/step", preview.url), { method: "POST" });
@@ -175,15 +177,16 @@ test("OCV5-265 text polish: same markdown active to final, cleared goal gone, no
     assert.doesNotMatch(finalMetaText, /token/i);
     assert.equal(await desktop.page.getByText("排版对照已清除目标").count(), 0);
     await frameTarget(desktop.page, "[data-testid=assistant-row]");
-    await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-desktop-final.png") });
+    if (shots) await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-desktop-final.png") });
     await desktop.page.setViewportSize({ width: 390, height: 844 });
     await frameTarget(desktop.page, "[data-testid=assistant-row]");
-    await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-mobile390-final.png") });
+    if (shots) await desktop.page.screenshot({ path: join(shots, "ocv5-265-text-polish-mobile390-final.png") });
     assert.deepEqual(desktop.errors, []);
-    writeFileSync(join(shots, "ocv5-265-text-polish-styles.json"), JSON.stringify(evidence, null, 2));
+    if (shots) writeFileSync(join(shots, "ocv5-265-text-polish-styles.json"), JSON.stringify(evidence, null, 2));
     await desktop.context.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => preview.server.close(resolve));
+    if (!customAssetDir) rmSync(assetDir, { recursive: true, force: true });
   }
 });

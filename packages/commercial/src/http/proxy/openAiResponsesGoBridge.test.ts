@@ -136,7 +136,7 @@ function ccbSession(id: string): Obj[] {
   return [base, turn1, turn2].map((messages) => ({ model: 'm', system: 'top system', messages }))
 }
 
-describe('request conversion', () => {
+describe('openAiResponsesGoBridge: request conversion', () => {
   test('OCV5-434: Fast forwards service_tier "priority"; standard sends no tier', () => {
     const base = { model: 'gpt-6-luna', messages: [{ role: 'user', content: 'hi' }] }
     assert.equal(
@@ -391,7 +391,7 @@ describe('request conversion', () => {
   })
 })
 
-describe('usage', () => {
+describe('openAiResponsesGoBridge: usage', () => {
   test('cached reads and cache writes both come out of input_tokens', () => {
     assert.deepEqual(responsesUsage(usage), {
       input_tokens: 17,
@@ -422,7 +422,7 @@ describe('usage', () => {
   })
 })
 
-describe('stream conversion', () => {
+describe('openAiResponsesGoBridge: stream conversion', () => {
   test('reasoning is skipped, text streams, function calls become complete tool_use blocks', async () => {
     const out = await events([
       { type: 'response.created' },
@@ -553,7 +553,7 @@ describe('stream conversion', () => {
   })
 })
 
-describe('fetch wrapper', () => {
+describe('openAiResponsesGoBridge: fetch wrapper', () => {
   test('posts to /responses with Bearer auth and the session header', async () => {
     let seen: { url: string; headers: Headers; body: Obj } | undefined
     const fetchImpl = (async (url: string, init: RequestInit) => {

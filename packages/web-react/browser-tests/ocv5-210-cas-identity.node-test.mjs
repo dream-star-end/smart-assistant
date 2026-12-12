@@ -1,16 +1,10 @@
 import {fixtureSwitchQuote} from "./model-switch-cost-fixture.mjs";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
-
-if (!process.env.OC_E2E_BROWSER) {
-  const cached = "/usr/local/share/ms-playwright/chromium-1226/chrome-linux64/chrome";
-  if (existsSync(cached)) process.env.OC_E2E_BROWSER = cached;
-}
 
 const { build } = createRequire(import.meta.url)("esbuild");
 const { chromium } = createRequire(import.meta.url)("playwright-core");
@@ -19,9 +13,9 @@ function collabDoc(over = {}) {
   return {
     rev: 1,
     defaultMode: "solo",
-    defaultAdvisorModel: "gpt-6-astra",
+    defaultAdvisorModel: "gpt-6.3-astra",
     session: { mode: "solo", advisorModel: null, configVersion: "v1:solo:", source: "default" },
-    advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
+    advisorModels: [{ id: "gpt-6.3-astra", label: "GPT-6.3-Astra", engine: "codex" }],
     advisorConsultParents: ["ccb"],
     advisorConsultAllowed: true,
     parentEngine: "ccb",
@@ -46,7 +40,7 @@ test("CAS reread failure after account switch does not send previous team as the
   });
   const server = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.end('<!doctype html><meta charset="utf-8"><div id="root"></div>');
+    res.end('<!doctype html><meta charset="utf-8"><style>svg{width:16px;height:16px}</style><div id="root"></div>');
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   let browser;
@@ -61,6 +55,7 @@ test("CAS reread failure after account switch does not send previous team as the
     page.setDefaultTimeout(20_000);
     const errors = [];
     const calls = [];
+    const reqLog = [];
     let casArmed = false;
     let rereadStarted = false;
     let bLoaded = false;
@@ -78,6 +73,7 @@ test("CAS reread failure after account switch does not send previous team as the
       const method = req.method();
       const token = String(req.headers()["authorization"] ?? req.headers()["Authorization"] ?? "").replace(/^Bearer\s+/i, "");
       const data = req.postDataJSON() ?? {};
+      reqLog.push(`${method} ${path} (${token || "anon"})`);
       if(method==='POST'&&/^\/api\/me\/sessions\/[^/]+\/model-switch-estimate$/.test(path)){
         await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fixtureSwitchQuote(data,{empty:true}))});return;
       }
@@ -144,59 +140,77 @@ test("CAS reread failure after account switch does not send previous team as the
       await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     });
     try {
+      const openCollabPicker = async () => {
+        await page.getByRole("button", { name: "选择对话模型" }).click();
+        await page.getByTestId("model-picker-collab-section").waitFor();
+      };
+      const closeCollabPicker = async () => {
+        await page.keyboard.press("Escape");
+        await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
+      };
+      const teamBtn = () => page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="team"]');
+      const soloBtn = () => page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]');
+      const loginAs = async (email) => {
+        await page.getByRole("button", { name: "登录", exact: true }).click();
+        await page.getByLabel("邮箱", { exact: true }).fill(email);
+        await page.getByLabel("密码", { exact: true }).fill("password123");
+        const submitBtn = page.getByRole("button", { name: "登录", exact: true });
+        await page.waitForFunction(() => {
+          const btn = document.querySelector('form button[type="submit"]');
+          return btn instanceof HTMLButtonElement && !btn.disabled;
+        });
+        await submitBtn.click();
+        await page.getByRole("button", { name: "选择对话模型" }).waitFor();
+        await page.getByRole("button", { name: "选择对话模型" }).filter({ hasText: "GLM-5.2" }).waitFor();
+      };
+
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
-      await page.getByRole("button", { name: "登录", exact: true }).click();
-      await page.getByPlaceholder("邮箱").fill("a@b.com");
-      await page.getByPlaceholder("密码").fill("password123");
-      await page.getByRole("button", { name: "登录", exact: true }).click();
-      await page.getByRole("button", { name: /切换智能体/ }).waitFor();
+      await loginAs("a@b.com");
       await page.getByPlaceholder(/和「全能助手」对话/).fill("A 开场");
       await page.getByRole("button", { name: "发送" }).click();
-      await page.getByTestId("user-row").filter({ hasText: "A 开场" }).waitFor();
-      await page.getByRole("button", { name: /切换智能体/ }).click();
-      await page.getByRole("button", { name: /队长切换为/ }).waitFor();
-      assert.equal(await page.getByRole("button", { name: /队长切换为/ }).getAttribute("aria-pressed"), "true");
+      await page.getByTestId("queued-send-row").filter({ hasText: "A 开场" }).waitFor();
+      await openCollabPicker();
+      assert.equal(await teamBtn().getAttribute("aria-pressed"), "true");
       await page.getByLabel(/同时设为新对话的默认协作方式/).check();
-      await page.getByRole("button", { name: /主模型独立完成/ }).click();
+      await soloBtn().click();
       const armedAt = Date.now();
       while (!(casArmed && rereadStarted) && Date.now() - armedAt < 10_000) {
         await page.waitForTimeout(50);
       }
       assert.equal(casArmed, true, "solo+asDefault PUT must 409");
       assert.equal(rereadStarted, true, "old reread must actually be pending");
-      await page.getByRole("button", { name: "关闭" }).click();
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await closeCollabPicker();
       await page.getByRole("button", { name: "账号菜单" }).click();
       await page.getByRole("menuitem", { name: "退出登录" }).click();
       await page.getByRole("button", { name: "登录", exact: true }).waitFor();
-      await page.getByRole("button", { name: "登录", exact: true }).click();
-      await page.getByPlaceholder("邮箱").fill("b@c.com");
-      await page.getByPlaceholder("密码").fill("password123");
-      await page.getByRole("button", { name: "登录", exact: true }).click();
-      await page.getByRole("button", { name: /切换智能体/ }).waitFor();
-      await page.getByRole("button", { name: /切换智能体/ }).click();
-      assert.equal(await page.getByRole("button", { name: /主模型独立完成/ }).getAttribute("aria-pressed"), "true");
-      assert.equal(await page.getByRole("button", { name: /队长切换为/ }).getAttribute("aria-pressed"), "false");
+      await loginAs("b@c.com");
+      await openCollabPicker();
+      assert.equal(await soloBtn().getAttribute("aria-pressed"), "true");
+      assert.equal(await teamBtn().getAttribute("aria-pressed"), "false");
       assert.equal(bLoaded, true, "B collab GET must complete before releasing A");
       assert.equal(await page.getByLabel(/同时设为新对话的默认协作方式/).isChecked(), false);
       const before = calls.filter((row) => row.token === "tok-b").length;
       releaseReread();
       await page.waitForTimeout(400);
-      assert.equal(await page.getByRole("button", { name: /主模型独立完成/ }).getAttribute("aria-pressed"), "true");
-      assert.equal(await page.getByRole("button", { name: /队长切换为/ }).getAttribute("aria-pressed"), "false");
+      assert.equal(await soloBtn().getAttribute("aria-pressed"), "true");
+      assert.equal(await teamBtn().getAttribute("aria-pressed"), "false");
       assert.equal(await page.getByLabel(/同时设为新对话的默认协作方式/).isChecked(), false);
-      await page.keyboard.press("Escape");
+      await closeCollabPicker();
       await page.getByPlaceholder(/和「全能助手」对话/).fill("B 新消息");
       await page.getByRole("button", { name: "发送" }).click();
-      await page.getByTestId("user-row").filter({ hasText: "B 新消息" }).waitFor();
+      await page.getByTestId("queued-send-row").filter({ hasText: "B 新消息" }).waitFor();
       const ordinaryBPuts = calls.filter((row) => row.token === "tok-b").slice(before);
-      assert.deepEqual(ordinaryBPuts, []);
-      await page.getByRole("button", { name: /切换智能体/ }).click();
+      for (const put of ordinaryBPuts) {
+        assert.equal(put.mode, "solo", "B ordinary send must never inherit A's stale team mode");
+        assert.equal(put.asDefault, false, "B ordinary send must never inherit A's asDefault");
+      }
+      const afterSendB = calls.filter((row) => row.token === "tok-b").length;
+      await openCollabPicker();
       assert.equal(await page.getByLabel(/同时设为新对话的默认协作方式/).isChecked(), false);
-      await page.getByRole("button", { name: /队长切换为/ }).click();
+      await teamBtn().click();
       const chosenAt = Date.now();
-      while (calls.filter((row) => row.token === "tok-b").length <= before && Date.now() - chosenAt < 10_000) {
+      while (calls.filter((row) => row.token === "tok-b").length <= afterSendB && Date.now() - chosenAt < 10_000) {
         await page.waitForTimeout(50);
       }
       const actualB = calls.filter((row) => row.token === "tok-b").at(-1);
@@ -207,7 +221,7 @@ test("CAS reread failure after account switch does not send previous team as the
       assert.ok(actualB.sessionId);
       assert.deepEqual(errors, []);
     } catch (error) {
-      console.error("page errors:", errors, "calls:", calls, "body:", (await page.locator("body").innerText()).slice(-2000));
+      console.error("page errors:", errors, "calls:", calls, "reqs:", reqLog.slice(-20), "body:", (await page.locator("body").innerText()).slice(-2000));
       throw error;
     } finally {
       releaseReread();

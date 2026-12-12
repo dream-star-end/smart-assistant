@@ -132,7 +132,7 @@ function ccbSession(id: string): Obj[] {
   return [base, turn1, turn2].map((messages) => ({ model: 'm', system: 'top system', messages }))
 }
 
-describe('request conversion', () => {
+describe('openAiChatGoBridge: request conversion', () => {
   test('later system messages stay in place, so every request extends the previous one (OCV5-432)', () => {
     const outs = ccbSession(encodeChatToolId('call_1')).map((b) => anthropicToOpenAIChat(b))
     for (let i = 1; i < outs.length; i++) {
@@ -425,7 +425,7 @@ describe('request conversion', () => {
   })
 })
 
-describe('usage', () => {
+describe('openAiChatGoBridge: usage', () => {
   test('cached reads come out of prompt; output keeps reasoning; null details are zero', () => {
     assert.deepEqual(chatUsage(usageChunk.usage), {
       input_tokens: 120,
@@ -457,7 +457,7 @@ describe('usage', () => {
   })
 })
 
-describe('stream conversion', () => {
+describe('openAiChatGoBridge: stream conversion', () => {
   test('text then fragmented tool calls become one text block and complete tool_use blocks', async () => {
     const out = await events([
       { choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'think' } }] },
@@ -606,7 +606,7 @@ describe('stream conversion', () => {
   })
 })
 
-describe('fetch wrapper', () => {
+describe('openAiChatGoBridge: fetch wrapper', () => {
   test('posts the OpenAI body to the chat endpoint with Bearer auth and keeps the session header', async () => {
     let seen: { url: string; headers: Headers; body: Obj } | undefined
     const fetchImpl = (async (url: string, init: RequestInit) => {

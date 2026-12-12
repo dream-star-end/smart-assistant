@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { symlinkSync } from 'node:fs'
+import { mkdtempSync, symlinkSync } from 'node:fs'
 
 import {
   ADVISOR_NO_WRITE_CONSTRAINT,
@@ -301,19 +301,14 @@ describe('advisorMode snapshot', () => {
   })
 
   it('does not treat untrusted web/shell mentions as file authorization', async (t) => {
-    const root = '/home/agent/.openclaude/generated'
-    try {
-      await mkdir(root, { recursive: true })
-    } catch {
-      t.skip('requires writable /home/agent/.openclaude/generated')
-      return
-    }
+    const root = mkdtempSync(join(tmpdir(), 'ocv5-advisor-e4-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
     const authorized = join(root, 'ocv5-210-e4-this-task.txt')
     const sentinel = join(root, 'ocv5-210-e4-other-task-sentinel.txt')
-    t.after(() => Promise.all([rm(authorized, { force: true }), rm(sentinel, { force: true })]))
     await writeFile(authorized, 'THIS_TASK_PRODUCT')
     await writeFile(sentinel, 'SYNTHETIC_OTHER_TASK_PRIVATE_SENTINEL')
     const mentioned = parentAuthorizedArtifactTexts({
+      generatedRoot: root,
       userTask: `please use ${authorized}`,
       currentTools: [
         {
@@ -360,19 +355,14 @@ describe('advisorMode snapshot', () => {
   })
 
   it('Write/Edit content is not a target path; Read/Write file_path is', async (t) => {
-    const root = '/home/agent/.openclaude/generated'
-    try {
-      await mkdir(root, { recursive: true })
-    } catch {
-      t.skip('requires writable /home/agent/.openclaude/generated')
-      return
-    }
+    const root = mkdtempSync(join(tmpdir(), 'ocv5-advisor-m6-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
     const output = join(root, 'ocv5-210-m6-own-output.txt')
     const sentinel = join(root, 'ocv5-210-m6-other-task-sentinel.txt')
-    t.after(() => Promise.all([rm(output, { force: true }), rm(sentinel, { force: true })]))
     await writeFile(output, 'THIS_TASK_WRITE_PRODUCT')
     await writeFile(sentinel, 'SYNTHETIC_OTHER_TASK_PRIVATE_SENTINEL')
     const writeMentioned = parentAuthorizedArtifactTexts({
+      generatedRoot: root,
       userTask: 'Save only the public webpage summary.',
       currentTools: [
         {
@@ -385,6 +375,7 @@ describe('advisorMode snapshot', () => {
     assert.equal(writeMentioned.includes(output), true)
     assert.equal(writeMentioned.includes(sentinel), false)
     const editMentioned = parentAuthorizedArtifactTexts({
+      generatedRoot: root,
       userTask: 'Patch the summary file.',
       currentTools: [
         {
@@ -397,6 +388,7 @@ describe('advisorMode snapshot', () => {
     assert.equal(editMentioned.includes(output), true)
     assert.equal(editMentioned.includes(sentinel), false)
     const readMentioned = parentAuthorizedArtifactTexts({
+      generatedRoot: root,
       userTask: 'Review my current file.',
       currentTools: [{ name: 'Read', input: { file_path: sentinel }, result: 'File read' }],
     })

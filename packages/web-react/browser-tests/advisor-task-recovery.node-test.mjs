@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { buildHarnessPage, exactSwap } from "./harness-page.mjs";
 import { startPreviewServer } from "./process-disclosure-app-server.mjs";
 import { BOARD_SESSION, WAIT_SESSION } from "./process-disclosure-story.mjs";
@@ -22,47 +22,62 @@ const FILE_URL = "/api/media/g512-input.txt";
 const BYTES = Buffer.from("G512_ATTACHMENT_CONTENT");
 const MEDIA = { kind: "file", url: FILE_URL, mimeType: "text/plain", filename: FILE };
 
-test("OCV5-512 unavailable advisor continues the same main task with its attachment", { timeout: 300000 }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), "oc-advisor-recovery-"));
-  const swaps = { count: 0 };
-  await buildHarnessPage({ harness: "goal-start-harness.tsx", assetDir: dir,
-    plugins: red ? [exactSwap("disable-advisor-task-recovery", /\/lib\/collaborationSend\.ts$/,
-      'if (recoveredAdvisor) {', "if (false) {", swaps)] : catalogRed ? [exactSwap("disable-blocked-catalog-recovery", /\/lib\/collaborationSend\.ts$/,
-      "continueSolo ||= blockedUnknownAdvisor", "continueSolo ||= false", swaps)] : [] });
-  assert.equal(swaps.count, red || catalogRed ? 1 : 0);
-  const preview = await startPreviewServer(dir);
-  preview.wss.removeAllListeners("connection");
+describe("OCV5-512 advisor task recovery", () => {
+  let preview;
+  let browser;
   let scenario;
   let sequence = 0;
-  preview.wss.on("connection", (ws) => {
-    const send = (f) => ws.readyState === 1 && ws.send(JSON.stringify(f));
-    send({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1" });
-    ws.on("message", (raw) => {
-      const f = JSON.parse(String(raw));
-      if (f.type === "ping") return send({ type: "pong", id: f.id });
-      if (f.type === "inbound.hello") return send({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1" });
-      if (f.type !== "inbound.message") return;
-      scenario.inbounds.push(f);
-      const sid = f.peer.id;
-      const id = f.clientMessageId;
-      const ts = Date.now();
-      const answerId = `g512-answer-${id}`;
-      const answer = `G512_MAIN_TASK_COMPLETED_${scenario.inbounds.length}`;
-      const base = preview.store.board.length + 1;
-      preview.store.board.push(
-        { id, role: "user", text: f.content.text, ts, _source: "server", _seq: base, _orderSeq: base },
-        { id: answerId, role: "assistant", text: answer, ts: ts + 1, _source: "server", _seq: base + 1, _orderSeq: base + 1, _clientMessageId: id },
-      );
-      preview.store.revision++;
-      preview.store.clocks[BOARD_SESSION].updatedAt = ts + 1;
-      send({ type: "outbound.ack", admitted: true, peer: f.peer, clientMessageId: id });
-      send({ type: "outbound.message", channel: "webchat", peer: f.peer, sessionKey: `agent:main:webchat:dm:${sid}`,
-        clientMessageId: id, frameSeq: ++sequence, blocks: [{ kind: "text", text: answer, messageId: answerId }], isFinal: true, ts: ts + 1 });
+
+  before(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oc-advisor-recovery-"));
+    const swaps = { count: 0 };
+    await buildHarnessPage({ harness: "goal-start-harness.tsx", assetDir: dir,
+      plugins: red ? [exactSwap("disable-advisor-task-recovery", /\/lib\/collaborationSend\.ts$/,
+        'if (recoveredAdvisor) {', "if (false) {", swaps)] : catalogRed ? [exactSwap("disable-blocked-catalog-recovery", /\/lib\/collaborationSend\.ts$/,
+        "continueSolo ||= blockedUnknownAdvisor", "continueSolo ||= false", swaps)] : [] });
+    assert.equal(swaps.count, red || catalogRed ? 1 : 0);
+    preview = await startPreviewServer(dir);
+    preview.wss.removeAllListeners("connection");
+    preview.wss.on("connection", (ws) => {
+      const send = (f) => ws.readyState === 1 && ws.send(JSON.stringify(f));
+      send({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1" });
+      ws.on("message", (raw) => {
+        const f = JSON.parse(String(raw));
+        if (f.type === "ping") return send({ type: "pong", id: f.id });
+        if (f.type === "inbound.hello") return send({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1" });
+        if (f.type !== "inbound.message") return;
+        scenario.inbounds.push(f);
+        const sid = f.peer.id;
+        const id = f.clientMessageId;
+        const ts = Date.now();
+        const answerId = `g512-answer-${id}`;
+        const answer = `G512_MAIN_TASK_COMPLETED_${scenario.inbounds.length}`;
+        const base = preview.store.board.length + 1;
+        preview.store.board.push(
+          { id, role: "user", text: f.content.text, ts, _source: "server", _seq: base, _orderSeq: base },
+          { id: answerId, role: "assistant", text: answer, ts: ts + 1, _source: "server", _seq: base + 1, _orderSeq: base + 1, _clientMessageId: id },
+        );
+        preview.store.revision++;
+        preview.store.clocks[BOARD_SESSION].updatedAt = ts + 1;
+        send({ type: "outbound.ack", admitted: true, peer: f.peer, clientMessageId: id });
+        send({ type: "outbound.message", channel: "webchat", peer: f.peer, sessionKey: `agent:main:webchat:dm:${sid}`,
+          clientMessageId: id, frameSeq: ++sequence, blocks: [{ kind: "text", text: answer, messageId: answerId }], isFinal: true, ts: ts + 1 });
+      });
     });
+    browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
   });
-  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
-  try {
-    for (const width of [1280, 390]) for (const [variant, saveStatus, navigate = false] of [["catalog-unknown", 200], ["catalog-reread-503", 503], ["empty", 200], ["empty", 503], ["empty", 409], ["fresh-team", 200], ["fresh-advisor", 200], ["restore-original", 200], ["empty", 200, true], ["restore-original", 200, true]]) {
+
+  after(async () => {
+    await browser?.close();
+    if (preview) {
+      for (const ws of preview.wss.clients) ws.terminate();
+      await new Promise((done) => preview.wss.close(done));
+      await new Promise((done) => preview.server.close(done));
+    }
+  });
+
+  async function runMatrixForWidth(width) {
+    for (const [variant, saveStatus, navigate = false] of [["catalog-unknown", 200], ["catalog-reread-503", 503], ["empty", 200], ["empty", 503], ["empty", 409], ["fresh-team", 200], ["fresh-advisor", 200], ["restore-original", 200], ["empty", 200, true], ["restore-original", 200, true]]) {
       if (navigationOnly && !navigate) continue;
       const catalogUnavailable = variant.startsWith("catalog-");
       if (catalogOnly && !catalogUnavailable) continue;
@@ -141,7 +156,17 @@ test("OCV5-512 unavailable advisor continues the same main task with its attachm
           await waitUntil(() => current.refreshBlocked, 10000, `original-session refresh did not start: ${label}/${width}`);
           await page.evaluate((sid) => { history.pushState(null, "", `/s/${sid}`); dispatchEvent(new PopStateEvent("popstate")); }, WAIT_SESSION);
           await page.waitForURL(`**/s/${WAIT_SESSION}`);
+          // history.pushState updates location synchronously before React commits the popstate
+          // session switch; wait for WAIT_SESSION and its empty composer draft to commit before
+          // typing, otherwise fill() lands on BOARD_SESSION and is wiped when WAIT_SESSION mounts.
+          await page.getByText("看板发布前等我确认", { exact: true }).first().waitFor({ timeout: 10000 });
+          await page.getByText(FILE, { exact: true }).waitFor({ state: "hidden", timeout: 10000 });
+          await page.waitForFunction(() => {
+            const box = document.querySelector('textarea[aria-label="消息输入框"]');
+            return box instanceof HTMLTextAreaElement && box.value === "";
+          }, undefined, { timeout: 10000 });
           await page.getByPlaceholder(/对话/).fill("G512_B_DRAFT_MUST_SURVIVE");
+          assert.equal(await page.getByPlaceholder(/对话/).inputValue(), "G512_B_DRAFT_MUST_SURVIVE");
           current.releaseRefresh();
           const deadline = Date.now() + 10000;
           while (current.inbounds.length < number && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -218,5 +243,13 @@ test("OCV5-512 unavailable advisor continues the same main task with its attachm
         if (evidence) writeFileSync(join(evidence, `advisor-${label}-${saveStatus}-${width}.json`), JSON.stringify(current, null, 2));
       } finally { current.releaseRefresh?.(); await context.close(); }
     }
-  } finally { await browser.close(); for (const ws of preview.wss.clients) ws.terminate(); await new Promise((done) => preview.wss.close(done)); await new Promise((done) => preview.server.close(done)); }
+  }
+
+  test("OCV5-512 unavailable advisor continues the same main task with its attachment", { timeout: 300000 }, async () => {
+    await runMatrixForWidth(1280);
+  });
+
+  test("OCV5-512 unavailable advisor continues the same main task with its attachment (mobile 390)", { timeout: 300000 }, async () => {
+    await runMatrixForWidth(390);
+  });
 });

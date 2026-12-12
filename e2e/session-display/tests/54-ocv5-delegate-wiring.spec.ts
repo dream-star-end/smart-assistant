@@ -47,11 +47,18 @@ function isDelegateDurableEnabled(env) {
 function isDelegateDurableEffective(env) {
   return isDelegateSmEnabled(env) && isDelegateDurableEnabled(env)
 }
+function resolveOpenClaudeHome(env) {
+  return String(env.OPENCLAUDE_HOME ?? '').trim() || join(homedir(), '.openclaude')
+}
 function resolveDelegateJobsDbPath(env) {
   const override = String(env.OPENCLAUDE_DELEGATE_JOBS_DB ?? '').trim()
   if (override) return override
-  const home = String(env.OPENCLAUDE_HOME ?? '').trim() || join(homedir(), '.openclaude')
-  return join(home, 'delegate-jobs.db')
+  return join(resolveOpenClaudeHome(env), 'delegate-jobs.db')
+}
+function resolveConfigPath(env) {
+  const override = String(env.OPENCLAUDE_CONFIG_PATH ?? env.OPENCLAUDE_CONFIG ?? '').trim()
+  if (override) return override
+  return join(resolveOpenClaudeHome(env), 'openclaude.json')
 }
 
 function snapshotJobs(db) {
@@ -92,10 +99,11 @@ const flags = {
   durableEffective: isDelegateDurableEffective(process.env),
 }
 const dbPath = resolveDelegateJobsDbPath(process.env)
-const cfg = JSON.parse(readFileSync('/home/agent/.openclaude/openclaude.json', 'utf8'))
-const token = cfg?.gateway?.accessToken
-const port = Number(cfg?.gateway?.port || process.env.OPENCLAUDE_GATEWAY_PORT || 18789)
-if (!token) throw new Error('gateway accessToken missing')
+const configPath = resolveConfigPath(process.env)
+const cfg = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {}
+const token = String(process.env.OPENCLAUDE_GATEWAY_TOKEN ?? '').trim() || cfg?.gateway?.accessToken
+const port = Number(process.env.OPENCLAUDE_GATEWAY_PORT || cfg?.gateway?.port || 18789)
+if (!token) throw new Error('gateway accessToken missing (checked OPENCLAUDE_GATEWAY_TOKEN and ' + configPath + ')')
 const payload = JSON.parse(Buffer.from(process.env.OC_E2E_PAYLOAD_B64, 'base64').toString('utf8'))
 const before = flags.durableEffective ? snapshotJobs(dbPath) : null
 const response = await fetch('http://127.0.0.1:' + port + '/api/agents/coding-assistant/delegate', {

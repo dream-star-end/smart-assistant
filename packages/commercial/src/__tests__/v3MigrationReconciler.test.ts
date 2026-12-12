@@ -610,16 +610,6 @@ describe("v3 sweepers — INV-2 open migration exclusion(NOT EXISTS + UPDATE gua
   });
 });
 
-// ───────────────────────────────────────────────────────────────────────
-// INV-7 留 todo(Phase 2.D)
-// ───────────────────────────────────────────────────────────────────────
-
-describe("v3 reconciler — INV-7 占位(Phase 2.D)", () => {
-  test.todo(
-    "INV-7(deferred to Phase 2.D): reconciler attached_route 恢复必须先重发 routing ACK 才 docker start — " +
-      "断言调用顺序 INCREMENT host_state_version → NOTIFY → pollHostAgentApplyVersion(通过)→ " +
-      "docker start → markMigration('committed'). " +
-      "依赖 `compute_hosts.host_state_version` schema 列 + `pollHostAgentApplyVersion` poller, " +
-      "两者均未在 Phase 2.C 范围内落地,Phase 2.D 一并实装。",
-  );
-});
+// Note: INV-7 (attached_route recovery re-firing INCREMENT host_state_version -> NOTIFY ->
+// pollHostAgentApplyVersion -> docker start) is deferred to Phase 2.D until the schema column
+// `compute_hosts.host_state_version` and `pollHostAgentApplyVersion` poller are implemented.
