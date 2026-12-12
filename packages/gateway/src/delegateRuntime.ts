@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { OutboundMessage } from '@openclaude/protocol'
+import { resolveCanonicalModelFamily, type OutboundMessage } from '@openclaude/protocol'
 import {
   DEFAULT_CGROUP_V1_STAT_PATH,
   DEFAULT_CGROUP_V2_STAT_PATH,
@@ -442,6 +442,16 @@ export async function _runDelegateTaskCore(
   const delegatedAgent = resolvedToolsets === undefined ? targetAgent : { ...targetAgent, toolsets: resolvedToolsets }
   const modelRes = await resolveDelegateModelExecution(this, DELEGATE_RUNTIME_DEPS, { input, delegatedAgent, isReview, reviewerModelOverride })
   if (!modelRes.ok) return modelRes.result
+  // Check the resolved agent default as well as explicit models, before quota, worktree or billing.
+  const requiredFamily = launchOwner.requiredFamily
+  const memberModel = modelRes.delegateExec?.canonicalModel ?? modelRes.flagOffDelegateModel ??
+    modelRes.requestedModel ?? modelRes.execAgent.model
+  if (requiredFamily && (!memberModel || resolveCanonicalModelFamily(memberModel) !== requiredFamily)) {
+    return {
+      kind: 'rejected', httpStatus: 403, code: 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED',
+      message: '此蜂群未开启跨家族调用，请指定与协调者同家族的模型，或使用原生蜂群成员。',
+    }
+  }
   const quota = acquirePerTurnDelegateQuota(this, DELEGATE_RUNTIME_DEPS, input, isReview)
   if (!quota.ok) return quota.result
   try { input.taskboardControl?.assertOpen() } catch (err) { quota.refundMemberQuota(); throw err }
@@ -536,6 +546,7 @@ export async function _runDelegateTaskCore(
       repoSessionId: progressTarget?.peerId ?? delegateParent?.repoSessionId,
     })
     if (input.taskboardControl?.signal.aborted) { await this.sessions.destroySession(sessionKey); return routeBundle.cancelPreparation() }
+    session._swarmRequiredFamily = requiredFamily
     detachAncestorActivity = attachSpawnedDelegateSession(this, DELEGATE_RUNTIME_DEPS, {
       input, session, isReview, progressRouting, delegateParent, progressCtx, buffers, hooks,
     })

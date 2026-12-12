@@ -437,6 +437,7 @@ function buildAutomaticRecoveryRequest(params: {
     request.collabConfigVersion = route.collabConfigVersion;
   }
   if (resolvedSwarmMode !== undefined) request.swarmMode = resolvedSwarmMode;
+  if (resolvedSwarmMode && route.swarmAllowCrossFamily === true) request.swarmAllowCrossFamily = true;
   return { displayText, request };
 }
 

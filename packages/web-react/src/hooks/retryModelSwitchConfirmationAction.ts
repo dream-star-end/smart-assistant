@@ -207,6 +207,7 @@ export async function retryModelSwitchConfirmationAction(
       model: selectedModel || routing.model,
       teamMode: routing.teamMode,
       ...(routing.swarmMode ? { swarmMode: true } : {}),
+      ...(routing.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
       effortLevel:
         routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel),
       collabMode: routing.collabMode,

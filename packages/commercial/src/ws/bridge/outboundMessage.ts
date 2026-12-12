@@ -193,6 +193,7 @@ function buildPromptQueueInboundFrame(request: PromptQueueDispatchRequest): Reco
     ...(execution.serviceTier !== undefined ? { serviceTier: execution.serviceTier } : {}),
     ...(execution.teamMode !== undefined ? { teamMode: execution.teamMode } : {}),
     ...(execution.swarmMode !== undefined ? { swarmMode: execution.swarmMode } : {}),
+    ...(execution.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
     ...(execution.collabMode !== undefined ? { collabMode: execution.collabMode } : {}),
     ...(execution.advisorModel !== undefined ? { advisorModel: execution.advisorModel } : {}),
     ...(execution.collabConfigVersion !== undefined

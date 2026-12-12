@@ -73,6 +73,7 @@ export interface PromptQueueDetail {
     effortLevel?: string | null
     teamMode?: boolean
     swarmMode?: boolean
+    swarmAllowCrossFamily?: boolean
     collabMode?: CollaborationMode
     advisorModel?: string
     collabConfigVersion?: string
@@ -498,7 +499,7 @@ function assertOwner(value: unknown, expected: PromptQueueWireOwner, userId: str
 
 function assertRequestedExecution(value: unknown, agentId: string): void {
   const execution = record(value, 'requestedExecution')
-  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'], 'requestedExecution')
+  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'], 'requestedExecution')
   if (execution.agentId !== agentId) invalidResponse('requestedExecution.agentId mismatch')
   if (execution.model !== undefined && typeof execution.model !== 'string')
     invalidResponse('requestedExecution.model invalid')
@@ -519,6 +520,9 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   }
   if (execution.swarmMode !== undefined && typeof execution.swarmMode !== 'boolean') {
     invalidResponse('requestedExecution.swarmMode invalid')
+  }
+  if (execution.swarmAllowCrossFamily !== undefined && typeof execution.swarmAllowCrossFamily !== 'boolean') {
+    invalidResponse('requestedExecution.swarmAllowCrossFamily invalid')
   }
   if (execution.collabMode !== undefined && !isCollaborationMode(execution.collabMode)) {
     invalidResponse('requestedExecution.collabMode invalid')

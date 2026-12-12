@@ -837,6 +837,7 @@ async function prepareAntigravityLocalFallbackTransport(
     const swarmAllowedModelIds = allowSwarmMemberModels
       ? resolveLocalSwarmAllowedAntigravityModels({
           primaryModelId: antigravityModelId,
+          swarmAllowCrossFamily: ctx.parsedCapture.swarmAllowCrossFamily === true,
           isAllowedForUser: ctx.modelCheckerHandle
             ? (id) => ctx.modelCheckerHandle!.isAllowed(id)
             : null,

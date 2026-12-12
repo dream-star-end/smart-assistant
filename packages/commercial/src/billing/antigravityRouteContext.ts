@@ -11,6 +11,7 @@ import type { Pool } from 'pg'
 import type { AntigravityRouteAuthority } from './billingContracts.js'
 
 import {
+  resolveCanonicalModelFamily,
   ANTIGRAVITY_ENGINE_MODEL_IDS,
   ANTIGRAVITY_RELAY_PREFIX,
   isAntigravityEngineModel,
@@ -135,15 +136,18 @@ function normalizeAllowedModelIds(
  */
 export function resolveLocalSwarmAllowedAntigravityModels(args: {
   primaryModelId: string
+  swarmAllowCrossFamily?: boolean
   isAllowedForUser?: ((modelId: string) => boolean) | null
   isCatalogRoutableLocal?: ((modelId: string) => boolean) | null
   hasPricing?: ((modelId: string) => boolean) | null
 }): readonly string[] | undefined {
   if (!isAntigravityEngineModel(args.primaryModelId)) return undefined
   if (!args.isAllowedForUser || !args.isCatalogRoutableLocal || !args.hasPricing) return undefined
+  const family = resolveCanonicalModelFamily(args.primaryModelId)
   const out = new Set<string>([args.primaryModelId])
   for (const candidate of ANTIGRAVITY_ENGINE_MODEL_IDS) {
     if (candidate === args.primaryModelId) continue
+    if (args.swarmAllowCrossFamily !== true && resolveCanonicalModelFamily(candidate) !== family) continue
     if (!isAntigravitySwarmMemberModel(candidate)) continue
     if (!args.isCatalogRoutableLocal(candidate)) continue
     if (!args.hasPricing(candidate)) continue

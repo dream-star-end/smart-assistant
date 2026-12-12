@@ -215,6 +215,7 @@ export interface UserChatBridgeDeps {
         model?: string;
         teamMode: boolean;
         swarmMode?: boolean;
+        swarmAllowCrossFamily?: boolean;
         collabMode?: CollaborationMode;
         advisorModel?: string;
         collabConfigVersion?: string;

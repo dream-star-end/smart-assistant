@@ -9,7 +9,7 @@ import { readSessionSwarmMode } from "../lib/sessionSwarmMode";
 import type { ChatCardActionsInput } from "./useChatCardActions";
 
 type ManualTaskContinuationActionInput = Pick<ChatCardActionsInput,
-  "activeId" | "demo" | "identity" | "authRef" | "sockRef" | "send" | "swarmMode"> & {
+  "activeId" | "demo" | "identity" | "authRef" | "sockRef" | "send" | "swarmMode" | "swarmAllowCrossFamily"> & {
   error: ChatMessage;
   agentId: string;
   activeSessionRef: RefObject<string | undefined>;
@@ -39,7 +39,7 @@ function resolveContinuationSwarmMode(opts: {
 
 /** Loaded only after a human click. Recheck entry after the chunk arrives,
  * then preserve the same hydration, checkpoint and normal-admission gates. */
-export async function continueManualTask({ activeId, demo, identity, authRef, sockRef, send, swarmMode,
+export async function continueManualTask({ activeId, demo, identity, authRef, sockRef, send, swarmMode, swarmAllowCrossFamily,
   error, agentId, activeSessionRef, pendingContinuations, loadExactOrToast }: ManualTaskContinuationActionInput): Promise<void> {
   if (demo || !activeId || activeSessionRef.current !== activeId) return;
   if (!identity || !identityIsCurrent(identity, authRef.current)) return;
@@ -82,6 +82,7 @@ export async function continueManualTask({ activeId, demo, identity, authRef, so
         sessId: activeId, agentId, text, media: replay.media, displayText: "继续",
         model: selectedModel || routing.model, teamMode: nextCollabMode ? nextCollabMode === "team" : routing.teamMode,
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
+        ...(effectiveSwarmMode && swarmAllowCrossFamily ? { swarmAllowCrossFamily: true } : {}),
         effortLevel: routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel),
         collabMode: nextCollabMode, advisorModel: routing.advisorModel,
         collabConfigVersion: routing.collabConfigVersion,

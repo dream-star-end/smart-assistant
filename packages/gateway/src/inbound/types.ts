@@ -108,6 +108,7 @@ export interface InboundFrameInternals {
   requestId?: unknown
   teamMode?: unknown
   swarmMode?: unknown
+  swarmAllowCrossFamily?: unknown
   collabMode?: unknown
   advisorModel?: unknown
   expertTeam?: unknown

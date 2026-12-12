@@ -704,6 +704,7 @@ describe("OCV5-927: account-scoped & server-synced swarmMode default persistence
           stopPreparing: vi.fn(),
           stopRef: { current: false },
           swarmMode: swarmOn,
+          swarmAllowCrossFamily: true,
           getSwarmMode: () => swarmOn,
           toast: vi.fn(),
           user,
@@ -720,6 +721,7 @@ describe("OCV5-927: account-scoped & server-synced swarmMode default persistence
       expect.objectContaining({ sessId: "s-mat-solo", collabMode: "solo", teamMode: false }),
     );
     expect((sockRef.current.send.mock.calls.at(-1) as [{ swarmMode?: boolean }] | undefined)?.[0]?.swarmMode).toBeUndefined();
+    expect(sockRef.current.send).not.toHaveBeenCalledWith(expect.objectContaining({ swarmAllowCrossFamily: true }));
     expect(readSessionSwarmMode("s-mat-solo")).toBeUndefined();
     soloHook.unmount();
 
@@ -729,7 +731,7 @@ describe("OCV5-927: account-scoped & server-synced swarmMode default persistence
       await swarmHook.result.current.send("first swarm message");
     });
     expect(sockRef.current.send).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sessId: "s-mat-swarm", collabMode: "swarm", swarmMode: true, teamMode: false }),
+      expect.objectContaining({ sessId: "s-mat-swarm", collabMode: "swarm", swarmMode: true, swarmAllowCrossFamily: true, teamMode: false }),
     );
     expect(readSessionSwarmMode("s-mat-swarm")).toBeUndefined();
     swarmHook.unmount();

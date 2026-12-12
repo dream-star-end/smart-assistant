@@ -45,6 +45,7 @@ import type {
 } from './runtimeTypes.js'
 
 export interface LaunchOwnerInfo {
+  requiredFamily?: string
   turnKey?: string
   turnIndex?: number
 }
@@ -61,7 +62,7 @@ export function captureLaunchOwnerInfo(
   const turnIndex =
     session?._currentTurnIndex ??
     (session && Number.isSafeInteger(session.turns) ? Math.max(1, session.turns + 1) : undefined)
-  return { turnKey, turnIndex }
+  return { turnKey, turnIndex, requiredFamily: session?._swarmRequiredFamily }
 }
 
 export async function resolveTeamReviewSetup(

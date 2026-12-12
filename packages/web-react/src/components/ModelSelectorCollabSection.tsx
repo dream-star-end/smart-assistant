@@ -1,15 +1,17 @@
 import { DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME } from '@openclaude/protocol/engineModels'
-import { Info } from 'lucide-react'
-import { type ReactNode, useId, useState } from 'react'
+import { CircleAlert, Info } from 'lucide-react'
+import { useContext, type ReactNode, useId, useState } from 'react'
 import {
   ADVISOR_UNAVAILABLE_REASON,
   ALLOWED_ADVISOR_MODEL_IDS,
   type AdvisorModelOption,
   type CollabMode,
 } from '../lib/collaborationConfig'
+import { SwarmFamilyContext } from '../hooks/useSwarmUi'
 import { parseModelDisplayMeta } from '../lib/modelDisplayMeta'
 import { cn } from '../lib/utils'
 import { Tooltip } from './ui'
+import { Switch } from './ui/Switch'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 import { Select, type SelectOption } from './ui/Select'
 import { SolarIcon } from './ui/SolarIcons'
@@ -225,6 +227,46 @@ export function AdvisorModelPickerBlock({
   )
 }
 
+export function SwarmFamilySetting() {
+  const policy = useContext(SwarmFamilyContext)
+  const [showCost, setShowCost] = useState(false)
+  const hintId = useId()
+  if (!policy) return null
+  return (
+    <div className="flex min-h-11 items-center justify-between gap-2 rounded-lg bg-accent-soft px-2.5 text-meta text-fg">
+      <div className="relative inline-flex items-center">
+        <span>允许跨家族调用</span>
+        <button
+          type="button"
+          aria-label="跨家族调用费用说明"
+          aria-describedby={showCost ? hintId : undefined}
+          aria-expanded={showCost}
+          className="inline-flex size-7 items-center justify-center rounded-full text-muted hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
+          onPointerEnter={(event) => { if (event.pointerType === 'mouse') setShowCost(true) }}
+          onPointerLeave={(event) => { if (event.pointerType === 'mouse') setShowCost(false) }}
+          onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) setShowCost(true) }}
+          onBlur={() => setShowCost(false)}
+          onClick={(event) => { event.currentTarget.focus(); setShowCost(true) }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && showCost) {
+              event.stopPropagation()
+              setShowCost(false)
+            }
+          }}
+        >
+          <CircleAlert size={15} aria-hidden="true" />
+        </button>
+        {showCost && (
+          <span id={hintId} role="tooltip" className="oc-tooltip-card pointer-events-none absolute bottom-full left-0 z-[var(--z-tooltip)] mb-1 w-max max-w-[min(15rem,70vw)] rounded-md px-2.5 py-1.5 text-meta font-medium leading-snug">
+            跨家族调用可能会产生更高费用
+          </span>
+        )}
+      </div>
+      <Switch aria-label="允许跨家族调用" data-product-control checked={policy.allowed} onCheckedChange={policy.setAllowed} />
+    </div>
+  )
+}
+
 export function LegacySwarmExtrasSection({
   compact,
   swarmMode,
@@ -279,6 +321,7 @@ export function LegacySwarmExtrasSection({
         onChange={(next) => onSelectSwarmMode(next === 'swarm')}
         testId="model-picker-swarm-slider"
       />
+      {swarmMode && <SwarmFamilySetting />}
       {compact && swarmMode && (
         <p data-testid="model-picker-swarm-tiering-hint" className="mt-1.5 px-1 text-caption leading-relaxed text-muted">
           主控重推理统筹，侦察/校验分层轻量快模省配额，按各成员档位实扣。

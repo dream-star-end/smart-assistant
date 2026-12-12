@@ -118,6 +118,7 @@ function resolveAntigravitySwarmConfig(
   const swarmAllowedModelIds = allowSwarmMemberModels
     ? resolveLocalSwarmAllowedAntigravityModels({
         primaryModelId: activeAgyModel,
+        swarmAllowCrossFamily: parsedCapture.swarmAllowCrossFamily === true,
         isAllowedForUser: ctx.modelCheckerHandle
           ? (id) => ctx.modelCheckerHandle!.isAllowed(id)
           : null,

@@ -131,7 +131,7 @@ import { useSessionPreheat } from "./hooks/useSessionPreheat";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useStopShortcut } from "./hooks/useStopShortcut";
 import { useSubscriptionSummary } from "./hooks/useSubscriptionSummary";
-import { useSwarmBoard } from "./hooks/useSwarmUi";
+import { SwarmFamilyContext, useSwarmBoard } from "./hooks/useSwarmUi";
 import { isAntigravityModelForUi } from "./lib/chat/swarmDetect";
 import { registerUiToMarkdownLoader } from "./lib/iuiPlainText";
 import { useSystemActionCardActions } from "./hooks/useSystemActionCardActions";
@@ -560,7 +560,12 @@ export function AuthenticatedWorkspace({
   const selectedSessionIdRef = useRef(activeId);
   selectedSessionIdRef.current = activeId;
 
+  // Expensive opt-in stays with this account and draft/session, never a new-chat default.
+  const swarmScope = JSON.stringify([user?.id, activeId ?? draftSessionId]);
+  const [crossFamilyScope, setCrossFamilyScope] = useState<string | null>(null);
+  const swarmAllowCrossFamily = crossFamilyScope === swarmScope;
   const composerSend = useComposerSend({
+    swarmAllowCrossFamily,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
     boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
@@ -1106,7 +1111,7 @@ export function AuthenticatedWorkspace({
     loadExactUserMessage: navActions.loadExactUserMessage,
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
     openManage: navActions.openManage, openPane: pane.openPane, openSettings: navActions.openSettings,
-    onOpenSwarmBoard: swarmUi.openBoard, swarmMode, onExitSwarmMode: demo ? undefined : exitSwarmMode,
+    onOpenSwarmBoard: swarmUi.openBoard, swarmMode, swarmAllowCrossFamily, onExitSwarmMode: demo ? undefined : exitSwarmMode,
     onRoundtableHandoff: demo ? undefined : handleRoundtableHandoff,
     onSaveRoundtableTicket: demo ? undefined : handleSaveRoundtableTicket,
     regenerate: navActions.regenerate, send: composerSend.send,
@@ -1285,6 +1290,10 @@ export function AuthenticatedWorkspace({
   );
 
   return (
+    <SwarmFamilyContext.Provider value={{
+      allowed: swarmAllowCrossFamily,
+      setAllowed: (enabled) => setCrossFamilyScope(enabled ? swarmScope : null),
+    }}>
     <TooltipProvider>
     <MediaSignProvider sign={demo ? null : cardActions.signMedia} authKey={user?.id ?? "anon"}>
     <ToolCardActionsContext.Provider value={cardActions.toolActions}>
@@ -1451,5 +1460,6 @@ export function AuthenticatedWorkspace({
     </ToolCardActionsContext.Provider>
     </MediaSignProvider>
     </TooltipProvider>
+    </SwarmFamilyContext.Provider>
   );
 }

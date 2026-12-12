@@ -1157,6 +1157,7 @@ async function readSnapshot(
         effortLevel?: string | null
         teamMode?: boolean
         swarmMode?: boolean
+        swarmAllowCrossFamily?: boolean
         collabMode?: CollaborationMode
         advisorModel?: string
         collabConfigVersion?: string
@@ -1398,6 +1399,7 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   if (value.effortLevel !== null) assertOptionalString('requestedExecution.effortLevel', value.effortLevel, 64)
   if (value.teamMode !== undefined && typeof value.teamMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.teamMode is invalid')
   if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
+  if (value.swarmAllowCrossFamily !== undefined && typeof value.swarmAllowCrossFamily !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmAllowCrossFamily is invalid')
   if (value.collabMode !== undefined && !isCollaborationMode(value.collabMode)) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.collabMode is invalid')
   assertOptionalString('requestedExecution.advisorModel', value.advisorModel, 128)
   assertOptionalString('requestedExecution.collabConfigVersion', value.collabConfigVersion, 128)

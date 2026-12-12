@@ -341,6 +341,8 @@ export function routingWireFields(
   }
   if (routing.teamMode) out.teamMode = true;
   if (routing.swarmMode) out.swarmMode = true;
+  if (routing.swarmAllowCrossFamily === true && (routing.collabMode === "swarm" ||
+      (!routing.collabMode && routing.swarmMode))) out.swarmAllowCrossFamily = true;
   if (routing.collabMode) out.collabMode = routing.collabMode;
   if (routing.advisorModel) out.advisorModel = routing.advisorModel;
   if (routing.collabConfigVersion) out.collabConfigVersion = routing.collabConfigVersion;

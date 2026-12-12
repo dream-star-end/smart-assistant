@@ -47,6 +47,7 @@ export type SendMessageParams = {
   effortLevel?: InboundMessage['effortLevel']
   teamMode?: boolean
   swarmMode?: boolean
+  swarmAllowCrossFamily?: boolean
   collabMode?: CollaborationMode
   advisorModel?: string
   collabConfigVersion?: string
@@ -174,6 +175,7 @@ function buildSendRoutingSnapshot(
     ...(preparedSwitchId ? { modelSwitchId: preparedSwitchId } : {}),
     teamMode: effectiveTeamMode,
     ...(effectiveSwarmMode ? { swarmMode: true } : {}),
+    ...(effectiveSwarmMode && p.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
     ...(p.collabMode ? { collabMode: p.collabMode } : {}),
     ...(p.advisorModel ? { advisorModel: p.advisorModel } : {}),
     ...(p.collabConfigVersion ? { collabConfigVersion: p.collabConfigVersion } : {}),

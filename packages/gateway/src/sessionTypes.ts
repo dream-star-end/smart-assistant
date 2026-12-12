@@ -148,6 +148,8 @@ export interface AgentSession {
   _antigravitySwarmCompaction?: import('./engine/antigravitySwarmDirective.js').AntigravitySwarmCompactionContext
   /** Durable local swarm playbook identity required across follow-up turns & cold recovery (OCV5-945 R11). */
   _localSwarmPlaybookId?: string
+  /** Active swarm turn only. Inherited by children so a nested delegate cannot widen the boundary. */
+  _swarmRequiredFamily?: string
   /** Active turn's fail-safe tape finalizer. The outer liveness watchdog uses
    * this instead of emitting an unpersisted error and abandoning the parser. */
   _persistActiveTurn?: (

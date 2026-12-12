@@ -123,6 +123,7 @@ export type ComposerSendInput = {
   stopPreparing: () => void;
   stopRef: React.RefObject<boolean>;
   swarmMode?: boolean;
+  swarmAllowCrossFamily?: boolean;
   /** Optional ref reader so callers can compute `useSwarmMode` after `useChatSocket` without first-frame lag. */
   getSwarmMode?: () => boolean;
   toast: ToastFn;
@@ -176,6 +177,7 @@ export function useComposerSend({
   stopPreparing,
   stopRef,
   swarmMode = false,
+  swarmAllowCrossFamily = false,
   getSwarmMode,
   toast,
   user,
@@ -532,6 +534,8 @@ export function useComposerSend({
         replyTo,
         teamMode: teamLeaderTurn,
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
+        ...(effectiveSwarmMode && swarmAllowCrossFamily && sessionId === (activeId ?? draftSessionId)
+          ? { swarmAllowCrossFamily: true } : {}),
         collabMode: effectiveCollabMode,
         ...(sendCollab.expertTeam ? { expertTeam: sendCollab.expertTeam } : {}),
         ...(roundtableHandoff ? { roundtableHandoff } : {}),
@@ -601,7 +605,7 @@ export function useComposerSend({
     // 不读 teamMode 本身(OCV5-376)。user / sessions 经 ref 读取以稳定 send 与下游 cardCallbacks 引用。
     [
       activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
-      agent, modelId, swarmMode, models, preferenceEffort, persistCollab, sessionEffort,
+      agent, modelId, swarmMode, swarmAllowCrossFamily, models, preferenceEffort, persistCollab, sessionEffort,
       contextTier, serviceTier, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,
     ],

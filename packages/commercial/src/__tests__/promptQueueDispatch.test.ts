@@ -159,6 +159,7 @@ describe('commercial prompt queue dispatch grant', () => {
             collabMode: mode,
             teamMode: mode === 'team',
             swarmMode: mode === 'swarm',
+            ...(mode === 'swarm' ? { swarmAllowCrossFamily: true } : {}),
           },
         },
       }
