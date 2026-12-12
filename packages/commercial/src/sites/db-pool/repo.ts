@@ -1,4 +1,4 @@
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import type { NodeBackupStatus, NodeHealthReport } from '../db-agent/types.js'
 import {
   type SiteDatabaseStatus,
@@ -8,7 +8,15 @@ import {
   type StoredSiteDbHostRow,
 } from './types.js'
 
+export interface OwnerQuotaScope {
+  ownerId: number
+  client: PoolClient
+  repo: SiteDbPoolRepo
+  databases: StoredSiteDatabaseRow[]
+}
+
 export interface SiteDbPoolRepo {
+  withOwnerLock?<T>(siteId: string, run: (scope: OwnerQuotaScope) => Promise<T>): Promise<T>
   listHosts(): Promise<StoredSiteDbHostRow[]>
   getHostById(id: string): Promise<StoredSiteDbHostRow | null>
   createHost(input: {
@@ -180,8 +188,55 @@ const HOST_SELECT_SQL = `
   ) agg ON agg.host_id = h.id
 `
 
-export function createPgSiteDbPoolRepo(pool: Pool): SiteDbPoolRepo {
+// Keep all catalog queries on the lock holder: no nested pool checkout under load.
+export function createPgSiteDbPoolRepo(
+  root: Pool,
+  pool: Pick<Pool, 'query'> = root,
+): SiteDbPoolRepo {
+  async function withOwnerLock<T>(siteId: string, run: (scope: OwnerQuotaScope) => Promise<T>) {
+    const client = await root.connect()
+    let broken = false
+    try {
+      await client.query('BEGIN')
+      await client.query("SET LOCAL lock_timeout = '4s'")
+      const { rows } = await client.query<{ user_id: string }>(
+        'SELECT user_id FROM user_sites WHERE id = $1 FOR SHARE',
+        [siteId],
+      )
+      const ownerId = Number(rows[0]?.user_id)
+      if (!Number.isSafeInteger(ownerId) || ownerId <= 0)
+        throw new SiteDbPoolError('SITE_DB_NOT_PROVISIONED', '找不到站点所有者', 404)
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('site-pg-owner:' || $1::text, 0))",
+        [ownerId],
+      )
+      // Fresh READ COMMITTED snapshot after the preceding owner operation committed.
+      const owned = await client.query<RawDbRow>(
+        'SELECT d.* FROM site_databases d JOIN user_sites s ON s.id = d.site_id WHERE s.user_id = $1',
+        [ownerId],
+      )
+      const result = await run({
+        ownerId,
+        client,
+        repo: createPgSiteDbPoolRepo(root, client),
+        databases: owned.rows.map(mapDbRow),
+      })
+      await client.query('COMMIT')
+      return result
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {
+        broken = true
+      })
+      if ((err as { code?: string })?.code === '55P03')
+        throw new SiteDbPoolError('TIMEOUT', '共享云端数据库繁忙，请稍后重试', 503)
+      throw err
+    } finally {
+      client.release(broken)
+    }
+  }
+
   return {
+    withOwnerLock,
     async listHosts() {
       const { rows } = await pool.query<RawHostRow>(`${HOST_SELECT_SQL} ORDER BY h.created_at ASC`)
       return rows.map(mapHostRow)
