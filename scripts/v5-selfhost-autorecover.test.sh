@@ -70,8 +70,13 @@ task_cli() {
   shift
   echo "$*" >>"$C/task.calls"
   case "$1 $2" in
-    'ticket create') [[ -f "$C/create.fail" ]] && { echo 'gateway down' >&2; return 3; }
+    'ticket create') [[ -f "$C/create.fail" ]] && { echo 'CLI unavailable before invocation' >&2; return 127; }
+      [[ -f "$C/reply.lost" ]] && return 3
       echo '{"ok":true,"ticket":{"identifier":"OCV5-900","version":1}}' ;;
+    'ticket list')
+      if [[ -f "$C/board.visible" ]]; then
+        echo '{"total":1,"items":[{"identifier":"OCV5-901","title":"[dogfood-recovery-1] selfhost 自动恢复未收敛:test"}]}'
+      else echo '{"total":0,"items":[]}'; fi ;;
     'ticket approve') [[ -f "$C/approve.fail" ]] && { echo 'gateway down' >&2; return 3; }; echo '{"ok":true}' ;;
     'ticket get') if [[ -f "$C/get.ready" ]]; then echo '{"ok":true,"ticket":{"identifier":"OCV5-900","status":"ready","version":2}}'
       else echo '{"ok":true,"ticket":{"identifier":"OCV5-900","status":"backlog","version":2}}'; fi ;;
@@ -194,6 +199,18 @@ if [[ "$kept1" == y && "$tk" == OCV5-900 && "$ap" == 1 && "$closed" == y ]] && g
   && grep -q 'rerun-budget' "$C/task.calls"; then
   ok "A17 incident is kept until the escalation ticket is created and approved, then closed with a note that releases stay stopped"
 else bad "A17 kept1=$kept1 tk=$tk ap=$ap closed=$closed"; fi
+
+# A timeout is NOT proof the board did not receive a POST. No second create,
+# even when the first lookup is empty. Adopt the one matching receipt later.
+setup a17b; touch "$C/watch/watch-disarmed" "$C/reply.lost"; echo 1 >"$C/watch.rc"
+tick 1000; tick 1010; tick 2810; tick 2820
+waiting="$(inc ticket)"
+touch "$C/board.visible"; tick 2830
+if [[ -z "$waiting" && "$(inc ticket)" == OCV5-901 && "$(inc approved)" == 1 \
+    && "$(grep -c '^ticket create' "$C/task.calls")" == 1 && "$(grep -c '^ticket list' "$C/task.calls")" == 2 ]] \
+    && grep -q '^ticket approve OCV5-901' "$C/task.calls"; then
+  ok "A17b lost board response: reconcile by generation, never create twice"
+else bad "A17b $(grep '^ticket' "$C/task.calls") $OUT"; fi
 
 # ── Codex r2:批准其实已成功(响应丢失)→ 读到非 backlog 即视为已批准,事件能结束 ──
 setup a18; printf 'reason=x\n' >"$C/watch/watch-disarmed"; echo 1 >"$C/watch.rc"; touch "$C/approve.fail" "$C/get.ready"
@@ -386,6 +403,47 @@ if [[ -z "$(inc ticket)" && ! -f "$C/task.calls" && -f "$C/state/action.result" 
 else
   bad "A30 tk=$(inc ticket) tasks=$(cat "$C/task.calls" 2>/dev/null) res=$([[ -f "$C/state/action.result" ]] && echo y || echo n)"
 fi
+
+# Recovery is a shared physical action, not one execution per subscriber.
+setup a31; add_train tr-a31 recovery_required "$T1"
+for i in {1..6}; do add_ride "ls-$i" "$T1"; done
+sql "UPDATE lease SET callback_session_key='session-'||id;"
+tick 1000; tick 1010; tick 1020
+if [[ "$(calls)" == 1 && "$(sql "SELECT count(*) FROM release_member_v1 WHERE kind='ride';")" == 6 \
+    && "$(sql "SELECT count(*) FROM release_action_v1 WHERE state='consumed';")" == 1 \
+    && "$(sql 'SELECT count(*) FROM outbox;')" == 0 && ! -f "$C/state/incident.env" ]]; then
+  ok "A31 six sessions: one watch invocation, no callback replay"
+else bad "A31 calls=$(calls) out=$OUT"; fi
+add_train tr-a31-new recovery_required "$T1"; tick 1030
+if [[ "$(calls)" == 2 && "$(inc generation)" == 2 ]]; then
+  ok "A32 recovered then recurring: new generation and one new action"
+else bad "A32 calls=$(calls) out=$OUT"; fi
+
+# Queue the actual transient-unit command. Its delayed execution must not be
+# able to run an expired grant, even after the worker has restarted.
+setup a33; add_train tr-a33 recovery_required "$T1"
+printf '%s\n' '#!/bin/bash' 'while [[ "${1:-}" == --* ]]; do shift; done' \
+  'printf "%q " "$@" >"$C/queued"' >"$C/queue"
+chmod +x "$C/queue"
+OC_V5_AUTORECOVER_SYSTEMD_RUN="$C/queue" tick 1000
+sql "UPDATE release_action_v1 SET expires=0"
+tick 1010
+if ! bash "$C/queued" 2>/dev/null && [[ "$(calls)" == 1 && "$(inc attempts)" == 1 \
+    && "$(sql "SELECT count(*) FROM release_action_v1 WHERE state='expired';")" == 1 ]]; then
+  ok "A33 delayed executor rejected, unconsumed grant refunded"
+else bad "A33 calls=$(calls) out=$OUT"; fi
+
+# Simulate an executor lost after consuming the grant. No assumption that a
+# timeout means failure; do not apply an unbound legacy file to this train.
+setup a34; add_train tr-a34 recovery_required "$T1"
+OC_V5_AUTORECOVER_SYSTEMD_RUN=/bin/true tick 1000
+sql "UPDATE release_action_v1 SET state='running',expires=0;"
+printf 'rc=0\nout=old\n' >"$C/state/action.result"
+tick 1010; tick 1020; tick 1900
+if [[ "$(calls)" == 0 && "$(sql 'SELECT status FROM train;')" == recovery_required \
+    && "$(grep -c '^ticket create' "$C/task.calls")" == 1 && "$(inc approved)" == 1 ]]; then
+  ok "A34 missing executor receipt: one escalation, no second action, no false green"
+else bad "A34 calls=$(calls) out=$OUT"; fi
 
 echo "autorecover: pass=$pass fail=$fail"
 [[ "$fail" == 0 ]]

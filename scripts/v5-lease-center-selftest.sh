@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEEP=0; [[ "${1:-}" == --keep ]] && KEEP=1
 python3 -B "$SCRIPT_DIR/v5-lease-evidence.test.py"
+python3 -B "$SCRIPT_DIR/v5-lease-incident.test.py"
 T="$(mktemp -d /tmp/lease-selftest.XXXXXX)"
 kill_stubs() { local p c; for p in /proc/[0-9]*; do c="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null || true)"; [[ "$c" == *"$T/bin/fake-deploy.sh"* || ( "$c" == "sleep 3600 " && "$(readlink "$p/cwd" 2>/dev/null)" == "$T"* ) ]] && kill "$(basename "$p")" 2>/dev/null; done; sleep 0.2; return 0; }
 cleanup() { kill_stubs; [[ "$KEEP" == 1 ]] && { echo "sandbox kept: $T"; return; }; rm -rf "$T"; }
