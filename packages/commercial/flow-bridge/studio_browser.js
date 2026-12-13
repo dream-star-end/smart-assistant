@@ -1,0 +1,228 @@
+// Only the worker supplies this program. Playwright CLI evaluates it in the
+// current, dedicated studio-flow window. No network probes, auth state or new tabs.
+async function studioBrowser(page, j) {
+  let submitted = j.step === 'collect'
+  const error = code => ({ code })
+  const project = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/?(?:[?#].*)?$/.exec(page.url())?.[1]
+  if (j.step === 'resume') {
+    // Resume only the dedicated workspace. Never navigate away from an editor,
+    // account/verification page or unrelated tab. Credentials remain in Chrome.
+    const home = () => /^https:\/\/flow\.google\.com\/(?:projects\/?)?(?:[?#].*)?$/.test(page.url())
+    const remaining = () => Math.max(1, Math.min(15000, j.deadline - Date.now()))
+    try {
+      if (!project() && home()) {
+        if (j.saved) {
+          if (!/^[a-zA-Z0-9_-]{8,128}$/.test(j.saved)) return error('SETUP')
+          await page.goto('https://flow.google.com/project/' + j.saved, {
+            waitUntil: 'domcontentloaded', timeout: remaining(),
+          })
+        } else {
+          // First authorised use: start an empty workspace, never pick an arbitrary recent project.
+          const create = page.getByRole('button', { name: /^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i })
+          await create.waitFor({ state: 'visible', timeout: remaining() })
+          if (home() && Date.now() < j.deadline && !await page.getByRole('dialog').count()) {
+            await create.click({ timeout: 3000 })
+            await page.waitForURL(/^https:\/\/flow\.google\.com\/project\//, { timeout: remaining() })
+          }
+        }
+      }
+      if (!project()) return error('LOGIN')
+      await page.locator('flow-prompt-box [contenteditable=true][role=textbox]').waitFor({
+        state: 'visible', timeout: remaining(),
+      })
+      if (project()) return { code: 'PROJECT', project: project() }
+    } catch {
+      if (project()) return error('SETUP')
+    }
+    return error('LOGIN')
+  }
+  const id = project()
+  if (!id) return error(submitted ? 'UNCERTAIN' : 'LOGIN')
+  const exact = name => ({ name, exact: true })
+  const button = name => page.getByRole('button', exact(name))
+  const radio = name => page.getByRole('radio', exact(name))
+  const settings = button(/^(设置触发器|Settings trigger|Settings Trigger|Generation settings)$/i)
+  const input = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
+  const box = page.locator('flow-prompt-box')
+  // Chromium contenteditable represents spaces before a newline as NBSP.
+  const normalize = value => value.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').trim()
+  const prompt = async () => normalize(await input.innerText({ timeout: 2000 }))
+  const check = yes => { if (!yes) throw Error('not ready') }
+  const guard = () => check(project() === id && Date.now() < j.deadline)
+  const video = j.kind === 'video'
+  const tile = page.locator('flow-grid-tile-container').filter({
+    has: page.locator(video ? 'flow-video-tile' : 'flow-image-tile'),
+  })
+  // Pin the document and previous tile nodes, not mutable/non-unique translated
+  // labels. A navigation, virtualization or concurrent output must fail closed.
+  const sameDocument = () => page.evaluate(key => document.documentElement.dataset.studioJob === key, j.marker)
+  const attachments = box.locator('img')
+  const sameInputs = () => attachments.evaluateAll((items, expected) =>
+    items.length === expected.count && items.every((item, i) =>
+      item.dataset.studioInput === expected.marker + i), { marker: j.marker, count: j.inputs.length })
+  const mark = () => tile.evaluateAll((ts, key) => {
+    for (const t of ts) t.dataset.studioPrior = key
+    return ts.length
+  }, j.marker)
+  const click = async el => { guard(); await el.click({ timeout: 3500 }) }
+  const choose = async el => {
+    if (!(await el.isChecked({ timeout: 2500 }))) await click(el)
+    check(await el.isChecked({ timeout: 2500 }))
+  }
+  const model = {
+    nano3: /Nano Banana 3\b/i, 'nano-pro': /Nano Banana Pro\b/i,
+    nano2: /Nano Banana 2\.1\b/i, imagen4: /Imagen 4\b/i,
+    'veo-lite': /Veo 3\.1\s*[-–·]?\s*Lite\b/i, 'omni-1.2-flash': /Omni 1\.2 Flash\b/i,
+  }[j.model]
+  const aspect = j.aspect
+  const family = button(/^(选择模型系列|Select model family|Choose model family)$/i)
+  const quantity = radio(/^[x×]1$/i)
+  const credits = async () => {
+    const link = page.getByRole('link', { name: /^\d+\s*(?:个点数|点数|积分|(?:AI )?credits?)$/i })
+    const text = (await link.innerText({ timeout: 2500 })).trim()
+    const n = Number(/^(\d+)\b/.exec(text)?.[1])
+    check(Number.isSafeInteger(n) && n >= 0 && n <= j.cap)
+    return n
+  }
+  const configure = async verify => {
+    await click(settings)
+    const kind = radio(video ? /^(视频|Video)$/i : /^(图片|Image)$/i)
+    if (!verify) await choose(kind)
+    check(await kind.isChecked({ timeout: 2500 }))
+    if (!verify && !model.test(await family.innerText({ timeout: 2500 }))) {
+      await click(family)
+      await click(page.getByRole('menuitem', { name: model }))
+    }
+    check(model.test(await family.innerText({ timeout: 2500 })))
+    if (video) {
+      const mode = radio(j.mode === 'i2v' ? /^(帧|Frames)$/i : /^(素材|Ingredients|References)$/i)
+      if (j.mode !== 't2v') {
+        if (!verify) await choose(mode)
+        check(await mode.isChecked({ timeout: 2500 }))
+      }
+      const length = radio(new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i'))
+      if (!(await length.count())) {
+        const toggle = page.getByRole('button', { name: /^(视频时长|Duration|Video duration|\d+\s*(?:秒|s|seconds?))$/i })
+        const target = new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i')
+        if (!verify && !target.test((await toggle.innerText({ timeout: 2000 })).trim())) {
+          await click(toggle)
+          await click(page.getByRole('menuitem', { name: target }))
+        }
+        check(target.test((await toggle.innerText({ timeout: 2000 })).trim()))
+      } else {
+        if (!verify) await choose(length)
+        check(await length.isChecked({ timeout: 2500 }))
+      }
+    }
+    if (video) {
+      if (!verify) await choose(radio(aspect))
+      check(await radio(aspect).isChecked({ timeout: 2500 }))
+    } else {
+      const ratio = button(/^(宽高比|Aspect ratio)/i)
+      if (!verify && !(await ratio.innerText({ timeout: 2500 })).includes(aspect)) {
+        await click(ratio)
+        await click(page.getByRole('menuitem', { name: new RegExp(aspect) }))
+      }
+      check((await ratio.innerText({ timeout: 2500 })).includes(aspect))
+    }
+    if (!verify) await choose(quantity)
+    check(await quantity.isChecked({ timeout: 2500 }))
+    await page.waitForTimeout(450)
+    const quote = await credits()
+    check(model.test(await family.innerText({ timeout: 2000 })))
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+    return quote
+  }
+  const release = async ix => {
+    const src = j.inputs[ix]
+    const control = j.mode === 'i2v'
+      ? button(src.role === 'end_frame' ? /^(结束|End|Last frame)$/i : /^(开始|Start|First frame)$/i)
+      : button(/^(在提示框中添加素材|Add (?:assets|media|ingredients) to prompt(?: box)?)$/i)
+    await click(control)
+    const [picker] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 4500 }),
+      click(button(/上传媒体|Upload media/i)),
+    ])
+    guard()
+    await picker.setFiles(src.file, { timeout: 5000 })
+    // Never accept a legal declaration, dismiss a policy gate or choose a different asset.
+    for (let k = 0; k < 40; k++) {
+      guard()
+      if (await page.getByRole('dialog').filter({ hasText: /版权|上传声明|consent|copyright|have the rights/i }).count()) return false
+      if (await box.locator('img').count() >= ix + 1) return true
+      await page.waitForTimeout(400)
+    }
+    throw Error('missing media')
+  }
+  try {
+    guard()
+    if (j.step === 'collect') {
+      check(id === j.project && await sameDocument())
+      const fresh = tile.and(page.locator(':not([data-studio-prior="' + j.marker + '"])'))
+      const count = await fresh.count()
+      if (!count) return error('WAIT')
+      check(count === 1 && await tile.count() === j.before + 1)
+      const target = fresh
+      await target.hover({ timeout: 2000 })
+      const more = target.getByRole('button', exact(/^(更多选项|More options|More)$/i))
+      if (!(await more.isVisible())) return error('WAIT')
+      await click(more)
+      const menu = page.getByRole('menuitem', { name: /下载|Download/i }).first()
+      await menu.hover({ timeout: 2500 })
+      const original = page.getByRole('menuitem', { name: /原始尺寸|原始大小|Original size|Original resolution/i })
+      check(!/点数|积分|credits?|upscale|高清重塑/i.test(await original.innerText({ timeout: 3000 })))
+      check(await sameDocument() && await fresh.count() === 1)
+      const [file] = await Promise.all([
+        page.waitForEvent('download', { timeout: 18000 }), click(original),
+      ])
+      await file.saveAs(j.dest)
+      return { code: 'OK' }
+    }
+    if (!(await settings.isVisible()) || !(await input.isVisible())) return error('LOGIN')
+    if (j.step === 'prepare') {
+      if (j.project && j.project !== id) return error('BUSY')
+      if (await prompt() || await box.locator('img').count()) return error('BUSY')
+      check(model)
+      await configure(false)
+      for (let i = 0; i < j.inputs.length; i++) if (!(await release(i))) return error('CONSENT')
+      const quote = await configure(true)
+      guard()
+      if (await prompt()) return error('BUSY')
+      check((await box.locator('img').count()) === j.inputs.length)
+      await attachments.evaluateAll((items, key) => {
+        items.forEach((item, i) => { item.dataset.studioInput = key + i })
+      }, j.marker)
+      await page.evaluate(key => { document.documentElement.dataset.studioJob = key }, j.marker)
+      return { code: 'READY', project: id, quote }
+    }
+    check(j.step === 'submit' && id === j.project && await sameDocument())
+    check(await page.evaluate(key => document.documentElement.dataset.studioSent !== key, j.marker))
+    if (await prompt()) return error('BUSY')
+    check(await configure(true) === j.quote)
+    check(await sameInputs())
+    const before = await mark()
+    check(await sameDocument() && !await prompt())
+    guard()
+    await input.fill(j.prompt, { timeout: 3000 })
+    check((await prompt()) === normalize(j.prompt))
+    const generate = button(/^(开始生成|Start generation|Generate|Create)$/i)
+    await generate.waitFor({ state: 'visible', timeout: 2000 })
+    guard()
+    check(await sameDocument() && await sameInputs() && await tile.count() === before)
+    // Consume the permit in this document before attempting a click. A lost ACK
+    // cannot turn the exact same submit action into another charge.
+    check(await page.evaluate(key => {
+      const state = document.documentElement.dataset
+      if (state.studioJob !== key || state.studioSent === key) return false
+      state.studioSent = key
+      return true
+    }, j.marker))
+    guard()
+    submitted = true
+    await generate.click({ timeout: 4000 })
+    return { code: 'SENT', before }
+  } catch {
+    return error(submitted ? 'UNCERTAIN' : project() === id ? 'SETUP' : 'LOGIN')
+  }
+}

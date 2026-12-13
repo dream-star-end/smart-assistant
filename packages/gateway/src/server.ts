@@ -119,7 +119,7 @@ export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTes
 import { type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
 import { type HttpMiscHandlersHost, _resolveMediaDirs as _resolveMediaDirsImpl, _sendMediaResolveError as _sendMediaResolveErrorImpl, handleApiFile as handleApiFileImpl, handleMediaGet as handleMediaGetImpl, handleUpload as handleUploadImpl, handleCollaborationConfig as handleCollaborationConfigImpl, handleSearch as handleSearchImpl, handleOAuthStart as handleOAuthStartImpl, handleOAuthCallback as handleOAuthCallbackImpl, refreshClaudeOAuthIfNeeded as refreshClaudeOAuthIfNeededImpl } from './httpMiscHandlers.js'
 import { handleChunkedUpload as handleChunkedUploadImpl } from './httpUploadChunks.js'
-import { LiveBrowserController, handleLiveBrowserActionHttp, handleLiveBrowserLiveHttp } from './liveBrowserController.js'
+import { LiveBrowserController, handleLiveBrowserActionHttp, handleLiveBrowserLiveHttp, isPersonalStudioBrowser } from './liveBrowserController.js'
 import { type ChannelHandlersHost, _updateWechatIdempotency as _updateWechatIdempotencyImpl, checkInboundBypass as checkInboundBypassImpl, handleTurnCancelIfQueued as handleTurnCancelIfQueuedImpl, handleTurnRejectIfAbsent as handleTurnRejectIfAbsentImpl, handleTurnDispatchState as handleTurnDispatchStateImpl, handleWechatInbound as handleWechatInboundImpl, handleWechatStop as handleWechatStopImpl, handleWechatInboundCompensate as handleWechatInboundCompensateImpl, _handleWechat as _handleWechatImpl, handleEnginePreheat as handleEnginePreheatImpl } from './channelHandlers.js'
 import { type EngineCapsuleRuntime, type InboundDispatchHost, dispatchInbound as dispatchInboundImpl, installTurnAuthorityRuntime } from './inboundDispatch.js'
 import { type WsConnectionHost, handleWsConnection as handleWsConnectionImpl, autoResumeFromHello as autoResumeFromHelloImpl, handleStop as handleStopImpl, deliver as deliverImpl, _sendStatusFrame as _sendStatusFrameImpl, _sendStampedSessionFrame as _sendStampedSessionFrameImpl, _consumeFrameAuthority as _consumeFrameAuthorityImpl } from './wsConnection.js'
@@ -826,7 +826,7 @@ export class Gateway {
   private liveBrowserHttpHost() {
     return {
       controller: this.liveBrowser,
-      hasAgent: async (id: string) => (await this._getAgentsConfig()).agents.some((a) => a.id === id),
+      hasAgent: async (id: string) => isPersonalStudioBrowser(id, process.env) || (await this._getAgentsConfig()).agents.some((a) => a.id === id),
       sendJson: (r: ServerResponse, c: number, b: unknown) => this.sendJson(r, c, b),
       sendError: (r: ServerResponse, c: number, m: string) => this.sendError(r, c, m),
     }

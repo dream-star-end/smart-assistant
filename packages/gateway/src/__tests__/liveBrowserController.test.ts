@@ -16,6 +16,7 @@ import {
   handleLiveBrowserActionHttp,
   handleLiveBrowserLiveHttp,
   isExternalBrowserCliActive,
+  isPersonalStudioBrowser,
   ocBrowserAgentKey,
   parsePlaywrightRunCodeResult,
   parsePlaywrightTabList,
@@ -26,6 +27,16 @@ import {
   validateLiveBrowserAction,
   validateLiveBrowserUrl,
 } from '../liveBrowserController.js'
+
+it('reserves only the personal owner’s isolated studio browser, never a general agent', () => {
+  const owner = { OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_USER_ID: '3' }
+  assert.equal(isPersonalStudioBrowser('studio-flow', owner), true)
+  assert.equal(isPersonalStudioBrowser('studio-flow', { OC_USER_ID: '3' }), false)
+  assert.equal(isPersonalStudioBrowser('studio-flow', { ...owner, OC_USER_ID: '2506' }), false)
+  for (const name of ['main', 'studio-flow-2', 'studio-flow/..', '']) {
+    assert.equal(isPersonalStudioBrowser(name, owner), false)
+  }
+})
 
 async function acquireTestTakeover(ctrl: LiveBrowserController, agentId = 'main'): Promise<string> {
   const res = await ctrl.performAction(agentId, { action: 'takeover', active: true })
