@@ -78,6 +78,8 @@ export const PROMPT_QUEUE_CLAIM_PATH = '/internal/v5/prompt-queue/claim'
 // ── v3 容器→master 面 ──────────────────────────────────────────────────────
 /** Scoped read/prepare help uses the existing container-to-master control transport. */
 export const SYSTEM_ACTIONS_INTERNAL_PATH = '/internal/v3/system-actions'
+/** Container → master: Chief-of-Staff cross-workbench session list/peek/archive bridge (OCV5-1252). */
+export const ASSISTANT_SESSIONS_INTERNAL_PATH = '/internal/v3/assistant-sessions'
 export const CODEX_RELAY_PREFIX = '/internal/v3/codex-relay'
 export const CODEX_TOKEN_REFRESH_PATH = '/internal/v3/codex/token-refresh'
 /** 识图后端(oc-figcheck):容器交图片+问题,master 调 Grok 4.7 并计费。 */
@@ -366,6 +368,12 @@ export const INTERNAL_ROUTES = [
     match: 'exact',
     plane: 'v3',
     sources: ['gateway/src/modelCatalogClient.ts', 'commercial/src/http/internalModelCatalog.ts'],
+  },
+  {
+    path: ASSISTANT_SESSIONS_INTERNAL_PATH,
+    match: 'exact',
+    plane: 'v3',
+    sources: ['gateway/src/assistant/runtime.ts', 'commercial/src/http/internalAssistantSessions.ts'],
   },
   {
     path: MODEL_CATALOG_EPOCH_PATH,

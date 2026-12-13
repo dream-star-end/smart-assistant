@@ -25,6 +25,13 @@ import { createMcpMemorySession, toolError, toolOk, type McpCallToolRequest, typ
 import { handleSkillDelete, handleSkillList, handleSkillPropose, handleSkillSave, handleSkillSearch, handleSkillView } from './memoryServerSkills.js'
 import { handleConsultAdvisor, handleDelegateTask, handleDelegateTasks, handleDelegateWait, handleRequestReview, handleSendToAgent } from './memoryServerDelegate.js'
 import { handleCreateReminder, handleDeleteReminder, handleListReminders, handleUpdateReminder } from './memoryServerReminders.js'
+import { ASSISTANT_READONLY_MEMORY_TOOLS } from './assistantToolDefs.js'
+import {
+  createMemoryToolsContext,
+  handleArchivalSearch,
+  handleCoreSearch,
+  handleSessionSearch,
+} from './memoryTools.js'
 import {
   handleAssistantDispatchAsync,
   handleAssistantSessionArchive,
@@ -36,6 +43,92 @@ import {
   handleAssistantWorkerStatus,
   isAssistantToolName,
 } from './memoryServerAssistant.js'
+
+const ASSISTANT_READONLY_MEMORY_TOOL_SET = new Set<string>(
+  ASSISTANT_READONLY_MEMORY_TOOLS.map((tool) => tool.name),
+)
+
+function parseOptionalBoundedInt(
+  raw: unknown,
+  field: string,
+  min: number,
+  max: number,
+): { ok: true; value?: number } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true }
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
+    return { ok: false, error: `${field} must be an integer between ${min} and ${max}` }
+  }
+  return { ok: true, value: raw }
+}
+
+function toMcpMemoryResult(res: { content: Array<{ type: 'text'; text: string }>; isError?: boolean }) {
+  return { content: res.content, ...(res.isError ? { isError: true } : {}) }
+}
+
+async function callCoreMemorySearch(
+  s: McpMemorySession,
+  query: string,
+  limit: number | undefined,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const offsetRes = parseOptionalBoundedInt(args?.offset, 'offset', 0, 10_000)
+  if (!offsetRes.ok) return toolError(offsetRes.error)
+  const res = await handleCoreSearch({
+    agentId: s.ctx.agentId,
+    query,
+    ...(limit !== undefined ? { limit } : {}),
+    ...(offsetRes.value !== undefined ? { offset: offsetRes.value } : {}),
+  })
+  return toMcpMemoryResult(res)
+}
+
+async function callSessionMemorySearch(
+  s: McpMemorySession,
+  query: string,
+  limit: number | undefined,
+  args: Record<string, unknown> | undefined | null,
+) {
+  if (args?.agentId !== undefined && typeof args.agentId !== 'string') {
+    return toolError('agentId must be a string')
+  }
+  if (args?.summarize !== undefined && typeof args.summarize !== 'boolean') {
+    return toolError('summarize must be a boolean')
+  }
+  const agentId = typeof args?.agentId === 'string' && args.agentId.trim() ? args.agentId.trim() : undefined
+  const memoryCtx = await createMemoryToolsContext(s.ctx.agentId)
+  const res = await handleSessionSearch(memoryCtx, {
+    query,
+    ...(limit !== undefined ? { limit } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(args?.summarize === true ? { summarize: true } : {}),
+  })
+  return toMcpMemoryResult(res)
+}
+
+async function handleAssistantReadOnlyMemoryTool(
+  s: McpMemorySession,
+  name: string,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const query = typeof args?.query === 'string' ? args.query.trim() : ''
+  if (!query) return toolError(`${name} requires a non-empty query string`)
+  const limitRes = parseOptionalBoundedInt(args?.limit, 'limit', 1, 20)
+  if (!limitRes.ok) return toolError(limitRes.error)
+
+  if (name === 'memory_core_search') {
+    return callCoreMemorySearch(s, query, limitRes.value, args)
+  }
+  if (name === 'memory_session_search') {
+    return callSessionMemorySearch(s, query, limitRes.value, args)
+  }
+  const memoryCtx = await createMemoryToolsContext(s.ctx.agentId)
+  return toMcpMemoryResult(
+    await handleArchivalSearch(memoryCtx, {
+      query,
+      ...(limitRes.value !== undefined ? { limit: limitRes.value } : {}),
+    }),
+  )
+}
 
 function localCliDeps(s: McpMemorySession, identity: ReturnType<typeof extractMcpToolCallIdentity>) {
   return { ...identity, env: s.ctx.env, cwd: s.ctx.cwd, localSession: s.localCli }
@@ -121,6 +214,9 @@ async function handleListTools(s: McpMemorySession) {
   }
   if (s.ctx.delegationDepth === 0 && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
     base = [...base, ...ASSISTANT_MCP_TOOLS]
+    if (assistantOrchestrator) {
+      base = [...base, ...ASSISTANT_READONLY_MEMORY_TOOLS]
+    }
   }
   // delegate_wait was only ever exposed for the retired Cursor MCP engine.
   const listed = base.filter((t) => t.name !== 'delegate_wait')
@@ -175,8 +271,11 @@ async function handleCallTool(
     // Discovery filtering is not an authorization boundary: an MCP client can
     // still call a hidden tool by name. Reject before any gateway request,
     // persistent write, or delegation starts.
-    if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name) || isAssistantToolName(name))) {
+    if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name) || isAssistantToolName(name) || ASSISTANT_READONLY_MEMORY_TOOL_SET.has(name))) {
       return toolError(`tool "${name}" is disabled in eval sessions`)
+    }
+    if (ASSISTANT_READONLY_MEMORY_TOOL_SET.has(name)) {
+      return await handleAssistantReadOnlyMemoryTool(s, name, args)
     }
     if (s.ctx.env.OC_TASKBOARD_ENABLED === '0' && TASKBOARD_MCP_TOOLS.has(name)) {
       return toolError(

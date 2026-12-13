@@ -1180,6 +1180,9 @@
           },
           "user": {
             "properties": {
+              "assistant_mode_available": {
+                "type": "boolean"
+              },
               "avatar_url": {
                 "anyOf": [
                   {
@@ -4371,6 +4374,9 @@
           },
           "user": {
             "properties": {
+              "assistant_mode_available": {
+                "type": "boolean"
+              },
               "avatar_url": {
                 "anyOf": [
                   {
@@ -4614,6 +4620,9 @@
               },
               "user": {
                 "properties": {
+                  "assistant_mode_available": {
+                    "type": "boolean"
+                  },
                   "avatar_url": {
                     "anyOf": [
                       {

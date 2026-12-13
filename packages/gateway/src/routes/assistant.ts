@@ -1,19 +1,43 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  type AssistantDispatchResponse, type AssistantInflightItem, type AssistantManagedSessionSummary,
-  type AssistantMarkReadResponse, type AssistantPrimarySessionResponse, type AssistantRouteDecision,
-  ASSISTANT_ORCHESTRATOR_MODE, ASSISTANT_PRIMARY_SESSION_PREFIX, isCanonicalSessionId,
+  type AssistantComplexityTier,
+  type AssistantConfirmationResolveResponse,
+  type AssistantDispatchRequest,
+  type AssistantDispatchResponse,
+  type AssistantInflightItem,
+  type AssistantManagedSessionSummary,
+  type AssistantMarkReadResponse,
+  type AssistantNotifyPolicy,
+  type AssistantPreferencesPatch,
+  type AssistantPreferencesResponse,
+  type AssistantPrimarySessionResponse,
+  type AssistantRouteDecision,
+  type AssistantWorkerRetryResponse,
+  ASSISTANT_DEFAULT_MODEL_MAP,
+  ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_PRIMARY_SESSION_PREFIX,
+  isAssistantPrimarySessionId,
+  isCanonicalSessionId,
 } from '@openclaude/protocol'
+import { type ArtifactDirs, previewAssistantArtifact } from '../assistant/artifacts.js'
 import { type AssistantCallbackInbox, OperationConflict } from '../assistant/callbackInbox.js'
 import type { AssistantCallbackDelivery } from '../assistant/callbackDelivery.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
 import { inflight } from '../assistant/inflight.js'
 import {
-  AssistantError, type AssistantOperations, type Body, type DelegateInput, dispatchInput, field,
+  AssistantError,
+  type AssistantOperations,
+  type Body,
+  type DelegateInput,
+  dispatchInput,
+  field,
+  sameAssistantUserId,
 } from '../assistant/operations.js'
 import {
-  enableAssistantOrchestratorSession, disableAssistantOrchestratorSession, isAssistantOrchestratorSession,
+  disableAssistantOrchestratorSession,
+  enableAssistantOrchestratorSession,
+  isAssistantOrchestratorSession,
 } from '../assistant/orchestratorGuard.js'
 import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
 import { readDelegateContextHeader, verifyDelegateContextToken } from '../delegateContext.js'
@@ -27,7 +51,8 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   inbox: AssistantCallbackInbox
   operations: AssistantOperations
   delivery?: AssistantCallbackDelivery
-  router: Pick<DecisionRouter, 'route'>
+  router: Pick<DecisionRouter, 'route'> & Partial<Pick<DecisionRouter, 'resolveModelForTier'>>
+  artifactDirs?: ArtifactDirs
   warn(error: unknown): void
   owner(userId: string, id: string): Promise<OwnedSession | null>
   list(userId: string, archived: boolean, limit: number): Promise<AssistantManagedSessionSummary[]>
@@ -41,6 +66,9 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
 }
 
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+const VALID_NOTIFY_POLICIES = new Set<AssistantNotifyPolicy>(['immediate', 'quiet_pill', 'digest'])
+const USER_ONLY_ACTIONS = new Set(['mode', 'resolveConfirmation', 'updatePreferences'])
 
 function key(session: OwnedSession) {
   return `agent:${session.agentId}:webchat:dm:${session.sessionId}`
@@ -56,11 +84,12 @@ function limit(url: URL, max: number) {
   return Number.isInteger(value) && value > 0 ? Math.min(value, max) : max
 }
 async function bodyOf(io: AssistantRoutesIo, req: IncomingMessage): Promise<Body> {
-  if (req.method !== 'POST') return {}
+  if (req.method !== 'POST' && req.method !== 'PUT') return {}
   try {
-    const data = JSON.parse(await io.readBody(req, 256 * 1024) || '{}')
+    const data = JSON.parse((await io.readBody(req, 256 * 1024)) || '{}')
     if (data && typeof data === 'object' && !Array.isArray(data)) return data
   } catch (error) {
+    void error
     throw new AssistantError(400, 'INVALID_JSON')
   }
   throw new AssistantError(400, 'INVALID_BODY')
@@ -171,55 +200,57 @@ async function resolvePrimarySession(
   }
 }
 
-async function handle(
-  action: string, io: AssistantRoutesIo, req: IncomingMessage, url: URL, id: string,
-) {
-  const userId = io.getUserId(req)
-  const raw = readDelegateContextHeader(req.headers)
-  const signed = verifyDelegateContextToken(raw)
-  if (raw !== undefined && !signed) throw new AssistantError(401, 'INVALID_DELEGATE_CONTEXT')
-  if (Number(req.headers['x-delegation-depth'] ?? 0) !== 0 || (signed && signed.depth !== 0))
-    throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
-  if (signed && (!isAssistantOrchestratorSession(signed.sessionKey) || action === 'mode'))
-    throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_REQUIRED')
-  const body = await bodyOf(io, req)
-  const suppliedKey = field(body, 'parentSessionKey', 256)
-  const parentKey = signed?.sessionKey ?? suppliedKey
-  const origin = parentKey ? parseOriginWebchatSessionKey(parentKey) : null
-  const suppliedId = field(body, 'parentSessionId')
-  const parentId = origin?.peerId ?? suppliedId
-  if ((parentKey && !origin) || (signed && suppliedKey && suppliedKey !== signed.sessionKey) ||
-      (origin && suppliedId && origin.peerId !== suppliedId) || (signed && signed.agentId !== origin?.agentId))
-    throw new AssistantError(403, 'PARENT_MISMATCH')
-  if (action === 'send' && (id === parentId || id === parentKey || isAssistantOrchestratorSession(id)))
-    throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
-  const parent = parentId ? await owned(io, userId, parentId) : null
-  if (parentKey && parent && key(parent) !== parentKey) throw new AssistantError(403, 'PARENT_MISMATCH')
-
-  if (action === 'primarySession') return resolvePrimarySession(io, userId)
-  if (action === 'markRead') {
-    const allRaw = body.all
-    if (allRaw !== undefined && typeof allRaw !== 'boolean') {
-      throw new AssistantError(400, 'INVALID_all')
-    }
-    if (allRaw === true) {
-      const markedCount = io.inbox.markAllRead(userId)
-      return { ok: true, markedCount } satisfies AssistantMarkReadResponse
-    }
-    const jobId = field(body, 'jobId')
-    if (!jobId) throw new AssistantError(400, 'JOB_ID_OR_ALL_REQUIRED')
-    const markedCount = io.inbox.markRead(userId, jobId)
-    return { ok: true, markedCount } satisfies AssistantMarkReadResponse
+function buildPersistableRequest(input: AssistantDispatchRequest, parentKey: string): AssistantDispatchRequest {
+  return {
+    goal: input.goal,
+    parentSessionKey: parentKey,
+    ...(input.context ? { context: input.context } : {}),
+    ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.execMode ? { execMode: input.execMode } : {}),
+    ...(input.notifyPolicy ? { notifyPolicy: input.notifyPolicy } : {}),
   }
-  if (action === 'inflight') return inflight(io, userId, url)
-  if (action === 'cancel') return io.cancel(userId, id, parent ? key(parent) : undefined)
-  if (action === 'dispatch') {
-    if (!parent) throw new AssistantError(400, 'PARENT_REQUIRED')
-    const input = dispatchInput(body, key(parent))
-    const operationId = input.operationId!
-    return io.operations.run(userId, operationId, ['dispatch', input], async () => {
-      const decision = await io.router.route(input)
+}
+
+async function executeAssistantDispatch(
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  userId: string,
+  parentKey: string,
+  input: AssistantDispatchRequest,
+  opts: { precomputedDecision?: AssistantRouteDecision } = {},
+): Promise<AssistantDispatchResponse> {
+  const operationId = input.operationId ?? randomUUID()
+  const persisted = buildPersistableRequest(input, parentKey)
+  if (input.confirmed === true) {
+    io.inbox.markConfirmationConfirmedByOperation(userId, operationId)
+  }
+  const resp = await io.operations.run(
+    userId,
+    operationId,
+    ['dispatch', input],
+    async () => {
+      const prefs = io.inbox.getPreferences(userId)
+      const routeInput: AssistantDispatchRequest = input.notifyPolicy
+        ? input
+        : { ...input, notifyPolicy: prefs.defaultNotifyPolicy }
+      const decision = opts.precomputedDecision ?? (await io.router.route(routeInput))
       if ((decision.riskAlert || decision.injectionRisk) && !input.confirmed) {
+        const confirmationReason = buildConfirmationReason(decision)
+        const confirmation = io.inbox.createConfirmation({
+          operationId,
+          userId,
+          parentSessionKey: parentKey,
+          request: persisted,
+          routeDecision: decision,
+          reason: confirmationReason,
+        })
+        io.inbox.recordMetric({
+          userId,
+          event: 'confirmations_requested',
+          jobId: confirmation.confirmationId,
+        })
         return {
           shortCircuit: {
             ok: true,
@@ -229,47 +260,199 @@ async function handle(
             agentId: decision.targetAgentId,
             status: 'needs_user',
             execMode: decision.execMode,
+            confirmationId: confirmation.confirmationId,
             requiresConfirmation: true,
-            confirmationReason: buildConfirmationReason(decision),
+            confirmationReason,
             routeDecision: decision,
             message: '该操作存在潜在风险，需您确认后再继续执行。',
           },
         }
       }
       const shaped = shapeDispatchForExecMode(input.goal, input.context, decision)
-      io.operations.expectDelegate(operationId, key(parent), shaped.goal, decision, shaped.fallbackGoal)
+      io.operations.expectDelegate(operationId, parentKey, shaped.goal, decision, shaped.fallbackGoal)
       const receipt = await io.delegate(req, {
-        async: true, goal: shaped.goal, context: shaped.context, targetAgentId: decision.targetAgentId,
-        parentSessionKey: key(parent), model: decision.recommendedModel ?? undefined,
+        async: true,
+        goal: shaped.goal,
+        context: shaped.context,
+        targetAgentId: decision.targetAgentId,
+        parentSessionKey: parentKey,
+        model: decision.recommendedModel ?? undefined,
         modelExplicit: Boolean(input.model),
-        effort: decision.recommendedEffort, execMode: decision.execMode,
-        callbackOnComplete: 'origin-inject', idempotencyKey: operationId,
+        effort: decision.recommendedEffort,
+        execMode: decision.execMode,
+        callbackOnComplete: 'origin-inject',
+        idempotencyKey: operationId,
       })
       return { ...receipt, routeDecision: decision }
-    })
+    },
+    persisted,
+  )
+  if (resp.status !== 'needs_user' && !resp.reused) {
+    io.inbox.recordMetric({ userId, event: 'dispatches', jobId: resp.jobId })
   }
-  if (action === 'list') return {
-    ok: true, sessions: await io.list(userId, url.searchParams.get('includeArchived') === 'true', limit(url, 50)),
-  }
-  if (action === 'create') {
-    const sessionId = `web-${randomUUID()}`
-    const agentId = field(body, 'agentId') ?? 'main'
-    if (!isPlatformAgentId(agentId)) throw new AssistantError(400, 'INVALID_AGENT')
-    const title = field(body, 'title', 200) ?? '助理工作会话'
-    const initial = field(body, 'initialPrompt', 64000)
-    await io.create(userId, sessionId, title, agentId)
-    const job = initial ? await io.send(userId, { sessionId, agentId }, initial, randomUUID()) : undefined
-    return { ok: true, sessionId, agentId, title, archived: false, job }
-  }
+  return resp
+}
 
+async function handleResolveConfirmation(
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  userId: string,
+  confirmationId: string,
+  body: Body,
+): Promise<AssistantConfirmationResolveResponse> {
+  const action = body.action
+  if (action !== 'confirm' && action !== 'cancel') {
+    throw new AssistantError(400, 'INVALID_action')
+  }
+  if (action === 'cancel') {
+    const cancelled = io.inbox.cancelConfirmation(confirmationId, userId)
+    if (!cancelled.ok) throw new AssistantError(cancelled.status, cancelled.code)
+    io.inbox.recordMetric({ userId, event: 'confirmations_cancelled', jobId: confirmationId })
+    return { ok: true, confirmationId, action: 'cancel' }
+  }
+  const claimed = io.inbox.claimConfirmationForApprove(confirmationId, userId)
+  if (!claimed.ok) throw new AssistantError(claimed.status, claimed.code)
+  const record = claimed.confirmation
+  const origin = parseOriginWebchatSessionKey(record.parentSessionKey)
+  if (!origin) {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw new AssistantError(400, 'INVALID_PARENT_SESSION')
+  }
+  try {
+    await owned(io, userId, origin.peerId)
+    const dispatchOpId = io.inbox.getOperation(record.operationId) ? randomUUID() : record.operationId
+    const dispatchReq: AssistantDispatchRequest = {
+      ...record.request,
+      operationId: dispatchOpId,
+      parentSessionKey: record.parentSessionKey,
+      confirmed: true,
+    }
+    const dispatch = await executeAssistantDispatch(io, req, userId, record.parentSessionKey, dispatchReq, {
+      precomputedDecision: record.routeDecision,
+    })
+    io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: dispatch.jobId || confirmationId })
+    return { ok: true, confirmationId, action: 'confirm', dispatch }
+  } catch (error) {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw error
+  }
+}
+
+async function handleRetryWorker(
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  userId: string,
+  jobId: string,
+  body: Body,
+): Promise<AssistantWorkerRetryResponse> {
+  if (body.escalateModel !== undefined && typeof body.escalateModel !== 'boolean') {
+    throw new AssistantError(400, 'INVALID_escalateModel')
+  }
+  const escalateModel = body.escalateModel === true
+  const op = io.inbox.byJob(jobId)
+  if (!op || !sameAssistantUserId(op.userId, userId)) throw new AssistantError(404, 'JOB_NOT_FOUND')
+  if (!op.request) throw new AssistantError(409, 'RETRY_REQUEST_UNAVAILABLE')
+  const parentKey = op.request.parentSessionKey
+  const origin = parentKey ? parseOriginWebchatSessionKey(parentKey) : null
+  if (!parentKey || !origin) throw new AssistantError(409, 'PARENT_REQUIRED')
+  await owned(io, userId, origin.peerId)
+
+  const currentTier: AssistantComplexityTier = op.routeDecision?.complexityTier ?? 'standard'
+  const nextTier: AssistantComplexityTier = currentTier === 'light' ? 'standard' : 'heavy'
+  const escalatedModel = escalateModel
+    ? (io.router.resolveModelForTier?.(nextTier) ?? ASSISTANT_DEFAULT_MODEL_MAP[nextTier])
+    : op.request.model
+  const escalatedEffort = escalateModel
+    ? (nextTier === 'heavy' ? 'high' : 'medium')
+    : op.request.effort
+
+  const retryReq: AssistantDispatchRequest = {
+    ...op.request,
+    operationId: randomUUID(),
+    parentSessionKey: parentKey,
+    confirmed: true,
+    ...(escalatedModel ? { model: escalatedModel } : {}),
+    ...(escalatedEffort ? { effort: escalatedEffort } : {}),
+  }
+  const dispatch = await executeAssistantDispatch(io, req, userId, parentKey, retryReq)
+  io.inbox.recordMetric({ userId, event: 'retries', jobId: dispatch.jobId || jobId })
+  return dispatch
+}
+
+function parsePreferencesPatch(body: Body): AssistantPreferencesPatch {
+  const patch: Record<string, unknown> = {}
+  if (body.defaultNotifyPolicy !== undefined) {
+    if (
+      typeof body.defaultNotifyPolicy !== 'string' ||
+      !VALID_NOTIFY_POLICIES.has(body.defaultNotifyPolicy as AssistantNotifyPolicy)
+    ) {
+      throw new AssistantError(400, 'INVALID_defaultNotifyPolicy')
+    }
+    patch.defaultNotifyPolicy = body.defaultNotifyPolicy
+  }
+  if (body.quietHoursEnabled !== undefined) {
+    if (typeof body.quietHoursEnabled !== 'boolean') throw new AssistantError(400, 'INVALID_quietHoursEnabled')
+    patch.quietHoursEnabled = body.quietHoursEnabled
+  }
+  if (body.quietHoursStart !== undefined) {
+    if (typeof body.quietHoursStart !== 'string' || !HHMM_RE.test(body.quietHoursStart.trim())) {
+      throw new AssistantError(400, 'INVALID_quietHoursStart')
+    }
+    patch.quietHoursStart = body.quietHoursStart.trim()
+  }
+  if (body.quietHoursEnd !== undefined) {
+    if (typeof body.quietHoursEnd !== 'string' || !HHMM_RE.test(body.quietHoursEnd.trim())) {
+      throw new AssistantError(400, 'INVALID_quietHoursEnd')
+    }
+    patch.quietHoursEnd = body.quietHoursEnd.trim()
+  }
+  if (body.timezoneOffsetMinutes !== undefined) {
+    const tz = body.timezoneOffsetMinutes
+    if (typeof tz !== 'number' || !Number.isInteger(tz) || tz < -720 || tz > 840) {
+      throw new AssistantError(400, 'INVALID_timezoneOffsetMinutes')
+    }
+    patch.timezoneOffsetMinutes = tz
+  }
+  if (body.budgetNoticeEnabled !== undefined) {
+    if (typeof body.budgetNoticeEnabled !== 'boolean') throw new AssistantError(400, 'INVALID_budgetNoticeEnabled')
+    patch.budgetNoticeEnabled = body.budgetNoticeEnabled
+  }
+  return patch as AssistantPreferencesPatch
+}
+
+function handleMarkRead(io: AssistantRoutesIo, userId: string, body: Body): AssistantMarkReadResponse {
+  const allRaw = body.all
+  if (allRaw !== undefined && typeof allRaw !== 'boolean') {
+    throw new AssistantError(400, 'INVALID_all')
+  }
+  if (allRaw === true) {
+    return { ok: true, markedCount: io.inbox.markAllRead(userId) }
+  }
+  const jobId = field(body, 'jobId')
+  if (!jobId) throw new AssistantError(400, 'JOB_ID_OR_ALL_REQUIRED')
+  return { ok: true, markedCount: io.inbox.markRead(userId, jobId) }
+}
+
+async function handleSessionAction(
+  action: string,
+  io: AssistantRoutesIo,
+  userId: string,
+  url: URL,
+  id: string,
+  body: Body,
+  parent: OwnedSession | null,
+) {
   const target = await owned(io, userId, id)
   if (action === 'peek') {
     const n = limit(url, 5)
     const messages = (await io.peek(userId, id, n)).slice(-n).map(value => {
       const m = value as { role?: string; text?: string; content?: string; ts?: number } | null
       const text = m?.text ?? m?.content
-      return { role: ['user','assistant','system'].includes(m?.role ?? '') ? m?.role : 'system',
-        text: typeof text === 'string' ? text.slice(0, 240) : '', ts: typeof m?.ts === 'number' ? m.ts : undefined }
+      return {
+        role: ['user', 'assistant', 'system'].includes(m?.role ?? '') ? m?.role : 'system',
+        text: typeof text === 'string' ? text.slice(0, 240) : '',
+        ts: typeof m?.ts === 'number' ? m.ts : undefined,
+      }
     })
     return { ok: true, sessionId: id, messages }
   }
@@ -278,10 +461,17 @@ async function handle(
     const message = field(body, 'message', 64000)
     if (!message) throw new AssistantError(400, 'MESSAGE_REQUIRED')
     const operationId = field(body, 'operationId') ?? randomUUID()
-    return io.operations.run(userId, operationId, ['send', key(parent), id, message, field(body,'notifyPolicy')],
-      () => io.send(userId, target, message, operationId))
+    return io.operations.run(
+      userId,
+      operationId,
+      ['send', key(parent), id, message, field(body, 'notifyPolicy')],
+      () => io.send(userId, target, message, operationId),
+    )
   }
   if (action === 'archive') {
+    if (isAssistantPrimarySessionId(id)) {
+      throw new AssistantError(403, 'PRIMARY_SESSION_PROTECTED')
+    }
     const archived = body.archived ?? true
     if (typeof archived !== 'boolean') throw new AssistantError(400, 'INVALID_ARCHIVE_FLAG')
     await io.archive(userId, id, archived)
@@ -294,15 +484,150 @@ async function handle(
   return { ok: true, sessionId: id, enabled: body.enabled, mode: body.enabled ? ASSISTANT_ORCHESTRATOR_MODE : 'normal' }
 }
 
+async function handleSimpleAction(
+  action: string,
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  userId: string,
+  url: URL,
+  id: string,
+  body: Body,
+  parent: OwnedSession | null,
+) {
+  if (action === 'primarySession') return resolvePrimarySession(io, userId)
+  if (action === 'markRead') return handleMarkRead(io, userId, body)
+  if (action === 'inflight') return inflight(io, userId, url)
+  if (action === 'cancel') return io.cancel(userId, id, parent ? key(parent) : undefined)
+  if (action === 'retry') return handleRetryWorker(io, req, userId, id, body)
+  if (action === 'resolveConfirmation') return handleResolveConfirmation(io, req, userId, id, body)
+  if (action === 'artifactPreview') {
+    const rawPath = url.searchParams.get('path')
+    if (!rawPath) throw new AssistantError(400, 'PATH_REQUIRED')
+    return previewAssistantArtifact(rawPath, {
+      userId,
+      checkSessionOwner: async (uid, sid) => Boolean(await io.owner(uid, sid)),
+      ...io.artifactDirs,
+    })
+  }
+  if (action === 'getPreferences') {
+    return { ok: true, preferences: io.inbox.getPreferences(userId) } satisfies AssistantPreferencesResponse
+  }
+  if (action === 'updatePreferences') {
+    const patch = parsePreferencesPatch(body)
+    return { ok: true, preferences: io.inbox.updatePreferences(userId, patch) } satisfies AssistantPreferencesResponse
+  }
+  if (action === 'metrics') {
+    const rawHours = url.searchParams.get('windowHours')
+    const windowHours = rawHours === null || rawHours === '' ? 24 : Number(rawHours)
+    if (!Number.isFinite(windowHours) || windowHours <= 0) {
+      throw new AssistantError(400, 'INVALID_windowHours')
+    }
+    return io.inbox.getMetrics(userId, windowHours)
+  }
+  return undefined
+}
+
+function verifyCallerHeaders(action: string, req: IncomingMessage) {
+  const raw = readDelegateContextHeader(req.headers)
+  const signed = verifyDelegateContextToken(raw)
+  if (raw !== undefined && !signed) throw new AssistantError(401, 'INVALID_DELEGATE_CONTEXT')
+  if (Number(req.headers['x-delegation-depth'] ?? 0) !== 0 || (signed && signed.depth !== 0)) {
+    throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
+  }
+  if (signed && (!isAssistantOrchestratorSession(signed.sessionKey) || USER_ONLY_ACTIONS.has(action))) {
+    throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_REQUIRED')
+  }
+  return signed
+}
+
+function resolveParentIdentifiers(
+  signed: ReturnType<typeof verifyDelegateContextToken>,
+  body: Body,
+) {
+  const suppliedKey = field(body, 'parentSessionKey', 256)
+  const parentKey = signed?.sessionKey ?? suppliedKey
+  const origin = parentKey ? parseOriginWebchatSessionKey(parentKey) : null
+  const suppliedId = field(body, 'parentSessionId')
+  const parentId = origin?.peerId ?? suppliedId
+  const keyMismatch =
+    (parentKey && !origin) ||
+    (signed && suppliedKey && suppliedKey !== signed.sessionKey) ||
+    (origin && suppliedId && origin.peerId !== suppliedId) ||
+    (signed && signed.agentId !== origin?.agentId)
+  if (keyMismatch) throw new AssistantError(403, 'PARENT_MISMATCH')
+  return { parentKey, parentId }
+}
+
+async function authorizeAndResolveParent(
+  action: string,
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  userId: string,
+  body: Body,
+  id: string,
+): Promise<OwnedSession | null> {
+  const signed = verifyCallerHeaders(action, req)
+  const { parentKey, parentId } = resolveParentIdentifiers(signed, body)
+  if (action === 'send' && (id === parentId || id === parentKey || isAssistantOrchestratorSession(id))) {
+    throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
+  }
+  const parent = parentId ? await owned(io, userId, parentId) : null
+  if (parentKey && parent && key(parent) !== parentKey) throw new AssistantError(403, 'PARENT_MISMATCH')
+  return parent
+}
+
+async function handle(
+  action: string,
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  url: URL,
+  id: string,
+) {
+  const userId = io.getUserId(req)
+  const body = await bodyOf(io, req)
+  const parent = await authorizeAndResolveParent(action, io, req, userId, body, id)
+
+  const simpleResult = await handleSimpleAction(action, io, req, userId, url, id, body, parent)
+  if (simpleResult !== undefined) return simpleResult
+
+  if (action === 'dispatch') {
+    if (!parent) throw new AssistantError(400, 'PARENT_REQUIRED')
+    const input = dispatchInput(body, key(parent))
+    return executeAssistantDispatch(io, req, userId, key(parent), input)
+  }
+  if (action === 'list') {
+    return {
+      ok: true,
+      sessions: await io.list(userId, url.searchParams.get('includeArchived') === 'true', limit(url, 50)),
+    }
+  }
+  if (action === 'create') {
+    const sessionId = `web-${randomUUID()}`
+    const agentId = field(body, 'agentId') ?? 'main'
+    if (!isPlatformAgentId(agentId)) throw new AssistantError(400, 'INVALID_AGENT')
+    const title = field(body, 'title', 200) ?? '助理工作会话'
+    const initial = field(body, 'initialPrompt', 64000)
+    await io.create(userId, sessionId, title, agentId)
+    const job = initial ? await io.send(userId, { sessionId, agentId }, initial, randomUUID()) : undefined
+    return { ok: true, sessionId, agentId, title, archived: false, job }
+  }
+  return handleSessionAction(action, io, userId, url, id, body, parent)
+}
+
 function route(id: string, action: string, match: (url: URL) => RouteMatch | false | null): HttpRoute<AssistantRoutesIo> {
   return {
-    id, match: (req, url) => req.method === id.split(' ')[0] && match(url),
+    id,
+    match: (req, url) => req.method === id.split(' ')[0] && match(url),
     handle(io, req, res: ServerResponse, url, m) {
+      if (action === 'artifactPreview') {
+        res.setHeader('X-Content-Type-Options', 'nosniff')
+      }
       void handle(action, io, req, url, m === true ? '' : m[1]).then(
         result => io.sendJson(res, 200, result),
         error => {
           const status = error instanceof AssistantError ? error.status : error instanceof OperationConflict ? 409 : 503
-          const code = error instanceof AssistantError || error instanceof OperationConflict ? error.message : 'ASSISTANT_UNAVAILABLE'
+          const code =
+            error instanceof AssistantError || error instanceof OperationConflict ? error.message : 'ASSISTANT_UNAVAILABLE'
           if (status >= 500) io.warn(error)
           io.sendJson(res, status, { ok: false, code, error: code })
         },
@@ -318,7 +643,25 @@ export const ASSISTANT_ROUTES = [
   route('POST /api/assistant/inbox/mark-read', 'markRead', url => url.pathname === '/api/assistant/inbox/mark-read'),
   route('GET /api/assistant/inflight', 'inflight', url => url.pathname === '/api/assistant/inflight'),
   route('POST /api/assistant/dispatch', 'dispatch', url => url.pathname === '/api/assistant/dispatch'),
-  route('POST /api/assistant/workers/:jobId/cancel', 'cancel', url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/cancel$/)),
+  route(
+    'POST /api/assistant/confirmations/:id/resolve',
+    'resolveConfirmation',
+    url => url.pathname.match(/^\/api\/assistant\/confirmations\/([a-zA-Z0-9_-]+)\/resolve$/),
+  ),
+  route(
+    'POST /api/assistant/workers/:jobId/cancel',
+    'cancel',
+    url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/cancel$/),
+  ),
+  route(
+    'POST /api/assistant/workers/:jobId/retry',
+    'retry',
+    url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/retry$/),
+  ),
+  route('GET /api/assistant/artifacts/preview', 'artifactPreview', url => url.pathname === '/api/assistant/artifacts/preview'),
+  route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),
+  route('PUT /api/assistant/preferences', 'updatePreferences', url => url.pathname === '/api/assistant/preferences'),
+  route('GET /api/assistant/metrics', 'metrics', url => url.pathname === '/api/assistant/metrics'),
   route('GET /api/assistant/sessions', 'list', url => url.pathname === '/api/assistant/sessions'),
   route('GET /api/assistant/sessions/:id/peek', 'peek', url => url.pathname.match(/^\/api\/assistant\/sessions\/([a-zA-Z0-9_-]+)\/peek$/)),
   route('POST /api/assistant/sessions', 'create', url => url.pathname === '/api/assistant/sessions'),

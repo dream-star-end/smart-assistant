@@ -63,6 +63,7 @@ export function createSitesFromConfig(
         ? createHttpSitesEdgeClient({
             baseUrl: cfg.OC_SITES_EDGE_PUSH_URL,
             secret: cfg.OC_SITES_EDGE_SECRET,
+            maxSiteBytes: cfg.OC_SITES_MAX_SITE_BYTES,
           })
         : undefined,
   })

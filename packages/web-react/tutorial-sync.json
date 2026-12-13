@@ -171,14 +171,14 @@
       "sourceHash": "4b66aa73e59d8aa716b0f890c2d5cb364027a4faaefd336f2b2e26f610c46223"
     },
     "preferences": {
-      "contentHash": "b77f9342035257f0c29591f269b934404a9767b4fb8e0ed7bc4af727e87e158a",
-      "contentVersion": 7,
+      "contentHash": "f6435a8c4d3ddadca60711f692cbedec696561d1beeba8c5871c9c672baf4059",
+      "contentVersion": 8,
       "entryIdentityHash": "916481a0dc975083343b827383d29b5ecb629cc0d370516b092d772f7832b8fb",
       "mediaHash": "2a146a93cad99a147b91cfe03af5288725d5774443228da1ab5e7d908fda3631",
       "mediaKey": "preferences",
       "mediaVersion": 3,
       "registryHash": "9a662d9d6595c781fa875671bb70a66ae61ff227dc525572656b91e00f631bc2",
-      "sourceHash": "ea0cad6cccdb95433d78341de14e42a90807ef607a3072024d991d63d76fe6f5"
+      "sourceHash": "2234fe72f3c5ddef025356224a1f2d7dae3f6755b72d4bf21e78b7fb04ae539f"
     },
     "schedules-reminders": {
       "contentHash": "997865599f4208c5ae5d2928da458af7c5f0de4d746f0b00898021a3d15822fb",

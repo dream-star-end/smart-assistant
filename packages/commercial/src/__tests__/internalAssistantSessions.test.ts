@@ -1,0 +1,449 @@
+/**
+ * Unit tests for POST /internal/v3/assistant-sessions (OCV5-1252 P1-1).
+ *
+ * Run: npx tsx --test packages/commercial/src/__tests__/internalAssistantSessions.test.ts
+ */
+
+import assert from "node:assert/strict";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { describe, test } from "node:test";
+import type {
+  ClientSessionMeta,
+  ClientTimelinePage,
+  MessageLike,
+} from "@openclaude/storage";
+import { hashSecret, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import {
+  ASSISTANT_SESSIONS_INTERNAL_PATH,
+  makeInternalAssistantSessionsHandler,
+  type AssistantSessionsStorage,
+} from "../http/internalAssistantSessions.js";
+
+const SECRET = "b".repeat(64);
+const TOKEN_U42 = `oc-v3.7.${SECRET}`;
+const CTX = { hostUuid: "host-1", boundIp: "172.31.0.7" };
+
+function repoFor(userId = 42): ContainerIdentityRepo {
+  return {
+    async findActiveByHostAndBoundIp(hostUuid, boundIp) {
+      if (hostUuid !== CTX.hostUuid || boundIp !== CTX.boundIp) return null;
+      return {
+        id: 7,
+        user_id: userId,
+        bound_ip: boundIp,
+        host_uuid: hostUuid,
+        secret_hash: hashSecret(SECRET),
+      };
+    },
+  };
+}
+
+function makeReq(opts: { method?: string; auth?: string; body?: unknown; rawBody?: string }): IncomingMessage {
+  const raw = opts.rawBody !== undefined ? opts.rawBody : opts.body === undefined ? "" : JSON.stringify(opts.body);
+  const req = Readable.from(raw ? [Buffer.from(raw)] : []) as unknown as IncomingMessage;
+  req.method = opts.method ?? "POST";
+  req.url = ASSISTANT_SESSIONS_INTERNAL_PATH;
+  req.headers = {};
+  if (opts.auth) req.headers.authorization = opts.auth;
+  return req;
+}
+
+function makeRes(): ServerResponse & { body: any } {
+  const res = {
+    statusCode: 0,
+    headers: {} as Record<string, string | number>,
+    setHeader(k: string, v: string | number) {
+      this.headers[k.toLowerCase()] = v;
+    },
+    end(s?: string) {
+      (this as any).body = s ? JSON.parse(s) : {};
+    },
+  };
+  return res as unknown as ServerResponse & { body: any };
+}
+
+interface FakeSessionRecord {
+  meta: ClientSessionMeta;
+  userId: string;
+  messages: MessageLike[];
+}
+
+function makeFakeStorage(records: FakeSessionRecord[]) {
+  const listCalls: Array<{ userId: string; opts: { includeArchived?: boolean; limit?: number } }> = [];
+  const ownerCalls: Array<{ sessionId: string; userId: string }> = [];
+  const peekCalls: Array<{ sessionId: string; userId: string; limit?: number }> = [];
+  const archiveCalls: Array<{ sessionId: string; userId: string; archived?: boolean }> = [];
+
+  const storage: AssistantSessionsStorage = {
+    async listClientSessions(userId, opts = {}) {
+      listCalls.push({ userId, opts });
+      const owned = records
+        .filter((r) => r.userId === userId && (opts.includeArchived || !r.meta.archived))
+        .map((r) => ({ ...r.meta }));
+      const sliced = opts.limit !== undefined ? owned.slice(0, opts.limit) : owned;
+      return { sessions: sliced };
+    },
+    async getClientSessionCollabParent(sessionId, userId) {
+      ownerCalls.push({ sessionId, userId });
+      const hit = records.find((r) => r.meta.id === sessionId && r.userId === userId);
+      if (!hit) return null;
+      return {
+        sessionId: hit.meta.id,
+        userId: hit.userId,
+        agentId: hit.meta.agentId,
+        ...(hit.meta.modelId ? { modelId: hit.meta.modelId } : {}),
+      };
+    },
+    async readClientTimelinePage(sessionId, userId, _cursor = null, limit = 100): Promise<ClientTimelinePage | null> {
+      peekCalls.push({ sessionId, userId, limit });
+      const hit = records.find((r) => r.meta.id === sessionId && r.userId === userId);
+      if (!hit) return null;
+      return {
+        messages: hit.messages.slice(-limit),
+        nextCursor: null,
+        hasMore: false,
+        timelineGeneration: 1,
+        historyRevision: 1,
+        snapshotMaxSeq: hit.messages.length,
+      };
+    },
+    async patchClientSessionMeta(sessionId, userId, patch) {
+      archiveCalls.push({ sessionId, userId, archived: patch.archived });
+      const hit = records.find((r) => r.meta.id === sessionId && r.userId === userId);
+      if (!hit) return { ok: false, error: "not_found" };
+      if (patch.archived !== undefined) {
+        hit.meta = { ...hit.meta, archived: patch.archived };
+      }
+      return { ok: true, updatedAt: Date.now() };
+    },
+  };
+
+  return { storage, listCalls, ownerCalls, peekCalls, archiveCalls };
+}
+
+function sessionMeta(id: string, overrides: Partial<ClientSessionMeta> = {}): ClientSessionMeta {
+  return {
+    id,
+    agentId: "main",
+    title: `Title ${id}`,
+    pinned: false,
+    createdAt: 1_000,
+    lastAt: 2_000,
+    messageCount: 2,
+    updatedAt: 3_000,
+    projectId: null,
+    runState: "idle",
+    lastOutcome: "completed",
+    lastErrorCode: null,
+    archived: false,
+    unread: false,
+    ...overrides,
+  };
+}
+
+describe("POST /internal/v3/assistant-sessions", () => {
+  test("rejects non-POST, invalid auth, forged body.userId, invalid JSON, oversized body, and invalid sessionId", async () => {
+    const fake = makeFakeStorage([]);
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: fake.storage,
+    });
+
+    // 405 non-POST
+    let res = makeRes();
+    await h(makeReq({ method: "GET", auth: `Bearer ${TOKEN_U42}`, body: { action: "list" } }), res, CTX);
+    assert.equal(res.statusCode, 405);
+
+    // 401 missing bearer
+    res = makeRes();
+    await h(makeReq({ body: { action: "list" } }), res, CTX);
+    assert.equal(res.statusCode, 401);
+
+    // 401 wrong secret
+    res = makeRes();
+    await h(makeReq({ auth: `Bearer oc-v3.7.${"c".repeat(64)}`, body: { action: "list" } }), res, CTX);
+    assert.equal(res.statusCode, 401);
+
+    // 401 container id mismatch
+    res = makeRes();
+    await h(makeReq({ auth: `Bearer oc-v3.99.${SECRET}`, body: { action: "list" } }), res, CTX);
+    assert.equal(res.statusCode, 401);
+
+    // 401 unknown host/ip
+    res = makeRes();
+    await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "list" } }), res, {
+      hostUuid: "host-1",
+      boundIp: "172.31.0.99",
+    });
+    assert.equal(res.statusCode, 401);
+
+    // 400 body-supplied userId rejected (.strict())
+    res = makeRes();
+    await h(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "list", userId: "c:999" } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 400);
+
+    // 400 invalid JSON
+    res = makeRes();
+    await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, rawBody: "{bad" }), res, CTX);
+    assert.equal(res.statusCode, 400);
+
+    // 413 oversized > 64 KiB
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "owner", sessionId: "x".repeat(65 * 1024) },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 413);
+
+    // 400 invalid sessionId (traversal / empty / too long)
+    for (const badId of ["", "../etc/passwd", "foo..bar", "a/b", "a".repeat(129)]) {
+      res = makeRes();
+      await h(
+        makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "owner", sessionId: badId } }),
+        res,
+        CTX,
+      );
+      assert.equal(res.statusCode, 400, `expected 400 for bad sessionId: ${badId}`);
+      assert.equal(res.body?.error?.code, "INVALID_SESSION_ID");
+    }
+
+    assert.equal(fake.listCalls.length, 0);
+    assert.equal(fake.ownerCalls.length, 0);
+  });
+
+  test("list filters out primary web-assistant-* sessions, truncates preview <= 200, clamps limit, and enforces user isolation", async () => {
+    const longPreview = "A".repeat(350);
+    const fake = makeFakeStorage([
+      {
+        userId: "c:42",
+        meta: sessionMeta("web-assistant-primary-1", { title: "个人助理", lastMessagePreview: "secret" }),
+        messages: [],
+      },
+      {
+        userId: "c:42",
+        meta: sessionMeta("web-work-1", {
+          agentId: "coding-assistant",
+          pinned: true,
+          lastMessagePreview: longPreview,
+        }),
+        messages: [],
+      },
+      {
+        userId: "c:42",
+        meta: sessionMeta("web-work-archived", { archived: true }),
+        messages: [],
+      },
+      {
+        userId: "c:99",
+        meta: sessionMeta("web-other-user", { title: "Other User Session" }),
+        messages: [],
+      },
+    ]);
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: fake.storage,
+    });
+
+    // Default includeArchived=false, clamp limit > 50 -> 50 (+1 passed to storage)
+    let res = makeRes();
+    await h(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "list", limit: 999 } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(fake.listCalls[0]?.userId, "c:42");
+    assert.deepEqual(fake.listCalls[0]?.opts, { includeArchived: false, limit: 51 });
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.sessions.length, 1);
+    assert.equal(res.body.sessions[0].sessionId, "web-work-1");
+    assert.equal(res.body.sessions[0].agentId, "coding-assistant");
+    assert.equal(res.body.sessions[0].pinned, true);
+    assert.equal(res.body.sessions[0].archived, false);
+    assert.equal(res.body.sessions[0].lastMessagePreview.length, 200);
+
+    // includeArchived=true + limit=1 (primary filtered out, returns 1 non-primary)
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "list", includeArchived: true, limit: 1 },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(fake.listCalls[1]?.opts, { includeArchived: true, limit: 2 });
+    assert.equal(res.body.sessions.length, 1);
+    assert.equal(res.body.sessions[0].sessionId, "web-work-1");
+  });
+
+  test("owner verifies ownership from container identity only", async () => {
+    const fake = makeFakeStorage([
+      {
+        userId: "c:42",
+        meta: sessionMeta("web-owned-1", { agentId: "research-assistant" }),
+        messages: [],
+      },
+      {
+        userId: "c:99",
+        meta: sessionMeta("web-foreign-1", { agentId: "main" }),
+        messages: [],
+      },
+    ]);
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: fake.storage,
+    });
+
+    let res = makeRes();
+    await h(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "owner", sessionId: "web-owned-1" } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, {
+      ok: true,
+      session: { sessionId: "web-owned-1", agentId: "research-assistant" },
+    });
+    assert.deepEqual(fake.ownerCalls[0], { sessionId: "web-owned-1", userId: "c:42" });
+
+    // Cross-user session returns null
+    res = makeRes();
+    await h(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "owner", sessionId: "web-foreign-1" } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true, session: null });
+  });
+
+  test("peek enforces ownership, clamps limit <= 30, returns 404 when missing, and truncates text <= 800", async () => {
+    const fake = makeFakeStorage([
+      {
+        userId: "c:42",
+        meta: sessionMeta("web-peek-1"),
+        messages: [
+          { id: "m1", role: "user", text: "X".repeat(1200), ts: 100, giantBlob: "Y".repeat(50_000) },
+          { id: "m2", role: "assistant", content: "Z".repeat(950), ts: 200 },
+        ],
+      },
+      {
+        userId: "c:99",
+        meta: sessionMeta("web-foreign-peek"),
+        messages: [{ id: "m3", role: "user", text: "top secret" }],
+      },
+    ]);
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: fake.storage,
+    });
+
+    let res = makeRes();
+    await h(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "peek", sessionId: "web-peek-1", limit: 100 } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(fake.peekCalls[0], { sessionId: "web-peek-1", userId: "c:42", limit: 30 });
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.messages.length, 2);
+    assert.equal(res.body.messages[0].text.length, 800);
+    assert.equal(res.body.messages[0].giantBlob, undefined);
+    assert.equal(res.body.messages[1].content.length, 800);
+
+    // Cross-user session returns 404
+    res = makeRes();
+    await h(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "peek", sessionId: "web-foreign-peek" } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 404);
+  });
+
+  test("archive rejects web-assistant-* primary sessions, returns 404 on missing/foreign, and archives owned session", async () => {
+    const fake = makeFakeStorage([
+      { userId: "c:42", meta: sessionMeta("web-assistant-abc"), messages: [] },
+      { userId: "c:42", meta: sessionMeta("web-arch-1", { archived: false }), messages: [] },
+      { userId: "c:99", meta: sessionMeta("web-foreign-arch", { archived: false }), messages: [] },
+    ]);
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: fake.storage,
+    });
+
+    // Primary session archive blocked
+    let res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "archive", sessionId: "web-assistant-abc", archived: true },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body?.error?.code, "PRIMARY_SESSION_PROTECTED");
+    assert.equal(fake.archiveCalls.length, 0);
+
+    // Foreign session archive -> 404
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "archive", sessionId: "web-foreign-arch", archived: true },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 404);
+
+    // Owned session archive -> 200
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "archive", sessionId: "web-arch-1", archived: true },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true });
+    assert.deepEqual(fake.archiveCalls[1], {
+      sessionId: "web-arch-1",
+      userId: "c:42",
+      archived: true,
+    });
+
+    // Unarchive -> 200
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "archive", sessionId: "web-arch-1", archived: false },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(fake.archiveCalls[2], {
+      sessionId: "web-arch-1",
+      userId: "c:42",
+      archived: false,
+    });
+  });
+});

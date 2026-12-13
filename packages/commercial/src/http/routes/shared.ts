@@ -52,6 +52,8 @@ import {
   type RateLimitDecision,
   type RateLimitRedis,
 } from "../../middleware/rateLimit.js";
+import { resolveConfigWithLegacy } from "../../configRegistry/index.js";
+import { UID_RE } from "../../configRegistry/specs/helpers.js";
 import { HttpError, refreshClientIpFromRequest } from "../util.js";
 import { clearLaneCookie, readLaneCookie, setLaneCookie } from "../cookies.js";
 import { evaluateLaneForUser } from "../../deploy/laneEvaluate.js";
@@ -300,4 +302,45 @@ export async function resolveLaneAndApply(
 
 export function reissueClientIp(req: IncomingMessage, ctx: RequestContext): string | null {
   return refreshClientIpFromRequest(ctx.authBoundIp, req.headers["cf-connecting-ip"]);
+}
+
+function normalizeAllowlistUid(userId: string | number | bigint | undefined): string | null {
+  if (userId === undefined) return null;
+  const raw =
+    typeof userId === "bigint"
+      ? userId.toString()
+      : typeof userId === "number"
+        ? Number.isSafeInteger(userId) && userId > 0
+          ? String(userId)
+          : ""
+        : userId.trim();
+  const stripped = raw.startsWith("c:") ? raw.slice(2) : raw;
+  return UID_RE.test(stripped) ? stripped : null;
+}
+
+/**
+ * 极简个人助理模式前台入口开关（OC_ASSISTANT_MODE_ENABLED / ConfigRegistry assistant_mode_enabled）。
+ * 显式 DB override 或环境变量优先（含 0/false 紧急熔断）；未配置时个人版（selfhost）默认开启，
+ * 商业版默认屏蔽，传入有效 userId 且命中 assistant_mode_allowlist_uids（OC_ASSISTANT_MODE_ALLOWLIST_UIDS）时放行。
+ */
+export function assistantModeEnabled(opts?: {
+  isSelfhost?: boolean;
+  env?: NodeJS.ProcessEnv;
+  userId?: string | number | bigint;
+}): boolean {
+  return resolveConfigWithLegacy<boolean>(
+    "assistant_mode_enabled",
+    () => {
+      if (opts?.isSelfhost === true) return true;
+      const uid = normalizeAllowlistUid(opts?.userId);
+      if (!uid) return undefined;
+      const allowlist = resolveConfigWithLegacy<string[]>(
+        "assistant_mode_allowlist_uids",
+        undefined,
+        { env: opts?.env },
+      );
+      return allowlist.includes(uid) ? true : undefined;
+    },
+    { env: opts?.env },
+  );
 }

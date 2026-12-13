@@ -48,6 +48,7 @@ import {
   preloadChatLiveTimeline,
   type AppChatLazyViews,
 } from "./components/chat/AppChatViewport";
+import type { AssistantArtifactTarget } from "./components/chat/AssistantArtifactModal";
 import {
   AppDetailInspectorPane,
   AppWorkspaceMainBranch,
@@ -373,7 +374,10 @@ export function AuthenticatedWorkspace({
   const publicFlags = usePublicConfigFlags({ demo, authed, tutorialOpen: overlays.tutorialOpen });
   const effectivePublicCfg = publicFlags.publicCfg ?? shellPublicCfg;
   const assistantModeEnabled =
-    !demo && (publicFlags.signedInAssistantMode ?? effectivePublicCfg?.featureAssistantMode === true);
+    !demo &&
+    (user?.assistantModeAvailable ??
+      publicFlags.signedInAssistantMode ??
+      effectivePublicCfg?.featureAssistantMode === true);
   useEffect(() => {
     if (shellPublicCfg && !publicFlags.publicCfg) {
       publicFlags.setPublicCfg(shellPublicCfg);
@@ -540,8 +544,16 @@ export function AuthenticatedWorkspace({
   const getSwitchOptions = useCallback(() => switchOptionsRef.current, []);
   const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier, setServiceTier } =
     useSessionEngineOptions(activeId);
+  const [assistantArtifact, setAssistantArtifact] = useState<AssistantArtifactTarget | null>(null);
+  const assistantModeRef = useRef(false);
   useWorkbenchBridge({
     demo, activeId, activeIdRef: pane.activeIdRef, isWideRef: pane.isWideRef,
+    assistantModeRef,
+    onOpenAssistantArtifact: (req) => {
+      const targetPath = req.path?.trim() ?? "";
+      if (!targetPath && !req.previewUrl) return;
+      setAssistantArtifact({ path: targetPath, name: req.title, previewUrl: req.previewUrl });
+    },
     setPaneRequest: pane.setPaneRequest, setPaneOpen: pane.setPaneOpen,
     setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier, setServiceTier,
   });
@@ -573,6 +585,7 @@ export function AuthenticatedWorkspace({
   );
   assistantPreferredRef.current = assistantPreferred;
   const assistantMode = Boolean(assistantPreferred && chatOpen);
+  assistantModeRef.current = assistantMode;
 
   useEffect(() => {
     if (demo || !auth || !user || view !== "app") return;
@@ -896,7 +909,10 @@ export function AuthenticatedWorkspace({
 
   const [assistantPaneOpen, setAssistantPaneOpen] = useState(false);
   useEffect(() => {
-    if (!assistantMode) setAssistantPaneOpen(false);
+    if (!assistantMode) {
+      setAssistantPaneOpen(false);
+      setAssistantArtifact(null);
+    }
   }, [assistantMode]);
   const openPaneFromChat = useCallback(
     (
@@ -1266,6 +1282,7 @@ export function AuthenticatedWorkspace({
 
   const chatMain = (
     <AppChatViewport assistant={assistant} assistantEnabled={assistantModeEnabled} assistantRefreshTrigger={delegateRefreshTrigger}
+      assistantArtifact={assistantArtifact} onPreviewAssistantArtifact={setAssistantArtifact}
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}

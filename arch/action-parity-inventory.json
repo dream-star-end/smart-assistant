@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 556,
+    "totalEntries": 564,
     "bySurface": {
-      "http_commercial": 365,
+      "http_commercial": 368,
       "http_org": 40,
       "system_operation": 52,
-      "gateway_bridge": 99
+      "gateway_bridge": 104
     },
     "byCoverageStatus": {
       "full": 85,
-      "partial": 68,
-      "manual_l3": 59,
+      "partial": 73,
+      "manual_l3": 62,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 78,
-      "direct_writable": 19,
+      "readable": 80,
+      "direct_writable": 22,
       "confirm_required": 23,
-      "manual_only": 92,
+      "manual_only": 95,
       "exempt": 12,
       "unverified": 332
     },
-    "criticalDomainCount": 118,
+    "criticalDomainCount": 121,
     "linkedOperationCount": 87
   },
   "entries": [
@@ -343,6 +343,36 @@
       "targetMilestone": "P2-B"
     },
     {
+      "actionKey": "gateway_bridge:/api/assistant/artifacts/preview",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/artifacts/preview",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/confirmations/:id/resolve",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/confirmations/:id/resolve",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "gateway_bridge:/api/assistant/dispatch",
       "sourceSurface": "gateway_bridge",
       "method": "POST",
@@ -383,6 +413,36 @@
       "authoritativePolicyId": "policy.assistant.orchestrator.read",
       "coverageStatus": "partial",
       "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/metrics",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/metrics",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/preferences",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/assistant/preferences",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,PUT)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
       "criticalDomain": false,
       "owner": "personal-assistant",
       "targetMilestone": "P2-B"
@@ -452,6 +512,21 @@
       "sourceSurface": "gateway_bridge",
       "method": "POST",
       "canonicalPath": "/api/assistant/workers/:jobId/cancel",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/workers/:jobId/retry",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/workers/:jobId/retry",
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
@@ -4124,6 +4199,21 @@
       "targetMilestone": "P1"
     },
     {
+      "actionKey": "http_commercial:GET:/api/me/chat-apps",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/me/chat-apps",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleChatApps",
+      "authoritativePolicyId": "policy.selfhost.chat_apps.owner.pairing_read",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "workspace-core",
+      "targetMilestone": "P3"
+    },
+    {
       "actionKey": "http_commercial:GET:/api/me/github",
       "sourceSurface": "http_commercial",
       "method": "GET",
@@ -4860,6 +4950,21 @@
       "coverageStatus": "unresolved",
       "businessCapability": "unverified",
       "criticalDomain": false,
+      "owner": "admin-ops",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:PATCH:/api/admin/pools/google-flow",
+      "sourceSurface": "http_commercial",
+      "method": "PATCH",
+      "canonicalPath": "/api/admin/pools/google-flow",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleAdminFlowPoolPatch",
+      "authoritativePolicyId": "policy.admin.flow_pool.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
       "owner": "admin-ops",
       "targetMilestone": "P3"
     },
@@ -6556,6 +6661,21 @@
       "criticalDomain": false,
       "owner": "workspace-core",
       "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/me/chat-apps",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/me/chat-apps",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleChatApps",
+      "authoritativePolicyId": "policy.selfhost.chat_apps.owner.manage",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "workspace-core",
+      "targetMilestone": "P3"
     },
     {
       "actionKey": "http_commercial:POST:/api/me/content-appeals",

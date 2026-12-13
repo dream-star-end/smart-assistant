@@ -1,4 +1,8 @@
-import type { AssistantNotifyPolicy } from '@openclaude/protocol'
+import type {
+  AssistantArtifactRef,
+  AssistantNotifyPolicy,
+  AssistantPreferences,
+} from '@openclaude/protocol'
 import type { CronOriginFireResult } from '../cronOriginSession.js'
 import type { InjectSendToAgentCallbackArgs } from '../delegateCallbacks.js'
 import type { AssistantCallbackInbox, CallbackItem } from './callbackInbox.js'
@@ -15,6 +19,48 @@ export interface AssistantCallbackDeliveryOptions {
   immediateRetryDelayMs?: number
   busyRetryDelayMs?: number
   failureRetryDelayMs?: number
+  now?: () => number
+  normalizeUserId?: (userId: string) => string
+  extractArtifacts?: (
+    userId: string,
+    originSessionKey: string,
+    text: string,
+  ) => Promise<AssistantArtifactRef[]>
+}
+
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+function parseMinutesOfDay(hhmm: string): number | null {
+  const m = HHMM_RE.exec(hhmm.trim())
+  if (!m) return null
+  return Number(m[1]) * 60 + Number(m[2])
+}
+
+export function isWithinQuietHours(
+  prefs: AssistantPreferences,
+  nowMs = Date.now(),
+): boolean {
+  if (!prefs.quietHoursEnabled) return false
+  const start = parseMinutesOfDay(prefs.quietHoursStart)
+  const end = parseMinutesOfDay(prefs.quietHoursEnd)
+  if (start === null || end === null || start === end) return false
+  const local = new Date(nowMs + prefs.timezoneOffsetMinutes * 60_000)
+  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes()
+  return start < end
+    ? minutes >= start && minutes < end
+    : minutes >= start || minutes < end
+}
+
+export function resolveEffectiveNotifyPolicy(
+  basePolicy: AssistantNotifyPolicy,
+  prefs: AssistantPreferences,
+  opts: { highRisk?: boolean; nowMs?: number } = {},
+): AssistantNotifyPolicy {
+  if (opts.highRisk) return 'immediate'
+  if (basePolicy === 'immediate' && isWithinQuietHours(prefs, opts.nowMs)) {
+    return 'quiet_pill'
+  }
+  return basePolicy
 }
 
 export function busy(parent?: ParentActivity) {
@@ -55,6 +101,9 @@ export class AssistantCallbackDelivery {
   private readonly immediateRetryDelayMs: number
   private readonly busyRetryDelayMs: number
   private readonly failureRetryDelayMs: number
+  private readonly now: () => number
+  private readonly normalizeUserId?: (userId: string) => string
+  private readonly extractArtifacts?: AssistantCallbackDeliveryOptions['extractArtifacts']
   private readonly maxFailureAttempts = 8
   private stopped = false
 
@@ -69,6 +118,9 @@ export class AssistantCallbackDelivery {
     this.immediateRetryDelayMs = opts.immediateRetryDelayMs ?? 1_500
     this.busyRetryDelayMs = opts.busyRetryDelayMs ?? 3_000
     this.failureRetryDelayMs = opts.failureRetryDelayMs ?? 15_000
+    this.now = opts.now ?? (() => Date.now())
+    this.normalizeUserId = opts.normalizeUserId
+    this.extractArtifacts = opts.extractArtifacts
   }
 
   resume() {
@@ -182,6 +234,33 @@ export class AssistantCallbackDelivery {
     }
   }
 
+  private buildDigestReplayArgs(
+    batch: readonly CallbackItem[],
+    userId: string,
+    key: string,
+    attempt: number,
+  ): InjectSendToAgentCallbackArgs {
+    const first = batch[0]
+    const last = batch[batch.length - 1]
+    const summary = formatDigestSummary(batch)
+    const isSingle = batch.length === 1
+    const singleErr = isSingle && typeof first.payload.error === 'string' && first.payload.error.trim()
+    const baseClientMessageId = `sta-cb-digest-${first.id}-${last.id}`
+    return {
+      parentSessionKey: key,
+      userId,
+      jobId: isSingle ? first.jobId : `digest-${first.id}-${last.id}`,
+      agentId: isSingle ? String(first.payload.agentId ?? 'main') : 'assistant-digest',
+      goal: isSingle
+        ? String(first.payload.goal ?? '后台任务')
+        : `后台进展汇总（${batch.length} 项）`,
+      ...(singleErr ? { error: summary } : { output: summary }),
+      clientMessageId: attempt > 0 ? `${baseClientMessageId}-e${attempt}` : baseClientMessageId,
+      once: true,
+      bypassAssistantInbox: true,
+    }
+  }
+
   private async flushDigest(userId: string, key: string) {
     // Immediate queue always takes priority over batched digest notifications.
     if (this.inbox.peekPendingByPolicy(userId, key, 'immediate', 1).length > 0) {
@@ -195,27 +274,9 @@ export class AssistantCallbackDelivery {
     }
     this.active.add(key)
     try {
-      const first = batch[0]
-      const last = batch[batch.length - 1]
-      const attemptKey = `dig:${first.id}`
+      const attemptKey = `dig:${batch[0].id}`
       const attempt = this.failureAttempts.get(attemptKey) ?? 0
-      const summary = formatDigestSummary(batch)
-      const isSingle = batch.length === 1
-      const singleErr = isSingle && typeof first.payload.error === 'string' && first.payload.error.trim()
-      const baseClientMessageId = `sta-cb-digest-${first.id}-${last.id}`
-      const result = await this.replay({
-        parentSessionKey: key,
-        userId,
-        jobId: isSingle ? first.jobId : `digest-${first.id}-${last.id}`,
-        agentId: isSingle ? String(first.payload.agentId ?? 'main') : 'assistant-digest',
-        goal: isSingle
-          ? String(first.payload.goal ?? '后台任务')
-          : `后台进展汇总（${batch.length} 项）`,
-        ...(singleErr ? { error: summary } : { output: summary }),
-        clientMessageId: attempt > 0 ? `${baseClientMessageId}-e${attempt}` : baseClientMessageId,
-        once: true,
-        bypassAssistantInbox: true,
-      })
+      const result = await this.replay(this.buildDigestReplayArgs(batch, userId, key, attempt))
       if (this.stopped) return
       if (result.kind === 'injected') {
         this.failureAttempts.delete(attemptKey)
@@ -241,16 +302,59 @@ export class AssistantCallbackDelivery {
     }
   }
 
+  private async enqueueAcceptedCallback(args: InjectSendToAgentCallbackArgs, key: string) {
+    const op = this.inbox.byJob(args.jobId)
+    const rawUserId =
+      op?.userId ||
+      this.inbox.modes().find(mode => mode.sessionKey === key)?.userId ||
+      args.userId ||
+      this.parent(key)?.userId ||
+      'default'
+    const userId = this.normalizeUserId ? this.normalizeUserId(rawUserId) : rawUserId
+    const prefs = this.inbox.getPreferences(userId)
+    const highRisk = Boolean(op?.routeDecision?.riskAlert || op?.routeDecision?.injectionRisk)
+    const nowMs = this.now()
+    const notifyPolicy = resolveEffectiveNotifyPolicy(
+      op?.routeDecision?.notifyPolicy ?? prefs.defaultNotifyPolicy,
+      prefs,
+      { highRisk, nowMs },
+    )
+    let artifacts: AssistantArtifactRef[] = []
+    if (typeof args.output === 'string' && args.output.trim() && this.extractArtifacts) {
+      try {
+        artifacts = await this.extractArtifacts(userId, key, args.output)
+      } catch (err) {
+        void err
+      }
+    }
+    const { item, reused } = this.inbox.enqueueCallback({
+      userId,
+      originSessionKey: key,
+      jobId: args.jobId,
+      terminalVersion: 1,
+      notifyPolicy,
+      payload: {
+        ...args,
+        ...(artifacts.length > 0 ? { artifacts } : {}),
+      },
+    })
+    if (!reused) {
+      const hasError = typeof args.error === 'string' && args.error.trim().length > 0
+      this.inbox.recordMetric({
+        userId,
+        event: hasError ? 'failed' : 'completed',
+        jobId: args.jobId,
+        durationMs: op ? Math.max(0, nowMs - op.createdAt) : undefined,
+        createdAt: nowMs,
+      })
+    }
+    return { userId, item }
+  }
+
   async accept(
     args: InjectSendToAgentCallbackArgs, key: string, inject: () => Promise<CronOriginFireResult>,
   ): Promise<CronOriginFireResult> {
-    const op = this.inbox.byJob(args.jobId)
-    const userId = op?.userId || this.inbox.modes().find(mode => mode.sessionKey === key)?.userId ||
-      args.userId || this.parent(key)?.userId || 'default'
-    const { item } = this.inbox.enqueueCallback({
-      userId, originSessionKey: key, jobId: args.jobId, terminalVersion: 1,
-      notifyPolicy: op?.routeDecision?.notifyPolicy ?? 'immediate', payload: { ...args },
-    })
+    const { userId, item } = await this.enqueueAcceptedCallback(args, key)
     if (item.state !== 'pending' || item.notifyPolicy === 'quiet_pill') return { kind: 'injected' }
     if (item.notifyPolicy === 'digest') {
       this.scheduleDigest(userId, key)

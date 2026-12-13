@@ -137,3 +137,27 @@ test('resume returns to the saved project, preserves live drafts and stops at ac
   assert.equal(page.url(), login)
   assert.equal(page.context().pages().length, 1)
 })
+
+test('a pooled generation needs a brand new, blank project: no recent project or draft reuse', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const next = 'https://flow.google.com/project/new_workspace'
+  const clean = html.replace(/<flow-grid-tile-container.*<\/flow-grid-tile-container>/, '')
+  const home = '<button onclick="location.href=\'/project/new_workspace\'">新建项目</button>'
+  await page.route('**/*', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: route.request().url() === url ? html : route.request().url() === next ? clean : home,
+  }))
+  const job = { step: 'resume', slot: 2, saved: 'qa_studio_1255', deadline: Date.now() + 60000 }
+  await page.goto(url)
+  await page.getByRole('textbox').fill('draft')
+  assert.equal((await run(page, job)).code, 'BUSY')
+  assert.equal(page.url(), url)
+  await page.getByRole('textbox').fill('')
+  assert.equal((await run(page, job)).project, 'new_workspace')
+  assert.equal(page.url(), next)
+  assert.equal(await page.locator('flow-grid-tile-container').count(), 0)
+  assert.equal((await run(page, job)).code, 'SETUP')
+  assert.equal(await page.evaluate(() => clicks), 0)
+})

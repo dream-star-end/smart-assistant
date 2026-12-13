@@ -17,7 +17,7 @@ import {
   SQLITE_HEADER_MAGIC,
 } from './edgeSharedTypes.js'
 import type { SitesService } from './service.js'
-import { SitesError } from './types.js'
+import { DEFAULT_SITE_MAX_TOTAL_BYTES, SitesError } from './types.js'
 
 let activeBrowserDbRestores = 0
 
@@ -149,7 +149,7 @@ export async function dispatchSitesBrowserRoute(
         enabled: false,
         baseDomain: 'congjianai.com',
         maxPerUser: 20,
-        maxSiteBytes: 25 * 1024 * 1024,
+        maxSiteBytes: DEFAULT_SITE_MAX_TOTAL_BYTES,
         sites: [],
       })
       return

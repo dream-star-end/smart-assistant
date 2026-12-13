@@ -4,10 +4,12 @@ import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
+import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
 import { Button, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
+import { AssistantConfirmationBanner } from "./AssistantConfirmationBanner";
 import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
@@ -347,7 +349,9 @@ function buildComposerHandlers(props: AppChatViewportProps) {
   };
 }
 
-export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+export function AppChatComposerSection(
+  props: AppChatViewportProps & { onOpenTopUp: () => void; assistantInflight?: AssistantInflightState },
+) {
   const { demo, gated, activeId, activeSess, chat, setSwarmMode, setCollabMode } = props;
   const { latestSwarm, latestCard, openBoard } = props.swarmUi;
   const [activePlugins, setActivePlugins] = useState<ActivePluginSummary[]>([]);
@@ -444,6 +448,12 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
           <output>暂时连不上助理</output>
           <button type="button" data-product-control className="min-h-11 rounded-lg px-2 text-accent hover:bg-hover" onClick={props.assistant.retry}>重试</button>
         </div>
+      )}
+      {assistantMode && props.assistantInflight && (
+        <AssistantConfirmationBanner
+          items={props.assistantInflight.items}
+          resolveConfirmation={props.assistantInflight.resolveConfirmation}
+        />
       )}
       <Composer
         assistantMode={assistantMode}

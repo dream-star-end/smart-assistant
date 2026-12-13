@@ -53,6 +53,7 @@ API_ENTRY_CANDIDATES = (
     "api/index.js",
 )
 DB_BACKUP_MAX_BYTES = 264 * 1024 * 1024
+MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024
 
 
 def _resolve_safe_regular_subpath(root_dir: Path, rel: str) -> Path | None:
@@ -128,7 +129,7 @@ def discover_parent_api_source(
     explicit_source_dir: str | None,
     reserved_api_files: tuple[str, ...],
     error_cls: type[Exception],
-    max_single_bytes: int,
+    max_single_bytes: int = MAX_SINGLE_FILE_BYTES,
 ) -> tuple[str, Path, bytes] | None:
     if not explicit_source_dir and target_root.name not in BUILD_OUTPUT_DIR_NAMES:
         return None
@@ -165,7 +166,7 @@ def discover_parent_api_source(
     label, api_real = hits[0]
     data = api_real.read_bytes()
     if len(data) > max_single_bytes:
-        raise error_cls("INVALID_BUNDLE", f"api handler exceeds 10 MiB: {api_real}")
+        raise error_cls("INVALID_BUNDLE", f"api handler exceeds 25 MiB: {api_real}")
     print(
         f"[oc-site] auto-discovered parent project API handler: {api_real} (pass --no-api to publish static-only)",
         file=sys.stderr,
@@ -209,7 +210,7 @@ def api_needs_bundling(api_path: Path, raw_bytes: bytes) -> bool:
     return False
 
 
-def bundle_api_source(api_path: Path, raw_bytes: bytes, error_cls: type[Exception], max_bytes: int) -> bytes:
+def bundle_api_source(api_path: Path, raw_bytes: bytes, error_cls: type[Exception], max_bytes: int = MAX_SINGLE_FILE_BYTES) -> bytes:
     if not api_needs_bundling(api_path, raw_bytes):
         return raw_bytes
     cmd = find_esbuild_command()

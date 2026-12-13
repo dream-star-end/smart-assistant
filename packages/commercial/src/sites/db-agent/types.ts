@@ -6,7 +6,7 @@ export const SITE_DB_SIGNATURE_WINDOW_SEC = 300
 export const SITE_DB_MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
 export const SITE_DB_MAX_RESTORE_BYTES = 2 * 1024 * 1024 * 1024 // 2 GiB stream cap
 export const SITE_DB_DEFAULT_QUOTA_BYTES = 1024 * 1024 * 1024 // 1 GiB default per-site quota
-export const SITE_DB_DEFAULT_MAX_CONNECTIONS = 10
+export const SITE_DB_DEFAULT_MAX_CONNECTIONS = 20
 export const SITE_DB_DEFAULT_STATEMENT_TIMEOUT_MS = 8_000
 export const SITE_DB_MAX_STATEMENT_TIMEOUT_MS = 30_000
 export const SITE_DB_DEFAULT_MAX_ROWS = 1_000
@@ -115,6 +115,7 @@ export interface SiteSqlQueryInput {
   params?: unknown[]
   timeoutMs?: number
   maxRows?: number
+  readOnly?: boolean
 }
 
 export interface SiteSqlQueryResult {
@@ -131,6 +132,7 @@ export interface SiteSqlTxInput {
   statements: Array<{ sql: string; params?: unknown[] }>
   timeoutMs?: number
   maxRows?: number
+  readOnly?: boolean
 }
 
 export interface SiteSqlTxResult {

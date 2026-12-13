@@ -157,6 +157,7 @@ export interface SiteDbAgentClient {
       params?: unknown[]
       timeoutMs?: number
       maxRows?: number
+      readOnly?: boolean
     },
   ): Promise<SiteSqlQueryResult>
   tx(
@@ -166,6 +167,7 @@ export interface SiteDbAgentClient {
       statements: Array<{ sql: string; params?: unknown[] }>
       timeoutMs?: number
       maxRows?: number
+      readOnly?: boolean
     },
   ): Promise<SiteSqlTxResult>
   triggerBackup(ep: SiteDbAgentEndpoint): Promise<NodeBackupStatus>

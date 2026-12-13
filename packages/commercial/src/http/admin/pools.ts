@@ -18,6 +18,8 @@ import { OPENAI_PLATFORM_POOL_SERVICE } from "../../openai/openAiPlatformKey.js"
 import { DEFAULT_POLICY } from "../../account-pool/policy/decide.js";
 import { listPoolAdapters, type PoolMemberView } from "../../account-pool/policy/registry.js";
 import { affinityCounts } from "../../account-pool/policy/affinity.js";
+import { FlowError } from "../../flow/protocol.js";
+import { validSlot } from "../../flow/servicePool.js";
 import { collectBoxClaude } from "./boxClaudePool.js";
 import { STATIC_PROVIDER_META } from "../proxy/staticProviderMeta.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
@@ -118,9 +120,39 @@ export async function handleAdminPoolsList(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  const admin = await requireAdmin(req, deps.jwtSecret);
   const [pools, boxClaude] = await Promise.all([collectPools(), collectBoxClaude().catch(() => null)]);
-  sendJson(res, 200, { pools, policy: policySummary(), box_claude: boxClaude });
+  const flow = String(admin.id) === "3" ? deps.flowHub?.poolView() : null;
+  sendJson(res, 200, { pools, policy: policySummary(), box_claude: boxClaude, ...(flow ? { google_flow: flow } : {}) });
+}
+
+export async function handleAdminFlowPoolPatch(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+): Promise<void> {
+  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  if (String(admin.id) !== "3" || !deps.flowHub?.poolView()) {
+    throw new HttpError(403, "FORBIDDEN", "仅限当前实例的服务账号管理员");
+  }
+  const body = (await readJsonBody(req)) as { slot?: unknown; active?: unknown } | null;
+  if (!validSlot(body?.slot) || typeof body?.active !== "boolean" ||
+      Object.keys(body).some((k) => k !== "slot" && k !== "active")) {
+    throw new HttpError(400, "VALIDATION", "只接受服务账号编号和启停状态");
+  }
+  try {
+    const before = deps.flowHub.poolView()?.members.find((m) => m.slot === body.slot)?.status;
+    const view = await deps.flowHub.configurePool(body.slot, body.active);
+    await writeAdminAuditBestEffort(
+      { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
+      "flow_pool.patch", "flow_pool:" + body.slot, { status: before }, { active: body.active },
+    );
+    sendJson(res, 200, view);
+  } catch (err) {
+    if (err instanceof FlowError) throw new HttpError(err.status, err.code, err.message);
+    throw err;
+  }
 }
 
 export async function handleAdminPoolKeyCreate(

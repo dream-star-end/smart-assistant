@@ -25,6 +25,7 @@ import {
   sha256Hex,
   sniffMime,
 } from './protocol.js'
+import { POOL_VERSION, type FlowServicePool, type Slot } from './servicePool.js'
 import type { FlowFileRecord, FlowStore } from './store.js'
 
 const SESSION_STALE_MS = 60_000
@@ -46,6 +47,7 @@ export interface FlowWireSourceRef {
 export interface FlowWireJob {
   /** Server-selected capability, never read from the submitted job. */
   studio_browser?: true
+  pool_slot?: Slot
   job_id: string
   job_nonce: string
   kind: FlowKind
@@ -93,6 +95,7 @@ export interface FlowResultBody {
 
 export interface FlowBridgeHubOptions {
   personalStudio?: boolean
+  servicePool?: FlowServicePool
   store: FlowStore
   billing: FlowBilling
   stateRoot: string
@@ -129,6 +132,8 @@ interface PollWaiter {
 }
 
 interface LiveJob {
+  pooled: boolean
+  slot?: Slot
   id: string
   userId: string
   containerId: string | null
@@ -165,6 +170,7 @@ export function deterministicFlowJobId(executionKey: string): string {
 
 export class FlowBridgeHub {
   private readonly personalStudio: boolean
+  private readonly pool?: FlowServicePool
   private readonly store: FlowStore
   private readonly billing: FlowBilling
   private readonly stateRoot: string
@@ -188,6 +194,7 @@ export class FlowBridgeHub {
 
   constructor(opts: FlowBridgeHubOptions) {
     this.personalStudio = opts.personalStudio === true
+    this.pool = this.personalStudio ? opts.servicePool : undefined
     this.store = opts.store
     this.billing = opts.billing
     this.stateRoot = opts.stateRoot
@@ -237,6 +244,36 @@ export class FlowBridgeHub {
     return this.allowedUids.has(userId)
   }
 
+  private poolWorkerOnline(): boolean {
+    for (const s of this.sessions.values()) {
+      if (s.bridgeVersion === POOL_VERSION && Date.now() - s.lastSeenAt <= SESSION_STALE_MS) return true
+    }
+    return false
+  }
+
+  private occupiedSlots(): Set<number> {
+    const slots = new Set<number>()
+    for (const job of this.jobs.values()) {
+      if (job.slot && (job.status === 'dispatched' || job.status === 'running')) slots.add(job.slot)
+    }
+    return slots
+  }
+
+  poolView() {
+    if (!this.pool) return null
+    return { worker: this.poolWorkerOnline(), managed: this.pool.managed, allUsers: this.allowedUids === 'all',
+      members: this.pool.list(this.occupiedSlots()), queued: this.queue.length }
+  }
+
+  async configurePool(slot: Slot, active: boolean) {
+    if (!this.pool) throw new FlowError(404, 'FLOW_DISABLED', '服务池未启用')
+    if (active && !this.poolWorkerOnline()) throw new FlowError(503, 'FLOW_POOL_OFFLINE', '生成服务尚未连接')
+    if (active && this.occupiedSlots().has(slot)) throw new FlowError(409, 'FLOW_BUSY', '等待当前任务完成')
+    await this.pool.configure(slot, active)
+    this.dispatchQueued()
+    return this.poolView()
+  }
+
   private usesStudioBrowser(userId: string): boolean {
     return this.personalStudio && userId === '3'
   }
@@ -244,12 +281,13 @@ export class FlowBridgeHub {
   studioBrowserOnline(userId: string): boolean {
     if (!this.usesStudioBrowser(userId) || !this.isAllowed(userId)) return false
     for (const s of this.sessions.values()) {
-      if (s.bridgeVersion === '1.1-studio' && Date.now() - s.lastSeenAt <= SESSION_STALE_MS) return true
+      if (['1.1-studio', POOL_VERSION].includes(s.bridgeVersion) && Date.now() - s.lastSeenAt <= SESSION_STALE_MS) return true
     }
     return false
   }
 
   bridgeOnline(): boolean {
+    if (this.pool?.managed) return this.pool.online && this.poolWorkerOnline()
     const now = Date.now()
     for (const s of this.sessions.values()) {
       if (now - s.lastSeenAt <= SESSION_STALE_MS) return true
@@ -364,14 +402,21 @@ export class FlowBridgeHub {
   private nextQueuedForSession(sess: BridgeSession): FlowWireJob | null {
     if (!this.canDispatchTo(sess)) return null
     // A reconnect to a legacy worker must not move an owner's pending job to a
-    // different Google session. Other tenants still use the original CLI path.
+    // different Google session. Once managed, never spill back to a private slot.
     for (let i = 0; i < this.queue.length; ) {
       const id = this.queue[i]!
       const pending = this.jobs.get(id)
-      if (pending?.status === 'queued' && this.usesStudioBrowser(pending.userId) &&
-          sess.bridgeVersion !== '1.1-studio') {
-        i++
-        continue
+      if (pending?.status === 'queued') {
+        if (this.pool?.managed) pending.pooled = true
+        if (pending.pooled) {
+          const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(this.occupiedSlots()) : undefined
+          if (!slot) { i++; continue }
+          pending.slot = slot
+        } else if (this.usesStudioBrowser(pending.userId) &&
+                   !['1.1-studio', POOL_VERSION].includes(sess.bridgeVersion)) {
+          i++
+          continue
+        }
       }
       this.queue.splice(i, 1)
       const job = this.jobs.get(id)
@@ -399,7 +444,8 @@ export class FlowBridgeHub {
     return {
       job_id: job.id,
       job_nonce: nonce,
-      ...(this.usesStudioBrowser(job.userId) ? { studio_browser: true as const } : {}),
+      ...(job.slot || this.usesStudioBrowser(job.userId) ? { studio_browser: true as const } : {}),
+      ...(job.slot ? { pool_slot: job.slot } : {}),
       kind: job.spec.kind,
       mode: job.spec.mode,
       model: job.spec.model,
@@ -587,6 +633,19 @@ export class FlowBridgeHub {
     const sess = this.sessions.get(sessionId)
     if (sess) sess.lastSeenAt = Date.now()
 
+    if (job.slot) {
+      // Never expose service project identifiers or upstream diagnostics to a tenant.
+      body = { ...body, flow_project_id: null, flow_media_ids: [], upstream_error_code: undefined }
+      if (!body.ok) {
+        const issue = body.error_code ?? ''
+        if (issue === 'FLOW_STUDIO_BROWSER_LOGIN' || issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ||
+            issue === 'FLOW_CLI_EXIT_46' || issue === 'FLOW_STUDIO_BROWSER_SETUP' || issue === 'FLOW_STUDIO_BROWSER_BUSY') {
+          try { this.pool?.quarantine(job.slot, issue) }
+          catch { this.log.error('flow_pool_state_write_failed', { slot: job.slot }) }
+        }
+        body.error_code = issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ? 'FLOW_POOL_UNCERTAIN' : 'FLOW_POOL_UNAVAILABLE'
+      }
+    }
     if (!body.ok) {
       const code = (body.error_code ?? 'FLOW_FAILED').trim() || 'FLOW_FAILED'
       const upstream = body.upstream_error_code?.trim() || null
@@ -708,6 +767,10 @@ export class FlowBridgeHub {
     if (!this.isAllowed(userId)) {
       throw new FlowError(403, 'FLOW_NOT_ENABLED', 'Google Flow is not enabled for this account')
     }
+    const pooled = this.pool?.managed === true
+    if (pooled && !this.bridgeOnline()) {
+      throw new FlowError(503, 'FLOW_POOL_UNAVAILABLE', 'Google Flow 暂不可用，请联系管理员')
+    }
     if (!this.bridgeOnline()) {
       throw new FlowError(503, 'FLOW_BRIDGE_OFFLINE', 'Google Flow bridge is offline', true)
     }
@@ -720,7 +783,7 @@ export class FlowBridgeHub {
       if (fromDb) return fromDb.id
     }
 
-    if (this.usesStudioBrowser(userId) && !this.studioBrowserOnline(userId)) {
+    if (!pooled && this.usesStudioBrowser(userId) && !this.studioBrowserOnline(userId)) {
       throw new FlowError(503, 'FLOW_STUDIO_BROWSER_OFFLINE', 'Studio browser worker is offline')
     }
     const quote = this.billing.quote({
@@ -785,6 +848,7 @@ export class FlowBridgeHub {
     })
 
     const live: LiveJob = {
+      pooled,
       id,
       userId,
       containerId,
@@ -969,7 +1033,9 @@ export class FlowBridgeHub {
     }
 
     for (const job of this.jobs.values()) {
-      if (job.status === 'queued' && now - job.queuedAt > this.queueWaitMs) {
+      if (job.status === 'queued' && job.pooled && !this.pool?.online) {
+        await this.terminateJob(job, 'failed', 'FLOW_POOL_UNAVAILABLE', null)
+      } else if (job.status === 'queued' && now - job.queuedAt > this.queueWaitMs) {
         await this.terminateJob(job, 'failed', 'FLOW_BUSY', 'queue wait timeout exceeded')
       } else if (
         job.status === 'dispatched' &&

@@ -418,6 +418,7 @@ type WireUser = {
   lane?: string | null;
   /** 媒体工作室按用户可用性提示（D13）：false 时跳过 /api/studio/providers 探测避免首屏 404。 */
   studio_available?: boolean;
+  assistant_mode_available?: boolean;
 };
 
 const userStudioAvailableCache = new Map<string, boolean>();
@@ -455,6 +456,7 @@ function adaptUser(u: WireUser): User {
     // cohort lane（P3 RFC D1）：兼容 lane 嵌在 user 对象内的情形；body 级 lane 由调用点覆盖。
     lane: u.lane ?? null,
     ...(typeof u.studio_available === "boolean" ? { studioAvailable: u.studio_available } : {}),
+    ...(typeof u.assistant_mode_available === "boolean" ? { assistantModeAvailable: u.assistant_mode_available } : {}),
   };
 }
 

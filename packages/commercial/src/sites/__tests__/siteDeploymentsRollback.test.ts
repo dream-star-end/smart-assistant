@@ -9,6 +9,7 @@ import { signAccess } from '../../auth/jwt.js'
 import type { RequestContext } from '../../http/handlers.js'
 import { dispatchSitesBrowserRoute } from '../browserHttp.js'
 import { createHttpSitesEdgeClient } from '../edgeClient.js'
+import { MAX_RETAINED_SITE_DEPLOYMENTS } from '../edgeDeployments.js'
 import { createSitesEdgeServer } from '../edgeServer.js'
 import type {
   CommitPublishInput,
@@ -479,14 +480,14 @@ describe('sites deployment history snapshots & one-click rollback', () => {
     assert.equal(livePage.status, 200)
     assert.equal(livePage.body, '<h1>Version 1</h1>')
 
-    // Publishing 10 more versions prunes retained snapshots to cap 10
-    for (let i = 0; i < 10; i++) {
+    // Publishing additional versions prunes retained snapshots to MAX_RETAINED_SITE_DEPLOYMENTS
+    for (let i = 0; i < MAX_RETAINED_SITE_DEPLOYMENTS + 2; i++) {
       await service.publishSite(1, { slug, gzippedBundle: makeBundle(`<h1>Extra ${i}</h1>`) })
     }
     const afterMany = await service.listDeployments(1, slug)
-    assert.equal(afterMany.deployments.length, 10)
+    assert.equal(afterMany.deployments.length, MAX_RETAINED_SITE_DEPLOYMENTS)
     const releaseEntries = readdirSync(join(tmpDir, 'sites', slug, 'releases'))
-    assert.equal(releaseEntries.length, 10)
+    assert.equal(releaseEntries.length, MAX_RETAINED_SITE_DEPLOYMENTS)
   })
 
   test('enforces viewer read-only, editor static-only rollback, editor server-API mismatch block, and cross-tenant isolation after delete', async () => {

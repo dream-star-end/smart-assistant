@@ -38,6 +38,10 @@ import {
 import { makeInternalArtifactBlobsHandler } from "../../http/internalArtifactBlobs.js";
 import { makeInternalAuthorityStateHandler } from "../../http/internalAuthorityState.js";
 import {
+  ASSISTANT_SESSIONS_INTERNAL_PATH,
+  makeInternalAssistantSessionsHandler,
+} from "../../http/internalAssistantSessions.js";
+import {
   CCB_TRANSCRIPT_RESTORE_PATH,
   makeCcbTranscriptRestoreHandler,
 } from "../../http/internalCcbTranscriptRestore.js";
@@ -278,6 +282,9 @@ export function assembleAuxAndInboxHandlers(
     verify: containerRequestVerifier,
     getStore: () => deps.getArtifactBlobStore?.(),
   });
+  const assistantSessionsHandler = makeInternalAssistantSessionsHandler({
+    verify: containerRequestVerifier,
+  });
   const tavilyWebSearchHandler: TavilyWebSearchHandler = makeTavilyWebSearchHandler({
     identityRepo,
     apiKey: deps.cfg.TAVILY_API_KEY,
@@ -394,6 +401,9 @@ export function assembleAuxAndInboxHandlers(
     }
     if (path.startsWith(ARTIFACT_BLOB_INTERNAL_PREFIX)) {
       return artifactBlobsHandler(req, res, ctx);
+    }
+    if (path === ASSISTANT_SESSIONS_INTERNAL_PATH) {
+      return assistantSessionsHandler(req, res, ctx);
     }
     if (path === TAVILY_WEB_SEARCH_PATH) return tavilyWebSearchHandler(req, res, ctx);
     if (path === MINIMAX_WEB_SEARCH_PATH) return minimaxWebSearchHandler(req, res, ctx);

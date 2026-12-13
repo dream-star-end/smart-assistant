@@ -42,8 +42,8 @@ python3 -B -m unittest discover -s packages/commercial/flow-bridge/tests -v
 仅自用 V5 的本地系统服务在 master 为 `http://127.0.0.1:18790` 时可显式配置
 `OC_FLOW_STUDIO_BROWSER=1`。须先发布同版 master、容器网关、桥目录（含
 `studio_browser.js` 和 `studio_runner.py`），确认没有执行中任务后重载该桥；
-worker 以 `1.1-studio` 注册。非本地桥保持默认配置。个人版主账号需要该能力，
-未就绪时拒绝派发，不得降低要求回到另一浏览器。其他用户和商业版仍使用原 CLI。
+worker 以 `1.2-flow-pool` 注册。非本地桥保持默认配置。个人版主账号需要该能力，
+未就绪时拒绝派发，不得降低要求回到另一浏览器。未启用服务池时其他用户和商业版仍使用原 CLI。
 
 仅首次授权或 Google 要求验证时由管理员在「生成画面 → Flow 连接」中完成并交还控制。
 普通创作不需要先打开窗口。准备阶段使用 oc-browser 的原子 open-if-idle 复用活跃标签，
@@ -54,3 +54,16 @@ worker 以 `1.1-studio` 注册。非本地桥保持默认配置。个人版主�
 
 离线验证：仓库根目录执行 `python3 -m unittest discover -s packages/commercial/flow-bridge/tests`
 与 `node --test packages/commercial/flow-bridge/tests/studio_browser.test.mjs`。
+
+### 后台 → 服务池 → Google Flow
+
+个人版所有者可接入 4 个独立服务账号窗口，只可使用获准提供此服务的账号。
+在专用窗口本人登录，进入 Flow 项目并交还控制，点「验证并启用」。只验证编辑器或
+新建项目控件，不发起生成。上游可能保留任务数据，管理员可在服务账号中看到工作记录。
+普通用户只调用原有工坊/导演/oc-flow，不能选择账号或取得登录态。尊重现有实例
+白名单（未配置时全员）、额度和使用者账单。不需要向用户发放额外令牌。
+
+接入首个账号后统一走服务池，状态与最近验证时间保存到实例 Flow 状态目录；
+轮询选择空闲账号，每单新建隔离项目，不复用私人项目，不回传项目 ID。
+并发数仍受实际 worker 与站点上限限制。暂停不打断已在途的单。最后一个账号暂停、
+失效或需要复核时停止新接单，不回退到私人账号。请核查异常订单后再手动恢复。

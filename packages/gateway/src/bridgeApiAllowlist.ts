@@ -97,9 +97,39 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    label: '/api/assistant/confirmations/:id/resolve',
+    re: /^\/api\/assistant\/confirmations\/[a-zA-Z0-9_-]+\/resolve$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/assistant/workers/:jobId/cancel',
     re: /^\/api\/assistant\/workers\/[a-zA-Z0-9_-]+\/cancel$/,
     methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/workers/:jobId/retry',
+    re: /^\/api\/assistant\/workers\/[a-zA-Z0-9_-]+\/retry$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/artifacts/preview',
+    re: /^\/api\/assistant\/artifacts\/preview$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/preferences',
+    re: /^\/api\/assistant\/preferences$/,
+    methods: M('GET', 'PUT'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/metrics',
+    re: /^\/api\/assistant\/metrics$/,
+    methods: M('GET'),
     proxyFromCommercial: true,
   },
   {
