@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 555,
+    "totalEntries": 556,
     "bySurface": {
-      "http_commercial": 364,
+      "http_commercial": 365,
       "http_org": 40,
       "system_operation": 52,
       "gateway_bridge": 99
     },
     "byCoverageStatus": {
       "full": 85,
-      "partial": 67,
+      "partial": 68,
       "manual_l3": 59,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 77,
+      "readable": 78,
       "direct_writable": 19,
       "confirm_required": 23,
       "manual_only": 92,
       "exempt": 12,
       "unverified": 332
     },
-    "criticalDomainCount": 117,
+    "criticalDomainCount": 118,
     "linkedOperationCount": 87
   },
   "entries": [
@@ -4248,6 +4248,21 @@
       "criticalDomain": false,
       "owner": "workspace-core",
       "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/me/release-notices",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/me/release-notices",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleReleaseNotices",
+      "authoritativePolicyId": "policy.selfhost.release_notices.active_admin_session_project.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": true,
+      "owner": "selfhost-governance",
+      "targetMilestone": "P3"
     },
     {
       "actionKey": "http_commercial:GET:/api/me/research/library",

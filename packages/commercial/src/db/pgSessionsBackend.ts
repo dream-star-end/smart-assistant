@@ -58,7 +58,7 @@ import type {
 import {
   _createFinalizeSingleflight, _losslessFinalizeSingleflightKey,
   advanceClientTimelineIdentityInTransaction, escapeNulInSessionMessagesJson,
-  lookupLeaseCallbackSession, notifyRecoveryJobTerminals, probeSessionsDb,
+  lookupLeaseCallbackSession, lookupReleaseProject, notifyRecoveryJobTerminals, probeSessionsDb,
   readClientSessionModelId, withTx,
 } from "./sessions/sqlHelpers.js";
 import {
@@ -294,6 +294,7 @@ export {
   startSessionsGcSweeper,
   readClientSessionModelId,
   lookupLeaseCallbackSession,
+  lookupReleaseProject,
 };
 export type {
   SettledUsageAttribution,

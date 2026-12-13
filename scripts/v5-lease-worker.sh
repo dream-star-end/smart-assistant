@@ -579,7 +579,7 @@ SQL
           rel="$(lease_live_rel_path)"
           transition_pr_lease_with_outbox "$id" "$pr_match" satisfied \
             "live=$rel sourceCommit=$live_sha ⊇ $pr_merge_sha (PR #$pr_num)" \
-            "$(lease_body_satisfied "$id" "$pr_merge_sha" "$rel" "$live_sha" "${pr_merge_sha:0:7}")" \
+            "$(lease_body_satisfied "$id" "$pr_merge_sha" "$rel" "$live_sha")" \
             ", promoted_sha='$(lease_q "$pr_merge_sha")', last_poll_at='$now', last_error=NULL" \
             "$pr_merge_sha" || true
           continue
@@ -739,7 +739,7 @@ UPDATE pr_lease
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$(lease_q "$id")','pr-promoted','$ACTOR',
         'pr=#$pr_num sha=$pr_merge_sha lane='||(SELECT eff_lane FROM _pr_plan),
-        '$now'
+        strftime('%Y-%m-%dT%H:%M:%SZ','now')
   WHERE (SELECT action FROM _pr_plan)='promote';
 
 UPDATE lease
@@ -936,7 +936,7 @@ SQL
 
 # ---------- 4 结算 ----------
 settle_rides() {
-  local live_sha rel rows id want same policy_mode bound views
+  local live_sha rel rows id want policy_mode bound views
   live_sha="$(lease_live_committed_sha)" || { wlog "live 非 committed,本 tick 不结算"; return 0; }
   rel="$(lease_live_rel_path)"
   views="$(lease_policy_views_sql "$RESOURCE")" || return 0
@@ -949,7 +949,6 @@ ROLLBACK;
 SQL
 )" || return 0
   [[ -n "$rows" ]] || return 0
-  same="$(lease_sql "SELECT group_concat(substr(want_sha,1,7),' ') FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")" || return 0
   while IFS='|' read -r id want policy_mode; do
     [[ -n "$id" ]] || continue
     case "$policy_mode" in
@@ -964,7 +963,7 @@ SQL
     esac
     if lease_sha_contained "$want" "$live_sha"; then
       transition_with_outbox "$id" registered satisfied "live=$rel sourceCommit=$live_sha ⊇ $want" \
-        "$(lease_body_satisfied "$id" "$want" "$rel" "$live_sha" "$same")"
+        "$(lease_body_satisfied "$id" "$want" "$rel" "$live_sha")"
     fi
   done <<<"$rows"
   lease_expire_stale_pending_alerts "" 0
@@ -1478,21 +1477,29 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   uid="$(lease_any_field "$lid" owner_uid)"; agent="${sk#agent:}"; agent="${agent%%:*}"; sid="${sk##*:}"
   local payload
   payload="$(jq -cn --arg uid "$uid" --arg sid "$sid" --arg agent "$agent" --arg cmid "$tid" --arg text "$body" '{uid:$uid,sessionId:$sid,agentId:$agent,clientMessageId:$cmid,text:$text}')"
+  local scoped
+  scoped="$(lease_sql "SELECT count(*) FROM release_subscription_v1 WHERE lease_id='$(lease_q "$lid")';")" || return
+  if [[ "$scoped" == 1 ]]; then
+    payload="$(jq -c '.deliveryVersion=1' <<<"$payload")"
+  fi
   resp="$(lease_callback_post "" "$payload" 2>&1)" || { retry_later "$id" "$attempts" "callback: ${resp:0:200}"; return; }
   code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
   local kind reason
   kind="$(printf '%s' "$resp" | jq -r '.kind // empty' 2>/dev/null || true)"
   reason="$(printf '%s' "$resp" | jq -r '.reason // empty' 2>/dev/null || true)"
   case "$code:$kind" in
+    200:superseded)
+      [[ "$scoped" == 1 ]] || return
+      lease_sql "UPDATE outbox SET status='expired',last_error='superseded:action' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session';" ;;
     200:injected)
       lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")'; COMMIT;
+BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
 SQL
       wlog "outbox $id → session $sid injected" ;;
     200:in_flight)
       # 会话在飞:不计 attempts,60s 后再试,直到 deadline
       lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+60 seconds'), last_error='in_flight' WHERE id='$(lease_q "$id")'; COMMIT;
+BEGIN IMMEDIATE; UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+60 seconds'), last_error='in_flight' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
 SQL
       ;;
     200:gone)

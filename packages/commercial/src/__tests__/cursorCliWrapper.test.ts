@@ -1665,6 +1665,14 @@ describe('oc-cursor wrapper', () => {
 
   test('an all-Sand generation assigns each user a sticky account by weighted first touch (0262)', () => {
     const f = fixture()
+    // Supply the four input bytes to od only in this temporary wrapper. Keep
+    // the real weight parsing, modulo, interval selection and persistence.
+    const wrapper = readFileSync(f.wrapper, 'utf8')
+    const entropy = join(f.capture, 'draw.bin')
+    const randomInput = '/usr/bin/od -An -N4 -tu4 /dev/urandom'
+    assert.ok(wrapper.includes(randomInput))
+    writeFileSync(f.wrapper, wrapper.replace(randomInput, '/usr/bin/od -An -N4 -tu4 "$OC_CURSOR_TEST_CAPTURE/draw.bin"'))
+    const draw = (value: number) => writeFileSync(entropy, new Uint32Array([value]))
     const authDir = dirname(f.auth)
     const gen = 'gen-555555555555555555555555'
     const dir = join(authDir, '.pool-generations', gen)
@@ -1699,10 +1707,15 @@ describe('oc-cursor wrapper', () => {
       return { slot: Number(m[1]), name: m[2], stderr: r.stderr }
     }
 
-    // First touch: weights 1 / 10000 / 1 → practically every user lands on
-    // account 12 (P(other) ≈ 2e-4 per draw); the choice is persisted per user.
+    // Weights 1 / 10000 / 1: both one-ticket tails are legitimate outcomes.
+    draw(0)
+    assert.equal(select('90').slot, 1)
+    draw(10001)
+    assert.equal(select('91').slot, 3)
+    // Exercise both ends of account 12's interval and modulo wraparound.
     const uids = ['1', '2', '3', '4', '5', '6', '7', '8']
-    for (const uid of uids) {
+    for (const [index, uid] of uids.entries()) {
+      draw(index * 10002 + (index % 2 === 0 ? 1 : 10000))
       const first = select(uid)
       assert.equal(first.slot, 2, `uid ${uid} first touch must follow the weight`)
       assert.match(first.stderr, /sticky Cursor account assigned \(weighted first touch\)/)
@@ -1714,6 +1727,7 @@ describe('oc-cursor wrapper', () => {
     // Sticky beats weight: flip the weights, existing users do not move; a
     // brand-new user follows the new weights.
     writeFileSync(join(dir, '.slot-weight'), '# slot-weight v1\napi-key 10000\napi-key.2 1\napi-key.3 1\n', { mode: 0o600 })
+    draw(9999)
     for (const uid of uids) {
       const again = select(uid)
       assert.equal(again.slot, 2, `uid ${uid} must stay on its sticky account`)
@@ -1771,11 +1785,15 @@ describe('oc-cursor wrapper', () => {
     // container-wide), and stay where they land.
     const other = select('2')
     assert.equal(other.slot, 1)
+    // Once account 12 cools, ticket 10000 belongs to 13, not 12.
+    draw(10000)
+    assert.equal(select('92').slot, 3)
     writeFileSync(rotationFile, 'v2 12 other_models 1\n')
     assert.equal(select(uid).slot, 1, 'cooldown elapsed: no bounce back')
     assert.equal(select('2').slot, 1)
 
     // No .slot-weight sidecar → uniform draw still works and pins.
+    writeFileSync(f.wrapper, wrapper)
     rmSync(join(dir, '.slot-weight'))
     const fresh = select('123')
     assert.ok([1, 2, 3].includes(fresh.slot))

@@ -15,6 +15,8 @@ import { makeDesktopIdentityStrategy } from "../../auth/desktopIdentity.js";
 import { stubMailer } from "../../auth/mail.js";
 import { authorityKeyringProvider } from "../../billing/modelCatalogRuntime.js";
 import { getPool } from "../../db/index.js";
+import { makeReleaseDelivery } from "../../http/releaseNotices.js";
+import type { CronOriginInjectInput } from "../../ws/userChatBridge.js";
 import { lookupLeaseCallbackSession } from "../../db/pgSessionsBackend.js";
 import {
   createControlListener,
@@ -304,15 +306,17 @@ export async function startInternalControlAndProxyListener(args: {
       leadership: currentLeadership(),
     });
   };
+  const inject = (input: CronOriginInjectInput) => {
+    const bridge = deps.getCronOriginBridge();
+    return bridge ? bridge.injectCronOriginTurn(input) : Promise.resolve({ kind: "no_transport" as const });
+  };
   const leaseCallbackHandler = makeLeaseCallbackHandler({
     secret: deps.cfg.OC_LEASE_CALLBACK_SECRET,
     lookupSession: (uid, sid) => lookupLeaseCallbackSession(getPool(), uid, sid),
-    inject: (input) => {
-      const bridge = deps.getCronOriginBridge();
-      return bridge
-        ? bridge.injectCronOriginTurn(input)
-        : Promise.resolve({ kind: "no_transport" as const });
-    },
+    inject,
+    delivery: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"
+      ? makeReleaseDelivery(() => currentLeadership().state === "leader" && controlListener?.status().vipBound === true, inject)
+      : undefined,
   });
   const internalRequestHandler = (req: IncomingMessage, res: ServerResponse): void => {
     const urlPath = (req.url ?? "").split("?")[0];

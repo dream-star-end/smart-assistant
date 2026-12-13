@@ -16,12 +16,14 @@ const IdentitySchema = z.object({
   agentId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
 }).strict();
 const BodySchema = IdentitySchema.extend({
+  deliveryVersion: z.literal(1).optional(),
   clientMessageId: z.string().regex(/^lsc-[A-Za-z0-9_-]{1,100}$/),
   text: z.string().trim().min(1).max(32_000),
 }).strict();
 
 export interface LeaseCallbackDeps {
   secret?: string;
+  delivery?: ReturnType<typeof import("./releaseNotices.js").makeReleaseDelivery>;
   lookupSession: (uid: string, sessionId: string) => Promise<"owned" | "gone" | "foreign">;
   inject: (input: CronOriginInjectInput) => Promise<CronOriginInjectResult>;
 }
@@ -62,10 +64,18 @@ export function makeLeaseCallbackHandler(deps: LeaseCallbackDeps) {
         sendJson(res, 200, { kind: "gone" }); return;
       }
       if (validateOnly) {
+        if (deps.delivery) {
+          const projectId = await deps.delivery.projectFor(body);
+          if (projectId === null) { sendJson(res, 200, { kind: "gone" }); return; }
+          sendJson(res, 200, { kind: "validated", deliveryVersion: 1, projectId }); return;
+        }
         sendJson(res, 200, { kind: "validated" }); return;
       }
-      const payload = BodySchema.parse(raw);
-      const result = await deps.inject({ ...payload, uid: BigInt(payload.uid) });
+      const { deliveryVersion, ...payload } = BodySchema.parse(raw);
+      const input = { ...payload, uid: BigInt(payload.uid) };
+      const result = deliveryVersion
+        ? await deps.delivery?.dispatch(input) ?? { kind: "no_transport" }
+        : await deps.inject(input);
       // Preserve the existing durable receipt/availability semantics. HTTP
       // success alone is NOT proof of delivery; worker must inspect kind.
       sendJson(res, 200, result);

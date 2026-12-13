@@ -1,4 +1,5 @@
 import type { LosslessTurnTapeFinalizeRequest } from "@openclaude/protocol";
+import { signalReleaseIdle } from "./releaseIdleHints.js";
 import { isTransientTapeError } from "../visibleFinalize.js";
 import type { PgSessionsCtx, PgSessionsDeps } from "./deps.js";
 import {
@@ -229,6 +230,7 @@ async function runFinalizeLosslessTurnTape(
     ) {
       return phaseA;
     }
+    signalReleaseIdle(userId, request.sessionId);
   }
   if (finalizeOptions?.materialize === false) {
     return phaseA ?? { applied: "incomplete" };
