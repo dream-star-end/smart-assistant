@@ -94,6 +94,52 @@ test('video: price must still match on submit; changed credit quote cannot trigg
   assert.equal(await page.evaluate(() => clicks), 1)
 })
 
+test('Omni duration uses the visible seconds, not the range index, and never repairs drift on submit', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const video = html.replace('图片', '视频').replace('Nano Banana 3', 'Omni 1.2 Flash')
+    .replace('0 个点数', '24 个点数')
+    .replace('<button>宽高比：16:9</button>', `<button role="radio" aria-checked="true">16:9</button>
+      <flow-duration-slider><div>时长<span>8 秒</span><mat-slider>
+        <input aria-label="时长" type="range" min="0" max="12" step="1" value="5">
+      </mat-slider></div></flow-duration-slider>
+      <script>
+        document.querySelector('input').oninput = e => {
+          const seconds = Number(e.target.value) + 3
+          document.querySelector('span').innerText = seconds + ' 秒'
+          document.querySelector('a').innerText = (seconds * 3) + ' 个点数'
+        }
+      </script>`)
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: video }))
+  await page.goto(url)
+  const slider = page.getByRole('slider')
+  const job = { step: 'prepare', model: 'omni-1.2-flash', kind: 'video', mode: 't2v', aspect: '16:9',
+    seconds: 3, cap: 9, marker: 'omni-short', deadline: Date.now() + 60000, inputs: [] }
+  const ready = await run(page, job)
+  assert.equal(ready.code, 'READY')
+  assert.equal(ready.quote, 9)
+  assert.equal(await slider.inputValue(), '0')
+  const submit = { ...job, ...ready, step: 'submit', prompt: 'paper plane' }
+  await slider.fill('1')
+  await page.getByRole('link').evaluate(el => { el.textContent = '9 个点数' })
+  assert.equal((await run(page, submit)).code, 'SETUP')
+  assert.equal(await slider.inputValue(), '1')
+  await slider.fill('0')
+  await page.locator('span').evaluate(el => { el.textContent = '13 秒' })
+  assert.equal((await run(page, submit)).code, 'SETUP')
+  assert.equal(await page.evaluate(() => clicks), 0)
+  await page.locator('span').evaluate(el => { el.textContent = '3 秒' })
+  assert.equal((await run(page, submit)).code, 'SENT')
+  assert.equal(await page.evaluate(() => clicks), 1)
+  await page.reload()
+  const long = await run(page, { ...job, seconds: 15, cap: 45, marker: 'omni-long' })
+  assert.equal(long.code, 'READY')
+  assert.equal(long.quote, 45)
+  assert.equal(await slider.inputValue(), '12')
+  assert.equal(await page.evaluate(() => clicks), 0)
+})
+
 test('upload stops at the rights declaration and does not accept it for the owner', async t => {
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
   t.after(() => browser.close())
