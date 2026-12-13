@@ -497,6 +497,16 @@ lease_live_committed_sha() {
 
 lease_live_rel_path() { readlink -f -- "$LEASE_LIVE_LINK" 2>/dev/null || true; }
 
+# R0/R1: isolated versioned read model. Not an authorization or callback path.
+lease_evidence() {
+  local dir
+  dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+  OC_V5_LEASE_DB="$LEASE_DB" OC_V5_LEASE_REPO_ROOT="$LEASE_REPO_ROOT" \
+  OC_V5_LEASE_LIVE_LINK="$LEASE_LIVE_LINK" OC_V5_LEASE_SURVIVOR_STATE="$LEASE_SURVIVOR_STATE" \
+  OC_V5_LEASE_SURVIVOR_COMMITTED="$LEASE_SURVIVOR_COMMITTED" \
+    timeout -k 1 6 python3 -B "$dir/lib/v5_lease_evidence.py" "$@"
+}
+
 # cutover grace 是否仍在窗口内。文件在每次切流后都会留着(watch.sh 用绝对到期时间),
 # 内容 until=<epoch>;存在但已过期 = 不在窗口。无法解析时保守视为在窗口。
 lease_in_cutover_grace() {

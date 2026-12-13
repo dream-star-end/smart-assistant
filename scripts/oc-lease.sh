@@ -8,6 +8,7 @@
 # 用法:
 #   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number> [--auto-merge] [--merge-method squash|merge|rebase] [--lock-head <40hex>]) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
+#   oc-lease coverage --id ID  (OC_USER_ID; failed SHA ride, read-only, not acceptance)
 #   oc-lease cancel   --id ID [--owner TAG]
 #   oc-lease train    list | resolve --id TR --as committed|failed --reason "..."
 #
@@ -730,10 +731,11 @@ main() {
   case "$cmd" in
     register) lease_with_lock cmd_register "$@" ;;
     status) lease_init_db; cmd_status "$@" ;;
+    coverage) lease_evidence coverage "$@" ;;
     cancel) lease_with_lock cmd_cancel "$@" ;;
     train) lease_with_lock cmd_train "$@" ;;
     -h|--help|help|'') usage ;;
-    *) lease_die "未知子命令:$cmd(register|status|cancel|train)" ;;
+    *) lease_die "未知子命令:$cmd(register|status|coverage|cancel|train)" ;;
   esac
 }
 main "$@"
