@@ -97,6 +97,33 @@ selfhost_flip_capacity() {
   return 0
 }
 
+# OCV5-1272: admission hint only. Under the worker's short deploy lock,
+# check the exact same filesystem floor as L0, without walking the live tree.
+# No receipt pruning, Docker access, artifact lock wait or build here.
+selfhost_build_space() (
+  local tip="$1" tree
+  local master="${MASTER_RELEASES_ROOT:-/opt/openclaude/openclaude-v5-selfhost-releases}"
+  local runtime="${OC_HOTCFG_RELEASES_ROOT:-/var/lib/openclaude-v5-selfhost/runtime-releases}"
+  local platform="${OC_HOTCFG_PLATFORM_ROOT:-/var/lib/openclaude-v5-selfhost/platform}"
+  local receipts="${OC_V5_SELFHOST_PREPARED_ROOT:-/var/lib/openclaude-v5-selfhost/prepared}"
+  [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || return 79
+  source "$SCRIPT_DIR/lib/v5-release-preflight.sh" || return 79
+  rpf_reset
+  rpf_check_disk "$RPF_MIN_FREE_KB" "" "$master" "$runtime" "${TMPDIR:-/tmp}" || return 79
+  if ! rpf_failed; then return 0; fi
+  # A sealed retry is not a cold build. Require the same SHA, git tree and
+  # trusted artifact markers. The executor still rechecks actual image,
+  # options and full digests; on a cache miss its original L0 remains mandatory.
+  if [[ -f "$receipts/$tip.json" && ! -L "$receipts/$tip.json" ]] &&
+     tree="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify "$tip^{tree}")" &&
+     python3 "$SCRIPT_DIR/lib/v5-selfhost-prepared.py" probe "$receipts" "$tip" \
+       "$tree" "$master" "$runtime" "$platform/bundles"; then
+    return 0
+  fi
+  rpf_report >&2 || :
+  return 78
+)
+
 # Existing schema only has 'failed' as a non-committed terminal. Keep the
 # executor row for accounting but never emit train-failed (same-tip poison).
 # Only a still-owned, non-mutating split prepare may yield this way.

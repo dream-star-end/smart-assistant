@@ -1171,7 +1171,7 @@ SQL
 worker_capacity_hold() {
   local now detail
   now="$(lease_now)" || return 1
-  case "$1" in 75) detail=draining ;; *) detail=unverified ;; esac
+  case "$1" in 75) detail=draining ;; 78) detail=build-disk ;; *) detail=unverified ;; esac
   lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
@@ -1299,7 +1299,8 @@ SQL
       source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh" || exit 79
       source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 79
       MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
-      selfhost_flip_capacity
+      selfhost_flip_capacity || exit "$?"
+      selfhost_build_space "$tip"
     ) || capacity_rc=$?
     if (( capacity_rc != 0 )); then
       worker_capacity_hold "$capacity_rc" || wlog "capacity hold receipt unavailable"
