@@ -10,6 +10,7 @@ import type {
 import { AlertTriangle, ArrowRight, ChevronDown, GitBranch } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
+import { timelineMarker, timelineRow } from "./InlineBoardParts";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { cleanProtocolPrefix, resolveStudioRoleMeta, type OpenBoardExtra } from "./SwarmInlineStudioParts";
 import {
@@ -20,7 +21,6 @@ import {
   formatPostClock,
   formatTelemetryTokens,
   humanizeSwarmPostDisplay,
-  swarmMemberStyle,
   tokenizeSwarmInlineText,
   type SwarmTelemetrySummary,
 } from "./swarmUtils";
@@ -119,7 +119,6 @@ function StudioActivityRow({
   clickable: boolean;
   openWith: (extra?: OpenBoardExtra) => void;
 }) {
-  const style = swarmMemberStyle(post.agent);
   const { short: hm, full: hms } = compactClockHm(post.time);
   const semantic = classifySwarmPost(post);
   const briefMeta = detectSwarmBriefPost(post, members);
@@ -133,7 +132,7 @@ function StudioActivityRow({
         ? "bg-warning"
         : display.isSystemSender
           ? "bg-faint"
-          : style.dot;
+          : "bg-accent";
 
   const summaryText = briefMeta.isBrief
     ? briefMeta.preview || "已分派任务书（点击查看详情）"
@@ -158,12 +157,13 @@ function StudioActivityRow({
           : undefined
       }
       className={cn(
-        "grid grid-cols-1 items-baseline gap-x-3 gap-y-0.5 px-3 py-2 text-caption transition-colors outline-none focus-visible:bg-hover/70 sm:grid-cols-[7.5rem_1fr_auto]",
+        timelineRow,
+        "text-meta transition-colors outline-none focus-visible:bg-hover/70",
         clickable && "cursor-pointer hover:bg-hover/70",
       )}
     >
       <div className="flex min-w-0 items-center gap-1.5 font-medium text-muted">
-        <span className={cn("size-1.5 shrink-0 rounded-full", routeDotTone)} aria-hidden />
+        <span className={cn(timelineMarker, routeDotTone)} aria-hidden />
         {briefMeta.isBrief ? (
           <span data-testid={`swarm-inline-brief-badge-${post.seq}`} className="inline-flex min-w-0 items-center gap-1 truncate text-accent">
             <span>任务书</span>
@@ -187,7 +187,7 @@ function StudioActivityRow({
         )}
       </div>
 
-      <div className="min-w-0 truncate text-fg/90 leading-snug">
+      <div className="col-start-1 min-w-0 truncate text-body text-muted @[520px]:col-start-2 @[520px]:row-start-1">
         {semantic && semantic.kind !== "done" && (
           <span
             className={cn(
@@ -210,7 +210,7 @@ function StudioActivityRow({
       </div>
 
       {hm && (
-        <span title={hms} className="hidden shrink-0 font-mono text-micro text-faint tabular-nums sm:inline">
+        <span title={hms} className="col-start-2 row-start-1 text-caption text-faint tabular-nums @[520px]:col-start-3">
           {hm}
         </span>
       )}
@@ -231,21 +231,21 @@ export function StudioActivityFeed({
 }) {
   if (recentPosts.length === 0) return null;
   return (
-    <div className="oc-studio-well overflow-hidden rounded-xl">
-      <div className="flex items-center justify-between px-3 pt-2.5 pb-1 text-micro text-faint">
-        <span className="font-semibold text-muted">最新协作动态</span>
+    <div className="border-t border-border pt-1">
+      <div className="flex min-h-11 items-center justify-between text-title">
+        <span className="font-semibold text-fg">最新动态</span>
         {clickable && (
           <button
             type="button"
             onClick={() => openWith()}
-            className="inline-flex items-center gap-0.5 font-medium text-faint transition-colors hover:text-fg"
+            className="inline-flex min-h-11 items-center gap-1 text-meta font-medium text-accent hover:underline"
           >
             <span>全部 {snapshot.totalPosts} 条</span>
             <ArrowRight size={11} aria-hidden />
           </button>
         )}
       </div>
-      <div className="divide-y divide-border/50 pb-1">
+      <div className="oc-inline-timeline">
         {recentPosts.map((post) => (
           <StudioActivityRow
             key={post.seq}
@@ -286,7 +286,7 @@ export function StudioQuietFooter({
     : "";
 
   return (
-    <div className="border-t border-border/60 px-4 py-2.5 text-micro text-faint">
+    <div className="border-t border-border py-1 text-caption text-faint">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span>
@@ -327,7 +327,7 @@ export function StudioQuietFooter({
           onClick={() => setShowTelemetryDetail((v) => !v)}
           aria-expanded={showTelemetryDetail}
           data-testid="swarm-inline-telemetry-toggle"
-          className="oc-studio-well inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-micro text-muted tabular-nums transition-colors hover:text-fg"
+          className="inline-flex min-h-11 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-faint tabular-nums transition-colors hover:text-fg"
         >
           <SwarmElapsedTicker
             startedAt={snapshot.startedAt}
@@ -344,7 +344,7 @@ export function StudioQuietFooter({
                   ? `整群总 Token · 缓存命中率 ${telemetrySummary.cacheHitRatePct}%`
                   : "整群输入 / 输出 Token 汇总"
               }
-              className="inline-flex items-center gap-1"
+              className="inline-flex flex-wrap items-center gap-1"
             >
               <span className="opacity-40">·</span>
               <span>{totalTokensLabel}</span>

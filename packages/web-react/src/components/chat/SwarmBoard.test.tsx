@@ -1,4 +1,5 @@
 import { SWARM_BOARD_TOOL_NAME, extractSwarmMentions, reduceLiveFrames, type SwarmSnapshot } from "@openclaude/protocol/browser";
+import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSwarmBoard } from "../../hooks/useSwarmUi";
@@ -482,6 +483,26 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(titleEl.className).toContain("truncate");
   });
 
+  it("keeps frontend and backend authors distinct and promotes a waiting member on a live update", () => {
+    const snap = makeSnapshot({
+      title: "OCV5-1233 极简个人助理 Phase 2A",
+      members: [
+        { name: "author-fe", role: "worker", status: "waiting", stepCount: 1, unreadCount: 0 },
+        { name: "author-be-engines", role: "worker", status: "working", stepCount: 2, unreadCount: 0 },
+      ],
+    });
+    const { rerender } = render(<SwarmInlineCard snapshot={snap} />);
+    expect(screen.getByText("极简个人助理 Phase 2A")).toBeVisible();
+    expect(screen.getByText("后端执行")).toBeVisible();
+    expect(screen.queryByText("前端执行")).toBeNull();
+    rerender(<SwarmInlineCard snapshot={{
+      ...snap, members: snap.members.map((member) => ({ ...member, status: "working" })),
+    }} />);
+    expect(screen.getByText("前端执行")).toBeVisible();
+    expect(screen.getByText("2 人执行中")).toBeVisible();
+    expect(screen.queryByTestId("swarm-standby-toggle")).toBeNull();
+  });
+
   it("OCV5-831 #5: folds killed members by default with expand toggle and keeps crisp cutout ring on avatar dots", () => {
     const onOpenBoard = vi.fn();
     const snap = makeSnapshot({
@@ -505,10 +526,10 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(parserDot.className).toContain("ring-2");
     expect(parserDot.className).toContain("ring-surface");
 
-    // Killed members start folded into warm completed archive ribbon
+    // Completed members start in their own disclosure
     const killedToggle = screen.getByTestId("swarm-killed-toggle");
     expect(killedToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(killedToggle.textContent).toContain("已完工归档 3 位成员");
+    expect(killedToggle).toHaveAccessibleName("已完成成员 3");
     expect(screen.queryByTestId("swarm-killed-grid")).toBeNull();
 
     // Expanding reveals all archived cards and preserves member click focus
@@ -1414,7 +1435,12 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     fireEvent.click(overflowBtn);
     expect(within(screen.getByTestId("swarm-member-grid")).getByText("ui-polish")).toBeTruthy();
 
-    // Clicking demoted standby / archived chips still focuses that member on the board
+    // Idle members have their own disclosure and still focus the matching board member.
+    const standby = screen.getByTestId("swarm-standby-toggle");
+    expect(standby).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("swarm-standby-grid")).toBeNull();
+    fireEvent.click(standby);
+    expect(standby).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByText("webchat-verifier"));
     expect(onOpenBoard).toHaveBeenLastCalledWith({
       snapshot: multiSnap,
