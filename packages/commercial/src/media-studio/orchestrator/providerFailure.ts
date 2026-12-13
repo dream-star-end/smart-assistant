@@ -1,5 +1,27 @@
+// The bridge pins GFLOW_CLI_EXIT_CODES=1. Use the stable codes, never raw Google
+// errors (which can contain account identifiers). 31 also covers a crashed editor:
+// the user should check the project, not be told their session definitely expired.
+const signIn = 'Google Flow 需要验证账号。请重新登录并确认能打开创作项目。'
+const flowIssues = new Map<string, string>([
+  ['FLOW_CLI_EXIT_3', signIn],
+  ['FLOW_CLI_EXIT_8', signIn],
+  ['FLOW_CLI_EXIT_12', signIn],
+  ['FLOW_CLI_EXIT_14', signIn],
+  ['FLOW_CLI_EXIT_38', signIn],
+  ['FLOW_CLI_EXIT_39', '当前 Google 账号无法使用 Flow，请检查账号权限。'],
+  ['FLOW_CLI_EXIT_31', 'Google Flow 编辑器未打开。请检查登录状态，确认能进入创作项目。'],
+  ['FLOW_CLI_EXIT_46', '请由账号本人在 Google Flow 确认素材上传声明。'],
+  ['FLOW_CLI_EXIT_23', 'Google Flow 未能确认生成结果。请先检查项目和积分记录，避免重复提交。'],
+])
+
+export function flowCandidateFailure(code: string): string {
+  const advice = flowIssues.get(code) ?? `Google Flow 生成失败（${code}）。`
+  return `${advice}原镜头未改动。`
+}
+
 /** Provider availability is separate from a model's quality or capability on this request. */
 export const PAUSE_PROVIDER_CODES = [
+  ...flowIssues.keys(),
   'IMAGE_DAILY_LIMIT',
   'MUSE_BRIDGE_LOST',
   'MUSE_SOURCE_FETCH_FAILED',
@@ -13,6 +35,8 @@ export function pausesProvider(code: string | null | undefined): boolean {
 export const waitsForProvider = (code: string) => code === 'IMAGE_REQUEST_IN_PROGRESS'
 
 export function providerPauseMessage(code: string): string {
+  const advice = flowIssues.get(code)
+  if (advice) return `${advice}制作已暂停，已有结果会保留。`
   if (code === 'IMAGE_DAILY_LIMIT') return '图片服务今天的额度已用完，制作已暂停，已有结果会保留。'
   if (code === 'MUSE_SOURCE_TOO_LARGE') return '视频服务无法接收这张首帧，制作已暂停，已有结果会保留。'
   return '视频服务暂时无法接收首帧，制作已暂停，已有结果会保留。'
