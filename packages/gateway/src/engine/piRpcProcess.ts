@@ -15,6 +15,7 @@ import {
 } from '../processGroupShutdown.js'
 import { asText, envMs, recordOf } from './piHelpers.js'
 import { type PiPlatformProjection, resolvePiCliBin } from './piPlatform.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 
 const log = createLogger({ module: 'piAdapter' })
 
@@ -81,6 +82,9 @@ export class PiRpcProcess {
     fingerprint: string
   }): Promise<{ sessionId: string | null }> {
     const cliBin = resolvePiCliBin(process.env, args.projection.openClaudeHome)
+    const assistantOrchestrator =
+      args.projection.assistantOrchestrator === true ||
+      isRegisteredAssistantOrchestrator(this.cb.sessionKey)
     const cliArgs: string[] = [
       '--mode',
       'rpc',
@@ -93,6 +97,9 @@ export class PiRpcProcess {
       '--session-dir',
       args.projection.sessionDir,
       '--no-context-files',
+      ...(assistantOrchestrator
+        ? ['--no-builtin-tools', '--no-extensions', '-e', 'builtin:mcp', '--no-skills']
+        : []),
       '--append-system-prompt',
       args.projection.systemPromptPath,
     ]

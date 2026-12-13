@@ -1847,3 +1847,9 @@ export function isCodexEngineModel(modelId: string | null | undefined): boolean 
 export const GEMINI_EMBEDDING_2_MODEL = 'gemini-embedding-2'
 /** Default Google Decisions API classifier model for Assistant Mode fast routing (OCV5-1228). */
 export const DEFAULT_DECISION_ROUTER_MODEL = 'gemini-decision-1' as const
+/** Default model tier map for Assistant Mode DecisionRouter (OCV5-1233, allowlisted in engineModels.ts). */
+export const ASSISTANT_DEFAULT_MODEL_MAP = Object.freeze({
+  light: 'deepseek-v4-flash',
+  standard: 'antigravity-gemini-4-carbon',
+  heavy: 'gpt-6.3-astra',
+} as const)

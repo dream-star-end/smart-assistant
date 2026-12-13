@@ -1,3 +1,4 @@
+import { isAssistantPrimarySessionId } from '@openclaude/protocol/browser'
 import { useEffect, useRef } from 'react'
 import { isOrgSection, type OrgSection } from '../components/org/orgShared'
 import { isStudioPath } from '../lib/studio/path'
@@ -249,6 +250,7 @@ export function workspaceWantPath(
   if (workspace === 'org') return orgPath(orgSection)
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
+  if (activeId && isAssistantPrimarySessionId(activeId)) return '/'
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
 }
 
@@ -645,7 +647,10 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         }
       } else if (id) {
         cbRef.current.onPopWorkspace?.('chat')
-        if (cbRef.current.sessions.some((s) => s.id === id)) {
+        if (isAssistantPrimarySessionId(id)) {
+          cbRef.current.selectSession(id)
+          history.replaceState({}, '', `/${location.search}${location.hash}`)
+        } else if (cbRef.current.sessions.some((s) => s.id === id)) {
           cbRef.current.selectSession(id)
         } else {
           // 历史栈里的已删除会话:回空态并 replace 修正 URL(不再制造新条目)。
@@ -707,7 +712,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   // listSessions 落定仍不存在 → 放弃（URL 由下方镜像 effect 回写 `/`，自动选中随之解锁）。
   useEffect(() => {
     if (!enabled || !inWorkspace || !pendingSessionId) return
-    if (sessions.some((s) => s.id === pendingSessionId)) {
+    if (isAssistantPrimarySessionId(pendingSessionId) || sessions.some((s) => s.id === pendingSessionId)) {
       cbRef.current.clearPendingSession()
       cbRef.current.selectSession(pendingSessionId)
     } else if (serverListSettled) {
@@ -835,6 +840,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     // prevWorkspace 为空走下面的 replace 分支（启动噪音不压栈）。
     if (prevWorkspace !== undefined && prevWorkspace !== workspace) {
       history.pushState({}, '', wantPath + suffix)
+      return
+    }
+    // 助理主会话进出始终 replaceState，不污染浏览器后退栈。
+    if (isAssistantPrimarySessionId(activeId) || isAssistantPrimarySessionId(prevId)) {
+      history.replaceState({}, '', wantPath + suffix)
       return
     }
     // 同一会话的 URL 形态毕业(draft 首发 / → /s/<id>):同一逻辑位置,replace;

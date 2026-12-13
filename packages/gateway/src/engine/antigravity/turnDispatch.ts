@@ -4,10 +4,11 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { antigravityCliModelId } from '@openclaude/protocol'
+import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, antigravityCliModelId } from '@openclaude/protocol'
 import { createLogger } from '../../logger.js'
 import { decideEngineCwd } from '../../engineCwd.js'
 import { probeEnvFacts } from '../../envProbe.js'
+import { isRegisteredAssistantOrchestrator } from '../assistantOrchestratorHook.js'
 import type { EngineCreateOpts } from '../registry.js'
 import type { TurnParams } from '../engineAdapter.js'
 import {
@@ -142,9 +143,10 @@ export function buildAntigravityPlatformInput(
     skillEvalExclude: opts.skillEvalExclude,
     skillEvalDraft: opts.skillEvalDraft,
     skillTrainRunId: opts.skillTrainRunId,
-    hostBin: readOnly ? null : probeEnvFacts().hostBin,
+    hostBin: readOnly || isRegisteredAssistantOrchestrator(opts.sessionKey) ? null : probeEnvFacts().hostBin,
     readOnly,
     hermeticNoTools,
+    assistantOrchestrator: isRegisteredAssistantOrchestrator(opts.sessionKey),
     workspaceCwd,
     requestedConversationId: host.getNativeId(),
     swarmPlaybookPolicy: extra?.swarmPlaybookPolicy,
@@ -249,8 +251,11 @@ export async function runAntigravityPreheat(
     projectBound: Boolean(host.opts.projectId),
   })
   const bin = host.cliBin()
+  const assistantOrchestrator = isRegisteredAssistantOrchestrator(host.opts.sessionKey)
   const expectedMcpTools = !hermeticNoTools && Boolean(host.opts.config.gateway.accessToken)
-    ? [...ANTIGRAVITY_MEMORY_MCP_TOOLS]
+    ? assistantOrchestrator
+      ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS]
+      : [...ANTIGRAVITY_MEMORY_MCP_TOOLS]
     : []
 
   await Promise.allSettled([

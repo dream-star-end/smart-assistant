@@ -90,6 +90,11 @@ import {
   supportsLiteratureSkillSlot,
 } from './engine/engineAdapter.js'
 import { resolveEngineToolsPromptDialect } from './engine/promptDialect.js'
+import {
+  isRegisteredAssistantOrchestrator,
+  registerAssistantOrchestratorChecker,
+} from './engine/assistantOrchestratorHook.js'
+export { isRegisteredAssistantOrchestrator }
 
 // ── 平台静态 prompt 文案的个人版 fallback 常量(见文件头「文案通道边界」)──
 //
@@ -2239,9 +2244,185 @@ export function enforceGlobalPromptBudget(
   return { slots: out, staticCount: sc, degradedSteps }
 }
 
+export interface AssistantPromptProjection {
+  readonly enabled: boolean
+  readonly systemPrompt: string
+}
+
+export type AssistantPromptProjector = (
+  sessionKey: string | undefined,
+) => AssistantPromptProjection | null
+
+let activeAssistantPromptProjector: AssistantPromptProjector | null = null
+
+export function registerAssistantPromptProjector(fn: AssistantPromptProjector | null): void {
+  activeAssistantPromptProjector = fn
+  registerAssistantOrchestratorChecker(
+    fn ? (sessionKey) => fn(sessionKey)?.enabled === true : null,
+  )
+}
+
+function resolveAssistantPromptProjection(
+  sessionKey: string | undefined,
+): AssistantPromptProjection | null {
+  if (!sessionKey || !activeAssistantPromptProjector) return null
+  try {
+    const projected = activeAssistantPromptProjector(sessionKey)
+    if (projected?.enabled && projected.systemPrompt.trim() !== '') {
+      return projected
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+async function finalizePromptSlotsResult(args: {
+  ctx: PromptSlotContext
+  slots: PromptSlot[]
+  agentsParts: { header: string; dynamic: string[]; tips: string[] }
+  memoryParts: { instructions: string; index: string | null }
+  policy: PromptPrivacyPolicy
+  intelligentUi: IntelligentUiApplied
+  frozenProjectContext?: FrozenProjectContext | null
+  contextStartedAt: number
+}): Promise<PromptContextResult> {
+  const { ctx, slots, agentsParts, memoryParts, policy, intelligentUi, frozenProjectContext, contextStartedAt } = args
+  const ordered =
+    ctx.cacheLayout === 'static-first'
+      ? staticFirstSlots(slots, agentsParts, memoryParts)
+      : { slots, staticCount: -1 }
+  const sanitizeMcpClaims = createMcpClaimSanitizer(ctx.availableMcpTools)
+  const sanitizedSlots = ordered.slots.map((slot) => ({
+    ...slot,
+    content: sanitizeMcpClaims(slot.content),
+  }))
+  const agentsStaticSanitized = sanitizeMcpClaims([agentsParts.header, ...agentsParts.tips].join('\n'))
+  const agentsStaticSha256 = createHash('sha256').update(agentsStaticSanitized, 'utf8').digest('hex')
+  const maxTotalBytes =
+    typeof ctx.maxTotalBytes === 'number' && Number.isSafeInteger(ctx.maxTotalBytes) && ctx.maxTotalBytes > 0
+      ? ctx.maxTotalBytes
+      : PROMPT_TOTAL_MAX_BYTES
+  const initialContent =
+    ordered.staticCount < 0
+      ? sanitizedSlots.map((s) => s.content).join(SEPARATOR)
+      : [
+          ...sanitizedSlots.slice(0, ordered.staticCount).map((s) => s.content),
+          PROMPT_SESSION_CONTEXT_MARKER,
+          ...sanitizedSlots.slice(ordered.staticCount).map((s) => s.content),
+        ].join(SEPARATOR)
+  const beforeBudgetBytes = Buffer.byteLength(initialContent, 'utf8')
+  const budgeted =
+    beforeBudgetBytes <= maxTotalBytes
+      ? { slots: sanitizedSlots, staticCount: ordered.staticCount, degradedSteps: [] as string[] }
+      : enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
+  const effectiveSlots = budgeted.slots
+  let content =
+    budgeted.degradedSteps.length === 0
+      ? initialContent
+      : budgeted.staticCount < 0
+        ? effectiveSlots.map((s) => s.content).join(SEPARATOR)
+        : [
+            ...effectiveSlots.slice(0, budgeted.staticCount).map((s) => s.content),
+            PROMPT_SESSION_CONTEXT_MARKER,
+            ...effectiveSlots.slice(budgeted.staticCount).map((s) => s.content),
+          ].join(SEPARATOR)
+  if (budgeted.degradedSteps.length > 0) {
+    slotsLog.warn('prompt_total_budget_degraded', {
+      agentId: ctx.agentId,
+      sessionKey: ctx.sessionKey,
+      beforeBytes: beforeBudgetBytes,
+      afterBytes: Buffer.byteLength(content, 'utf8'),
+      maxTotalBytes,
+      steps: budgeted.degradedSteps,
+    })
+  }
+  if (resolvePromptUserRole(ctx) === 'admin') {
+    content = stripBaselineRestrictions(content)
+  }
+  const metrics = effectiveSlots.map((slot) => promptContentMetrics.get(slot.content))
+  const applied: PromptSlotApplied[] = await Promise.all(
+    effectiveSlots.map(async (s, index) => {
+      const metric = metrics[index]!
+      const base: PromptSlotApplied = {
+        name: s.name,
+        bytes: metric.bytes,
+        sha256: await metric.sha256,
+      }
+      if ((s as ModelHintSlot).canonicalId !== undefined) {
+        base.meta = { model_id: (s as ModelHintSlot).canonicalId }
+      }
+      if (s.name === 'AGENTS') {
+        base.meta = { ...(base.meta ?? {}), static_sha256: agentsStaticSha256 }
+      }
+      return base
+    }),
+  )
+  const contentMetrics = promptContentMetrics.get(content)
+  const slotTokensEstimate = Object.fromEntries(
+    ['ENV', 'SOUL', 'USER', 'PROJECT', 'INTELLIGENT_UI', 'AGENTS', 'AGENTS_DYNAMIC', 'SKILLS',
+      'SKILLS_LITERATURE', 'MEMORY', 'MEMORY_INDEX', 'PROJECT_MEMORY', 'TOOLS', 'MODEL_HINT', 'RESEARCH', 'REPO']
+      .map(name => [name, effectiveSlots.reduce((sum, slot, index) =>
+        sum + (slot.name === name ? metrics[index]!.tokensEstimate : 0), 0)]),
+  )
+  promptTimingLog.info('prompt_context_timing', {
+    sessionKey: ctx.sessionKey, elapsedMs: performance.now() - contextStartedAt,
+    tokensEstimate: contentMetrics.tokensEstimate, slotTokensEstimate,
+  })
+  return {
+    content,
+    contentSha256: await contentMetrics.sha256,
+    applied,
+    intelligentUi,
+    promptPolicyFingerprint: promptPrivacyFingerprint(policy, ctx.sessionId),
+    frozenProjectContext:
+      frozenProjectContext && frozenProjectContext.bound
+        ? frozenProjectDigests(frozenProjectContext)
+        : undefined,
+  }
+}
+
 export async function buildPromptContext(ctx: PromptSlotContext): Promise<PromptContextResult> {
   const contextStartedAt = performance.now()
+  const assistantProjection = resolveAssistantPromptProjection(ctx.sessionKey)
   const slots: PromptSlot[] = []
+  if (assistantProjection !== null) {
+    const remotePlatformSlotsPromise = fetchPlatformSlotsFromMasterDetailed(ctx)
+    try {
+      const envSlot = buildEnvSlot(ctx)
+      if (envSlot) slots.push(envSlot)
+    } catch {
+      /* 探针异常不能拖垮系统提示构建 */
+    }
+    slots.push({ name: 'SOUL', content: assistantProjection.systemPrompt })
+    const [remoteResult, memoryParts] = await Promise.all([
+      remotePlatformSlotsPromise,
+      buildMemorySlotParts(ctx),
+    ])
+    const policy = effectivePromptPrivacy(
+      ctx.promptPolicy ?? remoteResult?.promptPolicy ?? DEFAULT_PROMPT_PRIVACY,
+      ctx.sessionId,
+    )
+    ctx = { ...ctx, promptPolicy: policy }
+    const user = await buildUserSlot(ctx)
+    if (user) slots.push(user)
+    slots.push({
+      name: 'MEMORY',
+      content: memoryParts.index
+        ? `${memoryParts.instructions}\n\n${memoryParts.index}`
+        : memoryParts.instructions,
+    })
+    return finalizePromptSlotsResult({
+      ctx,
+      slots,
+      agentsParts: { header: '', dynamic: [], tips: [] },
+      memoryParts,
+      policy,
+      intelligentUi: false,
+      contextStartedAt,
+    })
+  }
+
   let resolved = ctx.projectContext
   if (resolved === undefined && isProjectContextEnabled()) {
     resolved = await resolveTurnProjectContext({
@@ -2428,95 +2609,14 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   const repo = buildRepoSlot(ctx)
   if (repo) slots.push(repo)
 
-  const ordered =
-    ctx.cacheLayout === 'static-first'
-      ? staticFirstSlots(slots, agentsParts, memoryParts)
-      : { slots, staticCount: -1 }
-  const sanitizeMcpClaims = createMcpClaimSanitizer(ctx.availableMcpTools)
-  const sanitizedSlots = ordered.slots.map((slot) => ({
-    ...slot,
-    content: sanitizeMcpClaims(slot.content),
-  }))
-  const agentsStaticSanitized = sanitizeMcpClaims([agentsParts.header, ...agentsParts.tips].join('\n'))
-  const agentsStaticSha256 = createHash('sha256').update(agentsStaticSanitized, 'utf8').digest('hex')
-  const maxTotalBytes =
-    typeof ctx.maxTotalBytes === 'number' && Number.isSafeInteger(ctx.maxTotalBytes) && ctx.maxTotalBytes > 0
-      ? ctx.maxTotalBytes
-      : PROMPT_TOTAL_MAX_BYTES
-  const initialContent =
-    ordered.staticCount < 0
-      ? sanitizedSlots.map((s) => s.content).join(SEPARATOR)
-      : [
-          ...sanitizedSlots.slice(0, ordered.staticCount).map((s) => s.content),
-          PROMPT_SESSION_CONTEXT_MARKER,
-          ...sanitizedSlots.slice(ordered.staticCount).map((s) => s.content),
-        ].join(SEPARATOR)
-  const beforeBudgetBytes = Buffer.byteLength(initialContent, 'utf8')
-  const budgeted =
-    beforeBudgetBytes <= maxTotalBytes
-      ? { slots: sanitizedSlots, staticCount: ordered.staticCount, degradedSteps: [] as string[] }
-      : enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
-  const effectiveSlots = budgeted.slots
-  let content =
-    budgeted.degradedSteps.length === 0
-      ? initialContent
-      : budgeted.staticCount < 0
-        ? effectiveSlots.map((s) => s.content).join(SEPARATOR)
-        : [
-            ...effectiveSlots.slice(0, budgeted.staticCount).map((s) => s.content),
-            PROMPT_SESSION_CONTEXT_MARKER,
-            ...effectiveSlots.slice(budgeted.staticCount).map((s) => s.content),
-          ].join(SEPARATOR)
-  if (budgeted.degradedSteps.length > 0) {
-    slotsLog.warn('prompt_total_budget_degraded', {
-      agentId: ctx.agentId,
-      sessionKey: ctx.sessionKey,
-      beforeBytes: beforeBudgetBytes,
-      afterBytes: Buffer.byteLength(content, 'utf8'),
-      maxTotalBytes,
-      steps: budgeted.degradedSteps,
-    })
-  }
-  if (resolvePromptUserRole(ctx) === 'admin') {
-    content = stripBaselineRestrictions(content)
-  }
-  const metrics = effectiveSlots.map((slot) => promptContentMetrics.get(slot.content))
-  const applied: PromptSlotApplied[] = await Promise.all(effectiveSlots.map(async (s, index) => {
-    const metric = metrics[index]!
-    const base: PromptSlotApplied = {
-      name: s.name,
-      bytes: metric.bytes,
-      sha256: await metric.sha256,
-    }
-    // Mutable turn metadata is never retained in the content-only cache.
-    if ((s as ModelHintSlot).canonicalId !== undefined) {
-      base.meta = { model_id: (s as ModelHintSlot).canonicalId }
-    }
-    if (s.name === 'AGENTS') {
-      base.meta = { ...(base.meta ?? {}), static_sha256: agentsStaticSha256 }
-    }
-    return base
-  }))
-  const contentMetrics = promptContentMetrics.get(content)
-  const slotTokensEstimate = Object.fromEntries(
-    ['ENV', 'SOUL', 'USER', 'PROJECT', 'INTELLIGENT_UI', 'AGENTS', 'AGENTS_DYNAMIC', 'SKILLS',
-      'SKILLS_LITERATURE', 'MEMORY', 'MEMORY_INDEX', 'PROJECT_MEMORY', 'TOOLS', 'MODEL_HINT', 'RESEARCH', 'REPO']
-      .map(name => [name, effectiveSlots.reduce((sum, slot, index) =>
-        sum + (slot.name === name ? metrics[index]!.tokensEstimate : 0), 0)]),
-  )
-  promptTimingLog.info('prompt_context_timing', {
-    sessionKey: ctx.sessionKey, elapsedMs: performance.now() - contextStartedAt,
-    tokensEstimate: contentMetrics.tokensEstimate, slotTokensEstimate,
-  })
-  return {
-    content,
-    contentSha256: await contentMetrics.sha256,
-    applied,
+  return finalizePromptSlotsResult({
+    ctx,
+    slots,
+    agentsParts,
+    memoryParts,
+    policy,
     intelligentUi,
-    promptPolicyFingerprint: promptPrivacyFingerprint(policy, ctx.sessionId),
-    frozenProjectContext:
-      frozenProjectContext && frozenProjectContext.bound
-        ? frozenProjectDigests(frozenProjectContext)
-        : undefined,
-  }
+    frozenProjectContext,
+    contextStartedAt,
+  })
 }

@@ -17,6 +17,7 @@ import {
 import { paths } from '@openclaude/storage'
 import { _sanitizeThreadId, copyImagePathsToPublicDir } from './codexShared.js'
 import { buildHermeticDenial, isHermeticExecutionMethod } from './codexHermeticPolicy.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
 import type { CollabAgentPolicy } from './engineAdapter.js'
 import {
@@ -143,6 +144,9 @@ export function buildServerRequestAutoApproval(
   method: string,
   params: unknown,
 ): unknown | null {
+  if (isRegisteredAssistantOrchestrator(this.opts.sessionKey)) {
+    return null
+  }
   switch (method) {
     case 'item/commandExecution/requestApproval':
       return { decision: 'acceptForSession' }
@@ -338,6 +342,22 @@ export function handleLine(this: CodexNotificationHost, line: string): void {
       const denial = buildHermeticDenial(msg.method)
       if (denial) {
         this.attemptHadToolOrPermission = true
+        this.writeRaw(jsonRpcResult(msg.id, denial))
+        return
+      }
+    }
+    if (
+      isRegisteredAssistantOrchestrator(this.opts.sessionKey) &&
+      msg.method !== 'item/tool/requestUserInput' &&
+      isHermeticExecutionMethod(msg.method)
+    ) {
+      const denial = buildHermeticDenial(msg.method)
+      if (denial) {
+        this.attemptHadToolOrPermission = true
+        log.info('codex app-server assistant orchestrator reverse-RPC denied', {
+          sessionKey: this.opts.sessionKey,
+          method: msg.method,
+        })
         this.writeRaw(jsonRpcResult(msg.id, denial))
         return
       }

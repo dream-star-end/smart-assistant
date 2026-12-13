@@ -1,107 +1,281 @@
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { setAssistantOrchestratorMode } from '../lib/assistantMode'
+import { isAssistantPrimarySessionId } from '@openclaude/protocol/browser'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ASSISTANT_RETURN_TARGET_DRAFT,
+  clearAssistantReturnTarget,
+  ensureAssistantPrimarySession,
+  readAssistantReturnTarget,
+  writeAssistantReturnTarget,
+} from '../lib/assistantMode'
 import type { AuthSession } from '../lib/types'
-import type { UseChatSocket } from './useChatSocket'
 
-export function useAssistantSession({
-  enabled, setEnabled, auth, activeId, draftSessionId, agentId, sockRef, selectSession, draftAllowed,
-}: {
+export type UseAssistantSessionOptions = {
   enabled: boolean
+  /** 用户持久偏好是否处于助理模式（工单详情等临时覆盖层打开时仍为 true，防止误清理状态）。 */
+  preferred?: boolean
   setEnabled: (enabled: boolean) => void
   auth: AuthSession | null
+  userId?: string | null
   activeId?: string
-  draftSessionId: string
-  agentId: string
-  sockRef: RefObject<Pick<UseChatSocket, 'ensureServerSession'> | null>
+  sessions?: readonly { id: string }[]
+  serverListSettled?: boolean
   selectSession: (id: string) => void
-  draftAllowed: boolean
-}) {
+  newSession?: () => void
+  ensureAllowed?: boolean
+}
+
+type ConfirmedPrimary = {
+  owner: { auth: AuthSession; epoch?: number; userId: string | null }
+  sessionId: string
+  agentId: string
+  title: string
+}
+
+export function useAssistantSession({
+  enabled,
+  preferred,
+  setEnabled,
+  auth,
+  userId,
+  activeId,
+  sessions,
+  serverListSettled,
+  selectSession,
+  newSession,
+  ensureAllowed = true,
+}: UseAssistantSessionOptions) {
+  const activePreferred = preferred ?? enabled
   const epoch = auth?.snapshot().epoch
-  const sessionId = activeId ?? (draftAllowed ? draftSessionId : undefined)
-  const retry = useRef<(() => void) | null>(null)
-  const owner = useMemo(() => enabled && auth && sessionId ? { auth, epoch, sessionId } : null,
-    [enabled, auth, epoch, sessionId])
-  const previous = useRef<{ auth: AuthSession; epoch?: number; id?: string } | null>(null)
-  const [confirmed, setConfirmed] = useState<typeof owner>(null)
+  const normalizedUserId = userId?.trim() || null
+  const owner = useMemo(
+    () => (activePreferred && auth && ensureAllowed ? { auth, epoch, userId: normalizedUserId } : null),
+    [activePreferred, auth, epoch, normalizedUserId, ensureAllowed],
+  )
+  const retryRef = useRef<(() => void) | null>(null)
+  const previousRef = useRef<{
+    auth: AuthSession
+    epoch?: number
+    userId: string | null
+    target: string
+  } | null>(null)
+  const [confirmed, setConfirmed] = useState<ConfirmedPrimary | null>(null)
   const [failed, setFailed] = useState(false)
   const serial = useRef(Promise.resolve())
-  const [closing, setClosing] = useState<Promise<void> | null>(null)
 
+  const latestRef = useRef({
+    activeId,
+    auth,
+    epoch,
+    userId: normalizedUserId,
+    sessions,
+    serverListSettled,
+    selectSession,
+    newSession,
+    setEnabled,
+  })
+  latestRef.current = {
+    activeId,
+    auth,
+    epoch,
+    userId: normalizedUserId,
+    sessions,
+    serverListSettled,
+    selectSession,
+    newSession,
+    setEnabled,
+  }
+
+  // Keep returnTarget per account; never clear while temporarily covered by a non-chat view (preferred=true).
+  // Cross-tab exit / gate disable (P1-8): if assistant mode turns off while viewing hidden web-assistant-*,
+  // restore the saved returnTarget or open a clean draft session so the user is never stranded.
   useEffect(() => {
-    if (!enabled || !auth) previous.current = null
-    else if (previous.current?.auth !== auth || previous.current.epoch !== epoch) {
-      previous.current = { auth, epoch, id: activeId }
+    if (!activePreferred || !auth) {
+      const cur = latestRef.current
+      if (cur.activeId && isAssistantPrimarySessionId(cur.activeId)) {
+        const prior = previousRef.current
+        const samePrior =
+          prior && prior.auth === cur.auth && prior.epoch === cur.epoch && prior.userId === cur.userId
+            ? prior.target
+            : null
+        const savedTarget = samePrior ?? readAssistantReturnTarget(cur.userId)
+        previousRef.current = null
+        clearAssistantReturnTarget(cur.userId)
+        if (
+          savedTarget &&
+          savedTarget !== ASSISTANT_RETURN_TARGET_DRAFT &&
+          !isAssistantPrimarySessionId(savedTarget)
+        ) {
+          const hasList = cur.sessions !== undefined
+          const exists =
+            !hasList || cur.sessions!.some((s) => s.id === savedTarget) || cur.serverListSettled === false
+          if (exists) {
+            if (savedTarget !== cur.activeId) cur.selectSession(savedTarget)
+            return
+          }
+        }
+        if (cur.newSession) {
+          cur.newSession()
+        }
+        return
+      }
+      previousRef.current = null
+      return
     }
-  }, [enabled, auth, epoch, activeId])
+    const prev = previousRef.current
+    if (prev && prev.auth === auth && prev.epoch === epoch && prev.userId === normalizedUserId) return
+    const persisted = readAssistantReturnTarget(normalizedUserId)
+    const fallbackTarget =
+      persisted ??
+      (activeId && !isAssistantPrimarySessionId(activeId) ? activeId : ASSISTANT_RETURN_TARGET_DRAFT)
+    previousRef.current = { auth, epoch, userId: normalizedUserId, target: fallbackTarget }
+    if (!persisted && fallbackTarget !== ASSISTANT_RETURN_TARGET_DRAFT) {
+      writeAssistantReturnTarget(fallbackTarget, normalizedUserId)
+    }
+  }, [activePreferred, auth, epoch, normalizedUserId, activeId])
 
-  // Keep the same identity through the first send: the socket promotes this exact draft ID.
-  const draft = useRef({ activeId, agentId })
-  draft.current = { activeId, agentId }
   useEffect(() => {
     setConfirmed(null)
     setFailed(false)
     if (!owner) return
     let live = true
-    let started = false
-    const sameAccount = () => owner.auth.snapshot().epoch === owner.epoch
+    const sameAccount = () =>
+      owner.auth.snapshot().epoch === owner.epoch && latestRef.current.userId === owner.userId
     const activate = async () => {
       if (!live || !sameAccount()) return
-      if (!draft.current.activeId) {
-        const created = await sockRef.current?.ensureServerSession(owner.sessionId, draft.current.agentId, '新对话')
-        if (!live || !sameAccount()) return
-        if (!created) throw new Error('Session unavailable')
-      }
-      started = true
-      const result = await setAssistantOrchestratorMode(owner.auth, owner.sessionId, true)
+      const result = await ensureAssistantPrimarySession(owner.auth)
       if (!live || !sameAccount()) return
-      if (!result.ok || result.sessionId !== owner.sessionId || !result.enabled || result.mode !== 'assistant_orchestrator') {
-        throw new Error('Mode unavailable')
+      if (
+        !result.ok ||
+        !isAssistantPrimarySessionId(result.sessionId) ||
+        result.mode !== 'assistant_orchestrator'
+      ) {
+        throw new Error('Assistant primary session unavailable')
       }
-      setConfirmed(owner)
+      setConfirmed({
+        owner,
+        sessionId: result.sessionId,
+        agentId: result.agentId,
+        title: result.title,
+      })
+      if (latestRef.current.activeId !== result.sessionId) {
+        latestRef.current.selectSession(result.sessionId)
+      }
     }
-    // Never allow a late enable to undo a subsequent exit or session switch.
     const schedule = () => {
-      retry.current = null
+      retryRef.current = null
       setFailed(false)
       serial.current = serial.current.then(activate).catch(() => {
         if (!live || !sameAccount()) return
-        retry.current = schedule
+        retryRef.current = schedule
         setFailed(true)
       })
     }
     schedule()
     return () => {
       live = false
-      retry.current = null
-      if (!started || !sameAccount()) return
-      const close = serial.current.then(async () => {
-        if (sameAccount()) await setAssistantOrchestratorMode(owner.auth, owner.sessionId, false)
-      }).catch(() => {})
-      serial.current = close
-      setClosing(close)
-      void close.then(() => setClosing(pending => pending === close ? null : pending))
+      retryRef.current = null
     }
-  }, [owner, sockRef])
+  }, [owner])
 
-  const ready = enabled ? Boolean(owner && owner === confirmed) : !closing && !confirmed
-  const fence = useRef({ enabled, owner, ready })
-  fence.current = { enabled, owner, ready }
-  const canSend = useCallback((id: string) => {
-    const now = fence.current
-    return now.enabled === enabled && now.owner === owner && now.ready &&
-      (!enabled || (owner?.sessionId === id && owner.auth.snapshot().epoch === owner.epoch))
-  }, [owner, enabled])
+  // If chat surface re-appears while assistant primary session is already confirmed, keep it selected.
+  useEffect(() => {
+    if (!enabled || !owner || !confirmed || confirmed.owner !== owner) return
+    if (activeId !== confirmed.sessionId) {
+      latestRef.current.selectSession(confirmed.sessionId)
+    }
+  }, [enabled, owner, confirmed, activeId])
+
+  const primarySessionId = owner && confirmed?.owner === owner ? confirmed.sessionId : undefined
+  const ready = enabled ? Boolean(primarySessionId && activeId === primarySessionId) : true
+
+  const fence = useRef({ enabled, owner, confirmed, ready })
+  fence.current = { enabled, owner, confirmed, ready }
+
+  const canSend = useCallback(
+    (id: string) => {
+      const now = fence.current
+      if (now.enabled !== enabled || now.owner !== owner || !now.ready) return false
+      if (!enabled) return !isAssistantPrimarySessionId(id)
+      return Boolean(
+        now.confirmed &&
+          now.confirmed.owner === owner &&
+          id === now.confirmed.sessionId &&
+          isAssistantPrimarySessionId(id) &&
+          owner?.auth.snapshot().epoch === owner.epoch &&
+          latestRef.current.userId === owner.userId,
+      )
+    },
+    [owner, enabled],
+  )
+
+  const enter = useCallback(() => {
+    const cur = latestRef.current
+    if (cur.auth && (!cur.activeId || !isAssistantPrimarySessionId(cur.activeId))) {
+      const target = cur.activeId ?? ASSISTANT_RETURN_TARGET_DRAFT
+      previousRef.current = {
+        auth: cur.auth,
+        epoch: cur.epoch,
+        userId: cur.userId,
+        target,
+      }
+      writeAssistantReturnTarget(target, cur.userId)
+    }
+    cur.setEnabled(true)
+  }, [])
+
+  const exit = useCallback((drilldownId?: string) => {
+    // Never kick the user out of assistant mode into the hidden assistant primary session.
+    if (drilldownId && isAssistantPrimarySessionId(drilldownId)) {
+      return
+    }
+    const cur = latestRef.current
+    const prior = previousRef.current
+    const samePrior =
+      prior && prior.auth === cur.auth && prior.epoch === cur.epoch && prior.userId === cur.userId
+        ? prior.target
+        : null
+    const savedTarget = samePrior ?? readAssistantReturnTarget(cur.userId)
+    previousRef.current = null
+    clearAssistantReturnTarget(cur.userId)
+    cur.setEnabled(false)
+
+    if (drilldownId) {
+      if (drilldownId !== cur.activeId) cur.selectSession(drilldownId)
+      return
+    }
+
+    if (
+      savedTarget &&
+      savedTarget !== ASSISTANT_RETURN_TARGET_DRAFT &&
+      !isAssistantPrimarySessionId(savedTarget)
+    ) {
+      const hasList = cur.sessions !== undefined
+      const exists = !hasList || cur.sessions!.some((s) => s.id === savedTarget) || cur.serverListSettled === false
+      if (exists) {
+        if (savedTarget !== cur.activeId) cur.selectSession(savedTarget)
+        return
+      }
+    }
+
+    if (cur.newSession) {
+      cur.newSession()
+    }
+  }, [])
+
+  const retry = useCallback(() => {
+    retryRef.current?.()
+  }, [])
 
   return {
-    enabled, ready, failed, canSend,
-    retry: () => retry.current?.(),
-    enter: () => setEnabled(true),
-    exit: (target?: string) => {
-      const prior = previous.current
-      const id = target ?? (prior && prior.auth === auth && prior.epoch === epoch ? prior.id : undefined)
-      setEnabled(false)
-      if (id && id !== activeId) selectSession(id)
-    },
+    enabled,
+    preferred: activePreferred,
+    ready,
+    failed,
+    primarySessionId,
+    canSend,
+    retry,
+    enter,
+    exit,
   }
 }
 

@@ -145,6 +145,7 @@ export interface PromptFreezeInputs {
   skillEval?: unknown
   intelligentUi: unknown
   promptPolicyFingerprint?: string
+  assistantOrchestrator?: boolean
 }
 
 function sha256(text: string): string {
@@ -195,6 +196,7 @@ export function promptFreezeInputsKey(inputs: PromptFreezeInputs): string {
       canonicalizeForKey(inputs.skillEval),
       canonicalizeForKey(inputs.intelligentUi),
       inputs.promptPolicyFingerprint ?? null,
+      ...(inputs.assistantOrchestrator ? ['assistant_orchestrator'] : []),
     ]),
   )
 }

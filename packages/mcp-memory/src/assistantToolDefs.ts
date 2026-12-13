@@ -45,6 +45,11 @@ export const ASSISTANT_MCP_TOOLS = [
           type: 'string',
           description: '可选：幂等操作键（如 op-...）；同键重试不重复派活。',
         },
+        confirmed: {
+          type: 'boolean',
+          description:
+            '可选：是否已获得用户对高危操作的明确确认（默认 false；仅当网关返回 requiresConfirmation=true 并经用户明确同意后才传 true）。',
+        },
       },
       required: ['goal'],
     },

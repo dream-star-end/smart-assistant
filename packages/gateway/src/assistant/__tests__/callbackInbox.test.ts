@@ -5,16 +5,30 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { AssistantCallbackInbox, OperationConflict } from '../callbackInbox.js'
 import { AssistantCallbackDelivery } from '../callbackDelivery.js'
-import { injectSendToAgentCallback, type DelegateCallbacksHost } from '../../delegateCallbacks.js'
+import {
+  _deliverInterruptedSendToAgentIntent,
+  injectSendToAgentCallback,
+  type DelegateCallbacksHost,
+  type InjectSendToAgentCallbackArgs,
+} from '../../delegateCallbacks.js'
+import { _ensureEngineNotifier, type GatewayLifecycleHost } from '../../gatewayLifecycle.js'
+import type { DelegateJobSnapshot } from '../../delegateJobs.js'
+import type { GatewayRouteBuilderHost } from '../../contracts/gatewayHostPort.js'
 import { DecisionRouter } from '../decisionRouter.js'
 import { disableAssistantOrchestratorSession, enableAssistantOrchestratorSession } from '../orchestratorGuard.js'
+import {
+  buildAssistantRoutesIo,
+  ORPHAN_OPERATION_TIMEOUT_MS,
+  reconcileDelegateTerminal,
+  reconcileOrphanOperations,
+} from '../runtime.js'
 
 const key = 'agent:main:webchat:dm:web-parent'
 const op = { operationId: 'op', userId: 'u', requestHash: 'sha', jobId: 'j', agentId: 'agent', status: 'running' } as const
 const callback = { userId: 'u', originSessionKey: key, jobId: 'j', terminalVersion: 1,
   notifyPolicy: 'immediate', payload: { output: 'result' } } as const
 
-test('SQLite restart preserves exact receipt, rejects same-key cross-user/parameter reuse and duplicate terminals', () => {
+test('SQLite restart preserves exact receipt, primary session, rejects same-key cross-user/parameter reuse and duplicate terminals', () => {
   const home = mkdtempSync(join(tmpdir(), 'assistant-inbox-'))
   const path = join(home, 'inbox.db')
   let inbox = new AssistantCallbackInbox(path)
@@ -22,6 +36,7 @@ test('SQLite restart preserves exact receipt, rejects same-key cross-user/parame
     assert.equal(inbox.upsertOperation(op).reused, false)
     assert.equal(inbox.enqueueCallback(callback).reused, false)
     inbox.setMode('u', key, true)
+    inbox.setPrimarySession({ userId: 'u', sessionId: 'web-assistant-1', agentId: 'main', title: '个人助理' })
     inbox.close()
     inbox = new AssistantCallbackInbox(path)
     const replay = inbox.upsertOperation({ ...op, jobId: 'other' })
@@ -30,6 +45,7 @@ test('SQLite restart preserves exact receipt, rejects same-key cross-user/parame
     assert.throws(() => inbox.upsertOperation({ ...op, requestHash: 'different' }), OperationConflict)
     assert.throws(() => inbox.upsertOperation({ ...op, userId: 'another' }), OperationConflict)
     assert.deepEqual(inbox.modes(), [{ sessionKey: key, userId: 'u' }])
+    assert.equal(inbox.getPrimarySession('u')?.sessionId, 'web-assistant-1')
     const duplicate = inbox.enqueueCallback({ ...callback, payload: { output: 'overwrite' } })
     assert.equal(duplicate.reused, true)
     assert.equal(duplicate.item.payload.output, 'result')
@@ -40,37 +56,59 @@ test('SQLite restart preserves exact receipt, rejects same-key cross-user/parame
   }
 })
 
-test('bounded atomic batches isolate owners and sessions, ack is idempotent and distinct from read', () => {
+test('bounded atomic batches isolate owners and sessions; markRead covers pending & delivered; markAllRead clears all', () => {
   const inbox = new AssistantCallbackInbox(':memory:')
   try {
-    for (const row of [callback, { ...callback, terminalVersion: 2 }, { ...callback, userId: 'other' },
-      { ...callback, originSessionKey: 'different' }]) assert.equal(inbox.enqueueCallback(row).reused, false)
+    for (const row of [
+      callback,
+      { ...callback, terminalVersion: 2 },
+      { ...callback, userId: 'other' },
+      { ...callback, originSessionKey: 'different', jobId: 'j-pending' },
+      { ...callback, jobId: 'j-quiet', notifyPolicy: 'quiet_pill' as const },
+    ]) assert.equal(inbox.enqueueCallback(row).reused, false)
     const first = inbox.drainCoalescedBatch('u', key, 1)
     assert.equal(first[0].terminalVersion, 1)
     assert.equal(inbox.markDelivered(first[0].id), 0)
-    assert.equal(inbox.countUnread('u'), 3)
-    assert.equal(inbox.drainCoalescedBatch('u', key).length, 1)
+    assert.equal(inbox.countUnread('u'), 4)
+    assert.equal(inbox.listUnreadCompleted('u').length, 4)
+    assert.equal(inbox.drainCoalescedBatch('u', key).length, 2)
     assert.equal(inbox.drainCoalescedBatch('u', key).length, 0)
+    // markRead covers both delivered (j) and pending (j-pending)
     assert.equal(inbox.markRead('u', 'j'), 2)
+    assert.equal(inbox.markRead('u', 'j-pending'), 1)
     assert.equal(inbox.countUnread('u'), 1)
+    assert.equal(inbox.markAllRead('u'), 1)
+    assert.equal(inbox.countUnread('u'), 0)
+    assert.equal(inbox.listUnreadCompleted('u').length, 0)
     assert.equal(inbox.peekPending('other').length, 1)
-    assert.equal(inbox.listRecentItems('u').length, 3)
+    assert.equal(inbox.listRecentItems('u').length, 4)
   } finally { inbox.close() }
 })
 
-test('real callback entry persists before synthetic lock; quiet and busy do not inject; idle ack suppresses replay', async () => {
+test('layered delivery: immediate replays after busy, quiet_pill stays pending without injecting, digest coalesces batch', async () => {
   const inbox = new AssistantCallbackInbox(':memory:')
   const parent = { _activeClientTurnCount: 1 }
-  const delivery = new AssistantCallbackDelivery(inbox, () => parent, async () => ({ kind: 'injected' }), error => { throw error })
+  const replayed: InjectSendToAgentCallbackArgs[] = []
+  const delivery = new AssistantCallbackDelivery(
+    inbox,
+    () => parent,
+    async args => {
+      replayed.push(args)
+      return { kind: 'injected' }
+    },
+    error => { throw error },
+    { digestWindowMs: 40, immediateRetryDelayMs: 25, busyRetryDelayMs: 30 },
+  )
   enableAssistantOrchestratorSession(key)
   const args = { jobId: 'j', agentId: 'agent', userId: 'u', parentSessionKey: key, goal: 'task', output: 'done' }
   let attempts = 0
   const fixture: Partial<DelegateCallbacksHost> = {
-    assistantRoutesIo: { delivery },
+    assistantRoutesIo: { delivery, inbox },
     _acquireSyntheticTurnBarrier: async () => { throw Error('must not contend for parent') },
   }
   const host = fixture as DelegateCallbacksHost
   try {
+    // 1. immediate while parent busy: persists to inbox, does not touch barrier
     assert.equal((await injectSendToAgentCallback.call(host, args)).kind, 'injected')
     assert.equal(inbox.peekPending('u').length, 1)
     parent._activeClientTurnCount = 0
@@ -82,16 +120,385 @@ test('real callback entry persists before synthetic lock; quiet and busy do not 
     await delivery.accept(args, key, inject)
     await delivery.accept(args, key, inject)
     assert.equal(attempts, 1)
-    const decision = await new DecisionRouter().route({ goal: 'task', notifyPolicy: 'quiet_pill' })
-    inbox.upsertOperation({ ...op, jobId: 'quiet', routeDecision: decision })
-    assert.equal((await injectSendToAgentCallback.call(host, { ...args, jobId: 'quiet' })).kind, 'injected')
+
+    // 2. quiet_pill: stays pending, never triggers chat replay
+    const quietDecision = await new DecisionRouter().route({ goal: 'quiet task', notifyPolicy: 'quiet_pill' })
+    inbox.upsertOperation({ ...op, operationId: 'op-q', jobId: 'quiet', routeDecision: quietDecision })
+    assert.equal((await injectSendToAgentCallback.call(host, { ...args, jobId: 'quiet', goal: 'quiet task' })).kind, 'injected')
     assert.equal(inbox.peekPending('u')[0].notifyPolicy, 'quiet_pill')
-    delivery.acknowledgeQuiet(inbox.listRecentItems('u'))
+    assert.equal(replayed.length, 0)
+
+    // 3. digest: batches multiple callbacks within windowMs into a single merged replay and marks all delivered
+    const digestDecision = await new DecisionRouter().route({ goal: 'd1', notifyPolicy: 'digest' })
+    inbox.upsertOperation({ ...op, operationId: 'op-d1', jobId: 'digest-1', routeDecision: digestDecision })
+    inbox.upsertOperation({ ...op, operationId: 'op-d2', jobId: 'digest-2', routeDecision: digestDecision })
+    await injectSendToAgentCallback.call(host, { ...args, jobId: 'digest-1', agentId: 'research-assistant', goal: '调研 A', output: '结论 A' })
+    await injectSendToAgentCallback.call(host, { ...args, jobId: 'digest-2', agentId: 'coding-assistant', goal: '修复 B', output: '结论 B' })
+    // Not delivered immediately
+    assert.equal(replayed.length, 0)
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(replayed.length, 1)
+    assert.equal(replayed[0].bypassAssistantInbox, true)
+    assert.match(replayed[0].output ?? '', /2 项/)
+    assert.match(replayed[0].output ?? '', /调研 A/)
+    assert.match(replayed[0].output ?? '', /修复 B/)
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'digest').length, 0)
+    // quiet_pill item is STILL pending until explicit markRead
+    assert.equal(inbox.peekPending('u').length, 1)
+    assert.equal(inbox.peekPending('u')[0].jobId, 'quiet')
+    assert.equal(inbox.markRead('u', 'quiet'), 1)
     assert.equal(inbox.peekPending('u').length, 0)
-    assert.equal(inbox.countUnread('u'), 2)
   } finally {
     delivery.stop()
     disableAssistantOrchestratorSession(key)
+    inbox.close()
+  }
+})
+
+test('gatewayLifecycle _ensureEngineNotifier blocks inlinePush bypass for assistant orchestrator sessions', async () => {
+  const prevSm = process.env.OC_DELEGATE_SM
+  const prevDurable = process.env.OC_DELEGATE_DURABLE
+  const prevNotifier = process.env.OC_DELEGATE_NOTIFIER
+  process.env.OC_DELEGATE_SM = '1'
+  process.env.OC_DELEGATE_DURABLE = '1'
+  process.env.OC_DELEGATE_NOTIFIER = '1'
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const delivery = new AssistantCallbackDelivery(inbox, () => undefined, async () => ({ kind: 'injected' }), error => { throw error })
+  enableAssistantOrchestratorSession(key)
+  let inlineWriteCalled = false
+  let injectedViaCallback = false
+  const lifecycleHost = {
+    _engineNotifier: undefined,
+    _delegateJobs: undefined,
+    sessions: {
+      getByKey: () => ({
+        userId: 'u',
+        runner: {
+          isRunning: true,
+          writeDelegateTerminal: async () => {
+            inlineWriteCalled = true
+            return { ok: true, processAlive: true }
+          },
+        },
+      }),
+    },
+    injectCronOriginFromTerminal: async () => ({ kind: 'injected' as const }),
+    injectSendToAgentCallback: async (cbArgs: InjectSendToAgentCallbackArgs) => {
+      injectedViaCallback = true
+      return delivery.accept(cbArgs, key, async () => ({ kind: 'injected' as const }))
+    },
+  } as unknown as GatewayLifecycleHost
+  try {
+    const notifier = _ensureEngineNotifier.call(lifecycleHost)
+    assert.ok(notifier)
+    const quietDecision = await new DecisionRouter().route({ goal: 'bg', notifyPolicy: 'quiet_pill' })
+    inbox.upsertOperation({ ...op, operationId: 'op-bypass', jobId: 'job-bypass', routeDecision: quietDecision })
+    const res = await notifier.notify({
+      jobId: 'job-bypass',
+      agentId: 'coding-assistant',
+      parentSessionKey: key,
+      parentEngine: 'ccb',
+      callback: 'origin-inject',
+      callbackEpoch: 1,
+      callbackOriginUserId: 'u',
+      parallelPolicy: 'each',
+      state: 'completed',
+      goal: 'bg',
+      resultRef: 'all good',
+      resultOk: true,
+      terminalCommittedAt: Date.now(),
+    })
+    assert.equal(res.ok, true)
+    assert.equal(inlineWriteCalled, false)
+    assert.equal(injectedViaCallback, true)
+    assert.equal(inbox.peekPending('u')[0]?.jobId, 'job-bypass')
+  } finally {
+    if (prevSm === undefined) Reflect.deleteProperty(process.env, 'OC_DELEGATE_SM')
+    else process.env.OC_DELEGATE_SM = prevSm
+    if (prevDurable === undefined) Reflect.deleteProperty(process.env, 'OC_DELEGATE_DURABLE')
+    else process.env.OC_DELEGATE_DURABLE = prevDurable
+    if (prevNotifier === undefined) Reflect.deleteProperty(process.env, 'OC_DELEGATE_NOTIFIER')
+    else process.env.OC_DELEGATE_NOTIFIER = prevNotifier
+    delivery.stop()
+    disableAssistantOrchestratorSession(key)
+    inbox.close()
+  }
+})
+
+test('terminal & orphan reconciliation updates assistant_operations and backfills inbox to prevent eternal spinner', () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  enableAssistantOrchestratorSession(key)
+  try {
+    inbox.setMode('u', key, true)
+    inbox.setPrimarySession({ userId: 'u', sessionId: 'web-parent', agentId: 'main', title: '个人助理' })
+    inbox.upsertOperation({
+      operationId: 'op-cutover', userId: 'u', requestHash: 'h1',
+      jobId: 'job-cutover', agentId: 'coding-assistant', status: 'running',
+    })
+    const cutoverSnap: DelegateJobSnapshot = {
+      id: 'job-cutover',
+      agentId: 'coding-assistant',
+      state: 'killed_by_cutover',
+      parentSessionKey: key,
+      callbackOriginSessionKey: key,
+      callbackOriginUserId: 'u',
+      fencingEpoch: 1,
+      attemptNo: 1,
+      checkpointKind: 'none',
+      callback: 'origin-inject',
+      callbackState: 'pending',
+      callbackEpoch: 1,
+      kind: 'delegate',
+      generation: 1,
+    }
+    assert.equal(reconcileDelegateTerminal(inbox, cutoverSnap, { goal: '部署任务' }), true)
+    assert.equal(inbox.byJob('job-cutover')?.status, 'failed')
+    assert.equal(inbox.hasCallbackForJob('u', 'job-cutover'), true)
+    const backfilled = inbox.peekPending('u')[0]
+    assert.match(String(backfilled.payload.error), /重启中断/)
+
+    // Real callback arriving later enriches a _reconciled pending entry
+    const enriched = inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-cutover', terminalVersion: 1,
+      notifyPolicy: 'immediate', payload: { goal: '部署任务', error: '详细错误原因' },
+    })
+    assert.equal(enriched.item.payload.error, '详细错误原因')
+
+    // Orphan operation not in liveJobIds and past timeout is auto-closed to failed
+    inbox.upsertOperation({
+      operationId: 'op-orphan', userId: 'u', requestHash: 'h2',
+      jobId: 'job-orphan', agentId: 'research-assistant', status: 'running',
+    })
+    inbox.upsertOperation({
+      operationId: 'op-live', userId: 'u', requestHash: 'h3',
+      jobId: 'job-live', agentId: 'research-assistant', status: 'running',
+    })
+    const now = Date.now()
+    // Too fresh -> not yet reaped
+    assert.equal(reconcileOrphanOperations(inbox, {
+      userId: 'u', liveJobIds: new Set(['job-live']), now: now + 1000, orphanTimeoutMs: 60_000,
+    }), 0)
+    assert.equal(inbox.byJob('job-orphan')?.status, 'running')
+
+    // Past timeout -> closed to failed + quiet_pill inbox entry
+    assert.equal(reconcileOrphanOperations(inbox, {
+      userId: 'u', liveJobIds: new Set(['job-live']), now: now + 120_000, orphanTimeoutMs: 60_000,
+    }), 1)
+    assert.equal(inbox.byJob('job-orphan')?.status, 'failed')
+    assert.equal(inbox.byJob('job-live')?.status, 'running')
+    assert.equal(inbox.hasCallbackForJob('u', 'job-orphan'), true)
+  } finally {
+    disableAssistantOrchestratorSession(key)
+    inbox.close()
+  }
+})
+
+test('P0-3: orphan reconciliation skips as-* send-async jobs after 2+ minutes, and runtime.send() closes as completed', async () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  enableAssistantOrchestratorSession(key)
+  try {
+    inbox.setMode('u', key, true)
+    inbox.setPrimarySession({ userId: 'u', sessionId: 'web-parent', agentId: 'main', title: '个人助理' })
+    inbox.upsertOperation({
+      operationId: 'op-send-async', userId: 'u', requestHash: 'h-as',
+      jobId: 'as-1234567890abcdef1234567890abcdef', agentId: 'main', status: 'queued',
+    })
+    inbox.upsertOperation({
+      operationId: 'op-dlg-orphan', userId: 'u', requestHash: 'h-dlg',
+      jobId: 'dlgjob-orphan', agentId: 'coding-assistant', status: 'running',
+    })
+    const future = Date.now() + ORPHAN_OPERATION_TIMEOUT_MS + 60_000
+    const count = reconcileOrphanOperations(inbox, {
+      userId: 'u',
+      liveJobIds: new Set(),
+      now: future,
+    })
+    assert.equal(count, 1)
+    // as-* must NOT be misclassified as failed or given a bogus error callback
+    assert.equal(inbox.byJob('as-1234567890abcdef1234567890abcdef')?.status, 'queued')
+    assert.equal(inbox.hasCallbackForJob('u', 'as-1234567890abcdef1234567890abcdef'), false)
+    // Real delegate orphan is still reaped
+    assert.equal(inbox.byJob('dlgjob-orphan')?.status, 'failed')
+    assert.equal(inbox.hasCallbackForJob('u', 'dlgjob-orphan'), true)
+  } finally {
+    disableAssistantOrchestratorSession(key)
+    inbox.close()
+  }
+
+  // Verify buildAssistantRoutesIo().send() resolves with status: 'completed'
+  const prevOriginUrl = process.env.OC_V3_CRON_ORIGIN_INJECT_URL
+  Reflect.deleteProperty(process.env, 'OC_V3_CRON_ORIGIN_INJECT_URL')
+  const gw = {
+    log: { warn() {} },
+    sessions: { getByKey: () => undefined, sessions: new Map() },
+  } as unknown as GatewayRouteBuilderHost
+  const io = buildAssistantRoutesIo(gw, {
+    dbPath: ':memory:',
+    router: Promise.resolve(new DecisionRouter({ enabled: false })),
+    port: () => undefined,
+    replay: async () => ({ kind: 'injected' }),
+    sendLocal: async () => ({ kind: 'injected' }),
+  })
+  try {
+    const receipt = await io.send('u', { sessionId: 'web-child', agentId: 'main' }, '继续处理', 'op-send-done')
+    assert.match(receipt.jobId, /^as-/)
+    assert.equal(receipt.status, 'completed')
+  } finally {
+    if (prevOriginUrl !== undefined) process.env.OC_V3_CRON_ORIGIN_INJECT_URL = prevOriginUrl
+    io.delivery?.stop()
+    io.inbox.close()
+  }
+})
+
+test('P1-1: terminal reconciliation and interrupted intent recovery nudge delivery for immediate/digest while keeping quiet_pill silent', async () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const replayed: InjectSendToAgentCallbackArgs[] = []
+  const delivery = new AssistantCallbackDelivery(
+    inbox,
+    () => ({ _activeClientTurnCount: 0, userId: 'u' }),
+    async args => {
+      replayed.push(args)
+      return { kind: 'injected' }
+    },
+    error => { throw error },
+    { digestWindowMs: 35, immediateRetryDelayMs: 20, busyRetryDelayMs: 25 },
+  )
+  enableAssistantOrchestratorSession(key)
+  try {
+    inbox.setMode('u', key, true)
+    const immDecision = await new DecisionRouter().route({ goal: 'imm', notifyPolicy: 'immediate' })
+    const digestDecision = await new DecisionRouter().route({ goal: 'dig', notifyPolicy: 'digest' })
+    const quietDecision = await new DecisionRouter().route({ goal: 'qui', notifyPolicy: 'quiet_pill' })
+
+    inbox.upsertOperation({ ...op, operationId: 'op-rec-imm', jobId: 'job-rec-imm', routeDecision: immDecision })
+    inbox.upsertOperation({ ...op, operationId: 'op-rec-dig', jobId: 'job-rec-dig', routeDecision: digestDecision })
+    inbox.upsertOperation({ ...op, operationId: 'op-rec-qui', jobId: 'job-rec-qui', routeDecision: quietDecision })
+
+    const makeSnap = (id: string, state: DelegateJobSnapshot['state']): DelegateJobSnapshot => ({
+      id,
+      agentId: 'coding-assistant',
+      state,
+      parentSessionKey: key,
+      callbackOriginSessionKey: key,
+      callbackOriginUserId: 'u',
+      fencingEpoch: 1,
+      attemptNo: 1,
+      checkpointKind: 'none',
+      callback: 'origin-inject',
+      callbackState: 'pending',
+      callbackEpoch: 1,
+      kind: 'delegate',
+      generation: 1,
+    })
+
+    // 1. reconcileDelegateTerminal wakes immediate & digest, keeps quiet_pill silent
+    assert.equal(reconcileDelegateTerminal(inbox, makeSnap('job-rec-imm', 'killed_by_cutover'), { goal: '任务A', delivery }), true)
+    assert.equal(reconcileDelegateTerminal(inbox, makeSnap('job-rec-dig', 'failed'), { goal: '任务B', delivery }), true)
+    assert.equal(reconcileDelegateTerminal(inbox, makeSnap('job-rec-qui', 'failed'), { goal: '任务C', delivery }), true)
+
+    await new Promise(resolve => setTimeout(resolve, 120))
+    const replayedIds = replayed.map(r => r.jobId)
+    assert.ok(replayedIds.includes('job-rec-imm'), 'immediate reconciled callback should be replayed via nudge')
+    assert.ok(replayedIds.includes('job-rec-dig'), 'digest reconciled callback should be replayed via nudge')
+    assert.ok(!replayedIds.includes('job-rec-qui'), 'quiet_pill must stay silent')
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'immediate').length, 0)
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'digest').length, 0)
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'quiet_pill').length, 1)
+
+    // 2. _deliverInterruptedSendToAgentIntent wakes delivery via nudge
+    inbox.upsertOperation({ ...op, operationId: 'op-int-imm', jobId: 'job-int-imm', routeDecision: immDecision })
+    inbox.upsertOperation({ ...op, operationId: 'op-int-qui', jobId: 'job-int-qui', routeDecision: quietDecision })
+    const host = {
+      assistantRoutesIo: { inbox, delivery },
+    } as unknown as DelegateCallbacksHost
+    await _deliverInterruptedSendToAgentIntent.call(host, {
+      v: 1,
+      jobId: 'job-int-imm',
+      agentId: 'coding-assistant',
+      originSessionKey: key,
+      userId: 'u',
+      goal: '重启中断任务',
+      createdAt: Date.now(),
+    })
+    await _deliverInterruptedSendToAgentIntent.call(host, {
+      v: 1,
+      jobId: 'job-int-qui',
+      agentId: 'coding-assistant',
+      originSessionKey: key,
+      userId: 'u',
+      goal: '静默中断任务',
+      createdAt: Date.now(),
+    })
+
+    // 3. reconcileOrphanOperations finding a terminal snapshot also wakes delivery via nudge
+    inbox.upsertOperation({ ...op, operationId: 'op-orph-term', jobId: 'job-orph-term', routeDecision: immDecision })
+    assert.equal(reconcileOrphanOperations(inbox, {
+      userId: 'u',
+      liveJobIds: new Set(),
+      lookupJob: id => (id === 'job-orph-term' ? makeSnap('job-orph-term', 'completed') : undefined),
+      delivery,
+    }), 1)
+
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.ok(replayed.some(r => r.jobId === 'job-int-imm'), 'interrupted immediate intent should be replayed via nudge')
+    assert.ok(replayed.some(r => r.jobId === 'job-orph-term'), 'orphan-reconciled terminal job should be replayed via nudge')
+    assert.ok(!replayed.some(r => r.jobId === 'job-int-qui'), 'interrupted quiet_pill intent must stay silent')
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'immediate').length, 0)
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'quiet_pill').length, 2)
+  } finally {
+    delivery.stop()
+    disableAssistantOrchestratorSession(key)
+    inbox.close()
+  }
+})
+
+test('Astra P1-4 & P1-5: markRead preserves pending digest delivery; terminal failure releases head-of-line queue', async () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const replayed: InjectSendToAgentCallbackArgs[] = []
+  const warned: unknown[] = []
+  const delivery = new AssistantCallbackDelivery(
+    inbox,
+    () => ({ _activeClientTurnCount: 0, userId: 'u' }),
+    async args => {
+      replayed.push(args)
+      if (args.jobId === 'job-poison') {
+        return { kind: 'permanent_failure', code: 'SESSION_GONE', message: 'gone' } as unknown as Awaited<
+          ReturnType<ConstructorParameters<typeof AssistantCallbackDelivery>[2]>
+        >
+      }
+      return { kind: 'injected' }
+    },
+    err => warned.push(err),
+    { digestWindowMs: 25, immediateRetryDelayMs: 10, failureRetryDelayMs: 10 },
+  )
+  try {
+    // P1-4: markRead clears unread badge without swallowing pending digest delivery
+    inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-dig-pending', terminalVersion: 1,
+      notifyPolicy: 'digest', payload: { agentId: 'research-assistant', goal: '调研', output: '完整结论' },
+    })
+    assert.equal(inbox.countUnread('u'), 1)
+    assert.equal(inbox.markRead('u', 'job-dig-pending'), 1)
+    assert.equal(inbox.countUnread('u'), 0)
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'digest').length, 1, 'pending digest must remain deliverable after markRead')
+
+    // P1-5: terminal failure on poison head-of-line item drops it and continues delivering next item
+    inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-poison', terminalVersion: 1,
+      notifyPolicy: 'immediate', payload: { agentId: 'main', goal: '坏消息', output: 'x' },
+    })
+    inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-good', terminalVersion: 1,
+      notifyPolicy: 'immediate', payload: { agentId: 'main', goal: '正常消息', output: 'ok' },
+    })
+    delivery.nudge('u', key, 'immediate')
+    delivery.nudge('u', key, 'digest')
+    await new Promise(resolve => setTimeout(resolve, 120))
+    assert.ok(replayed.some(r => r.jobId === 'job-good'), 'subsequent immediate item must not be blocked by poison head')
+    assert.ok(replayed.some(r => r.jobId === 'job-dig-pending'), 'digest marked read while pending must still deliver')
+    assert.ok(warned.length >= 1)
+  } finally {
+    delivery.stop()
     inbox.close()
   }
 })

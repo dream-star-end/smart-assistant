@@ -12,10 +12,11 @@
  * `../../mcp-memory/src/` specifier would break container precompile.
  */
 import { PLATFORM_MCP_TOOL_NAMES } from './promptSlots.js'
-import { isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
+import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 
 export type CcbMcpAvailabilityInput = {
   readOnly?: boolean
+  assistantOrchestrator?: boolean
   configuredTools: readonly string[]
   mcpLaunch: unknown | null
   skillEvalMode?: boolean
@@ -61,6 +62,9 @@ export const CCB_SKILL_EVAL_HIDDEN_PLATFORM_TOOLS = [
 const SKILL_TRAIN_HIDDEN_PLATFORM_TOOLS = ['skill_save', 'skill_delete'] as const
 
 export function projectCcbMcpAvailability(input: CcbMcpAvailabilityInput): string[] {
+  if (input.assistantOrchestrator) {
+    return input.mcpLaunch != null ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS].sort() : []
+  }
   const platform = new Set<string>()
   if (input.mcpLaunch != null) {
     for (const name of PLATFORM_MCP_TOOL_NAMES) platform.add(name)

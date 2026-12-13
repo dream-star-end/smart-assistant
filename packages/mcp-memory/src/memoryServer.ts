@@ -4,6 +4,7 @@
  */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { isAssistantOrchestratorMcpTool } from '@openclaude/protocol'
 import { syncMarketplaceHub } from '@openclaude/storage'
 import { resolveDelegateMcpBudgetMs } from './delegateCursorFastPath.js'
 import { describeDelegateTransportError, postJsonToGateway, readGatewayToken } from './gatewayClient.js'
@@ -114,7 +115,8 @@ async function handleListTools(s: McpMemorySession) {
   if (!isLocalCliToolEnabled(s.ctx.engineId)) {
     base = base.filter((t) => !isLocalCliToolName(t.name) || (s.ctx.advisorReadOnly && isAdvisorReadOnlyMcpTool(t.name)))
   }
-  if (isRemoteSwarmEnabled(s.ctx.env) && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
+  const assistantOrchestrator = s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1'
+  if (isRemoteSwarmEnabled(s.ctx.env) && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode && !assistantOrchestrator) {
     base = [...base, ...REMOTE_SWARM_TOOLS]
   }
   if (s.ctx.delegationDepth === 0 && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
@@ -133,9 +135,12 @@ async function handleListTools(s: McpMemorySession) {
     skillEvalMode: s.ctx.skillEvalMode,
     taskboardDisabled: s.ctx.env.OC_TASKBOARD_ENABLED === '0',
   })
+  const scopedTools = assistantOrchestrator
+    ? tools.filter((tool) => isAssistantOrchestratorMcpTool(tool.name))
+    : tools
   return {
     tools: s.ctx.advisorReadOnly
-      ? tools.map((tool) => ({
+      ? scopedTools.map((tool) => ({
           ...tool,
           annotations: {
             ...(tool as { annotations?: Record<string, unknown> }).annotations,
@@ -143,7 +148,7 @@ async function handleListTools(s: McpMemorySession) {
             destructiveHint: false,
           },
         }))
-      : tools,
+      : scopedTools,
   }
 }
 
@@ -161,6 +166,11 @@ async function handleCallTool(
     // gateway admission, billing, or local persistence can occur.
     if (s.ctx.advisorReadOnly && !isAdvisorReadOnlyMcpTool(name)) {
       return toolError(`advisor_read_only: tool "${name}" is unavailable this turn`)
+    }
+    if (s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1' && !isAssistantOrchestratorMcpTool(name)) {
+      return toolError(
+        `ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN: tool "${name}" is unavailable in assistant orchestrator mode`,
+      )
     }
     // Discovery filtering is not an authorization boundary: an MCP client can
     // still call a hidden tool by name. Reject before any gateway request,

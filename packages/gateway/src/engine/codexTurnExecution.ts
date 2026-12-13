@@ -29,6 +29,9 @@ import {
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 import type { AutomaticRetryState, CollabAgentPolicy } from './engineAdapter.js'
 import { rememberImageStderr } from './imageGenerationFailure.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
+
+const spawnedAssistantOrchestratorByHost = new WeakMap<CodexTurnExecutionHost, boolean>()
 
 const NATIVE_COMPACTION_TIMEOUT_MS = 15 * 60_000
 
@@ -170,6 +173,7 @@ export function buildTurnStartParams(
     serviceTier,
     mode: this.conversationMode,
     readOnly: this.advisorReadOnly,
+    assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
   })
 }
 
@@ -190,6 +194,7 @@ export async function startNewThread(
           this.advisorReadOnly,
           this.advisorReadOnlyConfig,
           this.opts.hermeticNoTools,
+          isRegisteredAssistantOrchestrator(this.opts.sessionKey),
         ),
   )) as { thread?: { id?: string } } | undefined
   const tid = res?.thread?.id
@@ -356,7 +361,12 @@ function createFirstDeltaObserver(
 // The runner consumes notifications, not the historical UI transcript. Keep
 // native context in Codex and avoid serializing/decoding it on every reattach.
 // The remote driver has its own RPC contract and version lifecycle.
-function resumeThread(host: CodexTurnExecutionHost, threadId: string, cwd: string) {
+function resumeThread(
+  host: CodexTurnExecutionHost,
+  threadId: string,
+  cwd: string,
+  assistantOrchestrator = false,
+) {
   const instructions = host.cachedOverrides?.instructionsContent
   return host.sendRequest('thread/resume', host.opts.remote
     ? host.remoteResumeParams(threadId)
@@ -364,7 +374,14 @@ function resumeThread(host: CodexTurnExecutionHost, threadId: string, cwd: strin
         ...(instructions !== undefined ? { baseInstructions: instructions } : {}),
         threadId,
         excludeTurns: true,
-        ...buildCodexThreadPolicyParams(cwd, host.opts.model, host.advisorReadOnly, host.advisorReadOnlyConfig),
+        ...buildCodexThreadPolicyParams(
+          cwd,
+          host.opts.model,
+          host.advisorReadOnly,
+          host.advisorReadOnlyConfig,
+          host.opts.hermeticNoTools,
+          assistantOrchestrator,
+        ),
       })
 }
 
@@ -409,10 +426,17 @@ export async function runTurn(
     max: AUTOMATIC_TURN_RETRY_LIMIT,
   }
   try {
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
+    const prevAssistantOrchestrator =
+      this.cachedOverrides !== null
+        ? Boolean(this.cachedOverrides.assistantOrchestrator)
+        : spawnedAssistantOrchestratorByHost.get(this)
     if (
       this.proc &&
       !this.proc.killed &&
       ((this.spawnedAdvisorReadOnly !== null && this.spawnedAdvisorReadOnly !== readOnly) ||
+        (prevAssistantOrchestrator !== undefined &&
+          prevAssistantOrchestrator !== assistantOrchestrator) ||
         (this.spawnedProviderSignature !== null &&
           this.spawnedProviderSignature !== this.codexRouteSignature()) ||
         (this._preheatedSignature !== null &&
@@ -437,6 +461,7 @@ export async function runTurn(
     }
     const reusedProcess = Boolean(this.proc && this.initialized && !this.staleProcGeneration)
     await this.ensureSpawned(repoSnap, effectiveCwd)
+    spawnedAssistantOrchestratorByHost.set(this, assistantOrchestrator)
     log.info('codex_turn_timing', {
       traceId: turnTraceId,
       threadId: this.threadId,
@@ -455,7 +480,7 @@ export async function runTurn(
         await this._startNewThread(effectiveCwd)
       } else {
         try {
-          await resumeThread(this, this.threadId, effectiveCwd)
+          await resumeThread(this, this.threadId, effectiveCwd, assistantOrchestrator)
         } catch (err) {
           if (!isMissingRolloutError(err)) throw err
           const staleThreadId = this.threadId
@@ -476,7 +501,7 @@ export async function runTurn(
             this.syncedPlatformGoalSignature = null
             this.syncedPlatformGoal = null
             try {
-              await resumeThread(this, fallback, effectiveCwd)
+              await resumeThread(this, fallback, effectiveCwd, assistantOrchestrator)
               this.emit('session_id', fallback)
               this.attached = true
             } catch (err2) {

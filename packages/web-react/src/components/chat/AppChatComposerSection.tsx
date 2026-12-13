@@ -485,7 +485,12 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         prefill={props.composerPrefill}
         lastUserText={props.lastUserText}
         prediction={props.inputPrediction}
-        draftKey={accountDraftKey(activeId ?? NEW_COMPOSER_DRAFT_KEY, props.user?.id)}
+        draftKey={accountDraftKey(
+          assistantMode
+            ? (props.assistant.primarySessionId ?? "assistant-primary")
+            : (activeId ?? NEW_COMPOSER_DRAFT_KEY),
+          props.user?.id,
+        )}
         replyTo={props.composerReplyTo}
         onCancelReply={() => props.setMessageReplyTarget(null)}
         repoSelection={demo ? null : props.repo.selection}

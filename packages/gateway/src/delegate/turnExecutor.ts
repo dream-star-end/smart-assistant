@@ -40,9 +40,12 @@ export function buildDelegateTaskPrompt(
   isReview: boolean,
   readOnly = false,
 ): string {
+  const swarmMatch = /^\/swarm(?:\s+([\s\S]*))?$/i.exec(goal.trimStart())
+  const swarmPrefix = swarmMatch ? '/swarm ' : ''
+  const cleanGoal = swarmMatch ? (swarmMatch[1]?.trim() || goal.trim()) : goal
   const base = context
-    ? `[委派任务]\n\n目标: ${goal}\n\n上下文:\n${context}\n\n请完成上述任务并返回结果摘要。`
-    : `[委派任务]\n\n目标: ${goal}\n\n请完成上述任务并返回结果摘要。`
+    ? `${swarmPrefix}[委派任务]\n\n目标: ${cleanGoal}\n\n上下文:\n${context}\n\n请完成上述任务并返回结果摘要。`
+    : `${swarmPrefix}[委派任务]\n\n目标: ${cleanGoal}\n\n请完成上述任务并返回结果摘要。`
   return isReview || readOnly ? base : base + ARTIFACT_DISCIPLINE_PREAMBLE
 }
 

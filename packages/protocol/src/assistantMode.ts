@@ -32,7 +32,6 @@ export type AssistantOrchestratorMcpToolName =
  */
 export const ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS = [
   ...ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
-  'send_to_agent',
   'create_reminder',
   'list_reminders',
   'update_reminder',
@@ -133,9 +132,14 @@ export interface AssistantInflightItem {
   readonly title: string
   readonly state: AssistantInflightItemState
   readonly liveHint: string
+  readonly phase?: string
   readonly needsUserReason?: string
   readonly routeSummary?: string
   readonly notifyPolicy?: AssistantNotifyPolicy
+  readonly unread?: boolean
+  readonly completedAt?: number
+  readonly resultSummary?: string
+  readonly riskAlert?: boolean
   readonly startedAt: number
   readonly updatedAt: number
 }
@@ -161,6 +165,7 @@ export interface AssistantDispatchRequest {
   readonly notifyPolicy?: AssistantNotifyPolicy
   readonly parentSessionId?: string
   readonly parentSessionKey?: string
+  readonly confirmed?: boolean
 }
 
 export interface AssistantDispatchResponse {
@@ -170,9 +175,31 @@ export interface AssistantDispatchResponse {
   readonly jobId: string
   readonly agentId: string
   readonly sessionKey?: string
-  readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user'
+  readonly execMode?: AssistantExecMode
+  readonly requiresConfirmation?: boolean
+  readonly confirmationReason?: string
   readonly routeDecision?: AssistantRouteDecision
   readonly message: string
+}
+
+export interface AssistantPrimarySessionResponse {
+  readonly ok: true
+  readonly sessionId: string
+  readonly agentId: string
+  readonly title: string
+  readonly mode: typeof ASSISTANT_ORCHESTRATOR_MODE
+  readonly created: boolean
+}
+
+export interface AssistantMarkReadRequest {
+  readonly jobId?: string
+  readonly all?: boolean
+}
+
+export interface AssistantMarkReadResponse {
+  readonly ok: true
+  readonly markedCount: number
 }
 
 export interface AssistantManagedSessionSummary {
@@ -186,6 +213,14 @@ export interface AssistantManagedSessionSummary {
   readonly lastRole?: 'user' | 'assistant' | 'system'
   readonly updatedAt: number
 }
+
+export const ASSISTANT_PRIMARY_SESSION_PREFIX = 'web-assistant-' as const
+
+export function isAssistantPrimarySessionId(sessionId: string | null | undefined): boolean {
+  return typeof sessionId === 'string' && sessionId.startsWith(ASSISTANT_PRIMARY_SESSION_PREFIX)
+}
+
+export { ASSISTANT_DEFAULT_MODEL_MAP } from './engineModels.js'
 
 export const ASSISTANT_SPECIALIST_AGENT_MAP: Readonly<Record<AssistantSpecialistKey, string>> =
   Object.freeze({

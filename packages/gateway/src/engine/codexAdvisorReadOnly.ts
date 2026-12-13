@@ -5,6 +5,7 @@
  * construction so even a legacy launch without platform context is restricted. */
 import {
   ADVISOR_READ_ONLY_MCP_TOOLS,
+  ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
   CODEX_ULTRAFAST_SERVICE_TIER,
   type ServiceTier,
   codexTransportModelId,
@@ -30,12 +31,14 @@ export function buildCodexThreadPolicyParams(
   readOnly: boolean,
   config: Record<string, unknown> | undefined,
   hermeticNoTools = false,
+  assistantOrchestrator = false,
 ): Record<string, unknown> {
   const model = codexTransportModelId(modelId)
+  const restricted = readOnly || assistantOrchestrator
   return {
     approvalPolicy: 'never',
-    sandbox: hermeticNoTools || readOnly ? 'read-only' : 'danger-full-access',
-    ...(readOnly ? { environments: [], config } : {}),
+    sandbox: hermeticNoTools || restricted ? 'read-only' : 'danger-full-access',
+    ...(restricted ? { environments: [], ...(config !== undefined ? { config } : {}) } : {}),
     cwd,
     ...(model ? { model } : {}),
   }
@@ -48,10 +51,12 @@ export function buildCodexTurnPolicyParams(prompt: string, threadId: string | nu
   mode: 'default' | 'plan'
   hermeticNoTools?: boolean
   readOnly: boolean
+  assistantOrchestrator?: boolean
   structuredOutputSchema?: Readonly<Record<string, unknown>>
 }): Record<string, unknown> {
   const model = codexTransportModelId(opts.model)
   const reasoningEffort = normalizeCodexReasoningEffort(opts.model, opts.effortLevel) ?? undefined
+  const restricted = opts.readOnly || Boolean(opts.assistantOrchestrator)
   const params: Record<string, unknown> = {
     threadId,
     input: [{ type: 'text', text: prompt }],
@@ -60,17 +65,18 @@ export function buildCodexTurnPolicyParams(prompt: string, threadId: string | nu
       settings: {
         model: model ?? '',
         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-        developer_instructions: opts.mode === 'default' ? CODEX_DEFAULT_MODE_INSTRUCTIONS : null,
+        developer_instructions:
+          opts.mode === 'default' && !opts.assistantOrchestrator ? CODEX_DEFAULT_MODE_INSTRUCTIONS : null,
       },
     },
-    sandboxPolicy: opts.hermeticNoTools || opts.readOnly
+    sandboxPolicy: opts.hermeticNoTools || restricted
       ? { type: 'readOnly', networkAccess: false }
       : opts.mode === 'plan'
         ? { type: 'readOnly', networkAccess: true }
         : { type: 'dangerFullAccess' },
   }
   if (model) params.model = model
-  if (opts.readOnly) params.environments = []
+  if (restricted) params.environments = []
   if (opts.structuredOutputSchema) params.outputSchema = opts.structuredOutputSchema
   // OCV5-798: local Codex GPT-6 turns carry explicit speed tier ('priority' / 'ultrafast' / 'default').
   // Read-only advisor turns always stay explicit Standard so background verification never burns 2x/6x.
@@ -86,10 +92,14 @@ export async function readAdvisorReadOnlyConfig(
   initialized: unknown,
   readConfig: () => Promise<unknown>,
   trustedPlatformMcp: boolean,
+  assistantOrchestrator = false,
 ): Promise<Record<string, unknown> | undefined> {
-  if (!readOnly) return undefined
+  if (!readOnly && !assistantOrchestrator) return undefined
   assertAdvisorReadOnlyRuntime(initialized)
-  return advisorReadOnlyThreadConfig(await readConfig(), trustedPlatformMcp)
+  const rawConfig = await readConfig()
+  return readOnly
+    ? advisorReadOnlyThreadConfig(rawConfig, trustedPlatformMcp)
+    : assistantOrchestratorThreadConfig(rawConfig, trustedPlatformMcp)
 }
 
 const DISABLED_FEATURES = [
@@ -147,6 +157,44 @@ export function advisorReadOnlyThreadConfig(configuration: unknown, trustedPlatf
     mcp_servers: mcpServers,
     // Resume can restore prior thread feature settings. Pin both the legacy
     // agent switch and feature gates in its thread-level overrides as well.
+    agents: { enabled: false },
+    features: Object.fromEntries(DISABLED_FEATURES.map(feature => [feature, false])),
+  }
+}
+
+/** Freeze explicit per-server disables for Codex assistant orchestrator turns,
+ * keeping only trusted platform `openclaude_memory` constrained to orchestrator MCP allowlist. */
+export function assistantOrchestratorThreadConfig(
+  configuration: unknown,
+  trustedPlatformMcp = false,
+): Record<string, unknown> {
+  const config = configuration && typeof configuration === 'object'
+    ? (configuration as Record<string, unknown>).config : undefined
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('CODEX_ADVISOR_READ_ONLY_CONFIG_UNAVAILABLE')
+  }
+  const inherited = (config as Record<string, unknown>).mcp_servers
+  if (inherited !== undefined && (!inherited || typeof inherited !== 'object' || Array.isArray(inherited))) {
+    throw new Error('CODEX_ADVISOR_READ_ONLY_CONFIG_UNAVAILABLE')
+  }
+  const mcpServers = Object.fromEntries(Object.entries(inherited ?? {}).map(([name, server]) => {
+    if (!server || typeof server !== 'object' || Array.isArray(server)) {
+      throw new Error('CODEX_ADVISOR_READ_ONLY_CONFIG_UNAVAILABLE')
+    }
+    const source = Object.fromEntries(Object.entries(server).filter(([, value]) => value !== null))
+    return [name, trustedPlatformMcp && name === 'openclaude_memory'
+      ? {
+          ...source,
+          enabled_tools: [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS],
+          env: {
+            ...(source.env && typeof source.env === 'object' ? source.env : {}),
+            OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1',
+          },
+        }
+      : { ...source, enabled: false }]
+  }))
+  return {
+    mcp_servers: mcpServers,
     agents: { enabled: false },
     features: Object.fromEntries(DISABLED_FEATURES.map(feature => [feature, false])),
   }

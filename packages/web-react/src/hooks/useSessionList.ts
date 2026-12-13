@@ -1,3 +1,4 @@
+import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
 import type { SessionMetadataSnapshot } from "../lib/api/systemActionsApi";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../components/ui";
@@ -98,6 +99,13 @@ function isAbortError(e: unknown): boolean {
   );
 }
 
+function isHiddenSidebarSession(
+  s: Pick<Session, "id" | "title">,
+  keepId?: string,
+): boolean {
+  return isHiddenQuickAskSession(s, keepId) || isAssistantPrimarySessionId(s.id);
+}
+
 /**
  * 合并侧栏会话：union by id，按 updatedAt 倒序。`incomingWins` 决定重叠项谁覆盖元数据
  * （listSessions=server-wins=true；IndexedDB 注水=本地不覆盖既有=false）。
@@ -110,12 +118,12 @@ function upsertSessions(
 ): Session[] {
   const map = new Map<string, Session>();
   for (const s of cur) {
-    if (!isHiddenQuickAskSession(s, keepId)) map.set(s.id, s);
+    if (!isHiddenSidebarSession(s, keepId)) map.set(s.id, s);
   }
   for (const s of incoming) {
     const prev = map.get(s.id);
     const merged = prev ? (incomingWins ? { ...prev, ...s } : { ...s, ...prev }) : s;
-    if (isHiddenQuickAskSession(merged, keepId)) {
+    if (isHiddenSidebarSession(merged, keepId)) {
       map.delete(s.id);
       continue;
     }
@@ -1059,7 +1067,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
         ...(projectId !== undefined ? { projectId } : {}),
       });
       return res.results.filter(
-        (hit) => !isHiddenQuickAskSession({ id: hit.sessionId, title: hit.title }, activeIdRef.current),
+        (hit) => !isHiddenSidebarSession({ id: hit.sessionId, title: hit.title }, activeIdRef.current),
       );
     } catch (e) {
       if (isAbortError(e) || signal.aborted) return [];

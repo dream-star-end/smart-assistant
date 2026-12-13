@@ -1,5 +1,11 @@
 import { useEffect, type ComponentProps, type ComponentType } from "react";
-import type { CursorContextTier, MessageReplyQuote, RoundtableHandoffPayload, ServiceTier } from "@openclaude/protocol/browser";
+import {
+  isAssistantPrimarySessionId,
+  type CursorContextTier,
+  type MessageReplyQuote,
+  type RoundtableHandoffPayload,
+  type ServiceTier,
+} from "@openclaude/protocol/browser";
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
 import type { AssistantSession } from "../../hooks/useAssistantSession";
@@ -257,6 +263,12 @@ function AppChatTimeline(
       </LazyBoundary>
     );
   }
+  if (props.assistant.enabled && (!activeId || !isAssistantPrimarySessionId(activeId))) {
+    if (props.assistant.failed) {
+      return <AssistantEmptyState disabled onSend={props.guardAndSend} />;
+    }
+    return <MessageListSkeleton slow={false} />;
+  }
   if (loadingHistory || historySurface === "skeleton") {
     return <MessageListSkeleton slow={props.slowHistory} onRetry={activeId ? () => retryHistory(activeId) : undefined} />;
   }
@@ -342,7 +354,7 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
   const { demo, activeSess } = props;
   return (
     <>
-      <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
+      <h1 className="sr-only">{props.assistant.enabled ? "个人助理" : (activeSess?.title || "新对话")}</h1>
       <ChatHeader
         assistant={
           demo || !props.assistantEnabled

@@ -6,6 +6,7 @@
  */
 import { EventEmitter } from 'node:events'
 import {
+  ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
   DEFAULT_PI_ENGINE_MODEL,
   type GoalStateSnapshot,
   piTransportModelId,
@@ -15,6 +16,7 @@ import type { OpenClaudeConfig } from '@openclaude/storage'
 import { decideEngineCwd } from '../engineCwd.js'
 import { createLogger } from '../logger.js'
 import { buildPromptContext } from '../promptSlots.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
 import {
@@ -211,6 +213,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     })
     const cwd = cwdDecision.cwd
 
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
     const platform = await buildPromptContext({
       agentId: this.opts.agentId,
       sessionKey: this.opts.sessionKey,
@@ -218,7 +221,11 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       identityCompat: this.opts.identityCompat?.assets,
       provider: 'pi',
       model,
-      availableMcpTools: this.opts.config?.gateway?.accessToken ? [...PI_MEMORY_MCP_TOOLS] : [],
+      availableMcpTools: this.opts.config?.gateway?.accessToken
+        ? assistantOrchestrator
+          ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS]
+          : [...PI_MEMORY_MCP_TOOLS]
+        : [],
       skillEvalExclude: this.opts.skillEvalExclude,
       skillEvalDraft: this.opts.skillEvalDraft,
       sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
@@ -228,7 +235,14 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     const platformContext = platform.content || ''
     // buildPromptContext already hashes these exact UTF-8 bytes.
     const contextHash = platform.contentSha256.slice(0, 16)
-    const desiredFingerprint = [provider, upstreamModel, effort ?? '', cwd, contextHash].join('|')
+    const desiredFingerprint = [
+      provider,
+      upstreamModel,
+      effort ?? '',
+      cwd,
+      contextHash,
+      ...(assistantOrchestrator ? ['assistant_orchestrator'] : []),
+    ].join('|')
 
     return {
       model,
@@ -437,6 +451,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       skillEvalDraft: this.opts.skillEvalDraft,
       skillTrainRunId: this.opts.skillTrainRunId,
       providerId: args.provider,
+      assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
     })
 
     if (!skipAuthPrecheck && !projection.hasAuth) {

@@ -44,6 +44,7 @@ import {
   writeInlinePushForSession,
   type InlinePushSession,
 } from './engineNotifier.js'
+import { isAssistantOrchestratorSession } from './assistant/orchestratorGuard.js'
 import { resolveParentTapeIngestState, type ParentTapeIngestState } from './delegateNotifyTape.js'
 import { delayUntilNextNotifyRetry } from './delegateNotifyDispatch.js'
 import { formatJobTerminalMarkdown, injectPayloadFromJobTerminal } from './jobTerminal.js'
@@ -1448,6 +1449,9 @@ export function _ensureEngineNotifier(
   this._engineNotifier = new DefaultEngineNotifier({
     inlinePush: {
       write: async (event) => {
+        if (isAssistantOrchestratorSession(event.parentSessionKey)) {
+          return { ok: false, processAlive: false }
+        }
         const session = this.sessions?.getByKey?.(event.parentSessionKey) as
           | InlinePushSession
           | undefined

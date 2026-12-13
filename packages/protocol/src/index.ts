@@ -531,13 +531,16 @@ export type {
 
 export { DEFAULT_DECISION_ROUTER_MODEL } from './engineModels.js'
 export {
+  ASSISTANT_DEFAULT_MODEL_MAP,
   ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
   ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS,
   ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT,
   ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
   ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_PRIMARY_SESSION_PREFIX,
   ASSISTANT_SPECIALIST_AGENT_MAP,
   isAssistantOrchestratorMcpTool,
+  isAssistantPrimarySessionId,
 } from './assistantMode.js'
 export type {
   AssistantComplexityTier,
@@ -549,9 +552,12 @@ export type {
   AssistantInflightItemState,
   AssistantInflightResponse,
   AssistantManagedSessionSummary,
+  AssistantMarkReadRequest,
+  AssistantMarkReadResponse,
   AssistantNotifyPolicy,
   AssistantOrchestratorAllowedMcpTool,
   AssistantOrchestratorMcpToolName,
+  AssistantPrimarySessionResponse,
   AssistantRouteAction,
   AssistantRouteDecision,
   AssistantRouteDecisionSource,

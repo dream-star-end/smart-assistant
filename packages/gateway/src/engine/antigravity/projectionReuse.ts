@@ -249,8 +249,9 @@ export function buildAntigravityProjectionFingerprint(
   const openClaudeHome = env.OPENCLAUDE_HOME?.trim() || paths.home
   const hermeticNoTools = input.hermeticNoTools === true
   const readOnly = input.readOnly === true || hermeticNoTools
+  const assistantOrchestrator = input.assistantOrchestrator === true
   const probeEnv: NodeJS.ProcessEnv = { ...env, OPENCLAUDE_HOME: openClaudeHome }
-  const remoteMcpEnabled = !readOnly && !input.skillEvalMode && hasRemoteMcpBridgeEndpoint(probeEnv)
+  const remoteMcpEnabled = !readOnly && !assistantOrchestrator && !input.skillEvalMode && hasRemoteMcpBridgeEndpoint(probeEnv)
   const gatewayTokenHash = input.gatewayToken
     ? createHash('sha256').update(input.gatewayToken, 'utf8').digest('hex').slice(0, 16)
     : ''
@@ -285,6 +286,7 @@ export function buildAntigravityProjectionFingerprint(
         env.OC_MAX_CONCURRENT_LOCAL_SWARMS ?? null,
         remoteMcpEnabled,
         hasBrokerHook,
+        ...(assistantOrchestrator ? ['assistant_orchestrator'] : []),
       ]),
       'utf8',
     )

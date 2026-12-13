@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  type AssistantInflightItem, type AssistantManagedSessionSummary, type AssistantDispatchResponse,
-  ASSISTANT_ORCHESTRATOR_MODE, isCanonicalSessionId,
+  type AssistantDispatchResponse, type AssistantInflightItem, type AssistantManagedSessionSummary,
+  type AssistantMarkReadResponse, type AssistantPrimarySessionResponse, type AssistantRouteDecision,
+  ASSISTANT_ORCHESTRATOR_MODE, ASSISTANT_PRIMARY_SESSION_PREFIX, isCanonicalSessionId,
 } from '@openclaude/protocol'
 import { type AssistantCallbackInbox, OperationConflict } from '../assistant/callbackInbox.js'
 import type { AssistantCallbackDelivery } from '../assistant/callbackDelivery.js'
@@ -39,6 +40,8 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   cancel(userId: string, jobId: string, parentKey?: string): Promise<unknown>
 }
 
+const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
+
 function key(session: OwnedSession) {
   return `agent:${session.agentId}:webchat:dm:${session.sessionId}`
 }
@@ -61,6 +64,111 @@ async function bodyOf(io: AssistantRoutesIo, req: IncomingMessage): Promise<Body
     throw new AssistantError(400, 'INVALID_JSON')
   }
   throw new AssistantError(400, 'INVALID_BODY')
+}
+
+function buildConfirmationReason(decision: AssistantRouteDecision): string {
+  if (decision.injectionRisk && decision.riskAlert) {
+    return '检测到潜在高风险外部操作或越权指令，为保护数据与账号安全，需要您明确确认后再执行。'
+  }
+  if (decision.injectionRisk) {
+    return '检测到请求包含潜在越权或异常指令特征，为确保安全，需要您确认是否按原意继续执行。'
+  }
+  return '该任务涉及不可逆或高风险外部操作（如删除、计费、公开外发或密钥变更），需要您确认后再派发执行。'
+}
+
+function prependContext(existing: string | undefined, directive: string): string {
+  return existing ? `${directive}\n\n${existing}` : directive
+}
+
+export function stripSwarmCommandPrefix(goal: string): string {
+  const stripped = goal.replace(/^\/swarm\s+/, '').trim()
+  return stripped || goal
+}
+
+export function shapeDispatchForExecMode(
+  goal: string,
+  context: string | undefined,
+  decision: AssistantRouteDecision,
+): { goal: string; fallbackGoal?: string; context: string | undefined } {
+  if (decision.execMode === 'swarm_parallel') {
+    const isAgySwarmCapable = /^antigravity-/i.test(decision.recommendedModel ?? '')
+    const hasSwarmPrefix = /^\/swarm\s+/.test(goal)
+    const shapedGoal = isAgySwarmCapable && !hasSwarmPrefix ? `/swarm ${goal}` : goal
+    const shapedContext = prependContext(
+      context,
+      '[执行模式：swarm_parallel 并行协作] 请将可独立的子任务并行拆解推进，完成后汇总为一份完整结论回报给主助理。',
+    )
+    const fallbackGoal = /^\/swarm\s+/.test(shapedGoal) ? stripSwarmCommandPrefix(shapedGoal) : undefined
+    return {
+      goal: shapedGoal,
+      ...(fallbackGoal && fallbackGoal !== shapedGoal ? { fallbackGoal } : {}),
+      context: shapedContext,
+    }
+  }
+  if (decision.execMode === 'roundtable_debate') {
+    const shapedContext = prependContext(
+      context,
+      '[执行模式：roundtable_debate 多视角交叉评审] 请从多个独立视角（如支持方、反方/风控方、落地执行方）进行充分论证与交叉质询，最后收敛出清晰的综合结论、分歧点与可执行建议并回传主助理。',
+    )
+    return { goal, context: shapedContext }
+  }
+  return { goal, context }
+}
+
+async function resolvePrimarySession(
+  io: AssistantRoutesIo,
+  userId: string,
+): Promise<AssistantPrimarySessionResponse> {
+  let inflightMap = primarySessionInFlight.get(io)
+  if (!inflightMap) {
+    inflightMap = new Map()
+    primarySessionInFlight.set(io, inflightMap)
+  }
+  const pending = inflightMap.get(userId)
+  if (pending) return pending
+
+  const promise = (async (): Promise<AssistantPrimarySessionResponse> => {
+    const existing = io.inbox.getPrimarySession(userId)
+    if (existing) {
+      const alive = await io.owner(userId, existing.sessionId)
+      if (alive) {
+        const sk = key(alive)
+        io.inbox.setMode(userId, sk, true)
+        enableAssistantOrchestratorSession(sk)
+        return {
+          ok: true,
+          sessionId: existing.sessionId,
+          agentId: alive.agentId,
+          title: existing.title,
+          mode: ASSISTANT_ORCHESTRATOR_MODE,
+          created: false,
+        }
+      }
+    }
+    const sessionId = `${ASSISTANT_PRIMARY_SESSION_PREFIX}${randomUUID()}`
+    const agentId = 'main'
+    const title = '个人助理'
+    await io.create(userId, sessionId, title, agentId)
+    io.inbox.setPrimarySession({ userId, sessionId, agentId, title })
+    const sk = key({ sessionId, agentId })
+    io.inbox.setMode(userId, sk, true)
+    enableAssistantOrchestratorSession(sk)
+    return {
+      ok: true,
+      sessionId,
+      agentId,
+      title,
+      mode: ASSISTANT_ORCHESTRATOR_MODE,
+      created: true,
+    }
+  })()
+
+  inflightMap.set(userId, promise)
+  try {
+    return await promise
+  } finally {
+    inflightMap.delete(userId)
+  }
 }
 
 async function handle(
@@ -88,6 +196,21 @@ async function handle(
   const parent = parentId ? await owned(io, userId, parentId) : null
   if (parentKey && parent && key(parent) !== parentKey) throw new AssistantError(403, 'PARENT_MISMATCH')
 
+  if (action === 'primarySession') return resolvePrimarySession(io, userId)
+  if (action === 'markRead') {
+    const allRaw = body.all
+    if (allRaw !== undefined && typeof allRaw !== 'boolean') {
+      throw new AssistantError(400, 'INVALID_all')
+    }
+    if (allRaw === true) {
+      const markedCount = io.inbox.markAllRead(userId)
+      return { ok: true, markedCount } satisfies AssistantMarkReadResponse
+    }
+    const jobId = field(body, 'jobId')
+    if (!jobId) throw new AssistantError(400, 'JOB_ID_OR_ALL_REQUIRED')
+    const markedCount = io.inbox.markRead(userId, jobId)
+    return { ok: true, markedCount } satisfies AssistantMarkReadResponse
+  }
   if (action === 'inflight') return inflight(io, userId, url)
   if (action === 'cancel') return io.cancel(userId, id, parent ? key(parent) : undefined)
   if (action === 'dispatch') {
@@ -96,10 +219,29 @@ async function handle(
     const operationId = input.operationId!
     return io.operations.run(userId, operationId, ['dispatch', input], async () => {
       const decision = await io.router.route(input)
-      io.operations.expectDelegate(operationId, key(parent), input.goal, decision)
+      if ((decision.riskAlert || decision.injectionRisk) && !input.confirmed) {
+        return {
+          shortCircuit: {
+            ok: true,
+            operationId,
+            reused: false,
+            jobId: '',
+            agentId: decision.targetAgentId,
+            status: 'needs_user',
+            execMode: decision.execMode,
+            requiresConfirmation: true,
+            confirmationReason: buildConfirmationReason(decision),
+            routeDecision: decision,
+            message: '该操作存在潜在风险，需您确认后再继续执行。',
+          },
+        }
+      }
+      const shaped = shapeDispatchForExecMode(input.goal, input.context, decision)
+      io.operations.expectDelegate(operationId, key(parent), shaped.goal, decision, shaped.fallbackGoal)
       const receipt = await io.delegate(req, {
-        async: true, goal: input.goal, context: input.context, targetAgentId: decision.targetAgentId,
+        async: true, goal: shaped.goal, context: shaped.context, targetAgentId: decision.targetAgentId,
         parentSessionKey: key(parent), model: decision.recommendedModel ?? undefined,
+        modelExplicit: Boolean(input.model),
         effort: decision.recommendedEffort, execMode: decision.execMode,
         callbackOnComplete: 'origin-inject', idempotencyKey: operationId,
       })
@@ -171,6 +313,9 @@ function route(id: string, action: string, match: (url: URL) => RouteMatch | fal
 }
 
 export const ASSISTANT_ROUTES = [
+  route('GET /api/assistant/primary-session', 'primarySession', url => url.pathname === '/api/assistant/primary-session'),
+  route('POST /api/assistant/primary-session', 'primarySession', url => url.pathname === '/api/assistant/primary-session'),
+  route('POST /api/assistant/inbox/mark-read', 'markRead', url => url.pathname === '/api/assistant/inbox/mark-read'),
   route('GET /api/assistant/inflight', 'inflight', url => url.pathname === '/api/assistant/inflight'),
   route('POST /api/assistant/dispatch', 'dispatch', url => url.pathname === '/api/assistant/dispatch'),
   route('POST /api/assistant/workers/:jobId/cancel', 'cancel', url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/cancel$/)),

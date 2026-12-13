@@ -33,6 +33,7 @@ import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { CCB_ADVISOR_PROFILE_VERSION, type AdvisorConsultExecution } from './advisorMode.js'
 import type { CcbExecutionDescriptor, TurnModelAuthority } from './contracts/turnAuthorityTypes.js'
 import { figcheckTurnIdEnv } from './figcheckRounds.js'
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 
 /** The engine=ccb official-cc lane puts per-turn headers in the spawn env and
  * respawns when they change. Cursor Sand and the box-resident CLI never read
@@ -372,6 +373,8 @@ export function finalizeCcbSpawnEnv(input: {
   source?: NodeJS.ProcessEnv
   providerEnv: Record<string, string>
   routing: 'host-static' | 'oauth-direct' | 'settings-default'
+  assistantOrchestrator?: boolean
+  sessionKey?: string
 }): NodeJS.ProcessEnv {
   const source = input.source ?? process.env
   const env: NodeJS.ProcessEnv = {
@@ -389,6 +392,10 @@ export function finalizeCcbSpawnEnv(input: {
     if (source.ANTHROPIC_BASE_URL) env.ANTHROPIC_BASE_URL = source.ANTHROPIC_BASE_URL
     // biome-ignore lint/performance/noDelete: moved verbatim from subprocessRunner.ts (OCV5-478)
     delete env.ANTHROPIC_API_KEY
+  }
+  if (input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)) {
+    env.ENABLE_SEARCH_EXTRA_TOOLS = 'false'
+    env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1'
   }
   return env
 }
@@ -1186,6 +1193,9 @@ export interface CcbCliArgsInput {
   settingsFile?: string
   /** Static structured-output contract passed to CCB --json-schema. */
   structuredOutputSchema?: Readonly<Record<string, unknown>>
+  /** Assistant orchestrator isolation: disables all built-in tools and external MCPs. */
+  assistantOrchestrator?: boolean
+  sessionKey?: string
 }
 
 /**
@@ -1264,11 +1274,15 @@ export function buildCcbCliArgs(input: CcbCliArgsInput): string[] {
   // `--disallowedTools` is variadic (`<tools...>`). Place it immediately
   // before another `--flag` so Commander cannot swallow the trailing empty
   // prompt placeholder as a second tool name.
+  const assistantOrchestrator =
+    input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   if (!hermeticNoTools) {
     args.push('--disallowedTools', ...CCB_PLATFORM_DISALLOWED_TOOLS)
     args.push('--permission-prompt-tool', 'stdio')
   }
-  if (readOnly && !hermeticNoTools) {
+  if (assistantOrchestrator && !hermeticNoTools) {
+    args.push('--tools', '', '--strict-mcp-config')
+  } else if (readOnly && !hermeticNoTools) {
     args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config')
   }
   if (hermeticNoTools) {
@@ -1303,6 +1317,8 @@ export function buildCcbCliArgs(input: CcbCliArgsInput): string[] {
 
 export interface OfficialClaudeCliArgsInput {
   readOnly?: boolean
+  assistantOrchestrator?: boolean
+  sessionKey?: string
   model?: string
   permissionMode?: string
   extraPromptFile?: string
@@ -1319,6 +1335,8 @@ export interface OfficialClaudeCliArgsInput {
  * the official CLI. `--add-dir` is last because official CC declares it as a
  * variadic option and would otherwise consume later tokens as directories. */
 export function buildOfficialClaudeCliArgs(input: OfficialClaudeCliArgsInput): string[] {
+  const assistantOrchestrator =
+    input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   const args = [
     '-p',
     '--input-format=stream-json',
@@ -1335,7 +1353,8 @@ export function buildOfficialClaudeCliArgs(input: OfficialClaudeCliArgsInput): s
   }
   args.push('--disallowedTools', ...OFFICIAL_CC_PLATFORM_DISALLOWED_TOOLS)
   args.push('--permission-prompt-tool', 'stdio')
-  if (input.readOnly) args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config')
+  if (assistantOrchestrator) args.push('--tools', '', '--strict-mcp-config')
+  else if (input.readOnly) args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config')
   if (input.settingsFile) args.push('--settings', input.settingsFile)
   if (input.extraPromptFile) args.push('--append-system-prompt-file', input.extraPromptFile)
   if (input.mcpConfigFile) args.push('--mcp-config', input.mcpConfigFile)

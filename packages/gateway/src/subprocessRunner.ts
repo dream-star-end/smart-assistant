@@ -26,6 +26,7 @@ import {
 import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/ccbTranscriptRelocate.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
 import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { PROMPT_FREEZE_TOUCH_MS, recordContextEvalEvent, touchFrozenPrompt } from './promptFreeze.js'
 export { recordContextEvalEvent }
 import { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
@@ -182,6 +183,32 @@ export {
 
 const runnerLog = createLogger({ module: 'subprocessRunner' })
 
+function applyOrchestratorCliArgs(
+  args: string[],
+  harness: 'ccb' | 'official-cc',
+  assistantOrchestrator: boolean,
+  hermeticNoTools: boolean | undefined,
+): string[] {
+  if (!assistantOrchestrator || hermeticNoTools) return args
+  const out = [...args]
+  const toolsIdx = out.indexOf('--tools')
+  if (toolsIdx >= 0 && toolsIdx + 1 < out.length) {
+    out[toolsIdx + 1] = ''
+    if (!out.includes('--strict-mcp-config')) {
+      out.splice(toolsIdx + 2, 0, '--strict-mcp-config')
+    }
+    return out
+  }
+  const insertAt =
+    harness === 'ccb' && out.length > 0 && out[out.length - 1] === ''
+      ? out.length - 1
+      : harness === 'official-cc' && out.includes('--add-dir')
+        ? out.indexOf('--add-dir')
+        : out.length
+  out.splice(insertAt, 0, '--tools', '', '--strict-mcp-config')
+  return out
+}
+
 export type CcbSpawnForTests = (opts: SpawnOpts) => ChildProcessWithoutNullStreams
 let ccbSpawnForTests: CcbSpawnForTests | null = null
 export function __setCcbSpawnForTests(fn: CcbSpawnForTests | null): void {
@@ -203,6 +230,7 @@ export class SubprocessRunner extends EventEmitter {
   /** OCV5-570: the running CCB's ANTHROPIC_BASE_URL is the gateway's egress (set at spawn). */
   private spawnedUpstreamIsEgress = false
   private spawnedExecutionDescriptor: CcbExecutionDescriptor | undefined
+  private spawnedAssistantOrchestrator: boolean | null = null
   private spawnGeneration = 0
   private processTiming: PassiveStageTiming | undefined
   private stdoutBuf = ''
@@ -508,6 +536,7 @@ export class SubprocessRunner extends EventEmitter {
     // is assigned would never bump _consecutiveCrashes, and the caller could
     // retry immediately and re-throw, burning CPU.
     try {
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
     let proc: ReturnType<TerminalBackend['spawn']>
     let spawnOpts: SpawnOpts
     try {
@@ -526,6 +555,7 @@ export class SubprocessRunner extends EventEmitter {
       this.spawnedUpstreamIsEgress = false
       this.pendingOfficialSpawnEnv = null
       this.spawnedOfficialHeaderFingerprint = undefined
+      this.spawnedAssistantOrchestrator = null
       if (this.promptPolicy) {
         this._promptPolicyFingerprint = promptPrivacyFingerprint(
           this.promptPolicy,
@@ -614,18 +644,23 @@ export class SubprocessRunner extends EventEmitter {
       if (epoch !== this._startEpoch) return
       this.transcriptRestoreSocket = generationRestoreSocket
     }
-    const args = buildRunnerHarnessCliArgs({
+    const args = applyOrchestratorCliArgs(
+      buildRunnerHarnessCliArgs({
+        harness,
+        opts: this.opts,
+        readOnlyTurn: this.readOnlyTurn,
+        maxTurns: this.maxTurns,
+        currentSessionId: this.currentSessionId,
+        restrictedMemorySources,
+        effectiveAddDir,
+        learningContext,
+        ccbRuntime,
+        ccbEntry,
+      }),
       harness,
-      opts: this.opts,
-      readOnlyTurn: this.readOnlyTurn,
-      maxTurns: this.maxTurns,
-      currentSessionId: this.currentSessionId,
-      restrictedMemorySources,
-      effectiveAddDir,
-      learningContext,
-      ccbRuntime,
-      ccbEntry,
-    })
+      assistantOrchestrator,
+      this.opts.hermeticNoTools,
+    )
 
     let finalizedProviderEnv: Record<string, string>
     try {
@@ -676,8 +711,8 @@ export class SubprocessRunner extends EventEmitter {
           ...(this.opts.skillEvalDraft ? { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: this.opts.skillEvalDraft.name, OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: this.opts.skillEvalDraft.dir } : {}),
           CLAUDE_CODE_EFFORT_LEVEL: this.opts.effortLevel ?? '',
           ..._buildCcbServiceTierEnv(this._serviceTier),
-          ...(this.opts.hermeticNoTools || this.readOnlyTurn ? { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } : {}),
-          ...(this.readOnlyTurn ? { ENABLE_SEARCH_EXTRA_TOOLS: 'false' } : {}),
+          ...(this.opts.hermeticNoTools || this.readOnlyTurn || assistantOrchestrator ? { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } : {}),
+          ...(this.readOnlyTurn || assistantOrchestrator ? { ENABLE_SEARCH_EXTRA_TOOLS: 'false' } : {}),
           IS_SANDBOX: '1',
           ...(harness === 'ccb' ? { FEATURE_VERIFICATION_AGENT: '1' } : {}),
           CLAUDE_CODE_DISABLE_CRON: '1',
@@ -763,6 +798,7 @@ export class SubprocessRunner extends EventEmitter {
     })
     this.resolveOutputDrain = resolveThisDrain
     this.spawnedExecutionDescriptor = this.currentExecutionDescriptor
+    this.spawnedAssistantOrchestrator = assistantOrchestrator
     if (resolveCcbHarness(this.opts.harness) === 'official-cc' && this.pendingOfficialSpawnEnv) {
       this.spawnedOfficialHeaderFingerprint = officialCcProxySpawnFingerprint(
         this.pendingOfficialSpawnEnv,
@@ -850,6 +886,7 @@ export class SubprocessRunner extends EventEmitter {
         return
       }
       this.spawnedExecutionDescriptor = undefined
+      this.spawnedAssistantOrchestrator = null
       this.closed = true
       this._boundRepoBinding = null
       const { crashed, skipCrashLoop } = classifySubprocessExitOutcome({
@@ -1062,6 +1099,14 @@ export class SubprocessRunner extends EventEmitter {
       shouldRecycleForVisionCapability(this.spawnedExecutionDescriptor, runtime.descriptor)
     ) {
       // vision 决定 spawn-time prompt/upload fallback；长驻进程不能只靠 stdin env 热改。
+      await this.shutdown({ suppressExit: true })
+    }
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
+    if (
+      this.proc &&
+      this.spawnedAssistantOrchestrator !== null &&
+      this.spawnedAssistantOrchestrator !== assistantOrchestrator
+    ) {
       await this.shutdown({ suppressExit: true })
     }
     if (this.pendingConsultRespawn) {
@@ -1293,6 +1338,7 @@ export class SubprocessRunner extends EventEmitter {
       return hermetic.result
     }
 
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
     const effectiveProvider = this.opts.agentProvider ?? this.opts.config.provider
     const { allowedMcpIds, configuredTools } = collectConfiguredMcpTools({
       config: this.opts.config,
@@ -1300,6 +1346,7 @@ export class SubprocessRunner extends EventEmitter {
       agentToolsets: this.opts.agentToolsets,
       agentMcpServers: this.opts.agentMcpServers,
       readOnly: this.readOnlyTurn,
+      assistantOrchestrator,
     })
 
     // Built-in openclaude-memory launch resolved once before prompt projection.
@@ -1317,6 +1364,7 @@ export class SubprocessRunner extends EventEmitter {
     }
     const projectedMcpTools = projectCcbMcpAvailability({
       readOnly: this.readOnlyTurn,
+      assistantOrchestrator,
       configuredTools,
       mcpLaunch,
       skillEvalMode: this.opts.skillEvalMode,
@@ -1390,6 +1438,7 @@ export class SubprocessRunner extends EventEmitter {
         allowedMcpIds,
         mcpLaunch,
         readOnly: this.readOnlyTurn,
+        assistantOrchestrator,
         toolOnly,
         engineEnv: { OPENCLAUDE_ENGINE: 'ccb' },
         log: runnerLog,
@@ -1653,6 +1702,7 @@ export class SubprocessRunner extends EventEmitter {
         if (this.proc === proc) this.proc = null
         this.spawnedExecutionDescriptor = undefined
         this.spawnedOfficialHeaderFingerprint = undefined
+        this.spawnedAssistantOrchestrator = null
         this.closed = true
         this.shuttingDown = false
         this._boundRepoBinding = null
@@ -1663,6 +1713,7 @@ export class SubprocessRunner extends EventEmitter {
     if (this.proc === proc) this.proc = null
     this.spawnedExecutionDescriptor = undefined
     this.spawnedOfficialHeaderFingerprint = undefined
+    this.spawnedAssistantOrchestrator = null
     this.closed = true
     this.shuttingDown = false
     // Phase 5:本进程已死,清掉 ready binding。下次 start() 会按当时 repo state 重新评估。

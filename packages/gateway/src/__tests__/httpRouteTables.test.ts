@@ -321,6 +321,8 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
   })(),
   ASSISTANT_ROUTES: (() => {
     const ids = [
+      'GET /api/assistant/primary-session', 'POST /api/assistant/primary-session',
+      'POST /api/assistant/inbox/mark-read',
       'GET /api/assistant/inflight', 'POST /api/assistant/dispatch',
       'POST /api/assistant/workers/:jobId/cancel', 'GET /api/assistant/sessions',
       'GET /api/assistant/sessions/:id/peek', 'POST /api/assistant/sessions',

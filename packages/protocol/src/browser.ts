@@ -214,3 +214,4 @@ export type {
   ConfigPreviewResult,
   RuntimeConfigWirePayload,
 } from './configContracts.js'
+export * from './assistantMode.js'

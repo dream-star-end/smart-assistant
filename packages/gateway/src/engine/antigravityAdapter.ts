@@ -29,6 +29,7 @@ import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import { renderCcbGoalPrompt } from '../goalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
@@ -604,6 +605,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const model = overrides?.model ?? this.currentModel
     const effort = overrides?.effort ?? this.currentEffort
     const hermeticNoTools = this.opts.hermeticNoTools === true
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
     const memFp = memoryInstructionsFingerprint(this.opts.agentId)
     const openClaudeHome = dirname(antigravityRoot())
     const cacheFingerprint = buildComposePlatformFingerprint({
@@ -617,6 +619,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       effort,
       readOnly,
       hermeticNoTools,
+      assistantOrchestrator,
       cwd: cwdDecision.cwd,
       cwdSource: cwdDecision.source,
       sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
@@ -677,6 +680,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
           ...availableMcpTools,
           ...(this.currentToolsets ?? []).map((t) => `toolset:${t}`),
           readOnly ? 'mode:readOnly' : 'mode:rw',
+          ...(assistantOrchestrator ? ['mode:assistant_orchestrator'] : []),
         ],
         identityCompatFingerprint: this.opts.identityCompat?.fingerprint, repoSnapshot,
         skillEvalMode: this.opts.skillEvalMode, skillEvalExclude: this.opts.skillEvalExclude,

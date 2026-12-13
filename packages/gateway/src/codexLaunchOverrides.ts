@@ -46,7 +46,9 @@ import { issueDelegateContextToken } from './delegateContext.js'
 import { modelHintAppliedTotal } from './metrics.js'
 import { persistRunContextSnapshot } from './runContextPersist.js'
 import { buildPromptContext, type IntelligentUiApplied, PLATFORM_MCP_TOOL_NAMES } from './promptSlots.js'
-import { ADVISOR_READ_ONLY_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
+import { ADVISOR_READ_ONLY_MCP_TOOLS, ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
+import { buildAdvisorReadOnlyArgs } from './engine/codexAdvisorReadOnly.js'
 import { getPlatformPrompt } from './platformPrompts.js'
 import { resolveMcpMemoryEntry, resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
 import {
@@ -220,6 +222,7 @@ function codexMcpToolTimeoutSec(env: NodeJS.ProcessEnv = process.env): number {
 
 export interface CodexLaunchOverridesContext {
   readOnly?: boolean
+  assistantOrchestrator?: boolean
   systemHelpContextFile?: string
   promptPolicy?: PromptPrivacyPolicy
   identityCompat?: IdentityCompatRuntimeContext
@@ -281,6 +284,7 @@ export interface CodexLaunchOverrides {
   /** Intelligent UI(OCV5-361):instructions 里 INTELLIGENT_UI 段的指纹,没有 = false(开关切换后判断要否重启)。 */
   promptPolicyFingerprint?: string
   intelligentUiApplied: IntelligentUiApplied
+  assistantOrchestrator?: boolean
   /** Absolute path of the instructions file. Caller writes
    *  `instructionsContent` to this path before spawn. */
   instructionsFile: string
@@ -345,13 +349,17 @@ export async function buildCodexLaunchOverrides(
   // mcp-memory below is the only remaining codex-side MCP server, so the
   // prompt must advertise it iff the entry that will actually be registered
   // resolves.
+  const assistantOrchestrator =
+    ctx.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(ctx.sessionKey)
   const omitPlatformMcp = shouldOmitPlatformMcp(ctx.agentId, ctx.sessionKey)
   const mcpLaunch = omitPlatformMcp
     ? null
     : resolveMcpMemoryLaunch(ctx.claudeCodePath, { fallback: 'npx-tsx' })
   const projectSearchOn = isProjectSearchEnabled(process.env)
   const availableMcpTools = mcpLaunch
-    ? [...PLATFORM_MCP_TOOL_NAMES].filter((name) => (projectSearchOn || name !== 'project_search') && (!ctx.readOnly || isAdvisorReadOnlyMcpTool(name)))
+    ? assistantOrchestrator
+      ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS]
+      : [...PLATFORM_MCP_TOOL_NAMES].filter((name) => (projectSearchOn || name !== 'project_search') && (!ctx.readOnly || isAdvisorReadOnlyMcpTool(name)))
     : []
   const platformResult = await buildPromptContext({
     promptPolicy: ctx.promptPolicy,
@@ -385,7 +393,7 @@ export async function buildCodexLaunchOverrides(
     sessionRepoOverlay: ctx.repoSnapshot?.status === 'ready' && Boolean(ctx.repoSnapshot.workspaceDir),
   })
   // preamble 从 platform bundle 取(商业版真热),env 未设(个人版)回落 CODEX_PREAMBLE 常量。
-  const preamble = getPlatformPrompt('codex-preamble', CODEX_PREAMBLE)
+  const preamble = assistantOrchestrator ? '' : getPlatformPrompt('codex-preamble', CODEX_PREAMBLE)
   const instructionsContent = `${preamble}${platformResult.content}`
   const instructionsFile = resolve(ctx.sessionDir, 'extra-prompt.md')
   overridesLog.info('prompt_context_built', {
@@ -429,6 +437,16 @@ export async function buildCodexLaunchOverrides(
       'features.apps=false',
       '-c',
       'features.plugins=false',
+    )
+  } else if (assistantOrchestrator) {
+    argvOverrides.push(
+      '-c',
+      'mcp_servers={}',
+      '-c',
+      'sandbox_mode="read-only"',
+      '-c',
+      'approval_policy="never"',
+      ...buildAdvisorReadOnlyArgs(),
     )
   }
 
@@ -482,6 +500,7 @@ export async function buildCodexLaunchOverrides(
       OPENCLAUDE_DELEGATION_DEPTH: String(ctx.delegationDepth ?? 0),
       OPENCLAUDE_ENGINE: 'codex',
       OPENCLAUDE_ADVISOR_READ_ONLY: ctx.readOnly ? '1' : '0',
+      ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
       ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
         ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
         : {}),
@@ -498,15 +517,22 @@ export async function buildCodexLaunchOverrides(
       '-c',
       `mcp_servers.openclaude_memory.tool_timeout_sec=${codexMcpToolTimeoutSec()}`,
     )
-    if (ctx.readOnly) argvOverrides.push(
-      '-c',
-      `mcp_servers.openclaude_memory.enabled_tools=${tomlValue([...ADVISOR_READ_ONLY_MCP_TOOLS])}`,
-    )
+    if (ctx.readOnly) {
+      argvOverrides.push(
+        '-c',
+        `mcp_servers.openclaude_memory.enabled_tools=${tomlValue([...ADVISOR_READ_ONLY_MCP_TOOLS])}`,
+      )
+    } else if (assistantOrchestrator) {
+      argvOverrides.push(
+        '-c',
+        `mcp_servers.openclaude_memory.enabled_tools=${tomlValue([...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS])}`,
+      )
+    }
   }
 
   // Remote MCP bridge (credential-isolated proxy to Master /v3/mcp/*).
   // Never places OPENCLAUDE_V3_CONTAINER_TOKEN literal in argv; reads container-auth.json via OPENCLAUDE_HOME.
-  if (!omitPlatformMcp && !ctx.readOnly) {
+  if (!omitPlatformMcp && !ctx.readOnly && !assistantOrchestrator) {
     const resolvedHome = ctx.openclaudeHome ?? process.env.OPENCLAUDE_HOME
     const probeEnv: NodeJS.ProcessEnv = resolvedHome
       ? { ...process.env, OPENCLAUDE_HOME: resolvedHome }
@@ -539,6 +565,7 @@ export async function buildCodexLaunchOverrides(
   return {
     intelligentUiApplied: platformResult.intelligentUi ?? false,
     promptPolicyFingerprint: platformResult.promptPolicyFingerprint,
+    assistantOrchestrator,
     instructionsFile,
     instructionsContent,
     tokenFile,
