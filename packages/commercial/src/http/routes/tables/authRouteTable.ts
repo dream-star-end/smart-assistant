@@ -5,13 +5,19 @@ import { dispatchSystemActionsBrowserRoute } from '../../../system-assistant/bro
 import { handleClientBootstrap } from '../../clientBootstrap.js'
 import { handleDesktopBootstrap, handleDesktopRuntimeManifest } from '../../desktopBootstrap.js'
 import {
+  handleDesktopDevicesList,
   handleDesktopEnrollConfirm,
   handleDesktopEnrollFinish,
   handleDesktopEnrollStart,
   handleDesktopRevoke,
+  handleDesktopRoutingMode,
   handleDesktopTokenMint,
   handleDesktopTokenRefresh,
 } from '../../desktopEnroll.js'
+import {
+  handleDesktopReleasesLatest,
+  handleDesktopReleasesLatestYml,
+} from '../../desktopReleases.js'
 import { handleGithubCallback, handleGithubStart } from '../../oauthGithub.js'
 import { handleLinuxdoCallback, handleLinuxdoStart } from '../../oauthLinuxdo.js'
 import {
@@ -21,6 +27,7 @@ import {
   handleCreateSession,
   handleLogin,
   handleLogout,
+  handleNativeWebSession,
   handleOAuthExchange,
   handleRefresh,
   handleRegister,
@@ -51,6 +58,8 @@ export function buildAuthRoutes(): Route[] {
     },
     // Native PKCE + Deep Link: one-time auth_code → session (no cookies)
     { method: 'POST', path: '/api/auth/oauth/exchange', handler: handleOAuthExchange },
+    // Native PKCE → embedded WebView independent HttpOnly session cookie handoff
+    { method: 'POST', path: '/api/auth/native/web-session', handler: handleNativeWebSession },
     // LINUX DO Connect (LDC) SSO
     { method: 'GET', path: '/api/auth/linuxdo/start', handler: handleLinuxdoStart },
     { method: 'GET', path: '/api/auth/linuxdo/callback', handler: handleLinuxdoCallback },
@@ -59,7 +68,11 @@ export function buildAuthRoutes(): Route[] {
     { method: 'GET', path: '/api/auth/github/callback', handler: handleGithubCallback },
     // Unified multi-client bootstrap (Web / Desktop / Mobile, anonymous, OCV5-1169)
     { method: 'GET', path: '/api/client/bootstrap', handler: handleClientBootstrap },
-    // Desktop enrollment, bootstrap & mTLS token issuance
+    // Desktop enrollment, bootstrap, releases, device management & mTLS token issuance
+    { method: 'GET', path: '/api/desktop/devices', handler: handleDesktopDevicesList },
+    { method: 'POST', path: '/api/desktop/routing-mode', handler: handleDesktopRoutingMode },
+    { method: 'GET', path: '/api/desktop/releases/latest', handler: handleDesktopReleasesLatest },
+    { method: 'GET', path: '/api/desktop/releases/latest.yml', handler: handleDesktopReleasesLatestYml },
     { method: 'POST', path: '/api/desktop/enroll/start', handler: handleDesktopEnrollStart },
     { method: 'POST', path: '/api/desktop/enroll/confirm', handler: handleDesktopEnrollConfirm },
     { method: 'POST', path: '/api/desktop/enroll/finish', handler: handleDesktopEnrollFinish },

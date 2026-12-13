@@ -21,6 +21,7 @@ export const MAX_PROXY_BODY_BYTES = 8 * 1024 * 1024
 export const MASTER_PATH_ALLOWLIST = Object.freeze([
   { method: 'POST', path: '/v1/messages' },
   { method: 'POST', path: '/internal/v3/server-authored-message' },
+  { method: 'POST', path: '/internal/v3/turn-cancel-if-queued' },
   { method: 'GET', path: '/internal/v3/turn-tape-state' },
   { method: 'POST', path: '/internal/v3/turn-lease/renew' },
   { method: 'GET', path: '/internal/v3/model-catalog' },

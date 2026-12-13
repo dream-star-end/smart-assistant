@@ -22,11 +22,13 @@ vi.mock("../lib/api", async (importOriginal) => {
     api: {
       ...actual.api,
       confirmDesktopEnroll: vi.fn(),
+      revokeDesktopDevice: vi.fn(),
     },
   };
 });
 
 const confirmMock = api.confirmDesktopEnroll as unknown as ReturnType<typeof vi.fn>;
+const revokeMock = api.revokeDesktopDevice as unknown as ReturnType<typeof vi.fn>;
 const auth = createMemoryAuthSession(() => {}, "tok-enroll");
 
 function go(search: string) {
@@ -35,6 +37,7 @@ function go(search: string) {
 
 beforeEach(() => {
   confirmMock.mockReset();
+  revokeMock.mockReset();
   go(`?enrollment_id=${UUID}`);
 });
 
@@ -152,6 +155,74 @@ describe("DesktopEnrollPage", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(copy);
     expect(alert).not.toHaveTextContent("internal english leak");
+    expect(document.body.textContent).not.toContain(CODE);
+  });
+
+  test("409 DEVICE_LIMIT 提供「解绑旧设备并绑定这台电脑」一键换机闭环", async () => {
+    confirmMock
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "DEVICE_LIMIT",
+          message: "user already has a live desktop device",
+        }),
+      )
+      .mockResolvedValueOnce({ enrollmentId: UUID, deepLink: DEEP_LINK });
+    revokeMock.mockResolvedValueOnce({ revoked: true, device_id: "old-dev-1" });
+    const assign = vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
+
+    render(<DesktopEnrollPage auth={auth} />);
+    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+
+    const replaceBtn = await screen.findByRole("button", {
+      name: /解绑旧设备并绑定这台电脑/,
+    });
+    fireEvent.click(replaceBtn);
+
+    await waitFor(() => expect(revokeMock).toHaveBeenCalledWith(auth));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(DEEP_LINK));
+    expect(screen.getByRole("status")).toHaveTextContent(`正在返回 ${BRAND.nameEn}`);
+    expect(screen.getByTestId("enroll-returning-guidance")).toHaveTextContent("openclaude://");
+    expect(document.body.textContent).not.toContain(CODE);
+  });
+
+  test("换机解绑失败时提示错误且不重复确认", async () => {
+    confirmMock.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "DEVICE_LIMIT",
+        message: "device limit",
+      }),
+    );
+    revokeMock.mockRejectedValueOnce(
+      new ApiError({ status: 429, code: "RATE_LIMITED", message: "slow down" }),
+    );
+
+    render(<DesktopEnrollPage auth={auth} />);
+    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+
+    const replaceBtn = await screen.findByRole("button", {
+      name: /解绑旧设备并绑定这台电脑/,
+    });
+    fireEvent.click(replaceBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("操作过于频繁，请稍后再试");
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("URL 带 public_name 时展示计算机名，returning 态提供协议拦截指引", async () => {
+    go(`?enrollment_id=${UUID}&public_name=DESKTOP-WORK`);
+    confirmMock.mockResolvedValue({ enrollmentId: UUID, deepLink: DEEP_LINK });
+    vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
+
+    render(<DesktopEnrollPage auth={auth} />);
+    expect(screen.getByText("计算机名：DESKTOP-WORK")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+    const guidance = await screen.findByTestId("enroll-returning-guidance");
+    expect(guidance).toHaveTextContent("openclaude://");
     expect(document.body.textContent).not.toContain(CODE);
   });
 });

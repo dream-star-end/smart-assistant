@@ -8,20 +8,77 @@ import {
   normalizeDesktopSettings,
 } from '../src/desktop-settings.mjs'
 
-test('normalizeDesktopSettings defaults closeToTray to false and only accepts true', () => {
-  assert.deepEqual(normalizeDesktopSettings(undefined), DEFAULT_DESKTOP_SETTINGS)
-  assert.deepEqual(normalizeDesktopSettings(null), { closeToTray: false, localModeEnabled: false })
-  assert.deepEqual(normalizeDesktopSettings({ closeToTray: false }), { closeToTray: false, localModeEnabled: false })
-  assert.deepEqual(normalizeDesktopSettings({ closeToTray: true }), { closeToTray: true, localModeEnabled: false })
-  assert.deepEqual(normalizeDesktopSettings({ closeToTray: 'true' }), { closeToTray: false, localModeEnabled: false })
-  assert.deepEqual(normalizeDesktopSettings({ closeToTray: 1 }), { closeToTray: false, localModeEnabled: false })
-  assert.deepEqual(normalizeDesktopSettings({ closeToTray: true, extra: 'drop' }), {
+const BASE_DEFAULTS = {
+  closeToTray: false,
+  localModeEnabled: false,
+  autoLaunch: false,
+  activeProfileId: 'prod',
+  customProfiles: [],
+  profileBindings: [],
+}
+
+test('normalizeDesktopSettings defaults fields safely and preserves backward compatibility', () => {
+  assert.deepEqual(normalizeDesktopSettings(undefined), BASE_DEFAULTS)
+  assert.deepEqual(normalizeDesktopSettings(DEFAULT_DESKTOP_SETTINGS), BASE_DEFAULTS)
+  assert.deepEqual(normalizeDesktopSettings(null), BASE_DEFAULTS)
+  assert.deepEqual(normalizeDesktopSettings({ closeToTray: false }), BASE_DEFAULTS)
+  assert.deepEqual(normalizeDesktopSettings({ closeToTray: true }), {
+    ...BASE_DEFAULTS,
     closeToTray: true,
-    localModeEnabled: false,
+  })
+  assert.deepEqual(normalizeDesktopSettings({ closeToTray: 'true', autoLaunch: 1 }), BASE_DEFAULTS)
+  assert.deepEqual(normalizeDesktopSettings({ closeToTray: true, autoLaunch: true, extra: 'drop' }), {
+    ...BASE_DEFAULTS,
+    closeToTray: true,
+    autoLaunch: true,
   })
 })
 
-test('DesktopSettingsStore loads missing or corrupt files as the safe default', async () => {
+test('normalizeDesktopSettings validates customProfiles, activeProfileId, and profileBindings', () => {
+  const normalized = normalizeDesktopSettings({
+    activeProfileId: 'dogfood-sg',
+    customProfiles: [
+      {
+        id: 'dogfood-sg',
+        name: '个人版 V5',
+        origin: 'https://v3-dev.example.com',
+        deployEnv: 'dogfood',
+        instanceUid: 'uid-dogfood-01',
+      },
+      { id: 'prod', name: 'spoof', origin: 'https://evil.example.com' },
+      { id: 'dup-origin', name: 'dup', origin: 'https://v3-dev.example.com' },
+      { id: 'bad-http', name: 'http', origin: 'http://evil.example.com' },
+      { id: 'bad__id', name: 'bad', origin: 'https://ok.example.com' },
+    ],
+    profileBindings: [
+      { instanceUid: 'uid-dogfood-01', origin: 'https://v3-dev.example.com' },
+      { instanceUid: 'uid-dogfood-01', origin: 'https://tampered.example.com' },
+      { instanceUid: 'bad', origin: 'https://x.example.com' },
+    ],
+  })
+
+  assert.equal(normalized.activeProfileId, 'dogfood-sg')
+  assert.deepEqual(normalized.customProfiles, [
+    {
+      id: 'dogfood-sg',
+      name: '个人版 V5',
+      origin: 'https://v3-dev.example.com',
+      deployEnv: 'dogfood',
+      instanceUid: 'uid-dogfood-01',
+    },
+  ])
+  assert.deepEqual(normalized.profileBindings, [
+    { instanceUid: 'uid-dogfood-01', origin: 'https://v3-dev.example.com' },
+  ])
+
+  const fallbackActive = normalizeDesktopSettings({
+    activeProfileId: 'missing-profile',
+    customProfiles: [],
+  })
+  assert.equal(fallbackActive.activeProfileId, 'prod')
+})
+
+test('DesktopSettingsStore loads missing, legacy, or corrupt files cleanly', async () => {
   const missing = new DesktopSettingsStore({
     userDataPath: '/tmp/clarvy-desktop-settings-missing',
     fsImpl: {
@@ -31,8 +88,22 @@ test('DesktopSettingsStore loads missing or corrupt files as the safe default', 
     },
   })
   assert.equal(missing.filePath.endsWith(DESKTOP_SETTINGS_FILE), true)
-  assert.deepEqual(await missing.load(), { closeToTray: false, localModeEnabled: false })
+  assert.deepEqual(await missing.load(), BASE_DEFAULTS)
   assert.equal(missing.closeToTray, false)
+  assert.equal(missing.autoLaunch, false)
+  assert.equal(missing.activeProfileId, 'prod')
+
+  const legacy = new DesktopSettingsStore({
+    userDataPath: '/tmp/clarvy-desktop-settings-legacy',
+    fsImpl: {
+      readFile: async () => '{"closeToTray":true,"localModeEnabled":true}\n',
+    },
+  })
+  assert.deepEqual(await legacy.load(), {
+    ...BASE_DEFAULTS,
+    closeToTray: true,
+    localModeEnabled: true,
+  })
 
   const corrupt = new DesktopSettingsStore({
     userDataPath: '/tmp/clarvy-desktop-settings-corrupt',
@@ -40,10 +111,10 @@ test('DesktopSettingsStore loads missing or corrupt files as the safe default', 
       readFile: async () => '{not-json',
     },
   })
-  assert.deepEqual(await corrupt.load(), { closeToTray: false, localModeEnabled: false })
+  assert.deepEqual(await corrupt.load(), BASE_DEFAULTS)
 })
 
-test('DesktopSettingsStore persists closeToTray and localModeEnabled atomically', async () => {
+test('DesktopSettingsStore persists toggles, profiles, and bindings atomically', async () => {
   const files = new Map()
   const fsImpl = {
     mkdir: async () => {},
@@ -67,22 +138,40 @@ test('DesktopSettingsStore persists closeToTray and localModeEnabled atomically'
     userDataPath: 'C:\\Users\\test\\AppData\\Roaming\\Clarvy',
     fsImpl,
   })
-  assert.deepEqual(await store.load(), { closeToTray: false, localModeEnabled: false })
-  assert.deepEqual(await store.setCloseToTray(true), { closeToTray: true, localModeEnabled: false })
-  assert.equal(store.closeToTray, true)
-  assert.equal(files.get(store.filePath), '{"closeToTray":true,"localModeEnabled":false}\n')
+  assert.deepEqual(await store.load(), BASE_DEFAULTS)
+  await store.setCloseToTray(true)
+  await store.setLocalModeEnabled(true)
+  await store.setAutoLaunch(true)
+  await store.upsertCustomProfile(
+    {
+      id: 'dogfood',
+      name: '自用版',
+      origin: 'https://v3-dev.example.com',
+      deployEnv: 'dogfood',
+      instanceUid: 'uid-dogfood-1234',
+    },
+    {
+      profileBindings: [{ instanceUid: 'uid-dogfood-1234', origin: 'https://v3-dev.example.com' }],
+    },
+  )
+  await store.setActiveProfileId('dogfood')
   assert.equal([...files.keys()].some((key) => key.includes('.tmp-')), false)
-
-  assert.deepEqual(await store.setLocalModeEnabled(true), { closeToTray: true, localModeEnabled: true })
-  assert.equal(store.localModeEnabled, true)
 
   const reloaded = new DesktopSettingsStore({
     userDataPath: 'C:\\Users\\test\\AppData\\Roaming\\Clarvy',
     fsImpl,
   })
-  assert.deepEqual(await reloaded.load(), { closeToTray: true, localModeEnabled: true })
-  assert.deepEqual(await reloaded.setCloseToTray(false), { closeToTray: false, localModeEnabled: true })
-  assert.equal(files.get(reloaded.filePath), '{"closeToTray":false,"localModeEnabled":true}\n')
+  const loaded = await reloaded.load()
+  assert.equal(loaded.closeToTray, true)
+  assert.equal(loaded.localModeEnabled, true)
+  assert.equal(loaded.autoLaunch, true)
+  assert.equal(loaded.activeProfileId, 'dogfood')
+  assert.equal(loaded.customProfiles.length, 1)
+  assert.equal(loaded.profileBindings.length, 1)
+
+  await reloaded.removeCustomProfile('dogfood')
+  assert.equal(reloaded.activeProfileId, 'prod')
+  assert.deepEqual(reloaded.customProfiles, [])
 })
 
 test('DesktopSettingsStore constructor requires userDataPath', () => {

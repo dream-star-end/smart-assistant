@@ -12,6 +12,7 @@ export function buildWorkspaceEnv({ roots = [], platform = process.platform } = 
     ? {
         OPENCLAUDE_ENGINE_CWD: engineCwd,
         OPENCLAUDE_ADD_DIRS: addDirs.join(delim),
+        OPENCLAUDE_WORKSPACE_ROOTS: JSON.stringify(addDirs),
       }
     : {}
   return {

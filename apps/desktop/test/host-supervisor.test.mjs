@@ -10,7 +10,8 @@ import { createHostSupervisor } from '../src/hostSupervisor.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { TunnelState } from '../src/tunnel/tunnelClient.mjs'
 import { createStub18445 } from './fixtures/stub-18445.mjs'
-import { ElectronToHost } from '../src/host/ipc.mjs'
+import { EventEmitter } from 'node:events'
+import { ElectronToHost, HostToElectron } from '../src/host/ipc.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const tlsDir = path.join(here, 'fixtures/tls')
@@ -116,4 +117,163 @@ test('parent helper exit causes hostMain to exit via disconnect/ppid watch', asy
   `
   const parent = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: ['ignore', 'ignore', 'ignore'] })
   await new Promise((resolve) => parent.on('exit', resolve))
+})
+
+function makeFakeChild(pid = 5555) {
+  const ee = new EventEmitter()
+  const sent = []
+  let throwOnSend = null
+  const child = Object.assign(ee, {
+    pid,
+    connected: true,
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    send(msg, cb) {
+      if (throwOnSend) {
+        if (typeof cb === 'function') {
+          cb(throwOnSend)
+          return false
+        }
+        throw throwOnSend
+      }
+      sent.push(msg)
+      if (typeof cb === 'function') cb(null)
+      return true
+    },
+    kill() {
+      child.killed = true
+      child.connected = false
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+    },
+    _sent: sent,
+    _failSend(err) {
+      throwOnSend = err
+    },
+  })
+  return child
+}
+
+test('supervisor send() handles disconnected child and EPIPE without throwing', async () => {
+  const fakeChild = makeFakeChild(7001)
+  const errors = []
+  const supervisor = createHostSupervisor({
+    forkImpl: () => fakeChild,
+    onError: (e) => errors.push(e),
+    versions: { node: process.versions.node },
+  })
+  await supervisor.start()
+  const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+  fakeChild._failSend(epipe)
+  assert.doesNotThrow(() => supervisor.sendPower('suspend'))
+  fakeChild.connected = false
+  assert.equal(supervisor.setWorkspace(['/w/proj']), false)
+  assert.equal(errors.length, 0)
+  fakeChild.exitCode = 0
+  await supervisor.stop()
+})
+
+test('supervisor setWorkspace replays roots after Host restart and tracks HOST_ERROR', async () => {
+  const children = []
+  const hostErrors = []
+  const supervisor = createHostSupervisor({
+    forkImpl: () => {
+      const c = makeFakeChild(7100 + children.length)
+      children.push(c)
+      return c
+    },
+    identityLoader: async () => sampleRecord(),
+    config: { registerOrigin: 'https://127.0.0.1:1', egressOrigin: 'https://127.0.0.1:1', spkiPin: 'a'.repeat(44) },
+    workspaceRoots: ['/w/initial'],
+    onHostError: (err) => hostErrors.push(err),
+    versions: { node: process.versions.node },
+  })
+  await supervisor.start()
+  assert.equal(supervisor.isRunning(), true)
+  const first = children[0]
+  first.emit('message', { type: HostToElectron.HELLO_OK, v: 1, pid: first.pid })
+  const startMsg1 = first._sent.find((m) => m.type === ElectronToHost.START)
+  assert.deepEqual(startMsg1.config.workspaceRoots, ['/w/initial'])
+
+  supervisor.setWorkspace(['/w/proj-a', '/w/proj-b'])
+  const wsMsg = first._sent.find((m) => m.type === ElectronToHost.SET_WORKSPACE)
+  assert.deepEqual(wsMsg.roots, ['/w/proj-a', '/w/proj-b'])
+
+  first.emit('message', { type: HostToElectron.ERROR, code: 'GATEWAY_ENTRY_MISSING', message: 'missing gateway' })
+  assert.equal(hostErrors.length, 1)
+  assert.equal(hostErrors[0].code, 'GATEWAY_ENTRY_MISSING')
+  assert.equal(supervisor.lastError.code, 'GATEWAY_ENTRY_MISSING')
+  assert.equal(supervisor.getStatus().lastError.code, 'GATEWAY_ENTRY_MISSING')
+
+  // Simulate crash + restart: latest workspaceRoots must be replayed on HELLO_OK -> START
+  first.connected = false
+  first.exitCode = 1
+  first.emit('exit', 1, null)
+  await waitFor(() => children.length >= 2, 3_000)
+  const second = children[1]
+  second.emit('message', { type: HostToElectron.HELLO_OK, v: 1, pid: second.pid })
+  const startMsg2 = second._sent.find((m) => m.type === ElectronToHost.START)
+  assert.deepEqual(startMsg2.config.workspaceRoots, ['/w/proj-a', '/w/proj-b'])
+
+  second.exitCode = 0
+  await supervisor.stop()
+  assert.equal(supervisor.isRunning(), false)
+})
+
+test('supervisor gatewayBroker spawns gateway on START_GATEWAY and kills it on stop() and Host exit', async () => {
+  const children = []
+  const spawnedGateways = []
+  const gwStates = []
+  const supervisor = createHostSupervisor({
+    forkImpl: () => {
+      const c = makeFakeChild(7200 + children.length)
+      children.push(c)
+      return c
+    },
+    gatewayBroker: {
+      spawn(spec) {
+        let exitCb = null
+        let killed = false
+        const rec = {
+          spec,
+          pid: 9000 + spawnedGateways.length,
+          get killed() { return killed },
+          kill() {
+            killed = true
+            exitCb?.({ code: 0, signal: 'SIGTERM' })
+          },
+          onExit(cb) {
+            exitCb = cb
+          },
+        }
+        spawnedGateways.push(rec)
+        return rec
+      },
+    },
+    onGatewayState: (st) => gwStates.push(st),
+    versions: { node: process.versions.node },
+  })
+  await supervisor.start()
+  const hostChild = children[0]
+  hostChild.emit('message', {
+    type: HostToElectron.START_GATEWAY,
+    requestId: 'req-gw-1',
+    entryPath: '/app/dist/desktop-gateway/index.mjs',
+    env: { OPENCLAUDE_GATEWAY_PORT: '18789' },
+    cwd: '/w/proj',
+  })
+  assert.equal(spawnedGateways.length, 1)
+  assert.equal(spawnedGateways[0].spec.entryPath, '/app/dist/desktop-gateway/index.mjs')
+  const startedEv = hostChild._sent.find((m) => m.type === ElectronToHost.GATEWAY_EVENT && m.event === 'started')
+  assert.equal(startedEv.requestId, 'req-gw-1')
+  assert.equal(startedEv.pid, 9000)
+  assert.equal(gwStates.some((s) => s.running === true && s.port === 18789), true)
+
+  // Stop supervisor -> active gateway must be killed to prevent orphan
+  hostChild.exitCode = 0
+  await supervisor.stop()
+  assert.equal(spawnedGateways[0].killed, true)
 })

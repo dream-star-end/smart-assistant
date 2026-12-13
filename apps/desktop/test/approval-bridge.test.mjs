@@ -7,6 +7,7 @@ import {
   createApprovalBridge,
   parseGatewayWsJson,
   permissionRequestFromFrame,
+  shouldForwardGatewayFrame,
 } from '../src/host/approvalBridge.mjs'
 import { createApprovalController } from '../src/host/workspace/approval.mjs'
 
@@ -84,4 +85,64 @@ test('classifyPermissionFrame flags rm -rf and git reset --hard', () => {
     { approved: false, message: 'denied' },
   )
   assert.equal(built.behavior, 'deny')
+})
+
+test('AskUserQuestion passes through to Web UI without interception or synthetic response', async () => {
+  let prompted = false
+  const approval = createApprovalController({
+    timeoutMs: 5_000,
+    prompt: async () => { prompted = true },
+  })
+  const bridge = createApprovalBridge({ approval })
+  const frameStr = JSON.stringify({
+    type: 'outbound.permission_request',
+    requestId: 'req-ask-1',
+    toolName: 'AskUserQuestion',
+    channel: 'webchat',
+    peer: { kind: 'webchat', id: 'u' },
+    agentId: 'main',
+    inputJson: { questions: [{ question: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] }] },
+  })
+  assert.equal(shouldForwardGatewayFrame(frameStr, false, bridge.classify), true)
+  const sent = []
+  const res = await bridge.inspectOutbound(frameStr, { sendJson: (msg) => sent.push(msg) })
+  assert.equal(res.intercepted, false)
+  assert.equal(res.forward, true)
+  assert.equal(res.classified.passthrough, true)
+  assert.equal(sent.length, 0)
+  assert.equal(prompted, false)
+  assert.equal(approval.pendingCount(), 0)
+})
+
+test('approvalBridge setWorkspaceRoot passes real workspaceRoot to classifyDestructiveOp and approval payload', async () => {
+  const prompts = []
+  const approval = createApprovalController({
+    timeoutMs: 5_000,
+    prompt: async (req) => {
+      prompts.push(req)
+    },
+  })
+  const bridge = createApprovalBridge({ approval, workspaceRoot: '/w/proj' })
+  assert.equal(bridge.getWorkspaceRoot(), '/w/proj')
+  bridge.setWorkspaceRoot('/w/real-workspace')
+  assert.equal(bridge.getWorkspaceRoot(), '/w/real-workspace')
+
+  const frameStr = JSON.stringify({
+    type: 'outbound.permission_request',
+    requestId: 'req-escape',
+    toolName: 'Write',
+    channel: 'webchat',
+    peer: { kind: 'webchat', id: 'u' },
+    agentId: 'main',
+    inputJson: { file_path: '/w/other-proj/secret.txt' },
+  })
+  assert.equal(shouldForwardGatewayFrame(frameStr, false, bridge.classify), false)
+  const pending = bridge.inspectOutbound(frameStr, { sendJson: () => {} })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].kind, 'workspace-escape')
+  assert.equal(prompts[0].detail.workspaceRoot, '/w/real-workspace')
+  approval.deny(prompts[0].id)
+  const result = await pending
+  assert.equal(result.response.behavior, 'deny')
 })

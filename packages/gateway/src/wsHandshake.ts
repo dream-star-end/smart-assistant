@@ -276,11 +276,16 @@ export function initializeWsConnection(
   }
 
   // Commercial container trusts docker bridge IP only when OPENCLAUDE_TRUST_BRIDGE_IP is set.
+  // Desktop local mode authenticates the loopback mux via OPENCLAUDE_LOCAL_BRIDGE_TOKEN +
+  // X-OpenClaude-Local-Bridge (timing-safe, loopback-only) and participates in bridge
+  // attestation, model authority, and durable turn dispatch identically to docker bridges.
   const remoteIp = req.socket.remoteAddress || ''
   const TRUST_BRIDGE_IP = process.env.OPENCLAUDE_TRUST_BRIDGE_IP || ''
-  const isFromBridge =
+  const isDockerBridge =
     !!TRUST_BRIDGE_IP && (remoteIp === TRUST_BRIDGE_IP || remoteIp === `::ffff:${TRUST_BRIDGE_IP}`)
-  if (!isFromBridge && !checkLocalBridge(req) && !host.checkHttpAuth(req)) {
+  const isLocalBridge = !isDockerBridge && checkLocalBridge(req)
+  const isFromBridge = isDockerBridge || isLocalBridge
+  if (!isFromBridge && !host.checkHttpAuth(req)) {
     ws.close(1008, 'unauthorized')
     return null
   }

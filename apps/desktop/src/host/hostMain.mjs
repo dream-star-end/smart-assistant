@@ -2,6 +2,7 @@
  * Local Agent Host entry. Spawned by Electron utilityProcess or Node fork.
  * Identity and tokens arrive over IPC only — never argv/env.
  */
+import crypto from 'node:crypto'
 import { createHostRuntime } from './runtime.mjs'
 import { ElectronToHost, HostToElectron, HOST_IPC_VERSION, isIpcRecord } from './ipc.mjs'
 import { announceHostReady, detectHostIpcChannel } from './ipcChannel.mjs'
@@ -49,6 +50,126 @@ async function main() {
 
   let runtime = null
   let shuttingDown = false
+  let pendingWorkspaceRoots = null
+  const brokerSessions = new Map()
+
+  function createIpcGatewayBroker() {
+    return {
+      spawn({ entryPath, env, cwd }) {
+        const requestId = `gw-${crypto.randomBytes(8).toString('hex')}`
+        const session = {
+          requestId,
+          pid: null,
+          exited: false,
+          exitInfo: null,
+          exitListeners: [],
+          resolveStart: null,
+          rejectStart: null,
+          timer: null,
+        }
+        brokerSessions.set(requestId, session)
+        const startedPromise = new Promise((resolve, reject) => {
+          session.resolveStart = resolve
+          session.rejectStart = reject
+          session.timer = setTimeout(() => {
+            session.timer = null
+            brokerSessions.delete(requestId)
+            const err = new Error('gateway broker start timeout')
+            err.code = 'GATEWAY_BROKER_TIMEOUT'
+            reject(err)
+          }, 15_000)
+          session.timer.unref?.()
+        })
+        send({
+          type: HostToElectron.START_GATEWAY,
+          requestId,
+          entryPath,
+          env,
+          ...(cwd ? { cwd } : {}),
+        })
+        return startedPromise.then(() => ({
+          get pid() {
+            return session.pid
+          },
+          kill() {
+            send({ type: HostToElectron.STOP_GATEWAY, requestId })
+          },
+          onExit(cb) {
+            if (typeof cb !== 'function') return
+            if (session.exited) {
+              cb(session.exitInfo || { code: null, signal: null })
+              return
+            }
+            session.exitListeners.push(cb)
+          },
+        }))
+      },
+    }
+  }
+
+  function handleGatewayEvent(raw) {
+    const requestId = typeof raw.requestId === 'string' ? raw.requestId : ''
+    const session = requestId ? brokerSessions.get(requestId) : null
+    if (!session) return
+    if (raw.event === 'started') {
+      if (session.timer) {
+        clearTimeout(session.timer)
+        session.timer = null
+      }
+      session.pid = typeof raw.pid === 'number' ? raw.pid : null
+      const resolve = session.resolveStart
+      session.resolveStart = null
+      session.rejectStart = null
+      resolve?.()
+      return
+    }
+    if (raw.event === 'error') {
+      if (session.timer) {
+        clearTimeout(session.timer)
+        session.timer = null
+      }
+      brokerSessions.delete(requestId)
+      const err = new Error(raw.message || 'gateway broker error')
+      err.code = 'GATEWAY_BROKER_ERROR'
+      const reject = session.rejectStart
+      session.resolveStart = null
+      session.rejectStart = null
+      if (reject) {
+        reject(err)
+        return
+      }
+      session.exited = true
+      session.exitInfo = { code: 1, signal: null }
+      const listeners = session.exitListeners.splice(0)
+      for (const cb of listeners) cb(session.exitInfo)
+      return
+    }
+    if (raw.event === 'exited') {
+      if (session.timer) {
+        clearTimeout(session.timer)
+        session.timer = null
+      }
+      brokerSessions.delete(requestId)
+      const info = {
+        code: typeof raw.code === 'number' ? raw.code : null,
+        signal: typeof raw.signal === 'string' ? raw.signal : null,
+      }
+      if (session.rejectStart) {
+        const reject = session.rejectStart
+        session.resolveStart = null
+        session.rejectStart = null
+        reject(new Error(`gateway exited before ready (code=${info.code})`))
+      }
+      if (!session.exited) {
+        session.exited = true
+        session.exitInfo = info
+        const listeners = session.exitListeners.splice(0)
+        for (const cb of listeners) cb(info)
+      }
+    }
+  }
+
+  const ipcGatewayBroker = createIpcGatewayBroker()
 
   const shutdown = async (reason) => {
     if (shuttingDown) return
@@ -81,6 +202,21 @@ async function main() {
         runtime?.handlePower(raw.event)
         return
       }
+      if (raw.type === ElectronToHost.GATEWAY_EVENT || raw.type === 'GATEWAY_EVENT') {
+        handleGatewayEvent(raw)
+        return
+      }
+      if (raw.type === ElectronToHost.SET_WORKSPACE || raw.type === 'SET_WORKSPACE') {
+        const roots = Array.isArray(raw.roots)
+          ? raw.roots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
+          : []
+        pendingWorkspaceRoots = roots
+        if (runtime) {
+          await runtime.setWorkspace(roots)
+        }
+        send({ type: HostToElectron.WORKSPACE_UPDATED, roots })
+        return
+      }
       if (raw.type === ElectronToHost.APPROVAL_RESULT) {
         if (raw.approved === true) runtime?.approve(raw.id)
         else runtime?.deny(raw.id)
@@ -93,6 +229,12 @@ async function main() {
           send({ type: HostToElectron.ERROR, code: 'NO_IDENTITY', message: 'identity required' })
           return
         }
+        if (runtime) {
+          try { await runtime.stop('restarting') } catch { /* */ }
+        }
+        const effectiveRoots = Array.isArray(config.workspaceRoots) && config.workspaceRoots.length > 0
+          ? config.workspaceRoots
+          : (pendingWorkspaceRoots || [])
         runtime = createHostRuntime({
           registerOrigin: config.registerOrigin,
           egressOrigin: config.egressOrigin,
@@ -101,6 +243,8 @@ async function main() {
           keyringFp: config.keyringFp || '',
           gatewayCommand: config.gatewayCommand,
           gatewayArgs: config.gatewayArgs || [],
+          gatewayEntry: config.gatewayEntry,
+          gatewayBroker: config.useGatewayBroker ? ipcGatewayBroker : undefined,
           gatewayExtraEnv: config.gatewayExtraEnv || {},
           gatewayPort: config.gatewayPort,
           egressPort: config.egressPort,
@@ -112,10 +256,11 @@ async function main() {
           runtimeManifestToken: config.runtimeManifestToken,
           publicOrigin: config.publicOrigin,
           masterHttps: config.masterHttps,
-          workspaceRoots: config.workspaceRoots || [],
+          workspaceRoots: effectiveRoots,
           workspacesPath: config.workspacesPath,
           refreshLeadMs: config.refreshLeadMs,
           onState: (state) => send({ type: HostToElectron.STATE, state }),
+          onGatewayState: (gwState) => send({ type: HostToElectron.GATEWAY_STATE, ...gwState }),
           onDegraded: (info) => send({ type: HostToElectron.DEGRADED, ...info }),
           onUpdateRequired: (info) => send({ type: HostToElectron.ERROR, code: 'UPDATE_REQUIRED', ...info }),
           onApprovalRequest: (info) => send({ type: HostToElectron.APPROVAL_REQUEST, ...info }),

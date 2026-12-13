@@ -4,6 +4,12 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 const COMMAND_CHANNEL = 'aurora:shell-command'
 const STATE_CHANNEL = 'aurora:shell-state'
+const NATIVE_OAUTH_CHANNEL = 'openclaude:native-oauth-begin'
+const PROFILES_CHANNEL = 'openclaude:shell-profiles'
+const SETTINGS_CHANNEL = 'openclaude:shell-settings'
+const UPDATE_CHANNEL = 'openclaude:shell-update'
+const LOCAL_SETTINGS_CHANNEL = 'openclaude:shell-local-settings'
+
 const COMMAND_TYPES = new Set([
   'back',
   'downloads-close',
@@ -11,10 +17,13 @@ const COMMAND_TYPES = new Set([
   'focus-product',
   'forward',
   'home',
+  'open-local-settings',
   'open-more-menu',
   'open-downloads-folder',
   'ready',
   'reload',
+  'settings-close',
+  'settings-open',
   'show-download',
   'zoom-in',
   'zoom-out',
@@ -22,6 +31,8 @@ const COMMAND_TYPES = new Set([
 ])
 const DOWNLOAD_COMMAND_TYPES = new Set(['show-download'])
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
+const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/
+const OAUTH_PROVIDERS = new Set(['linuxdo', 'github'])
 
 function isPlainRecord(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -65,6 +76,88 @@ function freezeClone(value, depth = 0) {
   return Object.freeze(result)
 }
 
+function requireValidProfileId(profileId) {
+  if (typeof profileId !== 'string' || !PROFILE_ID_PATTERN.test(profileId) || profileId.includes('__')) {
+    throw new TypeError('Invalid profile id')
+  }
+  return profileId
+}
+
+function requireBoundedString(value, name, maxLength = 512) {
+  if (typeof value !== 'string') throw new TypeError(`${name} must be a string`)
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > maxLength) {
+    throw new TypeError(`${name} is out of bounds`)
+  }
+  return trimmed
+}
+
+const profilesApi = Object.freeze({
+  list() {
+    return ipcRenderer.invoke(PROFILES_CHANNEL, Object.freeze({ action: 'list' }))
+  },
+  switchProfile(profileId) {
+    const id = requireValidProfileId(profileId)
+    return ipcRenderer.invoke(PROFILES_CHANNEL, Object.freeze({ action: 'switch', profileId: id }))
+  },
+  addProfile(input) {
+    if (!isPlainRecord(input)) throw new TypeError('Profile input must be an object')
+    const origin = requireBoundedString(input.origin, 'origin', 512)
+    const payload = { action: 'add', origin }
+    if (typeof input.id === 'string' && input.id.trim().length > 0) {
+      payload.id = requireValidProfileId(input.id.trim())
+    }
+    if (typeof input.name === 'string' && input.name.trim().length > 0) {
+      payload.name = input.name.trim().slice(0, 64)
+    }
+    if (typeof input.deployEnv === 'string' && input.deployEnv.trim().length > 0) {
+      payload.deployEnv = input.deployEnv.trim().slice(0, 32)
+    }
+    return ipcRenderer.invoke(PROFILES_CHANNEL, Object.freeze(payload))
+  },
+  removeProfile(profileId) {
+    const id = requireValidProfileId(profileId)
+    return ipcRenderer.invoke(PROFILES_CHANNEL, Object.freeze({ action: 'remove', profileId: id }))
+  },
+  probeOrigin(origin) {
+    const target = requireBoundedString(origin, 'origin', 512)
+    return ipcRenderer.invoke(PROFILES_CHANNEL, Object.freeze({ action: 'probe', origin: target }))
+  },
+})
+
+const settingsApi = Object.freeze({
+  get() {
+    return ipcRenderer.invoke(SETTINGS_CHANNEL, Object.freeze({ action: 'get' }))
+  },
+  setAutoLaunch(enabled) {
+    return ipcRenderer.invoke(
+      SETTINGS_CHANNEL,
+      Object.freeze({ action: 'set-auto-launch', enabled: enabled === true }),
+    )
+  },
+  setCloseToTray(enabled) {
+    return ipcRenderer.invoke(
+      SETTINGS_CHANNEL,
+      Object.freeze({ action: 'set-close-to-tray', enabled: enabled === true }),
+    )
+  },
+})
+
+const updateApi = Object.freeze({
+  check() {
+    return ipcRenderer.invoke(UPDATE_CHANNEL, Object.freeze({ action: 'check' }))
+  },
+  openDownload() {
+    return ipcRenderer.invoke(UPDATE_CHANNEL, Object.freeze({ action: 'open-download' }))
+  },
+})
+
+const localSettingsApi = Object.freeze({
+  open() {
+    return ipcRenderer.invoke(LOCAL_SETTINGS_CHANNEL, Object.freeze({ action: 'open' }))
+  },
+})
+
 const api = Object.freeze({
   send(command) {
     const normalized = normalizeCommand(command)
@@ -87,6 +180,23 @@ const api = Object.freeze({
       ipcRenderer.removeListener(STATE_CHANNEL, handler)
     })
   },
+
+  beginNativeOAuth(provider = 'linuxdo', profileId) {
+    const normalizedProvider = typeof provider === 'string' ? provider.trim().toLowerCase() : 'linuxdo'
+    if (!OAUTH_PROVIDERS.has(normalizedProvider)) {
+      throw new TypeError('Unsupported OAuth provider')
+    }
+    const payload = { provider: normalizedProvider }
+    if (profileId !== undefined && profileId !== null && profileId !== '') {
+      payload.profileId = requireValidProfileId(profileId)
+    }
+    return ipcRenderer.invoke(NATIVE_OAUTH_CHANNEL, Object.freeze(payload))
+  },
+
+  profiles: profilesApi,
+  settings: settingsApi,
+  update: updateApi,
+  localSettings: localSettingsApi,
 })
 
 contextBridge.exposeInMainWorld('auroraDesktop', api)

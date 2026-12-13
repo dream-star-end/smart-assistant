@@ -71,6 +71,8 @@ import { projectsApi } from "./api/projectsApi";
 import { knownUserError } from "./userErrorView";
 import { memorySkillsApi } from "./api/memorySkillsApi";
 import { integrationsApi } from "./api/integrationsApi";
+import { desktopApi } from "./api/desktopApi";
+export type * from "./api/desktopApi";
 export {
   refreshAuth,
   callWithRefresh,
@@ -815,6 +817,7 @@ export const api = {
     ),
 
   ...secondaryAccountApiProxy,
+  ...desktopApi,
 
   // ── 公开（匿名可读） ────────────────────────────────────────────────
 

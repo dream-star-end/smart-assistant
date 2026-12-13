@@ -14,16 +14,39 @@
         <img class="brand-mark" src="app://aurora-shell/icons/aurora.svg" alt="" />
         <span class="brand-copy">
           <span class="brand-name">从简</span>
-          <span class="workspace-title">桌面工作区</span>
+          <span id="workspace-title" class="workspace-title">桌面工作区</span>
         </span>
       </div>
 
       <div class="command-spacer" aria-hidden="true"></div>
 
+      <button
+        id="update-pill"
+        class="update-pill"
+        type="button"
+        hidden
+        title="查看或下载桌面端更新"
+      >
+        <span id="update-pill-label">发现新版本</span>
+      </button>
+
       <div id="connection-status" class="connection-status" role="status" aria-live="polite" aria-atomic="true">
         <span class="status-dot" aria-hidden="true"></span>
         <span id="connection-label">正在连接</span>
       </div>
+
+      <button
+        id="settings-button"
+        class="settings-button"
+        type="button"
+        aria-label="服务器与设置"
+        aria-expanded="false"
+        aria-controls="settings-dialog"
+        title="切换服务器实例与桌面设置"
+      >
+        <span id="settings-profile-dot" class="profile-dot" aria-hidden="true"></span>
+        <span id="settings-profile-label" class="settings-label">设置</span>
+      </button>
 
       <button
         id="downloads-button"
@@ -89,6 +112,111 @@
       </section>
     </div>
 
+    <div id="settings-layer" class="settings-layer" hidden>
+      <button id="settings-scrim" class="downloads-scrim" type="button" tabindex="-1" aria-label="关闭设置面板"></button>
+      <section
+        id="settings-dialog"
+        class="settings-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-heading"
+        tabindex="-1"
+      >
+        <header class="drawer-header">
+          <div>
+            <p class="eyebrow">桌面工作区</p>
+            <h1 id="settings-heading">服务器与设置</h1>
+          </div>
+          <div class="drawer-actions">
+            <button id="settings-close" class="icon-button" type="button" aria-label="关闭设置面板" title="关闭 (Esc)">
+              <span class="fluent-icon icon-dismiss" aria-hidden="true"></span>
+            </button>
+          </div>
+        </header>
+
+        <div class="settings-scroll">
+          <section class="settings-section" aria-labelledby="profiles-section-title">
+            <div class="section-head">
+              <h2 id="profiles-section-title">服务器实例</h2>
+              <span id="active-env-badge" class="env-pill">prod</span>
+            </div>
+            <ul id="profiles-list" class="profiles-list" aria-label="服务器实例列表"></ul>
+
+            <form id="add-profile-form" class="add-profile-form">
+              <label class="field-label" for="profile-origin-input">添加自定义 HTTPS 实例（如个人版 / dogfood）</label>
+              <div class="form-row">
+                <input
+                  id="profile-origin-input"
+                  class="text-input"
+                  type="url"
+                  placeholder="https://v3-dev.example.com"
+                  autocomplete="off"
+                  spellcheck="false"
+                  required
+                />
+              </div>
+              <div class="form-row form-row-split">
+                <input
+                  id="profile-name-input"
+                  class="text-input"
+                  type="text"
+                  placeholder="显示名称（可选，留空自动识别）"
+                  maxlength="64"
+                  autocomplete="off"
+                />
+                <button id="add-profile-submit" class="secondary-button" type="submit">添加并连接</button>
+              </div>
+              <p id="profile-feedback" class="field-feedback" role="status" aria-live="polite"></p>
+            </form>
+          </section>
+
+          <section class="settings-section" aria-labelledby="native-auth-section-title">
+            <h2 id="native-auth-section-title">浏览器安全登录（Native PKCE）</h2>
+            <p class="section-hint">使用系统默认浏览器完成授权，凭证通过系统密钥库隔离保存，URL 不暴露任何令牌。</p>
+            <div class="button-row">
+              <button id="native-oauth-linuxdo" class="secondary-button" type="button">使用 Linux.do 浏览器登录</button>
+              <button id="native-oauth-github" class="secondary-button" type="button">关联 GitHub 账号</button>
+            </div>
+            <p id="oauth-feedback" class="field-feedback" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="settings-section" aria-labelledby="desktop-prefs-title">
+            <h2 id="desktop-prefs-title">桌面行为与本地模式</h2>
+            <label class="toggle-row">
+              <span>
+                <strong>开机自动启动</strong>
+                <small>登录系统后自动启动从简桌面端</small>
+              </span>
+              <input id="setting-auto-launch" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>
+                <strong>关闭主窗口时最小化到托盘</strong>
+                <small>点击关闭按钮时保留在系统托盘运行</small>
+              </span>
+              <input id="setting-close-to-tray" type="checkbox" />
+            </label>
+            <div class="button-row" style="margin-top: 10px">
+              <button id="open-local-settings-btn" class="secondary-button" type="button">打开本地模式与工作区设置…</button>
+            </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="update-section-title">
+            <div class="section-head">
+              <h2 id="update-section-title">更新与版本</h2>
+              <span id="app-version-label" class="version-pill">v0.5.0</span>
+            </div>
+            <p id="update-status-text" class="section-hint">点击「检查更新」获取最新桌面端版本。</p>
+            <p id="update-sha-text" class="mono-meta" hidden></p>
+            <div class="button-row">
+              <button id="check-update-btn" class="secondary-button" type="button">检查更新</button>
+              <button id="open-update-download-btn" class="primary-small-button" type="button" hidden>前往下载</button>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
+
     <main id="offline-workspace" class="offline-workspace" hidden>
       <section class="offline-card" aria-labelledby="offline-title">
         <div class="offline-symbol" aria-hidden="true">
@@ -97,10 +225,13 @@
         <p class="eyebrow">从简 桌面工作区</p>
         <h1 id="offline-title">暂时无法连接</h1>
         <p id="offline-message" class="offline-message">请检查网络连接，然后重试。</p>
-        <button id="offline-retry" class="primary-button" type="button">
-          <span class="fluent-icon icon-reload" aria-hidden="true"></span>
-          重新连接
-        </button>
+        <div class="offline-actions">
+          <button id="offline-retry" class="primary-button" type="button">
+            <span class="fluent-icon icon-reload" aria-hidden="true"></span>
+            重新连接
+          </button>
+          <button id="offline-settings" class="secondary-button" type="button">切换服务器 / 设置</button>
+        </div>
         <p id="offline-network" class="offline-network" role="status" aria-live="polite">正在检查网络状态</p>
       </section>
     </main>

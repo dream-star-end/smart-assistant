@@ -7,6 +7,14 @@
 
 import { classifyDestructiveOp } from './workspace/approval.mjs'
 
+export const PASSTHROUGH_WEB_UI_TOOLS = Object.freeze(['AskUserQuestion'])
+
+function isPassthroughTool(toolName) {
+  if (typeof toolName !== 'string' || !toolName) return false
+  const lower = toolName.trim().toLowerCase()
+  return PASSTHROUGH_WEB_UI_TOOLS.some((name) => name.toLowerCase() === lower)
+}
+
 function asText(value) {
   if (Buffer.isBuffer(value)) return value.toString('utf8')
   if (typeof value === 'string') return value
@@ -51,10 +59,23 @@ export function buildPermissionResponse(request, { approved, message } = {}) {
   }
 }
 
-export function classifyPermissionFrame(request) {
+export function classifyPermissionFrame(request, { workspaceRoot } = {}) {
+  if (isPassthroughTool(request?.toolName)) {
+    return {
+      needsApproval: false,
+      reason: 'passthrough-web-ui',
+      readOnly: false,
+      passthrough: true,
+    }
+  }
   const input = request.input || {}
   const command = typeof input.command === 'string' ? input.command : ''
   const target = typeof input.path === 'string' ? input.path : typeof input.file_path === 'string' ? input.file_path : ''
+  const effectiveWorkspaceRoot =
+    (typeof input.workspaceRoot === 'string' && input.workspaceRoot) ||
+    (typeof request.workspaceRoot === 'string' && request.workspaceRoot) ||
+    (typeof workspaceRoot === 'string' && workspaceRoot) ||
+    undefined
   return classifyDestructiveOp({
     kind: request.toolName,
     command,
@@ -63,7 +84,7 @@ export function classifyPermissionFrame(request) {
       command,
       toolName: request.toolName,
       method: input.method,
-      workspaceRoot: input.workspaceRoot || request.workspaceRoot,
+      ...(effectiveWorkspaceRoot ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
     },
   })
 }
@@ -71,10 +92,30 @@ export function classifyPermissionFrame(request) {
 export function createApprovalBridge({
   approval,
   classify = classifyPermissionFrame,
+  workspaceRoot = '',
   audit = () => {},
 } = {}) {
-  async function handleRequest(request) {
-    const classified = classify(request)
+  let currentWorkspaceRoot = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : ''
+
+  function effectiveWorkspaceRootFor(request) {
+    const inputRoot = typeof request?.input?.workspaceRoot === 'string' && request.input.workspaceRoot.trim()
+      ? request.input.workspaceRoot.trim()
+      : ''
+    const reqRoot = typeof request?.workspaceRoot === 'string' && request.workspaceRoot.trim()
+      ? request.workspaceRoot.trim()
+      : ''
+    return inputRoot || reqRoot || currentWorkspaceRoot || ''
+  }
+
+  function classifyWithWorkspace(request) {
+    const root = effectiveWorkspaceRootFor(request)
+    const enriched = root && !request.workspaceRoot ? { ...request, workspaceRoot: root } : request
+    return classify(enriched, root ? { workspaceRoot: root } : undefined)
+  }
+
+  async function handleRequest(request, preclassified) {
+    const classified = preclassified || classifyWithWorkspace(request)
+    const root = effectiveWorkspaceRootFor(request)
     audit({
       event: 'permission_request',
       requestId: request.requestId,
@@ -82,6 +123,7 @@ export function createApprovalBridge({
       needsApproval: classified.needsApproval,
       reason: classified.reason,
       readOnly: classified.readOnly === true,
+      ...(root ? { workspaceRoot: root } : {}),
     })
     if (classified.readOnly === true && classified.needsApproval === false) {
       return buildPermissionResponse(request, { approved: true, message: 'read-only' })
@@ -96,6 +138,7 @@ export function createApprovalBridge({
         path: request.input?.path || request.input?.file_path,
         toolName: request.toolName,
         requestId: request.requestId,
+        ...(root ? { workspaceRoot: root } : {}),
       },
     })
     return buildPermissionResponse(request, {
@@ -105,7 +148,13 @@ export function createApprovalBridge({
   }
 
   return {
-    classify,
+    classify: classifyWithWorkspace,
+    setWorkspaceRoot(root) {
+      currentWorkspaceRoot = typeof root === 'string' ? root.trim() : ''
+    },
+    getWorkspaceRoot() {
+      return currentWorkspaceRoot
+    },
     parseGatewayWsJson,
     permissionRequestFromFrame,
     buildPermissionResponse,
@@ -113,8 +162,23 @@ export function createApprovalBridge({
       const frame = parseGatewayWsJson(data)
       const request = permissionRequestFromFrame(frame)
       if (!request) return { intercepted: false, frame, forward: true }
-      const classified = classify(request)
-      const response = await handleRequest(request)
+      const classified = classifyWithWorkspace(request)
+      if (classified.passthrough === true) {
+        audit({
+          event: 'permission_passthrough',
+          requestId: request.requestId,
+          toolName: request.toolName,
+          reason: classified.reason,
+        })
+        return {
+          intercepted: false,
+          frame,
+          request,
+          classified,
+          forward: true,
+        }
+      }
+      const response = await handleRequest(request, classified)
       if (typeof sendJson === 'function') sendJson(response)
       return {
         intercepted: true,
@@ -134,5 +198,7 @@ export function shouldForwardGatewayFrame(data, isBinary, classify = classifyPer
   const frame = parseGatewayWsJson(data)
   const request = permissionRequestFromFrame(frame)
   if (!request) return true
-  return classify(request).needsApproval !== true
+  const classified = classify(request)
+  if (classified?.passthrough === true) return true
+  return classified.needsApproval !== true
 }

@@ -11,7 +11,7 @@ import { compareHash, hashSecret, parseContainerToken } from "../auth/containerI
 import { verifyDesktopIdentity, type DesktopIdentityRepo, type DesktopIdentityTlsCtx } from "../auth/desktopIdentity.js";
 import { bumpAuthzEpoch, recordRevokedActionScope } from "../auth/revocationEpochs.js";
 import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
-import { query, tx } from "../db/queries.js";
+import { query, tx, type QueryRunner } from "../db/queries.js";
 import { getPool } from "../db/index.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { issueDeviceCertificate } from "../desktop/deviceCa.js";
@@ -28,6 +28,7 @@ import {
 } from "../desktop/flags.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
 import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { ownerHeartbeatIsFresh } from "../ws/desktopTunnelOwnerStore.js";
 import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
 import { OPENCLAUDE_CONTAINER_GATEWAY_PORT } from "@openclaude/protocol";
 import { requireActiveAccountVerifyDb } from "./requireUser.js";
@@ -200,11 +201,17 @@ function publicOrigin(deps: CommercialHttpDeps): string {
   return "https://claudeai.chat";
 }
 
+export interface DesktopEnrollHandlerOverrides {
+  runner?: QueryRunner;
+  loadUser?: (deps: CommercialHttpDeps, req: IncomingMessage) => Promise<{ uid: number; role: string }>;
+}
+
 export async function handleDesktopEnrollStart(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
+  overrides: DesktopEnrollHandlerOverrides = {},
 ): Promise<void> {
   const flags = await getDesktopFlagSnapshot();
   await requireAssembled(flags);
@@ -223,6 +230,8 @@ export async function handleDesktopEnrollStart(
   }
   const globalPending = await query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM desktop_enrollments WHERE consumed_at IS NULL`,
+    [],
+    overrides.runner,
   );
   if (Number(globalPending.rows[0]?.n ?? "0") >= DESKTOP_PENDING_GLOBAL_CAP) {
     throw new HttpError(429, "ENROLL_CAPACITY", "too many pending enrollments");
@@ -230,6 +239,7 @@ export async function handleDesktopEnrollStart(
   const ipPending = await query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM desktop_enrollments WHERE consumed_at IS NULL AND client_ip = $1::inet`,
     [ctx.clientIp],
+    overrides.runner,
   );
   if (Number(ipPending.rows[0]?.n ?? "0") >= DESKTOP_PENDING_IP_CAP) {
     throw new HttpError(429, "ENROLL_CAPACITY", "too many pending enrollments from this IP");
@@ -240,8 +250,13 @@ export async function handleDesktopEnrollStart(
     `INSERT INTO desktop_enrollments(id, app_id, public_name, platform, pkce_challenge, expires_at, client_ip, user_agent)
      VALUES ($1,$2,$3,$4,$5,$6,$7::inet,$8)`,
     [id, DESKTOP_APP_ID, public_name, platform, pkce_challenge, expires, ctx.clientIp, ctx.userAgent],
+    overrides.runner,
   );
-  const auth_url = `${publicOrigin(deps)}/desktop/enroll?enrollment_id=${id}`;
+  const baseAuthUrl = `${publicOrigin(deps)}/desktop/enroll?enrollment_id=${id}`;
+  const trimmedPublicName = public_name.trim();
+  const auth_url = trimmedPublicName
+    ? `${baseAuthUrl}&public_name=${encodeURIComponent(trimmedPublicName)}`
+    : baseAuthUrl;
   sendJson(res, 200, { enrollment_id: id, auth_url, expires_at: expires.toISOString() });
 }
 
@@ -667,8 +682,154 @@ export async function handleDesktopRevoke(
   });
   const registry: DesktopTunnelRegistry = (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry
     ?? getDesktopTunnelRegistry();
+  invalidateDesktopRowMiss(Number(d.user_id));
   registry.drop(Number(d.container_id), "revoked");
   sendJson(res, 200, { revoked: true, device_id: d.id });
+}
+
+function toIsoOrNull(val: Date | string | null | undefined): string | null {
+  if (val == null) return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  const parsed = new Date(val);
+  return Number.isNaN(parsed.getTime()) ? String(val) : parsed.toISOString();
+}
+
+export async function handleDesktopDevicesList(
+  req: IncomingMessage,
+  res: ServerResponse,
+  _ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: DesktopEnrollHandlerOverrides = {},
+): Promise<void> {
+  const user = await (overrides.loadUser ?? loadUser)(deps, req);
+  const flags = await getDesktopFlagSnapshot();
+  if (!flags.assembled) {
+    sendJson(res, 200, {
+      local_mode_available: false,
+      kill_switch: false,
+      active_routing_mode: "cloud",
+      devices: [],
+    });
+    return;
+  }
+
+  const rows = await query<{
+    id: string;
+    container_id: string;
+    public_name: string;
+    platform: string;
+    routing_mode: string | null;
+    cert_expires_at: Date | string | null;
+    last_enrolled_at: Date | string | null;
+    last_seen_at: Date | string | null;
+  }>(
+    `SELECT id::text AS id,
+            container_id::text AS container_id,
+            public_name,
+            platform,
+            COALESCE(routing_mode, 'desktop') AS routing_mode,
+            cert_expires_at,
+            last_enrolled_at,
+            last_seen_at
+       FROM desktop_devices
+      WHERE user_id = $1 AND revoked_at IS NULL
+      ORDER BY last_enrolled_at DESC`,
+    [user.uid],
+    overrides.runner,
+  );
+
+  const registry: DesktopTunnelRegistry =
+    (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
+    getDesktopTunnelRegistry();
+  const nowMs = Date.now();
+
+  const devices = await Promise.all(
+    rows.rows.map(async (row) => {
+      const cid = Number(row.container_id);
+      let online = Number.isInteger(cid) && cid > 0 && registry.get(cid) != null;
+      if (!online && Number.isInteger(cid) && cid > 0) {
+        try {
+          const owner = await registry.lookupOwner(cid);
+          online = owner !== null && ownerHeartbeatIsFresh(owner, nowMs);
+        } catch {
+          online = false;
+        }
+      }
+      const routingMode: "desktop" | "cloud" = row.routing_mode === "cloud" ? "cloud" : "desktop";
+      return {
+        id: row.id,
+        public_name: row.public_name,
+        platform: row.platform,
+        online,
+        routing_mode: routingMode,
+        cert_expires_at: toIsoOrNull(row.cert_expires_at),
+        last_enrolled_at: toIsoOrNull(row.last_enrolled_at),
+        last_seen_at: toIsoOrNull(row.last_seen_at),
+      };
+    }),
+  );
+
+  const activeRoutingMode: "desktop" | "cloud" =
+    !flags.killSwitch && devices.some((d) => d.routing_mode === "desktop") ? "desktop" : "cloud";
+
+  sendJson(res, 200, {
+    local_mode_available: true,
+    kill_switch: flags.killSwitch,
+    active_routing_mode: activeRoutingMode,
+    devices,
+  });
+}
+
+export async function handleDesktopRoutingMode(
+  req: IncomingMessage,
+  res: ServerResponse,
+  _ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: DesktopEnrollHandlerOverrides = {},
+): Promise<void> {
+  const flags = await getDesktopFlagSnapshot();
+  await requireAssembled(flags);
+  const user = await (overrides.loadUser ?? loadUser)(deps, req);
+  const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
+  const mode = body.mode;
+  if (mode !== "desktop" && mode !== "cloud") {
+    throw new HttpError(400, "VALIDATION", "mode must be 'desktop' or 'cloud'");
+  }
+
+  const updated = await query<{ id: string; container_id: string }>(
+    `UPDATE desktop_devices
+        SET routing_mode = $1, updated_at = NOW()
+      WHERE user_id = $2 AND revoked_at IS NULL
+     RETURNING id::text AS id, container_id::text AS container_id`,
+    [mode, user.uid],
+    overrides.runner,
+  );
+  const device = updated.rows[0];
+  invalidateDesktopRowMiss(user.uid);
+  if (!device) {
+    if (mode === "cloud") {
+      sendJson(res, 200, { ok: true, mode: "cloud", has_device: false });
+      return;
+    }
+    throw new HttpError(404, "NO_LIVE_DEVICE", "no live desktop device bound");
+  }
+
+  if (mode === "cloud") {
+    const registry: DesktopTunnelRegistry =
+      (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
+      getDesktopTunnelRegistry();
+    const cid = Number(device.container_id);
+    if (Number.isInteger(cid) && cid > 0) {
+      registry.drop(cid, "routing_cloud");
+    }
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    mode,
+    has_device: true,
+    device_id: device.id,
+  });
 }
 
 export async function sweepExpiredEnrollments(pool: Pool = getPool()): Promise<number> {

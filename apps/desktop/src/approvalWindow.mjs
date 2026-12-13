@@ -70,6 +70,22 @@ export function createPendingApprovalStore({
       if (!item) return { ok: false, error: 'unknown-op', approved: false }
       return { ok: true, approved: allow === true, id: opId }
     },
+    list() {
+      const result = []
+      const at = now()
+      for (const opId of [...pending.keys()]) {
+        const item = expire(opId, at)
+        if (item) {
+          result.push({
+            opId: item.opId,
+            summary: { ...item.summary },
+            deadlineAt: item.deadlineAt,
+            detailText: item.detailText,
+          })
+        }
+      }
+      return result
+    },
     get size() {
       let count = 0
       const at = now()

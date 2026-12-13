@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Laptop } from "lucide-react";
+import { CheckCircle2, ExternalLink, Laptop, RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
 import { BrandMark } from "./BrandMark";
 import { Alert, Button } from "./ui";
@@ -71,6 +71,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
   const publicName = parsePublicName();
   const [phase, setPhase] = useState<Phase>("idle");
   const [busy, setBusy] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deviceLimit, setDeviceLimit] = useState(false);
   const deepLinkRef = useRef<string | null>(null);
@@ -85,6 +86,17 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
     if (link) openEnrollDeepLink(link);
   }
 
+  function applyConfirmResult(result: { deepLink: string | null }) {
+    const link = result.deepLink;
+    if (!link || !isEnrollCallback(link)) {
+      setPhase("done-no-link");
+      return;
+    }
+    deepLinkRef.current = link;
+    setPhase("returning");
+    openEnrollDeepLink(link);
+  }
+
   async function confirm() {
     if (!enrollmentId || busy || phase === "returning") return;
     setBusy(true);
@@ -92,20 +104,33 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
     setDeviceLimit(false);
     try {
       const result = await api.confirmDesktopEnroll(auth, enrollmentId);
-      const link = result.deepLink;
-      if (!link || !isEnrollCallback(link)) {
-        setPhase("done-no-link");
-        return;
-      }
-      deepLinkRef.current = link;
-      setPhase("returning");
-      openEnrollDeepLink(link);
+      applyConfirmResult(result);
     } catch (err) {
       const copy = enrollErrorCopy(err);
       setError(copy.message);
       setDeviceLimit(copy.deviceLimit);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function replaceOldDeviceAndConfirm() {
+    if (!enrollmentId || busy || phase === "returning") return;
+    setBusy(true);
+    setReplacing(true);
+    setError(null);
+    try {
+      await api.revokeDesktopDevice(auth);
+      setDeviceLimit(false);
+      const result = await api.confirmDesktopEnroll(auth, enrollmentId);
+      applyConfirmResult(result);
+    } catch (err) {
+      const copy = enrollErrorCopy(err);
+      setError(copy.message);
+      setDeviceLimit(copy.deviceLimit);
+    } finally {
+      setBusy(false);
+      setReplacing(false);
     }
   }
 
@@ -148,6 +173,17 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                   <ExternalLink size={14} strokeWidth={1.75} />
                   打开 {BRAND.nameEn}
                 </Button>
+                <div
+                  data-testid="enroll-returning-guidance"
+                  className="oc-surface-recessed flex flex-col gap-1.5 rounded-xl px-3.5 py-3 text-caption leading-relaxed text-muted"
+                >
+                  <p className="font-medium text-fg">浏览器没有自动唤起桌面端？</p>
+                  <p>
+                    1. 请检查浏览器顶部或地址栏弹窗，允许打开{" "}
+                    <span className="font-mono text-fg">openclaude://</span> 链接。
+                  </p>
+                  <p>2. 点击上方「打开 {BRAND.nameEn}」重试唤起，或手动切回已打开的桌面端窗口。</p>
+                </div>
               </div>
             ) : phase === "done-no-link" ? (
               <div className="oc-callout oc-callout-success flex items-center gap-3 rounded-lg p-3.5">
@@ -182,9 +218,25 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                   </div>
                 ) : null}
                 {error ? (
-                  // 设备上限的「去设置解绑」出口:网页端目前没有设备管理页(解绑走桌面端),
-                  // 这里不放一个跳不到位的链接;下方「取消」即回首页的出口。见 docs/audit/landing.md L-16。
-                  <Alert tone="danger" data-device-limit={deviceLimit ? "true" : "false"}>
+                  <Alert
+                    tone="danger"
+                    data-device-limit={deviceLimit ? "true" : "false"}
+                    action={
+                      deviceLimit ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          loading={replacing}
+                          disabled={busy}
+                          onClick={() => void replaceOldDeviceAndConfirm()}
+                        >
+                          <RefreshCw size={13.5} strokeWidth={1.85} aria-hidden="true" />
+                          解绑旧设备并绑定这台电脑
+                        </Button>
+                      ) : undefined
+                    }
+                  >
                     {error}
                   </Alert>
                 ) : null}

@@ -27,6 +27,7 @@ import { minSeatPriceYuan } from '../lib/orgBilling'
 import { BrandMark } from './BrandMark'
 import { ThemeToggle } from './ThemeToggle'
 import { WechatLandingFooterCard } from './WechatFollowCard'
+import { DesktopDownloadLink } from './DesktopDownloadLink'
 import { DemoShowcase } from './landing/DemoShowcase'
 import { Button, IconButton, buttonVariants } from './ui'
 
@@ -451,12 +452,15 @@ export function Landing(props: {
               ))}
             </div>
             {/* 次要入口降权重:文字链接,不与输入框里的主按钮抢焦点。 */}
-            <a
-              href="#demo"
-              className={`${buttonVariants({ variant: 'ghost', shape: 'pill', size: 'sm' })} mt-5 text-muted hover:bg-hover hover:text-fg`}
-            >
-              直接体验真实交付物 <ArrowRight size={14} aria-hidden className="rotate-90" />
-            </a>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <a
+                href="#demo"
+                className={`${buttonVariants({ variant: 'ghost', shape: 'pill', size: 'sm' })} text-muted hover:bg-hover hover:text-fg`}
+              >
+                直接体验真实交付物 <ArrowRight size={14} aria-hidden className="rotate-90" />
+              </a>
+              <DesktopDownloadLink variant="landing-hero" />
+            </div>
           </div>
 
           <div
@@ -517,6 +521,7 @@ export function Landing(props: {
                 <a href="#enterprise" className={FOOTER_LINK_CLS}>
                   团队版
                 </a>
+                <DesktopDownloadLink variant="landing-footer" className={FOOTER_LINK_CLS} />
               </div>
               <div className="flex flex-col gap-2.5 [@media(hover:none)]:gap-0">
                 <span className="font-medium text-fg">条款</span>

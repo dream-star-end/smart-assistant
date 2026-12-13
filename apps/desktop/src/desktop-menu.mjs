@@ -57,8 +57,67 @@ export const DESKTOP_COMMANDS = Object.freeze([
   }),
 ])
 
+const DESKTOP_EXTRA_ACTION_NAMES = [
+  'openLocalSettings',
+  'openSettings',
+  'toggleAutoLaunch',
+  'checkUpdates',
+  'showAbout',
+]
+
 function omitAccelerators(platform) {
   return platform === 'darwin'
+}
+
+function hasDesktopExtraActions(options = {}) {
+  if (options.includeDesktopExtras === true) return true
+  const actions = options.actions || {}
+  return DESKTOP_EXTRA_ACTION_NAMES.some((name) => typeof actions[name] === 'function')
+}
+
+function buildDesktopExtraMenuItems({ actions = {}, settings = {} } = {}) {
+  return [
+    {
+      id: 'open-local-settings',
+      label: '本地模式与工作区设置…',
+      click: () => {
+        if (typeof actions.openLocalSettings === 'function') actions.openLocalSettings()
+      },
+    },
+    {
+      id: 'open-settings',
+      label: '服务器与设置…',
+      click: () => {
+        if (typeof actions.openSettings === 'function') actions.openSettings()
+      },
+    },
+    {
+      id: 'toggle-auto-launch',
+      type: 'checkbox',
+      label: '开机自启',
+      checked: settings.autoLaunch === true,
+      click: (menuItem) => {
+        if (typeof actions.toggleAutoLaunch === 'function') {
+          actions.toggleAutoLaunch(menuItem?.checked === true)
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      id: 'check-updates',
+      label: '检查更新',
+      click: () => {
+        if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
+      },
+    },
+    {
+      id: 'show-about',
+      label: '关于从简',
+      click: () => {
+        if (typeof actions.showAbout === 'function') actions.showAbout()
+      },
+    },
+  ]
 }
 
 export function buildCommandMenuItem(
@@ -94,11 +153,13 @@ export function buildMoreMenuTemplate(options = {}) {
   const go = commandsInGroup('go').map((command) => buildCommandMenuItem(command, options))
   const view = commandsInGroup('view').map((command) => buildCommandMenuItem(command, options))
   const file = commandsInGroup('file').map((command) => buildCommandMenuItem(command, options))
-  return [...go, { type: 'separator' }, ...view, { type: 'separator' }, ...file]
+  const base = [...go, { type: 'separator' }, ...view, { type: 'separator' }, ...file]
+  if (!hasDesktopExtraActions(options)) return base
+  return [...base, { type: 'separator' }, ...buildDesktopExtraMenuItems(options)]
 }
 
 export function buildApplicationMenuTemplate(options = {}) {
-  return [
+  const base = [
     {
       label: '转到',
       submenu: commandsInGroup('go').map((command) => buildCommandMenuItem(command, options)),
@@ -110,6 +171,14 @@ export function buildApplicationMenuTemplate(options = {}) {
     {
       label: '文件',
       submenu: commandsInGroup('file').map((command) => buildCommandMenuItem(command, options)),
+    },
+  ]
+  if (!hasDesktopExtraActions(options)) return base
+  return [
+    ...base,
+    {
+      label: '设置',
+      submenu: buildDesktopExtraMenuItems(options),
     },
   ]
 }

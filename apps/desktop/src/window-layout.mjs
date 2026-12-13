@@ -17,7 +17,9 @@ export function calculateViewBounds({ width, height } = {}, { shellMode = 'toolb
   const toolbarHeight = Math.min(contentHeight, TOOLBAR_HEIGHT)
   const productHeight = Math.max(0, contentHeight - toolbarHeight)
 
-  const shellHeight = ['downloads', 'offline'].includes(shellMode) ? contentHeight : toolbarHeight
+  const shellHeight = ['downloads', 'settings', 'offline'].includes(shellMode)
+    ? contentHeight
+    : toolbarHeight
 
   return {
     shell: { x: 0, y: 0, width: contentWidth, height: shellHeight },

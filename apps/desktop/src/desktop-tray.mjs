@@ -13,6 +13,10 @@ export function resolveTrayIconCandidates({ moduleDir, resourcesPath, execPath }
   }
   if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
     candidates.push(path.join(resourcesPath, 'icon-512.png'))
+    candidates.push(path.join(resourcesPath, 'extraResources', 'icon-512.png'))
+  }
+  if (typeof moduleDir === 'string' && moduleDir.length > 0) {
+    candidates.push(path.join(moduleDir, '../build/icon.ico'))
   }
   if (typeof execPath === 'string' && execPath.length > 0) {
     candidates.push(execPath)
@@ -29,7 +33,7 @@ export async function loadTrayIcon(
       const exeIcon = await app.getFileIcon(execPath, { size: 'small' })
       if (exeIcon && exeIcon.isEmpty?.() !== true) return exeIcon
     } catch {
-      // Fall through to packaged/dev PNG candidates.
+      // Fall through to packaged/dev PNG/ICO candidates.
     }
   }
 
@@ -62,13 +66,19 @@ export function tunnelStateLabel(state) {
 export function buildTrayMenuTemplate({
   windowVisible,
   closeToTray,
+  autoLaunch,
   tunnelState,
   localModeEnabled,
   localMode,
   onShow,
   onHide,
   onToggleCloseToTray,
+  onToggleAutoLaunch,
   onToggleLocalMode,
+  onOpenLocalSettings,
+  onOpenSettings,
+  onCheckUpdates,
+  onShowAbout,
   onQuit,
 } = {}) {
   const items = [
@@ -98,6 +108,33 @@ export function buildTrayMenuTemplate({
   if (status) {
     items.push({ label: status, enabled: false })
   }
+  items.push({
+    label: '本地模式与工作区设置…',
+    click: onOpenLocalSettings,
+  })
+  items.push(
+    { type: 'separator' },
+    {
+      label: '服务器与设置…',
+      click: onOpenSettings,
+    },
+    {
+      type: 'checkbox',
+      label: '开机自启',
+      checked: autoLaunch === true,
+      click: (menuItem) => {
+        onToggleAutoLaunch?.(menuItem?.checked === true)
+      },
+    },
+    {
+      label: '检查更新',
+      click: onCheckUpdates,
+    },
+    {
+      label: '关于从简',
+      click: onShowAbout,
+    },
+  )
   items.push(
     { type: 'separator' },
     {
@@ -117,7 +154,12 @@ export function createDesktopTray({
   onShow,
   onHide,
   onToggleCloseToTray,
+  onToggleAutoLaunch,
   onToggleLocalMode,
+  onOpenLocalSettings,
+  onOpenSettings,
+  onCheckUpdates,
+  onShowAbout,
   onQuit,
 } = {}) {
   if (typeof Tray !== 'function' || typeof Menu?.buildFromTemplate !== 'function') {
@@ -131,6 +173,7 @@ export function createDesktopTray({
         buildTrayMenuTemplate({
           windowVisible: state.windowVisible === true,
           closeToTray: state.closeToTray === true,
+          autoLaunch: state.autoLaunch === true,
           tunnelState: state.tunnelState,
           localModeEnabled: state.localModeEnabled === true,
           localMode: state.localMode,
@@ -140,10 +183,18 @@ export function createDesktopTray({
             onToggleCloseToTray?.(value)
             rebuild()
           },
+          onToggleAutoLaunch: (value) => {
+            onToggleAutoLaunch?.(value)
+            rebuild()
+          },
           onToggleLocalMode: (value) => {
             onToggleLocalMode?.(value)
             rebuild()
           },
+          onOpenLocalSettings,
+          onOpenSettings,
+          onCheckUpdates,
+          onShowAbout,
           onQuit,
         }),
       ),

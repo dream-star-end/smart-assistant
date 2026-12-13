@@ -1,17 +1,112 @@
 import * as defaultFs from 'node:fs/promises'
 import path from 'node:path'
 
+import {
+  PINNED_APP_ORIGIN,
+  ProfileOriginRegistry,
+  validateProfileOrigin,
+} from './security-policy.mjs'
+
 export const DESKTOP_SETTINGS_FILE = 'desktop-settings.json'
+export const DEFAULT_PROFILE_ID = 'prod'
+export const MAX_CUSTOM_PROFILES = 24
+export const MAX_PROFILE_NAME_LENGTH = 64
+export const MAX_DEPLOY_ENV_LENGTH = 32
+
 export const DEFAULT_DESKTOP_SETTINGS = Object.freeze({
   closeToTray: false,
   localModeEnabled: false,
+  autoLaunch: false,
+  activeProfileId: DEFAULT_PROFILE_ID,
+  customProfiles: Object.freeze([]),
+  profileBindings: Object.freeze([]),
 })
+
+function normalizeProfileName(value, fallback) {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim().slice(0, MAX_PROFILE_NAME_LENGTH)
+  return trimmed.length > 0 ? trimmed : fallback
+}
+
+function normalizeDeployEnv(value) {
+  if (typeof value !== 'string') return 'custom'
+  const trimmed = value.trim().toLowerCase().slice(0, MAX_DEPLOY_ENV_LENGTH)
+  return trimmed.length > 0 ? trimmed : 'custom'
+}
+
+export function normalizeCustomProfiles(value) {
+  if (!Array.isArray(value)) return []
+  const seenIds = new Set([DEFAULT_PROFILE_ID])
+  const seenOrigins = new Set([PINNED_APP_ORIGIN])
+  const profiles = []
+
+  for (const entry of value) {
+    if (profiles.length >= MAX_CUSTOM_PROFILES) break
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+    if (!ProfileOriginRegistry.isValidProfileId(id) || seenIds.has(id)) continue
+    const origin = validateProfileOrigin(entry.origin)
+    if (!origin || seenOrigins.has(origin)) continue
+
+    const normalized = {
+      id,
+      name: normalizeProfileName(entry.name, id),
+      origin,
+      deployEnv: normalizeDeployEnv(entry.deployEnv),
+    }
+    if (ProfileOriginRegistry.isValidInstanceUid(entry.instanceUid)) {
+      normalized.instanceUid = entry.instanceUid
+    }
+    seenIds.add(id)
+    seenOrigins.add(origin)
+    profiles.push(normalized)
+  }
+
+  return profiles
+}
+
+export function normalizeProfileBindings(value) {
+  if (!Array.isArray(value)) return []
+  const seenUids = new Set()
+  const bindings = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const instanceUid = typeof entry.instanceUid === 'string' ? entry.instanceUid.trim() : ''
+    if (!ProfileOriginRegistry.isValidInstanceUid(instanceUid) || seenUids.has(instanceUid)) continue
+    const origin = validateProfileOrigin(entry.origin)
+    if (!origin) continue
+    seenUids.add(instanceUid)
+    bindings.push({ instanceUid, origin })
+  }
+  return bindings
+}
 
 export function normalizeDesktopSettings(value) {
   const src = value != null && typeof value === 'object' ? value : {}
+  const customProfiles = normalizeCustomProfiles(src.customProfiles)
+  const profileBindings = normalizeProfileBindings(src.profileBindings)
+  const rawActiveId = typeof src.activeProfileId === 'string' ? src.activeProfileId.trim() : ''
+  const validProfileIds = new Set([DEFAULT_PROFILE_ID, ...customProfiles.map((p) => p.id)])
+  const activeProfileId = validProfileIds.has(rawActiveId) ? rawActiveId : DEFAULT_PROFILE_ID
+
   return {
     closeToTray: src.closeToTray === true,
     localModeEnabled: src.localModeEnabled === true,
+    autoLaunch: src.autoLaunch === true,
+    activeProfileId,
+    customProfiles,
+    profileBindings,
+  }
+}
+
+function cloneSettings(settings) {
+  return {
+    closeToTray: settings.closeToTray === true,
+    localModeEnabled: settings.localModeEnabled === true,
+    autoLaunch: settings.autoLaunch === true,
+    activeProfileId: settings.activeProfileId,
+    customProfiles: settings.customProfiles.map((profile) => ({ ...profile })),
+    profileBindings: settings.profileBindings.map((binding) => ({ ...binding })),
   }
 }
 
@@ -30,7 +125,7 @@ export class DesktopSettingsStore {
     this.filePath = path.join(userDataPath, fileName)
     this.fs = fsImpl
     this.onError = onError
-    this.settings = { ...DEFAULT_DESKTOP_SETTINGS }
+    this.settings = normalizeDesktopSettings(DEFAULT_DESKTOP_SETTINGS)
     this.writeChain = Promise.resolve()
     this.writeSerial = 0
   }
@@ -40,9 +135,13 @@ export class DesktopSettingsStore {
       const raw = await this.fs.readFile(this.filePath, 'utf8')
       this.settings = normalizeDesktopSettings(JSON.parse(raw))
     } catch {
-      this.settings = { ...DEFAULT_DESKTOP_SETTINGS }
+      this.settings = normalizeDesktopSettings(DEFAULT_DESKTOP_SETTINGS)
     }
-    return { ...this.settings }
+    return cloneSettings(this.settings)
+  }
+
+  snapshot() {
+    return cloneSettings(this.settings)
   }
 
   get closeToTray() {
@@ -53,25 +152,83 @@ export class DesktopSettingsStore {
     return this.settings.localModeEnabled === true
   }
 
-  async setCloseToTray(value) {
-    this.settings = normalizeDesktopSettings({ ...this.settings, closeToTray: value === true })
+  get autoLaunch() {
+    return this.settings.autoLaunch === true
+  }
+
+  get activeProfileId() {
+    return this.settings.activeProfileId
+  }
+
+  get customProfiles() {
+    return this.settings.customProfiles.map((profile) => ({ ...profile }))
+  }
+
+  get profileBindings() {
+    return this.settings.profileBindings.map((binding) => ({ ...binding }))
+  }
+
+  async update(patch = {}) {
+    this.settings = normalizeDesktopSettings({ ...this.settings, ...patch })
     await this.#persist()
-    return { ...this.settings }
+    return cloneSettings(this.settings)
+  }
+
+  async setCloseToTray(value) {
+    return this.update({ closeToTray: value === true })
   }
 
   async setLocalModeEnabled(value) {
-    this.settings = normalizeDesktopSettings({ ...this.settings, localModeEnabled: value === true })
-    await this.#persist()
-    return { ...this.settings }
+    return this.update({ localModeEnabled: value === true })
+  }
+
+  async setAutoLaunch(value) {
+    return this.update({ autoLaunch: value === true })
+  }
+
+  async setActiveProfileId(profileId) {
+    return this.update({ activeProfileId: profileId })
+  }
+
+  async setProfileBindings(bindings) {
+    return this.update({ profileBindings: bindings })
+  }
+
+  async upsertCustomProfile(profile, { profileBindings } = {}) {
+    const normalized = normalizeCustomProfiles([profile])[0]
+    if (!normalized) {
+      throw new TypeError('invalid custom profile')
+    }
+    const nextProfiles = this.settings.customProfiles.filter((entry) => entry.id !== normalized.id)
+    nextProfiles.push(normalized)
+    return this.update({
+      customProfiles: nextProfiles,
+      ...(profileBindings !== undefined ? { profileBindings } : {}),
+    })
+  }
+
+  async removeCustomProfile(profileId, { profileBindings } = {}) {
+    if (profileId === DEFAULT_PROFILE_ID) return cloneSettings(this.settings)
+    const nextProfiles = this.settings.customProfiles.filter((entry) => entry.id !== profileId)
+    const nextActiveId =
+      this.settings.activeProfileId === profileId
+        ? DEFAULT_PROFILE_ID
+        : this.settings.activeProfileId
+    return this.update({
+      customProfiles: nextProfiles,
+      activeProfileId: nextActiveId,
+      ...(profileBindings !== undefined ? { profileBindings } : {}),
+    })
   }
 
   async #persist() {
+    const payload = `${JSON.stringify(this.settings)}\n`
     const task = this.writeChain.then(async () => {
       const directory = path.dirname(this.filePath)
       const temporaryPath = `${this.filePath}.tmp-${process.pid}-${++this.writeSerial}`
       await this.fs.mkdir(directory, { recursive: true })
       try {
-        await this.fs.writeFile(temporaryPath, `${JSON.stringify(this.settings)}\n`, {
+        await this.fs.writeFile(temporaryPath, payload, {
           encoding: 'utf8',
           mode: 0o600,
         })
