@@ -593,7 +593,21 @@ export function createSmokeRunner({
     assert.equal(openMoreMenu.length, 0)
     assert.deepEqual(
       menuTemplate.filter((item) => item.type !== 'separator').map((item) => item.label),
-      ['后退', '前进', '重新加载', '主页', '放大', '缩小', '重置缩放', '打开下载文件夹'],
+      [
+        '后退',
+        '前进',
+        '重新加载',
+        '主页',
+        '放大',
+        '缩小',
+        '重置缩放',
+        '打开下载文件夹',
+        '本地模式与工作区设置…',
+        '服务器与设置…',
+        '开机自启',
+        '检查更新',
+        '关于从简',
+      ],
     )
     if (process.platform === 'darwin') {
       assert.equal(menuTemplate.filter((item) => item.accelerator).length, 0)
@@ -607,7 +621,7 @@ export function createSmokeRunner({
         true,
       )
     }
-    assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 8)
+    assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 13)
     assert.equal(menuTemplate[0].enabled, navigationSnapshot().canGoBack)
     assert.equal(menuTemplate[1].enabled, navigationSnapshot().canGoForward)
 
