@@ -193,6 +193,13 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'cross-window 20-turn mixed replay preserves synthetic errorCode without conflict while tampered duplicate fences with REMOTE_TERMINAL_CONFLICT (INC-20261117-REMOTE-V4-DRAIN-CC-AUTH)',
     ],
   },
+  {
+    incident: 'INC-20261213-REMOTE-INTERRUPT-DRAIN', slug: 'inc-20261213-remote-interrupt-drain', db: false,
+    file: 'packages/gateway/src/remotePool/__tests__/relayTerminalToolReceipt.test.ts',
+    cases: [
+      'OCV5-1250: SSE settlement releases the drain gate despite a trailing interrupt reply',
+    ],
+  },
 ]
 
 function fail(message: string): never {
