@@ -1577,7 +1577,7 @@ main() {
   acquire_singleton
   lease_init_db
   reconcile_trains
-  # 失败只记日志:自动恢复出错不能挡住结算、发车与投递。
+  # 未决恢复只挡同资源发车；结算、投递和 PR 查账照常。
   autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
   resolve_pr_leases || wlog "resolve_pr_leases 异常(下 tick 重试)"
   expire_and_alert
@@ -1586,7 +1586,11 @@ main() {
   if [[ "$DRY" == 0 && "${OC_V5_LEASE_EVIDENCE:-on}" == on ]]; then
     lease_evidence refresh || wlog "release evidence refresh deferred; original release path unchanged"
   fi
-  dispatch_train
+  if [[ "$AR_BLOCK_DISPATCH" == 0 ]]; then
+    dispatch_train
+  else
+    wlog "recovery pending: hold dispatch until reconciliation"
+  fi
   deliver_outbox
   flush_task_spool
   prewarm_idle_tick || wlog "预热调度失败(不影响列车/投递)"

@@ -39,6 +39,12 @@ AR_TASK_UID="${OC_V5_AUTORECOVER_TASK_UID:-3}"
 AR_ACTOR="autorecover"
 AR_INCIDENT="$AR_STATE_DIR/incident.env"
 AR_RESULT="$AR_STATE_DIR/action.result"
+AR_SCRIPTS="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+AR_LEDGER="$AR_SCRIPTS/lib/v5_lease_incident.py"
+AR_BLOCK_DISPATCH=0
+AR_GENERATION="" AR_RECEIPT="" AR_TRAIN="" AR_REVISION=""
+
+ar_ledger() { python3 -B "$AR_LEDGER" "$LEASE_DB" "$@"; }
 
 ar_now() { if [[ -n "${AR_NOW_OVERRIDE:-}" ]]; then printf '%s' "$AR_NOW_OVERRIDE"; else date -u +%s; fi; }  # 覆盖只给测试
 ar_log() { wlog "[autorecover] $*"; }
@@ -72,7 +78,7 @@ ar_recovery_trains() {
 
 ar_incident_active() { # 输出原因列表;无事件则空
   local why="" t
-  t="$(ar_recovery_trains)"
+  t="$(ar_recovery_trains)" || return 1
   [[ -n "$t" ]] && why="$why train:$(tr '\n' ',' <<<"$t" | sed 's/,$//')"
   [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" ]] && why="$why manual-recovery"
   [[ -e "$AR_DISARM" || -L "$AR_DISARM" ]] && why="$why watch-disarmed"
@@ -84,21 +90,29 @@ ar_incident_active() { # 输出原因列表;无事件则空
 # 就不再重跑,把在途搭车失败回调给登记它的会话 / 工单,并标记需要升级。
 ar_resolve_trains() {
   lease_release_policy_held && return 75
-  local id target n rid detail
+  local id target n rid detail changed
   while read -r id; do
     [[ -n "$id" ]] || continue
-    target="$(train_field "$id" target_sha)"
+    # Never apply a late green result to another recovery generation.
+    [[ -z "$AR_RECEIPT" || "$AR_TRAIN" == "$id" ]] || continue
+    target="$(train_field "$id" target_sha)" || return 1
     n="$(lease_sql "SELECT COUNT(*) FROM event e JOIN train t ON t.id=e.subject_id
            WHERE t.resource='$RESOURCE' AND t.target_sha='$(lease_q "$target")' AND e.event='autorecover-resolved'
-             AND e.created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-86400 seconds');")"
+             AND e.created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-86400 seconds');")" || return 1
     detail="autorecover: 复合健康已稳定绿,结束 recovery_required(第 $((n + 1)) 次,target ${target:0:12})"
-    lease_tx <<SQL || { ar_log "train $id 结算写失败,下 tick 重试"; continue; }
+    changed="$(lease_tx <<SQL
+.bail on
 BEGIN IMMEDIATE;
 UPDATE train SET status='failed', reason='$(lease_q "$detail")', finished_at='$(lease_now)', updated_at='$(lease_now)'
  WHERE id='$(lease_q "$id")' AND status='recovery_required';
-$(lease_event_sql "$id" autorecover-resolved "$AR_ACTOR" "$detail")
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$(lease_q "$id")','autorecover-resolved','$AR_ACTOR','$(lease_q "$detail")','$(lease_now)'
+ WHERE changes()=1;
+SELECT changes();
 COMMIT;
 SQL
+)" || { ar_log "train $id 结算写失败,下 tick 重试"; return 1; }
+    [[ "$changed" == 1 ]] || continue
     ar_log "train $id → failed($detail)"
     if (( n + 1 > AR_RERUN_MAX )); then
       # 只失败本 target 已包含的搭车(want == target 或是其祖先);之后登记的修复提交不受影响。
@@ -106,29 +120,88 @@ SQL
         [[ -n "$rid" ]] || continue
         [[ "$want" == "$target" ]] || lease_sha_contained "$want" "$target" || continue
         transition_with_outbox "$rid" registered failed "target ${target:0:12} 自动重跑 $((n + 1)) 次仍未完成,停止重跑" \
-          "$(lease_body_failed "$rid" "列车 $id 等同 target 已自动重跑 $((n + 1)) 次仍被打断/未完成" "autorecover 已开工单派给 AI;修复后 push 新 tip 再 register")"
+          "🎫 lease $rid 暂停：列车 $id 同一版本重跑 $((n + 1)) 次仍未完成。公共故障 [dogfood-recovery-$AR_GENERATION] 已由发布服务接管升级。此消息仅同步状态，不要重复开单、发车或启动恢复动作。"
       done < <(lease_sql "SELECT id||'|'||COALESCE(want_sha,'') FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")
       ar_set need_escalate "rerun-budget target=${target:0:12}"
     fi
   done < <(ar_recovery_trains)
 }
 
-ar_launch_action() { # <restore|probe-only>
-  local arg="" mode="$1"
-  [[ "$mode" == probe-only ]] && arg="--probe-only"
+ar_launch_action() { # <restore|probe-only> <attempt> <launch-time>
+  local mode="$1" grant
   if [[ ! -x "$AR_WATCH_BIN" ]]; then
     ar_log "缺已安装看护 $AR_WATCH_BIN,无法自动恢复"
     ar_set need_escalate "missing-watch"
     return 1
   fi
-  rm -f -- "$AR_RESULT"
-  # 结果写文件,下一 tick 读;transient unit 名唯一,天然防并发。
+  grant="$(ar_ledger reserve "$AR_GENERATION" "$mode" "$2" "$3" "$AR_REVISION")" || return 1
+  # The singleton unit is still the only executor. Check policy AND consume
+  # the grant inside that unit. A failed submission may have reached systemd.
   "$AR_SYSTEMD_RUN" --unit="$AR_ACTION_UNIT" --collect --quiet \
-    --property=Description='v5-selfhost autorecover action (OCV5-420)' \
-    /bin/bash -c '"$1" --auto-recover $2 >"$3.log" 2>&1; rc=$?; printf "rc=%s\nout=%s\nat=%s\n" "$rc" "$(tail -n1 "$3.log")" "$(date -u +%s)" >"$3.tmp" && mv -f "$3.tmp" "$3"' \
-    _ "$AR_WATCH_BIN" "$arg" "$AR_RESULT" >/dev/null 2>&1 \
-    || { ar_log "systemd-run 启动恢复动作失败"; return 1; }
+    --property=Description='v5-selfhost autorecover action (OCV5-1239)' \
+    /bin/bash -c 'source "$1" || exit 1; export OC_V5_RELEASE_POLICY_CONTEXT="$2"; shift 2; lease_release_policy_held && exit 75; exec python3 -B "$@"' \
+    _ "$AR_SCRIPTS/v5-lease-lib.sh" "${OC_V5_RELEASE_POLICY_CONTEXT:-}" "$AR_LEDGER" "$LEASE_DB" \
+    run "$AR_GENERATION" "$grant" "$AR_WATCH_BIN" "$AR_RESULT.log" "$AR_MANUAL_RECOVERY" "$AR_DISARM" \
+    >/dev/null 2>&1 || { ar_log "恢复动作派发结果未知，先对账"; return 1; }
   ar_log "已启动恢复动作 mode=$mode"
+  # A queued but never consumed systemd request costs no retry. An async
+  # executor publishes the same absolute attempt count in its durable receipt.
+  [[ "$grant" =~ ^[0-9a-f]{32}$ ]] &&
+    [[ "$(lease_sql "SELECT count(*) FROM release_action_v1 WHERE token='$grant' AND state IN ('running','reported');")" == 1 ]]
+}
+
+# Called under the worker singleton. Materialize a receipt for the legacy
+# backoff/lock accounting only after the matching executor has reported.
+ar_sync() {
+  local why="$1" signal="" json state existing attempt launch
+  existing="$(ar_get generation)"
+  case "$why" in
+    *train:*) signal=train ;;
+    *manual-recovery*) signal=manual-recovery ;;
+    *watch-disarmed*) signal=watch-disarmed ;;
+    '') [[ -n "$existing" ]] || signal=legacy ;;
+  esac
+  json="$(ar_ledger sync "$signal" "$existing")" || return 1
+  AR_GENERATION="$(jq -er .generation <<<"$json")" || return 1
+  if [[ "$(jq -r .closed <<<"$json")" == true ]]; then
+    ar_archive || return 1
+    ar_log "已补齐故障归档，下拍重新核对现场"
+    return 1
+  fi
+  AR_REVISION="$(jq -er .revision <<<"$json")" || return 1
+  [[ -n "$existing" ]] || ar_set generation "$AR_GENERATION" || return 1
+  state="$(jq -r '.action.state // ""' <<<"$json")" || return 1
+  case "$state" in
+    reserved) ar_log "恢复动作已授权，等待执行凭据"; return 1 ;;
+    running)
+      # No lease theft: a dead executor may have performed the mutation.
+      if ! ar_unit_active "$AR_ACTION_UNIT.service"; then
+        # A receipt can commit between sync() and systemd's answer.
+        if [[ "$(ar_get missing_term)" != "$AR_REVISION" ]]; then
+          ar_set missing_term "$AR_REVISION"
+          return 1
+        fi
+        [[ "$(lease_sql "SELECT state FROM release_action_v1 WHERE term=$AR_REVISION;")" == running ]] || return 1
+        ar_set need_escalate "recovery-result-unknown" || return 1
+        ar_escalate "恢复执行器结果不明，需要核对现场，禁止重复执行" || true
+      fi
+      return 1 ;;
+    reported)
+      AR_RECEIPT="$(jq -er .action.token <<<"$json")" || return 1
+      AR_TRAIN="$(jq -r .action.train <<<"$json")" || return 1
+      attempt="$(jq -er .action.attempt <<<"$json")" || return 1
+      launch="$(jq -er .action.launch <<<"$json")" || return 1
+      ar_set attempts "$attempt" && ar_set last "$launch" || return 1
+      jq -er '"rc=\(.action.rc)\nout=\(.action.detail)"' <<<"$json" >"$AR_RESULT.tmp" &&
+        mv -f -- "$AR_RESULT.tmp" "$AR_RESULT" || return 1 ;;
+    '') ;;
+    *) return 1 ;;
+  esac
+}
+
+ar_consume() {
+  rm -f -- "$AR_RESULT" || return 1
+  [[ -z "$AR_RECEIPT" ]] || ar_ledger consume "$AR_GENERATION" "$AR_RECEIPT"
 }
 
 # 批准开工(backlog→ready,agent 可做);bug 首站是 AI 巡检站,PatrolEngine 会派给 AI。失败下 tick 重试。
@@ -167,12 +240,13 @@ ar_escalation_pending() {
 }
 
 ar_escalate() { # <why>
-  local why="$1" title body out tid ver
+  local why="$1" title body out tid ver decision tag rc
   if [[ -n "$(ar_get ticket)" ]]; then
     [[ "$(ar_get approved)" == 1 ]] || ar_approve "$(ar_get ticket)" || true
     return 0
   fi
-  title="selfhost 自动恢复未收敛:$(ar_get reasons | cut -c1-80)"
+  tag="[dogfood-recovery-$AR_GENERATION]"
+  title="$tag selfhost 自动恢复未收敛:$(ar_get reasons | cut -c1-80)"
   body="autorecover 自动升级(OCV5-420,无人值守)。
 
 - 事件:$(ar_get id),开始 $(date -u -d "@$(ar_get started)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || ar_get started)
@@ -183,15 +257,33 @@ ar_escalate() { # <why>
 - 现场:看护日志 /var/log/openclaude-v5-selfhost-watch.log;列车日志 /opt/openclaude/tmp/lease-trains/;cutover 日志 /opt/openclaude/tmp/cutover-*.log
 
 autorecover 仍每 ${AR_PROBE_EVERY_SEC}s 探测一次,恢复后会在本单留言并自动归档标记、结束列车。请复现、定位、修复并走个人版发布。"
-  if ! out="$(task_cli "$AR_TASK_UID" ticket create --project-id "$AR_PROJECT_ID" --type bug --priority P1 \
-      --labels selfhost,release,autorecover --title "$title" --body "$body" 2>&1)"; then
-    ar_log "升级开单失败(下 tick 重试): $(printf '%s' "$out" | tail -n1 | cut -c1-200)"
-    return 1
-  fi
-  tid="$(jq -r '.ticket.identifier // empty' <<<"$out" 2>/dev/null || true)"
-  ver="$(jq -r '.ticket.version // empty' <<<"$out" 2>/dev/null || true)"
-  [[ -n "$tid" ]] || { ar_log "升级开单返回无 identifier"; return 1; }
-  ar_set ticket "$tid"
+  ar_set need_escalate "$why" || return 1
+  decision="$(ar_ledger ticket "$AR_GENERATION")" || return 1
+  case "$decision" in
+    create)
+      rc=0
+      out="$(task_cli "$AR_TASK_UID" ticket create --project-id "$AR_PROJECT_ID" --type bug --priority P1 \
+        --labels selfhost,release,autorecover --title "$title" --body "$body" 2>/dev/null)" || rc=$?
+      if (( rc == 127 )); then
+        # Only a confirmed missing CLI is safe to retry without a receipt.
+        ar_ledger ticket "$AR_GENERATION" not-started >/dev/null || return 1
+        return 1
+      fi
+      (( rc == 0 )) || { ar_log "升级结果不明，按 $tag 查账，不重复开单"; return 1; }
+      tid="$(jq -er '.ticket.identifier' <<<"$out")" || return 1
+      ver="$(jq -r '.ticket.version // empty' <<<"$out")" || return 1 ;;
+    lookup)
+      out="$(task_cli "$AR_TASK_UID" ticket list --project-id "$AR_PROJECT_ID" --label autorecover \
+        --q "$tag" --limit 2 2>/dev/null)" || return 1
+      tid="$(jq -er --arg tag "$tag " 'select(.total==1 and (.items|length)==1)
+        | .items[0] | select(.title|startswith($tag)) | .identifier' <<<"$out")" ||
+        { ar_log "升级 $tag 未查到唯一工单，保留现场不重放"; return 1; }
+      ver="" ;;
+    *) tid="$decision"; ver="" ;;
+  esac
+  [[ "$tid" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || return 1
+  ar_ledger ticket "$AR_GENERATION" "$tid" >/dev/null || return 1
+  ar_set ticket "$tid" || return 1
   ar_set approved 0
   ar_log "已升级 $tid"
   ar_approve "$tid" "$ver" || true
@@ -201,13 +293,18 @@ autorecover 仍每 ${AR_PROBE_EVERY_SEC}s 探测一次,恢复后会在本单留�
 ar_close_incident() {
   local tid
   tid="$(ar_get ticket)"
+  ar_ledger close "$AR_GENERATION" || return 1
   if [[ -n "$tid" ]]; then
     task_cli "$AR_TASK_UID" ticket comment "$tid" --body "autorecover:事件 $(ar_get id) 现场已恢复(标记已归档、列车已结算),$(date -u +%Y-%m-%dT%H:%M:%SZ)。$( [[ -n "$(ar_get need_escalate)" ]] && echo "注意:升级原因 $(ar_get need_escalate) 仍成立(如同 target 重跑超限,发布已停止),需修复后 push 新 tip 再 register。" )根因仍需按本单排查。" >/dev/null 2>&1 \
       || ar_log "自愈留言失败 $tid(不影响结束事件)"
   fi
   ar_alert info autorecover_closed "自动恢复事件 $(ar_get id) 已结束:$(ar_get reasons);动作 $(ar_get attempts) 次${tid:+;工单 $tid}"
-  mkdir -p -- "$AR_STATE_DIR/history"
-  mv -f -- "$AR_INCIDENT" "$AR_STATE_DIR/history/$(ar_get id 2>/dev/null || echo ar).env" 2>/dev/null || rm -f -- "$AR_INCIDENT"
+  ar_archive
+}
+
+ar_archive() {
+  mkdir -p -- "$AR_STATE_DIR/history" || return 1
+  mv -f -- "$AR_INCIDENT" "$AR_STATE_DIR/history/$(ar_get id)-g$AR_GENERATION.env" || return 1
   rm -f -- "$AR_RESULT"
   ar_log "事件结束"
 }
@@ -315,25 +412,40 @@ ar_check_escalation() { # <now> <attempts>   返回 10 表示本 tick 刚新建�
 }
 
 autorecover_tick() {
+  AR_BLOCK_DISPATCH=0 AR_GENERATION="" AR_RECEIPT="" AR_TRAIN="" AR_REVISION=""
   lease_release_policy_held && { ar_log "release-policy hold: no automatic recovery"; return 0; }
   local why now rc out attempts last mode delay skip_since esc_rc=0
   ar_enabled || return 0
-  mkdir -p -- "$AR_STATE_DIR" || return 0
-  why="$(ar_incident_active)"
+  AR_BLOCK_DISPATCH=1
+  why="$(ar_incident_active)" || return 1
+  if [[ "$(lease_sql "SELECT count(*) FROM sqlite_master WHERE name='release_action_revision_v1';")" != 1 ]]; then
+    ar_ledger init || return 1
+  fi
+  if [[ -z "$why" && ! -f "$AR_INCIDENT" ]]; then
+    [[ "$(lease_sql "SELECT count(*) FROM release_incident_v1 WHERE closed IS NULL;")" == 0 ]] || return 1
+    AR_BLOCK_DISPATCH=0
+    return 0
+  fi
+  mkdir -p -- "$AR_STATE_DIR" || return 1
+  now="$(ar_now)"
+  if [[ ! -f "$AR_INCIDENT" ]]; then
+    printf 'id=ar-%s\nstarted=%s\nattempts=0\nlast=0\nlock_skip_sec=0\nlock_skip_since=0\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$now" >"$AR_INCIDENT.tmp" &&
+      mv -f -- "$AR_INCIDENT.tmp" "$AR_INCIDENT" || return 1
+    rm -f -- "$AR_RESULT" || return 1
+    ar_log "新事件:$why"
+    ar_alert warning autorecover_started "自动恢复接管:$why"
+  fi
+  ar_sync "$why" || return 1
   if [[ -z "$why" ]]; then
-    [[ -f "$AR_INCIDENT" ]] || return 0
+    ar_unit_active "$AR_ACTION_UNIT.service" && return 0
+    ar_consume || return 1
     if ar_escalation_pending; then
       ar_escalate "$(ar_get need_escalate)"
       ar_escalation_pending && { ar_log "现场已恢复,但升级未完成,事件保留到开单并批准为止"; return 0; }
     fi
-    ar_close_incident
+    ar_close_incident || return 1
+    AR_BLOCK_DISPATCH=0
     return 0
-  fi
-  now="$(ar_now)"
-  if [[ ! -f "$AR_INCIDENT" ]]; then
-    printf 'id=ar-%s\nstarted=%s\nattempts=0\nlast=0\nlock_skip_sec=0\nlock_skip_since=0\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$now" >"$AR_INCIDENT"
-    ar_log "新事件:$why"
-    ar_alert warning autorecover_started "自动恢复接管:$why"
   fi
   ar_set reasons "$why"
   # 向后兼容旧版 incident.env(无 lock_skip_since 且已在 rc=75 等待中)
@@ -363,7 +475,6 @@ autorecover_tick() {
   if [[ -f "$AR_RESULT" ]]; then
     rc="$(sed -n 's/^rc=//p' "$AR_RESULT" | head -n1)"
     out="$(sed -n 's/^out=//p' "$AR_RESULT" | head -n1)"
-    rm -f -- "$AR_RESULT"
     ar_set last_rc "${rc:-?}"; ar_set last_out "$(printf '%s' "$out" | tr -cd '[:print:]' | cut -c1-120)"
     ar_log "恢复动作结果 rc=${rc:-?} $out"
     last="$(ar_get last)"; last="${last:-0}"
@@ -373,7 +484,8 @@ autorecover_tick() {
       else
         ar_lock_skip_close "$(( last > 0 ? last : now ))"
       fi
-      ar_resolve_trains
+      ar_resolve_trains || return 1
+      ar_consume || return 1
       [[ -n "$(ar_get need_escalate)" ]] && ar_escalate "$(ar_get need_escalate)"
       return 0   # 标记已由动作归档;下一 tick 若无事件即结束
     fi
@@ -383,6 +495,7 @@ autorecover_tick() {
       attempts="$(( ${attempts:-1} > 0 ? ${attempts:-1} - 1 : 0 ))"
       ar_set attempts "$attempts"
       ar_set last 0
+      ar_consume || return 1
       ar_check_escalation "$now" "$attempts" || true
       return 0
     fi
@@ -391,6 +504,7 @@ autorecover_tick() {
     else
       ar_lock_skip_close "$(( last > 0 ? last : now ))"
     fi
+    ar_consume || return 1
   elif [[ "$(ar_get lock_skip_had_wait)" == 1 ]]; then
     ar_lock_skip_close "$now"
   fi
@@ -406,7 +520,9 @@ autorecover_tick() {
     mode=probe-only; delay="$AR_PROBE_EVERY_SEC"
   fi
   (( now - last >= delay )) || return 0
-  if ar_launch_action "$mode"; then
+  # Charge a real attempt only once the executor has entered. The receipt
+  # carries the absolute counter, so replay after a crash cannot increment it.
+  if ar_launch_action "$mode" "$((attempts + 1))" "$now"; then
     ar_set attempts "$((attempts + 1))"
     ar_set last "$now"
   fi
