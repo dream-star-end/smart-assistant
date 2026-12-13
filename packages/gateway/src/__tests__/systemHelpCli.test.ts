@@ -23,15 +23,17 @@ async function fixture(t: import('node:test').TestContext) {
     return { prefs: { intelligent_ui: true } }
   })
   const session = {}; const end = relay.begin(session, 'synthetic-bootstrap-context')
-  const file = relay.contextFile('synthetic-session')
+  const sharedFile = relay.contextFile('synthetic-session')
   let stop = relay.openAttempt(session, 'synthetic-session', () => true)
+  let currentFile = relay.activeAttemptContextFile('synthetic-session')!
+  assert.ok(currentFile && currentFile !== sharedFile)
   const server = createServer((req, res) => { void handleSystemHelpLocal(req, res, relay) })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address(); assert.ok(address && typeof address !== 'string')
   const port = address.port
   const home = mkdtempSync(join(tmpdir(), 'oc-system-cli-proof-'))
   t.after(async () => { stop(); end(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) })
-  async function run(args: string[], contextFile = file) {
+  async function run(args: string[], contextFile = currentFile) {
     return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
       const child = spawn('python3', [cli, ...args], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home,
         OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: contextFile, OPENCLAUDE_GATEWAY_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -46,7 +48,20 @@ async function fixture(t: import('node:test').TestContext) {
       req.on('error', reject); req.end(JSON.stringify(body))
     })
   }
-  return { run, post, calls, proposalId, file, stop: () => stop(), next: () => { stop(); stop = relay.openAttempt(session, 'synthetic-session', () => true) } }
+  return {
+    run,
+    post,
+    calls,
+    proposalId,
+    sharedFile,
+    get file() { return currentFile },
+    stop: () => stop(),
+    next: () => {
+      stop()
+      stop = relay.openAttempt(session, 'synthetic-session', () => true)
+      currentFile = relay.activeAttemptContextFile('synthetic-session')!
+    },
+  }
 }
 test('actual Python CLI loads skills offline and sends only scoped reads or frozen proposals through the loopback relay', async t => {
   const f = await fixture(t)
@@ -75,10 +90,14 @@ test('actual Python CLI loads skills offline and sends only scoped reads or froz
     assert.equal(output.stderr, '')
   }
 })
-test('warm attempts rewrite one context path; expired nonces, browser origins and actor overrides fail closed', async t => {
+test('warm attempts issue attempt-exclusive context paths (legacy shared file stays disabled); expired nonces, browser origins and actor overrides fail closed', async t => {
   const f = await fixture(t)
-  const old = JSON.parse(readFileSync(f.file, 'utf8'))
+  const oldFile = f.file
+  const old = JSON.parse(readFileSync(oldFile, 'utf8'))
+  assert.deepEqual(JSON.parse(readFileSync(f.sharedFile, 'utf8')), { version: 1, available: false })
+  assert.equal((await f.run(['catalog'], f.sharedFile)).status, 1)
   f.next()
+  assert.notEqual(f.file, oldFile)
   const fresh = JSON.parse(readFileSync(f.file, 'utf8'))
   assert.notEqual(fresh.nonce, old.nonce)
   assert.equal(await f.post({ nonce: old.nonce, context: old.context, command: { kind: 'catalog' } }), 403)

@@ -539,12 +539,18 @@ test('oc_bash injects session/agent/home env and /run/oc/platform/current/bin PA
   assert.equal(explicitAgentEnv.OPENCLAUDE_AGENT_ID, 'researcher')
   assert.equal(explicitAgentEnv.OC_AGENT_ID, 'researcher')
 
-  const nonAgentSessionEnv = buildScrubbedSessionToolEnv(
-    { ...defaultEnv, OPENCLAUDE_AGENT_ID: 'fallback-agent', OC_AGENT_ID: 'fallback-oc' },
-    'custom-non-agent-session',
+  // B5: unresolvable sessionKey must fail closed rather than falling back to ambient agentId env vars.
+  assert.throws(
+    () =>
+      buildScrubbedSessionToolEnv(
+        { ...defaultEnv, OPENCLAUDE_AGENT_ID: 'fallback-agent', OC_AGENT_ID: 'fallback-oc' },
+        'custom-non-agent-session',
+      ),
+    (err: unknown) =>
+      err instanceof Error &&
+      'code' in err &&
+      (err as { code?: unknown }).code === 'TOOL_BROKER_IDENTITY_UNRESOLVABLE',
   )
-  assert.equal(nonAgentSessionEnv.OPENCLAUDE_AGENT_ID, 'fallback-agent')
-  assert.equal(nonAgentSessionEnv.OC_AGENT_ID, 'fallback-oc')
 
   // Create real wrapper invoking built oc-memory.cjs (or tsx fallback) under OC_MANAGED_AGENT_RUNTIME=1
   const distOcMemory = join(REPO_ROOT, 'packages', 'mcp-memory', 'dist', 'oc-memory.cjs')

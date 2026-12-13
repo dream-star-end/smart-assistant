@@ -18,7 +18,7 @@ import { restartRunnerForConfigChange } from './runnerConfigRestart.js'
 import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './boxContextBudget.js'
 import { cc5SessionBackend, assertFreshCc5Session } from './cc5SessionBackend.js'
 import { buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
-import { getSystemHelpRelay, systemHelpContextFile } from './systemHelpRelay.js'
+import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './systemHelpRelay.js'
 import {
   prepareRunnerPromptPrivacy,
   refreshRunnerPromptPrivacy,
@@ -1059,6 +1059,16 @@ function forgetLocalResumeForMigration(host: SessionSubmitHost, key: string): vo
   host._resumeHeadPromotedFromHistory.delete(key)
 }
 
+/**
+ * P0 B1 exit boundary: `createEngine` never receives the legacy shared session `contextFile(sessionKey)`.
+ * Non-Broker / persistent engines (`!isSystemHelpBrokerEngineSupported`) are denied System Help projection;
+ * supported Broker engines project verified per-attempt credentials strictly through ToolBroker.
+ */
+function resolveEngineCreateSystemHelpContextFile(engineId: string): undefined {
+  if (!isSystemHelpBrokerEngineSupported(engineId)) return undefined
+  return undefined
+}
+
 async function createAndRegisterSession(args: {
   host: SessionSubmitHost
   opts: GetOrCreateOpts
@@ -1093,10 +1103,14 @@ async function createAndRegisterSession(args: {
     resumeIdFor: (k, p, w) => host._resumeIdFor(k, p, w), cursorWorkspacePath: (b, r, pb) => host._cursorWorkspacePath(b, r, pb),
   })
   if (!isEngineEnabled(engineId)) throw new EngineNotEnabledError(engineId)
+  // P0 B1: Retire legacy shared contextFile(sessionKey) projection.
+  // Non-Broker / persistent engines are denied System Help projection; supported Broker engines
+  // bind per-attempt credentials exclusively via ToolBroker verified BoundSystemHelpAttempt.
+  const projectedSystemHelpContextFile = resolveEngineCreateSystemHelpContextFile(engineId)
   const runner = createEngine(engineId, {
     peerId: opts.peerId, sessionKey: opts.sessionKey, executionBackend,
     ...(opts.executionAuthority ? { executionAuthority: opts.executionAuthority } : {}),
-    systemHelpContextFile: systemHelpContextFile(host, opts.sessionKey),
+    systemHelpContextFile: projectedSystemHelpContextFile,
     agentId: opts.agent.id, agentBaseDir: cwd, config: host.config, persona,
     identityCompat: opts.hermeticNoTools ? undefined : identity.context, model: executionModel,
     permissionMode: opts.permissionMode ?? (identity.context.assets ? identity.context.assets.effectivePermissionMode : (opts.agent.permissionMode ?? host.config.defaults.permissionMode)),

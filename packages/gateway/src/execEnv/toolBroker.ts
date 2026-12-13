@@ -122,6 +122,17 @@ export interface ToolBrokerResultEnvelope extends ToolResultEnvelope {
   readonly isError?: boolean
 }
 
+export interface ToolBrokerInvokeStreamHooks {
+  readonly onStdout?: (chunk: string) => void
+  readonly onStderr?: (chunk: string) => void
+  readonly onCancel?: (reason: string) => void
+  /**
+   * PR-1 B2: Invoked strictly AFTER `inFlight` reservation succeeds for `(leaseId, callId)`.
+   * Optional cleanup function is executed in `finally` before releasing the `inFlight` slot.
+   */
+  readonly onInFlightReserved?: () => (() => void) | undefined
+}
+
 export interface ToolExecutionContext {
   readonly leaseId: string
   readonly sessionKey: string
@@ -836,8 +847,11 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     }
   }
 
-  async invoke(call: ToolBrokerInvokeRequest): Promise<ToolBrokerResultEnvelope> {
-    return this.executeInternal(call)
+  async invoke(
+    call: ToolBrokerInvokeRequest,
+    streamHooks?: ToolBrokerInvokeStreamHooks,
+  ): Promise<ToolBrokerResultEnvelope> {
+    return this.executeInternal(call, streamHooks)
   }
 
   async *stream(call: ToolBrokerInvokeRequest): AsyncIterable<ToolStreamFrame> {
@@ -977,11 +991,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
 
   private async executeInternal(
     call: ToolBrokerInvokeRequest,
-    streamHooks?: {
-      readonly onStdout?: (chunk: string) => void
-      readonly onStderr?: (chunk: string) => void
-      readonly onCancel?: (reason: string) => void
-    },
+    streamHooks?: ToolBrokerInvokeStreamHooks,
   ): Promise<ToolBrokerResultEnvelope> {
     const startedAtMs = this.clock()
 
@@ -1056,6 +1066,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       onCancel: streamHooks?.onCancel,
     }
     this.inFlight.set(inFlightKey, inFlightRec)
+    let releaseInFlightReserved: (() => void) | null = null
     let release: (() => void) | null = null
     let timeoutTimer: NodeJS.Timeout | null = null
     let timedOut = false
@@ -1064,6 +1075,8 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     let approvalStatus: ToolBrokerResultEnvelope['approvalStatus'] = 'not_required'
 
     try {
+      const reservedCleanup = streamHooks?.onInFlightReserved?.()
+      if (typeof reservedCleanup === 'function') releaseInFlightReserved = reservedCleanup
       const shellTool = isShellTool(call.canonicalName, toolDef)
       const command = shellTool ? extractShellCommand(call.arguments) : undefined
       if (shellTool && command) {
@@ -1109,6 +1122,11 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           return makeResult({ status: 'denied', errorCode: 'HUMAN_APPROVAL_DENIED', errorMessage: approvalOutcome.reason ?? 'Action denied by human approver', approvalStatus: 'denied' })
         }
         approvalStatus = 'approved'
+        const postApprovalAuth = this.verifyPreExecuteAuthorization(call, activeSessionKey, activeBrainGen, controller, inFlightRec)
+        if (!postApprovalAuth.ok) {
+          return makeResult({ status: postApprovalAuth.status, errorCode: postApprovalAuth.errorCode, errorMessage: postApprovalAuth.errorMessage, approvalStatus: 'denied' })
+        }
+        activeBrainGen = postApprovalAuth.activeBrainGen
       }
 
       // ── Gate 5: Idempotency WAL check (memory + cross-process disk WAL) ────────────────
@@ -1406,8 +1424,12 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer)
       release?.()
-      if (this.inFlight.get(inFlightKey) === inFlightRec) {
-        this.inFlight.delete(inFlightKey)
+      try {
+        releaseInFlightReserved?.()
+      } finally {
+        if (this.inFlight.get(inFlightKey) === inFlightRec) {
+          this.inFlight.delete(inFlightKey)
+        }
       }
     }
   }

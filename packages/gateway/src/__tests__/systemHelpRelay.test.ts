@@ -6,8 +6,15 @@ import { SystemHelpRelay, SystemHelpRelayError, makeSystemHelpMasterClient } fro
 function failure(code: string) { return (e: unknown) => e instanceof SystemHelpRelayError && e.code === code }
 function binding(relay: SystemHelpRelay, session: object, key = 'synthetic-session', current = () => true) {
   const close = relay.openAttempt(session, key, current)
-  const context = JSON.parse(readFileSync(relay.contextFile(key), 'utf8')) as { nonce: string; context: string }
-  return { close, request: (command: unknown) => relay.request({ nonce: context.nonce, context: context.context, command }), context }
+  const attemptFile = relay.activeAttemptContextFile(key)
+  assert.ok(attemptFile, 'openAttempt must materialize an attempt-exclusive context file')
+  assert.notEqual(attemptFile, relay.contextFile(key), 'attempt file must never alias legacy shared contextFile')
+  const shared = JSON.parse(readFileSync(relay.contextFile(key), 'utf8')) as Record<string, unknown>
+  assert.equal(shared.available, false, 'legacy shared contextFile must never carry live credentials')
+  assert.equal('context' in shared, false)
+  assert.equal('nonce' in shared, false)
+  const context = JSON.parse(readFileSync(attemptFile, 'utf8')) as { nonce: string; context: string }
+  return { close, attemptFile, request: (command: unknown) => relay.request({ nonce: context.nonce, context: context.context, command }), context }
 }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
 test('a stable context path refreshes per attempt; all model commands stay read/prepare/result only', async () => {
