@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_DECISION_ROUTER_MODEL } from '@openclaude/protocol'
+import { ASSISTANT_DEFAULT_MODEL_MAP, DEFAULT_DECISION_ROUTER_MODEL } from '@openclaude/protocol'
 import { DecisionRouter } from '../decisionRouter.js'
+import { loadDecisionRouter } from '../runtime.js'
 
 function answers(tier = 'light', confidence = 0.74, modeConfidence = 0.84, risk = 0.59, injection = 0.59) {
   return {
@@ -82,8 +86,38 @@ test('timeout covers a hanging transport; malformed, failed, disabled paths neve
     const result = await client.route(input)
     assert.equal(result.source, source)
     assert.equal(result.complexityTier, 'standard')
+    assert.equal(result.recommendedModel, ASSISTANT_DEFAULT_MODEL_MAP.standard)
     assert.equal(result.recommendedEffort, 'medium')
     assert.equal(result.execMode, 'single_worker')
   }
   assert.equal((await failed.route({ ...input, model: 'pinned' })).recommendedModel, 'pinned')
+})
+
+test('DecisionRouter uses ASSISTANT_DEFAULT_MODEL_MAP per tier and supports gcli.json model_map overrides', async () => {
+  const lightRes = await router(answers('light', 0.9, 0.9, 0.1, 0.1)).route(input)
+  assert.equal(lightRes.complexityTier, 'light')
+  assert.equal(lightRes.recommendedModel, ASSISTANT_DEFAULT_MODEL_MAP.light)
+
+  const heavyRes = await router(answers('heavy', 0.9, 0.9, 0.1, 0.1)).route(input)
+  assert.equal(heavyRes.complexityTier, 'heavy')
+  assert.equal(heavyRes.recommendedModel, ASSISTANT_DEFAULT_MODEL_MAP.heavy)
+
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-gcli-'))
+  try {
+    const cfgPath = join(dir, 'gcli.json')
+    writeFileSync(cfgPath, JSON.stringify({
+      model_map: { standard: 'antigravity-gemini-4-neon', heavy: 'gpt-6.2-sol' },
+    }))
+    const loaded = await loadDecisionRouter(cfgPath)
+    const decision = await loaded.route({ goal: '帮我查一下部署状态' })
+    assert.equal(decision.source, 'fallback_disabled')
+    assert.equal(decision.complexityTier, 'standard')
+    assert.equal(decision.recommendedModel, 'antigravity-gemini-4-neon')
+
+    const missing = await loadDecisionRouter(join(dir, 'nonexistent.json'))
+    const missingDecision = await missing.route({ goal: '普通任务' })
+    assert.equal(missingDecision.recommendedModel, ASSISTANT_DEFAULT_MODEL_MAP.standard)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

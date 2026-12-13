@@ -29,33 +29,50 @@ export function dispatchInput(body: Body, parentSessionKey: string): AssistantDi
   const model = field(body, 'model')
   if (targetAgentId && !isPlatformAgentId(targetAgentId)) throw new AssistantError(400, 'INVALID_AGENT')
   if (!parseDelegateModel(model).ok) throw new AssistantError(400, 'INVALID_MODEL')
+  const confirmedRaw = body.confirmed
+  if (confirmedRaw !== undefined && typeof confirmedRaw !== 'boolean') {
+    throw new AssistantError(400, 'INVALID_confirmed')
+  }
   return {
     goal, parentSessionKey, operationId: field(body, 'operationId') ?? randomUUID(),
     context: field(body, 'context', 64000), targetAgentId, model,
     effort: pick(body, 'effort', ['low','medium','high','xhigh'] as const),
     execMode: pick(body, 'execMode', ['single_worker','swarm_parallel','roundtable_debate'] as const),
     notifyPolicy: pick(body, 'notifyPolicy', ['immediate','quiet_pill','digest'] as const),
+    ...(confirmedRaw === true ? { confirmed: true } : {}),
   }
 }
 
 type Receipt = Pick<Operation, 'agentId' | 'jobId' | 'sessionKey' | 'status' | 'routeDecision'>
+export type OperationStartOutcome = Receipt | { readonly shortCircuit: AssistantDispatchResponse }
+
 export type DelegateInput = {
   goal: string; context?: string; parentSessionKey: string; targetAgentId: string
-  model?: string; effort: AssistantRouteDecision['recommendedEffort']; execMode: AssistantRouteDecision['execMode']
+  model?: string; modelExplicit?: boolean; effort: AssistantRouteDecision['recommendedEffort']
+  execMode: AssistantRouteDecision['execMode']
   async: true; callbackOnComplete: 'origin-inject'; idempotencyKey: string
 }
 
 function response(operation: Operation, reused: boolean): AssistantDispatchResponse {
   const { operationId, jobId, agentId, status, sessionKey, routeDecision } = operation
-  return { ok: true, operationId, jobId, agentId, status, sessionKey, reused, routeDecision,
-    message: reused ? '已受理，复用原任务。' : '已交给后台处理。' }
+  return {
+    ok: true, operationId, jobId, agentId, status, sessionKey, reused,
+    ...(routeDecision?.execMode ? { execMode: routeDecision.execMode } : {}),
+    routeDecision,
+    message: reused ? '已受理，复用原任务。' : '已交给后台处理。',
+  }
 }
+
+type RunResult =
+  | { kind: 'operation'; operation: Operation }
+  | { kind: 'short_circuit'; response: AssistantDispatchResponse }
 
 // Match only the in-process loopback dispatch, never an unrelated delegate that happens
 // to use the same operationId. The caller binding is private to one Gateway instance.
 type PendingReceipt = {
   parentSessionKey: string
   goal: string
+  fallbackGoal?: string
   decision: AssistantRouteDecision
   bind(receipt: Receipt): Operation
 }
@@ -66,7 +83,11 @@ export function recordAssistantAcceptance(host: object, input: {
 }, jobId: string) {
   if (!input.idempotencyKey) return
   const pending = accepting.get(host)?.get(input.idempotencyKey)
-  if (!pending || pending.parentSessionKey !== input.parentSessionKey || pending.goal !== input.goal ||
+  const goalMatches =
+    pending !== undefined &&
+    (pending.goal === input.goal ||
+      (pending.fallbackGoal !== undefined && pending.fallbackGoal === input.goal))
+  if (!pending || pending.parentSessionKey !== input.parentSessionKey || !goalMatches ||
       pending.decision.targetAgentId !== input.targetAgentId) return
   pending.bind({ jobId, agentId: input.targetAgentId, sessionKey: input.sessionKey,
     status: 'running', routeDecision: pending.decision })
@@ -75,20 +96,31 @@ export function recordAssistantAcceptance(host: object, input: {
 // SQLite is authoritative across processes. In-process races share the same receipt, not just
 // a best-effort cache. Never redispatch an ambiguous (e.g. connection lost after accept) receipt.
 export class AssistantOperations {
-  private readonly active = new Map<string, Promise<Operation>>()
+  private readonly active = new Map<string, Promise<RunResult>>()
   private readonly pending = new Map<string, PendingReceipt>()
   constructor(private readonly inbox: AssistantCallbackInbox, host?: object) {
     if (host) accepting.set(host, this.pending)
   }
 
-  expectDelegate(operationId: string, parentSessionKey: string, goal: string, decision: AssistantRouteDecision) {
+  expectDelegate(
+    operationId: string,
+    parentSessionKey: string,
+    goal: string,
+    decision: AssistantRouteDecision,
+    fallbackGoal?: string,
+  ) {
     const reserved = this.inbox.getOperation(operationId)
     if (!reserved || reserved.jobId || !this.active.has(operationId)) throw new OperationConflict()
-    this.pending.set(operationId, { parentSessionKey, goal, decision,
+    this.pending.set(operationId, { parentSessionKey, goal, fallbackGoal, decision,
       bind: receipt => this.inbox.bindOperation({ ...reserved, ...receipt }) })
   }
 
-  async run(userId: string, operationId: string, normalized: unknown, start: () => Promise<Receipt>) {
+  async run(
+    userId: string,
+    operationId: string,
+    normalized: unknown,
+    start: () => Promise<OperationStartOutcome>,
+  ): Promise<AssistantDispatchResponse> {
     const requestHash = createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
     const key = { operationId, userId, requestHash }
     const { operation, reused } = this.inbox.upsertOperation({
@@ -98,17 +130,23 @@ export class AssistantOperations {
       if (operation.jobId) return response(operation, true)
       const inProgress = this.active.get(operationId)
       if (!inProgress) throw new AssistantError(409, 'ASSISTANT_OPERATION_PENDING')
-      return response(await inProgress, true)
+      const outcome = await inProgress
+      return outcome.kind === 'short_circuit' ? outcome.response : response(outcome.operation, true)
     }
-    const pending = Promise.resolve().then(start).then(receipt => {
+    const pending: Promise<RunResult> = Promise.resolve().then(start).then(receipt => {
+      if ('shortCircuit' in receipt) {
+        this.inbox.releaseRejected(key)
+        return { kind: 'short_circuit' as const, response: receipt.shortCircuit }
+      }
       if (!receipt.jobId) throw new OperationConflict()
       const early = this.inbox.getOperation(operationId)
-      if (early?.jobId === receipt.jobId) return early
-      return this.inbox.bindOperation({ ...key, ...receipt })
+      if (early?.jobId === receipt.jobId) return { kind: 'operation' as const, operation: early }
+      return { kind: 'operation' as const, operation: this.inbox.bindOperation({ ...key, ...receipt }) }
     })
     this.active.set(operationId, pending)
     try {
-      return response(await pending, false)
+      const outcome = await pending
+      return outcome.kind === 'short_circuit' ? outcome.response : response(outcome.operation, false)
     } catch (error) {
       const accepted = this.inbox.getOperation(operationId)
       if (accepted?.jobId) return response(accepted, false)

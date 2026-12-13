@@ -30,12 +30,14 @@ export function buildCodexThreadPolicyParams(
   readOnly: boolean,
   config: Record<string, unknown> | undefined,
   hermeticNoTools = false,
+  assistantOrchestrator = false,
 ): Record<string, unknown> {
   const model = codexTransportModelId(modelId)
+  const restricted = readOnly || assistantOrchestrator
   return {
     approvalPolicy: 'never',
-    sandbox: hermeticNoTools || readOnly ? 'read-only' : 'danger-full-access',
-    ...(readOnly ? { environments: [], config } : {}),
+    sandbox: hermeticNoTools || restricted ? 'read-only' : 'danger-full-access',
+    ...(restricted ? { environments: [], ...(config !== undefined ? { config } : {}) } : {}),
     cwd,
     ...(model ? { model } : {}),
   }
@@ -48,10 +50,12 @@ export function buildCodexTurnPolicyParams(prompt: string, threadId: string | nu
   mode: 'default' | 'plan'
   hermeticNoTools?: boolean
   readOnly: boolean
+  assistantOrchestrator?: boolean
   structuredOutputSchema?: Readonly<Record<string, unknown>>
 }): Record<string, unknown> {
   const model = codexTransportModelId(opts.model)
   const reasoningEffort = normalizeCodexReasoningEffort(opts.model, opts.effortLevel) ?? undefined
+  const restricted = opts.readOnly || Boolean(opts.assistantOrchestrator)
   const params: Record<string, unknown> = {
     threadId,
     input: [{ type: 'text', text: prompt }],
@@ -60,17 +64,18 @@ export function buildCodexTurnPolicyParams(prompt: string, threadId: string | nu
       settings: {
         model: model ?? '',
         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-        developer_instructions: opts.mode === 'default' ? CODEX_DEFAULT_MODE_INSTRUCTIONS : null,
+        developer_instructions:
+          opts.mode === 'default' && !opts.assistantOrchestrator ? CODEX_DEFAULT_MODE_INSTRUCTIONS : null,
       },
     },
-    sandboxPolicy: opts.hermeticNoTools || opts.readOnly
+    sandboxPolicy: opts.hermeticNoTools || restricted
       ? { type: 'readOnly', networkAccess: false }
       : opts.mode === 'plan'
         ? { type: 'readOnly', networkAccess: true }
         : { type: 'dangerFullAccess' },
   }
   if (model) params.model = model
-  if (opts.readOnly) params.environments = []
+  if (restricted) params.environments = []
   if (opts.structuredOutputSchema) params.outputSchema = opts.structuredOutputSchema
   // OCV5-798: local Codex GPT-6 turns carry explicit speed tier ('priority' / 'ultrafast' / 'default').
   // Read-only advisor turns always stay explicit Standard so background verification never burns 2x/6x.

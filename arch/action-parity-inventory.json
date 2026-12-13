@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 553,
+    "totalEntries": 555,
     "bySurface": {
       "http_commercial": 364,
       "http_org": 40,
       "system_operation": 52,
-      "gateway_bridge": 97
+      "gateway_bridge": 99
     },
     "byCoverageStatus": {
       "full": 85,
-      "partial": 65,
+      "partial": 67,
       "manual_l3": 59,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
       "readable": 77,
-      "direct_writable": 17,
+      "direct_writable": 19,
       "confirm_required": 23,
       "manual_only": 92,
       "exempt": 12,
@@ -358,6 +358,21 @@
       "targetMilestone": "P2-B"
     },
     {
+      "actionKey": "gateway_bridge:/api/assistant/inbox/mark-read",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/inbox/mark-read",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "gateway_bridge:/api/assistant/inflight",
       "sourceSurface": "gateway_bridge",
       "method": "GET",
@@ -368,6 +383,21 @@
       "authoritativePolicyId": "policy.assistant.orchestrator.read",
       "coverageStatus": "partial",
       "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/primary-session",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/assistant/primary-session",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
       "criticalDomain": false,
       "owner": "personal-assistant",
       "targetMilestone": "P2-B"

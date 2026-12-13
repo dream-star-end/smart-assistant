@@ -14,6 +14,7 @@ import { after, before, describe, it } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
+import { isAssistantOrchestratorMcpTool } from '@openclaude/protocol'
 import { createMcpMemoryServer } from '../memoryServer.js'
 import {
   deriveAssistantOperationId,
@@ -441,5 +442,106 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     const errNet = await handleAssistantWorkerStatus(deadSession, {})
     assert.equal('isError' in errNet && errNet.isError, true)
     assert.match(errNet.content[0]!.text, /个人助理网关请求失败/)
+  })
+
+  it('enforces OPENCLAUDE_ASSISTANT_ORCHESTRATOR=1 allowlist in ListTools and fail-closed CallTool', async () => {
+    recorded.length = 0
+    nextResponse = () => ({ status: 200, body: { ok: true, items: [] } })
+
+    await withInMemoryClient(
+      { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1', OPENCLAUDE_REMOTE_SWARM_ENABLED: '1' },
+      async (client) => {
+        const { tools } = await client.listTools()
+        const names = new Set(tools.map((t) => t.name))
+        assert.ok(tools.length > 0)
+        for (const t of tools) {
+          assert.equal(isAssistantOrchestratorMcpTool(t.name), true, `unexpected tool listed: ${t.name}`)
+        }
+        assert.equal(names.has('assistant_dispatch_async'), true)
+        assert.equal(names.has('oc_bash'), false)
+        assert.equal(names.has('delegate_task'), false)
+        assert.equal(names.has('task_approve'), false)
+        assert.equal(names.has('skill_save'), false)
+        assert.equal(names.has('swarm'), false)
+
+        for (const blocked of ['oc_bash', 'oc_grep', 'delegate_task', 'delegate_tasks', 'task_approve', 'skill_save', 'swarm', 'nonexistent_tool']) {
+          const res = await client.callTool({ name: blocked, arguments: { command: 'ls', goal: 'x' } })
+          assert.equal(res.isError, true, `${blocked} must be rejected in orchestrator mode`)
+          assert.match(JSON.stringify(res.content), /ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN/)
+        }
+
+        const okStatus = await client.callTool({ name: 'assistant_worker_status', arguments: {} })
+        assert.notEqual(okStatus.isError, true)
+      },
+    )
+
+    // Positive control: normal/worker sessions retain full toolset
+    await withInMemoryClient({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '0' }, async (client) => {
+      const { tools } = await client.listTools()
+      const names = new Set(tools.map((t) => t.name))
+      assert.equal(names.has('oc_bash'), true)
+      assert.equal(names.has('delegate_task'), true)
+      assert.equal(names.has('task_approve'), true)
+    })
+  })
+
+  it('forwards confirmed flag on assistant_dispatch_async and returns confirmation guidance when requiresConfirmation=true', async () => {
+    recorded.length = 0
+    const s = makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' })
+
+    const invalidConfirmed = await handleAssistantDispatchAsync(s, { goal: '清理数据', confirmed: 'yes' })
+    assert.equal('isError' in invalidConfirmed && invalidConfirmed.isError, true)
+    assert.equal(recorded.length, 0)
+
+    nextResponse = (req) => {
+      if (!req.body?.confirmed) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            operationId: req.body?.operationId,
+            reused: false,
+            jobId: '',
+            agentId: 'platform-admin-ops',
+            status: 'needs_user',
+            requiresConfirmation: true,
+            confirmationReason: '涉及批量删除生产缓存，请先征得用户确认',
+            message: '需要确认',
+          },
+        }
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          operationId: req.body?.operationId,
+          reused: false,
+          jobId: 'dlgjob-confirmed-1',
+          agentId: 'platform-admin-ops',
+          status: 'queued',
+          message: '已派发',
+        },
+      }
+    }
+
+    const needConfirmRes = await handleAssistantDispatchAsync(s, {
+      goal: '清理缓存',
+      operationId: 'op-confirm-1',
+    })
+    assert.notEqual('isError' in needConfirmRes && needConfirmRes.isError, true)
+    const needConfirmJson = parseTextJson(needConfirmRes as any)
+    assert.equal(needConfirmJson.requiresConfirmation, true)
+    assert.match(String(needConfirmJson.orchestratorHint), /confirmed:\s*true/)
+    assert.match(String(needConfirmJson.orchestratorHint), /涉及批量删除生产缓存/)
+
+    const confirmedRes = await handleAssistantDispatchAsync(s, {
+      goal: '清理缓存',
+      operationId: 'op-confirm-2',
+      confirmed: true,
+    })
+    assert.notEqual('isError' in confirmedRes && confirmedRes.isError, true)
+    const confirmedJson = parseTextJson(confirmedRes as any)
+    assert.equal(confirmedJson.jobId, 'dlgjob-confirmed-1')
+    assert.equal(recorded[1]?.body?.confirmed, true)
   })
 })

@@ -1,5 +1,6 @@
 import type {AuthorizeSwitch} from './useModelSwitchCost';
 import {mintMsgId} from '../lib/chat/model';
+import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
 import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
 /**
  * Composer send pipeline: send, project start, media upload and image edit/comment actions
@@ -487,11 +488,13 @@ export function useComposerSend({
       }
       if (persistInitialCollab && keepCollabChoiceOnSaveFailure(latestCollab.mode)) void persistInitialCollab();
       const currentSessions = sessionsRef.current;
-      const materializedDraft =
-        (assistantMode && !!createdSession) || !createdSession && (
+      const isAssistantPrimary = isAssistantPrimarySessionId(sessionId);
+      const materializedDraft = !isAssistantPrimary && (
+        !createdSession && (
           currentSessions.some((session) => session.id === sessionId && session.messageCount === 0) ||
           (!!target && (sockRef.current?.getMessages(sessionId).length ?? 0) === 0)
-        );
+        )
+      );
       // 项目草稿被首轮前操作（Goal / GitHub 绑定）物化成会话行的场景：归属同样在首发落定。
       if (materializedDraft && sendProjectId) {
         const draftPid = sendProjectId;
@@ -499,7 +502,7 @@ export function useComposerSend({
           c.map((x) => (x.id === sessionId && !x.projectId ? { ...x, projectId: draftPid } : x)),
         );
       }
-      sockRef.current?.ensureSession(sessionId, agent.id, sessionTitle);
+      sockRef.current?.ensureSession(sessionId, agent.id, isAssistantPrimary ? "个人助理" : sessionTitle);
       if (materializedDraft) {
         // Goal/GitHub 可在首条消息前物化服务端行。首发时须同步收敛真正标题；否则
         // 后端幂等 INSERT 不更新既有行，刷新后 listSessions 会把「新对话」盖回来。
@@ -564,27 +567,29 @@ export function useComposerSend({
         auth, sessionId, rev: latestCollab.rev, isCurrent: recoveryIsCurrent,
         ensureSession: (recoverySession) => sockRef.current?.ensureServerSession(recoverySession, agent.id, sessionTitle),
       });
-      // 侧栏：提到顶 + 更新标题/时间/计数/模型（同步刷新 lastAt 与 modelId，供新建会话取最近使用模型）。
-      const sentAtMs = Date.now();
-      setSessions((c) => {
-        const sid = sessionId!;
-        const found = c.find((s) => s.id === sid);
-        const base = found ?? createdSession ?? ({ ownerUserId: currentUser.id } as Session);
-        const updated: Session = {
-          ...base,
-          id: sid,
-          title: found?.title && found.messageCount > 0 ? found.title : sessionTitle,
-          lastAt: sentAtMs,
-          updatedAt: new Date(sentAtMs).toISOString(),
-          messageCount: (found?.messageCount ?? 0) + 1,
-          ...(modelId ? { modelId } : {}),
-        };
-        return [updated, ...c.filter((s) => s.id !== sid)];
-      });
+      // 侧栏：提到顶 + 更新标题/时间/计数/模型（专属助理主会话始终隐藏于工程侧栏）。
+      if (!isAssistantPrimary) {
+        const sentAtMs = Date.now();
+        setSessions((c) => {
+          const sid = sessionId!;
+          const found = c.find((s) => s.id === sid);
+          const base = found ?? createdSession ?? ({ ownerUserId: currentUser.id } as Session);
+          const updated: Session = {
+            ...base,
+            id: sid,
+            title: found?.title && found.messageCount > 0 ? found.title : sessionTitle,
+            lastAt: sentAtMs,
+            updatedAt: new Date(sentAtMs).toISOString(),
+            messageCount: (found?.messageCount ?? 0) + 1,
+            ...(modelId ? { modelId } : {}),
+          };
+          return [updated, ...c.filter((s) => s.id !== sid)];
+        });
+      }
       // 首发收尾：把「项目下新建」的归属落到服务端 canonical。行由 WS 受理 / 幂等 PUT 建立，
       // PATCH 可能在建行前到达（404），补一次延迟重试；仍失败则放弃——本地归属已正确，
       // 用户可手动移动，下次 listSessions server-wins 会盖回，不阻塞首发。
-      if (sendProjectId && sessionId) {
+      if (!isAssistantPrimary && sendProjectId && sessionId) {
         const draftPid = sendProjectId;
         if (createdSession || materializedDraft) {
           if (

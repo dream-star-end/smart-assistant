@@ -172,10 +172,20 @@ async function callAssistantGateway(
         `HTTP ${res.statusCode}`
       return toolError(`${code}${detail} (HTTP ${res.statusCode})`)
     }
+    const requiresConfirmation = parsed?.requiresConfirmation === true
+    const confirmationReason =
+      typeof parsed?.confirmationReason === 'string' && parsed.confirmationReason.trim()
+        ? parsed.confirmationReason.trim()
+        : typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message.trim()
+          : '该操作存在潜在高风险，需先向用户说明风险并征得确认。'
+    const orchestratorHint = requiresConfirmation
+      ? `【待用户确认高危操作】${confirmationReason} 请立即用简洁清晰的中文向用户说明风险与影响并征得明确同意；在用户确认后，重新调用 assistant_dispatch_async 并传入 confirmed: true。`
+      : opts.orchestratorHint
     return toolOk(
       JSON.stringify({
         ...(parsed ?? { ok: true, raw: res.body }),
-        orchestratorHint: opts.orchestratorHint,
+        orchestratorHint,
       }),
     )
   } catch (err: unknown) {
@@ -212,6 +222,9 @@ export async function handleAssistantDispatchAsync(
   const notifyNorm = optionalEnum<AssistantNotifyPolicy>(args?.notifyPolicy, 'notifyPolicy', VALID_NOTIFY_POLICIES)
   if (!notifyNorm.ok) return toolError(notifyNorm.error)
 
+  const confirmedNorm = optionalBoolean(args?.confirmed, 'confirmed')
+  if (!confirmedNorm.ok) return toolError(confirmedNorm.error)
+
   const opNorm = deriveAssistantOperationId({
     explicitOperationId: args?.operationId,
     kind: 'dispatch',
@@ -234,6 +247,7 @@ export async function handleAssistantDispatchAsync(
       ...(effortNorm.value ? { effort: effortNorm.value } : {}),
       ...(execModeNorm.value ? { execMode: execModeNorm.value } : {}),
       ...(notifyNorm.value ? { notifyPolicy: notifyNorm.value } : {}),
+      ...(confirmedNorm.value !== undefined ? { confirmed: confirmedNorm.value } : {}),
       ...(s.ctx.sessionKey ? { parentSessionKey: s.ctx.sessionKey } : {}),
     },
     orchestratorHint: REPLY_IMMEDIATELY_HINT,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import { isAssistantPrimarySessionId, type MessageReplyQuote, type RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { OrgSection } from "../components/org/orgShared";
@@ -26,6 +26,7 @@ import {
   type TutorialTab,
   type TutorialWorkId,
   parsePanelParam,
+  parseSessionPath,
   parseTutorialCase,
   parseTutorialCommunity,
   parseTutorialStep,
@@ -359,7 +360,12 @@ export function useCentersOverlayState(
   isMdViewport: boolean,
   initialSettingsMemory = false,
 ) {
-  const [assistantMode, setMode] = useState(readAssistantMode);
+  const [assistantMode, setMode] = useState(() => {
+    const pathSessionId =
+      typeof window !== "undefined" ? parseSessionPath(window.location.pathname) : null;
+    if (pathSessionId) return isAssistantPrimarySessionId(pathSessionId);
+    return readAssistantMode();
+  });
   useEffect(() => subscribeAssistantMode(setMode), []);
   const setAssistantMode = useCallback((enabled: boolean) => {
     setMode(enabled);

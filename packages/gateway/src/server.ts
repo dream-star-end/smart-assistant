@@ -1,5 +1,7 @@
-import { buildAssistantRoutesIo, loadDecisionRouter } from './assistant/runtime.js'
-import { withUserError } from '@openclaude/protocol'
+import { assistantPromptProjector } from './assistant/promptProjector.js'
+import { buildAssistantRoutesIo, loadDecisionRouter, registerAssistantTerminalHook } from './assistant/runtime.js'
+import { registerAssistantPromptProjector } from './promptSlots.js'
+import { ASSISTANT_DEFAULT_MODEL_MAP, withUserError } from '@openclaude/protocol'
 import { activeSystemHelpAttemptContextFile, getSystemHelpRelay, installSystemHelpRelay } from './systemHelpRelay.js'
 import { resolveGatewayListen } from './gatewayBind.js'
 import { handleSystemHelpLocal } from './systemHelpHttp.js'
@@ -410,8 +412,16 @@ export class Gateway {
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     this.router = new Router(deps.agentsConfig)
     this.sessions = new SessionManager(deps.config)
-    this.assistantRoutesIo = buildAssistantRoutesIo(this, { uid: process.env.OC_USER_ID, port: () => this._resolveToolBrokerGatewayPort(),
-      router: loadDecisionRouter('/home/agent/.openclaude/config/gcli.json'), replay: args => this.injectSendToAgentCallback(args), sendLocal: args => this.trySendToAgentCallbackDispatch(args) })
+    registerAssistantPromptProjector(assistantPromptProjector)
+    this.assistantRoutesIo = buildAssistantRoutesIo(this, {
+      uid: process.env.OC_USER_ID,
+      port: () => this._resolveToolBrokerGatewayPort(),
+      router: loadDecisionRouter('/home/agent/.openclaude/config/gcli.json', ASSISTANT_DEFAULT_MODEL_MAP),
+      replay: args => this.injectSendToAgentCallback(args),
+      sendLocal: args => this.trySendToAgentCallbackDispatch(args),
+      resolveGoal: jobId => this._activeSendToAgentCallbacks.get(jobId)?.goal,
+    })
+    registerAssistantTerminalHook(this, job => this.assistantRoutesIo.onDelegateTerminal(job))
     this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
     installSystemHelpRelay(this.sessions)
     this.sessions.onCcbTaskNotification = (session, payload) => {

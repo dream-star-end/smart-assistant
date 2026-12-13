@@ -10,10 +10,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import Database from 'better-sqlite3'
+import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
 import { type IdentityCompatRuntimeContext, identityCompatEnvironment, paths } from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
 import { OPENCLAUDE_REMOTE_MCP_SERVER_ID, OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC, buildRemoteMcpBridgeEnv, hasRemoteMcpBridgeEndpoint, resolveMcpRemoteBridgeLaunch } from '../mcpRemoteBridgeEntry.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { parseLocalSwarmConcurrencyCap } from './antigravitySwarmConcurrency.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 import {
@@ -37,6 +39,7 @@ export const ANTIGRAVITY_MCP_SERVER = 'openclaude-memory'
 export const ANTIGRAVITY_MCP_TOOL_TIMEOUT_SEC = 3600
 /** High-frequency tools pre-registered eagerly so >10 KB outputs return inline head/tail instead of 0-byte file stubs. */
 export const ANTIGRAVITY_EAGER_MCP_TOOLS = ['oc_bash', 'oc_grep', 'oc_glob', 'delegate_task', 'skill_search', 'skill_view'] as const
+export const ANTIGRAVITY_ASSISTANT_EAGER_MCP_TOOLS = ['assistant_dispatch_async', 'assistant_worker_status', 'skill_search', 'skill_view'] as const
 
 const SUMMARY_CACHE_FILES = ['conversation_summaries.db', 'jetbox_summaries_proto.pb'] as const
 const SUMMARY_CACHE_MAX_BYTES = 64 * 1024 * 1024
@@ -133,6 +136,8 @@ export interface AntigravityPlatformProjection {
   readOnly?: boolean
   /** True when projected into an isolated hermetic no-tools turn directory. */
   hermeticNoTools?: boolean
+  /** True when projected for an assistant orchestrator turn (strict MCP allowlist + env marker). */
+  assistantOrchestrator?: boolean
   /** Installed out-of-process read-only/hermetic guard script + hooks.json metadata. */
   readOnlyGuard?: AntigravityReadOnlyGuardArtifacts | null
   /** Installed live ToolBroker PreToolUse hook metadata (when broker is active). */
@@ -181,6 +186,8 @@ export interface AntigravityPlatformInput {
   swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
   /** Explicit ToolBroker hook binding (null disables automatic registered broker hook). */
   brokerHook?: AntigravityBrokerHookBinding | null
+  /** Explicit assistant orchestrator override; defaults to registered projector lookup. */
+  assistantOrchestrator?: boolean
 }
 
 function writePrivate(path: string, value: string): void {
@@ -751,11 +758,17 @@ function buildAntigravityMcpServerEntry(params: {
   readonly input: AntigravityPlatformInput; readonly mcpLaunch: { readonly command: string; readonly args: readonly string[] }
   readonly openClaudeHome: string; readonly launchHome: string; readonly hostPathDir: string | null
   readonly tokenFile: string; readonly delegateContextFile: string
-  readonly readOnly: boolean; readonly mcpBrokerEnv: Readonly<Record<string, string>>; readonly baselineSkillsDir?: string
+  readonly readOnly: boolean; readonly assistantOrchestrator: boolean
+  readonly mcpBrokerEnv: Readonly<Record<string, string>>; readonly baselineSkillsDir?: string
 }): Record<string, unknown> {
-  const { input, mcpLaunch, openClaudeHome, launchHome, hostPathDir, tokenFile, delegateContextFile, readOnly, mcpBrokerEnv, baselineSkillsDir } = params
+  const { input, mcpLaunch, openClaudeHome, launchHome, hostPathDir, tokenFile, delegateContextFile, readOnly, assistantOrchestrator, mcpBrokerEnv, baselineSkillsDir } = params
   const eagerTools: Record<string, { eager: true }> = {}
-  for (const toolName of readOnly ? ANTIGRAVITY_READ_ONLY_EAGER_MCP_TOOLS : ANTIGRAVITY_EAGER_MCP_TOOLS) eagerTools[toolName] = { eager: true }
+  const eagerList = readOnly
+    ? ANTIGRAVITY_READ_ONLY_EAGER_MCP_TOOLS
+    : assistantOrchestrator
+      ? ANTIGRAVITY_ASSISTANT_EAGER_MCP_TOOLS
+      : ANTIGRAVITY_EAGER_MCP_TOOLS
+  for (const toolName of eagerList) eagerTools[toolName] = { eager: true }
   return {
     command: mcpLaunch.command, args: [...mcpLaunch.args], timeoutSeconds: ANTIGRAVITY_MCP_TOOL_TIMEOUT_SEC, tools: eagerTools,
     env: {
@@ -765,8 +778,9 @@ function buildAntigravityMcpServerEntry(params: {
       OPENCLAUDE_HOME: openClaudeHome, OPENCLAUDE_SESSION_KEY: input.sessionKey, ...systemHelpEnvironment(input.systemHelpContextFile, input.gatewayPort),
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort), OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile, OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth), OPENCLAUDE_ENGINE: 'antigravity', ...mcpBrokerEnv,
-      ...(!readOnly && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
+      ...(!readOnly && !assistantOrchestrator && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
       ...(readOnly ? { OC_READ_ONLY_TURN: '1', OPENCLAUDE_ADVISOR_READ_ONLY: '1' } : {}),
+      ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
       ...(baselineSkillsDir ? { OPENCLAUDE_BASELINE_SKILLS_DIR: baselineSkillsDir } : {}),
       ...(input.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
       ...(input.skillEvalExclude ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: input.skillEvalExclude } : {}),
@@ -826,12 +840,13 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
   const cacheDir = privateDir(join(root, 'cache'))
   const hermeticNoTools = input.hermeticNoTools === true
   const readOnly = input.readOnly === true || hermeticNoTools
+  const assistantOrchestrator = input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   const { launchHome, leaseId } = acquireAntigravityLaunchHome(root, openClaudeHome, input.sessionKey, {
     readOnly, traceId: input.traceId,
   })
   let revokeTurnTokens: (() => void) | null | undefined
   try {
-    const hostPathDir = readOnly ? null : projectHostPathDir(launchHome, input.hostBin)
+    const hostPathDir = readOnly || assistantOrchestrator ? null : projectHostPathDir(launchHome, input.hostBin)
     const cliDir = privateDir(join(launchHome, '.gemini', 'antigravity-cli'))
     const configDir = privateDir(join(launchHome, '.gemini', 'config'))
     scrubAntigravityCustomAgentDirs(launchHome, root)
@@ -866,10 +881,16 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
       writePrivate(delegateContextFile, `${initialDelegateToken}\n`)
       servers[ANTIGRAVITY_MCP_SERVER] = buildAntigravityMcpServerEntry({
         input, mcpLaunch, openClaudeHome, launchHome, hostPathDir, tokenFile, delegateContextFile,
-        readOnly, mcpBrokerEnv: turnHooks.mcpBrokerEnv, baselineSkillsDir,
+        readOnly, assistantOrchestrator, mcpBrokerEnv: turnHooks.mcpBrokerEnv, baselineSkillsDir,
       })
-      advertisedMcpTools.push(...(readOnly ? ANTIGRAVITY_READ_ONLY_MCP_TOOLS : ANTIGRAVITY_MEMORY_MCP_TOOLS))
-      if (!readOnly && !input.skillEvalMode) {
+      advertisedMcpTools.push(
+        ...(readOnly
+          ? ANTIGRAVITY_READ_ONLY_MCP_TOOLS
+          : assistantOrchestrator
+            ? ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS
+            : ANTIGRAVITY_MEMORY_MCP_TOOLS),
+      )
+      if (!readOnly && !assistantOrchestrator && !input.skillEvalMode) {
         const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openClaudeHome }
         if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
           const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
@@ -891,6 +912,7 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
       ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
       ...(localSwarmMaxConcurrent !== undefined ? { localSwarmMaxConcurrent } : {}),
       ...(hermeticNoTools ? { hermeticNoTools } : {}),
+      ...(assistantOrchestrator ? { assistantOrchestrator: true } : {}),
       readOnlyGuard: turnHooks.readOnlyGuard,
       ...(turnHooks.brokerHook ? { brokerHook: turnHooks.brokerHook } : {}),
       ...(turnHooks.revokeTurnTokens ? { revokeTurnTokens: turnHooks.revokeTurnTokens } : {}),

@@ -1,5 +1,5 @@
 import {
-  ASSISTANT_SPECIALIST_AGENT_MAP, DEFAULT_DECISION_ROUTER_MODEL,
+  ASSISTANT_DEFAULT_MODEL_MAP, ASSISTANT_SPECIALIST_AGENT_MAP, DEFAULT_DECISION_ROUTER_MODEL,
   type AssistantComplexityTier, type AssistantDispatchRequest, type AssistantRouteDecision,
 } from '@openclaude/protocol'
 
@@ -117,11 +117,12 @@ export class DecisionRouter {
     const riskAlert = answer.riskProbability >= 0.6
     const injectionRisk = answer.injectionProbability >= 0.6
     const tier = answer.complexityTier
+    const customModel = cfg.modelMap?.[tier]?.trim()
     return {
       ...answer, source, latencyMs: Date.now() - started, riskAlert, injectionRisk,
       targetAgentId: req.targetAgentId ?? ASSISTANT_SPECIALIST_AGENT_MAP[answer.specialistKey],
       execMode: req.execMode ?? answer.execMode,
-      recommendedModel: req.model ?? cfg.modelMap?.[tier] ?? null,
+      recommendedModel: req.model ?? (customModel || ASSISTANT_DEFAULT_MODEL_MAP[tier]),
       recommendedEffort: req.effort ?? (tier === 'heavy' ? 'high' : tier === 'light' ? 'low' : 'medium'),
       notifyPolicy: riskAlert || injectionRisk ? 'immediate' : req.notifyPolicy ?? 'immediate',
     }

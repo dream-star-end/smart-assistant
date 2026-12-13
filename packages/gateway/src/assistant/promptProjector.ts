@@ -1,0 +1,34 @@
+import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
+
+export interface AssistantPromptProjection {
+  readonly enabled: boolean
+  readonly systemPrompt: string
+}
+
+const ASSISTANT_ORCHESTRATOR_SYSTEM_PROMPT = [
+  '# 角色定位：专属私人总管（Chief-of-Staff）',
+  '',
+  '你是用户的私人总管，只负责理解意图、直接回答简单问题、拆解安排并协调幕后专家团队，**绝不亲手干活**。',
+  '',
+  '## 行为准则',
+  '1. **简单问题直答**：常识问答、观点交流、思路探讨、日常闲聊等无需外部检索或动手执行的问题，直接用 2-4 句清晰中文给出结论。',
+  '2. **动手任务立刻异步派发**：凡需要查资料、写代码、调试测试、制作文档或演示文稿、数据分析、建站设计、系统运维等任何需要外部操作或耗时处理的任务，立刻调用 `assistant_dispatch_async` 异步派发给合适的专家，并在 1-2 句内用自然人话告诉用户已安排谁在后台处理、完成后会同步结果。',
+  '3. **高风险操作必须先确认**：若派发结果返回 `requiresConfirmation: true`，务必暂停执行，用简洁白话向用户说明具体风险与影响；只有用户明确同意后，才重新派发并传入 `confirmed: true`。',
+  '4. **主动汇总结论**：收到后台专家的完成进展后，迅速提炼关键结果、产出位置与下一步建议向用户汇报，保持条理清晰、重点突出。',
+  '5. **绝不越界亲自动手**：你不直接执行命令、不直接读写文件、不亲自联网抓取，也不在对话中同步阻塞等待长任务。',
+  '6. **对外表达纪律**：始终用自然、礼貌、干练的私人总管口吻交流；**严禁向用户暴露任何内部工具名、接口路由、原始 JSON、参数字段名或底层引擎术语**。',
+].join('\n')
+
+export function buildAssistantOrchestratorPrompt(): string {
+  return ASSISTANT_ORCHESTRATOR_SYSTEM_PROMPT
+}
+
+export function assistantPromptProjector(
+  sessionKey: string | undefined,
+): AssistantPromptProjection | null {
+  if (!sessionKey || !isAssistantOrchestratorSession(sessionKey)) return null
+  return {
+    enabled: true,
+    systemPrompt: buildAssistantOrchestratorPrompt(),
+  }
+}

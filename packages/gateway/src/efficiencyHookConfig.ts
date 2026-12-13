@@ -8,8 +8,10 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
 import { resolveGuardMode, type GuardMode } from './agentEfficiencyGuard.js'
 import { isActionPolicyEnabled } from './actionPolicyEngine.js'
+import { isRegisteredAssistantOrchestrator } from './promptSlots.js'
 
 export type HookProtocol = 'ccb' | 'cursor'
 
@@ -43,6 +45,8 @@ export type EfficiencyBrokerHookProvider = (
 export interface EfficiencyHookBuildOptions {
   readonly brokerApprovalActive?: boolean
   readonly brokerHook?: Pick<EfficiencyBrokerHookBinding, 'brokerUrl' | 'hookTokenFile'> | null
+  readonly assistantOrchestrator?: boolean
+  readonly sessionKey?: string
 }
 
 let activeEfficiencyBrokerHookProvider: EfficiencyBrokerHookProvider | null = null
@@ -120,11 +124,51 @@ export function atomicWriteJsonFile(target: string, value: unknown, mode = 0o600
   }
 }
 
+export function resolveAssistantOfflinePreToolCommand(): string {
+  const allowedJson = JSON.stringify([...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS])
+  const script = [
+    "const fs=require('node:fs');",
+    `const allow=new Set(${allowedJson});`,
+    "const prefixes=['mcp__openclaude-memory__','mcp_openclaude-memory_'];",
+    "const deny=(r)=>process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:r},reason:r})+'\\n');",
+    'try{',
+    "const raw=JSON.parse(fs.readFileSync(0,'utf8'));",
+    "const t=String(raw.tool_name||raw.tool||'');",
+    'const p=prefixes.find((x)=>t.startsWith(x));',
+    'const n=p?t.slice(p.length):t;',
+    "if(allow.has(n)){process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'allow'}})+'\\n');}",
+    "else{deny('ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN');}",
+    "}catch{deny('ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN');}",
+  ].join('')
+  return `${shellQuote(process.execPath)} -e ${shellQuote(script)}`
+}
+
 export function buildCcbEfficiencySettings(
   mode: GuardMode = resolveGuardMode(),
   actionPolicyEnabled: boolean = isActionPolicyEnabled(),
   opts?: EfficiencyHookBuildOptions,
 ): Record<string, unknown> | null {
+  const assistantOrchestrator =
+    opts?.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(opts?.sessionKey)
+  if (assistantOrchestrator) {
+    const brokerCommand = opts?.brokerHook
+      ? resolveEfficiencyHookCommand('ccb', mode, actionPolicyEnabled, opts)
+      : null
+    const command = brokerCommand ?? resolveAssistantOfflinePreToolCommand()
+    const timeout = opts?.brokerHook
+      ? TOOL_BROKER_HOOK_ENGINE_TIMEOUT_SEC
+      : EFFICIENCY_HOOK_ENGINE_TIMEOUT_SEC
+    return {
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: '.*',
+            hooks: [{ type: 'command', command, timeout }],
+          },
+        ],
+      },
+    }
+  }
   const command = resolveEfficiencyHookCommand('ccb', mode, actionPolicyEnabled, opts)
   if (!command) return null
   const brokerActive = opts?.brokerApprovalActive === true || Boolean(opts?.brokerHook)

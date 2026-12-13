@@ -2,14 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  ASSISTANT_DEFAULT_MODEL_MAP,
   ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
   ASSISTANT_ORCHESTRATOR_ALLOWED_NATIVE_TOOLS,
   ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT,
   ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
   ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_PRIMARY_SESSION_PREFIX,
   ASSISTANT_SPECIALIST_AGENT_MAP,
   type AssistantSpecialistKey,
   isAssistantOrchestratorMcpTool,
+  isAssistantPrimarySessionId,
 } from '../assistantMode.js'
 
 test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/approval tools and includes all 8 orchestrator tools', () => {
@@ -63,4 +66,20 @@ test('ASSISTANT_SPECIALIST_AGENT_MAP covers every AssistantSpecialistKey with no
   assert.equal(Object.isFrozen(ASSISTANT_SPECIALIST_AGENT_MAP), true)
   assert.equal(ASSISTANT_ORCHESTRATOR_MODE, 'assistant_orchestrator')
   assert.equal(ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT, 1)
+})
+
+test('ASSISTANT_PRIMARY_SESSION_PREFIX, isAssistantPrimarySessionId and ASSISTANT_DEFAULT_MODEL_MAP satisfy Phase 2A contract', () => {
+  assert.equal(ASSISTANT_PRIMARY_SESSION_PREFIX, 'web-assistant-')
+  assert.equal(isAssistantPrimarySessionId('web-assistant-abc123'), true)
+  assert.equal(isAssistantPrimarySessionId('web-abc123'), false)
+  assert.equal(isAssistantPrimarySessionId(''), false)
+  assert.equal(isAssistantPrimarySessionId(null), false)
+  assert.equal(isAssistantPrimarySessionId(undefined), false)
+
+  assert.equal(Object.isFrozen(ASSISTANT_DEFAULT_MODEL_MAP), true)
+  assert.deepEqual(ASSISTANT_DEFAULT_MODEL_MAP, {
+    light: 'deepseek-v4-flash',
+    standard: 'antigravity-gemini-4-carbon',
+    heavy: 'gpt-6.3-astra',
+  })
 })

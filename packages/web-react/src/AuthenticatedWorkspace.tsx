@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ModelSwitchCostRequest, RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
+import {
+  isAssistantPrimarySessionId,
+  type ModelSwitchCostRequest,
+  type RoundtableHandoffPayload,
+  type SwarmSnapshot,
+} from "@openclaude/protocol/browser";
+import { clearAssistantReturnTarget, mergeSyncedSidebarSessions } from "./lib/assistantMode";
 import { appUpdate } from "./lib/appUpdate";
 import {
   AccountSwitchNotice,
@@ -309,6 +315,7 @@ export function AuthenticatedWorkspace({
     onClearAuth: () => {
       catalog.clearModelCatalog();
       teardownComposerDrafts(user?.id);
+      clearAssistantReturnTarget(user?.id);
       resetComposerAttachmentCache();
       imageByteCache.clear({ clearPersistent: true });
       localStore.current.clear();
@@ -319,11 +326,13 @@ export function AuthenticatedWorkspace({
       overlays.resetForClearAuth(routingEnabled, clearLiveMediaJobs);
     },
     onLogout: () => {
+      clearAssistantReturnTarget(user?.id);
       imageByteCache.clear({ clearPersistent: true });
       void sockRef.current?.wipePersistence();
     },
     onAccountSwitchPending: () => {
       catalog.clearModelCatalog();
+      clearAssistantReturnTarget(user?.id);
       setActiveExpertTeam(null);
       overlays.resetForAccountSwitch(clearLiveMediaJobs);
     },
@@ -418,15 +427,24 @@ export function AuthenticatedWorkspace({
       clearSessionSwarmMode(id);
     },
     onActiveSessionDeleted: () => { setMessages([]); setChatError(null); setActiveExpertTeam(null); },
-    holdAutoSelect: pendingRouteSession !== null,
+    holdAutoSelect:
+      pendingRouteSession !== null || Boolean(overlays.assistantMode && !demo),
   });
   const { sessions, setSessions, activeId, setActiveId, selectSession: selectSessionRaw, newSession } = sessionList;
+  const routeSessionIsAssistant = Boolean(pendingRouteSession && isAssistantPrimarySessionId(pendingRouteSession));
+  const routeSessionIsNormal = Boolean(pendingRouteSession && !isAssistantPrimarySessionId(pendingRouteSession));
+  const assistantPreferredRef = useRef(false);
   const selectSession = useCallback(
     (id: string) => {
+      if (isAssistantPrimarySessionId(id)) {
+        if (!assistantPreferredRef.current) overlays.setAssistantMode(true);
+      } else if (assistantPreferredRef.current) {
+        overlays.setAssistantMode(false);
+      }
       setActiveExpertTeam(null);
       selectSessionRaw(id);
     },
-    [selectSessionRaw],
+    [overlays.setAssistantMode, selectSessionRaw],
   );
 
   const draftProjectRef = useRef<string | null>(null);
@@ -539,11 +557,42 @@ export function AuthenticatedWorkspace({
     agentId: agent.id, teamMode: modelCollab.teamMode, collabUi: modelCollab.collabUi, contextTier, serviceTier,
   });
 
+  const assistantPreferred = Boolean(
+    (overlays.assistantMode || routeSessionIsAssistant) &&
+      !routeSessionIsNormal &&
+      !demo &&
+      auth &&
+      user &&
+      view === "app",
+  );
+  assistantPreferredRef.current = assistantPreferred;
+  const assistantMode = Boolean(assistantPreferred && chatOpen);
+
+  useEffect(() => {
+    if (demo || !auth || !user || view !== "app") return;
+    if (routeSessionIsNormal && overlays.assistantMode) {
+      overlays.setAssistantMode(false);
+    } else if (routeSessionIsAssistant) {
+      if (!overlays.assistantMode) overlays.setAssistantMode(true);
+      setPendingRouteSession(null);
+    }
+  }, [
+    demo,
+    auth,
+    user,
+    view,
+    routeSessionIsNormal,
+    routeSessionIsAssistant,
+    overlays.assistantMode,
+    overlays.setAssistantMode,
+    setPendingRouteSession,
+  ]);
+
   const { draftSessionId, stopPreparing } = useDraftPreparation({
     auth, userId: user?.id ?? null, activeId, agentId: agent.id, modelId: catalog.modelId,
     effortLevel: effortForModel(models, effectiveEffortModelId(catalog.modelId, false),
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
-    enabled: isDraftPreparationEnabled({
+    enabled: !assistantPreferred && isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
       projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
@@ -556,10 +605,18 @@ export function AuthenticatedWorkspace({
   const swarmScope = JSON.stringify([user?.id, activeId ?? draftSessionId]);
   const [crossFamilyScope, setCrossFamilyScope] = useState<string | null>(null);
   const swarmAllowCrossFamily = crossFamilyScope === swarmScope;
-  const assistantMode = Boolean(overlays.assistantMode && chatOpen && !demo && auth && user && view === "app");
   const assistant = useAssistantSession({
-    enabled: assistantMode, setEnabled: overlays.setAssistantMode, auth, activeId, draftSessionId,
-    agentId: agent.id, sockRef, selectSession, draftAllowed: sessionList.serverListSettled && !pendingRouteSession,
+    enabled: assistantMode,
+    preferred: assistantPreferred,
+    setEnabled: overlays.setAssistantMode,
+    auth,
+    userId: user?.id,
+    activeId,
+    sessions,
+    serverListSettled: sessionList.serverListSettled,
+    selectSession,
+    newSession: handleNew,
+    ensureAllowed: !routeSessionIsNormal,
   });
   const composerSend = useComposerSend({
     swarmAllowCrossFamily, assistantMode, canSendInMode: assistant.canSend,
@@ -828,12 +885,38 @@ export function AuthenticatedWorkspace({
     }
   }, [activeId, agent.id, chat, demo]);
 
+  const [assistantPaneOpen, setAssistantPaneOpen] = useState(false);
+  useEffect(() => {
+    if (!assistantMode) setAssistantPaneOpen(false);
+  }, [assistantMode]);
+  const openPaneFromChat = useCallback(
+    (
+      tab?: Parameters<typeof pane.openPane>[0],
+      message?: Parameters<typeof pane.openPane>[1],
+      liveBrowser?: Parameters<typeof pane.openPane>[2],
+      targetSessionId?: Parameters<typeof pane.openPane>[3],
+    ) => {
+      pane.openPane(tab, message, liveBrowser, targetSessionId);
+      if (assistantMode) setAssistantPaneOpen(true);
+    },
+    [assistantMode, pane.openPane],
+  );
+  const closeAssistantPaneSheet = useCallback(() => {
+    setAssistantPaneOpen(false);
+    pane.closePaneSheet();
+  }, [pane.closePaneSheet]);
+
   const paneSync = useDetailPaneSync({
     activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
-    wsMessageCount: wsMessages.length, viewportClass, isWideViewport, paneOpen: pane.paneOpen,
-    paneSheetOpen: pane.paneSheetOpen, paneRequest: pane.paneRequest, setPaneRequest: pane.setPaneRequest,
-    setPaneActive: pane.setPaneActive, setPaneSheetOpen: pane.setPaneSheetOpen, setPaneOpen: pane.setPaneOpen,
-    setCollapsed: overlays.setCollapsed, closePaneSheet: pane.closePaneSheet, openPane: pane.openPane,
+    wsMessageCount: wsMessages.length, viewportClass, isWideViewport,
+    paneOpen: assistantMode ? assistantPaneOpen : pane.paneOpen,
+    paneSheetOpen: assistantMode ? assistantPaneOpen : pane.paneSheetOpen,
+    paneRequest: pane.paneRequest, setPaneRequest: pane.setPaneRequest,
+    setPaneActive: pane.setPaneActive, setPaneSheetOpen: pane.setPaneSheetOpen,
+    setPaneOpen: assistantMode ? setAssistantPaneOpen : pane.setPaneOpen,
+    setCollapsed: overlays.setCollapsed,
+    closePaneSheet: assistantMode ? closeAssistantPaneSheet : pane.closePaneSheet,
+    openPane: openPaneFromChat,
     paneToggleRef: pane.paneToggleRef, resolveRequestForSession: paneRequestForSession,
   });
 
@@ -975,51 +1058,7 @@ export function AuthenticatedWorkspace({
       if (authRef.current !== capturedAuth || capturedAuth.snapshot().epoch !== capturedEpoch) {
         return;
       }
-      const byId = new Map(page.sessions.map((m) => [m.id, m]));
-      setSessions((cur) => {
-        const seen = new Set<string>();
-        const next = cur.map((s) => {
-          const m = byId.get(s.id);
-          if (!m) return s;
-          seen.add(s.id);
-          return {
-            ...s,
-            title: m.title || s.title,
-            pinned: m.pinned === true,
-            archived: m.archived === true,
-            projectId: m.projectId ?? null,
-            updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
-            ...(m.modelId ? { modelId: m.modelId } : {}),
-            ...(m.agentId ? { agentId: m.agentId } : {}),
-            ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
-          };
-        });
-        for (const m of page.sessions) {
-          if (seen.has(m.id)) continue;
-          next.push({
-            id: m.id,
-            title: m.title || "新对话",
-            ownerUserId: capturedUserId,
-            createdAt: m.createdAt,
-            updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
-            messageCount: m.messageCount ?? 0,
-            pinned: m.pinned === true,
-            projectId: m.projectId ?? null,
-            runState: m.runState === "running" ? "running" : "idle",
-            lastOutcome: m.lastOutcome ?? null,
-            lastErrorCode: m.lastErrorCode ?? null,
-            archived: m.archived === true,
-            unread: m.unread === true,
-            lastAt: m.lastAt,
-            ...(m.modelId ? { modelId: m.modelId } : {}),
-            ...(m.agentId ? { agentId: m.agentId } : {}),
-            ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
-          });
-        }
-        return next.sort((a, b) =>
-          a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0,
-        );
-      });
+      setSessions((cur) => mergeSyncedSidebarSessions(cur, page.sessions, capturedUserId));
     },
     [demo, authRef, user?.id, setSessions, pane.activeIdRef, setActiveId],
   );
@@ -1107,7 +1146,7 @@ export function AuthenticatedWorkspace({
     onCompactSession: demo || !activeId ? undefined : () => void handleCompactSession(),
     loadExactUserMessage: navActions.loadExactUserMessage,
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
-    openManage: navActions.openManage, openPane: pane.openPane, openSettings: navActions.openSettings,
+    openManage: navActions.openManage, openPane: openPaneFromChat, openSettings: navActions.openSettings,
     onOpenSwarmBoard: swarmUi.openBoard, swarmMode, swarmAllowCrossFamily, onExitSwarmMode: demo ? undefined : exitSwarmMode,
     onRoundtableHandoff: demo ? undefined : handleRoundtableHandoff,
     onSaveRoundtableTicket: demo ? undefined : handleSaveRoundtableTicket,
@@ -1296,7 +1335,7 @@ export function AuthenticatedWorkspace({
     <ToolCardActionsContext.Provider value={cardActions.toolActions}>
     <ChatInteractionContext.Provider value={cardActions.chatInteraction}>
     <ArtifactInspectContext.Provider value={cardActions.artifactInspect}>
-    <ArtifactInspectActiveContext.Provider value={!assistantMode && paneSync.paneShown ? pane.paneActive : null}>
+    <ArtifactInspectActiveContext.Provider value={paneSync.paneShown ? pane.paneActive : null}>
     <ImageEditActionsContext.Provider value={composerSend.imageEditActions}>
     <ProjectScopeProvider auth={!demo && auth ? auth : null} chatProjects={projects} userId={user?.id}>
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
@@ -1377,15 +1416,16 @@ export function AuthenticatedWorkspace({
           chatMain={chatMain}
         />
       </main>
-      {!assistantMode && <AppDetailInspectorPane
+      {(!assistantMode || assistantPaneOpen || Boolean(overlays.containerPreviewUrl)) && <AppDetailInspectorPane
         views={ROUTER_VIEWS} activeId={activeId} activeSess={activeSess} demo={demo} auth={auth} agentId={agent.id}
         wsMessages={wsMessages} chatVersion={chat.version} wsSending={wsSending}
         paneRequestHere={paneSync.paneRequestHere} paneDeferredLoader={paneDeferredLoader}
         setPaneActive={pane.setPaneActive} stopTurn={cardActions.stopTurn}
         paneInline={paneSync.paneInline} paneAvailable={paneSync.paneAvailable}
-        paneSheetOpen={pane.paneSheetOpen} paneSheetFull={pane.paneSheetFull}
+        paneSheetOpen={assistantMode ? assistantPaneOpen : pane.paneSheetOpen} paneSheetFull={pane.paneSheetFull}
         setPaneSheetFull={pane.setPaneSheetFull} isWideViewport={isWideViewport}
-        setPaneOpen={pane.setPaneOpen} closePaneSheet={pane.closePaneSheet}
+        setPaneOpen={assistantMode ? setAssistantPaneOpen : pane.setPaneOpen}
+        closePaneSheet={assistantMode ? closeAssistantPaneSheet : pane.closePaneSheet}
         paneWidth={pane.paneWidth} widthMin={DETAIL_PANE_WIDTH.min} widthMax={DETAIL_PANE_WIDTH.max}
         appendToComposer={overlays.appendToComposer}
         containerPreviewUrl={overlays.containerPreviewUrl}

@@ -11,6 +11,7 @@ import {
   readCgroupMemoryUsageSync,
   type CgroupMemoryPaths,
 } from './cgroupMemoryGuard.js'
+import { notifyAssistantDelegateTerminal } from './assistant/runtime.js'
 import { mintDelegateTrace, registerDelegateTraceWait, cancelDelegateTraceWait } from './delegateTrace.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 import { TaskboardCancelledError, taskboardRunControls } from './taskboard/runControl.js'
@@ -215,6 +216,7 @@ export function _ensureDelegateJobStore(this: DelegateRuntimeHost): DelegateJobS
     onTerminal: (job) => {
       if (job.sessionKey) resume.release(job.sessionKey)
       this._projectDelegateInflightFromJob(job)
+      notifyAssistantDelegateTerminal(this, job)
       if (isDelegateNotifierEffective()) void this._dispatchDelegateNotify(job)
     },
   })

@@ -73,6 +73,18 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
   },
 
   {
+    label: '/api/assistant/primary-session',
+    re: /^\/api\/assistant\/primary-session$/,
+    methods: M('GET', 'POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/inbox/mark-read',
+    re: /^\/api\/assistant\/inbox\/mark-read$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/assistant/inflight',
     re: /^\/api\/assistant\/inflight$/,
     methods: M('GET'),

@@ -50,6 +50,7 @@ export interface ComposeFingerprintInput {
   readonly skillEvalDraft?: { name: string; dir: string }
   readonly memoryInstructionsFingerprint?: string | null
   readonly promptPolicy?: unknown
+  readonly assistantOrchestrator?: boolean
   readonly env?: NodeJS.ProcessEnv
 }
 
@@ -158,6 +159,7 @@ export function buildComposePlatformFingerprint(input: ComposeFingerprintInput):
       platformPromptsDir,
       baselineSkillsDir,
       fsStamps,
+      ...(input.assistantOrchestrator ? ['assistant_orchestrator'] : []),
     ]),
   )
 }

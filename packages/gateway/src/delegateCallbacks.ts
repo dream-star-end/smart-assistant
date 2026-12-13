@@ -7,6 +7,8 @@
  * touches (typed from the class itself).
  */
 import { managedCallback, type AssistantCallbackDelivery } from './assistant/callbackDelivery.js'
+import type { AssistantCallbackInbox } from './assistant/callbackInbox.js'
+import { isAssistantOrchestratorSession } from './assistant/orchestratorGuard.js'
 import { clientSessionIsActive } from './routes/clientSessions.js'
 import { isDelegateTerminalState } from '@openclaude/protocol'
 import { appendServerAuthoredMessage } from '@openclaude/storage'
@@ -63,7 +65,11 @@ import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { RunDelegateInput } from './delegatePolicy.js'
 
 export interface DelegateCallbacksHost {
-  assistantRoutesIo?: { delivery?: AssistantCallbackDelivery }
+  assistantRoutesIo?: {
+    delivery?: AssistantCallbackDelivery
+    inbox?: AssistantCallbackInbox
+    onDelegateTerminal?: (job: DelegateJobSnapshot) => void
+  }
   _acquireSyntheticTurnBarrier: Gateway['_acquireSyntheticTurnBarrier']
   _activeSendToAgentCallbacks: Gateway['_activeSendToAgentCallbacks']
   _armNotifyRetryScheduler: Gateway['_armNotifyRetryScheduler']
@@ -93,6 +99,7 @@ export async function _dispatchDelegateNotify(
   this: DelegateCallbacksHost,
   job: DelegateJobSnapshot,
 ): Promise<void> {
+  this.assistantRoutesIo?.onDelegateTerminal?.(job)
   const store = this._delegateJobs
   const notifier = this._ensureEngineNotifier()
   if (!store || !notifier) return
@@ -195,6 +202,30 @@ export async function _deliverInterruptedSendToAgentIntent(
   const origin = parseOriginWebchatSessionKey(intent.originSessionKey)
   if (!origin) return true
   const userId = intent.userId || process.env.OC_USER_ID?.trim() || 'default'
+  if (this.assistantRoutesIo?.inbox && isAssistantOrchestratorSession(intent.originSessionKey)) {
+    const inbox = this.assistantRoutesIo.inbox
+    inbox.updateOperationStatus(intent.jobId, 'failed')
+    if (!inbox.hasCallbackForJob(userId, intent.jobId)) {
+      const notifyPolicy = inbox.byJob(intent.jobId)?.routeDecision?.notifyPolicy ?? 'immediate'
+      const { item } = inbox.enqueueCallback({
+        userId,
+        originSessionKey: intent.originSessionKey,
+        jobId: intent.jobId,
+        terminalVersion: 1,
+        notifyPolicy,
+        payload: {
+          jobId: intent.jobId,
+          agentId: intent.agentId,
+          goal: intent.goal,
+          error: '后台任务因服务重启中断，请重新发起。',
+          _reconciled: true,
+        },
+      })
+      if (item.state === 'pending') {
+        this.assistantRoutesIo.delivery?.nudge(userId, intent.originSessionKey, item.notifyPolicy)
+      }
+    }
+  }
   const result = await appendServerAuthoredMessage(origin.peerId, userId, {
     id: `sta-restart-${intent.jobId}`,
     role: 'system',
@@ -775,6 +806,8 @@ export type InjectSendToAgentCallbackArgs = {
     clientMessageId?: string
     /** Stage 2 notifier: one try, BUSY returns to pending instead of 12-then-fallback. */
     once?: boolean
+    /** Internal flag set by AssistantCallbackDelivery replay so direct injection does not re-enter inbox. */
+    bypassAssistantInbox?: boolean
   }
 
 /**

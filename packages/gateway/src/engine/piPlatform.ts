@@ -28,7 +28,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { PI_ENGINE_MODELS } from '@openclaude/protocol'
+import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, PI_ENGINE_MODELS } from '@openclaude/protocol'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import {
   type IdentityCompatRuntimeContext,
   identityCompatEnvironment,
@@ -113,6 +114,7 @@ export interface PiPlatformInput {
   skillTrainRunId?: string
   providerId?: string
   openClaudeHome?: string
+  assistantOrchestrator?: boolean
 }
 
 export interface PiPlatformProjection {
@@ -132,6 +134,8 @@ export interface PiPlatformProjection {
   hasAuth: boolean
   /** Platform memory MCP tool names advertised when `openclaude-memory` is configured. */
   advertisedMcpTools: string[]
+  /** True when projected for an assistant orchestrator turn. */
+  assistantOrchestrator?: boolean
   /** Removes the isolated `launchAgentDir` without touching persistent `auth.json` or `sessions/`. */
   cleanup: () => void
 }
@@ -359,6 +363,8 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
   // Always wire `auth.json` symlink so live login updates in `<root>/auth.json` are immediately visible.
   linkAuthJson(authJsonPath, join(launchAgentDir, 'auth.json'))
 
+  const assistantOrchestrator =
+    input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   const advertisedMcpTools: string[] = []
   const servers: Record<string, unknown> = {}
   const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
@@ -393,6 +399,7 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
         OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
         OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth),
         OPENCLAUDE_ENGINE: 'pi',
+        ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
         ...(baselineSkillsDir ? { OPENCLAUDE_BASELINE_SKILLS_DIR: baselineSkillsDir } : {}),
         ...(input.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
         ...(input.skillEvalExclude
@@ -407,9 +414,11 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
         ...(input.skillTrainRunId ? { OPENCLAUDE_SKILL_TRAIN_RUN_ID: input.skillTrainRunId } : {}),
       },
     }
-    advertisedMcpTools.push(...PI_MEMORY_MCP_TOOLS)
+    advertisedMcpTools.push(
+      ...(assistantOrchestrator ? ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS : PI_MEMORY_MCP_TOOLS),
+    )
 
-    if (!input.skillEvalMode) {
+    if (!assistantOrchestrator && !input.skillEvalMode) {
       const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openClaudeHome }
       if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
         const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, {
@@ -455,7 +464,13 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
 
   const systemPromptPath = join(launchAgentDir, 'system-prompt.md')
   const trimmedContext = input.platformContext?.trim()
-  const systemPromptBody = trimmedContext ? `${PI_PREAMBLE}\n${trimmedContext}\n` : PI_PREAMBLE
+  const systemPromptBody = assistantOrchestrator
+    ? trimmedContext
+      ? `${trimmedContext}\n`
+      : ''
+    : trimmedContext
+      ? `${PI_PREAMBLE}\n${trimmedContext}\n`
+      : PI_PREAMBLE
   writePrivate(systemPromptPath, systemPromptBody)
 
   const hasAuth = hasPiGoogleUltraAuth(root, input.providerId ?? PI_GOOGLE_ULTRA_PROVIDER)
@@ -481,6 +496,7 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     authJsonPath,
     hasAuth,
     advertisedMcpTools,
+    ...(assistantOrchestrator ? { assistantOrchestrator: true } : {}),
     cleanup,
   }
 }

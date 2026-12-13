@@ -43,7 +43,7 @@ import {
   recordPromptFreezeEvalEvent,
   resolvePromptFreezeMode,
 } from './promptFreeze.js'
-import type { buildPromptContext } from './promptSlots.js'
+import { type buildPromptContext, isRegisteredAssistantOrchestrator } from './promptSlots.js'
 import { persistRunContextSnapshot } from './runContextPersist.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import {
@@ -221,6 +221,7 @@ export function collectConfiguredMcpTools(input: {
   agentToolsets?: string[]
   agentMcpServers?: McpServerConfig[]
   readOnly: boolean
+  assistantOrchestrator?: boolean
 }): LearningMcpCollection {
   const toolsetDefs = input.config.toolsets
   const agentToolsets = input.agentToolsets
@@ -240,13 +241,13 @@ export function collectConfiguredMcpTools(input: {
     for (const tool of tools ?? []) availableMcpTools.add(tool)
   }
   for (const srv of input.config.mcpServers ?? []) {
-    if (input.readOnly || srv.enabled === false) continue
+    if (input.readOnly || input.assistantOrchestrator || srv.enabled === false) continue
     if (srv.provider && srv.provider !== input.effectiveProvider) continue
     if (allowedMcpIds && !allowedMcpIds.has(srv.id)) continue
     addTools(srv.tools)
   }
   for (const srv of input.agentMcpServers ?? []) {
-    if (input.readOnly || srv.enabled === false) continue
+    if (input.readOnly || input.assistantOrchestrator || srv.enabled === false) continue
     addTools(srv.tools)
   }
   return { allowedMcpIds, configuredTools: [...availableMcpTools] }
@@ -368,6 +369,7 @@ export async function finalizeExtraPromptArtifact(input: {
       skillEval: [opts.skillEvalExclude ?? null, opts.skillEvalDraft ?? null],
       intelligentUi: promptResult.intelligentUi ?? false,
       promptPolicyFingerprint: promptResult.promptPolicyFingerprint,
+      assistantOrchestrator: isRegisteredAssistantOrchestrator(opts.sessionKey),
     },
     log: input.log,
   })
@@ -441,11 +443,14 @@ export function writeLearningMcpConfig(input: {
   allowedMcpIds: Set<string> | null
   mcpLaunch: ReturnType<typeof resolveMcpMemoryLaunch>
   readOnly: boolean
+  assistantOrchestrator?: boolean
   toolOnly: boolean
   engineEnv: Record<string, string>
   log: LearningContextLogger
 }): { mcpConfigFile?: string; delegateContextFile: string | null } {
   const { sessionDir, opts, mcpLaunch } = input
+  const assistantOrchestrator =
+    input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(opts.sessionKey)
   let delegateContextFile: string | null = null
   const mcpServers: Record<string, McpConfigEntry> = {}
 
@@ -468,6 +473,7 @@ export function writeLearningMcpConfig(input: {
         ...ccbDelegateMcpBudgetEnvironment(process.env, { toolOnly: input.toolOnly }),
         OPENCLAUDE_AGENT_ID: opts.agentId,
         OPENCLAUDE_ADVISOR_READ_ONLY: input.readOnly ? '1' : '0',
+        ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
         OC_AGENT_ID: opts.agentId,
         ...identityCompatEnvironment(opts.identityCompat),
         ...(opts.projectId ? { OPENCLAUDE_PROJECT_ID: opts.projectId } : {}),
@@ -505,7 +511,7 @@ export function writeLearningMcpConfig(input: {
   }
 
   // Built-in: openclaude-remote-mcp (credential-isolated Remote MCP bridge)
-  if (!input.readOnly && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint(process.env)) {
+  if (!input.readOnly && !assistantOrchestrator && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint(process.env)) {
     try {
       const remoteMcpLaunch = resolveMcpRemoteBridgeLaunch(opts.config.auth.claudeCodePath, {
         fallback: input.toolOnly ? 'node-tsx' : 'npx-tsx',
@@ -529,7 +535,7 @@ export function writeLearningMcpConfig(input: {
 
   // Layer 1 + 2: Global MCPs (provider-scoped + toolset filtered)
   for (const srv of opts.config.mcpServers ?? []) {
-    if (input.readOnly || srv.enabled === false) continue
+    if (input.readOnly || assistantOrchestrator || srv.enabled === false) continue
     if (srv.provider && srv.provider !== input.effectiveProvider) continue
     if (input.allowedMcpIds && !input.allowedMcpIds.has(srv.id)) continue
     mcpServers[srv.id] = toMcpConfigEntry(srv)
@@ -537,7 +543,7 @@ export function writeLearningMcpConfig(input: {
 
   // Layer 3: Agent-specific MCPs (override same id, bypass toolset filter)
   for (const srv of opts.agentMcpServers ?? []) {
-    if (input.readOnly || srv.enabled === false) continue
+    if (input.readOnly || assistantOrchestrator || srv.enabled === false) continue
     mcpServers[srv.id] = toMcpConfigEntry(srv)
   }
 
@@ -631,14 +637,15 @@ export async function setupCcbBrokerHookAndSettings(input: {
     if (brokerRequired && !brokerHook) throw new Error('missing selfhost broker hook binding')
     input.revokePrev()
     const settingsPath = resolve(input.sessionDir, 'settings.json')
+    const assistantOrchestrator = isRegisteredAssistantOrchestrator(input.sessionKey)
     atomicWriteJsonFile(
       settingsPath,
       input.buildSessionSettings(
-        buildCcbEfficiencySettings(
-          undefined,
-          undefined,
-          brokerHook ? { brokerApprovalActive: true, brokerHook } : undefined,
-        ),
+        buildCcbEfficiencySettings(undefined, undefined, {
+          ...(brokerHook ? { brokerApprovalActive: true, brokerHook } : {}),
+          assistantOrchestrator,
+          sessionKey: input.sessionKey,
+        }),
       ),
       0o600,
     )
@@ -703,6 +710,8 @@ export async function refreshCcbBrokerHookSettings(input: {
           buildCcbEfficiencySettings(undefined, undefined, {
             brokerApprovalActive: true,
             brokerHook: next,
+            assistantOrchestrator: isRegisteredAssistantOrchestrator(input.sessionKey),
+            sessionKey: input.sessionKey,
           }),
         ),
         0o600,
