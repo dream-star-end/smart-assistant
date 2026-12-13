@@ -378,9 +378,9 @@ async function prepareAndConfirm(
   args: unknown,
 ) {
   const prepared = await service.prepare(actor, operationId, args, randomUUID())
-  const detail = service.detail(actor.userId, prepared.id, actor.role)
+  const detail = await service.detail(actor.userId, prepared.id, actor.role)
   const deviceId = randomUUID()
-  const { nonce } = service.challenge(principal, prepared.id, deviceId, detail.previewHash)
+  const { nonce } = await service.challenge(principal, prepared.id, deviceId, detail.previewHash)
   const confirmed = await service.confirm(principal, prepared.id, { deviceId, previewHash: detail.previewHash, nonce })
   assert.ok('state' in confirmed)
   return { prepared, detail, confirmed, deviceId, nonce }
@@ -933,40 +933,40 @@ test('audit regressions: demoted admin card privacy, deleting target guard, firs
   const adjustPrepared = await service.prepare(adminActor, 'admin.users.adjust-credits', {
     userId: '202', deltaCents: 1_000, memo: '调账敏感卡片',
   }, randomUUID())
-  assert.ok(service.detail('101', adjustPrepared.id, 'admin').preview)
+  assert.ok((await service.detail('101', adjustPrepared.id, 'admin')).preview)
   const demotedPrincipal: BrowserConfirmationPrincipal = {
     ...adminPrincipal,
     role: 'user',
   }
-  assert.throws(
-    () => service.detail('101', adjustPrepared.id),
+  await assert.rejects(
+    async () => service.detail('101', adjustPrepared.id),
     e => e instanceof SystemOperationRejected && e.code === 'FORBIDDEN',
   )
-  assert.throws(
-    () => service.detail('101', adjustPrepared.id, 'user'),
+  await assert.rejects(
+    async () => service.detail('101', adjustPrepared.id, 'user'),
     e => e instanceof SystemOperationRejected && e.code === 'FORBIDDEN',
   )
-  assert.throws(
-    () => service.result('101', adjustPrepared.id, 'user'),
+  await assert.rejects(
+    async () => service.result('101', adjustPrepared.id, 'user'),
     e => e instanceof SystemOperationRejected && e.code === 'FORBIDDEN',
   )
   await assert.rejects(
     service.reconcile('101', adjustPrepared.id, 'user'),
     e => e instanceof SystemOperationRejected && e.code === 'FORBIDDEN',
   )
-  assert.throws(
-    () => service.deny(demotedPrincipal, adjustPrepared.id),
+  await assert.rejects(
+    async () => service.deny(demotedPrincipal, adjustPrepared.id),
     e => e instanceof SystemOperationRejected && e.code === 'FORBIDDEN',
   )
-  const cardDetail = service.detail('101', adjustPrepared.id, 'admin')
+  const cardDetail = await service.detail('101', adjustPrepared.id, 'admin')
   const devId = randomUUID()
-  assert.throws(
-    () => service.challenge(demotedPrincipal, adjustPrepared.id, devId, cardDetail.previewHash),
+  await assert.rejects(
+    async () => service.challenge(demotedPrincipal, adjustPrepared.id, devId, cardDetail.previewHash),
     e => e instanceof SystemOperationRejected && e.code === 'FORBIDDEN',
   )
 
   // P1-4: Target user transitioning to deleting/deleted (even with deleted_at still null) after prepare is rejected at execute
-  const { nonce: adjustNonce } = service.challenge(adminPrincipal, adjustPrepared.id, devId, cardDetail.previewHash)
+  const { nonce: adjustNonce } = await service.challenge(adminPrincipal, adjustPrepared.id, devId, cardDetail.previewHash)
   state.users.get('202')!.status = 'deleting'
   const adjustAfterDeleting = await service.confirm(adminPrincipal, adjustPrepared.id, {
     deviceId: devId, previewHash: cardDetail.previewHash, nonce: adjustNonce,
@@ -980,12 +980,12 @@ test('audit regressions: demoted admin card privacy, deleting target guard, firs
   // P1-5: Two admins preparing a setting with no existing override row — second confirm fails CONFLICT instead of silently overwriting
   const s1 = await service.prepare(adminActor, 'admin.settings.update', { key: 'rate_limit_chat_per_min', value: 40 }, randomUUID())
   const s2 = await service.prepare(adminActor, 'admin.settings.update', { key: 'rate_limit_chat_per_min', value: 50 }, randomUUID())
-  const s1Detail = service.detail('101', s1.id, 'admin')
-  const s2Detail = service.detail('101', s2.id, 'admin')
+  const s1Detail = await service.detail('101', s1.id, 'admin')
+  const s2Detail = await service.detail('101', s2.id, 'admin')
   const s1Dev = randomUUID()
   const s2Dev = randomUUID()
-  const { nonce: s1Nonce } = service.challenge(adminPrincipal, s1.id, s1Dev, s1Detail.previewHash)
-  const { nonce: s2Nonce } = service.challenge(adminPrincipal, s2.id, s2Dev, s2Detail.previewHash)
+  const { nonce: s1Nonce } = await service.challenge(adminPrincipal, s1.id, s1Dev, s1Detail.previewHash)
+  const { nonce: s2Nonce } = await service.challenge(adminPrincipal, s2.id, s2Dev, s2Detail.previewHash)
   const s1Res = await service.confirm(adminPrincipal, s1.id, { deviceId: s1Dev, previewHash: s1Detail.previewHash, nonce: s1Nonce })
   assert.ok('state' in s1Res && s1Res.state === 'succeeded')
   assert.equal(state.settings.get('rate_limit_chat_per_min')?.value, 40)
@@ -996,9 +996,9 @@ test('audit regressions: demoted admin card privacy, deleting target guard, firs
 
   // P1-6: Health probe extending cooldown_until / next_probe_at after prepare invalidates the old reset-cooldown card
   const coolPrep = await service.prepare(adminActor, 'admin.pools.reset-cooldown', { accountId: '12' }, randomUUID())
-  const coolDetail = service.detail('101', coolPrep.id, 'admin')
+  const coolDetail = await service.detail('101', coolPrep.id, 'admin')
   const coolDev = randomUUID()
-  const { nonce: coolNonce } = service.challenge(adminPrincipal, coolPrep.id, coolDev, coolDetail.previewHash)
+  const { nonce: coolNonce } = await service.challenge(adminPrincipal, coolPrep.id, coolDev, coolDetail.previewHash)
   // Simulate probe failure extending cooldown while status remains 'cooldown'
   state.accounts.get('12')!.cooldown_until = '2026-12-09T19:00:00.000Z'
   state.accounts.get('12')!.next_probe_at = '2026-12-09T18:40:00.000Z'

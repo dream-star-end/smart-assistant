@@ -120,7 +120,7 @@ test('a real server bootstrap creates a short read/prepare grant; preparation it
   assert.deepEqual((await f.call({ kind: 'read', grant, operationId: 'fixture.read', args: {} })).body, { enabled: true })
   const proposed = await f.call<{ id: string; state: string }>({ kind: 'prepare', grant, operationId: 'fixture.write', args: {}, idempotencyKey: randomUUID() })
   assert.equal(proposed.status, 200); assert.equal(proposed.body.state, 'prepared'); assert.equal(f.effects(), 0)
-  assert.equal(f.service.result('765', proposed.body.id).state, 'prepared')
+  assert.equal((await f.service.result('765', proposed.body.id)).state, 'prepared')
   assert.equal((await f.call({ kind: 'confirm', grant, proposalId: proposed.body.id })).status, 400)
   assert.equal((await f.call({ kind: 'execute', grant, proposalId: proposed.body.id })).status, 400)
   // Medium-risk operation cannot bypass confirmation via apply
@@ -133,7 +133,7 @@ test('a real server bootstrap creates a short read/prepare grant; preparation it
   assert.equal(applied.status, 200)
   assert.equal(applied.body.state, 'succeeded')
   assert.equal(f.effects(), 1)
-  assert.equal(f.service.result('765', applied.body.id).state, 'succeeded')
+  assert.equal((await f.service.result('765', applied.body.id)).state, 'succeeded')
 })
 test('scope cannot override actor, cross user, skip a container identity, or use bootstrap directly for reads', async t => {
   const f = await fixture(t)

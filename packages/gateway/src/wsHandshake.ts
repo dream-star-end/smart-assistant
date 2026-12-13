@@ -15,6 +15,7 @@ import {
   type Peer,
   type PromptQueueMutationFrame,
   SYSTEM_HELP_CAPABILITY,
+  SYSTEM_HELP_CAPABILITY_V2,
   isClientMessageId,
 } from '@openclaude/protocol'
 import { WebSocket } from 'ws'
@@ -327,7 +328,7 @@ export function initializeWsConnection(
         host._durableTurnDispatchReady &&
         getSystemHelpRelay(host.sessions)
       ) {
-        attestFrame.capabilities.push(SYSTEM_HELP_CAPABILITY)
+        attestFrame.capabilities.push(SYSTEM_HELP_CAPABILITY, SYSTEM_HELP_CAPABILITY_V2)
       }
       ws.send(JSON.stringify(attestFrame))
     } catch (err) {

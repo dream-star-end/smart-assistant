@@ -41,9 +41,9 @@ async function prepareAndConfirm(
   args: unknown,
 ) {
   const prepared = await service.prepare(a, operationId, args, randomUUID())
-  const detail = service.detail(a.userId, prepared.id)
+  const detail = await service.detail(a.userId, prepared.id)
   const deviceId = randomUUID()
-  const { nonce } = service.challenge(p, prepared.id, deviceId, detail.previewHash)
+  const { nonce } = await service.challenge(p, prepared.id, deviceId, detail.previewHash)
   const confirmed = await service.confirm(p, prepared.id, { deviceId, previewHash: detail.previewHash, nonce })
   assert.ok('state' in confirmed)
   return { detail, confirmed }

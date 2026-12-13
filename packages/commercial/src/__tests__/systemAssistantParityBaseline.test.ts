@@ -755,13 +755,15 @@ test('3. 高危禁区与现有单笔余额写基线验证（admin.users.adjust-c
 test('4. operations.ts:59-64 两条历史分支精确基线观测（A9，PR-3 修复后须同步翻转）', async () => {
   const registry = new SystemOperationRegistry(buildBaselineOperations())
 
-  // PR-0 现状观测（A9）：
-  // `isRoleAllowedForOperation` 对未注册 ID 返回 true（admin.* 仅检查 role==='admin'，其余 !operation 直接 return true）。
-  // PR-3 翻转点：修复 `operations.ts:59-64` 为 fail-closed 后，以下两条断言须同步翻转为 `false`。
-  assert.equal(registry.isRoleAllowedForOperation('admin', 'admin.nonexistent.op'), true)
-  assert.equal(registry.isRoleAllowedForOperation('user', 'removed.legacy.op'), true)
-  // 对照：非 admin 访问未注册 admin.* 已被前缀规则拒绝
+  // PR-3 翻转点（已完成）：修复 `operations.ts` 为 fail-closed 后，未注册 ID 在 Channel 1 必须返回 `false`。
+  assert.equal(registry.isRoleAllowedForOperation('admin', 'admin.nonexistent.op'), false)
+  assert.equal(registry.isRoleAllowedForOperation('user', 'removed.legacy.op'), false)
+  // 对照：非 admin 访问未注册 admin.* 保持拒绝
   assert.equal(registry.isRoleAllowedForOperation('user', 'admin.nonexistent.op'), false)
+  // Channel 2/3 救援鉴权：已下架非 admin.* 仅允许救援通道，非 admin 访问已下架 admin.* 仍拒绝
+  assert.equal(registry.isRoleAllowedForRescue('user', 'removed.legacy.op'), true)
+  assert.equal(registry.isRoleAllowedForRescue('user', 'admin.nonexistent.op'), false)
+  assert.equal(registry.isRoleAllowedForRescue('admin', 'admin.nonexistent.op'), true)
 
   // 同时机械证实 A9 判断：真实执行入口 read() 与 prepare() 均经由 find() 拦截，
   // 未注册 ID 绝不会穿透到任意读写执行（实际缺口仅在 service.ts 历史读回路径）。

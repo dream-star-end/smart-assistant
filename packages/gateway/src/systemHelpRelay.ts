@@ -1,12 +1,28 @@
-import { SYSTEM_ACTIONS_INTERNAL_PATH } from '@openclaude/protocol'
 /** Logical-turn help relay: opaque bootstrap only, never a master signing key or browser approval. */
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  SYSTEM_ACTIONS_INTERNAL_PATH,
+  SYSTEM_HELP_CAPABILITY,
+  SYSTEM_HELP_CAPABILITY_V2,
+  SYSTEM_HELP_V2_FEATURES,
+  type SystemHelpCapabilities,
+  type SystemHelpSafeErrorCode,
+  type SystemHelpV2Feature,
+  getSystemHelpSafeErrorTemplate,
+  isSystemHelpSafeErrorCode,
+} from '@openclaude/protocol'
 import { z } from 'zod'
 export const SYSTEM_HELP_LOCAL_PATH = '/api/internal/system-help'
-export { SYSTEM_HELP_CAPABILITY, SYSTEM_HELP_BOOTSTRAP_FIELD } from '@openclaude/protocol'
+export {
+  SYSTEM_HELP_CAPABILITY,
+  SYSTEM_HELP_CAPABILITY_V2,
+  SYSTEM_HELP_BOOTSTRAP_FIELD,
+  SYSTEM_HELP_V2_FEATURES,
+  SYSTEM_HELP_SAFE_ERROR_CODES,
+} from '@openclaude/protocol'
 
 /**
  * Frozen P0 allowlist of engines permitted to project per-turn System Help credentials
@@ -46,19 +62,155 @@ export interface GatewayPortAuthority {
 }
 const opaque = z.string().min(1).max(4096)
 const operationId = z.string().regex(/^[a-z][a-z0-9.-]{1,99}$/)
+const idempotencyKey = z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/)
+const clientProtocolVersion = z.union([z.literal(1), z.literal(2)]).optional()
 export const systemHelpCommand = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('catalog'), after: z.string().max(100).optional(), limit: z.number().int().min(1).max(50).optional() }).strict(),
-  z.object({ kind: z.literal('read'), operationId, args: z.unknown().optional() }).strict(),
-  z.object({ kind: z.literal('prepare'), operationId, args: z.unknown().optional(), idempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/) }).strict(),
-  z.object({ kind: z.literal('apply'), operationId, args: z.unknown().optional(), idempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/) }).strict(),
-  z.object({ kind: z.literal('result'), proposalId: z.string().uuid() }).strict(),
+  z.object({ kind: z.literal('capabilities') }).strict(),
+  z.object({
+    kind: z.literal('catalog'),
+    after: z.string().max(100).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    cursor: z.string().min(1).max(1024).optional(),
+    clientProtocolVersion,
+  }).strict(),
+  z.object({ kind: z.literal('read'), operationId, args: z.unknown().optional(), clientProtocolVersion }).strict(),
+  z.object({ kind: z.literal('prepare'), operationId, args: z.unknown().optional(), idempotencyKey, clientProtocolVersion }).strict(),
+  z.object({ kind: z.literal('apply'), operationId, args: z.unknown().optional(), idempotencyKey, clientProtocolVersion }).strict(),
+  z.object({ kind: z.literal('result'), proposalId: z.string().uuid(), clientProtocolVersion }).strict(),
+  z.object({ kind: z.literal('lookup-by-key'), idempotencyKey }).strict(),
 ])
 const requestSchema = z.object({ nonce: z.string().uuid(), context: opaque, command: systemHelpCommand }).strict()
-export class SystemHelpRelayError extends Error {
-  constructor(readonly code: 'UNAVAILABLE' | 'INVALID_CONTEXT' | 'INVALID_INPUT' | 'UPSTREAM_REJECTED') { super(code) }
+const upstreamCapabilitiesSchema = z.object({
+  protocolVersion: z.union([z.literal(1), z.literal(2)]),
+  capabilities: z.array(z.string().min(1).max(128)).max(64),
+  features: z.array(z.string().min(1).max(128)).max(64).optional(),
+})
+const V1_DOWNGRADE_CAPABILITIES: SystemHelpCapabilities = Object.freeze({
+  protocolVersion: 1,
+  capabilities: Object.freeze([SYSTEM_HELP_CAPABILITY]),
+})
+const V2_FEATURE_SET: ReadonlySet<string> = new Set<string>(SYSTEM_HELP_V2_FEATURES)
+const NON_DOWNGRADE_UPSTREAM_CODES: ReadonlySet<string> = new Set([
+  'INVALID_CONTEXT',
+  'CONTEXT_EXPIRED',
+  'UNAUTHORIZED',
+  'AUTHORIZATION_REVOKED',
+  'SCOPE_INVALIDATED',
+  'EPOCH_MISMATCH',
+  'UNAVAILABLE',
+])
+const MAX_ERROR_BODY_BYTES = 16 * 1024
+
+export type SystemHelpRelayErrorCode =
+  | 'UNAVAILABLE'
+  | 'INVALID_CONTEXT'
+  | 'INVALID_INPUT'
+  | 'UPSTREAM_REJECTED'
+  | 'UPSTREAM_V2_UNSUPPORTED'
+
+export interface SystemHelpRelayErrorDetails {
+  readonly httpStatus?: number
+  readonly upstreamCode?: SystemHelpSafeErrorCode
+  readonly safeMessage?: string
 }
+
+export class SystemHelpRelayError extends Error {
+  constructor(
+    readonly code: SystemHelpRelayErrorCode,
+    readonly details?: SystemHelpRelayErrorDetails,
+  ) {
+    super(code)
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function supportsV2Feature(caps: SystemHelpCapabilities | undefined, feature: SystemHelpV2Feature): boolean {
+  if (!caps || caps.protocolVersion !== 2) return false
+  if (!caps.capabilities.includes(SYSTEM_HELP_CAPABILITY_V2)) return false
+  const declared = [...caps.capabilities, ...(caps.features ?? [])]
+  const hasGranularFeature = declared.some((entry) => V2_FEATURE_SET.has(entry))
+  return hasGranularFeature ? declared.includes(feature) : true
+}
+
+function shouldDowngradeCapabilitiesError(error: unknown): boolean {
+  if (!(error instanceof SystemHelpRelayError)) return false
+  if (error.code === 'INVALID_INPUT' || error.code === 'UPSTREAM_V2_UNSUPPORTED') return true
+  if (error.code !== 'UPSTREAM_REJECTED') return false
+  const status = error.details?.httpStatus
+  const upstreamCode = error.details?.upstreamCode
+  if (status === 401 || status === 403 || status === 503) return false
+  if (upstreamCode && NON_DOWNGRADE_UPSTREAM_CODES.has(upstreamCode)) return false
+  return status === undefined || status === 400 || status === 404 || status === 405 || status === 501
+}
+
+function normalizeCapabilitiesResponse(raw: unknown): SystemHelpCapabilities {
+  const parsed = upstreamCapabilitiesSchema.safeParse(raw)
+  if (!parsed.success || parsed.data.protocolVersion !== 2 || !parsed.data.capabilities.includes(SYSTEM_HELP_CAPABILITY_V2)) {
+    return V1_DOWNGRADE_CAPABILITIES
+  }
+  return Object.freeze({
+    protocolVersion: 2,
+    capabilities: Object.freeze([...parsed.data.capabilities]),
+    ...(parsed.data.features ? { features: Object.freeze([...parsed.data.features]) } : {}),
+  })
+}
+
+async function readBoundedUpstreamError(
+  response: Response,
+  maxBytes = MAX_ERROR_BODY_BYTES,
+): Promise<{ upstreamCode?: SystemHelpSafeErrorCode; safeMessage?: string }> {
+  if (!response.body) return {}
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  let truncated = false
+  try {
+    for (;;) {
+      const part = await reader.read()
+      if (part.done) break
+      size += part.value.byteLength
+      if (size > maxBytes) {
+        truncated = true
+        try { await reader.cancel() } catch { /* best-effort stream cancel on oversize error body */ }
+        break
+      }
+      chunks.push(part.value)
+    }
+  } catch {
+    try { await reader.cancel() } catch { /* best-effort stream cancel after read failure */ }
+    return {}
+  } finally {
+    reader.releaseLock()
+  }
+  if (truncated || chunks.length === 0) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    return {}
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.error)) return {}
+  const rawCode = parsed.error.code
+  if (!isSystemHelpSafeErrorCode(rawCode)) return {}
+  // Never forward raw upstream message (may contain SQL/stack/URL/commands); map from controlled template only.
+  return {
+    upstreamCode: rawCode,
+    safeMessage: getSystemHelpSafeErrorTemplate(rawCode).message,
+  }
+}
+
 interface Grant { token: string; expiresAt: number }
-interface Logical { bootstrap: string; closed: boolean; grant?: Grant; refreshing?: Promise<Grant> }
+interface Logical {
+  bootstrap: string
+  closed: boolean
+  grant?: Grant
+  refreshing?: Promise<Grant>
+  capabilities?: SystemHelpCapabilities
+  capabilitiesPending?: Promise<SystemHelpCapabilities>
+}
 interface Binding { logical: Logical; session: object; sessionKey: string; nonce: string; attemptFile: string; current(): boolean; closed: boolean }
 export class SystemHelpRelay {
   readonly #logical = new WeakMap<object, Logical>()
@@ -176,6 +328,46 @@ export class SystemHelpRelay {
     const refreshing = logical.refreshing
     try { return await refreshing } finally { if (logical.refreshing === refreshing) logical.refreshing = undefined }
   }
+  async #probeCapabilities(binding: Binding, grant: Grant): Promise<SystemHelpCapabilities> {
+    const logical = binding.logical
+    if (logical.capabilities) return logical.capabilities
+    logical.capabilitiesPending ??= (async () => {
+      let raw: unknown
+      try {
+        raw = await this.post({ kind: 'capabilities', grant: grant.token })
+      } catch (e) {
+        if (logical.grant === grant) logical.grant = undefined
+        if (shouldDowngradeCapabilitiesError(e)) {
+          if (!logical.closed) logical.capabilities = V1_DOWNGRADE_CAPABILITIES
+          return V1_DOWNGRADE_CAPABILITIES
+        }
+        throw e
+      }
+      const normalized = normalizeCapabilitiesResponse(raw)
+      if (!logical.closed) logical.capabilities = normalized
+      return normalized
+    })()
+    const pending = logical.capabilitiesPending
+    try { return await pending } finally { if (logical.capabilitiesPending === pending) logical.capabilitiesPending = undefined }
+  }
+  #buildUpstreamCommand(
+    cmd: z.infer<typeof systemHelpCommand>,
+    grantToken: string,
+    caps: SystemHelpCapabilities | undefined,
+  ): Record<string, unknown> {
+    if (cmd.kind === 'catalog' || cmd.kind === 'read' || cmd.kind === 'result') {
+      const { clientProtocolVersion: _ignored, ...rest } = cmd
+      return { ...rest, grant: grantToken }
+    }
+    if (cmd.kind === 'prepare' || cmd.kind === 'apply') {
+      const { clientProtocolVersion: reqVersion, ...rest } = cmd
+      if (caps?.protocolVersion === 2) {
+        return { ...rest, clientProtocolVersion: reqVersion ?? 1, grant: grantToken }
+      }
+      return { ...rest, grant: grantToken }
+    }
+    return { ...cmd, grant: grantToken }
+  }
   async request(raw: unknown): Promise<unknown> {
     const parsed = requestSchema.safeParse(raw)
     if (!parsed.success) throw new SystemHelpRelayError('INVALID_INPUT')
@@ -187,8 +379,35 @@ export class SystemHelpRelay {
     this.#assertCurrent(binding)
     const grant = await this.#grant(binding)
     this.#assertCurrent(binding)
+    const cmd = input.command
+    const needsCapabilitiesProbe =
+      cmd.kind === 'capabilities' ||
+      cmd.kind === 'lookup-by-key' ||
+      (cmd.kind === 'catalog' && cmd.cursor !== undefined) ||
+      ((cmd.kind === 'prepare' || cmd.kind === 'apply') && cmd.clientProtocolVersion !== undefined)
+    let caps = binding.logical.capabilities
+    if (needsCapabilitiesProbe && !caps) {
+      caps = await this.#probeCapabilities(binding, grant)
+      this.#assertCurrent(binding)
+    }
+    if (cmd.kind === 'capabilities') return caps!
+    if (cmd.kind === 'lookup-by-key' && !supportsV2Feature(caps, 'lookup-by-key')) {
+      throw new SystemHelpRelayError('UPSTREAM_V2_UNSUPPORTED', {
+        httpStatus: 501,
+        upstreamCode: 'UPSTREAM_V2_UNSUPPORTED',
+        safeMessage: getSystemHelpSafeErrorTemplate('UPSTREAM_V2_UNSUPPORTED').message,
+      })
+    }
+    if (cmd.kind === 'catalog' && cmd.cursor !== undefined && !supportsV2Feature(caps, 'cursor-hmac-v2')) {
+      throw new SystemHelpRelayError('UPSTREAM_V2_UNSUPPORTED', {
+        httpStatus: 501,
+        upstreamCode: 'UPSTREAM_V2_UNSUPPORTED',
+        safeMessage: getSystemHelpSafeErrorTemplate('UPSTREAM_V2_UNSUPPORTED').message,
+      })
+    }
+    const outgoing = this.#buildUpstreamCommand(cmd, grant.token, caps)
     let result: unknown
-    try { result = await this.post({ ...input.command, grant: grant.token }) }
+    try { result = await this.post(outgoing) }
     catch (e) { if (binding.logical.grant === grant) binding.logical.grant = undefined; throw e }
     this.#assertCurrent(binding)
     return result
@@ -224,7 +443,13 @@ export function makeSystemHelpMasterClient(env: NodeJS.ProcessEnv = process.env,
     let response: Response
     try { response = await fetcher(endpoint, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(15000), redirect: 'error' }) }
     catch { throw new SystemHelpRelayError('UNAVAILABLE') }
-    if (!response.ok) { await response.body?.cancel(); throw new SystemHelpRelayError('UPSTREAM_REJECTED') }
+    if (!response.ok) {
+      const errorDetails = await readBoundedUpstreamError(response, MAX_ERROR_BODY_BYTES)
+      throw new SystemHelpRelayError('UPSTREAM_REJECTED', {
+        httpStatus: response.status,
+        ...errorDetails,
+      })
+    }
     if (!response.body) throw new SystemHelpRelayError('UNAVAILABLE')
     const chunks: Uint8Array[] = []; let size = 0
     const reader = response.body.getReader()

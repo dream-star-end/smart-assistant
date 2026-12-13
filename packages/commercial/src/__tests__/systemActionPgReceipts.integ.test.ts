@@ -43,9 +43,9 @@ function fixture(t: import('node:test').TestContext, effect: Effect = normalEffe
   const service = new SystemActionsService(ledger, registry, randomUUID(), binding => getPgActionReceipt(binding, pool))
   async function proposal(notifyEmail: boolean) {
     const action = await service.prepare(actor, 'preferences.update', { notify_email: notifyEmail }, randomUUID())
-    const detail = service.detail('765', action.id)
+    const detail = await service.detail('765', action.id)
     const deviceId = randomUUID()
-    const { nonce } = service.challenge(principal, action.id, deviceId, detail.previewHash)
+    const { nonce } = await service.challenge(principal, action.id, deviceId, detail.previewHash)
     return { id: action.id, proof: { nonce, deviceId, previewHash: detail.previewHash } }
   }
   return { ledger, registry, service, proposal }
@@ -100,7 +100,7 @@ test('matching current preference values without this action receipt cannot clea
 test('concurrent duplicate PG workers commit one effect and one positive receipt', async t => {
   const f = fixture(t)
   const p = await f.service.prepare(actor, 'preferences.update', { notify_email: false }, randomUUID())
-  const detail = f.service.detail('765', p.id)
+  const detail = await f.service.detail('765', p.id)
   const proof = { deviceId: 'synthetic-device', previewHash: detail.previewHash,
     nonce: f.ledger.issueChallenge('765', p.id, 'synthetic-device', detail.previewHash) }
   const claim = f.ledger.confirm('765', p.id, proof, randomUUID())

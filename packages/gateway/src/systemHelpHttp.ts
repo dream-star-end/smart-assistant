@@ -1,7 +1,11 @@
-import { withUserError } from '@openclaude/protocol'
 /** Loopback-only model-facing surface. It accepts no approval or execution command. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { SystemHelpRelayError, type SystemHelpRelay } from './systemHelpRelay.js'
+import {
+  getSystemHelpSafeErrorTemplate,
+  isSystemHelpSafeErrorCode,
+  withUserError,
+} from '@openclaude/protocol'
+import { type SystemHelpRelay, SystemHelpRelayError } from './systemHelpRelay.js'
 function json(res: ServerResponse, code: number, body: unknown): void {
   if (res.destroyed) return
   res.statusCode = code
@@ -9,6 +13,25 @@ function json(res: ServerResponse, code: number, body: unknown): void {
   res.setHeader('cache-control', 'no-store')
   res.end(JSON.stringify(withUserError(body, code)))
 }
+const DEFAULT_SAFE_ERROR_MESSAGE = '系统帮助未完成；可重新读取状态或重新生成提议。'
+
+function mapRelayErrorResponse(error: unknown): { status: number; code: string; message: string } {
+  if (!(error instanceof SystemHelpRelayError)) {
+    return { status: 503, code: 'UNAVAILABLE', message: DEFAULT_SAFE_ERROR_MESSAGE }
+  }
+  const upstreamCode = error.details?.upstreamCode
+  if (upstreamCode && isSystemHelpSafeErrorCode(upstreamCode)) {
+    const template = getSystemHelpSafeErrorTemplate(upstreamCode)
+    return { status: template.httpStatus, code: upstreamCode, message: template.message }
+  }
+  if (error.code === 'UPSTREAM_V2_UNSUPPORTED') {
+    const template = getSystemHelpSafeErrorTemplate('UPSTREAM_V2_UNSUPPORTED')
+    return { status: template.httpStatus, code: 'UPSTREAM_V2_UNSUPPORTED', message: template.message }
+  }
+  const status = error.code === 'INVALID_INPUT' ? 400 : error.code === 'INVALID_CONTEXT' ? 403 : 503
+  return { status, code: error.code, message: DEFAULT_SAFE_ERROR_MESSAGE }
+}
+
 export async function handleSystemHelpLocal(req: IncomingMessage, res: ServerResponse, relay: SystemHelpRelay | undefined): Promise<void> {
   const peer = req.socket.remoteAddress
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') || req.headers.origin !== undefined) {
@@ -34,8 +57,7 @@ export async function handleSystemHelpLocal(req: IncomingMessage, res: ServerRes
     const result = await relay.request(body)
     json(res, 200, result)
   } catch (e) {
-    const code = e instanceof SystemHelpRelayError ? e.code : 'UNAVAILABLE'
-    json(res, code === 'INVALID_INPUT' ? 400 : code === 'INVALID_CONTEXT' ? 403 : 503,
-      { error: { code, message: '系统帮助未完成；可重新读取状态或重新生成提议。' } })
+    const mapped = mapRelayErrorResponse(e)
+    json(res, mapped.status, { error: { code: mapped.code, message: mapped.message } })
   } finally { if (timer) clearTimeout(timer) }
 }
