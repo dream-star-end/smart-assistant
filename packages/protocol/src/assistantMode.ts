@@ -32,7 +32,6 @@ export type AssistantOrchestratorMcpToolName =
  */
 export const ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS = [
   ...ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
-  'send_to_agent',
   'create_reminder',
   'list_reminders',
   'update_reminder',

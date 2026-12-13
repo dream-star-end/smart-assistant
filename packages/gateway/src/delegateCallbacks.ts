@@ -225,6 +225,7 @@ export async function _deliverInterruptedSendToAgentIntent(
         this.assistantRoutesIo.delivery?.nudge(userId, intent.originSessionKey, item.notifyPolicy)
       }
     }
+    return true
   }
   const result = await appendServerAuthoredMessage(origin.peerId, userId, {
     id: `sta-restart-${intent.jobId}`,

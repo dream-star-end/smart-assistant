@@ -5,6 +5,7 @@
  * construction so even a legacy launch without platform context is restricted. */
 import {
   ADVISOR_READ_ONLY_MCP_TOOLS,
+  ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
   CODEX_ULTRAFAST_SERVICE_TIER,
   type ServiceTier,
   codexTransportModelId,
@@ -91,10 +92,14 @@ export async function readAdvisorReadOnlyConfig(
   initialized: unknown,
   readConfig: () => Promise<unknown>,
   trustedPlatformMcp: boolean,
+  assistantOrchestrator = false,
 ): Promise<Record<string, unknown> | undefined> {
-  if (!readOnly) return undefined
+  if (!readOnly && !assistantOrchestrator) return undefined
   assertAdvisorReadOnlyRuntime(initialized)
-  return advisorReadOnlyThreadConfig(await readConfig(), trustedPlatformMcp)
+  const rawConfig = await readConfig()
+  return readOnly
+    ? advisorReadOnlyThreadConfig(rawConfig, trustedPlatformMcp)
+    : assistantOrchestratorThreadConfig(rawConfig, trustedPlatformMcp)
 }
 
 const DISABLED_FEATURES = [
@@ -152,6 +157,44 @@ export function advisorReadOnlyThreadConfig(configuration: unknown, trustedPlatf
     mcp_servers: mcpServers,
     // Resume can restore prior thread feature settings. Pin both the legacy
     // agent switch and feature gates in its thread-level overrides as well.
+    agents: { enabled: false },
+    features: Object.fromEntries(DISABLED_FEATURES.map(feature => [feature, false])),
+  }
+}
+
+/** Freeze explicit per-server disables for Codex assistant orchestrator turns,
+ * keeping only trusted platform `openclaude_memory` constrained to orchestrator MCP allowlist. */
+export function assistantOrchestratorThreadConfig(
+  configuration: unknown,
+  trustedPlatformMcp = false,
+): Record<string, unknown> {
+  const config = configuration && typeof configuration === 'object'
+    ? (configuration as Record<string, unknown>).config : undefined
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('CODEX_ADVISOR_READ_ONLY_CONFIG_UNAVAILABLE')
+  }
+  const inherited = (config as Record<string, unknown>).mcp_servers
+  if (inherited !== undefined && (!inherited || typeof inherited !== 'object' || Array.isArray(inherited))) {
+    throw new Error('CODEX_ADVISOR_READ_ONLY_CONFIG_UNAVAILABLE')
+  }
+  const mcpServers = Object.fromEntries(Object.entries(inherited ?? {}).map(([name, server]) => {
+    if (!server || typeof server !== 'object' || Array.isArray(server)) {
+      throw new Error('CODEX_ADVISOR_READ_ONLY_CONFIG_UNAVAILABLE')
+    }
+    const source = Object.fromEntries(Object.entries(server).filter(([, value]) => value !== null))
+    return [name, trustedPlatformMcp && name === 'openclaude_memory'
+      ? {
+          ...source,
+          enabled_tools: [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS],
+          env: {
+            ...(source.env && typeof source.env === 'object' ? source.env : {}),
+            OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1',
+          },
+        }
+      : { ...source, enabled: false }]
+  }))
+  return {
+    mcp_servers: mcpServers,
     agents: { enabled: false },
     features: Object.fromEntries(DISABLED_FEATURES.map(feature => [feature, false])),
   }

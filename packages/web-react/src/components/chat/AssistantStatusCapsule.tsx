@@ -7,6 +7,7 @@ import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { looksLikeRawShellNoise } from '../tool/shellSummary'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
+import { StatusPill } from '../ui/StatusPill'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
 
 const labels: Record<AssistantInflightItem['state'], string> = {
@@ -185,9 +186,12 @@ function TaskRow({
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
           {unread && (
-            <span
-              aria-label="未读进展"
-              className="size-1.5 shrink-0 rounded-full bg-accent"
+            <StatusPill
+              tone="running"
+              variant="dot"
+              size="sm"
+              label="未读进展"
+              className="shrink-0"
             />
           )}
           <h3 className="text-section font-medium text-fg [overflow-wrap:anywhere]">

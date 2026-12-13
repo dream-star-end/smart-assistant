@@ -50,10 +50,12 @@ export class AssistantCallbackDelivery {
   private readonly immediateTimers = new Map<string, NodeJS.Timeout>()
   private readonly digestTimers = new Map<string, NodeJS.Timeout>()
   private readonly active = new Set<string>()
+  private readonly failureAttempts = new Map<string, number>()
   private readonly digestWindowMs: number
   private readonly immediateRetryDelayMs: number
   private readonly busyRetryDelayMs: number
   private readonly failureRetryDelayMs: number
+  private readonly maxFailureAttempts = 8
   private stopped = false
 
   constructor(
@@ -138,6 +140,12 @@ export class AssistantCallbackDelivery {
     }
     this.active.add(key)
     try {
+      const attemptKey = `imm:${item.id}`
+      const attempt = this.failureAttempts.get(attemptKey) ?? 0
+      const baseClientMessageId =
+        typeof item.payload.clientMessageId === 'string' && item.payload.clientMessageId
+          ? item.payload.clientMessageId
+          : `sta-cb-${item.jobId}`
       const result = await this.replay({
         ...item.payload,
         jobId: item.jobId,
@@ -145,21 +153,29 @@ export class AssistantCallbackDelivery {
         userId,
         agentId: String(item.payload.agentId ?? 'main'),
         goal: String(item.payload.goal ?? ''),
+        ...(attempt > 0 ? { clientMessageId: `${baseClientMessageId}-e${attempt}` } : {}),
         once: true,
         bypassAssistantInbox: true,
       })
       if (this.stopped) return
       if (result.kind === 'injected') {
+        this.failureAttempts.delete(attemptKey)
         this.inbox.markDelivered(item.id)
         if (this.inbox.peekPendingByPolicy(userId, key, 'immediate', 1).length > 0) {
           this.scheduleImmediate(userId, key, this.immediateRetryDelayMs)
         }
-      } else if (result.kind === 'retryable_failure') {
-        this.scheduleImmediate(
-          userId,
-          key,
-          result.code === 'ORIGIN_SESSION_BUSY' ? this.busyRetryDelayMs : this.failureRetryDelayMs,
-        )
+      } else if (result.kind === 'retryable_failure' && result.code === 'ORIGIN_SESSION_BUSY') {
+        this.scheduleImmediate(userId, key, this.busyRetryDelayMs)
+      } else if (result.kind === 'retryable_failure' && attempt + 1 < this.maxFailureAttempts) {
+        this.failureAttempts.set(attemptKey, attempt + 1)
+        this.scheduleImmediate(userId, key, this.failureRetryDelayMs)
+      } else {
+        this.failureAttempts.delete(attemptKey)
+        this.warn(new Error(`assistant immediate callback dropped after terminal/exhausted failure (${result.kind})`))
+        this.inbox.markDelivered(item.id)
+        if (this.inbox.peekPendingByPolicy(userId, key, 'immediate', 1).length > 0) {
+          this.scheduleImmediate(userId, key, this.immediateRetryDelayMs)
+        }
       }
     } finally {
       this.active.delete(key)
@@ -181,9 +197,12 @@ export class AssistantCallbackDelivery {
     try {
       const first = batch[0]
       const last = batch[batch.length - 1]
+      const attemptKey = `dig:${first.id}`
+      const attempt = this.failureAttempts.get(attemptKey) ?? 0
       const summary = formatDigestSummary(batch)
       const isSingle = batch.length === 1
       const singleErr = isSingle && typeof first.payload.error === 'string' && first.payload.error.trim()
+      const baseClientMessageId = `sta-cb-digest-${first.id}-${last.id}`
       const result = await this.replay({
         parentSessionKey: key,
         userId,
@@ -193,22 +212,29 @@ export class AssistantCallbackDelivery {
           ? String(first.payload.goal ?? '后台任务')
           : `后台进展汇总（${batch.length} 项）`,
         ...(singleErr ? { error: summary } : { output: summary }),
-        clientMessageId: `sta-cb-digest-${first.id}-${last.id}`,
+        clientMessageId: attempt > 0 ? `${baseClientMessageId}-e${attempt}` : baseClientMessageId,
         once: true,
         bypassAssistantInbox: true,
       })
       if (this.stopped) return
       if (result.kind === 'injected') {
+        this.failureAttempts.delete(attemptKey)
         this.inbox.markDelivered(batch.map(item => item.id))
         if (this.inbox.peekPendingByPolicy(userId, key, 'digest', 1).length > 0) {
           this.scheduleDigest(userId, key, this.digestWindowMs)
         }
-      } else if (result.kind === 'retryable_failure') {
-        this.scheduleDigest(
-          userId,
-          key,
-          result.code === 'ORIGIN_SESSION_BUSY' ? this.busyRetryDelayMs : this.failureRetryDelayMs,
-        )
+      } else if (result.kind === 'retryable_failure' && result.code === 'ORIGIN_SESSION_BUSY') {
+        this.scheduleDigest(userId, key, this.busyRetryDelayMs)
+      } else if (result.kind === 'retryable_failure' && attempt + 1 < this.maxFailureAttempts) {
+        this.failureAttempts.set(attemptKey, attempt + 1)
+        this.scheduleDigest(userId, key, this.failureRetryDelayMs)
+      } else {
+        this.failureAttempts.delete(attemptKey)
+        this.warn(new Error(`assistant digest callback dropped after terminal/exhausted failure (${result.kind})`))
+        this.inbox.markDelivered(batch.map(item => item.id))
+        if (this.inbox.peekPendingByPolicy(userId, key, 'digest', 1).length > 0) {
+          this.scheduleDigest(userId, key, this.digestWindowMs)
+        }
       }
     } finally {
       this.active.delete(key)

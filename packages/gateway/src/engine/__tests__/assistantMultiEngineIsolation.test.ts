@@ -48,9 +48,11 @@ import {
   __setCodexAppServerSpawnForTests,
 } from '../codexAppServerRunner.js'
 import {
+  assistantOrchestratorThreadConfig,
   buildCodexThreadPolicyParams,
   buildCodexTurnPolicyParams,
 } from '../codexAdvisorReadOnly.js'
+import { buildDelegateTaskPrompt } from '../../delegate/turnExecutor.js'
 import { PiAdapter } from '../piAdapter.js'
 import { PI_MEMORY_MCP_TOOLS, projectPiPlatform } from '../piPlatform.js'
 import type { EngineCreateOpts } from '../registry.js'
@@ -589,10 +591,33 @@ describe('OCV5-1233 multi-engine isolation & prompt projection', () => {
       false,
     )
 
+    // Inherited external MCP servers are explicitly disabled for Codex orchestrator (Astra P0-1)
+    const frozenCodexCfg = assistantOrchestratorThreadConfig(
+      {
+        config: {
+          mcp_servers: {
+            openclaude_memory: { command: 'node', args: ['mcp.cjs'], env: { FOO: '1' } },
+            github_external: { command: 'npx', args: ['github-mcp'] },
+          },
+        },
+      },
+      true,
+    )
+    const frozenMcp = frozenCodexCfg.mcp_servers as Record<string, Record<string, unknown>>
+    assert.equal(frozenMcp.github_external?.enabled, false)
+    assert.deepEqual(frozenMcp.openclaude_memory?.enabled_tools, [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS])
+    assert.equal((frozenMcp.openclaude_memory?.env as Record<string, string>)?.OPENCLAUDE_ASSISTANT_ORCHESTRATOR, '1')
+
+    // /swarm prefix is hoisted to first line in buildDelegateTaskPrompt (Astra P1-3)
+    const swarmPrompt = buildDelegateTaskPrompt('/swarm 并行分析 3 份报告', '上下文线索', false)
+    assert.equal(swarmPrompt.startsWith('/swarm [委派任务]'), true)
+    assert.equal(swarmPrompt.includes('目标: 并行分析 3 份报告'), true)
+
     // Thread/Turn policy params
-    const orchThread = buildCodexThreadPolicyParams(dir, 'gpt-6.3-astra', false, undefined, false, true)
+    const orchThread = buildCodexThreadPolicyParams(dir, 'gpt-6.3-astra', false, frozenCodexCfg, false, true)
     assert.deepEqual(orchThread.environments, [])
     assert.equal(orchThread.sandbox, 'read-only')
+    assert.deepEqual(orchThread.config, frozenCodexCfg)
     const orchTurn = buildCodexTurnPolicyParams('hello', 'th1', {
       model: 'gpt-6.3-astra',
       mode: 'default',

@@ -234,7 +234,16 @@ export interface AssistantRuntimeBundle extends AssistantRoutesIo {
 export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): AssistantRuntimeBundle {
   if (!ports.dbPath) mkdirSync(paths.home, { recursive: true, mode: 0o700 })
   const inbox = new AssistantCallbackInbox(ports.dbPath ?? join(paths.home, 'assistant-inbox.db'))
-  for (const mode of inbox.modes()) enableAssistantOrchestratorSession(mode.sessionKey)
+  // Phase 2A migration (P1-7): only dedicated web-assistant-* primary sessions stay in orchestrator mode
+  // across restarts; prune legacy Phase 1 normal sessions so users are never stuck with stripped tools.
+  for (const mode of inbox.modes()) {
+    const peerId = parseOriginWebchatSessionKey(mode.sessionKey)?.peerId
+    if (peerId && isAssistantPrimarySessionId(peerId)) {
+      enableAssistantOrchestratorSession(mode.sessionKey)
+    } else {
+      inbox.setMode(mode.userId, mode.sessionKey, false)
+    }
+  }
   for (const primary of inbox.listPrimarySessions()) {
     enableAssistantOrchestratorSession(`agent:${primary.agentId}:webchat:dm:${primary.sessionId}`)
   }

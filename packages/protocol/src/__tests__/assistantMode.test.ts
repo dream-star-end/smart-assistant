@@ -24,6 +24,7 @@ test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/appro
   }
 
   const forbidden = [
+    'send_to_agent',
     'oc_bash',
     'oc_grep',
     'oc_glob',

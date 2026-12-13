@@ -667,6 +667,7 @@ export async function ensureSpawnedInternal(
       initialized,
       () => this.sendRequest('config/read', { cwd: effectiveCwd, includeLayers: false }),
       this.cachedOverrides?.tokenFile != null,
+      Boolean(this.cachedOverrides?.assistantOrchestrator),
     )
     log.info('codex_turn_timing', {
       traceId: this.opts.traceId,

@@ -1,4 +1,4 @@
-import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, sameRemoteExecutionBackend } from '@openclaude/protocol'
+import { sameRemoteExecutionBackend } from '@openclaude/protocol'
 import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
 import { createCcbTranscriptRestoreSocket, type CcbTranscriptRestoreSocket } from './ccbTranscriptRestore.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
@@ -1362,16 +1362,15 @@ export class SubprocessRunner extends EventEmitter {
         err,
       )
     }
-    const projectedMcpTools = assistantOrchestrator
-      ? (mcpLaunch ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS] : [])
-      : projectCcbMcpAvailability({
-          readOnly: this.readOnlyTurn,
-          configuredTools,
-          mcpLaunch,
-          skillEvalMode: this.opts.skillEvalMode,
-          skillTrainRunId: this.opts.skillTrainRunId,
-          projectSearchEnabled: isProjectSearchEnabled(process.env),
-        })
+    const projectedMcpTools = projectCcbMcpAvailability({
+      readOnly: this.readOnlyTurn,
+      assistantOrchestrator,
+      configuredTools,
+      mcpLaunch,
+      skillEvalMode: this.opts.skillEvalMode,
+      skillTrainRunId: this.opts.skillTrainRunId,
+      projectSearchEnabled: isProjectSearchEnabled(process.env),
+    })
 
     const privacyEpoch = this._startEpoch
     this._promptIntelligentUi = undefined

@@ -86,8 +86,38 @@ export function useAssistantSession({
   }
 
   // Keep returnTarget per account; never clear while temporarily covered by a non-chat view (preferred=true).
+  // Cross-tab exit / gate disable (P1-8): if assistant mode turns off while viewing hidden web-assistant-*,
+  // restore the saved returnTarget or open a clean draft session so the user is never stranded.
   useEffect(() => {
     if (!activePreferred || !auth) {
+      const cur = latestRef.current
+      if (cur.activeId && isAssistantPrimarySessionId(cur.activeId)) {
+        const prior = previousRef.current
+        const samePrior =
+          prior && prior.auth === cur.auth && prior.epoch === cur.epoch && prior.userId === cur.userId
+            ? prior.target
+            : null
+        const savedTarget = samePrior ?? readAssistantReturnTarget(cur.userId)
+        previousRef.current = null
+        clearAssistantReturnTarget(cur.userId)
+        if (
+          savedTarget &&
+          savedTarget !== ASSISTANT_RETURN_TARGET_DRAFT &&
+          !isAssistantPrimarySessionId(savedTarget)
+        ) {
+          const hasList = cur.sessions !== undefined
+          const exists =
+            !hasList || cur.sessions!.some((s) => s.id === savedTarget) || cur.serverListSettled === false
+          if (exists) {
+            if (savedTarget !== cur.activeId) cur.selectSession(savedTarget)
+            return
+          }
+        }
+        if (cur.newSession) {
+          cur.newSession()
+        }
+        return
+      }
       previousRef.current = null
       return
     }
@@ -165,7 +195,7 @@ export function useAssistantSession({
     (id: string) => {
       const now = fence.current
       if (now.enabled !== enabled || now.owner !== owner || !now.ready) return false
-      if (!enabled) return true
+      if (!enabled) return !isAssistantPrimarySessionId(id)
       return Boolean(
         now.confirmed &&
           now.confirmed.owner === owner &&

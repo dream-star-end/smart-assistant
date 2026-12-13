@@ -385,4 +385,25 @@ describe('专属个人助理主会话切换流', () => {
     expect(result.current.primarySessionId).toBe('web-assistant-u3')
     expect(result.current.canSend('web-assistant-u2-stale')).toBe(false)
   })
+
+  it('跨标签关闭助理态时自动恢复原普通会话，且普通态禁止向 web-assistant-* 发送 (Astra P1-8)', async () => {
+    const base = sessionOptions()
+    vi.stubGlobal('fetch', vi.fn(async () => primarySession('web-assistant-u1')))
+
+    const { result, rerender } = renderHook(
+      ({ enabled, activeId }: { enabled: boolean; activeId?: string }) =>
+        useAssistantSession({ ...base, userId: 'u1', enabled, activeId }),
+      { initialProps: { enabled: true, activeId: 'web-1' as string | undefined } },
+    )
+    await act(async () => {})
+    rerender({ enabled: true, activeId: 'web-assistant-u1' })
+    expect(result.current.canSend('web-assistant-u1')).toBe(true)
+
+    // 另一标签通过 storage 事件关闭助理模式：本标签 enabled 变 false，但 activeId 仍在 web-assistant-u1
+    rerender({ enabled: false, activeId: 'web-assistant-u1' })
+    await act(async () => {})
+    expect(base.selectSession).toHaveBeenLastCalledWith('web-1')
+    expect(result.current.canSend('web-assistant-u1')).toBe(false)
+    expect(result.current.canSend('web-1')).toBe(true)
+  })
 })

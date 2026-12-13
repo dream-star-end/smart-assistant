@@ -27,6 +27,7 @@ export interface CallbackItem extends CallbackInput {
   state: 'pending' | 'delivered' | 'read'
   createdAt: number
   deliveredAt: number | null
+  readAt?: number | null
 }
 export interface PrimarySessionRecord {
   userId: string
@@ -42,7 +43,8 @@ export class OperationConflict extends Error {
 
 const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
   job_id AS jobId, terminal_version AS terminalVersion, notify_policy AS notifyPolicy,
-  state, payload_json AS payloadJson, created_at AS createdAt, delivered_at AS deliveredAt`
+  state, payload_json AS payloadJson, created_at AS createdAt, delivered_at AS deliveredAt,
+  read_at AS readAt`
 type CallbackRow = Omit<CallbackItem, 'payload'> & { payloadJson: string }
 function decode({ payloadJson, ...row }: CallbackRow): CallbackItem {
   return { ...row, payload: JSON.parse(payloadJson) }
@@ -66,7 +68,7 @@ export class AssistantCallbackInbox {
         job_id TEXT NOT NULL, terminal_version INTEGER NOT NULL,
         notify_policy TEXT NOT NULL CHECK(notify_policy IN ('immediate','quiet_pill','digest')),
         state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','delivered','read')),
-        payload_json TEXT NOT NULL, created_at INTEGER NOT NULL, delivered_at INTEGER,
+        payload_json TEXT NOT NULL, created_at INTEGER NOT NULL, delivered_at INTEGER, read_at INTEGER,
         UNIQUE(user_id, origin_session_key, job_id, terminal_version)
       );
       CREATE INDEX IF NOT EXISTS assistant_pending ON assistant_callback_inbox(user_id, state, id);
@@ -78,6 +80,10 @@ export class AssistantCallbackInbox {
         title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       );
     `)
+    const inboxCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_callback_inbox)').all()
+    if (!inboxCols.some(c => c.name === 'read_at')) {
+      this.db.exec('ALTER TABLE assistant_callback_inbox ADD COLUMN read_at INTEGER')
+    }
   }
 
   close() { this.db.close() }
@@ -269,23 +275,29 @@ export class AssistantCallbackInbox {
   }
 
   markRead(userId: string, jobId: string) {
-    return this.db.prepare(`UPDATE assistant_callback_inbox SET state='read'
-      WHERE user_id=? AND job_id=? AND state IN ('pending','delivered')`).run(userId, jobId).changes
+    const now = Date.now()
+    return this.db.prepare(`UPDATE assistant_callback_inbox
+      SET read_at=COALESCE(read_at, ?),
+          state=CASE WHEN notify_policy='quiet_pill' OR state='delivered' THEN 'read' ELSE state END
+      WHERE user_id=? AND job_id=? AND read_at IS NULL AND state!='read'`).run(now, userId, jobId).changes
   }
 
   markAllRead(userId: string) {
-    return this.db.prepare(`UPDATE assistant_callback_inbox SET state='read'
-      WHERE user_id=? AND state IN ('pending','delivered')`).run(userId).changes
+    const now = Date.now()
+    return this.db.prepare(`UPDATE assistant_callback_inbox
+      SET read_at=COALESCE(read_at, ?),
+          state=CASE WHEN notify_policy='quiet_pill' OR state='delivered' THEN 'read' ELSE state END
+      WHERE user_id=? AND read_at IS NULL AND state!='read'`).run(now, userId).changes
   }
 
   countUnread(userId: string) {
     return this.db.prepare<[string], { n: number }>(
-      "SELECT count(*) AS n FROM assistant_callback_inbox WHERE user_id=? AND state!='read'").get(userId)!.n
+      "SELECT count(*) AS n FROM assistant_callback_inbox WHERE user_id=? AND read_at IS NULL AND state!='read'").get(userId)!.n
   }
 
   listUnreadCompleted(userId: string, limit = 50) {
     return this.db.prepare<[string, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
-      WHERE user_id=? AND state IN ('pending','delivered') ORDER BY id DESC LIMIT ?`).all(userId, limit).map(decode)
+      WHERE user_id=? AND read_at IS NULL AND state IN ('pending','delivered') ORDER BY id DESC LIMIT ?`).all(userId, limit).map(decode)
   }
 
   listRecentItems(userId: string, limit = 50) {

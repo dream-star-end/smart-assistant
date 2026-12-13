@@ -451,3 +451,54 @@ test('P1-1: terminal reconciliation and interrupted intent recovery nudge delive
     inbox.close()
   }
 })
+
+test('Astra P1-4 & P1-5: markRead preserves pending digest delivery; terminal failure releases head-of-line queue', async () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const replayed: InjectSendToAgentCallbackArgs[] = []
+  const warned: unknown[] = []
+  const delivery = new AssistantCallbackDelivery(
+    inbox,
+    () => ({ _activeClientTurnCount: 0, userId: 'u' }),
+    async args => {
+      replayed.push(args)
+      if (args.jobId === 'job-poison') {
+        return { kind: 'permanent_failure', code: 'SESSION_GONE', message: 'gone' } as unknown as Awaited<
+          ReturnType<ConstructorParameters<typeof AssistantCallbackDelivery>[2]>
+        >
+      }
+      return { kind: 'injected' }
+    },
+    err => warned.push(err),
+    { digestWindowMs: 25, immediateRetryDelayMs: 10, failureRetryDelayMs: 10 },
+  )
+  try {
+    // P1-4: markRead clears unread badge without swallowing pending digest delivery
+    inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-dig-pending', terminalVersion: 1,
+      notifyPolicy: 'digest', payload: { agentId: 'research-assistant', goal: '调研', output: '完整结论' },
+    })
+    assert.equal(inbox.countUnread('u'), 1)
+    assert.equal(inbox.markRead('u', 'job-dig-pending'), 1)
+    assert.equal(inbox.countUnread('u'), 0)
+    assert.equal(inbox.peekPendingByPolicy('u', key, 'digest').length, 1, 'pending digest must remain deliverable after markRead')
+
+    // P1-5: terminal failure on poison head-of-line item drops it and continues delivering next item
+    inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-poison', terminalVersion: 1,
+      notifyPolicy: 'immediate', payload: { agentId: 'main', goal: '坏消息', output: 'x' },
+    })
+    inbox.enqueueCallback({
+      userId: 'u', originSessionKey: key, jobId: 'job-good', terminalVersion: 1,
+      notifyPolicy: 'immediate', payload: { agentId: 'main', goal: '正常消息', output: 'ok' },
+    })
+    delivery.nudge('u', key, 'immediate')
+    delivery.nudge('u', key, 'digest')
+    await new Promise(resolve => setTimeout(resolve, 120))
+    assert.ok(replayed.some(r => r.jobId === 'job-good'), 'subsequent immediate item must not be blocked by poison head')
+    assert.ok(replayed.some(r => r.jobId === 'job-dig-pending'), 'digest marked read while pending must still deliver')
+    assert.ok(warned.length >= 1)
+  } finally {
+    delivery.stop()
+    inbox.close()
+  }
+})
