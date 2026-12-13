@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "workId": "fluid-sim",
+  "kind": "mit-open-source-adaptation",
+  "license": "MIT",
+  "upstream": {
+    "repo": "https://github.com/PavelDoGreat/WebGL-Fluid-Simulation",
+    "commit": "a2d292931f19d9b3b9f564e23e6c32729d2121c3",
+    "license": "MIT",
+    "copyright": "Copyright (c) 2017 Pavel Dobryakov"
+  },
+  "authorship": "Adapted from PavelDoGreat/WebGL-Fluid-Simulation (MIT) for Clarvy (从简) Homepage Showcase with zero-dependency Chinese glass HUD and curated palettes.",
+  "rendering": "Real Chromium Playwright WebGL2 SwiftShader rendered cover (1440x900), not an AI illustration.",
+  "fullConversationReplay": false,
+  "sourceFiles": [
+    "index.html",
+    "fluid.js",
+    "LDR_LLL1_0.png",
+    "LICENSE"
+  ],
+  "files": [
+    {
+      "path": "/tutorials/showcase-works/fluid-sim/index.html",
+      "bytes": 18806,
+      "sha256": "de6e52159208faa50fa1daf4fe9cc89a8704b2b1e16ae82b8b42757e0b091379"
+    },
+    {
+      "path": "/tutorials/showcase-works/fluid-sim/fluid.js",
+      "bytes": 62661,
+      "sha256": "a1046b2920566859b10dd5ab461393c932f6229d56877b8c1c9e4ab513311b55"
+    },
+    {
+      "path": "/tutorials/showcase-works/fluid-sim/LDR_LLL1_0.png",
+      "bytes": 7115,
+      "sha256": "140c55bd97c21b9b22008d7054b492333fec67fbfc1a1b266e5b0209b647eed4"
+    },
+    {
+      "path": "/tutorials/showcase-works/fluid-sim/LICENSE",
+      "bytes": 1072,
+      "sha256": "1be448ae1212de2bee77b4cf851ab0acea0a7f7f32d21cd73095dd94dc173f66"
+    },
+    {
+      "path": "/tutorials/showcase-works/fluid-sim/source.zip",
+      "bytes": 27342,
+      "sha256": "6f4f5f42923c8703f333e65230fd1993900a6e6e3cc919f86dda09da125cceac"
+    },
+    {
+      "path": "/tutorials/showcase-works/fluid-sim/cover.png",
+      "bytes": 1637520,
+      "sha256": "30a44a9e778071909f99fec0522edfab4f03b3c1d75e7fa704324042953e6c92"
+    }
+  ]
+}

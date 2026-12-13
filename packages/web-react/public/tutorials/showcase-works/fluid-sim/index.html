@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%2300f0ff'/%3E%3C/svg%3E" />
+  <title>GPU 流体物理 · WebGL Navier-Stokes 实时解算器</title>
+  <style>
+    :root {
+      --accent: #00f0ff;
+      --accent-soft: rgba(0, 240, 255, 0.22);
+      --glass-bg: rgba(9, 13, 24, 0.62);
+      --glass-bg-strong: rgba(10, 15, 28, 0.78);
+      --glass-border: rgba(255, 255, 255, 0.13);
+      --glass-border-hover: rgba(255, 255, 255, 0.26);
+      --text-primary: rgba(248, 250, 255, 0.95);
+      --text-secondary: rgba(203, 213, 225, 0.76);
+      --text-muted: rgba(148, 163, 184, 0.68);
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02040a;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #fluid-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    /* Top-left minimal editorial badge (never blocks pointer events) */
+    .brand-badge {
+      position: fixed;
+      top: 18px;
+      left: 20px;
+      z-index: 20;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-width: calc(100vw - 40px);
+    }
+
+    .badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      width: fit-content;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(8, 12, 22, 0.48);
+      backdrop-filter: blur(14px) saturate(140%);
+      -webkit-backdrop-filter: blur(14px) saturate(140%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: rgba(241, 245, 249, 0.94);
+      white-space: nowrap;
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent), 0 0 4px #ffffff;
+      flex-shrink: 0;
+      transition: background 0.35s ease, box-shadow 0.35s ease;
+    }
+
+    .badge-subtitle {
+      padding-left: 4px;
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      color: rgba(226, 232, 240, 0.86);
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85), 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+
+    /* Bottom floating HUD container */
+    .hud-dock-wrap {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      max-width: calc(100vw - 20px);
+      pointer-events: none;
+    }
+
+    /* Collapsible parameter drawer */
+    .param-drawer {
+      pointer-events: auto;
+      width: min(352px, calc(100vw - 24px));
+      padding: 14px 16px 15px;
+      border-radius: 16px;
+      background: var(--glass-bg-strong);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+      border: 1px solid var(--glass-border);
+      box-shadow:
+        0 18px 48px rgba(0, 0, 0, 0.56),
+        inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      opacity: 0;
+      transform: translateY(10px) scale(0.98);
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0.22s;
+    }
+
+    .param-drawer.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      visibility: visible;
+      pointer-events: auto;
+    }
+
+    .drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .drawer-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--text-primary);
+    }
+
+    .drawer-reset {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+    }
+
+    .drawer-reset:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.24);
+      color: var(--text-primary);
+    }
+
+    .slider-list {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .slider-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+
+    .slider-label {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .slider-val {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+      opacity: 0.92;
+    }
+
+    .hud-range {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .hud-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #f8fafc;
+      border: 2px solid var(--accent);
+      box-shadow: 0 0 10px var(--accent-soft), 0 2px 6px rgba(0, 0, 0, 0.5);
+      transition: transform 0.14s ease, border-color 0.25s ease;
+    }
+
+    .hud-range::-webkit-slider-thumb:hover {
+      transform: scale(1.16);
+    }
+
+    .hud-range::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #f8fafc;
+      border: 2px solid var(--accent);
+      box-shadow: 0 0 10px var(--accent-soft), 0 2px 6px rgba(0, 0, 0, 0.5);
+      cursor: pointer;
+    }
+
+    /* Main compact floating glass dock */
+    .hud-dock {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 16px;
+      background: var(--glass-bg);
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      border: 1px solid var(--glass-border);
+      box-shadow:
+        0 14px 40px rgba(0, 0, 0, 0.52),
+        inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      max-width: 100%;
+    }
+
+    .dock-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .dock-divider {
+      width: 1px;
+      height: 20px;
+      background: rgba(255, 255, 255, 0.12);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+
+    .hud-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease, box-shadow 0.2s ease;
+    }
+
+    .hud-btn:hover {
+      background: rgba(255, 255, 255, 0.13);
+      border-color: var(--glass-border-hover);
+    }
+
+    .hud-btn:active {
+      transform: scale(0.96);
+    }
+
+    .hud-btn svg {
+      width: 13.5px;
+      height: 13.5px;
+      flex-shrink: 0;
+      opacity: 0.92;
+    }
+
+    .hud-btn.primary {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.07));
+      border-color: rgba(255, 255, 255, 0.18);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 16px var(--accent-soft);
+    }
+
+    .hud-btn.primary:hover {
+      border-color: var(--accent);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 22px var(--accent-soft);
+    }
+
+    .hud-btn.active {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    /* Palette pills */
+    .palette-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .palette-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+    }
+
+    .palette-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text-primary);
+    }
+
+    .palette-btn:active {
+      transform: scale(0.96);
+    }
+
+    .palette-btn.active {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      box-shadow: 0 0 6px rgba(255, 255, 255, 0.25);
+    }
+
+    .swatch-cyber   { background: linear-gradient(135deg, #00f5ff, #ff1ea6); }
+    .swatch-aurora  { background: linear-gradient(135deg, #00ffa3, #2667ff); }
+    .swatch-magma   { background: linear-gradient(135deg, #ffbe0b, #ff2a3c); }
+    .swatch-glacier { background: linear-gradient(135deg, #38bdf8, #a855f7); }
+
+    /* Fallback panel if WebGL is unavailable */
+    .webgl-fallback {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at 50% 40%, #101936 0%, #03050a 75%);
+      color: var(--text-primary);
+      text-align: center;
+      z-index: 50;
+    }
+
+    .webgl-fallback.visible {
+      display: flex;
+    }
+
+    .fallback-card {
+      max-width: 360px;
+      padding: 20px 24px;
+      border-radius: 16px;
+      background: var(--glass-bg-strong);
+      border: 1px solid var(--glass-border);
+      line-height: 1.6;
+      font-size: 13.5px;
+    }
+
+    /* Compact desktop / medium embed (e.g. 1010x800) */
+    @media (max-width: 960px) {
+      .hud-dock {
+        gap: 4px;
+        padding: 5px 6px;
+      }
+      .hud-btn {
+        padding: 0 9px;
+        font-size: 11.5px;
+      }
+      .palette-btn {
+        padding: 0 7.5px;
+        font-size: 11px;
+      }
+    }
+
+    /* Mobile layout (e.g. 390x844): 2 neat rows, zero horizontal overflow */
+    @media (max-width: 680px) {
+      .brand-badge {
+        top: 12px;
+        left: 12px;
+        gap: 4px;
+        max-width: calc(100vw - 24px);
+      }
+
+      .badge-pill {
+        padding: 5px 10px;
+        font-size: 10px;
+        letter-spacing: 0.05em;
+      }
+
+      .badge-subtitle {
+        font-size: 11.5px;
+      }
+
+      .hud-dock-wrap {
+        bottom: 12px;
+        width: calc(100vw - 16px);
+        max-width: calc(100vw - 16px);
+      }
+
+      .hud-dock {
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        padding: 7px;
+        border-radius: 14px;
+      }
+
+      .dock-divider {
+        display: none;
+      }
+
+      .dock-group {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 5px;
+      }
+
+      .palette-group {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 5px;
+      }
+
+      .hud-btn,
+      .palette-btn {
+        width: 100%;
+        min-width: 0;
+        padding: 0 4px;
+        font-size: 11px;
+        gap: 3px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .hud-btn svg {
+        width: 12px;
+        height: 12px;
+      }
+
+      .swatch {
+        width: 7px;
+        height: 7px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="fluid-canvas" aria-label="实时 WebGL Navier-Stokes GPU 流体模拟画布"></canvas>
+
+  <header class="brand-badge" aria-hidden="false">
+    <div class="badge-pill">
+      <span class="badge-dot" aria-hidden="true"></span>
+      <span>WEBGL FLUID · 17K+ ★ MIT 开源</span>
+    </div>
+    <div class="badge-subtitle">实时 Navier-Stokes GPU 流体力学</div>
+  </header>
+
+  <div class="hud-dock-wrap">
+    <section id="param-drawer" class="param-drawer" aria-label="流体解算器参数面板" aria-hidden="true">
+      <div class="drawer-header">
+        <span class="drawer-title">解算器参数</span>
+        <button id="btn-reset" type="button" class="drawer-reset">重置默认</button>
+      </div>
+      <div class="slider-list">
+        <label class="slider-row">
+          <span class="slider-meta">
+            <span class="slider-label">涡度 (Curl)</span>
+            <span id="val-curl" class="slider-val">36</span>
+          </span>
+          <input id="slider-curl" class="hud-range" type="range" min="0" max="50" step="1" value="36" />
+        </label>
+        <label class="slider-row">
+          <span class="slider-meta">
+            <span class="slider-label">辉光强度 (Bloom)</span>
+            <span id="val-bloom" class="slider-val">0.78</span>
+          </span>
+          <input id="slider-bloom" class="hud-range" type="range" min="0" max="2" step="0.05" value="0.78" />
+        </label>
+        <label class="slider-row">
+          <span class="slider-meta">
+            <span class="slider-label">丁达尔光束 (Sunrays)</span>
+            <span id="val-sunrays" class="slider-val">0.90</span>
+          </span>
+          <input id="slider-sunrays" class="hud-range" type="range" min="0" max="1" step="0.05" value="0.90" />
+        </label>
+        <label class="slider-row">
+          <span class="slider-meta">
+            <span class="slider-label">颜色衰减 (Dissipation)</span>
+            <span id="val-dissipation" class="slider-val">0.85</span>
+          </span>
+          <input id="slider-dissipation" class="hud-range" type="range" min="0.1" max="3" step="0.05" value="0.85" />
+        </label>
+      </div>
+    </section>
+
+    <nav class="hud-dock" aria-label="流体模拟控制栏">
+      <div class="dock-group">
+        <button id="btn-splat" type="button" class="hud-btn primary" title="随机多点流体爆裂 (Space)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>
+            <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+          </svg>
+          <span>随机爆裂</span>
+        </button>
+
+        <button id="btn-pause" type="button" class="hud-btn" title="暂停或继续模拟 (P)">
+          <svg id="icon-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1"/>
+            <rect x="14" y="4" width="4" height="16" rx="1"/>
+          </svg>
+          <span id="label-pause">暂停</span>
+        </button>
+
+        <button id="btn-save" type="button" class="hud-btn" title="保存当前画面为高清壁纸 PNG">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>保存壁纸</span>
+        </button>
+
+        <button id="btn-params" type="button" class="hud-btn" aria-expanded="false" aria-controls="param-drawer" title="展开或折叠流体解算参数">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"/>
+            <circle cx="9" cy="6" r="2" fill="currentColor"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <circle cx="15" cy="12" r="2" fill="currentColor"/>
+            <line x1="4" y1="18" x2="20" y2="18"/>
+            <circle cx="11" cy="18" r="2" fill="currentColor"/>
+          </svg>
+          <span>参数</span>
+        </button>
+      </div>
+
+      <span class="dock-divider" aria-hidden="true"></span>
+
+      <div class="palette-group" role="group" aria-label="色盘切换">
+        <button type="button" class="palette-btn active" data-palette="cyber">
+          <span class="swatch swatch-cyber" aria-hidden="true"></span>
+          <span>赛博霓虹</span>
+        </button>
+        <button type="button" class="palette-btn" data-palette="aurora">
+          <span class="swatch swatch-aurora" aria-hidden="true"></span>
+          <span>极光翠蓝</span>
+        </button>
+        <button type="button" class="palette-btn" data-palette="magma">
+          <span class="swatch swatch-magma" aria-hidden="true"></span>
+          <span>熔岩琥珀</span>
+        </button>
+        <button type="button" class="palette-btn" data-palette="glacier">
+          <span class="swatch swatch-glacier" aria-hidden="true"></span>
+          <span>冰川紫雾</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <div id="webgl-fallback" class="webgl-fallback" role="status">
+    <div class="fallback-card">
+      当前环境未启用 WebGL 渲染上下文，无法运行实时 GPU 流体解算器。
+    </div>
+  </div>
+
+  <script src="./fluid.js"></script>
+</body>
+</html>

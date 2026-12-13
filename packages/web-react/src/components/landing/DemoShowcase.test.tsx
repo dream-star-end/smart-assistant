@@ -2,13 +2,15 @@
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { SITE_TEMPLATE_IFRAME_SANDBOX } from '../../lib/siteTemplates'
 import { SHOWCASE_IFRAME_SANDBOX } from '../../lib/tutorialStudio'
 import { loadBeforeAll } from '../../test/moduleLoad'
 import { prefetchMarkdownImpl } from '../Markdown'
+import { ArtifactPreview } from './ArtifactPreview'
 import { DemoShowcase } from './DemoShowcase'
-import { DEMO_SCENARIOS } from './demoScripts'
+import { DEMO_SCENARIOS, LEGACY_GAME_TRANSCRIPT_SCENARIO } from './demoScripts'
 
-// 预加载懒块 MarkdownImpl，确保断言真实公开案例的 Markdown 正文同步就绪。
+// 预加载懒块 MarkdownImpl，确保向后兼容断言同步就绪。
 loadBeforeAll(prefetchMarkdownImpl)
 
 afterEach(() => {
@@ -17,37 +19,55 @@ afterEach(() => {
 })
 
 describe('DemoShowcase', () => {
-  test('默认首屏渲染 3D 交互星球可交互 iframe，无自动轮播切走，且 5 个 Tab 全程零示意数据字样', () => {
+  test('默认首屏渲染 GPU 流体物理可交互 iframe，无自动轮播切走，且 5 大开源旗舰 Tab 全程零示意数据字样', () => {
     vi.useFakeTimers()
     render(<DemoShowcase onTry={() => {}} />)
 
     expect(DEMO_SCENARIOS).toHaveLength(5)
-    expect(screen.getByRole('button', { name: '3D 交互星球' })).toHaveAttribute(
+    expect(DEMO_SCENARIOS.map((s) => s.id)).toEqual([
+      'fluid-sim',
+      'circle-workspace',
+      'shadcn-admin',
+      'markmap-studio',
+      'underrun',
+    ])
+    expect(screen.getByRole('button', { name: 'GPU 流体物理' })).toHaveAttribute(
       'aria-pressed',
       'true',
     )
-    expect(screen.getByText('实时 WebGL 交互作品')).toBeInTheDocument()
-    expect(screen.getByText('架构设计')).toBeInTheDocument()
-    expect(screen.getByText('着色器实现')).toBeInTheDocument()
+    expect(screen.getByText('精简协同执行轨')).toBeInTheDocument()
+    expect(screen.getByText('解算管线选型')).toBeInTheDocument()
+    expect(screen.getByText('离线本土重构')).toBeInTheDocument()
+    expect(screen.getByText(/开源社区 MIT 标杆实景样板（已本土化离线适配）/)).toBeInTheDocument()
+
+    const sourceLink = screen.getByRole('link', {
+      name: 'PavelDoGreat/WebGL-Fluid-Simulation (MIT)',
+    })
+    expect(sourceLink).toHaveAttribute(
+      'href',
+      'https://github.com/PavelDoGreat/WebGL-Fluid-Simulation',
+    )
+    expect(sourceLink).toHaveAttribute('target', '_blank')
+    expect(sourceLink).toHaveAttribute('rel', 'noopener noreferrer')
 
     const iframe = document.querySelector('iframe')
     expect(iframe).not.toBeNull()
-    expect(iframe).toHaveAttribute('src', '/tutorials/showcase-works/planet/index.html')
+    expect(iframe).toHaveAttribute('src', '/tutorials/showcase-works/fluid-sim/index.html')
     expect(iframe).toHaveAttribute('sandbox', SHOWCASE_IFRAME_SANDBOX)
     expect(
-      screen.getByText('直接拖拽旋转 · 滑块调太阳角度看昼夜交替 · 点新世界生成大陆'),
+      screen.getByText('直接划动激起霓虹流体 · 切换色盘或点随机爆裂 · 展开参数调涡度与辉光'),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '全屏独立体验 ↗' })).toHaveAttribute(
       'href',
-      '/tutorials/showcase-works/planet/index.html',
+      '/tutorials/showcase-works/fluid-sim/index.html',
     )
     expect(screen.getByRole('link', { name: '源码包 .zip' })).toHaveAttribute(
       'href',
-      '/tutorials/showcase-works/planet/source.zip',
+      '/tutorials/showcase-works/fluid-sim/source.zip',
     )
 
     // 封面垫底加载完成后平滑淡出，不遮挡真实 WebGL 交互
-    const cover = document.querySelector('img[src="/tutorials/showcase-works/planet/cover.png"]')
+    const cover = document.querySelector('img[src="/tutorials/showcase-works/fluid-sim/cover.png"]')
     expect(cover).not.toBeNull()
     expect(cover?.className).toContain('opacity-100')
     fireEvent.load(iframe!)
@@ -57,94 +77,88 @@ describe('DemoShowcase', () => {
     act(() => {
       vi.advanceTimersByTime(30_000)
     })
-    expect(screen.getByRole('button', { name: '3D 交互星球' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'GPU 流体物理' })).toHaveAttribute(
       'aria-pressed',
       'true',
     )
 
-    // 遍历全部 5 个代表作 Tab，全程严禁出现「动态演示 · 示意数据」
+    // 遍历全部 5 个代表作 Tab，全程严禁出现「动态演示 · 示意数据」且安全沙箱严禁 allow-same-origin / allow-top-navigation
     for (const scenario of DEMO_SCENARIOS) {
       fireEvent.click(screen.getByRole('button', { name: scenario.tab }))
       expect(document.body.textContent).not.toContain('动态演示 · 示意数据')
       expect(screen.getByText(scenario.sourceLabel)).toBeInTheDocument()
+      const currentIframe = document.querySelector('iframe')
+      expect(currentIframe).not.toBeNull()
+      const sandbox = currentIframe?.getAttribute('sandbox') ?? ''
+      expect(sandbox).not.toContain('allow-same-origin')
+      expect(sandbox).not.toContain('allow-top-navigation')
+      if (scenario.sourceRepo && scenario.sourceUrl) {
+        const link = screen.getByRole('link', { name: `${scenario.sourceRepo} (MIT)` })
+        expect(link).toHaveAttribute('href', scenario.sourceUrl)
+        expect(link).toHaveAttribute('target', '_blank')
+      }
     }
   })
 
-  test('点击切换三体引力实验、交互数据看板、多源比较研报时同步更新真实 iframe 与左栏协同步骤', () => {
+  test('点击切换 Linear 级工作台、SaaS 经营中台、实时知识图谱与 WebGL 科幻射击时同步更新真实 iframe 与左栏协同步骤', () => {
     render(<DemoShowcase onTry={() => {}} />)
 
-    fireEvent.click(screen.getByRole('button', { name: '三体引力实验' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Linear 级工作台' }))
     expect(document.querySelector('iframe')).toHaveAttribute(
       'src',
-      '/tutorials/showcase-works/gravity/index.html',
+      '/site-templates/circle-workspace/index.html',
     )
-    expect(document.querySelector('iframe')).toHaveAttribute('sandbox', SHOWCASE_IFRAME_SANDBOX)
-    expect(screen.getByText('物理建模')).toBeInTheDocument()
-    expect(screen.getByText(/速度 Verlet 固定步长实时解算/)).toBeInTheDocument()
+    expect(document.querySelector('iframe')).toHaveAttribute('sandbox', SITE_TEMPLATE_IFRAME_SANDBOX)
+    expect(screen.getByText('交互蓝图拆解')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '全屏独立体验 ↗' })).toHaveAttribute(
+      'href',
+      '/site-templates/circle-workspace/index.html',
+    )
+    expect(screen.getByRole('link', { name: 'GitHub 开源仓库 ↗' })).toHaveAttribute(
+      'href',
+      'https://github.com/ln-dev7/circle',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'SaaS 经营中台' }))
+    expect(document.querySelector('iframe')).toHaveAttribute(
+      'src',
+      '/site-templates/shadcn-admin/index.html',
+    )
+    expect(document.querySelector('iframe')).toHaveAttribute('sandbox', SITE_TEMPLATE_IFRAME_SANDBOX)
+    expect(screen.getByText('中台结构规划')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'GitHub 开源仓库 ↗' })).toHaveAttribute(
+      'href',
+      'https://github.com/satnaing/shadcn-admin',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '实时知识图谱' }))
+    expect(document.querySelector('iframe')).toHaveAttribute(
+      'src',
+      '/tutorials/showcase-works/markmap-studio/index.html',
+    )
+    expect(document.querySelector('iframe')).toHaveAttribute('sandbox', SITE_TEMPLATE_IFRAME_SANDBOX)
+    expect(screen.getByText('解析引擎集成')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '源码包 .zip' })).toHaveAttribute(
       'href',
-      '/tutorials/showcase-works/gravity/source.zip',
+      '/tutorials/showcase-works/markmap-studio/source.zip',
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '交互数据看板' }))
+    fireEvent.click(screen.getByRole('button', { name: 'WebGL 科幻射击' }))
     expect(document.querySelector('iframe')).toHaveAttribute(
       'src',
-      '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
+      '/tutorials/showcase-works/underrun/index.html',
     )
-    expect(screen.getByText('口径对账')).toBeInTheDocument()
-    expect(screen.getByText('交叉核验识别 165 个未记录小时、严守缺失不补零')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '独立打开看板 ↗' })).toHaveAttribute(
+    expect(document.querySelector('iframe')).toHaveAttribute('sandbox', SHOWCASE_IFRAME_SANDBOX)
+    expect(screen.getByText('WebGL 引擎对齐')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '源码包 .zip' })).toHaveAttribute(
       'href',
-      '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
-    )
-    expect(screen.getByRole('link', { name: '下载可复算 CSV' })).toHaveAttribute(
-      'href',
-      '/tutorials/cases/research-bike-demand/showcase/derived.csv',
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: '多源比较研报' }))
-    expect(document.querySelector('iframe')).toHaveAttribute(
-      'src',
-      '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
-    )
-    expect(screen.getByText('同口径对齐')).toBeInTheDocument()
-    expect(screen.getByText(/World Bank 3 项核心发展指标 JSON/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '独立打开简报 ↗' })).toHaveAttribute(
-      'href',
-      '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
-    )
-    expect(screen.getByRole('link', { name: '阅读完整报告 ↗' })).toHaveAttribute(
-      'href',
-      '/tutorials/cases/general-public-data-brief/showcase/report.md',
+      '/tutorials/showcase-works/underrun/source.zip',
     )
   })
 
-  test('点击全栈游戏发布完整展示两轮 81 次工具调用结构与 3 张实机截图切换，严格不暴露游玩地址或外链', () => {
-    render(<DemoShowcase onTry={() => {}} />)
+  test('ArtifactPreview 保留对 gallery 多视口实机画廊向后兼容渲染且图片严格不裹在链接中', () => {
+    render(<ArtifactPreview artifact={LEGACY_GAME_TRANSCRIPT_SCENARIO.artifact} />)
 
-    fireEvent.click(screen.getByRole('button', { name: '全栈游戏发布' }))
-
-    expect(screen.getByText('真实公开案例 · 81 次工具调用')).toBeInTheDocument()
-    expect(screen.getByText('真实公开案例')).toBeInTheDocument()
-    expect(screen.getByText(/保留两轮结构和非地址正文/)).toBeInTheDocument()
-    expect(screen.getByText(/第 1 轮 · 用户/)).toBeInTheDocument()
-    expect(screen.getByText(/把当前项目已有内容清空下/)).toBeInTheDocument()
-    expect(screen.getByText('第一轮 · 从零开发到完整实测')).toBeInTheDocument()
-    expect(screen.getByText('生产记录 · 61 次工具调用')).toBeInTheDocument()
-    expect(screen.getByText(/3 种本命传承、3 档难度/)).toBeInTheDocument()
-    expect(screen.getByText(/npm run dev/)).toBeInTheDocument()
-    expect(screen.getByText(/第 2 轮 · 用户/)).toBeInTheDocument()
-    expect(screen.getByText('我要公网可访问游玩')).toBeInTheDocument()
-    expect(screen.getByText('第二轮 · 从已完成项目到公网可玩')).toBeInTheDocument()
-    expect(screen.getByText('生产记录 · 20 次工具调用')).toBeInTheDocument()
-    expect(screen.getByText(/已公网发布并验证可正常进入游戏/)).toBeInTheDocument()
-
-    // 隐私与脱敏红线
-    expect(document.body.textContent).not.toContain('dream-star-end')
-    expect(screen.queryByRole('link', { name: /立即游玩/ })).toBeNull()
-    expect(document.querySelectorAll('a')).toHaveLength(0)
-
-    // 多视口实机画廊检视器：主舞台图 + 顶部切换钮 + 底部缩略卡联动
     expect(screen.getByRole('img')).toHaveAttribute('src', '/demo/wanjie/menu.webp')
     fireEvent.click(screen.getByRole('button', { name: '战斗实机 · 桌面端' }))
     expect(screen.getByRole('img')).toHaveAttribute('src', '/demo/wanjie/battle.webp')
@@ -157,34 +171,27 @@ describe('DemoShowcase', () => {
       expect(image.closest('a')).toBeNull()
       expect(image).not.toHaveAttribute('tabindex')
     }
-
-    // 轮次筛选可单独检视第 2 轮并切回全部两轮
-    fireEvent.click(screen.getByRole('button', { name: '第 2 轮 · 公网发布' }))
-    expect(screen.queryByText('第一轮 · 从零开发到完整实测')).toBeNull()
-    expect(screen.getByText('第二轮 · 从已完成项目到公网可玩')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '全部两轮' }))
-    expect(screen.getByText('第一轮 · 从零开发到完整实测')).toBeInTheDocument()
   })
 
   test('点击左栏主行动按钮将对应场景的 tryPrompt 传给 onTry，并支持 initialScenarioId 初始化', () => {
     const onTry = vi.fn()
-    render(<DemoShowcase onTry={onTry} initialScenarioId="gravity" />)
+    render(<DemoShowcase onTry={onTry} initialScenarioId="shadcn-admin" />)
 
-    const gravity = DEMO_SCENARIOS.find((scenario) => scenario.id === 'gravity')!
-    expect(screen.getByRole('button', { name: '三体引力实验' })).toHaveAttribute(
+    const shadcn = DEMO_SCENARIOS.find((scenario) => scenario.id === 'shadcn-admin')!
+    expect(screen.getByRole('button', { name: 'SaaS 经营中台' })).toHaveAttribute(
       'aria-pressed',
       'true',
     )
 
-    fireEvent.click(screen.getByRole('button', { name: gravity.ctaLabel }))
+    fireEvent.click(screen.getByRole('button', { name: shadcn.ctaLabel }))
     expect(onTry).toHaveBeenCalledTimes(1)
-    expect(onTry).toHaveBeenLastCalledWith(gravity.tryPrompt)
+    expect(onTry).toHaveBeenLastCalledWith(shadcn.tryPrompt)
 
-    const game = DEMO_SCENARIOS.find((scenario) => scenario.id === 'game')!
-    fireEvent.click(screen.getByRole('button', { name: game.tab }))
-    fireEvent.click(screen.getByRole('button', { name: game.ctaLabel }))
+    const underrun = DEMO_SCENARIOS.find((scenario) => scenario.id === 'underrun')!
+    fireEvent.click(screen.getByRole('button', { name: underrun.tab }))
+    fireEvent.click(screen.getByRole('button', { name: underrun.ctaLabel }))
     expect(onTry).toHaveBeenCalledTimes(2)
-    expect(onTry).toHaveBeenLastCalledWith(game.tryPrompt)
+    expect(onTry).toHaveBeenLastCalledWith(underrun.tryPrompt)
   })
 
   // L-01 & L-08 无障碍与窄屏渐隐契约

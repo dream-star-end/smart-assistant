@@ -1,11 +1,12 @@
 import {
-  ChartColumn,
   Gamepad2,
-  Globe,
+  Layers3,
   LayoutDashboard,
   type LucideIcon,
   Network,
+  Waves,
 } from 'lucide-react'
+import { SITE_TEMPLATE_IFRAME_SANDBOX } from '../../lib/siteTemplates'
 import { GAME_DEMO_DISCLOSURE, GAME_DEMO_TURNS } from './gameDemoTranscript'
 
 /** 左 35% 精简协同轨的阶段条目：展示关键工程决策与核验动作。 */
@@ -39,6 +40,8 @@ export type Artifact =
       title: string
       src: string
       coverSrc?: string
+      /** 可选自定义 iframe sandbox 策略；默认沿用 SHOWCASE_IFRAME_SANDBOX，严禁包含 allow-same-origin 或 allow-top-navigation。 */
+      sandbox?: string
       interactionHint: string
       primaryLink: StageActionLink
       secondaryLink: StageActionLink
@@ -57,6 +60,12 @@ type DemoScenarioBase = {
   icon: LucideIcon
   /** 窗口顶栏真实来源标签。 */
   sourceLabel: string
+  /** 开源社区标杆仓库（owner/repo）。 */
+  sourceRepo?: string
+  /** 开源社区标杆仓库主页链接。 */
+  sourceUrl?: string
+  /** 开源许可证标识（如 MIT）。 */
+  license?: string
   /** 左栏底部主行动按钮文案。 */
   ctaLabel: string
   /** 点击主行动按钮带入工作区的同款任务草稿。 */
@@ -94,217 +103,277 @@ export type DemoScenario = DemoScenarioBase &
   )
 
 /**
- * 落地页第二屏 5 大旗舰真成品场景：
- * 前 4 项直接嵌入仓内可交互 WebGL / 物理仿真 / 公开数据实算看板，第 5 项呈现两轮 81 次工具调用的真实公开生产记录与双端实机画廊。
+ * 落地页第二屏 5 大 GitHub MIT 开源社区旗舰实景样板（已本土化离线适配）：
+ * 全部支持舞台内即点即试、全屏独立体验与一键带入同款高执行力定制指令。
  */
 export const DEMO_SCENARIOS: DemoScenario[] = [
   {
-    id: 'planet',
-    tab: '3D 交互星球',
-    icon: Globe,
+    id: 'fluid-sim',
+    tab: 'GPU 流体物理',
+    icon: Waves,
     presentation: 'interactive',
-    sourceLabel: '实时 WebGL 交互作品',
+    sourceLabel: 'GitHub 17k+ ★ · MIT 开源',
+    sourceRepo: 'PavelDoGreat/WebGL-Fluid-Simulation',
+    sourceUrl: 'https://github.com/PavelDoGreat/WebGL-Fluid-Simulation',
+    license: 'MIT',
     request:
-      '做一个可亲手探索的 3D 外星星球网页：能拖拽旋转、调节太阳角度看昼夜海岸线交替，还能一键生成新大陆。',
+      '做一个实时 GPU 流体力学交互网页：划动屏幕就能激起霓虹流体与涡旋，支持切换色盘、随机爆裂、调节涡度辉光并保存壁纸。',
     tracks: [
-      { phase: '架构设计', detail: '零外部依赖单文件 WebGL 方案' },
-      { phase: '着色器实现', detail: '球面射线求交、分形大陆与大气散射' },
-      { phase: '交互调优', detail: '指针拖拽、昼夜光影滑块与触控适配' },
-      { phase: '自检交付', detail: 'WebGL 降级兜底与源码打包' },
-    ],
-    boundaryNote: '浏览器本地实时 GPU 计算，非预录视频；程序化三维视觉作品，需设备支持 WebGL。',
-    runMeta: '零外部依赖 · 单文件 WebGL 实时渲染与完整源码交付',
-    deliverable: 'AURELIA · 程序化三维星球',
-    ctaLabel: '做个同款世界',
-    tryPrompt:
-      '做一个可拖拽旋转的 3D 外星星球网页，支持调节太阳角度看昼夜海岸线交替、切换地貌并一键生成新大陆，交付可独立打开的网页与完整源码。',
-    artifact: {
-      kind: 'iframe',
-      title: '3D 交互星球可交互作品',
-      src: '/tutorials/showcase-works/planet/index.html',
-      coverSrc: '/tutorials/showcase-works/planet/cover.png',
-      interactionHint: '直接拖拽旋转 · 滑块调太阳角度看昼夜交替 · 点新世界生成大陆',
-      primaryLink: {
-        label: '全屏独立体验 ↗',
-        href: '/tutorials/showcase-works/planet/index.html',
-      },
-      secondaryLink: {
-        label: '源码包 .zip',
-        href: '/tutorials/showcase-works/planet/source.zip',
-        download: true,
-      },
-    },
-  },
-  {
-    id: 'gravity',
-    tab: '三体引力实验',
-    icon: Network,
-    presentation: 'interactive',
-    sourceLabel: '实时数值引力仿真',
-    request:
-      '不要只用文字解释三体问题。做一个能直接拖动星体、调整质量与速度的物理实验网页，让我亲手试出混沌。',
-    tracks: [
-      { phase: '物理建模', detail: '二维牛顿软化引力与八字周期初值' },
-      { phase: '数值积分', detail: '速度 Verlet 固定步长实时解算' },
-      { phase: '交互实验室', detail: '星体拖拽干预、参数滑块与能量漂移监测' },
-      { phase: '边界核验', detail: '标注教学近似范围并交付完整源码' },
+      { phase: '解算管线选型', detail: '对齐 PavelDoGreat WebGL Navier-Stokes 管线与 MIT 许可' },
+      { phase: '离线本土重构', detail: '剥离外部 CDN 与旧 dat.GUI，打造中文磨砂玻璃悬浮控制台' },
+      { phase: '首帧视觉调优', detail: '编排开屏多点流体爆裂、四套高饱和色盘与 WebGL2/1 降级' },
+      { phase: '实机核验交付', detail: '完成双视口无错校验，交付独立体验页与完整源码包' },
     ],
     boundaryNote:
-      '实时牛顿引力数值积分，非预设轨迹动画；G=1 二维软化引力教学模型，实时监测能量误差。',
-    runMeta: '速度 Verlet 实时解算 · 附物理引擎源码与数值边界说明',
-    deliverable: 'THREE · 三体引力实验室',
-    ctaLabel: '做个交互实验',
+      '开源社区 MIT 标杆实景样板（已本土化离线适配）；浏览器本地实时 Navier-Stokes GPU 计算，需支持 WebGL。',
+    runMeta: '零外部依赖 · 本地实时 GPU 流体解算与完整源码包交付',
+    deliverable: 'WebGL 实时流体仿真 · PavelDoGreat/WebGL-Fluid-Simulation',
+    ctaLabel: '做个同款交互',
     tryPrompt:
-      '把三体引力问题做成可亲手探索的交互物理实验网页：采用速度 Verlet 实时数值积分，支持拖拽星体、调节质量与速度、暂停重置并监测能量误差，附完整源码与近似边界说明。',
+      '参考 PavelDoGreat/WebGL-Fluid-Simulation（MIT 开源）的交互质感与视觉完成度，帮我打造一个可实时交互的 WebGL GPU 流体物理网页：支持多点随机爆裂、色盘切换、涡度/辉光/丁达尔光束参数面板与壁纸导出，零外部 CDN 依赖并交付完整源码。',
     artifact: {
       kind: 'iframe',
-      title: '三体引力实验可交互作品',
-      src: '/tutorials/showcase-works/gravity/index.html',
-      coverSrc: '/tutorials/showcase-works/gravity/cover.png',
-      interactionHint: '拖拽任一星体或改质量/速度，亲眼看八字周期轨道走向混沌',
+      title: 'GPU 流体物理可交互作品',
+      src: '/tutorials/showcase-works/fluid-sim/index.html',
+      coverSrc: '/tutorials/showcase-works/fluid-sim/cover.png',
+      interactionHint: '直接划动激起霓虹流体 · 切换色盘或点随机爆裂 · 展开参数调涡度与辉光',
       primaryLink: {
         label: '全屏独立体验 ↗',
-        href: '/tutorials/showcase-works/gravity/index.html',
+        href: '/tutorials/showcase-works/fluid-sim/index.html',
       },
       secondaryLink: {
         label: '源码包 .zip',
-        href: '/tutorials/showcase-works/gravity/source.zip',
+        href: '/tutorials/showcase-works/fluid-sim/source.zip',
         download: true,
       },
     },
   },
   {
-    id: 'bike',
-    tab: '交互数据看板',
+    id: 'circle-workspace',
+    tab: 'Linear 级工作台',
+    icon: Layers3,
+    presentation: 'interactive',
+    sourceLabel: 'GitHub 4.8k+ ★ · MIT 开源',
+    sourceRepo: 'ln-dev7/circle',
+    sourceUrl: 'https://github.com/ln-dev7/circle',
+    license: 'MIT',
+    request:
+      '做一个 Linear 风格的敏捷研发协作工作台：按状态分列排布议题卡片，支持跨列拖拽、多维筛选、列表视图切换与右侧详情抽屉。',
+    tracks: [
+      { phase: '交互蓝图拆解', detail: '对标 ln-dev7/circle 高信噪比暗色看板与彩色状态环设计' },
+      { phase: '双视图与筛选', detail: '实现看板/列表双视图切换、多条件过滤与议题分诊收件箱' },
+      { phase: '抽屉与流转联动', detail: '打通卡片跨列拖拽状态同步、右侧详情抽屉与新建议题表单' },
+      { phase: '沙箱离线交付', detail: '完成中文界面清洗、安全沙箱适配与双端交互核验' },
+    ],
+    boundaryNote:
+      '开源社区 MIT 标杆实景样板（已本土化离线适配）；前端本地状态驱动看板拖拽与筛选，用于展示高密度协作体验。',
+    runMeta: '对标 Linear 交互密度 · 看板跨列拖拽、筛选与详情抽屉全通',
+    deliverable: '脉搏协作 · 敏捷研发工作台 (ln-dev7/circle)',
+    ctaLabel: '搭建同款工作台',
+    tryPrompt:
+      '参考「脉搏协作 · 敏捷研发工作台」（ln-dev7/circle，MIT 开源）实景样板的视觉质感与交互完成度，为我打造一个同等水准的完整研发协作工作台：包含看板跨列拖拽、列表视图切换、多维筛选、新建议题与右侧详情抽屉，完成后直接发布上线。',
+    artifact: {
+      kind: 'iframe',
+      title: 'Linear 级研发协作工作台可交互样板',
+      src: '/site-templates/circle-workspace/index.html',
+      coverSrc: '/site-templates/circle-workspace/cover.webp',
+      sandbox: SITE_TEMPLATE_IFRAME_SANDBOX,
+      interactionHint: '拖拽议题卡片跨列流转 · 多维筛选与列表视图切换 · 点击卡片滑出详情抽屉',
+      primaryLink: {
+        label: '全屏独立体验 ↗',
+        href: '/site-templates/circle-workspace/index.html',
+      },
+      secondaryLink: {
+        label: 'GitHub 开源仓库 ↗',
+        href: 'https://github.com/ln-dev7/circle',
+      },
+    },
+  },
+  {
+    id: 'shadcn-admin',
+    tab: 'SaaS 经营中台',
     icon: LayoutDashboard,
     presentation: 'interactive',
-    sourceLabel: '17,379 条公开数据实算',
+    sourceLabel: 'GitHub 17.3k+ ★ · MIT 开源',
+    sourceRepo: 'satnaing/shadcn-admin',
+    sourceUrl: 'https://github.com/satnaing/shadcn-admin',
+    license: 'MIT',
     request:
-      '这份城市单车出行数据里什么时候最忙？工作日与非工作日节奏差在哪？清洗对账后做成可自己筛选核对的交互看板。',
+      '做一个现代化 SaaS 经营数据中台：首屏直观展示营收 KPI 与趋势图表，支持客户订单检索分页、详情抽屉、暗亮主题与快捷指令。',
     tracks: [
-      { phase: '读取原始表', detail: 'UCI 731 天日表与 17,379 行小时表' },
-      { phase: '口径对账', detail: '交叉核验识别 165 个未记录小时、严守缺失不补零' },
-      { phase: '多维看板', detail: '生成 24 小时需求曲线、月度全景 SVG 与可展开分母表' },
-      { phase: '复算包交付', detail: '同步产出看板 HTML、报告与 CSV/JSON' },
+      { phase: '中台结构规划', detail: '基于 satnaing/shadcn-admin 组织可折叠侧栏与多模块导航' },
+      { phase: '经营驾驶舱实装', detail: '搭建关键营收 KPI 卡片、月度趋势图表与最近成交动态' },
+      { phase: '订单检索与抽屉', detail: '接通多条件检索分页、右侧详情抽屉与全局快捷指令面板' },
+      { phase: '双主题离线交付', detail: '完成暗亮主题无缝切换、中文本土化与全视口适配验收' },
     ],
     boundaryNote:
-      '基于 2011–2012 公开数据集离线实算；165 个未记录小时按实际观测求均值不补零，日表仅作对账不重复累加。',
-    runMeta: '7 项数据一致性核验全通过 · 看板与可复算附件同源交付',
-    deliverable: '骑行需求探索看板',
-    ctaLabel: '分析我的数据',
+      '开源社区 MIT 标杆实景样板（已本土化离线适配）；内置模拟经营与客户订单数据集，用于展示 SaaS 中台完成度。',
+    runMeta: '极简中台架构 · 交互营收图表、订单分页抽屉与快捷指令全通',
+    deliverable: '星云中台 · SaaS 经营驾驶舱 (satnaing/shadcn-admin)',
+    ctaLabel: '定制我的中台',
     tryPrompt:
-      '清洗并核对我的业务明细数据：先检查缺失值、单位与统计口径，再生成可按时间与分群筛选的交互式分析看板、中文诊断报告与可复算 CSV。',
+      '参考「星云中台 · SaaS 经营驾驶舱」（satnaing/shadcn-admin，MIT 开源）实景样板的视觉质感与交互完成度，为我打造一个同等水准的完整 SaaS 经营数据中台：涵盖 KPI 卡片、营收趋势图表、客户订单检索分页、详情抽屉、明暗主题与快捷指令，完成后直接发布上线。',
     artifact: {
       kind: 'iframe',
-      title: '城市骑行需求交互数据看板',
-      src: '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
-      coverSrc: '/tutorials/showcase-covers/research-bike-demand.png',
-      interactionHint: '切换年份 / 工作日 / 用户类型，17,379 条小时记录实时重算峰值与分母表',
+      title: 'SaaS 经营中台可交互样板',
+      src: '/site-templates/shadcn-admin/index.html',
+      coverSrc: '/site-templates/shadcn-admin/cover.webp',
+      sandbox: SITE_TEMPLATE_IFRAME_SANDBOX,
+      interactionHint: '切换营收分析与客户订单页 · 检索分页并点开详情抽屉 · 支持暗亮主题与快捷指令',
       primaryLink: {
-        label: '独立打开看板 ↗',
-        href: '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
+        label: '全屏独立体验 ↗',
+        href: '/site-templates/shadcn-admin/index.html',
       },
       secondaryLink: {
-        label: '下载可复算 CSV',
-        href: '/tutorials/cases/research-bike-demand/showcase/derived.csv',
+        label: 'GitHub 开源仓库 ↗',
+        href: 'https://github.com/satnaing/shadcn-admin',
+      },
+    },
+  },
+  {
+    id: 'markmap-studio',
+    tab: '实时知识图谱',
+    icon: Network,
+    presentation: 'interactive',
+    sourceLabel: 'GitHub 13.3k+ ★ · MIT 开源',
+    sourceRepo: 'markmap/markmap',
+    sourceUrl: 'https://github.com/markmap/markmap',
+    license: 'MIT',
+    request:
+      '做一个实时 Markdown 知识图谱工作台：左侧切换研报模板或直接改写大纲，右侧即时生成可缩放折叠的思维导图并支持一键导出 SVG。',
+    tracks: [
+      { phase: '解析引擎集成', detail: '打包 markmap-lib 与 markmap-view 为零外网本地单包' },
+      { phase: '双栏编辑台构建', detail: '设计左编右览分屏、预设研报模板与节点缩放折叠控制栏' },
+      { phase: '本地导出与沙箱', detail: '打通一键导出 SVG / HTML，消除 opaque origin 存储限制' },
+      { phase: '实时重绘核验', detail: '验证编辑即重绘与多视口布局，交付独立页与源码包' },
+    ],
+    boundaryNote:
+      '开源社区 MIT 标杆实景样板（已本土化离线适配）；纯浏览器端实时 Markdown AST 解析与 SVG 渲染，无服务端依赖。',
+    runMeta: 'Markdown AST 实时驱动交互式 SVG 知识图谱 · 一键导出',
+    deliverable: '交互式 Markdown 知识图谱 (markmap/markmap)',
+    ctaLabel: '生成我的图谱',
+    tryPrompt:
+      '参考 markmap/markmap（MIT 开源）实时知识图谱工作台的交互质感，帮我把指定课题或 Markdown 大纲做成双栏实时可交互思维导图应用：支持多模板切换、节点折叠缩放、自适应居中与一键导出 SVG，零外部 CDN 依赖并交付完整源码。',
+    artifact: {
+      kind: 'iframe',
+      title: '实时知识图谱可交互作品',
+      src: '/tutorials/showcase-works/markmap-studio/index.html',
+      coverSrc: '/tutorials/showcase-works/markmap-studio/cover.png',
+      sandbox: SITE_TEMPLATE_IFRAME_SANDBOX,
+      interactionHint: '切换研报模板或直接改写左侧 Markdown · 右侧缩放折叠节点并一键导出 SVG',
+      primaryLink: {
+        label: '全屏独立体验 ↗',
+        href: '/tutorials/showcase-works/markmap-studio/index.html',
+      },
+      secondaryLink: {
+        label: '源码包 .zip',
+        href: '/tutorials/showcase-works/markmap-studio/source.zip',
         download: true,
       },
     },
   },
   {
-    id: 'brief',
-    tab: '多源比较研报',
-    icon: ChartColumn,
+    id: 'underrun',
+    tab: 'WebGL 科幻射击',
+    icon: Gamepad2,
     presentation: 'interactive',
-    sourceLabel: 'World Bank 官方数据实算',
+    sourceLabel: 'JS13k 传奇名作 · MIT 开源',
+    sourceRepo: 'phoboslab/underrun',
+    sourceUrl: 'https://github.com/phoboslab/underrun',
+    license: 'MIT',
     request:
-      '比较印尼、菲律宾、越南的人口、人均 GDP 与互联网使用率，统一同一年份口径，出一份有官方出处、可切换维度核对的简报。',
+      '做一个带实时动态光影和程序化合成音效的 WebGL 科幻动作射击游戏：点画布启动任务，WASD 移动加鼠标瞄准射击，附完整源码。',
     tracks: [
-      { phase: '官方源采集', detail: '拉取 World Bank 3 项核心发展指标 JSON' },
-      { phase: '同口径对齐', detail: '按 ISO3 与 2022 同一年份严格关联，0 缺失 0 混年' },
-      { phase: '洞察与边界', detail: '测算 3.49 亿联网人口近似值并批注估算边界' },
-      { phase: '简报交付', detail: '输出可切换视角看板、官方引用链接与对齐数据表' },
+      { phase: 'WebGL 引擎对齐', detail: '保留 phoboslab/underrun 实时动态点光源、关卡与碰撞管线' },
+      { phase: '中文引导与音效', detail: '注入紧凑中文任务 HUD、键鼠操作提示与 Web Audio 合成原声' },
+      { phase: '沙箱与渲染适配', detail: '兼容安全沙箱与软件光栅化兜底，保障首屏开战流畅稳定' },
+      { phase: '实机通关核验', detail: '完成点击开战、WASD 射击实测，交付独立页与完整源码包' },
     ],
     boundaryNote:
-      '2022 横截面官方指标实算；联网人数为人口×联网率派生近似值，不做伪精确综合评分或投资建议。',
-    runMeta: '3 国 × 3 项官方指标 0 缺失对齐 · 结论旁直接附原始出处',
-    deliverable: '东南亚三国公开数据比较简报',
-    ctaLabel: '调研我的课题',
+      '开源社区 MIT 标杆实景样板（已本土化离线适配）；WebGL 实时动态光照与 Web Audio 合成原声，需设备支持 WebGL。',
+    runMeta: 'JS13k 经典 WebGL 引擎 · 实时动态光影与合成原声交付',
+    deliverable: 'UNDERRUN · WebGL 科幻动作射击 (phoboslab/underrun)',
+    ctaLabel: '开发同款游戏',
     tryPrompt:
-      '围绕我要比较的目标市场或赛道，采集权威一手公开数据并按同一年份与口径严格对齐，产出一份可切换维度核对的交互比较简报、引用来源清单与明细数据表。',
+      '参考 JS13k 传奇开源作品 phoboslab/underrun（MIT 开源）的工程完成度，从零设计并开发一个带实时动态光影、程序化合成音效与完整关卡机制的 WebGL 科幻动作射击网页游戏：支持键鼠与触控操作，完成实测并交付完整源码。',
     artifact: {
       kind: 'iframe',
-      title: '东南亚三国多源比较交互简报',
-      src: '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
-      coverSrc: '/tutorials/showcase-covers/general-public-data-brief.png',
-      interactionHint: '点击人口 / 人均 GDP / 联网率切换维度，看印尼、菲律宾、越南排名如何反转',
+      title: 'UNDERRUN WebGL 科幻射击可交互作品',
+      src: '/tutorials/showcase-works/underrun/index.html',
+      coverSrc: '/tutorials/showcase-works/underrun/cover.png',
+      interactionHint: '点画布启动任务 · WASD 移动 + 鼠标瞄准射击 · 体验实时动态光影与合成原声',
       primaryLink: {
-        label: '独立打开简报 ↗',
-        href: '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
+        label: '全屏独立体验 ↗',
+        href: '/tutorials/showcase-works/underrun/index.html',
       },
       secondaryLink: {
-        label: '阅读完整报告 ↗',
-        href: '/tutorials/cases/general-public-data-brief/showcase/report.md',
+        label: '源码包 .zip',
+        href: '/tutorials/showcase-works/underrun/source.zip',
+        download: true,
       },
-    },
-  },
-  {
-    id: 'game',
-    tab: '全栈游戏发布',
-    icon: Gamepad2,
-    presentation: 'transcript',
-    sourceLabel: '真实公开案例 · 81 次工具调用',
-    disclosure: GAME_DEMO_DISCLOSURE,
-    transcript: GAME_DEMO_TURNS.flatMap((turn, index): DemoTranscriptBlock[] => [
-      { kind: 'user', turn: index + 1, text: turn.userText },
-      {
-        kind: 'work',
-        turn: index + 1,
-        label: turn.workLabel,
-        toolCallCount: turn.toolCallCount,
-        steps: turn.steps,
-      },
-      { kind: 'assistant', turn: index + 1, text: turn.assistantText },
-    ]),
-    runMeta: '生产记录：两轮共 81 次工具调用 · 开发、实测与公网发布端到端完成',
-    deliverable: '《万劫问仙》· 双端公网交付',
-    ctaLabel: '开发并发布应用',
-    tryPrompt:
-      '从零设计并开发一个画面精致、机制完整的网页游戏或交互应用，完成桌面端与移动端触控适配、生产构建与浏览器全流程实测。',
-    artifact: {
-      kind: 'gallery',
-      title: '《万劫问仙》实机画面',
-      images: [
-        {
-          src: '/demo/wanjie/menu.webp',
-          alt: '《万劫问仙》传承选择界面，展示太虚剑宗、九霄雷府和赤炼丹霞三种本命传承',
-          label: '传承选择 · 桌面端',
-          shortLabel: '传承选择',
-          viewport: '桌面端 · 1200×750',
-          width: 1200,
-          height: 750,
-          priority: true,
-        },
-        {
-          src: '/demo/wanjie/battle.webp',
-          alt: '《万劫问仙》桌面端战斗实机画面，展示自动御剑、妖物、连斩和战斗 HUD',
-          label: '战斗实机 · 桌面端',
-          shortLabel: '战斗实机',
-          viewport: '桌面端 · 1200×750',
-          width: 1200,
-          height: 750,
-        },
-        {
-          src: '/demo/wanjie/mobile.webp',
-          alt: '《万劫问仙》移动端战斗实机画面，展示竖屏 HUD 与触控操作',
-          label: '竖屏触控 · 移动端',
-          shortLabel: '竖屏触控',
-          viewport: '移动端 · 390×844',
-          width: 390,
-          height: 844,
-        },
-      ],
-      note: '真实游戏截图 · 桌面与移动端双视口实测通过',
     },
   },
 ]
+
+/**
+ * 保留旧版真实公开对话回放结构（用于 `gameDemoTranscript.test.ts` 向后兼容校验与 `transcript`/`gallery` 分支类型约束）。
+ */
+export const LEGACY_GAME_TRANSCRIPT_SCENARIO: DemoScenario = {
+  id: 'game',
+  tab: '全栈游戏发布',
+  icon: Gamepad2,
+  presentation: 'transcript',
+  sourceLabel: '真实公开案例 · 81 次工具调用',
+  disclosure: GAME_DEMO_DISCLOSURE,
+  transcript: GAME_DEMO_TURNS.flatMap((turn, index): DemoTranscriptBlock[] => [
+    { kind: 'user', turn: index + 1, text: turn.userText },
+    {
+      kind: 'work',
+      turn: index + 1,
+      label: turn.workLabel,
+      toolCallCount: turn.toolCallCount,
+      steps: turn.steps,
+    },
+    { kind: 'assistant', turn: index + 1, text: turn.assistantText },
+  ]),
+  runMeta: '生产记录：两轮共 81 次工具调用 · 开发、实测与公网发布端到端完成',
+  deliverable: '《万劫问仙》· 双端公网交付',
+  ctaLabel: '开发并发布应用',
+  tryPrompt:
+    '从零设计并开发一个画面精致、机制完整的网页游戏或交互应用，完成桌面端与移动端触控适配、生产构建与浏览器全流程实测。',
+  artifact: {
+    kind: 'gallery',
+    title: '《万劫问仙》实机画面',
+    images: [
+      {
+        src: '/demo/wanjie/menu.webp',
+        alt: '《万劫问仙》传承选择界面，展示太虚剑宗、九霄雷府和赤炼丹霞三种本命传承',
+        label: '传承选择 · 桌面端',
+        shortLabel: '传承选择',
+        viewport: '桌面端 · 1200×750',
+        width: 1200,
+        height: 750,
+        priority: true,
+      },
+      {
+        src: '/demo/wanjie/battle.webp',
+        alt: '《万劫问仙》桌面端战斗实机画面，展示自动御剑、妖物、连斩和战斗 HUD',
+        label: '战斗实机 · 桌面端',
+        shortLabel: '战斗实机',
+        viewport: '桌面端 · 1200×750',
+        width: 1200,
+        height: 750,
+      },
+      {
+        src: '/demo/wanjie/mobile.webp',
+        alt: '《万劫问仙》移动端战斗实机画面，展示竖屏 HUD 与触控操作',
+        label: '竖屏触控 · 移动端',
+        shortLabel: '竖屏触控',
+        viewport: '移动端 · 390×844',
+        width: 390,
+        height: 844,
+      },
+    ],
+    note: '真实游戏截图 · 桌面与移动端双视口实测通过',
+  },
+}

@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>UNDERRUN · WebGL 科幻射击</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2304070d'/%3E%3Cpath d='M8 8v10a8 8 0 0 0 16 0V8' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='10' r='2.5' fill='%23fbbf24'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #04070d;
+      --panel: rgba(7, 13, 24, 0.72);
+      --panel-strong: rgba(7, 13, 24, 0.88);
+      --border: rgba(56, 189, 248, 0.28);
+      --border-amber: rgba(245, 158, 11, 0.42);
+      --cyan: #38bdf8;
+      --cyan-bright: #7dd3fc;
+      --amber: #f59e0b;
+      --amber-bright: #fbbf24;
+      --danger: #f43f5e;
+      --emerald: #34d399;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Code", ui-monospace, Menlo, Consolas, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 45%, #0c1729 0%, #03060b 100%);
+    }
+
+    #c {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: optimizeSpeed;
+      image-rendering: pixelated;
+      touch-action: none;
+      cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='6' fill='none' stroke='%2338bdf8' stroke-width='1.5' opacity='0.9'/%3E%3Cpath d='M12 2v5M12 17v5M2 12h5M17 12h5' stroke='%23fbbf24' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='%23fbbf24'/%3E%3C/svg%3E") 12 12, crosshair;
+      transition: opacity 0.4s ease;
+    }
+
+    /* Subtle CRT scanline & vignette overlay (pure CSS, zero pointer capture) */
+    #scanlines {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse at center, transparent 58%, rgba(2, 6, 14, 0.56) 100%),
+        repeating-linear-gradient(
+          0deg,
+          rgba(255, 255, 255, 0.018) 0px,
+          rgba(255, 255, 255, 0.018) 1px,
+          transparent 1px,
+          transparent 3px
+        );
+      z-index: 2;
+    }
+
+    #damage-flash {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 3;
+      opacity: 0;
+      background: radial-gradient(ellipse at center, transparent 40%, rgba(244, 63, 94, 0.42) 100%);
+      transition: opacity 0.18s ease-out;
+    }
+
+    #damage-flash.active {
+      opacity: 1;
+    }
+
+    /* Top Minimal Floating HUD */
+    #hud-bar {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      pointer-events: none;
+    }
+
+    .hud-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      pointer-events: auto;
+      background: var(--panel);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(125, 211, 252, 0.12);
+    }
+
+    .hud-stat {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1;
+      white-space: nowrap;
+      color: var(--text);
+    }
+
+    .hud-label {
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .hud-val {
+      font-weight: 700;
+      color: var(--cyan-bright);
+      letter-spacing: 0.02em;
+    }
+
+    .hud-val.amber {
+      color: var(--amber-bright);
+    }
+
+    .hud-val.ok {
+      color: var(--emerald);
+    }
+
+    .hud-divider {
+      width: 1px;
+      height: 14px;
+      background: rgba(148, 163, 184, 0.25);
+      flex-shrink: 0;
+    }
+
+    .health-pips {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+
+    .health-pip {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      background: rgba(148, 163, 184, 0.2);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      transition: background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+
+    .health-pip.filled {
+      background: var(--emerald);
+      border-color: #6ee7b7;
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
+    }
+
+    .health-pips.low .health-pip.filled {
+      background: var(--danger);
+      border-color: #fda4af;
+      box-shadow: 0 0 8px rgba(244, 63, 94, 0.75);
+    }
+
+    .hud-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.68);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      padding: 6px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+    }
+
+    .hud-btn:hover {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #ffffff;
+    }
+
+    .hud-btn:active {
+      transform: translateY(1px);
+    }
+
+    .hud-btn.muted {
+      border-color: rgba(245, 158, 11, 0.45);
+      color: var(--amber-bright);
+    }
+
+    .hud-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 6px var(--emerald);
+      flex-shrink: 0;
+    }
+
+    .hud-btn.muted .hud-dot {
+      background: var(--amber);
+      box-shadow: 0 0 6px var(--amber);
+    }
+
+    /* In-game Cyber Terminal Feed */
+    #a {
+      position: fixed;
+      top: 64px;
+      left: 16px;
+      max-width: min(560px, calc(100vw - 32px));
+      z-index: 12;
+      pointer-events: none;
+      font-family: var(--mono);
+      font-weight: 600;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #fbbf24;
+      text-shadow: 0 0 10px rgba(245, 158, 11, 0.65), 0 1px 2px rgba(0, 0, 0, 0.9);
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: linear-gradient(90deg, rgba(6, 12, 22, 0.72) 0%, rgba(6, 12, 22, 0.25) 100%);
+      border-left: 2px solid rgba(251, 191, 36, 0.72);
+      transition: opacity 0.65s ease;
+      opacity: 0;
+      display: none;
+      word-break: break-word;
+    }
+
+    #a div:last-child {
+      color: #fef08a;
+    }
+
+    #a b {
+      animation: blink-cursor 0.9s steps(2, start) infinite;
+      color: var(--cyan-bright);
+    }
+
+    @keyframes blink-cursor {
+      50% { opacity: 0; }
+    }
+
+    /* Title Launch Card Overlay */
+    #start-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 64px 16px 24px;
+      background: radial-gradient(circle at 50% 50%, rgba(3, 8, 18, 0.14) 0%, rgba(2, 6, 14, 0.56) 100%);
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+
+    #start-overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .launch-card {
+      position: relative;
+      width: 100%;
+      max-width: 470px;
+      background: rgba(6, 12, 24, 0.74);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(56, 189, 248, 0.36);
+      border-radius: 16px;
+      padding: 26px 26px 22px;
+      box-shadow:
+        0 24px 60px rgba(0, 0, 0, 0.62),
+        0 0 40px rgba(56, 189, 248, 0.14),
+        inset 0 1px 0 rgba(186, 230, 253, 0.18);
+      text-align: left;
+      overflow: hidden;
+    }
+
+    .launch-card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--cyan), var(--amber), transparent);
+    }
+
+    .launch-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      color: var(--cyan-bright);
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      border-radius: 999px;
+      padding: 4px 11px;
+      margin-bottom: 14px;
+    }
+
+    .launch-badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 10px var(--cyan);
+      animation: pulse-dot 1.8s ease-in-out infinite;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(0.75); opacity: 0.45; }
+    }
+
+    .launch-title {
+      margin: 0 0 6px;
+      font-family: var(--mono);
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      line-height: 1.1;
+      background: linear-gradient(110deg, #ffffff 10%, #7dd3fc 58%, #fbbf24 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      text-shadow: 0 0 28px rgba(56, 189, 248, 0.25);
+    }
+
+    .launch-subtitle {
+      margin: 0 0 14px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #cbd5e1;
+    }
+
+    .launch-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      margin-bottom: 18px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--amber-bright);
+    }
+
+    .launch-controls .ctrl-tag {
+      color: var(--muted);
+      font-size: 11px;
+      margin-left: auto;
+    }
+
+    .launch-cta {
+      width: 100%;
+      appearance: none;
+      border: 1px solid rgba(125, 211, 252, 0.65);
+      border-radius: 11px;
+      padding: 13px 18px;
+      font-family: var(--sans);
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: #03111f;
+      background: linear-gradient(135deg, #38bdf8 0%, #7dd3fc 52%, #fbbf24 100%);
+      box-shadow: 0 10px 28px rgba(56, 189, 248, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.14s ease, box-shadow 0.2s ease, filter 0.15s ease;
+    }
+
+    .launch-cta:hover {
+      filter: brightness(1.06);
+      transform: translateY(-1px);
+      box-shadow: 0 14px 34px rgba(56, 189, 248, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+
+    .launch-cta:active {
+      transform: translateY(1px);
+    }
+
+    .launch-foot {
+      margin-top: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Victory Banner */
+    #victory-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 16;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 64px 16px 24px;
+      background: rgba(3, 8, 16, 0.68);
+    }
+
+    #victory-overlay.open {
+      display: flex;
+    }
+
+    /* Help Modal */
+    #help-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(2, 6, 14, 0.66);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+
+    #help-modal.open {
+      display: flex;
+    }
+
+    .help-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--panel-strong);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .help-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .help-head h2 {
+      margin: 0;
+      font-size: 16px;
+      color: var(--cyan-bright);
+      letter-spacing: 0.04em;
+    }
+
+    .help-list {
+      margin: 0 0 16px;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 9px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #cbd5e1;
+    }
+
+    .help-list li {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .help-key {
+      flex-shrink: 0;
+      min-width: 82px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--amber-bright);
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid var(--border-amber);
+      border-radius: 6px;
+      padding: 2px 7px;
+      text-align: center;
+    }
+
+    #webgl-fallback {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #04070d;
+      text-align: center;
+      color: var(--text);
+    }
+
+    /* Responsive adjustments for 1010x800 & 390x844 */
+    @media (max-width: 720px) {
+      #hud-bar {
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .hud-group {
+        width: 100%;
+        justify-content: space-between;
+        padding: 5px 8px;
+        gap: 6px;
+        border-radius: 8px;
+      }
+
+      .hud-stat {
+        font-size: 11px;
+        gap: 4px;
+      }
+
+      .hud-label {
+        font-size: 10px;
+      }
+
+      .health-pip {
+        width: 8px;
+        height: 8px;
+      }
+
+      .hud-btn {
+        flex: 1;
+        justify-content: center;
+        padding: 6px 6px;
+        font-size: 11px;
+      }
+
+      #a {
+        top: 96px;
+        left: 10px;
+        max-width: calc(100vw - 20px);
+        font-size: 11px;
+        padding: 6px 9px;
+      }
+
+      #start-overlay {
+        padding: 104px 12px 16px;
+      }
+
+      .launch-card {
+        padding: 18px 16px 16px;
+        border-radius: 13px;
+      }
+
+      .launch-badge {
+        font-size: 10px;
+        padding: 3px 9px;
+        margin-bottom: 10px;
+      }
+
+      .launch-title {
+        font-size: 26px;
+      }
+
+      .launch-subtitle {
+        font-size: 13px;
+        margin-bottom: 12px;
+      }
+
+      .launch-controls {
+        font-size: 11px;
+        padding: 8px 10px;
+        margin-bottom: 14px;
+      }
+
+      .launch-controls .ctrl-tag {
+        margin-left: 0;
+        width: 100%;
+      }
+
+      .launch-cta {
+        padding: 11px 14px;
+        font-size: 14px;
+      }
+
+      .launch-foot {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        font-size: 10px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="c" width="480" height="300"></canvas>
+    <div id="scanlines" aria-hidden="true"></div>
+    <div id="damage-flash" aria-hidden="true"></div>
+  </div>
+
+  <!-- Minimal Top Cyber HUD -->
+  <header id="hud-bar" aria-label="任务状态栏">
+    <div class="hud-group" id="hud-stats">
+      <div class="hud-stat">
+        <span class="hud-label">扇区</span>
+        <span class="hud-val" id="hud-level">01/03</span>
+      </div>
+      <span class="hud-divider" aria-hidden="true"></span>
+      <div class="hud-stat">
+        <span class="hud-label">节点</span>
+        <span class="hud-val amber" id="hud-cpus">0/0</span>
+      </div>
+      <span class="hud-divider" aria-hidden="true"></span>
+      <div class="hud-stat">
+        <span class="hud-label">护盾</span>
+        <span class="health-pips" id="hud-health" aria-label="护盾值">
+          <span class="health-pip filled"></span>
+          <span class="health-pip filled"></span>
+          <span class="health-pip filled"></span>
+          <span class="health-pip filled"></span>
+          <span class="health-pip filled"></span>
+        </span>
+      </div>
+    </div>
+
+    <div class="hud-group" id="hud-actions">
+      <button type="button" class="hud-btn" id="btn-mute" aria-label="切换音效静音">
+        <span class="hud-dot" aria-hidden="true"></span>
+        <span id="btn-mute-label">静音</span>
+      </button>
+      <button type="button" class="hud-btn" id="btn-restart" aria-label="重新开始任务">重新开始</button>
+      <button type="button" class="hud-btn" id="btn-help" aria-label="查看操作说明">操作说明</button>
+    </div>
+  </header>
+
+  <!-- In-game Cyber Terminal -->
+  <code id="a" role="status" aria-live="polite"></code>
+
+  <!-- Start Launch Overlay -->
+  <section id="start-overlay" aria-label="启动任务界面">
+    <div class="launch-card">
+      <div class="launch-badge">
+        <span class="launch-badge-dot" aria-hidden="true"></span>
+        <span>UNDERRUN · MIT 开源 WebGL 动作游戏</span>
+      </div>
+      <h1 class="launch-title">UNDERRUN</h1>
+      <p class="launch-subtitle">底层服务器集群失联，重启所有核心节点并击退失控哨兵</p>
+      <div class="launch-controls">
+        <span>WASD 移动 · 鼠标瞄准射击</span>
+        <span class="ctrl-tag">支持方向键 / 触屏点按</span>
+      </div>
+      <button type="button" class="launch-cta" id="btn-start">点击启动任务</button>
+      <div class="launch-foot">
+        <span>基于 phoboslab/underrun (MIT)</span>
+        <span>实时动态点光源 · WebAudio 合成原声</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Victory Overlay -->
+  <section id="victory-overlay" aria-label="任务完成">
+    <div class="launch-card">
+      <div class="launch-badge">
+        <span class="launch-badge-dot" aria-hidden="true"></span>
+        <span>MISSION COMPLETE · 全扇区信号同步完成</span>
+      </div>
+      <h1 class="launch-title">集群已恢复</h1>
+      <p class="launch-subtitle">全部 3 座底层机房的核心节点已重新上线，卫星链路与自动化防线恢复正常运转。</p>
+      <button type="button" class="launch-cta" id="btn-victory-restart">再次部署任务</button>
+      <div class="launch-foot">
+        <span>原作 Dominic Szablewski · 原声 Andreas Lösch</span>
+        <span>MIT License</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Help Modal -->
+  <div id="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="help-card">
+      <div class="help-head">
+        <h2 id="help-title">作战指令与系统说明</h2>
+        <button type="button" class="hud-btn" id="btn-help-close">关闭</button>
+      </div>
+      <ul class="help-list">
+        <li><span class="help-key">WASD / 方向键</span><span>在三维赛博机房走廊中全向机动，利用机柜墙体掩护规避火力。</span></li>
+        <li><span class="help-key">鼠标 + 左键</span><span>实时指向瞄准，按住左键连发高能等离子脉冲清除机械蜘蛛与重型哨兵。</span></li>
+        <li><span class="help-key">蓝光核心节点</span><span>贴近闪烁电蓝光的离线 CPU 机柜即可触发手动重启；重启本扇区全部节点后自动跃迁下一扇区。</span></li>
+        <li><span class="help-key">纳米修复单元</span><span>拾取地面散落的绿色医疗补给可恢复外骨骼护盾（上限 5 格）。</span></li>
+        <li><span class="help-key">触屏 / 快捷</span><span>移动端可单指拖动移动并自动朝向开火；按 M 键静音、R 键重开、Esc 关闭说明。</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <div id="webgl-fallback">
+    <div>
+      <h2>当前环境暂不支持 WebGL</h2>
+      <p>请使用支持 WebGL 的现代浏览器打开本交互作品。</p>
+    </div>
+  </div>
+
+  <script src="underrun.js"></script>
+</body>
+</html>
