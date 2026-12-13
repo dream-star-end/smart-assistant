@@ -200,18 +200,21 @@ function Result({ item, props }: { item: CreativeAsset; props: Props }) {
     </article>
   )
 }
+// The project shell is keyed by auth epoch and project. Keep drafts in memory only.
+type ToolDraft = { text?: string; style?: string; voice?: string; seconds?: number }
 export function StudioCreative(
   props: Props & { seed?: { seq: number; prompt: string; history?: boolean } },
 ) {
   const { auth, view, cap, selected, onRefresh, seed } = props
   const [kind, setKind] = useState<Tool>('voice')
-  const [text, setText] = useState('')
-  const [style, setStyle] = useState('')
-  const [voice, setVoice] = useState('Kore')
+  const [drafts, setDrafts] = useState<Partial<Record<Tool, ToolDraft>>>({})
+  const { text = '', style = '', voice = 'Kore', seconds = 5 } = drafts[kind] ?? {}
+  const updateDraft = (patch: ToolDraft) => {
+    setDrafts((prev) => ({ ...prev, [kind]: { ...prev[kind], ...patch } }))
+  }
   const [voice2, setVoice2] = useState('Puck')
   const [edgeVoice, setEdge] = useState(edge[0]!)
   const [sound, setSound] = useState('rain')
-  const [seconds, setSeconds] = useState(5)
   const [scale, setScale] = useState('1080p')
   const [sourceId, setSource] = useState('')
   const [lyrics, setLyrics] = useState('')
@@ -227,12 +230,21 @@ export function StudioCreative(
   useEffect(() => {
     setShot(selectedId)
   }, [selectedId])
+  const hasPrompt = kind !== 'upscale' && kind !== 'captions' && kind !== 'ambient'
+  const maxLength = kind === 'sfx' ? 400 : 2000
+  const directorPrompt = seed?.history ? '' : (seed?.prompt.trim() ?? '')
+  const lastSeed = useRef<number | null>(null)
   useEffect(() => {
-    if (seed) {
-      if (!seed.history) setText(seed.prompt)
-      setHistory(!!seed.history)
-    }
-  }, [seed])
+    // A director action targets only the tool open at that moment, not every tab visited later.
+    if (!seed || lastSeed.current === seed.seq) return
+    lastSeed.current = seed.seq
+    setHistory(!!seed.history)
+    if (!hasPrompt || !directorPrompt || directorPrompt.length > maxLength) return
+    setDrafts((prev) =>
+      prev[kind]?.text ? prev : { ...prev, [kind]: { ...prev[kind], text: directorPrompt } },
+    )
+  }, [seed, kind, hasPrompt, directorPrompt, maxLength])
+  const quoted = text ? `${text}\n${directorPrompt}` : directorPrompt
   const results = view.assets.filter(isCreative).reverse()
   const video = kind === 'upscale'
   const src = video || kind === 'captions'
@@ -431,7 +443,7 @@ export function StudioCreative(
               )}
             </>
           )}
-          {!src && kind !== 'ambient' && (
+          {hasPrompt && (
             <label>
               {kind === 'music'
                 ? '曲风、乐器与情绪'
@@ -443,8 +455,8 @@ export function StudioCreative(
               <textarea
                 value={text}
                 rows={4}
-                maxLength={kind === 'sfx' ? 400 : 2000}
-                onChange={(e) => setText(e.target.value)}
+                maxLength={maxLength}
+                onChange={(e) => updateDraft({ text: e.target.value })}
                 placeholder={
                   kind === 'dialogue'
                     ? 'A: 你听到了吗？\nB: 雨停了。'
@@ -455,6 +467,17 @@ export function StudioCreative(
               />
             </label>
           )}
+          {hasPrompt && directorPrompt && !text.includes(directorPrompt) && (
+            <button
+              type="button"
+              className="st-btn st-btn-sm"
+              disabled={quoted.length > maxLength}
+              title={quoted.length > maxLength ? '引用后将超过字数上限' : directorPrompt}
+              onClick={() => updateDraft({ text: quoted })}
+            >
+              引用导演指令
+            </button>
+          )}
           {(kind === 'voice' || kind === 'dialogue' || kind === 'edge') && (
             <>
               <div className="flex gap-2">
@@ -462,7 +485,10 @@ export function StudioCreative(
                   {kind === 'dialogue' ? '角色 A' : '音色'}
                   <select
                     value={kind === 'edge' ? edgeVoice : voice}
-                    onChange={(e) => (kind === 'edge' ? setEdge : setVoice)(e.target.value)}
+                    onChange={(e) => {
+                      if (kind === 'edge') setEdge(e.target.value)
+                      else updateDraft({ voice: e.target.value })
+                    }}
                   >
                     {(kind === 'edge' ? edge : voices).map((v) => (
                       <option key={v}>{v}</option>
@@ -487,7 +513,7 @@ export function StudioCreative(
                     value={style}
                     maxLength={120}
                     placeholder="温暖沉静，句尾略停顿"
-                    onChange={(e) => setStyle(e.target.value)}
+                    onChange={(e) => updateDraft({ style: e.target.value })}
                   />
                 </label>
               )}
@@ -549,7 +575,7 @@ export function StudioCreative(
                 min="1"
                 max="15"
                 value={seconds}
-                onChange={(e) => setSeconds(Number(e.target.value))}
+                onChange={(e) => updateDraft({ seconds: Number(e.target.value) })}
               />
             </label>
           )}

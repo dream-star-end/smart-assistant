@@ -1,0 +1,140 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ComponentProps } from 'react'
+import { afterEach, expect, test, vi } from 'vitest'
+import { createMemoryAuthSession } from '../../lib/authSession'
+import { StudioCreative } from './StudioCreative'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function fixture(): ComponentProps<typeof StudioCreative> {
+  return {
+    auth: createMemoryAuthSession(vi.fn(), 'test'),
+    cap: { engine: true, edge: true, upscale: true, sfx: true },
+    view: {
+      project: {
+        id: 'qa',
+        title: '雨天',
+        brief: '',
+        status: 'running',
+        autonomy: 'confirm',
+        aspect: '16:9',
+        fps: 24,
+        targetSec: 30,
+        budgetCredits: '500',
+        spentCredits: '0',
+        reservedCredits: '0',
+        settings: {},
+        rev: 1,
+        createdAt: '',
+        updatedAt: '',
+      },
+      shots: [],
+      lines: [],
+      events: [],
+      assets: [],
+      takes: [],
+    },
+    selected: [],
+    onRefresh: vi.fn(),
+    onLocate: vi.fn(),
+  }
+}
+
+const button = (name: string | RegExp) => screen.getByRole('button', { name })
+const open = (name: string | RegExp) => fireEvent.click(button(name))
+const prompt = () =>
+  screen.getByRole('textbox', { name: /对白脚本|曲风、乐器与情绪|朗读文本|音效描述/ })
+const change = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } })
+const lines = 'A: 是雨吗？\nB: 是的。'
+
+test('QA-01: dialogue and music survive round trips; each confirmed request only sends its own draft', async () => {
+  const bodies: Array<{ job: unknown; requestId: string; confirmed: boolean }> = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'STUDIO_TOOL_OFF' } }, { status: 503 })
+  })
+  render(<StudioCreative {...fixture()} />)
+  open('双人对白')
+  change(prompt(), lines)
+  open('原创音乐')
+  expect(prompt()).toHaveValue('')
+  expect(button(/确认生成/)).toBeDisabled()
+  change(prompt(), '  弦乐，舒缓  ')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[0]).toMatchObject({
+    confirmed: true,
+    job: { kind: 'music', prompt: '弦乐，舒缓', instrumental: true },
+  })
+  open('双人对白')
+  expect(prompt()).toHaveValue(lines)
+  open('原创音乐')
+  expect(prompt()).toHaveValue('  弦乐，舒缓  ')
+  open(/确认生成/)
+  await waitFor(() => expect(bodies).toHaveLength(2))
+  expect(bodies[1]).toEqual(bodies[0])
+  await screen.findByRole('alert')
+  open('双人对白')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[2]).toMatchObject({ confirmed: true, job: { kind: 'dialogue', prompt: lines } })
+})
+
+test('each text, speech and sound tool retains its own inputs', () => {
+  render(<StudioCreative {...fixture()} />)
+  change(prompt(), '独白')
+  change(screen.getByLabelText(/语气/), '低声')
+  change(screen.getByLabelText('音色'), 'Puck')
+  open('双人对白')
+  expect(prompt()).toHaveValue('')
+  expect(screen.getByLabelText(/语气/)).toHaveValue('')
+  expect(screen.getByLabelText('角色 A')).toHaveValue('Kore')
+  change(prompt(), lines)
+  open('Edge 朗读')
+  expect(prompt()).toHaveValue('')
+  change(prompt(), '预告片')
+  open('AI 音效')
+  expect(prompt()).toHaveValue('')
+  change(prompt(), '风铃')
+  change(screen.getByRole('slider'), '9')
+  open('环境音')
+  expect(screen.getByRole('slider')).toHaveValue('5')
+  open('AI 音效')
+  expect(screen.getByRole('slider')).toHaveValue('9')
+  expect(prompt()).toHaveValue('风铃')
+  open('Edge 朗读')
+  expect(prompt()).toHaveValue('预告片')
+  open('单人配音')
+  expect(prompt()).toHaveValue('独白')
+  expect(screen.getByLabelText(/语气/)).toHaveValue('低声')
+  expect(screen.getByLabelText('音色')).toHaveValue('Puck')
+})
+
+test('a director seed fills the active blank draft once, never overwrites edits or replays on tool switch', () => {
+  const props = fixture()
+  const { rerender } = render(<StudioCreative {...props} seed={{ seq: 1, prompt: '晨雾' }} />)
+  expect(prompt()).toHaveValue('晨雾')
+  change(prompt(), '我的独白')
+  open('原创音乐')
+  expect(prompt()).toHaveValue('')
+  rerender(<StudioCreative {...props} seed={{ seq: 1, prompt: '晨雾' }} />)
+  expect(prompt()).toHaveValue('')
+  rerender(<StudioCreative {...props} seed={{ seq: 2, prompt: '钢琴' }} />)
+  expect(prompt()).toHaveValue('钢琴')
+  change(prompt(), '弦乐')
+  rerender(<StudioCreative {...props} seed={{ seq: 3, prompt: '' }} />)
+  expect(prompt()).toHaveValue('弦乐')
+  rerender(<StudioCreative {...props} seed={{ seq: 4, prompt: '轻柔' }} />)
+  expect(prompt()).toHaveValue('弦乐')
+  open('引用导演指令')
+  expect(prompt()).toHaveValue('弦乐\n轻柔')
+  rerender(<StudioCreative {...props} seed={{ seq: 5, prompt: '', history: true }} />)
+  open(/新建创作/)
+  expect(prompt()).toHaveValue('弦乐\n轻柔')
+  open('单人配音')
+  expect(prompt()).toHaveValue('我的独白')
+})
