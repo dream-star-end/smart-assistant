@@ -11100,6 +11100,35 @@
           "assertion": "OCV5-1254: active socket flip and slow idle release admit the same swarm lane exactly once"
         }
       ]
+    },
+    {
+      "id": "INC-20261213-REMOTE-TOOL-HANDOFF",
+      "occurredAt": "2026-12-13",
+      "severity": "P1",
+      "symptom": "切槽后旧工具进程清理与停止凭证落盘超过 4 秒，换代请求被拒；普通对话与蜂群往返时误把驱动能力覆盖当成本代工具目录兼容，触发 REMOTE_CATALOG_DRIFT_ON_LANE。等待同一进程的有效停止凭证，派发前按实际工具模式安全换代，保护预留和在跑轮次。",
+      "rootFixCommit": "da714824",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/remoteToolHostPool.test.ts",
+          "assertion": "OCV5-1264: slow supervisor exit joins one verified close without reopening tools"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/remotePoolLaneReliability.test.ts",
+          "assertion": "OCV5-1264: solo and swarm switch generations before dispatch while busy lanes stay fenced"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1264: slow supervisor exit joins one verified close without reopening tools"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1264: solo and swarm switch generations before dispatch while busy lanes stay fenced"
+        }
+      ]
     }
   ]
 }
