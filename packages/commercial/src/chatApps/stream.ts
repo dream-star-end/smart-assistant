@@ -1,0 +1,220 @@
+import { randomUUID } from 'node:crypto'
+import { WebSocket, type RawData } from 'ws'
+import { InvalidBot, post, type Channel } from './protocol.js'
+
+type Stream = {
+  open?: (ws: WebSocket) => void
+  message: (ws: WebSocket, frame: RawData) => void
+  beat?: (ws: WebSocket) => void
+  cleanup?: () => void
+}
+export async function stream(
+  c: Channel,
+  url: URL,
+  domain: string,
+  make: (online: () => void) => Stream,
+) {
+  if (c.signal.aborted) return
+  if (
+    url.protocol !== 'wss:' ||
+    !url.hostname.endsWith('.' + domain) ||
+    url.username ||
+    url.password
+  )
+    throw new InvalidBot()
+  await new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(url, {
+      handshakeTimeout: 12000,
+      maxPayload: 1024 * 1024,
+      perMessageDeflate: false,
+    })
+    let alive = true,
+      ended = false
+    const opened = setTimeout(() => finish(), 20000)
+    const handler = make(() => {
+      if (!ended) {
+        clearTimeout(opened)
+        c.state('online')
+      }
+    })
+    const timer = setInterval(() => {
+      if (!alive || ws.readyState !== WebSocket.OPEN) return finish()
+      alive = false
+      try {
+        ws.ping()
+        handler.beat?.(ws)
+      } catch {
+        finish()
+      }
+    }, 25000)
+    function abort() {
+      finish()
+    }
+    function finish(e?: unknown) {
+      if (ended) return
+      ended = true
+      clearTimeout(opened)
+      clearInterval(timer)
+      c.signal.removeEventListener('abort', abort)
+      handler.cleanup?.()
+      ws.terminate()
+      if (e instanceof InvalidBot) reject(e)
+      else resolve()
+    }
+    c.signal.addEventListener('abort', abort, { once: true })
+    ws.on('pong', () => {
+      alive = true
+    })
+    ws.on('open', () => {
+      try {
+        handler.open?.(ws)
+      } catch (e) {
+        finish(e)
+      }
+    })
+    ws.on('message', (data) => {
+      if (ended) return
+      alive = true
+      try {
+        handler.message(ws, data)
+      } catch (e) {
+        finish(e)
+      }
+    })
+    ws.on('close', () => finish())
+    ws.on('error', () => finish())
+  })
+}
+
+export async function wecom(c: Channel, connect = stream) {
+  await connect(c, new URL('wss://openws.work.weixin.qq.com'), 'work.weixin.qq.com', (online) => {
+    const auth = randomUUID()
+    const pending = new Map<string, (ok: boolean) => void>()
+    const frame = (cmd: string, body: object, req_id: string = randomUUID()) =>
+      JSON.stringify({ cmd, headers: { req_id }, body })
+    function send(ws: WebSocket, chatid: string, group: boolean, text: string) {
+      return new Promise<void>((resolve, reject) => {
+        if (ws.readyState !== WebSocket.OPEN) return reject(new Error('closed'))
+        const key = randomUUID()
+        const timer = setTimeout(() => done(false), 10000)
+        function done(ok: boolean) {
+          clearTimeout(timer)
+          pending.delete(key)
+          if (ok) resolve()
+          else reject(new Error('send failed'))
+        }
+        pending.set(key, done)
+        ws.send(
+          frame(
+            'aibot_send_msg',
+            { chatid, chat_type: group ? 2 : 1, msgtype: 'markdown', markdown: { content: text } },
+            key,
+          ),
+        )
+      })
+    }
+    return {
+      open: (ws) =>
+        ws.send(frame('aibot_subscribe', { bot_id: c.bot.id, secret: c.bot.secret }, auth)),
+      beat: (ws) => ws.send(frame('ping', {})),
+      cleanup: () => {
+        for (const done of pending.values()) done(false)
+      },
+      message(ws, data) {
+        const r = JSON.parse(data.toString()),
+          b = r.body,
+          id = r.headers?.req_id
+        if (!id) return
+        if (id === auth) {
+          if ((r.errcode ?? b?.errcode) !== 0) throw new InvalidBot()
+          c.notify(async (text) => {
+            if (!c.bot.sender) throw new Error('missing DM')
+            await send(ws, c.bot.sender, false, text)
+          })
+          return online()
+        }
+        if (pending.has(id)) return pending.get(id)!((r.errcode ?? b?.errcode) === 0)
+        if (
+          r.cmd !== 'aibot_msg_callback' ||
+          !b?.from?.userid ||
+          !['single', 'group'].includes(b.chattype)
+        )
+          return
+        const group = b.chattype === 'group'
+        const chatid = b.chatid || (!group ? b.from.userid : null)
+        if (!chatid) return
+        void c.deliver({
+          id: b.msgid,
+          sender: b.from.userid,
+          text: b.text?.content ?? '',
+          group: group ? chatid : undefined,
+          reply: (text) => send(ws, chatid, group, text),
+        })
+      },
+    }
+  })
+}
+
+const topic = '/v1.0/im/bot/messages/get'
+export function dingDestination(hook: string) {
+  const dest = new URL(hook)
+  if (
+    dest.origin !== 'https://oapi.dingtalk.com' ||
+    dest.pathname !== '/robot/sendBySession' ||
+    dest.username ||
+    dest.password
+  )
+    throw new Error('bad DM URL')
+  return dest.href
+}
+async function dingSend(hook: string, text: string) {
+  const a = await post(dingDestination(hook), { msgtype: 'text', text: { content: text } })
+  if (a.errcode !== 0) throw new Error('send failed')
+}
+export async function dingtalk(c: Channel, connect = stream) {
+  const r = await post('https://api.dingtalk.com/v1.0/gateway/connections/open', {
+    clientId: c.bot.id,
+    clientSecret: c.bot.secret,
+    ua: 'Clarvy/1.0',
+    subscriptions: [{ type: 'CALLBACK', topic }],
+  })
+  if (!r.ticket || !r.endpoint) throw new InvalidBot()
+  const url = new URL(r.endpoint)
+  url.searchParams.set('ticket', r.ticket)
+  await connect(c, url, 'dingtalk.com', (online) => ({
+    open: () =>
+      c.notify(async (text) => {
+        if (!c.bot.dmToken) throw new Error('missing DM')
+        await dingSend(c.bot.dmToken, text)
+      }),
+    message(ws, data) {
+      const m = JSON.parse(data.toString())
+      if (m.type === 'SYSTEM' && ['CONNECTED', 'REGISTERED'].includes(m.headers?.topic))
+        return online()
+      if (m.type === 'SYSTEM' && m.headers?.topic === 'disconnect') return ws.close()
+      if (!m.headers?.messageId) return
+      ws.send(
+        JSON.stringify({
+          code: 200,
+          headers: m.headers,
+          message: 'OK',
+          data: m.type === 'SYSTEM' ? m.data : '{}',
+        }),
+      )
+      if (m.type !== 'CALLBACK' || m.headers.topic !== topic) return
+      const b = JSON.parse(m.data)
+      if (!['1', '2'].includes(b.conversationType) || !b.senderId || !b.sessionWebhook) return
+      const group = b.conversationType === '2'
+      if (group && (!b.isInAtList || !b.conversationId)) return
+      const dest = dingDestination(b.sessionWebhook)
+      void c.deliver({
+        id: b.msgId,
+        sender: b.senderId,
+        text: b.text?.content ?? '',
+        group: group ? b.conversationId : undefined,
+        dmToken: group ? undefined : dest,
+        reply: (text) => dingSend(dest, text),
+      })
+    },
+  }))
+}

@@ -26,6 +26,7 @@ import {
   handlePutSessionGithubSelection,
 } from '../../githubApi.js'
 import { dispatchGoalRoute } from '../../goalRoutes.js'
+import { handleChatApps } from '../../chatApps.js'
 import { handleReleaseNotices } from '../../releaseNotices.js'
 import { handleModelSwitchCost } from '../../modelSwitchCost.js'
 import {
@@ -81,6 +82,8 @@ export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreH
       pathPrefix: '/api/me/system-actions/',
       handler: dispatchSystemActionsBrowserRoute,
     },
+    { method: 'GET', path: '/api/me/chat-apps', handler: handleChatApps },
+    { method: 'POST', path: '/api/me/chat-apps', handler: handleChatApps },
     // User preferences & QQ binding
     { method: 'GET', path: '/api/me/preferences', handler: core.handleGetMyPreferences },
     { method: 'PATCH', path: '/api/me/preferences', handler: core.handlePatchMyPreferences },

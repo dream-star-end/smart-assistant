@@ -47,6 +47,7 @@ import { cn } from "../lib/utils";
 import { AccountTab } from "./settings/AccountTab";
 import { ApiAccessTab } from "./settings/ApiAccessTab";
 import { FeedbackTab } from "./settings/FeedbackTab";
+import { QqBindingCard } from "./settings/QqBindingCard";
 import { BuiltinHotkeysTable, PreferencesTab } from "./settings/PreferencesTab";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { UsageTab, type UsageView } from "./settings/UsageTab";
@@ -319,7 +320,7 @@ const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     anchorId: "settings-pref-notify",
     label: "通知提醒",
     sectionLabel: "通用",
-    keywords: ["通知", "提醒", "桌面通知", "邮件通知", "qq", "notify"],
+    keywords: ["通知", "提醒", "桌面通知", "邮件通知", "notify"],
   },
   {
     id: "sub-pref-hotkeys",
@@ -1352,6 +1353,7 @@ function SettingsPanel({
   }
 
   if (section === "preferences") {
+    const cfg = getCachedPublicConfig();
     return (
       <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.preferences.id}>
         {prefsLoading || !prefs ? (
@@ -1381,16 +1383,22 @@ function SettingsPanel({
             )}
           </div>
         ) : (
-          <PreferencesTab
-            activeSessionId={activeSessionId}
-            privacySupport={privacySupport}
-            autoDreamFeature={autoDreamFeature}
-            auth={auth}
-            prefs={prefs}
-            theme={theme}
-            onSetTheme={onSetTheme}
-            onPatch={onPatch}
-          />
+          <>
+            <PreferencesTab
+              activeSessionId={activeSessionId}
+              privacySupport={privacySupport}
+              autoDreamFeature={autoDreamFeature}
+              auth={auth}
+              prefs={prefs}
+              theme={theme}
+              onSetTheme={onSetTheme}
+              onPatch={onPatch}
+            />
+            {/* Compatibility only for editions without a Chat Apps entry. */}
+            {cfg && !cfg.featureChatApps && (
+              <QqBindingCard auth={auth} prefs={prefs} onPatch={onPatch} />
+            )}
+          </>
         )}
       </div>
     );

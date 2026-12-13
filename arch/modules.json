@@ -242,6 +242,7 @@
    "layer": "L2",
    "match": [
     "packages/commercial/src/wechat/**",
+    "packages/commercial/src/chatApps/**",
     "packages/commercial/src/qqbot/**"
    ],
    "scope": [

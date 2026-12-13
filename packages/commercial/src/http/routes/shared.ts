@@ -129,6 +129,7 @@ export interface CommercialHttpDeps {
   directContainerPreview?: DirectContainerPreviewService;
   changelogPath?: string;
   isSelfhostV5?: boolean;
+  chatApps?: import("../../chatApps/hub.js").ChatHub;
   pluginRuntime?: PluginRuntimeFacade;
   knowledgePlanetSetup?: KnowledgePlanetSetupManager;
   weiboSetup?: WeiboSetupManager;

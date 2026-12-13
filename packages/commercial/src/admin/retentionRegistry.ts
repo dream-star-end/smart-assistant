@@ -280,6 +280,9 @@ export const DURABLE_TABLES: readonly string[] = [
   "cursor_external_usage_audit",
   "inbox_message_audience_snapshots",
   "ocr_jobs",
+  // 每个用户每个平台至多一行。已配对绑定保留至主动断开或用户删除（FK CASCADE）；
+  // 未配对的临时凭证由 ChatStore.expire 清除，过期后立即不可使用。
+  "personal_chat_apps",
   "project_assets",
   "provider_quota_blocks",
   "qq_bind_attempts",

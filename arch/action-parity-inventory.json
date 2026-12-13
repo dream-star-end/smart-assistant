@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 562,
+    "totalEntries": 564,
     "bySurface": {
-      "http_commercial": 366,
+      "http_commercial": 368,
       "http_org": 40,
       "system_operation": 52,
       "gateway_bridge": 104
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 85,
       "partial": 73,
-      "manual_l3": 60,
+      "manual_l3": 62,
       "exempt_internal": 12,
       "unresolved": 332
     },
@@ -19,11 +19,11 @@
       "readable": 80,
       "direct_writable": 22,
       "confirm_required": 23,
-      "manual_only": 93,
+      "manual_only": 95,
       "exempt": 12,
       "unverified": 332
     },
-    "criticalDomainCount": 119,
+    "criticalDomainCount": 121,
     "linkedOperationCount": 87
   },
   "entries": [
@@ -4199,6 +4199,21 @@
       "targetMilestone": "P1"
     },
     {
+      "actionKey": "http_commercial:GET:/api/me/chat-apps",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/me/chat-apps",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleChatApps",
+      "authoritativePolicyId": "policy.selfhost.chat_apps.owner.pairing_read",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "workspace-core",
+      "targetMilestone": "P3"
+    },
+    {
       "actionKey": "http_commercial:GET:/api/me/github",
       "sourceSurface": "http_commercial",
       "method": "GET",
@@ -6646,6 +6661,21 @@
       "criticalDomain": false,
       "owner": "workspace-core",
       "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/me/chat-apps",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/me/chat-apps",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleChatApps",
+      "authoritativePolicyId": "policy.selfhost.chat_apps.owner.manage",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "workspace-core",
+      "targetMilestone": "P3"
     },
     {
       "actionKey": "http_commercial:POST:/api/me/content-appeals",

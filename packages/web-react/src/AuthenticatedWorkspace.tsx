@@ -72,6 +72,7 @@ import {
   ToolCardActionsContext,
 } from "./components/tool/context";
 import { Sheet, TooltipProvider, useConfirm, usePrompt, useToast } from "./components/ui";
+import { LazyBoundary } from "./components/ChunkErrorBoundary";
 import { createRetryableLazy } from "./components/ui/retryableLazy";
 import type { ChatError } from "./components/ErrorBanner";
 import { useAgentGate } from "./hooks/useAgentGate";
@@ -173,6 +174,7 @@ registerUiToMarkdownLoader(() =>
 
 const EMPTY_WS_MESSAGES: ChatMessage[] = [];
 
+const ChatAppsDialog = createRetryableLazy(() => import("./components/settings/ChatAppsDialog"));
 const DemoMessageStream = createRetryableLazy(() =>
   import("./components/Message").then(({ AssistantMessage, UserMessage }) => ({
     default: ({ messages, busy, streamText, toolCards, onRegenerate }: {
@@ -253,6 +255,7 @@ export function AuthenticatedWorkspace({
   const composerPrefs = useLocalComposerPrefs();
   const [agent, setAgent] = useState(DEFAULT_AGENT);
   const [activeExpertTeam, setActiveExpertTeam] = useState<ExpertTeamPreset | null>(null);
+  const [chatAppsOwner, setChatAppsOwner] = useState<string | null>(null);
   const [myAgents, setMyAgents] = useState<Agent[]>([DEFAULT_AGENT]);
   const [chatError, setChatError] = useState<ChatError | null>(null);
   const updateBannerVisible = useSyncExternalStore(appUpdate.subscribe, appUpdate.getBannerVisible);
@@ -1264,6 +1267,7 @@ export function AuthenticatedWorkspace({
   if (preWorkspace) return preWorkspace;
 
   const sidebarProps = buildAppSidebarProps({
+    openChatApps: effectivePublicCfg?.featureChatApps && user ? () => setChatAppsOwner(String(user.id)) : undefined,
     demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
     pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
     theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
@@ -1362,6 +1366,12 @@ export function AuthenticatedWorkspace({
     <ImageEditActionsContext.Provider value={composerSend.imageEditActions}>
     <ProjectScopeProvider auth={!demo && auth ? auth : null} chatProjects={projects} userId={user?.id}>
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
+      {!demo && auth && user && chatAppsOwner === String(user.id) && effectivePublicCfg?.featureChatApps && (
+        <LazyBoundary fallback={null}>
+          <ChatAppsDialog key={chatAppsOwner + ":" + auth.snapshot().epoch} auth={auth} agents={myAgents} model={catalog.modelId}
+            onClose={() => setChatAppsOwner(null)} />
+        </LazyBoundary>
+      )}
       {!assistantMode && !overlays.collapsed && (
         <div className="hidden md:contents">
           <Sidebar

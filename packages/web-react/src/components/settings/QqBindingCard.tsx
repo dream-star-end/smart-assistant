@@ -11,13 +11,19 @@ export function QqBindingCard({
   auth,
   prefs,
   onPatch,
+  initialStatus,
+  onBindingChange,
 }: {
+  initialStatus?: QqBindingStatus
+  onBindingChange?: (status: QqBindingStatus) => void
   auth: AuthSession
   prefs: PrefsView
   onPatch: (patch: Record<string, unknown>) => Promise<void>
 }) {
-  const [status, setStatus] = useState<QqBindingStatus | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [status, setStatus] = useState<QqBindingStatus | null>(initialStatus ?? null)
+  const [loading, setLoading] = useState(!initialStatus)
+  const [saving, setSaving] = useState(false)
+  const epoch = auth.snapshot().epoch
   const [reloadTick, setReloadTick] = useState(0)
   const [binding, setBinding] = useState<QqBindingStart | null>(null)
   const [busy, setBusy] = useState(false)
@@ -31,12 +37,18 @@ export function QqBindingCard({
 
   const refresh = useCallback(async () => {
     const next = await api.getQqBinding(auth)
+    if (auth.snapshot().epoch !== epoch) return next
     setStatus(next)
     if (next.bound) setBinding(null)
+    if (next.bound !== initialStatus?.bound) onBindingChange?.(next)
     return next
-  }, [auth])
+  }, [auth, epoch, onBindingChange, initialStatus?.bound])
 
   useEffect(() => {
+    if (initialStatus && !reloadTick) {
+      setStatus(initialStatus)
+      return
+    }
     let alive = true
     setLoading(true)
     setError(null)
@@ -50,7 +62,7 @@ export function QqBindingCard({
     return () => {
       alive = false
     }
-  }, [refresh, reloadTick])
+  }, [refresh, reloadTick, initialStatus])
 
   useEffect(() => {
     if (!binding) return
@@ -96,6 +108,19 @@ export function QqBindingCard({
     }
   }
 
+  async function savePush(checked: boolean) {
+    if (saving || auth.snapshot().epoch !== epoch) return
+    setSaving(true)
+    setError(null)
+    try {
+      await onPatch({ qq_proactive_push: checked })
+    } catch (err) {
+      setError(apiErrorMessage(err, '未能更新提醒设置，请重试。'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function unbind() {
     const ok = await confirmDialog({
       title: '解绑 QQ？',
@@ -103,7 +128,7 @@ export function QqBindingCard({
       confirmText: '解绑',
       danger: true,
     })
-    if (!ok) return
+    if (!ok || auth.snapshot().epoch !== epoch) return
     setBusy(true)
     setError(null)
     try {
@@ -146,6 +171,7 @@ export function QqBindingCard({
     )
   }
 
+  if (!status.available && !status.bound) return null
   return (
     <div className="oc-surface-card overflow-hidden rounded-xl">
       {confirmDialogEl}
@@ -155,7 +181,7 @@ export function QqBindingCard({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-section font-semibold text-fg">QQ 对话与通知</span>
+            <span className="text-section font-semibold text-fg">平台机器人</span>
             {status.bound && (
               <Badge tone="success" size="sm">
                 已绑定
@@ -163,7 +189,9 @@ export function QqBindingCard({
             )}
           </div>
           <p className="mt-0.5 text-meta leading-relaxed text-muted">
-            使用平台统一 QQ Bot，无需创建机器人。绑定后可直接聊天，也能接收定时任务和提醒。
+            {status.available
+              ? '无需创建机器人，绑定后即可聊天并接收定时任务和提醒。'
+              : '平台机器人暂时离线。原绑定已保留，可在这里解绑。'}
           </p>
         </div>
       </div>
@@ -174,11 +202,7 @@ export function QqBindingCard({
         </div>
       )}
 
-      {!status.available ? (
-        <div className="border-t border-border px-4 py-3 text-meta text-faint">
-          QQ Bot 尚未完成平台配置，配置完成后这里会自动开放。
-        </div>
-      ) : status.bound ? (
+      {status.bound ? (
         <div className="border-t border-border px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -193,7 +217,8 @@ export function QqBindingCard({
               aria-labelledby={pushLabelId}
               aria-describedby={pushHintId}
               checked={prefs.qq_proactive_push !== false}
-              onCheckedChange={(checked) => void onPatch({ qq_proactive_push: checked })}
+              disabled={saving || busy || !status.available}
+              onCheckedChange={(checked) => void savePush(checked)}
             />
           </div>
           <div className="oc-surface-recessed mt-3 flex items-center justify-between gap-3 rounded-lg px-3 py-2">
@@ -207,7 +232,7 @@ export function QqBindingCard({
         </div>
       ) : binding ? (
         <div className="border-t border-border px-4 py-4">
-          <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
+          <div className="grid gap-4">
             {qr && (
               <div className="oc-surface-card mx-auto overflow-hidden rounded-xl bg-white p-2">
                 <img src={qr} alt="QQ Bot 入口二维码" className="size-[204px]" />

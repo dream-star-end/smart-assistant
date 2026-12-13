@@ -81,6 +81,7 @@ export type CodexRouteDecision =
   | CodexRouteUnavailable;
 
 export interface UserChatBridgeDeps {
+  onTaskFinal?: (uid: string, peer: string, message: string) => void;
   cc5BackendSelector?: (input: {
     uid: number;
     containerId: number;
@@ -301,6 +302,7 @@ export interface UserChatBridgeDeps {
 }
 
 export interface UserChatBridgeHandler {
+  pairedTurn?(turn: import("./pairedTurn.js").PairedTurn): Promise<string>;
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
   shutdown(reason?: string): Promise<void>;
   registry: ConnectionRegistry;

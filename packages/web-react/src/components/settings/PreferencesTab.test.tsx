@@ -8,8 +8,6 @@ import type { PrefsView } from '../../lib/modelPreferences'
 import type { AuthSession } from '../../lib/types'
 import { BuiltinHotkeysTable, PreferencesTab } from './PreferencesTab'
 
-vi.mock('./QqBindingCard', () => ({ QqBindingCard: () => null }))
-
 const auth: AuthSession = createMemoryAuthSession(() => {}, 'tok')
 
 afterEach(() => {
@@ -169,7 +167,8 @@ describe('BuiltinHotkeysTable · 快捷键只读表', () => {
 })
 
 describe('PreferencesTab · 通知分区', () => {
-  test('不渲染 Telegram 开关(用户侧无绑定通道),邮件通知带说明', async () => {
+  test('通用通知仅保留桌面与邮件，不加载 QQ 绑定，也不渲染 Telegram', async () => {
+    const qq = vi.spyOn(api, 'getQqBinding').mockResolvedValue({available:true,bound:true})
     vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
     render(
       <PreferencesTab
@@ -183,6 +182,9 @@ describe('PreferencesTab · 通知分区', () => {
     expect(await screen.findByText('邮件通知')).toBeInTheDocument()
     expect(screen.getByText(/发送到账号邮箱/)).toBeInTheDocument()
     expect(screen.queryByText('Telegram 通知')).not.toBeInTheDocument()
+    expect(screen.getByText('桌面通知')).toBeInTheDocument()
+    expect(qq).not.toHaveBeenCalled()
+    expect(screen.queryByText(/QQ/)).not.toBeInTheDocument()
   })
 
   test('模型列表返回体缺 models 时退化为空列表而不崩', async () => {

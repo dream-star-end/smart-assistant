@@ -46,6 +46,7 @@ export type AppSidebarPropsInput = {
   pluginsAlertCount?: number;
   mediaTasksAvailable: boolean | null;
   studioAvailable: boolean;
+  openChatApps?: () => void;
   /** 可选：GET /api/features 运行时能力开关（缺省读取动态快照 / 编译期默认值）。 */
   serverFeatures?: RuntimeCapabilityFlags | null;
   changelog?: { latestVersion?: string | null; hasUnread?: boolean };
@@ -248,6 +249,7 @@ function buildSidebarAccountProps(
       demo || input.mediaTasksAvailable === false
         ? undefined
         : closeMobileThen(() => overlays.setMediaTasksOpen(true)),
+    onOpenChatApps: !demo && user && input.openChatApps ? closeMobileThen(input.openChatApps) : undefined,
     onOpenStudio:
       !demo && input.studioAvailable
         ? closeMobileThen(() => window.location.assign("/studio"))

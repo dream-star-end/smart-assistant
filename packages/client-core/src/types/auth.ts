@@ -130,6 +130,7 @@ export type PublicConfig = {
   featureDeveloperApiPublic?: boolean;
   /** 极简个人助理模式前台入口开关（个人版默认 true；商业版默认 false，OC_ASSISTANT_MODE_ENABLED 可覆盖）。 */
   featureAssistantMode?: boolean;
+  featureChatApps?: boolean;
 };
 
 /**

@@ -832,6 +832,7 @@ export const api = {
       feature_delegate_inflight?: boolean;
       feature_developer_api_public?: boolean;
       feature_assistant_mode?: boolean;
+      feature_chat_apps?: boolean;
     }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => {
       const cfg: PublicConfig = {
         turnstileSiteKey: b.turnstile_site_key,
@@ -844,6 +845,7 @@ export const api = {
         featureDelegateInflight: b.feature_delegate_inflight === true,
         featureDeveloperApiPublic: b.feature_developer_api_public === true,
         featureAssistantMode: b.feature_assistant_mode === true,
+        ...(b.feature_chat_apps === true ? { featureChatApps: true } : {}),
         allowRegistration: b.allow_registration,
       };
       cachedPublicConfig = cfg;

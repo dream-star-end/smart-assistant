@@ -662,6 +662,22 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
     }
   }
 
+  // Pairing is browser-only: even the list can contain an unexpired private
+  // challenge. No system operation may read it or authorize external delivery.
+  if (pathValue === '/api/me/chat-apps' && (method === 'GET' || method === 'POST')) {
+    return {
+      operationIds: [],
+      authoritativePolicyId: isRead
+        ? 'policy.selfhost.chat_apps.owner.pairing_read'
+        : 'policy.selfhost.chat_apps.owner.manage',
+      coverageStatus: 'manual_l3',
+      businessCapability: 'manual_only',
+      criticalDomain: true,
+      owner: 'workspace-core',
+      targetMilestone: 'P3',
+    }
+  }
+
   // ── 4. Critical domain: User preferences ──
   if (pathValue === '/api/me/preferences') {
     return isRead

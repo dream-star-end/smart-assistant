@@ -40,7 +40,7 @@ import {
 } from '@openclaude/gateway'
 
 import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
-import { makeQqOutboundReceiver, QQ_OUTBOUND_PATH } from '../qqbot/receiver.js'
+import { makeQqOutboundReceiver, makeQqProactiveReceiver, QQ_OUTBOUND_PATH } from '../qqbot/receiver.js'
 import {
   makeOutboundReceiverHandler,
   WECHAT_OUTBOUND_PATH,
@@ -329,4 +329,33 @@ describe('出站 adapter × receiver schema 对称契约(#199)', () => {
         '修法:在 CHANNELS 里补一条(adapter + handler 工厂),让对称门覆盖到它。',
     )
   })
+})
+
+test('QQ reminders: authenticate before personal delivery; an inactive shared bot never queues or accepts a client-supplied uid', async () => {
+  const sent: string[][] = []
+  const receiver = makeQqProactiveReceiver({
+    pool: { query: () => { throw Error('no legacy access expected') } } as unknown as Pool,
+    identityRepo: makeIdentityRepo(),
+    personal: {
+      sharedEnabled: false,
+      send: async (uid, id, text) => { sent.push([uid,id,text]); return text === 'remind me' },
+    },
+  })
+  const data = { outboundId: 'reminder-123', text: 'remind me' }
+  const bad = makeRes()
+  await receiver(makeReq(data),bad.res,{...CTX,boundIp:'172.31.0.9'})
+  assert.equal(bad.res.statusCode,401)
+  assert.equal(errCodeOf(bad.rec), 'UNAUTHORIZED')
+  const spoof=makeRes()
+  await receiver(makeReq({...data,uid:'7'}),spoof.res,CTX)
+  assert.equal(spoof.res.statusCode,400)
+  assert.equal(errCodeOf(spoof.rec),'INVALID_BODY')
+  assert.equal(sent.length,0)
+  const ok=makeRes()
+  await receiver(makeReq(data),ok.res,CTX)
+  assert.equal(JSON.parse(ok.rec.body).outcome,'already_sent')
+  assert.deepEqual(sent,[['42',data.outboundId,data.text]])
+  const off=makeRes()
+  await receiver(makeReq({...data,text:'disabled'}),off.res,CTX)
+  assert.equal(JSON.parse(off.rec.body).outcome,'no_binding')
 })

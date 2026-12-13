@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, ChevronRight, Monitor, Moon, Sparkles, Sun } from "lucide-react";
+import { ArrowUpRight, BookOpen, ChevronRight, MessagesSquare, Monitor, Moon, Sparkles, Sun } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { Theme } from "../../hooks/useTheme";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
@@ -49,6 +49,7 @@ export type AccountMenuContentProps = {
   onOpenOrg?: () => void;
   orgName?: string | null;
   orgRole?: OrgRole | null;
+  onOpenChatApps?: () => void;
   onOpenStudio?: () => void;
   onOpenMediaTasks?: () => void;
   onOpenAccount?: () => void;
@@ -73,6 +74,7 @@ export function AccountMenuContent({
   onOpenOrg,
   orgName,
   orgRole,
+  onOpenChatApps,
   onOpenStudio,
   onOpenMediaTasks,
   onOpenAccount,
@@ -90,7 +92,7 @@ export function AccountMenuContent({
     settingsAction || onOpenTutorial || onOpenFeedback || onOpenChangelog,
   );
   const hasCreationGroup = Boolean(onOpenStudio || onOpenMediaTasks);
-  const hasAdminAccessGroup = Boolean(onOpenOrg || showAdmin);
+  const hasAdminAccessGroup = Boolean(onOpenOrg || showAdmin || onOpenChatApps);
   const hasBodyGroups = hasPersonalGroup || hasCreationGroup || hasAdminAccessGroup || Boolean(onLogout);
   const formattedChangelogVersion = formatChangelogVersion(changelogVersion);
 
@@ -342,6 +344,17 @@ export function AccountMenuContent({
         <DropdownMenuLabel className="px-2.5 py-1 text-caption font-medium text-faint">
           管理与接入
         </DropdownMenuLabel>
+      )}
+      {onOpenChatApps && (
+        <DropdownMenuItem data-product-control data-testid="account-menu-chat-apps"
+          onSelect={onOpenChatApps} style={nextStagger()}
+          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5">
+          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+            <MessagesSquare size={16} strokeWidth={1.65} />
+          </span>
+          <span className="flex-1 text-body font-medium text-fg">聊天应用</span>
+          <ChevronRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+        </DropdownMenuItem>
       )}
       {onOpenOrg && (
         <DropdownMenuItem

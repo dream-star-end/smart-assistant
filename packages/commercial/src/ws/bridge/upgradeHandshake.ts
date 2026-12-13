@@ -75,7 +75,7 @@ async function authenticateUpgrade(
 async function verifyUpgradeUserStatusAndMaintenance(
   ws: WebSocket,
   uid: bigint,
-  claims: AccessClaims,
+  claims: Pick<AccessClaims,"role">,
   shared: BridgeSharedState,
 ): Promise<{ ok: true; modelCheckerHandle: ModelCheckerHandle | null } | { ok: false }> {
   if (shared.deps.pgPool) {
@@ -189,7 +189,22 @@ async function runUpgradePipeline(
 ): Promise<void> {
   const auth = await authenticateUpgrade(ws, req, shared);
   if (!auth) return;
-  const { claims, uid } = auth;
+  return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState, detachEarlyHandlers, connId, clientTelemetry);
+}
+
+// Internal transports must establish a live binding before calling. Browser
+// upgrades always enter above through authenticateUpgrade; no wire shortcut.
+export async function attachAuthenticatedPeer(
+  ws: WebSocket,
+  shared: BridgeSharedState,
+  uid: bigint,
+  claims: Pick<AccessClaims,"role">,
+  pendingMessages: EarlyMessage[],
+  earlyState: { closed: { code: number; reason: Buffer } | null },
+  detachEarlyHandlers: () => void,
+  connId: string,
+  clientTelemetry: ClientTelemetryContext,
+): Promise<void> {
   const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared);
   if (!gate.ok) return;
   const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared);

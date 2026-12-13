@@ -17,7 +17,6 @@ import type { AuthSession, PublicModel } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { LONG_CONTEXT_CANCEL_TEXT, LONG_CONTEXT_CONFIRM_TEXT, LONG_CONTEXT_CONFIRM_TITLE, LongContextCostWarning } from '../LongContextCostWarning'
 import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm, useToast } from '../ui'
-import { QqBindingCard } from './QqBindingCard'
 import { EFFORT_OPTIONS } from './labels'
 import { AssistantPrivacyPreferences } from './AssistantPrivacyPreferences'
 
@@ -556,9 +555,6 @@ export function PreferencesTab({
       {/* 通知 */}
       <section id="settings-pref-notify" className="scroll-mt-4 py-5">
         <div className="mb-3 text-section font-semibold text-fg">通知</div>
-        <div className="mb-3">
-          <QqBindingCard auth={auth} prefs={prefs} onPatch={patch} />
-        </div>
         <div className="divide-y divide-border">
           <label className="flex items-center justify-between gap-4 py-3.5" data-testid="desktop-notify-pref">
             <span className="min-w-0">

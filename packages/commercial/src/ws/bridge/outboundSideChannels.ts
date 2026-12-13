@@ -337,5 +337,9 @@ export function observeOutboundSideChannels(
       }
     }
   }
-  return extractDurableStampedFrame(ctx, frameText, frame);
+  const stamped = extractDurableStampedFrame(ctx, frameText, frame);
+  if (stamped?.isFinal && stamped.sessionId && stamped.clientMessageId) {
+    ctx.shared.deps.onTaskFinal?.(ctx.uid.toString(), stamped.sessionId, stamped.clientMessageId);
+  }
+  return stamped;
 }

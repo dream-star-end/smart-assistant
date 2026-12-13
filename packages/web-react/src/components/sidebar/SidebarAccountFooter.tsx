@@ -38,6 +38,7 @@ function hasAnyAccountMenuItem(account: SidebarAccountProps): boolean {
   return Boolean(
     account.onOpenOrg ||
       account.showAdmin ||
+      account.onOpenChatApps ||
       account.onOpenMediaTasks ||
       account.onOpenStudio ||
       account.onOpenAccount ||
@@ -217,6 +218,7 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
                   onOpenOrg={account.onOpenOrg}
                   orgName={user?.org?.name ?? null}
                   orgRole={user?.org?.role ?? null}
+                  onOpenChatApps={account.onOpenChatApps}
                   onOpenStudio={account.onOpenStudio}
                   onOpenMediaTasks={account.onOpenMediaTasks}
                   onOpenAccount={account.onOpenAccount}
