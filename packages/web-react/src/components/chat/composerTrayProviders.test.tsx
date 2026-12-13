@@ -1,5 +1,6 @@
 import type { SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { ComposerTrayBar } from "./ComposerTrayBar";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AdvisorModelOption } from "../../lib/collaborationConfig";
 import { COMPOSER_TRAY_PRIORITY } from "./composerTray";
@@ -161,6 +162,34 @@ describe("buildSwarmTrayItem", () => {
     item?.action?.onClick();
     expect(onOpenSwarmBoard).toHaveBeenCalledTimes(1);
     expect(onExitSwarmMode).not.toHaveBeenCalled();
+  });
+
+  test("托盘按真实工作状态显示小队，故障不冒充执行，圆桌不换头像", () => {
+    const onOpenSwarmBoard = vi.fn();
+    const tray = (snapshot: Partial<SwarmSnapshot>) => {
+      const item = buildSwarmTrayItem({
+        swarmSupported: true, swarmMode: true, onOpenSwarmBoard,
+        latestSwarm: makeSwarmSnapshot(snapshot),
+      });
+      return <ComposerTrayBar items={item ? [item] : []} />;
+    };
+    const failed = { ...makeMember("author-gw", "working"), failed: true };
+    const idle = makeMember("coordinator", "waiting", "coordinator");
+    const view = render(tray({ members: [idle, failed, makeMember("research", "working"), makeMember("old", "killed")] }));
+    expect(view.getByText("1 人执行中")).toBeTruthy();
+    expect(view.container.querySelectorAll("[data-crew]")).toHaveLength(1);
+    expect(view.container.querySelector('[data-crew="scout"]')).toBeTruthy();
+    fireEvent.click(view.getByTestId("composer-tray-swarm-board-btn"));
+    expect(onOpenSwarmBoard).toHaveBeenCalledTimes(1);
+    view.rerender(tray({ members: [idle, failed] }));
+    expect(view.getByText("1 人异常")).toBeTruthy();
+    view.rerender(tray({ members: [idle] }));
+    expect(view.getByText("1 人待命")).toBeTruthy();
+    expect(view.container.querySelector('[data-crew="captain"]')).toBeTruthy();
+    view.rerender(tray({ members: [makeMember("author-fe", "stopped")] }));
+    expect(view.getByText("1 人已暂停")).toBeTruthy();
+    view.rerender(tray({ boardMode: "roundtable" }));
+    expect(view.container.querySelector("[data-crew]")).toBeNull();
   });
 
   test("falls back to swarm title or default text when starting without live members", () => {

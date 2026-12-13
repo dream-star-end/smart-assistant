@@ -32,6 +32,8 @@ export type ComposerTrayItem = {
   tone?: ComposerTrayTone;
   /** 可选前导图标 */
   icon?: ReactNode;
+  /** Multiple portraits fit the normal row; a folded stack still uses one compact icon. */
+  summary?: { leading: ReactNode; detail: string };
   /** 主标签（单行截断） */
   label: string;
   /** 可选副文案（如成员数、模式说明、目标状态） */

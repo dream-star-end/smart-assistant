@@ -1,6 +1,8 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { Loader2 } from "lucide-react";
 import type { AdvisorModelOption, CollabMode } from "../../lib/collaborationConfig";
+import { CrewAvatar, CrewStack } from "./ClarvyCrew";
+import { liveCrew, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import { SolarIcon } from "../ui/SolarIcons";
 import {
   COMPOSER_TRAY_PRIORITY,
@@ -60,7 +62,9 @@ function buildRunningSwarmTrayItem(
   onOpenSwarmBoard?: () => void,
 ): ComposerTrayItem {
   const isRoundtable = swarm.boardMode === "roundtable";
-  const liveMembers = swarm.members.filter((member) => member.status !== "killed").length;
+  const crew = isRoundtable ? null : liveCrew(swarm.members);
+  const liveMembers = crew?.live.length ?? swarm.members.filter((member) => member.status !== "killed").length;
+  const first = crew?.faces[0];
   const title = swarm.title?.trim();
   const detail = isRoundtable
     ? liveMembers > 0
@@ -73,7 +77,12 @@ function buildRunningSwarmTrayItem(
     id: isRoundtable ? "collab-mode" : "swarm-mode",
     priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE + 10,
     tone: "accent",
-    icon: <SolarIcon name={isRoundtable ? "team" : "swarm"} size={14} />,
+    icon: isRoundtable ? <SolarIcon name="team" size={14} />
+      : <CrewAvatar kind={first ? resolveStudioRoleMeta(first).desk : "captain"} size="mini" />,
+    summary: crew && first ? {
+      leading: <CrewStack members={crew.faces} />,
+      detail: crew.detail,
+    } : undefined,
     label: isRoundtable ? "圆桌讨论中" : "蜂群协作中",
     detail,
     action: onOpenSwarmBoard
@@ -103,7 +112,7 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
     id: "swarm-mode",
     priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
     tone: "accent",
-    icon: <SolarIcon name="swarm" size={14} />,
+    icon: <CrewAvatar kind="captain" size="mini" />,
     label: "蜂群模式",
     detail: "多成员并行协作",
     onDismiss: input.onExitSwarmMode,
@@ -135,7 +144,7 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       id: "swarm-mode",
       priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
       tone: "accent",
-      icon: <SolarIcon name="swarm" size={14} />,
+      icon: <CrewAvatar kind="captain" size="mini" />,
       label: "蜂群模式",
       detail: "多成员并行协作",
       onDismiss: input.onExitCollabMode ?? input.onExitSwarmMode,

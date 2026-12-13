@@ -16,8 +16,8 @@ import { RoundtableInlineCard } from "./RoundtableInlineCard";
 import { isRoundtableSnapshot } from "./roundtableUtils";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { StudioActivityFeed, StudioQuietFooter } from "./SwarmInlineStudioFeed";
+import { liveCrew, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import {
-  resolveStudioRoleMeta,
   StudioArchivedOrStandbyBar,
   StudioMemberSeatCard,
   type OpenBoardExtra,
@@ -55,8 +55,9 @@ function HeaderStatusSubline({
 
   if (active) {
     // A failed live seat can still carry a stale "working" or "waiting" status.
-    const working = counts.working - snapshot.members.filter((m) => m.failed && m.status === "working").length;
-    const waiting = counts.live - counts.failed - working;
+    const crew = liveCrew(snapshot.members);
+    const working = crew.working.length;
+    const waiting = crew.waiting.length;
     return (
       <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-faint tabular-nums">
         <span className="inline-flex items-center gap-1.5 font-medium text-warning">
@@ -209,8 +210,8 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
     }
     const maxVisible = showAllActive ? working.length : 3;
     return {
-      primaryMembers: [...liveMembers.filter((m) => m.failed), ...working.slice(0, maxVisible)],
-      demotedStandby: liveMembers.filter((m) => m.status !== "working" && !m.failed),
+      primaryMembers: [...liveMembers.filter((m) => m.failed || m.status === "stopped"), ...working.slice(0, maxVisible)],
+      demotedStandby: liveMembers.filter((m) => m.status === "waiting" && !m.failed),
       overflowWorkingCount: Math.max(0, working.length - maxVisible),
     };
   }, [liveMembers, active, showAllActive]);
@@ -255,7 +256,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className="@container oc-swarm-studio-card oc-inline-board min-w-0 rounded-[1.25rem] border! border-[color-mix(in_oklch,var(--warning)_12%,var(--border))]! bg-[color-mix(in_oklch,var(--warning)_1.75%,var(--surface))]! px-3 py-1 shadow-soft! sm:px-5"
+      className="@container oc-swarm-studio-card oc-inline-board min-w-0 rounded-2xl border! border-[color-mix(in_oklch,var(--warning)_12%,var(--border))]! bg-[color-mix(in_oklch,var(--warning)_1.75%,var(--surface))]! px-3 py-1 shadow-soft! sm:px-5"
     >
       <InlineBoardHeader
         mode="swarm"

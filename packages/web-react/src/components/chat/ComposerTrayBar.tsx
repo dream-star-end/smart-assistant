@@ -104,7 +104,8 @@ export function ComposerTrayBar({
         const itemTestId = item.testId ?? `composer-tray-item-${item.id}`;
         const customNode = item.render ? item.render() : null;
         const hasCustomNode = customNode !== null && customNode !== undefined && customNode !== false;
-        const itemTitle = item.title ?? (item.detail ? `${item.label} · ${item.detail}` : item.label);
+        const detail = item.summary?.detail ?? item.detail;
+        const itemTitle = item.title ?? (detail ? `${item.label} · ${detail}` : item.label);
         const dismissLabel = item.dismissLabel ?? `关闭 ${item.label}`;
         const isPrimaryStackedRow = idx === 0 && isStacked;
         const showOverflowToggle = idx === 0 && hasOverflow;
@@ -136,7 +137,7 @@ export function ComposerTrayBar({
               );
             })}
           </span>
-        ) : item.icon ? (
+        ) : item.summary ? item.summary.leading : item.icon ? (
           <span
             aria-hidden="true"
             className={cn(
@@ -167,13 +168,13 @@ export function ComposerTrayBar({
               <span className="max-w-[58%] shrink-0 truncate text-meta font-semibold tracking-[-0.01em] text-fg">
                 {item.label}
               </span>
-              {item.detail && (
+              {detail && (
                 <>
                   <span aria-hidden="true" className="shrink-0 text-fg/25">
                     ·
                   </span>
                   <span className="min-w-0 flex-1 truncate text-caption font-normal text-muted/75">
-                    {item.detail}
+                    {detail}
                   </span>
                 </>
               )}

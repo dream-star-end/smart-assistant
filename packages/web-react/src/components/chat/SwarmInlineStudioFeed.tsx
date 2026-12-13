@@ -10,7 +10,9 @@ import type {
 import { AlertTriangle, ArrowRight, GitBranch } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { timelineMarker, timelineRow } from "./InlineBoardParts";
-import { cleanProtocolPrefix, resolveStudioRoleMeta, type OpenBoardExtra } from "./SwarmInlineStudioParts";
+import { CrewAvatar } from "./ClarvyCrew";
+import { crewPostAuthor, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { cleanProtocolPrefix, type OpenBoardExtra } from "./SwarmInlineStudioParts";
 import {
   classifySwarmPost,
   detectSwarmBriefPost,
@@ -122,6 +124,7 @@ function StudioActivityRow({
   const briefMeta = detectSwarmBriefPost(post, members);
   const p2p = detectSwarmP2PHandoff(post, members);
   const display = humanizeSwarmPostDisplay(post);
+  const sender = !display.isSystemSender && crewPostAuthor(post.agent, members);
 
   const routeDotTone =
     semantic?.kind === "done"
@@ -162,6 +165,7 @@ function StudioActivityRow({
     >
       <div className="flex min-w-0 items-center gap-1.5 font-medium text-muted">
         <span className={cn(timelineMarker, routeDotTone)} aria-hidden />
+        {sender && <CrewAvatar kind={resolveStudioRoleMeta(sender).desk} size="mini" resting={sender.status === "killed"} />}
         {briefMeta.isBrief ? (
           <span data-testid={`swarm-inline-brief-badge-${post.seq}`} className="inline-flex min-w-0 items-center gap-1 truncate text-accent">
             <span>任务书</span>

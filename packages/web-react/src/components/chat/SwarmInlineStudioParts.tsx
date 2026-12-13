@@ -10,13 +10,14 @@ import { CircleCheck, Clock3, GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { InlineActivityWave } from "./InlineBoardParts";
-import { deskPalette, SwarmDeskBot, type DeskKind } from "./SwarmDeskBot";
+import { SwarmDeskBot } from "./SwarmDeskBot";
+import { deskPalette } from "./ClarvyCrew";
+import { resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   humanizeSwarmModel,
   stripLeadingSwarmMentions,
   swarmMemberVisualState,
-  swarmRoleLabel,
   swarmWorkspaceBadge,
 } from "./swarmUtils";
 
@@ -25,32 +26,6 @@ export type OpenBoardExtra = {
   focusChannel?: string | null;
   focusSeq?: number | null;
 };
-
-type StudioRole = { title: string; short: string; desk: DeskKind };
-
-const ROLE_SPECS: ReadonlyArray<StudioRole & { test: RegExp }> = [
-  { test: /(?:gateway|(?:^|[-_.])gw(?:$|[-_.]))/i, title: "网关开发", short: "网关", desk: "operator" },
-  { test: /(?:web|ui|front|chat|view|page|design|css|(?:^|[-_.])fe(?:$|[-_.]))/i, title: "前端执行", short: "前端", desk: "developer" },
-  { test: /(?:api|back|server|route|auth(?!or)|worker|(?:^|[-_.])be(?:$|[-_.]))/i, title: "后端执行", short: "后端", desk: "operator" },
-  { test: /(?:disk|ops|db|sql|pg|storage|audit|clean|infra|patrol)/i, title: "巡检执行", short: "巡检", desk: "operator" },
-  { test: /(?:scout|explore|research|scan|read|search)/i, title: "探索侦察", short: "侦察", desk: "writer" },
-  { test: /(?:integrat|merge|release|ship|deploy)/i, title: "集成收口", short: "集成", desk: "developer" },
-];
-
-export function resolveStudioRoleMeta(member: Pick<SwarmMemberSnapshot, "name" | "role">): StudioRole {
-  const { name, role } = member;
-  if (role === "coordinator" || name.toLowerCase() === "coordinator") {
-    return { title: "统筹协调", short: "统筹", desk: "writer" };
-  }
-  if (role === "verifier" || /verif|review|qa|test|check/i.test(name)) {
-    return { title: "质量校验", short: "校验", desk: "developer" };
-  }
-  const spec = ROLE_SPECS.find((item) => item.test.test(name));
-  if (spec) return spec;
-  const label = swarmRoleLabel(role);
-  return role === "worker" ? { title: "交付主笔", short: "执行", desk: "writer" }
-    : { title: label, short: label, desk: role === "monitor" ? "operator" : "writer" };
-}
 
 export function cleanProtocolPrefix(text: string): string {
   return stripLeadingSwarmMentions(text)
@@ -79,11 +54,13 @@ function seatStateLabel(opts: {
   killed: boolean;
   failed: boolean;
   interrupted: boolean;
+  stopped: boolean;
   role: SwarmMemberSnapshot["role"];
 }): string {
   if (opts.killed) return "已完工";
   if (opts.failed) return "异常";
   if (opts.interrupted) return "已中断";
+  if (opts.stopped) return "已暂停";
   if (opts.working) return "执行中";
   return opts.role === "verifier" ? "待复验" : "待命";
 }
@@ -122,21 +99,23 @@ export function StudioMemberSeatCard({
     ((typeof member.elapsedMs === "number" && Number.isFinite(member.elapsedMs) && member.elapsedMs >= 0) ||
       Boolean(member.lastActiveAt || startedAt));
 
-  const status = seatStateLabel({ working, killed, failed, interrupted, role: member.role });
+  const status = seatStateLabel({ working, killed, failed, interrupted, stopped: member.status === "stopped", role: member.role });
   return (
     <button
       type="button"
       onClick={onSelect}
       disabled={!clickable}
       data-desk={roleMeta.desk}
+      data-crew={roleMeta.desk}
       data-working={working || undefined}
       data-failed={failed || undefined}
+      data-tone={failed ? "danger" : undefined}
       style={deskPalette[roleMeta.desk]}
       className={cn(
         "flex min-h-[4.5rem] min-w-0 items-center gap-1 rounded-2xl border py-1.5 pr-2.5 pl-0.5 text-left @[352px]:gap-2",
         "motion-safe:transition-colors enabled:hover:border-[var(--desk-tone)] enabled:hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring",
         tiled && "@[560px]:flex-col @[560px]:gap-1 @[560px]:px-2 @[560px]:pt-1 @[560px]:pb-3.5 @[560px]:text-center",
-        failed ? "border-danger bg-danger-soft" : working
+        failed ? "oc-studio-tint" : working
           ? "border-[color-mix(in_oklch,var(--bot-shell)_28%,var(--border))] bg-[color-mix(in_oklch,var(--bot-shell)_15%,var(--surface))]"
           : "border-border bg-surface",
       )}

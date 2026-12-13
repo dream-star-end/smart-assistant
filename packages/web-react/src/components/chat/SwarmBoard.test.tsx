@@ -510,6 +510,42 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(onOpenBoard).toHaveBeenLastCalledWith({ snapshot: updated });
   });
 
+  it("keeps the same crew face from desk to board, post, profile and archive, without dressing up human posts", () => {
+    const name = "author-fe-2b";
+    const worker = { ...makeSnapshot().members[1], name };
+    const snapshot = makeSnapshot({
+      members: [worker, { ...worker, name: "research", status: "killed" }],
+      posts: [
+        { seq: 1, agent: name, channel: "main", text: "样式调整完毕", mentions: [] },
+        { seq: 2, agent: "user:human", channel: "main", text: "请继续", mentions: [] },
+      ],
+      totalPosts: 2,
+    });
+    const onOpenBoard = vi.fn();
+    const view = render(<>
+      <SwarmInlineCard snapshot={snapshot} onOpenBoard={onOpenBoard} />
+      <PinnedSwarmDock snapshot={snapshot} onOpenBoard={onOpenBoard} />
+    </>);
+    const face = '[data-crew="developer"]';
+    expect(screen.getByTestId("swarm-member-grid").querySelector(face)).toBeTruthy();
+    expect(screen.getByTestId("pinned-swarm-dock").querySelector(face)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "最新动态" }));
+    expect(screen.getByTestId("swarm-inline-card").querySelectorAll(face)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("swarm-killed-toggle"));
+    expect(screen.getByTestId("swarm-killed-grid").querySelector('[data-crew="scout"]')).toBeTruthy();
+    view.rerender(<SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={snapshot} />);
+    expect(screen.getByTestId("swarm-roster-live-list").querySelector(face)).toBeTruthy();
+    expect(screen.getByTestId("swarm-post-system-author-2").querySelector("[data-crew]")).toBeNull();
+    const author = screen.getByTestId("swarm-post-member-author-1");
+    expect(author.querySelector(face)).toBeTruthy();
+    fireEvent.click(author);
+    expect(screen.getByTestId("swarm-member-profile-bar").querySelector(face)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("swarm-roster-killed-toggle"));
+    const archived = screen.getByTestId("swarm-roster-killed-list");
+    expect(archived.querySelector('[data-crew="scout"]')).toBeTruthy();
+    expect(archived.querySelector('[class*="oc-desk-nod"]')).toBeNull();
+  });
+
   it("never animates failed or interrupted seats, including a stale working status", () => {
     const running = makeSnapshot().members[1];
     const failed = { ...running, failed: true, lastError: "测试进程意外退出" };

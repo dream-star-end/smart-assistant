@@ -3,6 +3,7 @@ import { ChevronUp, Maximize2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { SolarIcon } from "../ui/SolarIcons";
+import { CrewAvatar } from "./ClarvyCrew";
 import "./swarmInlineStudio.css";
 
 export const inlineSeat = "oc-inline-seat flex w-full min-w-0 items-start gap-3 border-t border-border py-3 text-left enabled:hover:bg-hover! focus-visible:ring-2 focus-visible:ring-ring";
@@ -45,7 +46,7 @@ export function InlineBoardHeader({ mode, tone, title, collapsed, onToggle, onOp
       >
         <span className={cn("flex min-h-7 items-center gap-1.5 text-meta font-medium text-faint", tools ? "pr-40 text-warning" : "pr-24")}>
           <span data-testid="swarm-header-icon" className={cn("oc-icon-badge size-5 shrink-0 rounded-full", badgeTone[tone], tools && tone === "accent" && "bg-warning-soft! text-warning!")}>
-            <SolarIcon name={roundtable ? "team" : "swarm"} size={13} tone="inherit" />
+            {roundtable ? <SolarIcon name="team" size={13} tone="inherit" /> : <CrewAvatar kind="captain" size="mini" resting={tone !== "accent"} />}
           </span>
           <span className="truncate">{label}{ticket && ` · ${ticket[1]}`}</span>
         </span>

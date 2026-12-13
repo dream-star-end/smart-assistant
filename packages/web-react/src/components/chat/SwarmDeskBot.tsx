@@ -1,26 +1,7 @@
-import { memo, type CSSProperties } from "react";
+import { memo } from "react";
+import { CrewFace } from "./ClarvyCrew";
+import type { DeskKind } from "./clarvyCrewIdentity";
 
-export type DeskKind = "writer" | "developer" | "operator";
-
-// Derive the pastel shells from the theme hues, keeping the face dark in either theme.
-function palette(tone: string, shell: string, delay: string): CSSProperties {
-  return {
-    "--desk-tone": tone,
-    "--bot-shell": shell,
-    "--bot-ink": "color-mix(in oklch, var(--brand-obsidian-bottom) 70%, var(--desk-tone))",
-    "--bot-shade": "color-mix(in oklch, var(--bot-shell) 60%, var(--desk-tone))",
-    "--bot-light": "color-mix(in oklch, var(--brand-ivory) 85%, var(--bot-shell))",
-    "--bot-delay": delay,
-  } as CSSProperties;
-}
-
-export const deskPalette: Record<DeskKind, CSSProperties> = {
-  writer: palette("var(--warning)", "oklch(from var(--warning) .83 .15 calc(h + 8))", "0s"),
-  developer: palette("color-mix(in oklch, var(--accent) 65%, var(--danger))", "oklch(from var(--accent) .76 .13 calc(h + 34))", "-1.4s"),
-  operator: palette("color-mix(in oklch, var(--success) 80%, var(--accent))", "oklch(from var(--success) .79 .105 calc(h + 15))", "-2.8s"),
-};
-
-// The illustrations are static. Only the head and eyes move, via the working seat's CSS.
 const shell = "var(--bot-shell)";
 const ink = "var(--bot-ink)";
 const light = "var(--bot-light)";
@@ -28,15 +9,12 @@ const shade = "var(--bot-shade)";
 
 const portraits = {
   writer: {
-    tilt: -7, radius: 19,
     backdrop: <>
       <path d="M32 39l10-8m-4 14 9-6m103 31 11-2m-11 6 8 1" />
       <g transform="rotate(17 156 43)" fill={light}>
         <path d="M147 30h20v26h-20Z" /><path d="M152 37h10m-10 5h8m-8 5h6" />
       </g>
     </>,
-    antenna: <><path d="M88 28 83 15" /><circle cx="82" cy="12" r="5" fill={shell} /></>,
-    eyes: <><rect x="83" y="46" width="5" height="12" rx="2.5" /><rect x="109" y="46" width="5" height="12" rx="2.5" /></>,
     tools: <>
       <g transform="rotate(-31 61 75)">
         <path fill={shell} d="M55 53Q55 48 61 48T67 53V87L61 99 55 87Z" />
@@ -49,13 +27,7 @@ const portraits = {
     </>,
   },
   developer: {
-    tilt: 3, radius: 21,
     backdrop: <path d="m41 38-8 7 8 7m13-14 7 7-7 7m-5-17-4 20m105-17 9-5m-7 12h11m-11 6 7 3" />,
-    antenna: <>
-      <path d="M70 41C63 2 130 1 128 42" strokeWidth="7" />
-      <path d="M70 41C63 2 130 1 128 42" stroke={shell} strokeWidth="3" />
-    </>,
-    eyes: <path d="M82 52l5-4-5-4m33 8-5-4 5-4" fill="none" stroke={light} strokeWidth="3.5" />,
     tools: <>
       <path d="M60 74Q59 70 64 70H115Q120 70 121 74L125 94H65Z" fill={shell} />
       <path d="M65 94H137v1q0 4-6 4H71q-6 0-6-5Z" fill={light} />
@@ -63,7 +35,6 @@ const portraits = {
     </>,
   },
   operator: {
-    tilt: 5, radius: 14,
     backdrop: <>
       <path d="M35 65V43H49M145 65H166V44" />
       <g fill={light}>
@@ -71,16 +42,35 @@ const portraits = {
         <circle cx="166" cy="44" r="4" /><circle cx="145" cy="65" r="4" />
       </g>
     </>,
-    antenna: <>
-      <path d="M99 36V17M87 31V22" /><rect x="82" y="11" width="34" height="12" rx="6" fill={shell} />
-      <path d="M89 17h5m4 0h3m4 0h4" />
-    </>,
-    eyes: <><rect x="80" y="48" width="10" height="9" rx="3" /><rect x="107" y="48" width="10" height="9" rx="3" /></>,
     tools: <>
       <rect x="65" y="77" width="67" height="12" rx="4" fill={light} />
       <rect x="65" y="89" width="67" height="11" rx="4" fill={shell} />
       <path d="M76 83h11m-11 11h11" /><path d="M115 83h1m5 0h1m-7 11h1m5 0h1" strokeWidth="3" />
       <circle cx="65" cy="85" r="8" fill={light} /><circle cx="131" cy="85" r="8" fill={light} />
+    </>,
+  },
+  captain: {
+    backdrop: <path d="m33 48 8-7 8 7m-16 9 8-7 8 7m97-18h17l-8 9 8 9h-17" />,
+    tools: <>
+      <circle cx="99" cy="87" r="16" fill={light} />
+      <path d="m90 96 6-13 12-5-6 13Z" fill={shell} />
+      <g fill={shell}><circle cx="78" cy="87" r="8" /><circle cx="120" cy="87" r="8" /></g>
+    </>,
+  },
+  verifier: {
+    backdrop: <path d="m31 43 5 5 12-14m102 7h16m-16 7h12m-12 7h6" />,
+    tools: <>
+      <path d="m99 70 20 7q0 17-20 27-20-10-20-27Z" fill={light} />
+      <path d="m90 85 7 7 12-14" strokeWidth="4" />
+      <g fill={shell}><circle cx="77" cy="86" r="8" /><circle cx="121" cy="86" r="8" /></g>
+    </>,
+  },
+  scout: {
+    backdrop: <path d="M31 45q12-15 22-12m-17 18q7-10 16-10m96-10 6 9 13 3-11 7-3 11-7-11-9-4" />,
+    tools: <>
+      <circle cx="86" cy="80" r="15" fill={light} /><path d="m75 91-10 10" strokeWidth="7" />
+      <path d="m80 80 4-5 6-1" stroke={shade} /><circle cx="68" cy="96" r="7" fill={shell} />
+      <ellipse cx="123" cy="90" rx="10" ry="8" fill={light} />
     </>,
   },
 };
@@ -97,22 +87,7 @@ export const SwarmDeskBot = memo(function SwarmDeskBot({ kind, tiled, working }:
         <path d="M57 12q0 8 7 8-7 0-7 7 0-7-7-7 7 0 7-8M151 69q0 8 6 8-6 0-6 6 0-6-6-6 6 0 6-8" stroke={shade} fill={shell} strokeWidth="1.7" />
         <path d="M70 94V87Q70 64 99 64T128 87V94Z" fill={shell} />
         <rect x="88" y="72" width="22" height="16" rx="5" fill={light} />
-        <g className={working ? "origin-center motion-safe:animate-[oc-desk-nod_4s_ease-in-out_var(--bot-delay)_infinite]" : undefined}>
-          <g transform={`rotate(${art.tilt} 99 48)`}>
-            {art.antenna}
-            <rect x="59" y="39" width="80" height="20" rx="7" fill={shade} />
-            <rect x="65" y="24" width="68" height="48" rx={art.radius} fill={shell} />
-            <path d="M72 37q3-8 13-8h12" stroke={light} strokeWidth="3.5" />
-            <rect x="71" y="35" width="56" height="31" rx="14" fill={ink} stroke="none" />
-            <g className={working ? "origin-center [transform-box:fill-box] motion-safe:animate-[oc-desk-blink_6s_linear_var(--bot-delay)_infinite]" : undefined} stroke="none" fill={light}>{art.eyes}</g>
-            <path d="M96 55q3 4 6 0" stroke={light} strokeWidth="2" />
-            <path d="M78 56h3m36 0h3" stroke={shell} />
-            {kind === "developer" && <g fill={shell}>
-              <rect x="57" y="35" width="12" height="26" rx="6" />
-              <rect x="129" y="35" width="12" height="26" rx="6" />
-            </g>}
-          </g>
-        </g>
+        <CrewFace kind={kind} working={working} />
         {art.tools}
       </g>
     </svg>
