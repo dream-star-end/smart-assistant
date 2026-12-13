@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { PoolClient } from "pg";
+import type { MessageLike } from "@openclaude/storage";
 import {
   allowUnsafeAutomaticCheckpoint,
   assessTurnRecoveryTape,
@@ -10,6 +12,9 @@ import {
   leftoverFramesToRecoveryRecords,
   mergeTapeAndLeftoverRecoveryAssessment,
 } from "../db/sessionRecoveryEvidence.js";
+import { decideRecoveryEligibility } from "../db/sessions/automaticRecoveryDecision.js";
+import { scheduleAutomaticRecoveryForFinalizedTurn } from "../db/sessions/pgAutoRecoveryPolicy.js";
+import type { PgSessionsDeps } from "../db/sessions/deps.js";
 import { filterMonotonicLiveFramePayloads } from "../dispatch/leftoverFrameFence.js";
 
 const progress = (phase: Parameters<typeof makeDelegateProgressBlock>[0]["phase"], executionId = "execution-a") =>
@@ -320,4 +325,195 @@ test("OCV5-1202: real assistant text before outbound.error keeps checkpoint mode
     },
   ]);
   assert.deepEqual(leftoverFramesToRecoveryRecords(interleavedFrames), []);
+});
+
+test("OCV5-1267: empty RUNNER_CRASHED with gateway terminal_error never fabricates checkpoint; proven REMOTE_CATALOG_DRIFT_ON_LANE replays original user message", async () => {
+  const driftRecords: MessageLike[] = [
+    {
+      id: "srv-webmxlram6jtp92ta-main-t5-runtime-0",
+      role: "runtime-event",
+      text: JSON.stringify({
+        code: "RUNNER_CRASHED",
+        detail: "REMOTE_CATALOG_DRIFT_ON_LANE",
+        status: "crashed",
+        type: "terminal_error",
+      }),
+      ts: 1797168173946,
+      status: "crashed",
+      _runtimeSource: "gateway",
+      _runtimeEvent: {
+        type: "terminal_error",
+        status: "crashed",
+        code: "RUNNER_CRASHED",
+        detail: "REMOTE_CATALOG_DRIFT_ON_LANE",
+      },
+      _hiddenRuntimeEvent: true,
+    } as MessageLike,
+    {
+      id: "srv-webmxlram6jtp92ta-main-t5",
+      role: "assistant",
+      text: "REMOTE_CATALOG_DRIFT_ON_LANE",
+      ts: 1797168173963,
+      status: "crashed",
+      _isError: true,
+      _errorCode: "RUNNER_CRASHED",
+      _errorDetail: "REMOTE_CATALOG_DRIFT_ON_LANE",
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
+    } as MessageLike,
+  ];
+
+  // 1) Real scheduler entry: proven remote pre-execution admission drift replays original text ("继续")
+  const enqueued: Array<{ recoveryMode: string; request: Record<string, unknown> }> = [];
+  const fakeClient = {
+    async query() {
+      return { rows: [], rowCount: 0 };
+    },
+  } as unknown as PoolClient;
+  const fakeDeps = {
+    dispatch: {
+      async cancelPendingPermissionPromptsForTurn() { return 0; },
+      async settleStopControlsForTurn() { return 0; },
+      async settleRecoveryJobForTape() { return []; },
+      async enqueueAutomaticRecoveryJob(
+        _client: unknown,
+        job: { recoveryMode: string; request: Record<string, unknown> },
+      ) {
+        enqueued.push({ recoveryMode: job.recoveryMode, request: job.request });
+        return true;
+      },
+      async pauseSilentRecoveryLineage() { return []; },
+    },
+  } as unknown as PgSessionsDeps;
+
+  const scheduled = await scheduleAutomaticRecoveryForFinalizedTurn(
+    fakeClient,
+    {
+      uid: 3n,
+      sessionUserId: "c:3",
+      sessionId: "webmxlram6jtp92ta",
+      clientMessageId: "m-mxlvivrm-289-nlyb",
+      tapeSha256: "a".repeat(64),
+      currentMessages: [
+        {
+          id: "m-mxlvivrm-289-nlyb",
+          role: "user",
+          text: "继续",
+          ts: 1797168168000,
+          _routing: {
+            model: "antigravity-gemini-4-neon-remote",
+            effortLevel: "high",
+            swarmMode: true,
+            collabMode: "swarm",
+          },
+        } as MessageLike,
+      ],
+      turn: {
+        payload: {
+          clientMessageId: "m-mxlvivrm-289-nlyb",
+          status: "crashed",
+          errorCode: "RUNNER_CRASHED",
+          errorDetail: "REMOTE_CATALOG_DRIFT_ON_LANE",
+          agentId: "main",
+          turnKey: "93cdf8d893da45e436abfcb35660eeb96025cb2169358b7a0aba9b2f7fd85f5c",
+        },
+        records: driftRecords.map((payload) => ({ payload })),
+      },
+    },
+    fakeDeps,
+  );
+
+  assert.equal(scheduled.decision?.scheduled, true);
+  if (scheduled.decision?.scheduled) {
+    assert.equal(scheduled.decision.mode, "replay");
+  }
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0]!.recoveryMode, "replay");
+  const content = enqueued[0]!.request.content as Record<string, unknown>;
+  assert.equal(content.text, "继续", "must replay exact user message instead of synthetic checkpoint prompt");
+  assert.equal(content.displayText, "↻ 自动重试");
+
+  // 2) Counterexample: unknown/generic empty RUNNER_CRASHED with gateway terminal_error is declined (replay_not_proven),
+  //    never silently converted into a fake checkpoint continuation.
+  const genericCrashRecords: MessageLike[] = [
+    {
+      id: "srv-generic-runtime-0",
+      role: "runtime-event",
+      text: JSON.stringify({
+        code: "RUNNER_CRASHED",
+        detail: "子进程异常退出 (code 1)",
+        status: "crashed",
+        type: "terminal_error",
+      }),
+      status: "crashed",
+      _runtimeSource: "gateway",
+      _runtimeEvent: {
+        type: "terminal_error",
+        status: "crashed",
+        code: "RUNNER_CRASHED",
+        detail: "子进程异常退出 (code 1)",
+      },
+      _hiddenRuntimeEvent: true,
+    } as MessageLike,
+    {
+      id: "srv-generic-err",
+      role: "assistant",
+      text: "子进程异常退出 (code 1)",
+      status: "crashed",
+      _isError: true,
+      _errorCode: "RUNNER_CRASHED",
+      _errorDetail: "子进程异常退出 (code 1)",
+    } as MessageLike,
+  ];
+  const genericDecision = decideRecoveryEligibility({
+    status: "crashed",
+    errorCode: "RUNNER_CRASHED",
+    recoveryRecords: genericCrashRecords,
+    leftoverRecords: [],
+    assessment: mergeTapeAndLeftoverRecoveryAssessment(genericCrashRecords, []),
+    sourceIsAutomaticRecovery: false,
+    hasSuccessfulUpstreamUsage: false,
+    confirmedContainerRebuildServiceRestart: false,
+    leftoverTruncated: false,
+  });
+  assert.deepEqual(genericDecision, { ok: false, reason: "replay_not_proven" });
+
+  // 3) Confirmed container rebuild SERVICE_RESTART with only gateway terminal_error also resolves to replay (not fake checkpoint)
+  const rebuildRestartRecords: MessageLike[] = [
+    {
+      id: "srv-restart-runtime-0",
+      role: "runtime-event",
+      status: "interrupted",
+      _runtimeSource: "gateway",
+      _runtimeEvent: {
+        type: "terminal_error",
+        status: "interrupted",
+        code: "SERVICE_RESTART",
+        detail: "gateway shutting down",
+      },
+      _hiddenRuntimeEvent: true,
+    } as MessageLike,
+    {
+      id: "srv-restart-err",
+      role: "assistant",
+      text: "服务重启中断",
+      status: "interrupted",
+      _isError: true,
+      _errorCode: "SERVICE_RESTART",
+    } as MessageLike,
+  ];
+  const rebuildDecision = decideRecoveryEligibility({
+    status: "interrupted",
+    errorCode: "SERVICE_RESTART",
+    recoveryRecords: rebuildRestartRecords,
+    leftoverRecords: [],
+    assessment: mergeTapeAndLeftoverRecoveryAssessment(rebuildRestartRecords, []),
+    sourceIsAutomaticRecovery: false,
+    hasSuccessfulUpstreamUsage: false,
+    confirmedContainerRebuildServiceRestart: true,
+    leftoverTruncated: false,
+  });
+  assert.equal(rebuildDecision.ok, true);
+  if (rebuildDecision.ok) {
+    assert.equal(rebuildDecision.eligibility.mode, "replay");
+  }
 });

@@ -647,6 +647,46 @@ const EMPTY_EXECUTION_RAW_CODES: ReadonlySet<string> = new Set([
   'BOX_UPSTREAM_RATE_LIMITED',
 ])
 
+/** Remote-pool admission checks that fail synchronously in `relay.admitTurn()`
+ * (or during relay drain) before any driver call or tool invocation can start.
+ * Unlike generic `RUNNER_CRASHED`, these prove zero execution occurred and make
+ * replaying the user's original prompt safe (OCV5-1267). */
+const REMOTE_PRE_EXECUTION_REJECTION_RE =
+  /(?:^|[^A-Z0-9_])(REMOTE_CATALOG_DRIFT_ON_LANE|REMOTE_ADMIT_BUSY_OR_CLOSED|REMOTE_RELAY_DRAINING)(?:$|[^A-Z0-9_])/
+
+/** Gateway-synthesized terminal error audit rows (`retainTerminalError` in
+ * `turnTerminal.ts`) are persisted on every crashed/interrupted turn so the
+ * tape retains the terminal code/detail. They are NOT execution progress and
+ * must not flip an empty crash into a fake checkpoint continuation (OCV5-1267). */
+function isGatewayTerminalErrorRuntimeEvent(record: Record<string, unknown>): boolean {
+  if (record.role !== 'runtime-event') return false
+  const rawEvent = record._runtimeEvent
+  if (!rawEvent || typeof rawEvent !== 'object' || Array.isArray(rawEvent)) return false
+  const event = rawEvent as Record<string, unknown>
+  if (event.type !== 'terminal_error') return false
+  if (record._runtimeSource !== undefined && record._runtimeSource !== 'gateway') return false
+  return true
+}
+
+function hasProvenPreExecutionRemoteAdmissionRejection(records: readonly unknown[]): boolean {
+  for (const item of records) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const row = item as Record<string, unknown>
+    if (isGatewayTerminalErrorRuntimeEvent(row)) {
+      const event = row._runtimeEvent as Record<string, unknown>
+      if (typeof event.detail === 'string' && REMOTE_PRE_EXECUTION_REJECTION_RE.test(event.detail)) {
+        return true
+      }
+    }
+    if (row.role === 'assistant' && isSyntheticOrTerminalErrorRow(row)) {
+      if (typeof row._errorDetail === 'string' && REMOTE_PRE_EXECUTION_REJECTION_RE.test(row._errorDetail)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 const TOOL_USE_PAYLOAD = /["']?(?:kind|type)["']?\s*[:=]\s*["']tool_use\b/i
 
 function isSyntheticOrTerminalErrorRow(row: Record<string, unknown>): boolean {
@@ -727,7 +767,9 @@ function provenNoToolNoOutput(records: readonly unknown[]): boolean {
  * nothing. Callers that can see `usage_records` must pass
  * `hasSuccessfulUpstreamUsage` (this function cannot read the database).
  * A recovery child is not rewritten: its text is already a continuation, and
- * the parent may have run tools. Runner-loss codes never match.
+ * the parent may have run tools. Generic runner-loss codes never match; only
+ * proven pre-execution remote admission rejections wrapped as `runner_crashed`
+ * (e.g. `REMOTE_CATALOG_DRIFT_ON_LANE`) qualify.
  */
 export function shouldReplayOriginalAfterEmptyExecution(input: {
   errorCode: string
@@ -739,7 +781,10 @@ export function shouldReplayOriginalAfterEmptyExecution(input: {
   if (input.hasSuccessfulUpstreamUsage === true) return false
   const raw = String(input.errorCode ?? '').trim()
   const normalized = normalizeTurnErrorCode(raw)
-  const codeMatches = EMPTY_EXECUTION_REPLAY_CODES.has(normalized) || EMPTY_EXECUTION_RAW_CODES.has(raw)
+  const codeMatches =
+    EMPTY_EXECUTION_REPLAY_CODES.has(normalized) ||
+    EMPTY_EXECUTION_RAW_CODES.has(raw) ||
+    (normalized === 'runner_crashed' && hasProvenPreExecutionRemoteAdmissionRejection(input.records))
   if (!codeMatches) return false
   return provenNoToolNoOutput(input.records)
 }
@@ -906,13 +951,15 @@ function hasAuthoritativeToolEffect(record: Record<string, unknown>): boolean {
 
 function isDurableRecoveryProcessRecord(record: Record<string, unknown>): boolean {
   const role = record.role
+  if (role === 'runtime-event') {
+    return !isGatewayTerminalErrorRuntimeEvent(record)
+  }
   if (
     role === 'thinking' ||
     role === 'tool' ||
     role === 'agent-group' ||
     role === 'delegate-progress' ||
-    role === 'permission' ||
-    role === 'runtime-event'
+    role === 'permission'
   ) {
     return true
   }
