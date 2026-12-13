@@ -75,6 +75,7 @@ import type {
   UserChatBridgeDeps,
   UserChatBridgeHandler,
 } from "./bridge/types.js";
+import { pairedTurn } from "./bridge/pairedTurn.js";
 import { createHandleUpgrade } from "./bridge/upgradeHandshake.js";
 import {
   _isAuthorizedRecoveryNativeReset,
@@ -525,6 +526,7 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
   const setRoleActive = (active: boolean): Promise<void> => setBackgroundRoleActive(shared, active);
   return {
     handleUpgrade,
+    pairedTurn: (input) => pairedTurn(shared, input),
     shutdown: (reason) => shutdownBridge(shared, { ringPruneTimer, frontendBuildTimer, recoveryDrainTimer }, reason),
     registry: shared.registry,
     containerLinkEnabled: shared.links !== null,

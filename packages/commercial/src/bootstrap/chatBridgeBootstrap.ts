@@ -438,6 +438,7 @@ function bindSelfhostToolBrokerOpener(
 }
 
 export function createCommercialUserChatBridge(deps: {
+  onTaskFinal?: UserChatBridgeDeps["onTaskFinal"];
   env: NodeJS.ProcessEnv;
   cfg: CommercialConfig;
   runtimeChannel: string;
@@ -630,6 +631,7 @@ export function createCommercialUserChatBridge(deps: {
       deps.scheduler.releaseCodexSlot(accountId, slotId);
     },
     pgPool: getPool(),
+    onTaskFinal: deps.onTaskFinal,
     redis: deps.redis,
     preCheckRedis: deps.preCheckRedis,
     pricing: deps.pricing,

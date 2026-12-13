@@ -151,6 +151,7 @@ function makeTestSidebarProps(extra: FlatSidebarTestProps = {}): SidebarProps {
       onOpenTutorial: extra.onOpenTutorial,
       onOpenOrg: extra.onOpenOrg,
       onOpenMediaTasks: extra.onOpenMediaTasks,
+      onOpenChatApps: extra.onOpenChatApps,
       onOpenStudio: extra.onOpenStudio,
       onOpenChangelog: extra.onOpenChangelog,
       changelogVersion: extra.changelogVersion,
@@ -448,6 +449,17 @@ describe("Sidebar 会话列表", () => {
     openAccountMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
     expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it("个人版聊天应用对普通用户可见且可独立打开，不显示管理后台", () => {
+    const onOpenChatApps = vi.fn();
+    renderSidebar({ onOpenChatApps, showAdmin: false, user: { ...user, role: "user" } });
+    openAccountMenu();
+    expect(screen.getByText("管理与接入")).toBeInTheDocument();
+    expect(screen.queryByText("管理后台")).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "聊天应用" }));
+    expect(onOpenChatApps).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("未传 onOpenPreferences 时点「设置」回退触发 onOpenAccount；普通用户不显示「管理与接入」标题", () => {

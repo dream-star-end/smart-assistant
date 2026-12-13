@@ -90,6 +90,13 @@
   --color-status-idle: var(--status-idle);
 }
 
+/* Platform identities are intentionally theme-independent like the product mark. */
+@theme static {
+  --color-chat-wechat: #07c160;
+  --color-chat-qq: #ffba20;
+  --color-chat-feishu: #00c6bc;
+}
+
 :root {
   color-scheme: light;
   --bg: #f8f8f7;

@@ -142,6 +142,7 @@ export type SidebarAccountProps = {
   onOpenOrg?: () => void;
   onOpenMediaTasks?: () => void;
   /** OCV5-593: shown only when /api/studio/providers answers 200 for this account. */
+  onOpenChatApps?: () => void;
   onOpenStudio?: () => void;
   /** 打开产品更新日志弹窗。 */
   onOpenChangelog?: () => void;

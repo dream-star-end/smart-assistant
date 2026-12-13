@@ -4058,3 +4058,25 @@ describe("OCV5-821: offline keepAlive and detached ContainerLink cron_origin del
     }
   });
 });
+// Bound DM turns must take the same signed admission path, even with zero browsers open.
+test("personal chat: paired DM traverses durable admission and only its own final is returned", {timeout:20000}, async()=>{
+  const admissions:AdmitUserTurnInput[]=[]
+  const rig=await startRig({attest:"yes",durableDispatch:true,verifyDispatchReceipt:true,
+    admitUserTurn:async input=>{admissions.push(input);return fakeAdmittedDispatch(input)}})
+  const abort=new AbortController()
+  try{
+    const peer="im1260", cmid="im-1260"
+    const response=rig.bridge.pairedTurn!({uid:BigInt(UID),peer,agent:"main",model:"glm-5.2",message:cmid,text:"hello",
+      signal:abort.signal,current:async()=>true})
+    await waitFor(()=>rig.receiptCasCalls.length>0,8000)
+    assert.equal(admissions.length,1)
+    assert.equal(admissions[0]!.sessionId,peer)
+    assert.deepEqual(rig.dispatchValidationErrors,[])
+    const container=[...rig.containerWss.clients][0]!
+    for(const [clientMessageId,text] of [["im-other","not for this user"],[cmid,"own result"]]){
+      container.send(JSON.stringify({type:"outbound.message",sessionKey:"agent:main:webchat:dm:"+peer,channel:"webchat",
+        peer:{kind:"dm",id:peer},clientMessageId,blocks:[{kind:"text",text}],isFinal:true}))
+    }
+    assert.equal(await response,"own result")
+  }finally{abort.abort();await stopRig(rig)}
+})

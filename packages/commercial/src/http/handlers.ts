@@ -155,6 +155,7 @@ export async function handleGetPublicConfig(
     feature_community_blog_ai_review: tutorialModerationMode() === "on",
     feature_delegate_inflight: delegateInflightSurfaceAdvertised(),
     feature_developer_api_public: isDeveloperApiPublic({ isSelfhost: deps.isSelfhostV5 }),
+    ...(deps.isSelfhostV5 && deps.chatApps ? { feature_chat_apps: true } : {}),
     feature_assistant_mode: assistantModeEnabled({ isSelfhost: deps.isSelfhostV5 }),
     allow_registration,
   });

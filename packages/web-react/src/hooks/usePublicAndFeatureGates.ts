@@ -37,6 +37,7 @@ export function usePublicConfigFlags(input: {
         setSignedInCommunityBlog(cfg.featureCommunityBlog === true);
         setDelegateInflightSurface(cfg.featureDelegateInflight === true);
         setSignedInAssistantMode(cfg.featureAssistantMode === true);
+        setPublicCfg((prev) => prev ?? cfg);
       })
       .catch(() => {});
     return () => {

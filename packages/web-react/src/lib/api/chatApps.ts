@@ -1,0 +1,40 @@
+import type { AuthSession } from "../types";
+import { fetchAuthenticatedJson } from "./http";
+
+export type ChatPlatform = "wechat" | "qq" | "wecom" | "feishu" | "dingtalk";
+export interface AppBinding {
+  platform: ChatPlatform;
+  revision: string;
+  agent: string;
+  model: string;
+  verified: boolean;
+  state: "connecting" | "online" | "retrying" | "failed" | "paused";
+  group: boolean;
+  notify: boolean;
+  lastReply?: string;
+  error?: string;
+  code?: string;
+  expires?: number;
+}
+export interface Step {
+  status: "scan" | "wait" | "expired" | "pending" | "ok" | "cancelled";
+  url?: string;
+  id?: string;
+  interval?: number;
+  expires?: number;
+}
+const endpoint = "/api/me/chat-apps";
+export const chatAppsApi = {
+  list: (auth: AuthSession) =>
+    fetchAuthenticatedJson<{ items: AppBinding[] }>(auth, endpoint, { cache: "no-store" }),
+  change: (
+    auth: AuthSession,
+    platform: ChatPlatform,
+    action: string,
+    data: Record<string, unknown>,
+  ) =>
+    fetchAuthenticatedJson<Step>(auth, endpoint, {
+      method: "POST",
+      body: JSON.stringify({ ...data, platform, action }),
+    }),
+};

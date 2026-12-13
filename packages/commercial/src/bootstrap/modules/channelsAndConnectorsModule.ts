@@ -3,6 +3,7 @@
  * members, preview bridge, Codex/WeChat turns, Auto-Dream optimizer, QQ/WeChat
  * channels, UserChatBridge WS, and voice transcribe handler.
  */
+import { personalChatApps } from "../personalChatApps.js";
 import { peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { createCommercialHandler } from "../../http/router.js";
 import { wrapIoredis } from "../../middleware/rateLimit.js";
@@ -46,7 +47,9 @@ export function createChannelsAndConnectorsModule(args: {
       const containerHelpers = ctx.containerHelpers!;
       const pendingDecisionsRuntime = ctx.pendingDecisionsRuntime!;
 
+      const chatApps = personalChatApps(ctx);
       ctx.handler = createCommercialHandler({
+        chatApps,
         codexCommissioning: ctx.codexCommissioning,
         remoteDriverV4: ctx.remoteDriverV4,
         selfhostGovernance: createOptionalSelfhostGovernance(runtimeChannel, flavorIdentity),
@@ -199,6 +202,7 @@ export function createChannelsAndConnectorsModule(args: {
         flavorIdentity.status === "ok" ? flavorIdentity.flavor : undefined,
       );
       const { userChatBridge, recoveryDecisionBroadcast } = createCommercialUserChatBridge({
+        onTaskFinal: chatApps?.onTaskFinal.bind(chatApps),
         env,
         cfg,
         runtimeChannel,
