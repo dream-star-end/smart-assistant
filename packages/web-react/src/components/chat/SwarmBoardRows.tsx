@@ -32,6 +32,8 @@ import { Markdown } from "../Markdown";
 import { Badge, useToast } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import "./swarmInlineStudio.css";
+import { CrewAvatar, deskPalette } from "./ClarvyCrew";
+import { crewPostAuthor, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmPostQuoteAction } from "./SwarmPostQuoteAction";
 import {
@@ -44,10 +46,7 @@ import {
   hasMemberTelemetry,
   humanizeSwarmModel,
   humanizeSwarmPostDisplay,
-  memberInitial,
-  swarmMemberStyle,
   swarmMemberVisualState,
-  swarmRoleLabel,
   swarmWorkspaceBadge,
   tokenizeSwarmInlineText,
 } from "./swarmUtils";
@@ -273,14 +272,6 @@ function RosterMemberTelemetryStrip({
   );
 }
 
-function resolveRosterSeatTone(member: Pick<SwarmMemberSnapshot, "name" | "role">): "accent" | "info" | "success" | "warning" {
-  const lower = member.name.toLowerCase();
-  if (member.role === "coordinator" || lower === "coordinator") return "warning";
-  if (member.role === "verifier" || /verif|review|qa|test|check/i.test(lower)) return "success";
-  if (/(?:api|back|server|gateway|route|auth|scout|explore|research|scan|search)/i.test(lower)) return "info";
-  return "accent";
-}
-
 export const RosterMemberRow = memo(function RosterMemberRow({
   member,
   activeSwarm,
@@ -298,12 +289,11 @@ export const RosterMemberRow = memo(function RosterMemberRow({
   selected: boolean;
   onSelect: (memberName: string) => void;
 }) {
-  const style = swarmMemberStyle(member.name, member.role);
-  const working = member.status === "working" && activeSwarm;
+  const identity = resolveStudioRoleMeta(member);
+  const working = member.status === "working" && activeSwarm && !member.failed && !stopRequested;
   const killed = member.status === "killed";
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
-  const seatTone = resolveRosterSeatTone(member);
   const modelText = humanizeSwarmModel(member.model);
   const wsBadge = swarmWorkspaceBadge(member.workspace);
   const hasElapsedSource =
@@ -318,25 +308,19 @@ export const RosterMemberRow = memo(function RosterMemberRow({
       aria-pressed={selected}
       data-working={working ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      data-bar={working ? "left" : undefined}
-      data-tone={working ? seatTone : undefined}
+      style={deskPalette[identity.desk]}
       className={cn(
         "oc-stagger-in oc-spring-press relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,opacity] duration-150",
         "outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        working
-          ? "oc-swarm-seat-working"
-          : "border border-transparent hover:border-border/80 hover:bg-surface/75",
-        selected && "border-accent/45 bg-accent-soft/55 shadow-soft",
+        "border hover:border-[var(--desk-tone)]",
+        selected ? "border-[var(--desk-tone)] bg-[color-mix(in_oklch,var(--bot-shell)_17%,var(--surface))] shadow-soft"
+          : working ? "border-[color-mix(in_oklch,var(--bot-shell)_34%,var(--border))] bg-[color-mix(in_oklch,var(--bot-shell)_10%,var(--surface))]"
+            : "border-transparent hover:bg-surface/75",
         killed && !selected && "opacity-70 hover:opacity-100",
       )}
     >
-      <span
-        className={cn(
-          "relative mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-xl text-caption font-semibold",
-          killed ? "bg-hover text-muted" : style.avatar,
-        )}
-      >
-        {memberInitial(member.name)}
+      <span className="relative mt-0.5 flex shrink-0">
+        <CrewAvatar kind={identity.desk} working={working} resting={killed || !activeSwarm} />
         <span
           aria-label={visual.statusLabel}
           title={visual.statusLabel}
@@ -362,7 +346,7 @@ export const RosterMemberRow = memo(function RosterMemberRow({
           <span className="flex shrink-0 items-center gap-1">
             {working && !member.failed && (
               <span
-                className="inline-flex items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-accent"
+                className="inline-flex items-center rounded-full bg-surface/70 px-1.5 py-0.5 text-[color:var(--desk-tone)]"
                 title="推进中"
                 aria-hidden
               >
@@ -387,8 +371,8 @@ export const RosterMemberRow = memo(function RosterMemberRow({
           {visual.activityText}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-micro text-faint">
-          <span className="shrink-0 rounded-full bg-hover px-1.5 py-0 text-micro text-muted">
-            {swarmRoleLabel(member.role)}
+          <span className="max-w-full truncate rounded-full bg-hover px-1.5 py-0 text-micro text-muted">
+            {member.displayName?.trim() || identity.title}
           </span>
           {wsBadge && (
             <span
@@ -642,12 +626,12 @@ export const PostRow = memo(function PostRow({
     return () => registerRowRef(post.seq, null);
   }, [post.seq, registerRowRef]);
 
-  const style = swarmMemberStyle(post.agent);
   const clock = formatPostClock(post.time);
   const semantic = useMemo(() => classifySwarmPost(post), [post]);
   const briefMeta = useMemo(() => detectSwarmBriefPost(post, members), [post, members]);
   const p2p = useMemo(() => detectSwarmP2PHandoff(post, members), [post, members]);
   const display = useMemo(() => humanizeSwarmPostDisplay(post), [post]);
+  const author = !display.isSystemSender && crewPostAuthor(post.agent, members);
   const isLong = useMemo(() => isPostTextLong(briefMeta.isBrief, display.displayText), [briefMeta.isBrief, display.displayText]);
 
   const copy = async () => {
@@ -692,9 +676,10 @@ export const PostRow = memo(function PostRow({
             type="button"
             data-testid={`swarm-post-member-author-${post.seq}`}
             onClick={() => onMention(post.agent)}
-            className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-caption font-semibold transition-opacity hover:opacity-85", style.badge)}
+            className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-1 text-meta font-semibold text-fg hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
-            <span>{display.senderLabel}</span>
+            {author && <CrewAvatar kind={resolveStudioRoleMeta(author).desk} size="message" resting={author.status === "killed"} />}
+            <span className="truncate">{display.senderLabel}</span>
           </button>
         )}
         <PostRowMetaBadges

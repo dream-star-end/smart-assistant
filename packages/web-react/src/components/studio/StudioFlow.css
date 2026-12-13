@@ -22,3 +22,4 @@
 .sf-scroll{padding-inline:13px}
 .sf-body>header button,.sd-flow{min-width:44px;min-height:44px}
 }
+.sf-body>header .sf-session-toggle{width:auto;padding-inline:8px;white-space:nowrap;font-size:var(--text-meta);color:var(--sw-key);background:var(--sf-tint)}

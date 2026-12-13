@@ -14,6 +14,10 @@
  *   503 `{ released: false, state: 'unknown' }` when lane stop is unproven
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { describe, it } from 'node:test'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -25,6 +29,7 @@ import {
   EXECUTION_SPAN_SLOT_GROUP_HEADER,
 } from '@openclaude/protocol/collaboration'
 import { admitVerificationTurnBudget } from '../account-pool/remotePool/verificationBudget.js'
+import { createRemoteRelayClient } from '../agent-sandbox/remoteRelayClient.js'
 import { hashSecret } from '../auth/containerIdentity.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
@@ -88,6 +93,7 @@ function makeRes() {
 }
 
 function makeHarness(overrides: {
+  relay?: ReturnType<typeof createRemoteRelayClient>
   flavor?: 'selfhost' | 'commercial'
   authOk?: boolean
   canUseModel?: boolean
@@ -388,7 +394,7 @@ function makeHarness(overrides: {
       OC_SELFHOST_CC5_T1555U_TEST_UID: '3',
     },
     loadUserModelAuthz: (async () => ({ userId: 3n })) as never,
-    cc5RuntimeRef: { current: cc5Runtime as never },
+    cc5RuntimeRef: { current: overrides.relay ?? (cc5Runtime as never) },
     getModelAuthoritySigner: () =>
       ({
         signBundle: (payload: Record<string, unknown>, opts?: { leaseTtlMs?: number }) => {
@@ -417,6 +423,7 @@ function makeHarness(overrides: {
 
   return {
     handler,
+    fakeBackend,
     sqlCalls,
     releasedCalls,
     ensuredCalls,
@@ -438,6 +445,50 @@ function makeHarness(overrides: {
 }
 
 describe('internalDelegateRemoteLane (OCV5-835)', () => {
+  it('OCV5-1254: one dispatch and one signature per swarm or delegate request across relay drain', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-child-'))
+    const socketPath = join(dir, 'relay.sock')
+    const relay = createRemoteRelayClient({ socketPath, secret: TEST_SECRET_HEX })
+    const h = makeHarness({ relay })
+    const seen: string[] = []
+    const server = createServer(async (req, res) => {
+      let payload = ''
+      for await (const chunk of req) payload += chunk
+      seen.push(payload)
+      if (seen.length % 2 === 1) {
+        res.writeHead(503).end(JSON.stringify({ ok: false, error: { code: 'REMOTE_POOL_DRAINING_RETRY_LATER' } }))
+        return
+      }
+      res.end(JSON.stringify({
+        ok: true, result: { ...h.fakeBackend, sessionKey: JSON.parse(payload).sessionKey },
+      }))
+    })
+    try {
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve))
+      for (const sessionKey of [VALID_SWARM_KEY, VALID_DELEGATE_KEY]) {
+        const r = makeRes()
+        await h.handler(
+          makeReq('POST', {
+            sessionKey, model: 'antigravity-gemini-4-neon-remote', agentId: 'main',
+            delegateAgentId: sessionKey === VALID_SWARM_KEY ? 'swarm:worker1' : 'coding-assistant',
+            parentTurnKey: OWNED_PARENT_TURN_KEY,
+          }),
+          r.res, { hostUuid: 'host-1', boundIp: '172.18.0.5' }, DELEGATE_REMOTE_LANE_ENSURE_PATH,
+        )
+        assert.equal(r.status, 200, JSON.stringify(r.json()))
+        assert.equal(seen.at(-2), seen.at(-1))
+        assert.equal(JSON.parse(seen.at(-1)!).sessionKey, sessionKey)
+      }
+      assert.equal(seen.length, 4)
+      assert.equal(h.signedInputs.length, 2)
+      assert.equal(h.getStoredDispatches().length, 2)
+    } finally {
+      h.restore()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('returns 404 on non-selfhost flavor and 405 on GET', async () => {
     const h = makeHarness({ flavor: 'commercial' })
     try {

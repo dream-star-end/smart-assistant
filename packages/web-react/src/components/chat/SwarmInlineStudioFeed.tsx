@@ -7,12 +7,12 @@ import type {
   SwarmMemberSnapshot,
   SwarmSnapshot,
 } from "@openclaude/protocol/browser";
-import { AlertTriangle, ArrowRight, ChevronDown, GitBranch } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, ArrowRight, GitBranch } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { timelineMarker, timelineRow } from "./InlineBoardParts";
-import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
-import { cleanProtocolPrefix, resolveStudioRoleMeta, type OpenBoardExtra } from "./SwarmInlineStudioParts";
+import { CrewAvatar } from "./ClarvyCrew";
+import { crewPostAuthor, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { cleanProtocolPrefix, type OpenBoardExtra } from "./SwarmInlineStudioParts";
 import {
   classifySwarmPost,
   detectSwarmBriefPost,
@@ -124,6 +124,7 @@ function StudioActivityRow({
   const briefMeta = detectSwarmBriefPost(post, members);
   const p2p = detectSwarmP2PHandoff(post, members);
   const display = humanizeSwarmPostDisplay(post);
+  const sender = !display.isSystemSender && crewPostAuthor(post.agent, members);
 
   const routeDotTone =
     semantic?.kind === "done"
@@ -164,6 +165,7 @@ function StudioActivityRow({
     >
       <div className="flex min-w-0 items-center gap-1.5 font-medium text-muted">
         <span className={cn(timelineMarker, routeDotTone)} aria-hidden />
+        {sender && <CrewAvatar kind={resolveStudioRoleMeta(sender).desk} size="mini" resting={sender.status === "killed"} />}
         {briefMeta.isBrief ? (
           <span data-testid={`swarm-inline-brief-badge-${post.seq}`} className="inline-flex min-w-0 items-center gap-1 truncate text-accent">
             <span>任务书</span>
@@ -261,7 +263,7 @@ export function StudioActivityFeed({
 }
 
 export function StudioQuietFooter({
-  snapshot,
+  expanded,
   active,
   totalMembers,
   isolatedWorktrees,
@@ -269,7 +271,7 @@ export function StudioQuietFooter({
   failedCount,
   telemetrySummary,
 }: {
-  snapshot: SwarmSnapshot;
+  expanded: boolean;
   active: boolean;
   totalMembers: number;
   isolatedWorktrees: number;
@@ -277,7 +279,6 @@ export function StudioQuietFooter({
   failedCount: number;
   telemetrySummary: SwarmTelemetrySummary;
 }) {
-  const [showTelemetryDetail, setShowTelemetryDetail] = useState(false);
   const totalTokensLabel = telemetrySummary.hasTokens
     ? `${telemetrySummary.partial ? "~" : ""}${formatTelemetryTokens(
         telemetrySummary.inputTokens,
@@ -286,88 +287,65 @@ export function StudioQuietFooter({
     : "";
 
   return (
-    <div className="border-t border-border py-1 text-caption text-faint">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span>
-            {totalMembers > 0
-              ? `共 ${totalMembers} 位协作者 · ${active ? "实时同步中" : "协作已收口"}`
-              : active
-                ? "团队筹备中"
-                : "单兵直答"}
+    <>
+      <div className={cn(
+        "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-faint",
+        expanded || failedCount || dirtyWorktrees.length ? "border-t border-border py-2" : "sr-only",
+      )}>
+        <span>
+          {totalMembers > 0
+            ? `共 ${totalMembers} 位协作者 · ${active ? "实时同步中" : "协作已收口"}`
+            : active ? "团队筹备中" : "单兵直答"}
+        </span>
+        {dirtyWorktrees.length > 0 ? (
+          <span
+            data-testid="swarm-dirty-worktree-notice"
+            className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 font-medium text-warning tabular-nums"
+            title={`存在未合入改动的隔离工作树：${dirtyWorktrees.join(", ")}`}
+          >
+            <AlertTriangle size={10} aria-hidden />
+            {dirtyWorktrees.length} 未合入 worktree
           </span>
-          {dirtyWorktrees.length > 0 ? (
-            <span
-              data-testid="swarm-dirty-worktree-notice"
-              className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 font-medium text-warning tabular-nums"
-              title={`存在未合入改动的隔离工作树：${dirtyWorktrees.join(", ")}`}
-            >
-              <AlertTriangle size={10} aria-hidden />
-              {dirtyWorktrees.length} 未合入 worktree
-            </span>
-          ) : isolatedWorktrees > 0 ? (
-            <span
-              className="inline-flex items-center gap-1 text-muted tabular-nums"
-              title={active ? "成员使用独立 git worktree 隔离修改" : "独立 git worktree 已干净收口"}
-            >
-              <GitBranch size={10} aria-hidden />
-              {isolatedWorktrees} 独立 worktree
-            </span>
-          ) : null}
-          {failedCount > 0 && (
-            <span className="inline-flex items-center gap-0.5 font-medium text-danger tabular-nums">
-              <AlertTriangle size={10} aria-hidden />
-              {failedCount} 异常
-            </span>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setShowTelemetryDetail((v) => !v)}
-          aria-expanded={showTelemetryDetail}
-          data-testid="swarm-inline-telemetry-toggle"
-          className="inline-flex min-h-11 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-faint tabular-nums transition-colors hover:text-fg"
-        >
-          <SwarmElapsedTicker
-            startedAt={snapshot.startedAt}
-            endedAt={snapshot.updatedAt}
-            active={active}
-            prefix={active ? "耗时 " : "总耗时 "}
-            data-testid="swarm-inline-elapsed"
-          />
-          {totalTokensLabel && (
-            <span
-              data-testid="swarm-inline-total-tokens"
-              title={
-                telemetrySummary.cacheHitRatePct != null
-                  ? `整群总 Token · 缓存命中率 ${telemetrySummary.cacheHitRatePct}%`
-                  : "整群输入 / 输出 Token 汇总"
-              }
-              className="inline-flex flex-wrap items-center gap-1"
-            >
-              <span className="opacity-40">·</span>
-              <span>{totalTokensLabel}</span>
-              {telemetrySummary.cacheHitRatePct != null && (
-                <>
-                  <span className="opacity-40">·</span>
-                  <span>缓存 {telemetrySummary.cacheHitRatePct}%</span>
-                </>
-              )}
-            </span>
-          )}
-          <ChevronDown
-            size={11}
-            className={cn("opacity-60 transition-transform duration-150", showTelemetryDetail && "rotate-180")}
-            aria-hidden
-          />
-        </button>
+        ) : isolatedWorktrees > 0 ? (
+          <span
+            className="inline-flex items-center gap-1 text-muted tabular-nums"
+            title={active ? "成员使用独立 git worktree 隔离修改" : "独立 git worktree 已干净收口"}
+          >
+            <GitBranch size={10} aria-hidden />
+            {isolatedWorktrees} 独立 worktree
+          </span>
+        ) : null}
+        {failedCount > 0 && (
+          <span className="inline-flex items-center gap-0.5 font-medium text-danger tabular-nums">
+            <AlertTriangle size={10} aria-hidden />
+            {failedCount} 异常
+          </span>
+        )}
+        {totalTokensLabel && (
+          <span
+            data-testid="swarm-inline-total-tokens"
+            title={
+              telemetrySummary.cacheHitRatePct != null
+                ? `整群总 Token · 缓存命中率 ${telemetrySummary.cacheHitRatePct}%`
+                : "整群输入 / 输出 Token 汇总"
+            }
+            className="inline-flex flex-wrap items-center gap-1"
+          >
+            <span className="opacity-40">·</span>
+            <span>{totalTokensLabel}</span>
+            {telemetrySummary.cacheHitRatePct != null && (
+              <>
+                <span className="opacity-40">·</span>
+                <span>缓存 {telemetrySummary.cacheHitRatePct}%</span>
+              </>
+            )}
+          </span>
+        )}
       </div>
-
-      {showTelemetryDetail && (
+      {expanded && (
         <div
           data-testid="swarm-inline-telemetry-detail"
-          className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-bg/70 px-2.5 py-1.5 font-mono text-micro text-muted tabular-nums"
+          className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-bg/70 px-2.5 py-1.5 font-mono text-micro text-muted tabular-nums"
         >
           <span>输入 {formatCompactTokenCount(telemetrySummary.inputTokens) || "0"}</span>
           <span>输出 {formatCompactTokenCount(telemetrySummary.outputTokens) || "0"}</span>
@@ -380,6 +358,6 @@ export function StudioQuietFooter({
           {telemetrySummary.toolCalls > 0 && <span>工具调用 {telemetrySummary.toolCalls} 次</span>}
         </div>
       )}
-    </div>
+    </>
   );
 }

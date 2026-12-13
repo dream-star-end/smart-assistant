@@ -84,7 +84,21 @@ export interface BoxClaudeView {
   logins: BoxClaudeLoginView[];
 }
 
+export interface FlowPoolView {
+  worker: boolean;
+  managed: boolean;
+  allUsers: boolean;
+  queued: number;
+  members: Array<{
+    slot: number;
+    status: "active" | "paused" | "login" | "review" | "empty";
+    busy: boolean;
+    checkedAt: number | null;
+  }>;
+}
+
 export interface PoolsResponse {
+  google_flow?: FlowPoolView;
   pools: PoolView[];
   /** Absent on servers before the Box Claude group; null when it could not be collected. */
   box_claude?: BoxClaudeView | null;

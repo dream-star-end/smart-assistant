@@ -65,18 +65,16 @@ function stepLiveStatus(messages: readonly ChatMessage[]): ProcessLiveStatus {
 }
 
 // ── OCV5-310 时间轴呈现 ──────────────────────────────────────────────────────
-// 外壳:一行标题(运行中 = 环形动效 + 当前动作 + 计时;结束 = 步骤数 + 单色图标统计)。
+// 外壳:一行标题(运行中 = 叠光标志 + 当前动作 + 计时;结束 = 结局 + 工作摘要)。
 // 展开:一条竖向时间轴。中途说明是正文;连续的工具步骤收成一行人话摘要(「运行 7 条命令，
 // 读取 1 个文件」,同原生 Claude Code);默认不露命令、路径、任务号,点开摘要才逐条列出,每条再
 // 点开才看输出。「正在做什么」由外壳标题(动作 + 计时)和当前段节点的运行光晕表达。
-// 状态色只给运行中 / 未成功 / 受阻。
 
-/** 运行中的外壳标志:Solar 柔彩双色运行态图标(带柔和呼吸动效);结束后是对应结局的 Solar 柔彩双色状态图标(完成 / 已停止 / 失败)。 */
 function ShellGlyph({ active, outcome }: { active: boolean; outcome: "done" | "stopped" | "failed" }) {
   if (active) {
     return (
       <span aria-hidden data-testid="process-glyph-live" className="flex size-5 shrink-0 items-center justify-center">
-        <ProcessShellSolarIcon name="running" size={18} />
+        <ProcessShellSolarIcon name="running" size={16} />
       </span>
     );
   }

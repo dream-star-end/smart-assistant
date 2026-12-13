@@ -30,9 +30,10 @@ import type { SwarmWakeDelivery } from "../../lib/api/wave4Api";
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner, useToast } from "../ui";
-import { SolarIcon } from "../ui/SolarIcons";
 import "./swarmInlineStudio.css";
 import { RoundtableDrawerContent } from "./RoundtableDrawerContent";
+import { CrewAvatar, CrewStack } from "./ClarvyCrew";
+import { liveCrew } from "./clarvyCrewIdentity";
 import { isRoundtableSnapshot } from "./roundtableUtils";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
 import { scrollContainerTo, snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
@@ -53,11 +54,9 @@ import {
   formatTelemetryTokens,
   getPreservedDirtyWorktrees,
   isSwarmActive,
-  memberInitial,
   postMatchesMember,
   summarizeSwarmCounts,
   summarizeSwarmTelemetry,
-  swarmMemberStyle,
   swarmPhaseMeta,
 } from "./swarmUtils";
 
@@ -542,7 +541,12 @@ export function SwarmBoardDrawer({
 
   const phase = swarmPhaseMeta(snapshot.phase);
   const headerTone = drawerHeaderTone(active, snapshot.phase);
-  const counts = summarizeSwarmCounts(snapshot.members);
+  const crew = liveCrew(snapshot.members);
+  const counts = {
+    ...summarizeSwarmCounts(snapshot.members),
+    working: active ? crew.working.length : 0,
+    waiting: crew.waiting.length,
+  };
   const showChannelBar = snapshot.channels.length > 1;
   const trimmedSearch = search.trim();
   const totalTokensLabel = telemetrySummary?.hasTokens
@@ -589,7 +593,7 @@ export function SwarmBoardDrawer({
                   drawerIconBadgeClass(active, snapshot.phase),
                 )}
               >
-                <SolarIcon name="swarm" size={17} tone="inherit" />
+                <CrewAvatar kind="captain" size="message" resting={!active} />
               </span>
 
               <div className="min-w-0 flex-1">
@@ -819,7 +823,7 @@ export function SwarmBoardDrawer({
                 {counts.working > 0 ? (
                   <span>{counts.working} 推进中</span>
                 ) : (
-                  <span>{counts.live} 活跃</span>
+                  <span>{counts.live} 成员</span>
                 )}
                 <SwarmElapsedTicker
                   startedAt={snapshot.startedAt}
@@ -881,22 +885,7 @@ export function SwarmBoardDrawer({
                     <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-success text-success-fg" aria-hidden>
                       <Check size={10} strokeWidth={2.8} />
                     </span>
-                    <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden>
-                      {killedMembers.slice(0, 3).map((m) => {
-                        const st = swarmMemberStyle(m.name, m.role);
-                        return (
-                          <span
-                            key={m.name}
-                            className={cn(
-                              "flex size-5 items-center justify-center rounded-full text-micro font-semibold ring-2 ring-surface opacity-80",
-                              st.avatar,
-                            )}
-                          >
-                            {memberInitial(m.name)}
-                          </span>
-                        );
-                      })}
-                    </span>
+                    <CrewStack members={killedMembers} resting />
                     <span className="min-w-0 flex-1 truncate font-medium">
                       已完工归档 {killedMembers.length} 名成员
                     </span>
@@ -1025,9 +1014,7 @@ export function SwarmBoardDrawer({
 
                   {filteredPosts.length === 0 ? (
                     <div className="flex h-48 flex-col items-center justify-center gap-2 text-center">
-                      <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
-                        <SolarIcon name="swarm" size={20} tone="inherit" />
-                      </span>
+                      <CrewAvatar kind={mergedPosts.length ? "scout" : "captain"} size="profile" />
                       <p className="text-body font-medium text-fg">
                         {mergedPosts.length === 0
                           ? "蜂群讨论板尚未产生消息"

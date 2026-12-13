@@ -1,0 +1,163 @@
+// Offline UI contract: every request is intercepted; no Google session or credits.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { chromium } from 'playwright-core'
+import { resolveBrowserExecutable } from '../../../../scripts/lib/resolve-browser.mjs'
+
+const run = runInNewContext(readFileSync(new URL('../studio_browser.js', import.meta.url), 'utf8') + '\nstudioBrowser')
+const url = 'https://flow.google.com/project/qa_studio_1255'
+const html = String.raw`<!doctype html><meta charset="utf-8">
+<flow-prompt-box><div contenteditable="true" role="textbox"></div></flow-prompt-box>
+<button>设置触发器</button>
+<button role="radio" aria-checked="true">图片</button>
+<button aria-label="选择模型系列">Nano Banana 3</button>
+<button>宽高比：16:9</button>
+<button role="radio" aria-checked="true">x1</button>
+<a href="#price">0 个点数</a>
+<button id="submit">开始生成</button>
+<flow-grid-tile-container aria-label="相同标题"><flow-image-tile>old</flow-image-tile></flow-grid-tile-container>
+<script>
+let clicks = 0
+document.querySelector('#submit').onclick = () => {
+  clicks++
+  document.querySelector('[role=textbox]').innerText = ''
+  document.body.insertAdjacentHTML('beforeend',
+   '<flow-grid-tile-container aria-label="相同标题"><flow-image-tile>new</flow-image-tile><button>更多选项</button></flow-grid-tile-container><div role="menuitem">下载</div><a role="menuitem" download="result.png" href="data:text/plain,new">原始尺寸</a>')
+}
+</script>`
+test('uses the handed-back tab once; no submission on draft, price, login or document mismatch', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }))
+  const job = { step: 'prepare', model: 'nano3', kind: 'image', cap: 0, aspect: '16:9',
+    marker: 'job01', deadline: Date.now() + 60000, inputs: [] }
+  assert.equal((await run(page, job)).code, 'LOGIN')
+  await page.goto(url)
+  const draft = page.getByRole('textbox')
+  await draft.fill('还没写完')
+  assert.equal((await run(page, job)).code, 'BUSY')
+  assert.equal(await draft.innerText(), '还没写完')
+  await draft.fill('')
+  await page.getByRole('link').evaluate(el => { el.innerText = '10 个点数' })
+  assert.equal((await run(page, job)).code, 'SETUP')
+  await page.reload()
+  const ready = await run(page, job)
+  assert.equal(ready.code, 'READY')
+  const submit = { ...job, ...ready, step: 'submit', prompt: 'science: "hello" \n蓝天' }
+  await page.reload()
+  assert.equal((await run(page, submit)).code, 'SETUP')
+  assert.equal((await run(page, job)).code, 'READY')
+  assert.equal(await page.evaluate(() => clicks), 0)
+  const sent = await run(page, submit)
+  assert.equal(sent.code, 'SENT')
+  assert.equal(sent.before, 1)
+  assert.equal((await run(page, submit)).code, 'SETUP')
+  const dest = t.mock.fn()
+  const collect = { ...job, ...ready, step: 'collect', before: sent.before, dest: 'unused' }
+  const wait = page.waitForEvent.bind(page)
+  page.waitForEvent = async (...args) => {
+    const download = await wait(...args)
+    assert.equal(readFileSync(await download.path(), 'utf8'), 'new')
+    return { saveAs: dest }
+  }
+  assert.equal((await run(page, collect)).code, 'OK')
+  assert.equal(dest.mock.callCount(), 1)
+  await page.locator('flow-grid-tile-container').last().evaluate(el => el.after(el.cloneNode(true)))
+  assert.equal((await run(page, collect)).code, 'UNCERTAIN')
+  assert.equal(await page.evaluate(() => clicks), 1)
+  assert.equal(page.context().pages().length, 1)
+})
+
+test('video: price must still match on submit; changed credit quote cannot trigger a click', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const video = html.replace('图片', '视频').replace('Nano Banana 3', 'Veo 3.1 - Lite')
+    .replace('0 个点数', '10 个点数')
+    .replace('<button>宽高比：16:9</button>', '<button role="radio" aria-checked="true">16:9</button><button role="radio" aria-checked="true">8 秒</button>')
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: video }))
+  await page.goto(url)
+  const job = { step: 'prepare', model: 'veo-lite', kind: 'video', cap: 10, aspect: '16:9',
+    mode: 't2v', seconds: 8, marker: 'job02', deadline: Date.now() + 60000, inputs: [] }
+  const ready = await run(page, job)
+  assert.equal(ready.code, 'READY')
+  assert.equal(ready.quote, 10)
+  const submit = { ...job, ...ready, step: 'submit', prompt: 'science' }
+  await page.getByRole('link').evaluate(el => { el.innerText = '15 个点数' })
+  assert.equal((await run(page, submit)).code, 'SETUP')
+  assert.equal(await page.evaluate(() => clicks), 0)
+  await page.getByRole('link').evaluate(el => { el.innerText = '10 个点数' })
+  assert.equal((await run(page, submit)).code, 'SENT')
+  assert.equal(await page.evaluate(() => clicks), 1)
+})
+
+test('upload stops at the rights declaration and does not accept it for the owner', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const upload = html + '<button>在提示框中添加素材</button><button onclick="document.querySelector(\'input\').click()">上传媒体</button><input hidden type="file" onchange="document.querySelector(\'dialog\').showModal()"><dialog>上传声明<button onclick="clicks++">同意</button></dialog>'
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: upload }))
+  await page.goto(url)
+  const job = { step: 'prepare', model: 'nano3', kind: 'image', mode: 'i2i', cap: 0, aspect: '16:9',
+    marker: 'job03', deadline: Date.now() + 60000, inputs: [{ role: 'ref', file: import.meta.filename }] }
+  assert.equal((await run(page, job)).code, 'CONSENT')
+  assert.equal(await page.getByRole('dialog').isVisible(), true)
+  assert.equal(await page.evaluate(() => clicks), 0)
+})
+
+test('resume returns to the saved project, preserves live drafts and stops at account verification', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const landing = 'https://flow.google.com/'
+  const login = 'https://accounts.google.com/verification'
+  const home = '<button onclick="location.href=\'/project/qa_studio_1255\'">新建项目</button>'
+  await page.route('**/*', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8', body: route.request().url() === url ? html : home,
+  }))
+  const resume = { step: 'resume', deadline: Date.now() + 60000 }
+  await page.goto(landing)
+  const first = await run(page, resume)
+  assert.equal(first.code, 'PROJECT')
+  assert.equal(first.project, 'qa_studio_1255')
+  const next = { ...resume, saved: first.project }
+  await page.goto(landing)
+  await page.getByRole('button').evaluate(el => el.remove())
+  assert.equal((await run(page, next)).code, 'PROJECT')
+  assert.equal(page.url(), url)
+  await page.getByRole('textbox').fill('已有草稿')
+  assert.equal((await run(page, next)).code, 'PROJECT')
+  assert.equal(await page.getByRole('textbox').innerText(), '已有草稿')
+  assert.equal(await page.evaluate(() => clicks), 0)
+  await page.goto(login)
+  assert.equal((await run(page, next)).code, 'LOGIN')
+  assert.equal(page.url(), login)
+  assert.equal(page.context().pages().length, 1)
+})
+
+test('a pooled generation needs a brand new, blank project: no recent project or draft reuse', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const next = 'https://flow.google.com/project/new_workspace'
+  const clean = html.replace(/<flow-grid-tile-container.*<\/flow-grid-tile-container>/, '')
+  const home = '<button onclick="location.href=\'/project/new_workspace\'">新建项目</button>'
+  await page.route('**/*', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: route.request().url() === url ? html : route.request().url() === next ? clean : home,
+  }))
+  const job = { step: 'resume', slot: 2, saved: 'qa_studio_1255', deadline: Date.now() + 60000 }
+  await page.goto(url)
+  await page.getByRole('textbox').fill('draft')
+  assert.equal((await run(page, job)).code, 'BUSY')
+  assert.equal(page.url(), url)
+  await page.getByRole('textbox').fill('')
+  assert.equal((await run(page, job)).project, 'new_workspace')
+  assert.equal(page.url(), next)
+  assert.equal(await page.locator('flow-grid-tile-container').count(), 0)
+  assert.equal((await run(page, job)).code, 'SETUP')
+  assert.equal(await page.evaluate(() => clicks), 0)
+})

@@ -86,8 +86,20 @@ class NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
+# Never offer host execution on general-purpose bridges or on the strength of
+# a remote job flag alone. Pin both programs to this worker's immutable release.
+def studio_programs(server):
+    if os.environ.get("OC_FLOW_STUDIO_BROWSER") != "1":
+        return None
+    if server != "http://127.0.0.1:18790":
+        raise Failure("studio browser requires the personal local master")
+    here = Path(__file__).resolve().parent
+    return (here.joinpath("studio_runner.py").read_text(), here.joinpath("studio_browser.js").read_text())
+
+
 class Client:
     def __init__(self, server, token):
+        self.studio = studio_programs(server)
         self.base = server + API
         self.token = token
         self.session = None
@@ -245,6 +257,103 @@ class Assignment:
                     return p.returncode, val
             raise Failure("FLOW_CLI_INVALID_JSON")
 
+    def studio_action(self, params, sources, output):
+        runner, program = self.client.studio
+        cap = self.limits["result_max_bytes"]
+        req = dict(job=params, program=program, maxBytes=cap)
+        # Binary sources follow the bounded JSON header. No nonce, token, user-selected
+        # paths, executable, agent id or URL cross this boundary.
+        data = json.dumps(req).encode() + b"\n" + b"".join(s.read_bytes() for s in sources)
+        cmd = ["/usr/bin/docker", "exec", "-i", "--user", "1000", "oc-v5-u3",
+               "/usr/bin/python3", "-I", "-B", "-c", runner]
+        self.guard()
+        with tempfile.TemporaryFile() as out, subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL,
+        ) as p:
+            try:
+                while True:
+                    self.guard()
+                    if out.tell() > cap + 4096:
+                        raise ValueError()
+                    try:
+                        p.communicate(data, timeout=0.5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        data = None  # communicate resumes the original write; never launch again
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            if p.returncode or out.tell() > cap + 4096:
+                raise ValueError()
+            out.seek(0)
+            result = json.loads(out.readline(4096))
+            if not isinstance(result, dict):
+                raise ValueError()
+            if result.get("code") == "OK" and params["step"] == "collect":
+                with output.open("xb") as dest:
+                    shutil.copyfileobj(out, dest)
+            return result
+
+    def studio_generate(self, sources, output):
+        if not getattr(self.client, "studio", None):
+            raise Failure("FLOW_STUDIO_BROWSER_OFFLINE")
+        j = self.job
+        video = j["kind"] == "video"
+        inputs = []
+        for i, src in enumerate(sources):
+            role = j["source_refs"][i].get("role")
+            if j["mode"] == "i2v":
+                role = role or ("initial_frame" if i == 0 else "end_frame")
+            inputs.append(dict(role=role, ext=src.suffix[1:], size=src.stat().st_size))
+        deadline = int((time.time() + self.deadline - time.monotonic() - 2) * 1000)
+        slot = bounded_int(j["pool_slot"], 1, 4) if "pool_slot" in j else None
+        params = dict(step="prepare", slot=slot, kind=j["kind"], mode=j["mode"], model=j["model"],
+                      aspect=j["aspect"], inputs=inputs, marker=os.urandom(16).hex(),
+                      cap=j["max_flow_credits"] if video else 0, seconds=j.get("duration_sec"),
+                      deadline=deadline)
+        sent = False
+        try:
+            ready = self.studio_action(params, sources, output)
+            code = ready.get("code")
+            if code == "CONSENT":
+                raise Failure("FLOW_CLI_EXIT_46")
+            if code in ("BUSY", "LOGIN", "SETUP"):
+                raise Failure("FLOW_STUDIO_BROWSER_" + code)
+            project = ready.get("project")
+            if code != "READY" or not isinstance(project, str) or not re.fullmatch(r"[\w-]{8,128}", project, re.ASCII):
+                raise ValueError()
+            quote = bounded_int(ready["quote"], 0, params["cap"])
+            self.heartbeat()  # fresh server acknowledgement immediately before the only submission
+            self.guard()
+            now = int(time.time() * 1000)
+            if deadline - now < 15000:
+                raise ValueError()
+            sent = True
+            submitted = self.studio_action(dict(params, step="submit", project=project, quote=quote,
+                                                prompt=j["prompt"], deadline=min(deadline, now + 20000)), [], output)
+            if submitted.get("code") in ("LOGIN", "BUSY", "SETUP"):
+                sent = False
+                raise Failure("FLOW_STUDIO_BROWSER_" + submitted["code"])
+            if submitted.get("code") != "SENT":
+                raise ValueError()
+            params.update(step="collect", project=project, before=bounded_int(submitted["before"], 0, 10000))
+            while True:
+                self.cancel.wait(3)
+                self.guard()
+                result = self.studio_action(params, [], output)
+                if result.get("code") == "OK":
+                    return dict(ok=True, files=[self.upload(0, output, j["kind"])],
+                                flow_credits=quote, flow_media_ids=[], flow_project_id=project)
+                if result.get("code") != "WAIT":
+                    raise ValueError()
+        except (Failure, KeyError, TypeError, ValueError) + IO_ERRORS as exc:
+            if sent:
+                raise Failure("FLOW_STUDIO_BROWSER_UNCERTAIN") from None
+            if isinstance(exc, Failure) and str(exc).startswith(("FLOW_STUDIO_BROWSER_", "FLOW_CLI_EXIT_")):
+                raise
+            raise Failure("FLOW_STUDIO_BROWSER_SETUP") from None
+
     def generate(self, cli, profile, root):
         j = self.job
         kind, mode = j["kind"], j["mode"]
@@ -274,6 +383,10 @@ class Assignment:
         else:
             for src in sources:
                 args += ["--ref", str(src)]
+        if "pool_slot" in j and j.get("studio_browser") is not True:
+            raise Failure("FLOW_INVALID_INPUT")
+        if j.get("studio_browser") is True:
+            return self.studio_generate(sources, output)
         # End option parsing before tenant text, including prompts like '--help'.
         rc, data = self.invoke(cli, args + ["--", j["prompt"]], root)
         detail = data.get("error") or {}
@@ -380,7 +493,8 @@ def work(client, cli, profiles, stop):
         try:
             if not client.session:
                 hello = client.call("POST", "/hello", {
-                    "bridge_version": "1.0", "hostname_hash": hashlib.sha256(socket.gethostname().encode()).hexdigest(),
+                    "bridge_version": "1.2-flow-pool" if client.studio else "1.0",
+                    "hostname_hash": hashlib.sha256(socket.gethostname().encode()).hexdigest(),
                     "max_concurrency": 1, "profiles": profiles,
                 })
                 beat = bounded_int(hello["heartbeat_sec"], 1, 30)

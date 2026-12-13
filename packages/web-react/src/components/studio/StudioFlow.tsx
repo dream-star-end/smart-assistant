@@ -5,10 +5,14 @@ import { tools, type Tool } from '../../lib/studio/creative'
 import { type FlowDraft, isFlowAsset } from '../../lib/studio/flow'
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
+import { LazyBoundary } from '../ChunkErrorBoundary'
+import { createRetryableLazy } from '../ui/retryableLazy'
 import { StudioCreative } from './StudioCreative'
 import { StudioFlowComposer } from './StudioFlowComposer'
 import { StudioFlowLibrary } from './StudioFlowLibrary'
 import './StudioFlow.css'
+
+const FlowSession = createRetryableLazy(() => import('./StudioFlowSession'))
 
 export interface FlowOpen {
   seq: number
@@ -100,11 +104,16 @@ export function StudioFlow({
   onRefresh,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [session, setSession] = useState(false)
+  useEffect(() => {
+    if (!showing) setSession(false)
+  }, [showing])
   const [page, setPage] = useState<'create' | 'library' | 'tools'>('create')
   const [toolSeed, setToolSeed] = useState<{ seq: number } & NonNullable<FlowOpen['tools']>>()
   const [highlight, setHighlight] = useState<string | null>(null)
   const [seed, setSeed] = useState<{ seq: number; draft: Partial<FlowDraft> } | null>(null)
   const [catalog, setCatalog] = useState(providers)
+  const personalBrowser = catalog.creative && !catalog.creative.pooled
   const [revision, setRevision] = useState(0)
   const [probe, setProbe] = useState<'ready' | 'busy' | 'failed'>('busy')
   const scroll = useRef<HTMLDivElement>(null)
@@ -202,6 +211,17 @@ export function StudioFlow({
         <header>
           <WandSparkles size={19} />
           <strong>{heading}</strong>
+          {personalBrowser && (
+            <button
+              type="button"
+              aria-pressed={session}
+              title={session ? '返回创作' : '管理 Flow 连接，生成时自动恢复'}
+              className="sf-session-toggle"
+              onClick={() => setSession((v) => !v)}
+            >
+              {session ? '返回创作' : 'Flow 连接'}
+            </button>
+          )}
           <button
             type="button"
             aria-label="刷新模型与任务"
@@ -218,7 +238,14 @@ export function StudioFlow({
             <X size={19} />
           </button>
         </header>
-        <div ref={scroll} className="sf-scroll">
+        {showing && session && personalBrowser && (
+          <div className="sf-scroll">
+            <LazyBoundary fallback={<output>正在连接专用浏览器…</output>}>
+              <FlowSession auth={auth} compact={compact} />
+            </LazyBoundary>
+          </div>
+        )}
+        <div ref={scroll} className="sf-scroll" hidden={session && !!personalBrowser}>
           {page !== 'library' && probe !== 'ready' && (
             <output className="st-cap">
               {probe === 'busy' ? '正在核对模型与价格…' : '无法核对模型与价格，请点击右上角刷新。'}

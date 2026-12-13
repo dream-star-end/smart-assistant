@@ -3866,8 +3866,39 @@ test("OCV5-1015: 非挂起错误后恢复子轮已开始跑工具时，旧错误
   expect(screen.queryByTestId("assistant-actions")).toBeNull();
 });
 
-describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标", () => {
-  test("外壳 ShellGlyph 四态（running / done / stopped / failed）渲染极简细线 SVG 且零糊块、零硬编码色值", () => {
+describe("响应过程 · 叠光状态与步骤图标", () => {
+  function expectPrism(svg: Element | null) {
+    expect(svg).toHaveClass("oc-process-prism");
+    expect(svg).toHaveAttribute("width", "16");
+    expect(svg).toHaveAttribute("height", "16");
+    expect(svg).toHaveAttribute("aria-hidden", "true");
+    expect(svg).toHaveAttribute("stroke", "none");
+    expect(svg?.querySelector("image, use")).toBeNull();
+    // jsdom 29 misses attribute prefixes ending in "(". Check the paint syntax on the DOM value.
+    const shapes = svg!.querySelectorAll("[fill]");
+    expect(shapes.length).toBeGreaterThan(0);
+    for (const shape of shapes) {
+      const fill = shape.getAttribute("fill")!;
+      expect(fill).toMatch(/^(?:var\(--oc-prism-[a-z-]+\)|url\(#[^)]+\))$/);
+      if (!fill.startsWith("url(")) continue;
+      const id = fill.slice(5, -1);
+      const gradient = svg!.querySelector(`linearGradient[id="${id}"]`);
+      expect(gradient?.querySelectorAll("stop")).toHaveLength(2);
+      expect(svg!.ownerDocument.getElementById(id)).toBe(gradient);
+    }
+  }
+
+  function expectStepPaint(svg: Element | null) {
+    const kind = svg?.getAttribute("data-solar-step");
+    if (["thinking", "command", "tool", "read", "edit"].includes(kind ?? "")) {
+      expectPrism(svg);
+    } else {
+      expect(svg).not.toHaveClass("oc-process-prism");
+      expect(svg).toHaveAttribute("stroke", "currentColor");
+    }
+  }
+
+  test("运行和完成为内嵌双色图标；停止和失败保留结局提示", () => {
     const expectFineLineShellSvg = (svg: Element | null, state: string) => {
       expect(svg).not.toBeNull();
       expect(svg?.getAttribute("fill")).toBe("none");
@@ -3879,7 +3910,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
       expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
     };
 
-    // 1) 运行态 running（OCV5-1100：繁星闪烁星云动态星河粒子，零硬编码色值）
+    // 1) 运行态：双折标志与自身的渐变定义
     renderList(
       [
         row("u-run", "user", "运行中任务", { status: "sent" }),
@@ -3895,13 +3926,11 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     const liveGlyph = screen.getByTestId("process-glyph-live");
     const liveSvg = liveGlyph.querySelector('svg[data-solar-shell="running"]');
     expect(liveSvg).not.toBeNull();
-    expect(liveSvg?.getAttribute("data-galaxy-particles")).toBe("constellation");
+    expectPrism(liveSvg);
     expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
     expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-running");
-    expect(liveSvg?.querySelector("linearGradient")).not.toBeNull();
-    expect(liveSvg?.querySelector("ellipse")).not.toBeNull();
-    expect(liveSvg?.querySelectorAll(".oc-gx-star")).toHaveLength(2);
-    expect(liveSvg?.querySelectorAll(".oc-gx-dot")).toHaveLength(8);
+    expect(liveSvg?.querySelectorAll("linearGradient")).toHaveLength(2);
+    expect(liveSvg?.querySelectorAll("path")).toHaveLength(3);
     expect(liveSvg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
     cleanup();
 
@@ -3919,7 +3948,11 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     ]);
     const doneGlyph = screen.getByTestId("process-glyph-done");
     expect(doneGlyph).toHaveAttribute("data-outcome", "done");
-    expectFineLineShellSvg(doneGlyph.querySelector('svg[data-solar-shell="done"]'), "done");
+    const doneSvg = doneGlyph.querySelector('svg[data-solar-shell="done"]');
+    expectPrism(doneSvg);
+    expect(doneSvg).toHaveClass("oc-shell-solar-done");
+    expect(doneSvg?.querySelector("circle")).not.toBeNull();
+    expect(doneSvg?.querySelector("path[stroke]")).not.toBeNull();
     cleanup();
 
     // 3) 停止态 stopped
@@ -3964,7 +3997,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     expectFineLineShellSvg(failedGlyph.querySelector('svg[data-solar-shell="failed"]'), "failed");
   });
 
-  test("展开后步骤行、探索聚簇、准备工作行按语义渲染极简细线图标且无彩虹色类", () => {
+  test("展开后步骤行、探索聚簇、准备工作行按语义渲染图标", () => {
     renderList([
       row("u-steps", "user", "帮我重构并验证", { status: "replied" }),
       row("think-1", "thinking", "先盘点结构", { _clientMessageId: "u-steps" }),
@@ -4037,13 +4070,13 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     expect(clusterNode).toHaveAttribute("data-tone", "idle");
     expect(clusterNode.querySelector('svg[data-solar-step="search"].oc-step-solar-search')).not.toBeNull();
 
-    // 准备工作折叠使用 tool 细线图标
+    // 准备工作折叠使用 tool 模块图标
     const prep = screen.getByTestId("process-prep");
     const prepNode = within(prep).getByTestId("process-step-node");
     expect(prepNode).toHaveAttribute("data-solar-step", "tool");
     expect(prepNode.querySelector('svg[data-solar-step="tool"].oc-step-solar-tool')).not.toBeNull();
 
-    // 各类步骤节点具备对应语义 data-solar-step，且均为极简细线 SVG（无 opacity 0.5 糊块与彩虹类）
+    // 各类步骤节点具备对应语义 data-solar-step，不依赖外部图像或硬编码色
     const stepNodes = screen.getAllByTestId("process-step-node");
     const stepKinds = stepNodes.map((node) => node.getAttribute("data-solar-step"));
     expect(stepKinds).toContain("thinking");
@@ -4058,7 +4091,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
       const svg = node.querySelector("svg[data-solar-step]");
       expect(svg).not.toBeNull();
       expect(svg?.getAttribute("fill")).toBe("none");
-      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expectStepPaint(svg);
       expect(svg?.getAttribute("class") ?? "").not.toMatch(/\boc-solar-/);
       expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
       expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
@@ -4066,7 +4099,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     }
   });
 
-  test("等待尾行（等待模型响应 → thinking，蜂群等待 → swarm）渲染带 live 动效的极简细线图标", () => {
+  test("等待尾行（等待模型响应 → thinking，蜂群等待 → swarm）渲染带 live 动效的语义图标", () => {
     const T0 = 1_700_000_100_000;
     const u = row("u-wait", "user", "执行并汇总", { status: "sent", ts: T0 - 30_000 });
     const mid = row("m-wait", "assistant", "正在核对", { _clientMessageId: u.id, ts: T0 - 10_000 });
@@ -4095,7 +4128,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
       const thinkSvg = waitNode.querySelector('svg[data-solar-step="thinking"].oc-step-solar-thinking');
       expect(thinkSvg).not.toBeNull();
       expect(thinkSvg?.getAttribute("fill")).toBe("none");
-      expect(thinkSvg?.getAttribute("stroke")).toBe("currentColor");
+      expectPrism(thinkSvg);
       expect(thinkSvg?.querySelector('[opacity="0.5"]')).toBeNull();
       cleanup();
 
@@ -4154,7 +4187,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     }
   });
 
-  test("18 类 ProcessSolarIcon 全覆盖渲染极简细线 SVG（无 opacity 0.5 糊块与硬编码色）", () => {
+  test("18 类 ProcessSolarIcon：叠光与细线图标按类型分流，渐变 ID 不冲突", () => {
     const ALL_STEP_KINDS: readonly ProcessSolarIconName[] = [
       "tool",
       "thinking",
@@ -4188,7 +4221,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
       const svg = container.querySelector(`svg[data-solar-step="${kind}"]`);
       expect(svg).not.toBeNull();
       expect(svg?.getAttribute("fill")).toBe("none");
-      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expectStepPaint(svg);
       expect(svg?.getAttribute("stroke-width")).toBe("1.55");
       expect(svg?.getAttribute("class") ?? "").toContain(`oc-step-solar-${kind}`);
       expect(svg?.getAttribute("class") ?? "").not.toMatch(/\boc-solar-/);

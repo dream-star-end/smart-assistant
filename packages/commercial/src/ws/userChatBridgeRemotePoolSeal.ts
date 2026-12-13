@@ -802,7 +802,11 @@ async function selectRemoteBackendWithDrainingRetry<TExec extends SealExecLike>(
     try {
       return await input.cc5BackendSelector!(selectorReq);
     } catch (selErr) {
-      if (!isRemotePoolDrainingRetryError(selErr) || attempt >= retryDelays.length) {
+      if (
+        (selErr as { relayAdmissionHandled?: boolean } | null)?.relayAdmissionHandled ||
+        !isRemotePoolDrainingRetryError(selErr) ||
+        attempt >= retryDelays.length
+      ) {
         throw selErr;
       }
       const delayMs = Math.max(0, Math.floor(retryDelays[attempt]!));

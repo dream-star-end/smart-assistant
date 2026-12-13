@@ -522,6 +522,12 @@
     "handler": "handleAdminPoolsList"
   },
   {
+    "method": "PATCH",
+    "pathKind": "path",
+    "pathValue": "/api/admin/pools/google-flow",
+    "handler": "handleAdminFlowPoolPatch"
+  },
+  {
     "method": "POST",
     "pathKind": "path",
     "pathValue": "/api/admin/pools/keys",

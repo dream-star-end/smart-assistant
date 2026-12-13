@@ -1,5 +1,6 @@
 import type { SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { ComposerTrayBar } from "./ComposerTrayBar";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AdvisorModelOption } from "../../lib/collaborationConfig";
 import { COMPOSER_TRAY_PRIORITY } from "./composerTray";
@@ -161,6 +162,34 @@ describe("buildSwarmTrayItem", () => {
     item?.action?.onClick();
     expect(onOpenSwarmBoard).toHaveBeenCalledTimes(1);
     expect(onExitSwarmMode).not.toHaveBeenCalled();
+  });
+
+  test("托盘按真实工作状态显示小队，故障不冒充执行，圆桌不换头像", () => {
+    const onOpenSwarmBoard = vi.fn();
+    const tray = (snapshot: Partial<SwarmSnapshot>) => {
+      const item = buildSwarmTrayItem({
+        swarmSupported: true, swarmMode: true, onOpenSwarmBoard,
+        latestSwarm: makeSwarmSnapshot(snapshot),
+      });
+      return <ComposerTrayBar items={item ? [item] : []} />;
+    };
+    const failed = { ...makeMember("author-gw", "working"), failed: true };
+    const idle = makeMember("coordinator", "waiting", "coordinator");
+    const view = render(tray({ members: [idle, failed, makeMember("research", "working"), makeMember("old", "killed")] }));
+    expect(view.getByText("1 人执行中")).toBeTruthy();
+    expect(view.container.querySelectorAll("[data-crew]")).toHaveLength(1);
+    expect(view.container.querySelector('[data-crew="scout"]')).toBeTruthy();
+    fireEvent.click(view.getByTestId("composer-tray-swarm-board-btn"));
+    expect(onOpenSwarmBoard).toHaveBeenCalledTimes(1);
+    view.rerender(tray({ members: [idle, failed] }));
+    expect(view.getByText("1 人异常")).toBeTruthy();
+    view.rerender(tray({ members: [idle] }));
+    expect(view.getByText("1 人待命")).toBeTruthy();
+    expect(view.container.querySelector('[data-crew="captain"]')).toBeTruthy();
+    view.rerender(tray({ members: [makeMember("author-fe", "stopped")] }));
+    expect(view.getByText("1 人已暂停")).toBeTruthy();
+    view.rerender(tray({ boardMode: "roundtable" }));
+    expect(view.container.querySelector("[data-crew]")).toBeNull();
   });
 
   test("falls back to swarm title or default text when starting without live members", () => {
@@ -326,6 +355,22 @@ describe("buildContextCareTrayItem", () => {
 
 describe("OCV5-1086 composerTrayProviders Solar icons", () => {
   afterEach(cleanup);
+
+  test("折叠托盘用蜂群模式图标，展开恢复领航或当前执行成员", () => {
+    const extra = { id: "repo", label: "仓库", priority: 1, icon: <svg /> };
+    for (const latestSwarm of [null, makeSwarmSnapshot({ members: [makeMember("author-fe", "working")] })]) {
+      const item = buildCollabTrayItem({ collabMode: "swarm", swarmSupported: true, latestSwarm });
+      if (!item) throw new Error("缺少蜂群托盘");
+      const view = render(<ComposerTrayBar items={[item, extra]} />);
+      const stack = view.getByTestId("composer-tray-icon-stack");
+      expect(stack.querySelector('svg.oc-solar-swarm[data-solar-icon="swarm"]')).toBeTruthy();
+      expect(stack.querySelector("[data-crew]")).toBeNull();
+      fireEvent.click(view.getByTestId("composer-tray-overflow-toggle"));
+      expect(view.getByTestId("composer-tray-item-swarm-mode").querySelector("[data-crew]")?.getAttribute("data-crew"))
+        .toBe(latestSwarm ? "developer" : "captain");
+      view.unmount();
+    }
+  });
 
   test("renders SolarIcon for swarm, team, and advisor trays", () => {
     const swarmItem = buildCollabTrayItem({ demo: false, collabMode: "swarm", swarmSupported: true });

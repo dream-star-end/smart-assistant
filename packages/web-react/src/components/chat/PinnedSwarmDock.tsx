@@ -10,6 +10,8 @@ import { altKeyLabel } from "../ChatHeader";
 import { Badge, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
 import "./swarmInlineStudio.css";
+import { CrewAvatar, CrewStack } from "./ClarvyCrew";
+import { liveCrew } from "./clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   isRoundtableSnapshot,
@@ -47,6 +49,7 @@ export function PinnedSwarmDock({
   const counts = summarizeSwarmCounts(snapshot.members);
   const phase = swarmPhaseMeta(snapshot.phase);
   const latestPost = snapshot.posts[snapshot.posts.length - 1] ?? null;
+  const crew = isRoundtable ? null : liveCrew(snapshot.members);
   const liveMembers = snapshot.members.filter((m) => m.status !== "killed").slice(0, 6);
   const latestPostBlind = Boolean(
     isRoundtable && latestPost?.blindHidden && !rtMeta?.blindOpeningRevealed,
@@ -68,9 +71,13 @@ export function PinnedSwarmDock({
           onClick={() => onOpenBoard({ snapshot, cardId, blockId })}
           className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:rounded-lg"
         >
-          <span className="oc-icon-badge oc-icon-badge-accent oc-swarm-studio-orb relative size-7 shrink-0 rounded-xl">
-            <SolarIcon name={isRoundtable ? "team" : "swarm"} size={14} tone="inherit" />
-          </span>
+          {crew ? (
+            crew.faces.length ? <CrewStack members={crew.faces} /> : <CrewAvatar kind="captain" size="message" />
+          ) : (
+            <span className="oc-icon-badge oc-icon-badge-accent oc-swarm-studio-orb relative size-7 shrink-0 rounded-xl">
+              <SolarIcon name="team" size={14} tone="inherit" />
+            </span>
+          )}
 
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -90,9 +97,8 @@ export function PinnedSwarmDock({
                 <span>
                   {isRoundtable && rtStage
                     ? `${rtStage.label}${rtMeta ? ` · 第 ${rtMeta.round} 轮` : ""}`
-                    : counts.working > 0
-                      ? `${counts.working} 推进中`
-                      : `${counts.live} 成员`}
+                    : crew ? (crew.live.length ? crew.detail : "编排中")
+                      : counts.working ? `${counts.working} 推进中` : `${counts.live} 成员`}
                 </span>
               </Badge>
               <SwarmElapsedTicker
@@ -105,7 +111,7 @@ export function PinnedSwarmDock({
             {latestPost ? (
               <div className="mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden text-caption text-muted">
                 <span className="shrink-0 font-mono text-micro text-faint/80 tabular-nums">#{latestPost.seq}</span>
-                <span className="shrink-0 font-medium text-fg/80">{latestPost.agent}:</span>
+                <span className="max-w-[55%] truncate font-medium text-fg/80">{latestPost.agent}:</span>
                 <span className="min-w-0 flex-1 truncate">
                   {latestPostBlind
                     ? "已提交独立盲投观点，待统一亮牌…"
@@ -120,16 +126,16 @@ export function PinnedSwarmDock({
           </div>
 
           {/* Mini member status stack on sm+ */}
-          {liveMembers.length > 0 && (
+          {isRoundtable && liveMembers.length > 0 && (
             <div className="hidden shrink-0 items-center -space-x-1.5 sm:flex" aria-hidden>
               {liveMembers.map((m) => {
                 const st = swarmMemberStyle(m.name, m.role);
                 const isWorking = m.status === "working";
-                const labelName = isRoundtable ? roundtableMemberDisplayName(m) : m.name;
+                const labelName = roundtableMemberDisplayName(m);
                 return (
                   <span
                     key={m.name}
-                    title={`${isRoundtable ? labelName : `@${m.name}`} · ${swarmStatusLabel(m.status)}${m.activity ? ` · ${m.activity}` : ""}`}
+                    title={`${labelName} · ${swarmStatusLabel(m.status)}${m.activity ? ` · ${m.activity}` : ""}`}
                     className={cn(
                       "relative flex size-6 items-center justify-center rounded-full border-2 border-surface text-micro font-semibold",
                       st.avatar,

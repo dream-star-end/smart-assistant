@@ -7,6 +7,7 @@ import { instanceStatePath } from '../configRegistry/instancePaths.js'
 import { rootLogger } from '../logging/logger.js'
 import { createFlowBilling } from './billing.js'
 import { type FlowBridgeHttpHandler, makeFlowBridgeHttpHandler } from './bridgeHttp.js'
+import { FlowServicePool } from './servicePool.js'
 import { FlowBridgeHub } from './hub.js'
 import { parseFlowAllowedUids, resolveFlowPricingConfig } from './protocol.js'
 import { createPgFlowStore } from './store.js'
@@ -21,6 +22,7 @@ export interface FlowRuntimeAssembly {
 export async function createFlowFromConfig(
   cfg: CommercialConfig,
   pool: Pool,
+  personalStudio = false,
 ): Promise<FlowRuntimeAssembly> {
   if (!cfg.OC_FLOW_BRIDGE_ENABLED) return {}
 
@@ -32,10 +34,20 @@ export async function createFlowFromConfig(
     maxVideoFlowCredits: cfg.OC_FLOW_MAX_VIDEO_FLOW_CREDITS,
   })
   const billing = createFlowBilling(pool, pricing)
+  const stateRoot = cfg.OC_FLOW_STATE_ROOT ?? FLOW_DEFAULT_STATE_ROOT
+  let servicePool: FlowServicePool | undefined
+  try {
+    if (personalStudio) servicePool = new FlowServicePool(stateRoot)
+  } catch {
+    log.error('flow_service_pool_invalid', {})
+    return {}
+  }
   const hub = new FlowBridgeHub({
     store,
     billing,
-    stateRoot: cfg.OC_FLOW_STATE_ROOT ?? FLOW_DEFAULT_STATE_ROOT,
+    personalStudio,
+    stateRoot,
+    servicePool,
     allowedUids: parseFlowAllowedUids(cfg.OC_FLOW_ALLOWED_UIDS),
     concurrency: cfg.OC_FLOW_CONCURRENCY ?? 1,
     queueMax: cfg.OC_FLOW_QUEUE_MAX ?? 20,

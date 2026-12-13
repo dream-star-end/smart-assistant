@@ -303,3 +303,35 @@ describe("服务池(合并后的一个 tab)", () => {
     expect(g.getByText("异常 4")).toBeTruthy();
   });
 });
+
+
+vi.mock("../../../../components/chat/LiveBrowserStage", () => ({
+  LiveBrowserStage: ({ agentId }: { agentId: string }) => <div data-testid="pool-session">{agentId}</div>,
+}));
+
+test("Flow: service account is opt-in, login failure stays open, activation and pause never submit credentials", async () => {
+  const google_flow: NonNullable<PoolsResponse["google_flow"]> = {
+    worker: true, managed: false, allUsers: true, queued: 0,
+    members: [{ slot: 1, status: "empty", checkedAt: null, busy: false }],
+  };
+  const baseAdminGet = adminGet.getMockImplementation()!;
+  adminGet.mockImplementation(async (path: string) =>
+    path === "/pools" ? { ...POOLS, google_flow: structuredClone(google_flow) } : baseAdminGet(path),
+  );
+  renderPage(<ServicePoolsPage />);
+  const section = await screen.findByRole("region", { name: "Google Flow 服务池" });
+  expect(screen.queryByTestId("pool-session")).toBeNull();
+  fireEvent.click(within(section).getByRole("button", { name: "接入服务账号" }));
+  expect((await screen.findByTestId("pool-session")).textContent).toBe("flow-pool-1");
+  expect(adminSend).not.toHaveBeenCalled();
+  adminSend.mockRejectedValueOnce(new Error("login missing"));
+  fireEvent.click(within(section).getByRole("button", { name: "验证并启用" }));
+  expect(await within(section).findByRole("alert")).toBeTruthy();
+  expect(screen.getByTestId("pool-session")).toBeTruthy();
+  google_flow.members[0]!.status = "active";
+  fireEvent.click(within(section).getByRole("button", { name: "验证并启用" }));
+  await waitFor(() => expect(screen.queryByTestId("pool-session")).toBeNull());
+  expect(adminSend).toHaveBeenLastCalledWith("PATCH", "/pools/google-flow", { slot: 1, active: true });
+  fireEvent.click(await within(section).findByRole("button", { name: "暂停接单" }));
+  expect(adminSend).toHaveBeenLastCalledWith("PATCH", "/pools/google-flow", { slot: 1, active: false });
+});

@@ -200,6 +200,14 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'OCV5-1250: SSE settlement releases the drain gate despite a trailing interrupt reply',
     ],
   },
+  {
+    incident: 'INC-20261213-REMOTE-HANDOVER-RETRY', slug: 'inc-20261213-remote-handover-retry', db: false,
+    file: 'packages/commercial/src/__tests__/remoteRelayHandover.test.ts',
+    cases: [
+      'OCV5-1254: active socket flip and slow idle release admit the same swarm lane exactly once',
+      'OCV5-1254: only explicit pre-admission drain refusals can start another ensure',
+    ],
+  },
 ]
 
 function fail(message: string): never {
