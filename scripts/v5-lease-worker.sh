@@ -1582,6 +1582,10 @@ main() {
   resolve_pr_leases || wlog "resolve_pr_leases 异常(下 tick 重试)"
   expire_and_alert
   settle_rides
+  # Shadow projection only; no historic callback replay, no settlement writes.
+  if [[ "$DRY" == 0 && "${OC_V5_LEASE_EVIDENCE:-on}" == on ]]; then
+    lease_evidence refresh || wlog "release evidence refresh deferred; original release path unchanged"
+  fi
   dispatch_train
   deliver_outbox
   flush_task_spool
