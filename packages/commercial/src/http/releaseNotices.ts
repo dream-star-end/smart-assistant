@@ -1,8 +1,8 @@
 import { watch } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Database } from "better-sqlite3";
-import type { Pool } from "pg";
 import { getPool } from "../db/index.js";
+import { lookupReleaseProject } from "../db/pgSessionsBackend.js";
 import { forgetBusyRelease, rememberBusyRelease } from "../db/sessions/releaseIdleHints.js";
 import type { CronOriginInjectInput, CronOriginInjectResult } from "../ws/userChatBridge.js";
 import { authenticateActiveCommercialUser } from "./activeUserAuth.js";
@@ -13,16 +13,7 @@ type Identity = { uid: string; sessionId: string; agentId: string };
 const ledgerRoot = "/var/lib/openclaude-v5-selfhost";
 const key = (i: Identity) => `agent:${i.agentId}:webchat:dm:${i.sessionId}`;
 
-export async function releaseProject(pool: Pick<Pool, "query">, i: Identity) {
-  const account = await pool.query<{ project: string }>(
-    `SELECT coalesce(cs.project_id,'') AS project FROM client_sessions cs
-       JOIN users u ON u.id=$1::bigint AND u.status='active' AND u.role='admin'
-      WHERE cs.user_id='c:'||$1::text AND cs.id=$2 AND cs.agent_id=$3 AND cs.deleted_at IS NULL
-        AND (cs.project_id IS NULL OR EXISTS (SELECT 1 FROM chat_projects p
-          WHERE p.user_id=cs.user_id AND p.id=cs.project_id AND p.deleted_at IS NULL))`,
-    [i.uid, i.sessionId, i.agentId]);
-  return account.rows[0]?.project ?? null;
-}
+const releaseProject = (i: Identity) => lookupReleaseProject(getPool(), i);
 
 async function snapshot<T>(read: (db: Database) => T): Promise<T> {
   const { default: Sqlite } = await import("better-sqlite3");
@@ -78,14 +69,14 @@ export const handleReleaseNotices: RouteHandler = async (req, res, _ctx, deps) =
   const after = Number(q.get("after") ?? 0);
   if (!/^[\w-]{1,128}$/.test(i.sessionId) || !/^[\w-]{1,64}$/.test(i.agentId)
       || !Number.isSafeInteger(after) || after < 0) throw new HttpError(400, "INVALID_REQUEST", "bad scope");
-  const project = await releaseProject(getPool(), i);
+  const project = await releaseProject(i);
   if (project === null || project !== q.get("project")) throw new HttpError(403, "FORBIDDEN", "invalid scope");
   const load = () => snapshot(db => releasePage(db, i, project, after));
   let notices = await load();
   if (!notices.length && q.get("wait") === "1") {
     await waitForReleaseWrite(res);
     if (res.destroyed) return;
-    if (await releaseProject(getPool(), i) !== project) throw new HttpError(403, "FORBIDDEN", "scope changed");
+    if (await releaseProject(i) !== project) throw new HttpError(403, "FORBIDDEN", "scope changed");
     notices = await load();
   }
   sendJson(res, 200, { notices });
@@ -109,7 +100,7 @@ export function validReleaseAction(db: Database, i: Identity, project: string, i
 type Inject = (input: CronOriginInjectInput) => Promise<CronOriginInjectResult>;
 export function makeReleaseDelivery(
   leader: () => boolean, inject: Inject,
-  projectFor = (i: Identity) => releaseProject(getPool(), i),
+  projectFor = releaseProject,
   read = snapshot,
 ) {
   async function dispatch(input: CronOriginInjectInput): Promise<CronOriginInjectResult | { kind: "superseded" }> {
