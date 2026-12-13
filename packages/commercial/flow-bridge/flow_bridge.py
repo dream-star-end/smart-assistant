@@ -307,7 +307,8 @@ class Assignment:
                 role = role or ("initial_frame" if i == 0 else "end_frame")
             inputs.append(dict(role=role, ext=src.suffix[1:], size=src.stat().st_size))
         deadline = int((time.time() + self.deadline - time.monotonic() - 2) * 1000)
-        params = dict(step="prepare", kind=j["kind"], mode=j["mode"], model=j["model"],
+        slot = bounded_int(j["pool_slot"], 1, 4) if "pool_slot" in j else None
+        params = dict(step="prepare", slot=slot, kind=j["kind"], mode=j["mode"], model=j["model"],
                       aspect=j["aspect"], inputs=inputs, marker=os.urandom(16).hex(),
                       cap=j["max_flow_credits"] if video else 0, seconds=j.get("duration_sec"),
                       deadline=deadline)
@@ -382,6 +383,8 @@ class Assignment:
         else:
             for src in sources:
                 args += ["--ref", str(src)]
+        if "pool_slot" in j and j.get("studio_browser") is not True:
+            raise Failure("FLOW_INVALID_INPUT")
         if j.get("studio_browser") is True:
             return self.studio_generate(sources, output)
         # End option parsing before tenant text, including prompts like '--help'.
@@ -490,7 +493,7 @@ def work(client, cli, profiles, stop):
         try:
             if not client.session:
                 hello = client.call("POST", "/hello", {
-                    "bridge_version": "1.1-studio" if client.studio else "1.0",
+                    "bridge_version": "1.2-flow-pool" if client.studio else "1.0",
                     "hostname_hash": hashlib.sha256(socket.gethostname().encode()).hexdigest(),
                     "max_concurrency": 1, "profiles": profiles,
                 })

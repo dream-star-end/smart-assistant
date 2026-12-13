@@ -31,6 +31,9 @@ import {
 it('reserves only the personal owner’s isolated studio browser, never a general agent', () => {
   const owner = { OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_USER_ID: '3' }
   assert.equal(isPersonalStudioBrowser('studio-flow', owner), true)
+  assert.equal(isPersonalStudioBrowser('flow-pool-1', owner), true)
+  assert.equal(isPersonalStudioBrowser('flow-pool-4', { ...owner, OC_USER_ID: '2506' }), false)
+  assert.equal(isPersonalStudioBrowser('flow-pool-5', owner), false)
   assert.equal(isPersonalStudioBrowser('studio-flow', { OC_USER_ID: '3' }), false)
   assert.equal(isPersonalStudioBrowser('studio-flow', { ...owner, OC_USER_ID: '2506' }), false)
   for (const name of ['main', 'studio-flow-2', 'studio-flow/..', '']) {

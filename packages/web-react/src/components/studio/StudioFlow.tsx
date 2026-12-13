@@ -113,6 +113,7 @@ export function StudioFlow({
   const [highlight, setHighlight] = useState<string | null>(null)
   const [seed, setSeed] = useState<{ seq: number; draft: Partial<FlowDraft> } | null>(null)
   const [catalog, setCatalog] = useState(providers)
+  const personalBrowser = catalog.creative && !catalog.creative.pooled
   const [revision, setRevision] = useState(0)
   const [probe, setProbe] = useState<'ready' | 'busy' | 'failed'>('busy')
   const scroll = useRef<HTMLDivElement>(null)
@@ -210,7 +211,7 @@ export function StudioFlow({
         <header>
           <WandSparkles size={19} />
           <strong>{heading}</strong>
-          {catalog.creative && (
+          {personalBrowser && (
             <button
               type="button"
               aria-pressed={session}
@@ -237,14 +238,14 @@ export function StudioFlow({
             <X size={19} />
           </button>
         </header>
-        {showing && session && catalog.creative && (
+        {showing && session && personalBrowser && (
           <div className="sf-scroll">
             <LazyBoundary fallback={<output>正在连接专用浏览器…</output>}>
               <FlowSession auth={auth} compact={compact} />
             </LazyBoundary>
           </div>
         )}
-        <div ref={scroll} className="sf-scroll" hidden={session && !!catalog.creative}>
+        <div ref={scroll} className="sf-scroll" hidden={session && !!personalBrowser}>
           {page !== 'library' && probe !== 'ready' && (
             <output className="st-cap">
               {probe === 'busy' ? '正在核对模型与价格…' : '无法核对模型与价格，请点击右上角刷新。'}

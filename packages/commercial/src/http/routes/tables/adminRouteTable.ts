@@ -138,6 +138,7 @@ import { handleAdminListPlans, handleAdminPatchPlan } from '../../admin/plans.js
 import {
   handleAdminPoolKeyCreate,
   handleAdminPoolKeyPatch,
+  handleAdminFlowPoolPatch,
   handleAdminPoolsList,
 } from '../../admin/pools.js'
 import { handleAdminListPricing, handleAdminPatchPricing } from '../../admin/pricing.js'
@@ -447,6 +448,7 @@ export function buildAdminRoutes(): Route[] {
       handler: handleAdminBoxClaudeProfilesSelect,
     },
     { method: 'GET', path: '/api/admin/pools', handler: handleAdminPoolsList },
+    { method: 'PATCH', path: '/api/admin/pools/google-flow', handler: handleAdminFlowPoolPatch },
     { method: 'POST', path: '/api/admin/pools/keys', handler: handleAdminPoolKeyCreate },
     { method: 'PATCH', pathPrefix: '/api/admin/pools/keys/', handler: handleAdminPoolKeyPatch },
     {

@@ -1042,6 +1042,19 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
   }
 
   // ── 11. Auth & security-sensitive L3 manual-only routes ──
+  // A verified selfhost admin controls service identities, not an oc-system
+  // operation. Giving agents access to generation does not grant pool control.
+  if (method === 'PATCH' && pathValue === '/api/admin/pools/google-flow') {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.admin.flow_pool.owner.manual_l3',
+      coverageStatus: 'manual_l3',
+      businessCapability: 'manual_only',
+      criticalDomain: true,
+      owner: 'admin-ops',
+      targetMilestone: 'P3',
+    }
+  }
   if (pathValue.startsWith('/api/auth/') || pathValue.startsWith('/api/desktop/')) {
     return {
       operationIds: [],
