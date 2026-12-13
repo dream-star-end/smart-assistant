@@ -5,7 +5,7 @@ import type {
   SwarmPhase,
   SwarmSnapshot,
 } from "@openclaude/protocol/browser";
-import { AlertTriangle, Check, Circle } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, Circle, Clock3 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Spinner } from "../ui";
@@ -17,6 +17,7 @@ import { isRoundtableSnapshot } from "./roundtableUtils";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { StudioActivityFeed, StudioQuietFooter } from "./SwarmInlineStudioFeed";
 import {
+  resolveStudioRoleMeta,
   StudioArchivedOrStandbyBar,
   StudioMemberSeatCard,
   type OpenBoardExtra,
@@ -57,17 +58,17 @@ function HeaderStatusSubline({
     const working = counts.working - snapshot.members.filter((m) => m.failed && m.status === "working").length;
     const waiting = counts.live - counts.failed - working;
     return (
-      <span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-faint tabular-nums">
-        <span className="inline-flex items-center gap-1.5 font-medium text-accent">
-          <StatusPill tone="running" decorative />
+      <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-faint tabular-nums">
+        <span className="inline-flex items-center gap-1.5 font-medium text-warning">
+          <StatusPill tone="running" decorative className="bg-warning! ring-2 ring-warning/10" />
           {working > 0 ? `${working} 人执行中` : phase.label}
         </span>
-        {waiting > 0 && (
+        {(collapsed || !working) && waiting > 0 && (
           <span className="inline-flex items-center gap-1.5">
             <Circle size={10} aria-hidden />{waiting} 人待命
           </span>
         )}
-        {counts.killed > 0 && (
+        {collapsed && counts.killed > 0 && (
           <span className="inline-flex items-center gap-1">
             <Check size={14} className="text-success" aria-hidden />{counts.killed} 人完成
           </span>
@@ -181,6 +182,8 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
 
   const [everActive, setEverActive] = useState(active);
   const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
+  const [showActivity, setShowActivity] = useState(false);
+  const [showMetrics, setShowMetrics] = useState(false);
   const [showAllActive, setShowAllActive] = useState(false);
   const prevPhaseRef = useRef(snapshot.phase);
 
@@ -212,10 +215,18 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
     };
   }, [liveMembers, active, showAllActive]);
 
-  const renderMemberCard = (member: SwarmMemberSnapshot) => (
+  const seatTitle = (m: SwarmMemberSnapshot) => m.displayName?.trim() || resolveStudioRoleMeta(m).title;
+  const titleCounts = new Map<string, number>();
+  for (const member of primaryMembers) {
+    const title = seatTitle(member);
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+  }
+  const renderMemberCard = (member: SwarmMemberSnapshot, tiled = false) => (
     <StudioMemberSeatCard
       key={member.name}
       member={member}
+      tiled={tiled}
+      showName={(titleCounts.get(seatTitle(member)) ?? 0) > 1}
       phase={snapshot.phase}
       active={active}
       startedAt={snapshot.startedAt}
@@ -244,7 +255,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className="@container oc-swarm-studio-card oc-inline-board min-w-0 px-1"
+      className="@container oc-swarm-studio-card oc-inline-board min-w-0 rounded-[1.25rem] border! border-[color-mix(in_oklch,var(--warning)_12%,var(--border))]! bg-[color-mix(in_oklch,var(--warning)_1.75%,var(--surface))]! px-3 py-1 shadow-soft! sm:px-5"
     >
       <InlineBoardHeader
         mode="swarm"
@@ -253,6 +264,25 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
         collapsed={collapsed}
         onToggle={() => setUserCollapsed(!collapsed)}
         onOpen={onOpenBoard ? () => openWith() : undefined}
+        tools={!collapsed && (
+          <button
+            type="button"
+            title="耗时与用量详情"
+            aria-expanded={showMetrics}
+            data-testid="swarm-inline-telemetry-toggle"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg text-caption text-faint tabular-nums hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setShowMetrics((v) => !v)}
+          >
+            <Clock3 size={14} aria-hidden />
+            <span className="sr-only">耗时与用量详情</span>
+            <SwarmElapsedTicker
+              active={active}
+              startedAt={snapshot.startedAt}
+              endedAt={snapshot.updatedAt}
+              data-testid="swarm-inline-elapsed"
+            />
+          </button>
+        )}
         extra={!active && swarmMode && onExitSwarmMode && (
           <button
             type="button"
@@ -275,12 +305,21 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       </InlineBoardHeader>
       {!collapsed && (
         <div>
-          <div className="space-y-3 pb-2">
+          <StudioQuietFooter
+            expanded={showMetrics}
+            active={active}
+            totalMembers={snapshot.members.length}
+            isolatedWorktrees={counts.isolatedWorktrees}
+            dirtyWorktrees={dirtyWorktrees}
+            failedCount={counts.failed}
+            telemetrySummary={telemetrySummary}
+          />
+          <div>
             {snapshot.members.length > 0 ? (
               <div>
                 {primaryMembers.length > 0 && (
-                  <div data-testid="swarm-member-grid">
-                    {primaryMembers.map(renderMemberCard)}
+                  <div className="mb-3 grid grid-cols-1 gap-2 @[560px]:mb-4 @[560px]:grid-cols-[repeat(auto-fit,minmax(30%,1fr))] @[560px]:gap-3" data-testid="swarm-member-grid">
+                    {primaryMembers.map((member) => renderMemberCard(member, primaryMembers.length > 1))}
                   </div>
                 )}
 
@@ -294,37 +333,38 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
                     还有 {overflowWorkingCount} 位成员并行推进中 · 展开全部
                   </button>
                 )}
-
-                <StudioArchivedOrStandbyBar
-                  standbyMembers={demotedStandby}
-                  killedMembers={killedMembers}
-                  renderMember={renderMemberCard}
-                />
               </div>
-            ) : (
+            ) : active ? (
               <div className="flex items-center gap-2 border-t border-border py-2.5 text-meta text-muted">
                 <Spinner size={12} />
                 <span>协调者正在拆分任务并安排协作成员…</span>
               </div>
-            )}
-
-            <StudioActivityFeed
-              snapshot={snapshot}
-              recentPosts={recentPosts}
-              clickable={Boolean(onOpenBoard)}
-              openWith={openWith}
+            ) : null}
+            <StudioArchivedOrStandbyBar
+              standbyMembers={demotedStandby}
+              killedMembers={killedMembers}
+              renderMember={(member) => renderMemberCard(member)}
+              actions={recentPosts.length > 0 && (
+                <button
+                  type="button"
+                  className="ml-auto inline-flex min-h-11 items-center gap-1 rounded-lg font-medium text-warning hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-expanded={showActivity}
+                  onClick={() => setShowActivity((v) => !v)}
+                >
+                  最新动态
+                  <ChevronRight size={14} aria-hidden className={cn(showActivity && "rotate-90")} />
+                </button>
+              )}
             />
+            {showActivity && (
+              <StudioActivityFeed
+                snapshot={snapshot}
+                recentPosts={recentPosts}
+                clickable={Boolean(onOpenBoard)}
+                openWith={openWith}
+              />
+            )}
           </div>
-
-          <StudioQuietFooter
-            snapshot={snapshot}
-            active={active}
-            totalMembers={snapshot.members.length}
-            isolatedWorktrees={counts.isolatedWorktrees}
-            dirtyWorktrees={dirtyWorktrees}
-            failedCount={counts.failed}
-            telemetrySummary={telemetrySummary}
-          />
         </div>
       )}
     </div>

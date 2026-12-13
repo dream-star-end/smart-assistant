@@ -29,3 +29,5 @@
 .oc-inline-board .oc-swarm-wave span:nth-child(3){height:16px;animation-delay:.3s}
 .oc-inline-board .oc-inline-seat{background:none;box-shadow:none;border:0;border-top:1px solid var(--border)}
 .oc-inline-board .oc-inline-seat::before{content:none}
+@keyframes oc-desk-nod{50%{transform:translateY(-2px) rotate(-1.5deg)}}
+@keyframes oc-desk-blink{0%,47%,51%,100%{transform:scaleY(1)}49%{transform:scaleY(.12)}}

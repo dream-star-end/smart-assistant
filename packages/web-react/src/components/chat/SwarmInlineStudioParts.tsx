@@ -6,23 +6,11 @@ import type {
   SwarmMemberSnapshot,
   SwarmPhase,
 } from "@openclaude/protocol/browser";
-import {
-  CircleCheck,
-  Clock3,
-  ChevronRight,
-  Code2,
-  Compass,
-  Database,
-  GitBranch,
-  GitMerge,
-  Search,
-  Server,
-  ShieldCheck,
-  Wrench,
-} from "lucide-react";
+import { CircleCheck, Clock3, GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
-import { InlineActivityWave, inlineSeat } from "./InlineBoardParts";
+import { InlineActivityWave } from "./InlineBoardParts";
+import { deskPalette, SwarmDeskBot, type DeskKind } from "./SwarmDeskBot";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   humanizeSwarmModel,
@@ -38,82 +26,30 @@ export type OpenBoardExtra = {
   focusSeq?: number | null;
 };
 
-type SeatTone = "accent" | "info" | "success" | "warning";
+type StudioRole = { title: string; short: string; desk: DeskKind };
 
-const ROLE_ICON_SPECS: ReadonlyArray<{
-  test: RegExp;
-  label: string;
-  shortLabel: string;
-  tone: SeatTone;
-  icon: "code" | "server" | "db" | "search" | "merge";
-}> = [
-  { test: /(?:web|ui|front|chat|view|page|design|css|(?:^|[-_.])fe(?:$|[-_.]))/i, label: "前端执行", shortLabel: "前端", tone: "accent", icon: "code" },
-  { test: /(?:api|back|server|gateway|route|auth(?!or)|worker|(?:^|[-_.])be(?:$|[-_.]))/i, label: "后端执行", shortLabel: "后端", tone: "info", icon: "server" },
-  { test: /(?:disk|ops|db|sql|pg|storage|audit|clean|infra|patrol)/i, label: "巡检执行", shortLabel: "巡检", tone: "success", icon: "db" },
-  { test: /(?:scout|explore|research|scan|read|search)/i, label: "探索侦察", shortLabel: "侦察", tone: "info", icon: "search" },
-  { test: /(?:integrat|merge|release|ship|deploy)/i, label: "集成收口", shortLabel: "集成", tone: "warning", icon: "merge" },
+const ROLE_SPECS: ReadonlyArray<StudioRole & { test: RegExp }> = [
+  { test: /(?:gateway|(?:^|[-_.])gw(?:$|[-_.]))/i, title: "网关开发", short: "网关", desk: "operator" },
+  { test: /(?:web|ui|front|chat|view|page|design|css|(?:^|[-_.])fe(?:$|[-_.]))/i, title: "前端执行", short: "前端", desk: "developer" },
+  { test: /(?:api|back|server|route|auth(?!or)|worker|(?:^|[-_.])be(?:$|[-_.]))/i, title: "后端执行", short: "后端", desk: "operator" },
+  { test: /(?:disk|ops|db|sql|pg|storage|audit|clean|infra|patrol)/i, title: "巡检执行", short: "巡检", desk: "operator" },
+  { test: /(?:scout|explore|research|scan|read|search)/i, title: "探索侦察", short: "侦察", desk: "writer" },
+  { test: /(?:integrat|merge|release|ship|deploy)/i, title: "集成收口", short: "集成", desk: "developer" },
 ];
 
-export function resolveStudioRoleMeta(member: Pick<SwarmMemberSnapshot, "name" | "role">): {
-  title: string;
-  short: string;
-  tone: SeatTone;
-  iconKind: "compass" | "shield" | "code" | "server" | "db" | "search" | "merge" | "wrench";
-} {
-  const lower = member.name.toLowerCase();
-  if (member.role === "coordinator" || lower === "coordinator") {
-    return { title: "统筹协调", short: "统筹", tone: "warning", iconKind: "compass" };
+export function resolveStudioRoleMeta(member: Pick<SwarmMemberSnapshot, "name" | "role">): StudioRole {
+  const { name, role } = member;
+  if (role === "coordinator" || name.toLowerCase() === "coordinator") {
+    return { title: "统筹协调", short: "统筹", desk: "writer" };
   }
-  if (member.role === "verifier" || /verif|review|qa|test|check/i.test(lower)) {
-    return { title: "质量校验", short: "校验", tone: "success", iconKind: "shield" };
+  if (role === "verifier" || /verif|review|qa|test|check/i.test(name)) {
+    return { title: "质量校验", short: "校验", desk: "developer" };
   }
-  for (const spec of ROLE_ICON_SPECS) {
-    if (spec.test.test(lower)) {
-      return { title: spec.label, short: spec.shortLabel, tone: spec.tone, iconKind: spec.icon };
-    }
-  }
-  const fallback = swarmRoleLabel(member.role);
-  return {
-    title: fallback === "执行者" ? "主笔执行" : fallback,
-    short: fallback === "执行者" ? "执行" : fallback,
-    tone: "accent",
-    iconKind: "wrench",
-  };
-}
-
-function StudioRoleGlyph({ kind, size = 14 }: { kind: ReturnType<typeof resolveStudioRoleMeta>["iconKind"]; size?: number }) {
-  const props = { size, strokeWidth: 1.85, "aria-hidden": true as const };
-  switch (kind) {
-    case "compass":
-      return <Compass {...props} />;
-    case "shield":
-      return <ShieldCheck {...props} />;
-    case "code":
-      return <Code2 {...props} />;
-    case "server":
-      return <Server {...props} />;
-    case "db":
-      return <Database {...props} />;
-    case "search":
-      return <Search {...props} />;
-    case "merge":
-      return <GitMerge {...props} />;
-    default:
-      return <Wrench {...props} />;
-  }
-}
-
-const SEAT_AVATAR_TONE: Record<SeatTone, string> = {
-  accent: "bg-accent-soft text-accent",
-  info: "bg-info-soft text-info",
-  success: "bg-success-soft text-success",
-  warning: "bg-warning-soft text-warning",
-};
-
-export function compactStudioModel(raw?: string): string {
-  const full = humanizeSwarmModel(raw);
-  if (!full) return "";
-  return full.replace(/^Gemini\s+4\s+/i, "");
+  const spec = ROLE_SPECS.find((item) => item.test.test(name));
+  if (spec) return spec;
+  const label = swarmRoleLabel(role);
+  return role === "worker" ? { title: "交付主笔", short: "执行", desk: "writer" }
+    : { title: label, short: label, desk: role === "monitor" ? "operator" : "writer" };
 }
 
 export function cleanProtocolPrefix(text: string): string {
@@ -131,7 +67,7 @@ function humanizeStudioActivity(activityText: string, working: boolean, killed: 
     if (failed) return "执行遇到异常，点击查看诊断";
     return working ? "正在专注推进当前任务" : "等待协作同步";
   }
-  if (working && !failed && trimmed === "执行 Bash") return "正在执行 Bash 命令";
+  if (working && !failed && trimmed === "执行 Bash") return "正在运行命令";
   if (trimmed === "启动处理中..." || trimmed === "启动处理中…" || trimmed === "运行中") {
     return "正在推进当前任务…";
   }
@@ -157,6 +93,8 @@ export function StudioMemberSeatCard({
   phase,
   active,
   startedAt,
+  tiled = false,
+  showName,
   clickable,
   onSelect,
 }: {
@@ -164,6 +102,8 @@ export function StudioMemberSeatCard({
   phase: SwarmPhase;
   active: boolean;
   startedAt?: number;
+  tiled?: boolean;
+  showName: boolean;
   clickable: boolean;
   onSelect: () => void;
 }) {
@@ -174,7 +114,7 @@ export function StudioMemberSeatCard({
   const visual = swarmMemberVisualState(member, phase);
   const roleMeta = resolveStudioRoleMeta(member);
   const fullModel = humanizeSwarmModel(member.model);
-  const shortModel = compactStudioModel(member.model);
+  const title = member.displayName?.trim() || roleMeta.title;
   const wsBadge = swarmWorkspaceBadge(member.workspace);
   const activity = humanizeStudioActivity(visual.activityText, working, killed, failed);
   const hasLiveTicker =
@@ -188,109 +128,108 @@ export function StudioMemberSeatCard({
       type="button"
       onClick={onSelect}
       disabled={!clickable}
-      className={inlineSeat}
+      data-desk={roleMeta.desk}
+      data-working={working || undefined}
+      data-failed={failed || undefined}
+      style={deskPalette[roleMeta.desk]}
+      className={cn(
+        "flex min-h-[4.5rem] min-w-0 items-center gap-1 rounded-2xl border py-1.5 pr-2.5 pl-0.5 text-left @[352px]:gap-2",
+        "motion-safe:transition-colors enabled:hover:border-[var(--desk-tone)] enabled:hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring",
+        tiled && "@[560px]:flex-col @[560px]:gap-1 @[560px]:px-2 @[560px]:pt-1 @[560px]:pb-3.5 @[560px]:text-center",
+        failed ? "border-danger bg-danger-soft" : working
+          ? "border-[color-mix(in_oklch,var(--bot-shell)_28%,var(--border))] bg-[color-mix(in_oklch,var(--bot-shell)_15%,var(--surface))]"
+          : "border-border bg-surface",
+      )}
+      title={[member.name, fullModel, activity, wsBadge?.title].filter(Boolean).join(" · ")}
     >
+      <SwarmDeskBot kind={roleMeta.desk} tiled={tiled} working={working} />
+      <span className={cn("min-w-0 flex-1", tiled && "@[560px]:w-full")}>
+        <span className="block truncate text-section font-semibold text-fg">{title}</span>
+        {title !== member.name && (
+          <span className={showName || !working ? "block truncate text-caption text-faint" : "sr-only"}>
+            {member.name}
+          </span>
+        )}
+        <span className={cn("mt-0.5 line-clamp-2 text-meta [overflow-wrap:anywhere]",
+          failed ? "text-danger" : interrupted ? "text-warning" : "text-muted")}>
+          {activity}
+        </span>
+      </span>
       <span className={cn(
-        "relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full",
-        killed
-          ? "bg-hover text-muted"
-          : roleMeta.iconKind === "code"
-            ? "[color:color-mix(in_oklch,var(--accent)_65%,var(--danger))] bg-current/10"
-            : SEAT_AVATAR_TONE[roleMeta.tone],
+        "flex max-w-[30%] flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-caption text-faint tabular-nums [overflow-wrap:anywhere] [&_.oc-swarm-wave]:text-[color:var(--desk-tone)]",
+        tiled && "@[560px]:mt-1.5 @[560px]:max-w-full",
       )}>
-        <StudioRoleGlyph kind={roleMeta.iconKind} size={18} />
         <span
           aria-label={visual.statusLabel}
           title={visual.statusLabel}
           data-testid={`swarm-member-dot-${member.name}`}
-          className={cn("absolute bottom-0 right-0 size-2 rounded-full ring-2 ring-surface", visual.dotClass)}
+          className={cn("size-2 rounded-full ring-2 ring-surface", visual.dotClass, working && "sr-only")}
         />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
-          <span className="shrink-0 text-section font-semibold text-fg">{roleMeta.title}</span>
-          <span className="min-w-0 flex-1 truncate text-caption text-faint" title={member.name}>{member.name}</span>
-          {working ? <InlineActivityWave label={status} /> : (
-            <span className={cn("shrink-0 text-caption", failed ? "text-danger" : interrupted ? "text-warning" : "text-faint")}>
-              {status}
-            </span>
-          )}
-        </span>
-        <span
-          title={!killed && member.lastError ? member.lastError : activity}
-          className={cn(
-            "mt-0.5 line-clamp-2 text-body [overflow-wrap:anywhere]",
-            failed ? "text-danger" : interrupted ? "text-warning" : working ? "text-fg" : "text-muted",
-          )}
-        >
-          {activity}
-        </span>
-        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-faint tabular-nums">
-          {shortModel && <span className="max-w-full truncate" title={fullModel}>{shortModel}</span>}
-          {hasLiveTicker ? (
-            <SwarmElapsedTicker
-              baseElapsedMs={member.elapsedMs}
-              startedAt={member.elapsedMs == null ? (member.lastActiveAt ?? startedAt) : undefined}
-              active={working}
-              format="telemetry"
-              prefix={shortModel ? "· " : ""}
-              approx={Boolean(member.telemetryPartial)}
-              data-testid={`swarm-member-live-elapsed-${member.name}`}
-            />
-          ) : (
-            member.stepCount > 0 && !killed && <span>{member.stepCount} 步</span>
-          )}
-          {wsBadge && (
-            <span title={active ? wsBadge.title : "独立工作区"} className="inline-flex items-center gap-1 text-caption">
-              <GitBranch size={11} aria-hidden />{wsBadge.label}
-            </span>
-          )}
-          {member.unreadCount > 0 && active && (
-            <span className="ml-auto text-caption font-medium text-accent" title={`${member.unreadCount} 条未读讨论`}>
-              +{member.unreadCount}
-            </span>
-          )}
-        </span>
+        {working ? <InlineActivityWave label={status} /> : (
+          <span className={cn(failed ? "text-danger" : interrupted && "text-warning")}>{status}</span>
+        )}
+        {hasLiveTicker ? (
+          <SwarmElapsedTicker
+            baseElapsedMs={member.elapsedMs}
+            startedAt={member.elapsedMs == null ? (member.lastActiveAt ?? startedAt) : undefined}
+            active={working}
+            approx={Boolean(member.telemetryPartial)}
+            data-testid={`swarm-member-live-elapsed-${member.name}`}
+          />
+        ) : (
+          member.stepCount > 0 && !killed && <span>{member.stepCount} 步</span>
+        )}
+        {wsBadge && (
+          <span title={wsBadge.title} className="inline-flex items-center gap-1">
+            <GitBranch size={12} aria-hidden /><span className="sr-only">{wsBadge.label}</span>
+          </span>
+        )}
+        {member.unreadCount > 0 && active && (
+          <span className="text-accent" title={`${member.unreadCount} 条未读讨论`}>+{member.unreadCount}</span>
+        )}
       </span>
     </button>
   );
 }
 
 export function StudioArchivedOrStandbyBar({
-  standbyMembers,
-  killedMembers,
-  renderMember,
+  standbyMembers, killedMembers, renderMember, actions,
 }: {
   standbyMembers: readonly SwarmMemberSnapshot[];
   killedMembers: readonly SwarmMemberSnapshot[];
   renderMember: (member: SwarmMemberSnapshot) => ReactNode;
+  actions?: ReactNode;
 }) {
   const [standbyOpen, setStandbyOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const groups = [
-    { id: "standby", label: "待命成员", members: standbyMembers, open: standbyOpen, setOpen: setStandbyOpen },
-    { id: "killed", label: "已完成成员", members: killedMembers, open: archiveOpen, setOpen: setArchiveOpen },
-  ];
+    { id: "killed", label: "已完成", members: killedMembers, open: archiveOpen, setOpen: setArchiveOpen, Icon: CircleCheck },
+    { id: "standby", label: "待命", members: standbyMembers, open: standbyOpen, setOpen: setStandbyOpen, Icon: Clock3 },
+  ].filter(({ members }) => members.length > 0);
+  if (!groups.length && !actions) return null;
   return (
     <>
-      {groups.map(({ id, label, members, open, setOpen }) => members.length > 0 && (
-        <div key={id} data-testid={`swarm-${id}-section`}>
-          <button
-            type="button"
-            data-testid={`swarm-${id}-toggle`}
-            aria-label={`${label} ${members.length}`}
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-            className="flex min-h-11 w-full items-center gap-2 border-t border-border text-body hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {id === "standby"
-              ? <Clock3 size={16} className="text-faint" aria-hidden />
-              : <CircleCheck size={16} className="text-success" aria-hidden />}
-            {label}
-            <span className="ml-auto text-meta text-faint tabular-nums">{members.length}</span>
-            <ChevronRight size={15} aria-hidden className={cn("text-faint transition-transform", open && "rotate-90")} />
-          </button>
-          {open && <div data-testid={`swarm-${id}-grid`}>{members.map(renderMember)}</div>}
+      <div className="-mx-3 flex flex-wrap items-center gap-x-2 border-t border-border px-3 text-caption text-faint @[352px]:gap-x-3 @[352px]:text-meta sm:-mx-5 sm:px-5">
+        {groups.map(({ id, label, members, open, setOpen, Icon }) => (
+          <div key={id} data-testid={`swarm-${id}-section`}>
+            <button
+              type="button"
+              data-testid={`swarm-${id}-toggle`}
+              aria-label={`${label}成员 ${members.length}`}
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+              className="flex min-h-11 items-center gap-1.5 rounded-lg hover:text-fg focus-visible:ring-2 focus-visible:ring-ring aria-expanded:font-semibold aria-expanded:text-fg"
+            >
+              <Icon size={15} aria-hidden />
+              {members.length} 人{label}
+            </button>
+          </div>
+        ))}
+        {actions}
+      </div>
+      {groups.map(({ id, members, open }) => open && (
+        <div key={id} className="mb-3 grid grid-cols-1 gap-2" data-testid={`swarm-${id}-grid`}>
+          {members.map(renderMember)}
         </div>
       ))}
     </>
