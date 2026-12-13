@@ -289,6 +289,23 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       await page.getByRole('region', { name: '导演消息' })
         .getByRole('button', { name: '定位到镜头 01', exact: true }).click()
       await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
+      // A director jump leaves an explicit camera. DOM visibility alone misses
+      // a selected shot that is entirely outside the clipped canvas after resize.
+      const target = page.getByRole('button', { name: /^镜头 01 · 晨雾/ })
+      for (const width of [390, 320, 1440]) {
+        await page.setViewportSize({ width, height: 800 })
+        await page.waitForFunction(() => {
+          const canvas = document.querySelector('[data-testid="studio-canvas"]')
+          const hit = canvas?.querySelector('.sc-hit[aria-pressed="true"]')
+          if (!canvas || !hit) return false
+          const c = canvas.getBoundingClientRect()
+          const r = hit.getBoundingClientRect()
+          return r.width > 0 && r.height > 0 && r.left >= c.left && r.right <= c.right
+            && r.top >= c.top && r.bottom <= c.bottom
+        }, null, { timeout: 3000 })
+        assert.equal(await target.getAttribute('aria-pressed'), 'true')
+        await shot(page, 'director-resize-' + width)
+      }
     })
   })
 
