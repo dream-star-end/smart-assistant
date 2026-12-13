@@ -139,20 +139,20 @@ function makeTempEnv(t: TestContext) {
   paths.home = join(dir, 'storage')
   mkdirSync(process.env.OPENCLAUDE_HOME, { recursive: true })
   mkdirSync(paths.home, { recursive: true })
-  delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
-  delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+  Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
+  Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
 
   t.after(() => {
     disableAssistantOrchestratorSession(ORCH_KEY)
     registerAssistantPromptProjector(null)
     __setCcbSpawnForTests(null)
     __setCodexAppServerSpawnForTests(null)
-    if (oldHome === undefined) delete process.env.OPENCLAUDE_HOME
+    if (oldHome === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')
     else process.env.OPENCLAUDE_HOME = oldHome
     paths.home = oldStorageHome
-    if (oldMasterUrl === undefined) delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
+    if (oldMasterUrl === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
     else process.env.OPENCLAUDE_V3_MASTER_BASE_URL = oldMasterUrl
-    if (oldContainerTok === undefined) delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+    if (oldContainerTok === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
     else process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = oldContainerTok
     rmSync(dir, { recursive: true, force: true })
   })
@@ -718,7 +718,7 @@ describe('OCV5-1233 multi-engine isolation & prompt projection', () => {
           `const rl = require('node:readline').createInterface({ input: process.stdin });`,
           `const send = (r) => process.stdout.write(JSON.stringify(r) + '\\n');`,
           `rl.on('line', (l) => {`,
-          `  const cmd = JSON.parse(l);`,
+          '  const cmd = JSON.parse(l);',
           `  if (cmd.type === 'get_state') return send({ type: 'response', id: cmd.id, success: true, data: { sessionId: 'pi-s1' } });`,
           `  if (cmd.type === 'prompt') {`,
           `    send({ type: 'response', id: cmd.id, success: true, data: {} });`,
@@ -730,17 +730,17 @@ describe('OCV5-1233 multi-engine isolation & prompt projection', () => {
           `    send({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop' }, toolResults: [] });`,
           `    send({ type: 'agent_end', messages: [], willRetry: false });`,
           `    send({ type: 'agent_settled', aborted: false });`,
-          `    return;`,
-          `  }`,
+          '    return;',
+          '  }',
           `  send({ type: 'response', id: cmd.id, success: true, data: {} });`,
-          `});`,
+          '});',
         ].join('\n'),
         { mode: 0o700 },
       )
       const oldPiBin = process.env.OC_PI_CLI_BIN
       process.env.OC_PI_CLI_BIN = bin
       t.after(() => {
-        if (oldPiBin === undefined) delete process.env.OC_PI_CLI_BIN
+        if (oldPiBin === undefined) Reflect.deleteProperty(process.env, 'OC_PI_CLI_BIN')
         else process.env.OC_PI_CLI_BIN = oldPiBin
       })
 
