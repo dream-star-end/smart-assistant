@@ -34,8 +34,8 @@ function fixture(t: import('node:test').TestContext, overrides: Partial<SystemOp
 async function proposal(f: ReturnType<typeof fixture>) {
   const action = await f.service.prepare(actor, 'fixture.change', { amount: 1 }, randomUUID())
   const deviceId = randomUUID()
-  const detail = f.service.detail(actor.userId, action.id)
-  const { nonce } = f.service.challenge(principal, action.id, deviceId, detail.previewHash)
+  const detail = await f.service.detail(actor.userId, action.id)
+  const { nonce } = await f.service.challenge(principal, action.id, deviceId, detail.previewHash)
   return { id: action.id, proof: { nonce, deviceId, previewHash: detail.previewHash } }
 }
 test('frozen execution validates without applying the public units conversion a second time', async t => {
@@ -58,7 +58,7 @@ test('a changed access identity cannot reuse the prior confirmation challenge', 
   const f = fixture(t); const p = await proposal(f)
   await assert.rejects(f.service.confirm({ ...principal, accessJti: 'new-synthetic-jti' }, p.id, p.proof))
   assert.equal(f.amount(), 0)
-  assert.equal(f.service.result('765', p.id).state, 'prepared')
+  assert.equal((await f.service.result('765', p.id)).state, 'prepared')
   await f.service.confirm(principal, p.id, p.proof)
   assert.equal(f.amount(), 100)
 })

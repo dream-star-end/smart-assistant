@@ -44,9 +44,9 @@ async function fixture(t: import('node:test').TestContext, loseReply = false) {
   }
   async function proposal(operation = 'notifications.read-all', args: unknown = {}) {
     const action = await service.prepare(actor, operation, args, randomUUID())
-    const detail = service.detail('765', action.id)
+    const detail = await service.detail('765', action.id)
     const deviceId = randomUUID()
-    const { nonce } = service.challenge(principal, action.id, deviceId, detail.previewHash)
+    const { nonce } = await service.challenge(principal, action.id, deviceId, detail.previewHash)
     return { id: action.id, proof: { nonce, deviceId, previewHash: detail.previewHash } }
   }
   const readIds = async () => (await pool.query('SELECT message_id::text AS id FROM inbox_message_reads ORDER BY message_id')).rows.map(r => r.id as string)

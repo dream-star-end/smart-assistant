@@ -71,9 +71,9 @@ async function fixture(t: import('node:test').TestContext, mode: 'normal' | 'los
  const service = new SystemActionsService(ledger, registry, randomUUID(), b => getPgActionReceipt(b, pool))
  async function proposal(patch: { title?: string; pinned?: boolean } = { title: 'Approved' }, sessionId = 'target') {
   const action = await service.prepare(actor, 'sessions.metadata.update', { sessionId, patch }, randomUUID())
-  const detail = service.detail('765', action.id)
+  const detail = await service.detail('765', action.id)
   const deviceId = randomUUID()
-  const { nonce } = service.challenge(principal, action.id, deviceId, detail.previewHash)
+  const { nonce } = await service.challenge(principal, action.id, deviceId, detail.previewHash)
   return { id: action.id, proof: { nonce, deviceId, previewHash: detail.previewHash } }
  }
  const row = async () => (await pool.query("SELECT title,pinned,updated_at::text AS updated_at,xmin::text AS version,model_id,project_id,archived_at,messages FROM client_sessions WHERE id='target'")).rows[0]

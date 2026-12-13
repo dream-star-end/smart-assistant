@@ -68,7 +68,7 @@ test('startup changes only the definitely absent previous executor to unknown an
   ledger.close()
   const runtime = openSystemActionsRuntime(deps(stateParent))
   t.after(() => runtime.closeAndDrain())
-  const recovered = runtime.service.result('765', action.id)
+  const recovered = await runtime.service.result('765', action.id)
   assert.equal(recovered.state, 'unknown')
   assert.equal(recovered.result?.code, 'EXECUTOR_LOST')
   assert.deepEqual(await runtime.service.registry.catalog({ userId: '765', role: 'user', sessionId: 'synthetic-session', agentId: 'main' }), { items: [], next: null })

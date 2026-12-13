@@ -1,15 +1,109 @@
 /** Composition takes an explicit master-private ledger; importing this module creates no state. */
-import { createHash } from 'node:crypto'
-import { systemActionRequestHash, type SystemActionStore, type SystemActionReceiptBinding } from '@openclaude/storage'
-import type { SystemActionChange, SystemActionDetail, SystemActionPreview, SystemActionSummary, SystemActionResult } from '@openclaude/protocol'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  systemActionRequestHash,
+  type SystemActionReceiptBinding,
+  type SystemActionRescueMetadata,
+  type SystemActionStore,
+} from '@openclaude/storage'
+import type {
+  SystemActionChange,
+  SystemActionDetail,
+  SystemActionExecutor,
+  SystemActionPreview,
+  SystemActionResult,
+  SystemActionState,
+  SystemActionSummary,
+  SystemHelpLookupResult,
+} from '@openclaude/protocol'
 import type { BrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
+import type { QueryRunner } from '../db/queries.js'
 import { type SystemOperationRegistry, SystemOperationRejected, type SystemActor } from './operations.js'
+import { lookupPgProposalByIdempotencyKey, type PgProposalCompatRow } from './proposalCompatReader.js'
+
+const SAFE_LOOKUP_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/
+
+export interface SystemActionsServiceOptions {
+  runner?: QueryRunner
+  catalogCursorSecret?: Buffer
+}
+
+export interface SystemActionRescueBinding {
+  id: string
+  operationId: string
+  executor: SystemActionExecutor
+  state: SystemActionState
+  previewHash: string
+}
+
+export interface SystemActionResultOptions {
+  sessionId?: string
+}
 
 function cleanReceiptText(raw: string, max: number): string {
   return Array.from(raw, ch => {
     const n = ch.charCodeAt(0)
     return n === 127 || (n < 32 && n !== 9 && n !== 10 && n !== 13) ? ' ' : ch
   }).join('').trim().slice(0, max)
+}
+
+function safeLookupCode(state: SystemActionState, candidate?: string | null): string {
+  if (typeof candidate === 'string' && SAFE_LOOKUP_CODE_RE.test(candidate)) return candidate
+  switch (state) {
+    case 'prepared': return 'PREPARED'
+    case 'approved_waiting_browser': return 'APPROVED_WAITING_BROWSER'
+    case 'executing': return 'EXECUTING'
+    case 'succeeded': return 'SUCCEEDED'
+    case 'denied': return 'DENIED'
+    case 'expired': return 'EXPIRED'
+    case 'unknown': return 'RECONCILIATION_REQUIRED'
+    case 'failed': return 'FAILED'
+  }
+}
+
+function redactRemovedOperationResult(
+  state: SystemActionState,
+  result: SystemActionResult | null,
+): SystemActionResult | null {
+  if (!result) return null
+  const safeCode = result.code !== undefined && SAFE_LOOKUP_CODE_RE.test(result.code) ? result.code : undefined
+  if (state === 'succeeded') {
+    return {
+      summary: '历史操作已执行成功（操作已下架，敏感详情已隐藏）。',
+      completion: result.completion,
+      ...(safeCode !== undefined ? { code: safeCode } : {}),
+    }
+  }
+  return {
+    summary: state === 'unknown'
+      ? '执行结果待核对，请勿重复执行。'
+      : '历史操作未完成（操作已下架，敏感详情已隐藏）。',
+    completion: result.completion,
+    ...(safeCode !== undefined ? { code: safeCode } : {}),
+  }
+}
+
+function summaryFromRescueMeta(meta: SystemActionRescueMetadata, registered: boolean): SystemActionSummary {
+  return {
+    id: meta.id,
+    operationId: meta.operationId,
+    title: meta.title,
+    state: meta.state,
+    executor: meta.executor,
+    createdAt: meta.createdAt,
+    expiresAt: meta.expiresAt,
+    updatedAt: meta.updatedAt,
+    result: registered ? meta.result : redactRemovedOperationResult(meta.state, meta.result),
+  }
+}
+
+function isMissingPgProposalTableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const pgCode = (error as { code?: unknown }).code
+  if (pgCode === '42P01' || pgCode === '42703') return true
+  if (error instanceof Error && /system_action_proposals|does not exist/i.test(error.message)) return true
+  return false
 }
 
 /** Derive compact, redacted before/after receipt rows from a server-generated preview. */
@@ -30,7 +124,7 @@ export function extractReceiptChanges(preview: SystemActionPreview | null | unde
         ? { label, before: beforeVal, after: afterVal }
         : { label, after: afterVal })
     } else {
-      changes.push({ label, after: cleanReceiptText(b.value, 500) })
+      changes.push({ label, before: cleanReceiptText(b.value, 500), after: '' })
     }
   }
   for (let i = 0; i < preview.after.length; i++) {
@@ -49,10 +143,26 @@ function boundDevice(principal: BrowserConfirmationPrincipal, deviceId: string):
 export class SystemActionsService {
   private accepting = true
   private readonly inFlight = new Set<Promise<SystemActionSummary>>()
+  private readonly runner?: QueryRunner
+  readonly catalogCursorSecret: Buffer
   /** Composition persists this new process-incarnation ID for a trusted supervisor to recover after proven exit. */
-  constructor(private readonly ledger: SystemActionStore, readonly registry: SystemOperationRegistry, readonly executorId: string,
-    private readonly lookupReceipt?: (binding: SystemActionReceiptBinding) => Promise<SystemActionResult | null>) {
+  constructor(
+    private readonly ledger: SystemActionStore,
+    readonly registry: SystemOperationRegistry,
+    readonly executorId: string,
+    private readonly lookupReceipt?: (binding: SystemActionReceiptBinding) => Promise<SystemActionResult | null>,
+    options?: SystemActionsServiceOptions,
+  ) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(executorId)) throw new Error('Invalid executor incarnation')
+    this.runner = options?.runner
+    if (options?.catalogCursorSecret !== undefined) {
+      if (!Buffer.isBuffer(options.catalogCursorSecret) || options.catalogCursorSecret.length < 16) {
+        throw new Error('Invalid catalog cursor secret')
+      }
+      this.catalogCursorSecret = Buffer.from(options.catalogCursorSecret)
+    } else {
+      this.catalogCursorSecret = randomBytes(32)
+    }
   }
   async drain(): Promise<void> {
     this.accepting = false
@@ -90,53 +200,159 @@ export class SystemActionsService {
     this.inFlight.add(work)
     try { return await work } finally { this.inFlight.delete(work) }
   }
+  /** Channel 1: strict fail-closed role & active-registration check for detail/challenge/confirm. */
   private assertActionRole(role: SystemActor['role'], operationId: string): void {
     if (!this.registry.isRoleAllowedForOperation(role, operationId)) {
       throw new SystemOperationRejected('FORBIDDEN')
     }
   }
-  detail(userId: string, id: string, role: SystemActor['role'] = 'user'): SystemActionDetail {
-    const d = this.ledger.detail(userId, id)
-    this.assertActionRole(role, d.operationId)
-    return d
+  /** Channel 2/3: rescue authorization for result/lookup-by-key/deny/rescueBinding/reconcile. */
+  private assertRescueRole(role: SystemActor['role'], operationId: string): void {
+    if (!this.registry.isRoleAllowedForRescue(role, operationId)) {
+      throw new SystemOperationRejected('FORBIDDEN')
+    }
   }
-  result(userId: string, id: string, role: SystemActor['role'] = 'user'): SystemActionSummary {
-    const r = this.ledger.get(userId, id)
-    this.assertActionRole(role, r.operationId)
-    return r
+  /** Channel 1: fail-closed on unknown/removed operations; never decrypts or returns preview when rejected. */
+  async detail(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionDetail> {
+    const meta = this.ledger.getRescueMetadata(userId, id)
+    this.assertActionRole(role, meta.operationId)
+    return this.ledger.detail(userId, id)
   }
-  /** First-party owner gesture only. A missing receipt never permits another business execution. */
+  /** Channel 2: minimal safe status summary; never decrypts sealed args/preview and enforces optional session isolation. */
+  async result(
+    userId: string,
+    id: string,
+    role: SystemActor['role'] = 'user',
+    opts?: SystemActionResultOptions,
+  ): Promise<SystemActionSummary> {
+    const meta = this.ledger.getRescueMetadata(userId, id)
+    if (opts?.sessionId !== undefined && meta.sessionId !== opts.sessionId) {
+      throw new SystemOperationRejected('NOT_FOUND')
+    }
+    this.assertRescueRole(role, meta.operationId)
+    const registered = this.registry.isOperationRegistered(meta.operationId)
+    return summaryFromRescueMeta(meta, registered)
+  }
+  /** Channel 2: read-only business-key lookup; cross-user, cross-session, or forbidden admin.* returns indistinguishable NOT_FOUND. */
+  async lookupByKey(
+    actor: Pick<SystemActor, 'userId' | 'role' | 'sessionId'>,
+    idempotencyKey: string,
+  ): Promise<SystemHelpLookupResult> {
+    if (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
+      throw new SystemOperationRejected('INVALID_INPUT')
+    }
+    if (!actor.sessionId) return { found: false, safeCode: 'NOT_FOUND' }
+    if (this.runner) {
+      let pgRow: PgProposalCompatRow | null = null
+      try {
+        pgRow = await lookupPgProposalByIdempotencyKey(this.runner, actor.userId, idempotencyKey)
+      } catch (error) {
+        if (!isMissingPgProposalTableError(error)) {
+          throw new SystemOperationRejected('UNAVAILABLE')
+        }
+      }
+      if (pgRow) {
+        if (
+          pgRow.sessionId !== actor.sessionId ||
+          !this.registry.isRoleAllowedForRescue(actor.role, pgRow.operationId)
+        ) {
+          return { found: false, safeCode: 'NOT_FOUND' }
+        }
+        const effectiveState: SystemActionState =
+          (pgRow.state === 'prepared' || pgRow.state === 'approved_waiting_browser') &&
+          pgRow.expiresAt.getTime() <= Date.now()
+            ? 'expired'
+            : pgRow.state
+        const rawCode = effectiveState === 'expired' ? 'EXPIRED' : (pgRow.errorCode ?? pgRow.receipt?.code)
+        return {
+          found: true,
+          proposalId: pgRow.id,
+          state: effectiveState,
+          safeCode: safeLookupCode(effectiveState, rawCode),
+          updatedAt: pgRow.updatedAt.getTime(),
+        }
+      }
+    }
+    const sqliteHit = this.ledger.lookupByIdempotencyKey(actor.userId, actor.sessionId, idempotencyKey)
+    if (
+      !sqliteHit ||
+      sqliteHit.sessionId !== actor.sessionId ||
+      !this.registry.isRoleAllowedForRescue(actor.role, sqliteHit.operationId)
+    ) {
+      return { found: false, safeCode: 'NOT_FOUND' }
+    }
+    return {
+      found: true,
+      proposalId: sqliteHit.proposalId,
+      state: sqliteHit.state,
+      safeCode: safeLookupCode(sqliteHit.state, sqliteHit.safeCode),
+      updatedAt: sqliteHit.updatedAt,
+    }
+  }
+  /** Channel 2/3: controlled non-sensitive binding metadata for native deny/reconcile without decrypting sealed preview. */
+  async rescueBinding(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionRescueBinding> {
+    const meta = this.ledger.getRescueMetadata(userId, id)
+    this.assertRescueRole(role, meta.operationId)
+    return {
+      id: meta.id,
+      operationId: meta.operationId,
+      executor: meta.executor,
+      state: meta.state,
+      previewHash: meta.previewHash,
+    }
+  }
+  /** Channel 3: First-party owner gesture only. Works for removed ops via PG positive receipt without exposing preview. */
   async reconcile(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionSummary> {
-    const current = this.ledger.get(userId, id)
-    this.assertActionRole(role, current.operationId)
-    if (current.state !== 'unknown' || !this.lookupReceipt) return current
+    const meta = this.ledger.getRescueMetadata(userId, id)
+    this.assertRescueRole(role, meta.operationId)
+    const registered = this.registry.isOperationRegistered(meta.operationId)
+    if (meta.state !== 'unknown' || !this.lookupReceipt) return summaryFromRescueMeta(meta, registered)
     const binding = this.ledger.unknownReceiptBinding(userId, id)
-    if (!binding) return current
-    const result = await this.lookupReceipt(binding)
-    if (!result) return this.result(userId, id, role)
-    try { return this.ledger.reconcileUnknownFromReceipt(binding, result) }
-    catch (error) {
-      const latest = this.result(userId, id, role)
+    if (!binding) return summaryFromRescueMeta(meta, registered)
+    const receipt = await this.lookupReceipt(binding)
+    if (!receipt) return await this.result(userId, id, role)
+    try {
+      const reconciled = this.ledger.reconcileUnknownFromReceipt(binding, receipt)
+      return registered
+        ? reconciled
+        : { ...reconciled, result: redactRemovedOperationResult(reconciled.state, reconciled.result) }
+    } catch (error) {
+      const latest = await this.result(userId, id, role)
       if (latest.state === 'succeeded') return latest
       throw error
     }
   }
-  challenge(principal: BrowserConfirmationPrincipal, id: string, deviceId: string, previewHash: string): { detail: SystemActionDetail; nonce: string } {
-    const existing = this.ledger.get(principal.id, id)
-    this.assertActionRole(principal.role, existing.operationId)
+  /** Channel 1: strict active-operation check before issuing confirmation challenge. */
+  async challenge(
+    principal: BrowserConfirmationPrincipal,
+    id: string,
+    deviceId: string,
+    previewHash: string,
+  ): Promise<{ detail: SystemActionDetail; nonce: string }> {
+    const meta = this.ledger.getRescueMetadata(principal.id, id)
+    this.assertActionRole(principal.role, meta.operationId)
     const nonce = this.ledger.issueChallenge(principal.id, id, boundDevice(principal, deviceId), previewHash)
-    return { detail: this.detail(principal.id, id, principal.role), nonce }
+    return { detail: await this.detail(principal.id, id, principal.role), nonce }
   }
-  deny(principal: BrowserConfirmationPrincipal, id: string): SystemActionSummary {
-    const existing = this.ledger.get(principal.id, id)
-    this.assertActionRole(principal.role, existing.operationId)
-    return this.ledger.deny(principal.id, id)
+  /** Channel 2: owner may deny even if the operation was subsequently removed; demoted admin remains blocked on admin.*. */
+  async deny(principal: BrowserConfirmationPrincipal, id: string): Promise<SystemActionSummary> {
+    const meta = this.ledger.getRescueMetadata(principal.id, id)
+    this.assertRescueRole(principal.role, meta.operationId)
+    const denied = this.ledger.deny(principal.id, id)
+    const registered = this.registry.isOperationRegistered(meta.operationId)
+    return registered
+      ? denied
+      : { ...denied, result: redactRemovedOperationResult(denied.state, denied.result) }
   }
-  /** Call only after the independent browser principal was freshly verified for this actual request. */
-  async confirm(principal: BrowserConfirmationPrincipal, id: string, proof: { deviceId: string; previewHash: string; nonce: string }): Promise<SystemActionSummary | { browserGrant: string; action: SystemActionSummary }> {
+  /** Channel 1: Call only after the independent browser principal was freshly verified for this actual request. */
+  async confirm(
+    principal: BrowserConfirmationPrincipal,
+    id: string,
+    proof: { deviceId: string; previewHash: string; nonce: string },
+  ): Promise<SystemActionSummary | { browserGrant: string; action: SystemActionSummary }> {
     if (!this.accepting) throw new SystemOperationRejected('UNAVAILABLE')
-    const existing = this.ledger.get(principal.id, id)
-    this.assertActionRole(principal.role, existing.operationId)
+    const meta = this.ledger.getRescueMetadata(principal.id, id)
+    this.assertActionRole(principal.role, meta.operationId)
     let claim: ReturnType<SystemActionStore['confirm']>
     try {
       claim = this.ledger.confirm(principal.id, id, { ...proof, deviceId: boundDevice(principal, proof.deviceId) }, this.executorId)

@@ -91,7 +91,14 @@ export type { IdentityCompatRuntimeContext } from './identityCompatRuntime.js'
 export { SessionFileIntegrityError, appendSessionFile, flushSessionFileIo, readSessionFile, replaceSessionFile, withSessionFile } from './sessionFileIo.js'
 export type { SessionFileRestoreReceipt, SessionFileScope, SessionReadHandle } from './sessionFileIo.js'
 export { SystemActionError, SystemActionStore, systemActionRequestHash } from './systemActions.js'
-export type { PrepareSystemAction, SystemActionControlRecoveryRecord, SystemActionExecution, SystemActionReceiptBinding } from './systemActions.js'
+export type {
+  PrepareSystemAction,
+  SystemActionControlRecoveryRecord,
+  SystemActionExecution,
+  SystemActionKeyLookup,
+  SystemActionReceiptBinding,
+  SystemActionRescueMetadata,
+} from './systemActions.js'
 
 export { createAuthorityPaths } from './authorityPaths.js'
 export type { AuthorityPaths, ProjectFileLocations } from './authorityPaths.js'

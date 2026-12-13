@@ -56,7 +56,13 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET required')
         const user = await authenticateActiveCaller()
         const callerRole = user.role === 'admin' ? 'admin' : 'user'
-        sendJson(res, 200, read[2] ? deps.service.result(user.id, read[1]!, callerRole) : deps.service.detail(user.id, read[1]!, callerRole))
+        sendJson(
+          res,
+          200,
+          read[2]
+            ? await deps.service.result(user.id, read[1]!, callerRole)
+            : await deps.service.detail(user.id, read[1]!, callerRole),
+        )
         return
       }
       if (reauthChallenge) {
@@ -75,12 +81,15 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         }
         const actionId = reauthChallenge[1]!
         const callerRole = user.role === 'admin' ? 'admin' : 'user'
-        const detail = deps.service.detail(user.id, actionId, callerRole)
+        const isRescueOp = input.operation === 'deny' || input.operation === 'reconcile'
+        const { previewHash } = isRescueOp
+          ? await deps.service.rescueBinding(user.id, actionId, callerRole)
+          : await deps.service.detail(user.id, actionId, callerRole)
         const issued = await issueNativeReauthChallenge(
-          { userId: user.id, actionId, previewHash: detail.previewHash, deviceId: input.deviceId, operation: input.operation },
+          { userId: user.id, actionId, previewHash, deviceId: input.deviceId, operation: input.operation },
           { runner: deps.runner },
         )
-        sendJson(res, 200, { ...issued, previewHash: detail.previewHash, operation: input.operation })
+        sendJson(res, 200, { ...issued, previewHash, operation: input.operation })
         return
       }
       if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST required')
@@ -96,10 +105,15 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         const bodyObj = body && typeof body === 'object' ? (body as Record<string, unknown>) : null
         const bodyDevice = bodyObj?.deviceId
         const bodyNonce = action === 'confirm' ? bodyObj?.nonce : undefined
+        const callerRole = caller.claims.role === 'admin' ? 'admin' : 'user'
+        const isRescueAction = action === 'deny' || action === 'reconcile'
+        const { previewHash } = isRescueAction
+          ? await deps.service.rescueBinding(caller.claims.sub, id, callerRole)
+          : await deps.service.detail(caller.claims.sub, id, callerRole)
         principal = await requireNativeConfirmationPrincipal(caller, {
           operation: action,
           actionId: id,
-          previewHash: deps.service.detail(caller.claims.sub, id, caller.claims.role === 'admin' ? 'admin' : 'user').previewHash,
+          previewHash,
           ...(typeof bodyDevice === 'string' ? { deviceId: bodyDevice } : {}),
           ...(typeof bodyNonce === 'string' ? { serverChallenge: bodyNonce } : {}),
         }, deps)
@@ -115,14 +129,16 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
       }
       if (action === 'deny') {
         parse(z.object({}).strict(), body)
-        sendJson(res, 200, deps.service.deny(principal, id))
+        sendJson(res, 200, await deps.service.deny(principal, id))
         return
       }
       // Browser/control executors require their own claim and receipt adapters before exposure.
-      if (deps.service.detail(principal.id, id, principal.role).executor !== 'master') throw new HttpError(503, 'UNAVAILABLE', '此操作尚不能在当前设备执行。')
+      if ((await deps.service.detail(principal.id, id, principal.role)).executor !== 'master') {
+        throw new HttpError(503, 'UNAVAILABLE', '此操作尚不能在当前设备执行。')
+      }
       if (action === 'challenge') {
         const input = parse(challengeSchema, body)
-        const challenged = deps.service.challenge(principal, id, input.deviceId, input.previewHash)
+        const challenged = await deps.service.challenge(principal, id, input.deviceId, input.previewHash)
         if (nativeMode) {
           // Bind the ledger-issued nonce as the single-use serverChallenge for the subsequent native `confirm`.
           await issueNativeReauthChallenge(
@@ -140,7 +156,7 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         throw new HttpError(status, e.code, e.code === 'RECONCILIATION_REQUIRED' ? '执行结果待核对，请勿重复执行。' : '操作不可用或状态已变化，请刷新查看。')
       }
       if (e instanceof SystemOperationRejected) throw new HttpError(
-        e.code === 'NOT_FOUND' ? 404 : e.code === 'FORBIDDEN' || e.code === 'CONFIRMATION_REQUIRED' ? 403 : e.code === 'INVALID_INPUT' ? 400 : e.code === 'UNAVAILABLE' ? 503 : 409,
+        e.code === 'NOT_FOUND' ? 404 : e.code === 'FORBIDDEN' || e.code === 'CONFIRMATION_REQUIRED' || e.code === 'CLIENT_UPGRADE_REQUIRED' ? 403 : e.code === 'INVALID_INPUT' ? 400 : e.code === 'UNAVAILABLE' ? 503 : 409,
         e.code, '操作不可用或权限已变化，请刷新查看。')
       throw e
     }

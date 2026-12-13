@@ -1,3 +1,4 @@
+import { hkdfSync } from 'node:crypto'
 import { getPgActionReceipt } from './pgReceipts.js'
 /** Explicit composition for host-only actions. No state is opened at import time. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -39,13 +40,17 @@ export function openSystemActionsRuntime(deps: {
   const key = loadOrCreateSystemActionKey(root)
   let opened: SystemActionStore | undefined
   let derived: SystemHelpGrantSigner | undefined
+  let catalogCursorSecret: Buffer | undefined
   try {
     opened = new SystemActionStore({ dbPath: join(root, 'ledger.sqlite'), key })
     derived = new SystemHelpGrantSigner(key)
-  } catch (e) { opened?.close(); derived?.close(); throw e } finally { key.fill(0) }
+    catalogCursorSecret = Buffer.from(
+      hkdfSync('sha256', key, Buffer.alloc(0), Buffer.from('openclaude.system-help.catalog-cursor.v2'), 32),
+    )
+  } catch (e) { opened?.close(); derived?.close(); catalogCursorSecret?.fill(0); throw e } finally { key.fill(0) }
   const ledger = opened
   const grants = derived
-  if (!ledger || !grants) throw new Error('System action runtime initialization failed')
+  if (!ledger || !grants || !catalogCursorSecret) throw new Error('System action runtime initialization failed')
   let admission = true
   let closed = false
   let draining: Promise<void> | undefined
@@ -56,7 +61,18 @@ export function openSystemActionsRuntime(deps: {
   try {
     const identity = currentSystemActionExecutor()
     persistSystemActionExecutor(root, identity)
-    const service = new SystemActionsService(ledger, deps.registry, identity.id, binding => getPgActionReceipt(binding, deps.runner))
+    let service: SystemActionsService
+    try {
+      service = new SystemActionsService(
+        ledger,
+        deps.registry,
+        identity.id,
+        binding => getPgActionReceipt(binding, deps.runner),
+        { runner: deps.runner, catalogCursorSecret },
+      )
+    } finally {
+      catalogCursorSecret.fill(0)
+    }
     const browser = makeSystemActionsBrowserHandler({ service, runner: deps.runner, jwtSecret: deps.jwtSecret, firstPartyOrigin: origin })
     const recover = () => {
       if (!admission || closed) return
@@ -103,6 +119,7 @@ export function openSystemActionsRuntime(deps: {
   } catch (e) {
     admission = false
     if (timer) clearInterval(timer)
+    catalogCursorSecret.fill(0)
     try { ledger.close() } finally { grants.close() }
     throw e
   }

@@ -62,6 +62,56 @@ export type SystemActionControlRecoveryRecord = Readonly<{
   expectedVersion: string
   binding: Readonly<SystemActionReceiptBinding>
 }>
+/** Non-sensitive metadata projection for rescue/lookup/deny/reconcile channels. Never includes sealed preview or args. */
+export interface SystemActionRescueMetadata {
+  id: string
+  userId: string
+  sessionId: string
+  agentId: string
+  operationId: string
+  operationVersion: number
+  executor: SystemActionExecutor
+  state: SystemActionState
+  previewHash: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  expiresAt: number
+  result: SystemActionResult | null
+}
+/** Minimal owner+session lookup summary by business idempotency key. */
+export interface SystemActionKeyLookup {
+  proposalId: string
+  state: SystemActionState
+  safeCode: string
+  updatedAt: number
+  operationId: string
+  sessionId: string
+}
+const SAFE_RESULT_CODE_RE = /^[A-Za-z0-9_.-]{1,100}$/
+const STATE_TO_SAFE_CODE: Readonly<Record<SystemActionState, string>> = Object.freeze({
+  prepared: 'PREPARED',
+  approved_waiting_browser: 'APPROVED_WAITING_BROWSER',
+  executing: 'EXECUTING',
+  succeeded: 'SUCCEEDED',
+  failed: 'FAILED',
+  denied: 'DENIED',
+  expired: 'EXPIRED',
+  unknown: 'RECONCILIATION_REQUIRED',
+})
+function resolveSafeCode(state: SystemActionState, resultJson: string | null): string {
+  if (resultJson) {
+    try {
+      const parsed = JSON.parse(resultJson) as { code?: unknown } | null
+      if (parsed && typeof parsed.code === 'string' && SAFE_RESULT_CODE_RE.test(parsed.code)) {
+        return parsed.code
+      }
+    } catch {
+      /* malformed stored result_json falls back to deterministic state code */
+    }
+  }
+  return STATE_TO_SAFE_CODE[state] ?? 'FAILED'
+}
 interface Row {
   id: string; user_id: string; session_id: string; agent_id: string
   operation_id: string; operation_version: number; executor: SystemActionExecutor
@@ -305,6 +355,62 @@ export class SystemActionStore {
   detail(userId: string, id: string): SystemActionDetail {
     this.expire(); const r = this.row(userId, id)
     return { ...this.summary(r), previewHash: r.preview_hash, preview: r.sealed ? this.open(r).preview : null }
+  }
+  /** Non-sensitive metadata for owner rescue/lookup/deny/reconcile channels. Never reads or decrypts sealed payload. */
+  getRescueMetadata(userId: string, id: string): SystemActionRescueMetadata {
+    this.expire()
+    type RescueRow = Pick<
+      Row,
+      | 'id' | 'user_id' | 'session_id' | 'agent_id' | 'operation_id' | 'operation_version'
+      | 'executor' | 'state' | 'preview_hash' | 'title' | 'created_at' | 'updated_at'
+      | 'expires_at' | 'result_json'
+    >
+    const r = this.db.prepare(
+      `SELECT id,user_id,session_id,agent_id,operation_id,operation_version,executor,
+        state,preview_hash,title,created_at,updated_at,expires_at,result_json
+       FROM system_actions WHERE id=? AND user_id=?`,
+    ).get(id, userId) as RescueRow | undefined
+    if (!r) throw new SystemActionError('NOT_FOUND')
+    return {
+      id: r.id,
+      userId: r.user_id,
+      sessionId: r.session_id,
+      agentId: r.agent_id,
+      operationId: r.operation_id,
+      operationVersion: r.operation_version,
+      executor: r.executor,
+      state: r.state,
+      previewHash: r.preview_hash,
+      title: r.title,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      expiresAt: r.expires_at,
+      result: r.result_json ? JSON.parse(r.result_json) as SystemActionResult : null,
+    }
+  }
+  /** Owner+session scoped lookup by business idempotency key. Cross-user or cross-session returns null; never decrypts sealed payload. */
+  lookupByIdempotencyKey(userId: string, sessionId: string, idempotencyKey: string): SystemActionKeyLookup | null {
+    if (
+      typeof userId !== 'string' || !userId || userId.length > 512 || hasControl(userId) ||
+      typeof sessionId !== 'string' || !sessionId || sessionId.length > 512 || hasControl(sessionId) ||
+      typeof idempotencyKey !== 'string' || !idempotencyKey || idempotencyKey.length > 512 || hasControl(idempotencyKey)
+    ) {
+      return null
+    }
+    this.expire()
+    type LookupRow = Pick<Row, 'id' | 'session_id' | 'operation_id' | 'state' | 'updated_at' | 'result_json'>
+    const r = this.db.prepare(
+      'SELECT id,session_id,operation_id,state,updated_at,result_json FROM system_actions WHERE user_id=? AND session_id=? AND idempotency_key=?',
+    ).get(userId, sessionId, idempotencyKey) as LookupRow | undefined
+    if (!r) return null
+    return {
+      proposalId: r.id,
+      state: r.state,
+      safeCode: resolveSafeCode(r.state, r.result_json),
+      updatedAt: r.updated_at,
+      operationId: r.operation_id,
+      sessionId: r.session_id,
+    }
   }
   issueChallenge(userId: string, id: string, deviceId: string, previewHash: string): string {
     required(deviceId, 128)

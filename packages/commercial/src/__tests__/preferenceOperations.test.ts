@@ -39,9 +39,9 @@ function fixture(t: import('node:test').TestContext, initial: Preferences = { in
   async function proposal(patch: unknown) {
     const idempotencyKey = randomUUID()
     const p = await service.prepare(actor, 'preferences.update', patch, idempotencyKey)
-    const detail = service.detail('765', p.id)
+    const detail = await service.detail('765', p.id)
     const deviceId = randomUUID()
-    const { nonce } = service.challenge(principal, p.id, deviceId, detail.previewHash)
+    const { nonce } = await service.challenge(principal, p.id, deviceId, detail.previewHash)
     return { id: p.id, idempotencyKey, detail, proof: { nonce, deviceId, previewHash: detail.previewHash } }
   }
   return { registry, service, proposal, writes: () => writes, prefs: () => prefs,
@@ -97,7 +97,7 @@ test('replaying the original preparation after settings changed returns its orig
   const replay = await f.service.prepare(actor, 'preferences.update', { intelligent_ui: false }, p.idempotencyKey)
   assert.equal(replay.id, p.id)
   assert.equal(replay.state, 'prepared')
-  assert.deepEqual(f.service.detail('765', replay.id).preview, p.detail.preview)
+  assert.deepEqual((await f.service.detail('765', replay.id)).preview, p.detail.preview)
   await assert.rejects(f.service.prepare(actor, 'preferences.update', { intelligent_ui: true }, p.idempotencyKey))
   assert.equal(f.writes(), 0)
 })
