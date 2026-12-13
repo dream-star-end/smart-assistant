@@ -23,7 +23,7 @@ export interface Source {
 }
 export interface CreativeRunner {
   allowed: (uid: string) => boolean
-  capabilities: () => { sfx: boolean; engine: boolean; upscale: boolean; edge: boolean }
+  capabilities: () => { sfx: boolean; engine: boolean; upscale: boolean; edge: boolean; pooled?: boolean }
   run: (
     uid: string,
     job: CreativeJob,
@@ -164,7 +164,7 @@ export function audioOutput(bytes: Buffer): CreativeOutput {
   return { bytes, mime, durationMs }
 }
 export async function makePersonalRunner(
-  hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'>,
+  hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> & Partial<Pick<FlowBridgeHub, 'poolView'>>,
   sfxKey?: string,
 ): Promise<CreativeRunner> {
   const canRun = (path: string) =>
@@ -174,12 +174,16 @@ export async function makePersonalRunner(
     )
   const [flow, docker] = await Promise.all([canRun(FLOW), canRun('/usr/bin/docker')])
   const allowed = (uid: string) => uid === '3' && hub.isAllowed(uid)
-  const capabilities = () => ({
-    engine: docker,
-    edge: flow,
-    upscale: flow && hub.bridgeOnline(),
-    sfx: flow && !!sfxKey,
-  })
+  const capabilities = () => {
+    const pooled = hub.poolView?.()?.managed === true
+    return {
+      engine: docker,
+      edge: flow,
+      upscale: !pooled && flow && hub.bridgeOnline(),
+      sfx: flow && !!sfxKey,
+      ...(pooled ? { pooled: true } : {}),
+    }
+  }
   return {
     allowed,
     capabilities,

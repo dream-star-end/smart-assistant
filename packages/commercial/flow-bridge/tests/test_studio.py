@@ -158,3 +158,17 @@ class ResumeTest(unittest.TestCase):
         with patch.object(subprocess, "run") as cli:
             self.assertEqual(self.restore()["code"], "SETUP")
             cli.assert_not_called()
+
+    def test_pool_slots_never_reuse_or_overwrite_owner_project(self):
+        self.bookmark.write_text("project_owner")
+        with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as cli:
+            self.assertEqual(self.runner.restore("code", self.deadline, self.root, 2)["code"], "PROJECT")
+            self.assertEqual(cli.call_args.args[0][2], "https://flow.google.com/")
+            self.assertEqual(cli.call_args.kwargs["env"]["OPENCLAUDE_AGENT_ID"], "flow-pool-2")
+            self.assertEqual(self.runner.browser.call_args.args[1]["slot"], 2)
+            self.assertIsNone(self.runner.browser.call_args.args[1]["saved"])
+            self.assertEqual(self.bookmark.read_text(), "project_owner")
+            for value in [0, 5, "3", True, "main"]:
+                with self.assertRaises(ValueError):
+                    self.runner.browser_env(value)
+            cli.assert_called_once()

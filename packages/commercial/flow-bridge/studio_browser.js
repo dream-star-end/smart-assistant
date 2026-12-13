@@ -9,9 +9,21 @@ async function studioBrowser(page, j) {
     // account/verification page or unrelated tab. Credentials remain in Chrome.
     const home = () => /^https:\/\/flow\.google\.com\/(?:projects\/?)?(?:[?#].*)?$/.test(page.url())
     const remaining = () => Math.max(1, Math.min(15000, j.deadline - Date.now()))
+    const shared = j.slot != null
+    const original = project()
     try {
+      // Pooled jobs never inherit another user's project, refs, drafts or history.
+      // Only leave a clean service editor, never a verification screen or dialog.
+      if (shared && original) {
+        const editor = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
+        if (await page.getByRole('dialog').count() ||
+            (await editor.innerText({ timeout: 4000 })).trim() ||
+            await page.locator('flow-prompt-box img').count()) return error('BUSY')
+        await page.goto('https://flow.google.com/', { waitUntil: 'domcontentloaded', timeout: remaining() })
+      }
+      let created = false
       if (!project() && home()) {
-        if (j.saved) {
+        if (j.saved && !shared) {
           if (!/^[a-zA-Z0-9_-]{8,128}$/.test(j.saved)) return error('SETUP')
           await page.goto('https://flow.google.com/project/' + j.saved, {
             waitUntil: 'domcontentloaded', timeout: remaining(),
@@ -22,6 +34,7 @@ async function studioBrowser(page, j) {
           await create.waitFor({ state: 'visible', timeout: remaining() })
           if (home() && Date.now() < j.deadline && !await page.getByRole('dialog').count()) {
             await create.click({ timeout: 3000 })
+            created = true
             await page.waitForURL(/^https:\/\/flow\.google\.com\/project\//, { timeout: remaining() })
           }
         }
@@ -30,6 +43,9 @@ async function studioBrowser(page, j) {
       await page.locator('flow-prompt-box [contenteditable=true][role=textbox]').waitFor({
         state: 'visible', timeout: remaining(),
       })
+      if (shared && (!created || original === project() || await page.locator('flow-grid-tile-container').count())) {
+        return error('SETUP')
+      }
       if (project()) return { code: 'PROJECT', project: project() }
     } catch {
       if (project()) return error('SETUP')
@@ -182,6 +198,7 @@ async function studioBrowser(page, j) {
     if (!(await settings.isVisible()) || !(await input.isVisible())) return error('LOGIN')
     if (j.step === 'prepare') {
       if (j.project && j.project !== id) return error('BUSY')
+      if (j.slot != null && (!j.project || await page.locator('flow-grid-tile-container').count())) return error('SETUP')
       if (await prompt() || await box.locator('img').count()) return error('BUSY')
       check(model)
       await configure(false)

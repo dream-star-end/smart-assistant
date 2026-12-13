@@ -9,6 +9,7 @@ import { it } from 'node:test'
 import type { Pool, PoolClient } from 'pg'
 
 import { signAccess } from '../../auth/jwt.js'
+import { FlowServicePool, POOL_VERSION } from '../../flow/servicePool.js'
 import { FlowBridgeHub, deterministicFlowJobId } from '../../flow/hub.js'
 import { estimateFlowJobQuote, parseFlowSubmission, resolveFlowPricingConfig, sha256Hex } from '../../flow/protocol.js'
 import { dispatchStudioRoute } from '../http.js'
@@ -34,13 +35,14 @@ const context: MediaRunContext = {
 
 // Exercise the real hub, wire messages, owner-scoped fileFor and long polling; only its DB and
 // external bridge peer are stand-ins. No credentials, network access or real charges.
-function bridge(root = '', personalStudio = false) {
+function bridge(root = '', personalStudio = false, servicePool?: FlowServicePool) {
   const pricing = resolveFlowPricingConfig()
   const settlements: string[] = []
   const hub = new FlowBridgeHub({
     stateRoot: root,
     personalStudio,
-    allowedUids: new Set([user.id, '3']),
+    servicePool,
+    allowedUids: servicePool ? 'all' : new Set([user.id, '3']),
     concurrency: 1,
     queueMax: 2,
     queueWaitMs: 10_000,
@@ -114,6 +116,60 @@ it('pins the private browser to its owner, preserving the standard bridge for ot
   for (const issue of ['LOGIN', 'BUSY', 'OFFLINE', 'SETUP', 'UNCERTAIN']) {
     assert.equal(pausesProvider('FLOW_STUDIO_BROWSER_' + issue), true)
   }
+})
+
+it('service pool requires verified login; isolates user files and bills once across account rotation', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-pool-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const service = new FlowServicePool(dir, async slot => slot !== 4)
+  const { hub, online, settlements } = bridge(dir, true, service)
+  const old = await online()
+  await assert.rejects(hub.configurePool(1, true), { code: 'FLOW_POOL_OFFLINE' })
+  const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
+  await assert.rejects(hub.configurePool(4, true), { code: 'FLOW_LOGIN_REQUIRED' })
+  assert.equal(hub.poolView()?.managed, false)
+  await hub.configurePool(1, true)
+  await hub.configurePool(2, true)
+  assert.equal(hub.poolView()?.allUsers, true)
+  const spec = parseFlowSubmission({ kind: 'image', model: 'nano3', prompt: 'Sky', aspect: '16:9', pool_slot: 4 })
+  const id = await hub.submit('2506', null, spec)
+  assert.equal(await hub.poll(old.session_id, 0), null)
+  const first = await hub.poll(session, 0)
+  assert.ok(first)
+  assert.equal(first.pool_slot, 1)
+  assert.equal(first.studio_browser, true)
+  assert.equal(hub.poolView()?.members[0]?.busy, true)
+  await hub.heartbeat(id, first.job_nonce, session)
+  const bytes = Buffer.from('89504e470d0a1a0a', 'hex')
+  const sha256 = sha256Hex(bytes)
+  await hub.putChunk(id, first.job_nonce, session, 0, 0, bytes, sha256)
+  await hub.result(id, session, { ok: true, job_nonce: first.job_nonce, flow_project_id: 'hidden',
+    flow_media_ids: ['hidden'], files: [{ idx: 0, bytes: bytes.length, sha256, mime: 'image/png', chunks: 1 }] })
+  const firstView = await hub.view('2506', id, 0)
+  assert.equal(firstView?.status, 'succeeded')
+  assert.deepEqual(firstView?.flow_media_ids, [])
+  assert.equal(firstView?.flow_project_id, null)
+  assert.ok(await hub.fileFor('2506', id, 0))
+  assert.equal(await hub.view('3', id, 0), null)
+  assert.equal(await hub.fileFor('247', id, 0), null)
+  const nextId = await hub.submit('3', null, spec)
+  const next = await hub.poll(session, 0)
+  assert.ok(next)
+  assert.equal(next.pool_slot, 2)
+  await hub.result(nextId, session, { ok: false, job_nonce: next.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_LOGIN' })
+  assert.equal((await hub.view('3', nextId, 0))?.error_code, 'FLOW_POOL_UNAVAILABLE')
+  assert.equal(hub.poolView()?.members[1]?.status, 'login')
+  assert.equal(await hub.poll(session, 0), null)
+  await hub.configurePool(1, false)
+  assert.equal(hub.bridgeOnline(), false)
+  await assert.rejects(hub.submit('247', null, spec), { code: 'FLOW_POOL_UNAVAILABLE' })
+  assert.deepEqual(settlements, [id])
+  await hub.stop()
+  const restored = new FlowServicePool(dir)
+  assert.equal(restored.managed, true)
+  assert.equal(restored.online, false)
+  assert.equal(restored.list(new Set())[1]?.status, 'login')
+  assert.equal(bridge(dir, false, restored).hub.poolView(), null)
 })
 
 const other: AdapterFactory<BuiltinAdapterDeps> = {

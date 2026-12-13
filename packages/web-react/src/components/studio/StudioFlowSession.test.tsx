@@ -45,3 +45,10 @@ test('a catalog without the personal capability cannot mount the dedicated brows
   render(<StudioFlow {...props} providers={{} as ProvidersView} />)
   expect(screen.queryByRole('button', { name: 'Flow 连接' })).toBeNull()
 })
+
+test('an active service pool hides personal sign-in even for an owner with creative tools', () => {
+  const providers = { creative: { pooled: true, engine: true, sfx: false, edge: true, upscale: false } }
+  render(<StudioFlow {...props} providers={providers as ProvidersView} />)
+  expect(screen.queryByRole('button', { name: 'Flow 连接' })).toBeNull()
+  expect(screen.queryByTestId('stage')).toBeNull()
+})

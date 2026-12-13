@@ -193,7 +193,7 @@ export interface DirectorModelOption {
 }
 
 export interface ProvidersView {
-  creative?: { sfx: boolean; engine: boolean; edge: boolean; upscale: boolean }
+  creative?: { sfx: boolean; engine: boolean; edge: boolean; upscale: boolean; pooled?: boolean }
   kinds: ProviderKindView[]
   directorModels?: DirectorModelOption[]
 }

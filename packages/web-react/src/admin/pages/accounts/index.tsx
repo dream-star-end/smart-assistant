@@ -35,6 +35,7 @@ import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
 import { getAdminPage } from "../../routesMeta";
 import { ApiKeyFormModal, BoxClaudeSection, PolicyNote, PoolSection, QuotaWindowsCell, accountQuota, togglePath } from "../pools";
+import { FlowPoolSection } from "../pools/FlowPoolSection";
 import type { PoolMember, PoolView, PoolsResponse } from "../pools/types";
 import { AccountFormModal } from "./AccountFormModal";
 import { BoxClaudeProfilesModal } from "./BoxClaudeProfilesModal";
@@ -516,6 +517,7 @@ export default function AccountsPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-6">
+          {!provider && pools?.google_flow && <FlowPoolSection view={pools.google_flow} refresh={refresh} />}
           {PROVIDER_SECTIONS.filter((section) => !provider || provider === section.id).map((section) => {
             const sectionRows = rows.filter((row) => row.provider === section.id);
             const hidden = hiddenColumnsForSection(section.id);
