@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { AssistantCallbackInbox, OperationConflict } from '../callbackInbox.js'
-import { AssistantCallbackDelivery } from '../callbackDelivery.js'
+import { AssistantCallbackDelivery, isWithinQuietHours } from '../callbackDelivery.js'
 import {
   _deliverInterruptedSendToAgentIntent,
   injectSendToAgentCallback,
@@ -502,3 +502,181 @@ test('Astra P1-4 & P1-5: markRead preserves pending digest delivery; terminal fa
     inbox.close()
   }
 })
+
+test('Phase 2B: confirmations atomic lifecycle, preferences + cross-midnight quiet hours, metrics, and artifact payload', async () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const replayed: InjectSendToAgentCallbackArgs[] = []
+  // 2026-12-13 15:30 UTC -> 23:30 UTC+8 (inside 22:00..08:00 quiet hours)
+  const nightUtcMs = Date.UTC(2026, 11, 13, 15, 30, 0)
+  // 2026-12-13 02:30 UTC -> 10:30 UTC+8 (outside 22:00..08:00 quiet hours)
+  const dayUtcMs = Date.UTC(2026, 11, 13, 2, 30, 0)
+  let currentNow = nightUtcMs
+  const delivery = new AssistantCallbackDelivery(
+    inbox,
+    () => ({ _activeClientTurnCount: 0, userId: 'u' }),
+    async args => {
+      replayed.push(args)
+      return { kind: 'injected' }
+    },
+    () => {},
+    {
+      now: () => currentNow,
+      extractArtifacts: async (_uid, _sk, text) =>
+        text.includes('/generated/out.md')
+          ? [{ path: '/generated/out.md', name: 'out.md', kind: 'markdown' }]
+          : [],
+    },
+  )
+  try {
+    // 1. Confirmations: create, list, atomic claim, race protection, expiry, cancel
+    const baseDecision = await new DecisionRouter().route({ goal: '删除生产数据库' })
+    const c1 = inbox.createConfirmation({
+      operationId: 'op-cfm-1',
+      userId: 'u',
+      parentSessionKey: key,
+      request: { goal: '删除生产数据库', parentSessionKey: key },
+      routeDecision: baseDecision,
+      reason: '涉及生产删库',
+      now: 1000,
+      ttlMs: 60_000,
+    })
+    // Same userId+operationId reuses existing pending confirmation
+    const c1Again = inbox.createConfirmation({
+      operationId: 'op-cfm-1',
+      userId: 'u',
+      parentSessionKey: key,
+      request: { goal: '删除生产数据库', parentSessionKey: key },
+      routeDecision: baseDecision,
+      reason: '涉及生产删库',
+      now: 2000,
+    })
+    assert.equal(c1Again.confirmationId, c1.confirmationId)
+    assert.equal(inbox.listPendingConfirmations('u', 5000).length, 1)
+    assert.equal(inbox.listPendingConfirmations('other', 5000).length, 0)
+
+    // Cross-user claim rejected 404
+    const wrongUser = inbox.claimConfirmationForApprove(c1.confirmationId, 'other', 5000)
+    assert.equal(wrongUser.ok, false)
+    if (!wrongUser.ok) assert.equal(wrongUser.status, 404)
+
+    // First claim succeeds, second concurrent claim gets 409
+    const claimed = inbox.claimConfirmationForApprove(c1.confirmationId, 'u', 5000)
+    assert.equal(claimed.ok, true)
+    const doubleClaim = inbox.claimConfirmationForApprove(c1.confirmationId, 'u', 5001)
+    assert.equal(doubleClaim.ok, false)
+    if (!doubleClaim.ok) assert.equal(doubleClaim.status, 409)
+
+    // Expired confirmation returns 410
+    const cExp = inbox.createConfirmation({
+      operationId: 'op-cfm-exp',
+      userId: 'u',
+      parentSessionKey: key,
+      request: { goal: 'rm -rf /tmp/x', parentSessionKey: key },
+      routeDecision: baseDecision,
+      reason: '高危',
+      now: 1000,
+      ttlMs: 500,
+    })
+    const expClaim = inbox.claimConfirmationForApprove(cExp.confirmationId, 'u', 2000)
+    assert.equal(expClaim.ok, false)
+    if (!expClaim.ok) assert.equal(expClaim.status, 410)
+
+    // Cancel flow
+    const cCancel = inbox.createConfirmation({
+      operationId: 'op-cfm-cancel',
+      userId: 'u',
+      parentSessionKey: key,
+      request: { goal: '退款', parentSessionKey: key },
+      routeDecision: baseDecision,
+      reason: '计费风险',
+      now: 1000,
+    })
+    assert.equal(inbox.cancelConfirmation(cCancel.confirmationId, 'u', 1100).ok, true)
+    assert.equal(inbox.listPendingConfirmations('u', 1200).length, 0)
+
+    // 2. Preferences + cross-midnight quiet hours downgrade
+    const prefs = inbox.updatePreferences('u', {
+      defaultNotifyPolicy: 'immediate',
+      quietHoursEnabled: true,
+      quietHoursStart: '22:00',
+      quietHoursEnd: '08:00',
+      timezoneOffsetMinutes: 480,
+      budgetNoticeEnabled: false,
+    })
+    assert.equal(isWithinQuietHours(prefs, nightUtcMs), true)
+    assert.equal(isWithinQuietHours(prefs, Date.UTC(2026, 11, 13, 23, 30, 0)), true) // 07:30 UTC+8
+    assert.equal(isWithinQuietHours(prefs, dayUtcMs), false)
+
+    // Non-high-risk immediate callback during quiet hours downgrades to quiet_pill and saves artifacts
+    let liveInjected = 0
+    await delivery.accept(
+      {
+        parentSessionKey: key,
+        userId: 'u',
+        jobId: 'job-night-normal',
+        agentId: 'coding-assistant',
+        goal: '整理报告',
+        output: '结果已写入 /generated/out.md',
+        once: true,
+      },
+      key,
+      async () => {
+        liveInjected++
+        return { kind: 'injected' }
+      },
+    )
+    assert.equal(liveInjected, 0, 'non-high-risk immediate must downgrade to quiet_pill in quiet hours')
+    const nightRow = inbox.listRecentItems('u').find(r => r.jobId === 'job-night-normal')
+    assert.equal(nightRow?.notifyPolicy, 'quiet_pill')
+    assert.deepEqual(nightRow?.payload.artifacts, [
+      { path: '/generated/out.md', name: 'out.md', kind: 'markdown' },
+    ])
+
+    // High-risk immediate callback during quiet hours STILL injects immediately!
+    inbox.upsertOperation({
+      operationId: 'op-night-risk',
+      userId: 'u',
+      requestHash: 'h-risk',
+      jobId: 'job-night-risk',
+      agentId: 'platform-admin-ops',
+      status: 'running',
+      routeDecision: baseDecision,
+    })
+    await delivery.accept(
+      {
+        parentSessionKey: key,
+        userId: 'u',
+        jobId: 'job-night-risk',
+        agentId: 'platform-admin-ops',
+        goal: '高危任务',
+        output: '已完成',
+        once: true,
+      },
+      key,
+      async () => {
+        liveInjected++
+        return { kind: 'injected' }
+      },
+    )
+    assert.equal(liveInjected, 1, 'high-risk immediate must NOT be silenced by quiet hours')
+
+    // 3. Metrics aggregation
+    currentNow = dayUtcMs
+    inbox.recordMetric({ userId: 'u', event: 'dispatches', jobId: 'j1', createdAt: dayUtcMs - 1000 })
+    inbox.recordMetric({ userId: 'u', event: 'confirmations_requested', createdAt: dayUtcMs - 900 })
+    inbox.recordMetric({ userId: 'u', event: 'confirmations_approved', createdAt: dayUtcMs - 800 })
+    inbox.recordMetric({ userId: 'u', event: 'retries', createdAt: dayUtcMs - 700 })
+    inbox.recordMetric({ userId: 'u', event: 'completed', jobId: 'j1', durationMs: 4000, createdAt: dayUtcMs - 500 })
+    const metrics = inbox.getMetrics('u', 24, dayUtcMs)
+    assert.equal(metrics.counts.dispatches, 1)
+    assert.equal(metrics.counts.confirmationsRequested, 1)
+    assert.equal(metrics.counts.confirmationsApproved, 1)
+    assert.equal(metrics.counts.retries, 1)
+    assert.ok(metrics.counts.completed >= 1)
+    assert.ok(typeof metrics.avgDurationMs === 'number' && metrics.avgDurationMs >= 0)
+  } finally {
+    delivery.stop()
+    inbox.close()
+  }
+})
+

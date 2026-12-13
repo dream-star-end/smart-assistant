@@ -9,6 +9,11 @@ import {
   type DurableGoalUsageRecord,
   type ReviewVerdict,
 } from '@openclaude/protocol'
+import {
+  clearAssistantWorkerMilestone,
+  recordAssistantWorkerMilestone,
+  translateToolEventToMilestone,
+} from '../assistant/liveMilestone.js'
 import { classifyDelegateOutputError } from '../errorClassify.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
 import { listSessionBgCommands } from '../sessionBgCommands.js'
@@ -238,6 +243,52 @@ function reportProjectedDelegateStreamEvent(
   }
 }
 
+export function recordAssistantMilestoneFromStreamEvent(
+  host: Pick<DelegateRuntimeHost, '_touchDelegateInflightSurface'>,
+  input: Pick<RunDelegateInput, 'backgroundJobId' | 'parentSessionKey' | 'targetAgentId'>,
+  e: StreamEvent,
+): void {
+  const jobId = input.backgroundJobId
+  if (!jobId || e.kind !== 'block') return
+  let milestone = null
+  if (e.block.kind === 'tool_use') {
+    let inputSummary = e.block.summary ?? e.block.inputPreview
+    if (
+      !inputSummary &&
+      e.block.inputJson &&
+      typeof e.block.inputJson === 'object' &&
+      'command' in e.block.inputJson
+    ) {
+      const cmd = (e.block.inputJson as { command?: unknown }).command
+      if (typeof cmd === 'string') inputSummary = cmd
+    }
+    milestone = translateToolEventToMilestone(e.block.toolName, inputSummary)
+  } else if (e.block.kind === 'plan') {
+    milestone = translateToolEventToMilestone('plan')
+  } else {
+    const candidate = e.block as { kind?: string; toolName?: string; summary?: string }
+    if (candidate.kind === 'tool_start' && typeof candidate.toolName === 'string') {
+      milestone = translateToolEventToMilestone(candidate.toolName, candidate.summary)
+    }
+  }
+  if (!milestone) return
+  recordAssistantWorkerMilestone(jobId, milestone)
+  if (input.parentSessionKey && typeof host._touchDelegateInflightSurface === 'function') {
+    try {
+      host._touchDelegateInflightSurface({
+        jobId,
+        parentSessionKey: input.parentSessionKey,
+        agentId: input.targetAgentId,
+        state: 'running',
+        liveHint: milestone.liveHint,
+        updateOnly: true,
+      })
+    } catch (err) {
+      void err
+    }
+  }
+}
+
 function handleDelegateStreamEvent(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
@@ -255,6 +306,7 @@ function handleDelegateStreamEvent(
   const { input, sessionKey, progressCtx, buffers, state } = opts
   recordStreamEventToTranscript(host, deps, opts, e)
   reportProjectedDelegateStreamEvent(input, opts.session, progressCtx.progressRunId, e)
+  recordAssistantMilestoneFromStreamEvent(host, input, e)
   const progressBlock =
     e.kind === 'usage'
       ? deps.makeDelegateUsageProgressBlock({
@@ -492,6 +544,7 @@ export async function executeDelegateTurn(
     host._runLog.complete(dlgRun, { status: 'failed', error: state.error })
   } finally {
     watchdog.clear()
+    if (input.backgroundJobId) clearAssistantWorkerMilestone(input.backgroundJobId)
   }
   return {
     abortedBeforeSubmit: false,

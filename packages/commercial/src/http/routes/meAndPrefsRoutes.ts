@@ -7,6 +7,7 @@ import { query } from "../../db/queries.js";
 import { appendSetCookie } from "../cookies.js";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
 import {
+  assistantModeEnabled,
   resolveLaneAndApply,
   type AuthenticatedHttpUser,
   type CommercialHttpDeps,
@@ -74,6 +75,7 @@ export async function serveMe(
   }
   const lane = await resolveLaneAndApply(req, res, user.id, deps.refreshCookieSecure);
   const studioAvailable = deps.studio ? deps.studio.access.allows({ id: u.id, role: u.role }) : false;
+  const assistantModeAvailable = assistantModeEnabled({ isSelfhost: deps.isSelfhostV5, userId: u.id });
   sendJson(
     res,
     200,
@@ -93,6 +95,7 @@ export async function serveMe(
           period_credits: u.period_credits,
           created_at: u.created_at instanceof Date ? u.created_at.toISOString() : u.created_at,
           studio_available: studioAvailable,
+          assistant_mode_available: assistantModeAvailable,
           org:
             u.org_id !== null
               ? {

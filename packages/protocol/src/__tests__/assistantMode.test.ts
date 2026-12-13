@@ -33,11 +33,18 @@ test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/appro
     'task_approve',
     'skill_save',
     'skill_delete',
+    'memory_archival_add',
+    'memory_archival_delete',
+    'media_index',
   ] as const
 
   for (const name of forbidden) {
     assert.equal(allowed.has(name), false, `allowed list must NOT include ${name}`)
     assert.equal(isAssistantOrchestratorMcpTool(name), false)
+  }
+
+  for (const ro of ['memory_core_search', 'memory_session_search', 'memory_archival_search', 'media_search']) {
+    assert.equal(isAssistantOrchestratorMcpTool(ro), true, `read-only search tool ${ro} must be allowed`)
   }
 
   assert.equal(isAssistantOrchestratorMcpTool('nonexistent_tool'), false)

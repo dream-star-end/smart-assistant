@@ -232,7 +232,7 @@ export type AuthOrgMembershipContract = Static<typeof AuthOrgMembershipSchema>
 export const AuthUserContractSchema = Type.Object({
   id: NonEmptyStr, email: Str, email_verified: Bool, role: Type.Union([Type.Literal('user'), Type.Literal('admin')]),
   display_name: NullStr, avatar_url: NullStr, credits: Str, wallet_credits: OptStr, period_credits: OptStr,
-  created_at: OptStr, studio_available: OptBool, org: Type.Optional(Type.Union([AuthOrgMembershipSchema, Type.Null()])),
+  created_at: OptStr, studio_available: OptBool, assistant_mode_available: OptBool, org: Type.Optional(Type.Union([AuthOrgMembershipSchema, Type.Null()])),
 })
 export type AuthUserContract = Static<typeof AuthUserContractSchema>
 export const AuthLoginRequestSchema = Type.Object({ email: NonEmptyStr, password: NonEmptyStr, turnstile_token: NonEmptyStr, remember: OptBool })

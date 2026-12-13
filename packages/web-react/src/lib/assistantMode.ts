@@ -1,8 +1,15 @@
 import {
+  type AssistantArtifactPreviewResponse,
+  type AssistantConfirmationResolveRequest,
+  type AssistantConfirmationResolveResponse,
   type AssistantInflightResponse,
   type AssistantMarkReadRequest,
   type AssistantMarkReadResponse,
+  type AssistantPreferencesPatch,
+  type AssistantPreferencesResponse,
   type AssistantPrimarySessionResponse,
+  type AssistantWorkerRetryRequest,
+  type AssistantWorkerRetryResponse,
   isAssistantPrimarySessionId,
 } from '@openclaude/protocol/browser'
 import { fetchAuthenticatedJson } from './api'
@@ -112,6 +119,52 @@ export function cancelAssistantWorker(auth: AuthSession, jobId: string, parentSe
     auth, `/api/assistant/workers/${encodeURIComponent(jobId)}/cancel`,
     { method: 'POST', body: JSON.stringify({ parentSessionId }), signal: AbortSignal.timeout?.(12_000) },
   )
+}
+
+export function resolveAssistantConfirmation(
+  auth: AuthSession,
+  confirmationId: string,
+  action: AssistantConfirmationResolveRequest['action'],
+) {
+  return fetchAuthenticatedJson<AssistantConfirmationResolveResponse>(
+    auth,
+    `/api/assistant/confirmations/${encodeURIComponent(confirmationId)}/resolve`,
+    { method: 'POST', body: JSON.stringify({ action }), signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+export function retryAssistantWorker(
+  auth: AuthSession,
+  jobId: string,
+  options?: AssistantWorkerRetryRequest,
+) {
+  return fetchAuthenticatedJson<AssistantWorkerRetryResponse>(
+    auth,
+    `/api/assistant/workers/${encodeURIComponent(jobId)}/retry`,
+    { method: 'POST', body: JSON.stringify(options ?? {}), signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+export function fetchAssistantArtifactPreview(auth: AuthSession, path: string) {
+  return fetchAuthenticatedJson<AssistantArtifactPreviewResponse>(
+    auth,
+    `/api/assistant/artifacts/preview?path=${encodeURIComponent(path)}`,
+    { signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+export function fetchAssistantPreferences(auth: AuthSession) {
+  return fetchAuthenticatedJson<AssistantPreferencesResponse>(auth, '/api/assistant/preferences', {
+    signal: AbortSignal.timeout?.(12_000),
+  })
+}
+
+export function updateAssistantPreferences(auth: AuthSession, patch: AssistantPreferencesPatch) {
+  return fetchAuthenticatedJson<AssistantPreferencesResponse>(auth, '/api/assistant/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+    signal: AbortSignal.timeout?.(12_000),
+  })
 }
 
 export function setAssistantOrchestratorMode(auth: AuthSession, sessionId: string, enabled: boolean) {

@@ -45,6 +45,10 @@ export const ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS = [
   'skill_view',
   'skill_list',
   'project_search',
+  'memory_core_search',
+  'memory_session_search',
+  'memory_archival_search',
+  'media_search',
 ] as const
 
 export type AssistantOrchestratorAllowedMcpTool =
@@ -84,6 +88,8 @@ export type AssistantNotifyPolicy = 'immediate' | 'quiet_pill' | 'digest'
 
 export type AssistantRouteDecisionSource =
   | 'decision_api'
+  | 'platform_llm'
+  | 'heuristic_rules'
   | 'explicit_override'
   | 'fallback_timeout'
   | 'fallback_error'
@@ -122,6 +128,14 @@ export type AssistantInflightItemState =
   | 'failed'
   | 'cancelled'
 
+export type AssistantArtifactKind = 'markdown' | 'code' | 'html' | 'image' | 'data' | 'file'
+
+export interface AssistantArtifactRef {
+  readonly path: string
+  readonly name: string
+  readonly kind: AssistantArtifactKind
+}
+
 export interface AssistantInflightItem {
   readonly id: string
   readonly kind: AssistantInflightItemKind
@@ -133,12 +147,16 @@ export interface AssistantInflightItem {
   readonly state: AssistantInflightItemState
   readonly liveHint: string
   readonly phase?: string
+  readonly confirmationId?: string
   readonly needsUserReason?: string
   readonly routeSummary?: string
   readonly notifyPolicy?: AssistantNotifyPolicy
   readonly unread?: boolean
   readonly completedAt?: number
   readonly resultSummary?: string
+  readonly artifacts?: readonly AssistantArtifactRef[]
+  readonly canRetry?: boolean
+  readonly modelUsed?: string
   readonly riskAlert?: boolean
   readonly startedAt: number
   readonly updatedAt: number
@@ -177,10 +195,80 @@ export interface AssistantDispatchResponse {
   readonly sessionKey?: string
   readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user'
   readonly execMode?: AssistantExecMode
+  readonly confirmationId?: string
   readonly requiresConfirmation?: boolean
   readonly confirmationReason?: string
   readonly routeDecision?: AssistantRouteDecision
   readonly message: string
+}
+
+export interface AssistantConfirmationResolveRequest {
+  readonly action: 'confirm' | 'cancel'
+}
+
+export interface AssistantConfirmationResolveResponse {
+  readonly ok: true
+  readonly confirmationId: string
+  readonly action: 'confirm' | 'cancel'
+  readonly dispatch?: AssistantDispatchResponse
+}
+
+export interface AssistantWorkerRetryRequest {
+  readonly escalateModel?: boolean
+}
+
+export type AssistantWorkerRetryResponse = AssistantDispatchResponse
+
+export interface AssistantArtifactPreviewResponse {
+  readonly ok: true
+  readonly path: string
+  readonly name: string
+  readonly kind: AssistantArtifactKind
+  readonly contentType: string
+  readonly content: string
+  readonly truncated: boolean
+  readonly byteLength: number
+}
+
+export interface AssistantPreferences {
+  readonly defaultNotifyPolicy: AssistantNotifyPolicy
+  readonly quietHoursEnabled: boolean
+  readonly quietHoursStart: string
+  readonly quietHoursEnd: string
+  readonly timezoneOffsetMinutes: number
+  readonly budgetNoticeEnabled: boolean
+  readonly updatedAt: number
+}
+
+export interface AssistantPreferencesPatch {
+  readonly defaultNotifyPolicy?: AssistantNotifyPolicy
+  readonly quietHoursEnabled?: boolean
+  readonly quietHoursStart?: string
+  readonly quietHoursEnd?: string
+  readonly timezoneOffsetMinutes?: number
+  readonly budgetNoticeEnabled?: boolean
+}
+
+export interface AssistantPreferencesResponse {
+  readonly ok: true
+  readonly preferences: AssistantPreferences
+}
+
+export interface AssistantMetricsResponse {
+  readonly ok: true
+  readonly windowHours: number
+  readonly counts: {
+    readonly dispatches: number
+    readonly confirmationsRequested: number
+    readonly confirmationsApproved: number
+    readonly confirmationsCancelled: number
+    readonly completed: number
+    readonly failed: number
+    readonly cancelled: number
+    readonly retries: number
+  }
+  readonly avgDurationMs: number | null
+  readonly updatedAt: number
 }
 
 export interface AssistantPrimarySessionResponse {

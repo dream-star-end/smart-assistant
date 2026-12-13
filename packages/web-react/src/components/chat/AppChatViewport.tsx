@@ -1,6 +1,7 @@
-import { useEffect, type ComponentProps, type ComponentType } from "react";
+import { useEffect, useState, type ComponentProps, type ComponentType } from "react";
 import {
   isAssistantPrimarySessionId,
+  type AssistantArtifactRef,
   type CursorContextTier,
   type MessageReplyQuote,
   type RoundtableHandoffPayload,
@@ -8,7 +9,9 @@ import {
 } from "@openclaude/protocol/browser";
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
+import { useAssistantInflight, type AssistantInflightState } from "../../hooks/useAssistantInflight";
 import type { AssistantSession } from "../../hooks/useAssistantSession";
+import { AssistantArtifactModal, type AssistantArtifactTarget } from "./AssistantArtifactModal";
 import { AssistantEmptyState } from "./AssistantEmptyState";
 import { ChatHeader } from "../ChatHeader";
 import { LazyBoundary } from "../ChunkErrorBoundary";
@@ -96,6 +99,8 @@ export type AppChatViewportProps = {
   assistant: AssistantSession;
   assistantEnabled?: boolean;
   assistantRefreshTrigger?: number;
+  assistantArtifact?: AssistantArtifactTarget | null;
+  onPreviewAssistantArtifact?: (artifact: AssistantArtifactTarget | null) => void;
   views: AppChatLazyViews;
   demo: boolean;
   auth: AuthSession | null;
@@ -351,7 +356,13 @@ function AppChatTimeline(
   );
 }
 
-function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+function AppChatHeaderBar(
+  props: AppChatViewportProps & {
+    onOpenTopUp: () => void;
+    assistantInflight: AssistantInflightState;
+    onPreviewArtifact: (artifact: AssistantArtifactRef) => void;
+  },
+) {
   const { demo, activeSess } = props;
   return (
     <>
@@ -360,7 +371,13 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
         assistant={
           demo || !props.assistantEnabled
             ? undefined
-            : { session: props.assistant, auth: props.auth, refreshTrigger: props.assistantRefreshTrigger }
+            : {
+                session: props.assistant,
+                auth: props.auth,
+                refreshTrigger: props.assistantRefreshTrigger,
+                inflight: props.assistantInflight,
+                onPreviewArtifact: props.onPreviewArtifact,
+              }
         }
         sessionTitle={activeSess?.title}
         projectBreadcrumb={null}
@@ -394,6 +411,16 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
 export function AppChatViewport(props: AppChatViewportProps) {
   const { views, demo, auth, repo } = props;
   useEffect(() => prefetchMarkdownOnIdle(), []);
+  const assistantInflight = useAssistantInflight({
+    enabled: !demo && props.assistant.enabled,
+    auth: demo ? null : auth,
+    refreshTrigger: props.assistantRefreshTrigger,
+  });
+  const [localArtifact, setLocalArtifact] = useState<AssistantArtifactTarget | null>(null);
+  const activeArtifact = props.onPreviewAssistantArtifact
+    ? (props.assistantArtifact ?? null)
+    : localArtifact;
+  const setActiveArtifact = props.onPreviewAssistantArtifact ?? setLocalArtifact;
   const onOpenTopUp = () => {
     props.openSettings("account");
     props.setSubscribeOpenSignal((n) => n + 1);
@@ -410,8 +437,15 @@ export function AppChatViewport(props: AppChatViewportProps) {
   const onOpenGoal = demo ? undefined : props.requestGoalIntent;
   return (
     <>
-      <AppChatHeaderBar {...props} onOpenTopUp={onOpenTopUp} />
-      {!demo && auth && props.user?.role === "admin" && props.activeId && props.activeSess?.agentId && (
+      <AppChatHeaderBar
+        {...props}
+        onOpenTopUp={onOpenTopUp}
+        assistantInflight={assistantInflight}
+        onPreviewArtifact={(artifact) =>
+          setActiveArtifact({ path: artifact.path, name: artifact.name, kind: artifact.kind })
+        }
+      />
+      {!props.assistant.enabled && !demo && auth && props.user?.role === "admin" && props.activeId && props.activeSess?.agentId && (
         <LazyBoundary fallback={null}>
           <ReleaseNoticeCard auth={auth} userId={props.user.id} session={props.activeId}
             agent={props.activeSess.agentId} project={props.sessions.find((s) => s.id === props.activeId)?.projectId ?? ""} />
@@ -477,7 +511,11 @@ export function AppChatViewport(props: AppChatViewportProps) {
             onPrefillStarter={onPrefillStarter}
           />
         </div>
-        <AppChatComposerSection {...props} onOpenTopUp={onOpenTopUp} />
+        <AppChatComposerSection
+          {...props}
+          onOpenTopUp={onOpenTopUp}
+          assistantInflight={assistantInflight}
+        />
         {isCenteredEmpty && !props.assistant.enabled && (
           <div className="hidden shrink-0 sm:block">
             <LazyBoundary fallback={<div className="h-9 pt-1" />}>
@@ -500,6 +538,11 @@ export function AppChatViewport(props: AppChatViewportProps) {
           }
         />
       </div>
+      <AssistantArtifactModal
+        artifact={props.assistant.enabled && !demo ? activeArtifact : null}
+        auth={demo ? null : auth}
+        onClose={() => setActiveArtifact(null)}
+      />
     </>
   );
 }
