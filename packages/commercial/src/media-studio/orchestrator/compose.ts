@@ -9,6 +9,7 @@ import { createReadStream } from 'node:fs'
 import { copyFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
+import { type Finish, finishFor, makeScore } from '../compose/finish.js'
 
 import type { ComposeResult } from '../compose/runner.js'
 import type { ComposeOp, MusicEdit } from '../compose/spec.js'
@@ -60,6 +61,7 @@ export function composePayload(task: StudioTask): ComposePayload {
 }
 
 export interface ComposeInputs {
+  finish?: Finish
   userId: string
   aspect: '16:9' | '9:16' | '1:1'
   status: string
@@ -81,11 +83,12 @@ export async function loadComposeInputs(
 ): Promise<ComposeInputs | null> {
   const p = await db.query<{
     user_id: string
+    brief: string
     aspect: ComposeInputs['aspect']
     status: string
     settings: Record<string, unknown>
   }>(
-    'SELECT user_id::text AS user_id, aspect, status, settings FROM studio_projects WHERE id = $1 AND deleted_at IS NULL',
+    'SELECT user_id::text AS user_id, aspect, status, settings, brief FROM studio_projects WHERE id = $1 AND deleted_at IS NULL',
     [projectId],
   )
   const project = p.rows[0]
@@ -166,6 +169,7 @@ export async function loadComposeInputs(
       audioSec: l.audio_ms ? l.audio_ms / 1000 : null,
     }))
   const layers = await loadLayers(db, projectId, project.user_id, project.settings?.creativeLayers)
+  const finish = finishFor(project.settings, project.brief)
   const inputsKey = createHash('sha256')
     .update(
       JSON.stringify({
@@ -175,6 +179,7 @@ export async function loadComposeInputs(
         edit: music ? edit : null,
         aspect: project.aspect,
         variant: variantKey(variant),
+        finish,
         ...(layers.length ? { layers } : {}),
       }),
     )
@@ -184,6 +189,7 @@ export async function loadComposeInputs(
     aspect: project.aspect,
     status: project.status,
     shots: jobShots,
+    finish,
     lines: jobLines,
     music,
     ...(layers.length ? { layers } : {}),
@@ -262,6 +268,7 @@ export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<v
   try {
     job = buildComposeJob({
       aspect: inputs.aspect,
+      finish: inputs.finish,
       variant: pl.variant,
       shots: inputs.shots,
       lines: inputs.lines,
@@ -352,6 +359,7 @@ export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<v
         throw new MediaProviderError('COMPOSE_INPUTS', false, `input ${name} is not available`)
       await copyFile(f.path, join(inDir, name))
     }
+    if (job.score) await writeFile(join(inDir, 'score.wav'), await makeScore(job.score))
     for (const [name, text] of Object.entries(job.texts)) await writeFile(join(inDir, name), text)
     const out = await runner.run(jobId, { op: 'compose', spec: job.spec }).catch((e) => {
       throw asTaskError(e)
@@ -494,6 +502,7 @@ export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<v
           variantKey: variantKey(pl.variant),
           inputsKey: composedKey,
           credits: job.credits,
+          finish: job.finish,
           srtSha,
           reason: pl.reason,
           durationMs: Math.round(job.expectedSec * 1000),

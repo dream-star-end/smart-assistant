@@ -6,7 +6,7 @@ import { isFlowAsset } from '../../lib/studio/flow'
 import { formatDuration } from '../../lib/studio/format'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
-import { cardHeight, cardWidth, type Point } from './StudioCanvasLayout'
+import { type Point, cardHeight, cardWidth } from './StudioCanvasLayout'
 
 export interface CanvasMedia {
   key: string
@@ -34,9 +34,28 @@ export function canvasMedia(view: StudioProjectView): CanvasMedia[] {
     const prior = byOwner.get(take.ownerId)
     if (!prior || prior.version < take.version) byOwner.set(take.ownerId, take)
   }
+  // Keep the full library/history intact. Fold only exact, active adoptions;
+  // two independent jobs may legitimately have identical file hashes.
+  const adopted = new Set<string>()
+  function mark(id: unknown, owner: string, kind: StudioTake['ownerKind']) {
+    const t = typeof id === 'string' ? byId.get(id) : undefined
+    if (
+      t?.sourceAssetId &&
+      t.ownerKind === kind &&
+      t.ownerId === owner &&
+      t.status === 'succeeded' &&
+      t.blobSha
+    )
+      adopted.add(t.sourceAssetId)
+  }
+  for (const shot of view.shots) {
+    mark(shot.activeTakeId, shot.id, 'shot_video')
+    mark(shot.spec.frameTakeId, shot.id, 'shot_frame')
+  }
+  mark(view.project.settings.musicTakeId, view.project.id, 'music')
   const items: CanvasMedia[] = []
   for (const a of view.assets) {
-    if (a.kind === 'voice') continue
+    if (a.kind === 'voice' || adopted.has(a.id)) continue
     const flow = isFlowAsset(a) ? a.meta.flow : undefined
     const creative = isCreative(a) ? a.meta : undefined
     const take = byOwner.get(a.id)

@@ -469,6 +469,37 @@ describe('studio compose (OCV5-591 A2-1c)', () => {
     assert.equal((await project(s.p.id)).status, 'done')
   })
 
+  test('automatic finish: 5292 ms narration in a 5s shot reaches done and publishes only candidate provenance', async (t) => {
+    if (skip(t)) return
+    const s = await setup([5.292])
+    const asset = randomUUID()
+    await query(
+      `UPDATE studio_projects SET settings=(settings-'musicTakeId') || $2::jsonb WHERE id=$1`,
+      [s.p.id, JSON.stringify({ finishMode: 'auto', filmTitle: '蓝天', music: { mood: '暖' } })],
+    )
+    await query(
+      `UPDATE studio_takes SET meta=meta || $2::jsonb WHERE owner_id=$1 AND owner_kind='shot_video'`,
+      [s.shots[0], JSON.stringify({ flowAssetId: asset, privateTest: 'not-public' })],
+    )
+    await advanceProject(s.advanceDeps, s.p.id)
+    await runOne(s.exec)
+    assert.equal((await project(s.p.id)).status, 'done')
+    const view = (await new StudioStore(getPool()).projectView(s.uid, s.p.id)) as {
+      takes: Array<{ sourceAssetId?: string; final?: { finish?: unknown } }>
+    }
+    assert.ok(view.takes.some((t) => t.sourceAssetId === asset))
+    assert.equal(JSON.stringify(view).includes('not-public'), false)
+    assert.deepEqual(view.takes.find((t) => t.final)?.final?.finish, {
+      intro: true,
+      score: true,
+      adjusted: 1,
+    })
+    const cmd = s.runner.ran.find((op) => op.op === 'compose')
+    assert.ok(cmd?.op === 'compose')
+    assert.equal(cmd.spec.music?.file, 'score.wav')
+    assert.equal(cmd.spec.voice?.[0]?.tempo, 1.1025)
+  })
+
   test('narration that does not fit its shot goes to the user, nothing is composed', async (t) => {
     if (skip(t)) return
     const s = await setup([3, 2.5])

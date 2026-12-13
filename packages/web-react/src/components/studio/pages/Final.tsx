@@ -57,7 +57,9 @@ export function costBreakdown(
   for (const t of takes) {
     const credits = Number(t.costCredits) || 0
     if (t.status === 'queued' || t.status === 'running') continue
-    const label = `${KIND_LABEL[t.ownerKind]}${t.provider ? ` · ${t.provider}` : ''}`
+    const kind =
+      t.ownerKind === 'bible' && t.provider === 'flow-video' ? '视频' : KIND_LABEL[t.ownerKind]
+    const label = `${kind}${t.provider ? ` · ${t.provider}` : ''}`
     const row = rows.get(label) ?? { label, count: 0, credits: 0, rank: order.indexOf(t.ownerKind) }
     row.count += 1
     row.credits += credits
@@ -123,6 +125,8 @@ export function FinalPage(props: {
   const [asked, setAsked] = useState<Record<string, number>>({})
   const [busy, setBusy] = useState(false)
   const toast = useToast()
+  const otherCost =
+    Number(view.project.spentCredits) - costs.reduce((total, r) => total + r.credits, 0)
   const done = view.project.status === 'done'
   // The director's own compose failed (INC-20261027-STUDIO-COMPOSE-FAILED-NO-RETRY): nothing retries
   // it by itself, so the page offers it (approve hands the film back to the director, free).
@@ -418,6 +422,22 @@ export function FinalPage(props: {
                         : '成片完成后可按其他规格重新合成（免费）。'}
             </div>
           </div>
+          {shown?.final?.finish &&
+            (shown.final.finish.intro ||
+              shown.final.finish.score ||
+              shown.final.finish.adjusted > 0) && (
+              <div className="st-cap">
+                {[
+                  shown.final.finish.intro ? '动态片头' : null,
+                  shown.final.finish.score ? '本地配乐' : null,
+                  shown.final.finish.adjusted
+                    ? `旁白自动适配 ${shown.final.finish.adjusted} 句`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            )}
           <div data-testid="final-credits">
             <div className="st-label" style={{ marginBottom: 8 }}>
               署名
@@ -465,7 +485,7 @@ export function FinalPage(props: {
             <div className="st-label" style={{ marginBottom: 8 }}>
               本项目费用
             </div>
-            {costs.length === 0 ? (
+            {costs.length === 0 && !(otherCost > 0) ? (
               <div className="st-cap">还没有产生费用。</div>
             ) : (
               <>
@@ -483,6 +503,12 @@ export function FinalPage(props: {
                       <dd className="tnum">{formatCredits(r.credits)}</dd>
                     </div>
                   ))}
+                  {otherCost > 0 && (
+                    <div className="st-row">
+                      <dt>导演及其他用量</dt>
+                      <dd className="tnum">{formatCredits(otherCost)}</dd>
+                    </div>
+                  )}
                   <div className="st-row st-cost-total">
                     <dt>合计</dt>
                     <dd className="tnum">

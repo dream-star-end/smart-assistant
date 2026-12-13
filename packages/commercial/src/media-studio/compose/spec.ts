@@ -67,7 +67,7 @@ export interface ComposeSpec {
   transitions?: { kind: 'cut' | 'fade'; durSec?: number }
   grade?: 'none' | 'warm' | 'cool' | 'film'
   subtitles?: { file: string; burn: boolean }
-  voice?: Array<{ file: string; startSec: number; gainDb?: number }>
+  voice?: Array<{ file: string; startSec: number; gainDb?: number; tempo?: number }>
   music?: { file: string } & MusicEdit
   loudness?: { targetLufs: number }
 }
@@ -462,6 +462,7 @@ function validateSpec(spec: ComposeSpec): void {
     spec.voice.forEach((v, i) => {
       assertBasename(v.file, `voice[${i}].file`)
       inRange(v.startSec, 0, LIMITS.maxTotalSec, `voice[${i}].startSec`)
+      if (v.tempo !== undefined) inRange(v.tempo, 1, 1.12, 'voice.tempo')
       if (v.gainDb !== undefined) inRange(v.gainDb, -30, 12, `voice[${i}].gainDb`)
     })
   }
@@ -537,7 +538,7 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
     argv.push('-t', String(LIMITS.maxTotalSec), '-i', inPath(v.file))
     const delayMs = Math.round(v.startSec * 1000)
     graph.push(
-      `[${input}:a:0]aresample=48000,volume=${num(v.gainDb ?? 0, 2)}dB,adelay=${delayMs}|${delayMs}[a${i}]`,
+      `[${input}:a:0]aresample=48000,${v.tempo ? `atempo=${num(v.tempo, 4)},` : ''}volume=${num(v.gainDb ?? 0, 2)}dB,adelay=${delayMs}|${delayMs}[a${i}]`,
     )
     voiceLabels.push(`a${i}`)
     input += 1

@@ -56,6 +56,7 @@ async function call<T>(auth: AuthSession, path: string, init?: RequestInit): Pro
 }
 
 export interface ProjectDraft {
+  finishMode?: 'auto' | 'titles' | 'plain'
   title?: string
   brief?: string
   aspect?: StudioAspect

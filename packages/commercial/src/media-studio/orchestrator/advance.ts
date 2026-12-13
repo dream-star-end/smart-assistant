@@ -199,7 +199,10 @@ export async function loadState(
       qa: dqa(t.qa),
     })),
     narrationVoiceId: typeof narration?.voiceId === 'string' ? narration.voiceId : null,
-    musicSkippedNoted: settings.musicSkippedNoted === true,
+    musicSkippedNoted:
+      settings.musicSkippedNoted === true ||
+      settings.finishMode === 'auto' ||
+      settings.finishMode === 'titles',
     canCompose: deps.compose?.configured() ?? false,
     composeQueued: tasks.rows.some((t) => t.kind === 'compose'),
     qa: qaGates(deps),

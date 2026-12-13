@@ -65,6 +65,7 @@ const SETTING_KEYS = ['directorModel', ...MEDIA_SELECTION_KEYS] as const
 type MediaSelectionPatch = Partial<Record<(typeof MEDIA_SELECTION_KEYS)[number], string | null>>
 
 export interface ProjectPatch extends MediaSelectionPatch {
+  finishMode?: 'auto' | 'titles' | 'plain'
   title?: string
   brief?: string
   aspect?: string
@@ -78,6 +79,11 @@ export interface ProjectPatch extends MediaSelectionPatch {
 function validatePatch(input: Record<string, unknown>): ProjectPatch {
   const out: ProjectPatch = {}
   const bad = (field: string) => new HttpError(400, 'BAD_REQUEST', `invalid ${field}`)
+  if (input.finishMode !== undefined) {
+    const mode = input.finishMode
+    if (mode !== 'auto' && mode !== 'titles' && mode !== 'plain') throw bad('finishMode')
+    out.finishMode = mode
+  }
   if (input.title !== undefined) {
     if (typeof input.title !== 'string' || input.title.length > 200) throw bad('title')
     out.title = input.title.trim()
@@ -129,7 +135,10 @@ function validatePatch(input: Record<string, unknown>): ProjectPatch {
 
 function settingsToSet(patch: ProjectPatch) {
   const keys = SETTING_KEYS.filter((key) => typeof patch[key] === 'string')
-  return JSON.stringify(Object.fromEntries(keys.map((key) => [key, patch[key]])))
+  return JSON.stringify({
+    ...Object.fromEntries(keys.map((key) => [key, patch[key]])),
+    finishMode: patch.finishMode,
+  })
 }
 
 export async function appendStudioEvent(
@@ -297,6 +306,8 @@ export class StudioStore {
         `SELECT id::text AS id, owner_kind AS "ownerKind", owner_id::text AS "ownerId", version, provider,
                 model, op, status, error_code AS "errorCode", cost_credits::text AS "costCredits", qa,
                 blob_sha AS "blobSha", created_at AS "createdAt", finished_at AS "finishedAt",
+                CASE WHEN owner_kind IN ('shot_frame','shot_video','music')
+                    THEN COALESCE(meta->>'flowAssetId',meta->>'creativeAssetId') END AS "sourceAssetId",
                 -- OCV5-591 M1: a music take carries its licence snapshot and track card for the UI;
                 -- other takes' meta (provider internals) stays server-side.
                 CASE WHEN owner_kind = 'music'
@@ -310,7 +321,7 @@ export class StudioStore {
                 CASE WHEN owner_kind = 'final'
                      THEN jsonb_build_object('variant', COALESCE(meta->'variant', inputs->'variant'),
                                              'variantKey', meta->'variantKey',
-                                             'credits', meta->'credits', 'srtSha', meta->'srtSha') END AS final
+                                             'finish',meta->'finish','credits', meta->'credits', 'srtSha', meta->'srtSha') END AS final
          FROM studio_takes WHERE project_id=$1 ORDER BY created_at DESC LIMIT 500`,
         [id],
       ),
@@ -372,7 +383,10 @@ export class StudioStore {
       if (row.rev !== expectedRev)
         throw new HttpError(409, 'STUDIO_REV_CONFLICT', 'project changed')
       const shaping =
-        patch.brief !== undefined || patch.aspect !== undefined || patch.targetSec !== undefined
+        patch.finishMode !== undefined ||
+        patch.brief !== undefined ||
+        patch.aspect !== undefined ||
+        patch.targetSec !== undefined
       if (shaping && row.status !== 'draft')
         throw new HttpError(
           409,

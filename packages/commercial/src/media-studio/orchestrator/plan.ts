@@ -16,6 +16,7 @@ export interface PlanVoice {
 }
 
 export interface PlanInput {
+  autoFinish?: boolean
   brief: string
   aspect: '16:9' | '9:16' | '1:1'
   targetSec: number
@@ -103,6 +104,7 @@ export const PLAN_SYSTEM = [
   '所有镜头时长之和要接近 targetSec（±30% 内）；bible（≤6 个，{kind: character|scene|style, name, descriptor 固定外观描述 ≤600 字}），',
   '每个镜头都会原样带上 bible 描述，所以 descriptor 要写清颜色、材质、光线等可复现的细节；',
   'narration（{voiceId 必须从 voices 里选, emotion 可省略, speed 0.8–1.2 可省略}，没有旁白时为 null）；music（{mood ≤60 字} 或 null）。',
+  'title 用简洁片名，不要复制需求或生成参数。旁白按每秒不超过四个汉字来写，留出停顿。开启 autoFinish 时，除非用户要求无音乐或静音，请给出适合的纯音乐 mood，否则 music 为 null。',
   'available 里为 false 的能力不要依赖（例如 voice 为 false 时 narration 必须为 null，dialogue 都省略）。',
 ].join('\n')
 
@@ -110,6 +112,7 @@ export const PLAN_SYSTEM = [
 export function buildPlanPrompt(input: PlanInput): string {
   const data = {
     brief: input.brief,
+    autoFinish: input.autoFinish,
     aspect: input.aspect,
     targetSec: input.targetSec,
     available: input.available,

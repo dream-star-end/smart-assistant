@@ -80,12 +80,15 @@ export interface StudioTake {
   blobSha: string | null
   createdAt: string
   finishedAt: string | null
+  /** Candidate provenance only, not the provider's private take metadata. */
+  sourceAssetId?: string | null
   /** Music takes only (OCV5-591 M1): licence snapshot and track card. */
   music?: { license: Record<string, unknown> | null; track: Record<string, unknown> | null } | null
   /** The media's real length when known (OCV5-591 A2-1c-2); narration is placed by it. */
   durationMs?: number | null
   /** Final takes only (OCV5-591 A2-1c-2): export format, CC BY credits, the .srt beside the film. */
   final?: {
+    finish?: { intro: boolean; score: boolean; adjusted: number } | null
     variant: ExportVariant | null
     variantKey: string | null
     credits: FilmCredit[] | null

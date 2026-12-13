@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import { finishFor, makeScore } from '../media-studio/compose/finish.js'
 import { buildCommand } from '../media-studio/compose/spec.js'
 import {
   buildComposeJob,
@@ -250,5 +251,70 @@ describe('compose job (OCV5-591 A2-1c)', () => {
       false,
     )
     assert.equal(finalQa({}, 9).passed, false)
+  })
+})
+
+describe('director finishing', () => {
+  const job = {
+    aspect: '16:9',
+    variant: { resolution: '1080p', subtitles: 'burn' },
+    shots: [{ ...shots[0]!, videoSec: 5, durationSec: 5.6 }],
+    lines: [{ ...lines[0]!, audioSec: 5.292, text: '落日的光路更长，蓝光散去更多，夕阳就偏红。' }],
+    music: null,
+  } as const
+  const source = { ...job, shots: [...job.shots], lines: [...job.lines] }
+  const settings = {
+    filmTitle: '天空为什么是蓝色的？',
+    music: { mood: '宁静' },
+    finishMode: 'auto',
+  }
+  it('fits the measured 5292ms clip, with matching caption boundaries and real atempo', () => {
+    const cut = buildComposeJob({ ...source, finish: finishFor(settings) })
+    assert.equal(cut.expectedSec, 5)
+    assert.deepEqual(cut.finish, { intro: true, score: true, adjusted: 1 })
+    const cmd = buildCommand({ op: 'compose', spec: cut.spec }).argv.join(' ')
+    assert.match(cmd, /atempo=1\.102[56]/)
+    assert.match(cmd, /sidechaincompress/)
+    const ass = cut.texts['subs.ass']!
+    assert.match(ass, /\\move\(/)
+    assert.match(ass, /天空为什么是蓝色的？/)
+    assert.equal(ass.split('Dialogue: 0,').length, 3)
+    assert.match(ass, /0:00:04\.95/)
+    assert.throws(() =>
+      buildCommand({
+        op: 'compose',
+        spec: { ...cut.spec, voice: [{ file: 'a.wav', startSec: 0, tempo: 1.2 }] },
+      }),
+    )
+  })
+  it('leaves old cuts and custom music alone; keeps clean and SRT exports free of burned titles', () => {
+    assert.equal(finishFor({} as Record<string, unknown>), undefined)
+    assert.equal(finishFor(settings, '不要背景音乐')?.score, undefined)
+    assert.equal(finishFor({ ...settings, finishMode: 'titles' })?.score, undefined)
+    const custom = buildComposeJob({
+      ...source,
+      finish: finishFor(settings),
+      music: { sha: sha('b'), mime: 'audio/mpeg', edit: { gainDb: -7 }, license: null },
+    })
+    assert.equal(custom.spec.music?.gainDb, -7)
+    assert.equal(custom.score, undefined)
+    const soft = buildComposeJob({
+      ...source,
+      finish: finishFor(settings),
+      variant: { resolution: 'vertical', subtitles: 'srt' },
+    })
+    assert.equal(soft.spec.subtitles, undefined)
+    assert.ok(soft.srt?.includes('00:00:04,950'))
+    assert.equal(soft.finish?.intro, false)
+    assert.throws(
+      () => buildComposeJob({ ...source, lines: [{ ...source.lines[0]!, audioSec: 8 }] }),
+      /需要改短/,
+    )
+  })
+  it('renders a bounded original PCM bed without network or external music', async () => {
+    const wav = await makeScore('warm')
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF')
+    assert.equal(wav.length, 44 + 32 * 24000 * 2)
+    assert.ok(wav.subarray(44).some((x) => x !== 0))
   })
 })

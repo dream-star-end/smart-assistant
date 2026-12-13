@@ -23,7 +23,6 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
-import { kindView } from '../../hooks/useStudioProviders'
 import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { formatAgo, formatCredits } from '../../lib/studio/format'
 import type { StudioRoute } from '../../lib/studio/path'
@@ -146,6 +145,8 @@ export function StudioHome(props: {
   const toast = useToast()
   const [brief, setBrief] = useState('')
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
+  const [finishMode, setFinishMode] = useState<'auto' | 'titles' | 'plain'>('auto')
+  const director = props.providers.directorModels?.[0]
   const [sec, setSec] = useState(30)
   const [creating, setCreating] = useState(false)
   const [projects, setProjects] = useState<StudioProject[] | null>(null)
@@ -217,6 +218,8 @@ export function StudioHome(props: {
         brief: text,
         aspect,
         targetSec: sec,
+        finishMode,
+        ...(director ? { directorModel: director.id } : {}),
       })
       // 全自动开拍 means start: the director begins planning now, not after a second click on the
       // brief page. A start that fails leaves a draft there, with its own 全自动开始 to retry.
@@ -239,7 +242,7 @@ export function StudioHome(props: {
     () => (projects ?? []).filter((p) => matches(p, filter)),
     [projects, filter],
   )
-  const musicOff = kindView(props.providers, 'music').state !== 'ready'
+  const label = { auto: '自动精剪', titles: '仅片头字幕', plain: '基础剪辑' }[finishMode]
 
   return (
     <div style={{ flex: 1, overflowY: 'auto' }}>
@@ -323,13 +326,20 @@ export function StudioHome(props: {
                 <Mic />
                 <span className="st-hide-sm">默认旁白</span>
               </span>
-              <span
-                className="st-chip st-chip-static st-hide-sm"
-                title={musicOff ? '音乐生成未配置' : '默认自动配乐'}
+              <button
+                type="button"
+                className="st-chip st-chip-dark st-chip-action"
+                title="自动精剪：片头、分句字幕、按分镜本地配乐。点击切换"
+                aria-label={`${label}，点击切换成片模式`}
+                onClick={() =>
+                  setFinishMode(
+                    finishMode === 'auto' ? 'titles' : finishMode === 'titles' ? 'plain' : 'auto',
+                  )
+                }
               >
                 <Music />
-                {musicOff ? '配乐（未配置）' : '自动配乐'}
-              </span>
+                {label}
+              </button>
               <div style={{ flex: 1 }} />
               <button
                 type="button"
@@ -357,6 +367,14 @@ export function StudioHome(props: {
               </button>
             </div>
           </form>
+          <p className="st-cap" style={{ marginTop: 10, color: 'var(--st-stage-muted)' }}>
+            {director ? `导演 · ${director.label} ｜ ` : ''}
+            {finishMode === 'auto'
+              ? '片头与分句字幕，按导演方案搭配本地轻音乐。精剪本身不消耗 Google 额度。'
+              : finishMode === 'titles'
+                ? '片头与分句字幕，不自动配乐。'
+                : '保留原画与常规字幕，不自动配乐。'}
+          </p>
           <div
             className="st-row st-cap st-hide-sm"
             style={{ marginTop: 14, color: 'var(--st-stage-faint)', gap: 6 }}

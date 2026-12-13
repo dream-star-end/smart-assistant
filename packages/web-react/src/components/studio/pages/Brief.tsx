@@ -57,7 +57,8 @@ function DirectorModel(props: {
   models: PublicModel[]
   onPick: (id: string) => void
 }) {
-  const fromServer = props.directorModels && props.directorModels.length > 0 ? props.directorModels : null
+  const fromServer =
+    props.directorModels && props.directorModels.length > 0 ? props.directorModels : null
   const baseOptions: DirectorModelOption[] = fromServer
     ? fromServer
     : [
@@ -184,6 +185,19 @@ export function ModelPlanRow(props: {
           saving={props.saving}
           onSave={props.onSave}
         />
+      </div>
+    )
+  }
+  if (
+    props.kind === 'music' &&
+    props.project.settings.finishMode === 'auto' &&
+    !props.project.settings.musicTakeId
+  ) {
+    return (
+      <div className="st-row" data-testid="plan-music">
+        {props.icon}
+        <span>音乐</span>
+        <span className="st-cap">按分镜本地配乐 · 可用已选音乐替换</span>
       </div>
     )
   }
@@ -565,6 +579,26 @@ export function BriefPage(props: {
                 </button>
               ))}
             </fieldset>
+            <span className="st-cap">成片</span>
+            <fieldset className="st-seg" aria-label="成片模式">
+              {(
+                [
+                  ['auto', '自动精剪'],
+                  ['titles', '仅片头字幕'],
+                  ['plain', '基础剪辑'],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  type="button"
+                  key={v}
+                  disabled={!draft || saving}
+                  aria-pressed={(project.settings.finishMode ?? 'plain') === v}
+                  onClick={() => void save({ finishMode: v })}
+                >
+                  {label}
+                </button>
+              ))}
+            </fieldset>
             <span className="st-cap">自动化</span>
             <fieldset className="st-seg" aria-label="自动化程度">
               {(
@@ -715,12 +749,17 @@ export function BriefPage(props: {
               暂停
             </button>
           ) : null}
-          {project.status === 'paused' || (project.status === 'awaiting_user' && awaitingReason === 'provider_failure') ? (
+          {project.status === 'paused' ||
+          (project.status === 'awaiting_user' && awaitingReason === 'provider_failure') ? (
             <button
               type="button"
               className="st-btn st-btn-sm"
               style={{ flex: 1 }}
-              onClick={() => void (awaitingReason === 'provider_failure' && project.status === 'awaiting_user' ? approvePlan() : transition('resume'))}
+              onClick={() =>
+                void (awaitingReason === 'provider_failure' && project.status === 'awaiting_user'
+                  ? approvePlan()
+                  : transition('resume'))
+              }
             >
               <Play />
               继续
