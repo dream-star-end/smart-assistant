@@ -370,9 +370,131 @@ async function hasPdfHeaderSignature(filePath: string): Promise<boolean> {
 }
 
 /**
+ * Pure-JS fallback splitter for simple, unencrypted PDF 1.4 documents whose
+ * page tree is a flat `/Type /Pages` object without compressed object streams
+ * (`/ObjStm`). Used only when neither `pypdf` nor `gs` is installed in the
+ * runtime environment (e.g. minimal CI containers). Complex PDFs return null
+ * so callers degrade fail-soft cleanly.
+ */
+function splitSimplePdfInMemory(
+  buf: Buffer,
+  maxPagesPerChunk: number,
+): { chunks: MediaChunk[]; totalPages: number } | null {
+  const raw = buf.toString('latin1')
+  if (!raw.includes('%PDF-') || /\/Encrypt\b|\/ObjStm\b/.test(raw)) return null
+
+  const objMap = new Map<number, string>()
+  const objRe = /(\d+)\s+0\s+obj\b([\s\S]*?)endobj/g
+  let match: RegExpExecArray | null = objRe.exec(raw)
+  while (match !== null) {
+    objMap.set(Number.parseInt(match[1], 10), match[2].trim())
+    match = objRe.exec(raw)
+  }
+  if (objMap.size === 0) return null
+
+  // Find root /Pages object with flat /Kids array of leaf /Type /Page objects.
+  let pagesKids: number[] | null = null
+  for (const body of objMap.values()) {
+    if (!/\/Type\s*\/Pages\b/.test(body)) continue
+    const kidsMatch = body.match(/\/Kids\s*\[([^\]]*)\]/)
+    if (!kidsMatch) continue
+    const refs = [...kidsMatch[1].matchAll(/(\d+)\s+0\s+R/g)].map((m) => Number.parseInt(m[1], 10))
+    if (refs.length === 0) continue
+    const allLeafPages = refs.every((id) => {
+      const pageBody = objMap.get(id)
+      return pageBody !== undefined && /\/Type\s*\/Page\b(?!s)/.test(pageBody)
+    })
+    if (allLeafPages) {
+      pagesKids = refs
+      break
+    }
+  }
+  if (!pagesKids || pagesKids.length === 0) return null
+
+  const totalPages = pagesKids.length
+  if (totalPages <= maxPagesPerChunk) {
+    return {
+      totalPages,
+      chunks: [{ mimeType: 'application/pdf', data: buf, pageStart: 1, pageEnd: totalPages }],
+    }
+  }
+
+  const chunks: MediaChunk[] = []
+  for (let start = 0; start < totalPages; start += maxPagesPerChunk) {
+    const end = Math.min(start + maxPagesPerChunk, totalPages)
+    const sliceIds = pagesKids.slice(start, end)
+    // Collect page objects plus any directly referenced non-parent/non-catalog objects.
+    const included: Array<{ oldId: number; body: string }> = []
+    const seen = new Set<number>()
+    const queue = [...sliceIds]
+    while (queue.length > 0) {
+      const id = queue.shift()!
+      if (seen.has(id)) continue
+      const body = objMap.get(id)
+      if (!body || /\/Type\s*\/(?:Catalog|Pages)\b/.test(body)) continue
+      seen.add(id)
+      included.push({ oldId: id, body })
+      for (const refMatch of body.matchAll(/(\d+)\s+0\s+R/g)) {
+        const refId = Number.parseInt(refMatch[1], 10)
+        if (!seen.has(refId)) queue.push(refId)
+      }
+    }
+
+    // Reassign object IDs: 1 = Catalog, 2 = Pages, 3.. = included objects.
+    const idMap = new Map<number, number>()
+    let nextId = 3
+    for (const item of included) idMap.set(item.oldId, nextId++)
+
+    const newKids = sliceIds.map((id) => `${idMap.get(id)} 0 R`).join(' ')
+    const objects: string[] = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      `2 0 obj\n<< /Type /Pages /Kids [${newKids}] /Count ${sliceIds.length} >>\nendobj\n`,
+    ]
+    for (const item of included) {
+      const newId = idMap.get(item.oldId)!
+      const rewritten = item.body
+        .replace(/\/Parent\s+\d+\s+0\s+R/g, '/Parent 2 0 R')
+        .replace(/(\d+)\s+0\s+R/g, (full, oldNum: string) => {
+          const mapped = idMap.get(Number.parseInt(oldNum, 10))
+          return mapped ? `${mapped} 0 R` : full
+        })
+      objects.push(`${newId} 0 obj\n${rewritten}\nendobj\n`)
+    }
+
+    const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')]
+    const offsets: number[] = [0]
+    let offset = parts[0].byteLength
+    for (const objStr of objects) {
+      offsets.push(offset)
+      const b = Buffer.from(objStr, 'latin1')
+      parts.push(b)
+      offset += b.byteLength
+    }
+    const xrefOffset = offset
+    const xrefLines = [`xref\n0 ${offsets.length}\n`, '0000000000 65535 f \n']
+    for (let i = 1; i < offsets.length; i++) {
+      xrefLines.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`)
+    }
+    xrefLines.push(
+      `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+    )
+    parts.push(Buffer.from(xrefLines.join(''), 'latin1'))
+
+    chunks.push({
+      mimeType: 'application/pdf',
+      data: Buffer.concat(parts),
+      pageStart: start + 1,
+      pageEnd: end,
+    })
+  }
+  return { chunks, totalPages }
+}
+
+/**
  * Default lossless PDF splitter: tries `python3` + `pypdf` first, then falls
- * back to Ghostscript (`gs -sDEVICE=pdfwrite`). Always cleans up temp files
- * in `finally`. Returns null if neither tool can process the PDF.
+ * back to Ghostscript (`gs -sDEVICE=pdfwrite`), and finally a pure-JS PDF 1.4
+ * splitter for unencrypted flat-page PDFs. Always cleans up temp files in
+ * `finally`. Returns null if none of the splitters can process the PDF.
  */
 export const defaultPdfChunkSplitter: PdfChunkSplitter = async (
   filePath: string,
@@ -387,7 +509,10 @@ export const defaultPdfChunkSplitter: PdfChunkSplitter = async (
   try {
     const pyResult = await splitPdfWithPyPdf(filePath, safeMax, outDir)
     if (pyResult !== null) return pyResult
-    return await splitPdfWithGs(filePath, safeMax, outDir)
+    const gsResult = await splitPdfWithGs(filePath, safeMax, outDir)
+    if (gsResult !== null) return gsResult
+    const rawBuf = await readFile(filePath)
+    return splitSimplePdfInMemory(rawBuf, safeMax)
   } finally {
     await rm(outDir, { recursive: true, force: true }).catch(() => undefined)
   }

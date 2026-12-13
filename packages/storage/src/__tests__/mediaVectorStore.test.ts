@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, afterEach, beforeEach, describe, it } from 'node:test'
-import { promisify } from 'node:util'
 
 import type {
   EmbeddingKind,
@@ -13,8 +11,6 @@ import type {
   MultimodalEmbeddingInput,
   MultimodalEmbeddingProvider,
 } from '../index.js'
-
-const execFileAsync = promisify(execFile)
 
 const ENV_KEYS = [
   'OPENCLAUDE_HOME',
@@ -140,18 +136,38 @@ function makeMp4MvhdV0(timescale: number, duration: number): Buffer {
   return Buffer.concat([ftyp, moovHeader, mvhd])
 }
 
+function buildMinimalPdf(pageCount: number): Buffer {
+  const kids = Array.from({ length: pageCount }, (_, i) => `${i + 3} 0 R`).join(' ')
+  const objects: string[] = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>\nendobj\n`,
+  ]
+  for (let i = 0; i < pageCount; i++) {
+    objects.push(
+      `${i + 3} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n`,
+    )
+  }
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')]
+  const offsets: number[] = [0]
+  let offset = parts[0].byteLength
+  for (const obj of objects) {
+    offsets.push(offset)
+    const b = Buffer.from(obj, 'latin1')
+    parts.push(b)
+    offset += b.byteLength
+  }
+  const xrefOffset = offset
+  const xref = [`xref\n0 ${offsets.length}\n`, '0000000000 65535 f \n']
+  for (let i = 1; i < offsets.length; i++) {
+    xref.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`)
+  }
+  xref.push(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`)
+  parts.push(Buffer.from(xref.join(''), 'latin1'))
+  return Buffer.concat(parts)
+}
+
 async function createSyntheticPdf(filePath: string, pageCount: number): Promise<void> {
-  const script = `
-import sys
-from pypdf import PdfWriter
-out_path, pages = sys.argv[1], int(sys.argv[2])
-w = PdfWriter()
-for _ in range(pages):
-    w.add_blank_page(width=200, height=200)
-with open(out_path, "wb") as f:
-    w.write(f)
-`
-  await execFileAsync('python3', ['-c', script, filePath, String(pageCount)])
+  await writeFile(filePath, buildMinimalPdf(pageCount))
 }
 
 async function resetIsolatedDb(): Promise<void> {

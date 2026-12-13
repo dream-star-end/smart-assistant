@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { promisify } from 'node:util'
 
 import {
   MEDIA_DEFAULT_MAX_FILE_BYTES,
@@ -16,8 +14,6 @@ import {
   normalizeMediaMime,
   parseMp4DurationSeconds,
 } from '../mediaChunker.js'
-
-const execFileAsync = promisify(execFile)
 
 function makeBox(type: string, payload: Buffer, useExtendedSize = false): Buffer {
   if (useExtendedSize) {
@@ -55,29 +51,47 @@ function buildMp4WithMvhdV1(timescale: number, duration: bigint): Buffer {
   return Buffer.concat([ftyp, moov])
 }
 
-async function createSyntheticPdf(filePath: string, pageCount: number): Promise<void> {
-  const script = `
-import sys
-from pypdf import PdfWriter
-out_path, pages = sys.argv[1], int(sys.argv[2])
-w = PdfWriter()
-for _ in range(pages):
-    w.add_blank_page(width=200, height=200)
-with open(out_path, "wb") as f:
-    w.write(f)
-`
-  await execFileAsync('python3', ['-c', script, filePath, String(pageCount)])
+function buildMinimalPdf(pageCount: number): Buffer {
+  const kids = Array.from({ length: pageCount }, (_, i) => `${i + 3} 0 R`).join(' ')
+  const objects: string[] = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>\nendobj\n`,
+  ]
+  for (let i = 0; i < pageCount; i++) {
+    objects.push(
+      `${i + 3} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n`,
+    )
+  }
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')]
+  const offsets: number[] = [0]
+  let offset = parts[0].byteLength
+  for (const obj of objects) {
+    offsets.push(offset)
+    const b = Buffer.from(obj, 'latin1')
+    parts.push(b)
+    offset += b.byteLength
+  }
+  const xrefOffset = offset
+  const xref = [`xref\n0 ${offsets.length}\n`, '0000000000 65535 f \n']
+  for (let i = 1; i < offsets.length; i++) {
+    xref.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`)
+  }
+  xref.push(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`)
+  parts.push(Buffer.from(xref.join(''), 'latin1'))
+  return Buffer.concat(parts)
 }
 
-async function countPdfPages(buf: Buffer, workDir: string, name: string): Promise<number> {
-  const p = join(workDir, name)
-  await writeFile(p, buf)
-  const { stdout } = await execFileAsync('python3', [
-    '-c',
-    'import sys; from pypdf import PdfReader; print(len(PdfReader(sys.argv[1]).pages))',
-    p,
-  ])
-  return Number.parseInt(stdout.trim(), 10)
+async function createSyntheticPdf(filePath: string, pageCount: number): Promise<void> {
+  await writeFile(filePath, buildMinimalPdf(pageCount))
+}
+
+function countPdfPagesFromBuffer(buf: Buffer): number {
+  const raw = buf.toString('latin1')
+  assert.ok(raw.startsWith('%PDF-'), 'chunk must start with %PDF- header')
+  const pagesObjMatch = raw.match(/\/Type\s*\/Pages\b[\s\S]*?\/Count\s+(\d+)/)
+  if (pagesObjMatch) return Number.parseInt(pagesObjMatch[1], 10)
+  const leafPages = raw.match(/\/Type\s*\/Page\b(?!s)/g)
+  return leafPages ? leafPages.length : 0
 }
 
 describe('mediaChunker', () => {
@@ -192,11 +206,11 @@ describe('mediaChunker', () => {
         ],
       )
 
-      const pageCounts = await Promise.all([
-        countPdfPages(res.chunks[0].data, workDir, 'verify-1.pdf'),
-        countPdfPages(res.chunks[1].data, workDir, 'verify-2.pdf'),
-        countPdfPages(res.chunks[2].data, workDir, 'verify-3.pdf'),
-      ])
+      const pageCounts = [
+        countPdfPagesFromBuffer(res.chunks[0].data),
+        countPdfPagesFromBuffer(res.chunks[1].data),
+        countPdfPagesFromBuffer(res.chunks[2].data),
+      ]
       assert.deepEqual(pageCounts, [6, 6, 1])
 
       // Small PDF (<= 6 pages) passes through as a single chunk [1..4]
