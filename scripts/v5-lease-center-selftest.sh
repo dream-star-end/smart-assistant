@@ -40,7 +40,9 @@ export OC_V5_LEASE_TASK_CLI="$T/bin/fake-oc-task"
 export OC_V5_LEASE_TRAIN_PLANNED_STALE_SECONDS=1
 export OC_V5_LEASE_CUTOVER_GRACE_FILE="$T/run/cutover-grace-until"
 export OC_USER_ID=3
-unset OC_SESSION_KEY OC_V5_LEASE_CALLBACK_URL
+# This test owns a private fake executor, never a host transient unit. An
+# inherited systemd scope otherwise strips its private lock path at spawn.
+unset INVOCATION_ID OC_SESSION_KEY OC_V5_LEASE_CALLBACK_URL
 
 # 假仓库:origin(bare)+ 工作树,3 个 commit:c0(已上线) c1 c2
 git init -q --bare "$T/origin.git"
@@ -181,9 +183,13 @@ wait_train_done || true; kill_stubs
 echo "═══ T4 deploy.lock 被外部持有 → 不发车;桩只切 symlink 未 committed → 不结算、下班不发 ═══"
 reset_db; set_live "$C0" committed; echo commit >"$T/fake-deploy.mode"
 "$LEASE" register --resource deploy:selfhost --mode ride --sha "$C1" --ticket OCV5-905 --owner s1 >/dev/null
-( exec 9>"$OC_V5_SELFHOST_DEPLOY_LOCK"; flock 9; sleep 3 ) & holder=$!; sleep 0.3
-"$WORKER" >/dev/null 2>&1; assert_eq "$(starts)" 0 "锁被持有不发车"
-wait $holder
+# Keep an independent file description locked throughout the whole tick,
+# even when the host takes longer than three seconds to reach dispatch.
+exec 9>"$OC_V5_SELFHOST_DEPLOY_LOCK"
+flock -n 9
+"$WORKER" 9>&- >/dev/null 2>&1; assert_eq "$(starts)" 0 "锁被持有不发车"
+assert_eq "$(q "SELECT count(*) FROM train;")" 0 "锁被持有不建 planned 班"
+exec 9>&-
 echo "until=$(( $(date -u +%s) + 600 ))" >"$OC_V5_LEASE_CUTOVER_GRACE_FILE"
 "$WORKER" >/dev/null 2>&1; assert_eq "$(starts)" 0 "grace 未到期不发车"
 echo "until=$(( $(date -u +%s) - 600 ))" >"$OC_V5_LEASE_CUTOVER_GRACE_FILE"

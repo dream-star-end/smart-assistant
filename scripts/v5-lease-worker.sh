@@ -1167,6 +1167,26 @@ SQL
   return 1
 }
 
+# Persist only transitions, not one event per 30s tick. No outbox/model wake.
+worker_capacity_hold() {
+  local now detail
+  now="$(lease_now)" || return 1
+  case "$1" in 75) detail=draining ;; *) detail=unverified ;; esac
+  lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE _held AS
+ SELECT l.id FROM lease l WHERE resource='deploy:selfhost' AND status='registered' AND mode='ride'
+ AND COALESCE((SELECT e.detail FROM event e WHERE e.subject_id=l.id AND e.event='capacity-held'
+               ORDER BY e.seq DESC LIMIT 1),'')<>'$detail';
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT id,'capacity-held','worker:$$','$detail','$now' FROM _held;
+INSERT INTO release_notice_v1(lease_id,phase)
+ SELECT id,'blocked' FROM _held JOIN release_subscription_v1 ON lease_id=id;
+COMMIT;
+SQL
+}
+
 dispatch_train() {
   lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
   if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
@@ -1269,6 +1289,24 @@ SQL
     if [[ -n "$bk" ]]; then wlog "deploy.lock 被个人版 PG 备份持有($bk),列车排队,备份结束后发车"
     else wlog "deploy.lock 被持有,不发车"; fi
     exec 8>&-; return 0
+  fi
+
+  # Check before quiescing prewarm, moving the canonical tree or consuming
+  # any ride. Isolate deploy helpers from the worker's long-lived tick.
+  if [[ "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
+    local capacity_rc=0
+    (
+      source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh" || exit 79
+      source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 79
+      MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
+      selfhost_flip_capacity
+    ) || capacity_rc=$?
+    if (( capacity_rc != 0 )); then
+      worker_capacity_hold "$capacity_rc" || wlog "capacity hold receipt unavailable"
+      exec 8>&-
+      wlog "capacity hold rc=$capacity_rc tip=${tip:0:12}; keep registered rides, no train"
+      return 0
+    fi
   fi
 
   # 持官方锁阻止新预热准入;停净专用预热 cgroup 后才允许 planned 入库。

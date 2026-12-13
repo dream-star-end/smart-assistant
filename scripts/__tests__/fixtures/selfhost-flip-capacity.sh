@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Hermetic: execute the production admission, SQLite, dispatch and EXIT paths.
+set -euo pipefail
+SCRIPT_DIR="$PWD/scripts"
+t="$(mktemp -d)"
+trap 'rm -rf -- "$t"' EXIT
+export OC_V5_LEASE_DB="$t/lease.db" OC_V5_RELEASE_POLICY_CONTEXT="$t/context"
+export V5_REMOTE_RELAY_STATE_FILE="$t/state" V5_REMOTE_RELAY_ACTIVE_SOCK="$t/active"
+export V5_REMOTE_RELAY_SOCK_PREFIX="$t/remote-relay" V5_DUAL_SLOT_RECOVERY_LOCK="$t/recovery"
+source "$SCRIPT_DIR/v5-lease-lib.sh"
+source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"
+source "$SCRIPT_DIR/lib/v5-selfhost-release-policy.sh"
+source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
+source <(awk '/^worker_capacity_hold\(\)|^dispatch_train\(\)/ {p=1} p{print} /^}/{p=0}' "$SCRIPT_DIR/v5-lease-worker.sh")
+MASTER_LIVE_LINK="$t/live"
+LEASE_LIVE_LINK="$MASTER_LIVE_LINK"
+mkdir -p "$MASTER_LIVE_LINK/deploy/v5-selfhost"
+touch "$MASTER_LIVE_LINK/deploy/v5-selfhost/"{openclaude-v5-selfhost-egress@.service,openclaude-v5-selfhost-egress@.socket,"$V5_REMOTE_RELAY_SLOT_TPL"}
+touch "$t"/remote-relay-{A,B}.sock
+ln -s remote-relay-A.sock "$t/active"
+echo '{"activeSlot":"A","instanceId":"original","migrated":true}' > "$t/state"
+DRY=0
+declare -A states=([egress@A.service]=active [egress@A.socket]=active [remote-relay@A.service]=active)
+systemctl() {
+  [[ "$1" == show ]] || { echo "mutation $*" >>"$t/bad"; return 1; }
+  local key="${2#openclaude-v5-selfhost-}"
+  printf 'LoadState=loaded\nActiveState=%s\nJob=%s\n' "${states[$key]:-inactive}" "${JOB:-}"
+}
+curl() { echo '{"ok":true,"slot":"A","listenMode":"sd_activation"}'; }
+remote_relay_http() {
+  [[ "$2" == GET && "$3" == /healthz ]] || { echo 'non-GET' >>"$t/bad"; return 1; }
+  if [[ "$1" == "$t/active" ]]; then
+    printf '200\n{"ok":true,"slot":"A","role":"remote-relay","accepting":true,"remoteRuntimeReady":true,"instanceId":"%s"}\n' "${INST:-original}"
+  else
+    printf '200\n{"ok":true,"slot":"%s","role":"remote-relay","accepting":false,"instanceId":"retiring","draining":%s}\n' "${OLD_SLOT:-B}" "${DRAIN:-true}"
+  fi
+}
+expect() {
+  local rc=0 want="$1"; shift
+  "$@" || rc=$?
+  if [[ "$rc" != "$want" ]]; then echo "expected $want, got $rc: $*" >&2; exit 1; fi
+}
+expect 0 selfhost_flip_capacity
+JOB=stopping expect 79 selfhost_flip_capacity
+rm "$MASTER_LIVE_LINK/deploy/v5-selfhost/$V5_REMOTE_RELAY_SLOT_TPL"
+expect 79 selfhost_flip_capacity
+touch "$MASTER_LIVE_LINK/deploy/v5-selfhost/$V5_REMOTE_RELAY_SLOT_TPL"
+states[egress@B.service]=deactivating
+expect 75 selfhost_flip_capacity
+states[remote-relay@B.service]=active
+DRAIN=false expect 79 selfhost_flip_capacity
+OLD_SLOT=A expect 79 selfhost_flip_capacity
+states[egress@B.service]=active
+states[egress@B.socket]=active
+expect 79 selfhost_flip_capacity
+states[egress@B.service]=inactive
+states[egress@B.socket]=inactive
+states[remote-relay@B.service]=deactivating
+expect 75 selfhost_flip_capacity
+states[remote-relay@B.service]=active
+expect 75 selfhost_flip_capacity
+INST=other expect 79 selfhost_flip_capacity
+mv "$t/state" "$t/saved"
+expect 79 selfhost_flip_capacity
+mv "$t/saved" "$t/state"
+ln -sfn remote-relay-B.sock "$t/active"
+expect 79 selfhost_flip_capacity
+ln -sfn remote-relay-A.sock "$t/active"
+touch "$t/recovery"
+expect 79 selfhost_flip_capacity
+rm "$t/recovery"
+echo 'capacity distinctions ok'
+
+lease_init_db
+sha="$(printf 'a%.0s' {1..40})"
+LEASE_TRAIN_ID=tr-20261213T121212Z-aaaaaaaaaaaa
+LEASE_TARGET_SHA="$sha"
+LEASE_CAPACITY_OWNER=worker:99
+lease_sql "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,created_at,updated_at)
+ VALUES('ride','deploy:selfhost','ride','registered','test','3','$sha','now','now');
+ INSERT INTO release_subscription_v1 VALUES('ride','3','session','project','verify');"
+RESOURCE=deploy:selfhost
+LEASE_DEPLOY_LOCK="$t/lock"
+SELFHOST_DEPLOY_LOCK="$t/lock"
+LEASE_REPO_ROOT="$t/repo"
+DEPLOY_BIN="$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh"
+WORKER_LOG_DIR="$t/log"
+wlog() { echo "$*" >> "$t/events"; }
+lease_release_policy_held() { return 1; }
+lease_deploy_process_running() { return 1; }
+lease_in_cutover_grace() { return 1; }
+lease_expire_stale_pending_alerts() { :; }
+lease_remote_tip() { echo "$sha"; }
+lease_sha_contained() { return 0; }
+git() { :; }
+prewarm_quiesce() { echo entered >>"$t/prewarm"; return 1; }
+dispatch_train
+dispatch_train
+[[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+[[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='draining';")" == 1 ]]
+[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 1 ]]
+[[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+states[remote-relay@B.service]=inactive
+dispatch_train
+[[ -s "$t/prewarm" ]]
+echo 'worker deferred twice; same ride eligible after drain'
+
+# Exercise the real cutover prefix. Redirect the log directory, never touch host units.
+source <(awk -v dir="$t" '/^cmd_cutover\(\)/ {p=1} p{gsub("/opt/openclaude/tmp",dir);print} /^}/{p=0}' "$SCRIPT_DIR/deploy-v5-selfhost.sh")
+cutover_clog() { :; }
+cutover_expected_source_commit() { echo "$sha"; }
+assert_master_release_static_gate() { echo sealed >>"$t/gates"; }
+assert_master_release_tsx_selfcheck() { :; }
+model_policy_require_forward_release() { :; }
+ensure_selfhost_env_keys() { echo mutated >>"$t/bad"; exit 44; }
+DEPLOY_BUILT_RELEASE="$t/candidate"
+SELFHOST_SPLIT_PREPARED=1
+LEASE_TRAIN_ACTIVE=1
+states[remote-relay@B.service]=active
+exec 8>"$SELFHOST_DEPLOY_LOCK"
+flock -n 8
+lease_sql "INSERT INTO train(id,resource,target_sha,status,owner,executor_pid,created_at,updated_at)
+ VALUES('$LEASE_TRAIN_ID','deploy:selfhost','$sha','building','worker:99',$$,'now','now');"
+CUTOVER_MUTATED=1 expect 79 selfhost_capacity_defer "$sha"
+LEASE_CAPACITY_OWNER=worker:98 expect 86 cmd_cutover
+RELEASE_POLICY_MODE=user-impact-only RELEASE_POLICY_NONCE=11111111111111111111111111111111 expect 86 cmd_cutover
+DRAIN=false expect 79 cmd_cutover
+[[ "$(train_field "$LEASE_TRAIN_ID" status)" == building ]]
+expect 75 cmd_cutover
+lease_train_on_exit 75
+[[ -s "$t/gates" && ! -e "$t/bad" && "$LEASE_TRAIN_ACTIVE" == 0 ]]
+[[ "$(lease_sql "SELECT count(*) FROM train WHERE status='failed' AND json_extract(evidence_json,'$.capacityDeferred')=1;")" == 1 ]]
+[[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-capacity-deferred';")" == 1 ]]
+[[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-failed';")" == 0 ]]
+[[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+echo 'sealed candidate deferred without setup or same-tip failure'

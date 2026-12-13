@@ -72,6 +72,15 @@ export V5_REMOTE_RELAY_ACTIVE_SOCK="$TMP/run/remote-relay-active.sock"
 export V5_REMOTE_RELAY_STATE_FILE="$TMP/state/remote-relay-state.json"
 export V5_REMOTE_RELAY_LOG="$TMP/remote-relay.log"
 export V5_SYSTEMD_DIR="$TMP/systemd"
+# The real inner flip reclaims warm standby even with a fake systemctl. The
+# library initializes V5_* from OC_* in every child shell and may remove both
+# files or signal the recorded PID. Never let fixtures inherit host ownership.
+export OC_SELFHOST_WARM_STANDBY_STATE_FILE="$TMP/state/warm-standby.json"
+export OC_SELFHOST_WARM_STOP_PID_FILE="$TMP/run/warm-stop.pid"
+export OC_SELFHOST_WARM_STOP_UNIT="oc-relay-fixture-$$"
+export OC_SELFHOST_WARM_STOP_BACKEND=subshell
+export OC_SELFHOST_MIGRATION_STATE_FILE="$TMP/state/migration.json"
+export OC_FRONTDOOR_STATE_FILE="$TMP/state/frontdoor.json"
 export OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK="$TMP/recovery-lock.json"
 export V5_DUAL_SLOT_RECOVERY_LOCK="$TMP/recovery-lock.json"
 mkdir -p "$TMP/run" "$TMP/state" "$TMP/systemd" "$TMP/fakebin"
@@ -586,6 +595,8 @@ if bash -c '
   export OC_SELFHOST_DUAL_SLOT_ACTIVE=1
   export OC_SELFHOST_STANDBY_TIMEOUT_SEC=1 OC_SELFHOST_STANDBY_POLL_SEC=0
   export OC_SELFHOST_IDLE_WAIT_TIMEOUT_SEC=1 OC_SELFHOST_IDLE_WAIT_POLL_SEC=0
+  [[ "$V5_WARM_STANDBY_STATE_FILE" == "$TMPD/state/warm-standby.json" ]]
+  [[ "$V5_WARM_STOP_PID_FILE" == "$TMPD/run/warm-stop.pid" ]]
   export MASTER_LIVE_LINK="$TMPD/e2e-live"
   export V5_SLOT_LINK_PREFIX="$TMPD/e2e-slot"
   export V5_REMOTE_RELAY_RUN_DIR="$TMPD/e2e-run"
