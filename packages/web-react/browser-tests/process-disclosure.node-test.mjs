@@ -680,6 +680,23 @@ test("live status is single and readable in both themes and accessibility media"
           const shell = page.getByTestId("process-disclosure");
           await page.getByTestId("process-step-live").waitFor();
           assert.equal(await shell.count(), 1);
+          const icon = await shell.getByTestId("process-glyph-live").locator("svg").evaluate((svg) => {
+            const style = getComputedStyle(svg);
+            return {
+              width: svg.clientWidth,
+              height: svg.clientHeight,
+              filter: style.filter,
+              animation: style.animationName,
+              // A reserved 16px box alone is not proof that the artwork was loaded.
+              hasPaint: [...svg.querySelectorAll("path")].some((path) => {
+                const fill = getComputedStyle(path).fill;
+                return path.getBBox().width > 0 && !fill.startsWith("url(") && fill !== "none" && fill !== "rgba(0, 0, 0, 0)";
+              }),
+            };
+          });
+          assert.deepEqual([icon.width, icon.height, icon.hasPaint], [16, 16, true]);
+          if (mode !== "forced") assert.match(icon.filter, /saturate\(0\.75\)/);
+          if (mode === "reduce") assert.equal(icon.animation, "none");
           const toggle = shell.getByTestId("process-toggle");
           if (await toggle.getAttribute("aria-expanded") === "true") await toggle.tap();
           assert.equal(await toggle.getAttribute("aria-expanded"), "false");

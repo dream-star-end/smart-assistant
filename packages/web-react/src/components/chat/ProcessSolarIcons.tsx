@@ -1,4 +1,4 @@
-import type { JSX } from "react";
+import { type JSX, useId } from "react";
 import { cn } from "../../lib/utils";
 import {
   detectOcCli,
@@ -7,11 +7,7 @@ import {
   type ToolInput,
 } from "./processPresentation";
 
-/**
- * 展开态响应过程步骤条专用极简细线矢量图标（Claude / Linear / Codex 质感）。
- * 仅由懒加载的 processStageList.tsx 引入，零首屏包增量；
- * 颜色由 ./phaseTimeline.css 中的 `.oc-step-solar-icon` / `.oc-step-solar-warning` 统一控制（组件内零硬编码色值）。
- */
+/** 展开步骤按需加载：叠光覆盖思考、命令、读写及通用工具，其余保留专属语义与告警色。 */
 export type ProcessSolarIconName =
   | "tool"
   | "thinking"
@@ -32,29 +28,35 @@ export type ProcessSolarIconName =
   | "plugin"
   | "skill";
 
-function renderStepGlyph(name: ProcessSolarIconName): JSX.Element {
+function renderStepGlyph(name: ProcessSolarIconName, gradId: string): JSX.Element {
   switch (name) {
     case "command":
       return (
         <>
-          <path d="M4 17l6-5-6-5" />
-          <path d="M12 19h8" />
+          <defs>
+            <linearGradient id={gradId} x2=".35" y2="1">
+              <stop stopColor="var(--oc-prism-terminal-top)" />
+              <stop offset="1" stopColor="var(--oc-prism-terminal-base)" />
+            </linearGradient>
+          </defs>
+          <rect fill="var(--oc-prism-terminal-tab)" x="2" y="3" width="19" height="15" rx="3.5" transform="rotate(-7 12 10)" />
+          <rect fill={`url(#${gradId})`} x="1" y="6" width="22" height="15.6" rx="3.8" />
+          <path d="M6 10.5 9.5 13.7 6 17M13 17H18" stroke="var(--oc-prism-mark)" strokeWidth={2.1} />
         </>
       );
     case "read":
-      return (
-        <>
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-          <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-          <path d="M8.5 13h7" />
-          <path d="M8.5 17h4.5" />
-        </>
-      );
     case "edit":
       return (
         <>
-          <path d="M12 20h9" />
-          <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />
+          <defs>
+            <linearGradient id={gradId} x2=".24" y2="1">
+              <stop stopColor="var(--oc-prism-paper)" />
+              <stop offset="1" stopColor="var(--oc-prism-amber)" />
+            </linearGradient>
+          </defs>
+          <path fill={`url(#${gradId})`} d="M7 1H14L21 8V19Q21 23 17 23H7Q3 23 3 19V5Q3 1 7 1" />
+          <path fill="var(--oc-prism-fold)" d="M14 1V5Q14 8 17 8H21Z" />
+          <path d="M8 12H16M8 16H13" stroke="var(--oc-prism-mark)" strokeWidth={2.1} />
         </>
       );
     case "search":
@@ -75,9 +77,9 @@ function renderStepGlyph(name: ProcessSolarIconName): JSX.Element {
     case "thinking":
       return (
         <>
-          <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
-          <path d="M20 3v4" />
-          <path d="M22 5h-4" />
+          <path fill="var(--oc-prism-star)" d="M9 4Q10 2 11 4Q13 10 18 12Q21 13 18 14Q13 16 11 22Q10 24 9 22Q7 16 2 14Q-1 13 2 12Q7 10 9 4M19 0Q20 4 24 5Q20 6 19 10Q18 6 14 5Q18 4 19 0" />
+          <path fill="var(--oc-prism-star-light)" d="M10 3Q8 11 1 13H10Z" />
+          <path fill="var(--oc-prism-star-shade)" d="M10 23Q12 15 19 13H10Z" />
         </>
       );
     case "swarm":
@@ -178,35 +180,49 @@ function renderStepGlyph(name: ProcessSolarIconName): JSX.Element {
       );
     case "tool":
       return (
-        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+        <>
+          <defs>
+            <linearGradient id={gradId} x2=".85" y2="1">
+              <stop stopColor="var(--oc-prism-aqua)" />
+              <stop offset="1" stopColor="var(--oc-prism-teal)" />
+            </linearGradient>
+          </defs>
+          <rect x="1.7" y="2" width="8.8" height="8.8" rx="2.5" fill={`url(#${gradId})`} />
+          <rect x="1.7" y="13" width="8.8" height="8.8" rx="2.5" fill="var(--oc-prism-tool-shade)" />
+          <rect x="12.8" y="13" width="8.8" height="8.8" rx="2.5" fill={`url(#${gradId})`} />
+          <rect x="13.6" y="2" width="8.5" height="8.5" rx="2.3" fill="var(--oc-prism-tool-light)" transform="rotate(35 18 6)" />
+        </>
       );
   }
 }
 
 export function ProcessSolarIcon({
   name,
-  size = 15,
+  size,
   className,
 }: {
   name: ProcessSolarIconName;
   size?: number;
   className?: string;
 }): JSX.Element {
+  const gradId = useId();
+  const prism = name === "thinking" || name === "command" || name === "tool" || name === "read" || name === "edit";
+  const pixels = size ?? (prism ? 16 : 15);
   return (
     <svg
-      width={size}
-      height={size}
+      width={pixels}
+      height={pixels}
       viewBox="0 0 24 24"
       fill="none"
-      stroke="currentColor"
+      stroke={prism ? "none" : "currentColor"}
       strokeWidth={1.55}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
       data-solar-step={name}
-      className={cn("oc-step-solar-icon shrink-0", `oc-step-solar-${name}`, className)}
+      className={cn("oc-step-solar-icon shrink-0", prism && "oc-process-prism", `oc-step-solar-${name}`, className)}
     >
-      {renderStepGlyph(name)}
+      {renderStepGlyph(name, gradId)}
     </svg>
   );
 }

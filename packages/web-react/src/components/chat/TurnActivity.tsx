@@ -103,7 +103,7 @@ export function deriveActivePlanStep(todos: TodoItem[]): string | null {
   return next ? (next.content || "").trim() || null : null;
 }
 
-/** 极简呼吸光环（复用 ProcessShellSolarIcon 细线旋环），与后续「处理中」过程条零跳变衔接。 */
+/** 复用叠光运行标志，与后续「处理中」过程条零跳变衔接。 */
 function ActivityGlyph({ waiting }: { waiting: boolean }) {
   if (waiting) {
     return (
@@ -114,7 +114,6 @@ function ActivityGlyph({ waiting }: { waiting: boolean }) {
   }
   return (
     <span className="oc-activity-ring" aria-hidden="true" data-testid="activity-ring" data-state="running">
-      <span className="oc-activity-ring-halo" />
       <ProcessShellSolarIcon name="running" size={16} />
     </span>
   );

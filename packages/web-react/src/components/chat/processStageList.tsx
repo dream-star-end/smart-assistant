@@ -268,7 +268,7 @@ function StepIcon({ kind, tone }: { kind: ProcessSolarIconName; tone: NodeTone }
       data-solar-step={resolvedKind}
       className={`not-italic flex size-4 shrink-0 items-center justify-center ${ICON_TONE[tone]}`}
     >
-      <ProcessSolarIcon name={resolvedKind} size={15} />
+      <ProcessSolarIcon name={resolvedKind} />
     </i>
   );
 }
