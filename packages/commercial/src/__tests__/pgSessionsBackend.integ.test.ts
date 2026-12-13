@@ -127,6 +127,10 @@ const MIGRATION_0350 = existsSync(
   ? path.resolve(here, "../db/migrations/0346_commercial_perf_timeline_and_live_snapshot.sql")
   : path.resolve(here, "../db/migrations/0350_perf_timeline_and_live_snapshot.sql");
 const MIGRATION_0367 = path.resolve(here, "../db/migrations/20261208160001_tape_payload_compression_and_tier.sql");
+const MIGRATION_PR2A = path.resolve(
+  here,
+  "../db/migrations/20261213033000_p0_authz_revocation_and_system_action_proposals.sql",
+);
 
 let pool: Pool;
 let backend: PgSessionsBackend;
@@ -332,6 +336,11 @@ before(async () => {
   if (existsSync(MIGRATION_0367)) {
     await pool.query(await readFile(MIGRATION_0367, { encoding: "utf8" }));
   }
+  // PR-2a/2b: session upsert/delete and dispatch reconciler write authz_revocation_epochs
+  // and revoked_action_scopes in-tx. Provide minimal system_action_receipts stub so the
+  // production PR-2a migration applies verbatim in this isolated schema.
+  await pool.query("CREATE TABLE IF NOT EXISTS system_action_receipts (id BIGSERIAL PRIMARY KEY)");
+  await pool.query(await readFile(MIGRATION_PR2A, { encoding: "utf8" }));
   migration0176EscapedNulBackfill = (
     await pool.query<NonNullable<typeof migration0176EscapedNulBackfill>>(
       `SELECT physical_record_count, logical_record_count, record_payload_bytes::text
@@ -394,6 +403,7 @@ beforeEach(async () => {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await resetSessionRows();
+      await pool.query("TRUNCATE authz_revocation_epochs, revoked_action_scopes");
       break;
     } catch (error) {
       if ((error as { code?: string }).code !== "40P01" || attempt === 2) throw error;
