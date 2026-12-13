@@ -4,6 +4,7 @@
 // project's music with its edit. Pure: the executor fetches the blobs and runs the sandbox.
 
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
+import { type Finish, SCORE_SECONDS, type Score, phrases } from '../compose/finish.js'
 import type { ComposeSpec, MusicEdit } from '../compose/spec.js'
 
 export type ExportResolution = '1080p' | '720p' | 'vertical'
@@ -66,6 +67,8 @@ export interface JobMusic {
 }
 
 export interface ComposeJob {
+  score?: Score
+  finish?: { intro: boolean; score: boolean; adjusted: number }
   spec: ComposeSpec
   /** Basename in the sandbox's /work/in → blob sha. */
   files: Record<string, string>
@@ -100,6 +103,7 @@ const LEAD_SEC = 0.15
 const GAP_SEC = 0.3
 
 export function buildComposeJob(input: {
+  finish?: Finish
   aspect: '16:9' | '9:16' | '1:1'
   variant: ExportVariant
   shots: JobShot[]
@@ -125,10 +129,10 @@ export function buildComposeJob(input: {
   const total = round2(t)
 
   // Narration: each shot's lines one after another by their real length (plan r1 P1): the first
-  // starts LEAD_SEC into the shot, the next GAP_SEC after the previous ends. Lines that do not fit
-  // their shot, or whose length is unknown, are not cut short or overlapped: the job is refused.
+  // Keep natural timing unless a small overrun fits pitch-preserving time compression.
+  // Leave 50ms of end margin for codec rounding. Never truncate words or move the next shot.
   const voice: NonNullable<ComposeSpec['voice']> = []
-  const cues: SubtitleCue[] = []
+  let cues: SubtitleCue[] = []
   const byShot = new Map<string, JobLine[]>()
   for (const l of [...input.lines].sort((a, b) => a.ordinal - b.ordinal)) {
     if (!l.shotId || !span.has(l.shotId)) continue
@@ -139,12 +143,17 @@ export function buildComposeJob(input: {
     const group = byShot.get(s.id)
     if (!group) continue
     const sp = span.get(s.id)!
+    const speech = group.reduce((sum, line) => sum + (line.audioSec ?? 0), 0)
+    const room = sp.end - sp.start - LEAD_SEC - GAP_SEC * (group.length - 1)
+    const ratio =
+      speech > room && room > 0.05 ? Math.ceil((speech / (room - 0.05)) * 10000) / 10000 : 1
+    const tempo = ratio <= 1.12 ? ratio : 1
     let at = sp.start + LEAD_SEC
     for (const l of group) {
-      if (l.audioSec === null || !(l.audioSec > 0))
+      if (l.audioSec === null || !Number.isFinite(l.audioSec) || !(l.audioSec > 0))
         throw new ComposeJobError(`#${shotIndex + 1} 有一句台词的时长未知，需要重新配音`, s.id)
       const start = round2(at)
-      const end = round2(at + l.audioSec)
+      const end = round2(at + l.audioSec / tempo)
       if (end > sp.end + 0.01) {
         const need = round2(
           group.reduce((t, x) => t + (x.audioSec ?? 0), 0) +
@@ -158,13 +167,20 @@ export function buildComposeJob(input: {
       }
       const name = `l${n}.${EXT[l.audioMime] ?? 'mp3'}`
       files[name] = l.audioSha
-      voice.push({ file: name, startSec: start })
+      voice.push({ file: name, startSec: start, ...(tempo > 1 ? { tempo } : {}) })
       if (l.text.trim()) cues.push({ startSec: start, endSec: end, text: l.text })
-      at = end + GAP_SEC
+      at += l.audioSec / tempo + GAP_SEC
       n += 1
     }
   }
 
+  if (input.finish) {
+    const short = cues.flatMap((c) =>
+      phrases(c, input.variant.resolution === 'vertical' || input.aspect === '9:16' ? 10 : 15),
+    )
+    const manual = (input.layers ?? []).reduce((n, l) => n + (l.cues?.length ?? 0), 0)
+    if (short.length + manual <= 400) cues = short
+  }
   // New tracks mix independently of dialogue. Positions stay relative to the shot after reordering.
   for (const [idx, l] of (input.layers ?? []).entries()) {
     const bounds = span.get(l.shotId)
@@ -188,8 +204,14 @@ export function buildComposeJob(input: {
   const { width, height } = canvasFor(input.aspect, input.variant.resolution)
   let subtitles: ComposeSpec['subtitles']
   let srt: string | null = null
-  if (cues.length && input.variant.subtitles === 'burn') {
-    texts['subs.ass'] = toAss(cues, width, height)
+  const title = input.variant.subtitles === 'burn' ? input.finish?.title : undefined
+  if ((cues.length || title) && input.variant.subtitles === 'burn') {
+    texts['subs.ass'] = toAss(
+      cues,
+      width,
+      height,
+      input.finish ? { title, duration: Math.min(total, 2.8) } : undefined,
+    )
     subtitles = { file: 'subs.ass', burn: true }
   } else if (cues.length && input.variant.subtitles === 'srt') {
     srt = toSrt(cues)
@@ -212,6 +234,22 @@ export function buildComposeJob(input: {
     }
   }
 
+  const score = music ? undefined : input.finish?.score
+  if (score)
+    music = {
+      file: 'score.wav',
+      gainDb: -11,
+      duckDb: 14,
+      fadeInSec: 0.55,
+      fadeOutSec: 1.4,
+      outSec: SCORE_SECONDS,
+      loop: { crossfadeSec: 0.38 },
+    }
+  const adjusted = voice.filter((v) => v.tempo).length
+  const finish =
+    input.finish || adjusted
+      ? { intro: Boolean(title), score: Boolean(score), adjusted }
+      : undefined
   const spec: ComposeSpec = {
     width,
     height,
@@ -223,7 +261,16 @@ export function buildComposeJob(input: {
     ...(music ? { music } : {}),
     loudness: { targetLufs: -16 },
   }
-  return { spec, files, texts, srt, expectedSec: total, credits }
+  return {
+    spec,
+    files,
+    texts,
+    srt,
+    expectedSec: total,
+    credits,
+    ...(score ? { score } : {}),
+    ...(finish ? { finish } : {}),
+  }
 }
 
 /** Final QA from the sandbox's ffprobe JSON (plan §3.6). */

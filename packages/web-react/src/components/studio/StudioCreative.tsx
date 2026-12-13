@@ -427,6 +427,12 @@ export function StudioCreative(
               ))}
             </div>
           </details>
+          {(kind === 'music' || kind === 'voice' || kind === 'dialogue') && (
+            <div className="st-cap">
+              {kind === 'music' ? 'Google Lyria · 音乐' : 'Google Gemini TTS · 语音'} · 使用个人 API
+              额度，不走 Flow 共享池。
+            </div>
+          )}
           {blocked && (
             <output>
               {kind === 'sfx'

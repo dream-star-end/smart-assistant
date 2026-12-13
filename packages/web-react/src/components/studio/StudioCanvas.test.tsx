@@ -301,3 +301,54 @@ test('a candidate is a movable canvas source, not an adopted take; actions resol
   expect(flow).toHaveBeenCalledWith({draft:{mode:'i2v',sources:[{assetId:'image-id'}],targetShotId:'s0'}})
   expect(v.shots[0].activeTakeId).toBeNull()
 })
+
+test('active Flow adoption folds only its own tile; a version switch restores it without losing the library', () => {
+  const asset = {
+    id: 'picked',
+    kind: 'reference' as const,
+    name: '星空',
+    locked: false,
+    blobSha: 'same',
+    descriptor: null,
+    voiceId: null,
+    createdAt: '',
+    meta: { source: 'google_flow', flow: { mode: 't2v', targetShotId: 's0' }, mime: 'video/mp4' },
+  }
+  const take: StudioTake = {
+    id: 't',
+    sourceAssetId: asset.id,
+    ownerId: 's0',
+    ownerKind: 'shot_video',
+    version: 1,
+    provider: 'flow-video',
+    model: 'omni-1.2-flash',
+    op: 'video.from_text',
+    status: 'succeeded',
+    blobSha: 'same',
+    errorCode: null,
+    costCredits: '0',
+    qa: null,
+    createdAt: '',
+    finishedAt: '',
+  }
+  const v = {
+    ...project,
+    shots: [{ ...project.shots[0]!, activeTakeId: 't' }],
+    assets: [asset, { ...asset, id: 'other' }],
+    takes: [take],
+  }
+  expect(canvasMedia(v).map((x) => x.resource)).toEqual(['other'])
+  expect(v.assets).toHaveLength(2)
+  expect(canvasMedia({ ...v, shots: project.shots }).map((x) => x.resource)).toEqual([
+    'picked',
+    'other',
+  ])
+  expect(canvasMedia({ ...v, takes: [{ ...take, ownerId: 's2' }] })).toHaveLength(2)
+  expect(
+    canvasMedia({
+      ...v,
+      shots: [{ ...project.shots[0]!, spec: { frameTakeId: 't' } }],
+      takes: [{ ...take, ownerKind: 'shot_frame' }],
+    }),
+  ).toHaveLength(1)
+})

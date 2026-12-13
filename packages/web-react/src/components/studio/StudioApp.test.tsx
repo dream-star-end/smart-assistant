@@ -203,7 +203,7 @@ describe('StudioApp (OCV5-593)', () => {
     expect(screen.queryByRole('region',{name:'分镜剪辑'})).toBeNull()
   })
 
-  test('home: empty project list, music marked not configured, 全自动开拍 creates, starts and lands on planning', async () => {
+  test('home: empty project list, automatic finishing can be turned off, 全自动开拍 creates, starts and lands on planning', async () => {
     let status: StudioProject['status'] = 'draft'
     const started = { id: 'e1', ts: new Date().toISOString(), type: 'project.started', payload: {} }
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
@@ -237,7 +237,14 @@ describe('StudioApp (OCV5-593)', () => {
     mount('/studio')
     expect(await screen.findByText('一句话，拍一支片。')).toBeInTheDocument()
     expect(await screen.findByText('还没有项目')).toBeInTheDocument()
-    expect(screen.getByText('配乐（未配置）')).toBeInTheDocument()
+    const finish = screen.getByRole('button', { name: /自动精剪/ })
+    expect(screen.getByText(/本地轻音乐/)).toBeInTheDocument()
+    fireEvent.click(finish)
+    expect(finish).toHaveTextContent('仅片头字幕')
+    fireEvent.click(finish)
+    expect(finish).toHaveTextContent('基础剪辑')
+    fireEvent.click(finish)
+    expect(finish).toHaveTextContent('自动精剪')
     // 全自动 runs plan → generation without a stop; the estimate comes with the storyboard.
     expect(screen.getByText(/导演写好分镜后先算出预估，超出预算会暂停问你/)).toBeInTheDocument()
     expect(screen.queryByText(/开拍前会先给出预估/)).not.toBeInTheDocument()
@@ -253,6 +260,7 @@ describe('StudioApp (OCV5-593)', () => {
       brief: '拍一条 30 秒的冬日红狐短片。纪录片质感',
       aspect: '16:9',
       targetSec: 30,
+      finishMode: 'auto',
     })
     // The director starts before first paint on the canvas.
     const posts = calls.filter((c) => c.method === 'POST').map((c) => c.path)

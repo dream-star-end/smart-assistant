@@ -1,0 +1,123 @@
+import { setImmediate as yieldTurn } from 'node:timers/promises'
+import type { SubtitleCue } from './ass.js'
+
+export type Score = 'warm' | 'bright' | 'night'
+export type Finish = { title?: string; score?: Score }
+
+// Only opt-in projects. Never turn a creative tool/API quota into an implicit background job.
+export function finishFor(settings: Record<string, unknown>, brief = ''): Finish | undefined {
+  if (settings.finishMode !== 'auto' && settings.finishMode !== 'titles') return undefined
+  const raw = typeof settings.filmTitle === 'string' ? settings.filmTitle.trim() : ''
+  const title =
+    raw &&
+    !/(?:无|不要|不加|禁用|去掉|不需要|不显示)(?:任何)?(?:标题|片头|文字|字幕)|no (?:titles?|text)/i.test(
+      brief,
+    )
+      ? raw
+      : undefined
+  const music = settings.music as { mood?: unknown } | null
+  const mood = typeof music?.mood === 'string' ? music.mood.trim() : ''
+  const mute =
+    /(?:无|禁用|不要|不加|去掉|不用|不需要|关闭|禁止|不配)(?:任何|背景|自动|加|使用)*(?:配乐|音乐|BGM|乐)|静音|仅旁白|纯旁白|no (?:background )?music|without music/i
+  if (
+    settings.finishMode !== 'auto' ||
+    !mood ||
+    settings.musicTakeId ||
+    mute.test(brief) ||
+    mute.test(mood)
+  )
+    return { title }
+  const score = /轻快|欢|明快|活泼|bright|happy|playful/i.test(mood)
+    ? 'bright'
+    : /夜|忧|悬|深沉|伤感|dark|night|sad/i.test(mood)
+      ? 'night'
+      : 'warm'
+  return { title, score }
+}
+
+// Split narration at clause boundaries, not arbitrary UTF-16 offsets. Preserve source
+// text (including punctuation) and keep manually timed caption layers untouched.
+export function phrases(cue: SubtitleCue, limit: number): SubtitleCue[] {
+  const parts = cue.text.match(/[^，。！？；、,.!?;]+[，。！？；、,.!?;]*/gu)
+  if (!parts || parts.join('') !== cue.text || cue.text.length <= limit) return [cue]
+  const chunks: string[] = []
+  for (const part of parts) {
+    const last = chunks.length - 1
+    if (
+      last >= 0 &&
+      (chunks[last]!.length + part.length <= limit || part.length < 4 || chunks[last]!.length < 4)
+    )
+      chunks[last] += part
+    else chunks.push(part)
+  }
+  const span = cue.endSec - cue.startSec
+  if (chunks.length === 1 || chunks.some((t) => (span * t.length) / cue.text.length < 0.82))
+    return [cue]
+  let cursor = cue.startSec
+  return chunks.map((text, i) => {
+    const startSec = cursor
+    cursor = i === chunks.length - 1 ? cue.endSec : cursor + (span * text.length) / cue.text.length
+    return { text, startSec, endSec: cursor }
+  })
+}
+
+export const SCORE_SECONDS = 32
+// Original, deterministic electric-piano motif. Render one bounded loop per job,
+// not one buffer per second of film. No external samples, network or paid calls.
+export async function makeScore(style: Score) {
+  const rate = 24000
+  const samples = rate * SCORE_SECONDS
+  const wav = Buffer.alloc(44 + samples * 2)
+  wav.write('RIFF')
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(rate, 24)
+  wav.writeUInt32LE(rate * 2, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(samples * 2, 40)
+  const chords =
+    style === 'night'
+      ? [
+          [47, 54, 62, 66],
+          [43, 50, 59, 62],
+          [40, 47, 55, 62],
+          [45, 52, 59, 64],
+        ]
+      : [
+          [50, 57, 62, 66],
+          [43, 50, 59, 62],
+          [47, 54, 62, 66],
+          [45, 52, 59, 64],
+        ]
+  const beat = style === 'bright' ? 0.5 : 1
+  const phrase = [1, 2, 3, 2, 1, 3, 2, 1]
+  const tau = (2 * Math.PI) / rate
+  for (let bar = 0; bar < 8; bar++) {
+    const notes = chords[bar % 4]!
+    const tones = notes.map((m) => tau * 440 * 2 ** ((m - 69) / 12))
+    for (let i = 0; i < rate * 4; i++) {
+      if (i % 12000 === 0) await yieldTurn()
+      const sec = i / rate
+      const pulse = sec % beat
+      const step = Math.floor(sec / beat)
+      const a =
+        tones[phrase[(bar * 3 + step) % phrase.length]!]! * rate * pulse * (bar % 3 === 1 ? 1 : 2)
+      const bell = Math.sin(a) + 0.17 * Math.sin(2.001 * a)
+      const pluck =
+        bell *
+        Math.exp(-3.8 * pulse) *
+        (1 - Math.exp(-60 * pulse)) *
+        Math.min(1, (beat - pulse) * 12)
+      const pad =
+        (Math.sin(tones[0]! * i) + 0.6 * Math.sin(tones[1]! * i) + 0.42 * Math.sin(tones[2]! * i)) *
+        Math.sin((Math.PI * sec) / 4)
+      wav.writeInt16LE(Math.round(3500 * pad + 5200 * pluck), 44 + (bar * 4 * rate + i) * 2)
+    }
+  }
+  return wav
+}

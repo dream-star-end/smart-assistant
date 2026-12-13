@@ -206,12 +206,23 @@ export function timeline(view: StudioProjectView): TimelineModel {
     )
     if (secs.every((s): s is number => s !== null)) {
       // Same layout as compose (OCV5-591 A2-1c): the first line LEAD_SEC in, then GAP_SEC apart.
-      const need = secs.reduce((t, s) => t + s, 0) + LEAD_SEC + GAP_SEC * (secs.length - 1)
-      const fits = need <= clip.end - clip.start + 0.01
+      const speech = secs.reduce((t, s) => t + s, 0)
+      const room = clip.end - clip.start - LEAD_SEC - GAP_SEC * (secs.length - 1)
+      const ratio =
+        speech > room && room > 0.05 ? Math.ceil((speech / (room - 0.05)) * 10000) / 10000 : 1
+      const tempo = ratio <= 1.12 ? ratio : 1
+      const fits = speech / tempo <= room + 0.01
       let at = clip.start + LEAD_SEC
       group.forEach((line, i) => {
-        lines.push({ line, start: at, end: at + secs[i]!, take: takes[i]!, placed: true, fits })
-        at += secs[i]! + GAP_SEC
+        lines.push({
+          line,
+          start: at,
+          end: at + secs[i]! / tempo,
+          take: takes[i]!,
+          placed: true,
+          fits,
+        })
+        at += secs[i]! / tempo + GAP_SEC
       })
       continue
     }

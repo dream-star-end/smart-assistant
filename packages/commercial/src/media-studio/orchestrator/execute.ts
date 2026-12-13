@@ -28,7 +28,12 @@ import {
   buildPlanPrompt,
   parsePlan,
 } from './plan.js'
-import { flowCandidateFailure, pausesProvider, providerPauseMessage, waitsForProvider } from './providerFailure.js'
+import {
+  flowCandidateFailure,
+  pausesProvider,
+  providerPauseMessage,
+  waitsForProvider,
+} from './providerFailure.js'
 import { type StudioQaDeps, qaGates } from './qa.js'
 import { failInterpret, runInterpret } from './runInterpret.js'
 import { failQa, runQa } from './runQa.js'
@@ -202,12 +207,14 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
     voice:
       deps.providers.candidates('voice', 'voice.tts', user, { includeOffline: true }).length > 0,
     music:
+      p.settings.finishMode === 'auto' ||
       deps.providers.candidates('music', 'music.generate', user, { includeOffline: true }).length >
-      0,
+        0,
   }
   const voices = available.voice ? await deps.systemVoices().catch(() => []) : []
   const input = {
     brief: p.brief,
+    autoFinish: p.settings.finishMode === 'auto',
     aspect: p.aspect,
     targetSec: p.target_sec,
     available: { ...available, voice: available.voice && voices.length > 0 },
@@ -367,7 +374,7 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
     await c.query(
       `UPDATE studio_projects
           SET status = $2, title = CASE WHEN title = '' THEN $3 ELSE title END,
-              settings = settings || jsonb_build_object('narration', $4::jsonb, 'music', $5::jsonb,
+              settings = settings || jsonb_build_object('filmTitle',$3::text,'narration', $4::jsonb, 'music', $5::jsonb,
                                                         'estimateCredits', $6::text, 'awaitingReason', $7::text),
               rev = rev + 1, updated_at = NOW()
         WHERE id = $1`,
@@ -484,7 +491,9 @@ async function adopt(
       )
       const sh = shot.rows[0]
       const need = Math.round((ms / 1000 + 0.3) * 10) / 10
-      if (sh && sh.dur !== null && need > sh.dur) {
+      // No new paid take or artificial timeline growth for a minor overrun: the
+      // compositor fits the actual narration against the shorter of plan and clip.
+      if (sh && sh.dur !== null && need > sh.dur && ms / 1000 > (sh.dur - 0.2) * 1.12) {
         if (need <= MAX_SHOT_SEC) {
           await c.query(
             `UPDATE studio_shots SET spec = jsonb_set(spec, '{durationSec}', to_jsonb($2::float8)) WHERE id = $1`,
