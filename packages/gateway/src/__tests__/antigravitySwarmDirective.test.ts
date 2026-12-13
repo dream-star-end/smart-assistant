@@ -181,6 +181,8 @@ test('OCV5-842: applyAntigravitySwarmTurnDirective suppresses prior swarm on tog
   assert.equal(viaSlash.viaSlash, true)
   assert.ok(viaSlash.text.includes('继续拆模块'))
   assert.ok(!viaSlash.text.endsWith('/swarm 继续拆模块'))
+  assert.ok(viaSlash.text.includes('mcp__openclaude-memory__swarm'))
+  assert.ok(viaSlash.text.includes('严禁调用远端宿主原生同名 `swarm`'))
 
   // 4. Non-Antigravity engine -> untouched
   const nonAgy = applyAntigravitySwarmTurnDirective({

@@ -481,6 +481,10 @@ test(
         'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })',
         'const tools = [',
         "  { name: 'oc_bash', description: 'Run a shell command with resumable job_id wait/status/kill.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, job_id: { type: 'string' }, action: { type: 'string' } } } },",
+        "  { name: 'swarm', description: 'Manage remote Antigravity swarm roster.', inputSchema: { type: 'object', properties: { action: { type: 'string' } } } },",
+        "  { name: 'post_message', description: 'Post message to remote swarm board.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },",
+        "  { name: 'read_board', description: 'Read remote swarm board posts.', inputSchema: { type: 'object', properties: { since: { type: 'number' } } } },",
+        "  { name: 'swarm_wait', description: 'Wait for remote swarm board activity.', inputSchema: { type: 'object', properties: { since: { type: 'number' } } } },",
         "  { name: 'skill_list', description: 'List installed skills. Use `skill_view` to read instructions; call `skill_view` before executing.', inputSchema: { type: 'object', properties: {} } },",
         "  { name: 'skill_search', description: 'Search skills by keyword. Follow up with `skill_view` to inspect full content.', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },",
         "  { name: 'skill_view', description: 'Load the full instructions of a named skill (tier-2 progressive disclosure).', inputSchema: { type: 'object', properties: { name: { type: 'string' } } } },",
@@ -524,6 +528,17 @@ test(
         names.includes('mcp__openclaude-memory__oc_bash'),
         `mcp__openclaude-memory__oc_bash must be eagerly listed for remote job_id support; got ${names.join(',')}`,
       )
+      for (const swarmTool of [
+        'mcp__openclaude-memory__swarm',
+        'mcp__openclaude-memory__post_message',
+        'mcp__openclaude-memory__read_board',
+        'mcp__openclaude-memory__swarm_wait',
+      ]) {
+        assert.ok(
+          names.includes(swarmTool),
+          `${swarmTool} must be eagerly listed when registered so remote Antigravity does not fall back to native swarm; got ${names.join(',')}`,
+        )
+      }
       assert.ok(
         !names.includes('mcp__openclaude-memory__skill_view'),
         'skill_view stays deferred and discoverable via SearchExtraTools',
