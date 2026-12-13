@@ -62,6 +62,9 @@ test("swarm: live member states, ordered board posts and roster filtering", { ti
     await card.getByTestId("swarm-member-grid").waitFor();
     assert.equal(preview.stats.inboundMessages[0].peer.id, BOARD_SESSION);
     assert.equal(await card.getByTestId("swarm-member-dot-parser").getAttribute("aria-label"), "运行中");
+    const standby = card.getByTestId("swarm-standby-toggle");
+    assert.equal(await standby.getAttribute("aria-expanded"), "false");
+    await standby.click();
     assert.equal(await card.getByTestId("swarm-member-dot-verifier").getAttribute("aria-label"), "待命");
 
     await card.getByTestId("swarm-open-board-btn").click();

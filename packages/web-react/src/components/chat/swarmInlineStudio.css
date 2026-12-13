@@ -22,3 +22,10 @@
 .oc-swarm-wave span:nth-child(3){height:7px;animation-delay:.36s}
 @keyframes oc-sw-w{0%,100%{transform:scaleY(.55);opacity:.7}50%{transform:scaleY(1);opacity:1}}
 @media(prefers-reduced-motion:reduce){.oc-swarm-wave span{animation:none}}
+.oc-swarm-studio-card.oc-inline-board{border:0;background:transparent;box-shadow:none}
+.oc-inline-board :is(.oc-swarm-studio-cta,.oc-swarm-live-dot){box-shadow:none}
+.oc-inline-board .oc-swarm-wave span{transform-origin:center;height:6px}
+.oc-inline-board .oc-swarm-wave span:nth-child(even){height:11px;animation-delay:.15s}
+.oc-inline-board .oc-swarm-wave span:nth-child(3){height:16px;animation-delay:.3s}
+.oc-inline-board .oc-inline-seat{background:none;box-shadow:none;border:0;border-top:1px solid var(--border)}
+.oc-inline-board .oc-inline-seat::before{content:none}

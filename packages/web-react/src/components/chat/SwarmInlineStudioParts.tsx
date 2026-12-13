@@ -3,12 +3,12 @@
  * for SwarmInlineCard.
  */
 import type {
-  SwarmBoardPost,
   SwarmMemberSnapshot,
   SwarmPhase,
 } from "@openclaude/protocol/browser";
 import {
-  Check,
+  CircleCheck,
+  Clock3,
   ChevronRight,
   Code2,
   Compass,
@@ -20,8 +20,9 @@ import {
   ShieldCheck,
   Wrench,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
+import { InlineActivityWave, inlineSeat } from "./InlineBoardParts";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   humanizeSwarmModel,
@@ -46,8 +47,8 @@ const ROLE_ICON_SPECS: ReadonlyArray<{
   tone: SeatTone;
   icon: "code" | "server" | "db" | "search" | "merge";
 }> = [
-  { test: /(?:web|ui|front|chat|view|page|design|css)/i, label: "前端执行", shortLabel: "前端", tone: "accent", icon: "code" },
-  { test: /(?:api|back|server|gateway|route|auth|worker)/i, label: "后端执行", shortLabel: "后端", tone: "info", icon: "server" },
+  { test: /(?:web|ui|front|chat|view|page|design|css|(?:^|[-_.])fe(?:$|[-_.]))/i, label: "前端执行", shortLabel: "前端", tone: "accent", icon: "code" },
+  { test: /(?:api|back|server|gateway|route|auth(?!or)|worker|(?:^|[-_.])be(?:$|[-_.]))/i, label: "后端执行", shortLabel: "后端", tone: "info", icon: "server" },
   { test: /(?:disk|ops|db|sql|pg|storage|audit|clean|infra|patrol)/i, label: "巡检执行", shortLabel: "巡检", tone: "success", icon: "db" },
   { test: /(?:scout|explore|research|scan|read|search)/i, label: "探索侦察", shortLabel: "侦察", tone: "info", icon: "search" },
   { test: /(?:integrat|merge|release|ship|deploy)/i, label: "集成收口", shortLabel: "集成", tone: "warning", icon: "merge" },
@@ -109,13 +110,6 @@ const SEAT_AVATAR_TONE: Record<SeatTone, string> = {
   warning: "bg-warning-soft text-warning",
 };
 
-const SEAT_PILL_TONE: Record<SeatTone, string> = {
-  accent: "bg-accent-soft text-accent",
-  info: "bg-info-soft text-info",
-  success: "bg-success-soft text-success",
-  warning: "bg-warning-soft text-warning",
-};
-
 export function compactStudioModel(raw?: string): string {
   const full = humanizeSwarmModel(raw);
   if (!full) return "";
@@ -137,6 +131,7 @@ function humanizeStudioActivity(activityText: string, working: boolean, killed: 
     if (failed) return "执行遇到异常，点击查看诊断";
     return working ? "正在专注推进当前任务" : "等待协作同步";
   }
+  if (working && !failed && trimmed === "执行 Bash") return "正在执行 Bash 命令";
   if (trimmed === "启动处理中..." || trimmed === "启动处理中…" || trimmed === "运行中") {
     return "正在推进当前任务…";
   }
@@ -153,53 +148,8 @@ function seatStateLabel(opts: {
   if (opts.killed) return "已完工";
   if (opts.failed) return "异常";
   if (opts.interrupted) return "已中断";
-  if (opts.working) return "推进中";
+  if (opts.working) return "执行中";
   return opts.role === "verifier" ? "待复验" : "待命";
-}
-
-function SeatStatusTag({
-  working,
-  killed,
-  failed,
-  interrupted,
-  role,
-  tone,
-}: {
-  working: boolean;
-  killed: boolean;
-  failed: boolean;
-  interrupted: boolean;
-  role: SwarmMemberSnapshot["role"];
-  tone: SeatTone;
-}) {
-  const label = seatStateLabel({ working, killed, failed, interrupted, role });
-  if (working && !failed) {
-    return (
-      <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-micro font-medium", SEAT_PILL_TONE[tone])}>
-        <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5" aria-hidden>
-          <span />
-          <span />
-          <span />
-        </span>
-        <span>{label}</span>
-      </span>
-    );
-  }
-  if (failed && !killed) {
-    return <span className="shrink-0 text-micro font-medium text-danger">{label}</span>;
-  }
-  if (interrupted && !killed) {
-    return <span className="shrink-0 text-micro font-medium text-warning">{label}</span>;
-  }
-  if (killed) {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-success-soft px-1.5 py-0.5 text-micro font-medium text-success">
-        <Check size={9} strokeWidth={2.5} aria-hidden />
-        <span>{label}</span>
-      </span>
-    );
-  }
-  return <span className="shrink-0 text-micro text-faint">{label}</span>;
 }
 
 export function StudioMemberSeatCard({
@@ -217,7 +167,7 @@ export function StudioMemberSeatCard({
   clickable: boolean;
   onSelect: () => void;
 }) {
-  const working = member.status === "working" && active;
+  const working = member.status === "working" && active && !member.failed;
   const killed = member.status === "killed";
   const failed = !killed && Boolean(member.failed);
   const interrupted = phase === "interrupted" && !killed;
@@ -232,229 +182,116 @@ export function StudioMemberSeatCard({
     ((typeof member.elapsedMs === "number" && Number.isFinite(member.elapsedMs) && member.elapsedMs >= 0) ||
       Boolean(member.lastActiveAt || startedAt));
 
+  const status = seatStateLabel({ working, killed, failed, interrupted, role: member.role });
   return (
     <button
       type="button"
       onClick={onSelect}
       disabled={!clickable}
-      data-tone={working ? roleMeta.tone : undefined}
-      className={cn(
-        "oc-studio-well oc-stagger-in oc-spring-press relative flex flex-col justify-between gap-2 overflow-hidden rounded-xl p-3 text-left transition-[background-color,border-color,box-shadow] duration-150 hover:border-border-strong hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:hover:bg-transparent",
-        working && "oc-swarm-seat-working hover:bg-surface dark:bg-elevated dark:hover:bg-elevated",
-        killed && "opacity-80 hover:opacity-100",
-      )}
+      className={inlineSeat}
     >
-      <div className="space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={cn(
-                "relative flex size-7 shrink-0 items-center justify-center rounded-lg",
-                killed ? "bg-hover text-muted" : SEAT_AVATAR_TONE[roleMeta.tone],
-              )}
-            >
-              <StudioRoleGlyph kind={roleMeta.iconKind} size={14} />
-              <span
-                aria-label={visual.statusLabel}
-                title={visual.statusLabel}
-                data-testid={`swarm-member-dot-${member.name}`}
-                className={cn("absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-surface", visual.dotClass)}
-              />
+      <span className={cn(
+        "relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full",
+        killed
+          ? "bg-hover text-muted"
+          : roleMeta.iconKind === "code"
+            ? "[color:color-mix(in_oklch,var(--accent)_65%,var(--danger))] bg-current/10"
+            : SEAT_AVATAR_TONE[roleMeta.tone],
+      )}>
+        <StudioRoleGlyph kind={roleMeta.iconKind} size={18} />
+        <span
+          aria-label={visual.statusLabel}
+          title={visual.statusLabel}
+          data-testid={`swarm-member-dot-${member.name}`}
+          className={cn("absolute bottom-0 right-0 size-2 rounded-full ring-2 ring-surface", visual.dotClass)}
+        />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="shrink-0 text-section font-semibold text-fg">{roleMeta.title}</span>
+          <span className="min-w-0 flex-1 truncate text-caption text-faint" title={member.name}>{member.name}</span>
+          {working ? <InlineActivityWave label={status} /> : (
+            <span className={cn("shrink-0 text-caption", failed ? "text-danger" : interrupted ? "text-warning" : "text-faint")}>
+              {status}
             </span>
-            <div className="min-w-0">
-              <div className="truncate text-meta font-semibold text-fg leading-tight">{roleMeta.title}</div>
-              <div className="mt-0.5 flex items-center gap-1 truncate text-micro text-faint leading-tight">
-                <span className="truncate">{member.name}</span>
-                {wsBadge && (
-                  <span
-                    title={active ? wsBadge.title : "独立工作区"}
-                    className="inline-flex shrink-0 items-center gap-0.5 text-micro text-muted"
-                  >
-                    <GitBranch size={9} aria-hidden />
-                    {wsBadge.label}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-          <SeatStatusTag
-            working={working}
-            killed={killed}
-            failed={failed}
-            interrupted={interrupted}
-            role={member.role}
-            tone={roleMeta.tone}
-          />
-        </div>
-
-        <p
+          )}
+        </span>
+        <span
           title={!killed && member.lastError ? member.lastError : activity}
           className={cn(
-            "line-clamp-2 text-caption leading-relaxed",
+            "mt-0.5 line-clamp-2 text-body [overflow-wrap:anywhere]",
             failed ? "text-danger" : interrupted ? "text-warning" : working ? "text-fg" : "text-muted",
           )}
         >
           {activity}
-        </p>
-      </div>
-
-      <div className="flex items-center justify-between gap-2 pt-0.5 text-micro text-faint">
-        <span className="min-w-0 truncate" title={fullModel || undefined}>
-          {shortModel || (killed ? "已归档" : "协作席位")}
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
-          {member.unreadCount > 0 && active && (
-            <span
-              title={`${member.unreadCount} 条未读讨论`}
-              className="rounded-full bg-accent-soft px-1.5 py-0 font-mono text-micro font-medium text-accent"
-            >
-              +{member.unreadCount}
-            </span>
-          )}
+        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-faint tabular-nums">
+          {shortModel && <span className="max-w-full truncate" title={fullModel}>{shortModel}</span>}
           {hasLiveTicker ? (
             <SwarmElapsedTicker
               baseElapsedMs={member.elapsedMs}
               startedAt={member.elapsedMs == null ? (member.lastActiveAt ?? startedAt) : undefined}
               active={working}
               format="telemetry"
+              prefix={shortModel ? "· " : ""}
               approx={Boolean(member.telemetryPartial)}
               data-testid={`swarm-member-live-elapsed-${member.name}`}
-              className="font-mono text-micro text-muted"
             />
           ) : (
-            member.stepCount > 0 && !killed && <span className="font-mono">{member.stepCount} 步</span>
+            member.stepCount > 0 && !killed && <span>{member.stepCount} 步</span>
+          )}
+          {wsBadge && (
+            <span title={active ? wsBadge.title : "独立工作区"} className="inline-flex items-center gap-1 text-caption">
+              <GitBranch size={11} aria-hidden />{wsBadge.label}
+            </span>
+          )}
+          {member.unreadCount > 0 && active && (
+            <span className="ml-auto text-caption font-medium text-accent" title={`${member.unreadCount} 条未读讨论`}>
+              +{member.unreadCount}
+            </span>
           )}
         </span>
-      </div>
+      </span>
     </button>
   );
-}
-
-function findArchivedSummary(killedMembers: readonly SwarmMemberSnapshot[], posts: readonly SwarmBoardPost[]): string {
-  if (killedMembers.length !== 1) return "";
-  const target = killedMembers[0]!.name.toLowerCase();
-  for (let i = posts.length - 1; i >= 0; i -= 1) {
-    const post = posts[i]!;
-    if (post.agent.toLowerCase() !== target) continue;
-    const cleaned = cleanProtocolPrefix(post.text);
-    if (cleaned) return cleaned.length > 52 ? `${cleaned.slice(0, 51)}…` : cleaned;
-  }
-  return "";
 }
 
 export function StudioArchivedOrStandbyBar({
   standbyMembers,
   killedMembers,
-  posts,
-  showKilled,
-  onToggleKilled,
-  clickable,
-  onFocusMember,
-  renderKilledCard,
+  renderMember,
 }: {
   standbyMembers: readonly SwarmMemberSnapshot[];
   killedMembers: readonly SwarmMemberSnapshot[];
-  posts: readonly SwarmBoardPost[];
-  showKilled: boolean;
-  onToggleKilled: () => void;
-  clickable: boolean;
-  onFocusMember: (name: string) => void;
-  renderKilledCard: (member: SwarmMemberSnapshot) => ReactNode;
+  renderMember: (member: SwarmMemberSnapshot) => ReactNode;
 }) {
-  const hasStandbyDemoted = standbyMembers.length > 0;
-  const hasKilled = killedMembers.length > 0;
-  if (!hasStandbyDemoted && !hasKilled) return null;
-
-  if (hasStandbyDemoted) {
-    return (
-      <div className="space-y-2" data-testid={hasKilled ? "swarm-killed-section" : undefined}>
-        <div className="oc-studio-well flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-caption">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            <span className="text-micro font-medium text-faint">其他成员</span>
-            {standbyMembers.map((m) => (
-              <button
-                key={m.name}
-                type="button"
-                disabled={!clickable}
-                onClick={() => onFocusMember(m.name)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 text-micro text-muted transition-colors hover:border-border-strong hover:text-fg"
-              >
-                <span className="truncate font-medium text-fg">{m.name}</span>
-                <span className="text-faint">· {m.role === "verifier" ? "待复验" : "待命"}</span>
-              </button>
-            ))}
-            {killedMembers.map((m) => (
-              <button
-                key={m.name}
-                type="button"
-                disabled={!clickable}
-                onClick={() => onFocusMember(m.name)}
-                className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 text-micro font-medium text-success transition-opacity hover:opacity-85"
-              >
-                <Check size={10} strokeWidth={2.5} aria-hidden />
-                <span className="truncate">{m.name}</span>
-                <span className="opacity-80">· 已完工</span>
-              </button>
-            ))}
-          </div>
-          {hasKilled && (
-            <button
-              type="button"
-              data-testid="swarm-killed-toggle"
-              aria-expanded={showKilled}
-              onClick={onToggleKilled}
-              className="inline-flex shrink-0 items-center gap-0.5 text-micro font-medium text-faint transition-colors hover:text-fg"
-            >
-              <span>{showKilled ? "收起归档" : `展开归档 (${killedMembers.length})`}</span>
-              <ChevronRight size={12} className={cn("transition-transform duration-150", showKilled && "rotate-90")} />
-            </button>
-          )}
-        </div>
-        {hasKilled && showKilled && (
-          <div className="grid grid-cols-1 gap-2.5 @[420px]:grid-cols-2 @[600px]:grid-cols-3" data-testid="swarm-killed-grid">
-            {killedMembers.map(renderKilledCard)}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const summary = findArchivedSummary(killedMembers, posts);
-  const single = killedMembers.length === 1 ? killedMembers[0]! : null;
-  const heading = single
-    ? `${single.name} 已完工归档`
-    : `已完工归档 ${killedMembers.length} 位成员`;
-  const namesHint = !single ? killedMembers.slice(0, 3).map((m) => m.name).join("、") : "";
-
+  const [standbyOpen, setStandbyOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const groups = [
+    { id: "standby", label: "待命成员", members: standbyMembers, open: standbyOpen, setOpen: setStandbyOpen },
+    { id: "killed", label: "已完成成员", members: killedMembers, open: archiveOpen, setOpen: setArchiveOpen },
+  ];
   return (
-    <div className="space-y-2" data-testid="swarm-killed-section">
-      <button
-        type="button"
-        data-testid="swarm-killed-toggle"
-        aria-expanded={showKilled}
-        onClick={onToggleKilled}
-        data-tone="success"
-        className="oc-studio-tint oc-spring-press flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-caption text-success transition-opacity hover:opacity-90 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-success text-success-fg" aria-hidden>
-          <Check size={10} strokeWidth={2.8} />
-        </span>
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-semibold">{heading}</span>
-          {(summary || namesHint) && (
-            <span className="opacity-85"> · {summary || namesHint}</span>
-          )}
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-0.5 text-micro font-medium opacity-80">
-          <span>{showKilled ? "收起" : "详情"}</span>
-          <ChevronRight size={12} className={cn("transition-transform duration-150", showKilled && "rotate-90")} />
-        </span>
-      </button>
-      {showKilled && (
-        <div className="grid grid-cols-1 gap-2.5 @[420px]:grid-cols-2 @[600px]:grid-cols-3" data-testid="swarm-killed-grid">
-          {killedMembers.map(renderKilledCard)}
+    <>
+      {groups.map(({ id, label, members, open, setOpen }) => members.length > 0 && (
+        <div key={id} data-testid={`swarm-${id}-section`}>
+          <button
+            type="button"
+            data-testid={`swarm-${id}-toggle`}
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            className="flex min-h-11 w-full items-center gap-2 border-t border-border text-body hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {id === "standby"
+              ? <Clock3 size={16} className="text-faint" aria-hidden />
+              : <CircleCheck size={16} className="text-success" aria-hidden />}
+            {label}
+            <span className="ml-auto text-meta text-faint tabular-nums">{members.length}</span>
+            <ChevronRight size={15} aria-hidden className={cn("text-faint transition-transform", open && "rotate-90")} />
+          </button>
+          {open && <div data-testid={`swarm-${id}-grid`}>{members.map(renderMember)}</div>}
         </div>
-      )}
-    </div>
+      ))}
+    </>
   );
 }
