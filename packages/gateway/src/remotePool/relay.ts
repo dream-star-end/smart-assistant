@@ -298,6 +298,7 @@ export class RemotePoolRelay {
   private socketSeq = 0
   private outputSeq = 0
   private servedSeq = 0
+  private settledTailSeq?: number
   private recordSeq = 0
   private securityEventSeq = 0
   private output: Array<{ seq: number; frame: RemoteRelayedFrame }> = []
@@ -389,11 +390,12 @@ export class RemotePoolRelay {
   }
 
   /**
-   * True only when no admission is starting/active and every published frame (including `turn_settled`)
-   * has been polled by the container — safe for R1 generation drain (`AC-5`).
+   * SSE closes at turn_settled. A delayed interrupt reply is still available to /poll,
+   * but must not pin a settled lane to the old slot after its terminal was served.
    */
   get idle(): boolean {
-    return !this.revoked && !this.starting && !this.active && !this.recyclingApp && this.servedSeq === this.outputSeq
+    const requiredSeq = this.settledTailSeq ?? this.outputSeq
+    return !this.revoked && !this.starting && !this.active && !this.recyclingApp && this.servedSeq >= requiredSeq
   }
 
   private record(kind: string, value: unknown): void {
@@ -507,6 +509,12 @@ export class RemotePoolRelay {
     this.outputBytes += bytes
     remotePoolNeed(this.outputBytes <= MAX_OUTPUT_BYTES, 'REMOTE_OUTPUT_BACKPRESSURE')
     const row = { seq: ++this.outputSeq, frame }
+    // Only a contiguous tail of interrupt replies can follow the drain boundary.
+    if (frame.kind === 'turn_settled') {
+      this.settledTailSeq = row.seq
+    } else if (frame.kind !== 'control_reply' || frame.reply.commandKind !== 'interrupt') {
+      this.settledTailSeq = undefined
+    }
     this.output.push(row)
     this.streamEvents.emit('frame', row)
   }

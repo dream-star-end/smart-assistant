@@ -38,6 +38,7 @@ import {
 } from '@openclaude/protocol'
 import type { DriverWorkerClient, DriverWorkerInfo } from '../driverWorkerClient.js'
 import { RemotePoolRelay } from '../relay.js'
+import { remotePoolStreamRequest } from '../remotePoolTransport.js'
 import {
   areRelayToolsSettled,
   verifyObservedToolsAtTerminal,
@@ -276,6 +277,7 @@ function createRelayTestHarness(opts: {
     ) {
       const parsed = JSON.parse(req.rawBytes.toString('utf8')) as {
         securityEvents?: Array<RemoteSecurityEvent['payload']>
+        controlReplies?: RemoteControlReply[]
       }
       let nextSeq = req.eventSeqStart
       const securityEvents: RemoteSecurityEvent[] = (parsed.securityEvents ?? []).map((payload) => ({
@@ -299,7 +301,7 @@ function createRelayTestHarness(opts: {
       return {
         securityEvents,
         presentation: [],
-        controlReplies: [],
+        controlReplies: parsed.controlReplies ?? [],
         nextNativeState: { ...req.nativeState, sessionId: nativeSessionId },
       }
     },
@@ -467,8 +469,11 @@ function createRelayTestHarness(opts: {
     return { seq: Number(admitted.seq), authorityTurnId, turnKey }
   }
 
-  const emitStdout = (securityEvents: Array<RemoteSecurityEvent['payload']>) => {
-    const raw = Buffer.from(JSON.stringify({ securityEvents }), 'utf8')
+  const emitStdout = (
+    securityEvents: Array<RemoteSecurityEvent['payload']>,
+    controlReplies: RemoteControlReply[] = [],
+  ) => {
+    const raw = Buffer.from(JSON.stringify({ securityEvents, controlReplies }), 'utf8')
     appChild.emitLine({
       version: 4,
       driverId: 'antigravity',
@@ -608,6 +613,7 @@ function createRelayTestHarness(opts: {
   return {
     relay,
     scope,
+    nativeSessionId,
     journalDir,
     admitAndDispatch,
     emitStdout,
@@ -879,5 +885,60 @@ test('real security violations: forged tool-request and premature toolCallObserv
     assert.equal(hPremature.getFinanceTerminalCalls(), 0)
   } finally {
     await hPremature.cleanup()
+  }
+})
+
+test('OCV5-1250: SSE settlement releases the drain gate despite a trailing interrupt reply', async () => {
+  const h = createRelayTestHarness()
+  const server = h.relay.controlServer
+  const socket = join(h.journalDir, 'relay.sock')
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(socket, resolve)
+    })
+    const turn = await h.admitAndDispatch('interrupt during relay cutover')
+    const command = { kind: 'interrupt', commandId: 'interrupt-1', nativeSessionId: h.nativeSessionId }
+    await h.relay.handleControl('/command', { ...h.scope, command })
+    await h.pollFrames(turn.seq)
+    assert.equal(h.relay.idle, false, 'an active turn cannot drain even if all frames were read')
+    const baseline = async () => Number((await h.relay.handleControl('/baseline', h.scope)).seq)
+    const before = await baseline()
+    h.emitStdout([
+      {
+        kind: 'usage', semanticsId: 'agy-per-turn-v1', sampleId: 'u-1', scopeId: 'turn-1',
+        rawCounters: { input_tokens: 42, output_tokens: 3, cache_read_tokens: 0 },
+      },
+      { kind: 'turnTerminal', terminalId: 'term-stop', status: 'interrupted' },
+    ])
+    h.emitStdout([], [{ commandId: command.commandId, commandKind: 'interrupt', ok: true }])
+    const waitForSeq = async (expected: number) => {
+      const deadline = Date.now() + 2000
+      while ((await baseline()) < expected && Date.now() < deadline) await pause(5)
+      assert.equal(await baseline(), expected)
+    }
+    await waitForSeq(before + 4)
+    assert.equal(h.relay.idle, false, 'unserved turn_settled must still block cutover')
+    const seen: string[] = []
+    await remotePoolStreamRequest('/stream', { ...h.scope, afterSeq: before }, socket, {
+      signal: AbortSignal.timeout(3000),
+      onEvent(event) {
+        if (event.kind === 'frame') seen.push(event.frame.kind)
+      },
+    })
+    assert.deepEqual(seen, ['security', 'security', 'turn_settled'])
+    assert.equal(h.getFinanceTerminalCalls(), 1)
+    assert.equal(h.relay.idle, true, 'SSE ends at settlement, not at the delayed interrupt reply')
+
+    h.emitStdout([], [{ commandId: 'read-1', commandKind: 'readState', ok: true }])
+    await waitForSeq(before + 5)
+    assert.equal(h.relay.idle, false, 'other unread output must still block cutover')
+    const tail = await h.pollFrames(before + 3)
+    assert.deepEqual(tail.map(({ frame }) => frame.kind === 'control_reply' && frame.reply.commandKind),
+      ['interrupt', 'readState'], 'poll fallback retains both replies')
+    assert.equal(h.relay.idle, true)
+  } finally {
+    server.close()
+    await h.cleanup()
   }
 })
