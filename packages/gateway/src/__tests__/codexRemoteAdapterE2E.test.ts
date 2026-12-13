@@ -740,6 +740,7 @@ test(
     const resumed = h.readRpcs().filter((r) => r.method === 'thread/resume')
     assert.equal(resumed.length, 1, 'warm thread is resumed on recycled app-server')
     assert.equal(resumed[0]?.params?.threadId, THREAD_ID)
+    assert.equal(resumed[0]?.params?.excludeTurns, undefined, 'do not change remote driver RPC')
     assert.ok(!String(resumed[0]?.params?.baseInstructions).includes(nickname), 'withdrawn nickname is purged')
     assert.equal(h.receipts.length, 2)
   },
