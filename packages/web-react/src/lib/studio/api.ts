@@ -139,6 +139,26 @@ export const studioApi = {
       )
     ).asset
   },
+  createMedia: (auth: AuthSession, id: string, job: import('./creative').Job, requestId: string) =>
+    call<{ assetId: string }>(auth, `/projects/${encodeURIComponent(id)}/creative`, {
+      method: 'POST',
+      body: JSON.stringify({ job, requestId, confirmed: true }),
+    }),
+  placeMedia: (
+    auth: AuthSession,
+    id: string,
+    body: {
+      assetId: string
+      shotId?: string
+      offsetSec?: number
+      gainDb?: number
+      remove?: boolean
+    },
+  ) =>
+    call<{ assetId: string }>(auth, `/projects/${encodeURIComponent(id)}/creative-place`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   generateFlow: (auth: AuthSession, projectId: string, body: FlowGenerate) =>
     call<{ assetId: string }>(auth, `/projects/${encodeURIComponent(projectId)}/flow`, {
       method: 'POST',
@@ -268,6 +288,10 @@ export const studioApi = {
 export function studioErrorText(err: unknown): string {
   if (err instanceof StudioApiError) {
     switch (err.code) {
+      case 'STUDIO_TOOL_INPUT':
+        return '请核对台词、素材和镜头内起点。独立音轨与字幕合计最多 12 条。'
+      case 'STUDIO_TOOL_OFF':
+        return '这项服务尚未开通或暂不可用，不会改用其他服务。'
       case 'STUDIO_FLOW_INPUT':
         return '检查提示词、比例、时长和参考图。仅支持当前项目中 10 MB 以内的 PNG、JPEG 或 WebP。'
       case 'STUDIO_FLOW_GONE':

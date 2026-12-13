@@ -400,11 +400,14 @@ describe('studio compose (OCV5-591 A2-1c)', () => {
     await s.api.selectTake(s.uid, frameId)
     const task = await runOne(s.exec)
     assert.equal(task.kind, 'compose')
-    const ended = await query<{ status: string }>(
-      'SELECT status FROM studio_tasks WHERE id = $1',
-      [task.id],
+    const ended = await query<{ status: string }>('SELECT status FROM studio_tasks WHERE id = $1', [
+      task.id,
+    ])
+    assert.equal(
+      ended.rows[0]!.status,
+      'done',
+      'the old auto compose ends without a missing-input failure',
     )
-    assert.equal(ended.rows[0]!.status, 'done', 'the old auto compose ends without a missing-input failure')
     assert.equal((await project(s.p.id)).status, 'running')
     assert.equal((await finals(s.p.id)).length, 0)
     assert.equal(s.runner.ran.length, 0, 'no sandbox work starts with the old missing video')
@@ -420,7 +423,10 @@ describe('studio compose (OCV5-591 A2-1c)', () => {
       await s.api.selectTake(s.uid, frameId)
     }
     await runOne(s.exec)
-    assert.ok(s.runner.ran.some((op) => op.op === 'compose'), 'the old sandbox run really began')
+    assert.ok(
+      s.runner.ran.some((op) => op.op === 'compose'),
+      'the old sandbox run really began',
+    )
     assert.equal((await project(s.p.id)).status, 'running')
     const [stale] = await finals(s.p.id)
     assert.equal(stale!.status, 'canceled', 'the old film must not be published')
@@ -735,4 +741,125 @@ describe('studio compose (OCV5-591 A2-1c)', () => {
       { variant: { resolution: 'vertical', subtitles: 'srt' }, reason: 'export' },
     ])
   })
+})
+
+test('director tool confirmation is atomic and replay-safe; real WAV enters and leaves the export mix', async (t) => {
+  if (skip(t)) return
+  const { makePersonalRunner } = await import('../media-studio/orchestrator/creativeRunner.js')
+  const { makeAnnotationApi } = await import('../media-studio/orchestrator/annotations.js')
+  const { creativeInputs } = await import('../media-studio/orchestrator/creativeStudio.js')
+  const { loadComposeInputs } = await import('../media-studio/orchestrator/compose.js')
+  const { buildComposeJob, DEFAULT_VARIANT } = await import(
+    '../media-studio/orchestrator/composeJob.js'
+  )
+  const { exec, advanceDeps, p, uid, shots, blobs } = await setup([])
+  const local = await makePersonalRunner({
+    isAllowed: () => true,
+    bridgeOnline: () => false,
+    view: async () => null,
+  })
+  const creative: typeof local = {
+    ...local,
+    allowed: (id) => id === uid,
+    run: (id, j, src, signal) => {
+      assert.equal(id, uid)
+      assert.equal(j.kind, 'ambient')
+      return local.run('3', j, src, signal)
+    },
+  }
+  const pool = getPool()
+  const deps = { ...advanceDeps, creative }
+  const action = makeAnnotationApi(pool, deps, () => {})
+  const api = makeOrchestratorApi(pool, () => {}, deps)
+  const mix = () => loadComposeInputs(pool, p.id, DEFAULT_VARIANT)
+  const before = await mix()
+  const create = async (jobs: unknown[]) => {
+    const id = randomUUID()
+    await query(
+      `INSERT INTO studio_annotations(id,project_id,target_kind,target_id,author,kind,text,interpretation,status)
+      VALUES($1,$2,'shot',$3,'user','text','加雨声',$4::jsonb,'sent')`,
+      [
+        id,
+        p.id,
+        shots[1],
+        JSON.stringify({ op: 'create_media', args: { jobs }, quotes: jobs.map(() => 0) }),
+      ],
+    )
+    return id
+  }
+  const rain = { kind: 'ambient', sound: 'rain', seconds: 2, shotId: shots[1] }
+  const bad = await create([rain, { ...rain, shotId: randomUUID() }])
+  await assert.rejects(action.apply(uid, bad))
+  const { annotationId: id } = await api.sendDirectorMessage(uid, p.id, {
+    text: '加两秒雨声',
+    targetShotId: shots[1],
+  })
+  const [interpret] = await claimStudioTasks(pool, { owner: 'creative-test', museOnline: false })
+  assert.equal(interpret!.kind, 'interpret')
+  let prompt = ''
+  await executeTask(
+    {
+      ...exec,
+      creative,
+      grok: async (input) => {
+        prompt = input.prompt
+        const text = JSON.stringify({
+          op: 'create_media',
+          args: { jobs: [{ kind: 'ambient', sound: 'rain', seconds: 2 }] },
+          confidence: 1,
+        })
+        const result = { text, model: 'grok-build', usage: {} as never, requestId: input.requestId }
+        await input.onResult?.(result)
+        return result
+      },
+    },
+    interpret!,
+    new AbortController().signal,
+  )
+  assert.match(prompt, /create_media/)
+  assert.equal((await query(`SELECT id FROM studio_tasks WHERE kind='creative'`)).rowCount, 0)
+  await assert.rejects(action.apply('999999', id))
+  await Promise.all([action.apply(uid, id), action.apply(uid, id)])
+  const pending = await claimStudioTasks(pool, {
+    owner: 'creative-test',
+    museOnline: false,
+    limit: 5,
+  })
+  assert.equal(pending.length, 1)
+  const task = pending[0]!
+  assert.equal(task.kind, 'creative')
+  await executeTask({ ...exec, creative }, task, new AbortController().signal)
+  const { assetId } = task.payload
+  const result = (
+    await query<{ sha: string; duration: string; status: string }>(
+      `SELECT blob_sha AS sha,meta->>'durationMs' AS duration,status FROM studio_takes WHERE owner_id=$1`,
+      [assetId],
+    )
+  ).rows[0]!
+  assert.equal(result.status, 'succeeded')
+  assert.equal(result.duration, '2000')
+  assert.ok(await blobs.open(BigInt(uid), result.sha))
+  const inputs = await creativeInputs(pool, creative, p.id, uid, shots[1])
+  assert.ok(inputs.audio.includes(String(assetId)))
+  assert.ok(
+    !(await creativeInputs(pool, creative, p.id, uid, shots[0])).audio.includes(String(assetId)),
+  )
+  assert.equal((await mix())?.inputsKey, before?.inputsKey)
+  const place = { assetId, shotId: shots[1], gainDb: -12, offsetSec: 1 }
+  await assert.rejects(api.creative!(uid, p.id, { ...place, offsetSec: 4 }, true))
+  await api.creative!(uid, p.id, place, true)
+  const placed = await mix()
+  assert.ok(placed)
+  assert.notEqual(placed.inputsKey, before?.inputsKey)
+  const job = buildComposeJob({ ...placed, variant: DEFAULT_VARIANT })
+  assert.equal(job.files['layer0.wav'], result.sha)
+  assert.deepEqual(job.spec.voice, [{ file: 'layer0.wav', gainDb: -12, startSec: 6 }])
+  await api.creative!(uid, p.id, { assetId, remove: true }, true)
+  assert.equal((await mix())?.inputsKey, before?.inputsKey)
+  const request = { job: rain, requestId: randomUUID(), confirmed: true }
+  const other = await api.creative!(uid, p.id, request, false)
+  assert.deepEqual(await api.creative!(uid, p.id, request, false), other)
+  await assert.rejects(
+    api.creative!(uid, p.id, { ...request, job: { ...rain, seconds: 5 } }, false),
+  )
 })

@@ -1,3 +1,4 @@
+import { queueDirectorPlan } from './creativeStudio.js'
 // OCV5-591 A2-1b-2 — the annotation API (plan §2.1): drafts on a take of the caller's project,
 // send (→ interpret), apply / reject what the agent understood. Every call is one transaction on
 // the caller's own project; ids from the body are only ever looked up inside that project.
@@ -213,10 +214,18 @@ export function makeAnnotationApi(
         )
         const held = await reserveDirectorStep(c, deps?.qa, a.project_id)
         if (held === 'unpriced') {
-          throw new HttpError(503, 'DIRECTOR_UNPRICED', '导演模型暂时没法估价，稍后再发送这条批注。')
+          throw new HttpError(
+            503,
+            'DIRECTOR_UNPRICED',
+            '导演模型暂时没法估价，稍后再发送这条批注。',
+          )
         }
         if (held === 'budget') {
-          throw new HttpError(409, 'STUDIO_BUDGET_EXCEEDED', '预算不够让导演看这条批注。调高预算后再发。')
+          throw new HttpError(
+            409,
+            'STUDIO_BUDGET_EXCEEDED',
+            '预算不够让导演看这条批注。调高预算后再发。',
+          )
         }
         const enq = await enqueueStudioTask(c, {
           projectId: a.project_id,
@@ -248,6 +257,20 @@ export function makeAnnotationApi(
       const projectId = await inTx(pool, async (c) => {
         const a = await ownedAnnotation(c, userId, id)
         const status = await ownedProject(c, userId, a.project_id)
+        if (a.interpretation?.op === 'create_media') {
+          if (a.status === 'applied') return a.project_id
+          if (a.status !== 'sent') throw new HttpError(409, 'ANNOTATION_BUSY', 'not pending')
+          await queueDirectorPlan(
+            c,
+            deps,
+            userId,
+            a.project_id,
+            id,
+            a.interpretation.args,
+            a.interpretation.quotes,
+          )
+          return a.project_id
+        }
         if (['canceled', 'failed', 'draft', 'planning'].includes(status))
           throw new HttpError(
             409,

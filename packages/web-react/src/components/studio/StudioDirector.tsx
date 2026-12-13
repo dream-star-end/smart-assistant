@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { creativeTake, fees, isCreative, tools } from '../../lib/studio/creative'
 
 import { sentState } from '../../lib/studio/annotations'
 import { studioApi, studioErrorText } from '../../lib/studio/api'
@@ -46,6 +47,7 @@ export interface StudioDirectorProps {
   /** The brief already owns these project controls. Don't enable duplicate mutations. */
   briefOpen?: boolean
   onBrief?: () => void
+  toolsEnabled?: boolean
   onFlow?: (options?: Omit<FlowOpen, 'seq'>) => void
 }
 
@@ -131,6 +133,7 @@ const Turn = memo(function Turn({
 // Text instructions lack a takeId, so they never appear in the per-take Review panel.
 // Surface the server's confirmation here. No automatic approval or model calls on render.
 function Decision({
+  view,
   annotation,
   auth,
   onReload,
@@ -139,6 +142,7 @@ function Decision({
   annotation: StudioAnnotation
   auth: AuthSession
   onReload: () => void
+  view: StudioProjectView
   canApply: boolean
 }) {
   const [request, setRequest] = useState<'apply' | 'reject' | null>(null)
@@ -150,6 +154,18 @@ function Decision({
     },
     [],
   )
+  const sourceName = (id: string) => {
+    const take = view.takes.find((t) => t.id === id)
+    const owner = take?.ownerId ?? id
+    const shot = view.shots.find((s) => s.id === owner)
+    const label =
+      view.assets.find((a) => a.id === owner)?.name ??
+      (shot
+        ? `镜头 ${shot.ordinal + 1}`
+        : (view.lines.find((l) => l.id === owner)?.text ??
+          (take?.ownerKind === 'music' ? '配乐' : '来源已不可用')))
+    return take ? `${label} · v${take.version}` : label
+  }
   const state = sentState(annotation)
   if (
     annotation.takeId ||
@@ -182,6 +198,36 @@ function Decision({
   }
   return (
     <>
+      {annotation.interpretation?.jobs?.map((j, i) => (
+        <details className="text-xs break-words py-1" key={`${annotation.id}-${i + 1}-${j.kind}`}>
+          <summary className="cursor-pointer">
+            {j.kind === 'flow'
+              ? `Flow · ${j.model} · 最多 ${annotation.interpretation?.quotes?.[i]} 积分`
+              : fees[j.kind]}
+            {j.shotId && ` · ${sourceName(j.shotId)}`}
+            {(j.sourceIds ?? (j.sourceId ? [j.sourceId] : [])).map((id) => ` · ${sourceName(id)}`)}
+          </summary>
+          <p>
+            {[
+              j.kind === 'flow' ? j.mode : tools[j.kind],
+              j.prompt,
+              j.style,
+              j.instrumental === undefined ? undefined : j.instrumental ? '纯音乐' : '歌曲',
+              j.bpm && `${j.bpm} BPM`,
+              j.lyrics,
+              j.voice,
+              j.voice2,
+              j.sound,
+              j.seconds && `${j.seconds} 秒`,
+              j.durationSec && `${j.durationSec} 秒`,
+              j.scale,
+              j.aspect,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </details>
+      ))}
       <div className="sd-line">
         {state !== 'not_understood' && (
           <button
@@ -473,6 +519,17 @@ function Composer({
               Flow
             </button>
           )}
+          {props.toolsEnabled && props.onFlow && (
+            <button
+              className="sd-flow"
+              type="button"
+              aria-label="声音、字幕与超分"
+              title="带入草稿，创作配音、音乐、音效、字幕或超分"
+              onClick={() => props.onFlow?.({ tools: { prompt: draft.trim() } })}
+            >
+              声音+
+            </button>
+          )}
           {ids.length > 0 && (
             <button
               type="button"
@@ -517,6 +574,8 @@ function DirectorPanel({
   const latest = activity.find((a) => a.text !== actions.pause?.reason && a.text !== status)
   const pending = cards.filter((c) => c.shot.status === 'needs_user')
   const instructions = new Map((view.annotations ?? []).map((a) => [`annotation:${a.id}`, a]))
+  const lastTool = view.assets.filter(isCreative).at(-1)
+  const lastStatus = lastTool && creativeTake(view, lastTool.id)?.status
   const brief = project.brief.trim()
   useEffect(() => {
     if (props.focusSeq > 0) setHistory(false)
@@ -579,6 +638,27 @@ function DirectorPanel({
                   <Activity {...context} entry={latest} card={byId.get(latest.shotId ?? '')} />
                 )}
                 <BoardSummary {...context} cards={cards} view={view} />
+                {props.toolsEnabled && props.onFlow && lastTool && (
+                  <button
+                    type="button"
+                    className="sf-last oc-surface-recessed"
+                    onClick={() => props.onFlow?.({ tools: { prompt: '', history: true } })}
+                  >
+                    <span>
+                      <b>
+                        {tools[lastTool.meta.job.kind]} ·{' '}
+                        {lastStatus === 'succeeded'
+                          ? '查看结果'
+                          : lastStatus === 'failed'
+                            ? '未完成'
+                            : lastStatus === 'canceled'
+                              ? '已取消'
+                              : '生成中'}
+                      </b>
+                      <small>{lastTool.name}</small>
+                    </span>
+                  </button>
+                )}
                 {props.onFlow && (
                   <FlowResultLink view={view} onOpen={(id) => props.onFlow?.({ showAsset: id })} />
                 )}
@@ -600,9 +680,13 @@ function DirectorPanel({
                       a && !closed ? (
                         <Decision
                           annotation={a}
+                          view={view}
                           auth={auth}
                           onReload={props.onReload}
-                          canApply={!['draft', 'planning'].includes(project.status)}
+                          canApply={
+                            a.interpretation?.op === 'create_media' ||
+                            !['draft', 'planning'].includes(project.status)
+                          }
                         />
                       ) : null
                     }

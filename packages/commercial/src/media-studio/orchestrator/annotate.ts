@@ -109,6 +109,7 @@ export async function executeAnnotation(
   const row = claim.rows[0]
   if (!row) return false
   const i = row.interpretation
+  if (i.op === 'create_media') throw new Error('media requires explicit approval')
   await c.query('SAVEPOINT annot_run')
   try {
     // One execution per target: another annotation changing it now would race this one.
