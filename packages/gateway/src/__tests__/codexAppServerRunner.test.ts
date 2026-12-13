@@ -2189,6 +2189,8 @@ describe('thread/resume missing-rollout self-heal (Codex review #019e0b72 BLOCKE
     const req2 = await waitForNextWritten(h.written, 1)
     assert.equal(req2.method, 'thread/resume', 'fallback must resume, not thread/start')
     assert.equal(req2.params.threadId, 'thr-prior')
+    assert.equal(req1.params.excludeTurns, true)
+    assert.equal(req2.params.excludeTurns, true)
     feed(h.runner, { jsonrpc: '2.0', id: req2.id, result: { thread: { id: 'thr-prior' } } })
 
     const req3 = await waitForNextWritten(h.written, 2)
@@ -4607,6 +4609,7 @@ it('privacy withdrawal resumes the same native thread with current instructions 
     calls.push(method)
     assert.equal(method, 'thread/resume')
     assert.equal(params.threadId, 'privacy-source-thread')
+    assert.equal(params.excludeTurns, true)
     assert.equal(params.baseInstructions, 'NEW_SAFE_INSTRUCTIONS')
     return {}
   })

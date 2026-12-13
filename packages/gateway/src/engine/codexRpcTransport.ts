@@ -807,6 +807,7 @@ export function buildCompactResumeParams(
   return {
     ...(instructionsContent !== undefined ? { baseInstructions: instructionsContent } : {}),
     threadId: sourceThread,
+    excludeTurns: true,
     approvalPolicy: 'never',
     sandbox: 'danger-full-access',
     cwd,

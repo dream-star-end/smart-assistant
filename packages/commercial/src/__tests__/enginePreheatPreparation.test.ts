@@ -6,6 +6,7 @@ const args = { userId: 'c:3', sessionId: 'fixture-session', agentId: 'main', mod
 function fixture(groups: Array<{ id: bigint; kind: string }>, active = new Set([1n])) {
   const reads: string[] = []
   const prepare = makeEnginePreheatPreparation({
+    loadProjectBinding: async () => null,
     resolveAllowedModel: async (uid, model) => {
       reads.push('authorize'); assert.equal(uid, 3n); assert.equal(model, 'alias')
       return { engine: 'codex', canonicalModel: 'gpt-6.1-sol' }
@@ -129,4 +130,25 @@ test('local Antigravity and remote-pool models are admitted for preheat without 
     await prepareLocalPi(3n, { ...args, modelId: 'pi-gemini-4-neon' }),
     { modelId: 'pi-gemini-4-neon' },
   )
+})
+
+test('Codex open & draft skip unclaimable default runners without sending project data', async () => {
+  const reads: string[] = []
+  const prepare = makeEnginePreheatPreparation({
+    resolveAllowedModel: async () => ({ engine: 'codex', canonicalModel: 'gpt-6.1-sol' }),
+    listGroups: async () => [{ id: 1n, kind: 'official_oauth' }],
+    hasOfficial: async () => true,
+    loadProjectBinding: async id => {
+      reads.push(id)
+      if (id === 'unavailable') throw new Error('offline')
+      return { userId: id === 'moved' ? 'c:7' : 'c:3', boardProjectId: id === 'bound' ? 'board' : null }
+    },
+  })
+  for (const sessionId of ['bound', 'moved', 'unavailable']) {
+    assert.equal(await prepare(3n, { ...args, sessionId }), null)
+  }
+  assert.equal(await prepare(3n, { ...args, sessionId: 'bound', workspaceMode: 'isolated_v1' }), null)
+  assert.deepEqual(await prepare(3n, { ...args, sessionId: 'chat-only' }),
+    { modelId: 'gpt-6.1-sol', codexRouteHint: { kind: 'official_oauth' } })
+  assert.deepEqual(reads, ['bound', 'moved', 'unavailable', 'bound', 'chat-only'])
 })

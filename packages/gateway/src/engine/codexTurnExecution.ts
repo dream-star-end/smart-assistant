@@ -353,6 +353,21 @@ function createFirstDeltaObserver(
   }
 }
 
+// The runner consumes notifications, not the historical UI transcript. Keep
+// native context in Codex and avoid serializing/decoding it on every reattach.
+// The remote driver has its own RPC contract and version lifecycle.
+function resumeThread(host: CodexTurnExecutionHost, threadId: string, cwd: string) {
+  const instructions = host.cachedOverrides?.instructionsContent
+  return host.sendRequest('thread/resume', host.opts.remote
+    ? host.remoteResumeParams(threadId)
+    : {
+        ...(instructions !== undefined ? { baseInstructions: instructions } : {}),
+        threadId,
+        excludeTurns: true,
+        ...buildCodexThreadPolicyParams(cwd, host.opts.model, host.advisorReadOnly, host.advisorReadOnlyConfig),
+      })
+}
+
 export async function runTurn(
   this: CodexTurnExecutionHost,
   prompt: string,
@@ -426,34 +441,21 @@ export async function runTurn(
       traceId: turnTraceId,
       threadId: this.threadId,
       stage: 'engine_ready',
+      preheatedProcessClaimed: reusedProcess && this._preheatedSignature !== null,
       reusedProcess,
       elapsedMs: performance.now() - timingStartedAt,
     })
     const threadStartedAt = performance.now()
     stopDelegateContextRefresh = await startTurnDelegateContextRefresh(this, turnTraceId)
 
+    const attachStartedAt = performance.now()
+    const attachKind = this.attached ? 'attached' : this.threadId ? 'resume' : 'start'
     if (!this.attached) {
       if (!this.threadId) {
         await this._startNewThread(effectiveCwd)
       } else {
         try {
-          await this.sendRequest(
-            'thread/resume',
-            this.opts.remote
-              ? this.remoteResumeParams(this.threadId)
-              : {
-                  ...(this.cachedOverrides?.instructionsContent !== undefined
-                    ? { baseInstructions: this.cachedOverrides.instructionsContent }
-                    : {}),
-                  threadId: this.threadId,
-                  ...buildCodexThreadPolicyParams(
-                    effectiveCwd,
-                    this.opts.model,
-                    this.advisorReadOnly,
-                    this.advisorReadOnlyConfig,
-                  ),
-                },
-          )
+          await resumeThread(this, this.threadId, effectiveCwd)
         } catch (err) {
           if (!isMissingRolloutError(err)) throw err
           const staleThreadId = this.threadId
@@ -474,23 +476,7 @@ export async function runTurn(
             this.syncedPlatformGoalSignature = null
             this.syncedPlatformGoal = null
             try {
-              await this.sendRequest(
-                'thread/resume',
-                this.opts.remote
-                  ? this.remoteResumeParams(fallback)
-                  : {
-                      ...(this.cachedOverrides?.instructionsContent !== undefined
-                        ? { baseInstructions: this.cachedOverrides.instructionsContent }
-                        : {}),
-                      threadId: fallback,
-                      ...buildCodexThreadPolicyParams(
-                        effectiveCwd,
-                        this.opts.model,
-                        this.advisorReadOnly,
-                        this.advisorReadOnlyConfig,
-                      ),
-                    },
-              )
+              await resumeThread(this, fallback, effectiveCwd)
               this.emit('session_id', fallback)
               this.attached = true
             } catch (err2) {
@@ -526,6 +512,9 @@ export async function runTurn(
       traceId: turnTraceId,
       threadId: this.threadId,
       stage: 'thread_ready',
+      attachKind,
+      delegateContextMs: attachStartedAt - threadStartedAt,
+      attachMs: performance.now() - attachStartedAt,
       preheatedThreadClaimed,
       durationMs: performance.now() - threadStartedAt,
       elapsedMs: performance.now() - timingStartedAt,
