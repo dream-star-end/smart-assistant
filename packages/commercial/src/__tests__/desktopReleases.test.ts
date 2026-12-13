@@ -79,7 +79,7 @@ describe("desktopReleases (OCV5-1274)", () => {
     const manifest = buildDesktopReleaseManifest({});
     assert.equal(manifest.version, "0.5.0");
     assert.equal(manifest.configured, false);
-    assert.equal(manifest.releasePageUrl, "https://github.com/dream-star-end/openclaude/releases/latest");
+    assert.equal(manifest.releasePageUrl, "https://github.com/dream-star-end/smart-assistant/releases/latest");
     assert.equal(manifest.platforms["win32-x64"].url, null);
     assert.equal(manifest.platforms["win32-x64"].fileName, "Clarvy-Setup-0.5.0-x64.exe");
     assert.equal(renderElectronUpdaterLatestYml(manifest, {}), null);

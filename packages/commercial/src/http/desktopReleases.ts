@@ -15,7 +15,7 @@ export const DESKTOP_RELEASES_RATE_LIMIT: RateLimitConfig = {
 };
 
 const DEFAULT_RELEASE_VERSION = "0.5.0";
-const DEFAULT_GITHUB_REPO = "dream-star-end/openclaude";
+const DEFAULT_GITHUB_REPO = "dream-star-end/smart-assistant";
 const SAFE_VERSION_RE = /^[0-9A-Za-z._+-]{1,64}$/;
 const SAFE_GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
