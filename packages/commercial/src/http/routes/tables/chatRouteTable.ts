@@ -26,6 +26,7 @@ import {
   handlePutSessionGithubSelection,
 } from '../../githubApi.js'
 import { dispatchGoalRoute } from '../../goalRoutes.js'
+import { handleReleaseNotices } from '../../releaseNotices.js'
 import { handleModelSwitchCost } from '../../modelSwitchCost.js'
 import {
   PENDING_DECISIONS_RESOLVE_RE,
@@ -62,6 +63,7 @@ export interface ChatAccountCoreHandlers {
 export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreHandlers): Route[] {
   return [
     { method: 'GET', path: '/api/me', handler: core.handleMe },
+    { method: 'GET', path: '/api/me/release-notices', handler: handleReleaseNotices },
     {
       method: 'POST',
       pathPrefix: '/api/me/sessions/',

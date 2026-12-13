@@ -19,6 +19,7 @@ set -eu
 cat >>"$FAKE_LEASE_ROOT/requests"
 mode="$(cat "$FAKE_LEASE_ROOT/mode")"
 case "$mode" in
+ scoped) printf '{"kind":"validated","deliveryVersion":1,"projectId":"demo"}\n200' ;;
  busy) printf '{"kind":"in_flight"}\n200' ;;
  gone) printf '{"kind":"gone"}\n200' ;;
  404) printf '{"error":"not found"}\n404' ;;
@@ -183,4 +184,47 @@ q "DELETE FROM outbox; DELETE FROM lease;"
 rm -f "$T/ticket_get_json"
 OC_V5_LEASE_TASK_CLI=off bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-1186 >"$T/register.log"
 eq "$(q "SELECT COALESCE(callback_session_key,'NULL') FROM lease;")" NULL "unavailable task CLI quietly degrades to ticket comment"
+eq "$(q "SELECT count(*) FROM release_subscription_v1")" 0 "no historical subscription"
+q "DELETE FROM outbox; DELETE FROM lease;"
+export OC_SESSION_KEY=agent:main:webchat:dm:webtest
+echo scoped >"$T/mode"
+for strategy in notice verify; do
+  bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --sha "$sha" --ticket OCV5-133 --on-success "$strategy" >"$T/register.log"
+  lid="$(q "SELECT id FROM lease WHERE status='registered'")"
+  eq "$(q "SELECT project||':'||on_success FROM release_subscription_v1 WHERE lease_id='$lid'")" "demo:$strategy" "negotiated delivery"
+  enqueue_lease_outbox "$lid" alert "hold"
+  transition_with_outbox "$lid" registered satisfied "test" "$(lease_body_satisfied "$lid" "$sha" rel "$sha")"
+  eq "$(q "SELECT group_concat(phase,',') FROM (SELECT phase FROM release_notice_v1 WHERE lease_id='$lid' ORDER BY revision)")" registered,blocked,satisfied "timeline without model"
+  eq "$(q "SELECT count(*) FROM outbox WHERE body LIKE '%本班同车%'")" 0 "no unproven passengers"
+  if [[ "$strategy" == notice ]]; then
+    eq "$(q "SELECT count(*) FROM outbox WHERE status='pending'")" 0 "notice only, even for old workers"
+  fi
+done
+echo busy >"$T/mode"
+deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND last_error='in_flight' AND attempts=0")" 1 "only explicit verification wakes"
+q "UPDATE outbox SET created_at=datetime('now','-90 minutes') WHERE status='pending'"
+due; deliver_outbox
+eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='busy'")" 1 "busy is visible once"
+echo injected >"$T/mode"
+due; deliver_outbox; deliver_outbox
+eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='accepted'")" 1 "one receipt after long wait"
+# A real PR registration must opt in atomically; re-registering cannot change scope.
+echo scoped >"$T/mode"
+export OC_V5_LEASE_PR_STATUS_CMD='printf "%s" "$TEST_PR_STATUS"'
+export TEST_PR_STATUS
+TEST_PR_STATUS="$(jq -cn --arg sha "$sha" '{number:42,state:"OPEN",headSha:$sha,baseRef:"feat/test",headRef:"topic"}')"
+for attempt in 1 2; do
+  bash "$SCRIPT_DIR/oc-lease.sh" register --resource deploy:selfhost --pr 42 --auto-merge --lock-head "$sha" --ticket OCV5-133 >"$T/register.log"
+done
+eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='pr-registered' AND sha=substr('$sha',1,12)")" 1 "locked PR has one durable registration"
+eq "$(q "SELECT on_success FROM release_subscription_v1 JOIN pr_lease ON pr_lease.id=lease_id")" verify "existing ticket promise preserved"
+for i in 1 2 3 4 5 6; do
+  q "INSERT INTO lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at)
+     VALUES('ride$i','s$i','3','deploy:selfhost','ride','registered','x','x');
+     INSERT INTO release_subscription_v1 VALUES('ride$i','3','agent:main:webchat:dm:s$i','demo','notice');"
+done
+q "$(lease_event_sql recovery-66 recovery-opened test private)"
+eq "$(q "SELECT count(DISTINCT lease_id) FROM release_notice_v1 WHERE incident='recovery-66'")" 6 "one shared incident visible in six sessions"
+eq "$(q "SELECT count(*) FROM outbox WHERE status='pending'")" 0 "no shared incident wakeups"
 echo "PASS: $pass assertions"

@@ -56,6 +56,7 @@ import type {
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
 
+const ReleaseNoticeCard = createRetryableLazy(() => import("./ReleaseNoticeCard"));
 const AppChatLiveTimelineLazy = createRetryableLazy(() =>
   import("./AppChatLiveTimeline").then((m) => ({ default: m.AppChatLiveTimeline })),
 );
@@ -410,6 +411,12 @@ export function AppChatViewport(props: AppChatViewportProps) {
   return (
     <>
       <AppChatHeaderBar {...props} onOpenTopUp={onOpenTopUp} />
+      {!demo && auth && props.user?.role === "admin" && props.activeId && props.activeSess?.agentId && (
+        <LazyBoundary fallback={null}>
+          <ReleaseNoticeCard auth={auth} userId={props.user.id} session={props.activeId}
+            agent={props.activeSess.agentId} project={props.sessions.find((s) => s.id === props.activeId)?.projectId ?? ""} />
+        </LazyBoundary>
+      )}
       {!demo && auth && props.authRecoveryAvailable && (
         <LazyBoundary fallback={null}>
           <views.IdentityRecoveryNotice onRetry={props.retryBoot} />

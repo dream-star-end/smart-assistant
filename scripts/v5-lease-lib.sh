@@ -135,6 +135,7 @@ lease_schema_ready() {
   ready="$(sqlite3 -readonly -cmd '.timeout 5000' -noheader "$LEASE_DB" "
 SELECT CASE WHEN
   (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('lease','train','outbox','event','pr_lease')) = 5
+  AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='release_receipt_v1')
   AND EXISTS(SELECT 1 FROM pragma_table_info('lease') WHERE name='lane')
   AND EXISTS(SELECT 1 FROM pragma_table_info('train') WHERE name='lane')
 THEN 1 ELSE 0 END;" 2>/dev/null || echo 0)"
@@ -268,6 +269,7 @@ SQL
          | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
       sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE train ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
     fi
+    sqlite3 -bail -cmd '.timeout 5000' "$LEASE_DB" <"$(dirname "${BASH_SOURCE[0]}")/lib/v5-lease-notices.sql" || lease_die "无法初始化交付收件箱"
     chmod 600 "$LEASE_DB" 2>/dev/null || true
   )
 }
@@ -1134,12 +1136,11 @@ lease_pid_alive() {
 
 # ---------- 回调正文模板(冻结进 outbox,零调查) ----------
 
-lease_body_satisfied() { # <lease_id> <want_sha> <rel> <live_sha> <same_train_shas>
+lease_body_satisfied() { # <lease_id> <want_sha> <rel> <live_sha>
   cat <<EOF
 🎫 lease $1(deploy:selfhost/ride)已满足 — 你的 ${2:0:7} 已在线
 - live: $3
 - sourceCommit: ${4:0:12}(survivor committed,smoke 已过)
-- 本班同车: $5
 - 容器 runtime 需下次 provision 才吃到(现网 idleSweep 关);容器侧生效请另走 recycle
 下一步:按 v5-selfhost-post-deploy-verify 做只读核验 → 收口本单。**不要重新发布,不要再订 reminder。**
 EOF

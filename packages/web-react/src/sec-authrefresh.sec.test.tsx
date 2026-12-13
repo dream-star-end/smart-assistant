@@ -8,7 +8,14 @@ import { loadBeforeAll } from './test/moduleLoad'
 
 // sec-authrefresh (PR #1288) independent frontend checks. Claude reviewer, 2026-10-30.
 // Fake fixtures only. Mirrors the PR's own App.test.tsx deep-link case.
-loadBeforeAll(() => Promise.all([import('./components/Landing'), import('./components/AuthGate')]))
+// Like App.test: don't charge cold transforms to the redirect assertion.
+// Actual auth, route resolution and rendering still happen inside each test.
+loadBeforeAll(() => Promise.all([
+  import('./components/Landing'),
+  import('./components/AuthGate'),
+  import('./AuthenticatedWorkspace'),
+  import('./components/project/ProjectHome'),
+]))
 
 type FetchMock = ReturnType<typeof vi.fn>
 function okJson(body: unknown, status = 200) {

@@ -972,6 +972,32 @@ export const manageScenes: Scene[] = [
 
   // ── 技能 ──
   {
+    // The former marketplace's browse surface now lives in SkillsWorkspaceView.
+    id: "market-browse-skill",
+    label: "技能商店 · 浏览社区技能",
+    group: "市场",
+    viewports: ["desktop", "mobile"],
+    api: {
+      ...BASE,
+      listSkills: ok([]),
+      listMarketplaceInstalled: ok([]),
+      listMarketplaceMyPublishes: ok([]),
+      searchMarketplace: ok({
+        method: "all",
+        results: [
+          { kind: "skill", slug: "paper-review", name: "文献综述", category: "research",
+            description: "按研究问题对照多篇论文的方法、样本和结论，整理可追溯的证据表。",
+            tags: ["科研", "文献"], featuredRank: 1, installCount: 358 },
+          { kind: "skill", slug: "weekly-digest", name: "每周项目简报", category: "efficiency",
+            description: "从会议记录中提取本周交付、未决问题和负责人。", tags: ["项目管理"], installCount: 126 },
+          { kind: "skill", slug: "table-cleanup", name: "多表合并与重复数据核对", category: "data",
+            description: "对齐不同来源的列名和日期格式，定位重复记录。", tags: ["数据分析", "表格"], installCount: 92 },
+        ],
+      }),
+    },
+    render: () => shell("skills"),
+  },
+  {
     id: "manage-skills",
     label: "技能 · 有数据（自建 / 市场 / 只读混合，触发过滤框）",
     group: "管理中心",
