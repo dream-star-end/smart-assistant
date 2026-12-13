@@ -17,6 +17,8 @@ function makeLifecycleHost(sessions: AgentSession[] = [], overrides: Partial<Ses
     _preheatActive: 0,
     _preheatInFlight: new Map(),
     _promptQueueHolds: () => false,
+    // Keep admission independent of the CI worker's load. Pressure tests override this.
+    _readCgroupMemory: async () => ({ currentBytes: 100, maxBytes: 1000, ratio: 0.1, version: 'v2' }),
     ...overrides,
   } as unknown as SessionLifecycleHost
 }
@@ -34,8 +36,9 @@ test('validateEnginePreheatBody accepts optional reason and rejects invalid shap
   }
 })
 
-test('CCB, Codex, and local Antigravity engines all preheat through preheatRunner without skipped_engine', async () => {
-  const calls: Array<{ engine: string; opts?: unknown }> = []
+test('concurrent CCB and Antigravity preheats preserve options, capacity and warmUp fallback', async () => {
+  // Separate session locks: either engine can enter its hook first.
+  const calls = { ccb: [] as unknown[], antigravity: [] as unknown[], warmUp: [] as unknown[] }
 
   const ccbSession = {
     sessionKey: 'agent:main:webchat:dm:sess_ccb_001',
@@ -46,7 +49,7 @@ test('CCB, Codex, and local Antigravity engines all preheat through preheatRunne
       model: 'deepseek-v4-flash',
       isRunning: false,
       preheat: async (opts?: unknown) => {
-        calls.push({ engine: 'ccb', opts })
+        calls.ccb.push(opts)
       },
       shutdown: async () => {},
     },
@@ -62,7 +65,7 @@ test('CCB, Codex, and local Antigravity engines all preheat through preheatRunne
       effortLevel: 'high',
       isRunning: false,
       preheat: async (opts?: unknown) => {
-        calls.push({ engine: 'antigravity', opts })
+        calls.antigravity.push(opts)
       },
       shutdown: async () => {},
     },
@@ -77,7 +80,7 @@ test('CCB, Codex, and local Antigravity engines all preheat through preheatRunne
       model: 'antigravity-gemini-4-neon',
       isRunning: false,
       warmUp: async (opts?: unknown) => {
-        calls.push({ engine: 'antigravity-warmup', opts })
+        calls.warmUp.push(opts)
       },
       shutdown: async () => {},
     },
@@ -102,6 +105,7 @@ test('CCB, Codex, and local Antigravity engines all preheat through preheatRunne
       reason: 'composer_input',
     })
     assert.equal(r3, 'skipped_cap')
+    assert.equal(calls.warmUp.length, 0)
     // Clear and verify warmUp() fallback hook works too
     clearUnusedPreheats(host)
     const r4 = await preheatRunner.call(host, warmUpOnlySession, {
@@ -109,14 +113,10 @@ test('CCB, Codex, and local Antigravity engines all preheat through preheatRunne
       reason: 'resume',
     })
     assert.equal(r4, 'started')
-    assert.deepEqual(
-      calls.map((c) => c.engine),
-      ['ccb', 'antigravity', 'antigravity-warmup'],
-    )
-    assert.deepEqual(calls[1]?.opts, {
-      reason: 'composer_focus',
-      model: 'antigravity-gemini-4-neon',
-      effort: 'high',
+    assert.deepEqual(calls, {
+      ccb: [{ reason: 'session_open', model: 'deepseek-v4-flash' }],
+      antigravity: [{ reason: 'composer_focus', model: 'antigravity-gemini-4-neon', effort: 'high' }],
+      warmUp: [{ reason: 'resume', model: 'antigravity-gemini-4-neon' }],
     })
   } finally {
     clearUnusedPreheats(host)

@@ -18,6 +18,7 @@ vi.mock('../../../lib/adminApi', () => {
 import { adminGet, adminSend } from '../../../lib/adminApi'
 import * as copilotLaunch from '../../../lib/adminCopilotLaunch'
 import ContainersPage from '../index'
+import type { ContainerRow } from '../types'
 
 const STATS = {
   total: 42,
@@ -32,7 +33,7 @@ const STATS = {
   with_last_error: 6,
 }
 
-const ROWS = [
+const ROWS: ContainerRow[] = [
   {
     id: 123,
     user_id: 7,
@@ -186,6 +187,14 @@ describe('ContainersPage', () => {
 
   test('支持一键快捷胶囊（全部容器 / 运行中 / 异常容器）与请运维专家排查异常容器', async () => {
     const launchSpy = vi.spyOn(copilotLaunch, 'launchAdminOpsExpert').mockImplementation(() => {})
+    // 让请求发出和列表渲染分属两个阶段，不能用旧列表或加载骨架代替查询结果。
+    let resolveRunning!: (data: { rows: typeof ROWS }) => void
+    const running = new Promise<{ rows: typeof ROWS }>((resolve) => {
+      resolveRunning = resolve
+    })
+    vi.mocked(adminGet).mockImplementation((path, params) =>
+      path === '/agent-containers' && params?.status === 'running' ? running : routeGet(path),
+    )
     renderPage()
     expect(await screen.findByText('alice@example.com')).toBeTruthy()
     expect(screen.getByText('bob@example.com')).toBeTruthy()
@@ -203,12 +212,16 @@ describe('ContainersPage', () => {
         expect.objectContaining({ status: 'running' }),
       ),
     )
+    // 只有这次响应包含新的主机名。保留异常行，确保页面仍然会排除它。
+    resolveRunning({ rows: [{ ...ROWS[0], host_name: 'tk-02' }, ROWS[1]] })
+    expect(await screen.findByText('tk-02')).toBeTruthy()
     expect(screen.getByText('alice@example.com')).toBeTruthy()
     expect(screen.queryByText('bob@example.com')).toBeNull()
 
     // 切回全部容器（hashchange 异步更新 statusFilter）
     fireEvent.click(screen.getByRole('button', { name: '全部容器' }))
-    expect(await screen.findByText('bob@example.com')).toBeTruthy()
+    expect(await screen.findByText('tk-01')).toBeTruthy()
+    expect(screen.getByText('bob@example.com')).toBeTruthy()
     expect(screen.getByText('alice@example.com')).toBeTruthy()
 
     // 请运维专家排查异常容器
