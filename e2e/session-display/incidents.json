@@ -11057,6 +11057,25 @@
           "assertion": "[prompt-privacy-proofs] PASS fresh consent, operation lifetime and stopped-process boundary"
         }
       ]
+    },
+    {
+      "id": "INC-20261213-REMOTE-INTERRUPT-DRAIN",
+      "occurredAt": "2026-12-13",
+      "severity": "P1",
+      "symptom": "远端 Gemini 会话中断已结算，SSE 送达 turn_settled 后按协议结束，迟到的 interrupt 回执使旧槽仍判忙，发布切换后同一会话反复收到 REMOTE_POOL_DRAINING_RETRY_LATER。仅允许已送达结算后的连续 interrupt 回执不阻塞交接，其他未读帧和执行中的轮次仍须等待。",
+      "rootFixCommit": "f6ea5053",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/remotePool/__tests__/relayTerminalToolReceipt.test.ts",
+          "assertion": "OCV5-1250: SSE settlement releases the drain gate despite a trailing interrupt reply"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1250: SSE settlement releases the drain gate despite a trailing interrupt reply"
+        }
+      ]
     }
   ]
 }
