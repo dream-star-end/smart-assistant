@@ -255,30 +255,46 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-sans);font-feat
 .dark .oc-sb-solar-skills{color:#ffa94d}
 .dark .oc-sb-solar-sites{color:#4dabf7}
 .dark .oc-sb-solar-experts{color:#ff6b6b}
-.oc-shell-solar-running{color:#3b82f6;--oc-gx-core:#1e40af;--oc-gx-1:#1d4ed8;--oc-gx-2:#3b82f6;--oc-gx-3:#6366f1;--oc-gx-4:#0284c7;--oc-gx-5:#7c3aed}
-.oc-shell-solar-done{color:#16a34a}
+/* Chat process · Prism B. Scope the artwork tokens and the 75% treatment
+   to the glyph, never the label, terminal warnings or sidebar icons. */
+.oc-process-prism {
+  --oc-prism-sky: rgb(96 205 254);
+  --oc-prism-blue: rgb(45 109 244);
+  --oc-prism-lilac: rgb(178 144 255);
+  --oc-prism-purple: rgb(118 81 237);
+  --oc-prism-indigo: rgb(84 87 221);
+  --oc-prism-star: rgb(152 116 246);
+  --oc-prism-star-light: rgb(192 169 255);
+  --oc-prism-star-shade: rgb(117 79 234);
+  --oc-prism-terminal-top: rgb(90 181 255);
+  --oc-prism-terminal-base: rgb(52 103 236);
+  --oc-prism-terminal-tab: rgb(145 212 255);
+  --oc-prism-aqua: rgb(65 215 191);
+  --oc-prism-teal: rgb(8 165 158);
+  --oc-prism-tool-shade: rgb(25 166 173);
+  --oc-prism-tool-light: rgb(102 225 199);
+  --oc-prism-paper: rgb(255 202 82);
+  --oc-prism-amber: rgb(244 136 40);
+  --oc-prism-fold: rgb(255 240 189);
+  --oc-prism-mint: rgb(83 219 170);
+  --oc-prism-green: rgb(9 160 113);
+  --oc-prism-glint: rgb(139 242 200);
+  --oc-prism-mark: rgb(255 255 255);
+  filter: saturate(75%) contrast(.852) brightness(1.08);
+}
 .oc-shell-solar-stopped{color:#b45309}
 .oc-shell-solar-failed{color:#dc2626}
-.dark .oc-shell-solar-running{color:#60a5fa;--oc-gx-core:#ffffff;--oc-gx-1:#93c5fd;--oc-gx-2:#60a5fa;--oc-gx-3:#a78bfa;--oc-gx-4:#38bdf8;--oc-gx-5:#e0e7ff}
-.dark .oc-shell-solar-done{color:#4ade80}
 .dark .oc-shell-solar-stopped{color:#fbbf24}
 .dark .oc-shell-solar-failed{color:#f87171}
-@keyframes oc-gx-float{0%,100%{opacity:.2;transform:translateY(0) scale(.72)}
-48%{opacity:1;transform:translateY(-.55px) scale(1.18)}
+@keyframes oc-prism-pulse {
+  50% { transform: translateY(-1px) scale(1.06); }
 }
-@keyframes oc-gx-star{0%,100%{opacity:.32;transform:scale(.82) rotate(0deg)}
-50%{opacity:1;transform:scale(1.16) rotate(12deg)}
+.oc-shell-solar-running { animation: oc-prism-pulse 2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .oc-shell-solar-running { animation: none; }
 }
-.oc-gx-star-1{animation:oc-gx-star 2.3s ease-in-out infinite .15s}
-.oc-gx-star-2{animation:oc-gx-star 2.6s ease-in-out infinite 1.1s}
-.oc-gx-d1{animation:oc-gx-float 2s ease-in-out infinite}
-.oc-gx-d2{animation:oc-gx-float 2.2s ease-in-out infinite .35s}
-.oc-gx-d3{animation:oc-gx-float 1.85s ease-in-out infinite .7s}
-.oc-gx-d4{animation:oc-gx-float 2.4s ease-in-out infinite 1.05s}
-.oc-gx-d5{animation:oc-gx-float 1.95s ease-in-out infinite 1.35s}
-.oc-gx-d6{animation:oc-gx-float 2.15s ease-in-out infinite .55s}
-.oc-gx-d7{animation:oc-gx-float 2.35s ease-in-out infinite 1.6s}
-@media (prefers-reduced-motion:reduce){.oc-gx-star,.oc-gx-dot{animation:none;opacity:.88}
+@media (forced-colors: active) {
+  .oc-process-prism { forced-color-adjust: none; filter: none; }
 }
 .oc-kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.4em;padding:0.08rem 0.36rem;border-radius:var(--radius-xs);font-family:var(--font-mono);font-size:11px;font-weight:500;line-height:1.35;letter-spacing:-0.01em;color:var(--muted);background-color:var(--surface);border:1px solid color-mix(in srgb,var(--fg) 14%,transparent);box-shadow:0 1px 0 color-mix(in srgb,var(--fg) 12%,transparent)}
 .dark .oc-kbd{background-color:var(--elevated);border-color:color-mix(in srgb,var(--fg) 15%,transparent);box-shadow:0 1px 0 rgba(0,0,0,0.55)}
@@ -568,8 +584,6 @@ to{opacity:0;transform:translateY(-6px) scale(0.97)}
 .oc-dots{display:inline-flex;align-items:center;gap:4px;height:1em}
 .oc-dots>span{width:6px;height:6px;border-radius:999px;background:color-mix(in srgb,currentColor 45%,transparent)}
 .oc-activity-ring{position:relative;display:inline-flex;width:20px;height:20px;flex-shrink:0;align-items:center;justify-content:center}
-.oc-activity-ring-halo{position:absolute;inset:-1px;border-radius:999px;background:radial-gradient(circle,rgba(59,130,246,0.16) 0%,rgba(59,130,246,0) 72%);pointer-events:none}
-.dark .oc-activity-ring-halo{background:radial-gradient(circle,rgba(96,165,250,0.22) 0%,rgba(96,165,250,0) 72%)}
 .oc-activity-ring-waiting{width:8px;height:8px;border-radius:999px;background:var(--warning);box-shadow:0 0 0 3px color-mix(in srgb,var(--warning) 18%,transparent)}
 .oc-retry-dots{display:inline-flex;align-items:center;gap:3px;vertical-align:middle}
 .oc-retry-dot{width:4.5px;height:4.5px;border-radius:999px;background:color-mix(in srgb,var(--fg) 18%,transparent);transition:background-color 180ms var(--ease-standard)}
@@ -577,7 +591,6 @@ to{opacity:0;transform:translateY(-6px) scale(0.97)}
 @media (prefers-reduced-motion:no-preference){.oc-dots>span{animation:oc-dot-wave 1.2s var(--ease-standard) infinite}
 .oc-dots>span:nth-child(2){animation-delay:0.15s}
 .oc-dots>span:nth-child(3){animation-delay:0.3s}
-.oc-activity-ring-halo{animation:oc-breathe 2.2s var(--ease-standard) infinite}
 .oc-retry-glyph-spin{animation:spin 2.4s linear infinite}
 .oc-retry-glyph-wait{animation:oc-breathe 2.2s var(--ease-standard) infinite}
 }
