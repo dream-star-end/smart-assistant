@@ -47,8 +47,8 @@
 .sc-heading{top:16px;left:18px;gap:3px;height:34px;font-size:var(--text-body)}
 
 .sc-heading button,.sc-panel button{width:29px;height:28px}
-.sc-heading svg,.sc-panel svg{width:16px;height:16px}
-.sc-panel i,.sc-heading i{width:1px;height:17px;margin:0 4px;background:var(--border-strong)}
+.sc-heading svg,.sc-panel svg,.sc-context svg,.sc-add svg{width:16px;height:16px}
+.sc-panel i{width:1px;height:17px;margin:0 4px;background:var(--border-strong)}
 .sc-canvas .sc-panel{border-radius:11px;padding:4px}
 .sc-panel button:hover:not(:disabled),.sc-heading button:hover:not(:disabled),.sc-canvas button.sc-panel:hover{color:var(--fg);background-color:var(--elevated)}
 .sc-canvas button.sc-panel{right:19px;height:34px;border-radius:9px;padding:0 12px;gap:7px}
@@ -61,33 +61,28 @@
 .sc-zoom{right:17px;bottom:16px}
 .sc-zoom button:nth-child(2){width:45px;color:var(--fg)}
 .sc-canvas[data-compact="true"] .sc-follow{top:10px;right:8px;height:44px;padding:0 9px}
-.sc-canvas[data-compact="true"] .sc-play{width:calc(44px * var(--sc-ui));height:calc(44px * var(--sc-ui))}
-.sc-canvas[data-compact="true"] .sc-review{width:calc(44px * var(--sc-ui));height:calc(44px * var(--sc-ui))}
+.sc-canvas[data-compact=true] :is(.sc-play,.sc-review){width:calc(44px * var(--sc-ui));height:calc(44px * var(--sc-ui))}
 
 @media (prefers-reduced-motion:reduce){
 .sc-follow span::before{transition:none}
 }
 
-@media (forced-colors:active){
-}
-.sc-canvas:has(.sc-add) .sc-intro{visibility:hidden}
 .sc-canvas .sc-dock{bottom:16px;left:16px;gap:4px}
 .sc-dock button{width:34px;height:34px}
 .sc-dock button[aria-pressed=true]{background:var(--active);color:var(--fg)}
 .sc-canvas .sc-plus,.sc-canvas .sc-plus:hover:not(:disabled){background:var(--sc-key);color:var(--sc-ink)}
 .sc-plus svg{width:21px;height:21px}
-.sc-context,.sc-add{position:absolute;z-index:var(--z-popover-inline);padding:5px;gap:3px;border:1px solid var(--border);background:var(--elevated);box-shadow:var(--shadow-float);border-radius:14px;color:var(--fg);display:flex;overscroll-behavior:contain}
+.sc-context,.sc-add{position:absolute;z-index:var(--z-popover-inline);padding:5px;gap:3px;border-radius:14px;color:var(--fg);display:flex;overscroll-behavior:contain}
 .sc-context{overflow-x:auto;scrollbar-width:thin;max-width:calc(100% - 16px)}
 .sc-context button,.sc-add button{padding:0 10px;min-height:34px}
 .sc-context button:hover,.sc-add button:hover,.sc-intro button:hover{background:var(--hover)}
-.sc-context svg,.sc-add svg{width:16px;height:16px}
 .sc-ask{color:var(--sc-key);background:color-mix(in oklch,var(--sc-key) 9%,transparent)}
-.sc-canvas .sc-add{display:grid;grid-template-columns:repeat(2,1fr);width:min(270px,calc(100% - 16px));padding:9px;overflow-y:auto}
+.sc-canvas .sc-add,.sc-advanced div{display:grid;grid-template-columns:repeat(2,1fr);gap:3px}
+.sc-canvas .sc-add{width:min(270px,calc(100% - 16px));padding:9px;overflow-y:auto}
 .sc-add button{justify-content:start;min-height:39px}
 .sc-advanced,.sc-add-head{grid-column:1/-1}
 .sc-advanced{border-top:1px solid var(--border);margin:5px 0 0;color:var(--muted)}
 .sc-advanced summary{padding:12px 10px 6px;cursor:pointer}
-.sc-advanced div{display:grid;grid-template-columns:repeat(2,1fr);gap:3px}
 .sc-advanced button{color:var(--fg)}
 .sc-add-head{display:flex;align-items:center;justify-content:space-between;padding-left:10px}
 .sc-add-head button{min-height:30px;color:var(--muted)}
@@ -102,8 +97,7 @@
 .sc-frame[data-kind=audio] .sc-time{top:10px;bottom:auto}
 .sc-canvas[data-compact=true] :is(.sc-add,.sc-context,.sc-heading,.sc-dock) button{min-width:44px;min-height:44px}
 .sc-canvas[data-compact=true] .sc-heading{top:12px;left:8px}
-.sc-canvas[data-compact=true] .sc-zoom{right:6px;bottom:10px}
+.sc-canvas[data-compact=true] .sc-zoom{right:6px;bottom:10px;padding:3px;gap:0}
 .sc-canvas[data-compact=true] .sc-zoom button{min-height:44px}
-.sc-canvas[data-compact=true] .sc-zoom{padding:3px;gap:0}
 .sc-canvas[data-compact=true] .sc-dock{left:6px;bottom:10px;gap:1px}
 @media (forced-colors:active){.sc-shot[data-selected=true] .sc-frame{outline:2px solid Highlight}}
