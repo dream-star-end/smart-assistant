@@ -67,6 +67,20 @@ describe("TeamPanel 团队协作面板", () => {
     expect(headerStatus).toHaveClass("flex-wrap", "max-w-[55%]");
   });
 
+  test("从简小队按职责辨认队员；调序和完成不换脸，完工后不再眨眼", () => {
+    const dev = member("a", { _delegateAgentId: "前端工程师", _delegateGoal: "校验前端展示" });
+    const qa = member("b", { _delegateAgentId: "hidden-reviewer", _completed: true });
+    const view = render(<TeamPanel members={[dev, qa]} sig="live" />);
+    const face = (name: string) => screen.getByText(name).closest("button")?.querySelector("[data-crew]");
+    expect(face("前端工程师")).toHaveAttribute("data-crew", "developer");
+    expect(face("质量审查员")).toHaveAttribute("data-crew", "verifier");
+    expect(face("前端工程师")?.querySelector('[class*="oc-desk-blink"]')).toBeTruthy();
+    view.rerender(<TeamPanel members={[qa, { ...dev, _completed: true }]} sig="done" />);
+    expect(face("前端工程师")).toHaveAttribute("data-crew", "developer");
+    expect(face("质量审查员")).toHaveAttribute("data-crew", "verifier");
+    expect(view.container.querySelector('[class*="oc-desk-blink"]')).toBeNull();
+  });
+
   test("全完成默认收起;点头部展开队员", () => {
     const members = [
       member("a", { _delegateAgentId: "队员甲", _completed: true }),

@@ -483,6 +483,83 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(titleEl.className).toContain("truncate");
   });
 
+  it("pairs live desks with their own member, activity and board focus, even after reordering", () => {
+    const onOpenBoard = vi.fn();
+    const members = ["author-comm-2b", "author-fe-2b", "author-gw-2b"].map((name, i) => ({
+      ...makeSnapshot().members[1], name, activity: `工作进度 ${i}`, elapsedMs: 3000,
+    }));
+    const snapshot = makeSnapshot({ members });
+    const { rerender } = render(<SwarmInlineCard snapshot={snapshot} onOpenBoard={onOpenBoard} />);
+    const grid = within(screen.getByTestId("swarm-member-grid"));
+    for (const [i, kind] of ["writer", "developer", "operator"].entries()) {
+      const seat = grid.getByRole("button", { name: new RegExp(members[i].name) });
+      expect(seat).toHaveAttribute("data-desk", kind);
+      expect(seat.querySelector("svg.oc-desk-bot")).toBeTruthy();
+      expect(within(seat).getByText(`工作进度 ${i}`)).toBeVisible();
+    }
+    const updated = makeSnapshot({ members: [...members].reverse() });
+    rerender(<SwarmInlineCard snapshot={updated} onOpenBoard={onOpenBoard} />);
+    const gateway = grid.getAllByRole("button")[0];
+    expect(gateway).toHaveAttribute("data-desk", "operator");
+    fireEvent.click(gateway);
+    expect(onOpenBoard).toHaveBeenLastCalledWith({ snapshot: updated, focusMember: "author-gw-2b" });
+    const activity = screen.getByRole("button", { name: "最新动态" });
+    expect(activity).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(activity);
+    fireEvent.click(screen.getByText(`全部 ${updated.totalPosts} 条`));
+    expect(onOpenBoard).toHaveBeenLastCalledWith({ snapshot: updated });
+  });
+
+  it("keeps the same crew face from desk to board, post, profile and archive, without dressing up human posts", () => {
+    const name = "author-fe-2b";
+    const worker = { ...makeSnapshot().members[1], name };
+    const snapshot = makeSnapshot({
+      members: [worker, { ...worker, name: "research", status: "killed" }],
+      posts: [
+        { seq: 1, agent: name, channel: "main", text: "样式调整完毕", mentions: [] },
+        { seq: 2, agent: "user:human", channel: "main", text: "请继续", mentions: [] },
+      ],
+      totalPosts: 2,
+    });
+    const onOpenBoard = vi.fn();
+    const view = render(<>
+      <SwarmInlineCard snapshot={snapshot} onOpenBoard={onOpenBoard} />
+      <PinnedSwarmDock snapshot={snapshot} onOpenBoard={onOpenBoard} />
+    </>);
+    const face = '[data-crew="developer"]';
+    expect(screen.getByTestId("swarm-member-grid").querySelector(face)).toBeTruthy();
+    expect(screen.getByTestId("pinned-swarm-dock").querySelector(face)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "最新动态" }));
+    expect(screen.getByTestId("swarm-inline-card").querySelectorAll(face)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("swarm-killed-toggle"));
+    expect(screen.getByTestId("swarm-killed-grid").querySelector('[data-crew="scout"]')).toBeTruthy();
+    view.rerender(<SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={snapshot} />);
+    expect(screen.getByTestId("swarm-roster-live-list").querySelector(face)).toBeTruthy();
+    expect(screen.getByTestId("swarm-post-system-author-2").querySelector("[data-crew]")).toBeNull();
+    const author = screen.getByTestId("swarm-post-member-author-1");
+    expect(author.querySelector(face)).toBeTruthy();
+    fireEvent.click(author);
+    expect(screen.getByTestId("swarm-member-profile-bar").querySelector(face)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("swarm-roster-killed-toggle"));
+    const archived = screen.getByTestId("swarm-roster-killed-list");
+    expect(archived.querySelector('[data-crew="scout"]')).toBeTruthy();
+    expect(archived.querySelector('[class*="oc-desk-nod"]')).toBeNull();
+  });
+
+  it("never animates failed or interrupted seats, including a stale working status", () => {
+    const running = makeSnapshot().members[1];
+    const failed = { ...running, failed: true, lastError: "测试进程意外退出" };
+    const { rerender } = render(<SwarmInlineCard snapshot={makeSnapshot({ members: [failed] })} />);
+    const grid = screen.getByTestId("swarm-member-grid");
+    expect(grid).toHaveTextContent(failed.lastError);
+    expect(grid.querySelector(".oc-swarm-wave")).toBeNull();
+    expect(grid.querySelector("[data-working]")).toBeNull();
+    rerender(<SwarmInlineCard snapshot={makeSnapshot({ phase: "interrupted", members: [running] })} />);
+    expect(grid).toHaveTextContent("已中断");
+    expect(grid.querySelector("[data-working]")).toBeNull();
+    expect(screen.queryByTestId("swarm-member-live-elapsed-parser")).toBeNull();
+  });
+
   it("keeps frontend and backend authors distinct and promotes a waiting member on a live update", () => {
     const snap = makeSnapshot({
       title: "OCV5-1233 极简个人助理 Phase 2A",

@@ -7,19 +7,21 @@
  *  - 每个队员一行:名称 + 任务 + 状态(运行中转圈 / 完成✓ / 失败✕ + 耗时),点开看其工作过程 + 结果。
  *  - 复用已有 delegate/agent-group 数据模型 + ChildBlockView,**无需后端改动**;后端真蜂群
  *    (teammate / 邮箱 / coordinator)落地后,本面板可平滑扩展承载更丰富的协作信息。
- *  - 视觉沿用 Aurora 原语(Badge/Spinner/border/surface/grad-cta),与单个 AgentGroupCard 一致。
+ *  - 复用从简小队头像；运行态带角色底色，终态静止并展示状态。
  *
  * memo:本组件收 {members, sig, delegateCosts},reducer 就地 mutate 成员对象(引用不变),故以合并
  * sig 比较(上层 MessageList 用每个成员的 messageSignature 拼出),sig 变才重渲——同 MessageRenderer
  * 防闪模式。delegateCosts(债D per-delegate 成本)每帧新建对象,不能进比较器(否则永不相等失效
  * memo);其取值已由上层折进 sig(每个成员的 cost 拼入),故成本变 → sig 变 → 正常重渲。
  */
-import { Check, ChevronRight, Clock, Users, X } from "lucide-react";
+import { Check, ChevronRight, Clock, X } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import { type ChatMessage, isServerAuthoredRow } from "../../lib/chat/model";
 import { agentTerminalStatus, reviewVerdictBadge } from "../../lib/chat/render";
 import { cn, groupDigits } from "../../lib/utils";
 import { Badge, Spinner } from "../ui";
+import { CrewAvatar, CrewStack, deskPalette } from "./ClarvyCrew";
+import { resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import { ProgressivePlainText } from "./delegateViews";
 import { DelegateProcessList } from "./delegateProcessList";
 import { agentDisplayName } from "./agentNames";
@@ -53,44 +55,45 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
   const open = userOpen ?? running;
   const children = Array.isArray(msg.childBlocks) ? msg.childBlocks : [];
   const name = memberName(msg, idx);
+  const { desk } = resolveStudioRoleMeta({ name: msg._delegateAgentId || msg.id, role: "worker" });
   const goal = msg._delegateGoal || msg.text || "";
   const terminalNoChildren = !running && children.length === 0;
   const tokenUsage = delegateTokenUsage(msg);
 
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl">
+    <div
+      style={deskPalette[desk]}
+      className={cn(
+        "overflow-hidden rounded-2xl border bg-surface",
+        running ? "border-[color-mix(in_oklch,var(--bot-shell)_34%,var(--border))]" : "border-border",
+      )}
+    >
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setUserOpen(!open)}
-        className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-hover/70"
+        className={cn(
+          "flex min-h-11 w-full flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2.5 text-left transition-colors hover:bg-hover/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          running && "bg-[color-mix(in_oklch,var(--bot-shell)_13%,var(--surface))]",
+        )}
       >
-        <span
-          className={cn(
-            "oc-icon-badge flex size-6 shrink-0 items-center justify-center rounded-sm",
-            running
-              ? "oc-icon-badge-accent"
-              : status.tone === "warning"
-                ? "oc-icon-badge-warning"
-                : status.tone === "danger"
-                  ? "oc-icon-badge-danger"
-                  : "oc-icon-badge-success",
-          )}
-        >
-          {running ? (
-            <Spinner size={11} />
-          ) : status.tone === "warning" ? (
-            <Clock size={11} strokeWidth={1.85} />
-          ) : status.tone === "danger" ? (
-            <X size={11} strokeWidth={2} />
-          ) : (
-            <Check size={11} strokeWidth={2} />
+        <span className="relative shrink-0">
+          <CrewAvatar kind={desk} working={running} resting={!running && status.tone === "success"} />
+          {!running && (
+            <span aria-hidden className={cn(
+              "absolute -bottom-1 -right-1 grid size-4 place-items-center rounded-full ring-2 ring-surface",
+              status.tone === "warning" ? "bg-warning text-warning-fg"
+                : status.tone === "danger" ? "bg-danger text-danger-fg" : "bg-success text-success-fg",
+            )}>
+              {status.tone === "warning" ? <Clock size={11} /> : status.tone === "danger" ? <X size={11} /> : <Check size={11} />}
+            </span>
           )}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-meta font-semibold text-fg">{name}</span>
-          {goal && <span className="block truncate text-caption text-faint">{goal}</span>}
+        <span className="min-w-0 flex-1 basis-28">
+          <span className="block truncate text-section font-semibold text-fg" title={name}>{name}</span>
+          {goal && <span className="line-clamp-2 text-meta text-faint [overflow-wrap:anywhere]" title={goal}>{goal}</span>}
         </span>
-        <span className="flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1">
+        <span className="ml-auto flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1 @max-[400px]:max-w-full">
           {running ? (
             <Badge tone="accent">运行中</Badge>
           ) : (
@@ -130,13 +133,15 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
               )}
             </div>
           )}
-          {children.length > 0 && <DelegateProcessList childBlocks={children} />}
+          {children.length > 0 && <DelegateProcessList childBlocks={children} compact />}
         </div>
       )}
 
       {!open && !running && typeof msg._resultPreview === "string" && msg._resultPreview && (
         <div className="flex items-start gap-1.5 border-t border-border/70 bg-bg/35 px-3 py-1.5 text-meta text-muted">
-          <Check size={12} strokeWidth={2} className="mt-0.5 shrink-0 text-success" />
+          {status.tone === "danger" ? <X size={12} className="mt-0.5 shrink-0 text-danger" />
+            : status.tone === "warning" ? <Clock size={12} className="mt-0.5 shrink-0 text-warning" />
+            : <Check size={12} className="mt-0.5 shrink-0 text-success" />}
           <span className="line-clamp-1">
             {msg._resultPreview.slice(0, 500)}{msg._resultPreview.length > 500 ? "…" : ""}
           </span>
@@ -159,6 +164,7 @@ export const TeamPanel = memo(
     delegateCosts?: Record<string, string>;
   }) {
     const total = members.length;
+    const portraits = members.slice(0, 3).map((m) => ({ name: m._delegateAgentId || m.id, role: "worker" as const }));
     const running = members.filter((m) => memberRunning(m)).length;
     // 终态成员按三态分桶(server 行区分超时);运行中不计。
     const terminal = members.filter((m) => !memberRunning(m));
@@ -180,19 +186,16 @@ export const TeamPanel = memo(
     const collapsed = userCollapsed ?? (allDone && !everActive);
 
     return (
-      <div className="oc-surface-card overflow-hidden rounded-2xl animate-in" data-testid="team-panel">
+      <div className="@container oc-surface-card overflow-hidden rounded-2xl animate-in" data-testid="team-panel" role="group" aria-label="从简小队">
         <button
           type="button"
+          aria-expanded={!collapsed}
           onClick={() => setUserCollapsed(!collapsed)}
-          className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70"
+          className="flex min-h-11 w-full flex-wrap items-center gap-x-2.5 gap-y-1 bg-warning/[0.035] px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-grad-cta text-white shadow-soft">
-            <Users size={14} strokeWidth={1.85} />
-          </span>
-          <span className="min-w-0 flex-1 truncate text-body font-semibold text-fg">
-            团队协作 · {total} 个专家
-          </span>
-          <span className="flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1 text-caption tabular-nums">
+          <CrewStack members={portraits} resting={allDone} />
+          <span className="min-w-0 flex-1 basis-32 truncate text-body font-semibold text-fg">团队协作 · {total} 个专家</span>
+          <span className="ml-auto flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1 text-caption tabular-nums @max-[440px]:max-w-full">
             {running > 0 && (
               <span className="flex items-center gap-1 font-medium text-accent">
                 <Spinner size={10} /> {running} 运行中
@@ -211,7 +214,7 @@ export const TeamPanel = memo(
         </button>
 
         {!collapsed && (
-          <div className="oc-surface-recessed space-y-2 border-t border-border/70 px-3 py-2.5">
+          <div className="space-y-2 px-2 pb-2 @[480px]:px-3 @[480px]:pb-3">
             {members.map((m, i) => (
               <TeamMemberRow key={m.id} msg={m} idx={i} cost={delegateCosts?.[m._delegateAgentId ?? ""]} />
             ))}

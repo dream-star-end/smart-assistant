@@ -3,6 +3,7 @@ import { ChevronUp, Maximize2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { SolarIcon } from "../ui/SolarIcons";
+import { CrewAvatar } from "./ClarvyCrew";
 import "./swarmInlineStudio.css";
 
 export const inlineSeat = "oc-inline-seat flex w-full min-w-0 items-start gap-3 border-t border-border py-3 text-left enabled:hover:bg-hover! focus-visible:ring-2 focus-visible:ring-ring";
@@ -16,6 +17,7 @@ type HeaderProps = {
   collapsed: boolean;
   onToggle: () => void;
   onOpen?: () => void;
+  tools?: ReactNode;
   extra?: ReactNode;
   children: ReactNode;
 };
@@ -29,9 +31,9 @@ const badgeTone = {
 
 const iconAction = "inline-flex size-11 items-center justify-center rounded-xl text-faint hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring";
 
-export function InlineBoardHeader({ mode, tone, title, collapsed, onToggle, onOpen, extra, children }: HeaderProps) {
+export function InlineBoardHeader({ mode, tone, title, collapsed, onToggle, onOpen, tools, extra, children }: HeaderProps) {
   const roundtable = mode === "roundtable";
-  const label = roundtable ? "圆桌" : "蜂群";
+  const label = roundtable ? "圆桌" : "蜂群协作";
   const openLabel = roundtable ? "打开圆桌" : "沉浸看板";
   const ticket = /^([A-Z][A-Z0-9]*-\d+)\s+(.+)$/.exec(title);
   return (
@@ -42,18 +44,21 @@ export function InlineBoardHeader({ mode, tone, title, collapsed, onToggle, onOp
         aria-expanded={!collapsed}
         className="block w-full min-w-0 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="flex min-h-7 items-center gap-1.5 pr-24 text-meta font-medium text-faint">
-          <span data-testid="swarm-header-icon" className={cn("oc-icon-badge size-5 shrink-0 rounded-full", badgeTone[tone])}>
-            <SolarIcon name={roundtable ? "team" : "swarm"} size={13} tone="inherit" />
+        <span className={cn("flex min-h-7 items-center gap-1.5 text-meta font-medium text-faint", tools ? "pr-40 text-warning" : "pr-24")}>
+          <span data-testid="swarm-header-icon" className={cn("oc-icon-badge size-5 shrink-0 rounded-full", badgeTone[tone], tools && tone === "accent" && "bg-warning-soft! text-warning!")}>
+            {roundtable ? <SolarIcon name="team" size={13} tone="inherit" /> : <CrewAvatar kind="captain" size="mini" resting={tone !== "accent"} />}
           </span>
           <span className="truncate">{label}{ticket && ` · ${ticket[1]}`}</span>
         </span>
-        <span className="mt-1 line-clamp-2 text-title font-semibold tracking-tight text-fg [overflow-wrap:anywhere]" title={title}>
-          {ticket?.[2] ?? title}
+        <span className={tools ? "flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 pb-1" : "contents"}>
+          <span className="mt-1 line-clamp-2 text-title font-semibold tracking-tight text-fg [overflow-wrap:anywhere]" title={title}>
+            {ticket?.[2] ?? title}
+          </span>
+          {children}
         </span>
-        {children}
       </button>
       <div className="absolute right-0 top-0.5 flex items-center">
+        {tools}
         {onOpen && (
           <button type="button" data-testid="swarm-open-board-btn" onClick={onOpen}
             className={cn("oc-swarm-studio-cta", iconAction)} title={openLabel}>

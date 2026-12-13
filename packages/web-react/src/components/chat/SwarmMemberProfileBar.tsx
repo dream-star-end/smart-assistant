@@ -19,15 +19,14 @@ import { cn } from "../../lib/utils";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import "./swarmInlineStudio.css";
+import { CrewAvatar, deskPalette } from "./ClarvyCrew";
+import { crewNames, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import {
   formatCompactTokenCount,
   formatTelemetryDuration,
   formatTelemetryTokens,
   humanizeSwarmModel,
-  memberInitial,
-  swarmMemberStyle,
   swarmMemberVisualState,
-  swarmRoleLabel,
   swarmWorkspaceBadge,
 } from "./swarmUtils";
 
@@ -45,7 +44,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
   onJumpSeq?: (seq: number) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
-  const style = swarmMemberStyle(member.name, member.role);
+  const identity = resolveStudioRoleMeta(member);
   const killed = member.status === "killed";
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
@@ -75,26 +74,28 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
   return (
     <div
       data-testid="swarm-member-profile-bar"
-      className="oc-swarm-studio-top border-b border-border/70 px-3.5 py-2.5 sm:px-4"
+      style={deskPalette[identity.desk]}
+      className="border-b border-border/70 bg-[color-mix(in_oklch,var(--bot-shell)_9%,var(--surface))] px-3.5 py-2.5 sm:px-4"
     >
-      <div className="flex items-center gap-2">
-        <span
-          className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-xl text-caption font-semibold",
-            style.avatar,
-          )}
-        >
-          {memberInitial(member.name)}
-        </span>
-        <span className="truncate text-meta font-semibold text-fg">@{member.name}</span>
-        <span className="oc-studio-well shrink-0 rounded-full px-2 py-0.5 text-micro text-muted">
-          {swarmRoleLabel(member.role)}
+      <div className="flex flex-wrap items-center gap-2">
+        <CrewAvatar
+          kind={identity.desk}
+          size={collapsed ? "row" : "profile"}
+          working={activeSwarm && member.status === "working" && !member.failed && !stopRequested}
+          resting={killed || !activeSwarm}
+        />
+        <span className="min-w-0 flex-1 basis-24">
+          <span className="block truncate text-body font-semibold text-fg">
+            {member.displayName?.trim() || identity.title}
+            <span className="ml-1.5 hidden text-caption font-normal text-faint lg:inline">从简小队 · {crewNames[identity.desk]}</span>
+          </span>
+          <span className="block truncate text-caption text-muted" title={member.name}>@{member.name}</span>
         </span>
         <Badge tone={visual.badgeTone} size="sm" className="shrink-0">
           {visual.statusLabel}
         </Badge>
         {modelText && (
-          <span className="hidden min-w-0 items-center gap-1 truncate text-caption text-muted sm:inline-flex">
+          <span className="hidden min-w-0 max-w-[25%] items-center gap-1 truncate text-caption text-muted sm:inline-flex">
             <ModelFamilyIcon model={member.model ?? modelText} size={13} className="shrink-0" />
             <span className="truncate">{modelText}</span>
           </span>
@@ -104,7 +105,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
           data-testid="swarm-member-profile-toggle"
           aria-expanded={!collapsed}
           onClick={() => setCollapsed((v) => !v)}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-caption text-muted transition-colors hover:bg-hover hover:text-fg"
+          className="ml-auto inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full px-2 py-1 text-caption text-muted transition-colors hover:bg-hover hover:text-fg"
         >
           <span>{collapsed ? "展开档案" : "收起档案"}</span>
           <ChevronDown

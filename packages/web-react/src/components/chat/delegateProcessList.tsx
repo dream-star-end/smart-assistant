@@ -82,7 +82,7 @@ function normalizeChildBlocks(children: ChildBlock[]): ChildBlock[] {
   return out;
 }
 
-export function DelegateProcessList({ childBlocks }: { childBlocks: ChildBlock[] }) {
+export function DelegateProcessList({ childBlocks, compact = false }: { childBlocks: ChildBlock[]; compact?: boolean }) {
   const blocks = useMemo(
     () => (Array.isArray(childBlocks) ? normalizeChildBlocks(childBlocks) : []),
     [childBlocks],
@@ -154,7 +154,7 @@ export function DelegateProcessList({ childBlocks }: { childBlocks: ChildBlock[]
     <div className="relative">
       <div
         ref={scrollerRef}
-        className="delegate-process-scroller h-[min(420px,50vh)] overflow-y-auto overscroll-contain"
+        className={`delegate-process-scroller overflow-y-auto overscroll-contain ${compact ? "max-h-[min(240px,32vh)]" : "h-[min(420px,50vh)]"}`}
         data-testid="delegate-process-scroller"
         style={{ overflowAnchor: "none" }}
         onScroll={onScroll}
