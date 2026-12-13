@@ -49,8 +49,9 @@ test('sqlite-node-shim supports pragma, prepare, iterate, transaction, savepoint
       import Database, { SQLITE_SHIM_BACKEND } from ${JSON.stringify(shimUrl)};
       assert.equal(SQLITE_SHIM_BACKEND, 'node:sqlite');
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clarvy-sqlite-sub-'));
+      let db = null;
       try {
-        const db = new Database(path.join(tmp, 'sub.db'));
+        db = new Database(path.join(tmp, 'sub.db'));
         assert.equal(db.open, true);
         db.pragma('user_version = 7');
         assert.equal(db.pragma('user_version', { simple: true }), 7);
@@ -59,14 +60,18 @@ test('sqlite-node-shim supports pragma, prepare, iterate, transaction, savepoint
         const row = db.prepare('SELECT id, label, payload FROM items WHERE id = ?').get(1);
         assert.equal(row.label, 'alpha');
         assert.equal(row.payload.toString('utf8'), 'hello');
-        db.function('shout', { deterministic: true }, (v) => String(v || '').toUpperCase());
-        assert.equal(db.prepare('SELECT shout(label) AS s FROM items WHERE id = ?').get(1).s, 'ALPHA');
+        if (db.supportsCustomFunctions !== false) {
+          db.function('shout', { deterministic: true }, (v) => String(v || '').toUpperCase());
+          assert.equal(db.prepare('SELECT shout(label) AS s FROM items WHERE id = ?').get(1).s, 'ALPHA');
+        }
         const tx = db.transaction((ls) => { for (const l of ls) db.prepare('INSERT INTO items (label) VALUES (?)').run(l); });
         tx(['beta', 'gamma']);
         assert.equal([...db.prepare('SELECT label FROM items ORDER BY id').iterate()].length, 3);
         db.close();
         assert.equal(db.open, false);
+        db = null;
       } finally {
+        try { db?.close(); } catch { /* ignore */ }
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     `

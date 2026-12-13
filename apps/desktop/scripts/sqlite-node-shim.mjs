@@ -60,7 +60,27 @@ function sanitizeParamValue(value) {
   return value
 }
 
-function normalizeBindArgs(boundArgs, callArgs) {
+function extractNamedParamKeys(sql) {
+  const keys = new Set()
+  const re = /([:@$])([A-Za-z_][A-Za-z0-9_]*)/g
+  let m
+  while ((m = re.exec(sql)) !== null) {
+    keys.add(m[2])
+    keys.add(`${m[1]}${m[2]}`)
+  }
+  return keys
+}
+
+function filterNamedObject(obj, allowedKeys) {
+  const named = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (allowedKeys && !allowedKeys.has(k)) continue
+    named[k] = sanitizeParamValue(v)
+  }
+  return named
+}
+
+function normalizeBindArgs(boundArgs, callArgs, allowedNamedKeys = null) {
   const combined = boundArgs.length > 0 ? [...boundArgs, ...callArgs] : callArgs
   if (combined.length === 0) return []
   const flattened = []
@@ -72,44 +92,40 @@ function normalizeBindArgs(boundArgs, callArgs) {
     }
   }
   if (flattened.length === 1 && isPlainObject(flattened[0])) {
-    const named = {}
-    for (const [k, v] of Object.entries(flattened[0])) {
-      named[k] = sanitizeParamValue(v)
-    }
-    return [named]
+    return [filterNamedObject(flattened[0], allowedNamedKeys)]
   }
   return flattened.map((item) => {
     if (isPlainObject(item)) {
-      const named = {}
-      for (const [k, v] of Object.entries(item)) {
-        named[k] = sanitizeParamValue(v)
-      }
-      return named
+      return filterNamedObject(item, allowedNamedKeys)
     }
     return sanitizeParamValue(item)
   })
 }
 
-function wrapStatement(rawStmt) {
+function wrapStatement(rawStmt, sql = '') {
   rawStmt.setAllowBareNamedParameters?.(true)
-  rawStmt.setAllowUnknownNamedParameters?.(true)
+  const hasUnknownNamedToggle = typeof rawStmt.setAllowUnknownNamedParameters === 'function'
+  if (hasUnknownNamedToggle) {
+    rawStmt.setAllowUnknownNamedParameters(true)
+  }
+  const allowedNamedKeys = hasUnknownNamedToggle ? null : extractNamedParamKeys(String(sql))
   let isPluck = false
   let isRaw = false
   let boundArgs = []
 
   const wrapper = {
     get(...args) {
-      const params = normalizeBindArgs(boundArgs, args)
+      const params = normalizeBindArgs(boundArgs, args, allowedNamedKeys)
       const row = rawStmt.get(...params)
       return normalizeRow(row, { pluck: isPluck, raw: isRaw })
     },
     all(...args) {
-      const params = normalizeBindArgs(boundArgs, args)
+      const params = normalizeBindArgs(boundArgs, args, allowedNamedKeys)
       const rows = rawStmt.all(...params)
       return rows.map((row) => normalizeRow(row, { pluck: isPluck, raw: isRaw }))
     },
     run(...args) {
-      const params = normalizeBindArgs(boundArgs, args)
+      const params = normalizeBindArgs(boundArgs, args, allowedNamedKeys)
       const result = rawStmt.run(...params)
       const lastInsertRowid = typeof result?.lastInsertRowid === 'bigint'
         ? Number(result.lastInsertRowid)
@@ -120,8 +136,11 @@ function wrapStatement(rawStmt) {
       }
     },
     *iterate(...args) {
-      const params = normalizeBindArgs(boundArgs, args)
-      for (const row of rawStmt.iterate(...params)) {
+      const params = normalizeBindArgs(boundArgs, args, allowedNamedKeys)
+      const rows = typeof rawStmt.iterate === 'function'
+        ? rawStmt.iterate(...params)
+        : rawStmt.all(...params)
+      for (const row of rows) {
         yield normalizeRow(row, { pluck: isPluck, raw: isRaw })
       }
     },
@@ -202,7 +221,8 @@ export function createNodeSqliteDatabaseClass(DatabaseSync) {
   })
 
   NodeSqliteDatabase.prototype.prepare = function prepare(sql) {
-    return wrapStatement(this._db.prepare(String(sql)))
+    const text = String(sql)
+    return wrapStatement(this._db.prepare(text), text)
   }
 
   NodeSqliteDatabase.prototype.exec = function exec(sql) {
@@ -269,6 +289,13 @@ export function createNodeSqliteDatabaseClass(DatabaseSync) {
     return runner
   }
 
+  Object.defineProperty(NodeSqliteDatabase.prototype, 'supportsCustomFunctions', {
+    get() {
+      return typeof this._db.function === 'function'
+    },
+    enumerable: true,
+  })
+
   NodeSqliteDatabase.prototype.function = function registerFunction(name, optionsOrFn, maybeFn) {
     let opts = {}
     let fn = optionsOrFn
@@ -278,6 +305,12 @@ export function createNodeSqliteDatabaseClass(DatabaseSync) {
     }
     if (typeof fn !== 'function') {
       throw new TypeError('Expected function callback for db.function()')
+    }
+    if (typeof this._db.function !== 'function') {
+      throw new SqliteError(
+        'db.function is not supported by this Node.js sqlite runtime (requires Node >= 22.13 or Electron 43)',
+        'SQLITE_ERROR',
+      )
     }
     const nodeOpts = {
       deterministic: Boolean(opts.deterministic),
