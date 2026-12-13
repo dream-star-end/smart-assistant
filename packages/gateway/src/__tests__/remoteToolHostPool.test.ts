@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { computeStandbyEnvOverrides } from '../execEnv/remoteToolHost.js'
+import { RemoteToolHost, computeStandbyEnvOverrides } from '../execEnv/remoteToolHost.js'
 import {
   StandbyRemoteToolHostPool,
   buildStandbyBaseEnv,
@@ -24,6 +24,8 @@ import type { RemotePoolBinding } from '../remotePool/types.js'
 async function createMockSupervisorScript(
   dir: string,
   opts: {
+    readonly stopDelayMs?: number
+    readonly wrongLifecycle?: boolean
     readonly standbyDelayMs?: number
     readonly failStandbyBind?: boolean
   } = {},
@@ -144,6 +146,9 @@ if child.poll() is None:
     except subprocess.TimeoutExpired:
         os.killpg(child.pid, signal.SIGKILL)
         child.wait(timeout=2)
+time.sleep(${opts.stopDelayMs ?? 0} / 1000)
+if ${opts.wrongLifecycle ? 'True' : 'False'}:
+    lifecycle_id = 'unrelated-supervisor'
 proof = {'version': 1, 'lifecycleId': lifecycle_id, 'supervisorPid': os.getpid(), 'localStopped': True}
 fd = os.open(proof_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 with os.fdopen(fd, 'w') as f:
@@ -157,6 +162,38 @@ sys.exit(0)
 }
 
 describe('StandbyRemoteToolHostPool', () => {
+  it('OCV5-1264: slow supervisor exit joins one verified close without reopening tools', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'oc-late-proof-'))
+    const supervisorPath = await createMockSupervisorScript(root, { stopDelayMs: 4250 })
+    const host = new RemoteToolHost(root, '11111111-1111-4111-8111-111111111111', {
+      cwd: root, settingsPath: null, mcpConfigPath: null, disallowedTools: [],
+    }, undefined, { PATH: '/usr/bin:/bin', HOME: root }, { supervisorPath })
+    t.after(async () => {
+      await host.close().catch(() => undefined)
+      await rm(root, { recursive: true, force: true })
+    })
+    assert.equal((await host.tools()).length, 1)
+    const closing = host.close()
+    assert.equal(host.close(), closing)
+    await closing
+    assert.ok((await stat(join(root, 'stopped.json'))).isFile())
+    await assert.rejects(host.execute('Echo', {}, {
+      toolUseId: 'no-replay', turnKey: 'a'.repeat(64), nativeSessionId: 'closed',
+    }), /CLOSED/)
+  })
+
+  it('OCV5-1264: a clean exit cannot substitute for matching lifecycle proof', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'oc-wrong-proof-'))
+    const supervisorPath = await createMockSupervisorScript(root, { wrongLifecycle: true })
+    const host = new RemoteToolHost(root, '11111111-1111-4111-8111-111111111111', {
+      cwd: root, settingsPath: null, mcpConfigPath: null, disallowedTools: [],
+    }, undefined, { PATH: '/usr/bin:/bin', HOME: root }, { supervisorPath })
+    t.after(() => rm(root, { recursive: true, force: true }))
+    await host.tools()
+    await assert.rejects(host.close(), /CC5_TOOLHOST_STOP_UNKNOWN/)
+    await assert.rejects(host.close(), /CC5_TOOLHOST_STOP_UNKNOWN/)
+  })
+
   it('buildStandbyBaseEnv scrubs credentials and enforces safety invariants', () => {
     const env = buildStandbyBaseEnv(
       {

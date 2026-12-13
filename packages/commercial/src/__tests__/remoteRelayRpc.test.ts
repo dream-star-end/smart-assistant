@@ -312,6 +312,12 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     >
     assert.equal(ensureArg.allowStickyFailover, true)
     assert.equal(ensureArg.engine, 'codex')
+    assert.equal(ensureArg.preheatOnly, undefined)
+    await client.ensureLane({
+      uid: 42, containerDbId: '101', sessionKey: 'agent:main:webchat:dm:warm',
+      canonicalModel: 'gpt-6-remote', engine: 'codex', preheatOnly: true,
+    })
+    assert.equal((calls.at(-1)?.args[0] as RemoteLaneRequest).preheatOnly, true)
   })
 
   test('rejects unauthenticated requests (401), oversized bodies (413), and invalid JSON/objects (400)', async () => {

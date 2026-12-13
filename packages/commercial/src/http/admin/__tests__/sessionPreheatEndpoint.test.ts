@@ -233,6 +233,7 @@ test('POST /api/sessions/preheat preheats remote_pool lane via attached transpor
   assert.equal(json.generation, '7')
   assert.deepEqual(ensuredLanes, [
     {
+      preheatOnly: true,
       uid: 42,
       containerDbId: '901',
       sessionKey: 'agent:main:webchat:dm:web_remote_999',

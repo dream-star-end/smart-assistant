@@ -59,6 +59,20 @@ import { remotePoolBackendOf } from './types.js'
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
+// A driver capability superset says nothing about the immutable tools.json
+// provisioned for a particular generation. Only tool/permission shaping flags
+// belong here; an effort/tier change alone must still reuse the warm session.
+function toolCatalogScope(request: RemoteLaneRequest): string {
+  const caps = request.requiredCapabilities
+  return [caps?.needsSwarm, caps?.readOnly, caps?.consultTurn, caps?.hermeticNoTools]
+    .map((flag) => flag === true ? '1' : '0').join('')
+}
+
+function needsCatalogRotation(lane: ActiveLane, request: RemoteLaneRequest): boolean {
+  return !request.preheatOnly && lane.toolCatalogScope !== undefined &&
+    lane.toolCatalogScope !== toolCatalogScope(request)
+}
+
 function isPassthroughLaneError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   return (
@@ -416,6 +430,7 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
       !lane ||
       lane.container !== container ||
       lane.creationFailed ||
+      needsCatalogRotation(lane, request) ||
       lane.stopping ||
       lane.relay.stopped ||
       !lane.relay.controlServer.listening ||
@@ -481,6 +496,8 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
         : await this.ensureLaneSerializedAsync(owner, container, request, reqCapKey)
       const now = Date.now()
       resolved.lastUsedAt = now
+      if (request.preheatOnly) return resolved
+      resolved.toolCatalogScope ??= toolCatalogScope(request)
       if (this.admitReservationMs > 0) {
         resolved.admitReservationUntil = Math.max(
           resolved.admitReservationUntil,
@@ -511,6 +528,15 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
       )
       await ensurePeerSessionHandoverAsync(this.lifecycleCtx, container, request.sessionKey)
       if (owner.lane) {
+        // Do not evict a reserved/active generation on a concurrent mode
+        // switch. Refuse before placement so the caller can retry safely.
+        if (
+          (request.preheatOnly || needsCatalogRotation(owner.lane, request)) &&
+          !owner.lane.relay.stopped &&
+          this.isLaneBusyOrReserved(owner.lane)
+        ) {
+          throw new Error('REMOTE_POOL_DRAINING_RETRY_LATER')
+        }
         await stopLaneAsync(this.lifecycleCtx, owner.lane)
         owner.lane = undefined
       }

@@ -963,7 +963,11 @@ describe('OCV5-1002 P1-2: same-backend replacement local detach & host socket ve
     }
   })
 
-  it('host RemoteLaneRuntime.ensureLane reuses live lane across probed reasoningEffort changes (high -> xhigh) and fails closed on unsupported needsVision', async () => {
+  async function withCapabilityLane(run: (
+    runtime: import('../remoteLaneRuntimeEntry.js').RemoteLaneRuntimePort,
+    placedGenerations: string[],
+    AGY_MODEL: string,
+  ) => Promise<void>) {
     const baseRoot = mkdtempSync('/tmp/oc-1009-')
     const { keyringStr } = makeAuthorityKey()
     const fixedOpId = randomUUID()
@@ -1140,6 +1144,48 @@ describe('OCV5-1002 P1-2: same-backend replacement local detach & host socket ve
       await runtime.bindCreated(prepared, DOCKER_ID)
       await runtime.activate(prepared, DOCKER_ID)
 
+      await run(runtime, placedGenerations, AGY_MODEL)
+    } finally {
+      await runtime.release('92', DOCKER_ID)
+      rmSync(baseRoot, { recursive: true, force: true })
+    }
+  }
+
+  it('OCV5-1264: solo and swarm switch generations before dispatch while busy lanes stay fenced', async () => {
+    await withCapabilityLane(async (runtime, placed, canonicalModel) => {
+      const base = {
+        uid: 913, containerDbId: '92', sessionKey: SESSION_KEY, canonicalModel, engine: 'antigravity',
+      } as const
+      const swarm = { ...base, requiredCapabilities: { needsSwarm: true } }
+      const select = async (request: Parameters<typeof runtime.ensureLane>[0]) => {
+        const backend = await runtime.ensureLane(request)
+        assert.equal(backend.kind, REMOTE_DRIVER_BACKEND)
+        return backend
+      }
+      const solo = await select(base)
+      // The initial reservation must not be stolen, even by a valid mode change.
+      await assert.rejects(runtime.ensureLane(swarm), /REMOTE_POOL_DRAINING_RETRY_LATER/)
+      assert.deepEqual(placed, ['1'])
+      const owner = (runtime as unknown as {
+        chats: Map<string, { lane: import('../remotePool/laneRuntimeTypes.js').ActiveLane }>
+      }).chats.get(SESSION_KEY)!
+      owner.lane.admitReservationUntil = 0
+      owner.lane.activeControlRequests++
+      await assert.rejects(runtime.ensureLane(swarm), /REMOTE_POOL_DRAINING_RETRY_LATER/)
+      owner.lane.activeControlRequests--
+      const coordinator = await select(swarm)
+      assert.equal(coordinator.operationId, solo.operationId)
+      assert.equal(coordinator.generation, '2')
+      assert.equal((await select(swarm)).generation, '2')
+      owner.lane.admitReservationUntil = 0
+      assert.equal((await select({ ...base, preheatOnly: true })).generation, '2')
+      assert.equal((await select(base)).generation, '3')
+      assert.deepEqual(placed, ['1', '2', '3'])
+    })
+  })
+
+  it('host RemoteLaneRuntime.ensureLane reuses live lane across probed reasoningEffort changes (high -> xhigh) and fails closed on unsupported needsVision', async () => {
+    await withCapabilityLane(async (runtime, placedGenerations, AGY_MODEL) => {
       // Turn 1: high effort -> places generation 1.
       const b1 = await runtime.ensureLane({
         uid: 913,
@@ -1174,15 +1220,12 @@ describe('OCV5-1002 P1-2: same-backend replacement local detach & host socket ve
         sessionKey: SESSION_KEY,
         canonicalModel: AGY_MODEL,
         engine: 'antigravity',
-        requiredCapabilities: { reasoningEffort: 'xhigh', needsVision: true },
+        requiredCapabilities: { reasoningEffort: 'xhigh', needsSwarm: true, needsVision: true },
       })
       assert.equal(b3.kind, REMOTE_DRIVER_BACKEND)
       assert.equal(b3.generation, '2', 'unsupported needsVision must NOT reuse non-vision lane')
       assert.deepEqual(placedGenerations, ['1', '2'])
 
-      await runtime.release('92', DOCKER_ID)
-    } finally {
-      rmSync(baseRoot, { recursive: true, force: true })
-    }
+    })
   })
 })

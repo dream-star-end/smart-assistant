@@ -18,6 +18,10 @@ import {
 
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/
 const INIT_TIMEOUT_MS = 90000
+// The supervisor first reaps the leader and adopted descendants, then fsyncs
+// the proof AND its parent. Under cutover load this outlives the old 4s race.
+// Bound the caller, not the supervisor: a late exit can still prove this stop.
+const STOP_PROOF_TIMEOUT_MS = 12_000
 /** tools/list and large image/file tool results can exceed 2 MiB; match v4 line bound. */
 const MAX_LINE_BYTES = 24 * 1024 * 1024
 const CALL_TIMEOUT_MS = 11 * 60 * 1000
@@ -202,6 +206,7 @@ export class RemoteToolHost {
   private readonly cancelledIds = new Set<number>()
   private sequence = 0
   private closing = false
+  private stopSignalled = false
   private closePromise?: Promise<void>
   private readonly ready: Promise<void>
   private toolList?: Cc5HostTool[]
@@ -542,12 +547,14 @@ export class RemoteToolHost {
       }
       const child = this.child
       if (!child || !this.exited) return
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+      if (!this.stopSignalled && child.exitCode === null && child.signalCode === null) {
+        this.stopSignalled = child.kill('SIGTERM')
+      }
       let timer: ReturnType<typeof setTimeout> | undefined
       const status = await Promise.race([
         this.exited,
         new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error('CC5_TOOLHOST_STOP_UNKNOWN')), 4000)
+          timer = setTimeout(() => reject(new Error('CC5_TOOLHOST_STOP_UNKNOWN')), STOP_PROOF_TIMEOUT_MS)
         }),
       ]).finally(() => clearTimeout(timer))
       if (status.code !== 0 || status.signal) throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')

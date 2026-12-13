@@ -319,6 +319,7 @@ function assertReleaseSessionIfIdleResult(raw: unknown): ReleaseSessionIfIdleRes
 
 function buildEnsureLanePayload(request: RemoteLaneRequest): Record<string, unknown> {
   return {
+    ...(request.preheatOnly === true ? { preheatOnly: true } : {}),
     uid: request.uid,
     containerDbId: request.containerDbId,
     sessionKey: request.sessionKey,

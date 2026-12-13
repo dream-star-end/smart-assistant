@@ -930,6 +930,7 @@ test('404 / non-SSE server triggers RemoteStreamUnsupportedError and gracefully 
 
 test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change', async (t) => {
   const h = await createLiveRelayHarness(t)
+  let oldHostUnproven = false
   let hostCreateCount = 0
   let hostToolsCount = 0
 
@@ -962,7 +963,9 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
         async execute() {
           return { content: [{ type: 'text', text: 'ok' }], isError: false }
         },
-        async close() {},
+        async close() {
+          if (oldHostUnproven) throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')
+        },
       }
     },
   })
@@ -1031,6 +1034,11 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
 
   // 5. Toolset change automatically invalidates cached ToolHost & catalog on next turn
   lane.setToolsets(['core', 'shell'])
+  oldHostUnproven = true
+  await assert.rejects(lane.preheatTools({ supportsVision: true }), /CC5_TOOLHOST_STOP_UNKNOWN/)
+  assert.equal(lane.toolCatalogWarm, false)
+  assert.equal(hostCreateCount, 1, 'no replacement while old host stop is unproven')
+  oldHostUnproven = false
   const res4 = await runTurn(4, 'xhigh')
   assert.equal(res4.kind, 'settled')
   assert.equal(hostCreateCount, 2, 'toolset change must invalidate and rebuild ToolHost')

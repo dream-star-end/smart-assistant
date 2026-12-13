@@ -2460,6 +2460,7 @@ export function createRemoteLanePreheatTransport(deps: {
     }
     const laneEngine = mapRemoteBrainEngineToLaneEngine(req.engine)
     const backend = await deps.runtime.ensureLane({
+      preheatOnly: true,
       uid: uidNum,
       containerDbId,
       sessionKey,

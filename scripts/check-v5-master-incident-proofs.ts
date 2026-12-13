@@ -208,6 +208,21 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'OCV5-1254: only explicit pre-admission drain refusals can start another ensure',
     ],
   },
+  {
+    incident: 'INC-20261213-REMOTE-TOOL-HANDOFF', slug: 'inc-20261213-remote-tool-stop', db: false,
+    file: 'packages/gateway/src/__tests__/remoteToolHostPool.test.ts',
+    cases: [
+      'OCV5-1264: slow supervisor exit joins one verified close without reopening tools',
+      'OCV5-1264: a clean exit cannot substitute for matching lifecycle proof',
+    ],
+  },
+  {
+    incident: 'INC-20261213-REMOTE-TOOL-HANDOFF', slug: 'inc-20261213-remote-tool-scope', db: false,
+    file: 'packages/gateway/src/__tests__/remotePoolLaneReliability.test.ts',
+    cases: [
+      'OCV5-1264: solo and swarm switch generations before dispatch while busy lanes stay fenced',
+    ],
+  },
 ]
 
 function fail(message: string): never {
