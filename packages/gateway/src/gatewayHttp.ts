@@ -1,11 +1,9 @@
 /**
  * Gateway HTTP entry: request routing, static cache, hardened file open, session cookie/token/JWT auth, body readers
  *
- * Moved verbatim out of Gateway (server.ts) — FINDINGS §7.6, OCV5-493. The class
- * keeps one-line forwarders that call these with the instance as `this`, so behaviour, closures and
- * `this.x` reads/writes are unchanged. GatewayHttpHost lists exactly the Gateway members this code
- * touches (typed from the class itself).
+ * Gateway (server.ts) forwards with the instance as this. OCV5-493.
  */
+import { ASSISTANT_ROUTES, type AssistantRoutesIo } from './routes/assistant.js'
 import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from './routes/preAuth.js'
 import { PLATFORM_ROUTES, type PlatformRoutesIo } from './routes/platform.js'
 import { SYSTEM_ROUTES, type SystemRoutesIo } from './routes/system.js'
@@ -47,6 +45,7 @@ export interface GatewayHttpHost {
   _shuttingDown: Gateway['_shuttingDown']
   _staticCacheFreshOnDisk: Gateway['_staticCacheFreshOnDisk']
   _staticFileCache: Gateway['_staticFileCache']
+  assistantRoutesIo: AssistantRoutesIo
   agentRoutesIo: AgentRoutesIo
   appConfigRoutesIo: AppConfigRoutesIo
   checkBridgeBypass: Gateway['checkBridgeBypass']
@@ -347,6 +346,7 @@ export function _handleHttpAfterCommercial(
   if (dispatchRoutes(AGENT_ROUTES, this.agentRoutesIo, req, res, url)) return
   // Workspace API routes (changelog, feedback, search, cron, board, tasks, webhooks, wechat, Claude auth, uploads, media, file): routes/workspaceApi.ts (FINDINGS §7.5 2b).
   if (dispatchRoutes(WORKSPACE_API_ROUTES, this.workspaceApiRoutesIo, req, res, url)) return
+  if (dispatchRoutes(ASSISTANT_ROUTES, this.assistantRoutesIo, req, res, url)) return
 
   // ── API / WS 404 守卫（仅 spa 模式）────────────────────────────────────
   // 走到这里说明请求未匹配上方任何 /api/* 或 /ws/* 路由(所有已匹配路由都已 return)。

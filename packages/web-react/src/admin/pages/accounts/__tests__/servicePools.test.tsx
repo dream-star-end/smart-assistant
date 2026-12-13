@@ -72,6 +72,19 @@ const POOLS: PoolsResponse = {
         member({ service: "box", memberKind: "box_profile", id: "25:account2", label: "account2" }),
       ],
     },
+    {
+      service: "platform-gemini", accepts_api_keys: true, counts: { active: 2, cooldown: 0, disabled: 0, total: 2 },
+      members: [
+        member({ service: "platform-gemini", memberKind: "api_key", credentialType: "api_key", id: "gp1", label: "Gemini 辅助池 #1", hints: { key: "…o-Xg" } }),
+        member({ service: "platform-gemini", memberKind: "api_key", credentialType: "api_key", id: "gp2", label: "Gemini 辅助池 #2", hints: { key: "…HAwg" } }),
+      ],
+    },
+    {
+      service: "platform-openai", accepts_api_keys: true, counts: { active: 1, cooldown: 0, disabled: 0, total: 1 },
+      members: [
+        member({ service: "platform-openai", memberKind: "api_key", credentialType: "api_key", id: "op1", label: "OpenAI 辅助池 #1", hints: { key: "…j_YA" } }),
+      ],
+    },
     { service: "deepseek", accepts_api_keys: true, counts: { active: 1, cooldown: 0, disabled: 0, total: 1 }, members: [member({ service: "deepseek", memberKind: "api_key", credentialType: "api_key", id: "k2", label: "deepseek-env", hints: { key: "…1234", source: "env" } })] },
   ],
   box_claude: {
@@ -158,6 +171,14 @@ describe("服务池(合并后的一个 tab)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "停用", hidden: false }));
     await waitFor(() => expect(adminSend).toHaveBeenCalledWith("PATCH", "/antigravity-accounts/2", { status: "disabled" }));
     expect(await screen.findByTestId("pool-deepseek")).toBeTruthy();
+    const gp = within(await screen.findByTestId("pool-platform-gemini"));
+    expect(gp.getByText("Gemini 辅助池（向量/多模态）")).toBeTruthy();
+    expect(gp.getByText(/绝不参与正常会话 Agent/)).toBeTruthy();
+    expect(gp.getByText("Gemini 辅助池 #1")).toBeTruthy();
+    expect(gp.getByText("Gemini 辅助池 #2")).toBeTruthy();
+    const op = within(await screen.findByTestId("pool-platform-openai"));
+    expect(op.getByText("OpenAI 辅助池（语音/向量/审核）")).toBeTruthy();
+    expect(op.getByText("OpenAI 辅助池 #1")).toBeTruthy();
   });
 
   test("手机宽度:状态徽标、名称、类型不换行", async () => {
@@ -216,5 +237,69 @@ describe("服务池(合并后的一个 tab)", () => {
     expect(within(claude).getByText("已用 6%")).toBeTruthy();
     const grok = await section(/Grok Build 订阅账号/);
     expect(within(grok).getByText("账号未在调度中,不读取额度")).toBeTruthy();
+  });
+
+  test("Gemini 远端异常成员展示待重验/探针过期/降级/需重新登录及错误原因,不误显可调度或停用", async () => {
+    adminGet.mockImplementation((path: string) => {
+      if (path === "/accounts") return Promise.resolve({ rows: ROWS });
+      if (path === "/accounts/stats") return Promise.resolve({ total: 4, active: 4, cooldown: 0, disabled: 0, banned: 0, expired_refreshable: 0, expired_unrefreshable: 0, expiring_24h: 0, today_requests: 0, today_errors: 0 });
+      if (path === "/stats/account-pool") return Promise.resolve({ total: 0, active: 0, cooldown: 0, disabled: 0, banned: 0, avg_health: 0, today_success_rate: 1 });
+      if (path === "/pools") {
+        return Promise.resolve({
+          ...POOLS,
+          pools: POOLS.pools.map((pool) =>
+            pool.service === "gemini"
+              ? {
+                  ...pool,
+                  counts: { active: 0, cooldown: 0, disabled: 0, total: 4 },
+                  members: [
+                    member({
+                      id: "r1",
+                      label: "remote-agy-reverify",
+                      status: "degraded",
+                      hints: { readiness: "reverify", execution_ready: "false" },
+                      lastError: "REMOTE_PROBE_CORE_DIGEST_MISMATCH",
+                    }),
+                    member({
+                      id: "r2",
+                      label: "remote-agy-stale",
+                      status: "degraded",
+                      hints: { readiness: "stale", execution_ready: "false" },
+                      lastError: "REMOTE_PROBE_STALE",
+                    }),
+                    member({
+                      id: "r3",
+                      label: "remote-agy-relogin",
+                      status: "needs_relogin",
+                      hints: {},
+                      lastError: "AUTH_EXPIRED",
+                    }),
+                    member({
+                      id: "r4",
+                      label: "remote-agy-degraded",
+                      status: "degraded",
+                      hints: {},
+                      lastError: "UPSTREAM_UNAVAILABLE",
+                    }),
+                  ],
+                }
+              : pool,
+          ),
+        });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    renderPage(<ServicePoolsPage />);
+    const gemini = await screen.findByTestId("pool-gemini");
+    const g = within(gemini);
+    expect(g.queryByText("可调度", { selector: "span.rounded-full" })).toBeNull();
+    expect(g.queryByText("管理员停用")).toBeNull();
+    expect(g.getByText("待重验").className).toContain("bg-warning-soft");
+    expect(g.getByText("探针过期").className).toContain("bg-warning-soft");
+    expect(g.getByText("需重新登录").className).toContain("bg-danger-soft");
+    expect(g.getByText("降级不可用").className).toContain("bg-danger-soft");
+    expect(g.getByText("REMOTE_PROBE_CORE_DIGEST_MISMATCH")).toBeTruthy();
+    expect(g.getByText(/4 个成员 · 可调度 0/)).toBeTruthy();
+    expect(g.getByText("异常 4")).toBeTruthy();
   });
 });

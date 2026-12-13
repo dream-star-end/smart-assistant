@@ -22,6 +22,7 @@ import {
 } from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import "./swarmInlineStudio.css";
 import {
   Badge,
   Button,
@@ -111,12 +112,14 @@ function SwarmReadonlyArchiveBar({
 }) {
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/80 px-3.5 py-2.5"
+      className="oc-studio-well flex flex-wrap items-center justify-between gap-2 rounded-none border-x-0 border-b-0 px-3.5 py-2.5 sm:px-4"
       data-testid="swarm-command-bar"
       data-swarm-readonly="true"
     >
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-caption text-muted">
-        <Lock size={12} aria-hidden className="shrink-0 text-faint" />
+      <span className="inline-flex min-w-0 items-center gap-2 text-caption text-muted">
+        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-hover text-faint" aria-hidden>
+          <Lock size={11} />
+        </span>
         <span className="truncate">本次蜂群协作已结束，讨论板为只读归档</span>
       </span>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -127,7 +130,7 @@ function SwarmReadonlyArchiveBar({
             variant="ghost"
             data-testid="swarm-readonly-solo-followup-btn"
             onClick={onSwitchToSoloFollowUp}
-            className="oc-spring-press min-h-11 shrink-0 text-muted hover:text-fg sm:min-h-8"
+            className="oc-spring-press min-h-11 shrink-0 rounded-full text-muted hover:text-fg sm:min-h-8"
           >
             切回单兵继续追问
           </Button>
@@ -139,7 +142,7 @@ function SwarmReadonlyArchiveBar({
             variant="secondary"
             data-testid="swarm-readonly-followup-btn"
             onClick={onFollowUpToComposer}
-            className="oc-spring-press min-h-11 shrink-0 sm:min-h-8"
+            className="oc-swarm-studio-cta oc-spring-press min-h-11 shrink-0 rounded-full border border-border-strong bg-surface text-fg hover:bg-hover dark:bg-elevated sm:min-h-8"
           >
             <Quote size={12} aria-hidden />
             引用到主输入框继续追问
@@ -170,7 +173,8 @@ function SwarmTerminateConfirmStrip({
   return (
     <div
       data-testid="swarm-terminate-confirm"
-      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-warning-soft px-3 py-2"
+      data-tone="warning"
+      className="oc-studio-tint mb-2 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2"
     >
       <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-warning">
         <ShieldAlert size={13} aria-hidden />
@@ -183,10 +187,10 @@ function SwarmTerminateConfirmStrip({
         placeholder="可选：填写停止原因"
         aria-label="停止原因"
         data-testid="swarm-terminate-reason"
-        className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border-control/30 px-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:h-8 md:text-sm"
+        className="oc-studio-well h-9 min-w-0 flex-1 rounded-full px-3 text-base text-fg outline-none transition-colors placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15 md:h-8 md:text-sm"
       />
       <div className="flex shrink-0 items-center gap-1.5">
-        <Button type="button" size="sm" variant="ghost" disabled={killing} onClick={onCancel} className="min-h-11 sm:min-h-8">
+        <Button type="button" size="sm" variant="ghost" disabled={killing} onClick={onCancel} className="min-h-11 rounded-full sm:min-h-8">
           取消
         </Button>
         <Button
@@ -196,7 +200,7 @@ function SwarmTerminateConfirmStrip({
           disabled={killing || !canDispatch}
           data-testid="swarm-terminate-confirm-btn"
           onClick={onConfirm}
-          className="min-h-11 sm:min-h-8"
+          className="min-h-11 rounded-full sm:min-h-8"
         >
           {killing ? <Spinner size={11} /> : <OctagonX size={12} aria-hidden />}
           确认停止
@@ -327,7 +331,7 @@ export function SwarmCommandBar({
 
   return (
     <div
-      className="border-t border-border bg-surface px-3.5 py-2.5"
+      className="border-t border-border/70 bg-surface px-3.5 py-2.5 sm:px-4"
       data-testid="swarm-command-bar"
     >
       {/* 二次确认停止成员 */}
@@ -346,8 +350,8 @@ export function SwarmCommandBar({
         />
       )}
 
-      {/* 主操控输入行：768px 窄屏自然换行，lg+ 单行排布 */}
-      <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap lg:gap-2">
+      {/* Soft Studio 一体化指挥胶囊壳：768px 窄屏自然换行，lg+ 单行排布 */}
+      <div className="oc-studio-well flex flex-wrap items-center gap-1.5 rounded-xl p-1.5 transition-colors focus-within:border-accent/45 focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/15 lg:flex-nowrap lg:gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -355,7 +359,7 @@ export function SwarmCommandBar({
               aria-label="选择发送目标"
               data-testid="swarm-command-target"
               data-target-value={currentOpt?.value ?? target}
-              className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-11 min-w-11 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full px-2.5 text-caption font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9 sm:min-w-0 md:h-8"
+              className="oc-swarm-studio-cta oc-spring-press inline-flex min-h-11 min-w-11 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0 md:h-8"
             >
               <span className="truncate font-mono">@{currentOpt?.value ?? target}</span>
               <ChevronDown size={12} strokeWidth={1.85} aria-hidden className="shrink-0 text-faint" />
@@ -392,7 +396,7 @@ export function SwarmCommandBar({
           placeholder={
             canDispatch ? `向 @${target} 发送消息或指令…` : "仅在在线会话中支持发送指令"
           }
-          className="oc-field-control min-h-11 min-w-[9rem] flex-1 rounded-lg border border-border-control/30 px-3 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-50 sm:min-h-9 md:h-8 md:text-sm"
+          className="min-h-11 min-w-[9rem] flex-1 bg-transparent px-2 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint disabled:opacity-50 sm:min-h-8 md:h-8 md:text-sm"
         />
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5 lg:ml-0">
@@ -403,7 +407,7 @@ export function SwarmCommandBar({
             disabled={!canDispatch || !message.trim() || sending}
             data-testid="swarm-command-send"
             onClick={() => void handleSendSteer()}
-            className="oc-spring-press min-h-11 min-w-11 sm:min-h-9 sm:min-w-0 md:h-8"
+            className="oc-spring-press min-h-11 min-w-11 rounded-full sm:min-h-8 sm:min-w-0 md:h-8"
           >
             {sending ? <Spinner size={12} /> : <Send size={12} aria-hidden />}
             发送指令
@@ -412,7 +416,7 @@ export function SwarmCommandBar({
           {canTerminateTarget && (
             <>
               {stopRequestedMembers?.has(target.toLowerCase()) && (
-                <Badge tone="warning" size="sm" data-testid="swarm-terminate-pending-badge">
+                <Badge tone="warning" size="sm" data-testid="swarm-terminate-pending-badge" className="rounded-full">
                   请求停止中
                 </Badge>
               )}
@@ -425,7 +429,7 @@ export function SwarmCommandBar({
                 onClick={() => setConfirmKill((v) => !v)}
                 title={`停止 @${target}`}
                 className={cn(
-                  "oc-spring-press min-h-11 min-w-11 text-danger sm:min-h-9 sm:min-w-0 md:h-8",
+                  "oc-spring-press min-h-11 min-w-11 rounded-full text-danger sm:min-h-8 sm:min-w-0 md:h-8",
                   confirmKill && "ring-2 ring-ring",
                 )}
               >
@@ -597,11 +601,11 @@ export function RoundtableCommandBar({
 
   return (
     <div
-      className="border-t border-border bg-surface px-3.5 py-2.5"
+      className="border-t border-border/70 bg-surface px-3.5 py-2.5 sm:px-4"
       data-testid="roundtable-command-bar"
       data-paused={paused ? "true" : undefined}
     >
-      <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap lg:gap-2">
+      <div className="oc-studio-well flex flex-wrap items-center gap-1.5 rounded-xl p-1.5 transition-colors focus-within:border-accent/45 focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/15 lg:flex-nowrap lg:gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -609,7 +613,7 @@ export function RoundtableCommandBar({
               aria-label="选择圆桌插话对象"
               data-testid="roundtable-command-target"
               data-target-value={currentOpt?.value ?? target}
-              className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-10 min-w-10 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full px-2.5 text-caption font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0"
+              className="oc-swarm-studio-cta oc-spring-press inline-flex min-h-10 min-w-10 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0"
             >
               <span className="truncate font-mono">@{currentOpt?.value ?? target}</span>
               <ChevronDown size={12} strokeWidth={1.85} aria-hidden className="shrink-0 text-faint" />
@@ -649,7 +653,7 @@ export function RoundtableCommandBar({
                 : `向 @${target} 发起针对性追问…`
               : "仅在在线会话中支持主席插话"
           }
-          className="oc-field-control min-h-10 min-w-[9rem] flex-1 rounded-lg border border-border-control/30 px-3 text-base text-fg outline-none placeholder:text-sm placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-50 sm:min-h-8 md:text-sm"
+          className="min-h-10 min-w-[9rem] flex-1 bg-transparent px-2 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint disabled:opacity-50 sm:min-h-8 md:text-sm"
         />
 
         <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5 lg:ml-0">
@@ -660,7 +664,7 @@ export function RoundtableCommandBar({
             disabled={!canDispatch || !message.trim() || sending}
             data-testid="roundtable-command-send"
             onClick={() => void handleSendSteer()}
-            className="oc-spring-press min-h-10 sm:min-h-8"
+            className="oc-spring-press min-h-10 rounded-full sm:min-h-8"
           >
             {sending ? <Spinner size={12} /> : <Send size={12} aria-hidden />}
             <span>插话</span>
@@ -673,7 +677,7 @@ export function RoundtableCommandBar({
             title={!paused ? "当前轮次运行中，暂停后可开启下一轮" : undefined}
             data-testid="roundtable-next-round-btn"
             onClick={() => void handleNextRound()}
-            className="oc-spring-press min-h-10 sm:min-h-8"
+            className="oc-spring-press min-h-10 rounded-full sm:min-h-8"
           >
             {nextRounding ? <Spinner size={12} /> : <RotateCcw size={12} aria-hidden />}
             <span>再辩一轮</span>
@@ -685,7 +689,7 @@ export function RoundtableCommandBar({
             disabled={!canDispatch || isConcludeBusy || nextRounding}
             data-testid="roundtable-conclude-btn"
             onClick={() => void handleConclude()}
-            className="oc-spring-press min-h-10 sm:min-h-8"
+            className="oc-spring-press min-h-10 rounded-full sm:min-h-8"
           >
             {isConcludeBusy ? <Spinner size={12} /> : <CheckCircle2 size={12} aria-hidden />}
             <span>{isConcludeBusy ? "结案中…" : "拍板结案"}</span>

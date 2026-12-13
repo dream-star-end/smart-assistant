@@ -464,7 +464,7 @@ async function expandConsultCard(page) {
 
 async function waitForConsultAdvice(page, inbounds) {
   await ensureConsultProcessOpen(page);
-  await consultCardToggle(page).waitFor({ timeout: 15_000 });
+  await consultCardToggle(page).first().waitFor({ timeout: 15_000 });
   await expandConsultCard(page);
   try {
     await page.getByText(ADVICE).waitFor({ timeout: 10_000 });
@@ -513,7 +513,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     try {
       await a.page.getByTestId("message-text").waitFor({ timeout: 15_000 });
       await ensureConsultProcessOpen(a.page);
-      await consultCardToggle(a.page).waitFor({ timeout: 15_000 });
+      await consultCardToggle(a.page).first().waitFor({ timeout: 15_000 });
     } catch (err) {
       throw new Error(`${err.message}\n${await dumpPage(a.page, inbounds, "wait-card")}`);
     }

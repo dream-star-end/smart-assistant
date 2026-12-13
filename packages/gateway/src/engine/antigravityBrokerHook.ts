@@ -7,9 +7,7 @@
  * with live loopback HTTP evaluation at `/internal/v3/tool-broker/hook-evaluate`
  * (ActionPolicy + readOnly/hermetic + 55s blocking-then-detached approval).
  *
- * Architecture invariants:
- * - L2 `gateway-engines`: imports ONLY L0 `@openclaude/protocol/exec-env` and sibling
- *   `./antigravityReadOnlyGuard.js` (ZERO L3 `gateway-runtime` imports!).
+ * L2 gateway-engines: L3 policy projections registered downward, never imported.
  * - Zero `process.env`, zero `node:http`/`fetch`, zero `syncIo`, zero `emptyCatch`,
  *   zero `typeEscape`. Atomic 0400 writes delegate to `atomicWriteVerifiedMode400`.
  */
@@ -88,6 +86,8 @@ export interface AntigravityBrokerHookArtifacts {
   readonly timeoutSec: number
 }
 
+let assistantProjection: ((key: string) => string | undefined) | undefined
+export function registerAssistantGuardProjection(provider: typeof assistantProjection) { assistantProjection = provider }
 let activeBrokerHookProvider: AntigravityBrokerHookProvider | null = null
 
 /** Register container ToolBroker hook provider (L3 -> L2 downward registration). */
@@ -602,7 +602,7 @@ export function installAntigravityBrokerHook(opts: {
   }
 }
 
-export function installAntigravityHermeticGuard(opts: {
+export function installAntigravityHermeticGuard(opts: { readonly assistantScript?: string
   readonly launchHome: string
   readonly configDir: string
   readonly pythonBinCandidates?: readonly string[]
@@ -611,7 +611,7 @@ export function installAntigravityHermeticGuard(opts: {
   const guardScriptPath = join(opts.launchHome, ANTIGRAVITY_HERMETIC_GUARD_SCRIPT_NAME)
   const guardScriptSha256 = atomicWriteVerifiedMode400(
     guardScriptPath,
-    ANTIGRAVITY_HERMETIC_OFFLINE_HOOK_PY,
+    opts.assistantScript ?? ANTIGRAVITY_HERMETIC_OFFLINE_HOOK_PY,
   )
   const hooksConfig = buildAntigravityBrokerHooksConfig(pythonBin, guardScriptPath, 5)
   const hooksConfigPath = join(opts.configDir, 'hooks.json')
@@ -750,9 +750,10 @@ export function projectAntigravityTurnHooks(opts: {
 
   if (binding) return projectBoundAntigravityBrokerHook(opts, mode, binding)
 
-  if (opts.hermeticNoTools) {
+  const assistant = assistantProjection?.(opts.sessionKey)
+  if (opts.hermeticNoTools || assistant) {
     return {
-      readOnlyGuard: installAntigravityHermeticGuard({
+      readOnlyGuard: installAntigravityHermeticGuard({ assistantScript: mode === 'normal' && !hasEnforcedSwarmPlaybookReadOnly(opts.swarmPlaybookPolicy) ? assistant : undefined,
         launchHome: opts.launchHome,
         configDir: opts.configDir,
       }),

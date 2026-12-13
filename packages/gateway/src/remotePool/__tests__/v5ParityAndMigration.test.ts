@@ -579,6 +579,56 @@ test('RemoteObservationGate aligns schema-filtered args (strips CLI toolSummary)
   assert.equal(gateLegacy.isFenced, true)
 })
 
+test('RemoteObservationGate records disallowedItem itemType and itemReason in fenceDetail and onFence while preserving REMOTE_DISALLOWED_ITEM code', () => {
+  const binding = makeBinding()
+  const fences: Array<{ reason: string; itemType?: string; itemReason?: string }> = []
+  const gate = new RemoteObservationGate(
+    {
+      operationId: binding.operationId,
+      generation: binding.generation,
+      profileId: binding.profileId,
+      authEpoch: binding.authEpoch,
+    },
+    new Set(['Bash']),
+    (reason, detail) => {
+      fences.push({ reason, itemType: detail?.itemType, itemReason: detail?.itemReason })
+    },
+  )
+  gate.beginTurn()
+  assert.throws(
+    () =>
+      gate.ingestSecurityEvent({
+        protocolVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
+        operationId: binding.operationId,
+        generation: binding.generation,
+        profileId: binding.profileId,
+        authEpoch: binding.authEpoch,
+        authorityTurnId: 'a'.repeat(32),
+        nativeSessionId: 'agy-sess-disallowed',
+        seq: 1,
+        rawFrameRef: { channel: 'native', frameSeq: 1, sha256: HEX64_A },
+        driverId: binding.driverId,
+        driverVersion: binding.driverVersion,
+        payload: {
+          kind: 'disallowedItem',
+          reason: 'non_ocbridge_tool_call',
+          itemType: 'swarm',
+        },
+      }),
+    /^Error: REMOTE_DISALLOWED_ITEM$/,
+  )
+  assert.equal(gate.isFenced, true)
+  assert.equal(gate.fenceCode, 'REMOTE_DISALLOWED_ITEM')
+  assert.deepEqual(gate.fenceDetail, {
+    reason: 'REMOTE_DISALLOWED_ITEM',
+    itemType: 'swarm',
+    itemReason: 'non_ocbridge_tool_call',
+  })
+  assert.deepEqual(fences, [
+    { reason: 'REMOTE_DISALLOWED_ITEM', itemType: 'swarm', itemReason: 'non_ocbridge_tool_call' },
+  ])
+})
+
 // ---------------------------------------------------------------------------
 // 4. containerLane.ts brokerTransport + serviceTier + multimodal + Gate #2 R11
 // ---------------------------------------------------------------------------

@@ -2,6 +2,8 @@ import { useEffect, type ComponentProps, type ComponentType } from "react";
 import type { CursorContextTier, MessageReplyQuote, RoundtableHandoffPayload, ServiceTier } from "@openclaude/protocol/browser";
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
+import type { AssistantSession } from "../../hooks/useAssistantSession";
+import { AssistantEmptyState } from "./AssistantEmptyState";
 import { ChatHeader } from "../ChatHeader";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import type { ChatError, ErrorBanner } from "../ErrorBanner";
@@ -84,6 +86,8 @@ export type AppChatLazyViews = {
 };
 
 export type AppChatViewportProps = {
+  assistant: AssistantSession;
+  assistantRefreshTrigger?: number;
   views: AppChatLazyViews;
   demo: boolean;
   auth: AuthSession | null;
@@ -275,6 +279,9 @@ function AppChatTimeline(
     );
   }
   if (props.showEmpty || historySurface === "empty") {
+    if (props.assistant.enabled) {
+      return <AssistantEmptyState disabled={!props.assistant.ready || props.sending || !!props.queuedOutgoing.length} onSend={props.guardAndSend} />;
+    }
     return (
       <LazyBoundary fallback={<div className="min-h-[76px] sm:h-[68px] sm:min-h-[68px]" />}>
         <EmptyStateLazy
@@ -336,6 +343,7 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
     <>
       <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
       <ChatHeader
+        assistant={demo ? undefined : { session: props.assistant, auth: props.auth, refreshTrigger: props.assistantRefreshTrigger }}
         sessionTitle={activeSess?.title}
         projectBreadcrumb={null}
         models={props.models}
@@ -390,7 +398,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
           <views.IdentityRecoveryNotice onRetry={props.retryBoot} />
         </LazyBoundary>
       )}
-      {!demo && repo.showBanner && repo.selection?.selected && (
+      {!props.assistant.enabled && !demo && repo.showBanner && repo.selection?.selected && (
         <views.RepoStatusBanner
           selection={repo.selection}
           progressPct={repo.progressPct}
@@ -446,7 +454,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
           />
         </div>
         <AppChatComposerSection {...props} onOpenTopUp={onOpenTopUp} />
-        {isCenteredEmpty && (
+        {isCenteredEmpty && !props.assistant.enabled && (
           <div className="hidden shrink-0 sm:block">
             <LazyBoundary fallback={<div className="h-9 pt-1" />}>
               <NewSessionStartersLazy

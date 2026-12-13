@@ -14,8 +14,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { REMOTE_SWARM_TOOLS, SKILL_PROPOSE_TOOL, TOOLS } from '../toolDefs.js'
+import { ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES } from '@openclaude/protocol'
+import { ASSISTANT_MCP_TOOLS, REMOTE_SWARM_TOOLS, SKILL_PROPOSE_TOOL, TOOLS } from '../toolDefs.js'
 import {
+  MEMORY_MCP_ASSISTANT_TOOL_NAMES,
   MEMORY_MCP_REMOTE_SWARM_TOOL_NAMES,
   MEMORY_MCP_TOOL_NAMES,
   MEMORY_MCP_TRAIN_ONLY_TOOL_NAMES,
@@ -66,8 +68,33 @@ describe('TOOLS ↔ toolNames.ts 锁步', () => {
     }
   })
 
+  it('ASSISTANT_MCP_TOOLS 与 MEMORY_MCP_ASSISTANT_TOOL_NAMES / protocol 锁步且不混入常规集', () => {
+    assert.deepEqual([...MEMORY_MCP_ASSISTANT_TOOL_NAMES], [...ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES])
+    assert.deepEqual(
+      ASSISTANT_MCP_TOOLS.map((t) => t.name),
+      [...MEMORY_MCP_ASSISTANT_TOOL_NAMES],
+    )
+    assert.equal(new Set(ASSISTANT_MCP_TOOLS.map((t) => t.name)).size, ASSISTANT_MCP_TOOLS.length)
+    for (const n of MEMORY_MCP_ASSISTANT_TOOL_NAMES) {
+      assert.ok(
+        !MEMORY_MCP_TOOL_NAMES.includes(n as (typeof MEMORY_MCP_TOOL_NAMES)[number]),
+        `${n} 不应同时出现在常规工具集`,
+      )
+    }
+
+    const dispatchTool = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_dispatch_async')!
+    assert.match(dispatchTool.description, /<2s/)
+    assert.match(dispatchTool.description, /严禁替 Worker 写长篇技术方案/)
+    assert.deepEqual(dispatchTool.inputSchema.required, ['goal'])
+
+    const archiveTool = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_session_archive')!
+    assert.match(archiveTool.description, /不物理删除/)
+    assert.deepEqual(archiveTool.inputSchema.required, ['sessionId'])
+    assert.equal((archiveTool.inputSchema.properties as Record<string, any>).archived?.type, 'boolean')
+  })
+
   it('每个工具定义结构完整(name 为字符串 + 带 inputSchema)', () => {
-    for (const t of [...TOOLS, SKILL_PROPOSE_TOOL, ...REMOTE_SWARM_TOOLS]) {
+    for (const t of [...TOOLS, SKILL_PROPOSE_TOOL, ...REMOTE_SWARM_TOOLS, ...ASSISTANT_MCP_TOOLS]) {
       assert.equal(typeof t.name, 'string')
       assert.ok(t.name.length > 0)
       assert.ok(t.inputSchema, `${t.name} 缺 inputSchema`)

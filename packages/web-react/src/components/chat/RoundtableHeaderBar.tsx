@@ -1,14 +1,14 @@
 /**
- * RoundtableHeaderBar — 去中心化圆桌抽屉顶栏（OCV5-1113 / OCV5-1128 · Clarvy Atelier）。
+ * RoundtableHeaderBar — Soft Studio 去中心化圆桌抽屉顶栏（OCV5-1113 / OCV5-1128）。
  *
- * 呈现议题标题、6 态阶段进度条（摸排组局 / 独立盲投 / 交锋辩论 / Carbon 裁判 / 待你拍板 / 已决议）、
- * 周期与轮次徽章（如 `会前摸排` / `周期 1 · 第 2/9 轮`）、累计费用与 Carbon 裁决提示。
+ * 呈现柔光微渐变顶区、议题标题、轻盈信息胶囊、6 态柔光胶囊进度轨、
+ * 累计费用与编辑式 Carbon 裁判引用条。
  */
 import * as RD from "@radix-ui/react-dialog";
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { AlertTriangle, OctagonX, Scale, Search, X } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { Badge, Button, IconButton, Spinner, StatusPill } from "../ui";
+import { Badge, Button, IconButton, Spinner } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
@@ -49,6 +49,11 @@ export function RoundtableHeaderBar({
 }: RoundtableHeaderBarProps) {
   const meta = snapshot.roundtable;
   const stageInfo = roundtableStageMeta(meta?.stage);
+  const topTone: "accent" | "success" | "warning" = stageInfo.isConcluded
+    ? "success"
+    : stageInfo.isPaused
+      ? "warning"
+      : "accent";
   const isPlanning = meta?.stage === "planning";
   const plannerModelLabel = humanizeSwarmModel(meta?.plannerModel);
   const verdict = roundtableVerdictMeta(meta?.lastVerdict);
@@ -75,13 +80,15 @@ export function RoundtableHeaderBar({
   return (
     <div
       data-testid="roundtable-header-bar"
-      className="border-b border-border/80 bg-surface px-3.5 py-2.5 sm:px-4 sm:py-3"
+      data-tone={topTone}
+      className="oc-swarm-studio-top border-b border-border/75 px-3.5 py-3 sm:px-5 sm:py-3.5"
     >
-      <div className="flex items-start gap-2.5">
+      <div className="flex items-start gap-3">
         <span
           data-testid="roundtable-drawer-icon"
+          data-tone={topTone}
           className={cn(
-            "oc-icon-badge mt-0.5 size-7 shrink-0 rounded-xl sm:size-8",
+            "oc-icon-badge oc-swarm-studio-orb mt-0.5 size-8 shrink-0 rounded-xl sm:size-9",
             stageInfo.isConcluded
               ? "oc-icon-badge-success"
               : stageInfo.isPaused
@@ -89,7 +96,7 @@ export function RoundtableHeaderBar({
                 : "oc-icon-badge-accent",
           )}
         >
-          <SolarIcon name="team" size={16} tone="inherit" />
+          <SolarIcon name="team" size={17} tone="inherit" />
         </span>
 
         <div className="min-w-0 flex-1">
@@ -97,12 +104,12 @@ export function RoundtableHeaderBar({
             <RD.Title className="min-w-0 truncate text-section font-semibold tracking-[-0.015em] text-fg sm:text-title">
               {topicTitle}
             </RD.Title>
-            <Badge tone={stageInfo.tone} className="shrink-0" data-testid="roundtable-stage-badge">
+            <Badge tone={stageInfo.tone} className="shrink-0 rounded-full" data-testid="roundtable-stage-badge">
               {stageInfo.label}
             </Badge>
             <span
               data-testid="roundtable-cycle-round-badge"
-              className="inline-flex shrink-0 items-center rounded-full border border-border bg-bg px-2 py-0.5 font-mono text-micro font-medium text-muted tabular-nums"
+              className="oc-studio-well inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-micro font-medium text-muted tabular-nums"
             >
               {isPlanning || currentRound === 0
                 ? "会前摸排"
@@ -111,9 +118,13 @@ export function RoundtableHeaderBar({
             {active && isPlanning ? (
               <span
                 data-testid="roundtable-header-progress-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/75 px-2 py-0.5 text-micro font-medium text-accent"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-micro font-medium text-accent"
               >
-                <StatusPill tone="running" decorative className="animate-pulse" />
+                <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5" aria-hidden>
+                  <span />
+                  <span />
+                  <span />
+                </span>
                 <span>
                   {plannerModelLabel ? `主模型摸排中 · ${plannerModelLabel}` : "主模型摸排组局中"}
                 </span>
@@ -121,12 +132,18 @@ export function RoundtableHeaderBar({
             ) : active && liveMembers.length > 0 && failedMembers.length < liveMembers.length ? (
               <span
                 data-testid="roundtable-header-progress-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg px-2 py-0.5 font-mono text-micro text-muted tabular-nums"
+                className="oc-studio-well inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-micro text-muted tabular-nums"
               >
                 {workingCount > 0 ? (
                   <>
-                    <StatusPill tone="running" decorative className="animate-pulse" />
-                    <span>思考中 {workingCount}/{liveMembers.length}</span>
+                    <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5 text-accent" aria-hidden>
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span className="font-medium text-fg/85">
+                      思考中 {workingCount}/{liveMembers.length}
+                    </span>
                   </>
                 ) : (
                   <span>本轮已发言 {spokenCount}/{liveMembers.length}</span>
@@ -150,7 +167,7 @@ export function RoundtableHeaderBar({
             {costLabel && (
               <span
                 data-testid="roundtable-cost-badge"
-                className="inline-flex shrink-0 items-center rounded-full border border-border/80 bg-bg px-2 py-0.5 font-mono text-micro text-muted tabular-nums"
+                className="oc-studio-well inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-micro text-muted tabular-nums"
                 title="本次圆桌累计模型费用估算"
               >
                 {costLabel}
@@ -175,45 +192,53 @@ export function RoundtableHeaderBar({
             )}
           </div>
 
-          {/* 6-stage progress stepper */}
+          {/* 6-stage Soft Studio capsule progress stepper */}
           <div
             data-testid="roundtable-stage-stepper"
             aria-label="圆桌讨论阶段进度"
-            className="mt-2 flex flex-wrap items-center gap-1"
+            className="mt-2.5 flex flex-wrap items-center gap-1"
           >
             {ROUNDTABLE_STAGE_STEPS.map((step, idx) => {
               const isCurrent = step.stage === stageInfo.stage;
               const isDone = idx < stageInfo.index;
+              const stepTone =
+                step.stage === "concluded"
+                  ? "success"
+                  : step.stage === "paused_for_user"
+                    ? "warning"
+                    : "accent";
               return (
                 <div key={step.stage} className="flex items-center gap-1">
                   <span
                     data-stage={step.stage}
                     data-active={isCurrent ? "true" : undefined}
+                    data-done={isDone ? "true" : undefined}
+                    data-tone={isCurrent ? stepTone : undefined}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-micro transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-micro transition-colors",
                       isCurrent
-                        ? step.stage === "concluded"
-                          ? "border-success/35 bg-success-soft font-semibold text-success"
-                          : step.stage === "paused_for_user"
-                            ? "border-warning/35 bg-warning-soft font-semibold text-warning"
-                            : "border-accent/35 bg-accent-soft font-semibold text-accent"
+                        ? cn(
+                            "oc-studio-tint font-semibold shadow-soft",
+                            stepTone === "success"
+                              ? "text-success"
+                              : stepTone === "warning"
+                                ? "text-warning"
+                                : "text-accent",
+                          )
                         : isDone
-                          ? "border-border-strong/70 bg-hover/80 text-fg/80"
-                          : "border-border/60 bg-bg/50 text-faint",
+                          ? "border border-border-strong/70 bg-hover/80 text-muted"
+                          : "oc-studio-well text-faint",
                     )}
                   >
                     <span
                       aria-hidden
+                      data-tone={isCurrent ? stepTone : undefined}
                       className={cn(
-                        "size-1.5 rounded-full",
+                        "inline-block size-1.5 shrink-0 rounded-full",
                         isCurrent
-                          ? step.stage === "concluded"
-                            ? "bg-success"
-                            : step.stage === "paused_for_user"
-                              ? "bg-warning"
-                              : "bg-accent"
+                          ? "oc-swarm-live-dot"
                           : isDone
-                            ? "bg-fg/55"
+                            ? "bg-fg/45"
                             : "bg-border-strong",
                       )}
                     />
@@ -221,7 +246,13 @@ export function RoundtableHeaderBar({
                     <span className="sm:hidden">{step.shortLabel}</span>
                   </span>
                   {idx < ROUNDTABLE_STAGE_STEPS.length - 1 && (
-                    <span aria-hidden className="h-px w-2 bg-border-strong/60 sm:w-3" />
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "h-px w-2 shrink-0 sm:w-3",
+                        isDone ? "bg-fg/25" : "bg-border-strong/60",
+                      )}
+                    />
                   )}
                 </div>
               );
@@ -230,7 +261,7 @@ export function RoundtableHeaderBar({
         </div>
 
         {/* Right controls: abort + search + close */}
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {active && onStopSwarm && (
             <Button
               type="button"
@@ -241,7 +272,7 @@ export function RoundtableHeaderBar({
               aria-label="暂停圆桌讨论"
               title="暂停圆桌讨论并保留当前白板"
               className={cn(
-                "oc-spring-press min-h-11 min-w-11 shrink-0 text-danger sm:min-h-8 sm:min-w-0",
+                "oc-spring-press min-h-11 min-w-11 shrink-0 rounded-full text-danger sm:min-h-8 sm:min-w-0",
                 confirmAbort && "ring-2 ring-ring",
               )}
             >
@@ -261,7 +292,7 @@ export function RoundtableHeaderBar({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="搜索发言、@席位或 #序号"
               aria-label="搜索圆桌讨论"
-              className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-sm placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
+              className="oc-field-control oc-studio-well h-8 w-full rounded-full pl-8 pr-3 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15 md:text-meta"
             />
           </div>
           <IconButton
@@ -269,7 +300,7 @@ export function RoundtableHeaderBar({
             aria-label="搜索讨论"
             aria-expanded={mobileSearchOpen}
             data-testid="swarm-mobile-search-toggle"
-            shape="square"
+            shape="round"
             className={cn(
               "oc-spring-press min-h-11 min-w-11 shrink-0 sm:hidden",
               (mobileSearchOpen || Boolean(trimmedSearch)) && "bg-accent-soft text-accent",
@@ -280,7 +311,7 @@ export function RoundtableHeaderBar({
           <IconButton
             onClick={onClose}
             aria-label="关闭圆桌看板"
-            shape="square"
+            shape="round"
             className="oc-spring-press min-h-11 min-w-11 shrink-0 sm:size-8 sm:min-h-0 sm:min-w-0"
           >
             <X size={16} strokeWidth={1.75} />
@@ -288,14 +319,26 @@ export function RoundtableHeaderBar({
         </div>
       </div>
 
-      {/* Carbon Judge verdict / reason strip */}
+      {/* Carbon Judge editorial quote strip */}
       {(verdict || meta?.lastJudgeReason) && (
         <div
           data-testid="roundtable-judge-hint"
-          className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-bg/70 px-3 py-1.5 text-caption"
+          data-tone={verdict?.tone ?? "accent"}
+          data-edge="left"
+          className="oc-studio-tint mt-2.5 flex flex-wrap items-center gap-2 rounded-lg px-3 py-1.5 text-caption"
         >
-          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-fg">
-            <Scale size={12} aria-hidden className="text-accent" />
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-fg">
+            <Scale
+              size={12}
+              aria-hidden
+              className={cn(
+                verdict?.tone === "success"
+                  ? "text-success"
+                  : verdict?.tone === "warning"
+                    ? "text-warning"
+                    : "text-accent",
+              )}
+            />
             <span>{verdict?.label ?? "Carbon 裁判提示"}</span>
           </span>
           {meta?.lastJudgeReason && (

@@ -105,6 +105,7 @@ const toggleByKey = <T,>(prev: T[], item: T, keyOf: (x: T) => string): T[] => {
 };
 
 export type ComposerProps = {
+  assistantMode?: boolean;
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
   onSend: (
     text: string,
@@ -186,12 +187,13 @@ export function Composer(props: ComposerProps) {
     onSelectExpertTeam, onOpenExperts, onOpenPluginAuth, onInputFocus, onInputFirstChar,
   } = props;
 
+  const assistantMode = props.assistantMode === true;
   const toast = useToast();
   const { annotate, annotateUnavailableReason } = useImageEditActions();
   const contextAuth = useOptionalAuth();
   const effectiveAuth = auth ?? contextAuth;
   const [internalWebsiteMode, setInternalWebsiteMode] = useState(false);
-  const effectiveWebsiteMode = websiteMode ?? internalWebsiteMode;
+  const effectiveWebsiteMode = !assistantMode && (websiteMode ?? internalWebsiteMode);
   const handleToggleWebsiteMode = useCallback(() => {
     if (onToggleWebsiteMode) onToggleWebsiteMode();
     else setInternalWebsiteMode((v) => !v);
@@ -201,13 +203,14 @@ export function Composer(props: ComposerProps) {
   const [mountedPlugins, setMountedPlugins] = useState<ComposerActivePluginSummary[]>([]);
   const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>([]);
   const [mountedLibraryFiles, setMountedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
-  const [roundtableHandoff, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(null);
+  const [handoffDraft, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(null);
+  const roundtableHandoff = assistantMode ? null : handoffDraft;
   const skillNames = useMemo(() => new Set(mountedSkills.map((s) => s.name)), [mountedSkills]);
   const pluginIds = useMemo(() => new Set(mountedPlugins.map((p) => p.id)), [mountedPlugins]);
   const taskIds = useMemo(() => new Set(mountedTasks.map((t) => t.id)), [mountedTasks]);
   const libraryIds = useMemo(() => new Set(mountedLibraryFiles.map((f) => f.id)), [mountedLibraryFiles]);
-  const hasMountedContext =
-    mountedSkills.length > 0 || mountedPlugins.length > 0 || mountedTasks.length > 0 || mountedLibraryFiles.length > 0;
+  const hasMountedContext = !assistantMode && (
+    mountedSkills.length > 0 || mountedPlugins.length > 0 || mountedTasks.length > 0 || mountedLibraryFiles.length > 0);
   const toggleSkill = useCallback((s: ComposerSkillRef) => setMountedSkills((p) => toggleByKey(p, s, (x) => x.name)), []);
   const addSkill = useCallback((s: ComposerSkillRef) => {
     setMountedSkills((p) =>
@@ -246,7 +249,7 @@ export function Composer(props: ComposerProps) {
       window.matchMedia("(pointer: coarse)").matches,
   );
   const ref = useRef<HTMLTextAreaElement>(null);
-  const canGoal = !!onSetGoal && !!onGoalAction;
+  const canGoal = !assistantMode && !!onSetGoal && !!onGoalAction;
   const [plusOpen, setPlusOpen] = useState(false);
 
   const att = useComposerAttachments(draftKey, disabled, onUpload);
@@ -340,7 +343,7 @@ export function Composer(props: ComposerProps) {
     setPredDismissed, setPredDeletedTo, predGhostRest, predSendable, onPredShown, acceptPred,
   ] = pred;
   const slash = useComposerSlashMenu(
-    value, disabled, effectiveAuth, canGoal, Boolean(swarmSupported),
+    value, disabled || assistantMode, effectiveAuth, canGoal, Boolean(swarmSupported),
     Boolean(onQuickAskCommand), Boolean(onCompactCommand), Boolean(onOpenContextHealth),
     ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot),
   );
@@ -400,7 +403,7 @@ export function Composer(props: ComposerProps) {
     const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
     if (!typed && !sendPrediction) return;
     const rawText = typed ? value.trim() : (predSendable ?? "").trim();
-    const slashRan = tryRunLocalComposerSlashCommand({
+    const slashRan = !assistantMode && tryRunLocalComposerSlashCommand({
       typed, text: rawText, hasAttachments: attachments.length > 0, draftKey,
       clearInput: () => setValue(""),
       onAttachmentBlocked: () => toast("快问小窗暂不支持携带附件，请先移除附件", "info"),
@@ -411,7 +414,7 @@ export function Composer(props: ComposerProps) {
     const resolved = resolveGoalSubmitInput(canGoal, visibleGoal, goalDraftActive, typed, rawText, ref, toast);
     if (!resolved[0]) return;
     const [, isGoalSubmit, effectiveRawText] = resolved;
-    const ctxLines = buildComposerContextLines(effectiveWebsiteMode, mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles);
+    const ctxLines = assistantMode ? [] : buildComposerContextLines(effectiveWebsiteMode, mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles);
     const text = ctxLines.length === 0 ? effectiveRawText : effectiveRawText ? `${ctxLines.join("\n")}\n\n${effectiveRawText}` : ctxLines.join("\n");
     const snapshot = latestSubmitRef.current;
     submittingKeysRef.current.add(submitOwnerKey);
@@ -542,7 +545,7 @@ export function Composer(props: ComposerProps) {
     if (trayHiddenCount === 0 && trayExpanded) setTrayExpanded(false);
   }, [trayHiddenCount, trayExpanded]);
 
-  const plusSlot = (
+  const plusSlot = assistantMode ? null : (
     <ComposerPlusMenu
       open={plusOpen}
       onOpenChange={setPlusOpen}

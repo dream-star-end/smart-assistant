@@ -140,6 +140,19 @@ test('isConcurrentReadOnlyToolCall and cc5ToolNamingNotice classify read-only, s
   const notice = cc5ToolNamingNotice(catalog, '/tmp')
   assert.match(notice, /mcp__openclaude-memory__oc_bash/)
   assert.match(notice, /job_id/)
+  assert.doesNotMatch(notice, /For Swarm coordination/)
+
+  const swarmCatalog = compileCc5ToolCatalog([
+    { name: 'Bash', description: 'Run shell', inputSchema: { type: 'object' } },
+    { name: 'mcp__openclaude-memory__swarm', description: 'Manage swarm', inputSchema: { type: 'object' } },
+    { name: 'mcp__openclaude-memory__post_message', description: 'Post board', inputSchema: { type: 'object' } },
+    { name: 'mcp__openclaude-memory__read_board', description: 'Read board', inputSchema: { type: 'object' } },
+    { name: 'mcp__openclaude-memory__swarm_wait', description: 'Wait swarm', inputSchema: { type: 'object' } },
+  ])
+  const swarmNotice = cc5ToolNamingNotice(swarmCatalog, '/tmp')
+  assert.match(swarmNotice, /For Swarm coordination/)
+  assert.match(swarmNotice, /swarm → mcp__ocbridge__mcp__openclaude-memory__swarm/)
+  assert.match(swarmNotice, /NEVER call built-in\/native "swarm"/)
 })
 
 test('RemoteToolScheduler bypasses head-of-line blocking for read-only tools, serializes mutating FIFO, and tracks queue/exec timing & cancellation', async () => {

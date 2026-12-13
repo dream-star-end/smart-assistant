@@ -25,7 +25,7 @@ import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import type { RemoteLaneToolBroker, SelfhostRemoteLaneBrokerBinding } from './containerLaneBroker.js'
-import { RemoteObservationGate } from './observationGate.js'
+import { RemoteObservationGate, type RemoteObservationFenceDetail } from './observationGate.js'
 import {
   assertGenerationAdvanceDetachScope,
   assertSameBackendReplacementDetachScope,
@@ -214,7 +214,7 @@ export class RemoteContainerLane {
         authEpoch: binding.authEpoch,
       },
       this.allowedAliases,
-      (reason) => this.fence(reason),
+      (reason, detail) => this.fence(reason, detail),
       { ...laneOptions.observationOptions, toolInputSchemas: this.toolInputSchemas },
     )
   }
@@ -357,13 +357,17 @@ export class RemoteContainerLane {
     }
   }
 
-  private fence(reason: string | Error): void {
+  private fence(reason: string | Error, detail?: RemoteObservationFenceDetail): void {
     if (this.failure) return
     const err = reason instanceof Error ? reason : new Error(reason)
+    const effectiveDetail =
+      detail ?? (this.observation.fenceCode === err.message ? this.observation.fenceDetail : undefined)
     log.warn('remote-driver-v4 container lane fenced', {
       sessionKey: this.opts.sessionKey,
       driverId: this.binding.driverId,
       reason: err.message,
+      ...(effectiveDetail?.itemType ? { disallowedItemType: effectiveDetail.itemType } : {}),
+      ...(effectiveDetail?.itemReason ? { disallowedItemReason: effectiveDetail.itemReason } : {}),
     })
     this.failure = err
     this.activeTurn?.abort.abort(this.failure)

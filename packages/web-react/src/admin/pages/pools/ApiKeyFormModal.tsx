@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Button, Input, Modal, Spinner, useToast } from "../../../components/ui";
 import { Select } from "../../../components/ui/Select";
 import { adminSend, apiErrorMessage } from "../../lib/adminApi";
-import { serviceLabel } from "./types";
+import { serviceDescription, serviceLabel } from "./types";
 
 function Field({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -81,7 +81,7 @@ export function ApiKeyFormModal({
         <div className="oc-callout oc-callout-info rounded-xl px-3.5 py-2.5 text-caption leading-relaxed text-muted">
           API key 提交后以密文入库并立即参与该服务池调度；明文仅传输一次，后续列表仅展示末 4 位。
         </div>
-        <Field label="服务池">
+        <Field label="服务池" hint={serviceDescription(service) ?? undefined}>
           <Select
             aria-label="服务池"
             value={service}

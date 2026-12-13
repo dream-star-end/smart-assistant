@@ -41,6 +41,7 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
+import { clipOneLine, commandOp, displayDomain, ocCommandSummary } from "./ocCommandSummary";
 import { createElement } from "react";
 import { agentDisplayName } from "../chat/agentNames";
 import { searchExtraToolsQuery } from "../../lib/chat/extraTool";
@@ -282,6 +283,14 @@ const MCP_OP_META: Record<string, ToolMeta> = {
   "openclaude-memory:list_reminders": { icon: Clock, label: "定时任务列表" },
   "openclaude-memory:update_reminder": { icon: Clock, label: "修改定时任务" },
   "openclaude-memory:delete_reminder": { icon: Clock, label: "删除定时任务" },
+  "openclaude-memory:assistant_dispatch_async": { icon: Send, label: "安排后台任务" },
+  "openclaude-memory:assistant_worker_status": { icon: Clock, label: "查看任务进展" },
+  "openclaude-memory:assistant_worker_cancel": { icon: XCircle, label: "停止后台任务" },
+  "openclaude-memory:assistant_session_list": { icon: ListChecks, label: "查找对话" },
+  "openclaude-memory:assistant_session_peek": { icon: Eye, label: "查看对话内容" },
+  "openclaude-memory:assistant_session_create": { icon: FilePlus, label: "新建对话" },
+  "openclaude-memory:assistant_session_send_async": { icon: Send, label: "发送消息" },
+  "openclaude-memory:assistant_session_archive": { icon: Archive, label: "归档对话" },
   "openclaude-memory:delegate_task": { icon: AtelierAgentIcon, label: "委托子任务" },
   "openclaude-memory:delegate_tasks": { icon: Users, label: "并行委派" },
   "openclaude-memory:delegate_wait": { icon: Clock, label: "等待委派" },
@@ -356,49 +365,6 @@ function isOcBashToolName(name: string): boolean {
 
 function isShellToolName(name: string): boolean {
   return SHELL_TOOL_NAMES.has(name) || isOcBashToolName(name);
-}
-
-function commandOp(command: string, cli: string): string {
-  // 与 detectOcCli 同一前缀：env 赋值、绝对/相对路径、`cd &&` / 管道 / 换行。
-  // 旧锚点只认行首或 `;|&`，会把 `HOME=/x oc-memory delegate` 的 op 解析失败并落回「记忆」。
-  const cliRe = cli.replace(/-/g, "\\-");
-  const match = new RegExp(
-    `(?:^\\s*|[\\n;&|(]\\s*)(?:\\w+=\\S*\\s+)*(?:\\S*/)?${cliRe}\\s+([\\w-]+)`,
-    "i",
-  ).exec(command);
-  return (match?.[1] ?? "").toLowerCase();
-}
-
-function commandFlag(command: string, flag: string): string {
-  const match = new RegExp(`(?:^|\\s)--${flag}(?:=|\\s+)(?:"([^"]*)"|'([^']*)'|(\\S+))`).exec(command);
-  const value = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
-  // `--goal --agent-id` 这类缺值：捕获到的是下一个 flag，视为没取到。
-  if (value.startsWith("--")) return "";
-  return value;
-}
-
-/** 卡片副标题：绝不用 CLI flag（`--help` / `-h`）或空 token 充数。 */
-function humanSummaryToken(value: string | undefined | null): string {
-  const text = (value ?? "").replace(/^["']|["']$/g, "").trim();
-  if (!text || text.startsWith("-")) return "";
-  return text.slice(0, 60);
-}
-
-function browserCommandArgs(command: string, op: string): string[] {
-  if (!op) return [];
-  const match = new RegExp(`oc-browser\\s+${op.replace("-", "\\-")}\\b([^\\n;&|]*)`, "i").exec(command);
-  if (!match) return [];
-  return [...(match[1] ?? "").matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(
-    (token) => token[1] ?? token[2] ?? token[3] ?? "",
-  );
-}
-
-function displayDomain(value: string): string {
-  try {
-    return new URL(value).hostname.replace(/^www\./, "");
-  } catch {
-    return value.slice(0, 60);
-  }
 }
 
 function ocCommandMeta(cli: OcCli, command: string): ToolMeta {
@@ -508,90 +474,6 @@ function ocCommandMeta(cli: OcCli, command: string): ToolMeta {
   return base;
 }
 
-function ocCommandSummary(cli: OcCli, command: string): string {
-  const op = commandOp(command, cli);
-  if (cli === "oc-browser") {
-    const args = browserCommandArgs(command, op).filter((token) => token && !token.startsWith("-"));
-    if (op === "open" || op === "goto" || op === "tab-new") {
-      return args[0] ? displayDomain(args[0]) : "";
-    }
-    if (op === "fill") return humanSummaryToken(args[1] ?? args[0]);
-    if (op === "type" || op === "press" || op === "find") return humanSummaryToken(args[0]);
-    if (op === "click" || op === "dblclick") return args[0] ? `元素 ${args[0]}` : "";
-    return humanSummaryToken(commandFlag(command, "filename"));
-  }
-  if (cli === "oc-web") {
-    const url = commandFlag(command, "url") || command.match(/https?:\/\/[^\s'";|]+/)?.[0] || "";
-    return url && !url.startsWith("-") ? displayDomain(url) : "";
-  }
-  const invocation = new RegExp(`${cli.replace("-", "\\-")}\\s+${op}\\s+([^\\s;&|]+)(?:\\s+([^\\s;&|]+))?`, "i").exec(command);
-  if (cli === "oc-plugin" || cli === "oc-connect") {
-    if (op === "call") {
-      const head = humanSummaryToken(invocation?.[1]);
-      const next = humanSummaryToken(invocation?.[2]).replaceAll("_", " ");
-      return [head, next].filter(Boolean).join(" · ");
-    }
-    if (op === "catalog") return humanSummaryToken(invocation?.[1]);
-    return "";
-  }
-  if (cli === "oc-market" || cli === "ths") {
-    return humanSummaryToken(invocation?.[1]);
-  }
-  if (cli === "oc-memory") {
-    if (op === "delegate" || op === "request-review" || op === "delegate-wait") {
-      // 取不到 goal/draft 就留空，绝不回退到 op 或 `--help` 这类 flag 名。
-      return humanSummaryToken(commandFlag(command, "goal") || commandFlag(command, "draft") || invocation?.[1]);
-    }
-    // session-search / archival-search 的查询词(位置参数或 --query)。
-    return humanSummaryToken(commandFlag(command, "query") || firstQuotedArg(command) || invocation?.[1]);
-  }
-  // 研究链路 CLI(T-28):折叠态靠查询词/文件名区分多张同类卡。
-  if (cli === "oc-lit" || cli === "oc-litrag" || cli === "oc-cite" || cli === "oc-ingest") {
-    return humanSummaryToken(
-      commandFlag(command, "query") || commandFlag(command, "q") || firstQuotedArg(command) || invocation?.[1],
-    );
-  }
-  if (cli === "oc-report" || cli === "oc-slides" || cli === "oc-poster" || cli === "oc-docx" || cli === "oc-pdf" || cli === "oc-xlsx") {
-    const out = commandFlag(command, "output") || commandShortFlag(command, "o");
-    return out ? shortPath(stripQuotes(out)) : "";
-  }
-  if (cli === "oc-minimax" || cli === "mmx") {
-    const explicitPrompt =
-      commandFlag(command, "prompt") ||
-      commandShortFlag(command, "p") ||
-      commandFlag(command, "text") ||
-      commandFlag(command, "lyrics");
-    const rawOut = commandFlag(command, "output") || commandFlag(command, "out") || commandShortFlag(command, "o");
-    const outPath = rawOut ? stripQuotes(rawOut) : "";
-    const quoted = explicitPrompt ? "" : firstQuotedArg(command);
-    const prompt = humanSummaryToken(
-      (explicitPrompt || (quoted && quoted !== outPath ? quoted : "")).replace(/\s+/g, " ").trim(),
-    );
-    const outBase = outPath ? (outPath.split("/").pop() ?? "") : "";
-    if (outBase && prompt) return clipOneLine(`${outBase} · ${prompt}`, 60);
-    if (prompt) return clipOneLine(prompt, 60);
-    return outPath ? shortPath(outPath) : "";
-  }
-  return "";
-}
-
-/** 短横单字母 flag(`-o path` / `-o=path`)的值;缺值或下一个 token 又是 flag → ""。 */
-function commandShortFlag(command: string, flag: string): string {
-  const match = new RegExp(`(?:^|\\s)-${flag}(?:=|\\s+)(?:"([^"]*)"|'([^']*)'|(\\S+))`).exec(command);
-  const value = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
-  return value.startsWith("-") ? "" : value;
-}
-
-/** 命令里首个带引号的参数(≥2 字符):oc-lit search "词" 这类位置型查询词。 */
-function firstQuotedArg(command: string): string {
-  const m = /["']([^"']{2,})["']/.exec(command);
-  return m ? m[1] : "";
-}
-
-function stripQuotes(value: string): string {
-  return value.replace(/^["']|["']$/g, "");
-}
-
 /** TaskOutput 在等已有后台命令（task_ids / task_id）时标「等待输出」，spawn 结果才叫「子任务结果」。 */
 export function isAwaitingBackgroundOutput(input?: Record<string, unknown> | null): boolean {
   if (!input) return false;
@@ -644,6 +526,7 @@ export function resolveToolMeta(
     return MEMORY_UPDATE_META;
   }
   if (TOOL_META[name]) return TOOL_META[name];
+  if (name.startsWith("assistant_") && MCP_OP_META[`openclaude-memory:${name}`]) return MCP_OP_META[`openclaude-memory:${name}`];
   const codexType = parseCodexTypeName(name);
   if (codexType && CODEX_TYPE_META[codexType]) return CODEX_TYPE_META[codexType];
   const mcp = parseMcpName(name);
@@ -670,11 +553,6 @@ function delegateTasksSummary(input: Record<string, unknown>): string {
       ? asStr((tasks[0] as Record<string, unknown>).goal)
       : "";
   return firstGoal ? `${head}: ${firstGoal.slice(0, 40)}` : head;
-}
-
-/** 折叠表头单行截断：超出 max 字加省略号。 */
-function clipOneLine(text: string, max = 40): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 /** 工具卡 header 行的紧凑摘要（文件路径 / 命令 / 查询等）。 */

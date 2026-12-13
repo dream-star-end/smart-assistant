@@ -2,6 +2,10 @@
  * Leader scheduler for `remote-driver-v4` lease reaping, probe drift checks, and bounded
  * authorized auto-reverification (`OCV5-749`, R12).
  */
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gateway/remote-pool'
 import { type RemoteProbeSnapshot, validateRemoteProbeSnapshot } from '@openclaude/protocol'
@@ -9,7 +13,10 @@ import type { Pool } from 'pg'
 import { configRegistry } from '../../configRegistry/index.js'
 import {
   claimDriverVerificationRun,
+  extractRemoteProbeErrorCode,
+  isRemoteProbeDigestMismatchError,
   reapExpiredDriverVerificationRuns,
+  recordProductionDriverProbeFailure,
   recordProductionDriverProbeSnapshot,
 } from './driftCoordinator.js'
 import { executeLiveRemoteDriverProbe } from './liveProbe.js'
@@ -20,6 +27,7 @@ import {
   recordNodeTransportRtt,
 } from './nodeRttProbe.js'
 import { computeProductionConformanceSuiteDigest } from './profileCutover.js'
+import { loadRemoteDriverRegistry } from './registry.js'
 import { assertVerificationRunAuthorized, loadVerificationPolicy } from './verificationBudget.js'
 import { syncProfileOffersCatalogState } from './verificationCatalog.js'
 import {
@@ -30,6 +38,93 @@ import {
 const DEFAULT_INTERVAL_MS = 4 * 60_000
 const DEFAULT_INITIAL_DELAY_MS = 30_000
 const DEFAULT_DRIFT_CONFIRM_RETRIES = 1
+const DEFAULT_BUNDLE_SYNC_COOLDOWN_MS = 10 * 60_000
+const DEFAULT_BUNDLE_SYNC_TIMEOUT_MS = 90_000
+const DEFAULT_REMOTE_V4_SYNC_CONFIG_PATH = '/etc/openclaude/remote-v4-sync-nodes.json'
+
+const execFileAsync = promisify(execFile)
+
+export type RemoteDriverBundleSyncer = (input: {
+  nodeId: string
+  nodeLabel: string
+  profileId: string
+  errorCode: string
+}) => Promise<{ synced: boolean; detail?: string }>
+
+function resolveDefaultBundleSyncScriptPath(): string {
+  return fileURLToPath(
+    new URL('../../../../../scripts/agent-remote/sync-v4-nodes.py', import.meta.url),
+  )
+}
+
+function createDefaultBundleSyncer(syncScriptPath: string): RemoteDriverBundleSyncer {
+  return async ({ nodeLabel }) => {
+    const trimmedLabel = nodeLabel.trim()
+    if (!trimmedLabel) {
+      return { synced: false, detail: 'missing_node_label' }
+    }
+    if (!existsSync(syncScriptPath)) {
+      return { synced: false, detail: `sync_script_not_found:${syncScriptPath}` }
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        'python3',
+        [syncScriptPath, '--node', trimmedLabel, '--force', '--json'],
+        { timeout: DEFAULT_BUNDLE_SYNC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+      )
+      const trimmedOut = String(stdout ?? '').trim()
+      if (trimmedOut) {
+        try {
+          const parsed = JSON.parse(trimmedOut) as {
+            ok?: boolean
+            skipped?: string
+            error?: string
+            results?: Array<{ label?: string; status?: string; ok?: boolean; error?: string }>
+          }
+          if (parsed.skipped) {
+            return { synced: false, detail: parsed.skipped }
+          }
+          const results = Array.isArray(parsed.results) ? parsed.results : []
+          const matched = results.find(
+            (r) =>
+              r && r.ok === true && (r.status === 'synced' || r.status === 'skipped_up_to_date'),
+          )
+          if (parsed.ok === true && matched) {
+            return { synced: true, detail: matched.status ?? 'synced' }
+          }
+          const firstErr = parsed.error ?? results.find((r) => r && r.error)?.error
+          return { synced: false, detail: firstErr ?? 'sync_reported_not_synced' }
+        } catch {
+          return { synced: true, detail: trimmedOut.slice(0, 200) }
+        }
+      }
+      return {
+        synced: false,
+        detail: String(stderr ?? '').trim().slice(0, 200) || 'empty_sync_output',
+      }
+    } catch (err: any) {
+      const rawStdout = typeof err?.stdout === 'string' ? err.stdout.trim() : ''
+      if (rawStdout) {
+        try {
+          const parsed = JSON.parse(rawStdout) as {
+            error?: string
+            results?: Array<{ error?: string }>
+          }
+          const firstErr = parsed.error ?? parsed.results?.find((r) => r?.error)?.error
+          if (firstErr) {
+            return { synced: false, detail: String(firstErr).slice(0, 300) }
+          }
+        } catch {
+          // fall through to stderr / message
+        }
+      }
+      const detail =
+        (typeof err?.stderr === 'string' && err.stderr.trim()) ||
+        (err instanceof Error ? err.message : String(err))
+      return { synced: false, detail: detail.slice(0, 300) }
+    }
+  }
+}
 
 const ANTIGRAVITY_SYNTHETIC_FALLBACK_MODEL_IDS: readonly string[] = [
   'gemini-4-carbon',
@@ -84,6 +179,8 @@ export interface RemoteDriverDriftSchedulerDeps {
     spec: RemotePoolProbeSpec,
   ) => { probe(context: Record<string, unknown>): Promise<RemotePoolProbeOutput> }
   readonly probeExecutor?: typeof executeLiveRemoteDriverProbe
+  readonly bundleSyncer?: RemoteDriverBundleSyncer
+  readonly bundleSyncCooldownMs?: number
   readonly nodeRttProbe?: NodeRttProbeFn
   readonly syncSlotCounts?: boolean
   readonly driftConfirmRetries?: number
@@ -121,6 +218,16 @@ export function startRemoteDriverDriftScheduler(
   const initialDelayMs = deps.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS
   const leaseOwner = deps.leaseOwner ?? `drift-scheduler-${process.pid}`
   const runProbe = deps.probeExecutor ?? executeLiveRemoteDriverProbe
+  const bundleSyncCooldownMs = Math.max(
+    0,
+    Math.floor(deps.bundleSyncCooldownMs ?? DEFAULT_BUNDLE_SYNC_COOLDOWN_MS),
+  )
+  const lastNodeBundleSyncAt = new Map<string, number>()
+  const allowDefaultBundleSyncer =
+    deps.bundleSyncer === undefined &&
+    deps.probeExecutor === undefined &&
+    deps.probeHostFactory === undefined
+  const defaultSyncScriptPath = resolveDefaultBundleSyncScriptPath()
   const shouldRefreshNodeRtt =
     deps.nodeRttProbe !== undefined ||
     (deps.probeExecutor === undefined && deps.probeHostFactory === undefined)
@@ -142,8 +249,14 @@ export function startRemoteDriverDriftScheduler(
     await reapExpiredDriverVerificationRuns(deps.pool)
 
     const profiles = (
-      await deps.pool.query<{ id: string; execution_ready: boolean }>(
-        `SELECT p.id, p.execution_ready
+      await deps.pool.query<{
+        id: string
+        execution_ready: boolean
+        node_id?: string | null
+        node_label?: string | null
+        driver_id?: string | null
+      }>(
+        `SELECT p.id, p.execution_ready, p.node_id, n.label AS node_label, p.driver_id
            FROM remote_agent_profiles p
            JOIN remote_agent_nodes n ON n.id = p.node_id
           WHERE p.driver_id IS NOT NULL
@@ -158,16 +271,91 @@ export function startRemoteDriverDriftScheduler(
     const refreshedNodes = new Set<string>()
     for (const p of profiles) {
       if (stopped) return
+      let syncFailureDetail: string | undefined
       try {
-        let probed = await runProbe(
-          deps.pool,
-          {
-            profileId: p.id,
-            keyDir: deps.keyDir,
-            registryPath: deps.registryPath,
-          },
-          { probeHostFactory: deps.probeHostFactory },
-        )
+        let probed: Awaited<ReturnType<typeof runProbe>>
+        try {
+          probed = await runProbe(
+            deps.pool,
+            {
+              profileId: p.id,
+              keyDir: deps.keyDir,
+              registryPath: deps.registryPath,
+            },
+            { probeHostFactory: deps.probeHostFactory },
+          )
+        } catch (initialErr) {
+          const initialErrorCode = extractRemoteProbeErrorCode(initialErr)
+          if (isRemoteProbeDigestMismatchError(initialErr)) {
+            const activeBundleSyncer =
+              deps.bundleSyncer ??
+              (allowDefaultBundleSyncer && existsSync(DEFAULT_REMOTE_V4_SYNC_CONFIG_PATH)
+                ? createDefaultBundleSyncer(defaultSyncScriptPath)
+                : undefined)
+            const nodeId = typeof p.node_id === 'string' ? p.node_id : ''
+            const nodeLabel = typeof p.node_label === 'string' ? p.node_label : ''
+            const cooldownKey = nodeId || nodeLabel || p.id
+            const nowMs = Date.now()
+            const lastSyncAt = lastNodeBundleSyncAt.get(cooldownKey)
+            const inCooldown =
+              lastSyncAt !== undefined && nowMs - lastSyncAt < bundleSyncCooldownMs
+
+            if (activeBundleSyncer && !inCooldown && (nodeId || nodeLabel)) {
+              lastNodeBundleSyncAt.set(cooldownKey, nowMs)
+              let syncRes: { synced: boolean; detail?: string }
+              try {
+                syncRes = await activeBundleSyncer({
+                  nodeId,
+                  nodeLabel,
+                  profileId: p.id,
+                  errorCode: initialErrorCode,
+                })
+              } catch (syncErr) {
+                syncRes = { synced: false, detail: String(syncErr) }
+              }
+
+              if (syncRes.synced) {
+                deps.log?.info?.('remoteDriverDrift auto-synced remote v4 bundle; retrying probe', {
+                  profileId: p.id,
+                  nodeId,
+                  nodeLabel,
+                  errorCode: initialErrorCode,
+                  detail: syncRes.detail ?? null,
+                })
+                try {
+                  probed = await runProbe(
+                    deps.pool,
+                    {
+                      profileId: p.id,
+                      keyDir: deps.keyDir,
+                      registryPath: deps.registryPath,
+                    },
+                    { probeHostFactory: deps.probeHostFactory },
+                  )
+                } catch (retryErr) {
+                  syncFailureDetail = syncRes.detail
+                    ? `auto-sync ok (${syncRes.detail}) but retry failed`
+                    : 'auto-sync ok but retry failed'
+                  throw retryErr
+                }
+              } else {
+                syncFailureDetail = syncRes.detail ?? 'sync_failed'
+                deps.log?.warn?.('remoteDriverDrift auto bundle sync failed', {
+                  profileId: p.id,
+                  nodeId,
+                  nodeLabel,
+                  errorCode: initialErrorCode,
+                  detail: syncFailureDetail,
+                })
+                throw initialErr
+              }
+            } else {
+              throw initialErr
+            }
+          } else {
+            throw initialErr
+          }
+        }
 
         const prevNonFallback = hasVerifiedNonFallbackSnapshot(probed.profileRow)
         if (p.execution_ready && !probed.matchedVerifiedFingerprint && driftConfirmRetries > 0) {
@@ -259,8 +447,48 @@ export function startRemoteDriverDriftScheduler(
           await syncProfileOffersCatalogState(deps.pool, p.id)
         }
       } catch (err) {
+        const errorCode = extractRemoteProbeErrorCode(err)
+        const digestMismatch = isRemoteProbeDigestMismatchError(err)
+        const errMsg = err instanceof Error ? err.message : String(err)
+        const errorDetail = syncFailureDetail
+          ? `${errMsg} (auto-sync: ${syncFailureDetail})`
+          : errMsg
+        let alertDedupeSuffix: string | undefined
+        if (digestMismatch) {
+          try {
+            const regMap = loadRemoteDriverRegistry(deps.registryPath)
+            const reg = p.driver_id ? regMap.get(String(p.driver_id)) : undefined
+            if (reg) {
+              alertDedupeSuffix =
+                errorCode === 'REMOTE_PROBE_CORE_DIGEST_MISMATCH'
+                  ? reg.coreDigest
+                  : reg.driverDigest
+            }
+          } catch {
+            // Omit expected digest suffix when registry is unavailable
+          }
+        }
+        try {
+          const failureRecorded = await recordProductionDriverProbeFailure(deps.pool, {
+            profileId: p.id,
+            errorCode,
+            errorDetail,
+            markNotReady: digestMismatch,
+            alertDedupeSuffix,
+          })
+          if (failureRecorded.executionReadyChanged && !deps.skipCatalogSync) {
+            await syncProfileOffersCatalogState(deps.pool, p.id)
+          }
+        } catch (recordErr) {
+          deps.log?.warn?.('remoteDriverDrift failed to persist probe failure', {
+            profileId: p.id,
+            errorCode,
+            error: String(recordErr),
+          })
+        }
         deps.log?.warn?.('remoteDriverDrift probe refresh failed', {
           profileId: p.id,
+          errorCode,
           error: String(err),
         })
       }

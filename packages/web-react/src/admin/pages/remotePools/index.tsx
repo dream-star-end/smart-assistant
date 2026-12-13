@@ -53,6 +53,8 @@ type RemoteAgentProfile = {
   discovered_models: RemoteDiscoveredModel[];
   quota_windows: RemoteQuotaWindow[];
   status: string;
+  execution_ready?: boolean;
+  last_error?: string | null;
   health_score: number;
   weight: number;
   hot_slots: number;
@@ -103,6 +105,22 @@ const ENGINE_LABELS: Record<string, string> = {
   antigravity: "Google Antigravity (agy CLI)",
   "grok-build": "xAI Grok Build CLI",
 };
+
+function profileStatusBadge(p: RemoteAgentProfile) {
+  if (p.status === "active" && p.execution_ready === false) {
+    return <Badge tone="warning">待重验</Badge>;
+  }
+  if (p.status === "active") {
+    return <Badge tone="success">{p.status}</Badge>;
+  }
+  if (p.status === "degraded") {
+    return <Badge tone="warning">降级不可用</Badge>;
+  }
+  if (p.status === "needs_relogin") {
+    return <Badge tone="danger">需重新登录</Badge>;
+  }
+  return <Badge tone="neutral">{p.status}</Badge>;
+}
 
 export default function RemotePoolsPage() {
   const meta = getAdminPage("remotePools");
@@ -535,7 +553,12 @@ export default function RemotePoolsPage() {
                         </code>
                       </td>
                       <td className={td}>
-                        <Badge tone={p.status === "active" ? "success" : "neutral"}>{p.status}</Badge>
+                        {profileStatusBadge(p)}
+                        {p.last_error ? (
+                          <div className="mt-1 max-w-[16rem] truncate text-[11px] text-danger" title={p.last_error}>
+                            {p.last_error}
+                          </div>
+                        ) : null}
                       </td>
                       <td className={td}>
                         <div className="flex gap-1.5">

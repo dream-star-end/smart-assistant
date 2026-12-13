@@ -124,6 +124,7 @@ import {
   useSessionBackgroundTasks,
   useTrackedSwarmSessionIds,
 } from "./hooks/useSessionBackgroundTasks";
+import { useAssistantSession } from "./hooks/useAssistantSession";
 import { useSessionEngineOptions } from "./hooks/useSessionEngineOptions";
 import { useSessionList } from "./hooks/useSessionList";
 import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
@@ -181,23 +182,13 @@ const DemoMessageStream = createRetryableLazy(() =>
 );
 
 const CHAT_LAZY_VIEWS: AppChatLazyViews = {
-  IdentityRecoveryNotice,
-  RepoStatusBanner,
-  AgentGate,
-  PinnedHudStack,
-  ErrorBanner,
-  UpdateBanner,
-  TurnCostReminder,
-  DemoMessageStream,
+  IdentityRecoveryNotice, RepoStatusBanner, AgentGate, PinnedHudStack,
+  ErrorBanner, UpdateBanner, TurnCostReminder, DemoMessageStream,
 };
 
 const ROUTER_VIEWS: AppRouterViews = {
-  BootSplash,
-  SplashFallback,
-  AccountSwitchNotice,
-  Landing,
-  AuthGate,
-  DesktopEnrollPage,
+  BootSplash, SplashFallback, AccountSwitchNotice,
+  Landing, AuthGate, DesktopEnrollPage,
   StudioApp,
   TutorialCenter,
   TaskboardView,
@@ -514,7 +505,8 @@ export function AuthenticatedWorkspace({
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome ? activeId : undefined;
+  const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome;
+  const chatViewActiveId = chatOpen ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
@@ -564,8 +556,13 @@ export function AuthenticatedWorkspace({
   const swarmScope = JSON.stringify([user?.id, activeId ?? draftSessionId]);
   const [crossFamilyScope, setCrossFamilyScope] = useState<string | null>(null);
   const swarmAllowCrossFamily = crossFamilyScope === swarmScope;
+  const assistantMode = Boolean(overlays.assistantMode && chatOpen && !demo && auth && user && view === "app");
+  const assistant = useAssistantSession({
+    enabled: assistantMode, setEnabled: overlays.setAssistantMode, auth, activeId, draftSessionId,
+    agentId: agent.id, sockRef, selectSession, draftAllowed: sessionList.serverListSettled && !pendingRouteSession,
+  });
   const composerSend = useComposerSend({
-    swarmAllowCrossFamily,
+    swarmAllowCrossFamily, assistantMode, canSendInMode: assistant.canSend,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
     boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
@@ -848,11 +845,11 @@ export function AuthenticatedWorkspace({
   const inflightDelegates = useInflightDelegates({
     sessionId: !demo && activeId ? activeId : null, messages: wsMessages, auth,
     refreshTrigger: delegateRefreshTrigger,
-    enabled: !demo && gate.access && !!activeId &&
+    enabled: !assistantMode && !demo && gate.access && !!activeId &&
       (publicFlags.delegateInflightSurface ?? effectivePublicCfg?.featureDelegateInflight) === true,
   });
   const bgTasks = useSessionBackgroundTasks({
-    sessionId: !demo && activeId ? activeId : null, enabled: !demo && gate.access && !!activeId,
+    sessionId: !demo && activeId ? activeId : null, enabled: !assistantMode && !demo && gate.access && !!activeId,
     auth, liveMediaJobs, refreshTrigger: bgTasksRefreshTrigger,
   });
   const { liveTerminal } = useLiveTerminals({ demo, chat, sessions, applySessionTerminal: sessionList.applySessionTerminal });
@@ -890,7 +887,7 @@ export function AuthenticatedWorkspace({
   }, [navActions.openSettings]);
 
   useGlobalAppHotkeys({
-    inWorkspace: navActions.inWorkspace, demo, gateAccess: gate.access, wsMessageCount: wsMessages.length,
+    inWorkspace: navActions.inWorkspace && !assistantMode, demo, gateAccess: gate.access, wsMessageCount: wsMessages.length,
     paneToggleRef: pane.paneToggleRef, handleNew, setBoardOpen, setPaletteOpen: overlays.setPaletteOpen,
     setFindOpen: overlays.setFindOpen, setQuickAsk: overlays.setQuickAsk,
     hotkeyOverrides: catalog.modelPrefs.hotkeys,
@@ -1219,7 +1216,7 @@ export function AuthenticatedWorkspace({
   });
 
   const chatMain = (
-    <AppChatViewport
+    <AppChatViewport assistant={assistant} assistantRefreshTrigger={delegateRefreshTrigger}
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}
@@ -1299,11 +1296,11 @@ export function AuthenticatedWorkspace({
     <ToolCardActionsContext.Provider value={cardActions.toolActions}>
     <ChatInteractionContext.Provider value={cardActions.chatInteraction}>
     <ArtifactInspectContext.Provider value={cardActions.artifactInspect}>
-    <ArtifactInspectActiveContext.Provider value={paneSync.paneShown ? pane.paneActive : null}>
+    <ArtifactInspectActiveContext.Provider value={!assistantMode && paneSync.paneShown ? pane.paneActive : null}>
     <ImageEditActionsContext.Provider value={composerSend.imageEditActions}>
     <ProjectScopeProvider auth={!demo && auth ? auth : null} chatProjects={projects} userId={user?.id}>
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
-      {!overlays.collapsed && (
+      {!assistantMode && !overlays.collapsed && (
         <div className="hidden md:contents">
           <Sidebar
             {...sidebarProps}
@@ -1318,7 +1315,7 @@ export function AuthenticatedWorkspace({
           />
         </div>
       )}
-      <Sheet open={overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
+      <Sheet open={!assistantMode && overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
         <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1380,7 +1377,7 @@ export function AuthenticatedWorkspace({
           chatMain={chatMain}
         />
       </main>
-      <AppDetailInspectorPane
+      {!assistantMode && <AppDetailInspectorPane
         views={ROUTER_VIEWS} activeId={activeId} activeSess={activeSess} demo={demo} auth={auth} agentId={agent.id}
         wsMessages={wsMessages} chatVersion={chat.version} wsSending={wsSending}
         paneRequestHere={paneSync.paneRequestHere} paneDeferredLoader={paneDeferredLoader}
@@ -1393,7 +1390,7 @@ export function AuthenticatedWorkspace({
         appendToComposer={overlays.appendToComposer}
         containerPreviewUrl={overlays.containerPreviewUrl}
         setContainerPreviewUrl={overlays.setContainerPreviewUrl}
-      />
+      />}
       <AppDialogs
         account={{ demo, authed, auth, authRef, user, refreshMe: refreshMeWithSub, setAuthMode, setView }}
         ui={{ theme, setTheme, onToggleTheme: cycle, toast, preferencesRevision }}
@@ -1434,7 +1431,7 @@ export function AuthenticatedWorkspace({
       <AppWorkspaceOverlays
         views={ROUTER_VIEWS} tutorialProps={tutorialProps} confirmDialogEl={confirmDialogEl}
         stopShortcutDialog={stopShortcutDialog} promptTextEl={promptTextEl}
-        quickAsk={overlays.quickAsk} inWorkspace={navActions.inWorkspace} gated={gated}
+        quickAsk={overlays.quickAsk} inWorkspace={navActions.inWorkspace && !assistantMode} gated={gated}
         closeQuickAsk={overlays.closeQuickAsk} onQuickAskSending={overlays.onQuickAskSending}
         appendToComposer={overlays.appendToComposer} sendKey={composerPrefs.sendKey}
         chat={chat} auth={auth} authRef={authRef} user={user} demo={demo} agent={agent} myAgents={myAgents}

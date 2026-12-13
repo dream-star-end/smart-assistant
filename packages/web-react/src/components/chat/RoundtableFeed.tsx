@@ -1,11 +1,11 @@
 /**
- * RoundtableFeed — 按轮次分组折叠的圆桌讨论流（OCV5-1113 · Clarvy Atelier）。
+ * RoundtableFeed — Soft Studio 按轮次分组折叠的圆桌讨论流（OCV5-1113）。
  *
  * 支持：
- *   - 按轮次分组与手动折叠/展开；
- *   - 第 1 轮盲投等待遮罩态（`post.blindHidden && !blindOpeningRevealed`）与统一亮牌态；
- *   - 观点标签徽章（立论 / 质疑 / 补充 / 综合 / 裁判 / 主席）；
- *   - 单贴引用按钮、Markdown 富文本与 `@席位` / `#序号` 页内导航。
+ *   - 按轮次分组与柔和折叠/展开；
+ *   - 编辑感发言卡片（为主模型组局 / Carbon 裁判 / 主席配细腻左侧微色条与柔光底）；
+ *   - 第 1 轮盲投等待遮罩态与统一亮牌态；
+ *   - 观点标签徽章、单贴引用按钮、Markdown 富文本与 `@席位` / `#序号` 页内导航。
  */
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
 import {
@@ -27,7 +27,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
-import { Badge, StatusPill } from "../ui";
+import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { SolarIcon } from "../ui/SolarIcons";
 import { hasRichMarkdown, linkifySwarmMarkdownTokens } from "./SwarmBoardRows";
@@ -155,6 +155,7 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
   const isJudge =
     !isBriefing &&
     (post.tag === "judge" || lowerAgent.includes("judge") || lowerAgent === "carbon-judge");
+  const postKind = isBriefing ? "briefing" : isJudge ? "judge" : isUser ? "user" : "seat";
   const speakerLabel = isUser
     ? "主席（你）"
     : isBriefing
@@ -173,40 +174,42 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
       ? humanizeSwarmModel(member.model)
       : "";
 
+  const cardTone = isBriefing ? "info" : isJudge || highlighted ? "accent" : undefined;
+
   return (
     <div
       ref={(el) => registerRowRef?.(post.seq, el)}
       data-testid={`roundtable-post-${post.seq}`}
       data-blind-hidden={blindMasked ? "true" : undefined}
       data-post-tag={post.tag ?? undefined}
+      data-kind={postKind}
+      data-highlighted={highlighted ? "true" : undefined}
+      data-tone={cardTone}
+      data-edge={isBriefing || isJudge ? "left" : undefined}
       className={cn(
-        "rounded-xl border px-3 py-2.5 transition-colors",
+        "relative rounded-xl px-3.5 py-3 transition-colors",
         highlighted
-          ? "border-accent bg-accent-soft/25 ring-2 ring-accent/25"
-          : isBriefing
-            ? "border-accent/25 bg-surface"
-            : isJudge
-              ? "border-accent/30 bg-surface"
-              : isUser
-                ? "border-border-strong bg-hover/40"
-                : "border-border/80 bg-surface",
+          ? "oc-studio-tint ring-2 ring-accent/25"
+          : isBriefing || isJudge
+            ? "oc-studio-tint"
+            : isUser
+              ? "oc-studio-well border-l-[3px] border-l-fg/45"
+              : "border border-border/75 bg-surface shadow-soft",
       )}
     >
-      <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-        <span className="font-mono text-micro text-faint tabular-nums">#{post.seq}</span>
-
+      <div className="mb-2 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={() => !isUser && !isJudge && !isBriefing && onMention?.(post.agent)}
           disabled={isUser || isJudge || isBriefing || !onMention}
           className={cn(
-            "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-caption font-semibold",
+            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-caption font-semibold transition-opacity disabled:cursor-default",
             isUser
-              ? "border-fg/20 bg-fg/[0.08] text-fg"
+              ? "border-fg/15 bg-fg/[0.07] text-fg"
               : isBriefing
-                ? "border-accent/30 bg-accent-soft/80 text-accent"
+                ? "border-info/25 bg-info-soft text-info"
                 : isJudge
-                  ? "border-accent/30 bg-accent-soft text-accent"
+                  ? "border-accent/25 bg-accent-soft text-accent"
                   : style.badge,
           )}
         >
@@ -238,7 +241,8 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
           <span className="hidden truncate text-micro text-faint sm:inline">{modelText}</span>
         )}
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <span className="font-mono text-micro text-faint/80 tabular-nums">#{post.seq}</span>
           {clock && (
             <span className="font-mono text-micro text-faint tabular-nums">{clock}</span>
           )}
@@ -251,9 +255,10 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
       {blindMasked ? (
         <div
           data-testid={`roundtable-blind-placeholder-${post.seq}`}
-          className="flex items-center gap-2 rounded-lg border border-dashed border-border-strong/70 bg-bg/70 px-3 py-2 text-caption text-muted"
+          data-tone="warning"
+          className="oc-studio-tint flex items-center gap-2 rounded-lg border-dashed px-3 py-2.5 text-caption text-muted"
         >
-          <Lock size={13} aria-hidden className="shrink-0 text-faint" />
+          <Lock size={13} aria-hidden className="shrink-0 text-warning" />
           <span>已提交独立盲投观点，等待第 1 轮全员完成后统一亮牌。</span>
         </div>
       ) : (
@@ -299,7 +304,7 @@ function RoundtableArchivePathRow({
   };
 
   return (
-    <div className="oc-surface-recessed flex items-center gap-2 rounded-xl border border-border/75 px-3 py-2 text-left">
+    <div className="oc-studio-well flex items-center gap-2.5 rounded-xl px-3 py-2 text-left">
       <FileText size={14} aria-hidden className="shrink-0 text-accent" />
       <div className="min-w-0 flex-1">
         <div className="text-micro font-medium text-muted">{label}</div>
@@ -316,7 +321,7 @@ function RoundtableArchivePathRow({
         data-testid={copyTestId}
         onClick={() => void handleCopy()}
         aria-label={`复制${label}路径`}
-        className="oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-micro font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+        className="oc-swarm-studio-cta oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 py-1 text-micro font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated"
       >
         {copied ? (
           <>
@@ -494,11 +499,12 @@ export function RoundtableFeed({
       return (
         <div
           data-testid="roundtable-feed-archived"
-          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-3 rounded-2xl border border-border/80 bg-surface/85 px-5 py-6 text-center"
+          className="oc-studio-well mx-auto my-6 flex max-w-xl flex-col items-center gap-3 rounded-2xl px-5 py-6 text-center shadow-soft"
         >
           <span
+            data-tone={isError ? "danger" : isConcluded ? "success" : "accent"}
             className={cn(
-              "oc-icon-badge flex size-10 items-center justify-center rounded-2xl",
+              "oc-icon-badge oc-swarm-studio-orb flex size-10 items-center justify-center rounded-2xl",
               isError
                 ? "oc-icon-badge-danger"
                 : isConcluded
@@ -546,9 +552,12 @@ export function RoundtableFeed({
       return (
         <div
           data-testid="roundtable-feed-paused-empty"
-          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl border border-border/80 bg-surface/85 px-5 py-6 text-center"
+          className="oc-studio-well mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl px-5 py-6 text-center shadow-soft"
         >
-          <span className="oc-icon-badge oc-icon-badge-warning flex size-10 items-center justify-center rounded-2xl">
+          <span
+            data-tone="warning"
+            className="oc-icon-badge oc-icon-badge-warning oc-swarm-studio-orb flex size-10 items-center justify-center rounded-2xl"
+          >
             <PauseCircle size={20} aria-hidden />
           </span>
           <p className="text-body font-semibold text-fg">圆桌讨论已暂停</p>
@@ -564,19 +573,26 @@ export function RoundtableFeed({
       return (
         <div
           data-testid="roundtable-feed-planning"
-          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl border border-border/80 bg-surface/85 px-5 py-6 text-center"
+          className="oc-studio-well mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl px-5 py-6 text-center shadow-soft"
         >
-          <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
+          <span
+            data-tone="accent"
+            className="oc-icon-badge oc-icon-badge-accent oc-swarm-studio-orb flex size-10 items-center justify-center rounded-2xl"
+          >
             <Compass size={20} aria-hidden />
           </span>
-          <div className="inline-flex items-center gap-1.5 text-body font-semibold text-fg">
-            <StatusPill tone="running" size="md" decorative className="animate-pulse" />
+          <div className="inline-flex items-center gap-2 text-body font-semibold text-fg">
+            <span className="oc-swarm-wave inline-flex h-2.5 shrink-0 items-end gap-0.5 text-accent" aria-hidden>
+              <span />
+              <span />
+              <span />
+            </span>
             <span>主模型正在摸排与动态组局</span>
           </div>
           {plannerModelLabel && (
             <span
               data-testid="roundtable-feed-planning-model"
-              className="inline-flex items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-0.5 text-micro font-medium text-muted"
+              className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-micro font-medium text-muted"
             >
               <ModelFamilyIcon
                 model={snapshot.roundtable?.plannerModel ?? plannerModelLabel}
@@ -598,7 +614,10 @@ export function RoundtableFeed({
         data-testid="roundtable-feed-empty"
         className="flex h-48 flex-col items-center justify-center gap-2 text-center"
       >
-        <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
+        <span
+          data-tone="accent"
+          className="oc-icon-badge oc-icon-badge-accent oc-swarm-studio-orb flex size-10 items-center justify-center rounded-2xl"
+        >
           <SolarIcon name="team" size={20} tone="inherit" />
         </span>
         <p className="text-body font-medium text-fg">
@@ -614,7 +633,7 @@ export function RoundtableFeed({
   }
 
   return (
-    <div data-testid="roundtable-feed" className="space-y-3">
+    <div data-testid="roundtable-feed" className="space-y-3.5">
       {groups.map((group) => {
         const isCollapsed = collapsedRounds.has(group.round);
         const isBriefingRound = group.round === 0;
@@ -626,14 +645,14 @@ export function RoundtableFeed({
           <section
             key={group.round}
             data-testid={`roundtable-round-group-${group.round}`}
-            className="overflow-hidden rounded-2xl border border-border/75 bg-bg/55"
+            className="oc-studio-well overflow-hidden rounded-2xl"
           >
             <button
               type="button"
               onClick={() => toggleRound(group.round)}
               aria-expanded={!isCollapsed}
               data-testid={`roundtable-round-toggle-${group.round}`}
-              className="flex w-full items-center gap-2 border-b border-border/60 bg-surface/85 px-3 py-2 text-left transition-colors hover:bg-hover/60"
+              className="flex w-full items-center gap-2 border-b border-border/60 bg-surface/85 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70"
             >
               <ChevronDown
                 size={14}
@@ -679,7 +698,7 @@ export function RoundtableFeed({
             </button>
 
             {!isCollapsed && (
-              <div className="space-y-2 p-2.5">
+              <div className="space-y-2.5 p-3">
                 {group.posts.map((post) => {
                   const blindMasked = Boolean(post.blindHidden && !blindOpeningRevealed);
                   return (

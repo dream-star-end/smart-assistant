@@ -10,6 +10,7 @@ import {
   failureClassFromLocalExecutionCode,
   resolveIdentityCompat,
 } from '@openclaude/protocol'
+import { recordAssistantAcceptance } from '../assistant/operations.js'
 import { isTeamReviewExecution } from '../agentVisibility.js'
 import { preflightExplicitDelegateModel } from '../localExecution.js'
 import type { DelegateJobStore, DelegateJobWaitView } from '../delegateJobs.js'
@@ -140,7 +141,7 @@ function parseAuthRequestFields(
       ? Number.parseInt(String(depthHeader), 10)
       : 0
   const effort =
-    typeof parsed.effort === 'string' && ['low', 'medium', 'high'].includes(parsed.effort)
+    typeof parsed.effort === 'string' && ['low', 'medium', 'high', 'xhigh'].includes(parsed.effort)
       ? parsed.effort
       : undefined
   const parentSessionKey = boundContext
@@ -507,6 +508,7 @@ async function startAsyncDelegateJobExecution(
     }
     try {
       await host._persistSendToAgentIntent(intent)
+      recordAssistantAcceptance(host, runInput, jobId)
     } catch (err) {
       host._delegateResume!.abort(resume.sessionKey, resume.minted)
       store.complete(jobId, { httpStatus: 503, body: { error: 'background callback persistence unavailable' } })

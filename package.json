@@ -36,6 +36,7 @@
     "test:channels": "npx tsx --test $(find packages/channels -type f -name \"*.test.ts\" -not -path \"*/node_modules/*\")",
     "lint:agent-containers-sql": "tsx packages/commercial/scripts/lint-agent-containers-sql.ts",
     "baseline:admin-routes": "tsx packages/commercial/scripts/admin-route-inventory.ts",
+    "baseline:action-parity": "tsx packages/commercial/scripts/action-parity-inventory.ts",
     "lint:scheduler-wiring": "tsx scripts/check-schedulers.ts",
     "lint:undefined-refs": "tsx scripts/check-undefined-refs.ts",
     "test:storage": "npx tsx --test $(find packages/storage/src -type f -name \"*.test.ts\")",

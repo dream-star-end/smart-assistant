@@ -74,12 +74,13 @@ export function describeDelegateTransportError(err: any): string {
  * pulling in undici's separate 5min headersTimeout (the original bug) or a new
  * runtime dependency for this spawned MCP subprocess.
  */
-export function postJsonToGateway(
+function requestGatewayJson(
+  method: 'GET' | 'POST',
   url: string,
-  opts: { headers: Record<string, string>; body: string; timeoutMs: number },
+  opts: { headers: Record<string, string>; body?: string; timeoutMs: number },
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest(url, { method: 'POST', headers: opts.headers }, (res) => {
+    const req = httpRequest(url, { method, headers: opts.headers }, (res) => {
       const chunks: Buffer[] = []
       res.on('data', (chunk) => chunks.push(chunk as Buffer))
       res.on('end', () =>
@@ -97,4 +98,18 @@ export function postJsonToGateway(
     })
     req.end(opts.body)
   })
+}
+
+export function postJsonToGateway(
+  url: string,
+  opts: { headers: Record<string, string>; body: string; timeoutMs: number },
+): Promise<{ statusCode: number; body: string }> {
+  return requestGatewayJson('POST', url, opts)
+}
+
+export function getJsonFromGateway(
+  url: string,
+  opts: { headers: Record<string, string>; timeoutMs: number },
+): Promise<{ statusCode: number; body: string }> {
+  return requestGatewayJson('GET', url, opts)
 }

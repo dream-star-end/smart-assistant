@@ -1,0 +1,151 @@
+// 个人助理总管模式（OCV5-1228）受限瞬时编排工具定义（纯数据模块，无副作用）。
+// 顺序必须与 toolNames.ts 的 MEMORY_MCP_ASSISTANT_TOOL_NAMES /
+// @openclaude/protocol 的 ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES 100% 一致。
+
+export const ASSISTANT_MCP_TOOLS = [
+  {
+    name: 'assistant_dispatch_async',
+    description:
+      '立即后台异步派活并在 <2s 返回，不阻塞用户对话；严禁替 Worker 写长篇技术方案，只需传达清晰目标与必要上下文锚点，留空 targetAgentId/model 时由网关无感智能路由。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: {
+          type: 'string',
+          description: '清晰的任务目标与交付标准（仅传目标与关键约束，不写长篇实现方案）。',
+        },
+        context: {
+          type: 'string',
+          description: '可选：补充背景锚点（文件路径、已有上下文或用户偏好）。',
+        },
+        targetAgentId: {
+          type: 'string',
+          description: '可选：指定专家 Agent ID；留空时由网关自动路由到最合适的专家。',
+        },
+        model: {
+          type: 'string',
+          description: '可选：指定模型；留空时由网关按路由决策自动选择。',
+        },
+        effort: {
+          type: 'string',
+          enum: ['low', 'medium', 'high', 'xhigh'],
+          description: '可选：推理强度。',
+        },
+        execMode: {
+          type: 'string',
+          enum: ['single_worker', 'swarm_parallel', 'roundtable_debate'],
+          description: '可选：后台执行拓扑模式。',
+        },
+        notifyPolicy: {
+          type: 'string',
+          enum: ['immediate', 'quiet_pill', 'digest'],
+          description: '可选：完成通知策略。',
+        },
+        operationId: {
+          type: 'string',
+          description: '可选：幂等操作键（如 op-...）；同键重试不重复派活。',
+        },
+      },
+      required: ['goal'],
+    },
+  },
+  {
+    name: 'assistant_worker_status',
+    description: '查询后台在飞任务与未读进展（调 GET /api/assistant/inflight），瞬间返回不阻塞。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: '可选：按指定 jobId 过滤状态。' },
+        includeCompleted: { type: 'boolean', description: '可选：是否包含近期已完成项。' },
+      },
+    },
+  },
+  {
+    name: 'assistant_worker_cancel',
+    description: '精确停止指定后台任务（调 POST /api/assistant/workers/:jobId/cancel）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: '要停止的后台任务 jobId。' },
+      },
+      required: ['jobId'],
+    },
+  },
+  {
+    name: 'assistant_session_list',
+    description: '列出用户后台工作会话摘要（调 GET /api/assistant/sessions）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeArchived: { type: 'boolean', description: '可选：是否包含已归档会话（默认 false）。' },
+        limit: { type: 'number', description: '可选：返回会话数量上限（1-50）。' },
+      },
+    },
+  },
+  {
+    name: 'assistant_session_peek',
+    description:
+      '读取指定工作会话最近几条进展摘要（限量不倾倒全历史，调 GET /api/assistant/sessions/:id/peek）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标工作会话 ID。' },
+        limit: { type: 'number', description: '可选：最多读取最近几条消息摘要（默认 5，上限 10）。' },
+      },
+      required: ['sessionId'],
+    },
+  },
+  {
+    name: 'assistant_session_create',
+    description: '新建后台持久化工作会话并可选异步发送首条指令（调 POST /api/assistant/sessions）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '新工作会话标题。' },
+        agentId: { type: 'string', description: '可选：绑定的专家 Agent ID。' },
+        initialPrompt: { type: 'string', description: '可选：创建后立即异步发送的首条指令。' },
+        notifyPolicy: {
+          type: 'string',
+          enum: ['immediate', 'quiet_pill', 'digest'],
+          description: '可选：完成通知策略。',
+        },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'assistant_session_send_async',
+    description:
+      '向已有工作会话异步发送下一轮指令或补充纠偏（单跳防环，立即返回，调 POST /api/assistant/sessions/:id/send-async）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标工作会话 ID。' },
+        message: { type: 'string', description: '要异步发送的指令或纠偏说明。' },
+        notifyPolicy: {
+          type: 'string',
+          enum: ['immediate', 'quiet_pill', 'digest'],
+          description: '可选：完成通知策略。',
+        },
+        operationId: { type: 'string', description: '可选：幂等操作键（如 op-...）。' },
+      },
+      required: ['sessionId', 'message'],
+    },
+  },
+  {
+    name: 'assistant_session_archive',
+    description:
+      '将会话收起归档（可恢复，不物理删除；调 POST /api/assistant/sessions/:id/archive）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标工作会话 ID。' },
+        archived: {
+          type: 'boolean',
+          description: '可选：true 归档收起（默认），false 恢复取消归档。绝不物理删除。',
+        },
+      },
+      required: ['sessionId'],
+    },
+  },
+]

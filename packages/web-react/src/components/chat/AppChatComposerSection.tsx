@@ -23,6 +23,7 @@ function computeBannerKinds(props: AppChatViewportProps): BannerKind[] {
   const kinds: BannerKind[] = [];
   if (props.chatError) kinds.push("error");
   if (!props.gated && props.connBanner && props.isMdViewport) kinds.push("connection");
+  if (props.assistant.enabled) return kinds;
   if (!props.demo && props.updateBannerVisible) kinds.push("update");
   if (!props.demo && !props.gated && props.activeSess?._turnCostReminderCredits) kinds.push("cost");
   return kinds;
@@ -170,7 +171,7 @@ function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => v
             if (t.trim()) props.retryErrorSend(t);
           }}
           onDismiss={() => props.setChatError(null)}
-          onSwitchModel={demo ? undefined : () => props.setModelPickerOpen(true)}
+          onSwitchModel={demo || props.assistant.enabled ? undefined : () => props.setModelPickerOpen(true)}
         />
       )}
       {showBanner("connection") && connBanner && (
@@ -324,14 +325,14 @@ function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
 
 function buildComposerHandlers(props: AppChatViewportProps) {
   const { demo, gated, activeId } = props;
-  const hasRealSession = !demo && !gated && Boolean(activeId);
+  const hasRealSession = !demo && !gated && !props.assistant.enabled && Boolean(activeId);
   return {
     onUpload: demo ? undefined : props.uploadMedia,
     getVoiceToken: demo ? undefined : () => props.authRef.current.snapshot().token,
-    onOpenRepo: demo ? undefined : props.openRepo,
-    onSetGoal: demo ? undefined : props.setSessionGoal,
-    onGoalAction: demo ? undefined : props.transitionSessionGoal,
-    onQuickAskCommand: gated
+    onOpenRepo: demo || props.assistant.enabled ? undefined : props.openRepo,
+    onSetGoal: demo || props.assistant.enabled ? undefined : props.setSessionGoal,
+    onGoalAction: demo || props.assistant.enabled ? undefined : props.transitionSessionGoal,
+    onQuickAskCommand: gated || props.assistant.enabled
       ? undefined
       : (q: string) =>
           props.setQuickAsk((s) => ({
@@ -342,7 +343,7 @@ function buildComposerHandlers(props: AppChatViewportProps) {
           })),
     onCompactCommand: hasRealSession ? (ins?: string) => void props.handleCompactSession(ins) : undefined,
     onOpenContextHealth: hasRealSession ? () => props.setContextHealthOpen(true) : undefined,
-    onStartNewSession: demo ? undefined : props.handleNew,
+    onStartNewSession: demo || props.assistant.enabled ? undefined : props.handleNew,
   };
 }
 
@@ -350,6 +351,7 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
   const { demo, gated, activeId, activeSess, chat, setSwarmMode, setCollabMode } = props;
   const { latestSwarm, latestCard, openBoard } = props.swarmUi;
   const [activePlugins, setActivePlugins] = useState<ActivePluginSummary[]>([]);
+  const assistantMode = props.assistant.enabled;
   const handlers = buildComposerHandlers(props);
   const environmentPreparing = !demo && chat.provisioning;
   const recentSessions = useMemo(
@@ -430,14 +432,21 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
 
   return (
     <div className="shrink-0 composer-safe-b">
-      {!demo && !gated && (
+      {!assistantMode && !demo && !gated && (
         <LazyBoundary fallback={null}>
           <ActivePluginsBridge enabled={!demo && !gated} auth={props.auth} onChange={setActivePlugins} />
         </LazyBoundary>
       )}
-      <AppChatPinnedHud {...props} />
+      {!assistantMode && <AppChatPinnedHud {...props} />}
       <AppChatBannerStack {...props} />
+      {assistantMode && props.assistant.failed && (
+        <div className="mx-auto flex max-w-3xl items-center justify-center gap-2 px-4 text-meta text-muted">
+          <output>暂时连不上助理</output>
+          <button type="button" data-product-control className="min-h-11 rounded-lg px-2 text-accent hover:bg-hover" onClick={props.assistant.retry}>重试</button>
+        </div>
+      )}
       <Composer
+        assistantMode={assistantMode}
         auth={demo ? null : props.auth}
         activePlugins={activePlugins}
         onOpenPluginsManage={demo ? undefined : props.openPluginsManage}
@@ -451,18 +460,18 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         onInputFocus={demo ? undefined : props.onComposerFocus}
         onInputFirstChar={demo ? undefined : props.onComposerInputStart}
         recentSessions={recentSessions}
-        activeExpert={activeExpertPill}
+        activeExpert={assistantMode ? null : activeExpertPill}
         onClickExpertPill={props.openExperts}
         onClearExpert={props.onClearExpert}
         onSend={props.guardAndSend}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}
         onStop={props.stopTurn}
-        disabled={gated}
-        environmentPreparing={environmentPreparing}
+        disabled={gated || !props.assistant.ready}
+        environmentPreparing={!assistantMode && environmentPreparing}
         banner={buildMobileConnBanner(props)}
         placeholder={
-          props.activeExpertTeam
+          assistantMode ? (props.assistant.ready || props.assistant.failed ? "告诉我需要处理的事…" : "正在连接助理…") : props.activeExpertTeam
             ? props.activeExpertTeam.collabMode === "swarm" && props.swarmSupported
               ? `向「${props.activeExpertTeam.name}」布置蜂群协作任务…`
               : `向「${props.activeExpertTeam.name}」发起圆桌讨论…`
@@ -470,8 +479,8 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
               ? undefined
               : `和「${props.agent.name}」对话…`
         }
-        swarmSupported={props.swarmSupported}
-        swarmMode={props.swarmMode}
+        swarmSupported={!assistantMode && props.swarmSupported}
+        swarmMode={!assistantMode && props.swarmMode}
         onToggleSwarmMode={() => props.toggleSwarmMode({ persistDefault: false })}
         prefill={props.composerPrefill}
         lastUserText={props.lastUserText}
@@ -485,15 +494,15 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         fontSize={props.composerPrefs.fontSize}
         goalIntentRequest={props.goalIntentNonce}
         onConsumeGoalIntent={props.consumeGoalIntent}
-        trayItems={trayItems}
+        trayItems={assistantMode ? undefined : trayItems}
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
         contextCompactBusy={contextCompactBusy}
         hasActiveSession={Boolean(activeId && !demo)}
         activeModel={demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null)}
         activeModelId={demo ? null : (props.modelId ?? null)}
-        onOpenModelPicker={demo ? undefined : () => props.setModelPickerOpen(true)}
+        onOpenModelPicker={demo || assistantMode ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
-        modelSlot={<AppChatModelSelectorSlot {...props} />}
+        modelSlot={assistantMode ? undefined : <AppChatModelSelectorSlot {...props} />}
       />
     </div>
   );

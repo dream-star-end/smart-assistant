@@ -49,7 +49,7 @@ import {
   normalizeRemoteServiceTierFromContract,
 } from './driverContract.js'
 import { DriverWorkerClient, type DriverWorkerInfo } from './driverWorkerClient.js'
-import { RemoteObservationGate } from './observationGate.js'
+import { RemoteObservationGate, type RemoteObservationFenceDetail } from './observationGate.js'
 import { readJsonLines } from './sshTransport.js'
 import {
   applyRelayToolCancel, assertToolInflightCapacity, decodeValidatedToolRequestWireBody,
@@ -430,17 +430,24 @@ export class RemotePoolRelay {
     return next
   }
 
-  private fence(reason: string): void {
+  private fence(reason: string, detail?: RemoteObservationFenceDetail): void {
     if (this.revoked) return
     const normalized = /^[A-Z][A-Z0-9_]+$/.test(reason) ? reason : 'REMOTE_RELAY_FENCED'
+    const effectiveDetail =
+      detail ?? (this.observation?.fenceCode === normalized ? this.observation.fenceDetail : undefined)
     this.firstCause = normalized
     try {
-      this.record('fence', { code: normalized, detail: reason })
+      this.record('fence', {
+        code: normalized,
+        detail: reason,
+        ...(effectiveDetail?.itemType ? { disallowedItemType: effectiveDetail.itemType } : {}),
+        ...(effectiveDetail?.itemReason ? { disallowedItemReason: effectiveDetail.itemReason } : {}),
+      })
     } catch {
       // Preserve revoked flag even if disk fails.
     }
     this.revoked = true
-    this.observation?.revoke(normalized)
+    this.observation?.revoke(normalized, effectiveDetail)
     for (const [cmdId, waiter] of this.pendingControlReplies) {
       clearTimeout(waiter.timer)
       this.pendingControlReplies.delete(cmdId)
@@ -1196,7 +1203,7 @@ export class RemotePoolRelay {
         profileId: this.binding.profileId,
         authEpoch: this.binding.authEpoch,
       }
-      this.observation = new RemoteObservationGate(gateId, aliasSet, (r) => this.fence(r), {
+      this.observation = new RemoteObservationGate(gateId, aliasSet, (r, detail) => this.fence(r, detail), {
         ...this.observationOptions,
         ...(mergedSchemas.size > 0 ? { toolInputSchemas: mergedSchemas } : {}),
       })

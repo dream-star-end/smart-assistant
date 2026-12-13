@@ -13,6 +13,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
 import { API_KEY_SERVICE_RE, setApiKeyAdminStatus, upsertApiKey } from "../../account-pool/apiKeyPool.js";
+import { GEMINI_PLATFORM_POOL_SERVICE } from "../../gemini/geminiPlatformKey.js";
+import { OPENAI_PLATFORM_POOL_SERVICE } from "../../openai/openAiPlatformKey.js";
 import { DEFAULT_POLICY } from "../../account-pool/policy/decide.js";
 import { listPoolAdapters, type PoolMemberView } from "../../account-pool/policy/registry.js";
 import { affinityCounts } from "../../account-pool/policy/affinity.js";
@@ -23,11 +25,27 @@ import { HttpError, readJsonBody, sendJson } from "../util.js";
 
 /** Services that take API keys in pool_api_keys. */
 export function apiKeyServices(): string[] {
-  return ["claude", "gemini", "openai", ...Object.keys(STATIC_PROVIDER_META)];
+  return [
+    "claude",
+    "gemini",
+    GEMINI_PLATFORM_POOL_SERVICE,
+    OPENAI_PLATFORM_POOL_SERVICE,
+    "openai",
+    ...Object.keys(STATIC_PROVIDER_META),
+  ];
 }
 
 /** Display order of the pools on the admin page. */
-const SERVICE_ORDER = ["claude", "codex", "grok", "box", "gemini"];
+const SERVICE_ORDER = [
+  "claude",
+  "codex",
+  "grok",
+  "box",
+  "gemini",
+  GEMINI_PLATFORM_POOL_SERVICE,
+  OPENAI_PLATFORM_POOL_SERVICE,
+  "openai",
+];
 
 export interface PoolView {
   service: string;

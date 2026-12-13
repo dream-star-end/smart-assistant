@@ -787,7 +787,9 @@ async function playReviewTurn(emit, remember, clientMessageId) {
   const bashId = `review-bash-${clientMessageId}`;
   const nextId = `review-next-${clientMessageId}`;
   const prefix = "REVIEW_ANCHOR 当前轮已显示的前缀保持不动。";
-  let stageText = `${prefix}\n\n${"稳定行。".repeat(6)}`;
+  // #1621 removed 64px of empty TimelineFooter padding; keep enough body below REVIEW_ANCHOR
+  // so pausing 120px above the bottom still keeps REVIEW_ANCHOR inside the 1000px viewport.
+  let stageText = `${prefix}\n\n${"稳定行。".repeat(6)}\n\n${"稳定行。".repeat(6)}\n\n${"稳定行。".repeat(6)}`;
   // A bare assistant turn is a plain answer, not a process stage. Thinking
   // opens the current-turn shell so the prefix stays inside it.
   await emit([{
