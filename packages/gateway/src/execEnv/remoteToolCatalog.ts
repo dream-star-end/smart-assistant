@@ -97,6 +97,26 @@ export function cc5ToolNamingNotice(catalog: Cc5ToolCatalog, cwd: string): strin
         'which keeps running commands alive across timeout_ms with a resumable job_id (wait / status / kill).',
       ]
     : []
+  const remoteSwarmAliases = (
+    [
+      ['swarm', 'mcp__openclaude-memory__swarm'],
+      ['post_message', 'mcp__openclaude-memory__post_message'],
+      ['read_board', 'mcp__openclaude-memory__read_board'],
+      ['swarm_wait', 'mcp__openclaude-memory__swarm_wait'],
+    ] as const
+  )
+    .map(([plain, client]) => {
+      const entry = names.find(([, c]) => c === client)
+      return entry ? `${plain} → ${entry[0]}` : null
+    })
+    .filter((line): line is string => line !== null)
+  const remoteSwarmLines =
+    remoteSwarmAliases.length > 0
+      ? [
+          `For Swarm coordination, ALWAYS call these ocbridge MCP aliases directly (${remoteSwarmAliases.join(', ')}).`,
+          'NEVER call built-in/native "swarm", "post_message", "read_board", or "swarm_wait" tools (native tool calls immediately fence the remote lane).',
+        ]
+      : []
   return [
     '<tool-naming>',
     'In this session every tool is provided by the MCP server "ocbridge" under an alias.',
@@ -105,6 +125,7 @@ export function cc5ToolNamingNotice(catalog: Cc5ToolCatalog, cwd: string): strin
     ...names.map(([remote, client]) => `- ${client} → ${remote}`),
     ...extraToolLines,
     ...ocBashLines,
+    ...remoteSwarmLines,
     `Every tool runs in the user's container with working directory ${cwd} and the user's normal read/write`,
     "access; the user's timezone is the user_tz given above. Any environment, sandbox, permission, timezone or",
     'working-directory details the runtime adds on its own (e.g. <environment_context> or an environment',

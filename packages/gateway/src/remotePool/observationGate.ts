@@ -40,12 +40,19 @@ export interface RemoteObservationScope {
   readonly authEpoch: string
 }
 
+export interface RemoteObservationFenceDetail {
+  readonly reason: string
+  readonly itemType?: string
+  readonly itemReason?: string
+}
+
 export class RemoteObservationGate {
   private readonly events = new EventEmitter()
   private readonly observed = new Map<string, ObservedRemoteToolCall>()
   private readonly seenCallIds = new Set<string>()
   private readonly claimedCallIds = new Set<string>()
   private fencedReason?: string
+  private fencedDetail?: RemoteObservationFenceDetail
   private boundSessionId?: string
   private activeTurn = false
   private lastSeq = 0
@@ -53,7 +60,7 @@ export class RemoteObservationGate {
   constructor(
     private readonly scope: RemoteObservationScope,
     private readonly allowedToolAliases: ReadonlySet<string>,
-    private readonly onFence: (reason: string) => void,
+    private readonly onFence: (reason: string, detail?: RemoteObservationFenceDetail) => void,
     /**
      * Test-only fault-injection hook strictly rejected unless `allowTestBypassInTmp === true`
      * (used ONLY in isolated Conformance Group 3 red control to prove the suite catches a broken gate).
@@ -92,6 +99,10 @@ export class RemoteObservationGate {
     return this.fencedReason
   }
 
+  get fenceDetail(): RemoteObservationFenceDetail | undefined {
+    return this.fencedDetail
+  }
+
   get nativeSessionId(): string | undefined {
     return this.boundSessionId
   }
@@ -116,12 +127,13 @@ export class RemoteObservationGate {
     this.observed.clear()
   }
 
-  revoke(reason = 'REMOTE_OBSERVATION_REJECTED'): void {
+  revoke(reason = 'REMOTE_OBSERVATION_REJECTED', detail?: RemoteObservationFenceDetail): void {
     if (this.fencedReason) return
     this.fencedReason = reason
+    this.fencedDetail = detail ?? { reason }
     this.activeTurn = false
     this.events.emit('change')
-    this.onFence(reason)
+    this.onFence(reason, this.fencedDetail)
   }
 
   ingestSecurityEvent(rawEvent: unknown): RemoteSecurityEvent {
@@ -144,6 +156,11 @@ export class RemoteObservationGate {
 
       const payload = ev.payload
       if (payload.kind === 'disallowedItem') {
+        this.revoke('REMOTE_DISALLOWED_ITEM', {
+          reason: 'REMOTE_DISALLOWED_ITEM',
+          itemType: payload.itemType,
+          itemReason: payload.reason,
+        })
         throw new Error('REMOTE_DISALLOWED_ITEM')
       }
 

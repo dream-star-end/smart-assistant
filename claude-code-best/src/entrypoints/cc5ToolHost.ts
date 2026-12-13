@@ -56,9 +56,15 @@ const INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
   'CronList',
   'RemoteTrigger',
 ])
-/** High-value platform MCP tools listed eagerly so remote models see job_id continuation upfront. */
+/** High-value platform MCP tools listed eagerly so remote models see job_id continuation
+ * and remote Antigravity swarm orchestration tools upfront (swarm tools are only registered
+ * by openclaude-memory when OPENCLAUDE_REMOTE_SWARM_ENABLED=1, so non-swarm sessions pay zero cost). */
 const CC5_EAGER_MCP_TOOLS: ReadonlySet<string> = new Set([
   'mcp__openclaude-memory__oc_bash',
+  'mcp__openclaude-memory__swarm',
+  'mcp__openclaude-memory__post_message',
+  'mcp__openclaude-memory__read_board',
+  'mcp__openclaude-memory__swarm_wait',
 ])
 const CC5_READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   'Read',
