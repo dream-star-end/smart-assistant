@@ -29,6 +29,32 @@ import { enableAssistantOrchestratorSession, isAssistantOrchestratorSession } fr
 
 export const ORPHAN_OPERATION_TIMEOUT_MS = 2 * 60_000
 
+function canonicalNumericUid(id: string | undefined): string | null {
+  if (!id) return null
+  const m = /^(?:c:)?(\d+)$/.exec(id.trim())
+  return m ? m[1] : null
+}
+
+/**
+ * Container-hosted V5 gateways resolve HTTP bridge callers to bare numeric UIDs (e.g. "2506"),
+ * while WS turns, DelegateJobStore, and DelegateInflightSurface stamp commercial "c:2506".
+ * Equate exact numeric UIDs with their "c:" commercial alias while keeping strict isolation
+ * across distinct users and non-numeric identities.
+ */
+export function sameAssistantUserId(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const ca = canonicalNumericUid(a)
+  return ca !== null && ca === canonicalNumericUid(b)
+}
+
+export function assistantUserIdCandidates(userId: string): string[] {
+  const num = canonicalNumericUid(userId)
+  if (!num) return [userId]
+  const commercial = `c:${num}`
+  return userId === commercial ? [commercial, num] : [userId, commercial]
+}
+
 const terminalHooks = new WeakMap<object, (job: DelegateJobSnapshot) => void>()
 
 export function registerAssistantTerminalHook(
@@ -261,9 +287,13 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   const owner: AssistantRoutesIo['owner'] = async (userId, id) => {
     const row = await getClientSessionCollabParent(id, userId)
     if (row) return row
+    const primary = inbox.getPrimarySession(userId)
+    if (primary && primary.sessionId === id) {
+      return { sessionId: id, agentId: primary.agentId }
+    }
     // Container-originated webchat turns may be live before the sidebar projection lands.
     for (const s of gw.sessions.sessions.values()) {
-      if (s.userId === userId && s.peerId === id && s.channel === 'webchat' &&
+      if (sameAssistantUserId(s.userId, userId) && s.peerId === id && s.channel === 'webchat' &&
           parseOriginWebchatSessionKey(s.sessionKey)?.peerId === id)
         return { sessionId: id, agentId: s.agentId }
     }
@@ -350,29 +380,32 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     async workers(userId) {
       const surface = gw._ensureDelegateInflightSurface()
       const jobs = gw._ensureDelegateJobStore()
+      const userCandidates = assistantUserIdCandidates(userId)
       const ids = new Set((await listClientSessions(userId, { includeArchived: true })).sessions.map(s => s.id))
       const primary = inbox.getPrimarySession(userId)
       if (primary) ids.add(primary.sessionId)
       for (const session of gw.sessions.sessions.values()) {
-        if (session.userId === userId && session.channel === 'webchat' && session.peerId) ids.add(session.peerId)
+        if (sameAssistantUserId(session.userId, userId) && session.channel === 'webchat' && session.peerId) ids.add(session.peerId)
       }
       const rows = new Map<string, AssistantInflightItem>()
       const liveJobIds = new Set<string>()
       let degraded = surface.writeFailures > 0
       for (const id of ids) {
-        const page = surface.listForSessionId(id, { userId, readOnly: true, limit: 50 })
-        if (page.truncated || page.nextCursor) degraded = true
-        for (const row of page.items) {
-          const item = fromSurface(row)
-          rows.set(row.jobId, item)
-          if (item.state === 'running' || item.state === 'queued') liveJobIds.add(row.jobId)
+        for (const candidateUserId of userCandidates) {
+          const page = surface.listForSessionId(id, { userId: candidateUserId, readOnly: true, limit: 50 })
+          if (page.truncated || page.nextCursor) degraded = true
+          for (const row of page.items) {
+            const item = fromSurface(row)
+            rows.set(row.jobId, item)
+            if (item.state === 'running' || item.state === 'queued') liveJobIds.add(row.jobId)
+          }
         }
       }
       // The surface flag is optional. The job store remains authoritative for live jobs.
       for (const job of jobs.listNonTerminal()) {
         liveJobIds.add(job.id)
         const origin = parseOriginWebchatSessionKey(job.parentSessionKey ?? '')
-        if (!origin || !ids.has(origin.peerId) || (job.callbackOriginUserId && job.callbackOriginUserId !== userId)) continue
+        if (!origin || !ids.has(origin.peerId) || (job.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId))) continue
         const row = rows.get(job.id)
         const state = job.state === 'running' ? 'running' : 'queued'
         const liveHint = row?.liveHint ?? ''
@@ -395,7 +428,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       const job = gw._ensureDelegateJobStore().snapshotOf(jobId)
       const parent = job?.parentSessionKey ?? gw._ensureDelegateInflightSurface().get(jobId)?.parentSessionKey
       const origin = parseOriginWebchatSessionKey(parent ?? '')
-      if (!origin || (parentKey && parentKey !== parent) || (job?.callbackOriginUserId && job.callbackOriginUserId !== userId)
+      if (!origin || (parentKey && parentKey !== parent) || (job?.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId))
           || !(await owner(userId, origin.peerId))) throw new AssistantError(404, 'JOB_NOT_FOUND')
       const result = cancelSingleDelegateJob(gw._delegateCancelHost(), origin.peerId, jobId)
       if (!result.ok) throw new AssistantError(result.status, result.code)

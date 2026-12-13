@@ -20,6 +20,7 @@ export type UseAssistantSessionOptions = {
   sessions?: readonly { id: string }[]
   serverListSettled?: boolean
   selectSession: (id: string) => void
+  ensureSession?: (id: string, agentId: string, title?: string) => void
   newSession?: () => void
   ensureAllowed?: boolean
 }
@@ -41,6 +42,7 @@ export function useAssistantSession({
   sessions,
   serverListSettled,
   selectSession,
+  ensureSession,
   newSession,
   ensureAllowed = true,
 }: UseAssistantSessionOptions) {
@@ -70,6 +72,7 @@ export function useAssistantSession({
     sessions,
     serverListSettled,
     selectSession,
+    ensureSession,
     newSession,
     setEnabled,
   })
@@ -81,6 +84,7 @@ export function useAssistantSession({
     sessions,
     serverListSettled,
     selectSession,
+    ensureSession,
     newSession,
     setEnabled,
   }
@@ -151,6 +155,7 @@ export function useAssistantSession({
       ) {
         throw new Error('Assistant primary session unavailable')
       }
+      latestRef.current.ensureSession?.(result.sessionId, result.agentId, result.title)
       setConfirmed({
         owner,
         sessionId: result.sessionId,
@@ -180,6 +185,7 @@ export function useAssistantSession({
   // If chat surface re-appears while assistant primary session is already confirmed, keep it selected.
   useEffect(() => {
     if (!enabled || !owner || !confirmed || confirmed.owner !== owner) return
+    latestRef.current.ensureSession?.(confirmed.sessionId, confirmed.agentId, confirmed.title)
     if (activeId !== confirmed.sessionId) {
       latestRef.current.selectSession(confirmed.sessionId)
     }

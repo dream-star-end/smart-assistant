@@ -461,6 +461,104 @@ describe('containerApiProxy', () => {
     assert.equal(headers[COLLAB_BRIDGE_MODEL_HEADER], 'glm-5.2')
   })
 
+  it('materializes assistant primary session row in Master before returning 200 (OCV5-1248 P0-1)', async () => {
+    const events: string[] = []
+    const ensured: Array<{ uid: bigint; sessionId: string; agentId: string; title: string }> = []
+    const makeUpstream = (payload: Record<string, unknown>, statusCode = 200) => (options: any) => {
+      const req = new EventEmitter() as EventEmitter & {
+        write: (chunk: Buffer) => void
+        end: () => void
+        destroy: (err?: Error) => void
+      }
+      req.write = () => {}
+      req.destroy = (err?: Error) => {
+        if (err) req.emit('error', err)
+      }
+      req.end = () => {
+        const upstream = Readable.from([Buffer.from(JSON.stringify(payload))]) as Readable & {
+          statusCode: number
+          headers: Record<string, string>
+          socket: { setTimeout: () => void }
+        }
+        upstream.statusCode = statusCode
+        upstream.headers = { 'content-type': 'application/json' }
+        upstream.socket = { setTimeout() {} }
+        queueMicrotask(() => req.emit('response', upstream))
+      }
+      void options
+      return req as any
+    }
+
+    const req = makeReq({
+      method: 'POST',
+      url: '/api/assistant/primary-session',
+      body: Buffer.from('{}'),
+    })
+    const res = makeRes()
+    const origEnd = res.end.bind(res)
+    res.end = ((chunk?: any) => {
+      events.push('res.end')
+      return origEnd(chunk)
+    }) as any
+
+    await containerApiProxy(
+      req as any,
+      res as any,
+      makeCtx() as any,
+      {
+        v3: {} as any,
+        bridgeSecret: 'bridge-secret',
+        getStatus: async () => makeStatus(),
+        httpRequestImpl: makeUpstream({
+          ok: true,
+          sessionId: 'web-assistant-abc123',
+          agentId: 'main',
+          title: '个人助理',
+          mode: 'assistant_orchestrator',
+          created: true,
+        }) as any,
+        ensureAssistantPrimarySession: async (input) => {
+          events.push('ensureAssistantPrimarySession')
+          ensured.push(input)
+        },
+      },
+      2506n,
+    )
+    assert.equal(res.statusCode, 200)
+    assert.deepEqual(events, ['ensureAssistantPrimarySession', 'res.end'])
+    assert.deepEqual(ensured, [
+      { uid: 2506n, sessionId: 'web-assistant-abc123', agentId: 'main', title: '个人助理' },
+    ])
+
+    // Sync failure must log warning without breaking the 200 container response.
+    let warned = 0
+    const resFail = makeRes()
+    await containerApiProxy(
+      makeReq({ method: 'POST', url: '/api/assistant/primary-session', body: Buffer.from('{}') }) as any,
+      resFail as any,
+      { requestId: 'r2', log: { warn() { warned++ }, info() {} } } as any,
+      {
+        v3: {} as any,
+        bridgeSecret: 'bridge-secret',
+        getStatus: async () => makeStatus(),
+        httpRequestImpl: makeUpstream({
+          ok: true,
+          sessionId: 'web-assistant-abc123',
+          agentId: 'main',
+          title: '个人助理',
+          mode: 'assistant_orchestrator',
+          created: false,
+        }) as any,
+        ensureAssistantPrimarySession: async () => {
+          throw new Error('pg transient')
+        },
+      },
+      2506n,
+    )
+    assert.equal(resFail.statusCode, 200)
+    assert.equal(warned, 1)
+  })
+
   it('forwards PUT /api/collaboration-config with four-state mode=swarm and non-main expert parent headers', async () => {
     const captured: { current?: { options: any; body: Buffer } } = {}
     const httpRequestImpl = (options: any) => {

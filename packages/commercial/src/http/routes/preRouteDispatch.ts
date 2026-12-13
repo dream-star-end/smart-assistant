@@ -10,7 +10,7 @@
  * architecture boundaries with 0 new R2/R3 violations).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { getClientSessionCollabParent } from '@openclaude/storage'
+import { getClientSessionCollabParent, upsertClientSession } from '@openclaude/storage'
 import { incrGatewayRequest } from '../../admin/metrics.js'
 import type { V3SupervisorDeps } from '../../agent-sandbox/v3supervisor.js'
 import { verifyCommercialJwtSync } from '../../auth/jwtSync.js'
@@ -503,6 +503,23 @@ export async function tryHandleContainerApiProxy(input: {
             agentId: row.agentId,
             ...(row.modelId ? { modelId: row.modelId } : {}),
           }
+        },
+        ensureAssistantPrimarySession: async ({ uid, sessionId, agentId, title }) => {
+          const now = Date.now()
+          await upsertClientSession(
+            {
+              id: sessionId,
+              userId: `c:${uid.toString()}`,
+              agentId,
+              title: title || '个人助理',
+              pinned: false,
+              messages: [],
+              createdAt: now,
+              updatedAt: now,
+              lastAt: now,
+            },
+            0,
+          )
         },
       },
       BigInt(claims.sub),
