@@ -2,7 +2,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
   systemActionRequestHash,
-  type SystemActionReceiptBinding,
   type SystemActionRescueMetadata,
   type SystemActionStore,
 } from '@openclaude/storage'
@@ -18,8 +17,36 @@ import type {
 } from '@openclaude/protocol'
 import type { BrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
 import type { QueryRunner } from '../db/queries.js'
-import { type SystemOperationRegistry, SystemOperationRejected, type SystemActor } from './operations.js'
+import type { SystemHelpAdmissionSnapshot } from './helpGrant.js'
+import {
+  type SystemActionExecutionContext,
+  type SystemOperationRegistry,
+  SystemOperationRejected,
+  type SystemActor,
+} from './operations.js'
+import {
+  computeFrozenInputHash,
+  computeRequestBindingHash,
+  type ExecutorGoneRecoveryEvidence,
+  type PgProposalRescueMetadata,
+  type PgProposalStore,
+  type SystemActionFlavor,
+  UNKNOWN_P1_SLA_HOURS,
+  type UnknownP1AlertEvent,
+} from './pgProposalStore.js'
+import {
+  buildDeterministicActionResult,
+  encodeBoundedPgReceiptResult,
+  getPgActionReceipt,
+  type PgActionReceiptBinding,
+} from './pgReceipts.js'
 import { lookupPgProposalByIdempotencyKey, type PgProposalCompatRow } from './proposalCompatReader.js'
+import {
+  assertWriteAllowedByControls,
+  DEFAULT_SYSTEM_ACTION_WRITE_CONTROLS,
+  shouldUsePgProposalAuthority,
+  type SystemActionWriteControls,
+} from './writeControls.js'
 
 const SAFE_LOOKUP_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/
@@ -27,6 +54,20 @@ const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/
 export interface SystemActionsServiceOptions {
   runner?: QueryRunner
   catalogCursorSecret?: Buffer
+  pgStore?: PgProposalStore
+  writeControls?: SystemActionWriteControls
+  onUnknownP1Alert?: (ev: UnknownP1AlertEvent) => void
+  flavor?: SystemActionFlavor
+}
+
+export interface SystemActionWriteOptions {
+  admission?: SystemHelpAdmissionSnapshot | null
+  tenantOrgId?: string | null
+  sourceScope?: string
+}
+
+export interface SystemActionReconcileOptions {
+  executorGoneEvidence?: ExecutorGoneRecoveryEvidence
 }
 
 export interface SystemActionRescueBinding {
@@ -39,6 +80,17 @@ export interface SystemActionRescueBinding {
 
 export interface SystemActionResultOptions {
   sessionId?: string
+}
+
+type ResolvedProposalMeta =
+  | { source: 'pg'; meta: PgProposalRescueMetadata }
+  | { source: 'sqlite'; meta: SystemActionRescueMetadata }
+
+function cleanReceiptLabel(raw: string, max: number): string {
+  return Array.from(raw, ch => {
+    const n = ch.charCodeAt(0)
+    return n === 127 || n < 32 ? ' ' : ch
+  }).join('').trim().slice(0, max)
 }
 
 function cleanReceiptText(raw: string, max: number): string {
@@ -113,9 +165,9 @@ export function extractReceiptChanges(preview: SystemActionPreview | null | unde
   const usedAfter = new Set<number>()
   for (const b of preview.before) {
     if (changes.length >= 16) break
-    const label = cleanReceiptText(b.label, 200)
+    const label = cleanReceiptLabel(b.label, 200)
     if (!label) continue
-    const matchIdx = preview.after.findIndex((a, idx) => !usedAfter.has(idx) && cleanReceiptText(a.label, 200) === label)
+    const matchIdx = preview.after.findIndex((a, idx) => !usedAfter.has(idx) && cleanReceiptLabel(a.label, 200) === label)
     if (matchIdx >= 0) {
       usedAfter.add(matchIdx)
       const beforeVal = cleanReceiptText(b.value, 500)
@@ -130,7 +182,7 @@ export function extractReceiptChanges(preview: SystemActionPreview | null | unde
   for (let i = 0; i < preview.after.length; i++) {
     if (changes.length >= 16) break
     if (usedAfter.has(i)) continue
-    const label = cleanReceiptText(preview.after[i]!.label, 200)
+    const label = cleanReceiptLabel(preview.after[i]!.label, 200)
     if (!label) continue
     changes.push({ label, after: cleanReceiptText(preview.after[i]!.value, 500) })
   }
@@ -144,17 +196,25 @@ export class SystemActionsService {
   private accepting = true
   private readonly inFlight = new Set<Promise<SystemActionSummary>>()
   private readonly runner?: QueryRunner
+  private readonly pgStore?: PgProposalStore
+  private readonly writeControls: SystemActionWriteControls
+  private readonly onUnknownP1Alert?: (ev: UnknownP1AlertEvent) => void
+  private readonly flavor: SystemActionFlavor
   readonly catalogCursorSecret: Buffer
   /** Composition persists this new process-incarnation ID for a trusted supervisor to recover after proven exit. */
   constructor(
     private readonly ledger: SystemActionStore,
     readonly registry: SystemOperationRegistry,
     readonly executorId: string,
-    private readonly lookupReceipt?: (binding: SystemActionReceiptBinding) => Promise<SystemActionResult | null>,
+    private readonly lookupReceipt?: (binding: PgActionReceiptBinding) => Promise<SystemActionResult | null>,
     options?: SystemActionsServiceOptions,
   ) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(executorId)) throw new Error('Invalid executor incarnation')
     this.runner = options?.runner
+    this.pgStore = options?.pgStore
+    this.writeControls = options?.writeControls ?? DEFAULT_SYSTEM_ACTION_WRITE_CONTROLS
+    this.onUnknownP1Alert = options?.onUnknownP1Alert
+    this.flavor = options?.flavor ?? options?.pgStore?.flavor ?? 'dogfood'
     if (options?.catalogCursorSecret !== undefined) {
       if (!Buffer.isBuffer(options.catalogCursorSecret) || options.catalogCursorSecret.length < 16) {
         throw new Error('Invalid catalog cursor secret')
@@ -168,8 +228,144 @@ export class SystemActionsService {
     this.accepting = false
     await Promise.allSettled([...this.inFlight])
   }
-  async prepare(actor: SystemActor, operationId: string, raw: unknown, idempotencyKey: string): Promise<SystemActionSummary> {
+  private assertWriteAllowed(operationId: string): void {
+    const descriptor = this.registry.getOperationDescriptor(operationId)
+    assertWriteAllowedByControls(this.writeControls, operationId, descriptor?.topic)
+  }
+  private async resolveProposalMeta(userId: string, id: string): Promise<ResolvedProposalMeta> {
+    if (this.pgStore) {
+      const pgMeta = await this.pgStore.getRescueMetadata(userId, id)
+      if (pgMeta) return { source: 'pg', meta: pgMeta }
+    }
+    return { source: 'sqlite', meta: this.ledger.getRescueMetadata(userId, id) }
+  }
+  private async awaitSettledPgSummary(
+    userId: string,
+    summary: SystemActionSummary,
+    maxWaitMs = 3000,
+  ): Promise<SystemActionSummary> {
+    if (!this.pgStore || summary.state !== 'executing') return summary
+    let latest = summary
+    const deadline = Date.now() + maxWaitMs
+    let delayMs = 10
+    while (this.accepting && latest.state === 'executing' && Date.now() < deadline) {
+      await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+      if (!this.accepting) break
+      const refreshed = await this.pgStore.get(userId, latest.id)
+      if (!refreshed) break
+      latest = refreshed
+      if (latest.state !== 'executing') break
+      delayMs = Math.min(delayMs * 2, 100)
+    }
+    return latest
+  }
+  private emitUnknownP1Alert(input: {
+    proposalId: string
+    userId: string
+    operationId: string
+    resourceKey: string
+    idempotencyKey: string
+    evidence: ExecutorGoneRecoveryEvidence | null
+  }): void {
+    if (!this.onUnknownP1Alert) return
+    const { evidence } = input
+    const reason = !evidence
+      ? 'missing_recovery_evidence'
+      : evidence.executorObservation !== 'gone'
+        ? `executor_observation_${evidence.executorObservation}`
+        : !evidence.txProvenUncommitted
+          ? 'tx_not_proven_uncommitted'
+          : !evidence.leaseFenced
+            ? 'lease_not_fenced'
+            : !evidence.recoveryActorId || !evidence.reason
+              ? 'invalid_recovery_evidence'
+              : 'positive_receipt_present'
+    try {
+      this.onUnknownP1Alert({
+        severity: 'P1',
+        flavor: this.flavor,
+        slaHours: UNKNOWN_P1_SLA_HOURS[this.flavor],
+        proposalId: input.proposalId,
+        userId: input.userId,
+        operationId: input.operationId,
+        resourceKey: input.resourceKey,
+        idempotencyKey: input.idempotencyKey,
+        reason,
+        executorObservation: evidence?.executorObservation ?? 'unprovided',
+        txProvenUncommitted: evidence?.txProvenUncommitted === true,
+        leaseFenced: evidence?.leaseFenced === true,
+        triggeredAt: Date.now(),
+      })
+    } catch {
+      // Advisory alert callback must never mask retained unknown state
+    }
+  }
+  async prepare(
+    actor: SystemActor,
+    operationId: string,
+    raw: unknown,
+    idempotencyKey: string,
+    opts?: SystemActionWriteOptions,
+  ): Promise<SystemActionSummary> {
+    this.assertWriteAllowed(operationId)
     await this.registry.authorizePreparation(actor, operationId, raw)
+    if (shouldUsePgProposalAuthority(this.writeControls, operationId)) {
+      if (!this.pgStore) throw new SystemOperationRejected('UNAVAILABLE')
+      const descriptor = this.registry.getOperationDescriptor(operationId)
+      if (!descriptor) throw new SystemOperationRejected('FORBIDDEN')
+      const admission = opts?.admission ?? null
+      const tenantOrgId =
+        opts?.tenantOrgId !== undefined ? opts.tenantOrgId : (admission?.orgScopeCap?.orgId ?? null)
+      const sourceScope = opts?.sourceScope ?? admission?.source ?? 'legacy_v1'
+      const requestBindingHash = computeRequestBindingHash({
+        sourceScope,
+        sessionId: actor.sessionId,
+        agentId: actor.agentId,
+        commandKind: 'prepare',
+        operationId,
+        operationVersion: descriptor.version,
+        tenantOrgId,
+        canonicalRawArgs: raw,
+      })
+      const replay = await this.pgStore.replayPrepared(actor.userId, idempotencyKey, requestBindingHash)
+      if (replay) return replay
+      const { operation, prepared, riskTier } = await this.registry.prepare(actor, operationId, raw)
+      const frozenInputHash = computeFrozenInputHash({
+        operationId,
+        operationVersion: operation.version,
+        resourceKey: prepared.resourceKey,
+        operationTitle: operation.title,
+        executor: operation.executor,
+        args: prepared.args,
+        preview: prepared.preview,
+        expectedVersion: prepared.expectedVersion ?? null,
+        quoteHash: prepared.quoteHash ?? null,
+        sessionId: actor.sessionId,
+        agentId: actor.agentId,
+        admissionSnapshot: admission,
+      })
+      return this.pgStore.prepare({
+        userId: actor.userId,
+        sessionId: actor.sessionId,
+        agentId: actor.agentId,
+        idempotencyKey,
+        commandKind: 'prepare',
+        operationId,
+        operationTitle: operation.title,
+        operationVersion: operation.version,
+        executor: operation.executor,
+        riskTier,
+        resourceKey: prepared.resourceKey,
+        requestBindingHash,
+        frozenInputHash,
+        args: prepared.args,
+        preview: prepared.preview,
+        admissionSnapshot: admission,
+        tenantOrgId,
+        expectedVersion: prepared.expectedVersion ?? null,
+        quoteHash: prepared.quoteHash ?? null,
+      })
+    }
     const requestHash = systemActionRequestHash({ sessionId: actor.sessionId, agentId: actor.agentId, operationId, args: raw })
     const replay = this.ledger.replayPrepared(actor.userId, idempotencyKey, requestHash)
     if (replay) return replay
@@ -180,9 +376,81 @@ export class SystemActionsService {
       expectedVersion: prepared.expectedVersion, quoteHash: prepared.quoteHash })
   }
   /** Direct execution for server-evaluated low-risk operations only. Medium/high fail closed with CONFIRMATION_REQUIRED. */
-  async applyDirect(actor: SystemActor, operationId: string, raw: unknown, idempotencyKey: string): Promise<SystemActionSummary> {
+  async applyDirect(
+    actor: SystemActor,
+    operationId: string,
+    raw: unknown,
+    idempotencyKey: string,
+    opts?: SystemActionWriteOptions,
+  ): Promise<SystemActionSummary> {
+    this.assertWriteAllowed(operationId)
     const { riskTier } = await this.registry.authorizePreparation(actor, operationId, raw)
     if (riskTier !== 'low') throw new SystemOperationRejected('CONFIRMATION_REQUIRED')
+    if (shouldUsePgProposalAuthority(this.writeControls, operationId)) {
+      if (!this.pgStore) throw new SystemOperationRejected('UNAVAILABLE')
+      const descriptor = this.registry.getOperationDescriptor(operationId)
+      if (!descriptor) throw new SystemOperationRejected('FORBIDDEN')
+      const admission = opts?.admission ?? null
+      const tenantOrgId =
+        opts?.tenantOrgId !== undefined ? opts.tenantOrgId : (admission?.orgScopeCap?.orgId ?? null)
+      const sourceScope = opts?.sourceScope ?? admission?.source ?? 'legacy_v1'
+      const requestBindingHash = computeRequestBindingHash({
+        sourceScope,
+        sessionId: actor.sessionId,
+        agentId: actor.agentId,
+        commandKind: 'apply',
+        operationId,
+        operationVersion: descriptor.version,
+        tenantOrgId,
+        canonicalRawArgs: raw,
+      })
+      const replay = await this.pgStore.replayPrepared(actor.userId, idempotencyKey, requestBindingHash)
+      if (replay) return this.awaitSettledPgSummary(actor.userId, replay)
+      if (!this.accepting) throw new SystemOperationRejected('UNAVAILABLE')
+      const { operation, prepared, riskTier: effectiveTier } = await this.registry.prepare(actor, operationId, raw)
+      if (effectiveTier !== 'low' || prepared.preview.destructive || operation.executor !== 'master') {
+        throw new SystemOperationRejected('CONFIRMATION_REQUIRED')
+      }
+      const frozenInputHash = computeFrozenInputHash({
+        operationId,
+        operationVersion: operation.version,
+        resourceKey: prepared.resourceKey,
+        operationTitle: operation.title,
+        executor: operation.executor,
+        args: prepared.args,
+        preview: prepared.preview,
+        expectedVersion: prepared.expectedVersion ?? null,
+        quoteHash: prepared.quoteHash ?? null,
+        sessionId: actor.sessionId,
+        agentId: actor.agentId,
+        admissionSnapshot: admission,
+      })
+      const claim = await this.pgStore.beginDirect({
+        userId: actor.userId,
+        sessionId: actor.sessionId,
+        agentId: actor.agentId,
+        idempotencyKey,
+        commandKind: 'apply',
+        operationId,
+        operationTitle: operation.title,
+        operationVersion: operation.version,
+        executor: operation.executor,
+        riskTier: effectiveTier,
+        resourceKey: prepared.resourceKey,
+        requestBindingHash,
+        frozenInputHash,
+        args: prepared.args,
+        preview: prepared.preview,
+        admissionSnapshot: admission,
+        tenantOrgId,
+        expectedVersion: prepared.expectedVersion ?? null,
+        quoteHash: prepared.quoteHash ?? null,
+      }, this.executorId)
+      if ('replayed' in claim) return this.awaitSettledPgSummary(actor.userId, claim.replayed)
+      const work = this.executeClaimForActor(actor, claim)
+      this.inFlight.add(work)
+      try { return await work } finally { this.inFlight.delete(work) }
+    }
     const requestHash = systemActionRequestHash({ sessionId: actor.sessionId, agentId: actor.agentId, operationId, args: raw })
     const replay = this.ledger.replayPrepared(actor.userId, idempotencyKey, requestHash)
     if (replay) return replay
@@ -196,7 +464,7 @@ export class SystemActionsService {
       idempotencyKey, requestHash, args: prepared.args, resourceKey: prepared.resourceKey, preview: prepared.preview,
       expectedVersion: prepared.expectedVersion, quoteHash: prepared.quoteHash }, this.executorId)
     if ('replayed' in claim) return claim.replayed
-    const work = this.executeClaimForActor(actor, claim)
+    const work = this.executeClaimForActor(actor, { ...claim, proposalSource: 'sqlite' })
     this.inFlight.add(work)
     try { return await work } finally { this.inFlight.delete(work) }
   }
@@ -214,8 +482,13 @@ export class SystemActionsService {
   }
   /** Channel 1: fail-closed on unknown/removed operations; never decrypts or returns preview when rejected. */
   async detail(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionDetail> {
-    const meta = this.ledger.getRescueMetadata(userId, id)
-    this.assertActionRole(role, meta.operationId)
+    const resolved = await this.resolveProposalMeta(userId, id)
+    this.assertActionRole(role, resolved.meta.operationId)
+    if (resolved.source === 'pg') {
+      const pgDetail = await this.pgStore!.detail(userId, id)
+      if (!pgDetail) throw new SystemOperationRejected('NOT_FOUND')
+      return pgDetail
+    }
     return this.ledger.detail(userId, id)
   }
   /** Channel 2: minimal safe status summary; never decrypts sealed args/preview and enforces optional session isolation. */
@@ -225,13 +498,13 @@ export class SystemActionsService {
     role: SystemActor['role'] = 'user',
     opts?: SystemActionResultOptions,
   ): Promise<SystemActionSummary> {
-    const meta = this.ledger.getRescueMetadata(userId, id)
-    if (opts?.sessionId !== undefined && meta.sessionId !== opts.sessionId) {
+    const resolved = await this.resolveProposalMeta(userId, id)
+    if (opts?.sessionId !== undefined && resolved.meta.sessionId !== opts.sessionId) {
       throw new SystemOperationRejected('NOT_FOUND')
     }
-    this.assertRescueRole(role, meta.operationId)
-    const registered = this.registry.isOperationRegistered(meta.operationId)
-    return summaryFromRescueMeta(meta, registered)
+    this.assertRescueRole(role, resolved.meta.operationId)
+    const registered = this.registry.isOperationRegistered(resolved.meta.operationId)
+    return summaryFromRescueMeta(resolved.meta, registered)
   }
   /** Channel 2: read-only business-key lookup; cross-user, cross-session, or forbidden admin.* returns indistinguishable NOT_FOUND. */
   async lookupByKey(
@@ -242,7 +515,24 @@ export class SystemActionsService {
       throw new SystemOperationRejected('INVALID_INPUT')
     }
     if (!actor.sessionId) return { found: false, safeCode: 'NOT_FOUND' }
-    if (this.runner) {
+    if (this.pgStore) {
+      const pgHit = await this.pgStore.lookupByIdempotencyKey(actor.userId, actor.sessionId, idempotencyKey)
+      if (pgHit) {
+        if (
+          pgHit.sessionId !== actor.sessionId ||
+          !this.registry.isRoleAllowedForRescue(actor.role, pgHit.operationId)
+        ) {
+          return { found: false, safeCode: 'NOT_FOUND' }
+        }
+        return {
+          found: true,
+          proposalId: pgHit.proposalId,
+          state: pgHit.state,
+          safeCode: safeLookupCode(pgHit.state, pgHit.safeCode),
+          updatedAt: pgHit.updatedAt,
+        }
+      }
+    } else if (this.runner) {
       let pgRow: PgProposalCompatRow | null = null
       try {
         pgRow = await lookupPgProposalByIdempotencyKey(this.runner, actor.userId, idempotencyKey)
@@ -291,26 +581,94 @@ export class SystemActionsService {
   }
   /** Channel 2/3: controlled non-sensitive binding metadata for native deny/reconcile without decrypting sealed preview. */
   async rescueBinding(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionRescueBinding> {
-    const meta = this.ledger.getRescueMetadata(userId, id)
-    this.assertRescueRole(role, meta.operationId)
+    const resolved = await this.resolveProposalMeta(userId, id)
+    this.assertRescueRole(role, resolved.meta.operationId)
     return {
-      id: meta.id,
-      operationId: meta.operationId,
-      executor: meta.executor,
-      state: meta.state,
-      previewHash: meta.previewHash,
+      id: resolved.meta.id,
+      operationId: resolved.meta.operationId,
+      executor: resolved.meta.executor,
+      state: resolved.meta.state,
+      previewHash: resolved.meta.previewHash,
     }
   }
   /** Channel 3: First-party owner gesture only. Works for removed ops via PG positive receipt without exposing preview. */
-  async reconcile(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionSummary> {
-    const meta = this.ledger.getRescueMetadata(userId, id)
-    this.assertRescueRole(role, meta.operationId)
-    const registered = this.registry.isOperationRegistered(meta.operationId)
-    if (meta.state !== 'unknown' || !this.lookupReceipt) return summaryFromRescueMeta(meta, registered)
+  async reconcile(
+    userId: string,
+    id: string,
+    role: SystemActor['role'] = 'user',
+    opts?: SystemActionReconcileOptions,
+  ): Promise<SystemActionSummary> {
+    const resolved = await this.resolveProposalMeta(userId, id)
+    this.assertRescueRole(role, resolved.meta.operationId)
+    const registered = this.registry.isOperationRegistered(resolved.meta.operationId)
+    if (resolved.meta.state !== 'unknown') return summaryFromRescueMeta(resolved.meta, registered)
+    if (resolved.source === 'pg') {
+      const pgMeta = resolved.meta
+      const binding = await this.pgStore!.unknownReceiptBinding(userId, id)
+      if (!binding) return summaryFromRescueMeta(pgMeta, registered)
+      const pgBinding: PgActionReceiptBinding = {
+        ...binding,
+        requestBindingHash: binding.requestHash ?? pgMeta.requestBindingHash,
+        frozenInputHash: binding.inputHash ?? pgMeta.frozenInputHash,
+      }
+      const receipt = this.lookupReceipt
+        ? await this.lookupReceipt(pgBinding)
+        : this.runner
+          ? await getPgActionReceipt(pgBinding, this.runner)
+          : null
+      if (receipt) {
+        try {
+          const reconciled = await this.pgStore!.reconcileUnknownFromReceipt(binding, receipt)
+          return registered
+            ? reconciled
+            : { ...reconciled, result: redactRemovedOperationResult(reconciled.state, reconciled.result) }
+        } catch (error) {
+          const latest = await this.result(userId, id, role)
+          if (latest.state === 'succeeded') return latest
+          throw error
+        }
+      }
+      const evidence = opts?.executorGoneEvidence ?? null
+      const closed = await this.pgStore!.closeUnknownAsUncommitted(userId, id, evidence)
+      if (closed.state === 'unknown') {
+        this.emitUnknownP1Alert({
+          proposalId: pgMeta.id,
+          userId: pgMeta.userId,
+          operationId: pgMeta.operationId,
+          resourceKey: pgMeta.resourceKey,
+          idempotencyKey: pgMeta.idempotencyKey,
+          evidence,
+        })
+      }
+      return registered
+        ? closed
+        : { ...closed, result: redactRemovedOperationResult(closed.state, closed.result) }
+    }
+    if (!this.lookupReceipt) {
+      this.emitUnknownP1Alert({
+        proposalId: resolved.meta.id,
+        userId: resolved.meta.userId,
+        operationId: resolved.meta.operationId,
+        resourceKey: resolved.meta.operationId,
+        idempotencyKey: resolved.meta.id,
+        evidence: opts?.executorGoneEvidence ?? null,
+      })
+      return summaryFromRescueMeta(resolved.meta, registered)
+    }
     const binding = this.ledger.unknownReceiptBinding(userId, id)
-    if (!binding) return summaryFromRescueMeta(meta, registered)
+    if (!binding) return summaryFromRescueMeta(resolved.meta, registered)
     const receipt = await this.lookupReceipt(binding)
-    if (!receipt) return await this.result(userId, id, role)
+    if (!receipt) {
+      this.emitUnknownP1Alert({
+        proposalId: resolved.meta.id,
+        userId: resolved.meta.userId,
+        operationId: resolved.meta.operationId,
+        resourceKey: resolved.meta.operationId,
+        idempotencyKey: resolved.meta.id,
+        evidence: opts?.executorGoneEvidence ?? null,
+      })
+      return await this.result(userId, id, role)
+    }
     try {
       const reconciled = this.ledger.reconcileUnknownFromReceipt(binding, receipt)
       return registered
@@ -329,17 +687,30 @@ export class SystemActionsService {
     deviceId: string,
     previewHash: string,
   ): Promise<{ detail: SystemActionDetail; nonce: string }> {
-    const meta = this.ledger.getRescueMetadata(principal.id, id)
-    this.assertActionRole(principal.role, meta.operationId)
+    const resolved = await this.resolveProposalMeta(principal.id, id)
+    this.assertActionRole(principal.role, resolved.meta.operationId)
+    this.assertWriteAllowed(resolved.meta.operationId)
+    if (resolved.source === 'pg') {
+      const nonce = await this.pgStore!.issueChallenge(principal.id, id, boundDevice(principal, deviceId), previewHash)
+      return { detail: await this.detail(principal.id, id, principal.role), nonce }
+    }
+    if (
+      shouldUsePgProposalAuthority(this.writeControls, resolved.meta.operationId) &&
+      (resolved.meta.state === 'prepared' || resolved.meta.state === 'approved_waiting_browser')
+    ) {
+      throw new SystemOperationRejected('LEGACY_TICKET_UNBOUND')
+    }
     const nonce = this.ledger.issueChallenge(principal.id, id, boundDevice(principal, deviceId), previewHash)
     return { detail: await this.detail(principal.id, id, principal.role), nonce }
   }
   /** Channel 2: owner may deny even if the operation was subsequently removed; demoted admin remains blocked on admin.*. */
   async deny(principal: BrowserConfirmationPrincipal, id: string): Promise<SystemActionSummary> {
-    const meta = this.ledger.getRescueMetadata(principal.id, id)
-    this.assertRescueRole(principal.role, meta.operationId)
-    const denied = this.ledger.deny(principal.id, id)
-    const registered = this.registry.isOperationRegistered(meta.operationId)
+    const resolved = await this.resolveProposalMeta(principal.id, id)
+    this.assertRescueRole(principal.role, resolved.meta.operationId)
+    const denied = resolved.source === 'pg'
+      ? await this.pgStore!.deny(principal.id, id)
+      : this.ledger.deny(principal.id, id)
+    const registered = this.registry.isOperationRegistered(resolved.meta.operationId)
     return registered
       ? denied
       : { ...denied, result: redactRemovedOperationResult(denied.state, denied.result) }
@@ -351,8 +722,40 @@ export class SystemActionsService {
     proof: { deviceId: string; previewHash: string; nonce: string },
   ): Promise<SystemActionSummary | { browserGrant: string; action: SystemActionSummary }> {
     if (!this.accepting) throw new SystemOperationRejected('UNAVAILABLE')
-    const meta = this.ledger.getRescueMetadata(principal.id, id)
-    this.assertActionRole(principal.role, meta.operationId)
+    const resolved = await this.resolveProposalMeta(principal.id, id)
+    this.assertActionRole(principal.role, resolved.meta.operationId)
+    this.assertWriteAllowed(resolved.meta.operationId)
+    if (resolved.source === 'pg') {
+      let claim: Awaited<ReturnType<PgProposalStore['confirm']>>
+      try {
+        claim = await this.pgStore!.confirm(
+          principal.id,
+          id,
+          { ...proof, deviceId: boundDevice(principal, proof.deviceId) },
+          this.executorId,
+        )
+      } catch (error) {
+        if (error instanceof SystemOperationRejected && error.code === 'LEGACY_TICKET_UNBOUND') {
+          throw error
+        }
+        const current = await this.pgStore!.get(principal.id, id)
+        if (current && !['prepared', 'approved_waiting_browser'].includes(current.state)) return current
+        throw error
+      }
+      if ('browserGrant' in claim) return claim
+      const work = this.executeClaimForActor(
+        { userId: principal.id, role: principal.role, sessionId: claim.sessionId, agentId: claim.agentId },
+        claim,
+      )
+      this.inFlight.add(work)
+      try { return await work } finally { this.inFlight.delete(work) }
+    }
+    if (
+      shouldUsePgProposalAuthority(this.writeControls, resolved.meta.operationId) &&
+      (resolved.meta.state === 'prepared' || resolved.meta.state === 'approved_waiting_browser')
+    ) {
+      throw new SystemOperationRejected('LEGACY_TICKET_UNBOUND')
+    }
     let claim: ReturnType<SystemActionStore['confirm']>
     try {
       claim = this.ledger.confirm(principal.id, id, { ...proof, deviceId: boundDevice(principal, proof.deviceId) }, this.executorId)
@@ -365,23 +768,55 @@ export class SystemActionsService {
     // A grant is approval only. The future browser-claim endpoint must recheck registry/ACL
     // and frozen version before releasing arguments; it cannot execute from this grant alone.
     if ('browserGrant' in claim) return claim
-    const work = this.executeClaimForActor({ userId: principal.id, role: principal.role, sessionId: claim.sessionId, agentId: claim.agentId }, claim)
+    const work = this.executeClaimForActor(
+      { userId: principal.id, role: principal.role, sessionId: claim.sessionId, agentId: claim.agentId },
+      { ...claim, proposalSource: 'sqlite' },
+    )
     this.inFlight.add(work)
     try { return await work } finally { this.inFlight.delete(work) }
   }
-  private async executeClaimForActor(actor: SystemActor, claim: import('@openclaude/storage').SystemActionExecution): Promise<SystemActionSummary> {
+  private finishClaim(
+    claim: SystemActionExecutionContext,
+    state: 'succeeded' | 'failed' | 'unknown',
+    result: SystemActionResult,
+  ): Promise<SystemActionSummary> | SystemActionSummary {
+    if (claim.proposalSource === 'pg' && this.pgStore) {
+      return this.pgStore.finish(claim, state, result)
+    }
+    return this.ledger.finish(claim, state, result)
+  }
+  private async executeClaimForActor(
+    actor: SystemActor,
+    claim: SystemActionExecutionContext,
+  ): Promise<SystemActionSummary> {
+    let result: SystemActionResult
     try {
       const rawResult = await this.registry.execute(actor, claim)
-      const changes = rawResult.changes ?? extractReceiptChanges(claim.preview)
-      const result: SystemActionResult = changes?.length ? { ...rawResult, changes } : rawResult
-      return this.ledger.finish(claim, 'succeeded', result)
+      result = encodeBoundedPgReceiptResult(
+        buildDeterministicActionResult(rawResult, claim.preview),
+      ).result
     } catch (error) {
-      if (error instanceof SystemOperationRejected) return this.ledger.finish(claim, 'failed', {
-        summary: error.code === 'CONFLICT' ? '状态已变化，请重新查看并确认。' : '本次操作未执行，请检查权限或稍后重试。',
-        completion: 'done', code: error.code,
-      })
+      if (error instanceof SystemOperationRejected) {
+        return await this.finishClaim(claim, 'failed', {
+          summary:
+            error.code === 'CONFLICT'
+              ? '状态已变化，请重新查看并确认。'
+              : error.code === 'AUTHORIZATION_REVOKED' ||
+                  error.code === 'EPOCH_MISMATCH' ||
+                  error.code === 'SCOPE_INVALIDATED'
+                ? '当前权限或会话状态已变化，本次操作未执行。'
+                : '本次操作未执行，请检查权限或稍后重试。',
+          completion: 'done',
+          code: error.code,
+        })
+      }
       // No automatic retry. A business receipt/reconciliation is required before another write.
-      return this.ledger.finish(claim, 'unknown', { summary: '执行结果待核对，请勿重复执行。', completion: 'accepted', code: 'RECONCILIATION_REQUIRED' })
+      return await this.finishClaim(claim, 'unknown', {
+        summary: '执行结果待核对，请勿重复执行。',
+        completion: 'accepted',
+        code: 'RECONCILIATION_REQUIRED',
+      })
     }
+    return await this.finishClaim(claim, 'succeeded', result)
   }
 }

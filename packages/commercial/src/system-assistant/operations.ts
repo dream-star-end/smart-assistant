@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ZodTypeAny } from 'zod'
 import type { SystemActionExecutor, SystemActionPreview, SystemActionResult, SystemActionRiskTier } from '@openclaude/protocol'
 import type { SystemActionExecution } from '@openclaude/storage'
+import type { SystemHelpAdmissionSnapshot } from './helpGrant.js'
 
 const RISK_TIER_RANK: Readonly<Record<SystemActionRiskTier, number>> = Object.freeze({
   low: 0,
@@ -33,6 +34,16 @@ function assertRiskWithinMax(actual: SystemActionRiskTier, max: SystemActionRisk
   if (RISK_TIER_RANK[actual] > RISK_TIER_RANK[max]) {
     throw new SystemOperationRejected('CONFLICT')
   }
+}
+
+export interface SystemActionExecutionContext extends SystemActionExecution {
+  idempotencyKey?: string
+  requestBindingHash?: string
+  frozenInputHash?: string
+  admissionSnapshot?: SystemHelpAdmissionSnapshot | null
+  tenantOrgId?: string | null
+  leaseEpoch?: bigint | number
+  proposalSource?: 'pg' | 'sqlite'
 }
 
 export interface SystemActor {
@@ -130,17 +141,17 @@ export interface WriteCapabilitySpec<TInput = unknown, TSnapshot = unknown, TFro
   /** Optional custom execution-time risk tier re-evaluation when frozenArgs differ from public input. */
   readonly evaluateExecutionRiskTier?: (
     actor: SystemActor,
-    execution: SystemActionExecution & { readonly args: TFrozen },
+    execution: SystemActionExecutionContext & { readonly args: TFrozen },
   ) => Promise<SystemActionRiskTier> | SystemActionRiskTier
   /** Set false only when frozenArgs cannot be re-evaluated via loadSnapshot and evaluateExecutionRiskTier is omitted. */
   readonly recheckRiskOnExecute?: boolean
   readonly authorizeExecution: (
     actor: SystemActor,
-    execution: SystemActionExecution & { readonly args: TFrozen },
+    execution: SystemActionExecutionContext & { readonly args: TFrozen },
   ) => Promise<void>
   readonly execute: (
     actor: SystemActor,
-    execution: SystemActionExecution & { readonly args: TFrozen },
+    execution: SystemActionExecutionContext & { readonly args: TFrozen },
   ) => Promise<SystemActionResult>
   readonly read?: never
 }
@@ -169,24 +180,28 @@ export interface SystemOperation extends SystemOperationDescriptor {
   prepareWithRisk?(actor: SystemActor, args: unknown): Promise<{ prepared: PreparedOperation; riskTier: SystemActionRiskTier }>
   visible?(actor: SystemActor): Promise<boolean>
   authorize(actor: SystemActor, args: unknown): Promise<void>
-  authorizeExecution?(actor: SystemActor, execution: SystemActionExecution): Promise<void>
+  authorizeExecution?(actor: SystemActor, execution: SystemActionExecutionContext): Promise<void>
   read?(actor: SystemActor, args: unknown): Promise<unknown>
   prepare?(actor: SystemActor, args: unknown): Promise<PreparedOperation>
   /** Must retain original business ACL and atomically check the frozen snapshot/quote at the write. */
-  execute?(actor: SystemActor, execution: SystemActionExecution): Promise<SystemActionResult>
+  execute?(actor: SystemActor, execution: SystemActionExecutionContext): Promise<SystemActionResult>
 }
+export type SystemOperationRejectedCode =
+  | 'FORBIDDEN'
+  | 'CONFLICT'
+  | 'UNAVAILABLE'
+  | 'INVALID_INPUT'
+  | 'NOT_FOUND'
+  | 'CONFIRMATION_REQUIRED'
+  | 'CLIENT_UPGRADE_REQUIRED'
+  | 'AUTHORIZATION_REVOKED'
+  | 'EPOCH_MISMATCH'
+  | 'SCOPE_INVALIDATED'
+  | 'RECONCILIATION_REQUIRED'
+  | 'LEGACY_TICKET_UNBOUND'
 /** Only throw this when no business side effect occurred. Ambiguous outcomes must remain unknown. */
 export class SystemOperationRejected extends Error {
-  constructor(
-    readonly code:
-      | 'FORBIDDEN'
-      | 'CONFLICT'
-      | 'UNAVAILABLE'
-      | 'INVALID_INPUT'
-      | 'NOT_FOUND'
-      | 'CONFIRMATION_REQUIRED'
-      | 'CLIENT_UPGRADE_REQUIRED',
-  ) {
+  constructor(readonly code: SystemOperationRejectedCode) {
     super(code)
   }
 }
@@ -351,7 +366,7 @@ function adaptWriteCapabilitySpec<TInput, TSnapshot, TFrozen>(
       if (execution.operationVersion !== spec.operationVersion) {
         throw new SystemOperationRejected('CONFLICT')
       }
-      const typedExecution = execution as SystemActionExecution & { readonly args: TFrozen }
+      const typedExecution = execution as SystemActionExecutionContext & { readonly args: TFrozen }
       const approvedTier = execution.preview.riskTier !== undefined
         ? normalizeRiskTier(execution.preview.riskTier)
         : null
@@ -378,7 +393,7 @@ function adaptWriteCapabilitySpec<TInput, TSnapshot, TFrozen>(
       if (execution.operationVersion !== spec.operationVersion) {
         throw new SystemOperationRejected('CONFLICT')
       }
-      const typedExecution = execution as SystemActionExecution & { readonly args: TFrozen }
+      const typedExecution = execution as SystemActionExecutionContext & { readonly args: TFrozen }
       const receipt = await spec.execute(actor, typedExecution)
       const checked = spec.receiptSchema.safeParse(receipt)
       if (!checked.success) throw new SystemOperationRejected('UNAVAILABLE')
@@ -579,12 +594,12 @@ export class SystemOperationRegistry {
       riskTier: effectiveTier,
     }
   }
-  async execute(actor: SystemActor, execution: SystemActionExecution): Promise<SystemActionResult> {
+  async execute(actor: SystemActor, execution: SystemActionExecutionContext): Promise<SystemActionResult> {
     if (actor.userId !== execution.userId) throw new SystemOperationRejected('FORBIDDEN')
     const operation = await this.find(actor, execution.operationId)
     if (operation.effect !== 'write' || !operation.execute || !operation.authorizeExecution || operation.version !== execution.operationVersion) throw new SystemOperationRejected('CONFLICT')
     const args = this.frozen(operation, execution.args)
-    const frozenExecution = { ...execution, args }
+    const frozenExecution: SystemActionExecutionContext = { ...execution, args }
     await operation.authorizeExecution(actor, frozenExecution)
     return operation.execute(actor, frozenExecution)
   }

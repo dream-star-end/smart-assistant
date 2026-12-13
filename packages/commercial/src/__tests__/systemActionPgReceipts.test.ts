@@ -24,6 +24,12 @@ function protocol(options: { receipt?: Record<string, unknown>; commitError?: Er
       calls.push(sql)
       if (sql === 'COMMIT' && options.commitError) throw options.commitError
       if (sql === 'ROLLBACK' && options.rollbackError) throw new Error('synthetic rollback disconnect')
+      if (sql.includes('FROM users WHERE id = ANY($1::bigint[])')) {
+        return {
+          rows: [{ id: actor.userId, role: options.role ?? 'user', status: 'active', deleted_at: null }],
+          rowCount: 1,
+        }
+      }
       if (sql.startsWith('SELECT role FROM users')) return { rows: [{ role: options.role ?? 'user' }], rowCount: 1 }
       if (sql.startsWith('SELECT 1 FROM users')) return { rows: [{}], rowCount: 1 }
       if (sql.includes('FROM system_action_receipts')) return { rows: options.receipt ? [options.receipt] : [], rowCount: options.receipt ? 1 : 0 }
@@ -48,7 +54,7 @@ test('a PG-only effect and receipt use one runner with an action lock and accoun
   assert.deepEqual(value, result)
   const workIndex = p.calls.indexOf('UPDATE synthetic_business SET value=1')
   assert(p.calls.findIndex(s => s.includes('pg_advisory_xact_lock')) < workIndex)
-  assert(p.calls.findIndex(s => s.includes('FOR SHARE')) < workIndex)
+  assert(p.calls.findIndex(s => s.includes('FROM users WHERE id = ANY($1::bigint[]) ORDER BY id ASC FOR UPDATE')) < workIndex)
   assert(p.calls.findIndex(s => s.includes('INSERT INTO system_action_receipts')) > workIndex)
   assert.equal(p.calls.at(-1), 'COMMIT')
   assert.deepEqual(p.released, [false])
