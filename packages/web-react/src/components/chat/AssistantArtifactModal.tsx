@@ -220,7 +220,6 @@ export function AssistantArtifactModal({ artifact, auth, onClose }: AssistantArt
       title={displayTitle}
       description={sizeLabel ? `文件大小 ${sizeLabel}` : undefined}
       headerActions={headerActions}
-      data-product-feature="assistant-artifact-preview"
     >
       <div data-testid="assistant-artifact-modal-body" className="min-w-0 space-y-3">
         {loading && (
