@@ -17,8 +17,9 @@ import { budgetPercent, formatCredits, formatDuration } from '../../lib/studio/f
 import { type ShotCardModel, clipSeconds, shotLabel, takesOf } from '../../lib/studio/model'
 import type { StudioAnnotation, StudioProjectView, StudioTake } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
-import { Markdown } from '../Markdown'
-import { UserCard } from '../chat/cards'
+import { assetKey, type CanvasMedia } from './StudioCanvasMedia'
+import { displayInstruction } from './StudioDirectorReferences'
+import { AssistantCard, UserCard } from '../chat/cards'
 import { ReadOnlySystemActionsBoundary } from '../iui/ReadOnlySystemActionsBoundary'
 import { AtelierIcon } from '../ui/AtelierIcons'
 import { MediaThumb } from './MediaThumb'
@@ -38,6 +39,10 @@ export interface StudioDirectorProps {
   view: StudioProjectView
   cards: ShotCardModel[]
   selected: string[]
+  references?: CanvasMedia[]
+  onDropReference?: (key: string) => void
+  onClear?: () => void
+  missingReference?: boolean
   onSelect: (ids: string[]) => void
   onLocate: (id: string) => void
   onOpenShot: (id: string) => void
@@ -48,6 +53,7 @@ export interface StudioDirectorProps {
   briefOpen?: boolean
   onBrief?: () => void
   toolsEnabled?: boolean
+  visualEnabled?: boolean
   onFlow?: (options?: Omit<FlowOpen, 'seq'>) => void
 }
 
@@ -111,14 +117,30 @@ const Turn = memo(function Turn({
           <Reference auth={auth} card={card} onLocate={onLocate} image />
         </div>
       )}
-      <UserCard readOnly msg={{ id: turn.id, ts: turn.ts, text: turn.text, role: 'user' }} />
+      <UserCard
+        readOnly
+        msg={{
+          id: turn.id,
+          ts: turn.ts,
+          text: turn.id === 'brief' ? turn.text : displayInstruction(turn.text),
+          role: 'user',
+        }}
+      />
       {turn.label && (
         <div className="sd-response">
           <DirectorName label={turn.label} />
           {turn.explanation && (
-            <Markdown readOnly blockImages autoDetectCode={false}>
-              {turn.explanation}
-            </Markdown>
+            <AssistantCard
+              readOnly
+              msg={{
+                id: turn.id + ':explanation',
+                ts: turn.ts,
+                text: turn.explanation,
+                role: 'assistant',
+              }}
+              ctx={{ isLast: false, sending: false }}
+              cb={{}}
+            />
           )}
           {turn.failure && turn.failure !== turn.explanation && (
             <p className="sd-error">{turn.failure}</p>
@@ -392,6 +414,8 @@ function Composer({
   useEffect(() => {
     if (focusSeq > 0) input.current?.focus({ preventScroll: true })
   }, [focusSeq])
+  const refs = props.references ?? []
+  const hasRefs = !!(ids.length || refs.length || props.missingReference)
   const available = cards.filter((c) => !ids.includes(c.shot.id))
   const pct = budgetPercent(project.spentCredits, project.reservedCredits, project.budgetCredits)
   const disabled = closed || !!busy
@@ -414,17 +438,45 @@ function Composer({
           ))}
         </div>
       )}
+      {actions.tooLong && (
+        <div role="alert" className="sd-error">
+          指令与引用合计超过 2000 字，请精简或减少引用。
+        </div>
+      )}
       {invalid && (
         <div className="sd-error" role="alert">
-          引用的镜头已移除，请重新选择。
+          {props.missingReference
+            ? '素材尚未同步或已移除，请重新选择。'
+            : '引用的镜头已移除，请重新选择。'}
         </div>
       )}
       {ids.length > 1 && !closed && (
         <p className="sd-meta">发送给 {ids.length} 个镜头，逐镜处理并计入项目预算。</p>
       )}
       <div className="sd-box">
-        {ids.length > 0 && (
+        {hasRefs && (
           <div className="sd-chips">
+            {refs.map((item) => (
+              <div key={item.key} className="sd-chip">
+                <button
+                  type="button"
+                  className="sd-resource"
+                  onClick={() => onLocate(item.key)}
+                  title={item.label}
+                >
+                  {item.label}
+                </button>
+                <button
+                  type="button"
+                  className="sd-icon"
+                  aria-label={'移除素材引用 ' + item.label}
+                  disabled={!!busy}
+                  onClick={() => props.onDropReference?.(item.key)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
             {ids.map((id) => {
               const card = cards.find((c) => c.shot.id === id)
               return (
@@ -459,7 +511,7 @@ function Composer({
           placeholder={
             closed
               ? '项目已结束，无法继续发送指令'
-              : ids.length
+              : hasRefs
                 ? '告诉导演怎么改…'
                 : '告诉导演你的想法…'
           }
@@ -498,44 +550,67 @@ function Composer({
             </select>
           </label>
           {props.onFlow && (
-            <button
-              type="button"
-              className="sd-flow"
-              aria-label="用 Google Flow 创作"
-              title="把导演草稿带入 Flow，确认后才生成"
-              onClick={() => {
-                const id = ids.length === 1 ? ids[0] : undefined
-                const frame = cards.find((c) => c.shot.id === id)?.frame
-                props.onFlow?.({
-                  draft: {
-                    prompt: draft.trim(),
-                    targetShotId: id,
-                    mode: frame?.blobSha ? 'i2v' : 't2i',
-                    sources: frame?.blobSha ? [{ takeId: frame.id }] : [],
-                  },
-                })
-              }}
-            >
-              Flow
-            </button>
+            <details className="sd-transfer">
+              <summary title="将草稿带到画布" aria-label="将草稿带到画布">
+                ＋
+              </summary>
+              <div
+                className="oc-surface-popover"
+                onClick={(e) => {
+                  const menu = e.currentTarget.closest('details')
+                  if (menu) menu.open = false
+                }}
+              >
+                {props.visualEnabled !== false && (
+                  <button
+                    type="button"
+                    className="sd-flow"
+                    aria-label="用草稿生成画面"
+                    title="带入草稿，确认后才生成"
+                    onClick={() => {
+                      const id =
+                        ids.length === 1 ? ids[0] : refs.length === 1 ? refs[0]?.shot : undefined
+                      const images = refs
+                        .filter((m) => m.kind === 'image' && m.sha)
+                        .map((m) => ({ assetId: m.resource }))
+                      const frame = cards.find((c) => c.shot.id === id)?.frame
+                      props.onFlow?.({
+                        draft: {
+                          prompt: draft.trim(),
+                          targetShotId: id,
+                          mode: images.length ? 'i2i' : frame?.blobSha ? 'i2v' : 't2i',
+                          sources: images.length
+                            ? images
+                            : frame?.blobSha
+                              ? [{ takeId: frame.id }]
+                              : [],
+                        },
+                      })
+                    }}
+                  >
+                    生成画面
+                  </button>
+                )}
+                {props.toolsEnabled && props.onFlow && (
+                  <button
+                    className="sd-flow"
+                    type="button"
+                    aria-label="声音、字幕与超分"
+                    title="带入草稿，创作配音、音乐、音效、字幕或超分"
+                    onClick={() => props.onFlow?.({ tools: { prompt: draft.trim() } })}
+                  >
+                    声音与字幕
+                  </button>
+                )}
+              </div>
+            </details>
           )}
-          {props.toolsEnabled && props.onFlow && (
-            <button
-              className="sd-flow"
-              type="button"
-              aria-label="声音、字幕与超分"
-              title="带入草稿，创作配音、音乐、音效、字幕或超分"
-              onClick={() => props.onFlow?.({ tools: { prompt: draft.trim() } })}
-            >
-              声音+
-            </button>
-          )}
-          {ids.length > 0 && (
+          {hasRefs && (
             <button
               type="button"
               className="sd-clear"
               disabled={!!busy}
-              onClick={() => onSelect([])}
+              onClick={() => (props.onClear ? props.onClear() : onSelect([]))}
             >
               清空引用
             </button>
@@ -642,7 +717,7 @@ function DirectorPanel({
                   <button
                     type="button"
                     className="sf-last oc-surface-recessed"
-                    onClick={() => props.onFlow?.({ tools: { prompt: '', history: true } })}
+                    onClick={() => props.onLocate(assetKey(lastTool.id))}
                   >
                     <span>
                       <b>
@@ -660,7 +735,7 @@ function DirectorPanel({
                   </button>
                 )}
                 {props.onFlow && (
-                  <FlowResultLink view={view} onOpen={(id) => props.onFlow?.({ showAsset: id })} />
+                  <FlowResultLink view={view} onOpen={(id) => props.onLocate(assetKey(id))} />
                 )}
               </div>
               {turns.length > limit && (
@@ -693,6 +768,11 @@ function DirectorPanel({
                   />
                 )
               })}
+              {!props.briefOpen && project.status === 'draft' && props.onBrief && (
+                <button type="button" className="sd-clear" onClick={props.onBrief}>
+                  设置影片需求与预算 <ChevronRight size={16} />
+                </button>
+              )}
               {!props.briefOpen &&
                 props.onBrief &&
                 project.status === 'awaiting_user' &&

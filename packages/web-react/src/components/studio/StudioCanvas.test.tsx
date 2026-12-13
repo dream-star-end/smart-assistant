@@ -7,6 +7,7 @@ import { createMemoryAuthSession } from '../../lib/authSession'
 import { studioApi } from '../../lib/studio/api'
 import { shotCard } from '../../lib/studio/model'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
+import { canvasMedia } from './StudioCanvasMedia'
 import { StudioCanvas } from './StudioCanvas'
 import { arrange, fitCamera, layoutKey, readLayout, zoomAt } from './StudioCanvasLayout'
 
@@ -120,6 +121,8 @@ describe('StudioCanvas', () => {
       ['音乐', 'music'],
       ['导演', 'director'],
     ]) {
+      fireEvent.click(btn("添加素材"))
+      fireEvent.click(screen.getByText("项目与素材库"))
       fireEvent.click(btn(name))
       expect(p.onTool).toHaveBeenLastCalledWith(tool)
     }
@@ -231,4 +234,24 @@ describe('StudioCanvas', () => {
     expect((point.x - zoom.x) / zoom.k).toBeCloseTo((point.x - fit.x) / fit.k)
     expect(arrange(['new', 's0'], size, grid).get('new')).not.toEqual(grid.get('s0'))
   })
+})
+
+test('a candidate is a movable canvas source, not an adopted take; actions resolve to real resource IDs', () => {
+  vi.spyOn(studioApi,'blobTicket').mockResolvedValue({url:'/test-image',expiresInSeconds:900})
+  const v:StudioProjectView={...project,assets:[{
+    id:'image-id',kind:'reference',name:'日落',locked:false,blobSha:'source',descriptor:null,voiceId:null,
+    createdAt:'',meta:{source:'google_flow',flow:{mode:'t2i',targetShotId:'s0'},mime:'image/png'},
+  }]}
+  const media=canvasMedia(v)
+  const flow=vi.fn()
+  const p=props(v)
+  const {rerender}=render(<StudioCanvas {...p} media={media} actions={{flow}}/>)
+  expect(btn('图片 · 日落')).toHaveAttribute('aria-pressed','false')
+  expect(screen.queryByRole('group',{name:'所选元素操作'})).toBeNull()
+  fireEvent.click(btn('图片 · 日落'))
+  expect(p.onSelect).toHaveBeenCalledWith(['asset:image-id'])
+  rerender(<StudioCanvas {...p} media={media} selected={['asset:image-id']} actions={{flow}}/>)
+  fireEvent.click(btn('图生视频'))
+  expect(flow).toHaveBeenCalledWith({draft:{mode:'i2v',sources:[{assetId:'image-id'}],targetShotId:'s0'}})
+  expect(v.shots[0].activeTakeId).toBeNull()
 })

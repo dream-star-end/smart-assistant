@@ -2,23 +2,17 @@ import {
   Clapperboard,
   Ellipsis,
   Hand,
-  Images,
-  Layers,
   LayoutGrid,
   LocateFixed,
-  Mic,
   Minus,
   MousePointer2,
-  Music,
   Image as Picture,
   Play,
   Plus,
   Redo2,
   Scan,
   Sparkles,
-  TextQuote,
   Undo2,
-  X,
 } from 'lucide-react'
 import {
   type CSSProperties,
@@ -58,12 +52,16 @@ import {
   writeLayout,
   zoomAt,
 } from './StudioCanvasLayout'
+import { StudioCanvasActions, type CanvasTools } from './StudioCanvasActions'
+import { MediaTile, type CanvasMedia } from './StudioCanvasMedia'
 import './StudioCanvas.css'
 
 type Props = {
   auth: AuthSession
   view: StudioProjectView
   cards: ShotCardModel[]
+  media?: CanvasMedia[]
+  actions?: CanvasTools
   selected: string[]
   onSelect: (ids: string[]) => void
   onOpenShot: (id: string) => void
@@ -74,13 +72,7 @@ type Props = {
   onTool: (tool: 'brief' | 'image' | 'voice' | 'music' | 'director') => void
 }
 
-const tools = [
-  ['image', Images, '画面设定'],
-  ['brief', TextQuote, '项目需求'],
-  ['voice', Mic, '配音'],
-  ['music', Music, '音乐'],
-  ['director', Sparkles, '导演'],
-] as const
+const noMedia: CanvasMedia[] = []
 
 const noopSubscribe = () => () => {}
 const initialGeneration = () => 0
@@ -216,6 +208,9 @@ function pick(ids: string[], id: string, add: boolean) {
 function Canvas({
   auth,
   cards,
+  actions,
+  media = noMedia,
+  view,
   storage,
   selected,
   onSelect,
@@ -249,7 +244,20 @@ function Canvas({
     writeLayout(storage, history.present)
   }, [storage, history.present])
 
-  const ids = useMemo(() => cards.map((c) => c.shot.id), [cards])
+  const ids = useMemo(() => {
+    // Keep unplaced candidates adjacent to their source in the automatic layout.
+    const ordered: string[] = []
+    const originals = new Set(cards.map((c) => c.shot.id))
+    const groups = new Map<string, string[]>()
+    for (const item of media) {
+      const parent = item.shot && originals.has(item.shot) ? item.shot : ''
+      const group = groups.get(parent) ?? []
+      group.push(item.key)
+      groups.set(parent, group)
+    }
+    for (const id of originals) ordered.push(id, ...(groups.get(id) ?? []))
+    return ordered.concat(groups.get('') ?? [])
+  }, [cards, media])
   const positions = useMemo(() => arrange(ids, size, history.present), [ids, size, history.present])
   const fit = useMemo(() => fitCamera(positions, size), [positions, size])
   const [camera, setCamera] = useState<Camera | null>(null)
@@ -260,7 +268,10 @@ function Canvas({
   const [hand, setHand] = useState(false)
   const [space, setSpace] = useState(false)
   const [grabbing, setGrabbing] = useState(false)
-  const [more, setMore] = useState(false)
+  const [more, setMore] = useState<Point | null>(null)
+  useEffect(() => {
+    if (actions?.blocked) setMore(null)
+  }, [actions?.blocked])
   const gesture = useRef<Drag | null>(null)
   const pointers = useRef(new Map<number, Point>())
   const handled = useRef<Props['focus']>(null)
@@ -343,7 +354,7 @@ function Canvas({
     const target = e.target as HTMLElement
     if (e.button > 1 || target.closest('[data-action]') || pointers.current.size >= 2) return
     e.preventDefault()
-    setMore(false)
+    setMore(null)
     root.current?.focus({ preventScroll: true })
     const p = local(e.currentTarget, e)
     pointers.current.set(e.pointerId, p)
@@ -456,7 +467,7 @@ function Canvas({
     if (e.nativeEvent.isComposing || e.altKey) return
     const key = e.key.toLowerCase()
     if (key === 'escape') {
-      if (more) setMore(false)
+      if (more) setMore(null)
       else if (gesture.current) cancel()
       else onSelect([])
     } else if (e.ctrlKey || e.metaKey) {
@@ -478,21 +489,6 @@ function Canvas({
 
   const dots = Math.min(38, Math.max(13, 21 * cam.k))
   const compact = size.compact
-  const toolButtons = tools.map(([key, Icon, label]) => (
-    <button
-      key={key}
-      type="button"
-      title={label}
-      aria-label={label}
-      onClick={() => {
-        setMore(false)
-        onTool(key)
-      }}
-    >
-      <Icon />
-      {compact && label}
-    </button>
-  ))
   const undo = (
     <>
       <button
@@ -520,11 +516,9 @@ function Canvas({
       type="button"
       aria-label="自动整理"
       title="按镜头顺序自动整理"
-      className={compact ? '' : 'sc-arrange sc-panel oc-surface-glass'}
       onClick={() => change(null)}
     >
       <LayoutGrid />
-      {!compact && '自动整理'}
     </button>
   )
   return (
@@ -541,7 +535,7 @@ function Canvas({
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) {
           setSpace(false)
-          setMore(false)
+          setMore(null)
         }
       }}
     >
@@ -566,8 +560,13 @@ function Canvas({
           const target = e.target as HTMLElement
           if (target.closest('[data-action]') || hand) return
           const id = target.closest<HTMLElement>('[data-shot-id]')?.dataset.shotId
-          if (id) onPreview(id)
-          else fitAll()
+          const item = media.find((m) => m.key === id)
+          if (item) actions?.inspect?.(item)
+          else if (id) onPreview(id)
+          else {
+            onSelect([])
+            setMore(local(e.currentTarget, e))
+          }
         }}
       >
         <div
@@ -579,6 +578,16 @@ function Canvas({
             } as CSSProperties
           }
         >
+          {media.map((item) => (
+            <MediaTile
+              key={item.key}
+              item={item}
+              auth={auth}
+              pos={shown.get(item.key) ?? positions.get(item.key)!}
+              selected={chosen.has(item.key)}
+              onPick={onPick}
+            />
+          ))}
           {cards.map((model) => (
             <Card
               key={model.shot.id}
@@ -594,14 +603,24 @@ function Canvas({
         </div>
         {box && <div className="sc-box" style={box} />}
       </div>
-      {!compact && (
-        <div className="sc-heading">
-          <Layers />
-          镜头序列<span>{cards.length}</span>
-          <i />
-          {undo}
+      {!ids.length && !more && view.project.status !== 'planning' && (
+        <div className="sc-intro">
+          <Sparkles size={28} />
+          <strong>从一张空白画布开始</strong>
+          <span>
+            {compact
+              ? '点 ＋ 添加素材，或告诉导演你的想法'
+              : '双击空白处添加，或将图片、音频拖到这里'}
+          </span>
+          <button type="button" onClick={() => onTool('director')}>
+            告诉导演你的想法
+          </button>
         </div>
       )}
+      <div className="sc-heading">
+        {undo}
+        {arrangeButton}
+      </div>
       <button
         type="button"
         className="sc-panel oc-surface-glass sc-follow"
@@ -611,7 +630,7 @@ function Canvas({
         onClick={() => onFollow(!follow)}
       >
         <LocateFixed />
-        {(!compact || size.width >= 355) && '跟随导演'}
+        {!compact && '跟随导演'}
         <span />
       </button>
       <div className="sc-panel oc-surface-glass sc-zoom">
@@ -634,7 +653,23 @@ function Canvas({
           <Scan />
         </button>
       </div>
-      <div className="sc-panel oc-surface-glass sc-palette">
+      <div className="sc-panel oc-surface-glass sc-dock">
+        <button
+          type="button"
+          title="添加素材 · 双击空白处"
+          aria-label="添加素材"
+          className="sc-plus"
+          aria-expanded={!!more}
+          onClick={() => {
+            if (more) setMore(null)
+            else {
+              onSelect([])
+              setMore({ x: 14, y: size.height - 410 })
+            }
+          }}
+        >
+          <Plus />
+        </button>
         <button
           type="button"
           title="选择 / 框选 · V"
@@ -653,39 +688,23 @@ function Canvas({
         >
           <Hand />
         </button>
-        <i />
-        {compact ? (
-          <>
-            <button
-              type="button"
-              aria-label="创作工具"
-              aria-expanded={more}
-              onClick={() => setMore(!more)}
-            >
-              <Sparkles />
-            </button>
-            <i />
-            {undo}
-            {arrangeButton}
-            {more && <div className="sc-more oc-surface-popover">{toolButtons}</div>}
-          </>
-        ) : (
-          toolButtons
-        )}
       </div>
-      {!compact && arrangeButton}
-      {chosen.size > 1 && (
-        <div className="sc-panel oc-surface-glass sc-multi">
-          已选 {chosen.size} 个镜头
-          <i />
-          <button type="button" onClick={() => onTool('director')}>
-            <Sparkles />
-            交给导演
-          </button>
-          <button type="button" aria-label="取消选择" onClick={() => onSelect([])}>
-            <X />
-          </button>
-        </div>
+      {!draft && !box && !grabbing && (
+        <StudioCanvasActions
+          key={selected.join(':') + (more ? 'add' : '')}
+          {...actions}
+          media={media}
+          cards={cards}
+          menu={more}
+          close={() => setMore(null)}
+          selected={selected}
+          onSelect={onSelect}
+          onOpenShot={onOpenShot}
+          camera={cam}
+          at={positions.get(selected[0])}
+          size={size}
+          onTool={onTool}
+        />
       )}
     </section>
   )

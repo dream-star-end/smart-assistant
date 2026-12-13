@@ -48,6 +48,7 @@ export interface StudioFlowComposerProps {
   view: StudioProjectView
   providers: ProvidersView
   selected: string[]
+  contextual?: boolean
   seed: { seq: number; draft: Partial<FlowDraft> } | null
   onSubmitted: (assetId: string) => void
   onRefresh: () => void
@@ -468,13 +469,16 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         </output>
       )}
 
-      <ModeSelector
-        mode={mode}
-        disabled={controlsLocked}
-        imageReady={imageProvider?.state === 'ready'}
-        videoReady={videoProvider?.state === 'ready'}
-        onSelect={handleModeChange}
-      />
+      <details className="sf-settings" open={!props.contextual}>
+        <summary>生成方式 · {modeMetaOf(mode).label}</summary>
+        <ModeSelector
+          mode={mode}
+          disabled={controlsLocked}
+          imageReady={imageProvider?.state === 'ready'}
+          videoReady={videoProvider?.state === 'ready'}
+          onSelect={handleModeChange}
+        />
+      </details>
 
       <div className="sfc-section">
         <div className="sfc-section-head">
@@ -567,35 +571,39 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         </div>
       )}
 
-      <ModelSelector
-        mode={mode}
-        kind={kind}
-        models={readyModels}
-        selectedModelId={selectedModel?.id ?? ''}
-        disabled={controlsLocked}
-        onSelect={handleModelChange}
-      />
-      {modelUnavailableForMode && (
-        <output className="sfc-inline-warn">
-          <span>当前可用的 Flow 模型不支持此模式，请切换生成方式。</span>
-        </output>
-      )}
-      {pricingMissing && (
-        <output className="sfc-inline-warn">
-          <span>所选模型暂未提供单价，无法校验项目预算。</span>
-        </output>
-      )}
+      <details className="sf-settings" open={!props.contextual || !selectedModel || pricingMissing}>
+        <summary>
+          模型与比例 · {selectedModel?.label || selectedModel?.id || '未选择'} · {aspect}
+        </summary>
+        <ModelSelector
+          mode={mode}
+          kind={kind}
+          models={readyModels}
+          selectedModelId={selectedModel?.id ?? ''}
+          disabled={controlsLocked}
+          onSelect={handleModelChange}
+        />
+        {modelUnavailableForMode && (
+          <output className="sfc-inline-warn">
+            <span>当前可用的 Flow 模型不支持此模式，请切换生成方式。</span>
+          </output>
+        )}
+        {pricingMissing && (
+          <output className="sfc-inline-warn">
+            <span>所选模型暂未提供单价，无法校验项目预算。</span>
+          </output>
+        )}
 
-      <AspectSelector
-        kind={kind}
-        aspect={aspect}
-        disabled={controlsLocked}
-        onSelect={(next) => {
-          setAspect(next)
-          clearFeedback()
-        }}
-      />
-
+        <AspectSelector
+          kind={kind}
+          aspect={aspect}
+          disabled={controlsLocked}
+          onSelect={(next) => {
+            setAspect(next)
+            clearFeedback()
+          }}
+        />
+      </details>
       {kind === 'video' && (
         <DurationField
           model={selectedModel}
