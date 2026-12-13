@@ -47,7 +47,10 @@ if [[ -n "$shard_spec" ]]; then
     exit 2
   fi
 
-  mapfile -t all_files < <(enumerate_commercial_unit_files)
+  # Process substitution hides find/sort failures and can yield a partial green suite.
+  listing=$(enumerate_commercial_unit_files) || { echo "::error::commercial unit discovery failed" >&2; exit 2; }
+  all_files=()
+  if [[ -n "$listing" ]]; then mapfile -t all_files <<< "$listing"; fi
   if [[ ${#all_files[@]} -eq 0 ]]; then
     echo "::error::no commercial unit test files found under packages/commercial/src" >&2
     exit 2

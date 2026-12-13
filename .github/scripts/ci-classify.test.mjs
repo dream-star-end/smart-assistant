@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   classifyRun,
+  tapTextForJob,
   extractNodeTestFirstFail,
   extractRunParallelFirstFail,
   extractTapFirstNotOk,
@@ -124,6 +125,29 @@ describe("ci-classify", () => {
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("shards never borrow another shard's TAP or the legacy TAP", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-classify-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "commercial-unit.tap"), "legacy");
+    writeFileSync(join(dir, "commercial-unit-2.tap"), "second");
+    assert.equal(tapTextForJob("commercial-unit (1/2)", dir), null);
+    assert.equal(tapTextForJob("commercial-unit (2/2)", dir), "second");
+    writeFileSync(join(dir, "commercial-unit-1.tap"), "first");
+    assert.equal(tapTextForJob("commercial-unit (1/2)", dir), "first");
+    assert.equal(tapTextForJob("commercial-unit (2/2)", dir), "second");
+  });
+
+  test("an aggregate mirrors infra failures without hiding a lone aggregate failure", () => {
+    for (const name of ["gateway", "commercial-unit (known-failures diff gate)"]) {
+      const aggregate = job({ name, conclusion: "failure", steps: failStep("Require both shards") });
+      const shard = job({ name: name.split(" ")[0] + " (2/2)", conclusion: "failure", steps: failStep("Checkout") });
+      const r = classifyRun({ jobs: [aggregate, shard] });
+      assert.equal(r.class, "infra-error");
+      assert.equal(r.jobs[0].signature, null);
+      assert.equal(classifyRun({ jobs: [aggregate] }).class, "failed");
     }
   });
 

@@ -154,8 +154,10 @@ export function tapTextForJob(jobName, artifactsDir) {
     const hit = files.find((f) => basename(f) === want);
     if (hit) return readFileSync(hit, "utf8");
   }
-  if (name.startsWith("commercial-unit")) {
-    const hit = files.find((f) => basename(f) === "commercial-unit.tap");
+  const unit = name.match(/^commercial-unit \(([12])\/2\)$/);
+  if (unit || name === "commercial-unit (known-failures diff gate)" || name === "commercial-unit") {
+    const want = unit ? "commercial-unit-" + unit[1] + ".tap" : "commercial-unit.tap";
+    const hit = files.find((f) => basename(f) === want);
     if (hit) return readFileSync(hit, "utf8");
   }
   return null;
@@ -212,7 +214,13 @@ export function classifyJobs(jobs, opts = {}) {
     let signature = null;
     let infra = false;
 
-    if (isFailureConclusion(conclusion)) {
+    // An aggregate mirrors its failing shard. Don't invent a second failure
+    // that reclassifies an infra error. A lone red aggregate still counts.
+    const group = name === "gateway" ? "gateway" :
+      name === "commercial-unit (known-failures diff gate)" ? "commercial-unit" : null;
+    const mirrored = group && failedStep === "Require both shards" && jobs.some((j) =>
+      (j.name === group + " (1/2)" || j.name === group + " (2/2)") && isFailureConclusion(j.conclusion));
+    if (isFailureConclusion(conclusion) && !mirrored) {
       anyFail = true;
       const tapText = tapTextForJob(name, artifactsDir);
       const jobLogs = logsForJob(name, logsText);
