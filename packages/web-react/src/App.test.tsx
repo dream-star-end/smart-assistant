@@ -2513,3 +2513,48 @@ describe('OCV5-845: 订阅弹窗关闭不级联关设置，再次点设置不误
     expect(screen.queryByRole('dialog', { name: '套餐订阅' })).toBeNull()
   })
 })
+
+describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
+  function bootWithAssistantFlag(featureAssistantMode: boolean) {
+    fetchMock = vi.fn(async (url: string) => {
+      const u = String(url)
+      if (u.includes('/api/auth/refresh')) return REFRESH_OK
+      if (u.includes('/api/public/config')) {
+        return okJson({
+          turnstile_site_key: '',
+          turnstile_bypass: true,
+          require_email_verified: false,
+          feature_remote_ssh: false,
+          feature_image2: false,
+          allow_registration: true,
+          feature_assistant_mode: featureAssistantMode,
+        })
+      }
+      if (u.includes('/api/public/models')) return okJson(MODELS)
+      if (u.includes('/api/me/preferences')) return okJson({ prefs: {} })
+      if (u.includes('/api/agent/status')) return okJson(AGENT_READY)
+      if (u.includes('/api/me')) {
+        return okJson({ user: { id: 'u1', email: 'a@b.com', role: 'user', display_name: 'Alice', credits: '300' } })
+      }
+      return okJson({})
+    }) as unknown as FetchMock
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+    setAuthHint()
+    render(<App />)
+  }
+
+  test('feature_assistant_mode=false 时屏蔽个人助理按钮，即使 localStorage 为 1 也不进入个人助理模式', async () => {
+    window.localStorage.setItem('oc_v5_assistant_mode', '1')
+    bootWithAssistantFlag(false)
+    expect(await screen.findByTestId('library-nav')).toBeInTheDocument()
+    expect(screen.queryByTestId('assistant-mode-toggle')).toBeNull()
+    expect(screen.queryByTestId('assistant-mode-exit')).toBeNull()
+    window.localStorage.removeItem('oc_v5_assistant_mode')
+  })
+
+  test('feature_assistant_mode=true 时正常展示顶栏个人助理切换按钮', async () => {
+    window.localStorage.removeItem('oc_v5_assistant_mode')
+    bootWithAssistantFlag(true)
+    expect(await screen.findByTestId('assistant-mode-toggle')).toBeInTheDocument()
+  })
+})

@@ -16,13 +16,16 @@ export function usePublicConfigFlags(input: {
   const [publicCfg, setPublicCfg] = useState<PublicConfig | null>(null);
   const [signedInCommunityBlog, setSignedInCommunityBlog] = useState<boolean | null>(null);
   const [delegateInflightSurface, setDelegateInflightSurface] = useState<boolean | null>(null);
+  const [signedInAssistantMode, setSignedInAssistantMode] = useState<boolean | null>(null);
   const [publicCfgRetryNonce, setPublicCfgRetryNonce] = useState(0);
 
   const needCommunityBlogFlag = !demo && (authed || tutorialOpen);
   useEffect(() => {
     if (
       !needCommunityBlogFlag ||
-      (signedInCommunityBlog !== null && delegateInflightSurface !== null)
+      (signedInCommunityBlog !== null &&
+        delegateInflightSurface !== null &&
+        signedInAssistantMode !== null)
     ) {
       return;
     }
@@ -33,12 +36,13 @@ export function usePublicConfigFlags(input: {
         if (cancelled) return;
         setSignedInCommunityBlog(cfg.featureCommunityBlog === true);
         setDelegateInflightSurface(cfg.featureDelegateInflight === true);
+        setSignedInAssistantMode(cfg.featureAssistantMode === true);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [needCommunityBlogFlag, signedInCommunityBlog, delegateInflightSurface]);
+  }, [needCommunityBlogFlag, signedInCommunityBlog, delegateInflightSurface, signedInAssistantMode]);
 
   const communityBlogEnabled =
     !demo && (signedInCommunityBlog ?? publicCfg?.featureCommunityBlog === true);
@@ -49,6 +53,7 @@ export function usePublicConfigFlags(input: {
     publicCfgRetryNonce,
     setPublicCfgRetryNonce,
     delegateInflightSurface,
+    signedInAssistantMode,
     communityBlogEnabled,
   };
 }

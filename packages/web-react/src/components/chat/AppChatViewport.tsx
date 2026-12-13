@@ -87,6 +87,7 @@ export type AppChatLazyViews = {
 
 export type AppChatViewportProps = {
   assistant: AssistantSession;
+  assistantEnabled?: boolean;
   assistantRefreshTrigger?: number;
   views: AppChatLazyViews;
   demo: boolean;
@@ -343,7 +344,11 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
     <>
       <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
       <ChatHeader
-        assistant={demo ? undefined : { session: props.assistant, auth: props.auth, refreshTrigger: props.assistantRefreshTrigger }}
+        assistant={
+          demo || !props.assistantEnabled
+            ? undefined
+            : { session: props.assistant, auth: props.auth, refreshTrigger: props.assistantRefreshTrigger }
+        }
         sessionTitle={activeSess?.title}
         projectBreadcrumb={null}
         models={props.models}

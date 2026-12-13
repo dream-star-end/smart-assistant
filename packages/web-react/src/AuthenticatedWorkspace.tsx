@@ -556,7 +556,11 @@ export function AuthenticatedWorkspace({
   const swarmScope = JSON.stringify([user?.id, activeId ?? draftSessionId]);
   const [crossFamilyScope, setCrossFamilyScope] = useState<string | null>(null);
   const swarmAllowCrossFamily = crossFamilyScope === swarmScope;
-  const assistantMode = Boolean(overlays.assistantMode && chatOpen && !demo && auth && user && view === "app");
+  const assistantModeEnabled =
+    !demo && (publicFlags.signedInAssistantMode ?? effectivePublicCfg?.featureAssistantMode === true);
+  const assistantMode = Boolean(
+    assistantModeEnabled && overlays.assistantMode && chatOpen && !demo && auth && user && view === "app",
+  );
   const assistant = useAssistantSession({
     enabled: assistantMode, setEnabled: overlays.setAssistantMode, auth, activeId, draftSessionId,
     agentId: agent.id, sockRef, selectSession, draftAllowed: sessionList.serverListSettled && !pendingRouteSession,
@@ -1216,7 +1220,7 @@ export function AuthenticatedWorkspace({
   });
 
   const chatMain = (
-    <AppChatViewport assistant={assistant} assistantRefreshTrigger={delegateRefreshTrigger}
+    <AppChatViewport assistant={assistant} assistantEnabled={assistantModeEnabled} assistantRefreshTrigger={delegateRefreshTrigger}
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}
