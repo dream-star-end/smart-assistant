@@ -30,6 +30,8 @@ export const MEMORY_MCP_TOOL_NAMES = [
   'ask_user',
   'present_options',
   'project_search',
+  'media_index',
+  'media_search',
   'oc_bash',
   'oc_grep',
   'oc_glob',

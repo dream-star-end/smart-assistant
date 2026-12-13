@@ -51,6 +51,8 @@ export const CCB_SKILL_EVAL_HIDDEN_PLATFORM_TOOLS = [
   'ask_user',
   'present_options',
   'project_search',
+  'media_index',
+  'media_search',
   'oc_bash',
   'oc_grep',
   'oc_glob',

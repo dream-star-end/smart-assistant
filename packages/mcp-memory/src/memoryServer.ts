@@ -9,6 +9,7 @@ import { resolveDelegateMcpBudgetMs } from './delegateCursorFastPath.js'
 import { describeDelegateTransportError, postJsonToGateway, readGatewayToken } from './gatewayClient.js'
 import { askUserHttpTimeoutMs, askUserToolPostedFallback, askUserToolResultFromGateway, remainingAskUserWaitMs } from './askUserClient.js'
 import { handleProjectSearch, shouldListProjectSearch } from './projectFileSearch.js'
+import { handleMediaIndex, handleMediaSearch } from './mediaTools.js'
 import { handleOcBash, handleOcGlob, handleOcGrep, isLocalCliToolEnabled, isLocalCliToolName } from './localCliTools.js'
 import { extractMcpToolCallIdentity } from './toolBrokerClient.js'
 import type { McpSessionContext } from './sessionContext.js'
@@ -228,6 +229,10 @@ async function handleCallTool(
         return await handleTaskApprove(args as any, s.ctx.env)
       case 'project_search':
         return await handleProjectSearch(args as any, s.ctx.env)
+      case 'media_index':
+        return await handleMediaIndex(args, { cwd: s.ctx.cwd, env: s.ctx.env })
+      case 'media_search':
+        return await handleMediaSearch(args, { env: s.ctx.env })
       case 'oc_bash':
         return await handleOcBash(args, localCliDeps(s, toolCallIdentity))
       case 'oc_grep':

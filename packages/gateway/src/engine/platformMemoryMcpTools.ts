@@ -30,6 +30,8 @@ export const PLATFORM_MEMORY_MCP_TOOLS = [
   'task_get',
   'task_approve',
   'present_task_approval',
+  'media_index',
+  'media_search',
 ] as const
 
 /**

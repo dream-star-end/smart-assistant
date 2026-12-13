@@ -473,6 +473,31 @@ export const TOOLS = [
     },
   },
   {
+    name: 'media_index',
+    description: '索引媒体向量',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        mimeType: { type: 'string' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'media_search',
+    description: '搜媒体向量',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        topK: { type: 'number' },
+        mimePrefix: { type: 'string' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'oc_bash',
     description: [
       '执行 shell 命令(默认等 60000ms,范围 1000–600000ms),返回 stdout/stderr/exit。Antigravity 需同步跑完时用本工具(原生 run_command 10s 转后台)。',

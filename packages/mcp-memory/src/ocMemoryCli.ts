@@ -78,6 +78,7 @@ import {
   handleSkillSearchRead,
   handleSkillViewRead,
 } from './skillReadTools.js'
+import { handleMediaIndex, handleMediaSearch } from './mediaTools.js'
 
 const TOOL = 'oc-memory'
 
@@ -124,6 +125,8 @@ const USAGE = [
   'usage:',
   '  oc-memory core-search "<query>" [--limit N] [--offset N]',
   '  oc-memory project-search "<query>" [--project UUID] [--limit N] [--offset N]',
+  '  oc-memory media-index <path> [--mime TYPE]',
+  '  oc-memory media-search "<query>" [--top-k N | --limit N] [--mime-prefix PREFIX]',
   '  oc-memory skill-list [--source platform|user]',
   '  oc-memory skill-search "<query>" [--limit N]',
   '  oc-memory skill-view <name> [--subfile <path>]',
@@ -425,6 +428,43 @@ async function main(): Promise<void> {
       startedAt,
       result,
     })
+  }
+  if (cmd === 'media-index') {
+    const targetPath = positional[0] || (flags.path && flags.path !== 'true' ? flags.path : '')
+    if (!targetPath) fail('media-index requires a <path> positional argument')
+    if (flags.mime === 'true') fail('--mime requires a MIME type value')
+    const result = await handleMediaIndex(
+      {
+        path: targetPath,
+        ...(flags.mime ? { mimeType: flags.mime } : {}),
+      },
+      { cwd: process.cwd(), env: cliEnv },
+    )
+    await emit(result)
+  }
+  if (cmd === 'media-search') {
+    const query = positional[0] || (flags.query && flags.query !== 'true' ? flags.query : '')
+    if (!query) fail('media-search requires a "<query>" positional argument')
+    if (flags['mime-prefix'] === 'true') fail('--mime-prefix requires a MIME prefix value')
+    const rawTopK = flags['top-k'] ?? flags.limit
+    let topK: number | undefined
+    if (rawTopK !== undefined) {
+      const flagName = flags['top-k'] !== undefined ? '--top-k' : '--limit'
+      const n = Number.parseInt(rawTopK, 10)
+      if (!Number.isFinite(n) || n <= 0 || String(n) !== rawTopK.trim()) {
+        fail(`${flagName} must be a positive integer (got "${rawTopK}")`)
+      }
+      topK = n
+    }
+    const result = await handleMediaSearch(
+      {
+        query,
+        ...(topK !== undefined ? { topK } : {}),
+        ...(flags['mime-prefix'] ? { mimePrefix: flags['mime-prefix'] } : {}),
+      },
+      { env: cliEnv },
+    )
+    await emit(result)
   }
 
   const ctx = await createMemoryToolsContext(agentId)
