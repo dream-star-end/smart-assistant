@@ -437,15 +437,6 @@ export function AppChatViewport(props: AppChatViewportProps) {
   const onOpenGoal = demo ? undefined : props.requestGoalIntent;
   return (
     <>
-<<<<<<< HEAD
-      <AppChatHeaderBar {...props} onOpenTopUp={onOpenTopUp} />
-      {!demo && auth && props.user?.role === "admin" && props.activeId && props.activeSess?.agentId && (
-        <LazyBoundary fallback={null}>
-          <ReleaseNoticeCard auth={auth} userId={props.user.id} session={props.activeId}
-            agent={props.activeSess.agentId} project={props.sessions.find((s) => s.id === props.activeId)?.projectId ?? ""} />
-        </LazyBoundary>
-      )}
-=======
       <AppChatHeaderBar
         {...props}
         onOpenTopUp={onOpenTopUp}
@@ -454,7 +445,12 @@ export function AppChatViewport(props: AppChatViewportProps) {
           setActiveArtifact({ path: artifact.path, name: artifact.name, kind: artifact.kind })
         }
       />
->>>>>>> a37d984b5 (feat(v5): Personal Assistant Mode Phase 2B full delivery (OCV5-1252))
+      {!props.assistant.enabled && !demo && auth && props.user?.role === "admin" && props.activeId && props.activeSess?.agentId && (
+        <LazyBoundary fallback={null}>
+          <ReleaseNoticeCard auth={auth} userId={props.user.id} session={props.activeId}
+            agent={props.activeSess.agentId} project={props.sessions.find((s) => s.id === props.activeId)?.projectId ?? ""} />
+        </LazyBoundary>
+      )}
       {!demo && auth && props.authRecoveryAvailable && (
         <LazyBoundary fallback={null}>
           <views.IdentityRecoveryNotice onRetry={props.retryBoot} />
