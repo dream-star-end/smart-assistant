@@ -1,7 +1,12 @@
 import { assistantPromptProjector } from './assistant/promptProjector.js'
-import { buildAssistantRoutesIo, loadDecisionRouter, registerAssistantTerminalHook } from './assistant/runtime.js'
+import {
+  broadcastAssistantInflightToWsClients,
+  buildAssistantRoutesIo,
+  loadDecisionRouter,
+  registerAssistantTerminalHook,
+} from './assistant/runtime.js'
 import { registerAssistantPromptProjector } from './promptSlots.js'
-import { ASSISTANT_DEFAULT_MODEL_MAP, withUserError } from '@openclaude/protocol'
+import { ASSISTANT_DEFAULT_MODEL_MAP, type SysAssistantInflight, withUserError } from '@openclaude/protocol'
 import {
   activeSystemHelpAttemptBinding,
   activeSystemHelpAttemptContextFile,
@@ -430,6 +435,7 @@ export class Gateway {
       replay: args => this.injectSendToAgentCallback(args),
       sendLocal: args => this.trySendToAgentCallbackDispatch(args),
       resolveGoal: jobId => this._activeSendToAgentCallbacks.get(jobId)?.goal,
+      broadcastInflightPush: (userId, frame) => this.broadcastInflightPush(userId, frame),
     })
     registerAssistantTerminalHook(this, job => this.assistantRoutesIo.onDelegateTerminal(job))
     this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
@@ -690,7 +696,7 @@ export class Gateway {
     await disposeStandbyCc5ToolHostPool().catch((err) => {
       this.log.warn('standby cc5 toolhost dispose failed', undefined, err)
     })
-    this.assistantRoutesIo.delivery?.stop()
+    this.assistantRoutesIo.stop()
     return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit).finally(() => this.assistantRoutesIo.inbox.close())
   }
   // ───────── HTTP ─────────
@@ -778,6 +784,9 @@ export class Gateway {
   private getWsUserId(ws: WebSocket): string {
     const uid = (ws as WebSocket & { _userId?: unknown })._userId
     return typeof uid === 'string' && uid.length > 0 ? uid : 'default'
+  }
+  private broadcastInflightPush(userId: string, frame: SysAssistantInflight): void {
+    broadcastAssistantInflightToWsClients(this.wsClients, ws => this.getWsUserId(ws), userId, frame, process.env.OC_USER_ID)
   }
   private static makePeerKey = makePeerKey
   /** @internal */ isHttps(req: IncomingMessage): boolean { return isHttpsImpl.call(this as unknown as GatewayHttpHost, req) }

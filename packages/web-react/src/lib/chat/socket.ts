@@ -34,6 +34,7 @@ import {
 import { getWebRuntimeEnv } from '../adapters/webRuntimeEnv'
 import { apiErrorMessage } from '../api'
 import { appUpdate } from '../appUpdate'
+import { emitAssistantInflightPush } from '../assistantPush'
 import { incidentStore } from '../incidentStore'
 import { readSessionServiceTier } from '../sessionServiceTier'
 import { emitStudioPush } from '../studio/push'
@@ -154,6 +155,7 @@ function createWebChatSocketHostAdapter(): ChatSocketHostAdapter {
     onFrontendBuild: (build) => appUpdate.onServerBuild(build),
     onIncident: (frame) => incidentStore.ingest(frame),
     onStudioPush: (projectId) => emitStudioPush(projectId),
+    onAssistantInflightPush: (frame) => emitAssistantInflightPush(frame),
     registerBusyProbe: (probe) => appUpdate.registerBusyProbe(probe),
     scheduleFrame: (cb) =>
       typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => cb()) : null,

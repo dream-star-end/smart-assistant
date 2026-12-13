@@ -547,6 +547,7 @@ export type {
   AssistantArtifactPreviewResponse,
   AssistantArtifactRef,
   AssistantComplexityTier,
+  AssistantConfirmationKind,
   AssistantConfirmationResolveRequest,
   AssistantConfirmationResolveResponse,
   AssistantDispatchRequest,
@@ -555,6 +556,7 @@ export type {
   AssistantInflightItem,
   AssistantInflightItemKind,
   AssistantInflightItemState,
+  AssistantInflightPushReason,
   AssistantInflightResponse,
   AssistantManagedSessionSummary,
   AssistantMarkReadRequest,
@@ -573,4 +575,6 @@ export type {
   AssistantSpecialistKey,
   AssistantWorkerRetryRequest,
   AssistantWorkerRetryResponse,
+  AssistantWorkerSteerRequest,
+  AssistantWorkerSteerResponse,
 } from './assistantMode.js'

@@ -1,5 +1,5 @@
 import type { RuntimeEnvAdapter, RuntimeLifecycleEvent, WebSocketLike } from '../../adapters'
-import type { IncidentWire } from '../frames'
+import type { AssistantInflightWire, IncidentWire } from '../frames'
 import type { ChatSocketDeps, SocketCtx } from '../socket/types'
 
 export * from '../socket/types'
@@ -34,6 +34,8 @@ export interface ChatSocketHostAdapter {
   onIncident?: (frame: IncidentWire) => void
   /** Optional `sys.studio_event` / WS open studio refresh hook (`null` on socket open). */
   onStudioPush?: (projectId: string | null) => void
+  /** Optional `sys.assistant_inflight` / WS open assistant inflight refresh hook (`null` on socket open). */
+  onAssistantInflightPush?: (frame: AssistantInflightWire | null) => void
   /** Optional busy-state probe registration (e.g. Web `appUpdate.registerBusyProbe`). */
   registerBusyProbe?: (probe: () => boolean) => void
   /** Optional animation-frame scheduler (Web `requestAnimationFrame`; omit for microtask flush). */

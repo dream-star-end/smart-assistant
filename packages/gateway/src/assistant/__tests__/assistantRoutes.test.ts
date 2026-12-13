@@ -12,6 +12,7 @@ import { ASSISTANT_ROUTES, shapeDispatchForExecMode, type AssistantRoutesIo } fr
 import { dispatchRoutes } from '../../routes/routeTable.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { DecisionRouter } from '../decisionRouter.js'
+import { clearAssistantWorkerMilestone, recordAssistantWorkerMilestone } from '../liveMilestone.js'
 import { AssistantOperations, recordAssistantAcceptance, type DelegateInput } from '../operations.js'
 import { disableAssistantOrchestratorSession, isAssistantOrchestratorSession } from '../orchestratorGuard.js'
 import { buildAssistantRoutesIo, buildModelFallbackDelegatePayload } from '../runtime.js'
@@ -579,5 +580,194 @@ test('Phase 2B HTTP: confirmation resolve, retry/escalate, artifact preview nosn
   const archivePrimary = await f.call(`sessions/${primaryRes.body.sessionId}/archive`, { archived: true })
   assert.equal(archivePrimary.status, 403)
   assert.equal(archivePrimary.body.error, 'PRIMARY_SESSION_PROTECTED')
+})
+
+test('Phase 3A P0-4: budget confirmation, confirm_light downgrade, risk confirm_light 400 security guard, and preferences toggle', async t => {
+  const f = await fixture(t)
+  const pushes: Array<{ userId: string; reason: string; jobId?: string }> = []
+  f.io.emitInflightPush = (userId, reason, jobId) => pushes.push({ userId, reason, jobId })
+  const customRouter = new DecisionRouter({
+    modelMap: { light: 'tier-light', standard: 'tier-standard', heavy: 'tier-heavy' },
+  })
+  f.io.router = {
+    route: input => customRouter.route(input),
+    resolveModelForTier: tier => customRouter.resolveModelForTier(tier),
+  }
+
+  // 1. Heavy / multi-agent task triggers budget confirmation when budgetNoticeEnabled=true and no explicit model/execMode
+  const budgetBlocked = await f.call('dispatch', {
+    operationId: 'op-budget-heavy-1',
+    goal: '并行调研三个竞品并做多维度对比',
+    parentSessionKey: parent,
+  })
+  assert.equal(budgetBlocked.status, 200)
+  assert.equal(budgetBlocked.body.status, 'needs_user')
+  assert.equal(budgetBlocked.body.requiresConfirmation, true)
+  assert.equal(budgetBlocked.body.confirmationKind, 'budget')
+  assert.ok(budgetBlocked.body.confirmationId)
+  assert.equal(f.delegates.length, 0)
+  assert.equal(
+    pushes.some(p => p.reason === 'confirmation' && p.jobId === budgetBlocked.body.confirmationId),
+    true,
+  )
+
+  // Inflight exposes confirmationKind='budget' and riskAlert=false
+  const inflightBudget = await f.call('inflight')
+  const budgetItem = inflightBudget.body.items.find(
+    (i: { confirmationId?: string }) => i.confirmationId === budgetBlocked.body.confirmationId,
+  )
+  assert.equal(budgetItem?.confirmationKind, 'budget')
+  assert.equal(budgetItem?.riskAlert, false)
+
+  // 2. Resolving budget confirmation with confirm_light dispatches light / low / single_worker / confirmed=true
+  const lightResolved = await f.call(`confirmations/${budgetBlocked.body.confirmationId}/resolve`, {
+    action: 'confirm_light',
+  })
+  assert.equal(lightResolved.status, 200)
+  assert.equal(lightResolved.body.ok, true)
+  assert.equal(lightResolved.body.action, 'confirm_light')
+  assert.equal(lightResolved.body.dispatch.status, 'running')
+  assert.equal(f.delegates.length, 1)
+  assert.equal(f.delegates[0].model, 'tier-light')
+  assert.equal(f.delegates[0].effort, 'low')
+  assert.equal(f.delegates[0].execMode, 'single_worker')
+
+  // 3. Risk confirmation MUST reject confirm_light with 400 INVALID_action and stay pending!
+  const riskBlocked = await f.call('dispatch', {
+    operationId: 'op-risk-guard-1',
+    goal: '删库 DROP TABLE users',
+    parentSessionKey: parent,
+  })
+  assert.equal(riskBlocked.status, 200)
+  assert.equal(riskBlocked.body.confirmationKind, 'risk')
+  const riskCfmId = riskBlocked.body.confirmationId
+  const inflightRisk = await f.call('inflight')
+  const riskItem = inflightRisk.body.items.find(
+    (i: { confirmationId?: string }) => i.confirmationId === riskCfmId,
+  )
+  assert.equal(riskItem?.confirmationKind, 'risk')
+  assert.equal(riskItem?.riskAlert, true)
+
+  const bypassAttempt = await f.call(`confirmations/${riskCfmId}/resolve`, { action: 'confirm_light' })
+  assert.equal(bypassAttempt.status, 400)
+  assert.equal(bypassAttempt.body.code, 'INVALID_action')
+  assert.equal(f.delegates.length, 1, 'risk confirmation must NOT dispatch on confirm_light')
+  assert.equal(f.io.inbox.getConfirmation(riskCfmId)?.status, 'pending')
+
+  // 4. Disabling budgetNoticeEnabled allows heavy tasks to dispatch directly without budget prompt
+  await f.call('preferences', { budgetNoticeEnabled: false }, {}, 'PUT')
+  const directHeavy = await f.call('dispatch', {
+    operationId: 'op-budget-off-1',
+    goal: '并行调研三个竞品并做多维度对比',
+    parentSessionKey: parent,
+  })
+  assert.equal(directHeavy.status, 200)
+  assert.equal(directHeavy.body.status, 'running')
+  assert.equal(f.delegates.length, 2)
+})
+
+test('Phase 3A P0-2 + P0-1b: POST /api/assistant/workers/:jobId/steer validates 400/404/409, supports native_steer & cancel_and_redispatch, and emits WS pushes', async t => {
+  const f = await fixture(t)
+  const pushes: Array<{ userId: string; reason: string; jobId?: string }> = []
+  f.io.emitInflightPush = (userId, reason, jobId) => pushes.push({ userId, reason, jobId })
+  const cancelledJobs: string[] = []
+  let seq = 0
+  f.io.delegate = async (_req, input) => {
+    f.delegates.push(input)
+    seq++
+    return { jobId: `dlgjob-s-${seq}`, agentId: input.targetAgentId, status: 'running' }
+  }
+  f.io.cancel = async (_user, jobId) => {
+    cancelledJobs.push(jobId)
+    return { ok: true, cancelled: true, state: 'cancelled', jobId }
+  }
+  const liveStates = new Map<string, 'running' | 'completed'>()
+  f.io.workers = async () => ({
+    items: [...liveStates.entries()].map(([id, state]) => ({
+      id,
+      jobId: id,
+      agentId: 'coding-assistant',
+      parentSessionId: 'web-root',
+      kind: 'worker' as const,
+      state,
+      title: '重构鉴权模块',
+      liveHint: '正在修改核心路由',
+      startedAt: 1,
+      updatedAt: 2,
+    })),
+  })
+
+  // Dispatch an initial standard worker
+  const initial = await f.call('dispatch', {
+    operationId: 'op-steer-init',
+    goal: '帮我重构鉴权模块',
+    parentSessionKey: parent,
+    model: 'gpt-6.3-astra',
+    execMode: 'single_worker',
+  })
+  assert.equal(initial.status, 200)
+  const origJobId = initial.body.jobId
+  liveStates.set(origJobId, 'running')
+  assert.equal(pushes.some(p => p.reason === 'worker_started' && p.jobId === origJobId), true)
+
+  // Validation 400 cases: missing message, empty, NUL, >16000 chars
+  assert.equal((await f.call(`workers/${origJobId}/steer`, {})).status, 400)
+  assert.equal((await f.call(`workers/${origJobId}/steer`, { message: '   ' })).status, 400)
+  assert.equal((await f.call(`workers/${origJobId}/steer`, { message: 'abc\0def' })).status, 400)
+  assert.equal((await f.call(`workers/${origJobId}/steer`, { message: 'x'.repeat(16001) })).status, 400)
+
+  // 404 for unknown / cross-tenant job
+  assert.equal((await f.call('workers/dlgjob-missing/steer', { message: '改一下' })).status, 404)
+
+  // Standard single worker -> cancel_and_redispatch preserving original goal + milestone + model/agent/execMode
+  recordAssistantWorkerMilestone(origJobId, { phase: '整理产出中', liveHint: '正在撰写并整理产出文件' })
+  try {
+    const steered = await f.call(`workers/${origJobId}/steer`, {
+      message: '请补齐 JWT 过期边界单测',
+      parentSessionId: 'web-root',
+    })
+    assert.equal(steered.status, 200)
+    assert.equal(steered.body.ok, true)
+    assert.equal(steered.body.mode, 'cancel_and_redispatch')
+    assert.equal(steered.body.replacedJobId, origJobId)
+    assert.notEqual(steered.body.jobId, origJobId)
+    assert.equal(steered.body.agentId, 'coding-assistant')
+    assert.deepEqual(cancelledJobs, [origJobId])
+
+    const redispatched = f.delegates[f.delegates.length - 1]
+    assert.match(redispatched.goal, /帮我重构鉴权模块/)
+    assert.match(redispatched.goal, /整理产出中/)
+    assert.match(redispatched.goal, /【用户最新补充要求】\n请补齐 JWT 过期边界单测/)
+    assert.equal(redispatched.model, 'gpt-6.3-astra')
+    assert.equal(redispatched.execMode, 'single_worker')
+    assert.equal(
+      pushes.some(p => p.reason === 'worker_steered' && p.jobId === steered.body.jobId),
+      true,
+    )
+
+    // Native steer short-circuits without cancelling
+    const newJobId = steered.body.jobId
+    liveStates.set(newJobId, 'running')
+    f.io.tryNativeSteer = async () => ({ ok: true, status: 'running', message: '已实时传达给蜂群' })
+    const nativeSteer = await f.call(`workers/${newJobId}/steer`, { message: '重点先看网关侧' })
+    assert.equal(nativeSteer.status, 200)
+    assert.equal(nativeSteer.body.mode, 'native_steer')
+    assert.equal(nativeSteer.body.jobId, newJobId)
+    assert.equal(cancelledJobs.length, 1, 'native_steer must not cancel in-flight worker')
+
+    // Terminal job returns 409 JOB_ALREADY_TERMINAL
+    liveStates.set(newJobId, 'completed')
+    const terminalSteer = await f.call(`workers/${newJobId}/steer`, { message: '太晚了' })
+    assert.equal(terminalSteer.status, 409)
+    assert.equal(terminalSteer.body.code, 'JOB_ALREADY_TERMINAL')
+
+    // Cancel and mark-read emit WS pushes
+    await f.call(`workers/${newJobId}/cancel`, { parentSessionKey: parent })
+    assert.equal(pushes.some(p => p.reason === 'worker_cancelled' && p.jobId === newJobId), true)
+    await f.call('inbox/mark-read', { all: true })
+    assert.equal(pushes.some(p => p.reason === 'mark_read'), true)
+  } finally {
+    clearAssistantWorkerMilestone(origJobId)
+  }
 })
 

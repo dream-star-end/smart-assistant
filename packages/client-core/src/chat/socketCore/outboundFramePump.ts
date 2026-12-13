@@ -30,6 +30,7 @@ import type {
   RepoStatusWire,
   SessionContextPressureWire,
   StudioEventWire,
+  AssistantInflightWire,
   SysContextCompactedWire,
 } from '../frames'
 import { type ChatSession, addMessage } from '../model'
@@ -613,6 +614,11 @@ function dispatchSysRuntimeFrame(ctx: SocketCoreCtx, f: OutboundWire): boolean {
     case 'sys.studio_event': {
       const frame = f as StudioEventWire
       if (typeof frame.projectId === 'string') ctx.host?.onStudioPush?.(frame.projectId)
+      return true
+    }
+    case 'sys.assistant_inflight': {
+      const frame = f as AssistantInflightWire
+      ctx.host?.onAssistantInflightPush?.(frame)
       return true
     }
     case 'sys.relay_ready':

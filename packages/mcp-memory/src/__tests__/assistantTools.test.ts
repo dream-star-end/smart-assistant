@@ -26,6 +26,7 @@ import {
   handleAssistantSessionSendAsync,
   handleAssistantWorkerCancel,
   handleAssistantWorkerStatus,
+  handleAssistantWorkerSteer,
 } from '../memoryServerAssistant.js'
 import type { McpMemorySession } from '../memoryServerSession.js'
 import { createMcpSessionContext } from '../sessionContext.js'
@@ -576,5 +577,96 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     const confirmedJson = parseTextJson(confirmedRes as any)
     assert.equal(confirmedJson.jobId, 'dlgjob-confirmed-1')
     assert.equal(recorded[1]?.body?.confirmed, true)
+  })
+
+  it('Phase 3A P0-2: assistant_worker_steer dispatches POST /api/assistant/workers/:jobId/steer, validates args, enforces single-hop, and exposes budget confirmation hint', async () => {
+    recorded.length = 0
+    nextResponse = (req) => {
+      if (req.url === '/api/assistant/workers/dlgjob-live-1/steer') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            mode: 'cancel_and_redispatch',
+            jobId: 'dlgjob-live-2',
+            replacedJobId: 'dlgjob-live-1',
+            agentId: 'coding-assistant',
+            status: 'running',
+            message: '已按你的最新补充要求调整后台任务并继续执行。',
+          },
+        }
+      }
+      if (req.url === '/api/assistant/dispatch') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            operationId: req.body?.operationId,
+            reused: false,
+            jobId: '',
+            agentId: 'research-assistant',
+            status: 'needs_user',
+            confirmationId: 'cfm-budget-mcp',
+            confirmationKind: 'budget',
+            requiresConfirmation: true,
+            confirmationReason: '该任务预计耗时较长且额度消耗较高',
+            message: '需要确认预算',
+          },
+        }
+      }
+      return { status: 404, body: { ok: false, error: 'unexpected' } }
+    }
+
+    // Through real MCP InMemoryTransport in orchestrator mode
+    await withInMemoryClient({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' }, async (client) => {
+      const { tools } = await client.listTools()
+      assert.equal(tools.some((t) => t.name === 'assistant_worker_steer'), true)
+
+      const steerRes = await client.callTool({
+        name: 'assistant_worker_steer',
+        arguments: { jobId: 'dlgjob-live-1', message: '补充增加边缘用例覆盖' },
+      })
+      assert.notEqual(steerRes.isError, true)
+      const json = parseTextJson(steerRes as any)
+      assert.equal(json.mode, 'cancel_and_redispatch')
+      assert.equal(json.jobId, 'dlgjob-live-2')
+      assert.equal(json.replacedJobId, 'dlgjob-live-1')
+      assert.match(String(json.orchestratorHint), /立即用极简人话回复用户并结束本回合/)
+    })
+    assert.equal(recorded.length, 1)
+    assert.equal(recorded[0]?.method, 'POST')
+    assert.equal(recorded[0]?.url, '/api/assistant/workers/dlgjob-live-1/steer')
+    assert.equal(recorded[0]?.body?.message, '补充增加边缘用例覆盖')
+    assert.equal(recorded[0]?.body?.parentSessionKey, 'agent:personal-butler:webchat:dm:sess-root-1')
+
+    // Validation & single-hop enforcement
+    const rootSession = makeSession({ OPENCLAUDE_DELEGATION_DEPTH: '0' })
+    const badEmpty = await handleAssistantWorkerSteer(rootSession, { jobId: 'dlgjob-live-1', message: '   ' })
+    assert.equal('isError' in badEmpty && badEmpty.isError, true)
+    const badNul = await handleAssistantWorkerSteer(rootSession, { jobId: 'dlgjob-live-1', message: 'a\0b' })
+    assert.equal('isError' in badNul && badNul.isError, true)
+    const badLong = await handleAssistantWorkerSteer(rootSession, {
+      jobId: 'dlgjob-live-1',
+      message: 'x'.repeat(16_001),
+    })
+    assert.equal('isError' in badLong && badLong.isError, true)
+
+    const workerSession = makeSession({ OPENCLAUDE_DELEGATION_DEPTH: '1' })
+    const hopBlocked = await handleAssistantWorkerSteer(workerSession, {
+      jobId: 'dlgjob-live-1',
+      message: '越权插话',
+    })
+    assert.equal('isError' in hopBlocked && hopBlocked.isError, true)
+    assert.match(JSON.stringify(hopBlocked), /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
+
+    // Budget confirmationKind emits budget-specific hint rather than risk alarm
+    const budgetRes = await handleAssistantDispatchAsync(rootSession, {
+      goal: '深度多维竞品研报',
+      operationId: 'op-budget-mcp-1',
+    })
+    const budgetJson = parseTextJson(budgetRes as any)
+    assert.equal(budgetJson.confirmationKind, 'budget')
+    assert.match(String(budgetJson.orchestratorHint), /高耗任务预算/)
+    assert.match(String(budgetJson.orchestratorHint), /轻量快速执行/)
   })
 })

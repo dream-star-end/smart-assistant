@@ -1575,6 +1575,14 @@ export const SysStudioEvent = Type.Object({
 })
 export type SysStudioEvent = Static<typeof SysStudioEvent>
 
+export const SysAssistantInflight = Type.Object({
+  type: Type.Literal('sys.assistant_inflight'),
+  reason: Type.Optional(Type.String()),
+  jobId: Type.Optional(Type.String()),
+  updatedAt: Type.Number(),
+})
+export type SysAssistantInflight = Static<typeof SysAssistantInflight>
+
 // ───────────────────────────────────────────────
 // Control plane
 // ───────────────────────────────────────────────
@@ -1686,6 +1694,7 @@ export const AnyFrame = Type.Union([
   SysIncident,
   SysGoalSnapshot,
   SysStudioEvent,
+  SysAssistantInflight,
   SysMediaJob,
   SysMuseResult,
   ControlFrame,

@@ -3,7 +3,10 @@ import type { AssistantArtifactRef, AssistantInflightItem } from '@openclaude/pr
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../../lib/authSession'
+import type { AssistantPendingDecisionItem } from '../../lib/assistantMode'
+import { notifyLiveBrowserHandback } from '../../lib/chat/inspectorState'
 import { AssistantArtifactModal } from './AssistantArtifactModal'
+import { AssistantBrowserTakeoverModal } from './AssistantBrowserTakeoverModal'
 import { AssistantConfirmationBanner } from './AssistantConfirmationBanner'
 import { AssistantEmptyState } from './AssistantEmptyState'
 import { AssistantStatusCapsule, formatElapsed } from './AssistantStatusCapsule'
@@ -665,5 +668,277 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     for (const button of screen.getAllByRole('button')) {
       expect(button).toHaveAttribute('data-product-control')
     }
+  })
+
+  it('Phase 3A P0-2: 运行中 worker 支持展开补充要求插话框，失败保留输入并提示，所有按钮含 data-product-control', async () => {
+    const steerWorker = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const p = { ...props(), steerWorker }
+    render(
+      <AssistantStatusCapsule
+        {...p}
+        runningCount={1}
+        unreadCompletedCount={0}
+        items={[
+          task,
+          { ...task, id: 'done-no-steer', jobId: 'job-done', state: 'completed', unread: false },
+        ]}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+    const runRow = within(dialog).getByTestId('assistant-task-row-job-1')
+    const doneRow = within(dialog).getByTestId('assistant-task-row-done-no-steer')
+    expect(within(doneRow).queryByTestId('assistant-steer-toggle-done-no-steer')).toBeNull()
+
+    const toggle = within(runRow).getByTestId('assistant-steer-toggle-job-1')
+    expect(toggle).toHaveAttribute('data-product-control')
+    fireEvent.click(toggle)
+
+    const box = within(runRow).getByTestId('assistant-steer-box-job-1')
+    const input = within(box).getByTestId('assistant-steer-input-job-1')
+    const submitBtn = within(box).getByTestId('assistant-steer-submit-job-1')
+    expect(submitBtn).toBeDisabled()
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+
+    fireEvent.change(input, { target: { value: '顺便比较一下年付折扣' } })
+    expect(submitBtn).toBeEnabled()
+
+    // 首次失败：保留输入并显示语义错误提示
+    await act(async () => {
+      fireEvent.click(submitBtn)
+    })
+    expect(steerWorker).toHaveBeenCalledWith('job-1', '顺便比较一下年付折扣', 'web-1')
+    expect(within(box).getByTestId('assistant-steer-error-job-1')).toHaveTextContent('未能发送补充要求')
+    expect((input as HTMLTextAreaElement).value).toBe('顺便比较一下年付折扣')
+
+    // 重试成功：自动收起插话框
+    await act(async () => {
+      fireEvent.click(submitBtn)
+    })
+    expect(within(runRow).queryByTestId('assistant-steer-box-job-1')).toBeNull()
+  })
+
+  it('Phase 3A P0-4: confirmationKind=budget 在横幅与抽屉均呈现 accent 语义三按钮并支持 confirm_light', async () => {
+    const resolveConfirmation = vi.fn().mockResolvedValue(true)
+    const budgetItem: AssistantInflightItem = {
+      ...task,
+      id: 'budget-row-1',
+      jobId: 'job-budget-1',
+      confirmationId: 'conf-budget-1',
+      confirmationKind: 'budget',
+      title: '全网深度行业分析',
+      state: 'needs_user',
+      needsUserReason: '预计耗时约 6 分钟，可改用轻量快速执行',
+      riskAlert: false,
+    }
+
+    render(
+      <AssistantConfirmationBanner
+        items={[budgetItem]}
+        resolveConfirmation={resolveConfirmation}
+      />,
+    )
+    const banner = screen.getByTestId('assistant-confirmation-banner')
+    expect(banner).toHaveAttribute('data-confirmation-kind', 'budget')
+    expect(banner.innerHTML).toContain('border-accent/35')
+    expect(banner.innerHTML).toContain('bg-accent-soft/45')
+    expect(screen.getByTestId('assistant-confirm-banner-cancel')).toHaveAttribute('data-product-control')
+    expect(screen.getByTestId('assistant-confirm-banner-light')).toHaveAttribute('data-product-control')
+    expect(screen.getByTestId('assistant-confirm-banner-confirm')).toHaveAttribute('data-product-control')
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('assistant-confirm-banner-light'))
+    })
+    expect(resolveConfirmation).toHaveBeenCalledWith('conf-budget-1', 'confirm_light')
+
+    cleanup()
+    resolveConfirmation.mockClear()
+
+    // 抽屉内同步呈现三按钮与 accent 语义
+    render(
+      <AssistantStatusCapsule
+        {...props()}
+        runningCount={0}
+        needsUserCount={1}
+        items={[budgetItem]}
+        resolveConfirmation={resolveConfirmation}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+    const row = within(dialog).getByTestId('assistant-task-row-budget-row-1')
+    expect(row.className).toContain('border-accent/35')
+    expect(row.className).toContain('bg-accent-soft/45')
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+    await act(async () => {
+      fireEvent.click(within(row).getByTestId('assistant-confirm-light-budget-row-1'))
+    })
+    expect(resolveConfirmation).toHaveBeenCalledWith('conf-budget-1', 'confirm_light')
+  })
+
+  it('Phase 3A P0-3: 统一横幅聚合平台二元决策与 browser_handoff（不展示误导性批准），内联弹窗交还后关闭且刷新', async () => {
+    const resolveConfirmation = vi.fn().mockResolvedValue(true)
+    const resolvePendingDecision = vi.fn().mockResolvedValue({ ok: true })
+    const onOpenBrowserTakeover = vi.fn()
+
+    const binaryDecision: AssistantPendingDecisionItem = {
+      id: 'connector_write:cw-9',
+      source: 'connector_write',
+      sourceId: 'cw-9',
+      sessionId: 'web-assistant-u3',
+      title: '向飞书群发送周报',
+      summary: '即将写入外部飞书群消息',
+      riskLevel: 'medium',
+      status: 'pending',
+      metadata: {},
+      createdAt: '2026-12-13T00:00:00Z',
+      expiresAt: null,
+      allowedActions: ['approve', 'deny'],
+    }
+    const askUserDecision: AssistantPendingDecisionItem = {
+      id: 'turn_permission:ask-9',
+      source: 'turn_permission',
+      sourceId: 'ask-9',
+      sessionId: 'web-assistant-u3',
+      title: '请回答结构化问题',
+      summary: '需要交互回答',
+      riskLevel: 'low',
+      status: 'pending',
+      metadata: { requiresInteractiveAnswer: true },
+      createdAt: '2026-12-13T00:00:00Z',
+      expiresAt: null,
+      allowedActions: ['deny'],
+    }
+    const browserDecision: AssistantPendingDecisionItem = {
+      id: 'browser_handoff:bh-9',
+      source: 'browser_handoff',
+      sourceId: 'bh-9',
+      sessionId: 'web-assistant-u3',
+      title: '登录机票预订网站',
+      summary: '需要你完成短信验证码登录',
+      riskLevel: 'high',
+      status: 'pending',
+      metadata: {
+        url: 'https://flights.example/login',
+        continuePrompt: '已完成登录，请继续查询航班',
+      },
+      createdAt: '2026-12-13T00:00:00Z',
+      expiresAt: null,
+      allowedActions: ['approve', 'deny'],
+    }
+
+    const view = render(
+      <AssistantConfirmationBanner
+        items={[]}
+        resolveConfirmation={resolveConfirmation}
+        pendingDecisions={[askUserDecision, binaryDecision, browserDecision]}
+        resolvePendingDecision={resolvePendingDecision}
+        onOpenBrowserTakeover={onOpenBrowserTakeover}
+      />,
+    )
+
+    // requiresInteractiveAnswer 被过滤，计数应为 2（binaryDecision + browserDecision）
+    expect(screen.getByTestId('assistant-confirm-banner-count')).toHaveTextContent('共 2 项待确认')
+    expect(screen.getByTestId('assistant-decision-banner-deny')).toHaveAttribute('data-product-control')
+    expect(screen.getByTestId('assistant-decision-banner-approve')).toHaveAttribute('data-product-control')
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('assistant-decision-banner-approve'))
+    })
+    expect(resolvePendingDecision).toHaveBeenCalledWith('connector_write:cw-9', 'approve')
+
+    // 切到 browser_handoff：只显示「接管浏览器」，绝不展示「批准」
+    view.rerender(
+      <AssistantConfirmationBanner
+        items={[]}
+        resolveConfirmation={resolveConfirmation}
+        pendingDecisions={[browserDecision]}
+        resolvePendingDecision={resolvePendingDecision}
+        onOpenBrowserTakeover={onOpenBrowserTakeover}
+      />,
+    )
+    expect(screen.queryByTestId('assistant-decision-banner-approve')).toBeNull()
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
+    const takeoverBtn = screen.getByTestId('assistant-decision-banner-takeover')
+    expect(takeoverBtn).toHaveAttribute('data-product-control')
+    fireEvent.click(takeoverBtn)
+    expect(onOpenBrowserTakeover).toHaveBeenCalledWith(
+      expect.objectContaining({
+        decisionId: 'browser_handoff:bh-9',
+        handoffRequest: expect.objectContaining({
+          takeover: true,
+          expand: false,
+          url: 'https://flights.example/login',
+          handoffId: 'bh-9',
+          continuePrompt: '已完成登录，请继续查询航班',
+        }),
+      }),
+    )
+
+    // 验证 AssistantBrowserTakeoverModal 监听 handback 完成自动回调并关闭
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const onClose = vi.fn()
+    const onHandbackComplete = vi.fn()
+    const onDismiss = vi.fn()
+    const target = onOpenBrowserTakeover.mock.calls[0]![0]
+    render(
+      <AssistantBrowserTakeoverModal
+        target={target}
+        auth={auth}
+        defaultAgentId="main"
+        onClose={onClose}
+        onHandbackComplete={onHandbackComplete}
+        onDismiss={onDismiss}
+      />,
+    )
+    expect(await screen.findByTestId('assistant-browser-takeover-modal')).toBeInTheDocument()
+    act(() => {
+      notifyLiveBrowserHandback({
+        sessionId: null,
+        handoffId: 'bh-9',
+        agentId: 'main',
+        autoSent: true,
+      })
+    })
+    expect(onHandbackComplete).toHaveBeenCalledWith(target)
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(onDismiss).not.toHaveBeenCalled()
+
+    // 退出接管（completed: false）仅触发 onDismiss，不触发 onHandbackComplete（防止误批准待决 browser_handoff）
+    cleanup()
+    const onCloseExit = vi.fn()
+    const onHandbackCompleteExit = vi.fn()
+    const onDismissExit = vi.fn()
+    const exitTarget = {
+      ...target,
+      handoffRequest: { ...target.handoffRequest, handoffId: 'bh-9-exit', nonce: target.handoffRequest.nonce + 1 },
+    }
+    render(
+      <AssistantBrowserTakeoverModal
+        target={exitTarget}
+        auth={auth}
+        defaultAgentId="main"
+        onClose={onCloseExit}
+        onHandbackComplete={onHandbackCompleteExit}
+        onDismiss={onDismissExit}
+      />,
+    )
+    expect(await screen.findByTestId('assistant-browser-takeover-modal')).toBeInTheDocument()
+    act(() => {
+      notifyLiveBrowserHandback({
+        sessionId: null,
+        handoffId: 'bh-9-exit',
+        agentId: 'main',
+        autoSent: false,
+        completed: false,
+      })
+    })
+    expect(onHandbackCompleteExit).not.toHaveBeenCalled()
+    expect(onDismissExit).toHaveBeenCalledWith(exitTarget)
+    expect(onCloseExit).toHaveBeenCalledOnce()
   })
 })

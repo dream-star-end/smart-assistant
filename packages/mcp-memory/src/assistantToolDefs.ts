@@ -77,6 +77,19 @@ export const ASSISTANT_MCP_TOOLS = [
     },
   },
   {
+    name: 'assistant_worker_steer',
+    description:
+      '向正在执行中的后台任务实时追加要求或纠偏（调 POST /api/assistant/workers/:jobId/steer），活跃蜂群/圆桌原生传达，单专家无缝取消重派并保留原进度，瞬间返回不阻塞。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: '正在执行中的后台任务 jobId。' },
+        message: { type: 'string', description: '用户的最新补充要求、纠偏指令或范围调整（1-16000 字）。' },
+      },
+      required: ['jobId', 'message'],
+    },
+  },
+  {
     name: 'assistant_session_list',
     description: '列出用户后台工作会话摘要（调 GET /api/assistant/sessions）。',
     inputSchema: {

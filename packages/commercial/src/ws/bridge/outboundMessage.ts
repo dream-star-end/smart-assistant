@@ -1,5 +1,5 @@
 import { WebSocket, type RawData } from "ws";
-import { isClientMessageId } from "@openclaude/protocol";
+import { isClientMessageId, type SysAssistantInflight } from "@openclaude/protocol";
 import { reconcileRemoteChat } from "../../account-pool/remoteLaneRecovery.js";
 import {
   noteProducerFenceDrop,
@@ -44,6 +44,10 @@ import {
   samePromptQueueDispatch,
 } from "./wireHelpers.js";
 
+const ASSISTANT_INFLIGHT_FRAME_TYPE = "sys.assistant_inflight";
+const ASSISTANT_INFLIGHT_REASON_MAX_LEN = 64;
+const ASSISTANT_INFLIGHT_JOB_ID_MAX_LEN = 128;
+
 const MASTER_ONLY_FRAME_TYPES = new Set<unknown>([
   "sys.incident",
   "sys.goal_snapshot",
@@ -52,7 +56,30 @@ const MASTER_ONLY_FRAME_TYPES = new Set<unknown>([
   "sys.recovery_decision",
   "sys.studio_event",
   "sys.muse_result",
+  ASSISTANT_INFLIGHT_FRAME_TYPE,
 ]);
+
+function handleAssistantInflightFrame(
+  ctx: BridgeConnectionCtx,
+  parsed: Record<string, unknown>,
+): boolean {
+  if (parsed.type !== ASSISTANT_INFLIGHT_FRAME_TYPE) return false;
+  const sanitizedFrame: SysAssistantInflight = {
+    type: ASSISTANT_INFLIGHT_FRAME_TYPE,
+    ...(typeof parsed.reason === "string"
+      ? { reason: parsed.reason.slice(0, ASSISTANT_INFLIGHT_REASON_MAX_LEN) }
+      : {}),
+    ...(typeof parsed.jobId === "string"
+      ? { jobId: parsed.jobId.slice(0, ASSISTANT_INFLIGHT_JOB_ID_MAX_LEN) }
+      : {}),
+    updatedAt:
+      typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+        ? parsed.updatedAt
+        : Date.now(),
+  };
+  ctx.shared.broadcastToUser(ctx.uid, sanitizedFrame);
+  return true;
+}
 
 function handleDurableControlReceiptFrame(
   ctx: BridgeConnectionCtx,
@@ -311,6 +338,12 @@ function handleInternalTextContainerControl(
   if (frameText.includes('"outbound.control.receipt"')) {
     const parsedControl = frame.getParsedTextFrame();
     if (isPlainRecord(parsedControl) && handleDurableControlReceiptFrame(ctx, parsedControl)) {
+      return true;
+    }
+  }
+  if (frameText.includes(`"${ASSISTANT_INFLIGHT_FRAME_TYPE}"`)) {
+    const parsedInflight = frame.getParsedTextFrame();
+    if (isPlainRecord(parsedInflight) && handleAssistantInflightFrame(ctx, parsedInflight)) {
       return true;
     }
   }

@@ -33,14 +33,7 @@ import {
   handleSessionSearch,
 } from './memoryTools.js'
 import {
-  handleAssistantDispatchAsync,
-  handleAssistantSessionArchive,
-  handleAssistantSessionCreate,
-  handleAssistantSessionList,
-  handleAssistantSessionPeek,
-  handleAssistantSessionSendAsync,
-  handleAssistantWorkerCancel,
-  handleAssistantWorkerStatus,
+  dispatchAssistantToolCall,
   isAssistantToolName,
 } from './memoryServerAssistant.js'
 
@@ -277,6 +270,9 @@ async function handleCallTool(
     if (ASSISTANT_READONLY_MEMORY_TOOL_SET.has(name)) {
       return await handleAssistantReadOnlyMemoryTool(s, name, args)
     }
+    if (isAssistantToolName(name)) {
+      return await dispatchAssistantToolCall(s, name, args)
+    }
     if (s.ctx.env.OC_TASKBOARD_ENABLED === '0' && TASKBOARD_MCP_TOOLS.has(name)) {
       return toolError(
         `status=disabled tool=${name}\n任务看板在当前环境已关闭 (OC_TASKBOARD_ENABLED=0)，工具 "${name}" 不可用`,
@@ -353,22 +349,6 @@ async function handleCallTool(
       case 'read_board':
       case 'swarm_wait':
         return await handleRemoteSwarmTool(name, args as Record<string, unknown> | undefined, s.ctx.env)
-      case 'assistant_dispatch_async':
-        return await handleAssistantDispatchAsync(s, args)
-      case 'assistant_worker_status':
-        return await handleAssistantWorkerStatus(s, args)
-      case 'assistant_worker_cancel':
-        return await handleAssistantWorkerCancel(s, args)
-      case 'assistant_session_list':
-        return await handleAssistantSessionList(s, args)
-      case 'assistant_session_peek':
-        return await handleAssistantSessionPeek(s, args)
-      case 'assistant_session_create':
-        return await handleAssistantSessionCreate(s, args)
-      case 'assistant_session_send_async':
-        return await handleAssistantSessionSendAsync(s, args)
-      case 'assistant_session_archive':
-        return await handleAssistantSessionArchive(s, args)
       case 'ask_user':
         return await handleAskUser(s, args as any)
       case 'present_options': {

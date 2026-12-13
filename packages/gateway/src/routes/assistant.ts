@@ -6,6 +6,7 @@ import {
   type AssistantDispatchRequest,
   type AssistantDispatchResponse,
   type AssistantInflightItem,
+  type AssistantInflightPushReason,
   type AssistantManagedSessionSummary,
   type AssistantMarkReadResponse,
   type AssistantNotifyPolicy,
@@ -23,6 +24,7 @@ import {
 import { type ArtifactDirs, previewAssistantArtifact } from '../assistant/artifacts.js'
 import { type AssistantCallbackInbox, OperationConflict } from '../assistant/callbackInbox.js'
 import type { AssistantCallbackDelivery } from '../assistant/callbackDelivery.js'
+import { createPendingConfirmationOutcome } from '../assistant/confirmations.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
 import { inflight } from '../assistant/inflight.js'
 import {
@@ -39,6 +41,11 @@ import {
   enableAssistantOrchestratorSession,
   isAssistantOrchestratorSession,
 } from '../assistant/orchestratorGuard.js'
+import {
+  executeWorkerSteer,
+  type AssistantNativeSteerResult,
+  type AssistantWorkerLiveSnapshot,
+} from '../assistant/workerSteer.js'
 import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
 import { readDelegateContextHeader, verifyDelegateContextToken } from '../delegateContext.js'
 import { isPlatformAgentId } from '../delegateModel.js'
@@ -63,6 +70,17 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   delegate(req: IncomingMessage, input: DelegateInput): Promise<Receipt>
   workers(userId: string): Promise<{ items: AssistantInflightItem[]; degraded?: boolean }>
   cancel(userId: string, jobId: string, parentKey?: string): Promise<unknown>
+  inspectWorker?(
+    userId: string,
+    jobId: string,
+    parentKey?: string,
+  ): Promise<AssistantWorkerLiveSnapshot | null>
+  tryNativeSteer?(
+    userId: string,
+    worker: AssistantWorkerLiveSnapshot,
+    message: string,
+  ): Promise<AssistantNativeSteerResult | null>
+  emitInflightPush?(userId: string, reason: AssistantInflightPushReason, jobId?: string): void
 }
 
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
@@ -93,16 +111,6 @@ async function bodyOf(io: AssistantRoutesIo, req: IncomingMessage): Promise<Body
     throw new AssistantError(400, 'INVALID_JSON')
   }
   throw new AssistantError(400, 'INVALID_BODY')
-}
-
-function buildConfirmationReason(decision: AssistantRouteDecision): string {
-  if (decision.injectionRisk && decision.riskAlert) {
-    return '检测到潜在高风险外部操作或越权指令，为保护数据与账号安全，需要您明确确认后再执行。'
-  }
-  if (decision.injectionRisk) {
-    return '检测到请求包含潜在越权或异常指令特征，为确保安全，需要您确认是否按原意继续执行。'
-  }
-  return '该任务涉及不可逆或高风险外部操作（如删除、计费、公开外发或密钥变更），需要您确认后再派发执行。'
 }
 
 function prependContext(existing: string | undefined, directive: string): string {
@@ -219,7 +227,10 @@ async function executeAssistantDispatch(
   userId: string,
   parentKey: string,
   input: AssistantDispatchRequest,
-  opts: { precomputedDecision?: AssistantRouteDecision } = {},
+  opts: {
+    precomputedDecision?: AssistantRouteDecision
+    pushReason?: AssistantInflightPushReason
+  } = {},
 ): Promise<AssistantDispatchResponse> {
   const operationId = input.operationId ?? randomUUID()
   const persisted = buildPersistableRequest(input, parentKey)
@@ -237,36 +248,16 @@ async function executeAssistantDispatch(
         : { ...input, notifyPolicy: prefs.defaultNotifyPolicy }
       const decision = opts.precomputedDecision ?? (await io.router.route(routeInput))
       if ((decision.riskAlert || decision.injectionRisk) && !input.confirmed) {
-        const confirmationReason = buildConfirmationReason(decision)
-        const confirmation = io.inbox.createConfirmation({
-          operationId,
-          userId,
-          parentSessionKey: parentKey,
-          request: persisted,
-          routeDecision: decision,
-          reason: confirmationReason,
-        })
-        io.inbox.recordMetric({
-          userId,
-          event: 'confirmations_requested',
-          jobId: confirmation.confirmationId,
-        })
-        return {
-          shortCircuit: {
-            ok: true,
-            operationId,
-            reused: false,
-            jobId: '',
-            agentId: decision.targetAgentId,
-            status: 'needs_user',
-            execMode: decision.execMode,
-            confirmationId: confirmation.confirmationId,
-            requiresConfirmation: true,
-            confirmationReason,
-            routeDecision: decision,
-            message: '该操作存在潜在风险，需您确认后再继续执行。',
-          },
-        }
+        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk')
+      }
+      const needsBudgetNotice =
+        prefs.budgetNoticeEnabled &&
+        !input.confirmed &&
+        !input.model &&
+        !input.execMode &&
+        (decision.complexityTier === 'heavy' || decision.execMode !== 'single_worker')
+      if (needsBudgetNotice) {
+        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'budget')
       }
       const shaped = shapeDispatchForExecMode(input.goal, input.context, decision)
       io.operations.expectDelegate(operationId, parentKey, shaped.goal, decision, shaped.fallbackGoal)
@@ -289,6 +280,7 @@ async function executeAssistantDispatch(
   )
   if (resp.status !== 'needs_user' && !resp.reused) {
     io.inbox.recordMetric({ userId, event: 'dispatches', jobId: resp.jobId })
+    io.emitInflightPush?.(userId, opts.pushReason ?? 'worker_started', resp.jobId)
   }
   return resp
 }
@@ -301,18 +293,32 @@ async function handleResolveConfirmation(
   body: Body,
 ): Promise<AssistantConfirmationResolveResponse> {
   const action = body.action
-  if (action !== 'confirm' && action !== 'cancel') {
+  if (action !== 'confirm' && action !== 'confirm_light' && action !== 'cancel') {
     throw new AssistantError(400, 'INVALID_action')
   }
   if (action === 'cancel') {
     const cancelled = io.inbox.cancelConfirmation(confirmationId, userId)
     if (!cancelled.ok) throw new AssistantError(cancelled.status, cancelled.code)
     io.inbox.recordMetric({ userId, event: 'confirmations_cancelled', jobId: confirmationId })
+    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
     return { ok: true, confirmationId, action: 'cancel' }
+  }
+  if (action === 'confirm_light') {
+    const existing = io.inbox.getConfirmation(confirmationId)
+    if (!existing || existing.userId !== userId) {
+      throw new AssistantError(404, 'CONFIRMATION_NOT_FOUND')
+    }
+    if (existing.confirmationKind !== 'budget') {
+      throw new AssistantError(400, 'INVALID_action')
+    }
   }
   const claimed = io.inbox.claimConfirmationForApprove(confirmationId, userId)
   if (!claimed.ok) throw new AssistantError(claimed.status, claimed.code)
   const record = claimed.confirmation
+  if (action === 'confirm_light' && record.confirmationKind !== 'budget') {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw new AssistantError(400, 'INVALID_action')
+  }
   const origin = parseOriginWebchatSessionKey(record.parentSessionKey)
   if (!origin) {
     io.inbox.revertConfirmationToPending(confirmationId, userId)
@@ -321,17 +327,40 @@ async function handleResolveConfirmation(
   try {
     await owned(io, userId, origin.peerId)
     const dispatchOpId = io.inbox.getOperation(record.operationId) ? randomUUID() : record.operationId
-    const dispatchReq: AssistantDispatchRequest = {
-      ...record.request,
-      operationId: dispatchOpId,
-      parentSessionKey: record.parentSessionKey,
-      confirmed: true,
-    }
+    const lightModel = io.router.resolveModelForTier?.('light') ?? ASSISTANT_DEFAULT_MODEL_MAP.light
+    const dispatchReq: AssistantDispatchRequest =
+      action === 'confirm_light'
+        ? {
+            ...record.request,
+            operationId: dispatchOpId,
+            parentSessionKey: record.parentSessionKey,
+            model: lightModel,
+            effort: 'low',
+            execMode: 'single_worker',
+            confirmed: true,
+          }
+        : {
+            ...record.request,
+            operationId: dispatchOpId,
+            parentSessionKey: record.parentSessionKey,
+            confirmed: true,
+          }
+    const precomputedDecision: AssistantRouteDecision =
+      action === 'confirm_light'
+        ? {
+            ...record.routeDecision,
+            complexityTier: 'light',
+            execMode: 'single_worker',
+            recommendedModel: lightModel,
+            recommendedEffort: 'low',
+          }
+        : record.routeDecision
     const dispatch = await executeAssistantDispatch(io, req, userId, record.parentSessionKey, dispatchReq, {
-      precomputedDecision: record.routeDecision,
+      precomputedDecision,
     })
     io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: dispatch.jobId || confirmationId })
-    return { ok: true, confirmationId, action: 'confirm', dispatch }
+    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
+    return { ok: true, confirmationId, action, dispatch }
   } catch (error) {
     io.inbox.revertConfirmationToPending(confirmationId, userId)
     throw error
@@ -426,11 +455,15 @@ function handleMarkRead(io: AssistantRoutesIo, userId: string, body: Body): Assi
     throw new AssistantError(400, 'INVALID_all')
   }
   if (allRaw === true) {
-    return { ok: true, markedCount: io.inbox.markAllRead(userId) }
+    const markedCount = io.inbox.markAllRead(userId)
+    io.emitInflightPush?.(userId, 'mark_read')
+    return { ok: true, markedCount }
   }
   const jobId = field(body, 'jobId')
   if (!jobId) throw new AssistantError(400, 'JOB_ID_OR_ALL_REQUIRED')
-  return { ok: true, markedCount: io.inbox.markRead(userId, jobId) }
+  const markedCount = io.inbox.markRead(userId, jobId)
+  io.emitInflightPush?.(userId, 'mark_read', jobId)
+  return { ok: true, markedCount }
 }
 
 async function handleSessionAction(
@@ -497,8 +530,17 @@ async function handleSimpleAction(
   if (action === 'primarySession') return resolvePrimarySession(io, userId)
   if (action === 'markRead') return handleMarkRead(io, userId, body)
   if (action === 'inflight') return inflight(io, userId, url)
-  if (action === 'cancel') return io.cancel(userId, id, parent ? key(parent) : undefined)
+  if (action === 'cancel') {
+    const cancelled = await io.cancel(userId, id, parent ? key(parent) : undefined)
+    io.emitInflightPush?.(userId, 'worker_cancelled', id)
+    return cancelled
+  }
   if (action === 'retry') return handleRetryWorker(io, req, userId, id, body)
+  if (action === 'steer') {
+    return executeWorkerSteer(io, userId, id, body, parent, (parentKey, input, opts) =>
+      executeAssistantDispatch(io, req, userId, parentKey, input, opts),
+    )
+  }
   if (action === 'resolveConfirmation') return handleResolveConfirmation(io, req, userId, id, body)
   if (action === 'artifactPreview') {
     const rawPath = url.searchParams.get('path')
@@ -657,6 +699,11 @@ export const ASSISTANT_ROUTES = [
     'POST /api/assistant/workers/:jobId/retry',
     'retry',
     url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/retry$/),
+  ),
+  route(
+    'POST /api/assistant/workers/:jobId/steer',
+    'steer',
+    url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/steer$/),
   ),
   route('GET /api/assistant/artifacts/preview', 'artifactPreview', url => url.pathname === '/api/assistant/artifacts/preview'),
   route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),

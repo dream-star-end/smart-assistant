@@ -14,6 +14,7 @@ test('buildAssistantOrchestratorPrompt enforces Chief-of-Staff persona, async di
   assert.match(prompt, /私人总管|Chief-of-Staff/)
   assert.match(prompt, /绝不亲手干活/)
   assert.match(prompt, /assistant_dispatch_async/)
+  assert.match(prompt, /assistant_worker_steer/)
   assert.match(prompt, /requiresConfirmation/)
   assert.match(prompt, /confirmed:\s*true/)
   assert.match(prompt, /memory_core_search/)

@@ -57,6 +57,14 @@ describe("MCP_OP_META 锁步 openclaude-memory 工具名单(漏登记 → 「记
     expect(resolveToolMeta("mcp__openclaude-memory__oc_bash").label).toBe("执行命令");
     expect(resolveToolMeta("mcp__openclaude-memory__oc_grep").label).toBe("搜索内容");
     expect(resolveToolMeta("mcp__openclaude-memory__oc_glob").label).toBe("查找文件");
+    expect(resolveToolMeta("mcp__openclaude-memory__assistant_worker_steer").label).toBe("补充任务要求");
+    expect(resolveToolMeta("assistant_worker_steer").label).toBe("补充任务要求");
+    expect(
+      toolSummary("mcp__openclaude-memory__assistant_worker_steer", {
+        jobId: "job-1",
+        message: "请补充近三个月的价格对比",
+      }),
+    ).toBe("请补充近三个月的价格对比");
   });
 });
 

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import { ASSISTANT_SESSIONS_INTERNAL_PATH } from '@openclaude/protocol'
+import { ASSISTANT_SESSIONS_INTERNAL_PATH, type SysAssistantInflight } from '@openclaude/protocol'
+import { RoundtableManager, setDefaultRoundtableManager } from '../../roundtable/roundtableManager.js'
 import { DecisionRouter } from '../decisionRouter.js'
+import { broadcastAssistantInflightToWsClients, createInflightPushEmitter } from '../inflightPush.js'
 import {
   clearAssistantWorkerMilestone,
   getAssistantWorkerMilestone,
@@ -341,7 +343,257 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       gw.getUserId = () => 'c:9999'
       assert.equal(io.getUserId({ headers: {} } as any), 'c:9999')
     } finally {
-      io.delivery?.stop()
+      io.stop()
+      io.inbox.close()
+    }
+  })
+
+  it('P0-1b: broadcasts sys.assistant_inflight to matching OPEN sockets and throttles milestone pushes per user', async () => {
+    // 1. Direct socket fan-out with multi-tenant isolation & container default socket mapping
+    const sent: Array<{ id: string; frame: SysAssistantInflight }> = []
+    const sockets = [
+      { id: 'u2506-bare', userId: '2506', readyState: 1, send: (d: string) => sent.push({ id: 'u2506-bare', frame: JSON.parse(d) }) },
+      { id: 'u2506-comm', userId: 'c:2506', readyState: 1, send: (d: string) => sent.push({ id: 'u2506-comm', frame: JSON.parse(d) }) },
+      { id: 'u2506-throw', userId: '2506', readyState: 1, send: () => { throw new Error('socket closed mid-write') } },
+      { id: 'u2506-closed', userId: '2506', readyState: 3, send: (d: string) => sent.push({ id: 'u2506-closed', frame: JSON.parse(d) }) },
+      { id: 'u2507-other', userId: 'c:2507', readyState: 1, send: (d: string) => sent.push({ id: 'u2507-other', frame: JSON.parse(d) }) },
+      { id: 'bridge-default', userId: 'default', readyState: 1, send: (d: string) => sent.push({ id: 'bridge-default', frame: JSON.parse(d) }) },
+    ]
+    const frame: SysAssistantInflight = { type: 'sys.assistant_inflight', reason: 'worker_started', jobId: 'j-1', updatedAt: 12345 }
+
+    // Without containerUid, 'default' socket is isolated from '2506'
+    const deliveredMultiTenant = broadcastAssistantInflightToWsClients(sockets, s => s.userId, '2506', frame)
+    assert.equal(deliveredMultiTenant, 2)
+    assert.deepEqual(sent.map(x => x.id), ['u2506-bare', 'u2506-comm'])
+
+    // With containerUid='2506', bridge 'default' socket also receives the push, while u2507 remains isolated
+    sent.length = 0
+    const deliveredContainer = broadcastAssistantInflightToWsClients(sockets, s => s.userId, '2506', frame, '2506')
+    assert.equal(deliveredContainer, 3)
+    assert.deepEqual(sent.map(x => x.id), ['u2506-bare', 'u2506-comm', 'bridge-default'])
+
+    // 2. Per-user milestone throttle (coalescing burst into leading + 1 trailing) vs immediate lifecycle pushes
+    const emitted: Array<{ userId: string; frame: SysAssistantInflight }> = []
+    let fakeNow = 10_000
+    const emitter = createInflightPushEmitter({
+      broadcast: (userId, f) => emitted.push({ userId, frame: f }),
+      milestoneThrottleMs: 40,
+      now: () => fakeNow,
+    })
+    try {
+      emitter.emit('2506', 'milestone', 'job-a')
+      emitter.emit('2506', 'milestone', 'job-b')
+      emitter.emit('2506', 'milestone', 'job-c')
+      emitter.emit('9999', 'milestone', 'job-other') // distinct user fires immediately
+      assert.equal(emitted.length, 2)
+      assert.equal(emitted[0]?.frame.jobId, 'job-a')
+      assert.equal(emitted[1]?.userId, '9999')
+
+      fakeNow += 50
+      await new Promise(resolve => setTimeout(resolve, 90))
+      assert.equal(emitted.length, 3)
+      assert.equal(emitted[2]?.userId, '2506')
+      assert.equal(emitted[2]?.frame.reason, 'milestone')
+      assert.equal(emitted[2]?.frame.jobId, 'job-c')
+
+      // After throttle cooldown, next milestone fires leading immediately; queued trailing is cancelled by immediate push
+      fakeNow += 100
+      emitter.emit('2506', 'milestone', 'job-d') // leading (emitted[3])
+      emitter.emit('2506', 'milestone', 'job-e') // queued trailing
+      emitter.emit('2506', 'worker_terminal', 'job-e') // immediate cancels trailing (emitted[4])
+      assert.equal(emitted.length, 5)
+      assert.equal(emitted[3]?.frame.jobId, 'job-d')
+      assert.equal(emitted[4]?.frame.reason, 'worker_terminal')
+      await new Promise(resolve => setTimeout(resolve, 80))
+      assert.equal(emitted.length, 5, 'pending milestone must be cancelled by immediate push')
+    } finally {
+      emitter.stop()
+    }
+
+    // 3. End-to-end runtime hooks: milestone listener, delivery callback, and onDelegateTerminal push frames
+    const dir = mkdtempSync(join(tmpdir(), 'oc-assistant-push-rt-'))
+    dirs.push(dir)
+    const primaryKey = 'agent:main:webchat:dm:web-assistant-p2506'
+    const rtPushes: Array<{ userId: string; frame: SysAssistantInflight }> = []
+    const gw = {
+      log: { warn() {} },
+      sessions: { sessions: new Map(), getByKey: () => undefined },
+      readBody: async () => '{}',
+      sendJson() {},
+      getUserId: () => '2506',
+      _ensureDelegateInflightSurface: () => ({
+        writeFailures: 0,
+        listForSessionId: () => ({ items: [], nextCursor: null, truncated: false }),
+        get: () => undefined,
+      }),
+      _ensureDelegateJobStore: () => ({ listNonTerminal: () => [], snapshotOf: () => undefined }),
+    }
+    const io = buildAssistantRoutesIo(gw as any, {
+      uid: '2506',
+      dbPath: join(dir, 'inbox.db'),
+      router: Promise.resolve(new DecisionRouter({ enabled: false })),
+      port: () => 18789,
+      replay: async () => ({ kind: 'injected' as const }),
+      sendLocal: async () => ({ kind: 'injected' as const }),
+      broadcastInflightPush: (userId, f) => rtPushes.push({ userId, frame: f }),
+      milestoneThrottleMs: 50,
+    })
+    try {
+      io.inbox.upsertOperation({
+        operationId: 'op-push-1',
+        userId: '2506',
+        requestHash: 'h1',
+        jobId: 'dlg-push-1',
+        agentId: 'coding-assistant',
+        status: 'running',
+      })
+      recordAssistantWorkerMilestone('dlg-push-1', { phase: '分析内容中', liveHint: '正在阅读和分析现有资料' })
+      assert.equal(rtPushes.some(p => p.userId === '2506' && p.frame.reason === 'milestone' && p.frame.jobId === 'dlg-push-1'), true)
+
+      await io.delivery!.accept(
+        {
+          parentSessionKey: primaryKey,
+          userId: 'c:2506',
+          jobId: 'dlg-push-1',
+          agentId: 'coding-assistant',
+          goal: '修 bug',
+          output: '修好了',
+          once: true,
+        },
+        primaryKey,
+        async () => ({ kind: 'injected' as const }),
+      )
+      assert.equal(rtPushes.some(p => p.userId === '2506' && p.frame.reason === 'callback' && p.frame.jobId === 'dlg-push-1'), true)
+
+      io.onDelegateTerminal({
+        id: 'dlg-push-1',
+        agentId: 'coding-assistant',
+        state: 'completed',
+        parentSessionKey: primaryKey,
+        callbackOriginUserId: 'c:2506',
+      } as any)
+      assert.equal(rtPushes.some(p => p.userId === '2506' && p.frame.reason === 'worker_terminal' && p.frame.jobId === 'dlg-push-1'), true)
+    } finally {
+      clearAssistantWorkerMilestone('dlg-push-1')
+      io.stop()
+      io.inbox.close()
+    }
+  })
+
+  it('P0-2: runtime inspectWorker enforces tenant/terminal boundaries and tryNativeSteer steers active Roundtable & Swarm', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-assistant-steer-rt-'))
+    dirs.push(dir)
+    const primaryId = 'web-assistant-p2506'
+    const primaryKey = `agent:main:webchat:dm:${primaryId}`
+    const rtChildKey = 'agent:research-assistant:delegate:dm:rt-child-1'
+    const swarmChildKey = 'agent:coding-assistant:delegate:dm:swarm-child-1'
+    const convId = '11111111-2222-4333-8444-555555555555'
+    const swarmDir = join(dir, convId, '.system_generated', 'swarm')
+    mkdirSync(swarmDir, { recursive: true })
+    writeFileSync(
+      join(swarmDir, 'members.json'),
+      JSON.stringify({
+        members: {
+          coordinator: { role: 'coordinator', state: 'working' },
+        },
+      }),
+    )
+    writeFileSync(join(swarmDir, 'board.jsonl'), '')
+
+    const sessions = new Map<string, any>([
+      [
+        primaryKey,
+        { sessionKey: primaryKey, userId: 'c:2506', peerId: primaryId, channel: 'webchat', agentId: 'main' },
+      ],
+      [
+        swarmChildKey,
+        {
+          sessionKey: swarmChildKey,
+          runner: { getActiveSwarmTarget: () => ({ brainDir: dir, conversationId: convId }) },
+        },
+      ],
+    ])
+    const jobs = new Map<string, any>([
+      [
+        'job-rt',
+        { id: 'job-rt', agentId: 'research-assistant', state: 'running', parentSessionKey: primaryKey, sessionKey: rtChildKey, callbackOriginUserId: 'c:2506' },
+      ],
+      [
+        'job-swarm',
+        { id: 'job-swarm', agentId: 'coding-assistant', state: 'running', parentSessionKey: primaryKey, sessionKey: swarmChildKey, callbackOriginUserId: 'c:2506' },
+      ],
+      [
+        'job-done',
+        { id: 'job-done', agentId: 'coding-assistant', state: 'completed', parentSessionKey: primaryKey, callbackOriginUserId: 'c:2506' },
+      ],
+      [
+        'job-other-user',
+        { id: 'job-other-user', agentId: 'coding-assistant', state: 'running', parentSessionKey: primaryKey, callbackOriginUserId: 'c:9999' },
+      ],
+    ])
+    const gw = {
+      log: { warn() {} },
+      sessions: { sessions, getByKey: (k: string) => sessions.get(k) },
+      readBody: async () => '{}',
+      sendJson() {},
+      getUserId: () => '2506',
+      _ensureDelegateInflightSurface: () => ({
+        writeFailures: 0,
+        listForSessionId: () => ({ items: [], nextCursor: null, truncated: false }),
+        get: () => undefined,
+      }),
+      _ensureDelegateJobStore: () => ({
+        listNonTerminal: () => [...jobs.values()],
+        snapshotOf: (id: string) => jobs.get(id),
+      }),
+    }
+    const io = buildAssistantRoutesIo(gw as any, {
+      uid: '2506',
+      dbPath: join(dir, 'inbox.db'),
+      router: Promise.resolve(new DecisionRouter({ enabled: false })),
+      port: () => 18789,
+      replay: async () => ({ kind: 'injected' as const }),
+      sendLocal: async () => ({ kind: 'injected' as const }),
+    })
+
+    const steeredRt: Array<{ target: string; message: string }> = []
+    const rtManager = new RoundtableManager()
+    rtManager.register({
+      sessionKey: rtChildKey,
+      sessionId: 'rt-child-1',
+      getStage: () => 'discussing',
+      steer: (input: { target: string; message: string }) => {
+        steeredRt.push(input)
+        return { ok: true }
+      },
+    } as any)
+    setDefaultRoundtableManager(rtManager)
+
+    try {
+      // Cross-tenant job returns null (404)
+      assert.equal(await io.inspectWorker!('2506', 'job-other-user'), null)
+      // Terminal job reports terminal=true
+      const doneSnap = await io.inspectWorker!('2506', 'job-done')
+      assert.equal(doneSnap?.terminal, true)
+
+      // Roundtable native steer
+      const rtSnap = await io.inspectWorker!('2506', 'job-rt')
+      assert.ok(rtSnap && !rtSnap.terminal)
+      const rtNative = await io.tryNativeSteer!('2506', rtSnap, '请额外评估合规风险')
+      assert.equal(rtNative?.ok, true)
+      assert.deepEqual(steeredRt, [{ target: 'all', message: '请额外评估合规风险' }])
+
+      // Swarm native steer writes @coordinator directive to board.jsonl
+      const swarmSnap = await io.inspectWorker!('2506', 'job-swarm')
+      assert.ok(swarmSnap && !swarmSnap.terminal)
+      const swarmNative = await io.tryNativeSteer!('2506', swarmSnap, '优先修复类型检查')
+      assert.equal(swarmNative?.ok, true)
+      const boardText = readFileSync(join(swarmDir, 'board.jsonl'), 'utf8')
+      assert.match(boardText, /@coordinator/)
+      assert.match(boardText, /优先修复类型检查/)
+    } finally {
+      setDefaultRoundtableManager(null)
+      io.stop()
       io.inbox.close()
     }
   })

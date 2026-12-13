@@ -10,6 +10,7 @@ export const ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES = [
   'assistant_dispatch_async',
   'assistant_worker_status',
   'assistant_worker_cancel',
+  'assistant_worker_steer',
   'assistant_session_list',
   'assistant_session_peek',
   'assistant_session_create',
@@ -136,6 +137,18 @@ export interface AssistantArtifactRef {
   readonly kind: AssistantArtifactKind
 }
 
+export type AssistantConfirmationKind = 'risk' | 'budget'
+
+export type AssistantInflightPushReason =
+  | 'milestone'
+  | 'worker_started'
+  | 'worker_terminal'
+  | 'worker_cancelled'
+  | 'worker_steered'
+  | 'confirmation'
+  | 'callback'
+  | 'mark_read'
+
 export interface AssistantInflightItem {
   readonly id: string
   readonly kind: AssistantInflightItemKind
@@ -148,6 +161,7 @@ export interface AssistantInflightItem {
   readonly liveHint: string
   readonly phase?: string
   readonly confirmationId?: string
+  readonly confirmationKind?: AssistantConfirmationKind
   readonly needsUserReason?: string
   readonly routeSummary?: string
   readonly notifyPolicy?: AssistantNotifyPolicy
@@ -196,6 +210,7 @@ export interface AssistantDispatchResponse {
   readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user'
   readonly execMode?: AssistantExecMode
   readonly confirmationId?: string
+  readonly confirmationKind?: AssistantConfirmationKind
   readonly requiresConfirmation?: boolean
   readonly confirmationReason?: string
   readonly routeDecision?: AssistantRouteDecision
@@ -203,14 +218,29 @@ export interface AssistantDispatchResponse {
 }
 
 export interface AssistantConfirmationResolveRequest {
-  readonly action: 'confirm' | 'cancel'
+  readonly action: 'confirm' | 'confirm_light' | 'cancel'
 }
 
 export interface AssistantConfirmationResolveResponse {
   readonly ok: true
   readonly confirmationId: string
-  readonly action: 'confirm' | 'cancel'
+  readonly action: 'confirm' | 'confirm_light' | 'cancel'
   readonly dispatch?: AssistantDispatchResponse
+}
+
+export interface AssistantWorkerSteerRequest {
+  readonly message: string
+  readonly parentSessionId?: string
+}
+
+export interface AssistantWorkerSteerResponse {
+  readonly ok: true
+  readonly mode: 'native_steer' | 'cancel_and_redispatch'
+  readonly jobId: string
+  readonly replacedJobId?: string
+  readonly agentId: string
+  readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user'
+  readonly message: string
 }
 
 export interface AssistantWorkerRetryRequest {

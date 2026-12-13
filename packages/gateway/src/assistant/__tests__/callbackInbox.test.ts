@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import Database from 'better-sqlite3'
 import { AssistantCallbackInbox, OperationConflict } from '../callbackInbox.js'
 import { AssistantCallbackDelivery, isWithinQuietHours } from '../callbackDelivery.js'
 import {
@@ -22,6 +23,7 @@ import {
   reconcileDelegateTerminal,
   reconcileOrphanOperations,
 } from '../runtime.js'
+import { markSteeredReplacedJob, unmarkSteeredReplacedJob } from '../workerSteer.js'
 
 const key = 'agent:main:webchat:dm:web-parent'
 const op = { operationId: 'op', userId: 'u', requestHash: 'sha', jobId: 'j', agentId: 'agent', status: 'running' } as const
@@ -679,4 +681,171 @@ test('Phase 2B: confirmations atomic lifecycle, preferences + cross-midnight qui
     inbox.close()
   }
 })
+
+test('Phase 3A P0-4: migrates legacy assistant_confirmations table without confirmation_kind and persists budget confirmations', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-confirm-mig-'))
+  const dbPath = join(dir, 'legacy.db')
+  try {
+    const rawDb = new Database(dbPath)
+    rawDb.exec(`
+      CREATE TABLE assistant_confirmations (
+        confirmation_id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        parent_session_key TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        route_decision_json TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        risk_alert INTEGER NOT NULL,
+        injection_risk INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `)
+    const legacyDecision = {
+      source: 'heuristic_rules',
+      latencyMs: 1,
+      routeAction: 'clarify_first',
+      routeActionConfidence: 0.9,
+      specialistKey: 'ops_admin',
+      specialistConfidence: 0.9,
+      targetAgentId: 'platform-admin-ops',
+      complexityTier: 'heavy',
+      complexityConfidence: 0.9,
+      escalatedByConfidence: false,
+      recommendedModel: 'gpt-6.3-astra',
+      recommendedEffort: 'high',
+      execMode: 'single_worker',
+      execModeConfidence: 0.9,
+      riskAlert: true,
+      riskProbability: 0.9,
+      injectionRisk: false,
+      injectionProbability: 0,
+      notifyPolicy: 'immediate',
+    } as const
+    rawDb
+      .prepare(
+        `INSERT INTO assistant_confirmations (
+          confirmation_id, operation_id, user_id, parent_session_key,
+          request_json, route_decision_json, reason, risk_alert, injection_risk,
+          status, expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 'pending', ?, 1000, 1000)`,
+      )
+      .run(
+        'cfm-legacy-1',
+        'op-legacy-1',
+        'u',
+        key,
+        JSON.stringify({ goal: '删库', parentSessionKey: key }),
+        JSON.stringify(legacyDecision),
+        '高危操作',
+        Date.now() + 600_000,
+      )
+    rawDb.close()
+
+    let inbox = new AssistantCallbackInbox(dbPath)
+    try {
+      const legacy = inbox.getConfirmation('cfm-legacy-1')
+      assert.ok(legacy)
+      assert.equal(legacy.confirmationKind, 'risk')
+      assert.equal(legacy.riskAlert, true)
+
+      const budget = inbox.createConfirmation({
+        confirmationId: 'cfm-budget-1',
+        operationId: 'op-budget-1',
+        userId: 'u',
+        parentSessionKey: key,
+        request: { goal: '深度调研全部竞品', parentSessionKey: key },
+        routeDecision: { ...legacyDecision, riskAlert: false, riskProbability: 0 },
+        confirmationKind: 'budget',
+        reason: '该任务预计耗时较长且额度消耗较高',
+      })
+      assert.equal(budget.confirmationKind, 'budget')
+      assert.equal(budget.riskAlert, false)
+    } finally {
+      inbox.close()
+    }
+
+    inbox = new AssistantCallbackInbox(dbPath)
+    try {
+      assert.equal(inbox.getConfirmation('cfm-legacy-1')?.confirmationKind, 'risk')
+      assert.equal(inbox.getConfirmation('cfm-budget-1')?.confirmationKind, 'budget')
+    } finally {
+      inbox.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Phase 3A P0-2 audit: steered cancel_and_redispatch suppresses spurious cancelled callback in reconcile & delivery', async () => {
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const delivery = new AssistantCallbackDelivery(
+    inbox,
+    () => ({ _activeClientTurnCount: 0, userId: 'u' }),
+    async () => ({ kind: 'injected' }),
+    error => { throw error },
+  )
+  enableAssistantOrchestratorSession(key)
+  markSteeredReplacedJob('job-steered-old')
+  try {
+    inbox.setMode('u', key, true)
+    inbox.upsertOperation({
+      operationId: 'op-steered-old',
+      userId: 'u',
+      requestHash: 'h-steered',
+      jobId: 'job-steered-old',
+      agentId: 'research-assistant',
+      status: 'running',
+    })
+    const cancelledSnap: DelegateJobSnapshot = {
+      id: 'job-steered-old',
+      agentId: 'research-assistant',
+      state: 'cancelled',
+      parentSessionKey: key,
+      callbackOriginSessionKey: key,
+      callbackOriginUserId: 'u',
+      fencingEpoch: 1,
+      attemptNo: 1,
+      checkpointKind: 'none',
+      callback: 'origin-inject',
+      callbackState: 'pending',
+      callbackEpoch: 1,
+      kind: 'delegate',
+      generation: 1,
+    }
+    assert.equal(reconcileDelegateTerminal(inbox, cancelledSnap, { goal: '旧调研', delivery }), true)
+    assert.equal(inbox.byJob('job-steered-old')?.status, 'cancelled')
+    assert.equal(inbox.hasCallbackForJob('u', 'job-steered-old'), false)
+
+    let injected = 0
+    const res = await delivery.accept(
+      {
+        parentSessionKey: key,
+        userId: 'u',
+        jobId: 'job-steered-old',
+        agentId: 'research-assistant',
+        goal: '旧调研',
+        error: '已取消',
+        once: true,
+      },
+      key,
+      async () => {
+        injected++
+        return { kind: 'injected' }
+      },
+    )
+    assert.equal(res.kind, 'injected')
+    assert.equal(injected, 0)
+    assert.equal(inbox.hasCallbackForJob('u', 'job-steered-old'), false)
+  } finally {
+    unmarkSteeredReplacedJob('job-steered-old')
+    delivery.stop()
+    disableAssistantOrchestratorSession(key)
+    inbox.close()
+  }
+})
+
 

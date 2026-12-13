@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
 import type {
   AssistantArtifactRef,
+  AssistantConfirmationKind,
   AssistantDispatchRequest,
   AssistantDispatchResponse,
   AssistantMetricsResponse,
@@ -61,6 +62,7 @@ export interface ConfirmationRecord {
   parentSessionKey: string
   request: AssistantDispatchRequest
   routeDecision: AssistantRouteDecision
+  confirmationKind: AssistantConfirmationKind
   reason: string
   riskAlert: boolean
   injectionRisk: boolean
@@ -117,9 +119,9 @@ function decodeOperation({ json, requestJson, ...op }: RawOperationRow): Operati
 
 const CONFIRMATION_COLUMNS = `confirmation_id AS confirmationId, operation_id AS operationId,
   user_id AS userId, parent_session_key AS parentSessionKey, request_json AS requestJson,
-  route_decision_json AS routeDecisionJson, reason, risk_alert AS riskAlert,
-  injection_risk AS injectionRisk, status, expires_at AS expiresAt,
-  created_at AS createdAt, updated_at AS updatedAt`
+  route_decision_json AS routeDecisionJson, confirmation_kind AS confirmationKind,
+  reason, risk_alert AS riskAlert, injection_risk AS injectionRisk, status,
+  expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt`
 
 interface RawConfirmationRow {
   confirmationId: string
@@ -128,6 +130,7 @@ interface RawConfirmationRow {
   parentSessionKey: string
   requestJson: string
   routeDecisionJson: string
+  confirmationKind?: string | null
   reason: string
   riskAlert: number
   injectionRisk: number
@@ -145,6 +148,7 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
     parentSessionKey: row.parentSessionKey,
     request: JSON.parse(row.requestJson) as AssistantDispatchRequest,
     routeDecision: JSON.parse(row.routeDecisionJson) as AssistantRouteDecision,
+    confirmationKind: row.confirmationKind === 'budget' ? 'budget' : 'risk',
     reason: row.reason,
     riskAlert: row.riskAlert === 1,
     injectionRisk: row.injectionRisk === 1,
@@ -201,6 +205,7 @@ export class AssistantCallbackInbox {
         parent_session_key TEXT NOT NULL,
         request_json TEXT NOT NULL,
         route_decision_json TEXT NOT NULL,
+        confirmation_kind TEXT NOT NULL DEFAULT 'risk',
         reason TEXT NOT NULL,
         risk_alert INTEGER NOT NULL,
         injection_risk INTEGER NOT NULL,
@@ -240,6 +245,10 @@ export class AssistantCallbackInbox {
     const opCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_operations)').all()
     if (!opCols.some(c => c.name === 'request_json')) {
       this.db.exec('ALTER TABLE assistant_operations ADD COLUMN request_json TEXT')
+    }
+    const confirmCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_confirmations)').all()
+    if (!confirmCols.some(c => c.name === 'confirmation_kind')) {
+      this.db.exec("ALTER TABLE assistant_confirmations ADD COLUMN confirmation_kind TEXT NOT NULL DEFAULT 'risk'")
     }
   }
 
@@ -393,6 +402,7 @@ export class AssistantCallbackInbox {
     parentSessionKey: string
     request: AssistantDispatchRequest
     routeDecision: AssistantRouteDecision
+    confirmationKind?: AssistantConfirmationKind
     reason: string
     ttlMs?: number
     now?: number
@@ -406,13 +416,14 @@ export class AssistantCallbackInbox {
     if (existing) return decodeConfirmation(existing)
 
     const confirmationId = input.confirmationId ?? `cfm-${randomUUID()}`
+    const confirmationKind: AssistantConfirmationKind = input.confirmationKind === 'budget' ? 'budget' : 'risk'
     const expiresAt = now + (input.ttlMs ?? DEFAULT_CONFIRMATION_TTL_MS)
     this.db.prepare(
       `INSERT INTO assistant_confirmations (
         confirmation_id, operation_id, user_id, parent_session_key,
-        request_json, route_decision_json, reason, risk_alert, injection_risk,
+        request_json, route_decision_json, confirmation_kind, reason, risk_alert, injection_risk,
         status, expires_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
     ).run(
       confirmationId,
       input.operationId,
@@ -420,6 +431,7 @@ export class AssistantCallbackInbox {
       input.parentSessionKey,
       JSON.stringify(input.request),
       JSON.stringify(input.routeDecision),
+      confirmationKind,
       input.reason,
       input.routeDecision.riskAlert ? 1 : 0,
       input.routeDecision.injectionRisk ? 1 : 0,

@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 564,
+    "totalEntries": 565,
     "bySurface": {
       "http_commercial": 368,
       "http_org": 40,
       "system_operation": 52,
-      "gateway_bridge": 104
+      "gateway_bridge": 105
     },
     "byCoverageStatus": {
       "full": 85,
-      "partial": 73,
+      "partial": 74,
       "manual_l3": 62,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
       "readable": 80,
-      "direct_writable": 22,
+      "direct_writable": 23,
       "confirm_required": 23,
       "manual_only": 95,
       "exempt": 12,
@@ -527,6 +527,21 @@
       "sourceSurface": "gateway_bridge",
       "method": "POST",
       "canonicalPath": "/api/assistant/workers/:jobId/retry",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/workers/:jobId/steer",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/workers/:jobId/steer",
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",

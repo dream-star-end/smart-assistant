@@ -7,16 +7,21 @@ import {
   clearAssistantReturnTarget,
   ensureAssistantPrimarySession,
   fetchAssistantInflight,
+  fetchAssistantPendingDecisions,
   fetchAssistantPrimarySession,
   markAssistantInboxRead,
   mergeSyncedSidebarSessions,
   readAssistantMode,
   readAssistantReturnTarget,
+  resolveAssistantConfirmation,
+  resolveAssistantPendingDecision,
   setAssistantOrchestratorMode,
+  steerAssistantWorker,
   subscribeAssistantMode,
   writeAssistantMode,
   writeAssistantReturnTarget,
 } from './assistantMode'
+import { emitAssistantInflightPush, onAssistantInflightPush } from './assistantPush'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -119,6 +124,116 @@ describe('个人助理偏好与网关契约', () => {
       expect(init?.headers).toMatchObject({ Authorization: 'Bearer test-token' })
       if (init?.body) expect(init.headers).toMatchObject({ 'content-type': 'application/json' })
     }
+  })
+
+  it('Phase 3A: steer、confirm_light、pendingDecisions 404/503 静默降级与 WS push 桥接', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'test-token')
+    let pendingStatus = 200
+    const fetcher = vi.fn(async (path: string) => {
+      if (path === '/api/me/pending-decisions?status=pending') {
+        if (pendingStatus !== 200) {
+          return new Response(JSON.stringify({ error: 'unavailable' }), {
+            status: pendingStatus,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return Response.json({
+          items: [
+            {
+              id: 'connector_write:c1',
+              source: 'connector_write',
+              sourceId: 'c1',
+              sessionId: 'web-assistant-u1',
+              title: '发布飞书消息',
+              summary: '确认发送给研发群',
+              riskLevel: 'medium',
+              status: 'pending',
+              metadata: {},
+              createdAt: '2026-12-13T00:00:00Z',
+              expiresAt: null,
+              allowedActions: ['approve', 'deny'],
+            },
+            {
+              id: 'connector_write:c2',
+              source: 'connector_write',
+              sourceId: 'c2',
+              sessionId: null,
+              title: '已完成项',
+              summary: '已处理',
+              riskLevel: 'low',
+              status: 'approved',
+              metadata: {},
+              createdAt: '2026-12-13T00:00:00Z',
+              expiresAt: null,
+              allowedActions: ['approve', 'deny'],
+            },
+          ],
+        })
+      }
+      if (path.endsWith('/steer')) {
+        return Response.json({
+          ok: true,
+          mode: 'native_steer',
+          jobId: 'job-1',
+          agentId: 'research-assistant',
+          status: 'running',
+          message: 'steered',
+        })
+      }
+      if (path.endsWith('/confirmations/conf-b1/resolve')) {
+        return Response.json({ ok: true, confirmationId: 'conf-b1', action: 'confirm_light' })
+      }
+      return Response.json({
+        id: 'connector_write:c1',
+        source: 'connector_write',
+        sourceId: 'c1',
+        decision: 'approve',
+        status: 'approved',
+      })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    await steerAssistantWorker(auth, 'job-1', '顺便加上价格对比', 'web-assistant-u1')
+    await resolveAssistantConfirmation(auth, 'conf-b1', 'confirm_light')
+    const pending = await fetchAssistantPendingDecisions(auth)
+    expect(pending.map((p) => p.id)).toEqual(['connector_write:c1'])
+
+    pendingStatus = 404
+    expect(await fetchAssistantPendingDecisions(auth)).toEqual([])
+    pendingStatus = 503
+    expect(await fetchAssistantPendingDecisions(auth)).toEqual([])
+
+    await resolveAssistantPendingDecision(auth, 'connector_write:c1', 'approve')
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/workers/job-1/steer',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ message: '顺便加上价格对比', parentSessionId: 'web-assistant-u1' }),
+      }),
+    )
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/confirmations/conf-b1/resolve',
+      expect.objectContaining({ method: 'POST', body: '{"action":"confirm_light"}' }),
+    )
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/me/pending-decisions/connector_write%3Ac1/resolve',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"decision":"approve"'),
+      }),
+    )
+
+    // WS push CustomEvent 桥接
+    const seen: Array<unknown> = []
+    const off = onAssistantInflightPush((detail) => seen.push(detail.frame))
+    emitAssistantInflightPush({ type: 'sys.assistant_inflight', reason: 'worker_steered', jobId: 'job-1', updatedAt: 100 })
+    emitAssistantInflightPush(null)
+    off()
+    emitAssistantInflightPush(null)
+    expect(seen).toEqual([
+      { type: 'sys.assistant_inflight', reason: 'worker_steered', jobId: 'job-1', updatedAt: 100 },
+      null,
+    ])
   })
 
   it('系统操作刷新会话列表时过滤跳过专属助理主会话 web-assistant-*，防止泄漏进普通侧栏', () => {
