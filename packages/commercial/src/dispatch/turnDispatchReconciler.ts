@@ -18,6 +18,7 @@ import type { Pool } from 'pg'
 
 import { EVENTS } from '../admin/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
+import { recordRevokedActionScope } from '../auth/revocationEpochs.js'
 import { isPermanentCodexWaiver } from '../billing/billingContracts.js'
 import {
   GATEWAY_EXITED_AT_CTX_KEY,
@@ -391,18 +392,11 @@ export async function runReconcileTick(
     if (isHeadlessInternalSession(row.sessionId) || isHeadlessAnchorlessDispatch(row)) {
       continue
     }
-    const held = await casToManualReconcile(deps.pool, {
+    const held = await closeSessionGoneDispatchInTx(deps.pool, {
       dispatchId: row.dispatchId,
-      conflictReason: 'session_deleted',
-      fromStatuses: ['admitted', 'accepted', 'rejecting'],
       now: now(),
     })
     if (held === null) continue // 竞态:tape finalize / 别的路径先动了
-    await resolveManualReconcile(deps.pool, {
-      dispatchId: row.dispatchId,
-      resolution: 'auto_closed:session_deleted',
-      now: now(),
-    })
     logTransition(
       deps,
       row,
@@ -578,11 +572,9 @@ export async function runReconcileTick(
       // on the container, so keeping the Master row accepted for the generic
       // 90-minute stuck window only prolongs a split-brain visible state.
       const failureCode = rejectedDispatchFailureCode(res)
-      const terminal = await casToTerminal(deps.pool, {
+      const terminal = await casNotAcceptedToTerminalInTx(deps.pool, {
         dispatchId: row.dispatchId,
-        outcome: 'not_accepted',
         failureCode,
-        clientNotified: false,
         fromStatuses: ['accepted'],
         now: now(),
       })
@@ -875,6 +867,14 @@ async function finalizeOrphanDispatch(input: {
     if (!terminal) {
       await client.query('ROLLBACK')
       return { committed: false, evidenceStale: false }
+    }
+    // P0 §2.4 #17-#18: normal 'completed' never revokes async proposals; fence/interrupted
+    // transitions atomically record a durable dispatch:<dispatchId> revocation barrier.
+    if (input.fence || input.outcome === 'interrupted') {
+      await recordRevokedActionScope(client, {
+        scopeKey: `dispatch:${input.row.dispatch_id}`,
+        reason: input.fence ? 'dispatch_producer_fenced' : 'dispatch_interrupted',
+      })
     }
     await client.query('COMMIT')
     if (input.fence) {
@@ -1492,11 +1492,9 @@ async function resolveRejecting(
   if (res.state === 'rejected') {
     // 显式 tombstone → not_accepted 终态(未通知,交 ③ 分支 fail-visible)。
     const failureCode = rejectedDispatchFailureCode(res)
-    const terminal = await casToTerminal(deps.pool, {
+    const terminal = await casNotAcceptedToTerminalInTx(deps.pool, {
       dispatchId: row.dispatchId,
-      outcome: 'not_accepted',
       failureCode,
-      clientNotified: false,
       fromStatuses: ['rejecting'],
       now: nowMs,
     })
@@ -1570,6 +1568,88 @@ function alertWarn(
   })
 }
 
+async function closeSessionGoneDispatchInTx(
+  pool: Pool,
+  input: { dispatchId: string; now: number },
+): Promise<TurnDispatchRow | null> {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const held = await casToManualReconcile(client, {
+      dispatchId: input.dispatchId,
+      conflictReason: 'session_deleted',
+      fromStatuses: ['admitted', 'accepted', 'rejecting'],
+      now: input.now,
+    })
+    if (held === null) {
+      await client.query('ROLLBACK')
+      return null
+    }
+    await resolveManualReconcile(client, {
+      dispatchId: input.dispatchId,
+      resolution: 'auto_closed:session_deleted',
+      now: input.now,
+    })
+    await recordRevokedActionScope(client, {
+      scopeKey: `dispatch:${input.dispatchId}`,
+      reason: 'dispatch_session_deleted',
+    })
+    await client.query('COMMIT')
+    return held
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK')
+    } catch {
+      /* connection already broken */
+    }
+    throw err
+  } finally {
+    client.release()
+  }
+}
+
+async function casNotAcceptedToTerminalInTx(
+  pool: Pool,
+  input: {
+    dispatchId: string
+    failureCode: string
+    fromStatuses: ('admitted' | 'accepted' | 'rejecting')[]
+    now: number
+  },
+): Promise<TurnDispatchRow | null> {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const terminal = await casToTerminal(client, {
+      dispatchId: input.dispatchId,
+      outcome: 'not_accepted',
+      failureCode: input.failureCode,
+      clientNotified: false,
+      fromStatuses: input.fromStatuses,
+      now: input.now,
+    })
+    if (!terminal) {
+      await client.query('ROLLBACK')
+      return null
+    }
+    await recordRevokedActionScope(client, {
+      scopeKey: `dispatch:${input.dispatchId}`,
+      reason: 'dispatch_not_accepted',
+    })
+    await client.query('COMMIT')
+    return terminal
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK')
+    } catch {
+      /* connection already broken */
+    }
+    throw err
+  } finally {
+    client.release()
+  }
+}
+
 async function closeAcceptedAsExecutedError(
   deps: TurnDispatchReconcilerDeps,
   row: TurnDispatchRow,
@@ -1589,7 +1669,16 @@ async function closeAcceptedAsExecutedError(
       fromStatuses: ['accepted'],
       now: nowMs,
     })
-    if (terminal) await advanceVisibleTimelineIdentity(client, row)
+    if (terminal) {
+      await recordRevokedActionScope(client, {
+        scopeKey: `dispatch:${row.dispatchId}`,
+        reason:
+          failureCode === 'SERVICE_RESTART'
+            ? 'dispatch_service_restart'
+            : 'dispatch_executed_error',
+      })
+      await advanceVisibleTimelineIdentity(client, row)
+    }
     await client.query('COMMIT')
   } catch (error) {
     try {

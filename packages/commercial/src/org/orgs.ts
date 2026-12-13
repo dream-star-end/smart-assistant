@@ -10,6 +10,12 @@
  */
 
 import type { PoolClient } from "pg";
+import {
+  bumpAuthzEpoch,
+  ensureAuthzEpochRow,
+  lockAuthzEpochRowsInOrder,
+  recordRevokedActionScope,
+} from "../auth/revocationEpochs.js";
 import { query, tx, type QueryRunner } from "../db/queries.js";
 import { getPool } from "../db/index.js";
 import { sumMemberOrgMonthSpend } from "./orgBilling.js";
@@ -112,11 +118,17 @@ export async function createOrg(input: CreateOrgInput, client: PoolClient): Prom
   );
   const org = orgRes.rows[0]!;
 
+  const ownerUserIdStr = String(input.ownerUserId);
   await client.query(
     `INSERT INTO org_memberships (org_id, user_id, org_role, status, billing_enabled)
      VALUES ($1::bigint, $2::bigint, 'owner', 'active', TRUE)`,
-    [org.id, String(input.ownerUserId)],
+    [org.id, ownerUserIdStr],
   );
+
+  await ensureAuthzEpochRow(client, "org", org.id);
+  await bumpAuthzEpoch(client, "org_membership", `${org.id}:${ownerUserIdStr}`, {
+    restore: true,
+  });
 
   return org;
 }
@@ -245,8 +257,13 @@ export async function updateOrg(
   orgId: string | bigint,
   patch: UpdateOrgPatch,
   client: PoolClient,
+  opts?: { actorId?: string | bigint | null },
 ): Promise<OrgDetailRow> {
   const orgIdStr = String(orgId);
+  if (patch.status !== undefined) {
+    // §3.5 global lock order: authz_revocation_epochs -> orgs -> org_memberships
+    await lockAuthzEpochRowsInOrder(client, [{ scopeKind: "org", scopeId: orgIdStr }]);
+  }
   const cur = await client.query<OrgDetailRow>(
     `SELECT id::text AS id, name, status, credits::text AS credits,
             max_members, created_by::text AS created_by, created_at, updated_at,
@@ -324,6 +341,23 @@ export async function updateOrg(
         WHERE org_id = $1::bigint AND status = 'active'`,
       [orgIdStr],
     );
+  }
+
+  // P0 §2.4 #11: only bump org epoch when status actually changes (name/maxMembers edits do not revoke).
+  if (existing.status !== nextStatus) {
+    if (nextStatus === "deleted") {
+      await bumpAuthzEpoch(client, "org", orgIdStr, { tombstone: true });
+      const rawActorId = opts?.actorId != null ? String(opts.actorId) : null;
+      await recordRevokedActionScope(client, {
+        scopeKey: `org:${orgIdStr}`,
+        reason: "org_deleted",
+        actorId: rawActorId !== null && /^[0-9]{1,19}$/.test(rawActorId) ? rawActorId : null,
+      });
+    } else if (existing.status === "deleted") {
+      await bumpAuthzEpoch(client, "org", orgIdStr, { restore: true });
+    } else {
+      await bumpAuthzEpoch(client, "org", orgIdStr);
+    }
   }
   return r.rows[0]!;
 }

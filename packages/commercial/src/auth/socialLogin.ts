@@ -44,6 +44,7 @@ import {
   lockRefreshUsers,
   resolveRefreshTokenLockTarget,
 } from './refreshFamilyLock.js'
+import { recordRevokedActionScope } from './revocationEpochs.js'
 
 
 
@@ -428,13 +429,21 @@ export async function socialLoginOrCreate(
         [replacedTokenHash, replacedTarget.familyId],
       )
       if (prior.rows[0]) {
-        await client.query(
+        const replaced = await client.query<{ family_id: string }>(
           `UPDATE refresh_tokens
-              SET revoked_at=COALESCE(revoked_at,NOW()),
-                  revoked_reason=CASE WHEN revoked_at IS NULL THEN 'logout' ELSE revoked_reason END
-            WHERE family_id=$1::uuid`,
+              SET revoked_at=NOW(),
+                  revoked_reason='logout'
+            WHERE family_id=$1::uuid
+              AND revoked_at IS NULL
+            RETURNING family_id::text AS family_id`,
           [prior.rows[0].family_id],
         )
+        for (const oldFid of new Set(replaced.rows.map((r) => r.family_id))) {
+          await recordRevokedActionScope(client, {
+            scopeKey: `family:${oldFid}`,
+            reason: 'session_replaced',
+          })
+        }
       }
     }
     await client.query(

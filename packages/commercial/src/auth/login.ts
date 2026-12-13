@@ -41,6 +41,7 @@ import {
   lockRefreshUsers,
   resolveRefreshTokenLockTarget,
 } from "./refreshFamilyLock.js";
+import { bumpAuthzEpoch, recordRevokedActionScope } from "./revocationEpochs.js";
 
 const emailSchema = z
   .string()
@@ -356,13 +357,21 @@ export async function login(raw: unknown, deps: LoginDeps): Promise<LoginResult>
         [replacedTokenHash, replacedTarget.familyId],
       );
       if (prior.rows[0]) {
-        await client.query(
+        const replaced = await client.query<{ family_id: string }>(
           `UPDATE refresh_tokens
-              SET revoked_at=COALESCE(revoked_at,NOW()),
-                  revoked_reason=CASE WHEN revoked_at IS NULL THEN 'logout' ELSE revoked_reason END
-            WHERE family_id=$1::uuid`,
+              SET revoked_at=NOW(),
+                  revoked_reason='logout'
+            WHERE family_id=$1::uuid
+              AND revoked_at IS NULL
+            RETURNING family_id::text AS family_id`,
           [prior.rows[0].family_id],
         );
+        for (const oldFid of new Set(replaced.rows.map((r) => r.family_id))) {
+          await recordRevokedActionScope(client, {
+            scopeKey: `family:${oldFid}`,
+            reason: "session_replaced",
+          });
+        }
       }
     }
     await client.query(
@@ -698,6 +707,7 @@ export async function refresh(
           return { kind: "race" as const };
         }
       }
+      await bumpAuthzEpoch(client, "user", row.user_id);
       const massRevoke = await client.query<{ id: string }>(
         `UPDATE refresh_tokens
             SET revoked_at = NOW(), revoked_reason = 'theft'
@@ -706,6 +716,10 @@ export async function refresh(
         RETURNING id::text AS id`,
         [row.family_id],
       );
+      await recordRevokedActionScope(client, {
+        scopeKey: `family:${row.family_id}`,
+        reason: "refresh_theft",
+      });
       // 在事务外触发 onTheftDetected,避免回调误抛影响 tx;但回调
       // 拿 family_id + revoked_count 的快照足以审计。
       return {
@@ -862,7 +876,14 @@ export async function logout(rawRefresh: string): Promise<LogoutResult> {
           AND revoked_at IS NULL`,
       [lockTarget.familyId],
     );
-    return (result.rowCount ?? 0) > 0;
+    const didRevoke = (result.rowCount ?? 0) > 0;
+    if (didRevoke) {
+      await recordRevokedActionScope(client, {
+        scopeKey: `family:${lockTarget.familyId}`,
+        reason: "logout",
+      });
+    }
+    return didRevoke;
   });
   return { revoked };
 }

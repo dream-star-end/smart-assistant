@@ -27,6 +27,11 @@ import { EVENTS } from "./alertEvents.js";
 import { csvEscapeCell } from "./csvHelper.js";
 import { listClientSessions } from "@openclaude/storage";
 import { lockRefreshUsers } from "../auth/refreshFamilyLock.js";
+import {
+  bumpAuthzEpoch,
+  lockAuthzEpochRowsInOrder,
+  recordRevokedActionScope,
+} from "../auth/revocationEpochs.js";
 
 export const USER_STATUSES = ["active", "banned", "deleting", "deleted"] as const;
 export type UserStatus = (typeof USER_STATUSES)[number];
@@ -647,6 +652,11 @@ export async function patchUser(
     // refresh issue/rotation takes the same lock, so ban/delete cannot miss a
     // descendant inserted after this transaction's UPDATE snapshot.
     await lockRefreshUsers(client, [idStr]);
+    if (patch.status !== undefined || patch.role !== undefined) {
+      // Lock order (P0 v2.1 §2.4 & §3.5):
+      // lockRefreshUsers(uid) -> epochs(uid) -> users(uid) -> refresh_tokens
+      await lockAuthzEpochRowsInOrder(client, [{ scopeKind: "user", scopeId: idStr }]);
+    }
     const before = await client.query<AdminUserRowView>(
       `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
       [idStr],
@@ -671,13 +681,20 @@ export async function patchUser(
       params,
     );
 
-    // §4 封号即时生效:status 改为非 active(banned/deleting/deleted)时,同事务撤销该用户
-    // 全部未撤销 refresh token。否则封号只挡新登录,用户手里已签发的 access token(≤15min)
-    // 仍能用,更能拿 refresh token 无限续签,封号形同虚设。revoked_reason='admin'
-    // (migration 0019 CHECK 枚举内)。用改密码路径(auth/verify.ts)同款撤销语义。
-    // 注:已建立的 WS 长连 / 计费 precheck 对 users.status 的即时复核涉及 ws/、billing/
-    // (不在本次范围),需另做才能"秒断"活跃会话;本修复先堵住 token(续签)面。
-    if (patch.status !== undefined && patch.status !== "active") {
+    const b = before.rows[0];
+    const a = after.rows[0];
+    const roleChanged = patch.role !== undefined && b.role !== a.role;
+    const statusChanged = patch.status !== undefined && b.status !== a.status;
+
+    if (roleChanged || statusChanged) {
+      await bumpAuthzEpoch(client, "user", idStr);
+    }
+
+    // §4 封号即时生效:status 改为非 active(banned/deleting/deleted)或 role 真实变更时,
+    // 同事务撤销该用户全部未撤销 refresh token。否则封号只挡新登录,用户手里已签发的
+    // access token(≤15min)仍能用,更能拿 refresh token 无限续签,封号形同虚设。
+    // revoked_reason='admin'(migration 0019 CHECK 枚举内)。用改密码路径(auth/verify.ts)同款撤销语义。
+    if ((patch.status !== undefined && patch.status !== "active") || roleChanged) {
       await client.query(
         `UPDATE refresh_tokens SET revoked_at = NOW(), revoked_reason = 'admin'
           WHERE user_id = $1 AND revoked_at IS NULL`,
@@ -685,11 +702,17 @@ export async function patchUser(
       );
     }
 
+    if (statusChanged) {
+      await recordRevokedActionScope(client, {
+        scopeKey: `user:${idStr}`,
+        reason: `admin_status:${a.status}`,
+        actorId: String(ctx.adminId),
+      });
+    }
+
     // before/after 只记变化字段 —— audit 的目的是"变了什么",不是"所有字段"
     const changedBefore: Record<string, unknown> = {};
     const changedAfter: Record<string, unknown> = {};
-    const b = before.rows[0];
-    const a = after.rows[0];
     if (patch.status !== undefined) { changedBefore.status = b.status; changedAfter.status = a.status; }
     if (patch.role !== undefined) { changedBefore.role = b.role; changedAfter.role = a.role; }
     if (patch.email_verified !== undefined) {

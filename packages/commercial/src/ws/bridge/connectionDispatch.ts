@@ -540,6 +540,8 @@ export function dispatchAuthorityField(
     containerId: ctx.containerId,
     connectionChallenge: ctx.containerChallenge,
     supported: ctx.containerHasSystemHelp,
+    source: "interactive_main",
+    execMode: "interactive",
     issueBootstrap: ctx.shared.deps.issueSystemHelpBootstrap,
     onUnavailable: () => ctx.shared.log?.warn("system help unavailable for admitted turn"),
   });

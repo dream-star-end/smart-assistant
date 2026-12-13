@@ -1,5 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 import { parseSessionWorkspaceMode, type SessionWorkspaceMode } from "@openclaude/protocol";
+import {
+  bumpAuthzEpoch,
+  ensureAuthzEpochRow,
+  lockAuthzEpochRowsInOrder,
+  recordRevokedActionScope,
+} from "../../auth/revocationEpochs.js";
 import { rootLogger } from "../../logging/logger.js";
 import type {
   AppendForRequestResult,
@@ -107,6 +113,7 @@ type ServerAuthoredMessageInput = {
 };
 
 type ExistingSessionUpsertRow = {
+  agent_id: string | null;
   messages: unknown;
   updated_at: string;
   next_seq: number | null;
@@ -114,6 +121,16 @@ type ExistingSessionUpsertRow = {
   archived_count: number | null;
   history_revision: string;
 };
+
+const MAX_PG_BIGINT = 9223372036854775807n;
+
+function extractNumericActorId(sessionUserId: string | undefined): string | null {
+  if (!sessionUserId) return null;
+  const match = /^(?:c:)?([1-9][0-9]{0,18})$/.exec(sessionUserId);
+  if (!match) return null;
+  const candidate = match[1]!;
+  return BigInt(candidate) <= MAX_PG_BIGINT ? candidate : null;
+}
 
 type LiveUnitsOptions = {
   n?: number;
@@ -209,9 +226,11 @@ async function runUpsertClientSessionTx(
   baseSyncedAt: number,
   deps: PgSessionsDeps,
 ): Promise<UpsertClientSessionResult> {
+  // §3.5 global lock order: authz_revocation_epochs(session) -> client_sessions
+  await lockAuthzEpochRowsInOrder(client, [{ scopeKind: "session", scopeId: session.id }]);
   const existing = (
     await client.query<ExistingSessionUpsertRow>(
-      "SELECT messages, updated_at, next_seq, archived_through_seq, archived_count, history_revision FROM client_sessions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE",
+      "SELECT agent_id, messages, updated_at, next_seq, archived_through_seq, archived_count, history_revision FROM client_sessions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE",
       [session.id, session.userId],
     )
   ).rows[0];
@@ -266,7 +285,15 @@ async function runUpsertClientSessionTx(
     session.modelId ?? null, historyRevisionDelta, timelineGenerationDelta,
     computeSessionLastPreviewRaw(tail),
   ]);
-  if ((res.rowCount ?? 0) > 0) return "applied";
+  if ((res.rowCount ?? 0) > 0) {
+    // P0 §2.4 #16: initialize epoch on new session; bump epoch only when agent_id actually changes.
+    if (!existing) {
+      await ensureAuthzEpochRow(client, "session", session.id);
+    } else if ((existing.agent_id ?? null) !== (session.agentId ?? null)) {
+      await bumpAuthzEpoch(client, "session", session.id);
+    }
+    return "applied";
+  }
   throw PG_STALE_WRITE_ROLLBACK;
 }
 
@@ -462,6 +489,8 @@ async function runDeleteClientSessionTx(
   userId: string | undefined,
   now: number,
 ): Promise<boolean> {
+  // §3.5 global lock order: authz_revocation_epochs(session) -> client_sessions
+  await lockAuthzEpochRowsInOrder(client, [{ scopeKind: "session", scopeId: id }]);
   const softDeleteSql = userId ? SOFT_DELETE_SESSION_FOR_USER_SQL : SOFT_DELETE_SESSION_ALL_SQL;
   const result = await client.query(softDeleteSql, userId ? [now, id, userId] : [now, id]);
   if ((result.rowCount ?? 0) === 0) return false;
@@ -473,6 +502,13 @@ async function runDeleteClientSessionTx(
   await client.query("DELETE FROM client_session_turn_tapes WHERE session_id = $1", [id]);
   const pendingParentSql = userId ? DELETE_PENDING_PARENT_FOR_USER_SQL : DELETE_PENDING_PARENT_ALL_SQL;
   await client.query(pendingParentSql, userId ? [id, userId] : [id]);
+  // P0 §2.4 #16: tombstone session epoch & record session action-scope barrier in the same tx.
+  await bumpAuthzEpoch(client, "session", id, { tombstone: true });
+  await recordRevokedActionScope(client, {
+    scopeKey: `session:${id}`,
+    reason: "session_deleted",
+    actorId: extractNumericActorId(userId),
+  });
   return true;
 }
 
@@ -671,10 +707,13 @@ async function bumpHistoryRevisionImpl(pool: Pool, id: string, userId: string): 
 }
 
 async function upsertMasterSessionImpl(pool: Pool, input: MasterClientSessionInput): Promise<void> {
-  await pool.query(INSERT_MASTER_CLIENT_SESSION_SQL, [
-    input.sessionId, input.userId, input.agentId, input.title,
-    input.createdAt, input.lastAt, input.originChannel,
-  ]);
+  await withTx(pool, async (client) => {
+    await client.query(INSERT_MASTER_CLIENT_SESSION_SQL, [
+      input.sessionId, input.userId, input.agentId, input.title,
+      input.createdAt, input.lastAt, input.originChannel,
+    ]);
+    await ensureAuthzEpochRow(client, "session", input.sessionId);
+  });
 }
 
 async function claimSessionImpl(pool: Pool, sessionId: string, userId: string): Promise<boolean> {
