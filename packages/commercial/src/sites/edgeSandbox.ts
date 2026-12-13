@@ -62,11 +62,24 @@ export {
   assertSafeSiteSql,
 }
 
+function parsePositiveIntEnv(name: string, fallback: number, min = 1, max = 2048): number {
+  const raw = process.env[name]?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return fallback
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n < min) return fallback
+  return Math.min(max, n)
+}
+
 const SANDBOX_MAX_RSS_BYTES = 256 * 1024 * 1024
 /** Online `.backup()` writes up to 256 MiB into `--tmpfs /tmp` (counted in cgroup memory.max); user code never runs in this mode. */
 const SANDBOX_BACKUP_MAX_MEMORY_BYTES = 512 * 1024 * 1024
 const SANDBOX_MAX_PIDS = 24
-const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = 16
+export const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = parsePositiveIntEnv(
+  'OC_SITES_GLOBAL_MAX_OUTBOUND_FETCHES',
+  64,
+  1,
+  512,
+)
 const SANDBOX_MAX_FETCH_BODY_BYTES = 1024 * 1024
 const SANDBOX_MAX_FETCH_RESPONSE_BYTES = 2 * 1024 * 1024
 const SANDBOX_MAX_SITE_PAY_BODY_BYTES = 64 * 1024
@@ -96,11 +109,11 @@ export function runWithEdgeSecret<T>(
 
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(['accept', 'accept-language', 'user-agent'])
 
-export const GLOBAL_MAX_CONCURRENT = 16
-export const GLOBAL_MAX_QUEUE = 32
-export const PER_SITE_MAX_CONCURRENT = 6
-export const PER_SITE_MAX_QUEUE = 12
-const ADMISSION_QUEUE_TIMEOUT_MS = 2_000
+export const GLOBAL_MAX_CONCURRENT = parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_CONCURRENT', 48, 1, 512)
+export const GLOBAL_MAX_QUEUE = parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_QUEUE', 96, 1, 2048)
+export const PER_SITE_MAX_CONCURRENT = parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_CONCURRENT', 24, 1, 256)
+export const PER_SITE_MAX_QUEUE = parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_QUEUE', 64, 1, 1024)
+export const ADMISSION_QUEUE_TIMEOUT_MS = 5_000
 
 export const SANDBOX_SPAWN_ENV: Readonly<Record<string, string>> = Object.freeze({
   PATH: '/usr/bin:/bin',
@@ -135,10 +148,10 @@ export class EdgeSandboxAdmission {
 
   constructor(
     private readonly limits = {
-      globalMaxConcurrent: GLOBAL_MAX_CONCURRENT,
-      globalMaxQueue: GLOBAL_MAX_QUEUE,
-      perSiteMaxConcurrent: PER_SITE_MAX_CONCURRENT,
-      perSiteMaxQueue: PER_SITE_MAX_QUEUE,
+      globalMaxConcurrent: parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_CONCURRENT', GLOBAL_MAX_CONCURRENT, 1, 512),
+      globalMaxQueue: parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_QUEUE', GLOBAL_MAX_QUEUE, 1, 2048),
+      perSiteMaxConcurrent: parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_CONCURRENT', PER_SITE_MAX_CONCURRENT, 1, 256),
+      perSiteMaxQueue: parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_QUEUE', PER_SITE_MAX_QUEUE, 1, 1024),
       queueTimeoutMs: ADMISSION_QUEUE_TIMEOUT_MS,
     },
   ) {}
@@ -762,7 +775,13 @@ async function executeTrustedOutboundFetch(
   headers: Record<string, string>
   bodyBase64: string
 }> {
-  if (activeOutboundFetches >= GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES) {
+  const maxOutboundFetches = parsePositiveIntEnv(
+    'OC_SITES_GLOBAL_MAX_OUTBOUND_FETCHES',
+    GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES,
+    1,
+    512,
+  )
+  if (activeOutboundFetches >= maxOutboundFetches) {
     throw new Error('FETCH_BUSY: global outbound fetch concurrency reached')
   }
   activeOutboundFetches += 1

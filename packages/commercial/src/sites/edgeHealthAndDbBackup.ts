@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { extname, join, sep } from 'node:path'
+import { constants as zlibConstants, createBrotliCompress, createGzip } from 'node:zlib'
 import { atomicWriteJson, sendJson } from '@openclaude/kernel'
 import { runSiteApiWorker } from './edgeApiRunner.js'
 import type { EdgeLogsRing } from './edgeLogsRing.js'
@@ -545,6 +546,155 @@ export async function collectBundleFromRelease(
   return encodeSiteBundle(items, maxTotalBytes).gzipped
 }
 
+const STATIC_COMPRESS_MIN_BYTES = 1024
+
+export type ParsedByteRange =
+  | { kind: 'none' }
+  | { kind: 'unsatisfiable' }
+  | { kind: 'range'; start: number; end: number }
+
+export function isCompressibleMime(mime: string | undefined): boolean {
+  if (!mime) return false
+  const base = mime.split(';')[0]!.trim().toLowerCase()
+  if (!base) return false
+  if (base.startsWith('text/')) return true
+  return (
+    base === 'application/javascript' ||
+    base === 'application/json' ||
+    base === 'application/manifest+json' ||
+    base === 'image/svg+xml' ||
+    base === 'application/xml' ||
+    base === 'application/wasm' ||
+    base.endsWith('+json') ||
+    base.endsWith('+xml')
+  )
+}
+
+export function negotiateContentEncoding(
+  rawHeader: string | string[] | undefined,
+): 'br' | 'gzip' | null {
+  const header = Array.isArray(rawHeader) ? rawHeader.join(',') : (rawHeader ?? '')
+  if (!header.trim()) return null
+  let brQ: number | null = null
+  let gzipQ: number | null = null
+  let starQ: number | null = null
+  for (const part of header.split(',')) {
+    const segs = part.split(';').map((s) => s.trim()).filter(Boolean)
+    if (segs.length === 0) continue
+    const coding = segs[0]!.toLowerCase()
+    let q = 1
+    for (let i = 1; i < segs.length; i += 1) {
+      const m = /^q\s*=\s*([0-9]+(?:\.[0-9]+)?)$/i.exec(segs[i]!)
+      if (m) {
+        const parsed = Number(m[1])
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0
+      }
+    }
+    if (coding === 'br') brQ = q
+    else if (coding === 'gzip' || coding === 'x-gzip') gzipQ = q
+    else if (coding === '*') starQ = q
+  }
+  const effBr = brQ !== null ? brQ : (starQ ?? 0)
+  const effGzip = gzipQ !== null ? gzipQ : (starQ ?? 0)
+  if (effBr <= 0 && effGzip <= 0) return null
+  return effBr >= effGzip ? 'br' : 'gzip'
+}
+
+function appendVaryHeader(res: ServerResponse, token: string): void {
+  const existing = res.getHeader('Vary')
+  const parts: string[] = []
+  if (typeof existing === 'string') {
+    for (const p of existing.split(',')) {
+      const t = p.trim()
+      if (t) parts.push(t)
+    }
+  } else if (Array.isArray(existing)) {
+    for (const item of existing) {
+      for (const p of String(item).split(',')) {
+        const t = p.trim()
+        if (t) parts.push(t)
+      }
+    }
+  }
+  if (!parts.some((p) => p.toLowerCase() === token.toLowerCase())) {
+    parts.push(token)
+  }
+  res.setHeader('Vary', parts.join(', '))
+}
+
+function stripWeakEtagPrefix(tag: string): string {
+  const trimmed = tag.trim()
+  return trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed
+}
+
+export function matchesIfNoneMatch(
+  rawHeader: string | string[] | undefined,
+  strongEtag: string,
+): boolean {
+  const raw = Array.isArray(rawHeader) ? rawHeader.join(',') : (rawHeader ?? '')
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (trimmed === '*') return true
+  const tags = trimmed.match(/(?:W\/)?"(?:[^"\\]|\\.)*"/g)
+  if (!tags) return false
+  return tags.some((tag) => stripWeakEtagPrefix(tag) === strongEtag)
+}
+
+function matchesIfRange(
+  rawHeader: string | string[] | undefined,
+  strongEtag: string,
+  mtimeMs: number,
+): boolean {
+  const raw = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim()
+  if (!raw) return true
+  if (raw.startsWith('"') || raw.startsWith('W/')) {
+    // RFC 9110 §13.1.5: If-Range requires strong entity-tag comparison; weak ETags never match.
+    if (raw.startsWith('W/')) return false
+    return raw === strongEtag
+  }
+  const parsedMs = Date.parse(raw)
+  if (!Number.isFinite(parsedMs)) return false
+  return Math.floor(mtimeMs / 1000) * 1000 === parsedMs
+}
+
+export function parseByteRange(
+  rawRange: string | string[] | undefined,
+  size: number,
+): ParsedByteRange {
+  const raw = (Array.isArray(rawRange) ? rawRange[0] : rawRange)?.trim()
+  if (!raw) return { kind: 'none' }
+  const unitMatch = /^bytes=(.+)$/i.exec(raw)
+  if (!unitMatch) return { kind: 'none' }
+  const specList = unitMatch[1]!.split(',').map((s) => s.trim()).filter(Boolean)
+  if (specList.length === 0) return { kind: 'unsatisfiable' }
+  // Multi-range requests safely fall back to full 200 response
+  if (specList.length > 1) return { kind: 'none' }
+  const spec = specList[0]!
+  const m = /^(\d*)-(\d*)$/.exec(spec)
+  if (!m) return { kind: 'unsatisfiable' }
+  const [, startStr, endStr] = m
+  if (!startStr && !endStr) return { kind: 'unsatisfiable' }
+  if (size <= 0) return { kind: 'unsatisfiable' }
+  if (!startStr) {
+    const suffix = Number(endStr)
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'unsatisfiable' }
+    const start = Math.max(0, size - suffix)
+    return { kind: 'range', start, end: size - 1 }
+  }
+  const start = Number(startStr)
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) {
+    return { kind: 'unsatisfiable' }
+  }
+  if (!endStr) {
+    return { kind: 'range', start, end: size - 1 }
+  }
+  const rawEnd = Number(endStr)
+  if (!Number.isSafeInteger(rawEnd) || rawEnd < start) {
+    return { kind: 'unsatisfiable' }
+  }
+  return { kind: 'range', start, end: Math.min(rawEnd, size - 1) }
+}
+
 export async function serveStaticFile(
   req: IncomingMessage,
   res: ServerResponse,
@@ -556,50 +706,138 @@ export async function serveStaticFile(
   noIndex = false,
 ): Promise<void> {
   const st = await stat(filePath)
-  const etag = `"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`
+  const strongEtag = `"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`
+  const weakEtag = `W/${strongEtag}`
   const ext = extname(filePath).toLowerCase()
   const mime = mimeTypeOf(filePath)
+  const isHtml = ext === '.html' || ext === '.htm'
+  const isHead = req.method === 'HEAD'
 
   setPublicSiteSecurityHeaders(res, noIndex)
   res.setHeader('Content-Type', mime ?? 'application/octet-stream')
+  res.setHeader('Accept-Ranges', 'bytes')
   if (!mime) res.setHeader('Content-Disposition', 'attachment')
 
+  let allowEtag304 = false
   if (preview) {
     res.setHeader('Content-Security-Policy', `frame-ancestors ${preview.parentOrigin}`)
     res.setHeader('Referrer-Policy', 'no-referrer')
-    res.setHeader('Cache-Control', 'private, no-store')
-    res.setHeader('Pragma', 'no-cache')
     res.setHeader('Vary', 'Cookie')
-    if (ext === '.html' || ext === '.htm') {
+    if (isHtml) {
+      res.setHeader('Cache-Control', 'private, no-store')
+      res.setHeader('Pragma', 'no-cache')
       const htmlText = await readFile(filePath, 'utf8')
       const buf = Buffer.from(injectPreviewBridgeIntoHtml(htmlText, '/__oc_site_preview_bridge.js'), 'utf8')
       res.statusCode = status
       res.setHeader('Content-Length', String(buf.length))
-      res.end(req.method === 'HEAD' ? undefined : buf)
+      res.end(isHead ? undefined : buf)
       return
     }
+    res.setHeader('Cache-Control', 'private, no-cache')
+    allowEtag304 = true
   } else if (visibility !== 'public') {
+    // Preserve B4 security invariant for password/protected sites (no disk cache / no ETag 304)
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('Pragma', 'no-cache')
     res.setHeader('Vary', 'Cookie')
   } else {
-    if (ext === '.html' || ext === '.htm' || status >= 400) res.setHeader('Cache-Control', 'no-cache')
+    if (isHtml || status >= 400) res.setHeader('Cache-Control', 'no-cache')
     else if (hasImmutableAssetHint(relHint)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
     else res.setHeader('Cache-Control', 'public, max-age=300')
-    res.setHeader('ETag', etag)
-    if (status === 200 && req.headers['if-none-match'] === etag) {
+    allowEtag304 = true
+  }
+
+  const hasRangeHeader = status === 200 && Boolean(req.headers.range)
+  const rangeEligible = hasRangeHeader && matchesIfRange(req.headers['if-range'], strongEtag, st.mtimeMs)
+  const parsedRange: ParsedByteRange = rangeEligible
+    ? parseByteRange(req.headers.range, st.size)
+    : { kind: 'none' }
+
+  const compressible = st.size >= STATIC_COMPRESS_MIN_BYTES && isCompressibleMime(mime)
+  const chosenEncoding: 'br' | 'gzip' | null =
+    !isHead && parsedRange.kind === 'none' && compressible
+      ? negotiateContentEncoding(req.headers['accept-encoding'])
+      : null
+
+  if (compressible) {
+    appendVaryHeader(res, 'Accept-Encoding')
+  }
+
+  if (allowEtag304) {
+    res.setHeader('ETag', chosenEncoding ? weakEtag : strongEtag)
+    if (status === 200 && matchesIfNoneMatch(req.headers['if-none-match'], strongEtag)) {
       res.statusCode = 304
       res.end()
       return
     }
   }
 
-  res.statusCode = status
-  res.setHeader('Content-Length', String(st.size))
-  if (req.method === 'HEAD') {
+  if (parsedRange.kind === 'unsatisfiable') {
+    res.statusCode = 416
+    res.setHeader('Content-Range', `bytes */${st.size}`)
+    res.setHeader('Content-Length', '0')
     res.end()
     return
   }
+
+  if (parsedRange.kind === 'range') {
+    const { start, end } = parsedRange
+    const chunkLen = end - start + 1
+    res.statusCode = 206
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${st.size}`)
+    res.setHeader('Content-Length', String(chunkLen))
+    if (isHead) {
+      res.end()
+      return
+    }
+    const stream = createReadStream(filePath, { start, end })
+    stream.on('error', () => {
+      if (!res.headersSent) res.statusCode = 500
+      res.destroy()
+    })
+    res.once('close', () => {
+      if (!stream.destroyed) stream.destroy()
+    })
+    stream.pipe(res)
+    return
+  }
+
+  res.statusCode = status
+  if (isHead) {
+    res.setHeader('Content-Length', String(st.size))
+    res.end()
+    return
+  }
+
+  if (chosenEncoding) {
+    res.setHeader('Content-Encoding', chosenEncoding)
+    const stream = createReadStream(filePath)
+    const compressor =
+      chosenEncoding === 'br'
+        ? createBrotliCompress({
+            params: {
+              [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+              [zlibConstants.BROTLI_PARAM_SIZE_HINT]: st.size,
+            },
+          })
+        : createGzip({ level: 6 })
+    const onStreamError = () => {
+      if (!res.headersSent) res.statusCode = 500
+      if (!stream.destroyed) stream.destroy()
+      if (!compressor.destroyed) compressor.destroy()
+      res.destroy()
+    }
+    stream.on('error', onStreamError)
+    compressor.on('error', onStreamError)
+    res.once('close', () => {
+      if (!stream.destroyed) stream.destroy()
+      if (!compressor.destroyed) compressor.destroy()
+    })
+    stream.pipe(compressor).pipe(res)
+    return
+  }
+
+  res.setHeader('Content-Length', String(st.size))
   const stream = createReadStream(filePath)
   stream.on('error', () => {
     if (!res.headersSent) res.statusCode = 500

@@ -262,7 +262,7 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
     }
   })
 
-  test('bwrap 0.4.1 compat (no --clearenv), clean spawn env, userns data/ chmod 0777, concurrency 6/12, timeout tiers', async () => {
+  test('bwrap 0.4.1 compat (no --clearenv), clean spawn env, userns data/ chmod 0777, concurrency 24/64, timeout tiers', async () => {
     const bwrapArgs = buildBwrapArgs({ nodeReal: '/usr/bin/node', sqliteMounts: [], siteDataDir: join(workDir, 'perm-data') })
     assert.equal(bwrapArgs.includes('--clearenv'), false, 'must NOT pass --clearenv (breaks bwrap 0.4.1)')
     assert.deepEqual(Object.keys(SANDBOX_SPAWN_ENV).sort(), ['HOME', 'NODE_PATH', 'PATH', 'TMPDIR'])
@@ -271,8 +271,8 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
     ensureSandboxDataDirWritable(permDir)
     assert.equal(statSync(permDir).mode & 0o777, 0o777)
 
-    assert.equal(PER_SITE_MAX_CONCURRENT, 6)
-    assert.equal(PER_SITE_MAX_QUEUE, 12)
+    assert.equal(PER_SITE_MAX_CONCURRENT, 24)
+    assert.equal(PER_SITE_MAX_QUEUE, 64)
     const admission = new EdgeSandboxAdmission({
       globalMaxConcurrent: 16,
       globalMaxQueue: 32,

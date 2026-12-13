@@ -28,9 +28,9 @@ AUTH_FILES = (
 
 SITE_BUNDLE_MAGIC = b"OCSB1\n"
 SITE_BUNDLE_MAGIC_V2 = b"OCSB2\n"
-MAX_FILES = 500
-MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
-MAX_TOTAL_BYTES = 25 * 1024 * 1024
+MAX_FILES = 1000
+MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
 PUBLISH_TIMEOUT_SEC = 240
 TRANSFER_TIMEOUT_SEC = 180
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev", ".vite-cache"}
@@ -147,7 +147,7 @@ def _run_craft_script(script_name: str, forwarded_args: list[str]) -> int:
 
 def call_raw(method: str, path: str, *, timeout: int = TRANSFER_TIMEOUT_SEC, accept: str = "application/x-oc-site-bundle, application/json", max_bytes: int | None = None, sink=None) -> tuple[bytes, dict[str, str]]:
     base, token = auth()
-    limit = MAX_TOTAL_BYTES + 4 * 1024 * 1024 if max_bytes is None else max_bytes
+    limit = 110 * 1024 * 1024 if max_bytes is None else max_bytes
     headers = {"Authorization": f"Bearer {token}", "Accept": accept}
     req = request.Request(f"{base}/internal/v3/sites{path}", method=method, headers=headers)
     opener = request.build_opener(request.ProxyHandler({}))
@@ -235,7 +235,7 @@ def read_api_file(api_raw: str) -> tuple[bytes, Path]:
         raise SiteCliError("INVALID_INPUT", f"api handler must be a file: {api_path}")
     data = api_path.read_bytes()
     if len(data) > MAX_SINGLE_FILE_BYTES:
-        raise SiteCliError("INVALID_BUNDLE", f"api handler exceeds 10 MiB: {api_path}")
+        raise SiteCliError("INVALID_BUNDLE", f"api handler exceeds 25 MiB: {api_path}")
     return data, api_path.resolve()
 
 
@@ -267,7 +267,7 @@ def collect_bundle(target_raw: str, api_raw: str | None = None, *, no_api: bool 
             raise SiteCliError("INVALID_INPUT", "single-file publish requires an .html/.htm file")
         data = target.read_bytes()
         if len(data) > MAX_SINGLE_FILE_BYTES:
-            raise SiteCliError("INVALID_BUNDLE", f"file exceeds 10 MiB: {target}")
+            raise SiteCliError("INVALID_BUNDLE", f"file exceeds 25 MiB: {target}")
         items.append(("index.html", data))
         total_bytes = len(data)
     elif target.is_dir():
@@ -305,17 +305,17 @@ def collect_bundle(target_raw: str, api_raw: str | None = None, *, no_api: bool 
                         continue
                     data = full_f.read_bytes()
                     if len(data) > MAX_SINGLE_FILE_BYTES:
-                        raise SiteCliError("INVALID_BUNDLE", f"api handler exceeds 10 MiB: {rel}")
+                        raise SiteCliError("INVALID_BUNDLE", f"api handler exceeds 25 MiB: {rel}")
                     api_sources.append((rel, full_f.resolve(), data))
                     continue
                 if rel_lower in (server_rel, *reserved_api_files):
                     raise SiteCliError("INVALID_BUNDLE", f"reserved server handler path casing is ambiguous ({rel}); rename to exact {rel_lower} or a non-reserved static path")
                 data = full_f.read_bytes()
                 if len(data) > MAX_SINGLE_FILE_BYTES:
-                    raise SiteCliError("INVALID_BUNDLE", f"file exceeds 10 MiB: {rel}")
+                    raise SiteCliError("INVALID_BUNDLE", f"file exceeds 25 MiB: {rel}")
                 total_bytes += len(data)
                 if total_bytes > MAX_TOTAL_BYTES:
-                    raise SiteCliError("INVALID_BUNDLE", "total site size exceeds 25 MiB limit")
+                    raise SiteCliError("INVALID_BUNDLE", "total site size exceeds 100 MiB limit")
                 items.append((rel, data))
                 if len(items) > MAX_FILES:
                     raise SiteCliError("INVALID_BUNDLE", f"too many files (max {MAX_FILES})")
@@ -338,7 +338,7 @@ def collect_bundle(target_raw: str, api_raw: str | None = None, *, no_api: bool 
     if server_data is not None:
         total_bytes += len(server_data)
         if total_bytes > MAX_TOTAL_BYTES:
-            raise SiteCliError("INVALID_BUNDLE", "total site size exceeds 25 MiB limit")
+            raise SiteCliError("INVALID_BUNDLE", "total site size exceeds 100 MiB limit")
         items.append((server_rel, server_data))
         if len(items) > MAX_FILES:
             raise SiteCliError("INVALID_BUNDLE", f"too many files (max {MAX_FILES})")

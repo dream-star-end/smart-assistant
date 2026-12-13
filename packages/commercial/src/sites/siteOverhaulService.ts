@@ -25,8 +25,8 @@ import {
 import { SitesError, type UserSiteRow, siteHmacSha256Hex, validateSiteSlug } from './types.js'
 
 const overhaulLog = rootLogger.child({ module: 'sites.overhaul' })
-const DEFAULT_AI_USER_RPM = 20
-const DEFAULT_AI_SITE_RPM = 120
+export const DEFAULT_AI_USER_RPM = 40
+export const DEFAULT_AI_SITE_RPM = 600
 const AI_RATE_WINDOW_MS = 60_000
 const SSO_CODE_AEAD_TAG = 'oc-site-sso-code-aead-v2'
 const VISITOR_TOKEN_AEAD_TAG = 'oc-site-visitor-tok-aead-v2'

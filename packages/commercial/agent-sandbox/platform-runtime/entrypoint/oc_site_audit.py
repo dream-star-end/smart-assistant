@@ -13,9 +13,9 @@ import time
 from urllib.parse import unquote
 
 # Bundle limits and skip rules mirrored from bin/oc-site.py.
-MAX_FILES = 500
-MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
-MAX_TOTAL_BYTES = 25 * 1024 * 1024
+MAX_FILES = 1000
+MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev", ".vite-cache"}
 STATE_FILE_NAME = ".oc-site-state.json"
 SKIP_FILES = {".DS_Store", STATE_FILE_NAME, ".oc-site-dev"}
@@ -909,8 +909,8 @@ def audit_site_target(
                         "error",
                         "SINGLE_FILE_TOO_LARGE",
                         api_p.name,
-                        f"API handler exceeds 10 MiB single-file limit ({api_size / (1024 * 1024):.2f} MiB)",
-                        "Reduce API handler bundle size below 10 MiB.",
+                        f"API handler exceeds 25 MiB single-file limit ({api_size / (1024 * 1024):.2f} MiB)",
+                        "Reduce API handler bundle size below 25 MiB.",
                     )
                 )
 
@@ -947,8 +947,8 @@ def audit_site_target(
                     "error",
                     "SINGLE_FILE_TOO_LARGE",
                     raw_target.name,
-                    f"File exceeds 10 MiB single-file limit ({size / (1024 * 1024):.2f} MiB)",
-                    "Reduce HTML file size below 10 MiB (avoid huge inline base64 assets).",
+                    f"File exceeds 25 MiB single-file limit ({size / (1024 * 1024):.2f} MiB)",
+                    "Reduce HTML file size below 25 MiB (avoid huge inline base64 assets).",
                 )
             )
         text = _read_text_prefix(target_real)
@@ -1012,8 +1012,8 @@ def audit_site_target(
                             "error",
                             "SINGLE_FILE_TOO_LARGE",
                             rel,
-                            f"File exceeds 10 MiB single-file limit ({size / (1024 * 1024):.2f} MiB)",
-                            "Compress large assets or split bundles so every file stays under 10 MiB.",
+                            f"File exceeds 25 MiB single-file limit ({size / (1024 * 1024):.2f} MiB)",
+                            "Compress large assets or split bundles so every file stays under 25 MiB.",
                         )
                     )
 
@@ -1108,7 +1108,7 @@ def audit_site_target(
                 "error",
                 "TOTAL_SIZE_TOO_LARGE",
                 ".",
-                f"Total site size ({total_bytes / (1024 * 1024):.2f} MiB) exceeds 25 MiB bundle limit",
+                f"Total site size ({total_bytes / (1024 * 1024):.2f} MiB) exceeds 100 MiB bundle limit",
                 "Compress images/media (WebP/AVIF) and remove unused build artifacts.",
             )
         )

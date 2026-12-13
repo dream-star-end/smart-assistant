@@ -5,9 +5,9 @@ export const SITE_EDGE_PREFIX = '/__oc_sites_edge/v1'
 export const SITE_EDGE_V2_PREFIX = '/__oc_sites_edge/v2'
 export const SITE_BUNDLE_MAGIC = Buffer.from('OCSB1\n', 'ascii')
 export const SITE_BUNDLE_MAGIC_V2 = Buffer.from('OCSB2\n', 'ascii')
-export const SITE_MAX_FILES = 500
-export const SITE_MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
-export const DEFAULT_SITE_MAX_TOTAL_BYTES = 25 * 1024 * 1024
+export const SITE_MAX_FILES = 1000
+export const SITE_MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024
+export const DEFAULT_SITE_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 export const DEFAULT_SITE_MAX_PER_USER = 20
 export const SITE_AUTH_COOKIE_NAME = 'oc_site_auth'
 export const SITE_PREVIEW_COOKIE_NAME = '__oc_site_preview'
@@ -241,7 +241,7 @@ export function encodeSiteBundle(
     if (item.content.length > SITE_MAX_SINGLE_FILE_BYTES) {
       throw new SitesError(
         'INVALID_BUNDLE',
-        `单文件超过 10 MiB 上限: ${cleanPath}`,
+        `单文件超过 25 MiB 上限: ${cleanPath}`,
         413,
       )
     }
