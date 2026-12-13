@@ -18,6 +18,7 @@
 # 用法:
 #   selfhost-setup-host-access.sh --uid <admin_uid> [--dry-run|--apply]
 #   selfhost-setup-host-access.sh --gate-only [--uid <admin_uid>] [--dry-run|--apply]
+#   selfhost-setup-host-access.sh --refresh-gate <installed-sha256> [--dry-run|--apply]
 #   不带 --apply 默认 dry-run,只打印将要做的改动。
 set -euo pipefail
 
@@ -26,17 +27,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UID_ARG=""
 APPLY=0
 GATE_ONLY=0
+REFRESH_GATE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uid) UID_ARG="${2:-}"; shift 2 ;;
     --apply) APPLY=1; shift ;;
     --dry-run) APPLY=0; shift ;;
     --gate-only) GATE_ONLY=1; shift ;;
+    --refresh-gate)
+      [[ "${2:-}" =~ ^[0-9a-f]{64}$ && -z "$REFRESH_GATE" ]] || exit 2
+      REFRESH_GATE="$2"; shift 2 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
 
-if [[ $GATE_ONLY -eq 0 ]]; then
+if [[ -n "$REFRESH_GATE" ]]; then
+  [[ $GATE_ONLY == 0 && -z "$UID_ARG" ]] || exit 2
+elif [[ $GATE_ONLY -eq 0 ]]; then
   [[ "$UID_ARG" =~ ^[0-9]+$ ]] || { echo "用法: $0 --uid <admin_uid> [--dry-run|--apply] | --gate-only [--dry-run|--apply]" >&2; exit 2; }
 elif [[ -n "$UID_ARG" ]]; then
   [[ "$UID_ARG" =~ ^[0-9]+$ ]] || { echo "用法: --uid 必须为数字" >&2; exit 2; }
@@ -68,7 +75,7 @@ install_host_cmd_gate() {
   if [[ $APPLY == 1 ]]; then
     local dst_dir tmp_dst
     dst_dir="$(dirname "$GATE_DST")"
-    install -d -m 0755 "$dst_dir"
+    if [[ -z "$REFRESH_GATE" ]]; then install -d -m 0755 "$dst_dir"; fi
     tmp_dst="${dst_dir}/.oc-host-cmd-gate.tmp.$$"
     install -m 0755 "$GATE_SRC" "$tmp_dst"
     mv -Tf "$tmp_dst" "$GATE_DST"
@@ -504,6 +511,19 @@ install_host_wrapper() {
     todo "写入 $wrapper"
   fi
 }
+
+# Update an existing binary only. Do not touch credentials, sshd, Docker
+# or wrappers. The expected hash prevents rolling over a different revision.
+if [[ -n "$REFRESH_GATE" ]]; then
+  [[ -f "$GATE_DST" && ! -L "$GATE_DST" && -x "$GATE_DST" ]] || exit 2
+  exec 8<"$(dirname "$GATE_DST")"
+  flock -n 8 || exit 75
+  [[ "$(sha256sum "$GATE_DST" | cut -d' ' -f1)" == "$REFRESH_GATE" ]] || exit 75
+  bash -n "$GATE_SRC"
+  install_host_cmd_gate
+  if [[ $APPLY == 1 ]]; then cmp -s "$GATE_SRC" "$GATE_DST"; fi
+  exit 0
+fi
 
 # ─── --gate-only 快速路径 ─────────────────────────────────────────────────────
 if [[ $GATE_ONLY -eq 1 ]]; then

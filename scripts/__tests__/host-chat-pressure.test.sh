@@ -5,6 +5,10 @@ gate="$(cd "$(dirname "$0")"/.. && pwd)/host/oc-host-cmd-gate.sh"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir "$root/pressure" "$root/slots"
+# OCV5-1269: never inherit an actual host ledger or deploy lock.
+export OC_HOST_LEASE_DB_PATH="$root/reserve.db" OC_HOST_DEPLOY_LOCK_PATH="$root/deploy.lock"
+: > "$OC_HOST_DEPLOY_LOCK_PATH"
+sqlite3 "$OC_HOST_LEASE_DB_PATH" 'CREATE TABLE train(resource TEXT,status TEXT); CREATE TABLE lease(resource TEXT,status TEXT);'
 export OC_HOST_MEMINFO_FILE="$root/meminfo" OC_HOST_GATE_SLOTS_DIR="$root/slots"
 export OC_HOST_SYSTEMD_RUN_BIN=none OC_HOST_SYSTEMCTL_BIN=none OC_HOST_WAIT_TIMEOUT_SEC=0
 export OC_HOST_OOM_SCORE_ADJ_FILE="$root/oom" OC_HOST_POLL_INTERVAL_SEC=0.05
@@ -57,3 +61,108 @@ printf '%s 181000 0\n' "$EPOCHSECONDS" > "$root/slots/heavy.swap"
 wait "$p"
 grep -qx recovered "$root/next"
 echo 'PASS: incident replay, light control, spare high slots, 1/2/3 and pause, swap churn, queue recovery'
+
+# Split prepare: no process owns deploy.lock for the entire build. The ledger,
+# not caller flags, is authoritative. Hold only private fixture paths here.
+db="$OC_HOST_LEASE_DB_PATH"
+lock="$OC_HOST_DEPLOY_LOCK_PATH"
+sql() { sqlite3 -batch -bail -cmd '.timeout 2000' "$db" "$1"; }
+sample 8000 2900 0.0 0.0
+sql "INSERT INTO train VALUES('deploy:elsewhere','building');
+     INSERT INTO lease VALUES('deploy:selfhost','registered');"
+attempt 0
+for phase in planned building cutover recovery_required; do
+  sql "DELETE FROM train; INSERT INTO train VALUES('deploy:selfhost','$phase');"
+  attempt 75 heavy
+  grep -q reason=train_active "$root/err"
+  attempt 75 medium
+  attempt 0 light
+done
+sql "UPDATE train SET status='failed'; UPDATE lease SET status='granted';"
+attempt 75
+grep -q reason=drive_granted "$root/err"
+sql "UPDATE lease SET status='released';"
+attempt 0 medium
+exec 4<"$lock"
+flock -xn 4
+attempt 75
+grep -q reason=deploy_lock "$root/err"
+exec 4<&-
+printf 'not sqlite\n' > "$root/bad.db"
+OC_HOST_LEASE_DB_PATH="$root/bad.db" attempt 75
+grep -q reason=release_unknown "$root/err"
+OC_HOST_LEASE_DB_PATH="$root/absent" attempt 75
+[[ ! -e "$root/absent" ]]
+ln -s "$lock" "$root/alias"
+OC_HOST_DEPLOY_LOCK_PATH="$root/alias" attempt 75
+
+# A train starting between the negative read and lock acquisition must win.
+# Substitute only the fixture sqlite client; still use real sqlite + flock.
+mkdir "$root/racebin"
+export TEST_REAL_SQLITE="$(command -v sqlite3)" TEST_RACE_DIR="$root"
+cat >"$root/racebin/sqlite3" <<'SH'
+#!/bin/bash
+set -eu
+"$TEST_REAL_SQLITE" "$@"
+if mkdir "$TEST_RACE_DIR/first-read" 2>/dev/null; then
+  "$TEST_REAL_SQLITE" "$OC_HOST_LEASE_DB_PATH" "UPDATE train SET status='building';"
+fi
+SH
+chmod 700 "$root/racebin/sqlite3"
+PATH="$root/racebin:$PATH" attempt 75 heavy
+grep -q reason=train_active "$root/err"
+[[ -d "$root/first-read" ]]
+sql "UPDATE train SET status='committed';"
+attempt 0
+
+# Proof of non-preemption and no shared lock held across actual command life.
+wait_match() {
+  local i
+  for ((i=0; i<160; i++)); do
+    if "$@"; then return 0; fi
+    sleep .05
+  done
+  echo "fixture timeout: $*" >&2
+  return 1
+}
+tickets() { local files=("$root"/slots/heavy.wait.*); [[ -f "${files[0]}" && "${#files[@]}" == "$1" ]]; }
+export OC_HOST_HEAVY_SLOTS=1 OC_HOST_WAIT_TIMEOUT_SEC=18 OC_HOST_DETACH=0
+export TEST_DIR="$root"
+OC_HOST_CLASS=heavy SSH_ORIGINAL_COMMAND='echo started >"$TEST_DIR/start"; for i in {1..300}; do if [[ -e "$TEST_DIR/go" ]]; then echo finished; exit 0; fi; sleep .05; done;exit 3' \
+  "$gate" >"$root/holder" 2>"$root/holdererr" &
+holder=$!
+wait_match test -e "$root/start"
+flock -xn "$lock" true
+sql "UPDATE train SET status='building';"
+touch "$root/go"
+wait "$holder"
+grep -qx finished "$root/holder"
+
+# Arrival order is ticket registration, not launch order. Even if the first
+# waiter's poll is slower, a later arrival must not seize the empty slot.
+OC_HOST_CLASS=heavy OC_HOST_POLL_INTERVAL_SEC=0.5 SSH_ORIGINAL_COMMAND='echo first >>"$TEST_DIR/order"' "$gate" 2>"$root/e1" &
+first=$!
+wait_match tickets 1
+OC_HOST_CLASS=heavy SSH_ORIGINAL_COMMAND='echo second >>"$TEST_DIR/order"' "$gate" 2>"$root/e2" &
+second=$!
+wait_match tickets 2
+[[ ! -e "$root/order" ]]
+flock -xn "$lock" true
+flock -xn "$root/slots/heavy-1.lock" true
+sql "UPDATE train SET status='committed';"
+wait "$first"; wait "$second"
+[[ "$(tr '\n' ' ' < "$root/order")" == 'first second ' ]]
+# An orphan ticket cannot monopolize the head. A broken reservation cannot
+# be made idle by injecting paths or fake owner flags in the user payload.
+stale="$root/slots/heavy.wait.0000000000000001-g-123-456"
+touch "$stale"
+attempt 0
+[[ ! -e "$stale" ]]
+sql "UPDATE train SET status='building';"
+rc=0
+OC_HOST_WAIT_TIMEOUT_SEC=0 SSH_ORIGINAL_COMMAND='OC_HOST_LEASE_DB_PATH=/dev/null OC_V5_SELFHOST_DEPLOY_LOCK_HELD=1 tsc -b' \
+  "$gate" >"$root/injectout" 2>"$root/injecterr" || rc=$?
+[[ "$rc" == 75 && ! -s "$root/injectout" ]]
+grep -q reason=train_active "$root/injecterr"
+! compgen -G "$root/slots/*.wait.*" >/dev/null
+echo 'PASS: split prepare, lock, grant, corrupt state, FIFO, abandoned waiter, owner spoof, light path and non-preemption'

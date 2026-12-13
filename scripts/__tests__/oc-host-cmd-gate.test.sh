@@ -14,6 +14,10 @@ cleanup_root() {
   rm -rf "$TMP_ROOT"
 }
 trap cleanup_root EXIT
+# OCV5-1269: never inherit an actual host ledger or deploy lock.
+export OC_HOST_LEASE_DB_PATH="$TMP_ROOT/reserve.db" OC_HOST_DEPLOY_LOCK_PATH="$TMP_ROOT/deploy.lock"
+: > "$OC_HOST_DEPLOY_LOCK_PATH"
+sqlite3 "$OC_HOST_LEASE_DB_PATH" 'CREATE TABLE train(resource TEXT,status TEXT); CREATE TABLE lease(resource TEXT,status TEXT);'
 
 PASS=0
 FAIL=0
@@ -942,6 +946,25 @@ cp "$AUTH_FILE" "${T9}/auth.orig"
 
 GATE_DST="${T9}/bin/oc-host-cmd-gate"
 WRAPPER_DST="${T9}/local/bin/host"
+
+# Binary refresh: refuse stale ownership, preserve unrelated configuration.
+refresh_fixture() {
+  OC_SETUP_GATE_SRC="$GATE" OC_SETUP_GATE_DST="$T9/bin/refresh" \
+    OC_SETUP_KEY="$T9/absent" OC_SETUP_AUTH="$T9/never-create" \
+    OC_SETUP_WRAPPER_DST="$T9/never-install" bash "$SETUP" --refresh-gate "$@"
+}
+printf '#!/bin/sh\nexit 1\n' > "$T9/bin/refresh"
+chmod 0755 "$T9/bin/refresh"
+prev_hash="$(sha256sum "$T9/bin/refresh" | cut -d' ' -f1)"
+refresh_fixture "$prev_hash" --dry-run >/dev/null
+assert_eq "refresh dry-run preserves file" "$prev_hash" "$(sha256sum "$T9/bin/refresh" | cut -d' ' -f1)"
+refresh_fixture "$prev_hash" --apply >/dev/null
+cmp "$GATE" "$T9/bin/refresh"
+rc=0
+refresh_fixture "$prev_hash" --apply >/dev/null || rc=$?
+assert_eq "refresh rejects stale hash" 75 "$rc"
+[[ ! -e "$T9/never-create" && ! -e "$T9/never-install" ]]
+cmp "$AUTH_FILE" "$T9/auth.orig"
 
 # 9a: Dry-run must not touch files
 OC_SETUP_KEY="$CONTAINER_KEY" \
