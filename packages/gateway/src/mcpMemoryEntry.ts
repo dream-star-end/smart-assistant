@@ -85,9 +85,15 @@ function readableFile(path: string): boolean {
  */
 export function resolveMcpMemoryLaunch(
   claudeCodePath: string | undefined,
-  opts: { fallback: 'node-tsx' | 'npx-tsx'; nodeBin?: string; env?: NodeJS.ProcessEnv },
+  opts: {
+    fallback: 'node-tsx' | 'npx-tsx'
+    nodeBin?: string
+    env?: NodeJS.ProcessEnv
+    platform?: NodeJS.Platform
+  },
 ): McpMemoryLaunch | null {
-  const nodeBin = opts.nodeBin ?? BUNDLE_NODE_BIN
+  const platform = opts.platform ?? process.platform
+  const nodeBin = opts.nodeBin ?? (platform === 'win32' ? process.execPath : BUNDLE_NODE_BIN)
   const moduleDir = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
   const bundleCandidates: string[] = []
   if (claudeCodePath) {
@@ -122,7 +128,12 @@ export function resolveMcpMemoryLaunch(
     })
   }
   if (opts.fallback === 'npx-tsx') {
-    return { command: 'npx', args: ['tsx', entry], entry, bundled: false }
+    return {
+      command: platform === 'win32' ? 'npx.cmd' : 'npx',
+      args: ['tsx', entry],
+      entry,
+      bundled: false,
+    }
   }
   const tsxCli = resolve(dirname(entry), '../../../node_modules/tsx/dist/cli.mjs')
   if (!existsSync(tsxCli)) return null

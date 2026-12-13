@@ -310,7 +310,15 @@ export function createSmokeRunner({
       }
     })()`)
     assert.equal(bridgeShape.frozen, true)
-    assert.deepEqual(bridgeShape.keys, ['send', 'subscribe'])
+    assert.deepEqual(bridgeShape.keys, [
+      'beginNativeOAuth',
+      'localSettings',
+      'profiles',
+      'send',
+      'settings',
+      'subscribe',
+      'update',
+    ])
     assert.equal(bridgeShape.send, 'function')
     assert.equal(bridgeShape.subscribe, 'function')
     assert.equal(

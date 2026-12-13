@@ -1,0 +1,162 @@
+import type { AuthSession } from "../types";
+import { bearerHeaders, callWithRefresh, fetchWithExecutionGuard, jsonOrThrow } from "./http";
+
+export type DesktopRoutingMode = "desktop" | "cloud";
+
+export interface DesktopDeviceSummary {
+  id: string;
+  public_name: string;
+  platform: string;
+  online: boolean;
+  routing_mode: DesktopRoutingMode;
+  cert_expires_at: string | null;
+  last_enrolled_at: string | null;
+  last_seen_at: string | null;
+}
+
+export interface DesktopDevicesResponse {
+  local_mode_available: boolean;
+  kill_switch: boolean;
+  active_routing_mode: DesktopRoutingMode;
+  devices: DesktopDeviceSummary[];
+}
+
+export interface DesktopRevokeResponse {
+  revoked: boolean;
+  device_id?: string | null;
+}
+
+export interface DesktopRoutingModeResponse {
+  ok: boolean;
+  mode: DesktopRoutingMode;
+  has_device: boolean;
+  device_id?: string | null;
+}
+
+export interface DesktopReleasePlatformAsset {
+  url: string | null;
+  fileName: string;
+  sha256: string | null;
+  size: number | null;
+  signed: boolean;
+}
+
+export interface DesktopReleaseLatest {
+  version: string;
+  configured: boolean;
+  releasePageUrl: string;
+  publishedAt: string | null;
+  notes: string;
+  platforms: {
+    "win32-x64": DesktopReleasePlatformAsset;
+    "darwin-arm64"?: DesktopReleasePlatformAsset;
+    "darwin-x64"?: DesktopReleasePlatformAsset;
+  };
+}
+
+export interface ClientBootstrapResponse {
+  protocolVersion: number;
+  minSupportedProtocol: number;
+  minClientVersion: string;
+  upgradePolicy: "none" | "recommended" | "required";
+  deployEnv: string;
+  instanceName: string;
+  features: Record<string, unknown>;
+  capabilities: {
+    billingEnabled: boolean;
+    oauthProviders: string[];
+    nativePkceEnabled: boolean;
+    desktopLocalModeEnabled: boolean;
+    mobilePushEnabled: boolean;
+  };
+  desktop?: {
+    registerOrigin: string;
+    egressOrigin: string;
+    spkiPin: string;
+    deviceCaPem: string;
+    keyringFp: string;
+  };
+}
+
+function normalizeRoutingMode(mode: unknown): DesktopRoutingMode {
+  return mode === "desktop" ? "desktop" : "cloud";
+}
+
+function normalizeDeviceSummary(raw: Partial<DesktopDeviceSummary>): DesktopDeviceSummary {
+  return {
+    id: typeof raw.id === "string" ? raw.id : "",
+    public_name: typeof raw.public_name === "string" ? raw.public_name : "",
+    platform: typeof raw.platform === "string" ? raw.platform : "windows",
+    online: raw.online === true,
+    routing_mode: normalizeRoutingMode(raw.routing_mode),
+    cert_expires_at: typeof raw.cert_expires_at === "string" ? raw.cert_expires_at : null,
+    last_enrolled_at: typeof raw.last_enrolled_at === "string" ? raw.last_enrolled_at : null,
+    last_seen_at: typeof raw.last_seen_at === "string" ? raw.last_seen_at : null,
+  };
+}
+
+export const desktopApi = {
+  getDesktopDevices: (a: AuthSession): Promise<DesktopDevicesResponse> =>
+    jsonOrThrow<Partial<DesktopDevicesResponse>>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/desktop/devices", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => ({
+      local_mode_available: b.local_mode_available === true,
+      kill_switch: b.kill_switch === true,
+      active_routing_mode: normalizeRoutingMode(b.active_routing_mode),
+      devices: Array.isArray(b.devices) ? b.devices.map(normalizeDeviceSummary) : [],
+    })),
+
+  revokeDesktopDevice: (
+    a: AuthSession,
+    deviceId?: string,
+  ): Promise<DesktopRevokeResponse> =>
+    jsonOrThrow<DesktopRevokeResponse>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/desktop/revoke", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+        }),
+      ),
+    ),
+
+  setDesktopRoutingMode: (
+    a: AuthSession,
+    mode: DesktopRoutingMode,
+  ): Promise<DesktopRoutingModeResponse> =>
+    jsonOrThrow<DesktopRoutingModeResponse>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/desktop/routing-mode", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ mode }),
+        }),
+      ),
+    ).then((b) => ({
+      ok: b.ok !== false,
+      mode: normalizeRoutingMode(b.mode),
+      has_device: b.has_device === true,
+      ...(b.device_id !== undefined ? { device_id: b.device_id } : {}),
+    })),
+
+  getDesktopReleaseLatest: (): Promise<DesktopReleaseLatest> =>
+    jsonOrThrow<DesktopReleaseLatest>(
+      fetch("/api/desktop/releases/latest", {
+        headers: { Accept: "application/json" },
+      }),
+    ),
+
+  getClientBootstrap: (): Promise<ClientBootstrapResponse> =>
+    jsonOrThrow<ClientBootstrapResponse>(
+      fetch("/api/client/bootstrap", {
+        headers: { Accept: "application/json" },
+      }),
+    ),
+};

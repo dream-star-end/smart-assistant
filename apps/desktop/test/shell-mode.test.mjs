@@ -5,15 +5,18 @@ import {
   canFocusProduct,
   canOpenDownloads,
   canOpenMoreMenu,
+  canOpenSettings,
   hasProductRecoveryState,
   isModalShellMode,
   normalizeShellMode,
   shellModeAfterDownloadsClose,
+  shellModeAfterSettingsClose,
   shouldShowProduct,
 } from '../src/shell-mode.mjs'
+import { calculateViewBounds } from '../src/window-layout.mjs'
 
 test('modal shell modes hide and own focus over the product view', () => {
-  for (const mode of ['downloads', 'offline']) {
+  for (const mode of ['downloads', 'settings', 'offline']) {
     assert.equal(isModalShellMode(mode), true)
     assert.equal(shouldShowProduct(mode), false)
     assert.equal(canFocusProduct(mode), false)
@@ -36,6 +39,19 @@ test('downloads cannot replace network or non-network recovery surfaces', () => 
     assert.equal(canOpenDownloads(state), false)
     assert.equal(shellModeAfterDownloadsClose(state), 'offline')
   }
+})
+
+test('settings modal can open even from offline state and restores prior surface cleanly', () => {
+  const offline = { network: 'offline', error: { kind: 'offline' } }
+  const healthy = { network: 'online', error: null }
+  assert.equal(canOpenSettings(offline), true)
+  assert.equal(canOpenSettings(healthy), true)
+  assert.equal(shellModeAfterSettingsClose(offline), 'offline')
+  assert.equal(shellModeAfterSettingsClose(healthy), 'toolbar')
+
+  const bounds = calculateViewBounds({ width: 1000, height: 700 }, { shellMode: 'settings' })
+  assert.deepEqual(bounds.shell, { x: 0, y: 0, width: 1000, height: 700 })
+  assert.deepEqual(bounds.product, { x: 0, y: 44, width: 1000, height: 656 })
 })
 
 test('downloads return to the toolbar only for a healthy product state', () => {

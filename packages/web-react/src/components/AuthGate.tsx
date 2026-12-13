@@ -15,6 +15,7 @@ import {
 } from "./landing/AuthGateParts";
 import { ThemeToggle } from "./ThemeToggle";
 import { TurnstileWidget } from "./TurnstileWidget";
+import { DesktopDownloadLink } from "./DesktopDownloadLink";
 import { Alert, Button, Input, Spinner } from "./ui";
 
 /** 占位 token：canary 开启 TURNSTILE_TEST_BYPASS 时发它即可过（服务端 bypass 接受任意串）。*/
@@ -908,6 +909,7 @@ export function AuthGate({
 
         {/* 与落地页同一套面向用户的话(多模型 / 长任务 / 成果),不用「流式」「持久会话」这类实现词。 */}
         <p className="mt-4 text-center text-meta text-faint">多模型协作 · 长任务不中断 · 成果直接可用</p>
+        <DesktopDownloadLink variant="auth-gate" className="mt-2.5" />
       </div>
       </div>
     </div>

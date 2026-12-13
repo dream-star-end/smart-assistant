@@ -10,8 +10,14 @@ import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIPv4 } from 'node:net'
 import { resolve } from 'node:path'
-import type { InboundFrame } from '@openclaude/protocol'
+import {
+  TURN_CANCEL_IF_QUEUED_PATH,
+  TURN_DISPATCH_STATE_PATH,
+  TURN_REJECT_IF_ABSENT_PATH,
+  type InboundFrame,
+} from '@openclaude/protocol'
 import { classifyRunError } from './errorClassify.js'
+import { checkLocalBridge } from './localBridgeAuth.js'
 import {
   deleteClientSession,
   deleteWechatBinding,
@@ -109,11 +115,26 @@ export function _updateWechatIdempotency(
  * 拒(同 healthz capability 广播逻辑,避免 healthz advertise 但 bypass 失败的哑锁)。
  * 与 file-proxy 一样 fail-closed:env 缺一即恒 false。
  */
+const DESKTOP_LOCAL_BRIDGE_INBOUND_ROUTES: ReadonlySet<string> = new Set([
+  `POST ${TURN_REJECT_IF_ABSENT_PATH}`,
+  `GET ${TURN_DISPATCH_STATE_PATH}`,
+  `POST ${TURN_CANCEL_IF_QUEUED_PATH}`,
+])
+
 export function checkInboundBypass(
   this: ChannelHandlersHost,
   req: IncomingMessage,
   url: URL,
 ): boolean {
+  // Desktop local mode strips OPENCLAUDE_TRUST_BRIDGE_IP / OPENCLAUDE_INBOUND_NONCE and
+  // authenticates loopback mux calls via timing-safe OPENCLAUDE_LOCAL_BRIDGE_TOKEN.
+  // Allow only the 3 durable turn-dispatch endpoints; WeChat/QQ/recycle stay denied.
+  if (
+    DESKTOP_LOCAL_BRIDGE_INBOUND_ROUTES.has(`${(req.method || '').toUpperCase()} ${url.pathname}`) &&
+    checkLocalBridge(req)
+  ) {
+    return true
+  }
   const TRUST_BRIDGE_IP = process.env.OPENCLAUDE_TRUST_BRIDGE_IP || ''
   const OC_CONTAINER_ID = process.env.OC_CONTAINER_ID || ''
   const INBOUND_NONCE = process.env.OPENCLAUDE_INBOUND_NONCE || ''

@@ -1,30 +1,103 @@
-import { Loader2, RotateCw, WifiOff } from "lucide-react";
+import { Cloud, Laptop, Loader2, RotateCw, WifiOff } from "lucide-react";
 import type { ConnBanner } from "../../lib/chat/pure";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui";
+
+/** 识别后端 4503 desktop_offline 投影出的连接状态文案。 */
+export function isDesktopOfflineBanner(banner: ConnBanner | null | undefined): boolean {
+  return Boolean(banner?.text && banner.text.includes("桌面端未在线"));
+}
 
 export interface ConnectionStatusBannerProps {
   banner: NonNullable<ConnBanner>;
   canRetryConnect?: boolean;
   onRetryConnect?: () => void;
+  /** 本地桌面端离线时，一键切换回云端容器并立刻触发重连。 */
+  onSwitchToCloud?: () => void;
+  switchingToCloud?: boolean;
   className?: string;
 }
 
 /**
  * 会话输入区上方的悬浮连接状态提示：
  * - 无操作态（连接中 / 正在重连 / 网络已断开等）：居中轻盈胶囊，避免短短几字撑出整行空心大框；
- * - 含操作态（已断线 + 立即重连）：圆角悬浮条 + 圆形语义徽章 + 药丸重试按钮，移动端单行收拢。
+ * - 含操作态（已断线 + 立即重连，或本地电脑离线 + 一键切回云端）：圆角悬浮条 + 圆形语义徽章 + 药丸操作按钮，移动端优雅换行。
  */
 export function ConnectionStatusBanner({
   banner,
   canRetryConnect = false,
   onRetryConnect,
+  onSwitchToCloud,
+  switchingToCloud = false,
   className,
 }: ConnectionStatusBannerProps) {
-  const isWarning = banner.tone === "warning";
+  const isDesktopOffline = isDesktopOfflineBanner(banner);
+  const showSwitchToCloud = Boolean(isDesktopOffline && onSwitchToCloud);
+  const isWarning = banner.tone === "warning" || showSwitchToCloud;
   const showRetry = Boolean(canRetryConnect && onRetryConnect);
   const role = isWarning ? "alert" : "status";
   const live = isWarning ? "assertive" : "polite";
+
+  if (showSwitchToCloud) {
+    return (
+      <div
+        role={role}
+        aria-live={live}
+        data-testid="connection-status-banner"
+        data-tone="warning"
+        data-variant="card"
+        data-desktop-offline="true"
+        className={cn(
+          "oc-status-banner oc-status-banner-warning flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 animate-in",
+          className,
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="oc-icon-badge oc-icon-badge-warning size-7 shrink-0 rounded-full"
+          >
+            <Laptop size={13.5} strokeWidth={1.95} />
+          </span>
+          <div className="min-w-0">
+            <div className="truncate text-body font-medium leading-snug text-fg tabular-nums">
+              {banner.text}
+            </div>
+            <div className="truncate text-caption text-muted">
+              切回云端不会解绑已授权电脑，随时可再切回本地模式
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {showRetry && (
+            <Button
+              size="sm"
+              shape="pill"
+              variant="ghost"
+              className="shrink-0 gap-1.5 px-2.5 text-meta font-medium text-muted hover:text-fg"
+              disabled={switchingToCloud}
+              onClick={onRetryConnect}
+            >
+              <RotateCw size={12.5} strokeWidth={2} aria-hidden="true" />
+              立即重连
+            </Button>
+          )}
+          <Button
+            size="sm"
+            shape="pill"
+            variant="primary"
+            className="shrink-0 gap-1.5 px-3.5 text-meta font-medium"
+            loading={switchingToCloud}
+            disabled={switchingToCloud}
+            onClick={onSwitchToCloud}
+          >
+            <Cloud size={13} strokeWidth={2} aria-hidden="true" />
+            {switchingToCloud ? "正在切回云端…" : "本地电脑已离线 · 切回云端继续对话"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (!showRetry) {
     return (

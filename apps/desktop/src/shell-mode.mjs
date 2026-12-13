@@ -1,11 +1,11 @@
-export const SHELL_MODES = Object.freeze(['toolbar', 'downloads', 'offline'])
+export const SHELL_MODES = Object.freeze(['toolbar', 'downloads', 'settings', 'offline'])
 
 export function normalizeShellMode(value) {
   return SHELL_MODES.includes(value) ? value : 'toolbar'
 }
 
 export function isModalShellMode(value) {
-  return ['downloads', 'offline'].includes(normalizeShellMode(value))
+  return ['downloads', 'settings', 'offline'].includes(normalizeShellMode(value))
 }
 
 export function shouldShowProduct(value) {
@@ -28,6 +28,14 @@ export function canOpenDownloads(productState) {
   return !hasProductRecoveryState(productState)
 }
 
+export function canOpenSettings() {
+  return true
+}
+
 export function shellModeAfterDownloadsClose(productState) {
+  return hasProductRecoveryState(productState) ? 'offline' : 'toolbar'
+}
+
+export function shellModeAfterSettingsClose(productState) {
   return hasProductRecoveryState(productState) ? 'offline' : 'toolbar'
 }

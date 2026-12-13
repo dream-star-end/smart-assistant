@@ -12,6 +12,9 @@ export const HostToElectron = Object.freeze({
   WORKSPACE_UPDATED: 'workspace-updated',
   FALLBACK: 'fallback-cloud',
   READY: 'ready',
+  START_GATEWAY: 'start-gateway',
+  STOP_GATEWAY: 'stop-gateway',
+  GATEWAY_STATE: 'gateway-state',
 })
 
 export const ElectronToHost = Object.freeze({
@@ -24,6 +27,7 @@ export const ElectronToHost = Object.freeze({
   SET_WORKSPACE: 'set-workspace',
   APPROVAL_RESULT: 'approval-result',
   POWER_EVENT: 'power-event',
+  GATEWAY_EVENT: 'gateway-event',
 })
 
 export function isIpcRecord(value) {

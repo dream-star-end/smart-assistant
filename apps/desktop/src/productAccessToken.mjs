@@ -1,4 +1,5 @@
 import { secureRefreshTokenKey } from './profileRegistry.mjs'
+import { validateProfileOrigin } from './security-policy.mjs'
 
 /**
  * Product WebContentsView keeps the access JWT in renderer memory.
@@ -283,3 +284,101 @@ export async function exchangeNativeOAuthCode({
     user: body.user,
   }
 }
+
+/**
+ * Establish an embedded WebView HttpOnly cookie session (`oc_rt` + `oc_session`) from a
+ * completed Native PKCE exchange, without consuming or rotating the native DPAPI refresh token.
+ * Calls `POST ${origin}/api/auth/native/web-session` first; falls back to legacy
+ * `POST ${origin}/api/auth/session` only when the server returns 404.
+ */
+export async function establishNativeWebSession({
+  origin,
+  accessToken,
+  refreshToken,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const canonical = validateProfileOrigin(origin)
+  if (!canonical) return { ok: false, error: 'invalid-origin' }
+  if (typeof accessToken !== 'string' || accessToken.length === 0) {
+    return { ok: false, error: 'missing-access-token' }
+  }
+
+  const nativeHeaders = {
+    accept: 'application/json',
+    'x-openclaude-client-mode': 'native',
+    authorization: `Bearer ${accessToken}`,
+  }
+  if (typeof refreshToken === 'string' && refreshToken.length > 0) {
+    nativeHeaders['x-openclaude-refresh-token'] = refreshToken
+  }
+
+  const response = await fetchImpl(`${canonical}/api/auth/native/web-session`, {
+    method: 'POST',
+    headers: nativeHeaders,
+  })
+  if (response.ok) {
+    return { ok: true, endpoint: 'native-web-session', status: response.status }
+  }
+
+  if (response.status === 404) {
+    const legacy = await fetchImpl(`${canonical}/api/auth/session`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${accessToken}`,
+      },
+    })
+    return {
+      ok: legacy.ok === true,
+      endpoint: 'legacy-session',
+      status: legacy.status,
+    }
+  }
+
+  return { ok: false, endpoint: 'native-web-session', status: response.status }
+}
+
+/**
+ * Resolve a fresh product access token for the active profile (e.g. for runtime-manifest fetch
+ * or routing-mode sync). Prefers native refresh token renewal when a native session exists, and
+ * falls back to the product partition's HttpOnly cookie refresh.
+ */
+export async function resolveActiveProductAccessToken({
+  registry,
+  profileId = registry?.activeProfileId,
+  userId,
+  secureStore,
+  sessionFetch,
+  nativeFetch = globalThis.fetch,
+} = {}) {
+  const profile = resolveLiveProfile(registry, profileId)
+  if (!profile) return { ok: false, error: 'unknown-profile' }
+
+  if (secureStore && (typeof userId === 'string' || typeof userId === 'number') && String(userId).length > 0) {
+    const refreshed = await refreshNativeProductAccessToken({
+      registry,
+      profileId,
+      instanceUid: profile.instanceUid,
+      userId: String(userId),
+      secureStore,
+      fetchImpl: nativeFetch,
+    })
+    if (refreshed.ok) {
+      return { ...refreshed, channel: 'native' }
+    }
+  }
+
+  if (typeof sessionFetch === 'function') {
+    const cookieResult = await refreshProductAccessToken({
+      publicOrigin: profile.origin,
+      fetchImpl: sessionFetch,
+    })
+    if (cookieResult.ok) {
+      return { ...cookieResult, channel: 'cookie' }
+    }
+    return { ...cookieResult, channel: 'cookie' }
+  }
+
+  return { ok: false, error: 'no-token-channel' }
+}
+

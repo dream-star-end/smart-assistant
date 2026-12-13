@@ -9,6 +9,7 @@
  */
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { access, constants } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { JobLifecycleClass } from '@openclaude/protocol'
@@ -78,14 +79,83 @@ const LOGIN_SHELL_PATH_RESTORE_SCRIPT = [
  * sensitive token vars before exec, and `exec /bin/bash --noprofile --norc -c "$1" /bin/bash`
  * so PID/PGID, line numbers, heredocs, exit codes, and nested `bash -c` / `sh -c` stay intact.
  */
+async function findWindowsGitBashAsync(env: Record<string, string>): Promise<string | null> {
+  const explicit = env.CLAUDE_CODE_GIT_BASH_PATH?.trim() || env.OPENCLAUDE_GIT_BASH_PATH?.trim()
+  if (explicit) return explicit
+  const seen = new Set<string>()
+  const candidates: string[] = []
+  const add = (p: string | undefined) => {
+    if (!p) return
+    const trimmed = p.trim()
+    if (!trimmed) return
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    candidates.push(trimmed)
+  }
+  if (env.ProgramFiles?.trim()) {
+    add(join(env.ProgramFiles.trim(), 'Git', 'bin', 'bash.exe'))
+    add(join(env.ProgramFiles.trim(), 'Git', 'usr', 'bin', 'bash.exe'))
+  }
+  if (env['ProgramFiles(x86)']?.trim()) {
+    add(join(env['ProgramFiles(x86)'].trim(), 'Git', 'bin', 'bash.exe'))
+    add(join(env['ProgramFiles(x86)'].trim(), 'Git', 'usr', 'bin', 'bash.exe'))
+  }
+  if (env.LOCALAPPDATA?.trim()) {
+    add(join(env.LOCALAPPDATA.trim(), 'Programs', 'Git', 'bin', 'bash.exe'))
+    add(join(env.LOCALAPPDATA.trim(), 'Programs', 'Git', 'usr', 'bin', 'bash.exe'))
+  }
+  if (env.USERPROFILE?.trim()) {
+    add(join(env.USERPROFILE.trim(), 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'))
+  }
+  add('C:\\Program Files\\Git\\bin\\bash.exe')
+  add('C:\\Program Files\\Git\\usr\\bin\\bash.exe')
+  add('C:\\Program Files (x86)\\Git\\bin\\bash.exe')
+  const pathVal = env.PATH || env.Path || ''
+  for (const dir of pathVal.split(';')) {
+    const trimmedDir = dir.trim()
+    if (!trimmedDir || /\\system32(?:\\|$)/i.test(trimmedDir)) continue
+    add(join(trimmedDir, 'bash.exe'))
+  }
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, constants.F_OK)
+      return candidate
+    } catch (err) {
+      void err
+    }
+  }
+  return null
+}
+
 export function buildBrokerLoginShellSpec(
   command: string,
   scrubbedEnv: Record<string, string>,
+  opts?: { readonly platform?: NodeJS.Platform; readonly windowsBashPath?: string | null },
 ): { readonly argv: readonly string[]; readonly env: Record<string, string> } {
   const sanitizedEnv: Record<string, string> = {}
   for (const [key, value] of Object.entries(scrubbedEnv)) {
     if (SHELL_STRIPPED_ENV_KEYS.has(key)) continue
     sanitizedEnv[key] = value
+  }
+  const platform = opts?.platform ?? process.platform
+  if (platform === 'win32') {
+    const bashBin =
+      opts?.windowsBashPath?.trim() ||
+      sanitizedEnv.CLAUDE_CODE_GIT_BASH_PATH?.trim() ||
+      sanitizedEnv.OPENCLAUDE_GIT_BASH_PATH?.trim() ||
+      ''
+    if (bashBin) {
+      return {
+        argv: [bashBin, '--noprofile', '--norc', '-c', command],
+        env: sanitizedEnv,
+      }
+    }
+    const comspec = sanitizedEnv.ComSpec?.trim() || 'cmd.exe'
+    return {
+      argv: [comspec, '/d', '/s', '/c', command],
+      env: sanitizedEnv,
+    }
   }
   const initPath = sanitizedEnv.PATH?.trim()
   return {
@@ -398,7 +468,10 @@ export class BrokerBashJobManager {
     }
 
     const command = input.command ?? ''
-    const shellSpec = buildBrokerLoginShellSpec(command, scrubToolBrokerEnv(input.env))
+    const scrubbedEnv = scrubToolBrokerEnv(input.env)
+    const windowsBashPath =
+      process.platform === 'win32' ? await findWindowsGitBashAsync(scrubbedEnv) : null
+    const shellSpec = buildBrokerLoginShellSpec(command, scrubbedEnv, { windowsBashPath })
     let started: ExecEnvJobStartResult
     try {
       started = await this.registry.startJob({

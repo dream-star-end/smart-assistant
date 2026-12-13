@@ -6,7 +6,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
 import { resolveGuardMode, type GuardMode } from './agentEfficiencyGuard.js'
@@ -75,7 +75,11 @@ export async function resolveActiveEfficiencyBrokerHook(
   return await activeEfficiencyBrokerHookProvider(req)
 }
 
-function shellQuote(value: string): string {
+export function shellQuote(value: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
+    return `"${escaped}"`
+  }
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
@@ -110,7 +114,8 @@ export function resolveEfficiencyHookCommand(
 export function atomicWriteJsonFile(target: string, value: unknown, mode = 0o600): void {
   const dir = dirname(target)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const tmp = join(dir, `.${target.split('/').pop()}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  const baseName = basename(target.replace(/\\/g, '/')) || 'file'
+  const tmp = join(dir, `.${baseName}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
   try {
     writeFileSync(tmp, `${JSON.stringify(value)}\n`, { mode })
     renameSync(tmp, target)

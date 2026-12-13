@@ -45,6 +45,7 @@ function parseArtifact(raw, index) {
     sha256: raw.sha256.toLowerCase(),
     size: typeof raw.size === 'number' ? raw.size : undefined,
     version: typeof raw.version === 'string' ? raw.version : undefined,
+    entry: typeof raw.entry === 'string' && raw.entry.trim() ? raw.entry.trim() : undefined,
   }
 }
 

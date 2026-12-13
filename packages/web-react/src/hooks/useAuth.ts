@@ -20,6 +20,29 @@ export const SESSION_EXPIRED_MESSAGE = "登录已过期，请重新登录";
 /** 启动续期两轮都撞 REFRESH_RACE（本浏览器的 cookie 已被别处续期替换）时的一句话（OCV5-638）。 */
 export const SESSION_SUPERSEDED_MESSAGE = "登录状态已在其他页面更新，本页没能接上，请重新登录";
 
+/** 检测桌面壳 Native OAuth 接力标记 `native_login=1`（URL 零秘密，仅触发首屏静默续期）。 */
+export function hasNativeLoginParam(search?: string): boolean {
+  const raw =
+    typeof search === "string"
+      ? search
+      : typeof window !== "undefined"
+        ? window.location.search
+        : "";
+  return new URLSearchParams(raw).get("native_login") === "1";
+}
+
+/** 剥除地址栏中的 `native_login` 参数，保留其余 query 与 hash，保持地址栏干净。 */
+export function stripNativeLoginParam(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("native_login")) return false;
+  params.delete("native_login");
+  const nextSearch = params.toString();
+  const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+  window.history.replaceState(window.history.state, "", nextUrl);
+  return true;
+}
+
 function waitForRecovery(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -159,11 +182,17 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
   const [authRecoveryAvailable, setAuthRecoveryAvailable] = useState(false);
   const bootstrapMeFriction = useRef<{ id: string; attempts: number } | null>(null);
   // demo/重置链接跳过静默续期（重置场景用户就是要走 reset 流程，不劫持进工作区）。
-  // 从未登录过的浏览器（无 oc_auth_hint）也跳过：它没有 HttpOnly refresh cookie，
-  // boot 必发 /api/auth/refresh 只会得到 400（控制台红错）；直接落未登录态看首页。
-  const [booting, setBooting] = useState(!demo && !resetToken && hasAuthHint());
+  // 从未登录过的浏览器（无 oc_auth_hint）默认跳过，但桌面壳 Native OAuth 接力（?native_login=1）
+  // 已由主进程在隔离分区写入 oc_rt Cookie，需要立刻走一次静默续期并剥除地址栏参数。
+  const [nativeLoginBoot] = useState(() => !demo && !resetToken && hasNativeLoginParam());
+  const [booting, setBooting] = useState(
+    () => !demo && !resetToken && (hasAuthHint() || hasNativeLoginParam()),
+  );
   const bootingRef = useRef(booting);
   bootingRef.current = booting;
+  useEffect(() => {
+    if (nativeLoginBoot) stripNativeLoginParam();
+  }, [nativeLoginBoot]);
   // cohort lane 决策信号（P3 RFC D1）：undefined=决策进行中；{lane}=已拿到 auth 响应
   // （lane 为 string 或 null——字段缺失=后端未部署=向后兼容仍算已决策）。login/boot 成功时置，
   // clearAuth 复位。laneReady 由 useLaneGate 据此 + authed + 3s 兜底派生。

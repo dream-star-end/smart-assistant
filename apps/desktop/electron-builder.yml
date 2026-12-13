@@ -10,18 +10,24 @@ directories:
 
 files:
   - src/**/*
+  - dist/desktop-gateway/**
   - THIRD_PARTY_NOTICES.md
   - package.json
   - runtime-manifest.json
 
-# Host is spawned with Electron utilityProcess.fork (runAsNode fuse stays false).
-# Host + tunnel + gateway/CCB need real files, not asar. fake-ccb is a test fixture
-# and is not in files, so it never ships.
+# Host and embedded local Gateway are spawned with Electron utilityProcess.fork
+# (runAsNode fuse stays false). Host + tunnel + bundled gateway need real files,
+# not asar. fake-ccb is a test fixture and is not in files, so it never ships.
 asarUnpack:
   - src/host/**
   - src/hostSupervisor.mjs
   - src/tunnel/**
+  - dist/desktop-gateway/**
   - runtime-manifest.json
+
+extraResources:
+  - from: ../../packages/web-react/public/icons/icon-512.png
+    to: icon-512.png
 
 win:
   executableName: Clarvy
@@ -29,7 +35,7 @@ win:
     - target: nsis
       arch:
         - x64
-  icon: icon-512.png
+  icon: build/icon.ico
   artifactName: Clarvy-Setup-${version}-${arch}.${ext}
   forceCodeSigning: false
   verifyUpdateCodeSignature: true
@@ -42,6 +48,7 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: 从简
   deleteAppDataOnUninstall: false
+  include: build/installer.nsh
 
 mac:
   category: public.app-category.productivity

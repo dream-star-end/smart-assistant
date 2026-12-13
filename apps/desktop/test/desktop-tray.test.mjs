@@ -19,7 +19,7 @@ test('shouldHideInsteadOfClose only intercepts close when the persisted toggle i
   assert.equal(shouldHideInsteadOfClose({}), false)
 })
 
-test('resolveTrayIconCandidates prefers the existing packaged PNG then the executable', () => {
+test('resolveTrayIconCandidates includes packaged PNG, extraResources fallback, ico, and executable', () => {
   const moduleDir = '/repo/apps/desktop/src'
   const resourcesPath = '/repo/resources'
   const execPath = 'C:\\Clarvy\\Clarvy.exe'
@@ -32,6 +32,8 @@ test('resolveTrayIconCandidates prefers the existing packaged PNG then the execu
     [
       path.join(moduleDir, '../../../packages/web-react/public/icons/icon-512.png'),
       path.join(resourcesPath, 'icon-512.png'),
+      path.join(resourcesPath, 'extraResources', 'icon-512.png'),
+      path.join(moduleDir, '../build/icon.ico'),
       execPath,
     ],
   )
@@ -71,17 +73,23 @@ test('loadTrayIcon uses the packaged executable icon and never throws on empty c
   assert.deepEqual(empty, { empty: true })
 })
 
-test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, and quit', () => {
+test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicated settings entries, and quit', () => {
   const calls = []
   const hidden = buildTrayMenuTemplate({
     windowVisible: false,
     closeToTray: false,
+    autoLaunch: false,
     localModeEnabled: false,
     localMode: 'cloud',
     onShow: () => calls.push('show'),
     onHide: () => calls.push('hide'),
     onToggleCloseToTray: (value) => calls.push(['toggle', value]),
+    onToggleAutoLaunch: (value) => calls.push(['autoLaunch', value]),
     onToggleLocalMode: (value) => calls.push(['local', value]),
+    onOpenLocalSettings: () => calls.push('openLocalSettings'),
+    onOpenSettings: () => calls.push('openSettings'),
+    onCheckUpdates: () => calls.push('checkUpdates'),
+    onShowAbout: () => calls.push('showAbout'),
     onQuit: () => calls.push('quit'),
   })
   assert.equal(hidden[0].label, '显示主窗口')
@@ -94,22 +102,50 @@ test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, and quit
   assert.equal(hidden[3].type, 'checkbox')
   assert.equal(hidden[3].label, '本地模式:关')
   hidden[3].click({ checked: true })
+
+  const openLocal = hidden.find((item) => item.label === '本地模式与工作区设置…')
+  const openSettings = hidden.find((item) => item.label === '服务器与设置…')
+  const autoLaunch = hidden.find((item) => item.label === '开机自启')
+  const checkUpdates = hidden.find((item) => item.label === '检查更新')
+  const about = hidden.find((item) => item.label === '关于从简')
   const quit = hidden.find((item) => item.label === '退出')
+  assert.ok(openLocal && openSettings && autoLaunch && checkUpdates && about && quit)
+  assert.equal(autoLaunch.type, 'checkbox')
+  assert.equal(autoLaunch.checked, false)
+
+  openLocal.click()
+  openSettings.click()
+  autoLaunch.click({ checked: true })
+  checkUpdates.click()
+  about.click()
   quit.click()
-  assert.deepEqual(calls, ['show', ['toggle', true], ['local', true], 'quit'])
+
+  assert.deepEqual(calls, [
+    'show',
+    ['toggle', true],
+    ['local', true],
+    'openLocalSettings',
+    'openSettings',
+    ['autoLaunch', true],
+    'checkUpdates',
+    'showAbout',
+    'quit',
+  ])
 
   const visible = buildTrayMenuTemplate({
     windowVisible: true,
     closeToTray: true,
+    autoLaunch: true,
     onHide: () => calls.push('hide'),
   })
   assert.equal(visible[0].label, '隐藏主窗口')
   visible[0].click()
   assert.equal(visible[1].checked, true)
+  assert.equal(visible.find((item) => item.label === '开机自启')?.checked, true)
   assert.deepEqual(calls.at(-1), 'hide')
 })
 
-test('createDesktopTray rebuilds the menu, shows on click, and does not invent IPC', () => {
+test('createDesktopTray rebuilds the menu, shows on click, and forwards all callbacks', () => {
   const menus = []
   const handlers = new Map()
   class FakeTray {
@@ -133,16 +169,27 @@ test('createDesktopTray rebuilds the menu, shows on click, and does not invent I
     },
     icon: { id: 'icon' },
     tooltip: 'Clarvy',
-    getState: () => ({ windowVisible: false, closeToTray: false, localModeEnabled: false }),
+    getState: () => ({
+      windowVisible: false,
+      closeToTray: false,
+      autoLaunch: true,
+      localModeEnabled: false,
+    }),
     onShow: () => menus.push('shown'),
     onHide: () => {},
     onToggleCloseToTray: () => {},
+    onToggleAutoLaunch: () => {},
     onToggleLocalMode: () => {},
+    onOpenLocalSettings: () => {},
+    onOpenSettings: () => {},
+    onCheckUpdates: () => {},
+    onShowAbout: () => {},
     onQuit: () => {},
   })
   assert.equal(trayApi.tray.icon.id, 'icon')
   assert.ok(typeof trayApi.tray.tooltip === 'string')
   assert.equal(menus[0][0].label, '显示主窗口')
+  assert.equal(menus[0].find((item) => item.label === '开机自启')?.checked, true)
   handlers.get('click')()
   assert.equal(menus.includes('shown'), true)
 })

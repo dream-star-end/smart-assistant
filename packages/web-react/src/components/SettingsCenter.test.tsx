@@ -38,6 +38,13 @@ vi.mock("./settings/ApiAccessTab", () => ({
     return <div>API 接入页</div>;
   },
 }));
+const desktopDevicesProps = vi.hoisted(() => vi.fn());
+vi.mock("./settings/DesktopDevicesSection", () => ({
+  DesktopDevicesSection: (props: unknown) => {
+    desktopDevicesProps(props);
+    return <div data-testid="mock-desktop-devices">桌面设备与下载区</div>;
+  },
+}));
 const memoryWorkspaceProps = vi.hoisted(() => vi.fn());
 vi.mock("./manage/MemoryWorkspaceView", () => ({
   MemoryWorkspaceView: (props: unknown) => {
@@ -77,6 +84,7 @@ afterEach(() => {
   preferencesProps.mockClear();
   hotkeysProps.mockClear();
   apiAccessProps.mockClear();
+  desktopDevicesProps.mockClear();
   memoryWorkspaceProps.mockClear();
   window.matchMedia = originalMatchMedia;
 });
@@ -567,6 +575,17 @@ test("关于页:展示官方微信公众号关注卡片，二维码使用本地�
     "src",
     BRAND.wechatMp.qrSrc,
   );
+  expect(screen.getByTestId("mock-desktop-devices")).toBeInTheDocument();
+  expect(desktopDevicesProps).toHaveBeenCalledWith(expect.objectContaining({ auth }));
+});
+
+test("关于页:搜索「桌面」可定位关于分区与桌面客户端子项", () => {
+  stubMd(true);
+  render(<SettingsCenter {...base} />);
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "桌面" } });
+  expect(screen.getByRole("tab", { name: "关于" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /桌面客户端与设备管理/ })).toBeInTheDocument();
 });
 
 test("关于页:检查更新 → 服务端同构建号时提示已是最新,不出现刷新按钮", async () => {
