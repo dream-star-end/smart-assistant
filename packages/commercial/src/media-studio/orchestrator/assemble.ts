@@ -48,6 +48,7 @@ export function startStudioOrchestrator(input: {
     ...(input.grokMaxCost ? { maxCost: input.grokMaxCost } : {}),
   }
   const worker = new StudioWorker({
+    creative: studio.creative,
     qa,
     ...(input.grokResettle ? { grokResettle: input.grokResettle } : {}),
     pool: input.pool,
@@ -71,6 +72,7 @@ export function startStudioOrchestrator(input: {
     {
       pool: input.pool,
       providers: studio.providers,
+      creative: studio.creative,
       ...(studio.compose ? { compose: studio.compose } : {}),
       qa,
     },

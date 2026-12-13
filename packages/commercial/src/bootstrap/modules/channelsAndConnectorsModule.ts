@@ -112,6 +112,7 @@ export function createChannelsAndConnectorsModule(args: {
         v3Supervisor: ctx.v3Deps,
         resolvePromptPrivacySupport: ctx.resolvePromptPrivacySupport,
         prewarmContainer: containerHelpers.prewarmContainer,
+        preheatUserContainer: containerHelpers.preheatUserContainer,
         prepareWorkspaceContainer: containerHelpers.prepareWorkspaceContainer,
         ensureContainerReady: ctx.ensureContainerReady,
         bridgeSecret: authority.bridgeSecret,

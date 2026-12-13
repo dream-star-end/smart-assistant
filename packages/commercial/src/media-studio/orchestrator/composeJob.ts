@@ -105,6 +105,7 @@ export function buildComposeJob(input: {
   shots: JobShot[]
   lines: JobLine[]
   music: JobMusic | null
+  layers?: import('./creativeStudio.js').Layer[]
 }): ComposeJob {
   const shots = [...input.shots].sort((a, b) => a.ordinal - b.ordinal)
   if (shots.length === 0) throw new ComposeJobError('no shots to compose')
@@ -164,6 +165,26 @@ export function buildComposeJob(input: {
     }
   }
 
+  // New tracks mix independently of dialogue. Positions stay relative to the shot after reordering.
+  for (const [idx, l] of (input.layers ?? []).entries()) {
+    const bounds = span.get(l.shotId)
+    if (!bounds) continue
+    const start = round2(bounds.start + l.offsetSec)
+    if (start >= total) continue
+    if (l.kind === 'captions') {
+      for (const c of l.cues ?? []) {
+        const a = round2(start + c.startSec)
+        const b = round2(Math.min(total, start + c.endSec))
+        if (b > a) cues.push({ startSec: a, endSec: b, text: c.text })
+      }
+      continue
+    }
+    if (!l.sha || !EXT[l.mime]) throw new ComposeJobError('创作音轨不可用', l.shotId)
+    const file = `layer${idx}.${EXT[l.mime]}`
+    files[file] = l.sha
+    voice.push({ file, startSec: start, gainDb: l.gainDb })
+  }
+  cues.sort((a, b) => a.startSec - b.startSec)
   const { width, height } = canvasFor(input.aspect, input.variant.resolution)
   let subtitles: ComposeSpec['subtitles']
   let srt: string | null = null

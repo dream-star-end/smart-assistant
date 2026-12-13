@@ -1,3 +1,4 @@
+import './fixtures/isolatedGatewayHome.js'
 import { MinimalPrivacyRunner } from './fixtures/minimalPrivacyRunner.js'
 import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
 import { encodeUpstreamRetryHint, TURN_LEASE_RENEW_PATH, PLATFORM_PROMPT_SLOTS_PATH } from '@openclaude/protocol';

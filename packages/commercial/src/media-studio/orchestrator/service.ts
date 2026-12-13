@@ -1,3 +1,4 @@
+import { placeCreative, queueCreative } from './creativeStudio.js'
 // OCV5-591 A2-1a — user actions on the orchestrator: start a draft, approve a waiting plan, adopt a
 // take. Each is one transaction scoped to the caller's project; the project is advanced afterwards.
 
@@ -25,11 +26,25 @@ import { applyStudioFlow, queueStudioFlow } from './flowStudio.js'
 import { PAUSE_PROVIDER_CODES } from './providerFailure.js'
 
 export interface OrchestratorApi {
+  creative?(
+    uid: string,
+    projectId: string,
+    body: Record<string, unknown>,
+    place: boolean,
+  ): Promise<{ assetId: string }>
   start(userId: string, projectId: string): Promise<void>
   approve(userId: string, projectId: string): Promise<void>
   selectTake(userId: string, takeId: string): Promise<{ projectId: string }>
-  generateFlow(userId: string, projectId: string, body: Record<string, unknown>): Promise<{ assetId: string }>
-  applyFlow(userId: string, projectId: string, body: Record<string, unknown>): Promise<{ takeId: string }>
+  generateFlow(
+    userId: string,
+    projectId: string,
+    body: Record<string, unknown>,
+  ): Promise<{ assetId: string }>
+  applyFlow(
+    userId: string,
+    projectId: string,
+    body: Record<string, unknown>,
+  ): Promise<{ takeId: string }>
   /** Design or clone a voice with MiniMax (user decision 2026-10-23 13:03); runs as a studio task. */
   createVoice(
     userId: string,
@@ -156,7 +171,10 @@ export function makeOrchestratorApi(
         // note was written (INC-20261027-STUDIO-COMPOSE-FAILED-NO-RETRY).
         if (
           p.status !== 'awaiting_user' ||
-          (p.reason !== 'approve_plan' && p.reason !== 'budget' && p.reason !== 'compose_failed' && p.reason !== 'provider_failure')
+          (p.reason !== 'approve_plan' &&
+            p.reason !== 'budget' &&
+            p.reason !== 'compose_failed' &&
+            p.reason !== 'provider_failure')
         ) {
           throw new HttpError(409, 'STUDIO_BAD_TRANSITION', 'nothing to approve')
         }
@@ -185,7 +203,11 @@ export function makeOrchestratorApi(
         )
         await appendStudioEvent(c, projectId, 'project.approved', {
           message:
-            p.reason === 'provider_failure' ? '继续制作，已保留的结果会复用。' : p.reason === 'compose_failed' ? '重新合成成片（不收费）。' : '方案已确认，开始生成。',
+            p.reason === 'provider_failure'
+              ? '继续制作，已保留的结果会复用。'
+              : p.reason === 'compose_failed'
+                ? '重新合成成片（不收费）。'
+                : '方案已确认，开始生成。',
         })
       })
       kick(projectId)
@@ -458,6 +480,15 @@ export function makeOrchestratorApi(
       kick(projectId)
       return { projectId }
     },
+    async creative(uid, projectId, body, place) {
+      const result = await inTx(pool, (c) =>
+        place
+          ? placeCreative(c, deps, uid, projectId, body)
+          : queueCreative(c, deps, uid, projectId, body),
+      )
+      if (place) kick(projectId)
+      return result
+    },
     async generateFlow(userId, projectId, body) {
       // The durable generation queue is picked up by the normal worker, also in drafts.
       return inTx(pool, (c) => queueStudioFlow(c, deps, userId, projectId, body))
@@ -528,7 +559,11 @@ export function makeOrchestratorApi(
           throw new HttpError(503, 'DIRECTOR_UNPRICED', '导演模型暂时没法估价，稍后再试。')
         }
         if (held === 'budget') {
-          throw new HttpError(409, 'STUDIO_BUDGET_EXCEEDED', '预算不够让导演处理这条指令，请先调高预算。')
+          throw new HttpError(
+            409,
+            'STUDIO_BUDGET_EXCEEDED',
+            '预算不够让导演处理这条指令，请先调高预算。',
+          )
         }
         const annotationId = randomUUID()
         await c.query(
@@ -622,10 +657,10 @@ async function selectTakeLocked(c: PoolClient, userId: string, takeId: string): 
       [t.owner_id, takeId],
     )
   } else if (t.owner_kind === 'line') {
-    await c.query(
-      `UPDATE studio_lines SET active_take_id = $2, status = 'ready' WHERE id = $1`,
-      [t.owner_id, takeId],
-    )
+    await c.query(`UPDATE studio_lines SET active_take_id = $2, status = 'ready' WHERE id = $1`, [
+      t.owner_id,
+      takeId,
+    ])
   } else if (t.owner_kind === 'bible') {
     await c.query('UPDATE studio_assets SET blob_sha = $2, locked = TRUE WHERE id = $1', [
       t.owner_id,

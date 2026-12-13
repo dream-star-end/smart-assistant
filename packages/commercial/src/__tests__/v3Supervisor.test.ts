@@ -1454,11 +1454,26 @@ describe("provisionV3Container", () => {
         );
         const hc = captured.containersCreated[0]!.HostConfig!;
         assert.equal(hc.Memory, 0, "admin Memory=0 表示不限");
+        assert.equal(hc.MemoryReservation, undefined, "no reservation outside selfhost");
         assert.equal(hc.MemorySwap, 0, "admin MemorySwap=0 表示不限");
         assert.equal(hc.NanoCpus, undefined, "admin 不设 NanoCpus");
         assert.equal(hc.PidsLimit, 16384, "admin pids 仍有 V3_ADMIN_PIDS_LIMIT 高位兜底");
       }
 
+      {
+        const chatPool = new FakePool();
+        chatPool.setUserRole(905, "admin");
+        const { docker, captured } = makeDocker();
+        const deps = { docker, pool: chatPool as unknown as Pool, image: TEST_IMAGE, selfHostId: TEST_HOST,
+          protectLocalAdminChat: true, randomIp: () => "172.30.9.5", randomSecret: fixedSecret("a".repeat(64)) };
+        await provisionV3Container(deps, 905);
+        const hc = captured.containersCreated[0]!.HostConfig!;
+        assert.equal(hc.MemoryReservation, 1024 ** 3);
+        assert.equal(hc.Memory, 0);
+        assert.equal(hc.NanoCpus, undefined);
+        await provisionV3Container({ ...deps, randomIp: () => "172.30.9.6" }, 906);
+        assert.equal(captured.containersCreated[1]!.HostConfig!.MemoryReservation, undefined);
+      }
       // 4) 同 env 下普通用户仍受限额
       pool = new FakePool();
       pool.setUserRole(904, "user");

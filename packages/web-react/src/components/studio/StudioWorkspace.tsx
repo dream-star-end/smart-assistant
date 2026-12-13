@@ -375,7 +375,11 @@ export function StudioWorkspace(props: Props) {
                 type="button"
                 className="sw-flow"
                 aria-label="打开 Google Flow"
-                title="Google Flow · 图片与视频"
+                title={
+                  providers.creative
+                    ? 'Flow · 图片、视频、声音、字幕与超分'
+                    : 'Google Flow · 图片与视频'
+                }
                 onClick={() => openFlow()}
               >
                 <WandSparkles size={15} /> Flow
@@ -521,6 +525,7 @@ export function StudioWorkspace(props: Props) {
             onLocate={locate}
             onClose={closeDirector}
             focusSeq={focusSeq}
+            toolsEnabled={!!providers.creative}
             onFlow={flow.enabled ? openFlow : undefined}
             briefOpen={page === 'brief'}
             onBrief={() => setPage('brief')}

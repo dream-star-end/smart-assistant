@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { delegateInflightSurfaceAdvertised } from '../http/handlers.js'
+import { assistantModeEnabled, delegateInflightSurfaceAdvertised } from '../http/handlers.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const handlers = readFileSync(join(here, '../http/handlers.ts'), 'utf8')
@@ -27,5 +27,34 @@ describe('delegateInflightSurfaceAdvertised', () => {
 
   it('公开配置下发 feature_delegate_inflight', () => {
     assert.ok(handlers.includes('feature_delegate_inflight: delegateInflightSurfaceAdvertised()'))
+  })
+})
+
+describe('assistantModeEnabled', () => {
+  it('未设开关时个人版默认开、商业版默认关，显式 OC_ASSISTANT_MODE_ENABLED 覆盖', () => {
+    assert.equal(assistantModeEnabled({ isSelfhost: false, env: {} }), false)
+    assert.equal(assistantModeEnabled({ isSelfhost: true, env: {} }), true)
+    assert.equal(
+      assistantModeEnabled({ isSelfhost: true, env: { OC_ASSISTANT_MODE_ENABLED: '0' } }),
+      false,
+    )
+    assert.equal(
+      assistantModeEnabled({ isSelfhost: false, env: { OC_ASSISTANT_MODE_ENABLED: '1' } }),
+      true,
+    )
+    assert.equal(
+      assistantModeEnabled({ isSelfhost: false, env: { OC_ASSISTANT_MODE_ENABLED: 'true' } }),
+      true,
+    )
+    assert.equal(
+      assistantModeEnabled({ isSelfhost: true, env: { OC_ASSISTANT_MODE_ENABLED: 'false' } }),
+      false,
+    )
+  })
+
+  it('公开配置下发 feature_assistant_mode', () => {
+    assert.ok(
+      handlers.includes('feature_assistant_mode: assistantModeEnabled({ isSelfhost: deps.isSelfhostV5 })'),
+    )
   })
 })

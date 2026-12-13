@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { defaultCutoverInFlightTracker as tracker } from '../../../logging/cutoverInFlight.js'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import {
@@ -1405,4 +1406,102 @@ test('createRemoteBrainPoolAdapter.listMembers & listRemotePoolOverview project 
   assert.equal(profById.get('00000000-0000-4000-8000-000000000302')?.execution_ready, false)
   assert.equal(profById.get('00000000-0000-4000-8000-000000000303')?.execution_ready, false)
   assert.equal(profById.get('00000000-0000-4000-8000-000000000304')?.execution_ready, false)
+})
+
+test('drift tick stays visible until settled, blocks new probes under the cutover fence and resumes after rollback', async () => {
+  const db = createMockEpochDb({ initialProfileReady: true })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let calls = 0
+  const sched = startRemoteDriverDriftScheduler({
+    pool: db.pool,
+    initialDelayMs: 600_000,
+    suiteDigest: SUITE_DIGEST,
+    probeExecutor: async () => {
+      calls++
+      await gate
+      throw new Error('probe unavailable')
+    },
+  })
+  try {
+    const running = sched.runOnce()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, 1)
+    assert.equal(sched.runOnce(), running)
+    tracker.setFencing(true)
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 1)
+    release()
+    await running
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0)
+    await sched.runOnce()
+    assert.equal(calls, 1)
+    tracker.setFencing(false)
+    await sched.runOnce()
+    assert.equal(calls, 2)
+  } finally {
+    release()
+    await sched.stop()
+    tracker.reset()
+  }
+})
+
+test('drift fence prevents a second probe even when the first result would require confirmation', async () => {
+  const db = createMockEpochDb({ initialProfileReady: true })
+  let calls = 0
+  const sched = startRemoteDriverDriftScheduler({
+    pool: db.pool, initialDelayMs: 600_000, suiteDigest: SUITE_DIGEST,
+    probeExecutor: async () => {
+      calls++
+      tracker.setFencing(true)
+      return makeProbeResult(db, makeRealAntigravitySnapshot({ cliVersion: '1.5.19' }))
+    },
+  })
+  try {
+    await sched.runOnce()
+    assert.equal(calls, 1)
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0)
+    assert.equal(db.profile.execution_ready, true)
+  } finally {
+    await sched.stop()
+    tracker.reset()
+  }
+})
+
+test('cutover during policy read prevents claiming a long verification; an admitted claim stays visible until settled', async () => {
+  let reads = 0
+  let claims = 0
+  let observed = 0
+  const pool = {
+    async connect() {
+      return { query: async () => ({ rows: [] }), release() {} }
+    },
+    async query(sql: string) {
+      if (sql.includes('FROM system_settings')) {
+        if (++reads === 1) tracker.setFencing(true)
+      } else if (sql.includes('WITH candidate AS')) {
+        claims++
+        tracker.setFencing(true)
+        await new Promise(resolve => setImmediate(resolve))
+        observed = tracker.snapshot().nonSurvivableInFlight
+      }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+  const sched = startRemoteDriverDriftScheduler({
+    pool, initialDelayMs: 600_000, suiteDigest: SUITE_DIGEST,
+    executorDeps: {} as never,
+  })
+  try {
+    await sched.runOnce()
+    assert.equal(reads, 1)
+    assert.equal(claims, 0)
+    tracker.setFencing(false)
+    await sched.runOnce()
+    assert.equal(claims, 1)
+    assert.equal(observed, 1)
+    assert.equal(tracker.snapshot().nonSurvivableInFlight, 0)
+  } finally {
+    await sched.stop()
+    tracker.reset()
+  }
 })

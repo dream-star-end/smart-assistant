@@ -27,6 +27,7 @@ import {
   parseVariant,
   variantKey,
 } from './composeJob.js'
+import { type Layer, loadLayers } from './creativeStudio.js'
 import type { ExecuteDeps } from './execute.js'
 import { withLease } from './lease.js'
 
@@ -65,6 +66,7 @@ export interface ComposeInputs {
   shots: JobShot[]
   lines: JobLine[]
   music: JobMusic | null
+  layers?: Layer[]
   /** Shots without a finished video (compose cannot start). */
   missing: string[]
   /** Fingerprint of everything the cut is made of, for this export format (plan §3.7a). */
@@ -163,6 +165,7 @@ export async function loadComposeInputs(
       audioMime: l.mime ?? 'audio/mpeg',
       audioSec: l.audio_ms ? l.audio_ms / 1000 : null,
     }))
+  const layers = await loadLayers(db, projectId, project.user_id, project.settings?.creativeLayers)
   const inputsKey = createHash('sha256')
     .update(
       JSON.stringify({
@@ -172,6 +175,7 @@ export async function loadComposeInputs(
         edit: music ? edit : null,
         aspect: project.aspect,
         variant: variantKey(variant),
+        ...(layers.length ? { layers } : {}),
       }),
     )
     .digest('hex')
@@ -182,6 +186,7 @@ export async function loadComposeInputs(
     shots: jobShots,
     lines: jobLines,
     music,
+    ...(layers.length ? { layers } : {}),
     missing,
     inputsKey,
   }
@@ -261,6 +266,7 @@ export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<v
       shots: inputs.shots,
       lines: inputs.lines,
       music: inputs.music,
+      layers: inputs.layers,
     })
   } catch (err) {
     if (!(err instanceof ComposeJobError)) throw err

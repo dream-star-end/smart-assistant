@@ -600,6 +600,16 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
     riskTier: 'T0',
   }),
   l1BoolSpec({
+    id: 'assistant_mode_enabled',
+    envKey: 'OC_ASSISTANT_MODE_ENABLED',
+    domain: 'Web/Features',
+    owner: 'commercial-http',
+    description:
+      'Expose minimal Personal Assistant mode entry in the web chat header (unset = selfhost on, commercial off)',
+    defaultValue: false,
+    riskTier: 'T0',
+  }),
+  l1BoolSpec({
     id: 'service_restart_auto_continue',
     envKey: 'OC_SERVICE_RESTART_AUTO_CONTINUE',
     domain: 'Infra/Boot',

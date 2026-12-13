@@ -1,3 +1,4 @@
+import { type CueLayer, placedLayers } from './creative'
 // OCV5-593 pure view-model helpers over the aggregate project view: per-shot state, the timeline
 // layout and human-readable activity. No React, no IO — unit tested on their own.
 
@@ -137,6 +138,7 @@ export interface TimelineClip {
 }
 
 export interface TimelineModel {
+  layers?: CueLayer[]
   total: number
   clips: TimelineClip[]
   /**
@@ -234,7 +236,8 @@ export function timeline(view: StudioProjectView): TimelineModel {
     (typeof chosenId === 'string' ? finished.find((x) => x.id === chosenId) : undefined) ??
     [...finished].sort((a, b) => b.version - a.version)[0] ??
     null
-  return { total: t, clips, lines, music }
+  const layers = placedLayers(view, clips, t)
+  return { total: t, clips, lines, music, ...(layers.length ? { layers } : {}) }
 }
 
 export function rulerTicks(total: number): number[] {

@@ -75,6 +75,7 @@ interface PictureProps {
   auth: AuthSession
   take: StudioTake | null
   clip: TimelineClip
+  layers?: TimelineModel['layers']
   cue?: Cue
   music: StudioTake | null
   edit: MusicEdit
@@ -154,7 +155,19 @@ export function StudioCutPlayer(props: PictureProps) {
   const span = outPoint - inPoint
   const fadeIn = Math.min(edit.fadeInSec ?? EDIT_DEFAULTS.fadeInSec, span / 2)
   const fadeOut = Math.min(edit.fadeOutSec ?? EDIT_DEFAULTS.fadeOutSec, span / 2)
-  const duck = cue?.take?.blobSha ? (edit.duckDb ?? EDIT_DEFAULTS.duckDb) : 0
+  const activeLayers = props.layers?.filter((l) => l.start <= time && time < l.end) ?? []
+  const caption = activeLayers
+    .flatMap(
+      (l) =>
+        l.asset.meta.cues
+          ?.filter((c) => c.startSec <= time - l.start && time - l.start < c.endSec)
+          .map((c) => c.text) ?? [],
+    )
+    .join(' · ')
+  const duck =
+    cue?.take?.blobSha || activeLayers.some((l) => l.take?.blobSha)
+      ? (edit.duckDb ?? EDIT_DEFAULTS.duckDb)
+      : 0
   const gain = 10 ** (((edit.gainDb ?? EDIT_DEFAULTS.gainDb) - duck) / 20)
   const volume =
     gain * Math.min(1, fadeIn ? elapsed / fadeIn : 1, fadeOut ? (outPoint - time) / fadeOut : 1)
@@ -200,7 +213,26 @@ export function StudioCutPlayer(props: PictureProps) {
                 : '正在加载画面…'}
         </span>
       ) : null}
-      {cue && <span className="sw-cut-subtitle">{cue.line.text}</span>}
+      {(cue || caption) && (
+        <span className="sw-cut-subtitle">
+          {[cue?.line.text, caption].filter(Boolean).join(' · ')}
+        </span>
+      )}
+      {!muted &&
+        activeLayers.map(
+          (l) =>
+            l.take?.blobSha && (
+              <Sound
+                key={l.assetId}
+                auth={auth}
+                label={l.name}
+                take={l.take}
+                at={time - l.start}
+                volume={10 ** (l.gainDb / 20)}
+                running={running}
+              />
+            ),
+        )}
       <output className="sw-cut-sound">
         {!muted && cue?.take?.blobSha && (
           <Sound

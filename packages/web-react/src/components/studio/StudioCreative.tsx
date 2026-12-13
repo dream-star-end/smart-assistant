@@ -1,0 +1,575 @@
+import { useEffect, useRef, useState } from 'react'
+import { useBlobUrl } from '../../hooks/useBlobUrl'
+import { UPLOAD_AUDIO_TYPES, studioApi, studioErrorText } from '../../lib/studio/api'
+import {
+  type CreativeAsset,
+  type Job,
+  type Tool,
+  creativeSrt,
+  creativeTake,
+  fees,
+  isCreative,
+  placements,
+  tools,
+} from '../../lib/studio/creative'
+import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
+import type { AuthSession } from '../../lib/types'
+import { newRequestId } from './StudioFlowComposer'
+import './StudioCreative.css'
+
+type Props = {
+  auth: AuthSession
+  view: StudioProjectView
+  selected: string[]
+  cap: NonNullable<ProvidersView['creative']>
+  onRefresh: () => void
+  onLocate: (id: string) => void
+}
+const voices = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr']
+const edge = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural']
+const ambience = { rain: '雨声', wind: '风声', sea: '海浪', impact: '撞击', chime: '提示音' }
+function Target({
+  view,
+  value,
+  onChange,
+}: { view: StudioProjectView; value: string; onChange: (id: string) => void }) {
+  return (
+    <label>
+      关联镜头
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">仅保存素材</option>
+        {view.shots.map((s) => (
+          <option key={s.id} value={s.id}>
+            镜头 {s.ordinal + 1} · {String(s.spec.title ?? '')}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+function Result({ item, props }: { item: CreativeAsset; props: Props }) {
+  const { auth, view, selected, onRefresh, onLocate } = props
+  const t = creativeTake(view, item.id)
+  const url = useBlobUrl(auth, item.blobSha)
+  const j = item.meta.job
+  const k = j.kind
+  const placed = placements(view).find((p) => p.assetId === item.id)
+  const [shot, setShot] = useState(
+    placed?.shotId ?? j.shotId ?? (selected.length === 1 ? selected[0]! : ''),
+  )
+  const [gain, setGain] = useState(placed?.gainDb ?? 0)
+  const [offset, setOffset] = useState(placed?.offsetSec ?? 0)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const layer = k !== 'music' && k !== 'upscale'
+  const liveShot = view.shots.find((s) => s.id === shot)
+  const srt = creativeSrt(item)
+  const apply = async (remove = false) => {
+    if (busy) return
+    const epoch = auth.snapshot().epoch
+    setBusy(true)
+    setError('')
+    try {
+      await studioApi.placeMedia(auth, view.project.id, {
+        assetId: item.id,
+        shotId: remove || k === 'music' ? undefined : shot,
+        offsetSec: offset,
+        gainDb: gain,
+        remove,
+      })
+      if (auth.snapshot().epoch !== epoch) return
+      onRefresh()
+      if (!remove && shot && k !== 'music') onLocate(shot)
+    } catch (e) {
+      if (auth.snapshot().epoch === epoch) setError(studioErrorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const ok = t?.status === 'succeeded'
+  return (
+    <article className="smx-card" aria-label={item.name}>
+      <div className="flex items-center justify-between gap-2">
+        <strong>{tools[k]}</strong>
+        <small>
+          {placed
+            ? '已上轨'
+            : ok
+              ? '已完成'
+              : t?.status === 'failed'
+                ? '未完成，请先核对外部用量'
+                : t?.status === 'canceled'
+                  ? '已取消'
+                  : t?.status === 'running'
+                    ? '生成中'
+                    : '排队中'}
+        </small>
+      </div>
+      <div>{item.name}</div>
+      {ok && (
+        <>
+          {url &&
+            (k === 'upscale' ? (
+              // biome-ignore lint/a11y/useMediaCaption: raw preview of a user-provided clip
+              <video src={url} controls playsInline preload="none" />
+            ) : (
+              // biome-ignore lint/a11y/useMediaCaption: generated audio is previewed alongside the script
+              <audio src={url} controls preload="none" />
+            ))}
+          {srt && (
+            <details>
+              <summary>查看字幕</summary>
+              <pre>{srt}</pre>
+            </details>
+          )}
+          {url && (
+            <a href={url} download={item.name}>
+              下载原文件 · {((item.meta.durationMs ?? 0) / 1000).toFixed(1)} 秒
+            </a>
+          )}
+          {srt && (
+            <a
+              href={`data:text/plain;charset=utf-8,${encodeURIComponent(srt)}`}
+              download="captions.srt"
+            >
+              下载 SRT 字幕
+            </a>
+          )}
+          {k !== 'music' && <Target view={view} value={liveShot ? shot : ''} onChange={setShot} />}
+          {layer && liveShot && (
+            <div className="flex gap-3">
+              <label>
+                起点（镜头内秒数）
+                <input
+                  type="number"
+                  step=".1"
+                  min="0"
+                  max="60"
+                  value={offset}
+                  onChange={(e) => setOffset(Number(e.target.value))}
+                />
+              </label>
+              {k !== 'captions' && (
+                <label>
+                  音量 · {gain} dB
+                  <input
+                    type="range"
+                    min="-30"
+                    max="0"
+                    value={gain}
+                    onChange={(e) => setGain(Number(e.target.value))}
+                  />
+                </label>
+              )}
+            </div>
+          )}
+          {layer && liveShot && <small>可跨镜头播放，超出全片的部分会截短。</small>}
+          <div className="flex gap-2 flex-wrap">
+            <button
+              type="button"
+              className="st-btn st-btn-primary"
+              disabled={
+                busy ||
+                (!liveShot && k !== 'music') ||
+                !['running', 'paused', 'awaiting_user', 'done'].includes(view.project.status)
+              }
+              onClick={() => void apply()}
+            >
+              {k === 'music'
+                ? '采用为全片配乐'
+                : k === 'upscale'
+                  ? '采用为镜头视频'
+                  : placed
+                    ? '更新轨道'
+                    : '添加到时间轴'}
+            </button>
+            {placed && (
+              <button
+                type="button"
+                className="st-btn"
+                disabled={busy}
+                onClick={() => void apply(true)}
+              >
+                移出时间轴
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </article>
+  )
+}
+export function StudioCreative(
+  props: Props & { seed?: { seq: number; prompt: string; history?: boolean } },
+) {
+  const { auth, view, cap, selected, onRefresh, seed } = props
+  const [kind, setKind] = useState<Tool>('voice')
+  const [text, setText] = useState('')
+  const [style, setStyle] = useState('')
+  const [voice, setVoice] = useState('Kore')
+  const [voice2, setVoice2] = useState('Puck')
+  const [edgeVoice, setEdge] = useState(edge[0]!)
+  const [sound, setSound] = useState('rain')
+  const [seconds, setSeconds] = useState(5)
+  const [scale, setScale] = useState('1080p')
+  const [sourceId, setSource] = useState('')
+  const [lyrics, setLyrics] = useState('')
+  const [instrumental, setInst] = useState(true)
+  const [bpm, setBpm] = useState('')
+  const [shot, setShot] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [recent, setRecent] = useState('')
+  const [history, setHistory] = useState(false)
+  const retry = useRef<{ key: string; id: string } | null>(null)
+  const selectedId = selected.length === 1 ? selected[0]! : ''
+  useEffect(() => {
+    setShot(selectedId)
+  }, [selectedId])
+  useEffect(() => {
+    if (seed) {
+      if (!seed.history) setText(seed.prompt)
+      setHistory(!!seed.history)
+    }
+  }, [seed])
+  const results = view.assets.filter(isCreative).reverse()
+  const video = kind === 'upscale'
+  const src = video || kind === 'captions'
+  const fx = kind === 'sfx' || kind === 'ambient'
+  const sources = video
+    ? view.takes
+        .filter(
+          (t) =>
+            t.status === 'succeeded' &&
+            t.provider === 'flow-video' &&
+            t.blobSha &&
+            t.ownerKind !== 'final',
+        )
+        .map((t) => ({
+          id: t.id,
+          label:
+            view.assets.find((a) => a.id === t.ownerId)?.name ??
+            `镜头 ${(view.shots.find((s) => s.id === t.ownerId)?.ordinal ?? 0) + 1} · v${t.version}`,
+        }))
+    : [
+        ...view.assets
+          .filter(
+            (a) =>
+              a.blobSha &&
+              a.kind !== 'voice' &&
+              ['audio/wav', 'audio/mpeg'].includes(String(a.meta?.mime)),
+          )
+          .map((a) => ({ id: a.id, label: a.name })),
+        ...view.takes
+          .filter(
+            (t) => t.blobSha && t.status === 'succeeded' && ['line', 'music'].includes(t.ownerKind),
+          )
+          .map((t) => ({
+            id: t.id,
+            label: `${t.ownerKind === 'music' ? '配乐' : (view.lines.find((l) => l.id === t.ownerId)?.text ?? '台词')} · v${t.version}`,
+          })),
+      ]
+  const blocked =
+    kind === 'sfx'
+      ? !cap.sfx
+      : video
+        ? !cap.upscale
+        : kind === 'edge'
+          ? !cap.edge
+          : kind === 'ambient'
+            ? false
+            : !cap.engine
+  const badDialogue =
+    kind === 'dialogue' && (voice === voice2 || !/^A:/m.test(text) || !/^B:/m.test(text))
+  const disabled =
+    (kind === 'music' &&
+      !!bpm &&
+      (!Number.isInteger(Number(bpm)) || Number(bpm) < 40 || Number(bpm) > 220)) ||
+    (kind === 'sfx' && text.trim().length > 400) ||
+    blocked ||
+    busy ||
+    badDialogue ||
+    (src ? !sources.some((s) => s.id === sourceId) : kind !== 'ambient' && !text.trim()) ||
+    ['failed', 'paused', 'canceled', 'composing'].includes(view.project.status)
+  const upload = async (file: File) => {
+    const epoch = auth.snapshot().epoch
+    setError('')
+    setBusy(true)
+    try {
+      const asset = await studioApi.uploadAsset(auth, view.project.id, file, UPLOAD_AUDIO_TYPES)
+      if (auth.snapshot().epoch === epoch) {
+        setSource(asset.id)
+        onRefresh()
+      }
+    } catch (e) {
+      setError(studioErrorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const create = async () => {
+    if (disabled) return
+    const job: Job = { kind, shotId: shot || undefined }
+    if (src) {
+      job.sourceId = sourceId
+      if (video) job.scale = scale
+    } else if (kind === 'ambient') {
+      job.sound = sound
+      job.seconds = seconds
+    } else {
+      job.prompt = text.trim()
+      if (kind === 'music') {
+        job.instrumental = instrumental
+        if (!instrumental && lyrics.trim()) job.lyrics = lyrics.trim()
+        if (bpm) job.bpm = Number(bpm)
+      }
+      if (kind === 'edge') job.voice = edgeVoice
+      if (kind === 'voice' || kind === 'dialogue') {
+        job.voice = voice
+        job.style = style.trim() || undefined
+        if (kind === 'dialogue') job.voice2 = voice2
+      }
+      if (kind === 'sfx') job.seconds = seconds
+    }
+    const key = JSON.stringify(job)
+    const epoch = auth.snapshot().epoch
+    if (retry.current?.key !== key) retry.current = { key, id: newRequestId() }
+    setError('')
+    setBusy(true)
+    try {
+      const result = await studioApi.createMedia(auth, view.project.id, job, retry.current.id)
+      if (auth.snapshot().epoch !== epoch) return
+      retry.current = null
+      setHistory(true)
+      setRecent(result.assetId)
+      onRefresh()
+    } catch (e) {
+      setError(studioErrorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="smx">
+      <div className="flex items-center justify-between">
+        <strong>{history ? '创作记录' : '声音、字幕与超分'}</strong>
+        <button className="st-btn st-btn-sm" type="button" onClick={() => setHistory(!history)}>
+          {history ? '＋ 新建创作' : `查看记录 · ${results.length}`}
+        </button>
+      </div>
+      {history ? (
+        <>
+          {!results.length && <p>生成结果会保存在项目里，采用前不改变原片。</p>}
+          {recent && !results.some((a) => a.id === recent) && (
+            <output>已提交，正在同步项目…</output>
+          )}
+          {results.map((item) => (
+            <Result key={item.id} item={item} props={props} />
+          ))}
+        </>
+      ) : (
+        <fieldset disabled={busy}>
+          <div className="sfc-mode-grid">
+            {(Object.keys(tools) as Tool[]).map((k) => (
+              <button
+                className="sfc-pill sfc-mode-btn"
+                key={k}
+                type="button"
+                aria-pressed={kind === k}
+                onClick={() => {
+                  setKind(k)
+                  setError('')
+                  setSource('')
+                }}
+              >
+                {tools[k]}
+              </button>
+            ))}
+          </div>
+          {blocked && (
+            <output>
+              {kind === 'sfx'
+                ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
+                : '服务未连接，请刷新服务后再试。'}
+            </output>
+          )}
+          {src && (
+            <>
+              <label>
+                {video ? '选择 Flow 原视频' : '选择待转写音频'}
+                <select value={sourceId} onChange={(e) => setSource(e.target.value)}>
+                  <option value="">{sources.length ? '请选择项目素材' : '暂无可用素材'}</option>
+                  {sources.map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {video ? (
+                <label>
+                  目标清晰度
+                  <select value={scale} onChange={(e) => setScale(e.target.value)}>
+                    <option value="1080p">1080p · 增强</option>
+                    <option value="4k">4K · Ultra · 消耗积分</option>
+                  </select>
+                </label>
+              ) : (
+                <label>
+                  或上传录音 · MP3 / WAV，最多 25 MB
+                  <input
+                    type="file"
+                    accept="audio/mpeg,audio/wav"
+                    onChange={(e) => {
+                      const f = e.currentTarget.files?.[0]
+                      e.currentTarget.value = ''
+                      if (f) void upload(f)
+                    }}
+                  />
+                </label>
+              )}
+            </>
+          )}
+          {!src && kind !== 'ambient' && (
+            <label>
+              {kind === 'music'
+                ? '曲风、乐器与情绪'
+                : kind === 'sfx'
+                  ? '音效描述'
+                  : kind === 'dialogue'
+                    ? '对白脚本 · 每行以 A: 或 B: 开头'
+                    : '朗读文本'}
+              <textarea
+                value={text}
+                rows={4}
+                maxLength={kind === 'sfx' ? 400 : 2000}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={
+                  kind === 'dialogue'
+                    ? 'A: 你听到了吗？\nB: 雨停了。'
+                    : kind === 'music'
+                      ? '极简钢琴，远处有潮汐声，节奏舒缓'
+                      : '写下要创作的内容…'
+                }
+              />
+            </label>
+          )}
+          {(kind === 'voice' || kind === 'dialogue' || kind === 'edge') && (
+            <>
+              <div className="flex gap-2">
+                <label>
+                  {kind === 'dialogue' ? '角色 A' : '音色'}
+                  <select
+                    value={kind === 'edge' ? edgeVoice : voice}
+                    onChange={(e) => (kind === 'edge' ? setEdge : setVoice)(e.target.value)}
+                  >
+                    {(kind === 'edge' ? edge : voices).map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </label>
+                {kind === 'dialogue' && (
+                  <label>
+                    角色 B
+                    <select value={voice2} onChange={(e) => setVoice2(e.target.value)}>
+                      {voices.map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+              {kind !== 'edge' && (
+                <label>
+                  语气（可选）
+                  <input
+                    value={style}
+                    maxLength={120}
+                    placeholder="温暖沉静，句尾略停顿"
+                    onChange={(e) => setStyle(e.target.value)}
+                  />
+                </label>
+              )}
+              {badDialogue && <small>请使用不同音色，并给 A 和 B 都写上台词。</small>}
+            </>
+          )}
+          {kind === 'music' && (
+            <>
+              <label>
+                形式
+                <select
+                  value={instrumental ? 'pure' : 'song'}
+                  onChange={(e) => setInst(e.target.value === 'pure')}
+                >
+                  <option value="pure">纯音乐</option>
+                  <option value="song">带人声歌曲</option>
+                </select>
+              </label>
+              {!instrumental && (
+                <label>
+                  歌词（可选）
+                  <textarea
+                    rows={4}
+                    maxLength={2000}
+                    value={lyrics}
+                    onChange={(e) => setLyrics(e.target.value)}
+                  />
+                </label>
+              )}
+              <label>
+                速度 BPM（可选）
+                <input
+                  type="number"
+                  min="40"
+                  max="220"
+                  value={bpm}
+                  onChange={(e) => setBpm(e.target.value)}
+                />
+              </label>
+            </>
+          )}
+          {kind === 'ambient' && (
+            <label>
+              声音
+              <select value={sound} onChange={(e) => setSound(e.target.value)}>
+                {Object.entries(ambience).map(([k, n]) => (
+                  <option key={k} value={k}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {fx && (
+            <label>
+              时长 · {seconds} 秒
+              <input
+                type="range"
+                min="1"
+                max="15"
+                value={seconds}
+                onChange={(e) => setSeconds(Number(e.target.value))}
+              />
+            </label>
+          )}
+          <Target view={view} value={shot} onChange={setShot} />
+          <div className="sfc-footer">
+            <small>{fees[kind]}。结果先保存到项目，采用后才进入时间轴。</small>
+            {error && <span role="alert">{error}</span>}
+            <button
+              className="sfc-submit"
+              type="button"
+              disabled={disabled}
+              onClick={() => void create()}
+            >
+              {busy
+                ? '处理中…'
+                : `确认${video ? '超分' : kind === 'captions' ? '转写' : '生成'} · ${tools[kind]}`}
+            </button>
+          </div>
+        </fieldset>
+      )}
+    </div>
+  )
+}

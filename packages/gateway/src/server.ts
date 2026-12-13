@@ -2,7 +2,13 @@ import { assistantPromptProjector } from './assistant/promptProjector.js'
 import { buildAssistantRoutesIo, loadDecisionRouter, registerAssistantTerminalHook } from './assistant/runtime.js'
 import { registerAssistantPromptProjector } from './promptSlots.js'
 import { ASSISTANT_DEFAULT_MODEL_MAP, withUserError } from '@openclaude/protocol'
-import { activeSystemHelpAttemptContextFile, getSystemHelpRelay, installSystemHelpRelay } from './systemHelpRelay.js'
+import {
+  activeSystemHelpAttemptBinding,
+  activeSystemHelpAttemptContextFile,
+  getSystemHelpRelay,
+  installSystemHelpRelay,
+  type GatewayPortAuthority,
+} from './systemHelpRelay.js'
 import { resolveGatewayListen } from './gatewayBind.js'
 import { handleSystemHelpLocal } from './systemHelpHttp.js'
 import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
@@ -346,6 +352,10 @@ export class Gateway {
   private _promptQueueCoordinator: PromptQueueCoordinator | null = null
   private _remoteSwarmRuntime: RemoteSwarmRuntime | null = null
   private _toolBrokerRuntime: GatewayToolBrokerRuntime | null = null
+  private _gatewayPortGeneration = 0
+  private _lastObservedGatewayPort: number | undefined = undefined
+  private _hasObservedGatewayPortBind = false
+  private _observedHttpServers = new WeakSet<object>()
   private _promptQueueLifecycleByFrame = new WeakMap<object, PromptQueueTurnLifecycle>()
   private _promptQueueExecutionFenceByFrame = new WeakMap<object, PromptQueueExecutionFence>()
   private _promptQueueClientSessions = new WeakMap<WebSocket, Set<string>>()
@@ -553,10 +563,61 @@ export class Gateway {
   private _isToolBrokerEnabled(): boolean {
     return isGatewayToolBrokerSelfhostEnabled(this.deps.toolBrokerSelfhostEnabled)
   }
+  private _readLiveHttpListeningPort(): number | undefined {
+    const server = this.httpServer
+    if (!server) return undefined
+    if ('listening' in server && server.listening === false) return undefined
+    let addr: ReturnType<typeof server.address>
+    try {
+      addr = server.address()
+    } catch (err) {
+      void err
+      return undefined
+    }
+    if (
+      addr &&
+      typeof addr === 'object' &&
+      typeof addr.port === 'number' &&
+      Number.isInteger(addr.port) &&
+      addr.port >= 1 &&
+      addr.port <= 65535
+    ) {
+      return addr.port
+    }
+    return undefined
+  }
+  private _attachHttpServerPortListeners(): void {
+    const server = this.httpServer
+    if (!server || this._observedHttpServers.has(server)) return
+    this._observedHttpServers.add(server)
+    if (typeof server.on === 'function') {
+      server.on('listening', () => {
+        this._resolveToolBrokerGatewayPortAuthority()
+      })
+      server.on('close', () => {
+        this._resolveToolBrokerGatewayPortAuthority()
+      })
+    }
+  }
+  private _resolveToolBrokerGatewayPortAuthority(): GatewayPortAuthority {
+    this._attachHttpServerPortListeners()
+    const livePort = this._readLiveHttpListeningPort()
+    if (livePort !== this._lastObservedGatewayPort) {
+      const wasBoundBefore = this._hasObservedGatewayPortBind
+      this._lastObservedGatewayPort = livePort
+      this._gatewayPortGeneration += 1
+      if (livePort !== undefined) this._hasObservedGatewayPortBind = true
+      if (wasBoundBefore) {
+        this._toolBrokerRuntime?.handleGatewayPortRebound?.(livePort, this._gatewayPortGeneration)
+      }
+    }
+    return livePort !== undefined
+      ? { ready: true, port: livePort, generation: this._gatewayPortGeneration }
+      : { ready: false, port: undefined, generation: this._gatewayPortGeneration }
+  }
   private _resolveToolBrokerGatewayPort(): number | undefined {
-    const addr = this.httpServer?.address()
-    if (addr && typeof addr === 'object' && typeof addr.port === 'number') return addr.port
-    return resolveGatewayListen(this.deps.config.gateway.bind, this.deps.config.gateway.port).port
+    const authority = this._resolveToolBrokerGatewayPortAuthority()
+    return authority.ready ? authority.port : undefined
   }
   private _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
     const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
@@ -565,6 +626,8 @@ export class Gateway {
       defaultMainModel: this.deps.config.defaults.model,
       approvalBridge: this._toolBrokerApprovalBridge(),
       resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
+      resolveGatewayPortAuthority: () => this._resolveToolBrokerGatewayPortAuthority(),
+      resolveSystemHelpAttempt: (sessionKey) => activeSystemHelpAttemptBinding(this.sessions, sessionKey),
       resolveSystemHelpContextFile: (sessionKey) => activeSystemHelpAttemptContextFile(this.sessions, sessionKey),
       ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
       registerAntigravityHook: true,
@@ -605,6 +668,7 @@ export class Gateway {
     if (this._isToolBrokerEnabled()) this._ensureToolBrokerRuntime()
     await reconcileGatewayRemoteSwarmOnBoot({ agentsConfig: this.deps.agentsConfig, log: this.log })
     await startImpl.call(this as unknown as GatewayLifecycleHost)
+    this._resolveToolBrokerGatewayPortAuthority()
     this._prewarmStandbyCc5ToolHostIfContainer()
   }
   private _prewarmStandbyCc5ToolHostIfContainer(): void {

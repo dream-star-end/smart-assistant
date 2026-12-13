@@ -81,7 +81,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
   }] : []
   await buildHarnessPage({ harness: 'studio-step-follow-harness.tsx', assetDir: dir, plugins })
   assert.equal(swapped, redRef ? 1 : 0, 'the negative control replaces exactly the original shell')
-  for (const sheet of ['studio','StudioWorkspace','StudioDirector','StudioCut','StudioCanvas','StudioFlow','StudioFlowComposer','StudioFlowLibrary','StudioFlowSources']) {
+  for (const sheet of ['studio','StudioWorkspace','StudioDirector','StudioCut','StudioCanvas','StudioFlow','StudioFlowComposer','StudioFlowLibrary','StudioFlowSources','StudioCreative']) {
     appendFileSync(join(dir, 'styles.css'), `\n${readFileSync(
       new URL(`../src/components/studio/${sheet}.css`, import.meta.url), 'utf8',
     )}`)
@@ -370,6 +370,78 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       assert.equal(await page.getByLabel('导演指令').inputValue(), prompt)
       assert.equal(calls.length, 2)
     }, providers)
+  })
+
+  await t.test('creative: selected shot → director draft → local sound → explicit timeline placement', async () => {
+    await scenario('brief', 'brief', async (page, advance) => {
+      const project = view('board')
+      const shotId = '55555555-3333-4333-8333-333333333333'
+      const assetId = '22222222-2222-4222-8222-222222222222'
+      const path = `${origin}${PROJECT_PATH}`
+      project.shots[0].id = shotId
+      const calls = []
+      await page.route(path, r => r.request().method() === 'GET'
+        ? r.fulfill({ json: project }) : r.fallback())
+      await page.route(`${path}/creative`, r => {
+        const body = r.request().postDataJSON()
+        calls.push(body)
+        project.assets.push({ id: assetId, name: '雨声 · 5 秒', kind: 'reference',
+          meta: { source: 'director_tools', job: body.job, mime: 'audio/wav', durationMs: 5000 },
+          blobSha: 'generated', createdAt: project.project.createdAt })
+        project.takes.push({ id: 'rain', ownerId: assetId, ownerKind: 'bible', version: 1,
+          status: 'succeeded', blobSha: 'generated', costCredits: '0', provider: 'studio-creative',
+          model: '本地音效', op: 'creative.ambient', createdAt: project.project.createdAt })
+        return r.fulfill({ json: { assetId }, status: 202 })
+      })
+      await page.route(`${origin}/api/studio/blobs/generated/ticket`, r => r.fulfill({ json: {
+        url: 'data:audio/wav;base64,UklGRg==', expiresInSeconds: 900,
+      } }))
+      await page.route(`${path}/creative-place`, r => {
+        const body = r.request().postDataJSON()
+        calls.push(body)
+        project.project.settings.creativeLayers = [{ ...body, kind: 'ambient' }]
+        return r.fulfill({ json: { assetId } })
+      })
+      await page.getByRole('link', { name: /镜头/ }).click()
+      await advance('board')
+      await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
+      await page.getByLabel('导演指令').fill('清晨，林子里下起小雨。')
+      await page.getByRole('button', { name: '声音、字幕与超分' }).click()
+      const tools = page.locator('.sf-drawer .smx')
+      assert.equal(await tools.getByLabel('朗读文本').inputValue(), '清晨，林子里下起小雨。')
+      assert.equal(await tools.getByLabel('关联镜头').inputValue(), shotId)
+      const mode = (name) => tools.getByRole('button', { name, exact: true }).click()
+      await mode('双人对白')
+      assert.ok(await tools.getByRole('button', { name: /确认生成/ }).isDisabled())
+      await tools.getByLabel(/对白脚本/).fill('A: 雨声？\nB: 是的。')
+      assert.ok(await tools.getByRole('button', { name: /确认生成/ }).isEnabled())
+      await mode('Edge 朗读')
+      await mode('原创音乐')
+      await tools.getByLabel('形式').selectOption('song')
+      await tools.getByLabel('歌词（可选）').fill('雨落在窗前')
+      await mode('转写字幕')
+      assert.ok(await tools.getByRole('button', { name: /确认转写/ }).isDisabled())
+      await mode('视频超分')
+      assert.ok(await tools.getByRole('button', { name: /确认超分/ }).isDisabled())
+      await mode('AI 音效')
+      await tools.getByText(/未配置 ElevenLabs/).waitFor()
+      assert.ok(await tools.getByRole('button', { name: /确认生成/ }).isDisabled())
+      assert.equal(calls.length, 0)
+      await mode('环境音')
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForFunction(() => document.querySelector('.sf-drawer')?.matches(':modal'))
+      assert.ok(await tools.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      await tools.getByRole('button', { name: /确认生成/ }).click()
+      await tools.getByRole('button', { name: '添加到时间轴' }).waitFor()
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].confirmed, true)
+      assert.deepEqual(calls[0].job, { kind: 'ambient', shotId, sound: 'rain', seconds: 5 })
+      await page.setViewportSize({ width: 1440, height: 1000 })
+      await tools.getByRole('button', { name: '添加到时间轴' }).click()
+      await page.locator('.sw-cut-voice button[title="雨声 · 5 秒"]').waitFor()
+      assert.equal(calls[1].assetId, assetId)
+      assert.equal(calls[1].shotId, shotId)
+    }, { ...PROVIDERS, creative: { sfx: false, engine: true, edge: true, upscale: true } })
   })
 
   await t.test('no edit: completed planning still follows to the shot board', async () => {

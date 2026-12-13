@@ -369,6 +369,8 @@ export function AuthenticatedWorkspace({
 
   const publicFlags = usePublicConfigFlags({ demo, authed, tutorialOpen: overlays.tutorialOpen });
   const effectivePublicCfg = publicFlags.publicCfg ?? shellPublicCfg;
+  const assistantModeEnabled =
+    !demo && (publicFlags.signedInAssistantMode ?? effectivePublicCfg?.featureAssistantMode === true);
   useEffect(() => {
     if (shellPublicCfg && !publicFlags.publicCfg) {
       publicFlags.setPublicCfg(shellPublicCfg);
@@ -428,7 +430,7 @@ export function AuthenticatedWorkspace({
     },
     onActiveSessionDeleted: () => { setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     holdAutoSelect:
-      pendingRouteSession !== null || Boolean(overlays.assistantMode && !demo),
+      pendingRouteSession !== null || Boolean(assistantModeEnabled && overlays.assistantMode && !demo),
   });
   const { sessions, setSessions, activeId, setActiveId, selectSession: selectSessionRaw, newSession } = sessionList;
   const routeSessionIsAssistant = Boolean(pendingRouteSession && isAssistantPrimarySessionId(pendingRouteSession));
@@ -558,7 +560,8 @@ export function AuthenticatedWorkspace({
   });
 
   const assistantPreferred = Boolean(
-    (overlays.assistantMode || routeSessionIsAssistant) &&
+    assistantModeEnabled &&
+      (overlays.assistantMode || routeSessionIsAssistant) &&
       !routeSessionIsNormal &&
       !demo &&
       auth &&
@@ -1255,7 +1258,7 @@ export function AuthenticatedWorkspace({
   });
 
   const chatMain = (
-    <AppChatViewport assistant={assistant} assistantRefreshTrigger={delegateRefreshTrigger}
+    <AppChatViewport assistant={assistant} assistantEnabled={assistantModeEnabled} assistantRefreshTrigger={delegateRefreshTrigger}
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}

@@ -359,7 +359,7 @@ function buildAntigravitySwarmOnDirective(opts: {
   availableRemoteSwarmModels?: readonly string[]
 }): string {
   const swarmToolsIntro = opts.isRemoteAntigravity
-    ? '用户已显式开启远端 Antigravity 蜂群（Swarm）模式（由容器侧蜂群运行时驱动，通过 `swarm`、`post_message`、`read_board`、`swarm_wait` 四个 MCP 工具编排并行成员，每个成员同样运行在远端 Antigravity 节点并拥有完整的本地工作区工具与 Git Worktree 隔离）。请按以下规则作为 Coordinator 编排蜂群：'
+    ? '用户已显式开启远端 Antigravity 蜂群（Swarm）模式（由容器侧蜂群运行时驱动，通过 `ocbridge` 暴露的 `mcp__openclaude-memory__swarm`、`mcp__openclaude-memory__post_message`、`mcp__openclaude-memory__read_board`、`mcp__openclaude-memory__swarm_wait` 四个 MCP 工具编排并行成员——严禁调用远端宿主原生同名 `swarm` 或其他非 `ocbridge` 内置工具，否则会立即触发安全围栏中断本回合；每个成员同样运行在远端 Antigravity 节点并拥有完整的本地工作区工具与 Git Worktree 隔离）。请按以下规则作为 Coordinator 编排蜂群：'
     : '用户已显式开启 Antigravity 原生蜂群（Swarm）模式。本从简蜂群指令覆盖原生蜂群说明中的模型选择、工作分派、看板链接与推送条款；请按以下规则作为 Coordinator 编排蜂群：'
   const liveMonitors = (opts.liveMonitorNames ?? [])
     .map((n) => n.trim())

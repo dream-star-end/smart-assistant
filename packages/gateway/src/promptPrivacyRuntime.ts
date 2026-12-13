@@ -1,6 +1,6 @@
 /** A frozen policy belongs to one logical operation, while applied describes the actual warm process. */
 import { DEFAULT_PROMPT_PRIVACY, type PromptPrivacyPolicy, type TurnPromptProof } from '@openclaude/protocol'
-import { promptPrivacyFingerprint, PromptPrivacyUnavailableError } from './promptPrivacyPolicy.js'
+import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
 import { getDesiredPromptPrivacy, promptPrivacyNeedsRestart } from './promptPrivacyDesired.js'
 export interface PromptPrivacyLifecycle {
   assertCurrent(): void
@@ -35,16 +35,14 @@ async function resolveTurnPrivacy(runner: PromptPrivacyRunner, sessionId: string
   }
   snapshots.delete(runner)
   if (!proof.privacy) return { ...DEFAULT_PROMPT_PRIVACY }
-  try {
-    const fresh = await getDesiredPromptPrivacy(sessionId)
-    if (fresh.profile && fresh.profile.sessionId === sessionId && promptPrivacyFingerprint(fresh, sessionId) === proof.privacy) {
-      snapshots.set(runner, structuredClone(fresh))
-      return fresh
-    }
-  } catch (err) {
-    if (!(err instanceof PromptPrivacyUnavailableError)) throw err
+  // A failed verification must stop before model dispatch, even when the
+  // admission supplied a digest. Do not turn an outage into anonymous consent.
+  const fresh = await getDesiredPromptPrivacy(sessionId)
+  if (fresh.profile && fresh.profile.sessionId === sessionId && promptPrivacyFingerprint(fresh, sessionId) === proof.privacy) {
+    snapshots.set(runner, structuredClone(fresh))
+    return fresh
   }
-  // Changed again during the read or unavailable: do not inject a name.
+  // Successful check but changed again during the read: do not inject a name.
   // The ordinary fingerprint/restart fence must still retire any old prompt.
   return { ...DEFAULT_PROMPT_PRIVACY }
 }

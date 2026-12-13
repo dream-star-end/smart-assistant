@@ -937,26 +937,32 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
     probeRuntime.dispose()
   }
 
-  // ── Part 2: updateAntigravityProjectionForTurn fails closed when renewBrokerTokens returns false or throws ──
-  const launchHome = join(workDir, 'launch-renew')
-  const cliDir = join(launchHome, '.gemini', 'antigravity-cli')
-  await mkdir(cliDir, { recursive: true })
-  const baseProjection = (renewBrokerTokens: (() => boolean) | null): AntigravityPlatformProjection => ({
-    openClaudeHome: workDir,
-    root: workDir,
-    launchHome,
-    sessionBrainDir: join(cliDir, 'brain'),
-    hostPathDir: null,
-    cacheDir: join(workDir, 'cache'),
-    advertisedMcpTools: [],
-    delegateContextFile: null,
-    cliTokenFileExpiry: new Date(Date.now() + 60_000).toISOString(),
-    readOnlyGuard: null,
-    brokerHook: null,
-    revokeTurnTokens: null,
-    renewBrokerTokens,
-    refreshTurnCredentials: () => {},
-  })
+  // ── Part 2: updateAntigravityProjectionForTurn fails closed AND destroys projection when renewBrokerTokens returns false or throws ──
+  const makeProjectionForCase = async (
+    name: string,
+    renewBrokerTokens: (() => boolean) | null,
+    onRevoke?: () => void,
+  ): Promise<AntigravityPlatformProjection> => {
+    const lh = join(workDir, `launch-renew-${name}`)
+    const cDir = join(lh, '.gemini', 'antigravity-cli')
+    await mkdir(cDir, { recursive: true })
+    return {
+      openClaudeHome: workDir,
+      root: workDir,
+      launchHome: lh,
+      sessionBrainDir: join(cDir, 'brain'),
+      hostPathDir: null,
+      cacheDir: join(workDir, 'cache'),
+      advertisedMcpTools: [],
+      delegateContextFile: null,
+      cliTokenFileExpiry: new Date(Date.now() + 60_000).toISOString(),
+      readOnlyGuard: null,
+      brokerHook: null,
+      revokeTurnTokens: onRevoke ?? null,
+      renewBrokerTokens,
+      refreshTurnCredentials: () => {},
+    }
+  }
   const turnInput: AntigravityPlatformInput = {
     agentId: 'main',
     sessionKey,
@@ -968,18 +974,30 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
       accessTokenExpiresAt: new Date(Date.now() + 300_000).toISOString(),
     },
   }
-  assert.equal(updateAntigravityProjectionForTurn(baseProjection(() => false), turnInput), false)
-  assert.equal(
-    updateAntigravityProjectionForTurn(
-      baseProjection(() => {
-        throw new Error('renew-boom')
-      }),
-      turnInput,
-    ),
-    false,
+  let revokedOnFalse = 0
+  const projFalse = await makeProjectionForCase('false', () => false, () => {
+    revokedOnFalse += 1
+  })
+  assert.equal(updateAntigravityProjectionForTurn(projFalse, turnInput), false)
+  assert.equal(revokedOnFalse, 1, 'renew returning false must trigger revokeTurnTokens cleanup')
+  assert.equal(projFalse.renewBrokerTokens, null, 'destroyed projection must clear renewBrokerTokens')
+
+  let revokedOnThrow = 0
+  const projThrow = await makeProjectionForCase(
+    'throw',
+    () => {
+      throw new Error('renew-boom')
+    },
+    () => {
+      revokedOnThrow += 1
+    },
   )
-  assert.equal(updateAntigravityProjectionForTurn(baseProjection(() => true), turnInput), true)
-  assert.equal(updateAntigravityProjectionForTurn(baseProjection(null), turnInput), true)
+  assert.equal(updateAntigravityProjectionForTurn(projThrow, turnInput), false)
+  assert.equal(revokedOnThrow, 1, 'renew throwing must trigger revokeTurnTokens cleanup')
+  assert.equal(projThrow.renewBrokerTokens, null, 'destroyed projection must clear renewBrokerTokens')
+
+  assert.equal(updateAntigravityProjectionForTurn(await makeProjectionForCase('true', () => true), turnInput), true)
+  assert.equal(updateAntigravityProjectionForTurn(await makeProjectionForCase('null', null), turnInput), true)
 
   // ── Part 3: Custom resolver throw atomically revokes issued token (no leaked token/keepalive/env) ──
   const throwingRuntime = new GatewayToolBrokerRuntime({
@@ -1016,12 +1034,14 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
     throwingRuntime.dispose()
   }
 
-  // ── Part 4: Hot-reuse Turn A (bootstrap) -> Turn B (no bootstrap) -> Turn C (new bootstrap) ──
+  // ── Part 4 (B3 corrected): Process may be hot-reused, per-turn business authority is NEVER reused across turns ──
+  let masterBusinessCalls = 0
   const relay = new SystemHelpRelay(async (raw) => {
     const body = raw as Record<string, unknown>
     if (body.kind === 'refresh') {
       return { token: `grant-${String(body.bootstrap)}`, expiresAt: Date.now() + 60_000 }
     }
+    masterBusinessCalls += 1
     return { items: [{ id: `op-${String(body.grant)}` }], next: null }
   })
   let boundPort = 0
@@ -1030,7 +1050,7 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
     turnKeepaliveIntervalMs: 0,
     registerAntigravityHook: true,
     resolveGatewayPort: () => (boundPort > 0 ? boundPort : undefined),
-    resolveSystemHelpContextFile: (sk) => relay.activeAttemptContextFile(sk),
+    resolveSystemHelpAttempt: (sk) => relay.activeAttemptBinding(sk),
   })
   const srv = await startBrokerAndSystemHelpServer(reuseRuntime, relay)
   boundPort = srv.port
@@ -1038,22 +1058,23 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
   let endLogical = () => {}
   let stopAttempt = () => {}
   try {
-    // Turn A: with bootstrap
+    // Turn A: with bootstrap — bound immutably to attemptA
     endLogical = relay.begin(sessObj, 'boot-hot-A')
     stopAttempt = relay.openAttempt(sessObj, sessionKey, () => true)
     const attemptA = relay.activeAttemptContextFile(sessionKey)
     assert.ok(attemptA)
 
-    const binding = resolveActiveAntigravityBrokerHook({
+    const bindingA = resolveActiveAntigravityBrokerHook({
       sessionKey,
       gatewayPort: srv.port,
       mode: 'normal',
       workspaceCwd: workDir,
-      systemHelpContextFile: relay.contextFile(sessionKey),
     })
-    assert.ok(binding?.mcpToken)
+    assert.ok(bindingA?.mcpToken)
+    // Same-turn renew while attemptA is still active succeeds (maintains transport only)
+    assert.equal(bindingA.renew?.(), true)
 
-    const resA = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+    const resA = await postMcpExecute(srv.baseUrl, bindingA.mcpToken, {
       toolName: 'oc_bash',
       callId: 'hot-reuse-a',
       arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
@@ -1065,16 +1086,39 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
       items: [{ id: 'op-grant-boot-hot-A' }],
       next: null,
     })
+    assert.equal(masterBusinessCalls, 1)
 
-    // Close Turn A -> hot-reuse Turn B (NO bootstrap) on the SAME renewed mcpToken
+    // Close Turn A -> Turn A's binding CANNOT renew across turn boundary or borrow Turn B/C authority
     stopAttempt()
     endLogical()
-    assert.equal(binding.renew?.(), true)
+    assert.equal(
+      bindingA.renew?.(),
+      false,
+      'B3: renewBrokerTokens must fail closed once bound attempt closes (never mints new business authority)',
+    )
+
+    // Turn B (NO bootstrap): stale queued Turn A request arriving during Turn B is rejected; Turn B needs its own fresh binding
     endLogical = relay.begin(sessObj, undefined)
     stopAttempt = relay.openAttempt(sessObj, sessionKey, () => true)
     assert.equal(relay.activeAttemptContextFile(sessionKey), undefined)
 
-    const envB = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+    const staleInB = await postMcpExecute(srv.baseUrl, bindingA.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'hot-reuse-stale-a-in-b',
+      arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
+    })
+    assert.equal(staleInB.status, 403, `stale Turn A token must be rejected during Turn B, got: ${JSON.stringify(staleInB.json)}`)
+    assert.equal(masterBusinessCalls, 1)
+
+    const bindingB = resolveActiveAntigravityBrokerHook({
+      sessionKey,
+      gatewayPort: srv.port,
+      mode: 'normal',
+      workspaceCwd: workDir,
+    })
+    assert.ok(bindingB?.mcpToken)
+
+    const envB = await postMcpExecute(srv.baseUrl, bindingB.mcpToken, {
       toolName: 'oc_bash',
       callId: 'hot-reuse-b-env',
       arguments: {
@@ -1084,25 +1128,42 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
     assert.equal(envB.status, 200)
     assert.ok(extractBashOutput(envB.json).text.includes('HAS_CTX=|CTX=NONE'))
 
-    const resB = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+    const resB = await postMcpExecute(srv.baseUrl, bindingB.mcpToken, {
       toolName: 'oc_bash',
       callId: 'hot-reuse-b-cli',
       arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
     })
     assert.equal(resB.status, 200)
     assert.equal(extractBashOutput(resB.json).exitCode, 1)
+    assert.equal(masterBusinessCalls, 1)
 
-    // Close Turn B -> hot-reuse Turn C (NEW bootstrap) on the SAME renewed mcpToken
+    // Close Turn B -> Turn C (NEW bootstrap): Turn A's old binding STILL fails closed & cannot borrow Turn C's grant!
     stopAttempt()
     endLogical()
-    assert.equal(binding.renew?.(), true)
     endLogical = relay.begin(sessObj, 'boot-hot-C')
     stopAttempt = relay.openAttempt(sessObj, sessionKey, () => true)
     const attemptC = relay.activeAttemptContextFile(sessionKey)
     assert.ok(attemptC)
     assert.notEqual(attemptC, attemptA)
 
-    const resC = await postMcpExecute(srv.baseUrl, binding.mcpToken, {
+    assert.equal(bindingA.renew?.(), false, 'Turn A binding must still refuse renewal even after Turn C opens')
+    const staleInC = await postMcpExecute(srv.baseUrl, bindingA.mcpToken, {
+      toolName: 'oc_bash',
+      callId: 'hot-reuse-stale-a-in-c',
+      arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
+    })
+    assert.equal(staleInC.status, 403, `stale Turn A token must be rejected during Turn C, got: ${JSON.stringify(staleInC.json)}`)
+    assert.equal(masterBusinessCalls, 1, 'stale Turn A call during Turn C must produce 0 Master calls')
+
+    // Turn C's own fresh per-turn binding succeeds with Turn C's grant
+    const bindingC = resolveActiveAntigravityBrokerHook({
+      sessionKey,
+      gatewayPort: srv.port,
+      mode: 'normal',
+      workspaceCwd: workDir,
+    })
+    assert.ok(bindingC?.mcpToken)
+    const resC = await postMcpExecute(srv.baseUrl, bindingC.mcpToken, {
       toolName: 'oc_bash',
       callId: 'hot-reuse-c',
       arguments: { command: `python3 ${JSON.stringify(OC_SYSTEM_CLI)} catalog` },
@@ -1114,9 +1175,13 @@ test('B3: pure fingerprint probe has zero side effects, renew failure fails clos
       items: [{ id: 'op-grant-boot-hot-C' }],
       next: null,
     })
+    assert.equal(masterBusinessCalls, 2)
 
-    binding.revoke?.()
+    bindingA.revoke?.()
+    bindingB.revoke?.()
+    bindingC.revoke?.()
     assert.equal(reuseRuntime.activeTurnEnvBindingCount, 0)
+    assert.equal(reuseRuntime.activeTurnKeepaliveCount, 0)
   } finally {
     stopAttempt()
     endLogical()

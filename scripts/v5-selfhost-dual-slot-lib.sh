@@ -625,7 +625,7 @@ selfhost_docker_container_running() { # <container_id_or_name>
 #   - strict COALESCE(..., FALSE) IS TRUE so NULL runtime_kind never vanishes.
 selfhost_query_tiered_idle_pg() {
   local meta_row has_rab="false" has_ac="false" has_ch="false" has_rab_v4="false" has_rab_proto="false" has_rfj_4state="false"
-  local has_rab_session_key="false" has_td_session="false"
+  local has_rab_session_key="false" has_td_session="false" has_drift_runs="false" drift_count="0"
   local host_cond="ac.host_uuid IS NULL" local_ac_cte="" open_rab_cte="" rfj_open_cond="" rfj_v4_cond="FALSE"
   meta_row="$(psql_as_postgres -d "dbname=$PG_DB connect_timeout=5" -qAt -c "
 BEGIN READ ONLY;
@@ -652,13 +652,19 @@ SELECT
        AND pg_get_constraintdef(c.oid) = 'CHECK ((state = ANY (ARRAY[''inflight''::text, ''finalizing''::text, ''committed''::text, ''aborted''::text])))'
   )::text,
   EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'remote_agent_bindings' AND column_name = 'session_key')::text,
-  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'turn_dispatches' AND column_name = 'session_id')::text;
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'turn_dispatches' AND column_name = 'session_id')::text,
+  (to_regclass('public.remote_driver_verification_runs') IS NOT NULL)::text;
 COMMIT;" 2>/dev/null || printf 'err')"
-  IFS='|' read -r has_rab has_ac has_ch has_rab_v4 has_rab_proto has_rfj_4state has_rab_session_key has_td_session <<<"$meta_row"
-  for _b in "$has_rab" "$has_ac" "$has_ch" "$has_rab_v4" "$has_rab_proto" "$has_rfj_4state" "$has_rab_session_key" "$has_td_session"; do
+  IFS='|' read -r has_rab has_ac has_ch has_rab_v4 has_rab_proto has_rfj_4state has_rab_session_key has_td_session has_drift_runs <<<"$meta_row"
+  for _b in "$has_rab" "$has_ac" "$has_ch" "$has_rab_v4" "$has_rab_proto" "$has_rfj_4state" "$has_rab_session_key" "$has_td_session" "$has_drift_runs"; do
     [[ "$_b" == "true" || "$_b" == "false" ]] || return 1
   done
 
+  # Legacy leaders cannot report verifier work in cutover-readiness. These
+  # process-local workers do not survive handoff via the independent relay.
+  if [[ "$has_drift_runs" == "true" ]]; then
+    drift_count="(SELECT count(*) FROM public.remote_driver_verification_runs WHERE state = 'running' AND lease_owner LIKE 'drift-scheduler-%')"
+  fi
   if [[ "$has_ch" == "true" ]]; then
     host_cond="(ac.host_uuid IS NULL OR EXISTS (SELECT 1 FROM public.compute_hosts ch WHERE ch.id = ac.host_uuid AND ch.name = 'self'))"
   fi
@@ -815,17 +821,18 @@ SELECT
   (SELECT count(*) FROM open_rfj WHERE is_v4_surv IS TRUE),
   concat_ws(',',
     NULLIF(COALESCE((SELECT string_agg(container_ref, ',') FROM open_rab WHERE is_v4_surv IS TRUE), ''), ''),
-    NULLIF(COALESCE((SELECT string_agg(d.container_ref, ',') FROM open_rfj j JOIN open_dispatches d ON d.dispatch_id = j.dispatch_id WHERE j.is_v4_surv IS TRUE AND d.is_survivable IS TRUE), ''), ''));
+    NULLIF(COALESCE((SELECT string_agg(d.container_ref, ',') FROM open_rfj j JOIN open_dispatches d ON d.dispatch_id = j.dispatch_id WHERE j.is_v4_surv IS TRUE AND d.is_survivable IS TRUE), ''), '')),
+  ${drift_count};
 COMMIT;"
 }
 
-# Evaluates PG tiered snapshot + local Docker Running check (supports both legacy 6-col & new 9-col format).
+# Evaluates PG tiered snapshot + local Docker Running check (legacy 6/9 columns or 10 with drift count).
 # Sets SELFHOST_PG_BLOCKING_STRICT, SELFHOST_PG_VERIFIED_REMOTE_V4_SURV,
 # SELFHOST_PG_BLOCKING (= STRICT + VERIFIED_REMOTE_V4_SURV for fail-closed default),
 # SELFHOST_PG_VERIFIED_SURV, SELFHOST_PG_SUMMARY.
 selfhost_eval_pg_blocking_once() {
   local row non_acc total_acc cand_surv rem_bind_strict block_j_strict cand_refs=""
-  local rem_bind_v4_cand="" rem_j_v4_cand="" rem_v4_refs=""
+  local rem_bind_v4_cand="" rem_j_v4_cand="" rem_v4_refs="" drift_runs=""
   SELFHOST_PG_BLOCKING=1
   SELFHOST_PG_BLOCKING_STRICT=1
   SELFHOST_PG_VERIFIED_SURV=0
@@ -833,7 +840,9 @@ selfhost_eval_pg_blocking_once() {
   SELFHOST_PG_SUMMARY="query-error"
   if ! row="$(selfhost_query_tiered_idle_pg)"; then return 1; fi
   if [[ ! "$row" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+(\|.*)?$ ]]; then return 1; fi
-  IFS='|' read -r non_acc total_acc cand_surv rem_bind_strict block_j_strict cand_refs rem_bind_v4_cand rem_j_v4_cand rem_v4_refs <<<"$row"
+  IFS='|' read -r non_acc total_acc cand_surv rem_bind_strict block_j_strict cand_refs rem_bind_v4_cand rem_j_v4_cand rem_v4_refs drift_runs <<<"$row"
+  drift_runs="${drift_runs:-0}"
+  [[ "$drift_runs" =~ ^[0-9]+$ ]] || return 1
   rem_bind_v4_cand="${rem_bind_v4_cand:-0}"
   rem_j_v4_cand="${rem_j_v4_cand:-0}"
   [[ "$rem_bind_v4_cand" =~ ^[0-9]+$ && "$rem_j_v4_cand" =~ ^[0-9]+$ ]] || return 1
@@ -886,9 +895,9 @@ selfhost_eval_pg_blocking_once() {
 
   SELFHOST_PG_VERIFIED_SURV="$verified_surv"
   SELFHOST_PG_VERIFIED_REMOTE_V4_SURV="$verified_rem_v4"
-  SELFHOST_PG_BLOCKING_STRICT=$(( non_acc + non_surv + rem_bind_strict + block_j_strict + dead_rem_v4 ))
+  SELFHOST_PG_BLOCKING_STRICT=$(( non_acc + non_surv + rem_bind_strict + block_j_strict + dead_rem_v4 + drift_runs ))
   SELFHOST_PG_BLOCKING=$(( SELFHOST_PG_BLOCKING_STRICT + verified_rem_v4 ))
-  SELFHOST_PG_SUMMARY="non_acc=${non_acc} total_acc=${total_acc} verified_surv=${verified_surv} dead_docker=${dead_local} blocking_acc=${non_surv} remote_bind_strict=${rem_bind_strict} block_journal_strict=${block_j_strict} rem_v4_surv=${verified_rem_v4} rem_v4_dead=${dead_rem_v4}"
+  SELFHOST_PG_SUMMARY="non_acc=${non_acc} total_acc=${total_acc} verified_surv=${verified_surv} dead_docker=${dead_local} blocking_acc=${non_surv} remote_bind_strict=${rem_bind_strict} block_journal_strict=${block_j_strict} rem_v4_surv=${verified_rem_v4} rem_v4_dead=${dead_rem_v4} drift_running=${drift_runs}"
   return 0
 }
 

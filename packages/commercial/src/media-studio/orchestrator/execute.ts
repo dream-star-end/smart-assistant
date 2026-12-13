@@ -1,3 +1,4 @@
+import { failCreative, runCreative } from './creativeStudio.js'
 // OCV5-591 A2-1a — task executors. Every final write happens in one transaction that first proves
 // the lease is still ours (owner + epoch); a worker that lost its lease commits nothing and the new
 // holder redoes the step. Provider calls are idempotent per exec_request_id (A2-0), so a redo never
@@ -14,11 +15,11 @@ import { MediaProviderError, type MediaRequest, type MediaResult } from '../prov
 import { type StudioTask, finishStudioTask, retryStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import { bookTaskCharge, overBudget } from './budget.js'
-import { bookDirectorCharge, resettleStored } from './directorCharge.js'
-import { selectProjectMedia } from './mediaSelection.js'
-import { directorModelOf } from './directorModel.js'
 import { type ComposeRunnerLike, composePayload, failCompose, runCompose } from './compose.js'
+import { bookDirectorCharge, resettleStored } from './directorCharge.js'
+import { directorModelOf } from './directorModel.js'
 import { LeaseLostError, withLease } from './lease.js'
+import { selectProjectMedia } from './mediaSelection.js'
 import { buildModerationPrompt, moderationOutcome, parseModeration } from './moderation.js'
 import {
   PlanParseError,
@@ -27,10 +28,10 @@ import {
   buildPlanPrompt,
   parsePlan,
 } from './plan.js'
+import { pausesProvider, providerPauseMessage, waitsForProvider } from './providerFailure.js'
 import { type StudioQaDeps, qaGates } from './qa.js'
 import { failInterpret, runInterpret } from './runInterpret.js'
 import { failQa, runQa } from './runQa.js'
-import { pausesProvider, providerPauseMessage, waitsForProvider } from './providerFailure.js'
 
 export { LeaseLostError }
 
@@ -41,6 +42,7 @@ export const MAX_TASK_CLAIMS = 6
 export const MAX_SHOT_SEC = 10
 
 export interface ExecuteDeps {
+  creative?: import('./creativeRunner.js').CreativeRunner
   pool: Pool
   blobs: StudioBlobStore
   providers: ProviderRegistry
@@ -216,10 +218,9 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
   if (!(await moderateBrief(deps, task, p, signal))) return
 
   // A stored answer (an earlier attempt got it, then lost its lease) is reused, never re-asked.
-  const stored = await deps.pool.query<{ output: { text?: string; usage?: unknown; requestId?: string } }>(
-    'SELECT output FROM studio_step_results WHERE request_id = $1',
-    [task.execRequestId],
-  )
+  const stored = await deps.pool.query<{
+    output: { text?: string; usage?: unknown; requestId?: string }
+  }>('SELECT output FROM studio_step_results WHERE request_id = $1', [task.execRequestId])
   let answer = typeof stored.rows[0]?.output?.text === 'string' ? stored.rows[0].output.text : null
   if (answer !== null) {
     await resettleStored(deps, BigInt(p.user_id), stored.rows[0]?.output, 'PLAN_BILLING')
@@ -242,13 +243,18 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
         signal.throwIfAborted()
         await withLease(deps.pool, task, async (c) => {
           const status = await c.query<{ status: string }>(
-            'SELECT status FROM studio_projects WHERE id = $1 FOR UPDATE', [task.projectId],
+            'SELECT status FROM studio_projects WHERE id = $1 FOR UPDATE',
+            [task.projectId],
           )
           signal.throwIfAborted()
           if (status.rows[0]?.status !== 'planning') throw new LeaseLostError()
           await appendStudioEvent(c, task.projectId, 'plan.delta', {
-            taskId: task.id, requestId: task.execRequestId, attempt: task.attempts,
-            leaseEpoch: task.epoch, seq: ++seq, delta,
+            taskId: task.id,
+            requestId: task.execRequestId,
+            attempt: task.attempts,
+            leaseEpoch: task.epoch,
+            seq: ++seq,
+            delta,
           })
         })
       },
@@ -261,7 +267,12 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
             task.execRequestId,
             p.user_id,
             task.id,
-            JSON.stringify({ text: r.text, model: r.model, usage: r.usage, requestId: r.requestId }),
+            JSON.stringify({
+              text: r.text,
+              model: r.model,
+              usage: r.usage,
+              requestId: r.requestId,
+            }),
           ],
         )
       },
@@ -697,10 +708,13 @@ async function failGen(
       ownerId: g.ownerId,
       takeId: g.takeId,
       code: e.code,
-      message: g.request.flow ? `Google Flow 生成失败（${e.code}），原镜头未改动。`
-        : pausesProvider(e.code) ? providerPauseMessage(e.code) : isMuseSourceFailure(g.providerId, g.request.op, e.code)
-        ? `${MUSE_SOURCE_FAILED_TEXT}（${e.code}），会自动换下一个可用的服务。`
-        : `${g.providerId} 失败（${e.code}），会自动换下一个可用的服务。`,
+      message: g.request.flow
+        ? `Google Flow 生成失败（${e.code}），原镜头未改动。`
+        : pausesProvider(e.code)
+          ? providerPauseMessage(e.code)
+          : isMuseSourceFailure(g.providerId, g.request.op, e.code)
+            ? `${MUSE_SOURCE_FAILED_TEXT}（${e.code}），会自动换下一个可用的服务。`
+            : `${g.providerId} 失败（${e.code}），会自动换下一个可用的服务。`,
     })
     await finishStudioTask(c, task, { status: 'failed', error: `${e.code}: ${e.message}` })
   })
@@ -718,7 +732,8 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
   const exportOfDone =
     p?.status === 'done' &&
     ((task.kind === 'compose' && composePayload(task).reason === 'export') ||
-      task.kind === 'interpret')
+      task.kind === 'interpret' ||
+      task.kind === 'creative')
   if (
     !p ||
     p.deleted ||
@@ -742,6 +757,12 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
         await c.query(
           `UPDATE studio_takes SET status = 'canceled', finished_at = NOW() WHERE id = $1 AND status IN ('queued','running')`,
           [composeTake],
+        )
+      }
+      if (task.kind === 'creative') {
+        await c.query(
+          "UPDATE studio_takes SET status='canceled',finished_at=NOW() WHERE id=$1 AND project_id=$2 AND status IN ('queued','running')",
+          [task.payload.takeId, task.projectId],
         )
       }
       if (task.kind === 'gen') {
@@ -776,7 +797,10 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
     })
     return false
   }
-  if (p.status === 'paused' || (p.status === 'awaiting_user' && p.reason === 'provider_failure' && task.kind !== 'interpret')) {
+  if (
+    p.status === 'paused' ||
+    (p.status === 'awaiting_user' && p.reason === 'provider_failure' && task.kind !== 'interpret')
+  ) {
     // Waiting out a pause is not an attempt: give the claim back so MAX_TASK_CLAIMS counts runs only.
     await withLease(deps.pool, task, async (c) => {
       await retryStudioTask(c, task, { delaySeconds: 60, error: 'project paused' })
@@ -793,7 +817,9 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
 async function waitForOriginal(deps: ExecuteDeps, task: StudioTask): Promise<void> {
   await withLease(deps.pool, task, async (c) => {
     await retryStudioTask(c, task, { delaySeconds: 30, error: 'IMAGE_REQUEST_IN_PROGRESS' })
-    await c.query('UPDATE studio_tasks SET attempts = GREATEST(0, attempts - 1) WHERE id = $1', [task.id])
+    await c.query('UPDATE studio_tasks SET attempts = GREATEST(0, attempts - 1) WHERE id = $1', [
+      task.id,
+    ])
   })
 }
 
@@ -886,6 +912,7 @@ export async function executeTask(
       throw new MediaProviderError('TOO_MANY_ATTEMPTS', false, `claimed ${task.attempts} times`)
     }
     if (!(await gate(deps, task))) return
+    if (task.kind === 'creative') return await runCreative(deps, task, signal)
     if (task.kind === 'plan') return await runPlan(deps, task, signal)
     if (task.kind === 'gen') return await runGen(deps, task, signal)
     if (task.kind === 'compose') return await runCompose(deps, task)
@@ -895,6 +922,7 @@ export async function executeTask(
   } catch (err) {
     // A lost lease (or a timeout abort) belongs to the next holder; it must not write anything.
     if (err instanceof LeaseLostError || signal.aborted) throw err
+    if (task.kind === 'creative') return await failCreative(deps, task)
     await recover(deps, task, err)
   }
 }

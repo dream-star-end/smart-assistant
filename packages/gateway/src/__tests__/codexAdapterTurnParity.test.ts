@@ -231,6 +231,7 @@ describe("CodexAdapter — 握手 / thread lifecycle", () => {
     const turn = beginTurn(h);
     const resume = await waitForRequest(h, "thread/resume");
     assert.equal((resume.params as Record<string, unknown>).threadId, "thr-old-9");
+    assert.equal((resume.params as Record<string, unknown>).excludeTurns, true);
     assert.equal(
       h.proc().written.some((r) => r.method === "thread/start"),
       false,
@@ -1698,6 +1699,9 @@ describe("draft preheated thread timing truth", () => {
       await turn.summary;
       assert.equal(timing.length, 1);
       assert.equal(timing[0].preheatedThreadClaimed, warm);
+      assert.equal(timing[0].attachKind, warm ? 'attached' : 'start');
+      assert.ok(Number(timing[0].delegateContextMs) >= 0);
+      assert.ok(Number(timing[0].attachMs) >= 0);
       await closePreheatHarness(h);
     });
   }

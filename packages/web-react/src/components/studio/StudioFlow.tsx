@@ -4,6 +4,7 @@ import { studioApi } from '../../lib/studio/api'
 import { type FlowDraft, isFlowAsset } from '../../lib/studio/flow'
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
+import { StudioCreative } from './StudioCreative'
 import { StudioFlowComposer } from './StudioFlowComposer'
 import { StudioFlowLibrary } from './StudioFlowLibrary'
 import './StudioFlow.css'
@@ -12,6 +13,7 @@ export interface FlowOpen {
   seq: number
   draft?: Partial<FlowDraft>
   showAsset?: string
+  tools?: { prompt: string; history?: boolean }
 }
 
 export function flowStatus(view: StudioProjectView, providers: ProvidersView) {
@@ -26,7 +28,13 @@ export function flowStatus(view: StudioProjectView, providers: ProvidersView) {
   )
   const last = assets.at(-1)
   const latest = last && takes.find((t) => t.ownerId === last.id)
-  return { count: assets.length, enabled: enabled || !!assets.length, busy, last, latest }
+  return {
+    count: assets.length,
+    enabled: enabled || !!assets.length || !!providers.creative,
+    busy,
+    last,
+    latest,
+  }
 }
 
 export function FlowResultLink({
@@ -88,7 +96,8 @@ export function StudioFlow({
   onRefresh,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [page, setPage] = useState<'create' | 'library'>('create')
+  const [page, setPage] = useState<'create' | 'library' | 'tools'>('create')
+  const [toolSeed, setToolSeed] = useState<{ seq: number; prompt: string; history?: boolean }>()
   const [highlight, setHighlight] = useState<string | null>(null)
   const [seed, setSeed] = useState<{ seq: number; draft: Partial<FlowDraft> } | null>(null)
   const [catalog, setCatalog] = useState(providers)
@@ -129,7 +138,10 @@ export function StudioFlow({
   }, [compact, showing])
   useEffect(() => {
     if (!request.seq) return
-    if (request.showAsset) library(request.showAsset)
+    if (request.tools) {
+      setToolSeed({ seq: request.seq, ...request.tools })
+      tab('tools')
+    } else if (request.showAsset) library(request.showAsset)
     else if (request.draft) remix(request.draft)
     else tab('create')
     setRevision((r) => r + 1)
@@ -175,7 +187,7 @@ export function StudioFlow({
       <div className="sf-body">
         <header>
           <WandSparkles size={19} />
-          <strong>Google Flow</strong>
+          <strong>{page === 'tools' ? '声音、字幕与超分' : 'Google Flow'}</strong>
           <button
             type="button"
             aria-label="刷新模型与任务"
@@ -194,15 +206,20 @@ export function StudioFlow({
         </header>
         <nav aria-label="Flow 工作区">
           <button type="button" aria-pressed={page === 'create'} onClick={() => tab('create')}>
-            生成
+            {catalog.creative ? '图像视频' : '生成'}
           </button>
           <button type="button" aria-pressed={page === 'library'} onClick={() => tab('library')}>
             项目素材 · {status.count}
-            {status.busy ? `（${status.busy} 进行中）` : ''}
+            {status.busy ? `（${status.busy}）` : ''}
           </button>
+          {catalog.creative && (
+            <button type="button" aria-pressed={page === 'tools'} onClick={() => tab('tools')}>
+              声音与超分
+            </button>
+          )}
         </nav>
         <div ref={scroll} className="sf-scroll">
-          {page === 'create' && probe !== 'ready' && (
+          {page !== 'library' && probe !== 'ready' && (
             <output className="st-cap">
               {probe === 'busy' ? '正在核对模型与价格…' : '无法核对模型与价格，请点击右上角刷新。'}
             </output>
@@ -221,6 +238,22 @@ export function StudioFlow({
               }}
             />
           </div>
+          {catalog.creative && (
+            <div hidden={page !== 'tools'} inert={probe !== 'ready'}>
+              <StudioCreative
+                auth={auth}
+                view={view}
+                selected={selected}
+                cap={catalog.creative}
+                seed={toolSeed}
+                onRefresh={onRefresh}
+                onLocate={(id) => {
+                  close()
+                  onApplied(id)
+                }}
+              />
+            </div>
+          )}
           {showing && page === 'library' && (
             <StudioFlowLibrary
               auth={auth}

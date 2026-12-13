@@ -127,9 +127,23 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       return { context, page, errors };
     }
 
-    async function frameInView(page, locator) {
+    async function frameInView(page, target) {
+      const locator = target.text ? page.getByText(target.text) : page.getByTestId(target.testId);
       await locator.waitFor();
-      const visible = await locator.evaluate((el) => {
+      // React can replace the streaming paragraph between Playwright resolving
+      // an ElementHandle and evaluating it. Resolve and measure in one DOM task.
+      const visible = await page.evaluate(({ text, testId }) => {
+        const hits = [];
+        if (text) {
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            if (walker.currentNode.textContent.includes(text)) hits.push(walker.currentNode.parentElement);
+          }
+        } else {
+          hits.push(...document.querySelectorAll(`[data-testid="${testId}"]`));
+        }
+        if (hits.length !== 1) throw new Error(`expected one live target, got ${hits.length}`);
+        const el = hits[0];
         const scroller = el.closest(".chat-scroll-area") || document.scrollingElement;
         if (!(el instanceof HTMLElement)) return { ok: false, reason: "missing" };
         const box = scroller instanceof HTMLElement ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
@@ -147,7 +161,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
           viewBottom: Math.round(view.bottom),
           text: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80),
         };
-      });
+      }, target);
       assert.ok(visible.ok, `target not in view: ${JSON.stringify(visible)}`);
       return visible;
     }
@@ -294,7 +308,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       assert.equal(streamChrome.marginLeft, "0px", "process still reserves the avatar column");
       assert.equal(streamChrome.avatar, false, "response avatar is still painted");
       assert.equal(streamChrome.thinking, false, "thinking block repeats under the live body");
-      await frameInView(stream.page, stream.page.getByText("STREAM_TAIL_MARKER"));
+      await frameInView(stream.page, { text: "STREAM_TAIL_MARKER" });
       await stream.page.screenshot({ path: join(shots, "ocv5-265-live-flow-stream-body.png") });
       await stream.page.screenshot({ path: join(shots, "ocv5-265-avatar-polish-stream-body.png") });
       await stream.page.evaluate(() => {
@@ -366,10 +380,10 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       assert.doesNotMatch(live, /已完成/);
       assert.doesNotMatch(live, /工具执行完成/);
       assert.equal(await parallel.page.getByText("LATER_DONE_SECRET").count(), 0);
-      await frameInView(parallel.page, parallel.page.getByTestId("process-step-live"));
+      await frameInView(parallel.page, { testId: "process-step-live" });
       await parallel.page.screenshot({ path: join(shots, "ocv5-265-avatar-polish-parallel.png") });
       await parallel.page.setViewportSize({ width: 390, height: 844 });
-      await frameInView(parallel.page, parallel.page.getByTestId("process-step-live"));
+      await frameInView(parallel.page, { testId: "process-step-live" });
       await parallel.page.screenshot({ path: join(shots, "ocv5-265-avatar-polish-parallel-390.png") });
       assert.equal(parallel.errors.length, 0, parallel.errors.join("\n"));
     } finally {

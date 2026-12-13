@@ -1,5 +1,4 @@
 import { delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
 /**
  * Project OpenClaude platform context + openclaude-memory MCP into the
  * official Google Antigravity CLI (OCV5-415).
@@ -148,6 +147,8 @@ export interface AntigravityPlatformProjection {
   refreshTurnCredentials?: (nowMs?: number) => Promise<void> | void
   /** Renews active broker tokens in place when reusing a persistent projection across turns. */
   renewBrokerTokens?: (() => boolean) | null
+  /** Idempotently destroys this projection's launch HOME, revokes turn tokens, and releases its lease. */
+  cleanup?: ((opts?: { persistSummaryCache?: boolean }) => void) | null
 }
 
 /** Limited (openid/userinfo) Google token minted by master for one turn. */
@@ -775,7 +776,9 @@ function buildAntigravityMcpServerEntry(params: {
       ...delegateMcpBudgetEnvironment(ANTIGRAVITY_MCP_TOOL_TIMEOUT_SEC * 1000),
       OPENCLAUDE_AGENT_ID: input.agentId, OC_AGENT_ID: input.agentId, ...identityCompatEnvironment(input.identityCompat),
       ...(input.projectId ? { OPENCLAUDE_PROJECT_ID: input.projectId } : {}),
-      OPENCLAUDE_HOME: openClaudeHome, OPENCLAUDE_SESSION_KEY: input.sessionKey, ...systemHelpEnvironment(input.systemHelpContextFile, input.gatewayPort),
+      // P0 B1: Never inject legacy shared OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE into the persistent MCP server env.
+      // Per-attempt System Help projection is exclusively bound inside ToolBroker on verified ephemeral_turn calls.
+      OPENCLAUDE_HOME: openClaudeHome, OPENCLAUDE_SESSION_KEY: input.sessionKey,
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort), OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile, OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth), OPENCLAUDE_ENGINE: 'antigravity', ...mcpBrokerEnv,
       ...(!readOnly && !assistantOrchestrator && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
@@ -802,7 +805,6 @@ function installAntigravityTurnHooks(
     : resolveActiveAntigravityBrokerHook({
         sessionKey: input.sessionKey, gatewayPort: input.gatewayPort, mode,
         ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
-        ...(input.systemHelpContextFile ? { systemHelpContextFile: input.systemHelpContextFile } : {}),
       })
   const sessionBrainDir = readOnly ? undefined : antigravitySessionBrainDir(dirs.root, input.sessionKey)
   const swarmPlaybookPolicy = sessionBrainDir ? (input.swarmPlaybookPolicy ?? lookupActiveLocalSwarmPlaybookPolicy(sessionBrainDir)) : null
@@ -812,7 +814,6 @@ function installAntigravityTurnHooks(
     credDir: join(dirs.openClaudeHome, 'tool-broker-runtime', 'turn-creds'),
     ensurePrivateDir: privateDir, sessionKey: input.sessionKey, gatewayPort: input.gatewayPort,
     readOnly, hermeticNoTools, ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
-    ...(input.systemHelpContextFile ? { systemHelpContextFile: input.systemHelpContextFile } : {}),
     swarmPlaybookPolicy, sessionBrainDir, knownRootConvId: input.requestedConversationId ?? undefined,
     explicitBrokerHook: binding,
   })
@@ -918,6 +919,9 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
       ...(turnHooks.revokeTurnTokens ? { revokeTurnTokens: turnHooks.revokeTurnTokens } : {}),
       ...(turnHooks.renewBrokerTokens ? { renewBrokerTokens: turnHooks.renewBrokerTokens } : {}),
     }
+    projection.cleanup = (opts) => {
+      cleanupAntigravityLaunch(projection, opts)
+    }
     projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
       launchHome, cliDir, credential: input.credential, delegateContextFile,
       issueDelegateToken: delegateContextFile ? (nowMs) => issueTurnDelegateToken(input, nowMs, consultReceipt) : null,
@@ -945,7 +949,11 @@ export function cleanupAntigravityLaunch(
   projection: Pick<AntigravityPlatformProjection, 'root' | 'launchHome' | 'revokeTurnTokens'>,
   opts?: { persistSummaryCache?: boolean },
 ): void {
-  projection.revokeTurnTokens?.()
+  try {
+    projection.revokeTurnTokens?.()
+  } catch (err) {
+    void err /* idempotent teardown must continue releasing launchHome lease */
+  }
   const resolved = resolveOwnedLaunchSubpath(projection.root, projection.launchHome)
   if (!resolved) return
   const leaseId = (projection as { [LAUNCH_LEASE]?: string })[LAUNCH_LEASE]

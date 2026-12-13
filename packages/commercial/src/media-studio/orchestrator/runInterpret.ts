@@ -1,3 +1,5 @@
+import { describePlan } from './creativeContract.js'
+import { creativeInputs, directorQuotes } from './creativeStudio.js'
 // OCV5-591 A2-1b-2 — the interpret task (plan §2.2): the annotated frame (the box / point drawn on
 // it) and the project's shots, lines and system voices go to the director model the user
 // chose (default grok-build). The call is on the user's ledger at that model's price; the answer is
@@ -13,6 +15,8 @@ import { MediaProviderError } from '../providers/types.js'
 import { type StudioTask, finishStudioTask, retryStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import { executeAnnotation } from './annotate.js'
+import { bookDirectorCharge, resettleStored } from './directorCharge.js'
+import { directorModelOf } from './directorModel.js'
 import type { ExecuteDeps } from './execute.js'
 import {
   type InterpretContext,
@@ -23,8 +27,6 @@ import {
   parseInterpretation,
   selectedShotContext,
 } from './interpret.js'
-import { bookDirectorCharge, resettleStored } from './directorCharge.js'
-import { directorModelOf } from './directorModel.js'
 import { withLease } from './lease.js'
 
 interface AnnotationRow {
@@ -226,10 +228,13 @@ export async function runInterpret(
     return
   }
   const p = (
-    await deps.pool.query<{ user_id: string; autonomy: 'max' | 'confirm'; settings: Record<string, unknown> }>(
-      'SELECT user_id::text AS user_id, autonomy, settings FROM studio_projects WHERE id = $1',
-      [task.projectId],
-    )
+    await deps.pool.query<{
+      user_id: string
+      autonomy: 'max' | 'confirm'
+      settings: Record<string, unknown>
+    }>('SELECT user_id::text AS user_id, autonomy, settings FROM studio_projects WHERE id = $1', [
+      task.projectId,
+    ])
   ).rows[0]
   if (!p) throw new MediaProviderError('INVALID_TASK', false, 'project gone')
   const userId = BigInt(p.user_id)
@@ -253,12 +258,18 @@ export async function runInterpret(
       ? selectedShotContext(projectContext)
       : projectContext
 
+  // Only the director conversation renders provider, source and quote confirmations.
+  if (!a.take_id && deps.creative?.allowed(p.user_id))
+    ctx.creative = await creativeInputs(
+      deps.pool,
+      deps.creative,
+      task.projectId,
+      p.user_id,
+      ctx.shotId,
+    )
   const stored = await deps.pool.query<{
     output: { text?: string; frameSha?: string | null; usage?: unknown; requestId?: string }
-  }>(
-    'SELECT output FROM studio_step_results WHERE request_id = $1',
-    [task.execRequestId],
-  )
+  }>('SELECT output FROM studio_step_results WHERE request_id = $1', [task.execRequestId])
   let answer = typeof stored.rows[0]?.output?.text === 'string' ? stored.rows[0].output.text : null
   let frameSha = stored.rows[0]?.output?.frameSha ?? a.frame_blob_sha
   if (answer !== null) {
@@ -310,7 +321,13 @@ export async function runInterpret(
             task.execRequestId,
             p.user_id,
             task.id,
-            JSON.stringify({ text: r.text, model: r.model, frameSha, usage: r.usage, requestId: r.requestId }),
+            JSON.stringify({
+              text: r.text,
+              model: r.model,
+              frameSha,
+              usage: r.usage,
+              requestId: r.requestId,
+            }),
           ],
         )
       },
@@ -339,6 +356,20 @@ export async function runInterpret(
       args: null,
       confidence: 0,
       explanation: 'agent 没看懂这条批注，可以换个说法再发一次。',
+    }
+  }
+  if (interpretation.op === 'create_media') {
+    try {
+      const jobs = interpretation.args.jobs
+      const quotes = directorQuotes(deps, p.user_id, jobs)
+      Object.assign(interpretation, { quotes, explanation: describePlan(jobs) })
+    } catch {
+      interpretation = {
+        op: null,
+        args: null,
+        confidence: 0,
+        explanation: '当前模型、素材或时长不支持这组生成，请调整后重试。',
+      }
     }
   }
   signal.throwIfAborted()
@@ -401,7 +432,12 @@ export async function failInterpret(
       'SELECT user_id::text AS user_id FROM studio_projects WHERE id = $1',
       [task.projectId],
     )
-    await bookDirectorCharge(deps.pool, task, c, owner.rows[0] ? BigInt(owner.rows[0].user_id) : null)
+    await bookDirectorCharge(
+      deps.pool,
+      task,
+      c,
+      owner.rows[0] ? BigInt(owner.rows[0].user_id) : null,
+    )
     await finishStudioTask(c, task, { status: 'failed', error: `${e.code}: ${e.message}` })
   })
 }

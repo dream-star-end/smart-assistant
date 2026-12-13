@@ -1,27 +1,17 @@
-/**
- * SwarmInlineCard — Soft Studio in-timeline collaboration card for Antigravity native swarms.
- *
- * Replaces heavy dashboard chrome with calm editorial hierarchy:
- * - Soft ambient top glow & quiet ghost CTA ("沉浸看板") instead of saturated telemetry headers
- * - Role-distinct Soft Studio seats; in multi-worker bursts (>3 live, ≥2 working) active workers
- *   take the primary grid while standby & completed members fold into a compact status strip
- * - Warm completed archive ribbon (replacing cold "已回收" jargon)
- * - Column-aligned de-noised activity feed without triple-pill clutter
- * - Quiet collapsible telemetry capsule in the footer (elapsed / tokens / cache)
- */
+/** Inline swarm progress and discussion, separate from the immersive board. */
 import type {
   RoundtableHandoffPayload,
   SwarmMemberSnapshot,
   SwarmPhase,
   SwarmSnapshot,
 } from "@openclaude/protocol/browser";
-import { AlertTriangle, ChevronUp, ExternalLink } from "lucide-react";
+import { AlertTriangle, Check, Circle } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Spinner } from "../ui";
-import { SolarIcon } from "../ui/SolarIcons";
+import { StatusPill } from "../ui/StatusPill";
+import { InlineBoardHeader } from "./InlineBoardParts";
 import "./liveActivity.css";
-import "./swarmInlineStudio.css";
 import { RoundtableInlineCard } from "./RoundtableInlineCard";
 import { isRoundtableSnapshot } from "./roundtableUtils";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
@@ -39,12 +29,6 @@ import {
   swarmPhaseMeta,
   type SwarmOpenRequest,
 } from "./swarmUtils";
-
-function swarmHeaderIconTone(active: boolean, phase: SwarmPhase): string {
-  if (active) return "oc-icon-badge-accent";
-  if (phase === "completed") return "oc-icon-badge-success";
-  return phase === "error" ? "oc-icon-badge-danger" : "oc-icon-badge-warning";
-}
 
 function swarmTopTintTone(active: boolean, phase: SwarmPhase): "accent" | "success" | "warning" | "danger" {
   if (active) return "accent";
@@ -69,23 +53,24 @@ function HeaderStatusSubline({
   const tintTone = swarmTopTintTone(active, snapshot.phase);
 
   if (active) {
+    // A failed live seat can still carry a stale "working" or "waiting" status.
+    const working = counts.working - snapshot.members.filter((m) => m.failed && m.status === "working").length;
+    const waiting = counts.live - counts.failed - working;
     return (
-      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-faint">
-        <span className="inline-flex items-center gap-1.5 pl-0.5 font-medium text-accent">
-          <span className="oc-swarm-live-dot inline-block size-1.5 shrink-0 rounded-full" data-tone={tintTone} aria-hidden />
-          <span>{counts.working > 0 ? `${counts.working} 人推进中` : phase.label}</span>
+      <span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-faint tabular-nums">
+        <span className="inline-flex items-center gap-1.5 font-medium text-accent">
+          <StatusPill tone="running" decorative />
+          {working > 0 ? `${working} 人执行中` : phase.label}
         </span>
-        {counts.waiting > 0 && (
-          <>
-            <span className="opacity-40">·</span>
-            <span className="tabular-nums">{counts.waiting} 人待命</span>
-          </>
+        {waiting > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <Circle size={10} aria-hidden />{waiting} 人待命
+          </span>
         )}
         {counts.killed > 0 && (
-          <>
-            <span className="opacity-40">·</span>
-            <span className="tabular-nums">{counts.killed} 项已完成</span>
-          </>
+          <span className="inline-flex items-center gap-1">
+            <Check size={14} className="text-success" aria-hidden />{counts.killed} 人完成
+          </span>
         )}
         {collapsed && counts.failed > 0 && (
           <>
@@ -105,12 +90,12 @@ function HeaderStatusSubline({
             />
           </>
         )}
-      </div>
+      </span>
     );
   }
 
   return (
-    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-faint">
+    <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-faint">
       <span
         className={cn(
           "inline-flex items-center gap-1.5 pl-0.5 font-medium",
@@ -161,7 +146,7 @@ function HeaderStatusSubline({
           />
         </>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -196,7 +181,6 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
 
   const [everActive, setEverActive] = useState(active);
   const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
-  const [showKilled, setShowKilled] = useState(false);
   const [showAllActive, setShowAllActive] = useState(false);
   const prevPhaseRef = useRef(snapshot.phase);
 
@@ -212,31 +196,21 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
   // Auto-collapse when completed (yielding viewport to the final answer) until the user manually toggles open.
   const collapsed = userCollapsed ?? (snapshot.phase === "completed" ? true : !active && !everActive);
   const telemetrySummary = useMemo(() => summarizeSwarmTelemetry(snapshot.members), [snapshot.members]);
-  const iconBadgeTone = swarmHeaderIconTone(active, snapshot.phase);
   const topTintTone = swarmTopTintTone(active, snapshot.phase);
 
-  // Active-first partitioning when multiple workers run in parallel inside a larger swarm (>3 live).
+  // Only fold idle members during live work; never hide failures in the standby group.
   const { primaryMembers, demotedStandby, overflowWorkingCount } = useMemo(() => {
-    const workingOrFailed = liveMembers.filter((m) => (m.status === "working" && active) || Boolean(m.failed));
-    const useActiveFirst = workingOrFailed.length >= 2 && liveMembers.length > 3;
-    if (!useActiveFirst) {
-      return { primaryMembers: liveMembers, demotedStandby: [] as SwarmMemberSnapshot[], overflowWorkingCount: 0 };
+    const working = liveMembers.filter((m) => m.status === "working" && !m.failed);
+    if (!active || !working.length) {
+      return { primaryMembers: liveMembers, demotedStandby: [], overflowWorkingCount: 0 };
     }
-    const standby = liveMembers.filter((m) => !(m.status === "working" && active) && !m.failed);
-    const maxVisible = showAllActive ? workingOrFailed.length : 3;
+    const maxVisible = showAllActive ? working.length : 3;
     return {
-      primaryMembers: workingOrFailed.slice(0, maxVisible),
-      demotedStandby: standby,
-      overflowWorkingCount: Math.max(0, workingOrFailed.length - maxVisible),
+      primaryMembers: [...liveMembers.filter((m) => m.failed), ...working.slice(0, maxVisible)],
+      demotedStandby: liveMembers.filter((m) => m.status !== "working" && !m.failed),
+      overflowWorkingCount: Math.max(0, working.length - maxVisible),
     };
   }, [liveMembers, active, showAllActive]);
-
-  const gridColsClass =
-    primaryMembers.length === 1
-      ? "grid-cols-1"
-      : primaryMembers.length === 2
-        ? "grid-cols-1 @[420px]:grid-cols-2"
-        : "grid-cols-1 @[420px]:grid-cols-2 @[600px]:grid-cols-3";
 
   const renderMemberCard = (member: SwarmMemberSnapshot) => (
     <StudioMemberSeatCard
@@ -270,93 +244,42 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className={cn(
-        "@container oc-swarm-studio-card group relative overflow-hidden rounded-2xl transition-[border-color,box-shadow,background-color] duration-200",
-        !active && "animate-in",
-      )}
+      className="@container oc-swarm-studio-card oc-inline-board min-w-0 px-1"
     >
-      {/* Top soft ambient header: wraps cleanly on narrow mobile so titles never clip to 6 chars */}
-      <div
-        className="oc-swarm-studio-top flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3.5 @[520px]:flex-nowrap"
-        data-tone={topTintTone}
-      >
-        <button
-          type="button"
-          onClick={() => setUserCollapsed(!collapsed)}
-          aria-expanded={!collapsed}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span
-            data-testid="swarm-header-icon"
-            className={cn(
-              "oc-icon-badge oc-swarm-studio-orb relative size-9 shrink-0 rounded-xl",
-              iconBadgeTone,
-            )}
-          >
-            <SolarIcon name="swarm" size={17} tone="inherit" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="line-clamp-2 text-title font-semibold tracking-[-0.012em] text-fg @[520px]:line-clamp-1 @[520px]:truncate">
-              {snapshot.title || "蜂群协作"}
-            </div>
-            <HeaderStatusSubline
-              snapshot={snapshot}
-              active={active}
-              collapsed={collapsed}
-              counts={counts}
-              dirtyWorktrees={dirtyWorktrees}
-            />
-          </div>
-        </button>
-
-        <div className="flex w-full shrink-0 items-center justify-end gap-1.5 @[520px]:w-auto">
-          {!active && swarmMode && onExitSwarmMode && (
-            <button
-              type="button"
-              data-testid="swarm-inline-switch-solo-btn"
-              onClick={onExitSwarmMode}
-              title="关闭蜂群编排，后续追问按单兵直接作答"
-              className="oc-spring-press hidden rounded-full border border-border-strong bg-surface px-2.5 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg sm:inline-flex"
-            >
-              切回单兵继续追问
-            </button>
-          )}
-          {onOpenBoard && (
-            <button
-              type="button"
-              onClick={() => openWith()}
-              data-testid="swarm-open-board-btn"
-              className="oc-swarm-studio-cta oc-spring-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <ExternalLink size={12} strokeWidth={1.85} className="opacity-70" aria-hidden />
-              <span>沉浸看板</span>
-            </button>
-          )}
+      <InlineBoardHeader
+        mode="swarm"
+        title={snapshot.title || "蜂群协作"}
+        tone={topTintTone}
+        collapsed={collapsed}
+        onToggle={() => setUserCollapsed(!collapsed)}
+        onOpen={onOpenBoard ? () => openWith() : undefined}
+        extra={!active && swarmMode && onExitSwarmMode && (
           <button
             type="button"
-            onClick={() => setUserCollapsed(!collapsed)}
-            aria-expanded={!collapsed}
-            aria-label={collapsed ? "展开协作详情" : "收起协作详情"}
-            data-testid="swarm-collapse-toggle"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="swarm-inline-switch-solo-btn"
+            onClick={onExitSwarmMode}
+            title="关闭蜂群编排，后续追问按单兵直接作答"
+            className="hidden py-1 text-caption font-medium text-muted hover:text-fg sm:inline-flex"
           >
-            <ChevronUp
-              size={15}
-              className={cn("transition-transform duration-200", collapsed && "rotate-180")}
-              aria-hidden
-            />
+            切回单兵继续追问
           </button>
-        </div>
-      </div>
-
-      {/* Expanded Soft Studio body */}
+        )}
+      >
+        <HeaderStatusSubline
+          snapshot={snapshot}
+          active={active}
+          collapsed={collapsed}
+          counts={counts}
+          dirtyWorktrees={dirtyWorktrees}
+        />
+      </InlineBoardHeader>
       {!collapsed && (
         <div>
-          <div className="space-y-3 px-4 pb-3.5">
+          <div className="space-y-3 pb-2">
             {snapshot.members.length > 0 ? (
-              <div className="space-y-2.5">
+              <div>
                 {primaryMembers.length > 0 && (
-                  <div className={cn("grid gap-2.5", gridColsClass)} data-testid="swarm-member-grid">
+                  <div data-testid="swarm-member-grid">
                     {primaryMembers.map(renderMemberCard)}
                   </div>
                 )}
@@ -366,7 +289,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
                     type="button"
                     data-testid="swarm-active-overflow-toggle"
                     onClick={() => setShowAllActive(true)}
-                    className="w-full rounded-xl border border-dashed border-border-strong bg-bg/60 px-3 py-1.5 text-center text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+                    className="w-full min-h-11 border-t border-border text-center text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
                   >
                     还有 {overflowWorkingCount} 位成员并行推进中 · 展开全部
                   </button>
@@ -375,16 +298,11 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
                 <StudioArchivedOrStandbyBar
                   standbyMembers={demotedStandby}
                   killedMembers={killedMembers}
-                  posts={snapshot.posts}
-                  showKilled={showKilled}
-                  onToggleKilled={() => setShowKilled((v) => !v)}
-                  clickable={Boolean(onOpenBoard)}
-                  onFocusMember={(name) => openWith({ focusMember: name })}
-                  renderKilledCard={renderMemberCard}
+                  renderMember={renderMemberCard}
                 />
               </div>
             ) : (
-              <div className="flex items-center gap-2 rounded-xl border border-dashed border-border bg-bg/60 px-3.5 py-2.5 text-meta text-muted">
+              <div className="flex items-center gap-2 border-t border-border py-2.5 text-meta text-muted">
                 <Spinner size={12} />
                 <span>协调者正在拆分任务并安排协作成员…</span>
               </div>

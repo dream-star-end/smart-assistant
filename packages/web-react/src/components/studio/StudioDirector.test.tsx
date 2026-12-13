@@ -79,6 +79,37 @@ describe('StudioDirector', () => {
     expect(props.onClose).toHaveBeenCalledOnce()
   })
 
+  test('creative plan: review source, model and cost before one explicit confirmation, including planning', async () => {
+    const props = fixture()
+    props.view.project.status = 'planning'
+    props.view.assets = [{
+      id: 'rec', name: '外景收音', kind: 'upload', locked: false, blobSha: 'wav',
+      voiceId: null, descriptor: null, createdAt: '', meta: { mime: 'audio/wav' },
+    }]
+    props.view.annotations = [{
+      id: 'batch', targetKind: 'shot', targetId: 'b', kind: 'text', text: '配图和转写',
+      takeId: null, tStartMs: null, tEndMs: null, geom: null, status: 'sent',
+      createdAt: '2026-01-01T00:00:00Z', appliedTakeId: null,
+      interpretation: {
+        op: 'create_media', explanation: '两项候选', confidence: 1, state: null, error: null,
+        quotes: [0, 14], jobs: [
+          { kind: 'captions', sourceId: 'rec', shotId: 'b' },
+          { kind: 'flow', mode: 't2i', model: 'nano3', prompt: '傍晚', aspect: '16:9' },
+        ],
+      },
+    }]
+    const request = vi.fn(async (_url: string) => Response.json({ ok: true }))
+    vi.stubGlobal('fetch', request)
+    render(<StudioDirector {...props} />)
+    expect(screen.getByText(/Gemini STT.*外景收音/)).toBeVisible()
+    expect(screen.getByText(/nano3.*14 积分/)).toBeVisible()
+    expect(request).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '确认执行' }))
+    await waitFor(() => expect(props.onReload).toHaveBeenCalledOnce())
+    expect(request).toHaveBeenCalledOnce()
+    expect(String(request.mock.calls[0]?.[0])).toContain('/annotations/batch/apply')
+  })
+
   test('controlled references, focus, IME and precise wire payload', async () => {
     const props = fixture()
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => ok())

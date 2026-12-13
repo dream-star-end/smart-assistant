@@ -355,6 +355,10 @@ function buildLocalCreateOptions(
       ExtraHosts: buildContainerExtraHosts(),
       Memory: input.memoryBytes,
       MemorySwap: input.memoryBytes,
+      // Docker maps this hint to memory.low on cgroup v2. No hard limit,
+      // and never reserve host memory for tenants or remote containers.
+      ...(input.deps.protectLocalAdminChat && input.memoryBytes === 0 && input.nanoCpus === 0
+        ? { MemoryReservation: 1024 ** 3 } : {}),
       MemorySwappiness: 0,
       ...(input.memoryBytes === 0 && input.nanoCpus === 0 ? {} : { NanoCpus: input.nanoCpus }),
       PidsLimit: input.pidsLimit === 0 ? V3_ADMIN_PIDS_LIMIT : input.pidsLimit,

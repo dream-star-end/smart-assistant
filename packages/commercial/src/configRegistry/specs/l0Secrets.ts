@@ -79,6 +79,12 @@ export const L0_SECRET_ENV_KEYS: ReadonlySet<string> = new Set(
 /** Additional L0 secret credentials added post-inventory (OCV5-1185 R2 CAS, OCV5-1224 Gemini). */
 export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   l0SecretSpec(
+    'ELEVENLABS_API_KEY',
+    'Auth/Security/Secrets',
+    'media-studio',
+    'Optional personal Studio sound effects key',
+  ),
+  l0SecretSpec(
     'COMMERCIAL_TAPE_COLD_R2_ACCESS_KEY_ID',
     'Auth/Security/Secrets',
     'platform-pg',

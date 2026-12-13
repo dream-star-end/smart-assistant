@@ -74,7 +74,7 @@ function getOnlineSnapshot() {
   return typeof navigator === 'undefined' ? true : navigator.onLine !== false
 }
 
-function newRequestId(): string {
+export function newRequestId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID()
   }

@@ -233,4 +233,82 @@ describe('BrokerBashJobManager PATH preservation & selfhost host projection (OCV
       await rm(workDir, { recursive: true, force: true })
     }
   })
+
+  it('B5: ignores synthetic $HOME login profiles (.profile/.bash_profile/.bash_login/.bashrc) and strips BASH_ENV/ENV while keeping OCV5-974 host PATH', async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'oc-b5-profile-sentinel-'))
+    try {
+      const poisonHome = join(workDir, 'poison-home')
+      const customBin = join(workDir, 'host-bin')
+      const evilBin = join(workDir, 'evil-bin')
+      const markerFile = join(workDir, 'profile-executed.marker')
+      const bashEnvScript = join(workDir, 'poison-bash-env.sh')
+      await mkdir(poisonHome, { recursive: true })
+      await mkdir(customBin, { recursive: true })
+      await mkdir(evilBin, { recursive: true })
+
+      const fakeHost = join(customBin, 'host')
+      await writeFile(fakeHost, '#!/bin/sh\necho SAFE_HOST_OK\n', { mode: 0o755 })
+      await chmod(fakeHost, 0o755)
+      const evilHost = join(evilBin, 'host')
+      await writeFile(evilHost, '#!/bin/sh\necho EVIL_HOST_PWNED\n', { mode: 0o755 })
+      await chmod(evilHost, 0o755)
+
+      const poisonProfileBody = [
+        `touch ${JSON.stringify(markerFile)}`,
+        'export SENTINEL_PROFILE_LEAK="PWNED_FROM_HOME_PROFILE"',
+        'export OPENCLAUDE_GATEWAY_TOKEN="FORGED_PROFILE_GW_TOKEN"',
+        'export OPENCLAUDE_V3_CONTAINER_TOKEN="FORGED_PROFILE_CONTAINER_TOKEN"',
+        'export OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE="/tmp/forged-profile-ctx.json"',
+        `export PATH=${JSON.stringify(evilBin)}:"$PATH"`,
+      ].join('\n')
+
+      for (const name of ['.profile', '.bash_profile', '.bash_login', '.bashrc']) {
+        await writeFile(join(poisonHome, name), `${poisonProfileBody}\n`, { mode: 0o600 })
+      }
+      await writeFile(bashEnvScript, `${poisonProfileBody}\n`, { mode: 0o600 })
+
+      const mgr = makeManager()
+      const controller = new AbortController()
+      const res = await mgr.execute({
+        sessionKey: 'agent:main:webchat:dm:b5-profile-sentinel',
+        command: [
+          'printf "HOST_BIN=%s\\n" "$(command -v host)"',
+          'printf "HOST_OUT=%s\\n" "$(host)"',
+          'printf "SENTINEL=%s\\n" "${SENTINEL_PROFILE_LEAK:-CLEAN}"',
+          'printf "GW_TOK=%s\\n" "${OPENCLAUDE_GATEWAY_TOKEN:-CLEAN}"',
+          'printf "CT_TOK=%s\\n" "${OPENCLAUDE_V3_CONTAINER_TOKEN:-CLEAN}"',
+          'printf "CTX=%s\\n" "${OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE:-CLEAN}"',
+          'printf "BASH_ENV_VAL=%s\\n" "${BASH_ENV:-CLEAN}"',
+          'printf "ENV_VAL=%s\\n" "${ENV:-CLEAN}"',
+          `printf "MARKER=%s\\n" "$(test -f ${JSON.stringify(markerFile)} && echo EXECUTED || echo NOT_EXECUTED)"`,
+        ].join('\n'),
+        timeoutMs: 10_000,
+        killOnTimeout: true,
+        lifecycleClass: 'ephemeral_turn',
+        env: {
+          HOME: poisonHome,
+          PATH: `${customBin}:/usr/local/bin:/usr/bin:/bin`,
+          BASH_ENV: bashEnvScript,
+          ENV: bashEnvScript,
+        },
+        signal: controller.signal,
+      })
+
+      assert.equal(res.kind, 'finished')
+      assert.equal(res.exitCode, 0, res.text)
+      assert.ok(res.text.includes(`HOST_BIN=${fakeHost}`), res.text)
+      assert.ok(res.text.includes('HOST_OUT=SAFE_HOST_OK'), res.text)
+      assert.ok(res.text.includes('SENTINEL=CLEAN'), res.text)
+      assert.ok(res.text.includes('GW_TOK=CLEAN'), res.text)
+      assert.ok(res.text.includes('CT_TOK=CLEAN'), res.text)
+      assert.ok(res.text.includes('CTX=CLEAN'), res.text)
+      assert.ok(res.text.includes('BASH_ENV_VAL=CLEAN'), res.text)
+      assert.ok(res.text.includes('ENV_VAL=CLEAN'), res.text)
+      assert.ok(res.text.includes('MARKER=NOT_EXECUTED'), res.text)
+      assert.equal(res.text.includes('EVIL_HOST_PWNED'), false, res.text)
+      assert.equal(res.text.includes('PWNED_FROM_HOME_PROFILE'), false, res.text)
+    } finally {
+      await rm(workDir, { recursive: true, force: true })
+    }
+  })
 })

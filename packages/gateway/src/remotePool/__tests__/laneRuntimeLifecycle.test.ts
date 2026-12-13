@@ -600,6 +600,8 @@ test('OCV5-1022: fenced lane whose host.stop proves remoteStopped before rawStop
   const { publicKeyring } = makeKeyring()
   const sessionKey = 'agent:main:webchat:dm:fenced_autoclean'
   const drainRelays = new Map<string, { readonly idle: boolean }>()
+  let signalUnregistered!: () => void
+  const unregistered = new Promise<void>((resolve) => { signalUnregistered = resolve })
 
   try {
     const blue = __createNonRootRemoteLaneRuntimeForTests({
@@ -623,7 +625,10 @@ test('OCV5-1022: fenced lane whose host.stop proves remoteStopped before rawStop
         async onRemoteStart() {},
         registerDrainRelay(id, relay) {
           drainRelays.set(id, relay)
-          return () => drainRelays.delete(id)
+          return () => {
+            drainRelays.delete(id)
+            signalUnregistered()
+          }
         },
       },
       configuration: () => ({
@@ -677,16 +682,30 @@ test('OCV5-1022: fenced lane whose host.stop proves remoteStopped before rawStop
       throw new Error('REMOTE_LOCAL_STOP_TIMEOUT')
     }
 
+    const evidence = join(blueLane.dir, 'owner.json')
+    assert.ok(existsSync(blueView) && existsSync(evidence))
+    assert.equal(drainRelays.size, 1)
     internalRelay.fence('REMOTE_HOST_EXIT_UNKNOWN')
 
-    // Wait briefly for the 250ms grace timer + async auto-cleanup in bindRelayDrainAndAutoStop.
-    const deadline = Date.now() + 3_000
-    while (Date.now() < deadline && (existsSync(blueView) || drainRelays.size > 0)) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 40))
+    // Unregistering drain and removing the view both precede unlinking owner.json.
+    // Observe the actual auto-stop promise; never initiate a stop from the test.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        unregistered.then(() => {
+          assert.ok(blueLane.stopping, 'the fence must initiate auto-stop')
+          return blueLane.stopping
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('fenced lane auto-cleanup exceeded 3s')), 3_000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
     }
 
     assert.equal(existsSync(blueView), false, 'fenced lane view must auto-clean after remoteStopped proof')
-    assert.equal(existsSync(join(blueLane.dir, 'owner.json')), false, 'evidence owner.json must auto-clean')
+    assert.equal(existsSync(evidence), false, 'evidence owner.json must auto-clean')
     assert.equal(drainRelays.size, 0, 'drain relay must unregister after auto-cleanup')
     assert.deepEqual(
       await blue.releaseSessionIfIdle?.(sessionKey, { operationId: blueBackend.operationId }),

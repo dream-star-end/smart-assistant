@@ -2777,6 +2777,11 @@ cutover_expected_source_commit() {
 }
 
 cmd_cutover() {
+  # Check before changing live, runtime configuration or either auxiliary slot.
+  # Keep the second check inside master restart for locks created mid-cutover.
+  if [[ "$DRY" != 1 && -f "$V5_DUAL_SLOT_RECOVERY_LOCK" ]]; then
+    die "双槽 recovery_required 锁仍存在;未切换 live/egress/relay,请先核实双槽恢复状态"
+  fi
   local rel head backup prev_val live_now expected_build step unit_snap
   CUTOVER_MUTATED=0
   CUTOVER_PHASE="pre-mutation"

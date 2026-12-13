@@ -139,6 +139,8 @@ export interface StudioAnnotation {
   text: string
   status: 'draft' | 'sent' | 'applied' | 'rejected'
   interpretation: {
+    jobs?: import('./creative').Job[] | null
+    quotes?: number[] | null
     op: string | null
     explanation: string | null
     confidence: number | null
@@ -191,6 +193,7 @@ export interface DirectorModelOption {
 }
 
 export interface ProvidersView {
+  creative?: { sfx: boolean; engine: boolean; edge: boolean; upscale: boolean }
   kinds: ProviderKindView[]
   directorModels?: DirectorModelOption[]
 }
