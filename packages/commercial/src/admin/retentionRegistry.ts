@@ -70,6 +70,9 @@ export const BESPOKE_SWEEPER_TABLES: Readonly<Record<string, string>> = {
   studio_quota_holds: "StudioBlobStore.gc (media-studio/blobs.ts)",
   // OCV5-895 / 0352: short-lived PKCE/SSO exchange codes deleted on consume and expired rows swept on write.
   user_site_sso_codes: "siteOverhaulRepo write-triggered gc + consume-on-use (sites/siteOverhaulRepo.ts)",
+  // P0 PR-2a (20261213033000): fine-grained irreversible revocation barriers (default 8d TTL);
+  // expired rows are pruned in bounded batches by pruneExpiredRevokedActionScopes (auth/revocationEpochs.ts).
+  revoked_action_scopes: "pruneExpiredRevokedActionScopes (auth/revocationEpochs.ts)",
 };
 
 /**
@@ -359,6 +362,11 @@ export const DURABLE_TABLES: readonly string[] = [
   // Lifetime follows admin host lifecycle and user_sites(id) ON DELETE CASCADE, no time-based sweep.
   "site_db_hosts",
   "site_databases",
+  // P0 PR-2a (20261213033000): persistent monotonic revocation epoch tombstones (never physically
+  // deleted to prevent ABA regression) and authoritative PG system action proposals (lifetime follows
+  // users(id) ON DELETE CASCADE and terminal audit/reconciliation semantics, like system_action_receipts).
+  "authz_revocation_epochs",
+  "system_action_proposals",
 ] as const;
 
 /**
