@@ -91,6 +91,12 @@ check_class() {
 }
 
 check_class heavy 'cd /wt && tsc -b'
+check_class heavy 'cd /wt || exit 1; node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b'
+check_class heavy 'node ./node_modules/vite/bin/vite.js build'
+check_class heavy 'node ./node_modules/typescript/lib/tsc.js --noEmit'
+check_class heavy 'make -j4'
+check_class heavy 'node ./node_modules/esbuild/bin/esbuild app.ts --bundle'
+check_class light 'git log -1 -- node_modules/typescript/lib/tsc.js'
 check_class heavy 'npx vitest'
 check_class medium 'npx vitest run src/foo.test.ts'
 check_class heavy 'npm run check'

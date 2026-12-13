@@ -16,7 +16,7 @@
 #   - Heavy commands (tsc/vite/playwright/docker build/npm ci|build|check/full suites/unknown scripts):
 #       1) Bounded kernel flock slots (default 3, heavy-1..N) + live scope/pgid quota accounting
 #          (surviving SIGKILL / OC_HOST_DETACH=1 tasks stay accounted until exit)
-#          + MemAvailable admission guard (default 2500 MiB).
+#          + MemAvailable floor, PSI and active swap backpressure (bounded wait).
 #       2) Private slot dir (0700) & files (0600); sanitized cmd_kind only (no raw secrets/args).
 #       3) Fail-fast exit 75 (EX_TEMPFAIL) on timeout with active/detached/orphaned holder info.
 #       4) Default NODE_OPTIONS="--max-old-space-size=3072" (heavy) / 1536 (medium) when unset.
@@ -546,6 +546,7 @@ _has_targeted_test_args() {
 _is_heavy_script_name() {
   local base="${1##*/}"
   case "$base" in
+    tsc|tsc.js|_tsc.js|tsgo|tsgo.js|vite.js|esbuild|webpack.js|vue-tsc.js|build-*.mjs|build-*.cjs|build-*.sh|\
     check-v5-*.sh|check-v5-incident*|check-v5-regression*|check-v5-tutorial*|\
     check-dead-code*|check-mutation*|check-cross-family*|check-vlm*|\
     run-v5-fast*|*build-container-gateway*|*layout-invariants*|*playwright*)
@@ -902,7 +903,7 @@ _classify_pkg_runner() { # <cmd_base> <args...>
         [[ "$tool_base" == *@* ]] && tool_base="${tool_base%%@*}"
         _is_safe_subcmd_token "$tool_base" && _SEG_KIND="${cmd_base}:${tool_base}"
         case "$tool_base" in
-          tsc|playwright|vite|esbuild|webpack)
+          tsc|tsgo|vue-tsc|playwright|vite|esbuild|webpack)
             _SEG_TIER=2
             ;;
           biome)
@@ -1094,7 +1095,7 @@ _classify_segment() {
       _classify_shell_wrapper "$depth" "$safe_cmd_base" "${rest[@]}"
       return 0
       ;;
-    tsc|playwright|chromium|chromium-headless-shell|chrome|google-chrome|vite|esbuild|webpack)
+    tsc|tsgo|vue-tsc|make|gmake|ninja|playwright|chromium|chromium-headless-shell|chrome|google-chrome|vite|esbuild|webpack)
       _SEG_KIND="$cmd_base"
       _SEG_TIER=2
       return 0
@@ -1897,57 +1898,126 @@ if [[ "$SWAP_BREAKER_ENFORCE" == "1" && "$_POOL" == "heavy" ]]; then
   fi
 fi
 
-while true; do
-  _avail_mb="$(_read_mem_avail_mb)"
-
-  if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
-    _wait_reason="low_memory"
-  else
-    _slot_found=0
-    for (( _s = 1; _s <= _POOL_SLOTS; _s++ )); do
-      _lock_path="${SLOTS_DIR}/${_POOL}-${_s}.lock"
-      _cand_meta="${SLOTS_DIR}/${_POOL}-${_s}.meta"
-      exec 9>>"$_lock_path"
-      _FD9_OPEN=1
-      if flock -n 9; then
-        # Quota check: refuse slot if previous task's scope/pgid is STILL alive
-        # (e.g. gate was SIGKILLed or task was OC_HOST_DETACH=1)
-        if [[ -r "$_cand_meta" ]]; then
-          if _slot_task_is_alive "$_cand_meta"; then
-            exec 9>&-
-            _FD9_OPEN=0
-            _wait_reason="slot_busy"
-            continue
-          fi
-          rm -f "$_cand_meta" 2>/dev/null || true
-        fi
-        # Re-check MemAvailable after acquiring lock to prevent brief race
-        _avail_mb="$(_read_mem_avail_mb)"
-        if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
-          exec 9>&-
-          _FD9_OPEN=0
-          _wait_reason="low_memory"
-          break
-        fi
-        _ACQUIRED_SLOT="$_s"
-        _slot_found=1
-        break
-      else
-        exec 9>&-
-        _FD9_OPEN=0
-        _wait_reason="slot_busy"
+# PSI full avg10 is the percentage of time ALL runnable work was stalled.
+# Read from the same procfs as meminfo (also keeps fixture tests hermetic).
+_proc_root="$(dirname "${OC_HOST_MEMINFO_FILE:-/proc/meminfo}")"
+_psi_full_pct() {
+  local kind avg rest
+  if [[ -r "$1" ]]; then
+    while read -r kind avg rest; do
+      if [[ "$kind" == full && "$avg" =~ ^avg10=([0-9]+) ]]; then
+        printf '%d\n' "$((10#${BASH_REMATCH[1]}))"
+        return
       fi
-    done
+    done < "$1"
+  fi
+  printf '0\n'
+}
 
-    if (( _slot_found )); then
-      break
+# Serialized with slot selection. No persistent sampler and no sleep on the
+# fast path. Use combined swap-ins + outs (net occupancy misses thrashing).
+_sample_swap() {
+  local file="$SLOTS_DIR/$_POOL.swap" now prev=0 total=0 last=0 key n rest delta
+  _swap_hot=0
+  [[ -r "$_proc_root/vmstat" ]] || return 0
+  now="$(_now_epoch)"
+  while read -r key n rest; do
+    case "$key" in
+      pswpin|pswpout)
+        [[ "$n" =~ ^[0-9]+$ ]] || return 0
+        (( total += n ))
+        [[ "$key" == pswpout ]] && break ;;
+    esac
+  done < "$_proc_root/vmstat"
+  if [[ -r "$file" ]]; then
+    read -r prev last _swap_hot < "$file" || _swap_hot=0
+    if [[ ! "$prev:$last:$_swap_hot" =~ ^[0-9]+:[0-9]+:[01]$ ]]; then
+      prev=0; last=0; _swap_hot=0
     fi
   fi
+  (( now == prev )) && return 0
+  delta=$((now - prev))
+  _swap_hot=0
+  # 4096 pages/s = 16 MiB/s on this host. Never extrapolate stale samples.
+  if (( delta > 0 && delta <= 30 && total - last >= 4096 * delta )); then _swap_hot=1; fi
+  printf '%s %s %s\n' "$now" "$total" "$_swap_hot" > "$file"
+}
+
+_refresh_budget() {
+  _avail_mb="$(_read_mem_avail_mb)"
+  _swap_pct="$(_read_swap_used_pct)"
+  _mem_full="$(_psi_full_pct "$_proc_root/pressure/memory")"
+  _io_full="$(_psi_full_pct "$_proc_root/pressure/io")"
+  _sample_swap
+  _budget="$_POOL_SLOTS"
+  if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
+    _wait_reason=low_memory; _budget=0
+  elif (( _mem_full >= 5 || _io_full >= 12 ||
+          (_swap_pct >= MAX_SWAP_PCT && (_swap_hot || _mem_full >= 2 || _io_full >= 6)) )); then
+    _wait_reason=pressure; _budget=0
+  elif (( _swap_hot || _mem_full >= 2 || _io_full >= 6 ||
+          (_avail_mb >= 0 && _avail_mb < 4096) )); then
+    _budget=1
+  elif (( _budget > 2 && (_mem_full >= 1 || _io_full >= 3 ||
+          _swap_pct >= MAX_SWAP_PCT || (_avail_mb >= 0 && _avail_mb < 6144)) )); then
+    _budget=2
+  fi
+}
+
+# Serialize only selection. Count leases across ALL physical slots, including
+# high-numbered live or detached holders after a budget reduction. Never revoke
+# running work. FD 8 must be released before sleeping or starting the child.
+_try_slot() {
+  local s active=0 candidate=0 meta
+  _refresh_budget
+  (( _budget > 0 )) || return 1
+  for (( s=1; s<=_POOL_SLOTS; s++ )); do
+    meta="$SLOTS_DIR/$_POOL-$s.meta"
+    exec 9>>"$SLOTS_DIR/$_POOL-$s.lock" || return 1
+    if ! flock -n 9 || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
+      (( active += 1 ))
+    elif (( candidate == 0 )); then
+      candidate=$s
+    fi
+    exec 9>&-
+  done
+  if (( active >= _budget || candidate == 0 )); then
+    if (( active < _POOL_SLOTS )); then _wait_reason=pressure; fi
+    return 1
+  fi
+  # A pre-upgrade waiter may still acquire a physical slot without FD 8.
+  exec 9>>"$SLOTS_DIR/$_POOL-$candidate.lock" || return 1
+  meta="$SLOTS_DIR/$_POOL-$candidate.meta"
+  if ! flock -n 9 || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
+    exec 9>&-
+    return 1
+  fi
+  _avail_mb="$(_read_mem_avail_mb)"
+  if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
+    exec 9>&-
+    _wait_reason=low_memory
+    return 1
+  fi
+  [[ ! -e "$meta" ]] || rm -f "$meta"
+  _FD9_OPEN=1
+  _ACQUIRED_SLOT=$candidate
+  return 0
+}
+
+_budget=0 _mem_full=0 _io_full=0 _swap_hot=0
+while true; do
+  _wait_reason=slot_busy
+  exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
+  if flock -n 8 && _try_slot; then
+    exec 8>&-
+    break
+  fi
+  exec 8>&-
 
   _now="$(_now_ms)"
   if (( _now >= _deadline_ms )); then
     _waited_sec=$(( (_now - _start_ms) / 1000 ))
-    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
     {
       printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): %s command admission timed out after %ss (reason=%s)\n' \
         "$_POOL" "$_waited_sec" "$_wait_reason"
@@ -1989,7 +2059,7 @@ _write_slot_meta
 
 _admit_ms="$(_now_ms)"
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
-_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ "${NODE_OPTIONS:-}" != *"--max-old-space-size"* ]] && [[ "$_INNER_CMD" != *"--max-old-space-size"* ]]; then

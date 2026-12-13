@@ -216,8 +216,16 @@ export async function preheatRunner(
   const maxConcurrent = resolveMaxUnusedPreheats()
   if (this._preheatActive >= maxConcurrent) return 'skipped_cap'
   let memoryPressure = false
-  if (typeof this._readCgroupMemory === 'function') {
-    const reading = await this._readCgroupMemory().catch(() => null)
+  if (!isRemoteLane) {
+    // The real SessionManager does not supply the test reader. Use the same
+    // cgroup/host fallback as idle eviction, outside the session lock.
+    const readMem = this._readCgroupMemory ?? readCgroupMemoryUsage
+    const reading = await readMem().catch(() => null)
+    const pending = this._preheatInFlight.get(session.sessionKey)
+    if (pending) return pending
+    if (session.runner !== runner || session._replacing || session._plannedTeardown) return 'skipped_teardown'
+    if (this._preheatActive >= maxConcurrent) return 'skipped_cap'
+    if (shouldSkipPreheatDebounce(this, session.sessionKey, debounceModelKey)) return 'already_running'
     const threshold = this._memoryPressureThreshold ?? resolveMemoryPressureThreshold()
     if (reading && Number.isFinite(reading.ratio) && reading.ratio >= threshold) {
       memoryPressure = true
@@ -241,7 +249,7 @@ export async function preheatRunner(
     try {
       await prev
       // Re-check under the lock: a turn/teardown may have landed meanwhile.
-      if (session._plannedTeardown || session._replacing) return 'skipped_teardown'
+      if (session._plannedTeardown || session._replacing || session.runner !== runner) return 'skipped_teardown'
       if (isRemoteLane && preheatable.fenceReason) return 'skipped_teardown'
       if (session.runner.isRunning) return 'already_running'
       if (

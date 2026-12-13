@@ -1,7 +1,8 @@
+import './fixtures/isolatedGatewayHome.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -257,6 +258,8 @@ describe('queued ImageEdit production Gateway path', () => {
       assert.equal(persisted.requestId, REQUEST_ID)
       assert.equal(persisted.usage?.model, 'gpt-image-2')
       assert.match(String(persisted.text), /Image 2 · 50 积分/)
+      assert.ok(String(persisted.text).endsWith(outputPath))
+      assert.deepEqual(await readFile(outputPath), png, 'the paid relay result must reach the output file')
       assert.equal(delivered.filter((entry) => entry.isFinal === true).length, 1)
       assert.equal(delivered.find((entry) => entry.isFinal === true)?.imageEditJobId, JOB_ID)
       assert.equal(activeSession._activeClientTurnCount, 0)

@@ -143,12 +143,14 @@ describe('authenticated marketplace sync projection', () => {
       close: () => new Promise<void>((resolve, reject) => { server.close((e) => e ? reject(e) : resolve()); server.closeAllConnections() }),
     }
   }
-  it('unavailable preferences deny profile reuse but do not claim IUI was switched off', async () => {
+  it('unavailable preferences carry no proof and require a fresh privacy check, never a forged off state', async () => {
     const r = await rig(4)
     try {
       const scope = 'webchat:' + 'a'.repeat(64)
       const response = await r.get(true, { 'x-oc-identity-only': '1', 'x-oc-turn-prompt-scope': scope })
-      assert.deepEqual((await response.json()).turnPromptProof, { scope, privacy: false, intelligentUi: null })
+      const body = await response.json()
+      assert.equal('turnPromptProof' in body, false)
+      assert.equal(body.identityCompat.userId, '4')
     } finally { await r.close() }
   })
   it('identity-only returns current scoped digests, never bundles, session IDs or nickname', async () => {

@@ -183,6 +183,7 @@ export interface CommercialHttpDeps {
   remoteHostTester?: RemoteHostTester;
   accountHealth?: AccountHealthTracker;
   prewarmContainer?: (uid: bigint) => void;
+  preheatUserContainer?: (args: import("../../dispatch/enginePreheatClient.js").EnginePreheatRequest) => Promise<void>;
   prepareWorkspaceContainer?: (
     uid: bigint,
     draft?: import("../../agent-sandbox/draftPreparation.js").DraftPreparationHint,

@@ -42,7 +42,7 @@ BYTES_768M=805306368
 BYTES_1024M=1073741824
 BYTES_1536M=1610612736
 BYTES_2304M=2415919104
-BYTES_4608M=4831838208
+BYTES_5632M=5905580032
 BYTES_7G=7516192768
 BYTES_9G=9663676416
 
@@ -543,11 +543,11 @@ verify_cgroup_slices() {
   CG_SYS_CPU="$(read_cgroup_raw "${sys_cg}/cpu.weight" || true)"
 
   if is_positive_uint "$CG_SYS_MIN" && (( CG_SYS_MIN >= BYTES_2304M )) \
-     && is_positive_uint "$CG_SYS_LOW" && (( CG_SYS_LOW >= BYTES_4608M )) \
+     && is_positive_uint "$CG_SYS_LOW" && (( CG_SYS_LOW >= BYTES_5632M )) \
      && is_positive_uint "$CG_SYS_CPU" && (( CG_SYS_CPU >= 800 )); then
     v_ok "cgroup system.slice meets thresholds (memory.min=${CG_SYS_MIN} memory.low=${CG_SYS_LOW} cpu.weight=${CG_SYS_CPU})"
   else
-    v_fail "cgroup system.slice below thresholds (got min='${CG_SYS_MIN:-<missing>}' low='${CG_SYS_LOW:-<missing>}' cpu='${CG_SYS_CPU:-<missing>}', want min>=${BYTES_2304M} low>=${BYTES_4608M} cpu>=800)"
+    v_fail "cgroup system.slice below thresholds (got min='${CG_SYS_MIN:-<missing>}' low='${CG_SYS_LOW:-<missing>}' cpu='${CG_SYS_CPU:-<missing>}', want min>=${BYTES_2304M} low>=${BYTES_5632M} cpu>=800)"
   fi
 
   local master_cpu pg_cpu egress_cpu relay_cpu user_cpu user0_high user0_max user0_cpu
@@ -715,6 +715,9 @@ verify_cgroup_leaves() {
   done
 
   local sum_sys_children_min="$sum_sys_leaf_min" sum_sys_children_low="$sum_sys_leaf_low"
+  # Reserve the local admin chat allowance even during a container roll when
+  # the transient docker-<id>.scope is absent. Do not count unrelated Docker apps.
+  sum_sys_children_low=$((sum_sys_children_low + BYTES_1024M))
   is_uint "$CG_MASTER_MIN" && sum_sys_children_min=$((sum_sys_children_min + CG_MASTER_MIN))
   is_uint "$CG_MASTER_LOW" && sum_sys_children_low=$((sum_sys_children_low + CG_MASTER_LOW))
   is_uint "$CG_PG_MIN" && sum_sys_children_min=$((sum_sys_children_min + CG_PG_MIN))

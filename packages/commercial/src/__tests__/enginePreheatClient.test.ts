@@ -62,6 +62,26 @@ describe('parseUidFromGatewayUserId', () => {
 })
 
 describe('makeEnginePreheatClient', () => {
+  test('open and composer preheat send the same server-owned mode as admission, never guess on error', async () => {
+    const bodies: Array<{ workspaceMode?: string }> = []
+    const transport = recordingTransport({ onCall: ({ body }) => bodies.push(JSON.parse(body!)) })
+    const reads: string[] = []
+    const post = makeEnginePreheatClient({
+      transport, bridgeSecret: SECRET,
+      resolveRunningEndpoint: async () => ({ host: '172.30.0.4', port: 18789, containerId: CONTAINER_ID }),
+      loadWorkspaceMode: async (uid, sid) => {
+        reads.push(String(uid) + '/' + sid)
+        if (sid === 'webunavailable') throw Error('store unavailable')
+        return sid === 'weblegacy' ? 'legacy' : null
+      },
+    })
+    const base = { userId: 'c:3', agentId: 'main', modelId: 'gpt-6.3-astra' }
+    for (const sessionId of ['webnew123', 'weblegacy', 'webunavailable']) await post({ ...base, sessionId })
+    await post({ ...base, sessionId: 'webdraft123', workspaceMode: 'isolated_v1' })
+    assert.deepEqual(bodies.map(b => b.workspaceMode), ['isolated_v1', 'legacy', 'isolated_v1'])
+    assert.deepEqual(reads, ['3/webnew123', '3/weblegacy', '3/webunavailable'])
+  })
+
   test('200 + HMAC 头与 wechat inbound 同款', async () => {
     let seen: { path: string; headers: Record<string, string>; body: string | null } | undefined
     const transport = recordingTransport({
