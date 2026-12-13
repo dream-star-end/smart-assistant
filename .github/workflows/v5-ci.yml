@@ -156,7 +156,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: First-wave scheduling gate
-        # Wait until `changes` finishes so `suite` required jobs (typecheck, lint, gateway,
+        # Wait until `changes` finishes so first-wave jobs (typecheck, lint, gateway shards,
         # storage, web-react) enqueue alongside commercial-unit and v5-ops during this 20s
         # window before second-wave jobs (commercial-integ 9 shards, web-react-browser,
         # node-agent-go) fan out and saturate the 20 concurrent runners.
@@ -187,9 +187,6 @@ jobs:
             # OCV5-1185: 恢复核心安全与契约阻断门(governance:fast / route-sync / rest-contract / ui-gates)。
             run: npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates
             timeout: 10
-          - name: gateway
-            run: npm run build:gateway-test-artifacts && npm run test:gateway && npm run test:cli
-            timeout: 25
           - name: storage
             run: npm run test:storage && npm run test:mcp-memory
             timeout: 15
@@ -202,8 +199,7 @@ jobs:
       - name: Skip notice (${{ matrix.name }} unaffected)
         if: >-
           ${{ needs.changes.result == 'success'
-           && ((matrix.name == 'gateway' && needs.changes.outputs.gateway == 'false')
-            || (matrix.name == 'storage' && needs.changes.outputs.storage == 'false')
+           && ((matrix.name == 'storage' && needs.changes.outputs.storage == 'false')
             || (matrix.name == 'web-react' && needs.changes.outputs.web_react == 'false' && needs.changes.outputs.incidents == 'false')) }}
         run: |
           echo "Skipping ${{ matrix.name }} tests: no files affecting ${{ matrix.name }} changed in this PR (required check remains success)."
@@ -212,7 +208,6 @@ jobs:
         if: >-
           ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
            || needs.changes.result != 'success'
-           || (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'false')
            || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false')
            || (matrix.name == 'web-react' && (needs.changes.outputs.web_react != 'false' || needs.changes.outputs.incidents != 'false')) }}
         uses: actions/checkout@v4
@@ -224,7 +219,6 @@ jobs:
         if: >-
           ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
            || needs.changes.result != 'success'
-           || (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'false')
            || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false')
            || (matrix.name == 'web-react' && (needs.changes.outputs.web_react != 'false' || needs.changes.outputs.incidents != 'false')) }}
         uses: actions/setup-node@v4
@@ -236,25 +230,17 @@ jobs:
         if: >-
           ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
            || needs.changes.result != 'success'
-           || (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'false')
            || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false')
            || (matrix.name == 'web-react' && (needs.changes.outputs.web_react != 'false' || needs.changes.outputs.incidents != 'false')) }}
         run: npm ci
 
       - name: Install ripgrep (mcp-memory and real CCB tools)
         if: >-
-          ${{ (matrix.name == 'storage' || matrix.name == 'web-react' || matrix.name == 'gateway')
+          ${{ (matrix.name == 'storage' || matrix.name == 'web-react')
            && (needs.changes.result != 'success'
-            || (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'false')
             || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false')
             || (matrix.name == 'web-react' && (needs.changes.outputs.web_react != 'false' || needs.changes.outputs.incidents != 'false'))) }}
         run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
-
-      - name: Setup Bun for gateway's real CCB catalog identity
-        if: ${{ matrix.name == 'gateway' && (needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false') }}
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
 
       - name: Run cross-package incidents gate (web-react tests/build skipped)
         if: >-
@@ -272,17 +258,58 @@ jobs:
         if: >-
           ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
            || needs.changes.result != 'success'
-           || (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'false')
            || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false')
            || (matrix.name == 'web-react' && needs.changes.outputs.web_react != 'false') }}
         env:
           TUTORIAL_HISTORY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           OC_CI_SKIP_RECEIPTED_INCIDENTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/v5-aurora-rewrite' && '1' || '' }}
         run: |
-          if [[ "${{ matrix.name }}" != "gateway" ]]; then
-            ${{ matrix.run }}
-            exit
-          fi
+          ${{ matrix.run }}
+
+  # Each shard needs its own UID 1000 runtime. Keep test-concurrency=1 inside it.
+  gateway-parts:
+    name: gateway (${{ matrix.part }}/2)
+    needs: [same-tree, changes]
+    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+          - part: 2
+    steps:
+      - name: Skip notice (gateway unaffected)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.gateway == 'false' }}
+        run: echo "No gateway changes"
+      - name: Checkout
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Setup Node
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
+        run: npm ci
+      - name: Install ripgrep
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
+        run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
+      - name: Setup Bun for gateway's real CCB catalog identity
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Run gateway
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
+        env:
+          TUTORIAL_HISTORY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
           # Remote commissioning deliberately requires the real container UID
           # and /usr/local/bin/node. Do not mock getuid or relax the worker guard.
           # GitHub's runner UID and checkout permissions are not that runtime.
@@ -298,8 +325,30 @@ jobs:
           bun_bin=$(readlink -f "$(command -v bun)")
           if [[ "$bun_bin" != /usr/local/bin/bun ]]; then sudo install -m 755 "$bun_bin" /usr/local/bin/bun; fi
           sudo -u '#1000' -g '#1000' env HOME=/home/agent CI=true PATH="/usr/local/bin:$PATH" \
+            GATEWAY_UNIT_SHARD="${{ matrix.part }}/2" \
             TUTORIAL_HISTORY_BASE_REF="$TUTORIAL_HISTORY_BASE_REF" \
-            bash -c 'set -e; cd "$1"; test "$(id -u)" = 1000; ${{ matrix.run }}' -- "$runtime_tree"
+            bash -c '
+              set -e
+              cd "$1"
+              test "$(id -u)" = 1000
+              npm run build:gateway-test-artifacts
+              npm run test:gateway
+              if [[ "$GATEWAY_UNIT_SHARD" == 2/2 ]]; then
+                npm run test:cli
+              fi
+            ' -- "$runtime_tree"
+
+  gateway:
+    name: gateway
+    needs: [same-tree, gateway-parts]
+    if: ${{ always() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both shards
+        env:
+          RESULT: ${{ needs.gateway-parts.result }}
+        run: test "$RESULT" = success
 
   # 非 required 套件从 suite matrix 拆出,保留原 job 名以便按 changes.outputs job 级跳过(fail-closed:仅显式 false 才跳)。
   protocol:
@@ -549,7 +598,13 @@ jobs:
             npm run test:v5:ops
 
   commercial-unit:
-    name: commercial-unit (known-failures diff gate)
+    name: commercial-unit (${{ matrix.part }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+          - part: 2
     needs: [same-tree]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
@@ -587,7 +642,8 @@ jobs:
       REQUIRE_TEST_DB: '1'
       TEST_DATABASE_URL: postgres://test:test@127.0.0.1:55432/openclaude_test
       TEST_REDIS_URL: redis://127.0.0.1:56379/0
-      COMMERCIAL_UNIT_TAP: commercial-unit.tap
+      COMMERCIAL_UNIT_SHARD: ${{ matrix.part }}/2
+      COMMERCIAL_UNIT_TAP: commercial-unit-${{ matrix.part }}.tap
       # 挂死止损预算必须都小于 timeout-minutes(30):否则 GitHub 先 cancel,TAP 产物
       # 和 JS 栈全丢(2026-09-06 #557 两轮各盲等 30 min)。
       # - OC_TEST_MUTEX_TIMEOUT:test-mutex 的执行总预算(默认 3600 > 1800,在 CI 形同没有)
@@ -657,6 +713,7 @@ jobs:
             "REQUIRE_TEST_DB=$REQUIRE_TEST_DB" \
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
             "TEST_REDIS_URL=$TEST_REDIS_URL" \
+            "COMMERCIAL_UNIT_SHARD=$COMMERCIAL_UNIT_SHARD" \
             "TAP_OUT=$TAP_OUT" \
             "OC_TEST_MUTEX_TIMEOUT=$OC_TEST_MUTEX_TIMEOUT" \
             "COMMERCIAL_UNIT_IDLE_TIMEOUT=$COMMERCIAL_UNIT_IDLE_TIMEOUT" \
@@ -669,7 +726,7 @@ jobs:
           set -euo pipefail
           tap="${COMMERCIAL_UNIT_TAP:-commercial-unit.tap}"
           if [[ ! -s "$tap" ]]; then
-            echo "::error::commercial-unit.tap was not produced. The known-failures gate did not run. Diagnose the first failed step (usually npm ci or Wait for test fixtures), not TAP parsing. 2026-09-05 run 33948677980 attempt 1 was npm ci ECONNRESET downloading onnxruntime, then this upload step masked it as missing TAP."
+            echo "::error::$tap was not produced. The known-failures gate did not run. Diagnose the first failed step (usually npm ci or Wait for test fixtures), not TAP parsing. 2026-09-05 run 33948677980 attempt 1 was npm ci ECONNRESET downloading onnxruntime, then this upload step masked it as missing TAP."
           else
             echo "TAP present: $tap ($(wc -c < "$tap") bytes)"
           fi
@@ -678,7 +735,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: commercial-unit-tap
+          name: commercial-unit-tap-${{ matrix.part }}
           path: ${{ env.COMMERCIAL_UNIT_TAP }}
           # error (check:ci-parity contract): missing TAP must keep the job red.
           # The "Explain missing TAP" step above already surfaces the real cause
@@ -689,6 +746,18 @@ jobs:
       - name: known-failures admission policy
         if: always()
         run: node .github/scripts/check-known-failures-policy.mjs
+
+  commercial-unit-result:
+    name: commercial-unit (known-failures diff gate)
+    needs: [same-tree, commercial-unit]
+    if: ${{ always() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both shards
+        env:
+          RESULT: ${{ needs.commercial-unit.result }}
+        run: test "$RESULT" = success
 
   integ-budget:
     name: integ-budget
@@ -910,6 +979,8 @@ jobs:
       - changes
       - ci-queue-sentinel
       - suite
+      - gateway-parts
+      - gateway
       - protocol
       - client-core
       - channels
@@ -917,6 +988,7 @@ jobs:
       - node-agent-go
       - v5-ops
       - commercial-unit
+      - commercial-unit-result
       - commercial-integ
     runs-on: ubuntu-latest
     timeout-minutes: 10

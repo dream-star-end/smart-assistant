@@ -27,7 +27,7 @@
     "lint": "bash scripts/check-biome-changed.sh",
     "format": "biome format --write packages",
     "build:gateway-test-artifacts": "(cd claude-code-best && bun install --frozen-lockfile --ignore-scripts && bun run build) && bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
-    "test:gateway": "bash scripts/test-mutex.sh gateway 'npx tsx scripts/check-gateway-test-discovery.ts && npx tsx --test --test-concurrency=1 $(find packages/gateway/src -type f -name \"*.test.ts\" ! -name \"*.integ.test.ts\") \"$@\"'",
+    "test:gateway": "bash scripts/test-mutex.sh gateway 'npx tsx scripts/check-gateway-test-discovery.ts && bash .github/scripts/gateway-unit.sh \"$@\"'",
     "test:mcp-memory": "npx tsx --test $(find packages/mcp-memory/src -type f -name \"*.test.ts\")",
     "test:protocol": "npx tsx --test $(find packages/protocol/src -type f -name \"*.test.ts\")",
     "test:client-core": "npm run test --workspace packages/client-core",

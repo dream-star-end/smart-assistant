@@ -70,7 +70,7 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   const sleepMatch = /\bsleep\s+(\d+)\b/.exec(sleepRun);
   assert.ok(sleepMatch && Number(sleepMatch[1]) >= 20, `expected sentinel sleep >= 20s, got: ${sleepRun}`);
 
-  for (const firstWave of ["suite", "v5-ops", "commercial-unit"]) {
+  for (const firstWave of ["suite", "gateway-parts", "v5-ops", "commercial-unit"]) {
     assert.ok(!needsOf(firstWave).includes("ci-queue-sentinel"), `${firstWave} must NOT wait on ci-queue-sentinel`);
   }
   for (const secondWave of ["web-react-browser", "node-agent-go", "integ-budget", "commercial-integ"]) {

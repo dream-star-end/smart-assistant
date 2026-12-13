@@ -330,11 +330,12 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
 
   // Verify all 6 required check names exist verbatim
   const suiteNames = (jobs.suite?.strategy?.matrix?.include ?? []).map((item) => item.name)
-  for (const req of ['typecheck', 'gateway', 'storage', 'web-react']) {
+  for (const req of ['typecheck', 'storage', 'web-react']) {
     assert.ok(suiteNames.includes(req), `required suite check missing: ${req}`)
   }
   assert.equal(jobs['v5-ops']?.name, 'v5-ops')
-  assert.equal(jobs['commercial-unit']?.name, 'commercial-unit (known-failures diff gate)')
+  assert.equal(jobs.gateway?.name, 'gateway')
+  assert.equal(jobs['commercial-unit-result']?.name, 'commercial-unit (known-failures diff gate)')
 
   const suiteSteps = jobs.suite!.steps!
   const stepByPrefix = (prefix: string) => {
@@ -364,7 +365,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     true,
     'suite MUST still run when changes job fails',
   )
-  for (const matrixName of ['typecheck', 'lint', 'gateway', 'storage', 'web-react']) {
+  for (const matrixName of ['typecheck', 'lint', 'storage', 'web-react']) {
     assert.equal(
       evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: failedChangesNeeds }),
       false,
@@ -381,7 +382,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
       `${matrixName}: main run step must execute when changes fails`,
     )
   }
-  for (const jobKey of ['v5-ops', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
+  for (const jobKey of ['v5-ops', 'gateway-parts', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
     assert.equal(
       evalGhaExpr(jobs[jobKey]?.if, {
         scope: 'job',
@@ -401,7 +402,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     'ci-queue-sentinel': { result: 'success', outputs: {} },
     'integ-budget': { result: 'success', outputs: {} },
   }
-  for (const matrixName of ['typecheck', 'gateway', 'storage', 'web-react']) {
+  for (const matrixName of ['typecheck', 'storage', 'web-react']) {
     assert.equal(
       evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: missingOutputsNeeds }),
       false,
@@ -454,15 +455,20 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     false,
     'commercial-only PR skips heavy web-react vitest/build',
   )
-  // gateway & storage skip steps cleanly while job concludes success
-  assert.equal(
-    evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'gateway', needs: commOnlyNeeds }),
-    true,
-  )
-  assert.equal(
-    evalGhaExpr(runMainStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'gateway', needs: commOnlyNeeds }),
-    false,
-  )
+  // Gateway left the suite matrix: check every setup and run step on both runners.
+  const gatewaySteps = jobs['gateway-parts']!.steps!
+  assert.match(gatewaySteps[0]!.name!, /^Skip notice/)
+  assert.ok(gatewaySteps.some(step => step.name === 'Checkout'))
+  assert.ok(gatewaySteps.some(step => step.name === 'Run gateway'))
+  for (const needs of [failedChangesNeeds, missingOutputsNeeds, commOnlyNeeds,
+    { changes: { result: 'failure', outputs: { gateway: 'false' } } },
+    { changes: { result: 'success', outputs: { gateway: 'true' } } },
+  ]) {
+    for (const [i, step] of gatewaySteps.entries()) {
+      assert.equal(evalGhaExpr(step.if, { scope: 'step', eventName: 'pull_request', needs }),
+        i === 0 ? needs === commOnlyNeeds : needs !== commOnlyNeeds, step.name)
+    }
+  }
   // non-required untouched jobs skip; commercial-integ runs
   assert.equal(
     evalGhaExpr(jobs['web-react-browser']?.if, {
@@ -482,6 +488,77 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     }),
     true,
   )
+})
+
+test('required shard jobs: exact cover, preserved runtime contracts and fail-closed fan-in', () => {
+  type Step = {
+    name: string; run?: string; env?: Record<string, string>; with?: Record<string, string>
+  }
+  const jobs = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')).jobs as Record<string, {
+    name: string; needs: string[]; if: string; steps: Step[]; env: Record<string, string>
+    strategy: { 'fail-fast': boolean; matrix: { include: { part: number }[] } }
+  }>
+  const cu = jobs['commercial-unit']!
+  const run = cu.steps.find(st => st.run?.includes('npm run test:commercial:unit:gate'))!
+  const upload = cu.steps.find(st => st.name === 'Upload TAP output')!
+  assert.equal(cu.env.COMMERCIAL_UNIT_SHARD, '${{ matrix.part }}/2')
+  assert.equal(cu.env.COMMERCIAL_UNIT_TAP, 'commercial-unit-${{ matrix.part }}.tap')
+  assert.equal(run.env?.TAP_OUT, '${{ env.COMMERCIAL_UNIT_TAP }}')
+  assert.equal(upload.with?.path, run.env?.TAP_OUT)
+  assert.equal(upload.with?.name, 'commercial-unit-tap-${{ matrix.part }}')
+  assert.equal(upload.with?.['if-no-files-found'], 'error')
+  for (const key of ['COMMERCIAL_UNIT_SHARD', 'TEST_DATABASE_URL', 'TEST_REDIS_URL', 'REQUIRE_TEST_DB', 'TAP_OUT']) {
+    assert.ok(run.run!.includes(key + '=$' + key), key + ' must cross sudo env')
+  }
+  // Do not multiply a nonzero allowance across two independent diff gates.
+  const baseline = (suffix: string) => readFileSync(join(ROOT, '.github/known-failures/commercial-unit.' + suffix), 'utf8')
+    .split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+  assert.deepEqual(baseline('txt'), [])
+  assert.deepEqual(baseline('counts'), ['fail_max = 0', 'cancelled_max = 0'])
+
+  const gw = jobs['gateway-parts']!.steps.find(st => st.name === 'Run gateway')!.run!
+  assert.ok(gw.includes('GATEWAY_UNIT_SHARD="${{ matrix.part }}/2"'))
+  assert.match(gw, /test "\$\(id -u\)" = 1000\s+npm run build:gateway-test-artifacts\s+npm run test:gateway\s+if \[\[ "\$GATEWAY_UNIT_SHARD" == 2\/2 \]\]; then\s+npm run test:cli/)
+  const cmd = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts['test:gateway']
+  assert.match(cmd, /test-mutex\.sh gateway .*check-gateway-test-discovery\.ts && bash \.github\/scripts\/gateway-unit\.sh/)
+  for (const [pkg, source, gate, script] of [
+    ['commercial', 'commercial-unit', 'commercial-unit-result', 'commercial-unit-gate.sh'],
+    ['gateway', 'gateway-parts', 'gateway', 'gateway-unit.sh'],
+  ] as const) {
+    const shards = jobs[source]!
+    const result = jobs[gate]!
+    assert.equal(shards.strategy['fail-fast'], false)
+    assert.deepEqual(shards.strategy.matrix, { include: [{ part: 1 }, { part: 2 }] })
+    assert.equal(shards.name, (pkg === 'gateway' ? 'gateway' : 'commercial-unit') + ' (${{ matrix.part }}/2)')
+    assert.deepEqual(result.needs, ['same-tree', source])
+    for (const key of [source, gate]) {
+      assert.ok(jobs['ci-classify']!.needs.includes(key))
+      assert.equal(evalGhaExpr(jobs[key]!.if, { scope: 'job', eventName: 'push',
+        needs: { 'same-tree': { result: 'success', outputs: { skip: 'true' } } } }), false)
+    }
+    const check = result.steps[0]!
+    assert.equal(check.env?.RESULT, '${{ needs.' + source + '.result }}')
+    for (const status of ['failure', 'cancelled', 'skipped', '', 'success']) {
+      assert.equal(evalGhaExpr(result.if, { scope: 'job', eventName: 'pull_request', cancelled: status === 'cancelled',
+        needs: { 'same-tree': { result: 'skipped' }, [source]: { result: status } } }), true)
+      const r = spawnSync('bash', ['-ec', check.run!], { env: { ...process.env, RESULT: status } })
+      assert.equal(r.status, status === 'success' ? 0 : 1)
+    }
+    const expected = execFileSync('find', ['packages/' + pkg + '/src', '-type', 'f', '-name', '*.test.ts',
+      '!', '-name', '*.integ.test.ts'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').sort()
+    const list = (spec: string) => spawnSync('bash', ['.github/scripts/' + script, '--list-shard'], {
+      cwd: ROOT, encoding: 'utf8', env: { ...process.env, [pkg.toUpperCase() + '_UNIT_SHARD']: spec },
+    })
+    const files = (spec: string) => {
+      const r = list(spec)
+      assert.equal(r.status, 0, r.stderr)
+      assert.ok(r.stdout.trim())
+      return r.stdout.trim().split('\n')
+    }
+    assert.deepEqual(files('').sort(), expected)
+    assert.deepEqual(shards.strategy.matrix.include.flatMap(({ part }) => files(part + '/2')).sort(), expected)
+    for (const bad of ['0/2', '3/2', '2/0', '1/', '1/2x']) assert.equal(list(bad).status, 2, bad)
+  }
 })
 
 test('deploy-v5.sh assert_ci_green_for_source_commit rejects same-tree filtered PR evidence for pending/failing push and accepts full bound evidence (OCV5-962 B1)', (t) => {
