@@ -14,12 +14,22 @@ import {
   triggerLocalCatalogRefreshOnConfigChanged,
 } from '../modelCatalogClient.js'
 
+export const DEFAULT_DECISION_API_TIMEOUT_MS = 800
+export const DEFAULT_PLATFORM_LLM_TIMEOUT_MS = 4500
+
 export interface PlatformLlmRouterConfig {
   baseUrl: string
   bearer: string
   model?: string
   timeoutMs?: number
   localCatalogTokenProvider?: () => Promise<string | undefined>
+  /**
+   * Optional catalog check returning:
+   * - non-empty string: canonical routable ccb model id to send;
+   * - null: catalog explicitly reports no routable ccb model (fail-closed to Tier-3);
+   * - undefined: catalog unavailable/unconfigured (fall back to preferred model).
+   */
+  resolveRoutableModel?: (preferredModel: string) => Promise<string | null | undefined>
 }
 
 export interface DecisionRouterConfig {
@@ -450,7 +460,7 @@ export class DecisionRouter {
 
   private async callDecisionApi(req: AssistantDispatchRequest): Promise<ParsedRouteAnswer> {
     const cfg = this.config
-    const timeout = AbortSignal.timeout(cfg.timeoutMs ?? 800)
+    const timeout = AbortSignal.timeout(cfg.timeoutMs ?? DEFAULT_DECISION_API_TIMEOUT_MS)
     const base = (cfg.baseUrl || 'https://generativelanguage.googleapis.com')
       .replace(/\/+$/, '')
       .replace(/\/v1beta$/, '')
@@ -477,17 +487,37 @@ export class DecisionRouter {
   ): Promise<ParsedRouteAnswer> {
     const cfg = this.config
     const llm = cfg.platformLlm!
-    const timeout = AbortSignal.timeout(llm.timeoutMs ?? cfg.timeoutMs ?? 1000)
+    const timeout = AbortSignal.timeout(llm.timeoutMs ?? cfg.timeoutMs ?? DEFAULT_PLATFORM_LLM_TIMEOUT_MS)
     let catalogToken: string | undefined
     if (llm.localCatalogTokenProvider) {
+      let rawToken: string | undefined
       try {
-        catalogToken = await raceWithAbort(llm.localCatalogTokenProvider(), timeout)
-      } catch (err) {
-        void err
+        rawToken = await raceWithAbort(llm.localCatalogTokenProvider(), timeout)
+      } catch {
+        throw Error('Platform LLM local catalog token unavailable')
       }
+      const trimmed = typeof rawToken === 'string' ? rawToken.trim() : ''
+      if (!trimmed) {
+        throw Error('Platform LLM local catalog token unavailable')
+      }
+      catalogToken = trimmed
     }
     const base = llm.baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '')
-    const model = llm.model?.trim() || this.resolveModelForTier('light')
+    let model = llm.model?.trim() || this.resolveModelForTier('light')
+    if (llm.resolveRoutableModel) {
+      let resolved: string | null | undefined
+      try {
+        resolved = await raceWithAbort(llm.resolveRoutableModel(model), timeout)
+      } catch {
+        resolved = undefined
+      }
+      if (resolved === null) {
+        throw Error('Platform LLM model not routable')
+      }
+      if (typeof resolved === 'string' && resolved.trim()) {
+        model = resolved.trim()
+      }
+    }
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       authorization: `Bearer ${llm.bearer.trim()}`,
@@ -504,6 +534,7 @@ export class DecisionRouter {
         max_tokens: 256,
         temperature: 0,
         stream: true,
+        thinking: { type: 'disabled' },
         system: PLATFORM_LLM_SYSTEM_PROMPT,
         messages: [
           {

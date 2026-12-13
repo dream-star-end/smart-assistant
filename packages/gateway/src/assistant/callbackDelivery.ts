@@ -7,6 +7,7 @@ import type { CronOriginFireResult } from '../cronOriginSession.js'
 import type { InjectSendToAgentCallbackArgs } from '../delegateCallbacks.js'
 import type { AssistantCallbackInbox, CallbackItem } from './callbackInbox.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
+import { isSteeredReplacedJob } from './workerSteer.js'
 
 export interface ParentActivity {
   _activeTurnCount?: number
@@ -26,6 +27,7 @@ export interface AssistantCallbackDeliveryOptions {
     originSessionKey: string,
     text: string,
   ) => Promise<AssistantArtifactRef[]>
+  onCallbackEnqueued?: (userId: string, jobId: string) => void
 }
 
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
@@ -104,6 +106,7 @@ export class AssistantCallbackDelivery {
   private readonly now: () => number
   private readonly normalizeUserId?: (userId: string) => string
   private readonly extractArtifacts?: AssistantCallbackDeliveryOptions['extractArtifacts']
+  private readonly onCallbackEnqueued?: AssistantCallbackDeliveryOptions['onCallbackEnqueued']
   private readonly maxFailureAttempts = 8
   private stopped = false
 
@@ -121,6 +124,7 @@ export class AssistantCallbackDelivery {
     this.now = opts.now ?? (() => Date.now())
     this.normalizeUserId = opts.normalizeUserId
     this.extractArtifacts = opts.extractArtifacts
+    this.onCallbackEnqueued = opts.onCallbackEnqueued
   }
 
   resume() {
@@ -348,12 +352,18 @@ export class AssistantCallbackDelivery {
         createdAt: nowMs,
       })
     }
+    try {
+      this.onCallbackEnqueued?.(userId, args.jobId)
+    } catch (err) {
+      void err
+    }
     return { userId, item }
   }
 
   async accept(
     args: InjectSendToAgentCallbackArgs, key: string, inject: () => Promise<CronOriginFireResult>,
   ): Promise<CronOriginFireResult> {
+    if (isSteeredReplacedJob(args.jobId)) return { kind: 'injected' }
     const { userId, item } = await this.enqueueAcceptedCallback(args, key)
     if (item.state !== 'pending' || item.notifyPolicy === 'quiet_pill') return { kind: 'injected' }
     if (item.notifyPolicy === 'digest') {

@@ -91,9 +91,10 @@ function confirmationToInflightItem(c: ConfirmationRecord): AssistantInflightIte
     liveHint: c.reason.slice(0, 240),
     phase: '等待你的确认',
     confirmationId: c.confirmationId,
+    confirmationKind: c.confirmationKind,
     needsUserReason: c.reason,
     notifyPolicy: 'immediate',
-    riskAlert: true,
+    riskAlert: c.confirmationKind !== 'budget' && (c.riskAlert || c.injectionRisk),
     startedAt: c.createdAt,
     updatedAt: c.updatedAt,
   }

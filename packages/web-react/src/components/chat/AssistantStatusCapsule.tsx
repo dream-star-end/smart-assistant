@@ -6,7 +6,7 @@ import {
   type AssistantPreferences,
   type AssistantWorkerRetryRequest,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, CheckCheck, ChevronDown, FileText, PanelsTopLeft, Settings2 } from 'lucide-react'
+import { AlertTriangle, CheckCheck, ChevronDown, FileText, PanelsTopLeft, Settings2, Sparkles } from 'lucide-react'
 import { type ButtonHTMLAttributes, useCallback, useEffect, useMemo, useState } from 'react'
 import { useAssistantInflight, type AssistantInflightState } from '../../hooks/useAssistantInflight'
 import type { AssistantSession } from '../../hooks/useAssistantSession'
@@ -17,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { StatusPill } from '../ui/StatusPill'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
 import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
+import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
 
 const labels: Record<AssistantInflightItem['state'], string> = {
   running: '进行中',
@@ -38,6 +39,7 @@ type InflightSlice = Pick<
     action: AssistantConfirmationResolveRequest['action'],
   ) => Promise<boolean>
   retryWorker?: (jobId: string, options?: AssistantWorkerRetryRequest) => Promise<boolean>
+  steerWorker?: (jobId: string, message: string, parentSessionId?: string) => Promise<boolean>
 }
 
 export type CapsuleProps = InflightSlice & {
@@ -140,6 +142,7 @@ function RowBtn({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>
 
 function TaskRowActions({
   item, unread, expanded, readKey, drilldownTarget, preferInlineArtifact, hasInlineConfirm,
+  canSteer, steerOpen, onToggleSteer,
   onView, cancelWorker, resolveConfirmation, retryWorker, markRead, onToggleDetail,
 }: Pick<CapsuleProps, 'onView' | 'cancelWorker' | 'resolveConfirmation' | 'retryWorker' | 'markRead'> & {
   item: AssistantInflightItem
@@ -149,10 +152,13 @@ function TaskRowActions({
   drilldownTarget: string | undefined
   preferInlineArtifact: boolean
   hasInlineConfirm: boolean
+  canSteer: boolean
+  steerOpen: boolean
+  onToggleSteer: () => void
   onToggleDetail: (shouldMarkRead?: boolean) => void
 }) {
   const [stop, setStop] = useState<'pending' | 'failed' | null>(null)
-  const [confirmState, setConfirmState] = useState<'confirm' | 'cancel' | 'failed' | null>(null)
+  const [confirmState, setConfirmState] = useState<'confirm' | 'confirm_light' | 'cancel' | 'failed' | null>(null)
   const [retryState, setRetryState] = useState<'normal' | 'escalate' | 'failed' | null>(null)
 
   const canCancel =
@@ -169,7 +175,8 @@ function TaskRowActions({
         : retryState === 'failed' ? '重试未成功，请稍后再试'
           : null
 
-  const confirmBusy = confirmState === 'confirm' || confirmState === 'cancel'
+  const confirmBusy = confirmState === 'confirm' || confirmState === 'confirm_light' || confirmState === 'cancel'
+  const isBudgetConfirm = item.confirmationKind === 'budget'
   const retryBusy = retryState === 'normal' || retryState === 'escalate'
 
   const handleConfirm = async (action: AssistantConfirmationResolveRequest['action']) => {
@@ -200,6 +207,16 @@ function TaskRowActions({
           {stop === 'pending' ? '正在停止…' : '停止'}
         </RowBtn>
       )}
+      {canSteer && (
+        <RowBtn
+          data-testid={`assistant-steer-toggle-${item.id}`}
+          aria-expanded={steerOpen}
+          className={steerOpen ? 'bg-hover text-fg' : 'text-muted hover:text-fg'}
+          onClick={onToggleSteer}
+        >
+          补充要求
+        </RowBtn>
+      )}
       {hasInlineConfirm ? (
         <>
           <RowBtn
@@ -210,6 +227,16 @@ function TaskRowActions({
           >
             {confirmState === 'cancel' ? '取消中…' : '取消'}
           </RowBtn>
+          {isBudgetConfirm && (
+            <RowBtn
+              data-testid={`assistant-confirm-light-${item.id}`}
+              className="bg-accent-soft text-accent"
+              disabled={confirmBusy}
+              onClick={() => void handleConfirm('confirm_light')}
+            >
+              {confirmState === 'confirm_light' ? '切换中…' : '轻量快速执行'}
+            </RowBtn>
+          )}
           <RowBtn
             data-testid={`assistant-confirm-approve-${item.id}`}
             className="bg-primary text-primary-fg hover:bg-primary/90"
@@ -309,29 +336,19 @@ function TaskRowActions({
 }
 
 function TaskRow({
-  item,
-  now,
-  unread,
-  onView,
-  onPreviewArtifact,
-  cancelWorker,
-  resolveConfirmation,
-  retryWorker,
-  markRead,
+  item, now, unread, onView, onPreviewArtifact,
+  cancelWorker, resolveConfirmation, retryWorker, steerWorker, markRead,
 }: Pick<
   CapsuleProps,
-  'onView' | 'onPreviewArtifact' | 'cancelWorker' | 'resolveConfirmation' | 'retryWorker' | 'markRead'
-> & {
-  item: AssistantInflightItem
-  now: number
-  unread: boolean
-}) {
+  'onView' | 'onPreviewArtifact' | 'cancelWorker' | 'resolveConfirmation' | 'retryWorker' | 'steerWorker' | 'markRead'
+> & { item: AssistantInflightItem; now: number; unread: boolean }) {
   const [expanded, setExpanded] = useState(false)
+  const [steerOpen, setSteerOpen] = useState(false)
   const drilldownTarget = resolveDrilldownTarget(item)
   const readKey = item.jobId || item.id
-  const hasInlineConfirm = Boolean(
-    item.state === 'needs_user' && item.confirmationId && resolveConfirmation,
-  )
+  const hasInlineConfirm = Boolean(item.state === 'needs_user' && item.confirmationId && resolveConfirmation)
+  const isBudgetConfirm = item.state === 'needs_user' && item.confirmationKind === 'budget'
+  const canSteer = Boolean(item.kind === 'worker' && isRunning(item) && item.jobId && steerWorker)
   const hasArtifacts = Boolean(item.artifacts && item.artifacts.length > 0)
   const preferInlineArtifact = Boolean(hasArtifacts && onPreviewArtifact)
   const elapsed = isRunning(item)
@@ -371,7 +388,10 @@ function TaskRow({
       data-testid={`assistant-task-row-${item.id}`}
       className={cn(
         'space-y-2 py-3 first:pt-0 last:pb-0',
-        item.state === 'needs_user' && '-mx-1.5 rounded-xl bg-warning-soft/45 px-2.5 py-2.5',
+        item.state === 'needs_user' &&
+          (isBudgetConfirm
+            ? '-mx-1.5 rounded-xl border border-accent/35 bg-accent-soft/45 px-2.5 py-2.5'
+            : '-mx-1.5 rounded-xl bg-warning-soft/45 px-2.5 py-2.5'),
       )}
     >
       <div className="flex items-start justify-between gap-2.5">
@@ -395,7 +415,8 @@ function TaskRow({
           <span
             className={cn(
               'shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted',
-              item.state === 'needs_user' && 'bg-warning-soft text-warning',
+              item.state === 'needs_user' &&
+                (isBudgetConfirm ? 'bg-accent-soft text-accent' : 'bg-warning-soft text-warning'),
               item.state === 'failed' && 'bg-danger-soft/60 text-danger',
               isRunning(item) && 'bg-accent-soft text-accent',
               item.state === 'completed' && 'bg-success-soft/70 text-success',
@@ -410,12 +431,17 @@ function TaskRow({
         (item.state === 'needs_user' ? (
           <div className="space-y-1.5">
             <p className="text-body text-fg [overflow-wrap:anywhere]">{needsUserCopy}</p>
-            {item.riskAlert && (
+            {isBudgetConfirm ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent">
+                <Sparkles aria-hidden size={12} />
+                预计耗时或资源消耗较高
+              </span>
+            ) : item.riskAlert ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
                 <AlertTriangle aria-hidden size={12} />
                 涉及重要操作，请先确认
               </span>
-            )}
+            ) : null}
           </div>
         ) : isTerminal(item) ? (
           summaryCopy && <p className="text-body text-muted [overflow-wrap:anywhere]">{summaryCopy}</p>
@@ -474,6 +500,9 @@ function TaskRow({
         drilldownTarget={drilldownTarget}
         preferInlineArtifact={preferInlineArtifact}
         hasInlineConfirm={hasInlineConfirm}
+        canSteer={canSteer}
+        steerOpen={steerOpen}
+        onToggleSteer={() => setSteerOpen((v) => !v)}
         onView={onView}
         cancelWorker={cancelWorker}
         resolveConfirmation={resolveConfirmation}
@@ -481,6 +510,15 @@ function TaskRow({
         markRead={markRead}
         onToggleDetail={toggleInlineDetail}
       />
+      {canSteer && steerOpen && item.jobId && steerWorker && (
+        <AssistantWorkerSteerBox
+          itemId={item.id}
+          jobId={item.jobId}
+          parentSessionId={item.parentSessionId}
+          onSubmit={steerWorker}
+          onClose={() => setSteerOpen(false)}
+        />
+      )}
     </li>
   )
 }
@@ -497,6 +535,7 @@ export function AssistantStatusCapsule({
   cancelWorker,
   resolveConfirmation,
   retryWorker,
+  steerWorker,
   markRead,
   markAllRead,
   refresh,
@@ -679,6 +718,7 @@ export function AssistantStatusCapsule({
               cancelWorker={cancelWorker}
               resolveConfirmation={resolveConfirmation}
               retryWorker={retryWorker}
+              steerWorker={steerWorker}
               markRead={markRead}
             />
           ))}

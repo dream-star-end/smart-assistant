@@ -5,10 +5,12 @@ import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
+import type { AssistantPendingDecisionsState } from "../../hooks/useAssistantPendingDecisions";
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
 import { Button, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
+import type { AssistantBrowserTakeoverTarget } from "./AssistantBrowserTakeoverModal";
 import { AssistantConfirmationBanner } from "./AssistantConfirmationBanner";
 import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
@@ -350,7 +352,12 @@ function buildComposerHandlers(props: AppChatViewportProps) {
 }
 
 export function AppChatComposerSection(
-  props: AppChatViewportProps & { onOpenTopUp: () => void; assistantInflight?: AssistantInflightState },
+  props: AppChatViewportProps & {
+    onOpenTopUp: () => void;
+    assistantInflight?: AssistantInflightState;
+    assistantPendingDecisions?: AssistantPendingDecisionsState;
+    onOpenBrowserTakeover?: (target: AssistantBrowserTakeoverTarget) => void;
+  },
 ) {
   const { demo, gated, activeId, activeSess, chat, setSwarmMode, setCollabMode } = props;
   const { latestSwarm, latestCard, openBoard } = props.swarmUi;
@@ -453,6 +460,9 @@ export function AppChatComposerSection(
         <AssistantConfirmationBanner
           items={props.assistantInflight.items}
           resolveConfirmation={props.assistantInflight.resolveConfirmation}
+          pendingDecisions={props.assistantPendingDecisions?.items}
+          resolvePendingDecision={props.assistantPendingDecisions?.resolvePendingDecision}
+          onOpenBrowserTakeover={props.onOpenBrowserTakeover}
         />
       )}
       <Composer

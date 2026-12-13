@@ -21,15 +21,19 @@ import React, { useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { isAssistantPrimarySessionId } from '@openclaude/protocol/browser'
 import { AssistantArtifactModal, type AssistantArtifactTarget } from '../src/components/chat/AssistantArtifactModal'
+import { AssistantBrowserTakeoverModal, type AssistantBrowserTakeoverTarget } from '../src/components/chat/AssistantBrowserTakeoverModal'
 import { AssistantConfirmationBanner } from '../src/components/chat/AssistantConfirmationBanner'
 import { AssistantEmptyState } from '../src/components/chat/AssistantEmptyState'
 import { AssistantHeader } from '../src/components/chat/AssistantStatusCapsule'
 import { useAppRoute } from '../src/hooks/useAppRoute'
 import { useAssistantInflight } from '../src/hooks/useAssistantInflight'
+import { useAssistantPendingDecisions } from '../src/hooks/useAssistantPendingDecisions'
 import { useAssistantSession } from '../src/hooks/useAssistantSession'
 import { useWorkbenchBridge } from '../src/hooks/useWorkbenchBridge'
 import { createMemoryAuthSession } from '../src/lib/authSession'
 import { readAssistantMode, writeAssistantMode } from '../src/lib/assistantMode'
+import { emitAssistantInflightPush } from '../src/lib/assistantPush'
+import { notifyLiveBrowserHandback } from '../src/lib/chat/inspectorState'
 import { dispatchOpenInWorkbench } from '../src/lib/workbenchOpen'
 
 function Harness() {
@@ -47,6 +51,8 @@ function Harness() {
   const [sentLog, setSentLog] = useState<Array<{ sessionId: string; text: string }>>([])
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   const [artifact, setArtifact] = useState<AssistantArtifactTarget | null>(null)
+  const [browserTakeover, setBrowserTakeover] = useState<AssistantBrowserTakeoverTarget | null>(null)
+  const [wsConnected, setWsConnected] = useState(true)
   const [workbenchOpenCount, setWorkbenchOpenCount] = useState(0)
   const activeIdRef = useRef<string | null>(activeId ?? null)
   activeIdRef.current = activeId ?? null
@@ -55,7 +61,10 @@ function Harness() {
   const setEnabled = (next: boolean) => {
     setAssistantEnabledState(next)
     writeAssistantMode(next)
-    if (!next) setArtifact(null)
+    if (!next) {
+      setArtifact(null)
+      setBrowserTakeover(null)
+    }
   }
 
   const selectSession = (id: string) => {
@@ -84,7 +93,13 @@ function Harness() {
     newSession,
   })
 
-  const inflight = useAssistantInflight({ enabled: assistant.enabled, auth })
+  const inflight = useAssistantInflight({ enabled: assistant.enabled, auth, wsConnected })
+  const pendingDecisions = useAssistantPendingDecisions({
+    enabled: assistant.enabled,
+    auth,
+    wsConnected,
+    onResolved: inflight.refresh,
+  })
 
   useWorkbenchBridge({
     demo: false,
@@ -123,7 +138,19 @@ function Harness() {
       document.documentElement.classList.toggle('dark', next === 'dark')
       document.documentElement.dataset.theme = next
     },
-    refreshInflight: () => inflight.refresh(),
+    refreshInflight: () => {
+      inflight.refresh()
+      pendingDecisions.refresh()
+    },
+    setWsConnected: (next: boolean) => setWsConnected(next),
+    emitInflightPush: (reason?: string) => {
+      emitAssistantInflightPush(
+        reason ? { type: 'sys.assistant_inflight', reason, updatedAt: Date.now() } : null,
+      )
+    },
+    triggerBrowserHandback: (handoffId: string) => {
+      notifyLiveBrowserHandback({ sessionId: null, handoffId, agentId: 'main', autoSent: true })
+    },
     dispatchWorkbenchFile: (path: string, title: string) => {
       dispatchOpenInWorkbench({ tab: 'outputs', path, title })
     },
@@ -140,6 +167,7 @@ function Harness() {
       sentLog,
       workbenchOpenCount,
       artifactOpen: Boolean(artifact),
+      browserTakeoverOpen: Boolean(browserTakeover),
     }),
   }
 
@@ -167,12 +195,33 @@ function Harness() {
             <AssistantConfirmationBanner
               items={inflight.items}
               resolveConfirmation={inflight.resolveConfirmation}
+              pendingDecisions={pendingDecisions.items}
+              resolvePendingDecision={pendingDecisions.resolvePendingDecision}
+              onOpenBrowserTakeover={setBrowserTakeover}
             />
           </div>
           <AssistantArtifactModal
             artifact={artifact}
             auth={auth}
             onClose={() => setArtifact(null)}
+          />
+          <AssistantBrowserTakeoverModal
+            target={browserTakeover}
+            auth={auth}
+            defaultAgentId="main"
+            onClose={() => setBrowserTakeover(null)}
+            onHandbackComplete={(completed) => {
+              if (completed.decisionId) {
+                void pendingDecisions.resolvePendingDecision(completed.decisionId, 'approve')
+              } else {
+                pendingDecisions.refresh()
+              }
+              inflight.refresh()
+            }}
+            onDismiss={() => {
+              inflight.refresh()
+              pendingDecisions.refresh()
+            }}
           />
         </>
       ) : (
@@ -399,14 +448,80 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
     updatedAt: Date.now(),
   })
 
+  const buildPhase3AState = () => ({
+    ok: true,
+    health: 'ok',
+    runningCount: 1,
+    needsUserCount: 1,
+    unreadCompletedCount: 0,
+    items: [
+      { ...baseRunningItem },
+      {
+        id: 'budget-row-1',
+        kind: 'worker',
+        jobId: 'job-budget-1',
+        confirmationId: 'conf-budget-1',
+        confirmationKind: 'budget',
+        parentSessionId: 'web-assistant-u3',
+        agentId: 'research-assistant',
+        title: '全网深度行业对比与定价测算',
+        state: 'needs_user',
+        liveHint: '预计消耗较高',
+        needsUserReason: '预计耗时约 6 分钟且消耗较高，可改用轻量快速执行或确认继续',
+        riskAlert: false,
+        startedAt: Date.now() - 15_000,
+        updatedAt: Date.now() - 2_000,
+      },
+    ],
+    updatedAt: Date.now(),
+  })
+
+  let pendingDecisionsState = []
+
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1')
     const chunks = []
     req.on('data', (c) => chunks.push(c))
     req.on('end', () => {
       const rawBody = Buffer.concat(chunks).toString('utf8')
-      if (url.pathname.startsWith('/api/assistant/')) {
+      if (url.pathname.startsWith('/api/assistant/') || url.pathname.startsWith('/api/me/pending-decisions')) {
         apiLog.push({ method: req.method, path: url.pathname, search: url.search, body: rawBody })
+      }
+      if (url.pathname === '/api/me/pending-decisions' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            items: pendingDecisionsState,
+            counts: { total: pendingDecisionsState.length, bySource: {} },
+            generatedAt: new Date().toISOString(),
+          }),
+        )
+        return
+      }
+      const pdResolveMatch = /^\/api\/me\/pending-decisions\/([^/]+)\/resolve$/.exec(url.pathname)
+      if (pdResolveMatch && req.method === 'POST') {
+        const decisionId = decodeURIComponent(pdResolveMatch[1])
+        const parsed = rawBody ? JSON.parse(rawBody) : {}
+        const found = pendingDecisionsState.find((d) => d.id === decisionId)
+        pendingDecisionsState = pendingDecisionsState.filter((d) => d.id !== decisionId)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            id: decisionId,
+            source: found?.source ?? 'connector_write',
+            sourceId: found?.sourceId ?? decisionId,
+            decision: parsed.decision ?? 'approve',
+            status: parsed.decision === 'deny' ? 'denied' : 'approved',
+            idempotentReplay: false,
+            resolvedAt: new Date().toISOString(),
+          }),
+        )
+        return
+      }
+      if (url.pathname.startsWith('/api/live-browser/')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, active: false, running: false, url: '', title: '' }))
+        return
       }
       if (url.pathname === '/api/assistant/primary-session') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -453,26 +568,64 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
         const confId = decodeURIComponent(confirmMatch[1])
         const parsed = rawBody ? JSON.parse(rawBody) : {}
         const remaining = inflightState.items.filter((i) => i.confirmationId !== confId)
+        const isDispatch = parsed.action === 'confirm' || parsed.action === 'confirm_light'
         inflightState = {
           ...inflightState,
           needsUserCount: remaining.filter((i) => i.state === 'needs_user').length,
           runningCount:
-            remaining.filter((i) => i.state === 'running').length + (parsed.action === 'confirm' ? 1 : 0),
-          items:
-            parsed.action === 'confirm'
-              ? [
-                  {
-                    ...baseRunningItem,
-                    id: `run-from-${confId}`,
-                    jobId: `run-from-${confId}`,
-                    title: '已确认并启动后台执行',
-                  },
-                  ...remaining,
-                ]
-              : remaining,
+            remaining.filter((i) => i.state === 'running').length + (isDispatch ? 1 : 0),
+          items: isDispatch
+            ? [
+                {
+                  ...baseRunningItem,
+                  id:
+                    parsed.action === 'confirm_light'
+                      ? `run-light-${confId}`
+                      : `run-from-${confId}`,
+                  jobId:
+                    parsed.action === 'confirm_light'
+                      ? `run-light-${confId}`
+                      : `run-from-${confId}`,
+                  title:
+                    parsed.action === 'confirm_light'
+                      ? '轻量快速执行已启动'
+                      : '已确认并启动后台执行',
+                  phase:
+                    parsed.action === 'confirm_light'
+                      ? '正在快速整理核心结论'
+                      : '正在核对直飞航班与酒店价格',
+                },
+                ...remaining,
+              ]
+            : remaining,
         }
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ ok: true, confirmationId: confId, action: parsed.action }))
+        return
+      }
+      const steerMatch = /^\/api\/assistant\/workers\/([^/]+)\/steer$/.exec(url.pathname)
+      if (steerMatch && req.method === 'POST') {
+        const jobId = decodeURIComponent(steerMatch[1])
+        const parsed = rawBody ? JSON.parse(rawBody) : {}
+        inflightState = {
+          ...inflightState,
+          items: inflightState.items.map((i) =>
+            i.jobId === jobId
+              ? { ...i, phase: `已补充要求：${parsed.message || ''}`, updatedAt: Date.now() }
+              : i,
+          ),
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            ok: true,
+            mode: 'native_steer',
+            jobId,
+            agentId: 'research-assistant',
+            status: 'running',
+            message: 'steered',
+          }),
+        )
         return
       }
       const retryMatch = /^\/api\/assistant\/workers\/([^/]+)\/retry$/.exec(url.pathname)
@@ -743,9 +896,156 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
       }
     })
 
+    await t.test('Phase 3A: WS 推帧即刷 + 执行中插话 + 统一待确认与浏览器内联接管不退助理模式 + 预算预警 confirm_light', async () => {
+      inflightState = {
+        ok: true,
+        health: 'ok',
+        runningCount: 1,
+        needsUserCount: 0,
+        unreadCompletedCount: 0,
+        items: [{ ...baseRunningItem }],
+        updatedAt: Date.now(),
+      }
+      pendingDecisionsState = []
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+      try {
+        const page = await context.newPage()
+        page.setDefaultTimeout(8000)
+        const errors = []
+        page.on('pageerror', (e) => errors.push(e.message))
+
+        await page.addInitScript(() => {
+          localStorage.setItem('oc_v5_assistant_mode', '1')
+        })
+        await page.goto(`${baseUrl}/`)
+        await page.getByTestId('assistant-status-capsule').waitFor()
+
+        // 1. P0-1 WS 推帧立即刷新，拉出预算预警与平台待确认
+        inflightState = buildPhase3AState()
+        pendingDecisionsState = [
+          {
+            id: 'turn_permission:ask-skip',
+            source: 'turn_permission',
+            sourceId: 'ask-skip',
+            sessionId: 'web-assistant-u3',
+            title: '需要结构化回答',
+            summary: 'ask_user 不应在横幅展示',
+            riskLevel: 'low',
+            status: 'pending',
+            metadata: { requiresInteractiveAnswer: true },
+            createdAt: new Date().toISOString(),
+            expiresAt: null,
+            allowedActions: ['deny'],
+          },
+          {
+            id: 'connector_write:cw-3a',
+            source: 'connector_write',
+            sourceId: 'cw-3a',
+            sessionId: 'web-assistant-u3',
+            title: '写入飞书文档周报',
+            summary: '确认发布到团队空间',
+            riskLevel: 'medium',
+            status: 'pending',
+            metadata: {},
+            createdAt: new Date().toISOString(),
+            expiresAt: null,
+            allowedActions: ['approve', 'deny'],
+          },
+          {
+            id: 'browser_handoff:bh-3a',
+            source: 'browser_handoff',
+            sourceId: 'bh-3a',
+            sessionId: 'web-assistant-u3',
+            title: '登录航司官网完成验证',
+            summary: '需要你输入短信验证码',
+            riskLevel: 'high',
+            status: 'pending',
+            metadata: { url: 'https://airline.example/login', continuePrompt: '已登录，继续比价' },
+            createdAt: new Date().toISOString(),
+            expiresAt: null,
+            allowedActions: ['approve', 'deny'],
+          },
+        ]
+        await page.evaluate(() => window.__assistantHarness.emitInflightPush('confirmation'))
+
+        // 2. P0-4 预算预警三按钮 + confirm_light
+        const banner = page.getByTestId('assistant-confirmation-banner')
+        await banner.waitFor()
+        assert.equal(await banner.getAttribute('data-confirmation-kind'), 'budget')
+        assert.match(await page.getByTestId('assistant-confirm-banner-count').textContent(), /共 3 项待确认/)
+        await page.getByTestId('assistant-confirm-banner-light').click()
+        assert.ok(
+          apiLog.some(
+            (c) =>
+              c.path === '/api/assistant/confirmations/conf-budget-1/resolve' &&
+              c.body === '{"action":"confirm_light"}',
+          ),
+          '点击轻量快速执行应发送 confirm_light',
+        )
+
+        // 3. P0-3 统一待确认横幅：先批准 connector_write，再点击 browser_handoff「接管浏览器」内联弹窗不退出助理模式
+        await page.getByTestId('assistant-decision-banner-approve').waitFor()
+        await page.getByTestId('assistant-decision-banner-approve').click()
+        assert.ok(
+          apiLog.some(
+            (c) =>
+              c.path === '/api/me/pending-decisions/connector_write%3Acw-3a/resolve' &&
+              c.body.includes('"decision":"approve"'),
+          ),
+          '点击批准应调用 pending-decisions resolve',
+        )
+
+        await page.getByTestId('assistant-decision-banner-takeover').waitFor()
+        assert.equal(await page.getByTestId('assistant-decision-banner-approve').count(), 0, 'browser_handoff 绝不得展示批准按钮')
+        await page.getByTestId('assistant-decision-banner-takeover').click()
+        await page.getByTestId('assistant-browser-takeover-modal').waitFor()
+        const modalOpenState = await page.evaluate(() => window.__assistantHarness.getState())
+        assert.equal(modalOpenState.assistantEnabled, true, '浏览器接管弹窗不得退出助理模式')
+        assert.equal(modalOpenState.activeId, 'web-assistant-u3')
+        assert.equal(modalOpenState.workbenchOpenCount, 0, '浏览器接管弹窗不得打开右侧工作台')
+        assert.equal(modalOpenState.browserTakeoverOpen, true)
+
+        // 模拟交还控制权完成：自动关闭弹窗、resolve 决策并刷新 inflight
+        await page.evaluate(() => window.__assistantHarness.triggerBrowserHandback('bh-3a'))
+        await page.waitForFunction(() => !document.querySelector('[data-testid="assistant-browser-takeover-modal"]'))
+        assert.ok(
+          apiLog.some(
+            (c) =>
+              c.path === '/api/me/pending-decisions/browser_handoff%3Abh-3a/resolve' &&
+              c.body.includes('"decision":"approve"'),
+          ),
+          '交还浏览器后应自动结算 browser_handoff 决策',
+        )
+        const afterTakeoverState = await page.evaluate(() => window.__assistantHarness.getState())
+        assert.equal(afterTakeoverState.assistantEnabled, true)
+
+        // 4. P0-2 抽屉内对运行中 worker 执行中插话（补充要求）
+        await page.getByTestId('assistant-status-capsule').click()
+        const dialog = page.getByRole('dialog', { name: '后台任务' })
+        await dialog.waitFor()
+        await dialog.getByTestId('assistant-steer-toggle-job-run-1').click()
+        await dialog.getByTestId('assistant-steer-input-job-run-1').fill('优先筛选直飞航班')
+        await dialog.getByTestId('assistant-steer-submit-job-run-1').click()
+        await page.waitForFunction(() => !document.querySelector('[data-testid="assistant-steer-box-job-run-1"]'))
+        assert.ok(
+          apiLog.some(
+            (c) =>
+              c.path === '/api/assistant/workers/job-run-1/steer' &&
+              c.body.includes('优先筛选直飞航班'),
+          ),
+          '提交补充要求应调用 steer 端点',
+        )
+        assert.match(await dialog.getByTestId('assistant-task-row-job-run-1').textContent(), /优先筛选直飞航班/)
+        assert.deepEqual(errors, [])
+      } finally {
+        await context.close()
+      }
+    })
+
     for (const width of [320, 375, 390, 1280]) {
       for (const theme of ['light', 'dark']) {
-        await t.test(`响应式与主题 ${width}px (${theme}): 胶囊/确认横幅/抽屉偏好/预览弹窗零溢出`, async () => {
+        await t.test(`响应式与主题 ${width}px (${theme}): 胶囊/确认横幅/预算三按钮/插话框/抽屉偏好/预览弹窗零溢出`, async () => {
+          pendingDecisionsState = []
           // 1) 纯进行中态验证顶栏胶囊、耗时与副标题截断
           inflightState = {
             ...inflightState,
@@ -862,6 +1162,52 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
             })
             assert.ok(modalMetrics.scrollWidth <= width + 1, `artifact modal overflow at ${width}px (${theme})`)
             assert.ok(modalMetrics.bodyRight <= width + 1)
+            await page.keyboard.press('Escape')
+            await page.waitForFunction(() => !document.querySelector('[data-testid="assistant-artifact-modal-body"]'))
+
+            // 3) Phase 3A 预算三按钮横幅 + 执行中插话框在 320/375/390/1280px light/dark 零溢出
+            inflightState = buildPhase3AState()
+            await page.evaluate(() => window.__assistantHarness.emitInflightPush('confirmation'))
+            await page.getByTestId('assistant-confirm-banner-light').waitFor()
+            const budgetMetrics = await page.evaluate(() => {
+              const banner = document.querySelector('[data-testid="assistant-confirmation-banner"]')
+              const cancelBtn = document.querySelector('[data-testid="assistant-confirm-banner-cancel"]')
+              const lightBtn = document.querySelector('[data-testid="assistant-confirm-banner-light"]')
+              const confirmBtn = document.querySelector('[data-testid="assistant-confirm-banner-confirm"]')
+              return {
+                scrollWidth: document.documentElement.scrollWidth,
+                bannerRight: banner?.getBoundingClientRect().right ?? 0,
+                cancelH: cancelBtn?.getBoundingClientRect().height ?? 0,
+                lightH: lightBtn?.getBoundingClientRect().height ?? 0,
+                confirmH: confirmBtn?.getBoundingClientRect().height ?? 0,
+              }
+            })
+            assert.ok(budgetMetrics.scrollWidth <= width + 1, `budget banner overflow at ${width}px (${theme})`)
+            assert.ok(budgetMetrics.bannerRight <= width + 1)
+            assert.ok(budgetMetrics.cancelH >= minHeight)
+            assert.ok(budgetMetrics.lightH >= minHeight)
+            assert.ok(budgetMetrics.confirmH >= minHeight)
+
+            // 抽屉内展开插话框（补充要求），核查 264px 净宽零溢出
+            if (!(await dialog.isVisible())) {
+              await page.getByTestId('assistant-status-capsule').click()
+              await dialog.waitFor()
+            }
+            await dialog.getByTestId('assistant-steer-toggle-job-run-1').click()
+            await dialog.getByTestId('assistant-steer-input-job-run-1').waitFor()
+            const steerMetrics = await page.evaluate(() => {
+              const popover = document.querySelector('[role="dialog"][aria-label="后台任务"]')
+              const box = document.querySelector('[data-testid="assistant-steer-box-job-run-1"]')
+              const rect = box?.getBoundingClientRect()
+              return {
+                scrollWidth: document.documentElement.scrollWidth,
+                popoverOverflow: popover ? popover.scrollWidth - popover.clientWidth : 0,
+                boxRight: rect?.right ?? 0,
+              }
+            })
+            assert.ok(steerMetrics.scrollWidth <= width + 1, `steer box page overflow at ${width}px (${theme})`)
+            assert.ok(steerMetrics.popoverOverflow <= 1, `steer box popover overflow at ${width}px (${theme}): ${steerMetrics.popoverOverflow}`)
+            assert.ok(steerMetrics.boxRight <= width + 1)
 
             assert.deepEqual(errors, [])
           } finally {

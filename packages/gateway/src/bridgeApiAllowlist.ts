@@ -115,6 +115,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    label: '/api/assistant/workers/:jobId/steer',
+    re: /^\/api\/assistant\/workers\/[a-zA-Z0-9_-]+\/steer$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/assistant/artifacts/preview',
     re: /^\/api\/assistant\/artifacts\/preview$/,
     methods: M('GET'),

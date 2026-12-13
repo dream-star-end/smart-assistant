@@ -56,6 +56,7 @@ export type {
   GoalSnapshotWire,
   IncidentWire,
   StudioEventWire,
+  AssistantInflightWire,
   MuseResultWire,
   MediaJobWire,
   RecoveryDecisionWire,

@@ -15,8 +15,10 @@ import {
   isAssistantPrimarySessionId,
 } from '../assistantMode.js'
 
-test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/approval tools and includes all 8 orchestrator tools', () => {
+test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/approval tools and includes all 9 orchestrator tools', () => {
   const allowed = new Set<string>(ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS)
+  assert.equal(ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES.length, 9)
+  assert.equal(allowed.has('assistant_worker_steer'), true)
 
   for (const name of ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES) {
     assert.equal(allowed.has(name), true, `allowed list must include ${name}`)

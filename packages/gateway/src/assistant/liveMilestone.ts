@@ -16,8 +16,23 @@ export interface RecordedAssistantWorkerMilestone extends AssistantWorkerMilesto
   readonly updatedAt: number
 }
 
+export type AssistantMilestoneListener = (
+  jobId: string,
+  milestone: RecordedAssistantWorkerMilestone,
+) => void
+
 const MAX_TRACKED_MILESTONES = 512
 const milestones = new Map<string, RecordedAssistantWorkerMilestone>()
+let milestoneListener: AssistantMilestoneListener | null = null
+
+export function setAssistantMilestoneListener(
+  listener: AssistantMilestoneListener | null,
+): () => void {
+  milestoneListener = listener
+  return () => {
+    if (milestoneListener === listener) milestoneListener = null
+  }
+}
 
 const MCP_PREFIX_RE = /^(?:mcp__[a-z0-9_-]+__|mcp_[a-z0-9_-]+_)/i
 const BROWSER_TOOL_RE = /^(?:oc[_-]?browser|browser(?:_[a-z0-9_]+)?)$/i
@@ -95,11 +110,19 @@ export function recordAssistantWorkerMilestone(
     const oldest = milestones.keys().next().value
     if (oldest !== undefined) milestones.delete(oldest)
   }
-  milestones.set(key, {
+  const recorded: RecordedAssistantWorkerMilestone = {
     phase: milestone.phase,
     liveHint: milestone.liveHint,
     updatedAt: now,
-  })
+  }
+  milestones.set(key, recorded)
+  if (milestoneListener) {
+    try {
+      milestoneListener(key, recorded)
+    } catch (err) {
+      void err
+    }
+  }
 }
 
 export function getAssistantWorkerMilestone(

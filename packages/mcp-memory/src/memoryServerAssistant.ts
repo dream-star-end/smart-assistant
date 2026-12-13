@@ -139,6 +139,39 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   return null
 }
 
+function resolveOrchestratorHint(
+  parsed: Record<string, unknown> | null,
+  fallbackHint: string,
+): string {
+  if (parsed?.requiresConfirmation !== true) return fallbackHint
+  const isBudget = parsed?.confirmationKind === 'budget'
+  const rawReason =
+    typeof parsed?.confirmationReason === 'string' && parsed.confirmationReason.trim()
+      ? parsed.confirmationReason.trim()
+      : typeof parsed?.message === 'string' && parsed.message.trim()
+        ? parsed.message.trim()
+        : isBudget
+          ? '该任务预计耗时较长且额度消耗较高，需先向用户说明并征得确认。'
+          : '该操作存在潜在高风险，需先向用户说明风险并征得确认。'
+  return isBudget
+    ? `【待用户确认高耗任务预算】${rawReason} 请立即用简洁清晰的中文告知用户该任务耗时与额度消耗较高，提醒其可直接确认继续或改用轻量快速执行；在用户明确确认后，重新调用 assistant_dispatch_async 并传入 confirmed: true。`
+    : `【待用户确认高危操作】${rawReason} 请立即用简洁清晰的中文向用户说明风险与影响并征得明确同意；在用户确认后，重新调用 assistant_dispatch_async 并传入 confirmed: true。`
+}
+
+function formatGatewayErrorDetail(
+  parsed: Record<string, unknown> | null,
+  statusCode: number,
+  rawBody: string,
+): string {
+  const code = typeof parsed?.code === 'string' && parsed.code ? `${parsed.code}: ` : ''
+  const detail =
+    (typeof parsed?.error === 'string' && parsed.error) ||
+    (typeof parsed?.message === 'string' && parsed.message) ||
+    rawBody.trim().slice(0, 500) ||
+    `HTTP ${statusCode}`
+  return `${code}${detail} (HTTP ${statusCode})`
+}
+
 async function callAssistantGateway(
   s: McpMemorySession,
   opts: {
@@ -164,28 +197,12 @@ async function callAssistantGateway(
           })
     const parsed = parseJsonObject(res.body)
     if (res.statusCode < 200 || res.statusCode >= 300 || parsed?.ok === false) {
-      const code = typeof parsed?.code === 'string' && parsed.code ? `${parsed.code}: ` : ''
-      const detail =
-        (typeof parsed?.error === 'string' && parsed.error) ||
-        (typeof parsed?.message === 'string' && parsed.message) ||
-        res.body.trim().slice(0, 500) ||
-        `HTTP ${res.statusCode}`
-      return toolError(`${code}${detail} (HTTP ${res.statusCode})`)
+      return toolError(formatGatewayErrorDetail(parsed, res.statusCode, res.body))
     }
-    const requiresConfirmation = parsed?.requiresConfirmation === true
-    const confirmationReason =
-      typeof parsed?.confirmationReason === 'string' && parsed.confirmationReason.trim()
-        ? parsed.confirmationReason.trim()
-        : typeof parsed?.message === 'string' && parsed.message.trim()
-          ? parsed.message.trim()
-          : '该操作存在潜在高风险，需先向用户说明风险并征得确认。'
-    const orchestratorHint = requiresConfirmation
-      ? `【待用户确认高危操作】${confirmationReason} 请立即用简洁清晰的中文向用户说明风险与影响并征得明确同意；在用户确认后，重新调用 assistant_dispatch_async 并传入 confirmed: true。`
-      : opts.orchestratorHint
     return toolOk(
       JSON.stringify({
         ...(parsed ?? { ok: true, raw: res.body }),
-        orchestratorHint,
+        orchestratorHint: resolveOrchestratorHint(parsed, opts.orchestratorHint),
       }),
     )
   } catch (err: unknown) {
@@ -296,6 +313,33 @@ export async function handleAssistantWorkerCancel(
     method: 'POST',
     path: `/api/assistant/workers/${encodeURIComponent(jobIdNorm.value)}/cancel`,
     body: s.ctx.sessionKey ? { parentSessionKey: s.ctx.sessionKey } : {},
+    orchestratorHint: REPLY_IMMEDIATELY_HINT,
+  })
+}
+
+export async function handleAssistantWorkerSteer(
+  s: McpMemorySession,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const depthErr = assertRootAssistantDepth(s)
+  if (depthErr) return depthErr
+
+  const jobIdNorm = requireTrimmedString(args?.jobId, 'jobId')
+  if (!jobIdNorm.ok) return toolError(jobIdNorm.error)
+
+  const msgNorm = requireTrimmedString(args?.message, 'message')
+  if (!msgNorm.ok) return toolError(msgNorm.error)
+  if (msgNorm.value.length > 16_000 || msgNorm.value.includes('\0')) {
+    return toolError('message 长度必须在 1-16000 字符之间且不得包含非法空字符')
+  }
+
+  return callAssistantGateway(s, {
+    method: 'POST',
+    path: `/api/assistant/workers/${encodeURIComponent(jobIdNorm.value)}/steer`,
+    body: {
+      message: msgNorm.value,
+      ...(s.ctx.sessionKey ? { parentSessionKey: s.ctx.sessionKey } : {}),
+    },
     orchestratorHint: REPLY_IMMEDIATELY_HINT,
   })
 }
@@ -447,4 +491,33 @@ export async function handleAssistantSessionArchive(
     body: { archived: archivedNorm.value ?? true },
     orchestratorHint: REPLY_IMMEDIATELY_HINT,
   })
+}
+
+export async function dispatchAssistantToolCall(
+  s: McpMemorySession,
+  name: string,
+  args: Record<string, unknown> | undefined | null,
+) {
+  switch (name) {
+    case 'assistant_dispatch_async':
+      return handleAssistantDispatchAsync(s, args)
+    case 'assistant_worker_status':
+      return handleAssistantWorkerStatus(s, args)
+    case 'assistant_worker_cancel':
+      return handleAssistantWorkerCancel(s, args)
+    case 'assistant_worker_steer':
+      return handleAssistantWorkerSteer(s, args)
+    case 'assistant_session_list':
+      return handleAssistantSessionList(s, args)
+    case 'assistant_session_peek':
+      return handleAssistantSessionPeek(s, args)
+    case 'assistant_session_create':
+      return handleAssistantSessionCreate(s, args)
+    case 'assistant_session_send_async':
+      return handleAssistantSessionSendAsync(s, args)
+    case 'assistant_session_archive':
+      return handleAssistantSessionArchive(s, args)
+    default:
+      return toolError(`unknown assistant tool: ${name}`)
+  }
 }

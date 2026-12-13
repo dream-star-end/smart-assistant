@@ -1,9 +1,14 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../lib/authSession'
-import { readAssistantReturnTarget } from '../lib/assistantMode'
+import { type AssistantPendingDecisionItem, readAssistantReturnTarget } from '../lib/assistantMode'
+import { emitAssistantInflightPush } from '../lib/assistantPush'
 import { dispatchOpenInWorkbench } from '../lib/workbenchOpen'
 import { useAssistantInflight } from './useAssistantInflight'
+import {
+  filterAndDedupeAssistantPendingDecisions,
+  useAssistantPendingDecisions,
+} from './useAssistantPendingDecisions'
 import { useAssistantSession } from './useAssistantSession'
 import { useWorkbenchBridge } from './useWorkbenchBridge'
 
@@ -375,6 +380,265 @@ describe('助理任务的请求生命周期', () => {
     expect(setPaneRequest).not.toHaveBeenCalled()
     expect(setPaneOpen).not.toHaveBeenCalled()
     expect(setPaneSheetOpen).not.toHaveBeenCalled()
+  })
+
+  it('WS 已连放宽兜底轮询至 60s，推帧与重连立即刷新，断连即时回退 5s', async () => {
+    vi.useFakeTimers()
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const fetcher = vi.fn(async () => Response.json(list))
+    vi.stubGlobal('fetch', fetcher)
+
+    const { rerender } = renderHook(
+      ({ wsConnected }: { wsConnected: boolean }) =>
+        useAssistantInflight({ enabled: true, auth, wsConnected }),
+      { initialProps: { wsConnected: true } },
+    )
+    await act(async () => {})
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // WS 已连接：5s / 15s / 59.9s 都不轮询，60s 才兜底轮询
+    await act(() => vi.advanceTimersByTimeAsync(59_999))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    // 收到 WS 推帧或重连(null)：立即刷新
+    await act(async () => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight',
+        reason: 'milestone',
+        jobId: 'job-1',
+        updatedAt: Date.now(),
+      })
+    })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    await act(async () => {
+      emitAssistantInflightPush(null)
+    })
+    expect(fetcher).toHaveBeenCalledTimes(4)
+
+    // WS 断开：立即重排为 5s 活跃轮询
+    rerender({ wsConnected: false })
+    await act(() => vi.advanceTimersByTimeAsync(4999))
+    expect(fetcher).toHaveBeenCalledTimes(4)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
+  it('steerWorker 支持执行中插话与 409 自动刷新，confirm_light 触发即刷', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    let steerStatus = 200
+    let inflightPayload: unknown = {
+      ...list,
+      needsUserCount: 1,
+      items: [
+        ...list.items,
+        {
+          id: 'budget-1',
+          kind: 'worker',
+          jobId: 'job-budget',
+          confirmationId: 'conf-budget-1',
+          confirmationKind: 'budget',
+          agentId: 'main',
+          title: '全网深度行业调研',
+          state: 'needs_user',
+          liveHint: '预计消耗较高',
+          needsUserReason: '预计耗时约 6 分钟',
+          riskAlert: false,
+          startedAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    }
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/assistant/workers/job-1/steer') {
+        if (steerStatus !== 200) {
+          return new Response(JSON.stringify({ error: 'already ended' }), {
+            status: steerStatus,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return Response.json({
+          ok: true,
+          mode: 'native_steer',
+          jobId: 'job-1',
+          agentId: 'main',
+          status: 'running',
+          message: 'steered',
+        })
+      }
+      if (url === '/api/assistant/confirmations/conf-budget-1/resolve') {
+        inflightPayload = { ...list, runningCount: 2, needsUserCount: 0 }
+        return Response.json({ ok: true, confirmationId: 'conf-budget-1', action: 'confirm_light' })
+      }
+      return Response.json(inflightPayload)
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const { result } = renderHook(() => useAssistantInflight({ enabled: true, auth }))
+    await act(async () => {})
+    const initialInflightCalls = fetcher.mock.calls.filter(([u]) => u === '/api/assistant/inflight').length
+
+    await act(async () => {
+      expect(await result.current.steerWorker('job-1', '  补充海外竞品数据  ', 'web-assistant-u1')).toBe(true)
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/workers/job-1/steer',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ message: '补充海外竞品数据', parentSessionId: 'web-assistant-u1' }),
+      }),
+    )
+    expect(fetcher.mock.calls.filter(([u]) => u === '/api/assistant/inflight').length).toBe(initialInflightCalls + 1)
+
+    // 409 自动刷新并返回 false
+    steerStatus = 409
+    await act(async () => {
+      expect(await result.current.steerWorker('job-1', '追加要求')).toBe(false)
+    })
+    expect(fetcher.mock.calls.filter(([u]) => u === '/api/assistant/inflight').length).toBe(initialInflightCalls + 2)
+
+    // confirm_light 乐观移除并立即刷新拉取轻量执行任务
+    await act(async () => {
+      expect(await result.current.resolveConfirmation('conf-budget-1', 'confirm_light')).toBe(true)
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/confirmations/conf-budget-1/resolve',
+      expect.objectContaining({ method: 'POST', body: '{"action":"confirm_light"}' }),
+    )
+    expect(result.current.runningCount).toBe(2)
+    expect(result.current.needsUserCount).toBe(0)
+  })
+
+  it('useAssistantPendingDecisions 过滤交互式答题、按 confirmationId/sourceId 去重，404 静默降级、409 自动刷新', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const decisions: AssistantPendingDecisionItem[] = [
+      {
+        id: 'turn_permission:conf-1',
+        source: 'turn_permission',
+        sourceId: 'conf-1',
+        sessionId: 'web-assistant-u1',
+        title: '重复的确认项',
+        summary: '已在 inflight 存在',
+        riskLevel: 'high',
+        status: 'pending',
+        metadata: { confirmationId: 'conf-1' },
+        createdAt: '2026-12-13T00:00:00Z',
+        expiresAt: null,
+        allowedActions: ['approve', 'deny'],
+      },
+      {
+        id: 'turn_permission:ask-1',
+        source: 'turn_permission',
+        sourceId: 'ask-1',
+        sessionId: 'web-assistant-u1',
+        title: '需要文本回答',
+        summary: 'ask_user 问题',
+        riskLevel: 'low',
+        status: 'pending',
+        metadata: { requiresInteractiveAnswer: true },
+        createdAt: '2026-12-13T00:00:00Z',
+        expiresAt: null,
+        allowedActions: ['deny'],
+      },
+      {
+        id: 'connector_write:cw-1',
+        source: 'connector_write',
+        sourceId: 'cw-1',
+        sessionId: 'web-assistant-u1',
+        title: '写入 Notion 日程',
+        summary: '新建项目里程碑条目',
+        riskLevel: 'medium',
+        status: 'pending',
+        metadata: {},
+        createdAt: '2026-12-13T00:00:00Z',
+        expiresAt: null,
+        allowedActions: ['approve', 'deny'],
+      },
+      {
+        id: 'browser_handoff:bh-1',
+        source: 'browser_handoff',
+        sourceId: 'bh-1',
+        sessionId: 'web-assistant-u1',
+        title: '登录航司官网',
+        summary: '需要手机验证码登录',
+        riskLevel: 'high',
+        status: 'pending',
+        metadata: { url: 'https://airline.example/login' },
+        createdAt: '2026-12-13T00:00:00Z',
+        expiresAt: null,
+        allowedActions: ['approve', 'deny'],
+      },
+    ]
+
+    const deduped = filterAndDedupeAssistantPendingDecisions(decisions, [
+      {
+        id: 'row-conf-1',
+        kind: 'worker',
+        jobId: 'job-c1',
+        confirmationId: 'conf-1',
+        agentId: 'main',
+        title: '已有确认项',
+        state: 'needs_user',
+        liveHint: '待确认',
+        startedAt: 1,
+        updatedAt: 2,
+      },
+    ])
+    expect(deduped.map((d) => d.id)).toEqual(['connector_write:cw-1', 'browser_handoff:bh-1'])
+
+    let mode: 'ok' | '404' | '409' = 'ok'
+    const onResolved = vi.fn()
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/me/pending-decisions?status=pending') {
+        if (mode === '404') return new Response('{}', { status: 404 })
+        return Response.json({ items: mode === '409' ? [] : [decisions[2]!] })
+      }
+      if (mode === '409') return new Response(JSON.stringify({ error: 'already resolved' }), { status: 409 })
+      return Response.json({
+        id: 'connector_write:cw-1',
+        source: 'connector_write',
+        sourceId: 'cw-1',
+        decision: 'approve',
+        status: 'approved',
+      })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const { result } = renderHook(() =>
+      useAssistantPendingDecisions({ enabled: true, auth, wsConnected: true, onResolved }),
+    )
+    await act(async () => {})
+    expect(result.current.items.map((i) => i.id)).toEqual(['connector_write:cw-1'])
+
+    // 409 冲突自动刷新并通知 onResolved
+    mode = '409'
+    await act(async () => {
+      const res = await result.current.resolvePendingDecision('connector_write:cw-1', 'approve')
+      expect(res).toEqual({ ok: false, conflict: true })
+    })
+    expect(result.current.items).toEqual([])
+    expect(onResolved).toHaveBeenCalled()
+
+    // 404 静默降级为 []
+    mode = '404'
+    await act(async () => {
+      emitAssistantInflightPush(null)
+    })
+    expect(result.current.items).toEqual([])
+
+    // 高频 milestone / mark_read 推帧不触发 pending-decisions 冗余拉取；confirmation 推帧立即触发
+    mode = 'ok'
+    const callsBefore = fetcher.mock.calls.filter(([u]) => u === '/api/me/pending-decisions?status=pending').length
+    await act(async () => {
+      emitAssistantInflightPush({ type: 'sys.assistant_inflight', reason: 'milestone', jobId: 'job-1', updatedAt: Date.now() })
+      emitAssistantInflightPush({ type: 'sys.assistant_inflight', reason: 'mark_read', jobId: 'job-1', updatedAt: Date.now() })
+    })
+    expect(fetcher.mock.calls.filter(([u]) => u === '/api/me/pending-decisions?status=pending').length).toBe(callsBefore)
+    await act(async () => {
+      emitAssistantInflightPush({ type: 'sys.assistant_inflight', reason: 'confirmation', jobId: 'job-1', updatedAt: Date.now() })
+    })
+    expect(fetcher.mock.calls.filter(([u]) => u === '/api/me/pending-decisions?status=pending').length).toBe(callsBefore + 1)
   })
 })
 

@@ -1825,8 +1825,13 @@ export function LiveBrowserStage({
   );
 
   const emitHandback = useCallback(
-    (handoffId: string | null, autoSent: boolean, sessionId = chatSessionIdRef.current ?? null) => {
-      notifyLiveBrowserHandback({ sessionId, handoffId, agentId, autoSent });
+    (
+      handoffId: string | null,
+      autoSent: boolean,
+      sessionId = chatSessionIdRef.current ?? null,
+      completed = true,
+    ) => {
+      notifyLiveBrowserHandback({ sessionId, handoffId, agentId, autoSent, completed });
     },
     [agentId],
   );
@@ -1928,7 +1933,7 @@ export function LiveBrowserStage({
     handoffResumeWhenRef.current = null;
     activeHandoffIdRef.current = null;
     activeHandoffNonceRef.current = null;
-    emitHandback(handoffId, false);
+    emitHandback(handoffId, false, undefined, false);
     toast("已退出人工接管，交还助手控制权", "info");
   }, [releaseTakeoverCommon, emitHandback, toast]);
 

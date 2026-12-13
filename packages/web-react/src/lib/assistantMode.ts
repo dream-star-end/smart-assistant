@@ -10,10 +10,47 @@ import {
   type AssistantPrimarySessionResponse,
   type AssistantWorkerRetryRequest,
   type AssistantWorkerRetryResponse,
+  type AssistantWorkerSteerRequest,
+  type AssistantWorkerSteerResponse,
   isAssistantPrimarySessionId,
 } from '@openclaude/protocol/browser'
-import { fetchAuthenticatedJson } from './api'
+import { ApiError, fetchAuthenticatedJson } from './api'
 import type { AuthSession, Session, SessionMeta } from './types'
+
+export type AssistantPendingDecisionSource =
+  | 'turn_permission'
+  | 'connector_write'
+  | 'taskboard'
+  | 'browser_handoff'
+
+export type AssistantPendingDecisionAction = 'approve' | 'deny'
+
+export interface AssistantPendingDecisionItem {
+  readonly id: string
+  readonly source: AssistantPendingDecisionSource
+  readonly sourceId: string
+  readonly userId?: string
+  readonly sessionId: string | null
+  readonly title: string
+  readonly summary: string
+  readonly riskLevel: 'low' | 'medium' | 'high' | 'critical'
+  readonly status: 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled'
+  readonly metadata: Record<string, unknown>
+  readonly createdAt: string
+  readonly expiresAt: string | null
+  readonly allowedActions: readonly AssistantPendingDecisionAction[]
+}
+
+export interface AssistantPendingDecisionResolveResponse {
+  readonly id: string
+  readonly source: AssistantPendingDecisionSource
+  readonly sourceId: string
+  readonly decision: AssistantPendingDecisionAction
+  readonly status: 'approved' | 'denied'
+  readonly idempotentReplay?: boolean
+  readonly resolvedAt?: string
+  readonly message?: string
+}
 
 export const ASSISTANT_MODE_STORAGE_KEY = 'oc_v5_assistant_mode'
 export const ASSISTANT_RETURN_TARGET_DRAFT = '__draft__' as const
@@ -142,6 +179,66 @@ export function retryAssistantWorker(
     auth,
     `/api/assistant/workers/${encodeURIComponent(jobId)}/retry`,
     { method: 'POST', body: JSON.stringify(options ?? {}), signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+export function steerAssistantWorker(
+  auth: AuthSession,
+  jobId: string,
+  message: string,
+  parentSessionId?: string,
+) {
+  const body: AssistantWorkerSteerRequest = parentSessionId
+    ? { message, parentSessionId }
+    : { message }
+  return fetchAuthenticatedJson<AssistantWorkerSteerResponse>(
+    auth,
+    `/api/assistant/workers/${encodeURIComponent(jobId)}/steer`,
+    { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+/**
+ * Lightweight Assistant Mode pending-decisions loader (never statically imports `wave4Api.ts`,
+ * keeping first-screen bundle under budget). Silently degrades to `[]` on 404/503.
+ */
+export async function fetchAssistantPendingDecisions(
+  auth: AuthSession,
+): Promise<AssistantPendingDecisionItem[]> {
+  try {
+    const data = await fetchAuthenticatedJson<{ items?: AssistantPendingDecisionItem[] }>(
+      auth,
+      '/api/me/pending-decisions?status=pending',
+      { signal: AbortSignal.timeout?.(12_000) },
+    )
+    return Array.isArray(data?.items)
+      ? data.items.filter((item) => !item.status || item.status === 'pending')
+      : []
+  } catch (err: unknown) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 503)) {
+      return []
+    }
+    throw err
+  }
+}
+
+export function resolveAssistantPendingDecision(
+  auth: AuthSession,
+  id: string,
+  decision: AssistantPendingDecisionAction,
+) {
+  return fetchAuthenticatedJson<AssistantPendingDecisionResolveResponse>(
+    auth,
+    `/api/me/pending-decisions/${encodeURIComponent(id)}/resolve`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        idempotencyKey: `web-assistant-${id}-${decision}`,
+        originChannel: 'web',
+      }),
+      signal: AbortSignal.timeout?.(12_000),
+    },
   )
 }
 

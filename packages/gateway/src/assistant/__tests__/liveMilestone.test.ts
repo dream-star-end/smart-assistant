@@ -4,6 +4,7 @@ import {
   clearAssistantWorkerMilestone,
   getAssistantWorkerMilestone,
   recordAssistantWorkerMilestone,
+  setAssistantMilestoneListener,
   translateToolEventToMilestone,
 } from '../liveMilestone.js'
 import { recordAssistantMilestoneFromStreamEvent } from '../../delegate/turnExecutor.js'
@@ -123,6 +124,30 @@ describe('assistant liveMilestone (OCV5-1252 P0-2)', () => {
       assert.equal(getAssistantWorkerMilestone(jobId), undefined)
     } finally {
       clearAssistantWorkerMilestone(jobId)
+    }
+  })
+
+  it('notifies registered milestone listener on writes, swallows listener errors, and unsubscribes cleanly (P0-1b)', () => {
+    const events: Array<{ jobId: string; phase: string; updatedAt: number }> = []
+    const unsub = setAssistantMilestoneListener((jobId, ms) => {
+      events.push({ jobId, phase: ms.phase, updatedAt: ms.updatedAt })
+      if (jobId === 'dlgjob-throw') throw new Error('listener boom')
+    })
+    try {
+      recordAssistantWorkerMilestone('dlgjob-notify-1', { phase: '分析内容中', liveHint: '正在阅读和分析现有资料' }, 1001)
+      recordAssistantWorkerMilestone('dlgjob-throw', { phase: '整理产出中', liveHint: '正在撰写并整理产出文件' }, 1002)
+      assert.equal(events.length, 2)
+      assert.deepEqual(events[0], { jobId: 'dlgjob-notify-1', phase: '分析内容中', updatedAt: 1001 })
+      assert.equal(getAssistantWorkerMilestone('dlgjob-throw')?.phase, '整理产出中')
+
+      unsub()
+      recordAssistantWorkerMilestone('dlgjob-notify-2', { phase: '规划步骤中', liveHint: '正在梳理任务计划与执行步骤' }, 1003)
+      assert.equal(events.length, 2)
+    } finally {
+      setAssistantMilestoneListener(null)
+      clearAssistantWorkerMilestone('dlgjob-notify-1')
+      clearAssistantWorkerMilestone('dlgjob-throw')
+      clearAssistantWorkerMilestone('dlgjob-notify-2')
     }
   })
 })

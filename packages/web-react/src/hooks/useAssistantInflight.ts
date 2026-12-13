@@ -5,17 +5,21 @@ import type {
   AssistantWorkerRetryRequest,
 } from '@openclaude/protocol/browser'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ApiError } from '../lib/api'
 import {
   cancelAssistantWorker,
   fetchAssistantInflight,
   markAssistantInboxRead,
   resolveAssistantConfirmation,
   retryAssistantWorker,
+  steerAssistantWorker,
 } from '../lib/assistantMode'
+import { onAssistantInflightPush } from '../lib/assistantPush'
 import type { AuthSession } from '../lib/types'
 
 const ACTIVE_POLL_MS = 5_000
 const IDLE_POLL_MS = 15_000
+const WS_FALLBACK_POLL_MS = 60_000
 const THROTTLE_MS = 2_000
 
 const isTerminalState = (state: AssistantInflightItem['state']) =>
@@ -80,13 +84,15 @@ function applyOptimisticResolveConfirmation(
   }
 }
 
-export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
+export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnected }: {
   enabled: boolean
   auth: AuthSession | null
   refreshTrigger?: number
+  wsConnected?: boolean
 }) {
   const epoch = auth?.snapshot().epoch
   const owner = useMemo(() => (enabled && auth ? { auth, epoch } : null), [auth, enabled, epoch])
+  const wsConnectedRef = useRef(Boolean(wsConnected))
   const [snapshot, setSnapshot] = useState<{
     owner: typeof owner
     data?: AssistantInflightResponse
@@ -99,6 +105,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
   const controller = useRef<{
     owner: typeof owner
     refresh: (throttle?: boolean) => void
+    reschedulePoll: () => void
     bumpMutation: () => number
     getMutationVersion: () => number
   } | null>(null)
@@ -131,7 +138,11 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
       window.clearTimeout(pollTimer)
       pollTimer = undefined
       if (!current()) return
-      const delay = lastRunningCount > 0 && isPageVisible() ? ACTIVE_POLL_MS : IDLE_POLL_MS
+      const delay = wsConnectedRef.current
+        ? WS_FALLBACK_POLL_MS
+        : lastRunningCount > 0 && isPageVisible()
+          ? ACTIVE_POLL_MS
+          : IDLE_POLL_MS
       pollTimer = window.setTimeout(() => {
         pollTimer = undefined
         void pull()
@@ -219,6 +230,11 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     controller.current = {
       owner,
       refresh,
+      reschedulePoll: () => {
+        if (!busy && throttleTimer === undefined && current()) {
+          scheduleNextPoll()
+        }
+      },
       bumpMutation: () => {
         mutationVersion += 1
         return mutationVersion
@@ -228,16 +244,30 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
+    const offPush = onAssistantInflightPush(() => {
+      if (current()) refresh(false)
+    })
     refresh()
     return () => {
       disposed = true
       controller.current = null
       clearTimers()
+      offPush()
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange)
       }
     }
   }, [owner])
+
+  const prevWsConnected = useRef(Boolean(wsConnected))
+  useEffect(() => {
+    const next = Boolean(wsConnected)
+    wsConnectedRef.current = next
+    if (prevWsConnected.current !== next) {
+      prevWsConnected.current = next
+      controller.current?.reschedulePoll()
+    }
+  }, [wsConnected])
 
   const lastTrigger = useRef(refreshTrigger)
   useEffect(() => {
@@ -275,6 +305,41 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     }
   }, [owner])
 
+  const steerWorker = useCallback(
+    async (jobId: string, message: string, parentSessionId?: string) => {
+      const request = controller.current
+      const trimmed = message.trim()
+      if (
+        !owner ||
+        !jobId ||
+        !trimmed ||
+        request?.owner !== owner ||
+        owner.auth.snapshot().epoch !== owner.epoch
+      ) {
+        return false
+      }
+      try {
+        const result = await steerAssistantWorker(owner.auth, jobId, trimmed, parentSessionId)
+        if (controller.current !== request || owner.auth.snapshot().epoch !== owner.epoch || !result.ok) {
+          return false
+        }
+        request.refresh()
+        return true
+      } catch (err: unknown) {
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          controller.current === request &&
+          owner.auth.snapshot().epoch === owner.epoch
+        ) {
+          request.refresh()
+        }
+        return false
+      }
+    },
+    [owner],
+  )
+
   const resolveConfirmation = useCallback(
     async (confirmationId: string, action: AssistantConfirmationResolveRequest['action']) => {
       const request = controller.current
@@ -310,7 +375,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
           rollback()
           return false
         }
-        if (action === 'confirm') {
+        if (action === 'confirm' || action === 'confirm_light') {
           request.refresh()
         }
         return true
@@ -378,6 +443,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     loading: view?.loading ?? Boolean(owner),
     cancelWorker,
     retryWorker,
+    steerWorker,
     resolveConfirmation,
     markRead,
     markAllRead,

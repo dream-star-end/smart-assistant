@@ -49,6 +49,7 @@ import {
   type AppChatLazyViews,
 } from "./components/chat/AppChatViewport";
 import type { AssistantArtifactTarget } from "./components/chat/AssistantArtifactModal";
+import type { AssistantBrowserTakeoverTarget } from "./components/chat/AssistantBrowserTakeoverModal";
 import {
   AppDetailInspectorPane,
   AppWorkspaceMainBranch,
@@ -545,6 +546,8 @@ export function AuthenticatedWorkspace({
   const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier, setServiceTier } =
     useSessionEngineOptions(activeId);
   const [assistantArtifact, setAssistantArtifact] = useState<AssistantArtifactTarget | null>(null);
+  const [assistantBrowserTakeover, setAssistantBrowserTakeover] =
+    useState<AssistantBrowserTakeoverTarget | null>(null);
   const assistantModeRef = useRef(false);
   useWorkbenchBridge({
     demo, activeId, activeIdRef: pane.activeIdRef, isWideRef: pane.isWideRef,
@@ -908,10 +911,18 @@ export function AuthenticatedWorkspace({
   }, [activeId, agent.id, chat, demo]);
 
   const [assistantPaneOpen, setAssistantPaneOpen] = useState(false);
+  const authAccountScope = `${user?.id ?? ""}:${auth?.snapshot().epoch ?? ""}`;
+  useEffect(() => {
+    void authAccountScope;
+    setAssistantPaneOpen(false);
+    setAssistantArtifact(null);
+    setAssistantBrowserTakeover(null);
+  }, [authAccountScope]);
   useEffect(() => {
     if (!assistantMode) {
       setAssistantPaneOpen(false);
       setAssistantArtifact(null);
+      setAssistantBrowserTakeover(null);
     }
   }, [assistantMode]);
   const openPaneFromChat = useCallback(
@@ -921,10 +932,26 @@ export function AuthenticatedWorkspace({
       liveBrowser?: Parameters<typeof pane.openPane>[2],
       targetSessionId?: Parameters<typeof pane.openPane>[3],
     ) => {
+      if (
+        assistantModeRef.current &&
+        tab === "browser" &&
+        (liveBrowser !== undefined || message == null)
+      ) {
+        setAssistantBrowserTakeover((prev) => ({
+          handoffRequest: {
+            ...(liveBrowser ?? {}),
+            takeover: liveBrowser?.takeover ?? true,
+            expand: false,
+            nonce: Math.max(Date.now(), (prev?.handoffRequest.nonce ?? 0) + 1),
+          },
+          agentId: agent.id,
+        }));
+        return;
+      }
       pane.openPane(tab, message, liveBrowser, targetSessionId);
       if (assistantMode) setAssistantPaneOpen(true);
     },
-    [assistantMode, pane.openPane],
+    [agent.id, assistantMode, pane.openPane],
   );
   const closeAssistantPaneSheet = useCallback(() => {
     setAssistantPaneOpen(false);
@@ -1283,6 +1310,7 @@ export function AuthenticatedWorkspace({
   const chatMain = (
     <AppChatViewport assistant={assistant} assistantEnabled={assistantModeEnabled} assistantRefreshTrigger={delegateRefreshTrigger}
       assistantArtifact={assistantArtifact} onPreviewAssistantArtifact={setAssistantArtifact}
+      assistantBrowserTakeover={assistantBrowserTakeover} onOpenAssistantBrowserTakeover={setAssistantBrowserTakeover}
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}

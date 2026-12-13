@@ -327,6 +327,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       'POST /api/assistant/confirmations/:id/resolve',
       'POST /api/assistant/workers/:jobId/cancel',
       'POST /api/assistant/workers/:jobId/retry',
+      'POST /api/assistant/workers/:jobId/steer',
       'GET /api/assistant/artifacts/preview',
       'GET /api/assistant/preferences', 'PUT /api/assistant/preferences',
       'GET /api/assistant/metrics',

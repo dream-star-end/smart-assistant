@@ -10,8 +10,13 @@ import {
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
 import { useAssistantInflight, type AssistantInflightState } from "../../hooks/useAssistantInflight";
+import { useAssistantPendingDecisions } from "../../hooks/useAssistantPendingDecisions";
 import type { AssistantSession } from "../../hooks/useAssistantSession";
 import { AssistantArtifactModal, type AssistantArtifactTarget } from "./AssistantArtifactModal";
+import {
+  AssistantBrowserTakeoverModal,
+  type AssistantBrowserTakeoverTarget,
+} from "./AssistantBrowserTakeoverModal";
 import { AssistantEmptyState } from "./AssistantEmptyState";
 import { ChatHeader } from "../ChatHeader";
 import { LazyBoundary } from "../ChunkErrorBoundary";
@@ -101,6 +106,8 @@ export type AppChatViewportProps = {
   assistantRefreshTrigger?: number;
   assistantArtifact?: AssistantArtifactTarget | null;
   onPreviewAssistantArtifact?: (artifact: AssistantArtifactTarget | null) => void;
+  assistantBrowserTakeover?: AssistantBrowserTakeoverTarget | null;
+  onOpenAssistantBrowserTakeover?: (target: AssistantBrowserTakeoverTarget | null) => void;
   views: AppChatLazyViews;
   demo: boolean;
   auth: AuthSession | null;
@@ -411,16 +418,50 @@ function AppChatHeaderBar(
 export function AppChatViewport(props: AppChatViewportProps) {
   const { views, demo, auth, repo } = props;
   useEffect(() => prefetchMarkdownOnIdle(), []);
+  const wsConnected = !demo && props.chat.status.cls === "connected";
   const assistantInflight = useAssistantInflight({
     enabled: !demo && props.assistant.enabled,
     auth: demo ? null : auth,
     refreshTrigger: props.assistantRefreshTrigger,
+    wsConnected,
+  });
+  const assistantPendingDecisions = useAssistantPendingDecisions({
+    enabled: !demo && props.assistant.enabled,
+    auth: demo ? null : auth,
+    refreshTrigger: props.assistantRefreshTrigger,
+    wsConnected,
+    onResolved: assistantInflight.refresh,
   });
   const [localArtifact, setLocalArtifact] = useState<AssistantArtifactTarget | null>(null);
   const activeArtifact = props.onPreviewAssistantArtifact
     ? (props.assistantArtifact ?? null)
     : localArtifact;
   const setActiveArtifact = props.onPreviewAssistantArtifact ?? setLocalArtifact;
+  const [localBrowserTakeover, setLocalBrowserTakeover] =
+    useState<AssistantBrowserTakeoverTarget | null>(null);
+  const activeBrowserTakeover = props.onOpenAssistantBrowserTakeover
+    ? (props.assistantBrowserTakeover ?? null)
+    : localBrowserTakeover;
+  const setActiveBrowserTakeover =
+    props.onOpenAssistantBrowserTakeover ?? setLocalBrowserTakeover;
+  const viewportAccountScope = `${props.user?.id ?? ""}:${auth?.snapshot().epoch ?? ""}`;
+  useEffect(() => {
+    void viewportAccountScope;
+    setLocalArtifact(null);
+    setLocalBrowserTakeover(null);
+  }, [viewportAccountScope]);
+  const handleOpenBrowserTakeover = (target: AssistantBrowserTakeoverTarget | null) => {
+    if (!target || target.agentId) {
+      setActiveBrowserTakeover(target);
+      return;
+    }
+    const sid = target.sessionId ?? null;
+    const resolvedAgent =
+      (sid && props.sessions.find((s) => s.id === sid)?.agentId) ||
+      (sid && assistantInflight.items.find((i) => i.sessionId === sid)?.agentId) ||
+      undefined;
+    setActiveBrowserTakeover(resolvedAgent ? { ...target, agentId: resolvedAgent } : target);
+  };
   const onOpenTopUp = () => {
     props.openSettings("account");
     props.setSubscribeOpenSignal((n) => n + 1);
@@ -515,6 +556,8 @@ export function AppChatViewport(props: AppChatViewportProps) {
           {...props}
           onOpenTopUp={onOpenTopUp}
           assistantInflight={assistantInflight}
+          assistantPendingDecisions={assistantPendingDecisions}
+          onOpenBrowserTakeover={handleOpenBrowserTakeover}
         />
         {isCenteredEmpty && !props.assistant.enabled && (
           <div className="hidden shrink-0 sm:block">
@@ -542,6 +585,29 @@ export function AppChatViewport(props: AppChatViewportProps) {
         artifact={props.assistant.enabled && !demo ? activeArtifact : null}
         auth={demo ? null : auth}
         onClose={() => setActiveArtifact(null)}
+      />
+      <AssistantBrowserTakeoverModal
+        target={props.assistant.enabled && !demo ? activeBrowserTakeover : null}
+        auth={demo ? null : auth}
+        defaultAgentId={props.agent.id}
+        running={props.sending}
+        onClose={() => setActiveBrowserTakeover(null)}
+        onHandBackToComposer={(draft) =>
+          props.setComposerPrefill({ text: draft, nonce: Date.now() })
+        }
+        onHandbackComplete={(completed) => {
+          if (completed.decisionId) {
+            void assistantPendingDecisions.resolvePendingDecision(completed.decisionId, "approve");
+          } else {
+            assistantPendingDecisions.refresh();
+          }
+          assistantInflight.refresh();
+        }}
+        onDismiss={() => {
+          assistantInflight.refresh();
+          assistantPendingDecisions.refresh();
+        }}
+        onStopTurn={props.stopTurn}
       />
     </>
   );

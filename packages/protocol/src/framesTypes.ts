@@ -160,6 +160,7 @@ export type {
   SysMuseResult,
   SysRecoveryStatus,
   SysStudioEvent,
+  SysAssistantInflight,
   TurnTokenUsageSnapshot,
 } from './frames.js'
 
@@ -425,6 +426,14 @@ export type StudioEventWire = {
   event: { id: string; type: string; ts: string; message: string | null }
 }
 
+/** OCV5-1266 Phase 3A: lightweight push hint telling Assistant Mode clients to refresh inflight immediately. */
+export type AssistantInflightWire = {
+  type: 'sys.assistant_inflight'
+  reason?: string
+  jobId?: string
+  updatedAt: number
+}
+
 export type MuseResultWire = { type: 'sys.muse_result'; sessionId: string; jobId: string; ts: number }
 
 export type MediaJobWire = {
@@ -568,6 +577,7 @@ export type OutboundWire =
   | MuseResultWire
   | MediaJobWire
   | StudioEventWire
+  | AssistantInflightWire
   | RecoveryDecisionWire
   | RecoveryStatusWire
   | AckWire

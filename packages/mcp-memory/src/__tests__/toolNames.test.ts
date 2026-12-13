@@ -87,6 +87,10 @@ describe('TOOLS ↔ toolNames.ts 锁步', () => {
     assert.match(dispatchTool.description, /严禁替 Worker 写长篇技术方案/)
     assert.deepEqual(dispatchTool.inputSchema.required, ['goal'])
 
+    const steerTool = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_worker_steer')!
+    assert.ok(steerTool, 'assistant_worker_steer must be registered in ASSISTANT_MCP_TOOLS')
+    assert.deepEqual(steerTool.inputSchema.required, ['jobId', 'message'])
+
     const archiveTool = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_session_archive')!
     assert.match(archiveTool.description, /不物理删除/)
     assert.deepEqual(archiveTool.inputSchema.required, ['sessionId'])

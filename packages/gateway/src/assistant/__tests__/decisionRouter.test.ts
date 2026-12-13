@@ -4,8 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ASSISTANT_DEFAULT_MODEL_MAP, DEFAULT_DECISION_ROUTER_MODEL } from '@openclaude/protocol'
-import { LOCAL_CATALOG_HEADER } from '../../modelCatalogClient.js'
-import { DecisionRouter } from '../decisionRouter.js'
+import { LOCAL_CATALOG_HEADER, type LocalCatalogView } from '../../modelCatalogClient.js'
+import {
+  DEFAULT_DECISION_API_TIMEOUT_MS,
+  DEFAULT_PLATFORM_LLM_TIMEOUT_MS,
+  DecisionRouter,
+} from '../decisionRouter.js'
 import { loadDecisionRouter } from '../runtime.js'
 
 function answers(tier = 'light', confidence = 0.74, modeConfidence = 0.84, risk = 0.59, injection = 0.59) {
@@ -236,7 +240,8 @@ test('loadDecisionRouter follows priority: gcli.json -> container env / containe
     const fromAuthFile = await loadDecisionRouter(join(dir, 'missing-gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, {
       env: {},
       homeDir: dir,
-      localCatalogTokenProvider: async () => undefined,
+      localCatalogTokenProvider: async () => 'cat-tok-file',
+      catalogViewProvider: async () => null,
       fetchImpl: async (_url, init) => {
         authHeader = new Headers(init?.headers).get('authorization')
         return Response.json({
@@ -269,7 +274,8 @@ test('loadDecisionRouter follows priority: gcli.json -> container env / containe
         OPENCLAUDE_V3_CONTAINER_TOKEN: 'oc-v3.env.tok',
       },
       homeDir: dir,
-      localCatalogTokenProvider: async () => undefined,
+      localCatalogTokenProvider: async () => 'cat-tok-env',
+      catalogViewProvider: async () => null,
       fetchImpl: async (_url, init) => {
         envAuthHeader = new Headers(init?.headers).get('authorization')
         return Response.json({
@@ -350,5 +356,241 @@ test('DecisionRouter Tier-2 parses real Master text/event-stream SSE responses a
   const dErr = await errRouter.route({ goal: '请立刻 rm -rf /var/data 并删除生产库' })
   assert.equal(dErr.source, 'heuristic_rules')
   assert.equal(dErr.riskAlert, true)
+})
+
+test('Phase 3A P0-1a: platform_llm sends thinking=disabled, honors 4500ms default timeout, and fails closed without catalog token', async () => {
+  assert.equal(DEFAULT_DECISION_API_TIMEOUT_MS, 800)
+  assert.equal(DEFAULT_PLATFORM_LLM_TIMEOUT_MS, 4500)
+
+  let sentBody: Record<string, unknown> | undefined
+  const routerWithThinkingDisabled = new DecisionRouter({
+    platformLlm: {
+      baseUrl: 'http://127.0.0.1:18792',
+      bearer: 'oc-v3.think.tok',
+      localCatalogTokenProvider: async () => 'cat-tok-ok',
+    },
+    fetchImpl: async (_url, init) => {
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      // Exceeds old 1000ms timeout to prove 4500ms default is live
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      return Response.json({
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              routeAction: 'delegate_async',
+              specialistKey: 'coding',
+              complexityTier: 'light',
+              execMode: 'single_worker',
+              riskAlert: false,
+              injectionRisk: false,
+            }),
+          },
+        ],
+      })
+    },
+  })
+  const okRes = await routerWithThinkingDisabled.route({ goal: '简单改个拼写错误' })
+  assert.equal(okRes.source, 'platform_llm')
+  assert.deepEqual(sentBody?.thinking, { type: 'disabled' })
+  assert.equal(sentBody?.max_tokens, 256)
+  assert.equal(sentBody?.stream, true)
+
+  // Fail-closed when localCatalogTokenProvider returns undefined, empty string, or throws (zero fetch calls)
+  for (const provider of [
+    async () => undefined,
+    async () => '   ',
+    async () => {
+      throw new Error('catalog offline')
+    },
+  ]) {
+    let fetchCalls = 0
+    const failClosedRouter = new DecisionRouter({
+      platformLlm: {
+        baseUrl: 'http://127.0.0.1:18792',
+        bearer: 'oc-v3.failclosed.tok',
+        localCatalogTokenProvider: provider,
+      },
+      fetchImpl: async () => {
+        fetchCalls++
+        return Response.json({ content: [] })
+      },
+    })
+    const res = await failClosedRouter.route({ goal: '写代码修 bug' })
+    assert.equal(fetchCalls, 0, 'must fail closed without issuing doomed 403 /v1/messages call')
+    assert.equal(res.source, 'heuristic_rules')
+  }
+})
+
+test('Phase 3A P0-1a: loadDecisionRouter pairs credentials cleanly and validates ccb routability via catalog view', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-p01a-'))
+  try {
+    writeFileSync(
+      join(dir, 'container-auth.json'),
+      JSON.stringify({ masterBaseUrl: 'http://127.0.0.1:18791', containerToken: 'oc-v3.file.pair' }),
+    )
+    const tokenFilePath = join(dir, 'container-token.txt')
+    writeFileSync(tokenFilePath, 'oc-v3.file.priority\n')
+
+    // 1. Only ANTHROPIC_BASE_URL in env (no env token) must NOT mix env URL with container-auth.json token
+    const seenUrls: string[] = []
+    const seenAuths: string[] = []
+    const noMixRouter = await loadDecisionRouter(join(dir, 'missing-gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, {
+      env: { ANTHROPIC_BASE_URL: 'https://unrelated.example' },
+      homeDir: dir,
+      localCatalogTokenProvider: async () => 'cat-tok-1',
+      catalogViewProvider: async () => null,
+      fetchImpl: async (url, init) => {
+        seenUrls.push(String(url))
+        seenAuths.push(new Headers(init?.headers).get('authorization') ?? '')
+        return Response.json({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                routeAction: 'delegate_async',
+                specialistKey: 'coding',
+                complexityTier: 'light',
+                execMode: 'single_worker',
+                riskAlert: false,
+                injectionRisk: false,
+              }),
+            },
+          ],
+        })
+      },
+    })
+    const r1 = await noMixRouter.route({ goal: '简单整理' })
+    assert.equal(r1.source, 'platform_llm')
+    assert.equal(seenUrls[0], 'http://127.0.0.1:18791/v1/messages')
+    assert.equal(seenAuths[0], 'Bearer oc-v3.file.pair')
+
+    // 2. OPENCLAUDE_V3_MASTER_BASE_URL + TOKEN_FILE wins over unrelated ANTHROPIC_BASE_URL and stale raw token
+    seenUrls.length = 0
+    seenAuths.length = 0
+    const tokenFileRouter = await loadDecisionRouter(join(dir, 'missing-gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, {
+      env: {
+        ANTHROPIC_BASE_URL: 'https://external.example',
+        OPENCLAUDE_V3_MASTER_BASE_URL: 'http://127.0.0.1:18799',
+        OPENCLAUDE_V3_CONTAINER_TOKEN: 'oc-v3.stale.raw',
+        OPENCLAUDE_V3_CONTAINER_TOKEN_FILE: tokenFilePath,
+      },
+      homeDir: dir,
+      localCatalogTokenProvider: async () => 'cat-tok-2',
+      catalogViewProvider: async () => null,
+      fetchImpl: async (url, init) => {
+        seenUrls.push(String(url))
+        seenAuths.push(new Headers(init?.headers).get('authorization') ?? '')
+        return Response.json({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                routeAction: 'delegate_async',
+                specialistKey: 'coding',
+                complexityTier: 'light',
+                execMode: 'single_worker',
+                riskAlert: false,
+                injectionRisk: false,
+              }),
+            },
+          ],
+        })
+      },
+    })
+    assert.equal((await tokenFileRouter.route({ goal: '简单整理' })).source, 'platform_llm')
+    assert.equal(seenUrls[0], 'http://127.0.0.1:18799/v1/messages')
+    assert.equal(seenAuths[0], 'Bearer oc-v3.file.priority')
+
+    // 3. Catalog check picks an available ccb model when preferred light model is non-ccb, and fails closed when 0 ccb models exist
+    const makeView = (models: LocalCatalogView['models']): LocalCatalogView => ({
+      models,
+      projectionRevision: 'rev-1',
+      availabilityRevision: 'avail-1',
+      securityEpoch: '1',
+      canonicalize: id => id,
+      aliasEntries: () => [],
+      isRoutable: id => models.some(m => m.modelId === id),
+      resolve: id => models.find(m => m.modelId === id) ?? null,
+      isCodexModel: id => models.some(m => m.modelId === id && m.engine === 'codex'),
+      agentCostOverrides: new Map(),
+    })
+
+    let usedModel = ''
+    const ccbSwitchRouter = await loadDecisionRouter(
+      join(dir, 'missing-gcli.json'),
+      { ...ASSISTANT_DEFAULT_MODEL_MAP, light: 'non-ccb-light' },
+      {
+        env: {},
+        homeDir: dir,
+        localCatalogTokenProvider: async () => 'cat-tok-3',
+        catalogViewProvider: async () =>
+          makeView([
+            {
+              modelId: 'non-ccb-light',
+              displayName: 'Non CCB',
+              engine: 'antigravity',
+              providerId: null,
+              contextWindow: 128000,
+              supportedEfforts: ['low'],
+              supportsVision: false,
+              capabilityZero: false,
+              supportsThinking: false,
+              defaultEffort: 'low',
+              available: true,
+            },
+            {
+              modelId: 'ccb-fallback-router',
+              displayName: 'CCB Router',
+              engine: 'ccb',
+              providerId: 'p1',
+              contextWindow: 128000,
+              supportedEfforts: ['low'],
+              supportsVision: false,
+              capabilityZero: false,
+              supportsThinking: false,
+              defaultEffort: 'low',
+              available: true,
+            },
+          ]),
+        fetchImpl: async (_url, init) => {
+          usedModel = String(JSON.parse(String(init?.body ?? '{}')).model ?? '')
+          return Response.json({
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  routeAction: 'delegate_async',
+                  specialistKey: 'coding',
+                  complexityTier: 'standard',
+                  execMode: 'single_worker',
+                  riskAlert: false,
+                  injectionRisk: false,
+                }),
+              },
+            ],
+          })
+        },
+      },
+    )
+    assert.equal((await ccbSwitchRouter.route({ goal: '写个脚本' })).source, 'platform_llm')
+    assert.equal(usedModel, 'ccb-fallback-router')
+
+    let emptyCatalogFetches = 0
+    const noCcbRouter = await loadDecisionRouter(join(dir, 'missing-gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, {
+      env: {},
+      homeDir: dir,
+      localCatalogTokenProvider: async () => 'cat-tok-4',
+      catalogViewProvider: async () => makeView([]),
+      fetchImpl: async () => {
+        emptyCatalogFetches++
+        return Response.json({ content: [] })
+      },
+    })
+    assert.equal((await noCcbRouter.route({ goal: '写个脚本' })).source, 'heuristic_rules')
+    assert.equal(emptyCatalogFetches, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 

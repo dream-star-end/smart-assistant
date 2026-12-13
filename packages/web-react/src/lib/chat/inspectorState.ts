@@ -70,6 +70,8 @@ export interface LiveBrowserHandbackEvent {
   handoffId: string;
   agentId?: string;
   autoSent?: boolean;
+  /** False when the user exited takeover without finishing ("退出接管"), true/undefined when completed ("完成并继续"). */
+  completed?: boolean;
   ts: number;
 }
 
@@ -146,6 +148,7 @@ export function notifyLiveBrowserHandback(
     handoffId: evt.handoffId,
     agentId: evt.agentId,
     autoSent: evt.autoSent,
+    completed: evt.completed,
     ts: Date.now(),
   });
   emitLiveBrowserSync();

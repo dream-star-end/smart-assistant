@@ -286,6 +286,7 @@ const MCP_OP_META: Record<string, ToolMeta> = {
   "openclaude-memory:assistant_dispatch_async": { icon: Send, label: "安排后台任务" },
   "openclaude-memory:assistant_worker_status": { icon: Clock, label: "查看任务进展" },
   "openclaude-memory:assistant_worker_cancel": { icon: XCircle, label: "停止后台任务" },
+  "openclaude-memory:assistant_worker_steer": { icon: Send, label: "补充任务要求" },
   "openclaude-memory:assistant_session_list": { icon: ListChecks, label: "查找对话" },
   "openclaude-memory:assistant_session_peek": { icon: Eye, label: "查看对话内容" },
   "openclaude-memory:assistant_session_create": { icon: FilePlus, label: "新建对话" },
@@ -808,6 +809,9 @@ function mcpSummary(server: string, op: string, input: Record<string, unknown>):
     }
     if (op === "oc_grep") return asStr(input.pattern) || asStr(input.path);
     if (op === "oc_glob") return asStr(input.pattern);
+    if (op === "assistant_worker_steer") {
+      return clipOneLine(asStr(input.message).replace(/\s+/g, " ").trim(), 50);
+    }
     // 未登记 op 不直显内部标识符(T-28):标签已由 resolveToolMeta 人话化,摘要留空。canonical 这里
     // `return op` 会把蛇形名漏到折叠态摘要,与 meta.test「不直显内部标识符」冲突,取审计侧。
     return "";

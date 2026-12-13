@@ -236,6 +236,11 @@ function refreshOpenGoalsAndStudio(ctx: SocketCoreCtx): void {
   } catch (err) {
     void err
   }
+  try {
+    ctx.host?.onAssistantInflightPush?.(null)
+  } catch (err) {
+    void err
+  }
 }
 
 function handleSocketOpen(ctx: SocketCoreCtx): void {
