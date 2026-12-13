@@ -360,6 +360,7 @@ export function handleCutoverControlRequest(
         activeFlow: snap.activeFlow,
         activeMedia: snap.activeMedia,
         activeStudio: snap.activeStudio,
+        activeRemoteDriverDrift: snap.activeRemoteDriverDrift,
         activeBrowserWs,
         nonSurvivableInFlight: snap.nonSurvivableInFlight,
         inFlightByKind: {
@@ -369,6 +370,7 @@ export function handleCutoverControlRequest(
           flow: snap.activeFlow,
           media: snap.activeMedia,
           studio: snap.activeStudio,
+          remoteDriverDrift: snap.activeRemoteDriverDrift,
         },
         inFlightTrackerV2: true,
         remoteRelayExternal: relay.external,

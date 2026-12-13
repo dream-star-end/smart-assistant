@@ -211,6 +211,9 @@ setup_case() {
   RUNTIME_IMAGE=img:NEW;RUNTIME_IMAGE_ID=sha256:NEW;BUILT_RUNTIME_RELEASE=/rel/NEW;BUILT_BUNDLE_REV=p521-new
   CUTOVER_TUPLE_BUNDLE="$OC_HOTCFG_PLATFORM_ROOT/bundles/p521-new";CUTOVER_JOINT=1;DRY=0
   SURVIVOR_STATE="$OUTER_CASE_DIR/survivor.state";SELFHOST_DEPLOY_LOCK="$OUTER_CASE_DIR/deploy.lock"
+  # The extracted caller checks the recovery marker before touching any slot.
+  # Keep that check inside this case, even if the invoking host has a real lock.
+  V5_DUAL_SLOT_RECOVERY_LOCK="$OUTER_CASE_DIR/dual-slot-recovery-required.json"
   SELFHOST_POLICY_FILE="$OUTER_CASE_DIR/policy";printf 'OC_V5_SELFHOST_ON_GATE_FAIL=stay\n' >"$SELFHOST_POLICY_FILE"
   BREAKGLASS_ROOT="$WORK/backup";WEB_OVERLAY_ROOT="$WORK/overlay";CUTOVER_GRACE_FILE="$WORK/grace";CUTOVER_GRACE_SEC=120
   V5_UNIT=fake-master.service;V5_EGRESS_UNIT=fake-egress.service;V5_EGRESS_SLOT_SERVICE_TPL=fake-egress@.service;V5_EGRESS_SLOT_SOCKET_TPL=fake-egress@.socket

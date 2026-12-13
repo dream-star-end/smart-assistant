@@ -14,6 +14,7 @@ export type NonSurvivableKind =
   | 'flow'
   | 'media'
   | 'studio'
+  | 'remoteDriverDrift'
 
 export const DEFAULT_CUTOVER_FENCE_TTL_MS = 900_000
 export const MIN_CUTOVER_FENCE_TTL_MS = 1_000
@@ -58,6 +59,7 @@ export interface CutoverInFlightSnapshot {
   activeFlow: number
   activeMedia: number
   activeStudio: number
+  activeRemoteDriverDrift: number
   nonSurvivableInFlight: number
   fencing: boolean
 }
@@ -256,6 +258,7 @@ function buildTrackerSnapshot(
   const activeFlow = counts.flow
   const activeMedia = counts.media
   const activeStudio = counts.studio
+  const activeRemoteDriverDrift = counts.remoteDriverDrift
   return {
     activeExternalApi,
     activeCursorExternal,
@@ -263,13 +266,15 @@ function buildTrackerSnapshot(
     activeFlow,
     activeMedia,
     activeStudio,
+    activeRemoteDriverDrift,
     nonSurvivableInFlight:
       activeExternalApi +
       activeCursorExternal +
       activeMuse +
       activeFlow +
       activeMedia +
-      activeStudio,
+      activeStudio +
+      activeRemoteDriverDrift,
     fencing,
   }
 }
@@ -296,6 +301,7 @@ export function createCutoverInFlightTracker(
     flow: 0,
     media: 0,
     studio: 0,
+    remoteDriverDrift: 0,
   }
   let museJobsGetter: (() => number) | null = null
   const fence: InternalFenceState = {
@@ -367,6 +373,7 @@ export function createCutoverInFlightTracker(
       counts.flow = 0
       counts.media = 0
       counts.studio = 0
+      counts.remoteDriverDrift = 0
       museJobsGetter = null
       fence.fencing = false
       fence.ownerId = null
