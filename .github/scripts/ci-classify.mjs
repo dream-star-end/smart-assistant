@@ -216,7 +216,7 @@ export function classifyJobs(jobs, opts = {}) {
 
     // An aggregate mirrors its failing shard. Don't invent a second failure
     // that reclassifies an infra error. A lone red aggregate still counts.
-    const group = name === "gateway" ? "gateway" :
+    const group = (name === "gateway" || name === "v5-ops") ? name :
       name === "commercial-unit (known-failures diff gate)" ? "commercial-unit" : null;
     const mirrored = group && failedStep === "Require both shards" && jobs.some((j) =>
       (j.name === group + " (1/2)" || j.name === group + " (2/2)") && isFailureConclusion(j.conclusion));

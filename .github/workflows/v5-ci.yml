@@ -532,8 +532,17 @@ jobs:
       - name: Build and test node-agent
         run: npm run build:node-agent && npm run test:node-agent
 
-  v5-ops:
-    name: v5-ops
+  v5-ops-parts:
+    name: v5-ops (${{ matrix.part }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+          - part: 2
+    outputs:
+      part1: ${{ steps.ops.outputs.part1 }}
+      part2: ${{ steps.ops.outputs.part2 }}
     needs: [same-tree]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
@@ -589,13 +598,34 @@ jobs:
           exit 1
 
       - name: Run v5-ops
+        id: ops
+        env:
+          PART: ${{ matrix.part }}
         # baseline hardening must prove production root:root ownership.
+        shell: bash
         run: |
+          set -euo pipefail
           sudo env \
             "PATH=$PATH" \
             "CI=$CI" \
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
+            "V5_OPS_SHARD=$PART/2" \
             npm run test:v5:ops
+          printf 'part%s=ok\n' "$PART" >> "$GITHUB_OUTPUT"
+
+  v5-ops:
+    name: v5-ops
+    needs: [same-tree, v5-ops-parts]
+    if: ${{ always() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both shards
+        env:
+          RESULT: ${{ needs.v5-ops-parts.result }}
+          FIRST: ${{ needs.v5-ops-parts.outputs.part1 }}
+          SECOND: ${{ needs.v5-ops-parts.outputs.part2 }}
+        run: test "$RESULT" = success && test "$FIRST" = ok && test "$SECOND" = ok
 
   commercial-unit:
     name: commercial-unit (${{ matrix.part }}/2)
@@ -773,13 +803,12 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
+          # This pure node:* budget reader needs neither a workspace install
+          # nor a cache restore. Keep test runners themselves on Node 20.
+          node-version: '22.x'
       - name: Emit integ shard matrix
         id: budget
-        run: npx tsx .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers
+        run: node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers
 
   commercial-integ:
     name: commercial-integ (${{ matrix.shard }})
@@ -986,6 +1015,7 @@ jobs:
       - channels
       - web-react-browser
       - node-agent-go
+      - v5-ops-parts
       - v5-ops
       - commercial-unit
       - commercial-unit-result
