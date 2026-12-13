@@ -42,6 +42,7 @@ import { verifyCommercialJwtSync } from "../../auth/jwtSync.js";
 import { getSystemSetting } from "../../admin/systemSettings.js";
 import {
   DEFAULT_RATE_LIMITS,
+  assistantModeEnabled,
   enforceRateLimit,
   hashEmailForRateLimit,
   reissueClientIp,
@@ -242,10 +243,18 @@ export async function handleLogin(
     const studioAvailable = deps.studio
       ? deps.studio.access.allows({ id: result.user.id, role: result.user.role })
       : false;
+    const assistantModeAvailable = assistantModeEnabled({
+      isSelfhost: deps.isSelfhostV5,
+      userId: result.user.id,
+    });
     const loginPayload = contractPayload(
       AuthLoginResponseSchema,
       {
-        user: { ...result.user, studio_available: studioAvailable },
+        user: {
+          ...result.user,
+          studio_available: studioAvailable,
+          assistant_mode_available: assistantModeAvailable,
+        },
         access_token: result.access_token,
         access_exp: result.access_exp,
         refresh_exp: result.refresh_exp,
@@ -493,10 +502,18 @@ export async function handleVerifyEmail(
     const studioAvailable = deps.studio
       ? deps.studio.access.allows({ id: session.user.id, role: session.user.role })
       : false;
+    const assistantModeAvailable = assistantModeEnabled({
+      isSelfhost: deps.isSelfhostV5,
+      userId: session.user.id,
+    });
     sendJson(res, 200, {
       user_id: r.user_id,
       newly_verified: r.newly_verified,
-      user: { ...session.user, studio_available: studioAvailable },
+      user: {
+        ...session.user,
+        studio_available: studioAvailable,
+        assistant_mode_available: assistantModeAvailable,
+      },
       access_token: session.access_token,
       access_exp: session.access_exp,
       refresh_exp: session.refresh_exp,
@@ -779,8 +796,17 @@ export async function handleOAuthExchange(
   const studioAvailable = deps.studio
     ? deps.studio.access.allows({ id: grant.userId, role: verified.role })
     : false;
+  const assistantModeAvailable = assistantModeEnabled({
+    isSelfhost: deps.isSelfhostV5,
+    userId: grant.userId,
+  });
   sendJson(res, 200, {
-    user: { ...session.user, role: verified.role, studio_available: studioAvailable },
+    user: {
+      ...session.user,
+      role: verified.role,
+      studio_available: studioAvailable,
+      assistant_mode_available: assistantModeAvailable,
+    },
     access_token: verified.access.token,
     access_exp: verified.access.exp,
     refresh_token: session.refresh_token,

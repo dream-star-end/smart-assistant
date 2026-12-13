@@ -1,13 +1,18 @@
 import '@testing-library/jest-dom/vitest'
-import type { AssistantInflightItem } from '@openclaude/protocol/browser'
+import type { AssistantArtifactRef, AssistantInflightItem } from '@openclaude/protocol/browser'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryAuthSession } from '../../lib/authSession'
+import { AssistantArtifactModal } from './AssistantArtifactModal'
+import { AssistantConfirmationBanner } from './AssistantConfirmationBanner'
 import { AssistantEmptyState } from './AssistantEmptyState'
 import { AssistantStatusCapsule, formatElapsed } from './AssistantStatusCapsule'
+import { MediaSignProvider } from './media'
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -313,5 +318,352 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     fireEvent.click(actions[3]!)
     fireEvent.click(actions[0]!)
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('晚餐'))
+  })
+
+  it('带 confirmationId 的高危确认项在抽屉内原地一键确认/取消，所有按钮含 data-product-control', async () => {
+    const resolveConfirmation = vi.fn().mockResolvedValue(true)
+    const p = { ...props(), resolveConfirmation }
+    render(
+      <AssistantStatusCapsule
+        {...p}
+        runningCount={0}
+        needsUserCount={1}
+        items={[
+          {
+            ...task,
+            id: 'need-conf-1',
+            jobId: 'job-conf-1',
+            confirmationId: 'conf-42',
+            state: 'needs_user',
+            needsUserReason: '即将向外部群发项目更新邮件，请确认后继续',
+            riskAlert: true,
+          },
+        ]}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+    expect(within(dialog).queryByRole('button', { name: '去处理' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: '停止' })).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-confirm-approve-need-conf-1'))
+    })
+    expect(resolveConfirmation).toHaveBeenCalledWith('conf-42', 'confirm')
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-confirm-cancel-need-conf-1'))
+    })
+    expect(resolveConfirmation).toHaveBeenCalledWith('conf-42', 'cancel')
+    expect(p.onView).not.toHaveBeenCalled()
+  })
+
+  it('聊天内 AssistantConfirmationBanner 无待确认项返回空，有项时展示计数并支持一键确认/取消', async () => {
+    const resolveConfirmation = vi.fn().mockResolvedValue(true)
+    const view = render(
+      <AssistantConfirmationBanner
+        items={[{ ...task, state: 'needs_user', confirmationId: undefined }]}
+        resolveConfirmation={resolveConfirmation}
+      />,
+    )
+    expect(view.container).toBeEmptyDOMElement()
+
+    view.rerender(
+      <AssistantConfirmationBanner
+        items={[
+          {
+            ...task,
+            id: 'c1',
+            confirmationId: 'conf-1',
+            state: 'needs_user',
+            title: '同步修改云端配置',
+            needsUserReason: 'env SECRET=1 ls\n将覆盖生产环境变量配置，请确认后执行',
+            riskAlert: true,
+          },
+          {
+            ...task,
+            id: 'c2',
+            confirmationId: 'conf-2',
+            state: 'needs_user',
+            title: '发送外部通知',
+            needsUserReason: '将群发邮件给 12 位成员',
+          },
+        ]}
+        resolveConfirmation={resolveConfirmation}
+      />,
+    )
+
+    const banner = screen.getByTestId('assistant-confirmation-banner')
+    expect(banner).toHaveTextContent('同步修改云端配置')
+    expect(banner).toHaveTextContent('将覆盖生产环境变量配置，请确认后执行')
+    expect(banner).not.toHaveTextContent('env SECRET=1')
+    expect(screen.getByTestId('assistant-confirm-banner-count')).toHaveTextContent('共 2 项待确认')
+    for (const button of within(banner).getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('assistant-confirm-banner-confirm'))
+    })
+    expect(resolveConfirmation).toHaveBeenCalledWith('conf-1', 'confirm')
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('assistant-confirm-banner-cancel'))
+    })
+    expect(resolveConfirmation).toHaveBeenCalledWith('conf-1', 'cancel')
+  })
+
+  it('失败与已停止 worker 支持一键重试和换强模重试，canRetry=false 时隐藏', async () => {
+    const retryWorker = vi.fn().mockResolvedValue(true)
+    const p = { ...props(), retryWorker }
+    render(
+      <AssistantStatusCapsule
+        {...p}
+        runningCount={0}
+        unreadCompletedCount={2}
+        items={[
+          { ...task, id: 'fail-retry', jobId: 'job-f1', state: 'failed', unread: true },
+          { ...task, id: 'cancel-retry', jobId: 'job-c1', state: 'cancelled', unread: true, canRetry: true },
+          { ...task, id: 'fail-no-retry', jobId: 'job-f2', state: 'failed', unread: false, canRetry: false },
+        ]}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+
+    const failRow = within(dialog).getByTestId('assistant-task-row-fail-retry')
+    await act(async () => {
+      fireEvent.click(within(failRow).getByTestId('assistant-retry-fail-retry'))
+    })
+    expect(retryWorker).toHaveBeenCalledWith('job-f1', {})
+
+    await act(async () => {
+      fireEvent.click(within(failRow).getByTestId('assistant-retry-escalate-fail-retry'))
+    })
+    expect(retryWorker).toHaveBeenCalledWith('job-f1', { escalateModel: true })
+
+    const noRetryRow = within(dialog).getByTestId('assistant-task-row-fail-no-retry')
+    expect(within(noRetryRow).queryByRole('button', { name: '重试' })).toBeNull()
+    expect(within(noRetryRow).queryByRole('button', { name: '换强模重试' })).toBeNull()
+  })
+
+  it('交付物药丸点击回调内联预览且不调用 onView；AssistantArtifactModal 展示 Markdown/代码与复制下载', async () => {
+    const onPreviewArtifact = vi.fn()
+    const artifact: AssistantArtifactRef = {
+      path: '/home/agent/.openclaude/generated/report.md',
+      name: '竞品分析报告.md',
+      kind: 'markdown',
+    }
+    const p = { ...props(), onPreviewArtifact }
+    render(
+      <AssistantStatusCapsule
+        {...p}
+        runningCount={0}
+        unreadCompletedCount={1}
+        items={[
+          {
+            ...task,
+            id: 'done-art',
+            jobId: 'job-art',
+            sessionId: 'web-worker-art',
+            state: 'completed',
+            unread: true,
+            artifacts: [artifact],
+          },
+        ]}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+    const pill = within(dialog).getByTestId('assistant-artifact-pill-done-art')
+    expect(pill).toHaveAttribute('data-product-control')
+    fireEvent.click(pill)
+    expect(onPreviewArtifact).toHaveBeenCalledWith(artifact)
+    expect(p.markRead).toHaveBeenCalledWith('job-art')
+    expect(p.onView).not.toHaveBeenCalled()
+
+    cleanup()
+
+    // 验证 AssistantArtifactModal：非截断 Markdown 预览复制/下载 + 截断大文件走签名原文件下载 + 415 二进制/图片签名体验
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const createObjectURL = vi.fn(() => 'blob:mock-url')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }))
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('big.md')) {
+        return Response.json({
+          ok: true,
+          path: '/home/agent/.openclaude/generated/big.md',
+          name: 'big.md',
+          kind: 'markdown',
+          contentType: 'text/markdown; charset=utf-8',
+          content: '# 截断预览',
+          truncated: true,
+          byteLength: 524_288,
+        })
+      }
+      if (url.includes('report.pdf')) {
+        return Response.json({ error: 'ARTIFACT_NOT_PREVIEWABLE' }, { status: 415 })
+      }
+      if (url.startsWith('/api/media?signed=')) {
+        return new Response('FULL_UNTRUNCATED_CONTENT', {
+          status: 200,
+          headers: { 'content-type': 'text/markdown; charset=utf-8' },
+        })
+      }
+      return Response.json({
+        ok: true,
+        path: artifact.path,
+        name: '竞品分析报告.md',
+        kind: 'markdown',
+        contentType: 'text/markdown; charset=utf-8',
+        content: '# 调研结论\n\n核心价格优势明显。',
+        truncated: false,
+        byteLength: 1024,
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const signMock = vi.fn(async (paths: string[]) =>
+      Object.fromEntries(paths.map((item) => [item, `/api/media?signed=${encodeURIComponent(item)}`])),
+    )
+
+    const modalView = render(
+      <MediaSignProvider sign={signMock} authKey="u1">
+        <AssistantArtifactModal artifact={artifact} auth={auth} onClose={vi.fn()} />
+      </MediaSignProvider>,
+    )
+    const mdBody = await screen.findByTestId('assistant-artifact-markdown')
+    expect(mdBody).toHaveTextContent('调研结论')
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('assistant-artifact-copy'))
+    })
+    expect(writeText).toHaveBeenCalledWith('# 调研结论\n\n核心价格优势明显。')
+
+    fireEvent.click(screen.getByTestId('assistant-artifact-download'))
+    expect(createObjectURL).toHaveBeenCalledOnce()
+
+    // 截断大文件：显示提示且点击下载走签名完整文件（不再用 256KB 截断切片 saveBlob）
+    createObjectURL.mockClear()
+    modalView.rerender(
+      <MediaSignProvider sign={signMock} authKey="u1">
+        <AssistantArtifactModal
+          artifact={{ path: '/home/agent/.openclaude/generated/big.md', name: 'big.md', kind: 'markdown' }}
+          auth={auth}
+          onClose={vi.fn()}
+        />
+      </MediaSignProvider>,
+    )
+    await screen.findByTestId('assistant-artifact-truncated')
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('assistant-artifact-download'))
+    })
+    expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith('/api/media?signed='))).toBe(true)
+
+    // 415 二进制 PDF：不弹红错，展示 info 下载卡且可下载
+    modalView.rerender(
+      <MediaSignProvider sign={signMock} authKey="u1">
+        <AssistantArtifactModal
+          artifact={{ path: '/home/agent/.openclaude/generated/report.pdf', name: 'report.pdf', kind: 'file' }}
+          auth={auth}
+          onClose={vi.fn()}
+        />
+      </MediaSignProvider>,
+    )
+    expect(await screen.findByTestId('assistant-artifact-direct-download')).toBeVisible()
+    expect(screen.queryByText('暂时无法加载这份文件')).toBeNull()
+    expect(screen.getByTestId('assistant-artifact-download')).toBeEnabled()
+
+    // 图片产物：直接用签名 URL 展示，不请求 /api/assistant/artifacts/preview
+    fetchMock.mockClear()
+    modalView.rerender(
+      <MediaSignProvider sign={signMock} authKey="u1">
+        <AssistantArtifactModal
+          artifact={{ path: '/home/agent/.openclaude/generated/chart.png', name: 'chart.png', kind: 'image' }}
+          auth={auth}
+          onClose={vi.fn()}
+        />
+      </MediaSignProvider>,
+    )
+    const imgWrap = await screen.findByTestId('assistant-artifact-image')
+    expect(imgWrap.querySelector('img')?.getAttribute('src')).toContain('/api/media?signed=')
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/assistant/artifacts/preview'))).toBe(false)
+  })
+
+  it('免打扰设置折叠区懒加载并自动保存，所有按钮均含 data-product-control', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    let serverPrefs = {
+      defaultNotifyPolicy: 'immediate' as const,
+      quietHoursEnabled: false,
+      quietHoursStart: '23:00',
+      quietHoursEnd: '08:00',
+      timezoneOffsetMinutes: 480,
+      budgetNoticeEnabled: true,
+      updatedAt: 1000,
+    }
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/assistant/preferences' && init?.method === 'PUT') {
+        const patch = JSON.parse(String(init.body ?? '{}')) as Partial<typeof serverPrefs>
+        serverPrefs = { ...serverPrefs, ...patch, updatedAt: Date.now() }
+        return Response.json({ ok: true, preferences: serverPrefs })
+      }
+      return Response.json({ ok: true, preferences: serverPrefs })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    render(<AssistantStatusCapsule {...props()} auth={auth} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+    expect(fetcher).not.toHaveBeenCalled()
+
+    const prefsBtn = within(dialog).getByTestId('assistant-prefs-toggle')
+    expect(prefsBtn).toHaveAttribute('data-product-control')
+    await act(async () => {
+      fireEvent.click(prefsBtn)
+    })
+
+    const quietSwitch = await within(dialog).findByTestId('assistant-pref-quiet-switch')
+    expect(fetcher).toHaveBeenCalledWith('/api/assistant/preferences', expect.any(Object))
+    expect(within(dialog).queryByTestId('assistant-pref-quiet-start')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(quietSwitch)
+    })
+    expect(await within(dialog).findByTestId('assistant-pref-quiet-start')).toBeVisible()
+    expect(within(dialog).getByTestId('assistant-pref-quiet-end')).toBeVisible()
+    expect(within(dialog).getByTestId('assistant-prefs-status')).toHaveTextContent('已自动保存')
+
+    await act(async () => {
+      fireEvent.change(within(dialog).getByTestId('assistant-pref-quiet-start'), {
+        target: { value: '22:30' },
+      })
+    })
+    expect(fetcher).toHaveBeenLastCalledWith(
+      '/api/assistant/preferences',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"quietHoursStart":"22:30"'),
+      }),
+    )
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
   })
 })

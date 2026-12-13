@@ -1,7 +1,14 @@
-import { isAssistantPrimarySessionId, type AssistantInflightItem } from '@openclaude/protocol/browser'
-import { AlertTriangle, CheckCheck, ChevronDown, PanelsTopLeft } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { useAssistantInflight } from '../../hooks/useAssistantInflight'
+import {
+  isAssistantPrimarySessionId,
+  type AssistantArtifactRef,
+  type AssistantConfirmationResolveRequest,
+  type AssistantInflightItem,
+  type AssistantPreferences,
+  type AssistantWorkerRetryRequest,
+} from '@openclaude/protocol/browser'
+import { AlertTriangle, CheckCheck, ChevronDown, FileText, PanelsTopLeft, Settings2 } from 'lucide-react'
+import { type ButtonHTMLAttributes, useCallback, useEffect, useMemo, useState } from 'react'
+import { useAssistantInflight, type AssistantInflightState } from '../../hooks/useAssistantInflight'
 import type { AssistantSession } from '../../hooks/useAssistantSession'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
@@ -9,6 +16,7 @@ import { looksLikeRawShellNoise } from '../tool/shellSummary'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { StatusPill } from '../ui/StatusPill'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
+import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
 
 const labels: Record<AssistantInflightItem['state'], string> = {
   running: '进行中',
@@ -20,15 +28,22 @@ const labels: Record<AssistantInflightItem['state'], string> = {
 }
 
 type InflightSlice = Pick<
-  ReturnType<typeof useAssistantInflight>,
+  AssistantInflightState,
   'items' | 'runningCount' | 'needsUserCount' | 'unreadCompletedCount' | 'health' | 'cancelWorker' | 'refresh'
 > & {
   markRead?: (jobId: string) => Promise<boolean>
   markAllRead?: () => Promise<boolean>
+  resolveConfirmation?: (
+    confirmationId: string,
+    action: AssistantConfirmationResolveRequest['action'],
+  ) => Promise<boolean>
+  retryWorker?: (jobId: string, options?: AssistantWorkerRetryRequest) => Promise<boolean>
 }
 
 export type CapsuleProps = InflightSlice & {
   onView: (id: string) => void
+  onPreviewArtifact?: (artifact: AssistantArtifactRef) => void
+  auth?: AuthSession | null
 }
 
 function isNoiseLine(line: string): boolean {
@@ -41,19 +56,12 @@ function isNoiseLine(line: string): boolean {
 
 function preview(value?: string): string {
   const line = value?.trim().split('\n', 1)[0]?.trim()
-  if (!line || isNoiseLine(line)) {
-    return ''
-  }
-  return line
+  return !line || isNoiseLine(line) ? '' : line
 }
 
 function cleanDetailText(value?: string): string {
   if (!value) return ''
-  return value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => !isNoiseLine(line))
-    .join('\n')
+  return value.split('\n').map((line) => line.trim()).filter((line) => !isNoiseLine(line)).join('\n')
 }
 
 function resolveDrilldownTarget(item: AssistantInflightItem): string | undefined {
@@ -126,23 +134,206 @@ function useLiveNow(active: boolean): number {
 const control =
   'oc-btn-tactile inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 text-meta font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [@media(hover:none)]:min-h-11'
 
+function RowBtn({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button type="button" data-product-control className={cn(control, className)} {...props} />
+}
+
+function TaskRowActions({
+  item, unread, expanded, readKey, drilldownTarget, preferInlineArtifact, hasInlineConfirm,
+  onView, cancelWorker, resolveConfirmation, retryWorker, markRead, onToggleDetail,
+}: Pick<CapsuleProps, 'onView' | 'cancelWorker' | 'resolveConfirmation' | 'retryWorker' | 'markRead'> & {
+  item: AssistantInflightItem
+  unread: boolean
+  expanded: boolean
+  readKey: string
+  drilldownTarget: string | undefined
+  preferInlineArtifact: boolean
+  hasInlineConfirm: boolean
+  onToggleDetail: (shouldMarkRead?: boolean) => void
+}) {
+  const [stop, setStop] = useState<'pending' | 'failed' | null>(null)
+  const [confirmState, setConfirmState] = useState<'confirm' | 'cancel' | 'failed' | null>(null)
+  const [retryState, setRetryState] = useState<'normal' | 'escalate' | 'failed' | null>(null)
+
+  const canCancel =
+    item.kind === 'worker' &&
+    (isRunning(item) || (item.state === 'needs_user' && !hasInlineConfirm)) &&
+    item.jobId
+  const canRetry = Boolean(
+    (item.state === 'failed' || item.state === 'cancelled') &&
+      item.kind === 'worker' && item.jobId && item.canRetry !== false && retryWorker,
+  )
+  const inlineError =
+    stop === 'failed' ? '没能停止，请重试'
+      : confirmState === 'failed' ? '未能提交，请重试'
+        : retryState === 'failed' ? '重试未成功，请稍后再试'
+          : null
+
+  const confirmBusy = confirmState === 'confirm' || confirmState === 'cancel'
+  const retryBusy = retryState === 'normal' || retryState === 'escalate'
+
+  const handleConfirm = async (action: AssistantConfirmationResolveRequest['action']) => {
+    if (!item.confirmationId || !resolveConfirmation) return
+    setConfirmState(action)
+    setConfirmState((await resolveConfirmation(item.confirmationId, action)) ? null : 'failed')
+  }
+
+  const handleRetry = async (escalateModel: boolean) => {
+    if (!item.jobId || !retryWorker) return
+    setRetryState(escalateModel ? 'escalate' : 'normal')
+    const ok = await retryWorker(item.jobId, escalateModel ? { escalateModel: true } : {})
+    setRetryState(ok ? null : 'failed')
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-1 pt-0.5">
+      {inlineError && <output className="mr-auto text-meta text-danger">{inlineError}</output>}
+      {canCancel && (
+        <RowBtn
+          className="text-muted hover:text-danger"
+          disabled={stop === 'pending'}
+          onClick={async () => {
+            setStop('pending')
+            setStop((await cancelWorker(canCancel, item.parentSessionId)) ? null : 'failed')
+          }}
+        >
+          {stop === 'pending' ? '正在停止…' : '停止'}
+        </RowBtn>
+      )}
+      {hasInlineConfirm ? (
+        <>
+          <RowBtn
+            data-testid={`assistant-confirm-cancel-${item.id}`}
+            className="text-muted hover:text-fg"
+            disabled={confirmBusy}
+            onClick={() => void handleConfirm('cancel')}
+          >
+            {confirmState === 'cancel' ? '取消中…' : '取消'}
+          </RowBtn>
+          <RowBtn
+            data-testid={`assistant-confirm-approve-${item.id}`}
+            className="bg-primary text-primary-fg hover:bg-primary/90"
+            disabled={confirmBusy}
+            onClick={() => void handleConfirm('confirm')}
+          >
+            {confirmState === 'confirm' ? '确认中…' : '确认继续'}
+          </RowBtn>
+        </>
+      ) : (
+        item.state === 'needs_user' &&
+        (drilldownTarget ? (
+          <RowBtn
+            className="bg-warning-soft text-warning hover:bg-warning-soft/80"
+            onClick={() => {
+              if (item.unread === true) void markRead?.(readKey)
+              onView(drilldownTarget)
+            }}
+          >
+            去处理
+          </RowBtn>
+        ) : (
+          <RowBtn
+            aria-expanded={expanded}
+            className="bg-warning-soft text-warning hover:bg-warning-soft/80"
+            onClick={() => onToggleDetail(item.unread === true)}
+          >
+            {expanded ? '收起详情' : '查看详情'}
+          </RowBtn>
+        ))
+      )}
+      {isRunning(item) &&
+        (drilldownTarget ? (
+          <RowBtn className="bg-accent-soft text-accent" onClick={() => onView(drilldownTarget)}>
+            查看
+          </RowBtn>
+        ) : (
+          <RowBtn aria-expanded={expanded} className="text-muted hover:text-fg" onClick={() => onToggleDetail(false)}>
+            {expanded ? '收起详情' : '查看详情'}
+          </RowBtn>
+        ))}
+      {canRetry && (
+        <>
+          <RowBtn
+            data-testid={`assistant-retry-${item.id}`}
+            className="text-muted hover:text-fg"
+            disabled={retryBusy}
+            onClick={() => void handleRetry(false)}
+          >
+            {retryState === 'normal' ? '正在重试…' : '重试'}
+          </RowBtn>
+          <RowBtn
+            data-testid={`assistant-retry-escalate-${item.id}`}
+            className="bg-accent-soft text-accent"
+            disabled={retryBusy}
+            onClick={() => void handleRetry(true)}
+          >
+            {retryState === 'escalate' ? '正在重试…' : '换强模重试'}
+          </RowBtn>
+        </>
+      )}
+      {isTerminal(item) && unread && (
+        <>
+          <RowBtn className="text-muted hover:text-fg" onClick={() => void markRead?.(readKey)}>
+            知道了
+          </RowBtn>
+          {drilldownTarget && !preferInlineArtifact ? (
+            <RowBtn
+              className="bg-accent-soft text-accent"
+              onClick={() => {
+                void markRead?.(readKey)
+                onView(drilldownTarget)
+              }}
+            >
+              查看产出
+            </RowBtn>
+          ) : (
+            <RowBtn aria-expanded={expanded} className="bg-accent-soft text-accent" onClick={() => onToggleDetail(true)}>
+              {expanded ? '收起摘要' : '展开摘要'}
+            </RowBtn>
+          )}
+        </>
+      )}
+      {isTerminal(item) &&
+        !unread &&
+        (drilldownTarget && !preferInlineArtifact ? (
+          <RowBtn className="text-muted hover:text-fg" onClick={() => onView(drilldownTarget)}>
+            查看
+          </RowBtn>
+        ) : (
+          <RowBtn aria-expanded={expanded} className="text-muted hover:text-fg" onClick={() => onToggleDetail(false)}>
+            {expanded ? '收起摘要' : '展开摘要'}
+          </RowBtn>
+        ))}
+    </div>
+  )
+}
+
 function TaskRow({
   item,
   now,
   unread,
   onView,
+  onPreviewArtifact,
   cancelWorker,
+  resolveConfirmation,
+  retryWorker,
   markRead,
-}: Pick<CapsuleProps, 'onView' | 'cancelWorker' | 'markRead'> & {
+}: Pick<
+  CapsuleProps,
+  'onView' | 'onPreviewArtifact' | 'cancelWorker' | 'resolveConfirmation' | 'retryWorker' | 'markRead'
+> & {
   item: AssistantInflightItem
   now: number
   unread: boolean
 }) {
-  const [stop, setStop] = useState<'pending' | 'failed' | null>(null)
   const [expanded, setExpanded] = useState(false)
   const drilldownTarget = resolveDrilldownTarget(item)
   const readKey = item.jobId || item.id
-  const canCancel = item.kind === 'worker' && (isRunning(item) || item.state === 'needs_user') && item.jobId
+  const hasInlineConfirm = Boolean(
+    item.state === 'needs_user' && item.confirmationId && resolveConfirmation,
+  )
+  const hasArtifacts = Boolean(item.artifacts && item.artifacts.length > 0)
+  const preferInlineArtifact = Boolean(hasArtifacts && onPreviewArtifact)
   const elapsed = isRunning(item)
     ? formatElapsed(item.startedAt, now)
     : formatElapsed(item.startedAt, item.completedAt ?? item.updatedAt)
@@ -186,13 +377,7 @@ function TaskRow({
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
           {unread && (
-            <StatusPill
-              tone="running"
-              variant="dot"
-              size="sm"
-              label="未读进展"
-              className="shrink-0"
-            />
+            <StatusPill tone="running" variant="dot" size="sm" label="未读进展" className="shrink-0" />
           )}
           <h3 className="text-section font-medium text-fg [overflow-wrap:anywhere]">
             {preview(item.title) || '后台任务'}
@@ -238,7 +423,7 @@ function TaskRow({
           phaseText && <p className="text-body text-muted [overflow-wrap:anywhere]">{phaseText}</p>
         ))}
 
-      {expanded && !drilldownTarget && (
+      {expanded && (!drilldownTarget || preferInlineArtifact) && (
         <div
           data-testid={`assistant-task-detail-${item.id}`}
           className="space-y-1.5 rounded-xl border border-border/60 bg-hover/50 px-3 py-2 text-meta text-fg"
@@ -258,129 +443,44 @@ function TaskRow({
         </div>
       )}
 
+      {hasArtifacts && (
+        <div data-testid={`assistant-task-artifacts-${item.id}`} className="flex flex-wrap items-center gap-1.5">
+          {item.artifacts!.map((artifact) => (
+            <button
+              key={artifact.path}
+              type="button"
+              data-product-control
+              data-testid={`assistant-artifact-pill-${item.id}`}
+              className="oc-btn-tactile inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface px-2.5 py-1 text-caption font-medium text-fg outline-none hover:border-accent/40 hover:bg-accent-soft/45 hover:text-accent focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 [@media(hover:none)]:min-h-11"
+              onClick={() => {
+                if (unread) void markRead?.(readKey)
+                onPreviewArtifact?.(artifact)
+              }}
+            >
+              <FileText aria-hidden size={12} className="shrink-0 text-accent" />
+              <span className="truncate">{artifact.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {route && <p className="text-meta text-muted/80 [overflow-wrap:anywhere]">{route}</p>}
 
-      <div className="flex flex-wrap items-center justify-end gap-1 pt-0.5">
-        {stop === 'failed' && <output className="mr-auto text-meta text-danger">没能停止，请重试</output>}
-        {canCancel && (
-          <button
-            type="button"
-            data-product-control
-            className={cn(control, 'text-muted hover:text-danger')}
-            disabled={stop === 'pending'}
-            onClick={async () => {
-              setStop('pending')
-              setStop((await cancelWorker(canCancel, item.parentSessionId)) ? null : 'failed')
-            }}
-          >
-            {stop === 'pending' ? '正在停止…' : '停止'}
-          </button>
-        )}
-        {item.state === 'needs_user' &&
-          (drilldownTarget ? (
-            <button
-              type="button"
-              data-product-control
-              className={cn(control, 'bg-warning-soft text-warning hover:bg-warning-soft/80')}
-              onClick={() => {
-                if (item.unread === true) void markRead?.(readKey)
-                onView(drilldownTarget)
-              }}
-            >
-              去处理
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-product-control
-              aria-expanded={expanded}
-              className={cn(control, 'bg-warning-soft text-warning hover:bg-warning-soft/80')}
-              onClick={() => toggleInlineDetail(item.unread === true)}
-            >
-              {expanded ? '收起详情' : '查看详情'}
-            </button>
-          ))}
-        {isRunning(item) &&
-          (drilldownTarget ? (
-            <button
-              type="button"
-              data-product-control
-              className={cn(control, 'bg-accent-soft text-accent')}
-              onClick={() => onView(drilldownTarget)}
-            >
-              查看
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-product-control
-              aria-expanded={expanded}
-              className={cn(control, 'text-muted hover:text-fg')}
-              onClick={() => toggleInlineDetail(false)}
-            >
-              {expanded ? '收起详情' : '查看详情'}
-            </button>
-          ))}
-        {isTerminal(item) && unread && (
-          <>
-            <button
-              type="button"
-              data-product-control
-              className={cn(control, 'text-muted hover:text-fg')}
-              onClick={() => {
-                void markRead?.(readKey)
-              }}
-            >
-              知道了
-            </button>
-            {drilldownTarget ? (
-              <button
-                type="button"
-                data-product-control
-                className={cn(control, 'bg-accent-soft text-accent')}
-                onClick={() => {
-                  void markRead?.(readKey)
-                  onView(drilldownTarget)
-                }}
-              >
-                查看产出
-              </button>
-            ) : (
-              <button
-                type="button"
-                data-product-control
-                aria-expanded={expanded}
-                className={cn(control, 'bg-accent-soft text-accent')}
-                onClick={() => toggleInlineDetail(true)}
-              >
-                {expanded ? '收起摘要' : '展开摘要'}
-              </button>
-            )}
-          </>
-        )}
-        {isTerminal(item) &&
-          !unread &&
-          (drilldownTarget ? (
-            <button
-              type="button"
-              data-product-control
-              className={cn(control, 'text-muted hover:text-fg')}
-              onClick={() => onView(drilldownTarget)}
-            >
-              查看
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-product-control
-              aria-expanded={expanded}
-              className={cn(control, 'text-muted hover:text-fg')}
-              onClick={() => toggleInlineDetail(false)}
-            >
-              {expanded ? '收起摘要' : '展开摘要'}
-            </button>
-          ))}
-      </div>
+      <TaskRowActions
+        item={item}
+        unread={unread}
+        expanded={expanded}
+        readKey={readKey}
+        drilldownTarget={drilldownTarget}
+        preferInlineArtifact={preferInlineArtifact}
+        hasInlineConfirm={hasInlineConfirm}
+        onView={onView}
+        cancelWorker={cancelWorker}
+        resolveConfirmation={resolveConfirmation}
+        retryWorker={retryWorker}
+        markRead={markRead}
+        onToggleDetail={toggleInlineDetail}
+      />
     </li>
   )
 }
@@ -392,15 +492,33 @@ export function AssistantStatusCapsule({
   needsUserCount,
   unreadCompletedCount,
   onView,
+  onPreviewArtifact,
+  auth,
   cancelWorker,
+  resolveConfirmation,
+  retryWorker,
   markRead,
   markAllRead,
   refresh,
 }: CapsuleProps) {
   const [open, setOpen] = useState(false)
+  const [prefsOpen, setPrefsOpen] = useState(false)
+  const [prefsCache, setPrefsCache] = useState<{
+    epoch: number
+    prefs: AssistantPreferences
+  } | null>(null)
+  const epoch = auth?.snapshot().epoch ?? null
   const syncing = health === 'degraded'
   const hasActive = runningCount > 0 || items.some(isRunning)
   const now = useLiveNow(hasActive)
+
+  const cachedPrefs = epoch !== null && prefsCache?.epoch === epoch ? prefsCache.prefs : null
+  const handlePrefsChange = useCallback(
+    (next: AssistantPreferences) => {
+      if (epoch !== null) setPrefsCache({ epoch, prefs: next })
+    },
+    [epoch],
+  )
 
   const sortedItems = useMemo(
     () =>
@@ -414,9 +532,7 @@ export function AssistantStatusCapsule({
   const hasIndicator = syncing || runningCount > 0 || needsUserCount > 0 || unreadCompletedCount > 0
 
   useEffect(() => {
-    if (open && !hasIndicator && sortedItems.length === 0) {
-      setOpen(false)
-    }
+    if (open && !hasIndicator && sortedItems.length === 0) setOpen(false)
   }, [open, hasIndicator, sortedItems.length])
 
   // Completed rows are also returned after acknowledgement. They must not pin an idle pill.
@@ -515,16 +631,34 @@ export function AssistantStatusCapsule({
                 data-product-control
                 data-testid="assistant-mark-all-read"
                 className={cn(control, 'gap-1 text-accent')}
-                onClick={() => {
-                  void markAllRead()
-                }}
+                onClick={() => void markAllRead()}
               >
                 <CheckCheck aria-hidden size={14} />
                 全部已读
               </button>
             )}
+            {auth && (
+              <button
+                type="button"
+                data-product-control
+                data-testid="assistant-prefs-toggle"
+                aria-label="助理提醒设置"
+                aria-expanded={prefsOpen}
+                className={cn(control, 'px-2 text-muted hover:text-fg', prefsOpen && 'bg-hover text-fg')}
+                onClick={() => setPrefsOpen((v) => !v)}
+              >
+                <Settings2 aria-hidden size={14} />
+              </button>
+            )}
           </div>
         </div>
+        {prefsOpen && auth && (
+          <AssistantPreferencesPanel
+            auth={auth}
+            cachedPrefs={cachedPrefs}
+            onPrefsChange={handlePrefsChange}
+          />
+        )}
         {syncing && (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-hover/60 px-2.5 py-1.5 text-meta text-muted">
             <span>正在同步任务进展</span>
@@ -541,7 +675,10 @@ export function AssistantStatusCapsule({
               now={now}
               unread={isUnreadTerminal(item, unreadCompletedCount)}
               onView={onView}
+              onPreviewArtifact={onPreviewArtifact}
               cancelWorker={cancelWorker}
+              resolveConfirmation={resolveConfirmation}
+              retryWorker={retryWorker}
               markRead={markRead}
             />
           ))}
@@ -555,10 +692,23 @@ export type AssistantHeaderProps = {
   session: AssistantSession
   auth: AuthSession | null
   refreshTrigger?: number
+  inflight?: AssistantInflightState
+  onPreviewArtifact?: (artifact: AssistantArtifactRef) => void
 }
 
-export function AssistantHeader({ session, auth, refreshTrigger }: AssistantHeaderProps) {
-  const inflight = useAssistantInflight({ enabled: session.enabled, auth, refreshTrigger })
+export function AssistantHeader({
+  session,
+  auth,
+  refreshTrigger,
+  inflight: externalInflight,
+  onPreviewArtifact,
+}: AssistantHeaderProps) {
+  const fallbackInflight = useAssistantInflight({
+    enabled: !externalInflight && session.enabled,
+    auth,
+    refreshTrigger,
+  })
+  const inflight = externalInflight ?? fallbackInflight
   return (
     <WorkspaceShellHeader
       data-product-entry-scope="assistant-header"
@@ -569,6 +719,8 @@ export function AssistantHeader({ session, auth, refreshTrigger }: AssistantHead
       <div className="flex min-w-0 flex-1 items-center">
         <AssistantStatusCapsule
           {...inflight}
+          auth={auth}
+          onPreviewArtifact={onPreviewArtifact}
           onView={(targetId) => {
             if (!isAssistantPrimarySessionId(targetId)) {
               session.exit(targetId)

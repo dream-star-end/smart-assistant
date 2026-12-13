@@ -1,0 +1,338 @@
+/**
+ * POST /internal/v3/assistant-sessions
+ *
+ * Cross-workbench Master PG session bridge for OCV5-1252 Personal Assistant Mode.
+ * Allows an authenticated container gateway to list, verify ownership, peek
+ * recent messages, and archive/unarchive Master PG sessions belonging to the
+ * container's verified user (`c:${identity.userId}`).
+ *
+ * Trust boundary:
+ *   - Container identity verified via `verify` / `makeContainerRequestVerifier(identityRepo)`.
+ *   - `userId` is ALWAYS derived from verified `identity.userId` (`c:${identity.userId}`);
+ *     any body-supplied `userId` is rejected by `.strict()` Zod schemas.
+ *   - Session IDs must pass `isCanonicalSessionId`; primary `web-assistant-*`
+ *     sessions are filtered from `list` and blocked from `archive`.
+ */
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  ASSISTANT_SESSIONS_INTERNAL_PATH,
+  isAssistantPrimarySessionId,
+  isCanonicalSessionId,
+  type AssistantManagedSessionSummary,
+} from "@openclaude/protocol";
+import {
+  getClientSessionCollabParent,
+  listClientSessions,
+  patchClientSessionMeta,
+  readClientTimelinePage,
+  type MessageLike,
+} from "@openclaude/storage";
+import { z } from "zod";
+import {
+  ContainerIdentityError,
+  makeContainerRequestVerifier,
+  type ContainerIdentityRepo,
+} from "../auth/containerIdentity.js";
+import { rootLogger, type Logger } from "../logging/logger.js";
+import {
+  HttpError,
+  MAX_BODY_BYTES,
+  REQUEST_ID_HEADER,
+  ensureRequestId,
+  readJsonBody,
+  sendError,
+  sendJson,
+  setSecurityHeaders,
+} from "./util.js";
+
+export { ASSISTANT_SESSIONS_INTERNAL_PATH };
+
+const LIST_LIMIT_MIN = 1;
+const LIST_LIMIT_MAX = 50;
+const PEEK_LIMIT_MIN = 1;
+const PEEK_LIMIT_MAX = 30;
+const LAST_PREVIEW_MAX_CHARS = 200;
+const PEEK_TEXT_MAX_CHARS = 800;
+
+const ListActionSchema = z
+  .object({
+    action: z.literal("list"),
+    includeArchived: z.boolean().optional(),
+    limit: z.number().finite().optional(),
+  })
+  .strict();
+
+const OwnerActionSchema = z
+  .object({
+    action: z.literal("owner"),
+    sessionId: z.string(),
+  })
+  .strict();
+
+const PeekActionSchema = z
+  .object({
+    action: z.literal("peek"),
+    sessionId: z.string(),
+    limit: z.number().finite().optional(),
+  })
+  .strict();
+
+const ArchiveActionSchema = z
+  .object({
+    action: z.literal("archive"),
+    sessionId: z.string(),
+    archived: z.boolean(),
+  })
+  .strict();
+
+const RequestBodySchema = z.discriminatedUnion("action", [
+  ListActionSchema,
+  OwnerActionSchema,
+  PeekActionSchema,
+  ArchiveActionSchema,
+]);
+
+type AssistantSessionsBody = z.infer<typeof RequestBodySchema>;
+
+export interface AssistantSessionsStorage {
+  readonly listClientSessions: typeof listClientSessions;
+  readonly getClientSessionCollabParent: typeof getClientSessionCollabParent;
+  readonly readClientTimelinePage: typeof readClientTimelinePage;
+  readonly patchClientSessionMeta: typeof patchClientSessionMeta;
+}
+
+export interface InternalAssistantSessionsCtx {
+  readonly hostUuid: string;
+  readonly boundIp: string;
+}
+
+export type ContainerVerifyFn = (
+  req: IncomingMessage,
+  ctx: InternalAssistantSessionsCtx,
+) => Promise<{ userId: number | bigint; containerId?: number }>;
+
+export interface InternalAssistantSessionsDeps {
+  readonly identityRepo?: ContainerIdentityRepo;
+  readonly verify?: ContainerVerifyFn;
+  readonly storage?: AssistantSessionsStorage;
+  readonly logger?: Logger;
+}
+
+export type InternalAssistantSessionsHandler = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: InternalAssistantSessionsCtx,
+) => Promise<void>;
+
+function clampInt(raw: number | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined || !Number.isFinite(raw)) return fallback;
+  const int = Math.floor(raw);
+  if (int < min) return min;
+  if (int > max) return max;
+  return int;
+}
+
+function sanitizePeekMessage(msg: MessageLike): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof msg.id === "string") out.id = msg.id;
+  if (typeof msg.role === "string") out.role = msg.role;
+  if (typeof msg.status === "string") out.status = msg.status;
+  if (typeof msg.ts === "number" && Number.isFinite(msg.ts)) out.ts = msg.ts;
+  if (typeof msg.text === "string") {
+    out.text = msg.text.slice(0, PEEK_TEXT_MAX_CHARS);
+  }
+  if (typeof msg.content === "string") {
+    out.content = msg.content.slice(0, PEEK_TEXT_MAX_CHARS);
+  } else if (Array.isArray(msg.content) && typeof out.text !== "string") {
+    const joined = msg.content
+      .map((part) =>
+        part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
+          ? (part as { text: string }).text
+          : "",
+      )
+      .filter(Boolean)
+      .join("\n");
+    if (joined) out.text = joined.slice(0, PEEK_TEXT_MAX_CHARS);
+  }
+  return out;
+}
+
+async function authenticateContainerUser(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: InternalAssistantSessionsCtx,
+  requestId: string,
+  verifyFn: ContainerVerifyFn | null,
+  hasInjectedVerify: boolean,
+  log: Logger,
+): Promise<string | null> {
+  if (!verifyFn) {
+    sendError(res, 401, "UNAUTHORIZED", "container identity verification unavailable", requestId);
+    return null;
+  }
+  try {
+    const identity = await verifyFn(req, ctx);
+    return `c:${identity.userId.toString()}`;
+  } catch (err) {
+    if (err instanceof ContainerIdentityError || hasInjectedVerify) {
+      sendError(res, 401, "UNAUTHORIZED", "container identity verification failed", requestId);
+      return null;
+    }
+    log.warn("assistant_sessions_identity_error", { err });
+    sendError(res, 503, "IDENTITY_UNAVAILABLE", "container identity lookup failed", requestId);
+    return null;
+  }
+}
+
+async function parseAssistantSessionsBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  requestId: string,
+): Promise<AssistantSessionsBody | null> {
+  try {
+    const raw = await readJsonBody(req, MAX_BODY_BYTES);
+    const parsed = RequestBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      sendError(res, 400, "INVALID_BODY", "body schema rejected", requestId);
+      return null;
+    }
+    return parsed.data;
+  } catch (err) {
+    if (err instanceof HttpError) {
+      sendError(res, err.status, err.code, err.message, requestId);
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function dispatchAssistantSessionsAction(
+  body: AssistantSessionsBody,
+  userId: string,
+  storage: AssistantSessionsStorage,
+  res: ServerResponse,
+  requestId: string,
+): Promise<void> {
+  if (body.action === "list") {
+    const limit = clampInt(body.limit, LIST_LIMIT_MAX, LIST_LIMIT_MIN, LIST_LIMIT_MAX);
+    const result = await storage.listClientSessions(userId, {
+      includeArchived: Boolean(body.includeArchived),
+      limit: limit + 1,
+    });
+    const sessions: AssistantManagedSessionSummary[] = result.sessions
+      .filter((s) => !isAssistantPrimarySessionId(s.id))
+      .slice(0, limit)
+      .map((s) => ({
+        sessionId: s.id,
+        title: s.title,
+        agentId: s.agentId,
+        archived: Boolean(s.archived),
+        pinned: Boolean(s.pinned),
+        messageCount: s.messageCount,
+        ...(typeof s.lastMessagePreview === "string"
+          ? { lastMessagePreview: s.lastMessagePreview.slice(0, LAST_PREVIEW_MAX_CHARS) }
+          : {}),
+        updatedAt: s.updatedAt,
+      }));
+    sendJson(res, 200, { ok: true, sessions });
+    return;
+  }
+
+  if (!isCanonicalSessionId(body.sessionId)) {
+    sendError(res, 400, "INVALID_SESSION_ID", "invalid sessionId", requestId);
+    return;
+  }
+
+  if (body.action === "owner") {
+    const row = await storage.getClientSessionCollabParent(body.sessionId, userId);
+    sendJson(res, 200, {
+      ok: true,
+      session: row ? { sessionId: body.sessionId, agentId: row.agentId } : null,
+    });
+    return;
+  }
+
+  if (body.action === "peek") {
+    const limit = clampInt(body.limit, PEEK_LIMIT_MAX, PEEK_LIMIT_MIN, PEEK_LIMIT_MAX);
+    const page = await storage.readClientTimelinePage(body.sessionId, userId, null, limit);
+    if (!page) {
+      sendError(res, 404, "SESSION_NOT_FOUND", "session not found", requestId);
+      return;
+    }
+    sendJson(res, 200, { ok: true, messages: page.messages.map(sanitizePeekMessage) });
+    return;
+  }
+
+  if (isAssistantPrimarySessionId(body.sessionId)) {
+    sendError(
+      res,
+      403,
+      "PRIMARY_SESSION_PROTECTED",
+      "cannot archive primary assistant session",
+      requestId,
+    );
+    return;
+  }
+
+  const patched = await storage.patchClientSessionMeta(body.sessionId, userId, {
+    archived: Boolean(body.archived),
+  });
+  if (!patched.ok) {
+    sendError(res, 404, "SESSION_NOT_FOUND", "session not found", requestId);
+    return;
+  }
+  sendJson(res, 200, { ok: true });
+}
+
+export function makeInternalAssistantSessionsHandler(
+  deps: InternalAssistantSessionsDeps,
+): InternalAssistantSessionsHandler {
+  const log = (deps.logger ?? rootLogger).child({ subsys: "internalAssistantSessions" });
+  const verifyFn =
+    deps.verify ?? (deps.identityRepo ? makeContainerRequestVerifier(deps.identityRepo) : null);
+  const storage: AssistantSessionsStorage = deps.storage ?? {
+    listClientSessions,
+    getClientSessionCollabParent,
+    readClientTimelinePage,
+    patchClientSessionMeta,
+  };
+
+  return async function handle(req, res, ctx) {
+    setSecurityHeaders(res);
+    const requestId = ensureRequestId(req);
+    res.setHeader(REQUEST_ID_HEADER, requestId);
+
+    if (req.method !== "POST") {
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "POST required", requestId);
+      return;
+    }
+
+    const userId = await authenticateContainerUser(
+      req,
+      res,
+      ctx,
+      requestId,
+      verifyFn,
+      deps.verify !== undefined,
+      log,
+    );
+    if (!userId) return;
+
+    const body = await parseAssistantSessionsBody(req, res, requestId);
+    if (!body) return;
+
+    try {
+      await dispatchAssistantSessionsAction(body, userId, storage, res, requestId);
+    } catch (err) {
+      log.warn("assistant_sessions_action_failed", { action: body.action, userId, err });
+      sendError(
+        res,
+        503,
+        "ASSISTANT_SESSIONS_UNAVAILABLE",
+        "assistant sessions bridge failed",
+        requestId,
+      );
+    }
+  };
+}

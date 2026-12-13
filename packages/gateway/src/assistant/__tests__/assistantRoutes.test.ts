@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { ASSISTANT_DEFAULT_MODEL_MAP, ASSISTANT_ORCHESTRATOR_MODE, ASSISTANT_PRIMARY_SESSION_PREFIX } from '@openclaude/protocol'
 import { matchBridgeApiAllowlist } from '../../bridgeApiAllowlist.js'
@@ -71,11 +74,18 @@ async function fixture(t: TestContext) {
   const addr = server.address()
   assert.ok(addr && typeof addr !== 'string')
   const port = addr.port
-  async function call(path: string, body?: object, headers: Record<string,string> = {}, method?: 'GET' | 'POST') {
+  async function call(
+    path: string,
+    body?: object,
+    headers: Record<string, string> = {},
+    method?: 'GET' | 'POST' | 'PUT',
+  ) {
     const response = await fetch(`http://127.0.0.1:${port}/api/assistant/${path}`, {
-      method: method ?? (body ? 'POST' : 'GET'), headers, body: body ? JSON.stringify(body) : undefined,
+      method: method ?? (body ? 'POST' : 'GET'),
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
     })
-    return { status: response.status, body: await response.json() }
+    return { status: response.status, headers: response.headers, body: await response.json() }
   }
   return { io, call, delegates, archived, sends: () => sends, routes: () => routes, creates: () => creates }
 }
@@ -402,3 +412,172 @@ test('P1-2: swarm_parallel model fallback strips /swarm prefix while preserving 
   assert.equal(result.jobId, 'dlgjob-fallback')
   assert.equal(io.inbox.byJob('dlgjob-fallback')?.operationId, 'op-swarm-fb')
 })
+
+test('Phase 2B HTTP: confirmation resolve, retry/escalate, artifact preview nosniff, preferences, and metrics', async t => {
+  const f = await fixture(t)
+  const sandboxDir = mkdtempSync(join(tmpdir(), 'oc-assistant-http-art-'))
+  const generatedDir = join(sandboxDir, 'generated')
+  const workspaceRoot = join(sandboxDir, 'workspace')
+  const ownedSessionDir = join(workspaceRoot, 'sessions', 'web-root')
+  const secretDir = join(sandboxDir, 'credentials')
+  for (const d of [generatedDir, ownedSessionDir, secretDir]) mkdirSync(d, { recursive: true })
+  const mdPath = join(generatedDir, 'report.md')
+  const secretPath = join(secretDir, 'keys.json')
+  const symlinkPath = join(generatedDir, 'bad-link.md')
+  writeFileSync(mdPath, '# 交付报告\n核心结论')
+  writeFileSync(secretPath, '{"secret":"no"}')
+  symlinkSync(secretPath, symlinkPath)
+  f.io.artifactDirs = { generatedDir, workspaceRoot }
+  t.after(() => rmSync(sandboxDir, { recursive: true, force: true }))
+
+  let jobSeq = 0
+  f.io.delegate = async (_req, input) => {
+    f.delegates.push(input)
+    jobSeq++
+    return { jobId: `dlgjob-${jobSeq}`, agentId: input.targetAgentId, status: 'running' }
+  }
+  const customRouter = new DecisionRouter({
+    modelMap: { light: 'tier-light', standard: 'tier-standard', heavy: 'tier-heavy' },
+  })
+  f.io.router = {
+    route: input => customRouter.route(input),
+    resolveModelForTier: tier => customRouter.resolveModelForTier(tier),
+  }
+
+  // 1. High-risk dispatch persists confirmation and appears in inflight as needs_user
+  const blocked1 = await f.call('dispatch', {
+    operationId: 'op-risk-1',
+    goal: '删除生产数据库表 DROP TABLE orders',
+    parentSessionKey: parent,
+  })
+  assert.equal(blocked1.status, 200)
+  assert.equal(blocked1.body.status, 'needs_user')
+  assert.ok(blocked1.body.confirmationId)
+
+  const blocked2 = await f.call('dispatch', {
+    operationId: 'op-risk-2',
+    goal: '给用户退款 999 元',
+    parentSessionKey: parent,
+  })
+  assert.ok(blocked2.body.confirmationId)
+
+  const inflightBefore = await f.call('inflight')
+  assert.equal(inflightBefore.body.needsUserCount, 2)
+  const cfmItem = inflightBefore.body.items.find(
+    (i: { confirmationId?: string }) => i.confirmationId === blocked1.body.confirmationId,
+  )
+  assert.equal(cfmItem?.state, 'needs_user')
+  assert.equal(cfmItem?.phase, '等待你的确认')
+  assert.equal(cfmItem?.riskAlert, true)
+
+  // Cancel confirmation #2
+  const cancelRes = await f.call(`confirmations/${blocked2.body.confirmationId}/resolve`, { action: 'cancel' })
+  assert.equal(cancelRes.status, 200)
+  assert.deepEqual(cancelRes.body, {
+    ok: true,
+    confirmationId: blocked2.body.confirmationId,
+    action: 'cancel',
+  })
+
+  // Confirm confirmation #1 atomically dispatches; concurrent second confirm returns 409
+  const [confirmA, confirmB] = await Promise.all([
+    f.call(`confirmations/${blocked1.body.confirmationId}/resolve`, { action: 'confirm' }),
+    f.call(`confirmations/${blocked1.body.confirmationId}/resolve`, { action: 'confirm' }),
+  ])
+  const statuses = [confirmA.status, confirmB.status].sort()
+  assert.deepEqual(statuses, [200, 409])
+  const winner = confirmA.status === 200 ? confirmA : confirmB
+  assert.equal(winner.body.action, 'confirm')
+  assert.equal(winner.body.dispatch.status, 'running')
+  assert.equal(f.delegates.length, 1)
+
+  // 2. Normal light dispatch -> simulate failure -> inflight marks canRetry + modelUsed -> retry with escalateModel
+  const lightDispatch = await f.call('dispatch', {
+    operationId: 'op-light-1',
+    goal: '简单翻译一下这段话',
+    parentSessionKey: parent,
+  })
+  assert.equal(lightDispatch.status, 200)
+  const lightJobId = lightDispatch.body.jobId
+  assert.equal(lightDispatch.body.routeDecision.complexityTier, 'light')
+  assert.equal(lightDispatch.body.routeDecision.recommendedModel, 'tier-light')
+
+  f.io.inbox.enqueueCallback({
+    userId: 'u',
+    originSessionKey: parent,
+    jobId: lightJobId,
+    terminalVersion: 1,
+    notifyPolicy: 'quiet_pill',
+    payload: {
+      agentId: 'main',
+      goal: '简单翻译一下这段话',
+      error: '模型超时',
+      artifacts: [{ path: mdPath, name: 'report.md', kind: 'markdown' }],
+    },
+  })
+  const inflightFailed = await f.call('inflight')
+  const failedItem = inflightFailed.body.items.find((i: { jobId?: string }) => i.jobId === lightJobId)
+  assert.equal(failedItem?.state, 'failed')
+  assert.equal(failedItem?.canRetry, true)
+  assert.equal(failedItem?.modelUsed, 'tier-light')
+  assert.equal(failedItem?.artifacts?.[0]?.path, mdPath)
+
+  const escalated = await f.call(`workers/${lightJobId}/retry`, { escalateModel: true })
+  assert.equal(escalated.status, 200)
+  assert.notEqual(escalated.body.jobId, lightJobId)
+  assert.equal(f.delegates[f.delegates.length - 1].model, 'tier-standard')
+
+  // 3. Artifact preview with X-Content-Type-Options: nosniff + sandbox denial
+  const previewOk = await f.call(`artifacts/preview?path=${encodeURIComponent(mdPath)}`)
+  assert.equal(previewOk.status, 200)
+  assert.equal(previewOk.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(previewOk.body.kind, 'markdown')
+  assert.match(previewOk.body.content, /核心结论/)
+
+  const previewEscape = await f.call(`artifacts/preview?path=${encodeURIComponent(symlinkPath)}`)
+  assert.equal(previewEscape.status, 403)
+  assert.equal(previewEscape.headers.get('x-content-type-options'), 'nosniff')
+
+  // 4. Preferences GET & PUT
+  const prefsDefault = await f.call('preferences', undefined, {}, 'GET')
+  assert.equal(prefsDefault.status, 200)
+  assert.equal(prefsDefault.body.preferences.quietHoursEnabled, false)
+
+  const prefsUpdated = await f.call(
+    'preferences',
+    {
+      defaultNotifyPolicy: 'digest',
+      quietHoursEnabled: true,
+      quietHoursStart: '23:00',
+      quietHoursEnd: '07:30',
+      timezoneOffsetMinutes: 480,
+      budgetNoticeEnabled: false,
+    },
+    {},
+    'PUT',
+  )
+  assert.equal(prefsUpdated.status, 200)
+  assert.equal(prefsUpdated.body.preferences.defaultNotifyPolicy, 'digest')
+  assert.equal(prefsUpdated.body.preferences.quietHoursEnabled, true)
+
+  const badPrefs = await f.call('preferences', { quietHoursStart: '99:99' }, {}, 'PUT')
+  assert.equal(badPrefs.status, 400)
+
+  // 5. Metrics funnel endpoint
+  const metricsRes = await f.call('metrics?windowHours=24')
+  assert.equal(metricsRes.status, 200)
+  assert.equal(metricsRes.body.windowHours, 24)
+  assert.equal(metricsRes.body.counts.confirmationsRequested, 2)
+  assert.equal(metricsRes.body.counts.confirmationsApproved, 1)
+  assert.equal(metricsRes.body.counts.confirmationsCancelled, 1)
+  assert.equal(metricsRes.body.counts.retries, 1)
+  assert.ok(metricsRes.body.counts.dispatches >= 3)
+
+  // 6. Primary assistant session archive is rejected with 403 at gateway boundary
+  const primaryRes = await f.call('primary-session', {})
+  assert.equal(primaryRes.status, 200)
+  const archivePrimary = await f.call(`sessions/${primaryRes.body.sessionId}/archive`, { archived: true })
+  assert.equal(archivePrimary.status, 403)
+  assert.equal(archivePrimary.body.error, 'PRIMARY_SESSION_PROTECTED')
+})
+

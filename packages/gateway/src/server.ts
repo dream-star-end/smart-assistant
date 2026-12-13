@@ -426,7 +426,7 @@ export class Gateway {
     this.assistantRoutesIo = buildAssistantRoutesIo(this, {
       uid: process.env.OC_USER_ID,
       port: () => this._resolveToolBrokerGatewayPort(),
-      router: loadDecisionRouter('/home/agent/.openclaude/config/gcli.json', ASSISTANT_DEFAULT_MODEL_MAP),
+      router: loadDecisionRouter(join(paths.home, 'config', 'gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, { homeDir: paths.home }),
       replay: args => this.injectSendToAgentCallback(args),
       sendLocal: args => this.trySendToAgentCallbackDispatch(args),
       resolveGoal: jobId => this._activeSendToAgentCallbacks.get(jobId)?.goal,

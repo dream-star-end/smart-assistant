@@ -6,6 +6,32 @@ import { type AssistantCallbackInbox, type Operation, OperationConflict } from '
 export class AssistantError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }
 }
+
+function canonicalNumericUid(id: string | undefined): string | null {
+  if (!id) return null
+  const m = /^(?:c:)?(\d+)$/.exec(id.trim())
+  return m ? m[1] : null
+}
+
+/**
+ * Container-hosted V5 gateways resolve HTTP bridge callers to bare numeric UIDs (e.g. "2506"),
+ * while WS turns, DelegateJobStore, and DelegateInflightSurface stamp commercial "c:2506".
+ * Equate exact numeric UIDs with their "c:" commercial alias while keeping strict isolation
+ * across distinct users and non-numeric identities.
+ */
+export function sameAssistantUserId(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const ca = canonicalNumericUid(a)
+  return ca !== null && ca === canonicalNumericUid(b)
+}
+
+export function assistantUserIdCandidates(userId: string): string[] {
+  const num = canonicalNumericUid(userId)
+  if (!num) return [userId]
+  const commercial = `c:${num}`
+  return userId === commercial ? [commercial, num] : [userId, commercial]
+}
 export type Body = Record<string, unknown>
 export function field(body: Body, key: string, max = 128) {
   const raw = body[key]
@@ -120,11 +146,12 @@ export class AssistantOperations {
     operationId: string,
     normalized: unknown,
     start: () => Promise<OperationStartOutcome>,
+    request?: AssistantDispatchRequest,
   ): Promise<AssistantDispatchResponse> {
     const requestHash = createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
     const key = { operationId, userId, requestHash }
     const { operation, reused } = this.inbox.upsertOperation({
-      ...key, status: 'queued', jobId: '', agentId: '',
+      ...key, status: 'queued', jobId: '', agentId: '', ...(request ? { request } : {}),
     })
     if (reused) {
       if (operation.jobId) return response(operation, true)
