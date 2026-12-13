@@ -121,10 +121,10 @@
     "antigravity": {
       "driverId": "antigravity",
       "engineId": "antigravity",
-      "driverDigest": "812fa085473464a9682ec14c9ff4957ee9f06569b5d01a537f2424d347781126",
+      "driverDigest": "2219fc2d405be82360c28767f80adf7b266a9bf8cbdd63b9c1e546f7d856981d",
       "coreDigest": "53a558aa8eb089bcdfbe60911c46cbc6ce7908300ad5b459d43868242e3413df",
       "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
-      "policySha256": "2345f6869b36da6a5739525468e56387c57953563c4a7759e60f2e37cdc77d16",
+      "policySha256": "a723b0a2b9a205adf7c81620fd0d85ad41eb8edc23cfa7632320e2a28fa8d048",
       "requirements": [
         {
           "requirementId": "R1",
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "e2b4e2a61b10019f22d16f994c1df8060e312520d65091bfdd422e296aa99dd5"
+  "proofSha256": "45cad87aff969b96bc67259934ad0a594cac75a2a76dd35c68b1e423b0fbb3e4"
 }
