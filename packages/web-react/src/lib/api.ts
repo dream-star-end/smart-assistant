@@ -829,6 +829,7 @@ export const api = {
       feature_community_blog_ai_review?: boolean;
       feature_delegate_inflight?: boolean;
       feature_developer_api_public?: boolean;
+      feature_assistant_mode?: boolean;
     }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => {
       const cfg: PublicConfig = {
         turnstileSiteKey: b.turnstile_site_key,
@@ -840,6 +841,7 @@ export const api = {
         featureCommunityBlogAiReview: b.feature_community_blog_ai_review === true,
         featureDelegateInflight: b.feature_delegate_inflight === true,
         featureDeveloperApiPublic: b.feature_developer_api_public === true,
+        featureAssistantMode: b.feature_assistant_mode === true,
         allowRegistration: b.allow_registration,
       };
       cachedPublicConfig = cfg;
