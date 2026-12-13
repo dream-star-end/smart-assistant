@@ -185,6 +185,24 @@ describe('StudioApp (OCV5-593)', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  test('a blank canvas creates one confirm-only draft without scheduling generation',async()=>{
+    routes['GET /api/studio/providers']=()=>({status:200,body:PROVIDERS})
+    routes['GET /api/studio/projects']=()=>({status:200,body:{projects:[],next:null}})
+    routes['POST /api/studio/projects']=()=>({status:201,body:{project:project()}})
+    routes[`GET /api/studio/projects/${ID}`]=()=>({status:200,body:{
+      project:project(),shots:[],lines:[],assets:[],takes:[],events:[],
+    }})
+    mount('/studio')
+    fireEvent.click(await screen.findByRole('button',{name:'空白画布'}))
+    await screen.findByTestId('studio-canvas')
+    expect(location.pathname).toBe(`/studio/p/${ID}`)
+    expect(calls.filter(c=>c.method!=='GET').map(c=>[c.path,c.body])).toEqual([
+      ['/api/studio/projects',{title:'未命名画布',aspect:'16:9',autonomy:'confirm'}],
+    ])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('region',{name:'分镜剪辑'})).toBeNull()
+  })
+
   test('home: empty project list, music marked not configured, 全自动开拍 creates, starts and lands on planning', async () => {
     let status: StudioProject['status'] = 'draft'
     const started = { id: 'e1', ts: new Date().toISOString(), type: 'project.started', payload: {} }
@@ -228,7 +246,7 @@ describe('StudioApp (OCV5-593)', () => {
       target: { value: '拍一条 30 秒的冬日红狐短片。纪录片质感' },
     })
     fireEvent.click(screen.getByRole('button', { name: /全自动开拍/ }))
-    await waitFor(() => expect(location.pathname).toBe(`/studio/p/${ID}/brief`))
+    await waitFor(() => expect(location.pathname).toBe(`/studio/p/${ID}`))
     const create = calls.find((c) => c.method === 'POST')
     expect(create?.body).toEqual({
       title: '拍一条 30 秒的冬日红狐短片',
@@ -236,7 +254,7 @@ describe('StudioApp (OCV5-593)', () => {
       aspect: '16:9',
       targetSec: 30,
     })
-    // The start went out before the brief page opened (Q3: one click, not two).
+    // The director starts before first paint on the canvas.
     const posts = calls.filter((c) => c.method === 'POST').map((c) => c.path)
     expect(posts).toEqual(['/api/studio/projects', `/api/studio/projects/${ID}/start`])
     expect(await screen.findByTestId('studio-planning')).toHaveTextContent('导演助手正在写分镜')
@@ -345,7 +363,10 @@ describe('StudioApp (OCV5-593)', () => {
     expect(await screen.findByRole('option', { name: /^Google Flow · Omni 1.2 Flash · 30 积分\/秒/ })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('option', { name: /Google Flow · Veo 3.1 Lite · 约 ≤100 积分\/条/ }))
     await waitFor(() => expect(video).toHaveTextContent('Veo 3.1 Lite'))
-    fireEvent.click(screen.getByRole('link', { name: /设定/ }))
+    fireEvent.click(screen.getByRole('button',{name:'关闭检查器'}))
+    fireEvent.click(screen.getByRole('button',{name:'添加素材'}))
+    fireEvent.click(screen.getByText('项目与素材库'))
+    fireEvent.click(screen.getByRole('button',{name:'画面设定'}))
     expect(await screen.findByRole('button', { name: /Nano Banana 3/ })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('button', { name: '自动选择' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '自动选择' })).toHaveAttribute('aria-pressed', 'true'))
@@ -356,7 +377,7 @@ describe('StudioApp (OCV5-593)', () => {
     ])
     fireEvent.click(screen.getByRole('button', { name: /Nano Banana 3/ }))
     await waitFor(() => expect(row.settings.imageModel).toBe('nano3'))
-    fireEvent.click(screen.getByRole('link', { name: /需求/ }))
+    fireEvent.click(screen.getByRole('button', {name:'项目设置'}))
     await waitFor(() => expect(screen.getByRole('combobox', { name: '图片模型' })).toHaveTextContent('Nano Banana 3'))
     expect(screen.getByRole('combobox', { name: '视频模型' })).toHaveTextContent('Veo 3.1 Lite')
   })
@@ -402,7 +423,7 @@ describe('StudioApp (OCV5-593)', () => {
     )
   })
 
-  test('the step bar follows the director: from the brief to 设定 once the plan is through', async () => {
+  test('planning reveals the canvas; work on reference images never opens a second workbench', async () => {
     let started = false
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     const body = () => ({
@@ -435,12 +456,14 @@ describe('StudioApp (OCV5-593)', () => {
       return { status: 200, body: body() }
     }
     mount(`/studio/p/${ID}/brief`)
-    const brief = await screen.findByRole('link', { name: /需求/ })
-    expect(brief).toHaveAttribute('data-step', 'now')
+    const shell=await screen.findByTestId('studio-workspace')
+    expect(shell).toHaveAttribute('data-stage','brief')
+    expect(screen.getByTestId('studio-canvas')).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: /全自动开始/ }))
-    await waitFor(() => expect(location.pathname).toBe(`/studio/p/${ID}/image`))
-    expect(screen.getByRole('link', { name: /设定/ })).toHaveAttribute('data-step', 'now')
-    expect(screen.getByRole('link', { name: /需求/ })).toHaveAttribute('data-step', 'done')
+    await waitFor(() => expect(location.pathname).toBe(`/studio/p/${ID}`))
+    expect(shell).toHaveAttribute('data-stage','image')
+    expect(screen.queryByRole('navigation',{name:'制作步骤'})).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   test('automatic step following retains an unsaved budget when planning finishes', async () => {
@@ -455,7 +478,7 @@ describe('StudioApp (OCV5-593)', () => {
     view = progressingView('board')
     pushProject()
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: /镜头/ })).toHaveAttribute('data-step', 'now'),
+      expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'board'),
     )
     expect(location.pathname).toBe(`/studio/p/${ID}/brief`)
     expect(screen.getByLabelText('调整上限')).toHaveValue('4300')
@@ -500,7 +523,7 @@ describe('StudioApp (OCV5-593)', () => {
     view = progressingView('final')
     pushProject()
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: /成片/ })).toHaveAttribute('data-step', 'now'),
+      expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'final'),
     )
     expect(location.pathname).toBe(`/studio/p/${ID}/voice`)
     expect(screen.getByRole('dialog', { name: '一句话设计音色' })).toBeInTheDocument()
@@ -513,18 +536,18 @@ describe('StudioApp (OCV5-593)', () => {
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     routes[`GET /api/studio/projects/${ID}`] = () => ({ status: 200, body: view })
     mount(`/studio/p/${ID}/brief`)
-    fireEvent.click(await screen.findByRole('link', { name: /镜头/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '关闭检查器' }))
     expect(location.pathname).toBe(`/studio/p/${ID}`)
 
     view = progressingView('board')
     pushProject()
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: /镜头/ })).toHaveAttribute('data-step', 'now'),
+      expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'board'),
     )
     view = progressingView('voice')
     pushProject()
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: /配音/ })).toHaveAttribute('data-step', 'now'),
+      expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'voice'),
     )
     expect(location.pathname).toBe(`/studio/p/${ID}`)
     expect(screen.getByRole('heading', { name: '镜头' })).toBeInTheDocument()
@@ -543,12 +566,12 @@ describe('StudioApp (OCV5-593)', () => {
     view = progressingView('board')
     pushProject()
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: /镜头/ })).toHaveAttribute('data-step', 'now'),
+      expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'board'),
     )
     view = progressingView('voice')
     pushProject()
     await waitFor(() =>
-      expect(screen.getByRole('link', { name: /配音/ })).toHaveAttribute('data-step', 'now'),
+      expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'voice'),
     )
     expect(location.pathname).toBe(`/studio/p/${ID}`)
     expect(screen.getByRole('heading', { name: '镜头' })).toBeInTheDocument()

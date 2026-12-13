@@ -1,6 +1,7 @@
 import { ArrowUpRight, RefreshCw, WandSparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { studioApi } from '../../lib/studio/api'
+import { tools, type Tool } from '../../lib/studio/creative'
 import { type FlowDraft, isFlowAsset } from '../../lib/studio/flow'
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
@@ -13,7 +14,7 @@ export interface FlowOpen {
   seq: number
   draft?: Partial<FlowDraft>
   showAsset?: string
-  tools?: { prompt: string; history?: boolean }
+  tools?: { prompt: string; history?: boolean; kind?: Tool; sourceId?: string; assetId?: string }
 }
 
 export function flowStatus(view: StudioProjectView, providers: ProvidersView) {
@@ -30,6 +31,7 @@ export function flowStatus(view: StudioProjectView, providers: ProvidersView) {
   const latest = last && takes.find((t) => t.ownerId === last.id)
   return {
     count: assets.length,
+    visual: enabled || !!assets.length,
     enabled: enabled || !!assets.length || !!providers.creative,
     busy,
     last,
@@ -80,6 +82,7 @@ interface Props {
   onDismiss: () => void
   request: FlowOpen
   onApplied: (id: string) => void
+  onCreated?: (id: string) => void
   onRefresh: () => void
 }
 
@@ -93,18 +96,19 @@ export function StudioFlow({
   showing,
   onDismiss: close,
   onApplied,
+  onCreated,
   onRefresh,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [page, setPage] = useState<'create' | 'library' | 'tools'>('create')
-  const [toolSeed, setToolSeed] = useState<{ seq: number; prompt: string; history?: boolean }>()
+  const [toolSeed, setToolSeed] = useState<{ seq: number } & NonNullable<FlowOpen['tools']>>()
   const [highlight, setHighlight] = useState<string | null>(null)
   const [seed, setSeed] = useState<{ seq: number; draft: Partial<FlowDraft> } | null>(null)
   const [catalog, setCatalog] = useState(providers)
   const [revision, setRevision] = useState(0)
   const [probe, setProbe] = useState<'ready' | 'busy' | 'failed'>('busy')
   const scroll = useRef<HTMLDivElement>(null)
-  const status = flowStatus(view, catalog)
+
   const tab = useCallback((next: typeof page) => {
     setPage(next)
     if (scroll.current) scroll.current.scrollTop = 0
@@ -167,11 +171,21 @@ export function StudioFlow({
       live = false
     }
   }, [auth, revision, showing])
+  const heading =
+    page === 'library'
+      ? '图片与视频候选'
+      : page === 'tools'
+        ? toolSeed?.history
+          ? '创作结果'
+          : toolSeed?.kind
+            ? tools[toolSeed.kind]
+            : '声音与字幕'
+        : '生成画面'
   return (
     <dialog
       className="sf-drawer"
       ref={dialog}
-      aria-label="Google Flow"
+      aria-label="画布创作"
       data-docked={!compact}
       onCancel={(event) => {
         event.preventDefault()
@@ -187,7 +201,7 @@ export function StudioFlow({
       <div className="sf-body">
         <header>
           <WandSparkles size={19} />
-          <strong>{page === 'tools' ? '声音、字幕与超分' : 'Google Flow'}</strong>
+          <strong>{heading}</strong>
           <button
             type="button"
             aria-label="刷新模型与任务"
@@ -200,24 +214,10 @@ export function StudioFlow({
           >
             <RefreshCw size={16} />
           </button>
-          <button type="button" aria-label="关闭 Google Flow" onClick={close}>
+          <button type="button" aria-label="关闭画布创作" onClick={close}>
             <X size={19} />
           </button>
         </header>
-        <nav aria-label="Flow 工作区">
-          <button type="button" aria-pressed={page === 'create'} onClick={() => tab('create')}>
-            {catalog.creative ? '图像视频' : '生成'}
-          </button>
-          <button type="button" aria-pressed={page === 'library'} onClick={() => tab('library')}>
-            项目素材 · {status.count}
-            {status.busy ? `（${status.busy}）` : ''}
-          </button>
-          {catalog.creative && (
-            <button type="button" aria-pressed={page === 'tools'} onClick={() => tab('tools')}>
-              声音与超分
-            </button>
-          )}
-        </nav>
         <div ref={scroll} className="sf-scroll">
           {page !== 'library' && probe !== 'ready' && (
             <output className="st-cap">
@@ -231,10 +231,12 @@ export function StudioFlow({
               selected={selected}
               providers={catalog}
               seed={seed}
+              contextual
               onRefresh={onRefresh}
               onSubmitted={(id) => {
                 onRefresh()
-                library(id)
+                if (onCreated) onCreated(id)
+                else library(id)
               }}
             />
           </div>
@@ -246,6 +248,7 @@ export function StudioFlow({
                 selected={selected}
                 cap={catalog.creative}
                 seed={toolSeed}
+                onCreated={onCreated}
                 onRefresh={onRefresh}
                 onLocate={(id) => {
                   close()

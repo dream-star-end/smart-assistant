@@ -43,7 +43,8 @@ export function ProjectShell(props: {
     followed.current = { id: projectId, stage }
     if (!followEnabled.current) return
     const to = followStage(prev, stage, page)
-    if (to) navigate({ kind: 'project', id: projectId, page: to }, true)
+    // Planning may reveal the canvas, never auto-open another inspector.
+    if (to) navigate({ kind: 'project', id: projectId, page: 'board' }, true)
   }, [stage, page, projectId, navigate])
 
   if (state.state === 'loading') return <StateView kind="loading" />

@@ -3,9 +3,11 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { studioPause } from '../../lib/studio/pause'
 import type { StudioDirectorProps } from './StudioDirector'
+import { directorReferences } from './StudioDirectorReferences'
 import { shotNumber } from './StudioDirectorModel'
 
 interface Receipt {
+  references: string
   accepted: string[]
   errors: string[]
 }
@@ -15,7 +17,9 @@ export function useDirectorActions(props: StudioDirectorProps, epoch: number, cl
   const { project } = view
   const pause = studioPause(project, view.events)
   const [draft, setDraft] = useState('')
-  const [receipt, setReceipt] = useState<Receipt>()
+  const [lastReceipt, setReceipt] = useState<Receipt>()
+  const suffix = directorReferences(props.references)
+  const receipt = lastReceipt?.references === suffix ? lastReceipt : undefined
   const [busy, setBusy] = useState<'send' | 'continue' | null>(null)
   const [resumeError, setResumeError] = useState('')
   const owner = useRef<symbol | null>(null)
@@ -31,15 +35,23 @@ export function useDirectorActions(props: StudioDirectorProps, epoch: number, cl
       setBusy(null)
     }
   }, [closed])
-  useLayoutEffect(() => () => {
-    owner.current = null
-  }, [])
+  useLayoutEffect(
+    () => () => {
+      owner.current = null
+    },
+    [],
+  )
 
   const ids = [...new Set(selected)]
   const targets = ids.filter((id) => !receipt?.accepted.includes(id))
-  const text = draft.trim()
-  const invalid = ids.some((id) => !view.shots.some((s) => s.id === id))
-  const canSend = !closed && !busy && text && text.length <= 2000 && !invalid &&
+  const text = draft.trim() + suffix
+  const invalid = !!props.missingReference || ids.some((id) => !view.shots.some((s) => s.id === id))
+  const canSend =
+    !closed &&
+    !busy &&
+    draft.trim() &&
+    text.length <= 2000 &&
+    !invalid &&
     (!ids.length || targets.length > 0)
 
   async function run(action: 'send' | 'continue') {
@@ -47,8 +59,11 @@ export function useDirectorActions(props: StudioDirectorProps, epoch: number, cl
     if (action === 'send' ? !canSend : !pause) return
     const token = Symbol()
     owner.current = token
-    const current = () => owner.current === token && auth.snapshot().epoch === epoch &&
-      latest.current.auth === auth && latest.current.view.project.id === project.id
+    const current = () =>
+      owner.current === token &&
+      auth.snapshot().epoch === epoch &&
+      latest.current.auth === auth &&
+      latest.current.view.project.id === project.id
     setBusy(action)
     setResumeError('')
     try {
@@ -91,13 +106,18 @@ export function useDirectorActions(props: StudioDirectorProps, epoch: number, cl
         }
       }
       if (!current()) return
-      setReceipt(errors.length ? { accepted, errors } : undefined)
+      setReceipt(errors.length ? { accepted, errors, references: suffix } : undefined)
       if (!errors.length) setDraft('')
       // Never overwrite a newer canvas selection. The receipt still excludes delivered
       // IDs from retries, even before the controlled selection has re-rendered.
       const liveSelection = new Set(latest.current.selected)
-      if (failed.length && delivered && ids.length === liveSelection.size &&
-          ids.every((id) => liveSelection.has(id))) {
+      if (
+        failed.length &&
+        delivered &&
+        suffix === directorReferences(latest.current.references) &&
+        ids.length === liveSelection.size &&
+        ids.every((id) => liveSelection.has(id))
+      ) {
         latest.current.onSelect(failed)
       }
       if (current() && delivered) latest.current.onReload()
@@ -108,11 +128,19 @@ export function useDirectorActions(props: StudioDirectorProps, epoch: number, cl
   }
 
   return {
-    ids, pause, draft, invalid, busy, receipt, resumeError, canSend: Boolean(canSend),
+    tooLong: text.length > 2000,
+    ids,
+    pause,
+    draft,
+    invalid,
+    busy,
+    receipt,
+    resumeError,
+    canSend: Boolean(canSend),
     send: () => run('send'),
     resume: () => run('continue'),
     edit(value: string) {
-      if (value.trim() !== text) setReceipt(undefined)
+      if (value.trim() !== draft.trim()) setReceipt(undefined)
       setDraft(value)
     },
   }

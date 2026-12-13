@@ -219,3 +219,31 @@ describe('StudioDirector', () => {
     expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ text: '改成黄昏' })
   })
 })
+
+test('mixed canvas references travel once with each explicit target, never as shot ids or signed media', async () => {
+  const props = fixture()
+  const calls:unknown[]=[]
+  vi.stubGlobal('fetch',vi.fn(async (_:unknown,init?:RequestInit)=>{
+    calls.push(JSON.parse(String(init?.body)))
+    return ok()
+  }))
+  props.selected=['a']
+  props.references=[
+    {key:'asset:ref',label:'参考图',kind:'image',resource:'ref',origin:'asset',sha:'private-sha',status:'已上传'},
+    {key:'note:one',label:'旁白',kind:'note',resource:'note:one',origin:'note',text:'日出',status:'本标签页'},
+  ]
+  props.onDropReference=vi.fn()
+  const {rerender}=render(<StudioDirector {...props}/>)
+  type()
+  expect(calls).toEqual([])
+  rerender(<StudioDirector {...props} missingReference/>)
+  expect(send()).toBeDisabled()
+  rerender(<StudioDirector {...props}/>)
+  fireEvent.click(send())
+  await waitFor(()=>expect(props.onReload).toHaveBeenCalledOnce())
+  expect(calls).toEqual([{targetShotId:'a',text:expect.stringContaining('"sourceId":"ref"')}])
+  expect(JSON.stringify(calls)).toContain('日出')
+  expect(JSON.stringify(calls)).not.toContain('private-sha')
+  fireEvent.click(screen.getByRole('button',{name:'移除素材引用 参考图'}))
+  expect(props.onDropReference).toHaveBeenCalledWith('asset:ref')
+})

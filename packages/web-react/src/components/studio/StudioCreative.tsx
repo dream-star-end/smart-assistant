@@ -24,6 +24,7 @@ type Props = {
   cap: NonNullable<ProvidersView['creative']>
   onRefresh: () => void
   onLocate: (id: string) => void
+  onCreated?: (id: string) => void
 }
 const voices = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr']
 const edge = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural']
@@ -203,7 +204,16 @@ function Result({ item, props }: { item: CreativeAsset; props: Props }) {
 // The project shell is keyed by auth epoch and project. Keep drafts in memory only.
 type ToolDraft = { text?: string; style?: string; voice?: string; seconds?: number }
 export function StudioCreative(
-  props: Props & { seed?: { seq: number; prompt: string; history?: boolean } },
+  props: Props & {
+    seed?: {
+      seq: number
+      prompt: string
+      history?: boolean
+      kind?: Tool
+      sourceId?: string
+      assetId?: string
+    }
+  },
 ) {
   const { auth, view, cap, selected, onRefresh, seed } = props
   const [kind, setKind] = useState<Tool>('voice')
@@ -239,13 +249,27 @@ export function StudioCreative(
     if (!seed || lastSeed.current === seed.seq) return
     lastSeed.current = seed.seq
     setHistory(!!seed.history)
-    if (!hasPrompt || !directorPrompt || directorPrompt.length > maxLength) return
-    setDrafts((prev) =>
-      prev[kind]?.text ? prev : { ...prev, [kind]: { ...prev[kind], text: directorPrompt } },
+    const target = seed.kind ?? kind
+    if (seed.kind) {
+      setKind(target)
+      setSource(seed.sourceId ?? '')
+      setError('')
+      setShot(selectedId)
+    }
+    if (
+      ['upscale', 'captions', 'ambient'].includes(target) ||
+      !directorPrompt ||
+      directorPrompt.length > (target === 'sfx' ? 400 : 2000)
     )
-  }, [seed, kind, hasPrompt, directorPrompt, maxLength])
+      return
+    setDrafts((prev) =>
+      prev[target]?.text ? prev : { ...prev, [target]: { ...prev[target], text: directorPrompt } },
+    )
+  }, [seed, kind, selectedId, directorPrompt])
   const quoted = text ? `${text}\n${directorPrompt}` : directorPrompt
   const results = view.assets.filter(isCreative).reverse()
+  const first = seed?.assetId
+  if (first) results.sort((a, b) => Number(b.id === first) - Number(a.id === first))
   const video = kind === 'upscale'
   const src = video || kind === 'captions'
   const fx = kind === 'sfx' || kind === 'ambient'
@@ -355,6 +379,7 @@ export function StudioCreative(
       retry.current = null
       setHistory(true)
       setRecent(result.assetId)
+      props.onCreated?.(result.assetId)
       onRefresh()
     } catch (e) {
       setError(studioErrorText(e))
@@ -382,23 +407,26 @@ export function StudioCreative(
         </>
       ) : (
         <fieldset disabled={busy}>
-          <div className="sfc-mode-grid">
-            {(Object.keys(tools) as Tool[]).map((k) => (
-              <button
-                className="sfc-pill sfc-mode-btn"
-                key={k}
-                type="button"
-                aria-pressed={kind === k}
-                onClick={() => {
-                  setKind(k)
-                  setError('')
-                  setSource('')
-                }}
-              >
-                {tools[k]}
-              </button>
-            ))}
-          </div>
+          <details className="sf-settings" open={!seed?.kind}>
+            <summary>创作类型 · {tools[kind]}</summary>
+            <div className="sfc-mode-grid">
+              {(Object.keys(tools) as Tool[]).map((k) => (
+                <button
+                  className="sfc-pill sfc-mode-btn"
+                  key={k}
+                  type="button"
+                  aria-pressed={kind === k}
+                  onClick={() => {
+                    setKind(k)
+                    setError('')
+                    setSource('')
+                  }}
+                >
+                  {tools[k]}
+                </button>
+              ))}
+            </div>
+          </details>
           {blocked && (
             <output>
               {kind === 'sfx'
