@@ -157,9 +157,12 @@ export function AssistantPreferencesPanel({
           </div>
           {prefs.quietHoursEnabled && (
             <div className="grid grid-cols-2 gap-2">
-              <label className="min-w-0 space-y-1 text-caption text-muted">
-                <span>开始时间</span>
+              <div className="min-w-0 space-y-1 text-caption text-muted">
+                <label htmlFor="assistant-quiet-start" className="block">
+                  开始时间
+                </label>
                 <Input
+                  id="assistant-quiet-start"
                   type="time"
                   inputSize="sm"
                   data-testid="assistant-pref-quiet-start"
@@ -169,10 +172,13 @@ export function AssistantPreferencesPanel({
                     if (e.target.value) void handlePatch({ quietHoursStart: e.target.value })
                   }}
                 />
-              </label>
-              <label className="min-w-0 space-y-1 text-caption text-muted">
-                <span>结束时间</span>
+              </div>
+              <div className="min-w-0 space-y-1 text-caption text-muted">
+                <label htmlFor="assistant-quiet-end" className="block">
+                  结束时间
+                </label>
                 <Input
+                  id="assistant-quiet-end"
                   type="time"
                   inputSize="sm"
                   data-testid="assistant-pref-quiet-end"
@@ -182,7 +188,7 @@ export function AssistantPreferencesPanel({
                     if (e.target.value) void handlePatch({ quietHoursEnd: e.target.value })
                   }}
                 />
-              </label>
+              </div>
             </div>
           )}
           <div className="flex items-center justify-between gap-3">

@@ -82,6 +82,7 @@ export function AssistantArtifactModal({ artifact, auth, onClose }: AssistantArt
   const epoch = auth?.snapshot().epoch
 
   useEffect(() => {
+    void reloadNonce
     setCopied(false)
     setNotPreviewable(false)
     if (!artifact || !artifactPath || isImageTarget) {

@@ -70,9 +70,8 @@ export function AssistantConfirmationBanner({
   }
 
   return (
-    <div
+    <section
       data-testid="assistant-confirmation-banner"
-      role="region"
       aria-label="待你确认的操作"
       className="mx-auto mb-2 max-w-3xl px-3 sm:px-4"
     >
@@ -122,6 +121,6 @@ export function AssistantConfirmationBanner({
           </Button>
         </div>
       </div>
-    </div>
+    </section>
   )
 }
