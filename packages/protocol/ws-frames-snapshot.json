@@ -6841,6 +6841,33 @@
         "type": "object"
       }
     },
+    "outbound:sys.assistant_inflight": {
+      "direction": "outbound",
+      "frameType": "sys.assistant_inflight",
+      "source": "frames.ts",
+      "schema": {
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "type": {
+            "const": "sys.assistant_inflight",
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "type",
+          "updatedAt"
+        ],
+        "type": "object"
+      }
+    },
     "outbound:sys.context_compacted": {
       "direction": "outbound",
       "frameType": "sys.context_compacted",
