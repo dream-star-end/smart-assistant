@@ -141,7 +141,7 @@ describe("ci-classify", () => {
   });
 
   test("an aggregate mirrors infra failures without hiding a lone aggregate failure", () => {
-    for (const name of ["gateway", "commercial-unit (known-failures diff gate)"]) {
+    for (const name of ["gateway", "v5-ops", "commercial-unit (known-failures diff gate)"]) {
       const aggregate = job({ name, conclusion: "failure", steps: failStep("Require both shards") });
       const shard = job({ name: name.split(" ")[0] + " (2/2)", conclusion: "failure", steps: failStep("Checkout") });
       const r = classifyRun({ jobs: [aggregate, shard] });

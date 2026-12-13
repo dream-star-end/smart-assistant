@@ -382,7 +382,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
       `${matrixName}: main run step must execute when changes fails`,
     )
   }
-  for (const jobKey of ['v5-ops', 'gateway-parts', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
+  for (const jobKey of ['v5-ops', 'v5-ops-parts', 'gateway-parts', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
     assert.equal(
       evalGhaExpr(jobs[jobKey]?.if, {
         scope: 'job',

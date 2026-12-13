@@ -36,7 +36,8 @@ containers 配置照抄 v3,端口/凭证/健康检查完全一致。
 | web-react | `bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run test:web-react' 'npm run build:web-react'`(三组并行,同一 required context) | 历史事故回归清单 + 教程 JSONL 只追加 + 前端组件单测(jsdom) + 正式构建首屏 gzip 预算硬门 | 30 min |
 | web-react-browser | `npm run test:browser` | 真 Chromium 受信点击:附件/选择器一类"jsdom 恒假阴性"的交互真的能点开 | 20 min |
 | node-agent-go | `npm run build:node-agent && npm run test:node-agent` | node-agent(Go)编译 + vet + `-race` 单测闭合:容器资源限额/运维参数改动不能带着编译错误或竞态合入(2026-08 FormatFloat 事故) | 10 min |
-| v5-ops | `npm run test:v5:ops` | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
+| v5-ops | 汇总 `v5-ops-parts` | 仅矩阵成功且收到两份不同分片的成功标记才通过，缺片、取消或失败均不通过 | 2 min |
+| v5-ops-parts | `npm run test:v5:ops`（本地默认全量，CI 传 `V5_OPS_SHARD=1/2` 或 `2/2`，独立 PG 和 root runner） | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
 | commercial-unit-result | 检查 `commercial-unit` 矩阵结果 | 保留原 commercial-unit (known-failures diff gate) 检查名 | 2 min |
 | commercial-unit | `npm run test:commercial:unit:gate` | 两片各自使用 PG、Redis 和零基线 diff 门，COMMERCIAL_UNIT_SHARD=1/2、2/2 | 30 min |
 | integ-budget | `npx tsx .github/scripts/integ-shard-budget.ts check-workflow` | 分片 job 上限等于清单 max-minutes；file/mutex 超时不在 workflow 里再写一套 | 10 min |
