@@ -278,6 +278,7 @@ export function StudioArchivedOrStandbyBar({
           <button
             type="button"
             data-testid={`swarm-${id}-toggle`}
+            aria-label={`${label} ${members.length}`}
             aria-expanded={open}
             onClick={() => setOpen(!open)}
             className="flex min-h-11 w-full items-center gap-2 border-t border-border text-body hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
