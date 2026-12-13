@@ -10,7 +10,7 @@ import type { Pool, PoolClient } from 'pg'
 
 import { signAccess } from '../../auth/jwt.js'
 import { FlowBridgeHub, deterministicFlowJobId } from '../../flow/hub.js'
-import { estimateFlowJobQuote, resolveFlowPricingConfig, sha256Hex } from '../../flow/protocol.js'
+import { estimateFlowJobQuote, parseFlowSubmission, resolveFlowPricingConfig, sha256Hex } from '../../flow/protocol.js'
 import { dispatchStudioRoute } from '../http.js'
 import { dispatchRequest } from '../orchestrator/advance.js'
 import { estimatePlan } from '../orchestrator/execute.js'
@@ -34,12 +34,13 @@ const context: MediaRunContext = {
 
 // Exercise the real hub, wire messages, owner-scoped fileFor and long polling; only its DB and
 // external bridge peer are stand-ins. No credentials, network access or real charges.
-function bridge(root = '') {
+function bridge(root = '', personalStudio = false) {
   const pricing = resolveFlowPricingConfig()
   const settlements: string[] = []
   const hub = new FlowBridgeHub({
     stateRoot: root,
-    allowedUids: new Set([user.id]),
+    personalStudio,
+    allowedUids: new Set([user.id, '3']),
     concurrency: 1,
     queueMax: 2,
     queueWaitMs: 10_000,
@@ -83,6 +84,37 @@ function bridge(root = '') {
     online: () => hub.hello({ credentialId: 'test', bridgeVersion: '1', hostnameHash: null }),
   }
 }
+
+it('pins the private browser to its owner, preserving the standard bridge for other callers', async () => {
+  for (const personal of [true, false]) {
+    const { hub, online, settlements } = bridge('', personal)
+    const old = await online()
+    const spec = parseFlowSubmission({ kind: 'image', model: 'nano3', prompt: 'Sky', aspect: '16:9' })
+    if (personal) {
+      await assert.rejects(hub.submit('3', null, spec), { code: 'FLOW_STUDIO_BROWSER_OFFLINE' })
+    }
+    const peer = await hub.hello({ credentialId: 'local', bridgeVersion: '1.1-studio', hostnameHash: null })
+    await hub.submit('3', null, spec)
+    if (personal) assert.equal(await hub.poll(old.session_id, 5), null)
+    const job = await hub.poll(peer.session_id, 50)
+    assert.ok(job)
+    assert.equal(job.studio_browser, personal ? true : undefined)
+    await hub.result(job.job_id, peer.session_id, {
+      ok: false, job_nonce: job.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_LOGIN',
+    })
+    assert.equal((await hub.view('3', job.job_id, 0))?.error_code, 'FLOW_STUDIO_BROWSER_LOGIN')
+    assert.deepEqual(settlements, [])
+    await hub.submit(user.id, null, spec)
+    const otherJob = await hub.poll(peer.session_id, 50)
+    assert.ok(otherJob)
+    assert.equal(otherJob.studio_browser, undefined)
+    await hub.result(otherJob.job_id, peer.session_id, { ok: false, job_nonce: otherJob.job_nonce })
+    await hub.stop()
+  }
+  for (const issue of ['LOGIN', 'BUSY', 'OFFLINE', 'SETUP', 'UNCERTAIN']) {
+    assert.equal(pausesProvider('FLOW_STUDIO_BROWSER_' + issue), true)
+  }
+})
 
 const other: AdapterFactory<BuiltinAdapterDeps> = {
   adapter: 'other',

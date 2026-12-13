@@ -36,3 +36,19 @@ python3 -B -m unittest discover -s packages/commercial/flow-bridge/tests -v
 ```
 
 上游真实登录、账户权益、特定模型/时长是否支持应另行审批和抽验。本测试不代替 PG 四池结算或商业发布验收，详见 [上线审批方案](../../../docs/ocv5-1206-flow-media-rollout.md)。
+
+### 个人版：工坊与生成共用专用浏览器
+
+仅自用 V5 的本地系统服务在 master 为 `http://127.0.0.1:18790` 时可显式配置
+`OC_FLOW_STUDIO_BROWSER=1`。须先发布同版 master、容器网关、桥目录（含
+`studio_browser.js` 和 `studio_runner.py`），确认没有执行中任务后重载该桥；
+worker 以 `1.1-studio` 注册。非本地桥保持默认配置。个人版主账号需要该能力，
+未就绪时拒绝派发，不得降低要求回到另一浏览器。其他用户和商业版仍使用原 CLI。
+
+在画布「生成画面 → Flow 登录」中由本人登录，进入空项目，交还控制再返回创作。
+不要在生成时交替操作标签页。浏览器空闲退出后通过相同入口打开原项目；
+不要复制浏览器资料。出现上传授权须由本人操作。点击后若断连或结果不唯一，
+先手动核对作品和点数，不要自动重试。只下载原始尺寸，不执行付费放大。
+
+离线验证：仓库根目录执行 `python3 -m unittest discover -s packages/commercial/flow-bridge/tests`
+与 `node --test packages/commercial/flow-bridge/tests/studio_browser.test.mjs`。

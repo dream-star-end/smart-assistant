@@ -125,6 +125,7 @@ export async function bootstrapMediaAndGoalServices(args: {
   const { hub: flowHub, bridgeHttp: flowBridgeHttp } = await createFlowFromConfig(
     args.cfg,
     getPool(),
+    args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity),
   );
   const studioHttp = await createStudioFromConfig(args.cfg, getPool(), {
     preCheckRedis: args.preCheckRedis,

@@ -44,6 +44,8 @@ export interface FlowWireSourceRef {
 }
 
 export interface FlowWireJob {
+  /** Server-selected capability, never read from the submitted job. */
+  studio_browser?: true
   job_id: string
   job_nonce: string
   kind: FlowKind
@@ -90,6 +92,7 @@ export interface FlowResultBody {
 }
 
 export interface FlowBridgeHubOptions {
+  personalStudio?: boolean
   store: FlowStore
   billing: FlowBilling
   stateRoot: string
@@ -161,6 +164,7 @@ export function deterministicFlowJobId(executionKey: string): string {
 }
 
 export class FlowBridgeHub {
+  private readonly personalStudio: boolean
   private readonly store: FlowStore
   private readonly billing: FlowBilling
   private readonly stateRoot: string
@@ -183,6 +187,7 @@ export class FlowBridgeHub {
   private stopped = false
 
   constructor(opts: FlowBridgeHubOptions) {
+    this.personalStudio = opts.personalStudio === true
     this.store = opts.store
     this.billing = opts.billing
     this.stateRoot = opts.stateRoot
@@ -230,6 +235,18 @@ export class FlowBridgeHub {
   isAllowed(userId: string): boolean {
     if (this.allowedUids === 'all') return true
     return this.allowedUids.has(userId)
+  }
+
+  private usesStudioBrowser(userId: string): boolean {
+    return this.personalStudio && userId === '3'
+  }
+
+  studioBrowserOnline(userId: string): boolean {
+    if (!this.usesStudioBrowser(userId) || !this.isAllowed(userId)) return false
+    for (const s of this.sessions.values()) {
+      if (s.bridgeVersion === '1.1-studio' && Date.now() - s.lastSeenAt <= SESSION_STALE_MS) return true
+    }
+    return false
   }
 
   bridgeOnline(): boolean {
@@ -346,8 +363,17 @@ export class FlowBridgeHub {
 
   private nextQueuedForSession(sess: BridgeSession): FlowWireJob | null {
     if (!this.canDispatchTo(sess)) return null
-    while (this.queue.length > 0) {
-      const id = this.queue.shift()!
+    // A reconnect to a legacy worker must not move an owner's pending job to a
+    // different Google session. Other tenants still use the original CLI path.
+    for (let i = 0; i < this.queue.length; ) {
+      const id = this.queue[i]!
+      const pending = this.jobs.get(id)
+      if (pending?.status === 'queued' && this.usesStudioBrowser(pending.userId) &&
+          sess.bridgeVersion !== '1.1-studio') {
+        i++
+        continue
+      }
+      this.queue.splice(i, 1)
       const job = this.jobs.get(id)
       if (!job || job.status !== 'queued') continue
       const nonce = randomBytes(16).toString('hex')
@@ -373,6 +399,7 @@ export class FlowBridgeHub {
     return {
       job_id: job.id,
       job_nonce: nonce,
+      ...(this.usesStudioBrowser(job.userId) ? { studio_browser: true as const } : {}),
       kind: job.spec.kind,
       mode: job.spec.mode,
       model: job.spec.model,
@@ -693,6 +720,9 @@ export class FlowBridgeHub {
       if (fromDb) return fromDb.id
     }
 
+    if (this.usesStudioBrowser(userId) && !this.studioBrowserOnline(userId)) {
+      throw new FlowError(503, 'FLOW_STUDIO_BROWSER_OFFLINE', 'Studio browser worker is offline')
+    }
     const quote = this.billing.quote({
       kind: spec.kind,
       model: spec.model,

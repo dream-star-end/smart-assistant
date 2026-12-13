@@ -21,6 +21,7 @@ export interface FlowRuntimeAssembly {
 export async function createFlowFromConfig(
   cfg: CommercialConfig,
   pool: Pool,
+  personalStudio = false,
 ): Promise<FlowRuntimeAssembly> {
   if (!cfg.OC_FLOW_BRIDGE_ENABLED) return {}
 
@@ -35,6 +36,7 @@ export async function createFlowFromConfig(
   const hub = new FlowBridgeHub({
     store,
     billing,
+    personalStudio,
     stateRoot: cfg.OC_FLOW_STATE_ROOT ?? FLOW_DEFAULT_STATE_ROOT,
     allowedUids: parseFlowAllowedUids(cfg.OC_FLOW_ALLOWED_UIDS),
     concurrency: cfg.OC_FLOW_CONCURRENCY ?? 1,
