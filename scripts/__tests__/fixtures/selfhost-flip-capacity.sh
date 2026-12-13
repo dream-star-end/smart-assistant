@@ -90,10 +90,19 @@ lease_release_policy_held() { return 1; }
 lease_deploy_process_running() { return 1; }
 lease_in_cutover_grace() { return 1; }
 lease_expire_stale_pending_alerts() { :; }
-lease_remote_tip() { echo "$sha"; }
+lease_remote_tip() { echo "${test_tip:-$sha}"; }
 lease_sha_contained() { return 0; }
 git() { :; }
 prewarm_quiesce() { echo entered >>"$t/prewarm"; return 1; }
+MASTER_RELEASES_ROOT="$t/master"
+OC_HOTCFG_RELEASES_ROOT="$t/runtime"
+OC_V5_SELFHOST_PREPARED_ROOT="$t/receipts"
+mkdir "$MASTER_RELEASES_ROOT" "$OC_HOTCFG_RELEASES_ROOT" "$OC_V5_SELFHOST_PREPARED_ROOT"
+free_kb=7835112
+df() {
+  echo called >>"$t/df-called"
+  printf 'header\nfixture 0 0 %s 0 /\n' "$free_kb"
+}
 dispatch_train
 dispatch_train
 [[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
@@ -101,9 +110,24 @@ dispatch_train
 [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 1 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
 states[remote-relay@B.service]=inactive
+[[ ! -e "$t/df-called" ]]
+# Replay 1845. Multiple ticks and a moving remote tip must not create
+# train-failed, consume the subscription, or turn old evidence into a hit.
+dispatch_train
+test_tip="$(printf 'b%.0s' {1..40})" dispatch_train
+free_kb=8388607 dispatch_train
+flock -xn "$LEASE_DEPLOY_LOCK" true
+[[ -s "$t/df-called" && ! -e "$t/prewarm" ]]
+[[ "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+[[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+[[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='build-disk';")" == 1 ]]
+[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 2 ]]
+[[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+free_kb=8388608
 dispatch_train
 [[ -s "$t/prewarm" ]]
-echo 'worker deferred twice; same ride eligible after drain'
+unset -f df
+echo 'worker deferred on drain and disk, changed tip; same ride eligible at exact L0 floor'
 
 # Exercise the real cutover prefix. Redirect the log directory, never touch host units.
 source <(awk -v dir="$t" '/^cmd_cutover\(\)/ {p=1} p{gsub("/opt/openclaude/tmp",dir);print} /^}/{p=0}' "$SCRIPT_DIR/deploy-v5-selfhost.sh")

@@ -61,7 +61,7 @@ def main():
         for partial in root.glob('.receipt-*'):
             trusted(partial).unlink()  # exclusive artifact lock proves no active publisher
         for old in root.glob('*.json'):
-            if re.fullmatch('[0-9a-f]{40}\.json', old.name) and old != receipt:
+            if re.fullmatch(r'[0-9a-f]{40}\.json', old.name) and old != receipt:
                 trusted(old).unlink()
         return
     if action == 'consume':
@@ -77,7 +77,16 @@ def main():
     if action == 'pending':
         # Unknown/malformed state is conservative: never authorize GC through it.
         sys.exit(0 if any(root.iterdir()) else 1)
-    tree, options, image, image_id, master_root, runtime_root, bundle_root, *paths = args
+    if action == 'probe':
+        # Read-only scheduling hint, never a substitute for 'read'. Bind to
+        # the requested tree and check the same trusted markers below.
+        tree, master_root, runtime_root, bundle_root = args
+        doc = json.loads(trusted(receipt).read_text())
+        options, image, image_id = doc['options'], doc['image'], doc['imageId']
+        if not re.fullmatch('[0-9a-f]{64}', options) or not isinstance(image, str) or not image:
+            raise ValueError('invalid prepared options/image')
+    else:
+        tree, options, image, image_id, master_root, runtime_root, bundle_root, *paths = args
     identity = {'schema': 1, 'sourceCommit': sha, 'sourceTree': tree,
                 'options': options, 'image': image, 'imageId': image_id}
     if not re.fullmatch('[0-9a-f]{40}', tree) or not re.fullmatch('sha256:[0-9a-f]{64}', image_id):
@@ -85,7 +94,8 @@ def main():
     if action == 'write':
         master, runtime, bundle = paths
     else:
-        doc = json.loads(trusted(receipt).read_text())
+        if action != 'probe':
+            doc = json.loads(trusted(receipt).read_text())
         if any(doc.get(k) != v for k, v in identity.items()):
             raise ValueError('prepared identity/options differ')
         master, runtime, bundle = (doc[k]['path'] for k in ('master', 'runtime', 'bundle'))
@@ -114,10 +124,11 @@ def main():
         finally:
             if os.path.exists(name):
                 os.unlink(name)
-    elif action == 'read':
+    elif action in ('read', 'probe'):
         if doc != identity:
             raise ValueError('prepared artifact marker changed')
-        print(json.dumps(identity))
+        if action == 'read':
+            print(json.dumps(identity))
     else:
         raise ValueError('unknown prepared operation')
 

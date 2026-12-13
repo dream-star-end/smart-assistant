@@ -209,6 +209,27 @@ selfhost_prepared_complete "$SHA" "$BUILT_MASTER_RELEASE"
         self.assertEqual(self.build_count(), 1)
         self.assertEqual(json.loads(self.receipt.read_text())['sourceCommit'], self.sha)
 
+    def test_disk_admission_only_reuses_exact_seal_read_only(self):
+        self.prepare()
+        before = self.receipt.read_bytes()
+        probe = """
+source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
+LEASE_REPO_ROOT="$REPO_ROOT"
+df() { printf 'header\nfixture 0 0 7835112 0 /\n'; }
+selfhost_build_space "$SHA"
+"""
+        self.bash(probe)
+        self.advance()
+        # Stale tip and wrong tree must not borrow a seal.
+        new_sha = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.bash(f'SHA={new_sha}\n' + probe, ok=False).returncode, 78)
+        self.assertEqual(self.bash('git() { printf "%040d" 1; }\n' + probe, ok=False).returncode, 78)
+        marker = self.t / 'master/rel-test/.complete'
+        marker.write_text(marker.read_text() + ' ')
+        self.assertEqual(self.bash(probe, ok=False).returncode, 78)
+        self.assertEqual(before, self.receipt.read_bytes())
+        self.assert_artifact_lock()
+
     def test_stale_request_preserves_current_tip_receipt_bytes(self):
         self.prepare()
         self.advance()
