@@ -314,6 +314,8 @@ const MCP_OP_META: Record<string, ToolMeta> = {
   "openclaude-memory:task_approve": { icon: ListChecks, label: "批准任务单" },
   "openclaude-memory:present_task_approval": { icon: AtelierShieldIcon, label: "任务审批卡" },
   "openclaude-memory:project_search": { icon: Search, label: "搜索项目文件" },
+  "openclaude-memory:media_index": { icon: FilePlus, label: "索引多模态媒体", tone: "success" },
+  "openclaude-memory:media_search": { icon: Search, label: "搜索多模态媒体", tone: "neutral" },
   "openclaude-memory:oc_bash": { icon: AtelierTerminalIcon, label: "执行命令" },
   "openclaude-memory:oc_grep": { icon: Search, label: "搜索内容" },
   "openclaude-memory:oc_glob": { icon: FolderOpen, label: "查找文件" },
@@ -468,6 +470,8 @@ function ocCommandMeta(cli: OcCli, command: string): ToolMeta {
       "archival-search": { icon: Archive, label: "归档检索", tone: "accent" },
       "archival-add": { icon: Archive, label: "归档写入", tone: "accent" },
       "archival-delete": { icon: Archive, label: "归档删除", tone: "accent" },
+      "media-index": { icon: FilePlus, label: "索引多模态媒体", tone: "success" },
+      "media-search": { icon: Search, label: "搜索多模态媒体", tone: "neutral" },
     };
     return labels[op] ?? base;
   }
@@ -764,7 +768,8 @@ function mcpSummary(server: string, op: string, input: Record<string, unknown>):
       return `${tgt}${title}`.trim();
     }
     if (op === "skill_view" || op === "skill_delete" || op === "skill_save") return asStr(input.name);
-    if (op === "skill_search" || op === "project_search") return asStr(input.query);
+    if (op === "skill_search" || op === "project_search" || op === "media_search") return asStr(input.query);
+    if (op === "media_index") return shortPath(input.path);
     if (op === "ask_gpt55_codex") return (asStr(input.goal) || asStr(input.context)).slice(0, 60);
     if (op === "task_create") return asStr(input.title);
     if (op === "task_update" || op === "task_comment" || op === "task_get" || op === "task_approve" || op === "present_task_approval") {

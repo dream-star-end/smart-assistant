@@ -10,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { TOOLS } from '../toolDefs.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
-const safe = ['skill_list', 'skill_search', 'skill_view', 'list_reminders', 'task_list', 'task_get', 'consult_advisor']
+const safe = ['skill_list', 'skill_search', 'skill_view', 'list_reminders', 'task_list', 'task_get', 'consult_advisor', 'media_search']
 
 test('advisor read-only MCP removes mutators and rejects direct calls before gateway or file writes', { timeout: 90_000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'advisor-readonly-mcp-'))

@@ -275,6 +275,7 @@ function recreateVecTables(db: Database.Database, dimensions: number): void {
   db.exec(`
     DROP TABLE IF EXISTS archival_vec;
     DROP TABLE IF EXISTS sessions_vec;
+    DROP TABLE IF EXISTS media_vec;
     CREATE VIRTUAL TABLE archival_vec USING vec0(
       id TEXT PRIMARY KEY,
       embedding FLOAT[${dimensions}]
@@ -284,6 +285,9 @@ function recreateVecTables(db: Database.Database, dimensions: number): void {
       embedding FLOAT[${dimensions}]
     );
   `)
+  if (tableExists(db, 'media_embeddings')) {
+    db.exec('DELETE FROM media_embeddings')
+  }
 }
 
 interface SourceDoc {

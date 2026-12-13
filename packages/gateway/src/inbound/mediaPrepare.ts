@@ -10,6 +10,7 @@ import { buildImageAttachmentHint } from '../imageAttachmentHint.js'
 import { offloadPayloadIfOversized } from '../payloadOffloadGate.js'
 import { messageAttachmentTotal, noteAttachmentTotalRejection } from '../uploadTotalRejection.js'
 import { formatLegacyBase64OversizeError, resolveLegacyBase64MaxBytes } from '../wsPayloadPolicy.js'
+import { scheduleInboundMediaIndexing } from './mediaIndexHook.js'
 import type { ExtendedInboundMessage, InboundDispatchHost, SavedMedia } from './types.js'
 
 export interface MediaPrepareLimits {
@@ -193,8 +194,16 @@ export async function prepareInboundMedia(opts: {
   media: readonly RawMediaItem[]
   limits: MediaPrepareLimits
   rejectFrame: RejectInboundFn
+  scheduleMediaIndexing?: typeof scheduleInboundMediaIndexing
 }): Promise<{ ok: true; savedMedia: SavedMedia[] } | { ok: false }> {
-  const { host, frame, media, limits, rejectFrame } = opts
+  const {
+    host,
+    frame,
+    media,
+    limits,
+    rejectFrame,
+    scheduleMediaIndexing = scheduleInboundMediaIndexing,
+  } = opts
   if (media.length > MAX_ATTACHMENTS_PER_MESSAGE) {
     rejectFrame(`附件数量超过 ${MAX_ATTACHMENTS_PER_MESSAGE} 个限制 (${media.length})`)
     return { ok: false }
@@ -237,6 +246,15 @@ export async function prepareInboundMedia(opts: {
   if (totalMediaSize > limits.maxUploadTotal) {
     rejectFrame(noteAttachmentTotalRejection(frame, totalMediaSize), { totalMediaSize })
     return { ok: false }
+  }
+  if (savedMedia.length > 0) {
+    try {
+      void Promise.resolve(scheduleMediaIndexing(savedMedia, { log: host.log })).catch((err) => {
+        host.log.warn('inbound media indexing schedule rejected', undefined, err)
+      })
+    } catch (err) {
+      host.log.warn('inbound media indexing schedule failed', undefined, err)
+    }
   }
   return { ok: true, savedMedia }
 }

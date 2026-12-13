@@ -20,6 +20,8 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
 usage:
   oc-memory core-search "<query>" [--limit N] [--offset N]
   oc-memory project-search "<query>" [--project UUID] [--limit N] [--offset N]
+  oc-memory media-index <path> [--mime TYPE]
+  oc-memory media-search "<query>" [--top-k N | --limit N] [--mime-prefix PREFIX]
   oc-memory skill-list [--source platform|user]
   oc-memory skill-search "<query>" [--limit N]
   oc-memory skill-view <name> [--subfile <path>]
