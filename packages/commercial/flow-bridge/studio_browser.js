@@ -117,7 +117,23 @@ async function studioBrowser(page, j) {
         check(await mode.isChecked({ timeout: 2500 }))
       }
       const length = radio(new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i'))
-      if (!(await length.count())) {
+      const duration = page.locator('flow-duration-slider')
+      if (j.model === 'omni-1.2-flash' && await duration.count()) {
+        // Flow encodes 3–15 seconds as indices 0–12. Never treat a matching
+        // index alone as proof of duration or adjust controls during submit.
+        const slider = duration.getByRole('slider', { name: /^(时长|视频时长|Duration|Video duration)$/i })
+        check(Number.isInteger(j.seconds) && j.seconds >= 3 && j.seconds <= 15)
+        check(await slider.evaluate(el => el.type === 'range' && el.min === '0' &&
+          el.max === '12' && el.step === '1', undefined, { timeout: 2000 }))
+        const value = String(j.seconds - 3)
+        if (!verify && await slider.inputValue({ timeout: 2000 }) !== value) {
+          guard()
+          await slider.fill(value, { timeout: 2500 })
+        }
+        const label = new RegExp('^(?:时长|视频时长|Duration|Video duration)\\s*' + j.seconds + '\\s*(?:秒|s|sec|seconds?)$', 'i')
+        check(label.test((await duration.innerText({ timeout: 2000 })).trim()))
+        check(await slider.inputValue({ timeout: 2000 }) === value)
+      } else if (!(await length.count())) {
         const toggle = page.getByRole('button', { name: /^(视频时长|Duration|Video duration|\d+\s*(?:秒|s|seconds?))$/i })
         const target = new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i')
         if (!verify && !target.test((await toggle.innerText({ timeout: 2000 })).trim())) {
