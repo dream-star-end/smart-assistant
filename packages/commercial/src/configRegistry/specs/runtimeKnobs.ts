@@ -393,7 +393,7 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
     description: 'Maximum bundle size per hosted site in bytes (up to 256 MiB)',
     min: 1,
     max: 256 * 1024 * 1024,
-    defaultValue: 50 * 1024 * 1024,
+    defaultValue: 100 * 1024 * 1024,
   }),
   {
     id: 'voice_asr_model',

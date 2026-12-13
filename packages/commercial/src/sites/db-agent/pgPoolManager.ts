@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { freemem, hostname, totalmem } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { Pool, type PoolClient, type QueryResult } from 'pg'
+import { Pool, type PoolClient, type PoolConfig, type QueryResult } from 'pg'
 import {
   type CreateSiteDbInput,
   type CreateSiteDbResult,
@@ -37,7 +37,20 @@ import {
 } from './types.js'
 
 const execFileAsync = promisify(execFile)
-const MAX_CACHED_SITE_POOLS = 64
+export const MAX_CACHED_SITE_POOLS = 128
+export const DEFAULT_SITE_POOL_MAX = 16
+
+export function resolveSitePoolMax(
+  envValue: string | undefined = process.env.OC_SITE_DB_AGENT_SITE_POOL_MAX,
+): number {
+  if (typeof envValue === 'string' && envValue.trim() !== '') {
+    const parsed = Number.parseInt(envValue.trim(), 10)
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      return Math.min(100, Math.trunc(parsed))
+    }
+  }
+  return DEFAULT_SITE_POOL_MAX
+}
 
 export interface PgSiteDbManagerConfig {
   nodeName?: string
@@ -52,6 +65,9 @@ export interface PgSiteDbManagerConfig {
   pgbouncerPort: number
   backupScriptPath?: string
   backupStatusPath?: string
+  sitePoolMax?: number
+  adminPool?: Pool
+  sitePoolFactory?: (config: PoolConfig) => Pool
 }
 
 interface StoredSiteRecord {
@@ -255,16 +271,18 @@ export class PgSiteDbManager implements SiteDbManager {
       ? decryptVault(cfg.secret, readFileSync(this.vaultPath))
       : {}
 
-    this.adminPool = new Pool({
-      host: cfg.adminPgHost,
-      port: cfg.adminPgPort,
-      user: cfg.adminPgUser,
-      password: cfg.adminPgPassword,
-      database: 'postgres',
-      max: 8,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
-    })
+    this.adminPool =
+      cfg.adminPool ??
+      new Pool({
+        host: cfg.adminPgHost,
+        port: cfg.adminPgPort,
+        user: cfg.adminPgUser,
+        password: cfg.adminPgPassword,
+        database: 'postgres',
+        max: 8,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 5_000,
+      })
   }
 
   private saveVault(): void {
@@ -315,16 +333,19 @@ export class PgSiteDbManager implements SiteDbManager {
       const oldestKey = this.sitePools.keys().next().value
       if (oldestKey !== undefined) void this.evictSitePoolAsync(oldestKey)
     }
-    const pool = new Pool({
+    const poolConfig: PoolConfig = {
       host: this.cfg.pgbouncerHost,
       port: this.cfg.pgbouncerPort,
       user: roleNameOf(siteKey),
       password: rec.password,
       database: dbNameOf(siteKey),
-      max: 4,
+      max: this.cfg.sitePoolMax ?? resolveSitePoolMax(),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
-    })
+    }
+    const pool = this.cfg.sitePoolFactory
+      ? this.cfg.sitePoolFactory(poolConfig)
+      : new Pool(poolConfig)
     this.sitePools.set(siteKey, pool)
     return { pool, rec }
   }
@@ -620,23 +641,28 @@ export class PgSiteDbManager implements SiteDbManager {
     const timeoutMs = clampTimeout(input.timeoutMs)
     const maxRows = clampMaxRows(input.maxRows)
     const { pool, rec } = this.getOrCreateSitePool(siteKey)
+    const readOnly = input.readOnly === true
 
-    const isLikelyWrite = !/^\s*(?:SELECT|WITH|EXPLAIN|SHOW)\b/i.test(sql)
-    if (isLikelyWrite) {
-      if (rec.readOnly) {
-        throw new SiteDbAgentError('READ_ONLY', '数据库处于只读迁移状态，禁止写入', 503, '25006')
+    if (!readOnly) {
+      const isLikelyWrite = !/^\s*(?:SELECT|WITH|EXPLAIN|SHOW)\b/i.test(sql)
+      if (isLikelyWrite) {
+        if (rec.readOnly) {
+          throw new SiteDbAgentError('READ_ONLY', '数据库处于只读迁移状态，禁止写入', 503, '25006')
+        }
+        await this.ensureDatabaseQuotaAllowsWrite(siteKey, rec.maxBytes)
       }
-      await this.ensureDatabaseQuotaAllowsWrite(siteKey, rec.maxBytes)
     }
 
     const startedAt = Date.now()
     let client: PoolClient | null = null
-    const useExplicitTimeoutTx = input.timeoutMs !== undefined
+    const useExplicitTx = readOnly || input.timeoutMs !== undefined
     try {
       client = await pool.connect()
-      if (useExplicitTimeoutTx) {
-        await client.query('BEGIN')
-        await client.query("SELECT set_config('statement_timeout', $1, true)", [`${timeoutMs}ms`])
+      if (useExplicitTx) {
+        await client.query(readOnly ? 'BEGIN TRANSACTION READ ONLY' : 'BEGIN')
+        if (input.timeoutMs !== undefined) {
+          await client.query("SELECT set_config('statement_timeout', $1, true)", [`${timeoutMs}ms`])
+        }
         const res = await client.query(sql, params)
         await client.query('COMMIT')
         return formatQueryResult(res, maxRows, Math.max(0, Date.now() - startedAt))
@@ -644,7 +670,7 @@ export class PgSiteDbManager implements SiteDbManager {
       const res = await client.query(sql, params)
       return formatQueryResult(res, maxRows, Math.max(0, Date.now() - startedAt))
     } catch (err) {
-      if (useExplicitTimeoutTx && client) {
+      if (useExplicitTx && client) {
         try {
           await client.query('ROLLBACK')
         } catch {
@@ -673,16 +699,24 @@ export class PgSiteDbManager implements SiteDbManager {
     const timeoutMs = clampTimeout(input.timeoutMs)
     const maxRows = clampMaxRows(input.maxRows)
     const { pool, rec } = this.getOrCreateSitePool(siteKey)
-    if (rec.readOnly) {
-      throw new SiteDbAgentError('READ_ONLY', '数据库处于只读迁移状态，禁止写入事务', 503, '25006')
+    const readOnly = input.readOnly === true
+    if (!readOnly) {
+      if (rec.readOnly) {
+        throw new SiteDbAgentError(
+          'READ_ONLY',
+          '数据库处于只读迁移状态，禁止写入事务',
+          503,
+          '25006',
+        )
+      }
+      await this.ensureDatabaseQuotaAllowsWrite(siteKey, rec.maxBytes)
     }
-    await this.ensureDatabaseQuotaAllowsWrite(siteKey, rec.maxBytes)
 
     const startedAt = Date.now()
     let client: PoolClient | null = null
     try {
       client = await pool.connect()
-      await client.query('BEGIN')
+      await client.query(readOnly ? 'BEGIN TRANSACTION READ ONLY' : 'BEGIN')
       await client.query("SELECT set_config('statement_timeout', $1, true)", [`${timeoutMs}ms`])
       const limit = Math.min(validated.length, SITE_DB_MAX_TX_STATEMENTS)
       const results = await runTxStep(client, validated, 0, limit, maxRows, [])

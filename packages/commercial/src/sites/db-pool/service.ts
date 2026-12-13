@@ -44,6 +44,206 @@ function withUsage(plan: SitePgQuotaEntitlement, usedBytes: number, siteCount: n
 
 const ROUTE_CACHE_TTL_MS = 2_000
 const DEFAULT_SITE_QUOTA_BYTES = 1024 * 1024 * 1024 // 1 GiB
+export const OWNER_USAGE_CACHE_TTL_MS = 5_000
+export const OWNER_USAGE_CACHE_MIN_REMAINING_BYTES = 32 * 1024 * 1024 // 32 MiB
+
+const PG_READONLY_LEADING_RE = /^(?:SELECT|WITH|SHOW|EXPLAIN)\b/i
+const PG_WRITE_OR_LOCK_KEYWORD_RE =
+  /\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|COPY|GRANT|REVOKE|VACUUM|ANALYZE|REINDEX|CALL|DO|INTO|LOCK|EXECUTE|REFRESH|NEXTVAL|SETVAL|SET_CONFIG|LO_CREATE|LO_IMPORT|LO_UNLINK|LO_PUT|LO_FROM_BYTEA)\b/i
+const PG_ROW_LOCK_CLAUSE_RE = /\bFOR\s+(?:(?:NO\s+KEY\s+)?UPDATE|(?:KEY\s+)?SHARE)\b/i
+
+function isIdentChar(ch: string | undefined): boolean {
+  if (!ch) return false
+  const code = ch.charCodeAt(0)
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 || // _
+    code === 36 // $
+  )
+}
+
+function matchDollarQuoteTag(sql: string, start: number): string | null {
+  if (sql[start] !== '$') return null
+  let i = start + 1
+  if (sql[i] === '$') return '$$'
+  if (i >= sql.length) return null
+  const first = sql.charCodeAt(i)
+  const isFirstValid = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first === 95
+  if (!isFirstValid) return null
+  i += 1
+  while (i < sql.length) {
+    const c = sql.charCodeAt(i)
+    if (c === 36) return sql.slice(start, i + 1)
+    const isBodyValid =
+      (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95
+    if (!isBodyValid) return null
+    i += 1
+  }
+  return null
+}
+
+/**
+ * Strip PostgreSQL comments, string literals, dollar-quoted strings, and
+ * double-quoted identifiers. Returns `null` on any unterminated construct or
+ * ambiguous backslash-quote escape so callers fail closed.
+ */
+function stripPgSqlCommentsAndLiterals(sql: string): string | null {
+  let out = ''
+  let i = 0
+  const n = sql.length
+
+  while (i < n) {
+    const ch = sql[i]!
+    const next = sql[i + 1]
+
+    // Line comment: -- ...\n
+    if (ch === '-' && next === '-') {
+      i += 2
+      while (i < n && sql[i] !== '\n') i += 1
+      out += ' '
+      continue
+    }
+
+    // Nested block comment: /* ... /* ... */ ... */
+    if (ch === '/' && next === '*') {
+      let depth = 1
+      i += 2
+      while (i < n && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') {
+          depth += 1
+          i += 2
+        } else if (sql[i] === '*' && sql[i + 1] === '/') {
+          depth -= 1
+          i += 2
+        } else {
+          i += 1
+        }
+      }
+      if (depth !== 0) return null
+      out += ' '
+      continue
+    }
+
+    // Escape string literal: E'...' / e'...'
+    if ((ch === 'e' || ch === 'E') && next === "'" && !isIdentChar(sql[i - 1])) {
+      i += 2
+      let closed = false
+      while (i < n) {
+        if (sql[i] === '\\') {
+          if (i + 1 >= n) return null
+          i += 2
+        } else if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            i += 2
+          } else {
+            i += 1
+            closed = true
+            break
+          }
+        } else {
+          i += 1
+        }
+      }
+      if (!closed) return null
+      out += ' '
+      continue
+    }
+
+    // Standard single-quoted string literal: '...'
+    if (ch === "'") {
+      i += 1
+      let closed = false
+      while (i < n) {
+        if (sql[i] === '\\' && sql[i + 1] === "'") {
+          // Fail closed on ambiguous backslash-quote inside plain string
+          return null
+        }
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            i += 2
+          } else {
+            i += 1
+            closed = true
+            break
+          }
+        } else {
+          i += 1
+        }
+      }
+      if (!closed) return null
+      out += ' '
+      continue
+    }
+
+    // Double-quoted identifier: "..."
+    if (ch === '"') {
+      i += 1
+      let closed = false
+      while (i < n) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') {
+            i += 2
+          } else {
+            i += 1
+            closed = true
+            break
+          }
+        } else {
+          i += 1
+        }
+      }
+      if (!closed) return null
+      out += ' __ident__ '
+      continue
+    }
+
+    // Dollar-quoted string literal: $$...$$ or $tag$...$tag$
+    if (ch === '$') {
+      const tag = matchDollarQuoteTag(sql, i)
+      if (tag) {
+        const endIdx = sql.indexOf(tag, i + tag.length)
+        if (endIdx === -1) return null
+        i = endIdx + tag.length
+        out += ' '
+        continue
+      }
+    }
+
+    out += ch
+    i += 1
+  }
+
+  return out
+}
+
+/**
+ * Strict, fail-closed detector for single-statement read-only PostgreSQL SQL.
+ * Any uncertainty returns `false` so the query takes the serialized owner-lock path.
+ * Even when `true`, the agent executes inside `BEGIN TRANSACTION READ ONLY` so
+ * PostgreSQL itself rejects any hidden write side-effects in user functions.
+ */
+export function isProvablyReadOnlyPgSql(sql: unknown): boolean {
+  if (typeof sql !== 'string') return false
+  const stripped = stripPgSqlCommentsAndLiterals(sql)
+  if (stripped === null) return false
+  const trimmed = stripped.trim()
+  if (!trimmed) return false
+  const single = trimmed.endsWith(';') ? trimmed.slice(0, -1).trimEnd() : trimmed
+  if (!single || single.includes(';')) return false
+  if (!PG_READONLY_LEADING_RE.test(single)) return false
+  if (PG_WRITE_OR_LOCK_KEYWORD_RE.test(single)) return false
+  if (PG_ROW_LOCK_CLAUSE_RE.test(single)) return false
+  return true
+}
+
+function ownerTopologyKey(databases: StoredSiteDatabaseRow[]): string {
+  return databases
+    .map((db) => `${db.siteId}:${db.hostId}:${db.siteKey}`)
+    .sort()
+    .join('|')
+}
 
 interface CachedSiteRoute {
   expiresAtMs: number
@@ -51,10 +251,18 @@ interface CachedSiteRoute {
   endpoint: SiteDbAgentEndpoint
 }
 
+interface CachedOwnerUsage {
+  expiresAtMs: number
+  topologyKey: string
+  sizes: Map<string, number>
+  dirtySiteId: string | null
+}
+
 export interface SiteDbPoolServiceDeps {
   repo: SiteDbPoolRepo
   masterSecret: string
   agentClient?: SiteDbAgentClient
+  ownerUsageCacheTtlMs?: number
   resolveUserQuota?: (
     userId: number,
     runner?: OwnerQuotaScope['client'],
@@ -65,16 +273,19 @@ export class SiteDbPoolService {
   private readonly repo: SiteDbPoolRepo
   private readonly masterSecret: string
   private readonly client: SiteDbAgentClient
+  private readonly ownerUsageCacheTtlMs: number
   private readonly resolveUserQuota?: (
     userId: number,
     runner?: OwnerQuotaScope['client'],
   ) => Promise<SitePgQuotaEntitlement>
   private readonly routeCache = new Map<string, CachedSiteRoute>()
+  private readonly ownerUsageCache = new Map<number, CachedOwnerUsage>()
 
   constructor(deps: SiteDbPoolServiceDeps) {
     this.repo = deps.repo
     this.masterSecret = deps.masterSecret
     this.client = deps.agentClient ?? createSiteDbAgentClient()
+    this.ownerUsageCacheTtlMs = deps.ownerUsageCacheTtlMs ?? OWNER_USAGE_CACHE_TTL_MS
     this.resolveUserQuota = deps.resolveUserQuota
   }
 
@@ -86,8 +297,21 @@ export class SiteDbPoolService {
     }
   }
 
+  private invalidateOwnerUsage(ownerId: number): void {
+    this.ownerUsageCache.delete(ownerId)
+  }
+
+  private invalidateOwnerUsageBySite(siteId: string): void {
+    for (const [ownerId, entry] of this.ownerUsageCache) {
+      if (entry.sizes.has(siteId)) {
+        this.ownerUsageCache.delete(ownerId)
+      }
+    }
+  }
+
   private invalidateRoute(siteId: string): void {
     this.routeCache.delete(siteId)
+    this.invalidateOwnerUsageBySite(siteId)
   }
 
   private async resolveRuntimeRoute(siteId: string): Promise<CachedSiteRoute> {
@@ -247,6 +471,7 @@ export class SiteDbPoolService {
     const updated = await this.repo.updateHostMeta(hostId, patch)
     if (!updated) throw new SiteDbPoolError('NOT_FOUND', '数据库节点不存在', 404)
     this.routeCache.clear()
+    this.ownerUsageCache.clear()
     return toSiteDbHostDto(updated)
   }
 
@@ -265,6 +490,7 @@ export class SiteDbPoolService {
     }
     const removed = await this.repo.deleteHost(hostId)
     this.routeCache.clear()
+    this.ownerUsageCache.clear()
     return { removed }
   }
 
@@ -287,9 +513,36 @@ export class SiteDbPoolService {
 
   // size_bytes in the registry is only a creation/migration snapshot. Match live
   // agent measurements by BOTH host and site key, never sum another user's DBs.
-  private async ownerUsage(scope: OwnerQuotaScope) {
+  private async ownerUsage(
+    scope: OwnerQuotaScope,
+    opts?: { allowCache?: boolean; targetSiteId?: string },
+  ) {
     if (!this.resolveUserQuota) throw new SiteDbPoolError('INTERNAL', '未配置账户额度', 503)
     const plan = await this.resolveUserQuota(scope.ownerId, scope.client)
+    const topologyKey = ownerTopologyKey(scope.databases)
+    const now = Date.now()
+
+    if (opts?.allowCache && this.ownerUsageCacheTtlMs > 0) {
+      const hit = this.ownerUsageCache.get(scope.ownerId)
+      if (
+        hit &&
+        hit.expiresAtMs > now &&
+        hit.topologyKey === topologyKey &&
+        (!opts.targetSiteId ||
+          (hit.sizes.has(opts.targetSiteId) &&
+            (hit.dirtySiteId === null || hit.dirtySiteId === opts.targetSiteId)))
+      ) {
+        const used = [...hit.sizes.values()].reduce((a, b) => a + b, 0)
+        const remainingBytes = Math.max(0, plan.maxBytes - used)
+        if (remainingBytes >= OWNER_USAGE_CACHE_MIN_REMAINING_BYTES) {
+          return {
+            sizes: new Map(hit.sizes),
+            entitlement: withUsage(plan, used, hit.sizes.size),
+          }
+        }
+      }
+    }
+
     const sizes = new Map<string, number>()
     const hosts = new Set(scope.databases.map((db) => db.hostId))
     await Promise.all(
@@ -308,6 +561,14 @@ export class SiteDbPoolService {
       }),
     )
     const used = [...sizes.values()].reduce((a, b) => a + b, 0)
+    if (this.ownerUsageCacheTtlMs > 0) {
+      this.ownerUsageCache.set(scope.ownerId, {
+        expiresAtMs: Date.now() + this.ownerUsageCacheTtlMs,
+        topologyKey,
+        sizes: new Map(sizes),
+        dirtySiteId: null,
+      })
+    }
     return { sizes, entitlement: withUsage(plan, used, sizes.size) }
   }
 
@@ -357,6 +618,7 @@ export class SiteDbPoolService {
           throw new SiteDbPoolError('INVALID_INPUT', '仅站点所有者可以开通数据库', 403)
         const { entitlement, sizes } = await this.ownerUsage(scope)
         const out = await this.provisionLocked(scope.repo, siteId, opts, entitlement)
+        this.invalidateOwnerUsage(scope.ownerId)
         const previous = sizes.get(siteId)
         if (previous === undefined) {
           out.entitlement = withUsage(
@@ -467,7 +729,11 @@ export class SiteDbPoolService {
 
   async destroySiteDb(siteId: string): Promise<{ deleted: boolean }> {
     if (this.repo.withOwnerLock)
-      return this.repo.withOwnerLock(siteId, (scope) => this.destroyLocked(scope.repo, siteId))
+      return this.repo.withOwnerLock(siteId, async (scope) => {
+        const res = await this.destroyLocked(scope.repo, siteId)
+        this.invalidateOwnerUsage(scope.ownerId)
+        return res
+      })
     return this.destroyLocked(this.repo, siteId)
   }
 
@@ -590,7 +856,10 @@ export class SiteDbPoolService {
       )
         throw new SiteDbPoolError('INVALID_INPUT', '请使用单条 SQL，批量操作请使用 pg.tx', 400)
     }
-    const { sizes, entitlement } = await this.ownerUsage(scope)
+    const { sizes, entitlement } = await this.ownerUsage(scope, {
+      allowCache: true,
+      targetSiteId: siteId,
+    })
     const current = sizes.get(siteId)!
     const { remainingBytes } = entitlement.sharedUsage
     const full = remainingBytes === 0
@@ -638,9 +907,17 @@ export class SiteDbPoolService {
         timeoutMs: input.timeoutMs,
         maxRows: input.maxRows,
       })
+      const cached = this.ownerUsageCache.get(scope.ownerId)
+      if (cached) cached.dirtySiteId = siteId
       return { ...out, results: out.results.slice(0, statements.length) }
     } catch (err) {
-      if (err instanceof SiteDbPoolError && err.pgCode === 'P5121') throw quotaExceeded()
+      if (err instanceof SiteDbPoolError && err.pgCode === 'P5121') {
+        this.invalidateOwnerUsage(scope.ownerId)
+        throw quotaExceeded()
+      }
+      if (err instanceof SiteDbPoolError && err.code === 'QUOTA_EXCEEDED') {
+        this.invalidateOwnerUsage(scope.ownerId)
+      }
       throw err
     }
   }
@@ -649,7 +926,8 @@ export class SiteDbPoolService {
     siteId: string,
     input: { sql: string; params?: unknown[]; timeoutMs?: number; maxRows?: number },
   ): Promise<SiteSqlQueryResult> {
-    if (this.repo.withOwnerLock) {
+    const provablyReadOnly = isProvablyReadOnlyPgSql(input.sql)
+    if (this.repo.withOwnerLock && !provablyReadOnly) {
       const result = await this.repo.withOwnerLock(siteId, (scope) =>
         this.executeSharedTx(siteId, scope, {
           statements: [{ sql: input.sql, params: input.params }],
@@ -673,6 +951,7 @@ export class SiteDbPoolService {
       params: input.params,
       timeoutMs: input.timeoutMs,
       maxRows: input.maxRows,
+      ...(provablyReadOnly ? { readOnly: true } : {}),
     })
   }
 
@@ -684,7 +963,11 @@ export class SiteDbPoolService {
       maxRows?: number
     },
   ): Promise<SiteSqlTxResult> {
-    if (this.repo.withOwnerLock)
+    const allProvablyReadOnly =
+      Array.isArray(input.statements) &&
+      input.statements.length > 0 &&
+      input.statements.every((step) => isProvablyReadOnlyPgSql(step?.sql))
+    if (this.repo.withOwnerLock && !allProvablyReadOnly)
       return this.repo.withOwnerLock(siteId, (scope) => this.executeSharedTx(siteId, scope, input))
     const route = await this.resolveRuntimeRoute(siteId)
     if (route.db.status === 'migrating') {
@@ -699,6 +982,7 @@ export class SiteDbPoolService {
       statements: input.statements,
       timeoutMs: input.timeoutMs,
       maxRows: input.maxRows,
+      ...(allProvablyReadOnly ? { readOnly: true } : {}),
     })
   }
 }

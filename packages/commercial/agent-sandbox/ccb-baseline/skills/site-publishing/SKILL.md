@@ -17,10 +17,12 @@ Use `oc-site` whenever the user asks for a **shareable public website, web app, 
 
 | 维度 | 生产限制 / 行为 | 说明与最佳实践 |
 |---|---|---|
-| **打包上限** | 总大小 `25 MiB` / `500` 文件 / 单文件 `10 MiB` | 发布目录必须含根 `index.html`；自动忽略 `.git`、`node_modules`、`.oc-site-dev`、`.vite-cache`、`.env*`、`.oc-site-state.json`、软链 |
+| **打包上限** | 总大小 `100 MiB` / `1000` 文件 / 单文件 `25 MiB` | 发布目录必须含根 `index.html`；自动忽略 `.git`、`node_modules`、`.oc-site-dev`、`.vite-cache`、`.env*`、`.oc-site-state.json`、软链 |
+| **静态资源传输** | 原生支持 `Range / 206` 与 `gzip / br` | 音视频及大静态文件支持字节范围请求（`206 Partial Content`），文本/JS/CSS 按客户端协商返回 `gzip` / `br` 压缩 |
 | **路由超时** | 默认 `8s`；`/api/ai/*`、`/api/__cron/*` 或 `config.timeoutMs` 最高 `60s` | 在 `server/api.mjs` 导出 `export const config = { timeoutMs: 30000 }`（范围 `1000..60000`） |
 | **流式 SSE** | 原生支持 `ctx.sse()` / `text/event-stream` | 逐块实时 flush，不缓冲；适用于 AI 对话打字机、长任务进度 |
-| **并发队列** | 单站并发 `6`，排队上限 `12` | 超限返回 `429 SLUG_BUSY`；单次响应体上限 `4 MiB`，Worker 内存上限 `256 MiB` RSS |
+| **并发队列** | 单站并发 `24`，排队上限 `64` | 超限返回 `429 SLUG_BUSY`；单次响应体上限 `4 MiB`，Worker 内存上限 `256 MiB` RSS |
+| **Realtime 房间** | 单站上限 `256` 连接（`/__oc_realtime/:room`） | 20s 心跳、16 KiB 消息上限；适用于多人协作广播与状态同步 |
 | **业务 Cookie** | 允许后端下发业务 `Set-Cookie` | 仅拦截平台保留前缀（`oc_site_auth`、`__oc_site_preview`、`__Host-oc`、`oc_session`）；自动剥离 `Domain=` 防跨站污染并补全 `Path=/; SameSite=Lax` |
 | **SPA `/api/*` 隔离** | 无后端时访问 `/api` 或 `/api/*` 固定 `404 JSON` | 返回 `{"error":{"code":"API_NOT_CONFIGURED"}}`，**绝不**假阳性回退 `index.html` |
 | **SEO 收录** | 自动生成 `/robots.txt` + `X-Robots-Tag` | 公开站默认允许（`--allow-indexing` / `--no-indexing`）；`password`/`disabled` 强制禁止索引 |
@@ -264,7 +266,7 @@ const ctaHref = `https://claudeai.chat/?ref=${encodeURIComponent(location.hostna
 
 ### 模板 ⑤：多人实时同步 `/__oc_realtime/:room` + 原生 `oc-site cron`
 
-无需自建 WebSocket 服务器即可实现多人协作房间广播（单站限 32 订阅、20s 心跳、16 KiB 消息上限）：
+无需自建 WebSocket 服务器即可实现多人协作房间广播（单站限 256 连接、20s 心跳、16 KiB 消息上限）：
 
 ```js
 const room = encodeURIComponent('board-1')

@@ -212,6 +212,7 @@ export function createSiteDbAgentServer(opts: SiteDbAgentServerOptions) {
         ...(Array.isArray(body.params) ? { params: body.params } : {}),
         ...(typeof body.timeoutMs === 'number' ? { timeoutMs: body.timeoutMs } : {}),
         ...(typeof body.maxRows === 'number' ? { maxRows: body.maxRows } : {}),
+        ...(typeof body.readOnly === 'boolean' ? { readOnly: body.readOnly } : {}),
       })
       sendJson(res, 200, out)
       return
@@ -226,6 +227,7 @@ export function createSiteDbAgentServer(opts: SiteDbAgentServerOptions) {
           : [],
         ...(typeof body.timeoutMs === 'number' ? { timeoutMs: body.timeoutMs } : {}),
         ...(typeof body.maxRows === 'number' ? { maxRows: body.maxRows } : {}),
+        ...(typeof body.readOnly === 'boolean' ? { readOnly: body.readOnly } : {}),
       })
       sendJson(res, 200, out)
       return

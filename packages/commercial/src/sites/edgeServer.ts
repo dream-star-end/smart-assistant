@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http'
 import { join, sep } from 'node:path'
@@ -8,7 +8,7 @@ import {
   DEFAULT_SITE_MAX_TOTAL_BYTES, SITE_AUTH_COOKIE_NAME, SITE_EDGE_PREFIX, SITE_EDGE_V2_PREFIX,
   SITE_EDGE_SIGNATURE_WINDOW_SEC, SITE_PREVIEW_COOKIE_NAME, SITE_PREVIEW_TTL_SEC, SITE_SERVER_API_PATH,
   type SitePreviewTokenPayload, SitesError, decodeSiteBundle, signSitePreviewToken, validateSiteSlug,
-  verifyEdgeHeaderSignature, verifySitePassword, verifySitePreviewToken,
+  verifyEdgeHeaderSignature, verifySitePreviewToken,
 } from './types.js'
 import { EdgeAnalyticsStore } from './edgeAnalytics.js'
 import {
@@ -71,6 +71,22 @@ const UNLOCK_MAX_FAILS = 10
 const DEFAULT_UNLOCK_COOKIE_TTL_SEC = 7 * 24 * 3600
 const MAX_CONTROL_JSON_BYTES = 1024 * 1024
 const MAX_UNLOCK_BODY_BYTES = 8 * 1024
+
+export async function verifySitePasswordAsync(
+  password: string,
+  salt: string,
+  expectedHash: string,
+): Promise<boolean> {
+  if (!password || !salt || !/^[a-f0-9]{128}$/.test(expectedHash)) return false
+  const actual = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, salt, 64, (err, derivedKey) => {
+      if (err) reject(err)
+      else resolve(derivedKey)
+    })
+  })
+  const expected = Buffer.from(expectedHash, 'hex')
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
 
 function readJsonSyncIfExists<T>(filePath: string): T | null {
   try {
@@ -1185,7 +1201,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
           }
           unlockFailures.set(limitKey, rec)
         }
-        if (rec.count + rec.inflight >= UNLOCK_MAX_FAILS) {
+        if (rec.count >= UNLOCK_MAX_FAILS) {
           sendSiteHtml(
             res,
             429,
@@ -1197,18 +1213,20 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
         }
 
         rec.inflight += 1
-        let unlockedOk = false
+        let rateLimited = false
         let redirectPath = '/'
         try {
           const form = new URLSearchParams((await readBodyLimited(req, MAX_UNLOCK_BODY_BYTES)).toString('utf8'))
           const password = form.get('password') ?? ''
           redirectPath = sanitizeRedirectTarget(form.get('redirect'))
-          if (
+          const curBeforeVerify = unlockFailures.get(limitKey)
+          if (curBeforeVerify && curBeforeVerify.resetAt > Date.now() && curBeforeVerify.count >= UNLOCK_MAX_FAILS) {
+            rateLimited = true
+          } else if (
             meta.passwordSalt &&
             meta.passwordHash &&
-            verifySitePassword(password, meta.passwordSalt, meta.passwordHash)
+            (await verifySitePasswordAsync(password, meta.passwordSalt, meta.passwordHash))
           ) {
-            unlockedOk = true
             unlockFailures.delete(limitKey)
             const expSec = Math.floor(Date.now() / 1000) + cookieTtlSec
             const cookieParts = [
@@ -1227,10 +1245,33 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
             res.setHeader('X-Robots-Tag', 'noindex, nofollow')
             res.end()
             return
+          } else {
+            let cur = unlockFailures.get(limitKey)
+            const nowAfter = Date.now()
+            if (!cur || cur.resetAt <= nowAfter) {
+              rec.count = 0
+              rec.resetAt = nowAfter + UNLOCK_WINDOW_MS
+              cur = rec
+              unlockFailures.set(limitKey, cur)
+            }
+            if (cur.count >= UNLOCK_MAX_FAILS) {
+              rateLimited = true
+            } else {
+              cur.count += 1
+            }
           }
         } finally {
           rec.inflight = Math.max(0, rec.inflight - 1)
-          if (!unlockedOk && unlockFailures.has(limitKey)) rec.count += 1
+        }
+        if (rateLimited) {
+          sendSiteHtml(
+            res,
+            429,
+            renderUnlockHtml({ title: meta.title, redirectPath: '/', errorMsg: '尝试次数过多，请 5 分钟后再试' }),
+            true,
+            true,
+          )
+          return
         }
         sendSiteHtml(
           res,

@@ -1,12 +1,25 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type SiteVisibility, SitesError } from './types.js'
 
-export const REALTIME_MAX_CLIENTS_PER_SITE = 32
+function parseRealtimePositiveIntEnv(name: string, fallback: number, min = 1, max = 4096): number {
+  const raw = process.env[name]?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return fallback
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n < min) return fallback
+  return Math.min(max, n)
+}
+
+export const REALTIME_MAX_CLIENTS_PER_SITE = parseRealtimePositiveIntEnv(
+  'OC_SITES_REALTIME_MAX_CLIENTS',
+  256,
+  1,
+  4096,
+)
 export const REALTIME_HEARTBEAT_MS = 20_000
 export const REALTIME_MAX_BODY_BYTES = 16 * 1024
 export const REALTIME_MAX_WRITE_BUFFER_BYTES = 256 * 1024
 const REALTIME_RATE_WINDOW_MS = 10_000
-const REALTIME_MAX_POSTS_PER_WINDOW = 60
+export const REALTIME_MAX_POSTS_PER_WINDOW = 240
 const MAX_RATE_KEYS = 10_000
 
 const ROOM_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/
@@ -110,7 +123,9 @@ export class EdgeRealtimeHub {
   private readonly maxWriteBufferBytes: number
 
   constructor(opts?: EdgeRealtimeHubOptions) {
-    this.maxClientsPerSite = opts?.maxClientsPerSite ?? REALTIME_MAX_CLIENTS_PER_SITE
+    this.maxClientsPerSite =
+      opts?.maxClientsPerSite ??
+      parseRealtimePositiveIntEnv('OC_SITES_REALTIME_MAX_CLIENTS', REALTIME_MAX_CLIENTS_PER_SITE, 1, 4096)
     this.heartbeatMs = opts?.heartbeatMs ?? REALTIME_HEARTBEAT_MS
     this.maxPostsPerWindow = opts?.maxPostsPerWindow ?? REALTIME_MAX_POSTS_PER_WINDOW
     this.rateWindowMs = opts?.rateWindowMs ?? REALTIME_RATE_WINDOW_MS

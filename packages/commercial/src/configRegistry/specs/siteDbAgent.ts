@@ -107,4 +107,11 @@ export const SITE_DB_AGENT_SPECS: readonly ConfigKeySpec<any>[] = [
     'Site DB Pool backup status JSON path',
     'T1',
   ),
+  l0AnchorSpec(
+    'OC_SITE_DB_AGENT_SITE_POOL_MAX',
+    'Infra/Pool',
+    'sites',
+    'Site DB Pool node agent max connections per site pool',
+    'T1',
+  ),
 ]

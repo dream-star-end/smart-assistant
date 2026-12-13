@@ -143,7 +143,7 @@ export const EDGE_BUNDLE_PUSH_MIN_TIMEOUT_MS = 120_000
 export const EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS = 210_000
 export const EDGE_TRANSFER_REQUEST_TIMEOUT_MS = 120_000
 const MAX_RESPONSE_BODY_BYTES = 1024 * 1024
-const MAX_BUNDLE_RESPONSE_BYTES = 32 * 1024 * 1024
+export const MAX_BUNDLE_RESPONSE_BYTES = 128 * 1024 * 1024
 const MAX_DB_BACKUP_RESPONSE_BYTES = SITE_DB_MAX_BACKUP_BYTES
 
 export function computeEdgeBundlePushTimeoutMs(bundleBytes: number): number {
@@ -581,10 +581,15 @@ export function createHttpSitesEdgeClient(opts: {
   secret: string
   timeoutMs?: number
   transferTimeoutMs?: number
+  maxSiteBytes?: number
 }): SitesEdgeClient {
   const baseUrl = new URL(opts.baseUrl)
   const basePath = baseUrl.pathname.replace(/\/+$/, '')
   const timeoutMs = opts.timeoutMs ?? EDGE_REQUEST_TIMEOUT_MS
+  const maxBundleResponseBytes =
+    typeof opts.maxSiteBytes === 'number' && Number.isFinite(opts.maxSiteBytes) && opts.maxSiteBytes > 0
+      ? Math.max(MAX_BUNDLE_RESPONSE_BYTES, Math.trunc(opts.maxSiteBytes) + 16 * 1024 * 1024)
+      : MAX_BUNDLE_RESPONSE_BYTES
 
   async function sendSignedBuffer(args: SignedRequestArgs): Promise<Buffer> {
     const prefix = args.prefix ?? SITE_EDGE_PREFIX
@@ -664,7 +669,7 @@ export function createHttpSitesEdgeClient(opts: {
         revision: 1,
         body: Buffer.alloc(0),
         meta: makeIdentityMeta({ siteId, expectedRevision }),
-        maxResponseBytes: MAX_BUNDLE_RESPONSE_BYTES,
+        maxResponseBytes: maxBundleResponseBytes,
         requestTimeoutMs: resolveEdgeTransferTimeoutMs(opts, EDGE_TRANSFER_REQUEST_TIMEOUT_MS),
       })
     },
@@ -809,7 +814,7 @@ export function createHttpSitesEdgeClient(opts: {
         revision: 1,
         body: Buffer.alloc(0),
         meta: makeIdentityMeta({ siteId, expectedRevision }),
-        maxResponseBytes: MAX_BUNDLE_RESPONSE_BYTES,
+        maxResponseBytes: maxBundleResponseBytes,
       })
     },
   }
