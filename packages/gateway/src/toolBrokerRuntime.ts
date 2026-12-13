@@ -39,8 +39,9 @@ import {
 } from './toolBrokerApprovals.js'
 import { BrokerBashJobManager } from './toolBrokerBashJobs.js'
 import {
-  ActiveTurnKeepaliveRegistry, CallScopedOwnerMap, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS, TurnRuntimeEnvRegistry,
-  buildDefaultBrokerToolEnv, buildScrubbedSessionToolEnv, registerDefaultBrokerLocalTools,
+  ALLOWED_BROKER_TOOL_ENV_KEYS, ActiveTurnKeepaliveRegistry, CallScopedOwnerMap, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS,
+  TurnRuntimeEnvRegistry, buildDefaultBrokerToolEnv, buildScrubbedSessionToolEnv, registerDefaultBrokerLocalTools,
+  type BoundSystemHelpAttempt, type GatewayPortAuthority,
 } from './toolBrokerLocalTools.js'
 import {
   SessionLeaseStore, SpillOwnershipStore, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
@@ -58,14 +59,19 @@ export interface GatewayToolBrokerRuntimeOptions extends BaseGatewayToolBrokerRu
    * never reads `process.env`); omitted → async `node:fs/promises` path.
    */
   readonly syncWal?: boolean
+  /** PR-1 B4: Authoritative live listening port + readiness + rebound generation resolver. */
+  readonly resolveGatewayPortAuthority?: () => GatewayPortAuthority
+  /** PR-1 B2: Authoritative per-session immutable System Help attempt resolver (captured once at issuance). */
+  readonly resolveSystemHelpAttempt?: (sessionKey: string) => BoundSystemHelpAttempt | undefined
 }
 
 export {
-  DEFAULT_TURN_KEEPALIVE_INTERVAL_MS, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
+  ALLOWED_BROKER_TOOL_ENV_KEYS, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
   TOOL_BROKER_HOOK_TOKEN_PREFIX, TOOL_BROKER_MCP_TOKEN_PREFIX,
   buildScrubbedSessionToolEnv, parseToolBrokerApprovalDecision, scrubToolBrokerEnv,
 }
 export type {
+  BoundSystemHelpAttempt, GatewayPortAuthority,
   HookEvaluateInput, HookEvaluateResult, McpExecuteInput, McpExecuteResult,
   SpillReadInput, SpillReadResult, ToolBrokerApprovalBridge, ToolBrokerApprovalCardContext,
   ToolBrokerPermissionResponseInput, TurnScopedBrokerTokenClaims,
@@ -78,7 +84,7 @@ type VerifiedTurnContext =
   | { readonly ok: true; readonly claims: TurnScopedBrokerTokenClaims; readonly lease: ExecEnvLeaseRecord }
   | { readonly ok: false; readonly status: 401 | 403; readonly code: string; readonly message: string }
 type HookHttpResponse = { readonly status: number; readonly body: HookEvaluateResult & { readonly ok: boolean } }
-interface IssueTurnTokenInput {
+export interface IssueTurnTokenInput {
   readonly sessionKey: string
   readonly mode?: ExecutionPolicyMode
   readonly turnEpoch?: number
@@ -86,7 +92,9 @@ interface IssueTurnTokenInput {
   readonly ttlMs?: number
   readonly workspaceCwd?: string
   readonly systemHelpContextFile?: string
+  readonly systemHelpAttempt?: BoundSystemHelpAttempt
   readonly gatewayPort?: number
+  readonly gatewayPortMode?: 'hint' | 'authoritative'
 }
 
 export class GatewayToolBrokerRuntime {
@@ -143,7 +151,9 @@ export class GatewayToolBrokerRuntime {
     this.turnRuntimeEnv = new TurnRuntimeEnvRegistry({
       gatewayPort: opts.gatewayPort,
       resolveGatewayPort: opts.resolveGatewayPort,
+      resolveGatewayPortAuthority: opts.resolveGatewayPortAuthority,
       resolveSystemHelpContextFile: opts.resolveSystemHelpContextFile,
+      resolveSystemHelpAttempt: opts.resolveSystemHelpAttempt,
     })
     this.turnTokens = new TurnScopedTokenStore({
       secret: randomBytes(32),
@@ -234,18 +244,20 @@ export class GatewayToolBrokerRuntime {
     this.unregisterAntigravityHook = registerAntigravityBrokerHookProvider(
       (req): AntigravityBrokerHookBinding => {
         const scope = this.turnTokens.allocateTurnScope(req.sessionKey)
-        const effectiveGatewayPort = this.turnRuntimeEnv.resolveAuthoritativeGatewayPort(req.gatewayPort) ?? req.gatewayPort
-        const base = {
+        const base: IssueTurnTokenInput = {
           sessionKey: req.sessionKey, mode: req.mode, turnEpoch: scope.turnEpoch,
           turnId: scope.turnId, workspaceCwd: req.workspaceCwd,
-          systemHelpContextFile: req.systemHelpContextFile, gatewayPort: effectiveGatewayPort,
+          systemHelpContextFile: req.systemHelpContextFile, gatewayPort: req.gatewayPort, gatewayPortMode: 'hint',
         }
         const hook = this.issueTurnHookToken(base)
         let mcp: ReturnType<GatewayToolBrokerRuntime['issueTurnMcpToken']> | null = null
         if (req.mode !== 'hermetic_no_tools') {
           try { mcp = this.issueTurnMcpToken(base) } catch (err) { hook.revoke(); throw err }
         }
-        const renew = () => this.renewActiveTurnToken(hook.claims.tokenId) !== null
+        const effectiveGatewayPort = this.turnRuntimeEnv.getBoundGatewayPort(hook.claims.tokenId) ?? req.gatewayPort
+        const renew = () =>
+          this.renewActiveTurnToken(hook.claims.tokenId) !== null &&
+          (!mcp || this.turnRuntimeEnv.verifyBoundRuntimeActive(mcp.claims.tokenId).ok)
         const stopKeepalive = this.turnKeepalives.start(req.sessionKey, scope.turnId, renew)
         return {
           brokerUrl: `http://127.0.0.1:${effectiveGatewayPort}`, hookToken: hook.token,
@@ -266,8 +278,11 @@ export class GatewayToolBrokerRuntime {
     this.unregisterEfficiencyHook = registerEfficiencyBrokerHookProvider(
       async (req): Promise<EfficiencyBrokerHookBinding> => {
         const mode: ExecutionPolicyMode = req.hermeticNoTools ? 'hermetic_no_tools' : req.readOnly ? 'read_only' : 'normal'
-        const effectiveGatewayPort = this.turnRuntimeEnv.resolveAuthoritativeGatewayPort(req.gatewayPort) ?? req.gatewayPort
-        const issued = this.issueTurnHookToken({ sessionKey: req.sessionKey, mode, workspaceCwd: req.workspaceCwd, gatewayPort: effectiveGatewayPort })
+        const issued = this.issueTurnHookToken({
+          sessionKey: req.sessionKey, mode, workspaceCwd: req.workspaceCwd,
+          gatewayPort: req.gatewayPort, gatewayPortMode: 'hint',
+        })
+        const effectiveGatewayPort = this.turnRuntimeEnv.getBoundGatewayPort(issued.claims.tokenId) ?? req.gatewayPort
         let hookTokenFile = join(this.credDir, `${issued.claims.tokenId}.tok`)
         if (req.tokenFilePath) {
           const candidate = resolve(req.tokenFilePath)
@@ -388,7 +403,10 @@ export class GatewayToolBrokerRuntime {
     })
     try {
       this.turnRuntimeEnv.bindIssuedToken(issued.claims.tokenId, input.sessionKey, issued.claims.turnId, {
-        systemHelpContextFile: input.systemHelpContextFile, gatewayPort: input.gatewayPort,
+        systemHelpContextFile: input.systemHelpContextFile,
+        systemHelpAttempt: input.systemHelpAttempt,
+        gatewayPort: input.gatewayPort,
+        gatewayPortMode: input.gatewayPortMode,
       })
     } catch (err) { issued.revoke(); throw err }
     return { ...issued, lease }
@@ -398,7 +416,11 @@ export class GatewayToolBrokerRuntime {
     return this.turnTokens.verify(token, expectedKind, this.leaseManager)
   }
   renewActiveTurnToken(tokenId: string): number | null {
+    if (!this.turnRuntimeEnv.verifyBoundRuntimeActive(tokenId).ok) return null
     return this.turnTokens.renewActiveTurn(tokenId, this.leaseManager)
+  }
+  handleGatewayPortRebound(nextPort: number | undefined, generation?: number): void {
+    this.turnRuntimeEnv.handleGatewayPortRebound(nextPort, generation)
   }
   revokeTurnToken(tokenId: string): void {
     this.turnTokens.revokeToken(tokenId)
@@ -490,6 +512,10 @@ export class GatewayToolBrokerRuntime {
     const auth = this.verifyTurnContext(hookToken, 'hook')
     if (!auth.ok) {
       return { ok: false, response: { status: auth.status, body: { ok: false, decision: 'deny', code: auth.code, reason: auth.message } } }
+    }
+    const boundActive = this.turnRuntimeEnv.verifyBoundRuntimeActive(auth.claims.tokenId)
+    if (!boundActive.ok) {
+      return { ok: false, response: denyHookResponse(boundActive.errorCode, boundActive.errorMessage) }
     }
     if (signal?.aborted) {
       return { ok: false, response: denyHookResponse('HOOK_EVALUATION_CANCELLED', String(signal.reason || 'session_stopped')) }
@@ -598,6 +624,10 @@ export class GatewayToolBrokerRuntime {
       return { status: auth.status, body: { ok: false, errorCode: auth.code, errorMessage: auth.message } }
     }
     const { claims, lease } = auth
+    const boundActive = this.turnRuntimeEnv.verifyBoundRuntimeActive(claims.tokenId)
+    if (!boundActive.ok) {
+      return { status: 403, body: { ok: false, errorCode: boundActive.errorCode, errorMessage: boundActive.errorMessage } }
+    }
     const args = isPlainRecord(input.arguments) ? input.arguments : {}
     const modeDenied = this.checkMcpModeAccess(claims.sessionKey, claims.mode, input.toolName, args)
     if (modeDenied) return modeDenied
@@ -610,38 +640,56 @@ export class GatewayToolBrokerRuntime {
     const cap = this.capabilityAuthority.issueToken({ callId, toolName: input.toolName, sessionKey: claims.sessionKey, leaseId: lease.leaseId, brainGen: lease.brainGen })
     const effectiveTimeoutMs = computeMcpEffectiveTimeout(input.toolName, args, input.timeoutMs)
     const turnWorkspaceCwd = claims.workspaceCwd ?? this.sessionLeases.getWorkspaceCwd(claims.sessionKey)
-    const releaseCallCwd = turnWorkspaceCwd
-      ? this.activeCallWorkspaceCwd.acquire(lease.leaseId, callId, turnWorkspaceCwd)
-      : () => {}
-    const releaseCallEnv = this.turnRuntimeEnv.bindActiveCallForToken(lease.leaseId, callId, claims.tokenId)
 
     let result: ToolBrokerResultEnvelope
     try {
-      result = await this.server.invoke({
-        schemaVersion: 1,
-        leaseId: lease.leaseId,
-        turnId,
-        callId,
-        idempotencyKey,
-        canonicalName: input.toolName,
-        arguments: args,
-        argsSha256,
-        attestation: {
-          kind: 'gateway_signed_grant',
+      result = await this.server.invoke(
+        {
+          schemaVersion: 1,
+          leaseId: lease.leaseId,
+          turnId,
+          callId,
+          idempotencyKey,
+          canonicalName: input.toolName,
+          arguments: args,
           argsSha256,
-          observedAt: new Date(this.clock()).toISOString(),
-          grantId: claims.tokenId,
+          attestation: {
+            kind: 'gateway_signed_grant',
+            argsSha256,
+            observedAt: new Date(this.clock()).toISOString(),
+            grantId: claims.tokenId,
+          },
+          ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
+          fencingToken: lease.fencingToken,
+          brainGen: lease.brainGen,
+          sessionKey: claims.sessionKey,
+          capabilityToken: cap.token,
+          ...(input.mainModel ? { mainModel: input.mainModel } : {}),
         },
-        ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
-        fencingToken: lease.fencingToken,
-        brainGen: lease.brainGen,
-        sessionKey: claims.sessionKey,
-        capabilityToken: cap.token,
-        ...(input.mainModel ? { mainModel: input.mainModel } : {}),
-      })
-    } finally {
-      releaseCallCwd()
-      releaseCallEnv()
+        {
+          onInFlightReserved: () => {
+            const releaseCallCwd = turnWorkspaceCwd
+              ? this.activeCallWorkspaceCwd.acquire(lease.leaseId, callId, turnWorkspaceCwd)
+              : () => {}
+            let releaseCallEnv: () => void
+            try {
+              releaseCallEnv = this.turnRuntimeEnv.bindActiveCallForToken(lease.leaseId, callId, claims.tokenId)
+            } catch (err) {
+              releaseCallCwd()
+              throw err
+            }
+            return () => {
+              releaseCallCwd()
+              releaseCallEnv()
+            }
+          },
+        },
+      )
+    } catch (err) {
+      if (err instanceof ToolBrokerPolicyError) {
+        return { status: 403, body: { ok: false, errorCode: err.code, errorMessage: err.message } }
+      }
+      throw err
     }
 
     const preview = await this.recordMcpSpillPreview(result, claims.sessionKey, lease.leaseId)
@@ -683,6 +731,8 @@ export class GatewayToolBrokerRuntime {
       this.leaseManager,
     )
     if (!active.ok) return { ok: false, errorCode: active.code, errorMessage: active.message }
+    const boundActive = this.turnRuntimeEnv.verifyBoundRuntimeActive(grantId)
+    if (!boundActive.ok) return boundActive
     const modeDenied = this.checkMcpModeAccess(
       input.sessionKey,
       active.mode,

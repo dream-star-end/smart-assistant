@@ -29,40 +29,68 @@ export const EPHEMERAL_IDLE_TTL_MS = 10 * 60_000
 export const EPHEMERAL_MAX_LIFETIME_MS = 30 * 60_000
 const MAX_BASH_OUTPUT_BYTES = 1024 * 1024
 const KILL_GRACE_MS = 1500
+const SHELL_SENSITIVE_ENV_KEYS: readonly string[] = [
+  'BASH_ENV',
+  'ENV',
+  'OPENCLAUDE_GATEWAY_TOKEN',
+  'OPENCLAUDE_GATEWAY_TOKEN_FILE',
+  'OPENCLAUDE_V3_CONTAINER_TOKEN',
+  'OPENCLAUDE_V3_CONTAINER_TOKEN_FILE',
+  'OPENCLAUDE_DELEGATE_TOKEN',
+  'OPENCLAUDE_DELEGATE_CONTEXT_FILE',
+  'OPENCLAUDE_TOOL_BROKER_URL',
+  'OPENCLAUDE_TOOL_BROKER_HOOK_TOKEN',
+  'OPENCLAUDE_TOOL_BROKER_HOOK_TOKEN_FILE',
+  'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN',
+  'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE',
+  'OC_TOOL_BROKER_SECRET',
+  'OC_TOOL_BROKER_HOOK_TOKEN',
+  'OC_TOOL_BROKER_MCP_TOKEN',
+]
+const SHELL_STRIPPED_ENV_KEYS: ReadonlySet<string> = new Set([
+  ...SHELL_SENSITIVE_ENV_KEYS,
+  '__OC_BROKER_INIT_PATH',
+])
 const LOGIN_SHELL_PATH_RESTORE_SCRIPT = [
+  'unset BASH_ENV ENV;',
   '__oc_p="${__OC_BROKER_INIT_PATH:-}"; unset __OC_BROKER_INIT_PATH;',
+  'if [ -r /etc/profile ]; then . /etc/profile >/dev/null 2>&1 || true; fi;',
   'if [ -n "$__oc_p" ]; then',
   '  set -f; __oc_merged=""; __oc_ifs="$IFS"; IFS=":"; __oc_all="${__oc_p}:${PATH:-}";',
   '  for __oc_d in $__oc_all; do',
   '    [ -n "$__oc_d" ] || continue;',
   '    case ":${__oc_merged}:" in *":${__oc_d}:"*) ;; *) __oc_merged="${__oc_merged:+${__oc_merged}:}${__oc_d}" ;; esac;',
   '  done;',
-  '  IFS="$__oc_ifs"; unset __oc_ifs __oc_d __oc_all;',
+  '  IFS="$__oc_ifs"; set +f; unset __oc_ifs __oc_d __oc_all;',
   '  [ -n "$__oc_merged" ] && export PATH="$__oc_merged";',
   '  unset __oc_merged;',
   'fi;',
-  'unset __oc_p;',
-  'exec /bin/bash -c "$1" /bin/bash',
+  `unset __oc_p ${SHELL_SENSITIVE_ENV_KEYS.join(' ')};`,
+  'exec /bin/bash --noprofile --norc -c "$1" /bin/bash',
 ].join(' ')
 
 /**
- * OCV5-974: Debian `/etc/profile` unconditionally resets `PATH` on `/bin/bash -lc`,
- * wiping caller-injected dirs (selfhost `host-bin`, `/run/oc/platform/current/bin`).
- * Keep login-shell profile loading, merge caller `PATH` entries ahead of `/etc/profile`
- * entries without leaking helper env vars, and `exec /bin/bash -c "$1" /bin/bash` so
- * PID/PGID, line numbers, heredocs, exit codes, and nested `bash -c` / `sh -c` stay intact.
+ * OCV5-974 + PR-1 B5: Harden shell startup by stripping `BASH_ENV`/`ENV` and sensitive
+ * `OPENCLAUDE_*` token keys, using `/bin/bash --noprofile --norc -c` so user-writable
+ * `$HOME/.profile` / `$HOME/.bash_profile` / `$HOME/.bash_login` / `$HOME/.bashrc` are
+ * NEVER executed. Safely source only `/etc/profile`, merge caller authoritative `PATH`
+ * entries ahead of `/etc/profile` entries without leaking helper env vars, scrub any
+ * sensitive token vars before exec, and `exec /bin/bash --noprofile --norc -c "$1" /bin/bash`
+ * so PID/PGID, line numbers, heredocs, exit codes, and nested `bash -c` / `sh -c` stay intact.
  */
 export function buildBrokerLoginShellSpec(
   command: string,
   scrubbedEnv: Record<string, string>,
 ): { readonly argv: readonly string[]; readonly env: Record<string, string> } {
-  const initPath = scrubbedEnv.PATH?.trim()
-  if (!initPath) {
-    return { argv: ['/bin/bash', '-lc', command], env: scrubbedEnv }
+  const sanitizedEnv: Record<string, string> = {}
+  for (const [key, value] of Object.entries(scrubbedEnv)) {
+    if (SHELL_STRIPPED_ENV_KEYS.has(key)) continue
+    sanitizedEnv[key] = value
   }
+  const initPath = sanitizedEnv.PATH?.trim()
   return {
-    argv: ['/bin/bash', '-lc', LOGIN_SHELL_PATH_RESTORE_SCRIPT, '/bin/bash', command],
-    env: { ...scrubbedEnv, __OC_BROKER_INIT_PATH: initPath },
+    argv: ['/bin/bash', '--noprofile', '--norc', '-c', LOGIN_SHELL_PATH_RESTORE_SCRIPT, '/bin/bash', command],
+    env: initPath ? { ...sanitizedEnv, __OC_BROKER_INIT_PATH: initPath } : sanitizedEnv,
   }
 }
 

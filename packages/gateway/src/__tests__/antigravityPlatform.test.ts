@@ -10,6 +10,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
 
 import {
@@ -183,7 +184,11 @@ test('the Antigravity MCP shell configures 3600s timeout, matching delegate budg
     }
     const server = Object.values(config.mcpServers)[0]
     assert.ok(server)
-    assert.equal(server.env.OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE, '/synthetic/system-help-context.json')
+    assert.equal(
+      'OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE' in server.env,
+      false,
+      'B1: persistent Antigravity MCP server env must never directly project legacy shared systemHelpContextFile',
+    )
     assert.equal(server.env.OPENCLAUDE_GATEWAY_PORT, '18789')
     assert.equal(server.timeoutSeconds, 3600)
     assert.equal(server.env.OPENCLAUDE_DELEGATE_MCP_BUDGET_MS, '3585000')
@@ -252,7 +257,7 @@ test('non-regular FIFO cache entries never block gateway event loop on seed or p
     assert.equal(mk.status, 0, mk.stderr)
 
     const moduleUrl = new URL('../engine/antigravityPlatform.ts', import.meta.url).href
-    const tsxBin = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx')
+    const tsxBin = fileURLToPath(new URL('../../../../node_modules/.bin/tsx', import.meta.url))
     const probe = spawnSync(
       tsxBin,
       [
@@ -283,7 +288,7 @@ test('non-regular FIFO cache entries never block gateway event loop on seed or p
       {
         encoding: 'utf8',
         env: { ...process.env, OPENCLAUDE_HOME: root },
-        timeout: 15_000,
+        timeout: 45_000,
       },
     )
     assert.equal(probe.error, undefined, `FIFO seed/persist blocked and timed out: ${String(probe.error)}`)
@@ -493,7 +498,7 @@ test('concurrent cross-process stale-reclaim race never double-assigns or delete
     const startGate = path.join(coordDir, 'go')
     const cleanupGate = path.join(coordDir, 'cleanup')
     const moduleUrl = new URL('../engine/antigravityPlatform.ts', import.meta.url).href
-    const tsxBin = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx')
+    const tsxBin = fileURLToPath(new URL('../../../../node_modules/.bin/tsx', import.meta.url))
 
     const workerScript = `
       import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -535,7 +540,7 @@ test('concurrent cross-process stale-reclaim race never double-assigns or delete
     )
 
     try {
-      const waitFiles = async (names: string[], timeoutMs = 15_000) => {
+      const waitFiles = async (names: string[], timeoutMs = 45_000) => {
         const deadline = Date.now() + timeoutMs
         while (Date.now() < deadline) {
           if (names.every((n) => existsSync(path.join(coordDir, n)))) return

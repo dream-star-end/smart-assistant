@@ -13,7 +13,7 @@ import { access, lstat, mkdir, readdir, readFile, readlink, rename, symlink, unl
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { JobLifecycleClass } from '@openclaude/protocol'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
-import type { RegisteredToolDefinition, ToolExecutionContext } from './execEnv/index.js'
+import { ToolBrokerPolicyError, type RegisteredToolDefinition, type ToolExecutionContext } from './execEnv/index.js'
 import { killJobGroup, type BrokerBashJobManager } from './toolBrokerBashJobs.js'
 
 const MAX_LOCAL_TOOL_OUTPUT_BYTES = 1024 * 1024
@@ -30,19 +30,72 @@ const VALID_LIFECYCLE_CLASSES: ReadonlySet<string> = new Set([
   'managed_job',
   'daemon_service',
 ])
-const SENSITIVE_BROKER_TOOL_ENV_KEYS: ReadonlySet<string> = new Set([
+/**
+ * PR-1 B5: Positive allowlist of environment variables permitted in broker-executed tool shells.
+ * Any unlisted key in `baseToolEnv` is dropped fail-closed (never inherited by child processes).
+ */
+export const ALLOWED_BROKER_TOOL_ENV_KEYS: ReadonlySet<string> = new Set([
+  'HOME',
+  'OPENCLAUDE_HOME',
+  'OC_MEMORY_POLICY_HOME',
+  'OC_MANAGED_AGENT_RUNTIME',
+  'PATH',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'TZ',
+  'TMPDIR',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'OPENCLAUDE_BASELINE_SKILLS_DIR',
+  'OPENCLAUDE_SESSION_KEY',
+  'OC_SESSION_KEY',
+  'OPENCLAUDE_AGENT_ID',
+  'OC_AGENT_ID',
+  'OPENCLAUDE_GATEWAY_PORT',
   'OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE',
-  'OPENCLAUDE_GATEWAY_TOKEN',
-  'OPENCLAUDE_GATEWAY_TOKEN_FILE',
-  'OPENCLAUDE_V3_CONTAINER_TOKEN',
-  'OPENCLAUDE_V3_CONTAINER_TOKEN_FILE',
-  'OPENCLAUDE_DELEGATE_TOKEN',
-  'OPENCLAUDE_DELEGATE_CONTEXT_FILE',
+  'OPENCLAUDE_PROJECT_ID',
+  'OC_READ_ONLY_TURN',
+  'OPENCLAUDE_ADVISOR_READ_ONLY',
+  'NO_COLOR',
+  'FORCE_COLOR',
+  'CI',
+  'NODE_ENV',
 ])
+
+const AUTHORITATIVE_ONLY_BROKER_ENV_KEYS: ReadonlySet<string> = new Set([
+  'OPENCLAUDE_SESSION_KEY',
+  'OC_SESSION_KEY',
+  'OPENCLAUDE_AGENT_ID',
+  'OC_AGENT_ID',
+  'OPENCLAUDE_GATEWAY_PORT',
+  'OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE',
+])
+
+export interface BoundSystemHelpAttempt {
+  readonly attemptFile: string
+  readonly nonce: string
+  readonly isActive: () => boolean
+}
+
+export interface GatewayPortAuthority {
+  readonly ready: boolean
+  readonly port?: number
+  readonly generation: number
+}
 
 export interface TurnBrokerRuntimeEnv {
   readonly systemHelpContextFile?: string
+  readonly systemHelpAttempt?: BoundSystemHelpAttempt
   readonly gatewayPort?: number
+  readonly gatewayPortMode?: 'hint' | 'authoritative'
 }
 
 export function normalizeValidGatewayPort(raw: unknown): number | undefined {
@@ -63,17 +116,6 @@ export function normalizeSafeAbsolutePath(raw: unknown): string | undefined {
   const trimmed = raw.trim()
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || !isAbsolute(trimmed)) return undefined
   return trimmed
-}
-
-function normalizeTurnBrokerRuntimeEnv(raw?: TurnBrokerRuntimeEnv): TurnBrokerRuntimeEnv | undefined {
-  if (!raw) return undefined
-  const systemHelpContextFile = normalizeSafeAbsolutePath(raw.systemHelpContextFile)
-  const gatewayPort = normalizeValidGatewayPort(raw.gatewayPort)
-  if (systemHelpContextFile === undefined && gatewayPort === undefined) return undefined
-  return Object.freeze({
-    ...(systemHelpContextFile !== undefined ? { systemHelpContextFile } : {}),
-    ...(gatewayPort !== undefined ? { gatewayPort } : {}),
-  })
 }
 
 const EMPTY_TURN_RUNTIME_ENV: TurnBrokerRuntimeEnv = Object.freeze({})
@@ -100,27 +142,66 @@ export class CallScopedOwnerMap<T> {
     return this.entries.get(CallScopedOwnerMap.makeKey(leaseId, callId))?.value
   }
 
+  *values(): IterableIterator<T> {
+    for (const entry of this.entries.values()) yield entry.value
+  }
+
   clear(): void {
     this.entries.clear()
   }
 }
 
+interface BoundTurnRuntimeRecord {
+  readonly systemHelpContextFile?: string
+  readonly systemHelpAttempt?: BoundSystemHelpAttempt
+  readonly gatewayPort?: number
+  readonly gatewayPortGeneration: number
+  readonly boundToLiveAuthority: boolean
+  invalidatedReason?: { readonly code: string; readonly message: string }
+}
+
+interface PortAuthoritySnapshot {
+  readonly configured: boolean
+  readonly ready: boolean
+  readonly port?: number
+  readonly generation: number
+}
+
+interface PortReboundOverride {
+  readonly port: number | undefined
+  readonly generation: number
+  readonly resolverGenAtRebound?: number
+  readonly livePortAtRebound?: number
+}
+
+export type BoundRuntimeVerificationResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly errorCode: string; readonly errorMessage: string }
+
 export class TurnRuntimeEnvRegistry {
-  private readonly byTokenId = new Map<string, TurnBrokerRuntimeEnv>()
-  private readonly byCallKey = new CallScopedOwnerMap<TurnBrokerRuntimeEnv>()
+  private readonly byTokenId = new Map<string, BoundTurnRuntimeRecord>()
+  private readonly byCallKey = new CallScopedOwnerMap<BoundTurnRuntimeRecord>()
   private readonly tokenTurnKey = new Map<string, string>()
   private readonly liveGatewayPortResolver?: () => number | undefined
+  private readonly gatewayPortAuthorityResolver?: () => GatewayPortAuthority
   private readonly staticGatewayPort?: number
   private readonly systemHelpContextFileResolver?: (sessionKey: string) => string | undefined
+  private readonly systemHelpAttemptResolver?: (sessionKey: string) => BoundSystemHelpAttempt | undefined
+  private portGeneration = 0
+  private reboundOverride?: PortReboundOverride
 
   constructor(opts?: {
     readonly gatewayPort?: number
     readonly resolveGatewayPort?: () => number | undefined
+    readonly resolveGatewayPortAuthority?: () => GatewayPortAuthority
     readonly resolveSystemHelpContextFile?: (sessionKey: string) => string | undefined
+    readonly resolveSystemHelpAttempt?: (sessionKey: string) => BoundSystemHelpAttempt | undefined
   }) {
     this.staticGatewayPort = normalizeValidGatewayPort(opts?.gatewayPort)
     this.liveGatewayPortResolver = opts?.resolveGatewayPort
+    this.gatewayPortAuthorityResolver = opts?.resolveGatewayPortAuthority
     this.systemHelpContextFileResolver = opts?.resolveSystemHelpContextFile
+    this.systemHelpAttemptResolver = opts?.resolveSystemHelpAttempt
   }
 
   private static makeTurnKey(sessionKey: string, turnId: string): string {
@@ -137,42 +218,246 @@ export class TurnRuntimeEnvRegistry {
     }
   }
 
-  private safeResolveLiveSystemHelpContextFile(sessionKey: string): string | undefined {
-    if (!this.systemHelpContextFileResolver) return undefined
+  private safeReadAuthorityResolver(): { readonly ready: boolean; readonly port?: number; readonly generation: number } | undefined {
+    if (!this.gatewayPortAuthorityResolver) return undefined
     try {
-      return normalizeSafeAbsolutePath(this.systemHelpContextFileResolver(sessionKey))
+      const auth = this.gatewayPortAuthorityResolver()
+      const port = normalizeValidGatewayPort(auth?.port)
+      const generation =
+        typeof auth?.generation === 'number' && Number.isSafeInteger(auth.generation) && auth.generation >= 0
+          ? auth.generation
+          : this.portGeneration
+      return { ready: auth?.ready === true && port !== undefined, port, generation }
     } catch (err) {
       void err
-      return undefined
+      return { ready: false, port: undefined, generation: this.portGeneration }
+    }
+  }
+
+  private readCurrentPortAuthority(): PortAuthoritySnapshot {
+    if (this.gatewayPortAuthorityResolver) {
+      const auth = this.safeReadAuthorityResolver() ?? { ready: false, port: undefined, generation: this.portGeneration }
+      if (this.reboundOverride && this.reboundOverride.resolverGenAtRebound === auth.generation) {
+        return {
+          configured: true,
+          ready: this.reboundOverride.port !== undefined,
+          port: this.reboundOverride.port,
+          generation: this.reboundOverride.generation,
+        }
+      }
+      return { configured: true, ready: auth.ready, port: auth.port, generation: auth.generation }
+    }
+    if (this.liveGatewayPortResolver) {
+      const live = this.safeResolveLiveGatewayPort()
+      if (this.reboundOverride && this.reboundOverride.livePortAtRebound === live) {
+        return {
+          configured: true,
+          ready: this.reboundOverride.port !== undefined,
+          port: this.reboundOverride.port,
+          generation: this.reboundOverride.generation,
+        }
+      }
+      return { configured: true, ready: live !== undefined, port: live, generation: this.portGeneration }
+    }
+    if (this.reboundOverride) {
+      return {
+        configured: true,
+        ready: this.reboundOverride.port !== undefined,
+        port: this.reboundOverride.port,
+        generation: this.reboundOverride.generation,
+      }
+    }
+    return {
+      configured: false,
+      ready: this.staticGatewayPort !== undefined,
+      port: this.staticGatewayPort,
+      generation: this.portGeneration,
     }
   }
 
   resolveGatewayPort(): number | undefined {
-    return this.safeResolveLiveGatewayPort() ?? this.staticGatewayPort
+    const authority = this.readCurrentPortAuthority()
+    if (authority.configured) return authority.ready ? authority.port : undefined
+    return authority.port ?? this.staticGatewayPort
   }
 
   resolveAuthoritativeGatewayPort(fallbackPort?: number): number | undefined {
-    const live = this.safeResolveLiveGatewayPort()
-    if (live !== undefined) return live
-    return normalizeValidGatewayPort(fallbackPort) ?? this.staticGatewayPort
+    const authority = this.readCurrentPortAuthority()
+    if (authority.configured) return authority.ready ? authority.port : undefined
+    return normalizeValidGatewayPort(fallbackPort) ?? authority.port ?? this.staticGatewayPort
   }
 
-  bindIssuedToken(tokenId: string, sessionKey: string, turnId: string, input: TurnBrokerRuntimeEnv): void {
+  private resolveAttemptAtIssuance(
+    sessionKey: string,
+    input: TurnBrokerRuntimeEnv,
+  ): { readonly systemHelpAttempt?: BoundSystemHelpAttempt; readonly systemHelpContextFile?: string } {
+    const candidate = input.systemHelpAttempt ?? this.systemHelpAttemptResolver?.(sessionKey)
+    if (candidate !== undefined) {
+      const attemptFile = normalizeSafeAbsolutePath(candidate.attemptFile)
+      if (attemptFile === undefined) return {}
+      const frozenAttempt: BoundSystemHelpAttempt = Object.freeze({
+        attemptFile,
+        nonce: candidate.nonce,
+        isActive: candidate.isActive,
+      })
+      return { systemHelpAttempt: frozenAttempt, systemHelpContextFile: attemptFile }
+    }
+    if (this.systemHelpAttemptResolver) return {}
     const rawHelpFile = this.systemHelpContextFileResolver
       ? this.systemHelpContextFileResolver(sessionKey)
       : input.systemHelpContextFile
-    const livePort = this.liveGatewayPortResolver
-      ? normalizeValidGatewayPort(this.liveGatewayPortResolver())
-      : undefined
-    const rawPort = livePort ?? normalizeValidGatewayPort(input.gatewayPort) ?? this.staticGatewayPort
-    const normalized =
-      normalizeTurnBrokerRuntimeEnv({
-        systemHelpContextFile: rawHelpFile,
-        gatewayPort: rawPort,
-      }) ?? EMPTY_TURN_RUNTIME_ENV
+    const normalized = normalizeSafeAbsolutePath(rawHelpFile)
+    return normalized !== undefined ? { systemHelpContextFile: normalized } : {}
+  }
+
+  private resolvePortAtIssuance(
+    input: TurnBrokerRuntimeEnv,
+    hasSystemHelpProjection: boolean,
+  ): { readonly gatewayPort?: number; readonly gatewayPortGeneration: number; readonly boundToLiveAuthority: boolean } {
+    const authority = this.readCurrentPortAuthority()
+    const portMode = input.gatewayPortMode ?? 'hint'
+    const requestedPort = normalizeValidGatewayPort(input.gatewayPort)
+
+    if (hasSystemHelpProjection && authority.configured && !authority.ready) {
+      throw new ToolBrokerPolicyError(
+        'TOOL_BROKER_GATEWAY_PORT_NOT_READY',
+        'Gateway listening port is not ready; refusing System Help projection issuance',
+      )
+    }
+    if (
+      portMode === 'authoritative' &&
+      requestedPort !== undefined &&
+      authority.ready &&
+      authority.port !== undefined &&
+      requestedPort !== authority.port
+    ) {
+      throw new ToolBrokerPolicyError(
+        'TOOL_BROKER_GATEWAY_PORT_CONFLICT',
+        `Authoritative gatewayPort (${requestedPort}) conflicts with live listening port (${authority.port})`,
+      )
+    }
+
+    const liveAuthoritativePort = authority.configured && authority.ready ? authority.port : undefined
+    const gatewayPort = liveAuthoritativePort ?? requestedPort ?? this.staticGatewayPort
+    return {
+      gatewayPort,
+      gatewayPortGeneration: authority.generation,
+      boundToLiveAuthority: liveAuthoritativePort !== undefined,
+    }
+  }
+
+  bindIssuedToken(tokenId: string, sessionKey: string, turnId: string, input: TurnBrokerRuntimeEnv): void {
+    const attemptInfo = this.resolveAttemptAtIssuance(sessionKey, input)
+    const hasSystemHelp =
+      attemptInfo.systemHelpAttempt !== undefined || attemptInfo.systemHelpContextFile !== undefined
+    const portInfo = this.resolvePortAtIssuance(input, hasSystemHelp)
+    const record: BoundTurnRuntimeRecord = {
+      ...(attemptInfo.systemHelpContextFile !== undefined
+        ? { systemHelpContextFile: attemptInfo.systemHelpContextFile }
+        : {}),
+      ...(attemptInfo.systemHelpAttempt !== undefined ? { systemHelpAttempt: attemptInfo.systemHelpAttempt } : {}),
+      ...(portInfo.gatewayPort !== undefined ? { gatewayPort: portInfo.gatewayPort } : {}),
+      gatewayPortGeneration: portInfo.gatewayPortGeneration,
+      boundToLiveAuthority: portInfo.boundToLiveAuthority,
+    }
     const turnKey = TurnRuntimeEnvRegistry.makeTurnKey(sessionKey, turnId)
-    this.byTokenId.set(tokenId, normalized)
+    this.byTokenId.set(tokenId, record)
     this.tokenTurnKey.set(tokenId, turnKey)
+  }
+
+  getBoundGatewayPort(tokenId: string): number | undefined {
+    const rec = this.byTokenId.get(tokenId)
+    if (!rec || rec.invalidatedReason) return undefined
+    return rec.gatewayPort
+  }
+
+  handleGatewayPortRebound(nextPort: number | undefined, generation?: number): void {
+    const normalizedNextPort = normalizeValidGatewayPort(nextPort)
+    const rawAuth = this.safeReadAuthorityResolver()
+    const rawLive = this.liveGatewayPortResolver ? this.safeResolveLiveGatewayPort() : undefined
+    const baseGen = Math.max(this.portGeneration, rawAuth?.generation ?? 0)
+    const nextGen =
+      typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0
+        ? generation
+        : baseGen + 1
+    this.portGeneration = Math.max(this.portGeneration, nextGen)
+    this.reboundOverride = {
+      port: normalizedNextPort,
+      generation: nextGen,
+      resolverGenAtRebound: rawAuth?.generation,
+      livePortAtRebound: rawLive,
+    }
+    const invalidateIfStale = (rec: BoundTurnRuntimeRecord): void => {
+      if (
+        rec.gatewayPort === undefined &&
+        rec.systemHelpContextFile === undefined &&
+        rec.systemHelpAttempt === undefined &&
+        !rec.boundToLiveAuthority
+      ) {
+        return
+      }
+      if (rec.gatewayPortGeneration !== nextGen || rec.gatewayPort !== normalizedNextPort) {
+        rec.invalidatedReason = {
+          code: 'TOOL_BROKER_GATEWAY_PORT_REBOUND',
+          message: `Gateway listening port rebound from ${rec.gatewayPort ?? 'unset'} (gen ${rec.gatewayPortGeneration}) to ${normalizedNextPort ?? 'unset'} (gen ${nextGen})`,
+        }
+      }
+    }
+    for (const rec of this.byTokenId.values()) invalidateIfStale(rec)
+    for (const rec of this.byCallKey.values()) invalidateIfStale(rec)
+  }
+
+  private verifyRecordActive(rec: BoundTurnRuntimeRecord): BoundRuntimeVerificationResult {
+    if (rec.invalidatedReason) {
+      return {
+        ok: false,
+        errorCode: rec.invalidatedReason.code,
+        errorMessage: rec.invalidatedReason.message,
+      }
+    }
+    if (rec.systemHelpAttempt) {
+      let active = false
+      try {
+        active = rec.systemHelpAttempt.isActive() === true
+      } catch (err) {
+        void err
+        active = false
+      }
+      if (!active) {
+        return {
+          ok: false,
+          errorCode: 'TOOL_BROKER_ATTEMPT_INACTIVE',
+          errorMessage: `Bound System Help attempt (${rec.systemHelpAttempt.nonce}) is no longer active`,
+        }
+      }
+    }
+    if (rec.boundToLiveAuthority) {
+      const current = this.readCurrentPortAuthority()
+      if (
+        !current.ready ||
+        current.generation !== rec.gatewayPortGeneration ||
+        (rec.gatewayPort !== undefined && current.port !== rec.gatewayPort)
+      ) {
+        return {
+          ok: false,
+          errorCode: 'TOOL_BROKER_GATEWAY_PORT_REBOUND',
+          errorMessage: `Gateway listening port changed from ${rec.gatewayPort ?? 'unset'} (gen ${rec.gatewayPortGeneration}) to ${current.port ?? 'unset'} (gen ${current.generation})`,
+        }
+      }
+    }
+    return { ok: true }
+  }
+
+  verifyBoundRuntimeActive(tokenId: string): BoundRuntimeVerificationResult {
+    const rec = this.byTokenId.get(tokenId)
+    if (!rec) {
+      return {
+        ok: false,
+        errorCode: 'TOOL_BROKER_TURN_TOKEN_REVOKED',
+        errorMessage: 'Turn runtime binding not found or revoked',
+      }
+    }
+    return this.verifyRecordActive(rec)
   }
 
   bindActiveCallForToken(leaseId: string, callId: string, tokenId: string): () => void {
@@ -186,10 +471,12 @@ export class TurnRuntimeEnvRegistry {
   ): TurnBrokerRuntimeEnv | undefined {
     const bound = this.byCallKey.get(ctx.leaseId, ctx.callId)
     if (!bound) return undefined
-    const effectivePort = this.resolveAuthoritativeGatewayPort(bound.gatewayPort)
-    const effectiveHelpFile = this.systemHelpContextFileResolver
-      ? this.safeResolveLiveSystemHelpContextFile(ctx.sessionKey)
-      : bound.systemHelpContextFile
+    const verified = this.verifyRecordActive(bound)
+    if (!verified.ok) {
+      throw new ToolBrokerPolicyError(verified.errorCode, verified.errorMessage)
+    }
+    const effectivePort = bound.gatewayPort
+    const effectiveHelpFile = bound.systemHelpContextFile
     if (effectiveHelpFile === undefined && effectivePort === undefined) return EMPTY_TURN_RUNTIME_ENV
     return Object.freeze({
       ...(effectiveHelpFile !== undefined ? { systemHelpContextFile: effectiveHelpFile } : {}),
@@ -242,7 +529,11 @@ export class TurnRuntimeEnvRegistry {
   }
 
   get activeBindingCount(): number {
-    return this.byTokenId.size
+    let count = 0
+    for (const rec of this.byTokenId.values()) {
+      if (!rec.invalidatedReason) count += 1
+    }
+    return count
   }
 }
 
@@ -270,27 +561,31 @@ export function buildScrubbedSessionToolEnv(
 ): Record<string, string> {
   const trimmedSession = sessionKey.trim()
   const parsedAgentId = SESSION_AGENT_ID_RE.exec(trimmedSession)?.[1]?.trim()
-  const rawScrubbed = scrubToolBrokerEnv({
-    ...baseToolEnv,
-    ...(trimmedSession
-      ? {
-          OPENCLAUDE_SESSION_KEY: trimmedSession,
-          OC_SESSION_KEY: trimmedSession,
-        }
-      : {}),
-    ...(parsedAgentId
-      ? {
-          OPENCLAUDE_AGENT_ID: parsedAgentId,
-          OC_AGENT_ID: parsedAgentId,
-        }
-      : {}),
-  })
-  // Never inherit ambient per-turn context files or high-privilege gateway/container/delegate secrets from baseToolEnv.
+  if (
+    !trimmedSession ||
+    !parsedAgentId ||
+    CONTROL_CHAR_RE.test(trimmedSession) ||
+    CONTROL_CHAR_RE.test(parsedAgentId)
+  ) {
+    throw new ToolBrokerPolicyError(
+      'TOOL_BROKER_IDENTITY_UNRESOLVABLE',
+      `Cannot resolve authoritative agent identity from sessionKey "${trimmedSession}"`,
+    )
+  }
+  const rawScrubbed = scrubToolBrokerEnv(baseToolEnv)
+  // PR-1 B5: Positive allowlist only — never inherit unlisted keys, ambient per-turn context files,
+  // spoofed identity keys, or high-privilege gateway/container/delegate secrets from baseToolEnv.
   const scrubbed: Record<string, string> = {}
   for (const [key, value] of Object.entries(rawScrubbed)) {
-    if (key === 'OPENCLAUDE_GATEWAY_PORT' || SENSITIVE_BROKER_TOOL_ENV_KEYS.has(key)) continue
+    if (!ALLOWED_BROKER_TOOL_ENV_KEYS.has(key) || AUTHORITATIVE_ONLY_BROKER_ENV_KEYS.has(key)) {
+      continue
+    }
     scrubbed[key] = value
   }
+  scrubbed.OPENCLAUDE_SESSION_KEY = trimmedSession
+  scrubbed.OC_SESSION_KEY = trimmedSession
+  scrubbed.OPENCLAUDE_AGENT_ID = parsedAgentId
+  scrubbed.OC_AGENT_ID = parsedAgentId
   const effectivePort =
     normalizeValidGatewayPort(turnEnv?.gatewayPort) ??
     normalizeValidGatewayPort(rawScrubbed.OPENCLAUDE_GATEWAY_PORT)

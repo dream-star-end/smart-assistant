@@ -446,17 +446,25 @@ export class AntigravityPersistentProcess {
     turn.onPreOutputFallback(reason)
   }
 
+  private safeCleanupProjection(persistSummaryCache: boolean): void {
+    try {
+      cleanupAntigravityLaunch(this.projection, { persistSummaryCache })
+    } catch (err) {
+      void err /* idempotent teardown after projection_refresh_failed or process close */
+    }
+  }
+
   private cleanupIdleResources(): void {
     this.clearIdleTimer()
     this.routeProxy.close()
     livePersistentProcesses.delete(this)
     try {
       if (!this.closed && !this.proc.killed && this.proc.exitCode === null) {
-        try { this.proc.stdin.end() } catch { /* ignore */ }
+        try { this.proc.stdin.end() } catch (err) { void err /* ignore */ }
       }
-    } catch { /* ignore */ }
+    } catch (err) { void err /* ignore */ }
     if (this.closed) {
-      cleanupAntigravityLaunch(this.projection, { persistSummaryCache: this.lastCleanSuccess })
+      this.safeCleanupProjection(this.lastCleanSuccess)
     }
   }
 
@@ -470,14 +478,14 @@ export class AntigravityPersistentProcess {
     if (turn && turn.isReusedTurn && !turn.fallbackTriggered && !turn.ctx.sawOutput && !turn.ctx.terminal && !turn.ctx.interrupted && !turn.ctx.abandoned && !turn.ctx.sawResult) {
       this.triggerPreOutputFallback(turn, `unexpected_close:${String(code)}:${String(signal)}`)
       this.routeProxy.close()
-      cleanupAntigravityLaunch(this.projection, { persistSummaryCache: this.lastCleanSuccess })
+      this.safeCleanupProjection(this.lastCleanSuccess)
       this.resolveClose()
       return
     }
 
     if (!turn) {
       this.routeProxy.close()
-      cleanupAntigravityLaunch(this.projection, { persistSummaryCache: this.lastCleanSuccess })
+      this.safeCleanupProjection(this.lastCleanSuccess)
       this.resolveClose()
       return
     }
@@ -537,7 +545,7 @@ export class AntigravityPersistentProcess {
       const updated = updateAntigravityProjectionForTurn(this.projection, opts.platformInput)
       if (!updated) {
         this.detachFromPool('projection_refresh_failed')
-        void this.retireAndShutdown('projection_refresh_failed')
+        void this.retireAndShutdown('projection_refresh_failed').catch((err) => { void err })
         return { dispatched: false, reason: 'projection_refresh_failed' }
       }
     }
@@ -648,6 +656,7 @@ export class AntigravityPersistentProcess {
     this.detachFromPool(reason)
     if (this.closed) {
       this.routeProxy.close()
+      this.safeCleanupProjection(reason === 'projection_refresh_failed' ? false : this.lastCleanSuccess)
       return
     }
     const grace = Math.min(
@@ -656,8 +665,8 @@ export class AntigravityPersistentProcess {
     )
     try {
       this.proc.stdin.end()
-    } catch {
-      /* ignore */
+    } catch (err) {
+      void err /* ignore */
     }
     if (await waitForCloseWithin(this.closePromise, Math.min(grace, 500))) {
       return
@@ -683,9 +692,9 @@ export class AntigravityPersistentProcess {
     // Fail-safe detach if child never exited after SIGKILL.
     detachChildStdio(this.proc)
     this.routeProxy.close()
-    cleanupAntigravityLaunch(this.projection, { persistSummaryCache: this.lastCleanSuccess })
+    this.safeCleanupProjection(reason === 'projection_refresh_failed' ? false : this.lastCleanSuccess)
     livePersistentProcesses.delete(this)
-    try { this.proc.unref() } catch { /* ignore */ }
+    try { this.proc.unref() } catch (err) { void err /* ignore */ }
   }
 
   emergencyKillSync(): void {
@@ -693,15 +702,12 @@ export class AntigravityPersistentProcess {
     this.routeProxy.close()
     const pid = this.proc.pid
     if (!this.closed && pid && pid > 0) {
-      try { process.kill(-pid, 'SIGKILL') } catch {
-        try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ }
+      try { process.kill(-pid, 'SIGKILL') } catch (err) {
+        void err
+        try { process.kill(pid, 'SIGKILL') } catch (err2) { void err2 /* ignore */ }
       }
     }
-    try {
-      cleanupAntigravityLaunch(this.projection, { persistSummaryCache: false })
-    } catch {
-      /* ignore during process exit */
-    }
+    this.safeCleanupProjection(false)
   }
 }
 

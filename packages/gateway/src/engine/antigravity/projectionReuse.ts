@@ -10,6 +10,7 @@ import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken,
 import { hasRemoteMcpBridgeEndpoint } from '../../mcpRemoteBridgeEntry.js'
 import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
 import {
+  cleanupAntigravityLaunch,
   isAntigravityLaunchLeaseActive,
   type AntigravityPlatformInput,
   type AntigravityPlatformProjection,
@@ -19,6 +20,193 @@ import {
   createAntigravityTurnCredentialRefresher,
   formatAntigravityOauthTokenPayload,
 } from '../antigravityTurnCredentials.js'
+
+export type ProjectionLifecycleEventKind =
+  | 'acquire'
+  | 'refresh_attempt'
+  | 'refresh_ok'
+  | 'refresh_failed'
+  | 'destroy'
+
+export interface ProjectionLifecycleEvent {
+  readonly kind: ProjectionLifecycleEventKind
+  readonly launchHome: string
+  readonly reason?: string
+}
+
+export type ProjectionLifecycleListener = (event: ProjectionLifecycleEvent) => void
+
+export interface ProjectionLifecycleSnapshot {
+  readonly calls: number
+  readonly refreshes: number
+  readonly destroys: number
+  readonly active: number
+}
+
+export interface ProjectionLifecycleTracker {
+  readonly calls: number
+  readonly refreshes: number
+  readonly destroys: number
+  readonly active: number
+  readonly events: readonly ProjectionLifecycleEvent[]
+  readonly onLifecycleEvent: ProjectionLifecycleListener
+  readonly markAcquired: (launchHome: string) => void
+  readonly markDestroyed: (launchHome: string, reason?: string) => void
+  readonly snapshot: () => ProjectionLifecycleSnapshot
+  readonly reset: () => void
+}
+
+export interface UpdateAntigravityProjectionOptions {
+  readonly onLifecycleEvent?: ProjectionLifecycleListener
+  readonly tracker?: ProjectionLifecycleTracker
+}
+
+/**
+ * Deterministic lifecycle counter (`calls / refreshes / destroys / active`) for proving
+ * hot-reuse teardown closure (P0 B3). Tracks active `launchHome` entries in a set so both
+ * explicit `markAcquired` and implicit refresh-driven observation converge to `active === 0`
+ * on projection destruction.
+ */
+export function createProjectionLifecycleTracker(): ProjectionLifecycleTracker {
+  let calls = 0
+  let refreshes = 0
+  let destroys = 0
+  const activeHomes = new Set<string>()
+  const events: ProjectionLifecycleEvent[] = []
+
+  const onLifecycleEvent: ProjectionLifecycleListener = (event) => {
+    events.push(event)
+    switch (event.kind) {
+      case 'acquire':
+        activeHomes.add(event.launchHome)
+        break
+      case 'refresh_attempt':
+        calls += 1
+        activeHomes.add(event.launchHome)
+        break
+      case 'refresh_ok':
+        refreshes += 1
+        activeHomes.add(event.launchHome)
+        break
+      case 'refresh_failed':
+        break
+      case 'destroy':
+        destroys += 1
+        activeHomes.delete(event.launchHome)
+        break
+    }
+  }
+
+  return {
+    get calls() { return calls },
+    get refreshes() { return refreshes },
+    get destroys() { return destroys },
+    get active() { return activeHomes.size },
+    get events() { return [...events] },
+    onLifecycleEvent,
+    markAcquired(launchHome: string) {
+      onLifecycleEvent({ kind: 'acquire', launchHome })
+    },
+    markDestroyed(launchHome: string, reason?: string) {
+      onLifecycleEvent({ kind: 'destroy', launchHome, ...(reason ? { reason } : {}) })
+    },
+    snapshot(): ProjectionLifecycleSnapshot {
+      return { calls, refreshes, destroys, active: activeHomes.size }
+    },
+    reset() {
+      calls = 0
+      refreshes = 0
+      destroys = 0
+      activeHomes.clear()
+      events.length = 0
+    },
+  }
+}
+
+const destroyedProjections = new WeakSet<object>()
+
+function emitLifecycleEvent(
+  opts: UpdateAntigravityProjectionOptions | undefined,
+  event: ProjectionLifecycleEvent,
+): void {
+  if (!opts) return
+  if (opts.tracker) {
+    try {
+      opts.tracker.onLifecycleEvent(event)
+    } catch (err) {
+      void err /* lifecycle observer must never break teardown */
+    }
+  }
+  if (opts.onLifecycleEvent && opts.onLifecycleEvent !== opts.tracker?.onLifecycleEvent) {
+    try {
+      opts.onLifecycleEvent(event)
+    } catch (err) {
+      void err /* lifecycle observer must never break teardown */
+    }
+  }
+}
+
+/**
+ * Idempotently destroy a reused projection (revoke turn tokens, unlink launchHome / release
+ * lease, and clear mutable renewal hooks) so a failed renewal never leaves stale credentials
+ * or leaked leases behind (P0 B3).
+ */
+export function destroyAntigravityProjection(
+  projection: AntigravityPlatformProjection,
+  opts?: UpdateAntigravityProjectionOptions & { readonly reason?: string },
+): boolean {
+  const alreadyDestroyed = destroyedProjections.has(projection)
+  destroyedProjections.add(projection)
+
+  const revoke = projection.revokeTurnTokens
+  const cleanup = projection.cleanup
+  projection.renewBrokerTokens = null
+  projection.revokeTurnTokens = null
+  projection.refreshTurnCredentials = undefined
+  projection.cleanup = null
+
+  if (revoke) {
+    try {
+      revoke()
+    } catch (err) {
+      void err /* teardown continues even if revoke throws */
+    }
+  }
+  if (cleanup) {
+    try {
+      cleanup({ persistSummaryCache: false })
+    } catch (err) {
+      void err /* teardown is idempotent and must never throw */
+    }
+  } else {
+    try {
+      cleanupAntigravityLaunch(projection, { persistSummaryCache: false })
+    } catch (err) {
+      void err /* teardown is idempotent and must never throw */
+    }
+    // Always unlink per-turn credential files written by projectionReuse even for synthetic projections outside <root>/launch/.
+    try {
+      rmSync(join(projection.launchHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), { force: true })
+    } catch (err) {
+      void err
+    }
+    if (projection.delegateContextFile) {
+      try {
+        rmSync(projection.delegateContextFile, { force: true })
+      } catch (err) {
+        void err
+      }
+    }
+  }
+  if (!alreadyDestroyed) {
+    emitLifecycleEvent(opts, {
+      kind: 'destroy',
+      launchHome: projection.launchHome,
+      ...(opts?.reason ? { reason: opts.reason } : {}),
+    })
+  }
+  return !alreadyDestroyed
+}
 
 function atomicWritePrivateSync(targetPath: string, content: string): void {
   const tmpPath = `${targetPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
@@ -107,14 +295,28 @@ export function buildAntigravityProjectionFingerprint(
  * Refresh per-turn credentials (`antigravity-oauth-token`, `delegate-context`, and
  * broker token lease) in place on a leased persistent projection so subsequent turns
  * reuse the same launchHome and warm MCP servers without re-copying summary caches.
+ *
+ * P0 B3: Process reuse is strictly separated from per-turn business authorization.
+ * Whenever `renewBrokerTokens()` returns `false` or throws (or any refresh step fails),
+ * this function immediately destroys the projection (`revokeTurnTokens`, `cleanup`, and
+ * clearing `renewBrokerTokens = null`) instead of merely returning `false` with stale
+ * credentials or leases left behind.
  */
 export function updateAntigravityProjectionForTurn(
   projection: AntigravityPlatformProjection,
   input: AntigravityPlatformInput,
+  opts?: UpdateAntigravityProjectionOptions,
 ): boolean {
-  if (!isAntigravityLaunchLeaseActive(projection)) return false
+  emitLifecycleEvent(opts, { kind: 'refresh_attempt', launchHome: projection.launchHome })
+  if (!isAntigravityLaunchLeaseActive(projection)) {
+    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason: 'lease_inactive' })
+    destroyAntigravityProjection(projection, { ...opts, reason: 'lease_inactive' })
+    return false
+  }
   const cliDir = join(projection.launchHome, '.gemini', 'antigravity-cli')
   if (!existsSync(projection.launchHome) || !existsSync(cliDir)) {
+    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason: 'launch_home_missing' })
+    destroyAntigravityProjection(projection, { ...opts, reason: 'launch_home_missing' })
     return false
   }
   try {
@@ -132,12 +334,18 @@ export function updateAntigravityProjectionForTurn(
     }
     if (projection.renewBrokerTokens) {
       let renewed = false
+      let renewReason = 'broker_renew_returned_false'
       try {
         renewed = projection.renewBrokerTokens() === true
-      } catch {
+      } catch (err) {
+        renewReason = err instanceof Error ? `broker_renew_threw:${err.message}` : 'broker_renew_threw'
+        renewed = false
+      }
+      if (!renewed) {
+        emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason: renewReason })
+        destroyAntigravityProjection(projection, { ...opts, reason: renewReason })
         return false
       }
-      if (!renewed) return false
     }
     projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
       launchHome: projection.launchHome,
@@ -151,8 +359,12 @@ export function updateAntigravityProjectionForTurn(
       isLeaseActive: () => isAntigravityLaunchLeaseActive(projection),
       onTokenExpiryUpdated: (expiry) => { projection.cliTokenFileExpiry = expiry },
     })
+    emitLifecycleEvent(opts, { kind: 'refresh_ok', launchHome: projection.launchHome })
     return true
-  } catch {
+  } catch (err) {
+    const reason = err instanceof Error ? `update_threw:${err.message}` : 'update_threw'
+    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason })
+    destroyAntigravityProjection(projection, { ...opts, reason })
     return false
   }
 }

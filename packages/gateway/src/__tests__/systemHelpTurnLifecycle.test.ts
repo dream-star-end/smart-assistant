@@ -42,9 +42,18 @@ function fixture(t: import('node:test').TestContext) {
   const started = new Promise<void>(resolve => { submitted = resolve })
   raw.onSubmit = submitted
   const run = () => (manager as unknown as { _runOneTurn: (...args: unknown[]) => Promise<void> })._runOneTurn(session, 'synthetic request', () => {}, 'synthetic-request', 'synthetic-trace', undefined, undefined, undefined, undefined, 'synthetic-turn')
+  let lastContext: { nonce: string; context: string } | undefined
   const request = () => {
-    const context = JSON.parse(readFileSync(relay.contextFile(session.sessionKey), 'utf8'))
-    return relay.request({ nonce: context.nonce, context: context.context, command: { kind: 'catalog' } })
+    const shared = JSON.parse(readFileSync(relay.contextFile(session.sessionKey), 'utf8')) as Record<string, unknown>
+    assert.equal(shared.available, false, 'legacy shared contextFile must never hold live turn credentials')
+    assert.equal('context' in shared, false)
+    assert.equal('nonce' in shared, false)
+    const attemptFile = relay.activeAttemptContextFile(session.sessionKey)
+    if (attemptFile) {
+      lastContext = JSON.parse(readFileSync(attemptFile, 'utf8')) as { nonce: string; context: string }
+    }
+    const payload = lastContext ?? { nonce: '', context: '' }
+    return relay.request({ nonce: payload.nonce, context: payload.context, command: { kind: 'catalog' } })
   }
   t.after(async () => { end(); await manager.shutdownAll() })
   return { manager, raw, runner, session, map, relay, run, started, request }
