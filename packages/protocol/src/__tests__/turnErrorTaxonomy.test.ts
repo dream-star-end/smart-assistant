@@ -523,4 +523,111 @@ describe('shouldReplayOriginalAfterEmptyExecution', () => {
     assert.equal(supportsAutomaticRecoveryWithoutCheckpoint('engine_error'), false)
     assert.equal(supportsAutomaticRecoveryWithoutCheckpoint('model_authority_unavailable'), true)
   })
+
+  it('OCV5-1267: gateway terminal_error runtime-event is not a checkpoint and proven remote admission rejection replays original text', () => {
+    const driftTape = [
+      {
+        id: 'srv-webmxlram6jtp92ta-main-t5-runtime-0',
+        role: 'runtime-event',
+        text: '{"code":"RUNNER_CRASHED","detail":"REMOTE_CATALOG_DRIFT_ON_LANE","status":"crashed","type":"terminal_error"}',
+        status: 'crashed',
+        _runtimeSource: 'gateway',
+        _runtimeEvent: {
+          type: 'terminal_error',
+          status: 'crashed',
+          code: 'RUNNER_CRASHED',
+          detail: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+        },
+        _hiddenRuntimeEvent: true,
+      },
+      {
+        id: 'srv-webmxlram6jtp92ta-main-t5',
+        role: 'assistant',
+        text: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+        status: 'crashed',
+        _isError: true,
+        _errorCode: 'RUNNER_CRASHED',
+        _errorDetail: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      },
+    ]
+
+    assert.deepEqual(assessTurnRecoveryTape(driftTape), {
+      mode: 'replay',
+      checkpointSafe: true,
+    })
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'RUNNER_CRASHED',
+      records: driftTape,
+    }), true)
+
+    // Proven pre-execution admission codes also match REMOTE_ADMIT_BUSY_OR_CLOSED & REMOTE_RELAY_DRAINING
+    for (const detail of ['REMOTE_ADMIT_BUSY_OR_CLOSED', 'REMOTE_RELAY_DRAINING']) {
+      const preExecTape = [
+        {
+          role: 'runtime-event',
+          _runtimeSource: 'gateway',
+          _runtimeEvent: { type: 'terminal_error', status: 'crashed', code: 'RUNNER_CRASHED', detail },
+        },
+        { role: 'assistant', _isError: true, _errorCode: 'RUNNER_CRASHED', _errorDetail: detail, text: detail },
+      ]
+      assert.equal(assessTurnRecoveryTape(preExecTape).mode, 'replay', detail)
+      assert.equal(shouldReplayOriginalAfterEmptyExecution({ errorCode: 'runner_crashed', records: preExecTape }), true, detail)
+    }
+
+    // Counterexample 1: generic runner crash with gateway terminal_error must NOT be misclassified as checkpoint OR replayed
+    for (const detail of ['子进程异常退出 (code 1)', 'REMOTE_RELAY_FENCED', 'REMOTE_HOST_CONTROL_FAILED']) {
+      const genericCrashTape = [
+        {
+          role: 'runtime-event',
+          _runtimeSource: 'gateway',
+          _runtimeEvent: { type: 'terminal_error', status: 'crashed', code: 'RUNNER_CRASHED', detail },
+        },
+        { role: 'assistant', _isError: true, _errorCode: 'RUNNER_CRASHED', _errorDetail: detail, text: detail },
+      ]
+      assert.deepEqual(assessTurnRecoveryTape(genericCrashTape), {
+        mode: 'replay',
+        checkpointSafe: true,
+      }, detail)
+      assert.equal(shouldReplayOriginalAfterEmptyExecution({
+        errorCode: 'RUNNER_CRASHED',
+        records: genericCrashTape,
+      }), false, detail)
+    }
+
+    // Counterexample 2: real progress + terminal_error stays checkpoint and never replays
+    const progressedTape = [
+      { role: 'thinking', text: 'checking state' },
+      ...driftTape,
+    ]
+    assert.equal(assessTurnRecoveryTape(progressedTape).mode, 'checkpoint')
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'RUNNER_CRASHED',
+      records: progressedTape,
+    }), false)
+
+    // Counterexample 3: recovery child or billed upstream usage never replays
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'RUNNER_CRASHED',
+      records: driftTape,
+      sourceIsAutomaticRecovery: true,
+    }), false)
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'RUNNER_CRASHED',
+      records: driftTape,
+      hasSuccessfulUpstreamUsage: true,
+    }), false)
+
+    // Counterexample 4: non-gateway runtime-event with terminal_error type stays fail-closed checkpoint
+    const nonGatewayEvent = {
+      role: 'runtime-event',
+      _runtimeSource: 'ccb',
+      _runtimeEvent: { type: 'terminal_error', detail: 'REMOTE_CATALOG_DRIFT_ON_LANE' },
+    }
+    assert.equal(assessTurnRecoveryTape([nonGatewayEvent]).mode, 'checkpoint')
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'RUNNER_CRASHED',
+      records: [nonGatewayEvent],
+    }), false)
+  })
 })
