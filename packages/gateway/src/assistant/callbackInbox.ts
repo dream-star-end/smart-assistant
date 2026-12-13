@@ -1,5 +1,17 @@
+import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
-import type { AssistantDispatchResponse, AssistantNotifyPolicy, AssistantRouteDecision } from '@openclaude/protocol'
+import type {
+  AssistantArtifactRef,
+  AssistantDispatchRequest,
+  AssistantDispatchResponse,
+  AssistantMetricsResponse,
+  AssistantNotifyPolicy,
+  AssistantPreferences,
+  AssistantPreferencesPatch,
+  AssistantRouteDecision,
+} from '@openclaude/protocol'
+
+export const DEFAULT_CONFIRMATION_TTL_MS = 15 * 60_000
 
 export interface Operation {
   operationId: string
@@ -10,10 +22,12 @@ export interface Operation {
   sessionKey?: string
   status: AssistantDispatchResponse['status']
   routeDecision?: AssistantRouteDecision
+  request?: AssistantDispatchRequest
   createdAt: number
   updatedAt: number
 }
 type OperationInput = Omit<Operation, 'createdAt' | 'updatedAt'>
+
 export interface CallbackInput {
   userId: string
   originSessionKey: string
@@ -37,8 +51,46 @@ export interface PrimarySessionRecord {
   createdAt: number
   updatedAt: number
 }
+
+export type ConfirmationStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired'
+
+export interface ConfirmationRecord {
+  confirmationId: string
+  operationId: string
+  userId: string
+  parentSessionKey: string
+  request: AssistantDispatchRequest
+  routeDecision: AssistantRouteDecision
+  reason: string
+  riskAlert: boolean
+  injectionRisk: boolean
+  status: ConfirmationStatus
+  expiresAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type AssistantMetricEventType =
+  | 'dispatches'
+  | 'confirmations_requested'
+  | 'confirmations_approved'
+  | 'confirmations_cancelled'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'retries'
+
 export class OperationConflict extends Error {
   constructor() { super('ASSISTANT_OPERATION_CONFLICT') }
+}
+
+const DEFAULT_PREFERENCES: Omit<AssistantPreferences, 'updatedAt'> = {
+  defaultNotifyPolicy: 'immediate',
+  quietHoursEnabled: false,
+  quietHoursStart: '22:00',
+  quietHoursEnd: '08:00',
+  timezoneOffsetMinutes: 480,
+  budgetNoticeEnabled: true,
 }
 
 const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
@@ -48,6 +100,69 @@ const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
 type CallbackRow = Omit<CallbackItem, 'payload'> & { payloadJson: string }
 function decode({ payloadJson, ...row }: CallbackRow): CallbackItem {
   return { ...row, payload: JSON.parse(payloadJson) }
+}
+
+type RawOperationRow = Omit<Operation, 'routeDecision' | 'request'> & {
+  json: string | null
+  requestJson: string | null
+}
+function decodeOperation({ json, requestJson, ...op }: RawOperationRow): Operation {
+  return {
+    ...op,
+    sessionKey: op.sessionKey ?? undefined,
+    routeDecision: json ? JSON.parse(json) : undefined,
+    request: requestJson ? JSON.parse(requestJson) : undefined,
+  }
+}
+
+const CONFIRMATION_COLUMNS = `confirmation_id AS confirmationId, operation_id AS operationId,
+  user_id AS userId, parent_session_key AS parentSessionKey, request_json AS requestJson,
+  route_decision_json AS routeDecisionJson, reason, risk_alert AS riskAlert,
+  injection_risk AS injectionRisk, status, expires_at AS expiresAt,
+  created_at AS createdAt, updated_at AS updatedAt`
+
+interface RawConfirmationRow {
+  confirmationId: string
+  operationId: string
+  userId: string
+  parentSessionKey: string
+  requestJson: string
+  routeDecisionJson: string
+  reason: string
+  riskAlert: number
+  injectionRisk: number
+  status: ConfirmationStatus
+  expiresAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
+  return {
+    confirmationId: row.confirmationId,
+    operationId: row.operationId,
+    userId: row.userId,
+    parentSessionKey: row.parentSessionKey,
+    request: JSON.parse(row.requestJson) as AssistantDispatchRequest,
+    routeDecision: JSON.parse(row.routeDecisionJson) as AssistantRouteDecision,
+    reason: row.reason,
+    riskAlert: row.riskAlert === 1,
+    injectionRisk: row.injectionRisk === 1,
+    status: row.status,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }
+}
+
+interface RawPreferencesRow {
+  defaultNotifyPolicy: AssistantNotifyPolicy
+  quietHoursEnabled: number
+  quietHoursStart: string
+  quietHoursEnd: string
+  timezoneOffsetMinutes: number
+  budgetNoticeEnabled: number
+  updatedAt: number
 }
 
 export class AssistantCallbackInbox {
@@ -60,7 +175,7 @@ export class AssistantCallbackInbox {
       CREATE TABLE IF NOT EXISTS assistant_operations (
         operation_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, user_id TEXT NOT NULL,
         job_id TEXT NOT NULL, agent_id TEXT NOT NULL, session_key TEXT, status TEXT NOT NULL,
-        route_decision_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        route_decision_json TEXT, request_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS assistant_job ON assistant_operations(job_id);
       CREATE TABLE IF NOT EXISTS assistant_callback_inbox (
@@ -79,10 +194,52 @@ export class AssistantCallbackInbox {
         user_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
         title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS assistant_confirmations (
+        confirmation_id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        parent_session_key TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        route_decision_json TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        risk_alert INTEGER NOT NULL,
+        injection_risk INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS assistant_confirmations_user_status
+        ON assistant_confirmations(user_id, status, expires_at);
+      CREATE TABLE IF NOT EXISTS assistant_preferences (
+        user_id TEXT PRIMARY KEY,
+        default_notify_policy TEXT NOT NULL DEFAULT 'immediate'
+          CHECK(default_notify_policy IN ('immediate','quiet_pill','digest')),
+        quiet_hours_enabled INTEGER NOT NULL DEFAULT 0,
+        quiet_hours_start TEXT NOT NULL DEFAULT '22:00',
+        quiet_hours_end TEXT NOT NULL DEFAULT '08:00',
+        timezone_offset_minutes INTEGER NOT NULL DEFAULT 480,
+        budget_notice_enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS assistant_metrics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        job_id TEXT,
+        duration_ms INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS assistant_metrics_user_time
+        ON assistant_metrics(user_id, created_at);
     `)
     const inboxCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_callback_inbox)').all()
     if (!inboxCols.some(c => c.name === 'read_at')) {
       this.db.exec('ALTER TABLE assistant_callback_inbox ADD COLUMN read_at INTEGER')
+    }
+    const opCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_operations)').all()
+    if (!opCols.some(c => c.name === 'request_json')) {
+      this.db.exec('ALTER TABLE assistant_operations ADD COLUMN request_json TEXT')
     }
   }
 
@@ -139,14 +296,14 @@ export class AssistantCallbackInbox {
   }
 
   private find(column: 'operation_id' | 'job_id', key: string): Operation | undefined {
-    const row = this.db.prepare<[string], Omit<Operation, 'routeDecision'> & { json: string | null }>(
+    const row = this.db.prepare<[string], RawOperationRow>(
       `SELECT operation_id AS operationId, request_hash AS requestHash, user_id AS userId,
        job_id AS jobId, agent_id AS agentId, session_key AS sessionKey, status,
-       route_decision_json AS json, created_at AS createdAt, updated_at AS updatedAt
-       FROM assistant_operations WHERE ${column}=?`).get(key)
-    if (!row) return
-    const { json, ...op } = row
-    return { ...op, sessionKey: op.sessionKey ?? undefined, routeDecision: json ? JSON.parse(json) : undefined }
+       route_decision_json AS json, request_json AS requestJson,
+       created_at AS createdAt, updated_at AS updatedAt
+       FROM assistant_operations WHERE ${column}=?`,
+    ).get(key)
+    return row ? decodeOperation(row) : undefined
   }
 
   getOperation(operationId: string) { return this.find('operation_id', operationId) }
@@ -154,11 +311,23 @@ export class AssistantCallbackInbox {
 
   upsertOperation(input: OperationInput) {
     const now = Date.now()
+    const requestJson = input.request ? JSON.stringify(input.request) : null
     const result = this.db.prepare(`INSERT INTO assistant_operations
-      (operation_id,request_hash,user_id,job_id,agent_id,session_key,status,route_decision_json,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operation_id) DO NOTHING`)
-      .run(input.operationId, input.requestHash, input.userId, input.jobId, input.agentId,
-        input.sessionKey ?? null, input.status, JSON.stringify(input.routeDecision ?? null), now, now)
+      (operation_id,request_hash,user_id,job_id,agent_id,session_key,status,route_decision_json,request_json,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operation_id) DO NOTHING`)
+      .run(
+        input.operationId,
+        input.requestHash,
+        input.userId,
+        input.jobId,
+        input.agentId,
+        input.sessionKey ?? null,
+        input.status,
+        JSON.stringify(input.routeDecision ?? null),
+        requestJson,
+        now,
+        now,
+      )
     const operation = this.getOperation(input.operationId)!
     if (operation.userId !== input.userId || operation.requestHash !== input.requestHash) throw new OperationConflict()
     return { reused: !result.changes, operation }
@@ -166,10 +335,22 @@ export class AssistantCallbackInbox {
 
   // Only the owner of the initial empty reservation can bind the async receipt.
   bindOperation(input: OperationInput) {
+    const requestJson = input.request ? JSON.stringify(input.request) : null
     const result = this.db.prepare(`UPDATE assistant_operations SET job_id=?, agent_id=?, session_key=?,
-      status=?, route_decision_json=?, updated_at=? WHERE operation_id=? AND user_id=? AND request_hash=? AND job_id=''`)
-      .run(input.jobId, input.agentId, input.sessionKey ?? null, input.status,
-        JSON.stringify(input.routeDecision ?? null), Date.now(), input.operationId, input.userId, input.requestHash)
+      status=?, route_decision_json=?, request_json=COALESCE(?, request_json), updated_at=?
+      WHERE operation_id=? AND user_id=? AND request_hash=? AND job_id=''`)
+      .run(
+        input.jobId,
+        input.agentId,
+        input.sessionKey ?? null,
+        input.status,
+        JSON.stringify(input.routeDecision ?? null),
+        requestJson,
+        Date.now(),
+        input.operationId,
+        input.userId,
+        input.requestHash,
+      )
     if (!result.changes) throw new OperationConflict()
     return this.getOperation(input.operationId)!
   }
@@ -187,25 +368,267 @@ export class AssistantCallbackInbox {
   }
 
   listActiveOperations(userId?: string): Operation[] {
-    type RawOp = Omit<Operation, 'routeDecision'> & { json: string | null }
     const rows = userId
-      ? this.db.prepare<[string], RawOp>(
+      ? this.db.prepare<[string], RawOperationRow>(
           `SELECT operation_id AS operationId, request_hash AS requestHash, user_id AS userId,
            job_id AS jobId, agent_id AS agentId, session_key AS sessionKey, status,
-           route_decision_json AS json, created_at AS createdAt, updated_at AS updatedAt
+           route_decision_json AS json, request_json AS requestJson,
+           created_at AS createdAt, updated_at AS updatedAt
            FROM assistant_operations WHERE user_id=? AND job_id!='' AND status IN ('queued','running')`,
         ).all(userId)
-      : this.db.prepare<[], RawOp>(
+      : this.db.prepare<[], RawOperationRow>(
           `SELECT operation_id AS operationId, request_hash AS requestHash, user_id AS userId,
            job_id AS jobId, agent_id AS agentId, session_key AS sessionKey, status,
-           route_decision_json AS json, created_at AS createdAt, updated_at AS updatedAt
+           route_decision_json AS json, request_json AS requestJson,
+           created_at AS createdAt, updated_at AS updatedAt
            FROM assistant_operations WHERE job_id!='' AND status IN ('queued','running')`,
         ).all()
-    return rows.map(({ json, ...op }) => ({
-      ...op,
-      sessionKey: op.sessionKey ?? undefined,
-      routeDecision: json ? JSON.parse(json) : undefined,
-    }))
+    return rows.map(decodeOperation)
+  }
+
+  createConfirmation(input: {
+    confirmationId?: string
+    operationId: string
+    userId: string
+    parentSessionKey: string
+    request: AssistantDispatchRequest
+    routeDecision: AssistantRouteDecision
+    reason: string
+    ttlMs?: number
+    now?: number
+  }): ConfirmationRecord {
+    const now = input.now ?? Date.now()
+    const existing = this.db.prepare<[string, string, number], RawConfirmationRow>(
+      `SELECT ${CONFIRMATION_COLUMNS} FROM assistant_confirmations
+       WHERE user_id=? AND operation_id=? AND status='pending' AND expires_at > ?
+       ORDER BY created_at DESC LIMIT 1`,
+    ).get(input.userId, input.operationId, now)
+    if (existing) return decodeConfirmation(existing)
+
+    const confirmationId = input.confirmationId ?? `cfm-${randomUUID()}`
+    const expiresAt = now + (input.ttlMs ?? DEFAULT_CONFIRMATION_TTL_MS)
+    this.db.prepare(
+      `INSERT INTO assistant_confirmations (
+        confirmation_id, operation_id, user_id, parent_session_key,
+        request_json, route_decision_json, reason, risk_alert, injection_risk,
+        status, expires_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+    ).run(
+      confirmationId,
+      input.operationId,
+      input.userId,
+      input.parentSessionKey,
+      JSON.stringify(input.request),
+      JSON.stringify(input.routeDecision),
+      input.reason,
+      input.routeDecision.riskAlert ? 1 : 0,
+      input.routeDecision.injectionRisk ? 1 : 0,
+      expiresAt,
+      now,
+      now,
+    )
+    return this.getConfirmation(confirmationId)!
+  }
+
+  getConfirmation(confirmationId: string): ConfirmationRecord | undefined {
+    if (!confirmationId) return undefined
+    const row = this.db.prepare<[string], RawConfirmationRow>(
+      `SELECT ${CONFIRMATION_COLUMNS} FROM assistant_confirmations WHERE confirmation_id=?`,
+    ).get(confirmationId)
+    return row ? decodeConfirmation(row) : undefined
+  }
+
+  listPendingConfirmations(userId: string, now = Date.now()): ConfirmationRecord[] {
+    const rows = this.db.prepare<[string, number], RawConfirmationRow>(
+      `SELECT ${CONFIRMATION_COLUMNS} FROM assistant_confirmations
+       WHERE user_id=? AND status='pending' AND expires_at > ?
+       ORDER BY created_at DESC`,
+    ).all(userId, now)
+    return rows.map(decodeConfirmation)
+  }
+
+  claimConfirmationForApprove(
+    confirmationId: string,
+    userId: string,
+    now = Date.now(),
+  ):
+    | { ok: true; confirmation: ConfirmationRecord }
+    | { ok: false; status: 404 | 409 | 410; code: 'CONFIRMATION_NOT_FOUND' | 'CONFIRMATION_EXPIRED' | 'CONFIRMATION_ALREADY_RESOLVED' } {
+    return this.db.transaction(() => {
+      const result = this.db.prepare(
+        `UPDATE assistant_confirmations SET status='confirmed', updated_at=?
+         WHERE confirmation_id=? AND user_id=? AND status='pending' AND expires_at > ?`,
+      ).run(now, confirmationId, userId, now)
+      if (result.changes === 1) {
+        return { ok: true as const, confirmation: this.getConfirmation(confirmationId)! }
+      }
+      const row = this.getConfirmation(confirmationId)
+      if (!row || row.userId !== userId) {
+        return { ok: false as const, status: 404 as const, code: 'CONFIRMATION_NOT_FOUND' as const }
+      }
+      if (row.status === 'pending' && row.expiresAt <= now) {
+        this.db.prepare(
+          `UPDATE assistant_confirmations SET status='expired', updated_at=?
+           WHERE confirmation_id=? AND status='pending'`,
+        ).run(now, confirmationId)
+        return { ok: false as const, status: 410 as const, code: 'CONFIRMATION_EXPIRED' as const }
+      }
+      return { ok: false as const, status: 409 as const, code: 'CONFIRMATION_ALREADY_RESOLVED' as const }
+    }).immediate()
+  }
+
+  revertConfirmationToPending(confirmationId: string, userId: string): void {
+    this.db.prepare(
+      `UPDATE assistant_confirmations SET status='pending', updated_at=?
+       WHERE confirmation_id=? AND user_id=? AND status='confirmed'`,
+    ).run(Date.now(), confirmationId, userId)
+  }
+
+  cancelConfirmation(
+    confirmationId: string,
+    userId: string,
+    now = Date.now(),
+  ):
+    | { ok: true; confirmation: ConfirmationRecord }
+    | { ok: false; status: 404 | 409; code: 'CONFIRMATION_NOT_FOUND' | 'CONFIRMATION_ALREADY_RESOLVED' } {
+    return this.db.transaction(() => {
+      const result = this.db.prepare(
+        `UPDATE assistant_confirmations SET status='cancelled', updated_at=?
+         WHERE confirmation_id=? AND user_id=? AND status='pending'`,
+      ).run(now, confirmationId, userId)
+      if (result.changes === 1) {
+        return { ok: true as const, confirmation: this.getConfirmation(confirmationId)! }
+      }
+      const row = this.getConfirmation(confirmationId)
+      if (!row || row.userId !== userId) {
+        return { ok: false as const, status: 404 as const, code: 'CONFIRMATION_NOT_FOUND' as const }
+      }
+      return { ok: false as const, status: 409 as const, code: 'CONFIRMATION_ALREADY_RESOLVED' as const }
+    }).immediate()
+  }
+
+  markConfirmationConfirmedByOperation(userId: string, operationId: string): number {
+    return this.db.prepare(
+      `UPDATE assistant_confirmations SET status='confirmed', updated_at=?
+       WHERE user_id=? AND operation_id=? AND status='pending'`,
+    ).run(Date.now(), userId, operationId).changes
+  }
+
+  getPreferences(userId: string): AssistantPreferences {
+    const row = this.db.prepare<[string], RawPreferencesRow>(
+      `SELECT default_notify_policy AS defaultNotifyPolicy,
+       quiet_hours_enabled AS quietHoursEnabled,
+       quiet_hours_start AS quietHoursStart,
+       quiet_hours_end AS quietHoursEnd,
+       timezone_offset_minutes AS timezoneOffsetMinutes,
+       budget_notice_enabled AS budgetNoticeEnabled,
+       updated_at AS updatedAt
+       FROM assistant_preferences WHERE user_id=?`,
+    ).get(userId)
+    if (!row) {
+      return { ...DEFAULT_PREFERENCES, updatedAt: 0 }
+    }
+    return {
+      defaultNotifyPolicy: row.defaultNotifyPolicy,
+      quietHoursEnabled: row.quietHoursEnabled === 1,
+      quietHoursStart: row.quietHoursStart,
+      quietHoursEnd: row.quietHoursEnd,
+      timezoneOffsetMinutes: row.timezoneOffsetMinutes,
+      budgetNoticeEnabled: row.budgetNoticeEnabled === 1,
+      updatedAt: row.updatedAt,
+    }
+  }
+
+  updatePreferences(
+    userId: string,
+    patch: AssistantPreferencesPatch,
+    now = Date.now(),
+  ): AssistantPreferences {
+    const current = this.getPreferences(userId)
+    const next: AssistantPreferences = {
+      defaultNotifyPolicy: patch.defaultNotifyPolicy ?? current.defaultNotifyPolicy,
+      quietHoursEnabled: patch.quietHoursEnabled ?? current.quietHoursEnabled,
+      quietHoursStart: patch.quietHoursStart ?? current.quietHoursStart,
+      quietHoursEnd: patch.quietHoursEnd ?? current.quietHoursEnd,
+      timezoneOffsetMinutes: patch.timezoneOffsetMinutes ?? current.timezoneOffsetMinutes,
+      budgetNoticeEnabled: patch.budgetNoticeEnabled ?? current.budgetNoticeEnabled,
+      updatedAt: now,
+    }
+    this.db.prepare(
+      `INSERT INTO assistant_preferences (
+        user_id, default_notify_policy, quiet_hours_enabled, quiet_hours_start,
+        quiet_hours_end, timezone_offset_minutes, budget_notice_enabled, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        default_notify_policy=excluded.default_notify_policy,
+        quiet_hours_enabled=excluded.quiet_hours_enabled,
+        quiet_hours_start=excluded.quiet_hours_start,
+        quiet_hours_end=excluded.quiet_hours_end,
+        timezone_offset_minutes=excluded.timezone_offset_minutes,
+        budget_notice_enabled=excluded.budget_notice_enabled,
+        updated_at=excluded.updated_at`,
+    ).run(
+      userId,
+      next.defaultNotifyPolicy,
+      next.quietHoursEnabled ? 1 : 0,
+      next.quietHoursStart,
+      next.quietHoursEnd,
+      next.timezoneOffsetMinutes,
+      next.budgetNoticeEnabled ? 1 : 0,
+      next.updatedAt,
+    )
+    return next
+  }
+
+  recordMetric(input: {
+    userId: string
+    event: AssistantMetricEventType
+    jobId?: string
+    durationMs?: number
+    createdAt?: number
+  }): void {
+    const duration =
+      typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs >= 0
+        ? Math.round(input.durationMs)
+        : null
+    this.db.prepare(
+      `INSERT INTO assistant_metrics (user_id, event_type, job_id, duration_ms, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(input.userId, input.event, input.jobId ?? null, duration, input.createdAt ?? Date.now())
+  }
+
+  getMetrics(userId: string, windowHours = 24, now = Date.now()): AssistantMetricsResponse {
+    const clampedHours = Math.max(1, Math.min(168, Math.floor(windowHours)))
+    const since = now - clampedHours * 3_600_000
+    const rows = this.db.prepare<[string, number], { eventType: string; cnt: number }>(
+      `SELECT event_type AS eventType, COUNT(*) AS cnt
+       FROM assistant_metrics
+       WHERE user_id=? AND created_at >= ?
+       GROUP BY event_type`,
+    ).all(userId, since)
+    const countMap = new Map(rows.map(r => [r.eventType, r.cnt]))
+    const avgRow = this.db.prepare<[string, number], { avgMs: number | null }>(
+      `SELECT AVG(duration_ms) AS avgMs
+       FROM assistant_metrics
+       WHERE user_id=? AND created_at >= ? AND duration_ms IS NOT NULL
+         AND event_type IN ('completed','failed','cancelled')`,
+    ).get(userId, since)
+    return {
+      ok: true,
+      windowHours: clampedHours,
+      counts: {
+        dispatches: countMap.get('dispatches') ?? 0,
+        confirmationsRequested: countMap.get('confirmations_requested') ?? 0,
+        confirmationsApproved: countMap.get('confirmations_approved') ?? 0,
+        confirmationsCancelled: countMap.get('confirmations_cancelled') ?? 0,
+        completed: countMap.get('completed') ?? 0,
+        failed: countMap.get('failed') ?? 0,
+        cancelled: countMap.get('cancelled') ?? 0,
+        retries: countMap.get('retries') ?? 0,
+      },
+      avgDurationMs: typeof avgRow?.avgMs === 'number' ? Math.round(avgRow.avgMs) : null,
+      updatedAt: now,
+    }
   }
 
   hasCallbackForJob(userId: string, jobId: string): boolean {
@@ -232,6 +655,19 @@ export class AssistantCallbackInbox {
       item = decode(updated)
     }
     return { reused: !result.changes, item }
+  }
+
+  patchCallbackArtifacts(id: number, artifacts: readonly AssistantArtifactRef[]): boolean {
+    if (!artifacts.length) return false
+    const row = this.db.prepare<[number], { payloadJson: string }>(
+      'SELECT payload_json AS payloadJson FROM assistant_callback_inbox WHERE id=?',
+    ).get(id)
+    if (!row) return false
+    const parsed = JSON.parse(row.payloadJson) as Record<string, unknown>
+    parsed.artifacts = artifacts
+    return this.db.prepare(
+      'UPDATE assistant_callback_inbox SET payload_json=? WHERE id=?',
+    ).run(JSON.stringify(parsed), id).changes === 1
   }
 
   peekPending(userId: string, originSessionKey?: string, limit = 50, pushOnly = false) {

@@ -458,13 +458,32 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
           assert.equal(isAssistantOrchestratorMcpTool(t.name), true, `unexpected tool listed: ${t.name}`)
         }
         assert.equal(names.has('assistant_dispatch_async'), true)
+        assert.equal(names.has('memory_core_search'), true)
+        assert.equal(names.has('memory_session_search'), true)
+        assert.equal(names.has('memory_archival_search'), true)
+        assert.equal(names.has('media_search'), true)
+        assert.equal(names.has('media_index'), false)
         assert.equal(names.has('oc_bash'), false)
         assert.equal(names.has('delegate_task'), false)
         assert.equal(names.has('task_approve'), false)
         assert.equal(names.has('skill_save'), false)
+        assert.equal(names.has('skill_delete'), false)
         assert.equal(names.has('swarm'), false)
 
-        for (const blocked of ['oc_bash', 'oc_grep', 'delegate_task', 'delegate_tasks', 'task_approve', 'skill_save', 'swarm', 'nonexistent_tool']) {
+        for (const blocked of [
+          'oc_bash',
+          'oc_grep',
+          'delegate_task',
+          'delegate_tasks',
+          'task_approve',
+          'skill_save',
+          'skill_delete',
+          'media_index',
+          'archival_add',
+          'archival_delete',
+          'swarm',
+          'nonexistent_tool',
+        ]) {
           const res = await client.callTool({ name: blocked, arguments: { command: 'ls', goal: 'x' } })
           assert.equal(res.isError, true, `${blocked} must be rejected in orchestrator mode`)
           assert.match(JSON.stringify(res.content), /ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN/)
@@ -472,16 +491,30 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
 
         const okStatus = await client.callTool({ name: 'assistant_worker_status', arguments: {} })
         assert.notEqual(okStatus.isError, true)
+
+        // Read-only memory tools are allowed and dispatched directly to memoryTools handlers
+        for (const memTool of ['memory_core_search', 'memory_session_search', 'memory_archival_search']) {
+          const emptyErr = await client.callTool({ name: memTool, arguments: { query: '   ' } })
+          assert.equal(emptyErr.isError, true)
+          assert.doesNotMatch(JSON.stringify(emptyErr.content), /ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN/)
+
+          const okSearch = await client.callTool({
+            name: memTool,
+            arguments: { query: 'ocv5-1252-phase2b-nonexistent-probe', limit: 3 },
+          })
+          assert.notEqual(okSearch.isError, true, `${memTool} should execute read-only search cleanly`)
+        }
       },
     )
 
-    // Positive control: normal/worker sessions retain full toolset
+    // Positive control: normal/worker sessions retain full toolset and omit orchestrator-only memory tools
     await withInMemoryClient({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '0' }, async (client) => {
       const { tools } = await client.listTools()
       const names = new Set(tools.map((t) => t.name))
       assert.equal(names.has('oc_bash'), true)
       assert.equal(names.has('delegate_task'), true)
       assert.equal(names.has('task_approve'), true)
+      assert.equal(names.has('memory_core_search'), false)
     })
   })
 

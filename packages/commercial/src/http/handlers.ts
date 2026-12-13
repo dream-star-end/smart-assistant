@@ -7,7 +7,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { getSystemSetting } from "../admin/systemSettings.js";
 import { isDeveloperApiPublic } from "../auth/developerApiPolicy.js";
-import { resolveConfigWithLegacy } from "../configRegistry/index.js";
 import { communityBlogEnabled } from "../tutorials/tutorialImages.js";
 import { tutorialModerationMode } from "../tutorials/tutorialModerationQueue.js";
 import { resolveAuthorizedTeamLeaderModel } from "../ws/teamModeForwarding.js";
@@ -17,6 +16,7 @@ import { BufferingResponseSink, type CapturedResponse } from "./bufferingRespons
 import { clientIpOf, sendJson, userAgentOf } from "./util.js";
 import {
   DEFAULT_RATE_LIMITS,
+  assistantModeEnabled,
   enforceRateLimit,
   hashEmailForRateLimit,
   type CommercialHttpDeps,
@@ -72,6 +72,7 @@ export type {
 export type { CommercialHttpDeps, RequestContext };
 export {
   DEFAULT_RATE_LIMITS,
+  assistantModeEnabled,
   clientIpOf,
   enforceRateLimit,
   extractRawQueryParam,
@@ -121,21 +122,6 @@ export function _resetAllowRegistrationCacheForTests(): void {
 export function delegateInflightSurfaceAdvertised(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = String(env.OC_DELEGATE_INFLIGHT_SURFACE ?? "").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "on";
-}
-
-/**
- * 极简个人助理模式前台入口开关（OC_ASSISTANT_MODE_ENABLED / ConfigRegistry assistant_mode_enabled）。
- * 显式 DB override 或环境变量优先；未配置时个人版（selfhost）默认开启，商业版默认屏蔽。
- */
-export function assistantModeEnabled(opts?: {
-  isSelfhost?: boolean;
-  env?: NodeJS.ProcessEnv;
-}): boolean {
-  return resolveConfigWithLegacy<boolean>(
-    "assistant_mode_enabled",
-    () => (opts?.isSelfhost === true ? true : undefined),
-    { env: opts?.env },
-  );
 }
 
 export async function handleGetPublicConfig(

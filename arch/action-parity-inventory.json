@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 556,
+    "totalEntries": 561,
     "bySurface": {
       "http_commercial": 365,
       "http_org": 40,
       "system_operation": 52,
-      "gateway_bridge": 99
+      "gateway_bridge": 104
     },
     "byCoverageStatus": {
       "full": 85,
-      "partial": 68,
+      "partial": 73,
       "manual_l3": 59,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 78,
-      "direct_writable": 19,
+      "readable": 80,
+      "direct_writable": 22,
       "confirm_required": 23,
       "manual_only": 92,
       "exempt": 12,
@@ -343,6 +343,36 @@
       "targetMilestone": "P2-B"
     },
     {
+      "actionKey": "gateway_bridge:/api/assistant/artifacts/preview",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/artifacts/preview",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/confirmations/:id/resolve",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/confirmations/:id/resolve",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "gateway_bridge:/api/assistant/dispatch",
       "sourceSurface": "gateway_bridge",
       "method": "POST",
@@ -383,6 +413,36 @@
       "authoritativePolicyId": "policy.assistant.orchestrator.read",
       "coverageStatus": "partial",
       "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/metrics",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/metrics",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/preferences",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/assistant/preferences",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,PUT)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
       "criticalDomain": false,
       "owner": "personal-assistant",
       "targetMilestone": "P2-B"
@@ -452,6 +512,21 @@
       "sourceSurface": "gateway_bridge",
       "method": "POST",
       "canonicalPath": "/api/assistant/workers/:jobId/cancel",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/workers/:jobId/retry",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/workers/:jobId/retry",
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",

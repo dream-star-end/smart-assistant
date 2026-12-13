@@ -23,7 +23,8 @@ function resolveWorkbenchTab(tab: WorkbenchOpenRequest["tab"]): PaneTab | "chang
 /**
  * Bridges cross-surface runtime events into App workspace state:
  *  1. `oc:open-workbench` events (from Deliverables / SignedFileCard / research cards)
- *     open the right-hand InspectorPanel focused on the requested target artifact.
+ *     open the right-hand InspectorPanel focused on the requested target artifact, or
+ *     stay inside Assistant Mode via the inline artifact preview modal when active.
  *  2. Cross-tab `storage` events on `oc_v5_service_tier:<activeId>` keep the active
  *     session's speed tier (Fast / Ultrafast) synchronized across tabs.
  */
@@ -32,6 +33,9 @@ export function useWorkbenchBridge(opts: {
   activeId: string | undefined;
   activeIdRef: React.RefObject<string | null>;
   isWideRef: React.RefObject<boolean>;
+  assistantMode?: boolean;
+  assistantModeRef?: React.RefObject<boolean>;
+  onOpenAssistantArtifact?: (req: WorkbenchOpenRequest) => void;
   setPaneRequest: React.Dispatch<React.SetStateAction<PaneRequest | null>>;
   setPaneOpen: (open: boolean) => void;
   setPaneSheetOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -43,6 +47,9 @@ export function useWorkbenchBridge(opts: {
     activeId,
     activeIdRef,
     isWideRef,
+    assistantMode,
+    assistantModeRef,
+    onOpenAssistantArtifact,
     setPaneRequest,
     setPaneOpen,
     setPaneSheetOpen,
@@ -52,10 +59,21 @@ export function useWorkbenchBridge(opts: {
 
   const serviceTierRef = useRef(serviceTier);
   serviceTierRef.current = serviceTier;
+  const assistantModeValRef = useRef(Boolean(assistantMode));
+  assistantModeValRef.current = Boolean(assistantMode);
+  const onOpenAssistantArtifactRef = useRef(onOpenAssistantArtifact);
+  onOpenAssistantArtifactRef.current = onOpenAssistantArtifact;
   const lastNonceRef = useRef(0);
 
   useEffect(() => {
     return subscribeOpenInWorkbench((req) => {
+      const inAssistantMode = assistantModeRef
+        ? Boolean(assistantModeRef.current)
+        : assistantModeValRef.current;
+      if (inAssistantMode && onOpenAssistantArtifactRef.current && (req.path || req.previewUrl)) {
+        onOpenAssistantArtifactRef.current(req);
+        return;
+      }
       const nextNonce = Math.max(Date.now(), lastNonceRef.current + 1);
       lastNonceRef.current = nextNonce;
       setPaneRequest({
@@ -70,7 +88,7 @@ export function useWorkbenchBridge(opts: {
       if (isWideRef.current) setPaneOpen(true);
       else setPaneSheetOpen(true);
     });
-  }, [activeIdRef, isWideRef, setPaneOpen, setPaneRequest, setPaneSheetOpen]);
+  }, [activeIdRef, assistantModeRef, isWideRef, setPaneOpen, setPaneRequest, setPaneSheetOpen]);
 
   useEffect(() => {
     if (demo || !activeId) return;

@@ -7,9 +7,15 @@ import type {
   OrgUsageTotals,
   OrgUsageTrendPoint,
   OrgUsageWindow,
+  User as ClientCoreUser,
 } from "@openclaude/client-core/types";
 
 export * from "@openclaude/client-core/types";
+
+export type User = ClientCoreUser & {
+  /** 极简个人助理按用户可用性提示（白名单/商业门控）。 */
+  assistantModeAvailable?: boolean;
+};
 
 // ─── OCV5-1176: 独立组织工作台扩展契约（100% 向后兼容既有字段，大数一律 string） ───
 

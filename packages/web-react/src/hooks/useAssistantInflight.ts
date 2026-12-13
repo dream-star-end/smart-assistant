@@ -1,17 +1,28 @@
-import type { AssistantInflightItem, AssistantInflightResponse } from '@openclaude/protocol/browser'
+import type {
+  AssistantConfirmationResolveRequest,
+  AssistantInflightItem,
+  AssistantInflightResponse,
+  AssistantWorkerRetryRequest,
+} from '@openclaude/protocol/browser'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   cancelAssistantWorker,
   fetchAssistantInflight,
   markAssistantInboxRead,
+  resolveAssistantConfirmation,
+  retryAssistantWorker,
 } from '../lib/assistantMode'
 import type { AuthSession } from '../lib/types'
 
-const POLL_MS = 15_000
+const ACTIVE_POLL_MS = 5_000
+const IDLE_POLL_MS = 15_000
 const THROTTLE_MS = 2_000
 
 const isTerminalState = (state: AssistantInflightItem['state']) =>
   state === 'completed' || state === 'failed' || state === 'cancelled'
+
+const isPageVisible = () =>
+  typeof document === 'undefined' || document.visibilityState !== 'hidden'
 
 function applyOptimisticMarkRead(
   data: AssistantInflightResponse,
@@ -46,6 +57,29 @@ function applyOptimisticMarkAllRead(data: AssistantInflightResponse): AssistantI
   }
 }
 
+function applyOptimisticResolveConfirmation(
+  data: AssistantInflightResponse,
+  confirmationId: string,
+): AssistantInflightResponse {
+  let removedNeedsUser = 0
+  let changed = false
+  const items = data.items.filter((item) => {
+    const matched =
+      item.confirmationId === confirmationId ||
+      (item.state === 'needs_user' && item.id === confirmationId)
+    if (!matched) return true
+    changed = true
+    if (item.state === 'needs_user') removedNeedsUser += 1
+    return false
+  })
+  if (!changed) return data
+  return {
+    ...data,
+    items,
+    needsUserCount: Math.max(0, data.needsUserCount - removedNeedsUser),
+  }
+}
+
 export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
   enabled: boolean
   auth: AuthSession | null
@@ -59,30 +93,58 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     failed: boolean
     loading: boolean
   }>()
+  const latestDataRef = useRef<{ owner: typeof owner; data?: AssistantInflightResponse }>({
+    owner: null,
+  })
   const controller = useRef<{
     owner: typeof owner
     refresh: (throttle?: boolean) => void
-    bumpMutation: () => void
+    bumpMutation: () => number
+    getMutationVersion: () => number
   } | null>(null)
 
   useEffect(() => {
     if (!owner) {
+      latestDataRef.current = { owner: null }
       setSnapshot(undefined)
       return
     }
+    latestDataRef.current = { owner }
     let disposed = false
     let busy = false
     let again = false
     let lastStart = 0
     let mutationVersion = 0
-    let timer: number | undefined
+    let lastRunningCount = 0
+    let throttleTimer: number | undefined
+    let pollTimer: number | undefined
+    let wasHidden = !isPageVisible()
+
     const current = () => !disposed && owner.auth.snapshot().epoch === owner.epoch
+    const clearTimers = () => {
+      window.clearTimeout(throttleTimer)
+      throttleTimer = undefined
+      window.clearTimeout(pollTimer)
+      pollTimer = undefined
+    }
+    const scheduleNextPoll = () => {
+      window.clearTimeout(pollTimer)
+      pollTimer = undefined
+      if (!current()) return
+      const delay = lastRunningCount > 0 && isPageVisible() ? ACTIVE_POLL_MS : IDLE_POLL_MS
+      pollTimer = window.setTimeout(() => {
+        pollTimer = undefined
+        void pull()
+      }, delay)
+    }
+
     const pull = async () => {
       if (!current()) return
       if (busy) {
         again = true
         return
       }
+      clearTimers()
       busy = true
       lastStart = Date.now()
       const versionAtStart = mutationVersion
@@ -100,6 +162,8 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
           again = true
           return
         }
+        lastRunningCount = data.runningCount
+        latestDataRef.current = { owner, data }
         setSnapshot({ owner, data, failed: false, loading: false })
       } catch {
         if (current() && mutationVersion === versionAtStart) {
@@ -112,33 +176,66 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
         }
       } finally {
         busy = false
-        if (current() && again) {
-          again = false
-          refresh(true)
+        if (current()) {
+          if (again) {
+            again = false
+            refresh(true)
+          } else {
+            scheduleNextPoll()
+          }
         }
       }
     }
+
     function refresh(throttle = false) {
       if (!current()) return
+      clearTimers()
       const wait = throttle ? lastStart + THROTTLE_MS - Date.now() : 0
-      window.clearTimeout(timer)
-      if (wait > 0) timer = window.setTimeout(pull, wait)
-      else void pull()
+      if (wait > 0) {
+        throttleTimer = window.setTimeout(() => {
+          throttleTimer = undefined
+          void pull()
+        }, wait)
+      } else {
+        void pull()
+      }
     }
+
+    const onVisibilityChange = () => {
+      if (!current()) return
+      if (isPageVisible()) {
+        if (wasHidden) {
+          wasHidden = false
+          refresh(false)
+        }
+      } else {
+        wasHidden = true
+        if (!busy && throttleTimer === undefined) {
+          scheduleNextPoll()
+        }
+      }
+    }
+
     controller.current = {
       owner,
       refresh,
       bumpMutation: () => {
         mutationVersion += 1
+        return mutationVersion
       },
+      getMutationVersion: () => mutationVersion,
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
     }
     refresh()
-    const interval = window.setInterval(() => refresh(), POLL_MS)
     return () => {
       disposed = true
       controller.current = null
-      window.clearInterval(interval)
-      window.clearTimeout(timer)
+      clearTimers()
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
     }
   }, [owner])
 
@@ -165,13 +262,75 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     }
   }, [owner])
 
+  const retryWorker = useCallback(async (jobId: string, options?: AssistantWorkerRetryRequest) => {
+    const request = controller.current
+    if (!owner || !jobId || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) return false
+    try {
+      const result = await retryAssistantWorker(owner.auth, jobId, options)
+      if (controller.current !== request || owner.auth.snapshot().epoch !== owner.epoch || !result.ok) return false
+      request.refresh()
+      return true
+    } catch {
+      return false
+    }
+  }, [owner])
+
+  const resolveConfirmation = useCallback(
+    async (confirmationId: string, action: AssistantConfirmationResolveRequest['action']) => {
+      const request = controller.current
+      if (!owner || !confirmationId || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) {
+        return false
+      }
+      const prevData = latestDataRef.current.owner === owner ? latestDataRef.current.data : undefined
+      const version = request.bumpMutation()
+      if (prevData) {
+        const nextData = applyOptimisticResolveConfirmation(prevData, confirmationId)
+        latestDataRef.current = { owner, data: nextData }
+        setSnapshot((prev) => (prev && prev.owner === owner ? { ...prev, data: nextData } : prev))
+      } else {
+        setSnapshot((prev) => {
+          if (!prev || prev.owner !== owner || !prev.data) return prev
+          const nextData = applyOptimisticResolveConfirmation(prev.data, confirmationId)
+          latestDataRef.current = { owner, data: nextData }
+          return { ...prev, data: nextData }
+        })
+      }
+      const rollback = () => {
+        if (controller.current !== request || owner.auth.snapshot().epoch !== owner.epoch) return
+        if (prevData && request.getMutationVersion() === version) {
+          latestDataRef.current = { owner, data: prevData }
+          setSnapshot((prev) => (prev && prev.owner === owner ? { ...prev, data: prevData } : prev))
+        }
+        request.refresh()
+      }
+      try {
+        const result = await resolveAssistantConfirmation(owner.auth, confirmationId, action)
+        if (controller.current !== request || owner.auth.snapshot().epoch !== owner.epoch) return false
+        if (!result.ok) {
+          rollback()
+          return false
+        }
+        if (action === 'confirm') {
+          request.refresh()
+        }
+        return true
+      } catch {
+        rollback()
+        return false
+      }
+    },
+    [owner],
+  )
+
   const markRead = useCallback(async (jobId: string) => {
     const request = controller.current
     if (!owner || !jobId || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) return false
     request.bumpMutation()
     setSnapshot((prev) => {
       if (!prev || prev.owner !== owner || !prev.data) return prev
-      return { ...prev, data: applyOptimisticMarkRead(prev.data, jobId) }
+      const nextData = applyOptimisticMarkRead(prev.data, jobId)
+      latestDataRef.current = { owner, data: nextData }
+      return { ...prev, data: nextData }
     })
     try {
       const result = await markAssistantInboxRead(owner.auth, { jobId })
@@ -191,7 +350,9 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     request.bumpMutation()
     setSnapshot((prev) => {
       if (!prev || prev.owner !== owner || !prev.data) return prev
-      return { ...prev, data: applyOptimisticMarkAllRead(prev.data) }
+      const nextData = applyOptimisticMarkAllRead(prev.data)
+      latestDataRef.current = { owner, data: nextData }
+      return { ...prev, data: nextData }
     })
     try {
       const result = await markAssistantInboxRead(owner.auth, { all: true })
@@ -216,8 +377,12 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger }: {
     health: view?.failed ? ('degraded' as const) : (data?.health ?? 'ok'),
     loading: view?.loading ?? Boolean(owner),
     cancelWorker,
+    retryWorker,
+    resolveConfirmation,
     markRead,
     markAllRead,
     refresh,
   }
 }
+
+export type AssistantInflightState = ReturnType<typeof useAssistantInflight>

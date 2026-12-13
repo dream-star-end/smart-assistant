@@ -31,6 +31,11 @@ export const identityAgentAliasSchema = z.object({
 export type IdentityAgentAlias = z.infer<typeof identityAgentAliasSchema>
 export const identityAgentAliasesSchema = z.array(identityAgentAliasSchema).max(1_000)
 
+function parseUidCommaListEnv(raw: string | undefined): string[] | undefined {
+  const items = parseCommaListEnv(raw)?.filter((uid) => UID_RE.test(uid))
+  return items && items.length > 0 ? items : undefined
+}
+
 function parseIdentityAliasesEnv(raw: string | undefined): IdentityAgentAlias[] | undefined {
   if (raw === undefined || raw.trim() === '') return undefined
   try {
@@ -609,6 +614,22 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
     defaultValue: false,
     riskTier: 'T0',
   }),
+  {
+    id: 'assistant_mode_allowlist_uids',
+    settingKey: 'assistant_mode_allowlist_uids',
+    envKey: 'OC_ASSISTANT_MODE_ALLOWLIST_UIDS',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T0',
+    owner: 'commercial-http',
+    domain: 'Web/Features',
+    description:
+      'Comma-separated numeric UID allowlist for Personal Assistant mode when globally off in commercial',
+    parseEnv: parseUidCommaListEnv,
+    schema: z.array(z.string().trim().regex(UID_RE)).max(10_000),
+    defaultValue: [] as string[],
+    uiMeta: { kind: 'string_array', max: 10_000 },
+  } satisfies ConfigKeySpec<string[]>,
   l1BoolSpec({
     id: 'service_restart_auto_continue',
     envKey: 'OC_SERVICE_RESTART_AUTO_CONTINUE',

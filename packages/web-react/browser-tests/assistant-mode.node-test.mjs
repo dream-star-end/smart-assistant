@@ -17,15 +17,20 @@ const { chromium } = require('playwright-core')
 const here = dirname(fileURLToPath(import.meta.url))
 
 const HARNESS_SOURCE = `
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { isAssistantPrimarySessionId } from '@openclaude/protocol/browser'
+import { AssistantArtifactModal, type AssistantArtifactTarget } from '../src/components/chat/AssistantArtifactModal'
+import { AssistantConfirmationBanner } from '../src/components/chat/AssistantConfirmationBanner'
 import { AssistantEmptyState } from '../src/components/chat/AssistantEmptyState'
 import { AssistantHeader } from '../src/components/chat/AssistantStatusCapsule'
 import { useAppRoute } from '../src/hooks/useAppRoute'
+import { useAssistantInflight } from '../src/hooks/useAssistantInflight'
 import { useAssistantSession } from '../src/hooks/useAssistantSession'
+import { useWorkbenchBridge } from '../src/hooks/useWorkbenchBridge'
 import { createMemoryAuthSession } from '../src/lib/authSession'
 import { readAssistantMode, writeAssistantMode } from '../src/lib/assistantMode'
+import { dispatchOpenInWorkbench } from '../src/lib/workbenchOpen'
 
 function Harness() {
   const auth = useMemo(() => createMemoryAuthSession(() => {}, 'browser-test-token'), [])
@@ -41,10 +46,16 @@ function Harness() {
   })
   const [sentLog, setSentLog] = useState<Array<{ sessionId: string; text: string }>>([])
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
+  const [artifact, setArtifact] = useState<AssistantArtifactTarget | null>(null)
+  const [workbenchOpenCount, setWorkbenchOpenCount] = useState(0)
+  const activeIdRef = useRef<string | null>(activeId ?? null)
+  activeIdRef.current = activeId ?? null
+  const isWideRef = useRef(true)
 
   const setEnabled = (next: boolean) => {
     setAssistantEnabledState(next)
     writeAssistantMode(next)
+    if (!next) setArtifact(null)
   }
 
   const selectSession = (id: string) => {
@@ -73,6 +84,26 @@ function Harness() {
     newSession,
   })
 
+  const inflight = useAssistantInflight({ enabled: assistant.enabled, auth })
+
+  useWorkbenchBridge({
+    demo: false,
+    activeId,
+    activeIdRef,
+    isWideRef,
+    assistantMode: assistant.enabled,
+    onOpenAssistantArtifact: (req) => {
+      if (req.path || req.previewUrl) {
+        setArtifact({ path: req.path ?? '', name: req.title, previewUrl: req.previewUrl })
+      }
+    },
+    setPaneRequest: () => {},
+    setPaneOpen: () => setWorkbenchOpenCount((n) => n + 1),
+    setPaneSheetOpen: () => setWorkbenchOpenCount((n) => n + 1),
+    serviceTier: null,
+    setServiceTier: () => {},
+  })
+
   useAppRoute({
     enabled: true,
     inWorkspace: true,
@@ -92,6 +123,10 @@ function Harness() {
       document.documentElement.classList.toggle('dark', next === 'dark')
       document.documentElement.dataset.theme = next
     },
+    refreshInflight: () => inflight.refresh(),
+    dispatchWorkbenchFile: (path: string, title: string) => {
+      dispatchOpenInWorkbench({ tab: 'outputs', path, title })
+    },
     getState: () => ({
       assistantEnabled,
       activeId,
@@ -103,6 +138,8 @@ function Harness() {
       pathname: location.pathname,
       historyLength: history.length,
       sentLog,
+      workbenchOpenCount,
+      artifactOpen: Boolean(artifact),
     }),
   }
 
@@ -110,7 +147,12 @@ function Harness() {
     <div data-theme={theme} className="flex h-dvh w-full flex-col bg-bg text-fg">
       {assistant.enabled ? (
         <>
-          <AssistantHeader session={assistant} auth={auth} />
+          <AssistantHeader
+            session={assistant}
+            auth={auth}
+            inflight={inflight}
+            onPreviewArtifact={(a) => setArtifact({ path: a.path, name: a.name, kind: a.kind })}
+          />
           <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <AssistantEmptyState
               disabled={!assistant.ready}
@@ -121,6 +163,17 @@ function Harness() {
               }}
             />
           </main>
+          <div className="shrink-0 pb-3">
+            <AssistantConfirmationBanner
+              items={inflight.items}
+              resolveConfirmation={inflight.resolveConfirmation}
+            />
+          </div>
+          <AssistantArtifactModal
+            artifact={artifact}
+            auth={auth}
+            onClose={() => setArtifact(null)}
+          />
         </>
       ) : (
         <header className="flex h-14 items-center justify-between border-b border-border px-4">
@@ -145,7 +198,7 @@ function Harness() {
 createRoot(document.getElementById('root')!).render(<Harness />)
 `
 
-test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { timeout: 180_000 }, async (t) => {
+test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', { timeout: 180_000 }, async (t) => {
   const cssOutDir = mkdtempSync(join(tmpdir(), 'oc-assistant-mode-css-'))
   const bundle = await build({
     stdin: {
@@ -182,6 +235,32 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
   const js = bundle.outputFiles[0].text
 
   const apiLog = []
+  let prefsState = {
+    defaultNotifyPolicy: 'immediate',
+    quietHoursEnabled: false,
+    quietHoursStart: '23:00',
+    quietHoursEnd: '08:00',
+    timezoneOffsetMinutes: 480,
+    budgetNoticeEnabled: true,
+    updatedAt: Date.now(),
+  }
+
+  const baseRunningItem = {
+    id: 'job-run-1',
+    kind: 'worker',
+    jobId: 'job-run-1',
+    parentSessionId: 'web-assistant-u3',
+    sessionId: 'web-worker-run-1',
+    agentId: 'research-assistant',
+    title: '调研日本秋季七日自由行攻略与机票比价',
+    state: 'running',
+    phase: '正在核对直飞航班与酒店价格',
+    liveHint: '正在检索信息',
+    routeSummary: '由研究助理跟进',
+    startedAt: Date.now() - 12_000,
+    updatedAt: Date.now() - 1_000,
+  }
+
   let inflightState = {
     ok: true,
     health: 'ok',
@@ -189,21 +268,7 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
     needsUserCount: 1,
     unreadCompletedCount: 2,
     items: [
-      {
-        id: 'job-run-1',
-        kind: 'worker',
-        jobId: 'job-run-1',
-        parentSessionId: 'web-assistant-u3',
-        sessionId: 'web-worker-run-1',
-        agentId: 'research-assistant',
-        title: '调研日本秋季七日自由行攻略与机票比价',
-        state: 'running',
-        phase: '正在核对直飞航班与酒店价格',
-        liveHint: '正在检索信息',
-        routeSummary: '由研究助理跟进',
-        startedAt: Date.now() - 12_000,
-        updatedAt: Date.now() - 1_000,
-      },
+      baseRunningItem,
       {
         id: 'job-primary-done',
         kind: 'worker',
@@ -254,6 +319,86 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
     updatedAt: Date.now(),
   }
 
+  const buildPhase2BState = () => ({
+    ok: true,
+    health: 'ok',
+    runningCount: 0,
+    needsUserCount: 2,
+    unreadCompletedCount: 2,
+    items: [
+      {
+        id: 'conf-row-1',
+        kind: 'worker',
+        jobId: 'job-conf-1',
+        confirmationId: 'conf-1',
+        parentSessionId: 'web-assistant-u3',
+        agentId: 'office-assistant',
+        title: '向外部客户发送项目周报',
+        state: 'needs_user',
+        liveHint: '待你确认',
+        needsUserReason: '即将向 6 位外部联系人发送正式邮件，请确认后继续',
+        riskAlert: true,
+        startedAt: Date.now() - 30_000,
+        updatedAt: Date.now() - 2_000,
+      },
+      {
+        id: 'conf-row-2',
+        kind: 'worker',
+        jobId: 'job-conf-2',
+        confirmationId: 'conf-2',
+        parentSessionId: 'web-assistant-u3',
+        agentId: 'platform-admin-ops',
+        title: '清理过期演示数据',
+        state: 'needs_user',
+        liveHint: '待你确认',
+        needsUserReason: '将清理 30 天前的临时演示记录',
+        riskAlert: true,
+        startedAt: Date.now() - 35_000,
+        updatedAt: Date.now() - 3_000,
+      },
+      {
+        id: 'art-row-1',
+        kind: 'worker',
+        jobId: 'job-art-1',
+        parentSessionId: 'web-assistant-u3',
+        sessionId: 'web-worker-art-1',
+        agentId: 'research-assistant',
+        title: 'Q4 竞品价格对比报告',
+        state: 'completed',
+        liveHint: '已完成',
+        resultSummary: '已输出完整对比报告与结论清单',
+        unread: true,
+        artifacts: [
+          {
+            path: '/home/agent/.openclaude/generated/q4-report.md',
+            name: 'Q4竞品分析.md',
+            kind: 'markdown',
+          },
+        ],
+        startedAt: Date.now() - 80_000,
+        completedAt: Date.now() - 10_000,
+        updatedAt: Date.now() - 10_000,
+      },
+      {
+        id: 'fail-row-1',
+        kind: 'worker',
+        jobId: 'job-fail-1',
+        parentSessionId: 'web-assistant-u3',
+        agentId: 'coding-assistant',
+        title: '汇总销售异常波动数据',
+        state: 'failed',
+        liveHint: '执行超时',
+        resultSummary: '数据源响应超时，可重试或换强模重试',
+        unread: true,
+        canRetry: true,
+        startedAt: Date.now() - 100_000,
+        completedAt: Date.now() - 20_000,
+        updatedAt: Date.now() - 20_000,
+      },
+    ],
+    updatedAt: Date.now(),
+  })
+
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1')
     const chunks = []
@@ -261,7 +406,7 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
     req.on('end', () => {
       const rawBody = Buffer.concat(chunks).toString('utf8')
       if (url.pathname.startsWith('/api/assistant/')) {
-        apiLog.push({ method: req.method, path: url.pathname, body: rawBody })
+        apiLog.push({ method: req.method, path: url.pathname, search: url.search, body: rawBody })
       }
       if (url.pathname === '/api/assistant/primary-session') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -303,6 +448,86 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
         res.end(JSON.stringify({ ok: true, markedCount: 1 }))
         return
       }
+      const confirmMatch = /^\/api\/assistant\/confirmations\/([^/]+)\/resolve$/.exec(url.pathname)
+      if (confirmMatch && req.method === 'POST') {
+        const confId = decodeURIComponent(confirmMatch[1])
+        const parsed = rawBody ? JSON.parse(rawBody) : {}
+        const remaining = inflightState.items.filter((i) => i.confirmationId !== confId)
+        inflightState = {
+          ...inflightState,
+          needsUserCount: remaining.filter((i) => i.state === 'needs_user').length,
+          runningCount:
+            remaining.filter((i) => i.state === 'running').length + (parsed.action === 'confirm' ? 1 : 0),
+          items:
+            parsed.action === 'confirm'
+              ? [
+                  {
+                    ...baseRunningItem,
+                    id: `run-from-${confId}`,
+                    jobId: `run-from-${confId}`,
+                    title: '已确认并启动后台执行',
+                  },
+                  ...remaining,
+                ]
+              : remaining,
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, confirmationId: confId, action: parsed.action }))
+        return
+      }
+      const retryMatch = /^\/api\/assistant\/workers\/([^/]+)\/retry$/.exec(url.pathname)
+      if (retryMatch && req.method === 'POST') {
+        const jobId = decodeURIComponent(retryMatch[1])
+        inflightState = {
+          ...inflightState,
+          runningCount: inflightState.runningCount + 1,
+          items: inflightState.items.map((i) =>
+            i.jobId === jobId ? { ...i, state: 'running', phase: '已切换强模型重新分析中', unread: false } : i,
+          ),
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            ok: true,
+            operationId: `retry-${jobId}`,
+            reused: false,
+            jobId: `retried-${jobId}`,
+            agentId: 'coding-assistant',
+            status: 'running',
+            message: 'retried',
+          }),
+        )
+        return
+      }
+      if (url.pathname === '/api/assistant/artifacts/preview' && req.method === 'GET') {
+        const path = url.searchParams.get('path') || ''
+        const isJson = path.endsWith('.json')
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            ok: true,
+            path,
+            name: path.split('/').pop() || 'preview.md',
+            kind: isJson ? 'data' : 'markdown',
+            contentType: isJson ? 'application/json' : 'text/markdown; charset=utf-8',
+            content: isJson
+              ? '{\n  "status": "ok",\n  "summary": "价格对比通过"\n}'
+              : '# Q4 竞品分析结论\n\n- 方案 A 性价比最高\n- 建议优先上线个人版体验包',
+            truncated: !isJson,
+            byteLength: isJson ? 52 : 196_608,
+          }),
+        )
+        return
+      }
+      if (url.pathname === '/api/assistant/preferences') {
+        if (req.method === 'PUT') {
+          const patch = rawBody ? JSON.parse(rawBody) : {}
+          prefsState = { ...prefsState, ...patch, updatedAt: Date.now() }
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, preferences: prefsState }))
+        return
+      }
       if (url.pathname.startsWith('/api/assistant/workers/') && url.pathname.endsWith('/cancel')) {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ ok: true, jobId: 'job-run-1' }))
@@ -335,7 +560,7 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
   })
 
   try {
-    await t.test('主会话进出无污染 + 未读抽屉一键已读 + 下钻', async () => {
+    await t.test('Phase 2A: 主会话进出无污染 + 未读抽屉一键已读 + 下钻', async () => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
       try {
         const page = await context.newPage()
@@ -350,7 +575,6 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
         assert.equal(beforeState.pathname, '/s/web-eng-1')
         const initialHistoryLen = beforeState.historyLength
 
-        // 进入助理模式
         await page.getByTestId('assistant-mode-toggle').click()
         await page.getByTestId('assistant-empty-state').waitFor()
         await page.waitForFunction(() => window.__assistantHarness.getState().ready === true)
@@ -363,7 +587,6 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
         assert.equal(enteredState.canSendEng, false)
         assert.ok(!enteredState.sidebarIds.includes('web-assistant-u3'))
 
-        // 4 枚一键示例胶囊点击即发
         const starterButtons = page.locator('[data-testid="assistant-empty-state"] button')
         assert.equal(await starterButtons.count(), 4)
         await starterButtons.first().click()
@@ -371,7 +594,6 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
         assert.equal(afterSend.sentLog.length, 1)
         assert.equal(afterSend.sentLog[0].sessionId, 'web-assistant-u3')
 
-        // 微状态胶囊展开抽屉：待确认置顶 + 未读完成项「知道了」+「全部已读」+「去处理」下钻
         const capsule = page.getByTestId('assistant-status-capsule')
         await capsule.waitFor()
         assert.match(await capsule.textContent(), /待你确认（1）/)
@@ -383,7 +605,6 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
         assert.equal(firstRowTestId, 'assistant-task-row-job-need-1', '待确认任务必须置顶')
         assert.match(await dialog.getByTestId('assistant-task-elapsed-job-done-1').textContent(), /1m 05s/)
 
-        // 主会话内完成条目无独立子会话：点「展开摘要」在抽屉内展开并标已读，绝不踢出助理模式
         const primaryDoneRow = dialog.getByTestId('assistant-task-row-job-primary-done')
         assert.equal(await primaryDoneRow.getByRole('button', { name: '查看产出' }).count(), 0)
         await primaryDoneRow.getByRole('button', { name: '展开摘要' }).click()
@@ -398,7 +619,6 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
           '展开主会话未读摘要应调用单条 mark-read',
         )
 
-        // 点击独立子会话已完成未读项的「知道了」
         const doneRow = dialog.getByTestId('assistant-task-row-job-done-1')
         assert.equal(await doneRow.getByRole('button', { name: '查看产出' }).count(), 1)
         await doneRow.getByRole('button', { name: '知道了' }).click()
@@ -408,7 +628,6 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
           '点击知道了应调用单条 mark-read',
         )
 
-        // 点击「全部已读」
         const markAllBtn = dialog.getByTestId('assistant-mark-all-read')
         if (await markAllBtn.isVisible()) {
           await markAllBtn.click()
@@ -418,14 +637,12 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
           )
         }
 
-        // 点击待确认任务「去处理」下钻到目标会话
         await dialog.getByTestId('assistant-task-row-job-need-1').getByRole('button', { name: '去处理' }).click()
         await page.getByTestId('workbench-active-session').waitFor()
         const drillState = await page.evaluate(() => window.__assistantHarness.getState())
         assert.equal(drillState.assistantEnabled, false)
         assert.equal(drillState.activeId, 'web-need-1')
 
-        // 再次进入并正常退出回 web-need-1
         await page.getByTestId('assistant-mode-toggle').click()
         await page.getByTestId('assistant-exit-workbench').waitFor()
         await page.getByTestId('assistant-exit-workbench').click()
@@ -433,12 +650,93 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
         const restored = await page.evaluate(() => window.__assistantHarness.getState())
         assert.equal(restored.activeId, 'web-need-1')
 
-        // 全程绝不能调用旧版 orchestrator-mode 污染工程会话
         assert.equal(
           apiLog.filter((c) => c.path.includes('/orchestrator-mode')).length,
           0,
-          'Phase 2A 不得再对工程会话调用 orchestrator-mode',
+          '不得再对工程会话调用 orchestrator-mode',
         )
+        assert.deepEqual(errors, [])
+      } finally {
+        await context.close()
+      }
+    })
+
+    await t.test('Phase 2B: 确认横幅 + 交付物内联预览 + 工作台事件拦截 + 换强模重试 + 免打扰设置', async () => {
+      inflightState = buildPhase2BState()
+      prefsState = { ...prefsState, quietHoursEnabled: false }
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+      try {
+        const page = await context.newPage()
+        page.setDefaultTimeout(5000)
+        const errors = []
+        page.on('pageerror', (e) => errors.push(e.message))
+
+        await page.addInitScript(() => {
+          localStorage.setItem('oc_v5_assistant_mode', '1')
+        })
+        await page.goto(`${baseUrl}/`)
+
+        // 1. 聊天内确认横幅：展示 2 条计数 + 一键确认继续
+        const banner = page.getByTestId('assistant-confirmation-banner')
+        await banner.waitFor()
+        assert.match(await page.getByTestId('assistant-confirm-banner-count').textContent(), /共 2 项待确认/)
+        await page.getByTestId('assistant-confirm-banner-confirm').click()
+        await page.waitForFunction(() => {
+          const el = document.querySelector('[data-testid="assistant-confirmation-banner"]')
+          return Boolean(el?.textContent?.includes('清理过期演示数据'))
+        })
+        assert.ok(
+          apiLog.some((c) => c.path === '/api/assistant/confirmations/conf-1/resolve' && c.body === '{"action":"confirm"}'),
+          '确认横幅点击确认继续应调用 confirm 端点',
+        )
+
+        // 2. 展开胶囊抽屉：测试抽屉内取消第二条确认、失败换强模重试、免打扰设置与交付物预览
+        await page.getByTestId('assistant-status-capsule').click()
+        const dialog = page.getByRole('dialog', { name: '后台任务' })
+        await dialog.waitFor()
+
+        await dialog.getByTestId('assistant-confirm-cancel-conf-row-2').click()
+        assert.ok(
+          apiLog.some((c) => c.path === '/api/assistant/confirmations/conf-2/resolve' && c.body === '{"action":"cancel"}'),
+          '抽屉内点击取消应调用 cancel 端点',
+        )
+
+        // 失败任务换强模重试
+        await dialog.getByTestId('assistant-retry-escalate-fail-row-1').click()
+        assert.ok(
+          apiLog.some((c) => c.path === '/api/assistant/workers/job-fail-1/retry' && c.body === '{"escalateModel":true}'),
+          '点击换强模重试应传递 escalateModel:true',
+        )
+
+        // 展开免打扰设置并切换夜间免打扰
+        await dialog.getByTestId('assistant-prefs-toggle').click()
+        await dialog.getByTestId('assistant-pref-quiet-switch').waitFor()
+        await dialog.getByTestId('assistant-pref-quiet-switch').click()
+        await dialog.getByTestId('assistant-pref-quiet-start').waitFor()
+        assert.ok(
+          apiLog.some((c) => c.path === '/api/assistant/preferences' && c.method === 'PUT'),
+          '切换免打扰开关应自动 PUT 保存偏好',
+        )
+
+        // 点击交付物药丸打开内联预览 Modal，绝不踢出助理态
+        await dialog.getByTestId('assistant-artifact-pill-art-row-1').click()
+        await page.getByTestId('assistant-artifact-markdown').waitFor()
+        assert.match(await page.getByTestId('assistant-artifact-markdown').textContent(), /Q4 竞品分析结论/)
+        assert.ok(await page.getByTestId('assistant-artifact-truncated').isVisible())
+        const afterArtState = await page.evaluate(() => window.__assistantHarness.getState())
+        assert.equal(afterArtState.assistantEnabled, true, '预览交付物不得踢出助理模式')
+        assert.equal(afterArtState.workbenchOpenCount, 0)
+
+        // 关闭 Modal，再测试 oc:open-workbench 事件在助理态下被拦截打开 Modal（不切工作台）
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(() => !document.querySelector('[data-testid="assistant-artifact-modal-body"]'))
+        await page.evaluate(() => window.__assistantHarness.dispatchWorkbenchFile('/home/agent/.openclaude/generated/data.json', '对比数据.json'))
+        await page.getByTestId('assistant-artifact-code').waitFor()
+        assert.match(await page.getByTestId('assistant-artifact-code').textContent(), /价格对比通过/)
+        const afterBridgeState = await page.evaluate(() => window.__assistantHarness.getState())
+        assert.equal(afterBridgeState.workbenchOpenCount, 0, '助理模式下 oc:open-workbench 不得打开右侧工作台')
+        assert.equal(afterBridgeState.assistantEnabled, true)
+
         assert.deepEqual(errors, [])
       } finally {
         await context.close()
@@ -447,14 +745,14 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
 
     for (const width of [320, 375, 390, 1280]) {
       for (const theme of ['light', 'dark']) {
-        await t.test(`响应式与主题 ${width}px (${theme}): 胶囊不挤爆完整工作台且无溢出`, async () => {
-          // 切到纯进行中态验证实时耗时与长副标题截断
+        await t.test(`响应式与主题 ${width}px (${theme}): 胶囊/确认横幅/抽屉偏好/预览弹窗零溢出`, async () => {
+          // 1) 纯进行中态验证顶栏胶囊、耗时与副标题截断
           inflightState = {
             ...inflightState,
             runningCount: 1,
             needsUserCount: 0,
             unreadCompletedCount: 0,
-            items: [inflightState.items[0]],
+            items: [baseRunningItem],
           }
           const isMobile = width < 640
           const context = await browser.newContext({
@@ -464,7 +762,7 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
           })
           try {
             const page = await context.newPage()
-            page.setDefaultTimeout(5000)
+            page.setDefaultTimeout(15000)
             const errors = []
             page.on('pageerror', (e) => errors.push(e.message))
 
@@ -495,32 +793,76 @@ test('OCV5-1233 Personal Assistant Mode Phase 2A: real Chromium acceptance', { t
               }
             })
 
-            assert.ok(
-              metrics.scrollWidth <= width + 1,
-              `horizontal overflow at ${width}px (${theme}): scrollWidth=${metrics.scrollWidth}`,
-            )
+            assert.ok(metrics.scrollWidth <= width + 1, `horizontal overflow at ${width}px (${theme}): ${metrics.scrollWidth}`)
             assert.ok(metrics.capsule && metrics.exitBtn, 'capsule and exit button must render')
             assert.ok(metrics.pillOverflow <= 1, `capsule pill overflow at ${width}px (${theme}): ${metrics.pillOverflow}`)
             assert.ok(metrics.exitBtnOverflow <= 1, `exitBtn overflow at ${width}px (${theme}): ${metrics.exitBtnOverflow}`)
-            assert.ok(metrics.capsule.x >= -1 && metrics.capsule.right <= width + 1, `capsule out of bounds: ${JSON.stringify(metrics.capsule)}`)
-            assert.ok(metrics.exitBtn.x >= -1 && metrics.exitBtn.right <= width + 1, `exitBtn out of bounds: ${JSON.stringify(metrics.exitBtn)}`)
-            assert.ok(
-              metrics.capsule.right <= metrics.exitBtn.x + 1,
-              `capsule overlaps exitBtn at ${width}px: ${JSON.stringify(metrics)}`,
-            )
+            assert.ok(metrics.capsule.x >= -1 && metrics.capsule.right <= width + 1)
+            assert.ok(metrics.exitBtn.x >= -1 && metrics.exitBtn.right <= width + 1)
+            assert.ok(metrics.capsule.right <= metrics.exitBtn.x + 1)
             const minHeight = isMobile ? 43.5 : 31.5
-            assert.ok(metrics.capsule.height >= minHeight, `capsule target height too small: ${metrics.capsule.height}`)
-            assert.ok(metrics.exitBtn.height >= minHeight, `exitBtn target height too small: ${metrics.exitBtn.height}`)
-            if (width < 360) {
-              assert.equal(metrics.elapsedWidth, 0, `elapsed must hide below 360px (width=${width})`)
-            } else {
-              assert.ok(metrics.elapsedWidth > 0, `elapsed should be visible at ${width}px`)
-            }
-            if (width < 390) {
-              assert.equal(metrics.subtitleWidth, 0, `subtitle must collapse below 390px (width=${width})`)
-            } else {
-              assert.ok(metrics.subtitleWidth > 0, `subtitle should be visible at ${width}px`)
-            }
+            assert.ok(metrics.capsule.height >= minHeight)
+            assert.ok(metrics.exitBtn.height >= minHeight)
+            if (width < 360) assert.equal(metrics.elapsedWidth, 0)
+            else assert.ok(metrics.elapsedWidth > 0)
+            if (width < 390) assert.equal(metrics.subtitleWidth, 0)
+            else assert.ok(metrics.subtitleWidth > 0)
+
+            // 2) 切到 Phase 2B 完整态（确认横幅 + 重试 + 交付物 + 免打扰折叠区 + 预览 Modal）核零溢出
+            inflightState = buildPhase2BState()
+            prefsState = { ...prefsState, quietHoursEnabled: true }
+            await page.evaluate(() => window.__assistantHarness.refreshInflight())
+            await page.getByTestId('assistant-confirmation-banner').waitFor()
+
+            const bannerMetrics = await page.evaluate(() => {
+              const banner = document.querySelector('[data-testid="assistant-confirmation-banner"]')
+              const confirmBtn = document.querySelector('[data-testid="assistant-confirm-banner-confirm"]')
+              const cancelBtn = document.querySelector('[data-testid="assistant-confirm-banner-cancel"]')
+              return {
+                scrollWidth: document.documentElement.scrollWidth,
+                bannerRight: banner?.getBoundingClientRect().right ?? 0,
+                confirmH: confirmBtn?.getBoundingClientRect().height ?? 0,
+                cancelH: cancelBtn?.getBoundingClientRect().height ?? 0,
+              }
+            })
+            assert.ok(bannerMetrics.scrollWidth <= width + 1, `banner overflow at ${width}px (${theme})`)
+            assert.ok(bannerMetrics.bannerRight <= width + 1)
+            assert.ok(bannerMetrics.confirmH >= minHeight, `confirm btn too short at ${width}px: ${bannerMetrics.confirmH}`)
+            assert.ok(bannerMetrics.cancelH >= minHeight, `cancel btn too short at ${width}px: ${bannerMetrics.cancelH}`)
+
+            // 打开抽屉并展开免打扰设置面板，检查重试按钮与时间输入零溢出
+            await page.getByTestId('assistant-status-capsule').click()
+            const dialog = page.getByRole('dialog', { name: '后台任务' })
+            await dialog.waitFor()
+            await dialog.getByTestId('assistant-prefs-toggle').click()
+            await dialog.getByTestId('assistant-pref-quiet-start').waitFor()
+            const drawerMetrics = await page.evaluate(() => {
+              const popover = document.querySelector('[role="dialog"][aria-label="后台任务"]')
+              const rect = popover?.getBoundingClientRect()
+              return {
+                scrollWidth: document.documentElement.scrollWidth,
+                popoverOverflow: popover ? popover.scrollWidth - popover.clientWidth : 0,
+                popoverRight: rect?.right ?? 0,
+              }
+            })
+            assert.ok(drawerMetrics.scrollWidth <= width + 1, `drawer overflow at ${width}px (${theme})`)
+            assert.ok(drawerMetrics.popoverOverflow <= 1, `popover inner overflow at ${width}px (${theme}): ${drawerMetrics.popoverOverflow}`)
+            assert.ok(drawerMetrics.popoverRight <= width + 1)
+
+            // 打开交付物预览 Modal 检查零溢出
+            await dialog.getByTestId('assistant-artifact-pill-art-row-1').click()
+            await page.getByTestId('assistant-artifact-markdown').waitFor()
+            const modalMetrics = await page.evaluate(() => {
+              const body = document.querySelector('[data-testid="assistant-artifact-modal-body"]')
+              const rect = body?.getBoundingClientRect()
+              return {
+                scrollWidth: document.documentElement.scrollWidth,
+                bodyRight: rect?.right ?? 0,
+              }
+            })
+            assert.ok(modalMetrics.scrollWidth <= width + 1, `artifact modal overflow at ${width}px (${theme})`)
+            assert.ok(modalMetrics.bodyRight <= width + 1)
+
             assert.deepEqual(errors, [])
           } finally {
             await context.close()

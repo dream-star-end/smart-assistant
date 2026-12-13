@@ -154,3 +154,51 @@ export const ASSISTANT_MCP_TOOLS = [
     },
   },
 ]
+
+/**
+ * 个人助理总管模式（OCV5-1252 P2）专属严格只读长期记忆检索工具。
+ * 独立于 `ASSISTANT_MCP_TOOLS`（后者与 `ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES` 锁步），
+ * 仅在 `OPENCLAUDE_ASSISTANT_ORCHESTRATOR=1` 下注册暴露，绝不提供任何写/删接口。
+ */
+export const ASSISTANT_READONLY_MEMORY_TOOLS = [
+  {
+    name: 'memory_core_search',
+    description: '只读检索长期核心记忆（用户偏好、既有约定与重要项目决定），不修改任何记忆。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '检索关键词或自然语言问题。' },
+        limit: { type: 'number', description: '可选：最多返回条数（1-20，默认 5）。' },
+        offset: { type: 'number', description: '可选：分页偏移（>=0，默认 0）。' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'memory_session_search',
+    description: '只读检索过往历史会话摘要与讨论结论，用于回顾上下文，不修改会话。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '检索关键词或问题。' },
+        limit: { type: 'number', description: '可选：最多返回条数（1-20，默认 5）。' },
+        agentId: { type: 'string', description: '可选：限定按某个专家 Agent ID 过滤历史会话。' },
+        summarize: { type: 'boolean', description: '可选：是否附带命中会话的精简摘要。' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'memory_archival_search',
+    description: '只读检索归档长期资料库（Archival Memory），仅查询不写入不删除。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '检索关键词或主题。' },
+        limit: { type: 'number', description: '可选：最多返回条数（1-20，默认 5）。' },
+      },
+      required: ['query'],
+    },
+  },
+] as const
+

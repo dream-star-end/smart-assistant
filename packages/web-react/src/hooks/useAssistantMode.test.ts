@@ -2,8 +2,10 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../lib/authSession'
 import { readAssistantReturnTarget } from '../lib/assistantMode'
+import { dispatchOpenInWorkbench } from '../lib/workbenchOpen'
 import { useAssistantInflight } from './useAssistantInflight'
 import { useAssistantSession } from './useAssistantSession'
+import { useWorkbenchBridge } from './useWorkbenchBridge'
 
 afterEach(() => {
   cleanup()
@@ -79,7 +81,9 @@ describe('助理任务的请求生命周期', () => {
     await act(() => vi.advanceTimersByTimeAsync(1))
     expect(fetcher).toHaveBeenCalledTimes(2)
     fetcher.mockRejectedValueOnce(new Error('offline'))
-    await act(() => vi.advanceTimersByTimeAsync(13000))
+    await act(() => vi.advanceTimersByTimeAsync(4999))
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await act(() => vi.advanceTimersByTimeAsync(1))
     expect(fetcher).toHaveBeenCalledTimes(3)
     expect(result.current.health).toBe('degraded')
     expect(result.current.items).toEqual(list.items)
@@ -152,7 +156,7 @@ describe('助理任务的请求生命周期', () => {
     const fetcher = vi.fn(() => new Promise<Response>((r) => { resolve = r }))
     vi.stubGlobal('fetch', fetcher)
     const { result, rerender } = renderHook(() => useAssistantInflight({ auth, enabled: true }))
-    const { cancelWorker, markRead, markAllRead } = result.current
+    const { cancelWorker, markRead, markAllRead, resolveConfirmation, retryWorker } = result.current
     const finishOld = resolve
     auth.commitToken(auth.beginIdentity(), 'second')
     rerender()
@@ -163,11 +167,214 @@ describe('助理任务的请求生命周期', () => {
     expect(await cancelWorker('job-1')).toBe(false)
     expect(await markRead('job-2')).toBe(false)
     expect(await markAllRead()).toBe(false)
+    expect(await resolveConfirmation('conf-1', 'confirm')).toBe(false)
+    expect(await retryWorker('job-1', { escalateModel: true })).toBe(false)
     expect(fetcher).toHaveBeenCalledTimes(2)
     await act(async () => {
       resolve(Response.json({ ...list, items: [], runningCount: 0, unreadCompletedCount: 0 }))
     })
     expect(result.current.loading).toBe(false)
+  })
+
+  it('自适应 5s/15s 轮询：运行且可见 5s，隐藏或空闲降回 15s，切回可见立即刷新', async () => {
+    vi.useFakeTimers()
+    let hidden = false
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (hidden ? 'hidden' : 'visible'),
+    })
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const idleList = { ...list, runningCount: 0, items: [] }
+    let currentPayload: typeof list = list
+    const fetcher = vi.fn(async () => Response.json(currentPayload))
+    vi.stubGlobal('fetch', fetcher)
+
+    renderHook(() => useAssistantInflight({ enabled: true, auth }))
+    await act(async () => {})
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // 运行中 + 可见：5s 后自动轮询
+    await act(() => vi.advanceTimersByTimeAsync(4999))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    // 页面隐藏：即使 runningCount > 0 也退回 15s
+    hidden = true
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await act(() => vi.advanceTimersByTimeAsync(10000))
+    expect(fetcher).toHaveBeenCalledTimes(3)
+
+    // 切回可见：立即触发刷新（返回空闲快照）
+    currentPayload = idleList
+    hidden = false
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(fetcher).toHaveBeenCalledTimes(4)
+
+    // 空闲 + 可见：按 15s 轮询，5s 不触发
+    await act(() => vi.advanceTimersByTimeAsync(14999))
+    expect(fetcher).toHaveBeenCalledTimes(4)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
+  it('resolveConfirmation 乐观消隐与扣减计数，confirm 成功即刷，失败自动回滚并重刷', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const confirmItem = {
+      id: 'conf-item-1',
+      kind: 'worker' as const,
+      jobId: 'job-c1',
+      confirmationId: 'conf-1',
+      agentId: 'main',
+      title: '外发客户邮件',
+      state: 'needs_user' as const,
+      liveHint: '待确认',
+      needsUserReason: '将发送邮件至外部客户',
+      riskAlert: true,
+      startedAt: 1000,
+      updatedAt: 2000,
+    }
+    const withConfirm = {
+      ...list,
+      runningCount: 0,
+      needsUserCount: 1,
+      unreadCompletedCount: 0,
+      items: [confirmItem],
+    }
+    const afterConfirm = {
+      ...list,
+      runningCount: 1,
+      needsUserCount: 0,
+      unreadCompletedCount: 0,
+      items: [{ ...list.items[0]!, id: 'job-c1-run', jobId: 'job-c1-run' }],
+    }
+    let inflightPayload: unknown = withConfirm
+    let rejectNextResolve = false
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/assistant/confirmations/conf-1/resolve') {
+        if (rejectNextResolve) {
+          rejectNextResolve = false
+          throw new Error('network down')
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string }
+        if (body.action === 'confirm') inflightPayload = afterConfirm
+        return Response.json({ ok: true, confirmationId: 'conf-1', action: body.action })
+      }
+      return Response.json(inflightPayload)
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const { result } = renderHook(() => useAssistantInflight({ enabled: true, auth }))
+    await act(async () => {})
+    expect(result.current.needsUserCount).toBe(1)
+
+    // 失败场景：先乐观消隐，失败后自动回滚并触发重刷
+    rejectNextResolve = true
+    await act(async () => {
+      expect(await result.current.resolveConfirmation('conf-1', 'cancel')).toBe(false)
+    })
+    expect(result.current.needsUserCount).toBe(1)
+    expect(result.current.items.some((i) => i.confirmationId === 'conf-1')).toBe(true)
+
+    // cancel 成功场景：乐观移除且不需强刷
+    await act(async () => {
+      expect(await result.current.resolveConfirmation('conf-1', 'cancel')).toBe(true)
+    })
+    expect(result.current.needsUserCount).toBe(0)
+    expect(result.current.items).toHaveLength(0)
+
+    // 恢复确认项并测试 confirm 成功 -> 调用 resolve 并立即刷新拿到新运行任务
+    inflightPayload = withConfirm
+    await act(async () => {
+      result.current.refresh()
+    })
+    expect(result.current.needsUserCount).toBe(1)
+    await act(async () => {
+      expect(await result.current.resolveConfirmation('conf-1', 'confirm')).toBe(true)
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/confirmations/conf-1/resolve',
+      expect.objectContaining({ method: 'POST', body: '{"action":"confirm"}' }),
+    )
+    expect(result.current.runningCount).toBe(1)
+    expect(result.current.needsUserCount).toBe(0)
+  })
+
+  it('retryWorker 支持普通重试与换强模重试，成功后立即刷新', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    let inflightPayload: unknown = {
+      ...list,
+      runningCount: 0,
+      items: [{ ...list.items[0]!, id: 'job-fail', jobId: 'job-fail', state: 'failed' as const }],
+    }
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/assistant/workers/job-fail/retry') {
+        inflightPayload = { ...list, runningCount: 1, items: [list.items[0]!] }
+        return Response.json({
+          ok: true,
+          operationId: 'op-2',
+          reused: false,
+          jobId: 'job-retry-1',
+          agentId: 'main',
+          status: 'queued',
+          message: 'queued',
+        })
+      }
+      return Response.json(inflightPayload)
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const { result } = renderHook(() => useAssistantInflight({ enabled: true, auth }))
+    await act(async () => {})
+    expect(result.current.runningCount).toBe(0)
+
+    await act(async () => {
+      expect(await result.current.retryWorker('job-fail', { escalateModel: true })).toBe(true)
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/workers/job-fail/retry',
+      expect.objectContaining({ method: 'POST', body: '{"escalateModel":true}' }),
+    )
+    expect(result.current.runningCount).toBe(1)
+  })
+
+  it('useWorkbenchBridge 在助理模式下拦截文件打开事件转入交付物浮层，不打开右侧工作台', () => {
+    const setPaneRequest = vi.fn()
+    const setPaneOpen = vi.fn()
+    const setPaneSheetOpen = vi.fn()
+    const onOpenAssistantArtifact = vi.fn()
+
+    renderHook(() =>
+      useWorkbenchBridge({
+        demo: false,
+        activeId: 'web-assistant-u1',
+        activeIdRef: { current: 'web-assistant-u1' },
+        isWideRef: { current: true },
+        assistantMode: true,
+        onOpenAssistantArtifact,
+        setPaneRequest,
+        setPaneOpen,
+        setPaneSheetOpen,
+        serviceTier: null,
+        setServiceTier: vi.fn(),
+      }),
+    )
+
+    dispatchOpenInWorkbench({ tab: 'outputs', path: '/generated/report.md', title: '调研报告.md' })
+    expect(onOpenAssistantArtifact).toHaveBeenCalledWith({
+      tab: 'outputs',
+      path: '/generated/report.md',
+      title: '调研报告.md',
+    })
+    expect(setPaneRequest).not.toHaveBeenCalled()
+    expect(setPaneOpen).not.toHaveBeenCalled()
+    expect(setPaneSheetOpen).not.toHaveBeenCalled()
   })
 })
 

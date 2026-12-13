@@ -1,55 +1,64 @@
 import type {
-  AssistantInflightItem, AssistantInflightItemState, AssistantInflightResponse, InflightDelegateSurface,
+  AssistantInflightItem,
+  AssistantInflightItemState,
+  AssistantInflightResponse,
+  InflightDelegateSurface,
 } from '@openclaude/protocol'
 import type { AssistantRoutesIo } from '../routes/assistant.js'
 import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { normalizeStoredArtifacts } from './artifacts.js'
+import type { CallbackItem, ConfirmationRecord } from './callbackInbox.js'
+
+const NON_RUNNING_PHASES: Readonly<Partial<Record<AssistantInflightItemState, string>>> = {
+  queued: '排队等待中',
+  needs_user: '等待你的确认',
+  completed: '已完成',
+  failed: '执行失败',
+  cancelled: '已取消',
+}
+
+const RUNNING_PHASE_RULES: ReadonlyArray<{
+  readonly phase: string
+  readonly pattern: RegExp
+  readonly agents: ReadonlySet<string>
+}> = [
+  {
+    phase: '核验结果中',
+    pattern: /测试|test|验证|核验|check|audit|review|审|tsc|lint|回归/i,
+    agents: new Set(['qa-automation-engineer', 'auditor', 'security-architect']),
+  },
+  {
+    phase: '检索资料中',
+    pattern: /检索|搜索|search|fetch|调研|文献|read|读取|查询|web|browser|网页/i,
+    agents: new Set(['research-assistant', 'explorer', 'business-research-analyst']),
+  },
+  {
+    phase: '编写实现中',
+    pattern: /写|编|code|edit|implement|build|重构|修复|fix|开发|设计|页面|site/i,
+    agents: new Set(['coding-assistant', 'frontend-site-builder']),
+  },
+  {
+    phase: '数据分析中',
+    pattern: /分析|计算|图表|报表|数据|bi/i,
+    agents: new Set(['data-bi-analyst']),
+  },
+  {
+    phase: '整理交付中',
+    pattern: /文档|ppt|docx|报告|撰写|整理/i,
+    agents: new Set(['office-assistant', 'deep-writer-knowledge']),
+  },
+]
 
 export function inferWorkerPhase(
   agentId: string,
   liveHint: string,
   state: AssistantInflightItemState,
 ): string {
-  if (state === 'queued') return '排队等待中'
-  if (state === 'needs_user') return '等待你的确认'
-  if (state === 'completed') return '已完成'
-  if (state === 'failed') return '执行失败'
-  if (state === 'cancelled') return '已取消'
-
+  const fixed = NON_RUNNING_PHASES[state]
+  if (fixed) return fixed
   const hint = liveHint.trim()
-  if (
-    /测试|test|验证|核验|check|audit|review|审|tsc|lint|回归/i.test(hint) ||
-    agentId === 'qa-automation-engineer' ||
-    agentId === 'auditor' ||
-    agentId === 'security-architect'
-  ) {
-    return '核验结果中'
-  }
-  if (
-    /检索|搜索|search|fetch|调研|文献|read|读取|查询|web|browser|网页/i.test(hint) ||
-    agentId === 'research-assistant' ||
-    agentId === 'explorer' ||
-    agentId === 'business-research-analyst'
-  ) {
-    return '检索资料中'
-  }
-  if (
-    /写|编|code|edit|implement|build|重构|修复|fix|开发|设计|页面|site/i.test(hint) ||
-    agentId === 'coding-assistant' ||
-    agentId === 'frontend-site-builder'
-  ) {
-    return '编写实现中'
-  }
-  if (/分析|计算|图表|报表|数据|bi/i.test(hint) || agentId === 'data-bi-analyst') {
-    return '数据分析中'
-  }
-  if (
-    /文档|ppt|docx|报告|撰写|整理/i.test(hint) ||
-    agentId === 'office-assistant' ||
-    agentId === 'deep-writer-knowledge'
-  ) {
-    return '整理交付中'
-  }
-  return '处理中'
+  const matched = RUNNING_PHASE_RULES.find(r => r.pattern.test(hint) || r.agents.has(agentId))
+  return matched ? matched.phase : '处理中'
 }
 
 export function fromSurface(row: InflightDelegateSurface): AssistantInflightItem {
@@ -57,12 +66,93 @@ export function fromSurface(row: InflightDelegateSurface): AssistantInflightItem
     row.state === 'killed_by_cutover' ? 'failed' : row.state === 'paused_for_cutover' ? 'queued' : row.state
   const liveHint = row.liveHint.slice(0, 240)
   return {
-    id: row.jobId, jobId: row.jobId, kind: 'worker', agentId: row.agentId,
+    id: row.jobId,
+    jobId: row.jobId,
+    kind: 'worker',
+    agentId: row.agentId,
     parentSessionId: parseOriginWebchatSessionKey(row.parentSessionKey)?.peerId,
     state,
-    title: row.goal.slice(0, 100), liveHint,
+    title: row.goal.slice(0, 100),
+    liveHint,
     phase: inferWorkerPhase(row.agentId, liveHint, state),
-    startedAt: row.updatedAt, updatedAt: row.updatedAt,
+    startedAt: row.updatedAt,
+    updatedAt: row.updatedAt,
+  }
+}
+
+function confirmationToInflightItem(c: ConfirmationRecord): AssistantInflightItem {
+  return {
+    id: c.confirmationId,
+    kind: 'worker',
+    parentSessionId: parseOriginWebchatSessionKey(c.parentSessionKey)?.peerId,
+    agentId: c.routeDecision.targetAgentId || c.request.targetAgentId || 'main',
+    title: String(c.request.goal || '待确认操作').slice(0, 100),
+    state: 'needs_user',
+    liveHint: c.reason.slice(0, 240),
+    phase: '等待你的确认',
+    confirmationId: c.confirmationId,
+    needsUserReason: c.reason,
+    notifyPolicy: 'immediate',
+    riskAlert: true,
+    startedAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  }
+}
+
+function resolveInboxItemDetails(
+  item: CallbackItem,
+  current: AssistantInflightItem | undefined,
+  op: ReturnType<AssistantRoutesIo['inbox']['byJob']>,
+) {
+  const p = item.payload
+  const error = typeof p.error === 'string' && p.error.trim() ? p.error.trim() : ''
+  const output = typeof p.output === 'string' && p.output.trim() ? p.output.trim() : ''
+  const state: AssistantInflightItemState =
+    current?.state === 'cancelled' || p.cancelled === true ? 'cancelled' : error ? 'failed' : 'completed'
+  const summaryText = error || output
+  const agentId = String(p.agentId ?? current?.agentId ?? op?.agentId ?? 'main')
+  const riskAlert = Boolean(op?.routeDecision?.riskAlert || op?.routeDecision?.injectionRisk || p.riskAlert === true)
+  const modelUsed = op?.routeDecision?.recommendedModel ?? op?.request?.model ?? current?.modelUsed
+  return {
+    agentId,
+    state,
+    summaryText,
+    liveHint: summaryText.slice(0, 240),
+    riskAlert,
+    modelUsed,
+    artifacts: normalizeStoredArtifacts(p.artifacts),
+    title: String(p.goal ?? current?.title ?? '后台任务').slice(0, 100),
+  }
+}
+
+function inboxItemToInflightItem(
+  io: AssistantRoutesIo,
+  item: CallbackItem,
+  current: AssistantInflightItem | undefined,
+): AssistantInflightItem {
+  const op = io.inbox.byJob(item.jobId)
+  const d = resolveInboxItemDetails(item, current, op)
+  const retryableState = d.state === 'failed' || d.state === 'cancelled'
+  return {
+    id: item.jobId,
+    jobId: item.jobId,
+    kind: 'worker',
+    parentSessionId: parseOriginWebchatSessionKey(item.originSessionKey)?.peerId,
+    agentId: d.agentId,
+    title: d.title,
+    state: d.state,
+    liveHint: d.liveHint,
+    phase: inferWorkerPhase(d.agentId, d.liveHint, d.state),
+    notifyPolicy: item.notifyPolicy,
+    unread: item.state !== 'read',
+    completedAt: item.createdAt,
+    ...(d.summaryText ? { resultSummary: d.liveHint } : {}),
+    ...(d.artifacts.length > 0 ? { artifacts: d.artifacts } : {}),
+    ...(retryableState ? { canRetry: Boolean(op?.request) } : {}),
+    ...(d.modelUsed ? { modelUsed: d.modelUsed } : {}),
+    ...(d.riskAlert ? { riskAlert: true } : {}),
+    startedAt: current?.startedAt ?? op?.createdAt ?? item.createdAt,
+    updatedAt: item.createdAt,
   }
 }
 
@@ -75,8 +165,11 @@ export async function inflight(io: AssistantRoutesIo, userId: string, url: URL):
     const surface = await io.workers(userId)
     if (surface.degraded) health = 'degraded'
     for (const row of surface.items) {
+      const op = row.jobId ? io.inbox.byJob(row.jobId) : undefined
+      const modelUsed = row.modelUsed ?? op?.routeDecision?.recommendedModel ?? op?.request?.model ?? undefined
       rows.set(row.id, {
         ...row,
+        ...(modelUsed ? { modelUsed } : {}),
         phase: row.phase ?? inferWorkerPhase(row.agentId, row.liveHint, row.state),
       })
     }
@@ -85,41 +178,18 @@ export async function inflight(io: AssistantRoutesIo, userId: string, url: URL):
     io.warn(error)
   }
   try {
+    const pendingConfirmations = io.inbox.listPendingConfirmations(userId)
+    for (const confirmation of pendingConfirmations) {
+      rows.set(confirmation.confirmationId, confirmationToInflightItem(confirmation))
+    }
     const unreadItems = io.inbox.listUnreadCompleted(userId)
     const recent = io.inbox.listRecentItems(userId)
     unreadCompletedCount = io.inbox.countUnread(userId)
-    const mergedInbox = [...unreadItems, ...recent]
     const seen = new Set<string>()
-    for (const item of mergedInbox) {
+    for (const item of [...unreadItems, ...recent]) {
       if (seen.has(item.jobId)) continue
       seen.add(item.jobId)
-      const current = rows.get(item.jobId)
-      const op = io.inbox.byJob(item.jobId)
-      const p = item.payload
-      const error = typeof p.error === 'string' && p.error.trim()
-      const output = typeof p.output === 'string' && p.output.trim()
-      const agentId = String(p.agentId ?? current?.agentId ?? op?.agentId ?? 'main')
-      const state: AssistantInflightItemState =
-        current?.state === 'cancelled' || p.cancelled === true ? 'cancelled' : error ? 'failed' : 'completed'
-      const summaryText = String(error || output || '').trim()
-      const liveHint = summaryText.slice(0, 240)
-      const riskAlert = Boolean(op?.routeDecision?.riskAlert || op?.routeDecision?.injectionRisk || p.riskAlert === true)
-      rows.set(item.jobId, {
-        id: item.jobId, jobId: item.jobId, kind: 'worker',
-        parentSessionId: parseOriginWebchatSessionKey(item.originSessionKey)?.peerId,
-        agentId,
-        title: String(p.goal ?? current?.title ?? '后台任务').slice(0, 100),
-        state,
-        liveHint,
-        phase: inferWorkerPhase(agentId, liveHint, state),
-        notifyPolicy: item.notifyPolicy,
-        unread: item.state !== 'read',
-        completedAt: item.createdAt,
-        ...(summaryText ? { resultSummary: liveHint } : {}),
-        ...(riskAlert ? { riskAlert: true } : {}),
-        startedAt: current?.startedAt ?? op?.createdAt ?? item.createdAt,
-        updatedAt: item.createdAt,
-      })
+      rows.set(item.jobId, inboxItemToInflightItem(io, item, rows.get(item.jobId)))
     }
   } catch (error) {
     health = 'degraded'
@@ -127,11 +197,18 @@ export async function inflight(io: AssistantRoutesIo, userId: string, url: URL):
   }
   const all = [...rows.values()]
   const active = (row: AssistantInflightItem) => row.state === 'running' || row.state === 'queued'
-  const items = all.filter(row => (!jobId || row.jobId === jobId) &&
-    (url.searchParams.get('includeCompleted') !== 'false' || active(row) || row.state === 'needs_user'))
+  const items = all.filter(
+    row =>
+      (!jobId || row.jobId === jobId) &&
+      (url.searchParams.get('includeCompleted') !== 'false' || active(row) || row.state === 'needs_user'),
+  )
   return {
-    ok: true, health, runningCount: all.filter(active).length,
-    needsUserCount: all.filter(row => row.state === 'needs_user').length, unreadCompletedCount,
-    items: items.sort((a,b) => b.updatedAt - a.updatedAt), updatedAt: Date.now(),
+    ok: true,
+    health,
+    runningCount: all.filter(active).length,
+    needsUserCount: all.filter(row => row.state === 'needs_user').length,
+    unreadCompletedCount,
+    items: items.sort((a, b) => b.updatedAt - a.updatedAt),
+    updatedAt: Date.now(),
   }
 }
