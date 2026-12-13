@@ -61,6 +61,9 @@ function memberClient() {
       // 回放"更新后"行(不精确解析 sets，测试断言以 SQL/params 为准)
       return { rows: [{ ...MEMBER, billing_enabled: true }], rowCount: 1 };
     }
+    if (/INSERT INTO authz_revocation_epochs/.test(sql)) {
+      return { rows: [{ epoch: "2" }], rowCount: 1 };
+    }
     return { rows: [], rowCount: 0 };
   });
 }
@@ -137,6 +140,12 @@ function orgClient(nextStatus: string) {
     }
     if (/UPDATE org_memberships/.test(sql)) {
       return { rows: [], rowCount: 3 };
+    }
+    if (/INSERT INTO authz_revocation_epochs/.test(sql)) {
+      return { rows: [{ epoch: "2" }], rowCount: 1 };
+    }
+    if (/INSERT INTO revoked_action_scopes/.test(sql)) {
+      return { rows: [], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   });

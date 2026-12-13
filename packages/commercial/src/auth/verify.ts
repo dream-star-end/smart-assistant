@@ -43,6 +43,11 @@ import {
   lockRefreshUsers,
   resolveRefreshTokenLockTarget,
 } from './refreshFamilyLock.js'
+import {
+  bumpAuthzEpoch,
+  lockAuthzEpochRowsInOrder,
+  recordRevokedActionScope,
+} from './revocationEpochs.js'
 
 /** 密码重置 token TTL:1 小时(短于 verify_email)05-SEC §15 */
 export const RESET_PASSWORD_TTL_SECONDS = 60 * 60
@@ -627,13 +632,21 @@ export async function issueVerifiedUserSession(
         [replacedTokenHash, replacedTarget.familyId],
       )
       if (prior.rows[0]) {
-        await client.query(
+        const replaced = await client.query<{ family_id: string }>(
           `UPDATE refresh_tokens
-              SET revoked_at=COALESCE(revoked_at,NOW()),
-                  revoked_reason=CASE WHEN revoked_at IS NULL THEN 'logout' ELSE revoked_reason END
-            WHERE family_id=$1::uuid`,
+              SET revoked_at=NOW(),
+                  revoked_reason='logout'
+            WHERE family_id=$1::uuid
+              AND revoked_at IS NULL
+            RETURNING family_id::text AS family_id`,
           [prior.rows[0].family_id],
         )
+        for (const oldFid of new Set(replaced.rows.map((r) => r.family_id))) {
+          await recordRevokedActionScope(client, {
+            scopeKey: `family:${oldFid}`,
+            reason: 'session_replaced',
+          })
+        }
       }
     }
     await client.query(
@@ -730,7 +743,9 @@ export async function confirmPasswordReset(
     if (preliminary.rows.length === 0) {
       throw new VerifyError('INVALID_TOKEN', 'reset token invalid or expired')
     }
-    await lockRefreshUsers(client, [preliminary.rows[0].user_id])
+    const preliminaryUserId = preliminary.rows[0].user_id
+    await lockRefreshUsers(client, [preliminaryUserId])
+    await lockAuthzEpochRowsInOrder(client, [{ scopeKind: 'user', scopeId: preliminaryUserId }])
 
     // Revalidate only after the user lock. Every token issuer/rotator takes the
     // same lock first, so whichever side wins either sees the new password or
@@ -749,10 +764,11 @@ export async function confirmPasswordReset(
       throw new VerifyError('INVALID_TOKEN', 'reset token invalid or expired')
     }
     const { id: evId, user_id: userId } = found.rows[0]
-    if (userId !== preliminary.rows[0].user_id) {
+    if (userId !== preliminaryUserId) {
       throw new VerifyError('INVALID_TOKEN', 'reset token invalid or expired')
     }
 
+    await bumpAuthzEpoch(client, 'user', userId)
     await client.query(
       'UPDATE users SET password_hash = $1, updated_at = $2::timestamptz WHERE id = $3',
       [newHash, nowIso, userId],
@@ -769,6 +785,10 @@ export async function confirmPasswordReset(
         WHERE user_id = $2 AND revoked_at IS NULL`,
       [nowIso, userId],
     )
+    await recordRevokedActionScope(client, {
+      scopeKey: `user:${userId}`,
+      reason: 'password_reset',
+    })
 
     return {
       user_id: userId,

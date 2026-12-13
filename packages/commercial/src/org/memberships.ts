@@ -12,6 +12,11 @@
  */
 
 import type { PoolClient } from "pg";
+import {
+  bumpAuthzEpoch,
+  lockAuthzEpochRowsInOrder,
+  recordRevokedActionScope,
+} from "../auth/revocationEpochs.js";
 import { query, tx, type QueryRunner } from "../db/queries.js";
 import { getPool } from "../db/index.js";
 import { mapOrgMonthSpendByMember } from "./orgBilling.js";
@@ -345,8 +350,21 @@ export async function updateMember(
 ): Promise<MembershipRow> {
   const orgIdStr = String(orgId);
   const userIdStr = String(userId);
+  const membershipScopeId = `${orgIdStr}:${userIdStr}`;
   if (patch.status !== undefined && !["active", "suspended"].includes(patch.status)) {
     throw new OrgError(400, "VALIDATION", "member status must be active or suspended");
+  }
+  const hasAnyPatchField =
+    patch.orgRole !== undefined ||
+    patch.billingEnabled !== undefined ||
+    patch.billingDelegate !== undefined ||
+    patch.monthlyOrgBudget !== undefined ||
+    patch.status !== undefined;
+  if (hasAnyPatchField) {
+    // §3.5 global lock order: authz_revocation_epochs -> users -> orgs -> org_memberships
+    await lockAuthzEpochRowsInOrder(client, [
+      { scopeKind: "org_membership", scopeId: membershipScopeId },
+    ]);
   }
   const lockedOrgMeta =
     patch.status === "active"
@@ -359,9 +377,10 @@ export async function updateMember(
     [orgIdStr, userIdStr],
   );
   if (cur.rows.length === 0) throw new OrgError(404, "NOT_FOUND", "member not found");
-  assertUpdateMemberRoleGuards(cur.rows[0]!.org_role, patch, actor);
+  const before = toMembershipRow(cur.rows[0]!);
+  assertUpdateMemberRoleGuards(before.org_role, patch, actor);
 
-  if (patch.status === "active" && cur.rows[0]!.status !== "active" && lockedOrgMeta !== null) {
+  if (patch.status === "active" && before.status !== "active" && lockedOrgMeta !== null) {
     await assertSeatAndSingleOrgOnReactivateInTx(client, orgIdStr, userIdStr, lockedOrgMeta);
   }
 
@@ -388,7 +407,7 @@ export async function updateMember(
   if (patch.status !== undefined) {
     push("status", patch.status);
   }
-  if (sets.length === 0) return toMembershipRow(cur.rows[0]!);
+  if (sets.length === 0) return before;
 
   params.push(orgIdStr, userIdStr);
   const r = await client.query<RawMembershipRow>(
@@ -397,7 +416,25 @@ export async function updateMember(
       RETURNING ${MEMBERSHIP_COLUMNS}`,
     params,
   );
-  return toMembershipRow(r.rows[0]!);
+  const after = toMembershipRow(r.rows[0]!);
+
+  // P0 §2.4 #12: bump membership epoch only when at least one authz/budget attribute actually changed.
+  const authzChanged =
+    before.org_role !== after.org_role ||
+    before.status !== after.status ||
+    before.billing_delegate !== after.billing_delegate ||
+    before.billing_enabled !== after.billing_enabled ||
+    before.monthly_org_budget !== after.monthly_org_budget;
+  if (authzChanged) {
+    const epochOpts =
+      before.status !== after.status && after.status === "suspended"
+        ? { tombstone: true }
+        : before.status !== after.status && after.status === "active"
+          ? { restore: true }
+          : undefined;
+    await bumpAuthzEpoch(client, "org_membership", membershipScopeId, epochOpts);
+  }
+  return after;
 }
 
 /**
@@ -409,13 +446,20 @@ export async function removeMember(
   client: PoolClient,
   actor: MemberActor,
 ): Promise<MembershipRow> {
+  const orgIdStr = String(orgId);
+  const userIdStr = String(userId);
+  const membershipScopeId = `${orgIdStr}:${userIdStr}`;
+  // §3.5 global lock order: authz_revocation_epochs -> org_memberships -> revoked_action_scopes
+  await lockAuthzEpochRowsInOrder(client, [
+    { scopeKind: "org_membership", scopeId: membershipScopeId },
+  ]);
   const cur = await client.query<RawMembershipRow>(
     `SELECT ${MEMBERSHIP_COLUMNS} FROM org_memberships
       WHERE org_id = $1::bigint AND user_id = $2::bigint FOR UPDATE`,
-    [String(orgId), String(userId)],
+    [orgIdStr, userIdStr],
   );
   if (cur.rows.length === 0) throw new OrgError(404, "NOT_FOUND", "member not found");
-  if (actor.userId !== String(userId)) {
+  if (actor.userId !== userIdStr) {
     assertCanManage(actor.role, cur.rows[0]!.org_role);
   }
   if (cur.rows[0]!.org_role === "owner") {
@@ -427,8 +471,15 @@ export async function removeMember(
   }
   await client.query(
     `DELETE FROM org_memberships WHERE org_id = $1::bigint AND user_id = $2::bigint`,
-    [String(orgId), String(userId)],
+    [orgIdStr, userIdStr],
   );
+  // P0 §2.4 #13: durable tombstone in authz_revocation_epochs (NEVER delete epoch row) + scope barrier.
+  await bumpAuthzEpoch(client, "org_membership", membershipScopeId, { tombstone: true });
+  await recordRevokedActionScope(client, {
+    scopeKey: `membership:${orgIdStr}:${userIdStr}`,
+    reason: "org_member_removed",
+    actorId: /^[0-9]{1,19}$/.test(actor.userId) ? actor.userId : null,
+  });
   return toMembershipRow(cur.rows[0]!);
 }
 
@@ -440,50 +491,73 @@ export async function transferOwner(
   currentOwnerId: string | bigint,
   newOwnerId: string | bigint,
 ): Promise<void> {
-  if (String(currentOwnerId) === String(newOwnerId)) {
+  const orgIdStr = String(orgId);
+  const currentOwnerIdStr = String(currentOwnerId);
+  const newOwnerIdStr = String(newOwnerId);
+  if (currentOwnerIdStr === newOwnerIdStr) {
     throw new OrgError(400, "VALIDATION", "new owner must differ from current owner");
   }
+  const orderedUserIds =
+    BigInt(currentOwnerIdStr) < BigInt(newOwnerIdStr)
+      ? [currentOwnerIdStr, newOwnerIdStr]
+      : [newOwnerIdStr, currentOwnerIdStr];
+
   await tx(async (client) => {
-    const cur = await client.query<{ org_role: OrgRole }>(
-      `SELECT org_role FROM org_memberships
-        WHERE org_id = $1::bigint AND user_id = $2::bigint FOR UPDATE`,
-      [String(orgId), String(currentOwnerId)],
+    // P0 §2.4 #14 & §3.5: lock epochs & org_memberships in ascending user_id::bigint order.
+    await lockAuthzEpochRowsInOrder(
+      client,
+      orderedUserIds.map((uid) => ({
+        scopeKind: "org_membership" as const,
+        scopeId: `${orgIdStr}:${uid}`,
+      })),
     );
-    if (cur.rows.length === 0 || cur.rows[0]!.org_role !== "owner") {
+    const lockedMembers = await client.query<{
+      user_id: string;
+      org_role: OrgRole;
+      status: MembershipStatus;
+    }>(
+      `SELECT user_id::text AS user_id, org_role, status
+         FROM org_memberships
+        WHERE org_id = $1::bigint AND user_id = ANY($2::bigint[])
+        ORDER BY user_id ASC
+        FOR UPDATE`,
+      [orgIdStr, orderedUserIds],
+    );
+    const curRow = lockedMembers.rows.find((row) => row.user_id === currentOwnerIdStr);
+    if (!curRow || curRow.org_role !== "owner") {
       throw new OrgError(403, "FORBIDDEN", "caller is not the organization owner");
     }
-    const next = await client.query<{ status: MembershipStatus }>(
-      `SELECT status FROM org_memberships
-        WHERE org_id = $1::bigint AND user_id = $2::bigint FOR UPDATE`,
-      [String(orgId), String(newOwnerId)],
-    );
-    if (next.rows.length === 0) {
+    const nextRow = lockedMembers.rows.find((row) => row.user_id === newOwnerIdStr);
+    if (!nextRow) {
       throw new OrgError(404, "NOT_FOUND", "new owner is not a member of this org");
     }
-    if (next.rows[0]!.status !== "active") {
+    if (nextRow.status !== "active") {
       throw new OrgError(400, "MEMBER_NOT_ACTIVE", "new owner must be an active member");
     }
     await client.query(
       `UPDATE org_memberships SET org_role = 'admin'
         WHERE org_id = $1::bigint AND user_id = $2::bigint`,
-      [String(orgId), String(currentOwnerId)],
+      [orgIdStr, currentOwnerIdStr],
     );
     await client.query(
       `UPDATE org_memberships SET org_role = 'owner'
         WHERE org_id = $1::bigint AND user_id = $2::bigint`,
-      [String(orgId), String(newOwnerId)],
+      [orgIdStr, newOwnerIdStr],
     );
+    for (const uid of orderedUserIds) {
+      await bumpAuthzEpoch(client, "org_membership", `${orgIdStr}:${uid}`);
+    }
     await recordOrgAuditEvent(
       {
-        orgId: String(orgId),
-        actorUserId: String(currentOwnerId),
+        orgId: orgIdStr,
+        actorUserId: currentOwnerIdStr,
         action: "member.owner_transferred",
         targetType: "member",
-        targetId: String(newOwnerId),
-        summary: `转让组织拥有者权限至用户 #${String(newOwnerId)}`,
+        targetId: newOwnerIdStr,
+        summary: `转让组织拥有者权限至用户 #${newOwnerIdStr}`,
         metadata: {
-          previous_owner_id: String(currentOwnerId),
-          new_owner_id: String(newOwnerId),
+          previous_owner_id: currentOwnerIdStr,
+          new_owner_id: newOwnerIdStr,
         },
       },
       client,

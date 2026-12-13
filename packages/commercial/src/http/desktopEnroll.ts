@@ -9,6 +9,7 @@ import type { Pool, PoolClient } from "pg";
 import { pkceChallengeS256 } from "../connectors/pkce.js";
 import { compareHash, hashSecret, parseContainerToken } from "../auth/containerIdentity.js";
 import { verifyDesktopIdentity, type DesktopIdentityRepo, type DesktopIdentityTlsCtx } from "../auth/desktopIdentity.js";
+import { bumpAuthzEpoch, recordRevokedActionScope } from "../auth/revocationEpochs.js";
 import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
 import { query, tx } from "../db/queries.js";
 import { getPool } from "../db/index.js";
@@ -640,6 +641,7 @@ export async function handleDesktopRevoke(
     throw new HttpError(403, "FORBIDDEN", "not entitled");
   }
   await tx(async (client) => {
+    await bumpAuthzEpoch(client, "user", d.user_id);
     await client.query(
       `UPDATE desktop_devices SET revoked_at = NOW(), revoke_reason = 'user_revoke', updated_at = NOW() WHERE id = $1`,
       [d.id],
@@ -649,6 +651,11 @@ export async function handleDesktopRevoke(
         WHERE id = $1 AND runtime_kind = 'desktop'`,
       [d.container_id],
     );
+    await recordRevokedActionScope(client, {
+      scopeKey: `device:${d.id}`,
+      reason: "desktop_user_revoke",
+      actorId: String(user.uid),
+    });
     await audit(client, {
       event: "device_revoke",
       userId: Number(d.user_id),

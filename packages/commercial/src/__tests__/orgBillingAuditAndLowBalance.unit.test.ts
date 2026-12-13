@@ -477,6 +477,9 @@ describe("OCV5-1190 G1: 计费与发票路由审计事件落库、脱敏与容�
             rowCount: 1,
           };
         }
+        if (/INSERT INTO authz_revocation_epochs/i.test(sql)) {
+          return { rows: [{ epoch: "1" }], rowCount: 1 };
+        }
         if (/INSERT INTO org_audit_events/i.test(sql)) {
           if (failAudit) throw new Error("audit failed inside tx");
           return { rows: [{ id: "900" }], rowCount: 1 };

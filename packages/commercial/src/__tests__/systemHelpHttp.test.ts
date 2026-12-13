@@ -11,9 +11,43 @@ import type { QueryRunner } from '../db/queries.js'
 import { SystemOperationRegistry } from '../system-assistant/operations.js'
 import { SystemActionsService } from '../system-assistant/service.js'
 import { makeInternalSystemActionsHandler, INTERNAL_SYSTEM_ACTIONS_PATH } from '../system-assistant/internalHttp.js'
-import { SystemHelpGrantSigner, type SystemHelpIdentityScope } from '../system-assistant/helpGrant.js'
-async function fixture(t: import('node:test').TestContext, realIdentityCheck = false) {
-  const scope: SystemHelpIdentityScope = { uid: '765', containerId: '123', sessionId: 'synthetic-session', agentId: 'main', dispatchId: randomUUID(), attemptNo: 1, ownerId: randomUUID(), dispatchLeaseEpoch: '7' }
+import {
+  allowedKindsForSource,
+  type SystemHelpAdmissionSnapshot,
+  SystemHelpGrantSigner,
+  type SystemHelpIdentityScope,
+} from '../system-assistant/helpGrant.js'
+function makeInteractiveAdmission(): SystemHelpAdmissionSnapshot {
+  return {
+    source: 'interactive_main',
+    execMode: 'interactive',
+    allowedKinds: allowedKindsForSource('interactive_main', 'interactive'),
+    actorRoleCap: 'user',
+    orgScopeCap: null,
+    userAuthzEpoch: '1',
+    orgMembershipEpoch: null,
+    orgGlobalEpoch: null,
+    sessionAgentEpoch: '1',
+    containerGeneration: 'cg-http-fixture-1',
+  }
+}
+async function fixture(
+  t: import('node:test').TestContext,
+  opts: { realIdentityCheck?: boolean; admission?: SystemHelpAdmissionSnapshot | null } = {},
+) {
+  const realIdentityCheck = opts.realIdentityCheck === true
+  const admission = opts.admission === undefined ? makeInteractiveAdmission() : opts.admission
+  const scope: SystemHelpIdentityScope = {
+    uid: '765',
+    containerId: '123',
+    sessionId: 'synthetic-session',
+    agentId: 'main',
+    dispatchId: randomUUID(),
+    attemptNo: 1,
+    ownerId: randomUUID(),
+    dispatchLeaseEpoch: '7',
+    ...(admission ? { admission } : {}),
+  }
   const key = randomBytes(32)
   let now = 1000000
   const grants = new SystemHelpGrantSigner(key, () => now)
@@ -39,7 +73,13 @@ async function fixture(t: import('node:test').TestContext, realIdentityCheck = f
   const service = new SystemActionsService(ledger, registry, randomUUID())
   const runner: QueryRunner = { async query(_sql, params) {
     queries++
-    for (const predicate of ["td.status IN ('admitted','accepted')", 'td.producer_fenced_at IS NULL', 'td.terminal_at IS NULL', 'u.deleted_at IS NULL', 'cs.deleted_at IS NULL', 'td.lease_epoch=$6::bigint']) assert.ok(_sql.includes(predicate))
+    if (_sql.includes('FROM authz_revocation_epochs')) {
+      return { rows: [{ epoch: '1', tombstoned_at: null }] } as never
+    }
+    if (_sql.includes('FROM revoked_action_scopes')) {
+      return { rows: [] } as never
+    }
+    for (const predicate of ["td.status IN ('admitted','accepted')", 'td.producer_fenced_at IS NULL', 'td.terminal_at IS NULL', 'u.deleted_at IS NULL', 'cs.agent_id=td.agent_id', 'cs.deleted_at IS NULL', 'td.lease_epoch=$6::bigint']) assert.ok(_sql.includes(predicate))
     assert.equal(_sql.includes('lease_until'), false)
     const p = params ?? []
     const matches = active && p[0] === scope.dispatchId && p[1] === scope.attemptNo && p[2] === scope.uid && p[3] === scope.containerId && p[4] === ownerId && p[5] === scope.dispatchLeaseEpoch && p[6] === scope.sessionId && p[7] === scope.agentId && (p[8] === null || p[8] === '12')
@@ -104,8 +144,47 @@ test('scope cannot override actor, cross user, skip a container identity, or use
   const before = f.queries()
   assert.equal((await f.call({ kind: 'catalog', grant: other })).status, 403)
   assert.equal(f.queries(), before)
-  const unauthenticated = await fixture(t, true)
+  const unauthenticated = await fixture(t, { realIdentityCheck: true })
   assert.equal((await unauthenticated.call({ kind: 'refresh', bootstrap: unauthenticated.bootstrap })).status, 401)
+})
+test('legacy v1 grant without admission snapshot can read/catalog but fails closed on prepare and apply', async t => {
+  const f = await fixture(t, { admission: null })
+  const refreshed = await f.call<{ token: string }>({ kind: 'refresh', bootstrap: f.bootstrap })
+  assert.equal(refreshed.status, 200)
+  const grant = refreshed.body.token
+  assert.equal((await f.call({ kind: 'catalog', grant })).status, 200)
+  assert.deepEqual((await f.call({ kind: 'read', grant, operationId: 'fixture.read', args: {} })).body, { enabled: true })
+  const prep = await f.call<{ error: { code: string } }>({ kind: 'prepare', grant, operationId: 'fixture.write', args: {}, idempotencyKey: randomUUID() })
+  assert.equal(prep.status, 403)
+  assert.equal(prep.body.error.code, 'INVALID_CONTEXT')
+  const app = await f.call<{ error: { code: string } }>({ kind: 'apply', grant, operationId: 'fixture.low', args: {}, idempotencyKey: randomUUID() })
+  assert.equal(app.status, 403)
+  assert.equal(app.body.error.code, 'INVALID_CONTEXT')
+  assert.equal(f.effects(), 0)
+})
+test('swarm_readonly admission snapshot permits read-only commands and rejects prepare/apply fail-closed', async t => {
+  const f = await fixture(t, {
+    admission: {
+      source: 'swarm_readonly',
+      execMode: 'swarm_readonly',
+      allowedKinds: allowedKindsForSource('swarm_readonly', 'swarm_readonly'),
+      actorRoleCap: 'user',
+      orgScopeCap: null,
+      userAuthzEpoch: '1',
+      orgMembershipEpoch: null,
+      orgGlobalEpoch: null,
+      sessionAgentEpoch: '1',
+      containerGeneration: 'cg-swarm-ro-1',
+    },
+  })
+  const refreshed = await f.call<{ token: string }>({ kind: 'refresh', bootstrap: f.bootstrap })
+  assert.equal(refreshed.status, 200)
+  const grant = refreshed.body.token
+  assert.equal((await f.call({ kind: 'catalog', grant })).status, 200)
+  assert.equal((await f.call({ kind: 'read', grant, operationId: 'fixture.read', args: {} })).status, 200)
+  assert.equal((await f.call({ kind: 'prepare', grant, operationId: 'fixture.write', args: {}, idempotencyKey: randomUUID() })).status, 403)
+  assert.equal((await f.call({ kind: 'apply', grant, operationId: 'fixture.low', args: {}, idempotencyKey: randomUUID() })).status, 403)
+  assert.equal(f.effects(), 0)
 })
 test('same-attempt owner takeover invalidates original bootstrap and short grant without reminting new owner', async t => {
   const f = await fixture(t)

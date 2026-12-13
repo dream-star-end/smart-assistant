@@ -1,5 +1,5 @@
 import { SYSTEM_ACTIONS_INTERNAL_PATH } from '@openclaude/protocol'
-/** Container authentication + dedicated help grants. There is deliberately no execute/confirm command. */
+/** Container authentication + dedicated scoped help grants. There is deliberately no execute/confirm command. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { SystemActionError } from '@openclaude/storage'
@@ -8,7 +8,7 @@ import type { QueryRunner } from '../db/queries.js'
 import { HttpError, sendJson, setSecurityHeaders } from '../http/util.js'
 import { readSystemActionBody } from './httpLifetime.js'
 import { resolveCurrentSystemHelpActor } from './helpActor.js'
-import { SystemHelpGrantError, type SystemHelpGrantSigner } from './helpGrant.js'
+import { isCommandKindAllowedByGrant, SystemHelpGrantError, type SystemHelpGrantSigner } from './helpGrant.js'
 import { SystemOperationRejected } from './operations.js'
 import type { SystemActionsService } from './service.js'
 export const INTERNAL_SYSTEM_ACTIONS_PATH = SYSTEM_ACTIONS_INTERNAL_PATH
@@ -47,6 +47,9 @@ export function makeInternalSystemActionsHandler(deps: {
           return
         }
         const proof = deps.grants.verify(input.grant)
+        if (!isCommandKindAllowedByGrant(proof, input.kind)) {
+          throw new SystemHelpGrantError('INVALID_CONTEXT')
+        }
         const { actor } = await resolveCurrentSystemHelpActor(deps.runner, identity, proof, proof.securityEpoch)
         switch (input.kind) {
           case 'catalog': sendJson(res, 200, await deps.service.registry.catalog(actor, input.after, input.limit)); return

@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import type { ClientSession, MessageLike } from "@openclaude/storage";
+import { ensureAuthzEpochRow } from "../../auth/revocationEpochs.js";
 import type { AdmitDispatchInput, AdmitDispatchResult } from "../../dispatch/turnDispatchStore.js";
 import { attachAdmissionRestartSnapshot, pgAppendServerAuthoredCore } from "./appendCore.js";
 import type { PgSessionsCtx, PgSessionsDeps } from "./deps.js";
@@ -200,12 +201,16 @@ async function ensureInitialSessionRow(
   const firstUserText = typeof message.text === "string" ? message.text : "";
   const initialTitle =
     firstUserText.length > 50 ? `${firstUserText.slice(0, 50)}…` : firstUserText || "新会话";
-  await client.query(INSERT_INITIAL_SESSION_SQL, [
+  const inserted = await client.query(INSERT_INITIAL_SESSION_SQL, [
     input.sessionId,
     input.sessionUserId,
     input.agentId,
     initialTitle,
   ]);
+  if ((inserted.rowCount ?? 0) > 0) {
+    // P0 §2.4 #16: initialize session_agent_epoch row when creating a new session.
+    await ensureAuthzEpochRow(client, "session", input.sessionId);
+  }
 }
 
 function mapAppendRejection(appended: PgAppendCoreResult): AdmitUserTurnResult | null {

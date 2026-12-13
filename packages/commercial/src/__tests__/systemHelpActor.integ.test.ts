@@ -15,12 +15,12 @@ const identity = { userId: 765, containerId: 123 }
 before(async () => {
   await admin.query(`CREATE SCHEMA ${schema}`)
   await pool.query(`CREATE TABLE users (id bigint PRIMARY KEY,role text,status text,deleted_at timestamptz);
-    CREATE TABLE client_sessions (id text PRIMARY KEY,user_id text,deleted_at timestamptz);
+    CREATE TABLE client_sessions (id text PRIMARY KEY,user_id text,agent_id text NOT NULL DEFAULT 'main',deleted_at timestamptz);
     CREATE TABLE model_security_epoch (id boolean PRIMARY KEY,epoch bigint);
     CREATE TABLE turn_dispatches (dispatch_id uuid PRIMARY KEY,user_id bigint,session_id text,agent_id text,attempt_no integer,
       owner_id text,lease_epoch bigint,agent_container_id bigint,runtime_kind text,status text,terminal_at timestamptz,producer_fenced_at timestamptz,lease_until timestamptz);`)
   await pool.query("INSERT INTO users VALUES (765,'user','active',NULL)")
-  await pool.query("INSERT INTO client_sessions VALUES ('synthetic-session','c:765',NULL)")
+  await pool.query("INSERT INTO client_sessions VALUES ('synthetic-session','c:765','main',NULL)")
   await pool.query('INSERT INTO model_security_epoch VALUES (TRUE,12)')
   await pool.query(`INSERT INTO turn_dispatches VALUES ($1,765,'synthetic-session','main',1,$2,7,123,'docker','accepted',NULL,NULL,NOW()-INTERVAL '1 day')`, [scope.dispatchId, scope.ownerId])
 })
@@ -76,4 +76,10 @@ test('security epoch changes invalidate short grants while a valid original owne
   await pool.query('UPDATE model_security_epoch SET epoch=13 WHERE id=TRUE')
   await assert.rejects(resolve('12'), invalid)
   assert.equal((await resolve()).scope.securityEpoch, '13')
+})
+test('client_sessions.agent_id mismatch against turn_dispatches.agent_id fails closed', async () => {
+  await pool.query("UPDATE client_sessions SET agent_id='coding-assistant' WHERE id='synthetic-session'")
+  await assert.rejects(resolve(), invalid)
+  await pool.query("UPDATE client_sessions SET agent_id='main' WHERE id='synthetic-session'")
+  assert.equal((await resolve()).actor.agentId, 'main')
 })

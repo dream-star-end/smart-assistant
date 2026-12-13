@@ -11,6 +11,10 @@
 
 import { randomBytes, createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import {
+  bumpAuthzEpoch,
+  lockAuthzEpochRowsInOrder,
+} from "../auth/revocationEpochs.js";
 import { query, tx } from "../db/queries.js";
 import { OrgError, isEmailDomainAllowed, type OrgRole } from "./types.js";
 import { countActiveMembers } from "./memberships.js";
@@ -423,10 +427,50 @@ interface JoinOrgInTxParams {
   }>;
 }
 
+function sortBigIntIdsAscending(ids: Iterable<string>): string[] {
+  return [...new Set(ids)].sort((a, b) => {
+    const left = BigInt(a);
+    const right = BigInt(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+}
+
 async function lockAndVerifyJoiningUserInTx(
   client: PoolClient,
   userId: string,
-): Promise<{ email: string; emailVerified: boolean }> {
+  targetOrgId: string,
+): Promise<{
+  email: string;
+  emailVerified: boolean;
+  org: {
+    status: string;
+    max_members: number;
+    default_billing_enabled: boolean;
+    default_member_monthly_budget: string | null;
+    allowed_email_domains: string[] | null;
+  };
+  suspendedOldOrgIds: string[];
+}> {
+  // Unlocked probe of current active memberships so we lock epochs & orgs in strict ascending §3.5 order.
+  const probedOld = await client.query<{ org_id: string }>(
+    `SELECT org_id::text AS org_id
+       FROM org_memberships
+      WHERE user_id = $1::bigint AND status = 'active'
+      ORDER BY org_id ASC`,
+    [userId],
+  );
+  const probedOrgIds = sortBigIntIdsAscending([
+    ...probedOld.rows.map((r) => r.org_id),
+    targetOrgId,
+  ]);
+  await lockAuthzEpochRowsInOrder(client, [
+    { scopeKind: "user", scopeId: userId },
+    ...probedOrgIds.map((oid) => ({
+      scopeKind: "org_membership" as const,
+      scopeId: `${oid}:${userId}`,
+    })),
+  ]);
+
   const u = await client.query<{ email: string; status: string; email_verified: boolean }>(
     "SELECT email, status, email_verified FROM users WHERE id = $1::bigint FOR UPDATE",
     [userId],
@@ -437,51 +481,87 @@ async function lockAndVerifyJoiningUserInTx(
   const userEmail = u.rows[0]!.email.trim().toLowerCase();
   const emailVerified = u.rows[0]!.email_verified === true;
 
-  const existing = await client.query<{ org_status: string }>(
-    `SELECT o.status AS org_status
-       FROM org_memberships m
-       JOIN orgs o ON o.id = m.org_id
-      WHERE m.user_id = $1::bigint AND m.status = 'active'`,
+  // Re-read active memberships under users FOR UPDATE to capture any concurrent join before our lock.
+  const activeRes = await client.query<{ org_id: string }>(
+    `SELECT org_id::text AS org_id
+       FROM org_memberships
+      WHERE user_id = $1::bigint AND status = 'active'
+      ORDER BY org_id ASC`,
     [userId],
   );
-  if (existing.rows.length > 0) {
-    if (existing.rows[0]!.org_status === "active") {
-      throw new OrgError(409, "ALREADY_IN_ORG", "you already belong to an organization");
-    }
-    await client.query(
-      `UPDATE org_memberships SET status = 'suspended'
-        WHERE user_id = $1::bigint AND status = 'active'`,
-      [userId],
+  const activeOldOrgIds = sortBigIntIdsAscending(activeRes.rows.map((r) => r.org_id));
+  const probedSet = new Set(probedOrgIds);
+  const newlyDiscoveredOrgIds = activeOldOrgIds.filter((oid) => !probedSet.has(oid));
+  if (newlyDiscoveredOrgIds.length > 0) {
+    await lockAuthzEpochRowsInOrder(
+      client,
+      newlyDiscoveredOrgIds.map((oid) => ({
+        scopeKind: "org_membership" as const,
+        scopeId: `${oid}:${userId}`,
+      })),
     );
   }
-  return { email: userEmail, emailVerified };
-}
 
-async function joinOrgWithPolicyInTx(
-  client: PoolClient,
-  p: JoinOrgInTxParams,
-): Promise<OrgRole> {
-  const { email: userEmail, emailVerified } = await lockAndVerifyJoiningUserInTx(client, p.userId);
-
-  const orgRes = await client.query<{
+  // Lock all involved orgs (old + target) in strict ascending org_id::bigint order (§2.4 #15 & §3.5).
+  const allOrgIds = sortBigIntIdsAscending([...activeOldOrgIds, targetOrgId]);
+  const orgsRes = await client.query<{
+    id: string;
     status: string;
     max_members: number;
     default_billing_enabled: boolean;
     default_member_monthly_budget: string | null;
     allowed_email_domains: string[] | null;
   }>(
-    `SELECT status, max_members, default_billing_enabled,
+    `SELECT id::text AS id, status, max_members, default_billing_enabled,
             default_member_monthly_budget::text AS default_member_monthly_budget,
             allowed_email_domains
        FROM orgs
-      WHERE id = $1::bigint
+      WHERE id = ANY($1::bigint[])
+      ORDER BY id ASC
       FOR UPDATE`,
-    [p.orgId],
+    [allOrgIds],
   );
-  if (orgRes.rows.length === 0 || orgRes.rows[0]!.status !== "active") {
+  const orgsById = new Map(orgsRes.rows.map((row) => [row.id, row]));
+
+  for (const oldOrgId of activeOldOrgIds) {
+    const oldOrg = orgsById.get(oldOrgId);
+    if (oldOrg?.status === "active") {
+      throw new OrgError(409, "ALREADY_IN_ORG", "you already belong to an organization");
+    }
+  }
+
+  const targetOrg = orgsById.get(targetOrgId);
+  if (!targetOrg || targetOrg.status !== "active") {
     throw new OrgError(409, "ORG_UNAVAILABLE", "organization is not accepting members");
   }
-  const org = orgRes.rows[0]!;
+
+  const suspendedOldOrgIds: string[] = [];
+  if (activeOldOrgIds.length > 0) {
+    const suspendedRes = await client.query<{ org_id: string }>(
+      `UPDATE org_memberships
+          SET status = 'suspended'
+        WHERE user_id = $1::bigint
+          AND status = 'active'
+          AND org_id = ANY($2::bigint[])
+        RETURNING org_id::text AS org_id`,
+      [userId, activeOldOrgIds],
+    );
+    suspendedOldOrgIds.push(...sortBigIntIdsAscending(suspendedRes.rows.map((r) => r.org_id)));
+  }
+
+  return { email: userEmail, emailVerified, org: targetOrg, suspendedOldOrgIds };
+}
+
+async function joinOrgWithPolicyInTx(
+  client: PoolClient,
+  p: JoinOrgInTxParams,
+): Promise<OrgRole> {
+  const {
+    email: userEmail,
+    emailVerified,
+    org,
+    suspendedOldOrgIds,
+  } = await lockAndVerifyJoiningUserInTx(client, p.userId, p.orgId);
 
   const resolvedToken = p.afterOrgLocked
     ? await p.afterOrgLocked()
@@ -559,6 +639,27 @@ async function joinOrgWithPolicyInTx(
       resolvedToken.invitedBy,
     ],
   );
+
+  // P0 §2.4 #15: bump suspended old org membership(s) with tombstone and target org membership with
+  // restore in strict ascending org_id::bigint order to defeat A -> B -> A ABA replay.
+  const epochOps: Array<{ orgId: string; mode: "tombstone" | "restore" }> = [
+    ...suspendedOldOrgIds
+      .filter((oid) => oid !== p.orgId)
+      .map((oid) => ({ orgId: oid, mode: "tombstone" as const })),
+    { orgId: p.orgId, mode: "restore" as const },
+  ].sort((a, b) => {
+    const left = BigInt(a.orgId);
+    const right = BigInt(b.orgId);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  for (const op of epochOps) {
+    await bumpAuthzEpoch(
+      client,
+      "org_membership",
+      `${op.orgId}:${p.userId}`,
+      op.mode === "tombstone" ? { tombstone: true } : { restore: true },
+    );
+  }
 
   if (resolvedToken.teamId !== null) {
     const teamCheck = await client.query<{ id: string }>(

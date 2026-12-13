@@ -15,16 +15,36 @@ import type { IncomingMessage } from "node:http";
 import type { Pool } from "pg";
 import { requireAuth } from "../http/auth.js";
 import { HttpError } from "../http/util.js";
+import { rootLogger, type Logger } from "../logging/logger.js";
 import { roleAtLeast, type OrgRole, type OrgRoleGate } from "./types.js";
+
+const orgRoleLog: Logger = rootLogger.child({ subsys: "requireOrgRole" });
+
+export interface MultiActiveOrgAlertEvent {
+  readonly severity: "P0";
+  readonly code: "MULTIPLE_ACTIVE_ORG_MEMBERSHIPS";
+  readonly userId: string;
+  readonly orgIds: readonly string[];
+  readonly matchedCount: number;
+}
+
+export interface RequireOrgRoleOptions {
+  readonly logger?: Pick<Logger, "error">;
+  readonly onMultiActiveOrgAlert?: (event: MultiActiveOrgAlertEvent) => void;
+}
 
 export interface OrgAuthContext {
   userId: string;
   orgId: string;
   orgRole: OrgRole;
+  /** 消费开关（org_memberships.billing_enabled）：该成员是否允许消费组织额度。 */
   billingEnabled: boolean;
+  /** 原始委派位（org_memberships.billing_delegate）：owner 未显式设位时仍保持 false。 */
+  rawBillingDelegate: boolean;
+  /** 有效计费管理资格（派生值）：orgRole === 'owner' || rawBillingDelegate。 */
+  canManageBilling: boolean;
   /**
-   * 财务委派(§17.3):org_memberships.billing_delegate。owner 恒视为具备计费权,
-   * 故 owner 行的 billingDelegate 也归一化为 true(单一权威:computeBillingAuthorized)。
+   * 兼容别名（等于 canManageBilling）：保留以 100% 兼容既有调用方。
    */
   billingDelegate: boolean;
 }
@@ -35,6 +55,7 @@ export interface OrgAuthContext {
  * 失败路径:
  *   - token 缺失/失效           → 401(requireAuth 抛出,直接透传)
  *   - 无 active 成员归属 / org 非 active → 403 FORBIDDEN
+ *   - >= 2 条 active 组织归属   → 403 FORBIDDEN (fail-closed + P0 安全告警日志)
  *   - 角色低于 minRole          → 403 FORBIDDEN
  *   - DB 异常                   → 500 INTERNAL(fail-closed,不放行)
  */
@@ -43,12 +64,16 @@ export async function requireOrgRole(
   jwtSecret: string | Uint8Array,
   pool: Pool,
   minRole: OrgRoleGate,
+  options?: RequireOrgRoleOptions,
 ): Promise<OrgAuthContext> {
   const user = await requireAuth(req, jwtSecret); // 401 on bad token(透传)
 
-  let row:
-    | { org_id: string; org_role: OrgRole; billing_enabled: boolean; billing_delegate: boolean }
-    | undefined;
+  let rows: Array<{
+    org_id: string;
+    org_role: OrgRole;
+    billing_enabled: boolean;
+    billing_delegate: boolean;
+  }>;
   try {
     const r = await pool.query<{
       org_id: string;
@@ -60,23 +85,51 @@ export async function requireOrgRole(
          FROM org_memberships m
          JOIN orgs o ON o.id = m.org_id
         WHERE m.user_id = $1::bigint AND m.status = 'active' AND o.status = 'active'
-        LIMIT 1`,
+        ORDER BY m.org_id ASC
+        LIMIT 2`,
       [user.id],
     );
-    row = r.rows[0];
+    rows = r.rows;
   } catch {
     // fail-closed:DB 异常不放行,也不外泄内部原因
     throw new HttpError(500, "INTERNAL", "org membership lookup failed");
   }
 
-  if (!row) {
+  if (rows.length === 0) {
     throw new HttpError(403, "FORBIDDEN", "no active organization membership");
   }
-  // owner 恒具备计费权(即便 billing_delegate 未打开),归一化为单一权威。
-  const billingAuthorized = row.org_role === "owner" || row.billing_delegate;
+  if (rows.length >= 2) {
+    const alertEvent: MultiActiveOrgAlertEvent = {
+      severity: "P0",
+      code: "MULTIPLE_ACTIVE_ORG_MEMBERSHIPS",
+      userId: user.id,
+      orgIds: rows.map((item) => item.org_id),
+      matchedCount: rows.length,
+    };
+    const log = options?.logger ?? orgRoleLog;
+    try {
+      log.error("P0 security alert: multiple active organization memberships detected", {
+        ...alertEvent,
+      });
+    } catch {
+      /* never mask fail-closed 403 on logger failure */
+    }
+    try {
+      options?.onMultiActiveOrgAlert?.(alertEvent);
+    } catch {
+      /* never mask fail-closed 403 on hook failure */
+    }
+    throw new HttpError(403, "FORBIDDEN", "multiple active organization memberships");
+  }
+
+  const row = rows[0]!;
+  // 严格区分三字段：billing_enabled（消费开关）、rawBillingDelegate（原始委派位）、
+  // canManageBilling（owner || rawBillingDelegate）。
+  const rawBillingDelegate = row.billing_delegate === true;
+  const canManageBilling = row.org_role === "owner" || rawBillingDelegate;
   if (minRole === "billing") {
     // 计费伪角色:owner ∥ 财务委派,否则 403(错误信息说明需 owner 或财务委派)。
-    if (!billingAuthorized) {
+    if (!canManageBilling) {
       throw new HttpError(403, "FORBIDDEN", "requires organization owner or billing delegate");
     }
   } else if (!roleAtLeast(row.org_role, minRole)) {
@@ -86,7 +139,9 @@ export async function requireOrgRole(
     userId: user.id,
     orgId: row.org_id,
     orgRole: row.org_role,
-    billingEnabled: row.billing_enabled,
-    billingDelegate: billingAuthorized,
+    billingEnabled: row.billing_enabled === true,
+    rawBillingDelegate,
+    canManageBilling,
+    billingDelegate: canManageBilling,
   };
 }
