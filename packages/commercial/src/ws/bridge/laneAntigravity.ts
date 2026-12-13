@@ -302,6 +302,20 @@ async function sealAndForwardAntigravityFrame(args: {
     authorityExec !== null && dispatchRecord !== undefined && ctx.authorityDeps !== undefined
       ? ctx.authorityDeps.signer.mintAuthorityTurnId()
       : undefined;
+  // Selector and gateway must agree on the effective mode, including /swarm
+  // and checkpoint recovery. The remote catalog is fixed per generation.
+  const {
+    swarmMode: _droppedSwarmMode,
+    collabMode: _droppedCollabMode,
+    ...enrichedForAntigravity
+  } = enriched;
+  void _droppedSwarmMode;
+  void _droppedCollabMode;
+  const turnFrame = {
+    ...enrichedForAntigravity,
+    ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
+    ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
+  };
   let authorityFields: Record<string, unknown> = {};
   if (authorityExec !== null) {
     const sealed = await sealAuthorityFieldsOrReject(ctx, {
@@ -310,7 +324,7 @@ async function sealAndForwardAntigravityFrame(args: {
       ...(antigravityAuthorityTurnId === undefined
         ? {}
         : { authorityTurnId: antigravityAuthorityTurnId }),
-      inboundFrame: enriched,
+      inboundFrame: turnFrame,
       log: logCapture,
       onReject: rejectPromptQueueDispatch,
       turn: antigravityTurnIdentity,
@@ -347,15 +361,8 @@ async function sealAndForwardAntigravityFrame(args: {
     });
     if (!bound) return;
   }
-  const {
-    swarmMode: _droppedSwarmMode,
-    collabMode: _droppedCollabMode,
-    ...enrichedForAntigravity
-  } = enriched;
-  void _droppedSwarmMode;
-  void _droppedCollabMode;
   const forwarded = {
-    ...enrichedForAntigravity,
+    ...turnFrame,
     requestId,
     traceId: lane.traceCapture,
     _creditBudget: spendable.toString(),
@@ -370,8 +377,6 @@ async function sealAndForwardAntigravityFrame(args: {
           },
         }
       : {}),
-    ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
-    ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
     ...(minted !== null && swarmCfg.allowSwarmMemberModels
       ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
       : {}),

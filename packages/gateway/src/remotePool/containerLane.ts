@@ -235,7 +235,8 @@ export class RemoteContainerLane {
     return this.appliedPromptIntelligentUi
   }
   get toolCatalogWarm(): boolean {
-    return this.catalog !== undefined && this.host !== undefined && !this.failure && this.stopRun === undefined
+    return this.catalog !== undefined && this.host !== undefined &&
+      this.appliedToolCatalogFingerprint !== undefined && !this.failure && this.stopRun === undefined
   }
   get lastTurnReusedWarmSession(): boolean {
     return this.lastAdmittedWarmSessionReused
@@ -439,23 +440,20 @@ export class RemoteContainerLane {
   }
 
   private async resetToolsInternal(): Promise<void> {
-    await this.toolsInit?.catch((err) => {
-      void err
-    })
-    this.toolsInit = undefined
+    await this.toolsInit?.catch((err) => { void err })
+    // Do not reuse the old catalog, or forget its host before proof arrives.
+    this.appliedToolCatalogFingerprint = undefined
     this.defaultBroker?.dispose('tools_reset')
     this.defaultBroker = undefined
-    await this.host?.close().catch((err) => {
-      void err
-    })
+    await this.host?.close()
     this.host = undefined
     this.cleanupContext?.()
     this.cleanupContext = undefined
+    this.toolsInit = undefined
     this.catalog = undefined
     this.clientNameByRemoteName = {}
     this.allowedAliases.clear()
     this.toolInputSchemas.clear()
-    this.appliedToolCatalogFingerprint = undefined
     this.clearWirePromptCache()
   }
 
@@ -810,8 +808,8 @@ export class RemoteContainerLane {
         )
       }
       await (toolStoppedAcked ? stopping.catch(() => this.client.stop()) : stopping)
-      this.markLaneTeardownComplete()
       if (localErr) throw localErr
+      this.markLaneTeardownComplete()
     })().catch((err) => {
       this.stopRun = undefined
       throw err
@@ -823,8 +821,8 @@ export class RemoteContainerLane {
     this.client.markClosed()
     return (this.stopRun ??= (async () => {
       const localErr = await this.closeLocalToolResources()
-      this.markLaneTeardownComplete()
       if (localErr) throw localErr
+      this.markLaneTeardownComplete()
     })().catch((err) => {
       this.stopRun = undefined
       throw err

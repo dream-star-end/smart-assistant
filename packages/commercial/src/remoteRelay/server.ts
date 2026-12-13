@@ -179,6 +179,7 @@ function parseEnsureLaneRequestBody(body: Record<string, unknown>): RemoteLaneRe
     isPositiveIdStr(body.containerDbId) &&
     isNonEmptyStr(body.sessionKey, 512) &&
     isNonEmptyStr(body.canonicalModel, 128) &&
+    (body.preheatOnly === undefined || body.preheatOnly === true) &&
     (body.engine === undefined || (typeof body.engine === 'string' && VALID_LANE_ENGINES.has(body.engine))) &&
     (body.allowStickyFailover === undefined || typeof body.allowStickyFailover === 'boolean') &&
     (body.systemPromptSha256 === undefined || isHex64(body.systemPromptSha256)) &&
@@ -191,6 +192,7 @@ function parseEnsureLaneRequestBody(body: Record<string, unknown>): RemoteLaneRe
     containerDbId: body.containerDbId as string,
     sessionKey: body.sessionKey as string,
     canonicalModel: body.canonicalModel as string,
+    ...(body.preheatOnly === true ? { preheatOnly: true } : {}),
     ...(body.engine !== undefined ? { engine: body.engine as 'ccb' | 'codex' | 'antigravity' } : {}),
     ...(body.allowStickyFailover === true ? { allowStickyFailover: true } : {}),
     ...(requiredCapabilities !== undefined ? { requiredCapabilities } : {}),

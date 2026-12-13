@@ -126,6 +126,8 @@ export interface RemoteLanePlacement {
 }
 
 export interface RemoteLaneRequest {
+  /** Internal warm-up only: no signed turn, catalog selection or reservation. */
+  readonly preheatOnly?: true
   readonly engine?: 'ccb' | 'codex' | 'antigravity'
   readonly uid: number
   readonly containerDbId: string
@@ -240,6 +242,8 @@ export interface ActiveLane {
   activeControlRequests: number
   creationFailed?: boolean
   verifiedCapabilityKeys?: Set<string>
+  /** Bound at the first real selection, never by speculative preheat. */
+  toolCatalogScope?: string
 }
 
 export interface ContainerState {
