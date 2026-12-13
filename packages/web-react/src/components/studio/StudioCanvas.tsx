@@ -275,6 +275,9 @@ function Canvas({
   const gesture = useRef<Drag | null>(null)
   const pointers = useRef(new Map<number, Point>())
   const handled = useRef<Props['focus']>(null)
+  // Only a director-owned view tracks a card across canvas resizes. A manual
+  // camera has its own anchor and must not replay the last director command.
+  const tracked = useRef<{ size: typeof size; selection?: string } | null>(null)
   const onPick = useCallback(
     (id: string, add: boolean) => onSelect(pick(selected, id, add)),
     [selected, onSelect],
@@ -316,17 +319,29 @@ function Canvas({
   useLayoutEffect(() => {
     if (!focus) {
       handled.current = null
+      tracked.current = null
       return
     }
-    if (handled.current?.seq === focus.seq && handled.current.id === focus.id) return
+    const sameRequest = handled.current?.seq === focus.seq && handled.current.id === focus.id
+    if (sameRequest && (!tracked.current || tracked.current.size === size)) return
+    if (!size.width || !size.height) return
     const point = positions.get(focus.id)
-    if (!point || !size.width || !size.height) return
+    if (sameRequest && (!point || tracked.current?.selection !== selected[0])) {
+      // The old target is gone or the user picked another card. Fit the new
+      // layout rather than pulling them back to the previous selection.
+      tracked.current = null
+      setCamera(null)
+      return
+    }
+    if (!point) return
     handled.current = focus
+    tracked.current = { size, selection: selected[0] }
     cancel()
     setCamera(locate(point, size))
-  }, [focus, positions, size, cancel])
+  }, [focus, positions, size, selected, cancel])
 
   const manual = useCallback(() => {
+    tracked.current = null
     if (follow) onFollow(false)
   }, [follow, onFollow])
 

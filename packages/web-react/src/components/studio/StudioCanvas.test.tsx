@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { __resetBlobTickets } from '../../hooks/useBlobUrl'
@@ -9,7 +9,7 @@ import { shotCard } from '../../lib/studio/model'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
 import { canvasMedia } from './StudioCanvasMedia'
 import { StudioCanvas } from './StudioCanvas'
-import { arrange, fitCamera, layoutKey, readLayout, zoomAt } from './StudioCanvasLayout'
+import { arrange, fitCamera, layoutKey, locate, readLayout, zoomAt } from './StudioCanvasLayout'
 
 const size = { width: 1053, height: 642, compact: false }
 const token = (sub: string) => `header.${btoa(JSON.stringify({ sub }))}.signature`
@@ -76,6 +76,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   __resetBlobTickets()
   localStorage.removeItem(layoutKey(token('101'), project.project.id)!)
@@ -220,6 +221,51 @@ describe('StudioCanvas', () => {
     fireEvent.wheel(viewport(), { deltaY: -20, clientX: 500, clientY: 200 })
     expect(world()).not.toBe(grid)
     expect(btn('撤销')).toBeDisabled()
+  })
+
+  test('resize reflows a located card, but cannot replay a jump over manual camera controls', () => {
+    let resize!: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe() {}
+      disconnect() {}
+    })
+    const p = props()
+    const ids = project.shots.map((shot) => shot.id)
+    const jump = (seq: number, id = 's4') =>
+      <StudioCanvas {...p} selected={[id]} focus={{ id: 's4', seq }} />
+    const { rerender } = render(jump(1))
+    const measure = (width: number) => {
+      const box = { width, height: 700, compact: width < 640 }
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+        .mockReturnValue(new DOMRect(0, 0, width, box.height))
+      act(() => resize())
+      return { box, grid: arrange(ids, box, null) }
+    }
+    const transform = (c: { x: number; y: number; k: number }) =>
+      `translate(${c.x}px, ${c.y}px) scale(${c.k})`
+    for (const width of [390, 320, 1053]) {
+      const { box, grid } = measure(width)
+      expect(world()).toBe(transform(locate(grid.get('s4')!, box)))
+    }
+    fireEvent.click(btn('移动画布'))
+    drag(viewport(), 160, 200, 213, 230)
+    const panned = world()
+    measure(950)
+    expect(world()).toBe(panned)
+    rerender(jump(2))
+    fireEvent.click(btn('放大'))
+    const zoomed = world()
+    measure(900)
+    expect(world()).toBe(zoomed)
+    rerender(jump(3))
+    rerender(jump(3, 's1'))
+    const { grid, box } = measure(390)
+    expect(world()).toBe(transform(fitCamera(grid, box)))
+    rerender(jump(4))
+    fireEvent.click(btn('适应画布'))
+    const next = measure(820)
+    expect(world()).toBe(transform(fitCamera(next.grid, next.box)))
   })
 
   test('six-shot desktop geometry, gap filling and zoom anchor', () => {
