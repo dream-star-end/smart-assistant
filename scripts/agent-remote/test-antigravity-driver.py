@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 import yaml
@@ -741,11 +742,31 @@ for line in sys.stdin:
             "tool_info": {"name": "mcp_ocbridge_Bash", "parameters": {"command": "ls"}},
         },
     }) + "\n")
+    # OCV5-1249: the CLI rejects Edit(Edits=...) before PreToolUse. There is
+    # no hook for these steps, but the next valid Write is already on its way.
+    for idx in (7, 8):
+        print(json.dumps({"event": "step_update", "step_update": {
+            "conversation_id": conv_id, "step_index": idx, "step_type": "tool", "state": "ACTIVE",
+            "tool_info": {"name": "mcp_ocbridge_Edit", "parameters": {
+                "file_path": "/tmp/bad.txt", "Edits": [{"Replacement": "x" * 512 + "\u2026"}],
+            }},
+        }}), flush=True)
+    write_hook = json.loads(hook_in)
+    write_hook["stepIdx"] = 9
+    write_hook["toolCall"]["id"] = "toolu_9"
+    subprocess.run(["/usr/bin/python3", "-I", "-B", str(deny_py)], input=json.dumps(write_hook),
+                   text=True, capture_output=True, check=True)
+    print(json.dumps({"event": "step_update", "step_update": {
+        "conversation_id": conv_id, "step_index": 9, "step_type": "tool", "state": "ACTIVE",
+        "tool_info": {"name": "mcp_ocbridge_Write", "parameters": {
+            "file_path": "/tmp/long.txt", "content": full_cmd[:512] + "\u2026",
+        }},
+    }}), flush=True)
     sys.stdout.write(json.dumps({
         "event": "step_update",
         "step_update": {
             "conversation_id": conv_id,
-            "step_index": 7,
+            "step_index": 10,
             "step_type": "agent_response",
             "state": "DONE",
             "text_delta": "done",
@@ -782,7 +803,14 @@ for line in sys.stdin:
                     "cliPath": str(fake_cli),
                     "systemPrompt": "PLAT_HYDRATE",
                     "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
-                    "tools": SAMPLE_TOOLS,
+                    "tools": {"tools": [*SAMPLE_TOOLS["tools"], {
+                        "name": "Edit", "description": "Edit one string",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {k: {"type": "string"} for k in ("file_path", "old_string", "new_string")},
+                            "required": ["file_path", "old_string", "new_string"],
+                        },
+                    }]},
                 },
                 snap,
             )
@@ -812,6 +840,7 @@ for line in sys.stdin:
                 proc.stdin.flush()
                 obs_args = []
                 presented_params = []
+                observed_at = {}
                 while hst.get("activeTurn"):
                     ln = proc.stdout.readline()
                     self.assertTrue(ln)
@@ -823,8 +852,13 @@ for line in sys.stdin:
                     hst = dec_res["nextNativeState"]
                     for sev in dec_res["securityEvents"]:
                         if sev["kind"] == "toolCallObserved":
+                            observed_at[su["step_index"]] = time.monotonic()
                             obs_args.append(sev)
-                self.assertEqual(len(obs_args), 2)
+                self.assertLess(observed_at[9] - observed_at[6], 2.0, "Write missed the MCP observation deadline")
+                self.assertEqual(len(obs_args), 5)
+                self.assertEqual(obs_args[4]["arguments"], full_args)
+                self.assertEqual(obs_args[4]["argsHash"], remote_canonical_sha256(full_args))
+                self.assertTrue(all("Edits" not in p for _, _, p in presented_params))
                 # Observed args must equal what ocbridge `tools/call` receives (no CLI-only `toolSummary`).
                 self.assertEqual(obs_args[0]["arguments"], full_args)
                 self.assertEqual(obs_args[0]["argsHash"], remote_canonical_sha256(full_args))

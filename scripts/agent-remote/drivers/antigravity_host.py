@@ -770,7 +770,11 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
         schema_keys = [str(k) for k in raw_skeys] if isinstance(raw_skeys, list) and len(raw_skeys) > 0 else None
         if type(sidx) is int and (scid, sidx) in hydrated_by_step:
             return hydrated_by_step[(scid, sidx)]
-        has_trunc = _has_truncated_string(cur_params)
+        # Only stream fields that can reach MCP may require a hook wait. The CLI
+        # rejects unknown arguments (e.g. Edit.Edits) before PreToolUse, so
+        # waiting on their ellipses stalls unrelated calls on this same reader.
+        projected = _project_by_schema(cur_params, schema_keys) if schema_keys else cur_params
+        has_trunc = _has_truncated_string(projected)
         if schema_keys is None and not has_trunc:
             return cur_params
         found = _try_hydrate_from_pretool_dir(scid, sidx, tname, cur_params, schema_keys)
@@ -783,7 +787,7 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
                 found = _try_hydrate_from_pretool_dir(scid, sidx, tname, cur_params, schema_keys)
                 if found is not None:
                     return found
-        return _project_by_schema(cur_params, schema_keys) if schema_keys else cur_params
+        return projected
 
     verified_media_read_by_step = {}
 
