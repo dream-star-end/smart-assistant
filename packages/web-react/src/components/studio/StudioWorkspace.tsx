@@ -1,50 +1,55 @@
-// A single project owner survives view changes and push refreshes. Only the URL-addressable
-// tool in the centre changes; the director is never torn down by navigation or collapse.
+// A persistent canvas owns selection, camera and layout. URL-addressable inspectors
+// cover only the canvas, never the director or its draft.
 import {
-  AudioLines,
   ChevronUp,
   Clapperboard,
-  Coins,
   Download,
-  FileText,
   GalleryThumbnails,
-  Images,
-  LayoutDashboard,
   MessageSquare,
-  Mic,
   Moon,
-  MousePointer2,
   PanelRightOpen,
   Play,
+  Settings2,
   Sparkles,
   Sun,
-  Video,
-  WandSparkles,
+  X,
 } from 'lucide-react'
 import {
-  Activity,
   type CSSProperties,
   type PointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
 
 import { useViewportClass } from '../../hooks/useMdViewport'
-import { budgetPercent, formatCredits, formatDuration } from '../../lib/studio/format'
-import { type ShotCardModel, shotCard } from '../../lib/studio/model'
-import { type StudioPage, type StudioRoute, studioHref } from '../../lib/studio/path'
-import { STAGE_ORDER, workStage } from '../../lib/studio/stage'
+import {
+  studioApi,
+  studioErrorText,
+  UPLOAD_AUDIO_TYPES,
+  UPLOAD_IMAGE_TYPES,
+} from '../../lib/studio/api'
+import { shotCard } from '../../lib/studio/model'
+import {
+  assetKey,
+  canvasMedia,
+  type CanvasMedia,
+  MaterialPreview,
+  useCanvasNotes,
+} from './StudioCanvasMedia'
+import { layoutKey } from './StudioCanvasLayout'
+import { type StudioPage, type StudioRoute } from '../../lib/studio/path'
+import { workStage } from '../../lib/studio/stage'
 import type { ProvidersView, StudioProject, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
-import { MediaThumb } from './MediaThumb'
 import { StudioCanvas } from './StudioCanvas'
 import { StudioCut } from './StudioCut'
 import { StudioDirector } from './StudioDirector'
 import { type FlowOpen, StudioFlow, flowStatus } from './StudioFlow'
-import { BriefPage } from './pages/Brief'
+import { BriefPage, PlanningStage } from './pages/Brief'
 import { FinalPage } from './pages/Final'
 import { ImageStudioPage } from './pages/ImageStudio'
 import { MusicPage } from './pages/Music'
@@ -67,21 +72,16 @@ interface Props {
   reload: () => Promise<void>
   refresh: () => void
 }
-type Mode = 'canvas' | 'list' | 'cut'
 type Request = { id: string; seq: number }
-const modes = [
-  ['canvas', '画布', LayoutDashboard],
-  ['list', '分镜', Clapperboard],
-  ['cut', '剪辑', GalleryThumbnails],
-] as const
-const steps = [
-  ['brief', '需求', FileText],
-  ['image', '设定', Images],
-  ['board', '镜头', Video],
-  ['voice', '配音', Mic],
-  ['music', '音乐', AudioLines],
-  ['final', '成片', Clapperboard],
-] as const
+const labels = {
+  brief: '项目需求',
+  image: '画面设定',
+  voice: '配音与音色',
+  music: '配乐与混音',
+  final: '成片与导出',
+  review: '镜头审阅',
+  board: '画布',
+}
 const bound = (n: number) => Math.min(550, Math.max(308, n))
 
 export function StudioWorkspace(props: Props) {
@@ -90,9 +90,25 @@ export function StudioWorkspace(props: Props) {
   const size = useViewportClass()
   const compact = size === 'compact' || size === 'medium'
   const [showFlow, setShowFlow] = useState(false)
+  const activeRequest = useRef(0)
   const [flowRequest, setFlowRequest] = useState<FlowOpen | null>(null)
   const flow = useMemo(() => flowStatus(view, providers), [view, providers])
-  const [mode, setMode] = useState<Mode>('canvas')
+  const [editing, setEditing] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [upload, setUpload] = useState('')
+  const uploading = useRef<symbol | null>(null)
+  useLayoutEffect(
+    () => () => {
+      uploading.current = null
+    },
+    [auth, projectId],
+  )
+  const [note, setNote] = useState<{ key: string; text: string } | null>(null)
+  const [detail, setDetail] = useState('')
+  const { notes, save } = useCanvasNotes(layoutKey(auth.snapshot().token, projectId))
+  const media = useMemo(() => [...canvasMedia(view), ...notes], [view, notes])
+  const byKey = useMemo(() => new Map(media.map((m) => [m.key, m])), [media])
+  const inspected = byKey.get(detail)
   const [collapsed, setCollapsed] = useState(false)
   const [sheet, setSheet] = useState(false)
   const [width, setWidth] = useState<number>()
@@ -101,6 +117,10 @@ export function StudioWorkspace(props: Props) {
   const [preview, setPreview] = useState<Request | null>(null)
   const [follow, setFollow] = useState(false)
   const [selected, setSelected] = useState<string[]>(() => (props.shot ? [props.shot] : []))
+  const liveSelection = useRef(selected)
+  useLayoutEffect(() => {
+    liveSelection.current = selected
+  }, [selected])
   const director = useRef<HTMLDivElement>(null)
   const mobileToggle = useRef<HTMLButtonElement>(null)
   const handleSelect = useCallback((ids: string[]) => {
@@ -116,43 +136,45 @@ export function StudioWorkspace(props: Props) {
   )
   const hasShots = !!cards.length
   const stage = workStage(view)
-  const at =
-    project.status === 'done'
-      ? steps.length
-      : project.status === 'failed' || project.status === 'canceled'
-        ? -1
-        : STAGE_ORDER.indexOf(stage)
-  const pct = budgetPercent(project.spentCredits, project.reservedCredits, project.budgetCredits)
+  const refs = selected.flatMap((id) => byKey.get(id) ?? [])
+  const shotIds = selected.filter((id) => !id.includes(':'))
+  const linked = refs.length === 1 ? refs[0]?.shot : undefined
+  const toolTargets =
+    shotIds.length || !linked || !view.shots.some((s) => s.id === linked) ? shotIds : [linked]
+  const canvasOnly = page === 'board' && !editing && !showFlow && !note && !inspected
+  const resetTools = () => {
+    activeRequest.current++
+    setShowFlow(false)
+    setEditing(false)
+    setPreview(null)
+    setDetail('')
+    setNote(null)
+  }
   const visible = compact ? sheet : !collapsed
   const board = page === 'board'
   const setPage = (p: StudioPage, shot?: string) => {
     onEdit()
     setSheet(false)
-    if (p !== 'board') setPreview(null)
+    resetTools()
     if (p !== page || props.shot !== shot)
       navigate({ kind: 'project', id: projectId, page: p, ...(shot ? { shot } : {}) })
-  }
-  const setView = (m: Mode) => {
-    setMode(m)
-    if (m !== 'cut') setPreview(null)
-    setPage('board')
   }
   const review = (id: string) => {
     setSelected([id])
     setPage('review', id)
   }
   const locate = (id: string) => {
-    if (!cards.some((c) => c.shot.id === id)) return
-    setView('canvas')
+    setPage('board')
     setSelected([id])
     setFocus((last) => ({ id, seq: (last?.seq ?? 0) + 1 }))
   }
   const play = (id: string) => {
-    setView('cut')
+    setPage('board')
+    setEditing(true)
     setPreview((last) => ({ id, seq: (last?.seq ?? 0) + 1 }))
   }
   const openDirector = (focusInput: boolean) => {
-    setShowFlow(false)
+    if (compact && showFlow) resetTools()
     setCollapsed(false)
     if (compact) setSheet(true)
     if (focusInput) setFocusSeq((n) => n + 1)
@@ -168,9 +190,55 @@ export function StudioWorkspace(props: Props) {
     else setPage(kind)
   }
   const openFlow = (options?: Omit<FlowOpen, 'seq'>) => {
-    onEdit()
+    setPage('board')
     setShowFlow(true)
-    setFlowRequest((last) => ({ seq: (last?.seq ?? 0) + 1, ...options }))
+    setFlowRequest({ seq: activeRequest.current, ...options })
+  }
+  function inspect(item: CanvasMedia) {
+    setSelected([item.key])
+    if (item.origin === 'flow') openFlow({ showAsset: item.resource })
+    else if (item.origin === 'creative' && providers.creative)
+      openFlow({ tools: { prompt: '', history: true, assetId: item.resource } })
+    else {
+      setPage('board')
+      if (item.kind === 'note') setNote({ key: item.key, text: item.text ?? '' })
+      else setDetail(item.key)
+    }
+  }
+  async function importFiles(files: File[]) {
+    if (uploading.current || !files.length) return
+    const token = Symbol()
+    uploading.current = token
+    const epoch = auth.snapshot().epoch
+    const current = () => uploading.current === token && auth.snapshot().epoch === epoch
+    const ids: string[] = []
+    const errors: string[] = []
+    try {
+      for (const file of files) {
+        if (!current()) return
+        setUpload('正在上传 · ' + file.name)
+        try {
+          const a = await studioApi.uploadAsset(auth, projectId, file, [
+            ...UPLOAD_IMAGE_TYPES,
+            ...UPLOAD_AUDIO_TYPES,
+          ])
+          ids.push(assetKey(a.id))
+        } catch (e) {
+          errors.push(file.name + '：' + studioErrorText(e))
+        }
+      }
+      if (!current()) return
+      if (ids.length) {
+        refresh()
+        if (liveSelection.current === selected) {
+          setFocus((last) => ({ id: ids[0], seq: (last?.seq ?? 0) + 1 }))
+          setSelected(ids)
+        }
+      }
+      setUpload(errors.join('；'))
+    } finally {
+      if (uploading.current === token) uploading.current = null
+    }
   }
   const pointerResize = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
@@ -179,7 +247,14 @@ export function StudioWorkspace(props: Props) {
   }
   useEffect(() => {
     if (page === 'review' && props.shot) setSelected([props.shot])
-    if (!board) setPreview(null)
+    if (!board) {
+      activeRequest.current++
+      setPreview(null)
+      setEditing(false)
+      setShowFlow(false)
+      setDetail('')
+      setNote(null)
+    }
     setSheet(false)
   }, [board, page, props.shot])
   useEffect(() => {
@@ -192,7 +267,7 @@ export function StudioWorkspace(props: Props) {
   useEffect(() => {
     const prev = previous.current
     previous.current = cards
-    if (!follow || !board || mode !== 'canvas' || prev === cards) return
+    if (!follow || !canvasOnly || prev === cards) return
     const before = new Map(prev.map((c) => [c.shot.id, c]))
     const target = cards.find((c) => {
       const old = before.get(c.shot.id)
@@ -205,7 +280,15 @@ export function StudioWorkspace(props: Props) {
       )
     })
     if (target) setFocus((last) => ({ id: target.shot.id, seq: (last?.seq ?? 0) + 1 }))
-  }, [cards, follow, board, mode])
+  }, [cards, follow, canvasOnly])
+  const prevMedia = useRef(byKey)
+  useEffect(() => {
+    const last = prevMedia.current
+    prevMedia.current = byKey
+    if (!follow || !canvasOnly) return
+    const changed = media.find((m) => m.status !== last.get(m.key)?.status)
+    if (changed) setFocus((f) => ({ id: changed.key, seq: (f?.seq ?? 0) + 1 }))
+  }, [byKey, media, follow, canvasOnly])
 
   const showStage = (current: StudioPage) => {
     switch (current) {
@@ -269,11 +352,19 @@ export function StudioWorkspace(props: Props) {
         return null
     }
   }
-  const common = { auth, view, cards, selected, onSelect: handleSelect, onOpenShot: review }
+  const common = {
+    auth,
+    view,
+    cards,
+    selected: shotIds,
+    onSelect: handleSelect,
+    onOpenShot: review,
+  }
   return (
     <div
       className="sw-shell"
       data-tool={page}
+      data-stage={stage}
       data-testid="studio-workspace"
       style={width ? ({ '--sw-width': `${width}px` } as CSSProperties) : undefined}
     >
@@ -291,25 +382,35 @@ export function StudioWorkspace(props: Props) {
             <span>媒体工坊</span>
           </a>
           <span className="sw-slash">/</span>
-          <b title={project.title}>{project.title || '未命名影片'}</b>
+          <button
+            type="button"
+            className="sw-project"
+            aria-label="项目设置"
+            title={project.title + ' · 项目设置'}
+            onClick={() => setPage('brief')}
+          >
+            <b>{project.title || '未命名影片'}</b>
+            <Settings2 size={15} />
+          </button>
         </div>
-        <fieldset aria-label="创作视图" className="sw-modes oc-surface-recessed">
-          {modes.map(([m, label, Icon]) => (
-            <button
-              type="button"
-              key={m}
-              aria-label={label}
-              title={label}
-              aria-pressed={board && mode === m}
-              disabled={m === 'cut' && !hasShots}
-              onClick={() => setView(m)}
-            >
-              <Icon size={16} />
-              <span>{label}</span>
-            </button>
-          ))}
-        </fieldset>
         <div className="sw-buttons">
+          <a href="/" className="sw-chatlink" title="回到对话" aria-label="回到对话">
+            <MessageSquare size={16} />
+          </a>
+          <button
+            type="button"
+            aria-label="精剪时间轴"
+            aria-pressed={editing}
+            title="精剪时间轴"
+            disabled={!hasShots}
+            onClick={() => {
+              setPage('board')
+              setEditing(!editing)
+            }}
+          >
+            <GalleryThumbnails size={16} />
+            <span>精剪</span>
+          </button>
           <button
             type="button"
             className="sw-quiet"
@@ -340,7 +441,7 @@ export function StudioWorkspace(props: Props) {
             <Download size={16} />
             <span>导出</span>
           </button>
-          {!compact && (collapsed || (showFlow && flow.enabled)) && (
+          {!compact && collapsed && (
             <button type="button" onClick={() => openDirector(false)} aria-label="展开导演会话">
               <PanelRightOpen size={17} />
             </button>
@@ -349,112 +450,175 @@ export function StudioWorkspace(props: Props) {
       </header>
       <div className="sw-body">
         <div className="sw-main" inert={compact && sheet}>
-          <div className="sw-strip">
-            <nav className="st-steps sw-steps" aria-label="制作步骤">
-              {steps.map(([p, label, Icon], i) => (
-                <a
-                  key={p}
-                  href={studioHref({ kind: 'project', id: projectId, page: p })}
-                  data-step={i === at ? 'now' : i < at ? 'done' : undefined}
-                  aria-current={
-                    page === p || (p === 'board' && page === 'review') ? 'page' : undefined
-                  }
-                  onClick={(e) => {
-                    e.preventDefault()
-                    setPage(p)
-                  }}
-                >
-                  <Icon size={14} />
-                  {label}
-                  {i === at && <span className="sr-only">（进行中）</span>}
-                </a>
-              ))}
-            </nav>
-            {flow.enabled && (
-              <button
-                type="button"
-                className="sw-flow"
-                aria-label="打开 Google Flow"
-                title={
-                  providers.creative
-                    ? 'Flow · 图片、视频、声音、字幕与超分'
-                    : 'Google Flow · 图片与视频'
-                }
-                onClick={() => openFlow()}
-              >
-                <WandSparkles size={15} /> Flow
-                {flow.busy > 0 && <small>{flow.busy} 进行中</small>}
-              </button>
+          <h2 className="sr-only">镜头</h2>
+          <input
+            type="file"
+            multiple
+            hidden
+            ref={fileInput}
+            aria-label="上传画布素材"
+            accept={[...UPLOAD_IMAGE_TYPES, ...UPLOAD_AUDIO_TYPES].join(',')}
+            onChange={(e) => {
+              void importFiles(Array.from(e.target.files ?? []))
+              e.target.value = ''
+            }}
+          />
+          <div
+            className="sw-stage"
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+            }}
+            onDrop={(e) => {
+              if (e.dataTransfer.files.length) {
+                e.preventDefault()
+                void importFiles(Array.from(e.dataTransfer.files))
+              }
+            }}
+          >
+            <div className="sw-surface" inert={!board || !!note || !!inspected}>
+              <StudioCanvas
+                {...common}
+                media={media}
+                selected={selected}
+                onPreview={play}
+                focus={focus}
+                follow={follow}
+                onFollow={setFollow}
+                onTool={tool}
+                actions={{
+                  blocked: !canvasOnly,
+                  flow: flow.enabled ? openFlow : undefined,
+                  visual: flow.visual,
+                  creative: !!providers.creative,
+                  inspect,
+                  upload: () => fileInput.current?.click(),
+                  note: () => {
+                    setPage('board')
+                    setNote({ key: 'note:' + crypto.randomUUID(), text: '' })
+                  },
+                }}
+              />
+              {board && project.status === 'planning' && !hasShots && !media.length && (
+                <div className="sw-planning">
+                  <PlanningStage project={project} events={view.events} />
+                </div>
+              )}
+              {upload && (
+                <output className="sw-upload">
+                  {upload}
+                  {!uploading.current && (
+                    <button type="button" onClick={() => setUpload('')}>
+                      关闭
+                    </button>
+                  )}
+                </output>
+              )}
+            </div>
+            {flowRequest && flow.enabled && (
+              <StudioFlow
+                compact={compact}
+                showing={showFlow}
+                onDismiss={resetTools}
+                auth={auth}
+                view={view}
+                selected={toolTargets}
+                providers={providers}
+                onRefresh={refresh}
+                onApplied={locate}
+                onCreated={(id) => {
+                  if (flowRequest.seq !== activeRequest.current) return
+                  setShowFlow(false)
+                  setFocus((f) => ({ id: assetKey(id), seq: (f?.seq ?? 0) + 1 }))
+                }}
+                request={flowRequest}
+              />
             )}
-            <button
-              type="button"
-              className="sw-budget"
-              onClick={() => setPage('brief')}
-              data-warn={pct >= 85}
-              title={`已花费 ${formatCredits(project.spentCredits)} · 预留 ${formatCredits(project.reservedCredits)} · 预算 ${formatCredits(project.budgetCredits)}`}
-            >
-              <Coins size={14} />
-              {formatCredits(project.spentCredits)} / {formatCredits(project.budgetCredits)}
-            </button>
-            <a href="/" className="sw-chatlink" title="回到对话" aria-label="回到对话">
-              <MessageSquare size={15} />
-            </a>
-          </div>
-          {/* Keep layout, camera and undo history through review and the other centre tools. */}
-          {hasShots && (
-            <Activity mode={board && mode === 'canvas' ? 'visible' : 'hidden'}>
-              <div className="sw-stage">
-                <StudioCanvas
-                  {...common}
-                  onPreview={play}
-                  focus={focus}
-                  follow={follow}
-                  onFollow={setFollow}
-                  onTool={tool}
-                />
-              </div>
-            </Activity>
-          )}
-          {board ? (
-            <>
-              <h2 className="sr-only">镜头</h2>
-              {!hasShots ? (
-                <div className="sw-blank">
-                  <Clapperboard size={32} />
-                  <h3>{project.status === 'planning' ? '导演正在拆分镜头' : '还没有镜头'}</h3>
-                  <p>在需求里确定创意、时长与预算。分镜准备好后会出现在这里。</p>
+
+            {(!board || note || inspected) && (
+              <section
+                className="sw-inspector"
+                role="dialog"
+                aria-label={note ? '文字便签' : (inspected?.label ?? labels[page])}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Escape' &&
+                    !e.defaultPrevented &&
+                    !(e.target as Element).closest('dialog')
+                  )
+                    setPage('board')
+                }}
+              >
+                <div className="sw-inspector-head">
+                  <strong>{note ? '文字便签' : (inspected?.label ?? labels[page])}</strong>
                   <button
-                    className="st-btn st-btn-primary"
                     type="button"
-                    onClick={() => setPage('brief')}
+                    aria-label="关闭检查器"
+                    title="返回画布"
+                    onClick={() => setPage('board')}
                   >
-                    查看影片需求
+                    <X size={18} />
                   </button>
                 </div>
-              ) : (
-                <>
-                  {mode === 'list' && (
-                    <Storyboard
-                      {...common}
-                      onPreview={play}
-                      onDirect={(id) => {
-                        setSelected([id])
-                        openDirector(true)
-                      }}
+                {note ? (
+                  <form
+                    className="sw-note"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      if (!note.text.trim()) return
+                      save(note.key, note.text)
+                      locate(note.key)
+                    }}
+                  >
+                    <textarea
+                      aria-label="便签内容"
+                      value={note.text}
+                      maxLength={1200}
+                      rows={6}
+                      onChange={(e) => setNote({ ...note, text: e.target.value })}
                     />
-                  )}
-                  <StudioCut
-                    {...common}
-                    editing={mode === 'cut'}
-                    preview={preview}
-                    onTool={tool}
-                    onEdit={(editing) => setView(editing ? 'cut' : 'canvas')}
-                  />
-                </>
-              )}
-            </>
-          ) : (
-            showStage(page)
+                    <small>仅保存在当前浏览器标签页。选中后可作为导演参考。</small>
+                    <div>
+                      {byKey.has(note.key) && (
+                        <button
+                          type="button"
+                          className="st-btn"
+                          onClick={() => {
+                            save(note.key, '')
+                            setSelected([])
+                            setNote(null)
+                          }}
+                        >
+                          移除便签
+                        </button>
+                      )}
+                      <button
+                        className="st-btn st-btn-primary"
+                        type="submit"
+                        disabled={!note.text.trim()}
+                      >
+                        保存到画布
+                      </button>
+                    </div>
+                  </form>
+                ) : inspected ? (
+                  <MaterialPreview auth={auth} item={inspected} />
+                ) : (
+                  showStage(page)
+                )}
+              </section>
+            )}
+          </div>
+          {editing && hasShots && (
+            <StudioCut
+              {...common}
+              editing
+              preview={preview}
+              onTool={tool}
+              onEdit={(v) => {
+                setEditing(v)
+                if (!v) setPreview(null)
+              }}
+            />
           )}
           {compact && (
             <button
@@ -468,7 +632,7 @@ export function StudioWorkspace(props: Props) {
               <Sparkles size={18} />
               导演 Agent
               <span>
-                {selected.length ? `已选 ${selected.length} 镜 · 告诉导演…` : '告诉导演你的想法…'}
+                {selected.length ? `已选 ${selected.length} 项 · 告诉导演…` : '告诉导演你的想法…'}
               </span>
               <ChevronUp size={17} />
             </button>
@@ -487,7 +651,7 @@ export function StudioWorkspace(props: Props) {
           className="sw-director"
           ref={director}
           tabIndex={-1}
-          hidden={!visible || (!compact && showFlow && flow.enabled)}
+          hidden={!visible}
           role={compact && sheet ? 'dialog' : undefined}
           aria-label="导演工作区"
           aria-modal={compact && sheet ? true : undefined}
@@ -523,107 +687,22 @@ export function StudioWorkspace(props: Props) {
           <StudioDirector
             {...common}
             onLocate={locate}
+            references={refs}
+            missingReference={refs.length + shotIds.length !== selected.length}
+            onSelect={(ids) => handleSelect([...ids, ...refs.map((r) => r.key)])}
+            onDropReference={(key) => handleSelect(selected.filter((id) => id !== key))}
+            onClear={() => handleSelect([])}
             onClose={closeDirector}
             focusSeq={focusSeq}
             toolsEnabled={!!providers.creative}
+            visualEnabled={flow.visual}
             onFlow={flow.enabled ? openFlow : undefined}
             briefOpen={page === 'brief'}
             onBrief={() => setPage('brief')}
             onReload={refresh}
           />
         </div>
-        {flowRequest && flow.enabled && (
-          <StudioFlow
-            compact={compact}
-            showing={showFlow}
-            onDismiss={() => setShowFlow(false)}
-            auth={auth}
-            view={view}
-            selected={selected}
-            providers={providers}
-            onRefresh={refresh}
-            onApplied={locate}
-            request={flowRequest}
-          />
-        )}
       </div>
     </div>
-  )
-}
-
-function Storyboard({
-  auth,
-  cards,
-  selected,
-  onSelect,
-  onOpenShot,
-  onPreview,
-  onDirect,
-}: {
-  auth: AuthSession
-  cards: ShotCardModel[]
-  selected: string[]
-  onSelect: (ids: string[]) => void
-  onOpenShot: (id: string) => void
-  onPreview: (id: string) => void
-  onDirect: (id: string) => void
-}) {
-  return (
-    <section className="sw-list" aria-label="分镜脚本">
-      <div className="sw-list-title">
-        <h3>分镜脚本</h3>
-        <span>{cards.length} 镜</span>
-      </div>
-      {cards.map(({ shot, spec, seconds, shown, chip }) => {
-        const id = shot.id
-        return (
-          <article key={id} data-active={selected.includes(id)} className="sw-row oc-surface-card">
-            <button
-              type="button"
-              className="sw-thumb"
-              aria-label={`预览镜头 ${shot.ordinal + 1}`}
-              onClick={() => onPreview(id)}
-            >
-              <MediaThumb auth={auth} take={shown}>
-                <Play size={18} />
-              </MediaThumb>
-            </button>
-            <button
-              type="button"
-              className="sw-script"
-              aria-pressed={selected.includes(id)}
-              onClick={(e) =>
-                onSelect(
-                  e.shiftKey
-                    ? selected.includes(id)
-                      ? selected.filter((x) => x !== id)
-                      : [...selected, id]
-                    : [id],
-                )
-              }
-            >
-              <b>
-                {String(shot.ordinal + 1).padStart(2, '0')} ·{' '}
-                {spec.title || spec.framing || '未命名镜头'}
-              </b>
-              {spec.action && <span>{spec.action}</span>}
-              <small>
-                {[spec.framing, formatDuration(seconds), chip].filter(Boolean).join(' · ')}
-              </small>
-            </button>
-            <div className="sw-list-actions">
-              <button type="button" className="st-btn st-btn-sm" onClick={() => onOpenShot(id)}>
-                <MousePointer2 />
-                审阅
-              </button>
-              <button type="button" className="st-btn st-btn-sm" onClick={() => onDirect(id)}>
-                <Sparkles />
-                交给导演
-              </button>
-            </div>
-          </article>
-        )
-      })}
-    </section>
   )
 }

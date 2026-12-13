@@ -12,6 +12,11 @@ import { buildHarnessPage, serveHarnessPage } from './harness-page.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '../../..')
+const shot = async (page, name) => {
+  if (process.env.OC_STUDIO_SCREENSHOTS) {
+    await page.screenshot({ path: join(process.env.OC_STUDIO_SCREENSHOTS, name+'.png') })
+  }
+}
 const redRef = process.env.OC_STUDIO_STEP_RED_REF || ''
 const ID = '11111111-2222-4333-8444-555555555555'
 const PROJECT_PATH = `/api/studio/projects/${ID}`
@@ -56,7 +61,8 @@ function view(stage) {
 }
 
 function currentStep(page, label) {
-  return page.locator('.st-steps a[data-step="now"]').filter({ hasText: label })
+  const stages = {镜头:'board', 配音:'voice', 需求:'brief', 成片:'final'}
+  return page.locator(`[data-testid="studio-workspace"][data-stage="${stages[label]}"]`)
 }
 
 test('#1260: real StudioApp preserves form drafts while progress remains live', { timeout: 180000 }, async (t) => {
@@ -177,13 +183,14 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
 
   await t.test('the shot, draft and live progress stay linked in one desktop/mobile workspace', async () => {
     await scenario('brief', 'brief', async (page, advance) => {
-      await page.getByRole('link', { name: /镜头/ }).click()
+      await page.getByRole('button', { name: '关闭检查器' }).click()
       await advance('board')
       const frame = page.getByRole('button', { name: /^镜头 01 · 晨雾/ })
       await frame.click()
       const draft = page.getByLabel('导演指令')
       await page.getByRole('button', { name: '移除镜头 01引用' }).waitFor()
       await draft.fill('镜头拉远，人物不变')
+      await shot(page,'selected')
       const frameRect = await frame.boundingBox()
       assert.ok(frameRect)
       const x = frameRect.x + frameRect.width / 2
@@ -194,23 +201,34 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       await page.mouse.up()
       const undo = page.getByRole('button', { name: '撤销', exact: true })
       assert.equal(await undo.isEnabled(), true)
-      await page.getByRole('link', { name: /需求/ }).click()
+      await page.getByRole('button', { name: '项目设置' }).click()
       await page.getByLabel('调整上限').waitFor()
-      await page.getByRole('button', { name: '画布', exact: true }).click()
+      await page.getByRole('button', { name: '关闭检查器', exact: true }).click()
       await undo.click()
       assert.equal(await undo.isEnabled(), false)
       assert.equal(await page.getByRole('button', { name: '重做' }).isEnabled(), true)
-      await page.getByRole('button', { name: '分镜', exact: true }).click()
-      await page.getByRole('region', { name: '分镜脚本' }).waitFor()
-      await page.getByRole('button', { name: '剪辑', exact: true }).click()
+      assert.equal(await page.locator('.sw-modes,.sw-strip,.sc-palette,.studio-cut').count(),0)
+      const canvas = page.getByTestId('studio-canvas')
+      await canvas.dblclick({position:{x:130,y:95}})
+      await shot(page,'add')
+      await page.getByRole('button',{name:'文字便签'}).click()
+      await page.getByLabel('便签内容').fill('红狐 · 美术参考')
+      await page.getByRole('button',{name:'保存到画布'}).click()
+      await page.getByRole('button',{name:'移除素材引用 红狐 · 美术参考'}).waitFor()
+      await page.getByRole('button',{name:'适应画布'}).click()
+      await frame.click()
+      await page.getByRole('button',{name:'精剪时间轴'}).click()
       await page.getByText('分镜预览 · 非成片').waitFor()
-      await page.getByRole('button', { name: '画布', exact: true }).click()
+      await canvas.waitFor()
+      await page.getByRole('button',{name:'返回画布'}).click()
+      assert.equal(await page.locator('.studio-cut').count(),0)
       await advance('voice')
       assert.equal(await frame.getAttribute('aria-pressed'), 'true')
       assert.equal(await draft.inputValue(), '镜头拉远，人物不变')
       assert.equal(new URL(page.url()).pathname, `/studio/p/${ID}`)
       for (const width of [390,320]) {
         await page.setViewportSize({ width, height: 800 })
+        await shot(page,'mobile-'+width)
         await page.getByRole('button', { name: '展开导演会话' }).click()
         assert.equal(await draft.inputValue(), '镜头拉远，人物不变')
         await page.getByRole('button', { name: '收起导演会话' }).click()
@@ -250,7 +268,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
         state.shots[0].spec.durationSec = 6
         return route.fulfill({ json: { ok: true } })
       })
-      await page.getByRole('link', { name: /镜头/ }).click()
+      await page.getByRole('button', { name: '关闭检查器' }).click()
       await advance('board')
       await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
       await page.getByLabel('导演指令').fill(text)
@@ -264,6 +282,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       await page.getByText('已执行', { exact: true }).waitFor()
       assert.deepEqual(calls, [['POST', 'send', { text, targetShotId: shotId }], ['POST', 'apply']])
       assert.deepEqual(await times.allTextContents(), ['0:06', '0:04'])
+      await page.getByRole('button',{name:'精剪时间轴'}).click()
       await page.getByRole('button', { name: /时间轴 #1 晨雾 · 6 秒/ }).waitFor()
       await page.getByRole('button', { name: /时间轴 #2 日出/ }).click()
       await page.getByRole('button', { name: '移除镜头 02引用' }).waitFor()
@@ -319,21 +338,26 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
         project.shots[0].status = 'generating'
         return r.fulfill({ json: { takeId: 't2' } })
       })
-      await page.getByRole('link', { name: /镜头/ }).click()
+      await page.getByRole('button', { name: '关闭检查器' }).click()
       await advance('board')
       await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
       const prompt = '清晨，一只红狐在雾中回首'
       await page.getByLabel('导演指令').fill(prompt)
-      await page.getByRole('button', { name: '用 Google Flow 创作' }).click()
-      const dialog = page.getByRole('dialog', { name: 'Google Flow' })
+      await page.getByLabel('将草稿带到画布').click()
+      await page.getByRole('button', { name: '用草稿生成画面' }).click()
+      const dialog = page.getByRole('dialog', { name: '画布创作' })
       await dialog.getByRole('textbox', { name: 'Flow 提示词' }).waitFor()
       assert.equal(await dialog.getByLabel('Flow 提示词').inputValue(), prompt)
       const canvas = page.getByTestId('studio-canvas')
+      await shot(page,'generation')
       await canvas.getByRole('button', { name: /^镜头 02 · 日出/ }).click()
       await dialog.getByRole('button', { name: '镜头 02', pressed: true }).waitFor()
       await canvas.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
       await dialog.getByRole('button', { name: '镜头 01', pressed: true }).waitFor()
       assert.equal(await dialog.getByLabel('Flow 提示词').inputValue(), prompt)
+      assert.equal(await page.getByLabel('导演指令').inputValue(),prompt)
+      await dialog.getByText(/^生成方式 ·/).click()
+      await dialog.getByText(/^模型与比例 ·/).click()
       await dialog.getByRole('button', { name: /^图生图/ }).click()
       await dialog.getByRole('button', { name: /imagen4/ }).click()
       await dialog.getByText('已选 0 / 3 张（至少 1 张）', { exact: true }).waitFor()
@@ -351,6 +375,10 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       }), 'price and action stay on-screen in a narrow editor')
       assert.equal(calls.length, 0)
       await dialog.getByRole('button', { name: /生成图片/ }).click()
+      await dialog.waitFor({state:'hidden'})
+      const generated=canvas.getByRole('button',{name:'图片 · '+prompt})
+      await generated.click()
+      await page.getByRole('button',{name:'查看与采用'}).click()
       const pick = dialog.getByRole('button', { name: '采用到镜头' })
       await pick.click()
       const confirm = dialog.getByRole('button', { name: '确认采用并重拍' })
@@ -402,10 +430,11 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
         project.project.settings.creativeLayers = [{ ...body, kind: 'ambient' }]
         return r.fulfill({ json: { assetId } })
       })
-      await page.getByRole('link', { name: /镜头/ }).click()
+      await page.getByRole('button', { name: '关闭检查器' }).click()
       await advance('board')
       await page.getByRole('button', { name: /^镜头 01 · 晨雾/ }).click()
       await page.getByLabel('导演指令').fill('清晨，林子里下起小雨。')
+      await page.getByLabel('将草稿带到画布').click()
       await page.getByRole('button', { name: '声音、字幕与超分' }).click()
       const tools = page.locator('.sf-drawer .smx')
       assert.equal(await tools.getByLabel('朗读文本').inputValue(), '清晨，林子里下起小雨。')
@@ -432,22 +461,74 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       await page.waitForFunction(() => document.querySelector('.sf-drawer')?.matches(':modal'))
       assert.ok(await tools.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
       await tools.getByRole('button', { name: /确认生成/ }).click()
+      await tools.waitFor({state:'hidden'})
+      await page.getByTestId('studio-canvas').getByRole('button',{name:'音频 · 雨声 · 5 秒'}).click()
+      await page.getByRole('button',{name:'查看与采用'}).click()
       await tools.getByRole('button', { name: '添加到时间轴' }).waitFor()
       assert.equal(calls.length, 1)
       assert.equal(calls[0].confirmed, true)
       assert.deepEqual(calls[0].job, { kind: 'ambient', shotId, sound: 'rain', seconds: 5 })
       await page.setViewportSize({ width: 1440, height: 1000 })
       await tools.getByRole('button', { name: '添加到时间轴' }).click()
+      await page.getByTestId('studio-canvas').getByText('已采用').waitFor()
+      await page.getByRole('button',{name:'适应画布'}).click()
+      await shot(page,'audio')
+      await page.getByRole('button',{name:'精剪时间轴'}).click()
       await page.locator('.sw-cut-voice button[title="雨声 · 5 秒"]').waitFor()
       assert.equal(calls[1].assetId, assetId)
       assert.equal(calls[1].shotId, shotId)
     }, { ...PROVIDERS, creative: { sfx: false, engine: true, edge: true, upscale: true } })
   })
 
+  await t.test('upload → actual media tile → director reference; no paid generation', async () => {
+    await scenario('brief','brief',async (page,advance)=>{
+      const state = view('board')
+      const path = `${origin}${PROJECT_PATH}`
+      const ref = '33333333-2222-4222-8222-222222222222'
+      const bytes = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3MYAAAAASUVORK5CYII='
+      const posts = []
+      await page.route(path, r => r.request().method()==='GET'?r.fulfill({json:state}):r.fallback())
+      await page.route(`${path}/uploads`, r=>{
+        posts.push(r.request().headers()['content-type'])
+        const asset = {id:ref,kind:'upload',name:'light.png',meta:{mime:'image/png'},blobSha:'uploaded'}
+        state.assets.push(asset)
+        return r.fulfill({json:{asset}})
+      })
+      await page.route(`${origin}/api/studio/blobs/uploaded/ticket`,r=>r.fulfill({json:{
+        url:'data:image/png;base64,'+bytes,expiresInSeconds:900,
+      }}))
+      await page.route(`${path}/director-messages`,r=>{
+        posts.push(r.request().postDataJSON())
+        return r.fulfill({json:{annotationId:'a',eventId:'e',taskId:'t'}})
+      })
+      await page.getByRole('button',{name:'关闭检查器'}).click()
+      await advance('board')
+      await page.getByRole('button',{name:'添加素材'}).click()
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),page.getByRole('button',{name:'上传素材'}).click(),
+      ])
+      await chooser.setFiles({name:'light.png',mimeType:'image/png',buffer:Buffer.from(bytes,'base64')})
+      const canvas=page.getByTestId('studio-canvas')
+      await canvas.getByRole('button',{name:'图片 · light.png',pressed:true}).waitFor()
+      await page.getByRole('button',{name:'移除素材引用 light.png'}).waitFor()
+      await page.getByRole('button',{name:'交给导演'}).click()
+      await page.getByLabel('导演指令').fill('用这张图片作为参考')
+      assert.deepEqual(posts,['image/png'])
+      await page.getByRole('button',{name:'发送',exact:true}).click()
+      await page.waitForFunction(()=>document.querySelector('[aria-label="导演指令"]').value==='')
+      assert.equal(posts.length,2)
+      assert.equal(posts[1].targetShotId,undefined)
+      assert.ok(posts[1].text.includes(ref))
+      assert.ok(!posts[1].text.includes('uploaded'))
+      await shot(page,'upload')
+    })
+  })
+
   await t.test('no edit: completed planning still follows to the shot board', async () => {
     await scenario('brief', 'brief', async (page, advance) => {
       await page.getByLabel('调整上限').waitFor()
       await advance('board')
+      await page.getByRole('button',{name:'关闭检查器'}).waitFor({state:'hidden'})
       await page.getByRole('heading', { name: '镜头', exact: true }).waitFor()
       assert.equal(new URL(page.url()).pathname, `/studio/p/${ID}`)
     })

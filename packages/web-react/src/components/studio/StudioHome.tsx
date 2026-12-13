@@ -13,6 +13,7 @@ import {
   Mic,
   Music,
   PenLine,
+  Plus,
   Ratio,
   ShoppingBag,
   Sparkles,
@@ -188,6 +189,24 @@ export function StudioHome(props: {
     }
   }
 
+  // Blank canvases must never schedule generation or reserve a budget.
+  async function blank() {
+    if (creating) return
+    setCreating(true)
+    try {
+      const project = await studioApi.createProject(auth, {
+        title: '未命名画布',
+        aspect,
+        autonomy: 'confirm',
+      })
+      navigate({ kind: 'project', id: project.id, page: 'board' })
+    } catch (err) {
+      toast(studioErrorText(err), 'error')
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const start = async () => {
     const text = brief.trim()
     if (!text || creating) return
@@ -203,6 +222,8 @@ export function StudioHome(props: {
       // brief page. A start that fails leaves a draft there, with its own 全自动开始 to retry.
       try {
         await studioApi.start(auth, project.id)
+        navigate({ kind: 'project', id: project.id, page: 'board' })
+        return
       } catch (err) {
         toast(`项目已创建，但没能开拍：${studioErrorText(err)}`, 'error')
       }
@@ -310,6 +331,15 @@ export function StudioHome(props: {
                 {musicOff ? '配乐（未配置）' : '自动配乐'}
               </span>
               <div style={{ flex: 1 }} />
+              <button
+                type="button"
+                className="st-btn st-btn-lg"
+                disabled={creating}
+                onClick={() => void blank()}
+              >
+                <Plus />
+                空白画布
+              </button>
               <button
                 type="submit"
                 className="st-btn st-btn-agent st-btn-lg"
@@ -422,7 +452,7 @@ export function StudioHome(props: {
                   navigate({
                     kind: 'project',
                     id: p.id,
-                    page: p.status === 'draft' ? 'brief' : 'board',
+                    page: 'board',
                   })
                 }
               />
