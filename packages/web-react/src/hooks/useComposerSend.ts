@@ -433,6 +433,9 @@ export function useComposerSend({
               .catch(() => null)
           : normalizedTurnTier;
       if (!recoveryIdentityIsCurrent()) return false;
+      if (isAssistantPrimarySessionId(sessionId) && !sockRef.current?.getSession?.(sessionId)) {
+        sockRef.current?.ensureSession(sessionId, agent.id, "个人助理");
+      }
       const existingSessionForSwitchAuth = originalSessionId
         ? sockRef.current?.getSession?.(originalSessionId)
         : undefined;

@@ -406,4 +406,32 @@ describe('专属个人助理主会话切换流', () => {
     expect(result.current.canSend('web-assistant-u1')).toBe(false)
     expect(result.current.canSend('web-1')).toBe(true)
   })
+
+  it('进入助理主会话时先 ensureSession 再 selectSession，防止首次发送被 authorizeSwitch 静默拦截 (OCV5-1248 P0-1)', async () => {
+    const order: string[] = []
+    const base = sessionOptions()
+    const ensureSession = vi.fn((id: string, agentId: string, title?: string) => {
+      order.push(`ensure:${id}:${agentId}:${title ?? ''}`)
+    })
+    const selectSession = vi.fn((id: string) => {
+      order.push(`select:${id}`)
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => primarySession('web-assistant-u1')))
+
+    renderHook(() =>
+      useAssistantSession({
+        ...base,
+        enabled: true,
+        activeId: 'web-1',
+        ensureSession,
+        selectSession,
+      }),
+    )
+    await act(async () => {})
+
+    expect(ensureSession).toHaveBeenCalledWith('web-assistant-u1', 'main', '个人助理')
+    expect(selectSession).toHaveBeenCalledWith('web-assistant-u1')
+    expect(order[0]).toBe('ensure:web-assistant-u1:main:个人助理')
+    expect(order[1]).toBe('select:web-assistant-u1')
+  })
 })

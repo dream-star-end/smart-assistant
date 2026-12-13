@@ -1,4 +1,4 @@
-import { withUserError } from '@openclaude/protocol'
+import { isAssistantPrimarySessionId, withUserError } from '@openclaude/protocol'
 /**
  * v3 container API proxy — safely expose selected personal-version APIs to
  * commercial users by forwarding them to the caller's own isolated container.
@@ -64,6 +64,13 @@ export interface ContainerApiProxyDeps {
     uid: bigint
     sessionId: string
   }) => Promise<CollabSessionParentLookup | null>
+  /** Idempotently materialize the dedicated assistant primary session in Master PG so GET /api/sessions/:id never 404s. */
+  ensureAssistantPrimarySession?: (input: {
+    uid: bigint
+    sessionId: string
+    agentId: string
+    title: string
+  }) => Promise<void>
 }
 
 export function matchContainerApiProxyRoute(path: string, method: string): boolean {
@@ -217,6 +224,64 @@ function maybeDecorateWebhookResponse(
   return decorateWebhookProxyJson(rawBody, bridgeSecret, uid)
 }
 
+async function maybeEnsureAssistantPrimarySession(
+  pathname: string,
+  statusCode: number,
+  upstreamHeaders: Record<string, string | string[] | undefined>,
+  rawBody: Buffer,
+  deps: Pick<ContainerApiProxyDeps, 'ensureAssistantPrimarySession'>,
+  uid: bigint,
+  ctx: RequestContext,
+): Promise<void> {
+  if (!deps.ensureAssistantPrimarySession) return
+  if (statusCode < 200 || statusCode >= 300) return
+  if (pathname !== '/api/assistant/primary-session') return
+  let contentType = ''
+  for (const [k, v] of Object.entries(upstreamHeaders)) {
+    if (k.toLowerCase() === 'content-type') {
+      contentType = Array.isArray(v) ? v.join(', ') : (v ?? '')
+      break
+    }
+  }
+  if (!contentType.toLowerCase().includes('application/json')) return
+  let parsed: { ok?: unknown; sessionId?: unknown; agentId?: unknown; title?: unknown }
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8')) as {
+      ok?: unknown
+      sessionId?: unknown
+      agentId?: unknown
+      title?: unknown
+    }
+  } catch {
+    return
+  }
+  if (
+    parsed?.ok !== true ||
+    typeof parsed.sessionId !== 'string' ||
+    !isAssistantPrimarySessionId(parsed.sessionId)
+  ) {
+    return
+  }
+  const agentId =
+    typeof parsed.agentId === 'string' && parsed.agentId.trim() ? parsed.agentId.trim() : 'main'
+  const title =
+    typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : '个人助理'
+  try {
+    await deps.ensureAssistantPrimarySession({
+      uid,
+      sessionId: parsed.sessionId,
+      agentId,
+      title,
+    })
+  } catch (err) {
+    ctx.log.warn('assistant_primary_session_master_sync_failed', {
+      uid: String(uid),
+      sessionId: parsed.sessionId,
+      error: (err as Error)?.message ?? String(err),
+    })
+  }
+}
+
 async function dispatchLocal(
   req: IncomingMessage,
   res: ServerResponse,
@@ -284,32 +349,46 @@ async function dispatchLocal(
         chunks.push(chunk)
       })
       r.on('end', () => {
-        if (tooLarge) {
-          if (!res.headersSent)
-            sendJsonError(
-              res,
-              502,
-              'UPSTREAM_TOO_LARGE',
-              'upstream response too large',
-              ctx.requestId,
+        void (async () => {
+          try {
+            if (tooLarge) {
+              if (!res.headersSent)
+                sendJsonError(
+                  res,
+                  502,
+                  'UPSTREAM_TOO_LARGE',
+                  'upstream response too large',
+                  ctx.requestId,
+                )
+              return
+            }
+            const outHeaders = responseHeadersFrom(r.headers)
+            const statusCode = r.statusCode ?? 502
+            const rawBody = Buffer.concat(chunks, total)
+            await maybeEnsureAssistantPrimarySession(
+              reqUrl.pathname,
+              statusCode,
+              r.headers,
+              rawBody,
+              deps,
+              uid,
+              ctx,
             )
-          finish()
-          return
-        }
-        const outHeaders = responseHeadersFrom(r.headers)
-        const statusCode = r.statusCode ?? 502
-        const outBody = maybeDecorateWebhookResponse(
-          reqUrl.pathname,
-          statusCode,
-          r.headers,
-          Buffer.concat(chunks, total),
-          deps.bridgeSecret,
-          uid,
-        )
-        outHeaders['Content-Length'] = String(outBody.length)
-        res.writeHead(statusCode, outHeaders)
-        res.end(outBody)
-        finish()
+            const outBody = maybeDecorateWebhookResponse(
+              reqUrl.pathname,
+              statusCode,
+              r.headers,
+              rawBody,
+              deps.bridgeSecret,
+              uid,
+            )
+            outHeaders['Content-Length'] = String(outBody.length)
+            res.writeHead(statusCode, outHeaders)
+            res.end(outBody)
+          } finally {
+            finish()
+          }
+        })()
       })
       r.on('error', () => {
         if (!res.headersSent)
@@ -389,6 +468,15 @@ async function dispatchTunnel(
       }
       const outHeaders = responseHeadersFrom(head.headers)
       const statusCode = head.statusCode || 502
+      await maybeEnsureAssistantPrimarySession(
+        reqUrl.pathname,
+        statusCode,
+        head.headers,
+        respBody,
+        deps,
+        uid,
+        ctx,
+      )
       const outBody = maybeDecorateWebhookResponse(
         reqUrl.pathname,
         statusCode,

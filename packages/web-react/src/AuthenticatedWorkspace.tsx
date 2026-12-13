@@ -618,6 +618,9 @@ export function AuthenticatedWorkspace({
     sessions,
     serverListSettled: sessionList.serverListSettled,
     selectSession,
+    ensureSession: (id, agentId, title) => {
+      sockRef.current?.ensureSession(id, agentId, title);
+    },
     newSession: handleNew,
     ensureAllowed: !routeSessionIsNormal,
   });
