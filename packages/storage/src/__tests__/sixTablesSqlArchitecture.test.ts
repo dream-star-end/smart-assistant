@@ -123,6 +123,10 @@ const WHITELIST = new Set<string>([
   // Help actor reads session ownership/tombstone with dispatch, user and security
   // epoch in a single snapshot. It never writes any of the six authority tables.
   "packages/commercial/src/system-assistant/helpActor.ts",
+  // P0 v2.1 §3.5 Stage 5 onlineTurnFence locks client_sessions (SELECT ... FOR SHARE)
+  // inside the exact same PG receipt transaction as users/orgs/turn_dispatches/receipts;
+  // splitting through sessions backend would lose the atomic fence. Never writes the six tables.
+  "packages/commercial/src/system-assistant/pgReceipts.ts",
   // Settle-time usage attribution snapshots chat_projects.board_project_id via a
   // read-only JOIN of client_sessions on the same billing client/transaction.
   // It does not write the six tables. Routing through sessions backend would

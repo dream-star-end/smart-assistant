@@ -1,7 +1,9 @@
-import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import type { QueryRunner } from '../db/queries.js'
-import { withPgActionReceipt } from './pgReceipts.js'
+import {
+  type PgActionReceiptTxOptions,
+  withPgActionReceipt,
+} from './pgReceipts.js'
 /** Real preference operations reuse the manual setting validators and atomic writer. */
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -10,7 +12,12 @@ import {
   getVersionedPreferences, patchPreferences, PreferencesError, PreferencesPatchSchema,
   PreferencesSchema, resolvePreferencesPatch, type Preferences, type PreferencesPatch,
 } from '../user/preferences.js'
-import { type SystemActor, type SystemOperation, SystemOperationRejected } from './operations.js'
+import {
+  type SystemActionExecutionContext,
+  type SystemActor,
+  type SystemOperation,
+  SystemOperationRejected,
+} from './operations.js'
 
 const LABELS: Readonly<Record<string, string>> = Object.freeze({
   theme: '界面主题', default_model: '默认模型', default_effort: '默认思考强度',
@@ -47,7 +54,14 @@ export interface PreferenceOperationDeps {
   read?: (userId: string) => Promise<Snapshot>
   resolve?: (userId: string, raw: unknown) => Promise<PreferencesPatch>
   write?: (userId: string, patch: unknown, version: string, role: SystemActor['role'], runner: QueryRunner) => Promise<unknown>
-  effect?: (actor: SystemActor, execution: SystemActionExecution, work: (runner: QueryRunner) => Promise<SystemActionResult>) => Promise<SystemActionResult>
+  effect?: (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    options?: PgActionReceiptTxOptions,
+  ) => Promise<SystemActionResult>
+  /** Optional same-connection pre-commit audit hook forwarded to `withPgActionReceipt`. */
+  preCommitAudit?: PgActionReceiptTxOptions['preCommitAudit']
 }
 function readablePreference(actor: SystemActor, key: string, value: unknown): unknown {
   if (key === 'system_assistant_profile' && value && typeof value === 'object') {
@@ -84,7 +98,15 @@ export function preferenceOperations(deps: PreferenceOperationDeps): SystemOpera
           ),
       }))
   const write = deps.write ?? patchPreferences
-  const effect = deps.effect ?? withPgActionReceipt
+  const runEffect = (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    txOptions?: PgActionReceiptTxOptions,
+  ): Promise<SystemActionResult> =>
+    deps.effect
+      ? deps.effect(actor, execution, work, txOptions)
+      : withPgActionReceipt(actor, execution, work, undefined, txOptions)
   async function validate(actor: SystemActor, raw: unknown): Promise<PreferencesPatch> {
     const normalized = await translate(() => resolve(actor.userId, raw))
     if ((normalized.auto_dream_enabled === true || normalized.auto_optimizer_enabled === true) &&
@@ -134,7 +156,16 @@ export function preferenceOperations(deps: PreferenceOperationDeps): SystemOpera
     },
     execute: async (actor, execution) => {
       if (!execution.expectedVersion) throw new SystemOperationRejected('CONFLICT')
-      return effect(actor, execution, async runner => {
+      const txOptions: PgActionReceiptTxOptions = {
+        ...(execution.proposalSource === 'pg' ? { proposalId: execution.id } : {}),
+        ...(execution.idempotencyKey !== undefined ? { idempotencyKey: execution.idempotencyKey } : {}),
+        ...(execution.requestBindingHash !== undefined ? { requestBindingHash: execution.requestBindingHash } : {}),
+        ...(execution.frozenInputHash !== undefined ? { frozenInputHash: execution.frozenInputHash } : {}),
+        ...(execution.admissionSnapshot !== undefined ? { admissionSnapshot: execution.admissionSnapshot } : {}),
+        defaultChangesFromPreview: execution.preview,
+        ...(deps.preCommitAudit ? { preCommitAudit: deps.preCommitAudit } : {}),
+      }
+      return runEffect(actor, execution, async runner => {
         await translate(() => write(actor.userId, execution.args, execution.expectedVersion!, actor.role, runner))
         const patchObj = (execution.args && typeof execution.args === 'object' ? execution.args : {}) as Record<string, unknown>
         const keys = Object.keys(patchObj).sort()
@@ -155,7 +186,7 @@ export function preferenceOperations(deps: PreferenceOperationDeps): SystemOpera
             : `已保存 ${keys.length} 项偏好设置：${names}。`
         }
         return { summary, completion: 'done' }
-      })
+      }, txOptions)
     },
   }]
 }

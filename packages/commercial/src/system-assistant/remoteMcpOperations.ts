@@ -1,7 +1,7 @@
 /** Remote MCP server list (read) and lifecycle writes (create/update/toggle/delete). Never handles secret values. */
 import { randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import { query, type QueryRunner } from '../db/queries.js'
 import { RemoteMcpError, validateRemoteMcpUrl } from '../mcp/remoteMcpClient.js'
@@ -11,8 +11,18 @@ import {
   RemoteMcpService,
   type RemoteMcpServerView,
 } from '../mcp/remoteMcpService.js'
-import { withPgActionReceipt } from './pgReceipts.js'
-import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
+import {
+  acquireDomainQuotaLock,
+  type PgActionReceiptTxOptions,
+  REMOTE_MCP_QUOTA_LOCK_DOMAIN,
+  withPgActionReceipt,
+} from './pgReceipts.js'
+import {
+  type SystemActionExecutionContext,
+  SystemOperationRejected,
+  type SystemActor,
+  type SystemOperation,
+} from './operations.js'
 
 const MAX_SERVERS_PER_USER = 50
 const uuidSchema = z.string().uuid()
@@ -80,7 +90,27 @@ export interface RemoteMcpOperationDeps {
   listServers?: (userId: number) => Promise<RemoteMcpServerView[]>
   readServer?: (userId: string, serverId: string) => Promise<RemoteMcpRowSnapshot | null>
   countServers?: (userId: string) => Promise<number>
-  effect?: (actor: SystemActor, execution: SystemActionExecution, work: (runner: QueryRunner) => Promise<SystemActionResult>) => Promise<SystemActionResult>
+  effect?: (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    options?: PgActionReceiptTxOptions,
+  ) => Promise<SystemActionResult>
+}
+
+function buildRemoteMcpReceiptOptions(
+  execution: SystemActionExecutionContext,
+  extra?: Partial<PgActionReceiptTxOptions>,
+): PgActionReceiptTxOptions {
+  return {
+    ...(execution.proposalSource === 'pg' ? { proposalId: execution.id } : {}),
+    ...(execution.idempotencyKey !== undefined ? { idempotencyKey: execution.idempotencyKey } : {}),
+    ...(execution.requestBindingHash !== undefined ? { requestBindingHash: execution.requestBindingHash } : {}),
+    ...(execution.frozenInputHash !== undefined ? { frozenInputHash: execution.frozenInputHash } : {}),
+    ...(execution.admissionSnapshot !== undefined ? { admissionSnapshot: execution.admissionSnapshot } : {}),
+    defaultChangesFromPreview: execution.preview,
+    ...extra,
+  }
 }
 
 function safeLabel(raw: string | null | undefined, fallback: string, max = 120): string {
@@ -123,7 +153,19 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
   const listServers = deps.listServers ?? (uid => new RemoteMcpService({ pool: deps.runner, env }).listServers(uid))
   const readServer = deps.readServer ?? ((uid, id) => defaultReadServer(uid, id, deps.runner))
   const countServers = deps.countServers ?? (uid => defaultCountServers(uid, deps.runner))
-  const effect = deps.effect ?? withPgActionReceipt
+  const effectPool: Pick<Pool, 'connect'> | undefined =
+    deps.runner && typeof (deps.runner as Partial<Pool>).connect === 'function'
+      ? (deps.runner as unknown as Pick<Pool, 'connect'>)
+      : undefined
+  const runEffect = (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    txOptions?: PgActionReceiptTxOptions,
+  ): Promise<SystemActionResult> =>
+    deps.effect
+      ? deps.effect(actor, execution, work, txOptions)
+      : withPgActionReceipt(actor, execution, work, effectPool, txOptions)
 
   return [
     {
@@ -198,26 +240,35 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         const args = createFrozen.parse(execution.args)
         validateUrlOrReject(args.url, env)
       },
-      execute: async (actor, execution) => effect(actor, execution, async runner => {
-        const args = createFrozen.parse(execution.args)
-        const countRes = await query<{ cnt: string | number }>('SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1::bigint', [actor.userId], runner)
-        if (Number(countRes.rows[0]?.cnt ?? 0) >= MAX_SERVERS_PER_USER) throw new SystemOperationRejected('CONFLICT')
-        try {
-          await query(
-            `INSERT INTO user_remote_mcp_servers (
-               id, user_id, name, slug, url, transport, auth_type,
-               encrypted_credentials, credentials_nonce, credentials_aad_seed,
-               credential_header_keys, enabled
-             ) VALUES ($1, $2::bigint, $3, $4, $5, $6, 'none', NULL, NULL, NULL, '[]'::jsonb, $7)`,
-            [args.serverId, actor.userId, args.name, args.slug, args.url, args.transport, args.enabled],
-            runner,
-          )
-        } catch (err) {
-          if ((err as { code?: string })?.code === '23505') throw new SystemOperationRejected('CONFLICT')
-          throw err
-        }
-        return { completion: 'done', summary: `已添加远程 MCP 服务「${safeLabel(args.name, args.slug)}」。`, effectReference: `remote-mcp:${args.serverId}` }
-      }),
+      execute: async (actor, execution) =>
+        runEffect(
+          actor,
+          execution,
+          async runner => {
+            const args = createFrozen.parse(execution.args)
+            await acquireDomainQuotaLock(runner, REMOTE_MCP_QUOTA_LOCK_DOMAIN, actor.userId)
+            const countRes = await query<{ cnt: string | number }>('SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1::bigint', [actor.userId], runner)
+            if (Number(countRes.rows[0]?.cnt ?? 0) >= MAX_SERVERS_PER_USER) throw new SystemOperationRejected('CONFLICT')
+            try {
+              await query(
+                `INSERT INTO user_remote_mcp_servers (
+                   id, user_id, name, slug, url, transport, auth_type,
+                   encrypted_credentials, credentials_nonce, credentials_aad_seed,
+                   credential_header_keys, enabled
+                 ) VALUES ($1, $2::bigint, $3, $4, $5, $6, 'none', NULL, NULL, NULL, '[]'::jsonb, $7)`,
+                [args.serverId, actor.userId, args.name, args.slug, args.url, args.transport, args.enabled],
+                runner,
+              )
+            } catch (err) {
+              if ((err as { code?: string })?.code === '23505') throw new SystemOperationRejected('CONFLICT')
+              throw err
+            }
+            return { completion: 'done', summary: `已添加远程 MCP 服务「${safeLabel(args.name, args.slug)}」。`, effectReference: `remote-mcp:${args.serverId}` }
+          },
+          buildRemoteMcpReceiptOptions(execution, {
+            quotaLock: { domain: REMOTE_MCP_QUOTA_LOCK_DOMAIN, key: actor.userId },
+          }),
+        ),
     },
     {
       id: 'mcp.remote.update', version: 1, topic: 'plugins', title: '修改远程 MCP 配置',
@@ -289,7 +340,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         }
         if (execution.expectedVersion !== args.version) throw new SystemOperationRejected('CONFLICT')
       },
-      execute: async (actor, execution) => effect(actor, execution, async runner => {
+      execute: async (actor, execution) => runEffect(actor, execution, async runner => {
         const args = updateFrozen.parse(execution.args)
         const connChanged = args.patch.url !== undefined || args.patch.transport !== undefined
         const clearCredentials = args.clearCredentials === true
@@ -338,7 +389,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
             : `已更新远程 MCP 服务「${targetLabel}」的配置。`,
           effectReference: `remote-mcp:${args.serverId}`,
         }
-      }),
+      }, buildRemoteMcpReceiptOptions(execution)),
     },
     {
       id: 'mcp.remote.toggle', version: 1, topic: 'plugins', title: '启用或停用远程 MCP 服务',
@@ -374,7 +425,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         const args = toggleFrozen.parse(execution.args)
         if (execution.expectedVersion !== args.version) throw new SystemOperationRejected('CONFLICT')
       },
-      execute: async (actor, execution) => effect(actor, execution, async runner => {
+      execute: async (actor, execution) => runEffect(actor, execution, async runner => {
         const args = toggleFrozen.parse(execution.args)
         const res = await query(
           'UPDATE user_remote_mcp_servers SET enabled = $3, updated_at = NOW() WHERE id = $1 AND user_id = $2::bigint AND xmin::text = $4',
@@ -391,7 +442,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
           summary: args.enabled ? `已启用远程 MCP 服务「${targetLabel}」。` : `已停用远程 MCP 服务「${targetLabel}」。`,
           effectReference: `remote-mcp:${args.serverId}`,
         }
-      }),
+      }, buildRemoteMcpReceiptOptions(execution)),
     },
     {
       id: 'mcp.remote.delete', version: 1, topic: 'plugins', title: '删除远程 MCP 服务',
@@ -431,7 +482,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         const args = deleteFrozen.parse(execution.args)
         if (execution.expectedVersion !== args.version) throw new SystemOperationRejected('CONFLICT')
       },
-      execute: async (actor, execution) => effect(actor, execution, async runner => {
+      execute: async (actor, execution) => runEffect(actor, execution, async runner => {
         const args = deleteFrozen.parse(execution.args)
         const res = await query(
           'DELETE FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2::bigint AND xmin::text = $3',
@@ -444,7 +495,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         }
         const deletedLabel = safeLabel(execution.preview.before.find(f => f.label === '服务名称')?.value, args.serverId, 80)
         return { completion: 'done', summary: `已永久删除远程 MCP 服务「${deletedLabel}」。`, effectReference: `remote-mcp:${args.serverId}` }
-      }),
+      }, buildRemoteMcpReceiptOptions(execution)),
     },
   ]
 }

@@ -1,25 +1,30 @@
-import { readSessionMetadata } from '../db/sessionMetadataApproval.js'
-import { sessionMetadataOperations } from './sessionMetadataOperations.js'
-import { sessionWriteOperations } from './sessionWriteOperations.js'
-import { projectWriteOperations } from './projectWriteOperations.js'
-import { feedbackOperations } from './feedbackOperations.js'
-import { pluginOperations } from './pluginOperations.js'
-import { remoteMcpOperations } from './remoteMcpOperations.js'
-import { accountAndDevApiOperations } from './accountAndDevApiOperations.js'
-import { adminOperations } from './adminOperations.js'
-import { marketplaceReadOperations } from './marketplaceReadOperations.js'
-import { modelReadOperations, type SystemModelReadSources } from './modelReadOperations.js'
-import { stateReadOperations, type SystemStateReadSources } from './stateReadOperations.js'
-import { notificationOperations } from './notificationOperations.js'
-import { systemReadOperations } from './readOperations.js'
 /** Host-only composition. Enabled solely by the verified personal deployment. */
+import type { Pool } from 'pg'
 import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import type { QueryRunner } from '../db/queries.js'
+import { readSessionMetadata } from '../db/sessionMetadataApproval.js'
 import type { PluginRuntimeFacade } from '../plugins/runtime.js'
+import { accountAndDevApiOperations } from './accountAndDevApiOperations.js'
+import { adminOperations } from './adminOperations.js'
+import { feedbackOperations } from './feedbackOperations.js'
 import { makeInternalSystemActionsHandler } from './internalHttp.js'
+import { marketplaceReadOperations } from './marketplaceReadOperations.js'
+import { modelReadOperations, type SystemModelReadSources } from './modelReadOperations.js'
+import { notificationOperations } from './notificationOperations.js'
 import { SystemOperationRegistry, SystemOperationRejected, type SystemActor } from './operations.js'
+import type { SystemActionFlavor, UnknownP1AlertEvent } from './pgProposalStore.js'
+import { pluginOperations } from './pluginOperations.js'
 import { preferenceOperations } from './preferenceOperations.js'
+import { projectWriteOperations } from './projectWriteOperations.js'
+import type { ProposalKeyring } from './proposalKeyring.js'
+import { systemReadOperations } from './readOperations.js'
+import { remoteMcpOperations } from './remoteMcpOperations.js'
 import { openSystemActionsRuntime } from './runtime.js'
+import { sessionMetadataOperations } from './sessionMetadataOperations.js'
+import { sessionWriteOperations } from './sessionWriteOperations.js'
+import { stateReadOperations, type SystemStateReadSources } from './stateReadOperations.js'
+import type { SystemActionWriteControls } from './writeControls.js'
+
 export function makeAuthorizeSystemActor(runner: QueryRunner): (actor: SystemActor) => Promise<void> {
   return async actor => {
     if (!/^[1-9][0-9]{0,18}$/.test(actor.userId)) throw new SystemOperationRejected('FORBIDDEN')
@@ -27,6 +32,7 @@ export function makeAuthorizeSystemActor(runner: QueryRunner): (actor: SystemAct
     if (current.rows.length !== 1 || current.rows[0]?.role !== actor.role) throw new SystemOperationRejected('FORBIDDEN')
   }
 }
+
 export function assembleSystemActions(deps: {
   stateParent: string
   jwtSecret: string | Uint8Array
@@ -39,6 +45,12 @@ export function assembleSystemActions(deps: {
   isSelfhost?: boolean
   onSessionsDeleted?: (owner: string, sessionIds: readonly string[]) => void
   privacySupported(userId: string): Promise<boolean>
+  pool?: Pick<Pool, 'connect' | 'query'>
+  env?: NodeJS.ProcessEnv
+  writeControls?: SystemActionWriteControls
+  keyring?: ProposalKeyring
+  flavor?: SystemActionFlavor
+  onUnknownP1Alert?: (ev: UnknownP1AlertEvent) => void
 }) {
   const authorize = makeAuthorizeSystemActor(deps.runner)
   const pgSessionsReady = deps.stateReads?.sessions !== undefined
@@ -58,7 +70,20 @@ export function assembleSystemActions(deps: {
     ...modelReadOperations({ authorize, sources: deps.modelReads }),
     ...stateReadOperations({ authorize, sources: deps.stateReads }),
   ])
-  const runtime = openSystemActionsRuntime({ ...deps, registry })
+  const runnerCandidate = deps.runner as unknown as { connect?: unknown; query?: unknown }
+  const defaultPool =
+    typeof runnerCandidate.connect === 'function' && typeof runnerCandidate.query === 'function'
+      ? (runnerCandidate as unknown as Pick<Pool, 'connect' | 'query'>)
+      : undefined
+  const effectivePool = deps.pool ?? defaultPool
+  const effectiveFlavor: SystemActionFlavor | undefined =
+    deps.flavor ?? (deps.isSelfhost === undefined ? undefined : deps.isSelfhost ? 'dogfood' : 'prod')
+  const runtime = openSystemActionsRuntime({
+    ...deps,
+    registry,
+    ...(effectivePool ? { pool: effectivePool } : {}),
+    ...(effectiveFlavor ? { flavor: effectiveFlavor } : {}),
+  })
   return { runtime, http: { systemActionsHttp: runtime.handleBrowser, sessionMetadataRead: deps.stateReads?.sessions ? readSessionMetadata : undefined }, handleInternal: makeInternalSystemActionsHandler({ ...deps, service: runtime.service, grants: runtime.grants, track: runtime.track }) }
 }
 

@@ -13,7 +13,8 @@ import { isNativeClientMode } from '../auth/nativeAuth.js'
 import { loadNativeDeviceBinding, verifyEnrolledDeviceCertActive } from '../auth/nativeDeviceBinding.js'
 import { issueNativeReauthChallenge, type ReauthOperation } from '../auth/nativeReauthProof.js'
 import { readSystemActionBody } from './httpLifetime.js'
-import { SystemOperationRejected } from './operations.js'
+import { SystemOperationRejected, type SystemOperationRejectedCode } from './operations.js'
+import { ProposalKeyringError } from './proposalKeyring.js'
 import type { SystemActionsService } from './service.js'
 
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
@@ -31,6 +32,30 @@ function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
   if (!result.success) throw new HttpError(400, 'INVALID_INPUT', '请重新打开确认。')
   return result.data
 }
+function mapRejectedOperationToHttp(code: SystemOperationRejectedCode): { status: number; message: string } {
+  switch (code) {
+    case 'NOT_FOUND':
+      return { status: 404, message: '操作不存在。' }
+    case 'INVALID_INPUT':
+      return { status: 400, message: '操作不可用或权限已变化，请刷新查看。' }
+    case 'FORBIDDEN':
+    case 'CONFIRMATION_REQUIRED':
+    case 'CLIENT_UPGRADE_REQUIRED':
+    case 'AUTHORIZATION_REVOKED':
+    case 'EPOCH_MISMATCH':
+    case 'SCOPE_INVALIDATED':
+      return { status: 403, message: '操作不可用或权限已变化，请刷新查看。' }
+    case 'LEGACY_TICKET_UNBOUND':
+      return { status: 409, message: '该旧提案缺少受理快照证明，请重新发起操作。' }
+    case 'RECONCILIATION_REQUIRED':
+      return { status: 409, message: '执行结果待核对，请勿重复执行。' }
+    case 'CONFLICT':
+      return { status: 409, message: '操作不可用或状态已变化，请刷新查看。' }
+    case 'UNAVAILABLE':
+      return { status: 503, message: '系统操作暂不可用，请稍后重试。' }
+  }
+}
+
 export interface SystemActionsBrowserHttpDeps {
   service: SystemActionsService
   jwtSecret: string | Uint8Array
@@ -155,9 +180,13 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
         const status = e.code === 'NOT_FOUND' ? 404 : e.code === 'INVALID_INPUT' ? 400 : 409
         throw new HttpError(status, e.code, e.code === 'RECONCILIATION_REQUIRED' ? '执行结果待核对，请勿重复执行。' : '操作不可用或状态已变化，请刷新查看。')
       }
-      if (e instanceof SystemOperationRejected) throw new HttpError(
-        e.code === 'NOT_FOUND' ? 404 : e.code === 'FORBIDDEN' || e.code === 'CONFIRMATION_REQUIRED' || e.code === 'CLIENT_UPGRADE_REQUIRED' ? 403 : e.code === 'INVALID_INPUT' ? 400 : e.code === 'UNAVAILABLE' ? 503 : 409,
-        e.code, '操作不可用或权限已变化，请刷新查看。')
+      if (e instanceof SystemOperationRejected) {
+        const mapped = mapRejectedOperationToHttp(e.code)
+        throw new HttpError(mapped.status, e.code, mapped.message)
+      }
+      if (e instanceof ProposalKeyringError) {
+        throw new HttpError(503, 'UNAVAILABLE', '系统操作暂不可用，请稍后重试。')
+      }
       throw e
     }
   }

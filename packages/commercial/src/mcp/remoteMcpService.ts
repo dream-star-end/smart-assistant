@@ -13,10 +13,15 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { Pool, QueryResultRow } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
+import type { QueryRunner } from '../db/queries.js'
+import {
+  acquireDomainQuotaLock,
+  REMOTE_MCP_QUOTA_LOCK_DOMAIN,
+} from '../system-assistant/pgReceipts.js'
 import {
   type RemoteMcpAuthType,
   type RemoteMcpCallResult,
@@ -43,6 +48,7 @@ export interface RemoteMcpQueryPool {
     sql: string,
     params?: unknown[],
   ): Promise<{ rows: T[]; rowCount: number | null }>
+  connect?: () => Promise<PoolClient>
 }
 
 export interface RemoteMcpServerRow {
@@ -480,63 +486,100 @@ export class RemoteMcpService {
       input.queryParams,
     )
 
-    const countRes = await this.db.query<{ cnt: string | number }>(
-      'SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1',
-      [userId],
-    )
-    const count = Number(countRes.rows[0]?.cnt ?? 0)
-    if (count >= MAX_SERVERS_PER_USER) {
-      throw new RemoteMcpError(
-        'LIMIT_EXCEEDED',
-        `Maximum of ${MAX_SERVERS_PER_USER} Remote MCP servers reached`,
+    const insertWithQuotaCheck = async (
+      runner: RemoteMcpQueryPool,
+    ): Promise<RemoteMcpServerRow> => {
+      const countRes = await runner.query<{ cnt: string | number }>(
+        'SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1',
+        [userId],
       )
+      const count = Number(countRes.rows[0]?.cnt ?? 0)
+      if (count >= MAX_SERVERS_PER_USER) {
+        throw new RemoteMcpError(
+          'LIMIT_EXCEEDED',
+          `Maximum of ${MAX_SERVERS_PER_USER} Remote MCP servers reached`,
+        )
+      }
+
+      const slug = normalizeRemoteMcpSlug(input.slug, name)
+      const serverId = randomUUID()
+      const enc = encryptCredentialsForRow(
+        creds,
+        userId,
+        serverId,
+        this.env,
+        canonicalRemoteMcpOrigin(url),
+      )
+      const enabled = input.enabled !== false
+
+      try {
+        const insertRes = await runner.query<RemoteMcpServerRow>(
+          `INSERT INTO user_remote_mcp_servers (
+             id, user_id, name, slug, url, transport, auth_type,
+             encrypted_credentials, credentials_nonce, credentials_aad_seed,
+             credential_header_keys, enabled
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+           RETURNING id, user_id, name, slug, url, transport, auth_type,
+                     encrypted_credentials, credentials_nonce, credentials_aad_seed,
+                     credential_header_keys, enabled, tools_snapshot_json,
+                     last_probed_at, last_probe_error, created_at, updated_at`,
+          [
+            serverId,
+            userId,
+            name,
+            slug,
+            url.toString(),
+            transport,
+            authType,
+            enc.encrypted,
+            enc.nonce,
+            enc.aadSeed,
+            JSON.stringify(enc.headerKeys),
+            enabled,
+          ],
+        )
+        return insertRes.rows[0]!
+      } catch (err) {
+        if ((err as { code?: string })?.code === '23505') {
+          throw new RemoteMcpError('CONFLICT', `A Remote MCP server with slug '${slug}' already exists`)
+        }
+        throw err
+      }
     }
 
-    const slug = normalizeRemoteMcpSlug(input.slug, name)
-    const serverId = randomUUID()
-    const enc = encryptCredentialsForRow(
-      creds,
-      userId,
-      serverId,
-      this.env,
-      canonicalRemoteMcpOrigin(url),
-    )
-    const enabled = input.enabled !== false
-
     let row: RemoteMcpServerRow
-    try {
-      const insertRes = await this.db.query<RemoteMcpServerRow>(
-        `INSERT INTO user_remote_mcp_servers (
-           id, user_id, name, slug, url, transport, auth_type,
-           encrypted_credentials, credentials_nonce, credentials_aad_seed,
-           credential_header_keys, enabled
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
-         RETURNING id, user_id, name, slug, url, transport, auth_type,
-                   encrypted_credentials, credentials_nonce, credentials_aad_seed,
-                   credential_header_keys, enabled, tools_snapshot_json,
-                   last_probed_at, last_probe_error, created_at, updated_at`,
-        [
-          serverId,
-          userId,
-          name,
-          slug,
-          url.toString(),
-          transport,
-          authType,
-          enc.encrypted,
-          enc.nonce,
-          enc.aadSeed,
-          JSON.stringify(enc.headerKeys),
-          enabled,
-        ],
-      )
-      row = insertRes.rows[0]!
-    } catch (err) {
-      if ((err as { code?: string })?.code === '23505') {
-        throw new RemoteMcpError('CONFLICT', `A Remote MCP server with slug '${slug}' already exists`)
+    const db = this.db
+    if (typeof db.connect === 'function') {
+      const client = await db.connect()
+      let discard = false
+      try {
+        await client.query('BEGIN')
+        await client.query("SET LOCAL lock_timeout = '5s'")
+        // Align with §3.5 lock order (Stage 2 users -> Stage 6 quotaLock -> Stage 7 INSERT):
+        // acquiring users(id) FOR KEY SHARE before the domain quota lock prevents AB-BA 40P01
+        // deadlocks against withPgActionReceipt (users FOR UPDATE -> quotaLock) when the
+        // INSERT FK check implicitly locks users(id) FOR KEY SHARE.
+        await client.query('SELECT id FROM users WHERE id = $1::bigint FOR KEY SHARE', [userId])
+        await acquireDomainQuotaLock(
+          client as unknown as QueryRunner,
+          REMOTE_MCP_QUOTA_LOCK_DOMAIN,
+          String(userId),
+        )
+        row = await insertWithQuotaCheck(client as unknown as RemoteMcpQueryPool)
+        await client.query('COMMIT')
+      } catch (err) {
+        try {
+          await client.query('ROLLBACK')
+        } catch {
+          discard = true
+        }
+        throw err
+      } finally {
+        client.release(discard)
       }
-      throw err
+    } else {
+      row = await insertWithQuotaCheck(db)
     }
 
     if (input.autoProbe) {

@@ -72,6 +72,7 @@ const SAFE_ERROR_TEMPLATES: Readonly<Record<string, { status: number; message: s
   EXPIRED: { status: 409, message: '该系统操作提案已过期，请重新发起。' },
   INVALID_PROOF: { status: 409, message: '确认凭证无效或已失效，请重新核验。' },
   RECONCILIATION_REQUIRED: { status: 409, message: '执行结果待核对，请勿重复执行。' },
+  LEGACY_TICKET_UNBOUND: { status: 409, message: '该旧提案缺少受理快照证明，请重新发起操作。' },
   UPSTREAM_V2_UNSUPPORTED: { status: 501, message: '当前服务端暂不支持该 V2 系统帮助能力。' },
   UNAVAILABLE: { status: 503, message: '系统操作暂不可用。' },
 })
@@ -186,7 +187,21 @@ export function makeInternalSystemActionsHandler(deps: {
               sendSafeError(res, 'CLIENT_UPGRADE_REQUIRED')
               return
             }
-            sendJson(res, 200, await deps.service.prepare(actor, input.operationId, input.args === undefined ? {} : input.args, input.idempotencyKey))
+            sendJson(
+              res,
+              200,
+              await deps.service.prepare(
+                actor,
+                input.operationId,
+                input.args === undefined ? {} : input.args,
+                input.idempotencyKey,
+                {
+                  admission: proof.admission ?? null,
+                  tenantOrgId: proof.admission?.orgScopeCap?.orgId ?? null,
+                  sourceScope: proof.admission?.source ?? 'legacy_v1',
+                },
+              ),
+            )
             return
           }
           case 'apply': {
@@ -201,7 +216,21 @@ export function makeInternalSystemActionsHandler(deps: {
               sendSafeError(res, 'CLIENT_UPGRADE_REQUIRED')
               return
             }
-            sendJson(res, 200, await deps.service.applyDirect(actor, input.operationId, input.args === undefined ? {} : input.args, input.idempotencyKey))
+            sendJson(
+              res,
+              200,
+              await deps.service.applyDirect(
+                actor,
+                input.operationId,
+                input.args === undefined ? {} : input.args,
+                input.idempotencyKey,
+                {
+                  admission: proof.admission ?? null,
+                  tenantOrgId: proof.admission?.orgScopeCap?.orgId ?? null,
+                  sourceScope: proof.admission?.source ?? 'legacy_v1',
+                },
+              ),
+            )
             return
           }
           case 'result':
