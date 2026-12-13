@@ -15,6 +15,7 @@ import { dispatchStudioRoute } from '../http.js'
 import { dispatchRequest } from '../orchestrator/advance.js'
 import { estimatePlan } from '../orchestrator/execute.js'
 import { parseStudioFlow } from '../orchestrator/flowStudio.js'
+import { flowCandidateFailure, pausesProvider, providerPauseMessage } from '../orchestrator/providerFailure.js'
 import { makeOrchestratorApi } from '../orchestrator/service.js'
 import type { BuiltinAdapterDeps } from '../providers/adapters/deps.js'
 import { flowImageAdapter, flowVideoAdapter } from '../providers/adapters/flow.js'
@@ -216,6 +217,30 @@ it('returns the actual clamped debit and bytes, and reuses the deterministic job
   assert.equal(replay.charged, false)
   assert.equal(replay.costCredits, await p.chargedFor(context.userId, context.execRequestId))
   assert.deepEqual(settlements, [id])
+})
+
+it('an online bridge with an inaccessible Flow editor is not a billable image or a model failure', async () => {
+  const { hub, settlements, online } = bridge()
+  const { session_id } = await online()
+  const image = registry(hub).get('flow-image')!
+  const code = 'FLOW_CLI_EXIT_31'
+  const failure = assert.rejects(
+    image.run(context, { op: 'image.generate', model: 'nano3', prompt: 'Blue sky' }),
+    { code, retryable: false },
+  )
+  const job = await hub.poll(session_id, 1000)
+  assert.ok(job)
+  await hub.result(job.job_id, session_id, { ok: false, job_nonce: job.job_nonce, error_code: code })
+  await failure
+  assert.deepEqual(settlements, [])
+  assert.equal(pausesProvider(code), true)
+  assert.match(providerPauseMessage(code), /编辑器.*登录.*暂停/)
+  assert.match(flowCandidateFailure(code), /编辑器.*原镜头未改动/)
+  assert.doesNotMatch(flowCandidateFailure(code), /暂停/)
+  assert.match(flowCandidateFailure('FLOW_CLI_EXIT_3'), /重新登录/)
+  assert.match(flowCandidateFailure('FLOW_CLI_EXIT_46'), /本人/)
+  assert.match(providerPauseMessage('FLOW_CLI_EXIT_23'), /避免重复提交/)
+  assert.equal(pausesProvider('FLOW_CLI_EXIT_17'), false)
 })
 
 it('exposes an offline bridge as retryable and a disallowed account as disabled', async () => {

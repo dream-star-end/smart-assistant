@@ -60,6 +60,31 @@ describe('decide (OCV5-591 A2-1a)', () => {
     }
   })
 
+  it('stops before paid failover when Flow needs attention and keeps Flow eligible on explicit continue', () => {
+    for (const n of [3, 8, 12, 14, 23, 31, 38, 39, 46]) {
+      const errorCode = `FLOW_CLI_EXIT_${n}`
+      for (const video of [false, true]) {
+        const failed = take({
+          id: 'failed',
+          ownerKind: video ? 'shot_video' : 'shot_frame',
+          provider: video ? 'flow-video' : 'flow-image',
+          status: 'failed',
+          blobSha: null,
+          errorCode,
+        })
+        const s = state({ takes: video ? [take({ provider: 'flow-image' }), failed] : [failed] })
+        assert.deepEqual(decide(s), [
+          { type: 'set_status', status: 'awaiting_user', reason: 'provider_failure', providerCode: errorCode },
+        ])
+        failed.providerFailureAcknowledged = true
+        const retry = decide(s).find((a) => a.type === 'dispatch')
+        assert.ok(retry && retry.type === 'dispatch')
+        assert.equal(retry.dispatch.ownerKind, failed.ownerKind)
+        assert.deepEqual(retry.dispatch.exclude, [])
+      }
+    }
+  })
+
   it('ignores acknowledged, superseded and out-of-window provider failures', () => {
     const failed = take({ id: 'bad', status: 'failed', blobSha: null, errorCode: 'IMAGE_DAILY_LIMIT' })
     const acknowledged = decide(state({ takes: [{ ...failed, providerFailureAcknowledged: true }] }))

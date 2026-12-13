@@ -28,7 +28,7 @@ import {
   buildPlanPrompt,
   parsePlan,
 } from './plan.js'
-import { pausesProvider, providerPauseMessage, waitsForProvider } from './providerFailure.js'
+import { flowCandidateFailure, pausesProvider, providerPauseMessage, waitsForProvider } from './providerFailure.js'
 import { type StudioQaDeps, qaGates } from './qa.js'
 import { failInterpret, runInterpret } from './runInterpret.js'
 import { failQa, runQa } from './runQa.js'
@@ -709,7 +709,7 @@ async function failGen(
       takeId: g.takeId,
       code: e.code,
       message: g.request.flow
-        ? `Google Flow 生成失败（${e.code}），原镜头未改动。`
+        ? flowCandidateFailure(e.code)
         : pausesProvider(e.code)
           ? providerPauseMessage(e.code)
           : isMuseSourceFailure(g.providerId, g.request.op, e.code)
