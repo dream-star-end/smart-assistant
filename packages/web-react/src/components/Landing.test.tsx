@@ -60,6 +60,7 @@ describe('从简 Landing 两屏核心架构（OCV5-1179）', () => {
     expect(demoSection).not.toBeNull()
     expect(within(demoSection!).getByText('clarvy · live deliverables')).toBeInTheDocument()
     expect(within(demoSection!).getByText('可交互真成品舞台 · 即点即试')).toBeInTheDocument()
+    expect(within(demoSection!).getByText('5 大 GitHub MIT 开源标杆实景样板')).toBeInTheDocument()
     expect(within(demoSection!).getByRole('link', { name: /浏览全部案例展厅/ })).toHaveAttribute(
       'href',
       '/?panel=help',
@@ -233,23 +234,23 @@ describe('从简 Landing 英雄区输入框与旗舰示例', () => {
     const examplesGroup = screen.getByLabelText('任务示例')
     const buttons = within(examplesGroup).getAllByRole('button')
     expect(buttons.map((b) => b.textContent)).toEqual([
-      '3D 交互网页',
-      '深度投研简报',
-      '数据诊断看板',
-      '高管汇报 PPT',
-      '工程重构交付',
+      'GPU 流体网页',
+      '研发协作台',
+      'SaaS 经营中台',
+      '实时知识图谱',
+      'WebGL 科幻游戏',
     ])
     expect(screen.queryByRole('button', { name: '做小游戏' })).toBeNull()
 
-    fireEvent.click(within(examplesGroup).getByRole('button', { name: '3D 交互网页' }))
+    fireEvent.click(within(examplesGroup).getByRole('button', { name: 'GPU 流体网页' }))
     const input = screen.getByLabelText('描述你想完成的任务') as HTMLTextAreaElement
     expect(input.value).toBe(
-      '做一个可拖拽旋转的 3D 外星星球网页，支持调节太阳角度看昼夜海岸线交替、切换地貌并一键生成新大陆。',
+      '打造一个实时 WebGL GPU 流体物理交互网页：划动屏幕激起霓虹流体，支持切换色盘、随机爆裂与参数面板，零外部依赖交付。',
     )
     expect(document.activeElement).toBe(input)
 
-    fireEvent.click(within(examplesGroup).getByRole('button', { name: '数据诊断看板' }))
-    expect(input.value).toContain('清洗这份多门店经营流水表')
+    fireEvent.click(within(examplesGroup).getByRole('button', { name: 'SaaS 经营中台' }))
+    expect(input.value).toContain('构建一个现代 SaaS 经营数据中台')
     expect(document.activeElement).toBe(input)
     expect(onStart).not.toHaveBeenCalled()
   })

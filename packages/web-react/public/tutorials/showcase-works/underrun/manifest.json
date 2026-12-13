@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "workId": "underrun",
+  "title": "WebGL 科幻射击 · UNDERRUN",
+  "kind": "mit-open-source-adaptation",
+  "upstream": {
+    "repo": "https://github.com/phoboslab/underrun",
+    "branch": "master",
+    "lockedCommitSha": "f933e29152d7fc1ca61d4b3eaa8b29551d7d7a62",
+    "author": "Dominic Szablewski (phoboslab.org)",
+    "music": "Andreas Lösch (no-fate.net)",
+    "license": "MIT"
+  },
+  "license": "MIT",
+  "authorship": "Adapted offline from MIT-licensed phoboslab/underrun with live WebGL attract camera, Chinese cyber HUD/terminal localization, and strict sandbox compatibility",
+  "rendering": "Browser-rendered WebGL real-time dynamic point lights cover (1440x900), not an AI illustration",
+  "fullConversationReplay": false,
+  "files": [
+    {
+      "path": "/tutorials/showcase-works/underrun/index.html",
+      "bytes": 20475,
+      "sha256": "12d6c854a0737a5b053b1f0810c015629ad6d545a4df4d476735b5238aab16f6"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/underrun.js",
+      "bytes": 66314,
+      "sha256": "7d789b50eb04a22e5de1b98d2f0e84dd30b7398bb95bceb62dbd960a7517c0a0"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/LICENSE",
+      "bytes": 1075,
+      "sha256": "69b7428a1ccbc5767a4973d606137efb027d28e9ebcb1508c0c9a9ded911d68e"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/m/q2.png",
+      "bytes": 2171,
+      "sha256": "e63f949abc2e67ff1dd301ca0241723491e6d42c2f6f2ad1f6054abf355928cc"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/m/l1.png",
+      "bytes": 319,
+      "sha256": "8aa31d9586c6d39da26b30b67b14ef7f3287640d44adaa8491e629677bf7e71f"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/m/l2.png",
+      "bytes": 344,
+      "sha256": "9f0aa92d53f557ae611d2d58ced07b667eefdf8b6c5b47602da0bfcbfdd74245"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/m/l3.png",
+      "bytes": 257,
+      "sha256": "ce5b32df022ab2b5b43fd3a44d5476c23ccb0566565818effc9ba846118d3d85"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/source.zip",
+      "bytes": 30179,
+      "sha256": "e5dd89c0f326580735ce9d1aebe0d9aa68f1d249dc61fb63320b4c3080c2f528"
+    },
+    {
+      "path": "/tutorials/showcase-works/underrun/cover.png",
+      "bytes": 274092,
+      "sha256": "336c110c664440c3a594b89fd0f0819f2b15b3ee1b46a8aa5b946bd99afa49e3"
+    }
+  ],
+  "sourceFiles": [
+    "index.html",
+    "underrun.js",
+    "m/q2.png",
+    "m/l1.png",
+    "m/l2.png",
+    "m/l3.png",
+    "LICENSE"
+  ],
+  "limitations": "Offline static bundle; audio synthesis starts upon user gesture to comply with browser autoplay policies."
+}

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, test } from 'vitest'
-import { DEMO_SCENARIOS } from './demoScripts'
+import { LEGACY_GAME_TRANSCRIPT_SCENARIO } from './demoScripts'
 import { GAME_DEMO_TURNS } from './gameDemoTranscript'
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -18,9 +18,10 @@ describe('game demo transcript fixture', () => {
   })
 
   test('场景只引用 fixture 构造六块有序 transcript，不保留摘要字段副本', () => {
-    const game = DEMO_SCENARIOS.find((scenario) => scenario.id === 'game')
-    expect(game?.presentation).toBe('transcript')
-    if (!game || game.presentation !== 'transcript')
+    const game = LEGACY_GAME_TRANSCRIPT_SCENARIO
+    expect(game.id).toBe('game')
+    expect(game.presentation).toBe('transcript')
+    if (game.presentation !== 'transcript')
       throw new Error('missing transcript game scenario')
 
     expect('prompt' in game).toBe(false)

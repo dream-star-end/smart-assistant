@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "workId": "markmap-studio",
+  "kind": "open-source-interactive-studio",
+  "authorship": "Built on MIT open-source markmap/markmap with Clarvy (从简) obsidian dark studio UI",
+  "rendering": "Browser-rendered cover, not an AI illustration",
+  "fullConversationReplay": false,
+  "license": "MIT",
+  "upstream": {
+    "repository": "https://github.com/markmap/markmap",
+    "license": "MIT",
+    "packages": {
+      "markmap-lib": "0.18.13",
+      "markmap-view": "0.18.13",
+      "markmap-common": "0.18.9",
+      "markmap-html-parser": "0.18.11",
+      "d3": "7.9.2",
+      "markdown-it": "14.1.0"
+    }
+  },
+  "files": [
+    {
+      "path": "/tutorials/showcase-works/markmap-studio/index.html",
+      "bytes": 44872,
+      "sha256": "3c00cce43d4382a82a5eeb040bebe715e51cf85fa0661fe8cad19475128c5c95"
+    },
+    {
+      "path": "/tutorials/showcase-works/markmap-studio/markmap-bundle.js",
+      "bytes": 411136,
+      "sha256": "991d9bbcec8df414f45ac71c60d2043a2b7862c9b2550f26c997aa91bdf0355f"
+    },
+    {
+      "path": "/tutorials/showcase-works/markmap-studio/LICENSE",
+      "bytes": 1140,
+      "sha256": "a6bd2cc45940c3f9fd33aa48c4eb04b3840067499546bb73cb31b25222a9e4de"
+    },
+    {
+      "path": "/tutorials/showcase-works/markmap-studio/NOTICES.txt",
+      "bytes": 3922,
+      "sha256": "782fdfcdae7fd0f323a48e9b0ab7e7c1341a8b5daeb0897fbd7c6e116b6a7a03"
+    },
+    {
+      "path": "/tutorials/showcase-works/markmap-studio/source.zip",
+      "bytes": 156900,
+      "sha256": "931b34d83f8bcc0c8819d4592247666f0095bce0a90f58edb4ee592f77f6ee5b"
+    },
+    {
+      "path": "/tutorials/showcase-works/markmap-studio/cover.png",
+      "bytes": 585295,
+      "sha256": "f8fff4c79ab6166624f967deaa52eaecf3f59075952fd4ff00f8ce2c72a32d2d"
+    }
+  ],
+  "sourceFiles": [
+    "index.html",
+    "markmap-bundle.js",
+    "LICENSE",
+    "NOTICES.txt"
+  ],
+  "limitations": "Offline-bundled Markmap without remote CDN plugins (KaTeX/Highlight.js CDN loading disabled for strict zero-network sandbox compliance)."
+}

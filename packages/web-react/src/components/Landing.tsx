@@ -4,17 +4,17 @@ import {
   ArrowUp,
   ArrowUpRight,
   Building2,
-  ChartColumn,
   Check,
-  CodeXml,
-  Globe,
+  Gamepad2,
   Layers3,
+  LayoutDashboard,
   Menu,
-  Presentation,
+  Network,
   ReceiptText,
   ShieldCheck,
   Sparkles,
   Users,
+  Waves,
   X,
 } from 'lucide-react'
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
@@ -70,33 +70,34 @@ function Logo({ compact = false }: { compact?: boolean }) {
 /** 英雄区输入框下的旗舰示例:点一下只把整句填进输入框并聚焦,不直接提交 —— 用户还能改成自己的版本。 */
 const HERO_EXAMPLES = [
   {
+    icon: Waves,
+    label: 'GPU 流体网页',
+    prompt:
+      '打造一个实时 WebGL GPU 流体物理交互网页：划动屏幕激起霓虹流体，支持切换色盘、随机爆裂与参数面板，零外部依赖交付。',
+  },
+  {
     icon: Layers3,
-    label: '3D 交互网页',
+    label: '研发协作台',
     prompt:
-      '做一个可拖拽旋转的 3D 外星星球网页，支持调节太阳角度看昼夜海岸线交替、切换地貌并一键生成新大陆。',
+      '参考 Linear 风格打造一个高信噪比研发协作工作台：支持看板跨列拖拽、列表视图切换、多维筛选与右侧议题详情抽屉。',
   },
   {
-    icon: Globe,
-    label: '深度投研简报',
+    icon: LayoutDashboard,
+    label: 'SaaS 经营中台',
     prompt:
-      '联网调研 AI 编程赛道过去 30 天格局与定价变化，交叉核验一手信源，产出一份带引用链接的决策简报。',
+      '构建一个现代 SaaS 经营数据中台：含核心营收 KPI、趋势图表、客户订单检索分页、详情抽屉、明暗主题与快捷指令。',
   },
   {
-    icon: ChartColumn,
-    label: '数据诊断看板',
+    icon: Network,
+    label: '实时知识图谱',
     prompt:
-      '清洗这份多门店经营流水表，定位利润下滑的异常门店与根因，生成可按维度筛选的交互式诊断看板。',
+      '做一个实时 Markdown 知识图谱工作台：左侧编写大纲或切换模板，右侧即时生成可缩放折叠导图并支持一键导出 SVG。',
   },
   {
-    icon: Presentation,
-    label: '高管汇报 PPT',
-    prompt: '把季度业务数据提炼为 10 页经营复盘 PPT，自动现算图表、统一版式并完成逐页排版自检。',
-  },
-  {
-    icon: CodeXml,
-    label: '工程重构交付',
+    icon: Gamepad2,
+    label: 'WebGL 科幻游戏',
     prompt:
-      '接入我的代码仓库，把同步导出重构为异步任务队列并补齐进度接口，跑通全部测试后提交推送。',
+      '从零开发一个带实时动态光影与程序化合成音效的 WebGL 科幻射击游戏：支持键鼠与触控操作，完成实测并交付源码。',
   },
 ] as const
 
@@ -471,6 +472,10 @@ export function Landing(props: {
                   <span className="size-1.5 rounded-full bg-accent" aria-hidden />
                   可交互真成品舞台 · 即点即试
                 </span>
+                <span aria-hidden className="hidden text-border-strong sm:inline">
+                  ·
+                </span>
+                <span className="text-faint">5 大 GitHub MIT 开源标杆实景样板</span>
                 <span aria-hidden className="hidden text-border-strong sm:inline">
                   ·
                 </span>

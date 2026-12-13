@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Sparkles, Timer } from 'lucide-react'
+import { ArrowRight, Check, ExternalLink, Sparkles, Timer } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from '../../lib/utils'
 import { Markdown } from '../Markdown'
@@ -62,6 +62,26 @@ function InteractiveRail({ scenario }: { scenario: InteractiveScenario }) {
           <span className="font-semibold text-muted">真实边界：</span>
           {scenario.boundaryNote}
         </div>
+        {scenario.sourceRepo && (
+          <div className="flex flex-wrap items-center gap-1.5 pl-0.5 text-caption text-faint">
+            <span className="font-semibold text-muted">开源社区标杆：</span>
+            {scenario.sourceUrl ? (
+              <a
+                href={scenario.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-accent underline-offset-2 outline-none transition-opacity hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                {scenario.sourceRepo} ({scenario.license ?? 'MIT'})
+                <ExternalLink size={11} className="shrink-0" aria-hidden="true" />
+              </a>
+            ) : (
+              <span>
+                {scenario.sourceRepo} ({scenario.license ?? 'MIT'})
+              </span>
+            )}
+          </div>
+        )}
         {scenario.runMeta && (
           <div className="flex items-center gap-1.5 pl-0.5 text-caption text-faint">
             <Timer size={12} className="shrink-0 text-accent" aria-hidden="true" />
@@ -188,8 +208,8 @@ function TranscriptRail({ scenario }: { scenario: TranscriptScenario }) {
 
 /**
  * 落地页第二屏可交互真成品工作台：
- * 顶部 5 大代表作切换栏 + 左 35% 精简协同执行轨 + 右 65% 即点即玩真成品舞台。
- * 默认展示首屏王牌 `planet`（3D 交互星球），无自动轮播切走，保证用户在舞台内旋转星球或筛选数据时不受干扰。
+ * 顶部 5 大代表作切换栏 + 左 35% 精简协同执行轨 + 右 65% 即点即试真成品舞台。
+ * 默认展示首屏王牌 `fluid-sim`（GPU 流体物理），无自动轮播切走，保证用户在舞台内交互体验时不受干扰。
  */
 export function DemoShowcase({
   onTry,

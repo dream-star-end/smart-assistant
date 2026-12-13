@@ -56,12 +56,12 @@ function IframeStage({ artifact }: { artifact: IframeArtifact }) {
         </div>
       </div>
 
-      {/* 沉浸式无边框交互画布：桌面/平板端以 ~1010×800 黄金虚拟视口等比内嵌，使 3D 星球控制舱、三体引力参数栏与数据看板首屏完整同屏可点，无需滚轮翻找；窄屏保持 1:1 原生触控尺寸 */}
+      {/* 沉浸式无边框交互画布：默认沿用 SHOWCASE_IFRAME_SANDBOX，支持场景按需传入自定义 sandbox（仍严禁 allow-same-origin 或 allow-top-navigation） */}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-code">
         <iframe
           title={artifact.title}
           src={artifact.src}
-          sandbox={SHOWCASE_IFRAME_SANDBOX}
+          sandbox={artifact.sandbox ?? SHOWCASE_IFRAME_SANDBOX}
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
           className="h-full w-full border-0 bg-code sm:h-[138.889%] sm:w-[138.889%] sm:origin-top-left sm:scale-[0.72]"
