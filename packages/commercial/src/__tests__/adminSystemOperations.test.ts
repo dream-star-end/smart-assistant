@@ -168,6 +168,15 @@ function makeFakeDb() {
     }
 
     // Real-time users auth checks
+    if (sql.includes('SELECT id::text AS id, role, status, deleted_at FROM users WHERE id = ANY($1::bigint[])')) {
+      const ids = Array.isArray(params[0]) ? params[0].map(String) : []
+      const rows = ids
+        .map(id => state.users.get(id))
+        .filter((u): u is NonNullable<typeof u> => Boolean(u))
+        .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0))
+        .map(u => ({ id: u.id, role: u.role, status: u.status, deleted_at: u.deleted_at }))
+      return { rows, rowCount: rows.length }
+    }
     if (sql.includes("FROM users WHERE id = $1::bigint AND role = 'admin'") || sql.includes("FROM users WHERE id=$1::bigint AND role='admin'")) {
       const u = state.users.get(String(params[0]))
       const ok = u && u.role === 'admin' && u.status === 'active' && u.deleted_at === null
