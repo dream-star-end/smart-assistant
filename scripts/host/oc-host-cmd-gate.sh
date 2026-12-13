@@ -86,7 +86,15 @@ _GATE_PARENT_PID=$PPID
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 _log_syslog() {
   if [[ -S /dev/log ]] && command -v logger >/dev/null 2>&1; then
-    logger -t oc-host-cmd-gate -- "$*" </dev/null >/dev/null 2>&1 || true
+    # Fixtures may share /dev/log even with private PIDs, slots and SQLite.
+    # Mark provenance from the gate itself, never the caller's command.
+    local origin=alternate
+    if [[ "${BASH_SOURCE[0]}" == /usr/local/bin/oc-host-cmd-gate &&
+          "${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}" == /run/oc-host-cmd/slots &&
+          -z "${OC_HOST_DEPLOY_LOCK_PATH:-}${OC_HOST_LEASE_DB_PATH:-}" ]]; then
+      origin=installed
+    fi
+    logger -t oc-host-cmd-gate -- "$* reservation_v1=$origin" </dev/null >/dev/null 2>&1 || true
   fi
 }
 
@@ -1535,6 +1543,9 @@ mkdir -p "$SLOTS_DIR"
 chmod 0700 "$SLOTS_DIR"
 
 _JOB_ID="g-${_GATE_PID}-${RANDOM}"
+_QUEUE_FILE="" _QUEUE_FD=""
+DEPLOY_LOCK_PATH="${OC_HOST_DEPLOY_LOCK_PATH:-/run/openclaude-v5-selfhost/deploy.lock}"
+LEASE_DB_PATH="${OC_HOST_LEASE_DB_PATH:-/var/lib/openclaude-v5-selfhost/lease.db}"
 _DONE_FILE="${SLOTS_DIR}/.done-${_JOB_ID}"
 _READY_FILE="${SLOTS_DIR}/.ready-${_JOB_ID}"
 _ACQUIRED_SLOT=""
@@ -1709,11 +1720,18 @@ _child_or_pg_alive() {
   return 1
 }
 
+_queue_leave() {
+  [[ -z "$_QUEUE_FILE" ]] || rm -f -- "$_QUEUE_FILE"
+  _QUEUE_FILE=""
+  if [[ -n "$_QUEUE_FD" ]]; then exec {_QUEUE_FD}>&-; _QUEUE_FD=""; fi
+}
+
 _cleanup() {
   if (( _CLEANED_UP )); then
     return 0
   fi
   _CLEANED_UP=1
+  _queue_leave
 
   # Mark controlled cleanup so watchdog does not treat normal/handled exit as SIGKILL
   ( umask 077 && : > "$_DONE_FILE" ) 2>/dev/null || true
@@ -1964,6 +1982,89 @@ _refresh_budget() {
   fi
 }
 
+# OCV5-1269: per-pool FIFO. FD 8 serializes ticket assignment and selection,
+# NOT waiting. A waiter owns only its ticket flock between attempts. A killed
+# waiter is collected by the next entrant, without PID/time/TTL guesses.
+_queue_turn() {
+  local prefix="$SLOTS_DIR/$_POOL.wait." file suffix first="" seq=0 rc
+  local LC_ALL=C
+  for file in "$prefix"*; do
+    [[ -f "$file" ]] || continue
+    suffix="${file#"$prefix"}"
+    [[ "$suffix" =~ ^([0-9]{16})-g-[0-9]+-[0-9]+$ ]] || continue
+    seq=$((10#${BASH_REMATCH[1]}))
+    # Once the live head is known a newcomer needs only the highest sequence,
+    # not another flock subprocess for every waiter in a busy pool.
+    [[ -z "$first" ]] || continue
+    if [[ "$file" != "$_QUEUE_FILE" ]]; then
+      rc=0
+      flock -n -E 75 "$file" true 2>/dev/null || rc=$?
+      if (( rc == 0 )); then
+        rm -f -- "$file" || return 1
+        continue
+      fi
+      (( rc == 75 )) || return 1
+    fi
+    [[ -n "$first" ]] || first="$file"
+    if [[ -n "$_QUEUE_FILE" ]]; then break; fi
+  done
+  if [[ -z "$_QUEUE_FILE" ]]; then
+    printf -v _QUEUE_FILE '%s%016d-%s' "$prefix" "$((seq+1))" "$_JOB_ID"
+    exec {_QUEUE_FD}>>"$_QUEUE_FILE" || { _QUEUE_FILE=""; return 1; }
+    flock -n "$_QUEUE_FD" || { _queue_leave; return 1; }
+  fi
+  if [[ -n "$first" && "$first" != "$_QUEUE_FILE" ]]; then
+    _wait_reason=fifo
+    return 1
+  fi
+}
+
+# Only the host environment provides paths. Never inspect the opaque user's
+# command for overrides. The ledger covers split prepare when deploy.lock is
+# open. The short shared lock also fences the worker's planned transaction.
+_release_snapshot() {
+  local db="$1" state
+  state="$(sqlite3 -batch -bail -readonly -init /dev/null -cmd '.timeout 40' "$db" "
+    SELECT CASE
+      WHEN EXISTS (SELECT 1 FROM train WHERE resource='deploy:selfhost'
+                   AND status NOT IN ('committed','failed')) THEN 'train'
+      WHEN EXISTS (SELECT 1 FROM lease WHERE resource='deploy:selfhost'
+                   AND status='granted') THEN 'grant'
+      ELSE 'idle' END;" </dev/null 2>/dev/null)" || return 2
+  case "$state" in
+    idle) return 0 ;;
+    train) return 76 ;;
+    grant) return 77 ;;
+    *) return 2 ;;
+  esac
+}
+
+_release_probe() (
+  local lock="$DEPLOY_LOCK_PATH" db="$LEASE_DB_PATH" rc=0
+  [[ -f "$lock" && ! -L "$lock" && -f "$db" && ! -L "$db" ]] || return 2
+  # A busy train should never have to compete with waiters for its flip
+  # lock. Fast negative read first; ONLY the second read can admit work.
+  _release_snapshot "$db" || return $?
+  exec 6<"$lock" || return 2
+  flock -s -n -E 75 6 || rc=$?
+  (( rc == 0 )) || return "$rc"
+  [[ "$lock" -ef "/proc/self/fd/6" ]] || return 2
+  _release_snapshot "$db"
+)
+
+_release_allows_work() {
+  local rc=0
+  _release_probe 2>/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    75) _wait_reason=deploy_lock ;;
+    76) _wait_reason=train_active ;;
+    77) _wait_reason=drive_granted ;;
+    *) _wait_reason=release_unknown ;;
+  esac
+  return 1
+}
+
 # Serialize only selection. Count leases across ALL physical slots, including
 # high-numbered live or detached holders after a budget reduction. Never revoke
 # running work. FD 8 must be released before sleeping or starting the child.
@@ -1998,22 +2099,31 @@ _try_slot() {
     _wait_reason=low_memory
     return 1
   fi
+  if ! _release_allows_work; then
+    exec 9>&-
+    return 1
+  fi
   [[ ! -e "$meta" ]] || rm -f "$meta"
   _FD9_OPEN=1
   _ACQUIRED_SLOT=$candidate
   return 0
 }
 
-_budget=0 _mem_full=0 _io_full=0 _swap_hot=0
+_budget=0 _mem_full=0 _io_full=0 _swap_hot=0 _reported_reservation=0
 while true; do
   _wait_reason=slot_busy
   exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
-  if flock -n 8 && _try_slot; then
+  if flock -n 8 && _queue_turn && _try_slot; then
+    _queue_leave
     exec 8>&-
     break
   fi
   exec 8>&-
 
+  if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|release_unknown)$ ]]; then
+    _reported_reservation=1
+    _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+  fi
   _now="$(_now_ms)"
   if (( _now >= _deadline_ms )); then
     _waited_sec=$(( (_now - _start_ms) / 1000 ))
@@ -2027,7 +2137,11 @@ while true; do
       printf '  Active slot holders:\n'
     } >&2
     _dump_active_holders
-    printf '  Hint: retry after active %s tasks finish.\n' "$_POOL" >&2
+    case "$_wait_reason" in
+      train_active|drive_granted|deploy_lock|release_unknown)
+        printf '  Not started: selfhost release reservation or unknown state; check lease status.\n' >&2 ;;
+      *) printf '  Hint: retry after active %s tasks finish.\n' "$_POOL" >&2 ;;
+    esac
     exit 75
   fi
 
