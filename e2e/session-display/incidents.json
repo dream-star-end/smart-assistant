@@ -11076,6 +11076,30 @@
           "assertion": "OCV5-1250: SSE settlement releases the drain gate despite a trailing interrupt reply"
         }
       ]
+    },
+    {
+      "id": "INC-20261213-REMOTE-HANDOVER-RETRY",
+      "occurredAt": "2026-12-13",
+      "severity": "P1",
+      "symptom": "切槽后蜂群成员已完成上轮，申请下一轮车道时遇到 REMOTE_POOL_DRAINING_RETRY_LATER，直接报 worker-error。旧槽空闲释放可能超过 3 秒。单独延长交接等待，仅在共享入口明确收到派发前排空拒接时重新选槽，不重放已派发轮次、断连或结果不明的请求。",
+      "rootFixCommit": "9324ec00",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/remoteRelayHandover.test.ts",
+          "assertion": "OCV5-1254: active socket flip and slow idle release admit the same swarm lane exactly once"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/internalDelegateRemoteLane.test.ts",
+          "assertion": "OCV5-1254: one dispatch and one signature per swarm or delegate request across relay drain"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1254: active socket flip and slow idle release admit the same swarm lane exactly once"
+        }
+      ]
     }
   ]
 }

@@ -836,7 +836,6 @@ export async function startRemoteRelayDaemon(): Promise<void> {
     ? createRemoteRelayPeerClient({
         socketPath: peerSocketPath,
         secret,
-        timeoutMs: 3_000,
       })
     : undefined
 

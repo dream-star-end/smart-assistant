@@ -4,9 +4,9 @@
  * Architecture guardrail: L2 `remote-relay-client` (`authorities: ["net"]`).
  * - Must NOT read `process.env` directly (all configuration passed via options).
  * - Must NOT call `node:crypto` primitives directly.
- * - Retries ONLY connect-level `ENOENT`/`ECONNREFUSED` BEFORE the socket connects
- *   (handling atomic blue-green `remote-relay-active.sock` symlink flip); NEVER retries
- *   after a request has been transmitted over a connected socket.
+ * - Transport retries ONLY pre-connect ENOENT/ECONNREFUSED. Only a definitive
+ *   pre-admission refusal can start a new lane selection; never replay an
+ *   ambiguous request, a release, or a dispatched turn.
  */
 import { request as httpRequest } from 'node:http'
 import { sleep as kernelSleep } from '@openclaude/kernel'
@@ -42,6 +42,13 @@ export {
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 const DEFAULT_HEALTH_TIMEOUT_MS = 2_000
 const DEFAULT_PEER_TIMEOUT_MS = 3_000
+// Idle handover waits for remote stop proof, settlement and local teardown.
+// Keep ordinary single-hop peer forwarding on its shorter deadline.
+const DEFAULT_HANDOVER_TIMEOUT_MS = 7_000
+const ADMISSION_BACKOFF_MS = [200, 500, 1_000, 1_800, 2_400] as const
+// Leave room for placement and signing inside the delegate's 25s HTTP window.
+const LAST_ADMISSION_START_MS = 8_000
+const RETRIED_ADMISSION_TIMEOUT_MS = 20_000
 const MAX_RESPONSE_BYTES = 256 * 1024
 const CONNECT_RETRY_DELAYS_MS: readonly number[] = [50, 150]
 const RETRYABLE_CONNECT_ERRNOS: ReadonlySet<string> = new Set(['ENOENT', 'ECONNREFUSED'])
@@ -324,6 +331,32 @@ function buildEnsureLanePayload(request: RemoteLaneRequest): Record<string, unkn
   }
 }
 
+function isDrainRefusal(res: RawUnixHttpResponse): boolean {
+  const body = res.body as { ok?: unknown; result?: unknown; error?: { code?: unknown } } | null
+  return res.statusCode === 503 && body?.ok === false && body.result === undefined &&
+    body.error?.code === 'REMOTE_POOL_DRAINING_RETRY_LATER'
+}
+
+// This is above the transport: each refusal completes a distinct, unadmitted
+// ensure. Resolve active.sock again; never infer refusal from a timeout/message.
+async function requestAdmission(
+  send: (timeoutMs: number) => Promise<RawUnixHttpResponse>,
+  timeoutMs: number,
+): Promise<RawUnixHttpResponse> {
+  const start = performance.now()
+  const deadline = start + Math.min(timeoutMs, RETRIED_ADMISSION_TIMEOUT_MS)
+  const lastStart = Math.min(start + LAST_ADMISSION_START_MS, deadline - 50)
+  let res = await send(timeoutMs)
+  for (const delay of ADMISSION_BACKOFF_MS) {
+    if (!isDrainRefusal(res) || performance.now() + delay >= lastStart) break
+    await sleep(delay)
+    const now = performance.now()
+    if (now >= lastStart) break
+    res = await send(deadline - now)
+  }
+  return res
+}
+
 export function createRemoteRelayClient(
   options: RemoteRelayClientOptions,
 ): ExternalRemoteLaneRuntimePort {
@@ -340,21 +373,27 @@ export function createRemoteRelayClient(
   }
 
   async function callRpc<T>(path: string, body: Record<string, unknown>): Promise<T> {
-    const res = await sendUnixHttpWithConnectRetry({
+    const send = (timeoutMs: number) => sendUnixHttpWithConnectRetry({
       socketPath,
       secret,
       method: 'POST',
       path,
       body,
-      timeoutMs: requestTimeoutMs,
+      timeoutMs,
       retryOnConnect: true,
     })
+    const admission = path === REMOTE_RELAY_PATHS.ensureLane
+    const res = admission ? await requestAdmission(send, requestTimeoutMs) : await send(requestTimeoutMs)
     const obj =
       res.body && typeof res.body === 'object' && !Array.isArray(res.body)
         ? (res.body as Record<string, unknown>)
         : undefined
     if (res.statusCode < 200 || res.statusCode >= 300 || obj?.ok !== true) {
-      throw deserializeRpcError(res.body ?? { code: `REMOTE_RELAY_HTTP_${res.statusCode}` })
+      const error = deserializeRpcError(res.body ?? { code: `REMOTE_RELAY_HTTP_${res.statusCode}` })
+      // WS has a legacy in-process retry. Do not multiply the budget or let
+      // its message-based compatibility path replay an ambiguous response.
+      if (admission) Object.assign(error, { relayAdmissionHandled: true })
+      throw error
     }
     return obj.result as T
   }
@@ -492,6 +531,7 @@ export function createRemoteRelayPeerClient(
   const socketPath = options.socketPath.trim()
   const secret = options.secret
   const timeoutMs = Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_PEER_TIMEOUT_MS))
+  const handoverTimeoutMs = Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_HANDOVER_TIMEOUT_MS))
   const hopHeaders = Object.freeze({ [REMOTE_RELAY_HOP_HEADER]: '1' })
 
   return {
@@ -533,7 +573,7 @@ export function createRemoteRelayPeerClient(
           method: 'POST',
           path: REMOTE_RELAY_PATHS.releaseSessionIfIdle,
           body: { sessionKey, ...(opts ? { opts } : {}) },
-          timeoutMs,
+          timeoutMs: handoverTimeoutMs,
           retryOnConnect: false,
           extraHeaders: hopHeaders,
         })
