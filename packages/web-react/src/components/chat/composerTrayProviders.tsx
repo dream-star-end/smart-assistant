@@ -2,7 +2,7 @@ import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { Loader2 } from "lucide-react";
 import type { AdvisorModelOption, CollabMode } from "../../lib/collaborationConfig";
 import { CrewAvatar, CrewStack } from "./ClarvyCrew";
-import { liveCrew, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { liveCrew } from "./clarvyCrewIdentity";
 import { SolarIcon } from "../ui/SolarIcons";
 import {
   COMPOSER_TRAY_PRIORITY,
@@ -57,6 +57,22 @@ export function resolveAdvisorModelLabel(
   return matched?.label.trim() || trimmed;
 }
 
+// 折叠时用模式图标与其他功能并列，独立行才展示小队头像。
+function buildIdleSwarmTrayItem(onDismiss?: () => void): ComposerTrayItem {
+  const detail = "多成员并行协作";
+  return {
+    id: "swarm-mode",
+    priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+    tone: "accent",
+    icon: <SolarIcon name="swarm" size={14} />,
+    summary: { leading: <CrewAvatar kind="captain" size="mini" />, detail },
+    label: "蜂群模式",
+    detail,
+    onDismiss,
+    dismissLabel: "关闭蜂群模式",
+  };
+}
+
 function buildRunningSwarmTrayItem(
   swarm: SwarmSnapshot,
   onOpenSwarmBoard?: () => void,
@@ -64,7 +80,6 @@ function buildRunningSwarmTrayItem(
   const isRoundtable = swarm.boardMode === "roundtable";
   const crew = isRoundtable ? null : liveCrew(swarm.members);
   const liveMembers = crew?.live.length ?? swarm.members.filter((member) => member.status !== "killed").length;
-  const first = crew?.faces[0];
   const title = swarm.title?.trim();
   const detail = isRoundtable
     ? liveMembers > 0
@@ -77,11 +92,10 @@ function buildRunningSwarmTrayItem(
     id: isRoundtable ? "collab-mode" : "swarm-mode",
     priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE + 10,
     tone: "accent",
-    icon: isRoundtable ? <SolarIcon name="team" size={14} />
-      : <CrewAvatar kind={first ? resolveStudioRoleMeta(first).desk : "captain"} size="mini" />,
-    summary: crew && first ? {
-      leading: <CrewStack members={crew.faces} />,
-      detail: crew.detail,
+    icon: <SolarIcon name={isRoundtable ? "team" : "swarm"} size={14} />,
+    summary: crew ? {
+      leading: crew.faces.length ? <CrewStack members={crew.faces} /> : <CrewAvatar kind="captain" size="mini" />,
+      detail: crew.faces.length ? crew.detail : detail,
     } : undefined,
     label: isRoundtable ? "圆桌讨论中" : "蜂群协作中",
     detail,
@@ -108,16 +122,7 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
     return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
   }
 
-  return {
-    id: "swarm-mode",
-    priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
-    tone: "accent",
-    icon: <CrewAvatar kind="captain" size="mini" />,
-    label: "蜂群模式",
-    detail: "多成员并行协作",
-    onDismiss: input.onExitSwarmMode,
-    dismissLabel: "关闭蜂群模式",
-  };
+  return buildIdleSwarmTrayItem(input.onExitSwarmMode);
 }
 
 /**
@@ -140,16 +145,7 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
     }
     if (input.swarmSupported === false) return null;
-    return {
-      id: "swarm-mode",
-      priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
-      tone: "accent",
-      icon: <CrewAvatar kind="captain" size="mini" />,
-      label: "蜂群模式",
-      detail: "多成员并行协作",
-      onDismiss: input.onExitCollabMode ?? input.onExitSwarmMode,
-      dismissLabel: "关闭蜂群模式",
-    };
+    return buildIdleSwarmTrayItem(input.onExitCollabMode ?? input.onExitSwarmMode);
   }
 
   if (input.collabMode === "team") {

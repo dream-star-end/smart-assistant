@@ -356,6 +356,22 @@ describe("buildContextCareTrayItem", () => {
 describe("OCV5-1086 composerTrayProviders Solar icons", () => {
   afterEach(cleanup);
 
+  test("折叠托盘用蜂群模式图标，展开恢复领航或当前执行成员", () => {
+    const extra = { id: "repo", label: "仓库", priority: 1, icon: <svg /> };
+    for (const latestSwarm of [null, makeSwarmSnapshot({ members: [makeMember("author-fe", "working")] })]) {
+      const item = buildCollabTrayItem({ collabMode: "swarm", swarmSupported: true, latestSwarm });
+      if (!item) throw new Error("缺少蜂群托盘");
+      const view = render(<ComposerTrayBar items={[item, extra]} />);
+      const stack = view.getByTestId("composer-tray-icon-stack");
+      expect(stack.querySelector('svg.oc-solar-swarm[data-solar-icon="swarm"]')).toBeTruthy();
+      expect(stack.querySelector("[data-crew]")).toBeNull();
+      fireEvent.click(view.getByTestId("composer-tray-overflow-toggle"));
+      expect(view.getByTestId("composer-tray-item-swarm-mode").querySelector("[data-crew]")?.getAttribute("data-crew"))
+        .toBe(latestSwarm ? "developer" : "captain");
+      view.unmount();
+    }
+  });
+
   test("renders SolarIcon for swarm, team, and advisor trays", () => {
     const swarmItem = buildCollabTrayItem({ demo: false, collabMode: "swarm", swarmSupported: true });
     const teamItem = buildCollabTrayItem({ demo: false, collabMode: "team" });

@@ -186,7 +186,7 @@ export const TeamPanel = memo(
     const collapsed = userCollapsed ?? (allDone && !everActive);
 
     return (
-      <div className="@container oc-surface-card overflow-hidden rounded-2xl animate-in" data-testid="team-panel">
+      <div className="@container oc-surface-card overflow-hidden rounded-2xl animate-in" data-testid="team-panel" role="group" aria-label="从简小队">
         <button
           type="button"
           aria-expanded={!collapsed}
@@ -194,10 +194,7 @@ export const TeamPanel = memo(
           className="flex min-h-11 w-full flex-wrap items-center gap-x-2.5 gap-y-1 bg-warning/[0.035] px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70"
         >
           <CrewStack members={portraits} resting={allDone} />
-          <span className="flex min-w-0 flex-1 basis-32 items-center gap-2">
-            <span className="truncate text-body font-semibold text-fg">团队协作 · {total} 个专家</span>
-            <span className="hidden shrink-0 text-caption text-faint @[560px]:inline">从简小队</span>
-          </span>
+          <span className="min-w-0 flex-1 basis-32 truncate text-body font-semibold text-fg">团队协作 · {total} 个专家</span>
           <span className="ml-auto flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1 text-caption tabular-nums @max-[440px]:max-w-full">
             {running > 0 && (
               <span className="flex items-center gap-1 font-medium text-accent">
