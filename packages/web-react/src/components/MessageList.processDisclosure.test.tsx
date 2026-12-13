@@ -3874,10 +3874,12 @@ describe("响应过程 · 叠光状态与步骤图标", () => {
     expect(svg).toHaveAttribute("aria-hidden", "true");
     expect(svg).toHaveAttribute("stroke", "none");
     expect(svg?.querySelector("image, use")).toBeNull();
-    const shapes = svg!.querySelectorAll("[fill^='url('], [fill^='var(']");
+    // jsdom 29 misses attribute prefixes ending in "(". Check the paint syntax on the DOM value.
+    const shapes = svg!.querySelectorAll("[fill]");
     expect(shapes.length).toBeGreaterThan(0);
     for (const shape of shapes) {
       const fill = shape.getAttribute("fill")!;
+      expect(fill).toMatch(/^(?:var\(--oc-prism-[a-z-]+\)|url\(#[^)]+\))$/);
       if (!fill.startsWith("url(")) continue;
       const id = fill.slice(5, -1);
       const gradient = svg!.querySelector(`linearGradient[id="${id}"]`);
