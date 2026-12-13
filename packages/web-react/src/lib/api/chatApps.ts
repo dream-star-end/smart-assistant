@@ -1,3 +1,4 @@
+import type { QqBindingStatus } from "../api";
 import type { AuthSession } from "../types";
 import { fetchAuthenticatedJson } from "./http";
 
@@ -11,11 +12,16 @@ export interface AppBinding {
   state: "connecting" | "online" | "retrying" | "failed" | "paused";
   group: boolean;
   notify: boolean;
+  qqReminders?: boolean;
   lastReply?: string;
   error?: string;
   code?: string;
   expires?: number;
 }
+export type ChatAppList = {
+  items: AppBinding[];
+  qqShared?: (QqBindingStatus & { push?: boolean }) | null;
+};
 export interface Step {
   status: "scan" | "wait" | "expired" | "pending" | "ok" | "cancelled";
   url?: string;
@@ -26,7 +32,7 @@ export interface Step {
 const endpoint = "/api/me/chat-apps";
 export const chatAppsApi = {
   list: (auth: AuthSession) =>
-    fetchAuthenticatedJson<{ items: AppBinding[] }>(auth, endpoint, { cache: "no-store" }),
+    fetchAuthenticatedJson<ChatAppList>(auth, endpoint, { cache: "no-store" }),
   change: (
     auth: AuthSession,
     platform: ChatPlatform,

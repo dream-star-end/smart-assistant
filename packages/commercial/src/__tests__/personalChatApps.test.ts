@@ -195,3 +195,69 @@ test('QR poll cannot cross users or outlive cancellation', async () => {
     hub.stop()
   }
 })
+
+test('QQ reminders: opt-in belongs to verified binding, deduplicates retries and stops on opt-out or pause', async () => {
+  let r: Row = { ...row, platform: 'qq', verified_at: new Date(), expires_at: null }
+  let sealed = { id: 'sample', secret: 'test-only', sender: 'owner', qqReminders: false }
+  let valid = true
+  const repo = {
+    list: async () => [r],
+    current: async () => valid && !r.paused,
+    persist: async (_r: Row, bot: typeof sealed) => {
+      sealed = bot
+      return r
+    },
+    mutate: async () => {
+      r = { ...r, paused: true }
+      return true
+    },
+  } as unknown as ChatStore
+  const sent: string[] = []
+  const hub = new ChatHub(
+    repo,
+    async () => '',
+    undefined,
+    {
+      qq: async (c: Channel) => {
+        c.state('online')
+        c.notify(async (text) => {
+          sent.push(text)
+        })
+        await new Promise<void>((done) => c.signal.addEventListener('abort', () => done()))
+      },
+    } as Record<Platform, Adapter>,
+    () => sealed,
+  )
+  const action = {
+    id: '',
+    secret: '',
+    model: '',
+    agent: '',
+    group: false,
+    revision: r.revision,
+    action: 'reminders',
+    enabled: true,
+  }
+  const push = (id: string) => hub.sendQqReminder('7', id, 'private')
+  await hub.start()
+  try {
+    assert.equal(await push('off'), false)
+    await assert.rejects(hub.change('8', 'qq', action))
+    await assert.rejects(hub.change('7', 'qq', { ...action, revision: 'other' }))
+    await hub.change('7', 'qq', action)
+    assert.equal(sealed.qqReminders, true)
+    assert.deepEqual(await Promise.all([push('a'), push('a')]), [true, true])
+    assert.deepEqual(sent, ['private'])
+    valid = false
+    assert.equal(await push('revoked'), false)
+    valid = true
+    await hub.change('7', 'qq', { ...action, enabled: false })
+    assert.equal(await push('b'), false)
+    await hub.change('7', 'qq', action)
+    await hub.change('7', 'qq', { ...action, action: 'pause' })
+    assert.equal(await push('c'), false)
+    assert.equal(sent.length, 1)
+  } finally {
+    hub.stop()
+  }
+})

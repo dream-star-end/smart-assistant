@@ -17,6 +17,7 @@ export interface Bot {
   challenge?: string
   cursor?: string
   dmToken?: string
+  qqReminders?: boolean
 }
 export type State = 'connecting' | 'online' | 'retrying' | 'failed'
 export interface Incoming {

@@ -3,6 +3,9 @@
  * members, preview bridge, Codex/WeChat turns, Auto-Dream optimizer, QQ/WeChat
  * channels, UserChatBridge WS, and voice transcribe handler.
  */
+import { createPgIdentityRepo } from "../../auth/containerIdentity.js";
+import { getPool } from "../../db/index.js";
+import { makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import { personalChatApps } from "../personalChatApps.js";
 import { peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { createCommercialHandler } from "../../http/router.js";
@@ -191,6 +194,17 @@ export function createChannelsAndConnectorsModule(args: {
         wechatBrokerRef: ctx.wechatBrokerRef,
       });
       ctx.wechatBroker = wechatBroker;
+      if (chatApps) {
+        ctx.qqProactiveRef.current = makeQqProactiveReceiver({
+          pool: getPool(),
+          identityRepo: createPgIdentityRepo(),
+          personal: {
+            sharedEnabled: !!ctx.qqBotServiceRef.current,
+            send: chatApps.sendQqReminder.bind(chatApps),
+          },
+          onQueued: () => ctx.qqBotServiceRef.current?.kickOutbox(),
+        });
+      }
 
       const codexBinding: CodexBindingHandle | undefined = createCodexBindingHandle({
         env,

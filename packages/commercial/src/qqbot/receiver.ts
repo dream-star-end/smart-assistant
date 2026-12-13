@@ -177,6 +177,10 @@ export function makeQqOutboundReceiver(args: {
 }
 
 export function makeQqProactiveReceiver(args: {
+  personal?: {
+    sharedEnabled: boolean
+    send: (uid: string, outboundId: string, text: string) => Promise<boolean>
+  }
   pool: Pool
   identityRepo: ContainerIdentityRepo
   onQueued?: () => void
@@ -204,24 +208,29 @@ export function makeQqProactiveReceiver(args: {
       sendError(res, 400, 'INVALID_BODY', 'body schema rejected', requestId)
       return
     }
-    const prefs = await getPreferences(String(identity.userId))
-    if (prefs.prefs.qq_proactive_push === false) {
+    const uid = String(identity.userId)
+    // A configured shared binding keeps its original outbox and preference,
+    // even when the user also has a personal bot. Select exactly one destination.
+    const shared =
+      args.personal?.sharedEnabled === false ? null : await getQqBinding(args.pool, uid)
+    if (!shared) {
+      const sent = await args.personal?.send(uid, parsed.data.outboundId, parsed.data.text)
       sendJson(
         res,
         200,
-        { ok: true, outcome: 'pref_off' },
+        { ok: true, outcome: sent ? 'already_sent' : 'no_binding' },
         {
           [REQUEST_ID_HEADER]: requestId,
         },
       )
       return
     }
-    const binding = await getQqBinding(args.pool, String(identity.userId))
-    if (!binding) {
+    const prefs = await getPreferences(uid)
+    if (prefs.prefs.qq_proactive_push === false) {
       sendJson(
         res,
         200,
-        { ok: true, outcome: 'no_binding' },
+        { ok: true, outcome: 'pref_off' },
         {
           [REQUEST_ID_HEADER]: requestId,
         },

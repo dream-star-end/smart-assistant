@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import * as apiModule from "../lib/api";
 import { api } from "../lib/api";
 import { BRAND } from "../lib/brand";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
@@ -123,6 +124,16 @@ test("移动端默认进入原生全屏分组首页，可发现反馈分区并�
 
   fireEvent.click(screen.getByRole("button", { name: "返回设置" }));
   expect(screen.getByTestId("settings-mobile-home")).toBeVisible();
+});
+
+test("聊天应用启用时通用页不再请求或显示独立的 QQ 绑定卡", async () => {
+  vi.spyOn(apiModule, "getCachedPublicConfig").mockReturnValue({ ...DEFAULT_PUBLIC_CONFIG, featureChatApps: true });
+  vi.spyOn(api, "getPreferences").mockResolvedValue({ prefs: {} });
+  const legacy = vi.spyOn(api, "getQqBinding").mockResolvedValue({ available:true, bound:true });
+  render(<SettingsCenter {...base} initialSection="preferences" />);
+  expect(await screen.findByText("偏好页")).toBeInTheDocument();
+  expect(legacy).not.toHaveBeenCalled();
+  expect(screen.queryByText("QQ 对话与通知")).not.toBeInTheDocument();
 });
 
 test("移动端首页不预拉取偏好接口，钻入「通用」后才按需加载，且账户主卡可钻入账户页", async () => {

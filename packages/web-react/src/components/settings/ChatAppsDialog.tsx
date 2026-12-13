@@ -2,7 +2,16 @@ import { ArrowLeft, ArrowUpRight, Check, Copy, RefreshCw, ShieldCheck } from "lu
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import type { AuthSession } from "../../lib/types";
-import { chatAppsApi, type AppBinding, type ChatPlatform, type Step } from "../../lib/api/chatApps";
+import { api, type QqBindingStatus } from "../../lib/api";
+import { extractPrefs } from "../../lib/modelPreferences";
+import { QqBindingCard } from "./QqBindingCard";
+import {
+  chatAppsApi,
+  type AppBinding,
+  type ChatAppList,
+  type ChatPlatform,
+  type Step,
+} from "../../lib/api/chatApps";
 import { ApiError } from "../../lib/api/http";
 import { qrDataUrl } from "../../lib/qr";
 import { Button, Modal, Switch } from "../ui";
@@ -73,6 +82,8 @@ type Props = { auth: AuthSession; agents: Agent[]; model?: string; onClose: () =
 
 export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) {
   const [rows, setRows] = useState<AppBinding[]>();
+  const [shared, setShared] = useState<ChatAppList["qqShared"]>();
+  const [useShared, setUseShared] = useState(false);
   const [p, setP] = useState<ChatPlatform>();
   const [scan, setScan] = useState<Step>();
   const [busy, setBusy] = useState(false);
@@ -94,6 +105,29 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
     (n: number) => generation.current === n && auth.snapshot().epoch === epoch,
     [auth, epoch],
   );
+  const sharedBound = p === "qq" && !!shared?.bound;
+  const showShared = p === "qq" && !!shared && (shared.bound || (shared.available && useShared));
+  const canConnect = p && !row && !showShared;
+  const bindingChanged = useCallback(
+    (next: QqBindingStatus) => {
+      if (auth.snapshot().epoch !== epoch) return;
+      setShared(next);
+      setUseShared(false);
+      setRetry((x) => x + 1);
+    },
+    [auth, epoch],
+  );
+  async function patchShared(patch: Record<string, unknown>) {
+    const n = generation.current;
+    if (!current(n)) return;
+    const updated = extractPrefs(
+      await api.patchPreferences(auth, { qq_proactive_push: patch.qq_proactive_push === true }),
+    );
+    if (current(n)) {
+      setShared((prev) => (prev ? { ...prev, push: updated.qq_proactive_push !== false } : prev));
+      setRetry((x) => x + 1);
+    }
+  }
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
   useEffect(() => {
@@ -106,6 +140,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
         const list = await chatAppsApi.list(auth);
         if (stop || !current(n) || lock.current) return;
         setRows(list.items);
+        setShared(list.qqShared);
         const item = list.items.find((r) => r.platform === p);
         if (
           item &&
@@ -169,6 +204,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
     setError("");
     setNotice("");
     setManual(false);
+    setUseShared(false);
     setConfirm(false);
     setChoice(undefined);
     setGroup(undefined);
@@ -197,6 +233,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
       const list = await chatAppsApi.list(auth);
       if (!current(n)) return;
       setRows(list.items);
+      setShared(list.qqShared);
       if (action === "remove") {
         setP(undefined);
         setConfirm(false);
@@ -294,6 +331,8 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
                   {keys.map((k) => {
                     const a = apps[k],
                       binding = rows.find((r) => r.platform === k);
+                    const old = k === "qq" && shared?.bound;
+                    const manage = !!binding || old;
                     return (
                       <div key={k} className="flex items-center gap-3 px-3 py-3.5 sm:px-4">
                         <ChatAppLogo platform={k} />
@@ -313,6 +352,12 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
                                 </span>
                                 {binding.verified ? " · " + agentName(binding.agent) : ""}
                               </>
+                            ) : old ? (
+                              shared?.available ? (
+                                "已绑定 · 平台机器人"
+                              ) : (
+                                "平台机器人离线 · 已保留绑定"
+                              )
                             ) : (
                               a.intro
                             )}
@@ -320,11 +365,11 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
                         </div>
                         <Button
                           size="sm"
-                          aria-label={(binding ? "管理" : "连接") + a.name}
-                          variant={binding ? "secondary" : "primary"}
+                          aria-label={(manage ? "管理" : "连接") + a.name}
+                          variant={manage ? "secondary" : "primary"}
                           onClick={() => navigate(k)}
                         >
-                          {binding ? "管理" : "连接"}
+                          {manage ? "管理" : "连接"}
                         </Button>
                       </div>
                     );
@@ -338,12 +383,40 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
             </p>
           </>
         )}
-        {p && app && !row && !model && (
+        {p === "qq" && shared === null && (
+          <div
+            className="flex items-center justify-between gap-3 text-meta text-warning"
+            role="status"
+          >
+            暂时无法读取平台机器人绑定。
+            <Button size="sm" variant="ghost" onClick={() => setRetry((x) => x + 1)}>
+              重试
+            </Button>
+          </div>
+        )}
+        {showShared && shared && !confirm && !scan && (
+          <>
+            <QqBindingCard
+              auth={auth}
+              initialStatus={shared}
+              prefs={{ qq_proactive_push: shared.push }}
+              onPatch={patchShared}
+              onBindingChange={bindingChanged}
+            />
+            {!shared.bound && (
+              <Button variant="ghost" className="w-full" onClick={() => setUseShared(false)}>
+                改用专属机器人
+              </Button>
+            )}
+            {row && <h3 className="border-t border-border pt-4 font-medium">专属机器人</h3>}
+          </>
+        )}
+        {canConnect && app && !model && (
           <p role="status" className="rounded-xl bg-hover p-4 text-body text-muted">
             请先在对话框里选择一个可用模型，再来连接{app.name}。之后可以在这里更换模型。
           </p>
         )}
-        {p && app && !row && model && (
+        {canConnect && p && app && model && (
           <>
             {scan?.url ? (
               <div className="space-y-3 text-center">
@@ -466,6 +539,22 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
             )}
           </>
         )}
+        {p === "qq" &&
+          !row &&
+          shared?.available &&
+          !shared.bound &&
+          !useShared &&
+          !scan &&
+          !manual && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              className="w-full"
+              onClick={() => setUseShared(true)}
+            >
+              使用平台机器人，无需创建
+            </Button>
+          )}
         {p &&
           app &&
           row &&
@@ -577,6 +666,25 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
                         />
                       </div>
                     )}
+                    {p === "qq" &&
+                      shared !== null &&
+                      !(sharedBound && shared?.available) &&
+                      row.qqReminders !== undefined && (
+                        <div className="flex items-center gap-4">
+                          <div className="flex-1">
+                            <div>定时任务与提醒</div>
+                            <p className="mt-1 text-caption leading-relaxed text-muted">
+                              自动投递时，将提醒内容私发到已配对的 QQ。受 QQ 主动消息权限限制。
+                            </p>
+                          </div>
+                          <Switch
+                            aria-label="定时任务与提醒"
+                            disabled={busy}
+                            checked={row.qqReminders}
+                            onCheckedChange={(enabled) => void change("reminders", { enabled })}
+                          />
+                        </div>
+                      )}
                     <div className="flex items-center gap-4">
                       <div className="flex-1">
                         <div>私聊提醒任务完成</div>

@@ -20,6 +20,7 @@ interface Live {
   controller: AbortController
   state: State
   busy: boolean
+  qqReminders?: boolean
   lastError?: string
   notify?: (text: string) => Promise<void>
 }
@@ -104,6 +105,8 @@ export class ChatHub {
     let bot: Bot
     try {
       bot = this.decode(row)
+      live.qqReminders =
+        row.platform === 'qq' && !!row.verified_at && !!bot.sender && bot.qqReminders === true
     } catch {
       live.state = 'failed'
       return
@@ -219,6 +222,54 @@ export class ChatHub {
       ).unref()
     }
   }
+  // Retry IDs are supplied by the authenticated container scheduler. Coalesce
+  // concurrent retries without storing message bodies or using group targets.
+  private readonly deliveries = new Map<string, Promise<boolean>>()
+  async sendQqReminder(uid: string, outboundId: string, text: string) {
+    const run = this.runs.get(key(uid, 'qq'))
+    if (
+      !this.active ||
+      !run?.row.verified_at ||
+      !run.qqReminders ||
+      run.state !== 'online' ||
+      !run.notify
+    )
+      return false
+    const id = hash(JSON.stringify([uid, run.row.revision, outboundId]))
+    const pending = this.deliveries.get(id)
+    if (pending) return pending
+    const send = async () => {
+      if (
+        !(await this.store.current(run.row)) ||
+        run.controller.signal.aborted ||
+        !run.qqReminders ||
+        !run.notify
+      )
+        return false
+      try {
+        const chars = Array.from(text)
+        await run.notify(
+          chars.length > 1000 ? chars.slice(0, 970).join('') + '…（完整内容请在从简查看）' : text,
+        )
+        return true
+      } catch {
+        run.lastError = 'QQ 未能接收定时提醒，请检查平台主动消息权限。'
+        return false
+      }
+    }
+    const delivery = send()
+    this.deliveries.set(id, delivery)
+    try {
+      const sent = await delivery
+      if (!sent) this.deliveries.delete(id)
+      else if (this.deliveries.size > 512)
+        this.deliveries.delete(this.deliveries.keys().next().value!)
+      return sent
+    } catch (error) {
+      this.deliveries.delete(id)
+      throw error
+    }
+  }
   async list(uid: string) {
     return Promise.all(
       (await this.store.list(uid)).map(async (row) => {
@@ -231,6 +282,9 @@ export class ChatHub {
           model: row.model,
           group: row.allow_group,
           notify: row.notify,
+          ...(row.platform === 'qq' && row.verified_at && !row.paused && state !== 'failed'
+            ? { qqReminders: run?.qqReminders === true }
+            : {}),
           verified: !!row.verified_at,
           expires: row.expires_at?.getTime(),
           lastReply: row.last_reply,
@@ -250,6 +304,7 @@ export class ChatHub {
       agent: string
       group: boolean
       notify?: boolean
+      enabled?: boolean
       id: string
       secret: string
       revision: string
@@ -314,6 +369,29 @@ export class ChatHub {
       } finally {
         a.waiting = false
       }
+    }
+    if (action === 'reminders') {
+      const run = this.runs.get(k)
+      if (
+        p !== 'qq' ||
+        !run?.row.verified_at ||
+        run.row.revision !== revision ||
+        typeof input.enabled !== 'boolean' ||
+        !(await this.store.current(run.row))
+      )
+        throw new ChatIssue('请先完成 QQ 私聊配对。')
+      const bot = this.decode(run.row)
+      if (!bot.sender || run.controller.signal.aborted)
+        throw new ChatIssue('连接已变化，请刷新后重试。')
+      // Consent is encrypted with this binding; re-pairing never inherits it.
+      const updated = await this.store.persist(
+        run.row,
+        { ...bot, qqReminders: input.enabled },
+        false,
+      )
+      run.row = updated
+      run.qqReminders = input.enabled
+      return { status: 'ok' }
     }
     if (
       !['settings', 'pause', 'resume', 'remove'].includes(action) ||
