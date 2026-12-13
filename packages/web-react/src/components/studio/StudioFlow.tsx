@@ -214,11 +214,11 @@ export function StudioFlow({
             <button
               type="button"
               aria-pressed={session}
-              title="登录和生成共用一个 Flow 专用窗口"
+              title={session ? '返回创作' : '管理 Flow 连接，生成时自动恢复'}
               className="sf-session-toggle"
               onClick={() => setSession((v) => !v)}
             >
-              {session ? '返回创作' : 'Flow 登录'}
+              {session ? '返回创作' : 'Flow 连接'}
             </button>
           )}
           <button

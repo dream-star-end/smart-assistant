@@ -30,7 +30,7 @@ test('owner opens the dedicated Flow browser and returns to the very same draft'
   render(<StudioFlow {...props} providers={{ creative: {} } as ProvidersView} />)
   const draft = screen.getByLabelText('草稿')
   fireEvent.change(draft, { target: { value: '为什么天空是蓝色的？' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Flow 登录' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Flow 连接' }))
   expect(draft).not.toBeVisible()
   expect(JSON.parse((await screen.findByTestId('stage')).textContent!)).toMatchObject({
     agentId: 'studio-flow',
@@ -43,5 +43,5 @@ test('owner opens the dedicated Flow browser and returns to the very same draft'
 })
 test('a catalog without the personal capability cannot mount the dedicated browser', () => {
   render(<StudioFlow {...props} providers={{} as ProvidersView} />)
-  expect(screen.queryByRole('button', { name: 'Flow 登录' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Flow 连接' })).toBeNull()
 })

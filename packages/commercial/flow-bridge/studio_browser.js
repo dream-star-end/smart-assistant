@@ -4,6 +4,38 @@ async function studioBrowser(page, j) {
   let submitted = j.step === 'collect'
   const error = code => ({ code })
   const project = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/?(?:[?#].*)?$/.exec(page.url())?.[1]
+  if (j.step === 'resume') {
+    // Resume only the dedicated workspace. Never navigate away from an editor,
+    // account/verification page or unrelated tab. Credentials remain in Chrome.
+    const home = () => /^https:\/\/flow\.google\.com\/(?:projects\/?)?(?:[?#].*)?$/.test(page.url())
+    const remaining = () => Math.max(1, Math.min(15000, j.deadline - Date.now()))
+    try {
+      if (!project() && home()) {
+        if (j.saved) {
+          if (!/^[a-zA-Z0-9_-]{8,128}$/.test(j.saved)) return error('SETUP')
+          await page.goto('https://flow.google.com/project/' + j.saved, {
+            waitUntil: 'domcontentloaded', timeout: remaining(),
+          })
+        } else {
+          // First authorised use: start an empty workspace, never pick an arbitrary recent project.
+          const create = page.getByRole('button', { name: /^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i })
+          await create.waitFor({ state: 'visible', timeout: remaining() })
+          if (home() && Date.now() < j.deadline && !await page.getByRole('dialog').count()) {
+            await create.click({ timeout: 3000 })
+            await page.waitForURL(/^https:\/\/flow\.google\.com\/project\//, { timeout: remaining() })
+          }
+        }
+      }
+      if (!project()) return error('LOGIN')
+      await page.locator('flow-prompt-box [contenteditable=true][role=textbox]').waitFor({
+        state: 'visible', timeout: remaining(),
+      })
+      if (project()) return { code: 'PROJECT', project: project() }
+    } catch {
+      if (project()) return error('SETUP')
+    }
+    return error('LOGIN')
+  }
   const id = project()
   if (!id) return error(submitted ? 'UNCERTAIN' : 'LOGIN')
   const exact = name => ({ name, exact: true })
@@ -149,6 +181,7 @@ async function studioBrowser(page, j) {
     }
     if (!(await settings.isVisible()) || !(await input.isVisible())) return error('LOGIN')
     if (j.step === 'prepare') {
+      if (j.project && j.project !== id) return error('BUSY')
       if (await prompt() || await box.locator('img').count()) return error('BUSY')
       check(model)
       await configure(false)

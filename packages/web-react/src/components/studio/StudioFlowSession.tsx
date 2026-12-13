@@ -12,7 +12,7 @@ export default function StudioFlowSession({ auth, compact }: { auth: AuthSession
   return (
     <section aria-label="Google Flow 专用浏览器">
       <p className="st-cap">
-        登录后打开一个空白 Flow 项目，交还控制，再点「返回创作」。请保留该标签页，生成时会直接使用它。
+        生成时会自动连接，无需保持窗口打开。仅首次授权或 Google 要求验证时，请在此完成操作，再交还控制并返回创作。
       </p>
       <LiveBrowserStage auth={auth} agentId="studio-flow" handoffRequest={request} />
     </section>

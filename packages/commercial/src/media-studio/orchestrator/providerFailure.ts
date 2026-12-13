@@ -4,10 +4,10 @@
 const signIn = 'Google Flow 需要验证账号。请重新登录并确认能打开创作项目。'
 const flowIssues = new Map<string, string>([
   ['FLOW_STUDIO_BROWSER_OFFLINE', '工坊的 Flow 浏览器暂未连接，请稍后再试。'],
-  ['FLOW_STUDIO_BROWSER_LOGIN', '请在画布的「Flow 登录」打开专用浏览器，进入项目后交还控制。'],
+  ['FLOW_STUDIO_BROWSER_LOGIN', 'Flow 需要本人授权。请在画布的「Flow 连接」完成验证后交还控制。'],
   ['FLOW_STUDIO_BROWSER_BUSY', 'Flow 正在由你操作，或提示框有未发送的内容。请清空草稿并交还控制。'],
-  ['FLOW_STUDIO_BROWSER_SETUP', '无法核对 Flow 模型、素材或点数，未提交。请打开「Flow 登录」检查项目。'],
-  ['FLOW_STUDIO_BROWSER_UNCERTAIN', 'Flow 可能已提交，请先在「Flow 登录」查看作品和点数，不要重复提交。'],
+  ['FLOW_STUDIO_BROWSER_SETUP', '无法核对 Flow 模型、素材或点数，未提交。请打开「Flow 连接」检查项目。'],
+  ['FLOW_STUDIO_BROWSER_UNCERTAIN', 'Flow 可能已提交，请先在「Flow 连接」查看作品和点数，不要重复提交。'],
   ['FLOW_CLI_EXIT_3', signIn],
   ['FLOW_CLI_EXIT_8', signIn],
   ['FLOW_CLI_EXIT_12', signIn],

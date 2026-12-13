@@ -104,3 +104,57 @@ else:
         self.assertEqual(result["files"][0]["mime"], "video/mp4")
         self.assertEqual(self.client.call.call_args.args[0], "PUT")
         self.assertEqual(self.client.call.call_args.args[2], b"1234ftypvideo")
+
+
+class ResumeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / "task"
+        self.root.mkdir()
+        self.bookmark = self.base / ".studio-flow-project"
+        spec = importlib.util.spec_from_file_location("studio_runner", BASE / "studio_runner.py")
+        self.runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.runner)
+        self.runner.HOME = self.base
+        self.runner.browser = Mock(return_value={"code": "PROJECT", "project": "project_abc"})
+        self.deadline = int(self.runner.time.time() * 1000) + 30000
+
+    def restore(self):
+        return self.runner.restore("code", self.deadline, self.root)
+
+    def test_first_ready_project_survives_worker_restart_without_a_second_login(self):
+        with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as cli:
+            self.assertEqual(self.restore()["code"], "PROJECT")
+            self.assertEqual(cli.call_args.args[0][2], "https://flow.google.com/")
+            self.assertEqual(self.bookmark.read_text(), "project_abc")
+            self.assertEqual(self.bookmark.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.restore()["code"], "PROJECT")
+            self.assertEqual(cli.call_args.args[0][2], "https://flow.google.com/project/project_abc")
+            for call in cli.call_args_list:
+                env = call.kwargs["env"]
+                self.assertEqual(env["OPENCLAUDE_BROWSER_OPEN_IF_IDLE"], "1")
+                self.assertEqual(env["OPENCLAUDE_AGENT_ID"], "studio-flow")
+                self.assertNotIn("OPENCLAUDE_LIVE_BROWSER_INTERNAL", env)
+            self.assertEqual(self.runner.browser.call_args.args[1],
+                             dict(step="resume", saved="project_abc", deadline=self.deadline))
+
+    def test_auth_expired_keeps_bookmark_and_takeover_stops_before_any_browser_action(self):
+        self.bookmark.write_text("project_abc")
+        self.runner.browser.return_value = {"code": "LOGIN"}
+        with patch.object(subprocess, "run", return_value=Mock(returncode=0)):
+            self.assertEqual(self.restore()["code"], "LOGIN")
+        def busy(*args, **kwargs):
+            kwargs["stderr"].write(b"under human takeover")
+            return Mock(returncode=1)
+        with patch.object(subprocess, "run", busy):
+            self.assertEqual(self.restore()["code"], "BUSY")
+        self.runner.browser.assert_called_once()
+        self.assertEqual(self.bookmark.read_text(), "project_abc")
+
+    def test_corrupt_bookmark_cannot_choose_a_navigation_target(self):
+        self.bookmark.write_text("../../bad#example")
+        with patch.object(subprocess, "run") as cli:
+            self.assertEqual(self.restore()["code"], "SETUP")
+            cli.assert_not_called()

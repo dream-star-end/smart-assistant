@@ -107,3 +107,33 @@ test('upload stops at the rights declaration and does not accept it for the owne
   assert.equal(await page.getByRole('dialog').isVisible(), true)
   assert.equal(await page.evaluate(() => clicks), 0)
 })
+
+test('resume returns to the saved project, preserves live drafts and stops at account verification', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const landing = 'https://flow.google.com/'
+  const login = 'https://accounts.google.com/verification'
+  const home = '<button onclick="location.href=\'/project/qa_studio_1255\'">新建项目</button>'
+  await page.route('**/*', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8', body: route.request().url() === url ? html : home,
+  }))
+  const resume = { step: 'resume', deadline: Date.now() + 60000 }
+  await page.goto(landing)
+  const first = await run(page, resume)
+  assert.equal(first.code, 'PROJECT')
+  assert.equal(first.project, 'qa_studio_1255')
+  const next = { ...resume, saved: first.project }
+  await page.goto(landing)
+  await page.getByRole('button').evaluate(el => el.remove())
+  assert.equal((await run(page, next)).code, 'PROJECT')
+  assert.equal(page.url(), url)
+  await page.getByRole('textbox').fill('已有草稿')
+  assert.equal((await run(page, next)).code, 'PROJECT')
+  assert.equal(await page.getByRole('textbox').innerText(), '已有草稿')
+  assert.equal(await page.evaluate(() => clicks), 0)
+  await page.goto(login)
+  assert.equal((await run(page, next)).code, 'LOGIN')
+  assert.equal(page.url(), login)
+  assert.equal(page.context().pages().length, 1)
+})
