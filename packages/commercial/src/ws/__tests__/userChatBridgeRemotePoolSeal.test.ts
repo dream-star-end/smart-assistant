@@ -2317,6 +2317,28 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
       },
     ]);
 
+    // External relay has already spent its admission budget. Preserve the
+    // draining outcome without restarting the entire selection loop.
+    let externalCalls = 0;
+    const external = await resolveRemotePoolBackendAndSeal({
+      uid: 3, containerId: 7453, sessionKey: backend.sessionKey, exec,
+      billingRequestId: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      authorityTurnId: "turn-1254-external", log: null,
+      sleep: async () => assert.fail("must not multiply the admission budget"),
+      cc5BackendSelector: async () => {
+        externalCalls++;
+        throw Object.assign(new Error("REMOTE_POOL_DRAINING_RETRY_LATER"), { relayAdmissionHandled: true });
+      },
+      readEpochAtSign: async () => snapshot.securityEpoch,
+      signAuthorityBundle: signExec,
+      reject: async (code) => {
+        assert.equal(code, "REMOTE_POOL_DRAINING_RETRY_LATER");
+        return null;
+      },
+    });
+    assert.equal(external, null);
+    assert.equal(externalCalls, 1);
+
     // 3) Non-draining error (REMOTE_LANE_UNAVAILABLE) is NOT retried and keeps REMOTE_NATIVE_UNAVAILABLE
     let nonDrainingCalls = 0;
     const nonDrainingSleeps: number[] = [];
