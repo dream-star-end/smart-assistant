@@ -1641,6 +1641,8 @@ describe("LiveBrowserStage", () => {
       }),
     );
 
+    // Recording the goto request does not mean the toolbar has released busy.
+    await waitFor(() => expect(screen.getByTestId("live-browser-close-btn")).toBeEnabled());
     // Power close sends action: "close" carrying takeoverToken BEFORE releasing lease
     fireEvent.click(screen.getByTestId("live-browser-close-btn"));
     fireEvent.click(await screen.findByTestId("live-browser-close-confirm"));

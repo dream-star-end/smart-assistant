@@ -491,8 +491,13 @@ describe("SkillsWorkspaceView 市场安全预检与服务端搜索（P0-6 / P0-7
     await waitFor(() => expect(screen.queryByText(/含可执行脚本：确认安装/)).not.toBeInTheDocument());
     expect(api.installMarketplace).not.toHaveBeenCalled();
 
+    // 取消对话框先卸载；安装流程在 finally 才释放 busy。按真实用户操作当前可用按钮。
+    const currentAction = () => within(screen.getByTestId("skills-recommended-list"))
+      .getByTestId("skill-quick-action-hubspot-crm");
+    await waitFor(() => expect(currentAction()).toBeEnabled());
+    expect(api.installMarketplace).not.toHaveBeenCalled();
     // 再次点击并「确认并安装」才发起安装
-    fireEvent.click(hubspotBtn);
+    fireEvent.click(currentAction());
     fireEvent.click(await screen.findByRole("button", { name: "确认并安装" }));
     await waitFor(() =>
       expect(api.installMarketplace).toHaveBeenCalledWith(auth, "ver-hubspot-script", ["main"]),

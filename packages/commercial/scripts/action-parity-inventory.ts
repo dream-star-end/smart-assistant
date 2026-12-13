@@ -686,6 +686,19 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
   }
 
   // ── 5. Critical domain: Notifications / inbox ──
+  // Selfhost feed only: the original session, agent and live project must
+  // belong to the active admin. Not the generic notifications.list operation.
+  if (method === 'GET' && pathValue === '/api/me/release-notices') {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.selfhost.release_notices.active_admin_session_project.read',
+      coverageStatus: 'partial',
+      businessCapability: 'readable',
+      criticalDomain: true,
+      owner: 'selfhost-governance',
+      targetMilestone: 'P3',
+    }
+  }
   if (pathValue === '/api/me/messages') {
     return {
       operationIds: ['notifications.list'],

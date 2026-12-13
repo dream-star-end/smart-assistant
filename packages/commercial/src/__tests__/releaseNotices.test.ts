@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import Sqlite from "better-sqlite3";
+import { signalReleaseIdle } from "../db/sessions/releaseIdleHints.js";
+import { makeReleaseDelivery, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
+
+const i = { uid: "3", agentId: "main", sessionId: "original" };
+const input = { ...i, uid: 3n, clientMessageId: "lsc-1", text: "verify" };
+function fixture() {
+  const db = new Sqlite(":memory:");
+  const scripts = new URL("../../../../scripts/", import.meta.url);
+  const lib = readFileSync(new URL("v5-lease-lib.sh", scripts), "utf8");
+  db.exec(lib.slice(lib.indexOf("CREATE TABLE IF NOT EXISTS lease ("), lib.indexOf("\nSQL\n", lib.indexOf("CREATE TABLE IF NOT EXISTS lease ("))));
+  db.exec(readFileSync(new URL("lib/v5-lease-notices.sql", scripts), "utf8").replace(".bail on", ""));
+  db.exec(`INSERT INTO release_subscription_v1 VALUES('r','3','agent:main:webchat:dm:original','p','verify');
+    INSERT INTO lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_sha)
+    VALUES ('r','private','3','deploy:selfhost','ride','satisfied','x','x','abcd1234');
+    INSERT INTO event(subject_id,event,actor,detail,created_at) VALUES
+      ('r','registered','private','secret','12:01'),('r','satisfied','private','secret','12:00');
+    INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline)
+    VALUES('lease:r:satisfied','lsc-1','r','satisfied','session','agent:main:webchat:dm:original','verify','pending','x','2099-01-01T00:00:00Z');`);
+  return db;
+}
+
+test("original scope only, monotonic cursor, SHA frozen, no log/body or actor in feed", () => {
+  const db = fixture();
+  db.exec("UPDATE lease SET want_sha='newer'");
+  const rows = releasePage(db, i, "p", 0);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(releasePage(db, i, "p", 1), rows.slice(1));
+  assert.match(JSON.stringify(rows), /abcd1234/);
+  assert.doesNotMatch(JSON.stringify(rows), /newer|secret|private|body/);
+  for (const other of [{ uid: "4" }, { agentId: "other" }, { sessionId: "other" }]) {
+    assert.deepEqual(releasePage(db, { ...i, ...other }, "p", 0), []);
+    assert.equal(validReleaseAction(db, { ...i, ...other }, "p", input), false);
+  }
+  assert.deepEqual(releasePage(db, i, "other", 0), []);
+  assert.equal(validReleaseAction(db, i, "p", { ...input, text: "altered" }), false);
+  assert.equal(validReleaseAction(db, i, "p", input), true);
+  db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z'");
+  assert.equal(validReleaseAction(db, i, "p", input), false);
+  db.close();
+});
+
+test("busy callback is coalesced; idle retries original transport only while still authorized", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const db = fixture();
+  const calls: string[] = [];
+  let leader = true;
+  let project = "p";
+  const delivery = makeReleaseDelivery(() => leader, async action => {
+    calls.push(action.clientMessageId);
+    return { kind: calls.length <= 90 ? "in_flight" : "injected" };
+  }, async () => project, async read => read(db));
+  for (let minute = 0; minute < 90; minute++) {
+    await delivery.dispatch(input);
+    now += 60_000;
+  }
+  db.exec("UPDATE outbox SET last_error='in_flight',created_at=datetime('now','-90 minutes')");
+  assert.equal(releasePage(db, i, project, 2).length, 1);
+  signalReleaseIdle("c:4", "original");
+  signalReleaseIdle("c:3", "original");
+  signalReleaseIdle("c:3", "original");
+  await delay(1700);
+  assert.equal(calls.length, 91);
+  assert.deepEqual([...new Set(calls)], ["lsc-1"]);
+  leader = false;
+  assert.equal((await delivery.dispatch(input)).kind, "no_transport");
+  leader = true;
+  project = "other";
+  assert.equal((await delivery.dispatch(input)).kind, "gone");
+  project = "p";
+  db.exec("UPDATE outbox SET status='expired'");
+  assert.equal((await delivery.dispatch(input)).kind, "superseded");
+  assert.equal(calls.length, 91);
+  db.close();
+});
+
+test("WAL change wakes a waiting reader; disconnect releases the watcher", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "release-hints-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const res = new EventEmitter() as ServerResponse;
+  const start = performance.now();
+  const wake = waitForReleaseWrite(res, dir);
+  writeFileSync(join(dir, "lease.db-wal"), "hint");
+  await wake;
+  assert.ok(performance.now() - start < 2900);
+  const closed = waitForReleaseWrite(res, dir);
+  res.emit("close");
+  await closed;
+  assert.equal(res.listenerCount("close"), 0);
+});
+
+test("new CI head, changed payload or receipt invalidates pending instructions", () => {
+  const db = fixture();
+  db.exec(`INSERT INTO pr_lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_pr,result_json,last_error)
+    VALUES ('r','owner','3','deploy:selfhost','ride','waiting','x','x',12,'{"prAutoMerge":{"lockedHeadSha":"old"}}','ci-failed:checks');
+    UPDATE outbox SET kind='alert',id='lease:r:pr-ci-failed:old';`);
+  assert.equal(validReleaseAction(db, i, "p", input), true);
+  db.exec("UPDATE pr_lease SET result_json=json_set(result_json,'$.prAutoMerge.lockedHeadSha','new')");
+  assert.equal(validReleaseAction(db, i, "p", input), false);
+  db.exec("UPDATE outbox SET id='lease:r:pr-ci-failed:new',status='delivered'");
+  assert.equal(validReleaseAction(db, i, "p", input), false);
+  db.close();
+});

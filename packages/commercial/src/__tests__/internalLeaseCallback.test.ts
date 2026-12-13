@@ -58,6 +58,25 @@ test("callback: preserves durable inject results, uid and stable message id on r
     assert.deepEqual(inputs, [{ ...body, uid: 3n }, { ...body, uid: 3n }]);
   }
 });
+test("callback: opt-in delivery cannot fall through to unguarded injection", async () => {
+  let calls = 0;
+  const deps = { secret, lookupSession: async () => "owned" as const,
+    inject: async () => { calls++; return { kind: "injected" as const }; } };
+  const h = makeLeaseCallbackHandler({ ...deps, delivery: {
+    projectFor: async () => "p", dispatch: async () => ({ kind: "superseded" }),
+  } });
+  const identity = { uid: body.uid, sessionId: body.sessionId, agentId: body.agentId };
+  let r = res();
+  await h(req({}, identity), r, true);
+  assert.deepEqual(r.body, { kind: "validated", deliveryVersion: 1, projectId: "p" });
+  r = res();
+  await h(req({}, { ...body, deliveryVersion: 1 }), r);
+  assert.equal(r.body.kind, "superseded");
+  r = res();
+  await makeLeaseCallbackHandler(deps)(req({}, { ...body, deliveryVersion: 1 }), r);
+  assert.equal(r.body.kind, "no_transport");
+  assert.equal(calls, 0);
+});
 test("callback: missing configuration and injector failure are retryable", async () => {
   const deps = { lookupSession: async () => "owned" as const, inject: async (): Promise<CronOriginInjectResult> => { throw Error("transport down"); } };
   for (const s of [undefined, secret]) { const r=res(); await makeLeaseCallbackHandler({ ...deps, secret:s })(req(),r); assert.equal(r.statusCode,503); }

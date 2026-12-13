@@ -459,6 +459,28 @@ export async function lookupLeaseCallbackSession(
   return other.rows.length ? "foreign" : "gone";
 }
 
+// A single snapshot for both the release feed and the host callback. Do not
+// hydrate messages or tape. Only an owned, ungrouped session can return "".
+export async function lookupReleaseProject(
+  pool: Pick<Pool, "query">,
+  scope: { uid: string; sessionId: string; agentId: string },
+): Promise<string | null> {
+  if (!/^[1-9]\d{0,18}$/.test(scope.uid) || BigInt(scope.uid) > 9223372036854775807n) return null;
+  const result = await pool.query<{ project: string }>(
+    `SELECT COALESCE(cs.project_id, '') AS project
+       FROM client_sessions cs
+       JOIN users u ON u.id = $1::bigint AND u.status = 'active' AND u.role = 'admin'
+      WHERE cs.user_id = 'c:' || u.id::text AND cs.id = $2 AND cs.agent_id = $3
+        AND cs.deleted_at IS NULL
+        AND (cs.project_id IS NULL OR EXISTS (
+          SELECT 1 FROM chat_projects p
+           WHERE p.id = cs.project_id AND p.user_id = cs.user_id AND p.deleted_at IS NULL
+        ))`,
+    [scope.uid, scope.sessionId, scope.agentId],
+  );
+  return result.rows[0]?.project ?? null;
+}
+
 // ── Schema & migration state probe (RFC D5) ──────────────────────────────────
 
 export const PROBE_EXPECTED_COLUMNS: ReadonlyArray<[string, string, string]> = [

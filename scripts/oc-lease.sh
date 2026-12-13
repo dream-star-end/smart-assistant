@@ -6,7 +6,7 @@
 # **不提供 wait 子命令**:阻塞等待是守护进程的事,不是会话的事。
 #
 # 用法:
-#   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number> [--auto-merge] [--merge-method squash|merge|rebase] [--lock-head <40hex>]) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
+#   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number> [--auto-merge] [--merge-method squash|merge|rebase] [--lock-head <40hex>]) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--on-success notice|verify] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
 #   oc-lease coverage --id ID  (OC_USER_ID; failed SHA ride, read-only, not acceptance)
 #   oc-lease cancel   --id ID [--owner TAG]
@@ -30,6 +30,7 @@ detect_session_key() {
 }
 
 cmd_register() {
+  local on_success="" version=0 project=""
   local resource="" mode="ride" sha="" pr_num="" ticket="" callback="auto" callback_session="" owner="" uid="${OC_USER_ID:-}" lane="auto"
   local release_policy="" requested_mode=legacy result_meta="" allow_inflight=0 requested_cutover=wait
   local pr_auto_merge_req=0 pr_merge_method="squash" pr_merge_method_set=0 pr_lock_head=""
@@ -87,6 +88,7 @@ cmd_register() {
       --mode) mode="${2:-}"; shift 2 ;;
       --sha) sha="${2:-}"; shift 2 ;;
       --ticket) ticket="${2:-}"; shift 2 ;;
+      --on-success) on_success="${2:?--on-success 需要 notice 或 verify}"; shift 2 ;;
       --callback) callback="${2:-}"; shift 2 ;;
       --owner) owner="${2:-}"; shift 2 ;;
       --uid) uid="${2:-}"; shift 2 ;;
@@ -115,6 +117,11 @@ cmd_register() {
   fi
   [[ "$uid" =~ ^[1-9][0-9]{0,18}$ ]] || lease_die "缺少/非法 uid(OC_USER_ID 未注入,或用 --uid)"
   [[ "$callback" == auto || "$callback" == none ]] || lease_die "--callback 必须是 auto|none"
+  case "$on_success" in
+    "") ;;
+    verify|notice) [[ "$callback" == auto && "$mode" == ride ]] || lease_die "--on-success 仅适用原会话搭车" ;;
+    *) lease_die "--on-success 需要 notice 或 verify" ;;
+  esac
   if [[ -n "$callback_session" ]]; then
     lease_valid_session_key "$callback_session" || lease_die "非法 --callback-session:$callback_session(格式应为 agent:<id>:webchat:dm:<sid>)"
   fi
@@ -275,6 +282,18 @@ cmd_register() {
     cb_note="回调:none(不唤醒会话；${ticket:+面板评论 $ticket}${ticket:-仅 worker 日志/status})"
   fi
 
+  if [[ -n "$sk" && "$mode" == ride ]] && jq -e '.deliveryVersion == 1 and (.projectId|type=="string")' <<<"$response" >/dev/null; then
+    project="$(jq -r .projectId <<<"$response")"
+    version=1
+    # A ticket historically promises verification. Standalone rides are status-only.
+    if [[ -z "$on_success" ]]; then
+      if [[ -n "$ticket" ]]; then on_success=verify; else on_success=notice; fi
+    fi
+    cb_note="交付卡已启用；普通进度不唤醒会话。成功策略: $on_success；责任故障仍回原会话。"
+  elif [[ -n "$on_success" ]]; then
+    lease_die "原会话尚未支持交付卡，未登记"
+  fi
+
   # 3b) OCV5-1191: OPEN PR 提前预登记写入独立表 pr_lease（对旧 worker/回滚完全不可见），
   #     由新版 worker 每 tick 跟踪 PR 合并后再原子升格为标准 lease 行。
   #     等价去重键严格按 (owner, owner_uid, callback_session_key, ticket_ref)：
@@ -408,6 +427,9 @@ SELECT '$id','$(lease_q "$resource")','$mode','waiting','$(lease_q "$owner")',
  '$now',
  '$(lease_q "$result_meta")',
  '$now','$now' WHERE (SELECT inserted FROM _pr_registration)=1;
+INSERT INTO release_subscription_v1(lease_id,uid,session_key,project,on_success)
+ SELECT '$id','$(lease_q "$uid")','$(lease_q "$sk")','$(lease_q "$project")','$(lease_q "$on_success")'
+ WHERE $version=1 AND (SELECT inserted FROM _pr_registration)=1;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','pr-registered','$(lease_q "$owner")',
  'resource=$(lease_q "$resource") pr=#$pr_num base=$(lease_q "$pr_base") lane=$lane auto_merge=$pr_auto_merge_req$( (( pr_auto_merge_req == 1 )) && printf ' locked_head=%s method=%s' "$pr_head_sha" "$pr_merge_method" ) ticket=$(lease_q "$ticket")',
@@ -546,6 +568,9 @@ SELECT '$id','$(lease_q "$resource")','$mode','registered','$(lease_q "$owner")'
  $( [[ -n "$result_meta" ]] && printf "'%s'" "$(lease_q "$result_meta")" || printf NULL ),
  (SELECT eff_lane FROM _lp_registration),
  '$now','$now' WHERE (SELECT inserted FROM _lp_registration)=1;
+INSERT INTO release_subscription_v1(lease_id,uid,session_key,project,on_success)
+ SELECT '$id','$(lease_q "$uid")','$(lease_q "$sk")','$(lease_q "$project")','$(lease_q "$on_success")'
+ WHERE $version=1 AND (SELECT inserted FROM _lp_registration)=1;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','registered','$(lease_q "$owner")',
  'resource=$(lease_q "$resource") sha=$sha${pr_num:+ pr=#$pr_num} lane='||(SELECT eff_lane FROM _lp_registration)||' policy=$requested_mode allow_inflight=$allow_inflight ticket=$(lease_q "$ticket")',
